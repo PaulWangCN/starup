@@ -456,7 +456,8 @@ export type LLMProvider =
   | 'alibaba' 
   | 'moonshot' 
   | 'baichuan'
-  | 'ollama';
+  | 'ollama'
+  | 'custom';
 
 export interface LLMConfig {
   provider: LLMProvider;
