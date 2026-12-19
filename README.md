@@ -1,485 +1,274 @@
-# 🤖 StarUp - AI 终端助手与自动化平台
+# StarUp
 
-<p align="center">
-  <img src="https://img.shields.io/badge/version-2.0.0-blue.svg" alt="version">
-  <img src="https://img.shields.io/badge/license-MIT-green.svg" alt="license">
-  <img src="https://img.shields.io/badge/TypeScript-5.8-blue.svg" alt="typescript">
-  <img src="https://img.shields.io/badge/node-%3E%3D18.0.0-brightgreen.svg" alt="node">
-  <img src="https://img.shields.io/badge/tests-75%20passed-brightgreen.svg" alt="tests">
-</p>
+StarUp 是一个在本机运行的 AI 编程与任务工作台。Agent 在指定的工作区中读写文件、执行命令、按需加载 Skills 并调用 MCP 工具；你可以通过 Web 控制台管理对话、看板任务、Agent、模型、Skills 和 MCP，也可以在终端中使用交互式 CLI。
 
-<p align="center">
-  <b>智能 · 自主 · 记忆 · 协作 · 持续运行</b>
-</p>
+- **Web 控制台**：`http://127.0.0.1:3200`（默认）
+- **交互式 CLI**：`npm run chat`
+- **技术栈**：TypeScript、Node.js、Express、SQLite（better-sqlite3）、React、Vite
 
-StarUp 是一个本地 AI 工作台与终端助手：以 **ReAct (Reasoning + Acting)** 架构驱动 AI 在真实项目目录中读写代码、执行命令并交付任务；2.0 新增本地 **Web 控制台**（独立 worktree 隔离、看板任务、模型 / Agent / Skills / MCP 管理），同时保留原有的 CLI、三层记忆系统与核心运行时。
+## 快速开始
 
----
-
-## 🖥️ StarUp 2.0：本地 AI 工作台
-
-Web 控制台基于 **React 19 + TypeScript + Vite**（手写设计系统）与 **Express REST + SSE** 后端，默认只监听 `127.0.0.1`，围绕「工作区 → 独立 worktree → 会话 → 看板任务」组织 AI 执行。CLI（`npm run chat`）与控制台共享默认模型配置。2.0 已移除旧版 Gateway 与 IM 通道集成。
-
-### 页面一览
-
-| 页面 | 你可以做什么 |
-| --- | --- |
-| **对话** | 按工作区分组管理会话；选择目录、Agent 与 Git 模式新建对话；流式 Markdown + 思考过程 + 可折叠工具卡片；停止生成；对话内切换模型；可收起的上下文面板展示模型来源、当前目录、分支、worktree 与执行模式；人工触发「提交更改 / 合并回基线 / 清理 worktree」。 |
-| **看板** | 七列：讨论中、待执行、执行中、待测试、测试中、已完成、已取消。新建任务需选择 Agent 与工作区，可选填描述并设置 Git 模式；任务即工作区中的真实会话，卡片抽屉内可直接继续聊，也可跳到完整对话页。拖动卡片改状态并记录历史；状态只是人工标签，不会触发或停止 AI；已完成 / 已取消仍可对话。 |
-| **Agent** | 创建与编辑可复用 Agent 模板：名称、描述、图标与颜色、系统提示词、模型（继承全局或指定）、Skills 多选、MCP 多选。Agent 无独立记忆，同一 Agent 在不同会话 / 工作区中的历史相互独立；被会话引用的 Agent 只能停用、不能硬删。 |
-| **模型** | 配置厂家 API Key、测试连接、拉取可用模型、设为全局默认；同一个厂家可保存多份配置。已设为全局默认的配置以金色实心星标标识。首期适配 **DeepSeek** 与 **OpenCode Go 订阅**（`https://opencode.ai/inference/go`，走 OpenAI 兼容 Chat Completions）。首次启动会尝试导入 `.env` 中可识别的 DeepSeek / OpenCode Go 配置；会话 / Agent 可覆盖全局默认模型，也可手填模型 ID。 |
-| **Skills** | 扫描 `.starup/skills/` 下的 `SKILL.md`（兼容目录形态），展示名称、描述、位置与完整正文；全局总闸一键启停，不改源文件；详情页可永久删除整个 Skill 目录（带二次确认，同时清理启停覆盖层与 Agent 引用）。只有「全局已启用且分配给当前 Agent」的 Skill 摘要会进入系统提示词，正文由内置 `load_skill` 工具按需读取；禁用 = 对模型不可见、不可调用。 |
-| **MCP** | 管理 stdio（托管子进程）与 Streamable HTTP / SSE（URL 或 host:port、自定义 headers）服务；显示运行状态、地址 / 命令、工具数与最近日志；一键启动 / 停止 / 重启 / 编辑 / 删除；可从本机 `opencode.json` 导入已有 MCP 配置。只注入「已启用且分配给当前 Agent」的 MCP 工具（`mcp__<server>__<tool>`）。 |
-| **设置** | 指定全局 worktree 根目录（默认在数据目录所在盘的 `<盘符>:\starup-worktrees`，建议改到空间充足的非系统盘）、浏览与管理受管 worktree（占用、干净 / 有未提交改动 / 已合并 / 未合并状态、清理）、切换深 / 浅主题。 |
-
-### 隔离与自动化
-
-- **默认自动 worktree**：新建会话 / 任务时，若工作区是 Git 仓库且已有提交，StarUp 自动创建独立 worktree 与任务分支 `starup/session-<id>`，默认基线为当前分支；非 Git 仓库或空仓库自动回退为直接模式；也可显式选择「直接模式」或指定基线分支。多个会话可以同时指向同一工作区。
-- **执行模式恒为全自动**：Web 控制台没有审批弹窗，也没有按命令配置的禁止清单，内置工具、MCP 工具与 Git 命令均立即执行；系统提示词约束 AI 谨慎评估影响、不要执行破坏整台电脑的操作。请在可信项目中使用，并自行备份重要数据。
-- **提交、合并与清理由界面按钮触发**：AI 在 worktree 内读写文件、运行命令、验证结果；点击「提交更改」时系统先基于 diff 起草提交信息（可编辑）再提交；「合并回基线」使用 `--no-ff` 并可自动清理干净 worktree，冲突则中止并报告；`git push` 等命令不在工具层拦截，由 AI 在系统提示词约束下按任务需要执行。
-- **会话与任务持久化**：会话、消息、Agent、模型配置、Skills 开关、MCP 配置、看板状态、worktree 记录保存在 `.starup/web.db`（可用 `STARUP_DATA_DIR` 改数据目录）；刷新或重启后恢复。删除任务只删除卡片、会话与消息，不会自动删除磁盘文件、worktree 或分支。
-- **工作目录**：Agent 可读写绝对路径与 `../` 相对路径；`exec_command` 在会话 cwd 下非交互执行并受超时约束。Web 会话不参与 CLI 的自动 Agent Team，也不加载 `.starup/` 下的七层提示词模板或记忆，仅使用 Agent 系统提示词 + 运行时上下文块（cwd、分支、工具、Skills 摘要、MCP 工具、时间等）。
-- **旧 Gateway 已移除**：`src/gateway/`、`src/channels/`、`gatewayServer.ts`、WebSocket / IM 适配与相关依赖不再存在；历史 `.starup/starup.db` 保持不动，CLI 的 KAIROS / 调度器等核心能力仍在。
-
----
-
-## ✨ 核心特性
-
-### 🧠 三层记忆系统
-
-StarUp 实现了与 Claude Code 类似的**三层记忆架构**，实现真正的跨会话连续性：
-
-| 层级 | 存储位置 | 特性 | 用途 |
-|-----|---------|------|------|
-| **L1 Session** | `.starup/session/memory.md` | 临时，10章节格式 | 当前会话上下文压缩 |
-| **L2 文件记忆** | `.starup/memory/{type}/*.md` | 持久化，YAML frontmatter | AI 主动写入的记忆 |
-| **L3 AutoDream** | `.starup/memory/autodream/` | **自动整合**，时间衰减 | 系统自动学习的事实 |
-
-#### AutoDream 自动记忆整合
-
-**核心理念**: 观察 → 洞察 → 事实
-
-```
-用户对话
-    ↓
-ConversationObserver 自动提取观察（"我喜欢...", "请不要..."）
-    ↓
-AutoDream 定期整合
-    - 相似观察合并
-    - 矛盾消解
-    - 高置信度转为事实
-    ↓
-持久化存储 + 召回使用
-```
-
-**特性**:
-- 🎯 **自动观察提取**: 从对话中自动识别用户偏好、重要信息、错误修正
-- 🔄 **智能整合**: 每 5 分钟自动合并相似观察，生成高置信度事实
-- 📉 **时间衰减**: 30 天半衰期，不常用的事实自动降级
-- 💾 **持久化**: JSON 存储 + 自动备份，支持崩溃恢复
-- 🔍 **双路召回**: 文件记忆 + AutoDream Facts 同时召回
-
----
-
-### 🧠 多 LLM 提供商支持
-- **Web 控制台**：首期适配 DeepSeek 与 OpenCode Go 订阅；填好 API Key 后可测试连接、拉取模型列表、设为默认，并在会话或 Agent 层级覆盖模型。
-- **CLI / 核心运行时**：保留 DeepSeek、OpenAI 兼容端点与本地 Ollama 支持，并按意图路由模型；控制台保存的全局默认配置对 CLI 同样生效。
-
----
-
-### 🤖 动态 Agent Team
-
-基于任务复杂度自动组建 Agent Team：
-
-| 角色 | 职责 |
-|------|------|
-| **planner** | 任务规划与分解 |
-| **architect** | 架构设计 |
-| **coder** | 代码编写 |
-| **reviewer** | 代码审查 |
-| **tester** | 测试验证 |
-| **debugger** | 调试修复 |
-
-**自动流程**：任务复杂度分析 → 动态生成 Agent → 并行协作 → 结果合并 → 自动销毁
-
----
-
-### 🛠️ 工具库 (28 个)
-
-#### 文件操作
-- `read` / `write` / `edit` - 文件读写编辑
-- `exec` - 执行 shell 命令
-- `grep` - 代码搜索
-
-#### Git 集成 (7 个)
-- `git_status` / `git_log` / `git_diff`
-- `git_branch` / `git_commit` / `git_blame` / `git_stash`
-
-#### 项目理解 (4 个)
-- `project_understand` - 项目结构分析
-- `find_entry_points` - 查找入口文件
-- `summarize_file` - 文件内容摘要
-- `find_related_files` - 查找相关文件
-
-#### 代码分析 (3 个)
-- `analyze_complexity` - 圈复杂度分析
-- `detect_code_smells` - 代码异味检测
-- `analyze_dependencies` - 依赖分析
-
-#### Web / API (4 个)
-- `web_fetch` / `web_fetch2` - 网页抓取
-- `api_request` - API 调用
-- `check_url` - URL 可访问性检查
-- `parse_html` - HTML 解析
-
-#### 重构 (2 个)
-- `suggest_refactoring` - 重构建议
-- `extract_method` - 提取方法
-
-#### 其他
-- `fetch` - HTTP 请求
-- `list_skills` - 技能列表
-
----
-
-### 🔥 KAIROS 始终在线模式
-
-```
-┌─────────────────────────────────────────────┐
-│  KAIROS Engine (希腊语: "恰好的时刻")        │
-├─────────────────────────────────────────────┤
-│  • 每 5 分钟 tick                           │
-│  • 代码变更自动检测                         │
-│  • 空闲时执行 AutoDream 记忆整合            │
-│  • HEARTBEAT.md 任务自动执行                │
-└─────────────────────────────────────────────┘
-```
-
----
-
-### 🛡️ 自我修复系统
-- **会话持久化**: SQLite 数据库存储，崩溃后自动恢复
-- **会话快照**: 定期创建恢复点
-- **看门狗监控**: 内存、健康状态实时监控
-- **权限系统**: 3 层权限控制 (default/bypass/strict)，危险命令检测
-
----
-
----
-
-## 🚀 快速开始
-
-### 环境要求
-- Node.js >= 18.0.0
-- npm 或 yarn
-
-### 安装
+环境要求：Node.js 20.19+ 或 22.12+（推荐 22/24 LTS）、npm；使用 worktree 与 Git 功能时需安装 Git。
 
 ```bash
-# 克隆仓库
-git clone <repository-url>
-cd starup
-
-# 安装依赖
 npm install
 
-# 配置环境变量
-cp .env.example .env
-# 编辑 .env，填入你的 API Key
+# 可选：准备环境变量文件，也可以启动后直接在「模型」页配置
+# 复制 .env.example 为 .env 并填入实际值
+
+# 构建前后端并启动 Web 控制台
+npm run web
 ```
 
-### 配置 .env
+启动后访问 `http://127.0.0.1:3200`，按以下顺序即可开始：
 
-```env
-# LLM 提供商: deepseek / opencode-go / openai / ollama
-LLM_PROVIDER=deepseek
-LLM_API_KEY=your-api-key-here
-LLM_MODEL=deepseek-chat
+1. 在「模型」页添加 DeepSeek 或 OpenCode Go 配置，测试连接、获取模型并设为默认。
+2. 在「对话」或「看板」中添加一个工作区目录。
+3. 在「Agent」页选择性地创建 Agent，配置提示词、Skills 与 MCP。
+4. 新建对话或看板任务，让 Agent 开始工作。
 
-# OpenCode Go 订阅示例（也可启动后在 Web 的「模型」页配置）
-# LLM_PROVIDER=opencode-go
-# LLM_API_KEY=oc_sk-...
-# LLM_MODEL=deepseek-v4.1-flash
-# LLM_BASE_URL=https://opencode.ai/inference/go/openai/v1
+## Web 控制台
 
-# 可选：Web 控制台
-# STARUP_WEB_PORT=3200
-# STARUP_WEB_HOST=127.0.0.1
-# STARUP_DATA_DIR=D:\starup-data
-```
+左侧导航包含：对话、看板、Agent、模型、Skills、MCP、设置。
 
-### 运行
+### 对话
+
+- 会话按工作区分组显示在左侧；可以新建、重命名、删除会话，并按标题搜索。
+- 新建对话时选择工作区、Agent 与 Git 模式。工作区是 Git 仓库且已有提交时，默认创建独立 worktree；否则只能直接在工作区目录中运行。
+- 主区域流式显示回复，支持 Markdown 与代码高亮、可折叠的思考过程和工具调用卡片（工具名、参数、结果或错误），生成过程中可随时停止。
+- 对话顶部显示当前模型，可切换本会话使用的模型；右侧可展开上下文面板，查看模型来源、当前工作目录、分支、worktree 与隔离方式，并进行 Git 操作（见下文）。
+- 会话消息持久化保存，刷新页面或重启服务后继续可用。同一会话同一时间只运行一轮，不同会话可以并行。
+
+### 看板
+
+看板把任务按七个状态分列：**讨论中、待执行、执行中、待测试、测试中、已完成、已取消**。
+
+- 新建任务时填写标题、可选的描述、Agent 与工作区，并选择 Git 模式。新任务从「讨论中」开始。
+- 任务本质上是一个绑定到工作区与 Agent 的会话。填写了描述时，创建后会把描述作为首条消息立即发给 Agent；描述留空则先创建一个空会话，稍后在任务抽屉里开始对话。
+- 点击卡片在右侧抽屉中继续沟通，不会离开看板；也可以跳到完整的对话页。两者读写的是同一个会话。
+- 拖动卡片可以调整状态和同列顺序，并记录状态变更历史。状态是人工标签，拖动本身不会启动或停止 AI，只有发送消息才会驱动 Agent 执行。
+- 删除任务只删除卡片、会话与消息记录，不会删除工作区文件、worktree 目录或分支。
+
+### 工作区、Worktree 与 Git
+
+- 工作区是你登记的本地项目目录。同一个目录可以关联多个会话或任务。
+- 「独立 worktree」会从基线分支创建一个独立工作目录与分支（`starup/<任务名>-<后缀>`），会话的所有文件修改都隔离在该 worktree 中；基线默认为工作区当前分支，也可以在创建时另行指定。
+- 「直接模式」直接在工作区目录中运行，不创建 worktree。此模式下同一目录可能有其他会话同时工作，不提供隔离保护。
+- 所有 worktree 统一放在全局 worktree 根目录下，默认位于数据目录所在盘的 `starup-worktrees` 目录（例如 `D:\starup-worktrees`；非 Windows 系统默认在 `~/starup-worktrees`）。可在「设置」中修改根目录、查看受管 worktree 的路径、关联会话、分支与状态，并进行清理。
+- 对话页或任务抽屉的上下文面板提供 Git 操作：
+  - **提交更改**：打开时读取 Git 状态并由 AI 起草提交信息（不自动提交），确认后在当前分支提交。
+  - **合并回基线**：要求当前 worktree 与目标基线分支均无未提交改动，使用 `--no-ff` 合并；成功后自动清理已变干净的 worktree（保留分支），冲突则中止并报告。
+  - **清理 worktree**：默认只允许清理干净且已合并的 worktree；支持显式选择强制清理以及同时删除分支。设置页也可以清理受管 worktree。
+- 仅 worktree 模式支持「合并回基线」；直接模式只支持在当前目录提交更改。
+
+### Agent
+
+Agent 是可复用的配置模板，决定一次会话的身份、行为与能力边界：
+
+| 字段 | 说明 |
+| --- | --- |
+| 名称、描述、图标与颜色 | 在 Agent 列表、任务卡片和对话中标识该 Agent |
+| 系统提示词 | 追加到该 Agent 每一次运行的系统提示词中 |
+| 模型 | 继承全局默认模型，或指定某个厂家配置与模型；会话模型可覆盖 Agent 指定 |
+| Skills | 从全局已启用的 Skills 中多选；未全局启用的 Skill 不可分配 |
+| MCP 服务 | 多选该 Agent 可使用的 MCP 服务；实际可用工具还需服务已启用并正在运行 |
+
+- 同一 Agent 可用于多个工作区与多个会话，每个会话有独立的对话历史；Agent 本身不保存记忆。
+- 被已有会话引用的 Agent 只能停用，不能直接删除；停用后不能再用于新建会话。
+- 在系统提示词中，Skills 只提供名称、描述与 `skillId` 目录，模型需要时调用 `load_skill` 读取正文；MCP 工具以 `mcp__<服务>__<工具>` 的名称出现。
+
+### 模型
+
+- 当前支持两个模型厂家：**DeepSeek**（默认地址 `https://api.deepseek.com/v1`）与 **OpenCode Go 订阅**（默认地址 `https://opencode.ai/inference/go/openai/v1`，使用 OpenAI 兼容的 Chat Completions 接口）。
+- 每个厂家可保存多份配置。配置项包括 API Key、Base URL、默认模型、采样温度与最大输出 Token；可以测试连接、获取厂家模型目录，并切换当前配置使用的模型。
+- 可把某份配置设为**全局默认模型**（金色星标）。模型选择优先级为：会话指定 > Agent 指定 > 全局默认。也可以手动填写模型 ID。
+- API Key 保存在本机数据目录的 `web.db` 中；接口返回给前端的 Key 始终是掩码，不返回明文。
+- 首次启动且数据库尚无模型配置时，StarUp 会尝试导入 `.env` 中可识别的 DeepSeek 或 OpenCode Go 配置。之后以「模型」页管理的配置为准。
+
+### Skills
+
+- StarUp 扫描 `<数据目录>/skills/` 下的子目录：标准的 `<skill-id>/SKILL.md`（YAML frontmatter 含 `name`、`description`，可选 `version`）会被识别；也兼容 `manifest.yaml` 配合 `PROMPT.md` 的目录形态。
+- 列表与详情展示名称、描述、文件位置与完整正文。新增 Skill 时，将 Skill 目录放入该路径即可。
+- 启停是保存在数据库中的覆盖层，不会修改 Skill 源文件；每个 Skill 可单独启用或停用。只有「全局已启用且分配给当前 Agent」的 Skill 才会出现在系统提示词的目录中并允许 `load_skill` 读取；停用后模型看不到、也无法调用。
+- 详情页支持永久删除整个 Skill 目录，需要二次确认；删除会同时移除该目录、启停记录以及各 Agent 对它的引用。此操作不可恢复。
+
+### MCP
+
+MCP 页面管理当前电脑上的 MCP 服务配置与运行状态：
+
+- **stdio**：由 StarUp 作为子进程托管启动，配置命令、参数、工作目录与环境变量。
+- **Streamable HTTP / SSE**：连接已有服务，配置 URL（或 `host:port`）与自定义请求头，由 StarUp 探测连通性并列出工具。
+- 每个服务有启用开关与自动启动开关。页面显示运行状态、地址或启动命令、可用工具数量和最近日志，支持启动、停止、重启、编辑与删除。Web 服务启动时会自动启动已启用且开启自动启动的服务；异常退出后不会无限重启，需要手动重启。
+- 「从 OpenCode 导入」会读取本机 `~/.config/opencode/opencode.json` 中的 MCP 配置并作为新服务导入。
+- MCP 工具只对同时满足以下条件的 Agent 可用：服务已启用、正在运行、已分配给该 Agent。当前只使用 MCP 的 tools 能力，不接入 resources、prompts 或 sampling。
+
+### 设置
+
+- 查看与修改全局 worktree 根目录（需为绝对路径）。
+- 查看受管 worktree 列表：位置、分支、所属会话、仓库根目录、是否干净、已合并状态等，并清理不再需要的 worktree（已删除的目录可从记录中销账）。
+- 切换深色 / 浅色界面主题，查看运行版本等信息。
+
+## 命令行
 
 ```bash
-# 启动本地 Web 控制台（自动构建前后端，默认 http://127.0.0.1:3200）
-npm run web
+npm run chat
+```
 
-# 仅构建后端 / 前端
+编译后端后也可以运行 `node dist/cli/index.js`。CLI 启动时优先使用 `web.db` 中的全局默认模型配置；没有可用配置时回退到 `.env`。
+
+CLI 提供与 Web 控制台独立的终端交互体验：
+
+- 基于 ReAct 循环的对话与工具调用，复杂任务会自动组建 Agent Team 协作处理。
+- 七层系统提示词：`AGENTS.md`、`SOUL.md`、`IDENTITY.md`、`USER.md`、工具清单、Skills 索引与运行时上下文，模板位于 `.starup/`。
+- 三层记忆：会话记忆 `.starup/session/memory.md`、按 user / feedback / project / reference 分类的持久记忆 `.starup/memory/<type>/*.md`，以及由 AutoDream 自动整合的 `.starup/memory/autodream/memory.json`。
+- 内置读写、搜索、命令执行、Git、项目理解、代码分析与重构、Web 请求、Skills 加载等工具（可通过 `/tools` 查看当前会话已注册的工具）。
+- 定时任务（持久化于 `.starup/scheduler.json`）与 KAIROS 持续运行引擎。
+
+常用斜杠命令：
+
+| 命令 | 作用 |
+| --- | --- |
+| `/help` | 显示帮助 |
+| `/status` | 显示系统状态 |
+| `/skills`、`/tools` | 列出已加载的 Skills / 当前可用工具 |
+| `/tasks` | 列出定时任务 |
+| `/agents`、`/team` | 显示 Agent Team 状态 |
+| `/analyze <任务>` | 分析任务复杂度 |
+| `/history [n]` | 显示最近 n 条对话历史（默认 10） |
+| `/metrics [days]` | 显示监控统计（默认 7 天） |
+| `/prompt`、`/system` | 输出当前完整系统提示词 |
+| `/m`、`/multi` | 进入多行输入模式（空行结束） |
+| `/new` | 创建新会话，清空当前对话上下文 |
+| `/clear` | 清空屏幕 |
+| `/exit`、`/quit` | 退出程序 |
+
+Web 会话与 CLI 的提示词和记忆是分开的：Web 会话由 `src/web/runner.ts` 执行，系统提示词由 Agent 系统提示词与运行时块（工作目录、分支、隔离方式、可用 Skills 摘要、MCP 工具、时间等）组成，不加载 CLI 的七层模板，也不接入 AutoDream 记忆或自动 Agent Team。
+
+## 配置
+
+### 环境变量
+
+在运行目录放置 `.env` 即可生效；`.env.example` 是带注释的完整模板。环境变量不会覆盖已经保存的 Web 模型配置（首次启动导入除外）。
+
+| 变量 | 说明 | 默认值 |
+| --- | --- | --- |
+| `STARUP_WEB_PORT`（或 `PORT`） | Web 控制台监听端口 | `3200` |
+| `STARUP_WEB_HOST` | Web 控制台监听地址 | `127.0.0.1` |
+| `STARUP_DATA_DIR` | 本机数据目录，`web.db` 与默认 Skills 目录位于其中 | `./.starup` |
+| `LLM_PROVIDER` | CLI 模型厂家：`deepseek`、`opencode-go`、`openai`、`ollama` | `deepseek` |
+| `LLM_API_KEY` | 厂家 API Key | 无 |
+| `LLM_MODEL` | 默认模型 ID | `deepseek-chat`（Ollama 为 `llama3.2`） |
+| `LLM_BASE_URL` | 自定义 OpenAI 兼容接口地址 | 按厂家默认值 |
+| `LLM_TEMPERATURE` | 采样温度 | `0.7` |
+| `LLM_MAX_TOKENS` | 最大输出 Token | `8192` |
+| `LOG_LEVEL` | 日志级别：`debug`、`info`、`warn`、`error` | `info` |
+
+按意图路由模型（`LLM_MODEL_CODE`、`LLM_MODEL_ANALYSIS`、`LLM_MODEL_SEARCH`、`LLM_MODEL_EXPLANATION`、`LLM_MODEL_GENERAL`、`LLM_FALLBACK_MODEL`）、Ollama 配置（`OLLAMA_BASE_URL`、`OLLAMA_MODEL`、`OLLAMA_TIMEOUT`）以及可选的环境变量见 `.env.example`。
+
+运行已构建的 Web 控制台时，也可以用命令行参数覆盖监听与数据目录：
+
+```bash
+node dist/web/cli.js --port 3210 --host 127.0.0.1 --data-dir D:\starup-data
+```
+
+### 本机数据
+
+默认数据目录是项目下的 `.starup/`（已被 Git 忽略），可用 `STARUP_DATA_DIR` 或 `--data-dir` 改为其他位置。重新安装依赖或升级代码不会影响该目录。
+
+| 路径 | 内容 |
+| --- | --- |
+| `<数据目录>/web.db` | Web 控制台 SQLite 数据库：模型配置、Agent、工作区、会话与消息、看板与状态历史、Skills 启停记录、MCP 服务配置、worktree 记录与全局 worktree 根目录等 |
+| `<数据目录>/skills/` | Web 控制台读取的 Skills 目录 |
+| `<数据目录>/starup.db` | CLI 会话与运行数据 |
+| `<数据目录>/memory/`、`session/` | CLI 的分层记忆与 AutoDream 数据 |
+| `<数据目录>/scheduler.json` | CLI 定时任务定义 |
+| `<数据目录>/snapshots/` | 会话快照 |
+| `.starup/AGENTS.md`、`SOUL.md`、`IDENTITY.md`、`USER.md` | CLI 七层提示词使用的本地模板（首次运行会自动生成） |
+
+Worktree 根目录保存在 `web.db` 的设置中，不通过环境变量配置。
+
+## 架构
+
+StarUp 有两条相对独立的运行路径：Web 控制台使用 `src/web/` 中的服务端执行器，CLI 使用 `StarUpCore`。两者共享同一份模型配置（CLI 读取 `web.db` 的全局默认模型）。
+
+- **Web 前端**：`web/` 下的 React 19 + TypeScript 单页应用，由 Vite 构建到 `web/dist`，生产模式下由 Express 后端直接托管。页面、组件、主题令牌与手写样式都在该目录内，前后端通过 REST 与 SSE 通信。
+- **Web 后端**：`src/web/` 下的 Express 服务。`app.ts` 提供 REST 路由与 SSE 事件通道；`runner.ts` 负责会话执行循环、流式输出、工具调用、停止与重试、上下文压缩；`workspaces.ts` 管理 worktree 生命周期与 Git 操作；`providers.ts` 适配 DeepSeek 与 OpenCode Go；`mcp.ts` 管理 MCP 客户端；`store.ts` 用 better-sqlite3 持久化 `web.db`。
+- **Web 内置工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、`grep_search`、`exec_command`、`fetch_url`、`load_skill`。文件类工具解析到当前会话的工作目录内，并拒绝通过符号链接逃逸；`exec_command` 使用系统 shell 在会话工作目录中非交互执行命令；`fetch_url` 用于读取网页内容。除此之外，Agent 还可以调用分配给它的 MCP 工具。
+- **CLI 核心**：`src/index.ts` 的 `StarUpCore` 串联 `LLMService`、`SessionManager`、`ToolRegistry`、`SkillRegistry`、`MemoryManager` / AutoDream、`TaskScheduler`、`KairosEngine` 与 `DynamicAgentOrchestrator`。`src/core/` 下还包含上下文压缩、循环检测、提示词组装、会话持久化、LSP、代码审查、指标与韧性组件等模块。
+- **Git 与 worktree**：使用系统 `git` 命令。创建、合并与清理 worktree 通过 `git worktree`、`git merge --no-ff` 等命令完成；会话、消息与任务状态记录在 `web.db`，工作区文件与 Git 仓库本身不被复制进数据库。
+
+## 目录结构
+
+```text
+starup/
+├── src/
+│   ├── index.ts                StarUpCore 核心入口
+│   ├── cli/                    交互式 CLI（入口、对话、终端渲染）
+│   ├── web/                    Web 控制台后端
+│   │   ├── cli.ts              服务入口（--port / --host / --data-dir）
+│   │   ├── app.ts              REST 路由、SSE 与静态资源托管
+│   │   ├── runner.ts           会话执行、工具循环、流式事件、上下文管理
+│   │   ├── providers.ts        模型厂家配置、连通性测试、模型目录、默认模型解析
+│   │   ├── workspaces.ts       工作区、Git worktree、提交 / 合并 / 清理
+│   │   ├── agents.ts           Agent 模板校验与生命周期
+│   │   ├── skills.ts           Skills 扫描、启停覆盖层与删除
+│   │   ├── mcp.ts              MCP 配置、stdio 托管、HTTP/SSE 连接与导入
+│   │   ├── tools.ts            Web 内置工具
+│   │   ├── store.ts            WebStore（SQLite web.db）
+│   │   ├── types.ts            后端类型与错误类型
+│   │   └── __tests__/          Web 后端自动化测试
+│   ├── core/                   CLI 核心：LLM、会话、记忆、提示词、工具、调度、KAIROS 等
+│   ├── types/                  共享类型
+│   ├── utils/                  日志与崩溃记录
+│   └── __tests__/              核心单元测试
+├── web/                        Web 前端（React + TypeScript + Vite）
+│   ├── index.html
+│   └── src/                    pages / components / hooks / lib / styles
+├── docs/                       项目资料
+├── .env.example                环境变量模板
+├── vite.config.ts              前端构建与开发代理配置
+├── tsconfig.json               后端 TypeScript 配置
+├── jest.config.js              Jest 配置
+└── package.json
+```
+
+`dist/`（后端构建产物）、`web/dist/`（前端构建产物）、`.starup/`（本机数据）、`.env` 与 `node_modules/` 均为本地生成内容，不纳入版本控制。
+
+## 开发与测试
+
+```bash
+# 仅编译后端（src → dist）
 npm run build
+
+# 仅构建前端（web → web/dist）
 npm run web:build
 
-# 仅启动已构建的控制台；支持 --port <n>、--host <addr>、--data-dir <dir>
-npm run web:start
-# 例：node dist/web/cli.js --port 3210 --data-dir D:\starup-data
+# 构建前后端并启动 Web 控制台
+npm run web
 
-# 前端开发模式（Vite :5173，/api 代理到 127.0.0.1:3200；需先在另一终端运行已构建的后端）
+# 仅启动已构建的 Web 控制台
+node dist/web/cli.js
+
+# 前端开发服务器（Vite，默认 http://127.0.0.1:5173，/api 代理到 127.0.0.1:3200）
+# 先在另一终端运行后端（npm run web 或 node dist/web/cli.js）
 npm run web:dev
 
 # 启动交互式 CLI
 npm run chat
 
-# 运行测试
+# 运行 Jest 测试（核心 + Web 后端）
 npm test
 ```
 
----
+Web 后端测试使用临时数据目录与临时仓库，不调用真实大模型。修改代码后至少运行 `npm run build`、`npm run web:build` 与 `npm test`，确保两端构建和测试都通过。
 
-## 🎨 交互式 CLI 界面
+## 安全说明
 
-现代化的终端界面，提供类似 IM 的聊天体验：
+- **仅本机使用**：Web 控制台默认只监听 `127.0.0.1`，没有登录或权限校验，面向本机单用户。不要把它直接暴露到公网或不受信任的网络；如需远程访问，请自行在网络层增加认证与访问控制。
+- **全自动执行**：Web 会话中的工具调用没有人工审批，也没有按命令配置的禁止清单。Git 命令对 Agent 完全开放：`push`、`reset --hard`、`clean -f`、`rebase`、`branch -D`、`merge`、`worktree` 等都可以由模型在任务需要时执行，没有工具层拦截。系统提示词只要求模型谨慎评估影响、不执行破坏整台电脑的操作，这不构成强制隔离。
+- **信任边界**：文件类内置工具限制在当前会话工作目录内，但 `exec_command` 可以运行任意 shell 命令，`fetch_url` 与 MCP 工具可以访问网络或本机服务。请只在可信项目中使用，审慎选择 Agent 提示词、工作区与 MCP 服务，并自行备份重要数据。
+- **密钥**：模型 API Key 保存在本机 `web.db`（若通过 `.env` 配置则也存在于 `.env`）。`.env` 与 `.starup/` 已被 Git 忽略，请勿提交或分享；界面会掩码显示 Key，但本机数据文件本身未做加密，请注意本机账户与磁盘安全。
 
-```
-┌─────────────────────────────────────────┐
-│ StarUp AI Agent          Skills:13 Tools:28 │
-├─────────────────────────────────────────┤
-│                                         │
-│  ┌────────────────────────┐             │
-│  │ Hello!                 │ 14:32       │
-│  └────────────────────────┘             │
-│                                         │
-│  ┌────────────────────────┐             │
-│  │ AI Hi! How can I help?│             │
-│  └────────────────────────┘             │
-│                                         │
-├─────────────────────────────────────────┤
-│ > How to... ▌                   [ SEND ]│
-└─────────────────────────────────────────┘
-```
+## 许可证
 
-### 功能特点
-- **对话气泡**: 用户(蓝色) / AI(绿色) 消息气泡
-- **实时流式输出**: AI 回复逐字显示
-- **工具调用展示**: 显示当前调用的工具
-- **快捷键**: 
-  - `Enter`: 发送消息
-  - `Ctrl+C`: 退出程序
-  - `/help`: 显示帮助
-
----
-
-## 🏗️ 架构设计
-
-```
-┌─────────────────────────────── 用户界面层 ───────────────────────────────┐
-│   Web 控制台（React + Vite）              CLI（终端交互）                 │
-│   对话 / 看板 / Agent / 模型 / Skills / MCP / 设置                       │
-└──────────────────────┬────────────────────────────────────┬─────────────┘
-                       │ REST + SSE                         │ 终端输入输出
-┌──────────────────────┴────────────────────────────────────┴─────────────┐
-│                Express 本地服务（src/web，127.0.0.1）                     │
-│  SessionRunner（ReAct 循环 · SSE · 内置工具 · load_skill · MCP 工具）    │
-│  Workspaces / Worktree 管理 · Provider 适配 · Skills · MCP · WebStore    │
-└──────────────────────┬────────────────────────────────────┬─────────────┘
-                       │                                    │
-              .starup/web.db（SQLite）              StarUpCore（CLI 核心）
-              Agent / 模型 / 会话 / 看板            ReAct · AgentTeam · 三层记忆
-              Skills 开关 / MCP / worktree 记录      KAIROS · 调度 · 自愈 / 权限
-                       │
-              各工作区目录与独立 git worktree（AI 工具直接读写、执行命令）
-```
-
----
-
-## 🧠 记忆系统详解
-
-### 三层架构
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│  L1 Session Memory                                          │
-│  .starup/session/memory.md                                  │
-│  • 当前会话状态                                            │
-│  • 10章节格式（任务/文件/错误/学习...）                      │
-│  • 服务于上下文压缩                                        │
-├─────────────────────────────────────────────────────────────┤
-│  L2 文件记忆 (AI 主动写入)                                   │
-│  .starup/memory/{user,feedback,project,reference}/*.md      │
-│  • YAML frontmatter 格式                                    │
-│  • 永久保存                                                │
-│  • MEMORY.md 自动索引                                       │
-├─────────────────────────────────────────────────────────────┤
-│  L3 AutoDream (系统自动学习)                                 │
-│  .starup/memory/autodream/memory.json                       │
-│  • 观察 → 洞察 → 事实                                       │
-│  • 时间衰减（30天半衰期）                                   │
-│  • 自动备份与恢复                                          │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### 记忆类型
-
-| 类型 | 用途 | 保存方式 | 示例 |
-|-----|------|---------|------|
-| **user** | 用户画像、偏好 | AI 主动写入 / AutoDream 自动提取 | "用户喜欢简洁回复" |
-| **feedback** | 对工作方式的指导 | AI 主动写入 | "不要总结已做的事情" |
-| **project** | 项目进展、目标 | AI 主动写入 | "发布日期是 2026-04-10" |
-| **reference** | 外部系统指针 | AI 主动写入 | "文档地址: ..." |
-| **autodream** | 自动学习的事实 | 系统自动生成 | "项目使用 TypeScript" |
-
-### 观察提取规则
-
-系统自动从对话中提取以下类型的观察：
-
-| 规则 | 模式 | 置信度 |
-|-----|------|--------|
-| 用户偏好 | "我喜欢..." / "我希望..." | 85% |
-| 错误修正 | "错了..." / "应该是..." | 90% |
-| 重要信息 | "重要..." / "请注意..." | 80% |
-| 项目信息 | "项目名称..." / "技术栈..." | 75% |
-| 约束条件 | "限制..." / "不能超过..." | 80% |
-
----
-
-## 📁 项目结构
-
-```
-starup/
-├── src/
-│   ├── index.ts                    # StarUpCore 核心入口
-│   ├── cli/                        # CLI 界面
-│   ├── web/                        # 🌐 Web 控制台后端（Express REST + SSE）
-│   │   ├── cli.ts                  #   web:start 入口（--port / --host / --data-dir）
-│   │   ├── app.ts                  #   路由层
-│   │   ├── store.ts                #   WebStore：.starup/web.db（SQLite）
-│   │   ├── runner.ts               #   SessionRunner：ReAct 循环、SSE 事件、上下文压缩
-│   │   ├── providers.ts            #   DeepSeek / OpenCode Go 配置、连通性测试、模型列表
-│   │   ├── workspaces.ts           #   工作区与 Git worktree 生命周期、提交 / 合并 / 清理
-│   │   ├── agents.ts               #   Agent 模板与停用约束
-│   │   ├── skills.ts               #   Skills 扫描、全局启停覆盖层与删除
-│   │   ├── mcp.ts                  #   MCP 配置、stdio 托管 / HTTP/SSE 客户端、导入
-│   │   ├── tools.ts                #   内置读写 / 搜索 / 命令 / Git / load_skill 工具
-│   │   └── __tests__/              #   临时目录隔离的自动化测试
-│   ├── core/                       # 核心功能
-│   │   ├── llm/                    # LLM 服务 (多提供商)
-│   │   ├── agentic/                # Agent Team 编排器
-│   │   ├── tools/                  # 工具系统 (28 tools)
-│   │   ├── session/                # 会话管理 + 上下文压缩
-│   │   ├── memory/                 # 🧠 三层记忆系统
-│   │   │   ├── AutoDream.ts        #   自动记忆整合引擎
-│   │   │   ├── AutoDreamPersistence.ts  # 持久化层
-│   │   │   ├── ConversationObserver.ts  # 对话观察器
-│   │   │   └── MemoryManager.ts    #   记忆管理器
-│   │   ├── persistence/            # 持久化 (SQLite)
-│   │   ├── kairos/                 # KAIROS 引擎
-│   │   ├── resilience/             # 自愈系统
-│   │   └── security/               # 权限系统
-│   └── utils/                      # 日志等通用工具
-├── web/                            # 🌐 控制台前端（React 19 + Vite）
-│   ├── index.html
-│   ├── src/                        #   pages / components / hooks / 设计令牌 styles
-│   └── dist/                       #   前端构建产物（由后端静态托管，不入库）
-├── vite.config.ts                  # 前端构建与 /api 开发代理
-├── .starup/                        # 运行时数据
-│   ├── AGENTS.md                   # 工作区指南
-│   ├── SOUL.md                     # 人格层
-│   ├── IDENTITY.md                 # 身份层
-│   ├── USER.md                     # 用户画像
-│   ├── session/
-│   │   └── memory.md               # L1 会话记忆
-│   ├── memory/
-│   │   ├── MEMORY.md               # 索引
-│   │   ├── user/                   # 用户记忆
-│   │   ├── feedback/               # 反馈记忆
-│   │   ├── project/                # 项目记忆
-│   │   └── autodream/              # L3 自动学习记忆
-│   │       ├── memory.json         #   持久化数据
-│   │       └── facts_export.md     #   导出的人类可读事实
-│   ├── skills/                     # Skills（SKILL.md 目录）
-│   ├── starup.db                   # CLI 会话与运行数据
-│   └── web.db                      # Web 控制台数据（模型密钥仅存本机）
-├── .env                            # 环境变量
-└── package.json
-```
-
----
-
-## ⚙️ 配置详解
-
-### 按意图路由模型
-
-```env
-# 代码任务使用专门模型
-LLM_MODEL_CODE=deepseek-coder
-
-# 分析任务使用对话模型
-LLM_MODEL_ANALYSIS=deepseek-chat
-
-# 故障转移模型
-LLM_FALLBACK_MODEL=deepseek-chat
-```
-
-### 记忆系统配置
-
-AutoDream 默认配置：
-- **整合间隔**: 5 分钟
-- **半衰期**: 30 天
-- **最低置信度**: 10%
-- **最大观察数**: 1000
-- **最大事实数**: 500
-- **备份保留**: 最近 10 个
-
----
-
-## 🧪 测试
-
-```bash
-# 运行所有测试
-npm test
-
-# 仅运行 AutoDream 测试
-npm test -- AutoDream
-```
-
-**测试覆盖**:
-```
-Test Suites: 8 passed, 8 total
-Tests:       76 passed, 76 total
-```
-
-- **Web 控制台集成测试**（使用临时数据目录与临时 Git 仓库，不触碰真实 `.starup/starup.db` 与项目仓库）：健康检查与 SSE 握手、模型配置校验 / 脱敏 / 启停、系统设置与目录浏览、工作区校验、Skills 扫描 / 启停覆盖层 / 删除（清理 Agent 引用与路径越界防护）、Agent 分配、worktree 隔离 / 写文件 / 提交 / 合并 / 自动清理、看板任务状态历史与排序、MCP 从 OpenCode 导入与 stdio 启停 / 工具发现 / 注入解绑、引用保护与资源删除。
-- **核心运行时测试**：AutoDream 记忆整合与持久化、edit 工具、LoopDetector、metrics、ParallelToolExecutor、PermissionSystem、会话持久化。
-
----
-
-## 🛠️ 开发
-
-### 项目统计
-
-| 指标 | 数值 |
-|------|------|
-| 源代码行数 | 约 37,000 行（后端约 26,200 行 + 前端约 11,000 行） |
-| TypeScript / TSX 文件 | 133 个（后端 84 + 前端 49） |
-| Web 控制台页面 | 7 个（对话 / 看板 / Agent / 模型 / Skills / MCP / 设置） |
-| Web 内置工具 | 8 个（读写、编辑、列目录、搜索、执行命令、抓取网页、load_skill） |
-| 测试 | 8 个测试套件，76 个用例，全部通过 |
-| 模型厂家（Web 首期） | DeepSeek、OpenCode Go 订阅（CLI 另保留 OpenAI 兼容与 Ollama） |
-
----
-
-## 📚 相关文档
-
-- [AGENTS.md](.starup/AGENTS.md) - 工作区指南（自动加载）
-- [SOUL.md](.starup/SOUL.md) - 人格层
-- [IDENTITY.md](.starup/IDENTITY.md) - 身份标识
-
----
-
-## 📄 许可证
-
-[MIT](LICENSE) © 2024 StarUp Team
-
----
-
-<p align="center">
-  Made with ❤️ by StarUp Team
-</p>
+MIT
