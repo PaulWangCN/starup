@@ -10,6 +10,7 @@ import {
   ProviderConfig,
   ProviderRecord,
   SessionRow,
+  SkillScope,
   TaskHistoryEntry,
   TaskStatus,
   UiMessage,
@@ -126,6 +127,7 @@ export class WebStore {
       CREATE TABLE IF NOT EXISTS skill_settings (
         skill_id TEXT PRIMARY KEY,
         enabled INTEGER NOT NULL DEFAULT 1,
+        scope TEXT NOT NULL DEFAULT 'normal',
         updated_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS mcp_servers (
@@ -207,6 +209,11 @@ export class WebStore {
       );
       CREATE INDEX IF NOT EXISTS idx_task_history_session ON task_status_history(session_id);
     `);
+    // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
+    const skillColumns = this.db.prepare('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
+    if (!skillColumns.some((c) => c.name === 'scope')) {
+      this.db.exec("ALTER TABLE skill_settings ADD COLUMN scope TEXT NOT NULL DEFAULT 'normal'");
+    }
   }
 
   // ------------------------------------------------------------------ settings
@@ -411,6 +418,24 @@ export class WebStore {
         'INSERT INTO skill_settings (skill_id, enabled, updated_at) VALUES (?, ?, ?) ON CONFLICT(skill_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at'
       )
       .run(skillId, enabled ? 1 : 0, Date.now());
+  }
+
+  getSkillScopes(): Map<string, SkillScope> {
+    const rows = this.db.prepare('SELECT skill_id, scope FROM skill_settings').all() as Array<{
+      skill_id: string;
+      scope: string;
+    }>;
+    const map = new Map<string, SkillScope>();
+    for (const r of rows) map.set(r.skill_id, r.scope === 'public' ? 'public' : 'normal');
+    return map;
+  }
+
+  setSkillScope(skillId: string, scope: SkillScope): void {
+    this.db
+      .prepare(
+        "INSERT INTO skill_settings (skill_id, enabled, scope, updated_at) VALUES (?, 1, ?, ?) ON CONFLICT(skill_id) DO UPDATE SET scope = excluded.scope, updated_at = excluded.updated_at"
+      )
+      .run(skillId, scope === 'public' ? 'public' : 'normal', Date.now());
   }
 
   deleteSkillOverride(skillId: string): void {

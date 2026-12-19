@@ -33,7 +33,7 @@ import {
   listAgents,
   updateAgent,
 } from './agents';
-import { deleteSkill, listSkills, setSkillEnabled } from './skills';
+import { createSkill, deleteSkill, listSkills, setSkillEnabled, updateSkill } from './skills';
 import {
   McpManager,
   buildMcpRow,
@@ -647,6 +647,26 @@ export function createWebApp(
     );
     res.json({ skills });
   });
+
+  app.post(
+    '/api/skills',
+    h((req: any, res: any) => {
+      const skill = createSkill(store, store.dataDir, req.body || {});
+      broadcast('skills', skill.id);
+      broadcast('agents');
+      res.status(201).json({ skill });
+    })
+  );
+
+  app.put(
+    '/api/skills/:id',
+    h((req: any, res: any) => {
+      const skill = updateSkill(store, store.dataDir, req.params.id, req.body || {});
+      broadcast('skills', skill.id);
+      broadcast('agents');
+      res.json({ skill });
+    })
+  );
 
   app.put(
     '/api/skills/:id/toggle',

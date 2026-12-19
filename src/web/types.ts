@@ -160,6 +160,9 @@ export interface Agent {
   referenced?: boolean;
 }
 
+/** 公共 Skill：全局启用时自动下发到全部 Agent；普通 Skill：在 Agent 中勾选后生效。 */
+export type SkillScope = 'public' | 'normal';
+
 export interface Skill {
   id: string;
   name: string;
@@ -167,6 +170,9 @@ export interface Skill {
   version?: string;
   path: string;
   content: string;
+  /** 去掉 YAML frontmatter 的 Markdown 正文，编辑弹窗直接使用。 */
+  body: string;
+  scope: SkillScope;
   enabled: boolean;
   effective: boolean;
 }

@@ -280,7 +280,9 @@ export function AgentsPage() {
         <div className="agents-grid">
           {agents.map((agent) => {
             const busy = togglingId === agent.id;
-            const skillsCount = (agent.skillIds ?? []).length;
+            const normalSkillsCount = (agent.skillIds ?? []).length;
+            const publicSkillsCount = skills.filter((s) => s.scope === 'public' && s.enabled).length;
+            const skillsCount = normalSkillsCount + publicSkillsCount;
             const mcpCount = (agent.mcpServerIds ?? []).length;
             return (
               <article
@@ -322,7 +324,24 @@ export function AgentsPage() {
                     <dt>
                       <Sparkles size={13} aria-hidden="true" /> Skills
                     </dt>
-                    <dd>{skillsCount > 0 ? `${skillsCount} 个` : <span className="is-muted">未选择</span>}</dd>
+                    <dd
+                      title={
+                        publicSkillsCount > 0
+                          ? `普通 ${normalSkillsCount} 个 · 公共 ${publicSkillsCount} 个自动下发`
+                          : undefined
+                      }
+                    >
+                      {skillsCount > 0 ? (
+                        <>
+                          {skillsCount} 个
+                          {publicSkillsCount > 0 && (
+                            <span className="agent-skill-public-note"> · 含公共 {publicSkillsCount}</span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="is-muted">未选择</span>
+                      )}
+                    </dd>
                   </div>
                   <div className="agent-meta-row">
                     <dt>

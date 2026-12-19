@@ -270,7 +270,7 @@ test('系统设置、目录浏览、工作区校验', async () => {
   expect(nonAbs.status).toBe(400);
 });
 
-test('Skills 只读扫描/启停覆盖层与 Agent 分配', async () => {
+test('Skills 扫描/启停覆盖层与 Agent 分配', async () => {
   const list = await api('GET', '/skills');
   expect(list.status).toBe(200);
   const skills = list.data.skills;
@@ -366,6 +366,114 @@ test('Skills 删除：移除目录、清理启停覆盖层与 Agent 引用，且
   expect((await api('DELETE', `/skills/${encodeURIComponent('../outside-skill')}`)).status).toBe(404);
   expect((await api('DELETE', `/skills/${encodeURIComponent('..\\outside-skill')}`)).status).toBe(404);
   expect(fs.existsSync(path.join(outsideDir, 'keep.txt'))).toBe(true);
+});
+
+test('Skills 创建、手动编辑与公共 / 普通分类下发', async () => {
+  // 参数校验：缺少 ID 或非法 ID 不落盘
+  expect((await api('POST', '/skills', { name: '缺 ID', description: 'd', body: 'b' })).status).toBe(400);
+  expect((await api('POST', '/skills', { id: '../escape', name: '坏', description: 'd', body: 'b' })).status).toBe(400);
+
+  const created = await api('POST', '/skills', {
+    id: 'created-skill',
+    name: '新建技能',
+    description: '创建测试技能',
+    version: '0.1.0',
+    scope: 'normal',
+    body: '# 第一版\n\n请按步骤执行。',
+  });
+  expect(created.status).toBe(201);
+  expect(created.data.skill).toMatchObject({
+    id: 'created-skill',
+    name: '新建技能',
+    description: '创建测试技能',
+    version: '0.1.0',
+    scope: 'normal',
+    enabled: true,
+    effective: true,
+  });
+  expect(created.data.skill.body).toContain('请按步骤执行');
+  const csFile = path.join(dataDir, 'skills', 'created-skill', 'SKILL.md');
+  expect(fs.existsSync(csFile)).toBe(true);
+  const raw1 = fs.readFileSync(csFile, 'utf8');
+  expect(raw1).toContain('name: 新建技能');
+  expect(raw1).toContain('请按步骤执行');
+  expect((await api('POST', '/skills', { id: 'created-skill', name: '重复', description: 'd', body: 'b' })).status).toBe(409);
+
+  // 模拟手工在磁盘上补充扩展字段，编辑后未知 frontmatter 必须保留
+  fs.writeFileSync(csFile, raw1.replace('version: 0.1.0\n', 'version: 0.1.0\nlicense: MIT\n'), 'utf8');
+  const edited = await api('PUT', '/skills/created-skill', {
+    name: '新建技能（修订）',
+    description: '创建测试技能',
+    version: '0.2.0',
+    scope: 'public',
+    body: '# 第二版\n\n公共正文。',
+  });
+  expect(edited.status).toBe(200);
+  expect(edited.data.skill).toMatchObject({
+    name: '新建技能（修订）',
+    version: '0.2.0',
+    scope: 'public',
+    enabled: true,
+    effective: true,
+  });
+  expect(edited.data.skill.body).toContain('公共正文');
+  const raw2 = fs.readFileSync(csFile, 'utf8');
+  expect(raw2).toContain('license: MIT');
+  expect(raw2).toContain('公共正文');
+  expect(raw2).not.toContain('请按步骤执行');
+  expect((await api('PUT', '/skills/no-such-skill', { name: 'x' })).status).toBe(404);
+  expect((await api('PUT', '/skills/created-skill', { name: '' })).status).toBe(400);
+  expect(fs.readFileSync(csFile, 'utf8')).toContain('新建技能（修订）');
+
+  // 公共 Skill：无需写入 Agent.skillIds 即生效；显式勾选被拒绝
+  const agent = await api('POST', '/agents', { name: '公共技能测试助手' });
+  expect(agent.status).toBe(201);
+  const aid = agent.data.agent.id;
+  expect([...agent.data.agent.skillIds].sort()).toEqual(['demo-skill', 'other-skill']);
+  let effective = assignedEffectiveSkills(store, dataDir, listSkills(store), agent.data.agent.skillIds);
+  expect(effective.map((s: any) => s.id).sort()).toEqual(['created-skill', 'demo-skill', 'other-skill']);
+  const rejectPub = await api('PATCH', `/agents/${aid}`, { skillIds: ['created-skill'] });
+  expect(rejectPub.status).toBe(400);
+  expect(String(rejectPub.data.error)).toContain('公共 Skill');
+  const assigned = await api('PATCH', `/agents/${aid}`, { skillIds: ['demo-skill'] });
+  expect(assigned.status).toBe(200);
+  expect(assigned.data.agent.skillIds).toEqual(['demo-skill']);
+
+  // 全局停用公共 Skill：所有 Agent 不可见，且仍不可显式勾选
+  const off = await api('PUT', '/skills/created-skill/toggle', { enabled: false });
+  expect(off.data.skill.effective).toBe(false);
+  effective = assignedEffectiveSkills(store, dataDir, listSkills(store), getAgent(store, aid).skillIds);
+  expect(effective.map((s: any) => s.id)).toEqual(['demo-skill']);
+  const rejectOff = await api('PATCH', `/agents/${aid}`, { skillIds: ['created-skill'] });
+  expect(rejectOff.status).toBe(400);
+  await api('PUT', '/skills/created-skill/toggle', { enabled: true });
+
+  // 公共 → 普通：不再自动下发，需要到 Agent 中勾选；重新勾选后恢复
+  const toNormal = await api('PUT', '/skills/created-skill', { scope: 'normal' });
+  expect(toNormal.status).toBe(200);
+  expect(toNormal.data.skill.scope).toBe('normal');
+  expect(getAgent(store, aid).skillIds).not.toContain('created-skill');
+  effective = assignedEffectiveSkills(store, dataDir, listSkills(store), getAgent(store, aid).skillIds);
+  expect(effective.map((s: any) => s.id)).not.toContain('created-skill');
+  const assignNormal = await api('PATCH', `/agents/${aid}`, { skillIds: ['created-skill'] });
+  expect(assignNormal.status).toBe(200);
+  expect(assignNormal.data.agent.skillIds).toEqual(['created-skill']);
+  effective = assignedEffectiveSkills(store, dataDir, listSkills(store), getAgent(store, aid).skillIds);
+  expect(effective.map((s: any) => s.id)).toEqual(['created-skill']);
+
+  // 普通 → 公共：摘掉各 Agent 的显式勾选，并改为统一自动下发
+  const toPublic = await api('PUT', '/skills/created-skill', { scope: 'public' });
+  expect(toPublic.status).toBe(200);
+  expect(getAgent(store, aid).skillIds).toEqual([]);
+  effective = assignedEffectiveSkills(store, dataDir, listSkills(store), getAgent(store, aid).skillIds);
+  expect(effective.map((s: any) => s.id)).toEqual(['created-skill']);
+
+  // 清理，避免影响后续测试
+  expect((await api('DELETE', `/agents/${aid}`)).status).toBe(200);
+  const del = await api('DELETE', '/skills/created-skill');
+  expect(del.status).toBe(200);
+  expect(fs.existsSync(path.dirname(csFile))).toBe(false);
+  expect(store.getSkillScopes().has('created-skill')).toBe(false);
 });
 
 test('会话隔离：非 Git 只能直连；Worktree 创建、写文件、提交、合并、自动清理', async () => {

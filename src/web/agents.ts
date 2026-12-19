@@ -62,17 +62,26 @@ export function buildAgentRow(store: WebStore, body: any, existing?: Agent): Age
     modelId = null;
   }
 
-  const currentSkills = new Set(listSkills(store).map((s) => s.id));
+  // Agent.skillIds 只保存“普通 Skill”的勾选；公共 Skill 由生效逻辑动态下发，不落库到 Agent。
+  const allSkills = listSkills(store);
+  const currentSkills = new Set(allSkills.map((s) => s.id));
+  const publicSkillIds = new Set(allSkills.filter((s) => s.scope === 'public').map((s) => s.id));
+  const normalSkillIds = new Set(allSkills.filter((s) => s.scope !== 'public').map((s) => s.id));
   let skillIds: string[];
   if (body?.skillIds !== undefined) {
     skillIds = stringList(body.skillIds, 'skillIds');
     const unknown = skillIds.filter((id) => !currentSkills.has(id));
     if (unknown.length > 0) throw new BadRequestError(`skill 不存在：${unknown.join('、')}`);
+    const publicPicked = skillIds.filter((id) => publicSkillIds.has(id));
+    if (publicPicked.length > 0) {
+      throw new BadRequestError(`公共 Skill 会自动下发到所有 Agent，无需勾选：${publicPicked.join('、')}`);
+    }
   } else if (existing) {
-    skillIds = existing.skillIds;
+    // 清理历史遗留或已删除/已转为公共的引用
+    skillIds = existing.skillIds.filter((id) => normalSkillIds.has(id));
   } else {
-    // 新建 agent 默认全选全局已启用的 skills
-    skillIds = listSkills(store).filter((s) => s.enabled).map((s) => s.id);
+    // 新建 agent 默认勾选全局已启用的普通 skills；公共 skills 会自动下发
+    skillIds = allSkills.filter((s) => s.enabled && s.scope !== 'public').map((s) => s.id);
   }
 
   const currentMcps = new Set(store.listMcpRows().map((m) => m.id));

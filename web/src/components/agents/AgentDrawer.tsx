@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Check, Cpu, Info, Sparkles } from 'lucide-react';
+import { AlertTriangle, Check, Cpu, Globe2, Info, Sparkles } from 'lucide-react';
 import { api, errMsg, type AgentPayload } from '../../api';
 import type { Agent, McpServer, ProvidersResponse, Skill } from '../../types';
 import { useToast } from '../ToastProvider';
@@ -98,7 +98,8 @@ export function AgentDrawer({
         setModelId('');
         setManualModel(false);
       }
-      setSelectedSkillIds(Array.from(new Set(agent.skillIds ?? [])));
+      const publicIds = new Set(skills.filter((s) => s.scope === 'public').map((s) => s.id));
+      setSelectedSkillIds(Array.from(new Set(agent.skillIds ?? [])).filter((id) => !publicIds.has(id)));
       setSelectedMcpIds(Array.from(new Set(agent.mcpServerIds ?? [])));
       setSkillsDirty(true);
     } else {
@@ -122,11 +123,11 @@ export function AgentDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, agent]);
 
-  // 新建 Agent：默认选中全部全局已启用的 Skills（若目录后到则补选）
+  // 新建 Agent：默认选中全部全局已启用的「普通」Skills；公共 Skills 自动下发，不进入勾选列表
   useEffect(() => {
     if (!open || isEdit || skillsDirty) return;
     if (skills.length === 0) return;
-    setSelectedSkillIds(skills.filter((s) => s.enabled).map((s) => s.id));
+    setSelectedSkillIds(skills.filter((s) => s.enabled && s.scope !== 'public').map((s) => s.id));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, isEdit, skills, skillsDirty]);
 
@@ -149,7 +150,11 @@ export function AgentDrawer({
   const modelOptions = selectedConfig?.models ?? [];
   const modelSelectValue = manualModel || !modelOptions.some((m) => m.id === modelId) ? '__manual__' : modelId;
 
-  const enabledSkills = useMemo(() => skills.filter((s) => s.enabled), [skills]);
+  const publicSkills = useMemo(() => skills.filter((s) => s.scope === 'public'), [skills]);
+  const publicSkillSet = useMemo(() => new Set(publicSkills.map((s) => s.id)), [publicSkills]);
+  const normalSkills = useMemo(() => skills.filter((s) => s.scope !== 'public'), [skills]);
+  const enabledSkills = useMemo(() => normalSkills.filter((s) => s.enabled), [normalSkills]);
+  const enabledPublicCount = useMemo(() => publicSkills.filter((s) => s.enabled).length, [publicSkills]);
   const selectedSkillSet = useMemo(() => new Set(selectedSkillIds), [selectedSkillIds]);
   const selectedMcpSet = useMemo(() => new Set(selectedMcpIds), [selectedMcpIds]);
 
@@ -225,7 +230,7 @@ export function AgentDrawer({
       modelConfigId: payloadModelConfigId,
       modelId: payloadModelId,
       enabled,
-      skillIds: selectedSkillIds,
+      skillIds: selectedSkillIds.filter((id) => !publicSkillSet.has(id)),
       mcpServerIds: selectedMcpIds,
     };
 
@@ -530,54 +535,98 @@ export function AgentDrawer({
               </button>
             </span>
           }
-          hint="只有被勾选且全局启用的 Skill 才会加载到该 Agent 的上下文中；全局停用项仅作保留展示。"
+          hint="公共 Skill 随全局开关自动下发到全部 Agent；普通 Skill 只有勾选且全局启用时才加载到该 Agent。"
         >
           {catalogLoading && skills.length === 0 ? (
             <div className="pick-loading">正在加载 Skills…</div>
           ) : skills.length === 0 ? (
             <div className="pick-empty">暂无 Skills（位于数据目录的 skills/ 下）。</div>
           ) : (
-            <div className="pick-list" role="group" aria-label="选择 Skills">
-              {skills.map((s) => {
-                const checked = selectedSkillSet.has(s.id);
-                const blocked = !s.enabled && !checked;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    role="checkbox"
-                    aria-checked={checked}
-                    disabled={blocked}
-                    className={cx('pick-row', checked && 'is-checked', !s.enabled && 'is-global-off', blocked && 'is-blocked')}
-                    title={blocked ? '该 Skill 已在全局停用，无法为新 Agent 勾选' : s.description}
-                    onClick={() => toggleSkill(s)}
-                  >
-                    <span className={cx('pick-check', checked && 'is-checked')} aria-hidden="true">
-                      {checked && <Check size={12} strokeWidth={3} />}
-                    </span>
-                    <span className="pick-row-main">
-                      <span className="pick-row-title">
-                        <span className="pick-name mono">{s.name}</span>
-                        {!s.enabled && (
-                          <Badge variant="outline" className="pick-badge">
-                            全局已停用
-                          </Badge>
-                        )}
-                        {checked && s.enabled && (
-                          <Badge variant="success" className="pick-badge">
-                            已选
-                          </Badge>
-                        )}
-                      </span>
-                      {s.description && <span className="pick-row-desc">{s.description}</span>}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <>
+              {publicSkills.length > 0 && (
+                <div className="pick-public" role="group" aria-label="公共 Skills（自动下发）">
+                  <div className="pick-public-head">
+                    <Globe2 size={13} aria-hidden="true" />
+                    <span className="pick-public-title">公共 Skills</span>
+                    <span className="pick-public-sub">自动下发至全部 Agent · 已启用 {enabledPublicCount} / {publicSkills.length}</span>
+                  </div>
+                  <div className="pick-public-list">
+                    {publicSkills.map((s) => (
+                      <div key={s.id} className={cx('pick-public-row', !s.enabled && 'is-off')}>
+                        <span className={cx('pick-public-state', s.enabled ? 'is-on' : 'is-off')} aria-hidden="true">
+                          {s.enabled && <Check size={11} strokeWidth={3} />}
+                        </span>
+                        <span className="pick-row-main">
+                          <span className="pick-row-title">
+                            <span className="pick-name mono">{s.name}</span>
+                            {s.enabled ? (
+                              <Badge variant="success" className="pick-badge">
+                                已下发
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline" className="pick-badge">
+                                全局已停用
+                              </Badge>
+                            )}
+                          </span>
+                          {s.description && <span className="pick-row-desc">{s.description}</span>}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="pick-public-note">公共 Skills 无需在此勾选，在「Skills」页切换启停即可对所有 Agent 生效。</div>
+                </div>
+              )}
+              <div className="pick-group-label">
+                <span className="pick-group-title">{publicSkills.length > 0 ? '普通 Skills' : 'Skills'}</span>
+                <span className="pick-group-sub">仅勾选后对本 Agent 生效</span>
+              </div>
+              <div className="pick-list" role="group" aria-label="选择普通 Skills">
+                {normalSkills.length === 0 ? (
+                  <div className="pick-empty pick-empty-inline">暂无普通 Skill，可在 Skills 页创建。</div>
+                ) : (
+                  normalSkills.map((s) => {
+                    const checked = selectedSkillSet.has(s.id);
+                    const blocked = !s.enabled && !checked;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        role="checkbox"
+                        aria-checked={checked}
+                        disabled={blocked}
+                        className={cx('pick-row', checked && 'is-checked', !s.enabled && 'is-global-off', blocked && 'is-blocked')}
+                        title={blocked ? '该 Skill 已在全局停用，无法为新 Agent 勾选' : s.description}
+                        onClick={() => toggleSkill(s)}
+                      >
+                        <span className={cx('pick-check', checked && 'is-checked')} aria-hidden="true">
+                          {checked && <Check size={12} strokeWidth={3} />}
+                        </span>
+                        <span className="pick-row-main">
+                          <span className="pick-row-title">
+                            <span className="pick-name mono">{s.name}</span>
+                            {!s.enabled && (
+                              <Badge variant="outline" className="pick-badge">
+                                全局已停用
+                              </Badge>
+                            )}
+                            {checked && s.enabled && (
+                              <Badge variant="success" className="pick-badge">
+                                已选
+                              </Badge>
+                            )}
+                          </span>
+                          {s.description && <span className="pick-row-desc">{s.description}</span>}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </>
           )}
           <div className="pick-count">
-            <Sparkles size={12} aria-hidden="true" /> 已选 {selectedSkillIds.length} / 全局启用 {enabledSkills.length} / 共 {skills.length}
+            <Sparkles size={12} aria-hidden="true" /> 已选 {selectedSkillIds.filter((id) => !publicSkillSet.has(id)).length} 个普通 Skill / 普通启用 {enabledSkills.length} 个 / 公共自动下发 {enabledPublicCount} 个
           </div>
         </Field>
 

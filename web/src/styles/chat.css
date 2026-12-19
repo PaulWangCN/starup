@@ -230,6 +230,16 @@
   min-width: 0;
 }
 
+.ws-group-empty {
+  margin: 2px 4px 3px 13px;
+  padding: 7px 9px;
+  border-left: 1px dashed var(--border-strong);
+  border-radius: 0 6px 6px 0;
+  color: var(--text-4);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
 .session-row {
   position: relative;
   display: flex;
@@ -280,6 +290,34 @@
   transition: color var(--t-fast);
 }
 
+.session-title-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.session-title-line .session-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.session-kind {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px 1px 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 550;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+}
+
 .session-row:hover .session-title {
   color: var(--text);
 }
@@ -315,6 +353,21 @@
 .session-running .pulse-dot {
   width: 5px;
   height: 5px;
+}
+
+.session-task-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.session-task-dot {
+  flex-shrink: 0;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
 }
 
 .session-row-actions {

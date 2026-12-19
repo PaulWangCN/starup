@@ -21,6 +21,7 @@ import type {
   Session,
   SettingsInfo,
   Skill,
+  SkillScope,
   StopResponse,
   TaskHistoryEntry,
   TaskStatus,
@@ -150,6 +151,18 @@ export interface AgentPayload {
   mcpServerIds?: string[];
 }
 
+export interface SkillPayload {
+  name: string;
+  description: string;
+  version?: string;
+  body: string;
+  scope?: SkillScope;
+}
+
+export interface SkillCreatePayload extends SkillPayload {
+  id: string;
+}
+
 export interface McpPayload {
   name?: string;
   transport?: McpTransport;
@@ -245,6 +258,9 @@ export const api = {
 
   // ---------- Skills ----------
   listSkills: () => request<{ skills: Skill[] }>('GET', '/skills'),
+  createSkill: (body: SkillCreatePayload) => request<{ skill: Skill }>('POST', '/skills', body),
+  updateSkill: (id: string, body: SkillPayload) =>
+    request<{ skill: Skill }>('PUT', `/skills/${enc(id)}`, body),
   toggleSkill: (id: string, enabled: boolean) =>
     request<{ skill: Skill }>('PUT', `/skills/${enc(id)}/toggle`, { enabled }),
   deleteSkill: (id: string) => request<{ ok: boolean; id: string; name: string }>('DELETE', `/skills/${enc(id)}`),

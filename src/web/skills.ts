@@ -1,8 +1,22 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import { v4 as uuid } from 'uuid';
 import * as yaml from 'yaml';
 import { WebStore } from './store';
-import { BadRequestError, NotFoundError, Skill } from './types';
+import { BadRequestError, ConflictError, NotFoundError, Skill, SkillScope } from './types';
+
+const SKILL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+interface ScannedSkill {
+  id: string;
+  name: string;
+  description: string;
+  version?: string;
+  path: string;
+  content: string;
+  body: string;
+  frontmatter: Record<string, any>;
+}
 
 function readTextSafe(file: string): string {
   try {
@@ -26,6 +40,10 @@ function parseFrontmatter(raw: string): { data: Record<string, any>; body: strin
   return { data, body: text.slice(m[0].length) };
 }
 
+function normalizeBody(text: string): string {
+  return text.replace(/^\r?\n+/, '').replace(/\r\n/g, '\n').trim();
+}
+
 function firstMeaningfulLine(body: string): string {
   for (const line of body.split(/\r?\n/)) {
     const t = line.trim();
@@ -41,7 +59,7 @@ function stringifyDescription(v: unknown): string {
   return '';
 }
 
-function scanSkillDirs(dataDir: string): Array<{ id: string; name: string; description: string; version?: string; path: string; content: string }> {
+function scanSkillDirs(dataDir: string): ScannedSkill[] {
   const root = path.join(dataDir, 'skills');
   let entries: fs.Dirent[];
   try {
@@ -49,7 +67,7 @@ function scanSkillDirs(dataDir: string): Array<{ id: string; name: string; descr
   } catch {
     return [];
   }
-  const out: Array<{ id: string; name: string; description: string; version?: string; path: string; content: string }> = [];
+  const out: ScannedSkill[] = [];
   for (const ent of entries) {
     if (!ent.isDirectory() && !ent.isSymbolicLink()) continue;
     const dir = path.join(root, ent.name);
@@ -67,14 +85,19 @@ function scanSkillDirs(dataDir: string): Array<{ id: string; name: string; descr
     let description = '';
     let version: string | undefined;
     let content = '';
+    let body = '';
+    let frontmatter: Record<string, any> = {};
     let ok = false;
     if (fs.existsSync(skillFile)) {
       const raw = readTextSafe(skillFile);
-      const { data, body } = parseFrontmatter(raw);
+      const parsed = parseFrontmatter(raw);
+      const data = parsed.data;
       name = typeof data.name === 'string' && data.name.trim() ? data.name.trim() : ent.name;
       description = stringifyDescription(data.description);
       if (data.version !== undefined && data.version !== null) version = String(data.version);
       content = raw.trim();
+      body = normalizeBody(parsed.body);
+      frontmatter = data;
       if (!description) description = firstMeaningfulLine(body);
       ok = true;
     } else if (fs.existsSync(manifestFile)) {
@@ -85,11 +108,13 @@ function scanSkillDirs(dataDir: string): Array<{ id: string; name: string; descr
       description = stringifyDescription(parsed.description);
       if (parsed.version !== undefined && parsed.version !== null) version = String(parsed.version);
       content = (fs.existsSync(promptFile) ? readTextSafe(promptFile) : raw).trim();
+      body = content;
+      frontmatter = parsed;
       if (!description) description = firstMeaningfulLine(content);
       ok = true;
     }
     if (!ok) continue;
-    out.push({ id: ent.name, name, description, ...(version ? { version } : {}), path: dir, content });
+    out.push({ id: ent.name, name, description, ...(version ? { version } : {}), path: dir, content, body, frontmatter });
   }
   out.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
   return out;
@@ -97,9 +122,22 @@ function scanSkillDirs(dataDir: string): Array<{ id: string; name: string; descr
 
 export function listSkills(store: WebStore, dataDir: string = store.dataDir): Skill[] {
   const overrides = store.getSkillSettings();
+  const scopes = store.getSkillScopes();
   return scanSkillDirs(dataDir).map((s) => {
     const enabled = overrides.has(s.id) ? !!overrides.get(s.id) : true;
-    return { ...s, enabled, effective: enabled };
+    const scope: SkillScope = scopes.get(s.id) ?? 'normal';
+    return {
+      id: s.id,
+      name: s.name,
+      description: s.description,
+      ...(s.version ? { version: s.version } : {}),
+      path: s.path,
+      content: s.content,
+      body: s.body,
+      scope,
+      enabled,
+      effective: enabled,
+    };
   });
 }
 
@@ -107,6 +145,144 @@ export function setSkillEnabled(store: WebStore, dataDir: string, skillId: strin
   const found = scanSkillDirs(dataDir).find((s) => s.id === skillId);
   if (!found) throw new NotFoundError('Skill 不存在');
   store.setSkillEnabled(skillId, enabled);
+  return listSkills(store, dataDir).find((s) => s.id === skillId) as Skill;
+}
+
+function requireString(v: unknown, label: string): string {
+  if (typeof v !== 'string') throw new BadRequestError(`${label}必须是字符串`);
+  return v;
+}
+
+function validateName(v: unknown): string {
+  const name = requireString(v, 'Skill 名称').trim();
+  if (!name) throw new BadRequestError('请填写 Skill 名称');
+  if (name.length > 120) throw new BadRequestError('Skill 名称最多 120 个字符');
+  if (/[\r\n]/.test(name)) throw new BadRequestError('Skill 名称不能包含换行');
+  return name;
+}
+
+function validateDescription(v: unknown): string {
+  const description = requireString(v, 'Skill 描述').trim();
+  if (!description) throw new BadRequestError('请填写 Skill 描述');
+  if (description.length > 2000) throw new BadRequestError('Skill 描述最多 2000 个字符');
+  return description;
+}
+
+function validateVersion(v: unknown): string {
+  if (v === undefined || v === null) return '';
+  const version = requireString(v, '版本').trim();
+  if (version.length > 30) throw new BadRequestError('版本最多 30 个字符');
+  if (/[\r\n]/.test(version)) throw new BadRequestError('版本不能包含换行');
+  return version;
+}
+
+function validateBody(v: unknown): string {
+  const body = requireString(v, 'Skill 正文').replace(/\r\n/g, '\n').trim();
+  if (!body) throw new BadRequestError('请填写 Skill 正文');
+  if (body.length > 200000) throw new BadRequestError('Skill 正文最多 200000 个字符');
+  return body;
+}
+
+function validateScope(v: unknown, fallback: SkillScope): SkillScope {
+  if (v === undefined || v === null) return fallback;
+  if (v !== 'public' && v !== 'normal') throw new BadRequestError('Skill 分类只能是 public（公共）或 normal（普通）');
+  return v;
+}
+
+function serializeSkill(frontmatter: Record<string, any>, body: string): string {
+  const front = yaml.stringify(frontmatter).trimEnd();
+  return `---\n${front}\n---\n\n${body}\n`;
+}
+
+/** 新建 Skill：在受管 dataDir/skills/<id>/ 下写入 SKILL.md，并默认全局启用。 */
+export function createSkill(store: WebStore, dataDir: string, input: any): Skill {
+  const rawId = typeof input?.id === 'string' ? input.id.trim() : '';
+  if (!rawId) throw new BadRequestError('请填写 Skill ID');
+  if (!SKILL_ID_RE.test(rawId)) {
+    throw new BadRequestError('Skill ID 仅支持小写字母、数字、连字符（-）和下划线（_），需以字母或数字开头，最长 64 个字符');
+  }
+  const id = rawId;
+  const name = validateName(input?.name);
+  const description = validateDescription(input?.description);
+  const version = validateVersion(input?.version);
+  const body = validateBody(input?.body);
+  const scope = validateScope(input?.scope, 'normal');
+
+  const root = path.resolve(dataDir, 'skills');
+  const target = path.join(root, id);
+  if (fs.existsSync(target)) throw new ConflictError(`Skill ID 已存在：${id}`);
+  fs.mkdirSync(root, { recursive: true });
+  try {
+    fs.mkdirSync(target);
+  } catch (err: any) {
+    if (err && err.code === 'EEXIST') throw new ConflictError(`Skill ID 已存在：${id}`);
+    throw err;
+  }
+  try {
+    const frontmatter: Record<string, any> = { name, description, ...(version ? { version } : {}) };
+    fs.writeFileSync(path.join(target, 'SKILL.md'), serializeSkill(frontmatter, body), { encoding: 'utf8', flag: 'wx' });
+    store.setSkillScope(id, scope);
+  } catch (err) {
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup failure
+    }
+    try {
+      store.deleteSkillOverride(id);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
+  return listSkills(store, dataDir).find((s) => s.id === id) as Skill;
+}
+
+/**
+ * 手动编辑 Skill：元数据与正文一起写回 SKILL.md（保留旧 frontmatter 中未知字段）。
+ * scope 可同时修改；普通 → 公共时摘掉 Agent 中的显式勾选引用（公共由全局开关动态下发）。
+ */
+export function updateSkill(store: WebStore, dataDir: string, skillId: string, input: any): Skill {
+  const found = scanSkillDirs(dataDir).find((s) => s.id === skillId);
+  if (!found) throw new NotFoundError('Skill 不存在');
+  const current = listSkills(store, dataDir).find((s) => s.id === skillId) as Skill;
+  const name = input?.name !== undefined ? validateName(input.name) : current.name;
+  const description = input?.description !== undefined ? validateDescription(input.description) : current.description;
+  const version = input?.version !== undefined ? validateVersion(input.version) : current.version || '';
+  const body = input?.body !== undefined ? validateBody(input.body) : validateBody(current.body);
+  const scope = validateScope(input?.scope, current.scope);
+
+  const extra: Record<string, any> = { ...found.frontmatter };
+  delete extra.name;
+  delete extra.description;
+  delete extra.version;
+  const frontmatter: Record<string, any> = {
+    name,
+    description,
+    ...(version ? { version } : {}),
+    ...extra,
+  };
+  const target = path.join(found.path, 'SKILL.md');
+  const tmp = path.join(found.path, `.SKILL.md.${uuid()}.tmp`);
+  try {
+    fs.writeFileSync(tmp, serializeSkill(frontmatter, body), 'utf8');
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
+  store.setSkillScope(skillId, scope);
+  if (scope === 'public') {
+    const now = Date.now();
+    for (const a of store.listAgentRows()) {
+      if (!a.skillIds.includes(skillId)) continue;
+      store.updateAgent({ ...a, skillIds: a.skillIds.filter((id) => id !== skillId), updatedAt: now });
+    }
+  }
   return listSkills(store, dataDir).find((s) => s.id === skillId) as Skill;
 }
 
@@ -136,14 +312,14 @@ export function deleteSkill(
   return { ok: true, id: skillId, name: found.name };
 }
 
-/** 给 Agent 提示词/load_skill 工具用：仅返回“全局启用 ∩ agent 已分配”的 skills。 */
+/** 给 Agent 提示词/load_skill 工具用：全局启用的公共 Skills ∪（全局启用 ∩ Agent 已勾选的普通 Skills）。 */
 export function assignedEffectiveSkills(store: WebStore, cwd: string, allSkills: Skill[], agentSkillIds: string[]): Skill[] {
   const set = new Set(agentSkillIds);
-  return allSkills.filter((s) => s.effective && set.has(s.id));
+  return allSkills.filter((s) => s.effective && (s.scope === 'public' || set.has(s.id)));
 }
 
 export function formatSkillDirectory(skills: Skill[]): string {
-  if (skills.length === 0) return '（当前 Agent 没有被分配可用的 Skills）';
+  if (skills.length === 0) return '（当前 Agent 没有可用的 Skills）';
   return skills
     .map((s) => `- id: ${s.id} | 名称: ${s.name} | 说明: ${s.description || '（无描述）'}`)
     .join('\n');

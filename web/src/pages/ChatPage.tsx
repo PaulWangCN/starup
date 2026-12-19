@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
-import type { Agent, Session, Workspace } from '../types';
+import { TASK_STATUS_MAP, type Agent, type Session, type Workspace } from '../types';
 import { ChatPanel } from '../components/chat/ChatPanel';
 import { CreateSessionModal } from '../components/chat/CreateSessionModal';
 import { WorkspaceModal } from '../components/workspaces/WorkspaceModal';
@@ -22,7 +22,7 @@ import { Button, ConfirmDialog, ErrorBanner, IconButton, Input, Modal, Spinner }
 import { useProviders } from '../hooks/useProviders';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
-import { relativeTime } from '../lib/format';
+import { relativeTime, statusLabel } from '../lib/format';
 import { navigate } from '../router';
 
 interface SessionGroup {
@@ -96,7 +96,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const refreshSessions = useCallback(async () => {
     const reqId = ++listReqRef.current;
     try {
-      const [sessRes, wsRes] = await Promise.all([api.listSessions({ kind: 'chat' }), api.getWorkspaces()]);
+      // 侧栏展示每个工作区目录下的全部会话（普通对话 + 看板任务）
+      const [sessRes, wsRes] = await Promise.all([api.listSessions(), api.getWorkspaces()]);
       if (reqId !== listReqRef.current) return;
       setSessions(sessRes.sessions);
       setWorkspaces(wsRes.workspaces);
@@ -141,7 +142,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   );
   useInvalidate(['agents'], () => void refreshAgents(), 400);
 
-  // 路由切换时同步当前会话（可能是任务会话，不在侧栏）
+  // 路由切换时同步当前会话（可能列表尚未刷新，先拉取会话详情兜底）
   useEffect(() => {
     setCurrent(null);
     if (!sessionId) return;
@@ -167,12 +168,10 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
 
   const handleSessionUpdated = useCallback((s: Session) => {
     setCurrent(s);
-    if (s.kind === 'chat') {
-      setSessions((prev) => {
-        const exists = prev.some((x) => x.id === s.id);
-        return exists ? prev.map((x) => (x.id === s.id ? s : x)) : prev;
-      });
-    }
+    setSessions((prev) => {
+      const exists = prev.some((x) => x.id === s.id);
+      return exists ? prev.map((x) => (x.id === s.id ? s : x)) : [s, ...prev];
+    });
   }, []);
 
   // 删除/重命名后侧栏排序以服务端为准：简单重新拉取
@@ -192,8 +191,9 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     const out: SessionGroup[] = [];
     const wsMap = new Map(workspaces.map((w) => [w.id, w]));
     for (const ws of workspaces) {
-      const list = byWs.get(ws.id);
-      if (!list || list.length === 0) continue;
+      const list = byWs.get(ws.id) ?? [];
+      // 有搜索词时只保留命中的目录；无搜索时始终列出全部工作区目录（含空目录）
+      if (q && list.length === 0) continue;
       list.sort((a, b) => (b.lastMessageAt || b.updatedAt) - (a.lastMessageAt || a.updatedAt));
       out.push({ workspaceId: ws.id, name: ws.name, path: ws.path, color: ws.color, sessions: list });
       byWs.delete(ws.id);
@@ -269,7 +269,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       if (current?.id === res.session.id) {
         setCurrent((prev) => (prev ? { ...prev, title: res.session.title } : prev));
       }
-      toast.success('已重命名对话');
+      toast.success(renameTarget.kind === 'task' ? '已重命名任务' : '已重命名对话');
       setRenameTarget(null);
     } catch (e) {
       const msg = errMsg(e, '重命名失败');
@@ -292,7 +292,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     setDeleteError(null);
     try {
       const res = await api.deleteSession(deleteTarget.id);
-      toast.success(res.message || '已删除对话');
+      toast.success(res.message || (deleteTarget.kind === 'task' ? '已删除任务' : '已删除对话'));
       const wasCurrent = current?.id === deleteTarget.id || sessionId === deleteTarget.id;
       setSessions((prev) => prev.filter((s) => s.id !== deleteTarget.id));
       setDeleteTarget(null);
@@ -302,7 +302,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       }
       void refreshSessions();
     } catch (e) {
-      const msg = errMsg(e, '删除对话失败');
+      const msg = errMsg(e, deleteTarget.kind === 'task' ? '删除任务失败' : '删除对话失败');
       setDeleteError(msg);
       toast.error(msg);
     } finally {
@@ -319,7 +319,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         <div className="chat-sidebar-head">
           <div className="chat-sidebar-title-row">
             <h1 className="chat-sidebar-title">对话</h1>
-            <span className="count-chip" title="普通对话总数">
+            <span className="count-chip" title="会话总数（含看板任务）">
               {totalCount}
             </span>
           </div>
@@ -332,8 +332,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               ref={searchRef}
               className="search-input"
               value={search}
-              placeholder="搜索对话标题…"
-              aria-label="搜索对话标题"
+              placeholder="搜索会话标题…"
+              aria-label="搜索会话标题"
               spellCheck={false}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -369,7 +369,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               {searchActive ? (
                 <>
                   <Search size={18} aria-hidden="true" />
-                  <p>没有匹配「{search.trim()}」的对话</p>
+                  <p>没有匹配「{search.trim()}」的会话</p>
                   <button type="button" className="link-btn" onClick={() => setSearch('')}>
                     清空搜索
                   </button>
@@ -377,8 +377,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               ) : (
                 <>
                   <MessageSquare size={20} aria-hidden="true" />
-                  <p>还没有对话</p>
-                  <span>点击上方「新建对话」开始。</span>
+                  <p>还没有工作区或会话</p>
+                  <span>先添加工作区，再点击上方「新建对话」；看板任务也会出现在这里。</span>
                 </>
               )}
             </div>
@@ -405,45 +405,83 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                   </button>
                   {!isCollapsed && (
                     <div className="ws-group-items">
-                      {g.sessions.map((s) => {
-                        const active = sessionId === s.id;
-                        return (
-                          <div key={s.id} className={cx('session-row', active && 'is-active')}>
-                            <button
-                              type="button"
-                              className="session-main"
-                              aria-current={active ? 'page' : undefined}
-                              title={s.title}
-                              onClick={() => navigate(`/chat/${encodeURIComponent(s.id)}`)}
-                            >
-                              <span className="session-title">{s.title || '未命名对话'}</span>
-                              <span className="session-meta">
-                                <span className="session-time">{relativeTime(s.lastMessageAt || s.updatedAt)}</span>
-                                {s.running && (
-                                  <span className="session-running">
-                                    <span className="pulse-dot" aria-hidden="true" /> 执行中
+                      {g.sessions.length === 0 ? (
+                        <div className="ws-group-empty">暂无会话</div>
+                      ) : (
+                        g.sessions.map((s) => {
+                          const active = sessionId === s.id;
+                          const isTask = s.kind === 'task';
+                          const taskStatus = isTask && s.task ? s.task.status : null;
+                          const taskMeta = taskStatus ? TASK_STATUS_MAP[taskStatus] : null;
+                          const noun = isTask ? '任务' : '对话';
+                          return (
+                            <div key={s.id} className={cx('session-row', active && 'is-active')}>
+                              <button
+                                type="button"
+                                className="session-main"
+                                aria-current={active ? 'page' : undefined}
+                                title={
+                                  isTask && taskMeta
+                                    ? `${s.title}（看板任务 · ${taskMeta.label}）`
+                                    : s.title
+                                }
+                                onClick={() => navigate(`/chat/${encodeURIComponent(s.id)}`)}
+                              >
+                                <span className="session-title-line">
+                                  {isTask && (
+                                    <span className="session-kind" title="来自看板的任务会话">
+                                      <SquareKanban size={11} aria-hidden="true" />
+                                      任务
+                                    </span>
+                                  )}
+                                  <span className="session-title">
+                                    {s.title || (isTask ? '未命名任务' : '未命名对话')}
                                   </span>
-                                )}
-                              </span>
-                            </button>
-                            <div className="session-row-actions">
-                              <IconButton
-                                label="重命名对话"
-                                size="sm"
-                                icon={<Pencil size={13} />}
-                                onClick={() => openRename(s)}
-                              />
-                              <IconButton
-                                label="删除对话"
-                                size="sm"
-                                variant="danger-ghost"
-                                icon={<Trash2 size={13} />}
-                                onClick={() => openDelete(s)}
-                              />
+                                </span>
+                                <span className="session-meta">
+                                  <span className="session-time">
+                                    {relativeTime(s.lastMessageAt || s.updatedAt)}
+                                  </span>
+                                  {taskStatus && taskMeta && (
+                                    <span
+                                      className="session-task-status"
+                                      style={{ color: taskMeta.color }}
+                                      title={`看板状态：${taskMeta.label}`}
+                                    >
+                                      <span
+                                        className="session-task-dot"
+                                        style={{ background: taskMeta.color }}
+                                        aria-hidden="true"
+                                      />
+                                      {statusLabel(taskStatus)}
+                                    </span>
+                                  )}
+                                  {s.running && (
+                                    <span className="session-running">
+                                      <span className="pulse-dot" aria-hidden="true" /> 执行中
+                                    </span>
+                                  )}
+                                </span>
+                              </button>
+                              <div className="session-row-actions">
+                                <IconButton
+                                  label={`重命名${noun}`}
+                                  size="sm"
+                                  icon={<Pencil size={13} />}
+                                  onClick={() => openRename(s)}
+                                />
+                                <IconButton
+                                  label={`删除${noun}`}
+                                  size="sm"
+                                  variant="danger-ghost"
+                                  icon={<Trash2 size={13} />}
+                                  onClick={() => openDelete(s)}
+                                />
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })
+                      )}
                     </div>
                   )}
                 </section>
@@ -539,7 +577,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         onClose={() => {
           if (!renaming) setRenameTarget(null);
         }}
-        title="重命名对话"
+        title={renameTarget?.kind === 'task' ? '重命名任务' : '重命名对话'}
         width={420}
         footer={
           <>
@@ -557,7 +595,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
             <Input
               value={renameValue}
               maxLength={120}
-              placeholder="输入对话标题"
+              placeholder={renameTarget?.kind === 'task' ? '输入任务标题' : '输入对话标题'}
               invalid={!!renameError}
               data-autofocus
               onChange={(e) => {
@@ -577,13 +615,15 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
 
       <ConfirmDialog
         open={!!deleteTarget}
-        title="删除对话"
+        title={deleteTarget?.kind === 'task' ? '删除任务' : '删除对话'}
         description={
           deleteTarget
-            ? `将删除对话「${deleteTarget.title}」及其全部消息记录。若有独立 worktree，磁盘上的 worktree 目录与分支会保留，可在设置页清理。此操作不可撤销。`
+            ? deleteTarget.kind === 'task'
+              ? `将删除任务「${deleteTarget.title}」及其全部消息记录，并从看板移除该任务。若有独立 worktree，磁盘上的 worktree 目录与分支会保留，可在设置页清理。此操作不可撤销。`
+              : `将删除对话「${deleteTarget.title}」及其全部消息记录。若有独立 worktree，磁盘上的 worktree 目录与分支会保留，可在设置页清理。此操作不可撤销。`
             : undefined
         }
-        confirmLabel="删除对话"
+        confirmLabel={deleteTarget?.kind === 'task' ? '删除任务' : '删除对话'}
         danger
         loading={deleting}
         error={deleteError}
