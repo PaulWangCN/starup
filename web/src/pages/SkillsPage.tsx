@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   BookOpen,
   ChevronRight,
   Copy,
@@ -39,13 +40,22 @@ type SkillTab = 'all' | 'public' | 'normal';
 const TABS: Array<{ id: SkillTab; label: string }> = [
   { id: 'all', label: '全部' },
   { id: 'public', label: '公共 Skills' },
-  { id: 'normal', label: '普通 Skills' },
+  { id: 'normal', label: '私有 Skills' },
 ];
 
 const SCOPE_META = {
   public: { label: '公共', icon: <Globe2 size={11} aria-hidden="true" /> },
-  normal: { label: '普通', icon: <Layers size={11} aria-hidden="true" /> },
+  normal: { label: '私有', icon: <Layers size={11} aria-hidden="true" /> },
 } as const;
+
+function formatLastUsed(ts: number | null, short = false): string {
+  if (!ts) return '从未调用';
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const date = `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return short && d.getFullYear() === new Date().getFullYear() ? `${date} ${time}` : `${d.getFullYear()}-${date} ${time}`;
+}
 
 export function SkillsPage() {
   const toast = useToast();
@@ -107,6 +117,7 @@ export function SkillsPage() {
   const publicSkills = useMemo(() => skills.filter((s) => s.scope === 'public'), [skills]);
   const normalSkills = useMemo(() => skills.filter((s) => s.scope !== 'public'), [skills]);
   const enabledCount = useMemo(() => skills.filter((s) => s.enabled).length, [skills]);
+  const totalCalls = useMemo(() => skills.reduce((sum, s) => sum + (s.callCount || 0), 0), [skills]);
   const publicEnabled = useMemo(() => publicSkills.filter((s) => s.enabled).length, [publicSkills]);
   const normalEnabled = useMemo(() => normalSkills.filter((s) => s.enabled).length, [normalSkills]);
   const selected = useMemo(() => skills.find((s) => s.id === selectedId) ?? null, [skills, selectedId]);
@@ -146,7 +157,7 @@ export function SkillsPage() {
     try {
       const res = await api.toggleSkill(skill.id, next);
       setSkills((list) => list.map((s) => (s.id === res.skill.id ? res.skill : s)));
-      const kind = skill.scope === 'public' ? '公共 Skill' : '普通 Skill';
+      const kind = skill.scope === 'public' ? '公共 Skill' : '私有 Skill';
       toast.success(
         next
           ? skill.scope === 'public'
@@ -224,7 +235,7 @@ export function SkillsPage() {
   };
 
   const q = query.trim();
-  const tabLabel = tab === 'public' ? '公共 Skills' : tab === 'normal' ? '普通 Skills' : 'Skills';
+  const tabLabel = tab === 'public' ? '公共 Skills' : tab === 'normal' ? '私有 Skills' : 'Skills';
 
   const tabDescription =
     tab === 'public' ? (
@@ -238,14 +249,14 @@ export function SkillsPage() {
       <>
         <Layers size={13} aria-hidden="true" />
         <span>
-          普通 Skill 需要在 Agent 中<strong>勾选且全局启用</strong>时才生效；新建 Agent 默认勾选全部已启用的普通 Skill。
+          私有 Skill 需要在 Agent 中<strong>勾选且全局启用</strong>时才生效；新建 Agent 默认勾选全部已启用的私有 Skill。
         </span>
       </>
     ) : (
       <>
         <Sparkles size={13} aria-hidden="true" />
         <span>
-          公共 Skill 全局启用后自动下发到全部 Agent；普通 Skill 按需分配给 Agent。两类 Skill 都支持一键启停、创建与手动编辑。
+          公共 Skill 全局启用后自动下发到全部 Agent；私有 Skill 按需分配给 Agent。两类 Skill 都支持一键启停、创建与手动编辑。
         </span>
       </>
     );
@@ -262,11 +273,12 @@ export function SkillsPage() {
             {!loading && (
               <span className="count-chip">
                 共 {skills.length} 个 · 已启用 {enabledCount}
+                {' '}· 累计调用 {totalCalls.toLocaleString()}
               </span>
             )}
           </div>
           <p className="page-desc">
-            管理本机的 SKILL.md 技能：查看内容与位置、新建或手动编辑、一键启停与删除。禁用后模型完全不可见、不可调用；删除会移除整个 Skill 目录，不可恢复。
+            管理本机的 SKILL.md 技能：查看内容与位置、调用次数、新建或手动编辑、一键启停与删除。禁用后模型完全不可见、不可调用；删除会移除整个 Skill 目录，不可恢复。
           </p>
         </div>
         <div className="page-head-actions">
@@ -330,7 +342,7 @@ export function SkillsPage() {
           </span>
           <span className="skills-scope-chip">
             <Layers size={12} aria-hidden="true" />
-            普通 <strong>{normalEnabled}</strong> / {normalSkills.length} 已启用
+            私有 <strong>{normalEnabled}</strong> / {normalSkills.length} 已启用
           </span>
         </div>
       </div>
@@ -358,7 +370,7 @@ export function SkillsPage() {
           <EmptyState
             icon={<BookOpen size={26} />}
             title="还没有 Skills"
-            description="点击「新建 Skill」创建第一个技能，或把包含 SKILL.md 的目录放入数据目录的 skills/ 后刷新。新建时可选择作为公共 Skill（自动下发）或普通 Skill（按需分配给 Agent），之后可随时手动编辑正文。"
+            description="点击「新建 Skill」创建第一个技能，或把包含 SKILL.md 的目录放入数据目录的 skills/ 后刷新。新建时可选择作为公共 Skill（自动下发）或私有 Skill（按需分配给 Agent），之后可随时手动编辑正文。"
             action={
               <div className="skills-empty-actions">
                 <Button variant="primary" icon={<Plus size={14} />} onClick={openCreate}>
@@ -395,14 +407,14 @@ export function SkillsPage() {
             <EmptyState
               icon={<Globe2 size={26} />}
               title="还没有公共 Skills"
-              description="把普通 Skill 的分类改为「公共」，或在新建时选择公共分类；全局启用后即可自动下发到全部 Agent。"
+              description="把私有 Skill 的分类改为「公共」，或在新建时选择公共分类；全局启用后即可自动下发到全部 Agent。"
               action={
                 <div className="skills-empty-actions">
                   <Button variant="primary" icon={<Plus size={14} />} onClick={openCreate}>
                     新建公共 Skill
                   </Button>
                   <Button variant="ghost" onClick={() => setTab('normal')}>
-                    查看普通 Skills
+                    查看私有 Skills
                   </Button>
                 </div>
               }
@@ -410,12 +422,12 @@ export function SkillsPage() {
           ) : (
             <EmptyState
               icon={<Layers size={26} />}
-              title="还没有普通 Skills"
-              description="新建一个普通 Skill 后，在 Agent 中勾选并保持全局启用即可生效。"
+              title="还没有私有 Skills"
+              description="新建一个私有 Skill 后，在 Agent 中勾选并保持全局启用即可生效。"
               action={
                 <div className="skills-empty-actions">
                   <Button variant="primary" icon={<Plus size={14} />} onClick={openCreate}>
-                    新建普通 Skill
+                    新建私有 Skill
                   </Button>
                   <Button variant="ghost" onClick={() => setTab('public')}>
                     查看公共 Skills
@@ -469,6 +481,13 @@ export function SkillsPage() {
                             v{s.version.replace(/^v/i, '')}
                           </span>
                         )}
+                        <span
+                          className={cx('skill-usage-chip', s.callCount > 0 && 'is-used')}
+                          title={`最近调用：${formatLastUsed(s.lastUsedAt)}`}
+                        >
+                          <Activity size={11} aria-hidden="true" />
+                          调用 {s.callCount.toLocaleString()}
+                        </span>
                       </span>
                       <span className={cx('skill-desc', !s.description && 'is-empty')}>
                         {s.description || '（未填写 description）'}
@@ -518,7 +537,7 @@ export function SkillsPage() {
           selected
             ? selected.scope === 'public'
               ? '公共 Skill · 自动下发到全部 Agent'
-              : '普通 Skill · 在 Agent 中按需分配'
+              : '私有 Skill · 在 Agent 中按需分配'
             : 'Skill 详情'
         }
         ariaLabel={selected ? `Skill ${selected.name} 详情` : 'Skill 详情'}
@@ -586,7 +605,7 @@ export function SkillsPage() {
                     variant={selected.scope === 'public' ? 'accent' : 'neutral'}
                     icon={SCOPE_META[selected.scope]?.icon}
                   >
-                    {SCOPE_META[selected.scope]?.label ?? '普通'} Skill
+                    {SCOPE_META[selected.scope]?.label ?? '私有'} Skill
                   </Badge>
                   <Badge variant={selected.enabled ? 'success' : 'neutral'} dot>
                     {selected.enabled ? '已启用' : '已停用'}
@@ -605,7 +624,7 @@ export function SkillsPage() {
                 <dd>
                   {selected.scope === 'public'
                     ? '公共 Skill：全局启用时自动下发到全部 Agent，无需在 Agent 中勾选。'
-                    : '普通 Skill：在 Agent 中勾选且全局启用时才会加载到该 Agent。'}
+                    : '私有 Skill：在 Agent 中勾选且全局启用时才会加载到该 Agent。'}
                 </dd>
               </div>
               <div className="skill-meta-row">
@@ -623,6 +642,13 @@ export function SkillsPage() {
               <div className="skill-meta-row">
                 <dt>版本</dt>
                 <dd className="mono">{selected.version || '未标注'}</dd>
+              </div>
+              <div className="skill-meta-row">
+                <dt>调用次数</dt>
+                <dd>
+                  <strong className="skill-usage-count">{selected.callCount.toLocaleString()}</strong> 次
+                  <span className="skill-usage-last"> · 最近调用：{formatLastUsed(selected.lastUsedAt)}</span>
+                </dd>
               </div>
               <div className="skill-meta-row">
                 <dt>ID</dt>
@@ -658,7 +684,8 @@ export function SkillsPage() {
               <Sparkles size={14} aria-hidden="true" />
               <span>
                 启停开关只保存到数据库覆盖层，不修改磁盘文件；「编辑」会直接更新该目录下的{' '}
-                <code className="mono">SKILL.md</code>，保存后立即生效。删除会永久移除整个 Skill 目录。
+                <code className="mono">SKILL.md</code>，保存后立即生效。每次 Agent 成功通过{' '}
+                <code className="mono">load_skill</code> 读取正文记 1 次调用；删除会永久移除整个 Skill 目录及其统计。
               </span>
             </div>
 
@@ -736,7 +763,7 @@ export function SkillsPage() {
               </div>
               <div className="kv-row">
                 <span className="kv-key">分类</span>
-                <span className="kv-val">{deleting.scope === 'public' ? '公共 Skill' : '普通 Skill'}</span>
+                <span className="kv-val">{deleting.scope === 'public' ? '公共 Skill' : '私有 Skill'}</span>
               </div>
               <div className="kv-row">
                 <span className="kv-key">路径</span>

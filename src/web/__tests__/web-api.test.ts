@@ -368,7 +368,7 @@ test('Skills 删除：移除目录、清理启停覆盖层与 Agent 引用，且
   expect(fs.existsSync(path.join(outsideDir, 'keep.txt'))).toBe(true);
 });
 
-test('Skills 创建、手动编辑与公共 / 普通分类下发', async () => {
+test('Skills 创建、手动编辑与公共 / 私有分类下发', async () => {
   // 参数校验：缺少 ID 或非法 ID 不落盘
   expect((await api('POST', '/skills', { name: '缺 ID', description: 'd', body: 'b' })).status).toBe(400);
   expect((await api('POST', '/skills', { id: '../escape', name: '坏', description: 'd', body: 'b' })).status).toBe(400);
@@ -390,6 +390,8 @@ test('Skills 创建、手动编辑与公共 / 普通分类下发', async () => {
     scope: 'normal',
     enabled: true,
     effective: true,
+    callCount: 0,
+    lastUsedAt: null,
   });
   expect(created.data.skill.body).toContain('请按步骤执行');
   const csFile = path.join(dataDir, 'skills', 'created-skill', 'SKILL.md');
@@ -448,7 +450,7 @@ test('Skills 创建、手动编辑与公共 / 普通分类下发', async () => {
   expect(rejectOff.status).toBe(400);
   await api('PUT', '/skills/created-skill/toggle', { enabled: true });
 
-  // 公共 → 普通：不再自动下发，需要到 Agent 中勾选；重新勾选后恢复
+  // 公共 → 私有：不再自动下发，需要到 Agent 中勾选；重新勾选后恢复
   const toNormal = await api('PUT', '/skills/created-skill', { scope: 'normal' });
   expect(toNormal.status).toBe(200);
   expect(toNormal.data.skill.scope).toBe('normal');
@@ -461,12 +463,37 @@ test('Skills 创建、手动编辑与公共 / 普通分类下发', async () => {
   effective = assignedEffectiveSkills(store, dataDir, listSkills(store), getAgent(store, aid).skillIds);
   expect(effective.map((s: any) => s.id)).toEqual(['created-skill']);
 
-  // 普通 → 公共：摘掉各 Agent 的显式勾选，并改为统一自动下发
+  // 私有 → 公共：摘掉各 Agent 的显式勾选，并改为统一自动下发
   const toPublic = await api('PUT', '/skills/created-skill', { scope: 'public' });
   expect(toPublic.status).toBe(200);
   expect(getAgent(store, aid).skillIds).toEqual([]);
   effective = assignedEffectiveSkills(store, dataDir, listSkills(store), getAgent(store, aid).skillIds);
   expect(effective.map((s: any) => s.id)).toEqual(['created-skill']);
+
+  // 调用统计：Agent 成功通过 load_skill 读取一次正文累计一次；失败不计数
+  const callLoadSkill = (skillId: string) =>
+    (runner as any).executeOneTool(
+      { cwd: dataDir },
+      { id: 'usage-test', name: 'load_skill', arguments: '' },
+      JSON.stringify({ skillId }),
+      { defs: [], mcpMap: new Map(), skills: listSkills(store) },
+      new AbortController().signal
+    );
+  const readSkill = async () =>
+    (await api('GET', '/skills')).data.skills.find((s: any) => s.id === 'created-skill');
+  const firstRead = await callLoadSkill('created-skill');
+  expect(firstRead.success).toBe(true);
+  const afterFirstRead = await readSkill();
+  expect(afterFirstRead.callCount).toBe(1);
+  expect(typeof afterFirstRead.lastUsedAt).toBe('number');
+  const missingRead = await callLoadSkill('no-such-skill');
+  expect(missingRead.success).toBe(false);
+  expect((await readSkill()).callCount).toBe(1);
+  await callLoadSkill('created-skill');
+  expect((await readSkill()).callCount).toBe(2);
+  // 目录扫描缓存：手工在磁盘修改正文后列表必须读到新内容，而不是旧缓存
+  fs.writeFileSync(csFile, fs.readFileSync(csFile, 'utf8').replace('公共正文', '公共正文（缓存失效校验）'), 'utf8');
+  expect((await readSkill()).content).toContain('缓存失效校验');
 
   // 清理，避免影响后续测试
   expect((await api('DELETE', `/agents/${aid}`)).status).toBe(200);
@@ -474,6 +501,7 @@ test('Skills 创建、手动编辑与公共 / 普通分类下发', async () => {
   expect(del.status).toBe(200);
   expect(fs.existsSync(path.dirname(csFile))).toBe(false);
   expect(store.getSkillScopes().has('created-skill')).toBe(false);
+  expect(store.getSkillUsage().has('created-skill')).toBe(false);
 });
 
 test('会话隔离：非 Git 只能直连；Worktree 创建、写文件、提交、合并、自动清理', async () => {

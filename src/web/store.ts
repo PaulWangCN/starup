@@ -130,6 +130,11 @@ export class WebStore {
         scope TEXT NOT NULL DEFAULT 'normal',
         updated_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS skill_usage (
+        skill_id TEXT PRIMARY KEY,
+        call_count INTEGER NOT NULL DEFAULT 0,
+        last_used_at INTEGER
+      );
       CREATE TABLE IF NOT EXISTS mcp_servers (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -440,6 +445,30 @@ export class WebStore {
 
   deleteSkillOverride(skillId: string): void {
     this.db.prepare('DELETE FROM skill_settings WHERE skill_id = ?').run(skillId);
+  }
+
+  /** Skill 调用统计：load_skill 成功读取一次正文即累计一次。 */
+  getSkillUsage(): Map<string, { callCount: number; lastUsedAt: number | null }> {
+    const rows = this.db.prepare('SELECT skill_id, call_count, last_used_at FROM skill_usage').all() as Array<{
+      skill_id: string;
+      call_count: number;
+      last_used_at: number | null;
+    }>;
+    const map = new Map<string, { callCount: number; lastUsedAt: number | null }>();
+    for (const r of rows) map.set(r.skill_id, { callCount: r.call_count, lastUsedAt: r.last_used_at });
+    return map;
+  }
+
+  incrementSkillUsage(skillId: string): void {
+    this.db
+      .prepare(
+        'INSERT INTO skill_usage (skill_id, call_count, last_used_at) VALUES (?, 1, ?) ON CONFLICT(skill_id) DO UPDATE SET call_count = skill_usage.call_count + 1, last_used_at = excluded.last_used_at'
+      )
+      .run(skillId, Date.now());
+  }
+
+  deleteSkillUsage(skillId: string): void {
+    this.db.prepare('DELETE FROM skill_usage WHERE skill_id = ?').run(skillId);
   }
 
   // ------------------------------------------------------------------ mcp

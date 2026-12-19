@@ -33,7 +33,7 @@ import {
 import { McpManager } from './mcp';
 import { LLMService } from '../core/llm/LLMService';
 import { listSkills, assignedEffectiveSkills, formatSkillDirectory } from './skills';
-import { builtinToolDefs, executeBuiltinTool, FunctionToolDef } from './tools';
+import { builtinToolDefs, executeBuiltinTool, FunctionToolDef, isBuiltinToolName } from './tools';
 import { resolveEffectiveModel, EffectiveModel } from './providers';
 import { currentBranch, diffText, getGitInfo, statusShort } from './git';
 import {
@@ -95,7 +95,7 @@ interface Toolset {
   skills: Skill[];
 }
 
-export type SessionInvalidator = (entity: 'sessions' | 'tasks', id?: string) => void;
+export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'skills', id?: string) => void;
 
 const EVENT_BUFFER_LIMIT = 4000;
 const MAX_ITERATIONS = 24;
@@ -813,7 +813,8 @@ export class WebRunner {
   ): Promise<{ success: boolean; result?: string; error?: string }> {
     const name = toolCall.name;
     const target = toolset.mcpMap.get(name);
-    const isBuiltin = !target && builtinToolDefs(toolset.skills).some((d) => d.function.name === name);
+    // 避免每次工具调用都重建整套内置工具定义；load_skill 仅在当前会话有可用 Skill 时暴露。
+    const isBuiltin = !target && isBuiltinToolName(name) && (name !== 'load_skill' || toolset.skills.length > 0);
     if (!target && !isBuiltin) {
       return { success: false, error: `未知工具：${name}（本次会话没有名为该值的工具）` };
     }
@@ -829,7 +830,19 @@ export class WebRunner {
     if (signal.aborted) return { success: false, error: '已停止生成' };
     try {
       if (isBuiltin) {
-        return await executeBuiltinTool(name, args, { cwd: row.cwd, signal, skills: toolset.skills });
+        const result = await executeBuiltinTool(name, args, { cwd: row.cwd, signal, skills: toolset.skills });
+        if (name === 'load_skill' && result.success && typeof args.skillId === 'string') {
+          const skill = toolset.skills.find((s) => s.id === args.skillId);
+          if (skill) {
+            try {
+              this.store.incrementSkillUsage(skill.id);
+              this.onInvalidate?.('skills', skill.id);
+            } catch {
+              // 统计失败不应影响工具结果
+            }
+          }
+        }
+        return result;
       }
       if (target) {
         const res = await raceWithAbort(

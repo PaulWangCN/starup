@@ -44,7 +44,7 @@ function normalizeIdInput(value: string): string {
 const SCOPE_OPTIONS: Array<{ value: SkillScope; title: string; desc: string }> = [
   {
     value: 'normal',
-    title: '普通 Skill',
+    title: '私有 Skill',
     desc: '按需分配：在 Agent 中勾选且全局启用时才生效。',
   },
   {
@@ -346,7 +346,7 @@ export function SkillEditorModal({ open, skill, initialScope = 'normal', onClose
           <div className="callout callout-info skill-editor-callout">
             <Info size={14} aria-hidden="true" />
             <div>
-              改为普通 Skill 后，将不再自动下发；需要在各 Agent 中单独勾选并保持全局启用才会生效。
+              改为私有 Skill 后，将不再自动下发；需要在各 Agent 中单独勾选并保持全局启用才会生效。
             </div>
           </div>
         )}

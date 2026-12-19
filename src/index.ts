@@ -37,44 +37,6 @@ import { WebStore } from './web/store';
 import { resolveEffectiveModel } from './web/providers';
 
 export * from './types';
-export * from './core/session';
-export * from './core/memory/MemoryManager';
-export * from './core/tools/ToolRegistry';
-export * from './core/skills';
-export * from './core/llm/LLMService';
-export { 
-  BaseLLMProvider, 
-  OpenAICompatibleProvider, 
-  AnthropicProvider,
-  GoogleProvider,
-  AlibabaProvider,
-  OllamaProvider,
-  createLLMProvider,
-  getModelCapabilities,
-  SUPPORTED_MODELS,
-  LLMResponse,
-  LLMStreamCallbacks
-} from './core/llm/LLMProviders';
-export { 
-  ModelRouter, 
-  modelRouter,
-  TaskType,
-  RoutingStrategy,
-  ModelSelection
-} from './core/llm/ModelRouter';
-export * from './core/scheduler/TaskScheduler';
-export * from './core/prompt';
-export * from './core/intent';
-export { StarUpDatabase, SessionRecord, SessionSnapshot as DBSessionSnapshot, PendingTask, SystemState, starupDB } from './core/persistence/Database';
-export { SessionPersistence, PersistedSession, sessionPersistence } from './core/persistence/SessionPersistence';
-export { SelfHealingSystem, selfHealing } from './core/resilience/SelfHealing';
-export { LoopDetector, loopDetector } from './core/resilience/LoopDetector';
-export * from './core/kairos/KairosEngine';
-export * from './core/orchestration/AgentTeam';
-export * from './core/lsp/LSPClient';
-export * from './core/codeReview/CodeReviewer';
-export * from './core/project/ProjectUnderstanding';
-// export * from './ui';  // UI 模块需要在单独的 React 构建流程中处理
 
 export interface ProcessMessageCallbacks {
   onThinking?: (content: string) => void;
@@ -945,57 +907,6 @@ export class StarUpCore {
 }
 
 export default StarUpCore;
-
-// ==================== v2.0 增强功能导出 ====================
-
-// 并行工具系统
-export { 
-  ParallelToolExecutor,
-  ToolExecutionGraph 
-} from './core/tools/ParallelToolExecutor';
-
-// Subagent编排系统
-export { 
-  SubagentOrchestrator,
-  type Subagent,
-  type SubagentConfig,
-  type SubagentRole,
-  type Task,
-  type TaskResult,
-  type CoordinationMission 
-} from './core/agentic/SubagentOrchestrator';
-
-// LSP集成
-export { 
-  LanguageServerManager,
-  type LSPClient,
-  type Position,
-  type Range,
-  type Location,
-  type DocumentSymbol,
-  type SymbolInformation,
-  type Diagnostic,
-  type CompletionItem,
-  type Hover,
-  SymbolKind,
-  CompletionItemKind,
-  DiagnosticSeverity
-} from './core/lsp/LanguageServerManager';
-
-// 权限系统
-export { PermissionSystem, permissionSystem } from './core/security/PermissionSystem';
-
-// AutoDream记忆整合
-// AutoDream记忆系统
-export { 
-  AutoDream, 
-  autoDream,
-  AutoDreamPersistence,
-  ConversationObserver
-} from './core/memory';
-
-// Metrics 监控系统
-export { MetricService, metricService, ErrorType } from './core/metrics/MetricService';
 
 // 版本信息
 export const VERSION = '2.0.0';

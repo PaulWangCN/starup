@@ -327,7 +327,7 @@ export function AgentsPage() {
                     <dd
                       title={
                         publicSkillsCount > 0
-                          ? `普通 ${normalSkillsCount} 个 · 公共 ${publicSkillsCount} 个自动下发`
+                          ? `私有 ${normalSkillsCount} 个 · 公共 ${publicSkillsCount} 个自动下发`
                           : undefined
                       }
                     >

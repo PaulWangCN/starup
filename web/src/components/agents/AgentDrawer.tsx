@@ -123,7 +123,7 @@ export function AgentDrawer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, agent]);
 
-  // 新建 Agent：默认选中全部全局已启用的「普通」Skills；公共 Skills 自动下发，不进入勾选列表
+  // 新建 Agent：默认选中全部全局已启用的「私有」Skills；公共 Skills 自动下发，不进入勾选列表
   useEffect(() => {
     if (!open || isEdit || skillsDirty) return;
     if (skills.length === 0) return;
@@ -535,7 +535,7 @@ export function AgentDrawer({
               </button>
             </span>
           }
-          hint="公共 Skill 随全局开关自动下发到全部 Agent；普通 Skill 只有勾选且全局启用时才加载到该 Agent。"
+          hint="公共 Skill 随全局开关自动下发到全部 Agent；私有 Skill 只有勾选且全局启用时才加载到该 Agent。"
         >
           {catalogLoading && skills.length === 0 ? (
             <div className="pick-loading">正在加载 Skills…</div>
@@ -578,12 +578,12 @@ export function AgentDrawer({
                 </div>
               )}
               <div className="pick-group-label">
-                <span className="pick-group-title">{publicSkills.length > 0 ? '普通 Skills' : 'Skills'}</span>
+                <span className="pick-group-title">{publicSkills.length > 0 ? '私有 Skills' : 'Skills'}</span>
                 <span className="pick-group-sub">仅勾选后对本 Agent 生效</span>
               </div>
-              <div className="pick-list" role="group" aria-label="选择普通 Skills">
+              <div className="pick-list" role="group" aria-label="选择私有 Skills">
                 {normalSkills.length === 0 ? (
-                  <div className="pick-empty pick-empty-inline">暂无普通 Skill，可在 Skills 页创建。</div>
+                  <div className="pick-empty pick-empty-inline">暂无私有 Skill，可在 Skills 页创建。</div>
                 ) : (
                   normalSkills.map((s) => {
                     const checked = selectedSkillSet.has(s.id);
@@ -626,7 +626,7 @@ export function AgentDrawer({
             </>
           )}
           <div className="pick-count">
-            <Sparkles size={12} aria-hidden="true" /> 已选 {selectedSkillIds.filter((id) => !publicSkillSet.has(id)).length} 个普通 Skill / 普通启用 {enabledSkills.length} 个 / 公共自动下发 {enabledPublicCount} 个
+            <Sparkles size={12} aria-hidden="true" /> 已选 {selectedSkillIds.filter((id) => !publicSkillSet.has(id)).length} 个私有 Skill / 私有启用 {enabledSkills.length} 个 / 公共自动下发 {enabledPublicCount} 个
           </div>
         </Field>
 

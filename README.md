@@ -70,12 +70,12 @@ Agent 是可复用的配置模板，决定一次会话的身份、行为与能�
 | 名称、描述、图标与颜色 | 在 Agent 列表、任务卡片和对话中标识该 Agent |
 | 系统提示词 | 追加到该 Agent 每一次运行的系统提示词中 |
 | 模型 | 继承全局默认模型，或指定某个厂家配置与模型；会话模型可覆盖 Agent 指定 |
-| Skills | 从全局已启用的**普通 Skills**中多选；**公共 Skills** 自动下发到全部 Agent，无需勾选；未全局启用的普通 Skill 不可分配 |
+| Skills | 从全局已启用的**私有 Skills**中多选；**公共 Skills** 自动下发到全部 Agent，无需勾选；未全局启用的私有 Skill 不可分配 |
 | MCP 服务 | 多选该 Agent 可使用的 MCP 服务；实际可用工具还需服务已启用并正在运行 |
 
 - 同一 Agent 可用于多个工作区与多个会话，每个会话有独立的对话历史；Agent 本身不保存记忆。
 - 被已有会话引用的 Agent 只能停用，不能直接删除；停用后不能再用于新建会话。
-- 新建 Agent 默认勾选全部全局已启用的普通 Skills；Agent 编辑页会单独展示公共 Skills 的自动下发状态（已下发 / 全局已停用）与「自动下发 N 个」的计数。
+- 新建 Agent 默认勾选全部全局已启用的私有 Skills；Agent 编辑页会单独展示公共 Skills 的自动下发状态（已下发 / 全局已停用）与「自动下发 N 个」的计数。
 - 在系统提示词中，Skills 只提供名称、描述与 `skillId` 目录，模型需要时调用 `load_skill` 读取正文；MCP 工具以 `mcp__<服务>__<工具>` 的名称出现。
 
 ### 模型
@@ -91,11 +91,12 @@ Agent 是可复用的配置模板，决定一次会话的身份、行为与能�
 - StarUp 扫描 `<数据目录>/skills/` 下的子目录：标准的 `<skill-id>/SKILL.md`（YAML frontmatter 含 `name`、`description`，可选 `version`）会被识别；也兼容 `manifest.yaml` 配合 `PROMPT.md` 的目录形态。
 - 列表与详情展示名称、描述、分类、启停状态、文件位置与完整正文（含 frontmatter 的原文）。
 - **新建与手动编辑**：点击「新建 Skill」填写 ID（小写字母、数字、`-`、`_`，创建后不可修改）、名称、描述、版本、分类与 Markdown 正文，保存后在 `<数据目录>/skills/<skill-id>/SKILL.md` 创建标准 Skill；点击行内铅笔按钮或详情抽屉中的「编辑」可手动修改名称、描述、版本、分类与正文，保存直接写回磁盘（保留已有 frontmatter 中的未知扩展字段），立即生效。也可以继续手动把包含 `SKILL.md` 的目录放入 `skills/` 后刷新扫描；页面不会修改 `manifest.yaml + PROMPT.md` 形态的 Skill。
-- **两种分类**：页面顶部提供「全部 / 公共 Skills / 普通 Skills」标签页与数量、启用情况统计；新建或编辑时可选择分类，列表行与详情中都会显示「公共 / 普通」徽标。
+- **两种分类**：页面顶部提供「全部 / 公共 Skills / 私有 Skills」标签页与数量、启用情况统计；新建或编辑时可选择分类，列表行与详情中都会显示「公共 / 私有」徽标。
   - **公共 Skill**：全局启用时自动下发到全部 Agent，无需在 Agent 中逐个勾选；全局停用后对所有 Agent 不可见、不可调用。
-  - **普通 Skill**：在 Agent 中勾选且全局启用时才加载到该 Agent；新建 Agent 默认勾选全部全局已启用的普通 Skills。
-  - 分类可随时在编辑弹窗中切换：普通改为公共后会从各 Agent 的单独勾选列表中移除并改为统一自动下发；公共改为普通后不再自动下发，需要到对应 Agent 中勾选并保持全局启用才会生效。
-- 启停是保存在数据库中的覆盖层，不会修改源文件；公共与普通 Skill 都支持在列表行或详情抽屉中一键启用 / 停用。只有「全局启用，并且属于公共 Skill 或已分配给当前 Agent 的普通 Skill」才会出现在系统提示词的目录中并允许 `load_skill` 读取；停用后模型看不到、也无法调用。
+  - **私有 Skill**：在 Agent 中勾选且全局启用时才加载到该 Agent；新建 Agent 默认勾选全部全局已启用的私有 Skills。
+  - 分类可随时在编辑弹窗中切换：私有改为公共后会从各 Agent 的单独勾选列表中移除并改为统一自动下发；公共改为私有后不再自动下发，需要到对应 Agent 中勾选并保持全局启用才会生效。
+- 启停是保存在数据库中的覆盖层，不会修改源文件；公共与私有 Skill 都支持在列表行或详情抽屉中一键启用 / 停用。只有「全局启用，并且属于公共 Skill 或已分配给当前 Agent 的私有 Skill」才会出现在系统提示词的目录中并允许 `load_skill` 读取；停用后模型看不到、也无法调用。
+- **调用次数统计**：Agent 在对话或看板任务中每次成功通过 `load_skill` 读取 Skill 正文，都会把该 Skill 的累计调用次数加 1 并记录最近调用时间。Skills 列表行、详情抽屉与顶部累计值会实时更新，方便判断哪些 Skill 真正被使用；失败的调用、禁用期间的请求不计入。
 - 详情页支持永久删除整个 Skill 目录，需要二次确认；删除会同时移除该目录、启停记录以及各 Agent 对它的引用。此操作不可恢复。
 
 ### MCP
@@ -169,7 +170,7 @@ Web 会话与 CLI 的提示词和记忆是分开的：Web 会话由 `src/web/run
 | `LLM_MAX_TOKENS` | 最大输出 Token | `8192` |
 | `LOG_LEVEL` | 日志级别：`debug`、`info`、`warn`、`error` | `info` |
 
-按意图路由模型（`LLM_MODEL_CODE`、`LLM_MODEL_ANALYSIS`、`LLM_MODEL_SEARCH`、`LLM_MODEL_EXPLANATION`、`LLM_MODEL_GENERAL`、`LLM_FALLBACK_MODEL`）、Ollama 配置（`OLLAMA_BASE_URL`、`OLLAMA_MODEL`、`OLLAMA_TIMEOUT`）以及可选的环境变量见 `.env.example`。
+Ollama 本地运行的配置项（`OLLAMA_BASE_URL`、`OLLAMA_MODEL`）以及 Web 监听与数据目录变量见 `.env.example`。模板只保留源码实际读取的变量。
 
 运行已构建的 Web 控制台时，也可以用命令行参数覆盖监听与数据目录：
 
@@ -183,7 +184,7 @@ node dist/web/cli.js --port 3210 --host 127.0.0.1 --data-dir D:\starup-data
 
 | 路径 | 内容 |
 | --- | --- |
-| `<数据目录>/web.db` | Web 控制台 SQLite 数据库：模型配置、Agent、工作区、会话与消息、看板与状态历史、Skills 启停与分类记录、MCP 服务配置、worktree 记录与全局 worktree 根目录等 |
+| `<数据目录>/web.db` | Web 控制台 SQLite 数据库：模型配置、Agent、工作区、会话与消息、看板与状态历史、Skills 启停 / 分类与调用次数统计、MCP 服务配置、worktree 记录与全局 worktree 根目录等 |
 | `<数据目录>/skills/` | Web 控制台读取的 Skills 目录 |
 | `<数据目录>/starup.db` | CLI 会话与运行数据 |
 | `<数据目录>/memory/`、`session/` | CLI 的分层记忆与 AutoDream 数据 |
@@ -197,10 +198,10 @@ Worktree 根目录保存在 `web.db` 的设置中，不通过环境变量配置�
 
 StarUp 有两条相对独立的运行路径：Web 控制台使用 `src/web/` 中的服务端执行器，CLI 使用 `StarUpCore`。两者共享同一份模型配置（CLI 读取 `web.db` 的全局默认模型）。
 
-- **Web 前端**：`web/` 下的 React 19 + TypeScript 单页应用，由 Vite 构建到 `web/dist`，生产模式下由 Express 后端直接托管。页面、组件、主题令牌与手写样式都在该目录内，前后端通过 REST 与 SSE 通信。
+- **Web 前端**：`web/` 下的 React 19 + TypeScript 单页应用，由 Vite 构建到 `web/dist`，生产模式下由 Express 后端直接托管。页面、组件、主题令牌与手写样式都在该目录内，前后端通过 REST 与 SSE 通信。七个页面按路由懒加载，首屏只下载当前页面所需的代码；Markdown 渲染与代码高亮等重依赖留在对话页自己的异步 chunk 中。
 - **Web 后端**：`src/web/` 下的 Express 服务。`app.ts` 提供 REST 路由与 SSE 事件通道；`runner.ts` 负责会话执行循环、流式输出、工具调用、停止与重试、上下文压缩；`workspaces.ts` 管理 worktree 生命周期与 Git 操作；`providers.ts` 适配 DeepSeek 与 OpenCode Go；`mcp.ts` 管理 MCP 客户端；`store.ts` 用 better-sqlite3 持久化 `web.db`。
 - **Web 内置工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、`grep_search`、`exec_command`、`fetch_url`、`load_skill`。文件类工具解析到当前会话的工作目录内，并拒绝通过符号链接逃逸；`exec_command` 使用系统 shell 在会话工作目录中非交互执行命令；`fetch_url` 用于读取网页内容。除此之外，Agent 还可以调用分配给它的 MCP 工具。
-- **CLI 核心**：`src/index.ts` 的 `StarUpCore` 串联 `LLMService`、`SessionManager`、`ToolRegistry`、`SkillRegistry`、`MemoryManager` / AutoDream、`TaskScheduler`、`KairosEngine` 与 `DynamicAgentOrchestrator`。`src/core/` 下还包含上下文压缩、循环检测、提示词组装、会话持久化、LSP、代码审查、指标与韧性组件等模块。
+- **CLI 核心**：`src/index.ts` 的 `StarUpCore` 串联 `LLMService`、`SessionManager`、`ToolRegistry`、`SkillRegistry`、`MemoryManager` / AutoDream、`TaskScheduler`、`KairosEngine` 与 `DynamicAgentOrchestrator`。`src/core/` 下还包含上下文压缩、循环检测、提示词组装、会话持久化、指标与韧性组件等模块。已移除不再被 Web 或 CLI 引用的旧多厂家 Provider、意图路由、Agent Team / Subagent、LSP、代码审查与独立权限子系统，减少安装体积与启动时的模块加载。
 - **Git 与 worktree**：使用系统 `git` 命令。创建、合并与清理 worktree 通过 `git worktree`、`git merge --no-ff` 等命令完成；会话、消息与任务状态记录在 `web.db`，工作区文件与 Git 仓库本身不被复制进数据库。
 
 ## 目录结构

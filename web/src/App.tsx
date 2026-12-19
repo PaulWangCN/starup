@@ -1,15 +1,17 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { ThemeProvider } from './hooks/useTheme';
 import { ToastProvider } from './components/ToastProvider';
 import { AppShell } from './components/layout/AppShell';
 import { navigate, useHashRoute, type RouteName } from './router';
-import { ChatPage } from './pages/ChatPage';
-import { BoardPage } from './pages/BoardPage';
-import { AgentsPage } from './pages/AgentsPage';
-import { ModelsPage } from './pages/ModelsPage';
-import { SkillsPage } from './pages/SkillsPage';
-import { McpPage } from './pages/McpPage';
-import { SettingsPage } from './pages/SettingsPage';
+
+// 按路由懒加载页面：首屏只下载当前页面代码，Markdown 渲染与代码高亮等重依赖留在对话页 chunk。
+const ChatPage = lazy(() => import('./pages/ChatPage').then((m) => ({ default: m.ChatPage })));
+const BoardPage = lazy(() => import('./pages/BoardPage').then((m) => ({ default: m.BoardPage })));
+const AgentsPage = lazy(() => import('./pages/AgentsPage').then((m) => ({ default: m.AgentsPage })));
+const ModelsPage = lazy(() => import('./pages/ModelsPage').then((m) => ({ default: m.ModelsPage })));
+const SkillsPage = lazy(() => import('./pages/SkillsPage').then((m) => ({ default: m.SkillsPage })));
+const McpPage = lazy(() => import('./pages/McpPage').then((m) => ({ default: m.McpPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
 const PAGE_TITLES: Record<RouteName, string> = {
   chat: '对话',
@@ -20,6 +22,15 @@ const PAGE_TITLES: Record<RouteName, string> = {
   mcp: 'MCP',
   settings: '设置',
 };
+
+function PageFallback() {
+  return (
+    <div className="page-loading" role="status" aria-live="polite">
+      <span className="page-loading-spinner" aria-hidden="true" />
+      <span>页面加载中…</span>
+    </div>
+  );
+}
 
 export function App() {
   const route = useHashRoute();
@@ -38,13 +49,15 @@ export function App() {
     <ThemeProvider>
       <ToastProvider>
         <AppShell routeName={route.name}>
-          {route.name === 'chat' && <ChatPage sessionId={route.id} />}
-          {route.name === 'board' && <BoardPage />}
-          {route.name === 'agents' && <AgentsPage />}
-          {route.name === 'models' && <ModelsPage />}
-          {route.name === 'skills' && <SkillsPage />}
-          {route.name === 'mcp' && <McpPage />}
-          {route.name === 'settings' && <SettingsPage />}
+          <Suspense fallback={<PageFallback />}>
+            {route.name === 'chat' && <ChatPage sessionId={route.id} />}
+            {route.name === 'board' && <BoardPage />}
+            {route.name === 'agents' && <AgentsPage />}
+            {route.name === 'models' && <ModelsPage />}
+            {route.name === 'skills' && <SkillsPage />}
+            {route.name === 'mcp' && <McpPage />}
+            {route.name === 'settings' && <SettingsPage />}
+          </Suspense>
         </AppShell>
       </ToastProvider>
     </ThemeProvider>

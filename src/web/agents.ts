@@ -62,7 +62,7 @@ export function buildAgentRow(store: WebStore, body: any, existing?: Agent): Age
     modelId = null;
   }
 
-  // Agent.skillIds 只保存“普通 Skill”的勾选；公共 Skill 由生效逻辑动态下发，不落库到 Agent。
+  // Agent.skillIds 只保存“私有 Skill”的勾选；公共 Skill 由生效逻辑动态下发，不落库到 Agent。
   const allSkills = listSkills(store);
   const currentSkills = new Set(allSkills.map((s) => s.id));
   const publicSkillIds = new Set(allSkills.filter((s) => s.scope === 'public').map((s) => s.id));
@@ -80,7 +80,7 @@ export function buildAgentRow(store: WebStore, body: any, existing?: Agent): Age
     // 清理历史遗留或已删除/已转为公共的引用
     skillIds = existing.skillIds.filter((id) => normalSkillIds.has(id));
   } else {
-    // 新建 agent 默认勾选全局已启用的普通 skills；公共 skills 会自动下发
+    // 新建 agent 默认勾选全局已启用的私有 skills；公共 skills 会自动下发
     skillIds = allSkills.filter((s) => s.enabled && s.scope !== 'public').map((s) => s.id);
   }
 

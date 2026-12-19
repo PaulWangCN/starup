@@ -18,6 +18,42 @@ interface ScannedSkill {
   frontmatter: Record<string, any>;
 }
 
+interface SkillScanCacheEntry {
+  signature: string;
+  skills: ScannedSkill[];
+}
+
+/** 目录扫描结果缓存：指纹一致时跳过文件重读与 YAML 解析，外部手工改文件也能自动失效。 */
+const scanCache = new Map<string, SkillScanCacheEntry>();
+const SCAN_CACHE_LIMIT = 8;
+
+function rememberScan(key: string, entry: SkillScanCacheEntry): void {
+  scanCache.delete(key);
+  scanCache.set(key, entry);
+  while (scanCache.size > SCAN_CACHE_LIMIT) {
+    const oldest = scanCache.keys().next().value;
+    if (oldest === undefined) break;
+    scanCache.delete(oldest);
+  }
+}
+
+function invalidateScanCache(dataDir?: string): void {
+  if (!dataDir) return;
+  const resolved = path.resolve(dataDir);
+  for (const key of [...scanCache.keys()]) {
+    if (key === resolved) scanCache.delete(key);
+  }
+}
+
+function fileFingerprint(file: string): string {
+  try {
+    const st = fs.statSync(file, { bigint: true });
+    return `${st.mtimeNs}:${st.ctimeNs}:${st.size}`;
+  } catch {
+    return '-';
+  }
+}
+
 function readTextSafe(file: string): string {
   try {
     return fs.readFileSync(file, 'utf8');
@@ -60,28 +96,46 @@ function stringifyDescription(v: unknown): string {
 }
 
 function scanSkillDirs(dataDir: string): ScannedSkill[] {
-  const root = path.join(dataDir, 'skills');
+  const cacheKey = path.resolve(dataDir);
+  const root = path.join(cacheKey, 'skills');
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(root, { withFileTypes: true });
   } catch {
+    scanCache.delete(cacheKey);
     return [];
   }
-  const out: ScannedSkill[] = [];
+  const dirs: Array<{ name: string; dir: string }> = [];
+  const signatureParts: string[] = [];
   for (const ent of entries) {
     if (!ent.isDirectory() && !ent.isSymbolicLink()) continue;
     const dir = path.join(root, ent.name);
-    let st: fs.Stats;
     try {
-      st = fs.statSync(dir);
+      if (!fs.statSync(dir).isDirectory()) continue;
     } catch {
       continue;
     }
-    if (!st.isDirectory()) continue;
+    dirs.push({ name: ent.name, dir });
+    // SKILL.md 存在时扫描器只读它，无需再探测 manifest / PROMPT；只 stat 实际生效的文件，减少热路径系统调用。
+    const skillFingerprint = fileFingerprint(path.join(dir, 'SKILL.md'));
+    const effectiveFingerprint =
+      skillFingerprint !== '-'
+        ? `skill:${skillFingerprint}`
+        : `manifest:${fileFingerprint(path.join(dir, 'manifest.yaml'))};prompt:${fileFingerprint(path.join(dir, 'PROMPT.md'))}`;
+    signatureParts.push(`${ent.name}|${effectiveFingerprint}`);
+  }
+  const signature = signatureParts.join('\n');
+  const cached = scanCache.get(cacheKey);
+  if (cached && cached.signature === signature) {
+    rememberScan(cacheKey, cached);
+    return cached.skills;
+  }
+  const out: ScannedSkill[] = [];
+  for (const { name: dirName, dir } of dirs) {
     const skillFile = path.join(dir, 'SKILL.md');
     const manifestFile = path.join(dir, 'manifest.yaml');
     const promptFile = path.join(dir, 'PROMPT.md');
-    let name = ent.name;
+    let name = dirName;
     let description = '';
     let version: string | undefined;
     let content = '';
@@ -92,7 +146,7 @@ function scanSkillDirs(dataDir: string): ScannedSkill[] {
       const raw = readTextSafe(skillFile);
       const parsed = parseFrontmatter(raw);
       const data = parsed.data;
-      name = typeof data.name === 'string' && data.name.trim() ? data.name.trim() : ent.name;
+      name = typeof data.name === 'string' && data.name.trim() ? data.name.trim() : dirName;
       description = stringifyDescription(data.description);
       if (data.version !== undefined && data.version !== null) version = String(data.version);
       content = raw.trim();
@@ -104,7 +158,7 @@ function scanSkillDirs(dataDir: string): ScannedSkill[] {
       const raw = readTextSafe(manifestFile);
       const { data } = parseFrontmatter(raw);
       const parsed = data && Object.keys(data).length > 0 ? data : parseFrontmatter(`---\n${raw}\n---\n`).data;
-      name = typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : ent.name;
+      name = typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name.trim() : dirName;
       description = stringifyDescription(parsed.description);
       if (parsed.version !== undefined && parsed.version !== null) version = String(parsed.version);
       content = (fs.existsSync(promptFile) ? readTextSafe(promptFile) : raw).trim();
@@ -114,18 +168,21 @@ function scanSkillDirs(dataDir: string): ScannedSkill[] {
       ok = true;
     }
     if (!ok) continue;
-    out.push({ id: ent.name, name, description, ...(version ? { version } : {}), path: dir, content, body, frontmatter });
+    out.push({ id: dirName, name, description, ...(version ? { version } : {}), path: dir, content, body, frontmatter });
   }
   out.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  rememberScan(cacheKey, { signature, skills: out });
   return out;
 }
 
 export function listSkills(store: WebStore, dataDir: string = store.dataDir): Skill[] {
   const overrides = store.getSkillSettings();
   const scopes = store.getSkillScopes();
+  const usage = store.getSkillUsage();
   return scanSkillDirs(dataDir).map((s) => {
     const enabled = overrides.has(s.id) ? !!overrides.get(s.id) : true;
     const scope: SkillScope = scopes.get(s.id) ?? 'normal';
+    const used = usage.get(s.id);
     return {
       id: s.id,
       name: s.name,
@@ -137,6 +194,8 @@ export function listSkills(store: WebStore, dataDir: string = store.dataDir): Sk
       scope,
       enabled,
       effective: enabled,
+      callCount: used?.callCount ?? 0,
+      lastUsedAt: used?.lastUsedAt ?? null,
     };
   });
 }
@@ -185,7 +244,7 @@ function validateBody(v: unknown): string {
 
 function validateScope(v: unknown, fallback: SkillScope): SkillScope {
   if (v === undefined || v === null) return fallback;
-  if (v !== 'public' && v !== 'normal') throw new BadRequestError('Skill 分类只能是 public（公共）或 normal（普通）');
+  if (v !== 'public' && v !== 'normal') throw new BadRequestError('Skill 分类只能是 public（公共）或 normal（私有）');
   return v;
 }
 
@@ -222,6 +281,7 @@ export function createSkill(store: WebStore, dataDir: string, input: any): Skill
     const frontmatter: Record<string, any> = { name, description, ...(version ? { version } : {}) };
     fs.writeFileSync(path.join(target, 'SKILL.md'), serializeSkill(frontmatter, body), { encoding: 'utf8', flag: 'wx' });
     store.setSkillScope(id, scope);
+    invalidateScanCache(dataDir);
   } catch (err) {
     try {
       fs.rmSync(target, { recursive: true, force: true });
@@ -240,7 +300,7 @@ export function createSkill(store: WebStore, dataDir: string, input: any): Skill
 
 /**
  * 手动编辑 Skill：元数据与正文一起写回 SKILL.md（保留旧 frontmatter 中未知字段）。
- * scope 可同时修改；普通 → 公共时摘掉 Agent 中的显式勾选引用（公共由全局开关动态下发）。
+ * scope 可同时修改；私有 → 公共时摘掉 Agent 中的显式勾选引用（公共由全局开关动态下发）。
  */
 export function updateSkill(store: WebStore, dataDir: string, skillId: string, input: any): Skill {
   const found = scanSkillDirs(dataDir).find((s) => s.id === skillId);
@@ -275,6 +335,7 @@ export function updateSkill(store: WebStore, dataDir: string, skillId: string, i
     }
     throw err;
   }
+  invalidateScanCache(dataDir);
   store.setSkillScope(skillId, scope);
   if (scope === 'public') {
     const now = Date.now();
@@ -303,7 +364,9 @@ export function deleteSkill(
     throw new BadRequestError('拒绝删除：Skill 路径不在受管目录内');
   }
   fs.rmSync(target, { recursive: true, force: false, maxRetries: 3, retryDelay: 100 });
+  invalidateScanCache(dataDir);
   store.deleteSkillOverride(skillId);
+  store.deleteSkillUsage(skillId);
   const now = Date.now();
   for (const a of store.listAgentRows()) {
     if (!a.skillIds.includes(skillId)) continue;
@@ -312,7 +375,7 @@ export function deleteSkill(
   return { ok: true, id: skillId, name: found.name };
 }
 
-/** 给 Agent 提示词/load_skill 工具用：全局启用的公共 Skills ∪（全局启用 ∩ Agent 已勾选的普通 Skills）。 */
+/** 给 Agent 提示词/load_skill 工具用：全局启用的公共 Skills ∪（全局启用 ∩ Agent 已勾选的私有 Skills）。 */
 export function assignedEffectiveSkills(store: WebStore, cwd: string, allSkills: Skill[], agentSkillIds: string[]): Skill[] {
   const set = new Set(agentSkillIds);
   return allSkills.filter((s) => s.effective && (s.scope === 'public' || set.has(s.id)));
