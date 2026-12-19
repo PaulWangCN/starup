@@ -1,0 +1,269 @@
+// StarUp 2.0 Web 控制台 — 统一 API 层（全部接口前缀 /api，错误统一抛出 ApiError）
+import type {
+  Agent,
+  CleanupResult,
+  CommitResult,
+  CreateTaskResponse,
+  DeleteSessionResponse,
+  FsListResponse,
+  GitStatus,
+  HealthInfo,
+  McpServer,
+  McpTransport,
+  MergeResult,
+  MessagesResponse,
+  OpencodePreview,
+  ProviderConfig,
+  ProviderKind,
+  ProvidersResponse,
+  RetryResponse,
+  SendMessageResponse,
+  Session,
+  SettingsInfo,
+  Skill,
+  StopResponse,
+  TaskHistoryEntry,
+  TaskStatus,
+  WorktreeRecord,
+  Workspace,
+} from './types';
+
+const BASE = '/api';
+
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+export function errMsg(e: unknown, fallback = '操作失败，请稍后重试'): string {
+  if (e instanceof ApiError) return e.message || fallback;
+  if (e instanceof Error) return e.message || fallback;
+  if (typeof e === 'string' && e) return e;
+  return fallback;
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(BASE + path, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new ApiError('无法连接到 StarUp 服务，请确认服务正在运行', 0);
+  }
+  const text = await res.text();
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+  if (!res.ok) {
+    let message = `请求失败（HTTP ${res.status}）`;
+    if (data && typeof data === 'object' && 'error' in data) {
+      const raw = (data as { error?: unknown }).error;
+      if (typeof raw === 'string' && raw.trim()) message = raw;
+    } else if (typeof data === 'string' && data.trim()) {
+      message = data.trim().slice(0, 300);
+    }
+    throw new ApiError(message, res.status);
+  }
+  return data as T;
+}
+
+const enc = encodeURIComponent;
+
+function qs(params: Record<string, string | undefined>): string {
+  const parts: string[] = [];
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== '') parts.push(`${enc(k)}=${enc(v)}`);
+  }
+  return parts.length ? `?${parts.join('&')}` : '';
+}
+
+// ---------- 请求体类型 ----------
+
+export interface ProviderPayload {
+  name?: string;
+  provider?: ProviderKind;
+  apiKey?: string;
+  baseUrl?: string;
+  models?: { id: string; name?: string }[];
+  defaultModel?: string;
+  temperature?: number;
+  maxTokens?: number;
+}
+
+export interface SessionCreatePayload {
+  workspaceId: string;
+  agentId: string;
+  title?: string;
+  isolation?: boolean;
+}
+
+export interface TaskCreatePayload {
+  title: string;
+  description?: string;
+  agentId: string;
+  workspaceId: string;
+  isolation?: boolean;
+}
+
+export interface TaskUpdatePayload {
+  title?: string;
+  description?: string;
+  status?: TaskStatus;
+  order?: number;
+}
+
+export interface WorkspaceCreatePayload {
+  name?: string;
+  path: string;
+  baseBranch?: string;
+  color?: string;
+}
+
+export interface WorkspaceUpdatePayload {
+  name?: string;
+  baseBranch?: string;
+  color?: string;
+}
+
+export interface AgentPayload {
+  name: string;
+  description?: string;
+  icon?: string;
+  color?: string;
+  systemPrompt?: string;
+  modelConfigId?: string | null;
+  modelId?: string | null;
+  enabled?: boolean;
+  skillIds?: string[];
+  mcpServerIds?: string[];
+}
+
+export interface McpPayload {
+  name?: string;
+  transport?: McpTransport;
+  command?: string;
+  args?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  enabled?: boolean;
+  autoStart?: boolean;
+}
+
+export const api = {
+  // ---------- 系统 ----------
+  health: () => request<HealthInfo>('GET', '/health'),
+  sessionEventsUrl: (id: string, after: number) => `${BASE}/sessions/${enc(id)}/events?after=${after}`,
+  globalEventsUrl: () => `${BASE}/events`,
+
+  // ---------- 模型配置 ----------
+  getProviders: () => request<ProvidersResponse>('GET', '/providers'),
+  createProvider: (body: ProviderPayload) => request<{ provider: ProviderConfig }>('POST', '/providers', body),
+  updateProvider: (id: string, body: ProviderPayload) =>
+    request<{ provider: ProviderConfig }>('PUT', `/providers/${enc(id)}`, body),
+  deleteProvider: (id: string) =>
+    request<{ ok: boolean; defaultConfigId: string | null; defaultModel: string | null }>(
+      'DELETE',
+      `/providers/${enc(id)}`,
+    ),
+  testProvider: (id: string) =>
+    request<{ ok: boolean; message: string; modelCount: number; models: { id: string; name?: string }[] }>(
+      'POST',
+      `/providers/${enc(id)}/test`,
+    ),
+  fetchProviderModels: (id: string) =>
+    request<{ models: { id: string; name?: string }[] }>('POST', `/providers/${enc(id)}/fetch-models`),
+  activateProvider: (id: string, model?: string) =>
+    request<{ ok: boolean; defaultConfigId: string | null; defaultModel: string | null }>(
+      'POST',
+      `/providers/${enc(id)}/activate`,
+      model !== undefined ? { model } : {},
+    ),
+
+  // ---------- 工作区 / 目录浏览 ----------
+  getWorkspaces: () => request<{ workspaces: Workspace[] }>('GET', '/workspaces'),
+  createWorkspace: (body: WorkspaceCreatePayload) =>
+    request<{ workspace: Workspace }>('POST', '/workspaces', body),
+  updateWorkspace: (id: string, body: WorkspaceUpdatePayload) =>
+    request<{ workspace: Workspace }>('PUT', `/workspaces/${enc(id)}`, body),
+  deleteWorkspace: (id: string) => request<{ ok: boolean }>('DELETE', `/workspaces/${enc(id)}`),
+  fsList: (path?: string) => request<FsListResponse>('GET', `/fs/list${qs({ path })}`),
+
+  // ---------- 会话与对话 ----------
+  listSessions: (params: { kind?: 'chat' | 'task'; workspaceId?: string } = {}) =>
+    request<{ sessions: Session[] }>('GET', `/sessions${qs({ kind: params.kind, workspaceId: params.workspaceId })}`),
+  createSession: (body: SessionCreatePayload) => request<{ session: Session }>('POST', '/sessions', body),
+  getSession: (id: string) => request<{ session: Session }>('GET', `/sessions/${enc(id)}`),
+  updateSession: (id: string, body: { title?: string }) =>
+    request<{ session: Session }>('PATCH', `/sessions/${enc(id)}`, body),
+  deleteSession: (id: string) => request<DeleteSessionResponse>('DELETE', `/sessions/${enc(id)}`),
+  setSessionModel: (id: string, configId: string | null, model: string | null) =>
+    request<{ session: Session }>('POST', `/sessions/${enc(id)}/model`, { configId, model }),
+  getMessages: (id: string) => request<MessagesResponse>('GET', `/sessions/${enc(id)}/messages`),
+  sendMessage: (id: string, content: string) =>
+    request<SendMessageResponse>('POST', `/sessions/${enc(id)}/messages`, { content }),
+  retrySession: (id: string, runId?: string | null) =>
+    request<RetryResponse>('POST', `/sessions/${enc(id)}/retry`, runId ? { runId } : {}),
+  stopSession: (id: string) => request<StopResponse>('POST', `/sessions/${enc(id)}/stop`),
+
+  // ---------- 看板任务 ----------
+  listTasks: () => request<{ tasks: Session[] }>('GET', '/tasks'),
+  createTask: (body: TaskCreatePayload) => request<CreateTaskResponse>('POST', '/tasks', body),
+  updateTask: (id: string, body: TaskUpdatePayload) => request<{ task: Session }>('PATCH', `/tasks/${enc(id)}`, body),
+  getTaskHistory: (id: string) => request<{ history: TaskHistoryEntry[] }>('GET', `/tasks/${enc(id)}/history`),
+  deleteTask: (id: string) => request<DeleteSessionResponse>('DELETE', `/tasks/${enc(id)}`),
+
+  // ---------- Git / Worktree ----------
+  gitStatus: (sessionId: string) => request<GitStatus>('GET', `/sessions/${enc(sessionId)}/git/status`),
+  draftCommit: (sessionId: string) => request<{ message: string }>('POST', `/sessions/${enc(sessionId)}/git/draft-commit`),
+  commit: (sessionId: string, message: string) =>
+    request<CommitResult>('POST', `/sessions/${enc(sessionId)}/git/commit`, { message }),
+  mergeSession: (sessionId: string) => request<MergeResult>('POST', `/sessions/${enc(sessionId)}/merge`),
+  cleanupSessionWorktree: (sessionId: string, body: { force?: boolean; deleteBranch?: boolean }) =>
+    request<CleanupResult>('POST', `/sessions/${enc(sessionId)}/worktree/cleanup`, body),
+  cleanupWorktree: (id: string, body: { force?: boolean; deleteBranch?: boolean }) =>
+    request<CleanupResult>('POST', `/worktrees/${enc(id)}/cleanup`, body),
+
+  // ---------- Agent ----------
+  listAgents: () => request<{ agents: Agent[] }>('GET', '/agents'),
+  createAgent: (body: AgentPayload) => request<{ agent: Agent }>('POST', '/agents', body),
+  updateAgent: (id: string, body: AgentPayload) => request<{ agent: Agent }>('PUT', `/agents/${enc(id)}`, body),
+  deleteAgent: (id: string) => request<{ ok: boolean }>('DELETE', `/agents/${enc(id)}`),
+
+  // ---------- Skills ----------
+  listSkills: () => request<{ skills: Skill[] }>('GET', '/skills'),
+  toggleSkill: (id: string, enabled: boolean) =>
+    request<{ skill: Skill }>('PUT', `/skills/${enc(id)}/toggle`, { enabled }),
+  deleteSkill: (id: string) => request<{ ok: boolean; id: string; name: string }>('DELETE', `/skills/${enc(id)}`),
+
+  // ---------- MCP ----------
+  getMcp: () => request<{ servers: McpServer[] }>('GET', '/mcp'),
+  createMcp: (body: McpPayload) => request<{ server: McpServer }>('POST', '/mcp', body),
+  updateMcp: (id: string, body: McpPayload) => request<{ server: McpServer }>('PUT', `/mcp/${enc(id)}`, body),
+  deleteMcp: (id: string) => request<{ ok: boolean }>('DELETE', `/mcp/${enc(id)}`),
+  startMcp: (id: string) => request<{ server: McpServer }>('POST', `/mcp/${enc(id)}/start`),
+  stopMcp: (id: string) => request<{ server: McpServer }>('POST', `/mcp/${enc(id)}/stop`),
+  restartMcp: (id: string) => request<{ server: McpServer }>('POST', `/mcp/${enc(id)}/restart`),
+  getMcpLogs: (id: string) => request<{ logs: McpServer['logs']; runtime: McpServer['runtime'] }>('GET', `/mcp/${enc(id)}/logs`),
+  previewOpencodeImport: () => request<OpencodePreview>('GET', '/mcp/import/opencode'),
+  importOpencode: (names?: string[]) =>
+    request<{ imported: McpServer[] }>('POST', '/mcp/import/opencode', names ? { names } : {}),
+
+  // ---------- 设置 / Worktrees ----------
+  getSettings: () => request<SettingsInfo>('GET', '/settings'),
+  putSettings: (body: { worktreeRoot?: string }) => request<SettingsInfo>('PUT', '/settings', body),
+  getWorktrees: () => request<{ worktrees: WorktreeRecord[] }>('GET', '/worktrees'),
+};

@@ -33,6 +33,8 @@ import {
   estimateMessagesTokens,
 } from './core/compact';
 import { SystemConfig } from './types';
+import { WebStore } from './web/store';
+import { resolveEffectiveModel } from './web/providers';
 
 export * from './types';
 export * from './core/session';
@@ -120,6 +122,32 @@ export class StarUpCore {
     
     const llmModel = process.env.LLM_MODEL || process.env.OLLAMA_MODEL || defaultModel;
 
+    // Web 控制台保存的默认模型配置对 CLI 同样生效（唯一事实来源在 .starup/web.db）。
+    let webLlm: Partial<SystemConfig['llm']> | undefined;
+    if (!isOllama) {
+      try {
+        const dataDir = path.join(process.cwd(), '.starup');
+        const webStore = new WebStore(dataDir);
+        try {
+          const effective = resolveEffectiveModel(webStore, null, null);
+          if (effective) {
+            webLlm = {
+              provider: effective.record.provider as any,
+              apiKey: effective.record.apiKey,
+              model: effective.model,
+              baseUrl: effective.record.baseUrl,
+              temperature: effective.record.temperature,
+              maxTokens: effective.record.maxTokens,
+            };
+          }
+        } finally {
+          webStore.close();
+        }
+      } catch {
+        // web.db 不可用时退回 .env 配置，不影响旧版 CLI 使用
+      }
+    }
+
     this.config = {
       llm: {
         provider: llmProvider,
@@ -128,6 +156,7 @@ export class StarUpCore {
         baseUrl: process.env.LLM_BASE_URL || process.env.OLLAMA_BASE_URL || defaultBaseUrl,
         temperature: parseFloat(process.env.LLM_TEMPERATURE || '0.7'),
         maxTokens: parseInt(process.env.LLM_MAX_TOKENS || '8192', 10),
+        ...(webLlm || {}),
       },
       channels: [],
       cron: [],

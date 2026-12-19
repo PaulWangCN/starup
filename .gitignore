@@ -54,6 +54,7 @@ temp/
 # ---------------------------------------------------------------------------
 .starup/
 .clawhub/
+.dsh/
 
 # But keep example skill's dist
 !skills/**/dist/

@@ -1,0 +1,31 @@
+import { useState } from 'react';
+import { Brain, ChevronDown } from 'lucide-react';
+import { cx } from '../../lib/cx';
+
+export function ReasoningBlock({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const chars = text.replace(/\s+/g, '').length;
+
+  return (
+    <div className={cx('reasoning', open && 'is-open', streaming && 'is-streaming')}>
+      <button
+        type="button"
+        className="reasoning-head"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <Brain size={14} className="reasoning-icon" aria-hidden="true" />
+        <span className="reasoning-title">思考过程</span>
+        {streaming && (
+          <span className="reasoning-live">
+            <span className="pulse-dot" aria-hidden="true" />
+            思考中
+          </span>
+        )}
+        <span className="reasoning-count">{chars} 字</span>
+        <ChevronDown size={14} className="reasoning-chev" aria-hidden="true" />
+      </button>
+      {open && <div className="reasoning-body">{text}</div>}
+    </div>
+  );
+}

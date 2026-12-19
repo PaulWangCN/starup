@@ -450,6 +450,7 @@ export interface HeartbeatTask {
 
 export type LLMProvider = 
   | 'deepseek' 
+  | 'opencode-go'
   | 'openai' 
   | 'anthropic' 
   | 'google' 
@@ -465,6 +466,8 @@ export interface LLMConfig {
   model: string;
   temperature?: number;
   maxTokens?: number;
+  /** 会话标识：用于 OpenCode Go 的 x-opencode-session 路由/缓存头，同一会话保持稳定。 */
+  sessionId?: string;
 }
 
 // ==================== 系统配置 ====================

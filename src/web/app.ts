@@ -1,0 +1,871 @@
+/**
+ * StarUp 2.0 Web 控制台 — Express 应用工厂。
+ * REST + SSE；本地单用户，默认只监听 127.0.0.1。
+ */
+import * as fs from 'fs';
+import * as path from 'path';
+import { WebStore } from './store';
+import { BadRequestError, HttpError, NotFoundError } from './types';
+import {
+  activateProvider,
+  createProvider,
+  deleteProvider,
+  fetchRemoteModels,
+  getDefaultState,
+  toPublicProvider,
+  updateProvider,
+} from './providers';
+import {
+  createWorkspace,
+  defaultWorktreeRoot,
+  deleteWorkspace,
+  getWorktreeRoot,
+  listManagedWorktrees,
+  listWorkspaces,
+  setWorktreeRoot,
+  updateWorkspace,
+  cleanupWorktree,
+} from './workspaces';
+import {
+  createAgent,
+  deleteAgent,
+  detachMcpFromAgents,
+  listAgents,
+  updateAgent,
+} from './agents';
+import { deleteSkill, listSkills, setSkillEnabled } from './skills';
+import {
+  McpManager,
+  buildMcpRow,
+  importOpencodeServers,
+  opencodeConfigPath,
+  readOpencodeMcp,
+} from './mcp';
+import { WebRunner } from './runner';
+
+const express = require('express');
+
+export interface WebAppOptions {
+  version?: string;
+  distDir?: string;
+  /** 关闭静态资源托管（仅 API，测试时可不用）。 */
+  apiOnly?: boolean;
+}
+
+interface GlobalClient {
+  res: any;
+  heartbeat: NodeJS.Timeout;
+}
+
+export interface WebAppContext {
+  app: any;
+  broadcast: (entity: string, id?: string) => void;
+  closeSse: () => void;
+}
+
+function packageVersion(): string {
+  try {
+    // src/web/app.ts 与 dist/web/app.js 到仓库根目录层级一致
+    const pkg = require('../../package.json');
+    return String(pkg?.version || '2.0.0');
+  } catch {
+    return '2.0.0';
+  }
+}
+
+export function createWebApp(
+  store: WebStore,
+  mcp: McpManager,
+  runner: WebRunner,
+  opts: WebAppOptions = {}
+): WebAppContext {
+  const app: any = express();
+  const version = opts.version || packageVersion();
+  const distDir = opts.distDir || path.resolve(__dirname, '../../web/dist');
+
+  // ------------------------------------------------------------ 全局 SSE 失效通道
+  const clients = new Set<GlobalClient>();
+
+  function broadcast(entity: string, id?: string): void {
+    const payload: any = { type: 'invalidate', entity, at: Date.now() };
+    if (id !== undefined) payload.id = id;
+    const chunk = `data: ${JSON.stringify(payload)}\n\n`;
+    for (const c of [...clients]) {
+      try {
+        c.res.write(chunk);
+      } catch {
+        /* 连接已断开，由 close 事件清理 */
+      }
+    }
+  }
+
+  function closeSse(): void {
+    for (const c of [...clients]) {
+      clearInterval(c.heartbeat);
+      clients.delete(c);
+      try {
+        c.res.end();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ 通用中间件
+  app.disable('x-powered-by');
+  app.use('/api', express.json({ limit: '10mb' }));
+
+  // 包装异步 handler，把错误交给统一错误中间件
+  const h =
+    (fn: (req: any, res: any, next: any) => any) =>
+    (req: any, res: any, next: any) => {
+      Promise.resolve()
+        .then(() => fn(req, res, next))
+        .catch(next);
+    };
+
+  const parseBool = (v: any, field: string, fallback: boolean): boolean => {
+    if (v === undefined || v === null) return fallback;
+    if (typeof v === 'boolean') return v;
+    throw new BadRequestError(`${field} 必须是布尔值`);
+  };
+
+  // ------------------------------------------------------------ 系统
+  app.get('/api/health', (req: any, res: any) => {
+    res.json({
+      ok: true,
+      version,
+      dataDir: store.dataDir,
+      webDbPath: path.join(store.dataDir, 'web.db'),
+    });
+  });
+
+  app.get('/api/events', (req: any, res: any) => {
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+    const client: GlobalClient = {
+      res,
+      heartbeat: setInterval(() => {
+        try {
+          res.write(': ping\n\n');
+        } catch {
+          /* ignore */
+        }
+      }, 15000),
+    };
+    clients.add(client);
+    req.on('close', () => {
+      clearInterval(client.heartbeat);
+      clients.delete(client);
+    });
+  });
+
+  // ------------------------------------------------------------ 模型配置
+  const providersView = () => {
+    const def = getDefaultState(store);
+    return {
+      providers: store.listProviderRecords().map(toPublicProvider),
+      defaultConfigId: def.defaultConfigId,
+      defaultModel: def.defaultModel,
+    };
+  };
+
+  app.get('/api/providers', (req: any, res: any) => {
+    res.json(providersView());
+  });
+
+  app.post(
+    '/api/providers',
+    h((req: any, res: any) => {
+      const rec = createProvider(store, req.body || {});
+      broadcast('providers');
+      res.status(201).json({ provider: rec });
+    })
+  );
+
+  app.put(
+    '/api/providers/:id',
+    h((req: any, res: any) => {
+      const rec = updateProvider(store, req.params.id, req.body || {});
+      broadcast('providers');
+      broadcast('sessions');
+      broadcast('tasks');
+      res.json({ provider: rec });
+    })
+  );
+
+  app.delete(
+    '/api/providers/:id',
+    h((req: any, res: any) => {
+      const result = deleteProvider(store, req.params.id);
+      broadcast('providers');
+      broadcast('sessions');
+      broadcast('tasks');
+      broadcast('agents');
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/providers/:id/test',
+    h(async (req: any, res: any) => {
+      const rec = store.getProviderRecord(req.params.id);
+      if (!rec) throw new NotFoundError('模型配置不存在');
+      const models = await fetchRemoteModels(rec);
+      res.json({
+        ok: true,
+        message: `连接成功，可用模型 ${models.length} 个`,
+        modelCount: models.length,
+        models,
+      });
+    })
+  );
+
+  app.post(
+    '/api/providers/:id/fetch-models',
+    h(async (req: any, res: any) => {
+      const rec = store.getProviderRecord(req.params.id);
+      if (!rec) throw new NotFoundError('模型配置不存在');
+      const models = await fetchRemoteModels(rec);
+      res.json({ models });
+    })
+  );
+
+  app.post(
+    '/api/providers/:id/activate',
+    h((req: any, res: any) => {
+      const result = activateProvider(store, req.params.id, req.body?.model);
+      broadcast('providers');
+      broadcast('sessions');
+      broadcast('tasks');
+      res.json(result);
+    })
+  );
+
+  // ------------------------------------------------------------ 工作区 / 文件系统
+  app.get(
+    '/api/workspaces',
+    h(async (req: any, res: any) => {
+      res.json({ workspaces: await listWorkspaces(store) });
+    })
+  );
+
+  app.post(
+    '/api/workspaces',
+    h(async (req: any, res: any) => {
+      const workspace = await createWorkspace(store, req.body || {});
+      broadcast('workspaces');
+      res.status(201).json({ workspace });
+    })
+  );
+
+  app.put(
+    '/api/workspaces/:id',
+    h(async (req: any, res: any) => {
+      const workspace = await updateWorkspace(store, req.params.id, req.body || {});
+      broadcast('workspaces');
+      broadcast('sessions');
+      broadcast('tasks');
+      res.json({ workspace });
+    })
+  );
+
+  app.delete(
+    '/api/workspaces/:id',
+    h((req: any, res: any) => {
+      const result = deleteWorkspace(store, req.params.id);
+      broadcast('workspaces');
+      res.json(result);
+    })
+  );
+
+  app.get('/api/fs/list', (req: any, res: any) => {
+    const raw = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+    const dirs: Array<{ name: string; path: string }> = [];
+    if (!raw) {
+      if (process.platform === 'win32') {
+        for (let c = 65; c <= 90; c++) {
+          const root = `${String.fromCharCode(c)}:\\`;
+          try {
+            if (fs.existsSync(root)) dirs.push({ name: root, path: root });
+          } catch {
+            /* ignore */
+          }
+        }
+        res.json({ path: '', parent: null, directories: dirs });
+        return;
+      }
+      res.json({
+        path: '/',
+        parent: null,
+        directories: listSubdirs('/'),
+      });
+      return;
+    }
+    const resolved = path.resolve(raw);
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(resolved);
+    } catch {
+      throw new BadRequestError(`目录不存在或无法访问：${resolved}`);
+    }
+    if (!st.isDirectory()) throw new BadRequestError(`路径不是目录：${resolved}`);
+    const parentDir = path.dirname(resolved);
+    res.json({
+      path: resolved,
+      parent: parentDir === resolved ? null : parentDir,
+      directories: listSubdirs(resolved),
+    });
+  });
+
+  function listSubdirs(dir: string): Array<{ name: string; path: string }> {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const out: Array<{ name: string; path: string }> = [];
+    for (const ent of entries) {
+      let isDir = ent.isDirectory();
+      if (!isDir && ent.isSymbolicLink()) {
+        try {
+          isDir = fs.statSync(path.join(dir, ent.name)).isDirectory();
+        } catch {
+          isDir = false;
+        }
+      }
+      if (!isDir) continue;
+      out.push({ name: ent.name, path: path.join(dir, ent.name) });
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    return out;
+  }
+
+  // ------------------------------------------------------------ 会话 / 消息
+  app.get(
+    '/api/sessions',
+    h(async (req: any, res: any) => {
+      const kindRaw = req.query.kind;
+      let kind: 'chat' | 'task' | undefined;
+      if (kindRaw !== undefined && kindRaw !== '') {
+        if (kindRaw !== 'chat' && kindRaw !== 'task') {
+          throw new BadRequestError('kind 只能是 chat 或 task');
+        }
+        kind = kindRaw;
+      }
+      const workspaceId =
+        typeof req.query.workspaceId === 'string' && req.query.workspaceId
+          ? req.query.workspaceId
+          : undefined;
+      const sessions = await runner.listSessions(kind, workspaceId);
+      res.json({ sessions });
+    })
+  );
+
+  app.post(
+    '/api/sessions',
+    h(async (req: any, res: any) => {
+      const session = await runner.createChatSession(req.body || {});
+      res.status(201).json({ session });
+    })
+  );
+
+  app.get(
+    '/api/sessions/:id',
+    h(async (req: any, res: any) => {
+      const row = store.getSessionRow(req.params.id);
+      if (!row) throw new NotFoundError('会话不存在');
+      res.json({ session: await runner.sessionDetail(row) });
+    })
+  );
+
+  app.patch(
+    '/api/sessions/:id',
+    h(async (req: any, res: any) => {
+      const session = await runner.updateSessionTitle(req.params.id, req.body || {});
+      res.json({ session });
+    })
+  );
+
+  app.delete(
+    '/api/sessions/:id',
+    h(async (req: any, res: any) => {
+      const result = await runner.deleteSession(req.params.id);
+      broadcast('sessions', req.params.id);
+      broadcast('tasks', req.params.id);
+      broadcast('worktrees');
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/sessions/:id/model',
+    h(async (req: any, res: any) => {
+      const session = await runner.setSessionModel(req.params.id, req.body || {});
+      broadcast('sessions', session.id);
+      if (session.kind === 'task') broadcast('tasks', session.id);
+      res.json({ session });
+    })
+  );
+
+  app.get(
+    '/api/sessions/:id/messages',
+    h(async (req: any, res: any) => {
+      const view = await runner.getMessagesView(req.params.id);
+      res.json(view);
+    })
+  );
+
+  app.post(
+    '/api/sessions/:id/messages',
+    h(async (req: any, res: any) => {
+      const result = await runner.sendMessage(req.params.id, req.body?.content);
+      res.status(202).json(result);
+    })
+  );
+
+  app.post(
+    '/api/sessions/:id/retry',
+    h(async (req: any, res: any) => {
+      const result = await runner.retryLast(req.params.id);
+      res.status(202).json(result);
+    })
+  );
+
+  app.post(
+    '/api/sessions/:id/stop',
+    h((req: any, res: any) => {
+      const result = runner.stopSession(req.params.id);
+      res.json(result);
+    })
+  );
+
+  app.get('/api/sessions/:id/events', (req: any, res: any) => {
+    const sessionId = req.params.id;
+    if (!store.getSessionRow(sessionId)) {
+      res.status(404).json({ error: '会话不存在' });
+      return;
+    }
+    const headerRaw = req.headers['last-event-id'];
+    const raw = (Array.isArray(headerRaw) ? headerRaw[0] : headerRaw) ?? req.query.after;
+    const afterNum = Number(raw);
+    const after = Number.isFinite(afterNum) ? afterNum : 0;
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write(': connected\n\n');
+
+    let closed = false;
+    const unsubscribe = runner.subscribeEvents(sessionId, after, (ev) => {
+      if (closed) return;
+      try {
+        res.write(`id: ${ev.seq}\ndata: ${JSON.stringify(ev)}\n\n`);
+      } catch {
+        /* ignore */
+      }
+    });
+    const heartbeat = setInterval(() => {
+      if (closed) return;
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        /* ignore */
+      }
+    }, 15000);
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(heartbeat);
+      unsubscribe();
+    };
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+  });
+
+  // ------------------------------------------------------------ Git / 工作树
+  app.get(
+    '/api/sessions/:id/git/status',
+    h(async (req: any, res: any) => {
+      res.json(await runner.gitStatus(req.params.id));
+    })
+  );
+
+  app.post(
+    '/api/sessions/:id/git/draft-commit',
+    h(async (req: any, res: any) => {
+      res.json(await runner.draftCommitMessage(req.params.id));
+    })
+  );
+
+  app.post(
+    '/api/sessions/:id/git/commit',
+    h(async (req: any, res: any) => {
+      const result = await runner.commitSession(req.params.id, req.body?.message);
+      broadcast('sessions', req.params.id);
+      broadcast('tasks', req.params.id);
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/sessions/:id/merge',
+    h(async (req: any, res: any) => {
+      const result = await runner.mergeSession(req.params.id);
+      broadcast('sessions', req.params.id);
+      broadcast('tasks', req.params.id);
+      broadcast('worktrees');
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/sessions/:id/worktree/cleanup',
+    h(async (req: any, res: any) => {
+      const result = await runner.cleanupSessionWorktree(req.params.id, req.body || {});
+      broadcast('sessions', req.params.id);
+      broadcast('tasks', req.params.id);
+      broadcast('worktrees');
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/worktrees/:id/cleanup',
+    h(async (req: any, res: any) => {
+      const result = await cleanupWorktree(store, req.params.id, {
+        force: parseBool(req.body?.force, 'force', false),
+        deleteBranch: parseBool(req.body?.deleteBranch, 'deleteBranch', false),
+      });
+      broadcast('worktrees');
+      broadcast('sessions');
+      broadcast('tasks');
+      res.json(result);
+    })
+  );
+
+  app.get(
+    '/api/worktrees',
+    h(async (req: any, res: any) => {
+      res.json({ worktrees: await listManagedWorktrees(store) });
+    })
+  );
+
+  // ------------------------------------------------------------ 看板任务
+  app.get(
+    '/api/tasks',
+    h(async (req: any, res: any) => {
+      res.json({ tasks: await runner.listTasks() });
+    })
+  );
+
+  app.post(
+    '/api/tasks',
+    h(async (req: any, res: any) => {
+      const result = await runner.createTask(req.body || {});
+      broadcast('tasks');
+      broadcast('sessions');
+      broadcast('worktrees');
+      res.status(201).json(result);
+    })
+  );
+
+  app.patch(
+    '/api/tasks/:id',
+    h(async (req: any, res: any) => {
+      const task = await runner.updateTask(req.params.id, req.body || {});
+      broadcast('tasks', task.id);
+      broadcast('sessions', task.id);
+      res.json({ task });
+    })
+  );
+
+  app.get(
+    '/api/tasks/:id/history',
+    h(async (req: any, res: any) => {
+      res.json({ history: await runner.getTaskHistory(req.params.id) });
+    })
+  );
+
+  app.delete(
+    '/api/tasks/:id',
+    h(async (req: any, res: any) => {
+      const result = await runner.deleteSession(req.params.id);
+      broadcast('tasks', req.params.id);
+      broadcast('sessions', req.params.id);
+      broadcast('worktrees');
+      res.json(result);
+    })
+  );
+
+  // ------------------------------------------------------------ Agent
+  app.get('/api/agents', (req: any, res: any) => {
+    res.json({ agents: listAgents(store) });
+  });
+
+  app.post(
+    '/api/agents',
+    h((req: any, res: any) => {
+      const agent = createAgent(store, req.body || {});
+      broadcast('agents');
+      res.status(201).json({ agent });
+    })
+  );
+
+  const patchAgent = h((req: any, res: any) => {
+    const agent = updateAgent(store, req.params.id, req.body || {});
+    broadcast('agents');
+    broadcast('sessions');
+    broadcast('tasks');
+    res.json({ agent });
+  });
+  app.put('/api/agents/:id', patchAgent);
+  app.patch('/api/agents/:id', patchAgent);
+
+  app.delete(
+    '/api/agents/:id',
+    h((req: any, res: any) => {
+      const result = deleteAgent(store, req.params.id);
+      broadcast('agents');
+      res.json(result);
+    })
+  );
+
+  // ------------------------------------------------------------ Skills
+  app.get('/api/skills', (req: any, res: any) => {
+    const skills = listSkills(store, store.dataDir).sort((a, b) =>
+      a.name.localeCompare(b.name, 'zh-CN')
+    );
+    res.json({ skills });
+  });
+
+  app.put(
+    '/api/skills/:id/toggle',
+    h((req: any, res: any) => {
+      if (typeof req.body?.enabled !== 'boolean') {
+        throw new BadRequestError('enabled 必须是布尔值');
+      }
+      const skill = setSkillEnabled(store, store.dataDir, req.params.id, req.body.enabled);
+      broadcast('skills', skill.id);
+      broadcast('agents');
+      res.json({ skill });
+    })
+  );
+
+  app.delete(
+    '/api/skills/:id',
+    h((req: any, res: any) => {
+      const result = deleteSkill(store, store.dataDir, req.params.id);
+      broadcast('skills', result.id);
+      broadcast('agents');
+      res.json(result);
+    })
+  );
+
+  // ------------------------------------------------------------ MCP
+  app.get('/api/mcp', (req: any, res: any) => {
+    res.json({ servers: mcp.listServers() });
+  });
+
+  // 必须在 /api/mcp/:id 之前注册
+  app.get('/api/mcp/import/opencode', (req: any, res: any) => {
+    res.json(readOpencodeMcp(store));
+  });
+
+  app.post(
+    '/api/mcp/import/opencode',
+    h((req: any, res: any) => {
+      const names = Array.isArray(req.body?.names)
+        ? req.body.names.filter((n: any) => typeof n === 'string')
+        : undefined;
+      const rows = importOpencodeServers(store, names);
+      const imported = rows.map((r) => mcp.getServer(store.getMcpRow(r.id) as any));
+      broadcast('mcp');
+      res.json({ imported });
+    })
+  );
+
+  app.post(
+    '/api/mcp',
+    h(async (req: any, res: any) => {
+      const row = buildMcpRow(store, req.body || {});
+      store.insertMcp(row);
+      if (row.enabled && row.autoStart) await mcp.start(row.id);
+      const fresh = store.getMcpRow(row.id) as any;
+      broadcast('mcp', row.id);
+      res.status(201).json({ server: mcp.getServer(fresh) });
+    })
+  );
+
+  app.put(
+    '/api/mcp/:id',
+    h(async (req: any, res: any) => {
+      const existing = store.getMcpRow(req.params.id);
+      if (!existing) throw new NotFoundError('MCP 服务不存在');
+      const rt = mcp.getRuntime(existing.id);
+      if (rt.status !== 'stopped') await mcp.stop(existing.id, true);
+      const row = buildMcpRow(store, req.body || {}, existing);
+      store.updateMcp(row);
+      if (row.enabled && row.autoStart) await mcp.start(row.id);
+      const fresh = store.getMcpRow(row.id) as any;
+      broadcast('mcp', row.id);
+      res.json({ server: mcp.getServer(fresh) });
+    })
+  );
+
+  app.delete(
+    '/api/mcp/:id',
+    h((req: any, res: any) => {
+      const existing = store.getMcpRow(req.params.id);
+      if (!existing) throw new NotFoundError('MCP 服务不存在');
+      mcp.remove(existing.id);
+      store.deleteMcp(existing.id);
+      detachMcpFromAgents(store, existing.id);
+      broadcast('mcp', existing.id);
+      broadcast('agents');
+      res.json({ ok: true });
+    })
+  );
+
+  app.post(
+    '/api/mcp/:id/start',
+    h(async (req: any, res: any) => {
+      const existing = store.getMcpRow(req.params.id);
+      if (!existing) throw new NotFoundError('MCP 服务不存在');
+      const server = await mcp.start(existing.id);
+      broadcast('mcp', existing.id);
+      res.json({ server });
+    })
+  );
+
+  app.post(
+    '/api/mcp/:id/stop',
+    h(async (req: any, res: any) => {
+      const existing = store.getMcpRow(req.params.id);
+      if (!existing) throw new NotFoundError('MCP 服务不存在');
+      await mcp.stop(existing.id, false);
+      broadcast('mcp', existing.id);
+      res.json({ server: mcp.getServer(store.getMcpRow(existing.id) as any) });
+    })
+  );
+
+  app.post(
+    '/api/mcp/:id/restart',
+    h(async (req: any, res: any) => {
+      const existing = store.getMcpRow(req.params.id);
+      if (!existing) throw new NotFoundError('MCP 服务不存在');
+      const server = await mcp.restart(existing.id);
+      broadcast('mcp', existing.id);
+      res.json({ server });
+    })
+  );
+
+  app.get(
+    '/api/mcp/:id/logs',
+    h((req: any, res: any) => {
+      const existing = store.getMcpRow(req.params.id);
+      if (!existing) throw new NotFoundError('MCP 服务不存在');
+      res.json({ logs: mcp.getLogs(existing.id), runtime: mcp.getRuntime(existing.id) });
+    })
+  );
+
+  // ------------------------------------------------------------ 系统设置
+  const settingsView = () => {
+    const def = defaultWorktreeRoot(store.dataDir);
+    const root = getWorktreeRoot(store);
+    const cfgPath = opencodeConfigPath();
+    return {
+      worktreeRoot: root,
+      defaultWorktreeRoot: def,
+      dataDir: store.dataDir,
+      version,
+      skillsDir: path.join(store.dataDir, 'skills'),
+      opencodeConfigPath: cfgPath,
+      opencodeConfigAvailable: fs.existsSync(cfgPath),
+      isDefaultWorktreeRoot:
+        path.resolve(def).toLowerCase() === path.resolve(root).toLowerCase(),
+    };
+  };
+
+  app.get('/api/settings', (req: any, res: any) => {
+    res.json(settingsView());
+  });
+
+  app.put(
+    '/api/settings',
+    h((req: any, res: any) => {
+      if (req.body && req.body.worktreeRoot !== undefined) {
+        setWorktreeRoot(store, req.body.worktreeRoot);
+        broadcast('settings', 'worktreeRoot');
+      }
+      res.json(settingsView());
+    })
+  );
+
+  // ------------------------------------------------------------ 静态前端 / SPA 回退
+  if (!opts.apiOnly) {
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res: any, filePath: string) => {
+          if (filePath.endsWith('index.html')) res.setHeader('Cache-Control', 'no-cache');
+        },
+      })
+    );
+    app.get(/^(?!\/api(?:\/|$)).*/, (req: any, res: any, next: any) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+      const indexHtml = path.join(distDir, 'index.html');
+      if (!fs.existsSync(indexHtml)) {
+        res
+          .status(503)
+          .type('text/plain; charset=utf-8')
+          .send('前端尚未构建：请先在项目根目录运行 npm run web:build，然后刷新页面。');
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(indexHtml);
+    });
+  }
+
+  // API 404 与统一错误处理
+  app.use('/api', (req: any, res: any) => {
+    res.status(404).json({ error: `接口不存在：${req.method} ${req.originalUrl}` });
+  });
+
+  app.use((err: any, req: any, res: any, next: any) => {
+    if (res.headersSent) {
+      if (typeof next === 'function') next(err);
+      return;
+    }
+    let status = 500;
+    let message = '服务器内部错误';
+    if (err instanceof HttpError) {
+      status = err.status;
+      message = err.message;
+    } else if (err && typeof err.status === 'number' && err.status >= 400 && err.status < 500) {
+      status = err.status;
+      if (err.type === 'entity.parse.failed') message = '请求体不是合法的 JSON';
+      else if (err.type === 'entity.too.large') message = '请求体过大';
+      else message = err.message || '请求无效';
+    } else if (err && err.message) {
+      message = `服务器内部错误：${err.message}`;
+      console.error('[web] 未处理异常:', err);
+    }
+    try {
+      res.status(status).json({ error: message });
+    } catch {
+      /* ignore */
+    }
+  });
+
+  return { app, broadcast, closeSse };
+}

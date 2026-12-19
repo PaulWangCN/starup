@@ -1,0 +1,15 @@
+/* StarUp 2.0 console — global stylesheet entry.
+   Order matters: tokens → base → layout → shared UI kit → page stylesheets. */
+@import './tokens.css';
+@import './base.css';
+@import './layout.css';
+@import './ui.css';
+@import './chat.css';
+@import './board.css';
+@import '../components/markdown.css';
+@import '../components/toast.css';
+@import './agents.css';
+@import './models.css';
+@import './skills.css';
+@import './mcp.css';
+@import './settings.css';

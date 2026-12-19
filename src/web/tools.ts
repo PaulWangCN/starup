@@ -1,0 +1,719 @@
+import { spawn, ChildProcess } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+import { Skill } from './types';
+
+export interface ToolRunContext {
+  cwd: string;
+  signal?: AbortSignal;
+  /** 当前 Agent 实际可用的 skills（全局启用 ∩ agent 已分配）。 */
+  skills?: Skill[];
+}
+
+export interface ToolExecutionResult {
+  success: boolean;
+  result?: string;
+  error?: string;
+}
+
+export interface FunctionToolDef {
+  type: 'function';
+  function: { name: string; description: string; parameters: Record<string, any> };
+}
+
+const SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'build',
+  'coverage',
+  '.next',
+  '.nuxt',
+  '.cache',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.starup',
+  '.idea',
+  '.vscode',
+  'target',
+]);
+
+function clampInt(v: any, def: number, min: number, max: number): number {
+  const n = typeof v === 'number' ? v : parseInt(String(v ?? ''), 10);
+  if (!Number.isFinite(n)) return def;
+  return Math.max(min, Math.min(max, Math.trunc(n)));
+}
+
+function requireString(args: any, key: string, allowEmpty = false): string {
+  const v = args?.[key];
+  if (typeof v !== 'string' || (!allowEmpty && !v.trim())) throw new Error(`缺少参数 ${key}（字符串）`);
+  return v;
+}
+
+function lexicalInside(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/** 解析会话工作目录内的路径，并拒绝通过符号链接逃逸出 cwd。 */
+function resolveInside(cwd: string, raw: string, mustExist = false): { abs: string; realRoot: string } {
+  const root = path.resolve(cwd);
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync.native(root);
+  } catch {
+    throw new Error(`会话工作目录不存在：${root}`);
+  }
+  const rawPath = typeof raw === 'string' && raw.trim() ? raw.trim() : '.';
+  const abs = path.resolve(realRoot, rawPath);
+  if (!lexicalInside(root, abs) && !lexicalInside(realRoot, abs)) {
+    throw new Error(`路径超出会话工作目录范围：${raw}`);
+  }
+  if (fs.existsSync(abs)) {
+    let real: string;
+    try {
+      real = fs.realpathSync.native(abs);
+    } catch (e: any) {
+      throw new Error(`无法访问路径：${e?.message || e}`);
+    }
+    if (!lexicalInside(realRoot, real)) throw new Error(`路径通过符号链接指向了工作目录之外：${raw}`);
+    return { abs: real, realRoot };
+  }
+  if (mustExist) throw new Error(`文件或目录不存在：${raw}`);
+  // 找最近的已存在祖先，确认其真实路径仍在工作目录内
+  let cur = path.dirname(abs);
+  while (!fs.existsSync(cur) && path.dirname(cur) !== cur) cur = path.dirname(cur);
+  let realCur: string;
+  try {
+    realCur = fs.realpathSync.native(cur);
+  } catch (e: any) {
+    throw new Error(`无法访问路径：${e?.message || e}`);
+  }
+  if (!lexicalInside(realRoot, realCur)) throw new Error(`路径通过符号链接指向了工作目录之外：${raw}`);
+  return { abs, realRoot };
+}
+
+function relDisplay(cwd: string, abs: string): string {
+  const root = path.resolve(cwd);
+  const rel = path.relative(root, abs);
+  return rel && !rel.startsWith('..') ? rel.split(path.sep).join('/') : abs;
+}
+
+function decodeHtmlEntities(s: string): string {
+  return s
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => {
+      try {
+        return String.fromCodePoint(parseInt(h, 16));
+      } catch {
+        return '';
+      }
+    })
+    .replace(/&#(\d+);/g, (_m, d) => {
+      try {
+        return String.fromCodePoint(parseInt(d, 10));
+      } catch {
+        return '';
+      }
+    })
+    .replace(/&amp;/gi, '&');
+}
+
+function htmlToText(html: string): { title: string; text: string } {
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim() : '';
+  let body = html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style|noscript|svg|template|head)[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+  body = body
+    .replace(/<\/(p|div|section|article|header|footer|li|tr|h[1-6]|table|ul|ol|pre|blockquote)>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ');
+  body = decodeHtmlEntities(body);
+  body = body
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t\f\v]+/g, ' ').trim())
+    .filter((line, idx, arr) => line.length > 0 || (idx > 0 && arr[idx - 1].length > 0))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n');
+  return { title, text: body.trim() };
+}
+
+async function doFetchUrl(args: any, ctx: ToolRunContext): Promise<ToolExecutionResult> {
+  const url = requireString(args, 'url').trim();
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    return { success: false, error: `url 不合法：${url}` };
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    return { success: false, error: '只支持抓取 http/https 网页' };
+  }
+  const timeoutCtrl = new AbortController();
+  const timer = setTimeout(() => timeoutCtrl.abort(), 25000);
+  const signals: AbortSignal[] = [timeoutCtrl.signal];
+  if (ctx.signal) signals.push(ctx.signal);
+  const signal = (AbortSignal as any).any ? (AbortSignal as any).any(signals) : timeoutCtrl.signal;
+  try {
+    const resp = await fetch(parsedUrl.toString(), {
+      signal,
+      redirect: 'follow',
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; starup-web/2.0)', Accept: 'text/html,application/xhtml+xml,text/plain,application/json,*/*' },
+    });
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    const reader = resp.body?.getReader();
+    let raw = '';
+    if (reader) {
+      const dec = new TextDecoder('utf-8');
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        raw += dec.decode(value, { stream: true });
+        if (total > 600000) {
+          try {
+            await reader.cancel();
+          } catch {
+            /* ignore */
+          }
+          break;
+        }
+      }
+      raw += dec.decode();
+    } else {
+      raw = await resp.text();
+    }
+    if (!resp.ok) {
+      return {
+        success: false,
+        error: `请求失败：HTTP ${resp.status} ${resp.statusText}`,
+        result: raw.slice(0, 1500),
+      };
+    }
+    let text: string;
+    let title = '';
+    if (contentType.includes('html') || /^\s*<!doctype html|^\s*<html/i.test(raw)) {
+      const r = htmlToText(raw);
+      title = r.title;
+      text = r.text;
+    } else if (contentType.includes('json')) {
+      try {
+        text = JSON.stringify(JSON.parse(raw), null, 2);
+      } catch {
+        text = raw;
+      }
+    } else {
+      text = raw;
+    }
+    const limit = 15000;
+    const truncated = text.length > limit;
+    let out = `URL: ${resp.url || url}\n${title ? `标题: ${title}\n` : ''}\n${text.slice(0, limit)}`;
+    if (truncated) out += `\n\n…（内容过长，已截断，共 ${text.length} 字符）`;
+    if (!text.trim()) out += '\n（页面没有可提取的文本内容）';
+    return { success: true, result: out };
+  } catch (e: any) {
+    if (ctx.signal?.aborted) return { success: false, error: '已停止生成' };
+    const msg = e?.name === 'AbortError' || timeoutCtrl.signal.aborted ? '请求超时（25s）' : e?.message || String(e);
+    const cause = e?.cause?.code || e?.cause?.message;
+    return { success: false, error: `抓取失败：${msg}${cause && !String(msg).includes(String(cause)) ? `（${cause}）` : ''}` };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function killTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    try {
+      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      killer.on('error', () => {
+        try {
+          child.kill();
+        } catch {
+          /* ignore */
+        }
+      });
+    } catch {
+      try {
+        child.kill();
+      } catch {
+        /* ignore */
+      }
+    }
+  } else {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+async function doExec(args: any, ctx: ToolRunContext): Promise<ToolExecutionResult> {
+  const command = requireString(args, 'command');
+  const timeoutMs = clampInt(args.timeout_ms, 120000, 1000, 600000);
+  if (ctx.signal?.aborted) return { success: false, error: '已停止生成' };
+  const maxOut = 30000;
+  return await new Promise<ToolExecutionResult>((resolve) => {
+    let child: ChildProcess;
+    try {
+      child = spawn(command, {
+        cwd: ctx.cwd,
+        shell: true,
+        windowsHide: true,
+        env: { ...process.env },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
+      });
+    } catch (e: any) {
+      resolve({ success: false, error: `启动命令失败：${e?.message || e}` });
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let outTrunc = false;
+    let errTrunc = false;
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+    let finishedByTimer: NodeJS.Timeout | undefined;
+    const finish = (code: number | null, sig: NodeJS.Signals | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (finishedByTimer) clearTimeout(finishedByTimer);
+      try {
+        ctx.signal?.removeEventListener('abort', onAbort);
+      } catch {
+        /* ignore */
+      }
+      const appended = (text: string, truncated: boolean) => (truncated ? text + '\n…（输出过长，已截断）' : text);
+      if (aborted) {
+        resolve({ success: false, error: '已停止生成', result: stdout || undefined });
+        return;
+      }
+      if (timedOut) {
+        resolve({
+          success: false,
+          error: `命令执行超时（${timeoutMs}ms），已终止${stderr ? `\n${appended(stderr.trim(), errTrunc)}` : ''}`,
+          result: stdout ? appended(stdout, outTrunc) : undefined,
+        });
+        return;
+      }
+      if (code === 0) {
+        let result = stdout.trim() ? appended(stdout.replace(/\s+$/, ''), outTrunc) : '';
+        if (stderr.trim()) result = `${result}${result ? '\n' : ''}[stderr]\n${appended(stderr.trim(), errTrunc)}`;
+        if (!result) result = '(命令执行成功，无输出)';
+        resolve({ success: true, result });
+        return;
+      }
+      const detail = [`命令执行失败（退出码 ${code ?? 'null'}${sig ? `，信号 ${sig}` : ''}）`];
+      if (stderr.trim()) detail.push(appended(stderr.trim(), errTrunc));
+      resolve({ success: false, error: detail.join('\n'), result: stdout ? appended(stdout.trimEnd(), outTrunc) : undefined });
+    };
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (stdout.length >= maxOut) {
+        outTrunc = true;
+        return;
+      }
+      stdout += chunk.toString('utf8');
+      if (stdout.length > maxOut) {
+        stdout = stdout.slice(0, maxOut);
+        outTrunc = true;
+      }
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderr.length >= maxOut) {
+        errTrunc = true;
+        return;
+      }
+      stderr += chunk.toString('utf8');
+      if (stderr.length > maxOut) {
+        stderr = stderr.slice(0, maxOut);
+        errTrunc = true;
+      }
+    });
+    child.on('error', (e: any) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        ctx.signal?.removeEventListener('abort', onAbort);
+      } catch {
+        /* ignore */
+      }
+      resolve({ success: false, error: `启动命令失败：${e?.message || e}` });
+    });
+    child.on('close', (code, sig) => finish(code, sig));
+    const onAbort = () => {
+      if (settled || aborted) return;
+      aborted = true;
+      killTree(child);
+      finishedByTimer = setTimeout(() => finish(null, 'SIGKILL'), 2000);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      killTree(child);
+      finishedByTimer = setTimeout(() => finish(null, 'SIGKILL'), 2000);
+    }, timeoutMs);
+    if (ctx.signal) {
+      if (ctx.signal.aborted) onAbort();
+      else ctx.signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+function doReadFile(args: any, ctx: ToolRunContext): ToolExecutionResult {
+  const raw = requireString(args, 'path');
+  const { abs } = resolveInside(ctx.cwd, raw, true);
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(abs);
+  } catch (e: any) {
+    return { success: false, error: `无法读取文件：${e?.message || e}` };
+  }
+  if (!st.isFile()) return { success: false, error: `不是普通文件：${raw}` };
+  if (st.size > 5 * 1024 * 1024) return { success: false, error: `文件过大（${st.size} 字节），最大支持 5MB` };
+  let text: string;
+  try {
+    text = fs.readFileSync(abs, 'utf8');
+  } catch (e: any) {
+    return { success: false, error: `读取失败：${e?.message || e}` };
+  }
+  if (text.includes('\u0000')) return { success: false, error: '不支持读取二进制文件' };
+  const lines = text.split(/\r?\n/);
+  const total = lines.length;
+  const offset = clampInt(args.offset, 1, 1, Math.max(1, total));
+  const limit = clampInt(args.limit, 400, 1, 800);
+  const slice = lines.slice(offset - 1, offset - 1 + limit);
+  const width = String(offset + slice.length - 1).length;
+  const body = slice.map((line, i) => `${String(offset + i).padStart(width, ' ')}: ${line}`).join('\n');
+  const end = offset + slice.length - 1;
+  const footer = `\n\n（文件 ${relDisplay(ctx.cwd, abs)} 共 ${total} 行，已显示第 ${offset}-${Math.max(offset, end)} 行${end < total ? '，可增大 offset 继续读取' : ''}）`;
+  return { success: true, result: body + footer };
+}
+
+function doWriteFile(args: any, ctx: ToolRunContext): ToolExecutionResult {
+  const raw = requireString(args, 'path');
+  const content = requireString(args, 'content', true);
+  const { abs } = resolveInside(ctx.cwd, raw, false);
+  try {
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    // 创建目录后再解析一次，防止父目录中的符号链接越界
+    resolveInside(ctx.cwd, path.relative(path.resolve(ctx.cwd), abs) || '.', false);
+    if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) return { success: false, error: `目标是一个目录：${raw}` };
+    fs.writeFileSync(abs, content, 'utf8');
+    return { success: true, result: `已写入 ${relDisplay(ctx.cwd, abs)}（${Buffer.byteLength(content, 'utf8')} 字节，${content.split(/\r?\n/).length} 行）` };
+  } catch (e: any) {
+    return { success: false, error: `写入失败：${e?.message || e}` };
+  }
+}
+
+function doEditFile(args: any, ctx: ToolRunContext): ToolExecutionResult {
+  const raw = requireString(args, 'path');
+  const oldText = requireString(args, 'old_text');
+  const newText = requireString(args, 'new_text', true);
+  const replaceAll = args?.replace_all === true;
+  const { abs } = resolveInside(ctx.cwd, raw, true);
+  let text: string;
+  try {
+    text = fs.readFileSync(abs, 'utf8');
+  } catch (e: any) {
+    return { success: false, error: `读取失败：${e?.message || e}` };
+  }
+  const parts = text.split(oldText);
+  const count = parts.length - 1;
+  if (count === 0) return { success: false, error: '未找到 old_text 指定的原文，请先 read_file 核对（注意空白与换行需完全一致）' };
+  if (count > 1 && !replaceAll) {
+    return { success: false, error: `old_text 在文件中出现了 ${count} 次，请提供更长的上下文使其唯一，或设置 replace_all: true` };
+  }
+  const next = replaceAll ? parts.join(newText) : parts.join(newText);
+  try {
+    fs.writeFileSync(abs, next, 'utf8');
+  } catch (e: any) {
+    return { success: false, error: `写入失败：${e?.message || e}` };
+  }
+  return { success: true, result: `已编辑 ${relDisplay(ctx.cwd, abs)}（替换 ${replaceAll ? count : 1} 处）` };
+}
+
+function doListDir(args: any, ctx: ToolRunContext): ToolExecutionResult {
+  const raw = typeof args?.path === 'string' && args.path.trim() ? args.path.trim() : '.';
+  const { abs } = resolveInside(ctx.cwd, raw, true);
+  let entries: fs.Dirent[];
+  try {
+    if (!fs.statSync(abs).isDirectory()) return { success: false, error: `不是目录：${raw}` };
+    entries = fs.readdirSync(abs, { withFileTypes: true });
+  } catch (e: any) {
+    return { success: false, error: `读取目录失败：${e?.message || e}` };
+  }
+  const names = entries
+    .map((e) => (e.isDirectory() ? `${e.name}/` : e.isSymbolicLink() ? `${e.name}@` : e.name))
+    .sort((a, b) => a.localeCompare(b));
+  if (names.length === 0) return { success: true, result: `目录 ${relDisplay(ctx.cwd, abs)} 为空` };
+  const limit = 400;
+  const shown = names.slice(0, limit);
+  return {
+    success: true,
+    result: `目录 ${relDisplay(ctx.cwd, abs)}（${names.length} 项）：\n${shown.join('\n')}${names.length > limit ? `\n…（仅显示前 ${limit} 项）` : ''}`,
+  };
+}
+
+function globToRegExp(glob: string): RegExp {
+  const esc = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  return new RegExp(`^${esc}$`);
+}
+
+function doGrepSearch(args: any, ctx: ToolRunContext): ToolExecutionResult {
+  const pattern = requireString(args, 'pattern');
+  let re: RegExp;
+  try {
+    re = new RegExp(pattern, typeof args?.ignore_case === 'boolean' && args.ignore_case ? 'i' : '');
+  } catch (e: any) {
+    return { success: false, error: `无效的正则表达式：${e?.message || e}` };
+  }
+  const { abs: start } = resolveInside(ctx.cwd, typeof args?.path === 'string' && args.path.trim() ? args.path.trim() : '.', true);
+  const globRe = typeof args?.glob === 'string' && args.glob.trim() ? globToRegExp(args.glob.trim()) : null;
+  const maxMatches = 80;
+  const matches: string[] = [];
+  let filesScanned = 0;
+  let stop = false;
+  const root = path.resolve(ctx.cwd);
+  const walk = (fileOrDir: string) => {
+    if (stop) return;
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(fileOrDir);
+    } catch {
+      return;
+    }
+    if (st.isDirectory()) {
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(fileOrDir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const ent of entries) {
+        if (stop) return;
+        if (ent.isDirectory() && SKIP_DIRS.has(ent.name)) continue;
+        walk(path.join(fileOrDir, ent.name));
+      }
+      return;
+    }
+    if (!st.isFile() || st.size > 1024 * 1024) return;
+    const base = path.basename(fileOrDir);
+    if (globRe && !globRe.test(base)) return;
+    if (++filesScanned > 3000) {
+      stop = true;
+      return;
+    }
+    let buf: Buffer;
+    try {
+      buf = fs.readFileSync(fileOrDir);
+    } catch {
+      return;
+    }
+    if (buf.includes(0)) return;
+    const text = buf.toString('utf8');
+    const lines = text.split(/\r?\n/);
+    const rel = relDisplay(root, fileOrDir);
+    for (let i = 0; i < lines.length; i++) {
+      if (!re.test(lines[i])) continue;
+      const line = lines[i].length > 300 ? lines[i].slice(0, 300) + '…' : lines[i];
+      matches.push(`${rel}:${i + 1}: ${line.trim()}`);
+      if (matches.length >= maxMatches) {
+        stop = true;
+        return;
+      }
+    }
+  };
+  walk(start);
+  let out = matches.join('\n');
+  if (!out) out = '(未找到匹配)';
+  if (stop) out += `\n\n（已达上限：最多 ${maxMatches} 条匹配或 ${filesScanned} 个文件，请缩小范围）`;
+  else out += `\n\n（共 ${matches.length} 条匹配，扫描 ${filesScanned} 个文件）`;
+  return { success: true, result: out };
+}
+
+function doLoadSkill(args: any, ctx: ToolRunContext): ToolExecutionResult {
+  const id = requireString(args, 'skillId');
+  const skills = ctx.skills ?? [];
+  const found = skills.find((s) => s.id === id);
+  if (!found) {
+    const ids = skills.map((s) => s.id).join('、') || '（当前没有可用 skills）';
+    return { success: false, error: `未找到当前可用的 Skill：${id}。可用：${ids}` };
+  }
+  const limit = 40000;
+  const content = found.content.length > limit ? found.content.slice(0, limit) + '\n\n…（内容过长，已截断）' : found.content;
+  return { success: true, result: `Skill: ${found.name}（id: ${found.id}）\n位置: ${found.path}\n\n${content}` };
+}
+
+export function builtinToolDefs(skills: Skill[]): FunctionToolDef[] {
+  const defs: FunctionToolDef[] = [
+    {
+      type: 'function',
+      function: {
+        name: 'read_file',
+        description: '读取会话工作目录内的文本文件（带行号）。可指定 offset（起始行，从 1 开始）与 limit（最多 800 行，默认 400 行）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: '文件路径（相对会话工作目录，或工作目录内的绝对路径）' },
+            offset: { type: 'integer', description: '起始行号，从 1 开始，默认 1' },
+            limit: { type: 'integer', description: '最多读取行数，默认 400，最大 800' },
+          },
+          required: ['path'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'write_file',
+        description: '在会话工作目录内创建或覆盖文本文件（不存在则创建，自动创建父目录）。覆盖前建议先 read_file 了解原内容。',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: '文件路径（相对会话工作目录）' },
+            content: { type: 'string', description: '写入的完整文本内容（UTF-8）' },
+          },
+          required: ['path', 'content'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'edit_file',
+        description: '对文件做精确文本替换：old_text 必须与文件中内容完全一致（含空白与换行）；默认要求只出现一次，设置 replace_all=true 可替换全部出现。',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: '文件路径' },
+            old_text: { type: 'string', description: '要被替换的原文（必须唯一出现）' },
+            new_text: { type: 'string', description: '替换后的新文本' },
+            replace_all: { type: 'boolean', description: '是否替换全部出现，默认 false' },
+          },
+          required: ['path', 'old_text', 'new_text'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'list_dir',
+        description: '列出会话工作目录内某个目录的直接子项（目录以 / 结尾）。',
+        parameters: {
+          type: 'object',
+          properties: { path: { type: 'string', description: '目录路径，默认当前工作目录 "."' } },
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'grep_search',
+        description: '在会话工作目录内按正则表达式搜索文本文件内容，返回 文件:行号: 匹配行；自动跳过 node_modules/.git/dist 等目录，最多返回 80 条。',
+        parameters: {
+          type: 'object',
+          properties: {
+            pattern: { type: 'string', description: 'JavaScript 正则表达式' },
+            path: { type: 'string', description: '要搜索的相对目录或文件，默认 "."' },
+            glob: { type: 'string', description: '文件名通配符过滤，例如 *.ts 或 *.{ts,tsx}' },
+            ignore_case: { type: 'boolean', description: '是否忽略大小写，默认 false' },
+          },
+          required: ['pattern'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'exec_command',
+        description:
+          '在当前会话工作目录中执行一条 shell 命令（Windows 为 cmd.exe，其他系统为 /bin/sh）。全自动执行、无确认。输出过长会截断；不支持交互式输入，请使用非交互参数。',
+        parameters: {
+          type: 'object',
+          properties: {
+            command: { type: 'string', description: '要执行的完整命令行' },
+            timeout_ms: { type: 'integer', description: '超时毫秒数，默认 120000，范围 1000-600000' },
+          },
+          required: ['command'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'fetch_url',
+        description: '抓取一个 http/https 网页并返回可读文本（HTML 会去标签，最多 15000 字符，超时 25 秒）。用于查询在线文档或资料。',
+        parameters: {
+          type: 'object',
+          properties: { url: { type: 'string', description: '完整 URL，包含 http:// 或 https://' } },
+          required: ['url'],
+        },
+      },
+    },
+  ];
+  if (skills.length > 0) {
+    defs.push({
+      type: 'function',
+      function: {
+        name: 'load_skill',
+        description: '读取一个已分配给当前会话 Agent 且全局启用的 Skill 的完整说明。系统提示词里只有技能目录摘要，开始使用某个技能前先调用本工具读取它的正文。',
+        parameters: {
+          type: 'object',
+          properties: { skillId: { type: 'string', description: '系统提示词技能目录中列出的 skill id' } },
+          required: ['skillId'],
+        },
+      },
+    });
+  }
+  return defs;
+}
+
+export function isBuiltinToolName(name: string): boolean {
+  return ['read_file', 'write_file', 'edit_file', 'list_dir', 'grep_search', 'exec_command', 'fetch_url', 'load_skill'].includes(name);
+}
+
+/** 执行内置工具；所有异常都转为失败结果，不向调用方抛出。 */
+export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunContext): Promise<ToolExecutionResult> {
+  try {
+    switch (name) {
+      case 'read_file':
+        return doReadFile(args, ctx);
+      case 'write_file':
+        return doWriteFile(args, ctx);
+      case 'edit_file':
+        return doEditFile(args, ctx);
+      case 'list_dir':
+        return doListDir(args, ctx);
+      case 'grep_search':
+        return doGrepSearch(args, ctx);
+      case 'exec_command':
+        return await doExec(args, ctx);
+      case 'fetch_url':
+        return await doFetchUrl(args, ctx);
+      case 'load_skill':
+        return doLoadSkill(args, ctx);
+      default:
+        return { success: false, error: `未知工具：${name}` };
+    }
+  } catch (e: any) {
+    return { success: false, error: e?.message || String(e) };
+  }
+}

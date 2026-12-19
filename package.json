@@ -1,15 +1,17 @@
 {
   "name": "starup",
   "version": "2.0.0",
-  "description": "AI助手运行时环境与集成平台",
+  "description": "StarUp 2.0 — 本地 AI 工作台：独立 worktree 隔离执行、看板任务、模型 / Agent / Skills / MCP 管理与 CLI 运行时",
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc",
     "dev": "ts-node src/index.ts",
     "start": "node dist/index.js",
-    "gateway": "ts-node src/gatewayServer.ts",
-    "gateway:prod": "node dist/gatewayServer.js",
     "chat": "ts-node src/cli/index.ts",
+    "web": "npm run build && npm run web:build && node dist/web/cli.js",
+    "web:build": "vite build",
+    "web:dev": "vite",
+    "web:start": "node dist/web/cli.js",
     "test": "jest"
   },
   "keywords": [
@@ -21,29 +23,30 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
-    "@larksuiteoapi/node-sdk": "^1.60.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@types/better-sqlite3": "^7.6.13",
-    "@types/node-telegram-bot-api": "^0.64.14",
     "@types/uuid": "^10.0.0",
-    "@types/ws": "^8.18.1",
     "axios": "^1.8.4",
     "better-sqlite3": "^12.8.0",
     "boxen": "^7.0.0",
     "chalk": "^4.1.2",
     "clawhub": "^0.9.0",
-    "dingtalk-stream": "^2.1.6-beta.1",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "glob": "^13.0.6",
-    "https-proxy-agent": "^9.0.0",
+    "highlight.js": "^11.13.0",
+    "lucide-react": "^1.94.0",
     "node-cron": "^3.0.3",
-    "node-telegram-bot-api": "^0.67.0",
     "ora": "^5.4.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "remark-gfm": "^4.0.1",
     "typescript": "^5.8.2",
     "uuid": "^13.0.0",
     "vscode-jsonrpc": "^8.2.1",
     "vscode-languageserver-protocol": "^3.17.5",
-    "ws": "^8.20.0",
     "yaml": "^2.8.3"
   },
   "devDependencies": {
@@ -51,9 +54,12 @@
     "@types/jest": "^30.0.0",
     "@types/node": "^22.19.17",
     "@types/ora": "^3.1.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
     "jest": "^30.3.0",
     "ts-jest": "^29.4.9",
     "ts-node": "^10.9.2",
-    "tsx": "^4.21.0"
+    "tsx": "^4.21.0",
+    "vite": "^7.3.8"
   }
 }

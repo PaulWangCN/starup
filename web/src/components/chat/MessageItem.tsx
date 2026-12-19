@@ -1,0 +1,129 @@
+import { AlertCircle, Loader2, RotateCcw, Sparkles } from 'lucide-react';
+import type { LiveState, UiMessage } from '../../types';
+import { Markdown } from '../Markdown';
+import { Badge, Button } from '../ui';
+import { ReasoningBlock } from './ReasoningBlock';
+import { ToolCallCard, type AnyToolCall } from './ToolCallCard';
+
+interface AssistantBodyProps {
+  content: string;
+  reasoning?: string | null;
+  toolCalls?: AnyToolCall[];
+  streaming?: boolean;
+  stopped?: boolean;
+}
+
+function AssistantBody({ content, reasoning, toolCalls, streaming, stopped }: AssistantBodyProps) {
+  const hasReasoning = !!reasoning && reasoning.trim().length > 0;
+  const toolList = toolCalls ?? [];
+  const hasContent = content.length > 0;
+  const isEmpty = !hasContent && !hasReasoning && toolList.length === 0;
+
+  return (
+    <>
+      {hasReasoning && <ReasoningBlock text={reasoning as string} streaming={streaming} />}
+      {toolList.length > 0 && (
+        <div className="tool-list">
+          {toolList.map((t) => (
+            <ToolCallCard key={t.id} call={t} />
+          ))}
+        </div>
+      )}
+      {hasContent && (
+        <div className="msg-content">
+          <Markdown content={content} />
+          {streaming && <span className="stream-caret" aria-hidden="true" />}
+        </div>
+      )}
+      {streaming && isEmpty && (
+        <div className="thinking-row">
+          <Loader2 size={14} className="spin" aria-hidden="true" />
+          <span>正在思考…</span>
+        </div>
+      )}
+      {stopped && (
+        <div className="msg-foot">
+          <Badge variant="neutral">已停止生成</Badge>
+        </div>
+      )}
+      {!streaming && !hasContent && !hasReasoning && toolList.length === 0 && <div className="msg-muted">（无内容）</div>}
+    </>
+  );
+}
+
+export interface MessageItemProps {
+  message: UiMessage;
+  canRetry?: boolean;
+  retrying?: boolean;
+  onRetry?: (message: UiMessage) => void;
+}
+
+export function MessageItem({ message, canRetry, retrying, onRetry }: MessageItemProps) {
+  if (message.role === 'user') {
+    return (
+      <div className="msg msg-user">
+        <div className="msg-user-bubble">{message.content}</div>
+      </div>
+    );
+  }
+
+  if (message.role === 'error') {
+    return (
+      <div className="msg msg-error" role="alert">
+        <div className="msg-error-card">
+          <div className="msg-error-icon" aria-hidden="true">
+            <AlertCircle size={16} />
+          </div>
+          <div className="msg-error-main">
+            <div className="msg-error-title">执行出错</div>
+            <div className="msg-error-text">{message.content || '未知错误'}</div>
+            {canRetry && onRetry && (
+              <div className="msg-error-actions">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<RotateCcw size={13} />}
+                  loading={retrying}
+                  onClick={() => onRetry(message)}
+                >
+                  重试
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="msg msg-assistant">
+      <div className="msg-avatar" aria-hidden="true">
+        <Sparkles size={14} />
+      </div>
+      <div className="msg-main">
+        <AssistantBody content={message.content} reasoning={message.reasoning} toolCalls={message.toolCalls} stopped={message.stopped} />
+      </div>
+    </div>
+  );
+}
+
+export function LiveMessage({ live, stopping }: { live: LiveState; stopping?: boolean }) {
+  return (
+    <div className="msg msg-assistant msg-live" aria-live="polite" aria-busy="true">
+      <div className="msg-avatar is-live" aria-hidden="true">
+        <Sparkles size={14} />
+      </div>
+      <div className="msg-main">
+        <AssistantBody content={live.content} reasoning={live.reasoning} toolCalls={live.toolCalls} streaming />
+        {stopping && (
+          <div className="msg-foot">
+            <span className="stopping-text">
+              <Loader2 size={12} className="spin" aria-hidden="true" /> 正在停止…
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

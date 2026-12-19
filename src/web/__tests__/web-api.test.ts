@@ -1,0 +1,673 @@
+/**
+ * Web 控制台后端集成测试（不访问外网、不调用真实大模型）。
+ * 覆盖：模型配置脱敏/激活、工作区与目录浏览、Skills 覆盖层/删除、Agent 分配、
+ *       Worktree 创建/提交/合并/清理、看板任务、MCP stdio 启停与工具发现/调用、SSE 握手。
+ */
+import * as fs from 'fs';
+import * as http from 'http';
+import * as os from 'os';
+import * as path from 'path';
+import { execFileSync } from 'child_process';
+import { WebStore } from '../store';
+import { McpManager } from '../mcp';
+import { WebRunner } from '../runner';
+import { createWebApp } from '../app';
+import { getAgent } from '../agents';
+import { assignedEffectiveSkills, listSkills } from '../skills';
+
+jest.setTimeout(90000);
+
+let tmpBase = '';
+let dataDir = '';
+let repoDir = '';
+let nonGitDir = '';
+let store: WebStore;
+let mcp: McpManager;
+let runner: WebRunner;
+let server: http.Server;
+let port = 0;
+let base = '';
+let providerId = '';
+let gitWorkspaceId = '';
+let nonGitWorkspaceId = '';
+let agentId = '';
+let chatSessionId = '';
+let worktreeRoot = '';
+const fixture = path.join(process.cwd(), 'src', 'web', '__tests__', 'fixtures', 'echo-mcp-server.cjs');
+
+function sh(cmd: string, args: string[], cwd: string): string {
+  return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return sh('git', args, cwd);
+}
+
+async function api(method: string, urlPath: string, body?: any): Promise<{ status: number; data: any }> {
+  const res = await fetch(base + urlPath, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data: any = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  return { status: res.status, data };
+}
+
+function firstSseChunk(urlPath: string, timeoutMs = 4000): Promise<{ contentType: string; chunk: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path: urlPath }, (res) => {
+      const contentType = String(res.headers['content-type'] || '');
+      res.setEncoding('utf8');
+      let buf = '';
+      res.on('data', (c: string) => {
+        buf += c;
+        if (buf.includes('\n\n')) {
+          req.destroy();
+          resolve({ contentType, chunk: buf });
+        }
+      });
+    });
+    req.on('error', (err: any) => {
+      if (err?.code === 'ECONNRESET') return;
+      reject(err);
+    });
+    const timer = setTimeout(() => {
+      req.destroy();
+      resolve({ contentType: '', chunk: '' });
+    }, timeoutMs);
+    req.on('close', () => clearTimeout(timer));
+  });
+}
+
+beforeAll(async () => {
+  const tmpRoot = process.env.STARUP_TEST_TMP || os.tmpdir();
+  fs.mkdirSync(tmpRoot, { recursive: true });
+  tmpBase = fs.mkdtempSync(path.join(tmpRoot, 'starup-web-'));
+  dataDir = path.join(tmpBase, 'data');
+  fs.mkdirSync(path.join(dataDir, 'skills', 'demo-skill'), { recursive: true });
+  fs.mkdirSync(path.join(dataDir, 'skills', 'other-skill'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dataDir, 'skills', 'demo-skill', 'SKILL.md'),
+    '---\nname: 演示技能\ndescription: 用于集成测试的演示技能\nversion: 1.2.0\n---\n\n# 演示技能\n\n这是完整正文，模型按需通过 load_skill 读取。\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(dataDir, 'skills', 'other-skill', 'SKILL.md'),
+    '---\nname: 另一项技能\ndescription: 另一项可启停技能\n---\n\n另一项正文。\n',
+    'utf8'
+  );
+
+  repoDir = path.join(tmpBase, 'repo');
+  nonGitDir = path.join(tmpBase, 'plain-dir');
+  fs.mkdirSync(nonGitDir, { recursive: true });
+  fs.mkdirSync(repoDir, { recursive: true });
+  git(repoDir, 'init', '-b', 'main');
+  git(repoDir, 'config', 'user.name', 'StarUp Tester');
+  git(repoDir, 'config', 'user.email', 'tester@starup.local');
+  fs.writeFileSync(path.join(repoDir, 'README.md'), '# demo\n', 'utf8');
+  git(repoDir, 'add', '-A');
+  git(repoDir, 'commit', '-m', 'init demo');
+
+  store = new WebStore(dataDir);
+  const noop = () => undefined;
+  mcp = new McpManager(store, noop);
+  runner = new WebRunner(store, mcp, noop);
+  const ctx = createWebApp(store, mcp, runner, { apiOnly: true });
+  server = http.createServer(ctx.app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address() as any;
+  port = addr.port;
+  base = `http://127.0.0.1:${port}/api`;
+  worktreeRoot = path.join(tmpBase, 'worktrees');
+});
+
+afterAll(async () => {
+  try {
+    await mcp.shutdown();
+  } catch {
+    /* ignore */
+  }
+  try {
+    await runner.shutdown();
+  } catch {
+    /* ignore */
+  }
+  await new Promise<void>((resolve) => {
+    try {
+      server.close(() => resolve());
+      (server as any).closeAllConnections?.();
+    } catch {
+      resolve();
+    }
+  });
+  try {
+    store.close();
+  } catch {
+    /* ignore */
+  }
+  try {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+  if (process.env.OPENCODE_CONFIG && process.env.OPENCODE_CONFIG.startsWith(tmpBase)) delete process.env.OPENCODE_CONFIG;
+});
+
+test('health 与全局 SSE 握手', async () => {
+  const h = await api('GET', '/health');
+  expect(h.status).toBe(200);
+  expect(h.data.ok).toBe(true);
+  expect(h.data.version).toBe('2.0.0');
+  const sse = await firstSseChunk('/api/events', 2500);
+  expect(sse.contentType).toContain('text/event-stream');
+  expect(sse.chunk.length).toBeGreaterThan(0);
+});
+
+test('模型配置：创建、脱敏、留空保留 key、激活、删除', async () => {
+  const empty = await api('GET', '/providers');
+  expect(empty.status).toBe(200);
+  expect(empty.data.providers).toEqual([]);
+  expect(empty.data.defaultConfigId).toBeNull();
+
+  const bad = await api('POST', '/providers', { name: '坏配置', provider: 'unknown' });
+  expect(bad.status).toBe(400);
+
+  const c = await api('POST', '/providers', {
+    name: 'DeepSeek 测试',
+    provider: 'deepseek',
+    apiKey: 'sk-test-1234567890-secret',
+    defaultModel: 'deepseek-chat',
+    temperature: 0.4,
+    maxTokens: 2048,
+  });
+  expect(c.status).toBe(201);
+  providerId = c.data.provider.id;
+  expect(c.data.provider.hasApiKey).toBe(true);
+  expect(c.data.provider.apiKeyMasked).not.toContain('secret');
+  expect(JSON.stringify(c.data)).not.toContain('sk-test-1234567890-secret');
+  expect(c.data.provider.baseUrl).toContain('api.deepseek.com');
+
+  const u = await api('PUT', `/providers/${providerId}`, { name: 'DeepSeek 改名', apiKey: '' });
+  expect(u.status).toBe(200);
+  expect(u.data.provider.name).toBe('DeepSeek 改名');
+  expect(u.data.provider.hasApiKey).toBe(true);
+  expect(u.data.provider.apiKeyMasked).toBe(c.data.provider.apiKeyMasked);
+
+  const list = await api('GET', '/providers');
+  expect(list.data.defaultConfigId).toBe(providerId);
+  expect(JSON.stringify(list.data)).not.toContain('sk-test-1234567890-secret');
+
+  const opencode = await api('POST', '/providers', {
+    name: 'OpenCode Go 测试',
+    provider: 'opencode-go',
+    apiKey: 'oc_sk-test-abcdefghijklmnop',
+    models: [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash 1214' }],
+    defaultModel: 'deepseek-v4.1-flash',
+  });
+  expect(opencode.status).toBe(201);
+  expect(opencode.data.provider.baseUrl).toContain('opencode.ai');
+  expect(JSON.stringify(opencode.data)).not.toContain('oc_sk-test-abcdefghijklmnop');
+  const ocId = opencode.data.provider.id;
+
+  const act = await api('POST', `/providers/${ocId}/activate`, { model: 'deepseek-v4.1-flash' });
+  expect(act.status).toBe(200);
+  expect(act.data.defaultConfigId).toBe(ocId);
+  expect(act.data.defaultModel).toBe('deepseek-v4.1-flash');
+
+  const del = await api('DELETE', `/providers/${ocId}`);
+  expect(del.status).toBe(200);
+  expect(del.data.ok).toBe(true);
+  expect(del.data.defaultConfigId).toBe(providerId);
+
+  const unknown = await api('POST', '/providers/no-such/test');
+  expect(unknown.status).toBe(404);
+});
+
+test('系统设置、目录浏览、工作区校验', async () => {
+  const set = await api('PUT', '/settings', { worktreeRoot });
+  expect(set.status).toBe(200);
+  expect(path.resolve(set.data.worktreeRoot)).toBe(path.resolve(worktreeRoot));
+  expect(set.data.isDefaultWorktreeRoot).toBe(false);
+
+  const badSet = await api('PUT', '/settings', { worktreeRoot: 'relative/path' });
+  expect(badSet.status).toBe(400);
+
+  const drives = await api('GET', '/fs/list?path=');
+  expect(drives.status).toBe(200);
+  expect(Array.isArray(drives.data.directories)).toBe(true);
+  expect(drives.data.parent).toBeNull();
+
+  const listed = await api('GET', `/fs/list?path=${encodeURIComponent(tmpBase)}`);
+  expect(listed.status).toBe(200);
+  expect(listed.data.directories.map((d: any) => d.name)).toEqual(expect.arrayContaining(['repo', 'plain-dir']));
+  const bad = await api('GET', `/fs/list?path=${encodeURIComponent(path.join(tmpBase, 'nope'))}`);
+  expect(bad.status).toBe(400);
+
+  const noGit = await api('POST', '/workspaces', { path: nonGitDir });
+  expect(noGit.status).toBe(201);
+  nonGitWorkspaceId = noGit.data.workspace.id;
+  expect(noGit.data.workspace.git.isRepo).toBe(false);
+  expect(noGit.data.workspace.git.canWorktree).toBe(false);
+
+  const g = await api('POST', '/workspaces', { path: repoDir, name: '演示仓库' });
+  expect(g.status).toBe(201);
+  gitWorkspaceId = g.data.workspace.id;
+  expect(g.data.workspace.name).toBe('演示仓库');
+  expect(g.data.workspace.git.isRepo).toBe(true);
+  expect(g.data.workspace.git.hasCommits).toBe(true);
+  expect(g.data.workspace.git.canWorktree).toBe(true);
+
+  const dup = await api('POST', '/workspaces', { path: repoDir });
+  expect(dup.status).toBe(409);
+
+  const nonAbs = await api('POST', '/workspaces', { path: 'relative' });
+  expect(nonAbs.status).toBe(400);
+});
+
+test('Skills 只读扫描/启停覆盖层与 Agent 分配', async () => {
+  const list = await api('GET', '/skills');
+  expect(list.status).toBe(200);
+  const skills = list.data.skills;
+  expect(skills.map((s: any) => s.id).sort()).toEqual(['demo-skill', 'other-skill']);
+  const demo = skills.find((s: any) => s.id === 'demo-skill');
+  expect(demo.name).toBe('演示技能');
+  expect(demo.enabled).toBe(true);
+  expect(demo.effective).toBe(true);
+  expect(demo.version).toBe('1.2.0');
+  expect(demo.path).toBe(path.join(dataDir, 'skills', 'demo-skill'));
+  expect(demo.content).toContain('这是完整正文');
+  expect(demo.content).toContain('name: 演示技能');
+
+  const off = await api('PUT', '/skills/demo-skill/toggle', { enabled: false });
+  expect(off.status).toBe(200);
+  expect(off.data.skill.enabled).toBe(false);
+  expect(off.data.skill.effective).toBe(false);
+  expect(off.data.skill.content).toContain('这是完整正文');
+  // 只写 DB 覆盖层，不改 SKILL.md 原文
+  expect(fs.readFileSync(path.join(dataDir, 'skills', 'demo-skill', 'SKILL.md'), 'utf8')).toContain('这是完整正文');
+
+  const missing = await api('PUT', '/skills/no-such/toggle', { enabled: false });
+  expect(missing.status).toBe(404);
+
+  // 新建 Agent：省略 skillIds 时只默认选全局已启用的 skills
+  const a1 = await api('POST', '/agents', { name: '主助手', description: '负责联调' });
+  expect(a1.status).toBe(201);
+  agentId = a1.data.agent.id;
+  expect(a1.data.agent.skillIds).toEqual(['other-skill']);
+  expect(a1.data.agent.icon).toBeTruthy();
+  expect(a1.data.agent.enabled).toBe(true);
+  expect(a1.data.agent.modelConfigId).toBeNull();
+
+  // 显式选择全局已停用的 skill 允许保留；但 effective 交集为空
+  const patch = await api('PATCH', `/agents/${agentId}`, { skillIds: ['demo-skill'] });
+  expect(patch.status).toBe(200);
+  expect(patch.data.agent.skillIds).toEqual(['demo-skill']);
+  const effective = assignedEffectiveSkills(store, repoDir, listSkills(store), patch.data.agent.skillIds);
+  expect(effective).toEqual([]);
+
+  const back = await api('PUT', '/skills/demo-skill/toggle', { enabled: true });
+  expect(back.data.skill.enabled).toBe(true);
+  const effective2 = assignedEffectiveSkills(store, repoDir, listSkills(store), patch.data.agent.skillIds);
+  expect(effective2.map((s: any) => s.id)).toEqual(['demo-skill']);
+
+  const a2 = await api('POST', '/agents', { name: '二号助手', modelConfigId: providerId, modelId: 'deepseek-chat' });
+  expect(a2.status).toBe(201);
+  expect(a2.data.agent.skillIds.sort()).toEqual(['demo-skill', 'other-skill']);
+  expect(a2.data.agent.modelConfigId).toBe(providerId);
+  const del2 = await api('DELETE', `/agents/${a2.data.agent.id}`);
+  expect(del2.status).toBe(200);
+
+  const badModel = await api('POST', '/agents', { name: '坏模型', modelConfigId: providerId, modelId: '' });
+  expect(badModel.status).toBe(400);
+  const badSkill = await api('POST', '/agents', { name: '坏技能', skillIds: ['nope'] });
+  expect(badSkill.status).toBe(400);
+});
+
+test('Skills 删除：移除目录、清理启停覆盖层与 Agent 引用，且不越界', async () => {
+  const victimDir = path.join(dataDir, 'skills', 'delete-me');
+  fs.mkdirSync(victimDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(victimDir, 'SKILL.md'),
+    '---\nname: 待删除技能\ndescription: 用于删除测试\n---\n\n待删除正文。\n',
+    'utf8'
+  );
+  fs.writeFileSync(path.join(victimDir, 'notes.txt'), '随目录一起删除', 'utf8');
+  const outsideDir = path.join(tmpBase, 'outside-skill');
+  fs.mkdirSync(outsideDir, { recursive: true });
+  fs.writeFileSync(path.join(outsideDir, 'keep.txt'), '不能删', 'utf8');
+
+  // 先停用并分配给当前 Agent，删除时应同时清理覆盖层与引用
+  const off = await api('PUT', '/skills/delete-me/toggle', { enabled: false });
+  expect(off.status).toBe(200);
+  const assigned = await api('PATCH', `/agents/${agentId}`, { skillIds: ['delete-me', 'demo-skill'] });
+  expect(assigned.status).toBe(200);
+  expect(assigned.data.agent.skillIds).toEqual(['delete-me', 'demo-skill']);
+  expect(store.getSkillSettings().get('delete-me')).toBe(false);
+
+  const del = await api('DELETE', '/skills/delete-me');
+  expect(del.status).toBe(200);
+  expect(del.data).toEqual({ ok: true, id: 'delete-me', name: '待删除技能' });
+  expect(fs.existsSync(victimDir)).toBe(false);
+  expect(store.getSkillSettings().has('delete-me')).toBe(false);
+  expect(getAgent(store, agentId).skillIds).toEqual(['demo-skill']);
+  const list = await api('GET', '/skills');
+  const ids = list.data.skills.map((s: any) => s.id);
+  expect(ids).not.toContain('delete-me');
+  expect(ids).toContain('demo-skill');
+
+  // 再次删除返回 404；路径穿越不能删除受管目录之外的内容
+  expect((await api('DELETE', '/skills/delete-me')).status).toBe(404);
+  expect((await api('DELETE', `/skills/${encodeURIComponent('../outside-skill')}`)).status).toBe(404);
+  expect((await api('DELETE', `/skills/${encodeURIComponent('..\\outside-skill')}`)).status).toBe(404);
+  expect(fs.existsSync(path.join(outsideDir, 'keep.txt'))).toBe(true);
+});
+
+test('会话隔离：非 Git 只能直连；Worktree 创建、写文件、提交、合并、自动清理', async () => {
+  // 非 Git 工作区使用隔离模式应拒绝
+  const reject = await api('POST', '/sessions', { workspaceId: nonGitWorkspaceId, agentId, title: '隔离失败', isolation: true });
+  expect(reject.status).toBe(400);
+  expect(String(reject.data.error)).toContain('Git');
+
+  // 非 Git 工作区直接运行可用
+  const direct = await api('POST', '/sessions', { workspaceId: nonGitWorkspaceId, agentId, title: '直连对话', isolation: false });
+  expect(direct.status).toBe(201);
+  expect(direct.data.session.gitMode).toBe('direct');
+  expect(direct.data.session.cwd.toLowerCase()).toBe(path.resolve(nonGitDir).toLowerCase());
+  const delDirect = await api('DELETE', `/sessions/${direct.data.session.id}`);
+  expect(delDirect.status).toBe(200);
+
+  // Git 工作区默认隔离：自动创建 worktree + 分支
+  const created = await api('POST', '/sessions', { workspaceId: gitWorkspaceId, agentId, title: '实现新功能' });
+  expect(created.status).toBe(201);
+  chatSessionId = created.data.session.id;
+  const session = created.data.session;
+  expect(session.gitMode).toBe('worktree');
+  expect(session.isolation).toBe(true);
+  expect(session.worktree).toBeTruthy();
+  const wtPath = session.cwd as string;
+  expect(wtPath.toLowerCase().startsWith(path.resolve(worktreeRoot).toLowerCase())).toBe(true);
+  expect(session.worktree.path).toBe(wtPath);
+  expect(fs.existsSync(wtPath)).toBe(true);
+  expect(git(wtPath, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(session.worktree.branch);
+  expect(session.branch).toBe(session.worktree.branch);
+
+  // 消息上下文初始为空；空消息校验
+  const msgs = await api('GET', `/sessions/${chatSessionId}/messages`);
+  expect(msgs.status).toBe(200);
+  expect(msgs.data.messages).toEqual([]);
+  expect(msgs.data.running).toBe(false);
+  expect(msgs.data.live).toBeNull();
+  const emptyMsg = await api('POST', `/sessions/${chatSessionId}/messages`, { content: '   ' });
+  expect(emptyMsg.status).toBe(400);
+  const stop = await api('POST', `/sessions/${chatSessionId}/stop`);
+  expect(stop.status).toBe(200);
+  expect(stop.data.stopping).toBe(false);
+  const retry = await api('POST', `/sessions/${chatSessionId}/retry`, {});
+  expect(retry.status).toBe(400);
+
+  // 会话 SSE 握手
+  const sse = await firstSseChunk(`/api/sessions/${chatSessionId}/events?after=0`, 2500);
+  expect(sse.contentType).toContain('text/event-stream');
+  expect(sse.chunk).toContain('connected');
+
+  // 在 worktree 中写文件 → 状态变脏 → 通过接口提交 → 工作树干净
+  // 回归：已跟踪文件被修改时 porcelain 首行是 " M README.md"，前导空格不能被 trim 掉，
+  // 否则路径会被切成 "EADME.md"（前端冒烟发现）。
+  fs.appendFileSync(path.join(wtPath, 'README.md'), '\n修改说明\n', 'utf8');
+  const stTracked = await api('GET', `/sessions/${chatSessionId}/git/status`);
+  expect(stTracked.status).toBe(200);
+  const tracked = stTracked.data.changedFiles.find((f: any) => f.path === 'README.md');
+  expect(tracked).toBeTruthy();
+  expect(tracked.status).toBe(' M');
+  expect(stTracked.data.changedFiles.some((f: any) => f.path === 'EADME.md')).toBe(false);
+
+  fs.writeFileSync(path.join(wtPath, 'note.txt'), '来自隔离会话\n', 'utf8');
+  const st = await api('GET', `/sessions/${chatSessionId}/git/status`);
+  expect(st.status).toBe(200);
+  expect(st.data.isRepo).toBe(true);
+  expect(st.data.dirty).toBe(true);
+  expect(st.data.isWorktree).toBe(true);
+  expect(st.data.worktreePath).toBe(wtPath);
+  expect(st.data.changedFiles.some((f: any) => f.path === 'note.txt')).toBe(true);
+
+  const commit = await api('POST', `/sessions/${chatSessionId}/git/commit`, { message: 'test: 添加隔离会话文件' });
+  expect(commit.status).toBe(200);
+  expect(commit.data.ok).toBe(true);
+  expect(commit.data.hash).toMatch(/^[0-9a-f]{40}$/);
+  expect(commit.data.shortHash.length).toBeGreaterThanOrEqual(7);
+  expect(git(wtPath, 'log', '-1', '--pretty=%s')).toBe('test: 添加隔离会话文件');
+
+  const clean = await api('GET', `/sessions/${chatSessionId}/git/status`);
+  expect(clean.data.dirty).toBe(false);
+  const emptyCommit = await api('POST', `/sessions/${chatSessionId}/git/commit`, { message: 'test: 空提交' });
+  expect(emptyCommit.status).toBeGreaterThanOrEqual(400);
+
+  // 看板任务（稍后）共用主工作区前先合并回 main：自动清理干净的已合并 worktree，保留分支
+  const merge = await api('POST', `/sessions/${chatSessionId}/merge`);
+  expect(merge.status).toBe(200);
+  expect(merge.data.ok).toBe(true);
+  expect(merge.data.worktreeCleaned).toBe(true);
+  expect(merge.data.baseBranch).toBe('main');
+  expect(merge.data.branch).toBe(session.worktree.branch);
+  expect(merge.data.mergeCommit).toMatch(/^[0-9a-f]{7,40}$/);
+  expect(fs.existsSync(path.join(repoDir, 'note.txt'))).toBe(true);
+  expect(git(repoDir, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
+  expect(git(repoDir, 'status', '--porcelain')).toBe('');
+  expect(git(repoDir, 'branch', '--list', session.worktree.branch)).toContain(session.worktree.branch);
+
+  // 仍有会话引用时不能删除工作区
+  const blocked = await api('DELETE', `/workspaces/${gitWorkspaceId}`);
+  expect(blocked.status).toBe(409);
+});
+
+test('看板任务：创建在讨论中、状态历史、排序与 worktree 清理', async () => {
+  const empty = await api('POST', '/tasks', { title: '仅建卡任务', agentId, workspaceId: gitWorkspaceId, description: '   ' });
+  expect(empty.status).toBe(201);
+  expect(empty.data.runId).toBeNull();
+  const task = empty.data.task;
+  expect(task.task.status).toBe('discussion');
+  expect(task.kind).toBe('task');
+  expect(task.gitMode).toBe('worktree');
+  expect(fs.existsSync(task.cwd)).toBe(true);
+  const taskId = task.id;
+  const taskWorktreeId = task.worktree.id;
+
+  const extra = await api('POST', '/tasks', { title: '临时任务', agentId, workspaceId: gitWorkspaceId, description: '' });
+  expect(extra.status).toBe(201);
+  await api('DELETE', `/tasks/${extra.data.task.id}`);
+
+  const badTitle = await api('POST', '/tasks', { title: '', agentId, workspaceId: gitWorkspaceId });
+  expect(badTitle.status).toBe(400);
+  const badAgent = await api('POST', '/tasks', { title: '缺失 agent', agentId: 'nope', workspaceId: gitWorkspaceId });
+  expect(badAgent.status).toBe(400);
+
+  const moved = await api('PATCH', `/tasks/${taskId}`, { status: 'todo' });
+  expect(moved.status).toBe(200);
+  expect(moved.data.task.task.status).toBe('todo');
+  const ordered = await api('PATCH', `/tasks/${taskId}`, { order: 42 });
+  expect(ordered.status).toBe(200);
+  expect(ordered.data.task.task.order).toBe(42);
+  const badStatus = await api('PATCH', `/tasks/${taskId}`, { status: 'nonsense' });
+  expect(badStatus.status).toBe(400);
+
+  const history = await api('GET', `/tasks/${taskId}/history`);
+  expect(history.status).toBe(200);
+  expect(history.data.history.map((h: any) => h.toStatus)).toEqual(['discussion', 'todo']);
+  expect(history.data.history[0].fromStatus).toBeNull();
+
+  const board = await api('GET', '/tasks');
+  expect(board.status).toBe(200);
+  const inBoard = board.data.tasks.find((x: any) => x.id === taskId);
+  expect(inBoard.task.status).toBe('todo');
+  expect(inBoard.task.order).toBe(42);
+
+  // 清理 worktree（保留会话），再删除任务
+  const cleanup = await api('POST', `/sessions/${taskId}/worktree/cleanup`, { deleteBranch: true });
+  expect(cleanup.status).toBe(200);
+  expect(cleanup.data.removed).toBe(true);
+  expect(fs.existsSync(task.cwd)).toBe(false);
+
+  const wts = await api('GET', '/worktrees');
+  expect(wts.status).toBe(200);
+  const rec = wts.data.worktrees.find((w: any) => w.id === taskWorktreeId);
+  expect(rec.status).toBe('removed');
+
+  const del = await api('DELETE', `/tasks/${taskId}`);
+  expect(del.status).toBe(200);
+  expect(del.data.ok).toBe(true);
+  const after = await api('GET', `/sessions/${taskId}`);
+  expect(after.status).toBe(404);
+});
+
+test('MCP：OpenCode 导入、stdio 启停、工具发现/调用、注入与解绑', async () => {
+  const opencodeConfig = path.join(tmpBase, 'opencode.json');
+  fs.writeFileSync(
+    opencodeConfig,
+    JSON.stringify({
+      mcp: {
+        servers: {
+          'imported-echo': {
+            type: 'local',
+            command: ['node', 'x.js'],
+            environment: { SAMPLE_FLAG: '1' },
+            enabled: true,
+          },
+        },
+      },
+    }),
+    'utf8'
+  );
+  process.env.OPENCODE_CONFIG = opencodeConfig;
+
+  const preview = await api('GET', '/mcp/import/opencode');
+  expect(preview.status).toBe(200);
+  expect(preview.data.available).toBe(true);
+  expect(preview.data.sourcePath).toBe(opencodeConfig);
+  expect(preview.data.candidates).toHaveLength(1);
+  const cand = preview.data.candidates[0];
+  expect(cand.name).toBe('imported-echo');
+  expect(cand.transport).toBe('stdio');
+  expect(cand.command).toBe('node');
+  expect(cand.args).toEqual(['x.js']);
+  expect(cand.env).toEqual({ SAMPLE_FLAG: '1' });
+  expect(cand.alreadyExists).toBe(false);
+
+  const imported = await api('POST', '/mcp/import/opencode', {});
+  expect(imported.status).toBe(200);
+  expect(imported.data.imported).toHaveLength(1);
+  const imp = imported.data.imported[0];
+  expect(imp.name).toBe('imported-echo');
+  expect(imp.enabled).toBe(true);
+  expect(imp.autoStart).toBe(false);
+  expect(imp.runtime.status).toBe('stopped');
+  await api('DELETE', `/mcp/${imp.id}`);
+
+  const created = await api('POST', '/mcp', {
+    name: 'Echo Fixture',
+    transport: 'stdio',
+    command: process.execPath,
+    args: [fixture],
+    enabled: true,
+    autoStart: true,
+  });
+  expect(created.status).toBe(201);
+  const srv = created.data.server;
+  expect(srv.runtime).toMatchObject({ status: 'running' });
+  expect(srv.runtime.tools.map((t: any) => t.name)).toEqual(['echo']);
+  expect(srv.slug).toBe('echo-fixture');
+  const mcpId = srv.id as string;
+
+  const dup = await api('POST', '/mcp', {
+    name: 'echo fixture',
+    transport: 'stdio',
+    command: process.execPath,
+    args: [fixture],
+    enabled: false,
+    autoStart: false,
+  });
+  expect(dup.status).toBe(409);
+
+  const call = await mcp.callTool(mcpId, 'echo', { text: 'hello-mcp' });
+  expect(call.success).toBe(true);
+  expect(String(call.result)).toContain('echo:hello-mcp');
+  const missingTool = await mcp.callTool(mcpId, 'no_such_tool', {});
+  expect(missingTool.success).toBe(false);
+
+  const agent3 = await api('POST', '/agents', { name: 'MCP 助手', mcpServerIds: [mcpId] });
+  expect(agent3.status).toBe(201);
+  expect(agent3.data.agent.mcpServerIds).toEqual([mcpId]);
+  const agent3Id = agent3.data.agent.id;
+
+  const toolNames = async (): Promise<string[]> => {
+    const row = store.getSessionRow(chatSessionId);
+    const agent = getAgent(store, agent3Id);
+    const toolset = await (runner as any).buildToolset(row, agent);
+    return toolset.defs.map((d: any) => d.function.name as string);
+  };
+  expect(await toolNames()).toContain(`mcp__${srv.slug}__echo`);
+
+  // 停止后不再注入
+  const stopped = await api('POST', `/mcp/${mcpId}/stop`);
+  expect(stopped.status).toBe(200);
+  expect(stopped.data.server.runtime.status).toBe('stopped');
+  expect(await toolNames()).not.toContain(`mcp__${srv.slug}__echo`);
+  const callStopped = await mcp.callTool(mcpId, 'echo', { text: 'x' });
+  expect(callStopped.success).toBe(false);
+
+  // 重启恢复
+  const restarted = await api('POST', `/mcp/${mcpId}/restart`);
+  expect(restarted.status).toBe(200);
+  expect(restarted.data.server.runtime.status).toBe('running');
+  expect(await toolNames()).toContain(`mcp__${srv.slug}__echo`);
+
+  // 停用服务 → 停止且不可注入
+  const disabled = await api('PUT', `/mcp/${mcpId}`, { enabled: false });
+  expect(disabled.status).toBe(200);
+  expect(disabled.data.server.enabled).toBe(false);
+  expect(disabled.data.server.runtime.status).toBe('stopped');
+  expect(await toolNames()).not.toContain(`mcp__${srv.slug}__echo`);
+
+  const logs = await api('GET', `/mcp/${mcpId}/logs`);
+  expect(logs.status).toBe(200);
+  expect(Array.isArray(logs.data.logs)).toBe(true);
+
+  const removed = await api('DELETE', `/mcp/${mcpId}`);
+  expect(removed.status).toBe(200);
+  const agentsAfter = await api('GET', '/agents');
+  const agentAfter = agentsAfter.data.agents.find((a: any) => a.id === agent3Id);
+  expect(agentAfter.mcpServerIds).toEqual([]);
+  const delAgent = await api('DELETE', `/agents/${agent3Id}`);
+  expect(delAgent.status).toBe(200);
+});
+
+test('引用保护与资源删除', async () => {
+  // 仍有会话引用 agent：不能硬删，只能停用
+  const blocked = await api('DELETE', `/agents/${agentId}`);
+  expect(blocked.status).toBe(409);
+  const disabled = await api('PATCH', `/agents/${agentId}`, { enabled: false });
+  expect(disabled.status).toBe(200);
+  expect(disabled.data.agent.enabled).toBe(false);
+  const disabledCreate = await api('POST', '/sessions', { workspaceId: gitWorkspaceId, agentId, title: '停用后再建' });
+  expect(disabledCreate.status).toBe(400);
+
+  const delSession = await api('DELETE', `/sessions/${chatSessionId}`);
+  expect(delSession.status).toBe(200);
+  expect(delSession.data.ok).toBe(true);
+
+  const delAgent = await api('DELETE', `/agents/${agentId}`);
+  expect(delAgent.status).toBe(200);
+
+  const delWs = await api('DELETE', `/workspaces/${gitWorkspaceId}`);
+  expect(delWs.status).toBe(200);
+  const delNonGit = await api('DELETE', `/workspaces/${nonGitWorkspaceId}`);
+  expect(delNonGit.status).toBe(200);
+
+  const unknown = await api('GET', '/no-such-endpoint');
+  expect(unknown.status).toBe(404);
+});

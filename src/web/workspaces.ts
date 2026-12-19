@@ -1,0 +1,581 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import * as os from 'os';
+import { v4 as uuid } from 'uuid';
+import { WebStore } from './store';
+import {
+  BadRequestError,
+  ConflictError,
+  HttpError,
+  ManagedWorktree,
+  NotFoundError,
+  SessionRow,
+  Workspace,
+  WorktreeInfo,
+  WorktreeRecord,
+} from './types';
+import {
+  addWorktree,
+  commitAll,
+  currentBranch,
+  dirSizeBytes,
+  execGit,
+  getGitInfo,
+  getRepoRoot,
+  gitText,
+  hasCommits,
+  isBranchMerged,
+  isDirty,
+  normalizeFsPath,
+  refExists,
+  shortHead,
+  slugifyBranch,
+} from './git';
+
+export type WorkspaceRow = Omit<Workspace, 'git' | 'sessionCount'>;
+
+/** 默认 worktree 根目录：数据目录所在盘的 `<盘符>:\starup-worktrees`；非 Windows 放在用户主目录。 */
+export function defaultWorktreeRoot(dataDir: string): string {
+  if (process.platform === 'win32') {
+    const root = path.parse(path.resolve(dataDir)).root;
+    return path.join(root, 'starup-worktrees');
+  }
+  return path.join(os.homedir(), 'starup-worktrees');
+}
+
+export function getWorktreeRoot(store: WebStore): string {
+  const saved = store.getSetting('worktree_root');
+  return saved && saved.trim() ? saved.trim() : defaultWorktreeRoot(store.dataDir);
+}
+
+function isSamePath(a: string, b: string): boolean {
+  const na = normalizeFsPath(a).toLowerCase();
+  const nb = normalizeFsPath(b).toLowerCase();
+  return na === nb;
+}
+
+/** 校验并保存 worktree 根目录；目录不存在则创建。仅影响之后新建的 worktree。 */
+export function setWorktreeRoot(store: WebStore, raw: unknown): string {
+  const input = typeof raw === 'string' ? raw.trim().replace(/^"|"$/g, '') : '';
+  if (!input) throw new BadRequestError('Worktree 根目录不能为空');
+  if (!path.isAbsolute(input)) throw new BadRequestError('Worktree 根目录必须是绝对路径（例如 D:\\starup-worktrees）');
+  const resolved = path.resolve(input);
+  if (path.parse(resolved).root.toLowerCase() === resolved.toLowerCase()) {
+    throw new BadRequestError('不能把磁盘根目录直接作为 Worktree 根目录，请使用其下的子目录');
+  }
+  const existing = fs.existsSync(resolved) ? fs.realpathSync.native(resolved) : resolved;
+  try {
+    if (!fs.existsSync(resolved)) fs.mkdirSync(resolved, { recursive: true });
+    const st = fs.statSync(resolved);
+    if (!st.isDirectory()) throw new BadRequestError(`路径已存在但不是目录：${resolved}`);
+    // 允许访问即视为可写（Windows 的 access 检查不可靠，实际创建失败时再报错）
+    fs.accessSync(resolved, fs.constants.W_OK);
+  } catch (e: any) {
+    if (e instanceof HttpError) throw e;
+    throw new BadRequestError(`无法创建或写入 Worktree 根目录：${e?.message || e}`);
+  }
+  // 在仓库内会让 worktree 目录被仓库跟踪、且出现嵌套 worktree 的混乱，故拒绝。
+  // 注意 setWorktreeRoot 是同步函数，这里用一个轻量同步探测避免阻塞接口。
+  try {
+    let cur = existing;
+    for (;;) {
+      if (fs.existsSync(path.join(cur, '.git'))) {
+        throw new BadRequestError('Worktree 根目录不能位于 Git 仓库内，请选择仓库之外的独立目录');
+      }
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+      // 只向上检查到用户主目录/盘符以下，避免把主目录里的某个 .git 误判？主目录通常是干净的。
+      if (path.parse(cur).root === cur) break;
+    }
+  } catch (e: any) {
+    if (e instanceof HttpError) throw e;
+    /* 忽略探测异常 */
+  }
+  store.setSetting('worktree_root', resolved);
+  return resolved;
+}
+
+export async function workspaceView(store: WebStore, row: WorkspaceRow): Promise<Workspace> {
+  const git = await getGitInfo(row.path, row.baseBranch);
+  return { ...row, git, sessionCount: store.countSessionsByWorkspace(row.id) };
+}
+
+export async function listWorkspaces(store: WebStore): Promise<Workspace[]> {
+  const rows = store.listWorkspaceRows();
+  return Promise.all(rows.map((r) => workspaceView(store, r)));
+}
+
+export async function getWorkspaceView(store: WebStore, id: string): Promise<Workspace> {
+  const row = store.getWorkspaceRow(id);
+  if (!row) throw new NotFoundError('工作区不存在');
+  return workspaceView(store, row);
+}
+
+export async function createWorkspace(store: WebStore, body: any): Promise<Workspace> {
+  const rawPath = typeof body?.path === 'string' ? body.path.trim().replace(/^"|"$/g, '') : '';
+  if (!rawPath) throw new BadRequestError('请填写工作区目录路径');
+  if (!path.isAbsolute(rawPath)) throw new BadRequestError('工作区路径必须是本机绝对路径');
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(rawPath);
+  } catch {
+    throw new BadRequestError(`目录不存在：${rawPath}`);
+  }
+  if (!st.isDirectory()) throw new BadRequestError(`路径不是目录：${rawPath}`);
+  const canonical = fs.realpathSync.native(path.resolve(rawPath));
+  for (const existing of store.listWorkspaceRows()) {
+    try {
+      if (isSamePath(existing.path, canonical)) throw new ConflictError(`该目录已添加为工作区「${existing.name}」`);
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+    }
+  }
+  const gitInfo = await getGitInfo(canonical, null);
+  let baseBranch: string | null = typeof body?.baseBranch === 'string' && body.baseBranch.trim() ? body.baseBranch.trim() : null;
+  if (baseBranch) {
+    if (!gitInfo.isRepo || !gitInfo.hasCommits) {
+      baseBranch = null;
+    } else if (!(await refExists(gitInfo.repoRoot as string, baseBranch))) {
+      throw new BadRequestError(`基线分支不存在：${baseBranch}`);
+    }
+  }
+  const now = Date.now();
+  const name = (typeof body?.name === 'string' && body.name.trim()) || path.basename(canonical) || canonical;
+  const color = typeof body?.color === 'string' && body.color.trim() ? body.color.trim() : null;
+  const row: WorkspaceRow = { id: uuid(), name, path: canonical, baseBranch, color, createdAt: now, updatedAt: now };
+  store.insertWorkspace(row);
+  return workspaceView(store, row);
+}
+
+export async function updateWorkspace(store: WebStore, id: string, body: any): Promise<Workspace> {
+  const current = store.getWorkspaceRow(id);
+  if (!current) throw new NotFoundError('工作区不存在');
+  const next: WorkspaceRow = { ...current };
+  if (body?.name !== undefined) {
+    const name = String(body.name).trim();
+    if (!name) throw new BadRequestError('工作区名称不能为空');
+    next.name = name;
+  }
+  const gitInfo = await getGitInfo(current.path, null);
+  if (body?.baseBranch !== undefined) {
+    const raw = body.baseBranch === null ? '' : String(body.baseBranch).trim();
+    if (!raw) {
+      next.baseBranch = null;
+    } else {
+      if (!gitInfo.isRepo || !gitInfo.hasCommits) {
+        throw new BadRequestError('该工作区不是 Git 仓库或尚无提交，无法设置基线分支');
+      }
+      if (!(await refExists(gitInfo.repoRoot as string, raw))) throw new BadRequestError(`分支不存在：${raw}`);
+      next.baseBranch = raw;
+    }
+  }
+  if (body?.color !== undefined) {
+    next.color = body.color === null ? null : typeof body.color === 'string' && body.color.trim() ? body.color.trim() : null;
+  }
+  next.updatedAt = Date.now();
+  store.updateWorkspace(next);
+  return workspaceView(store, next);
+}
+
+export function deleteWorkspace(store: WebStore, id: string): { ok: true } {
+  const current = store.getWorkspaceRow(id);
+  if (!current) throw new NotFoundError('工作区不存在');
+  const count = store.countSessionsByWorkspace(id);
+  if (count > 0) throw new ConflictError(`该工作区下还有 ${count} 个会话/任务，无法删除；删除它们后再试（不会动磁盘文件）`);
+  store.deleteWorkspace(id);
+  return { ok: true };
+}
+
+/** 为会话创建独立 worktree（新分支 + 新目录），返回登记记录。 */
+export async function provisionWorktree(
+  store: WebStore,
+  opts: { sessionId: string; workspaceId: string; repoRoot: string; baseBranch: string; title: string }
+): Promise<WorktreeRecord> {
+  const root = getWorktreeRoot(store);
+  // 根若位于某个 git 仓库内，worktree 目录会被仓库扫描并干扰状态
+  if (await getRepoRoot(root)) {
+    throw new BadRequestError(`Worktree 根目录位于 Git 仓库内（${root}），请在「设置」中改为仓库之外的独立目录`);
+  }
+  const repoName = path.basename(opts.repoRoot) || 'repo';
+  const short = opts.sessionId.replace(/-/g, '').slice(0, 6) || Math.random().toString(36).slice(2, 8);
+  let branch = '';
+  let targetPath = '';
+  let found = false;
+  for (let i = 0; i < 6; i++) {
+    const suffix = i === 0 ? short : `${short}${i}`;
+    branch = `starup/${slugifyBranch(opts.title)}-${suffix}`;
+    if (await refExists(opts.repoRoot, branch)) continue;
+    const safe = branch.replace(/\//g, '-');
+    targetPath = path.join(root, repoName, safe);
+    if (fs.existsSync(targetPath)) continue;
+    found = true;
+    break;
+  }
+  if (!found) throw new ConflictError('无法生成唯一的 worktree 分支名，请重试');
+  try {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    await addWorktree(opts.repoRoot, opts.baseBranch, branch, targetPath);
+  } catch (e: any) {
+    // 失败时尽量不留半成品目录（genuine worktree 若已创建由 git 管理，不贸然删除）
+    throw new BadRequestError(`创建 worktree 失败：${e?.message || e}`);
+  }
+  const rec: WorktreeRecord = {
+    id: uuid(),
+    sessionId: opts.sessionId,
+    repoRoot: opts.repoRoot,
+    repoName,
+    path: targetPath,
+    branch,
+    baseBranch: opts.baseBranch,
+    createdAt: Date.now(),
+    removedAt: null,
+  };
+  store.insertWorktree(rec);
+  return rec;
+}
+
+function pathIsDir(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** 计算 worktree 展示信息（含占用空间）。 */
+export async function worktreeInfo(rec: WorktreeRecord, withSize: boolean): Promise<WorktreeInfo> {
+  const base: WorktreeInfo = {
+    id: rec.id,
+    repoRoot: rec.repoRoot,
+    repoName: rec.repoName,
+    path: rec.path,
+    branch: rec.branch,
+    baseBranch: rec.baseBranch,
+    removedAt: rec.removedAt,
+    exists: false,
+  };
+  if (rec.removedAt !== null) {
+    return { ...base, exists: false };
+  }
+  const exists = pathIsDir(rec.path);
+  if (!exists) {
+    let merged: boolean | undefined;
+    try {
+      merged = await isBranchMerged(rec.repoRoot, rec.branch, rec.baseBranch);
+    } catch {
+      merged = undefined;
+    }
+    return { ...base, exists: false, error: 'worktree 目录不存在', ...(merged !== undefined ? { merged } : {}) };
+  }
+  try {
+    const dirty = await isDirty(rec.path);
+    const merged = await isBranchMerged(rec.repoRoot, rec.branch, rec.baseBranch);
+    const sizeBytes = withSize ? dirSizeBytes(rec.path) : undefined;
+    return { ...base, exists: true, dirty, merged, ...(sizeBytes !== undefined ? { sizeBytes } : {}) };
+  } catch (e: any) {
+    return { ...base, exists: true, error: e?.message || String(e) };
+  }
+}
+
+export async function listManagedWorktrees(store: WebStore): Promise<ManagedWorktree[]> {
+  const records = store.listWorktreeRecords();
+  const sessions = new Map(store.listSessionRows().map((s) => [s.id, s]));
+  const out: ManagedWorktree[] = [];
+  for (const rec of records) {
+    const session = rec.sessionId ? sessions.get(rec.sessionId) : undefined;
+    const sessionTitle = session ? session.title : null;
+    const sessionExists = !!session;
+    const base = {
+      id: rec.id,
+      sessionId: session ? rec.sessionId : rec.sessionId ?? null,
+      sessionTitle,
+      sessionExists,
+      repoRoot: rec.repoRoot,
+      repoName: rec.repoName,
+      path: rec.path,
+      branch: rec.branch,
+      baseBranch: rec.baseBranch,
+      createdAt: rec.createdAt,
+      removedAt: rec.removedAt,
+    };
+    if (rec.removedAt !== null) {
+      out.push({ ...base, exists: false, dirty: null, merged: null, sizeBytes: null, status: 'removed' });
+      continue;
+    }
+    const exists = pathIsDir(rec.path);
+    if (!exists) {
+      let merged: boolean | null = null;
+      try {
+        merged = await isBranchMerged(rec.repoRoot, rec.branch, rec.baseBranch);
+      } catch {
+        merged = null;
+      }
+      out.push({ ...base, exists: false, dirty: null, merged, sizeBytes: null, status: 'missing', error: 'worktree 目录不存在' });
+      continue;
+    }
+    let dirty: boolean | null = null;
+    let merged: boolean | null = null;
+    let sizeBytes: number | null = null;
+    let error: string | undefined;
+    try {
+      dirty = await isDirty(rec.path);
+      merged = await isBranchMerged(rec.repoRoot, rec.branch, rec.baseBranch);
+      sizeBytes = dirSizeBytes(rec.path);
+      out.push({ ...base, exists: true, dirty, merged, sizeBytes, status: 'active' });
+    } catch (e: any) {
+      error = e?.message || String(e);
+      out.push({ ...base, exists: true, dirty, merged, sizeBytes, status: 'active', error });
+    }
+  }
+  return out;
+}
+
+export interface CleanupResult {
+  ok: true;
+  removed: true;
+  message: string;
+}
+
+/**
+ * 清理 worktree：仅干净且已合并（或 force）才允许；missing 记录允许直接销账。
+ * 强制时使用 git worktree remove --force --force 并以 -D 语义删分支。
+ */
+export async function cleanupWorktree(
+  store: WebStore,
+  worktreeId: string,
+  opts: { force?: boolean; deleteBranch?: boolean } = {}
+): Promise<CleanupResult> {
+  const rec = store.getWorktreeRecord(worktreeId);
+  if (!rec) throw new NotFoundError('worktree 记录不存在');
+  if (rec.removedAt !== null) return { ok: true, removed: true, message: 'worktree 已清理，无需重复操作' };
+  const force = !!opts.force;
+  const deleteBranchFlag = !!opts.deleteBranch;
+  const exists = pathIsDir(rec.path);
+  let merged = false;
+  try {
+    merged = await isBranchMerged(rec.repoRoot, rec.branch, rec.baseBranch);
+  } catch {
+    merged = false;
+  }
+  if (exists) {
+    let dirty = false;
+    try {
+      dirty = await isDirty(rec.path);
+    } catch (e: any) {
+      throw new ConflictError(`无法检查 worktree 状态：${e?.message || e}`);
+    }
+    if (dirty && !force) {
+      throw new ConflictError('该 worktree 有未提交的更改，直接清理会丢失这些内容。如确认放弃，请使用「强制清理」。');
+    }
+    if (!merged && !force) {
+      throw new ConflictError('该 worktree 的分支尚未合并到基线，清理可能丢失已提交的工作。请先合并，或确认后使用「强制清理」。');
+    }
+    try {
+      const args = ['worktree', 'remove'];
+      if (force) args.push('--force', '--force');
+      args.push(rec.path);
+      await execGit(rec.repoRoot, args, { timeoutMs: 180000 });
+    } catch (e: any) {
+      throw new ConflictError(`git worktree remove 失败：${e?.message || e}`);
+    }
+  } else {
+    // 目录已不存在：销账前执行 prune，清掉 git 的 worktree 元数据
+    try {
+      if (fs.existsSync(rec.repoRoot)) {
+        await execGit(rec.repoRoot, ['worktree', 'prune'], { allowFailure: true, timeoutMs: 60000 });
+      }
+    } catch {
+      /* prune 失败不阻断销账 */
+    }
+  }
+  store.markWorktreeRemoved(rec.id, Date.now());
+  const messages: string[] = ['worktree 已清理'];
+  if (deleteBranchFlag) {
+    try {
+      if (await refExists(rec.repoRoot, rec.branch)) {
+        await execGit(rec.repoRoot, ['branch', force ? '-D' : '-d', rec.branch], { timeoutMs: 30000 });
+        messages.push(`分支 ${rec.branch} 已删除`);
+      }
+    } catch (e: any) {
+      messages.push(`分支未删除：${String(e?.message || e).split(/\r?\n/)[0]}`);
+    }
+  }
+  return { ok: true, removed: true, message: messages.join('；') };
+}
+
+export interface MergeResult {
+  ok: true;
+  alreadyMerged?: boolean;
+  mergeCommit?: string;
+  worktreeCleaned: boolean;
+  cleanupMessage?: string;
+  branch: string;
+  baseBranch: string;
+}
+
+/** 把 worktree 分支 --no-ff 合并回基线分支，成功后自动清理干净 worktree（保留分支）。 */
+export async function mergeSessionWorktree(store: WebStore, session: SessionRow): Promise<MergeResult> {
+  if (session.gitMode !== 'worktree' || !session.worktreeId) {
+    throw new BadRequestError('仅独立 worktree 会话支持合并回基线；直接模式请在工作区内自行管理分支');
+  }
+  const rec = store.getWorktreeRecord(session.worktreeId);
+  if (!rec) throw new NotFoundError('worktree 记录不存在');
+  if (rec.removedAt !== null) throw new ConflictError('该会话的 worktree 已清理，无法合并');
+  if (!pathIsDir(rec.path)) throw new ConflictError('worktree 目录不存在，无法合并；请先检查目录是否被手动删除');
+  if (!(await refExists(rec.repoRoot, rec.branch))) throw new ConflictError(`分支 ${rec.branch} 不存在，无法合并`);
+  if (!(await refExists(rec.repoRoot, rec.baseBranch))) throw new ConflictError(`基线分支 ${rec.baseBranch} 不存在，无法合并`);
+  let dirty: boolean;
+  try {
+    dirty = await isDirty(rec.path);
+  } catch (e: any) {
+    throw new ConflictError(`无法检查 worktree 状态：${e?.message || e}`);
+  }
+  if (dirty) throw new ConflictError('worktree 中有未提交的更改，请先在「提交更改」中提交后再合并');
+  const cur = await currentBranch(rec.repoRoot);
+  if (cur !== rec.baseBranch) {
+    throw new ConflictError(`目标工作区当前在分支「${cur || '分离 HEAD'}」，请先将工作区切回基线分支「${rec.baseBranch}」再合并`);
+  }
+  if (await isDirty(rec.repoRoot)) {
+    throw new ConflictError('目标工作区有未提交的更改，请先提交或暂存后再合并');
+  }
+  const alreadyMerged = await isBranchMerged(rec.repoRoot, rec.branch, rec.baseBranch);
+  let mergeCommit: string | undefined;
+  if (!alreadyMerged) {
+    try {
+      await execGit(
+        rec.repoRoot,
+        ['merge', '--no-ff', '--no-edit', '-m', `合并分支 ${rec.branch} 到 ${rec.baseBranch}`, rec.branch],
+        { timeoutMs: 300000 }
+      );
+    } catch (e: any) {
+      // 有冲突时 Git 会停在 merging 状态：务必 abort，保证目标工作区可继续使用
+      const inMerge = await execGit(rec.repoRoot, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { allowFailure: true }).catch(() => null);
+      if (inMerge && inMerge.code === 0) {
+        await execGit(rec.repoRoot, ['merge', '--abort'], { allowFailure: true }).catch(() => undefined);
+      }
+      const firstLine = String(e?.stderr || e?.message || e).trim().split(/\r?\n/)[0] || '未知错误';
+      throw new ConflictError(`合并冲突，已中止合并，目标工作区保持原状：${firstLine}`);
+    }
+    mergeCommit = (await shortHead(rec.repoRoot)) || undefined;
+  }
+  // 成功后自动清理干净且已合并的 worktree，保留分支
+  let worktreeCleaned = false;
+  let cleanupMessage: string | undefined;
+  try {
+    const res = await cleanupWorktree(store, rec.id, { force: false, deleteBranch: false });
+    worktreeCleaned = true;
+    cleanupMessage = res.message;
+  } catch (e: any) {
+    cleanupMessage = `已合并，但未自动清理 worktree：${e?.message || e}`;
+  }
+  return {
+    ok: true,
+    ...(alreadyMerged ? { alreadyMerged: true } : {}),
+    ...(mergeCommit ? { mergeCommit } : {}),
+    worktreeCleaned,
+    ...(cleanupMessage ? { cleanupMessage } : {}),
+    branch: rec.branch,
+    baseBranch: rec.baseBranch,
+  };
+}
+
+export interface GitStatusView {
+  isRepo: boolean;
+  repoRoot: string | null;
+  currentBranch: string | null;
+  head: string | null;
+  dirty: boolean;
+  changedFiles: Array<{ path: string; status: string }>;
+  ahead?: number | null;
+  isWorktree: boolean;
+  worktreePath: string | null;
+  worktreeBranch: string | null;
+  baseBranch: string | null;
+  worktreeExists: boolean;
+  worktreeRemovedAt: number | null;
+  merged: boolean | null;
+}
+
+export async function parseChangedFiles(dir: string): Promise<Array<{ path: string; status: string }>> {
+  try {
+    // 不能走 gitText：它对输出 trim 会吃掉首行的状态列前导空格（如 " M README.md" → "M README.md"），
+    // 导致 slice(3) 把路径首字符也切掉。这里直接消费原始 stdout。
+    const r = await execGit(dir, ['status', '--porcelain'], { allowFailure: true });
+    if (r.code !== 0) return [];
+    return r.stdout
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .filter((l) => l.trim().length > 0)
+      .map((line) => ({ status: line.slice(0, 2), path: line.slice(3) }));
+  } catch {
+    return [];
+  }
+}
+
+export async function sessionGitStatus(store: WebStore, session: SessionRow): Promise<GitStatusView> {
+  const rec = session.worktreeId ? store.getWorktreeRecord(session.worktreeId) : null;
+  const isWorktree = session.gitMode === 'worktree' && !!rec;
+  const dirExists = pathIsDir(session.cwd);
+  const repoRoot = dirExists ? await getRepoRoot(session.cwd) : null;
+  let branch: string | null = null;
+  let head: string | null = null;
+  let changedFiles: Array<{ path: string; status: string }> = [];
+  if (repoRoot) {
+    branch = await currentBranch(session.cwd);
+    head = await shortHead(session.cwd);
+    changedFiles = await parseChangedFiles(session.cwd);
+  }
+  const worktreeExists = rec ? pathIsDir(rec.path) : false;
+  let merged: boolean | null = null;
+  if (rec && rec.removedAt === null && worktreeExists) {
+    try {
+      merged = await isBranchMerged(rec.repoRoot, rec.branch, rec.baseBranch);
+    } catch {
+      merged = null;
+    }
+  }
+  return {
+    isRepo: !!repoRoot,
+    repoRoot,
+    currentBranch: branch,
+    head,
+    dirty: changedFiles.length > 0,
+    changedFiles,
+    ahead: null,
+    isWorktree,
+    worktreePath: rec ? rec.path : null,
+    worktreeBranch: rec ? rec.branch : null,
+    baseBranch: rec ? rec.baseBranch : session.baseBranch ?? null,
+    worktreeExists,
+    worktreeRemovedAt: rec?.removedAt ?? null,
+    merged,
+  };
+}
+
+export interface CommitResult {
+  ok: true;
+  hash: string;
+  shortHash: string;
+  message: string;
+}
+
+export async function commitSessionChanges(session: SessionRow, message: unknown): Promise<CommitResult> {
+  const msg = typeof message === 'string' ? message.trim() : '';
+  if (!msg) throw new BadRequestError('请填写提交信息');
+  if (msg.length > 5000) throw new BadRequestError('提交信息过长（最多 5000 字符）');
+  if (!pathIsDir(session.cwd)) throw new BadRequestError('会话工作目录不存在，无法提交');
+  const repoRoot = await getRepoRoot(session.cwd);
+  if (!repoRoot) throw new BadRequestError('当前会话目录不是 Git 仓库，无法提交');
+  try {
+    const res = await commitAll(session.cwd, msg);
+    const hash = (await gitText(session.cwd, ['rev-parse', 'HEAD'], true)) || res.commit;
+    return { ok: true, hash, shortHash: res.commit || hash.slice(0, 7), message: msg };
+  } catch (e: any) {
+    const detail = String(e?.message || e).split(/\r?\n/).filter((l: string) => l.trim()).slice(0, 2).join(' ');
+    if (/没有可提交|nothing to commit|no changes added/i.test(detail)) {
+      throw new BadRequestError('没有可提交的更改');
+    }
+    throw new BadRequestError(`提交失败：${detail}`);
+  }
+}

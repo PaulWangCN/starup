@@ -1,0 +1,455 @@
+// 单个会话的对话状态机：GET 快照 + SSE 增量 + 权威重同步
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, errMsg } from '../api';
+import type { LiveState, LiveToolCall, MessagesResponse, Session, SessionEvent, UiMessage } from '../types';
+
+export type StreamState = 'idle' | 'connecting' | 'open' | 'reconnecting';
+
+export interface ChatSessionApi {
+  session: Session | null;
+  messages: UiMessage[];
+  live: LiveState | null;
+  running: boolean;
+  loading: boolean;
+  loadError: string | null;
+  sending: boolean;
+  stopping: boolean;
+  streamState: StreamState;
+  /** 重新挂载加载（加载失败时使用） */
+  reload: () => void;
+  /** 重新拉取快照并重连 SSE（Git 操作后、重试后使用） */
+  refresh: () => void;
+  applySession: (session: Session) => void;
+  send: (content: string) => Promise<void>;
+  stop: () => Promise<void>;
+  retry: (errorMessageId?: string, runId?: string | null) => Promise<void>;
+}
+
+function blankLive(): LiveState {
+  return { runId: '', iteration: 0, content: '', reasoning: '', toolCalls: [] };
+}
+
+function upsertMessage(list: UiMessage[], msg: UiMessage): UiMessage[] {
+  const idx = list.findIndex((m) => m.id === msg.id);
+  if (idx >= 0) {
+    const next = list.slice();
+    next[idx] = msg;
+    return next;
+  }
+  let insertAt = list.length;
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (m.createdAt > msg.createdAt || (m.createdAt === msg.createdAt && msg.role === 'user' && m.role !== 'user')) {
+      insertAt = i;
+      break;
+    }
+  }
+  const next = list.slice();
+  next.splice(insertAt, 0, msg);
+  return next;
+}
+
+export interface UseChatSessionOptions {
+  /** 会话元信息更新（标题、模型、worktree 等） */
+  onSession?: (session: Session) => void;
+  /** 一轮运行结束（用于刷新列表/看板） */
+  onRunEnd?: () => void;
+}
+
+export function useChatSession(sessionId: string | null, options: UseChatSessionOptions = {}): ChatSessionApi {
+  const [session, setSessionState] = useState<Session | null>(null);
+  const [messages, setMessages] = useState<UiMessage[]>([]);
+  const [live, setLive] = useState<LiveState | null>(null);
+  const [running, setRunning] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [streamState, setStreamState] = useState<StreamState>('idle');
+  const [reloadKey, setReloadKey] = useState(0);
+
+  const esRef = useRef<EventSource | null>(null);
+  const seqRef = useRef(0);
+  const runningRef = useRef(false);
+  const resyncRef = useRef<(() => void) | null>(null);
+  const onSessionRef = useRef(options.onSession);
+  const onRunEndRef = useRef(options.onRunEnd);
+  onSessionRef.current = options.onSession;
+  onRunEndRef.current = options.onRunEnd;
+
+  useEffect(() => {
+    if (!sessionId) {
+      resyncRef.current = null;
+      setSessionState(null);
+      setMessages([]);
+      setLive(null);
+      setRunning(false);
+      runningRef.current = false;
+      setLoading(false);
+      setLoadError(null);
+      setSending(false);
+      setStopping(false);
+      setStreamState('idle');
+      return;
+    }
+
+    const id = sessionId;
+    let disposed = false;
+    let loaded = false;
+    let es: EventSource | null = null;
+    let syncTimer: number | null = null;
+    let followUpTimer: number | null = null;
+
+    setSessionState(null);
+    setMessages([]);
+    setLive(null);
+    setRunning(false);
+    runningRef.current = false;
+    setLoading(true);
+    setLoadError(null);
+    setSending(false);
+    setStopping(false);
+    setStreamState('idle');
+    seqRef.current = 0;
+    esRef.current = null;
+
+    const closeEs = () => {
+      const src = es;
+      es = null;
+      if (src) {
+        src.onmessage = null;
+        src.onerror = null;
+        src.onopen = null;
+        src.close();
+        if (esRef.current === src) esRef.current = null;
+      }
+    };
+
+    const applySnapshot = (snap: MessagesResponse) => {
+      loaded = true;
+      setSessionState(snap.session);
+      setMessages(snap.messages ?? []);
+      setLive(snap.live ?? null);
+      const active = !!snap.running;
+      setRunning(active);
+      runningRef.current = active;
+      if (!active) setStopping(false);
+      seqRef.current = snap.eventSeq || 0;
+      setLoadError(null);
+      onSessionRef.current?.(snap.session);
+    };
+
+    function connect(after: number): void {
+      if (disposed) return;
+      closeEs();
+      setStreamState('connecting');
+      let src: EventSource;
+      try {
+        src = new EventSource(api.sessionEventsUrl(id, after));
+      } catch {
+        setStreamState('reconnecting');
+        syncTimer = window.setTimeout(() => {
+          if (!disposed) resyncRef.current?.();
+        }, 1500);
+        return;
+      }
+      es = src;
+      esRef.current = src;
+      src.onopen = () => {
+        if (!disposed && es === src) setStreamState('open');
+      };
+      src.onerror = () => {
+        if (!disposed && es === src) setStreamState('reconnecting');
+      };
+      src.onmessage = (ev) => {
+        if (disposed || es !== src) return;
+        let evt: SessionEvent;
+        try {
+          evt = JSON.parse(ev.data) as SessionEvent;
+        } catch {
+          return;
+        }
+        if (!evt || typeof evt.type !== 'string') return;
+        if (typeof evt.seq === 'number' && Number.isFinite(evt.seq)) {
+          seqRef.current = Math.max(seqRef.current, evt.seq);
+        }
+        handleEvent(evt);
+      };
+    }
+
+    /** 以服务端快照为准刷新；若发现新一轮正在运行则按快照序号重连，避免增量重复叠加 */
+    function syncAuthoritative(): void {
+      void (async () => {
+        try {
+          const snap = await api.getMessages(id);
+          if (disposed) return;
+          applySnapshot(snap);
+          if (snap.running) {
+            if (snap.live) {
+              connect(snap.eventSeq || 0);
+            } else {
+              if (syncTimer !== null) window.clearTimeout(syncTimer);
+              syncTimer = window.setTimeout(() => {
+                if (!disposed) syncAuthoritative();
+              }, 600);
+            }
+          }
+        } catch {
+          // 静默忽略：下次轮询 / 聚焦刷新会纠正
+        }
+      })();
+    }
+
+    function handleEvent(evt: SessionEvent): void {
+      switch (evt.type) {
+        case 'run_start': {
+          setRunning(true);
+          runningRef.current = true;
+          setLive((prev) => prev ?? { runId: evt.runId ?? '', iteration: 0, content: '', reasoning: '', toolCalls: [] });
+          break;
+        }
+        case 'iteration': {
+          const iteration = typeof evt.iteration === 'number' ? evt.iteration : 0;
+          setRunning(true);
+          runningRef.current = true;
+          setLive((prev) => ({
+            runId: prev?.runId ?? '',
+            iteration,
+            content: '',
+            reasoning: '',
+            toolCalls: [],
+          }));
+          break;
+        }
+        case 'reasoning_delta': {
+          const delta = typeof evt.delta === 'string' ? evt.delta : '';
+          if (!delta) break;
+          setLive((prev) => {
+            const base = prev ?? blankLive();
+            return { ...base, reasoning: base.reasoning + delta };
+          });
+          break;
+        }
+        case 'text_delta': {
+          const delta = typeof evt.delta === 'string' ? evt.delta : '';
+          if (!delta) break;
+          setLive((prev) => {
+            const base = prev ?? blankLive();
+            return { ...base, content: base.content + delta };
+          });
+          break;
+        }
+        case 'tool_call_start': {
+          const tc = evt.toolCall;
+          if (!tc) break;
+          setLive((prev) => {
+            const base = prev ?? blankLive();
+            const call: LiveToolCall = {
+              id: tc.id,
+              name: tc.name,
+              arguments: tc.arguments ?? '',
+              status: 'running',
+            };
+            const exists = base.toolCalls.some((t) => t.id === tc.id);
+            return {
+              ...base,
+              toolCalls: exists
+                ? base.toolCalls.map((t) => (t.id === tc.id ? { ...t, ...call } : t))
+                : [...base.toolCalls, call],
+            };
+          });
+          break;
+        }
+        case 'tool_call_end': {
+          const callId = evt.id ?? '';
+          setLive((prev) => {
+            const base = prev ?? blankLive();
+            const patch: Partial<LiveToolCall> = {
+              status: evt.success ? 'done' : 'error',
+              success: !!evt.success,
+              result: evt.result ?? evt.error ?? null,
+              durationMs: typeof evt.durationMs === 'number' ? evt.durationMs : null,
+            };
+            const exists = base.toolCalls.some((t) => t.id === callId);
+            const created: LiveToolCall = {
+              id: callId,
+              name: evt.name ?? '',
+              arguments: '',
+              status: evt.success ? 'done' : 'error',
+              success: !!evt.success,
+              result: evt.result ?? evt.error ?? null,
+              durationMs: typeof evt.durationMs === 'number' ? evt.durationMs : null,
+            };
+            return {
+              ...base,
+              toolCalls: exists
+                ? base.toolCalls.map((t) => (t.id === callId ? { ...t, ...patch } : t))
+                : [...base.toolCalls, created],
+            };
+          });
+          break;
+        }
+        case 'assistant_message': {
+          if (evt.message) {
+            const msg = evt.message;
+            setMessages((prev) => upsertMessage(prev, msg));
+          }
+          setLive(null);
+          break;
+        }
+        case 'run_end': {
+          setRunning(false);
+          runningRef.current = false;
+          setStopping(false);
+          setLive(null);
+          syncAuthoritative();
+          if (followUpTimer !== null) window.clearTimeout(followUpTimer);
+          followUpTimer = window.setTimeout(() => {
+            if (!disposed) syncAuthoritative();
+          }, 450);
+          onRunEndRef.current?.();
+          break;
+        }
+        case 'resync': {
+          closeEs();
+          setStreamState('reconnecting');
+          if (syncTimer !== null) window.clearTimeout(syncTimer);
+          syncTimer = window.setTimeout(() => {
+            if (!disposed) resyncRef.current?.();
+          }, 60);
+          break;
+        }
+        default:
+          break;
+      }
+    }
+
+    function resync(): void {
+      if (disposed) return;
+      closeEs();
+      setStreamState('connecting');
+      void (async () => {
+        try {
+          const snap = await api.getMessages(id);
+          if (disposed) return;
+          applySnapshot(snap);
+          connect(snap.eventSeq || 0);
+        } catch (e) {
+          if (disposed) return;
+          setStreamState('reconnecting');
+          if (!loaded) {
+            setLoading(false);
+            setLoadError(errMsg(e, '加载会话失败'));
+          }
+          if (syncTimer !== null) window.clearTimeout(syncTimer);
+          syncTimer = window.setTimeout(() => {
+            if (!disposed) resyncRef.current?.();
+          }, 1500);
+        }
+      })();
+    }
+    resyncRef.current = resync;
+
+    // 初次加载
+    void (async () => {
+      try {
+        const snap = await api.getMessages(id);
+        if (disposed) return;
+        applySnapshot(snap);
+        setLoading(false);
+        connect(snap.eventSeq || 0);
+      } catch (e) {
+        if (disposed) return;
+        setLoading(false);
+        setLoadError(errMsg(e, '加载会话失败'));
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      if (syncTimer !== null) window.clearTimeout(syncTimer);
+      if (followUpTimer !== null) window.clearTimeout(followUpTimer);
+      closeEs();
+      resyncRef.current = null;
+    };
+  }, [sessionId, reloadKey]);
+
+  const reload = useCallback(() => {
+    setReloadKey((k) => k + 1);
+  }, []);
+
+  const refresh = useCallback(() => {
+    if (resyncRef.current) resyncRef.current();
+    else setReloadKey((k) => k + 1);
+  }, []);
+
+  const applySession = useCallback((next: Session) => {
+    setSessionState(next);
+    onSessionRef.current?.(next);
+  }, []);
+
+  const send = useCallback(
+    async (content: string) => {
+      if (!sessionId) return;
+      setSending(true);
+      try {
+        const res = await api.sendMessage(sessionId, content);
+        setMessages((prev) => upsertMessage(prev, res.message));
+        setRunning(true);
+        runningRef.current = true;
+        setStopping(false);
+        const src = esRef.current;
+        if (!src || src.readyState !== EventSource.OPEN) {
+          resyncRef.current?.();
+        }
+      } finally {
+        setSending(false);
+      }
+    },
+    [sessionId],
+  );
+
+  const stop = useCallback(async () => {
+    if (!sessionId) return;
+    const res = await api.stopSession(sessionId);
+    if (res.stopping) {
+      setStopping(true);
+    } else {
+      setStopping(false);
+      if (runningRef.current) resyncRef.current?.();
+    }
+  }, [sessionId]);
+
+  const retry = useCallback(
+    async (errorMessageId?: string, runId?: string | null) => {
+      if (!sessionId) return;
+      await api.retrySession(sessionId, runId ?? undefined);
+      if (errorMessageId) {
+        setMessages((prev) => prev.filter((m) => !(m.id === errorMessageId && m.role === 'error')));
+      }
+      setRunning(true);
+      runningRef.current = true;
+      setStopping(false);
+      resyncRef.current?.();
+    },
+    [sessionId],
+  );
+
+  return {
+    session,
+    messages,
+    live,
+    running,
+    loading,
+    loadError,
+    sending,
+    stopping,
+    streamState,
+    reload,
+    refresh,
+    applySession,
+    send,
+    stop,
+    retry,
+  };
+}
