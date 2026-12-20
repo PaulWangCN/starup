@@ -1,6 +1,7 @@
 import type { WebStore } from './store';
 import { builtinAgentId, BUILTIN_ROLE_TEMPLATES } from './roles';
 import { ensureDefaultBoard } from './boards';
+import { ensureDefaultWorkspace } from './workspaces';
 import type { Agent } from './types';
 
 /** 在代理数据为空或旧版本时补齐内置角色；已有内置角色不会被覆盖。 */
@@ -34,4 +35,5 @@ export function seedBuiltinAgents(store: WebStore): void {
 export function ensureSeeded(store: WebStore): void {
   seedBuiltinAgents(store);
   ensureDefaultBoard(store);
+  ensureDefaultWorkspace(store);
 }

@@ -48,6 +48,8 @@ export interface Workspace {
   updatedAt: number;
   git: GitInfo;
   sessionCount?: number;
+  /** 是否为系统默认工作区（由 settings.default_workspace_id 指定或自动创建）。 */
+  isDefault: boolean;
 }
 
 export interface WorktreeRecord {
@@ -167,6 +169,8 @@ export interface SessionRow {
   autoFlow: boolean;
   parentTaskId: string | null;
   planStepId: string | null;
+  /** 软归档时间；非 null 时默认不在侧栏展示，可在看板/已归档列表中恢复。 */
+  archivedAt: number | null;
   createdAt: number;
   updatedAt: number;
   lastMessageAt: number;

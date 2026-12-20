@@ -160,6 +160,64 @@
   flex-shrink: 0;
 }
 
+/* 默认工作区卡片 ------------------------------------------------------------ */
+
+.default-ws-card {
+  position: relative;
+  margin-bottom: 12px;
+  border-color: var(--border-strong);
+  background:
+    radial-gradient(120% 160% at 0% 0%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 55%),
+    var(--bg-inset);
+  overflow: hidden;
+}
+
+.default-ws-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 14px;
+  bottom: 14px;
+  width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+  opacity: 0.8;
+}
+
+.default-ws-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.default-ws-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.default-ws-head .wt-root-path-row {
+  gap: 4px;
+}
+
+.default-ws-head .wt-root-path {
+  margin-left: 0;
+  margin-right: -2px;
+}
+
+.default-ws-actions {
+  gap: 8px;
+}
+
+.default-ws-actions .default-ws-select {
+  width: 220px;
+  max-width: 100%;
+}
+
 /* 列表头部 ------------------------------------------------------------------ */
 
 .wt-list-head {
@@ -963,5 +1021,15 @@
 
   .wt-root-actions {
     justify-content: flex-start;
+  }
+
+  .default-ws-actions {
+    flex-wrap: nowrap;
+  }
+
+  .default-ws-actions .default-ws-select {
+    flex: 1;
+    width: auto;
+    min-width: 0;
   }
 }

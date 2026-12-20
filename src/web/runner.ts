@@ -58,6 +58,7 @@ import { currentBranch, diffText, getGitInfo, statusShort } from './git';
 import {
   cleanupWorktree,
   commitSessionChanges,
+  ensureDefaultWorkspace,
   mergeSessionWorktree,
   provisionWorktree,
   sessionGitStatus,
@@ -91,6 +92,8 @@ export interface SessionDetail {
   autoFlow: boolean;
   parentTaskId: string | null;
   planStepId: string | null;
+  /** 归档时间戳；未归档为 null。归档只隐藏会话，不删除消息与执行目录。 */
+  archivedAt: number | null;
   task: TaskStageInfo | null;
   workflow: WorkflowSummary | null;
   running: boolean;
@@ -414,6 +417,7 @@ export class WebRunner {
       autoFlow: row.autoFlow,
       parentTaskId: row.parentTaskId,
       planStepId: row.planStepId,
+      archivedAt: row.archivedAt ?? null,
       task,
       workflow: row.kind === 'task' ? summarizeWorkflow(this.store, row.id) : null,
       running: this.runs.has(row.id),
@@ -429,15 +433,50 @@ export class WebRunner {
     return this.sessionDetail(row);
   }
 
-  async listSessions(kind?: SessionKind, workspaceId?: string): Promise<SessionDetail[]> {
+  async listSessions(
+    kind?: SessionKind,
+    workspaceId?: string,
+    opts: { includeArchived?: boolean } = {}
+  ): Promise<SessionDetail[]> {
     const rows = this.store.listSessionRows(kind, workspaceId);
     const out: SessionDetail[] = [];
-    for (const row of rows) out.push(await this.sessionDetail(row));
+    for (const row of rows) {
+      // 隐藏的工作流步骤会话不作为普通对话展示；只有显式指定 kind='step' 时才返回
+      if (!kind && row.kind === 'step') continue;
+      if (!opts.includeArchived && row.archivedAt !== null) continue;
+      out.push(await this.sessionDetail(row));
+    }
     return out;
   }
 
   async listTasks(): Promise<SessionDetail[]> {
-    return this.listSessions('task');
+    // 看板是任务的主视图：归档只影响对话侧栏，任务仍应留在看板上
+    return this.listSessions('task', undefined, { includeArchived: true });
+  }
+
+  async archiveSession(id: string): Promise<SessionDetail> {
+    const row = this.store.getSessionRow(id);
+    if (!row || row.kind === 'step') throw new NotFoundError('会话不存在');
+    if (row.kind === 'task' && this.isTaskBusy?.(id)) {
+      throw new ConflictError('任务正在自动流转中，请先暂停或完成后才能归档');
+    }
+    if (row.archivedAt === null) {
+      this.store.setSessionArchived(id, Date.now());
+      this.invalidate('sessions', id);
+      if (row.kind === 'task') this.invalidate('tasks', id);
+    }
+    return this.sessionDetail(this.store.getSessionRow(id) as SessionRow);
+  }
+
+  async restoreSession(id: string): Promise<SessionDetail> {
+    const row = this.store.getSessionRow(id);
+    if (!row || row.kind === 'step') throw new NotFoundError('会话不存在');
+    if (row.archivedAt !== null) {
+      this.store.setSessionArchived(id, null);
+      this.invalidate('sessions', id);
+      if (row.kind === 'task') this.invalidate('tasks', id);
+    }
+    return this.sessionDetail(this.store.getSessionRow(id) as SessionRow);
   }
 
   async getTaskHistory(id: string): Promise<TaskHistoryEntry[]> {
@@ -469,8 +508,9 @@ export class WebRunner {
       autoFlow?: unknown;
     }
   ): Promise<SessionRow> {
-    const workspaceId = typeof opts.workspaceId === 'string' ? opts.workspaceId.trim() : '';
-    if (!workspaceId) throw new BadRequestError('请选择一个工作区');
+    let workspaceId = typeof opts.workspaceId === 'string' ? opts.workspaceId.trim() : '';
+    // 未指定工作区时统一归入默认工作区（由系统自动创建或用户在设置中指定）
+    if (!workspaceId) workspaceId = ensureDefaultWorkspace(this.store).id;
     const ws = this.store.getWorkspaceRow(workspaceId);
     if (!ws) throw new BadRequestError('所选工作区不存在');
     if (!fs.existsSync(ws.path)) throw new BadRequestError(`工作区目录不存在：${ws.path}`);
@@ -560,6 +600,7 @@ export class WebRunner {
       autoFlow,
       parentTaskId: null,
       planStepId: null,
+      archivedAt: null,
       createdAt: now,
       updatedAt: now,
       lastMessageAt: now,
@@ -845,6 +886,7 @@ export class WebRunner {
       autoFlow: false,
       parentTaskId: taskRow.id,
       planStepId: opts.planStepId ?? null,
+      archivedAt: null,
       createdAt: now,
       updatedAt: now,
       lastMessageAt: now,
@@ -911,6 +953,7 @@ export class WebRunner {
     if (!text) throw new BadRequestError('消息内容不能为空');
     if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError(`消息内容过长（最多 ${MAX_MESSAGE_CHARS} 字符）`);
     this.precheckRunnable(row);
+    if (row.archivedAt !== null) await this.restoreSession(row.id);
     const runId = randomUUID();
     const message = this.store.addMessage(sessionId, { role: 'user', content: text });
     const eventSeq = this.beginRun(row, runId, message.id);
@@ -936,6 +979,7 @@ export class WebRunner {
     }
     if (!lastUser) throw new BadRequestError('没有可重试的用户消息');
     this.precheckRunnable(row);
+    if (row.archivedAt !== null) await this.restoreSession(row.id);
     // 删除末尾的错误气泡（只删 role='error'，不重复插入 user 消息）
     let changed = true;
     while (changed) {

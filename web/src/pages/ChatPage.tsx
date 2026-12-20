@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
+  Archive,
+  ArchiveRestore,
   ChevronRight,
+  FolderOpen,
   FolderPlus,
   MessageSquare,
+  MoreHorizontal,
   Pencil,
   Plus,
   Search,
   Sparkles,
   SquareKanban,
+  SquarePen,
   Trash2,
   X,
 } from 'lucide-react';
@@ -18,7 +23,7 @@ import { ChatPanel } from '../components/chat/ChatPanel';
 import { CreateSessionModal } from '../components/chat/CreateSessionModal';
 import { WorkspaceModal } from '../components/workspaces/WorkspaceModal';
 import { useToast } from '../components/ToastProvider';
-import { Button, ConfirmDialog, ErrorBanner, IconButton, Input, Modal, Spinner } from '../components/ui';
+import { Button, ConfirmDialog, ErrorBanner, IconButton, Input, Menu, Modal, Spinner } from '../components/ui';
 import { useProviders } from '../hooks/useProviders';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
@@ -30,6 +35,8 @@ interface SessionGroup {
   name: string;
   path: string;
   color: string | null;
+  isDefault: boolean;
+  canWorktree: boolean;
   sessions: Session[];
 }
 
@@ -57,6 +64,20 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const [deleteTarget, setDeleteTarget] = useState<Session | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const [quickCreatingWs, setQuickCreatingWs] = useState<string | null>(null);
+
+  // 工作区操作：重命名 / 归档全部会话 / 删除工作区（默认工作区不可删除）
+  const [wsRenameTarget, setWsRenameTarget] = useState<Workspace | null>(null);
+  const [wsRenameValue, setWsRenameValue] = useState('');
+  const [wsRenameError, setWsRenameError] = useState<string | null>(null);
+  const [wsRenaming, setWsRenaming] = useState(false);
+  const [wsArchiveTarget, setWsArchiveTarget] = useState<SessionGroup | null>(null);
+  const [wsArchiving, setWsArchiving] = useState(false);
+  const [wsArchiveError, setWsArchiveError] = useState<string | null>(null);
+  const [wsDeleteTarget, setWsDeleteTarget] = useState<Workspace | null>(null);
+  const [wsDeleting, setWsDeleting] = useState(false);
+  const [wsDeleteError, setWsDeleteError] = useState<string | null>(null);
 
   const [current, setCurrent] = useState<Session | null>(null);
   const listReqRef = useRef(0);
@@ -96,8 +117,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const refreshSessions = useCallback(async () => {
     const reqId = ++listReqRef.current;
     try {
-      // 侧栏展示每个工作区目录下的全部会话（普通对话 + 看板任务）
-      const [sessRes, wsRes] = await Promise.all([api.listSessions(), api.getWorkspaces()]);
+      // 一次取回含归档的全部会话（普通对话 + 看板任务），由前端区分「活跃 / 已归档」
+      const [sessRes, wsRes] = await Promise.all([api.listSessions({ includeArchived: true }), api.getWorkspaces()]);
       if (reqId !== listReqRef.current) return;
       setSessions(sessRes.sessions);
       setWorkspaces(wsRes.workspaces);
@@ -181,7 +202,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
 
   const groups = useMemo<SessionGroup[]>(() => {
     const q = search.trim().toLowerCase();
-    const filtered = q ? sessions.filter((s) => s.title.toLowerCase().includes(q)) : sessions;
+    const activeSessions = sessions.filter((s) => s.archivedAt === null);
+    const filtered = q ? activeSessions.filter((s) => s.title.toLowerCase().includes(q)) : activeSessions;
     const byWs = new Map<string, Session[]>();
     for (const s of filtered) {
       const list = byWs.get(s.workspaceId);
@@ -195,7 +217,15 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       // 有搜索词时只保留命中的目录；无搜索时始终列出全部工作区目录（含空目录）
       if (q && list.length === 0) continue;
       list.sort((a, b) => (b.lastMessageAt || b.updatedAt) - (a.lastMessageAt || a.updatedAt));
-      out.push({ workspaceId: ws.id, name: ws.name, path: ws.path, color: ws.color, sessions: list });
+      out.push({
+        workspaceId: ws.id,
+        name: ws.name,
+        path: ws.path,
+        color: ws.color,
+        isDefault: ws.isDefault,
+        canWorktree: !!ws.git.canWorktree,
+        sessions: list,
+      });
       byWs.delete(ws.id);
     }
     for (const [wsId, list] of byWs) {
@@ -206,11 +236,20 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         name: ws?.name ?? list[0]?.workspaceName ?? '未知工作区',
         path: ws?.path ?? list[0]?.workspacePath ?? '',
         color: ws?.color ?? null,
+        isDefault: false,
+        canWorktree: !!ws?.git.canWorktree,
         sessions: list,
       });
     }
     return out;
   }, [sessions, workspaces, search]);
+
+  const archivedSessions = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return sessions
+      .filter((s) => s.archivedAt !== null && (!q || s.title.toLowerCase().includes(q)))
+      .sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0));
+  }, [sessions, search]);
 
   const toggleGroup = (id: string) => {
     setCollapsed((prev) => {
@@ -241,6 +280,168 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       next.delete(ws.id);
       return next;
     });
+  };
+
+  const openWsRename = (g: SessionGroup) => {
+    const ws = workspaces.find((w) => w.id === g.workspaceId);
+    if (!ws) return;
+    setWsRenameTarget(ws);
+    setWsRenameValue(ws.name);
+    setWsRenameError(null);
+    setWsRenaming(false);
+  };
+
+  const submitWsRename = async () => {
+    if (!wsRenameTarget || wsRenaming) return;
+    const name = wsRenameValue.trim();
+    if (!name) {
+      setWsRenameError('工作区名称不能为空');
+      return;
+    }
+    if (name === wsRenameTarget.name) {
+      setWsRenameTarget(null);
+      return;
+    }
+    setWsRenaming(true);
+    setWsRenameError(null);
+    try {
+      const res = await api.updateWorkspace(wsRenameTarget.id, { name });
+      setWorkspaces((prev) => prev.map((w) => (w.id === res.workspace.id ? res.workspace : w)));
+      toast.success('已重命名工作区');
+      setWsRenameTarget(null);
+      void refreshSessions();
+    } catch (e) {
+      const msg = errMsg(e, '重命名工作区失败');
+      setWsRenameError(msg);
+      toast.error(msg);
+    } finally {
+      setWsRenaming(false);
+    }
+  };
+
+  const revealWs = async (g: SessionGroup) => {
+    try {
+      const res = await api.revealWorkspace(g.workspaceId);
+      toast.success(`已在文件夹中显示：${res.path}`);
+    } catch (e) {
+      toast.error(errMsg(e, '无法打开工作区文件夹'));
+    }
+  };
+
+  const openWsArchive = (g: SessionGroup) => {
+    if (g.sessions.length === 0) return;
+    setWsArchiveTarget(g);
+    setWsArchiveError(null);
+    setWsArchiving(false);
+  };
+
+  const submitWsArchive = async () => {
+    if (!wsArchiveTarget || wsArchiving) return;
+    const target = wsArchiveTarget;
+    setWsArchiving(true);
+    setWsArchiveError(null);
+    try {
+      const res = await api.archiveWorkspaceSessions(target.workspaceId);
+      const now = Date.now();
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.workspaceId === target.workspaceId && s.archivedAt === null ? { ...s, archivedAt: now } : s,
+        ),
+      );
+      toast.success(res.message);
+      setWsArchiveTarget(null);
+      if (current?.workspaceId === target.workspaceId || (sessionId && sessions.find((s) => s.id === sessionId)?.workspaceId === target.workspaceId)) {
+        setCurrent(null);
+        if (sessionId) navigate('/chat');
+      }
+      void refreshSessions();
+    } catch (e) {
+      const msg = errMsg(e, '归档工作区会话失败');
+      setWsArchiveError(msg);
+      toast.error(msg);
+    } finally {
+      setWsArchiving(false);
+    }
+  };
+
+  const openWsDelete = (g: SessionGroup) => {
+    const ws = workspaces.find((w) => w.id === g.workspaceId);
+    if (!ws) return;
+    if (ws.isDefault) {
+      toast.error('默认工作区不能删除，请先在「设置」中更换默认工作区');
+      return;
+    }
+    setWsDeleteTarget(ws);
+    setWsDeleteError(null);
+    setWsDeleting(false);
+  };
+
+  const submitWsDelete = async () => {
+    if (!wsDeleteTarget || wsDeleting) return;
+    const target = wsDeleteTarget;
+    setWsDeleting(true);
+    setWsDeleteError(null);
+    try {
+      const res = await api.deleteWorkspace(target.id);
+      toast.success(res.message);
+      setWsDeleteTarget(null);
+      void refreshSessions();
+    } catch (e) {
+      const msg = errMsg(e, '删除工作区失败');
+      setWsDeleteError(msg);
+      toast.error(msg);
+    } finally {
+      setWsDeleting(false);
+    }
+  };
+
+  const restoreArchived = async (s: Session) => {
+    try {
+      await api.updateSession(s.id, { archived: false });
+      toast.success(`已恢复${s.kind === 'task' ? '任务' : '对话'}「${s.title}」`);
+      setSessions((prev) => prev.map((x) => (x.id === s.id ? { ...x, archivedAt: null } : x)));
+      void refreshSessions();
+    } catch (e) {
+      toast.error(errMsg(e, '恢复会话失败'));
+    }
+  };
+
+  const quickCreateInWorkspace = async (g: SessionGroup) => {
+    if (quickCreatingWs) return;
+    let agent = agents.find((a) => a.enabled);
+    if (!agent) {
+      try {
+        const res = await api.listAgents();
+        setAgents(res.agents);
+        agent = res.agents.find((a) => a.enabled);
+      } catch {
+        /* 下方统一提示 */
+      }
+    }
+    if (!agent) {
+      toast.error('还没有启用中的 Agent，请先到 Agent 页创建或启用一个角色');
+      return;
+    }
+    setQuickCreatingWs(g.workspaceId);
+    try {
+      const res = await api.createSession({
+        workspaceId: g.workspaceId,
+        agentId: agent.id,
+        isolation: g.canWorktree,
+      });
+      setCollapsed((prev) => {
+        if (!prev.has(g.workspaceId)) return prev;
+        const next = new Set(prev);
+        next.delete(g.workspaceId);
+        return next;
+      });
+      toast.success(`已在「${g.name}」新建对话`);
+      handleCreated(res.session);
+    } catch (e) {
+      toast.error(errMsg(e, '新建对话失败'));
+    } finally {
+      setQuickCreatingWs(null);
+    }
   };
 
   const openRename = (s: Session) => {
@@ -310,8 +511,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     }
   };
 
-  const totalCount = sessions.length;
   const searchActive = search.trim().length > 0;
+  const defaultWorkspace = workspaces.find((w) => w.isDefault);
 
   return (
     <div className="chat-page">
@@ -319,9 +520,6 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         <div className="chat-sidebar-head">
           <div className="chat-sidebar-title-row">
             <h1 className="chat-sidebar-title">对话</h1>
-            <span className="count-chip" title="会话总数（含看板任务）">
-              {totalCount}
-            </span>
           </div>
           <Button variant="primary" icon={<Plus size={15} />} fullWidth onClick={openCreate}>
             新建对话
@@ -387,22 +585,73 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               const isCollapsed = collapsed.has(g.workspaceId);
               return (
                 <section className="ws-group" key={g.workspaceId}>
-                  <button
-                    type="button"
-                    className="ws-group-head"
-                    aria-expanded={!isCollapsed}
-                    title={`${g.name} · ${g.path}`}
-                    onClick={() => toggleGroup(g.workspaceId)}
-                  >
-                    <ChevronRight size={13} className={cx('ws-group-chev', !isCollapsed && 'is-open')} aria-hidden="true" />
-                    <span
-                      className="ws-dot"
-                      style={{ background: g.color || 'var(--accent)' }}
-                      aria-hidden="true"
-                    />
-                    <span className="ws-group-name">{g.name}</span>
-                    <span className="ws-group-count">{g.sessions.length}</span>
-                  </button>
+                  <div className="ws-group-head">
+                    <button
+                      type="button"
+                      className="ws-group-toggle"
+                      aria-expanded={!isCollapsed}
+                      title={`${g.name} · ${g.path}`}
+                      onClick={() => toggleGroup(g.workspaceId)}
+                    >
+                      <ChevronRight size={13} className={cx('ws-group-chev', !isCollapsed && 'is-open')} aria-hidden="true" />
+                      <span
+                        className="ws-dot"
+                        style={{ background: g.color || 'var(--accent)' }}
+                        aria-hidden="true"
+                      />
+                      <span className="ws-group-name">{g.name}</span>
+                      {g.isDefault && (
+                        <span className="ws-default-tag" title="默认工作区：未指定工作区的会话会归入这里">
+                          默认
+                        </span>
+                      )}
+                    </button>
+                    <div className="ws-group-actions">
+                      <Menu
+                        iconOnly
+                        icon={<MoreHorizontal size={15} />}
+                        ariaLabel={`工作区「${g.name}」更多操作`}
+                        title="工作区操作"
+                        align="right"
+                        items={[
+                          {
+                            label: '重命名',
+                            icon: <Pencil size={14} />,
+                            onSelect: () => openWsRename(g),
+                          },
+                          {
+                            label: '在文件夹显示',
+                            icon: <FolderOpen size={14} />,
+                            onSelect: () => void revealWs(g),
+                          },
+                          {
+                            label: '归档所有会话',
+                            icon: <Archive size={14} />,
+                            separatorBefore: true,
+                            disabled: g.sessions.length === 0,
+                            onSelect: () => openWsArchive(g),
+                          },
+                          {
+                            label: g.isDefault ? '删除工作区（默认不可删）' : '删除工作区',
+                            icon: <Trash2 size={14} />,
+                            danger: true,
+                            separatorBefore: true,
+                            disabled: g.isDefault,
+                            onSelect: () => openWsDelete(g),
+                          },
+                        ]}
+                      />
+                      <IconButton
+                        label={`在「${g.name}」中新建对话`}
+                        title="新建对话"
+                        size="sm"
+                        icon={<SquarePen size={14} />}
+                        loading={quickCreatingWs === g.workspaceId}
+                        disabled={quickCreatingWs !== null && quickCreatingWs !== g.workspaceId}
+                        onClick={() => void quickCreateInWorkspace(g)}
+                      />
+                    </div>
+                  </div>
                   {!isCollapsed && (
                     <div className="ws-group-items">
                       {g.sessions.length === 0 ? (
@@ -493,6 +742,71 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                 </section>
               );
             })
+          )}
+          {archivedSessions.length > 0 && (
+            <div className="archived-block">
+              <button
+                type="button"
+                className="ws-archived-toggle"
+                aria-expanded={showArchived}
+                onClick={() => setShowArchived((v) => !v)}
+              >
+                <Archive size={13} aria-hidden="true" />
+                <span>已归档</span>
+                <span className="ws-archived-count">{archivedSessions.length}</span>
+                <ChevronRight
+                  size={12}
+                  className={cx('ws-group-chev', showArchived && 'is-open')}
+                  aria-hidden="true"
+                />
+              </button>
+              {showArchived && (
+                <div className="archived-items">
+                  {archivedSessions.map((s) => {
+                    const active = sessionId === s.id;
+                    const noun = s.kind === 'task' ? '任务' : '对话';
+                    return (
+                      <div key={s.id} className={cx('session-row', 'archived-row', active && 'is-active')}>
+                        <button
+                          type="button"
+                          className="session-main"
+                          aria-current={active ? 'page' : undefined}
+                          title={`${s.title}（已归档）`}
+                          onClick={() => navigate(`/chat/${encodeURIComponent(s.id)}`)}
+                        >
+                          <span className="session-title-line">
+                            <span className="session-title">
+                              {s.title || (s.kind === 'task' ? '未命名任务' : '未命名对话')}
+                            </span>
+                          </span>
+                          <span className="session-meta">
+                            <span className="session-archived-tag">已归档</span>
+                            {s.workspaceName && <span className="session-archive-ws">{s.workspaceName}</span>}
+                          </span>
+                        </button>
+                        <div className="session-row-actions">
+                          <IconButton
+                            label={`恢复${noun}`}
+                            title="恢复会话"
+                            size="sm"
+                            icon={<ArchiveRestore size={13} />}
+                            onClick={() => void restoreArchived(s)}
+                          />
+                          <IconButton
+                            label={`删除${noun}`}
+                            title="删除"
+                            size="sm"
+                            variant="danger-ghost"
+                            icon={<Trash2 size={13} />}
+                            onClick={() => openDelete(s)}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           )}
         </div>
 
@@ -637,6 +951,87 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
           if (!deleting) setDeleteTarget(null);
         }}
         onConfirm={() => void submitDelete()}
+      />
+
+      <Modal
+        open={!!wsRenameTarget}
+        onClose={() => {
+          if (!wsRenaming) setWsRenameTarget(null);
+        }}
+        title="重命名工作区"
+        width={420}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setWsRenameTarget(null)} disabled={wsRenaming}>
+              取消
+            </Button>
+            <Button variant="primary" onClick={() => void submitWsRename()} loading={wsRenaming}>
+              保存
+            </Button>
+          </>
+        }
+      >
+        <div className="form-stack">
+          <FieldInline label="工作区名称" error={wsRenameError ?? undefined}>
+            <Input
+              value={wsRenameValue}
+              maxLength={120}
+              placeholder="输入工作区名称"
+              invalid={!!wsRenameError}
+              data-autofocus
+              onChange={(e) => {
+                setWsRenameValue(e.target.value);
+                if (wsRenameError) setWsRenameError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void submitWsRename();
+                }
+              }}
+            />
+          </FieldInline>
+          {wsRenameTarget && (
+            <p className="ws-dialog-path" title={wsRenameTarget.path}>
+              目录：{wsRenameTarget.path}
+            </p>
+          )}
+        </div>
+      </Modal>
+
+      <ConfirmDialog
+        open={!!wsArchiveTarget}
+        title="归档所有会话"
+        description={
+          wsArchiveTarget
+            ? `将归档工作区「${wsArchiveTarget.name}」下的 ${wsArchiveTarget.sessions.length} 个会话与任务。归档后它们不再出现在左侧会话列表（正在执行的任务不会中断）；看板上的任务卡片仍保留，可在「已归档」中恢复。消息记录、磁盘文件、worktree 与分支均会保留。`
+            : undefined
+        }
+        confirmLabel="归档所有会话"
+        loading={wsArchiving}
+        error={wsArchiveError}
+        onClose={() => {
+          if (!wsArchiving) setWsArchiveTarget(null);
+        }}
+        onConfirm={() => void submitWsArchive()}
+      />
+
+      <ConfirmDialog
+        open={!!wsDeleteTarget}
+        title="删除工作区"
+        description={
+          wsDeleteTarget
+            ? `将删除工作区「${wsDeleteTarget.name}」，其下所有会话与任务（含已归档）会移动到默认工作区「${defaultWorkspace?.name ?? '默认工作区'}」，不会删除消息记录、磁盘文件、worktree 或分支。此操作不可撤销。`
+            : undefined
+        }
+        confirmLabel="删除工作区"
+        danger
+        loading={wsDeleting}
+        error={wsDeleteError}
+        onClose={() => {
+          if (!wsDeleting) setWsDeleteTarget(null);
+        }}
+        onConfirm={() => void submitWsDelete()}
       />
     </div>
   );

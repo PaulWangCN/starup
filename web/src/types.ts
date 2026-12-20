@@ -124,6 +124,22 @@ export interface Workspace {
   updatedAt: number;
   git: GitInfo;
   sessionCount?: number;
+  /** 是否为系统默认工作区（默认工作区不可删除）。 */
+  isDefault: boolean;
+}
+
+export interface WorkspaceDeleteResult {
+  ok: true;
+  movedSessions: number;
+  movedTasks: number;
+  defaultWorkspaceId: string;
+  message: string;
+}
+
+export interface WorkspaceArchiveResult {
+  ok: true;
+  archived: number;
+  message: string;
 }
 
 export interface WorktreeInfo {
@@ -275,6 +291,8 @@ export interface Session {
   autoFlow: boolean;
   parentTaskId: string | null;
   planStepId: string | null;
+  /** 归档时间戳；未归档为 null。 */
+  archivedAt: number | null;
   modelOverride: { configId: string; model: string } | null;
   model: SessionModelInfo | null;
   task: SessionTaskInfo | null;
@@ -535,6 +553,10 @@ export interface WorktreeRecord {
 export interface SettingsInfo {
   worktreeRoot: string;
   defaultWorktreeRoot: string;
+  defaultWorkspaceId: string;
+  defaultWorkspaceName: string;
+  defaultWorkspacePath: string;
+  defaultWorkspaceAutoRoot: string;
   dataDir: string;
   version: string;
   skillsDir: string;

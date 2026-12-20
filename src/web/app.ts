@@ -16,12 +16,18 @@ import {
   updateProvider,
 } from './providers';
 import {
+  archiveWorkspaceSessions,
   createWorkspace,
+  defaultWorkspaceRoot,
   defaultWorktreeRoot,
   deleteWorkspace,
+  ensureDefaultWorkspace,
+  FolderOpener,
   getWorktreeRoot,
   listManagedWorktrees,
   listWorkspaces,
+  revealWorkspace,
+  setDefaultWorkspace,
   setWorktreeRoot,
   updateWorkspace,
   cleanupWorktree,
@@ -62,6 +68,8 @@ export interface WebAppOptions {
   /** 关闭静态资源托管（仅 API，测试时可不用）。 */
   apiOnly?: boolean;
   orchestrator?: WorkflowOrchestrator;
+  /** 注入「在文件夹显示」的系统打开函数（自动化测试用；默认调用系统资源管理器）。 */
+  revealOpener?: FolderOpener;
 }
 
 interface GlobalClient {
@@ -294,6 +302,27 @@ export function createWebApp(
     h((req: any, res: any) => {
       const result = deleteWorkspace(store, req.params.id);
       broadcast('workspaces');
+      broadcast('sessions');
+      broadcast('tasks');
+      broadcast('worktrees');
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/workspaces/:id/archive',
+    h((req: any, res: any) => {
+      const result = archiveWorkspaceSessions(store, req.params.id);
+      broadcast('sessions');
+      broadcast('tasks');
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/workspaces/:id/reveal',
+    h((req: any, res: any) => {
+      const result = revealWorkspace(store, req.params.id, opts.revealOpener);
       res.json(result);
     })
   );
@@ -377,7 +406,8 @@ export function createWebApp(
         typeof req.query.workspaceId === 'string' && req.query.workspaceId
           ? req.query.workspaceId
           : undefined;
-      const sessions = await runner.listSessions(kind, workspaceId);
+      const includeArchived = req.query.includeArchived === '1' || req.query.includeArchived === 'true';
+      const sessions = await runner.listSessions(kind, workspaceId, { includeArchived });
       res.json({ sessions });
     })
   );
@@ -402,7 +432,15 @@ export function createWebApp(
   app.patch(
     '/api/sessions/:id',
     h(async (req: any, res: any) => {
-      const session = await runner.updateSessionTitle(req.params.id, req.body || {});
+      const body = req.body || {};
+      const session =
+        body.archived === true
+          ? await runner.archiveSession(req.params.id)
+          : body.archived === false
+            ? await runner.restoreSession(req.params.id)
+            : await runner.updateSessionTitle(req.params.id, body);
+      broadcast('sessions', session.id);
+      if (session.kind === 'task') broadcast('tasks', session.id);
       res.json({ session });
     })
   );
@@ -905,9 +943,14 @@ export function createWebApp(
     const def = defaultWorktreeRoot(store.dataDir);
     const root = getWorktreeRoot(store);
     const cfgPath = opencodeConfigPath();
+    const defaultWorkspace = ensureDefaultWorkspace(store);
     return {
       worktreeRoot: root,
       defaultWorktreeRoot: def,
+      defaultWorkspaceId: defaultWorkspace.id,
+      defaultWorkspaceName: defaultWorkspace.name,
+      defaultWorkspacePath: defaultWorkspace.path,
+      defaultWorkspaceAutoRoot: defaultWorkspaceRoot(store.dataDir),
       dataDir: store.dataDir,
       version,
       skillsDir: path.join(store.dataDir, 'skills'),
@@ -928,6 +971,11 @@ export function createWebApp(
       if (req.body && req.body.worktreeRoot !== undefined) {
         setWorktreeRoot(store, req.body.worktreeRoot);
         broadcast('settings', 'worktreeRoot');
+      }
+      if (req.body && req.body.defaultWorkspaceId !== undefined) {
+        setDefaultWorkspace(store, req.body.defaultWorkspaceId);
+        broadcast('workspaces');
+        broadcast('settings', 'defaultWorkspaceId');
       }
       res.json(settingsView());
     })

@@ -57,9 +57,9 @@ export function CreateSessionModal({
 
   useEffect(() => {
     if (!open) return;
-    const firstWs = workspaces[0]?.id ?? '';
-    setWorkspaceId(firstWs);
-    setIsolation(!!workspaces[0]?.git.canWorktree);
+    const initialWs = workspaces.find((w) => w.isDefault) ?? workspaces[0];
+    setWorkspaceId(initialWs?.id ?? '');
+    setIsolation(!!initialWs?.git.canWorktree);
     setAgentId(
       initialAgentId && enabledAgents.some((a) => a.id === initialAgentId)
         ? initialAgentId
@@ -189,7 +189,7 @@ export function CreateSessionModal({
             hint={
               selectedWs
                 ? `${selectedWs.path}${selectedWs.git.isRepo ? ` · 当前分支 ${selectedWs.git.currentBranch ?? '—'}` : ' · 非 Git 仓库'}`
-                : '工作区只用于分类与选定执行目录，多个会话可共用'
+                : '工作区只用于分类与选定执行目录；未指定时归入默认工作区'
             }
             extra={
               workspaces.length > 0 ? (
@@ -207,7 +207,8 @@ export function CreateSessionModal({
               <Select id="cs-workspace" value={workspaceId} invalid={!!errors.workspace} onChange={(e) => onWorkspaceChange(e.target.value)}>
                 {workspaces.map((ws) => (
                   <option key={ws.id} value={ws.id}>
-                    {ws.name} — {ws.path}
+                    {ws.name}
+                    {ws.isDefault ? '（当前默认）' : ''} — {ws.path}
                   </option>
                 ))}
               </Select>

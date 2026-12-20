@@ -31,6 +31,8 @@ import type {
   WorkflowView,
   WorktreeRecord,
   Workspace,
+  WorkspaceArchiveResult,
+  WorkspaceDeleteResult,
 } from './types';
 
 const BASE = '/api';
@@ -244,15 +246,28 @@ export const api = {
     request<{ workspace: Workspace }>('POST', '/workspaces', body),
   updateWorkspace: (id: string, body: WorkspaceUpdatePayload) =>
     request<{ workspace: Workspace }>('PUT', `/workspaces/${enc(id)}`, body),
-  deleteWorkspace: (id: string) => request<{ ok: boolean }>('DELETE', `/workspaces/${enc(id)}`),
+  deleteWorkspace: (id: string) => request<WorkspaceDeleteResult>('DELETE', `/workspaces/${enc(id)}`),
+  archiveWorkspaceSessions: (id: string) =>
+    request<WorkspaceArchiveResult>('POST', `/workspaces/${enc(id)}/archive`),
+  revealWorkspace: (id: string) =>
+    request<{ ok: true; path: string }>('POST', `/workspaces/${enc(id)}/reveal`),
   fsList: (path?: string) => request<FsListResponse>('GET', `/fs/list${qs({ path })}`),
 
   // ---------- 会话与对话 ----------
-  listSessions: (params: { kind?: 'chat' | 'task'; workspaceId?: string } = {}) =>
-    request<{ sessions: Session[] }>('GET', `/sessions${qs({ kind: params.kind, workspaceId: params.workspaceId })}`),
+  listSessions: (
+    params: { kind?: 'chat' | 'task'; workspaceId?: string; includeArchived?: boolean } = {},
+  ) =>
+    request<{ sessions: Session[] }>(
+      'GET',
+      `/sessions${qs({
+        kind: params.kind,
+        workspaceId: params.workspaceId,
+        includeArchived: params.includeArchived ? '1' : undefined,
+      })}`,
+    ),
   createSession: (body: SessionCreatePayload) => request<{ session: Session }>('POST', '/sessions', body),
   getSession: (id: string) => request<{ session: Session }>('GET', `/sessions/${enc(id)}`),
-  updateSession: (id: string, body: { title?: string }) =>
+  updateSession: (id: string, body: { title?: string; archived?: boolean }) =>
     request<{ session: Session }>('PATCH', `/sessions/${enc(id)}`, body),
   deleteSession: (id: string) => request<DeleteSessionResponse>('DELETE', `/sessions/${enc(id)}`),
   setSessionModel: (id: string, configId: string | null, model: string | null) =>
@@ -322,6 +337,7 @@ export const api = {
 
   // ---------- 设置 / Worktrees ----------
   getSettings: () => request<SettingsInfo>('GET', '/settings'),
-  putSettings: (body: { worktreeRoot?: string }) => request<SettingsInfo>('PUT', '/settings', body),
+  putSettings: (body: { worktreeRoot?: string; defaultWorkspaceId?: string }) =>
+    request<SettingsInfo>('PUT', '/settings', body),
   getWorktrees: () => request<{ worktrees: WorktreeRecord[] }>('GET', '/worktrees'),
 };

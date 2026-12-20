@@ -324,6 +324,7 @@ export class WebStore {
     this.ensureColumn('sessions', 'auto_flow', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('sessions', 'parent_task_id', 'TEXT');
     this.ensureColumn('sessions', 'plan_step_id', 'TEXT');
+    this.ensureColumn('sessions', 'archived_at', 'INTEGER');
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_sessions_board ON sessions(board_id);
       CREATE INDEX IF NOT EXISTS idx_sessions_parent_task ON sessions(parent_task_id);
@@ -419,7 +420,7 @@ export class WebStore {
   }
 
   // ------------------------------------------------------------------ workspaces
-  private workspaceRow(row: any): Omit<Workspace, 'git' | 'sessionCount'> {
+  private workspaceRow(row: any): Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'> {
     return {
       id: row.id,
       name: row.name,
@@ -431,16 +432,16 @@ export class WebStore {
     };
   }
 
-  listWorkspaceRows(): Array<Omit<Workspace, 'git' | 'sessionCount'>> {
+  listWorkspaceRows(): Array<Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>> {
     return this.db.prepare('SELECT * FROM workspaces ORDER BY updated_at DESC').all().map((r) => this.workspaceRow(r));
   }
 
-  getWorkspaceRow(id: string): Omit<Workspace, 'git' | 'sessionCount'> | null {
+  getWorkspaceRow(id: string): Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'> | null {
     const row = this.db.prepare('SELECT * FROM workspaces WHERE id = ?').get(id);
     return row ? this.workspaceRow(row) : null;
   }
 
-  insertWorkspace(w: Omit<Workspace, 'git' | 'sessionCount'>): void {
+  insertWorkspace(w: Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>): void {
     this.db
       .prepare(
         `INSERT INTO workspaces (id, name, path, base_branch, color, created_at, updated_at)
@@ -449,7 +450,7 @@ export class WebStore {
       .run(w);
   }
 
-  updateWorkspace(w: Omit<Workspace, 'git' | 'sessionCount'>): void {
+  updateWorkspace(w: Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>): void {
     this.db
       .prepare('UPDATE workspaces SET name=@name, base_branch=@baseBranch, color=@color, updated_at=@updatedAt WHERE id=@id')
       .run(w);
@@ -457,6 +458,31 @@ export class WebStore {
 
   deleteWorkspace(id: string): void {
     this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
+  }
+
+  /**
+   * 删除工作区并把其下全部会话（含归档、任务及其隐藏步骤会话）迁移到默认工作区。
+   * 会话的 cwd / branch / worktree 保持不变，已存在的对话可以在原执行目录继续。
+   */
+  deleteWorkspaceAndMoveSessions(
+    id: string,
+    toWorkspaceId: string,
+    toWorkspacePath: string,
+    now: number
+  ): { movedSessions: number; movedTasks: number } {
+    const tx = this.db.transaction(() => {
+      const counts = this.db
+        .prepare(
+          "SELECT COUNT(*) AS total, SUM(CASE WHEN kind = 'task' THEN 1 ELSE 0 END) AS tasks FROM sessions WHERE workspace_id = ? AND kind IN ('chat', 'task')"
+        )
+        .get(id) as { total: number; tasks: number | null };
+      this.db
+        .prepare('UPDATE sessions SET workspace_id = ?, workspace_path = ?, updated_at = ? WHERE workspace_id = ?')
+        .run(toWorkspaceId, toWorkspacePath, now, id);
+      this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
+      return { movedSessions: Number(counts.total) || 0, movedTasks: Number(counts.tasks) || 0 };
+    });
+    return tx();
   }
 
   countSessionsByWorkspace(workspaceId: string): number {
@@ -826,6 +852,7 @@ export class WebStore {
       autoFlow: !!row.auto_flow,
       parentTaskId: row.parent_task_id ?? null,
       planStepId: row.plan_step_id ?? null,
+      archivedAt: row.archived_at ?? null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       lastMessageAt: row.last_message_at,
@@ -836,9 +863,9 @@ export class WebStore {
     this.db
       .prepare(
         `INSERT INTO sessions (id, kind, title, description, workspace_id, workspace_path, agent_id, agent_name, agent_icon, agent_color, cwd, isolation, git_mode, branch, base_branch, worktree_id,
-          model_config_id, model_id, task_status, task_order, status_changed_at, board_id, auto_flow, parent_task_id, plan_step_id, created_at, updated_at, last_message_at)
+          model_config_id, model_id, task_status, task_order, status_changed_at, board_id, auto_flow, parent_task_id, plan_step_id, archived_at, created_at, updated_at, last_message_at)
          VALUES (@id, @kind, @title, @description, @workspaceId, @workspacePath, @agentId, @agentName, @agentIcon, @agentColor, @cwd, @isolation, @gitMode, @branch, @baseBranch, @worktreeId,
-          @modelConfigId, @modelId, @taskStatus, @taskOrder, @statusChangedAt, @boardId, @autoFlow, @parentTaskId, @planStepId, @createdAt, @updatedAt, @lastMessageAt)`
+          @modelConfigId, @modelId, @taskStatus, @taskOrder, @statusChangedAt, @boardId, @autoFlow, @parentTaskId, @planStepId, @archivedAt, @createdAt, @updatedAt, @lastMessageAt)`
       )
       .run({
         ...s,
@@ -847,6 +874,7 @@ export class WebStore {
         autoFlow: s.autoFlow ? 1 : 0,
         parentTaskId: s.parentTaskId ?? null,
         planStepId: s.planStepId ?? null,
+        archivedAt: s.archivedAt ?? null,
       });
   }
 
@@ -880,7 +908,7 @@ export class WebStore {
         `UPDATE sessions SET title=@title, description=@description, agent_name=@agentName, agent_icon=@agentIcon, agent_color=@agentColor,
           branch=@branch, base_branch=@baseBranch, cwd=@cwd, model_config_id=@modelConfigId, model_id=@modelId,
           task_status=@taskStatus, task_order=@taskOrder, status_changed_at=@statusChangedAt, board_id=@boardId, auto_flow=@autoFlow,
-          parent_task_id=@parentTaskId, plan_step_id=@planStepId, updated_at=@updatedAt, last_message_at=@lastMessageAt, isolation=@isolation, git_mode=@gitMode
+          parent_task_id=@parentTaskId, plan_step_id=@planStepId, archived_at=@archivedAt, updated_at=@updatedAt, last_message_at=@lastMessageAt, isolation=@isolation, git_mode=@gitMode
          WHERE id=@id`
       )
       .run({
@@ -890,7 +918,26 @@ export class WebStore {
         autoFlow: next.autoFlow ? 1 : 0,
         parentTaskId: next.parentTaskId ?? null,
         planStepId: next.planStepId ?? null,
+        archivedAt: next.archivedAt ?? null,
       });
+  }
+
+  /** 归档/恢复单个会话；archivedAt=null 表示恢复。不会删除消息，也不影响运行中的任务。 */
+  setSessionArchived(id: string, archivedAt: number | null, now = Date.now()): boolean {
+    const info = this.db
+      .prepare('UPDATE sessions SET archived_at = ?, updated_at = ? WHERE id = ?')
+      .run(archivedAt, now, id);
+    return Number(info.changes) > 0;
+  }
+
+  /** 归档工作区下的所有普通会话与看板任务；隐藏的流程步骤会话不参与。返回本次新归档的数量。 */
+  archiveSessionsByWorkspace(workspaceId: string, now = Date.now()): number {
+    const info = this.db
+      .prepare(
+        "UPDATE sessions SET archived_at = ?, updated_at = ? WHERE workspace_id = ? AND kind IN ('chat', 'task') AND archived_at IS NULL"
+      )
+      .run(now, now, workspaceId);
+    return Number(info.changes) || 0;
   }
 
   deleteSession(id: string): void {

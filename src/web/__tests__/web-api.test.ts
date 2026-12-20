@@ -33,6 +33,7 @@ let nonGitWorkspaceId = '';
 let agentId = '';
 let chatSessionId = '';
 let worktreeRoot = '';
+const revealedDirs: string[] = [];
 const fixture = path.join(process.cwd(), 'src', 'web', '__tests__', 'fixtures', 'echo-mcp-server.cjs');
 
 function sh(cmd: string, args: string[], cwd: string): string {
@@ -90,6 +91,8 @@ beforeAll(async () => {
   fs.mkdirSync(tmpRoot, { recursive: true });
   tmpBase = fs.mkdtempSync(path.join(tmpRoot, 'starup-web-'));
   dataDir = path.join(tmpBase, 'data');
+  // 隔离默认工作区的自动创建位置，避免测试在真实磁盘（如 C:\starup-workspace）留下目录
+  process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmpBase, 'default-workspace-root');
   fs.mkdirSync(path.join(dataDir, 'skills', 'demo-skill'), { recursive: true });
   fs.mkdirSync(path.join(dataDir, 'skills', 'other-skill'), { recursive: true });
   fs.writeFileSync(
@@ -118,7 +121,12 @@ beforeAll(async () => {
   const noop = () => undefined;
   mcp = new McpManager(store, noop);
   runner = new WebRunner(store, mcp, noop);
-  const ctx = createWebApp(store, mcp, runner, { apiOnly: true });
+  const ctx = createWebApp(store, mcp, runner, {
+    apiOnly: true,
+    revealOpener: (dir) => {
+      revealedDirs.push(dir);
+    },
+  });
   server = http.createServer(ctx.app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const addr = server.address() as any;
@@ -157,6 +165,12 @@ afterAll(async () => {
     /* ignore */
   }
   if (process.env.OPENCODE_CONFIG && process.env.OPENCODE_CONFIG.startsWith(tmpBase)) delete process.env.OPENCODE_CONFIG;
+  if (
+    process.env.STARUP_DEFAULT_WORKSPACE_ROOT &&
+    process.env.STARUP_DEFAULT_WORKSPACE_ROOT.startsWith(tmpBase)
+  ) {
+    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
+  }
 });
 
 test('health 与全局 SSE 握手', async () => {
@@ -237,6 +251,17 @@ test('系统设置、目录浏览、工作区校验', async () => {
 
   const badSet = await api('PUT', '/settings', { worktreeRoot: 'relative/path' });
   expect(badSet.status).toBe(400);
+
+  // 默认工作区会在隔离的默认位置自动创建，并体现在设置与工作区列表中
+  const defaults = await api('GET', '/workspaces');
+  expect(defaults.status).toBe(200);
+  const defaultWorkspaces = defaults.data.workspaces.filter((w: any) => w.isDefault);
+  expect(defaultWorkspaces).toHaveLength(1);
+  expect(defaultWorkspaces[0].name).toBe('默认工作区');
+  const expectedDefaultDir = fs.realpathSync.native(path.join(tmpBase, 'default-workspace-root'));
+  expect(path.resolve(defaultWorkspaces[0].path).toLowerCase()).toBe(expectedDefaultDir.toLowerCase());
+  expect(set.data.defaultWorkspaceId).toBe(defaultWorkspaces[0].id);
+  expect(path.resolve(set.data.defaultWorkspacePath).toLowerCase()).toBe(expectedDefaultDir.toLowerCase());
 
   const drives = await api('GET', '/fs/list?path=');
   expect(drives.status).toBe(200);
@@ -597,9 +622,16 @@ test('会话隔离：非 Git 只能直连；Worktree 创建、写文件、提交
   expect(git(repoDir, 'status', '--porcelain')).toBe('');
   expect(git(repoDir, 'branch', '--list', session.worktree.branch)).toContain(session.worktree.branch);
 
-  // 仍有会话引用时不能删除工作区
-  const blocked = await api('DELETE', `/workspaces/${gitWorkspaceId}`);
-  expect(blocked.status).toBe(409);
+  // 在文件夹显示：通过注入的 opener 验证，不真的弹出资源管理器；工作区仍然保留
+  const revealedBefore = revealedDirs.length;
+  const reveal = await api('POST', `/workspaces/${gitWorkspaceId}/reveal`);
+  expect(reveal.status).toBe(200);
+  expect(reveal.data.ok).toBe(true);
+  expect(path.resolve(reveal.data.path).toLowerCase()).toBe(fs.realpathSync.native(repoDir).toLowerCase());
+  expect(revealedDirs.length).toBe(revealedBefore + 1);
+  expect(path.resolve(revealedDirs[revealedDirs.length - 1]).toLowerCase()).toBe(fs.realpathSync.native(repoDir).toLowerCase());
+  const missingReveal = await api('POST', '/workspaces/no-such-workspace/reveal');
+  expect(missingReveal.status).toBe(404);
 });
 
 test('看板任务：创建在讨论中、状态历史、排序与 worktree 清理', async () => {
@@ -806,4 +838,160 @@ test('引用保护与资源删除', async () => {
 
   const unknown = await api('GET', '/no-such-endpoint');
   expect(unknown.status).toBe(404);
+});
+
+test('默认工作区：设置切换、归档/恢复与删除迁移', async () => {
+  const settingsRes = await api('GET', '/settings');
+  expect(settingsRes.status).toBe(200);
+  const defaultId = settingsRes.data.defaultWorkspaceId as string;
+  const defaultDir = settingsRes.data.defaultWorkspacePath as string;
+  expect(path.resolve(defaultDir).toLowerCase()).toBe(
+    fs.realpathSync.native(path.join(tmpBase, 'default-workspace-root')).toLowerCase()
+  );
+  expect(path.resolve(settingsRes.data.defaultWorkspaceAutoRoot).toLowerCase()).toBe(
+    path.resolve(path.join(tmpBase, 'default-workspace-root')).toLowerCase()
+  );
+
+  const wsA = await api('POST', '/workspaces', { path: nonGitDir, name: 'A 工作区' });
+  expect(wsA.status).toBe(201);
+  const wsAId = wsA.data.workspace.id as string;
+  const plainB = path.join(tmpBase, 'plain-dir-b');
+  fs.mkdirSync(plainB, { recursive: true });
+  const wsB = await api('POST', '/workspaces', { path: plainB, name: 'B 工作区' });
+  expect(wsB.status).toBe(201);
+
+  const createdAgent = await api('POST', '/agents', { name: '默认工作区测试助手' });
+  expect(createdAgent.status).toBe(201);
+  const testAgentId = createdAgent.data.agent.id as string;
+
+  // 未指定工作区的新会话自动归入默认工作区
+  const fallbackSession = await api('POST', '/sessions', {
+    agentId: testAgentId,
+    title: '未指定工作区',
+    isolation: false,
+  });
+  expect(fallbackSession.status).toBe(201);
+  expect(fallbackSession.data.session.workspaceId).toBe(defaultId);
+  expect(fallbackSession.data.session.archivedAt).toBeNull();
+
+  // 在 A 工作区创建普通会话与一个看板任务
+  const chatA = await api('POST', '/sessions', {
+    workspaceId: wsAId,
+    agentId: testAgentId,
+    title: 'A 工作区会话',
+    isolation: false,
+  });
+  expect(chatA.status).toBe(201);
+  const chatAId = chatA.data.session.id as string;
+  const taskA = await api('POST', '/tasks', {
+    title: 'A 工作区任务',
+    agentId: testAgentId,
+    workspaceId: wsAId,
+    description: '',
+    isolation: false,
+  });
+  expect(taskA.status).toBe(201);
+  expect(taskA.data.runId).toBeNull();
+  const taskAId = taskA.data.task.id as string;
+
+  // 切换默认工作区到 A，并校验非法设置
+  const setA = await api('PUT', '/settings', { defaultWorkspaceId: wsAId });
+  expect(setA.status).toBe(200);
+  expect(setA.data.defaultWorkspaceId).toBe(wsAId);
+  expect(setA.data.defaultWorkspaceName).toBe('A 工作区');
+  const afterSet = await api('GET', '/workspaces');
+  expect(afterSet.data.workspaces.filter((w: any) => w.isDefault).map((w: any) => w.id)).toEqual([wsAId]);
+  const badDefault = await api('PUT', '/settings', { defaultWorkspaceId: 'no-such-workspace' });
+  expect(badDefault.status).toBe(404);
+  const emptyDefault = await api('PUT', '/settings', { defaultWorkspaceId: '' });
+  expect(emptyDefault.status).toBe(400);
+
+  // 当前默认工作区不可删除
+  const blockedDelete = await api('DELETE', `/workspaces/${wsAId}`);
+  expect(blockedDelete.status).toBe(409);
+  expect(String(blockedDelete.data.error)).toContain('默认工作区不能删除');
+
+  // 归档工作区：普通会话与任务都从默认列表隐藏，但任务仍留在看板且可恢复
+  const archivedAll = await api('POST', `/workspaces/${wsAId}/archive`);
+  expect(archivedAll.status).toBe(200);
+  expect(archivedAll.data.archived).toBe(2);
+  const plainSessions = await api('GET', '/sessions');
+  const plainIds = plainSessions.data.sessions.map((s: any) => s.id);
+  expect(plainIds).not.toContain(chatAId);
+  expect(plainIds).not.toContain(taskAId);
+  expect(plainIds).toContain(fallbackSession.data.session.id);
+  expect(plainSessions.data.sessions.find((s: any) => s.id === fallbackSession.data.session.id).workspaceId).toBe(
+    defaultId
+  );
+  const allSessions = await api('GET', '/sessions?includeArchived=true');
+  const archivedChat = allSessions.data.sessions.find((s: any) => s.id === chatAId);
+  const archivedTask = allSessions.data.sessions.find((s: any) => s.id === taskAId);
+  expect(archivedChat.archivedAt).toEqual(expect.any(Number));
+  expect(archivedTask.archivedAt).toEqual(expect.any(Number));
+  const tasksAfterArchive = await api('GET', '/tasks');
+  expect(tasksAfterArchive.status).toBe(200);
+  expect(tasksAfterArchive.data.tasks.map((t: any) => t.id)).toContain(taskAId);
+  const history = await api('GET', `/tasks/${taskAId}/history`);
+  expect(history.status).toBe(200);
+  const again = await api('POST', `/workspaces/${wsAId}/archive`);
+  expect(again.data.archived).toBe(0);
+
+  // 单独恢复一个会话；发送消息也会自动取消归档（这里只验证 PATCH 恢复与默认列表）
+  const restored = await api('PATCH', `/sessions/${chatAId}`, { archived: false });
+  expect(restored.status).toBe(200);
+  expect(restored.data.session.archivedAt).toBeNull();
+  const plainAfterRestore = await api('GET', '/sessions');
+  expect(plainAfterRestore.data.sessions.map((s: any) => s.id)).toContain(chatAId);
+  const restoreTask = await api('PATCH', `/sessions/${taskAId}`, { archived: false });
+  expect(restoreTask.status).toBe(200);
+  expect(restoreTask.data.session.archivedAt).toBeNull();
+
+  // 暂时把默认工作区切回初始默认，再把已归档的一个会话和一个任务归档后测试删除迁移
+  const backToInitial = await api('PUT', '/settings', { defaultWorkspaceId: defaultId });
+  expect(backToInitial.status).toBe(200);
+  expect(backToInitial.data.defaultWorkspaceId).toBe(defaultId);
+
+  // 先把任务再次归档，确认删除工作区时归档任务也会一并迁移
+  expect((await api('PATCH', `/sessions/${taskAId}`, { archived: true })).status).toBe(200);
+  const removed = await api('DELETE', `/workspaces/${wsAId}`);
+  expect(removed.status).toBe(200);
+  expect(removed.data.ok).toBe(true);
+  expect(removed.data.movedSessions).toBe(2);
+  expect(removed.data.movedTasks).toBe(1);
+  expect(removed.data.defaultWorkspaceId).toBe(defaultId);
+  expect(String(removed.data.message)).toContain('默认工作区');
+  const wsAfterDelete = await api('GET', '/workspaces');
+  expect(wsAfterDelete.data.workspaces.map((w: any) => w.id)).not.toContain(wsAId);
+  expect(wsAfterDelete.data.workspaces.filter((w: any) => w.isDefault).map((w: any) => w.id)).toEqual([defaultId]);
+
+  const listedAfterDelete = await api('GET', '/sessions?includeArchived=true');
+  const movedChat = listedAfterDelete.data.sessions.find((s: any) => s.id === chatAId);
+  const movedTask = listedAfterDelete.data.sessions.find((s: any) => s.id === taskAId);
+  expect(movedChat.workspaceId).toBe(defaultId);
+  expect(movedChat.archivedAt).toBeNull();
+  expect(path.resolve(movedChat.cwd).toLowerCase()).toBe(fs.realpathSync.native(nonGitDir).toLowerCase());
+  expect(movedTask.workspaceId).toBe(defaultId);
+  expect(movedTask.archivedAt).toEqual(expect.any(Number));
+  // 磁盘目录与执行目录不因删除工作区被删
+  expect(fs.existsSync(nonGitDir)).toBe(true);
+  expect(fs.existsSync(movedChat.cwd)).toBe(true);
+  // 归档任务仍在看板上，删除工作区后仍可继续管理
+  const tasksAfterDelete = await api('GET', '/tasks');
+  expect(tasksAfterDelete.data.tasks.map((t: any) => t.id)).toContain(taskAId);
+
+  // 没有会话的工作区删除也应成功并返回 0
+  const removedB = await api('DELETE', `/workspaces/${wsB.data.workspace.id}`);
+  expect(removedB.status).toBe(200);
+  expect(removedB.data.movedSessions).toBe(0);
+  const missingDelete = await api('DELETE', '/workspaces/no-such-workspace');
+  expect(missingDelete.status).toBe(404);
+  const missingArchive = await api('POST', '/workspaces/no-such-workspace/archive');
+  expect(missingArchive.status).toBe(404);
+
+  // 清理本测试创建的会话与 Agent，避免影响后续
+  for (const id of [fallbackSession.data.session.id, chatAId]) {
+    expect((await api('DELETE', `/sessions/${id}`)).status).toBe(200);
+  }
+  expect((await api('DELETE', `/tasks/${taskAId}`)).status).toBe(200);
+  expect((await api('DELETE', `/agents/${testAgentId}`)).status).toBe(200);
 });

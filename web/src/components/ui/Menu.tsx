@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { cx } from '../../lib/cx';
-import { Button, type ButtonSize, type ButtonVariant } from './Button';
+import { Button, IconButton, type ButtonSize, type ButtonVariant } from './Button';
 
 export interface MenuItem {
   key: string;
@@ -24,6 +24,8 @@ export interface MenuProps {
   className?: string;
   title?: string;
   ariaLabel?: string;
+  /** 只显示图标触发器（用于列表行/工作区右侧的更多操作） */
+  iconOnly?: boolean;
 }
 
 /** 带按钮触发器的下拉菜单（Escape 优先关闭菜单，不穿透到抽屉） */
@@ -38,6 +40,7 @@ export function Menu({
   className,
   title,
   ariaLabel,
+  iconOnly = false,
 }: MenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -82,23 +85,7 @@ export function Menu({
     };
   }, [open, close]);
 
-  return (
-    <div className={cx('menu-wrap', className)} ref={rootRef}>
-      <Button
-        variant={variant}
-        size={size}
-        icon={icon}
-        title={title}
-        ariaLabel={ariaLabel}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        disabled={disabled}
-        onClick={() => setOpen((o) => !o)}
-      >
-        {label}
-        <ChevronDown size={13} className="menu-caret" aria-hidden="true" />
-      </Button>
-      {open && (
+  const panel = open ? (
         <div ref={panelRef} className={cx('menu-panel', align === 'right' && 'is-right')} role="menu">
           {items.map((it) => (
             <Fragment key={it.key}>
@@ -123,7 +110,44 @@ export function Menu({
             </Fragment>
           ))}
         </div>
-      )}
+  ) : null;
+
+  if (iconOnly) {
+    return (
+      <div className={cx('menu-wrap', className)} ref={rootRef}>
+        <IconButton
+          label={ariaLabel || (typeof title === 'string' ? title : '更多操作')}
+          title={title}
+          size="sm"
+          icon={icon}
+          active={open}
+          disabled={disabled}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          onClick={() => setOpen((o) => !o)}
+        />
+        {panel}
+      </div>
+    );
+  }
+
+  return (
+    <div className={cx('menu-wrap', className)} ref={rootRef}>
+      <Button
+        variant={variant}
+        size={size}
+        icon={icon}
+        title={title}
+        ariaLabel={ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => setOpen((o) => !o)}
+      >
+        {label}
+        <ChevronDown size={13} className="menu-caret" aria-hidden="true" />
+      </Button>
+      {panel}
     </div>
   );
 }
