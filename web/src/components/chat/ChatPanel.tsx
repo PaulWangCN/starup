@@ -210,7 +210,15 @@ export function ChatPanel({
   // ---------------- 渲染 ----------------
   const isTask = session?.kind === 'task';
   const effTaskStatus: TaskStatus | null = isTask ? taskStatus ?? session?.task?.status ?? null : null;
-  const taskMeta = effTaskStatus ? TASK_STATUS_MAP[effTaskStatus] : null;
+  const taskStage =
+    isTask && effTaskStatus && session?.task && session.task.status === effTaskStatus ? session.task : null;
+  const knownStage = effTaskStatus ? TASK_STATUS_MAP[effTaskStatus] : null;
+  const taskMeta = effTaskStatus
+    ? {
+        label: taskStage?.name || knownStage?.label || effTaskStatus,
+        color: taskStage?.color || knownStage?.color || 'var(--text-3)',
+      }
+    : null;
   const showSkeleton = hook.loading && hook.messages.length === 0 && !hook.live;
   const hasMessages = hook.messages.length > 0 || !!hook.live;
   const showEmptyConversation =

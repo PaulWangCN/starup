@@ -1,15 +1,14 @@
 #!/usr/bin/env node
 /**
  * StarUp 2.0 Web 控制台入口：node dist/web/cli.js
- * 环境变量：STARUP_WEB_PORT / PORT（默认 3200）、STARUP_WEB_HOST（默认 127.0.0.1）、STARUP_DATA_DIR
+ * 运维环境变量：STARUP_WEB_PORT / PORT（默认 3200）、STARUP_WEB_HOST（默认 127.0.0.1）、STARUP_DATA_DIR
  * 命令行：--port <n>、--host <addr>、--data-dir <dir>
+ * 模型/Agent/看板配置全部保存在 SQLite（<data-dir>/web.db），不读取 .env。
  */
 import * as path from 'path';
 import * as fs from 'fs';
 import * as http from 'http';
-import * as dotenv from 'dotenv';
 import { WebStore } from './store';
-import { importEnvProviderIfNeeded } from './providers';
 import { McpManager } from './mcp';
 import { WebRunner } from './runner';
 import { createWebApp } from './app';
@@ -32,12 +31,6 @@ function readVersion(): string {
 
 async function main(): Promise<void> {
   const cwd = process.cwd();
-  // 加载仓库根目录 .env（若存在）；不覆盖已有环境变量
-  try {
-    dotenv.config({ path: path.join(cwd, '.env') });
-  } catch {
-    /* ignore */
-  }
   const argv = process.argv.slice(2);
   const portRaw = readArg(argv, 'port') || process.env.STARUP_WEB_PORT || process.env.PORT || '3200';
   const port = Number(portRaw);
@@ -53,12 +46,6 @@ async function main(): Promise<void> {
   if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
 
   const store = new WebStore(dataDir);
-  try {
-    importEnvProviderIfNeeded(store);
-  } catch (e) {
-    console.warn('[starup] 导入 .env 模型配置失败（已忽略）：', (e as Error)?.message || e);
-  }
-
   let broadcastRef: (entity: string, id?: string) => void = () => undefined;
   const mcp = new McpManager(store, (serverId) => {
     try {

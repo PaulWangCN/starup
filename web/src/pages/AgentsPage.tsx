@@ -8,6 +8,7 @@ import {
   Power,
   PowerOff,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Users,
@@ -59,6 +60,7 @@ export function AgentsPage() {
   const [deleting, setDeleting] = useState<Agent | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [roleFilter, setRoleFilter] = useState<'all' | 'builtin' | 'custom'>('all');
 
   const agentsReqRef = useRef(0);
   const catalogReqRef = useRef(0);
@@ -178,6 +180,10 @@ export function AgentsPage() {
   };
 
   const requestDelete = (agent: Agent) => {
+    if (agent.builtin) {
+      toast.info(`「${agent.name}」是系统内置角色，不能删除；可停用或使用「重置为默认」恢复人设`);
+      return;
+    }
     if ((agent.sessionCount ?? 0) > 0) {
       toast.info(`「${agent.name}」已被 ${agent.sessionCount} 个会话引用，只能停用，无法删除`);
       return;
@@ -211,6 +217,11 @@ export function AgentsPage() {
   };
 
   const enabledCount = agents.filter((a) => a.enabled).length;
+  const builtinCount = agents.filter((a) => a.builtin).length;
+  const customCount = agents.length - builtinCount;
+  const visibleAgents = agents.filter((a) =>
+    roleFilter === 'all' ? true : roleFilter === 'builtin' ? !!a.builtin : !a.builtin,
+  );
 
   return (
     <div className="page agents-page">
@@ -223,12 +234,12 @@ export function AgentsPage() {
             <h1 className="page-title">Agent</h1>
             {!loading && (
               <span className="count-chip">
-                共 {agents.length} 个 · 已启用 {enabledCount}
+                共 {agents.length} 个 · 内置 {builtinCount} · 自定义 {customCount} · 已启用 {enabledCount}
               </span>
             )}
           </div>
           <p className="page-desc">
-            每个 Agent 由系统提示词、模型、Skills 与 MCP 服务组合而成。会话与任务按 Agent 配置执行；停用后不可用于新会话，已有会话仍可继续。
+            内置产品、架构、前端、后端、测试、安全、文档与运维等可编排角色，也可以从模板创建自己的 Agent。每个 Agent 由系统提示词、模型、Skills 与 MCP 服务组合而成；停用后不可用于新会话，已有会话仍可继续。
           </p>
         </div>
         <div className="page-head-actions">
@@ -245,6 +256,35 @@ export function AgentsPage() {
       </header>
 
       {error && <ErrorBanner message={error} onRetry={() => void refreshAll()} />}
+
+      {!loading && agents.length > 0 && (
+        <div className="agent-filter-bar">
+          <div className="segmented" role="tablist" aria-label="按来源筛选 Agent">
+            {(
+              [
+                ['all', '全部', agents.length],
+                ['builtin', '内置角色', builtinCount],
+                ['custom', '自定义', customCount],
+              ] as const
+            ).map(([key, label, count]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={roleFilter === key}
+                className={cx('segmented-item', roleFilter === key && 'is-active')}
+                onClick={() => setRoleFilter(key)}
+              >
+                {label}
+                <span className="agent-filter-count">{count}</span>
+              </button>
+            ))}
+          </div>
+          <span className="agent-filter-hint">
+            <ShieldCheck size={13} aria-hidden="true" /> 内置角色不可删除，可编辑、停用或重置为默认人设
+          </span>
+        </div>
+      )}
 
       {loading ? (
         <div className="agents-grid" aria-busy="true" aria-label="正在加载 Agent">
@@ -276,9 +316,30 @@ export function AgentsPage() {
             }
           />
         </div>
+      ) : visibleAgents.length === 0 ? (
+        <div className="page-surface">
+          <EmptyState
+            icon={<Bot size={26} />}
+            title={roleFilter === 'custom' ? '还没有自定义 Agent' : '该分类暂无 Agent'}
+            description={
+              roleFilter === 'custom'
+                ? '点击「新建 Agent」，可以从内置角色模板开始，再按项目需要调整提示词、模型与技能。'
+                : '切换筛选查看其它 Agent。'
+            }
+            action={
+              <Button
+                variant={roleFilter === 'custom' ? 'primary' : 'secondary'}
+                icon={roleFilter === 'custom' ? <Plus size={15} /> : undefined}
+                onClick={() => (roleFilter === 'custom' ? openCreate() : setRoleFilter('all'))}
+              >
+                {roleFilter === 'custom' ? '新建 Agent' : '查看全部'}
+              </Button>
+            }
+          />
+        </div>
       ) : (
         <div className="agents-grid">
-          {agents.map((agent) => {
+          {visibleAgents.map((agent) => {
             const busy = togglingId === agent.id;
             const normalSkillsCount = (agent.skillIds ?? []).length;
             const publicSkillsCount = skills.filter((s) => s.scope === 'public' && s.enabled).length;
@@ -295,6 +356,11 @@ export function AgentsPage() {
                   <div className="agent-card-head-main">
                     <div className="agent-card-title-row">
                       <h2 className="agent-card-name">{agent.name}</h2>
+                      {agent.builtin && (
+                        <Badge variant="accent" icon={<ShieldCheck size={11} />} title={`内置角色模板：${agent.roleKey ?? 'builtin'}`}>
+                          内置
+                        </Badge>
+                      )}
                       <Badge variant={agent.enabled ? 'success' : 'neutral'} dot>
                         {agent.enabled ? '已启用' : '已停用'}
                       </Badge>
@@ -379,14 +445,23 @@ export function AgentsPage() {
                     >
                       {agent.enabled ? '停用' : '启用'}
                     </Button>
-                    <IconButton
-                      label={
-                        (agent.sessionCount ?? 0) > 0 ? '已被会话引用，只能停用' : `删除 Agent ${agent.name}`
-                      }
-                      icon={<Trash2 size={15} />}
-                      variant="danger-ghost"
-                      onClick={() => requestDelete(agent)}
-                    />
+                    {agent.builtin ? (
+                      <IconButton
+                        label="内置角色不可删除；可在编辑中停用或重置为默认人设"
+                        icon={<ShieldCheck size={15} />}
+                        variant="ghost"
+                        disabled
+                      />
+                    ) : (
+                      <IconButton
+                        label={
+                          (agent.sessionCount ?? 0) > 0 ? '已被会话引用，只能停用' : `删除 Agent ${agent.name}`
+                        }
+                        icon={<Trash2 size={15} />}
+                        variant="danger-ghost"
+                        onClick={() => requestDelete(agent)}
+                      />
+                    )}
                   </div>
                 </div>
               </article>

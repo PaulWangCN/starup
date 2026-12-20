@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -11,16 +11,16 @@ import {
   Pencil,
   ShieldCheck,
   Trash2,
+  Workflow as WorkflowIcon,
   X,
 } from 'lucide-react';
 import { api, errMsg } from '../../api';
 import {
   TASK_COLUMNS,
-  TASK_STATUS_MAP,
+  type Board,
   type ProvidersResponse,
   type Session,
   type TaskHistoryEntry,
-  type TaskStatus,
 } from '../../types';
 import { AgentTile } from '../AgentTile';
 import { ChatPanel } from '../chat/ChatPanel';
@@ -32,7 +32,10 @@ import {
 } from '../git/GitDialogs';
 import { useToast } from '../ToastProvider';
 import { Badge, Button, ConfirmDialog, Drawer, Menu, Select, Textarea, type MenuItem } from '../ui';
+import { WorkflowPanel } from '../workflow/WorkflowPanel';
+import { stageMetaFor } from '../workflow/flowMeta';
 import { cx } from '../../lib/cx';
+import { useInvalidate } from '../../lib/events';
 import { formatDateTime, relativeTime } from '../../lib/format';
 import { navigate } from '../../router';
 
@@ -40,14 +43,17 @@ export interface TaskDrawerProps {
   task: Session;
   providers: ProvidersResponse | null;
   onClose: () => void;
-  /** 任务数据变化（状态、标题、git 操作后的刷新等）时同步回看板 */
+  /** 任务数据变化（状态、标题、工作流执行、git 操作后的刷新等）时同步回看板 */
   onTaskUpdated: (task: Session) => void;
   onDeleted: (id: string) => void;
   /** 在对话中打开（默认导航到 #/chat/:id） */
   onOpenInChat?: (id: string) => void;
 }
 
-/** 任务抽屉：头部状态/标题/Git 操作 + 内嵌完整对话（ChatPanel compact） */
+/**
+ * 任务抽屉：头部状态/标题/Git 操作 + 自动流转工作流面板 + 内嵌完整对话（ChatPanel compact）。
+ * 状态是看板阶段（动态来自所属看板）；人工改状态不会触发或中止 AI。
+ */
 export function TaskDrawer({
   task,
   providers,
@@ -59,9 +65,51 @@ export function TaskDrawer({
   const toast = useToast();
   const taskInfo = task.task;
   const status = taskInfo?.status ?? 'discussion';
-  const statusMeta = TASK_STATUS_MAP[status];
   const wt = task.worktree;
   const activeWorktree = task.gitMode === 'worktree' && !!wt && wt.removedAt === null;
+
+  // 所属看板（用于动态阶段：状态下拉的选项、当前阶段名称/颜色、状态历史标签）
+  const [boards, setBoards] = useState<Board[] | null>(null);
+  const loadBoards = useCallback(async () => {
+    try {
+      const res = await api.listBoards();
+      setBoards(res.boards);
+    } catch {
+      // 看板列表加载失败时回退到任务快照/旧固定列，不打扰抽屉内对话
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBoards();
+  }, [loadBoards, task.boardId]);
+
+  useInvalidate(['boards'], () => {
+    void loadBoards();
+  }, 300);
+
+  useEffect(() => {
+    const handler = () => void loadBoards();
+    window.addEventListener('starup:boards-changed', handler);
+    return () => window.removeEventListener('starup:boards-changed', handler);
+  }, [loadBoards]);
+
+  const board = useMemo(
+    () => (boards ?? []).find((b) => b.id === task.boardId) ?? null,
+    [boards, task.boardId],
+  );
+  const stages = board?.stages ?? null;
+  const stageMeta = useMemo(() => stageMetaFor(stages, status, task), [stages, status, task]);
+
+  /** 状态下拉选项：优先看板阶段；看板未加载时回退旧固定列；未知状态也始终可见 */
+  const statusOptions = useMemo(() => {
+    const base = board
+      ? board.stages.map((s) => ({ id: s.id, label: s.name, color: s.color }))
+      : TASK_COLUMNS.map((c) => ({ id: c.key, label: c.label, color: c.color }));
+    if (!base.some((o) => o.id === status)) {
+      base.unshift({ id: status, label: stageMeta.label, color: stageMeta.color });
+    }
+    return base;
+  }, [board, status, stageMeta]);
 
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(task.title);
@@ -148,13 +196,14 @@ export function TaskDrawer({
     }
   };
 
-  const changeStatus = async (next: TaskStatus) => {
+  const changeStatus = async (next: string) => {
     if (statusSaving || next === status) return;
     setStatusSaving(true);
     try {
       const res = await api.updateTask(task.id, { status: next });
       onTaskUpdated(res.task);
-      toast.success(`状态已改为「${TASK_STATUS_MAP[next].label}」`);
+      const nextLabel = statusOptions.find((o) => o.id === next)?.label ?? stageMetaFor(stages, next, null).label;
+      toast.success(`状态已改为「${nextLabel}」`);
     } catch (e) {
       toast.error(errMsg(e, '更新状态失败'));
     } finally {
@@ -259,8 +308,8 @@ export function TaskDrawer({
   const customHeader = (
     <div className="task-drawer-head">
       <div className="task-drawer-title-row">
-        <Badge variant="outline" dot dotColor={statusMeta.color} className="task-status-badge">
-          {statusMeta.label}
+        <Badge variant="outline" dot dotColor={stageMeta.color} className="task-status-badge">
+          {stageMeta.label}
         </Badge>
         {editingTitle ? (
           <div className="task-title-edit">
@@ -350,6 +399,11 @@ export function TaskDrawer({
         <Badge variant="outline" icon={<ShieldCheck size={11} />}>
           {task.gitMode === 'worktree' ? '独立 worktree' : '直接模式'}
         </Badge>
+        {task.autoFlow && (
+          <Badge variant="purple" icon={<WorkflowIcon size={11} />} title="该任务开启了自动流转：由总控 Agent 拆解计划并按阶段推进">
+            自动流转
+          </Badge>
+        )}
         {wt?.removedAt && (
           <Badge variant="neutral" title={formatDateTime(wt.removedAt)}>
             worktree 已清理
@@ -370,7 +424,7 @@ export function TaskDrawer({
       <Drawer
         open
         onClose={onClose}
-        width={600}
+        width={640}
         header={customHeader}
         headerClassName="task-drawer-head-wrap"
         bodyClassName="task-drawer-body"
@@ -382,18 +436,18 @@ export function TaskDrawer({
               状态
             </label>
             <div className="task-status-select">
-              <span className="status-dot" style={{ background: statusMeta.color }} aria-hidden="true" />
+              <span className="status-dot" style={{ background: stageMeta.color }} aria-hidden="true" />
               <Select
                 id="task-status-select"
                 value={status}
                 wrapperClassName="task-status-select-wrap"
                 disabled={statusSaving}
-                title="状态是纯人工标签：改状态不会触发也不会中止 AI"
-                onChange={(e) => void changeStatus(e.target.value as TaskStatus)}
+                title="状态是看板阶段（纯人工标签）：改状态不会触发也不会中止 AI 与自动流转的步骤执行"
+                onChange={(e) => void changeStatus(e.target.value)}
               >
-                {TASK_COLUMNS.map((c) => (
-                  <option key={c.key} value={c.key}>
-                    {c.label}
+                {statusOptions.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label}
                   </option>
                 ))}
               </Select>
@@ -447,20 +501,20 @@ export function TaskDrawer({
             ) : history && history.length > 0 ? (
               <ol className="task-history-list">
                 {history.map((h) => {
-                  const toMeta = TASK_STATUS_MAP[h.toStatus];
-                  const fromMeta = h.fromStatus ? TASK_STATUS_MAP[h.fromStatus] : null;
+                  const toMeta = stageMetaFor(stages, h.toStatus, null);
+                  const fromMeta = h.fromStatus ? stageMetaFor(stages, h.fromStatus, null) : null;
                   return (
                     <li key={h.id} className="task-history-item">
-                      <span className="history-dot" style={{ background: toMeta?.color }} aria-hidden="true" />
+                      <span className="history-dot" style={{ background: toMeta.color }} aria-hidden="true" />
                       <span className="history-text">
                         {fromMeta ? (
                           <>
                             {fromMeta.label} <span className="history-arrow">→</span>{' '}
-                            <strong>{toMeta?.label ?? h.toStatus}</strong>
+                            <strong>{toMeta.label}</strong>
                           </>
                         ) : (
                           <>
-                            创建为 <strong>{toMeta?.label ?? h.toStatus}</strong>
+                            创建为 <strong>{toMeta.label}</strong>
                           </>
                         )}
                       </span>
@@ -476,6 +530,10 @@ export function TaskDrawer({
             )}
           </div>
         )}
+
+        <div className="task-drawer-wf">
+          <WorkflowPanel task={task} providers={providers} onTaskUpdated={handleSessionUpdated} />
+        </div>
 
         <div className="task-desc">
           {editingDesc ? (
@@ -536,7 +594,7 @@ export function TaskDrawer({
             mode="compact"
             providers={providers}
             initialSession={task}
-            taskStatus={status}
+            taskStatus={stageMeta.label}
             onSessionUpdated={handleSessionUpdated}
             onGoBoard={() => undefined}
           />

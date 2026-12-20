@@ -325,34 +325,3 @@ export function resolveEffectiveModel(
   if (!def.defaultConfigId || !def.defaultModel) return null;
   return pick(def.defaultConfigId, def.defaultModel, 'global');
 }
-
-/** 首次启动：把 .env 的 DeepSeek / OpenCode Go 配置导入 web.db（只做一次）。 */
-export function importEnvProviderIfNeeded(store: WebStore, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (store.getSetting('env_import_done') === '1') return false;
-  store.setSetting('env_import_done', '1');
-  if (store.listProviderRecords().length > 0) return false;
-  const apiKey = (env.LLM_API_KEY || '').trim();
-  if (!apiKey) return false;
-  const rawProvider = (env.LLM_PROVIDER || 'deepseek').trim().toLowerCase();
-  if (rawProvider !== 'deepseek' && rawProvider !== 'opencode-go') return false;
-  const provider = rawProvider as WebProviderKind;
-  const model = (env.LLM_MODEL || '').trim();
-  const baseUrl = (env.LLM_BASE_URL || '').trim() || defaultBaseUrl(provider);
-  const rec: ProviderRecord = {
-    id: uuid(),
-    name: `${PROVIDER_DEFAULTS[provider].label}（来自 .env）`,
-    provider,
-    baseUrl: normalizeBaseForStore(provider, baseUrl),
-    apiKey,
-    models: model ? [{ id: model }] : [],
-    defaultModel: model,
-    temperature: 0.7,
-    maxTokens: 4096,
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
-  };
-  store.insertProvider(rec);
-  store.setSetting('default_config_id', rec.id);
-  store.setSetting('default_model', model);
-  return true;
-}

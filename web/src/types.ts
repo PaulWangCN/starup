@@ -1,13 +1,7 @@
 // StarUp 2.0 Web 控制台 — 前后端共享数据模型（见 api-contract.md §2）
 
-export type TaskStatus =
-  | 'discussion'
-  | 'todo'
-  | 'in_progress'
-  | 'to_test'
-  | 'testing'
-  | 'done'
-  | 'cancelled';
+/** 看板阶段 ID。默认看板使用 7 个内置阶段，自定义看板可以有任意阶段 ID。 */
+export type TaskStatus = string;
 
 export interface TaskColumnMeta {
   key: TaskStatus;
@@ -33,6 +27,60 @@ export const TASK_STATUS_MAP: Record<TaskStatus, TaskColumnMeta> = TASK_COLUMNS.
   },
   {} as Record<TaskStatus, TaskColumnMeta>,
 );
+
+export type StageKind = 'discussion' | 'planning' | 'execution' | 'review' | 'testing' | 'done' | 'cancelled';
+
+export const STAGE_KINDS: { key: StageKind; label: string; hint: string; color: string }[] = [
+  { key: 'discussion', label: '讨论', hint: '需求讨论与方案梳理，人工发起自动编排', color: '#8b9bb4' },
+  { key: 'planning', label: '规划', hint: '总控 Agent 拆解任务、生成计划与步骤 DAG', color: '#6c8cff' },
+  { key: 'execution', label: '执行', hint: '逐步执行计划步骤，自动选择负责 Agent', color: '#f0a94a' },
+  { key: 'review', label: '验收', hint: '验收 Agent 按验收标准评审产出', color: '#b18cff' },
+  { key: 'testing', label: '测试', hint: '测试 Agent 做安全与回归复查', color: '#4fc3d9' },
+  { key: 'done', label: '完成', hint: '终态：所有步骤与验收均通过', color: '#56b980' },
+  { key: 'cancelled', label: '取消', hint: '终态：人工取消自动流程', color: '#b07171' },
+];
+
+export interface BoardStage {
+  id: string;
+  name: string;
+  color: string;
+  kind: StageKind;
+  description: string;
+  agentId: string | null;
+  /** false = 人工确认节点，自动流转到此暂停，等待用户点击继续。 */
+  autoAdvance: boolean;
+}
+
+export interface Board {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  color: string;
+  stages: BoardStage[];
+  agentIds: string[];
+  coordinatorAgentId: string | null;
+  autoFlow: boolean;
+  maxSteps: number;
+  maxAttempts: number;
+  maxRuns: number;
+  builtin: boolean;
+  isDefault: boolean;
+  taskCount?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AgentRoleTemplate {
+  key: string;
+  name: string;
+  title: string;
+  description: string;
+  icon: string;
+  color: string;
+  systemPrompt: string;
+  suggestedSkillIds?: string[];
+}
 
 export type ProviderKind = 'deepseek' | 'opencode-go';
 
@@ -97,6 +145,105 @@ export interface SessionTaskInfo {
   status: TaskStatus;
   order: number;
   statusChangedAt: number;
+  name: string;
+  color: string;
+  kind: StageKind | 'custom';
+}
+
+export type PlanStatus = 'planning' | 'executing' | 'review' | 'paused' | 'failed' | 'completed' | 'cancelled';
+export type PauseKind = 'manual' | 'gate' | 'review_failed' | 'review_error' | 'budget' | 'step_failed' | 'plan_failed' | 'runtime_error';
+export type StepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'blocked' | 'skipped' | 'cancelled';
+export type WorkflowRunKind = 'plan' | 'step' | 'review';
+export type ArtifactType = 'plan' | 'step' | 'review' | 'note' | 'doc' | 'test' | 'code';
+
+export interface TaskPlan {
+  taskId: string;
+  summary: string;
+  status: PlanStatus;
+  pauseReason: string | null;
+  pauseKind: PauseKind | null;
+  error: string | null;
+  runCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PlanStep {
+  id: string;
+  taskId: string;
+  seq: number;
+  title: string;
+  description: string;
+  instruction: string;
+  agentId: string;
+  dependsOn: string[];
+  acceptance: string[];
+  status: StepStatus;
+  attempts: number;
+  output: string | null;
+  error: string | null;
+  sessionId: string | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+  updatedAt: number;
+}
+
+export interface TaskRun {
+  id: string;
+  taskId: string;
+  stepId: string | null;
+  stageId: string;
+  agentId: string;
+  kind: WorkflowRunKind;
+  status: 'running' | 'completed' | 'failed' | 'stopped';
+  sessionId: string | null;
+  error: string | null;
+  summary: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+}
+
+export interface TaskArtifact {
+  id: string;
+  taskId: string;
+  stepId: string | null;
+  stageId: string | null;
+  type: ArtifactType;
+  title: string;
+  content: string;
+  createdAt: number;
+}
+
+export interface WorkflowSummary {
+  status: PlanStatus | 'idle';
+  pauseReason: string | null;
+  pauseKind: PauseKind | null;
+  error: string | null;
+  stepsTotal: number;
+  stepsCompleted: number;
+  stepsFailed: number;
+  activeStepTitle: string | null;
+  runCount: number;
+}
+
+export interface WorkflowView {
+  taskId: string;
+  boardId: string | null;
+  boardName: string;
+  autoFlow: boolean;
+  running: boolean;
+  stages: BoardStage[];
+  currentStage: BoardStage | null;
+  stageIndex: number;
+  plan: TaskPlan | null;
+  steps: PlanStep[];
+  runs: TaskRun[];
+  artifacts: TaskArtifact[];
+  agents: Agent[];
+  canStart: boolean;
+  canPause: boolean;
+  canRetry: boolean;
+  canCancel: boolean;
 }
 
 export interface SessionModelInfo {
@@ -124,9 +271,14 @@ export interface Session {
   branch: string | null;
   baseBranch: string | null;
   worktree: WorktreeInfo | null;
+  boardId: string | null;
+  autoFlow: boolean;
+  parentTaskId: string | null;
+  planStepId: string | null;
   modelOverride: { configId: string; model: string } | null;
   model: SessionModelInfo | null;
   task: SessionTaskInfo | null;
+  workflow?: WorkflowSummary | null;
   running: boolean;
   createdAt: number;
   updatedAt: number;
@@ -147,6 +299,8 @@ export interface Agent {
   enabled: boolean;
   skillIds: string[];
   mcpServerIds: string[];
+  builtin?: boolean;
+  roleKey?: string | null;
   createdAt: number;
   updatedAt: number;
   sessionCount?: number;
@@ -410,6 +564,7 @@ export interface OpencodePreview {
 export interface InvalidateEvent {
   type: 'invalidate';
   entity:
+    | 'boards'
     | 'sessions'
     | 'tasks'
     | 'agents'

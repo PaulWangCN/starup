@@ -6,6 +6,8 @@
 @import './ui.css';
 @import './chat.css';
 @import './board.css';
+@import './workflow.css';
+@import './board-manager.css';
 @import '../components/markdown.css';
 @import '../components/toast.css';
 @import './agents.css';

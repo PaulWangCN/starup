@@ -12,28 +12,47 @@ import { randomUUID } from 'crypto';
 import { WebStore } from './store';
 import {
   Agent,
+  Board,
+  BoardStage,
   BadRequestError,
   ConflictError,
   HttpError,
   LiveState,
   LiveToolCall,
   NotFoundError,
+  PlanStatus,
+  PlanStep,
+  PauseKind,
   RunEndStatus,
+  SessionKind,
   SessionEvent,
   SessionRow,
   Skill,
-  TASK_STATUSES,
+  TaskArtifact,
   TaskHistoryEntry,
+  TaskPlan,
+  TaskRun,
+  TaskStageInfo,
   TaskStatus,
   ToolInfo,
   UiMessage,
   UiToolCall,
+  WorkflowSummary,
+  WorkflowView,
   WorktreeInfo,
 } from './types';
 import { McpManager } from './mcp';
 import { LLMService } from '../core/llm/LLMService';
 import { listSkills, assignedEffectiveSkills, formatSkillDirectory } from './skills';
-import { builtinToolDefs, executeBuiltinTool, FunctionToolDef, isBuiltinToolName } from './tools';
+import {
+  builtinToolDefs,
+  executeBuiltinTool,
+  FunctionToolDef,
+  isBuiltinToolName,
+  workflowToolDefs,
+  WorkflowToolMode,
+  WorkflowToolRuntime,
+} from './tools';
 import { resolveEffectiveModel, EffectiveModel } from './providers';
 import { currentBranch, diffText, getGitInfo, statusShort } from './git';
 import {
@@ -50,7 +69,7 @@ import {
 /** 对前端提供的会话形状（合同 Session）。 */
 export interface SessionDetail {
   id: string;
-  kind: 'chat' | 'task';
+  kind: SessionKind;
   title: string;
   description: string;
   workspaceId: string;
@@ -68,11 +87,42 @@ export interface SessionDetail {
   worktree: WorktreeInfo | null;
   modelOverride: { configId: string; model: string } | null;
   model: { configId: string; configName: string; model: string; source: 'session' | 'agent' | 'global' } | null;
-  task: { status: TaskStatus; order: number; statusChangedAt: number } | null;
+  boardId: string | null;
+  autoFlow: boolean;
+  parentTaskId: string | null;
+  planStepId: string | null;
+  task: TaskStageInfo | null;
+  workflow: WorkflowSummary | null;
   running: boolean;
   createdAt: number;
   updatedAt: number;
   lastMessageAt: number;
+}
+
+export interface WorkflowRunInfo {
+  mode: WorkflowToolMode;
+  taskId: string;
+  stageId: string | null;
+  stepId: string | null;
+}
+
+export interface WorkflowTurnResult {
+  status: RunEndStatus;
+  error?: string;
+}
+
+export interface WorkflowHookContext {
+  taskId: string;
+  runId: string;
+  agentId: string;
+  stageId: string | null;
+  stepId: string | null;
+}
+
+export interface WorkflowHooks {
+  submitPlan(ctx: WorkflowHookContext, args: any): { success: boolean; result?: string; error?: string };
+  reportReview(ctx: WorkflowHookContext, args: any): { success: boolean; result?: string; error?: string };
+  saveArtifact(ctx: WorkflowHookContext, args: any): { success: boolean; result?: string; error?: string };
 }
 
 interface RunState {
@@ -81,6 +131,11 @@ interface RunState {
   stopRequested: boolean;
   done: Promise<void>;
   resolveDone: () => void;
+  outcome: Promise<WorkflowTurnResult>;
+  resolveOutcome: (result: WorkflowTurnResult) => void;
+  workflow?: WorkflowRunInfo;
+  /** 本轮已成功提交计划/验收结论；执行循环会在收尾工具调用后立即结束。 */
+  terminalToolSuccess: boolean;
 }
 
 interface EventLog {
@@ -93,6 +148,7 @@ interface Toolset {
   defs: FunctionToolDef[];
   mcpMap: Map<string, { serverId: string; toolName: string }>;
   skills: Skill[];
+  workflow: WorkflowToolRuntime | null;
 }
 
 export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'skills', id?: string) => void;
@@ -167,6 +223,25 @@ function hintForModelError(raw: string): string {
   return hints.length ? `${raw}\n\n提示：${hints.join(' ')}` : raw;
 }
 
+/** 看板卡片 / 会话详情共用的工作流摘要（不创建隐藏会话，纯读取）。 */
+export function summarizeWorkflow(store: WebStore, taskId: string): WorkflowSummary | null {
+  const plan = store.getTaskPlan(taskId);
+  if (!plan) return null;
+  const steps = store.listPlanSteps(taskId);
+  const active = steps.find((s) => s.status === 'running');
+  return {
+    status: plan.status as PlanStatus,
+    pauseReason: plan.pauseReason,
+    pauseKind: plan.pauseKind as PauseKind | null,
+    error: plan.error,
+    stepsTotal: steps.length,
+    stepsCompleted: steps.filter((s) => s.status === 'completed' || s.status === 'skipped').length,
+    stepsFailed: steps.filter((s) => s.status === 'failed' || s.status === 'blocked').length,
+    activeStepTitle: active?.title ?? null,
+    runCount: plan.runCount,
+  };
+}
+
 // ------------------------------------------------------------------ Runner
 
 export class WebRunner {
@@ -178,10 +253,23 @@ export class WebRunner {
   private live = new Map<string, LiveState>();
   private logs = new Map<string, EventLog>();
 
+  /** 任务编排器注入的钩子；未注入时任务对话仍可正常使用，但不暴露编排工具。 */
+  workflowHooks: WorkflowHooks | null = null;
+  /** 任务阶段被用户手动调整（拖动、改状态接口）后的回调。 */
+  onTaskStageChanged?: (taskId: string, fromStatus: string | null, toStatus: string, row: SessionRow) => void;
+  /** 启用了 autoFlow 的任务创建完成后触发（异步启动规划，不阻塞创建接口）。 */
+  onAutoFlowTask?: (taskId: string) => void;
+  /** 任务自动流程运行中时，对话消息需要等待/暂停，避免两个 Agent 同时改同一工作目录。 */
+  isTaskBusy?: (taskId: string) => boolean;
+
   constructor(store: WebStore, mcp: McpManager, onInvalidate?: SessionInvalidator) {
     this.store = store;
     this.mcp = mcp;
     this.onInvalidate = onInvalidate;
+  }
+
+  notify(entity: 'sessions' | 'tasks', id?: string): void {
+    this.invalidate(entity, id);
   }
 
   // ---------------------------------------------------------------- 事件缓冲
@@ -286,6 +374,19 @@ export class WebRunner {
     const model = resolveEffectiveModel(this.store, row);
     const branch = row.gitMode === 'worktree' ? worktree?.branch ?? row.branch : await this.resolveLiveBranch(row);
     const prevModel: EffectiveModel | null = model;
+    let task: TaskStageInfo | null = null;
+    if (row.kind === 'task' && row.taskStatus) {
+      const board = row.boardId ? this.store.getBoardRow(row.boardId) : null;
+      const stage = board?.stages.find((s) => s.id === row.taskStatus);
+      task = {
+        status: row.taskStatus,
+        order: row.taskOrder ?? 0,
+        statusChangedAt: row.statusChangedAt ?? row.createdAt,
+        name: stage?.name ?? row.taskStatus,
+        color: stage?.color ?? '#6b7280',
+        kind: stage?.kind ?? 'custom',
+      };
+    }
     return {
       id: row.id,
       kind: row.kind,
@@ -309,14 +410,12 @@ export class WebRunner {
       model: prevModel
         ? { configId: prevModel.record.id, configName: prevModel.configName, model: prevModel.model, source: prevModel.source }
         : null,
-      task:
-        row.kind === 'task' && row.taskStatus
-          ? {
-              status: row.taskStatus,
-              order: row.taskOrder ?? 0,
-              statusChangedAt: row.statusChangedAt ?? row.createdAt,
-            }
-          : null,
+      boardId: row.boardId,
+      autoFlow: row.autoFlow,
+      parentTaskId: row.parentTaskId,
+      planStepId: row.planStepId,
+      task,
+      workflow: row.kind === 'task' ? summarizeWorkflow(this.store, row.id) : null,
       running: this.runs.has(row.id),
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
@@ -330,7 +429,7 @@ export class WebRunner {
     return this.sessionDetail(row);
   }
 
-  async listSessions(kind?: 'chat' | 'task', workspaceId?: string): Promise<SessionDetail[]> {
+  async listSessions(kind?: SessionKind, workspaceId?: string): Promise<SessionDetail[]> {
     const rows = this.store.listSessionRows(kind, workspaceId);
     const out: SessionDetail[] = [];
     for (const row of rows) out.push(await this.sessionDetail(row));
@@ -360,7 +459,15 @@ export class WebRunner {
 
   private async createSessionRow(
     kind: 'chat' | 'task',
-    opts: { workspaceId: unknown; agentId: unknown; title: unknown; description?: unknown; isolation?: unknown }
+    opts: {
+      workspaceId: unknown;
+      agentId: unknown;
+      title: unknown;
+      description?: unknown;
+      isolation?: unknown;
+      boardId?: unknown;
+      autoFlow?: unknown;
+    }
   ): Promise<SessionRow> {
     const workspaceId = typeof opts.workspaceId === 'string' ? opts.workspaceId.trim() : '';
     if (!workspaceId) throw new BadRequestError('请选择一个工作区');
@@ -375,6 +482,27 @@ export class WebRunner {
     if (title.length > MAX_TITLE_CHARS) throw new BadRequestError(`标题过长（最多 ${MAX_TITLE_CHARS} 字符）`);
     const description = typeof opts.description === 'string' ? opts.description : '';
     if (description.length > MAX_MESSAGE_CHARS) throw new BadRequestError('描述过长');
+
+    let board: Board | null = null;
+    let initialTaskStatus = 'discussion';
+    let autoFlow = false;
+    if (kind === 'task') {
+      const boards = this.store.listBoardRows();
+      if (boards.length === 0) throw new BadRequestError('尚未配置任何看板，请先在「看板」中创建或启用默认看板');
+      if (opts.boardId !== undefined && opts.boardId !== null && opts.boardId !== '') {
+        if (typeof opts.boardId !== 'string') throw new BadRequestError('boardId 必须是字符串');
+        board = this.store.getBoardRow(opts.boardId.trim());
+        if (!board) throw new BadRequestError('所选看板不存在');
+      } else {
+        board = boards.find((b) => b.isDefault) ?? boards[0];
+      }
+      if (!board.stages || board.stages.length === 0) throw new BadRequestError(`看板「${board.name}」尚未配置阶段`);
+      if (!board.agentIds.includes(agent.id)) {
+        throw new BadRequestError(`所选 Agent「${agent.name}」不在看板「${board.name}」的可用 Agent 列表中`);
+      }
+      initialTaskStatus = board.stages[0].id;
+      autoFlow = opts.autoFlow === undefined || opts.autoFlow === null ? !!board.autoFlow : !!opts.autoFlow;
+    }
 
     const wantIsolation = opts.isolation === undefined || opts.isolation === null ? true : !!opts.isolation;
     const git = await getGitInfo(ws.path, ws.baseBranch || null);
@@ -428,6 +556,10 @@ export class WebRunner {
       taskStatus: null,
       taskOrder: null,
       statusChangedAt: null,
+      boardId: board?.id ?? null,
+      autoFlow,
+      parentTaskId: null,
+      planStepId: null,
       createdAt: now,
       updatedAt: now,
       lastMessageAt: now,
@@ -435,8 +567,8 @@ export class WebRunner {
 
     try {
       if (kind === 'task') {
-        const order = this.store.nextTaskOrder('discussion');
-        row.taskStatus = 'discussion';
+        const order = this.store.nextTaskOrder(initialTaskStatus);
+        row.taskStatus = initialTaskStatus;
         row.taskOrder = order;
         row.statusChangedAt = now;
         this.store.createTask(row, now);
@@ -489,9 +621,27 @@ export class WebRunner {
       title,
       description,
       isolation: body?.isolation,
+      boardId: body?.boardId,
+      autoFlow: body?.autoFlow,
     });
     this.invalidate('tasks', row.id);
     this.invalidate('sessions', row.id);
+    if (row.autoFlow) {
+      let message: UiMessage | undefined;
+      if (description.trim()) {
+        message = this.store.addMessage(row.id, { role: 'user', content: description });
+      }
+      // 异步启动自动流程，让创建接口立即返回并在看板/对话页展示任务
+      setImmediate(() => {
+        try {
+          this.onAutoFlowTask?.(row.id);
+        } catch {
+          /* 编排错误由编排器写入工作流状态 */
+        }
+      });
+      const view = await this.sessionDetail(this.store.getSessionRow(row.id) as SessionRow);
+      return { task: view, runId: null, message };
+    }
     if (description.trim()) {
       const sent = await this.sendMessage(row.id, description);
       const view = await this.sessionDetail(this.store.getSessionRow(row.id) as SessionRow);
@@ -516,8 +666,12 @@ export class WebRunner {
       patch.description = body.description;
     }
     if (body?.status !== undefined) {
-      if (typeof body.status !== 'string' || !(TASK_STATUSES as readonly string[]).includes(body.status)) {
-        throw new BadRequestError(`非法的任务状态：${String(body.status)}（允许值：${TASK_STATUSES.join('、')}）`);
+      const board = row.boardId ? this.store.getBoardRow(row.boardId) : null;
+      const allowed = board?.stages.map((s) => s.id) ?? [];
+      if (typeof body.status !== 'string' || !allowed.includes(body.status)) {
+        throw new BadRequestError(
+          `非法的任务阶段：${String(body.status)}${allowed.length ? `（该看板可用阶段：${allowed.join('、')}）` : '（任务所属看板不存在）'}`
+        );
       }
       patch.status = body.status as TaskStatus;
     }
@@ -535,6 +689,13 @@ export class WebRunner {
     }
     this.invalidate('tasks', id);
     this.invalidate('sessions', id);
+    if (patch.status !== undefined && next.taskStatus !== row.taskStatus) {
+      try {
+        this.onTaskStageChanged?.(id, row.taskStatus, next.taskStatus as string, next);
+      } catch {
+        /* 编排器回调失败不应让状态修改失败 */
+      }
+    }
     return this.sessionDetail(next);
   }
 
@@ -608,13 +769,27 @@ export class WebRunner {
 
   // ---------------------------------------------------------------- 消息与运行
 
-  private beginRun(row: SessionRow, runId: string, messageId: string): number {
+  private beginRun(row: SessionRow, runId: string, messageId: string, workflow?: WorkflowRunInfo): number {
     const controller = new AbortController();
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => {
       resolveDone = resolve;
     });
-    const run: RunState = { runId, controller, stopRequested: false, done, resolveDone };
+    let resolveOutcome!: (r: WorkflowTurnResult) => void;
+    const outcome = new Promise<WorkflowTurnResult>((resolve) => {
+      resolveOutcome = resolve;
+    });
+    const run: RunState = {
+      runId,
+      controller,
+      stopRequested: false,
+      done,
+      resolveDone,
+      outcome,
+      resolveOutcome,
+      workflow,
+      terminalToolSuccess: false,
+    };
     this.runs.set(row.id, run);
     this.store.updateSession(row.id, { updatedAt: Date.now() });
     this.emit(row.id, { type: 'run_start', runId, startedAt: Date.now(), messageId });
@@ -626,6 +801,87 @@ export class WebRunner {
       void this.executeRun(row.id, run);
     });
     return seq;
+  }
+
+  /**
+   * 为任务自动流程创建隐藏的步骤子会话（kind='step'）。与任务共享工作目录 / worktree，不出现在对话侧栏。
+   * 子会话模型留空以继承其执行 Agent 的模型配置。
+   */
+  async createWorkflowSession(
+    taskRow: SessionRow,
+    opts: { agentId: unknown; title: unknown; description?: unknown; planStepId?: string | null }
+  ): Promise<SessionRow> {
+    if (taskRow.kind !== 'task') throw new BadRequestError('只有任务会话可以创建流程子会话');
+    const agent = await this.resolveAgentForNewSession(opts.agentId);
+    let title = typeof opts.title === 'string' ? opts.title.trim() : '';
+    if (!title) title = '流程会话';
+    if (title.length > MAX_TITLE_CHARS) title = title.slice(0, MAX_TITLE_CHARS);
+    const description = typeof opts.description === 'string' ? opts.description.slice(0, MAX_MESSAGE_CHARS) : '';
+    const now = Date.now();
+    const id = randomUUID();
+    const row: SessionRow = {
+      id,
+      kind: 'step',
+      title,
+      description,
+      workspaceId: taskRow.workspaceId,
+      workspacePath: taskRow.workspacePath,
+      agentId: agent.id,
+      agentName: agent.name,
+      agentIcon: agent.icon,
+      agentColor: agent.color,
+      cwd: taskRow.cwd,
+      isolation: taskRow.isolation,
+      gitMode: taskRow.gitMode,
+      branch: taskRow.branch,
+      baseBranch: taskRow.baseBranch,
+      worktreeId: taskRow.worktreeId,
+      modelConfigId: null,
+      modelId: null,
+      taskStatus: taskRow.taskStatus,
+      taskOrder: null,
+      statusChangedAt: now,
+      boardId: taskRow.boardId,
+      autoFlow: false,
+      parentTaskId: taskRow.id,
+      planStepId: opts.planStepId ?? null,
+      createdAt: now,
+      updatedAt: now,
+      lastMessageAt: now,
+    };
+    try {
+      this.store.insertSession(row);
+    } catch (e) {
+      throw e;
+    }
+    const saved = this.store.getSessionRow(id);
+    if (!saved) throw new HttpError(500, '创建流程子会话失败');
+    return saved;
+  }
+
+  /**
+   * 编排器专用：向隐藏子会话追加一条用户消息并启动运行，返回可等待本轮结束的结果。
+   * 不经过 sendMessage 的 busy 校验（同一任务由编排器串行调度）。
+   */
+  async runWorkflowTurn(
+    sessionId: string,
+    content: string,
+    wf: WorkflowRunInfo
+  ): Promise<{ runId: string; result: Promise<WorkflowTurnResult> }> {
+    const row = this.store.getSessionRow(sessionId);
+    if (!row) throw new NotFoundError('流程会话不存在');
+    if (row.kind !== 'step') throw new BadRequestError('流程运行只能在隐藏步骤会话中进行');
+    if (this.runs.has(sessionId)) throw new ConflictError('该流程子会话正在执行');
+    const text = content.trim();
+    if (!text) throw new BadRequestError('流程消息不能为空');
+    if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError('流程消息过长');
+    this.precheckRunnable(row);
+    const runId = randomUUID();
+    const message = this.store.addMessage(sessionId, { role: 'user', content: text });
+    this.beginRun(row, runId, message.id, wf);
+    const run = this.runs.get(sessionId);
+    if (!run) throw new HttpError(500, '启动流程运行失败');
+    return { runId, result: run.outcome };
   }
 
   private precheckRunnable(row: SessionRow): void {
@@ -647,6 +903,9 @@ export class WebRunner {
     if (this.runs.has(sessionId)) {
       throw new ConflictError('当前会话正在执行，请等待完成或先停止生成');
     }
+    if (row.kind === 'task' && this.isTaskBusy?.(row.id)) {
+      throw new ConflictError('任务正在自动流转中，请等待当前阶段完成或先暂停工作流，再继续在对话中沟通');
+    }
     if (typeof content !== 'string') throw new BadRequestError('消息内容必须是字符串');
     const text = content.trim();
     if (!text) throw new BadRequestError('消息内容不能为空');
@@ -663,6 +922,9 @@ export class WebRunner {
     if (!row) throw new NotFoundError('会话不存在');
     if (this.runs.has(sessionId)) {
       throw new ConflictError('当前会话正在执行，请等待完成或先停止生成');
+    }
+    if (row.kind === 'task' && this.isTaskBusy?.(row.id)) {
+      throw new ConflictError('任务正在自动流转中，请等待当前阶段完成或先暂停工作流，再继续在对话中沟通');
     }
     let messages = this.store.listMessages(sessionId);
     let lastUser: UiMessage | null = null;
@@ -721,10 +983,34 @@ export class WebRunner {
 
   // ---------------------------------------------------------------- 工具
 
-  private async buildToolset(row: SessionRow, agent: Agent): Promise<Toolset> {
+  private async buildToolset(
+    row: SessionRow,
+    agent: Agent,
+    workflow: WorkflowRunInfo | null = null,
+    runId = ''
+  ): Promise<Toolset> {
     const all = listSkills(this.store);
     const skills = assignedEffectiveSkills(this.store, row.cwd, all, agent.skillIds || []);
     const defs: FunctionToolDef[] = builtinToolDefs(skills);
+    let workflowRuntime: WorkflowToolRuntime | null = null;
+    if (workflow && this.workflowHooks) {
+      const hooks = this.workflowHooks;
+      const base: WorkflowHookContext = {
+        taskId: workflow.taskId,
+        runId,
+        agentId: row.agentId,
+        stageId: workflow.stageId,
+        stepId: workflow.stepId,
+      };
+      workflowRuntime = {
+        ...base,
+        mode: workflow.mode,
+        submitPlan: (args) => hooks.submitPlan(base, args),
+        reportReview: (args) => hooks.reportReview(base, args),
+        saveArtifact: (args) => hooks.saveArtifact(base, args),
+      };
+      defs.push(...workflowToolDefs(workflow.mode));
+    }
     const mcpMap = new Map<string, { serverId: string; toolName: string }>();
     const used = new Set<string>(defs.map((d) => d.function.name));
     const runtimes = this.mcp.getEnabledRuntimeTools();
@@ -759,7 +1045,7 @@ export class WebRunner {
         });
       }
     }
-    return { defs, mcpMap, skills };
+    return { defs, mcpMap, skills, workflow: workflowRuntime };
   }
 
   private async buildSystemPrompt(row: SessionRow, agent: Agent, toolset: Toolset): Promise<string> {
@@ -794,6 +1080,12 @@ export class WebRunner {
     } else {
       parts.push('## 可用 Skills\n当前没有分配可用的 Skills。若用户提到某个 skill 而这里未列出，说明它未启用或未分配给当前 Agent，请如实告知用户。');
     }
+    if (toolset.workflow) {
+      const wfTools = toolset.defs.map((d) => d.function.name).filter((n) => ['submit_plan', 'report_review', 'save_artifact'].includes(n));
+      parts.push(
+        `## 任务协作工作流\n当前是看板任务的自动流程运行（模式：${toolset.workflow.mode}）。可用编排工具：${wfTools.join('、')}。\n- 你是流程中的一个执行角色：规划阶段由总控助手调用 submit_plan 提交可执行步骤；执行阶段按分配到的单个步骤完成工作；验收阶段由验收 Agent 调用 report_review 给出结论。\n- 调用 submit_plan 或 report_review 成功后本轮会立即结束，不要在这些工具之后继续输出或调用其他工具。\n- save_artifact 用于保存值得留存的正式产物，不用于记录临时进度。\n- 不要提交或推送 Git，除非用户明确要求；文件修改留在当前任务工作目录内。\n- 完成时用简洁中文总结做了什么、验证结果与遗留问题。`
+      );
+    }
     const mcpTools = toolset.defs.filter((d) => d.function.name.startsWith('mcp__')).map((d) => `- ${d.function.name}`);
     const otherTools = toolset.defs.filter((d) => !d.function.name.startsWith('mcp__')).map((d) => `- ${d.function.name}`);
     parts.push(
@@ -809,7 +1101,8 @@ export class WebRunner {
     toolCall: { id: string; name: string; arguments: string },
     argText: string,
     toolset: Toolset,
-    signal: AbortSignal
+    signal: AbortSignal,
+    run?: RunState
   ): Promise<{ success: boolean; result?: string; error?: string }> {
     const name = toolCall.name;
     const target = toolset.mcpMap.get(name);
@@ -830,7 +1123,12 @@ export class WebRunner {
     if (signal.aborted) return { success: false, error: '已停止生成' };
     try {
       if (isBuiltin) {
-        const result = await executeBuiltinTool(name, args, { cwd: row.cwd, signal, skills: toolset.skills });
+        const result = await executeBuiltinTool(name, args, {
+          cwd: row.cwd,
+          signal,
+          skills: toolset.skills,
+          workflow: toolset.workflow ?? undefined,
+        });
         if (name === 'load_skill' && result.success && typeof args.skillId === 'string') {
           const skill = toolset.skills.find((s) => s.id === args.skillId);
           if (skill) {
@@ -841,6 +1139,9 @@ export class WebRunner {
               // 统计失败不应影响工具结果
             }
           }
+        }
+        if (result.success && run && (name === 'submit_plan' || name === 'report_review')) {
+          run.terminalToolSuccess = true;
         }
         return result;
       }
@@ -884,7 +1185,14 @@ export class WebRunner {
         maxTokens: provider.maxTokens,
         sessionId: row.id,
       });
-      const toolset = await this.buildToolset(row, agent);
+      const wf: WorkflowRunInfo | null =
+        run.workflow ??
+        (row.kind === 'task'
+          ? { mode: 'chat', taskId: row.id, stageId: row.taskStatus, stepId: null }
+          : row.kind === 'step' && row.parentTaskId
+          ? { mode: 'step', taskId: row.parentTaskId, stageId: row.taskStatus, stepId: row.planStepId }
+          : null);
+      const toolset = await this.buildToolset(row, agent, wf, run.runId);
       const systemPrompt = await this.buildSystemPrompt(row, agent, toolset);
 
       const messages: any[] = [{ role: 'system', content: systemPrompt }];
@@ -1049,7 +1357,7 @@ export class WebRunner {
             toolCall: { id: tc.id, name: tc.name, arguments: tc.arguments },
           });
           const started = Date.now();
-          const res = await this.executeOneTool(row, tc, tc.arguments, toolset, signal);
+          const res = await this.executeOneTool(row, tc, tc.arguments, toolset, signal, run);
           const durationMs = Date.now() - started;
           const display = res.success
             ? res.result ?? ''
@@ -1121,6 +1429,12 @@ export class WebRunner {
           finalEmitted = true;
           break;
         }
+        if (run.terminalToolSuccess) {
+          // 已提交结构性交付物（计划 / 验收结论）：立即结束本轮，后续由编排器接管
+          status = 'completed';
+          finalEmitted = true;
+          break;
+        }
         if (iteration === MAX_ITERATIONS) {
           const msg = `已达到单次执行的最大推理轮数（${MAX_ITERATIONS} 轮），本次执行已自动停止。你可以发送「继续」或重新描述剩余工作来接着处理。`;
           this.store.addMessage(sessionId, { role: 'error', content: msg, isError: true, runId: run.runId });
@@ -1167,6 +1481,11 @@ export class WebRunner {
       this.invalidate('sessions', sessionId);
       try {
         if (this.store.getSessionRow(sessionId)?.kind === 'task') this.invalidate('tasks', sessionId);
+      } catch {
+        /* ignore */
+      }
+      try {
+        run.resolveOutcome({ status, error: errorText });
       } catch {
         /* ignore */
       }

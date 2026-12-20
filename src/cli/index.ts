@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import 'dotenv/config';
 import { StarUpCore } from '../index';
 import { TerminalChat } from './TerminalChat';
 

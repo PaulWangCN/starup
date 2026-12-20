@@ -22,7 +22,7 @@ import { Button, ConfirmDialog, ErrorBanner, IconButton, Input, Modal, Spinner }
 import { useProviders } from '../hooks/useProviders';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
-import { relativeTime, statusLabel } from '../lib/format';
+import { relativeTime } from '../lib/format';
 import { navigate } from '../router';
 
 interface SessionGroup {
@@ -412,7 +412,13 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                           const active = sessionId === s.id;
                           const isTask = s.kind === 'task';
                           const taskStatus = isTask && s.task ? s.task.status : null;
-                          const taskMeta = taskStatus ? TASK_STATUS_MAP[taskStatus] : null;
+                          const taskMeta =
+                            taskStatus && s.task
+                              ? {
+                                  label: s.task.name || TASK_STATUS_MAP[taskStatus]?.label || taskStatus,
+                                  color: s.task.color || TASK_STATUS_MAP[taskStatus]?.color || 'var(--text-3)',
+                                }
+                              : null;
                           const noun = isTask ? '任务' : '对话';
                           return (
                             <div key={s.id} className={cx('session-row', active && 'is-active')}>
@@ -453,7 +459,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                                         style={{ background: taskMeta.color }}
                                         aria-hidden="true"
                                       />
-                                      {statusLabel(taskStatus)}
+                                      {taskMeta.label}
                                     </span>
                                   )}
                                   {s.running && (

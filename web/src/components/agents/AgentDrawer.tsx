@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Check, Cpu, Globe2, Info, Sparkles } from 'lucide-react';
+import { AlertTriangle, Check, Cpu, Globe2, Info, RotateCcw, Sparkles } from 'lucide-react';
 import { api, errMsg, type AgentPayload } from '../../api';
-import type { Agent, McpServer, ProvidersResponse, Skill } from '../../types';
+import type { Agent, AgentRoleTemplate, McpServer, ProvidersResponse, Skill } from '../../types';
 import { useToast } from '../ToastProvider';
-import { Badge, Button, Drawer, Field, Input, Select, Switch, Textarea } from '../ui';
+import { Badge, Button, ConfirmDialog, Drawer, Field, Input, Select, Switch, Textarea } from '../ui';
 import { cx } from '../../lib/cx';
 
 export const AGENT_ICON_PRESETS = ['🤖', '🧭', '🛠️', '🔬', '✍️', '📊', '🧪', '🎯'];
@@ -72,9 +72,39 @@ export function AgentDrawer({
   const [nameError, setNameError] = useState<string | undefined>();
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [templates, setTemplates] = useState<AgentRoleTemplate[]>([]);
+  const [templatesLoading, setTemplatesLoading] = useState(false);
+  const [templatesError, setTemplatesError] = useState<string | null>(null);
+  const [appliedTemplate, setAppliedTemplate] = useState<string | null>(null);
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
 
   const providersList = providers?.providers ?? [];
   const selectedConfig = providersList.find((p) => p.id === modelConfigId) ?? null;
+
+  // 新建时加载内置角色模板（来自后端 /agent-templates）
+  useEffect(() => {
+    if (!open || agent) return;
+    let alive = true;
+    setTemplatesLoading(true);
+    setTemplatesError(null);
+    api
+      .listAgentTemplates()
+      .then((res) => {
+        if (!alive) return;
+        setTemplates(res.templates);
+        setTemplatesLoading(false);
+      })
+      .catch((e) => {
+        if (!alive) return;
+        setTemplatesError(errMsg(e, '加载角色模板失败'));
+        setTemplatesLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open, agent]);
 
   // 打开时初始化 / 切换编辑对象
   useEffect(() => {
@@ -116,10 +146,13 @@ export function AgentDrawer({
       setSelectedSkillIds([]);
       setSelectedMcpIds([]);
       setSkillsDirty(false);
+      setAppliedTemplate(null);
     }
     setNameError(undefined);
     setFormError(null);
     setSaving(false);
+    setResetOpen(false);
+    setResetError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, agent]);
 
@@ -175,6 +208,46 @@ export function AgentDrawer({
   const clearSkills = () => {
     setSkillsDirty(true);
     setSelectedSkillIds([]);
+  };
+
+  const applyTemplate = (tpl: AgentRoleTemplate) => {
+    setName(tpl.name);
+    setIconDraft(tpl.icon || '🤖');
+    setColor(tpl.color || '#6c8cff');
+    setDescription(tpl.description || '');
+    setSystemPrompt(tpl.systemPrompt || '');
+    setAppliedTemplate(tpl.key);
+    setNameError(undefined);
+    if (tpl.suggestedSkillIds && tpl.suggestedSkillIds.length > 0) {
+      const enabledNormal = new Set(skills.filter((s) => s.enabled && s.scope !== 'public').map((s) => s.id));
+      setSelectedSkillIds(tpl.suggestedSkillIds.filter((id) => enabledNormal.has(id)));
+      setSkillsDirty(true);
+    }
+  };
+
+  const resetBuiltin = async () => {
+    if (!agent || resetting) return;
+    setResetting(true);
+    setResetError(null);
+    try {
+      const res = await api.resetAgent(agent.id);
+      const a = res.agent;
+      setName(a.name);
+      setIconDraft(a.icon || '🤖');
+      setColor(a.color || '#6c8cff');
+      setDescription(a.description ?? '');
+      setSystemPrompt(a.systemPrompt ?? '');
+      setEnabled(a.enabled);
+      toast.success(`已恢复「${a.name}」的默认人设`);
+      onSaved(a, false);
+      setResetOpen(false);
+    } catch (e) {
+      const msg = errMsg(e, '重置内置角色失败');
+      setResetError(msg);
+      toast.error(msg);
+    } finally {
+      setResetting(false);
+    }
   };
 
   const toggleMcp = (id: string) => {
@@ -254,8 +327,24 @@ export function AgentDrawer({
   const footer = (
     <>
       <span className="drawer-foot-note">
-        {agent ? `会话引用 ${agent.sessionCount ?? 0} 个` : '保存后即可在新建对话 / 任务时选择'}
+        {agent
+          ? `${agent.builtin ? '系统内置角色' : '自定义角色'} · 会话引用 ${agent.sessionCount ?? 0} 个`
+          : '保存后即可在新建对话 / 任务时选择'}
       </span>
+      {agent?.builtin && (
+        <Button
+          variant="ghost"
+          icon={<RotateCcw size={14} />}
+          onClick={() => {
+            setResetError(null);
+            setResetOpen(true);
+          }}
+          disabled={saving || resetting}
+          title="恢复默认人设（提示词、名称、描述、图标与颜色）；保留模型、Skills、MCP 配置"
+        >
+          重置为默认
+        </Button>
+      )}
       <Button variant="secondary" onClick={onClose} disabled={saving}>
         取消
       </Button>
@@ -266,6 +355,7 @@ export function AgentDrawer({
   );
 
   return (
+    <>
     <Drawer
       open={open}
       onClose={() => {
@@ -282,6 +372,74 @@ export function AgentDrawer({
       ariaLabel={isEdit ? '编辑 Agent' : '新建 Agent'}
     >
       <div className="form-stack">
+        {isEdit && agent?.builtin && (
+          <div className="agent-builtin-note" role="note">
+            <Badge variant="accent" dot>
+              内置角色{agent.roleKey ? ` · ${agent.roleKey}` : ''}
+            </Badge>
+            <span>
+              这是系统内置研发角色模板的实例：可编辑、停用或重置，不能删除；看板和自动编排可以直接引用它。
+            </span>
+          </div>
+        )}
+
+        {!isEdit && (
+          <div className="agent-template-picker" aria-label="从内置角色模板开始">
+            <div className="agent-template-head">
+              <div>
+                <div className="agent-template-title">
+                  <Sparkles size={14} aria-hidden="true" /> 从角色模板开始
+                </div>
+                <div className="agent-template-sub">
+                  选择预设角色自动填入名称、图标、颜色、描述与系统提示词；之后仍可自由修改。
+                </div>
+              </div>
+              {appliedTemplate && (
+                <button type="button" className="link-btn" onClick={() => setAppliedTemplate(null)}>
+                  已应用模板 · 清除标记
+                </button>
+              )}
+            </div>
+            {templatesError ? (
+              <div className="inline-error" role="alert">
+                <AlertTriangle size={13} aria-hidden="true" />
+                <span>{templatesError}</span>
+              </div>
+            ) : templatesLoading && templates.length === 0 ? (
+              <div className="pick-loading">正在加载角色模板…</div>
+            ) : (
+              <div className="agent-template-grid" role="group" aria-label="内置角色模板">
+                {templates.map((tpl) => {
+                  const active = appliedTemplate === tpl.key;
+                  return (
+                    <button
+                      key={tpl.key}
+                      type="button"
+                      className={cx('agent-template-card', active && 'is-active')}
+                      aria-pressed={active}
+                      title={`${tpl.name} · ${tpl.title} — ${tpl.description}`}
+                      onClick={() => applyTemplate(tpl)}
+                    >
+                      <span
+                        className="agent-template-icon"
+                        style={{ background: `${tpl.color}26`, borderColor: `${tpl.color}55` }}
+                        aria-hidden="true"
+                      >
+                        {tpl.icon}
+                      </span>
+                      <span className="agent-template-main">
+                        <span className="agent-template-name">{tpl.name}</span>
+                        <span className="agent-template-role">{tpl.title}</span>
+                      </span>
+                      {active && <Check size={14} className="agent-template-check" aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* 名称 + 启用 */}
         <div className="field-row-2">
           <Field label="名称" htmlFor="ag-name" required error={nameError}>
@@ -693,5 +851,21 @@ export function AgentDrawer({
         )}
       </div>
     </Drawer>
+    <ConfirmDialog
+      open={resetOpen}
+      title={agent ? `重置内置角色「${agent.name}」？` : '重置内置角色？'}
+      description="将把名称、描述、图标、颜色与系统提示词恢复为内置默认值；你的模型、Skills 与 MCP 选择会保留，已保存的手工修改会被覆盖。"
+      confirmLabel="重置为默认"
+      danger
+      loading={resetting}
+      error={resetError}
+      onConfirm={() => void resetBuiltin()}
+      onClose={() => {
+        if (resetting) return;
+        setResetOpen(false);
+        setResetError(null);
+      }}
+    />
+    </>
   );
 }

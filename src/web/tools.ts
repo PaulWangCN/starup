@@ -8,6 +8,22 @@ export interface ToolRunContext {
   signal?: AbortSignal;
   /** 当前 Agent 实际可用的 skills（全局启用 ∩ agent 已分配）。 */
   skills?: Skill[];
+  /** 任务编排运行时的回调；仅由 WorkflowOrchestrator 注入，普通对话/步骤调用不暴露编排工具。 */
+  workflow?: WorkflowToolRuntime;
+}
+
+export type WorkflowToolMode = 'chat' | 'plan' | 'step' | 'review';
+
+export interface WorkflowToolRuntime {
+  taskId: string;
+  runId: string;
+  agentId: string;
+  stageId: string | null;
+  stepId: string | null;
+  mode: WorkflowToolMode;
+  submitPlan?: (args: any) => ToolExecutionResult;
+  reportReview?: (args: any) => ToolExecutionResult;
+  saveArtifact?: (args: any) => ToolExecutionResult;
 }
 
 export interface ToolExecutionResult {
@@ -687,12 +703,118 @@ export function builtinToolDefs(skills: Skill[]): FunctionToolDef[] {
 }
 
 export function isBuiltinToolName(name: string): boolean {
-  return ['read_file', 'write_file', 'edit_file', 'list_dir', 'grep_search', 'exec_command', 'fetch_url', 'load_skill'].includes(name);
+  return [
+    'read_file',
+    'write_file',
+    'edit_file',
+    'list_dir',
+    'grep_search',
+    'exec_command',
+    'fetch_url',
+    'load_skill',
+    'submit_plan',
+    'report_review',
+    'save_artifact',
+  ].includes(name);
+}
+
+/** 任务编排工具：由运行模式决定暴露哪些；普通对话会话不调用此函数。 */
+export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
+  const defs: FunctionToolDef[] = [];
+  if (mode === 'plan') {
+    defs.push({
+      type: 'function',
+      function: {
+        name: 'submit_plan',
+        description:
+          '提交任务执行计划并立即结束本轮规划。这是规划阶段唯一的结构化交付物：先调研工作区与需求，再把计划拆成有依赖关系的可执行步骤。每个步骤必须指定看板中的负责 Agent；复杂任务请拆成多个有依赖步骤，不要只交一个笼统步骤。提交后由总控驱动各步骤执行。',
+        parameters: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string', description: '整体方案、阶段划分、验收思路与风险（中文，Markdown）' },
+            steps: {
+              type: 'array',
+              minItems: 1,
+              description: '按执行顺序排列的步骤；步骤 ID 由系统按顺序生成（step-1、step-2…），dependsOn 可引用前置步骤的 1 起始序号或 step-N ID',
+              items: {
+                type: 'object',
+                properties: {
+                  title: { type: 'string', description: '步骤标题（简短）' },
+                  description: { type: 'string', description: '步骤背景与目标' },
+                  instruction: { type: 'string', description: '发给负责 Agent 的完整、可独立执行的指令（含要修改的文件/模块、约束、自测方式）' },
+                  agentId: { type: 'string', description: '负责此步骤的 Agent id，必须来自看板可用 Agent 列表' },
+                  dependsOn: {
+                    type: 'array',
+                    items: { type: 'string' },
+                    description: '依赖的前置步骤 ID（step-N）或 1 起始序号；无依赖可省略',
+                  },
+                  acceptance: { type: 'array', items: { type: 'string' }, description: '验收要点/完成标准' },
+                },
+                required: ['title', 'instruction', 'agentId'],
+              },
+            },
+          },
+          required: ['summary', 'steps'],
+        },
+      },
+    });
+  }
+  if (mode === 'review') {
+    defs.push({
+      type: 'function',
+      function: {
+        name: 'report_review',
+        description:
+          '提交本阶段的验收结论并立即结束本轮验收。passed=true 仅在证据充分且验收标准全部满足时使用；不通过时在 issues 列明具体问题与修复方向。不要修改业务代码来完成验收。',
+        parameters: {
+          type: 'object',
+          properties: {
+            passed: { type: 'boolean', description: '是否通过验收' },
+            summary: { type: 'string', description: '验收过程、核对证据与总体结论' },
+            issues: { type: 'array', items: { type: 'string' }, description: '未通过时的具体问题清单（通过时可省略）' },
+          },
+          required: ['passed', 'summary'],
+        },
+      },
+    });
+  }
+  if (mode === 'chat' || mode === 'plan' || mode === 'step' || mode === 'review') {
+    defs.push({
+      type: 'function',
+      function: {
+        name: 'save_artifact',
+        description:
+          '把本任务值得长期保留的产物写入任务档案（如调研结论、设计文档、测试报告、代码片段说明），可在后置步骤与验收阶段复用，并展示在看板任务详情中。参数必须完整；不要用它记录临时进度。',
+        parameters: {
+          type: 'object',
+          properties: {
+            type: { type: 'string', enum: ['note', 'doc', 'test', 'code'], description: '产物类型' },
+            title: { type: 'string', description: '产物标题' },
+            content: { type: 'string', description: '产物内容（Markdown 或代码/报告正文）' },
+          },
+          required: ['type', 'title', 'content'],
+        },
+      },
+    });
+  }
+  return defs;
 }
 
 /** 执行内置工具；所有异常都转为失败结果，不向调用方抛出。 */
 export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunContext): Promise<ToolExecutionResult> {
   try {
+    if (name === 'submit_plan') {
+      if (!ctx.workflow?.submitPlan) return { success: false, error: '当前运行不支持 submit_plan（仅任务规划阶段可用）' };
+      return ctx.workflow.submitPlan(args);
+    }
+    if (name === 'report_review') {
+      if (!ctx.workflow?.reportReview) return { success: false, error: '当前运行不支持 report_review（仅任务验收阶段可用）' };
+      return ctx.workflow.reportReview(args);
+    }
+    if (name === 'save_artifact') {
+      if (!ctx.workflow?.saveArtifact) return { success: false, error: '当前运行不支持 save_artifact（仅任务流程可用）' };
+      return ctx.workflow.saveArtifact(args);
+    }
     switch (name) {
       case 'read_file':
         return doReadFile(args, ctx);

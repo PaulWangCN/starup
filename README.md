@@ -1,6 +1,6 @@
 # StarUp
 
-StarUp 是一个在本机运行的 AI 编程与任务工作台。Agent 在指定的工作区中读写文件、执行命令、按需加载 Skills 并调用 MCP 工具；你可以通过 Web 控制台管理对话、看板任务、Agent、模型、Skills 和 MCP，也可以在终端中使用交互式 CLI。
+StarUp 是一个在本机运行的 AI 编程与多 Agent 任务工作台。Agent 在指定的工作区中读写文件、执行命令、按需加载 Skills 并调用 MCP 工具；你可以通过 Web 控制台管理对话、多阶段看板、Agent、模型、Skills 和 MCP，也可以让看板总控把任务自动拆解为计划并分派给不同角色执行、验收；终端中仍可使用交互式 CLI。
 
 - **Web 控制台**：`http://127.0.0.1:3200`（默认）
 - **交互式 CLI**：`npm run chat`
@@ -13,10 +13,7 @@ StarUp 是一个在本机运行的 AI 编程与任务工作台。Agent 在指定
 ```bash
 npm install
 
-# 可选：准备环境变量文件，也可以启动后直接在「模型」页配置
-# 复制 .env.example 为 .env 并填入实际值
-
-# 构建前后端并启动 Web 控制台
+# 构建前后端并启动 Web 控制台（首次启动会初始化默认看板与内置角色）
 npm run web
 ```
 
@@ -24,8 +21,8 @@ npm run web
 
 1. 在「模型」页添加 DeepSeek 或 OpenCode Go 配置，测试连接、获取模型并设为默认。
 2. 在「对话」或「看板」中添加一个工作区目录。
-3. 在「Agent」页选择性地创建 Agent，配置提示词、Skills 与 MCP。
-4. 新建对话或看板任务，让 Agent 开始工作。
+3. 在「Agent」页直接使用内置角色（总控、产品、架构、前后端、测试、安全等），或通过角色模板创建自定义 Agent，配置提示词、Skills 与 MCP。
+4. 新建对话，或到「看板」创建任务：选择看板、Agent、工作区与 Git 模式；开启自动流转后，总控会规划并协调各角色完成执行与验收。
 
 ## Web 控制台
 
@@ -33,7 +30,7 @@ npm run web
 
 ### 对话
 
-- 所有已登记的工作区都会显示在左侧目录列表中（包括暂无会话的空目录，显示「暂无会话」），每个目录下展开显示对应会话。看板任务会话也会出现在所属工作区下，并带有「任务」标识、看板状态与运行状态；对话页的普通会话与任务会话共用这里的目录分组，点击任意会话即可进入对话。可以新建、重命名、删除会话，并按标题搜索。
+- 所有已登记的工作区都会显示在左侧目录列表中（包括暂无会话的空目录，显示「暂无会话」），每个目录下展开显示对应会话。看板任务会话也会出现在所属工作区下，并带有「任务」标识、看板状态与运行状态；自动流程产生的规划、步骤与验收子会话同样归组显示在对应工作区下。对话页的普通会话、任务会话与流程子会话共用这里的目录分组，点击任意会话即可进入对话。可以新建、重命名、删除会话，并按标题搜索。
 - 新建对话时选择工作区、Agent 与 Git 模式。工作区是 Git 仓库且已有提交时，默认创建独立 worktree；否则只能直接在工作区目录中运行。
 - 主区域流式显示回复，支持 Markdown 与代码高亮、可折叠的思考过程和工具调用卡片（工具名、参数、结果或错误），生成过程中可随时停止。
 - 对话顶部显示当前模型，可切换本会话使用的模型；右侧可展开上下文面板，查看模型来源、当前工作目录、分支、worktree 与隔离方式，并进行 Git 操作（见下文）。
@@ -41,13 +38,24 @@ npm run web
 
 ### 看板
 
-看板把任务按七个状态分列：**讨论中、待执行、执行中、待测试、测试中、已完成、已取消**。
+看板是可按项目或团队定制的多阶段任务流。可以创建多个看板并切换，其中一个作为默认看板；每个看板拥有独立的阶段、Agent 池、总控助手、自动流转策略与预算。
 
-- 新建任务时填写标题、可选的描述、Agent 与工作区，并选择 Git 模式。新任务从「讨论中」开始。
-- 任务本质上是一个绑定到工作区与 Agent 的会话。填写了描述时，创建后会把描述作为首条消息立即发给 Agent；描述留空则先创建一个空会话，稍后在任务抽屉里开始对话。
-- 点击卡片在右侧抽屉中继续沟通，不会离开看板；也可以跳到完整的对话页。两者读写的是同一个会话。
-- 拖动卡片可以调整状态和同列顺序，并记录状态变更历史。状态是人工标签，拖动本身不会启动或停止 AI，只有发送消息才会驱动 Agent 执行。
-- 删除任务只删除卡片、会话与消息记录，不会删除工作区文件、worktree 目录或分支。
+- 默认看板包含七个阶段：**讨论中 → 待执行 → 执行中 → 待测试 → 测试中 → 已完成 → 已取消**。阶段的名称、颜色、描述、负责 Agent 覆盖与自动流转开关都可以在「看板设置」中调整；必需阶段为讨论、规划（待执行）、执行、已完成、已取消，验收（待测试）与测试（测试中）各自最多一个且可以省略，阶段顺序固定遵循 `讨论 → 规划 → 执行 → [验收] → [测试] → 完成 → 取消` 的语义。
+- 新建任务时填写标题、可选描述，选择看板、Agent（不在看板 Agent 池中的 Agent 不可选）、工作区与 Git 模式；「开启自动流转」默认继承所选看板的 `autoFlow` 设置（内置默认看板默认关闭），也可以在创建前手动切换。新任务默认位于讨论中，从看板创建任务时不强制要求目录是 Git 仓库。
+- 任务本质上是一个绑定到工作区、Agent 与看板的会话。任务卡片显示 Agent、工作区、分支、阶段与工作流摘要；填写了描述时，关闭自动流转会立即把描述作为首条用户消息发送给 Agent 并开始对话，开启自动流转则记录为任务首条用户消息并交给总控编排。之后可在右侧任务抽屉中继续沟通或切到完整对话页，两者读写同一个会话，看板任务同样会出现在对话页对应工作区目录下。
+- 拖动卡片可以调整阶段与同列顺序，并记录状态变更历史。拖拽会同步给工作流：拖到已完成或已取消会结束/取消当前自动流程；拖到其他阶段会暂停正在运行的会话，并提示点击「继续」按新阶段执行。
+- 任务抽屉内的「工作流」区域展示流程状态、计划步骤（含依赖、步骤运行与重试）、Agent 手臂、运行记录、产出物与产出物统计，以及开始/重新开始、暂停、继续、重试失败步骤/重新规划、确认通过并继续、取消流程等操作；预算上限在「管理看板」中配置。
+- 删除任务只删除卡片、任务会话、流程子会话、计划与运行记录，不会自动删除工作区文件、worktree 目录或分支。
+
+### 多 Agent 自动编排
+
+- 每个看板有一个**总控助手**（默认 `builtin-assistant`）与一组可用 Agent。总控在规划阶段必须调用 `submit_plan` 产出计划：步骤包含标题、目标、执行 Agent、依赖关系与验收标准，步骤数量、每个步骤重试次数与整个任务的运行次数受看板预算（`maxSteps`、`maxAttempts`、`maxRuns`）约束。
+- 执行阶段由总控按依赖就绪顺序把每个步骤交给对应的专业 Agent。规划、每个步骤与每轮验收都在独立的流程子会话（`kind='step'`，绑定到任务工作区/独立 worktree）中运行，并使用对应 Agent 自己的系统提示词、模型覆盖、私有/公共 Skills 与 MCP 权限；这些子会话会显示在对话页对应工作区下，也可以从任务抽屉的流程面板跳转查看。
+- 执行完成后进入验收/测试阶段，由该阶段指定的负责 Agent（如「测试工程师」「安全工程师」；未指定时回退到看板总控助手）执行验收。验收 Agent 必须调用 `report_review` 给出通过或退回结论并附问题；未通过时任务留在当前阶段并暂停、保留问题清单，用户可继续沟通或修复后点击重试重新验收，也可以手动调整阶段。
+- 自动流转遇到门控阶段（`autoAdvance=false`）、步骤失败达到重试上限、运行预算耗尽或手动暂停/取消时会停下并记录原因，不会无限循环；`继续` 或 `重试` 会从计划恢复并重新处理失败步骤与验收。步骤 Agent 被删除、停用或移出看板 Agent 池时流程会安全暂停并报告。
+- 流程完成/取消后计划归档为只读历史；用户仍可在任务会话里继续对话。新增/删除看板、修改阶段或 Agent 池不会破坏已有任务的会话数据。
+- `submit_plan`、`report_review`、`save_artifact` 等自动编排工具只在看板工作流的对应运行会话中注入；普通对话与普通工作区会话的工具列表中不包含它们，模型也无法绕过看板的 Agent 池、预算或验收门控。
+- 对话页的新建普通会话不会被自动卷进看板流程；需要自动化时请在「看板」中创建任务。
 
 ### 工作区、Worktree 与 Git
 
@@ -63,7 +71,10 @@ npm run web
 
 ### Agent
 
-Agent 是可复用的配置模板，决定一次会话的身份、行为与能力边界：
+Agent 是可复用的配置模板，决定一次会话或工作流步骤的身份、行为与能力边界。系统首次启动会内置一组专业角色作为可编辑的 Agent：**总控助手、产品经理、架构师、前端工程师、后端工程师、测试工程师、安全工程师、文档工程师、运维工程师**；默认看板的 Agent 池包含全部内置角色，总控默认为总控助手，验收与测试阶段分别引用测试工程师与安全工程师。
+
+- 内置角色带「内置」标识，不能删除但可以编辑或停用；在 Agent 编辑抽屉中可一键「重置为默认模板」。同时提供角色模板卡片与「从模板创建」，新建的 Agent 是普通自定义 Agent。
+- 看板管理界面可以勾选看板可用的 Agent 池并指定总控；普通任务只能选择该看板池内且已启用的 Agent，停用/移出池后新建会话会被拒绝，进行中的步骤会安全失败并提示。
 
 | 字段 | 说明 |
 | --- | --- |
@@ -84,7 +95,7 @@ Agent 是可复用的配置模板，决定一次会话的身份、行为与能�
 - 每个厂家可保存多份配置。配置项包括 API Key、Base URL、默认模型、采样温度与最大输出 Token；可以测试连接、获取厂家模型目录，并切换当前配置使用的模型。
 - 可把某份配置设为**全局默认模型**（金色星标）。模型选择优先级为：会话指定 > Agent 指定 > 全局默认。也可以手动填写模型 ID。
 - API Key 保存在本机数据目录的 `web.db` 中；接口返回给前端的 Key 始终是掩码，不返回明文。
-- 首次启动且数据库尚无模型配置时，StarUp 会尝试导入 `.env` 中可识别的 DeepSeek 或 OpenCode Go 配置。之后以「模型」页管理的配置为准。
+- 模型配置**只**保存在 `web.db`，不再从 `.env` / 环境变量导入；CLI 也读取同一份数据库中的全局默认配置（调用方可通过代码显式传入配置，但环境变量不再是配置来源）。
 
 ### Skills
 
@@ -121,11 +132,11 @@ MCP 页面管理当前电脑上的 MCP 服务配置与运行状态：
 npm run chat
 ```
 
-编译后端后也可以运行 `node dist/cli/index.js`。CLI 启动时优先使用 `web.db` 中的全局默认模型配置；没有可用配置时回退到 `.env`。
+编译后端后也可以运行 `node dist/cli/index.js`。CLI 启动时读取 `web.db` 中的全局默认模型配置；没有可用配置时会在对话中提示先在 Web「模型」页设置，不再回退到 `.env`。
 
 CLI 提供与 Web 控制台独立的终端交互体验：
 
-- 基于 ReAct 循环的对话与工具调用，复杂任务会自动组建 Agent Team 协作处理。
+- 基于 ReAct 循环的对话与工具调用，复杂任务会通过 `DynamicAgentOrchestrator` 自动组建 Agent Team 协作处理（Web 会话不启用此机制，改由看板总控显式编排）。
 - 七层系统提示词：`AGENTS.md`、`SOUL.md`、`IDENTITY.md`、`USER.md`、工具清单、Skills 索引与运行时上下文，模板位于 `.starup/`。
 - 三层记忆：会话记忆 `.starup/session/memory.md`、按 user / feedback / project / reference 分类的持久记忆 `.starup/memory/<type>/*.md`，以及由 AutoDream 自动整合的 `.starup/memory/autodream/memory.json`。
 - 内置读写、搜索、命令执行、Git、项目理解、代码分析与重构、Web 请求、Skills 加载等工具（可通过 `/tools` 查看当前会话已注册的工具）。
@@ -155,22 +166,17 @@ Web 会话与 CLI 的提示词和记忆是分开的：Web 会话由 `src/web/run
 
 ### 环境变量
 
-在运行目录放置 `.env` 即可生效；`.env.example` 是带注释的完整模板。环境变量不会覆盖已经保存的 Web 模型配置（首次启动导入除外）。
+StarUp **不会**自动加载 `.env`，模型、Agent、Skills、MCP、看板等业务配置全部由 Web 控制台写入 `web.db`，不从环境变量读取。下列变量仅用于运行参数，通过操作系统环境或 `node --env-file=.env dist/web/cli.js`（Node 20+）注入；`.env.example` 是精简后的参考模板。
 
 | 变量 | 说明 | 默认值 |
 | --- | --- | --- |
 | `STARUP_WEB_PORT`（或 `PORT`） | Web 控制台监听端口 | `3200` |
 | `STARUP_WEB_HOST` | Web 控制台监听地址 | `127.0.0.1` |
 | `STARUP_DATA_DIR` | 本机数据目录，`web.db` 与默认 Skills 目录位于其中 | `./.starup` |
-| `LLM_PROVIDER` | CLI 模型厂家：`deepseek`、`opencode-go`、`openai`、`ollama` | `deepseek` |
-| `LLM_API_KEY` | 厂家 API Key | 无 |
-| `LLM_MODEL` | 默认模型 ID | `deepseek-chat`（Ollama 为 `llama3.2`） |
-| `LLM_BASE_URL` | 自定义 OpenAI 兼容接口地址 | 按厂家默认值 |
-| `LLM_TEMPERATURE` | 采样温度 | `0.7` |
-| `LLM_MAX_TOKENS` | 最大输出 Token | `8192` |
+| `OPENCODE_CONFIG` | 可选，OpenCode 配置文件路径，用于「从 OpenCode 导入」MCP | `~/.config/opencode/opencode.json` |
 | `LOG_LEVEL` | 日志级别：`debug`、`info`、`warn`、`error` | `info` |
 
-Ollama 本地运行的配置项（`OLLAMA_BASE_URL`、`OLLAMA_MODEL`）以及 Web 监听与数据目录变量见 `.env.example`。模板只保留源码实际读取的变量。
+源码还支持少量调试开关（`DISABLE_PROJECT_ANALYSIS`、`DISABLE_COMPACT`、`DISABLE_AUTO_COMPACT`、`STAR_UP_AUTO_COMPACT_WINDOW`），示例模板中有注释说明。已废弃的 `LLM_*`、`OLLAMA_*`、飞书/钉钉/Telegram/企业微信、gateway 与代理变量不再被任何代码读取，模型 API Key 请只在 Web「模型」页录入。本机 `.env` 已清理为仅含使用说明的注释文件。
 
 运行已构建的 Web 控制台时，也可以用命令行参数覆盖监听与数据目录：
 
@@ -184,7 +190,7 @@ node dist/web/cli.js --port 3210 --host 127.0.0.1 --data-dir D:\starup-data
 
 | 路径 | 内容 |
 | --- | --- |
-| `<数据目录>/web.db` | Web 控制台 SQLite 数据库：模型配置、Agent、工作区、会话与消息、看板与状态历史、Skills 启停 / 分类与调用次数统计、MCP 服务配置、worktree 记录与全局 worktree 根目录等 |
+| `<数据目录>/web.db` | Web 控制台 SQLite 数据库：模型配置、Agent（内置角色/模板）、工作区、会话与消息、看板与动态阶段、任务工作流计划/步骤/运行/产出物、状态历史、Skills 启停 / 分类与调用次数统计、MCP 服务配置、worktree 记录与全局 worktree 根目录等 |
 | `<数据目录>/skills/` | Web 控制台读取的 Skills 目录 |
 | `<数据目录>/starup.db` | CLI 会话与运行数据 |
 | `<数据目录>/memory/`、`session/` | CLI 的分层记忆与 AutoDream 数据 |
@@ -199,9 +205,9 @@ Worktree 根目录保存在 `web.db` 的设置中，不通过环境变量配置�
 StarUp 有两条相对独立的运行路径：Web 控制台使用 `src/web/` 中的服务端执行器，CLI 使用 `StarUpCore`。两者共享同一份模型配置（CLI 读取 `web.db` 的全局默认模型）。
 
 - **Web 前端**：`web/` 下的 React 19 + TypeScript 单页应用，由 Vite 构建到 `web/dist`，生产模式下由 Express 后端直接托管。页面、组件、主题令牌与手写样式都在该目录内，前后端通过 REST 与 SSE 通信。七个页面按路由懒加载，首屏只下载当前页面所需的代码；Markdown 渲染与代码高亮等重依赖留在对话页自己的异步 chunk 中。
-- **Web 后端**：`src/web/` 下的 Express 服务。`app.ts` 提供 REST 路由与 SSE 事件通道；`runner.ts` 负责会话执行循环、流式输出、工具调用、停止与重试、上下文压缩；`workspaces.ts` 管理 worktree 生命周期与 Git 操作；`providers.ts` 适配 DeepSeek 与 OpenCode Go；`mcp.ts` 管理 MCP 客户端；`store.ts` 用 better-sqlite3 持久化 `web.db`。
-- **Web 内置工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、`grep_search`、`exec_command`、`fetch_url`、`load_skill`。文件类工具解析到当前会话的工作目录内，并拒绝通过符号链接逃逸；`exec_command` 使用系统 shell 在会话工作目录中非交互执行命令；`fetch_url` 用于读取网页内容。除此之外，Agent 还可以调用分配给它的 MCP 工具。
-- **CLI 核心**：`src/index.ts` 的 `StarUpCore` 串联 `LLMService`、`SessionManager`、`ToolRegistry`、`SkillRegistry`、`MemoryManager` / AutoDream、`TaskScheduler`、`KairosEngine` 与 `DynamicAgentOrchestrator`。`src/core/` 下还包含上下文压缩、循环检测、提示词组装、会话持久化、指标与韧性组件等模块。已移除不再被 Web 或 CLI 引用的旧多厂家 Provider、意图路由、Agent Team / Subagent、LSP、代码审查与独立权限子系统，减少安装体积与启动时的模块加载。
+- **Web 后端**：`src/web/` 下的 Express 服务。`app.ts` 提供 REST 路由与 SSE 事件通道；`runner.ts` 负责会话执行循环、流式输出、工具调用、停止与重试、上下文压缩，以及看板流程使用的流程子会话；`boards.ts` 管理看板 CRUD、动态阶段校验、总控/预算与内置默认看板；`orchestrator.ts` 是 `WorkflowOrchestrator`：规划/步骤执行/验收汇报、失败重试、暂停恢复取消、阶段门控与预算控制；`roles.ts` 与 `seed.ts` 提供内置研发角色、模板与首次启动种子；`workspaces.ts` 管理 worktree 生命周期与 Git 操作；`providers.ts` 适配 DeepSeek 与 OpenCode Go；`mcp.ts` 管理 MCP 客户端；`store.ts` 用 better-sqlite3 持久化 `web.db`。
+- **Web 内置工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、`grep_search`、`exec_command`、`fetch_url`、`load_skill`；开启工作流后还会按模式向总控/执行/验收 Agent 追加 `submit_plan`、`save_artifact`、`report_review`。文件类工具解析到当前会话的工作目录内，并拒绝通过符号链接逃逸；`exec_command` 使用系统 shell 在会话工作目录中非交互执行命令；`fetch_url` 用于读取网页内容。除此之外，Agent 还可以调用分配给它的 MCP 工具。
+- **CLI 核心**：`src/index.ts` 的 `StarUpCore` 串联 `LLMService`、`SessionManager`、`ToolRegistry`、`SkillRegistry`、`MemoryManager` / AutoDream、`TaskScheduler`、`KairosEngine` 与 `DynamicAgentOrchestrator`（CLI 的 Agent Team 自动协作仍保留；Web 会话不使用它）。`src/core/` 下还包含上下文压缩、循环检测、提示词组装、会话持久化、指标与韧性组件等模块。已移除不再被引用的旧多厂家 Provider、意图路由、独立 LSP、代码审查与权限审批等冗余子系统，减少安装体积与启动时的模块加载。
 - **Git 与 worktree**：使用系统 `git` 命令。创建、合并与清理 worktree 通过 `git worktree`、`git merge --no-ff` 等命令完成；会话、消息与任务状态记录在 `web.db`，工作区文件与 Git 仓库本身不被复制进数据库。
 
 ## 目录结构
@@ -215,6 +221,10 @@ starup/
 │   │   ├── cli.ts              服务入口（--port / --host / --data-dir）
 │   │   ├── app.ts              REST 路由、SSE 与静态资源托管
 │   │   ├── runner.ts           会话执行、工具循环、流式事件、上下文管理
+│   │   ├── boards.ts           多阶段看板、阶段校验、总控/预算、默认看板
+│   │   ├── orchestrator.ts     多 Agent 工作流：规划、分派、验收、重试与门控
+│   │   ├── roles.ts            内置研发角色与角色模板
+│   │   ├── seed.ts             首次启动种子与默认看板
 │   │   ├── providers.ts        模型厂家配置、连通性测试、模型目录、默认模型解析
 │   │   ├── workspaces.ts       工作区、Git worktree、提交 / 合并 / 清理
 │   │   ├── agents.ts           Agent 模板校验与生命周期
@@ -274,7 +284,8 @@ Web 后端测试使用临时数据目录与临时仓库，不调用真实大模�
 - **仅本机使用**：Web 控制台默认只监听 `127.0.0.1`，没有登录或权限校验，面向本机单用户。不要把它直接暴露到公网或不受信任的网络；如需远程访问，请自行在网络层增加认证与访问控制。
 - **全自动执行**：Web 会话中的工具调用没有人工审批，也没有按命令配置的禁止清单。Git 命令对 Agent 完全开放：`push`、`reset --hard`、`clean -f`、`rebase`、`branch -D`、`merge`、`worktree` 等都可以由模型在任务需要时执行，没有工具层拦截。系统提示词只要求模型谨慎评估影响、不执行破坏整台电脑的操作，这不构成强制隔离。
 - **信任边界**：文件类内置工具限制在当前会话工作目录内，但 `exec_command` 可以运行任意 shell 命令，`fetch_url` 与 MCP 工具可以访问网络或本机服务。请只在可信项目中使用，审慎选择 Agent 提示词、工作区与 MCP 服务，并自行备份重要数据。
-- **密钥**：模型 API Key 保存在本机 `web.db`（若通过 `.env` 配置则也存在于 `.env`）。`.env` 与 `.starup/` 已被 Git 忽略，请勿提交或分享；界面会掩码显示 Key，但本机数据文件本身未做加密，请注意本机账户与磁盘安全。
+- **密钥**：模型 API Key 只保存在本机 `web.db` 中，不再由 `.env` 提供。`.env` 与 `.starup/` 已被 Git 忽略，请勿提交或分享；界面会掩码显示 Key，但本机数据文件本身未做加密，请注意本机账户与磁盘安全。
+- **自动化权限**：工作流步骤 Agent 与普通 Web 会话共享同样的全自动工具权限，没有逐命令审批；计划步骤数量、重试次数与运行次数上限可缓和失控循环，但看板与总控的提示词不是安全沙箱。请只在自己的可信工作区中使用，并保持重要数据备份。
 
 ## 许可证
 

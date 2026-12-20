@@ -133,6 +133,8 @@ export function statusLabel(status: TaskStatus): string {
       return '已完成';
     case 'cancelled':
       return '已取消';
+    default:
+      return status || '未知阶段';
   }
 }
 

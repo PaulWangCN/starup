@@ -75,57 +75,49 @@ export class StarUpCore {
     this.scheduler = taskScheduler;
     this.kairosEngine = kairosEngine;
 
-    const llmProvider = (process.env.LLM_PROVIDER as any) || 'deepseek';
-    
-    // Ollama 使用本地默认配置
-    const isOllama = llmProvider === 'ollama';
-    const defaultModel = isOllama ? 'llama3.2' : 'deepseek-chat';
-    const defaultBaseUrl = isOllama ? 'http://localhost:11434/api/chat' : undefined;
-    
-    const llmModel = process.env.LLM_MODEL || process.env.OLLAMA_MODEL || defaultModel;
-
-    // Web 控制台保存的默认模型配置对 CLI 同样生效（唯一事实来源在 .starup/web.db）。
+    // 模型配置的唯一事实来源是 SQLite（Web 控制台「模型」页维护的默认配置与默认模型）；
+    // CLI 与 Web 共享同一份配置，不再从环境变量/.env 读取模型与密钥。
     let webLlm: Partial<SystemConfig['llm']> | undefined;
-    if (!isOllama) {
+    try {
+      const dataDir = path.resolve(process.env.STARUP_DATA_DIR || path.join(process.cwd(), '.starup'));
+      const webStore = new WebStore(dataDir);
       try {
-        const dataDir = path.join(process.cwd(), '.starup');
-        const webStore = new WebStore(dataDir);
-        try {
-          const effective = resolveEffectiveModel(webStore, null, null);
-          if (effective) {
-            webLlm = {
-              provider: effective.record.provider as any,
-              apiKey: effective.record.apiKey,
-              model: effective.model,
-              baseUrl: effective.record.baseUrl,
-              temperature: effective.record.temperature,
-              maxTokens: effective.record.maxTokens,
-            };
-          }
-        } finally {
-          webStore.close();
+        const effective = resolveEffectiveModel(webStore, null, null);
+        if (effective) {
+          webLlm = {
+            provider: effective.record.provider as any,
+            apiKey: effective.record.apiKey,
+            model: effective.model,
+            baseUrl: effective.record.baseUrl,
+            temperature: effective.record.temperature,
+            maxTokens: effective.record.maxTokens,
+          };
         }
-      } catch {
-        // web.db 不可用时退回 .env 配置，不影响旧版 CLI 使用
+      } finally {
+        webStore.close();
       }
+    } catch {
+      // SQLite 不可用时保持未配置状态；调用方可通过构造函数显式传入 config.llm
     }
 
+    const baseLlm = {
+      provider: 'deepseek',
+      apiKey: '',
+      model: 'deepseek-chat',
+      temperature: 0.7,
+      maxTokens: 8192,
+      ...(webLlm || {}),
+    } as SystemConfig['llm'];
+    const explicitLlm = (config?.llm || {}) as Partial<SystemConfig['llm']>;
+    const { llm: _ignoredLlm, ...restConfig } = config || {};
     this.config = {
-      llm: {
-        provider: llmProvider,
-        apiKey: process.env.LLM_API_KEY || '',
-        model: llmModel,
-        baseUrl: process.env.LLM_BASE_URL || process.env.OLLAMA_BASE_URL || defaultBaseUrl,
-        temperature: parseFloat(process.env.LLM_TEMPERATURE || '0.7'),
-        maxTokens: parseInt(process.env.LLM_MAX_TOKENS || '8192', 10),
-        ...(webLlm || {}),
-      },
+      llm: { ...baseLlm, ...explicitLlm },
       channels: [],
       cron: [],
       heartbeat: { interval: 1800000, tasks: [] },
       memory: { compressionThreshold: 8000, vectorDbEnabled: false },
       sandbox: { enabled: true, timeout: 300 },
-      ...config,
+      ...restConfig,
     } as SystemConfig;
 
     // 创建 LLM 服务（Ollama 不需要 API Key）
@@ -346,7 +338,7 @@ export class StarUpCore {
    */
   private validateConfig(): void {
     const provider = this.config.llm.provider;
-    const supportedProviders = ['deepseek', 'openai', 'ollama'];
+    const supportedProviders = ['deepseek', 'opencode-go', 'openai', 'ollama'];
     
     if (!supportedProviders.includes(provider)) {
       logger.warn('StarUpCore', `⚠️ 未知的 LLM 提供商: ${provider}，支持的提供商: ${supportedProviders.join(', ')}`);
@@ -355,8 +347,8 @@ export class StarUpCore {
     
     // Ollama 不需要 API Key
     if (provider !== 'ollama' && !this.config.llm.apiKey) {
-      logger.warn('StarUpCore', `⚠️ LLM_API_KEY 未设置，AI 功能将被禁用`);
-      logger.info('StarUpCore', '💡 提示: 复制 .env.example 为 .env 并填入 API Key');
+      logger.warn('StarUpCore', `⚠️ 尚未配置默认模型，AI 功能将被禁用`);
+      logger.info('StarUpCore', '💡 提示: 在 Web 控制台「模型」页添加并设为默认模型配置；模型密钥不通过 .env 提供');
     }
     
     if (provider === 'ollama') {

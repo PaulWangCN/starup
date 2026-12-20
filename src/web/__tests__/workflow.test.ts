@@ -1,0 +1,411 @@
+/**
+ * 研发流水线自动编排的端到端测试：真实 WebRunner + WorkflowOrchestrator + SQLite，
+ * 只把大模型替换成本地 OpenAI 兼容 SSE Mock，不访问外网。
+ */
+import * as fs from 'fs';
+import * as http from 'http';
+import * as os from 'os';
+import * as path from 'path';
+import { WebStore } from '../store';
+import { McpManager } from '../mcp';
+import { WebRunner } from '../runner';
+import { createWebApp } from '../app';
+
+jest.setTimeout(90000);
+
+let tmpBase = '';
+let dataDir = '';
+let workspaceDir = '';
+let store: WebStore;
+let mcp: McpManager;
+let runner: WebRunner;
+let server: http.Server;
+let mockServer: http.Server;
+let base = '';
+let providerId = '';
+const requests: any[] = [];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function api(method: string, urlPath: string, body?: any): Promise<{ status: number; data: any }> {
+  const res = await fetch(base + urlPath, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data: any = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  return { status: res.status, data };
+}
+
+async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, timeoutMs = 30000): Promise<T> {
+  const started = Date.now();
+  let last: any = null;
+  while (Date.now() - started < timeoutMs) {
+    last = await fn();
+    if (last) return last as T;
+    await sleep(80);
+  }
+  throw new Error(`waitFor 超时，最后结果：${JSON.stringify(last)}`);
+}
+
+function sse(res: http.ServerResponse, chunks: any[]): void {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  for (const chunk of chunks) {
+    res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+  }
+  res.write('data: [DONE]\n\n');
+  res.end();
+}
+
+function toolResponse(name: string, args: Record<string, unknown>) {
+  return sseResponse([
+    {
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              { index: 0, id: `call_${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } },
+            ],
+          },
+          finish_reason: 'tool_calls',
+        },
+      ],
+    },
+    { choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+  ]);
+}
+
+function textResponse(text: string) {
+  return sseResponse([
+    { choices: [{ delta: { content: text }, finish_reason: null }] },
+    { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+  ]);
+}
+
+function sseResponse(chunks: any[]) {
+  return chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n';
+}
+
+function decide(payload: any): string {
+  const tools: string[] = (payload.tools || []).map((t: any) => t?.function?.name).filter(Boolean);
+  const messages: any[] = payload.messages || [];
+  const last = messages[messages.length - 1];
+  const lastRole = last?.role;
+  if (tools.includes('submit_plan')) {
+    if (lastRole === 'tool') return textResponse('计划已提交。');
+    return toolResponse('submit_plan', {
+      summary: '端到端测试计划：生成一个说明文件，再做测试与复查。',
+      steps: [
+        {
+          title: '创建说明文件',
+          description: '在任务工作目录创建工作流程说明文件',
+          instruction: '调用 write_file 创建 WORKFLOW_DONE.md，内容为 done。',
+          agentId: 'builtin-backend-engineer',
+          dependsOn: [],
+          acceptance: ['WORKFLOW_DONE.md 存在且内容为 done'],
+        },
+      ],
+    });
+  }
+  if (tools.includes('report_review')) {
+    if (lastRole === 'tool') return textResponse('验收结论已提交。');
+    return toolResponse('report_review', { passed: true, summary: '已核对文件写入结果，验收通过。', issues: [] });
+  }
+  if (lastRole === 'tool') return textResponse('步骤完成：已创建 WORKFLOW_DONE.md，并确认内容为 done。');
+  return toolResponse('write_file', { path: 'WORKFLOW_DONE.md', content: 'done\n' });
+}
+
+beforeAll(async () => {
+  const tmpRoot = process.env.STARUP_TEST_TMP || os.tmpdir();
+  fs.mkdirSync(tmpRoot, { recursive: true });
+  tmpBase = fs.mkdtempSync(path.join(tmpRoot, 'starup-workflow-'));
+  dataDir = path.join(tmpBase, 'data');
+  workspaceDir = path.join(tmpBase, 'workspace');
+  fs.mkdirSync(workspaceDir, { recursive: true });
+  fs.writeFileSync(path.join(workspaceDir, 'README.md'), '# workflow test\n', 'utf8');
+
+  mockServer = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      if (!req.url || !req.url.includes('/chat/completions') || req.method !== 'POST') {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not found' }));
+        return;
+      }
+      let payload: any = {};
+      try {
+        payload = JSON.parse(raw || '{}');
+      } catch {
+        /* ignore */
+      }
+      requests.push(payload);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+      res.end(decide(payload));
+    });
+  });
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', () => resolve()));
+  const mockPort = (mockServer.address() as any).port;
+
+  store = new WebStore(dataDir);
+  const noop = () => undefined;
+  mcp = new McpManager(store, noop);
+  runner = new WebRunner(store, mcp, noop);
+  const ctx = createWebApp(store, mcp, runner, { apiOnly: true });
+  server = http.createServer(ctx.app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  base = `http://127.0.0.1:${(server.address() as any).port}/api`;
+
+  const created = await api('POST', '/providers', {
+    name: 'Mock DeepSeek',
+    provider: 'deepseek',
+    baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+    apiKey: 'sk-mock-workflow-test',
+    models: [{ id: 'mock-chat', name: 'Mock Chat' }],
+    defaultModel: 'mock-chat',
+  });
+  expect(created.status).toBe(201);
+  providerId = created.data.provider.id;
+  const activated = await api('POST', `/providers/${providerId}/activate`, { model: 'mock-chat' });
+  expect(activated.status).toBe(200);
+});
+
+afterAll(async () => {
+  try {
+    await runner.shutdown();
+  } catch {
+    /* ignore */
+  }
+  try {
+    await mcp.shutdown();
+  } catch {
+    /* ignore */
+  }
+  await new Promise<void>((resolve) => {
+    try {
+      server.close(() => resolve());
+      (server as any).closeAllConnections?.();
+    } catch {
+      resolve();
+    }
+  });
+  await new Promise<void>((resolve) => {
+    try {
+      mockServer.close(() => resolve());
+      (mockServer as any).closeAllConnections?.();
+    } catch {
+      resolve();
+    }
+  });
+  try {
+    store.close();
+  } catch {
+    /* ignore */
+  }
+  try {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+});
+
+test('看板与内置角色种子、Agent 模板与看板 CRUD 生效', async () => {
+  const boardRes = await api('GET', '/boards');
+  expect(boardRes.status).toBe(200);
+  const boards = boardRes.data.boards;
+  expect(boards.length).toBeGreaterThanOrEqual(1);
+  const def = boards.find((b: any) => b.isDefault) ?? boards[0];
+  expect(def.stages.map((s: any) => s.kind)).toEqual(
+    expect.arrayContaining(['discussion', 'planning', 'execution', 'review', 'testing', 'done', 'cancelled'])
+  );
+  expect(def.coordinatorAgentId).toBe('builtin-assistant');
+
+  const agents = await api('GET', '/agents');
+  expect(agents.status).toBe(200);
+  const list = agents.data.agents;
+  for (const id of ['builtin-assistant', 'builtin-product-manager', 'builtin-architect', 'builtin-frontend-engineer', 'builtin-backend-engineer', 'builtin-qa-engineer', 'builtin-security-engineer']) {
+    expect(list.some((a: any) => a.id === id && a.builtin)).toBe(true);
+  }
+
+  const tpl = await api('GET', '/agent-templates');
+  expect(tpl.status).toBe(200);
+  expect(tpl.data.templates.map((t: any) => t.key)).toEqual(expect.arrayContaining(['assistant', 'backend-engineer', 'qa-engineer']));
+  expect(JSON.stringify(tpl.data)).not.toContain('apiKey');
+
+  // 看板 CRUD 与自定义阶段
+  const newBoard = await api('POST', '/boards', {
+    name: '测试看板',
+    autoFlow: false,
+  });
+  expect(newBoard.status).toBe(201);
+  const boardId = newBoard.data.board.id;
+  const renamed = await api('PUT', `/boards/${boardId}`, { name: '测试看板改名' });
+  expect(renamed.status).toBe(200);
+  expect(renamed.data.board.name).toBe('测试看板改名');
+  const del = await api('DELETE', `/boards/${boardId}`);
+  expect(del.status).toBe(200);
+  const gone = await api('GET', `/boards/${boardId}`);
+  expect(gone.status).toBe(404);
+});
+
+test('任务自动编排：规划 → 执行步骤 → 人工确认门 → 双阶段验收 → 完成', async () => {
+  const wsRes = await api('POST', '/workspaces', { path: workspaceDir, name: '流程测试工作区' });
+  expect(wsRes.status).toBe(201);
+  const workspaceId = wsRes.data.workspace.id;
+  const boardId = 'board-default';
+
+  const created = await api('POST', '/tasks', {
+    title: '自动流转测试任务',
+    description: '创建一个说明文件并验收',
+    agentId: 'builtin-assistant',
+    workspaceId,
+    boardId,
+    isolation: false,
+    autoFlow: true,
+  });
+  expect(created.status).toBe(201);
+  const taskId = created.data.task.id;
+  expect(created.data.task.task.status).toBe('discussion');
+  expect(created.data.task.autoFlow).toBe(true);
+
+  // 自动从讨论进入规划/执行，最终停在「待测试」的人工确认门
+  const gate = await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return w && w.plan && w.plan.pauseKind === 'gate' && w.currentStage?.kind === 'review' ? w : null;
+  }, 30000);
+  expect(gate.plan.status).toBe('paused');
+  expect(gate.currentStage.id).toBe('to_test');
+  expect(gate.plan.summary).toContain('端到端测试计划');
+  expect(gate.steps.length).toBe(1);
+  expect(gate.steps[0].status).toBe('completed');
+  expect(gate.steps[0].agentId).toBe('builtin-backend-engineer');
+  expect(fs.readFileSync(path.join(workspaceDir, 'WORKFLOW_DONE.md'), 'utf8')).toBe('done\n');
+  expect(gate.artifacts.some((a: any) => a.type === 'plan')).toBe(true);
+  expect(gate.artifacts.some((a: any) => a.type === 'step')).toBe(true);
+  expect(gate.runs.some((r: any) => r.kind === 'plan' && r.status === 'completed')).toBe(true);
+  expect(gate.runs.some((r: any) => r.kind === 'step' && r.status === 'completed')).toBe(true);
+  expect(gate.canStart).toBe(true);
+  expect(gate.canPause).toBe(false);
+  expect(requests.length).toBeGreaterThanOrEqual(3);
+
+  // 任务详情附带工作流摘要
+  const detail = await api('GET', `/sessions/${taskId}`);
+  expect(detail.status).toBe(200);
+  expect(detail.data.session.workflow).toBeTruthy();
+  expect(detail.data.session.workflow.stepsTotal).toBe(1);
+  expect(detail.data.session.workflow.stepsCompleted).toBe(1);
+  expect(detail.data.session.workflow.status).toBe('paused');
+  expect(detail.data.session.workflow.pauseKind).toBe('gate');
+  expect(detail.data.session.task.status).toBe('to_test');
+
+  // 人工确认继续：QA 验收 -> 测试阶段安全复查 -> 自动完成
+  const resumed = await api('POST', `/tasks/${taskId}/workflow/resume`);
+  expect(resumed.status).toBe(200);
+  const done = await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return w && w.plan && w.plan.status === 'completed' ? w : null;
+  }, 30000);
+  expect(done.currentStage.kind).toBe('done');
+  expect(done.plan.pauseKind).toBeNull();
+  const kinds = done.runs.map((r: any) => `${r.kind}:${r.stageId}:${r.status}`);
+  expect(kinds).toEqual(
+    expect.arrayContaining([
+      'plan:todo:completed',
+      'step:in_progress:completed',
+      'review:to_test:completed',
+      'review:testing:completed',
+    ])
+  );
+  // 任务会话消息里保留任务完成后会话可继续聊（任务仍在，状态为 done）
+  const finalDetail = await api('GET', `/sessions/${taskId}`);
+  expect(finalDetail.data.session.task.status).toBe('done');
+  expect(finalDetail.data.session.workflow.status).toBe('completed');
+
+  // 历史记录包含自动流转过程
+  const history = await api('GET', `/tasks/${taskId}/history`);
+  expect(history.status).toBe(200);
+  const toStatuses = history.data.history.map((h: any) => h.toStatus);
+  expect(toStatuses).toEqual(expect.arrayContaining(['in_progress', 'to_test', 'testing', 'done']));
+});
+
+test('任务取消：停止自动流程并移动到取消阶段', async () => {
+  const wsList = await api('GET', '/workspaces');
+  const ws = wsList.data.workspaces.find((w: any) => w.name === '流程测试工作区');
+  expect(ws).toBeTruthy();
+  const created = await api('POST', '/tasks', {
+    title: '取消测试任务',
+    description: '等待取消',
+    agentId: 'builtin-assistant',
+    workspaceId: ws.id,
+    isolation: false,
+    autoFlow: false,
+  });
+  expect(created.status).toBe(201);
+  const taskId = created.data.task.id;
+  const canceled = await api('POST', `/tasks/${taskId}/workflow/cancel`);
+  expect(canceled.status).toBe(200);
+  const wfc = await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return w && w.currentStage?.kind === 'cancelled' && !w.running ? w : null;
+  }, 15000);
+  expect(wfc.plan?.status ?? 'cancelled').toBe('cancelled');
+  expect(wfc.canCancel).toBe(false);
+  const detail = await api('GET', `/sessions/${taskId}`);
+  expect(detail.data.session.task.status).toBe('cancelled');
+});
+
+test('无效配置不产生脏任务：未知看板、看板外 Agent、缺工作区', async () => {
+  const badBoard = await api('POST', '/tasks', { title: '坏看板', agentId: 'builtin-assistant', workspaceId: 'nope', boardId: 'nope' });
+  expect(badBoard.status).toBe(400);
+
+  const wsList = await api('GET', '/workspaces');
+  const ws = wsList.data.workspaces[0];
+  const badAgent = await api('POST', '/tasks', { title: '坏Agent', agentId: 'ghost-agent', workspaceId: ws.id });
+  expect(badAgent.status).toBe(400);
+
+  const noTitle = await api('POST', '/tasks', { title: '   ', agentId: 'builtin-assistant', workspaceId: ws.id });
+  expect(noTitle.status).toBe(400);
+});
+
+test('可自定义看板：允许同时省略验收与测试阶段，并校验阶段顺序', async () => {
+  const stage = (id: string, kind: string, name: string, autoAdvance = false) => ({
+    id,
+    kind,
+    name,
+    description: '',
+    agentId: null,
+    autoAdvance,
+  });
+  const badOrder = await api('POST', '/boards', {
+    name: '非法看板',
+    stages: [stage('a', 'discussion', '讨论'), stage('b', 'execution', '执行'), stage('c', 'planning', '规划'), stage('d', 'done', '完成'), stage('e', 'cancelled', '取消')],
+  });
+  expect(badOrder.status).toBe(400);
+
+  const created = await api('POST', '/boards', {
+    name: '精简五阶段看板',
+    stages: [stage('say', 'discussion', '讨论'), stage('plan', 'planning', '排期'), stage('run', 'execution', '开发'), stage('ship', 'done', '完成'), stage('drop', 'cancelled', '取消')],
+  });
+  expect(created.status).toBe(201);
+  const board = created.data.board;
+  expect(board.stages.map((s: any) => s.kind)).toEqual(['discussion', 'planning', 'execution', 'done', 'cancelled']);
+
+  const updated = await api('PATCH', `/boards/${board.id}`, {
+    name: '精简看板改名',
+    stages: board.stages.map((s: any) => (s.kind === 'execution' ? { ...s, name: '开发执行', autoAdvance: true } : s)),
+  });
+  expect(updated.status).toBe(200);
+  expect(updated.data.board.stages.find((s: any) => s.kind === 'execution').name).toBe('开发执行');
+  expect(updated.data.board.stages.find((s: any) => s.kind === 'execution').autoAdvance).toBe(true);
+
+  const removed = await api('DELETE', `/boards/${board.id}`);
+  expect(removed.status).toBe(200);
+});

@@ -77,14 +77,8 @@ export interface WorktreeInfo {
   error?: string;
 }
 
-export type TaskStatus =
-  | 'discussion'
-  | 'todo'
-  | 'in_progress'
-  | 'to_test'
-  | 'testing'
-  | 'done'
-  | 'cancelled';
+/** 任务阶段 ID。内置阶段使用下列固定 ID；自定义看板可使用任意合法阶段 ID。 */
+export type TaskStatus = string;
 
 export const TASK_STATUSES: TaskStatus[] = [
   'discussion',
@@ -96,9 +90,60 @@ export const TASK_STATUSES: TaskStatus[] = [
   'cancelled',
 ];
 
+export type SessionKind = 'chat' | 'task' | 'step';
+
+/** 阶段语义固定：讨论 → 规划 → 执行 → 验收/测试 → 完成/取消。显示名、颜色、顺序与负责角色可自定义。 */
+export type StageKind = 'discussion' | 'planning' | 'execution' | 'review' | 'testing' | 'done' | 'cancelled';
+
+export const STAGE_KINDS: StageKind[] = ['discussion', 'planning', 'execution', 'review', 'testing', 'done', 'cancelled'];
+
+export interface BoardStage {
+  id: string;
+  name: string;
+  color: string;
+  kind: StageKind;
+  description: string;
+  /** review / testing 阶段的主责 Agent；其他阶段可为 null（规划用总控，执行按计划步骤分配）。 */
+  agentId: string | null;
+  /** false = 人工确认节点，自动流转到此暂停，等待用户点击继续。 */
+  autoAdvance: boolean;
+}
+
+export interface Board {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  color: string;
+  stages: BoardStage[];
+  agentIds: string[];
+  coordinatorAgentId: string | null;
+  /** 新建任务时是否自动启动流程。 */
+  autoFlow: boolean;
+  maxSteps: number;
+  maxAttempts: number;
+  maxRuns: number;
+  builtin: boolean;
+  isDefault: boolean;
+  taskCount?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AgentRoleTemplate {
+  key: string;
+  name: string;
+  title: string;
+  description: string;
+  icon: string;
+  color: string;
+  systemPrompt: string;
+  suggestedSkillIds?: string[];
+}
+
 export interface SessionRow {
   id: string;
-  kind: 'chat' | 'task';
+  kind: SessionKind;
   title: string;
   description: string;
   workspaceId: string;
@@ -118,6 +163,10 @@ export interface SessionRow {
   taskStatus: TaskStatus | null;
   taskOrder: number | null;
   statusChangedAt: number | null;
+  boardId: string | null;
+  autoFlow: boolean;
+  parentTaskId: string | null;
+  planStepId: string | null;
   createdAt: number;
   updatedAt: number;
   lastMessageAt: number;
@@ -130,6 +179,15 @@ export interface ResolvedModel {
   source: 'session' | 'agent' | 'global';
 }
 
+export interface TaskStageInfo {
+  status: TaskStatus;
+  order: number;
+  statusChangedAt: number;
+  name: string;
+  color: string;
+  kind: StageKind | 'custom';
+}
+
 export interface SessionView extends Omit<SessionRow, 'taskStatus' | 'taskOrder' | 'statusChangedAt'> {
   workspaceName: string;
   agentName: string;
@@ -138,7 +196,8 @@ export interface SessionView extends Omit<SessionRow, 'taskStatus' | 'taskOrder'
   worktree: WorktreeInfo | null;
   modelOverride: { configId: string; model: string } | null;
   model: ResolvedModel | null;
-  task: { status: TaskStatus; order: number; statusChangedAt: number } | null;
+  task: TaskStageInfo | null;
+  workflow: WorkflowSummary | null;
   running: boolean;
 }
 
@@ -154,6 +213,9 @@ export interface Agent {
   enabled: boolean;
   skillIds: string[];
   mcpServerIds: string[];
+  /** 系统内置角色（可编辑/停用/重置，不可删除）。 */
+  builtin: boolean;
+  roleKey: string | null;
   createdAt: number;
   updatedAt: number;
   sessionCount?: number;
@@ -299,6 +361,108 @@ export interface TaskHistoryEntry {
   fromStatus: TaskStatus | null;
   toStatus: TaskStatus;
   changedAt: number;
+}
+
+// ------------------------------------------------------------------ 任务编排（Task → Plan → Step → Artifact）
+
+export type PlanStatus = 'planning' | 'executing' | 'review' | 'paused' | 'failed' | 'completed' | 'cancelled';
+
+export type PauseKind = 'manual' | 'gate' | 'review_failed' | 'review_error' | 'budget' | 'step_failed' | 'plan_failed' | 'runtime_error';
+
+export type StepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'blocked' | 'skipped' | 'cancelled';
+
+export interface TaskPlan {
+  taskId: string;
+  summary: string;
+  status: PlanStatus;
+  pauseReason: string | null;
+  pauseKind: PauseKind | null;
+  error: string | null;
+  runCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PlanStep {
+  id: string;
+  taskId: string;
+  seq: number;
+  title: string;
+  description: string;
+  instruction: string;
+  agentId: string;
+  dependsOn: string[];
+  acceptance: string[];
+  status: StepStatus;
+  attempts: number;
+  output: string | null;
+  error: string | null;
+  sessionId: string | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+  updatedAt: number;
+}
+
+export type WorkflowRunKind = 'plan' | 'step' | 'review';
+
+export interface TaskRun {
+  id: string;
+  taskId: string;
+  stepId: string | null;
+  stageId: string;
+  agentId: string;
+  kind: WorkflowRunKind;
+  status: 'running' | 'completed' | 'failed' | 'stopped';
+  sessionId: string | null;
+  error: string | null;
+  summary: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+}
+
+export type ArtifactType = 'plan' | 'step' | 'review' | 'note' | 'doc' | 'test' | 'code';
+
+export interface TaskArtifact {
+  id: string;
+  taskId: string;
+  stepId: string | null;
+  stageId: string | null;
+  type: ArtifactType;
+  title: string;
+  content: string;
+  createdAt: number;
+}
+
+export interface WorkflowSummary {
+  status: PlanStatus | 'idle';
+  pauseReason: string | null;
+  pauseKind: PauseKind | null;
+  error: string | null;
+  stepsTotal: number;
+  stepsCompleted: number;
+  stepsFailed: number;
+  activeStepTitle: string | null;
+  runCount: number;
+}
+
+export interface WorkflowView {
+  taskId: string;
+  boardId: string | null;
+  boardName: string;
+  autoFlow: boolean;
+  running: boolean;
+  stages: BoardStage[];
+  currentStage: BoardStage | null;
+  stageIndex: number;
+  plan: TaskPlan | null;
+  steps: PlanStep[];
+  runs: TaskRun[];
+  artifacts: TaskArtifact[];
+  agents: Agent[];
+  canStart: boolean;
+  canPause: boolean;
+  canRetry: boolean;
+  canCancel: boolean;
 }
 
 export interface ManagedWorktree extends WorktreeInfo {

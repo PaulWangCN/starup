@@ -1,7 +1,9 @@
 import { v4 as uuid } from 'uuid';
 import { WebStore } from './store';
-import { BadRequestError, ConflictError, Agent, NotFoundError } from './types';
+import { BadRequestError, ConflictError, Agent, AgentRoleTemplate, NotFoundError } from './types';
 import { listSkills } from './skills';
+import { attachAgentToDefaultBoard } from './boards';
+import { BUILTIN_ROLE_TEMPLATES, builtinAgentId, templateById } from './roles';
 
 function stringList(v: unknown, field: string): string[] {
   if (!Array.isArray(v)) throw new BadRequestError(`${field} 必须是字符串数组`);
@@ -16,7 +18,15 @@ function stringList(v: unknown, field: string): string[] {
 
 function agentView(store: WebStore, a: Agent): Agent {
   const sessionCount = store.countSessionsByAgent(a.id);
-  return { ...a, sessionCount, referenced: sessionCount > 0 };
+  const boardRef = store
+    .listBoardRows()
+    .some(
+      (b) =>
+        b.agentIds.includes(a.id) ||
+        b.coordinatorAgentId === a.id ||
+        b.stages.some((s) => s.agentId === a.id)
+    );
+  return { ...a, sessionCount, referenced: sessionCount > 0 || boardRef || a.builtin };
 }
 
 export function listAgents(store: WebStore): Agent[] {
@@ -107,6 +117,8 @@ export function buildAgentRow(store: WebStore, body: any, existing?: Agent): Age
     enabled,
     skillIds,
     mcpServerIds,
+    builtin: existing?.builtin ?? false,
+    roleKey: existing?.roleKey ?? null,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
@@ -115,6 +127,7 @@ export function buildAgentRow(store: WebStore, body: any, existing?: Agent): Age
 export function createAgent(store: WebStore, body: any): Agent {
   const row = buildAgentRow(store, body);
   store.insertAgent(row);
+  attachAgentToDefaultBoard(store, row.id);
   return getAgent(store, row.id);
 }
 
@@ -130,12 +143,62 @@ export function updateAgent(store: WebStore, id: string, body: any): Agent {
 export function deleteAgent(store: WebStore, id: string): { ok: true } {
   const existing = store.getAgentRow(id);
   if (!existing) throw new NotFoundError('Agent 不存在');
+  if (existing.builtin) {
+    throw new ConflictError('系统内置角色不能删除；可以停用、编辑，或使用「重置为默认」恢复人设。');
+  }
   const count = store.countSessionsByAgent(id);
   if (count > 0) {
     throw new ConflictError(`该 Agent 正被 ${count} 个会话引用，不能删除；可以改为停用，或先删除相关会话/任务。`);
   }
+  const boards = store
+    .listBoardRows()
+    .filter((b) => b.agentIds.includes(id) || b.coordinatorAgentId === id || b.stages.some((s) => s.agentId === id));
+  const asCoordinator = boards.filter((b) => b.coordinatorAgentId === id);
+  if (asCoordinator.length > 0) {
+    throw new ConflictError(
+      `该 Agent 正担任看板「${asCoordinator.map((b) => b.name).join('、')}」的总控助手，请先在看板设置中更换总控，或改为停用。`
+    );
+  }
+  // 自定义 Agent 自动进入看板池/阶段默认人选属于弱引用：删除时一并摘除，不要求用户先手动编辑看板。
+  for (const b of boards) {
+    store.updateBoard({
+      ...b,
+      agentIds: b.agentIds.filter((x) => x !== id),
+      stages: b.stages.map((s) => (s.agentId === id ? { ...s, agentId: null } : s)),
+      updatedAt: Date.now(),
+    });
+  }
   store.deleteAgent(id);
   return { ok: true };
+}
+
+export function listAgentTemplates(): AgentRoleTemplate[] {
+  return BUILTIN_ROLE_TEMPLATES.map((t) => ({ ...t, suggestedSkillIds: [...(t.suggestedSkillIds ?? [])] }));
+}
+
+/** 把内置角色恢复为默认人设；保留用户的模型、技能与 MCP 选择。 */
+export function resetBuiltinAgent(store: WebStore, id: string): Agent {
+  const existing = store.getAgentRow(id);
+  if (!existing) throw new NotFoundError('Agent 不存在');
+  if (!existing.builtin || !existing.roleKey) throw new BadRequestError('只有内置角色支持重置为默认');
+  const tpl = templateById(existing.roleKey);
+  if (!tpl) throw new NotFoundError('找不到该内置角色的默认模板');
+  store.updateAgent({
+    ...existing,
+    name: tpl.name,
+    description: tpl.description,
+    icon: tpl.icon,
+    color: tpl.color,
+    systemPrompt: tpl.systemPrompt,
+    enabled: true,
+    updatedAt: Date.now(),
+  });
+  return getAgent(store, id);
+}
+
+/** 内置角色各自的固定 ID，供看板与编排器校验。 */
+export function isBuiltinRoleId(id: string): boolean {
+  return BUILTIN_ROLE_TEMPLATES.some((t) => builtinAgentId(t.key) === id);
 }
 
 /** MCP 被删除时，把各 agent 的 mcpServerIds 中的引用摘掉，避免悬空 ID。 */

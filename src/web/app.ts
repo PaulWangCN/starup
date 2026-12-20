@@ -31,8 +31,18 @@ import {
   deleteAgent,
   detachMcpFromAgents,
   listAgents,
+  listAgentTemplates,
+  resetBuiltinAgent,
   updateAgent,
 } from './agents';
+import {
+  createBoard,
+  deleteBoard,
+  getBoard,
+  listBoards,
+  setDefaultBoard,
+  updateBoard,
+} from './boards';
 import { createSkill, deleteSkill, listSkills, setSkillEnabled, updateSkill } from './skills';
 import {
   McpManager,
@@ -42,6 +52,7 @@ import {
   readOpencodeMcp,
 } from './mcp';
 import { WebRunner } from './runner';
+import { WorkflowOrchestrator } from './orchestrator';
 
 const express = require('express');
 
@@ -50,6 +61,7 @@ export interface WebAppOptions {
   distDir?: string;
   /** 关闭静态资源托管（仅 API，测试时可不用）。 */
   apiOnly?: boolean;
+  orchestrator?: WorkflowOrchestrator;
 }
 
 interface GlobalClient {
@@ -82,6 +94,8 @@ export function createWebApp(
   const app: any = express();
   const version = opts.version || packageVersion();
   const distDir = opts.distDir || path.resolve(__dirname, '../../web/dist');
+  const orchestrator = opts.orchestrator || new WorkflowOrchestrator(store, runner);
+  if (!opts.orchestrator) orchestrator.recoverInterrupted();
 
   // ------------------------------------------------------------ 全局 SSE 失效通道
   const clients = new Set<GlobalClient>();
@@ -596,6 +610,32 @@ export function createWebApp(
     })
   );
 
+  // ------------------------------------------------------------ 任务协作工作流（规划 → 逐步执行 → 验收）
+  app.get(
+    '/api/tasks/:id/workflow',
+    h((req: any, res: any) => {
+      res.json({ workflow: orchestrator.getWorkflow(req.params.id) });
+    })
+  );
+
+  app.post(
+    '/api/tasks/:id/workflow/:action',
+    h((req: any, res: any) => {
+      const id = req.params.id;
+      const action = req.params.action;
+      let workflow;
+      if (action === 'start') workflow = orchestrator.start(id);
+      else if (action === 'pause') workflow = orchestrator.pause(id);
+      else if (action === 'resume') workflow = orchestrator.resume(id);
+      else if (action === 'retry') workflow = orchestrator.retry(id);
+      else if (action === 'cancel') workflow = orchestrator.cancel(id);
+      else throw new NotFoundError(`不支持的工作流动作：${action}`);
+      broadcast('tasks', id);
+      broadcast('sessions', id);
+      res.json({ workflow });
+    })
+  );
+
   app.delete(
     '/api/tasks/:id',
     h(async (req: any, res: any) => {
@@ -637,6 +677,68 @@ export function createWebApp(
       const result = deleteAgent(store, req.params.id);
       broadcast('agents');
       res.json(result);
+    })
+  );
+
+  app.get('/api/agent-templates', (req: any, res: any) => {
+    res.json({ templates: listAgentTemplates() });
+  });
+
+  app.post(
+    '/api/agents/:id/reset',
+    h((req: any, res: any) => {
+      const agent = resetBuiltinAgent(store, req.params.id);
+      broadcast('agents');
+      broadcast('sessions');
+      res.json({ agent });
+    })
+  );
+
+  // ------------------------------------------------------------ 看板（阶段、Agent 池、总控与预算）
+  app.get('/api/boards', (req: any, res: any) => {
+    res.json({ boards: listBoards(store) });
+  });
+
+  app.post(
+    '/api/boards',
+    h((req: any, res: any) => {
+      const board = createBoard(store, req.body || {});
+      broadcast('boards');
+      res.status(201).json({ board });
+    })
+  );
+
+  const patchBoard = h((req: any, res: any) => {
+    const board = updateBoard(store, req.params.id, req.body || {});
+    broadcast('boards');
+    broadcast('tasks');
+    res.json({ board });
+  });
+  app.put('/api/boards/:id', patchBoard);
+  app.patch('/api/boards/:id', patchBoard);
+
+  app.post(
+    '/api/boards/:id/default',
+    h((req: any, res: any) => {
+      const board = setDefaultBoard(store, req.params.id);
+      broadcast('boards');
+      res.json({ board });
+    })
+  );
+
+  app.get(
+    '/api/boards/:id',
+    h((req: any, res: any) => {
+      res.json({ board: getBoard(store, req.params.id) });
+    })
+  );
+
+  app.delete(
+    '/api/boards/:id',
+    h((req: any, res: any) => {
+      deleteBoard(store, req.params.id);
+      broadcast('boards');
+      res.json({ ok: true });
     })
   );
 

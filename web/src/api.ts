@@ -1,6 +1,9 @@
 // StarUp 2.0 Web 控制台 — 统一 API 层（全部接口前缀 /api，错误统一抛出 ApiError）
 import type {
   Agent,
+  AgentRoleTemplate,
+  Board,
+  BoardStage,
   CleanupResult,
   CommitResult,
   CreateTaskResponse,
@@ -25,6 +28,7 @@ import type {
   StopResponse,
   TaskHistoryEntry,
   TaskStatus,
+  WorkflowView,
   WorktreeRecord,
   Workspace,
 } from './types';
@@ -116,6 +120,8 @@ export interface TaskCreatePayload {
   agentId: string;
   workspaceId: string;
   isolation?: boolean;
+  boardId?: string;
+  autoFlow?: boolean;
 }
 
 export interface TaskUpdatePayload {
@@ -150,6 +156,32 @@ export interface AgentPayload {
   skillIds?: string[];
   mcpServerIds?: string[];
 }
+
+export interface BoardStagePayload {
+  id?: string;
+  name: string;
+  color?: string;
+  kind?: BoardStage['kind'];
+  description?: string;
+  agentId?: string | null;
+  autoAdvance?: boolean;
+}
+
+export interface BoardPayload {
+  name?: string;
+  description?: string;
+  icon?: string;
+  color?: string;
+  stages?: BoardStagePayload[];
+  agentIds?: string[];
+  coordinatorAgentId?: string | null;
+  autoFlow?: boolean;
+  maxSteps?: number;
+  maxAttempts?: number;
+  maxRuns?: number;
+}
+
+export type WorkflowAction = 'start' | 'pause' | 'resume' | 'retry' | 'cancel';
 
 export interface SkillPayload {
   name: string;
@@ -233,11 +265,19 @@ export const api = {
   stopSession: (id: string) => request<StopResponse>('POST', `/sessions/${enc(id)}/stop`),
 
   // ---------- 看板任务 ----------
+  listBoards: () => request<{ boards: Board[] }>('GET', '/boards'),
+  createBoard: (body: BoardPayload) => request<{ board: Board }>('POST', '/boards', body),
+  updateBoard: (id: string, body: BoardPayload) => request<{ board: Board }>('PUT', `/boards/${enc(id)}`, body),
+  deleteBoard: (id: string) => request<{ ok: boolean }>('DELETE', `/boards/${enc(id)}`),
+  setDefaultBoard: (id: string) => request<{ board: Board }>('POST', `/boards/${enc(id)}/default`),
   listTasks: () => request<{ tasks: Session[] }>('GET', '/tasks'),
   createTask: (body: TaskCreatePayload) => request<CreateTaskResponse>('POST', '/tasks', body),
   updateTask: (id: string, body: TaskUpdatePayload) => request<{ task: Session }>('PATCH', `/tasks/${enc(id)}`, body),
   getTaskHistory: (id: string) => request<{ history: TaskHistoryEntry[] }>('GET', `/tasks/${enc(id)}/history`),
   deleteTask: (id: string) => request<DeleteSessionResponse>('DELETE', `/tasks/${enc(id)}`),
+  getTaskWorkflow: (id: string) => request<{ workflow: WorkflowView }>('GET', `/tasks/${enc(id)}/workflow`),
+  workflowAction: (id: string, action: WorkflowAction) =>
+    request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/workflow/${action}`),
 
   // ---------- Git / Worktree ----------
   gitStatus: (sessionId: string) => request<GitStatus>('GET', `/sessions/${enc(sessionId)}/git/status`),
@@ -252,9 +292,11 @@ export const api = {
 
   // ---------- Agent ----------
   listAgents: () => request<{ agents: Agent[] }>('GET', '/agents'),
+  listAgentTemplates: () => request<{ templates: AgentRoleTemplate[] }>('GET', '/agent-templates'),
   createAgent: (body: AgentPayload) => request<{ agent: Agent }>('POST', '/agents', body),
   updateAgent: (id: string, body: AgentPayload) => request<{ agent: Agent }>('PUT', `/agents/${enc(id)}`, body),
   deleteAgent: (id: string) => request<{ ok: boolean }>('DELETE', `/agents/${enc(id)}`),
+  resetAgent: (id: string) => request<{ agent: Agent }>('POST', `/agents/${enc(id)}/reset`),
 
   // ---------- Skills ----------
   listSkills: () => request<{ skills: Skill[] }>('GET', '/skills'),
