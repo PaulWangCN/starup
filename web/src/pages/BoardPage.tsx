@@ -7,7 +7,6 @@ import {
   Loader2,
   Plus,
   RefreshCw,
-  SlidersHorizontal,
   Sparkles,
   SquareKanban,
 } from 'lucide-react';
@@ -22,7 +21,6 @@ import {
   type Workspace,
 } from '../types';
 import { CreateTaskModal } from '../components/tasks/CreateTaskModal';
-import { BoardManagerDrawer } from '../components/workflow/BoardManagerDrawer';
 import { Button } from '../components/ui';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
@@ -164,12 +162,10 @@ export function BoardPage() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [inbox, setInbox] = useState<InboxView | null>(null);
-  const [boardId, setBoardId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
-  const [managerOpen, setManagerOpen] = useState(false);
   const [showCancelled, setShowCancelled] = useState(false);
 
   const load = useCallback(async (silent = false) => {
@@ -188,10 +184,6 @@ export function BoardPage() {
       setAgents(a.agents);
       setInbox(i);
       setError(null);
-      setBoardId((prev) => {
-        if (prev && b.boards.some((x) => x.id === prev)) return prev;
-        return b.boards.find((x) => x.isDefault)?.id ?? b.boards[0]?.id ?? '';
-      });
     } catch (err) {
       if (!silent) setError(errMsg(err, '加载看板失败'));
     } finally {
@@ -219,11 +211,8 @@ export function BoardPage() {
     setRefreshing(false);
   };
 
-  const currentBoard = useMemo(() => boards.find((b) => b.id === boardId) ?? null, [boards, boardId]);
-  const boardTasks = useMemo(() => {
-    const list = boardId ? tasks.filter((t) => t.boardId === boardId) : tasks;
-    return [...list].sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [tasks, boardId]);
+  // 看板是统一的进度总览：不区分、不切换、不配置看板，所有任务按当前阶段自动归档。
+  const boardTasks = useMemo(() => [...tasks].sort((a, b) => b.updatedAt - a.updatedAt), [tasks]);
 
   const grouped = useMemo(() => {
     const map = new Map<TaskPhase, Session[]>();
@@ -259,18 +248,6 @@ export function BoardPage() {
           <p>每个任务只回答三件事：现在到哪一步、进展如何、是否在等你。</p>
         </div>
         <div className="ov-head-actions">
-          {boards.length > 1 && (
-            <label className="ov-board-select">
-              <span className="sr-only">选择看板</span>
-              <select value={boardId} onChange={(e) => setBoardId(e.target.value)} aria-label="选择看板">
-                {boards.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           {inbox && inboxTotal > 0 && (
             <button type="button" className="ov-inbox-cta" onClick={() => navigate('/inbox')}>
               <InboxIcon size={15} />
@@ -283,32 +260,20 @@ export function BoardPage() {
           <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
             刷新
           </Button>
-          <Button variant="secondary" size="sm" icon={<SlidersHorizontal size={13} />} onClick={() => setManagerOpen(true)}>
-            看板设置
-          </Button>
           <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={() => setCreateOpen(true)} disabled={boards.length === 0}>
             新建任务
           </Button>
         </div>
       </header>
 
-      {currentBoard && (
-        <div className="ov-board-bar">
-          <span className="ov-board-name">
-            <Sparkles size={13} /> {currentBoard.name}
-          </span>
-          <span className="ov-board-desc">{currentBoard.description || '默认开发流程'}</span>
-          <span className="ov-board-meta">{boardTasks.length} 个任务</span>
-          {currentBoard.planApproval !== 'auto' && (
-            <span className="ov-board-tag">
-              <Check size={11} /> 计划需你确认
-            </span>
-          )}
-          {boardInboxCount > 0 && (
-            <span className="ov-board-tag is-wait">本看板 {boardInboxCount} 件待办</span>
-          )}
-        </div>
-      )}
+      <div className="ov-board-bar">
+        <span className="ov-board-name">
+          <Sparkles size={13} /> 统一进度总览
+        </span>
+        <span className="ov-board-desc">所有任务按阶段自动归档，无需配置流水线</span>
+        <span className="ov-board-meta">{boardTasks.length} 个任务</span>
+        {boardInboxCount > 0 && <span className="ov-board-tag is-wait">本看板 {boardInboxCount} 件待办</span>}
+      </div>
 
       {error && (
         <div className="ov-error" role="alert">
@@ -437,21 +402,9 @@ export function BoardPage() {
         workspaces={workspaces}
         agents={agents}
         boards={boards}
-        initialBoardId={currentBoard?.id ?? null}
         onClose={() => setCreateOpen(false)}
         onCreated={handleCreated}
         onGoAgents={() => navigate('/agents')}
-      />
-
-      <BoardManagerDrawer
-        open={managerOpen}
-        onClose={() => setManagerOpen(false)}
-        agents={agents}
-        initialBoardId={currentBoard?.id ?? null}
-        onBoardsChanged={(next, meta) => {
-          setBoards(next);
-          if (meta?.createdId) setBoardId(meta.createdId);
-        }}
       />
     </div>
   );

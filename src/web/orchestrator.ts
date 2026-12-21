@@ -235,7 +235,7 @@ export class WorkflowOrchestrator {
       return this.approvePlan(taskId);
     }
     if (plan && plan.status === 'paused' && plan.pauseKind === 'budget') {
-      throw new BadRequestError('已达到最大运行次数预算，无法继续；请在看板设置中提高预算上限');
+      throw new BadRequestError('研发流程已达到最大运行次数预算，无法继续');
     }
     if (plan && plan.status === 'paused' && plan.pauseKind && ERROR_KINDS.includes(plan.pauseKind)) {
       this.prepareRetry(taskId, plan, board);
@@ -305,7 +305,7 @@ export class WorkflowOrchestrator {
     }
     const plan = this.store.getTaskPlan(taskId);
     if (plan && plan.pauseKind === 'budget') {
-      throw new BadRequestError('已达到最大运行次数预算；请在看板设置中提高预算上限后再重试');
+      throw new BadRequestError('研发流程已达到最大运行次数预算，无法继续重试');
     }
     let continueOnly = true;
     if (!plan || plan.pauseKind === 'plan_failed' || (plan.pauseKind === 'runtime_error' && this.store.listPlanSteps(taskId).length === 0)) {

@@ -156,7 +156,7 @@ export function deleteAgent(store: WebStore, id: string): { ok: true } {
   const asCoordinator = boards.filter((b) => b.coordinatorAgentId === id);
   if (asCoordinator.length > 0) {
     throw new ConflictError(
-      `该 Agent 正担任看板「${asCoordinator.map((b) => b.name).join('、')}」的总控助手，请先在看板设置中更换总控，或改为停用。`
+      `该 Agent 正担任研发流程的总控助手，不能删除；可以改为停用。`
     );
   }
   // 自定义 Agent 自动进入看板池/阶段默认人选属于弱引用：删除时一并摘除，不要求用户先手动编辑看板。

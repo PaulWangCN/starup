@@ -175,13 +175,8 @@ export function computeProductMetrics(store: Store, now = Date.now()): ProductMe
   };
 
   const suggestions: ProductMetrics['suggestions'] = [];
-  if (unusedCustomBoards.length > 0) {
-    suggestions.push({
-      id: 'unused-boards',
-      title: `${unusedCustomBoards.length} 个自定义看板没有任务`,
-      detail: `「${unusedCustomBoards.map((b) => b.name).join('」「')}」从未被任务使用。可考虑下线或在「看板设置 → 高级」里折叠，减少新成员的选择负担。`,
-    });
-  }
+  // 看板不再由界面管理：遗留的自定义看板行不产生让用户去「看板设置」操作的提示。
+  void unusedCustomBoards;
   if (unusedCustomAgents.length > 0) {
     suggestions.push({
       id: 'unused-agents',
@@ -193,7 +188,7 @@ export function computeProductMetrics(store: Store, now = Date.now()): ProductMe
     suggestions.push({
       id: 'plan-edits',
       title: '计划从未被人工修改过',
-      detail: '如果连续多个任务都不需要改计划，说明主控的计划质量足够好，可以评估把新看板的计划确认改为自动批准，再省一次点击。',
+      detail: '如果连续多个任务都不需要改计划，说明主控的计划质量足够好，可以评估在「设置 → 工作方式与自主权」把新任务的计划确认改为自动开始执行，再省一次点击。',
     });
   }
   if (approvalsDecided >= 5 && approvalsDenied === 0) {
