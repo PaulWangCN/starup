@@ -177,7 +177,7 @@ test('health 与全局 SSE 握手', async () => {
   const h = await api('GET', '/health');
   expect(h.status).toBe(200);
   expect(h.data.ok).toBe(true);
-  expect(h.data.version).toBe('2.0.0');
+  expect(h.data.version).toBe(require('../../../package.json').version);
   const sse = await firstSseChunk('/api/events', 2500);
   expect(sse.contentType).toContain('text/event-stream');
   expect(sse.chunk.length).toBeGreaterThan(0);

@@ -108,7 +108,7 @@ function decide(payload: any): string {
           title: '创建说明文件',
           description: '在任务工作目录创建工作流程说明文件',
           instruction: '调用 write_file 创建 WORKFLOW_DONE.md，内容为 done。',
-          agentId: 'builtin-backend-engineer',
+          agentId: 'builtin-assistant',
           dependsOn: [],
           acceptance: ['WORKFLOW_DONE.md 存在且内容为 done'],
         },
@@ -227,6 +227,10 @@ test('看板与内置角色种子、Agent 模板与看板 CRUD 生效', async ()
     expect.arrayContaining(['discussion', 'planning', 'execution', 'review', 'testing', 'done', 'cancelled'])
   );
   expect(def.coordinatorAgentId).toBe('builtin-assistant');
+  expect(def.agentIds).toEqual(expect.arrayContaining(['builtin-assistant', 'builtin-qa-engineer']));
+  expect(def.agentIds.length).toBeLessThanOrEqual(2);
+  expect(def.autoFlow).toBe(true);
+  expect(def.planApproval).toBe('always');
 
   const agents = await api('GET', '/agents');
   expect(agents.status).toBe(200);
@@ -276,45 +280,73 @@ test('任务自动编排：规划 → 执行步骤 → 人工确认门 → 双�
   expect(created.data.task.task.status).toBe('discussion');
   expect(created.data.task.autoFlow).toBe(true);
 
-  // 自动从讨论进入规划/执行，最终停在「待测试」的人工确认门
-  const gate = await waitFor(async () => {
+  // 自动从需求澄清进入规划；计划生成后停在「计划待确认」，不会直接改代码
+  const pending = await waitFor(async () => {
     const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
-    return w && w.plan && w.plan.pauseKind === 'gate' && w.currentStage?.kind === 'review' ? w : null;
+    return w && w.plan && w.plan.pauseKind === 'plan_review' && w.currentStage?.kind === 'planning' ? w : null;
   }, 30000);
-  expect(gate.plan.status).toBe('paused');
-  expect(gate.currentStage.id).toBe('to_test');
-  expect(gate.plan.summary).toContain('端到端测试计划');
-  expect(gate.steps.length).toBe(1);
-  expect(gate.steps[0].status).toBe('completed');
-  expect(gate.steps[0].agentId).toBe('builtin-backend-engineer');
-  expect(fs.readFileSync(path.join(workspaceDir, 'WORKFLOW_DONE.md'), 'utf8')).toBe('done\n');
-  expect(gate.artifacts.some((a: any) => a.type === 'plan')).toBe(true);
-  expect(gate.artifacts.some((a: any) => a.type === 'step')).toBe(true);
-  expect(gate.runs.some((r: any) => r.kind === 'plan' && r.status === 'completed')).toBe(true);
-  expect(gate.runs.some((r: any) => r.kind === 'step' && r.status === 'completed')).toBe(true);
-  expect(gate.canStart).toBe(true);
-  expect(gate.canPause).toBe(false);
-  expect(requests.length).toBeGreaterThanOrEqual(3);
+  expect(pending.plan.status).toBe('paused');
+  expect(pending.plan.approvedAt).toBeNull();
+  expect(pending.plan.summary).toContain('端到端测试计划');
+  expect(pending.steps.length).toBe(1);
+  expect(pending.steps[0].status).toBe('pending');
+  expect(pending.steps[0].agentId).toBe('builtin-assistant');
+  expect(fs.existsSync(path.join(workspaceDir, 'WORKFLOW_DONE.md'))).toBe(false);
+  expect(pending.artifacts.some((a: any) => a.type === 'plan')).toBe(true);
+  expect(pending.runs.some((r: any) => r.kind === 'plan' && r.status === 'completed')).toBe(true);
+  expect(pending.canStart).toBe(true);
+  expect(pending.canPause).toBe(false);
+  expect(pending.phase).toBe('plan_review');
+  expect(pending.waitingOnYou).toBe(true);
+  expect(requests.length).toBeGreaterThanOrEqual(1);
 
-  // 任务详情附带工作流摘要
+  // 计划版本快照
+  const revs = await api('GET', `/tasks/${taskId}/plan/revisions`);
+  expect(revs.status).toBe(200);
+  expect(revs.data.revisions.some((r: any) => r.kind === 'submitted' && r.version === pending.plan.version)).toBe(true);
+  const submittedArtifact = pending.artifacts.find((a: any) => a.type === 'plan');
+  expect(submittedArtifact.content).toContain('创建说明文件');
+
+  // 用户编辑计划：标题、说明、验收标准可改，版本递增并留存快照
+  const edited = await api('PUT', `/tasks/${taskId}/plan`, {
+    comment: '补充一个更清晰的标题',
+    steps: pending.steps.map((s: any) => ({
+      id: s.id,
+      title: '创建说明文件（已确认）',
+      description: s.description,
+      instruction: s.instruction,
+      agentId: s.agentId,
+      acceptance: s.acceptance,
+    })),
+  });
+  expect(edited.status).toBe(200);
+  expect(edited.data.workflow.plan.version).toBe(pending.plan.version + 1);
+  expect(edited.data.workflow.steps[0].title).toBe('创建说明文件（已确认）');
+  expect(edited.data.workflow.steps[0].status).toBe('pending');
+  expect(edited.data.workflow.plan.pauseKind).toBe('plan_review');
+
+  // 任务详情附带工作流摘要：仍停在计划待确认
   const detail = await api('GET', `/sessions/${taskId}`);
   expect(detail.status).toBe(200);
   expect(detail.data.session.workflow).toBeTruthy();
   expect(detail.data.session.workflow.stepsTotal).toBe(1);
-  expect(detail.data.session.workflow.stepsCompleted).toBe(1);
-  expect(detail.data.session.workflow.status).toBe('paused');
-  expect(detail.data.session.workflow.pauseKind).toBe('gate');
-  expect(detail.data.session.task.status).toBe('to_test');
+  expect(detail.data.session.workflow.stepsCompleted).toBe(0);
+  expect(detail.data.session.workflow.phase).toBe('plan_review');
+  expect(detail.data.session.task.waitingOnYou).toBe(true);
 
-  // 人工确认继续：QA 验收 -> 测试阶段安全复查 -> 自动完成
-  const resumed = await api('POST', `/tasks/${taskId}/workflow/resume`);
-  expect(resumed.status).toBe(200);
+  // 人工批准计划：执行 → QA 验收 → 交付检查 → 自动完成（待你验收）
+  const approved = await api('POST', `/tasks/${taskId}/plan/approve`);
+  expect(approved.status).toBe(200);
   const done = await waitFor(async () => {
     const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
-    return w && w.plan && w.plan.status === 'completed' ? w : null;
+    return w && w.plan && w.plan.status === 'completed' && w.currentStage?.kind === 'done' ? w : null;
   }, 30000);
   expect(done.currentStage.kind).toBe('done');
   expect(done.plan.pauseKind).toBeNull();
+  expect(done.plan.approvedAt).toBeGreaterThan(0);
+  expect(done.phase).toBe('awaiting_acceptance');
+  expect(done.acceptedAt).toBeNull();
+  expect(fs.readFileSync(path.join(workspaceDir, 'WORKFLOW_DONE.md'), 'utf8')).toBe('done\n');
   const kinds = done.runs.map((r: any) => `${r.kind}:${r.stageId}:${r.status}`);
   expect(kinds).toEqual(
     expect.arrayContaining([
@@ -324,6 +356,34 @@ test('任务自动编排：规划 → 执行步骤 → 人工确认门 → 双�
       'review:testing:completed',
     ])
   );
+
+  // 统一任务事件流：计划提交/编辑/批准/步骤/验收都有记录
+  const evs = await api('GET', `/tasks/${taskId}/events`);
+  expect(evs.status).toBe(200);
+  const types = evs.data.events.map((e: any) => e.type);
+  expect(types).toEqual(
+    expect.arrayContaining([
+      'task_created',
+      'plan_submitted',
+      'plan_edited',
+      'plan_approved',
+      'step_started',
+      'step_finished',
+      'review_submitted',
+      'stage_changed',
+    ])
+  );
+
+  // 验收：只有用户显式接受后才进入「已交付」
+  const inboxBefore = await api('GET', '/inbox');
+  expect(inboxBefore.data.groups.find((g: any) => g.key === 'acceptance').items.some((i: any) => i.taskId === taskId)).toBe(true);
+  const accepted = await api('POST', `/tasks/${taskId}/accept`);
+  expect(accepted.status).toBe(200);
+  expect(accepted.data.workflow.phase).toBe('delivered');
+  expect(accepted.data.workflow.acceptedAt).toBeGreaterThan(0);
+  const inboxAfter = await api('GET', '/inbox');
+  expect(inboxAfter.data.groups.find((g: any) => g.key === 'acceptance').items.some((i: any) => i.taskId === taskId)).toBe(false);
+
   // 任务会话消息里保留任务完成后会话可继续聊（任务仍在，状态为 done）
   const finalDetail = await api('GET', `/sessions/${taskId}`);
   expect(finalDetail.data.session.task.status).toBe('done');

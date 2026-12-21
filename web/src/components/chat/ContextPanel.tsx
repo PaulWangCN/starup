@@ -165,7 +165,7 @@ export function ContextPanel({ session, providers, onRefresh, onGoModels }: Cont
           <div className="ctx-label">执行模式</div>
           <div className="ctx-badges">
             <Badge variant="accent" icon={<ShieldCheck size={11} />}>
-              全自动 · 无审批
+            自主执行 · 动作级审批
             </Badge>
             <Badge variant="neutral">{isWorktree ? '独立 worktree' : '直接模式'}</Badge>
           </div>

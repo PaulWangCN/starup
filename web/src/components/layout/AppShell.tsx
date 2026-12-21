@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   Bot,
+  Inbox,
   Cpu,
   MessageSquare,
   Moon,
@@ -14,6 +15,8 @@ import type { RouteName } from '../../router';
 import { navigate } from '../../router';
 import { useTheme } from '../../hooks/useTheme';
 import { cx } from '../../lib/cx';
+import { api } from '../../api';
+import { useInvalidate } from '../../lib/events';
 
 interface NavItem {
   name: RouteName;
@@ -23,13 +26,14 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { name: 'chat', label: '对话', hint: '与 Agent 的全自动会话', icon: <MessageSquare size={17} /> },
-  { name: 'board', label: '看板', hint: '任务与人工状态标签', icon: <SquareKanban size={17} /> },
+  { name: 'chat', label: '对话', hint: '与 Agent 的研发对话，敏感动作先问你', icon: <MessageSquare size={17} /> },
+  { name: 'inbox', label: '收件箱', hint: '所有需要你决定和验收的事', icon: <Inbox size={17} /> },
+  { name: 'board', label: '看板', hint: '团队任务总览：阶段、进展、是否在等你', icon: <SquareKanban size={17} /> },
   { name: 'agents', label: 'Agent', hint: '角色、模型与技能编排', icon: <Bot size={17} /> },
   { name: 'models', label: '模型', hint: '模型配置与全局默认', icon: <Cpu size={17} /> },
   { name: 'skills', label: 'Skills', hint: '技能目录与全局开关', icon: <Sparkles size={17} /> },
   { name: 'mcp', label: 'MCP', hint: 'MCP 服务托管与日志', icon: <Plug size={17} /> },
-  { name: 'settings', label: '设置', hint: 'Worktree 根目录、外观与关于', icon: <Settings size={17} /> },
+  { name: 'settings', label: '设置', hint: '自动化权限、外观与高级选项', icon: <Settings size={17} /> },
 ];
 
 export interface AppShellProps {
@@ -40,27 +44,48 @@ export interface AppShellProps {
 /** 应用外框：左侧固定导航 + 右侧页面内容 */
 export function AppShell({ routeName, children }: AppShellProps) {
   const { theme, toggleTheme } = useTheme();
+  const [inboxCount, setInboxCount] = useState(0);
+
+  const loadInbox = async () => {
+    try {
+      const res = await api.getInbox();
+      setInboxCount(res.total);
+    } catch {
+      /* 角标失败不打扰主流程 */
+    }
+  };
+
+  useEffect(() => {
+    void loadInbox();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') void loadInbox();
+    }, 8000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useInvalidate(['inbox', 'tasks', 'workflow', 'approvals'], () => void loadInbox());
 
   return (
     <div className="app-shell">
       <aside className="app-sidebar" aria-label="主导航">
-        <button type="button" className="brand" onClick={() => navigate('/chat')} title="StarUp 2.0">
+        <button type="button" className="brand" onClick={() => navigate('/chat')} title="StarUp 2.1">
           <span className="brand-mark" aria-hidden="true">
             <Sparkles size={17} strokeWidth={2.2} />
           </span>
           <span className="brand-text">
             <span className="brand-name">StarUp</span>
-            <span className="brand-sub">2.0 · CONSOLE</span>
+            <span className="brand-sub">2.1 · CONSOLE</span>
           </span>
         </button>
 
         <nav className="app-nav" aria-label="页面">
           <div className="nav-section-label">工作台</div>
-          {NAV_ITEMS.slice(0, 2).map((item) => (
-            <NavButton key={item.name} item={item} active={routeName === item.name} />
+          {NAV_ITEMS.slice(0, 3).map((item) => (
+            <NavButton key={item.name} item={item} active={routeName === item.name || (item.name === 'board' && routeName === 'tasks')} badge={item.name === 'inbox' ? inboxCount : 0} />
           ))}
           <div className="nav-section-label">编排</div>
-          {NAV_ITEMS.slice(2).map((item) => (
+          {NAV_ITEMS.slice(3).map((item) => (
             <NavButton key={item.name} item={item} active={routeName === item.name} />
           ))}
         </nav>
@@ -83,7 +108,7 @@ export function AppShell({ routeName, children }: AppShellProps) {
             <span className="local-dot" aria-hidden="true" />
             <span>本机单用户</span>
             <span className="meta-sep">·</span>
-            <span className="mono">v2.0</span>
+            <span className="mono">v2.1</span>
           </div>
         </div>
       </aside>
@@ -93,7 +118,7 @@ export function AppShell({ routeName, children }: AppShellProps) {
   );
 }
 
-function NavButton({ item, active }: { item: NavItem; active: boolean }) {
+function NavButton({ item, active, badge = 0 }: { item: NavItem; active: boolean; badge?: number }) {
   return (
     <button
       type="button"
@@ -106,6 +131,11 @@ function NavButton({ item, active }: { item: NavItem; active: boolean }) {
         {item.icon}
       </span>
       <span className="nav-label">{item.label}</span>
+      {badge > 0 && (
+        <span className="nav-badge" aria-label={`${badge} 件待处理`}>
+          {badge > 99 ? '99+' : badge}
+        </span>
+      )}
       {active && <span className="nav-active-bar" aria-hidden="true" />}
     </button>
   );

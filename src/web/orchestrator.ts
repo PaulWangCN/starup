@@ -18,10 +18,14 @@ import {
   ConflictError,
   NotFoundError,
   PauseKind,
+  PhaseInfo,
   PlanStatus,
+  StepStatus,
   PlanStep,
   SessionRow,
   TaskArtifact,
+  TaskEvent,
+  TaskEventPhase,
   TaskPlan,
   TaskRun,
   WorkflowView,
@@ -32,6 +36,8 @@ import {
   WorkflowRunInfo,
   WorkflowTurnResult,
 } from './runner';
+import { buildPhaseInfo, summarizeWorkflow as summarizeWorkflowFromPhase } from './taskPhase';
+import { TaskEventLog, phaseForStageKind } from './taskEvents';
 
 /** 编排器只需要 Runner 的这些能力，便于测试时注入伪 Runner。 */
 export interface WorkflowRunnerLike {
@@ -39,6 +45,7 @@ export interface WorkflowRunnerLike {
   onAutoFlowTask?: (taskId: string) => void;
   onTaskStageChanged?: (taskId: string, from: string | null, to: string, row: SessionRow) => void;
   isTaskBusy?: (taskId: string) => boolean;
+  onTaskRunSettled?: (taskId: string) => void;
   createWorkflowSession(
     taskRow: SessionRow,
     opts: { agentId: unknown; title: unknown; description?: unknown; planStepId?: string | null }
@@ -59,6 +66,8 @@ interface Runtime {
   phase: OrchestratorPhase;
   paused: boolean;
   cancelled: boolean;
+  /** 继续模式（批准计划 / 步骤重试 / 主会话运行结束后的续跑）：不会重新规划，只做已批准计划下的推进。 */
+  continueOnly: boolean;
   currentSessionId?: string;
   currentRunId?: string;
   currentStepId?: string;
@@ -93,6 +102,15 @@ function cleanText(value: unknown, max: number): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }
 
+/**
+ * 有些模型会把多行 Markdown 的换行转义成字面量 "\n" 塞进单行 JSON 字符串（而非真正的换行）。
+ * 展示前在「整段没有真实换行」的前提下还原常见转义，避免验收报告变成一行带 \n 的乱码。
+ */
+export function readableMultiline(value: string): string {
+  if (!value || /[\r\n]/.test(value) || !/\\[nrt]/.test(value)) return value;
+  return value.replace(/\\r\\n|\\n/g, '\n').replace(/\\r/g, '\n').replace(/\\t/g, '\t');
+}
+
 function snippet(value: string, max: number): string {
   const t = value.trim();
   return t.length > max ? `${t.slice(0, max)}…（已截断）` : t;
@@ -103,10 +121,14 @@ export class WorkflowOrchestrator {
   private runner: WorkflowRunnerLike;
   private busy = new Set<string>();
   private runtimes = new Map<string, Runtime>();
+  private events: TaskEventLog;
+  /** 下一步开始前注入的补充要求（来自「补充说明」）；按顺序消费。 */
+  private steering = new Map<string, string[]>();
 
   constructor(store: WebStore, runner: WorkflowRunnerLike) {
     this.store = store;
     this.runner = runner;
+    this.events = new TaskEventLog(store);
     runner.workflowHooks = {
       submitPlan: (ctx, args) => this.submitPlan(ctx, args),
       reportReview: (ctx, args) => this.reportReview(ctx, args),
@@ -125,6 +147,9 @@ export class WorkflowOrchestrator {
       this.handleManualStageChanged(taskId, from, to, row);
     };
     runner.isTaskBusy = (taskId) => this.busy.has(taskId);
+    runner.onTaskRunSettled = (sessionId) => {
+      this.kickoffFromRunSettled(sessionId);
+    };
     this.recoverInterrupted();
   }
 
@@ -140,6 +165,8 @@ export class WorkflowOrchestrator {
     const steps = this.store.listPlanSteps(taskId);
     const running = this.busy.has(taskId);
     const terminal = !currentStage || currentStage.kind === 'done' || currentStage.kind === 'cancelled';
+    const phase = buildPhaseInfo(this.store, row);
+    const workflowSummary = summarizeWorkflowFromPhase({ plan, steps, phase });
     const agents = (board?.agentIds ?? [])
       .map((id) => this.store.getAgentRow(id))
       .filter((a): a is Agent => !!a);
@@ -157,6 +184,24 @@ export class WorkflowOrchestrator {
       runs: this.store.listTaskRuns(taskId),
       artifacts: this.store.listTaskArtifacts(taskId),
       agents,
+      ...(workflowSummary ?? {
+        status: (plan?.status ?? 'idle') as WorkflowView['status'],
+        pauseReason: plan?.pauseReason ?? null,
+        pauseKind: plan?.pauseKind ?? null,
+        error: plan?.error ?? null,
+        stepsTotal: 0,
+        stepsCompleted: 0,
+        stepsFailed: 0,
+        activeStepTitle: null,
+        runCount: 0,
+        phase: phase.phase,
+        phaseLabel: phase.phaseLabel,
+        waitingOnYou: phase.waitingOnYou,
+        activeStepSeq: null,
+        version: 1,
+        approvedAt: null,
+        acceptedAt: null,
+      }),
       canStart: !running && !terminal,
       canPause: running,
       canRetry:
@@ -185,6 +230,10 @@ export class WorkflowOrchestrator {
       this.store.clearTaskPlan(taskId);
       plan = null;
     }
+    if (plan && plan.status === 'paused' && plan.pauseKind === 'plan_review') {
+      // 对「等待确认的计划」点击开始/继续 = 批准并执行
+      return this.approvePlan(taskId);
+    }
     if (plan && plan.status === 'paused' && plan.pauseKind === 'budget') {
       throw new BadRequestError('已达到最大运行次数预算，无法继续；请在看板设置中提高预算上限');
     }
@@ -205,7 +254,9 @@ export class WorkflowOrchestrator {
         });
       }
     }
-    this.launch(taskId);
+    plan = this.store.getTaskPlan(taskId);
+    const continueOnly = !!plan && !!plan.approvedAt && this.store.listPlanSteps(taskId).length > 0;
+    this.launch(taskId, continueOnly);
     return this.getWorkflow(taskId);
   }
 
@@ -238,6 +289,8 @@ export class WorkflowOrchestrator {
     if (stage.kind === 'done' || stage.kind === 'cancelled') {
       throw new BadRequestError(stage.kind === 'done' ? '任务已完成' : '任务已取消，请先拖到其他阶段');
     }
+    const plan = this.store.getTaskPlan(taskId);
+    if (plan && plan.status === 'paused' && plan.pauseKind === 'plan_review') return this.approvePlan(taskId);
     return this.start(taskId);
   }
 
@@ -254,12 +307,15 @@ export class WorkflowOrchestrator {
     if (plan && plan.pauseKind === 'budget') {
       throw new BadRequestError('已达到最大运行次数预算；请在看板设置中提高预算上限后再重试');
     }
+    let continueOnly = true;
     if (!plan || plan.pauseKind === 'plan_failed' || (plan.pauseKind === 'runtime_error' && this.store.listPlanSteps(taskId).length === 0)) {
       this.store.clearTaskPlan(taskId);
+      continueOnly = false;
     } else {
       this.prepareRetry(taskId, plan, board);
+      if (this.store.listPlanSteps(taskId).length === 0) continueOnly = false;
     }
-    this.launch(taskId);
+    this.launch(taskId, continueOnly);
     return this.getWorkflow(taskId);
   }
 
@@ -295,14 +351,436 @@ export class WorkflowOrchestrator {
     return this.getWorkflow(taskId);
   }
 
+  /** 批准当前待确认的计划并开始执行（用户点击「批准并执行」）。 */
+  approvePlan(taskId: string): WorkflowView {
+    const row = this.requireTask(taskId);
+    if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请等待本轮结束或先暂停');
+    const board = this.boardOf(row);
+    const stage = board?.stages.find((s) => s.id === row.taskStatus);
+    if (!board || !stage) throw new BadRequestError('任务未绑定有效的看板阶段');
+    if (stage.kind === 'done' || stage.kind === 'cancelled') throw new BadRequestError('任务已结束，不能再批准计划');
+    const plan = this.store.getTaskPlan(taskId);
+    if (!plan || plan.status === 'cancelled') throw new BadRequestError('当前没有可批准的执行计划');
+    if (plan.status === 'completed') throw new BadRequestError('执行计划已完成，无需再次批准');
+    if (this.store.listPlanSteps(taskId).length === 0) throw new BadRequestError('计划还没有步骤，请先补充步骤或重新生成计划');
+    if (!plan.approvedAt) {
+      const t = now();
+      this.store.upsertTaskPlan({
+        ...plan,
+        approvedAt: t,
+        status: this.phaseForStage(stage.kind),
+        pauseKind: null,
+        pauseReason: null,
+        error: null,
+        updatedAt: t,
+      });
+      this.recordEvent(taskId, {
+        type: 'plan_approved',
+        phase: 'plan',
+        actorKind: 'user',
+        actorName: '你',
+        title: `已确认执行计划（v${plan.version ?? 1}）`,
+        detail: plan.summary ?? '',
+        status: 'done',
+      });
+    } else if (plan.pauseKind) {
+      this.store.upsertTaskPlan({ ...plan, pauseKind: null, pauseReason: null, error: null, updatedAt: now() });
+    }
+    this.launch(taskId, true);
+    return this.getWorkflow(taskId);
+  }
+
+  /** 交付物验收：接受当前交付，任务进入「已交付」。不会自动 commit / merge / push。 */
+  accept(taskId: string): WorkflowView {
+    const row = this.requireTask(taskId);
+    const board = this.boardOf(row);
+    const stage = board?.stages.find((s) => s.id === row.taskStatus);
+    if (!board || !stage) throw new BadRequestError('任务未绑定有效的看板阶段');
+    if (stage.kind === 'cancelled') throw new BadRequestError('任务已取消，不能验收');
+    const plan = this.store.getTaskPlan(taskId);
+    if (!plan) throw new BadRequestError('当前任务还没有可验收的交付物');
+    const phase = buildPhaseInfo(this.store, row);
+    if (phase.phase !== 'awaiting_acceptance' && phase.phase !== 'delivered') {
+      throw new BadRequestError('任务尚未完成交付，暂时不能验收');
+    }
+    if (plan.acceptedAt) return this.getWorkflow(taskId);
+    const t = now();
+    this.store.upsertTaskPlan({ ...plan, acceptedAt: t, updatedAt: t });
+    this.recordEvent(taskId, {
+      type: 'accepted',
+      phase: 'accept',
+      actorKind: 'user',
+      actorName: '你',
+      title: '已验收交付物',
+      detail: plan.summary ?? '',
+      status: 'done',
+    });
+    this.notify(taskId);
+    return this.getWorkflow(taskId);
+  }
+
+  /** 验收打回：带着反馈重新规划并执行（保留历史版本）。 */
+  rework(taskId: string, reason?: string): WorkflowView {
+    const row = this.requireTask(taskId);
+    if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请等待或先暂停');
+    const board = this.boardOf(row);
+    if (!board) throw new BadRequestError('任务未绑定有效的看板');
+    const stage = board.stages.find((s) => s.id === row.taskStatus);
+    if (!stage || stage.kind === 'cancelled') throw new BadRequestError(stage?.kind === 'cancelled' ? '任务已取消' : '任务未绑定有效的看板阶段');
+    const plan = this.store.getTaskPlan(taskId);
+    if (!plan) throw new BadRequestError('当前任务还没有可打回的交付物');
+    const note = cleanText(reason, 2000);
+    if (!note) throw new BadRequestError('请填写打回原因或需要修改的内容');
+    const target = board.stages.find((s) => s.kind === 'execution') ?? board.stages.find((s) => s.kind === 'planning');
+    if (!target) throw new BadRequestError('看板缺少可执行阶段，无法重新规划');
+    const t = now();
+    // 保留旧版本快照，再清除计划以重新规划
+    this.store.insertPlanRevision({
+      id: randomUUID(),
+      taskId,
+      version: plan.version ?? 1,
+      kind: 'feedback',
+      summary: plan.summary,
+      steps: this.store.listPlanSteps(taskId).map((s) => ({
+        id: s.id,
+        seq: s.seq,
+        title: s.title,
+        description: s.description,
+        instruction: s.instruction,
+        agentId: s.agentId,
+        acceptance: s.acceptance,
+      })),
+      comment: `验收打回：${snippet(note, 300)}`,
+      createdAt: t,
+    });
+    this.store.clearTaskPlan(taskId);
+    this.store.updateTask(taskId, { status: target.id });
+    const placeholder: TaskPlan = {
+      taskId,
+      summary: '',
+      status: 'planning',
+      pauseReason: null,
+      pauseKind: null,
+      error: null,
+      runCount: this.store.countTaskRuns(taskId),
+      createdAt: plan.createdAt,
+      updatedAt: t,
+      version: (plan.version ?? 1) + 1,
+      approvedAt: null,
+      acceptedAt: null,
+      reworkCount: (plan.reworkCount ?? 0) + 1,
+    };
+    this.store.upsertTaskPlan(placeholder);
+    this.recordEvent(taskId, {
+      type: 'rework_requested',
+      phase: 'accept',
+      actorKind: 'user',
+      actorName: '你',
+      title: '验收未通过，打回重做',
+      detail: note,
+      status: 'failed',
+    });
+    this.addSteering(taskId, `验收反馈（请优先处理）：${note}`);
+    this.launch(taskId, false);
+    return this.getWorkflow(taskId);
+  }
+
+  /** 向正在执行的任务追加补充说明；下一步开始前生效。 */
+  addInstruction(taskId: string, text: string): WorkflowView {
+    const row = this.requireTask(taskId);
+    const note = cleanText(text, 2000);
+    if (!note) throw new BadRequestError('补充说明不能为空');
+    this.addSteering(taskId, note);
+    const t = now();
+    try {
+      this.store.insertInstruction({
+        id: randomUUID(),
+        taskId,
+        content: note,
+        status: 'pending',
+        createdAt: t,
+        appliedAt: null,
+      });
+    } catch {
+      /* 指令表写入失败不阻塞内存队列 */
+    }
+    this.recordEvent(taskId, {
+      type: 'instruction_added',
+      phase: 'execute',
+      actorKind: 'user',
+      actorName: '你',
+      title: '补充了一条要求',
+      detail: note,
+      status: this.busy.has(taskId) ? 'waiting' : 'done',
+    });
+    this.notify(taskId);
+    return this.getWorkflow(taskId);
+  }
+
+  /**
+   * 编辑等待确认中的计划：可修改摘要与步骤（标题、执行说明、负责 Agent、验收标准）。
+   * 每次编辑版本号递增，并写入 plan_revisions 快照，便于对比与追溯。
+   */
+  editPlan(taskId: string, body: any): WorkflowView {
+    const row = this.requireTask(taskId);
+    if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请等待本轮结束或先暂停');
+    const board = this.boardOf(row);
+    const stage = board?.stages.find((s) => s.id === row.taskStatus);
+    if (!board || !stage) throw new BadRequestError('任务未绑定有效的看板阶段');
+    if (stage.kind === 'done' || stage.kind === 'cancelled') throw new BadRequestError('任务已结束，不能再修改计划');
+    const plan = this.store.getTaskPlan(taskId);
+    if (!plan || plan.status === 'cancelled') throw new BadRequestError('当前没有可编辑的计划');
+    if (plan.pauseKind !== 'plan_review') throw new BadRequestError('只有等待确认的计划可以编辑；执行中请使用「补充说明」');
+    const existing = this.store.listPlanSteps(taskId);
+    const summary =
+      body?.summary !== undefined ? cleanText(body.summary, 4000) : plan.summary;
+    if (!summary) throw new BadRequestError('计划摘要不能为空');
+    let nextSteps: PlanStep[] = existing;
+    let stepsChanged = false;
+    if (body?.steps !== undefined) {
+      if (!Array.isArray(body.steps) || body.steps.length === 0) {
+        throw new BadRequestError('计划至少需要 1 个可执行步骤');
+      }
+      if (body.steps.length > board.maxSteps) {
+        throw new BadRequestError(`步骤数 ${body.steps.length} 超过看板最大步骤数 ${board.maxSteps}`);
+      }
+      stepsChanged = true;
+      const t = now();
+      nextSteps = body.steps.map((raw: any, i: number) => {
+        if (!raw || typeof raw !== 'object') throw new BadRequestError(`第 ${i + 1} 步格式不正确`);
+        const title = cleanText(raw.title, 120);
+        if (!title) throw new BadRequestError(`第 ${i + 1} 步缺少标题`);
+        const description = cleanText(raw.description, 1000);
+        const instruction = cleanText(raw.instruction, 4000) || description || title;
+        const agentId = cleanText(raw.agentId, 80) || board.coordinatorAgentId || board.agentIds[0] || '';
+        if (!board.agentIds.includes(agentId)) {
+          throw new BadRequestError(`第 ${i + 1} 步的 Agent 不在看板「${board.name}」的可用列表中`);
+        }
+        const agent = this.store.getAgentRow(agentId);
+        if (!agent || !agent.enabled) throw new BadRequestError(`第 ${i + 1} 步的 Agent 不存在或已停用`);
+        const accRaw = Array.isArray(raw.acceptance) ? raw.acceptance : [];
+        const acceptance = accRaw
+          .map((x: unknown) => (typeof x === 'string' ? x.trim() : ''))
+          .filter(Boolean)
+          .slice(0, 12)
+          .map((x: string) => x.slice(0, 400));
+        const prevStep = existing.find((s) => s.id === raw.id);
+        return {
+          id: prevStep ? prevStep.id : randomUUID(),
+          taskId,
+          seq: i + 1,
+          title,
+          description,
+          instruction,
+          agentId,
+          dependsOn: [],
+          acceptance,
+          status: 'pending' as StepStatus,
+          attempts: 0,
+          output: null,
+          error: null,
+          sessionId: null,
+          startedAt: null,
+          finishedAt: null,
+          updatedAt: t,
+        };
+      });
+    }
+    const comment = cleanText(body?.comment, 500);
+    if (!stepsChanged && summary === plan.summary) {
+      throw new BadRequestError('计划没有任何修改');
+    }
+    const t = now();
+    const version = (plan.version ?? 1) + 1;
+    if (stepsChanged) {
+      this.store.clearTaskPlan(taskId);
+      this.store.upsertTaskPlan({
+        ...plan,
+        summary,
+        version,
+        status: 'paused',
+        pauseKind: 'plan_review',
+        pauseReason: '计划已修改，等待你确认后开始执行',
+        error: null,
+        updatedAt: t,
+      });
+      for (const s of nextSteps) this.store.insertPlanStep({ ...s, updatedAt: t });
+    } else {
+      this.store.upsertTaskPlan({
+        ...plan,
+        summary,
+        version,
+        pauseKind: 'plan_review',
+        pauseReason: '计划已修改，等待你确认后开始执行',
+        updatedAt: t,
+      });
+    }
+    this.store.insertPlanRevision({
+      id: randomUUID(),
+      taskId,
+      version,
+      kind: 'edited',
+      summary,
+      steps: nextSteps.map((s) => ({
+        id: s.id,
+        seq: s.seq,
+        title: s.title,
+        description: s.description,
+        instruction: s.instruction,
+        agentId: s.agentId,
+        acceptance: s.acceptance,
+      })),
+      comment: comment || '你修改了计划',
+      createdAt: t,
+    });
+    this.recordEvent(taskId, {
+      type: 'plan_edited',
+      phase: 'plan',
+      actorKind: 'user',
+      actorName: '你',
+      title: `你修改了执行计划（v${version}）`,
+      detail: comment || (stepsChanged ? '调整了计划步骤' : '修改了计划摘要'),
+      status: 'done',
+    });
+    this.notify(taskId);
+    return this.getWorkflow(taskId);
+  }
+
+  /** 用自然语言让主控重写计划（保留旧版本快照）。 */
+  regeneratePlan(taskId: string, feedback?: unknown): WorkflowView {
+    const row = this.requireTask(taskId);
+    if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请等待本轮结束或先暂停');
+    const board = this.boardOf(row);
+    const stage = board?.stages.find((s) => s.id === row.taskStatus);
+    if (!board || !stage) throw new BadRequestError('任务未绑定有效的看板阶段');
+    const plan = this.store.getTaskPlan(taskId);
+    if (!plan || plan.status === 'cancelled') throw new BadRequestError('当前没有可重写的计划');
+    if (stage.kind === 'cancelled') throw new BadRequestError('任务已取消，不能重写计划');
+    // 验收阶段（待你验收）的「继续修改」：不增加打回计数，进入新一轮规划后回到计划待确认。
+    const continuingAfterReview = stage.kind === 'done';
+    if (continuingAfterReview) {
+      if (plan.status !== 'completed' || plan.acceptedAt) throw new BadRequestError('任务已验收交付，如需继续请新建任务或重新打开看板任务');
+    } else if (plan.approvedAt) {
+      throw new BadRequestError('计划已经批准；如需调整请使用「打回重做」或继续对话');
+    }
+    const note = cleanText(feedback, 2000);
+    const target =
+      stage.kind === 'execution' || stage.kind === 'planning' || stage.kind === 'discussion'
+        ? stage
+        : board.stages.find((s) => s.kind === 'planning') ?? board.stages.find((s) => s.kind === 'discussion');
+    if (!target) throw new BadRequestError('看板缺少可规划阶段');
+    const t = now();
+    this.store.insertPlanRevision({
+      id: randomUUID(),
+      taskId,
+      version: plan.version ?? 1,
+      kind: 'feedback',
+      summary: plan.summary,
+      steps: this.store.listPlanSteps(taskId).map((s) => ({
+        id: s.id,
+        seq: s.seq,
+        title: s.title,
+        description: s.description,
+        instruction: s.instruction,
+        agentId: s.agentId,
+        acceptance: s.acceptance,
+      })),
+      comment: note
+        ? `${continuingAfterReview ? '继续修改' : '要求重写'}：${snippet(note, 300)}`
+        : continuingAfterReview
+          ? '验收后继续修改'
+          : '要求主控重写计划',
+      createdAt: t,
+    });
+    this.store.clearTaskPlan(taskId);
+    if (target.id !== row.taskStatus) this.store.updateTask(taskId, { status: target.id });
+    this.store.upsertTaskPlan({
+      taskId,
+      summary: '',
+      status: 'planning',
+      pauseReason: null,
+      pauseKind: null,
+      error: null,
+      runCount: this.store.countTaskRuns(taskId),
+      createdAt: plan.createdAt,
+      updatedAt: t,
+      version: (plan.version ?? 1) + 1,
+      approvedAt: null,
+      acceptedAt: null,
+      reworkCount: plan.reworkCount ?? 0,
+    });
+    this.recordEvent(taskId, {
+      type: 'plan_regenerated',
+      phase: 'plan',
+      actorKind: 'user',
+      actorName: '你',
+      title: continuingAfterReview ? '验收后要求继续修改' : '要求主控重写计划',
+      detail: note || '',
+      status: 'done',
+    });
+    if (note) this.addSteering(taskId, `计划修改意见（请务必体现在新计划中）：${note}`);
+    this.launch(taskId, false);
+    return this.getWorkflow(taskId);
+  }
+
+  private addSteering(taskId: string, note: string): void {
+    const list = this.steering.get(taskId) ?? [];
+    list.push(note);
+    this.steering.set(taskId, list);
+  }
+
+  private drainSteering(taskId: string): string {
+    const list = this.steering.get(taskId) ?? [];
+    if (list.length === 0) return '';
+    this.steering.delete(taskId);
+    try {
+      for (const ins of this.store.pendingInstructions(taskId)) {
+        this.store.updateInstruction(ins.id, { status: 'applied', appliedAt: now() });
+      }
+    } catch {
+      /* ignore */
+    }
+    return list.join('\n');
+  }
+
+  private recordEvent(taskId: string, input: Parameters<TaskEventLog['record']>[1]): void {
+    try {
+      this.events.record(taskId, input);
+    } catch {
+      /* 事件记录失败不影响主流程 */
+    }
+  }
+
+  private autoApprovePlan(board: Board | null): boolean {
+    if (board && board.planApproval === 'auto') return true;
+    return this.store.getSetting('plan_approval_default') === 'auto';
+  }
+
+  /** 主会话的一轮对话结束后：若计划已批准且处于可继续状态，自动续跑。 */
+  private kickoffFromRunSettled(sessionId: string): void {
+    const taskId = sessionId;
+    if (this.busy.has(taskId)) return;
+    const row = this.store.getSessionRow(taskId);
+    if (!row || row.kind !== 'task') return;
+    const board = this.boardOf(row);
+    const stage = board?.stages.find((s) => s.id === row.taskStatus);
+    if (!board || !stage || stage.kind === 'done' || stage.kind === 'cancelled') return;
+    const plan = this.store.getTaskPlan(taskId);
+    if (!plan || !plan.approvedAt || plan.pauseKind || plan.status === 'completed' || plan.status === 'cancelled') return;
+    if (this.store.listPlanSteps(taskId).length === 0) return;
+    if (plan.status !== 'planning' && plan.status !== 'executing') return;
+    this.launch(taskId, true);
+  }
+
   // ------------------------------------------------------------------ 驱动循环
 
-  private launch(taskId: string): void {
+  private launch(taskId: string, continueOnly = false): void {
     const rt: Runtime = {
       taskId,
       phase: 'idle',
       paused: false,
       cancelled: false,
+      continueOnly,
       pendingPlan: null,
       pendingReview: null,
     };
@@ -353,6 +831,7 @@ export class WorkflowOrchestrator {
         const planNow = this.store.getTaskPlan(taskId);
         const stepsNow = this.store.listPlanSteps(taskId);
         if (planNow && planNow.status !== 'cancelled' && stepsNow.length > 0) {
+          if (!planNow.approvedAt) return;
           const target = this.nextStage(board, stage);
           if (target) {
             this.moveStage(rt, row, board, target, false);
@@ -366,6 +845,7 @@ export class WorkflowOrchestrator {
           this.moveStage(rt, row, board, target, true);
           continue;
         }
+        if (rt.continueOnly) return;
         await this.planFlow(rt, row, board, stage);
         continue;
       }
@@ -375,6 +855,7 @@ export class WorkflowOrchestrator {
         const stepsNow = this.store.listPlanSteps(taskId);
         if (planNow && planNow.status === 'cancelled') this.store.clearTaskPlan(taskId);
         if (planNow && planNow.status !== 'cancelled' && stepsNow.length > 0) {
+          if (!planNow.approvedAt) return;
           const target = this.nextStage(board, stage);
           if (target) {
             this.moveStage(rt, row, board, target, false);
@@ -383,6 +864,7 @@ export class WorkflowOrchestrator {
           this.finishPlan(taskId, 'completed');
           return;
         }
+        if (rt.continueOnly) return;
         await this.planFlow(rt, row, board, stage);
         continue;
       }
@@ -391,9 +873,11 @@ export class WorkflowOrchestrator {
         const planNow = this.store.getTaskPlan(taskId);
         const stepsNow = this.store.listPlanSteps(taskId);
         if (!planNow || planNow.status === 'cancelled' || stepsNow.length === 0) {
+          if (rt.continueOnly) return;
           await this.planFlow(rt, row, board, stage);
           continue;
         }
+        if (!planNow.approvedAt) return;
         this.store.upsertTaskPlan({
           ...planNow,
           status: 'executing',
@@ -416,6 +900,10 @@ export class WorkflowOrchestrator {
       }
 
       // review / testing 阶段：由验收 Agent 给出结构化结论
+      {
+        const planNow = this.store.getTaskPlan(taskId);
+        if (planNow && !planNow.approvedAt && planNow.status !== 'cancelled') return;
+      }
       const decision = await this.reviewFlow(rt, row, board, stage);
       if (rt.paused || rt.cancelled) return;
       if (decision?.passed) {
@@ -435,6 +923,10 @@ export class WorkflowOrchestrator {
 
   private async planFlow(rt: Runtime, row: SessionRow, board: Board, stage: BoardStage): Promise<void> {
     const taskId = row.id;
+    if (rt.continueOnly) {
+      rt.paused = true;
+      return;
+    }
     const coordinator = board.coordinatorAgentId ? this.store.getAgentRow(board.coordinatorAgentId) : null;
     if (!coordinator || !coordinator.enabled) {
       this.pauseTask(rt, 'runtime_error', '看板的总控助手不存在或已停用，无法生成计划');
@@ -444,6 +936,7 @@ export class WorkflowOrchestrator {
       this.pauseTask(rt, 'budget', `已达到看板的最大运行次数（${board.maxRuns}），流程暂停`);
       return;
     }
+    const previous = this.store.getTaskPlan(taskId);
     this.store.clearTaskPlan(taskId);
     const t = now();
     const placeholder: TaskPlan = {
@@ -454,8 +947,12 @@ export class WorkflowOrchestrator {
       pauseKind: null,
       error: null,
       runCount: this.store.countTaskRuns(taskId),
-      createdAt: this.store.getTaskPlan(taskId)?.createdAt ?? t,
+      createdAt: previous?.createdAt ?? t,
       updatedAt: t,
+      version: previous?.version ?? 1,
+      approvedAt: null,
+      acceptedAt: null,
+      reworkCount: previous?.reworkCount ?? 0,
     };
     this.store.upsertTaskPlan(placeholder);
 
@@ -494,7 +991,9 @@ export class WorkflowOrchestrator {
     rt.currentStepId = undefined;
     this.notify(taskId);
 
-    const prompt = this.buildPlanPrompt(row, board, stage, coordinator);
+    let prompt = this.buildPlanPrompt(row, board, stage, coordinator);
+    const planSteer = this.drainSteering(taskId);
+    if (planSteer) prompt += `\n\n用户补充要求 / 验收反馈（必须体现在新计划中）：\n${planSteer}`;
     let result: WorkflowTurnResult;
     try {
       const started = await this.runner.runWorkflowTurn(session.id, prompt, {
@@ -540,7 +1039,7 @@ export class WorkflowOrchestrator {
     const board = this.boardOf(row);
     if (!board) return { success: false, error: '任务未绑定看板' };
     if (!args || typeof args !== 'object') return { success: false, error: '参数格式不正确' };
-    const summary = cleanText(args.summary, 4000);
+    const summary = readableMultiline(cleanText(args.summary, 4000));
     if (!summary) return { success: false, error: 'summary 不能为空' };
     const rawSteps = Array.isArray(args.steps) ? args.steps : null;
     if (!rawSteps || rawSteps.length === 0) return { success: false, error: 'steps 至少需要 1 个可执行步骤' };
@@ -614,7 +1113,7 @@ export class WorkflowOrchestrator {
     const previous = this.store.getTaskPlan(ctx.taskId);
     const ids = parsed.map(() => randomUUID());
     this.store.clearTaskPlan(ctx.taskId);
-    this.store.upsertTaskPlan({
+    const basePlan: TaskPlan = {
       taskId: ctx.taskId,
       summary,
       status: 'planning',
@@ -624,7 +1123,12 @@ export class WorkflowOrchestrator {
       runCount: this.store.countTaskRuns(ctx.taskId),
       createdAt: previous?.createdAt ?? t,
       updatedAt: t,
-    });
+      version: previous && previous.summary ? (previous.version ?? 1) + 1 : previous?.version ?? 1,
+      approvedAt: null,
+      acceptedAt: null,
+      reworkCount: previous?.reworkCount ?? 0,
+    };
+    this.store.upsertTaskPlan(basePlan);
     for (let i = 0; i < parsed.length; i++) {
       const p = parsed[i];
       const step: PlanStep = {
@@ -648,6 +1152,24 @@ export class WorkflowOrchestrator {
       };
       this.store.insertPlanStep(step);
     }
+    this.store.insertPlanRevision({
+      id: randomUUID(),
+      taskId: ctx.taskId,
+      version: basePlan.version,
+      kind: 'submitted',
+      summary,
+      steps: parsed.map((p, i) => ({
+        id: ids[i],
+        seq: i + 1,
+        title: p.title,
+        description: p.description,
+        instruction: p.instruction,
+        agentId: p.agentId,
+        acceptance: p.acceptance,
+      })),
+      comment: previous && previous.reworkCount ? `主控根据反馈重新规划（第 ${previous.reworkCount} 次打回）` : '主控生成计划',
+      createdAt: t,
+    });
     const content = [
       `**计划摘要**：${summary}`,
       '',
@@ -668,10 +1190,47 @@ export class WorkflowOrchestrator {
       createdAt: t,
     });
     rt.pendingPlan = { stepCount: parsed.length };
+    const autoApprove = this.autoApprovePlan(board);
+    if (autoApprove) {
+      this.store.upsertTaskPlan({ ...basePlan, approvedAt: t, updatedAt: t });
+      this.recordEvent(ctx.taskId, {
+        type: 'plan_submitted',
+        phase: 'plan',
+        actorKind: 'agent',
+        actorName: this.store.getAgentRow(ctx.agentId)?.name ?? '总控助手',
+        title: `已生成执行计划（${parsed.length} 步，v${basePlan.version}）`,
+        detail: summary,
+        status: 'done',
+        runId: ctx.runId,
+      });
+      this.notify(ctx.taskId);
+      return {
+        success: true,
+        result: `计划已提交并自动批准：共 ${parsed.length} 步。请立即结束本轮，不要调用其他工具；下一步将由编排器自动执行。`,
+      };
+    }
+    this.store.upsertTaskPlan({
+      ...basePlan,
+      status: 'paused',
+      pauseKind: 'plan_review',
+      pauseReason: '计划已生成，等待你确认后开始执行',
+      updatedAt: t,
+    });
+    rt.paused = true;
+    this.recordEvent(ctx.taskId, {
+      type: 'plan_submitted',
+      phase: 'plan',
+      actorKind: 'agent',
+      actorName: this.store.getAgentRow(ctx.agentId)?.name ?? '总控助手',
+      title: `已生成执行计划（${parsed.length} 步，v${basePlan.version}），等待你确认`,
+      detail: summary,
+      status: 'waiting',
+      runId: ctx.runId,
+    });
     this.notify(ctx.taskId);
     return {
       success: true,
-      result: `计划已提交并保存：共 ${parsed.length} 步。请立即结束本轮，不要调用其他工具；下一步将由编排器自动执行。`,
+      result: `计划已提交并保存：共 ${parsed.length} 步，已暂停等待用户确认。请立即结束本轮，不要调用其他工具；用户确认后会由编排器自动执行。`,
     };
   }
 
@@ -703,14 +1262,12 @@ export class WorkflowOrchestrator {
       if (outcome === 'paused' || outcome === 'failed') {
         if (rt.cancelled || rt.paused) return 'paused';
         const fresh = this.store.getPlanStep(step.id);
-        this.updatePlanPaused(
-          taskId,
+        this.pauseTask(
+          rt,
           'step_failed',
           `步骤「${step.title}」执行失败：${fresh?.error || '未知错误'}`,
           fresh?.error ?? '步骤执行失败'
         );
-        rt.paused = true;
-        this.notify(taskId);
         return 'paused';
       }
     }
@@ -755,6 +1312,15 @@ export class WorkflowOrchestrator {
         error: null,
       });
       if (!runningStep) return 'failed';
+      this.recordEvent(taskId, {
+        type: 'step_started',
+        phase: 'execute',
+        actorKind: 'system',
+        actorName: '编排器',
+        title: `开始步骤 ${runningStep.seq}：${runningStep.title}（第 ${runningStep.attempts} 次尝试）`,
+        detail: `负责 Agent：${this.store.getAgentRow(runningStep.agentId)?.name ?? runningStep.agentId}`,
+        status: 'running',
+      });
 
       let session: SessionRow;
       try {
@@ -793,7 +1359,21 @@ export class WorkflowOrchestrator {
 
       let result: WorkflowTurnResult;
       try {
-        const started = await this.runner.runWorkflowTurn(session.id, this.buildStepPrompt(row, board, screenStep(runningStep), stage), {
+        let stepPrompt = this.buildStepPrompt(row, board, screenStep(runningStep), stage);
+        const steer = this.drainSteering(taskId);
+        if (steer) {
+          stepPrompt += `\n\n用户追加的补充要求（必须遵守，优先级高于原步骤说明）：\n${steer}`;
+          this.recordEvent(taskId, {
+            type: 'instruction_applied',
+            phase: 'execute',
+            actorKind: 'system',
+            actorName: '编排器',
+            title: `已把补充要求加入步骤 ${runningStep.seq} 的执行上下文`,
+            detail: steer,
+            status: 'done',
+          });
+        }
+        const started = await this.runner.runWorkflowTurn(session.id, stepPrompt, {
           mode: 'step',
           taskId,
           stageId: row.taskStatus ?? stage.id,
@@ -844,10 +1424,30 @@ export class WorkflowOrchestrator {
           content: snippet(text, 20000),
           createdAt: now(),
         });
+        this.recordEvent(taskId, {
+          type: 'step_finished',
+          phase: 'execute',
+          actorKind: 'agent',
+          actorName: this.store.getAgentRow(runningStep.agentId)?.name ?? 'Agent',
+          title: `步骤 ${runningStep.seq} 完成：${runningStep.title}`,
+          detail: snippet(text, 1200),
+          status: 'done',
+          runId: run.id,
+        });
         return 'completed';
       }
       if (result.status === 'stopped') {
         this.store.updatePlanStep(stepId, { status: 'failed', error: '步骤运行被停止', finishedAt: now() });
+        this.recordEvent(taskId, {
+          type: 'step_finished',
+          phase: 'execute',
+          actorKind: 'agent',
+          actorName: this.store.getAgentRow(runningStep.agentId)?.name ?? 'Agent',
+          title: `步骤 ${runningStep.seq} 被停止：${runningStep.title}`,
+          detail: '运行被停止，已完成的修改保留在工作区',
+          status: 'stopped',
+          runId: run.id,
+        });
         return 'failed';
       }
       const errMsg = result.error || '步骤运行失败';
@@ -855,6 +1455,16 @@ export class WorkflowOrchestrator {
       const attempts = fresh?.attempts ?? runningStep.attempts;
       if (attempts >= board.maxAttempts) {
         this.store.updatePlanStep(stepId, { status: 'failed', error: errMsg, finishedAt: now() });
+        this.recordEvent(taskId, {
+          type: 'step_finished',
+          phase: 'execute',
+          actorKind: 'agent',
+          actorName: this.store.getAgentRow(runningStep.agentId)?.name ?? 'Agent',
+          title: `步骤 ${runningStep.seq} 失败：${runningStep.title}`,
+          detail: errMsg,
+          status: 'failed',
+          runId: run.id,
+        });
         return 'failed';
       }
       this.store.updatePlanStep(stepId, { status: 'pending', error: errMsg, finishedAt: null });
@@ -955,8 +1565,9 @@ export class WorkflowOrchestrator {
     }
     const t = now();
     const issuesText = decision.issues.length ? `\n\n**问题清单**：\n${decision.issues.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : '';
+    const reviewArtifactId = randomUUID();
     this.store.insertTaskArtifact({
-      id: randomUUID(),
+      id: reviewArtifactId,
       taskId,
       stepId: null,
       stageId: row.taskStatus ?? null,
@@ -964,6 +1575,17 @@ export class WorkflowOrchestrator {
       title: `${stage.name} · 验收${decision.passed ? '通过' : '未通过'}`,
       content: `${decision.summary}${issuesText}`.slice(0, 30000),
       createdAt: t,
+    });
+    this.recordEvent(taskId, {
+      type: 'review_submitted',
+      phase: 'verify',
+      actorKind: 'agent',
+      actorName: reviewer.name,
+      title: `${stage.name} · 验收${decision.passed ? '通过' : '未通过'}`,
+      detail: `${decision.summary}${issuesText}`,
+      status: decision.passed ? 'done' : 'failed',
+      runId: run.id,
+      artifactId: reviewArtifactId,
     });
     if (!decision.passed) {
       const issues = decision.issues.length ? `；待处理：${decision.issues.slice(0, 3).join('；')}` : '';
@@ -987,7 +1609,7 @@ export class WorkflowOrchestrator {
       .map((x: string) => x.trim())
       .filter(Boolean)
       .slice(0, 20)
-      .map((x: string) => x.slice(0, 500));
+      .map((x: string) => readableMultiline(x.slice(0, 500)));
     rt.pendingReview = { passed: args.passed, summary, issues };
     this.notify(ctx.taskId);
     return {
@@ -1081,6 +1703,10 @@ export class WorkflowOrchestrator {
       runCount: this.store.countTaskRuns(taskId),
       createdAt: t,
       updatedAt: t,
+      version: 1,
+      approvedAt: status === 'completed' || status === 'review' ? t : null,
+      acceptedAt: null,
+      reworkCount: 0,
     };
     this.store.upsertTaskPlan(plan);
     return plan;
@@ -1104,8 +1730,22 @@ export class WorkflowOrchestrator {
           runCount: this.store.countTaskRuns(row.id),
           createdAt: t,
           updatedAt: t,
+          version: 1,
+          approvedAt: null,
+          acceptedAt: null,
+          reworkCount: 0,
         };
     this.store.upsertTaskPlan(plan);
+    this.recordEvent(row.id, {
+      type: 'stage_changed',
+      phase: phaseForStageKind(target.kind),
+      actorKind: 'system',
+      actorName: '编排器',
+      title: `阶段流转：${target.name}`,
+      detail: gate ? `已进入「${target.name}」，等待你确认后继续` : '',
+      status: gate ? 'waiting' : 'info',
+      payload: { stageId: target.id, stageKind: target.kind },
+    });
     this.notify(row.id);
     if (gate) rt.paused = true;
   }
@@ -1121,6 +1761,17 @@ export class WorkflowOrchestrator {
         error: null,
         updatedAt: now(),
       });
+      if (status === 'completed' && plan.status !== 'completed') {
+        this.recordEvent(taskId, {
+          type: 'delivered',
+          phase: 'accept',
+          actorKind: 'system',
+          actorName: '编排器',
+          title: '交付物已就绪，等待你验收',
+          detail: plan.summary ?? '',
+          status: 'waiting',
+        });
+      }
     }
     this.notify(taskId);
   }
@@ -1141,6 +1792,16 @@ export class WorkflowOrchestrator {
   private pauseTask(rt: Runtime, kind: PauseKind, reason: string, error: string | null = null): void {
     rt.paused = true;
     this.updatePlanPaused(rt.taskId, kind, reason, error);
+    this.recordEvent(rt.taskId, {
+      type: kind === 'manual' || kind === 'gate' || kind === 'plan_review' ? 'paused' : 'failure',
+      phase: 'system',
+      actorKind: 'system',
+      actorName: '编排器',
+      title: kind === 'budget' ? '已暂停：达到运行次数上限' : kind === 'runtime_error' ? '已暂停：运行出错' : kind === 'manual' ? '已暂停' : '已暂停：需要你处理',
+      detail: reason,
+      status: kind === 'manual' || kind === 'gate' || kind === 'plan_review' ? 'waiting' : 'failed',
+      payload: { pauseKind: kind },
+    });
     this.notify(rt.taskId);
   }
 

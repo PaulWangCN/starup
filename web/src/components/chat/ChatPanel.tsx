@@ -322,7 +322,7 @@ export function ChatPanel({
               </Badge>
             )}
             <span className="chat-toolbar-hint">
-              <ShieldCheck size={12} aria-hidden="true" /> 全自动执行 · 无审批
+              <ShieldCheck size={12} aria-hidden="true" /> 自主执行 · 敏感动作先问你
             </span>
           </div>
           {session && providers && (
@@ -390,7 +390,7 @@ export function ChatPanel({
                     </div>
                     <div className="conv-empty-title">{session.title || '新的对话'}</div>
                     <p className="conv-empty-text">
-                      还没有消息。描述你想完成的事情，Agent 会在当前目录中全自动执行。
+                还没有消息。描述你想完成的事情，Agent 会在当前目录中自主执行，敏感动作按自主权策略先问你。
                     </p>
                     <div className="conv-empty-meta">
                       <Badge variant="neutral">
@@ -399,7 +399,7 @@ export function ChatPanel({
                       <Badge variant="neutral">{session.workspaceName || '工作区'}</Badge>
                       <Badge variant="neutral">{session.gitMode === 'worktree' ? '独立 worktree' : '直接模式'}</Badge>
                       <Badge variant="accent" icon={<ShieldCheck size={11} />}>
-                        全自动 · 无审批
+                  自主执行 · 动作级审批
                       </Badge>
                     </div>
                   </div>

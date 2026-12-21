@@ -1,840 +1,434 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type DragEvent,
-} from 'react';
-import {
-  GitBranch,
-  Layers,
+  AlertTriangle,
+  ArrowRight,
+  Check,
+  Inbox as InboxIcon,
   Loader2,
   Plus,
   RefreshCw,
   SlidersHorizontal,
+  Sparkles,
   SquareKanban,
-  Star,
-  Workflow as WorkflowIcon,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
 import {
-  TASK_COLUMNS,
+  TASK_PHASE_LABELS,
   type Agent,
   type Board,
-  type StageKind,
+  type InboxView,
   type Session,
-  type TaskStatus,
+  type TaskPhase,
   type Workspace,
 } from '../types';
-import { AgentTile } from '../components/AgentTile';
 import { CreateTaskModal } from '../components/tasks/CreateTaskModal';
-import { TaskDrawer } from '../components/tasks/TaskDrawer';
 import { BoardManagerDrawer } from '../components/workflow/BoardManagerDrawer';
-import { STAGE_KIND_MAP, describeWorkflow, isTerminalKind, stageMetaFor } from '../components/workflow/flowMeta';
-import { useToast } from '../components/ToastProvider';
-import { Button, EmptyState, ErrorBanner, Spinner } from '../components/ui';
-import { useProviders } from '../hooks/useProviders';
+import { Button } from '../components/ui';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
 import { firstLine, relativeTime, truncate } from '../lib/format';
 import { navigate } from '../router';
 
-interface DraggingState {
-  taskId: string;
-  fromStatus: TaskStatus;
+/** 看板总览按「用户看得见的阶段」分列；已取消的任务收在底部折叠区。 */
+const OVERVIEW_PHASES: TaskPhase[] = ['clarifying', 'plan_review', 'developing', 'verifying', 'awaiting_acceptance', 'delivered'];
+
+const PHASE_DOT: Record<string, string> = {
+  clarifying: '#8b9bb4',
+  plan_review: '#e7b04b',
+  developing: '#6c8cff',
+  verifying: '#b18cff',
+  awaiting_acceptance: '#3fc7a4',
+  delivered: '#56b980',
+  cancelled: '#8a8f9c',
+};
+
+const PHASE_HINT: Record<string, string> = {
+  clarifying: '先把需求聊清楚',
+  plan_review: '计划待你确认后才会执行',
+  developing: '主控按批准的步骤推进',
+  verifying: '验证者只读检查并跑测试',
+  awaiting_acceptance: 'AI 说完成了，等你验收',
+  delivered: '你已验收的交付',
+  cancelled: '已取消，历史仍保留',
+};
+
+interface CardSignal {
+  progressText: string;
+  progressDetail: string;
+  percent: number | null;
+  waiting: boolean;
+  waitingLabel: string | null;
+  tone: 'wait' | 'run' | 'done' | 'idle' | 'danger';
 }
 
-interface DropTarget {
-  status: TaskStatus;
-  beforeId: string | null;
-}
+function signalOf(t: Session, phase: TaskPhase): CardSignal {
+  const wf = t.workflow;
+  const total = wf?.stepsTotal ?? 0;
+  const done = wf?.stepsCompleted ?? 0;
+  const attention = t.task?.attention ?? null;
+  const waiting = !!t.task?.waitingOnYou;
+  const running = !!t.running || (!!t.workflow?.status && ['planning', 'executing', 'review'].includes(t.workflow.status) && !waiting);
+  const base = { waiting, waitingLabel: null as string | null };
 
-interface BoardColumn {
-  id: TaskStatus;
-  name: string;
-  color: string;
-  hint: string;
-  kind?: StageKind;
-  autoAdvance?: boolean;
-  orphan?: boolean;
-}
+  if (attention && (attention.kind === 'failure' || attention.kind === 'approval') && phase !== 'delivered' && phase !== 'cancelled') {
+    return {
+      ...base,
+      progressText: attention.title,
+      progressDetail: attention.detail,
+      percent: total ? Math.round((done / total) * 100) : null,
+      waiting: true,
+      waitingLabel: attention.kind === 'approval' ? '待你审批' : '需要你处理',
+      tone: attention.kind === 'approval' ? 'wait' : 'danger',
+    };
+  }
 
-const POLL_INTERVAL = 4000;
-/** 未绑定看板（未归属任何看板 / 所属看板已删除）的虚拟 tab id */
-const UNASSIGNED = '__unassigned__';
-const STORAGE_KEY = 'starup.boardId';
-
-function readStoredBoardId(): string | null {
-  try {
-    return window.localStorage.getItem(STORAGE_KEY);
-  } catch {
-    return null;
+  switch (phase) {
+    case 'clarifying':
+      return {
+        ...base,
+        progressText: running ? '主控正在梳理需求…' : '等待你描述需求',
+        progressDetail: running ? '' : '和主控聊清目标与验收标准',
+        percent: null,
+        tone: running ? 'run' : 'idle',
+      };
+    case 'plan_review': {
+      if (waiting) {
+        return {
+          ...base,
+          progressText: '计划已生成',
+          progressDetail: `共 ${total} 步 · 批准后才会改代码`,
+          percent: null,
+          waiting: true,
+          waitingLabel: '待你批准计划',
+          tone: 'wait',
+        };
+      }
+      if (running) {
+        return { ...base, progressText: '主控正在编写执行计划…', progressDetail: '写好后会停下来请你确认', percent: null, tone: 'run' };
+      }
+      return { ...base, progressText: '等待主控梳理计划', progressDetail: '已暂停或尚未开始', percent: null, tone: 'idle' };
+    }
+    case 'developing': {
+      const active = wf?.activeStepTitle ? firstLine(wf.activeStepTitle) : '';
+      if (attention?.kind === 'failure' || attention?.kind === 'approval') {
+        return {
+          ...base,
+          progressText: attention.title,
+          progressDetail: attention.detail,
+          percent: total ? Math.round((done / total) * 100) : null,
+          waiting: true,
+          waitingLabel: attention.kind === 'approval' ? '待你审批' : '需要你处理',
+          tone: attention.kind === 'approval' ? 'wait' : 'danger',
+        };
+      }
+      return {
+        ...base,
+        progressText: total > 0 ? `已完成 ${done}/${total} 步` : '正在拆解计划…',
+        progressDetail: running ? (active ? `正在执行：${truncate(active, 34)}` : '主控正在推进') : total > 0 ? '自动流程已暂停，可继续' : '等待主控开始',
+        percent: total ? Math.round((done / total) * 100) : null,
+        tone: running ? 'run' : 'idle',
+      };
+    }
+    case 'verifying':
+      return {
+        ...base,
+        progressText: total > 0 ? `已完成 ${done}/${total} 步` : '执行完成',
+        progressDetail: running ? '验证者正在只读检查、运行测试…' : '验证暂停或等待继续',
+        percent: total ? 100 : null,
+        tone: running ? 'run' : 'idle',
+      };
+    case 'awaiting_acceptance':
+      return {
+        ...base,
+        progressText: total > 0 ? `${total}/${total} 步完成 · 验证通过` : 'AI 已完成并自检通过',
+        progressDetail: '请查看改动与验证结论后验收',
+        percent: 100,
+        waiting: true,
+        waitingLabel: '待你验收',
+        tone: 'wait',
+      };
+    case 'delivered':
+      return { ...base, progressText: '已验收交付', progressDetail: '改动保留在任务工作区', percent: 100, tone: 'done' };
+    default:
+      return { ...base, progressText: '已取消', progressDetail: '历史记录仍可查看', percent: null, tone: 'idle' };
   }
 }
 
-function taskStatusOf(t: Session): TaskStatus {
-  return t.task?.status ?? 'discussion';
-}
-
-function taskOrder(t: Session): number {
-  return t.task?.order ?? 0;
-}
-
-function sortTasks(list: Session[]): Session[] {
-  return [...list].sort((a, b) => taskOrder(a) - taskOrder(b) || a.createdAt - b.createdAt);
-}
-
-function legacyColumns(): BoardColumn[] {
-  return TASK_COLUMNS.map((c) => ({ id: c.key, name: c.label, color: c.color, hint: c.hint }));
+function taskPhase(t: Session): TaskPhase {
+  return t.task?.phase ?? 'clarifying';
 }
 
 export function BoardPage() {
-  const toast = useToast();
-  const providers = useProviders();
-
   const [tasks, setTasks] = useState<Session[]>([]);
+  const [boards, setBoards] = useState<Board[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [agentsLoading, setAgentsLoading] = useState(true);
+  const [inbox, setInbox] = useState<InboxView | null>(null);
+  const [boardId, setBoardId] = useState<string>('');
   const [loading, setLoading] = useState(true);
-  const [syncing, setSyncing] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const [boards, setBoards] = useState<Board[]>([]);
-  const [boardsLoading, setBoardsLoading] = useState(true);
-  const [boardsError, setBoardsError] = useState<string | null>(null);
-  const [currentBoardId, setCurrentBoardId] = useState<string>(() => readStoredBoardId() ?? '');
-
   const [createOpen, setCreateOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
-  const [managerBoardId, setManagerBoardId] = useState<string | null>(null);
-  const [drawerTaskId, setDrawerTaskId] = useState<string | null>(null);
+  const [showCancelled, setShowCancelled] = useState(false);
 
-  const [dragging, setDragging] = useState<DraggingState | null>(null);
-  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
-
-  const draggingRef = useRef<DraggingState | null>(null);
-  const droppingRef = useRef(false);
-  const mutatingRef = useRef(0);
-  const pendingRefreshRef = useRef(false);
-  const dragEndedAtRef = useRef(0);
-  const colRefs = useRef<Map<string, HTMLDivElement>>(new Map());
-
-  const tasksRef = useRef(tasks);
-  tasksRef.current = tasks;
-  const boardsRef = useRef(boards);
-  boardsRef.current = boards;
-
-  // ------------------------------------------------------------------ 数据加载
-
-  const applyBoards = useCallback((list: Board[], preferredId?: string): void => {
-    setBoards(list);
-    setBoardsError(null);
-    setCurrentBoardId((prev) => {
-      if (preferredId && list.some((b) => b.id === preferredId)) return preferredId;
-      if (prev && prev !== UNASSIGNED && list.some((b) => b.id === prev)) return prev;
-      if (prev === UNASSIGNED && list.length > 0) {
-        const hasUnassigned = tasksRef.current.some((t) => !t.boardId || !list.some((b) => b.id === t.boardId));
-        if (hasUnassigned) return UNASSIGNED;
-      }
-      if (list.length === 0) return UNASSIGNED;
-      const stored = readStoredBoardId();
-      if (stored && list.some((b) => b.id === stored)) return stored;
-      return list.find((b) => b.isDefault)?.id ?? list[0].id;
-    });
-  }, []);
-
-  const refreshTasks = useCallback(
-    async (silent = false): Promise<void> => {
-      if (draggingRef.current || droppingRef.current || mutatingRef.current > 0) {
-        pendingRefreshRef.current = true;
-        return;
-      }
-      if (!silent) setSyncing(true);
-      try {
-        const res = await api.listTasks();
-        if (draggingRef.current || droppingRef.current || mutatingRef.current > 0) {
-          pendingRefreshRef.current = true;
-          return;
-        }
-        setTasks(res.tasks);
-        setLoading(false);
-        setError(null);
-      } catch (e) {
-        if (!silent) {
-          const msg = errMsg(e, '加载任务失败');
-          setError(msg);
-          toast.error(msg);
-        }
-      } finally {
-        if (!silent) setSyncing(false);
-      }
-    },
-    [toast],
-  );
-
-  const refreshBoards = useCallback(
-    async (silent = false): Promise<void> => {
-      try {
-        const res = await api.listBoards();
-        applyBoards(res.boards);
-      } catch (e) {
-        if (!silent) {
-          const msg = errMsg(e, '加载看板列表失败');
-          setBoardsError(msg);
-          toast.error(msg);
-        }
-      } finally {
-        setBoardsLoading(false);
-      }
-    },
-    [applyBoards, toast],
-  );
-
-  const refreshMeta = useCallback(async (): Promise<void> => {
-    const [wsRes, agRes] = await Promise.allSettled([api.getWorkspaces(), api.listAgents()]);
-    if (wsRes.status === 'fulfilled') setWorkspaces(wsRes.value.workspaces);
-    if (agRes.status === 'fulfilled') setAgents(agRes.value.agents);
-    setAgentsLoading(false);
-  }, []);
-
-  const refreshAll = useCallback(async (): Promise<void> => {
-    setSyncing(true);
-    await Promise.all([refreshTasks(true), refreshBoards(true), refreshMeta()]);
-    setSyncing(false);
-  }, [refreshTasks, refreshBoards, refreshMeta]);
-
-  useEffect(() => {
-    void refreshTasks(false);
-    void refreshBoards(false);
-    void refreshMeta();
-  }, [refreshTasks, refreshBoards, refreshMeta]);
-
-  // 记住上次选择的看板
-  useEffect(() => {
-    if (!currentBoardId || currentBoardId === UNASSIGNED) return;
+  const load = useCallback(async (silent = false) => {
     try {
-      window.localStorage.setItem(STORAGE_KEY, currentBoardId);
-    } catch {
-      // 忽略隐私模式等场景下的存储失败
-    }
-  }, [currentBoardId]);
-
-  // 轮询：页面可见且没有拖拽/变更时静默刷新（每 4 次顺带刷新工作区/Agent 元数据）
-  useEffect(() => {
-    let tickCount = 0;
-    const tick = () => {
-      if (document.visibilityState !== 'visible') return;
-      if (draggingRef.current || droppingRef.current || mutatingRef.current > 0) return;
-      tickCount += 1;
-      void refreshTasks(true);
-      if (tickCount % 4 === 0) void refreshMeta();
-    };
-    const timer = window.setInterval(tick, POLL_INTERVAL);
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') tick();
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisible);
-    };
-  }, [refreshTasks, refreshMeta]);
-
-  useInvalidate(
-    ['tasks', 'sessions'],
-    () => {
-      if (draggingRef.current || droppingRef.current) {
-        pendingRefreshRef.current = true;
-        return;
-      }
-      void refreshTasks(true);
-    },
-    300,
-  );
-  useInvalidate(['boards'], () => void refreshBoards(true), 300);
-  useInvalidate(['workspaces', 'agents'], () => void refreshMeta(), 350);
-  useInvalidate(['providers'], () => void providers.reload(), 300);
-
-  // 任务抽屉 / 工作流面板内的看板管理改动后，同步刷新本页看板列表
-  useEffect(() => {
-    const handler = () => void refreshBoards(true);
-    window.addEventListener('starup:boards-changed', handler);
-    return () => window.removeEventListener('starup:boards-changed', handler);
-  }, [refreshBoards]);
-
-  // ------------------------------------------------------------------ 看板选择
-
-  const currentBoard = useMemo(() => boards.find((b) => b.id === currentBoardId) ?? null, [boards, currentBoardId]);
-  const fallbackMode = boards.length === 0 && !boardsLoading;
-  const isUnassigned = currentBoardId === UNASSIGNED && !fallbackMode;
-
-  const unassignedCount = useMemo(() => {
-    if (boards.length === 0) return 0;
-    const ids = new Set(boards.map((b) => b.id));
-    return tasks.filter((t) => !t.boardId || !ids.has(t.boardId)).length;
-  }, [tasks, boards]);
-
-  // 「未绑定看板」清空后自动回到默认看板
-  useEffect(() => {
-    if (boardsLoading || loading) return;
-    if (currentBoardId !== UNASSIGNED || boards.length === 0) return;
-    if (unassignedCount > 0) return;
-    const fallback = boards.find((b) => b.isDefault)?.id ?? boards[0].id;
-    setCurrentBoardId(fallback);
-  }, [boardsLoading, loading, currentBoardId, boards, unassignedCount]);
-
-  const columns = useMemo<BoardColumn[]>(() => {
-    if (isUnassigned || fallbackMode) return legacyColumns();
-    if (currentBoard) {
-      return currentBoard.stages.map((s) => ({
-        id: s.id,
-        name: s.name,
-        color: s.color,
-        hint: s.description || STAGE_KIND_MAP[s.kind]?.hint || '',
-        kind: s.kind,
-        autoAdvance: s.autoAdvance,
-      }));
-    }
-    return legacyColumns();
-  }, [currentBoard, isUnassigned, fallbackMode]);
-
-  const visibleTasks = useMemo(() => {
-    if (fallbackMode || !currentBoardId) return tasks;
-    if (currentBoardId === UNASSIGNED) {
-      const ids = new Set(boards.map((b) => b.id));
-      return tasks.filter((t) => !t.boardId || !ids.has(t.boardId));
-    }
-    return tasks.filter((t) => t.boardId === currentBoardId);
-  }, [tasks, boards, currentBoardId, fallbackMode]);
-
-  // 列分组（含兜底：任务状态不在阶段列表中时追加「未定义」列，避免任务消失）
-  const { cols, columnTasks } = useMemo(() => {
-    const known = new Set(columns.map((c) => c.id));
-    const extras: TaskStatus[] = [];
-    for (const t of visibleTasks) {
-      const st = taskStatusOf(t);
-      if (!known.has(st) && !extras.includes(st)) extras.push(st);
-    }
-    const allCols: BoardColumn[] = extras.length
-      ? [
-          ...columns,
-          ...extras.map((st) => ({
-            id: st,
-            name: `${stageMetaFor(null, st).label}（未定义）`,
-            color: 'var(--text-3)',
-            hint: '该状态不在当前看板的阶段列表中，请将其移动到合法阶段',
-            orphan: true,
-          })),
-        ]
-      : columns;
-    const map = new Map<TaskStatus, Session[]>();
-    for (const col of allCols) map.set(col.id, []);
-    for (const t of visibleTasks) {
-      const list = map.get(taskStatusOf(t));
-      if (list) list.push(t);
-    }
-    for (const [k, list] of map) map.set(k, sortTasks(list));
-    return { cols: allCols, columnTasks: map };
-  }, [columns, visibleTasks]);
-
-  const drawerTask = drawerTaskId ? tasks.find((t) => t.id === drawerTaskId) ?? null : null;
-
-  // 抽屉里的任务被外部删除（轮询结果不再包含）时自动关闭
-  useEffect(() => {
-    if (drawerTaskId && !loading && !tasks.some((t) => t.id === drawerTaskId)) {
-      setDrawerTaskId(null);
-    }
-  }, [drawerTaskId, tasks, loading]);
-
-  // ------------------------------------------------------------------ 拖拽
-
-  const clearDragState = () => {
-    draggingRef.current = null;
-    setDragging(null);
-    setDropTarget(null);
-  };
-
-  const handleDragStart = (e: DragEvent<HTMLDivElement>, task: Session) => {
-    if (mutatingRef.current > 0) {
-      e.preventDefault();
-      return;
-    }
-    const st = taskStatusOf(task);
-    try {
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', task.id);
-    } catch {
-      // 某些环境不允许写 dataTransfer，忽略
-    }
-    const d = { taskId: task.id, fromStatus: st };
-    draggingRef.current = d;
-    setDragging(d);
-    setDropTarget(null);
-  };
-
-  const computeDropBefore = (status: TaskStatus, clientY: number): string | null => {
-    const colEl = colRefs.current.get(status);
-    if (!colEl) return null;
-    const cards = Array.from(colEl.querySelectorAll<HTMLElement>('[data-task-card-id]')).filter(
-      (el) => el.dataset.taskCardId !== draggingRef.current?.taskId,
-    );
-    for (const el of cards) {
-      const rect = el.getBoundingClientRect();
-      if (clientY < rect.top + rect.height / 2) {
-        return el.dataset.taskCardId ?? null;
-      }
-    }
-    return null;
-  };
-
-  const handleColDragOver = (e: DragEvent<HTMLDivElement>, status: TaskStatus) => {
-    if (!draggingRef.current) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    const beforeId = computeDropBefore(status, e.clientY);
-    setDropTarget((prev) => {
-      if (prev && prev.status === status && prev.beforeId === beforeId) return prev;
-      return { status, beforeId };
-    });
-  };
-
-  const handleColDragLeave = (e: DragEvent<HTMLDivElement>, status: TaskStatus) => {
-    const related = e.relatedTarget as Node | null;
-    if (related && e.currentTarget.contains(related)) return;
-    setDropTarget((prev) => {
-      if (!prev || prev.status !== status) return prev;
-      return null;
-    });
-  };
-
-  const moveTask = async (taskId: string, toStatus: TaskStatus, beforeId: string | null): Promise<void> => {
-    const snapshot = tasksRef.current;
-    const task = snapshot.find((t) => t.id === taskId);
-    if (!task) return;
-    const fromStatus = taskStatusOf(task);
-
-    const targetCol = sortTasks(snapshot.filter((t) => taskStatusOf(t) === toStatus));
-    const remaining = targetCol.filter((t) => t.id !== taskId);
-    let insertIndex = remaining.length;
-    if (beforeId) {
-      const idx = remaining.findIndex((t) => t.id === beforeId);
-      if (idx >= 0) insertIndex = idx;
-    }
-    // 同列且位置未变化：无需请求
-    if (fromStatus === toStatus) {
-      const oldIndex = targetCol.findIndex((t) => t.id === taskId);
-      if (oldIndex === insertIndex) return;
-    }
-
-    const prev = insertIndex > 0 ? remaining[insertIndex - 1] : null;
-    const next = insertIndex < remaining.length ? remaining[insertIndex] : null;
-    let newOrder: number;
-    if (prev && next) newOrder = (taskOrder(prev) + taskOrder(next)) / 2;
-    else if (prev) newOrder = taskOrder(prev) + 1;
-    else if (next) newOrder = taskOrder(next) - 1;
-    else newOrder = Date.now();
-
-    const optimistic = snapshot.map((t) =>
-      t.id === taskId
-        ? {
-            ...t,
-            task: {
-              ...stageTemplate(toStatus),
-              status: toStatus,
-              order: newOrder,
-              statusChangedAt: toStatus !== fromStatus ? Date.now() : t.task?.statusChangedAt ?? Date.now(),
-            },
-          }
-        : t,
-    );
-
-    mutatingRef.current++;
-    tasksRef.current = optimistic;
-    setTasks(optimistic);
-    try {
-      const res = await api.updateTask(taskId, { status: toStatus, order: newOrder });
-      const merged = tasksRef.current.map((t) =>
-        t.id === taskId ? { ...res.task, task: res.task.task ?? t.task } : t,
-      );
-      tasksRef.current = merged;
-      setTasks(merged);
-      if (fromStatus !== toStatus) {
-        // 状态变化后服务端会记录历史并发出失效事件，这里静默同步一次防止与并发操作冲突
-        pendingRefreshRef.current = true;
-      }
-    } catch (e) {
-      tasksRef.current = snapshot;
-      setTasks(snapshot);
-      toast.error(errMsg(e, '移动任务失败，已恢复原位置'));
+      if (!silent) setLoading(true);
+      const [t, b, w, a, i] = await Promise.all([
+        api.listTasks(),
+        api.listBoards(),
+        api.getWorkspaces(),
+        api.listAgents(),
+        api.getInbox().catch(() => null),
+      ]);
+      setTasks(t.tasks);
+      setBoards(b.boards);
+      setWorkspaces(w.workspaces);
+      setAgents(a.agents);
+      setInbox(i);
+      setError(null);
+      setBoardId((prev) => {
+        if (prev && b.boards.some((x) => x.id === prev)) return prev;
+        return b.boards.find((x) => x.isDefault)?.id ?? b.boards[0]?.id ?? '';
+      });
+    } catch (err) {
+      if (!silent) setError(errMsg(err, '加载看板失败'));
     } finally {
-      mutatingRef.current = Math.max(0, mutatingRef.current - 1);
-      if (pendingRefreshRef.current && mutatingRef.current === 0 && !draggingRef.current) {
-        pendingRefreshRef.current = false;
-        void refreshTasks(true);
-      }
+      if (!silent) setLoading(false);
     }
-  };
-
-  // 从当前看板定义（或旧映射）推导目标阶段快照，供乐观更新使用
-  function stageTemplate(status: TaskStatus): { name: string; color: string; kind: StageKind | 'custom' } {
-    const board = boardsRef.current.find((b) => b.id === currentBoardId);
-    const stage = board?.stages.find((s) => s.id === status);
-    if (stage) return { name: stage.name, color: stage.color, kind: stage.kind };
-    const meta = stageMetaFor(null, status);
-    return { name: meta.label, color: meta.color, kind: meta.kind ?? 'custom' };
-  }
-  const handleColDrop = (e: DragEvent<HTMLDivElement>, status: TaskStatus) => {
-    e.preventDefault();
-    const d = draggingRef.current;
-    if (!d) {
-      clearDragState();
-      return;
-    }
-    const beforeId = computeDropBefore(status, e.clientY);
-    dragEndedAtRef.current = Date.now();
-    droppingRef.current = true;
-    clearDragState();
-    void moveTask(d.taskId, status, beforeId).finally(() => {
-      droppingRef.current = false;
-      dragEndedAtRef.current = Date.now();
-      if (pendingRefreshRef.current && mutatingRef.current === 0) {
-        pendingRefreshRef.current = false;
-        void refreshTasks(true);
-      }
-    });
-  };
-
-  const handleDragEnd = () => {
-    dragEndedAtRef.current = Date.now();
-    clearDragState();
-    if (pendingRefreshRef.current && mutatingRef.current === 0) {
-      pendingRefreshRef.current = false;
-      void refreshTasks(true);
-    }
-  };
-
-  // ------------------------------------------------------------------ 抽屉与新建
-
-  const openDrawer = (task: Session) => {
-    if (Date.now() - dragEndedAtRef.current < 150) return;
-    setDrawerTaskId(task.id);
-  };
-
-  const closeDrawer = () => {
-    setDrawerTaskId(null);
-    dragEndedAtRef.current = Date.now();
-    void refreshTasks(true);
-    void refreshMeta();
-  };
-
-  const handleTaskUpdated = useCallback((updated: Session) => {
-    setTasks((prev) => {
-      const exists = prev.some((t) => t.id === updated.id);
-      const next = exists
-        ? prev.map((t) => (t.id === updated.id ? { ...updated, task: updated.task ?? t.task } : t))
-        : [...prev, updated];
-      tasksRef.current = next;
-      return next;
-    });
   }, []);
 
-  const handleTaskDeleted = useCallback((id: string) => {
-    setTasks((prev) => {
-      const next = prev.filter((t) => t.id !== id);
-      tasksRef.current = next;
-      return next;
-    });
-    void refreshMeta();
-  }, [refreshMeta]);
+  useEffect(() => {
+    void load(false);
+  }, [load]);
 
-  const openCreate = () => {
-    void refreshMeta();
-    setCreateOpen(true);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void load(true);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
+  useInvalidate(['tasks', 'workflow', 'sessions', 'boards', 'inbox'], () => void load(true));
+
+  const refresh = async () => {
+    setRefreshing(true);
+    await load(true);
+    setRefreshing(false);
   };
+
+  const currentBoard = useMemo(() => boards.find((b) => b.id === boardId) ?? null, [boards, boardId]);
+  const boardTasks = useMemo(() => {
+    const list = boardId ? tasks.filter((t) => t.boardId === boardId) : tasks;
+    return [...list].sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [tasks, boardId]);
+
+  const grouped = useMemo(() => {
+    const map = new Map<TaskPhase, Session[]>();
+    for (const p of OVERVIEW_PHASES) map.set(p, []);
+    const cancelled: Session[] = [];
+    for (const t of boardTasks) {
+      const p = taskPhase(t);
+      if (p === 'cancelled') cancelled.push(t);
+      else (map.get(p) ?? map.get('clarifying'))!.push(t);
+    }
+    return { map, cancelled };
+  }, [boardTasks]);
+
+  const inboxTotal = inbox?.total ?? 0;
+  const myTasks = useMemo(() => new Set(boardTasks.map((t) => t.id)), [boardTasks]);
+  const boardInboxCount = inbox
+    ? inbox.groups.reduce((n, g) => n + g.items.filter((it) => myTasks.has(it.taskId)).length, 0)
+    : 0;
 
   const handleCreated = (task: Session) => {
-    setTasks((prev) => {
-      const next = [...prev.filter((t) => t.id !== task.id), task];
-      tasksRef.current = next;
-      return next;
-    });
-    setDrawerTaskId(task.id);
-    void refreshTasks(true);
-    void refreshMeta();
+    // 新建后直接进入任务主页完成需求澄清与启动，不在看板里做任何看板配置。
+    navigate(`/tasks/${encodeURIComponent(task.id)}`);
   };
-
-  const selectBoard = (id: string) => {
-    if (id === currentBoardId) return;
-    setDropTarget(null);
-    setCurrentBoardId(id);
-  };
-
-  const openManager = (boardId: string | null) => {
-    setManagerBoardId(boardId);
-    setManagerOpen(true);
-  };
-
-  const handleBoardsChanged = useCallback(
-    (nextBoards: Board[], meta?: { createdId?: string }) => {
-      applyBoards(nextBoards, meta?.createdId);
-      void refreshTasks(true);
-    },
-    [applyBoards, refreshTasks],
-  );
-
-  // ------------------------------------------------------------------ 派生状态
-
-  const canCreateTask = !boardsLoading && !loading && (currentBoardId !== UNASSIGNED || fallbackMode);
-  const createDisabledReason = boardsLoading
-    ? '正在加载看板…'
-    : currentBoardId === UNASSIGNED
-      ? '「未绑定看板」不可新建任务，请先切换到具体看板'
-      : '正在加载任务…';
-  const emptyBoard = !loading && visibleTasks.length === 0;
 
   return (
-    <div className="page board-page">
-      <header className="page-head">
-        <div className="page-head-main">
-          <div className="page-title-row">
-            <span className="page-title-icon" aria-hidden="true">
-              <SquareKanban size={18} />
-            </span>
-            <h1 className="page-title">看板</h1>
-            {!loading && (
-              <span className="count-chip">
-                {visibleTasks.length} 个任务{cols.length > 0 ? ` · ${cols.length} 个阶段` : ''}
-              </span>
-            )}
-            {syncing && <Spinner size={13} className="page-syncing" />}
+    <div className="ov-page">
+      <header className="ov-head">
+        <div>
+          <div className="ov-eyebrow">
+            <SquareKanban size={13} /> 团队总览
           </div>
-          <p className="page-desc">
-            每个看板定义自己的阶段与负责 Agent · 拖拽卡片人工调整阶段与顺序 · 开启自动流转后由总控 Agent 驱动计划、执行、验收与测试
-          </p>
+          <h1>看板</h1>
+          <p>每个任务只回答三件事：现在到哪一步、进展如何、是否在等你。</p>
         </div>
-        <div className="page-head-actions">
-          <Button
-            variant="secondary"
-            icon={<RefreshCw size={15} className={syncing ? 'spin' : undefined} />}
-            onClick={() => void refreshAll()}
-            disabled={syncing}
-          >
+        <div className="ov-head-actions">
+          {boards.length > 1 && (
+            <label className="ov-board-select">
+              <span className="sr-only">选择看板</span>
+              <select value={boardId} onChange={(e) => setBoardId(e.target.value)} aria-label="选择看板">
+                {boards.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {inbox && inboxTotal > 0 && (
+            <button type="button" className="ov-inbox-cta" onClick={() => navigate('/inbox')}>
+              <InboxIcon size={15} />
+              <span>
+                收件箱 <strong>{inboxTotal}</strong> 件待你处理
+              </span>
+              <ArrowRight size={14} />
+            </button>
+          )}
+          <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
             刷新
           </Button>
-          <Button
-            variant="primary"
-            icon={<Plus size={15} />}
-            onClick={openCreate}
-            disabled={!canCreateTask}
-            title={canCreateTask ? undefined : createDisabledReason}
-          >
+          <Button variant="secondary" size="sm" icon={<SlidersHorizontal size={13} />} onClick={() => setManagerOpen(true)}>
+            看板设置
+          </Button>
+          <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={() => setCreateOpen(true)} disabled={boards.length === 0}>
             新建任务
           </Button>
         </div>
       </header>
 
-      {boardsError && boards.length === 0 && (
-        <div className="board-error-bar">
-          <ErrorBanner message={`看板列表加载失败：${boardsError}`} onRetry={() => void refreshBoards(false)} retryLabel="重试" />
+      {currentBoard && (
+        <div className="ov-board-bar">
+          <span className="ov-board-name">
+            <Sparkles size={13} /> {currentBoard.name}
+          </span>
+          <span className="ov-board-desc">{currentBoard.description || '默认开发流程'}</span>
+          <span className="ov-board-meta">{boardTasks.length} 个任务</span>
+          {currentBoard.planApproval !== 'auto' && (
+            <span className="ov-board-tag">
+              <Check size={11} /> 计划需你确认
+            </span>
+          )}
+          {boardInboxCount > 0 && (
+            <span className="ov-board-tag is-wait">本看板 {boardInboxCount} 件待办</span>
+          )}
         </div>
       )}
 
-      <div className="board-bar">
-        <div className="board-tabs" role="tablist" aria-label="选择看板">
-          {boards.map((b) => {
-            const active = !fallbackMode && currentBoardId === b.id;
-            const count = tasks.filter((t) => t.boardId === b.id).length;
-            return (
-              <button
-                key={b.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                className={cx('board-tab', active && 'is-active')}
-                style={{ '--tab-color': b.color } as CSSProperties}
-                title={b.description ? `${b.name} — ${b.description}` : b.name}
-                onClick={() => selectBoard(b.id)}
-              >
-                <span className="board-tab-icon" aria-hidden="true">
-                  {b.icon || '🧭'}
-                </span>
-                <span className="board-tab-name">{b.name}</span>
-                {b.isDefault && (
-                  <Star size={11} className="board-tab-star" fill="currentColor" aria-label="默认看板" />
-                )}
-                <span className="board-tab-count">{count}</span>
-              </button>
-            );
-          })}
-          {unassignedCount > 0 && !fallbackMode && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={currentBoardId === UNASSIGNED}
-              className={cx('board-tab', 'is-unassigned', currentBoardId === UNASSIGNED && 'is-active')}
-              title="未绑定看板或所属看板已删除的任务"
-              onClick={() => selectBoard(UNASSIGNED)}
-            >
-              <span className="board-tab-icon" aria-hidden="true">
-                <Layers size={13} />
-              </span>
-              <span className="board-tab-name">未绑定看板</span>
-              <span className="board-tab-count">{unassignedCount}</span>
-            </button>
-          )}
-          {boardsLoading && boards.length === 0 && (
-            <span className="board-tabs-loading" role="status">
-              <Loader2 size={13} className="spin" aria-hidden="true" /> 加载看板…
-            </span>
-          )}
-          {fallbackMode && (
-            <span className="board-tabs-loading" title="尚未获取到看板定义，暂按内置阶段展示">
-              {boardsError ? '内置阶段视图（看板列表加载失败）' : '内置阶段视图'}
-            </span>
-          )}
+      {error && (
+        <div className="ov-error" role="alert">
+          <AlertTriangle size={15} /> {error}
+          <button type="button" onClick={() => void load(false)}>
+            重试
+          </button>
         </div>
-        <Button
-          size="sm"
-          variant="secondary"
-          icon={<SlidersHorizontal size={14} />}
-          className="board-manage-btn"
-          onClick={() => openManager(currentBoardId && currentBoardId !== UNASSIGNED ? currentBoardId : null)}
-          title="新建 / 编辑 / 删除看板，配置阶段、人工确认门与参与的 Agent"
-        >
-          管理看板
-        </Button>
-      </div>
+      )}
 
-      {error && tasks.length === 0 ? (
-        <div className="page-message">
-          <ErrorBanner message={error} onRetry={() => void refreshAll()} retryLabel="重新加载" />
-        </div>
-      ) : loading && tasks.length === 0 ? (
-        <div className="board-skeleton" aria-label="正在加载看板">
-          {(cols.length > 0 ? cols : legacyColumns()).slice(0, 6).map((c) => (
-            <div className="board-skeleton-col" key={c.id}>
-              <div className="skeleton-line w-50" />
-              <div className="skeleton-card" />
-              <div className="skeleton-card" />
-            </div>
-          ))}
+      {loading && boardTasks.length === 0 ? (
+        <div className="ov-loading">
+          <Loader2 size={18} className="spin" /> 正在加载任务…
         </div>
       ) : (
         <>
-          {emptyBoard && (
-            <div className="board-empty-bar">
-              <EmptyState
-                compact
-                icon={<SquareKanban size={18} />}
-                title={
-                  currentBoard
-                    ? `「${currentBoard.name}」还没有任务`
-                    : isUnassigned
-                      ? '没有未绑定看板的任务'
-                      : '看板还是空的'
-                }
-                description={
-                  isUnassigned
-                    ? '所有任务都已归属到具体看板。'
-                    : '新建任务并选择归属看板：填写描述会在创建后立即发给 Agent；开启自动流转后，总控 Agent 会按阶段推进计划、执行与验收。'
-                }
-                action={
-                  canCreateTask ? (
-                    <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
-                      新建任务
-                    </Button>
-                  ) : undefined
-                }
-              />
-            </div>
-          )}
-          <div className={cx('board-scroll', emptyBoard && 'has-empty-bar')} aria-label="任务看板">
-            {cols.map((col) => {
-              const list = columnTasks.get(col.id) ?? [];
-              const isOver = !!dragging && dropTarget?.status === col.id;
-              const showTailIndicator = isOver && dropTarget?.beforeId === null && list.length > 0;
-              const gate = !!col.kind && !isTerminalKind(col.kind) && col.autoAdvance === false;
-              const autoStage = !!col.kind && col.autoAdvance === true;
+          <div className="ov-board" role="list" aria-label="任务阶段总览">
+            {OVERVIEW_PHASES.map((phase) => {
+              const list = grouped.map.get(phase) ?? [];
               return (
-                <section
-                  key={col.id}
-                  data-stage-id={col.id}
-                  className={cx(
-                    'board-col',
-                    isOver && 'is-over',
-                    dragging && 'is-dragging-active',
-                    col.orphan && 'is-orphan',
-                  )}
-                  aria-label={`${col.name} 列，共 ${list.length} 个任务`}
-                >
-                  <header className="board-col-head" title={col.hint || col.name}>
-                    <span className="board-col-dot" style={{ background: col.color }} aria-hidden="true" />
-                    <h2 className="board-col-title">{col.name}</h2>
-                    <span className="board-col-count">{list.length}</span>
-                    {gate && (
-                      <span
-                        className="board-col-gate"
-                        title="人工确认门：自动流转到达该阶段时会暂停，等待你在任务抽屉中点击继续"
-                      >
-                        确认门
-                      </span>
-                    )}
-                    {autoStage && !gate && (
-                      <span className="board-col-auto" title="自动阶段：流程会自动推进到此阶段">
-                        自动
-                      </span>
-                    )}
-                    <span className="board-col-hint">{col.hint}</span>
+                <section key={phase} className={cx('ov-col', `is-${phase}`)} aria-label={TASK_PHASE_LABELS[phase]}>
+                  <header className="ov-col-head">
+                    <span className="ov-col-dot" style={{ background: PHASE_DOT[phase] }} />
+                    <h2>{TASK_PHASE_LABELS[phase]}</h2>
+                    <span className="ov-col-count">{list.length}</span>
                   </header>
-                  <div
-                    ref={(el) => {
-                      if (el) colRefs.current.set(col.id, el);
-                      else colRefs.current.delete(col.id);
-                    }}
-                    className="board-col-body"
-                    onDragOver={(e) => handleColDragOver(e, col.id)}
-                    onDragEnter={(e) => {
-                      e.preventDefault();
-                    }}
-                    onDragLeave={(e) => handleColDragLeave(e, col.id)}
-                    onDrop={(e) => handleColDrop(e, col.id)}
-                  >
-                    {list.length === 0 && !isOver && <div className="board-col-placeholder">拖动任务到这里</div>}
-                    {list.length === 0 && isOver && (
-                      <div className="board-col-placeholder is-over">
-                        <span className="drop-indicator is-inline" aria-hidden="true" />
-                        释放以放入「{col.name}」
-                      </div>
-                    )}
-                    {list.map((task) => {
-                      const isDragged = dragging?.taskId === task.id;
-                      const showIndicator = isOver && dropTarget?.beforeId === task.id && !isDragged;
+                  <p className="ov-col-hint">{PHASE_HINT[phase]}</p>
+                  <div className="ov-col-body" role="list">
+                    {list.map((t) => {
+                      const phaseOfTask = taskPhase(t);
+                      const sig = signalOf(t, phaseOfTask);
+                      const active = sig.tone === 'run';
                       return (
-                        <Fragment key={task.id}>
-                          {showIndicator && <span className="drop-indicator" aria-hidden="true" />}
-                          <div className="board-card-slot">
-                            <BoardCard
-                              task={task}
-                              isDragged={isDragged}
-                              statusLabel={col.name}
-                              onOpen={() => openDrawer(task)}
-                              onDragStart={(e) => handleDragStart(e, task)}
-                              onDragEnd={handleDragEnd}
-                            />
+                        <button
+                          key={t.id}
+                          type="button"
+                          role="listitem"
+                          className={cx('ov-card', `is-${sig.tone}`, sig.waiting && 'is-waiting')}
+                          onClick={() => navigate(`/tasks/${encodeURIComponent(t.id)}`)}
+                        >
+                          <div className="ov-card-title">{t.title || '未命名任务'}</div>
+                          {sig.waiting && sig.waitingLabel && (
+                            <span className={cx('ov-card-wait', sig.tone === 'danger' && 'is-danger')}>
+                              {sig.tone === 'danger' ? <AlertTriangle size={11} /> : <span className="ov-card-wait-dot" />}
+                              {sig.waitingLabel}
+                            </span>
+                          )}
+                          <div className="ov-card-progress">
+                            <div className="ov-card-progress-text">
+                              {active && <Loader2 size={12} className="spin" />}
+                              {sig.tone === 'done' && <Check size={12} />}
+                              <span>{sig.progressText}</span>
+                              {sig.percent !== null && <span className="ov-card-percent">{sig.percent}%</span>}
+                            </div>
+                            {sig.percent !== null && (
+                              <div className="ov-card-track">
+                                <div className="ov-card-fill" style={{ width: `${sig.percent}%` }} />
+                              </div>
+                            )}
+                            {sig.progressDetail && <div className="ov-card-detail">{sig.progressDetail}</div>}
                           </div>
-                        </Fragment>
+                          <div className="ov-card-foot">
+                            <span>{t.agentName || '主控'}</span>
+                            <span>{relativeTime(t.updatedAt)}</span>
+                          </div>
+                        </button>
                       );
                     })}
-                    {showTailIndicator && <span className="drop-indicator is-tail" aria-hidden="true" />}
+                    {list.length === 0 && <div className="ov-col-empty">暂无</div>}
                   </div>
                 </section>
               );
             })}
           </div>
+
+          {grouped.cancelled.length > 0 && (
+            <div className="ov-cancelled">
+              <button type="button" className="ov-cancelled-toggle" onClick={() => setShowCancelled((v) => !v)} aria-expanded={showCancelled}>
+                <span className="ov-col-dot" style={{ background: PHASE_DOT.cancelled }} />
+                已取消 <span className="ov-col-count">{grouped.cancelled.length}</span>
+                <span className="ov-cancelled-hint">{showCancelled ? '收起' : '展开查看'}</span>
+              </button>
+              {showCancelled && (
+                <div className="ov-cancelled-list">
+                  {grouped.cancelled.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className="ov-card is-idle is-cancelled"
+                      onClick={() => navigate(`/tasks/${encodeURIComponent(t.id)}`)}
+                    >
+                      <div className="ov-card-title">{t.title || '未命名任务'}</div>
+                      <div className="ov-card-foot">
+                        <span>{t.agentName || '主控'}</span>
+                        <span>{relativeTime(t.updatedAt)}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {boardTasks.length === 0 && (
+            <div className="ov-empty">
+              <div className="ov-empty-icon">
+                <Sparkles size={20} />
+              </div>
+              <h3>还没有任务</h3>
+              <p>点「新建任务」，用一句话说清要做什么。聊清需求后主控会先给计划，确认后才开始写代码。</p>
+              <div className="ov-empty-actions">
+                <Button variant="primary" icon={<Plus size={14} />} onClick={() => setCreateOpen(true)}>
+                  新建第一个任务
+                </Button>
+                <Button variant="ghost" icon={<InboxIcon size={14} />} onClick={() => navigate('/inbox')}>
+                  查看收件箱
+                </Button>
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -842,10 +436,8 @@ export function BoardPage() {
         open={createOpen}
         workspaces={workspaces}
         agents={agents}
-        agentsLoading={agentsLoading}
         boards={boards}
-        initialBoardId={currentBoardId && currentBoardId !== UNASSIGNED ? currentBoardId : null}
-        lockBoard={!!currentBoard && !fallbackMode}
+        initialBoardId={currentBoard?.id ?? null}
         onClose={() => setCreateOpen(false)}
         onCreated={handleCreated}
         onGoAgents={() => navigate('/agents')}
@@ -853,141 +445,14 @@ export function BoardPage() {
 
       <BoardManagerDrawer
         open={managerOpen}
-        onClose={() => {
-          setManagerOpen(false);
-          setManagerBoardId(null);
-          void refreshBoards(true);
-          void refreshTasks(true);
-        }}
+        onClose={() => setManagerOpen(false)}
         agents={agents}
-        initialBoardId={managerBoardId}
-        onBoardsChanged={handleBoardsChanged}
+        initialBoardId={currentBoard?.id ?? null}
+        onBoardsChanged={(next, meta) => {
+          setBoards(next);
+          if (meta?.createdId) setBoardId(meta.createdId);
+        }}
       />
-
-      {drawerTask && (
-        <TaskDrawer
-          key={drawerTask.id}
-          task={drawerTask}
-          providers={providers.data}
-          onClose={closeDrawer}
-          onTaskUpdated={handleTaskUpdated}
-          onDeleted={handleTaskDeleted}
-          onOpenInChat={(id) => {
-            setDrawerTaskId(null);
-            navigate(`/chat/${encodeURIComponent(id)}`);
-          }}
-        />
-      )}
-    </div>
-  );
-}
-
-interface BoardCardProps {
-  task: Session;
-  isDragged: boolean;
-  statusLabel: string;
-  onOpen: () => void;
-  onDragStart: (e: DragEvent<HTMLDivElement>) => void;
-  onDragEnd: () => void;
-}
-
-function BoardCard({ task, isDragged, statusLabel, onOpen, onDragStart, onDragEnd }: BoardCardProps) {
-  const desc = firstLine(task.description || '');
-  const wt = task.worktree;
-  const updated = task.task?.statusChangedAt || task.lastMessageAt || task.updatedAt;
-  const removed = !!wt?.removedAt;
-  const gitModeLabel = task.gitMode === 'worktree' ? (removed ? 'worktree 已清理' : '独立 worktree') : '直接模式';
-  const flow = describeWorkflow(task);
-  const terminal = isTerminalKind(task.task?.kind);
-  const showFlow = flow.items.length > 0 || !!flow.progress;
-
-  return (
-    <div
-      className={cx('board-card', isDragged && 'is-dragging', task.running && 'is-running')}
-      data-task-card-id={task.id}
-      draggable
-      role="button"
-      tabIndex={0}
-      aria-label={`任务：${task.title}，阶段 ${statusLabel}${flow.label ? `，${flow.label}` : ''}`}
-      title={`${task.title}\n点击打开任务抽屉 · 拖动可调整阶段与顺序`}
-      onDragStart={onDragStart}
-      onDragEnd={onDragEnd}
-      onClick={onOpen}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onOpen();
-        }
-      }}
-    >
-      <div className="board-card-top">
-        <h3 className="board-card-title">{task.title || '未命名任务'}</h3>
-      </div>
-      {desc && <p className="board-card-desc">{truncate(desc, 120)}</p>}
-
-      {showFlow && (
-        <div className="board-card-flow" title={flow.title || flow.label}>
-          {flow.items.map((item) => (
-            <span key={item.key} className={cx('board-flow-chip', `tone-${item.tone}`)}>
-              {item.tone === 'running' ? (
-                <span className="pulse-dot" aria-hidden="true" />
-              ) : (
-                <WorkflowIcon size={11} aria-hidden="true" />
-              )}
-              {item.label}
-            </span>
-          ))}
-          {flow.progress && (
-            <span className="board-flow-progress" title={flow.progressTitle ?? undefined}>
-              {flow.progress}
-            </span>
-          )}
-        </div>
-      )}
-
-      <div className="board-card-meta">
-        <span className="board-meta-item board-meta-agent" title={`Agent：${task.agentName}`}>
-          <AgentTile icon={task.agentIcon} color={task.agentColor} size="xs" />
-          <span className="board-meta-agent-name">{task.agentName || 'Agent'}</span>
-        </span>
-        <span className="board-meta-item board-meta-ws" title={`工作区：${task.workspacePath}`}>
-          {task.workspaceName || '工作区'}
-        </span>
-      </div>
-
-      <div className="board-card-foot">
-        <span
-          className="board-meta-item board-meta-branch"
-          title={`${gitModeLabel}${task.baseBranch && task.branch ? ` · ${task.baseBranch} ← ${task.branch}` : ''}`}
-        >
-          <GitBranch size={11} aria-hidden="true" />
-          <span className="mono">{task.branch || gitModeLabel}</span>
-        </span>
-        <span className="board-card-foot-right">
-          {task.autoFlow && !terminal && (
-            <span className="board-meta-tag board-meta-auto" title="自动流转已开启：Agent 将按计划自动推进阶段">
-              自动
-            </span>
-          )}
-          {removed && (
-            <span
-              className="board-meta-tag"
-              title={wt?.removedAt ? `清理于 ${new Date(wt.removedAt).toLocaleString()}` : 'worktree 已清理'}
-            >
-              wt 已清理
-            </span>
-          )}
-          {task.running ? (
-            <span className="board-running">
-              <span className="pulse-dot" aria-hidden="true" /> 执行中
-            </span>
-          ) : (
-            <span className="board-time" title={new Date(updated).toLocaleString()}>
-              {relativeTime(updated)}
-            </span>
-          )}
-        </span>
-      </div>
     </div>
   );
 }

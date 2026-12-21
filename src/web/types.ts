@@ -122,6 +122,8 @@ export interface Board {
   coordinatorAgentId: string | null;
   /** 新建任务时是否自动启动流程。 */
   autoFlow: boolean;
+  /** 计划生成后：always = 等待用户确认（可编辑）；auto = 自动批准并执行。旧看板默认 auto。 */
+  planApproval: 'always' | 'auto';
   maxSteps: number;
   maxAttempts: number;
   maxRuns: number;
@@ -190,6 +192,12 @@ export interface TaskStageInfo {
   name: string;
   color: string;
   kind: StageKind | 'custom';
+  /** 面向用户的当前可见阶段（由 taskPhase 推导）。 */
+  phase: TaskPhase;
+  phaseLabel: string;
+  waitingOnYou: boolean;
+  /** 需要用户注意的提示（等待确认 / 需要处理 / 已停止等）；正常进行中为 null。 */
+  attention: { kind: 'plan' | 'approval' | 'acceptance' | 'failure' | 'paused' | 'gate'; title: string; detail: string } | null;
 }
 
 export interface SessionView extends Omit<SessionRow, 'taskStatus' | 'taskOrder' | 'statusChangedAt'> {
@@ -371,7 +379,16 @@ export interface TaskHistoryEntry {
 
 export type PlanStatus = 'planning' | 'executing' | 'review' | 'paused' | 'failed' | 'completed' | 'cancelled';
 
-export type PauseKind = 'manual' | 'gate' | 'review_failed' | 'review_error' | 'budget' | 'step_failed' | 'plan_failed' | 'runtime_error';
+export type PauseKind =
+  | 'manual'
+  | 'gate'
+  | 'plan_review'
+  | 'review_failed'
+  | 'review_error'
+  | 'budget'
+  | 'step_failed'
+  | 'plan_failed'
+  | 'runtime_error';
 
 export type StepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'blocked' | 'skipped' | 'cancelled';
 
@@ -383,6 +400,14 @@ export interface TaskPlan {
   pauseKind: PauseKind | null;
   error: string | null;
   runCount: number;
+  /** 计划版本号：每次编辑/批准快照递增。 */
+  version: number;
+  /** 计划被用户批准（或自动批准）的时间；未批准为 null。 */
+  approvedAt: number | null;
+  /** 用户验收通过（已交付）的时间；未交付为 null。 */
+  acceptedAt: number | null;
+  /** 验收后被用户打回重做的次数。 */
+  reworkCount: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -447,9 +472,255 @@ export interface WorkflowSummary {
   stepsFailed: number;
   activeStepTitle: string | null;
   runCount: number;
+  phase: TaskPhase;
+  phaseLabel: string;
+  waitingOnYou: boolean;
+  activeStepSeq: number | null;
+  version: number;
+  approvedAt: number | null;
+  acceptedAt: number | null;
 }
 
-export interface WorkflowView {
+// ------------------------------------------------------------------ 面向用户的任务状态与协作（2.1）
+
+/** 用户可见阶段：需求澄清 → 计划待确认 → 开发中 → 验证中 → 待你验收 → 已交付；已取消单独一支。 */
+export type TaskPhase =
+  | 'clarifying'
+  | 'plan_review'
+  | 'developing'
+  | 'verifying'
+  | 'awaiting_acceptance'
+  | 'delivered'
+  | 'cancelled';
+
+export const TASK_PHASES: TaskPhase[] = [
+  'clarifying',
+  'plan_review',
+  'developing',
+  'verifying',
+  'awaiting_acceptance',
+  'delivered',
+  'cancelled',
+];
+
+export const TASK_PHASE_LABELS: Record<TaskPhase, string> = {
+  clarifying: '需求澄清',
+  plan_review: '计划待确认',
+  developing: '开发中',
+  verifying: '验证中',
+  awaiting_acceptance: '待你验收',
+  delivered: '已交付',
+  cancelled: '已取消',
+};
+
+export interface PhaseInfo {
+  phase: TaskPhase;
+  phaseLabel: string;
+  statusText: string;
+  hint: string;
+  waitingOnYou: boolean;
+  attention: TaskStageInfo['attention'];
+}
+
+export type TaskEventType =
+  | 'task_created'
+  | 'user_message'
+  | 'agent_message'
+  | 'run_started'
+  | 'run_finished'
+  | 'tool_call'
+  | 'file_changed'
+  | 'command_run'
+  | 'test_result'
+  | 'plan_submitted'
+  | 'plan_edited'
+  | 'plan_approved'
+  | 'plan_regenerated'
+  | 'step_started'
+  | 'step_finished'
+  | 'review_submitted'
+  | 'approval_requested'
+  | 'approval_decided'
+  | 'instruction_added'
+  | 'instruction_applied'
+  | 'stage_changed'
+  | 'paused'
+  | 'resumed'
+  | 'failure'
+  | 'accepted'
+  | 'rework_requested'
+  | 'delivered'
+  | 'cancelled'
+  | 'info';
+
+export type TaskEventPhase = 'understand' | 'plan' | 'execute' | 'verify' | 'accept' | 'feedback' | 'system';
+
+export interface TaskEvent {
+  id: string;
+  taskId: string;
+  seq: number;
+  type: TaskEventType;
+  phase: TaskEventPhase;
+  actorKind: 'user' | 'agent' | 'system' | 'tool';
+  actorName: string;
+  title: string;
+  detail: string;
+  status: 'running' | 'done' | 'failed' | 'stopped' | 'waiting' | 'info';
+  parentId: string | null;
+  runId: string | null;
+  startedAt: number;
+  endedAt: number | null;
+  artifactId: string | null;
+  payload: Record<string, any>;
+}
+
+export interface PlanRevision {
+  id: string;
+  taskId: string;
+  version: number;
+  kind: 'submitted' | 'edited' | 'approved' | 'feedback';
+  summary: string;
+  steps: Array<{
+    id: string;
+    seq: number;
+    title: string;
+    description: string;
+    instruction: string;
+    agentId: string;
+    acceptance: string[];
+  }>;
+  comment: string;
+  createdAt: number;
+}
+
+export interface TaskInstruction {
+  id: string;
+  taskId: string;
+  content: string;
+  status: 'pending' | 'applied' | 'dismissed';
+  createdAt: number;
+  appliedAt: number | null;
+}
+
+export type PolicyEffect = 'auto' | 'ask' | 'deny';
+export type PolicyCategory = 'read' | 'write' | 'exec' | 'network' | 'publish' | 'secrets' | 'delete';
+
+export interface AutonomyPolicy {
+  read: PolicyEffect;
+  write: PolicyEffect;
+  exec: PolicyEffect;
+  network: PolicyEffect;
+  publish: PolicyEffect;
+  secrets: PolicyEffect;
+  delete: PolicyEffect;
+}
+
+export type ApprovalDecision = 'approve_once' | 'approve_session' | 'deny';
+export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'cancelled' | 'expired';
+
+export interface ApprovalRequest {
+  id: string;
+  taskId: string | null;
+  sessionId: string;
+  runId: string | null;
+  agentName: string;
+  toolName: string;
+  actionKey: string;
+  category: PolicyCategory;
+  title: string;
+  detail: string;
+  target: string;
+  effect: string;
+  risk: 'low' | 'medium' | 'high';
+  status: ApprovalStatus;
+  decisionNote: string;
+  createdAt: number;
+  decidedAt: number | null;
+  /** 展示用：会话标题。 */
+  sessionTitle?: string;
+  taskTitle?: string;
+}
+
+export interface InboxItem {
+  id: string;
+  group: 'approval' | 'plan' | 'failure' | 'acceptance' | 'gate';
+  taskId: string;
+  taskTitle: string;
+  summary: string;
+  detail: string;
+  createdAt: number;
+  approvalId?: string;
+  actionKey?: string;
+}
+
+export interface InboxGroup {
+  key: 'approval' | 'plan' | 'failure' | 'acceptance';
+  label: string;
+  description: string;
+  count: number;
+  items: InboxItem[];
+}
+
+export interface HandledItem {
+  id: string;
+  taskId: string | null;
+  taskTitle: string;
+  action: string;
+  detail: string;
+  at: number;
+}
+
+export interface InboxView {
+  total: number;
+  groups: InboxGroup[];
+  handled: HandledItem[];
+}
+
+export interface ProductMetrics {
+  generatedAt: number;
+  definitions: Record<string, string>;
+  tasks: {
+    total: number;
+    active: number;
+    awaitingAcceptance: number;
+    delivered: number;
+    cancelled: number;
+    finished: number;
+  };
+  quality: {
+    firstPassAcceptanceRate: number | null;
+    firstPassAccepted: number;
+    accepted: number;
+    reworkRate: number | null;
+    reworked: number;
+    falseCompletionRate: number | null;
+    reviewPassed: number;
+    reviewFailed: number;
+    approvalsDecided: number;
+    approvalsDenied: number;
+    approvalBlockRate: number | null;
+  };
+  effort: {
+    avgHumanInterventionsPerTask: number | null;
+    totalHumanInterventions: number;
+    avgTaskDurationMs: number | null;
+    medianTimeToKickoffMs: number | null;
+    avgRunsPerTask: number | null;
+  };
+  adoption: {
+    boardsTotal: number;
+    boardsCustom: number;
+    agentsTotal: number;
+    agentsCustom: number;
+    tasksOnDefaultBoard: number;
+    tasksWithPlanEdits: number;
+    tasksWithRework: number;
+    advancedConfigUsageRate: number | null;
+  };
+  suggestions: Array<{ id: string; title: string; detail: string }>;
+}
+
+export interface WorkflowView extends WorkflowSummary {
   taskId: string;
   boardId: string | null;
   boardName: string;

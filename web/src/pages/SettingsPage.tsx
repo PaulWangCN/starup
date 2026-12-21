@@ -25,6 +25,7 @@ import { useToast } from '../components/ToastProvider';
 import { Badge, Button, EmptyState, ErrorBanner, IconButton, Select, Spinner } from '../components/ui';
 import { FsPicker } from '../components/FsPicker';
 import { CleanupDialog, type CleanupTarget } from '../components/git/GitDialogs';
+import { AssistantPanel } from '../components/settings/AssistantPanel';
 import { useTheme } from '../hooks/useTheme';
 import { copyText } from '../lib/clipboard';
 import { cx } from '../lib/cx';
@@ -346,6 +347,9 @@ export function SettingsPage() {
         </div>
       ) : settings ? (
         <div className="settings-stack">
+          {/* ---------- 2.1 工作方式与自主权 / 产品度量 ---------- */}
+          <AssistantPanel settings={settings} onSettings={setSettings} />
+
           {/* ---------- 工作区与 Worktree ---------- */}
           <section className="section-card" aria-labelledby="settings-worktree-title">
             <div className="section-head">
@@ -778,11 +782,11 @@ export function SettingsPage() {
               <Zap size={15} aria-hidden="true" />
               <div className="callout-sub">
                 <strong>执行模式</strong>
-                <span>全自动 · Git 命令不设禁止清单 · 仅在用户发送消息/创建带描述任务时驱动 AI · 提交需在任务面板确认</span>
+                <span>自主执行 · 动作级自主权可配置 · Git 命令不设禁止清单 · 仅在用户发送消息/创建带描述任务时驱动 AI · 提交需在任务面板确认</span>
               </div>
               <span className="exec-note-side">
                 <CheckCircle2 size={14} aria-hidden="true" />
-                无审批卡片
+                动作级策略
               </span>
             </div>
 

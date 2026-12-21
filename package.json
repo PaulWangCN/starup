@@ -1,7 +1,7 @@
 {
   "name": "starup",
-  "version": "2.0.0",
-  "description": "StarUp 2.0 — 本地 AI 工作台：独立 worktree 隔离执行、看板任务、模型 / Agent / Skills / MCP 管理与 CLI 运行时",
+  "version": "2.1.0",
+  "description": "StarUp 2.1 — 面向全栈开发工程师的 AI 开发团队控制台：对话即开发、计划可确认可编辑、收件箱集中处理需要你决定的事、只读验证与人工验收",
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc",

@@ -161,7 +161,7 @@ export function CreateSessionModal({
           if (!saving) onClose();
         }}
         title="新建对话"
-        subtitle="消息才会驱动 Agent 执行 · 全自动模式，无审批"
+          subtitle="消息才会驱动 Agent 执行 · 自主执行，敏感动作按自主权策略先问你"
         width={560}
         footer={
           <>

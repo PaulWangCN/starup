@@ -87,7 +87,7 @@ export function Composer({
             {streamState === 'reconnecting' && running ? (
               <span className="composer-hint-warn">实时连接中断，正在重连…</span>
             ) : (
-              'Enter 发送 · Shift+Enter 换行 · 全自动执行'
+              'Enter 发送 · Shift+Enter 换行 · 自主执行'
             )}
           </span>
           <div className="composer-actions">

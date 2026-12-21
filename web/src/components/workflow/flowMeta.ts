@@ -109,6 +109,7 @@ const PAUSE_META: Record<PauseKind, { label: string; tone: FlowTone; fallback: s
   step_failed: { label: '步骤失败', tone: 'paused', fallback: '某一步骤执行失败，流程已暂停。' },
   plan_failed: { label: '规划失败', tone: 'failed', fallback: '总控助手规划失败，请检查原因后重试。' },
   runtime_error: { label: '运行异常', tone: 'paused', fallback: '自动流程运行时出现异常，已暂停。' },
+  plan_review: { label: '计划待确认', tone: 'gate', fallback: '主控已生成计划，等待你确认后才会开始执行。' },
 };
 
 export function pauseKindMeta(kind: PauseKind | null | undefined): { label: string; tone: FlowTone; fallback: string } {

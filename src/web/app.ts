@@ -42,6 +42,7 @@ import {
   updateAgent,
 } from './agents';
 import {
+  applyRecommendedPreset,
   createBoard,
   deleteBoard,
   getBoard,
@@ -59,6 +60,10 @@ import {
 } from './mcp';
 import { WebRunner } from './runner';
 import { WorkflowOrchestrator } from './orchestrator';
+import { buildInbox } from './inbox';
+import { computeProductMetrics } from './metrics';
+import { POLICY_CATEGORIES, loadPolicy, savePolicy } from './policy';
+import { listTaskEventsWithProjection } from './taskEvents';
 
 const express = require('express');
 
@@ -498,6 +503,17 @@ export function createWebApp(
     })
   );
 
+  // 对话 → 开发任务：界面「开始开发」按钮与 AI 的 start_task 工具共用同一实现
+  app.post(
+    '/api/sessions/:id/start-task',
+    h(async (req: any, res: any) => {
+      const result = await runner.startTaskFromChat(req.params.id, req.body || {});
+      broadcast('sessions', req.params.id);
+      broadcast('tasks', req.params.id);
+      res.status(201).json(result);
+    })
+  );
+
   app.get('/api/sessions/:id/events', (req: any, res: any) => {
     const sessionId = req.params.id;
     if (!store.getSessionRow(sessionId)) {
@@ -667,12 +683,134 @@ export function createWebApp(
       else if (action === 'resume') workflow = orchestrator.resume(id);
       else if (action === 'retry') workflow = orchestrator.retry(id);
       else if (action === 'cancel') workflow = orchestrator.cancel(id);
+      else if (action === 'approve') workflow = orchestrator.approvePlan(id);
+      else if (action === 'accept') workflow = orchestrator.accept(id);
+      else if (action === 'rework') workflow = orchestrator.rework(id, req.body?.reason);
       else throw new NotFoundError(`不支持的工作流动作：${action}`);
       broadcast('tasks', id);
       broadcast('sessions', id);
       res.json({ workflow });
     })
   );
+
+  // ------------------------------------------------------------ 任务协作 2.1：计划确认 / 计划编辑 / 验收 / 补充说明
+  app.post(
+    '/api/tasks/:id/plan/approve',
+    h((req: any, res: any) => {
+      const id = req.params.id;
+      const workflow = orchestrator.approvePlan(id);
+      broadcast('tasks', id);
+      broadcast('sessions', id);
+      res.json({ workflow });
+    })
+  );
+
+  app.put(
+    '/api/tasks/:id/plan',
+    h((req: any, res: any) => {
+      const id = req.params.id;
+      const workflow = orchestrator.editPlan(id, req.body || {});
+      broadcast('tasks', id);
+      broadcast('sessions', id);
+      res.json({ workflow });
+    })
+  );
+
+  app.post(
+    '/api/tasks/:id/plan/regenerate',
+    h((req: any, res: any) => {
+      const id = req.params.id;
+      const workflow = orchestrator.regeneratePlan(id, req.body?.feedback);
+      broadcast('tasks', id);
+      broadcast('sessions', id);
+      res.json({ workflow });
+    })
+  );
+
+  app.get(
+    '/api/tasks/:id/plan/revisions',
+    h((req: any, res: any) => {
+      const row = store.getSessionRow(req.params.id);
+      if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
+      res.json({ revisions: store.listPlanRevisions(req.params.id) });
+    })
+  );
+
+  app.post(
+    '/api/tasks/:id/accept',
+    h((req: any, res: any) => {
+      const id = req.params.id;
+      const workflow = orchestrator.accept(id);
+      broadcast('tasks', id);
+      broadcast('sessions', id);
+      res.json({ workflow });
+    })
+  );
+
+  app.post(
+    '/api/tasks/:id/rework',
+    h((req: any, res: any) => {
+      const id = req.params.id;
+      const workflow = orchestrator.rework(id, req.body?.reason);
+      broadcast('tasks', id);
+      broadcast('sessions', id);
+      res.json({ workflow });
+    })
+  );
+
+  app.post(
+    '/api/tasks/:id/instructions',
+    h((req: any, res: any) => {
+      const id = req.params.id;
+      const workflow = orchestrator.addInstruction(id, req.body?.content);
+      broadcast('tasks', id);
+      broadcast('sessions', id);
+      res.json({ workflow });
+    })
+  );
+
+  app.get(
+    '/api/tasks/:id/events',
+    h((req: any, res: any) => {
+      const row = store.getSessionRow(req.params.id);
+      if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
+      const afterNum = Number(req.query.after ?? 0);
+      const after = Number.isFinite(afterNum) && afterNum > 0 ? afterNum : 0;
+      const events = listTaskEventsWithProjection(store, req.params.id, after);
+      res.json({ taskId: req.params.id, events });
+    })
+  );
+
+  // ------------------------------------------------------------ 统一收件箱 / 待批准动作 / 度量
+  app.get('/api/inbox', (req: any, res: any) => {
+    res.json(buildInbox(store));
+  });
+
+  app.get('/api/approvals', (req: any, res: any) => {
+    const statusRaw = typeof req.query.status === 'string' ? req.query.status : '';
+    const status =
+      statusRaw === 'pending' || statusRaw === 'approved' || statusRaw === 'denied' || statusRaw === 'cancelled' || statusRaw === 'expired'
+        ? (statusRaw as 'pending' | 'approved' | 'denied' | 'cancelled' | 'expired')
+        : undefined;
+    const taskId = typeof req.query.taskId === 'string' && req.query.taskId ? req.query.taskId : undefined;
+    res.json({ approvals: store.listApprovals({ status, taskId, limit: 200 }) });
+  });
+
+  app.post(
+    '/api/approvals/:id',
+    h(async (req: any, res: any) => {
+      const approval = await runner.decideApproval(req.params.id, req.body || {});
+      broadcast('inbox');
+      broadcast('approvals', approval.id);
+      if (approval.taskId) broadcast('tasks', approval.taskId);
+      broadcast('sessions', approval.sessionId);
+      res.json({ approval });
+    })
+  );
+
+  app.get('/api/metrics', (req: any, res: any) => {
+    res.json(computeProductMetrics(store));
+  });
 
   app.delete(
     '/api/tasks/:id',
@@ -754,6 +892,16 @@ export function createWebApp(
   });
   app.put('/api/boards/:id', patchBoard);
   app.patch('/api/boards/:id', patchBoard);
+
+  app.post(
+    '/api/boards/:id/preset',
+    h((req: any, res: any) => {
+      const board = applyRecommendedPreset(store, req.params.id);
+      broadcast('boards');
+      broadcast('tasks');
+      res.json({ board });
+    })
+  );
 
   app.post(
     '/api/boards/:id/default',
@@ -958,6 +1106,9 @@ export function createWebApp(
       opencodeConfigAvailable: fs.existsSync(cfgPath),
       isDefaultWorktreeRoot:
         path.resolve(def).toLowerCase() === path.resolve(root).toLowerCase(),
+      planApprovalDefault: store.getSetting('plan_approval_default') === 'auto' ? 'auto' : 'always',
+      autonomyPolicy: loadPolicy(store),
+      policyCategories: POLICY_CATEGORIES,
     };
   };
 
@@ -976,6 +1127,17 @@ export function createWebApp(
         setDefaultWorkspace(store, req.body.defaultWorkspaceId);
         broadcast('workspaces');
         broadcast('settings', 'defaultWorkspaceId');
+      }
+      if (req.body && req.body.planApprovalDefault !== undefined) {
+        if (req.body.planApprovalDefault !== 'always' && req.body.planApprovalDefault !== 'auto') {
+          throw new BadRequestError('planApprovalDefault 只能是 always 或 auto');
+        }
+        store.setSetting('plan_approval_default', req.body.planApprovalDefault);
+        broadcast('settings', 'planApprovalDefault');
+      }
+      if (req.body && req.body.autonomyPolicy !== undefined) {
+        savePolicy(store, req.body.autonomyPolicy);
+        broadcast('settings', 'autonomyPolicy');
       }
       res.json(settingsView());
     })

@@ -12,6 +12,8 @@ import { randomUUID } from 'crypto';
 import { WebStore } from './store';
 import {
   Agent,
+  ApprovalDecision,
+  ApprovalRequest,
   Board,
   BoardStage,
   BadRequestError,
@@ -29,6 +31,8 @@ import {
   SessionRow,
   Skill,
   TaskArtifact,
+  TaskEvent,
+  TaskEventType,
   TaskHistoryEntry,
   TaskPlan,
   TaskRun,
@@ -41,6 +45,16 @@ import {
   WorkflowView,
   WorktreeInfo,
 } from './types';
+import {
+  TaskEventInput,
+  TaskEventLog,
+  isTestCommand,
+  phaseForStageKind,
+  toolEventType,
+} from './taskEvents';
+import { ToolAssessment, WorkMode, assessToolCall, loadPolicy } from './policy';
+import { ensureDefaultBoard } from './boards';
+import { buildPhaseInfo, buildTaskStageInfo, summarizeWorkflow as summarizeWorkflowFromPhase } from './taskPhase';
 import { McpManager } from './mcp';
 import { LLMService } from '../core/llm/LLMService';
 import { listSkills, assignedEffectiveSkills, formatSkillDirectory } from './skills';
@@ -162,7 +176,37 @@ const MAX_MESSAGE_CHARS = 200000;
 const MAX_TITLE_CHARS = 200;
 export const WEB_EXECUTION_MODE_NOTE = '执行模式：全自动 · Git 无禁止操作 · 仅消息触发 AI';
 
+/** 对话里由主控调用的「开始开发」工具：把当前对话直接转成任务并交给编排器。 */
+const START_TASK_TOOL_DEF: FunctionToolDef = {
+  type: 'function',
+  function: {
+    name: 'start_task',
+    description:
+      '仅用于普通对话：当需求已经谈清楚、用户明确确认要开始开发/实施时调用。它会把当前对话转成看板任务，并自动进入计划生成（计划仍需用户确认）。参数 title 为简短任务标题，goal 为开发目标/范围/约束，acceptance 为可检查的验收标准。调用后请直接简短告诉用户任务已建立、等待确认计划即可，不要在本轮继续修改代码。',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '简短的任务标题（不超过 40 字）' },
+        goal: { type: 'string', description: '开发目标、范围与约束' },
+        acceptance: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可检查的验收标准（可选，最多 8 条）',
+        },
+      },
+      required: ['title', 'goal'],
+    },
+  },
+};
+
 // ------------------------------------------------------------------ 工具函数
+
+/** 任务主会话里普通对话消息所处的事件阶段。 */
+function chatPhaseFor(row: SessionRow, store: WebStore): TaskEvent['phase'] {
+  const board = row.boardId ? store.getBoardRow(row.boardId) : null;
+  const kind = board?.stages.find((s) => s.id === row.taskStatus)?.kind;
+  return kind === 'discussion' ? 'understand' : 'feedback';
+}
 
 function errText(e: any): string {
   if (e === null || e === undefined) return '未知错误';
@@ -228,21 +272,13 @@ function hintForModelError(raw: string): string {
 
 /** 看板卡片 / 会话详情共用的工作流摘要（不创建隐藏会话，纯读取）。 */
 export function summarizeWorkflow(store: WebStore, taskId: string): WorkflowSummary | null {
+  const row = store.getSessionRow(taskId);
+  if (!row) return null;
   const plan = store.getTaskPlan(taskId);
   if (!plan) return null;
   const steps = store.listPlanSteps(taskId);
-  const active = steps.find((s) => s.status === 'running');
-  return {
-    status: plan.status as PlanStatus,
-    pauseReason: plan.pauseReason,
-    pauseKind: plan.pauseKind as PauseKind | null,
-    error: plan.error,
-    stepsTotal: steps.length,
-    stepsCompleted: steps.filter((s) => s.status === 'completed' || s.status === 'skipped').length,
-    stepsFailed: steps.filter((s) => s.status === 'failed' || s.status === 'blocked').length,
-    activeStepTitle: active?.title ?? null,
-    runCount: plan.runCount,
-  };
+  const phase = buildPhaseInfo(store, row);
+  return summarizeWorkflowFromPhase({ plan, steps, phase });
 }
 
 // ------------------------------------------------------------------ Runner
@@ -255,6 +291,14 @@ export class WebRunner {
   private runs = new Map<string, RunState>();
   private live = new Map<string, LiveState>();
   private logs = new Map<string, EventLog>();
+  private events: TaskEventLog;
+  /** 用户选择「本会话后续同类操作自动允许」后记住的动作键（按会话）。 */
+  private sessionGrants = new Map<string, Set<string>>();
+  /** 正在等待用户决定的工具调用（内存等待者；审批记录已持久化）。 */
+  private approvalWaiters = new Map<
+    string,
+    { approvalId: string; sessionId: string; runId: string | null; resolve: (decision: ApprovalDecision, note: string) => void }
+  >();
 
   /** 任务编排器注入的钩子；未注入时任务对话仍可正常使用，但不暴露编排工具。 */
   workflowHooks: WorkflowHooks | null = null;
@@ -262,6 +306,8 @@ export class WebRunner {
   onTaskStageChanged?: (taskId: string, fromStatus: string | null, toStatus: string, row: SessionRow) => void;
   /** 启用了 autoFlow 的任务创建完成后触发（异步启动规划，不阻塞创建接口）。 */
   onAutoFlowTask?: (taskId: string) => void;
+  /** 任务主会话的任意一轮运行结束（含计划确认后的执行、对话中的继续修改）后触发，由编排器决定是否继续自动流转。 */
+  onTaskRunSettled?: (taskId: string) => void;
   /** 任务自动流程运行中时，对话消息需要等待/暂停，避免两个 Agent 同时改同一工作目录。 */
   isTaskBusy?: (taskId: string) => boolean;
 
@@ -269,10 +315,229 @@ export class WebRunner {
     this.store = store;
     this.mcp = mcp;
     this.onInvalidate = onInvalidate;
+    this.events = new TaskEventLog(store);
   }
 
   notify(entity: 'sessions' | 'tasks', id?: string): void {
     this.invalidate(entity, id);
+  }
+
+  // ---------------------------------------------------------------- 任务事件 / 审批
+
+  /** 记录一条任务时间线事件。属于普通对话时自动忽略；写入失败不影响主流程。 */
+  recordTaskEvent(sessionId: string, input: TaskEventInput) {
+    try {
+      return this.events.record(sessionId, input);
+    } catch {
+      return null;
+    }
+  }
+
+  /** 处理用户对一次「需要批准」动作的决定。 */
+  async decideApproval(id: string, body: any): Promise<ApprovalRequest> {
+    const approval = this.store.getApproval(id);
+    if (!approval) throw new NotFoundError('审批请求不存在');
+    if (approval.status !== 'pending') throw new ConflictError('该审批请求已处理或已过期');
+    const raw = body?.decision;
+    if (raw !== 'approve_once' && raw !== 'approve_session' && raw !== 'deny') {
+      throw new BadRequestError('decision 必须是 approve_once、approve_session 或 deny');
+    }
+    const note = typeof body?.note === 'string' ? body.note.trim().slice(0, 500) : '';
+    const now = Date.now();
+    const updated = this.store.updateApproval(id, {
+      status: raw === 'deny' ? 'denied' : 'approved',
+      decisionNote: note,
+      decidedAt: now,
+    }) as ApprovalRequest;
+    if (raw === 'approve_session') {
+      let set = this.sessionGrants.get(approval.sessionId);
+      if (!set) {
+        set = new Set();
+        this.sessionGrants.set(approval.sessionId, set);
+      }
+      set.add(approval.actionKey);
+    }
+    const waiter = this.approvalWaiters.get(id);
+    if (waiter) {
+      this.approvalWaiters.delete(id);
+      waiter.resolve(raw, note);
+    }
+    this.recordTaskEvent(approval.sessionId, {
+      type: 'approval_decided',
+      phase: 'execute',
+      actorKind: 'user',
+      actorName: '你',
+      title:
+        raw === 'deny'
+          ? `已拒绝：${approval.title}`
+          : raw === 'approve_session'
+            ? `已允许（本会话后续同类操作自动允许）：${approval.title}`
+            : `已允许一次：${approval.title}`,
+      detail: [approval.detail, note ? `备注：${note}` : ''].filter(Boolean).join('\n'),
+      status: raw === 'deny' ? 'failed' : 'done',
+      runId: approval.runId,
+      payload: { approvalId: id, decision: raw, toolName: approval.toolName, actionKey: approval.actionKey },
+    });
+    this.invalidate('sessions', approval.sessionId);
+    if (approval.taskId) this.invalidate('tasks', approval.taskId);
+    return updated;
+  }
+
+  /**
+   * 权限策略要求人工批准时调用：写入待处理审批、等待用户决定（或本轮被停止）。
+   * 用户未决定前，运行挂起但不占用模型输出；决定后立即继续。
+   */
+  private awaitApproval(
+    row: SessionRow,
+    run: RunState | undefined,
+    signal: AbortSignal,
+    toolName: string,
+    assessment: ToolAssessment
+  ): Promise<{ decision: ApprovalDecision; note: string }> {
+    const approvalId = `apr-${randomUUID()}`;
+    const rootTaskId = row.kind === 'task' ? row.id : row.kind === 'step' ? row.parentTaskId : null;
+    const approval: ApprovalRequest = {
+      id: approvalId,
+      taskId: rootTaskId ?? null,
+      sessionId: row.id,
+      runId: run?.runId ?? null,
+      agentName: row.agentName,
+      toolName,
+      actionKey: assessment.actionKey,
+      category: assessment.category,
+      title: assessment.title,
+      detail: assessment.detail,
+      target: assessment.target,
+      effect: assessment.effectText,
+      risk: assessment.risk,
+      status: 'pending',
+      decisionNote: '',
+      createdAt: Date.now(),
+      decidedAt: null,
+    };
+    this.store.insertApproval(approval);
+    this.recordTaskEvent(row.id, {
+      type: 'approval_requested',
+      phase: 'execute',
+      actorKind: 'system',
+      actorName: '权限策略',
+      title: `需要你批准：${assessment.title}`,
+      detail: [assessment.detail, assessment.effectText].filter(Boolean).join('\n'),
+      status: 'waiting',
+      runId: run?.runId ?? null,
+      payload: {
+        approvalId,
+        toolName,
+        actionKey: assessment.actionKey,
+        category: assessment.category,
+        risk: assessment.risk,
+      },
+    });
+    this.invalidate('sessions', row.id);
+    if (rootTaskId) this.invalidate('tasks', rootTaskId);
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (decision: ApprovalDecision, note: string) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve({ decision, note });
+      };
+      const onAbort = () => {
+        this.approvalWaiters.delete(approvalId);
+        try {
+          const cur = this.store.getApproval(approvalId);
+          if (cur && cur.status === 'pending') {
+            this.store.updateApproval(approvalId, { status: 'cancelled', decisionNote: '运行已停止', decidedAt: Date.now() });
+          }
+        } catch {
+          /* ignore */
+        }
+        finish('deny', '运行已停止');
+      };
+      this.approvalWaiters.set(approvalId, {
+        approvalId,
+        sessionId: row.id,
+        runId: run?.runId ?? null,
+        resolve: finish,
+      });
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  /** 把普通对话转成任务（start_task 工具 / 界面「开始开发」按钮共用）。 */
+  async startTaskFromChat(
+    chatId: string,
+    input: { title?: unknown; goal?: unknown; acceptance?: unknown; autoStart?: boolean }
+  ): Promise<{ task: SessionDetail; boardId: string; message: string }> {
+    const row = this.store.getSessionRow(chatId);
+    if (!row) throw new NotFoundError('会话不存在');
+    if (row.kind !== 'chat') throw new BadRequestError('只有普通对话可以转成任务');
+    let title = typeof input.title === 'string' ? input.title.trim() : '';
+    if (!title) title = row.title && row.title !== '新对话' ? row.title : '新任务';
+    if (title.length > 60) title = title.slice(0, 60);
+    const goal = typeof input.goal === 'string' ? input.goal.trim() : '';
+    const acceptanceIn = Array.isArray(input.acceptance) ? input.acceptance : [];
+    const acceptance = acceptanceIn
+      .map((x) => (typeof x === 'string' ? x.trim() : ''))
+      .filter(Boolean)
+      .slice(0, 8);
+    const board = ensureDefaultBoard(this.store);
+    const firstStage = board.stages[0];
+    if (!firstStage) throw new BadRequestError('默认看板没有可用阶段');
+    const teamAgents = board.agentIds.length ? board.agentIds : [row.agentId];
+    const coordinatorId =
+      board.coordinatorAgentId && teamAgents.includes(board.coordinatorAgentId)
+        ? board.coordinatorAgentId
+        : teamAgents.includes('builtin-assistant')
+          ? 'builtin-assistant'
+          : teamAgents[0];
+    const coordinator = this.store.getAgentRow(coordinatorId);
+    if (!coordinator) throw new BadRequestError('默认看板的主控 Agent 不存在');
+    const description = [
+      goal || row.description || '',
+      acceptance.length ? `\n验收标准：\n${acceptance.map((a, i) => `${i + 1}. ${a}`).join('\n')}` : '',
+    ]
+      .join('')
+      .trim();
+    const now = Date.now();
+    const promoted = this.store.promoteChatToTask(chatId, {
+      boardId: board.id,
+      agentId: coordinator.id,
+      agentName: coordinator.name,
+      agentIcon: coordinator.icon,
+      agentColor: coordinator.color,
+      taskStatus: firstStage.id,
+      autoFlow: board.autoFlow,
+      title,
+      description: description || title,
+      statusChangedAt: now,
+    });
+    if (!promoted) throw new ConflictError('对话状态已变化，无法转成任务');
+    this.invalidate('sessions', chatId);
+    this.invalidate('tasks', chatId);
+    this.events.record(chatId, {
+      type: 'task_created',
+      phase: 'understand',
+      actorKind: 'agent',
+      actorName: coordinator.name,
+      title: `从对话创建任务：${title}`,
+      detail: description,
+      status: 'done',
+      payload: { fromChat: true },
+    });
+    if (board.autoFlow && input.autoStart !== false) {
+      setImmediate(() => {
+        try {
+          this.onAutoFlowTask?.(chatId);
+        } catch {
+          /* 编排错误由编排器写入工作流状态 */
+        }
+      });
+    }
+    const view = await this.sessionDetail(this.store.getSessionRow(chatId) as SessionRow);
+    return { task: view, boardId: board.id, message: `已把对话转为任务「${title}」并进入「${firstStage.name}」阶段，主控正在准备计划。` };
   }
 
   // ---------------------------------------------------------------- 事件缓冲
@@ -378,17 +643,10 @@ export class WebRunner {
     const branch = row.gitMode === 'worktree' ? worktree?.branch ?? row.branch : await this.resolveLiveBranch(row);
     const prevModel: EffectiveModel | null = model;
     let task: TaskStageInfo | null = null;
+    const phase = row.kind === 'task' ? buildPhaseInfo(this.store, row) : null;
     if (row.kind === 'task' && row.taskStatus) {
       const board = row.boardId ? this.store.getBoardRow(row.boardId) : null;
-      const stage = board?.stages.find((s) => s.id === row.taskStatus);
-      task = {
-        status: row.taskStatus,
-        order: row.taskOrder ?? 0,
-        statusChangedAt: row.statusChangedAt ?? row.createdAt,
-        name: stage?.name ?? row.taskStatus,
-        color: stage?.color ?? '#6b7280',
-        kind: stage?.kind ?? 'custom',
-      };
+      task = buildTaskStageInfo(row, board, phase as NonNullable<typeof phase>);
     }
     return {
       id: row.id,
@@ -645,10 +903,26 @@ export class WebRunner {
 
   /** 创建看板任务：描述非空时立即作为首条用户消息发起运行。 */
   async createTask(body: any): Promise<{ task: SessionDetail; runId: string | null; message?: UiMessage }> {
-    const title = typeof body?.title === 'string' ? body.title.trim() : '';
-    if (!title) throw new BadRequestError('请填写任务标题');
+    const descriptionRaw = typeof body?.description === 'string' ? body.description : '';
+    let title = typeof body?.title === 'string' ? body.title.trim() : '';
+    if (!title && descriptionRaw.trim()) {
+      const firstLine = descriptionRaw.trim().split(/\r?\n/)[0].trim();
+      title = firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine;
+    }
+    if (!title) throw new BadRequestError('请填写任务标题或描述');
     if (title.length > MAX_TITLE_CHARS) throw new BadRequestError(`标题过长（最多 ${MAX_TITLE_CHARS} 字符）`);
-    const description = typeof body?.description === 'string' ? body.description : '';
+    const description = descriptionRaw;
+    // 2.1 极简入口：只要求「做什么 + 工作区」，Agent 默认取看板主控（未指定看板时取默认看板）。
+    let agentId = typeof body?.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : '';
+    if (!agentId) {
+      const boards = this.store.listBoardRows();
+      const board = body?.boardId ? this.store.getBoardRow(String(body.boardId)) : boards.find((b) => b.isDefault) ?? boards[0];
+      agentId =
+        board?.coordinatorAgentId && board.agentIds.includes(board.coordinatorAgentId)
+          ? board.coordinatorAgentId
+          : board?.agentIds[0] ?? 'builtin-assistant';
+    }
+    body = { ...(body || {}), agentId };
     if (description.trim()) {
       // 尽早校验模型，避免创建出无法执行的任务
       const agent = await this.resolveAgentForNewSession(body?.agentId);
@@ -667,6 +941,15 @@ export class WebRunner {
     });
     this.invalidate('tasks', row.id);
     this.invalidate('sessions', row.id);
+    this.events.record(row.id, {
+      type: 'task_created',
+      phase: 'understand',
+      actorKind: 'user',
+      actorName: '你',
+      title: `创建任务：${row.title}`,
+      detail: description,
+      status: 'done',
+    });
     if (row.autoFlow) {
       let message: UiMessage | undefined;
       if (description.trim()) {
@@ -731,6 +1014,17 @@ export class WebRunner {
     this.invalidate('tasks', id);
     this.invalidate('sessions', id);
     if (patch.status !== undefined && next.taskStatus !== row.taskStatus) {
+      const fromStage = row.taskStatus ?? '未开始';
+      const toStage = next.taskStatus ?? '未开始';
+      this.events.record(id, {
+        type: 'stage_changed',
+        phase: phaseForStageKind(this.store.getBoardRow(row.boardId ?? '')?.stages.find((s) => s.id === next.taskStatus)?.kind),
+        actorKind: 'user',
+        actorName: '你',
+        title: `阶段调整：${fromStage} → ${toStage}`,
+        detail: typeof body?.reason === 'string' ? body.reason : '',
+        status: 'done',
+      });
       try {
         this.onTaskStageChanged?.(id, row.taskStatus, next.taskStatus as string, next);
       } catch {
@@ -800,6 +1094,7 @@ export class WebRunner {
     this.store.deleteSession(id);
     this.logs.delete(id);
     this.live.delete(id);
+    this.sessionGrants.delete(id);
     this.invalidate('sessions', id);
     if (row.kind === 'task') this.invalidate('tasks', id);
     const message = hadWorktree
@@ -956,6 +1251,19 @@ export class WebRunner {
     if (row.archivedAt !== null) await this.restoreSession(row.id);
     const runId = randomUUID();
     const message = this.store.addMessage(sessionId, { role: 'user', content: text });
+    if (row.kind === 'task') {
+      this.events.record(sessionId, {
+        type: 'user_message',
+        phase: chatPhaseFor(row, this.store),
+        actorKind: 'user',
+        actorName: '你',
+        title: '你发送了消息',
+        detail: text,
+        status: 'done',
+        runId,
+        payload: { messageId: message.id },
+      });
+    }
     const eventSeq = this.beginRun(row, runId, message.id);
     return { ok: true, runId, message, eventSeq };
   }
@@ -1036,6 +1344,10 @@ export class WebRunner {
     const all = listSkills(this.store);
     const skills = assignedEffectiveSkills(this.store, row.cwd, all, agent.skillIds || []);
     const defs: FunctionToolDef[] = builtinToolDefs(skills);
+    if (!workflow && row.kind === 'chat') {
+      // 对话里需求谈清楚后，主控可以一键把对话转成任务并启动研发流程
+      defs.push(START_TASK_TOOL_DEF);
+    }
     let workflowRuntime: WorkflowToolRuntime | null = null;
     if (workflow && this.workflowHooks) {
       const hooks = this.workflowHooks;
@@ -1130,6 +1442,11 @@ export class WebRunner {
         `## 任务协作工作流\n当前是看板任务的自动流程运行（模式：${toolset.workflow.mode}）。可用编排工具：${wfTools.join('、')}。\n- 你是流程中的一个执行角色：规划阶段由总控助手调用 submit_plan 提交可执行步骤；执行阶段按分配到的单个步骤完成工作；验收阶段由验收 Agent 调用 report_review 给出结论。\n- 调用 submit_plan 或 report_review 成功后本轮会立即结束，不要在这些工具之后继续输出或调用其他工具。\n- save_artifact 用于保存值得留存的正式产物，不用于记录临时进度。\n- 不要提交或推送 Git，除非用户明确要求；文件修改留在当前任务工作目录内。\n- 完成时用简洁中文总结做了什么、验证结果与遗留问题。`
       );
     }
+    if (toolset.defs.some((d) => d.function.name === 'start_task')) {
+      parts.push(
+        '## 从对话到开发\n当你和用户已经把需求谈清楚、用户明确表示确认开始开发/实施时，请调用 `start_task` 把当前对话转成任务并启动研发流程（之后会自动生成计划，计划仍需用户确认，确认后才改代码）。需求还模糊时先继续澄清，不要抢跑。调用 `start_task` 后本轮只需简短告知用户「任务已建立，等待确认计划」，不要继续写代码。'
+      );
+    }
     const mcpTools = toolset.defs.filter((d) => d.function.name.startsWith('mcp__')).map((d) => `- ${d.function.name}`);
     const otherTools = toolset.defs.filter((d) => !d.function.name.startsWith('mcp__')).map((d) => `- ${d.function.name}`);
     parts.push(
@@ -1152,7 +1469,8 @@ export class WebRunner {
     const target = toolset.mcpMap.get(name);
     // 避免每次工具调用都重建整套内置工具定义；load_skill 仅在当前会话有可用 Skill 时暴露。
     const isBuiltin = !target && isBuiltinToolName(name) && (name !== 'load_skill' || toolset.skills.length > 0);
-    if (!target && !isBuiltin) {
+    const isStartTask = name === 'start_task';
+    if (!target && !isBuiltin && !isStartTask) {
       return { success: false, error: `未知工具：${name}（本次会话没有名为该值的工具）` };
     }
     let args: any;
@@ -1165,6 +1483,135 @@ export class WebRunner {
       return { success: false, error: '工具参数必须是一个 JSON 对象' };
     }
     if (signal.aborted) return { success: false, error: '已停止生成' };
+
+    // 1) 对话 → 任务：由主控在需求确认后调用
+    if (isStartTask) {
+      if (row.kind !== 'chat' || !toolset.defs.some((d) => d.function.name === 'start_task')) {
+        return { success: false, error: 'start_task 只能在普通对话中使用' };
+      }
+      try {
+        const started = await this.startTaskFromChat(row.id, {
+          title: args.title,
+          goal: args.goal,
+          acceptance: args.acceptance,
+        });
+        return {
+          success: true,
+          result: `${started.message}\n任务 ID：${started.task.id}。本轮请不要继续改代码，简短告诉用户任务已建立、等待确认计划即可。`,
+        };
+      } catch (e: any) {
+        return { success: false, error: `无法创建任务：${errText(e)}` };
+      }
+    }
+
+    // 2) 动作级权限策略：自动 / 需要批准 / 禁止；规划与验证阶段只读
+    const wf = run?.workflow ?? null;
+    const mode: WorkMode = wf?.mode ?? 'chat';
+    const policy = loadPolicy(this.store);
+    const assessment = assessToolCall(name, args, mode, policy);
+    let effect = assessment.effect;
+    if (effect === 'ask' && this.sessionGrants.get(row.id)?.has(assessment.actionKey)) effect = 'auto';
+
+    const rootTaskRow =
+      row.kind === 'task'
+        ? row
+        : row.kind === 'step' && row.parentTaskId
+          ? this.store.getSessionRow(row.parentTaskId)
+          : null;
+    const stageKind = rootTaskRow?.boardId
+      ? this.store.getBoardRow(rootTaskRow.boardId)?.stages.find((s) => s.id === rootTaskRow.taskStatus)?.kind
+      : undefined;
+    const toolPhase = (): TaskEvent['phase'] => {
+      if (wf?.mode === 'plan') return 'plan';
+      if (wf?.mode === 'review') return 'verify';
+      if (wf?.mode === 'step') return 'execute';
+      const p = phaseForStageKind(stageKind);
+      return p === 'system' ? 'feedback' : p;
+    };
+    const recordDenied = (title: string, detail: string) => {
+      this.recordTaskEvent(row.id, {
+        type: 'tool_call',
+        phase: toolPhase(),
+        actorKind: 'system',
+        actorName: '权限策略',
+        title,
+        detail,
+        status: 'failed',
+        runId: run?.runId ?? null,
+        payload: { tool: name, actionKey: assessment.actionKey, category: assessment.category },
+      });
+    };
+    if (assessment.hardDeny) {
+      recordDenied(`已拦截：${assessment.title}`, assessment.hardDeny);
+      return { success: false, error: assessment.hardDeny };
+    }
+    if (effect === 'deny') {
+      const msg = `该操作被自动化策略禁止：${assessment.title}。如确需执行，请让用户在「设置 → 自主权限」中调整策略。`;
+      recordDenied(`策略禁止：${assessment.title}`, assessment.effectText || msg);
+      return { success: false, error: msg };
+    }
+    if (effect === 'ask') {
+      const decided = await this.awaitApproval(row, run, signal, name, assessment);
+      if (decided.decision === 'deny') {
+        const reason = decided.note ? `（${decided.note}）` : '';
+        return {
+          success: false,
+          error: `操作未执行：需要用户批准的「${assessment.title}」被拒绝或本轮已停止${reason}。不要重复同样的调用；换一种不需要该权限的做法，或向用户说明需要什么权限。`,
+        };
+      }
+    }
+    if (signal.aborted) return { success: false, error: '已停止生成' };
+
+    // 3) 执行并写入任务事件时间线（只读检索类工具不记流水）
+    const startedAt = Date.now();
+    const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s);
+    const logTool = (result: { success: boolean; result?: string; error?: string }) => {
+      if (['submit_plan', 'report_review', 'save_artifact', 'load_skill', 'start_task'].includes(name)) return;
+      if (assessment.category === 'read' && name !== 'fetch_url' && !name.startsWith('mcp__')) return;
+      const output = [result.error, result.result].filter(Boolean).join('\n\n');
+      let type: TaskEventType = 'tool_call';
+      let title = assessment.title || `调用工具：${name}`;
+      let status: TaskEvent['status'] = result.success ? 'done' : 'failed';
+      if (name === 'exec_command') {
+        const command = String(args.command ?? '');
+        const test = isTestCommand(command);
+        type = test ? 'test_result' : 'command_run';
+        if (test && !result.success) status = 'failed';
+        // 注意：不能把裸词 fail 当失败标志——node:test 成功时也会输出「ℹ fail 0」。
+        // 只有明确的失败信号才覆盖退出码为 0 的结论（例如管道后面的 tail 吞掉了退出码）。
+        else if (
+          test &&
+          /(✗|✖|\bnot ok\b|\b[1-9]\d*\s+failing\b|\b[1-9]\d*\s+failed\b|(?:^|\n)\s*ℹ\s*fail\s+[1-9]\d*)/i.test(
+            output
+          )
+        )
+          status = 'failed';
+        title = `${test ? '运行测试' : '执行命令'}：$ ${clip(command.replace(/\s+/g, ' ').trim(), 140)}`;
+      } else {
+        const mapped = toolEventType(name);
+        type = mapped.type;
+      }
+      this.recordTaskEvent(row.id, {
+        type,
+        phase: toolPhase(),
+        actorKind: 'agent',
+        actorName: row.agentName,
+        title,
+        detail: clip(output, 4000),
+        status,
+        runId: run?.runId ?? null,
+        startedAt,
+        endedAt: Date.now(),
+        payload: {
+          tool: name,
+          success: result.success,
+          durationMs: Date.now() - startedAt,
+          target: assessment.target,
+          command: name === 'exec_command' ? clip(String(args.command ?? ''), 1000) : undefined,
+          exit: result.success ? 0 : undefined,
+        },
+      });
+    };
     try {
       if (isBuiltin) {
         const result = await executeBuiltinTool(name, args, {
@@ -1187,6 +1634,7 @@ export class WebRunner {
         if (result.success && run && (name === 'submit_plan' || name === 'report_review')) {
           run.terminalToolSuccess = true;
         }
+        logTool(result);
         return result;
       }
       if (target) {
@@ -1194,8 +1642,11 @@ export class WebRunner {
           this.mcp.callTool(target.serverId, target.toolName, args as Record<string, unknown>),
           signal
         );
-        if (res.success) return { success: true, result: res.result ?? '' };
-        return { success: false, result: res.result, error: res.error || 'MCP 工具执行失败' };
+        const out = res.success
+          ? { success: true, result: res.result ?? '' }
+          : { success: false, result: res.result, error: res.error || 'MCP 工具执行失败' };
+        logTool(out);
+        return out;
       }
       return { success: false, error: `未知工具：${name}` };
     } catch (e) {
@@ -1210,6 +1661,8 @@ export class WebRunner {
     let status: RunEndStatus = 'completed';
     let errorText: string | undefined;
     let finalEmitted = false;
+    let mainTaskRun = false;
+    let settlePhase: TaskEvent['phase'] = 'feedback';
     try {
       const row = this.store.getSessionRow(sessionId);
       if (!row) throw new Error('会话不存在');
@@ -1217,6 +1670,7 @@ export class WebRunner {
       if (!agentRow) throw new Error('该会话关联的 Agent 已不存在');
       if (!agentRow.enabled) throw new Error('该 Agent 已停用，无法继续执行');
       const agent: Agent = agentRow;
+      mainTaskRun = row.kind === 'task' && !run.workflow;
       const resolved = this.resolveModelOrThrow(row);
       const provider = resolved.record;
 
@@ -1238,6 +1692,22 @@ export class WebRunner {
           : null);
       const toolset = await this.buildToolset(row, agent, wf, run.runId);
       const systemPrompt = await this.buildSystemPrompt(row, agent, toolset);
+      const rootBoard = row.boardId ? this.store.getBoardRow(row.boardId) : null;
+      const rootStageKind = rootBoard?.stages.find((s) => s.id === row.taskStatus)?.kind;
+      const agentMsgPhase: TaskEvent['phase'] =
+        run.workflow && wf && wf.mode !== 'chat' ? phaseForStageKind(rootStageKind) : chatPhaseFor(row, this.store);
+      settlePhase = agentMsgPhase;
+      if (mainTaskRun) {
+        this.recordTaskEvent(sessionId, {
+          type: 'run_started',
+          phase: agentMsgPhase,
+          actorKind: 'agent',
+          actorName: row.agentName,
+          title: 'Agent 开始处理',
+          status: 'running',
+          runId: run.runId,
+        });
+      }
 
       const messages: any[] = [{ role: 'system', content: systemPrompt }];
       for (const m of this.store.listMessages(sessionId)) {
@@ -1345,6 +1815,19 @@ export class WebRunner {
           });
           this.live.delete(sessionId);
           this.emit(sessionId, { type: 'assistant_message', message: assistantMsg });
+          if (content.trim() && (row.kind === 'task' || row.kind === 'step')) {
+            this.recordTaskEvent(sessionId, {
+              type: 'agent_message',
+              phase: agentMsgPhase,
+              actorKind: 'agent',
+              actorName: row.agentName,
+              title: run.workflow ? `${row.agentName} 输出` : 'Agent 回复',
+              detail: content,
+              status: stoppedNow ? 'stopped' : 'done',
+              runId: run.runId,
+              payload: { messageId: assistantMsg.id },
+            });
+          }
           status = stoppedNow ? 'stopped' : 'completed';
           finalEmitted = true;
           break;
@@ -1443,6 +1926,19 @@ export class WebRunner {
         });
         this.live.delete(sessionId);
         this.emit(sessionId, { type: 'assistant_message', message: assistantToolMsg });
+        if (content.trim() && (row.kind === 'task' || row.kind === 'step')) {
+          this.recordTaskEvent(sessionId, {
+            type: 'agent_message',
+            phase: agentMsgPhase,
+            actorKind: 'agent',
+            actorName: row.agentName,
+            title: run.workflow ? `${row.agentName} 输出` : 'Agent 回复',
+            detail: content,
+            status: stoppedAfterTools ? 'stopped' : 'done',
+            runId: run.runId,
+            payload: { messageId: assistantToolMsg.id },
+          });
+        }
 
         // 追加到本次运行的模型上下文
         const assistantForLlm: any = { role: 'assistant', content: content || '' };
@@ -1533,7 +2029,38 @@ export class WebRunner {
       } catch {
         /* ignore */
       }
+      try {
+        const current = this.store.getSessionRow(sessionId);
+        if (current?.kind === 'task' && !run.workflow) {
+          this.recordTaskEvent(sessionId, {
+            type: 'run_finished',
+            phase: settlePhase,
+            actorKind: 'agent',
+            actorName: current.agentName,
+            title: status === 'completed' ? 'Agent 完成本轮' : status === 'stopped' ? '已停止生成' : '运行失败',
+            detail: errorText ?? '',
+            status: status === 'completed' ? 'done' : status === 'stopped' ? 'stopped' : 'failed',
+            runId: run.runId,
+          });
+        }
+      } catch {
+        /* ignore */
+      }
       run.resolveDone();
+      try {
+        const current = this.store.getSessionRow(sessionId);
+        if (current?.kind === 'task' && !run.workflow) {
+          setImmediate(() => {
+            try {
+              this.onTaskRunSettled?.(sessionId);
+            } catch {
+              /* ignore */
+            }
+          });
+        }
+      } catch {
+        /* ignore */
+      }
     }
   }
 
@@ -1647,6 +2174,14 @@ export class WebRunner {
       r.stopRequested = true;
       if (!r.controller.signal.aborted) r.controller.abort();
     }
+    for (const w of [...this.approvalWaiters.values()]) {
+      try {
+        w.resolve('deny', '服务正在关闭');
+      } catch {
+        /* ignore */
+      }
+    }
+    this.approvalWaiters.clear();
     if (runs.length) await Promise.race([Promise.all(runs.map((r) => r.done)), delay(3000)]);
   }
 }

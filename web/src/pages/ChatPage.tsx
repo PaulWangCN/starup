@@ -15,6 +15,7 @@ import {
   SquareKanban,
   SquarePen,
   Trash2,
+  Rocket,
   X,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
@@ -80,7 +81,24 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const [wsDeleteError, setWsDeleteError] = useState<string | null>(null);
 
   const [current, setCurrent] = useState<Session | null>(null);
+  const [promoting, setPromoting] = useState(false);
   const listReqRef = useRef(0);
+
+  /** 需求聊清楚后，把当前对话升级为可跟踪的开发任务，并直接生成计划。 */
+  const promoteToTask = async () => {
+    if (!sessionId || promoting) return;
+    setPromoting(true);
+    try {
+      const res = await api.startTaskFromChat(sessionId, { autoStart: true });
+      toast.success('已转为开发任务，主控正在生成计划');
+      void refreshSessions();
+      navigate(`/tasks/${encodeURIComponent(res.task.id)}`);
+    } catch (e) {
+      toast.error(errMsg(e, '开始开发失败'));
+    } finally {
+      setPromoting(false);
+    }
+  };
 
   // 上下文面板：宽屏默认展开，窄屏默认收起；用户手动切换后记住偏好
   const [contextOpen, setContextOpen] = useState<boolean>(() => {
@@ -609,22 +627,26 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                     <div className="ws-group-actions">
                       <Menu
                         iconOnly
+                        label=""
                         icon={<MoreHorizontal size={15} />}
                         ariaLabel={`工作区「${g.name}」更多操作`}
                         title="工作区操作"
                         align="right"
                         items={[
                           {
+                            key: 'rename',
                             label: '重命名',
                             icon: <Pencil size={14} />,
                             onSelect: () => openWsRename(g),
                           },
                           {
+                            key: 'reveal',
                             label: '在文件夹显示',
                             icon: <FolderOpen size={14} />,
                             onSelect: () => void revealWs(g),
                           },
                           {
+                            key: 'archive',
                             label: '归档所有会话',
                             icon: <Archive size={14} />,
                             separatorBefore: true,
@@ -632,6 +654,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                             onSelect: () => openWsArchive(g),
                           },
                           {
+                            key: 'delete',
                             label: g.isDefault ? '删除工作区（默认不可删）' : '删除工作区',
                             icon: <Trash2 size={14} />,
                             danger: true,
@@ -820,7 +843,21 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
 
       <section className="chat-main" aria-label="对话主区">
         {sessionId ? (
-          <ChatPanel
+          <>
+            {current?.id === sessionId && current.kind === 'chat' && (
+              <div className="chat-promote-bar">
+                <div className="chat-promote-text">
+                  <Rocket size={14} aria-hidden="true" />
+                  <span>
+                    <strong>需求聊清楚了？</strong> 开始开发后会自动生成计划，你确认后才改代码，整个过程可在任务主页跟踪。
+                  </span>
+                </div>
+                <Button variant="primary" size="sm" icon={<Rocket size={13} />} loading={promoting} onClick={() => void promoteToTask()}>
+                  开始开发
+                </Button>
+              </div>
+            )}
+            <ChatPanel
             key={sessionId}
             sessionId={sessionId}
             providers={providers.data}
@@ -831,7 +868,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
             onSessionUpdated={handleSessionUpdated}
             onGoBoard={() => navigate('/board')}
             onGoModels={() => navigate('/models')}
-          />
+            />
+          </>
         ) : (
           <div className="chat-empty">
             <div className="chat-empty-card">
@@ -840,8 +878,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               </span>
               <h2>开始一段新对话</h2>
               <p>
-                从左侧选择一个会话继续，或新建对话。发送消息即驱动 Agent 在选定工作区中全自动执行；
-                需要任务化跟踪时，到看板创建任务。
+                  从左侧选择一个会话继续，或新建对话。发送消息即驱动 Agent 在选定工作区中自主执行，
+                  敏感动作按自主权策略先问你；需要任务化跟踪时，到看板创建任务。
               </p>
               <div className="chat-empty-actions">
                 <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
@@ -853,7 +891,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               </div>
               <div className="chat-empty-tips">
                 <span>
-                  <Sparkles size={12} aria-hidden="true" /> 全自动执行 · 无审批
+                  <Sparkles size={12} aria-hidden="true" /> 自主执行 · 敏感动作先问你
                 </span>
                 <span>Enter 发送 · Shift+Enter 换行</span>
               </div>

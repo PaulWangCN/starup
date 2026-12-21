@@ -4,6 +4,8 @@ import * as path from 'path';
 import { v4 as uuid } from 'uuid';
 import {
   Agent,
+  ApprovalRequest,
+  ApprovalStatus,
   Board,
   BoardStage,
   McpServerRow,
@@ -19,8 +21,13 @@ import {
   SkillScope,
   StepStatus,
   TaskArtifact,
+  TaskEvent,
+  TaskEventPhase,
+  TaskEventType,
   TaskHistoryEntry,
+  TaskInstruction,
   TaskPlan,
+  PlanRevision,
   TaskRun,
   TaskStatus,
   UiMessage,
@@ -312,6 +319,66 @@ export class WebStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_task_artifacts_task ON task_artifacts(task_id, created_at);
+      CREATE TABLE IF NOT EXISTS task_events (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        phase TEXT NOT NULL DEFAULT 'system',
+        actor_kind TEXT NOT NULL DEFAULT 'system',
+        actor_name TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        detail TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'info',
+        parent_id TEXT,
+        run_id TEXT,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        artifact_id TEXT,
+        payload TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, seq);
+      CREATE TABLE IF NOT EXISTS plan_revisions (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1,
+        kind TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        steps TEXT NOT NULL DEFAULT '[]',
+        comment TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_plan_revisions_task ON plan_revisions(task_id, created_at);
+      CREATE TABLE IF NOT EXISTS task_instructions (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        content TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        applied_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_instructions_task ON task_instructions(task_id, created_at);
+      CREATE TABLE IF NOT EXISTS approvals (
+        id TEXT PRIMARY KEY,
+        task_id TEXT,
+        session_id TEXT NOT NULL,
+        run_id TEXT,
+        agent_name TEXT NOT NULL DEFAULT '',
+        tool_name TEXT NOT NULL,
+        action_key TEXT NOT NULL,
+        category TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        detail TEXT NOT NULL DEFAULT '',
+        target TEXT NOT NULL DEFAULT '',
+        effect TEXT NOT NULL DEFAULT '',
+        risk TEXT NOT NULL DEFAULT 'medium',
+        status TEXT NOT NULL DEFAULT 'pending',
+        decision_note TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, created_at);
+      CREATE INDEX IF NOT EXISTS idx_approvals_session ON approvals(session_id, created_at);
     `);
     // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
     const skillColumns = this.db.prepare('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
@@ -325,10 +392,34 @@ export class WebStore {
     this.ensureColumn('sessions', 'parent_task_id', 'TEXT');
     this.ensureColumn('sessions', 'plan_step_id', 'TEXT');
     this.ensureColumn('sessions', 'archived_at', 'INTEGER');
+    // 2.1：计划确认模式（旧看板默认 auto，保持原有自动执行行为）、验收与版本、计划评审与事件流表。
+    this.ensureColumn('boards', 'plan_approval', "TEXT NOT NULL DEFAULT 'auto'");
+    this.ensureColumn('task_plans', 'version', 'INTEGER NOT NULL DEFAULT 1');
+    this.ensureColumn('task_plans', 'approved_at', 'INTEGER');
+    this.ensureColumn('task_plans', 'accepted_at', 'INTEGER');
+    this.ensureColumn('task_plans', 'rework_count', 'INTEGER NOT NULL DEFAULT 0');
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_sessions_board ON sessions(board_id);
       CREATE INDEX IF NOT EXISTS idx_sessions_parent_task ON sessions(parent_task_id);
     `);
+    // 2.1 一次性迁移：内置默认看板启用推荐流程（自动流转、计划需用户确认）；
+    // 旧版本已进入执行/验收/完成的计划视为已批准，避免升级后卡在计划门。
+    if (!this.getSetting('migration_2_1_defaults')) {
+      try {
+        const defaultBoardId = this.getSetting('default_board_id') || 'board-default';
+        this.db
+          .prepare("UPDATE boards SET auto_flow = 1, plan_approval = 'always' WHERE id = ?")
+          .run(defaultBoardId);
+        this.db
+          .prepare(
+            "UPDATE task_plans SET approved_at = COALESCE(updated_at, created_at) WHERE approved_at IS NULL AND status IN ('executing', 'review', 'completed')"
+          )
+          .run();
+        this.setSetting('migration_2_1_defaults', String(Date.now()));
+      } catch (err) {
+        console.error('[web] 2.1 默认流程迁移失败:', err);
+      }
+    }
   }
 
   private ensureColumn(table: string, column: string, ddl: string): void {
@@ -749,6 +840,7 @@ export class WebStore {
       agentIds: parseJson<string[]>(row.agent_ids, []),
       coordinatorAgentId: row.coordinator_agent_id ?? null,
       autoFlow: !!row.auto_flow,
+      planApproval: row.plan_approval === 'always' ? 'always' : 'auto',
       maxSteps: Number(row.max_steps) || 12,
       maxAttempts: Number(row.max_attempts) || 2,
       maxRuns: Number(row.max_runs) || 40,
@@ -775,14 +867,15 @@ export class WebStore {
   insertBoard(b: Board): void {
     this.db
       .prepare(
-        `INSERT INTO boards (id, name, description, icon, color, stages, agent_ids, coordinator_agent_id, auto_flow, max_steps, max_attempts, max_runs, builtin, created_at, updated_at)
-         VALUES (@id, @name, @description, @icon, @color, @stages, @agentIds, @coordinatorAgentId, @autoFlow, @maxSteps, @maxAttempts, @maxRuns, @builtin, @createdAt, @updatedAt)`
+        `INSERT INTO boards (id, name, description, icon, color, stages, agent_ids, coordinator_agent_id, auto_flow, plan_approval, max_steps, max_attempts, max_runs, builtin, created_at, updated_at)
+         VALUES (@id, @name, @description, @icon, @color, @stages, @agentIds, @coordinatorAgentId, @autoFlow, @planApproval, @maxSteps, @maxAttempts, @maxRuns, @builtin, @createdAt, @updatedAt)`
       )
       .run({
         ...b,
         stages: JSON.stringify(b.stages),
         agentIds: JSON.stringify(b.agentIds),
         autoFlow: b.autoFlow ? 1 : 0,
+        planApproval: b.planApproval === 'always' ? 'always' : 'auto',
         builtin: b.builtin ? 1 : 0,
         coordinatorAgentId: b.coordinatorAgentId ?? null,
       });
@@ -792,7 +885,7 @@ export class WebStore {
     this.db
       .prepare(
         `UPDATE boards SET name=@name, description=@description, icon=@icon, color=@color, stages=@stages, agent_ids=@agentIds,
-          coordinator_agent_id=@coordinatorAgentId, auto_flow=@autoFlow, max_steps=@maxSteps, max_attempts=@maxAttempts, max_runs=@maxRuns,
+          coordinator_agent_id=@coordinatorAgentId, auto_flow=@autoFlow, plan_approval=@planApproval, max_steps=@maxSteps, max_attempts=@maxAttempts, max_runs=@maxRuns,
           builtin=@builtin, updated_at=@updatedAt WHERE id=@id`
       )
       .run({
@@ -800,6 +893,7 @@ export class WebStore {
         stages: JSON.stringify(b.stages),
         agentIds: JSON.stringify(b.agentIds),
         autoFlow: b.autoFlow ? 1 : 0,
+        planApproval: b.planApproval === 'always' ? 'always' : 'auto',
         builtin: b.builtin ? 1 : 0,
         coordinatorAgentId: b.coordinatorAgentId ?? null,
       });
@@ -955,6 +1049,10 @@ export class WebStore {
         this.db.prepare('DELETE FROM plan_steps WHERE task_id = ?').run(id);
         this.db.prepare('DELETE FROM task_runs WHERE task_id = ?').run(id);
         this.db.prepare('DELETE FROM task_artifacts WHERE task_id = ?').run(id);
+        this.db.prepare('DELETE FROM task_events WHERE task_id = ?').run(id);
+        this.db.prepare('DELETE FROM plan_revisions WHERE task_id = ?').run(id);
+        this.db.prepare('DELETE FROM task_instructions WHERE task_id = ?').run(id);
+        this.db.prepare('DELETE FROM approvals WHERE task_id = ? OR session_id = ?').run(id, id);
       }
       this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(id);
       this.db.prepare('DELETE FROM task_status_history WHERE session_id = ?').run(id);
@@ -1143,6 +1241,10 @@ export class WebStore {
       pauseKind: (row.pause_kind as PauseKind | null) ?? null,
       error: row.error ?? null,
       runCount: Number(row.run_count) || 0,
+      version: Number(row.version) || 1,
+      approvedAt: row.approved_at ?? null,
+      acceptedAt: row.accepted_at ?? null,
+      reworkCount: Number(row.rework_count) || 0,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -1156,12 +1258,30 @@ export class WebStore {
   upsertTaskPlan(plan: TaskPlan): void {
     this.db
       .prepare(
-        `INSERT INTO task_plans (task_id, summary, status, pause_reason, pause_kind, error, run_count, created_at, updated_at)
-         VALUES (@taskId, @summary, @status, @pauseReason, @pauseKind, @error, @runCount, @createdAt, @updatedAt)
+        `INSERT INTO task_plans (task_id, summary, status, pause_reason, pause_kind, error, run_count, version, approved_at, accepted_at, rework_count, created_at, updated_at)
+         VALUES (@taskId, @summary, @status, @pauseReason, @pauseKind, @error, @runCount, @version, @approvedAt, @acceptedAt, @reworkCount, @createdAt, @updatedAt)
          ON CONFLICT(task_id) DO UPDATE SET summary=excluded.summary, status=excluded.status, pause_reason=excluded.pause_reason,
-           pause_kind=excluded.pause_kind, error=excluded.error, run_count=excluded.run_count, updated_at=excluded.updated_at`
+           pause_kind=excluded.pause_kind, error=excluded.error, run_count=excluded.run_count, version=excluded.version,
+           approved_at=excluded.approved_at, accepted_at=excluded.accepted_at, rework_count=excluded.rework_count, updated_at=excluded.updated_at`
       )
-      .run(plan);
+      .run({
+        ...plan,
+        version: plan.version ?? 1,
+        approvedAt: plan.approvedAt ?? null,
+        acceptedAt: plan.acceptedAt ?? null,
+        reworkCount: plan.reworkCount ?? 0,
+        pauseKind: plan.pauseKind ?? null,
+        pauseReason: plan.pauseReason ?? null,
+        error: plan.error ?? null,
+      });
+  }
+
+  updateTaskPlan(taskId: string, patch: Partial<TaskPlan>): TaskPlan | null {
+    const current = this.getTaskPlan(taskId);
+    if (!current) return null;
+    const next: TaskPlan = { ...current, ...patch, taskId: current.taskId, updatedAt: Date.now() };
+    this.upsertTaskPlan(next);
+    return this.getTaskPlan(taskId);
   }
 
   incrementPlanRunCount(taskId: string): number {
@@ -1323,6 +1443,307 @@ export class WebStore {
       )
       .run({ ...artifact, stepId: artifact.stepId ?? null, stageId: artifact.stageId ?? null });
   }
+
+  // ------------------------------------------------------------------ 2.1 任务事件流
+  private taskEventRow(row: any): TaskEvent {
+    return {
+      id: row.id,
+      taskId: row.task_id,
+      seq: Number(row.seq),
+      type: row.type as TaskEventType,
+      phase: (row.phase as TaskEventPhase) || 'system',
+      actorKind: row.actor_kind,
+      actorName: row.actor_name ?? '',
+      title: row.title ?? '',
+      detail: row.detail ?? '',
+      status: row.status ?? 'info',
+      parentId: row.parent_id ?? null,
+      runId: row.run_id ?? null,
+      startedAt: Number(row.started_at),
+      endedAt: row.ended_at === null || row.ended_at === undefined ? null : Number(row.ended_at),
+      artifactId: row.artifact_id ?? null,
+      payload: parseJson<Record<string, any>>(row.payload, {}),
+    };
+  }
+
+  countTaskEvents(taskId: string): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS c FROM task_events WHERE task_id = ?').get(taskId) as { c: number };
+    return row.c;
+  }
+
+  listTaskEvents(taskId: string, afterSeq = 0): TaskEvent[] {
+    const rows = this.db
+      .prepare('SELECT * FROM task_events WHERE task_id = ? AND seq > ? ORDER BY seq ASC')
+      .all(taskId, afterSeq) as any[];
+    return rows.map((r) => this.taskEventRow(r));
+  }
+
+  listRecentTaskEvents(types: string[], limit = 30): Array<TaskEvent & { taskTitle: string }> {
+    if (types.length === 0) return [];
+    const marks = types.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(
+        `SELECT e.*, COALESCE(s.title, '') AS task_title FROM task_events e LEFT JOIN sessions s ON s.id = e.task_id
+         WHERE e.type IN (${marks}) ORDER BY e.started_at DESC, e.rowid DESC LIMIT ?`
+      )
+      .all(...types, limit) as any[];
+    return rows.map((r) => ({ ...this.taskEventRow(r), taskTitle: r.task_title ?? '' }));
+  }
+
+  countEventsByTask(types: string[]): Record<string, number> {
+    if (types.length === 0) return {};
+    const marks = types.map(() => '?').join(', ');
+    const rows = this.db
+      .prepare(`SELECT task_id, COUNT(*) AS c FROM task_events WHERE type IN (${marks}) GROUP BY task_id`)
+      .all(...types) as Array<{ task_id: string; c: number }>;
+    const out: Record<string, number> = {};
+    for (const r of rows) out[r.task_id] = Number(r.c);
+    return out;
+  }
+
+  insertTaskEvent(event: Omit<TaskEvent, 'seq'> & { seq?: number }): TaskEvent {
+    const seq =
+      event.seq ??
+      Number(
+        (this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM task_events WHERE task_id = ?').get(event.taskId) as {
+          m: number;
+        }).m
+      ) + 1;
+    this.db
+      .prepare(
+        `INSERT INTO task_events (id, task_id, seq, type, phase, actor_kind, actor_name, title, detail, status, parent_id, run_id, started_at, ended_at, artifact_id, payload)
+         VALUES (@id, @taskId, @seq, @type, @phase, @actorKind, @actorName, @title, @detail, @status, @parentId, @runId, @startedAt, @endedAt, @artifactId, @payload)`
+      )
+      .run({
+        ...event,
+        seq,
+        phase: event.phase ?? 'system',
+        actorName: event.actorName ?? '',
+        detail: event.detail ?? '',
+        parentId: event.parentId ?? null,
+        runId: event.runId ?? null,
+        endedAt: event.endedAt ?? null,
+        artifactId: event.artifactId ?? null,
+        payload: JSON.stringify(event.payload ?? {}),
+      });
+    return { ...event, seq, phase: event.phase ?? 'system' } as TaskEvent;
+  }
+
+  // ------------------------------------------------------------------ 2.1 计划修订记录
+  private planRevisionRow(row: any): PlanRevision {
+    return {
+      id: row.id,
+      taskId: row.task_id,
+      version: Number(row.version) || 1,
+      kind: row.kind,
+      summary: row.summary ?? '',
+      steps: parseJson<PlanRevision['steps']>(row.steps, []),
+      comment: row.comment ?? '',
+      createdAt: Number(row.created_at),
+    };
+  }
+
+  insertPlanRevision(rev: PlanRevision): void {
+    this.db
+      .prepare(
+        `INSERT INTO plan_revisions (id, task_id, version, kind, summary, steps, comment, created_at)
+         VALUES (@id, @taskId, @version, @kind, @summary, @steps, @comment, @createdAt)`
+      )
+      .run({ ...rev, steps: JSON.stringify(rev.steps ?? []) });
+  }
+
+  listPlanRevisions(taskId: string): PlanRevision[] {
+    const rows = this.db
+      .prepare('SELECT * FROM plan_revisions WHERE task_id = ? ORDER BY created_at ASC, rowid ASC')
+      .all(taskId) as any[];
+    return rows.map((r) => this.planRevisionRow(r));
+  }
+
+  deletePlanRevisions(taskId: string): void {
+    this.db.prepare('DELETE FROM plan_revisions WHERE task_id = ?').run(taskId);
+  }
+
+  // ------------------------------------------------------------------ 2.1 追加指令（任务运行中的用户纠偏）
+  private instructionRow(row: any): TaskInstruction {
+    return {
+      id: row.id,
+      taskId: row.task_id,
+      content: row.content,
+      status: row.status,
+      createdAt: Number(row.created_at),
+      appliedAt: row.applied_at === null || row.applied_at === undefined ? null : Number(row.applied_at),
+    };
+  }
+
+  insertInstruction(instruction: TaskInstruction): void {
+    this.db
+      .prepare(
+        `INSERT INTO task_instructions (id, task_id, content, status, created_at, applied_at)
+         VALUES (@id, @taskId, @content, @status, @createdAt, @appliedAt)`
+      )
+      .run({ ...instruction, appliedAt: instruction.appliedAt ?? null });
+  }
+
+  listInstructions(taskId: string): TaskInstruction[] {
+    const rows = this.db
+      .prepare('SELECT * FROM task_instructions WHERE task_id = ? ORDER BY created_at ASC, rowid ASC')
+      .all(taskId) as any[];
+    return rows.map((r) => this.instructionRow(r));
+  }
+
+  pendingInstructions(taskId: string): TaskInstruction[] {
+    const rows = this.db
+      .prepare("SELECT * FROM task_instructions WHERE task_id = ? AND status = 'pending' ORDER BY created_at ASC, rowid ASC")
+      .all(taskId) as any[];
+    return rows.map((r) => this.instructionRow(r));
+  }
+
+  updateInstruction(id: string, patch: Partial<TaskInstruction>): TaskInstruction | null {
+    const row = this.db.prepare('SELECT * FROM task_instructions WHERE id = ?').get(id) as any;
+    if (!row) return null;
+    const next = { ...this.instructionRow(row), ...patch, id };
+    this.db
+      .prepare('UPDATE task_instructions SET status = @status, applied_at = @appliedAt WHERE id = @id')
+      .run({ id: next.id, status: next.status, appliedAt: next.appliedAt ?? null });
+    return next;
+  }
+
+  // ------------------------------------------------------------------ 2.1 动作审批
+  private approvalRow(row: any): ApprovalRequest {
+    const approval: ApprovalRequest = {
+      id: row.id,
+      taskId: row.task_id ?? null,
+      sessionId: row.session_id,
+      runId: row.run_id ?? null,
+      agentName: row.agent_name ?? '',
+      toolName: row.tool_name,
+      actionKey: row.action_key,
+      category: row.category,
+      title: row.title ?? '',
+      detail: row.detail ?? '',
+      target: row.target ?? '',
+      effect: row.effect ?? '',
+      risk: row.risk,
+      status: row.status,
+      decisionNote: row.decision_note ?? '',
+      createdAt: Number(row.created_at),
+      decidedAt: row.decided_at === null || row.decided_at === undefined ? null : Number(row.decided_at),
+    };
+    if (row.session_title !== undefined) approval.sessionTitle = row.session_title ?? '';
+    if (row.task_title !== undefined) approval.taskTitle = row.task_title ?? '';
+    return approval;
+  }
+
+  insertApproval(approval: ApprovalRequest): void {
+    this.db
+      .prepare(
+        `INSERT INTO approvals (id, task_id, session_id, run_id, agent_name, tool_name, action_key, category, title, detail, target, effect, risk, status, decision_note, created_at, decided_at)
+         VALUES (@id, @taskId, @sessionId, @runId, @agentName, @toolName, @actionKey, @category, @title, @detail, @target, @effect, @risk, @status, @decisionNote, @createdAt, @decidedAt)`
+      )
+      .run({
+        ...approval,
+        taskId: approval.taskId ?? null,
+        runId: approval.runId ?? null,
+        decidedAt: approval.decidedAt ?? null,
+        decisionNote: approval.decisionNote ?? '',
+      });
+  }
+
+  getApproval(id: string): ApprovalRequest | null {
+    const row = this.db
+      .prepare(
+        `SELECT a.*, s.title AS session_title, t.title AS task_title FROM approvals a
+         LEFT JOIN sessions s ON s.id = a.session_id LEFT JOIN sessions t ON t.id = a.task_id WHERE a.id = ?`
+      )
+      .get(id) as any;
+    return row ? this.approvalRow(row) : null;
+  }
+
+  listApprovals(filter: { status?: ApprovalStatus; taskId?: string; sessionId?: string; limit?: number } = {}): ApprovalRequest[] {
+    const where: string[] = [];
+    const params: any[] = [];
+    if (filter.status) {
+      where.push('a.status = ?');
+      params.push(filter.status);
+    }
+    if (filter.taskId) {
+      where.push('a.task_id = ?');
+      params.push(filter.taskId);
+    }
+    if (filter.sessionId) {
+      where.push('a.session_id = ?');
+      params.push(filter.sessionId);
+    }
+    const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
+    const rows = this.db
+      .prepare(
+        `SELECT a.*, s.title AS session_title, t.title AS task_title FROM approvals a
+         LEFT JOIN sessions s ON s.id = a.session_id LEFT JOIN sessions t ON t.id = a.task_id
+         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+         ORDER BY a.created_at DESC, a.rowid DESC LIMIT ?`
+      )
+      .all(...params, limit) as any[];
+    return rows.map((r) => this.approvalRow(r));
+  }
+
+  updateApproval(
+    id: string,
+    patch: { status: ApprovalStatus; decisionNote?: string; decidedAt?: number | null }
+  ): ApprovalRequest | null {
+    this.db
+      .prepare('UPDATE approvals SET status = @status, decision_note = @decisionNote, decided_at = @decidedAt WHERE id = @id')
+      .run({
+        id,
+        status: patch.status,
+        decisionNote: patch.decisionNote ?? '',
+        decidedAt: patch.decidedAt ?? null,
+      });
+    return this.getApproval(id);
+  }
+
+  /** 进程重启后，上一个进程遗留的 pending 审批不会再有人处理：标记为过期，收件箱不再显示。 */
+  expireStaleApprovals(now = Date.now()): number {
+    const info = this.db
+      .prepare("UPDATE approvals SET status = 'expired', decided_at = ?, decision_note = '服务重启，请求已过期' WHERE status = 'pending'")
+      .run(now);
+    return Number(info.changes) || 0;
+  }
+
+  // ------------------------------------------------------------------ 2.1 对话转任务
+  promoteChatToTask(
+    id: string,
+    opts: {
+      boardId: string;
+      agentId: string;
+      agentName: string;
+      agentIcon: string;
+      agentColor: string;
+      taskStatus: TaskStatus;
+      autoFlow: boolean;
+      title: string;
+      description: string;
+      statusChangedAt: number;
+    }
+  ): SessionRow | null {
+    const tx = this.db.transaction(() => {
+      const current = this.getSessionRow(id);
+      if (!current || current.kind !== 'chat') return null;
+      const order = this.nextTaskOrder(opts.taskStatus);
+      this.db
+        .prepare(
+          `UPDATE sessions SET kind = 'task', agent_id = @agentId, agent_name = @agentName, agent_icon = @agentIcon, agent_color = @agentColor,
+             board_id = @boardId, auto_flow = @autoFlow, task_status = @taskStatus, task_order = @order, status_changed_at = @statusChangedAt,
+             title = @title, description = @description, updated_at = @statusChangedAt WHERE id = @id`
+        )
+        .run({ ...opts, autoFlow: opts.autoFlow ? 1 : 0, order, id });
+      this.db
+        .prepare('INSERT INTO task_status_history (session_id, from_status, to_status, changed_at) VALUES (?, NULL, ?, ?)')
+        .run(id, opts.taskStatus, opts.statusChangedAt);
+      return this.getSessionRow(id);
+    });
+    return tx();
+  }
 }
 
 export { ProviderConfig };
+export { WebStore as Store };

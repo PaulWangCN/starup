@@ -7,6 +7,8 @@ import { navigate, useHashRoute, type RouteName } from './router';
 // 按路由懒加载页面：首屏只下载当前页面代码，Markdown 渲染与代码高亮等重依赖留在对话页 chunk。
 const ChatPage = lazy(() => import('./pages/ChatPage').then((m) => ({ default: m.ChatPage })));
 const BoardPage = lazy(() => import('./pages/BoardPage').then((m) => ({ default: m.BoardPage })));
+const TaskPage = lazy(() => import('./pages/TaskPage').then((m) => ({ default: m.TaskPage })));
+const InboxPage = lazy(() => import('./pages/InboxPage').then((m) => ({ default: m.InboxPage })));
 const AgentsPage = lazy(() => import('./pages/AgentsPage').then((m) => ({ default: m.AgentsPage })));
 const ModelsPage = lazy(() => import('./pages/ModelsPage').then((m) => ({ default: m.ModelsPage })));
 const SkillsPage = lazy(() => import('./pages/SkillsPage').then((m) => ({ default: m.SkillsPage })));
@@ -16,6 +18,8 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ de
 const PAGE_TITLES: Record<RouteName, string> = {
   chat: '对话',
   board: '看板',
+  inbox: '收件箱',
+  tasks: '任务',
   agents: 'Agent',
   models: '模型',
   skills: 'Skills',
@@ -42,7 +46,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    document.title = `${PAGE_TITLES[route.name]} · StarUp 2.0`;
+    document.title = `${PAGE_TITLES[route.name]} · StarUp 2.1`;
   }, [route.name]);
 
   return (
@@ -52,6 +56,8 @@ export function App() {
           <Suspense fallback={<PageFallback />}>
             {route.name === 'chat' && <ChatPage sessionId={route.id} />}
             {route.name === 'board' && <BoardPage />}
+            {route.name === 'inbox' && <InboxPage />}
+            {route.name === 'tasks' && route.id && <TaskPage taskId={route.id} />}
             {route.name === 'agents' && <AgentsPage />}
             {route.name === 'models' && <ModelsPage />}
             {route.name === 'skills' && <SkillsPage />}

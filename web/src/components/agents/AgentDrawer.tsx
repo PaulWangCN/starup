@@ -366,7 +366,7 @@ export function AgentDrawer({
       subtitle={
         isEdit
           ? `创建于 ${new Date(agent.createdAt).toLocaleDateString()} · 停用后不可用于新会话，已有会话可继续`
-          : '配置角色提示词、模型、Skills 与 MCP 工具；全自动执行，无审批'
+          : '配置角色提示词、模型、Skills 与 MCP 工具；按自主权策略自主执行，敏感动作先问你'
       }
       footer={footer}
       ariaLabel={isEdit ? '编辑 Agent' : '新建 Agent'}

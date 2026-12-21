@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * StarUp 2.0 Web 控制台入口：node dist/web/cli.js
+ * StarUp 2.1 Web 控制台入口：node dist/web/cli.js
  * 运维环境变量：STARUP_WEB_PORT / PORT（默认 3200）、STARUP_WEB_HOST（默认 127.0.0.1）、STARUP_DATA_DIR
  * 命令行：--port <n>、--host <addr>、--data-dir <dir>
  * 模型/Agent/看板配置全部保存在 SQLite（<data-dir>/web.db），不读取 .env。
@@ -23,9 +23,9 @@ function readArg(argv: string[], name: string): string | undefined {
 
 function readVersion(): string {
   try {
-    return String(require('../../package.json').version || '2.0.0');
+    return String(require('../../package.json').version || '2.1.0');
   } catch {
-    return '2.0.0';
+    return '2.1.0';
   }
 }
 
@@ -91,7 +91,7 @@ async function main(): Promise<void> {
 
   const shownHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
   console.log('');
-  console.log('  StarUp 2.0 Console');
+  console.log(`  StarUp ${readVersion()} Console`);
   console.log(`  ➜ 本地访问:  http://${shownHost}:${port}`);
   console.log(`  ➜ 数据目录:  ${dataDir}`);
   console.log(`  ➜ 版本:      v${readVersion()}`);

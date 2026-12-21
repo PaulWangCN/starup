@@ -1,7 +1,10 @@
-// StarUp 2.0 Web 控制台 — 统一 API 层（全部接口前缀 /api，错误统一抛出 ApiError）
+// StarUp 2.1 Web 控制台 — 统一 API 层（全部接口前缀 /api，错误统一抛出 ApiError）
 import type {
   Agent,
   AgentRoleTemplate,
+  ApprovalDecision,
+  ApprovalRequest,
+  AutonomyPolicy,
   Board,
   BoardStage,
   CleanupResult,
@@ -9,11 +12,16 @@ import type {
   CreateTaskResponse,
   DeleteSessionResponse,
   FsListResponse,
+  InboxView,
   GitStatus,
   HealthInfo,
   McpServer,
   McpTransport,
   MergeResult,
+  ProductMetrics,
+  PlanRevision,
+  TaskEvent,
+  TaskInstruction,
   MessagesResponse,
   OpencodePreview,
   ProviderConfig,
@@ -117,10 +125,11 @@ export interface SessionCreatePayload {
 }
 
 export interface TaskCreatePayload {
-  title: string;
+  title?: string;
   description?: string;
-  agentId: string;
-  workspaceId: string;
+  /** 2.1：极简创建只要求「做什么」（description 或 title）与可选的工作区/看板。 */
+  agentId?: string;
+  workspaceId?: string;
   isolation?: boolean;
   boardId?: string;
   autoFlow?: boolean;
@@ -293,6 +302,35 @@ export const api = {
   getTaskWorkflow: (id: string) => request<{ workflow: WorkflowView }>('GET', `/tasks/${enc(id)}/workflow`),
   workflowAction: (id: string, action: WorkflowAction) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/workflow/${action}`),
+  // ---------- 2.1 任务协作：计划确认、验收、补充说明、事件流 ----------
+  approvePlan: (id: string) => request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/plan/approve`),
+  editPlan: (
+    id: string,
+    body: {
+      summary?: string;
+      comment?: string;
+      steps: Array<{ id?: string; title: string; description?: string; instruction?: string; agentId?: string; acceptance?: string[] }>;
+    },
+  ) => request<{ workflow: WorkflowView }>('PUT', `/tasks/${enc(id)}/plan`, body),
+  regeneratePlan: (id: string, feedback?: string) =>
+    request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/plan/regenerate`, { feedback }),
+  getPlanRevisions: (id: string) => request<{ revisions: PlanRevision[] }>('GET', `/tasks/${enc(id)}/plan/revisions`),
+  acceptTask: (id: string) => request<{ workflow: WorkflowView; task: Session }>('POST', `/tasks/${enc(id)}/accept`),
+  reworkTask: (id: string, reason: string) =>
+    request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/rework`, { reason }),
+  addInstruction: (id: string, content: string) =>
+    request<{ instruction: TaskInstruction }>('POST', `/tasks/${enc(id)}/instructions`, { content }),
+  getTaskEvents: (id: string, afterSeq = 0) =>
+    request<{ taskId: string; events: TaskEvent[] }>('GET', `/tasks/${enc(id)}/events${afterSeq ? `?after=${afterSeq}` : ''}`),
+  getInbox: () => request<InboxView>('GET', '/inbox'),
+  listApprovals: (status = 'pending') => request<{ approvals: ApprovalRequest[] }>('GET', `/approvals?status=${enc(status)}`),
+  decideApproval: (id: string, decision: ApprovalDecision, note = '') =>
+    request<{ approval: ApprovalRequest }>('POST', `/approvals/${enc(id)}`, { decision, note }),
+  getMetrics: () => request<ProductMetrics>('GET', '/metrics'),
+  applyBoardPreset: (id: string) => request<{ board: Board }>('POST', `/boards/${enc(id)}/preset`),
+  /** 对话 → 任务：把当前对话升级为可跟踪的开发任务。 */
+  startTaskFromChat: (id: string, body: { title?: string; goal?: string; acceptance?: string[]; autoStart?: boolean } = {}) =>
+    request<{ task: Session; workflow: WorkflowView | null; runId: string | null }>('POST', `/sessions/${enc(id)}/start-task`, body),
 
   // ---------- Git / Worktree ----------
   gitStatus: (sessionId: string) => request<GitStatus>('GET', `/sessions/${enc(sessionId)}/git/status`),
@@ -337,7 +375,12 @@ export const api = {
 
   // ---------- 设置 / Worktrees ----------
   getSettings: () => request<SettingsInfo>('GET', '/settings'),
-  putSettings: (body: { worktreeRoot?: string; defaultWorkspaceId?: string }) =>
+  putSettings: (body: {
+    worktreeRoot?: string;
+    defaultWorkspaceId?: string;
+    planApprovalDefault?: 'always' | 'auto';
+    autonomyPolicy?: Partial<AutonomyPolicy>;
+  }) =>
     request<SettingsInfo>('PUT', '/settings', body),
   getWorktrees: () => request<{ worktrees: WorktreeRecord[] }>('GET', '/worktrees'),
 };
