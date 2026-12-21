@@ -740,6 +740,75 @@ export interface CommitResult {
   message: string;
 }
 
+export interface GitFileDiff {
+  path: string;
+  diff: string;
+  truncated: boolean;
+  binary: boolean;
+  untracked: boolean;
+}
+
+const DIFF_MAX_CHARS = 100_000;
+
+/**
+ * 读取任务工作区里单个改动文件的行级差异。
+ * 只允许读取当前改动列表中的文件，避免把任意路径探测变成文件读取接口。
+ */
+export async function sessionFileDiff(
+  store: WebStore,
+  session: SessionRow,
+  filePath: unknown
+): Promise<GitFileDiff> {
+  const rel = typeof filePath === 'string' ? filePath.trim() : '';
+  if (!rel) throw new BadRequestError('请指定要查看差异的文件');
+  if (rel.length > 1000 || rel.includes('\0')) throw new BadRequestError('文件路径不合法');
+  if (!pathIsDir(session.cwd)) throw new BadRequestError('会话工作目录不存在');
+  const status = await sessionGitStatus(store, session);
+  if (!status.isRepo) throw new BadRequestError('当前会话目录不是 Git 仓库');
+  const changed = status.changedFiles.find((f) => f.path === rel);
+  if (!changed) throw new BadRequestError('该文件不在当前改动列表中，请先刷新改动列表');
+
+  const untracked = changed.status === '??';
+  if (untracked) {
+    const root = path.resolve(session.cwd);
+    const abs = path.resolve(root, rel);
+    if (abs !== root && !abs.startsWith(root + path.sep)) throw new BadRequestError('文件路径不合法');
+    let buf: Buffer;
+    try {
+      buf = fs.readFileSync(abs);
+    } catch {
+      throw new BadRequestError('无法读取该新文件');
+    }
+    const sample = buf.subarray(0, Math.min(buf.length, 8000));
+    if (sample.includes(0)) return { path: rel, diff: '', truncated: false, binary: true, untracked: true };
+    const text = buf.toString('utf8').replace(/\r\n/g, '\n');
+    const lines = text.split('\n');
+    if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+    const header = `--- /dev/null\n+++ b/${rel}\n@@ -0,0 +1,${lines.length} @@`;
+    const body = lines.map((line) => `+${line}`).join('\n');
+    const full = `${header}\n${body}`;
+    const truncated = full.length > DIFF_MAX_CHARS;
+    return { path: rel, diff: truncated ? full.slice(0, DIFF_MAX_CHARS) : full, truncated, binary: false, untracked: true };
+  }
+
+  let r = await execGit(session.cwd, ['diff', 'HEAD', '--no-color', '--', rel], { allowFailure: true });
+  if (r.code !== 0 || !r.stdout.trim()) {
+    const staged = await execGit(session.cwd, ['diff', '--cached', '--no-color', '--', rel], { allowFailure: true });
+    if (staged.code === 0 && staged.stdout.trim()) r = staged;
+  }
+  const raw = (r.stdout || '').replace(/\r\n/g, '\n');
+  const binary = /^Binary files .* differ$/m.test(raw);
+  if (r.code !== 0 && !raw.trim()) return { path: rel, diff: '', truncated: false, binary: false, untracked: false };
+  const truncated = raw.length > DIFF_MAX_CHARS;
+  return {
+    path: rel,
+    diff: truncated ? raw.slice(0, DIFF_MAX_CHARS) : raw,
+    truncated,
+    binary,
+    untracked: false,
+  };
+}
+
 export async function commitSessionChanges(session: SessionRow, message: unknown): Promise<CommitResult> {
   const msg = typeof message === 'string' ? message.trim() : '';
   if (!msg) throw new BadRequestError('请填写提交信息');

@@ -531,6 +531,14 @@ export interface GitStatus {
   merged: boolean | null;
 }
 
+export interface GitFileDiff {
+  path: string;
+  diff: string;
+  truncated: boolean;
+  binary: boolean;
+  untracked: boolean;
+}
+
 export interface CommitResult {
   ok: boolean;
   hash: string;

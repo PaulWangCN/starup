@@ -568,6 +568,13 @@ export function createWebApp(
     })
   );
 
+  app.get(
+    '/api/sessions/:id/git/diff',
+    h(async (req: any, res: any) => {
+      res.json(await runner.gitDiff(req.params.id, req.query.path));
+    })
+  );
+
   app.post(
     '/api/sessions/:id/git/draft-commit',
     h(async (req: any, res: any) => {

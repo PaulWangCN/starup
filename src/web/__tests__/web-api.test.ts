@@ -597,6 +597,23 @@ test('会话隔离：非 Git 只能直连；Worktree 创建、写文件、提交
   expect(st.data.worktreePath).toBe(wtPath);
   expect(st.data.changedFiles.some((f: any) => f.path === 'note.txt')).toBe(true);
 
+  // 改动差异：已跟踪文件返回真实 unified diff；未跟踪新文件按新增文本展示；不在改动列表的路径拒绝读取。
+  const trackedDiff = await api('GET', `/sessions/${chatSessionId}/git/diff?path=${encodeURIComponent('README.md')}`);
+  expect(trackedDiff.status).toBe(200);
+  expect(trackedDiff.data.path).toBe('README.md');
+  expect(trackedDiff.data.untracked).toBe(false);
+  expect(trackedDiff.data.binary).toBe(false);
+  expect(trackedDiff.data.diff).toContain('修改说明');
+  expect(trackedDiff.data.diff).toMatch(/^\+\+\+ b\/README\.md/m);
+  const newDiff = await api('GET', `/sessions/${chatSessionId}/git/diff?path=${encodeURIComponent('note.txt')}`);
+  expect(newDiff.status).toBe(200);
+  expect(newDiff.data.untracked).toBe(true);
+  expect(newDiff.data.diff).toContain('+来自隔离会话');
+  const blockedDiff = await api('GET', `/sessions/${chatSessionId}/git/diff?path=${encodeURIComponent('../outside.txt')}`);
+  expect(blockedDiff.status).toBe(400);
+  const emptyDiff = await api('GET', `/sessions/${chatSessionId}/git/diff`);
+  expect(emptyDiff.status).toBe(400);
+
   const commit = await api('POST', `/sessions/${chatSessionId}/git/commit`, { message: 'test: 添加隔离会话文件' });
   expect(commit.status).toBe(200);
   expect(commit.data.ok).toBe(true);

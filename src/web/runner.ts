@@ -75,6 +75,7 @@ import {
   ensureDefaultWorkspace,
   mergeSessionWorktree,
   provisionWorktree,
+  sessionFileDiff,
   sessionGitStatus,
   worktreeInfo,
 } from './workspaces';
@@ -2070,6 +2071,12 @@ export class WebRunner {
     const row = this.store.getSessionRow(sessionId);
     if (!row) throw new NotFoundError('会话不存在');
     return sessionGitStatus(this.store, row);
+  }
+
+  async gitDiff(sessionId: string, filePath: unknown): Promise<any> {
+    const row = this.store.getSessionRow(sessionId);
+    if (!row) throw new NotFoundError('会话不存在');
+    return sessionFileDiff(this.store, row, filePath);
   }
 
   async draftCommitMessage(sessionId: string): Promise<{ message: string }> {

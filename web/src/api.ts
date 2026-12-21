@@ -13,6 +13,7 @@ import type {
   DeleteSessionResponse,
   FsListResponse,
   InboxView,
+  GitFileDiff,
   GitStatus,
   HealthInfo,
   McpServer,
@@ -334,6 +335,8 @@ export const api = {
 
   // ---------- Git / Worktree ----------
   gitStatus: (sessionId: string) => request<GitStatus>('GET', `/sessions/${enc(sessionId)}/git/status`),
+  gitDiff: (sessionId: string, filePath: string) =>
+    request<GitFileDiff>('GET', `/sessions/${enc(sessionId)}/git/diff?path=${enc(filePath)}`),
   draftCommit: (sessionId: string) => request<{ message: string }>('POST', `/sessions/${enc(sessionId)}/git/draft-commit`),
   commit: (sessionId: string, message: string) =>
     request<CommitResult>('POST', `/sessions/${enc(sessionId)}/git/commit`, { message }),

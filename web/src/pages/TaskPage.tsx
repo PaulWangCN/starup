@@ -7,10 +7,12 @@ import {
   ChevronRight,
   Clock,
   FileText,
+  GitCompare,
   GitBranch,
   ListChecks,
   Loader2,
   MessageSquare,
+  Network,
   Pause,
   Play,
   Plus,
@@ -32,10 +34,12 @@ import { fmtDuration, fmtTime, nextActionText, pauseKindHint, PHASE_ORDER, reada
 import {
   TASK_PHASE_LABELS,
   type ApprovalRequest,
+  type GitFileDiff,
   type GitStatus,
   type PlanRevision,
   type Session,
   type TaskEvent,
+  type TaskEventPhase,
   type TaskPhase,
   type UiMessage,
   type WorkflowView,
@@ -70,6 +74,84 @@ const EVENT_PHASE_LABEL: Record<string, string> = {
   feedback: '反馈',
   system: '系统',
 };
+
+const EVENT_PHASES: TaskEventPhase[] = ['understand', 'plan', 'execute', 'verify', 'accept', 'feedback', 'system'];
+
+const ACTION_CATEGORY_LABEL: Record<string, string> = {
+  read: '读取',
+  write: '写入',
+  exec: '执行命令',
+  network: '网络访问',
+  publish: '发布',
+  secrets: '密钥',
+  delete: '删除',
+};
+
+const APPROVAL_RISK_LABEL: Record<string, string> = {
+  low: '低风险',
+  medium: '中风险',
+  high: '高风险',
+};
+
+/** 把验证结论拆成「结论摘要」与「问题清单」，让验收卡片能直接展示未解决的问题。 */
+function splitReviewContent(content: string): { summary: string; issues: string[] } {
+  const marker = '\n\n**问题清单**：\n';
+  const idx = content.indexOf(marker);
+  if (idx < 0) return { summary: content.trim(), issues: [] };
+  const summary = content.slice(0, idx).trim();
+  const issues = content
+    .slice(idx + marker.length)
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^\s*\d+[.)、]\s*/, '').trim())
+    .filter(Boolean);
+  return { summary, issues };
+}
+
+function reviewPassed(artifact: { title: string }): boolean {
+  return /验收通过/.test(artifact.title);
+}
+
+interface RevisionChange {
+  kind: 'initial' | 'add' | 'remove' | 'change' | 'order';
+  text: string;
+}
+
+/** 计算相邻两版计划的文字差异：新增/删除步骤、改标题/说明/执行者/验收标准、顺序调整。 */
+function diffRevisions(prev: PlanRevision | null, curr: PlanRevision): RevisionChange[] {
+  if (!prev) return [{ kind: 'initial', text: '首个版本，尚无上一版可对比' }];
+  const changes: RevisionChange[] = [];
+  const prevSteps = prev.steps ?? [];
+  const currSteps = curr.steps ?? [];
+  const prevById = new Map(prevSteps.map((s, i) => [s.id || `#${i}`, s]));
+  const currById = new Map(currSteps.map((s, i) => [s.id || `#${i}`, s]));
+  if (prev.summary !== curr.summary) changes.push({ kind: 'change', text: '计划摘要已更新' });
+  currSteps.forEach((s, i) => {
+    const key = s.id || `#${i}`;
+    const old = prevById.get(key);
+    if (!old) {
+      changes.push({ kind: 'add', text: `新增步骤 ${i + 1}：${s.title}` });
+      return;
+    }
+    if (old.title !== s.title) changes.push({ kind: 'change', text: `步骤 ${i + 1} 标题：「${old.title}」→「${s.title}」` });
+    if (old.description !== s.description) changes.push({ kind: 'change', text: `步骤 ${i + 1} 描述已修改` });
+    if (old.instruction !== s.instruction) changes.push({ kind: 'change', text: `步骤 ${i + 1} 执行说明已修改` });
+    if (old.agentId !== s.agentId) changes.push({ kind: 'change', text: `步骤 ${i + 1} 执行者已更换` });
+    if (JSON.stringify(old.acceptance ?? []) !== JSON.stringify(s.acceptance ?? [])) {
+      changes.push({ kind: 'change', text: `步骤 ${i + 1} 验收标准已修改` });
+    }
+  });
+  prevSteps.forEach((s, i) => {
+    const key = s.id || `#${i}`;
+    if (!currById.has(key)) changes.push({ kind: 'remove', text: `删除步骤：${s.title}` });
+  });
+  const prevOrder = prevSteps.map((s, i) => s.id || `#${i}`).filter((k) => currById.has(k));
+  const currOrder = currSteps.map((s, i) => s.id || `#${i}`).filter((k) => prevById.has(k));
+  if (prevOrder.length === currOrder.length && prevOrder.some((k, i) => k !== currOrder[i])) {
+    changes.push({ kind: 'order', text: '步骤顺序已调整' });
+  }
+  if (changes.length === 0) changes.push({ kind: 'change', text: '与上一版本一致' });
+  return changes;
+}
 
 interface DraftStep {
   id?: string;
@@ -153,6 +235,13 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [openEvents, setOpenEvents] = useState<Record<string, boolean>>({});
   const [openArtifacts, setOpenArtifacts] = useState<Record<string, boolean>>({});
   const [showRevisions, setShowRevisions] = useState(false);
+  const [eventPhase, setEventPhase] = useState<'all' | TaskEventPhase>('all');
+  const [showRelations, setShowRelations] = useState(false);
+  const [diffFile, setDiffFile] = useState<string | null>(null);
+  const [fileDiff, setFileDiff] = useState<GitFileDiff | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const aliveRef = useRef(true);
   const draftDirtyRef = useRef(false);
   draftDirtyRef.current = draftDirty;
@@ -195,10 +284,21 @@ export function TaskPage({ taskId }: { taskId: string }) {
   useEffect(() => {
     setLoading(true);
     setTab('overview');
+    setEventPhase('all');
+    setShowRelations(false);
+    setDiffFile(null);
+    setFileDiff(null);
+    setDiffError(null);
     setSession(null);
     setWf(null);
     void load(false);
   }, [taskId, load]);
+
+  // 每 15 秒刷新一次本地时钟，用于提示「长时间没有新动态」。
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTick(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // 任务进行中时轮询刷新：阶段、事件、过程、验证结果都自动更新。
   useEffect(() => {
@@ -209,9 +309,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
     return () => window.clearInterval(timer);
   }, [load]);
 
-  // 改动 tab 按需读取 git 状态
+  const phase: TaskPhase = wf?.phase ?? session?.task?.phase ?? 'clarifying';
+
+  // 改动 tab、待验收与已交付阶段读取 git 状态（验收摘要需要改动文件数）
   useEffect(() => {
-    if (tab !== 'changes') return;
+    const needGit = tab === 'changes' || phase === 'awaiting_acceptance' || phase === 'delivered';
+    if (!needGit) return;
     let cancelled = false;
     api
       .gitStatus(taskId)
@@ -224,9 +327,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [tab, taskId, events.length]);
+  }, [tab, phase, taskId, events.length]);
 
-  const phase: TaskPhase = wf?.phase ?? session?.task?.phase ?? 'clarifying';
   const plan = wf?.plan ?? null;
   const steps = wf?.steps ?? [];
   const running = !!wf?.running;
@@ -463,6 +565,72 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const elapsed = startTime ? Math.max(0, (ended ? wf?.acceptedAt ?? session?.updatedAt ?? Date.now() : Date.now()) - startTime.created) : null;
   const attention = session?.task?.attention ?? null;
   const showCancel = !!wf?.canCancel && phase !== 'cancelled' && phase !== 'delivered';
+
+  const sortedRevisions = useMemo(
+    () => [...revisions].sort((a, b) => (a.version ?? 0) - (b.version ?? 0) || a.createdAt - b.createdAt),
+    [revisions],
+  );
+  const revisionViews = useMemo(
+    () => sortedRevisions.map((r, i) => ({ revision: r, changes: diffRevisions(i > 0 ? sortedRevisions[i - 1] : null, r) })),
+    [sortedRevisions],
+  );
+
+  const latestReview = reviewArtifacts.length > 0 ? [...reviewArtifacts].sort((a, b) => b.createdAt - a.createdAt)[0] : null;
+  const latestReviewPassed = latestReview ? reviewPassed(latestReview) : null;
+  const latestReviewParts = latestReview ? splitReviewContent(latestReview.content) : null;
+  const lastActivityAt = useMemo(() => {
+    let latest = session?.updatedAt ?? 0;
+    for (const ev of events) latest = Math.max(latest, ev.endedAt ?? ev.startedAt ?? 0);
+    return latest;
+  }, [events, session?.updatedAt]);
+  const waitingLong = running && lastActivityAt > 0 && nowTick - lastActivityAt >= 2 * 60 * 1000;
+  const eventCounts = events.reduce<Record<string, number>>((acc, ev) => {
+    acc[ev.phase] = (acc[ev.phase] ?? 0) + 1;
+    return acc;
+  }, {});
+  const filteredEvents = eventPhase === 'all' ? events : events.filter((ev) => ev.phase === eventPhase);
+
+  // 改动 tab：选中文件后拉取真实 diff；未选或文件列表变化时默认选第一个。
+  useEffect(() => {
+    if (tab !== 'changes' || !git) {
+      setFileDiff(null);
+      setDiffError(null);
+      setDiffLoading(false);
+      return;
+    }
+    const files = git.changedFiles ?? [];
+    if (files.length === 0) {
+      setFileDiff(null);
+      setDiffError(null);
+      setDiffLoading(false);
+      if (diffFile !== null) setDiffFile(null);
+      return;
+    }
+    if (!diffFile || !files.some((f) => f.path === diffFile)) {
+      setDiffFile(files[0].path);
+      return;
+    }
+    let cancelled = false;
+    setDiffLoading(true);
+    setDiffError(null);
+    api
+      .gitDiff(taskId, diffFile)
+      .then((d) => {
+        if (!cancelled) setFileDiff(d);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setFileDiff(null);
+          setDiffError(errMsg(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setDiffLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, git, diffFile, taskId, events.length]);
 
   if (loading && !wf) {
     return (
@@ -718,7 +886,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
       {showRevisions && revisions.length > 0 && (
         <div className="task-revisions">
           <h3>计划版本历史</h3>
-          {[...revisions].reverse().map((r) => (
+          {[...revisionViews].reverse().map(({ revision: r, changes }) => (
             <details key={r.id} className="task-revision">
               <summary>
                 <span className="task-rev-ver">v{r.version}</span>
@@ -735,6 +903,16 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 <span className="task-rev-comment">{r.comment}</span>
               </summary>
               <div className="task-revision-body">
+                <div className="task-rev-diff">
+                  <strong>与上一版本相比</strong>
+                  <ul>
+                    {changes.map((c, i) => (
+                      <li key={i} className={`task-rev-change is-${c.kind}`}>
+                        {c.text}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
                 <p className="task-revision-summary">{r.summary}</p>
                 {r.steps.map((s, i) => (
                   <div key={i} className="task-revision-step">
@@ -742,6 +920,16 @@ export function TaskPage({ taskId }: { taskId: string }) {
                       {i + 1}. {s.title}
                     </strong>
                     <p>{s.instruction}</p>
+                    {s.acceptance.length > 0 && (
+                      <div className="task-revision-accept">
+                        <span>验收标准</span>
+                        <ul>
+                          {s.acceptance.map((a, j) => (
+                            <li key={j}>{a}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -756,12 +944,32 @@ export function TaskPage({ taskId }: { taskId: string }) {
     <div className="task-page">
       <header className="task-head">
         <div className="task-head-top">
-          <button type="button" className="task-back" onClick={() => navigate('/board')}>
-            <ArrowLeft size={15} /> 看板
-          </button>
-          <button type="button" className="task-back" onClick={() => navigate('/inbox')}>
-            <SquareKanban size={14} /> 收件箱
-          </button>
+          <div className="task-crumbs">
+            <button type="button" className="task-back" onClick={() => navigate('/board')}>
+              <ArrowLeft size={15} /> 看板
+            </button>
+            <span className="task-crumb-sep">/</span>
+            <button type="button" className="task-crumb-link" onClick={() => navigate('/chat')} title="打开工作区与对话">
+              {session?.workspaceName ?? '工作区'}
+            </button>
+            <span className="task-crumb-sep">/</span>
+            <span className="task-crumb-current" title={session?.title ?? '任务'}>
+              {session?.title ?? '任务'}
+            </span>
+          </div>
+          <div className="task-head-tools">
+            <button type="button" className="task-back" onClick={() => navigate('/inbox')}>
+              <SquareKanban size={14} /> 收件箱
+            </button>
+            <button
+              type="button"
+              className={cx('task-back', showRelations && 'is-active')}
+              aria-expanded={showRelations}
+              onClick={() => setShowRelations((v) => !v)}
+            >
+              <Network size={14} /> 查看关系
+            </button>
+          </div>
         </div>
         <div className="task-head-row">
           <div className="task-head-main">
@@ -841,6 +1049,96 @@ export function TaskPage({ taskId }: { taskId: string }) {
         </div>
       </header>
 
+      {showRelations && (
+        <section className="task-card task-rel-card">
+          <div className="task-card-head">
+            <div className="task-card-title">
+              <Network size={16} />
+              <h2>任务关系</h2>
+              <span className="task-card-sub">工作区 → 任务 → 计划步骤 → 执行与评审，点击节点可跳转</span>
+            </div>
+            <button type="button" className="task-icon-btn" title="收起关系图" onClick={() => setShowRelations(false)}>
+              <X size={15} />
+            </button>
+          </div>
+          <div className="task-rel-grid">
+            <div className="task-rel-col">
+              <div className="task-rel-label">工作区与任务</div>
+              <button type="button" className="task-rel-node" onClick={() => navigate('/chat')} title="打开工作区与对话">
+                <span>{session?.workspaceName ?? '工作区'}</span>
+                <small>{session?.workspacePath ?? '点击打开对话与工作区'}</small>
+              </button>
+              <div className="task-rel-arrow">
+                <GitBranch size={12} /> 分支 {session?.branch ?? '未使用 git'} ·{' '}
+                {session?.gitMode === 'worktree' ? '独立 worktree' : '工作目录'}
+              </div>
+              <button type="button" className="task-rel-node is-current" onClick={() => setTab('overview')}>
+                <span>{session?.title ?? '当前任务'}</span>
+                <small>
+                  {TASK_PHASE_LABELS[phase]} · 主控 {session?.agentName ?? '—'}
+                </small>
+              </button>
+            </div>
+            <div className="task-rel-col">
+              <div className="task-rel-label">
+                计划 v{plan?.version ?? 1} · {steps.length} 个步骤
+              </div>
+              {steps.length === 0 && <div className="task-rel-empty">还没有计划步骤，先和主控把需求聊清楚。</div>}
+              {steps.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={cx('task-rel-node', `is-${s.status}`)}
+                  onClick={() => setTab('overview')}
+                  title="回到概览查看该步骤"
+                >
+                  <span>
+                    {s.seq}. {s.title}
+                  </span>
+                  <small>
+                    {statusLabel(s.status)} · {agentName(s.agentId)}
+                  </small>
+                </button>
+              ))}
+            </div>
+            <div className="task-rel-col">
+              <div className="task-rel-label">执行与独立评审 · {(wf?.runs ?? []).length} 次运行</div>
+              {(!wf?.runs || wf.runs.length === 0) && <div className="task-rel-empty">还没有运行记录。</div>}
+              {[...(wf?.runs ?? [])]
+                .sort((a, b) => b.startedAt - a.startedAt)
+                .slice(0, 8)
+                .map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className={cx('task-rel-node', `is-${r.status}`)}
+                    onClick={() => setTab(r.kind === 'review' ? 'verify' : 'process')}
+                    title={r.kind === 'review' ? '查看验证记录' : '查看执行过程'}
+                  >
+                    <span>
+                      {r.kind === 'plan' ? '规划' : r.kind === 'review' ? '独立评审' : r.kind === 'chat' ? '需求沟通' : '执行'} ·{' '}
+                      {agentName(r.agentId)}
+                    </span>
+                    <small>
+                      {r.status === 'running'
+                        ? '进行中'
+                        : r.status === 'completed'
+                          ? '完成'
+                          : r.status === 'stopped'
+                            ? '已停止'
+                            : '失败'}{' '}
+                      · {fmtTime(r.startedAt)}
+                    </small>
+                  </button>
+                ))}
+              <div className="task-rel-arrow">
+                <FileText size={12} /> 产出物 {wf?.artifacts.length ?? 0} 项 · 验证结论 {reviewArtifacts.length} 条
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       {attention && (
         <div className={cx('task-banner', attention.kind === 'approval' ? 'is-approval' : attention.kind === 'failure' ? 'is-danger' : 'is-wait')}>
           <AlertTriangle size={16} />
@@ -858,11 +1156,35 @@ export function TaskPage({ taskId }: { taskId: string }) {
           </div>
           {approvals.map((ap) => (
             <div key={ap.id} className="task-approval-row">
-              <div>
-                <strong>{ap.title}</strong>
-                <p>
-                  {ap.agentName} 想执行 <code>{ap.toolName}</code>：{ap.detail || ap.target}
+              <div className="task-approval-main">
+                <div className="task-approval-headline">
+                  <strong>{ap.title}</strong>
+                  <span className={`task-risk-tag is-${ap.risk}`}>{APPROVAL_RISK_LABEL[ap.risk] ?? ap.risk}</span>
+                  <span className="task-approval-agent">{ap.agentName}</span>
+                </div>
+                <p className="task-approval-impact">
+                  影响：{ap.effect || '—'} · 类别：{ACTION_CATEGORY_LABEL[ap.category] ?? ap.category}
                 </p>
+                <details className="task-approval-detail">
+                  <summary>查看动作与影响范围</summary>
+                  <dl>
+                    <dt>发起人</dt>
+                    <dd>{ap.agentName}</dd>
+                    <dt>工具</dt>
+                    <dd>
+                      <code>{ap.toolName}</code>
+                    </dd>
+                    <dt>动作标识</dt>
+                    <dd>
+                      <code>{ap.actionKey}</code>
+                    </dd>
+                    <dt>目标</dt>
+                    <dd>{ap.target || '—'}</dd>
+                    <dt>影响</dt>
+                    <dd>{ap.effect || '—'}</dd>
+                  </dl>
+                  {ap.detail && <pre>{ap.detail}</pre>}
+                </details>
               </div>
               <div className="task-approval-actions">
                 <Button
@@ -880,6 +1202,23 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   }
                 >
                   允许一次
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy !== null}
+                  title="当前任务会话内，后续同类动作不再逐次询问"
+                  onClick={() =>
+                    void run(
+                      `ap-${ap.id}`,
+                      async () => {
+                        await api.decideApproval(ap.id, 'approve_session', '用户在任务主页允许本会话后续同类操作');
+                      },
+                      '已允许本会话内的同类操作',
+                    )
+                  }
+                >
+                  本会话内都允许
                 </Button>
                 <Button
                   size="sm"
@@ -933,12 +1272,25 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   <div className="task-eyebrow">此刻</div>
                   <h2 className="task-now-title">{nextActionText(phase, { planAwaiting, running, pauseKind: plan?.pauseKind })}</h2>
                 </div>
-                {running && (
+                {running && waitingLong && (
+                  <span
+                    className="task-stale-chip"
+                    title={`最近一次动态：${lastActivityAt ? fmtTime(lastActivityAt) : '未知'}`}
+                  >
+                    <AlertTriangle size={13} /> 已 {Math.max(1, Math.floor((nowTick - lastActivityAt) / 60000))} 分钟无新动态
+                  </span>
+                )}
+                {running && !waitingLong && (
                   <span className="task-running-chip">
                     <Loader2 size={13} className="spin" /> 进行中
                   </span>
                 )}
               </div>
+              {running && waitingLong && (
+                <p className="task-now-hint">
+                  AI 可能仍在思考，或在执行一条较长的命令。可以到「过程」查看最后一条事件；若持续没有变化，可先到「改动」确认已产出的内容，再暂停任务等待排查。
+                </p>
+              )}
               {phase === 'cancelled' && (
                 <div className="task-placeholder">
                   <AlertTriangle size={16} />
@@ -983,14 +1335,75 @@ export function TaskPage({ taskId }: { taskId: string }) {
               )}
 
               {phase === 'awaiting_acceptance' && plan && (
-                <div className="task-accept-card">
+                <div className={cx('task-accept-card', latestReview && !latestReviewPassed && 'is-warning')}>
                   <div className="task-accept-main">
                     <div className="task-accept-title">
                       <ShieldCheck size={16} /> AI 认为已经完成，等待你验收
                     </div>
-                    <p>
-                      {steps.length} 个步骤已完成，验证已通过。接受交付后会标记为「已交付」；不接受可以继续修改或打回重做。
-                    </p>
+                    <div className="task-accept-stats">
+                      <div>
+                        <span>步骤</span>
+                        <strong>
+                          {completedSteps}/{steps.length} 已完成
+                        </strong>
+                      </div>
+                      <div>
+                        <span>独立验证</span>
+                        <strong
+                          className={
+                            latestReviewPassed === true
+                              ? 'is-pass'
+                              : latestReviewPassed === false
+                                ? 'is-fail'
+                                : 'is-warn'
+                          }
+                        >
+                          {latestReviewPassed === true ? '通过' : latestReviewPassed === false ? '未通过' : '未验证'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span>验证次数</span>
+                        <strong>{reviewArtifacts.length} 次</strong>
+                      </div>
+                      <div>
+                        <span>当前改动</span>
+                        <strong>{git ? `${git.changedFiles.length} 个文件` : '暂不可读'}</strong>
+                      </div>
+                      <div>
+                        <span>用时</span>
+                        <strong>{elapsed !== null ? fmtDuration(elapsed) : '—'}</strong>
+                      </div>
+                    </div>
+                    {latestReview ? (
+                      <div className={cx('task-accept-verdict', latestReviewPassed ? 'is-pass' : 'is-fail')}>
+                        <strong>
+                          {latestReviewPassed ? '验证通过' : '验证未通过'} · {fmtTime(latestReview.createdAt)}
+                        </strong>
+                        {latestReviewParts?.summary && <p>{latestReviewParts.summary}</p>}
+                        {latestReviewParts && latestReviewParts.issues.length > 0 && (
+                          <div className="task-accept-issues">
+                            <span>{latestReviewPassed ? '验证者留下的提示' : '未解决的问题'}</span>
+                            <ul>
+                              {latestReviewParts.issues.slice(0, 5).map((issue, i) => (
+                                <li key={i}>{issue}</li>
+                              ))}
+                            </ul>
+                            {latestReviewParts.issues.length > 5 && (
+                              <small>还有 {latestReviewParts.issues.length - 5} 条，见「验证」页完整结论。</small>
+                            )}
+                          </div>
+                        )}
+                        {latestReviewPassed && latestReviewParts?.issues.length === 0 && (
+                          <p className="task-muted">验证者没有留下未解决的问题。请结合「改动」和「产出物」确认是否符合你的预期。</p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="task-accept-verdict is-warn">
+                        <strong>未验证 · 没有独立评审记录</strong>
+                        <p>这次交付前没有留下验证结论，请重点查看「改动」和「产出物」后再决定是否接受。</p>
+                      </div>
+                    )}
+                    <p>接受交付后会标记为「已交付」；不接受可以继续修改或打回重做。</p>
                     <p className="task-accept-note">交付物保留在任务工作区（{session?.branch ?? '当前分支'}），不会自动提交或合并到主分支。</p>
                     <div className="task-accept-actions">
                       <Button variant="primary" icon={<Check size={14} />} disabled={busy !== null} onClick={() => void accept()}>
@@ -1292,8 +1705,34 @@ export function TaskPage({ taskId }: { taskId: string }) {
             )}
           </div>
           {events.length === 0 && <div className="task-placeholder">还没有过程记录。开始开发后，每一步都会留痕。</div>}
+          {events.length > 0 && (
+            <div className="task-event-filters" role="group" aria-label="按阶段筛选过程">
+              <button
+                type="button"
+                className={cx('task-filter-chip', eventPhase === 'all' && 'is-active')}
+                aria-pressed={eventPhase === 'all'}
+                onClick={() => setEventPhase('all')}
+              >
+                全部 <span>{events.length}</span>
+              </button>
+              {EVENT_PHASES.filter((p) => (eventCounts[p] ?? 0) > 0).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  className={cx('task-filter-chip', eventPhase === p && 'is-active')}
+                  aria-pressed={eventPhase === p}
+                  onClick={() => setEventPhase(p)}
+                >
+                  {EVENT_PHASE_LABEL[p] ?? p} <span>{eventCounts[p]}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {events.length > 0 && filteredEvents.length === 0 && (
+            <div className="task-placeholder">这个阶段还没有事件。</div>
+          )}
           <div className="task-timeline">
-            {[...events].reverse().map((ev) => {
+            {[...filteredEvents].reverse().map((ev) => {
               const open = !!openEvents[ev.id];
               const hasDetail = !!ev.detail || Object.keys(ev.payload ?? {}).length > 0;
               return (
@@ -1381,14 +1820,75 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   </div>
                 </div>
               ) : (
-                <ul className="task-file-list">
-                  {git.changedFiles.map((f) => (
-                    <li key={f.path}>
-                      <span className="task-file-status">{f.status}</span>
-                      <span className="mono">{f.path}</span>
-                    </li>
-                  ))}
-                </ul>
+                <div className="task-changes-split">
+                  <ul className="task-file-list task-file-list-select">
+                    {git.changedFiles.map((f) => (
+                      <li key={f.path}>
+                        <button
+                          type="button"
+                          className={cx('task-file-pick', diffFile === f.path && 'is-selected')}
+                          aria-pressed={diffFile === f.path}
+                          title={`查看 ${f.path} 的差异`}
+                          onClick={() => setDiffFile(f.path)}
+                        >
+                          <span className="task-file-status">{f.status}</span>
+                          <span className="mono">{f.path}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="task-diff-pane">
+                    {diffLoading && (
+                      <div className="task-placeholder">
+                        <Loader2 size={15} className="spin" /> 正在读取差异…
+                      </div>
+                    )}
+                    {!diffLoading && diffError && (
+                      <div className="task-inline-error">
+                        <AlertTriangle size={15} /> {diffError}
+                      </div>
+                    )}
+                    {!diffLoading && !diffError && fileDiff && (
+                      <>
+                        <div className="task-diff-head">
+                          <GitCompare size={14} />
+                          <span className="mono">{fileDiff.path}</span>
+                          {fileDiff.untracked && <span className="task-diff-tag">新文件</span>}
+                          {fileDiff.binary && <span className="task-diff-tag">二进制</span>}
+                          {fileDiff.truncated && <span className="task-diff-tag">已截断</span>}
+                        </div>
+                        {fileDiff.binary ? (
+                          <div className="task-placeholder">二进制文件不显示文本差异。</div>
+                        ) : fileDiff.diff ? (
+                          <pre className="task-diff">
+                            {fileDiff.diff.split('\n').map((line, i) => (
+                              <span
+                                key={i}
+                                className={cx(
+                                  'task-diff-line',
+                                  line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')
+                                    ? 'is-meta'
+                                    : line.startsWith('+')
+                                      ? 'is-add'
+                                      : line.startsWith('-')
+                                        ? 'is-del'
+                                        : '',
+                                )}
+                              >
+                                {line || ' '}
+                              </span>
+                            ))}
+                          </pre>
+                        ) : (
+                          <div className="task-placeholder">没有可显示的文本差异（可能是重命名、权限变化，或改动已提交）。</div>
+                        )}
+                      </>
+                    )}
+                    {!diffLoading && !diffError && !fileDiff && (
+                      <div className="task-placeholder">在左侧选择一个文件查看具体差异。</div>
+                    )}
+                  </div>
+                </div>
               )}
               <p className="task-accept-note">需要提交或合并时，请点击右侧「在对话页打开」，在上下文面板中手动操作。</p>
             </>
