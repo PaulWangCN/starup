@@ -62,20 +62,29 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${m}m ${s}s`;
 }
 
-export const PROVIDER_LABELS: Record<ProviderKind, string> = {
-  deepseek: 'DeepSeek',
-  'opencode-go': 'OpenCode Go',
+export const PROVIDER_LABELS: Record<string, string> = {
+  openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google Gemini', deepseek: 'DeepSeek',
+  openrouter: 'OpenRouter', 'opencode-go': 'OpenCode Go', opencode: 'OpenCode Zen',
+  'siliconflow-cn': '硅基流动', 'alibaba-cn': '阿里云百炼', zhipuai: '智谱 GLM', zai: 'Z.ai',
+  'moonshotai-cn': 'Kimi / Moonshot', 'tencent-tokenhub': '腾讯云 TokenHub', volcengine: '火山方舟',
+  qianfan: '百度千帆', iflytek: '讯飞星火', stepfun: '阶跃星辰', lingyiwanwu: '零一万物',
+  minimax: 'MiniMax', baichuan: '百川智能', groq: 'Groq', cerebras: 'Cerebras', mistral: 'Mistral',
+  cohere: 'Cohere', xai: 'xAI', togetherai: 'Together AI', 'fireworks-ai': 'Fireworks AI',
+  'deepinfra': 'DeepInfra', nebius: 'Nebius', hyperbolic: 'Hyperbolic', 'novita-ai': 'Novita AI',
+  sambanova: 'SambaNova', lambda: 'Lambda', modelscope: '魔搭 ModelScope', requesty: 'Requesty',
+  poe: 'Poe', portkey: 'Portkey', azure: 'Azure OpenAI', 'google-vertex': 'Google Vertex AI',
+  'cloudflare-workers-ai': 'Cloudflare Workers AI', ollama: 'Ollama', lmstudio: 'LM Studio',
+  vllm: 'vLLM', llamacpp: 'llama.cpp', localai: 'LocalAI', 'litellm-proxy': 'LiteLLM',
+  'github-models': 'GitHub Models', perplexity: 'Perplexity',
 };
 
-export const PROVIDER_DEFAULT_BASE_URL: Record<ProviderKind, string> = {
+export const PROVIDER_DEFAULT_BASE_URL: Record<string, string> = {
   deepseek: 'https://api.deepseek.com/v1',
   'opencode-go': 'https://opencode.ai/inference/go/openai/v1',
 };
 
 export function providerLabel(kind: string): string {
-  if (kind === 'deepseek') return 'DeepSeek';
-  if (kind === 'opencode-go') return 'OpenCode Go';
-  return kind;
+  return PROVIDER_LABELS[kind] || kind;
 }
 
 export function basename(p: string): string {

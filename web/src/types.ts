@@ -84,21 +84,177 @@ export interface AgentRoleTemplate {
   suggestedSkillIds?: string[];
 }
 
-export type ProviderKind = 'deepseek' | 'opencode-go';
+/** 供应商预设 id（内置目录 + 任意自定义 id）。 */
+export type ProviderKind = string;
+export type ProviderProtocol = 'openai' | 'anthropic' | 'gemini' | 'ollama';
+
+export interface ModelRef {
+  id: string;
+  name?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  inputPrice?: number;
+  outputPrice?: number;
+  cacheReadPrice?: number;
+  capabilities?: string[];
+}
 
 export interface ProviderConfig {
   id: string;
   name: string;
   provider: ProviderKind;
+  protocol: ProviderProtocol;
   baseUrl: string;
   apiKeyMasked: string;
   hasApiKey: boolean;
-  models: { id: string; name?: string }[];
+  requiresApiKey: boolean;
+  models: ModelRef[];
   defaultModel: string;
   temperature: number;
   maxTokens: number;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface ProviderPreset {
+  id: string;
+  label: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  category: 'international' | 'china' | 'aggregator' | 'local' | 'cloud' | 'gateway';
+  docsUrl?: string;
+  keyUrl?: string;
+  notes?: string;
+  requiresApiKey: boolean;
+  models: ModelRef[];
+  tags?: string[];
+}
+
+export interface ProviderCatalogView {
+  protocols: Array<{ id: ProviderProtocol; label: string; description: string }>;
+  categories: Array<{ id: ProviderPreset['category']; label: string }>;
+  presets: ProviderPreset[];
+}
+
+/** 会话上下文压缩与摘要状态。 */
+export interface CompactionRecord {
+  id: string;
+  sessionId: string;
+  mode: 'auto' | 'manual' | 'micro';
+  model: string;
+  tokensBefore: number;
+  tokensAfter: number;
+  savedTokens: number;
+  summarizedMessages: number;
+  keptMessages: number;
+  durationMs: number;
+  createdAt: number;
+}
+
+export interface SessionContextView {
+  sessionId: string;
+  model: string;
+  contextWindow: number;
+  maxOutputTokens: number;
+  threshold: number;
+  autoCompact: boolean;
+  estimatedTokens: number;
+  rawTokens: number;
+  usagePercent: number;
+  summary: string;
+  summaryTokens: number;
+  summaryUpdatedAt: number | null;
+  cutoffMessageId: string | null;
+  coveredMessages: number;
+  totalMessages: number;
+  compactions: number;
+  tokensSaved: number;
+  history: CompactionRecord[];
+  updatedAt: number | null;
+}
+
+export type MemoryScope = 'user' | 'project' | 'reference' | 'session';
+export type MemoryCategory = 'preference' | 'convention' | 'decision' | 'pitfall' | 'fact' | 'reference';
+
+export interface MemoryRecord {
+  id: string;
+  title: string;
+  content: string;
+  scope: MemoryScope;
+  category: MemoryCategory;
+  tags: string[];
+  pinned: boolean;
+  enabled: boolean;
+  source: 'manual' | 'auto' | 'tool';
+  confidence: number;
+  sessionId: string | null;
+  workspaceId: string | null;
+  agentId: string | null;
+  createdAt: number;
+  updatedAt: number;
+  lastUsedAt: number | null;
+  useCount: number;
+}
+
+export interface MemorySettings {
+  injectionEnabled: boolean;
+  autoExtract: boolean;
+  maxInjected: number;
+  maxChars: number;
+}
+
+export interface MemoryStats {
+  total: number;
+  enabled: number;
+  pinned: number;
+  byScope: Record<string, number>;
+  byCategory: Record<string, number>;
+  autoCount: number;
+  totalUses: number;
+  recent: MemoryRecord[];
+}
+
+export interface UsageRecord {
+  id: string;
+  sessionId: string | null;
+  runId: string | null;
+  taskId: string | null;
+  agentId: string | null;
+  configId: string | null;
+  provider: string;
+  model: string;
+  protocol: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  cachedTokens: number;
+  reasoningTokens: number;
+  costUsd: number;
+  priced: boolean;
+  source: string;
+  createdAt: number;
+}
+
+export interface UsageSummary {
+  days: number;
+  since: number;
+  totals: {
+    calls: number;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    cachedTokens: number;
+    reasoningTokens: number;
+    costUsd: number;
+    pricedCalls: number;
+    unpricedCalls: number;
+  };
+  today: { calls: number; totalTokens: number; costUsd: number };
+  byModel: Array<{ provider: string; model: string; calls: number; promptTokens: number; completionTokens: number; totalTokens: number; costUsd: number }>;
+  bySource: Array<{ source: string; calls: number; totalTokens: number; costUsd: number }>;
+  byDay: Array<{ day: string; calls: number; totalTokens: number; promptTokens: number; completionTokens: number; costUsd: number }>;
+  recent: UsageRecord[];
+  savings: { compactions: number; tokensSaved: number; memories: number; memoryUses: number };
 }
 
 export interface ProvidersResponse {

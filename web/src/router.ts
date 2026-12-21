@@ -1,7 +1,7 @@
 // 基于 location.hash 的轻量路由
 import { useEffect, useState } from 'react';
 
-export type RouteName = 'chat' | 'board' | 'inbox' | 'tasks' | 'agents' | 'models' | 'skills' | 'mcp' | 'settings';
+export type RouteName = 'chat' | 'board' | 'inbox' | 'tasks' | 'agents' | 'models' | 'skills' | 'mcp' | 'memory' | 'usage' | 'settings';
 
 export interface Route {
   name: RouteName;
@@ -9,7 +9,7 @@ export interface Route {
   raw: string;
 }
 
-const ROUTE_NAMES: RouteName[] = ['chat', 'board', 'inbox', 'tasks', 'agents', 'models', 'skills', 'mcp', 'settings'];
+const ROUTE_NAMES: RouteName[] = ['chat', 'board', 'inbox', 'tasks', 'agents', 'models', 'skills', 'mcp', 'memory', 'usage', 'settings'];
 
 function parseHash(): Route {
   const raw = window.location.hash.replace(/^#\/?/, '');

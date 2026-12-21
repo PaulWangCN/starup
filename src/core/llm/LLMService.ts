@@ -1,4 +1,4 @@
-import { LLMConfig, ConversationMessage } from '../../types';
+import { LLMConfig, ConversationMessage, LLMProtocol } from '../../types';
 import { logger } from '../../utils/Logger';
 import { randomUUID } from 'crypto';
 
@@ -8,6 +8,14 @@ export interface LLMUsage {
   total_tokens?: number;
   prompt_cache_hit_tokens?: number;
   prompt_cache_miss_tokens?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  prompt_cache_hit_tokens_details?: { cached_tokens?: number };
+  prompt_tokens_details?: { cached_tokens?: number };
+  completion_tokens_details?: { reasoning_tokens?: number };
+  [key: string]: any;
 }
 
 export interface LLMStreamCallbacks {
@@ -33,22 +41,33 @@ export interface LLMResult {
 
 type CompatMessage = ConversationMessage & { reasoning_content?: string; name?: string };
 
-function providerLabel(provider: string): string {
+function providerName(provider: string): string {
   switch (provider) {
-    case 'deepseek':
-      return 'DeepSeek';
-    case 'opencode-go':
-      return 'OpenCode Go';
-    case 'openai':
-      return 'OpenAI';
-    case 'ollama':
-      return 'Ollama';
-    default:
-      return provider;
+    case 'deepseek': return 'DeepSeek';
+    case 'opencode-go': return 'OpenCode Go';
+    case 'openai': return 'OpenAI';
+    case 'anthropic': return 'Anthropic Claude';
+    case 'google':
+    case 'gemini': return 'Google Gemini';
+    case 'ollama': return 'Ollama';
+    case 'azure':
+    case 'azure-openai': return 'Azure OpenAI';
+    case 'openrouter': return 'OpenRouter';
+    case 'alibaba-cn':
+    case 'dashscope': return '阿里云百炼';
+    case 'siliconflow-cn':
+    case 'siliconflow': return '硅基流动';
+    case 'moonshotai-cn':
+    case 'moonshot': return 'Kimi / Moonshot';
+    case 'zhipuai':
+    case 'zhipu': return '智谱 GLM';
+    case 'minimax': return 'MiniMax';
+    case 'volcengine': return '火山方舟';
+    default: return provider || '模型服务';
   }
 }
 
-/** 把配置里的 Base URL 归一化为 Chat Completions 完整地址。 */
+/** 兼容旧导出：把配置里的 Base URL 归一化为 Chat Completions / Ollama 完整地址。 */
 export function resolveChatUrl(provider: string, baseUrl?: string | null): string {
   let root = (baseUrl || '').trim();
   if (!root) {
@@ -57,12 +76,12 @@ export function resolveChatUrl(provider: string, baseUrl?: string | null): strin
     if (provider === 'ollama') return 'http://localhost:11434/api/chat';
     return 'https://api.deepseek.com/v1/chat/completions';
   }
+  root = root.replace(/\/+$/, '');
   if (provider === 'ollama') {
-    root = root.replace(/\/+$/, '');
     if (/\/api\/chat$/i.test(root)) return root;
     return `${root}/api/chat`;
   }
-  root = root.replace(/\/+$/, '').replace(/\/chat\/completions$/i, '');
+  if (/\/chat\/completions$/i.test(root)) return root;
   return `${root}/chat/completions`;
 }
 
@@ -99,9 +118,88 @@ function pickDeltaText(value: any): string {
   return '';
 }
 
+function parseArgs(raw: unknown): Record<string, any> {
+  if (raw && typeof raw === 'object') return raw as Record<string, any>;
+  if (typeof raw !== 'string' || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : { value: parsed };
+  } catch {
+    return { _raw: raw };
+  }
+}
+
+function compactToolCalls(raw: any[] | undefined): any[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  return raw.map((tc, idx) => ({
+    id: tc.id || `call_${Date.now()}_${idx}`,
+    type: tc.type || 'function',
+    function: {
+      name: tc.function?.name || '',
+      arguments: typeof tc.function?.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function?.arguments ?? {}),
+    },
+  }));
+}
+
+function compactAnthropicUsage(input: any, output: any): LLMUsage | undefined {
+  if (!input && !output) return undefined;
+  const cacheRead = Number(input?.cache_read_input_tokens || 0);
+  const cacheWrite = Number(input?.cache_creation_input_tokens || 0);
+  const fresh = Number(input?.input_tokens || 0);
+  const prompt = fresh + cacheRead + cacheWrite;
+  const completion = Number(output?.output_tokens ?? input?.output_tokens ?? 0);
+  if (!prompt && !completion && !cacheRead) return undefined;
+  return {
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    total_tokens: prompt + completion,
+    cache_read_input_tokens: cacheRead,
+    prompt_cache_hit_tokens: cacheRead,
+  };
+}
+
+function compactGeminiUsage(meta: any): LLMUsage | undefined {
+  if (!meta) return undefined;
+  const prompt = Number(meta.promptTokenCount || 0);
+  const thoughts = Number(meta.thoughtsTokenCount || 0);
+  const completion = Number(meta.candidatesTokenCount || 0) + thoughts;
+  if (!prompt && !completion) return undefined;
+  const cached = Number(meta.cachedContentTokenCount || 0);
+  return {
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    total_tokens: Number(meta.totalTokenCount || prompt + completion),
+    ...(cached ? { prompt_cache_hit_tokens: cached } : {}),
+    ...(thoughts ? { completion_tokens_details: { reasoning_tokens: thoughts } } : {}),
+  };
+}
+
+function protocolOf(cfg: LLMConfig): LLMProtocol {
+  if (cfg.protocol) return cfg.protocol;
+  const p = String(cfg.provider || '');
+  if (p === 'anthropic') return 'anthropic';
+  if (p === 'google' || p === 'gemini') return 'gemini';
+  if (p === 'ollama') return 'ollama';
+  return 'openai';
+}
+
+/** OpenAI 兼容 Chat Completions 的 JSON 提取（非流式 / 被网关忽略 stream 时共用）。 */
+function parseOpenAIJson(data: any): LLMResult {
+  const msg = data?.choices?.[0]?.message || {};
+  const reasoning = pickDeltaText(msg.reasoning_content ?? msg.reasoning);
+  const content = typeof msg.content === 'string' ? msg.content : pickDeltaText(msg.content);
+  return {
+    content,
+    tool_calls: msg.tool_calls?.length ? msg.tool_calls : undefined,
+    ...(reasoning ? { reasoning_content: reasoning } : {}),
+    ...(data?.usage ? { usage: data.usage } : {}),
+  };
+}
+
 /**
- * LLM 服务：使用原生 fetch 实现 OpenAI 兼容的 Chat Completions（deepseek / opencode-go / openai），
- * 同时保留 Ollama 旧协议。支持流式 content / reasoning_content、tool_calls 合并、usage 与 AbortSignal。
+ * LLM 服务：原生 fetch 实现四种协议 —— OpenAI 兼容 Chat Completions、Anthropic Messages、
+ * Google Gemini generateContent、Ollama。统一输出 content / tool_calls / reasoning / usage，
+ * 支持流式（SSE）、工具调用增量合并与 AbortSignal。所有协议差异收敛在此文件。
  */
 export class LLMService {
   private config!: LLMConfig;
@@ -122,16 +220,25 @@ export class LLMService {
 
   /** 发送对话请求（非流式） */
   async chat(messages: ConversationMessage[], tools?: any[], options?: LLMRequestOptions): Promise<LLMResult> {
-    if (this.config.provider === 'ollama') return this.callOllama(messages, tools, options);
+    const protocol = protocolOf(this.config);
+    if (protocol === 'anthropic') return this.callAnthropic(messages, tools, options, undefined);
+    if (protocol === 'gemini') return this.callGemini(messages, tools, options, undefined);
+    if (protocol === 'ollama') return this.callOllama(messages, tools, options, undefined);
     return this.fetchOpenAICompatible(messages, tools, options, undefined);
   }
 
   /** 发送对话请求（SSE 流式）；无流式响应体时自动回退到完整 JSON。 */
   async chatStream(messages: ConversationMessage[], tools?: any[], callbacks?: LLMStreamCallbacks, options?: LLMRequestOptions): Promise<LLMResult> {
-    if (this.config.provider === 'ollama') return this.callOllamaStream(messages, tools, callbacks, options);
+    const protocol = protocolOf(this.config);
+    if (protocol === 'anthropic') return this.callAnthropic(messages, tools, options, callbacks || {});
+    if (protocol === 'gemini') return this.callGemini(messages, tools, options, callbacks || {});
+    if (protocol === 'ollama') return this.callOllama(messages, tools, options, callbacks || {});
     return this.fetchOpenAICompatible(messages, tools, options, callbacks);
   }
 
+  // ---------------------------------------------------------------------------
+  // OpenAI 兼容协议
+  // ---------------------------------------------------------------------------
   private buildPayload(messages: ConversationMessage[], tools?: any[], options?: LLMRequestOptions): Record<string, any> {
     const cfg = this.config;
     const payload: Record<string, any> = {
@@ -148,18 +255,15 @@ export class LLMService {
         if (m.tool_call_id) out.tool_call_id = m.tool_call_id;
         if (m.name) out.name = m.name;
         if (m.role === 'assistant' && m.reasoning_content) out.reasoning_content = m.reasoning_content;
-        // 工具结果与空 assistant 消息统一为字符串；纯文本多段内容不改写
-        if (typeof out.content !== 'string') out.content = String(out.content ?? '');
+        if (typeof out.content !== 'string') out.content = out.content == null ? '' : Array.isArray(out.content) ? out.content : String(out.content);
+        // DeepSeek 等思考模型在工具调用轮次后要求 assistant.content 至少为空串，保留现状
         return out;
       }),
       temperature: options?.temperature !== undefined ? options.temperature : cfg.temperature ?? 0.7,
       max_tokens: options?.maxTokens ?? cfg.maxTokens ?? 4096,
     };
     if (tools && tools.length > 0) payload.tools = tools;
-    if (options?.thinking) {
-      // 仅在调用方明确要求时透传；默认关闭以兼容不支持 thinking 的厂家。
-      payload.thinking = { type: 'enabled' };
-    }
+    if (options?.thinking) payload.thinking = { type: 'enabled' };
     return payload;
   }
 
@@ -170,31 +274,37 @@ export class LLMService {
     callbacks: LLMStreamCallbacks | undefined
   ): Promise<LLMResult> {
     const cfg = this.config;
-    const label = providerLabel(cfg.provider);
+    const label = providerName(cfg.provider);
     const stream = !!callbacks;
     const url = resolveChatUrl(cfg.provider, cfg.baseUrl);
     const payload = this.buildPayload(messages, tools, options);
     if (stream) payload.stream = true;
+    if (cfg.provider === 'openrouter') payload.usage = { include: true };
+    if (cfg.provider === 'openai' && /^o\d|^gpt-5/i.test(cfg.model) && payload.max_tokens) {
+      // 新推理模型使用 max_completion_tokens
+      payload.max_completion_tokens = payload.max_tokens;
+      delete payload.max_tokens;
+    }
     const signal = options?.signal;
 
     let response: Response;
     try {
       const headers: Record<string, string> = {
-        Authorization: `Bearer ${cfg.apiKey}`,
         'Content-Type': 'application/json',
         Accept: stream ? 'text/event-stream' : 'application/json',
-        'User-Agent': 'StarUp/2.0.0',
+        'User-Agent': 'StarUp/2.2.0',
       };
-      // OpenCode Go：要求客户端自报身份，并为每个会话发送稳定的路由/缓存头。
-      if (cfg.provider === 'opencode-go') {
-        headers['x-opencode-session'] = cfg.sessionId || this.fallbackSessionId;
+      if (cfg.apiKey) {
+        if (cfg.provider === 'azure' || cfg.provider === 'azure-openai' || cfg.provider === 'azure-ai-foundry') headers['api-key'] = cfg.apiKey;
+        else headers.Authorization = `Bearer ${cfg.apiKey}`;
       }
-      response = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal,
-      });
+      // OpenCode Go：要求客户端自报身份，并为每个会话发送稳定的路由/缓存头。
+      if (cfg.provider === 'opencode-go') headers['x-opencode-session'] = cfg.sessionId || this.fallbackSessionId;
+      if (cfg.provider === 'openrouter') {
+        headers['HTTP-Referer'] = 'https://starup.local';
+        headers['X-Title'] = 'StarUp';
+      }
+      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal });
     } catch (error: any) {
       if (signal?.aborted || error?.name === 'AbortError') throw error;
       const detail = extractErrorDetail(error);
@@ -203,12 +313,7 @@ export class LLMService {
     }
 
     if (!response.ok) {
-      let bodyText = '';
-      try {
-        bodyText = await response.text();
-      } catch {
-        /* ignore */
-      }
+      const bodyText = await response.text().catch(() => '');
       const detail = errorFromBody(response.status, bodyText);
       logger.error('LLMService', `${label} API error: ${detail}`);
       throw new Error(`${label} API error: ${detail}`);
@@ -222,22 +327,9 @@ export class LLMService {
         if (signal?.aborted) throw error;
         throw new Error(`${label} API error: 响应不是合法 JSON（${extractErrorDetail(error)}）`);
       }
-      const choice = data?.choices?.[0];
-      const msg = choice?.message || {};
-      const reasoning = pickDeltaText(msg.reasoning_content ?? msg.reasoning);
-      const cb = callbacks as LLMStreamCallbacks | undefined;
-      if (reasoning) cb?.onReasoning?.(reasoning);
-      if (typeof msg.content === 'string' && msg.content) cb?.onChunk?.(msg.content);
-      if (data?.usage) cb?.onUsage?.(data.usage);
-      return {
-        content: typeof msg.content === 'string' ? msg.content : pickDeltaText(msg.content),
-        tool_calls: msg.tool_calls?.length ? msg.tool_calls : undefined,
-        ...(reasoning ? { reasoning_content: reasoning } : {}),
-        ...(data?.usage ? { usage: data.usage } : {}),
-      };
+      return parseOpenAIJson(data);
     }
 
-    // 某些兼容网关忽略 stream=true 直接返回 JSON
     const contentType = response.headers.get('content-type') || '';
     if (contentType.includes('application/json') && !contentType.includes('event-stream')) {
       let data: any;
@@ -247,29 +339,16 @@ export class LLMService {
         if (signal?.aborted) throw error;
         throw new Error(`${label} Stream API error: ${extractErrorDetail(error)}`);
       }
-      const msg = data?.choices?.[0]?.message || {};
-      const reasoning = pickDeltaText(msg.reasoning_content ?? msg.reasoning);
-      const content = typeof msg.content === 'string' ? msg.content : pickDeltaText(msg.content);
-      if (reasoning) callbacks?.onReasoning?.(reasoning);
-      if (content) callbacks?.onChunk?.(content);
-      if (data?.usage) callbacks?.onUsage?.(data.usage);
-      return {
-        content,
-        tool_calls: msg.tool_calls?.length ? msg.tool_calls : undefined,
-        ...(reasoning ? { reasoning_content: reasoning } : {}),
-        ...(data?.usage ? { usage: data.usage } : {}),
-      };
+      const parsed = parseOpenAIJson(data);
+      if (parsed.reasoning_content) callbacks?.onReasoning?.(parsed.reasoning_content);
+      if (parsed.content) callbacks?.onChunk?.(parsed.content);
+      if (parsed.usage) callbacks?.onUsage?.(parsed.usage);
+      return parsed;
     }
-
-    return this.readSSEStream(response, label, callbacks, signal);
+    return this.readOpenAISSE(response, label, callbacks, signal);
   }
 
-  private async readSSEStream(
-    response: Response,
-    label: string,
-    callbacks: LLMStreamCallbacks,
-    signal?: AbortSignal
-  ): Promise<LLMResult> {
+  private async readOpenAISSE(response: Response, label: string, callbacks: LLMStreamCallbacks, signal?: AbortSignal): Promise<LLMResult> {
     if (!response.body) throw new Error(`${label} Stream API error: 响应没有可读的流`);
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8');
@@ -284,34 +363,24 @@ export class LLMService {
       if (!trimmed) return false;
       if (trimmed === '[DONE]') return true;
       let data: any;
-      try {
-        data = JSON.parse(trimmed);
-      } catch {
-        // 容忍非 JSON 的注释/心跳行
-        return false;
-      }
+      try { data = JSON.parse(trimmed); } catch { return false; }
       if (data?.error) {
         const err = data.error;
-        const msg = typeof err === 'string' ? err : err.message || JSON.stringify(err);
-        throw new Error(`${label} Stream API error: ${msg}`);
+        throw new Error(`${label} Stream API error: ${typeof err === 'string' ? err : err.message || JSON.stringify(err)}`);
       }
-      if (data?.usage) {
-        usage = data.usage;
-        callbacks.onUsage?.(data.usage);
+      // 部分 OpenAI 兼容服务把 usage 放在顶层；也兼容 Responses 风格 response.completed 事件
+      const usageObj = data?.usage || data?.response?.usage;
+      if (usageObj) {
+        usage = usageObj;
+        callbacks.onUsage?.(usageObj);
       }
       const choice = data?.choices?.[0];
       const delta = choice?.delta ?? choice?.message;
       if (delta) {
         const piece = pickDeltaText(delta.content);
-        if (piece) {
-          content += piece;
-          callbacks.onChunk?.(piece);
-        }
+        if (piece) { content += piece; callbacks.onChunk?.(piece); }
         const reasonPiece = pickDeltaText(delta.reasoning_content ?? delta.reasoning);
-        if (reasonPiece) {
-          reasoning += reasonPiece;
-          callbacks.onReasoning?.(reasonPiece);
-        }
+        if (reasonPiece) { reasoning += reasonPiece; callbacks.onReasoning?.(reasonPiece); }
         if (Array.isArray(delta.tool_calls)) {
           for (const part of delta.tool_calls) {
             const index = typeof part.index === 'number' ? part.index : toolCalls.length;
@@ -320,7 +389,6 @@ export class LLMService {
             if (part.type) existing.type = part.type;
             if (part.function) {
               if (part.function.name) {
-                // 个别网关会分片发送 name：只在尚未出现相同名称时追加
                 if (!existing.function.name) existing.function.name = part.function.name;
                 else if (!existing.function.name.endsWith(part.function.name)) existing.function.name += part.function.name;
               }
@@ -329,7 +397,7 @@ export class LLMService {
           }
         }
       }
-      return data?.choices?.[0]?.finish_reason === 'stop' && false; // 继续读到 [DONE] 或流关闭以确保 usage 完整
+      return false;
     };
 
     try {
@@ -338,19 +406,12 @@ export class LLMService {
         const { value, done: streamDone } = await reader.read();
         if (streamDone) break;
         buffer += decoder.decode(value, { stream: true });
-        // 同时支持 \n 与 \r\n 行结束符
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? '';
         for (const rawLine of lines) {
           const line = rawLine.trimEnd();
-          if (!line) continue;
-          if (line.startsWith(':')) continue;
-          if (!line.startsWith('data:')) continue;
-          const dataText = line.slice(5).trimStart();
-          if (applyData(dataText)) {
-            done = true;
-            break;
-          }
+          if (!line || line.startsWith(':') || !line.startsWith('data:')) continue;
+          if (applyData(line.slice(5).trimStart())) { done = true; break; }
         }
       }
       if (!done) {
@@ -361,19 +422,9 @@ export class LLMService {
           if (applyData(line.slice(5).trimStart())) break;
         }
       }
-      if (done) {
-        try {
-          await reader.cancel();
-        } catch {
-          /* ignore */
-        }
-      }
+      if (done) { try { await reader.cancel(); } catch { /* ignore */ } }
     } catch (error: any) {
-      try {
-        await reader.cancel();
-      } catch {
-        /* ignore */
-      }
+      try { await reader.cancel(); } catch { /* ignore */ }
       if (signal?.aborted || error?.name === 'AbortError') throw error;
       if (String(error?.message || '').startsWith(`${label} Stream API error`)) throw error;
       const detail = extractErrorDetail(error);
@@ -381,95 +432,486 @@ export class LLMService {
       throw new Error(`${label} Stream API error: ${detail}`);
     }
 
-    const cleanedToolCalls = toolCalls.filter(Boolean).map((tc, idx) => ({
-      id: tc.id || `call_${Date.now()}_${idx}`,
-      type: tc.type || 'function',
-      function: { name: tc.function?.name || '', arguments: tc.function?.arguments || '' },
-    }));
     return {
       content,
-      tool_calls: cleanedToolCalls.length ? cleanedToolCalls : undefined,
+      tool_calls: compactToolCalls(toolCalls.filter(Boolean)),
       ...(reasoning ? { reasoning_content: reasoning } : {}),
       ...(usage ? { usage } : {}),
     };
   }
 
   // ---------------------------------------------------------------------------
-  // Ollama（旧协议保留）
+  // Anthropic Messages API
+  // ---------------------------------------------------------------------------
+  private anthropicUrl(): string {
+    const root = (this.config.baseUrl || 'https://api.anthropic.com').trim().replace(/\/+$/, '');
+    const base = /\/v1$/i.test(root) ? root : `${root}/v1`;
+    return `${base.replace(/\/messages$/i, '')}/messages`;
+  }
+
+  private buildAnthropicPayload(messages: ConversationMessage[], tools: any[] | undefined, options: LLMRequestOptions | undefined, stream: boolean): Record<string, any> {
+    const cfg = this.config;
+    const maxTokens = options?.maxTokens ?? cfg.maxTokens ?? 4096;
+    const systemParts: string[] = [];
+    const out: any[] = [];
+    const pushMessage = (role: 'user' | 'assistant', blocks: any[]) => {
+      if (!blocks.length) return;
+      const last = out[out.length - 1];
+      if (last && last.role === role) {
+        // Anthropic 要求 user/assistant 交替：相邻同角色合并
+        if (typeof last.content === 'string' && blocks.every((b) => b.type === 'text')) {
+          last.content = [last.content, ...blocks.map((b) => b.text)].filter(Boolean).join('\n\n');
+        } else if (Array.isArray(last.content)) {
+          last.content.push(...blocks);
+        } else {
+          last.content = [{ type: 'text', text: last.content }, ...blocks];
+        }
+        return;
+      }
+      if (blocks.every((b) => b.type === 'text')) out.push({ role, content: blocks.map((b) => b.text).join('\n\n') });
+      else out.push({ role, content: blocks });
+    };
+    for (const raw of messages as CompatMessage[]) {
+      if (raw.role === 'system') {
+        const text = typeof raw.content === 'string' ? raw.content : pickDeltaText(raw.content);
+        if (text) systemParts.push(text);
+        continue;
+      }
+      if (raw.role === 'tool') {
+        pushMessage('user', [{ type: 'tool_result', tool_use_id: raw.tool_call_id || '', content: typeof raw.content === 'string' ? raw.content : JSON.stringify(raw.content ?? '') }]);
+        continue;
+      }
+      if (raw.role === 'assistant') {
+        const blocks: any[] = [];
+        if (raw.content) blocks.push({ type: 'text', text: typeof raw.content === 'string' ? raw.content : pickDeltaText(raw.content) });
+        for (const tc of raw.tool_calls || []) {
+          blocks.push({ type: 'tool_use', id: tc.id || `call_${randomUUID().slice(0, 8)}`, name: tc.function?.name || '', input: parseArgs(tc.function?.arguments) });
+        }
+        pushMessage('assistant', blocks.length ? blocks : [{ type: 'text', text: '（继续）' }]);
+        continue;
+      }
+      const text = typeof raw.content === 'string' ? raw.content : pickDeltaText(raw.content);
+      pushMessage('user', text ? [{ type: 'text', text }] : [{ type: 'text', text: '（空消息）' }]);
+    }
+    const payload: Record<string, any> = { model: cfg.model, max_tokens: maxTokens, messages: out };
+    if (systemParts.length) payload.system = systemParts.join('\n\n');
+    if (options?.temperature !== undefined || cfg.temperature !== undefined) payload.temperature = options?.temperature ?? cfg.temperature;
+    if (tools && tools.length > 0) {
+      payload.tools = tools.filter((t) => t?.function?.name).map((t) => ({
+        name: t.function.name,
+        description: t.function.description || '',
+        input_schema: t.function.parameters || { type: 'object', properties: {} },
+      }));
+    }
+    if (stream) payload.stream = true;
+    return payload;
+  }
+
+  private async callAnthropic(messages: ConversationMessage[], tools: any[] | undefined, options: LLMRequestOptions | undefined, callbacks: LLMStreamCallbacks | undefined): Promise<LLMResult> {
+    const cfg = this.config;
+    const label = providerName(cfg.provider);
+    const stream = !!callbacks;
+    const url = this.anthropicUrl();
+    const payload = this.buildAnthropicPayload(messages, tools, options, stream);
+    const signal = options?.signal;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: stream ? 'text/event-stream' : 'application/json',
+      'anthropic-version': '2023-06-01',
+      'user-agent': 'StarUp/2.2.0',
+    };
+    if (cfg.apiKey) {
+      headers['x-api-key'] = cfg.apiKey;
+      // 第三方 Anthropic 兼容网关常要求 Bearer；官方端点仅用 x-api-key
+      if (cfg.provider !== 'anthropic' && !/api\.anthropic\.com/i.test(url)) headers.Authorization = `Bearer ${cfg.apiKey}`;
+    }
+    let response: Response;
+    try {
+      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal });
+    } catch (error: any) {
+      if (signal?.aborted || error?.name === 'AbortError') throw error;
+      const detail = extractErrorDetail(error);
+      logger.error('LLMService', `${label} API error: ${detail}`);
+      throw new Error(`${label} API error: ${detail}`);
+    }
+    if (!response.ok) {
+      const bodyText = await response.text().catch(() => '');
+      const detail = errorFromBody(response.status, bodyText);
+      logger.error('LLMService', `${label} API error: ${detail}`);
+      throw new Error(`${label} API error: ${detail}`);
+    }
+    if (!stream) {
+      const data: any = await response.json();
+      let content = '';
+      let reasoning = '';
+      const toolCalls: any[] = [];
+      for (const block of data?.content || []) {
+        if (block.type === 'text') content += block.text || '';
+        else if (block.type === 'thinking') reasoning += block.thinking || '';
+        else if (block.type === 'tool_use') {
+          toolCalls.push({ id: block.id, type: 'function', function: { name: block.name, arguments: JSON.stringify(block.input ?? {}) } });
+        }
+      }
+      return {
+        content,
+        tool_calls: toolCalls.length ? toolCalls : undefined,
+        ...(reasoning ? { reasoning_content: reasoning } : {}),
+        usage: compactAnthropicUsage(data?.usage, data?.usage),
+      };
+    }
+    if (!response.body) throw new Error(`${label} Stream API error: 响应没有可读的流`);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let content = '';
+    let reasoning = '';
+    let inputUsage: any = null;
+    let outputUsage: any = null;
+    const toolBlocks: Record<number, { id: string; name: string; arguments: string }> = {};
+    const applyData = (dataText: string) => {
+      const trimmed = dataText.trim();
+      if (!trimmed) return;
+      let data: any;
+      try { data = JSON.parse(trimmed); } catch { return; }
+      if (data.type === 'error' || data.error) {
+        const err = data.error;
+        throw new Error(`${label} Stream API error: ${typeof err === 'string' ? err : err?.message || JSON.stringify(err)}`);
+      }
+      if (data.type === 'message_start') {
+        inputUsage = data.message?.usage || inputUsage;
+      } else if (data.type === 'content_block_start') {
+        const block = data.content_block || {};
+        if (block.type === 'tool_use') toolBlocks[data.index] = { id: block.id || `call_${Date.now()}_${data.index}`, name: block.name || '', arguments: '' };
+        else if (block.type === 'text' && block.text) { content += block.text; callbacks?.onChunk?.(block.text); }
+        else if (block.type === 'thinking' && block.thinking) { reasoning += block.thinking; callbacks?.onReasoning?.(block.thinking); }
+      } else if (data.type === 'content_block_delta') {
+        const delta = data.delta || {};
+        if (delta.type === 'text_delta' && delta.text) { content += delta.text; callbacks?.onChunk?.(delta.text); }
+        else if (delta.type === 'thinking_delta' && delta.thinking) { reasoning += delta.thinking; callbacks?.onReasoning?.(delta.thinking); }
+        else if (delta.type === 'input_json_delta') {
+          const tb = toolBlocks[data.index] || (toolBlocks[data.index] = { id: `call_${Date.now()}_${data.index}`, name: '', arguments: '' });
+          tb.arguments += delta.partial_json || '';
+        }
+      } else if (data.type === 'message_delta') {
+        outputUsage = data.usage || outputUsage;
+      }
+    };
+    try {
+      let finished = false;
+      while (!finished) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const rawLine of lines) {
+          const line = rawLine.trimEnd();
+          if (!line.startsWith('data:')) continue;
+          const dataText = line.slice(5).trimStart();
+          applyData(dataText);
+          if (dataText.includes('"message_stop"')) { finished = true; break; }
+        }
+      }
+      if (!finished) {
+        buffer += decoder.decode();
+        for (const rawLine of buffer.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (line.startsWith('data:')) applyData(line.slice(5).trimStart());
+        }
+      } else {
+        try { await reader.cancel(); } catch { /* ignore */ }
+      }
+    } catch (error: any) {
+      try { await reader.cancel(); } catch { /* ignore */ }
+      if (signal?.aborted || error?.name === 'AbortError') throw error;
+      if (String(error?.message || '').startsWith(`${label} Stream API error`)) throw error;
+      const detail = extractErrorDetail(error);
+      logger.error('LLMService', `${label} Stream API error: ${detail}`);
+      throw new Error(`${label} Stream API error: ${detail}`);
+    }
+    const toolCalls = Object.keys(toolBlocks)
+      .sort((a, b) => Number(a) - Number(b))
+      .map((k, idx) => ({ id: toolBlocks[Number(k)].id, type: 'function', function: { name: toolBlocks[Number(k)].name, arguments: toolBlocks[Number(k)].arguments || '{}' } }))
+      .filter((tc) => tc.function.name);
+    const usage = compactAnthropicUsage(inputUsage, outputUsage || inputUsage);
+    if (usage) callbacks?.onUsage?.(usage);
+    return {
+      content,
+      tool_calls: toolCalls.length ? toolCalls : undefined,
+      ...(reasoning ? { reasoning_content: reasoning } : {}),
+      ...(usage ? { usage } : {}),
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Google Gemini generateContent API
+  // ---------------------------------------------------------------------------
+  private geminiUrl(model: string, stream: boolean): { url: string; headers: Record<string, string> } {
+    const cfg = this.config;
+    const root = (cfg.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').trim().replace(/\/+$/, '');
+    const method = stream ? 'streamGenerateContent' : 'generateContent';
+    const url = `${root}/models/${encodeURIComponent(model)}:${method}${stream ? '?alt=sse' : ''}`;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', 'User-Agent': 'StarUp/2.2.0' };
+    if (cfg.apiKey) {
+      if (/generativelanguage\.googleapis\.com/i.test(root)) headers['x-goog-api-key'] = cfg.apiKey;
+      else headers.Authorization = `Bearer ${cfg.apiKey}`;
+    }
+    return { url, headers };
+  }
+
+  private buildGeminiPayload(messages: ConversationMessage[], tools: any[] | undefined, options: LLMRequestOptions | undefined): Record<string, any> {
+    const cfg = this.config;
+    const systemParts: string[] = [];
+    const contents: any[] = [];
+    const toolNameById = new Map<string, string>();
+    const push = (role: 'user' | 'model', parts: any[]) => {
+      if (!parts.length) return;
+      const last = contents[contents.length - 1];
+      if (last && last.role === role) last.parts.push(...parts);
+      else contents.push({ role, parts });
+    };
+    for (const raw of messages as CompatMessage[]) {
+      if (raw.role === 'system') {
+        const text = typeof raw.content === 'string' ? raw.content : pickDeltaText(raw.content);
+        if (text) systemParts.push(text);
+        continue;
+      }
+      if (raw.role === 'tool') {
+        const name = toolNameById.get(String(raw.tool_call_id || '')) || 'tool_result';
+        push('user', [{ functionResponse: { name, response: { result: typeof raw.content === 'string' ? raw.content : JSON.stringify(raw.content ?? '') } } }]);
+        continue;
+      }
+      if (raw.role === 'assistant') {
+        const parts: any[] = [];
+        if (raw.content) parts.push({ text: typeof raw.content === 'string' ? raw.content : pickDeltaText(raw.content) });
+        for (const tc of raw.tool_calls || []) {
+          const name = tc.function?.name || '';
+          if (tc.id) toolNameById.set(tc.id, name);
+          parts.push({ functionCall: { name, args: parseArgs(tc.function?.arguments) } });
+        }
+        push('model', parts.length ? parts : [{ text: '（继续）' }]);
+        continue;
+      }
+      const text = typeof raw.content === 'string' ? raw.content : pickDeltaText(raw.content);
+      push('user', [{ text: text || '（空消息）' }]);
+    }
+    const isGemma = /gemma/i.test(cfg.model);
+    const payload: Record<string, any> = {
+      contents,
+      generationConfig: {
+        temperature: options?.temperature ?? cfg.temperature ?? 0.7,
+        maxOutputTokens: options?.maxTokens ?? cfg.maxTokens ?? 4096,
+      },
+    };
+    if (systemParts.length && !isGemma) payload.systemInstruction = { parts: [{ text: systemParts.join('\n\n') }] };
+    if (tools && tools.length > 0) {
+      payload.tools = [{ functionDeclarations: tools.filter((t) => t?.function?.name).map((t) => ({
+        name: t.function.name,
+        description: t.function.description || '',
+        parameters: t.function.parameters || { type: 'object', properties: {} },
+      })) }];
+    }
+    return payload;
+  }
+
+  private parseGeminiParts(parts: any[], toolCalls: any[]): { text: string; thought: string } {
+    let text = '';
+    let thought = '';
+    for (const part of parts || []) {
+      if (typeof part?.text === 'string' && part.text) {
+        if (part.thought === true) thought += part.text;
+        else text += part.text;
+      }
+      if (part?.functionCall?.name) {
+        const fc = part.functionCall;
+        toolCalls.push({ id: `call_${fc.name}_${Date.now()}_${toolCalls.length}`, type: 'function', function: { name: fc.name, arguments: JSON.stringify(fc.args ?? {}) } });
+      }
+    }
+    return { text, thought };
+  }
+
+  private async callGemini(messages: ConversationMessage[], tools: any[] | undefined, options: LLMRequestOptions | undefined, callbacks: LLMStreamCallbacks | undefined): Promise<LLMResult> {
+    const cfg = this.config;
+    const label = providerName(cfg.provider);
+    const stream = !!callbacks;
+    const { url, headers } = this.geminiUrl(cfg.model, stream);
+    const payload = this.buildGeminiPayload(messages, tools, options);
+    const signal = options?.signal;
+    let response: Response;
+    try {
+      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal });
+    } catch (error: any) {
+      if (signal?.aborted || error?.name === 'AbortError') throw error;
+      const detail = extractErrorDetail(error);
+      logger.error('LLMService', `${label} API error: ${detail}`);
+      throw new Error(`${label} API error: ${detail}`);
+    }
+    if (!response.ok) {
+      const bodyText = await response.text().catch(() => '');
+      const detail = errorFromBody(response.status, bodyText);
+      logger.error('LLMService', `${label} API error: ${detail}`);
+      throw new Error(`${label} API error: ${detail}`);
+    }
+    if (!stream) {
+      const data: any = await response.json();
+      const toolCalls: any[] = [];
+      let content = '';
+      let reasoning = '';
+      for (const cand of data?.candidates || []) {
+        const parsed = this.parseGeminiParts(cand?.content?.parts || [], toolCalls);
+        content += parsed.text;
+        reasoning += parsed.thought;
+      }
+      return {
+        content,
+        tool_calls: toolCalls.length ? toolCalls : undefined,
+        ...(reasoning ? { reasoning_content: reasoning } : {}),
+        usage: compactGeminiUsage(data?.usageMetadata),
+      };
+    }
+    if (!response.body) throw new Error(`${label} Stream API error: 响应没有可读的流`);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let content = '';
+    let reasoning = '';
+    let usage: LLMUsage | undefined;
+    const toolCalls: any[] = [];
+    const applyData = (dataText: string) => {
+      const trimmed = dataText.trim();
+      if (!trimmed || trimmed === '[DONE]') return;
+      let data: any;
+      try { data = JSON.parse(trimmed); } catch { return; }
+      if (data?.error) {
+        const err = data.error;
+        throw new Error(`${label} Stream API error: ${typeof err === 'string' ? err : err?.message || JSON.stringify(err)}`);
+      }
+      for (const cand of data?.candidates || []) {
+        const beforeTools = toolCalls.length;
+        const parsed = this.parseGeminiParts(cand?.content?.parts || [], toolCalls);
+        if (parsed.text) { content += parsed.text; callbacks?.onChunk?.(parsed.text); }
+        if (parsed.thought) { reasoning += parsed.thought; callbacks?.onReasoning?.(parsed.thought); }
+        void beforeTools;
+      }
+      const u = compactGeminiUsage(data?.usageMetadata);
+      if (u) { usage = u; callbacks?.onUsage?.(u); }
+    };
+    try {
+      let done = false;
+      while (!done) {
+        const { value, done: streamDone } = await reader.read();
+        if (streamDone) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const rawLine of lines) {
+          const line = rawLine.trimEnd();
+          if (!line.startsWith('data:')) continue;
+          const dataText = line.slice(5).trimStart();
+          applyData(dataText);
+          if (dataText.trim() === '[DONE]') { done = true; break; }
+        }
+      }
+      if (!done) {
+        buffer += decoder.decode();
+        for (const rawLine of buffer.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (line.startsWith('data:')) applyData(line.slice(5).trimStart());
+        }
+      }
+    } catch (error: any) {
+      try { await reader.cancel(); } catch { /* ignore */ }
+      if (signal?.aborted || error?.name === 'AbortError') throw error;
+      if (String(error?.message || '').startsWith(`${label} Stream API error`)) throw error;
+      const detail = extractErrorDetail(error);
+      logger.error('LLMService', `${label} Stream API error: ${detail}`);
+      throw new Error(`${label} Stream API error: ${detail}`);
+    }
+    return {
+      content,
+      tool_calls: toolCalls.length ? toolCalls : undefined,
+      ...(reasoning ? { reasoning_content: reasoning } : {}),
+      ...(usage ? { usage } : {}),
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Ollama /api/chat（原生协议）
   // ---------------------------------------------------------------------------
   private ollamaUrl(): string {
     return resolveChatUrl('ollama', this.config.baseUrl);
   }
 
-  private async callOllama(messages: ConversationMessage[], tools?: any[], options?: LLMRequestOptions): Promise<LLMResult> {
+  private buildOllamaMessages(messages: ConversationMessage[]): any[] {
+    const nameById = new Map<string, string>();
+    return messages.map((m) => {
+      if (m.role === 'tool') {
+        return { role: 'tool', content: m.content ?? '', ...(m.tool_call_id ? { tool_name: nameById.get(m.tool_call_id) || m.tool_call_id } : {}) };
+      }
+      const out: any = { role: m.role, content: m.content ?? '' };
+      if (m.role === 'assistant' && m.tool_calls?.length) {
+        out.tool_calls = m.tool_calls.map((tc: any) => {
+          if (tc.id) nameById.set(tc.id, tc.function?.name || '');
+          return { function: { name: tc.function?.name || '', arguments: parseArgs(tc.function?.arguments) } };
+        });
+      }
+      return out;
+    });
+  }
+
+  private mapOllamaUsage(data: any): LLMUsage | undefined {
+    if (!data || (data.prompt_eval_count === undefined && data.eval_count === undefined)) return undefined;
+    const prompt = Number(data.prompt_eval_count || 0);
+    const completion = Number(data.eval_count || 0);
+    return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion };
+  }
+
+  private async callOllama(messages: ConversationMessage[], tools?: any[], options?: LLMRequestOptions, callbacks?: LLMStreamCallbacks): Promise<LLMResult> {
     const url = this.ollamaUrl();
+    const stream = !!callbacks;
     const payload: Record<string, any> = {
       model: this.config.model,
-      messages: (messages as CompatMessage[]).map((m) => ({ role: m.role, content: m.content ?? '' })),
-      stream: false,
+      messages: this.buildOllamaMessages(messages),
+      stream,
       options: { temperature: options?.temperature ?? this.config.temperature ?? 0.7 },
     };
+    if (options?.maxTokens) payload.options.num_predict = options.maxTokens;
     if (tools && tools.length > 0) payload.tools = tools;
+    let response: Response;
     try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: options?.signal,
-      });
-      if (!response.ok) throw new Error(errorFromBody(response.status, await response.text().catch(() => '')));
-      const data: any = await response.json();
-      return {
-        content: data?.message?.content || '',
-        tool_calls: Array.isArray(data?.message?.tool_calls) && data.message.tool_calls.length
-          ? data.message.tool_calls.map((tc: any, idx: number) => ({
-              id: tc.id || `call_ollama_${idx}`,
-              type: 'function',
-              function: { name: tc.function?.name || '', arguments: typeof tc.function?.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function?.arguments ?? {}) },
-            }))
-          : undefined,
-      };
+      response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: options?.signal });
     } catch (error: any) {
       if (options?.signal?.aborted || error?.name === 'AbortError') throw error;
       const detail = extractErrorDetail(error);
       logger.error('LLMService', `Ollama API error: ${detail}`);
       throw new Error(`Ollama API error: ${detail}`);
     }
-  }
-
-  private async callOllamaStream(messages: ConversationMessage[], tools?: any[], callbacks?: LLMStreamCallbacks, options?: LLMRequestOptions): Promise<LLMResult> {
-    if (!callbacks) return this.callOllama(messages, tools, options);
-    const url = this.ollamaUrl();
-    const payload: Record<string, any> = {
-      model: this.config.model,
-      messages: (messages as CompatMessage[]).map((m) => ({ role: m.role, content: m.content ?? '' })),
-      stream: true,
-      options: { temperature: options?.temperature ?? this.config.temperature ?? 0.7 },
-    };
-    if (tools && tools.length > 0) payload.tools = tools;
-    let response: Response;
-    try {
-      response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: options?.signal,
-      });
-    } catch (error: any) {
-      if (options?.signal?.aborted || error?.name === 'AbortError') throw error;
-      throw new Error(`Ollama Stream API error: ${extractErrorDetail(error)}`);
-    }
     if (!response.ok) {
-      throw new Error(`Ollama Stream API error: ${errorFromBody(response.status, await response.text().catch(() => ''))}`);
+      const detail = errorFromBody(response.status, await response.text().catch(() => ''));
+      logger.error('LLMService', `Ollama API error: ${detail}`);
+      throw new Error(`Ollama API error: ${detail}`);
+    }
+    if (!stream) {
+      const data: any = await response.json();
+      const usage = this.mapOllamaUsage(data);
+      return {
+        content: data?.message?.content || '',
+        tool_calls: compactToolCalls(Array.isArray(data?.message?.tool_calls) ? data.message.tool_calls : undefined),
+        ...(data?.message?.thinking ? { reasoning_content: data.message.thinking } : {}),
+        ...(usage ? { usage } : {}),
+      };
     }
     if (!response.body) throw new Error('Ollama Stream API error: 响应没有可读的流');
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
     let content = '';
+    let reasoning = '';
+    let usage: LLMUsage | undefined;
     const toolCalls: any[] = [];
     try {
-      for (;;) {
+      let finished = false;
+      while (!finished) {
         const { value, done } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
@@ -479,37 +921,32 @@ export class LLMService {
           const line = rawLine.trim();
           if (!line) continue;
           let data: any;
-          try {
-            data = JSON.parse(line);
-          } catch {
-            continue;
-          }
+          try { data = JSON.parse(line); } catch { continue; }
           if (data.error) throw new Error(`Ollama Stream API error: ${typeof data.error === 'string' ? data.error : data.error.message || JSON.stringify(data.error)}`);
           const piece: string = data.message?.content || '';
-          if (piece) {
-            content += piece;
-            callbacks.onChunk?.(piece);
-          }
+          if (piece) { content += piece; callbacks?.onChunk?.(piece); }
+          const thought: string = data.message?.thinking || '';
+          if (thought) { reasoning += thought; callbacks?.onReasoning?.(thought); }
           if (Array.isArray(data.message?.tool_calls)) {
-            for (const tc of data.message.tool_calls) {
-              toolCalls.push({
-                id: tc.id || `call_ollama_${toolCalls.length}`,
-                type: 'function',
-                function: { name: tc.function?.name || '', arguments: typeof tc.function?.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function?.arguments ?? {}) },
-              });
-            }
+            for (const tc of data.message.tool_calls) toolCalls.push({ id: tc.id || `call_ollama_${toolCalls.length}`, type: 'function', function: { name: tc.function?.name || '', arguments: typeof tc.function?.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function?.arguments ?? {}) } });
           }
+          const u = this.mapOllamaUsage(data);
+          if (u) { usage = u; callbacks?.onUsage?.(u); }
+          if (data.done === true) { finished = true; break; }
         }
       }
+      if (finished) { try { await reader.cancel(); } catch { /* ignore */ } }
     } catch (error: any) {
-      try {
-        await reader.cancel();
-      } catch {
-        /* ignore */
-      }
+      try { await reader.cancel(); } catch { /* ignore */ }
       if (options?.signal?.aborted || error?.name === 'AbortError') throw error;
+      if (String(error?.message || '').startsWith('Ollama Stream API error')) throw error;
       throw new Error(`Ollama Stream API error: ${extractErrorDetail(error)}`);
     }
-    return { content, tool_calls: toolCalls.length ? toolCalls : undefined };
+    return {
+      content,
+      tool_calls: compactToolCalls(toolCalls),
+      ...(reasoning ? { reasoning_content: reasoning } : {}),
+      ...(usage ? { usage } : {}),
+    };
   }
 }

@@ -13,6 +13,12 @@ import type {
   DeleteSessionResponse,
   FsListResponse,
   InboxView,
+  MemoryCategory,
+  MemoryRecord,
+  MemoryScope,
+  MemorySettings,
+  MemoryStats,
+  ModelRef,
   GitFileDiff,
   GitStatus,
   HealthInfo,
@@ -26,17 +32,21 @@ import type {
   MessagesResponse,
   OpencodePreview,
   ProviderConfig,
+  ProviderCatalogView,
   ProviderKind,
+  ProviderProtocol,
   ProvidersResponse,
   RetryResponse,
   SendMessageResponse,
   Session,
+  SessionContextView,
   SettingsInfo,
   Skill,
   SkillScope,
   StopResponse,
   TaskHistoryEntry,
   TaskStatus,
+  UsageSummary,
   WorkflowView,
   WorktreeRecord,
   Workspace,
@@ -110,12 +120,23 @@ function qs(params: Record<string, string | undefined>): string {
 export interface ProviderPayload {
   name?: string;
   provider?: ProviderKind;
+  protocol?: ProviderProtocol;
   apiKey?: string;
   baseUrl?: string;
-  models?: { id: string; name?: string }[];
+  models?: ModelRef[];
   defaultModel?: string;
   temperature?: number;
   maxTokens?: number;
+}
+
+export interface MemoryPayload {
+  title?: string;
+  content?: string;
+  scope?: MemoryScope;
+  category?: MemoryCategory;
+  tags?: string[];
+  pinned?: boolean;
+  enabled?: boolean;
 }
 
 export interface SessionCreatePayload {
@@ -228,6 +249,7 @@ export const api = {
 
   // ---------- 模型配置 ----------
   getProviders: () => request<ProvidersResponse>('GET', '/providers'),
+  getProviderCatalog: () => request<ProviderCatalogView>('GET', '/providers/catalog'),
   createProvider: (body: ProviderPayload) => request<{ provider: ProviderConfig }>('POST', '/providers', body),
   updateProvider: (id: string, body: ProviderPayload) =>
     request<{ provider: ProviderConfig }>('PUT', `/providers/${enc(id)}`, body),
@@ -236,13 +258,14 @@ export const api = {
       'DELETE',
       `/providers/${enc(id)}`,
     ),
-  testProvider: (id: string) =>
+  testProvider: (id: string, body?: ProviderPayload) =>
     request<{ ok: boolean; message: string; modelCount: number; models: { id: string; name?: string }[] }>(
       'POST',
       `/providers/${enc(id)}/test`,
+      body,
     ),
-  fetchProviderModels: (id: string) =>
-    request<{ models: { id: string; name?: string }[] }>('POST', `/providers/${enc(id)}/fetch-models`),
+  fetchProviderModels: (id: string, body?: ProviderPayload) =>
+    request<{ models: { id: string; name?: string }[] }>('POST', `/providers/${enc(id)}/fetch-models`, body),
   activateProvider: (id: string, model?: string) =>
     request<{ ok: boolean; defaultConfigId: string | null; defaultModel: string | null }>(
       'POST',
@@ -288,6 +311,28 @@ export const api = {
   retrySession: (id: string, runId?: string | null) =>
     request<RetryResponse>('POST', `/sessions/${enc(id)}/retry`, runId ? { runId } : {}),
   stopSession: (id: string) => request<StopResponse>('POST', `/sessions/${enc(id)}/stop`),
+  getSessionContext: (id: string) => request<{ context: SessionContextView }>('GET', `/sessions/${enc(id)}/context`),
+  compactSession: (id: string) =>
+    request<{ compacted: boolean; reason?: string; context: SessionContextView }>('POST', `/sessions/${enc(id)}/compact`, {}),
+  resetSessionSummary: (id: string) => request<{ ok: boolean; context: SessionContextView }>('DELETE', `/sessions/${enc(id)}/context/summary`),
+
+  // ---------- 长期记忆 / 用量 ----------
+  getMemory: (params?: { query?: string; scope?: string; category?: string; enabled?: boolean }) =>
+    request<{ memories: MemoryRecord[]; settings: MemorySettings; stats: MemoryStats }>(
+      'GET',
+      `/memory${qs({
+        query: params?.query,
+        scope: params?.scope,
+        category: params?.category,
+        enabled: params?.enabled === undefined ? undefined : String(params.enabled),
+      })}`,
+    ),
+  createMemory: (body: MemoryPayload) => request<{ memory: MemoryRecord }>('POST', '/memory', body),
+  updateMemory: (id: string, body: MemoryPayload) => request<{ memory: MemoryRecord }>('PUT', `/memory/${enc(id)}`, body),
+  deleteMemory: (id: string) => request<{ ok: boolean }>('DELETE', `/memory/${enc(id)}`),
+  updateMemorySettings: (body: Partial<MemorySettings>) =>
+    request<{ settings: MemorySettings }>('PUT', '/memory/settings', body),
+  getUsage: (days = 30) => request<UsageSummary>('GET', `/usage?days=${days}`),
 
   // ---------- 看板任务 ----------
   listBoards: () => request<{ boards: Board[] }>('GET', '/boards'),

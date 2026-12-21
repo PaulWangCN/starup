@@ -459,11 +459,16 @@ export type LLMProvider =
   | 'baichuan'
   | 'ollama';
 
+/** 线协议：OpenAI 兼容 / Anthropic Messages / Gemini generateContent / Ollama。 */
+export type LLMProtocol = 'openai' | 'anthropic' | 'gemini' | 'ollama';
+
 export interface LLMConfig {
-  provider: LLMProvider;
+  provider: LLMProvider | (string & {});
   apiKey: string;
   baseUrl?: string;
   model: string;
+  /** 不指定时按 provider 名称推断：anthropic/google/gemini/ollama 走原生协议，其余走 OpenAI 兼容。 */
+  protocol?: LLMProtocol;
   temperature?: number;
   maxTokens?: number;
   /** 会话标识：用于 OpenCode Go 的 x-opencode-session 路由/缓存头，同一会话保持稳定。 */

@@ -3,20 +3,36 @@
  * 字段命名与 web/src/api.ts 保持一致（蛇形仅存在于 SQLite 内部）。
  */
 
-export type WebProviderKind = 'deepseek' | 'opencode-go';
+/** 供应商预设 id（内置预设见 providerCatalog.ts；同时允许任意自定义 id）。 */
+export type WebProviderKind = string;
+
+/** 线协议：OpenAI 兼容（最常见）、Anthropic Messages、Google Gemini、Ollama 原生。 */
+export type ProviderProtocol = 'openai' | 'anthropic' | 'gemini' | 'ollama';
 
 export interface ModelRef {
   id: string;
   name?: string;
+  /** 上下文窗口（tokens），用于自动压缩阈值与成本估算。 */
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  /** 参考价格：美元 / 百万 tokens。仅用于本地用量估算，可留空。 */
+  inputPrice?: number;
+  outputPrice?: number;
+  cacheReadPrice?: number;
+  /** 能力标签，例如 tools / reasoning / vision / coding。 */
+  capabilities?: string[];
 }
 
 export interface ProviderConfig {
   id: string;
   name: string;
   provider: WebProviderKind;
+  protocol: ProviderProtocol;
   baseUrl: string;
   apiKeyMasked: string;
   hasApiKey: boolean;
+  /** 无 Key 也可保存/调用的本地或自托管端点。 */
+  requiresApiKey: boolean;
   models: ModelRef[];
   defaultModel: string;
   temperature: number;
@@ -27,6 +43,151 @@ export interface ProviderConfig {
 
 export interface ProviderRecord extends Omit<ProviderConfig, 'apiKeyMasked' | 'hasApiKey'> {
   apiKey: string;
+}
+
+/** 模型供应商预设（/api/provider-catalog）。 */
+export interface ProviderPreset {
+  id: string;
+  label: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  category: 'international' | 'china' | 'aggregator' | 'local' | 'cloud' | 'gateway';
+  docsUrl?: string;
+  keyUrl?: string;
+  notes?: string;
+  requiresApiKey: boolean;
+  models: ModelRef[];
+  tags?: string[];
+}
+
+export interface ProviderCatalogView {
+  protocols: Array<{ id: ProviderProtocol; label: string; description: string }>;
+  categories: Array<{ id: ProviderPreset['category']; label: string }>;
+  presets: ProviderPreset[];
+}
+
+/** 会话上下文压缩与摘要状态。 */
+export interface CompactionRecord {
+  id: string;
+  sessionId: string;
+  mode: 'auto' | 'manual' | 'micro';
+  model: string;
+  tokensBefore: number;
+  tokensAfter: number;
+  savedTokens: number;
+  summarizedMessages: number;
+  keptMessages: number;
+  durationMs: number;
+  createdAt: number;
+}
+
+export interface SessionContextView {
+  sessionId: string;
+  model: string;
+  contextWindow: number;
+  maxOutputTokens: number;
+  threshold: number;
+  autoCompact: boolean;
+  /** 当前已发送上下文（含摘要与最近消息）的估算 token 数。 */
+  estimatedTokens: number;
+  /** 全部原始消息的估算 token 数（未压缩口径）。 */
+  rawTokens: number;
+  usagePercent: number;
+  summary: string;
+  summaryTokens: number;
+  summaryUpdatedAt: number | null;
+  /** 已被摘要覆盖到的最后一条原始消息 id；其后的消息原样参与上下文。 */
+  cutoffMessageId: string | null;
+  coveredMessages: number;
+  totalMessages: number;
+  compactions: number;
+  tokensSaved: number;
+  history: CompactionRecord[];
+  updatedAt: number | null;
+}
+
+/** 长期记忆条目（Web 端 SQLite 持久化）。 */
+export type MemoryScope = 'user' | 'project' | 'reference' | 'session';
+export type MemoryCategory = 'preference' | 'convention' | 'decision' | 'pitfall' | 'fact' | 'reference';
+export interface MemoryRecord {
+  id: string;
+  title: string;
+  content: string;
+  scope: MemoryScope;
+  category: MemoryCategory;
+  tags: string[];
+  pinned: boolean;
+  enabled: boolean;
+  source: 'manual' | 'auto' | 'tool';
+  confidence: number;
+  sessionId: string | null;
+  workspaceId: string | null;
+  agentId: string | null;
+  createdAt: number;
+  updatedAt: number;
+  lastUsedAt: number | null;
+  useCount: number;
+}
+
+export interface MemorySettings {
+  injectionEnabled: boolean;
+  autoExtract: boolean;
+  maxInjected: number;
+}
+
+export interface MemoryStats {
+  total: number;
+  enabled: number;
+  pinned: number;
+  byScope: Record<string, number>;
+  byCategory: Record<string, number>;
+  autoCount: number;
+  totalUses: number;
+  recent: MemoryRecord[];
+}
+
+/** 每次模型调用的用量账本。 */
+export interface UsageRecord {
+  id: string;
+  sessionId: string | null;
+  runId: string | null;
+  taskId: string | null;
+  agentId: string | null;
+  configId: string | null;
+  provider: string;
+  model: string;
+  protocol: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  cachedTokens: number;
+  reasoningTokens: number;
+  costUsd: number;
+  priced: boolean;
+  source: string;
+  createdAt: number;
+}
+
+export interface UsageSummary {
+  days: number;
+  since: number;
+  totals: {
+    calls: number;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    cachedTokens: number;
+    reasoningTokens: number;
+    costUsd: number;
+    pricedCalls: number;
+    unpricedCalls: number;
+  };
+  today: { calls: number; totalTokens: number; costUsd: number };
+  byModel: Array<{ provider: string; model: string; calls: number; promptTokens: number; completionTokens: number; totalTokens: number; costUsd: number }>;
+  bySource: Array<{ source: string; calls: number; totalTokens: number; costUsd: number }>;
+  byDay: Array<{ day: string; calls: number; totalTokens: number; promptTokens: number; completionTokens: number; costUsd: number }>;
+  recent: UsageRecord[];
+  savings: { compactions: number; tokensSaved: number; memories: number; memoryUses: number };
 }
 
 export interface GitInfo {

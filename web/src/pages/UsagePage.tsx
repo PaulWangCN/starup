@@ -1,0 +1,241 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Activity, BarChart3, Brain, Coins, RefreshCw, TrendingDown, Zap } from 'lucide-react';
+import { api, errMsg } from '../api';
+import type { UsageSummary } from '../types';
+import { Button, EmptyState } from '../components/ui';
+import { cx } from '../lib/cx';
+
+const SOURCE_LABEL: Record<string, string> = {
+  chat: '对话', agent: 'Agent', task: '看板任务', step: '任务步骤', verify: '验证者', plan: '总控规划',
+  compact: '上下文压缩', memory: '记忆提炼', commit: '提交信息起草', title: '标题生成', test: '连通测试',
+  other: '其它',
+};
+
+function fmt(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`;
+  return Math.round(n).toLocaleString();
+}
+function money(n: number): string {
+  if (!n) return '$0.00';
+  if (n < 0.01) return `$${n.toFixed(5)}`;
+  return `$${n.toFixed(2)}`;
+}
+
+export function UsagePage() {
+  const [days, setDays] = useState(30);
+  const [data, setData] = useState<UsageSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async (d: number, silent = false) => {
+    try {
+      if (!silent) setLoading(true);
+      const res = await api.getUsage(d);
+      setData(res);
+      setError(null);
+    } catch (e) {
+      if (!silent) setError(errMsg(e, '加载用量数据失败'));
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(days, false); }, [days, load]);
+
+  const refresh = async () => {
+    setRefreshing(true);
+    await load(days, true);
+    setRefreshing(false);
+  };
+
+  const t = data?.totals;
+  const maxDay = Math.max(1, ...(data?.byDay.map((d) => d.totalTokens) ?? [0]));
+  const cacheRate = t && t.promptTokens > 0 ? Math.round((t.cachedTokens / t.promptTokens) * 100) : 0;
+
+  return (
+    <div className="ins-page">
+      <header className="ins-head">
+        <div>
+          <div className="ins-eyebrow"><BarChart3 size={13} /> 模型调用账本 · 本地估算</div>
+          <h1>用量与成本</h1>
+          <p>每一次模型调用（对话、规划、执行、验证、压缩、记忆提炼）都会记账。成本按各模型配置的参考价格在本地估算，实际账单以供应商为准。</p>
+        </div>
+        <div className="ins-head-actions">
+          <div className="ins-range" role="group" aria-label="统计区间">
+            {[7, 30, 90].map((d) => (
+              <button key={d} type="button" className={cx('ins-range-btn', days === d && 'is-active')} onClick={() => setDays(d)}>
+                {d} 天
+              </button>
+            ))}
+          </div>
+          <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
+            刷新
+          </Button>
+        </div>
+      </header>
+
+      {error && (
+        <div className="ov-error" role="alert">
+          {error}
+          <button type="button" onClick={() => void load(days)}>重试</button>
+        </div>
+      )}
+
+      {loading && !data ? (
+        <div className="ov-loading">正在汇总用量…</div>
+      ) : !data || !t ? null : (
+        <>
+          <section className="ins-stats ins-stats-5" aria-label="用量概览">
+            <div className="ins-stat ins-stat-accent">
+              <span className="ins-stat-label"><Zap size={12} /> 今日调用</span>
+              <strong>{data.today.calls}</strong>
+              <span className="ins-stat-sub">{fmt(data.today.totalTokens)} tokens · 估算 {money(data.today.costUsd)}</span>
+            </div>
+            <div className="ins-stat">
+              <span className="ins-stat-label"><Activity size={12} /> 近 {data.days} 天调用</span>
+              <strong>{t.calls}</strong>
+              <span className="ins-stat-sub">输入 {fmt(t.promptTokens)} · 输出 {fmt(t.completionTokens)}</span>
+            </div>
+            <div className="ins-stat">
+              <span className="ins-stat-label"><Coins size={12} /> 估算成本</span>
+              <strong>{money(t.costUsd)}</strong>
+              <span className="ins-stat-sub">{t.pricedCalls} 次已定价{t.unpricedCalls > 0 ? ` · ${t.unpricedCalls} 次未定价` : ''}</span>
+            </div>
+            <div className="ins-stat">
+              <span className="ins-stat-label"><TrendingDown size={12} /> 缓存命中</span>
+              <strong>{cacheRate}%</strong>
+              <span className="ins-stat-sub">{fmt(t.cachedTokens)} cached tokens · 推理 {fmt(t.reasoningTokens)}</span>
+            </div>
+            <div className="ins-stat">
+              <span className="ins-stat-label"><Brain size={12} /> 记忆与压缩节省</span>
+              <strong>{fmt(data.savings.tokensSaved)}</strong>
+              <span className="ins-stat-sub">压缩 {data.savings.compactions} 次 · 记忆 {data.savings.memories} 条 / 引用 {data.savings.memoryUses} 次</span>
+            </div>
+          </section>
+
+          {t.calls === 0 ? (
+            <EmptyState
+              icon={<BarChart3 size={22} />}
+              title="还没有模型调用记录"
+              description={`近 ${data.days} 天没有产生模型调用。去对话页发一条消息，或到看板创建任务，调用后这里会自动出现账本与成本估算。`}
+            />
+          ) : (
+            <div className="ins-usage-grid">
+              <section className="ins-card ins-usage-chart-card">
+                <div className="ins-card-head">
+                  <div>
+                    <h2>每日 token 用量</h2>
+                    <p>按自然日汇总输入、输出与推理 tokens，悬停柱体查看当日明细。</p>
+                  </div>
+                </div>
+                <div className="ins-bars" role="img" aria-label="每日 token 用量柱状图">
+                  {data.byDay.map((d) => {
+                    const h = Math.max(3, Math.round((d.totalTokens / maxDay) * 100));
+                    const dayLabel = d.day.slice(5);
+                    return (
+                      <div key={d.day} className="ins-bar-col" title={`${d.day}\n调用 ${d.calls} 次\n输入 ${fmt(d.promptTokens)} · 输出 ${fmt(d.completionTokens)}\n合计 ${fmt(d.totalTokens)} tokens · ${money(d.costUsd)}`}>
+                        <div className="ins-bar-track">
+                          <div className={cx('ins-bar-fill', d.totalTokens === 0 && 'is-zero')} style={{ height: `${h}%` }}>
+                            {d.totalTokens > 0 && <span>{fmt(d.totalTokens)}</span>}
+                          </div>
+                        </div>
+                        <span className="ins-bar-label">{dayLabel}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="ins-card ins-usage-side">
+                <div className="ins-card-head">
+                  <div>
+                    <h2>调用来源</h2>
+                    <p>token 花在哪些环节上。</p>
+                  </div>
+                </div>
+                <div className="ins-source-list">
+                  {data.bySource.length === 0 && <div className="ins-hint">暂无来源数据</div>}
+                  {data.bySource.map((s) => {
+                    const pct = t.totalTokens > 0 ? Math.round((s.totalTokens / t.totalTokens) * 100) : 0;
+                    return (
+                      <div key={s.source} className="ins-source-row">
+                        <div className="ins-source-top">
+                          <span>{SOURCE_LABEL[s.source] ?? s.source}</span>
+                          <span className="mono">{fmt(s.totalTokens)} · {pct}% · {money(s.costUsd)}</span>
+                        </div>
+                        <div className="ins-source-bar"><span style={{ width: `${Math.max(2, pct)}%` }} /></div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="ins-usage-note">
+                  未配置价格的模型调用会记为未定价，不计入估算成本；可在「模型」页为模型补充参考价格。
+                </div>
+              </section>
+
+              <section className="ins-card ins-usage-table-card">
+                <div className="ins-card-head">
+                  <div>
+                    <h2>按模型统计</h2>
+                    <p>近 {data.days} 天各供应商与模型的使用明细。</p>
+                  </div>
+                </div>
+                <div className="ins-table-wrap">
+                  <table className="ins-table">
+                    <thead>
+                      <tr><th>供应商 / 模型</th><th className="num">调用</th><th className="num">输入</th><th className="num">输出</th><th className="num">合计</th><th className="num">估算成本</th></tr>
+                    </thead>
+                    <tbody>
+                      {data.byModel.map((m) => (
+                        <tr key={`${m.provider}-${m.model}`}>
+                          <td><span className="mono">{m.model}</span><span className="ins-table-sub">{m.provider}</span></td>
+                          <td className="num">{m.calls}</td>
+                          <td className="num">{fmt(m.promptTokens)}</td>
+                          <td className="num">{fmt(m.completionTokens)}</td>
+                          <td className="num">{fmt(m.totalTokens)}</td>
+                          <td className="num">{money(m.costUsd)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section className="ins-card ins-usage-table-card">
+                <div className="ins-card-head">
+                  <div>
+                    <h2>最近调用</h2>
+                    <p>最近 {Math.min(data.recent.length, 20)} 条模型调用账本，按时间倒序。</p>
+                  </div>
+                </div>
+                <div className="ins-table-wrap">
+                  <table className="ins-table">
+                    <thead>
+                      <tr><th>时间</th><th>模型</th><th>来源</th><th>协议</th><th className="num">输入 / 输出</th><th className="num">缓存</th><th className="num">成本</th></tr>
+                    </thead>
+                    <tbody>
+                      {data.recent.slice(0, 20).map((r) => (
+                        <tr key={r.id}>
+                          <td className="mono ins-nowrap">{new Date(r.createdAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}</td>
+                          <td><span className="mono">{r.model}</span><span className="ins-table-sub">{r.provider}</span></td>
+                          <td>{SOURCE_LABEL[r.source] ?? r.source}</td>
+                          <td className="mono ins-table-dim">{r.protocol}</td>
+                          <td className="num">{fmt(r.promptTokens)} / {fmt(r.completionTokens)}</td>
+                          <td className="num">{r.cachedTokens ? fmt(r.cachedTokens) : '—'}</td>
+                          <td className="num">{r.priced ? money(r.costUsd) : <span className="ins-table-dim">未定价</span>}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

@@ -10,6 +10,8 @@ export interface ToolRunContext {
   skills?: Skill[];
   /** 任务编排运行时的回调；仅由 WorkflowOrchestrator 注入，普通对话/步骤调用不暴露编排工具。 */
   workflow?: WorkflowToolRuntime;
+  /** 长期记忆工具回调（跨会话记忆的检索与保存）。 */
+  memory?: MemoryToolRuntime;
 }
 
 export type WorkflowToolMode = 'chat' | 'plan' | 'step' | 'review';
@@ -30,6 +32,11 @@ export interface ToolExecutionResult {
   success: boolean;
   result?: string;
   error?: string;
+}
+
+export interface MemoryToolRuntime {
+  search: (args: any) => ToolExecutionResult;
+  save: (args: any) => ToolExecutionResult;
 }
 
 export interface FunctionToolDef {
@@ -684,6 +691,39 @@ export function builtinToolDefs(skills: Skill[]): FunctionToolDef[] {
         },
       },
     },
+    {
+      type: 'function',
+      function: {
+        name: 'memory_search',
+        description: '搜索跨会话长期记忆（用户偏好、项目约定、已确认决策、踩坑经验、重要事实）。当用户提到过去说过的偏好/约定，或需要确认项目背景时先检索，不要凭空假设。',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: '检索关键词或自然语言问题，例如"包管理器 偏好"、"部署 约定"' },
+            limit: { type: 'integer', description: '最多返回条数，默认 8，最大 20' },
+          },
+          required: ['query'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'memory_save',
+        description: '把值得跨会话长期保留的用户偏好、项目约定、已确认决策、踩坑经验或重要事实写入长期记忆。仅在确有长期价值时保存，不要记录一次性任务细节、临时文件内容或密钥/令牌。',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: '简短标题，脱离本对话也能看懂' },
+            content: { type: 'string', description: '自包含的记忆正文，不超过 180 字为宜' },
+            scope: { type: 'string', enum: ['user', 'project', 'reference'], description: 'user=用户长期偏好（跨项目）；project=本工作区项目约定；reference=参考资料。默认 user' },
+            category: { type: 'string', enum: ['preference', 'convention', 'decision', 'pitfall', 'fact', 'reference'], description: '记忆类别' },
+            tags: { type: 'array', items: { type: 'string' }, description: '可选标签' },
+          },
+          required: ['title', 'content'],
+        },
+      },
+    },
   ];
   if (skills.length > 0) {
     defs.push({
@@ -712,6 +752,8 @@ export function isBuiltinToolName(name: string): boolean {
     'exec_command',
     'fetch_url',
     'load_skill',
+    'memory_search',
+    'memory_save',
     'submit_plan',
     'report_review',
     'save_artifact',
@@ -832,6 +874,12 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
         return await doFetchUrl(args, ctx);
       case 'load_skill':
         return doLoadSkill(args, ctx);
+      case 'memory_search':
+        if (!ctx.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
+        return ctx.memory.search(args);
+      case 'memory_save':
+        if (!ctx.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
+        return ctx.memory.save(args);
       default:
         return { success: false, error: `未知工具：${name}` };
     }

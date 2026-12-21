@@ -1,6 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   Bot,
+  Brain,
+  ChartNoAxesColumn,
   Inbox,
   Cpu,
   MessageSquare,
@@ -34,6 +36,8 @@ const NAV_ITEMS: NavItem[] = [
   { name: 'skills', label: 'Skills', hint: '技能目录与全局开关', icon: <Sparkles size={17} /> },
   { name: 'mcp', label: 'MCP', hint: 'MCP 服务托管与日志', icon: <Plug size={17} /> },
   { name: 'settings', label: '设置', hint: '自动化权限、外观与高级选项', icon: <Settings size={17} /> },
+  { name: 'memory', label: '记忆', hint: '长期记忆库：团队约定、决策与踩坑经验', icon: <Brain size={17} /> },
+  { name: 'usage', label: '用量', hint: '模型调用账本、token 消耗与成本估算', icon: <ChartNoAxesColumn size={17} /> },
 ];
 
 export interface AppShellProps {
@@ -69,13 +73,13 @@ export function AppShell({ routeName, children }: AppShellProps) {
   return (
     <div className="app-shell">
       <aside className="app-sidebar" aria-label="主导航">
-        <button type="button" className="brand" onClick={() => navigate('/chat')} title="StarUp 2.1">
+        <button type="button" className="brand" onClick={() => navigate('/chat')} title="StarUp 2.2">
           <span className="brand-mark" aria-hidden="true">
             <Sparkles size={17} strokeWidth={2.2} />
           </span>
           <span className="brand-text">
             <span className="brand-name">StarUp</span>
-            <span className="brand-sub">2.1 · CONSOLE</span>
+            <span className="brand-sub">2.2 · CONSOLE</span>
           </span>
         </button>
 
@@ -85,7 +89,11 @@ export function AppShell({ routeName, children }: AppShellProps) {
             <NavButton key={item.name} item={item} active={routeName === item.name || (item.name === 'board' && routeName === 'tasks')} badge={item.name === 'inbox' ? inboxCount : 0} />
           ))}
           <div className="nav-section-label">编排</div>
-          {NAV_ITEMS.slice(3).map((item) => (
+          {NAV_ITEMS.slice(3, 8).map((item) => (
+            <NavButton key={item.name} item={item} active={routeName === item.name} />
+          ))}
+          <div className="nav-section-label">洞察</div>
+          {NAV_ITEMS.slice(8).map((item) => (
             <NavButton key={item.name} item={item} active={routeName === item.name} />
           ))}
         </nav>
@@ -108,7 +116,7 @@ export function AppShell({ routeName, children }: AppShellProps) {
             <span className="local-dot" aria-hidden="true" />
             <span>本机单用户</span>
             <span className="meta-sep">·</span>
-            <span className="mono">v2.1</span>
+            <span className="mono">v2.2</span>
           </div>
         </div>
       </aside>

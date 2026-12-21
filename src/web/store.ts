@@ -28,15 +28,45 @@ import {
   TaskInstruction,
   TaskPlan,
   PlanRevision,
+  CompactionRecord,
+  MemoryCategory,
+  MemoryRecord,
+  MemoryScope,
+  ProviderProtocol,
   TaskRun,
   TaskStatus,
   UiMessage,
   UiToolCall,
   WorkflowRunKind,
+  UsageRecord,
   WebProviderKind,
   Workspace,
   WorktreeRecord,
 } from './types';
+
+export interface StoredSessionContext {
+  sessionId: string;
+  summary: string;
+  summaryTokens: number;
+  cutoffMessageId: string | null;
+  cutoffPosition: number;
+  compactions: number;
+  tokensSaved: number;
+  lastModel: string;
+  updatedAt: number;
+}
+
+export interface StoredCompaction extends CompactionRecord {
+  summary: string;
+}
+
+export interface StoredUsage extends UsageRecord {
+  priced: boolean;
+}
+
+export interface UsageInsert extends Omit<StoredUsage, 'priced'> {
+  priced?: boolean;
+}
 
 export interface MessageInput {
   role: 'user' | 'assistant' | 'error';
@@ -119,6 +149,8 @@ export class WebStore {
         provider TEXT NOT NULL,
         base_url TEXT NOT NULL DEFAULT '',
         api_key TEXT NOT NULL DEFAULT '',
+        protocol TEXT NOT NULL DEFAULT 'openai',
+        requires_api_key INTEGER NOT NULL DEFAULT 1,
         models TEXT NOT NULL DEFAULT '[]',
         default_model TEXT NOT NULL DEFAULT '',
         temperature REAL NOT NULL DEFAULT 0.7,
@@ -379,6 +411,76 @@ export class WebStore {
       );
       CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status, created_at);
       CREATE INDEX IF NOT EXISTS idx_approvals_session ON approvals(session_id, created_at);
+      CREATE TABLE IF NOT EXISTS session_contexts (
+        session_id TEXT PRIMARY KEY,
+        summary TEXT NOT NULL DEFAULT '',
+        summary_tokens INTEGER NOT NULL DEFAULT 0,
+        cutoff_message_id TEXT,
+        cutoff_position INTEGER NOT NULL DEFAULT 0,
+        compactions INTEGER NOT NULL DEFAULT 0,
+        tokens_saved INTEGER NOT NULL DEFAULT 0,
+        last_model TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS compactions (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'manual',
+        model TEXT NOT NULL DEFAULT '',
+        tokens_before INTEGER NOT NULL DEFAULT 0,
+        tokens_after INTEGER NOT NULL DEFAULT 0,
+        saved_tokens INTEGER NOT NULL DEFAULT 0,
+        summarized_messages INTEGER NOT NULL DEFAULT 0,
+        kept_messages INTEGER NOT NULL DEFAULT 0,
+        summary TEXT NOT NULL DEFAULT '',
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_compactions_session ON compactions(session_id, created_at);
+      CREATE TABLE IF NOT EXISTS model_usage (
+        id TEXT PRIMARY KEY,
+        session_id TEXT,
+        run_id TEXT,
+        task_id TEXT,
+        agent_id TEXT,
+        config_id TEXT,
+        provider TEXT NOT NULL DEFAULT '',
+        model TEXT NOT NULL DEFAULT '',
+        protocol TEXT NOT NULL DEFAULT 'openai',
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        completion_tokens INTEGER NOT NULL DEFAULT 0,
+        total_tokens INTEGER NOT NULL DEFAULT 0,
+        cached_tokens INTEGER NOT NULL DEFAULT 0,
+        reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
+        priced INTEGER NOT NULL DEFAULT 0,
+        source TEXT NOT NULL DEFAULT 'chat',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_model_usage_created ON model_usage(created_at);
+      CREATE INDEX IF NOT EXISTS idx_model_usage_session ON model_usage(session_id, created_at);
+      CREATE TABLE IF NOT EXISTS memories (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        scope TEXT NOT NULL DEFAULT 'user',
+        category TEXT NOT NULL DEFAULT 'fact',
+        tags TEXT NOT NULL DEFAULT '[]',
+        pinned INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        source TEXT NOT NULL DEFAULT 'manual',
+        confidence REAL NOT NULL DEFAULT 1,
+        session_id TEXT,
+        workspace_id TEXT,
+        agent_id TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        last_used_at INTEGER,
+        use_count INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope, enabled, updated_at);
+      CREATE INDEX IF NOT EXISTS idx_memories_session ON memories(session_id);
+      CREATE INDEX IF NOT EXISTS idx_memories_workspace ON memories(workspace_id);
     `);
     // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
     const skillColumns = this.db.prepare('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
@@ -398,6 +500,17 @@ export class WebStore {
     this.ensureColumn('task_plans', 'approved_at', 'INTEGER');
     this.ensureColumn('task_plans', 'accepted_at', 'INTEGER');
     this.ensureColumn('task_plans', 'rework_count', 'INTEGER NOT NULL DEFAULT 0');
+    // 2.2：供应商协议（OpenAI 兼容 / Anthropic / Gemini / Ollama 原生）。
+    this.ensureColumn('provider_configs', 'protocol', "TEXT NOT NULL DEFAULT 'openai'");
+    this.ensureColumn('provider_configs', 'requires_api_key', 'INTEGER NOT NULL DEFAULT 1');
+    if (!this.getSetting('migration_2_2_provider_protocol')) {
+      this.db.exec(`
+        UPDATE provider_configs SET protocol = 'anthropic' WHERE provider = 'anthropic' AND protocol = 'openai';
+        UPDATE provider_configs SET protocol = 'gemini' WHERE provider IN ('google', 'gemini') AND protocol = 'openai';
+        UPDATE provider_configs SET requires_api_key = 0 WHERE provider IN ('ollama', 'lmstudio', 'vllm', 'llamacpp', 'sglang', 'localai', 'jan', 'litellm-proxy', 'litellm', 'one-api', 'github-copilot', 'openai-compatible');
+      `);
+      this.setSetting('migration_2_2_provider_protocol', String(Date.now()));
+    }
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_sessions_board ON sessions(board_id);
       CREATE INDEX IF NOT EXISTS idx_sessions_parent_task ON sessions(parent_task_id);
@@ -455,6 +568,8 @@ export class WebStore {
       id: row.id,
       name: row.name,
       provider: row.provider as WebProviderKind,
+      protocol: ((row.protocol as ProviderProtocol) || 'openai') as ProviderProtocol,
+      requiresApiKey: row.requires_api_key === undefined || row.requires_api_key === null ? true : !!row.requires_api_key,
       baseUrl: row.base_url,
       apiKey: row.api_key,
       models: parseJson<ModelRef[]>(row.models, []),
@@ -479,11 +594,12 @@ export class WebStore {
   insertProvider(rec: ProviderRecord): void {
     this.db
       .prepare(
-        `INSERT INTO provider_configs (id, name, provider, base_url, api_key, models, default_model, temperature, max_tokens, created_at, updated_at)
-         VALUES (@id, @name, @provider, @baseUrl, @apiKey, @models, @defaultModel, @temperature, @maxTokens, @createdAt, @updatedAt)`
+        `INSERT INTO provider_configs (id, name, provider, protocol, requires_api_key, base_url, api_key, models, default_model, temperature, max_tokens, created_at, updated_at)
+         VALUES (@id, @name, @provider, @protocol, @requiresApiKey, @baseUrl, @apiKey, @models, @defaultModel, @temperature, @maxTokens, @createdAt, @updatedAt)`
       )
       .run({
         ...rec,
+        requiresApiKey: rec.requiresApiKey ? 1 : 0,
         models: JSON.stringify(rec.models),
       });
   }
@@ -491,10 +607,10 @@ export class WebStore {
   updateProvider(rec: ProviderRecord): void {
     this.db
       .prepare(
-        `UPDATE provider_configs SET name=@name, provider=@provider, base_url=@baseUrl, api_key=@apiKey, models=@models,
+        `UPDATE provider_configs SET name=@name, provider=@provider, protocol=@protocol, requires_api_key=@requiresApiKey, base_url=@baseUrl, api_key=@apiKey, models=@models,
            default_model=@defaultModel, temperature=@temperature, max_tokens=@maxTokens, updated_at=@updatedAt WHERE id=@id`
       )
-      .run({ ...rec, models: JSON.stringify(rec.models) });
+      .run({ ...rec, requiresApiKey: rec.requiresApiKey ? 1 : 0, models: JSON.stringify(rec.models) });
   }
 
   deleteProvider(id: string): void {
@@ -1043,6 +1159,9 @@ export class WebStore {
         for (const c of children) {
           this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(c.id);
           this.db.prepare('DELETE FROM task_status_history WHERE session_id = ?').run(c.id);
+          this.db.prepare('DELETE FROM session_contexts WHERE session_id = ?').run(c.id);
+          this.db.prepare('DELETE FROM compactions WHERE session_id = ?').run(c.id);
+          this.db.prepare('DELETE FROM model_usage WHERE session_id = ?').run(c.id);
           this.db.prepare('DELETE FROM sessions WHERE id = ?').run(c.id);
         }
         this.db.prepare('DELETE FROM task_plans WHERE task_id = ?').run(id);
@@ -1056,6 +1175,10 @@ export class WebStore {
       }
       this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(id);
       this.db.prepare('DELETE FROM task_status_history WHERE session_id = ?').run(id);
+      this.db.prepare('DELETE FROM session_contexts WHERE session_id = ?').run(id);
+      this.db.prepare('DELETE FROM compactions WHERE session_id = ?').run(id);
+      this.db.prepare('DELETE FROM model_usage WHERE session_id = ?').run(id);
+      this.db.prepare("DELETE FROM memories WHERE scope = 'session' AND session_id = ?").run(id);
       this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
     });
     tx();
@@ -1742,6 +1865,284 @@ export class WebStore {
       return this.getSessionRow(id);
     });
     return tx();
+  }
+
+  // ------------------------------------------------------------------ 2.2 上下文压缩
+  getSessionContext(sessionId: string): StoredSessionContext | null {
+    const row = this.db.prepare('SELECT * FROM session_contexts WHERE session_id = ?').get(sessionId) as any;
+    if (!row) return null;
+    return {
+      sessionId: row.session_id,
+      summary: row.summary ?? '',
+      summaryTokens: Number(row.summary_tokens) || 0,
+      cutoffMessageId: row.cutoff_message_id ?? null,
+      cutoffPosition: Number(row.cutoff_position) || 0,
+      compactions: Number(row.compactions) || 0,
+      tokensSaved: Number(row.tokens_saved) || 0,
+      lastModel: row.last_model ?? '',
+      updatedAt: Number(row.updated_at) || 0,
+    };
+  }
+
+  listSessionContexts(): StoredSessionContext[] {
+    const rows = this.db.prepare('SELECT * FROM session_contexts ORDER BY updated_at DESC').all() as any[];
+    return rows.map((row) => ({
+      sessionId: row.session_id,
+      summary: row.summary ?? '',
+      summaryTokens: Number(row.summary_tokens) || 0,
+      cutoffMessageId: row.cutoff_message_id ?? null,
+      cutoffPosition: Number(row.cutoff_position) || 0,
+      compactions: Number(row.compactions) || 0,
+      tokensSaved: Number(row.tokens_saved) || 0,
+      lastModel: row.last_model ?? '',
+      updatedAt: Number(row.updated_at) || 0,
+    }));
+  }
+
+  upsertSessionContext(sessionId: string, patch: Partial<Omit<StoredSessionContext, 'sessionId'>>): StoredSessionContext {
+    const cur = this.getSessionContext(sessionId);
+    const next: StoredSessionContext = {
+      sessionId,
+      summary: patch.summary ?? cur?.summary ?? '',
+      summaryTokens: patch.summaryTokens ?? cur?.summaryTokens ?? 0,
+      cutoffMessageId: patch.cutoffMessageId !== undefined ? patch.cutoffMessageId : cur?.cutoffMessageId ?? null,
+      cutoffPosition: patch.cutoffPosition ?? cur?.cutoffPosition ?? 0,
+      compactions: patch.compactions ?? cur?.compactions ?? 0,
+      tokensSaved: patch.tokensSaved ?? cur?.tokensSaved ?? 0,
+      lastModel: patch.lastModel ?? cur?.lastModel ?? '',
+      updatedAt: patch.updatedAt ?? Date.now(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO session_contexts (session_id, summary, summary_tokens, cutoff_message_id, cutoff_position, compactions, tokens_saved, last_model, updated_at)
+         VALUES (@sessionId, @summary, @summaryTokens, @cutoffMessageId, @cutoffPosition, @compactions, @tokensSaved, @lastModel, @updatedAt)
+         ON CONFLICT(session_id) DO UPDATE SET summary=excluded.summary, summary_tokens=excluded.summary_tokens,
+           cutoff_message_id=excluded.cutoff_message_id, cutoff_position=excluded.cutoff_position,
+           compactions=excluded.compactions, tokens_saved=excluded.tokens_saved, last_model=excluded.last_model, updated_at=excluded.updated_at`
+      )
+      .run(next);
+    return next;
+  }
+
+  deleteSessionContext(sessionId: string): void {
+    this.db.prepare('DELETE FROM session_contexts WHERE session_id = ?').run(sessionId);
+  }
+
+  insertCompaction(rec: StoredCompaction): void {
+    this.db
+      .prepare(
+        `INSERT INTO compactions (id, session_id, mode, model, tokens_before, tokens_after, saved_tokens, summarized_messages, kept_messages, summary, duration_ms, created_at)
+         VALUES (@id, @sessionId, @mode, @model, @tokensBefore, @tokensAfter, @savedTokens, @summarizedMessages, @keptMessages, @summary, @durationMs, @createdAt)`
+      )
+      .run(rec);
+  }
+
+  listCompactions(sessionId: string, limit = 50): StoredCompaction[] {
+    const rows = this.db
+      .prepare('SELECT * FROM compactions WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
+      .all(sessionId, Math.min(Math.max(limit, 1), 500)) as any[];
+    return rows.map((row) => ({
+      id: row.id,
+      sessionId: row.session_id,
+      mode: row.mode,
+      model: row.model,
+      tokensBefore: Number(row.tokens_before) || 0,
+      tokensAfter: Number(row.tokens_after) || 0,
+      savedTokens: Number(row.saved_tokens) || 0,
+      summarizedMessages: Number(row.summarized_messages) || 0,
+      keptMessages: Number(row.kept_messages) || 0,
+      summary: row.summary ?? '',
+      durationMs: Number(row.duration_ms) || 0,
+      createdAt: Number(row.created_at) || 0,
+    }));
+  }
+
+  // ------------------------------------------------------------------ 2.2 用量账本
+  insertUsage(rec: UsageInsert): void {
+    this.db
+      .prepare(
+        `INSERT INTO model_usage (id, session_id, run_id, task_id, agent_id, config_id, provider, model, protocol, prompt_tokens, completion_tokens, total_tokens, cached_tokens, reasoning_tokens, cost_usd, priced, source, created_at)
+         VALUES (@id, @sessionId, @runId, @taskId, @agentId, @configId, @provider, @model, @protocol, @promptTokens, @completionTokens, @totalTokens, @cachedTokens, @reasoningTokens, @costUsd, @priced, @source, @createdAt)`
+      )
+      .run({
+        ...rec,
+        sessionId: rec.sessionId ?? null,
+        runId: rec.runId ?? null,
+        taskId: rec.taskId ?? null,
+        agentId: rec.agentId ?? null,
+        configId: rec.configId ?? null,
+        priced: rec.priced ? 1 : 0,
+      });
+  }
+
+  private usageRow(row: any): StoredUsage {
+    return {
+      id: row.id,
+      sessionId: row.session_id ?? null,
+      runId: row.run_id ?? null,
+      taskId: row.task_id ?? null,
+      agentId: row.agent_id ?? null,
+      configId: row.config_id ?? null,
+      provider: row.provider ?? '',
+      model: row.model ?? '',
+      protocol: row.protocol ?? 'openai',
+      promptTokens: Number(row.prompt_tokens) || 0,
+      completionTokens: Number(row.completion_tokens) || 0,
+      totalTokens: Number(row.total_tokens) || 0,
+      cachedTokens: Number(row.cached_tokens) || 0,
+      reasoningTokens: Number(row.reasoning_tokens) || 0,
+      costUsd: Number(row.cost_usd) || 0,
+      priced: !!row.priced,
+      source: row.source ?? 'chat',
+      createdAt: Number(row.created_at) || 0,
+    };
+  }
+
+  listUsageSince(since: number, limit = 20000): StoredUsage[] {
+    const rows = this.db.prepare('SELECT * FROM model_usage WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?').all(since, limit) as any[];
+    return rows.map((r) => this.usageRow(r));
+  }
+
+  listRecentUsage(limit = 30): StoredUsage[] {
+    const rows = this.db.prepare('SELECT * FROM model_usage ORDER BY created_at DESC, rowid DESC LIMIT ?').all(limit) as any[];
+    return rows.map((r) => this.usageRow(r));
+  }
+
+  // ------------------------------------------------------------------ 2.2 长期记忆
+  private memoryRow(row: any): MemoryRecord {
+    return {
+      id: row.id,
+      title: row.title,
+      content: row.content,
+      scope: (row.scope || 'user') as MemoryScope,
+      category: (row.category || 'fact') as MemoryCategory,
+      tags: parseJson<string[]>(row.tags, []),
+      pinned: !!row.pinned,
+      enabled: !!row.enabled,
+      source: row.source || 'manual',
+      confidence: Number(row.confidence ?? 1),
+      sessionId: row.session_id ?? null,
+      workspaceId: row.workspace_id ?? null,
+      agentId: row.agent_id ?? null,
+      createdAt: Number(row.created_at) || 0,
+      updatedAt: Number(row.updated_at) || 0,
+      lastUsedAt: row.last_used_at == null ? null : Number(row.last_used_at),
+      useCount: Number(row.use_count) || 0,
+    };
+  }
+
+  listMemories(
+    filter: { scope?: MemoryScope; category?: string; enabled?: boolean; sessionId?: string; workspaceId?: string; agentId?: string; q?: string; limit?: number } = {}
+  ): MemoryRecord[] {
+    const where: string[] = [];
+    const params: any[] = [];
+    if (filter.scope) {
+      where.push('scope = ?');
+      params.push(filter.scope);
+    }
+    if (filter.category) {
+      where.push('category = ?');
+      params.push(filter.category);
+    }
+    if (filter.enabled !== undefined) {
+      where.push('enabled = ?');
+      params.push(filter.enabled ? 1 : 0);
+    }
+    if (filter.sessionId) {
+      where.push('session_id = ?');
+      params.push(filter.sessionId);
+    }
+    if (filter.workspaceId) {
+      where.push('workspace_id = ?');
+      params.push(filter.workspaceId);
+    }
+    if (filter.agentId) {
+      where.push('agent_id = ?');
+      params.push(filter.agentId);
+    }
+    if (filter.q) {
+      where.push('(title LIKE ? OR content LIKE ? OR tags LIKE ?)');
+      const like = `%${filter.q}%`;
+      params.push(like, like, like);
+    }
+    const limit = Math.min(Math.max(filter.limit ?? 500, 1), 2000);
+    const rows = this.db
+      .prepare(`SELECT * FROM memories ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY pinned DESC, updated_at DESC, rowid DESC LIMIT ?`)
+      .all(...params, limit) as any[];
+    return rows.map((r) => this.memoryRow(r));
+  }
+
+  getMemory(id: string): MemoryRecord | null {
+    const row = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as any;
+    return row ? this.memoryRow(row) : null;
+  }
+
+  insertMemory(rec: MemoryRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO memories (id, title, content, scope, category, tags, pinned, enabled, source, confidence, session_id, workspace_id, agent_id, created_at, updated_at, last_used_at, use_count)
+         VALUES (@id, @title, @content, @scope, @category, @tags, @pinned, @enabled, @source, @confidence, @sessionId, @workspaceId, @agentId, @createdAt, @updatedAt, @lastUsedAt, @useCount)`
+      )
+      .run({
+        ...rec,
+        tags: JSON.stringify(rec.tags ?? []),
+        pinned: rec.pinned ? 1 : 0,
+        enabled: rec.enabled ? 1 : 0,
+        sessionId: rec.sessionId ?? null,
+        workspaceId: rec.workspaceId ?? null,
+        agentId: rec.agentId ?? null,
+        lastUsedAt: rec.lastUsedAt ?? null,
+      });
+  }
+
+  updateMemory(
+    id: string,
+    patch: Partial<Pick<MemoryRecord, 'title' | 'content' | 'scope' | 'category' | 'tags' | 'pinned' | 'enabled' | 'confidence' | 'sessionId' | 'workspaceId' | 'agentId' | 'lastUsedAt' | 'useCount'>> & { updatedAt?: number }
+  ): MemoryRecord | null {
+    const cur = this.getMemory(id);
+    if (!cur) return null;
+    const next: MemoryRecord = {
+      ...cur,
+      ...patch,
+      tags: patch.tags ?? cur.tags,
+      updatedAt: patch.updatedAt ?? Date.now(),
+    };
+    this.db
+      .prepare(
+        `UPDATE memories SET title=@title, content=@content, scope=@scope, category=@category, tags=@tags, pinned=@pinned, enabled=@enabled,
+           confidence=@confidence, session_id=@sessionId, workspace_id=@workspaceId, agent_id=@agentId, updated_at=@updatedAt, last_used_at=@lastUsedAt, use_count=@useCount WHERE id=@id`
+      )
+      .run({
+        id,
+        title: next.title,
+        content: next.content,
+        scope: next.scope,
+        category: next.category,
+        tags: JSON.stringify(next.tags ?? []),
+        pinned: next.pinned ? 1 : 0,
+        enabled: next.enabled ? 1 : 0,
+        confidence: next.confidence,
+        sessionId: next.sessionId ?? null,
+        workspaceId: next.workspaceId ?? null,
+        agentId: next.agentId ?? null,
+        updatedAt: next.updatedAt,
+        lastUsedAt: next.lastUsedAt ?? null,
+        useCount: next.useCount,
+      });
+    return this.getMemory(id);
+  }
+
+  deleteMemory(id: string): void {
+    this.db.prepare('DELETE FROM memories WHERE id = ?').run(id);
+  }
+
+  touchMemories(ids: string[], now = Date.now()): void {
+    if (!ids.length) return;
+    const stmt = this.db.prepare('UPDATE memories SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?');
+    const tx = this.db.transaction(() => {
+      for (const id of ids) stmt.run(now, id);
+    });
+    tx();
   }
 }
 

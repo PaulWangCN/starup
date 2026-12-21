@@ -13,6 +13,8 @@ const AgentsPage = lazy(() => import('./pages/AgentsPage').then((m) => ({ defaul
 const ModelsPage = lazy(() => import('./pages/ModelsPage').then((m) => ({ default: m.ModelsPage })));
 const SkillsPage = lazy(() => import('./pages/SkillsPage').then((m) => ({ default: m.SkillsPage })));
 const McpPage = lazy(() => import('./pages/McpPage').then((m) => ({ default: m.McpPage })));
+const MemoryPage = lazy(() => import('./pages/MemoryPage').then((m) => ({ default: m.MemoryPage })));
+const UsagePage = lazy(() => import('./pages/UsagePage').then((m) => ({ default: m.UsagePage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
 const PAGE_TITLES: Record<RouteName, string> = {
@@ -24,6 +26,8 @@ const PAGE_TITLES: Record<RouteName, string> = {
   models: '模型',
   skills: 'Skills',
   mcp: 'MCP',
+  memory: '记忆',
+  usage: '用量',
   settings: '设置',
 };
 
@@ -46,7 +50,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    document.title = `${PAGE_TITLES[route.name]} · StarUp 2.1`;
+    document.title = `${PAGE_TITLES[route.name]} · StarUp 2.2`;
   }, [route.name]);
 
   return (
@@ -62,6 +66,8 @@ export function App() {
             {route.name === 'models' && <ModelsPage />}
             {route.name === 'skills' && <SkillsPage />}
             {route.name === 'mcp' && <McpPage />}
+            {route.name === 'memory' && <MemoryPage />}
+            {route.name === 'usage' && <UsagePage />}
             {route.name === 'settings' && <SettingsPage />}
           </Suspense>
         </AppShell>

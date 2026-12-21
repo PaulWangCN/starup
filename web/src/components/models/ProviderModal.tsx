@@ -1,13 +1,12 @@
-import { useEffect, useState } from 'react';
-import { ChevronDown, Eye, EyeOff, Plus, RefreshCw, Star, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, Eye, EyeOff, Plus, RefreshCw, Search, Star, X } from 'lucide-react';
 import { api, errMsg, type ProviderPayload } from '../../api';
-import type { ProviderConfig, ProviderKind } from '../../types';
-import { PROVIDER_DEFAULT_BASE_URL, mergeModels, providerLabel } from '../../lib/format';
+import type { ModelRef, ProviderCatalogView, ProviderConfig, ProviderPreset, ProviderProtocol } from '../../types';
+import { providerLabel } from '../../lib/format';
 import { useToast } from '../ToastProvider';
 import { Badge, Button, Field, IconButton, Input, Modal, Select } from '../ui';
-import { cx } from '../../lib/cx';
 
-type ModelDraft = { id: string; name?: string };
+type ModelDraft = ModelRef;
 
 export interface ProviderModalProps {
   open: boolean;
@@ -18,20 +17,19 @@ export interface ProviderModalProps {
   onSaved: (provider: ProviderConfig, created: boolean, apiKeyEntered: string) => void;
 }
 
-const KIND_OPTIONS: ProviderKind[] = ['deepseek', 'opencode-go'];
-
-const DEFAULT_KEY_HINT: Record<ProviderKind, string> = {
-  deepseek: 'DeepSeek 开放平台的 API Key（sk- 开头），用于调用 DeepSeek 对话模型',
-  'opencode-go': 'OpenCode Go 的 API Key，用于调用其提供的 OpenAI 兼容推理服务',
-};
-
 export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModalProps) {
   const toast = useToast();
   const isEdit = !!provider;
 
+  const [catalog, setCatalog] = useState<ProviderCatalogView | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [category, setCategory] = useState<string>('all');
+  const [presetQuery, setPresetQuery] = useState('');
+
   const [name, setName] = useState('');
-  const [kind, setKind] = useState<ProviderKind>('deepseek');
-  const [baseUrl, setBaseUrl] = useState(PROVIDER_DEFAULT_BASE_URL.deepseek);
+  const [kind, setKind] = useState<string>('deepseek');
+  const [protocol, setProtocol] = useState<ProviderProtocol>('openai');
+  const [baseUrl, setBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [models, setModels] = useState<ModelDraft[]>([]);
@@ -42,19 +40,30 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [nameError, setNameError] = useState<string | undefined>();
+  const [urlError, setUrlError] = useState<string | undefined>();
   const [tempError, setTempError] = useState<string | undefined>();
   const [maxError, setMaxError] = useState<string | undefined>();
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [fetching, setFetching] = useState(false);
 
-  // 打开时初始化
+  const presets = catalog?.presets ?? [];
+  const preset: ProviderPreset | undefined = useMemo(
+    () => presets.find((p) => p.id === kind),
+    [presets, kind],
+  );
+  const requiresKey = preset ? preset.requiresApiKey : (provider?.requiresApiKey ?? !['ollama', 'lmstudio', 'vllm', 'llamacpp', 'localai'].includes(kind));
+  const categories = catalog?.categories ?? [];
+  const protocols = catalog?.protocols ?? [];
+
+  // 打开时初始化并加载模型目录
   useEffect(() => {
     if (!open) return;
     if (provider) {
       setName(provider.name);
       setKind(provider.provider);
-      setBaseUrl(provider.baseUrl || PROVIDER_DEFAULT_BASE_URL[provider.provider]);
+      setProtocol(provider.protocol || 'openai');
+      setBaseUrl(provider.baseUrl || '');
       setApiKey('');
       setShowKey(false);
       setModels(provider.models.map((m) => ({ ...m })));
@@ -63,11 +72,14 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
         provider.temperature === undefined || provider.temperature === null ? '' : String(provider.temperature),
       );
       setMaxTokens(provider.maxTokens === undefined || provider.maxTokens === null ? '' : String(provider.maxTokens));
+      setCategory('all');
+      setPresetQuery('');
+      setAdvancedOpen(false);
+    } else if (preset) {
+      applyPreset(preset, true);
       setAdvancedOpen(false);
     } else {
       setName('');
-      setKind('deepseek');
-      setBaseUrl(PROVIDER_DEFAULT_BASE_URL.deepseek);
       setApiKey('');
       setShowKey(false);
       setModels([]);
@@ -78,21 +90,63 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
     }
     setNewModelId('');
     setNameError(undefined);
+    setUrlError(undefined);
     setTempError(undefined);
     setMaxError(undefined);
     setFormError(null);
     setSaving(false);
     setFetching(false);
+    setCatalogError(null);
+    if (!catalog) {
+      void api.getProviderCatalog()
+        .then((res) => setCatalog(res))
+        .catch((e) => setCatalogError(errMsg(e, '加载模型供应商目录失败')));
+    }
   }, [open, provider]);
 
-  const handleKindChange = (next: ProviderKind) => {
-    const prevDefault = PROVIDER_DEFAULT_BASE_URL[kind];
-    const current = baseUrl.trim().replace(/\/+$/, '');
-    if (!current || current === prevDefault.replace(/\/+$/, '')) {
-      setBaseUrl(PROVIDER_DEFAULT_BASE_URL[next]);
+  // 新建时等目录加载完成后自动选中默认供应商
+  useEffect(() => {
+    if (!open || provider || !catalog) return;
+    const first = catalog.presets.find((p) => p.id === 'deepseek') ?? catalog.presets[0];
+    if (first && !name && !baseUrl) applyPreset(first, true);
+  }, [open, provider, catalog]);
+
+  function applyPreset(next: ProviderPreset, resetName: boolean) {
+    setKind(next.id);
+    setProtocol(next.protocol);
+    setBaseUrl(next.baseUrl);
+    setModels(next.models.map((m) => ({ ...m })));
+    const first = next.models[0]?.id ?? '';
+    setDefaultModel(first);
+    if (resetName) setName(next.label);
+    setUrlError(undefined);
+  }
+
+  const handlePresetChange = (nextId: string) => {
+    const next = presets.find((p) => p.id === nextId);
+    if (!next) {
+      setKind(nextId);
+      return;
     }
-    setKind(next);
+    applyPreset(next, !isEdit || !name.trim() || name === preset?.label);
   };
+
+  const visiblePresets = useMemo(() => {
+    const q = presetQuery.trim().toLowerCase();
+    return presets.filter((p) => {
+      if (category !== 'all' && p.category !== category) return false;
+      if (!q) return true;
+      return (
+        p.id.toLowerCase().includes(q) ||
+        p.label.toLowerCase().includes(q) ||
+        providerLabel(p.id).toLowerCase().includes(q) ||
+        p.models.some((m) => m.id.toLowerCase().includes(q))
+      );
+    });
+  }, [presets, category, presetQuery]);
+
+  const activePreset = preset ?? presets.find((p) => p.id === kind);
+  const editingUnknown = isEdit && !activePreset;
 
   const addModel = () => {
     const id = newModelId.trim();
@@ -115,303 +169,299 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
     }
   };
 
-  const handleDefaultModelChange = (value: string) => {
-    if (value && !models.some((m) => m.id === value)) {
-      // 允许直接从输入框手输一个模型 ID 作为默认
-      const trimmed = value.trim();
-      if (trimmed) {
-        setModels((prev) => (prev.some((m) => m.id === trimmed) ? prev : [...prev, { id: trimmed }]));
-        setDefaultModel(trimmed);
-      }
-      return;
-    }
-    setDefaultModel(value);
+  const defaultModelDraft = models.find((m) => m.id === defaultModel);
+  const updateModelPrice = (field: 'inputPrice' | 'outputPrice' | 'cacheReadPrice', raw: string) => {
+    if (!defaultModel) return;
+    const value = raw.trim() === '' ? undefined : Number(raw);
+    setModels((prev) => prev.map((m) => (m.id === defaultModel ? { ...m, [field]: value } : m)));
   };
 
-  // 编辑已保存的配置：从厂家拉取模型并合并进当前表单（保存后生效）
   const fetchModels = async () => {
-    if (!provider || fetching) return;
+    if (!provider) return;
     setFetching(true);
+    setFormError(null);
     try {
-      const res = await api.fetchProviderModels(provider.id);
-      const merged = mergeModels(models, res.models);
-      setModels(merged);
-      if (!defaultModel || !merged.some((m) => m.id === defaultModel)) {
-        setDefaultModel(merged[0]?.id ?? '');
+      const res = await api.fetchProviderModels(provider.id, buildPayload(false));
+      const existing = new Set(models.map((m) => m.id));
+      const incoming = res.models.filter((m) => m.id && !existing.has(m.id));
+      if (!incoming.length) {
+        toast.info('远端没有发现新的模型');
+        return;
       }
-      toast.success(`已获取 ${res.models.length} 个模型，合并后共 ${merged.length} 个（保存后生效）`);
+      const next = [...models, ...incoming];
+      setModels(next);
+      if (!defaultModel || !next.some((m) => m.id === defaultModel)) setDefaultModel(next[0].id);
+      toast.success(`已从远端获取 ${incoming.length} 个新模型`);
     } catch (e) {
-      toast.error(errMsg(e, '获取可用模型失败'));
+      setFormError(errMsg(e, '获取模型列表失败'));
     } finally {
       setFetching(false);
     }
   };
 
-  const save = async () => {
-    if (saving) return;
-    const nextName = name.trim();
-    let hasError = false;
-    if (!nextName) {
-      setNameError('请输入配置名称');
-      hasError = true;
-    } else {
-      setNameError(undefined);
-    }
-
-    let tempValue: number | null = null;
-    const tempStr = temperature.trim();
-    if (tempStr) {
-      const t = Number(tempStr);
-      if (!Number.isFinite(t) || t < 0 || t > 2) {
-        setTempError('temperature 需为 0 ~ 2 之间的数字');
-        hasError = true;
-      } else {
-        tempValue = t;
-        setTempError(undefined);
-      }
-    } else {
-      setTempError(undefined);
-    }
-
-    let maxValue: number | null = null;
-    const maxStr = maxTokens.trim();
-    if (maxStr) {
-      const m = Number(maxStr);
-      if (!Number.isInteger(m) || m < 1) {
-        setMaxError('maxTokens 需为正整数');
-        hasError = true;
-      } else {
-        maxValue = m;
-        setMaxError(undefined);
-      }
-    } else {
-      setMaxError(undefined);
-    }
-
-    if (hasError) return;
-
-    // 确保默认模型在模型列表中
-    let finalDefault = defaultModel.trim();
-    let finalModels = models;
-    if (finalDefault && !finalModels.some((m) => m.id === finalDefault)) {
-      finalModels = [...finalModels, { id: finalDefault }];
-    }
-    if (!finalDefault && finalModels.length > 0) {
-      finalDefault = finalModels[0].id;
-    }
-
-    const key = apiKey.trim();
+  function buildPayload(validate: boolean): ProviderPayload {
     const payload: ProviderPayload = {
-      name: nextName,
+      name: name.trim(),
       provider: kind,
-      baseUrl: baseUrl.trim() || undefined,
-      models: finalModels,
-      ...(finalDefault || isEdit ? { defaultModel: finalDefault } : {}),
-      ...(tempValue !== null ? { temperature: tempValue } : {}),
-      ...(maxValue !== null ? { maxTokens: maxValue } : {}),
-      ...(key ? { apiKey: key } : {}),
+      protocol,
+      baseUrl: baseUrl.trim(),
+      models: models.map((m) => ({ ...m })),
+      defaultModel,
+      temperature: temperature.trim() === '' ? undefined : Number(temperature),
+      maxTokens: maxTokens.trim() === '' ? undefined : Number(maxTokens),
     };
+    if (apiKey.trim()) payload.apiKey = apiKey.trim();
+    if (validate) {
+      // 校验失败由 submit 处理
+    }
+    return payload;
+  }
 
+  const submit = async () => {
+    let bad = false;
+    if (!name.trim()) {
+      setNameError('请填写配置名称');
+      bad = true;
+    } else setNameError(undefined);
+    if (!baseUrl.trim() || !/^https?:\/\//i.test(baseUrl.trim())) {
+      setUrlError('请填写以 http:// 或 https:// 开头的接口地址');
+      bad = true;
+    } else setUrlError(undefined);
+    if (temperature.trim() !== '' && (Number.isNaN(Number(temperature)) || Number(temperature) < 0 || Number(temperature) > 2)) {
+      setTempError('temperature 需在 0 到 2 之间');
+      bad = true;
+    } else setTempError(undefined);
+    if (maxTokens.trim() !== '' && (!Number.isInteger(Number(maxTokens)) || Number(maxTokens) <= 0)) {
+      setMaxError('maxTokens 需为正整数');
+      bad = true;
+    } else setMaxError(undefined);
+    if (!models.length) {
+      setFormError('至少保留一个模型，可从预设自动带出或手动添加模型 ID');
+      bad = true;
+    }
+    if (!defaultModel || !models.some((m) => m.id === defaultModel)) {
+      setFormError('请选择一个默认模型');
+      bad = true;
+    }
+    if (models.some((m) =>
+      [m.inputPrice, m.outputPrice, m.cacheReadPrice].some((v) => v !== undefined && (!Number.isFinite(v) || v < 0 || v > 100_000)),
+    )) {
+      setFormError('参考价格需为 0 ~ 100000 之间的数字（单位：USD / 百万 tokens）');
+      bad = true;
+    }
+    if (requiresKey && !isEdit && !apiKey.trim()) {
+      // 无 Key 也允许保存配置，页面会以「未配置」提示；不阻塞保存
+    }
+    if (bad) return;
     setSaving(true);
     setFormError(null);
     try {
-      const res = provider ? await api.updateProvider(provider.id, payload) : await api.createProvider(payload);
-      toast.success(provider ? `已保存模型配置「${res.provider.name}」` : `已添加模型配置「${res.provider.name}」`);
-      onSaved(res.provider, !provider, key);
-      onClose();
+      const payload = buildPayload(true);
+      const res = isEdit
+        ? await api.updateProvider(provider.id, payload)
+        : await api.createProvider(payload);
+      onSaved(res.provider, !isEdit, apiKey.trim());
     } catch (e) {
-      const msg = errMsg(e, provider ? '保存模型配置失败' : '添加模型配置失败');
-      setFormError(msg);
-      toast.error(msg);
+      setFormError(errMsg(e, '保存模型配置失败'));
     } finally {
       setSaving(false);
     }
   };
 
-  const defaultSelectValue = models.some((m) => m.id === defaultModel) ? defaultModel : '';
-  const baseUrlPlaceholder = PROVIDER_DEFAULT_BASE_URL[kind];
-
   return (
     <Modal
       open={open}
-      onClose={() => {
-        if (!saving) onClose();
-      }}
-      title={isEdit ? '编辑模型配置' : '添加模型配置'}
-      subtitle={
-        isEdit
-          ? 'API Key 留空表示保持原 Key 不变；模型与默认模型修改后点击保存生效'
-          : '配置厂家、API Key 与模型列表；保存后可在卡片上测试连接、获取模型并设为全局默认'
-      }
-      width={580}
+      onClose={onClose}
+      title={isEdit ? '编辑模型配置' : '接入模型供应商'}
+      subtitle="支持 OpenAI 兼容、Anthropic Messages、Google Gemini 与 Ollama 四种协议；没有 Key 也可先保存配置。"
+      width={640}
       footer={
         <>
-          <Button variant="secondary" onClick={onClose} disabled={saving}>
-            取消
-          </Button>
-          <Button variant="primary" onClick={() => void save()} loading={saving}>
-            {isEdit ? '保存修改' : '添加配置'}
+          <Button onClick={onClose} disabled={saving}>取消</Button>
+          <Button variant="primary" onClick={() => void submit()} loading={saving}>
+            {isEdit ? '保存修改' : '保存配置'}
           </Button>
         </>
       }
-      ariaLabel={isEdit ? '编辑模型配置' : '添加模型配置'}
     >
-      <div className="form-stack">
+      <div className="form-stack provider-catalog-form">
+        {catalogError && <div className="inline-error">{catalogError}</div>}
         <div className="form-grid-2">
-          <Field label="名称" htmlFor="pv-name" required error={nameError}>
+          <Field label="供应商 / 平台" htmlFor="pm-preset" required>
+            <div className="provider-catalog-picker">
+              <div className="provider-cat-tabs" role="tablist" aria-label="供应商分类">
+                <button
+                  type="button"
+                  className={'provider-cat-tab' + (category === 'all' ? ' is-active' : '')}
+                  onClick={() => setCategory('all')}
+                >
+                  全部 <span>{presets.length}</span>
+                </button>
+                {categories.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={'provider-cat-tab' + (category === c.id ? ' is-active' : '')}
+                    onClick={() => setCategory(c.id)}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+              <div className="provider-preset-search">
+                <Search size={13} aria-hidden="true" />
+                <Input
+                  value={presetQuery}
+                  onChange={(e) => setPresetQuery(e.target.value)}
+                  placeholder="搜索平台或模型，例如 Kimi、GLM、qwen"
+                />
+              </div>
+              <Select
+                id="pm-preset"
+                value={visiblePresets.some((p) => p.id === kind) || editingUnknown ? kind : ''}
+                onChange={(e) => handlePresetChange(e.target.value)}
+              >
+                {editingUnknown && <option value={kind}>{providerLabel(kind)}（自定义）</option>}
+                {!visiblePresets.some((p) => p.id === kind) && !editingUnknown && (
+                  <option value="" disabled>请选择供应商</option>
+                )}
+                {visiblePresets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label} · {providerLabel(p.id)}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </Field>
+          <Field label="显示名称" htmlFor="pm-name" required error={nameError}>
             <Input
-              id="pv-name"
+              id="pm-name"
               value={name}
-              maxLength={60}
-              placeholder="例如：DeepSeek 主力"
+              onChange={(e) => setName(e.target.value)}
+              placeholder="例如：团队 DeepSeek"
               invalid={!!nameError}
-              data-autofocus
-              onChange={(e) => {
-                setName(e.target.value);
-                if (nameError) setNameError(undefined);
-              }}
             />
           </Field>
-          <Field label="厂家" htmlFor="pv-kind" required hint="决定默认 Base URL 与接口特性">
-            <Select id="pv-kind" value={kind} onChange={(e) => handleKindChange(e.target.value as ProviderKind)}>
-              {KIND_OPTIONS.map((k) => (
-                <option key={k} value={k}>
-                  {providerLabel(k)}
-                </option>
-              ))}
+        </div>
+
+        {activePreset && (
+          <div className="provider-preset-note">
+            <div className="provider-preset-note-head">
+              <Badge variant="outline">{providerLabel(activePreset.protocol)}</Badge>
+              {activePreset.tags?.map((t) => <span key={t} className="provider-tag">{t}</span>)}
+              {activePreset.keyUrl && (
+                <a href={activePreset.keyUrl} target="_blank" rel="noreferrer">获取 API Key ↗</a>
+              )}
+              {activePreset.docsUrl && (
+                <a href={activePreset.docsUrl} target="_blank" rel="noreferrer">接口文档 ↗</a>
+              )}
+            </div>
+            {activePreset.notes && <p>{activePreset.notes}</p>}
+          </div>
+        )}
+
+        <div className="form-grid-2">
+          <Field
+            label="接口协议"
+            htmlFor="pm-protocol"
+            hint={protocols.find((p) => p.id === protocol)?.description}
+          >
+            <Select id="pm-protocol" value={protocol} onChange={(e) => setProtocol(e.target.value as ProviderProtocol)}>
+              {protocols.length ? protocols.map((p) => (
+                <option key={p.id} value={p.id}>{p.label}</option>
+              )) : (
+                <>
+                  <option value="openai">OpenAI 兼容</option>
+                  <option value="anthropic">Anthropic Messages</option>
+                  <option value="gemini">Google Gemini</option>
+                  <option value="ollama">Ollama 原生</option>
+                </>
+              )}
             </Select>
+          </Field>
+          <Field label="Base URL" htmlFor="pm-url" required error={urlError} hint="包含版本路径，例如 https://api.example.com/v1">
+            <Input
+              id="pm-url"
+              className="mono"
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder="https://api.example.com/v1"
+              invalid={!!urlError}
+            />
           </Field>
         </div>
 
         <Field
           label="API Key"
-          htmlFor="pv-key"
+          htmlFor="pm-key"
           hint={
-            isEdit
-              ? '出于安全考虑不回显明文；留空表示保持原 Key 不变'
-              : DEFAULT_KEY_HINT[kind]
-          }
-          extra={
-            isEdit ? (
-              <Badge variant={provider?.hasApiKey ? 'success' : 'warn'} dot>
-                {provider?.hasApiKey ? provider.apiKeyMasked || '已保存 Key' : '尚未配置 Key'}
-              </Badge>
-            ) : undefined
+            isEdit && provider.hasApiKey
+              ? `已保存 ${provider.apiKeyMasked || '（已配置）'}，留空表示保持不变。`
+              : requiresKey
+                ? '也可以先留空保存配置，调用前再补充 Key。'
+                : '本地或免鉴权端点可留空。'
           }
         >
           <div className="input-with-btn">
             <Input
-              id="pv-key"
+              id="pm-key"
+              className="mono"
               type={showKey ? 'text' : 'password'}
-              mono
-              autoComplete="new-password"
-              spellCheck={false}
               value={apiKey}
-              placeholder={
-                isEdit
-                  ? provider?.hasApiKey
-                    ? `${provider.apiKeyMasked || '已保存'}（留空则不修改）`
-                    : '尚未配置，输入新的 API Key'
-                  : 'sk-…（可稍后补充，建议现在填写）'
-              }
               onChange={(e) => setApiKey(e.target.value)}
+              placeholder={isEdit && provider.hasApiKey ? provider.apiKeyMasked || '留空保持不变' : requiresKey ? 'sk-...' : '可留空'}
+              autoComplete="off"
             />
-            <IconButton
-              label={showKey ? '隐藏 API Key' : '显示 API Key'}
-              icon={showKey ? <EyeOff size={15} /> : <Eye size={15} />}
-              variant="ghost"
-              onClick={() => setShowKey((v) => !v)}
-            />
+            <IconButton label={showKey ? '隐藏 Key' : '显示 Key'} onClick={() => setShowKey((s) => !s)}>
+              {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
+            </IconButton>
           </div>
         </Field>
 
         <Field
-          label="Base URL"
-          htmlFor="pv-base"
-          hint={
-            baseUrl.trim() === baseUrlPlaceholder ? (
-              <>
-                厂家默认地址（OpenAI 兼容）；DeepSeek 也接受完整 <code className="mono">/chat/completions</code> 地址。
-              </>
-            ) : (
-              <>自定义 OpenAI 兼容地址；留空或改回 <code className="mono">{baseUrlPlaceholder}</code> 即使用厂家默认。</>
-            )
-          }
-        >
-          <Input
-            id="pv-base"
-            mono
-            spellCheck={false}
-            value={baseUrl}
-            placeholder={baseUrlPlaceholder}
-            onChange={(e) => setBaseUrl(e.target.value)}
-          />
-        </Field>
-
-        {/* 使用模型 */}
-        <Field
-          label="使用模型"
-          htmlFor="pv-default-model"
-          hint="会话与 Agent 未单独指定模型时使用这里的默认模型；也是「设为全局默认」时激活的模型"
+          label={`可用模型（${models.length}）`}
+          hint="点击模型可设为默认；也可手动添加预设之外的模型 ID。"
         >
           <div className="model-editor">
             <div className="model-editor-default">
-              <Select
-                id="pv-default-model"
-                value={defaultSelectValue}
-                onChange={(e) => handleDefaultModelChange(e.target.value)}
-              >
-                {models.length === 0 && <option value="">暂无模型（可在下方手输模型 ID）</option>}
-                {models.length > 0 && (
-                  <option value="" disabled>
-                    请选择默认模型…
-                  </option>
-                )}
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.id}
-                    {m.name && m.name !== m.id ? ` · ${m.name}` : ''}
-                  </option>
-                ))}
+              <span className="model-editor-default-label"><Star size={12} fill="currentColor" /> 默认模型</span>
+              <Select value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)}>
+                {!models.length && <option value="">尚无模型</option>}
+                {models.map((m) => <option key={m.id} value={m.id}>{m.id}{m.name ? `（${m.name}）` : ''}</option>)}
               </Select>
-              <span className="model-editor-default-label">
-                <Star size={12} aria-hidden="true" fill="currentColor" className="star-default-icon" /> 默认模型
-              </span>
             </div>
-
             {models.length > 0 && (
-              <div className="model-chips" aria-label="已添加的模型">
+              <div className="model-chips provider-model-chips">
                 {models.map((m) => (
-                  <span
-                    key={m.id}
-                    className={cx('model-chip', 'mono', m.id === defaultModel && 'is-default')}
-                    title={m.id === defaultModel ? `${m.id}（默认模型）` : m.name ? `${m.id} · ${m.name}` : m.id}
-                  >
-                    {m.id === defaultModel && (
-                      <Star size={11} aria-hidden="true" fill="currentColor" className="star-default-icon" />
+                  <span key={m.id} className={'model-chip' + (m.id === defaultModel ? ' is-default' : '')}>
+                    <button
+                      type="button"
+                      className="model-chip-star"
+                      title="设为默认模型"
+                      onClick={() => setDefaultModel(m.id)}
+                      aria-label={`将 ${m.id} 设为默认模型`}
+                    >
+                      <Star size={11} fill={m.id === defaultModel ? 'currentColor' : 'none'} />
+                    </button>
+                    <span className="model-chip-text mono">{m.id}</span>
+                    {typeof m.contextWindow === 'number' && (
+                      <span className="model-chip-meta">{Math.round(m.contextWindow / 1000)}K</span>
                     )}
-                    <span className="model-chip-text">{m.id}</span>
                     <button
                       type="button"
                       className="model-chip-remove"
-                      aria-label={`移除模型 ${m.id}`}
-                      title="移除模型"
                       onClick={() => removeModel(m.id)}
+                      aria-label={`移除模型 ${m.id}`}
                     >
-                      <X size={12} aria-hidden="true" />
+                      <X size={11} />
                     </button>
                   </span>
                 ))}
               </div>
             )}
-
             <div className="model-add-row">
               <Input
-                mono
-                spellCheck={false}
                 value={newModelId}
-                placeholder="手输模型 ID，例如 deepseek-chat"
-                aria-label="要添加的模型 ID"
                 onChange={(e) => setNewModelId(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -419,100 +469,81 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
                     addModel();
                   }
                 }}
+                placeholder="手动添加模型 ID，例如 deepseek-chat"
+                mono
               />
-              <Button variant="secondary" icon={<Plus size={14} />} onClick={addModel} disabled={!newModelId.trim()}>
-                添加
-              </Button>
+              <Button icon={<Plus size={14} />} onClick={addModel} disabled={!newModelId.trim()}>添加</Button>
             </div>
-
-            {isEdit ? (
+            {isEdit && (
               <div className="model-fetch-row">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon={<RefreshCw size={13} />}
-                  loading={fetching}
-                  onClick={() => void fetchModels()}
-                  disabled={fetching}
-                >
-                  获取可用模型
+                <Button icon={<RefreshCw size={14} />} loading={fetching} onClick={() => void fetchModels()}>
+                  从远端获取模型列表
                 </Button>
-                <span className="model-fetch-hint">
-                  从 <code className="mono">{baseUrl.trim() || baseUrlPlaceholder}</code> 拉取模型并合并进列表（保留已手填项，保存后生效）
-                </span>
+                <span className="model-fetch-hint">会使用当前填写的 Base URL / Key 合并新模型</span>
               </div>
-            ) : (
-              <p className="model-fetch-hint">
-                尚未保存的新配置暂不支持获取模型；保存后会在卡片上自动尝试获取，也可在卡片上点击「获取模型」。
-              </p>
             )}
           </div>
         </Field>
 
-        {/* 高级 */}
-        <div className={cx('advanced-box', advancedOpen && 'is-open')}>
-          <button
-            type="button"
-            className="advanced-toggle"
-            aria-expanded={advancedOpen}
-            onClick={() => setAdvancedOpen((v) => !v)}
-          >
-            <ChevronDown size={14} className="advanced-chevron" aria-hidden="true" />
-            高级参数
+        <div className={'advanced-box' + (advancedOpen ? ' is-open' : '')}>
+          <button type="button" className="advanced-toggle" onClick={() => setAdvancedOpen((o) => !o)}>
+            <ChevronDown size={15} className="advanced-chevron" aria-hidden="true" />
+            <span>高级参数</span>
             <span className="advanced-summary mono">
-              temperature {temperature.trim() || (provider ? String(provider.temperature) : '默认')} · maxTokens{' '}
-              {maxTokens.trim() || (provider ? String(provider.maxTokens) : '默认')}
+              temperature {temperature || '默认'} · maxTokens {maxTokens || '默认'}
             </span>
           </button>
-          {advancedOpen && (
-            <div className="advanced-body form-grid-2">
-              <Field
-                label="temperature"
-                htmlFor="pv-temp"
-                error={tempError}
-                hint={isEdit ? '留空保持当前值；范围 0 ~ 2' : '范围 0 ~ 2，留空使用厂家默认值'}
-              >
-                <Input
-                  id="pv-temp"
-                  mono
-                  inputMode="decimal"
-                  value={temperature}
-                  placeholder={provider ? String(provider.temperature) : '默认'}
-                  invalid={!!tempError}
-                  onChange={(e) => {
-                    setTemperature(e.target.value);
-                    if (tempError) setTempError(undefined);
-                  }}
-                />
-              </Field>
-              <Field
-                label="maxTokens"
-                htmlFor="pv-maxtokens"
-                error={maxError}
-                hint={isEdit ? '留空保持当前值；正整数' : '正整数，留空使用厂家默认值'}
-              >
-                <Input
-                  id="pv-maxtokens"
-                  mono
-                  inputMode="numeric"
-                  value={maxTokens}
-                  placeholder={provider ? String(provider.maxTokens) : '默认'}
-                  invalid={!!maxError}
-                  onChange={(e) => {
-                    setMaxTokens(e.target.value);
-                    if (maxError) setMaxError(undefined);
-                  }}
-                />
-              </Field>
-            </div>
-          )}
+          <div className="advanced-body form-grid-2">
+            <Field label="temperature" htmlFor="pm-temp" error={tempError} hint="0 ~ 2，留空使用默认值">
+              <Input id="pm-temp" value={temperature} onChange={(e) => setTemperature(e.target.value)} placeholder="例如 0.7" mono />
+            </Field>
+            <Field label="maxTokens" htmlFor="pm-max" error={maxError} hint="单次回复最大 token，留空使用默认值">
+              <Input id="pm-max" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} placeholder="例如 8192" mono />
+            </Field>
+            {defaultModel && (
+              <>
+                <Field label="输入参考价（默认模型）" htmlFor="pm-price-in" hint="USD / 百万 tokens；留空记为未定价">
+                  <Input
+                    id="pm-price-in"
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={defaultModelDraft?.inputPrice ?? ''}
+                    onChange={(e) => updateModelPrice('inputPrice', e.target.value)}
+                    placeholder="例如 0.5"
+                    mono
+                  />
+                </Field>
+                <Field label="输出参考价（默认模型）" htmlFor="pm-price-out" hint="用于本机估算成本，实际账单以供应商为准">
+                  <Input
+                    id="pm-price-out"
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={defaultModelDraft?.outputPrice ?? ''}
+                    onChange={(e) => updateModelPrice('outputPrice', e.target.value)}
+                    placeholder="例如 2"
+                    mono
+                  />
+                </Field>
+                <Field label="缓存读取参考价（默认模型）" htmlFor="pm-price-cache" hint="留空时按输入参考价计算">
+                  <Input
+                    id="pm-price-cache"
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={defaultModelDraft?.cacheReadPrice ?? ''}
+                    onChange={(e) => updateModelPrice('cacheReadPrice', e.target.value)}
+                    placeholder="例如 0.05"
+                    mono
+                  />
+                </Field>
+              </>
+            )}
+          </div>
         </div>
 
-        {formError && (
-          <div className="inline-error" role="alert">
-            {formError}
-          </div>
-        )}
+        {formError && <div className="inline-error">{formError}</div>}
       </div>
     </Modal>
   );

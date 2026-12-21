@@ -66,8 +66,12 @@ import {
   workflowToolDefs,
   WorkflowToolMode,
   WorkflowToolRuntime,
+  MemoryToolRuntime,
 } from './tools';
 import { resolveEffectiveModel, EffectiveModel } from './providers';
+import { WebContextService } from './context';
+import { WebMemoryService } from './memory';
+import { UsageService } from './usage';
 import { currentBranch, diffText, getGitInfo, statusShort } from './git';
 import {
   cleanupWorktree,
@@ -167,6 +171,7 @@ interface Toolset {
   mcpMap: Map<string, { serverId: string; toolName: string }>;
   skills: Skill[];
   workflow: WorkflowToolRuntime | null;
+  memory: MemoryToolRuntime | null;
 }
 
 export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'skills', id?: string) => void;
@@ -293,6 +298,9 @@ export class WebRunner {
   private live = new Map<string, LiveState>();
   private logs = new Map<string, EventLog>();
   private events: TaskEventLog;
+  readonly contextService: WebContextService;
+  readonly memoryService: WebMemoryService;
+  readonly usageService: UsageService;
   /** 用户选择「本会话后续同类操作自动允许」后记住的动作键（按会话）。 */
   private sessionGrants = new Map<string, Set<string>>();
   /** 正在等待用户决定的工具调用（内存等待者；审批记录已持久化）。 */
@@ -317,10 +325,17 @@ export class WebRunner {
     this.mcp = mcp;
     this.onInvalidate = onInvalidate;
     this.events = new TaskEventLog(store);
+    this.contextService = new WebContextService(store);
+    this.memoryService = new WebMemoryService(store);
+    this.usageService = new UsageService(store);
   }
 
   notify(entity: 'sessions' | 'tasks', id?: string): void {
     this.invalidate(entity, id);
+  }
+
+  isSessionRunning(sessionId: string): boolean {
+    return this.runs.has(sessionId);
   }
 
   // ---------------------------------------------------------------- 任务事件 / 审批
@@ -1368,6 +1383,68 @@ export class WebRunner {
       };
       defs.push(...workflowToolDefs(workflow.mode));
     }
+    const memoryRuntime: MemoryToolRuntime = {
+      search: (args) => {
+        try {
+          const query = String(args?.query ?? '').trim();
+          const limitRaw = Number(args?.limit);
+          const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(20, Math.trunc(limitRaw))) : 8;
+          if (!query) return { success: false, error: '缺少参数 query' };
+          const all = this.memoryService.list({ enabled: true, limit: 2000 });
+          const qLower = query.toLowerCase();
+          const terms = qLower.split(/\s+/).filter(Boolean);
+          const scored = all
+            .map((m) => {
+              const hay = `${m.title} ${m.content} ${m.tags.join(' ')}`.toLowerCase();
+              let score = hay.includes(qLower) ? 5 : 0;
+              for (const t of terms) if (hay.includes(t)) score += 2;
+              if (m.pinned) score += 0.5;
+              return { m, score };
+            })
+            .filter((x) => x.score > 0)
+            .sort((a, b) => b.score - a.score || b.m.updatedAt - a.m.updatedAt)
+            .slice(0, limit);
+          if (!scored.length) return { success: true, result: '（没有找到相关的长期记忆）' };
+          const out = scored
+            .map(({ m }) => `- ${m.title}（id: ${m.id}｜${m.scope}/${m.category}${m.pinned ? '｜置顶' : ''}）\n  ${m.content}`)
+            .join('\n');
+          return { success: true, result: out };
+        } catch (e: any) {
+          return { success: false, error: e?.message || String(e) };
+        }
+      },
+      save: (args) => {
+        try {
+          const content = String(args?.content ?? '').trim();
+          if (!content) return { success: false, error: '缺少参数 content（记忆正文不能为空）' };
+          if (/(sk-[a-z0-9]{8,}|gh[pousr]_[a-z0-9]{8,}|api[_-]?key\s*[:=]|密码\s*[:=]|password\s*[:=]|secret\s*[:=])/i.test(content)) {
+            return { success: false, error: '内容疑似包含密钥/密码等敏感信息，拒绝写入长期记忆。' };
+          }
+          const scopeRaw = args?.scope;
+          const scope = scopeRaw === 'project' || scopeRaw === 'reference' ? scopeRaw : 'user';
+          const category = ['preference', 'convention', 'decision', 'pitfall', 'fact', 'reference'].includes(args?.category)
+            ? args.category
+            : 'fact';
+          const rec = this.memoryService.create(
+            {
+              title: String(args?.title ?? '').trim(),
+              content,
+              scope,
+              category,
+              tags: args?.tags,
+              confidence: 1,
+              workspaceId: row.workspaceId || undefined,
+              agentId: row.agentId || undefined,
+            },
+            'tool'
+          );
+          this.onInvalidate?.('sessions', row.id);
+          return { success: true, result: `已保存长期记忆：${rec.title}（id: ${rec.id}，范围 ${rec.scope}/${rec.category}），后续会话会自动检索。` };
+        } catch (e: any) {
+          return { success: false, error: e?.message || String(e) };
+        }
+      },
+    };
     const mcpMap = new Map<string, { serverId: string; toolName: string }>();
     const used = new Set<string>(defs.map((d) => d.function.name));
     const runtimes = this.mcp.getEnabledRuntimeTools();
@@ -1402,7 +1479,7 @@ export class WebRunner {
         });
       }
     }
-    return { defs, mcpMap, skills, workflow: workflowRuntime };
+    return { defs, mcpMap, skills, workflow: workflowRuntime, memory: memoryRuntime };
   }
 
   private async buildSystemPrompt(row: SessionRow, agent: Agent, toolset: Toolset): Promise<string> {
@@ -1425,7 +1502,7 @@ export class WebRunner {
       `你是 StarUp 的 AI 编程与任务助手「${agent.name}」，在用户本机的工作区中工作。请以中文与用户沟通（用户使用其他语言时跟随用户），使用工具真实地读取、修改、运行和验证，而不是凭空描述。`
     );
     parts.push(
-      '## 执行模式：全自动\n- 你发起的工具调用会立即被执行，没有人工审批，也没有独立的后台审批队列；不要声称“等待批准”。\n- Git 命令不会被拦截，也不设禁止命令清单：`git push`、`reset --hard`、`clean -f`、`rebase`、`branch -D`、`merge`、`worktree` 等都由你全权决定执行方式。仅在任务需要或用户明确要求时执行，并且执行前先弄清楚可能丢失或影响的内容；任务完成后如实汇报你执行了哪些命令。\n- 不要执行明显会破坏整台电脑的操作（例如强制格式化磁盘、关闭操作系统进程）；工作区内的开发任务不受此限。\n- 修改文件/工作成果后，尽量用命令或测试验证，并在最终答复中简洁地列出改动与验证结果。\n- 不要读取或泄露与本任务无关的密钥、令牌、浏览器凭据等敏感内容。\n- 当前仅在你的回复结束、没有工具调用时，本轮执行才会结束并等待用户的下一条消息。'
+      '## 执行模式：按自主权策略执行\n- 大多数读文件、改代码、跑测试会自动执行；但「发布与推送、访问密钥、删除等高风险操作」可能按用户设置的自主权策略需要用户在收件箱批准。如果工具结果显示等待批准或已发起审批请求，请如实告知用户「需要你确认」并停下相关动作，不要声称已经执行或已完成。\n- Git 命令不设固定禁止清单：`git push`、`reset --hard`、`clean -f`、`rebase`、`branch -D`、`merge`、`worktree` 等由你按任务需要决定，但高风险操作仍受自主权策略约束；执行前先弄清楚可能丢失或影响的内容，完成后如实汇报执行了哪些命令。\n- 不要执行明显会破坏整台电脑的操作（例如强制格式化磁盘、关闭操作系统进程）；工作区内的开发任务不受此限。\n- 修改文件/工作成果后，尽量用命令或测试验证，并在最终答复中简洁地列出改动与验证结果。\n- 不要读取或泄露与本任务无关的密钥、令牌、浏览器凭据等敏感内容。\n- 当前仅在你的回复结束、没有工具调用时，本轮执行才会结束并等待用户的下一条消息。'
     );
     const sp = (agent.systemPrompt || '').trim();
     if (sp) parts.push(`## Agent 系统提示词\n${sp}`);
@@ -1620,6 +1697,7 @@ export class WebRunner {
           signal,
           skills: toolset.skills,
           workflow: toolset.workflow ?? undefined,
+          memory: toolset.memory ?? undefined,
         });
         if (name === 'load_skill' && result.success && typeof args.skillId === 'string') {
           const skill = toolset.skills.find((s) => s.id === args.skillId);
@@ -1680,10 +1758,17 @@ export class WebRunner {
         apiKey: provider.apiKey,
         model: resolved.model,
         baseUrl: provider.baseUrl,
+        protocol: provider.protocol || 'openai',
         temperature: provider.temperature,
         maxTokens: provider.maxTokens,
         sessionId: row.id,
       });
+      const usageTaskId = run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null);
+      const modelInfo = ((provider.models || []) as any[]).find((m) => m.id === resolved.model);
+      const usagePricing =
+        modelInfo && (modelInfo.inputPrice !== undefined || modelInfo.outputPrice !== undefined)
+          ? { inputPrice: modelInfo.inputPrice, outputPrice: modelInfo.outputPrice, cacheReadPrice: modelInfo.cacheReadPrice }
+          : null;
       const wf: WorkflowRunInfo | null =
         run.workflow ??
         (row.kind === 'task'
@@ -1710,38 +1795,26 @@ export class WebRunner {
         });
       }
 
-      const messages: any[] = [{ role: 'system', content: systemPrompt }];
-      for (const m of this.store.listMessages(sessionId)) {
-        if (m.role === 'user') {
-          messages.push({ role: 'user', content: m.content });
-        } else if (m.role === 'assistant') {
-          const assistant: any = { role: 'assistant', content: m.content || '' };
-          if (m.reasoning) assistant.reasoning_content = m.reasoning;
-          if (m.toolCalls && m.toolCalls.length > 0) {
-            assistant.tool_calls = m.toolCalls.map((t) => ({
-              id: t.id,
-              type: 'function',
-              function: { name: t.name, arguments: t.arguments },
-            }));
-          }
-          messages.push(assistant);
-          if (m.toolCalls && m.toolCalls.length > 0) {
-            for (const t of m.toolCalls) {
-              const out =
-                t.success === false
-                  ? t.result && t.result.trim()
-                    ? t.result
-                    : '工具执行失败'
-                  : t.result && t.result.trim()
-                  ? t.result
-                  : '（执行成功，无输出）';
-              messages.push({ role: 'tool', tool_call_id: t.id, content: out });
-            }
-          }
-        }
-        // role='error' 的气泡不进入模型上下文
+      // 长期记忆：按本轮用户消息检索相关记忆并注入系统提示词（使用计数+1）
+      let memoryBlock = '';
+      let lastUserText = '';
+      try {
+        const recentMessages = this.store.listMessages(sessionId);
+        lastUserText = [...recentMessages].reverse().find((m) => m.role === 'user')?.content || '';
+        memoryBlock = this.memoryService.buildInjection(sessionId, lastUserText, { touch: true }).block;
+      } catch {
+        memoryBlock = '';
       }
+      const fullSystemPrompt = memoryBlock ? `${systemPrompt}\n\n${memoryBlock}` : systemPrompt;
+      const overhead = { systemPrompt: fullSystemPrompt, toolDefs: toolset.defs };
+      const rebuildMessages = (): any[] => [
+        { role: 'system', content: fullSystemPrompt },
+        ...this.contextService.build(sessionId, { overhead }).messages,
+      ];
+      let messages: any[] = rebuildMessages();
+      let view = this.contextService.build(sessionId, { overhead }).view;
       if (!messages.some((m) => m.role === 'user')) throw new Error('会话中没有用户消息，无法执行');
+      let compactSkippedForCount = -1;
 
       const signal = run.controller.signal;
       const checkStopped = () => run.stopRequested || signal.aborted;
@@ -1751,6 +1824,29 @@ export class WebRunner {
           status = 'stopped';
           break;
         }
+        // 上下文自动压缩：达到阈值且开启时，在调用模型前把较早消息压缩为滚动摘要
+        try {
+          view = this.contextService.build(sessionId, { overhead }).view;
+          if (view.autoCompact && view.estimatedTokens >= view.threshold && compactSkippedForCount !== view.totalMessages) {
+            compactSkippedForCount = view.totalMessages;
+            const compacted = await this.contextService.compact(
+              sessionId,
+              async (prompt, sig) => {
+                const res = await llm.chat(prompt as any, undefined, { maxTokens: 1800, temperature: 0.2, signal: sig });
+                return { content: String(res?.content || '') };
+              },
+              { mode: 'auto', overhead, signal }
+            );
+            if (compacted.compacted) {
+              compactSkippedForCount = -1;
+              view = compacted.view;
+              messages = rebuildMessages();
+              this.emit(sessionId, { type: 'context_compacted', context: view } as any);
+            }
+          }
+        } catch {
+          /* 自动压缩失败不阻塞主流程，完整上下文仍会继续使用 */
+        }
         const liveState: LiveState = { runId: run.runId, iteration, content: '', reasoning: '', toolCalls: [] };
         this.live.set(sessionId, liveState);
         this.emit(sessionId, { type: 'iteration', iteration });
@@ -1758,6 +1854,7 @@ export class WebRunner {
         let streamText = '';
         let streamReasoning = '';
         let result: any;
+        let capturedUsage: any = null;
         try {
           result = await llm.chatStream(
             messages,
@@ -1776,6 +1873,9 @@ export class WebRunner {
                 const lv = this.live.get(sessionId);
                 if (lv && lv.runId === run.runId) lv.reasoning += delta;
                 this.emit(sessionId, { type: 'reasoning_delta', delta });
+              },
+              onUsage: (usage: any) => {
+                capturedUsage = usage;
               },
             },
             { signal }
@@ -1804,6 +1904,28 @@ export class WebRunner {
         const reasoning: string =
           streamReasoning || (result && typeof result.reasoning_content === 'string' ? result.reasoning_content : '') || '';
         const rawCalls: any[] = result && Array.isArray(result.tool_calls) ? result.tool_calls : [];
+        // 记录本模型调用的 token 与成本（供应商未返回 usage 时按文本估算）
+        try {
+          this.usageService.record({
+            sessionId,
+            runId: run.runId,
+            taskId: usageTaskId,
+            agentId: row.agentId,
+            configId: provider.id,
+            provider: provider.provider,
+            model: resolved.model,
+            protocol: provider.protocol || 'openai',
+            source: row.kind === 'step' ? 'workflow' : row.kind === 'task' ? 'task' : 'chat',
+            pricing: usagePricing,
+            usage: capturedUsage || (result as any)?.usage || null,
+            fallbackText: {
+              promptText: JSON.stringify(messages).slice(-60000),
+              completionText: `${content}\n${reasoning}\n${JSON.stringify(rawCalls)}`.slice(0, 60000),
+            },
+          });
+        } catch {
+          /* 用量统计失败不影响对话 */
+        }
 
         if (rawCalls.length === 0) {
           const stoppedNow = checkStopped();
@@ -1831,6 +1953,21 @@ export class WebRunner {
           }
           status = stoppedNow ? 'stopped' : 'completed';
           finalEmitted = true;
+          if (status === 'completed' && content.trim() && lastUserText.trim()) {
+            const userTextForMemory = lastUserText;
+            const assistantTextForMemory = content;
+            setImmediate(() => {
+              void this.memoryService
+                .extractFromExchange(sessionId, userTextForMemory, assistantTextForMemory, async (msgs) => {
+                  const res = await llm.chat(msgs as any, undefined, { maxTokens: 500, temperature: 0.1 });
+                  return { content: String(res?.content || '') };
+                })
+                .then((created) => {
+                  if (created.length > 0) this.invalidate('sessions', sessionId);
+                })
+                .catch(() => undefined);
+            });
+          }
           break;
         }
 
@@ -1963,6 +2100,12 @@ export class WebRunner {
                 ? t.result
                 : '（执行成功，无输出）',
           });
+        }
+        // 每轮工具执行后刷新上下文体积视图，下一轮开始前若达到阈值会触发自动压缩
+        try {
+          view = this.contextService.build(sessionId, { overhead }).view;
+        } catch {
+          /* ignore */
         }
 
         if (stoppedAfterTools) {
@@ -2122,6 +2265,7 @@ export class WebRunner {
         apiKey: resolved.record.apiKey,
         model: resolved.model,
         baseUrl: resolved.record.baseUrl,
+        protocol: resolved.record.protocol || 'openai',
         temperature: 0.2,
         maxTokens: 200,
         sessionId: row.id,

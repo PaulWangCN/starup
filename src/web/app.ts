@@ -5,7 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { WebStore } from './store';
-import { BadRequestError, HttpError, NotFoundError } from './types';
+import { BadRequestError, ConflictError, HttpError, NotFoundError } from './types';
 import {
   activateProvider,
   createProvider,
@@ -64,6 +64,11 @@ import { buildInbox } from './inbox';
 import { computeProductMetrics } from './metrics';
 import { POLICY_CATEGORIES, loadPolicy, savePolicy } from './policy';
 import { listTaskEventsWithProjection } from './taskEvents';
+import { catalogView } from './providerCatalog';
+import { WebMemoryService } from './memory';
+import { UsageService } from './usage';
+import { LLMService } from '../core/llm/LLMService';
+import { resolveEffectiveModel } from './providers';
 
 const express = require('express');
 
@@ -109,6 +114,9 @@ export function createWebApp(
   const distDir = opts.distDir || path.resolve(__dirname, '../../web/dist');
   const orchestrator = opts.orchestrator || new WorkflowOrchestrator(store, runner);
   if (!opts.orchestrator) orchestrator.recoverInterrupted();
+  const memorySvc = new WebMemoryService(store);
+  const usageSvc = new UsageService(store);
+  const contextSvc = runner.contextService;
 
   // ------------------------------------------------------------ 全局 SSE 失效通道
   const clients = new Set<GlobalClient>();
@@ -206,6 +214,10 @@ export function createWebApp(
     res.json(providersView());
   });
 
+  app.get('/api/providers/catalog', (req: any, res: any) => {
+    res.json(catalogView());
+  });
+
   app.post(
     '/api/providers',
     h((req: any, res: any) => {
@@ -243,7 +255,11 @@ export function createWebApp(
     h(async (req: any, res: any) => {
       const rec = store.getProviderRecord(req.params.id);
       if (!rec) throw new NotFoundError('模型配置不存在');
-      const models = await fetchRemoteModels(rec);
+      const overrides: any = {};
+      for (const k of ['apiKey', 'baseUrl', 'protocol', 'provider']) {
+        if (typeof req.body?.[k] === 'string' && req.body[k].trim()) overrides[k] = req.body[k].trim();
+      }
+      const models = await fetchRemoteModels({ ...rec, ...overrides });
       res.json({
         ok: true,
         message: `连接成功，可用模型 ${models.length} 个`,
@@ -258,7 +274,11 @@ export function createWebApp(
     h(async (req: any, res: any) => {
       const rec = store.getProviderRecord(req.params.id);
       if (!rec) throw new NotFoundError('模型配置不存在');
-      const models = await fetchRemoteModels(rec);
+      const overrides: any = {};
+      for (const k of ['apiKey', 'baseUrl', 'protocol', 'provider']) {
+        if (typeof req.body?.[k] === 'string' && req.body[k].trim()) overrides[k] = req.body[k].trim();
+      }
+      const models = await fetchRemoteModels({ ...rec, ...overrides });
       res.json({ models });
     })
   );
@@ -500,6 +520,123 @@ export function createWebApp(
     h((req: any, res: any) => {
       const result = runner.stopSession(req.params.id);
       res.json(result);
+    })
+  );
+
+  // ------------------------------------------------------------ 上下文压缩 / 长期记忆 / 用量
+  app.get(
+    '/api/sessions/:id/context',
+    h((req: any, res: any) => {
+      const row = store.getSessionRow(req.params.id);
+      if (!row) throw new NotFoundError('会话不存在');
+      res.json({ context: contextSvc.status(req.params.id) });
+    })
+  );
+
+  app.post(
+    '/api/sessions/:id/compact',
+    h(async (req: any, res: any) => {
+      const row = store.getSessionRow(req.params.id);
+      if (!row) throw new NotFoundError('会话不存在');
+      if (runner.isSessionRunning(req.params.id)) throw new ConflictError('当前会话正在执行，请等待完成或先停止生成后再压缩上下文');
+      const resolved = resolveEffectiveModel(store, row);
+      if (!resolved) throw new BadRequestError('尚未配置可用的模型，无法生成摘要');
+      const llm = new LLMService({
+        provider: resolved.record.provider,
+        apiKey: resolved.record.apiKey,
+        model: resolved.model,
+        baseUrl: resolved.record.baseUrl,
+        protocol: resolved.record.protocol || 'openai',
+        temperature: 0.2,
+        maxTokens: 1800,
+        sessionId: row.id,
+      });
+      const outcome = await contextSvc.compact(
+        req.params.id,
+        async (messages, signal) => {
+          const r = await llm.chat(messages as any, undefined, { maxTokens: 1800, temperature: 0.2, signal });
+          return { content: String(r?.content || '') };
+        },
+        { mode: 'manual' }
+      );
+      broadcast('sessions', req.params.id);
+      const { view, ...rest } = outcome as any;
+      res.json({ ...rest, context: view });
+    })
+  );
+
+  app.delete(
+    '/api/sessions/:id/context/summary',
+    h((req: any, res: any) => {
+      const row = store.getSessionRow(req.params.id);
+      if (!row) throw new NotFoundError('会话不存在');
+      if (runner.isSessionRunning(req.params.id)) throw new ConflictError('当前会话正在执行，暂不能清空摘要');
+      contextSvc.reset(req.params.id);
+      broadcast('sessions', req.params.id);
+      res.json({ ok: true, context: contextSvc.status(req.params.id) });
+    })
+  );
+
+  app.get(
+    '/api/memory',
+    h((req: any, res: any) => {
+      const filter: any = { limit: 500 };
+      for (const k of ['query', 'scope', 'category', 'sessionId', 'workspaceId', 'agentId']) {
+        if (typeof req.query?.[k] === 'string' && req.query[k]) filter[k] = req.query[k];
+      }
+      if (req.query?.enabled === '1' || req.query?.enabled === 'true') filter.enabled = true;
+      if (req.query?.enabled === '0' || req.query?.enabled === 'false') filter.enabled = false;
+      res.json({ memories: memorySvc.list(filter), stats: memorySvc.stats(), settings: memorySvc.settings() });
+    })
+  );
+
+  app.post(
+    '/api/memory',
+    h((req: any, res: any) => {
+      const rec = memorySvc.create(req.body || {}, 'manual');
+      broadcast('memory');
+      res.status(201).json({ memory: rec });
+    })
+  );
+
+  app.put(
+    '/api/memory/settings',
+    h((req: any, res: any) => {
+      const b = req.body || {};
+      const patch: any = {};
+      if (b.injectionEnabled !== undefined) patch.injectionEnabled = !!b.injectionEnabled;
+      if (b.autoExtract !== undefined) patch.autoExtract = !!b.autoExtract;
+      if (b.maxInjected !== undefined) patch.maxInjected = Number(b.maxInjected);
+      if (b.maxChars !== undefined) patch.maxChars = Number(b.maxChars);
+      const settings = memorySvc.updateSettings(patch);
+      broadcast('memory');
+      res.json({ settings });
+    })
+  );
+
+  app.put(
+    '/api/memory/:id',
+    h((req: any, res: any) => {
+      const rec = memorySvc.update(req.params.id, req.body || {});
+      broadcast('memory');
+      res.json({ memory: rec });
+    })
+  );
+
+  app.delete(
+    '/api/memory/:id',
+    h((req: any, res: any) => {
+      memorySvc.remove(req.params.id);
+      broadcast('memory');
+      res.json({ ok: true });
+    })
+  );
+
+  app.get(
+    '/api/usage',
+    h((req: any, res: any) => {
+      const days = Number(req.query?.days) || 30;
+      res.json(usageSvc.summary(days));
     })
   );
 

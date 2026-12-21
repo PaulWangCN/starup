@@ -1012,3 +1012,110 @@ test('默认工作区：设置切换、归档/恢复与删除迁移', async () =
   expect((await api('DELETE', `/tasks/${taskAId}`)).status).toBe(200);
   expect((await api('DELETE', `/agents/${testAgentId}`)).status).toBe(200);
 });
+
+test('模型供应商目录：内置预设、协议与分类可见', async () => {
+  const res = await api('GET', '/providers/catalog');
+  expect(res.status).toBe(200);
+  expect(Array.isArray(res.data.presets)).toBe(true);
+  expect(res.data.presets.length).toBeGreaterThanOrEqual(45);
+  const ids = res.data.presets.map((p: any) => p.id);
+  for (const id of ['openai', 'anthropic', 'google', 'deepseek', 'openrouter', 'ollama', 'lmstudio', 'azure', 'google-vertex', 'cloudflare-workers-ai', 'opencode-go', 'opencode', 'alibaba-cn', 'zhipuai', 'siliconflow-cn', 'tencent-tokenhub', 'iflytek', 'nebius', 'hyperbolic', 'lambda', 'poe']) {
+    expect(ids).toContain(id);
+  }
+  const protoIds = res.data.protocols.map((p: any) => p.id);
+  expect(protoIds).toEqual(expect.arrayContaining(['openai', 'anthropic', 'gemini', 'ollama']));
+  expect(res.data.categories.length).toBeGreaterThanOrEqual(4);
+  const openai = res.data.presets.find((p: any) => p.id === 'openai');
+  expect(openai.label).toBeTruthy();
+  expect(openai.baseUrl).toContain('openai.com');
+});
+
+test('长期记忆：CRUD、筛选、注入设置与统计', async () => {
+  const empty = await api('GET', '/memory');
+  expect(empty.status).toBe(200);
+  expect(Array.isArray(empty.data.memories)).toBe(true);
+  expect(empty.data.settings.injectionEnabled).toBe(true);
+
+  const bad = await api('POST', '/memory', { title: '空内容', content: '  ' });
+  expect(bad.status).toBe(400);
+
+  const created = await api('POST', '/memory', {
+    title: '接口约定',
+    content: '所有新增 REST 路由统一挂在 /api 下',
+    scope: 'project',
+    category: 'convention',
+    tags: ['api', 'rest'],
+  });
+  expect(created.status).toBe(201);
+  const id = created.data.memory.id as string;
+  expect(created.data.memory.source).toBe('manual');
+  expect(created.data.memory.enabled).toBe(true);
+
+  const searched = await api('GET', '/memory?query=响应格式&scope=project');
+  expect(searched.status).toBe(200);
+  expect(searched.data.memories.map((m: any) => m.id)).toContain(id);
+  const otherScope = await api('GET', '/memory?query=响应格式&scope=user');
+  expect(otherScope.data.memories.map((m: any) => m.id)).not.toContain(id);
+
+  const updated = await api('PUT', `/memory/${id}`, { content: '所有新增 REST 路由统一挂在 /api 下，并返回 JSON', enabled: false });
+  expect(updated.status).toBe(200);
+  expect(updated.data.memory.content).toContain('返回 JSON');
+  expect(updated.data.memory.enabled).toBe(false);
+  expect(searched.data.stats).toBeTruthy();
+
+  const settings = await api('PUT', '/memory/settings', { injectionEnabled: true, autoExtract: false, maxInjected: 5, maxChars: 1500 });
+  expect(settings.status).toBe(200);
+  expect(settings.data.settings.autoExtract).toBe(false);
+  expect(settings.data.settings.maxInjected).toBe(5);
+  expect(settings.data.settings.maxChars).toBe(1500);
+  // 恢复默认，避免影响其它测试
+  await api('PUT', '/memory/settings', { autoExtract: true, maxInjected: 12 });
+
+  const removed = await api('DELETE', `/memory/${id}`);
+  expect(removed.status).toBe(200);
+  const after = await api('GET', '/memory?query=响应格式');
+  expect(after.data.memories.map((m: any) => m.id)).not.toContain(id);
+  const delMissing = await api('DELETE', `/memory/${id}`);
+  expect(delMissing.status).toBe(404);
+});
+
+test('会话上下文状态、手动压缩入口与用量汇总', async () => {
+  const testAgent = await api('POST', '/agents', { name: '上下文压缩测试助手' });
+  expect(testAgent.status).toBe(201);
+  const tempAgentId = testAgent.data.agent.id as string;
+  const created = await api('POST', '/sessions', { agentId: tempAgentId, title: '上下文压缩测试', isolation: false });
+  expect(created.status).toBe(201);
+  const sid = created.data.session.id as string;
+
+  const ctx = await api('GET', `/sessions/${sid}/context`);
+  expect(ctx.status).toBe(200);
+  // 接口契约与前端一致：{ context: SessionContextView }
+  expect(ctx.data.context.totalMessages).toBe(0);
+  expect(ctx.data.context.autoCompact).toBe(true);
+  expect(ctx.data.context.estimatedTokens).toBeGreaterThanOrEqual(0);
+  expect(ctx.data.context.contextWindow).toBeGreaterThan(0);
+
+  const compact = await api('POST', `/sessions/${sid}/compact`, {});
+  expect(compact.status).toBe(200);
+  expect(compact.data.compacted).toBe(false);
+  expect(String(compact.data.reason)).toContain('还没有消息');
+  expect(compact.data.context.totalMessages).toBe(0);
+
+  const reset = await api('DELETE', `/sessions/${sid}/context/summary`);
+  expect(reset.status).toBe(200);
+  expect(reset.data.ok).toBe(true);
+  expect(reset.data.context.summary).toBeFalsy();
+
+  const usage = await api('GET', '/usage?days=30');
+  expect(usage.status).toBe(200);
+  expect(usage.data).toHaveProperty('totals');
+  expect(usage.data).toHaveProperty('byModel');
+  expect(usage.data).toHaveProperty('bySource');
+  expect(usage.data).toHaveProperty('byDay');
+
+  const missing = await api('GET', '/sessions/no-such-session/context');
+  expect(missing.status).toBe(404);
+
+  expect((await api('DELETE', `/sessions/${sid}`)).status).toBe(200);
+  expect((await api('DELETE', `/agents/${tempAgentId}`)).status).toBe(200);
+});

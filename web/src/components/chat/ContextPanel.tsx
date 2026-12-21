@@ -1,16 +1,21 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Brain,
   Cpu,
+  Eraser,
   Folder,
   GitBranch,
   GitCommitHorizontal,
   GitMerge,
+  Minimize2,
   RefreshCw,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import type { ProvidersResponse, Session } from '../../types';
+import type { ProvidersResponse, Session, SessionContextView } from '../../types';
+import { api, errMsg } from '../../api';
+import { useToast } from '../ToastProvider';
 import { Badge, Button, IconButton } from '../ui';
 import { CleanupDialog, CommitDialog, MergeDialog, type CleanupTarget } from '../git/GitDialogs';
 
@@ -29,9 +34,61 @@ export interface ContextPanelProps {
 }
 
 export function ContextPanel({ session, providers, onRefresh, onGoModels }: ContextPanelProps) {
+  const toast = useToast();
   const [commitOpen, setCommitOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [context, setContext] = useState<SessionContextView | null>(null);
+  const [contextLoading, setContextLoading] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [resetting, setResetting] = useState(false);
+
+  const loadContext = useCallback(async () => {
+    try {
+      const res = await api.getSessionContext(session.id);
+      setContext(res.context);
+    } catch {
+      // 上下文面板加载失败不阻塞其它会话操作
+    }
+  }, [session.id]);
+
+  useEffect(() => {
+    setContext(null);
+    void loadContext();
+  }, [session.id, session.updatedAt, loadContext]);
+
+  const compactNow = async () => {
+    setCompacting(true);
+    try {
+      const res = await api.compactSession(session.id);
+      setContext(res.context);
+      if (res.compacted) {
+        toast.success('已将较早的对话压缩为摘要，最近的消息保持原样');
+        onRefresh();
+      } else {
+        toast.info(res.reason || '当前上下文无需压缩');
+      }
+    } catch (e) {
+      toast.error(errMsg(e, '压缩上下文失败'));
+    } finally {
+      setCompacting(false);
+    }
+  };
+
+  const resetSummary = async () => {
+    if (!context?.summary) return;
+    setResetting(true);
+    try {
+      const res = await api.resetSessionSummary(session.id);
+      setContext(res.context);
+      toast.success('已清除摘要，全部原始消息重新进入上下文');
+      onRefresh();
+    } catch (e) {
+      toast.error(errMsg(e, '清除摘要失败'));
+    } finally {
+      setResetting(false);
+    }
+  };
 
   const wt = session.worktree;
   const isWorktree = session.gitMode === 'worktree';
@@ -61,7 +118,7 @@ export function ContextPanel({ session, providers, onRefresh, onGoModels }: Cont
     <aside className="ctx-panel" aria-label="会话上下文">
       <div className="ctx-head">
         <span className="ctx-title">上下文</span>
-        <IconButton label="刷新会话状态" size="sm" onClick={onRefresh}>
+        <IconButton label="刷新会话状态" size="sm" onClick={() => { onRefresh(); void loadContext(); }}>
           <RefreshCw size={13} />
         </IconButton>
       </div>
@@ -108,6 +165,82 @@ export function ContextPanel({ session, providers, onRefresh, onGoModels }: Cont
               <div className="ctx-row-title">{session.agentName || '未知 Agent'}</div>
             </div>
           </div>
+        </section>
+
+        <section className="ctx-section ctx-section-brain">
+          <div className="ctx-label"><Brain size={12} aria-hidden="true" /> 会话记忆与压缩</div>
+          {!context ? (
+            <div className="ctx-hint">{contextLoading ? '读取上下文状态…' : '暂无法读取上下文状态'}</div>
+          ) : (
+            <div className="ctx-card ctx-brain-card">
+              <div className="ctx-brain-top">
+                <span className="ctx-brain-pct">{Math.round(context.usagePercent)}%</span>
+                <span className="ctx-hint">
+                  {context.estimatedTokens.toLocaleString()} / {context.contextWindow.toLocaleString()} tokens
+                </span>
+                <Badge variant={context.autoCompact ? 'success' : 'neutral'} dot>
+                  {context.autoCompact ? '自动压缩' : '仅手动'}
+                </Badge>
+              </div>
+              <div
+                className={'ctx-brain-bar' + (context.usagePercent >= 95 ? ' is-danger' : context.usagePercent >= 75 ? ' is-warn' : '')}
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(context.usagePercent)}
+              >
+                <span style={{ width: `${Math.max(2, Math.min(100, context.usagePercent))}%` }} />
+              </div>
+              <div className="ctx-brain-meta">
+                <span>已压缩 {context.coveredMessages} / {context.totalMessages} 条</span>
+                <span>摘要 {context.summaryTokens.toLocaleString()} tokens</span>
+              </div>
+              {context.summary ? (
+                <details className="ctx-brain-summary" open>
+                  <summary>
+                    会话摘要
+                    {context.summaryUpdatedAt && (
+                      <span className="ctx-hint"> · {new Date(context.summaryUpdatedAt).toLocaleTimeString('zh-CN', { hour12: false })} 更新</span>
+                    )}
+                  </summary>
+                  <div className="ctx-brain-summary-text">{context.summary}</div>
+                </details>
+              ) : (
+                <div className="ctx-hint">还没有摘要。对话较长或接近阈值时，系统会自动把早期对话压缩成摘要以节省 token。</div>
+              )}
+              {(context.compactions > 0 || context.tokensSaved > 0) && (
+                <div className="ctx-brain-savings">
+                  已压缩 {context.compactions} 次 · 节省约 {context.tokensSaved.toLocaleString()} tokens
+                </div>
+              )}
+              <div className="ctx-brain-actions">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<Minimize2 size={12} />}
+                  loading={compacting}
+                  disabled={context.totalMessages === 0 || resetting}
+                  onClick={() => void compactNow()}
+                  title="把较早的对话整理成摘要，保留摘要与最近消息"
+                >
+                  立即压缩
+                </Button>
+                {context.summary && (
+                  <Button
+                    size="sm"
+                    variant="danger-ghost"
+                    icon={<Eraser size={12} />}
+                    loading={resetting}
+                    disabled={compacting}
+                    onClick={() => void resetSummary()}
+                    title="删除摘要，恢复使用全部原始消息"
+                  >
+                    清除摘要
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
         </section>
 
         <section className="ctx-section">

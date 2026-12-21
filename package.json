@@ -1,7 +1,7 @@
 {
   "name": "starup",
-  "version": "2.1.0",
-  "description": "StarUp 2.1 — 面向全栈开发工程师的 AI 开发团队控制台：对话即开发、计划可确认可编辑、收件箱集中处理需要你决定的事、只读验证与人工验收",
+  "version": "2.2.0",
+  "description": "StarUp 2.2 — 面向全栈开发工程师的 AI 开发团队控制台：对话即开发、计划确认与只读验证、收件箱验收、多协议模型目录、上下文自动压缩、长期记忆与用量成本洞察",
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc",

@@ -68,7 +68,7 @@ export interface ToolAssessment {
   hardDeny?: string;
 }
 
-const AUTO_TOOLS = new Set(['submit_plan', 'report_review', 'save_artifact', 'load_skill']);
+const AUTO_TOOLS = new Set(['submit_plan', 'report_review', 'save_artifact', 'load_skill', 'memory_search', 'memory_save']);
 const WRITE_TOOLS = new Set(['write_file', 'edit_file']);
 
 function clip(text: string, max = 240): string {
