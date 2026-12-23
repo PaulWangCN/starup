@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   Search,
+  ShieldCheck,
   Sparkles,
   SquareKanban,
   SquarePen,
@@ -23,6 +24,7 @@ import { TASK_STATUS_MAP, type Agent, type Session, type Workspace } from '../ty
 import { ChatPanel } from '../components/chat/ChatPanel';
 import { CreateSessionModal } from '../components/chat/CreateSessionModal';
 import { WorkspaceModal } from '../components/workspaces/WorkspaceModal';
+import { WorkspacePreflightModal, type PreflightTarget } from '../components/workspaces/WorkspacePreflightModal';
 import { useToast } from '../components/ToastProvider';
 import { Button, ConfirmDialog, ErrorBanner, IconButton, Input, Menu, Modal, Spinner } from '../components/ui';
 import { useProviders } from '../hooks/useProviders';
@@ -78,6 +80,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const [wsArchiveError, setWsArchiveError] = useState<string | null>(null);
   const [wsDeleteTarget, setWsDeleteTarget] = useState<Workspace | null>(null);
   const [wsDeleting, setWsDeleting] = useState(false);
+  const [preflightTarget, setPreflightTarget] = useState<PreflightTarget | null>(null);
   const [wsDeleteError, setWsDeleteError] = useState<string | null>(null);
 
   const [current, setCurrent] = useState<Session | null>(null);
@@ -634,6 +637,12 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                         align="right"
                         items={[
                           {
+                            key: 'preflight',
+                            label: '环境预检与准备依赖',
+                            icon: <ShieldCheck size={14} />,
+                            onSelect: () => setPreflightTarget({ id: g.workspaceId, name: g.name, path: g.path }),
+                          },
+                          {
                             key: 'rename',
                             label: '重命名',
                             icon: <Pencil size={14} />,
@@ -1071,6 +1080,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         }}
         onConfirm={() => void submitWsDelete()}
       />
+      <WorkspacePreflightModal target={preflightTarget} onClose={() => setPreflightTarget(null)} />
     </div>
   );
 }

@@ -323,7 +323,7 @@ export async function fetchRemoteModels(rec: ProviderRecord): Promise<ModelRef[]
   const protocol: ProviderProtocol = rec.protocol || inferProtocol(rec.provider);
   const root = normalizeApiRoot(rec.provider, rec.baseUrl, protocol);
   let url = '';
-  const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'StarUp/2.3.0' };
+  const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'StarUp/2.4.0' };
   if (protocol === 'anthropic') {
     url = /\/v1$/i.test(root) ? `${root}/models` : `${root}/v1/models`;
     if (rec.apiKey) headers['x-api-key'] = rec.apiKey;

@@ -16,18 +16,22 @@ const McpPage = lazy(() => import('./pages/McpPage').then((m) => ({ default: m.M
 const MemoryPage = lazy(() => import('./pages/MemoryPage').then((m) => ({ default: m.MemoryPage })));
 const UsagePage = lazy(() => import('./pages/UsagePage').then((m) => ({ default: m.UsagePage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const NightShiftPage = lazy(() => import('./pages/NightShiftPage').then((m) => ({ default: m.NightShiftPage })));
+const SelfIterationPage = lazy(() => import('./pages/SelfIterationPage').then((m) => ({ default: m.SelfIterationPage })));
 
 const PAGE_TITLES: Record<RouteName, string> = {
   chat: '对话',
   board: '看板',
   inbox: '收件箱',
   tasks: '任务',
+  night: '夜航',
   agents: 'Agent',
   models: '模型',
   skills: 'Skills',
   mcp: 'MCP',
   memory: '记忆',
   usage: '用量',
+  iteration: '自迭代',
   settings: '设置',
 };
 
@@ -50,7 +54,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    document.title = `${PAGE_TITLES[route.name]} · StarUp 2.3`;
+    document.title = `${PAGE_TITLES[route.name]} · StarUp 2.4`;
   }, [route.name]);
 
   return (
@@ -62,12 +66,14 @@ export function App() {
             {route.name === 'board' && <BoardPage />}
             {route.name === 'inbox' && <InboxPage />}
             {route.name === 'tasks' && route.id && <TaskPage taskId={route.id} />}
+            {route.name === 'night' && <NightShiftPage />}
             {route.name === 'agents' && <AgentsPage />}
             {route.name === 'models' && <ModelsPage />}
             {route.name === 'skills' && <SkillsPage />}
             {route.name === 'mcp' && <McpPage />}
             {route.name === 'memory' && <MemoryPage />}
             {route.name === 'usage' && <UsagePage />}
+            {route.name === 'iteration' && <SelfIterationPage />}
             {route.name === 'settings' && <SettingsPage />}
           </Suspense>
         </AppShell>

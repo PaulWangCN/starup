@@ -1044,3 +1044,247 @@ export interface ProductMetrics {
   };
   suggestions: Array<{ id: string; title: string; detail: string }>;
 }
+
+// ------------------------------------------------------------------ 2.4 夜航 / 预检 / 验收单 / 自迭代
+
+export type NightJobStatus =
+  | 'queued'
+  | 'running'
+  | 'awaiting_plan'
+  | 'awaiting_acceptance'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface NightJob {
+  id: string;
+  title: string;
+  prompt: string;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  agentId: string | null;
+  scheduledFor: number;
+  status: NightJobStatus;
+  taskId: string | null;
+  taskTitle: string | null;
+  taskPhase: string | null;
+  taskPhaseLabel: string | null;
+  autoApprovePlan: boolean;
+  error: string;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
+export interface NightJobInput {
+  title?: string;
+  prompt: string;
+  workspaceId?: string | null;
+  agentId?: string | null;
+  scheduledFor?: number | string;
+  autoApprovePlan?: boolean;
+}
+
+export interface NightReportGroup {
+  key: 'completed' | 'awaitingAcceptance' | 'awaitingPlan' | 'failed' | 'active' | 'cancelled';
+  label: string;
+  description: string;
+  jobs: NightJob[];
+}
+
+export interface NightReport {
+  generatedAt: number;
+  since: number;
+  until: number;
+  title: string;
+  counts: {
+    total: number;
+    completed: number;
+    awaitingAcceptance: number;
+    awaitingPlan: number;
+    failed: number;
+    active: number;
+    cancelled: number;
+  };
+  groups: NightReportGroup[];
+  highlights: string[];
+  recommendations: Array<{ id: string; title: string; detail: string; taskId?: string }>;
+  inboxTotal: number;
+  pendingApprovals: number;
+  pendingPlans: number;
+  awaitingAcceptance: number;
+}
+
+export type PreflightStatus = 'pass' | 'warn' | 'fail';
+
+export interface PreflightCheck {
+  id: string;
+  label: string;
+  status: PreflightStatus;
+  detail: string;
+  hint: string;
+}
+
+export interface PreflightAction {
+  id: 'install' | 'init_git';
+  label: string;
+  description: string;
+  command: string;
+}
+
+export interface WorkspacePreflight {
+  workspaceId: string;
+  workspaceName: string;
+  path: string;
+  checkedAt: number;
+  ready: boolean;
+  summary: string;
+  checks: PreflightCheck[];
+  actions: PreflightAction[];
+  packageManager: 'npm' | 'pnpm' | 'yarn' | 'bun' | null;
+  git: GitInfo | null;
+  scripts: string[];
+  dependenciesInstalled: boolean;
+  diskFreeBytes: number | null;
+  nodeVersion: string | null;
+}
+
+export interface PrepareResult {
+  ok: boolean;
+  workspaceId: string;
+  command: string;
+  output: string;
+  durationMs: number;
+  preflight: WorkspacePreflight;
+}
+
+export interface AcceptanceReport {
+  taskId: string;
+  generatedAt: number;
+  title: string;
+  taskSummary: string;
+  phase: TaskPhase;
+  phaseLabel: string;
+  workspaceName: string;
+  branch: string | null;
+  baseBranch: string | null;
+  isolation: 'worktree' | 'direct';
+  plan: {
+    version: number;
+    summary: string;
+    status: PlanStatus;
+    stepsTotal: number;
+    stepsCompleted: number;
+    acceptedAt: number | null;
+    reworkCount: number;
+  } | null;
+  steps: Array<{
+    seq: number;
+    title: string;
+    status: StepStatus;
+    attempts: number;
+    durationMs: number | null;
+    outputExcerpt: string;
+    error: string | null;
+  }>;
+  reviews: Array<{ title: string; passed: boolean; summary: string; createdAt: number }>;
+  verification: {
+    reviewRuns: number;
+    reviewsPassed: number;
+    reviewsFailed: number;
+    testsRun: number;
+    testFailures: number;
+    lastTestAt: number | null;
+  };
+  changes: {
+    available: boolean;
+    branch: string | null;
+    dirtyFiles: Array<{ path: string; status: string }>;
+    fileCount: number;
+    insertions: number;
+    deletions: number;
+    note: string;
+  };
+  artifacts: Array<{ id: string; type: string; title: string; excerpt: string; createdAt: number }>;
+  checkpoints: Array<{ id: string; label: string; kind: CheckpointKind; commit: string; completedThrough: number; createdAt: number }>;
+  events: {
+    total: number;
+    failures: Array<{ title: string; detail: string; at: number }>;
+    humanDecisions: Array<{ title: string; detail: string; at: number }>;
+  };
+  usage: { calls: number; totalTokens: number; costUsd: number } | null;
+  risks: string[];
+  conclusion: string;
+  contentHtml?: string;
+  contentMarkdown?: string;
+}
+
+export interface AcceptanceReportShare {
+  id: string;
+  token: string;
+  url: string;
+  path: string;
+  taskId: string;
+  createdAt: number;
+  title: string;
+}
+
+export interface SelfIterationCheck {
+  id: string;
+  label: string;
+  status: PreflightStatus;
+  detail: string;
+}
+
+export interface SelfIterationSuggestion {
+  id: string;
+  title: string;
+  detail: string;
+  category: 'reliability' | 'throughput' | 'experience' | 'quality' | 'operations';
+  priority: 'high' | 'medium' | 'low';
+  evidence: string;
+  proposedChange: string;
+  acceptance: string;
+  taskPrompt: string;
+}
+
+export interface SelfIterationSettings {
+  sourceWorkspaceId: string | null;
+  autoSuggest: boolean;
+}
+
+export interface SelfIterationStatus {
+  generatedAt: number;
+  runtimeVersion: string;
+  source: {
+    workspaceId: string | null;
+    workspaceName: string | null;
+    path: string | null;
+    exists: boolean;
+    isStarUpRepo: boolean;
+    repoVersion: string | null;
+    branch: string | null;
+    dirtyFiles: number | null;
+    relation: 'same' | 'different' | 'unknown';
+    note: string;
+  };
+  settings: SelfIterationSettings;
+  readiness: SelfIterationCheck[];
+  suggestions: SelfIterationSuggestion[];
+  loop: Array<{ key: string; title: string; detail: string; ready: boolean }>;
+  deploy: {
+    previewRequired: boolean;
+    restartRequired: boolean;
+    commands: Array<{ label: string; command: string; description: string }>;
+    rollback: string;
+    caveats: string[];
+  };
+  stats: {
+    tasks: number;
+    delivered: number;
+    awaitingAcceptance: number;
+    failed: number;
+    memories: number;
+    enabledProviders: number;
+  };
+}

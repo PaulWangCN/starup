@@ -34,6 +34,8 @@ import {
   MemoryCategory,
   MemoryRecord,
   MemoryScope,
+  NightJob,
+  NightJobStatus,
   ProviderProtocol,
   TaskRun,
   TaskStatus,
@@ -78,6 +80,16 @@ export interface MessageInput {
   stopped?: boolean;
   isError?: boolean;
   toolCalls?: UiToolCall[];
+}
+
+export interface StoredAcceptanceReport {
+  id: string;
+  token: string;
+  taskId: string;
+  title: string;
+  html: string;
+  markdown: string;
+  createdAt: number;
 }
 
 interface StoredMessageRow {
@@ -501,6 +513,32 @@ export class WebStore {
       CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope, enabled, updated_at);
       CREATE INDEX IF NOT EXISTS idx_memories_session ON memories(session_id);
       CREATE INDEX IF NOT EXISTS idx_memories_workspace ON memories(workspace_id);
+      CREATE TABLE IF NOT EXISTS night_jobs (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        workspace_id TEXT,
+        agent_id TEXT,
+        scheduled_for INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        task_id TEXT,
+        auto_approve_plan INTEGER NOT NULL DEFAULT 1,
+        error TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        started_at INTEGER,
+        finished_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_night_jobs_status ON night_jobs(status, scheduled_for);
+      CREATE TABLE IF NOT EXISTS acceptance_reports (
+        id TEXT PRIMARY KEY,
+        token TEXT NOT NULL UNIQUE,
+        task_id TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        html TEXT NOT NULL,
+        markdown TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_acceptance_reports_task ON acceptance_reports(task_id, created_at);
     `);
     // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
     const skillColumns = this.db.prepare('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
@@ -2231,6 +2269,127 @@ export class WebStore {
       for (const id of ids) stmt.run(now, id);
     });
     tx();
+  }
+
+  // ------------------------------------------------------------------ 2.4 夜航队列
+  private nightJobRow(row: any): NightJob {
+    return {
+      id: row.id,
+      title: row.title,
+      prompt: row.prompt,
+      workspaceId: row.workspace_id ?? null,
+      workspaceName: null,
+      agentId: row.agent_id ?? null,
+      scheduledFor: row.scheduled_for,
+      status: row.status as NightJobStatus,
+      taskId: row.task_id ?? null,
+      taskTitle: null,
+      taskPhase: null,
+      taskPhaseLabel: null,
+      autoApprovePlan: !!row.auto_approve_plan,
+      error: row.error ?? '',
+      createdAt: row.created_at,
+      startedAt: row.started_at ?? null,
+      finishedAt: row.finished_at ?? null,
+    };
+  }
+
+  listNightJobs(): NightJob[] {
+    const rows = this.db.prepare('SELECT * FROM night_jobs ORDER BY scheduled_for ASC, created_at ASC').all() as any[];
+    return rows.map((r) => this.nightJobRow(r));
+  }
+
+  getNightJob(id: string): NightJob | null {
+    const row = this.db.prepare('SELECT * FROM night_jobs WHERE id = ?').get(id) as any;
+    return row ? this.nightJobRow(row) : null;
+  }
+
+  insertNightJob(job: NightJob): void {
+    this.db
+      .prepare(
+        `INSERT INTO night_jobs (id, title, prompt, workspace_id, agent_id, scheduled_for, status, task_id, auto_approve_plan, error, created_at, started_at, finished_at)
+         VALUES (@id, @title, @prompt, @workspaceId, @agentId, @scheduledFor, @status, @taskId, @autoApprovePlan, @error, @createdAt, @startedAt, @finishedAt)`
+      )
+      .run({
+        id: job.id,
+        title: job.title,
+        prompt: job.prompt,
+        workspaceId: job.workspaceId ?? null,
+        agentId: job.agentId ?? null,
+        scheduledFor: job.scheduledFor,
+        status: job.status,
+        taskId: job.taskId ?? null,
+        autoApprovePlan: job.autoApprovePlan ? 1 : 0,
+        error: job.error ?? '',
+        createdAt: job.createdAt,
+        startedAt: job.startedAt ?? null,
+        finishedAt: job.finishedAt ?? null,
+      });
+  }
+
+  updateNightJob(
+    id: string,
+    patch: Partial<Pick<NightJob, 'status' | 'taskId' | 'scheduledFor' | 'error' | 'startedAt' | 'finishedAt' | 'autoApprovePlan' | 'title' | 'prompt'>>
+  ): NightJob | null {
+    const cur = this.getNightJob(id);
+    if (!cur) return null;
+    const next = { ...cur, ...patch };
+    this.db
+      .prepare(
+        `UPDATE night_jobs SET status=@status, task_id=@taskId, scheduled_for=@scheduledFor, error=@error,
+           started_at=@startedAt, finished_at=@finishedAt, auto_approve_plan=@autoApprovePlan, title=@title, prompt=@prompt WHERE id=@id`
+      )
+      .run({
+        id,
+        status: next.status,
+        taskId: next.taskId ?? null,
+        scheduledFor: next.scheduledFor,
+        error: next.error ?? '',
+        startedAt: next.startedAt ?? null,
+        finishedAt: next.finishedAt ?? null,
+        autoApprovePlan: next.autoApprovePlan ? 1 : 0,
+        title: next.title,
+        prompt: next.prompt,
+      });
+    return this.getNightJob(id);
+  }
+
+  deleteNightJob(id: string): void {
+    this.db.prepare('DELETE FROM night_jobs WHERE id = ?').run(id);
+  }
+
+  // ------------------------------------------------------------------ 2.4 可分享验收单
+  insertAcceptanceReport(rec: StoredAcceptanceReport): void {
+    this.db
+      .prepare(
+        'INSERT INTO acceptance_reports (id, token, task_id, title, html, markdown, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(rec.id, rec.token, rec.taskId, rec.title, rec.html, rec.markdown, rec.createdAt);
+  }
+
+  getAcceptanceReportByToken(token: string): StoredAcceptanceReport | null {
+    const row = this.db.prepare('SELECT * FROM acceptance_reports WHERE token = ?').get(token) as any;
+    if (!row) return null;
+    return {
+      id: row.id,
+      token: row.token,
+      taskId: row.task_id,
+      title: row.title,
+      html: row.html,
+      markdown: row.markdown,
+      createdAt: row.created_at,
+    };
+  }
+
+  listAcceptanceReports(taskId: string): Array<{ id: string; token: string; title: string; createdAt: number }> {
+    const rows = this.db
+      .prepare('SELECT id, token, title, created_at FROM acceptance_reports WHERE task_id = ? ORDER BY created_at DESC')
+      .all(taskId) as any[];
+    return rows.map((r) => ({ id: r.id, token: r.token, title: r.title, createdAt: r.created_at }));
+  }
+
+  deleteAcceptanceReports(taskId: string): void {
+    this.db.prepare('DELETE FROM acceptance_reports WHERE task_id = ?').run(taskId);
   }
 }
 

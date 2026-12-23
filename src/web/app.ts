@@ -69,6 +69,14 @@ import { WebMemoryService } from './memory';
 import { UsageService } from './usage';
 import { LLMService } from '../core/llm/LLMService';
 import { resolveEffectiveModel } from './providers';
+import { NightShiftService } from './nightShift';
+import { preflightWorkspace, prepareWorkspaceDependencies } from './preflight';
+import { buildAcceptanceReport, createAcceptanceReportShare } from './acceptanceReport';
+import {
+  collectSelfIterationStatus,
+  createTaskFromSuggestion,
+  updateSelfIterationSettings,
+} from './selfIteration';
 
 const express = require('express');
 
@@ -117,6 +125,9 @@ export function createWebApp(
   const memorySvc = new WebMemoryService(store);
   const usageSvc = new UsageService(store);
   const contextSvc = runner.contextService;
+  const nightSvc = new NightShiftService(store, runner, orchestrator, (entity, id) => broadcast(entity, id));
+  // 测试进程不自动轮询；其余环境启动后自动巡夜。
+  nightSvc.start(!process.env.JEST_WORKER_ID && process.env.STARUP_DISABLE_NIGHT_SHIFT !== '1');
 
   // ------------------------------------------------------------ 全局 SSE 失效通道
   const clients = new Set<GlobalClient>();
@@ -135,6 +146,7 @@ export function createWebApp(
   }
 
   function closeSse(): void {
+    nightSvc.stop();
     for (const c of [...clients]) {
       clearInterval(c.heartbeat);
       clients.delete(c);
@@ -349,6 +361,104 @@ export function createWebApp(
     h((req: any, res: any) => {
       const result = revealWorkspace(store, req.params.id, opts.revealOpener);
       res.json(result);
+    })
+  );
+
+  // ------------------------------------------------------------ 2.4 工作区环境预检 / 依赖准备
+  app.get(
+    '/api/workspaces/:id/preflight',
+    h(async (req: any, res: any) => {
+      res.json(await preflightWorkspace(store, req.params.id));
+    })
+  );
+
+  app.post(
+    '/api/workspaces/:id/prepare',
+    h(async (req: any, res: any) => {
+      const result = await prepareWorkspaceDependencies(store, req.params.id);
+      broadcast('workspaces', req.params.id);
+      broadcast('preflight');
+      res.json(result);
+    })
+  );
+
+  // ------------------------------------------------------------ 2.4 夜航队列 / 早报
+  app.get('/api/night-shift', (req: any, res: any) => {
+    res.json({ jobs: nightSvc.listJobs(), report: nightSvc.report() });
+  });
+
+  app.get('/api/night-shift/report', (req: any, res: any) => {
+    const sinceRaw = typeof req.query.since === 'string' ? Number(req.query.since) : undefined;
+    const untilRaw = typeof req.query.until === 'string' ? Number(req.query.until) : undefined;
+    const window: { since?: number; until?: number } = {};
+    if (sinceRaw !== undefined && Number.isFinite(sinceRaw)) window.since = sinceRaw;
+    if (untilRaw !== undefined && Number.isFinite(untilRaw)) window.until = untilRaw;
+    res.json(nightSvc.report(Date.now(), window));
+  });
+
+  app.post(
+    '/api/night-shift/jobs',
+    h((req: any, res: any) => {
+      const job = nightSvc.createJob(req.body || {});
+      broadcast('night', job.id);
+      res.status(201).json({ job });
+    })
+  );
+
+  app.patch(
+    '/api/night-shift/jobs/:id',
+    h((req: any, res: any) => {
+      const job = nightSvc.updateJob(req.params.id, req.body || {});
+      broadcast('night', job.id);
+      res.json({ job });
+    })
+  );
+
+  app.post(
+    '/api/night-shift/jobs/:id/run',
+    h(async (req: any, res: any) => {
+      const job = await nightSvc.runNow(req.params.id);
+      broadcast('night', job.id);
+      broadcast('tasks');
+      res.json({ job });
+    })
+  );
+
+  app.post(
+    '/api/night-shift/jobs/:id/approve',
+    h((req: any, res: any) => {
+      const job = nightSvc.approveJob(req.params.id);
+      broadcast('night', job.id);
+      res.json({ job });
+    })
+  );
+
+  app.post(
+    '/api/night-shift/jobs/:id/cancel',
+    h(async (req: any, res: any) => {
+      const job = await nightSvc.cancelJob(req.params.id);
+      broadcast('night', job.id);
+      broadcast('tasks');
+      res.json({ job });
+    })
+  );
+
+  app.delete(
+    '/api/night-shift/jobs/:id',
+    h((req: any, res: any) => {
+      nightSvc.removeJob(req.params.id);
+      broadcast('night', req.params.id);
+      res.json({ ok: true });
+    })
+  );
+
+  app.post(
+    '/api/night-shift/tick',
+    h(async (req: any, res: any) => {
+      await nightSvc.tick();
+      broadcast('night');
+      broadcast('tasks');
+      res.json({ jobs: nightSvc.listJobs(), report: nightSvc.report() });
     })
   );
 
@@ -1305,6 +1415,66 @@ export function createWebApp(
         broadcast('settings', 'autonomyPolicy');
       }
       res.json(settingsView());
+    })
+  );
+
+  // ------------------------------------------------------------ 2.4 分享验收单
+  app.get(
+    '/api/tasks/:id/acceptance-report',
+    h(async (req: any, res: any) => {
+      res.json(await buildAcceptanceReport(store, orchestrator, req.params.id));
+    })
+  );
+
+  app.post(
+    '/api/tasks/:id/acceptance-report/share',
+    h(async (req: any, res: any) => {
+      const report = await buildAcceptanceReport(store, orchestrator, req.params.id);
+      const supplied = typeof req.body?.baseUrl === 'string' ? req.body.baseUrl.trim().replace(/\/+$/, '') : '';
+      const baseUrl = supplied || `${req.protocol}://${req.get('host')}`;
+      const share = createAcceptanceReportShare(store, report, baseUrl);
+      res.json({ share, report });
+    })
+  );
+
+  // 公开只读验收单：只包含已汇总的报告 HTML，不暴露任何 API 或数据目录。
+  app.get('/share/report/:token', (req: any, res: any) => {
+    const share = store.getAcceptanceReportByToken(req.params.token);
+    if (!share) {
+      res.status(404).type('text/plain; charset=utf-8').send('验收单不存在或已被删除');
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.type('text/html; charset=utf-8').send(share.html);
+  });
+
+  // ------------------------------------------------------------ 2.4 自迭代中心
+  app.get(
+    '/api/self-iteration',
+    h(async (req: any, res: any) => {
+      res.json(await collectSelfIterationStatus(store, { version }));
+    })
+  );
+
+  app.put(
+    '/api/self-iteration/settings',
+    h(async (req: any, res: any) => {
+      updateSelfIterationSettings(store, req.body || {});
+      broadcast('self-iteration');
+      broadcast('settings', 'selfIteration');
+      res.json(await collectSelfIterationStatus(store, { version }));
+    })
+  );
+
+  app.post(
+    '/api/self-iteration/suggestions/:id/task',
+    h(async (req: any, res: any) => {
+      const result = await createTaskFromSuggestion(store, runner, req.params.id, { version });
+      broadcast('night');
+      broadcast('tasks');
+      broadcast('sessions');
+      broadcast('worktrees');
+      res.status(201).json(result);
     })
   );
 

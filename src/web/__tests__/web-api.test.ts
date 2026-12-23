@@ -1119,3 +1119,187 @@ test('会话上下文状态、手动压缩入口与用量汇总', async () => {
   expect((await api('DELETE', `/sessions/${sid}`)).status).toBe(200);
   expect((await api('DELETE', `/agents/${tempAgentId}`)).status).toBe(200);
 });
+
+test('2.4 工作区环境预检与夜航队列 API', async () => {
+  const nightWsDir = path.join(tmpBase, 'night-ws');
+  fs.mkdirSync(nightWsDir, { recursive: true });
+  git(nightWsDir, 'init', '-b', 'main');
+  git(nightWsDir, 'config', 'user.name', 'StarUp Tester');
+  git(nightWsDir, 'config', 'user.email', 'tester@starup.local');
+  fs.writeFileSync(path.join(nightWsDir, 'package.json'), JSON.stringify({ name: 'night-demo', scripts: { test: 'jest' } }), 'utf8');
+  git(nightWsDir, 'add', '-A');
+  git(nightWsDir, 'commit', '-m', 'init night demo');
+  const nightWs = await api('POST', '/workspaces', { path: nightWsDir, name: '夜航测试工作区' });
+  expect(nightWs.status).toBe(201);
+  const nightWorkspaceId = nightWs.data.workspace.id as string;
+
+  const preflight = await api('GET', `/workspaces/${nightWorkspaceId}/preflight`);
+  expect(preflight.status).toBe(200);
+  expect(preflight.data.workspaceId).toBe(nightWorkspaceId);
+  expect(Array.isArray(preflight.data.checks)).toBe(true);
+  expect(preflight.data.checks.map((c: any) => c.id)).toEqual(
+    expect.arrayContaining(['path', 'git', 'node', 'package', 'dependencies', 'scripts'])
+  );
+  expect(preflight.data.checks.find((c: any) => c.id === 'git').status).toBe('pass');
+
+  const missing = await api('GET', '/workspaces/no-such-workspace/preflight');
+  expect(missing.status).toBe(404);
+  expect((await api('GET', '/night-shift')).status).toBe(200);
+  expect((await api('POST', '/night-shift/jobs', { prompt: '   ' })).status).toBe(400);
+
+  const future = Date.now() + 60 * 60 * 1000;
+  const created = await api('POST', '/night-shift/jobs', {
+    prompt: '早上前整理一份 README 待办清单，但不修改文件',
+    scheduledFor: future,
+    autoApprovePlan: false,
+    workspaceId: nightWorkspaceId,
+  });
+  expect(created.status).toBe(201);
+  const jobId = created.data.job.id as string;
+  expect(created.data.job.status).toBe('queued');
+  expect(created.data.job.title).toContain('早上前整理');
+  expect(created.data.job.autoApprovePlan).toBe(false);
+
+  const patched = await api('PATCH', `/night-shift/jobs/${jobId}`, { title: '夜航：只读整理待办', autoApprovePlan: true });
+  expect(patched.status).toBe(200);
+  expect(patched.data.job.title).toBe('夜航：只读整理待办');
+  expect(patched.data.job.autoApprovePlan).toBe(true);
+
+  const list = await api('GET', '/night-shift');
+  expect(list.status).toBe(200);
+  expect(list.data.jobs.map((j: any) => j.id)).toContain(jobId);
+  const afterFuture = Date.now() + 2 * 60 * 60 * 1000;
+  const report = await api('GET', `/night-shift/report?since=0&until=${afterFuture}`);
+  expect(report.status).toBe(200);
+  expect(report.data.title).toBe('夜航早报');
+  expect(report.data.counts.active).toBeGreaterThanOrEqual(1);
+  expect(report.data.groups.map((g: any) => g.key)).toEqual([
+    'completed',
+    'awaitingAcceptance',
+    'awaitingPlan',
+    'failed',
+    'active',
+    'cancelled',
+  ]);
+  // 未到点且手动巡检不应消耗模型
+  const tick = await api('POST', '/night-shift/tick');
+  expect(tick.status).toBe(200);
+  expect(tick.data.jobs.find((j: any) => j.id === jobId).status).toBe('queued');
+
+  const cancelled = await api('POST', `/night-shift/jobs/${jobId}/cancel`);
+  expect(cancelled.status).toBe(200);
+  expect(cancelled.data.job.status).toBe('cancelled');
+  expect((await api('POST', `/night-shift/jobs/${jobId}/cancel`)).status).toBe(400);
+  expect((await api('DELETE', `/night-shift/jobs/${jobId}`)).status).toBe(200);
+  expect((await api('GET', '/night-shift')).data.jobs.map((j: any) => j.id)).not.toContain(jobId);
+  expect((await api('DELETE', `/workspaces/${nightWorkspaceId}`)).status).toBe(200);
+});
+
+test('2.4 自迭代中心：绑定源码仓库、就绪状态与建议', async () => {
+  const srcDir = path.join(tmpBase, 'self-src');
+  fs.mkdirSync(srcDir, { recursive: true });
+  git(srcDir, 'init', '-b', 'main');
+  git(srcDir, 'config', 'user.name', 'StarUp Tester');
+  git(srcDir, 'config', 'user.email', 'tester@starup.local');
+  fs.writeFileSync(
+    path.join(srcDir, 'package.json'),
+    JSON.stringify({ name: 'starup', version: '2.4.0-test', scripts: { test: 'jest', build: 'tsc', 'web:build': 'vite build' } }, null, 2),
+    'utf8'
+  );
+  git(srcDir, 'add', '-A');
+  git(srcDir, 'commit', '-m', 'init starup source');
+
+  const ws = await api('POST', '/workspaces', { path: srcDir, name: 'StarUp 源码' });
+  expect(ws.status).toBe(201);
+  const wsId = ws.data.workspace.id as string;
+  const before = await api('GET', '/self-iteration');
+  expect(before.status).toBe(200);
+  expect(before.data.loop.length).toBeGreaterThanOrEqual(6);
+  expect(before.data.loop.find((l: any) => l.key === 'safe_conversational_tuning').ready).toBe(false);
+  expect(before.data.loop.find((l: any) => l.key === 'deploy_guard').ready).toBe(false);
+
+  const bound = await api('PUT', '/self-iteration/settings', { sourceWorkspaceId: wsId, autoSuggest: true });
+  expect(bound.status).toBe(200);
+  expect(bound.data.source.workspaceId).toBe(wsId);
+  expect(bound.data.source.isStarUpRepo).toBe(true);
+  expect(bound.data.source.exists).toBe(true);
+  expect(bound.data.source.repoVersion).toBe('2.4.0-test');
+  expect(bound.data.source.branch).toBe('main');
+  expect(bound.data.source.dirtyFiles).toBe(0);
+  expect(bound.data.source.relation).toBe('different');
+  const sourceCheck = bound.data.readiness.find((c: any) => c.id === 'source_bound');
+  expect(sourceCheck.status).toBe('pass');
+  expect(bound.data.readiness.find((c: any) => c.id === 'source_version').status).toBe('warn');
+  expect(bound.data.readiness.find((c: any) => c.id === 'regression').status).toBe('pass');
+  expect(bound.data.suggestions.length).toBeGreaterThan(0);
+  expect(bound.data.suggestions[0]).toHaveProperty('taskPrompt');
+  expect(bound.data.deploy.commands.map((c: any) => c.command)).toContain('npm test');
+  expect(bound.data.stats.enabledProviders).toBeGreaterThanOrEqual(1);
+
+  const off = await api('PUT', '/self-iteration/settings', { autoSuggest: false });
+  expect(off.data.suggestions).toEqual([]);
+  const expired = await api('POST', '/self-iteration/suggestions/not-exist/task');
+  expect(expired.status).toBe(400);
+  const on = await api('PUT', '/self-iteration/settings', { autoSuggest: true });
+  expect(on.data.suggestions.length).toBeGreaterThan(0);
+  const missing = await api('POST', '/self-iteration/suggestions/not-exist/task');
+  expect(missing.status).toBe(404);
+  const unknownWs = await api('PUT', '/self-iteration/settings', { sourceWorkspaceId: 'no-such-workspace' });
+  expect(unknownWs.status).toBe(400);
+  await api('PUT', '/self-iteration/settings', { sourceWorkspaceId: null, autoSuggest: true });
+});
+
+test('2.4 验收单汇总与可分享只读链接', async () => {
+  const acceptWsDir = path.join(tmpBase, 'accept-ws');
+  fs.mkdirSync(acceptWsDir, { recursive: true });
+  git(acceptWsDir, 'init', '-b', 'main');
+  git(acceptWsDir, 'config', 'user.name', 'StarUp Tester');
+  git(acceptWsDir, 'config', 'user.email', 'tester@starup.local');
+  fs.writeFileSync(path.join(acceptWsDir, 'README.md'), '# accept demo\n', 'utf8');
+  git(acceptWsDir, 'add', '-A');
+  git(acceptWsDir, 'commit', '-m', 'init accept demo');
+  const acceptWs = await api('POST', '/workspaces', { path: acceptWsDir, name: '验收单测试工作区' });
+  expect(acceptWs.status).toBe(201);
+  const acceptWorkspaceId = acceptWs.data.workspace.id as string;
+  const agents = await api('GET', '/agents');
+  const agentsList = agents.data.agents || [];
+  const pickedAgent = agentsList.find((a: any) => a.id === 'builtin-assistant') || agentsList[0];
+  const agentId = pickedAgent.id as string;
+  const created = await api('POST', '/tasks', {
+    title: '验收单分享测试 <script>alert(1)</script>',
+    description: '',
+    agentId,
+    workspaceId: acceptWorkspaceId,
+    isolation: false,
+  });
+  expect(created.status).toBe(201);
+  const taskId = created.data.task.id as string;
+
+  const report = await api('GET', `/tasks/${taskId}/acceptance-report`);
+  expect(report.status).toBe(200);
+  expect(report.data.taskId).toBe(taskId);
+  expect(report.data.title).toContain('验收单分享测试');
+  expect(report.data).toHaveProperty('verification');
+  expect(report.data).toHaveProperty('changes');
+  expect(report.data).toHaveProperty('risks');
+  expect(typeof report.data.conclusion).toBe('string');
+
+  const shared = await api('POST', `/tasks/${taskId}/acceptance-report/share`, {});
+  expect(shared.status).toBe(200);
+  expect(shared.data.share.url).toContain('/share/report/');
+  expect(shared.data.share.token.length).toBeGreaterThan(16);
+  const origin = base.replace(/\/api$/, '');
+  const page = await fetch(origin + shared.data.share.path);
+  expect(page.status).toBe(200);
+  expect(page.headers.get('content-type')).toContain('text/html');
+  const html = await page.text();
+  expect(html).toContain('验收单');
+  expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+  expect(html).not.toContain('<script>alert(1)</script>');
+  const missing = await fetch(origin + '/share/report/not-a-real-token');
+  expect(missing.status).toBe(404);
+
+  expect((await api('GET', '/tasks/no-such-task/acceptance-report')).status).toBe(404);
+  expect((await api('DELETE', `/tasks/${taskId}`)).status).toBe(200);
+  await api('DELETE', `/workspaces/${acceptWorkspaceId}`);
+});

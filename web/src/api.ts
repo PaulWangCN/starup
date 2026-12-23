@@ -52,6 +52,15 @@ import type {
   Workspace,
   WorkspaceArchiveResult,
   WorkspaceDeleteResult,
+  NightJob,
+  NightJobInput,
+  NightReport,
+  WorkspacePreflight,
+  PrepareResult,
+  AcceptanceReport,
+  AcceptanceReportShare,
+  SelfIterationStatus,
+  SelfIterationSuggestion,
 } from './types';
 
 const BASE = '/api';
@@ -436,4 +445,36 @@ export const api = {
   }) =>
     request<SettingsInfo>('PUT', '/settings', body),
   getWorktrees: () => request<{ worktrees: WorktreeRecord[] }>('GET', '/worktrees'),
+
+  // ---------- 2.4 工作区预检 / 依赖准备 ----------
+  preflightWorkspace: (id: string) =>
+    request<WorkspacePreflight>('GET', `/workspaces/${enc(id)}/preflight`),
+  prepareWorkspace: (id: string) =>
+    request<PrepareResult>('POST', `/workspaces/${enc(id)}/prepare`, {}),
+
+  // ---------- 2.4 夜航队列 / 早报 ----------
+  getNightShift: () => request<{ jobs: NightJob[]; report: NightReport }>('GET', '/night-shift'),
+  getNightReport: (params: { since?: number; until?: number } = {}) =>
+    request<NightReport>('GET', `/night-shift/report${qs({ since: params.since !== undefined ? String(params.since) : undefined, until: params.until !== undefined ? String(params.until) : undefined })}`),
+  createNightJob: (body: NightJobInput) => request<{ job: NightJob }>('POST', '/night-shift/jobs', body),
+  updateNightJob: (id: string, body: Partial<NightJobInput>) =>
+    request<{ job: NightJob }>('PATCH', `/night-shift/jobs/${enc(id)}`, body),
+  runNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/run`, {}),
+  approveNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/approve`, {}),
+  cancelNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/cancel`, {}),
+  deleteNightJob: (id: string) => request<{ ok: boolean }>('DELETE', `/night-shift/jobs/${enc(id)}`),
+  tickNightShift: () => request<{ jobs: NightJob[]; report: NightReport }>('POST', '/night-shift/tick', {}),
+
+  // ---------- 2.4 验收单 ----------
+  getAcceptanceReport: (taskId: string) =>
+    request<AcceptanceReport>('GET', `/tasks/${enc(taskId)}/acceptance-report`),
+  shareAcceptanceReport: (taskId: string) =>
+    request<{ share: AcceptanceReportShare; report: AcceptanceReport }>('POST', `/tasks/${enc(taskId)}/acceptance-report/share`, {}),
+
+  // ---------- 2.4 自迭代中心 ----------
+  getSelfIteration: () => request<SelfIterationStatus>('GET', '/self-iteration'),
+  putSelfIterationSettings: (body: { sourceWorkspaceId?: string | null; autoSuggest?: boolean }) =>
+    request<SelfIterationStatus>('PUT', '/self-iteration/settings', body),
+  createTaskFromSuggestion: (id: string) =>
+    request<{ task: Session; suggestion: SelfIterationSuggestion; status: SelfIterationStatus }>('POST', `/self-iteration/suggestions/${enc(id)}/task`, {}),
 };

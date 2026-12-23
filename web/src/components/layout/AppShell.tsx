@@ -7,7 +7,9 @@ import {
   Cpu,
   MessageSquare,
   Moon,
+  MoonStar,
   Plug,
+  RefreshCw,
   Settings,
   Sparkles,
   SquareKanban,
@@ -31,6 +33,7 @@ const NAV_ITEMS: NavItem[] = [
   { name: 'chat', label: '对话', hint: '与 Agent 的研发对话，敏感动作先问你', icon: <MessageSquare size={17} /> },
   { name: 'inbox', label: '收件箱', hint: '所有需要你决定和验收的事', icon: <Inbox size={17} /> },
   { name: 'board', label: '看板', hint: '团队任务总览：阶段、进展、是否在等你', icon: <SquareKanban size={17} /> },
+  { name: 'night', label: '夜航', hint: '到点自动开工，早上直接看结果与待办', icon: <MoonStar size={17} /> },
   { name: 'agents', label: 'Agent', hint: '角色、模型与技能编排', icon: <Bot size={17} /> },
   { name: 'models', label: '模型', hint: '模型配置与全局默认', icon: <Cpu size={17} /> },
   { name: 'skills', label: 'Skills', hint: '技能目录与全局开关', icon: <Sparkles size={17} /> },
@@ -38,6 +41,7 @@ const NAV_ITEMS: NavItem[] = [
   { name: 'settings', label: '设置', hint: '自动化权限、外观与高级选项', icon: <Settings size={17} /> },
   { name: 'memory', label: '记忆', hint: '长期记忆库：团队约定、决策与踩坑经验', icon: <Brain size={17} /> },
   { name: 'usage', label: '用量', hint: '模型调用账本、token 消耗与成本估算', icon: <ChartNoAxesColumn size={17} /> },
+  { name: 'iteration', label: '自迭代', hint: '绑定源码仓库，让 StarUp 改进自己', icon: <RefreshCw size={17} /> },
 ];
 
 export interface AppShellProps {
@@ -73,27 +77,27 @@ export function AppShell({ routeName, children }: AppShellProps) {
   return (
     <div className="app-shell">
       <aside className="app-sidebar" aria-label="主导航">
-        <button type="button" className="brand" onClick={() => navigate('/chat')} title="StarUp 2.3">
+        <button type="button" className="brand" onClick={() => navigate('/chat')} title="StarUp 2.4">
           <span className="brand-mark" aria-hidden="true">
             <Sparkles size={17} strokeWidth={2.2} />
           </span>
           <span className="brand-text">
             <span className="brand-name">StarUp</span>
-            <span className="brand-sub">2.3 · CONSOLE</span>
+            <span className="brand-sub">2.4 · CONSOLE</span>
           </span>
         </button>
 
         <nav className="app-nav" aria-label="页面">
           <div className="nav-section-label">工作台</div>
-          {NAV_ITEMS.slice(0, 3).map((item) => (
+          {NAV_ITEMS.slice(0, 4).map((item) => (
             <NavButton key={item.name} item={item} active={routeName === item.name || (item.name === 'board' && routeName === 'tasks')} badge={item.name === 'inbox' ? inboxCount : 0} />
           ))}
           <div className="nav-section-label">编排</div>
-          {NAV_ITEMS.slice(3, 8).map((item) => (
+          {NAV_ITEMS.slice(4, 9).map((item) => (
             <NavButton key={item.name} item={item} active={routeName === item.name} />
           ))}
           <div className="nav-section-label">洞察</div>
-          {NAV_ITEMS.slice(8).map((item) => (
+          {NAV_ITEMS.slice(9).map((item) => (
             <NavButton key={item.name} item={item} active={routeName === item.name} />
           ))}
         </nav>
@@ -116,7 +120,7 @@ export function AppShell({ routeName, children }: AppShellProps) {
             <span className="local-dot" aria-hidden="true" />
             <span>本机单用户</span>
             <span className="meta-sep">·</span>
-            <span className="mono">v2.3</span>
+            <span className="mono">v2.4</span>
           </div>
         </div>
       </aside>

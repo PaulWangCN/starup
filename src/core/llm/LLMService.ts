@@ -292,7 +292,7 @@ export class LLMService {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         Accept: stream ? 'text/event-stream' : 'application/json',
-        'User-Agent': 'StarUp/2.3.0',
+        'User-Agent': 'StarUp/2.4.0',
       };
       if (cfg.apiKey) {
         if (cfg.provider === 'azure' || cfg.provider === 'azure-openai' || cfg.provider === 'azure-ai-foundry') headers['api-key'] = cfg.apiKey;
@@ -518,7 +518,7 @@ export class LLMService {
       'Content-Type': 'application/json',
       Accept: stream ? 'text/event-stream' : 'application/json',
       'anthropic-version': '2023-06-01',
-      'user-agent': 'StarUp/2.3.0',
+      'user-agent': 'StarUp/2.4.0',
     };
     if (cfg.apiKey) {
       headers['x-api-key'] = cfg.apiKey;
@@ -651,7 +651,7 @@ export class LLMService {
     const root = (cfg.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').trim().replace(/\/+$/, '');
     const method = stream ? 'streamGenerateContent' : 'generateContent';
     const url = `${root}/models/${encodeURIComponent(model)}:${method}${stream ? '?alt=sse' : ''}`;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json', 'User-Agent': 'StarUp/2.3.0' };
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'User-Agent': 'StarUp/2.4.0' };
     if (cfg.apiKey) {
       if (/generativelanguage\.googleapis\.com/i.test(root)) headers['x-goog-api-key'] = cfg.apiKey;
       else headers.Authorization = `Bearer ${cfg.apiKey}`;

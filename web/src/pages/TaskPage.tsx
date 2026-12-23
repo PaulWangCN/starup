@@ -30,6 +30,7 @@ import { api, errMsg, type WorkflowAction } from '../api';
 import { navigate } from '../router';
 import { useToast } from '../components/ToastProvider';
 import { Button, Badge } from '../components/ui';
+import { AcceptanceReportModal } from '../components/task/AcceptanceReportModal';
 import { cx } from '../lib/cx';
 import { fmtDuration, fmtTime, nextActionText, pauseKindHint, PHASE_ORDER, readableMultiline } from '../lib/taskStatusText';
 import {
@@ -246,6 +247,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [eventPhase, setEventPhase] = useState<'all' | TaskEventPhase>('all');
   const [showRelations, setShowRelations] = useState(false);
   const [showCheckpoints, setShowCheckpoints] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
   const [checkpointLabel, setCheckpointLabel] = useState('');
   const [diffFile, setDiffFile] = useState<string | null>(null);
   const [fileDiff, setFileDiff] = useState<GitFileDiff | null>(null);
@@ -1525,6 +1527,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
                       <Button variant="primary" icon={<Check size={14} />} disabled={busy !== null} onClick={() => void accept()}>
                         接受交付
                       </Button>
+                      <Button variant="secondary" icon={<FileText size={14} />} onClick={() => setReportOpen(true)}>
+                        查看验收单
+                      </Button>
                       <Button
                         variant="secondary"
                         disabled={busy !== null}
@@ -1589,6 +1594,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   <p>
                     你在 {fmtTime(wf?.acceptedAt ?? null)} 接受了这次交付。变更仍在任务工作区，需要时可在对话页的上下文面板手动提交或合并。
                   </p>
+                  <div className="task-delivered-actions">
+                    <Button variant="secondary" size="sm" icon={<FileText size={13} />} onClick={() => setReportOpen(true)}>
+                      查看验收单 / 分享
+                    </Button>
+                  </div>
                 </div>
               )}
 
@@ -2097,6 +2107,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
           </ul>
         </section>
       )}
+      <AcceptanceReportModal taskId={taskId} open={reportOpen} onClose={() => setReportOpen(false)} />
     </div>
   );
 }
