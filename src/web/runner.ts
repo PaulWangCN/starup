@@ -25,6 +25,7 @@ import {
   PlanStatus,
   PlanStep,
   PauseKind,
+  PhaseInfo,
   RunEndStatus,
   SessionKind,
   SessionEvent,
@@ -54,7 +55,15 @@ import {
 } from './taskEvents';
 import { ToolAssessment, WorkMode, assessToolCall, loadPolicy } from './policy';
 import { ensureDefaultBoard } from './boards';
-import { buildPhaseInfo, buildTaskStageInfo, summarizeWorkflow as summarizeWorkflowFromPhase } from './taskPhase';
+import {
+  TaskBatchContext,
+  buildPhaseInfo,
+  buildPhaseInfoFromBatch,
+  buildTaskStageInfo,
+  loadTaskBatchContext,
+  summarizeWorkflow as summarizeWorkflowFromPhase,
+  summarizeWorkflowFromBatch,
+} from './taskPhase';
 import { McpManager } from './mcp';
 import { LLMService } from '../core/llm/LLMService';
 import { listSkills, assignedEffectiveSkills, formatSkillDirectory } from './skills';
@@ -68,7 +77,13 @@ import {
   WorkflowToolRuntime,
   MemoryToolRuntime,
 } from './tools';
-import { resolveEffectiveModel, EffectiveModel } from './providers';
+import {
+  EffectiveModel,
+  ModelLookupCache,
+  createModelLookupCache,
+  resolveEffectiveModel,
+  resolveEffectiveModelBatch,
+} from './providers';
 import { WebContextService } from './context';
 import { WebMemoryService } from './memory';
 import { UsageService } from './usage';
@@ -119,6 +134,15 @@ export interface SessionDetail {
   createdAt: number;
   updatedAt: number;
   lastMessageAt: number;
+}
+
+/** 单次列表请求内共享的只读查询结果；请求结束即丢弃，不产生跨请求旧数据。 */
+interface SessionListBatch {
+  workspaces: Map<string, ReturnType<WebStore['listWorkspaceRows']>[number]>;
+  worktrees: Map<string, ReturnType<WebStore['listWorktreeRecords']>[number]>;
+  task: TaskBatchContext;
+  models: ModelLookupCache;
+  branches: Map<string, Promise<string | null>>;
 }
 
 export interface WorkflowRunInfo {
@@ -635,10 +659,20 @@ export class WebRunner {
     return model;
   }
 
-  private async resolveLiveBranch(row: SessionRow): Promise<string | null> {
+  private async resolveLiveBranch(row: SessionRow, batch?: SessionListBatch): Promise<string | null> {
     try {
       if (row.cwd && fs.existsSync(row.cwd)) {
-        const b = await currentBranch(row.cwd);
+        let b: string | null;
+        if (batch) {
+          let pending = batch.branches.get(row.cwd);
+          if (!pending) {
+            pending = currentBranch(row.cwd).then((value) => value || null).catch(() => null);
+            batch.branches.set(row.cwd, pending);
+          }
+          b = await pending;
+        } else {
+          b = await currentBranch(row.cwd);
+        }
         if (b) return b;
       }
     } catch {
@@ -647,22 +681,49 @@ export class WebRunner {
     return row.branch;
   }
 
+  /** 列表渲染的请求内快照：批量复用工作区、任务阶段与模型配置，避免每行 N+1 查询。 */
+  private buildSessionListBatch(): SessionListBatch {
+    return {
+      workspaces: new Map(this.store.listWorkspaceRows().map((w) => [w.id, w])),
+      worktrees: new Map(this.store.listWorktreeRecords().map((w) => [w.id, w])),
+      task: loadTaskBatchContext(this.store),
+      models: createModelLookupCache(this.store),
+      branches: new Map(),
+    };
+  }
+
   /** 组装合同形状的会话视图（含实时 worktree 信息）。 */
-  async sessionDetail(row: SessionRow): Promise<SessionDetail> {
-    const ws = this.store.getWorkspaceRow(row.workspaceId);
+  async sessionDetail(row: SessionRow, batch?: SessionListBatch): Promise<SessionDetail> {
+    const ws = batch ? batch.workspaces.get(row.workspaceId) ?? null : this.store.getWorkspaceRow(row.workspaceId);
     let worktree: WorktreeInfo | null = null;
     if (row.worktreeId) {
-      const rec = this.store.getWorktreeRecord(row.worktreeId);
+      const rec = batch ? batch.worktrees.get(row.worktreeId) ?? null : this.store.getWorktreeRecord(row.worktreeId);
       if (rec) worktree = await worktreeInfo(rec, false);
     }
-    const model = resolveEffectiveModel(this.store, row);
-    const branch = row.gitMode === 'worktree' ? worktree?.branch ?? row.branch : await this.resolveLiveBranch(row);
+    const model = batch
+      ? resolveEffectiveModelBatch(this.store, batch.models, row)
+      : resolveEffectiveModel(this.store, row);
+    const branch = row.gitMode === 'worktree' ? worktree?.branch ?? row.branch : await this.resolveLiveBranch(row, batch);
     const prevModel: EffectiveModel | null = model;
     let task: TaskStageInfo | null = null;
-    const phase = row.kind === 'task' ? buildPhaseInfo(this.store, row) : null;
-    if (row.kind === 'task' && row.taskStatus) {
-      const board = row.boardId ? this.store.getBoardRow(row.boardId) : null;
-      task = buildTaskStageInfo(row, board, phase as NonNullable<typeof phase>);
+    let phase: PhaseInfo | null = null;
+    let workflow: WorkflowSummary | null = null;
+    if (batch) {
+      phase = buildPhaseInfoFromBatch(batch.task, row);
+      if (row.kind === 'task') {
+        workflow = summarizeWorkflowFromBatch(batch.task, row, phase);
+        if (row.taskStatus) {
+          const board = row.boardId ? batch.task.boards.get(row.boardId) ?? null : null;
+          task = buildTaskStageInfo(row, board, phase);
+        }
+      }
+    } else {
+      phase = row.kind === 'task' ? buildPhaseInfo(this.store, row) : null;
+      if (row.kind === 'task' && row.taskStatus) {
+        const board = row.boardId ? this.store.getBoardRow(row.boardId) : null;
+        task = buildTaskStageInfo(row, board, phase as NonNullable<typeof phase>);
+      }
+      workflow = row.kind === 'task' ? summarizeWorkflow(this.store, row.id) : null;
     }
     return {
       id: row.id,
@@ -693,7 +754,7 @@ export class WebRunner {
       planStepId: row.planStepId,
       archivedAt: row.archivedAt ?? null,
       task,
-      workflow: row.kind === 'task' ? summarizeWorkflow(this.store, row.id) : null,
+      workflow,
       running: this.runs.has(row.id),
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
@@ -713,13 +774,22 @@ export class WebRunner {
     opts: { includeArchived?: boolean } = {}
   ): Promise<SessionDetail[]> {
     const rows = this.store.listSessionRows(kind, workspaceId);
-    const out: SessionDetail[] = [];
-    for (const row of rows) {
-      // 隐藏的工作流步骤会话不作为普通对话展示；只有显式指定 kind='step' 时才返回
-      if (!kind && row.kind === 'step') continue;
-      if (!opts.includeArchived && row.archivedAt !== null) continue;
-      out.push(await this.sessionDetail(row));
-    }
+    // 隐藏的工作流步骤会话不作为普通对话展示；只有显式指定 kind='step' 时才返回
+    const visible = rows.filter((row) => (kind || row.kind !== 'step') && (opts.includeArchived || row.archivedAt === null));
+    if (visible.length === 0) return [];
+    const batch = visible.length > 1 ? this.buildSessionListBatch() : undefined;
+    const out = new Array<SessionDetail>(visible.length);
+    // 少量并行：worktree/分支探测是独立 I/O，返回顺序仍按原列表。
+    let cursor = 0;
+    const workers = Math.min(8, visible.length);
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        while (cursor < visible.length) {
+          const index = cursor++;
+          out[index] = await this.sessionDetail(visible[index], batch);
+        }
+      })
+    );
     return out;
   }
 

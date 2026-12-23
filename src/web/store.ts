@@ -620,6 +620,14 @@ export class WebStore {
     }
   }
 
+  /** 一次取出某前缀的全部设置（旧数据投影标记等按批判定，避免每任务一次查询）。 */
+  getSettingsByPrefix(prefix: string): Map<string, string> {
+    const rows = this.db
+      .prepare('SELECT key, value FROM settings WHERE substr(key, 1, ?) = ?')
+      .all(prefix.length, prefix) as Array<{ key: string; value: string }>;
+    return new Map(rows.map((r) => [r.key, r.value]));
+  }
+
   // ------------------------------------------------------------------ providers
   private providerRow(row: any): ProviderRecord {
     return {
@@ -1002,7 +1010,7 @@ export class WebStore {
   }
 
   // ------------------------------------------------------------------ boards
-  private boardRow(row: any): Board {
+  private boardRow(row: any, context?: { defaultBoardId: string | null; taskCounts: Map<string, number> }): Board {
     const stages = parseJson<BoardStage[]>(row.stages, []);
     return {
       id: row.id,
@@ -1019,8 +1027,8 @@ export class WebStore {
       maxAttempts: Number(row.max_attempts) || 2,
       maxRuns: Number(row.max_runs) || 40,
       builtin: !!row.builtin,
-      isDefault: this.getSetting('default_board_id') === row.id,
-      taskCount: this.countTasksByBoard(row.id),
+      isDefault: context ? context.defaultBoardId === row.id : this.getSetting('default_board_id') === row.id,
+      taskCount: context ? context.taskCounts.get(row.id) ?? 0 : this.countTasksByBoard(row.id),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -1030,7 +1038,13 @@ export class WebStore {
     const rows = this.db
       .prepare('SELECT * FROM boards ORDER BY builtin DESC, created_at ASC')
       .all() as any[];
-    return rows.map((r) => this.boardRow(r));
+    const taskCounts = new Map(
+      (this.db.prepare("SELECT board_id, COUNT(*) AS c FROM sessions WHERE kind = 'task' AND board_id IS NOT NULL GROUP BY board_id").all() as Array<{ board_id: string; c: number }>).map(
+        (r) => [r.board_id, Number(r.c) || 0] as const
+      )
+    );
+    const context = { defaultBoardId: this.getSetting('default_board_id'), taskCounts };
+    return rows.map((r) => this.boardRow(r, context));
   }
 
   getBoardRow(id: string): Board | null {
@@ -1437,6 +1451,12 @@ export class WebStore {
     return row ? this.planRow(row) : null;
   }
 
+  /** 列表/收件箱/度量按批读取计划，避免每任务重复查询。 */
+  listTaskPlans(): TaskPlan[] {
+    const rows = this.db.prepare('SELECT * FROM task_plans ORDER BY updated_at ASC').all() as any[];
+    return rows.map((r) => this.planRow(r));
+  }
+
   upsertTaskPlan(plan: TaskPlan): void {
     this.db
       .prepare(
@@ -1497,6 +1517,11 @@ export class WebStore {
 
   listPlanSteps(taskId: string): PlanStep[] {
     const rows = this.db.prepare('SELECT * FROM plan_steps WHERE task_id = ? ORDER BY seq ASC').all(taskId) as any[];
+    return rows.map((r) => this.planStepRow(r));
+  }
+
+  listAllPlanSteps(): PlanStep[] {
+    const rows = this.db.prepare('SELECT * FROM plan_steps ORDER BY task_id ASC, seq ASC').all() as any[];
     return rows.map((r) => this.planStepRow(r));
   }
 
@@ -1599,6 +1624,14 @@ export class WebStore {
     return row.c;
   }
 
+  /** 每个任务的运行次数与首次开始时间（用于模板式进度摘要，不拉整行）。 */
+  listTaskRunStats(): Map<string, { count: number; firstStartedAt: number | null }> {
+    const rows = this.db
+      .prepare('SELECT task_id, COUNT(*) AS c, MIN(started_at) AS first FROM task_runs GROUP BY task_id')
+      .all() as Array<{ task_id: string; c: number; first: number | null }>;
+    return new Map(rows.map((r) => [r.task_id, { count: Number(r.c), firstStartedAt: r.first ?? null }]));
+  }
+
   private taskArtifactRow(row: any): TaskArtifact {
     return {
       id: row.id,
@@ -1615,6 +1648,16 @@ export class WebStore {
   listTaskArtifacts(taskId: string): TaskArtifact[] {
     const rows = this.db.prepare('SELECT * FROM task_artifacts WHERE task_id = ? ORDER BY created_at ASC').all(taskId) as any[];
     return rows.map((r) => this.taskArtifactRow(r));
+  }
+
+  /** 只取验证结论类产物的标题与内容（验收摘要、度量判定复用，避免拉全量产物）。 */
+  listReviewArtifactsForTasks(taskIds: string[]): Array<{ taskId: string; title: string; content: string }> {
+    if (taskIds.length === 0) return [];
+    const marks = taskIds.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(`SELECT task_id, title, content FROM task_artifacts WHERE type = 'review' AND task_id IN (${marks}) ORDER BY created_at ASC`)
+      .all(...taskIds) as Array<{ task_id: string; title: string; content: string }>;
+    return rows.map((r) => ({ taskId: r.task_id, title: r.title ?? '', content: r.content ?? '' }));
   }
 
   insertTaskArtifact(artifact: TaskArtifact): void {
@@ -1718,6 +1761,21 @@ export class WebStore {
   countTaskEvents(taskId: string): number {
     const row = this.db.prepare('SELECT COUNT(*) AS c FROM task_events WHERE task_id = ?').get(taskId) as { c: number };
     return row.c;
+  }
+
+  /** 每任务人工介入次数与计划编辑标记（一次聚合查询，产品度量不再逐任务扫事件/投影）。 */
+  getTaskEventEngagementStats(): Map<string, { human: number; edited: boolean }> {
+    const rows = this.db
+      .prepare(
+        `SELECT task_id,
+           SUM(CASE WHEN actor_kind = 'user' AND type IN
+             ('user_message','plan_edited','plan_regenerated','plan_approved','rework_requested','approval_decided','instruction_added','accepted','paused','resumed')
+             THEN 1 ELSE 0 END) AS human,
+           MAX(CASE WHEN type = 'plan_edited' THEN 1 ELSE 0 END) AS edited
+         FROM task_events GROUP BY task_id`
+      )
+      .all() as Array<{ task_id: string; human: number | null; edited: number | null }>;
+    return new Map(rows.map((r) => [r.task_id, { human: Number(r.human) || 0, edited: Number(r.edited) === 1 }]));
   }
 
   listTaskEvents(taskId: string, afterSeq = 0): TaskEvent[] {
@@ -1933,6 +1991,21 @@ export class WebStore {
       )
       .all(...params, limit) as any[];
     return rows.map((r) => this.approvalRow(r));
+  }
+
+  countPendingApprovals(taskId: string): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS c FROM approvals WHERE status = 'pending' AND task_id = ?")
+      .get(taskId) as { c: number };
+    return Number(row.c) || 0;
+  }
+
+  /** 一次统计所有任务的待审批数量（任务列表、收件箱与计划状态判定共用）。 */
+  countPendingApprovalsByTask(): Map<string, number> {
+    const rows = this.db
+      .prepare("SELECT task_id, COUNT(*) AS c FROM approvals WHERE status = 'pending' AND task_id IS NOT NULL GROUP BY task_id")
+      .all() as Array<{ task_id: string; c: number }>;
+    return new Map(rows.map((r) => [r.task_id, Number(r.c) || 0]));
   }
 
   updateApproval(

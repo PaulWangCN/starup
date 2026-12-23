@@ -221,7 +221,7 @@ afterAll(async () => {
   }
 });
 
-test('看板与内置角色种子、Agent 模板与看板 CRUD 生效', async () => {
+test('看板只读总览、内置角色种子与 Agent 模板生效', async () => {
   const boardRes = await api('GET', '/boards');
   expect(boardRes.status).toBe(200);
   const boards = boardRes.data.boards;
@@ -248,20 +248,12 @@ test('看板与内置角色种子、Agent 模板与看板 CRUD 生效', async ()
   expect(tpl.data.templates.map((t: any) => t.key)).toEqual(expect.arrayContaining(['assistant', 'backend-engineer', 'qa-engineer']));
   expect(JSON.stringify(tpl.data)).not.toContain('apiKey');
 
-  // 看板 CRUD 与自定义阶段
-  const newBoard = await api('POST', '/boards', {
-    name: '测试看板',
-    autoFlow: false,
-  });
-  expect(newBoard.status).toBe(201);
-  const boardId = newBoard.data.board.id;
-  const renamed = await api('PUT', `/boards/${boardId}`, { name: '测试看板改名' });
-  expect(renamed.status).toBe(200);
-  expect(renamed.data.board.name).toBe('测试看板改名');
-  const del = await api('DELETE', `/boards/${boardId}`);
-  expect(del.status).toBe(200);
-  const gone = await api('GET', `/boards/${boardId}`);
-  expect(gone.status).toBe(404);
+  // 看板配置已收口为只读总览：不允许从 HTTP 侧新建、改名或删除。
+  expect((await api('POST', '/boards', { name: '测试看板' })).status).toBe(404);
+  expect((await api('PUT', `/boards/${def.id}`, { name: '测试看板改名' })).status).toBe(404);
+  expect((await api('PATCH', `/boards/${def.id}`, { autoFlow: false })).status).toBe(404);
+  expect((await api('DELETE', `/boards/${def.id}`)).status).toBe(404);
+  expect((await api('GET', `/boards/${def.id}`)).status).toBe(404);
 });
 
 test('任务自动编排：规划 → 执行步骤 → 人工确认门 → 双阶段验收 → 完成', async () => {
@@ -472,39 +464,4 @@ test('无效配置不产生脏任务：未知看板、看板外 Agent、缺工�
 
   const noTitle = await api('POST', '/tasks', { title: '   ', agentId: 'builtin-assistant', workspaceId: ws.id });
   expect(noTitle.status).toBe(400);
-});
-
-test('可自定义看板：允许同时省略验收与测试阶段，并校验阶段顺序', async () => {
-  const stage = (id: string, kind: string, name: string, autoAdvance = false) => ({
-    id,
-    kind,
-    name,
-    description: '',
-    agentId: null,
-    autoAdvance,
-  });
-  const badOrder = await api('POST', '/boards', {
-    name: '非法看板',
-    stages: [stage('a', 'discussion', '讨论'), stage('b', 'execution', '执行'), stage('c', 'planning', '规划'), stage('d', 'done', '完成'), stage('e', 'cancelled', '取消')],
-  });
-  expect(badOrder.status).toBe(400);
-
-  const created = await api('POST', '/boards', {
-    name: '精简五阶段看板',
-    stages: [stage('say', 'discussion', '讨论'), stage('plan', 'planning', '排期'), stage('run', 'execution', '开发'), stage('ship', 'done', '完成'), stage('drop', 'cancelled', '取消')],
-  });
-  expect(created.status).toBe(201);
-  const board = created.data.board;
-  expect(board.stages.map((s: any) => s.kind)).toEqual(['discussion', 'planning', 'execution', 'done', 'cancelled']);
-
-  const updated = await api('PATCH', `/boards/${board.id}`, {
-    name: '精简看板改名',
-    stages: board.stages.map((s: any) => (s.kind === 'execution' ? { ...s, name: '开发执行', autoAdvance: true } : s)),
-  });
-  expect(updated.status).toBe(200);
-  expect(updated.data.board.stages.find((s: any) => s.kind === 'execution').name).toBe('开发执行');
-  expect(updated.data.board.stages.find((s: any) => s.kind === 'execution').autoAdvance).toBe(true);
-
-  const removed = await api('DELETE', `/boards/${board.id}`);
-  expect(removed.status).toBe(200);
 });

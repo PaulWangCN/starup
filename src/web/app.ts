@@ -41,15 +41,7 @@ import {
   resetBuiltinAgent,
   updateAgent,
 } from './agents';
-import {
-  applyRecommendedPreset,
-  createBoard,
-  deleteBoard,
-  getBoard,
-  listBoards,
-  setDefaultBoard,
-  updateBoard,
-} from './boards';
+import { listBoards } from './boards';
 import { createSkill, deleteSkill, listSkills, setSkillEnabled, updateSkill } from './skills';
 import {
   McpManager,
@@ -1145,63 +1137,10 @@ export function createWebApp(
     })
   );
 
-  // ------------------------------------------------------------ 看板（阶段、Agent 池、总控与预算）
+  // ------------------------------------------------------------ 看板（只读总览）
   app.get('/api/boards', (req: any, res: any) => {
     res.json({ boards: listBoards(store) });
   });
-
-  app.post(
-    '/api/boards',
-    h((req: any, res: any) => {
-      const board = createBoard(store, req.body || {});
-      broadcast('boards');
-      res.status(201).json({ board });
-    })
-  );
-
-  const patchBoard = h((req: any, res: any) => {
-    const board = updateBoard(store, req.params.id, req.body || {});
-    broadcast('boards');
-    broadcast('tasks');
-    res.json({ board });
-  });
-  app.put('/api/boards/:id', patchBoard);
-  app.patch('/api/boards/:id', patchBoard);
-
-  app.post(
-    '/api/boards/:id/preset',
-    h((req: any, res: any) => {
-      const board = applyRecommendedPreset(store, req.params.id);
-      broadcast('boards');
-      broadcast('tasks');
-      res.json({ board });
-    })
-  );
-
-  app.post(
-    '/api/boards/:id/default',
-    h((req: any, res: any) => {
-      const board = setDefaultBoard(store, req.params.id);
-      broadcast('boards');
-      res.json({ board });
-    })
-  );
-
-  app.get(
-    '/api/boards/:id',
-    h((req: any, res: any) => {
-      res.json({ board: getBoard(store, req.params.id) });
-    })
-  );
-
-  app.delete(
-    '/api/boards/:id',
-    h((req: any, res: any) => {
-      deleteBoard(store, req.params.id);
-      broadcast('boards');
-      res.json({ ok: true });
-    })
-  );
 
   // ------------------------------------------------------------ Skills
   app.get('/api/skills', (req: any, res: any) => {

@@ -406,6 +406,44 @@ export interface EffectiveModel {
   source: 'session' | 'agent' | 'global';
 }
 
+/** 请求内的只读解析快照：列表渲染用，避免每行重复查供应商、Agent 与全局默认。 */
+export interface ModelLookupCache {
+  providers: Map<string, ProviderRecord>;
+  agents: Map<string, Agent>;
+  def?: { defaultConfigId: string | null; defaultModel: string | null };
+}
+
+export function createModelLookupCache(store: WebStore): ModelLookupCache {
+  return {
+    providers: new Map(store.listProviderRecords().map((p) => [p.id, p])),
+    agents: new Map(store.listAgentRows().map((a) => [a.id, a])),
+  };
+}
+
+export function resolveEffectiveModelBatch(
+  store: WebStore,
+  cache: ModelLookupCache,
+  session: Pick<SessionRow, 'modelConfigId' | 'modelId' | 'agentId'> | null,
+  agentOverride?: Agent | null
+): EffectiveModel | null {
+  const pick = (configId: string | null | undefined, modelId: string | null | undefined, source: EffectiveModel['source']): EffectiveModel | null => {
+    if (!configId || !modelId) return null;
+    const record = cache.providers.get(configId);
+    if (!record || (record.requiresApiKey && !record.apiKey)) return null;
+    return { record, model: modelId, configName: record.name, source };
+  };
+  if (session) {
+    const s = pick(session.modelConfigId, session.modelId, 'session');
+    if (s) return s;
+    const agent = agentOverride !== undefined ? agentOverride : cache.agents.get(session.agentId) ?? null;
+    const a = pick(agent?.modelConfigId, agent?.modelId, 'agent');
+    if (a) return a;
+  }
+  if (!cache.def) cache.def = getDefaultState(store);
+  if (!cache.def.defaultConfigId || !cache.def.defaultModel) return null;
+  return pick(cache.def.defaultConfigId, cache.def.defaultModel, 'global');
+}
+
 /** 会话覆盖 > Agent 指定 > 全局默认；需要 Key 的配置缺 Key 时跳过，本地/无鉴权网关允许空 Key。 */
 export function resolveEffectiveModel(
   store: WebStore,

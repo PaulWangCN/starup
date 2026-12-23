@@ -1,5 +1,5 @@
 import { Store } from './store';
-import { buildPhaseInfo } from './taskPhase';
+import { buildPhaseInfoFromBatch, loadTaskBatchContext } from './taskPhase';
 import { reviewPassed, TaskEventLog } from './taskEvents';
 import { ProductMetrics, SessionRow } from './types';
 
@@ -26,8 +26,19 @@ export function computeProductMetrics(store: Store, now = Date.now()): ProductMe
   const boards = store.listBoardRows();
   const agents = store.listAgentRows();
   const eventsLog = new TaskEventLog(store);
+  const taskIds = tasks.map((t) => t.id);
+  eventsLog.primeProjected(taskIds);
+  const batch = loadTaskBatchContext(store);
+  const eventStats = store.getTaskEventEngagementStats();
+  const runStats = store.listTaskRunStats();
+  const reviewArtifacts = new Map<string, Array<{ title: string; content: string }>>();
+  for (const art of store.listReviewArtifactsForTasks(taskIds)) {
+    const list = reviewArtifacts.get(art.taskId);
+    if (list) list.push(art);
+    else reviewArtifacts.set(art.taskId, [art]);
+  }
   const byId = new Map<string, SessionRow>(tasks.map((t) => [t.id, t]));
-  const boardById = new Map(boards.map((b) => [b.id, b]));
+  const boardById = batch.boards;
 
   let awaitingAcceptance = 0;
   let delivered = 0;
@@ -53,8 +64,8 @@ export function computeProductMetrics(store: Store, now = Date.now()): ProductMe
   for (const t of tasks) {
     eventsLog.ensureProjected(t.id);
     const board = t.boardId ? boardById.get(t.boardId) ?? null : null;
-    const info = buildPhaseInfo(store, t);
-    const plan = store.getTaskPlan(t.id);
+    const info = buildPhaseInfoFromBatch(batch, t);
+    const plan = batch.plans.get(t.id) ?? null;
     if (info.phase === 'awaiting_acceptance') awaitingAcceptance += 1;
     if (info.phase === 'delivered') delivered += 1;
     if (info.phase === 'cancelled') cancelled += 1;
@@ -70,29 +81,25 @@ export function computeProductMetrics(store: Store, now = Date.now()): ProductMe
       durationSum += Math.max(0, plan.acceptedAt - t.createdAt);
       durationCount += 1;
     }
-    const events = store.listTaskEvents(t.id);
-    const human = events.filter(
-      (e) =>
-        e.actorKind === 'user' &&
-        !['task_created', 'task_created'].includes(e.type) &&
-        ['user_message', 'plan_edited', 'plan_regenerated', 'plan_approved', 'rework_requested', 'approval_decided', 'instruction_added', 'accepted', 'paused', 'resumed'].includes(e.type)
-    ).length;
+    const stats = eventStats.get(t.id);
+    const human = stats?.human ?? 0;
     totalHumanInterventions += human;
     if (plan?.acceptedAt) interventionsOnDelivered += human;
 
-    const runs = store.listTaskRuns(t.id);
-    runsTotal += runs.length;
-    if (runs.length > 0) {
+    const runs = runStats.get(t.id);
+    const runCount = runs?.count ?? 0;
+    runsTotal += runCount;
+    if (runCount > 0) {
       tasksWithRuns += 1;
-      kickoffTimes.push(Math.max(0, Math.min(...runs.map((r) => r.startedAt)) - t.createdAt));
+      if (runs?.firstStartedAt !== null && runs?.firstStartedAt !== undefined) {
+        kickoffTimes.push(Math.max(0, runs.firstStartedAt - t.createdAt));
+      }
     }
-    for (const art of store.listTaskArtifacts(t.id)) {
-      if (art.type !== 'review') continue;
+    for (const art of reviewArtifacts.get(t.id) ?? []) {
       if (reviewPassed(art)) reviewPassedCount += 1;
       else reviewFailedCount += 1;
     }
-    const edited = events.some((e) => e.type === 'plan_edited');
-    if (edited) {
+    if (stats?.edited) {
       tasksWithPlanEdits += 1;
       advancedTasks += 1;
     }

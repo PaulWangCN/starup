@@ -504,8 +504,6 @@ export interface Session {
   lastMessageAt: number;
 }
 
-export type TaskSession = Session & { task: SessionTaskInfo };
-
 export interface Agent {
   id: string;
   name: string;
@@ -682,13 +680,6 @@ export interface CreateTaskResponse {
   task: Session;
   runId: string | null;
   message?: UiMessage;
-}
-
-export interface TaskHistoryEntry {
-  id: number;
-  fromStatus: TaskStatus | null;
-  toStatus: TaskStatus;
-  changedAt: number;
 }
 
 export interface GitStatus {

@@ -38,7 +38,7 @@ import {
   WorkflowRunInfo,
   WorkflowTurnResult,
 } from './runner';
-import { buildPhaseInfo, summarizeWorkflow as summarizeWorkflowFromPhase } from './taskPhase';
+import { buildPhaseInfo, computePhase, summarizeWorkflow as summarizeWorkflowFromPhase } from './taskPhase';
 import { TaskEventLog, phaseForStageKind } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 
@@ -168,7 +168,8 @@ export class WorkflowOrchestrator {
     const steps = this.store.listPlanSteps(taskId);
     const running = this.busy.has(taskId);
     const terminal = !currentStage || currentStage.kind === 'done' || currentStage.kind === 'cancelled';
-    const phase = buildPhaseInfo(this.store, row);
+    const pendingApprovals = this.store.countPendingApprovals(taskId);
+    const phase = computePhase({ row, stage: currentStage, plan, steps, pendingApprovals });
     const workflowSummary = summarizeWorkflowFromPhase({ plan, steps, phase });
     const agents = (board?.agentIds ?? [])
       .map((id) => this.store.getAgentRow(id))

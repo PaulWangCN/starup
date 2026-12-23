@@ -1,5 +1,5 @@
 import { Store } from './store';
-import { buildPhaseInfo } from './taskPhase';
+import { buildPhaseInfoFromBatch, loadTaskBatchContext } from './taskPhase';
 import {
   HandledItem,
   InboxGroup,
@@ -21,6 +21,7 @@ const GROUP_DEFS: Array<{ key: InboxGroup['key']; label: string; description: st
 export function buildInbox(store: Store): InboxView {
   const items: InboxItem[] = [];
   const tasks = store.listTaskSessionRows();
+  const batch = loadTaskBatchContext(store);
   const titleOf = new Map<string, string>();
   for (const t of tasks) titleOf.set(t.id, t.title);
 
@@ -41,14 +42,14 @@ export function buildInbox(store: Store): InboxView {
 
   for (const row of tasks) {
     if (row.archivedAt) continue;
-    const info = buildPhaseInfo(store, row);
+    const info = buildPhaseInfoFromBatch(batch, row);
     const attention = info.attention;
     if (!attention) continue;
-    const plan = store.getTaskPlan(row.id);
+    const plan = batch.plans.get(row.id) ?? null;
     const at = row.statusChangedAt ?? row.updatedAt ?? row.createdAt;
     if (attention.kind === 'approval') continue; // 由 approvals 表逐条列出
     if (attention.kind === 'plan') {
-      const steps = store.listPlanSteps(row.id);
+      const steps = batch.steps.get(row.id) ?? [];
       items.push({
         id: `plan:${row.id}`,
         group: 'plan',

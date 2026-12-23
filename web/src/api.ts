@@ -6,7 +6,6 @@ import type {
   ApprovalRequest,
   AutonomyPolicy,
   Board,
-  BoardStage,
   CleanupResult,
   CommitResult,
   CreateTaskResponse,
@@ -44,7 +43,6 @@ import type {
   Skill,
   SkillScope,
   StopResponse,
-  TaskHistoryEntry,
   TaskStatus,
   UsageSummary,
   WorkflowView,
@@ -166,13 +164,6 @@ export interface TaskCreatePayload {
   autoFlow?: boolean;
 }
 
-export interface TaskUpdatePayload {
-  title?: string;
-  description?: string;
-  status?: TaskStatus;
-  order?: number;
-}
-
 export interface WorkspaceCreatePayload {
   name?: string;
   path: string;
@@ -197,30 +188,6 @@ export interface AgentPayload {
   enabled?: boolean;
   skillIds?: string[];
   mcpServerIds?: string[];
-}
-
-export interface BoardStagePayload {
-  id?: string;
-  name: string;
-  color?: string;
-  kind?: BoardStage['kind'];
-  description?: string;
-  agentId?: string | null;
-  autoAdvance?: boolean;
-}
-
-export interface BoardPayload {
-  name?: string;
-  description?: string;
-  icon?: string;
-  color?: string;
-  stages?: BoardStagePayload[];
-  agentIds?: string[];
-  coordinatorAgentId?: string | null;
-  autoFlow?: boolean;
-  maxSteps?: number;
-  maxAttempts?: number;
-  maxRuns?: number;
 }
 
 export type WorkflowAction = 'start' | 'pause' | 'resume' | 'retry' | 'cancel';
@@ -343,17 +310,10 @@ export const api = {
     request<{ settings: MemorySettings }>('PUT', '/memory/settings', body),
   getUsage: (days = 30) => request<UsageSummary>('GET', `/usage?days=${days}`),
 
-  // ---------- 看板任务 ----------
+  // ---------- 看板（只读总览）与任务 ----------
   listBoards: () => request<{ boards: Board[] }>('GET', '/boards'),
-  createBoard: (body: BoardPayload) => request<{ board: Board }>('POST', '/boards', body),
-  updateBoard: (id: string, body: BoardPayload) => request<{ board: Board }>('PUT', `/boards/${enc(id)}`, body),
-  deleteBoard: (id: string) => request<{ ok: boolean }>('DELETE', `/boards/${enc(id)}`),
-  setDefaultBoard: (id: string) => request<{ board: Board }>('POST', `/boards/${enc(id)}/default`),
   listTasks: () => request<{ tasks: Session[] }>('GET', '/tasks'),
   createTask: (body: TaskCreatePayload) => request<CreateTaskResponse>('POST', '/tasks', body),
-  updateTask: (id: string, body: TaskUpdatePayload) => request<{ task: Session }>('PATCH', `/tasks/${enc(id)}`, body),
-  getTaskHistory: (id: string) => request<{ history: TaskHistoryEntry[] }>('GET', `/tasks/${enc(id)}/history`),
-  deleteTask: (id: string) => request<DeleteSessionResponse>('DELETE', `/tasks/${enc(id)}`),
   getTaskWorkflow: (id: string) => request<{ workflow: WorkflowView }>('GET', `/tasks/${enc(id)}/workflow`),
   workflowAction: (id: string, action: WorkflowAction) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/workflow/${action}`),
@@ -387,7 +347,6 @@ export const api = {
   decideApproval: (id: string, decision: ApprovalDecision, note = '') =>
     request<{ approval: ApprovalRequest }>('POST', `/approvals/${enc(id)}`, { decision, note }),
   getMetrics: () => request<ProductMetrics>('GET', '/metrics'),
-  applyBoardPreset: (id: string) => request<{ board: Board }>('POST', `/boards/${enc(id)}/preset`),
   /** 对话 → 任务：把当前对话升级为可跟踪的开发任务。 */
   startTaskFromChat: (id: string, body: { title?: string; goal?: string; acceptance?: string[]; autoStart?: boolean } = {}) =>
     request<{ task: Session; workflow: WorkflowView | null; runId: string | null }>('POST', `/sessions/${enc(id)}/start-task`, body),
@@ -454,16 +413,11 @@ export const api = {
 
   // ---------- 2.4 夜航队列 / 早报 ----------
   getNightShift: () => request<{ jobs: NightJob[]; report: NightReport }>('GET', '/night-shift'),
-  getNightReport: (params: { since?: number; until?: number } = {}) =>
-    request<NightReport>('GET', `/night-shift/report${qs({ since: params.since !== undefined ? String(params.since) : undefined, until: params.until !== undefined ? String(params.until) : undefined })}`),
   createNightJob: (body: NightJobInput) => request<{ job: NightJob }>('POST', '/night-shift/jobs', body),
-  updateNightJob: (id: string, body: Partial<NightJobInput>) =>
-    request<{ job: NightJob }>('PATCH', `/night-shift/jobs/${enc(id)}`, body),
   runNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/run`, {}),
   approveNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/approve`, {}),
   cancelNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/cancel`, {}),
   deleteNightJob: (id: string) => request<{ ok: boolean }>('DELETE', `/night-shift/jobs/${enc(id)}`),
-  tickNightShift: () => request<{ jobs: NightJob[]; report: NightReport }>('POST', '/night-shift/tick', {}),
 
   // ---------- 2.4 验收单 ----------
   getAcceptanceReport: (taskId: string) =>

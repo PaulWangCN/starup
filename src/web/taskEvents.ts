@@ -61,7 +61,18 @@ export function isTestCommand(command: string): boolean {
 }
 
 export class TaskEventLog {
+  private projected = new Set<string>();
+
   constructor(private store: Store) {}
+
+  /** 批量读取投影标记，供单次请求内的多次 ensureProjected（如度量聚合）复用。 */
+  primeProjected(taskIds: string[]): void {
+    if (taskIds.length === 0) return;
+    const marks = this.store.getSettingsByPrefix('task_events_projected:');
+    for (const id of taskIds) {
+      if (marks.get(this.projectionKey(id)) === '1') this.projected.add(id);
+    }
+  }
 
   /** 记录一条任务事件；sessionId 可以是任务主会话或隐藏的步骤会话（自动归到根任务）。 */
   record(sessionId: string, input: TaskEventInput): TaskEvent | null {
@@ -112,7 +123,10 @@ export class TaskEventLog {
     return `task_events_projected:${taskId}`;
   }
   ensureProjected(taskId: string): void {
-    if (this.store.getSetting(this.projectionKey(taskId)) === '1') return;
+    if (this.projected.has(taskId) || this.store.getSetting(this.projectionKey(taskId)) === '1') {
+      this.projected.add(taskId);
+      return;
+    }
     const row = this.store.getSessionRow(taskId);
     if (!row || row.kind !== 'task') return;
     const board = row.boardId ? this.store.getBoardRow(row.boardId) : null;
@@ -127,6 +141,7 @@ export class TaskEventLog {
     const artifacts = this.store.listTaskArtifacts(taskId);
     if (messages.length === 0 && !plan && runs.length === 0 && artifacts.length === 0 && history.length <= 1) {
       this.store.setSetting(this.projectionKey(taskId), '1');
+      this.projected.add(taskId);
       return;
     }
 
@@ -368,6 +383,7 @@ export class TaskEventLog {
       });
     });
     this.store.setSetting(this.projectionKey(taskId), '1');
+    this.projected.add(taskId);
   }
 }
 

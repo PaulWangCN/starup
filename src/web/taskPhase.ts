@@ -191,8 +191,59 @@ export function buildPhaseInfo(store: Store, row: Pick<SessionRow, 'id' | 'title
   const stage = board?.stages.find((s) => s.id === row.taskStatus) ?? null;
   const plan = store.getTaskPlan(row.id);
   const steps = store.listPlanSteps(row.id);
-  const pendingApprovals = store.listApprovals({ status: 'pending', taskId: row.id }).length;
+  const pendingApprovals = store.countPendingApprovals(row.id);
   return computePhase({ row, stage, plan, steps, pendingApprovals });
+}
+
+/** 一批任务共享的阶段计算输入（一次查库，列表/收件箱/看板渲染不再逐行做同类查询）。 */
+export interface TaskBatchContext {
+  boards: Map<string, Board>;
+  plans: Map<string, TaskPlan>;
+  steps: Map<string, PlanStep[]>;
+  pendingApprovals: Map<string, number>;
+}
+
+export function loadTaskBatchContext(store: Store): TaskBatchContext {
+  const steps = new Map<string, PlanStep[]>();
+  for (const step of store.listAllPlanSteps()) {
+    const list = steps.get(step.taskId);
+    if (list) list.push(step);
+    else steps.set(step.taskId, [step]);
+  }
+  return {
+    boards: new Map(store.listBoardRows().map((b) => [b.id, b])),
+    plans: new Map(store.listTaskPlans().map((p) => [p.taskId, p])),
+    steps,
+    pendingApprovals: store.countPendingApprovalsByTask(),
+  };
+}
+
+export function buildPhaseInfoFromBatch(
+  batch: TaskBatchContext,
+  row: Pick<SessionRow, 'id' | 'title' | 'taskStatus' | 'statusChangedAt' | 'createdAt' | 'updatedAt' | 'autoFlow' | 'boardId' | 'kind'>
+): PhaseInfo {
+  if (row.kind !== 'task') {
+    return {
+      phase: 'clarifying',
+      phaseLabel: '对话',
+      statusText: '对话中',
+      hint: '',
+      waitingOnYou: false,
+      attention: null,
+    };
+  }
+  const board = row.boardId ? batch.boards.get(row.boardId) ?? null : null;
+  const stage = board?.stages.find((s) => s.id === row.taskStatus) ?? null;
+  const plan = batch.plans.get(row.id) ?? null;
+  const steps = batch.steps.get(row.id) ?? [];
+  const pendingApprovals = batch.pendingApprovals.get(row.id) ?? 0;
+  return computePhase({ row, stage, plan, steps, pendingApprovals });
+}
+
+export function summarizeWorkflowFromBatch(batch: TaskBatchContext, row: Pick<SessionRow, 'id' | 'kind'>, phase: PhaseInfo): WorkflowSummary | null {
+  if (row.kind !== 'task') return null;
+  const plan = batch.plans.get(row.id) ?? null;
+  return summarizeWorkflow({ plan, steps: batch.steps.get(row.id) ?? [], phase });
 }
 
 export function summarizeWorkflow(input: {

@@ -78,11 +78,6 @@ export const PROVIDER_LABELS: Record<string, string> = {
   'github-models': 'GitHub Models', perplexity: 'Perplexity',
 };
 
-export const PROVIDER_DEFAULT_BASE_URL: Record<string, string> = {
-  deepseek: 'https://api.deepseek.com/v1',
-  'opencode-go': 'https://opencode.ai/inference/go/openai/v1',
-};
-
 export function providerLabel(kind: string): string {
   return PROVIDER_LABELS[kind] || kind;
 }
@@ -147,14 +142,6 @@ export function statusLabel(status: TaskStatus): string {
   }
 }
 
-export function sameModelList(a: { id: string; name?: string }[], b: { id: string; name?: string }[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i].id !== b[i].id || (a[i].name ?? '') !== (b[i].name ?? '')) return false;
-  }
-  return true;
-}
-
 export function mergeModels(
   existing: { id: string; name?: string }[],
   incoming: { id: string; name?: string }[],
@@ -167,8 +154,4 @@ export function mergeModels(
     out.push(m.name ? { id: m.id, name: m.name } : { id: m.id });
   }
   return out;
-}
-
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
