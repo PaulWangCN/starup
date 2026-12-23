@@ -87,6 +87,8 @@ export interface AgentRoleTemplate {
 /** 供应商预设 id（内置目录 + 任意自定义 id）。 */
 export type ProviderKind = string;
 export type ProviderProtocol = 'openai' | 'anthropic' | 'gemini' | 'ollama';
+export type ModelSource = 'vendor-api' | 'preset' | 'manual';
+export type ModelsSource = ModelSource | 'unknown';
 
 export interface ModelRef {
   id: string;
@@ -97,6 +99,7 @@ export interface ModelRef {
   outputPrice?: number;
   cacheReadPrice?: number;
   capabilities?: string[];
+  source?: ModelSource;
 }
 
 export interface ProviderConfig {
@@ -112,6 +115,8 @@ export interface ProviderConfig {
   defaultModel: string;
   temperature: number;
   maxTokens: number;
+  modelsSource?: ModelsSource;
+  modelsFetchedAt?: number | null;
   createdAt: number;
   updatedAt: number;
 }

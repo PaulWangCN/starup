@@ -9,6 +9,12 @@ export type WebProviderKind = string;
 /** 线协议：OpenAI 兼容（最常见）、Anthropic Messages、Google Gemini、Ollama 原生。 */
 export type ProviderProtocol = 'openai' | 'anthropic' | 'gemini' | 'ollama';
 
+/** 单个模型的来源：厂商实时接口 / 内置参考快照 / 手动添加。 */
+export type ModelSource = 'vendor-api' | 'preset' | 'manual';
+
+/** 整个模型列表的来源；unknown 用于旧版本迁移上来的未标记配置。 */
+export type ModelsSource = ModelSource | 'unknown';
+
 export interface ModelRef {
   id: string;
   name?: string;
@@ -21,6 +27,7 @@ export interface ModelRef {
   cacheReadPrice?: number;
   /** 能力标签，例如 tools / reasoning / vision / coding。 */
   capabilities?: string[];
+  source?: ModelSource;
 }
 
 export interface ProviderConfig {
@@ -37,6 +44,10 @@ export interface ProviderConfig {
   defaultModel: string;
   temperature: number;
   maxTokens: number;
+  /** 当前模型列表的来源；旧数据可能为 unknown，前端会自动尝试从厂商接口同步。 */
+  modelsSource?: ModelsSource;
+  /** 最近一次成功从厂商接口同步模型列表的时间（毫秒时间戳）。 */
+  modelsFetchedAt?: number | null;
   createdAt: number;
   updatedAt: number;
 }

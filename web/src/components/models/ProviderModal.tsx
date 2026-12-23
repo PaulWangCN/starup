@@ -1,19 +1,48 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, Eye, EyeOff, Plus, RefreshCw, Search, Star, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ChevronDown, Eye, EyeOff, Plus, RefreshCw, Search, Star, X } from 'lucide-react';
 import { api, errMsg, type ProviderPayload } from '../../api';
-import type { ModelRef, ProviderCatalogView, ProviderConfig, ProviderPreset, ProviderProtocol } from '../../types';
-import { providerLabel } from '../../lib/format';
+import type {
+  ModelsSource,
+  ModelRef,
+  ProviderCatalogView,
+  ProviderConfig,
+  ProviderPreset,
+  ProviderProtocol,
+} from '../../types';
+import { formatSyncTime, providerLabel } from '../../lib/format';
 import { useToast } from '../ToastProvider';
 import { Badge, Button, Field, IconButton, Input, Modal, Select } from '../ui';
 
 type ModelDraft = ModelRef;
+const MODELS_STALE_MS = 24 * 60 * 60 * 1000;
+
+interface SyncInput {
+  kind: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  apiKey: string;
+  name: string;
+  providerId?: string;
+  requiresApiKey: boolean;
+}
+
+function syncKeyOf(kind: string, protocol: string, baseUrl: string, apiKey: string, providerId?: string): string {
+  return [kind, protocol, baseUrl.trim(), apiKey.trim(), providerId ?? ''].join('|');
+}
+
+function deriveModelsSource(models: ModelDraft[], fallback: ModelsSource): ModelsSource {
+  if (models.some((m) => m.source === 'vendor-api')) return 'vendor-api';
+  if (models.some((m) => m.source === 'preset')) return 'preset';
+  if (models.length > 0) return 'manual';
+  return fallback;
+}
 
 export interface ProviderModalProps {
   open: boolean;
   /** null 表示新建 */
   provider: ProviderConfig | null;
   onClose: () => void;
-  /** apiKeyEntered 仅新建时非空，供页面在后台自动获取模型 */
+  /** apiKeyEntered 仅新建时非空；页面现在会自行同步过期目录，此参数保留兼容 */
   onSaved: (provider: ProviderConfig, created: boolean, apiKeyEntered: string) => void;
 }
 
@@ -34,6 +63,8 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
   const [showKey, setShowKey] = useState(false);
   const [models, setModels] = useState<ModelDraft[]>([]);
   const [defaultModel, setDefaultModel] = useState('');
+  const [modelsSource, setModelsSource] = useState<ModelsSource>('unknown');
+  const [modelsFetchedAt, setModelsFetchedAt] = useState<number | null>(null);
   const [newModelId, setNewModelId] = useState('');
   const [temperature, setTemperature] = useState('');
   const [maxTokens, setMaxTokens] = useState('');
@@ -44,8 +75,13 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
   const [tempError, setTempError] = useState<string | undefined>();
   const [maxError, setMaxError] = useState<string | undefined>();
   const [formError, setFormError] = useState<string | null>(null);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [fetching, setFetching] = useState(false);
+  const syncSeqRef = useRef(0);
+  const skipAutoSyncKeyRef = useRef<string | null>(null);
+  const modelsRef = useRef<ModelDraft[]>([]);
+  modelsRef.current = models;
 
   const presets = catalog?.presets ?? [];
   const preset: ProviderPreset | undefined = useMemo(
@@ -59,6 +95,7 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
   // 打开时初始化并加载模型目录
   useEffect(() => {
     if (!open) return;
+    syncSeqRef.current += 1;
     if (provider) {
       setName(provider.name);
       setKind(provider.provider);
@@ -68,6 +105,15 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
       setShowKey(false);
       setModels(provider.models.map((m) => ({ ...m })));
       setDefaultModel(provider.defaultModel || '');
+      setModelsSource(provider.modelsSource ?? deriveModelsSource(provider.models, 'unknown'));
+      setModelsFetchedAt(provider.modelsFetchedAt ?? null);
+      const freshVendor =
+        provider.modelsSource === 'vendor-api' &&
+        typeof provider.modelsFetchedAt === 'number' &&
+        Date.now() - provider.modelsFetchedAt < MODELS_STALE_MS;
+      skipAutoSyncKeyRef.current = freshVendor
+        ? syncKeyOf(provider.provider, provider.protocol || 'openai', provider.baseUrl || '', '', provider.id)
+        : null;
       setTemperature(
         provider.temperature === undefined || provider.temperature === null ? '' : String(provider.temperature),
       );
@@ -75,18 +121,23 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
       setCategory('all');
       setPresetQuery('');
       setAdvancedOpen(false);
-    } else if (preset) {
-      applyPreset(preset, true);
-      setAdvancedOpen(false);
     } else {
       setName('');
+      setKind('deepseek');
+      setProtocol('openai');
+      setBaseUrl('');
       setApiKey('');
       setShowKey(false);
       setModels([]);
       setDefaultModel('');
+      setModelsSource('unknown');
+      setModelsFetchedAt(null);
       setTemperature('');
       setMaxTokens('');
       setAdvancedOpen(false);
+      skipAutoSyncKeyRef.current = null;
+      const first = catalog?.presets.find((p) => p.id === 'deepseek') ?? catalog?.presets[0];
+      if (first) applyPreset(first, true);
     }
     setNewModelId('');
     setNameError(undefined);
@@ -94,6 +145,7 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
     setTempError(undefined);
     setMaxError(undefined);
     setFormError(null);
+    setRemoteError(null);
     setSaving(false);
     setFetching(false);
     setCatalogError(null);
@@ -115,9 +167,13 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
     setKind(next.id);
     setProtocol(next.protocol);
     setBaseUrl(next.baseUrl);
-    setModels(next.models.map((m) => ({ ...m })));
+    setModels(next.models.map((m) => ({ ...m, source: 'preset' as const })));
     const first = next.models[0]?.id ?? '';
     setDefaultModel(first);
+    setModelsSource('preset');
+    setModelsFetchedAt(null);
+    setRemoteError(null);
+    skipAutoSyncKeyRef.current = null;
     if (resetName) setName(next.label);
     setUrlError(undefined);
   }
@@ -155,8 +211,9 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
       toast.info(`模型「${id}」已在列表中`);
       return;
     }
-    const next = [...models, { id }];
+    const next: ModelDraft[] = [...models, { id, source: 'manual' }];
     setModels(next);
+    setModelsSource((prev) => deriveModelsSource(next, prev === 'unknown' ? 'manual' : prev));
     setNewModelId('');
     if (!defaultModel || !next.some((m) => m.id === defaultModel)) setDefaultModel(id);
   };
@@ -164,6 +221,7 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
   const removeModel = (id: string) => {
     const next = models.filter((m) => m.id !== id);
     setModels(next);
+    setModelsSource((prev) => deriveModelsSource(next, prev === 'unknown' ? 'manual' : prev));
     if (defaultModel === id || !next.some((m) => m.id === defaultModel)) {
       setDefaultModel(next[0]?.id ?? '');
     }
@@ -176,26 +234,52 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
     setModels((prev) => prev.map((m) => (m.id === defaultModel ? { ...m, [field]: value } : m)));
   };
 
-  const fetchModels = async () => {
-    if (!provider) return;
+  /**
+   * 直接向厂商 /models 拉取目录（不依赖先保存配置）。
+   * 远程结果权威：旧预设中已下线/停用的模型会被移除，仅保留带 source=manual 的手动模型。
+   */
+  const syncFromRemote = async (input: SyncInput, baseModels: ModelDraft[], mode: 'auto' | 'manual') => {
+    const seq = ++syncSeqRef.current;
     setFetching(true);
-    setFormError(null);
+    if (mode === 'manual') setRemoteError(null);
     try {
-      const res = await api.fetchProviderModels(provider.id, buildPayload(false));
-      const existing = new Set(models.map((m) => m.id));
-      const incoming = res.models.filter((m) => m.id && !existing.has(m.id));
-      if (!incoming.length) {
-        toast.info('远端没有发现新的模型');
-        return;
+      const res = await api.discoverProviderModels({
+        provider: input.kind,
+        protocol: input.protocol,
+        baseUrl: input.baseUrl.trim(),
+        apiKey: input.apiKey.trim() || undefined,
+        name: input.name.trim() || undefined,
+        providerId: input.providerId,
+        requiresApiKey: input.requiresApiKey,
+      });
+      if (seq !== syncSeqRef.current) return;
+      const manual = baseModels.filter((m) => m.source === 'manual');
+      const next: ModelDraft[] = res.models.map((m) => ({ ...m, source: 'vendor-api' as const }));
+      for (const m of manual) {
+        if (!next.some((x) => x.id === m.id)) next.push(m);
       }
-      const next = [...models, ...incoming];
+      const removed = baseModels.filter(
+        (m) => m.source !== 'manual' && !res.models.some((x) => x.id === m.id),
+      ).length;
       setModels(next);
-      if (!defaultModel || !next.some((m) => m.id === defaultModel)) setDefaultModel(next[0].id);
-      toast.success(`已从远端获取 ${incoming.length} 个新模型`);
+      setModelsSource('vendor-api');
+      setModelsFetchedAt(res.fetchedAt);
+      setRemoteError(null);
+      setDefaultModel((prev) => (prev && next.some((m) => m.id === prev) ? prev : res.models[0]?.id || next[0]?.id || ''));
+      if (mode === 'manual') {
+        toast.success(
+          `已从厂商同步 ${res.models.length} 个模型` +
+            (removed ? `，移除 ${removed} 个已下线模型` : '') +
+            (manual.length ? `，保留 ${manual.length} 个手动模型` : ''),
+        );
+      }
     } catch (e) {
-      setFormError(errMsg(e, '获取模型列表失败'));
+      if (seq !== syncSeqRef.current) return;
+      const msg = errMsg(e, '无法从厂商获取模型列表');
+      setRemoteError(msg);
+      if (mode === 'manual') toast.error(msg);
     } finally {
-      setFetching(false);
+      if (seq === syncSeqRef.current) setFetching(false);
     }
   };
 
@@ -207,6 +291,8 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
       baseUrl: baseUrl.trim(),
       models: models.map((m) => ({ ...m })),
       defaultModel,
+      modelsSource,
+      modelsFetchedAt: modelsSource === 'vendor-api' ? modelsFetchedAt : null,
       temperature: temperature.trim() === '' ? undefined : Number(temperature),
       maxTokens: maxTokens.trim() === '' ? undefined : Number(maxTokens),
     };
@@ -216,6 +302,47 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
     }
     return payload;
   }
+
+  const currentSyncKey = syncKeyOf(kind, protocol, baseUrl, apiKey, isEdit ? provider?.id : undefined);
+  const usesSavedKey =
+    !!provider?.hasApiKey &&
+    kind === provider.provider &&
+    protocol === provider.protocol &&
+    baseUrl.trim() === (provider.baseUrl || '').trim();
+
+  // 打开编辑、切换供应商、修改地址/协议或输入 Key 后自动同步厂商目录（防抖，不阻塞保存）。
+  useEffect(() => {
+    if (!open) return;
+    if (!/^https?:\/\//i.test(baseUrl.trim())) return;
+    if (skipAutoSyncKeyRef.current === currentSyncKey) return;
+    const hasKey = apiKey.trim().length > 0 || usesSavedKey;
+    if (requiresKey && !hasKey) return;
+    const timer = window.setTimeout(() => {
+      void syncFromRemote(
+        {
+          kind,
+          protocol,
+          baseUrl,
+          apiKey,
+          name,
+          providerId: isEdit ? provider?.id : undefined,
+          requiresApiKey: requiresKey,
+        },
+        modelsRef.current,
+        'auto',
+      );
+    }, 600);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, currentSyncKey, requiresKey, isEdit, provider?.id, provider?.hasApiKey]);
+
+  // 关闭弹窗或卸载时让仍在途的请求失效。
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      syncSeqRef.current += 1;
+    };
+  }, [open]);
 
   const submit = async () => {
     let bad = false;
@@ -420,9 +547,37 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
 
         <Field
           label={`可用模型（${models.length}）`}
-          hint="点击模型可设为默认；也可手动添加预设之外的模型 ID。"
+          hint="默认从厂商模型接口自动获取最新列表；点击星标可设为默认，手动添加的模型会在同步时保留。"
         >
           <div className="model-editor">
+            <div className="model-sync-row">
+              <span className={'model-source-badge is-' + modelsSource}>
+                {modelsSource === 'vendor-api'
+                  ? '厂商实时目录'
+                  : modelsSource === 'preset'
+                    ? '预设参考（可能过期）'
+                    : modelsSource === 'manual'
+                      ? '手动维护'
+                      : '来源未知'}
+              </span>
+              <span className="model-sync-text">
+                {fetching
+                  ? '正在从厂商同步最新模型…'
+                  : modelsSource === 'vendor-api' && modelsFetchedAt
+                    ? `上次同步：${formatSyncTime(modelsFetchedAt)}`
+                    : modelsSource === 'preset'
+                      ? '填写 API Key 后会自动从厂商获取最新模型'
+                      : modelsSource === 'manual'
+                        ? '手动维护；可随时从厂商同步并保留手动项'
+                        : '列表可能已过期，建议从厂商同步最新模型'}
+              </span>
+            </div>
+            {remoteError && (
+              <div className="model-sync-error" role="alert">
+                <AlertTriangle size={13} aria-hidden="true" />
+                <span>{remoteError}</span>
+              </div>
+            )}
             <div className="model-editor-default">
               <span className="model-editor-default-label"><Star size={12} fill="currentColor" /> 默认模型</span>
               <Select value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)}>
@@ -444,6 +599,7 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
                       <Star size={11} fill={m.id === defaultModel ? 'currentColor' : 'none'} />
                     </button>
                     <span className="model-chip-text mono">{m.id}</span>
+                    {m.source === 'manual' && <span className="model-chip-source">手动</span>}
                     {typeof m.contextWindow === 'number' && (
                       <span className="model-chip-meta">{Math.round(m.contextWindow / 1000)}K</span>
                     )}
@@ -469,19 +625,40 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
                     addModel();
                   }
                 }}
-                placeholder="手动添加模型 ID，例如 deepseek-chat"
+                placeholder="手动添加模型 ID，例如 my-finetuned-model"
                 mono
               />
               <Button icon={<Plus size={14} />} onClick={addModel} disabled={!newModelId.trim()}>添加</Button>
             </div>
-            {isEdit && (
-              <div className="model-fetch-row">
-                <Button icon={<RefreshCw size={14} />} loading={fetching} onClick={() => void fetchModels()}>
-                  从远端获取模型列表
-                </Button>
-                <span className="model-fetch-hint">会使用当前填写的 Base URL / Key 合并新模型</span>
-              </div>
-            )}
+            <div className="model-fetch-row">
+              <Button
+                icon={<RefreshCw size={14} />}
+                loading={fetching}
+                disabled={fetching || (requiresKey && !apiKey.trim() && !usesSavedKey)}
+                onClick={() =>
+                  void syncFromRemote(
+                    {
+                      kind,
+                      protocol,
+                      baseUrl,
+                      apiKey,
+                      name,
+                      providerId: isEdit ? provider?.id : undefined,
+                      requiresApiKey: requiresKey,
+                    },
+                    models,
+                    'manual',
+                  )
+                }
+              >
+                {modelsSource === 'vendor-api' ? '重新同步厂商模型' : '从厂商获取最新模型'}
+              </Button>
+              <span className="model-fetch-hint">
+                {requiresKey && !apiKey.trim() && !usesSavedKey
+                  ? '填写 API Key 后会自动从厂商获取最新模型'
+                  : '以厂商接口返回为准；移除已下线模型，保留手动添加项'}
+              </span>
+            </div>
           </div>
         </Field>
 

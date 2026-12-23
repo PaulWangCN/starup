@@ -103,7 +103,7 @@ export class StarUpCore {
     const baseLlm = {
       provider: 'deepseek',
       apiKey: '',
-      model: 'deepseek-chat',
+      model: 'deepseek-flash',
       temperature: 0.7,
       maxTokens: 8192,
       ...(webLlm || {}),

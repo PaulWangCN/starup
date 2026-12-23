@@ -10,8 +10,10 @@ import {
   activateProvider,
   createProvider,
   deleteProvider,
+  discoverProviderModels,
   fetchRemoteModels,
   getDefaultState,
+  refreshProviderModels,
   toPublicProvider,
   updateProvider,
 } from './providers';
@@ -239,6 +241,14 @@ export function createWebApp(
   });
 
   app.post(
+    '/api/providers/discover-models',
+    h(async (req: any, res: any) => {
+      const result = await discoverProviderModels(store, req.body || {});
+      res.json(result);
+    })
+  );
+
+  app.post(
     '/api/providers',
     h((req: any, res: any) => {
       const rec = createProvider(store, req.body || {});
@@ -300,6 +310,21 @@ export function createWebApp(
       }
       const models = await fetchRemoteModels({ ...rec, ...overrides });
       res.json({ models });
+    })
+  );
+
+  app.post(
+    '/api/providers/:id/refresh-models',
+    h(async (req: any, res: any) => {
+      const result = await refreshProviderModels(store, req.params.id);
+      broadcast('providers');
+      broadcast('sessions');
+      broadcast('tasks');
+      res.json({
+        provider: toPublicProvider(result.provider),
+        fetchedAt: result.fetchedAt,
+        remoteCount: result.remoteCount,
+      });
     })
   );
 

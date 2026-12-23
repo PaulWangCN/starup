@@ -659,7 +659,7 @@ export function AgentDrawer({
                         mono
                         spellCheck={false}
                         value={modelId}
-                        placeholder="例如 deepseek-chat / deepseek-reasoner"
+                        placeholder="例如 deepseek-flash / deepseek-v4-pro"
                         onChange={(e) => setModelId(e.target.value)}
                       />
                     </Field>

@@ -12,17 +12,33 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import { api, errMsg, type ProviderPayload } from '../api';
+import { api, errMsg } from '../api';
 import type { ProviderConfig } from '../types';
 import { useProviders } from '../hooks/useProviders';
 import { useInvalidate } from '../lib/events';
-import { mergeModels, providerLabel } from '../lib/format';
+import { formatSyncTime, providerLabel } from '../lib/format';
 import { useToast } from '../components/ToastProvider';
 import { ProviderModal } from '../components/models/ProviderModal';
 import { Badge, Button, ConfirmDialog, EmptyState, ErrorBanner, IconButton, Spinner } from '../components/ui';
 import { cx } from '../lib/cx';
 
 type CardAction = 'activate' | 'test' | 'fetch';
+const MODELS_STALE_MS = 24 * 60 * 60 * 1000;
+
+function isRemoteStale(p: ProviderConfig): boolean {
+  return (
+    p.modelsSource !== 'vendor-api' ||
+    typeof p.modelsFetchedAt !== 'number' ||
+    Date.now() - p.modelsFetchedAt > MODELS_STALE_MS
+  );
+}
+
+function modelsSourceLabel(source: ProviderConfig['modelsSource']): string {
+  if (source === 'vendor-api') return '厂商实时目录';
+  if (source === 'preset') return '预设参考（非实时）';
+  if (source === 'manual') return '手动维护';
+  return '旧数据 · 待同步';
+}
 
 export function ModelsPage() {
   const toast = useToast();
@@ -38,6 +54,7 @@ export function ModelsPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const attemptedSyncRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -61,6 +78,7 @@ export function ModelsPage() {
   const refresh = async () => {
     if (refreshing) return;
     setRefreshing(true);
+    attemptedSyncRef.current.clear();
     await reload();
     setRefreshing(false);
   };
@@ -80,30 +98,22 @@ export function ModelsPage() {
     setEditing(null);
   };
 
-  /** 新建且填了 key：后台自动获取模型并合并保存（非阻塞提示） */
-  const autoFetchAfterCreate = async (p: ProviderConfig) => {
+  /** 后台自动刷新过期的厂商模型目录（每个配置每次进入页面只尝试一次，失败后改为手动重试）。 */
+  const autoRefreshProvider = async (p: ProviderConfig) => {
     try {
-      const fetched = await api.fetchProviderModels(p.id);
-      const merged = mergeModels(p.models, fetched.models);
-      const nextDefault =
-        p.defaultModel && merged.some((m) => m.id === p.defaultModel) ? p.defaultModel : merged[0]?.id ?? '';
-      if (merged.length !== p.models.length || nextDefault !== p.defaultModel) {
-        await api.updateProvider(p.id, { models: merged, defaultModel: nextDefault });
-      }
+      const res = await api.refreshProviderModels(p.id);
       if (!mountedRef.current) return;
-      toast.success(`已自动获取 ${fetched.models.length} 个可用模型（共 ${merged.length} 个）`);
+      toast.info(`已自动同步「${p.name}」的厂商模型：${res.remoteCount} 个最新模型`);
       await reload();
     } catch (e) {
       if (!mountedRef.current) return;
-      toast.info(`未能自动获取模型：${errMsg(e, '请求失败')}。可在卡片上点击「获取模型」重试`);
+      toast.info(`「${p.name}」自动同步模型失败：${errMsg(e, '请求失败')}。可点击卡片上的「同步模型」重试`);
     }
   };
 
-  const handleSaved = (saved: ProviderConfig, created: boolean, apiKeyEntered: string) => {
+  const handleSaved = () => {
+    closeModal();
     void reload();
-    if (created && apiKeyEntered.trim()) {
-      void autoFetchAfterCreate(saved);
-    }
   };
 
   const handleActivate = async (p: ProviderConfig) => {
@@ -144,25 +154,29 @@ export function ModelsPage() {
     if (action) return;
     setAction({ id: p.id, type: 'fetch' });
     try {
-      const fetched = await api.fetchProviderModels(p.id);
-      const merged = mergeModels(p.models, fetched.models);
-      const nextDefault =
-        p.defaultModel && merged.some((m) => m.id === p.defaultModel) ? p.defaultModel : merged[0]?.id ?? '';
-      const modelsChanged =
-        merged.length !== p.models.length ||
-        merged.some((m, i) => m.id !== p.models[i]?.id || (m.name ?? '') !== (p.models[i]?.name ?? ''));
-      if (modelsChanged || nextDefault !== p.defaultModel) {
-        const patch: ProviderPayload = { models: merged, defaultModel: nextDefault };
-        await api.updateProvider(p.id, patch);
-      }
-      toast.success(`已获取 ${fetched.models.length} 个模型，合并后共 ${merged.length} 个`);
+      const res = await api.refreshProviderModels(p.id);
+      attemptedSyncRef.current.add(p.id);
+      toast.success(`已从厂商同步 ${res.remoteCount} 个模型，当前共 ${res.provider.models.length} 个`);
       await reload();
     } catch (e) {
-      toast.error(errMsg(e, '获取模型失败'));
+      toast.error(errMsg(e, '同步厂商模型失败'));
     } finally {
       setAction(null);
     }
   };
+
+  // 进入模型页后自动刷新过期/未同步/旧预设的配置（有 Key 或无需 Key），每项只自动尝试一次。
+  useEffect(() => {
+    if (!data) return;
+    for (const p of data.providers) {
+      if (attemptedSyncRef.current.has(p.id)) continue;
+      if (p.requiresApiKey && !p.hasApiKey) continue;
+      if (!isRemoteStale(p)) continue;
+      attemptedSyncRef.current.add(p.id);
+      void autoRefreshProvider(p);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
 
   const requestDelete = (p: ProviderConfig) => {
     setDeleteError(null);
@@ -202,7 +216,7 @@ export function ModelsPage() {
             {data && <span className="count-chip">共 {providers.length} 个配置</span>}
           </div>
           <p className="page-desc">
-            管理模型厂家与 API Key。会话可选择模型：会话覆盖 ＞ Agent 指定 ＞ 全局默认；未单独指定时使用全局默认配置与模型。
+            管理模型厂家与 API Key，可用模型会通过厂商接口自动同步最新列表。会话可选择模型：会话覆盖 ＞ Agent 指定 ＞ 全局默认。
           </p>
         </div>
         <div className="page-head-actions">
@@ -282,7 +296,7 @@ export function ModelsPage() {
           <EmptyState
             icon={<Cpu size={26} />}
             title="还没有模型配置"
-            description="添加 DeepSeek 或 OpenCode Go 的 API 配置，配置模型列表并设为全局默认后，即可在对话、任务与 Agent 中使用。"
+            description="添加模型供应商与 API Key 后，会自动从厂商接口获取当前可用的最新模型；设为全局默认即可在对话、任务与 Agent 中使用。"
             action={
               <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
                 添加模型配置
@@ -355,9 +369,17 @@ export function ModelsPage() {
                 </div>
 
                 <div className="provider-models">
-                  <div className="provider-models-label">模型列表</div>
+                  <div className="provider-models-head">
+                    <span className="provider-models-label">模型列表</span>
+                    <span className={cx('provider-models-source', p.modelsSource === 'vendor-api' && 'is-live')}>
+                      {modelsSourceLabel(p.modelsSource)}
+                      {p.modelsSource === 'vendor-api' && p.modelsFetchedAt
+                        ? ` · 同步于 ${formatSyncTime(p.modelsFetchedAt)}`
+                        : ''}
+                    </span>
+                  </div>
                   {p.models.length === 0 ? (
-                    <span className="provider-models-empty">尚未添加模型，可点击「获取模型」或编辑手动添加</span>
+                    <span className="provider-models-empty">尚未添加模型，可点击「同步模型」或编辑手动添加</span>
                   ) : (
                     <div className="model-chips">
                       {visibleModels.map((m) => (
@@ -423,10 +445,10 @@ export function ModelsPage() {
                     icon={busyType === 'fetch' ? undefined : <RefreshCw size={13} />}
                     loading={busyType === 'fetch'}
                     disabled={!!action && busyType !== 'fetch'}
-                    title="从厂家拉取可用模型并合并保存"
+                    title="从厂商接口刷新模型列表并保存：移除已下线模型，保留手动添加项"
                     onClick={() => void handleFetch(p)}
                   >
-                    获取模型
+                    同步模型
                   </Button>
                   <Button
                     variant="secondary"
@@ -453,7 +475,7 @@ export function ModelsPage() {
 
       {!showSkeleton && providers.length > 0 && (
         <p className="models-foot-hint">
-          获取到的模型会保留已手填项并去重；删除被引用的配置后，相关 Agent 与会话自动回退为继承默认或全局默认。
+          模型列表以厂商 <code className="mono">/models</code> 接口为准，预设仅作离线参考；同步会自动移除已停用的旧模型并保留手动添加项。删除被引用的配置后，相关 Agent 与会话自动回退为继承默认或全局默认。
         </p>
       )}
 

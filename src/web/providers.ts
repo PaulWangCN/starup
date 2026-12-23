@@ -5,6 +5,8 @@ import {
   BadRequestError,
   HttpError,
   ModelRef,
+  ModelsSource,
+  ModelSource,
   NotFoundError,
   ProviderConfig,
   ProviderProtocol,
@@ -25,6 +27,16 @@ export const PROVIDER_DEFAULTS: Record<string, { label: string; baseUrl: string 
 };
 
 const PROTOCOLS: ProviderProtocol[] = ['openai', 'anthropic', 'gemini', 'ollama'];
+const MODEL_SOURCES: ModelSource[] = ['vendor-api', 'preset', 'manual'];
+const MODELS_SOURCES: ModelsSource[] = ['vendor-api', 'preset', 'manual', 'unknown'];
+const USER_AGENT = (() => {
+  try {
+    const version = require('../../package.json').version;
+    return `StarUp/${version || '2.7.0'}`;
+  } catch {
+    return 'StarUp/2.7.0';
+  }
+})();
 
 export function isProviderProtocol(v: unknown): v is ProviderProtocol {
   return typeof v === 'string' && (PROTOCOLS as string[]).includes(v);
@@ -131,9 +143,34 @@ export function sanitizeModels(raw: unknown): ModelRef[] {
       const caps = [...new Set(input.capabilities.map((c) => String(c).trim()).filter(Boolean))].slice(0, 12);
       if (caps.length) model.capabilities = caps;
     }
+    if (MODEL_SOURCES.includes(input.source as ModelSource)) model.source = input.source as ModelSource;
     out.push(model);
   }
   return out;
+}
+
+function parseModelSource(v: unknown): ModelSource | undefined {
+  return MODEL_SOURCES.includes(v as ModelSource) ? (v as ModelSource) : undefined;
+}
+
+function parseModelsSource(v: unknown): ModelsSource | undefined {
+  return MODELS_SOURCES.includes(v as ModelsSource) ? (v as ModelsSource) : undefined;
+}
+
+function parseTimestamp(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : null;
+}
+
+function inferModelsSource(models: ModelRef[], fallback: ModelsSource = 'manual'): ModelsSource {
+  if (models.some((m) => m.source === 'vendor-api')) return 'vendor-api';
+  if (models.some((m) => m.source === 'preset')) return 'preset';
+  if (models.length > 0) return 'manual';
+  return fallback;
+}
+
+function stampModelSources(models: ModelRef[], source: ModelsSource): ModelRef[] {
+  if (source !== 'vendor-api' && source !== 'preset' && source !== 'manual') return models;
+  return models.map((m) => (m.source ? m : { ...m, source }));
 }
 
 export function normalizeBaseForStore(provider: WebProviderKind, baseUrl: string | undefined | null, protocol?: ProviderProtocol): string {
@@ -197,12 +234,20 @@ export function createProvider(store: WebStore, body: any): ProviderConfig {
   const requiresApiKey = body?.requiresApiKey !== undefined && body?.requiresApiKey !== '' ? !!body.requiresApiKey : preset ? preset.requiresApiKey : protocol !== 'ollama';
   const now = Date.now();
   let models = sanitizeModels(body.models);
-  if (models.length === 0 && preset) models = sanitizeModels(preset.models);
+  let modelsSource: ModelsSource;
+  if (models.length === 0 && preset) {
+    models = sanitizeModels(preset.models).map((m) => ({ ...m, source: 'preset' as const }));
+    modelsSource = 'preset';
+  } else {
+    modelsSource = parseModelsSource(body.modelsSource) ?? inferModelsSource(models, 'manual');
+    models = stampModelSources(models, modelsSource);
+  }
   let defaultModel = typeof body.defaultModel === 'string' ? body.defaultModel.trim() : '';
   if (!defaultModel && models.length > 0) defaultModel = models[0].id;
   if (defaultModel && !models.some((m) => m.id === defaultModel)) {
-    models = [{ id: defaultModel }, ...models];
+    models = [{ id: defaultModel, source: 'manual' }, ...models];
   }
+  const modelsFetchedAt = modelsSource === 'vendor-api' ? parseTimestamp(body.modelsFetchedAt) ?? now : null;
   const rec: ProviderRecord = {
     id: uuid(),
     name,
@@ -213,6 +258,8 @@ export function createProvider(store: WebStore, body: any): ProviderConfig {
     apiKey: typeof body.apiKey === 'string' ? body.apiKey.trim() : '',
     models,
     defaultModel,
+    modelsSource,
+    modelsFetchedAt,
     temperature: parseTemperature(body.temperature, 0.7),
     maxTokens: parseMaxTokens(body.maxTokens, 4096),
     createdAt: now,
@@ -237,15 +284,33 @@ export function updateProvider(store: WebStore, id: string, body: any): Provider
   if (!name) throw new BadRequestError('请填写配置名称');
   const protocol = body.protocol !== undefined && body.protocol !== '' ? resolveProtocol(body, provider, current.protocol) : provider !== current.provider && preset ? preset.protocol : current.protocol;
   const requiresApiKey = body.requiresApiKey !== undefined && body.requiresApiKey !== '' ? !!body.requiresApiKey : provider !== current.provider && preset ? preset.requiresApiKey : current.requiresApiKey;
+  const providerChanged = provider !== current.provider;
   let baseUrl = current.baseUrl;
   if (body.baseUrl !== undefined) baseUrl = normalizeBaseForStore(provider, body.baseUrl, protocol);
   else if (provider !== current.provider) baseUrl = defaultBaseUrl(provider);
-  let models = body.models !== undefined ? sanitizeModels(body.models) : current.models;
+  const modelsProvided = body.models !== undefined || (providerChanged && !!preset);
+  let models: ModelRef[];
+  if (body.models !== undefined) models = sanitizeModels(body.models);
+  else if (providerChanged && preset) models = sanitizeModels(preset.models).map((m) => ({ ...m, source: 'preset' as const }));
+  else models = current.models.map((m) => ({ ...m }));
+  let modelsSource: ModelsSource;
+  if (body.modelsSource !== undefined) {
+    modelsSource = parseModelsSource(body.modelsSource) ?? current.modelsSource ?? inferModelsSource(models, 'unknown');
+  } else if (modelsProvided) {
+    modelsSource = inferModelsSource(models, providerChanged ? 'preset' : 'manual');
+  } else {
+    modelsSource = current.modelsSource ?? 'unknown';
+  }
+  if (modelsProvided) models = stampModelSources(models, modelsSource);
   let defaultModel = body.defaultModel !== undefined ? String(body.defaultModel ?? '').trim() : current.defaultModel;
   if (defaultModel && !models.some((m) => m.id === defaultModel)) {
-    models = [{ id: defaultModel }, ...models];
+    models = [{ id: defaultModel, source: 'manual' }, ...models];
   }
   if (!defaultModel && models.length > 0) defaultModel = models[0].id;
+  const modelsFetchedAt =
+    modelsSource === 'vendor-api'
+      ? parseTimestamp(body.modelsFetchedAt) ?? current.modelsFetchedAt ?? Date.now()
+      : null;
   let apiKey = current.apiKey;
   if (typeof body.apiKey === 'string' && body.apiKey.trim()) apiKey = body.apiKey.trim();
   const next: ProviderRecord = {
@@ -258,6 +323,8 @@ export function updateProvider(store: WebStore, id: string, body: any): Provider
     apiKey,
     models,
     defaultModel,
+    modelsSource,
+    modelsFetchedAt,
     temperature: parseTemperature(body.temperature, current.temperature),
     maxTokens: parseMaxTokens(body.maxTokens, current.maxTokens),
     updatedAt: Date.now(),
@@ -301,7 +368,7 @@ export function activateProvider(store: WebStore, id: string, modelArg?: unknown
   const requested = typeof modelArg === 'string' ? modelArg.trim() : '';
   const model = requested || rec.defaultModel || rec.models[0]?.id || '';
   if (requested && requested !== rec.defaultModel) {
-    const models = rec.models.some((m) => m.id === requested) ? rec.models : [{ id: requested }, ...rec.models];
+    const models = rec.models.some((m) => m.id === requested) ? rec.models : [{ id: requested, source: 'manual' as const }, ...rec.models];
     store.updateProvider({ ...rec, defaultModel: requested, models, updatedAt: Date.now() });
   }
   store.setSetting('default_config_id', id);
@@ -316,6 +383,111 @@ function remoteDetail(data: any, text: string): string {
   return text.slice(0, 300);
 }
 
+/** 明显不是对话模型的条目（嵌入、语音、图像/视频生成等），从可用模型里剔除。 */
+const NON_CHAT_MODEL_RE = /(?:^|[-_/.:])(?:embed(?:ding)?s?|tts|whisper|transcrib\w*|speech|moderation|rerank(?:er)?|dall-?e|imagen|image(?:-generation)?|sora|audio|realtime|live)(?:[-_/.:]|$)/i;
+
+function nonChatModel(id: string, raw?: any): boolean {
+  if (!id) return true;
+  if (NON_CHAT_MODEL_RE.test(id)) return true;
+  const type = String(raw?.type ?? raw?.model_type ?? '').trim().toLowerCase();
+  if (type && type !== 'model' && type !== 'llm' && /(embed|rerank|moderation|speech|tts|whisper|transcrib|audio|image|video)/.test(type)) return true;
+  const outMods = Array.isArray(raw?.output_modalities) ? raw.output_modalities : raw?.architecture?.output_modalities;
+  if (Array.isArray(outMods) && outMods.length > 0 && !outMods.some((x: any) => String(x).toLowerCase() === 'text')) return true;
+  return false;
+}
+
+function firstPositiveNumber(...values: unknown[]): number | undefined {
+  for (const value of values) {
+    if (value === undefined || value === null || value === '') continue;
+    const n = Number(value);
+    if (Number.isFinite(n) && n > 0) return Math.floor(n);
+  }
+  return undefined;
+}
+
+/**
+ * 统一换算为 USD / 百万 tokens。
+ * OpenRouter 风格的 prompt/completion 是「每 token」美元；input/output_per_million 等字段已经是「每百万」。
+ */
+function pricePerMillion(value: unknown, unit: 'per-token' | 'per-million'): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return undefined;
+  return unit === 'per-token' ? Number((n * 1_000_000).toPrecision(12)) : n;
+}
+
+function remoteCapabilities(raw: any): string[] {
+  const caps = new Set<string>();
+  const add = (value: unknown): void => {
+    const s = String(value).trim().toLowerCase().replace(/[_\s]+/g, '-');
+    if (!s) return;
+    const alias =
+      s === 'function-calling' || s === 'tool-calling' || s === 'tool-use' || s === 'tools'
+        ? 'tools'
+        : s === 'thinking' || s === 'reasoning'
+          ? 'reasoning'
+          : s === 'vision' || s === 'multimodal'
+            ? 'vision'
+            : s;
+    if (['tools', 'reasoning', 'vision', 'coding', 'structured-outputs', 'json-mode'].includes(alias)) caps.add(alias);
+  };
+  const declared = raw?.capabilities;
+  if (Array.isArray(declared)) declared.forEach(add);
+  else if (declared && typeof declared === 'object') {
+    for (const key of Object.keys(declared)) {
+      const val = (declared as any)[key];
+      if (val === true || (val && typeof val === 'object' && (val as any).supported === true)) add(key);
+    }
+  }
+  for (const key of ['reasoning', 'reasoning_supported', 'supports_reasoning', 'thinking']) {
+    const val = raw?.[key];
+    if (val === true || (val && typeof val === 'object' && (val as any).supported === true)) add('reasoning');
+  }
+  // DeepSeek 官方 /models 用 effort 对象声明可调推理强度，等同支持思考模式。
+  if (raw?.effort && typeof raw.effort === 'object') add('reasoning');
+  for (const key of ['supports_tools', 'tool_use', 'function_calling', 'function_call']) {
+    if (raw?.[key] === true) add('tools');
+  }
+  if (raw?.supports_structured_outputs === true || raw?.structured_outputs === true) add('structured-outputs');
+  if (raw?.vision === true) add('vision');
+  const inputMods = Array.isArray(raw?.input_modalities) ? raw.input_modalities : raw?.architecture?.input_modalities;
+  if (Array.isArray(inputMods) && inputMods.some((x: any) => String(x).toLowerCase() === 'image')) add('vision');
+  return [...caps].slice(0, 12);
+}
+
+/** 把各厂商 /models 的条目归一为 ModelRef（source 由 finalizeVendorModels 统一标记）。 */
+function mapRemoteModel(raw: any): Record<string, unknown> | null {
+  if (typeof raw === 'string') {
+    const id = raw.trim().replace(/^models\//, '');
+    return id && !nonChatModel(id) ? { id } : null;
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id ?? raw.name ?? raw.model ?? '').trim().replace(/^models\//, '');
+  if (!id || nonChatModel(id, raw)) return null;
+  const rawName = raw.display_name ?? raw.displayName ?? (typeof raw.name === 'string' && raw.name !== id && raw.name !== `models/${id}` ? raw.name : undefined);
+  const name = typeof rawName === 'string' && rawName.trim() && rawName.trim() !== id ? rawName.trim() : undefined;
+  const contextWindow = firstPositiveNumber(raw.context_window, raw.context_length, raw.contextWindow, raw.inputTokenLimit, raw.max_context_length, raw.top_provider?.context_length);
+  const maxOutputTokens = firstPositiveNumber(raw.max_output_tokens, raw.maxOutputTokens, raw.outputTokenLimit, raw.top_provider?.max_completion_tokens);
+  const pricing = raw.pricing;
+  const inputPrice = pricing
+    ? pricing.prompt !== undefined
+      ? pricePerMillion(pricing.prompt, 'per-token')
+      : pricePerMillion(pricing.input_per_million ?? pricing.input, 'per-million')
+    : undefined;
+  const outputPrice = pricing
+    ? pricing.completion !== undefined
+      ? pricePerMillion(pricing.completion, 'per-token')
+      : pricePerMillion(pricing.output_per_million ?? pricing.output, 'per-million')
+    : undefined;
+  const capabilities = remoteCapabilities(raw);
+  return { id, name, contextWindow, maxOutputTokens, inputPrice, outputPrice, capabilities };
+}
+
+function finalizeVendorModels(rawList: any[]): ModelRef[] {
+  const mapped = rawList.map((m) => mapRemoteModel(m)).filter((m): m is Record<string, unknown> => !!m);
+  return sanitizeModels(mapped).map((m) => ({ ...m, source: 'vendor-api' as const }));
+}
+
 /** 调用厂家模型目录（按协议分派）。失败抛出带中文说明的 HttpError。 */
 export async function fetchRemoteModels(rec: ProviderRecord): Promise<ModelRef[]> {
   if (rec.requiresApiKey && !rec.apiKey) throw new HttpError(400, '尚未填写 API Key，无法访问模型目录');
@@ -323,9 +495,9 @@ export async function fetchRemoteModels(rec: ProviderRecord): Promise<ModelRef[]
   const protocol: ProviderProtocol = rec.protocol || inferProtocol(rec.provider);
   const root = normalizeApiRoot(rec.provider, rec.baseUrl, protocol);
   let url = '';
-  const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'StarUp/2.5.0' };
+  const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': USER_AGENT };
   if (protocol === 'anthropic') {
-    url = /\/v1$/i.test(root) ? `${root}/models` : `${root}/v1/models`;
+    url = /\/v1$/i.test(root) ? `${root}/models?limit=1000` : `${root}/v1/models?limit=1000`;
     if (rec.apiKey) headers['x-api-key'] = rec.apiKey;
     headers['anthropic-version'] = '2023-06-01';
   } else if (protocol === 'gemini') {
@@ -362,41 +534,120 @@ export async function fetchRemoteModels(rec: ProviderRecord): Promise<ModelRef[]
   if (protocol === 'ollama') {
     const rawList = Array.isArray(data?.models) ? data.models : null;
     if (!rawList) throw new HttpError(502, 'Ollama 返回了无法识别的模型列表（期望 { models: [{ name }] }）');
-    const models = sanitizeModels(rawList.map((m: any) => ({ id: String(m?.name || m?.model || '').trim(), name: m?.details?.family ? `${m.details.family}${m.details.parameter_size ? ` · ${m.details.parameter_size}` : ''}` : undefined })));
-    if (!models.length) throw new HttpError(502, '连接成功，但 Ollama 尚未拉取任何模型（先运行 ollama pull <模型>）');
+    const models = sanitizeModels(
+      rawList
+        .filter((m: any) => !nonChatModel(String(m?.name || m?.model || ''), m))
+        .map((m: any) => ({
+          id: String(m?.name || m?.model || '').trim(),
+          name: m?.details?.family ? `${m.details.family}${m.details.parameter_size ? ` · ${m.details.parameter_size}` : ''}` : undefined,
+        }))
+    ).map((m) => ({ ...m, source: 'vendor-api' as const }));
+    if (!models.length) throw new HttpError(502, '连接成功，但 Ollama 尚未拉取任何对话模型（先运行 ollama pull <模型>）');
     return models;
   }
   if (protocol === 'gemini') {
     const rawList = Array.isArray(data?.models) ? data.models : null;
     if (!rawList) throw new HttpError(502, 'Gemini 返回了无法识别的模型列表（期望 { models: [...] }）');
-    const list = rawList
-      .filter((m: any) => !Array.isArray(m?.supportedGenerationMethods) || m.supportedGenerationMethods.includes('generateContent'))
-      .map((m: any) => ({
-        id: String(m?.name || '').replace(/^models\//, ''),
-        name: m?.displayName,
-        contextWindow: typeof m?.inputTokenLimit === 'number' ? m.inputTokenLimit : undefined,
-        maxOutputTokens: typeof m?.outputTokenLimit === 'number' ? m.outputTokenLimit : undefined,
-      }));
-    const models = sanitizeModels(list);
-    if (!models.length) throw new HttpError(502, '连接成功，但模型目录为空');
+    const list = rawList.filter((m: any) => !Array.isArray(m?.supportedGenerationMethods) || m.supportedGenerationMethods.includes('generateContent'));
+    const models = finalizeVendorModels(list);
+    if (!models.length) throw new HttpError(502, '连接成功，但 Gemini 模型目录中没有可用于对话的模型');
     return models;
   }
   const rawList = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : Array.isArray(data?.models) ? data.models : null;
   if (!rawList) throw new HttpError(502, '模型目录返回了无法识别的格式（期望 { object: "list", data: [...] } 或 Gemini / Ollama 格式）');
-  const list = rawList.map((m: any) => {
-    if (typeof m === 'string') return { id: m };
-    return {
-      id: m?.id ?? m?.name ?? m?.model,
-      name: m?.display_name ?? m?.displayName ?? undefined,
-      contextWindow: m?.context_length ?? m?.context_window ?? m?.inputTokenLimit ?? undefined,
-      maxOutputTokens: m?.max_output_tokens ?? m?.outputTokenLimit ?? undefined,
-      inputPrice: m?.pricing?.prompt !== undefined ? Number(m.pricing.prompt) * (Number.isFinite(Number(m.pricing.prompt)) && Number(m.pricing.prompt) < 1 ? 1_000_000 : 1) : undefined,
-      outputPrice: m?.pricing?.completion !== undefined ? Number(m.pricing.completion) * (Number.isFinite(Number(m.pricing.completion)) && Number(m.pricing.completion) < 1 ? 1_000_000 : 1) : undefined,
-    };
-  });
-  const models = sanitizeModels(list);
-  if (models.length === 0) throw new HttpError(502, '连接成功，但模型目录为空');
+  const models = finalizeVendorModels(rawList);
+  if (models.length === 0) throw new HttpError(502, '连接成功，但厂商模型目录中没有可用于对话的模型');
   return models;
+}
+
+export interface DiscoveredModels {
+  models: ModelRef[];
+  fetchedAt: number;
+}
+
+/**
+ * 为尚未保存或编辑中的配置实时拉取厂商模型目录。
+ * 仅当 provider / protocol / baseUrl 与已存配置完全一致时才复用其已存 API Key，
+ * 避免把旧 Key 发往新地址。结果不写入数据库。
+ */
+export async function discoverProviderModels(store: WebStore, body: any = {}): Promise<DiscoveredModels> {
+  const provider = String(body?.provider ?? '').trim();
+  if (!isProviderKind(provider)) throw new BadRequestError('请选择有效的模型供应商');
+  const preset = getPreset(provider);
+  const protocol = resolveProtocol(body, provider);
+  const baseUrl = body?.baseUrl !== undefined ? normalizeBaseForStore(provider, body.baseUrl, protocol) : defaultBaseUrl(provider);
+  const existing = typeof body?.providerId === 'string' && body.providerId ? store.getProviderRecord(body.providerId) : null;
+  const sameTarget =
+    !!existing &&
+    existing.provider === provider &&
+    existing.protocol === protocol &&
+    normalizeBaseForStore(existing.provider, existing.baseUrl, existing.protocol) === baseUrl;
+  const requiresApiKey =
+    body?.requiresApiKey !== undefined && body?.requiresApiKey !== ''
+      ? !!body.requiresApiKey
+      : sameTarget
+        ? existing!.requiresApiKey
+        : preset
+          ? preset.requiresApiKey
+          : protocol !== 'ollama';
+  const suppliedKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+  const apiKey = suppliedKey || (sameTarget ? existing!.apiKey : '');
+  const rec: ProviderRecord = {
+    id: existing?.id ?? 'discover',
+    name: typeof body?.name === 'string' && body.name.trim() ? body.name.trim() : existing?.name ?? providerLabel(provider),
+    provider,
+    baseUrl,
+    apiKey,
+    models: [],
+    defaultModel: '',
+    protocol,
+    requiresApiKey,
+    temperature: 0.7,
+    maxTokens: 4096,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  const models = await fetchRemoteModels(rec);
+  return { models, fetchedAt: Date.now() };
+}
+
+export interface RefreshedModels {
+  provider: ProviderRecord;
+  fetchedAt: number;
+  remoteCount: number;
+}
+
+/**
+ * 用厂商 /models 的实时结果刷新已保存配置：
+ * 远程条目权威，删除已下线/已停用的旧预设模型，只保留用户手工添加（source=manual）的条目；
+ * 若原默认模型已不在新列表，自动回退到厂商返回的首个模型，并同步全局默认模型。
+ */
+export async function refreshProviderModels(store: WebStore, id: string): Promise<RefreshedModels> {
+  const rec = store.getProviderRecord(id);
+  if (!rec) throw new NotFoundError('模型配置不存在');
+  const remote = await fetchRemoteModels(rec);
+  const now = Date.now();
+  const manual = rec.models.filter((m) => m.source === 'manual');
+  const merged = [...remote];
+  for (const m of manual) {
+    if (!merged.some((x) => x.id === m.id)) merged.push(m);
+  }
+  let defaultModel = rec.defaultModel;
+  if (!defaultModel || !merged.some((m) => m.id === defaultModel)) defaultModel = remote[0]?.id || merged[0]?.id || '';
+  const updated: ProviderRecord = {
+    ...rec,
+    models: merged,
+    defaultModel,
+    modelsSource: 'vendor-api',
+    modelsFetchedAt: now,
+    updatedAt: now,
+  };
+  store.updateProvider(updated);
+  if (store.getSetting('default_config_id') === id) {
+    const globalModel = store.getSetting('default_model');
+    if (!globalModel || !merged.some((m) => m.id === globalModel)) store.setSetting('default_model', defaultModel);
+  }
+  return { provider: updated, fetchedAt: now, remoteCount: remote.length };
 }
 
 export interface EffectiveModel {

@@ -1,6 +1,6 @@
 # StarUp
 
-StarUp 是面向全栈开发工程师的本机 AI 开发团队控制台。你只需和 AI 主控说清楚要做什么，确认一份可修改的开发计划，剩下的编码、跑测试、验证由 AI 团队完成；需要你拍板时（确认计划、高风险动作审批、预算超限、验收交付）才会出现「待你决定」的信号。它包含一个 Web 控制台和一套共享模型配置的终端 CLI，支持接入 63 家模型供应商、按 Agent / 步骤 / 任务绑定模型、辅助轻量调用单独选模型、执行/验收阶段委派只读子代理、任务成本 / Token / 时长预算护栏、按任务与模型的成本归因及脱敏导出、浏览器验收证据、夜航无人值守守卫、长对话自动压缩、跨会话长期记忆、模型用量账本、自动检查点与回滚、夜航预约、工作区环境预检、可分享验收单，以及围绕自身源码的自迭代中心。
+StarUp 是面向全栈开发工程师的本机 AI 开发团队控制台。你只需和 AI 主控说清楚要做什么，确认一份可修改的开发计划，剩下的编码、跑测试、验证由 AI 团队完成；需要你拍板时（确认计划、高风险动作审批、预算超限、验收交付）才会出现「待你决定」的信号。它包含一个 Web 控制台和一套共享模型配置的终端 CLI，支持接入 63 家模型供应商并实时同步厂商最新模型目录、按 Agent / 步骤 / 任务绑定模型、辅助轻量调用单独选模型、执行/验收阶段委派只读子代理、任务成本 / Token / 时长预算护栏、按任务与模型的成本归因及脱敏导出、浏览器验收证据、夜航无人值守守卫、长对话自动压缩、跨会话长期记忆、模型用量账本、自动检查点与回滚、夜航预约、工作区环境预检、可分享验收单，以及围绕自身源码的自迭代中心。
 
 Web 控制台默认地址为 `http://127.0.0.1:3200`，技术栈是 TypeScript + Node.js + Express + SQLite（better-sqlite3）+ React + Vite。
 
@@ -15,7 +15,7 @@ npm run web
 
 首次启动会在数据目录创建默认研发流程、内置角色与设置。打开控制台后一般只需三步：
 
-1. 在「模型」页添加一个模型配置：内置 63 个供应商预设，可按名称或模型搜索并自动带出协议、Base URL 与常用模型；没有 API Key 也可以先保存配置，之后补填即可。
+1. 在「模型」页添加一个模型配置：内置 63 个供应商预设，可按名称或模型搜索并自动带出协议、Base URL 与参考模型；没有 API Key 也可以先保存配置，之后补填即可。填写 API Key 后会自动从厂商 `/models` 接口拉取最新可用模型，新配置不会再停留在可能过期的预设列表上。
 2. 在「对话」页或看板的「新建任务」里确认工作区（首次使用会有默认工作区；也可以添加自己的 Git 仓库目录作为工作区）。
 3. 直接说出你的需求。在看板新建任务，或把对话里已经聊清楚的需求一键转为开发任务，主控会先产出计划，你确认或修改后才开始动手。
 
@@ -153,10 +153,11 @@ StarUp 默认全自动执行常规开发动作，只在真正需要负责的地�
 ### 模型
 
 - 内置 63 个模型供应商预设，分为六类：国际主流与推理平台（OpenAI、Anthropic、Google Gemini、xAI Grok、Mistral、Cohere、Perplexity、Together、Fireworks、Groq、Cerebras、DeepInfra、SambaNova、NVIDIA NIM、Hugging Face、Nebius、Hyperbolic、Lambda、Novita）、聚合与路由（OpenRouter、Vercel AI Gateway、Requesty、Poe、Helicone、Portkey、Cloudflare AI Gateway、OpenCode Zen）、云厂商（Cloudflare Workers AI、Azure OpenAI、Azure AI Foundry、Google Vertex AI、Databricks）、国内大模型（DeepSeek、OpenCode Go、阿里云百炼 / 通义千问、硅基流动、Kimi、智谱 BigModel、Z.ai、MiniMax、火山方舟豆包、腾讯云 TokenHub / 混元、百度千帆文心、百川智能、阶跃星辰、商汤日日新、讯飞星火、零一万物、魔搭、Gitee AI、PPIO）、自建网关与私有部署（AWS Bedrock 经 LiteLLM、LiteLLM Proxy、One API / New API、GitHub Copilot 本地网关、自定义 OpenAI 兼容端点）以及本地推理（Ollama、LM Studio、vLLM、llama.cpp、SGLang、LocalAI、Jan）。
-- 支持四种接口协议：OpenAI 兼容（`/chat/completions`，覆盖绝大多数厂商与本地推理）、Anthropic Messages、Google Gemini 原生与 Ollama 原生。选择预设会自动带出协议、Base URL、常用模型与获取 Key 的入口。
-- 添加配置时可以按分类筛选或搜索预设，也可以直接填写显示名称、协议、Base URL、API Key 与模型 ID；模型以标签展示，点击星标可设为默认模型，支持手动增删与编辑时从远端合并最新模型列表。
+- 支持四种接口协议：OpenAI 兼容（`/chat/completions`，覆盖绝大多数厂商与本地推理）、Anthropic Messages、Google Gemini 原生与 Ollama 原生。选择预设会自动带出协议、Base URL、参考模型与获取 Key 的入口。
+- 添加配置时可以按分类筛选或搜索预设，也可以直接填写显示名称、协议、Base URL、API Key 与模型 ID；模型以标签展示，点击星标可设为默认模型，支持手动增删。
+- 可用模型以厂商 `/models` 接口返回为准：填写 API Key（或本地推理无需 Key）后自动同步，编辑时若目录在 24 小时内同步过则不会重复请求；模型卡片会显示「厂商实时目录」与同步时间，并可随时点击「同步模型」。同步会替换过期的预设模型、移除已下线模型、保留手动添加的模型；DeepSeek 的 `deepseek-chat`（V3）、`deepseek-reasoner`（R1）等旧模型因此不会继续出现在新配置中。厂商返回的上下文窗口、最大输出、能力与参考价格会一并保存；若某供应商不提供 `/models`，会保留明确标注为「预设参考（可能过期）」的离线列表，并允许手动添加模型，失败时展示厂商返回的错误信息。
 - 没有 API Key 也可以先保存配置，界面会标记「未配置 Key」并在真正调用时给出明确提示；API Key 可显式留空保持不变。
-- 高级参数支持 temperature、maxTokens，以及默认模型的输入 / 输出 / 缓存读取参考价（用于本地成本估算）。
+- 高级参数支持 temperature、maxTokens，以及默认模型的输入 / 输出 / 缓存读取参考价（默认采用厂商 `/models` 返回的参考价，缺失时可手动填写，用于本地成本估算）。
 - 对话会话的主模型优先级为：会话临时切换 > Agent 指定模型 > 全局默认模型；任务步骤的主模型优先级为：步骤级覆盖 > 负责 Agent 的绑定模型 > 全局默认模型。全局默认模型在模型页用金色星标标记。计划确认前可在计划编辑器里为每个步骤选择模型或保持「继承 Agent」；步骤级覆盖要求配置与模型成对指定，且配置与模型必须存在；若之后配置或模型被删除，运行时回退按负责 Agent 解析。步骤卡片展示生效模型与该步骤的汇总用量（主步骤会话与只读子代理的调用次数、tokens、估算成本、未定价调用），只读子代理显式指定其他 Agent 时，其用量仍计入发起委派的步骤。
 - 轻量辅助调用（上下文压缩 / 记忆提炼 / 提交信息草稿）单独使用「设置 → 辅助模型」：绑定了配置与模型且该模型仍在配置中时用辅助模型；未绑定、绑定的配置已被删除、模型已被移除，或配置需要 Key 但尚未填写时回退全局默认模型；全局默认也不可用时再回退当前会话主模型，确保任务不因辅助模型缺省而中断。辅助调用同样计入用量账本与所属任务的预算；任务预算已触发时，手动压缩和提交信息草稿会在调用前被拒绝。各 Agent 的主模型绑定不受辅助模型设置影响。
 - API Key 只保存在本机 `web.db` 中，界面返回掩码；CLI 与 Web 共享这份配置和四种协议的调用能力，均不从 `.env` 读取模型设置。
@@ -260,7 +261,7 @@ Worktree 根目录与当前默认工作区保存在 `web.db` 的设置中；`STA
 StarUp 有两条相对独立的运行路径：Web 控制台使用 `src/web/` 中的服务端执行器，CLI 使用 `StarUpCore`。两者共享同一份模型配置（CLI 读取 `web.db` 的全局默认模型）。
 
 - **Web 前端**：`web/` 下的 React 19 + TypeScript 单页应用，由 Vite 构建到 `web/dist`，生产模式下由 Express 后端直接托管。页面、组件、主题令牌与手写样式都在该目录内，前后端通过 REST 与 SSE 通信。十三个页面（对话、收件箱、看板、任务、Agent、模型、Skills、MCP、设置、记忆、用量、夜航、自迭代）按路由懒加载，首屏只下载当前页面所需的代码；Markdown 渲染与代码高亮进一步拆为独立 chunk，在对话中首次出现消息时才按需加载，加载前以保留换行的纯文本展示内容。
-- **Web 后端**：`src/web/` 下的 Express 服务。`app.ts` 提供 REST 路由（含成本归因与脱敏 / CSV 导出、浏览器证据、夜航守卫设置）、只读验收单分享页与 SSE 事件通道；`runner.ts` 负责会话执行循环、流式输出、工具调用、停止与重试、审批等待与只读验证模式，并在每轮前后接入上下文压缩、长期记忆注入与自动提炼、用量记账；它也执行步骤级模型覆盖、只读子代理委派与 `capture_browser_evidence` 采集；`context.ts` 的 `ContextService` 计算模型窗口与压缩阈值、构建发给模型的上下文并执行滚动摘要压缩；`memory.ts` 的 `MemoryService` 管理长期记忆 CRUD、置顶、注入挑选、统计与自动提炼结果入库；`usage.ts` 的 `UsageService` 记录每次模型调用并汇总按日 / 来源 / 模型用量与参考成本；`costReport.ts` 按任务 / Agent / 模型 / 来源 / 日聚合成本归因，列出未定价与未归属调用、预算告警，并提供脱敏 Markdown 与 CSV 导出；`budget.ts` 聚合任务的成本 / Token / 执行时长预算状态，提供 80% 预警、超限原因与硬拦截；`providerCatalog.ts` 保存 63 个供应商预设，`providers.ts` 管理模型配置 CRUD、连通性测试、模型目录拉取、有效主模型解析与辅助模型解析（绑定优先，缺省或不可用时回退全局默认）；`boards.ts` 管理看板 CRUD、动态阶段校验、总控/预算与默认看板；`orchestrator.ts` 是 `WorkflowOrchestrator`：规划、计划版本与确认、步骤执行、只读验证、失败重试、补充说明、验收交付与返工、暂停恢复取消、阶段门控与预算暂停 / 恢复，并校验与保存步骤级模型覆盖、按步骤汇总用量；`checkpoints.ts` 为任务提供步骤级自动快照、手动检查点、回滚备份与回滚后从正确步骤恢复；`taskPhase.ts` 把底层阶段、暂停原因、计划与审批映射成对外可见的阶段与「是否在等你」信号；`taskEvents.ts` 维护任务事件流并自动把旧任务数据投影为事件；`inbox.ts` 汇总待你决定的事项与已处理记录；`policy.ts` 实现动作级自主权策略、工具分类、只读委派白名单与夜间无人值守 ask 守卫；`metrics.ts` 计算产品度量；`nightShift.ts` 管理夜航排期、自动批准、每任务 ask 兜底策略与早报聚合；`selfIteration.ts` 负责源码工作区绑定、八项就绪检查、路线图与确定性建议；`preflight.ts` 提供只读环境预检、包管理器 / 脚本识别与受控依赖准备；`acceptanceReport.ts` 聚合验收单、风险（含失败的浏览器证据）、浏览器证据与不可变分享快照（内嵌截图）；`browserEvidence.ts` 通过本机无头 Chrome/Edge 与 CDP 采集页面截图、控制台 / 运行时错误与失败请求；`roles.ts` 与 `seed.ts` 提供内置研发角色、模板与首次启动种子；`workspaces.ts` 管理 worktree 生命周期与 Git 操作；`mcp.ts` 管理 MCP 客户端；`store.ts` 用 better-sqlite3 持久化 `web.db`。
+- **Web 后端**：`src/web/` 下的 Express 服务。`app.ts` 提供 REST 路由（含厂商模型目录发现与同步、成本归因与脱敏 / CSV 导出、浏览器证据、夜航守卫设置）、只读验收单分享页与 SSE 事件通道；`runner.ts` 负责会话执行循环、流式输出、工具调用、停止与重试、审批等待与只读验证模式，并在每轮前后接入上下文压缩、长期记忆注入与自动提炼、用量记账；它也执行步骤级模型覆盖、只读子代理委派与 `capture_browser_evidence` 采集；`context.ts` 的 `ContextService` 计算模型窗口与压缩阈值、构建发给模型的上下文并执行滚动摘要压缩；`memory.ts` 的 `MemoryService` 管理长期记忆 CRUD、置顶、注入挑选、统计与自动提炼结果入库；`usage.ts` 的 `UsageService` 记录每次模型调用并汇总按日 / 来源 / 模型用量与参考成本；`costReport.ts` 按任务 / Agent / 模型 / 来源 / 日聚合成本归因，列出未定价与未归属调用、预算告警，并提供脱敏 Markdown 与 CSV 导出；`budget.ts` 聚合任务的成本 / Token / 执行时长预算状态，提供 80% 预警、超限原因与硬拦截；`providerCatalog.ts` 保存 63 个供应商预设，`providers.ts` 管理模型配置 CRUD、连通性测试、厂商模型目录发现与实时同步（归一化上下文 / 价格、用远端结果替换过期预设并保留手动模型）、有效主模型解析与辅助模型解析（绑定优先，缺省或不可用时回退全局默认）；`boards.ts` 管理看板 CRUD、动态阶段校验、总控/预算与默认看板；`orchestrator.ts` 是 `WorkflowOrchestrator`：规划、计划版本与确认、步骤执行、只读验证、失败重试、补充说明、验收交付与返工、暂停恢复取消、阶段门控与预算暂停 / 恢复，并校验与保存步骤级模型覆盖、按步骤汇总用量；`checkpoints.ts` 为任务提供步骤级自动快照、手动检查点、回滚备份与回滚后从正确步骤恢复；`taskPhase.ts` 把底层阶段、暂停原因、计划与审批映射成对外可见的阶段与「是否在等你」信号；`taskEvents.ts` 维护任务事件流并自动把旧任务数据投影为事件；`inbox.ts` 汇总待你决定的事项与已处理记录；`policy.ts` 实现动作级自主权策略、工具分类、只读委派白名单与夜间无人值守 ask 守卫；`metrics.ts` 计算产品度量；`nightShift.ts` 管理夜航排期、自动批准、每任务 ask 兜底策略与早报聚合；`selfIteration.ts` 负责源码工作区绑定、八项就绪检查、路线图与确定性建议；`preflight.ts` 提供只读环境预检、包管理器 / 脚本识别与受控依赖准备；`acceptanceReport.ts` 聚合验收单、风险（含失败的浏览器证据）、浏览器证据与不可变分享快照（内嵌截图）；`browserEvidence.ts` 通过本机无头 Chrome/Edge 与 CDP 采集页面截图、控制台 / 运行时错误与失败请求；`roles.ts` 与 `seed.ts` 提供内置研发角色、模板与首次启动种子；`workspaces.ts` 管理 worktree 生命周期与 Git 操作；`mcp.ts` 管理 MCP 客户端；`store.ts` 用 better-sqlite3 持久化 `web.db`。
 - **Web 内置工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、`grep_search`、`exec_command`、`fetch_url`、`load_skill`、`memory_search`、`memory_save`；对话会话还会追加 `start_task`，流程会话按模式向主控 / 执行 / 验证 Agent 追加 `submit_plan`、`save_artifact`、`report_review`；执行与只读验收阶段的主 Agent 还可使用 `delegate_task` 与 `capture_browser_evidence`（采集到的浏览器证据计入当前任务与步骤）。文件类工具解析到当前会话的工作目录内，并拒绝通过符号链接逃逸；`exec_command` 使用系统 shell 在会话工作目录中非交互执行命令；`fetch_url` 用于读取网页内容。除此之外，Agent 还可以调用分配给它的 MCP 工具（只读子代理除外）。工具调用前会按动作类别经过自主权策略检查，需要询问时创建审批并等待决定（夜航无人值守时按守卫策略处理）；验证会话处于只读模式，写操作会被拒绝。
 - **CLI 核心**：`src/index.ts` 的 `StarUpCore` 串联 `LLMService`、`SessionManager`、`ToolRegistry`、`SkillRegistry`、`MemoryManager` / AutoDream、`TaskScheduler`、`KairosEngine` 与 `DynamicAgentOrchestrator`（CLI 的 Agent Team 自动协作仍保留；Web 会话不使用它）。`src/core/llm/LLMService.ts` 统一实现 OpenAI 兼容、Anthropic Messages、Google Gemini 与 Ollama 四种协议的流式调用，并返回输入 / 输出 / 推理 / 缓存 token 用量。
 - **流程与职责**：主控负责理解需求、拆计划、按计划单线程执行与汇总；执行由主控或所分配的工程师 Agent 在独立流程子会话中完成；验证由只读验证者执行检查并提交结论与问题，通过后任务进入待验收，由你决定接受交付、继续修改或打回重做。
@@ -294,7 +295,7 @@ starup/
 │   │   ├── costReport.ts       成本归因、预算告警、脱敏与 CSV 导出
 │   │   ├── roles.ts            内置研发角色与角色模板
 │   │   ├── seed.ts             首次启动种子与默认看板
-│   │   ├── providers.ts        模型配置 CRUD、连通性测试、模型目录拉取与默认模型解析
+│   │   ├── providers.ts        模型配置 CRUD、连通性测试、厂商模型目录发现与实时同步、默认模型解析
 │   │   ├── providerCatalog.ts  63 个模型供应商预设、分类、协议与获取 Key 入口
 │   │   ├── context.ts          会话上下文估算、压缩阈值、滚动摘要与压缩记录
 │   │   ├── memory.ts           长期记忆 CRUD、注入挑选、统计与自动提炼
@@ -372,7 +373,7 @@ node scripts/bench-web.cjs --data D:\dsh-space\bench\data --out D:\dsh-space\ben
 - **浏览器验收证据**：`capture_browser_evidence` 或验收弹窗会启动本机 Chrome/Edge 访问你填写的 http/https 地址并保存截图，页面可能携带登录态或展示敏感数据；截图保存在本机数据目录，验收单分享会把最多 4 张截图内嵌进只读快照，分享前请自行确认画面内容。
 - **信任边界**：文件类内置工具限制在当前会话的工作目录内，但 `exec_command` 可以运行任意 shell 命令，`fetch_url` 与 MCP 工具可以访问网络或本机服务。审批只在策略命中时发生，自动允许的类别不会逐条确认；请只在可信项目中使用，审慎选择 Agent 提示词、工作区、MCP 服务与自主权设置，并自行备份重要数据。
 - **密钥**：模型 API Key 只保存在本机 `web.db` 中，不从 `.env` 提供；`.env` 与 `.starup/` 已被 Git 忽略，请勿提交或分享。界面会掩码显示 Key，但本机数据文件本身未加密，请注意本机账户与磁盘安全。允许无 Key 保存配置只表示可以先完成接入配置，真正调用仍需要供应商签发的有效凭据。
-- **用量与成本**：用量账本与成本都是由本机估算与记录，参考价格由你填写，不构成供应商账单；调用失败时以供应商返回的错误为准。
+- **用量与成本**：用量账本与成本都是由本机估算与记录，参考价格默认取自厂商 `/models` 返回的参考价，缺失时可手动填写，不构成供应商账单；调用失败时以供应商返回的错误为准。
 - **流程约束不是沙箱**：任务预算（成本 / Token / 执行时长）、步骤数、重试次数、运行次数与计划确认用于防止失控循环并让你掌握方向，不构成安全隔离；验证者默认只读运行测试，但整个体系仍运行在你的本机账户权限之下。
 
 ## 许可证

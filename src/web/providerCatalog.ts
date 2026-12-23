@@ -2,8 +2,9 @@ import { ProviderCatalogView, ProviderPreset, ProviderProtocol } from './types';
 
 /**
  * 模型供应商目录（不涉及任何密钥）：覆盖国际主流、国内大模型、聚合路由、云平台与本地推理。
- * 所有预设都只是「协议 + 默认 Base URL + 常用模型列表」的快捷模板；
- * 模型列表与地址都可以在界面里自由修改，未列出的供应商用「自定义（OpenAI 兼容）」即可接入。
+ * 所有预设都只是「协议 + 默认 Base URL + 参考模型列表」的快捷模板；
+ * 实际可用模型以厂商 /models 接口的实时返回为准（接入页与模型页会自动拉取并持久化），
+ * 未列出的供应商用「自定义（OpenAI 兼容）」即可接入。
  */
 
 export const PROTOCOL_OPTIONS: ProviderCatalogView['protocols'] = [
@@ -33,7 +34,7 @@ const P = (
   protocol: ProviderProtocol,
   baseUrl: string,
   category: ProviderPreset['category'],
-  models: Array<string | [string, string, number]>,
+  models: Array<string | [string, string, number, number?]>,
   extra: Partial<ProviderPreset> = {}
 ): ProviderPreset => ({
   id,
@@ -42,7 +43,11 @@ const P = (
   baseUrl,
   category,
   requiresApiKey: !['ollama', 'lmstudio', 'vllm', 'llamacpp', 'sglang', 'jan', 'localai'].includes(id),
-  models: models.map((m) => (typeof m === 'string' ? { id: m } : { id: m[0], name: m[1], contextWindow: m[2] })),
+  models: models.map((m) =>
+    typeof m === 'string'
+      ? { id: m }
+      : { id: m[0], name: m[1], contextWindow: m[2], ...(m[3] !== undefined ? { maxOutputTokens: m[3] } : {}) }
+  ),
   ...extra,
 });
 
@@ -149,8 +154,12 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   }),
 
   // ------------------------------------------------------------------ 国内大模型
-  P('deepseek', 'DeepSeek', 'openai', 'https://api.deepseek.com/v1', 'china', [['deepseek-chat', 'DeepSeek V3 Chat', 128_000], ['deepseek-reasoner', 'DeepSeek R1 Reasoner', 128_000]], {
+  P('deepseek', 'DeepSeek', 'openai', 'https://api.deepseek.com/v1', 'china', [
+    ['deepseek-flash', 'DeepSeek V4.1 Flash 1214', 1_048_576, 393_216],
+    ['deepseek-v4-pro', 'DeepSeek V4 Pro 0813', 1_048_576, 393_216],
+  ], {
     docsUrl: 'https://api-docs.deepseek.com/', keyUrl: 'https://platform.deepseek.com/api_keys',
+    notes: '模型列表以 DeepSeek 官方 /models 接口的实时返回为准；旧版 deepseek-chat（V3）与 deepseek-reasoner（R1）已于 2026-07-24 停用。填写 API Key 后会自动拉取最新可用模型。',
   }),
   P('opencode-go', 'OpenCode Go', 'openai', 'https://opencode.ai/inference/go/openai/v1', 'china', ['deepseek-v4.1-flash', 'deepseek-v4.1', 'deepseek-v4'], {
     docsUrl: 'https://opencode.ai/docs/', notes: '本机已有配置沿用此预设；模型 ID 以 OpenCode Go 控制台为准。',

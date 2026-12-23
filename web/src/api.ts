@@ -18,6 +18,7 @@ import type {
   MemorySettings,
   MemoryStats,
   ModelRef,
+  ModelsSource,
   GitFileDiff,
   GitStatus,
   HealthInfo,
@@ -134,8 +135,15 @@ export interface ProviderPayload {
   baseUrl?: string;
   models?: ModelRef[];
   defaultModel?: string;
+  modelsSource?: ModelsSource;
+  modelsFetchedAt?: number | null;
   temperature?: number;
   maxTokens?: number;
+}
+
+export interface DiscoverProviderPayload extends ProviderPayload {
+  providerId?: string;
+  requiresApiKey?: boolean;
 }
 
 export interface MemoryPayload {
@@ -253,6 +261,13 @@ export const api = {
     ),
   fetchProviderModels: (id: string, body?: ProviderPayload) =>
     request<{ models: { id: string; name?: string }[] }>('POST', `/providers/${enc(id)}/fetch-models`, body),
+  discoverProviderModels: (body: DiscoverProviderPayload) =>
+    request<{ models: ModelRef[]; fetchedAt: number }>('POST', '/providers/discover-models', body),
+  refreshProviderModels: (id: string) =>
+    request<{ provider: ProviderConfig; fetchedAt: number; remoteCount: number }>(
+      'POST',
+      `/providers/${enc(id)}/refresh-models`,
+    ),
   activateProvider: (id: string, model?: string) =>
     request<{ ok: boolean; defaultConfigId: string | null; defaultModel: string | null }>(
       'POST',

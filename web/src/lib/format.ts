@@ -142,16 +142,16 @@ export function statusLabel(status: TaskStatus): string {
   }
 }
 
-export function mergeModels(
-  existing: { id: string; name?: string }[],
-  incoming: { id: string; name?: string }[],
-): { id: string; name?: string }[] {
-  const seen = new Set(existing.map((m) => m.id));
-  const out = existing.map((m) => ({ ...m }));
-  for (const m of incoming) {
-    if (!m || !m.id || seen.has(m.id)) continue;
-    seen.add(m.id);
-    out.push(m.name ? { id: m.id, name: m.name } : { id: m.id });
-  }
-  return out;
+/** 把模型目录同步时间格式化为紧凑的本地时间（用于卡片与编辑弹窗）。 */
+export function formatSyncTime(ts?: number | null): string {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
 }

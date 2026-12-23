@@ -77,13 +77,13 @@ export function AppShell({ routeName, children }: AppShellProps) {
   return (
     <div className="app-shell">
       <aside className="app-sidebar" aria-label="主导航">
-        <button type="button" className="brand" onClick={() => navigate('/chat')} title="StarUp 2.6">
+        <button type="button" className="brand" onClick={() => navigate('/chat')} title="StarUp 2.7">
           <span className="brand-mark" aria-hidden="true">
             <Sparkles size={17} strokeWidth={2.2} />
           </span>
           <span className="brand-text">
             <span className="brand-name">StarUp</span>
-            <span className="brand-sub">2.6 · CONSOLE</span>
+            <span className="brand-sub">2.7 · CONSOLE</span>
           </span>
         </button>
 
@@ -120,7 +120,7 @@ export function AppShell({ routeName, children }: AppShellProps) {
             <span className="local-dot" aria-hidden="true" />
             <span>本机单用户</span>
             <span className="meta-sep">·</span>
-            <span className="mono">v2.6</span>
+            <span className="mono">v2.7</span>
           </div>
         </div>
       </aside>

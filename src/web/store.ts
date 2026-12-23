@@ -168,6 +168,8 @@ export class WebStore {
         requires_api_key INTEGER NOT NULL DEFAULT 1,
         models TEXT NOT NULL DEFAULT '[]',
         default_model TEXT NOT NULL DEFAULT '',
+        models_source TEXT NOT NULL DEFAULT 'unknown',
+        models_fetched_at INTEGER,
         temperature REAL NOT NULL DEFAULT 0.7,
         max_tokens INTEGER NOT NULL DEFAULT 4096,
         created_at INTEGER NOT NULL,
@@ -593,6 +595,9 @@ export class WebStore {
     // 2.2：供应商协议（OpenAI 兼容 / Anthropic / Gemini / Ollama 原生）。
     this.ensureColumn('provider_configs', 'protocol', "TEXT NOT NULL DEFAULT 'openai'");
     this.ensureColumn('provider_configs', 'requires_api_key', 'INTEGER NOT NULL DEFAULT 1');
+    // 2.7：模型列表来源与最近一次从厂商接口同步的时间，用于区分实时目录与内置参考快照。
+    this.ensureColumn('provider_configs', 'models_source', "TEXT NOT NULL DEFAULT 'unknown'");
+    this.ensureColumn('provider_configs', 'models_fetched_at', 'INTEGER');
     if (!this.getSetting('migration_2_2_provider_protocol')) {
       this.db.exec(`
         UPDATE provider_configs SET protocol = 'anthropic' WHERE provider = 'anthropic' AND protocol = 'openai';
@@ -672,6 +677,8 @@ export class WebStore {
       apiKey: row.api_key,
       models: parseJson<ModelRef[]>(row.models, []),
       defaultModel: row.default_model,
+      modelsSource: row.models_source || 'unknown',
+      modelsFetchedAt: row.models_fetched_at ?? null,
       temperature: row.temperature,
       maxTokens: row.max_tokens,
       createdAt: row.created_at,
@@ -692,13 +699,15 @@ export class WebStore {
   insertProvider(rec: ProviderRecord): void {
     this.db
       .prepare(
-        `INSERT INTO provider_configs (id, name, provider, protocol, requires_api_key, base_url, api_key, models, default_model, temperature, max_tokens, created_at, updated_at)
-         VALUES (@id, @name, @provider, @protocol, @requiresApiKey, @baseUrl, @apiKey, @models, @defaultModel, @temperature, @maxTokens, @createdAt, @updatedAt)`
+        `INSERT INTO provider_configs (id, name, provider, protocol, requires_api_key, base_url, api_key, models, default_model, models_source, models_fetched_at, temperature, max_tokens, created_at, updated_at)
+         VALUES (@id, @name, @provider, @protocol, @requiresApiKey, @baseUrl, @apiKey, @models, @defaultModel, @modelsSource, @modelsFetchedAt, @temperature, @maxTokens, @createdAt, @updatedAt)`
       )
       .run({
         ...rec,
         requiresApiKey: rec.requiresApiKey ? 1 : 0,
         models: JSON.stringify(rec.models),
+        modelsSource: rec.modelsSource || 'unknown',
+        modelsFetchedAt: rec.modelsFetchedAt ?? null,
       });
   }
 
@@ -706,9 +715,15 @@ export class WebStore {
     this.db
       .prepare(
         `UPDATE provider_configs SET name=@name, provider=@provider, protocol=@protocol, requires_api_key=@requiresApiKey, base_url=@baseUrl, api_key=@apiKey, models=@models,
-           default_model=@defaultModel, temperature=@temperature, max_tokens=@maxTokens, updated_at=@updatedAt WHERE id=@id`
+           default_model=@defaultModel, models_source=@modelsSource, models_fetched_at=@modelsFetchedAt, temperature=@temperature, max_tokens=@maxTokens, updated_at=@updatedAt WHERE id=@id`
       )
-      .run({ ...rec, requiresApiKey: rec.requiresApiKey ? 1 : 0, models: JSON.stringify(rec.models) });
+      .run({
+        ...rec,
+        requiresApiKey: rec.requiresApiKey ? 1 : 0,
+        models: JSON.stringify(rec.models),
+        modelsSource: rec.modelsSource || 'unknown',
+        modelsFetchedAt: rec.modelsFetchedAt ?? null,
+      });
   }
 
   deleteProvider(id: string): void {
