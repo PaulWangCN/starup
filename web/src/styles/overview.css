@@ -93,24 +93,6 @@
   gap: 7px;
 }
 
-.ov-board-select select {
-  height: 30px;
-  max-width: 220px;
-  padding: 0 26px 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-input);
-  background: var(--bg-input);
-  color: var(--text-2);
-  font-size: 12px;
-  font-family: inherit;
-  cursor: pointer;
-}
-.ov-board-select select:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
-}
-
 .ov-inbox-cta {
   display: inline-flex;
   align-items: center;

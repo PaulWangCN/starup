@@ -1,9 +1,12 @@
+import { Suspense, lazy } from 'react';
 import { AlertCircle, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import type { LiveState, UiMessage } from '../../types';
-import { Markdown } from '../Markdown';
 import { Badge, Button } from '../ui';
 import { ReasoningBlock } from './ReasoningBlock';
 import { ToolCallCard, type AnyToolCall } from './ToolCallCard';
+
+// 对话页先渲染消息骨架，Markdown 解析与语法高亮在消息实际出现时再按需下载。
+const Markdown = lazy(() => import('../Markdown').then((m) => ({ default: m.Markdown })));
 
 interface AssistantBodyProps {
   content: string;
@@ -31,7 +34,9 @@ function AssistantBody({ content, reasoning, toolCalls, streaming, stopped }: As
       )}
       {hasContent && (
         <div className="msg-content">
-          <Markdown content={content} />
+          <Suspense fallback={<div className="md-lazy-fallback">{content}</div>}>
+            <Markdown content={content} />
+          </Suspense>
           {streaming && <span className="stream-caret" aria-hidden="true" />}
         </div>
       )}

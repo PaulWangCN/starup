@@ -341,3 +341,6 @@
 .hljs-strong {
   font-weight: 600;
 }
+.md-lazy-fallback {
+  white-space: pre-wrap;
+}
