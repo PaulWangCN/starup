@@ -1475,3 +1475,100 @@ export interface CostReport {
   byDay: CostReportDayRow[];
   alerts: CostReportAlert[];
 }
+
+// ------------------------------------------------------------------ 2.8 代码图谱 / 本地代码索引
+
+export interface CodeGraphUsage {
+  searches: number;
+  references: number;
+  contexts: number;
+  repoMaps: number;
+  toolCalls: number;
+  savedChars: number;
+  savedTokensEstimate: number;
+  repoMapTokens: number;
+}
+
+export interface CodeGraphSettings {
+  enabled: boolean;
+  autoInject: boolean;
+  maxMapTokens: number;
+}
+
+export interface CodeGraphStatus {
+  workspaceId: string;
+  workspaceName: string;
+  root: string;
+  indexed: boolean;
+  builtAt: string | null;
+  updatedAt: string | null;
+  lastSyncAt: string | null;
+  files: number;
+  lines: number;
+  bytes: number;
+  symbols: number;
+  edges: number;
+  references: number;
+  languages: Record<string, number>;
+  parseErrors: number;
+  skipped: number;
+  truncated: boolean;
+  dbBytes: number;
+  revision: number;
+  syncing: boolean;
+  settings: CodeGraphSettings;
+  usage: CodeGraphUsage;
+  /** 最近的检索/同步等短事件，最多 20 条，新→旧 */
+  recentActivity?: { at: string; kind: string; text: string }[];
+}
+
+export interface CodeGraphNode {
+  id: string;
+  path: string;
+  label: string;
+  dir: string;
+  language: string;
+  lines: number;
+  symbols: number;
+  imports: number;
+  importedBy: number;
+  score: number;
+  /** 该文件导出或顶层符号摘要，最多 8 个 */
+  topSymbols: { name: string; kind: string; line: number; signature?: string }[];
+}
+
+export interface CodeGraphEdge {
+  from: string;
+  to: string;
+  kind: 'import' | 'call';
+  weight: number;
+}
+
+export interface CodeGraphData {
+  status: CodeGraphStatus;
+  nodes: CodeGraphNode[];
+  edges: CodeGraphEdge[];
+  totalFiles: number;
+  totalEdges: number;
+  truncated: boolean;
+  focus: string | null;
+}
+
+export interface CodeSearchItem {
+  file: string;
+  line: number;
+  text: string;
+  kind: 'symbol' | 'text' | 'import' | 'path' | 'regex';
+  symbol?: { name: string; kind: string; line: number; endLine: number; signature?: string; exported?: boolean };
+  score: number;
+}
+
+export interface CodeSearchResult {
+  workspaceId: string;
+  query: string;
+  mode: 'symbol' | 'text' | 'regex';
+  tookMs: number;
+  total: number;
+  results: CodeSearchItem[];
+  truncated: boolean;
+}

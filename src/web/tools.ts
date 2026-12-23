@@ -12,6 +12,8 @@ export interface ToolRunContext {
   workflow?: WorkflowToolRuntime;
   /** 长期记忆工具回调（跨会话记忆的检索与保存）。 */
   memory?: MemoryToolRuntime;
+  /** 代码图谱工具回调；未注入时（旧测试或独立调用）工具返回明确错误。 */
+  codeIndex?: CodeIndexToolRuntime;
 }
 
 export type WorkflowToolMode = 'chat' | 'plan' | 'step' | 'review';
@@ -37,6 +39,13 @@ export interface ToolExecutionResult {
 export interface MemoryToolRuntime {
   search: (args: any) => ToolExecutionResult;
   save: (args: any) => ToolExecutionResult;
+}
+
+/** 代码图谱（大型项目索引）运行时：由 WebRunner 注入，数据存储与增量同步在 CodeIndexService 内。 */
+export interface CodeIndexToolRuntime {
+  search: (args: any) => ToolExecutionResult;
+  references: (args: any) => ToolExecutionResult;
+  context: (args: any) => ToolExecutionResult;
 }
 
 export interface FunctionToolDef {
@@ -694,6 +703,58 @@ export function builtinToolDefs(skills: Skill[]): FunctionToolDef[] {
     {
       type: 'function',
       function: {
+        name: 'code_search',
+        description:
+          '在大型代码库中检索代码：基于持久化代码索引，自动增量同步，返回最相关的 文件:行号 + 符号/签名/匹配行，而不是整段文件。mode=auto（默认，融合符号、文本、路径）、symbol（只找函数/类/类型/接口等定义）、text（索引文本）、regex（逐文件正则，含行号）。优先用它代替大范围 grep_search 或盲目 list_dir；需要看某个符号的调用者/影响面时用 code_references，需要理解文件上下文时用 code_context。',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: '搜索关键词、符号名或正则；支持 TypeScript/JavaScript/Python/Go/Rust 等主流语言及 Vue/Svelte' },
+            mode: { type: 'string', enum: ['auto', 'symbol', 'text', 'regex'], description: '检索模式，默认 auto' },
+            file: { type: 'string', description: '可选，限定文件路径或目录片段（如 src/web 或 runner.ts）' },
+            limit: { type: 'integer', description: '最多返回条数，默认 12，范围 1-50' },
+          },
+          required: ['query'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'code_references',
+        description:
+          '查找一个符号（函数、类、方法、类型等）的全部定义位置、调用者、引用、导入与再导出，用于修改前评估影响面、避免遗漏跨文件引用。结果为紧凑列表（文件:行号 + 代码片段 + 置信度），比逐个 grep 更省 token。修改导出符号、重命名、改签名前先调用它。',
+        parameters: {
+          type: 'object',
+          properties: {
+            symbol: { type: 'string', description: '精确符号名；支持 Class.method 或 Object.method 形式' },
+            file: { type: 'string', description: '可选，限定定义所在文件路径或目录片段' },
+            limit: { type: 'integer', description: '最多返回引用条数，默认 40，范围 1-100' },
+          },
+          required: ['symbol'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'code_context',
+        description:
+          '一次性获取理解代码所需的紧凑上下文包：文件大纲、可选的符号完整实现片段（超长自动裁剪）、调用者与被调用者、相邻依赖文件与导入关系，严格受预算约束。用于在修改或分析前代替通读多个大文件；指定 symbol 可聚焦该定义。配合 read_file 精读剩余行。',
+        parameters: {
+          type: 'object',
+          properties: {
+            file: { type: 'string', description: '目标文件路径（相对工作目录）；自动解析唯一后缀匹配' },
+            symbol: { type: 'string', description: '可选，聚焦该文件内的某个符号（函数/类/方法/类型）' },
+            depth: { type: 'integer', description: '关系邻域深度，默认 1，范围 0-2' },
+          },
+          required: ['file'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
         name: 'memory_search',
         description: '搜索跨会话长期记忆（用户偏好、项目约定、已确认决策、踩坑经验、重要事实）。当用户提到过去说过的偏好/约定，或需要确认项目背景时先检索，不要凭空假设。',
         parameters: {
@@ -752,6 +813,9 @@ export const DELEGATE_READONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   'read_file',
   'list_dir',
   'grep_search',
+  'code_search',
+  'code_references',
+  'code_context',
   'load_skill',
   'memory_search',
   'fetch_url',
@@ -763,7 +827,7 @@ export const DELEGATE_TASK_TOOL_DEF: FunctionToolDef = {
   function: {
     name: 'delegate_task',
     description:
-      '把一个自包含的只读调研/代码定位任务委派给独立的只读子代理，并同步等待其文字结论。子代理拥有独立上下文，只能调用 read_file/list_dir/grep_search/load_skill/memory_search/fetch_url，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查的只读工作；简单一两个文件就能看完的请自己读。',
+      '把一个自包含的只读调研/代码定位任务委派给独立的只读子代理，并同步等待其文字结论。子代理拥有独立上下文，只能调用 read_file/list_dir/grep_search/code_search/code_references/code_context/load_skill/memory_search/fetch_url，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查的只读工作；简单一两个文件就能看完的请自己读。',
     parameters: {
       type: 'object',
       properties: {
@@ -809,6 +873,9 @@ export function isBuiltinToolName(name: string): boolean {
     'edit_file',
     'list_dir',
     'grep_search',
+    'code_search',
+    'code_references',
+    'code_context',
     'exec_command',
     'fetch_url',
     'load_skill',
@@ -938,6 +1005,15 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
         return doListDir(args, ctx);
       case 'grep_search':
         return doGrepSearch(args, ctx);
+      case 'code_search':
+        if (!ctx.codeIndex) return { success: false, error: '当前运行未启用代码图谱索引（code_search）' };
+        return ctx.codeIndex.search(args);
+      case 'code_references':
+        if (!ctx.codeIndex) return { success: false, error: '当前运行未启用代码图谱索引（code_references）' };
+        return ctx.codeIndex.references(args);
+      case 'code_context':
+        if (!ctx.codeIndex) return { success: false, error: '当前运行未启用代码图谱索引（code_context）' };
+        return ctx.codeIndex.context(args);
       case 'exec_command':
         return await doExec(args, ctx);
       case 'fetch_url':

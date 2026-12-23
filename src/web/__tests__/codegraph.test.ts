@@ -1,0 +1,719 @@
+/**
+ * 代码图谱 / 本地代码索引：
+ * - 引擎：首次构建、增量同步、符号/文本/正则搜索、引用影响面、上下文、仓库地图、图谱聚合、优先级设置。
+ * - 工具与权限：内置工具声明与只读子代理白名单；工具集过滤、运行时统计、只读限制。
+ * - HTTP API：状态/重建/同步/配置/图谱/搜索与错误处理。
+ */
+import * as fs from 'fs';
+import * as http from 'http';
+import * as os from 'os';
+import * as path from 'path';
+import { CodeIndexService } from '../codeIndex';
+import { WebStore } from '../store';
+import { McpManager } from '../mcp';
+import { WebRunner } from '../runner';
+import { createWebApp } from '../app';
+import {
+  builtinToolDefs,
+  DELEGATE_READONLY_TOOL_NAMES,
+  executeBuiltinTool,
+  isBuiltinToolName,
+} from '../tools';
+import { assessToolCall, DEFAULT_AUTONOMY_POLICY } from '../policy';
+
+jest.setTimeout(60000);
+
+function write(root: string, rel: string, text: string): void {
+  const file = path.join(root, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text, 'utf8');
+}
+
+function makeProject(root: string): void {
+  write(
+    root,
+    'src/math.ts',
+    [
+      '/** 数学工具集合 */',
+      'export function add(a: number, b: number): number {',
+      '  return a + b;',
+      '}',
+      'export function multiply(a: number, b: number): number {',
+      '  return a * b;',
+      '}',
+      'export class Calculator {',
+      '  sum(a: number, b: number): number {',
+      '    return add(a, b);',
+      '  }',
+      '}',
+      '',
+    ].join('\n')
+  );
+  write(
+    root,
+    'src/app.ts',
+    [
+      "import { add, Calculator } from './math';",
+      '',
+      'const calc = new Calculator();',
+      'export function run(): number {',
+      '  return add(1, 2) + calc.sum(3, 4);',
+      '}',
+      'const total = run();',
+      'export { add };',
+      '',
+    ].join('\n')
+  );
+  write(
+    root,
+    'src/legacy.js',
+    ["// legacy-token-xyz 历史入口", "const { add } = require('./math');", 'module.exports = { add };', ''].join('\n')
+  );
+  write(root, 'README.md', '# 演示项目\n');
+  // 以下目录必须被忽略（不进入索引，也不占用搜索/引用结果）。
+  write(root, 'node_modules/fake/index.ts', 'export function add() { return 0; }\nexport const ignoredToken = 1;\n');
+  write(root, '.git/config', '[core]\n\trepositoryformatversion = 0\n');
+  write(root, 'dist/bundle.js', 'function add() { return 0; }\n');
+}
+
+describe('CodeIndexService 本地代码索引', () => {
+  let tmp: string;
+  let root: string;
+  let service: CodeIndexService;
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'starup-cg-svc-'));
+    root = path.join(tmp, 'repo');
+    makeProject(root);
+    service = new CodeIndexService(path.join(tmp, 'data'));
+  });
+
+  afterEach(() => {
+    try {
+      service.close();
+    } catch {
+      /* ignore */
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test('状态只读；首次重建生成索引；忽略依赖与产物目录', () => {
+    const before = service.status(root, { workspaceId: 'ws-1', workspaceName: '演示仓库' });
+    expect(before.indexed).toBe(false);
+    expect(before.files).toBe(0);
+    expect(before.workspaceId).toBe('ws-1');
+    expect(before.workspaceName).toBe('演示仓库');
+    expect(before.settings).toEqual({ enabled: true, autoInject: true, maxMapTokens: 800 });
+
+    const st = service.rebuild(root, { workspaceId: 'ws-1', workspaceName: '演示仓库' });
+    expect(st.indexed).toBe(true);
+    expect(st.files).toBe(3);
+    expect(st.symbols).toBeGreaterThanOrEqual(5);
+    expect(st.edges).toBeGreaterThanOrEqual(1);
+    expect(st.languages.typescript).toBeGreaterThanOrEqual(2);
+    expect(st.languages.javascript).toBe(1);
+    expect(st.dbBytes).toBeGreaterThan(0);
+    expect(st.builtAt).toBeTruthy();
+    expect(st.recentActivity.some((a) => a.kind === 'rebuild')).toBe(true);
+    expect(st.usage.toolCalls).toBe(0);
+
+    // 搜索不应看到 node_modules / dist 里的同名假定义。
+    const r = service.search(root, 'ignoredToken', { record: false });
+    expect(r.total).toBe(0);
+    const addHits = service.search(root, 'add', { mode: 'symbol', limit: 20, record: false });
+    expect(addHits.results.every((h) => !h.file.startsWith('node_modules/') && !h.file.startsWith('dist/'))).toBe(true);
+    expect(addHits.results.some((h) => h.file === 'src/math.ts')).toBe(true);
+  });
+
+  test('新增、修改、删除文件可增量同步，无需全量重建', () => {
+    const first = service.rebuild(root, { workspaceId: 'ws-1' });
+    expect(first.revision).toBeGreaterThan(0);
+    const rev1 = first.revision;
+
+    write(root, 'src/extra.ts', 'export function subtract(a: number, b: number) { return a - b; }\n');
+    const added = service.sync(root, { force: true });
+    expect(added.files).toBe(4);
+    expect(added.revision).toBeGreaterThan(rev1);
+    expect(service.search(root, 'subtract', { mode: 'symbol', record: false }).results[0]?.file).toBe('src/extra.ts');
+
+    write(root, 'src/extra.ts', 'export function subtract(a: number, b: number) { return a - b; }\nexport function triple(x: number) { return x * 3; }\n');
+    const changed = service.sync(root, { force: true });
+    expect(changed.files).toBe(4);
+    expect(service.search(root, 'triple', { mode: 'symbol', record: false }).results[0]?.symbol?.name).toBe('triple');
+
+    fs.unlinkSync(path.join(root, 'src/extra.ts'));
+    const removed = service.sync(root, { force: true });
+    expect(removed.files).toBe(3);
+    expect(service.search(root, 'triple', { mode: 'symbol', record: false }).total).toBe(0);
+
+    // 没有变化的同步保持文件数且记录活动。
+    const noop = service.sync(root, { force: true });
+    expect(noop.files).toBe(3);
+    expect(noop.recentActivity.some((a) => a.text.includes('没有文件变化'))).toBe(true);
+  });
+
+  test('对象原型属性名（__proto__、constructor）不会让词法索引失败', () => {
+    write(
+      root,
+      'src/proto-names.ts',
+      [
+        'export const shape = { __proto__: null, constructor: 1, toString: 2 };',
+        'export function pick(name: string) {',
+        '  return (shape as Record<string, unknown>)[name];',
+        '}',
+        '',
+      ].join('\n')
+    );
+    const st = service.rebuild(root, { workspaceId: 'ws-1' });
+    expect(st.parseErrors).toBe(0);
+    const r = service.search(root, 'pick', { mode: 'symbol', record: false });
+    expect(r.results[0]?.symbol?.name).toBe('pick');
+  });
+
+  test('符号、文本、路径与正则搜索，支持文件过滤与紧凑输出', () => {
+    service.rebuild(root, { workspaceId: 'ws-1' });
+    const sym = service.search(root, 'Calculator', { mode: 'auto', limit: 10, record: true });
+    // auto 为混合检索：mode 标为 text，但命中项保留符号类型；精确符号检索用 mode=symbol。
+    expect(sym.mode).toBe('text');
+    expect(sym.results.some((x) => x.kind === 'symbol' && x.file === 'src/math.ts' && x.symbol?.name === 'Calculator')).toBe(true);
+    expect(sym.results.some((x) => x.file === 'src/app.ts')).toBe(true);
+    expect(sym.tookMs).toBeGreaterThanOrEqual(0);
+
+    const filtered = service.search(root, 'add', { mode: 'auto', file: 'src/app.ts', limit: 20 });
+    expect(filtered.results.length).toBeGreaterThan(0);
+    expect(filtered.results.every((x) => x.file === 'src/app.ts')).toBe(true);
+
+    const text = service.search(root, 'legacy-token-xyz', { mode: 'text' });
+    expect(text.mode).toBe('text');
+    expect(text.results[0]?.file).toBe('src/legacy.js');
+    expect(text.results[0]?.line).toBe(1);
+
+    const re = service.search(root, 'run\\s*\\(', { mode: 'regex' });
+    expect(re.mode).toBe('regex');
+    expect(re.results.some((x) => x.file === 'src/app.ts' && x.line === 7)).toBe(true);
+
+    const pathHit = service.search(root, 'legacy', { mode: 'auto' });
+    expect(pathHit.results.some((x) => x.file === 'src/legacy.js')).toBe(true);
+
+    expect(() => service.search(root, '   ')).toThrow(/query|查询/i);
+    // 用法统计：工具调用（record 默认 true）才计入，UI 搜索传 record:false 不计。
+    const st = service.status(root);
+    expect(st.usage.searches).toBeGreaterThanOrEqual(1);
+    expect(st.usage.toolCalls).toBeGreaterThanOrEqual(1);
+    expect(st.usage.savedChars).toBeGreaterThan(0);
+    expect(st.usage.savedTokensEstimate).toBe(Math.ceil(st.usage.savedChars / 4));
+    const afterUi = service.search(root, 'Calculator', { record: false });
+    expect(service.status(root).usage.searches).toBe(st.usage.searches);
+    expect(afterUi.total).toBeGreaterThan(0);
+
+    const rendered = require('../codeIndex').renderSearchResult(sym) as string;
+    expect(rendered).toContain('src/math.ts');
+    expect(rendered).toContain('Calculator');
+    const emptyRendered = require('../codeIndex').renderSearchResult(service.search(root, 'no-such-token-123', { record: false })) as string;
+    expect(emptyRendered.length).toBeGreaterThan(0);
+  });
+
+  test('引用查询覆盖定义、导入、调用、再导出与调用者统计', () => {
+    service.rebuild(root, { workspaceId: 'ws-1' });
+    const refs = service.references(root, 'add', { limit: 50, record: true });
+    expect(refs.definitions.some((d) => d.name === 'add' && d.file === 'src/math.ts')).toBe(true);
+    expect(refs.definitionTotal).toBeGreaterThanOrEqual(1);
+    expect(refs.hits.some((h) => h.file === 'src/app.ts' && h.kind === 'call')).toBe(true);
+    expect(refs.hits.some((h) => h.file === 'src/app.ts' && h.kind === 'import')).toBe(true);
+    expect(refs.hits.some((h) => h.file === 'src/legacy.js' && h.kind === 'import')).toBe(true);
+    expect(refs.callers).toBeGreaterThanOrEqual(1);
+    expect(refs.importers).toBeGreaterThanOrEqual(2);
+    expect(refs.baselineFiles).toBe(3);
+    expect(refs.baselineBytes).toBeGreaterThan(0);
+    expect(refs.savedChars).toBeGreaterThan(0);
+    expect(refs.hits.every((h) => ['high', 'medium', 'low'].includes(h.confidence))).toBe(true);
+
+    // file 用于限定「定义所在文件/目录片段」；不影响全局引用命中。
+    const wrongFile = service.references(root, 'add', { file: 'src/app.ts', limit: 50, record: false });
+    expect(wrongFile.fileFilter).toBe('src/app.ts');
+    expect(wrongFile.definitions).toHaveLength(0);
+    expect(wrongFile.hits).toHaveLength(0);
+    const scoped = service.references(root, 'add', { file: 'src/math.ts', limit: 50, record: false });
+    expect(scoped.definitions).toHaveLength(1);
+    expect(scoped.definitions[0].file).toBe('src/math.ts');
+    expect(scoped.hits.some((h) => h.file === 'src/app.ts')).toBe(true);
+
+    const rendered = require('../codeIndex').renderReferences(refs) as string;
+    expect(rendered).toContain('src/math.ts');
+    expect(rendered).toContain('src/app.ts');
+    expect(service.status(root).usage.references).toBe(1);
+  });
+
+  test('别名导入、默认导出重命名与 barrel 再导出链的调用点仍可追踪', () => {
+    write(
+      root,
+      'src/other.ts',
+      [
+        'export function uniqueCalc(n: number): number {',
+        '  return n * 2;',
+        '}',
+        'export default function uniqueDefault(): number {',
+        '  return 7;',
+        '}',
+        '',
+      ].join('\n')
+    );
+    write(
+      root,
+      'src/consumer.ts',
+      ["import { uniqueCalc as renamed } from './other';", 'import pick from \'./other\';', '', 'export const a = renamed(1);', 'export const b = pick();', ''].join('\n')
+    );
+    write(
+      root,
+      'src/barrel.ts',
+      ["export { uniqueCalc as reexported } from './other';", "export * from './other';", ''].join('\n')
+    );
+    write(
+      root,
+      'src/through-barrel.ts',
+      ["import { reexported as finalName } from './barrel';", 'export const c = finalName(2);', ''].join('\n')
+    );
+    write(
+      root,
+      'src/defaulted.ts',
+      ['function standalone(): number {', '  return 3;', '}', 'export default standalone;', ''].join('\n')
+    );
+    write(
+      root,
+      'src/default-consumer.ts',
+      ["import entry from './defaulted';", 'export const d = entry();', ''].join('\n')
+    );
+    service.rebuild(root, { workspaceId: 'ws-1' });
+
+    const refs = service.references(root, 'uniqueCalc', { limit: 50, record: false });
+    expect(refs.definitions.some((d) => d.file === 'src/other.ts' && d.name === 'uniqueCalc')).toBe(true);
+    expect(refs.hits).toEqual(expect.arrayContaining([
+      expect.objectContaining({ file: 'src/consumer.ts', line: 4, kind: 'call', confidence: 'high', label: '经导入别名' }),
+      expect.objectContaining({ file: 'src/barrel.ts', line: 1, kind: 'reexport', confidence: 'high' }),
+      expect.objectContaining({ file: 'src/through-barrel.ts', line: 1, kind: 'import', confidence: 'high', label: '经再导出导入' }),
+      expect.objectContaining({ file: 'src/through-barrel.ts', line: 2, kind: 'call', confidence: 'high', label: '经再导出导入' }),
+    ]));
+
+    const defRefs = service.references(root, 'uniqueDefault', { limit: 50, record: false });
+    expect(defRefs.hits).toEqual(expect.arrayContaining([
+      expect.objectContaining({ file: 'src/consumer.ts', line: 2, kind: 'import', confidence: 'high' }),
+      expect.objectContaining({ file: 'src/consumer.ts', line: 5, kind: 'call', confidence: 'high', label: '经默认导出导入' }),
+    ]));
+    // 默认导出不应把消费者里的局部名误判为具名导入命中。
+    expect(defRefs.hits.some((h) => h.file === 'src/consumer.ts' && h.line === 5 && h.label === '经导入')).toBe(false);
+
+    const standaloneRefs = service.references(root, 'standalone', { limit: 50, record: false });
+    expect(standaloneRefs.definitions.some((d) => d.file === 'src/defaulted.ts' && d.exported)).toBe(true);
+    expect(standaloneRefs.hits).toEqual(expect.arrayContaining([
+      expect.objectContaining({ file: 'src/default-consumer.ts', line: 1, kind: 'import', confidence: 'high' }),
+      expect.objectContaining({ file: 'src/default-consumer.ts', line: 2, kind: 'call', confidence: 'high', label: '经默认导出导入' }),
+    ]));
+  });
+
+  test('codeContext 返回核心代码与邻接文件，缺失文件给出明确错误', () => {
+    service.rebuild(root, { workspaceId: 'ws-1' });
+    const ctx = service.codeContext(root, 'src/app.ts', { symbol: 'run', depth: 1, record: true });
+    expect(ctx).toContain('src/app.ts');
+    expect(ctx).toContain('function run');
+    expect(ctx).toContain('`./math` → src/math.ts（add, Calculator）');
+    // 邻接文件应带入依赖导出的符号信息。
+    expect(ctx).toContain('src/math.ts');
+    expect(ctx.length).toBeLessThanOrEqual(9000);
+    expect(service.status(root).usage.contexts).toBeGreaterThanOrEqual(1);
+
+    // 支持省略扩展名/部分路径。
+    const loose = service.codeContext(root, 'app', { record: false });
+    expect(loose).toContain('src/app.ts');
+    expect(() => service.codeContext(root, 'src/nope.ts')).toThrow(/不在代码索引|相近路径/);
+    expect(() => service.codeContext(root, '')).toThrow();
+  });
+
+  test('仓库地图受 enabled/autoInject 与预算影响，禁用时工具不可用且地图为空', () => {
+    service.rebuild(root, { workspaceId: 'ws-1' });
+    const map = service.repoMapForPrompt(root);
+    expect(map).toContain('代码图谱');
+    expect(map).toContain('src/math.ts');
+    expect(map).toContain('add');
+    expect(service.status(root).usage.repoMaps).toBeGreaterThanOrEqual(1);
+    expect(service.status(root).usage.repoMapTokens).toBeGreaterThan(0);
+
+    service.updateSettings({ maxMapTokens: 240 });
+    const small = service.repoMapForPrompt(root);
+    expect(small.length).toBeGreaterThan(0);
+    expect(small.length).toBeLessThanOrEqual(map.length + 200);
+
+    service.updateSettings({ autoInject: false });
+    expect(service.repoMapForPrompt(root)).toBe('');
+    service.updateSettings({ enabled: false, autoInject: true });
+    expect(service.repoMapForPrompt(root)).toBe('');
+    const st = service.status(root);
+    expect(st.settings.enabled).toBe(false);
+    expect(st.indexed).toBe(true);
+
+    service.updateSettings({ enabled: true });
+    expect(service.status(root).settings).toMatchObject({ enabled: true, autoInject: true });
+    expect(service.repoMapForPrompt(root).length).toBeGreaterThan(0);
+  });
+
+  test('图谱按核心度输出节点与依赖边，可按文件聚焦并自动建立缺失索引', () => {
+    const g = service.graph(root, { workspaceId: 'ws-1', workspaceName: '演示仓库', limit: 80 });
+    expect(g.status.indexed).toBe(true);
+    expect(g.totalFiles).toBe(3);
+    expect(g.nodes.map((n) => n.path).sort()).toEqual(['src/app.ts', 'src/legacy.js', 'src/math.ts']);
+    expect(g.totalEdges).toBeGreaterThanOrEqual(2);
+    expect(g.edges.some((e) => e.from === 'src/app.ts' && e.to === 'src/math.ts')).toBe(true);
+    expect(g.edges.some((e) => e.from === 'src/legacy.js' && e.to === 'src/math.ts')).toBe(true);
+    expect(g.edges.every((e) => g.nodes.some((n) => n.path === e.from) && g.nodes.some((n) => n.path === e.to))).toBe(true);
+    const appNode = g.nodes.find((n) => n.path === 'src/app.ts')!;
+    expect(appNode.language).toBe('typescript');
+    expect(appNode.lines).toBeGreaterThan(0);
+    expect(appNode.symbols).toBeGreaterThanOrEqual(2);
+    expect(appNode.topSymbols.some((s) => s.name === 'run')).toBe(true);
+    expect(appNode.importedBy).toBeGreaterThanOrEqual(0);
+    expect(appNode.imports).toBeGreaterThanOrEqual(1);
+    expect(appNode.score).toBeGreaterThan(0);
+
+    const focused = service.graph(root, { focus: 'src/app', depth: 1 });
+    expect(focused.focus).toBe('src/app.ts');
+    expect(focused.nodes.map((n) => n.path)).toContain('src/app.ts');
+    expect(focused.nodes.map((n) => n.path)).toContain('src/math.ts');
+    expect(focused.nodes.map((n) => n.path)).toEqual(['src/app.ts', 'src/math.ts']);
+    expect(focused.truncated).toBe(true);
+    expect(focused.status.workspaceId).toBe('');
+
+    const unknownFocus = service.graph(root, { focus: 'src/not-there.ts', depth: 2 });
+    expect(unknownFocus.focus).toBeNull();
+    expect(unknownFocus.nodes.length).toBe(3);
+  });
+
+  test('设置可跨实例持久化且校验边界；索引库损坏时可重建恢复', () => {
+    const dataDir = path.join(tmp, 'data');
+    service.updateSettings({ maxMapTokens: 1234, autoInject: false });
+    service.updateSettings({ maxMapTokens: 999999 });
+    service.close();
+    service = new CodeIndexService(dataDir);
+    expect(service.getSettings()).toEqual({ enabled: true, autoInject: false, maxMapTokens: 4000 });
+    service.updateSettings({ maxMapTokens: 10 });
+    expect(service.getSettings().maxMapTokens).toBe(200);
+
+    service.rebuild(root, { workspaceId: 'ws-1' });
+    expect(service.status(root).indexed).toBe(true);
+    service.close();
+    const bad = path.join(dataDir, 'code-index');
+    const files = fs.readdirSync(bad).filter((f) => f.endsWith('.sqlite') || f.endsWith('.db'));
+    expect(files.length).toBeGreaterThan(0);
+    // 把实际索引文件破坏后，rebuild 应删除并恢复。
+    for (const f of files) {
+      fs.writeFileSync(path.join(bad, f), 'not a sqlite database', 'latin1');
+    }
+    for (const extra of ['-wal', '-shm']) {
+      try {
+        fs.unlinkSync(path.join(bad, files[0] + extra));
+      } catch {
+        /* ignore */
+      }
+    }
+    service = new CodeIndexService(dataDir);
+    expect(service.status(root).indexed).toBe(false);
+    const rebuilt = service.rebuild(root, { workspaceId: 'ws-1' });
+    expect(rebuilt.indexed).toBe(true);
+    expect(rebuilt.files).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('代码图谱工具声明、只读权限与运行时', () => {
+  let tmp: string;
+  let store: WebStore;
+  let mcp: McpManager;
+  let runner: WebRunner;
+  let workspaceDir: string;
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'starup-cg-tool-'));
+    workspaceDir = path.join(tmp, 'workspace');
+    makeProject(workspaceDir);
+    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = workspaceDir;
+    store = new WebStore(path.join(tmp, 'data'));
+    mcp = new McpManager(store, () => undefined);
+    runner = new WebRunner(store, mcp, () => undefined);
+  });
+
+  afterEach(async () => {
+    try {
+      await mcp.shutdown();
+    } catch {
+      /* ignore */
+    }
+    try {
+      runner.codeIndexService.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      store.close();
+    } catch {
+      /* ignore */
+    }
+    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  function row(): any {
+    return {
+      id: 'sess-cg',
+      kind: 'chat',
+      agentId: 'agent-cg',
+      cwd: workspaceDir,
+      workspacePath: workspaceDir,
+      workspaceId: 'ws-cg',
+    };
+  }
+  const agent: any = { id: 'agent-cg', skillIds: [] };
+
+  test('工具声明与只读子代理白名单一致，未注入运行时返回明确错误', async () => {
+    const defs = builtinToolDefs([]);
+    for (const name of ['code_search', 'code_references', 'code_context']) {
+      expect(defs.some((d) => d.function.name === name)).toBe(true);
+      expect(DELEGATE_READONLY_TOOL_NAMES.has(name)).toBe(true);
+      expect(isBuiltinToolName(name)).toBe(true);
+    }
+    const noRuntime = await executeBuiltinTool('code_search', { query: 'add' }, { cwd: workspaceDir });
+    expect(noRuntime.success).toBe(false);
+    expect(noRuntime.error).toContain('代码图谱');
+    const runtime = {
+      search: jest.fn(() => ({ success: true, result: 'search-ok' })),
+      references: jest.fn(() => ({ success: true, result: 'refs-ok' })),
+      context: jest.fn(() => ({ success: true, result: 'ctx-ok' })),
+    };
+    expect((await executeBuiltinTool('code_search', { query: 'add' }, { cwd: workspaceDir, codeIndex: runtime })).result).toBe('search-ok');
+    expect(runtime.search).toHaveBeenCalledWith({ query: 'add' });
+    expect((await executeBuiltinTool('code_references', { symbol: 'add' }, { cwd: workspaceDir, codeIndex: runtime })).result).toBe('refs-ok');
+    expect((await executeBuiltinTool('code_context', { file: 'src/app.ts' }, { cwd: workspaceDir, codeIndex: runtime })).result).toBe('ctx-ok');
+  });
+
+  test('只读子代理可自动调用三工具，写入/执行/嵌套委派始终硬拒绝', () => {
+    for (const [name, args] of [
+      ['code_search', { query: 'add' }],
+      ['code_references', { symbol: 'add', file: 'src/app.ts' }],
+      ['code_context', { file: 'src/app.ts', symbol: 'run' }],
+    ] as const) {
+      const verdict = assessToolCall(name, args, 'delegate', DEFAULT_AUTONOMY_POLICY);
+      expect(verdict.effect).toBe('auto');
+      expect(verdict.category).toBe('read');
+      expect(verdict.risk).toBe('low');
+    }
+    const permissive: any = { read: 'auto', write: 'auto', exec: 'auto', network: 'auto', publish: 'auto', secrets: 'auto', delete: 'auto' };
+    for (const name of ['write_file', 'edit_file', 'execute_command', 'delegate_task']) {
+      const verdict = assessToolCall(name, { path: 'src/app.ts' }, 'delegate', permissive);
+      expect(verdict.effect).toBe('deny');
+      expect(verdict.category).toBe('exec');
+    }
+  });
+
+  test('真实工具集：禁用时不暴露代码工具；只读子代理只拿到白名单工具；运行时查询计入用量', async () => {
+    const ts = await (runner as any).buildToolset(row(), agent, null, '', true);
+    const names = ts.defs.map((d: any) => d.function.name);
+    for (const n of ['code_search', 'code_references', 'code_context', 'read_file', 'grep_search', 'list_dir']) {
+      expect(names).toContain(n);
+    }
+    for (const n of ['write_file', 'edit_file', 'execute_command', 'pwsh', 'delegate_task']) {
+      expect(names).not.toContain(n);
+    }
+    expect(ts.readonly).toBe(true);
+    expect(ts.codeIndex).toBeTruthy();
+
+    const search = ts.codeIndex.search({ query: 'add', limit: 5 });
+    expect(search.success).toBe(true);
+    expect(search.result).toContain('src/math.ts');
+    const refs = ts.codeIndex.references({ symbol: 'add', limit: 20 });
+    expect(refs.success).toBe(true);
+    expect(refs.result).toContain('src/app.ts');
+    const ctx = ts.codeIndex.context({ file: 'src/app.ts', symbol: 'run' });
+    expect(ctx.success).toBe(true);
+    expect(ctx.result).toContain('function run');
+    expect(ts.codeIndex.search({ query: '  ' }).success).toBe(false);
+    expect(ts.codeIndex.references({}).success).toBe(false);
+    expect(ts.codeIndex.context({}).success).toBe(false);
+
+    const status = runner.codeIndexService.status(workspaceDir, { workspaceId: 'ws-cg' });
+    expect(status.indexed).toBe(true);
+    expect(status.usage.searches).toBe(1);
+    expect(status.usage.references).toBe(1);
+    expect(status.usage.contexts).toBe(1);
+    expect(status.usage.toolCalls).toBe(3);
+    expect(status.usage.savedChars).toBeGreaterThan(0);
+
+    runner.codeIndexService.updateSettings({ enabled: false });
+    const off = await (runner as any).buildToolset(row(), agent, null, '', true);
+    const offNames = off.defs.map((d: any) => d.function.name);
+    expect(offNames).not.toContain('code_search');
+    expect(offNames).not.toContain('code_references');
+    expect(offNames).not.toContain('code_context');
+    const blocked = off.codeIndex.search({ query: 'add' });
+    expect(blocked.success).toBe(false);
+    expect(blocked.error).toContain('已关闭');
+    runner.codeIndexService.updateSettings({ enabled: true });
+
+    // 主 Agent 对话工具集：代码工具存在，且默认对话不暴露 delegate_task。
+    const chat = await (runner as any).buildToolset(row(), agent, null, '', false);
+    const chatNames = chat.defs.map((d: any) => d.function.name);
+    expect(chatNames).toEqual(expect.arrayContaining(['code_search', 'code_references', 'code_context', 'read_file']));
+  });
+});
+
+describe('代码图谱 HTTP API', () => {
+  let tmp: string;
+  let workspaceDir: string;
+  let store: WebStore;
+  let mcp: McpManager;
+  let runner: WebRunner;
+  let server: http.Server;
+  let base: string;
+  let workspaceId: string;
+
+  async function api(method: string, urlPath: string, body?: any): Promise<{ status: number; data: any }> {
+    const res = await fetch(base + urlPath, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let data: any = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = text;
+    }
+    return { status: res.status, data };
+  }
+
+  beforeAll(async () => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'starup-cg-api-'));
+    workspaceDir = path.join(tmp, 'workspace');
+    makeProject(workspaceDir);
+    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = workspaceDir;
+    store = new WebStore(path.join(tmp, 'data'));
+    mcp = new McpManager(store, () => undefined);
+    runner = new WebRunner(store, mcp, () => undefined);
+    const ctx = createWebApp(store, mcp, runner, { apiOnly: true });
+    server = http.createServer(ctx.app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    base = `http://127.0.0.1:${(server.address() as any).port}/api`;
+    const defaults = await api('GET', '/workspaces');
+    expect(defaults.status).toBe(200);
+    const ws = defaults.data.workspaces.find((w: any) => w.isDefault) || defaults.data.workspaces[0];
+    expect(ws).toBeTruthy();
+    workspaceId = ws.id;
+  });
+
+  afterAll(async () => {
+    try {
+      await mcp.shutdown();
+    } catch {
+      /* ignore */
+    }
+    try {
+      runner.codeIndexService.close();
+    } catch {
+      /* ignore */
+    }
+    await new Promise<void>((resolve) => {
+      try {
+        server.close(() => resolve());
+        (server as any).closeAllConnections?.();
+      } catch {
+        resolve();
+      }
+    });
+    try {
+      store.close();
+    } catch {
+      /* ignore */
+    }
+    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test('状态、重建、图谱、搜索、同步、配置的契约与错误响应', async () => {
+    const initial = await api('GET', `/code-index?workspaceId=${encodeURIComponent(workspaceId)}`);
+    expect(initial.status).toBe(200);
+    expect(initial.data.indexed).toBe(false);
+    expect(initial.data.workspaceId).toBe(workspaceId);
+    expect(initial.data.workspaceName).toBeTruthy();
+    expect(initial.data.settings).toEqual({ enabled: true, autoInject: true, maxMapTokens: 800 });
+    expect((await api('GET', '/code-index?workspaceId=no-such-ws')).status).toBe(404);
+
+    const rebuilt = await api('POST', '/code-index/rebuild', { workspaceId });
+    expect(rebuilt.status).toBe(200);
+    expect(rebuilt.data.indexed).toBe(true);
+    expect(rebuilt.data.files).toBe(3);
+    expect(rebuilt.data.workspaceId).toBe(workspaceId);
+    expect(rebuilt.data.syncing).toBe(false);
+    expect(rebuilt.data.usage.toolCalls).toBe(0);
+
+    const graph = await api(
+      'GET',
+      `/code-index/graph?workspaceId=${encodeURIComponent(workspaceId)}&limit=50&focus=${encodeURIComponent('src/app.ts')}&depth=1`
+    );
+    expect(graph.status).toBe(200);
+    expect(graph.data.focus).toBe('src/app.ts');
+    expect(graph.data.nodes.length).toBeGreaterThanOrEqual(2);
+    expect(graph.data.nodes.map((n: any) => n.path)).toContain('src/math.ts');
+    expect(graph.data.edges.some((e: any) => e.from === 'src/app.ts' && e.to === 'src/math.ts')).toBe(true);
+    expect(graph.data.status.indexed).toBe(true);
+    expect(graph.data.status.workspaceId).toBe(workspaceId);
+
+    const sym = await api('GET', `/code-index/search?workspaceId=${encodeURIComponent(workspaceId)}&q=${encodeURIComponent('add')}&mode=auto&limit=8`);
+    expect(sym.status).toBe(200);
+    expect(sym.data.mode).toBe('text');
+    expect(sym.data.results.some((x: any) => x.file === 'src/math.ts' && x.symbol?.name === 'add')).toBe(true);
+    expect(sym.data.tookMs).toBeGreaterThanOrEqual(0);
+
+    const re = await api('GET', `/code-index/search?workspaceId=${encodeURIComponent(workspaceId)}&q=${encodeURIComponent('run\\s*\\(')}&mode=regex&file=${encodeURIComponent('src/app.ts')}`);
+    expect(re.status).toBe(200);
+    expect(re.data.mode).toBe('regex');
+    expect(re.data.results.every((x: any) => x.file === 'src/app.ts')).toBe(true);
+    expect(re.data.results.length).toBeGreaterThan(0);
+
+    // UI 搜索不记入工具节省统计。
+    const afterSearch = await api('GET', `/code-index?workspaceId=${encodeURIComponent(workspaceId)}`);
+    expect(afterSearch.data.usage.searches).toBe(0);
+    expect(afterSearch.data.usage.toolCalls).toBe(0);
+
+    expect((await api('GET', `/code-index/search?workspaceId=${encodeURIComponent(workspaceId)}&q=`)).status).toBe(400);
+    expect((await api('GET', `/code-index/search?workspaceId=${encodeURIComponent(workspaceId)}&q=add&mode=bogus`)).status).toBe(400);
+
+    const config = await api('POST', '/code-index/config', { workspaceId, enabled: true, autoInject: false, maxMapTokens: 900 });
+    expect(config.status).toBe(200);
+    expect(config.data.settings).toEqual({ enabled: true, autoInject: false, maxMapTokens: 900 });
+    expect(config.data.workspaceId).toBe(workspaceId);
+    expect((await api('POST', '/code-index/config', { workspaceId, enabled: 'yes' })).status).toBe(400);
+    expect((await api('POST', '/code-index/config', { workspaceId, autoInject: 1 })).status).toBe(400);
+    expect((await api('POST', '/code-index/config', { workspaceId, maxMapTokens: 'abc' })).status).toBe(400);
+    const clamped = await api('POST', '/code-index/config', { workspaceId, maxMapTokens: 50 });
+    expect(clamped.data.settings.maxMapTokens).toBe(200);
+    const saved = await api('GET', `/code-index?workspaceId=${encodeURIComponent(workspaceId)}`);
+    expect(saved.data.settings).toEqual({ enabled: true, autoInject: false, maxMapTokens: 200 });
+
+    write(workspaceDir, 'src/api-added.ts', 'export function fromApi(): number { return 42; }\n');
+    const synced = await api('POST', '/code-index/sync', { workspaceId });
+    expect(synced.status).toBe(200);
+    expect(synced.data.files).toBe(4);
+    expect(synced.data.workspaceId).toBe(workspaceId);
+    const found = await api('GET', `/code-index/search?workspaceId=${encodeURIComponent(workspaceId)}&q=fromApi&mode=symbol`);
+    expect(found.data.results[0]?.file).toBe('src/api-added.ts');
+
+    // 不存在的绝对路径作为 workspaceId 应返回 404；不存在的子路由仍为 API 404。
+    expect((await api('GET', `/code-index?workspaceId=${encodeURIComponent(path.join(tmp, 'missing'))}`)).status).toBe(404);
+    expect((await api('GET', '/code-index/not-a-route')).status).toBe(404);
+
+    // 绝对目录可用（尚未注册的现存目录也允许被索引查看，id 即目录本身）。
+    const standalone = path.join(tmp, 'standalone');
+    write(standalone, 'lib.ts', 'export const standaloneSymbol = 7;\n');
+    const absStatus = await api('GET', `/code-index?workspaceId=${encodeURIComponent(standalone)}`);
+    expect(absStatus.status).toBe(200);
+    expect(absStatus.data.workspaceId).toBe(standalone);
+    const absRebuild = await api('POST', '/code-index/rebuild', { workspaceId: standalone });
+    expect(absRebuild.data.files).toBe(1);
+  });
+});

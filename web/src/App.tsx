@@ -18,6 +18,7 @@ const UsagePage = lazy(() => import('./pages/UsagePage').then((m) => ({ default:
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const NightShiftPage = lazy(() => import('./pages/NightShiftPage').then((m) => ({ default: m.NightShiftPage })));
 const SelfIterationPage = lazy(() => import('./pages/SelfIterationPage').then((m) => ({ default: m.SelfIterationPage })));
+const CodeGraphPage = lazy(() => import('./pages/CodeGraphPage').then((m) => ({ default: m.CodeGraphPage })));
 
 const PAGE_TITLES: Record<RouteName, string> = {
   chat: '对话',
@@ -27,6 +28,7 @@ const PAGE_TITLES: Record<RouteName, string> = {
   night: '夜航',
   agents: 'Agent',
   models: '模型',
+  codegraph: '代码图谱',
   skills: 'Skills',
   mcp: 'MCP',
   memory: '记忆',
@@ -54,7 +56,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    document.title = `${PAGE_TITLES[route.name]} · StarUp 2.7`;
+    document.title = `${PAGE_TITLES[route.name]} · StarUp 2.8`;
   }, [route.name]);
 
   return (
@@ -69,6 +71,7 @@ export function App() {
             {route.name === 'night' && <NightShiftPage />}
             {route.name === 'agents' && <AgentsPage />}
             {route.name === 'models' && <ModelsPage />}
+            {route.name === 'codegraph' && <CodeGraphPage />}
             {route.name === 'skills' && <SkillsPage />}
             {route.name === 'mcp' && <McpPage />}
             {route.name === 'memory' && <MemoryPage />}

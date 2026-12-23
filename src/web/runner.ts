@@ -86,6 +86,7 @@ import {
   WorkflowToolMode,
   WorkflowToolRuntime,
   MemoryToolRuntime,
+  CodeIndexToolRuntime,
 } from './tools';
 import { captureBrowserEvidence, evidenceSummary, validateEvidenceUrl } from './browserEvidence';
 import {
@@ -100,6 +101,7 @@ import {
 import { WebContextService } from './context';
 import { WebMemoryService } from './memory';
 import { UsageService } from './usage';
+import { CodeIndexService, renderReferences, renderSearchResult } from './codeIndex';
 import { BUDGET_EXCEEDED_PREFIX, budgetBlockMessage, budgetBlockReason, budgetStatus, normalizeBudgetInput } from './budget';
 import { currentBranch, diffText, getGitInfo, statusShort } from './git';
 import {
@@ -233,6 +235,7 @@ interface Toolset {
   skills: Skill[];
   workflow: WorkflowToolRuntime | null;
   memory: MemoryToolRuntime | null;
+  codeIndex?: CodeIndexToolRuntime | null;
   /** 只读子代理工具集（仅 DELEGATE_READONLY_TOOL_NAMES 白名单，无 MCP、无编排工具）。 */
   readonly?: boolean;
 }
@@ -399,6 +402,8 @@ export class WebRunner {
   readonly contextService: WebContextService;
   readonly memoryService: WebMemoryService;
   readonly usageService: UsageService;
+  /** 大型项目代码图谱：持久化增量索引 + 符号/引用/上下文 + 仓库地图自动注入。 */
+  readonly codeIndexService: CodeIndexService;
   /** 用户选择「本会话后续同类操作自动允许」后记住的动作键（按会话）。 */
   private sessionGrants = new Map<string, Set<string>>();
   /** 正在等待用户决定的工具调用（内存等待者；审批记录已持久化）。 */
@@ -426,6 +431,7 @@ export class WebRunner {
     this.contextService = new WebContextService(store);
     this.memoryService = new WebMemoryService(store);
     this.usageService = new UsageService(store);
+    this.codeIndexService = new CodeIndexService(store.dataDir);
   }
 
   notify(entity: 'sessions' | 'tasks', id?: string): void {
@@ -1781,6 +1787,10 @@ export class WebRunner {
     const all = listSkills(this.store);
     const skills = assignedEffectiveSkills(this.store, row.cwd, all, agent.skillIds || []);
     let defs: FunctionToolDef[] = builtinToolDefs(skills);
+    if (!this.codeIndexService.getSettings().enabled) {
+      const codeTools = new Set(['code_search', 'code_references', 'code_context']);
+      defs = defs.filter((d) => !codeTools.has(d.function.name));
+    }
     if (!readonly && !workflow && row.kind === 'chat') {
       // 对话里需求谈清楚后，主控可以一键把对话转成任务并启动研发流程
       defs.push(START_TASK_TOOL_DEF);
@@ -1871,6 +1881,54 @@ export class WebRunner {
         }
       },
     };
+    const codeIndexRuntime: CodeIndexToolRuntime = {
+      search: (args) => {
+        try {
+          if (!this.codeIndexService.getSettings().enabled) return { success: false, error: '代码图谱索引已关闭，可在「代码图谱」页面或设置中开启' };
+          const query = String(args?.query ?? '').trim();
+          if (!query) return { success: false, error: '缺少参数 query（要检索的关键词或符号）' };
+          const res = this.codeIndexService.search(row.cwd, query, {
+            mode: args?.mode,
+            file: typeof args?.file === 'string' ? args.file : undefined,
+            limit: args?.limit,
+            record: true,
+          });
+          return { success: true, result: renderSearchResult(res) };
+        } catch (e: any) {
+          return { success: false, error: e?.message || String(e) };
+        }
+      },
+      references: (args) => {
+        try {
+          if (!this.codeIndexService.getSettings().enabled) return { success: false, error: '代码图谱索引已关闭，可在「代码图谱」页面或设置中开启' };
+          const symbol = String(args?.symbol ?? '').trim();
+          if (!symbol) return { success: false, error: '缺少参数 symbol（要查引用的符号名）' };
+          const res = this.codeIndexService.references(row.cwd, symbol, {
+            file: typeof args?.file === 'string' ? args.file : undefined,
+            limit: args?.limit,
+            record: true,
+          });
+          return { success: true, result: renderReferences(res) };
+        } catch (e: any) {
+          return { success: false, error: e?.message || String(e) };
+        }
+      },
+      context: (args) => {
+        try {
+          if (!this.codeIndexService.getSettings().enabled) return { success: false, error: '代码图谱索引已关闭，可在「代码图谱」页面或设置中开启' };
+          const file = String(args?.file ?? '').trim();
+          if (!file) return { success: false, error: '缺少参数 file（目标文件路径）' };
+          const out = this.codeIndexService.codeContext(row.cwd, file, {
+            symbol: typeof args?.symbol === 'string' ? args.symbol : undefined,
+            depth: args?.depth,
+            record: true,
+          });
+          return { success: true, result: out };
+        } catch (e: any) {
+          return { success: false, error: e?.message || String(e) };
+        }
+      },
+    };
     const mcpMap = new Map<string, { serverId: string; toolName: string }>();
     const used = new Set<string>(defs.map((d) => d.function.name));
     const runtimes = this.mcp.getEnabledRuntimeTools();
@@ -1908,9 +1966,9 @@ export class WebRunner {
     if (readonly) {
       // 只读子代理：工具集层面只保留白名单内的只读检索工具；不接入 MCP、不提供编排/写入/执行/委派工具。
       defs = defs.filter((d) => DELEGATE_READONLY_TOOL_NAMES.has(d.function.name));
-      return { defs, mcpMap: new Map(), skills, workflow: null, memory: memoryRuntime, readonly: true };
+      return { defs, mcpMap: new Map(), skills, workflow: null, memory: memoryRuntime, codeIndex: codeIndexRuntime, readonly: true };
     }
-    return { defs, mcpMap, skills, workflow: workflowRuntime, memory: memoryRuntime };
+    return { defs, mcpMap, skills, workflow: workflowRuntime, memory: memoryRuntime, codeIndex: codeIndexRuntime };
   }
 
   private async buildSystemPrompt(row: SessionRow, agent: Agent, toolset: Toolset): Promise<string> {
@@ -1939,13 +1997,13 @@ export class WebRunner {
       roParts.push(
         [
           '## 只读约束（硬性，必须遵守）',
-          '- 你只能调用这些只读检索工具：read_file、list_dir、grep_search' +
+          '- 你只能调用这些只读检索工具：read_file、list_dir、grep_search、code_search、code_references、code_context' +
             (toolset.skills.length > 0 ? '、load_skill' : '') +
             '、memory_search、fetch_url。',
           '- 不能修改、创建或删除任何文件，不能执行命令，不能写入产物/记忆/浏览器证据，不能调用 MCP、发布或其他任何写入工具；不要声称已经修改了任何内容。',
           '- 禁止再次委派子代理（delegate_task 未提供，调用会被硬拒绝）。',
           '- 不需要也不能请求用户批准或等待用户输入：只读工具会自动执行，其余调用一律被拒绝并记录到任务时间线；被拒绝后不要重试，改为基于已读取的内容作答。',
-          '- 先定位再精读：用 list_dir / grep_search 找到目标，再用 read_file 读关键片段。',
+          '- 先定位再精读：大型项目优先用 code_search（优先于整库 grep_search）、code_references 评估影响面、code_context 获取带关系的上下文，再用 read_file 读关键片段，避免通读大文件。',
         ].join('\n')
       );
       roParts.push(
@@ -1995,9 +2053,9 @@ export class WebRunner {
     const mcpTools = toolset.defs.filter((d) => d.function.name.startsWith('mcp__')).map((d) => `- ${d.function.name}`);
     const otherTools = toolset.defs.filter((d) => !d.function.name.startsWith('mcp__')).map((d) => `- ${d.function.name}`);
     parts.push(
-      `## 可用工具\n内置工具：${otherTools.join('、') || '无'}\n${
+        `## 可用工具\n内置工具：${otherTools.join('、') || '无'}\n${
         mcpTools.length ? `已接入的 MCP 工具（前缀 mcp__ 的工具来自用户已启用并分配给本 Agent 的 MCP 服务）：\n${mcpTools.join('\n')}` : '本次没有可用的 MCP 工具。'
-      }\n\n使用建议：\n- 读文件/搜索优先用 read_file、grep_search、list_dir；修改小段内容用 edit_file，整文件覆写用 write_file。\n- exec_command 是非交互的（stdin 已关闭），适合跑构建、测试、git 等命令；请自行设置合理的 timeout_ms，避免启动不会退出的交互程序或常驻服务。\n- 工具参数必须是合法 JSON。工具失败时先读错误信息再调整，不要无限重复同样的失败调用。`
+      }\n\n使用建议：\n- 大型项目或跨文件定位优先用代码图谱工具：code_search 搜索符号/文本（优于整库 grep_search，结果带 文件:行号 与相关性排序）、code_references 查定义/调用者/导入与影响面（改导出符号或签名前必查）、code_context 一次取文件大纲+符号实现+调用/依赖关系（严格预算，代替通读多个大文件）。小范围单文件修改再接 read_file / grep_search / list_dir。系统提示词可能已注入仓库地图，先依据地图定位，再用这三个工具按需下钻；修改前用 read_file 精读需改动的精确行。\n- 读文件/搜索用 read_file、grep_search、list_dir；修改小段内容用 edit_file，整文件覆写用 write_file。\n- exec_command 是非交互的（stdin 已关闭），适合跑构建、测试、git 等命令；请自行设置合理的 timeout_ms，避免启动不会退出的交互程序或常驻服务。\n- 工具参数必须是合法 JSON。工具失败时先读错误信息再调整，不要无限重复同样的失败调用。`
     );
     return parts.join('\n\n');
   }
@@ -2293,6 +2351,7 @@ export class WebRunner {
           skills: toolset.skills,
           workflow: toolset.workflow ?? undefined,
           memory: toolset.memory ?? undefined,
+          codeIndex: toolset.codeIndex ?? undefined,
         });
         if (name === 'load_skill' && result.success && typeof args.skillId === 'string') {
           const skill = toolset.skills.find((s) => s.id === args.skillId);
@@ -2464,6 +2523,7 @@ export class WebRunner {
 
       // 长期记忆：按本轮用户消息检索相关记忆并注入系统提示词（使用计数+1）
       let memoryBlock = '';
+      let repoMapBlock = '';
       let lastUserText = '';
       try {
         const recentMessages = this.store.listMessages(sessionId);
@@ -2472,7 +2532,15 @@ export class WebRunner {
       } catch {
         memoryBlock = '';
       }
-      const fullSystemPrompt = memoryBlock ? `${systemPrompt}\n\n${memoryBlock}` : systemPrompt;
+      // 代码图谱：大型项目自动注入预算内的仓库地图（核心文件/符号/依赖度），把整库探索变成按图下钻。
+      if (this.codeIndexService.getSettings().enabled && toolset.defs.some((d) => d.function.name === 'code_search')) {
+        try {
+          repoMapBlock = this.codeIndexService.repoMapForPrompt(row.cwd);
+        } catch {
+          repoMapBlock = '';
+        }
+      }
+      const fullSystemPrompt = [systemPrompt, repoMapBlock, memoryBlock].filter(Boolean).join('\n\n');
       const overhead = { systemPrompt: fullSystemPrompt, toolDefs: toolset.defs };
       const rebuildMessages = (): any[] => [
         { role: 'system', content: fullSystemPrompt },

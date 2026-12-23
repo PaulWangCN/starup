@@ -62,6 +62,9 @@ import type {
   SelfIterationSuggestion,
   CostReport,
   AcceptanceBrowserEvidence,
+  CodeGraphStatus,
+  CodeGraphData,
+  CodeSearchResult,
 } from './types';
 
 const BASE = '/api';
@@ -476,4 +479,45 @@ export const api = {
     request<SelfIterationStatus>('PUT', '/self-iteration/settings', body),
   createTaskFromSuggestion: (id: string) =>
     request<{ task: Session; suggestion: SelfIterationSuggestion; status: SelfIterationStatus }>('POST', `/self-iteration/suggestions/${enc(id)}/task`, {}),
+
+  // ---------- 2.8 代码图谱 / 本地代码索引 ----------
+  getCodeGraphStatus: (workspaceId: string) =>
+    request<CodeGraphStatus>('GET', `/code-index${qs({ workspaceId })}`),
+  rebuildCodeGraph: (workspaceId: string) =>
+    request<CodeGraphStatus>('POST', '/code-index/rebuild', { workspaceId }),
+  syncCodeGraph: (workspaceId: string, force?: boolean) =>
+    request<CodeGraphStatus>('POST', '/code-index/sync', force === undefined ? { workspaceId } : { workspaceId, force }),
+  updateCodeGraphConfig: (body: {
+    workspaceId?: string;
+    enabled?: boolean;
+    autoInject?: boolean;
+    maxMapTokens?: number;
+  }) => request<CodeGraphStatus>('POST', '/code-index/config', body),
+  getCodeGraphData: (params: { workspaceId: string; limit?: number; focus?: string | null; depth?: number }) =>
+    request<CodeGraphData>(
+      'GET',
+      `/code-index/graph${qs({
+        workspaceId: params.workspaceId,
+        limit: params.limit !== undefined ? String(params.limit) : undefined,
+        focus: params.focus || undefined,
+        depth: params.depth !== undefined ? String(params.depth) : undefined,
+      })}`,
+    ),
+  searchCodeGraph: (params: {
+    workspaceId: string;
+    q: string;
+    mode?: 'auto' | 'symbol' | 'text';
+    limit?: number;
+    file?: string;
+  }) =>
+    request<CodeSearchResult>(
+      'GET',
+      `/code-index/search${qs({
+        workspaceId: params.workspaceId,
+        q: params.q,
+        mode: params.mode,
+        limit: params.limit !== undefined ? String(params.limit) : undefined,
+        file: params.file?.trim() || undefined,
+      })}`,
+    ),
 };

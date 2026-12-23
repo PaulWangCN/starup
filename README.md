@@ -1,6 +1,6 @@
 # StarUp
 
-StarUp 是面向全栈开发工程师的本机 AI 开发团队控制台。你只需和 AI 主控说清楚要做什么，确认一份可修改的开发计划，剩下的编码、跑测试、验证由 AI 团队完成；需要你拍板时（确认计划、高风险动作审批、预算超限、验收交付）才会出现「待你决定」的信号。它包含一个 Web 控制台和一套共享模型配置的终端 CLI，支持接入 63 家模型供应商并实时同步厂商最新模型目录、按 Agent / 步骤 / 任务绑定模型、辅助轻量调用单独选模型、执行/验收阶段委派只读子代理、任务成本 / Token / 时长预算护栏、按任务与模型的成本归因及脱敏导出、浏览器验收证据、夜航无人值守守卫、长对话自动压缩、跨会话长期记忆、模型用量账本、自动检查点与回滚、夜航预约、工作区环境预检、可分享验收单，以及围绕自身源码的自迭代中心。
+StarUp 是面向全栈开发工程师的本机 AI 开发团队控制台。你只需和 AI 主控说清楚要做什么，确认一份可修改的开发计划，剩下的编码、跑测试、验证由 AI 团队完成；需要你拍板时（确认计划、高风险动作审批、预算超限、验收交付）才会出现「待你决定」的信号。它包含一个 Web 控制台和一套共享模型配置的终端 CLI，支持接入 63 家模型供应商并实时同步厂商最新模型目录、按 Agent / 步骤 / 任务绑定模型、辅助轻量调用单独选模型、执行/验收阶段委派只读子代理、本地代码图谱索引与仓库地图注入、任务成本 / Token / 时长预算护栏、按任务与模型的成本归因及脱敏导出、浏览器验收证据、夜航无人值守守卫、长对话自动压缩、跨会话长期记忆、模型用量账本、自动检查点与回滚、夜航预约、工作区环境预检、可分享验收单，以及围绕自身源码的自迭代中心。
 
 Web 控制台默认地址为 `http://127.0.0.1:3200`，技术栈是 TypeScript + Node.js + Express + SQLite（better-sqlite3）+ React + Vite。
 
@@ -24,7 +24,7 @@ npm run web
 左侧导航分为四组：
 
 - **工作台**：对话、收件箱、看板、夜航。
-- **编排**：Agent、模型、Skills、MCP。
+- **编排**：Agent、模型、代码图谱、Skills、MCP。
 - **设置**：工作区、Worktree、工作方式与自主权、产品度量、主题与版本。
 - **洞察**：记忆、用量、自迭代。
 
@@ -147,8 +147,15 @@ StarUp 默认全自动执行常规开发动作，只在真正需要负责的地�
 - 可以用角色模板创建自定义 Agent。字段包括：名称、描述、图标与颜色、系统提示词、模型（继承全局默认或指定）、私有 Skills（勾选本 Agent 独享的技能）、公共 Skills（自动下发，只读展示）与 MCP 服务（多选）。
 - Skills 分为私有与公共：公共 Skills 自动下发给所有启用 Agent；私有 Skills 只给勾选的 Agent。系统提示词只带技能的 ID、名称与描述，正文由 `load_skill` 按需加载。
 - 分配给 Agent 的 MCP 工具以 `mcp__<服务名>__<工具名>` 命名。同一 Agent 的多个会话之间不共享对话记忆。
-- 任务执行（`step`）与只读验收（`review`）阶段，主 Agent 可以调用 `delegate_task` 把自包含的调研 / 代码定位工作交给只读子代理：子代理拥有独立上下文与隐藏子会话，只能使用 `read_file`、`list_dir`、`grep_search`、`load_skill`、`memory_search`、`fetch_url` 六个检索工具，工具集与策略层双重禁止写文件、执行命令、写入产物、调用 MCP 或继续委派。同步等待其文字结论，结果标注为「仅供参考」，主 Agent 需自行核实关键证据；超时、取消、运行失败都会转成清晰的错误文本，不会中断主流程。可选 `agentId` 指定执行角色（使用该 Agent 绑定的模型），省略时继承当前步骤的 Agent 与模型；子会话的调用量计入所属步骤。这是流程层隔离，不是操作系统沙箱。
+- 任务执行（`step`）与只读验收（`review`）阶段，主 Agent 可以调用 `delegate_task` 把自包含的调研 / 代码定位工作交给只读子代理：子代理拥有独立上下文与隐藏子会话，只能使用 `read_file`、`list_dir`、`grep_search`、`code_search`、`code_references`、`code_context`、`load_skill`、`memory_search`、`fetch_url` 九个检索工具，工具集与策略层双重禁止写文件、执行命令、写入产物、调用 MCP 或继续委派。同步等待其文字结论，结果标注为「仅供参考」，主 Agent 需自行核实关键证据；超时、取消、运行失败都会转成清晰的错误文本，不会中断主流程。可选 `agentId` 指定执行角色（使用该 Agent 绑定的模型），省略时继承当前步骤的 Agent 与模型；子会话的调用量计入所属步骤。这是流程层隔离，不是操作系统沙箱。
 - 被任务或会话引用的 Agent 只能停用不能删除；新建 Agent 时默认勾选全部已启用的私有 Skills。角色被停用或删除时，正在使用它的流程会暂停并说明原因，而不是静默失败。
+
+### 代码图谱
+
+- 「编排 → 代码图谱」是面向大型项目的本地代码理解与检索中心。它把工作区解析成文件、符号、导入、调用与引用关系，持久化到本机 SQLite 索引（`web.db` 同目录的 `code-index/`），不把源码上传到任何外部服务。索引按文件修改时间与大小增量更新：重建 / 同步只重新解析新增或变化的文件并移除已删除文件，单次同步完成后更新 revision；前端以 3 秒静默轮询直到同步完成。
+- 页面提供：索引状态与健康度（已索引文件、代码行、符号、依赖边、解析错误、活动时间线）、可交互的仓库依赖图谱（按顶层目录分簇；80 个节点上限，聚焦某文件时展示它和一跳邻居的星图；悬停高亮相邻、点击锁定文件详情、双击或按钮聚焦）、符号 / 文本 / 正则检索、语言构成与用量估算，以及全局启用、提示词自动注入、仓库地图 Token 预算（400 / 800 / 1200 / 2000）设置。默认只展示避让后的核心标签，避免标签重叠。
+- Agent 侧有三个只读工具：`code_search`（自动 / 符号 / 文本 / 正则检索，返回文件:行号、签名或命中片段）、`code_references`（按符号追踪定义、引用、调用者、导入者与再导出链，附置信度标签）、`code_context`（按文件 / 符号取精简上下文）。启用「提示词自动注入」后，运行时会按 Token 预算把紧凑的仓库地图（核心文件、顶层符号、关键依赖、阅读指引）注入系统提示词，让 Agent 先看地图再定向读文件，减少盲目 `grep_search` 与整文件读取；需要精确引用时才调用工具取片段。代码图谱工具在对话、任务流程、只读子代理中均可用，且不改变任何源码或执行命令。
+- 当前解析器以 TypeScript 编译器 API 做静态分析，并支持 JavaScript / JSX / TSX / Vue / Svelte 单文件组件中的脚本抽取，覆盖常见全栈项目；解析失败的文件会记入告警并继续处理其他文件，不阻塞构建。索引结果不替代实际运行与测试，生成的引用与调用关系用于导航与缩小阅读范围，关键结论仍应通过读取源码与执行验证确认。更完整的调研与取舍见 `research/code-graph-index.md`。
 
 ### 模型
 
@@ -246,6 +253,7 @@ node dist/web/cli.js --port 3210 --host 127.0.0.1 --data-dir D:\starup-data
 | 路径 | 内容 |
 | --- | --- |
 | `<数据目录>/web.db` | SQLite 数据库：模型配置、模型调用用量账本、Agent（内置角色/模板）、工作区、会话与消息、会话压缩摘要与压缩记录、长期记忆与注入设置、看板与阶段、任务工作流（计划及版本、步骤含步骤级模型绑定、运行、产出物）、任务事件流与补充说明、审批请求、验收与交付状态、浏览器验收证据元数据、夜航任务与 ask 兜底策略、产品质量度量数据、Skills 启停/分类与调用次数、MCP 配置、worktree 记录、默认工作区与自主权 / 夜航守卫设置等 |
+| `<数据目录>/code-index/` | 每个工作区一个本地代码图谱 SQLite 索引（文件清单、符号、导入、调用、引用与扩展解析元数据），按需增量同步，可随时从页面重建 |
 | `<数据目录>/evidence/` | 浏览器验收证据截图，按任务与证据 ID 存放；不写入工作区仓库，删除任务时一并清理 |
 | `<数据目录>/skills/` | Web 控制台读取的 Skills 目录 |
 | `<数据目录>/starup.db` | CLI 会话与运行数据 |
@@ -260,9 +268,9 @@ Worktree 根目录与当前默认工作区保存在 `web.db` 的设置中；`STA
 
 StarUp 有两条相对独立的运行路径：Web 控制台使用 `src/web/` 中的服务端执行器，CLI 使用 `StarUpCore`。两者共享同一份模型配置（CLI 读取 `web.db` 的全局默认模型）。
 
-- **Web 前端**：`web/` 下的 React 19 + TypeScript 单页应用，由 Vite 构建到 `web/dist`，生产模式下由 Express 后端直接托管。页面、组件、主题令牌与手写样式都在该目录内，前后端通过 REST 与 SSE 通信。十三个页面（对话、收件箱、看板、任务、Agent、模型、Skills、MCP、设置、记忆、用量、夜航、自迭代）按路由懒加载，首屏只下载当前页面所需的代码；Markdown 渲染与代码高亮进一步拆为独立 chunk，在对话中首次出现消息时才按需加载，加载前以保留换行的纯文本展示内容。
-- **Web 后端**：`src/web/` 下的 Express 服务。`app.ts` 提供 REST 路由（含厂商模型目录发现与同步、成本归因与脱敏 / CSV 导出、浏览器证据、夜航守卫设置）、只读验收单分享页与 SSE 事件通道；`runner.ts` 负责会话执行循环、流式输出、工具调用、停止与重试、审批等待与只读验证模式，并在每轮前后接入上下文压缩、长期记忆注入与自动提炼、用量记账；它也执行步骤级模型覆盖、只读子代理委派与 `capture_browser_evidence` 采集；`context.ts` 的 `ContextService` 计算模型窗口与压缩阈值、构建发给模型的上下文并执行滚动摘要压缩；`memory.ts` 的 `MemoryService` 管理长期记忆 CRUD、置顶、注入挑选、统计与自动提炼结果入库；`usage.ts` 的 `UsageService` 记录每次模型调用并汇总按日 / 来源 / 模型用量与参考成本；`costReport.ts` 按任务 / Agent / 模型 / 来源 / 日聚合成本归因，列出未定价与未归属调用、预算告警，并提供脱敏 Markdown 与 CSV 导出；`budget.ts` 聚合任务的成本 / Token / 执行时长预算状态，提供 80% 预警、超限原因与硬拦截；`providerCatalog.ts` 保存 63 个供应商预设，`providers.ts` 管理模型配置 CRUD、连通性测试、厂商模型目录发现与实时同步（归一化上下文 / 价格、用远端结果替换过期预设并保留手动模型）、有效主模型解析与辅助模型解析（绑定优先，缺省或不可用时回退全局默认）；`boards.ts` 管理看板 CRUD、动态阶段校验、总控/预算与默认看板；`orchestrator.ts` 是 `WorkflowOrchestrator`：规划、计划版本与确认、步骤执行、只读验证、失败重试、补充说明、验收交付与返工、暂停恢复取消、阶段门控与预算暂停 / 恢复，并校验与保存步骤级模型覆盖、按步骤汇总用量；`checkpoints.ts` 为任务提供步骤级自动快照、手动检查点、回滚备份与回滚后从正确步骤恢复；`taskPhase.ts` 把底层阶段、暂停原因、计划与审批映射成对外可见的阶段与「是否在等你」信号；`taskEvents.ts` 维护任务事件流并自动把旧任务数据投影为事件；`inbox.ts` 汇总待你决定的事项与已处理记录；`policy.ts` 实现动作级自主权策略、工具分类、只读委派白名单与夜间无人值守 ask 守卫；`metrics.ts` 计算产品度量；`nightShift.ts` 管理夜航排期、自动批准、每任务 ask 兜底策略与早报聚合；`selfIteration.ts` 负责源码工作区绑定、八项就绪检查、路线图与确定性建议；`preflight.ts` 提供只读环境预检、包管理器 / 脚本识别与受控依赖准备；`acceptanceReport.ts` 聚合验收单、风险（含失败的浏览器证据）、浏览器证据与不可变分享快照（内嵌截图）；`browserEvidence.ts` 通过本机无头 Chrome/Edge 与 CDP 采集页面截图、控制台 / 运行时错误与失败请求；`roles.ts` 与 `seed.ts` 提供内置研发角色、模板与首次启动种子；`workspaces.ts` 管理 worktree 生命周期与 Git 操作；`mcp.ts` 管理 MCP 客户端；`store.ts` 用 better-sqlite3 持久化 `web.db`。
-- **Web 内置工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、`grep_search`、`exec_command`、`fetch_url`、`load_skill`、`memory_search`、`memory_save`；对话会话还会追加 `start_task`，流程会话按模式向主控 / 执行 / 验证 Agent 追加 `submit_plan`、`save_artifact`、`report_review`；执行与只读验收阶段的主 Agent 还可使用 `delegate_task` 与 `capture_browser_evidence`（采集到的浏览器证据计入当前任务与步骤）。文件类工具解析到当前会话的工作目录内，并拒绝通过符号链接逃逸；`exec_command` 使用系统 shell 在会话工作目录中非交互执行命令；`fetch_url` 用于读取网页内容。除此之外，Agent 还可以调用分配给它的 MCP 工具（只读子代理除外）。工具调用前会按动作类别经过自主权策略检查，需要询问时创建审批并等待决定（夜航无人值守时按守卫策略处理）；验证会话处于只读模式，写操作会被拒绝。
+- **Web 前端**：`web/` 下的 React 19 + TypeScript 单页应用，由 Vite 构建到 `web/dist`，生产模式下由 Express 后端直接托管。页面、组件、主题令牌与手写样式都在该目录内，前后端通过 REST 与 SSE 通信。十四个页面（对话、收件箱、看板、任务、Agent、模型、代码图谱、Skills、MCP、设置、记忆、用量、夜航、自迭代）按路由懒加载，首屏只下载当前页面所需的代码；Markdown 渲染与代码高亮进一步拆为独立 chunk，在对话中首次出现消息时才按需加载，加载前以保留换行的纯文本展示内容。
+- **Web 后端**：`src/web/` 下的 Express 服务。`app.ts` 提供 REST 路由（含代码图谱状态 / 重建 / 同步 / 配置 / 图谱 / 检索、厂商模型目录发现与同步、成本归因与脱敏 / CSV 导出、浏览器证据、夜航守卫设置）、只读验收单分享页与 SSE 事件通道；`runner.ts` 负责会话执行循环、流式输出、工具调用、停止与重试、审批等待与只读验证模式，并在每轮前后接入上下文压缩、长期记忆注入与自动提炼、仓库地图注入、用量记账；它也执行步骤级模型覆盖、只读子代理委派与 `capture_browser_evidence` 采集；`codeIndex.ts` 的 `CodeIndexService` 管理本地代码图谱索引的生命周期、增量同步队列、草稿索引校验与原子发布、仓库地图预算拼装、检索 / 引用 / 上下文查询与统计；`codeIndexParser.ts` 基于 TypeScript 编译器 API 抽取文件 / 符号 / 导入 / 调用 / 引用（含 HTML 内联脚本）；`codeIndexGraph.ts` 构建文件依赖图、去重边与分层引用 / 调用追踪；`context.ts` 的 `ContextService` 计算模型窗口与压缩阈值、构建发给模型的上下文并执行滚动摘要压缩；`memory.ts` 的 `MemoryService` 管理长期记忆 CRUD、置顶、注入挑选、统计与自动提炼结果入库；`usage.ts` 的 `UsageService` 记录每次模型调用并汇总按日 / 来源 / 模型用量与参考成本；`costReport.ts` 按任务 / Agent / 模型 / 来源 / 日聚合成本归因，列出未定价与未归属调用、预算告警，并提供脱敏 Markdown 与 CSV 导出；`budget.ts` 聚合任务的成本 / Token / 执行时长预算状态，提供 80% 预警、超限原因与硬拦截；`providerCatalog.ts` 保存 63 个供应商预设，`providers.ts` 管理模型配置 CRUD、连通性测试、厂商模型目录发现与实时同步（归一化上下文 / 价格、用远端结果替换过期预设并保留手动模型）、有效主模型解析与辅助模型解析（绑定优先，缺省或不可用时回退全局默认）；`boards.ts` 管理看板 CRUD、动态阶段校验、总控/预算与默认看板；`orchestrator.ts` 是 `WorkflowOrchestrator`：规划、计划版本与确认、步骤执行、只读验证、失败重试、补充说明、验收交付与返工、暂停恢复取消、阶段门控与预算暂停 / 恢复，并校验与保存步骤级模型覆盖、按步骤汇总用量；`checkpoints.ts` 为任务提供步骤级自动快照、手动检查点、回滚备份与回滚后从正确步骤恢复；`taskPhase.ts` 把底层阶段、暂停原因、计划与审批映射成对外可见的阶段与「是否在等你」信号；`taskEvents.ts` 维护任务事件流并自动把旧任务数据投影为事件；`inbox.ts` 汇总待你决定的事项与已处理记录；`policy.ts` 实现动作级自主权策略、工具分类、只读委派白名单与夜间无人值守 ask 守卫；`metrics.ts` 计算产品度量；`nightShift.ts` 管理夜航排期、自动批准、每任务 ask 兜底策略与早报聚合；`selfIteration.ts` 负责源码工作区绑定、八项就绪检查、路线图与确定性建议；`preflight.ts` 提供只读环境预检、包管理器 / 脚本识别与受控依赖准备；`acceptanceReport.ts` 聚合验收单、风险（含失败的浏览器证据）、浏览器证据与不可变分享快照（内嵌截图）；`browserEvidence.ts` 通过本机无头 Chrome/Edge 与 CDP 采集页面截图、控制台 / 运行时错误与失败请求；`roles.ts` 与 `seed.ts` 提供内置研发角色、模板与首次启动种子；`workspaces.ts` 管理 worktree 生命周期与 Git 操作；`mcp.ts` 管理 MCP 客户端；`store.ts` 用 better-sqlite3 持久化 `web.db`。
+- **Web 内置工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、`grep_search`、`exec_command`、`fetch_url`、`load_skill`、`memory_search`、`memory_save`；启用代码图谱后追加只读的 `code_search`、`code_references`、`code_context`；对话会话还会追加 `start_task`，流程会话按模式向主控 / 执行 / 验证 Agent 追加 `submit_plan`、`save_artifact`、`report_review`；执行与只读验收阶段的主 Agent 还可使用 `delegate_task` 与 `capture_browser_evidence`（采集到的浏览器证据计入当前任务与步骤）。文件类工具解析到当前会话的工作目录内，并拒绝通过符号链接逃逸；`exec_command` 使用系统 shell 在会话工作目录中非交互执行命令；`fetch_url` 用于读取网页内容。除此之外，Agent 还可以调用分配给它的 MCP 工具（只读子代理除外）。工具调用前会按动作类别经过自主权策略检查，需要询问时创建审批并等待决定（夜航无人值守时按守卫策略处理）；验证会话处于只读模式，写操作会被拒绝。
 - **CLI 核心**：`src/index.ts` 的 `StarUpCore` 串联 `LLMService`、`SessionManager`、`ToolRegistry`、`SkillRegistry`、`MemoryManager` / AutoDream、`TaskScheduler`、`KairosEngine` 与 `DynamicAgentOrchestrator`（CLI 的 Agent Team 自动协作仍保留；Web 会话不使用它）。`src/core/llm/LLMService.ts` 统一实现 OpenAI 兼容、Anthropic Messages、Google Gemini 与 Ollama 四种协议的流式调用，并返回输入 / 输出 / 推理 / 缓存 token 用量。
 - **流程与职责**：主控负责理解需求、拆计划、按计划单线程执行与汇总；执行由主控或所分配的工程师 Agent 在独立流程子会话中完成；验证由只读验证者执行检查并提交结论与问题，通过后任务进入待验收，由你决定接受交付、继续修改或打回重做。
 - **Git 与 worktree**：使用系统 `git` 命令。创建、合并与清理 worktree 通过 `git worktree`、`git merge --no-ff` 等命令完成；会话、消息、任务事件与状态记录在 `web.db`，工作区文件与 Git 仓库本身不被复制进数据库。
@@ -297,6 +305,9 @@ starup/
 │   │   ├── seed.ts             首次启动种子与默认看板
 │   │   ├── providers.ts        模型配置 CRUD、连通性测试、厂商模型目录发现与实时同步、默认模型解析
 │   │   ├── providerCatalog.ts  63 个模型供应商预设、分类、协议与获取 Key 入口
+│   │   ├── codeIndex.ts        本地代码图谱索引、增量同步队列、仓库地图预算与检索 / 引用 / 上下文查询
+│   │   ├── codeIndexParser.ts  TypeScript 编译器 API 静态解析文件、符号、导入与调用 / 引用
+│   │   ├── codeIndexGraph.ts   文件依赖图与分层引用追踪
 │   │   ├── context.ts          会话上下文估算、压缩阈值、滚动摘要与压缩记录
 │   │   ├── memory.ts           长期记忆 CRUD、注入挑选、统计与自动提炼
 │   │   ├── usage.ts            模型调用账本、按日 / 来源 / 模型汇总与成本估算
@@ -315,10 +326,10 @@ starup/
 ├── web/                        Web 前端（React + TypeScript + Vite）
 │   ├── index.html
 │   └── src/
-│       ├── pages/              对话、收件箱、看板、任务、Agent、模型、Skills、MCP、设置、记忆、用量、夜航、自迭代
-│       ├── components/         布局、任务/工作流组件、验收单弹窗、环境预检弹窗、设置面板等
+│       ├── pages/              对话、收件箱、看板、任务、Agent、模型、代码图谱、Skills、MCP、设置、记忆、用量、夜航、自迭代
+│       ├── components/         布局、任务/工作流组件、代码图谱（SVG 依赖图 / 检索 / 设置）、验收单弹窗、环境预检弹窗等
 │       └── lib/                状态文案、事件、格式化等前端工具
-├── research/                   开源项目与论文调研笔记
+├── research/                   开源项目、论文调研与方案取舍（含 code-graph-index.md）
 ├── docs/                       项目资料
 ├── .env.example                环境变量模板
 ├── vite.config.ts              前端构建与开发代理配置

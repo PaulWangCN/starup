@@ -1600,6 +1600,151 @@ export function createWebApp(
     })
   );
 
+  // ------------------------------------------------------------ 代码图谱 / 本地增量代码索引
+  // 约定：所有响应直接返回对应资源对象（CodeGraphStatus / CodeGraphData / CodeSearchResult），不额外包一层。
+  const codeWorkspace = async (raw: any): Promise<{ id: string; name: string; root: string }> => {
+    const q = String(raw ?? '').trim();
+    const all = await listWorkspaces(store);
+    if (q) {
+      const hit = all.find((w) => w.id === q) || all.find((w) => path.resolve(w.path).toLowerCase() === path.resolve(q).toLowerCase());
+      if (hit) return { id: hit.id, name: hit.name, root: hit.path };
+      // 兼容直接传本机绝对目录（必须存在且为目录；不会创建或索引不存在的路径）。
+      if (path.isAbsolute(q)) {
+        try {
+          if (fs.statSync(q).isDirectory()) return { id: q, name: path.basename(q) || q, root: fs.realpathSync.native(q) };
+        } catch {
+          /* fallthrough to NotFound */
+        }
+      }
+      throw new NotFoundError('工作区不存在');
+    }
+    if (!all.length) throw new NotFoundError('尚未配置工作区');
+    const def = all.find((w) => w.isDefault) || all[0];
+    return { id: def.id, name: def.name, root: def.path };
+  };
+  const codeInfo = (ws: { id: string; name: string }) => ({ workspaceId: ws.id, workspaceName: ws.name });
+  const codeErr = (e: any): Error => (e instanceof HttpError ? e : new BadRequestError(e?.message || String(e)));
+  const optNum = (v: any): number | undefined => {
+    if (v === undefined || v === null || v === '') return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const codeSvc = runner.codeIndexService;
+
+  app.get(
+    '/api/code-index',
+    h(async (req: any, res: any) => {
+      const ws = await codeWorkspace(req.query.workspaceId);
+      res.json(codeSvc.status(ws.root, codeInfo(ws)));
+    })
+  );
+
+  app.get(
+    '/api/code-index/graph',
+    h(async (req: any, res: any) => {
+      const ws = await codeWorkspace(req.query.workspaceId);
+      try {
+        const limit = optNum(req.query.limit);
+        const depth = optNum(req.query.depth);
+        res.json(
+          codeSvc.graph(ws.root, {
+            ...codeInfo(ws),
+            limit: limit === undefined ? undefined : Math.max(10, Math.min(200, Math.trunc(limit))),
+            depth: depth === undefined ? undefined : Math.max(0, Math.min(2, Math.trunc(depth))),
+            focus: typeof req.query.focus === 'string' && req.query.focus.trim() ? req.query.focus.trim() : undefined,
+          })
+        );
+      } catch (e: any) {
+        throw codeErr(e);
+      }
+    })
+  );
+
+  app.get(
+    '/api/code-index/search',
+    h(async (req: any, res: any) => {
+      const ws = await codeWorkspace(req.query.workspaceId);
+      try {
+        const q = String(req.query.q ?? '').trim();
+        if (!q) throw new Error('缺少查询参数 q');
+        const modeRaw = String(req.query.mode ?? 'auto').trim();
+        if (!['auto', 'symbol', 'text', 'regex'].includes(modeRaw)) throw new Error(`不支持的搜索模式：${modeRaw}`);
+        const limit = optNum(req.query.limit);
+        res.json(
+          codeSvc.search(ws.root, q, {
+            ...codeInfo(ws),
+            mode: modeRaw as any,
+            file: typeof req.query.file === 'string' ? req.query.file : undefined,
+            limit: limit === undefined ? undefined : Math.max(1, Math.min(50, Math.trunc(limit))),
+            record: false,
+          })
+        );
+      } catch (e: any) {
+        throw codeErr(e);
+      }
+    })
+  );
+
+  app.post(
+    '/api/code-index/rebuild',
+    h(async (req: any, res: any) => {
+      const body = req.body || {};
+      const ws = await codeWorkspace(body.workspaceId);
+      try {
+        const status = codeSvc.rebuild(ws.root, codeInfo(ws));
+        broadcast('code-index', ws.id);
+        res.json(status);
+      } catch (e: any) {
+        throw codeErr(e);
+      }
+    })
+  );
+
+  app.post(
+    '/api/code-index/sync',
+    h(async (req: any, res: any) => {
+      const body = req.body || {};
+      const ws = await codeWorkspace(body.workspaceId);
+      try {
+        codeSvc.sync(ws.root, { force: body.force !== false });
+        broadcast('code-index', ws.id);
+        res.json(codeSvc.status(ws.root, codeInfo(ws)));
+      } catch (e: any) {
+        throw codeErr(e);
+      }
+    })
+  );
+
+  app.post(
+    '/api/code-index/config',
+    h(async (req: any, res: any) => {
+      const body = req.body || {};
+      const ws = await codeWorkspace(body.workspaceId);
+      const patch: { enabled?: boolean; autoInject?: boolean; maxMapTokens?: number } = {};
+      if (body.enabled !== undefined) {
+        if (typeof body.enabled !== 'boolean') throw new BadRequestError('enabled 必须是布尔值');
+        patch.enabled = body.enabled;
+      }
+      if (body.autoInject !== undefined) {
+        if (typeof body.autoInject !== 'boolean') throw new BadRequestError('autoInject 必须是布尔值');
+        patch.autoInject = body.autoInject;
+      }
+      if (body.maxMapTokens !== undefined) {
+        const n = Number(body.maxMapTokens);
+        if (!Number.isFinite(n)) throw new BadRequestError('maxMapTokens 必须是数字');
+        patch.maxMapTokens = Math.max(200, Math.min(4000, Math.trunc(n)));
+      }
+      try {
+        codeSvc.updateSettings(patch);
+        broadcast('code-index', ws.id);
+        broadcast('settings', 'codeGraph');
+        res.json(codeSvc.status(ws.root, codeInfo(ws)));
+      } catch (e: any) {
+        throw codeErr(e);
+      }
+    })
+  );
+
   // ------------------------------------------------------------ 静态前端 / SPA 回退
   if (!opts.apiOnly) {
     app.use(

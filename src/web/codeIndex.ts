@@ -1,0 +1,1841 @@
+/**
+ * CodeGraph：大型项目代码索引与图谱服务。
+ *
+ * 特点：
+ * - 增量：按文件 mtime/size 只重新解析变化文件；SQLite 持久化在 dataDir/code-index/<rootHash>.db；
+ * - 低 token：code_search / code_references / code_context / 仓库地图只返回定位所需的最小片段；
+ * - 不漏引用：TS/JS 语法级抽取 + 本地导入绑定解析；非 TS 语言词法级索引 + 显式标注置信度；
+ * - 可观测：每次 Agent 工具调用记录“按整文件读取估算”的节省量，用于控制台展示，不冒充真实账单。
+ */
+import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
+import Database from 'better-sqlite3';
+import {
+  CodeImport,
+  CodeSymbol,
+  FileIndexData,
+  LANGUAGE_BY_EXT,
+  SKIPPED_DIRS,
+  SUPPORTED_EXTENSIONS,
+  codeTerms,
+  estimateTokens,
+  fileTerms,
+  isIndexableFile,
+  languageOf,
+  parseSourceFile,
+} from './codeIndexParser';
+import {
+  CallEdge,
+  CompiledGraph,
+  GraphEdge,
+  compileGraph,
+  isTestPath,
+  renderRepoMap,
+  topSymbols,
+} from './codeIndexGraph';
+
+export { estimateTokens } from './codeIndexParser';
+export type { CodeSymbol } from './codeIndexParser';
+
+const SCHEMA_VERSION = '1';
+const MAX_FILES = 20_000;
+const MAX_FILE_BYTES = 512 * 1024;
+const MAX_TOTAL_BYTES = 96 * 1024 * 1024;
+const DEFAULT_SYNC_TTL_MS = 1_500;
+const DEFAULT_LIMIT = 12;
+const MAX_LIMIT = 50;
+const POSTINGS_LIMIT = 12_000;
+const MAX_TEXT_MATCHES = 2_000;
+const MAX_CONTEXT_CHARS = 8_200;
+const MAX_REF_LIMIT = 100;
+const MAX_REFS_CANDIDATES = 12_000;
+const ACTIVITY_LIMIT = 20;
+
+export interface CodeGraphSettings {
+  enabled: boolean;
+  autoInject: boolean;
+  maxMapTokens: number;
+}
+
+export interface CodeGraphUsage {
+  searches: number;
+  references: number;
+  contexts: number;
+  repoMaps: number;
+  toolCalls: number;
+  savedChars: number;
+  savedTokensEstimate: number;
+  repoMapTokens: number;
+}
+
+export interface CodeGraphActivity {
+  at: string;
+  kind: string;
+  text: string;
+}
+
+export interface CodeIndexStatus {
+  workspaceId: string;
+  workspaceName: string;
+  root: string;
+  indexed: boolean;
+  builtAt: string | null;
+  updatedAt: string | null;
+  lastSyncAt: string | null;
+  files: number;
+  lines: number;
+  bytes: number;
+  symbols: number;
+  edges: number;
+  references: number;
+  languages: Record<string, number>;
+  parseErrors: number;
+  skipped: number;
+  truncated: boolean;
+  dbBytes: number;
+  revision: number;
+  syncing: boolean;
+  settings: CodeGraphSettings;
+  usage: CodeGraphUsage;
+  recentActivity: CodeGraphActivity[];
+}
+
+export type SearchMode = 'auto' | 'symbol' | 'text' | 'regex';
+
+export interface CodeSearchItem {
+  file: string;
+  line: number;
+  text: string;
+  kind: 'symbol' | 'text' | 'import' | 'path' | 'regex';
+  symbol?: {
+    name: string;
+    kind: string;
+    line: number;
+    endLine: number;
+    signature?: string;
+    exported?: boolean;
+    parent?: string;
+  };
+  score: number;
+}
+
+export interface CodeSearchResult {
+  workspaceId: string;
+  query: string;
+  mode: 'symbol' | 'text' | 'regex';
+  tookMs: number;
+  total: number;
+  results: CodeSearchItem[];
+  truncated: boolean;
+}
+
+export type ReferenceConfidence = 'high' | 'medium' | 'low';
+
+export interface CodeReferenceHit {
+  file: string;
+  line: number;
+  text: string;
+  kind: 'call' | 'reference' | 'import' | 'reexport';
+  confidence: ReferenceConfidence;
+  label?: string;
+}
+
+export interface CodeReferencesResult {
+  workspaceId: string;
+  symbol: string;
+  fileFilter?: string;
+  definitions: CodeSymbol[];
+  definitionTotal: number;
+  hits: CodeReferenceHit[];
+  totalHits: number;
+  callers: number;
+  importers: number;
+  truncated: boolean;
+  tookMs: number;
+  baselineFiles: number;
+  baselineBytes: number;
+  savedChars: number;
+}
+
+export interface CodeSearchOptions {
+  workspaceId?: string;
+  mode?: SearchMode;
+  limit?: number;
+  file?: string;
+  record?: boolean;
+}
+
+export interface CodeReferenceOptions {
+  workspaceId?: string;
+  file?: string;
+  limit?: number;
+  record?: boolean;
+}
+
+export interface CodeContextOptions {
+  symbol?: string;
+  depth?: number;
+  record?: boolean;
+}
+
+export interface CodeGraphNode {
+  id: string;
+  path: string;
+  label: string;
+  dir: string;
+  language: string;
+  lines: number;
+  symbols: number;
+  imports: number;
+  importedBy: number;
+  score: number;
+  topSymbols: { name: string; kind: string; line: number; signature?: string }[];
+}
+
+export interface CodeGraphData {
+  status: CodeIndexStatus;
+  nodes: CodeGraphNode[];
+  edges: { from: string; to: string; kind: 'import' | 'call'; weight: number }[];
+  totalFiles: number;
+  totalEdges: number;
+  truncated: boolean;
+  focus: string | null;
+}
+
+interface Handle {
+  key: string;
+  root: string;
+  db: Database.Database;
+  revision: number;
+  lastSyncAt: number;
+  graph: CompiledGraph | null;
+  graphRevision: number;
+}
+
+interface ScanFile {
+  rel: string;
+  mtime: number;
+  size: number;
+}
+
+interface ScanResult {
+  files: ScanFile[];
+  skipped: number;
+  truncated: boolean;
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function clamp(n: number, lo: number, hi: number): number {
+  if (!Number.isFinite(n)) return lo;
+  return Math.min(hi, Math.max(lo, Math.floor(n)));
+}
+
+function normalizeFilter(file?: string): string {
+  return (file || '').trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+/g, '/').toLowerCase();
+}
+
+function normalizeRelPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+/g, '/');
+}
+
+function clipLine(text: string, max = 240): string {
+  const s = text.replace(/\s+/g, ' ').trim();
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+function defaultUsage(): CodeGraphUsage {
+  return { searches: 0, references: 0, contexts: 0, repoMaps: 0, toolCalls: 0, savedChars: 0, savedTokensEstimate: 0, repoMapTokens: 0 };
+}
+
+function defaultSettings(): CodeGraphSettings {
+  return { enabled: true, autoInject: true, maxMapTokens: 800 };
+}
+
+function usageTokens(savedChars: number): number {
+  return Math.max(0, Math.ceil(savedChars / 4));
+}
+
+function parseJson<T>(text: unknown, fallback: T): T {
+  if (typeof text !== 'string' || !text) return fallback;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export class CodeIndexService {
+  private readonly indexDir: string;
+  private readonly settingsPath: string;
+  private readonly handles = new Map<string, Handle>();
+  private settingsCache: CodeGraphSettings | null = null;
+  private readonly maxHandles = 4;
+
+  constructor(private readonly dataDir: string) {
+    this.indexDir = path.join(dataDir, 'code-index');
+    this.settingsPath = path.join(this.indexDir, 'settings.json');
+    fs.mkdirSync(this.indexDir, { recursive: true });
+  }
+
+  // ───────────────────────────── 设置 ─────────────────────────────
+
+  getSettings(): CodeGraphSettings {
+    if (this.settingsCache) return { ...this.settingsCache };
+    let parsed: Partial<CodeGraphSettings> = {};
+    try {
+      if (fs.existsSync(this.settingsPath)) parsed = JSON.parse(fs.readFileSync(this.settingsPath, 'utf8')) || {};
+    } catch {
+      parsed = {};
+    }
+    const s = defaultSettings();
+    if (typeof parsed.enabled === 'boolean') s.enabled = parsed.enabled;
+    if (typeof parsed.autoInject === 'boolean') s.autoInject = parsed.autoInject;
+    if (typeof parsed.maxMapTokens === 'number' && Number.isFinite(parsed.maxMapTokens)) s.maxMapTokens = clamp(parsed.maxMapTokens, 200, 4000);
+    this.settingsCache = s;
+    return { ...s };
+  }
+
+  updateSettings(patch: Partial<CodeGraphSettings>): CodeGraphSettings {
+    const cur = this.getSettings();
+    const next: CodeGraphSettings = { ...cur };
+    if (typeof patch?.enabled === 'boolean') next.enabled = patch.enabled;
+    if (typeof patch?.autoInject === 'boolean') next.autoInject = patch.autoInject;
+    if (typeof patch?.maxMapTokens === 'number' && Number.isFinite(patch.maxMapTokens)) next.maxMapTokens = clamp(patch.maxMapTokens, 200, 4000);
+    try {
+      fs.mkdirSync(this.indexDir, { recursive: true });
+      const tmp = `${this.settingsPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+      fs.renameSync(tmp, this.settingsPath);
+    } catch {
+      // 设置写盘失败不应让 API 崩溃；仍更新进程内缓存。
+    }
+    this.settingsCache = next;
+    return { ...next };
+  }
+
+  // ───────────────────────────── 路径与数据库句柄 ─────────────────────────────
+
+  private canonical(root: string): string {
+    const abs = path.resolve(root);
+    try {
+      return fs.realpathSync.native(abs);
+    } catch {
+      return abs;
+    }
+  }
+
+  private keyOf(canonicalRoot: string): string {
+    return crypto.createHash('sha1').update(canonicalRoot.toLowerCase()).digest('hex');
+  }
+
+  private dbPath(canonicalRoot: string): string {
+    return path.join(this.indexDir, `${this.keyOf(canonicalRoot)}.db`);
+  }
+
+  private dbBytes(canonicalRoot: string): number {
+    const base = this.dbPath(canonicalRoot);
+    let total = 0;
+    for (const f of [base, `${base}-wal`, `${base}-shm`]) {
+      try {
+        total += fs.statSync(f).size;
+      } catch {
+        // 文件不存在
+      }
+    }
+    return total;
+  }
+
+  private closeHandle(key: string): void {
+    const h = this.handles.get(key);
+    if (!h) return;
+    try {
+      h.db.close();
+    } catch {
+      // ignore
+    }
+    this.handles.delete(key);
+  }
+
+  close(): void {
+    for (const key of [...this.handles.keys()]) this.closeHandle(key);
+  }
+
+  private openHandle(root: string, create: boolean, allowRecover = true): Handle | null {
+    const canonical = this.canonical(root);
+    const key = this.keyOf(canonical);
+    const cached = this.handles.get(key);
+    if (cached) {
+      // LRU 触达：Map 迭代顺序即使用顺序。
+      this.handles.delete(key);
+      this.handles.set(key, cached);
+      return cached;
+    }
+    const dbFile = this.dbPath(canonical);
+    if (!create && !fs.existsSync(dbFile)) return null;
+    if (create) fs.mkdirSync(this.indexDir, { recursive: true });
+    let db: Database.Database | null = null;
+    try {
+      db = new Database(dbFile);
+      db.pragma('journal_mode = WAL');
+      db.pragma('synchronous = NORMAL');
+      db.pragma('busy_timeout = 3000');
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS files (
+          path TEXT PRIMARY KEY,
+          language TEXT NOT NULL,
+          bytes INTEGER NOT NULL,
+          lines INTEGER NOT NULL,
+          mtime REAL NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          symbols TEXT NOT NULL,
+          imports TEXT NOT NULL,
+          external TEXT NOT NULL,
+          refs TEXT NOT NULL,
+          calls TEXT NOT NULL,
+          parse_error TEXT
+        );
+        CREATE TABLE IF NOT EXISTS terms (
+          term TEXT NOT NULL,
+          path TEXT NOT NULL,
+          line INTEGER NOT NULL,
+          PRIMARY KEY (term, path, line)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_terms_path ON terms(path);
+      `);
+      const getMeta = db.prepare('SELECT value FROM meta WHERE key = ?');
+      const setMeta = db.prepare('INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+      if (!getMeta.get('schema')) setMeta.run('schema', SCHEMA_VERSION);
+      const revRaw = (getMeta.get('revision') as { value?: string } | undefined)?.value;
+      const lastSyncRaw = (getMeta.get('lastSyncMs') as { value?: string } | undefined)?.value;
+      const h: Handle = {
+        key, root: canonical, db,
+        revision: Math.max(0, parseInt(revRaw || '0', 10) || 0),
+        lastSyncAt: parseInt(lastSyncRaw || '0', 10) || 0,
+        graph: null, graphRevision: -1,
+      };
+      this.handles.set(key, h);
+      while (this.handles.size > this.maxHandles) {
+        const oldest = this.handles.keys().next().value as string | undefined;
+        if (!oldest || oldest === key) break;
+        this.closeHandle(oldest);
+      }
+      return h;
+    } catch {
+      // 索引库是派生缓存：打不开/损坏/权限失败时不让整个状态接口崩溃。
+      // 写路径（create=true）尝试清理损坏文件并重建一次；只读路径直接视为未索引。
+      try {
+        db?.close();
+      } catch {
+        /* ignore */
+      }
+      if (create && allowRecover) {
+        for (const f of [dbFile, `${dbFile}-wal`, `${dbFile}-shm`]) {
+          try {
+            fs.unlinkSync(f);
+          } catch {
+            // 文件不存在或暂时被占用：下一轮打开会返回明确错误。
+          }
+        }
+        return this.openHandle(canonical, true, false);
+      }
+      return null;
+    }
+  }
+
+  private meta(h: Handle, key: string): string | undefined {
+    const row = h.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value?: string } | undefined;
+    return row?.value;
+  }
+
+  private setMeta(h: Handle, key: string, value: string): void {
+    h.db.prepare('INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+  }
+
+  // ───────────────────────────── 扫描与增量同步 ─────────────────────────────
+
+  private scanRoot(canonicalRoot: string): ScanResult {
+    const files: ScanFile[] = [];
+    let skipped = 0;
+    let truncated = false;
+    let totalBytes = 0;
+    const walk = (absDir: string, relDir: string): void => {
+      if (truncated) return;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(absDir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      for (const ent of entries) {
+        if (truncated) break;
+        const name = ent.name;
+        const abs = path.join(absDir, name);
+        const rel = relDir ? `${relDir}/${name}` : name;
+        if (ent.isSymbolicLink()) {
+          skipped++;
+          continue;
+        }
+        if (ent.isDirectory()) {
+          if (name.startsWith('.') || SKIPPED_DIRS.has(name)) continue;
+          walk(abs, rel);
+          continue;
+        }
+        if (!ent.isFile()) continue;
+        if (name.startsWith('.')) continue;
+        if (!isIndexableFile(name)) continue;
+        let st: fs.Stats;
+        try {
+          st = fs.statSync(abs);
+        } catch {
+          continue;
+        }
+        if (!st.isFile()) continue;
+        if (st.size === 0 || st.size > MAX_FILE_BYTES) {
+          skipped++;
+          continue;
+        }
+        if (resultFiles(files) >= MAX_FILES || totalBytes + st.size > MAX_TOTAL_BYTES) {
+          truncated = true;
+          break;
+        }
+        totalBytes += st.size;
+        files.push({ rel, mtime: st.mtimeMs, size: st.size });
+      }
+    };
+    walk(canonicalRoot, '');
+    return { files, skipped, truncated };
+  }
+
+  private openOrCreate(root: string): Handle {
+    const canonical = this.canonical(root);
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(canonical);
+    } catch {
+      throw new Error(`工作区目录不存在：${canonical}`);
+    }
+    if (!st.isDirectory()) throw new Error(`工作区路径不是目录：${canonical}`);
+    const h = this.openHandle(canonical, true);
+    if (!h) throw new Error(`无法打开代码索引存储：${canonical}`);
+    return h;
+  }
+
+  private doSync(h: Handle, opts: { force?: boolean } = {}): { changed: number; deleted: number; rebuilt: boolean } {
+    const started = Date.now();
+    const now = Date.now();
+    if (!opts.force && h.lastSyncAt && now - h.lastSyncAt < DEFAULT_SYNC_TTL_MS) {
+      return { changed: 0, deleted: 0, rebuilt: false };
+    }
+    const scan = this.scanRoot(h.root);
+    const existingRows = h.db.prepare('SELECT path, mtime, bytes FROM files').all() as { path: string; mtime: number; bytes: number }[];
+    const existing = new Map(existingRows.map((r) => [r.path, r]));
+    const scanned = new Map(scan.files.map((f) => [f.rel, f]));
+    const changed: ScanFile[] = [];
+    for (const f of scan.files) {
+      const old = existing.get(f.rel);
+      if (!old || Math.abs(Number(old.mtime) - f.mtime) > 0.5 || Number(old.bytes) !== f.size) changed.push(f);
+    }
+    const deleted = existingRows.filter((r) => !scanned.has(r.path)).map((r) => r.path);
+    const isFirstBuild = !this.meta(h, 'builtAt');
+    const iso = new Date(now).toISOString();
+    let parseFailures = 0;
+
+    if (changed.length || deleted.length) {
+      const delFile = h.db.prepare('DELETE FROM files WHERE path = ?');
+      const delTerms = h.db.prepare('DELETE FROM terms WHERE path = ?');
+      const insFile = h.db.prepare(
+        'INSERT INTO files(path, language, bytes, lines, mtime, summary, symbols, imports, external, refs, calls, parse_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      );
+      const insTerm = h.db.prepare('INSERT OR IGNORE INTO terms(term, path, line) VALUES (?, ?, ?)');
+      const apply = h.db.transaction(() => {
+        for (const p of deleted) {
+          delFile.run(p);
+          delTerms.run(p);
+        }
+        for (const f of changed) {
+          delFile.run(f.rel);
+          delTerms.run(f.rel);
+          const abs = path.join(h.root, f.rel);
+          let source = '';
+          let data: FileIndexData;
+          const lang = languageOf(f.rel) || 'text';
+          try {
+            const st = fs.statSync(abs);
+            source = fs.readFileSync(abs, 'utf8');
+            data = parseSourceFile(f.rel, lang, source, st.size, st.mtimeMs);
+          } catch (e: any) {
+            data = {
+              path: f.rel, language: lang, bytes: f.size, lines: 0, mtime: f.mtime, summary: '',
+              symbols: [], imports: [], external: [], refs: {}, calls: {},
+              parseError: String(e?.message || e).slice(0, 240),
+            };
+            source = '';
+            parseFailures++;
+          }
+          insFile.run(
+            data.path, data.language, data.bytes, data.lines, data.mtime, data.summary,
+            JSON.stringify(data.symbols), JSON.stringify(data.imports), JSON.stringify(data.external),
+            JSON.stringify(data.refs), JSON.stringify(data.calls), data.parseError || null,
+          );
+          if (source) {
+            const terms = fileTerms(source, data.language);
+            for (const [term, lines] of terms) {
+              for (const ln of lines) insTerm.run(term, data.path, ln);
+            }
+          }
+        }
+      });
+      apply();
+      h.revision += 1;
+      h.graph = null;
+      h.graphRevision = -1;
+      this.setMeta(h, 'revision', String(h.revision));
+      this.setMeta(h, 'builtAt', this.meta(h, 'builtAt') || iso);
+      this.setMeta(h, 'updatedAt', iso);
+      this.setMeta(h, 'files', String(scan.files.length));
+      this.setMeta(h, 'skipped', String(scan.skipped));
+      this.setMeta(h, 'truncated', scan.truncated ? '1' : '0');
+    } else if (isFirstBuild) {
+      // 空仓库或全部文件被跳过时也标记为已构建。
+      this.setMeta(h, 'builtAt', iso);
+      this.setMeta(h, 'updatedAt', iso);
+      this.setMeta(h, 'files', String(scan.files.length));
+      this.setMeta(h, 'skipped', String(scan.skipped));
+      this.setMeta(h, 'truncated', scan.truncated ? '1' : '0');
+    }
+    this.setMeta(h, 'lastSyncAt', iso);
+    this.setMeta(h, 'lastSyncMs', String(now));
+    this.setMeta(h, 'lastDurationMs', String(Date.now() - started));
+    this.setMeta(h, 'lastSyncChanged', String(changed.length));
+    if (parseFailures) this.setMeta(h, 'lastParseFailures', String(parseFailures));
+    h.lastSyncAt = now;
+    return { changed: changed.length, deleted: deleted.length, rebuilt: isFirstBuild };
+  }
+
+  /** 供工具与 API 使用：按 TTL 轻量同步（一次 mtime/size 扫描，只重解析变更文件）。 */
+  ensure(root: string, maxAgeMs: number = DEFAULT_SYNC_TTL_MS): Handle {
+    const h = this.openOrCreate(root);
+    if (Date.now() - h.lastSyncAt >= maxAgeMs) {
+      this.doSync(h, { force: false });
+    }
+    return h;
+  }
+
+  /** 强制同步：扫描所有索引文件并增量更新。 */
+  sync(root: string, opts: { force?: boolean } = {}): CodeIndexStatus {
+    const h = this.openOrCreate(root);
+    const res = this.doSync(h, { force: opts.force !== false });
+    this.recordActivityInternal(h, 'sync', res.changed || res.deleted ? `同步索引：更新 ${res.changed} 个文件，移除 ${res.deleted} 个文件` : '同步索引：没有文件变化');
+    return this.buildStatus(h, {});
+  }
+
+  /** 全量重建：删除该根目录的索引库并重新解析。 */
+  rebuild(root: string, info: { workspaceId?: string; workspaceName?: string } = {}): CodeIndexStatus {
+    const canonical = this.canonical(root);
+    const key = this.keyOf(canonical);
+    try {
+      fs.statSync(canonical);
+    } catch {
+      throw new Error(`工作区目录不存在：${canonical}`);
+    }
+    this.closeHandle(key);
+    const base = this.dbPath(canonical);
+    if (path.dirname(base) !== this.indexDir) throw new Error('非法的索引路径');
+    for (const f of [base, `${base}-wal`, `${base}-shm`]) {
+      try {
+        if (fs.existsSync(f)) fs.unlinkSync(f);
+      } catch {
+        // 关闭后仍被占用时交由 SQLite 重建错误暴露；不吞掉后续错误。
+      }
+    }
+    const h = this.openOrCreate(canonical);
+    this.doSync(h, { force: true });
+    this.recordActivityInternal(h, 'rebuild', `全量重建索引：${this.numMeta(h, 'files')} 个文件`);
+    // 全量重建是低频操作：把 WAL 合并回主库并截断，避免存储占用显示为双倍。
+    try {
+      h.db.pragma('wal_checkpoint(TRUNCATE)');
+    } catch {
+      // 有并发读时留待下次连接关闭/检查点自动合并。
+    }
+    return this.buildStatus(h, info);
+  }
+
+  private numMeta(h: Handle, key: string): number {
+    const n = parseInt(this.meta(h, key) || '0', 10);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  private loadFiles(h: Handle): Map<string, FileIndexData> {
+    const rows = h.db.prepare(
+      'SELECT path, language, bytes, lines, mtime, summary, symbols, imports, external, refs, calls, parse_error FROM files ORDER BY path',
+    ).all() as any[];
+    const files = new Map<string, FileIndexData>();
+    for (const row of rows) {
+      files.set(row.path, {
+        path: row.path,
+        language: row.language,
+        bytes: Number(row.bytes),
+        lines: Number(row.lines),
+        mtime: Number(row.mtime),
+        summary: row.summary || '',
+        symbols: parseJson<CodeSymbol[]>(row.symbols, []),
+        imports: parseJson<CodeImport[]>(row.imports, []),
+        external: parseJson<string[]>(row.external, []),
+        refs: parseJson<Record<string, number[]>>(row.refs, {}),
+        calls: parseJson<Record<string, number[]>>(row.calls, {}),
+        parseError: row.parse_error || undefined,
+      });
+    }
+    return files;
+  }
+
+  private getGraph(h: Handle): CompiledGraph {
+    if (h.graph && h.graphRevision === h.revision) return h.graph;
+    const g = compileGraph(h.root, this.loadFiles(h));
+    h.graph = g;
+    h.graphRevision = h.revision;
+    return g;
+  }
+
+  // ───────────────────────────── 用量与活动 ─────────────────────────────
+
+  private readUsage(h: Handle): CodeGraphUsage {
+    const raw = parseJson<Partial<CodeGraphUsage>>(this.meta(h, 'usage'), {});
+    const u = defaultUsage();
+    for (const k of Object.keys(u) as (keyof CodeGraphUsage)[]) {
+      if (typeof raw[k] === 'number' && Number.isFinite(raw[k])) u[k] = raw[k] as number;
+    }
+    return u;
+  }
+
+  private readActivity(h: Handle): CodeGraphActivity[] {
+    const arr = parseJson<CodeGraphActivity[]>(this.meta(h, 'activity'), []);
+    return Array.isArray(arr) ? arr.slice(0, ACTIVITY_LIMIT) : [];
+  }
+
+  private recordActivityInternal(h: Handle, kind: string, text: string): void {
+    const activity = this.readActivity(h);
+    activity.unshift({ at: nowIso(), kind, text: clipLine(text, 160) });
+    try {
+      this.setMeta(h, 'activity', JSON.stringify(activity.slice(0, ACTIVITY_LIMIT)));
+    } catch {
+      // 活动记录失败不影响查询。
+    }
+  }
+
+  private recordUsage(root: string, kind: 'search' | 'references' | 'context' | 'repoMap', data: { savedChars?: number; repoMapTokens?: number; text: string; baselineFiles?: number }): void {
+    let h: Handle | null = null;
+    try {
+      h = this.openHandle(root, false);
+      if (!h) return;
+      const u = this.readUsage(h);
+      const saved = Math.max(0, Math.round(data.savedChars || 0));
+      if (kind === 'search') {
+        u.searches++;
+        u.toolCalls++;
+      } else if (kind === 'references') {
+        u.references++;
+        u.toolCalls++;
+      } else if (kind === 'context') {
+        u.contexts++;
+        u.toolCalls++;
+      } else {
+        u.repoMaps++;
+        u.repoMapTokens += Math.max(0, Math.round(data.repoMapTokens || 0));
+      }
+      if (saved > 0) {
+        u.savedChars += saved;
+        u.savedTokensEstimate += usageTokens(saved);
+      }
+      this.setMeta(h, 'usage', JSON.stringify(u));
+      this.recordActivityInternal(h, kind, data.text);
+    } catch {
+      // 指标写入失败绝不影响 Agent 工具返回。
+    }
+  }
+
+  // ───────────────────────────── 状态 ─────────────────────────────
+
+  private buildStatus(h: Handle, info: { workspaceId?: string; workspaceName?: string }): CodeIndexStatus {
+    const meta = (k: string) => this.meta(h, k);
+    const indexed = !!meta('builtAt');
+    const counts = h.db.prepare(
+      'SELECT COUNT(*) AS files, COALESCE(SUM(lines), 0) AS lines, COALESCE(SUM(bytes), 0) AS bytes, COALESCE(SUM(CASE WHEN parse_error IS NOT NULL AND parse_error != \'\' THEN 1 ELSE 0 END), 0) AS errs FROM files',
+    ).get() as { files: number; lines: number; bytes: number; errs: number };
+    const langRows = h.db.prepare('SELECT language, COUNT(*) AS c FROM files GROUP BY language').all() as { language: string; c: number }[];
+    const languages: Record<string, number> = {};
+    for (const row of langRows) languages[row.language] = Number(row.c);
+    let symbols = 0;
+    let edges = 0;
+    let references = 0;
+    if (indexed && counts.files > 0) {
+      const graph = this.getGraph(h);
+      for (const list of graph.byName.values()) symbols += list.length;
+      edges = graph.edges.length;
+      references = graph.references;
+    }
+    return {
+      workspaceId: info.workspaceId || '',
+      workspaceName: info.workspaceName || '',
+      root: h.root,
+      indexed,
+      builtAt: meta('builtAt') || null,
+      updatedAt: meta('updatedAt') || null,
+      lastSyncAt: meta('lastSyncAt') || null,
+      files: Number(counts.files) || 0,
+      lines: Number(counts.lines) || 0,
+      bytes: Number(counts.bytes) || 0,
+      symbols,
+      edges,
+      references,
+      languages,
+      parseErrors: Number(counts.errs) || 0,
+      skipped: this.numMeta(h, 'skipped'),
+      truncated: meta('truncated') === '1',
+      dbBytes: this.dbBytes(h.root),
+      revision: h.revision,
+      syncing: false,
+      settings: this.getSettings(),
+      usage: this.readUsage(h),
+      recentActivity: this.readActivity(h),
+    };
+  }
+
+  /** 只读状态；不扫描目录、不创建索引库、不触发编译。 */
+  status(root: string, info: { workspaceId?: string; workspaceName?: string } = {}): CodeIndexStatus {
+    const canonical = this.canonical(root);
+    const empty: CodeIndexStatus = {
+      workspaceId: info.workspaceId || '',
+      workspaceName: info.workspaceName || '',
+      root: canonical,
+      indexed: false,
+      builtAt: null, updatedAt: null, lastSyncAt: null,
+      files: 0, lines: 0, bytes: 0, symbols: 0, edges: 0, references: 0,
+      languages: {}, parseErrors: 0, skipped: 0, truncated: false,
+      dbBytes: 0, revision: 0, syncing: false,
+      settings: this.getSettings(), usage: defaultUsage(), recentActivity: [],
+    };
+    const h = this.openHandle(canonical, false);
+    if (!h) return empty;
+    try {
+      return this.buildStatus(h, info);
+    } catch {
+      return empty;
+    }
+  }
+
+  // ───────────────────────────── 仓库地图 ─────────────────────────────
+
+  /** 自动注入用：受 enabled + autoInject 控制；索引不存在时按需首次构建。返回空串表示本次不注入。 */
+  repoMapForPrompt(root: string, maxTokensOverride?: number): string {
+    const settings = this.getSettings();
+    if (!settings.enabled || !settings.autoInject) return '';
+    try {
+      const h = this.ensure(root);
+      if (!this.meta(h, 'builtAt')) return '';
+      const tokens = clamp(maxTokensOverride ?? settings.maxMapTokens, 200, 4000);
+      return this.buildRepoMap(h, tokens, true);
+    } catch {
+      return '';
+    }
+  }
+
+  /** 构建并渲染预算内仓库地图（不自动注入时也可调用，用于预览/设置生效测试）；受 enabled 控制。 */
+  repoMap(root: string, maxTokens?: number, opts: { record?: boolean } = {}): string {
+    const settings = this.getSettings();
+    if (!settings.enabled) return '';
+    const h = this.ensure(root);
+    const tokens = clamp(maxTokens ?? settings.maxMapTokens, 200, 4000);
+    return this.buildRepoMap(h, tokens, opts.record === true);
+  }
+
+  private buildRepoMap(h: Handle, tokens: number, record: boolean): string {
+    const g = this.getGraph(h);
+    const text = renderRepoMap(g, tokens, this.meta(h, 'updatedAt') || null);
+    if (!text) return '';
+    if (record) {
+      const est = estimateTokens(text);
+      this.recordUsage(h.root, 'repoMap', {
+        repoMapTokens: est,
+        text: `向 Agent 注入仓库地图（约 ${est} tokens，${g.files.size} 个文件）`,
+      });
+    }
+    return text;
+  }
+
+  // ───────────────────────────── 图谱数据 ─────────────────────────────
+
+  private nodeOf(g: CompiledGraph, file: FileIndexData): CodeGraphNode {
+    return {
+      id: file.path,
+      path: file.path,
+      label: path.posix.basename(file.path),
+      dir: path.posix.dirname(file.path),
+      language: file.language,
+      lines: file.lines,
+      symbols: file.symbols.length,
+      imports: g.importOut.get(file.path)?.size || 0,
+      importedBy: g.importIn.get(file.path)?.size || 0,
+      score: g.scores.get(file.path) || 0,
+      topSymbols: topSymbols(file, 8).map((s) => ({ name: s.name, kind: s.kind, line: s.line, signature: s.signature })),
+    };
+  }
+
+  graph(root: string, opts: { workspaceId?: string; workspaceName?: string; limit?: number; focus?: string; depth?: number } = {}): CodeGraphData {
+    const h = this.ensure(root);
+    const g = this.getGraph(h);
+    const status = this.buildStatus(h, { workspaceId: opts.workspaceId, workspaceName: opts.workspaceName });
+    const limit = clamp(opts.limit ?? 80, 10, 200);
+    const depth = clamp(opts.depth ?? 1, 0, 2);
+    let focus: string | null = null;
+    let selected: string[] = [];
+    if (opts.focus) {
+      const resolved = this.resolveFileArg(h.root, g, opts.focus);
+      if (resolved) {
+        focus = resolved;
+        const seen = new Set<string>([focus]);
+        const ordered: string[] = [focus];
+        let frontier: string[] = [focus];
+        for (let d = 0; d < depth && ordered.length < limit; d++) {
+          const next: string[] = [];
+          for (const f of frontier) {
+            const neigh = new Set<string>([...(g.importOut.get(f) || []), ...(g.importIn.get(f) || [])]);
+            // 跨文件调用关系也作为邻接；按核心度排序选取。
+            for (const ce of g.callEdges) {
+              if (ce.from === f) neigh.add(ce.to);
+              else if (ce.to === f) neigh.add(ce.from);
+            }
+            const sorted = [...neigh].filter((x) => !seen.has(x) && g.files.has(x)).sort((a, b) => (g.scores.get(b) || 0) - (g.scores.get(a) || 0));
+            for (const n of sorted) {
+              if (ordered.length >= limit) break;
+              seen.add(n);
+              ordered.push(n);
+              next.push(n);
+            }
+          }
+          frontier = next;
+        }
+        selected = ordered;
+      }
+    }
+    if (!selected.length) {
+      selected = [...g.files.keys()].sort((a, b) => (g.ranking.get(b) || 0) - (g.ranking.get(a) || 0)).slice(0, limit);
+    }
+    const selectedSet = new Set(selected);
+    const nodes = selected.map((f) => g.files.get(f)).filter((f): f is FileIndexData => !!f).map((f) => this.nodeOf(g, f));
+    const edges = g.edges.filter((e) => selectedSet.has(e.from) && selectedSet.has(e.to)).slice(0, Math.max(120, limit * 4));
+    return {
+      status,
+      nodes,
+      edges,
+      totalFiles: g.files.size,
+      totalEdges: g.edges.length,
+      truncated: selectedSet.size < g.files.size || edges.length < g.edges.filter((e) => selectedSet.has(e.from) && selectedSet.has(e.to)).length,
+      focus,
+    };
+  }
+
+  // ───────────────────────────── 搜索 ─────────────────────────────
+
+  private readLines(root: string, rel: string, cache?: Map<string, string[] | null>): string[] | null {
+    if (cache && cache.has(rel)) return cache.get(rel)!;
+    let lines: string[] | null = null;
+    try {
+      const abs = path.resolve(root, rel);
+      const rootWithSep = root.endsWith(path.sep) ? root : root + path.sep;
+      if (abs === root || abs.startsWith(rootWithSep)) {
+        lines = fs.readFileSync(abs, 'utf8').split(/\r\n|\r|\n/);
+      }
+    } catch {
+      lines = null;
+    }
+    if (cache) {
+      if (cache.size > 250) cache.clear();
+      cache.set(rel, lines);
+    }
+    return lines;
+  }
+
+  private makeSymbolItem(sym: CodeSymbol, score: number): CodeSearchItem {
+    return {
+      file: sym.file,
+      line: sym.line,
+      text: sym.signature || sym.name,
+      kind: 'symbol',
+      symbol: {
+        name: sym.name, kind: sym.kind, line: sym.line, endLine: sym.endLine,
+        signature: sym.signature, exported: sym.exported, parent: sym.parent,
+      },
+      score: Math.round(score * 100) / 100,
+    };
+  }
+
+  private queryNeedles(query: string): string[] {
+    const unquoted = query.replace(/^["'`]+|["'`]+$/g, '').trim().toLowerCase();
+    const words = unquoted.match(/[A-Za-z0-9_$]+|[\u3400-\u9fff]+/g) || [];
+    return [...new Set(words)];
+  }
+
+  private searchSymbols(g: CompiledGraph, q: string, fileFilter: string, cap: number): { items: CodeSearchItem[]; total: number } {
+    const needle = q.toLowerCase();
+    const items: CodeSearchItem[] = [];
+    for (const list of g.byLowerName.values()) {
+      for (const sym of list) {
+        if (fileFilter && !sym.file.toLowerCase().includes(fileFilter)) continue;
+        const lower = sym.name.toLowerCase();
+        let score = 0;
+        if (lower === needle) score = 140;
+        else if (lower.startsWith(needle)) score = 102;
+        else if (lower.includes(needle)) score = 64;
+        else continue;
+        if (sym.exported) score += 6;
+        score += (g.scores.get(sym.file) || 0) * 0.12;
+        if (isTestPath(sym.file)) score -= 8;
+        if (sym.parent) score -= 1;
+        items.push(this.makeSymbolItem(sym, score));
+      }
+    }
+    items.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file) || a.line - b.line);
+    return { items: items.slice(0, cap), total: items.length };
+  }
+
+  private indexedTextSearch(
+    h: Handle, g: CompiledGraph, q: string, fileFilter: string, wantKind: boolean, lineCache: Map<string, string[] | null>,
+  ): { items: CodeSearchItem[]; truncated: boolean; capHit: boolean; matchedFiles: Set<string> } {
+    const unquoted = q.replace(/^["'`]+|["'`]+$/g, '').trim();
+    const needles = this.queryNeedles(q);
+    const matchedFiles = new Set<string>();
+    const items: CodeSearchItem[] = [];
+    if (!needles.length) return { items, truncated: false, capHit: false, matchedFiles };
+    const terms = codeTerms(unquoted).filter((t) => t.length >= 2).slice(0, 10);
+    let truncated = false;
+    let capHit = false;
+    const allowFile = (p: string) => !fileFilter || p.toLowerCase().includes(fileFilter);
+    const pushLine = (p: string, lineNo: number, raw: string, score: number) => {
+      const trimmed = raw.trim();
+      const isImport = /^(import\b|from\s+\S+\s+import\b|#include\b|using\s|require\b|require_relative\b|use\s|package\s)/.test(trimmed);
+      items.push({
+        file: p, line: lineNo, text: clipLine(trimmed, 240),
+        kind: isImport ? 'import' : 'text',
+        score: Math.round(score * 100) / 100,
+      });
+      matchedFiles.add(p);
+    };
+    const stmt = h.db.prepare('SELECT path, line FROM terms WHERE term >= ? AND term < ? LIMIT ?');
+    const upper = (prefix: string) => prefix + '\uffff';
+    if (terms.length) {
+      let cand: Set<string> | null = null;
+      for (const term of terms) {
+        const rows = stmt.all(term, upper(term), POSTINGS_LIMIT) as { path: string; line: number }[];
+        if (rows.length >= POSTINGS_LIMIT) truncated = true;
+        const set = new Set<string>();
+        for (const r of rows) set.add(`${r.path}\u0000${r.line}`);
+        if (cand === null) cand = set;
+        else {
+          const next = new Set<string>();
+          for (const k of cand) if (set.has(k)) next.add(k);
+          cand = next;
+        }
+        if (!cand.size) break;
+      }
+      if (cand && cand.size) {
+        const byPath = new Map<string, number[]>();
+        for (const key of cand) {
+          const idx = key.indexOf('\u0000');
+          const p = key.slice(0, idx);
+          if (!allowFile(p)) continue;
+          const ln = parseInt(key.slice(idx + 1), 10);
+          if (!Number.isFinite(ln)) continue;
+          let arr = byPath.get(p);
+          if (!arr) byPath.set(p, (arr = []));
+          arr.push(ln);
+        }
+        outer: for (const [p, linesNo] of byPath) {
+          const lines = this.readLines(h.root, p, lineCache);
+          if (!lines) continue;
+          linesNo.sort((a, b) => a - b);
+          for (const ln of linesNo) {
+            const raw = lines[ln - 1];
+            if (raw === undefined) continue;
+            const lower = raw.toLowerCase();
+            if (!needles.every((n) => lower.includes(n))) continue;
+            const base = 24 + (g.scores.get(p) || 0) * 0.14 + (raw.toLowerCase().includes(unquoted.toLowerCase()) ? 2 : 0);
+            pushLine(p, ln, raw, base);
+            if (items.length >= MAX_TEXT_MATCHES + 1) {
+              truncated = true;
+              capHit = true;
+              break outer;
+            }
+          }
+        }
+      }
+    } else {
+      // 单字符/纯标点等无法进入词项索引：退化为按核心度扫描源码文件（仍在语料范围内，不离开工作区）。
+      const all = [...g.files.keys()].sort((a, b) => (g.scores.get(b) || 0) - (g.scores.get(a) || 0));
+      outer: for (const p of all) {
+        if (!allowFile(p)) continue;
+        const lines = this.readLines(h.root, p, lineCache);
+        if (!lines) continue;
+        for (let i = 0; i < lines.length; i++) {
+          const raw = lines[i];
+          if (!raw) continue;
+          const lower = raw.toLowerCase();
+          if (!needles.every((n) => lower.includes(n))) continue;
+          pushLine(p, i + 1, raw, 20 + (g.scores.get(p) || 0) * 0.1);
+          if (items.length >= MAX_TEXT_MATCHES + 1) {
+            truncated = true;
+            capHit = true;
+            break outer;
+          }
+        }
+      }
+    }
+    return { items, truncated, capHit, matchedFiles };
+  }
+
+  private searchRegex(
+    h: Handle, g: CompiledGraph, q: string, fileFilter: string, lineCache: Map<string, string[] | null>,
+  ): { items: CodeSearchItem[]; truncated: boolean; matchedFiles: Set<string> } {
+    let re: RegExp;
+    try {
+      re = new RegExp(q, 'i');
+    } catch (e: any) {
+      throw new Error(`无效的正则表达式：${e?.message || e}`);
+    }
+    const items: CodeSearchItem[] = [];
+    const matchedFiles = new Set<string>();
+    let truncated = false;
+    const all = [...g.files.keys()].sort((a, b) => (g.scores.get(b) || 0) - (g.scores.get(a) || 0));
+    outer: for (const p of all) {
+      if (fileFilter && !p.toLowerCase().includes(fileFilter)) continue;
+      const lines = this.readLines(h.root, p, lineCache);
+      if (!lines) continue;
+      for (let i = 0; i < lines.length; i++) {
+        const raw = lines[i];
+        if (!raw) continue;
+        re.lastIndex = 0;
+        if (!re.test(raw)) continue;
+        items.push({
+          file: p, line: i + 1, text: clipLine(raw.trim(), 240), kind: 'regex',
+          score: Math.round((28 + (g.scores.get(p) || 0) * 0.14) * 100) / 100,
+        });
+        matchedFiles.add(p);
+        if (items.length >= MAX_TEXT_MATCHES + 1) {
+          truncated = true;
+          items.pop();
+          break outer;
+        }
+      }
+    }
+    return { items, truncated, matchedFiles };
+  }
+
+  private pathMatches(g: CompiledGraph, q: string, fileFilter: string): CodeSearchItem[] {
+    const needle = q.replace(/^["'`]+|["'`]+$/g, '').trim().toLowerCase();
+    if (!needle || /\s/.test(needle) || needle.length < 2) return [];
+    const out: CodeSearchItem[] = [];
+    for (const p of g.files.keys()) {
+      if (fileFilter && !p.toLowerCase().includes(fileFilter)) continue;
+      const lower = p.toLowerCase();
+      const base = path.posix.basename(lower);
+      if (!(base.includes(needle) || (needle.includes('/') && lower.includes(needle)))) continue;
+      out.push({
+        file: p, line: 1, text: `路径匹配：${p}`, kind: 'path',
+        score: Math.round((44 + (g.scores.get(p) || 0) * 0.1) * 100) / 100,
+      });
+    }
+    out.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
+    return out.slice(0, 3);
+  }
+
+  search(root: string, query: string, opts: CodeSearchOptions = {}): CodeSearchResult {
+    const t0 = Date.now();
+    const q = String(query ?? '').trim();
+    if (!q) throw new Error('query 不能为空');
+    if (q.length > 240) throw new Error('query 过长（最多 240 字符）');
+    const rawMode = (opts.mode || 'auto') as SearchMode;
+    if (!['auto', 'symbol', 'text', 'regex'].includes(rawMode)) throw new Error(`不支持的搜索模式：${rawMode}`);
+    const limit = clamp(opts.limit ?? DEFAULT_LIMIT, 1, MAX_LIMIT);
+    const fileFilter = normalizeFilter(opts.file);
+    const h = this.ensure(root);
+    const g = this.getGraph(h);
+    const lineCache = new Map<string, string[] | null>();
+    let truncated = false;
+    let merged: CodeSearchItem[] = [];
+    const matchedFiles = new Set<string>();
+
+    if (rawMode === 'symbol') {
+      const res = this.searchSymbols(g, q, fileFilter, 1000);
+      merged = res.items;
+      truncated = res.total > merged.length;
+      for (const it of merged) matchedFiles.add(it.file);
+    } else if (rawMode === 'text') {
+      const res = this.indexedTextSearch(h, g, q, fileFilter, true, lineCache);
+      merged = res.items;
+      truncated = res.truncated;
+      for (const f of res.matchedFiles) matchedFiles.add(f);
+      for (const p of this.pathMatches(g, q, fileFilter)) {
+        merged.push(p);
+        matchedFiles.add(p.file);
+      }
+    } else if (rawMode === 'regex') {
+      const res = this.searchRegex(h, g, q, fileFilter, lineCache);
+      merged = res.items;
+      truncated = res.truncated;
+      for (const f of res.matchedFiles) matchedFiles.add(f);
+    } else {
+      // auto：符号 + 文本 + 路径匹配，融合排序并按文件:行去重（符号优先）。
+      const symRes = this.searchSymbols(g, q, fileFilter, 1000);
+      const textRes = this.indexedTextSearch(h, g, q, fileFilter, true, lineCache);
+      truncated = symRes.total > symRes.items.length || textRes.truncated;
+      const byLoc = new Map<string, CodeSearchItem>();
+      for (const it of textRes.items) {
+        byLoc.set(`${it.file}\u0000${it.line}`, it);
+        matchedFiles.add(it.file);
+      }
+      for (const it of symRes.items) {
+        const key = `${it.file}\u0000${it.line}`;
+        const prev = byLoc.get(key);
+        if (!prev || it.score >= prev.score || prev.kind !== 'symbol') byLoc.set(key, it);
+        matchedFiles.add(it.file);
+      }
+      for (const p of this.pathMatches(g, q, fileFilter)) {
+        const key = `${p.file}\u0000${p.line}`;
+        if (!byLoc.has(key)) byLoc.set(key, p);
+        matchedFiles.add(p.file);
+      }
+      merged = [...byLoc.values()];
+    }
+
+    merged.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file) || a.line - b.line);
+    const total = merged.length;
+    const sliced = merged.slice(0, limit);
+    if (total > sliced.length) truncated = true;
+    const result: CodeSearchResult = {
+      workspaceId: opts.workspaceId || '',
+      query: q,
+      mode: rawMode === 'auto' ? 'text' : rawMode,
+      tookMs: Math.max(0, Date.now() - t0),
+      total,
+      results: sliced,
+      truncated,
+    };
+    if (opts.record) {
+      const rendered = renderSearchResult(result);
+      let baselineBytes = 0;
+      for (const f of matchedFiles) baselineBytes += g.files.get(f)?.bytes || 0;
+      const savedChars = Math.max(0, baselineBytes - rendered.length);
+      this.recordUsage(root, 'search', {
+        savedChars,
+        text: `代码搜索「${clipLine(q, 48)}」· ${total} 条命中（展示 ${sliced.length}）· 估算省约 ${usageTokens(savedChars)} tokens`,
+        baselineFiles: matchedFiles.size,
+      });
+    }
+    return result;
+  }
+
+  // ───────────────────────────── 引用与影响面 ─────────────────────────────
+
+  private lookupSymbols(g: CompiledGraph, symbol: string): CodeSymbol[] {
+    const s = symbol.trim();
+    const exact = g.byName.get(s);
+    if (exact && exact.length) return exact;
+    if (s.includes('.')) {
+      const idx = s.lastIndexOf('.');
+      const parent = s.slice(0, idx);
+      const name = s.slice(idx + 1);
+      const arr = g.byName.get(name) || [];
+      const filtered = arr.filter((x) => x.parent === parent || x.parent?.endsWith(`.${parent}`) || `${x.parent}.${x.name}` === s);
+      if (filtered.length) return filtered;
+    }
+    const low = g.byLowerName.get(s.toLowerCase());
+    return low && low.length ? low : [];
+  }
+
+  private resolveFileArg(root: string, g: CompiledGraph, fileArg: string): string | null {
+    let rel = String(fileArg || '').trim();
+    if (!rel) return null;
+    if (path.isAbsolute(rel)) {
+      const abs = path.resolve(rel);
+      const r = path.relative(root, abs);
+      if (r.startsWith('..') || path.isAbsolute(r)) return null;
+      rel = r;
+    }
+    rel = normalizeRelPath(rel);
+    if (!rel || rel.startsWith('..')) return null;
+    if (g.files.has(rel)) return rel;
+    const lower = rel.toLowerCase();
+    const exactLower = [...g.files.keys()].filter((k) => k.toLowerCase() === lower);
+    if (exactLower.length === 1) return exactLower[0];
+    const suffix = [...g.files.keys()].filter((k) => k.toLowerCase().endsWith('/' + lower));
+    if (suffix.length === 1) return suffix[0];
+    // 省略扩展名时，只有唯一命中才解析（例如 src/app → src/app.ts）；同名多语言文件不猜测。
+    if (!SUPPORTED_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
+      const withExt: string[] = [];
+      for (const ext of SUPPORTED_EXTENSIONS) {
+        const candidate = lower + ext;
+        for (const k of g.files.keys()) {
+          const kl = k.toLowerCase();
+          if (kl === candidate || kl.endsWith('/' + candidate)) withExt.push(k);
+        }
+      }
+      const unique = [...new Set(withExt)];
+      if (unique.length === 1) return unique[0];
+    }
+    return null;
+  }
+
+  private sortTargets(g: CompiledGraph, targets: CodeSymbol[]): CodeSymbol[] {
+    const seen = new Set<string>();
+    const uniq: CodeSymbol[] = [];
+    for (const t of targets) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      uniq.push(t);
+    }
+    return uniq.sort((a, b) =>
+      Number(b.exported) - Number(a.exported) ||
+      (g.scores.get(b.file) || 0) - (g.scores.get(a.file) || 0) ||
+      a.file.localeCompare(b.file) || a.line - b.line);
+  }
+
+  private collectReferenceHits(
+    g: CompiledGraph, targets: CodeSymbol[], root: string, lineCache: Map<string, string[] | null>,
+  ): { hits: CodeReferenceHit[]; callers: number; importers: number } {
+    interface RawHit {
+      file: string; line: number; kind: CodeReferenceHit['kind']; confidence: ReferenceConfidence; label: string;
+    }
+    const raw = new Map<string, RawHit>();
+    const confRank: Record<ReferenceConfidence, number> = { high: 3, medium: 2, low: 1 };
+    const put = (hit: RawHit) => {
+      const key = `${hit.file}\u0000${hit.line}`;
+      const prev = raw.get(key);
+      if (!prev) {
+        raw.set(key, hit);
+        return;
+      }
+      // 同一行同时是导入与词法引用时保留导入；一般不会发生。置信度取更高，调用/导入类型优先。
+      const preferKind = (a: RawHit['kind'], b: RawHit['kind']) => {
+        const rank: Record<RawHit['kind'], number> = { call: 4, import: 3, reexport: 2, reference: 1 };
+        return rank[a] >= rank[b] ? a : b;
+      };
+      if (confRank[hit.confidence] > confRank[prev.confidence]) {
+        prev.confidence = hit.confidence;
+        prev.label = hit.label;
+      }
+      prev.kind = preferKind(prev.kind, hit.kind);
+    };
+    const targetFiles = new Set(targets.map((t) => t.file));
+    const names = [...new Set(targets.map((t) => t.name))];
+    const defLinesByFile = new Map<string, Map<string, Set<number>>>();
+    for (const name of names) {
+      for (const sym of g.byName.get(name) || []) {
+        let byName = defLinesByFile.get(sym.file);
+        if (!byName) defLinesByFile.set(sym.file, (byName = new Map()));
+        let set = byName.get(name);
+        if (!set) byName.set(name, (set = new Set()));
+        set.add(sym.line);
+      }
+    }
+
+    // 别名与再导出追踪：把「import { foo as bar }」「import baz from './default'」以及经过 barrel
+    // (`export { foo as bar } from` / `export * from`) 的本地绑定，映射回原符号在消费者文件中的使用。
+    // 只沿真实 import/reexport 边传播（不是同名猜测），最多 12 层、64 个状态，避免循环与爆炸。
+    const aliasBindings = new Map<string, Map<string, { label: string; kind: 'named' | 'default' }>>();
+    for (const target of targets) {
+      if (!target.exported) continue;
+      // 带 default 修饰的具名声明只以 default 导出名对外可见；未命名的默认导出以符号名 'default' 表示。
+      const initialNames = (target.isDefault && target.name !== 'default') ? ['default'] : [target.name];
+      const queue: { file: string; exported: string; depth: number }[] = initialNames.map((exported) => ({
+        file: target.file,
+        exported,
+        depth: 0,
+      }));
+      const visited = new Set<string>();
+      while (queue.length) {
+        const state = queue.shift()!;
+        const stateKey = `${state.file}\u0000${state.exported}`;
+        if (visited.has(stateKey)) continue;
+        visited.add(stateKey);
+        if (state.depth > 12 || visited.size > 64) continue;
+        for (const imp of g.importers.get(state.file) || []) {
+          if (imp.from === target.file && state.file === target.file && state.depth === 0) {
+            // 直接从定义文件导入的声明行由下方 importer 循环负责；这里只处理绑定。
+          }
+          if (imp.reexport) {
+            if (!imp.names.length) {
+              // export * from：所有具名导出原样穿透到 barrel；按 ES 语义不穿透 default。
+              if (state.exported === 'default') continue;
+              if (state.file !== target.file) {
+                put({ file: imp.from, line: imp.line, kind: 'reexport', confidence: 'high', label: '经再导出' });
+              }
+              queue.push({ file: imp.from, exported: state.exported, depth: state.depth + 1 });
+              continue;
+            }
+            for (const b of imp.names) {
+              if (b.kind === 'namespace') continue;
+              const imported = b.kind === 'default' ? 'default' : b.imported;
+              if (imported !== state.exported) continue;
+              if (b.local !== state.exported || state.file !== target.file) {
+                const label = state.file === target.file && state.depth === 0 ? '再导出' : '经再导出';
+                put({ file: imp.from, line: imp.line, kind: 'reexport', confidence: 'high', label });
+              }
+              queue.push({ file: imp.from, exported: b.local, depth: state.depth + 1 });
+            }
+            continue;
+          }
+          for (const b of imp.names) {
+            if (b.kind === 'namespace') continue;
+            const imported = b.kind === 'default' ? 'default' : b.imported;
+            if (imported !== state.exported) continue;
+            const label = state.file !== target.file
+              ? '经再导出导入'
+              : state.exported !== target.name
+                ? '经默认导出导入'
+                : b.local !== target.name
+                  ? '经导入别名'
+                  : '经导入';
+            let inFile = aliasBindings.get(imp.from);
+            if (!inFile) aliasBindings.set(imp.from, (inFile = new Map()));
+            const prev = inFile.get(b.local);
+            // 同一文件同时存在同名/别名绑定时保留更短、信息更少歧义的标签。
+            if (!prev) inFile.set(b.local, { label, kind: b.kind === 'default' ? 'default' : 'named' });
+            if (state.file !== target.file) {
+              put({ file: imp.from, line: imp.line, kind: 'import', confidence: 'high', label: '经再导出导入' });
+            }
+          }
+        }
+      }
+    }
+    for (const [file, bindings] of aliasBindings) {
+      const data = g.files.get(file);
+      if (!data) continue;
+      for (const [local, meta] of bindings) {
+        const leaves = new Set([...(data.calls[local] || []), ...(data.refs[local] || [])]);
+        if (!leaves.size) continue;
+        for (const line of leaves) {
+          put({
+            file,
+            line,
+            kind: (data.calls[local] || []).includes(line) ? 'call' : 'reference',
+            confidence: 'high',
+            label: meta.label,
+          });
+        }
+      }
+    }
+
+    // 词法引用（调用点优先），并基于同文件 / 本地 import 给置信度。
+    for (const data of g.files.values()) {
+      const importsToTarget = (g.localImports.get(data.path) || []).some((imp) => targetFiles.has(imp.to));
+      for (const name of names) {
+        const callsSet = new Set(data.calls[name] || []);
+        const union = new Set<number>([...(data.refs[name] || []), ...(data.calls[name] || [])]);
+        if (!union.size) continue;
+        const defLines = defLinesByFile.get(data.path)?.get(name);
+        const inTargetFile = targetFiles.has(data.path);
+        for (const line of union) {
+          if (defLines && defLines.has(line)) continue;
+          const isCall = callsSet.has(line);
+          const high = inTargetFile || importsToTarget;
+          put({
+            file: data.path, line,
+            kind: isCall ? 'call' : 'reference',
+            confidence: high ? 'high' : 'low',
+            label: inTargetFile ? '同文件' : importsToTarget ? '经导入' : '同名',
+          });
+        }
+      }
+    }
+
+    // 导入/再导出声明（词法引用通常不包含 import 行）。
+    for (const target of targets) {
+      if (!target.exported) continue;
+      for (const imp of g.importers.get(target.file) || []) {
+        if (imp.from === target.file) continue;
+        let strong = false;
+        let weak = false;
+        let kind: CodeReferenceHit['kind'] = imp.reexport ? 'reexport' : 'import';
+        let label = imp.reexport ? '再导出' : '导入';
+        for (const b of imp.names) {
+          if (imp.reexport) {
+            if (!imp.names.length) {
+              // export * from 只覆盖具名导出，不包含 default。
+              if (target.name === 'default' || target.isDefault) continue;
+              strong = true; break;
+            }
+            if (b.kind === 'namespace' && b.imported === '*') { strong = true; break; }
+            const wanted = b.imported === '*' ? target.name : b.imported;
+            if (wanted === target.name || (wanted === 'default' && (target.isDefault || target.name === 'default'))) { strong = true; break; }
+          } else if (b.kind === 'named' && b.imported === target.name) {
+            strong = true; break;
+          } else if (b.kind === 'default' && (target.isDefault || target.name === 'default')) {
+            strong = true; break;
+          } else if (b.kind === 'namespace') {
+            weak = true;
+          }
+        }
+        if (!imp.names.length && !imp.reexport) {
+          // 副作用导入 `import './mod'` 并不引用具体符号；不登记。
+        }
+        if (strong) {
+          put({ file: imp.from, line: imp.line, kind, confidence: 'high', label });
+        } else if (weak) {
+          put({ file: imp.from, line: imp.line, kind, confidence: 'low', label: '命名空间导入' });
+        }
+      }
+    }
+
+    const ordered = [...raw.values()].sort((a, b) =>
+      confRank[b.confidence] - confRank[a.confidence] ||
+      (g.scores.get(b.file) || 0) - (g.scores.get(a.file) || 0) ||
+      a.file.localeCompare(b.file) || a.line - b.line);
+    const hits: CodeReferenceHit[] = [];
+    for (const h of ordered) {
+      const lines = this.readLines(root, h.file, lineCache);
+      const text = lines ? clipLine(lines[h.line - 1] || '', 180) : '';
+      hits.push({ ...h, text });
+    }
+    const callers = hits.filter((h) => h.kind === 'call').length;
+    const importers = hits.filter((h) => h.kind === 'import' || h.kind === 'reexport').length;
+    return { hits, callers, importers };
+  }
+
+  references(root: string, symbol: string, opts: CodeReferenceOptions = {}): CodeReferencesResult {
+    const t0 = Date.now();
+    const sym = String(symbol ?? '').trim();
+    if (!sym) throw new Error('symbol 不能为空');
+    if (sym.length > 160) throw new Error('symbol 过长（最多 160 字符）');
+    const limit = clamp(opts.limit ?? 40, 1, MAX_REF_LIMIT);
+    const fileFilter = normalizeFilter(opts.file);
+    const h = this.ensure(root);
+    const g = this.getGraph(h);
+    const lineCache = new Map<string, string[] | null>();
+    let targets = this.lookupSymbols(g, sym);
+    if (fileFilter) {
+      targets = targets.filter((t) => t.file.toLowerCase() === fileFilter || t.file.toLowerCase().endsWith('/' + fileFilter) || t.file.toLowerCase().includes(fileFilter));
+    }
+    targets = this.sortTargets(g, targets);
+    const definitionTotal = targets.length;
+    const processed = targets.slice(0, 8);
+    const collected = this.collectReferenceHits(g, processed, h.root, lineCache);
+    const baseFiles = new Set<string>();
+    for (const t of processed) baseFiles.add(t.file);
+    for (const hit of collected.hits) baseFiles.add(hit.file);
+    let baselineBytes = 0;
+    for (const f of baseFiles) baselineBytes += g.files.get(f)?.bytes || 0;
+    const result: CodeReferencesResult = {
+      workspaceId: opts.workspaceId || '',
+      symbol: sym,
+      fileFilter: fileFilter || undefined,
+      definitions: processed,
+      definitionTotal,
+      hits: collected.hits.slice(0, limit),
+      totalHits: collected.hits.length,
+      callers: collected.callers,
+      importers: collected.importers,
+      truncated: collected.hits.length > limit || definitionTotal > processed.length,
+      tookMs: Math.max(0, Date.now() - t0),
+      baselineFiles: baseFiles.size,
+      baselineBytes,
+      savedChars: 0,
+    };
+    const rendered = renderReferences(result);
+    result.savedChars = Math.max(0, baselineBytes - rendered.length);
+    if (opts.record) {
+      this.recordUsage(root, 'references', {
+        savedChars: result.savedChars,
+        text: `引用与影响面「${clipLine(sym, 48)}」· ${result.definitionTotal} 个定义 · ${result.totalHits} 处引用 · 估算省约 ${usageTokens(result.savedChars)} tokens`,
+        baselineFiles: result.baselineFiles,
+      });
+    }
+    return result;
+  }
+
+  // ───────────────────────────── 上下文 ─────────────────────────────
+
+  private neighborFiles(g: CompiledGraph, file: string, depth: number, cap = 12): { ordered: string[]; depthOf: Map<string, number> } {
+    const ordered: string[] = [];
+    const depthOf = new Map<string, number>();
+    const seen = new Set<string>([file]);
+    let frontier = [file];
+    for (let d = 1; d <= depth && ordered.length < cap; d++) {
+      const next: string[] = [];
+      for (const f of frontier) {
+        const neigh = new Set<string>([...(g.importOut.get(f) || []), ...(g.importIn.get(f) || [])]);
+        for (const ce of g.callEdges) {
+          if (ce.from === f) neigh.add(ce.to);
+          else if (ce.to === f) neigh.add(ce.from);
+        }
+        const sorted = [...neigh].filter((x) => !seen.has(x) && g.files.has(x)).sort((a, b) => (g.scores.get(b) || 0) - (g.scores.get(a) || 0));
+        for (const n of sorted) {
+          if (ordered.length >= cap) break;
+          seen.add(n);
+          ordered.push(n);
+          depthOf.set(n, d);
+          next.push(n);
+        }
+      }
+      frontier = next;
+      if (!frontier.length) break;
+    }
+    return { ordered, depthOf };
+  }
+
+  private callEdgesForRange(g: CompiledGraph, file: string, fromLine: number, toLine: number): CallEdge[] {
+    return g.callEdges.filter((ce) => ce.from === file && ce.line >= fromLine && ce.line <= toLine);
+  }
+
+  codeContext(root: string, fileArg: string, opts: CodeContextOptions = {}): string {
+    const h = this.ensure(root);
+    const g = this.getGraph(h);
+    const resolved = this.resolveFileArg(h.root, g, fileArg);
+    if (!resolved) {
+      const rough = path.posix.basename(String(fileArg || ''));
+      const near = [...g.files.keys()].filter((k) => k.includes(rough)).slice(0, 5);
+      throw new Error(`文件不在代码索引中：${fileArg}${near.length ? `。相近路径：${near.join('、')}` : ''}。可先 code_search 或同步索引。`);
+    }
+    const file = g.files.get(resolved)!;
+    const lineCache = new Map<string, string[] | null>();
+    const lines = this.readLines(h.root, resolved, lineCache);
+    if (!lines) throw new Error(`文件读取失败（可能已删除）：${resolved}。请先同步或重建索引。`);
+    const depth = clamp(opts.depth ?? 1, 0, 2);
+    const consultedFiles = new Set<string>([resolved]);
+    let budgetLeft = MAX_CONTEXT_CHARS;
+    let truncated = false;
+    const out: string[] = [];
+    const push = (text: string, reserve = 0): boolean => {
+      if (budgetLeft <= reserve) return false;
+      const room = budgetLeft - reserve;
+      if (text.length > room) {
+        out.push(text.slice(0, Math.max(0, room - 28)) + '\n…内容已按上下文预算截断。');
+        budgetLeft = 0;
+        truncated = true;
+        return false;
+      }
+      out.push(text);
+      budgetLeft -= text.length;
+      return true;
+    };
+
+    // 1. 文件头
+    push(`## 代码上下文：${resolved}\n语言 ${file.language} · ${file.lines} 行 · ${file.bytes} 字节${file.summary ? ` · 摘要：${file.summary}` : ''}\n`, 120);
+
+    let focusSymbols: CodeSymbol[] = [];
+    let focusLabel: CodeSymbol | null = null;
+    if (opts.symbol) {
+      const symName = String(opts.symbol).trim();
+      if (!symName) throw new Error('symbol 不能为空');
+      const local: CodeSymbol[] = [];
+      for (const s of file.symbols) {
+        if (s.name === symName || (s.parent && `${s.parent}.${s.name}` === symName)) local.push(s);
+      }
+      let matches = local;
+      if (!matches.length) matches = file.symbols.filter((s) => s.name.toLowerCase() === symName.toLowerCase());
+      if (!matches.length) matches = file.symbols.filter((s) => s.name.toLowerCase().includes(symName.toLowerCase()));
+      if (!matches.length) {
+        const names = file.symbols.slice(0, 12).map((s) => `${s.parent ? `${s.parent}.` : ''}${s.name}`).join('、');
+        throw new Error(`文件 ${resolved} 中未找到符号「${symName}」${names ? `。已有符号：${names}` : ''}`);
+      }
+      matches = matches.sort((a, b) => Number(b.exported) - Number(a.exported) || a.line - b.line);
+      focusLabel = matches[0];
+      focusSymbols = [focusLabel];
+      const sym = focusLabel!;
+      const parentPrefix = sym.parent ? `${sym.parent}.` : '';
+      push(`### 聚焦符号：${parentPrefix}${sym.name}（${sym.kind}${sym.exported ? ' · 导出' : ''}）· L${sym.line}–L${sym.endLine}\n签名：\`${clipLine(sym.signature, 220)}\`\n`);
+      const start = Math.max(0, sym.line - 1);
+      const end = Math.min(lines.length - 1, Math.max(sym.line - 1, sym.endLine - 1));
+      const maxSourceLines = 70;
+      const sliceEnd = Math.min(end, start + maxSourceLines - 1);
+      const srcLines: string[] = [];
+      let srcChars = 0;
+      let cutByChars = false;
+      let actualEnd = start - 1;
+      for (let i = start; i <= sliceEnd; i++) {
+        const numbered = `${String(i + 1).padStart(4)}| ${lines[i] ?? ''}`;
+        if (srcChars + numbered.length + 1 > 4300) { cutByChars = true; break; }
+        srcLines.push(numbered);
+        srcChars += numbered.length + 1;
+        actualEnd = i;
+      }
+      const remaining = end - actualEnd;
+      const fence = '```';
+      const codeBlock = `${fence}${file.language}\n${srcLines.join('\n')}\n${fence}\n${remaining > 0 ? `… 该符号还有 ${remaining} 行未展开（定义到 L${sym.endLine}），可结合 read_file 读取 L${actualEnd + 2}–L${sym.endLine}。\n` : ''}`;
+      if (!push(codeBlock)) {
+        // 预算用尽也继续在末尾补提示（由最终截断处理）。
+      }
+    } else {
+      focusSymbols = file.symbols;
+    }
+
+    // 2. 文件大纲（始终给出，聚焦时先于关系；若预算紧张会被截断）
+    if (!focusLabel) {
+      const outline = this.renderOutline(file, 32);
+      push(`### 文件大纲（${file.symbols.length} 个符号）\n${outline || '（未抽取到符号）'}\n${file.symbols.length > 32 ? `…其余 ${file.symbols.length - 32} 个符号见 code_search 或聚焦具体符号。\n` : ''}\n`);
+    }
+
+    // 3. 聚焦符号的调用者 / 被调用者
+    if (focusLabel) {
+      const sym = focusLabel;
+      const collected = this.collectReferenceHits(g, [sym], h.root, lineCache);
+      for (const hit of collected.hits) consultedFiles.add(hit.file);
+      const highHits = collected.hits.filter((x) => x.confidence === 'high' && x.kind !== 'import' && x.kind !== 'reexport').slice(0, 8);
+      const lowCount = collected.hits.filter((x) => x.confidence === 'low').length;
+      if (highHits.length) {
+        const list = highHits.map((x) => `- ${x.file}:${x.line} · ${x.kind === 'call' ? '调用' : '引用'} · \`${clipLine(x.text, 120)}\``).join('\n');
+        push(`### 调用者（${highHits.length} 展示 / 共 ${collected.hits.filter((x) => x.kind !== 'import' && x.kind !== 'reexport').length} 处引用${lowCount ? `，另有 ${lowCount} 处同名参考` : ''}）\n${list}\n用 code_references 查看完整影响面。\n`);
+      } else {
+        push(`### 调用者\n未发现高置信静态引用${lowCount ? `（另有 ${lowCount} 处同名参考，可用 code_references 查看）` : ''}；可能仅被本文件引用、经反射/动态调用，或尚未被使用。\n`);
+      }
+      // 被调用者：该符号行范围内的调用点，借助图中的调用边解析目标。
+      const innerCalls = this.callEdgesForRange(g, resolved, sym.line, sym.endLine).filter((ce) => ce.name !== sym.name);
+      const seenCall = new Set<string>();
+      const callLines: string[] = [];
+      for (const ce of innerCalls) {
+        const k = `${ce.name}\u0000${ce.line}`;
+        if (seenCall.has(k)) continue;
+        seenCall.add(k);
+        const targetData = g.files.get(ce.to);
+        const targetDisplay = ce.to === resolved ? `本文件 :${ce.line}` : `${ce.to}:${ce.line}`;
+        void targetData;
+        callLines.push(`- L${ce.line} → \`${ce.name}\` → ${targetDisplay}${ce.to !== resolved ? `（${ce.confidence === 'high' ? '解析' : '同名推断'}）` : ''}`);
+        if (callLines.length >= 10) break;
+      }
+      const totalInner = new Set(innerCalls.map((ce) => `${ce.name}\u0000${ce.line}`)).size;
+      push(`### 被调用者\n${callLines.length ? callLines.join('\n') + (totalInner > callLines.length ? `\n…其余 ${totalInner - callLines.length} 处调用见 code_context 不带 symbol 或 code_search。` : '') : '（未解析到该范围内的静态调用点）'}\n`);
+    }
+
+    // 4. 文件大纲（聚焦时也给出其余符号简表）
+    if (focusLabel) {
+      const outline = this.renderOutline(file, 20);
+      push(`### 文件大纲（${file.symbols.length} 个符号）\n${outline || '（未抽取到符号）'}\n\n`);
+    }
+
+    // 5. 导入与外部依赖
+    const localImports = (g.localImports.get(resolved) || []).slice(0, 16);
+    const impLines = localImports.map((imp) => `- L${imp.line} \`${imp.source}\` → ${imp.to}${imp.names.length ? `（${imp.names.slice(0, 4).map((b) => b.imported === '*' ? `* as ${b.local}` : b.imported === b.local ? b.imported : `${b.imported} as ${b.local}`).join(', ')}）` : ''}`);
+    for (const imp of localImports) consultedFiles.add(imp.to);
+    push(`### 导入（${(g.localImports.get(resolved) || []).length} 条本地）\n${impLines.length ? impLines.join('\n') + ((g.localImports.get(resolved) || []).length > impLines.length ? `\n…其余 ${(g.localImports.get(resolved) || []).length - impLines.length} 条未展开` : '') : '无本地导入'}\n${(g.externalByFile.get(resolved) || []).length ? `外部依赖：${(g.externalByFile.get(resolved) || []).slice(0, 20).join(', ')}\n` : ''}`);
+
+    // 6. 被导入
+    const importers = g.importers.get(resolved) || [];
+    if (importers.length) {
+      const shown = importers.slice(0, 10).map((imp) => `- ${imp.from}:${imp.line}${imp.reexport ? '（再导出）' : ''}`);
+      for (const imp of importers) consultedFiles.add(imp.from);
+      push(`### 被导入（${importers.length} 处）\n${shown.join('\n')}${importers.length > shown.length ? `\n…其余 ${importers.length - shown.length} 处未展开` : ''}\n`);
+    }
+
+    // 7. 邻接文件大纲（按 depth）
+    const neigh = this.neighborFiles(g, resolved, depth, 10);
+    if (neigh.ordered.length) {
+      const blocks: string[] = [];
+      for (const nf of neigh.ordered) {
+        const nd = g.files.get(nf);
+        if (!nd) continue;
+        consultedFiles.add(nf);
+        const syms = topSymbols(nd, 4).map((s) => `${s.kind}${s.parent ? ` ${s.parent}.` : ' '}${s.name}:L${s.line}`);
+        const block = `- ${nf}（L${nd.lines}，深度 ${neigh.depthOf.get(nf)}）${syms.length ? `：${syms.join('；')}` : ''}`;
+        if (block.length > 420) break;
+        if (blocks.join('\n').length + block.length > 1600) break;
+        blocks.push(block);
+      }
+      push(`### 邻接文件（depth=${depth}，${neigh.ordered.length} 个）\n${blocks.join('\n')}\n`);
+    }
+
+    if (file.parseError) push(`> 该文件解析告警：${file.parseError}（已保留词法级索引）\n`);
+    let text = out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (truncated || text.length > MAX_CONTEXT_CHARS) {
+      text = text.slice(0, MAX_CONTEXT_CHARS);
+      if (!text.endsWith('。')) text += '\n…内容已按上下文预算截断；可指定 symbol 或缩小 depth。';
+    } else {
+      text += '\n\n> 以上由本地代码图谱生成；文件:行号可直接用于引用，高置信关系基于同文件/本地 import 词法解析，动态调用可能未覆盖。';
+    }
+    if (opts.record) {
+      let baselineBytes = 0;
+      for (const f of consultedFiles) baselineBytes += g.files.get(f)?.bytes || 0;
+      const savedChars = Math.max(0, baselineBytes - text.length);
+      this.recordUsage(root, 'context', {
+        savedChars,
+        text: `代码上下文 ${resolved}${focusLabel ? ` · ${focusLabel.name}` : ''} · 参考 ${consultedFiles.size} 个文件 · 估算省约 ${usageTokens(savedChars)} tokens`,
+        baselineFiles: consultedFiles.size,
+      });
+    }
+    return text;
+  }
+
+  private renderOutline(file: FileIndexData, limit: number): string {
+    const list = file.symbols.slice().sort((a, b) => a.line - b.line).slice(0, limit);
+    return list.map((s) => `${s.parent ? '  ' : ''}- L${s.line}${s.exported ? ' [导出]' : ''} ${s.kind}${s.parent ? ` ${s.parent}.` : ' '}${s.name} — ${clipLine(s.signature, 100)}`).join('\n');
+  }
+}
+
+// ───────────────────────────── 文本渲染（工具输出与节省估算共用） ─────────────────────────────
+
+export function renderSearchResult(result: CodeSearchResult): string {
+  const modeLabel = result.mode === 'symbol' ? '符号' : result.mode === 'regex' ? '正则' : '文本';
+  if (!result.results.length) {
+    return `代码搜索「${result.query}」（${modeLabel}，${result.tookMs}ms）：没有命中。\n可尝试更短的关键词、切换 mode（auto/symbol/text），或去掉 file 路径过滤；新文件请先同步索引。`;
+  }
+  const lines: string[] = [];
+  lines.push(`代码搜索「${result.query}」· ${modeLabel} · ${result.total} 条命中（展示 ${result.results.length}${result.truncated ? '，已截断' : ''}）· ${result.tookMs}ms`);
+  for (const it of result.results) {
+    const loc = `${it.file}:${it.line}`;
+    if (it.kind === 'symbol' && it.symbol) {
+      const parent = it.symbol.parent ? `${it.symbol.parent}.` : '';
+      lines.push(`- [符号 ${it.symbol.kind}${it.symbol.exported ? '·导出' : ''}] ${loc} · ${parent}${it.symbol.name}${it.symbol.signature && !it.symbol.signature.includes(it.symbol.name) ? ` — ${clipLine(it.text, 140)}` : ''}`);
+    } else if (it.kind === 'path') {
+      lines.push(`- [路径] ${it.file}`);
+    } else if (it.kind === 'import') {
+      lines.push(`- [导入] ${loc} · ${clipLine(it.text, 160)}`);
+    } else {
+      lines.push(`- [${it.kind === 'regex' ? '正则' : '文本'}] ${loc} · ${clipLine(it.text, 160)}`);
+    }
+  }
+  if (result.truncated) lines.push('…结果已截断：可加 file 过滤、换更具体的关键词，或提高 limit。');
+  return lines.join('\n');
+}
+
+export function renderReferences(result: CodeReferencesResult): string {
+  if (!result.definitions.length) {
+    return `代码图谱中未找到符号「${result.symbol}」${result.fileFilter ? `（路径过滤：${result.fileFilter}）` : ''}。\n可先用 code_search 搜索名称，或检查 file 过滤是否正确；新文件请先同步索引。`;
+  }
+  const lines: string[] = [];
+  lines.push(`引用与影响面：\`${result.symbol}\` · 定义 ${result.definitionTotal} 个${result.fileFilter ? `（路径过滤：${result.fileFilter}）` : ''} · 引用 ${result.totalHits} 处（展示 ${result.hits.length}）`);
+  lines.push('定义：');
+  for (const d of result.definitions.slice(0, 8)) {
+    lines.push(`- ${d.file}:${d.line} ${d.kind}${d.exported ? '（导出）' : ''} \`${clipLine(d.signature, 140)}\``);
+  }
+  if (result.definitionTotal > 8) lines.push(`- …其余 ${result.definitionTotal - 8} 个同名定义未展开；请用 file 或 Class.method 缩小范围。`);
+  if (result.hits.length) {
+    lines.push('引用：');
+    const confLabel: Record<ReferenceConfidence, string> = { high: '高', medium: '中', low: '同名' };
+    for (const h of result.hits) {
+      const kindLabel = h.kind === 'call' ? '调用' : h.kind === 'import' ? '导入' : h.kind === 'reexport' ? '再导出' : '引用';
+      const label = h.label ? `·${h.label}` : '';
+      lines.push(`- [${confLabel[h.confidence]}${label}] ${h.file}:${h.line} · ${kindLabel} · \`${clipLine(h.text, 130)}\``);
+    }
+  } else {
+    lines.push('未发现静态引用：可能尚未被调用/使用，或由反射、字符串拼接、动态 import 访问。');
+  }
+  if (result.truncated) lines.push(`…已截断（${result.totalHits} 处引用，展示 ${result.hits.length}）；可用 file 锁定定义或提高 limit（最大 100）。`);
+  lines.push('置信说明：高=同文件、经本地导入（含别名/默认导出）或再导出链的引用/调用；同名=全库同名词法出现，可能指向不同符号，请结合行内代码与导入判断。');
+  return lines.join('\n');
+}
+
+/** 供 API 层/测试快速检查支持的扩展名。 */
+export function supportedLanguages(): string[] {
+  return [...new Set(Object.values(LANGUAGE_BY_EXT))].sort();
+}
+
+export { MAX_FILE_BYTES, MAX_TOTAL_BYTES, MAX_FILES, SUPPORTED_EXTENSIONS };
+
+// 占位辅助：保持函数声明顺序可读；resultFiles 只是 files.length 的别名。
+function resultFiles(files: unknown[]): number {
+  return files.length;
+}

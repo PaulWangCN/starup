@@ -316,7 +316,7 @@ export function assessToolCall(
         risk: 'low',
       };
     }
-    const allowText = 'read_file、list_dir、grep_search、load_skill、memory_search、fetch_url';
+    const allowText = 'read_file、list_dir、grep_search、code_search、code_references、code_context、load_skill、memory_search、fetch_url';
     return {
       category: 'exec',
       effect: 'deny',
@@ -395,8 +395,15 @@ export function assessToolCall(
       risk: 'low',
     };
   }
-  if (toolName === 'read_file' || toolName === 'list_dir' || toolName === 'grep_search') {
-    const target = String(args.path ?? args.pattern ?? '');
+  if (
+    toolName === 'read_file' ||
+    toolName === 'list_dir' ||
+    toolName === 'grep_search' ||
+    toolName === 'code_search' ||
+    toolName === 'code_references' ||
+    toolName === 'code_context'
+  ) {
+    const target = String(args.path ?? args.pattern ?? args.query ?? args.symbol ?? args.file ?? '');
     return {
       category: 'read',
       effect: policy.read,
