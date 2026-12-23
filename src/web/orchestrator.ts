@@ -21,6 +21,7 @@ import {
   PhaseInfo,
   PlanStatus,
   StepStatus,
+  StepUsageView,
   PlanStep,
   SessionRow,
   TaskArtifact,
@@ -52,7 +53,14 @@ export interface WorkflowRunnerLike {
   onTaskRunSettled?: (taskId: string) => void;
   createWorkflowSession(
     taskRow: SessionRow,
-    opts: { agentId: unknown; title: unknown; description?: unknown; planStepId?: string | null }
+    opts: {
+      agentId: unknown;
+      title: unknown;
+      description?: unknown;
+      planStepId?: string | null;
+      modelConfigId?: string | null;
+      modelId?: string | null;
+    }
   ): Promise<SessionRow>;
   runWorkflowTurn(
     sessionId: string,
@@ -177,6 +185,26 @@ export class WorkflowOrchestrator {
     const agents = (board?.agentIds ?? [])
       .map((id) => this.store.getAgentRow(id))
       .filter((a): a is Agent => !!a);
+    const runs = this.store.listTaskRuns(taskId);
+    // 步骤级用量：步骤会话与其只读子代理会话都挂同一个 planStepId，按会话归属汇总每步费用。
+    const sessionStep = new Map<string, string>();
+    for (const s of this.store.listSessionRows('step')) {
+      if (s.parentTaskId === taskId && s.planStepId) sessionStep.set(s.id, s.planStepId);
+    }
+    for (const r of runs) {
+      if (r.stepId && r.sessionId) sessionStep.set(r.sessionId, r.stepId);
+    }
+    const stepUsage: Record<string, StepUsageView> = {};
+    for (const u of this.store.listUsageByTask(taskId)) {
+      const stepId = u.sessionId ? sessionStep.get(u.sessionId) : undefined;
+      if (!stepId) continue;
+      const agg = (stepUsage[stepId] ??= { calls: 0, totalTokens: 0, costUsd: 0, unpricedCalls: 0 });
+      agg.calls += 1;
+      agg.totalTokens += Math.max(0, Number(u.totalTokens) || 0);
+      const cost = Number(u.costUsd);
+      if (Number.isFinite(cost) && cost > 0) agg.costUsd += cost;
+      if (!u.priced) agg.unpricedCalls += 1;
+    }
     return {
       taskId,
       boardId: row.boardId,
@@ -188,10 +216,11 @@ export class WorkflowOrchestrator {
       stageIndex,
       plan,
       steps,
-      runs: this.store.listTaskRuns(taskId),
+      runs,
       artifacts: this.store.listTaskArtifacts(taskId),
       checkpoints: this.store.listTaskCheckpoints(taskId),
       agents,
+      stepUsage,
       budget: budgetStatus(this.store, row),
       ...(workflowSummary ?? {
         status: (plan?.status ?? 'idle') as WorkflowView['status'],
@@ -486,6 +515,8 @@ export class WorkflowOrchestrator {
         description: s.description,
         instruction: s.instruction,
         agentId: s.agentId,
+        modelConfigId: s.modelConfigId,
+        modelId: s.modelId,
         acceptance: s.acceptance,
       })),
       comment: `验收打回：${snippet(note, 300)}`,
@@ -714,6 +745,23 @@ export class WorkflowOrchestrator {
    * 编辑等待确认中的计划：可修改摘要与步骤（标题、执行说明、负责 Agent、验收标准）。
    * 每次编辑版本号递增，并写入 plan_revisions 快照，便于对比与追溯。
    */
+  /** 解析并校验步骤级模型覆盖：两项都空表示不覆盖；覆盖时供应商配置必须存在。 */
+  private parseStepModelOverride(
+    raw: any,
+    label: string
+  ): { modelConfigId: string | null; modelId: string | null } {
+    const modelConfigId = cleanText(raw?.modelConfigId, 120) || null;
+    const modelId = cleanText(raw?.modelId, 120) || null;
+    if (!modelConfigId && !modelId) return { modelConfigId: null, modelId: null };
+    if (!modelConfigId || !modelId) {
+      throw new BadRequestError(`${label}的步骤级模型覆盖不完整：必须同时选择模型配置与模型`);
+    }
+    if (!this.store.getProviderRecord(modelConfigId)) {
+      throw new BadRequestError(`${label}指定的模型配置不存在`);
+    }
+    return { modelConfigId, modelId };
+  }
+
   editPlan(taskId: string, body: any): WorkflowView {
     const row = this.requireTask(taskId);
     if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请等待本轮结束或先暂停');
@@ -758,6 +806,13 @@ export class WorkflowOrchestrator {
           .slice(0, 12)
           .map((x: string) => x.slice(0, 400));
         const prevStep = existing.find((s) => s.id === raw.id);
+        let modelConfigId = prevStep?.modelConfigId ?? null;
+        let modelId = prevStep?.modelId ?? null;
+        if (raw.modelConfigId !== undefined || raw.modelId !== undefined) {
+          const parsedModel = this.parseStepModelOverride(raw, `第 ${i + 1} 步`);
+          modelConfigId = parsedModel.modelConfigId;
+          modelId = parsedModel.modelId;
+        }
         return {
           id: prevStep ? prevStep.id : randomUUID(),
           taskId,
@@ -766,6 +821,8 @@ export class WorkflowOrchestrator {
           description,
           instruction,
           agentId,
+          modelConfigId,
+          modelId,
           dependsOn: [],
           acceptance,
           status: 'pending' as StepStatus,
@@ -821,6 +878,8 @@ export class WorkflowOrchestrator {
         description: s.description,
         instruction: s.instruction,
         agentId: s.agentId,
+        modelConfigId: s.modelConfigId,
+        modelId: s.modelId,
         acceptance: s.acceptance,
       })),
       comment: comment || '你修改了计划',
@@ -876,6 +935,8 @@ export class WorkflowOrchestrator {
         description: s.description,
         instruction: s.instruction,
         agentId: s.agentId,
+        modelConfigId: s.modelConfigId,
+        modelId: s.modelId,
         acceptance: s.acceptance,
       })),
       comment: note
@@ -1259,6 +1320,8 @@ export class WorkflowOrchestrator {
       description: string;
       instruction: string;
       agentId: string;
+      modelConfigId: string | null;
+      modelId: string | null;
       dependsIdx: number[];
       acceptance: string[];
     }> = [];
@@ -1300,7 +1363,8 @@ export class WorkflowOrchestrator {
         .filter(Boolean)
         .slice(0, 12)
         .map((x: string) => x.slice(0, 400));
-      parsed.push({ title, description, instruction, agentId, dependsIdx, acceptance });
+      const { modelConfigId, modelId } = this.parseStepModelOverride(s, `第 ${i + 1} 步`);
+      parsed.push({ title, description, instruction, agentId, modelConfigId, modelId, dependsIdx, acceptance });
     }
     // 依赖环检测（DFS 三色）
     const color = new Array<number>(parsed.length).fill(0);
@@ -1346,6 +1410,8 @@ export class WorkflowOrchestrator {
         description: p.description,
         instruction: p.instruction,
         agentId: p.agentId,
+        modelConfigId: p.modelConfigId,
+        modelId: p.modelId,
         dependsOn: p.dependsIdx.map((d) => ids[d]),
         acceptance: p.acceptance,
         status: 'pending',
@@ -1541,6 +1607,8 @@ export class WorkflowOrchestrator {
           title: `步骤 ${runningStep.seq} · ${runningStep.title}`,
           description: runningStep.description,
           planStepId: runningStep.id,
+          modelConfigId: runningStep.modelConfigId,
+          modelId: runningStep.modelId,
         });
       } catch (e) {
         this.store.updatePlanStep(stepId, { status: 'failed', error: errText(e), finishedAt: now() });

@@ -47,6 +47,7 @@ import {
   Workspace,
   WorktreeRecord,
 } from './types';
+import type { BrowserEvidence } from './browserEvidence';
 
 export interface StoredSessionContext {
   sessionId: string;
@@ -330,6 +331,8 @@ export class WebStore {
         description TEXT NOT NULL DEFAULT '',
         instruction TEXT NOT NULL DEFAULT '',
         agent_id TEXT NOT NULL,
+        model_config_id TEXT,
+        model_id TEXT,
         depends_on TEXT NOT NULL DEFAULT '[]',
         acceptance TEXT NOT NULL DEFAULT '[]',
         status TEXT NOT NULL DEFAULT 'pending',
@@ -526,6 +529,7 @@ export class WebStore {
         status TEXT NOT NULL DEFAULT 'queued',
         task_id TEXT,
         auto_approve_plan INTEGER NOT NULL DEFAULT 1,
+        ask_fallback TEXT NOT NULL DEFAULT 'inherit',
         error TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL,
         started_at INTEGER,
@@ -542,6 +546,21 @@ export class WebStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_acceptance_reports_task ON acceptance_reports(task_id, created_at);
+      CREATE TABLE IF NOT EXISTS browser_evidence (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        step_id TEXT,
+        url TEXT NOT NULL,
+        final_url TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        screenshot_file TEXT,
+        console_errors TEXT NOT NULL DEFAULT '[]',
+        network_failures TEXT NOT NULL DEFAULT '[]',
+        error TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_browser_evidence_task ON browser_evidence(task_id, created_at);
     `);
     // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
     const skillColumns = this.db.prepare('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
@@ -559,12 +578,18 @@ export class WebStore {
     this.ensureColumn('sessions', 'budget_max_cost_usd', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('sessions', 'budget_max_tokens', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('sessions', 'budget_max_wall_minutes', 'REAL NOT NULL DEFAULT 0');
+    // 2.6：夜航/无人值守权限守卫，每个夜航任务可单独选择 ask 的兜底动作。
+    this.ensureColumn('night_jobs', 'ask_fallback', "TEXT NOT NULL DEFAULT 'inherit'");
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_night_jobs_task ON night_jobs(task_id)');
     // 2.1：计划确认模式（旧看板默认 auto，保持原有自动执行行为）、验收与版本、计划评审与事件流表。
     this.ensureColumn('boards', 'plan_approval', "TEXT NOT NULL DEFAULT 'auto'");
     this.ensureColumn('task_plans', 'version', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureColumn('task_plans', 'approved_at', 'INTEGER');
     this.ensureColumn('task_plans', 'accepted_at', 'INTEGER');
     this.ensureColumn('task_plans', 'rework_count', 'INTEGER NOT NULL DEFAULT 0');
+    // 2.6：步骤级模型覆盖（为空时回退 Agent 绑定模型，再回退全局默认）。
+    this.ensureColumn('plan_steps', 'model_config_id', 'TEXT');
+    this.ensureColumn('plan_steps', 'model_id', 'TEXT');
     // 2.2：供应商协议（OpenAI 兼容 / Anthropic / Gemini / Ollama 原生）。
     this.ensureColumn('provider_configs', 'protocol', "TEXT NOT NULL DEFAULT 'openai'");
     this.ensureColumn('provider_configs', 'requires_api_key', 'INTEGER NOT NULL DEFAULT 1');
@@ -1264,6 +1289,8 @@ export class WebStore {
         this.db.prepare('DELETE FROM plan_revisions WHERE task_id = ?').run(id);
         this.db.prepare('DELETE FROM task_instructions WHERE task_id = ?').run(id);
         this.db.prepare('DELETE FROM approvals WHERE task_id = ? OR session_id = ?').run(id, id);
+        this.db.prepare('DELETE FROM browser_evidence WHERE task_id = ?').run(id);
+        this.db.prepare('DELETE FROM acceptance_reports WHERE task_id = ?').run(id);
       }
       this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(id);
       this.db.prepare('DELETE FROM task_status_history WHERE session_id = ?').run(id);
@@ -1533,6 +1560,8 @@ export class WebStore {
       description: row.description,
       instruction: row.instruction,
       agentId: row.agent_id,
+      modelConfigId: row.model_config_id ?? null,
+      modelId: row.model_id ?? null,
       dependsOn: parseJson<string[]>(row.depends_on, []),
       acceptance: parseJson<string[]>(row.acceptance, []),
       status: row.status as StepStatus,
@@ -1564,11 +1593,13 @@ export class WebStore {
   insertPlanStep(step: PlanStep): void {
     this.db
       .prepare(
-        `INSERT INTO plan_steps (id, task_id, seq, title, description, instruction, agent_id, depends_on, acceptance, status, attempts, output, error, session_id, started_at, finished_at, updated_at)
-         VALUES (@id, @taskId, @seq, @title, @description, @instruction, @agentId, @dependsOn, @acceptance, @status, @attempts, @output, @error, @sessionId, @startedAt, @finishedAt, @updatedAt)`
+        `INSERT INTO plan_steps (id, task_id, seq, title, description, instruction, agent_id, model_config_id, model_id, depends_on, acceptance, status, attempts, output, error, session_id, started_at, finished_at, updated_at)
+         VALUES (@id, @taskId, @seq, @title, @description, @instruction, @agentId, @modelConfigId, @modelId, @dependsOn, @acceptance, @status, @attempts, @output, @error, @sessionId, @startedAt, @finishedAt, @updatedAt)`
       )
       .run({
         ...step,
+        modelConfigId: step.modelConfigId ?? null,
+        modelId: step.modelId ?? null,
         dependsOn: JSON.stringify(step.dependsOn ?? []),
         acceptance: JSON.stringify(step.acceptance ?? []),
         output: step.output ?? null,
@@ -1586,11 +1617,14 @@ export class WebStore {
     this.db
       .prepare(
         `UPDATE plan_steps SET seq=@seq, title=@title, description=@description, instruction=@instruction, agent_id=@agentId,
+          model_config_id=@modelConfigId, model_id=@modelId,
           depends_on=@dependsOn, acceptance=@acceptance, status=@status, attempts=@attempts, output=@output, error=@error,
           session_id=@sessionId, started_at=@startedAt, finished_at=@finishedAt, updated_at=@updatedAt WHERE id=@id`
       )
       .run({
         ...next,
+        modelConfigId: next.modelConfigId ?? null,
+        modelId: next.modelId ?? null,
         dependsOn: JSON.stringify(next.dependsOn ?? []),
         acceptance: JSON.stringify(next.acceptance ?? []),
         output: next.output ?? null,
@@ -2397,6 +2431,7 @@ export class WebStore {
       taskPhase: null,
       taskPhaseLabel: null,
       autoApprovePlan: !!row.auto_approve_plan,
+      askFallback: row.ask_fallback === 'deny' || row.ask_fallback === 'allow' ? row.ask_fallback : 'inherit',
       error: row.error ?? '',
       createdAt: row.created_at,
       startedAt: row.started_at ?? null,
@@ -2414,11 +2449,21 @@ export class WebStore {
     return row ? this.nightJobRow(row) : null;
   }
 
+  /** 按任务查仍在进行中的夜航项（已终结的 completed/failed/cancelled 不算）。 */
+  getActiveNightJobByTaskId(taskId: string): NightJob | null {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM night_jobs WHERE task_id = ? AND status IN ('running', 'awaiting_plan', 'awaiting_acceptance') ORDER BY created_at DESC LIMIT 1"
+      )
+      .get(taskId) as any;
+    return row ? this.nightJobRow(row) : null;
+  }
+
   insertNightJob(job: NightJob): void {
     this.db
       .prepare(
-        `INSERT INTO night_jobs (id, title, prompt, workspace_id, agent_id, scheduled_for, status, task_id, auto_approve_plan, error, created_at, started_at, finished_at)
-         VALUES (@id, @title, @prompt, @workspaceId, @agentId, @scheduledFor, @status, @taskId, @autoApprovePlan, @error, @createdAt, @startedAt, @finishedAt)`
+        `INSERT INTO night_jobs (id, title, prompt, workspace_id, agent_id, scheduled_for, status, task_id, auto_approve_plan, ask_fallback, error, created_at, started_at, finished_at)
+         VALUES (@id, @title, @prompt, @workspaceId, @agentId, @scheduledFor, @status, @taskId, @autoApprovePlan, @askFallback, @error, @createdAt, @startedAt, @finishedAt)`
       )
       .run({
         id: job.id,
@@ -2430,6 +2475,7 @@ export class WebStore {
         status: job.status,
         taskId: job.taskId ?? null,
         autoApprovePlan: job.autoApprovePlan ? 1 : 0,
+        askFallback: job.askFallback ?? 'inherit',
         error: job.error ?? '',
         createdAt: job.createdAt,
         startedAt: job.startedAt ?? null,
@@ -2439,7 +2485,7 @@ export class WebStore {
 
   updateNightJob(
     id: string,
-    patch: Partial<Pick<NightJob, 'status' | 'taskId' | 'scheduledFor' | 'error' | 'startedAt' | 'finishedAt' | 'autoApprovePlan' | 'title' | 'prompt'>>
+    patch: Partial<Pick<NightJob, 'status' | 'taskId' | 'scheduledFor' | 'error' | 'startedAt' | 'finishedAt' | 'autoApprovePlan' | 'askFallback' | 'title' | 'prompt'>>
   ): NightJob | null {
     const cur = this.getNightJob(id);
     if (!cur) return null;
@@ -2447,7 +2493,7 @@ export class WebStore {
     this.db
       .prepare(
         `UPDATE night_jobs SET status=@status, task_id=@taskId, scheduled_for=@scheduledFor, error=@error,
-           started_at=@startedAt, finished_at=@finishedAt, auto_approve_plan=@autoApprovePlan, title=@title, prompt=@prompt WHERE id=@id`
+           started_at=@startedAt, finished_at=@finishedAt, auto_approve_plan=@autoApprovePlan, ask_fallback=@askFallback, title=@title, prompt=@prompt WHERE id=@id`
       )
       .run({
         id,
@@ -2458,6 +2504,7 @@ export class WebStore {
         startedAt: next.startedAt ?? null,
         finishedAt: next.finishedAt ?? null,
         autoApprovePlan: next.autoApprovePlan ? 1 : 0,
+        askFallback: next.askFallback ?? 'inherit',
         title: next.title,
         prompt: next.prompt,
       });
@@ -2500,6 +2547,59 @@ export class WebStore {
 
   deleteAcceptanceReports(taskId: string): void {
     this.db.prepare('DELETE FROM acceptance_reports WHERE task_id = ?').run(taskId);
+  }
+
+  // ------------------------------------------------------------------ 2.6 浏览器验收证据
+  insertBrowserEvidence(e: BrowserEvidence): void {
+    this.db
+      .prepare(
+        `INSERT INTO browser_evidence
+          (id, task_id, step_id, url, final_url, title, status, screenshot_file, console_errors, network_failures, error, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        e.id,
+        e.taskId,
+        e.stepId,
+        e.url,
+        e.finalUrl,
+        e.title,
+        e.status,
+        e.screenshotFile,
+        JSON.stringify(e.consoleErrors || []),
+        JSON.stringify(e.networkFailures || []),
+        e.error,
+        e.createdAt
+      );
+  }
+
+  private browserEvidenceRow(row: any): BrowserEvidence {
+    return {
+      id: row.id,
+      taskId: row.task_id,
+      stepId: row.step_id ?? null,
+      url: row.url,
+      finalUrl: row.final_url || row.url,
+      title: row.title || '',
+      status: row.status === 'passed' ? 'passed' : 'failed',
+      screenshotFile: row.screenshot_file ?? null,
+      consoleErrors: parseJson<string[]>(row.console_errors, []),
+      networkFailures: parseJson<BrowserEvidence['networkFailures']>(row.network_failures, []),
+      error: row.error ?? null,
+      createdAt: Number(row.created_at) || 0,
+    };
+  }
+
+  listBrowserEvidenceByTask(taskId: string): BrowserEvidence[] {
+    const rows = this.db
+      .prepare('SELECT * FROM browser_evidence WHERE task_id = ? ORDER BY created_at ASC')
+      .all(taskId) as any[];
+    return rows.map((r) => this.browserEvidenceRow(r));
+  }
+
+  getBrowserEvidence(id: string): BrowserEvidence | null {
+    const row = this.db.prepare('SELECT * FROM browser_evidence WHERE id = ?').get(id) as any;
+    return row ? this.browserEvidenceRow(row) : null;
   }
 }
 

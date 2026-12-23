@@ -43,7 +43,6 @@ import type {
   Skill,
   SkillScope,
   StopResponse,
-  TaskStatus,
   UsageSummary,
   WorkflowView,
   WorktreeRecord,
@@ -52,6 +51,7 @@ import type {
   WorkspaceDeleteResult,
   NightJob,
   NightJobInput,
+  NightGuardPolicy,
   NightReport,
   WorkspacePreflight,
   PrepareResult,
@@ -59,6 +59,8 @@ import type {
   AcceptanceReportShare,
   SelfIterationStatus,
   SelfIterationSuggestion,
+  CostReport,
+  AcceptanceBrowserEvidence,
 } from './types';
 
 const BASE = '/api';
@@ -318,6 +320,9 @@ export const api = {
   updateMemorySettings: (body: Partial<MemorySettings>) =>
     request<{ settings: MemorySettings }>('PUT', '/memory/settings', body),
   getUsage: (days = 30) => request<UsageSummary>('GET', `/usage?days=${days}`),
+  getCostReport: (days = 30) => request<CostReport>('GET', `/cost-report?days=${days}`),
+  costReportExportUrl: (days = 30, format: 'markdown' | 'csv' = 'markdown', redact = false) =>
+    `/api/cost-report?days=${days}&format=${format}${redact ? '&redact=1' : ''}`,
 
   // ---------- 看板（只读总览）与任务 ----------
   listBoards: () => request<{ boards: Board[] }>('GET', '/boards'),
@@ -412,6 +417,7 @@ export const api = {
     defaultWorkspaceId?: string;
     planApprovalDefault?: 'always' | 'auto';
     autonomyPolicy?: Partial<AutonomyPolicy>;
+    nightGuardPolicy?: NightGuardPolicy;
     utilityModelConfigId?: string;
     utilityModelId?: string;
   }) =>
@@ -427,6 +433,8 @@ export const api = {
   // ---------- 2.4 夜航队列 / 早报 ----------
   getNightShift: () => request<{ jobs: NightJob[]; report: NightReport }>('GET', '/night-shift'),
   createNightJob: (body: NightJobInput) => request<{ job: NightJob }>('POST', '/night-shift/jobs', body),
+  updateNightJob: (id: string, body: Partial<NightJobInput>) =>
+    request<{ job: NightJob }>('PATCH', `/night-shift/jobs/${enc(id)}`, body),
   runNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/run`, {}),
   approveNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/approve`, {}),
   cancelNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/cancel`, {}),
@@ -437,6 +445,15 @@ export const api = {
     request<AcceptanceReport>('GET', `/tasks/${enc(taskId)}/acceptance-report`),
   shareAcceptanceReport: (taskId: string) =>
     request<{ share: AcceptanceReportShare; report: AcceptanceReport }>('POST', `/tasks/${enc(taskId)}/acceptance-report/share`, {}),
+  captureBrowserEvidence: (
+    taskId: string,
+    body: { url: string; stepId?: string | null; waitMs?: number; fullPage?: boolean; timeoutMs?: number }
+  ) =>
+    request<{ evidence: AcceptanceBrowserEvidence; report: AcceptanceReport }>(
+      'POST',
+      `/tasks/${enc(taskId)}/acceptance-report/evidence`,
+      body
+    ),
 
   // ---------- 2.4 自迭代中心 ----------
   getSelfIteration: () => request<SelfIterationStatus>('GET', '/self-iteration'),

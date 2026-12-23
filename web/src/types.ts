@@ -358,6 +358,9 @@ export interface PlanStep {
   description: string;
   instruction: string;
   agentId: string;
+  /** 步骤级模型覆盖；两项都为空时回退到该步骤 Agent 的绑定模型，再回退全局默认。 */
+  modelConfigId: string | null;
+  modelId: string | null;
   dependsOn: string[];
   acceptance: string[];
   status: StepStatus;
@@ -457,12 +460,21 @@ export interface WorkflowView {
   artifacts: TaskArtifact[];
   checkpoints?: TaskCheckpoint[];
   agents: Agent[];
+  /** 每个步骤（含其只读子代理）累计的模型用量与费用。 */
+  stepUsage?: Record<string, StepUsageView>;
   /** 任务级成本 / Token / 执行时长护栏的实时用量。 */
   budget: TaskBudgetView;
   canStart: boolean;
   canPause: boolean;
   canRetry: boolean;
   canCancel: boolean;
+}
+
+export interface StepUsageView {
+  calls: number;
+  totalTokens: number;
+  costUsd: number;
+  unpricedCalls: number;
 }
 
 export interface TaskBudgetView {
@@ -790,6 +802,8 @@ export interface SettingsInfo {
     /** 2.1：动作级自主权限策略。 */
     autonomyPolicy?: AutonomyPolicy;
     policyCategories?: Array<{ key: PolicyCategory; label: string; description: string }>;
+    /** 2.6：夜航/无人值守权限守卫。 */
+    nightGuardPolicy?: NightGuardPolicy;
     /** 2.5：辅助模型（上下文压缩、记忆提炼、提交信息草稿）；未设置回退全局默认。 */
     utilityModelConfigId?: string;
     utilityModelId?: string;
@@ -939,6 +953,8 @@ export interface PlanRevision {
     description: string;
     instruction: string;
     agentId: string;
+    modelConfigId?: string | null;
+    modelId?: string | null;
     acceptance: string[];
   }>;
   comment: string;
@@ -957,6 +973,14 @@ export interface TaskInstruction {
 export type PolicyEffect = 'auto' | 'ask' | 'deny';
 export type PolicyCategory = 'read' | 'write' | 'exec' | 'network' | 'publish' | 'secrets' | 'delete';
 export type AutonomyPolicy = Record<PolicyCategory, PolicyEffect>;
+
+/** 夜航/无人值守守卫：基础策略为 ask 且未获会话授权时，自动拒绝还是自动放行。 */
+export type NightGuardAction = 'deny' | 'allow';
+export interface NightGuardPolicy {
+  onAsk: NightGuardAction;
+}
+/** 单个夜航任务的 ask 兜底：inherit 跟随全局守卫，其余覆盖全局。 */
+export type NightJobAskFallback = 'inherit' | 'deny' | 'allow';
 
 export type ApprovalDecision = 'approve_once' | 'approve_session' | 'deny';
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'cancelled' | 'expired';
@@ -1087,6 +1111,7 @@ export interface NightJob {
   taskPhase: string | null;
   taskPhaseLabel: string | null;
   autoApprovePlan: boolean;
+  askFallback: NightJobAskFallback;
   error: string;
   createdAt: number;
   startedAt: number | null;
@@ -1100,6 +1125,7 @@ export interface NightJobInput {
   agentId?: string | null;
   scheduledFor?: number | string;
   autoApprovePlan?: boolean;
+  askFallback?: NightJobAskFallback;
 }
 
 export interface NightReportGroup {
@@ -1175,6 +1201,24 @@ export interface PrepareResult {
   preflight: WorkspacePreflight;
 }
 
+export interface AcceptanceBrowserEvidence {
+  id: string;
+  taskId: string;
+  stepId: string | null;
+  stepSeq: number | null;
+  stepTitle: string | null;
+  url: string;
+  finalUrl: string;
+  title: string;
+  status: 'passed' | 'failed';
+  consoleErrors: string[];
+  networkFailures: Array<{ url: string; status?: number; error?: string; type?: string }>;
+  error: string | null;
+  createdAt: number;
+  /** 本机图片 API 地址；没有截图或采集失败时为 null。 */
+  screenshotUrl: string | null;
+}
+
 export interface AcceptanceReport {
   taskId: string;
   generatedAt: number;
@@ -1229,7 +1273,8 @@ export interface AcceptanceReport {
     failures: Array<{ title: string; detail: string; at: number }>;
     humanDecisions: Array<{ title: string; detail: string; at: number }>;
   };
-  usage: { calls: number; totalTokens: number; costUsd: number } | null;
+  usage: { calls: number; totalTokens: number; costUsd: number; unpricedCalls?: number } | null;
+  browserEvidence?: AcceptanceBrowserEvidence[];
   risks: string[];
   conclusion: string;
   contentHtml?: string;
@@ -1304,4 +1349,124 @@ export interface SelfIterationStatus {
     memories: number;
     enabledProviders: number;
   };
+}
+
+/** 2.6 成本归因报表（镜像 src/web/costReport.ts，均为只读聚合结果）。 */
+export interface CostReportBudget {
+  configured: boolean;
+  exceeded: boolean;
+  near: boolean;
+  reasons: string[];
+  warnings: string[];
+  maxCostUsd: number;
+  maxTokens: number;
+  maxWallMinutes: number;
+  spentCostUsd: number;
+  spentTokens: number;
+  spentMinutes: number;
+  calls: number;
+  unpricedCalls: number;
+  costRatio: number | null;
+  tokenRatio: number | null;
+  timeRatio: number | null;
+}
+
+export interface CostReportTaskRow {
+  taskId: string;
+  title: string;
+  phaseLabel: string;
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  pricedCalls: number;
+  unpricedCalls: number;
+  budget: CostReportBudget | null;
+}
+
+export interface CostReportAgentRow {
+  agentId: string | null;
+  name: string;
+  enabled: boolean;
+  calls: number;
+  totalTokens: number;
+  costUsd: number;
+  unpricedCalls: number;
+  taskCount: number;
+  costShare: number;
+}
+
+export interface CostReportModelRow {
+  provider: string;
+  model: string;
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  cachedTokens: number;
+  costUsd: number;
+  pricedCalls: number;
+  unpricedCalls: number;
+  cacheRate: number;
+  avgCostPer1kTokens: number;
+  costShare: number;
+}
+
+export interface CostReportSourceRow {
+  source: string;
+  calls: number;
+  totalTokens: number;
+  costUsd: number;
+  unpricedCalls: number;
+  costShare: number;
+}
+
+export interface CostReportDayRow {
+  day: string;
+  calls: number;
+  totalTokens: number;
+  costUsd: number;
+}
+
+export interface CostReportAlert {
+  kind: 'budget_exceeded' | 'budget_near' | 'unpriced' | 'untracked';
+  taskId: string | null;
+  title: string;
+  detail: string;
+}
+
+export interface CostReport {
+  days: number;
+  since: number;
+  generatedAt: number;
+  totals: {
+    calls: number;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    cachedTokens: number;
+    reasoningTokens: number;
+    costUsd: number;
+    pricedCalls: number;
+    unpricedCalls: number;
+    cacheRate: number;
+    taskCount: number;
+    agentCount: number;
+    trackedCalls: number;
+    untrackedCalls: number;
+    costTrackedUsd: number;
+    costUntrackedUsd: number;
+    avgCostPerTaskUsd: number;
+    avgCostPerCallUsd: number;
+    budgetExceededCount: number;
+    budgetNearCount: number;
+  };
+  byTask: CostReportTaskRow[];
+  byAgent: CostReportAgentRow[];
+  byModel: CostReportModelRow[];
+  bySource: CostReportSourceRow[];
+  byDay: CostReportDayRow[];
+  alerts: CostReportAlert[];
 }

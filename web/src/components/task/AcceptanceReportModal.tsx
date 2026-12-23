@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Camera,
   Check,
   Clock,
   Copy,
   ExternalLink,
   FileText,
+  Globe,
+  Play,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
@@ -42,6 +45,10 @@ export function AcceptanceReportModal({
   const [reload, setReload] = useState(0);
   const [sharing, setSharing] = useState(false);
   const [share, setShare] = useState<AcceptanceReportShare | null>(null);
+  const [captureOpen, setCaptureOpen] = useState(false);
+  const [browserUrl, setBrowserUrl] = useState('');
+  const [capturing, setCapturing] = useState(false);
+  const [captureError, setCaptureError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -94,6 +101,34 @@ export function AcceptanceReportModal({
       toast.success('已复制分享链接');
     } catch {
       toast.error('复制失败，请手动选择链接');
+    }
+  };
+
+  const captureEvidence = async () => {
+    const url = browserUrl.trim();
+    if (!url) {
+      setCaptureError('请输入要验收的页面地址（http:// 或 https://）');
+      return;
+    }
+    if (capturing) return;
+    setCapturing(true);
+    setCaptureError(null);
+    try {
+      const res = await api.captureBrowserEvidence(taskId, { url });
+      setReport(res.report);
+      setCaptureOpen(false);
+      setBrowserUrl('');
+      const ev = res.evidence;
+      if (ev.status === 'passed') {
+        toast.success('浏览器证据已采集：页面加载正常');
+      } else {
+        const issues = ev.error || `${ev.consoleErrors.length} 个控制台错误 · ${ev.networkFailures.length} 个网络失败`;
+        toast.error(`已保存浏览器证据，但发现问题：${issues}`);
+      }
+    } catch (e) {
+      setCaptureError(errMsg(e, '浏览器证据采集失败'));
+    } finally {
+      setCapturing(false);
     }
   };
 
@@ -257,6 +292,122 @@ export function AcceptanceReportModal({
               </section>
             )}
 
+            <section className="accept-report-section">
+              <div className="accept-report-browser-head">
+                <div>
+                  <h4><Camera size={14} /> 浏览器验收证据</h4>
+                  <p>
+                    {(report.browserEvidence?.length ?? 0) === 0
+                      ? '还没有浏览器验收证据。填一个可访问的页面地址，由本机无头浏览器实际打开并记录截图与控制台/网络问题。'
+                      : `共 ${report.browserEvidence!.length} 项 · ${report.browserEvidence!.filter((e) => e.status === 'passed').length} 项通过 · ${report.browserEvidence!.reduce((n, e) => n + e.consoleErrors.length + e.networkFailures.length, 0) + report.browserEvidence!.filter((e) => e.error).length} 个问题`}
+                  </p>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<Globe size={13} />}
+                  onClick={() => {
+                    setCaptureOpen((v) => !v);
+                    setCaptureError(null);
+                  }}
+                  disabled={capturing}
+                >
+                  {captureOpen ? '收起' : '采集页面证据'}
+                </Button>
+              </div>
+
+              {captureOpen && (
+                <div className="accept-report-capture">
+                  <label htmlFor="accept-report-browser-url">页面地址</label>
+                  <div className="accept-report-capture-row">
+                    <input
+                      id="accept-report-browser-url"
+                      className="input"
+                      value={browserUrl}
+                      onChange={(e) => setBrowserUrl(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void captureEvidence();
+                      }}
+                      placeholder="例如 http://127.0.0.1:3217/tasks"
+                      disabled={capturing}
+                    />
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={<Play size={13} />}
+                      loading={capturing}
+                      onClick={() => void captureEvidence()}
+                    >
+                      {capturing ? '正在打开页面…' : '开始采集'}
+                    </Button>
+                  </div>
+                  <small>
+                    仅支持 http/https 公网或本机地址；由本机 Chrome / Edge 无头模式访问，截图保存在 StarUp 数据目录，不写入代码仓库。若页面需要登录态可能无法覆盖，可在任务执行中调用 <code>capture_browser_evidence</code> 或在此人工核对。
+                  </small>
+                  {captureError && (
+                    <div className="accept-report-capture-error" role="alert">
+                      <AlertTriangle size={13} /> {captureError}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(report.browserEvidence?.length ?? 0) > 0 && (
+                <div className="accept-report-browser-list">
+                  {report.browserEvidence!.map((ev) => (
+                    <article key={ev.id} className={cx('accept-report-browser-card', ev.status === 'passed' ? 'is-pass' : 'is-fail')}>
+                      <div className="accept-report-browser-card-head">
+                        <div>
+                          <strong>
+                            {ev.title || ev.finalUrl || ev.url}
+                            <em className={cx('accept-report-browser-status', ev.status === 'passed' ? 'is-pass' : 'is-fail')}>
+                              {ev.status === 'passed' ? '通过' : '需关注'}
+                            </em>
+                          </strong>
+                          <span className="accept-report-browser-url">{ev.finalUrl || ev.url}</span>
+                        </div>
+                        <small>
+                          {fmtTime(ev.createdAt)}
+                          {ev.stepSeq !== null ? ` · 步骤 #${ev.stepSeq} ${ev.stepTitle ?? ''}` : ' · 任务级'}
+                        </small>
+                      </div>
+
+                      {(ev.consoleErrors.length > 0 || ev.networkFailures.length > 0 || ev.error) && (
+                        <div className="accept-report-browser-issues">
+                          {ev.error && (
+                            <div className="accept-report-browser-issue">
+                              <AlertTriangle size={12} /> 采集失败：{ev.error}
+                            </div>
+                          )}
+                          {ev.consoleErrors.map((c, i) => (
+                            <div className="accept-report-browser-issue" key={`c-${i}`}>
+                              <AlertTriangle size={12} /> {c}
+                            </div>
+                          ))}
+                          {ev.networkFailures.map((n, i) => (
+                            <div className="accept-report-browser-issue" key={`n-${i}`}>
+                              <AlertTriangle size={12} /> {n.status ? `HTTP ${n.status}` : n.error || '网络失败'} · {n.url}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {ev.screenshotUrl ? (
+                        <a className="accept-report-shot" href={ev.screenshotUrl} target="_blank" rel="noreferrer" title="在新标签页查看原图">
+                          <img loading="lazy" src={ev.screenshotUrl} alt={`浏览器验收截图：${ev.title || ev.url}`} />
+                          <span>查看原图</span>
+                        </a>
+                      ) : (
+                        <div className="accept-report-shot-empty">
+                          {ev.error ? '采集失败，未生成截图。' : '该证据没有截图。'}
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+
             {(report.changes.dirtyFiles.length > 0 || report.artifacts.length > 0 || report.checkpoints.length > 0 || report.events.failures.length > 0) && (
               <section className="accept-report-section">
                 <h4>交付证据</h4>
@@ -332,7 +483,7 @@ export function AcceptanceReportModal({
                   </a>
                 </div>
                 <p>
-                  只读页面是生成时的静态快照，不包含 API、密钥或数据库；关闭本弹窗后链接仍可访问。需要最新内容时重新生成分享链接。
+                  只读页面是生成时的静态快照，不包含 API、密钥或数据库；浏览器验收截图会内嵌进快照，请先确认画面不含敏感信息。关闭本弹窗后链接仍可访问，需要最新内容时重新生成分享链接。
                 </p>
               </div>
             )}

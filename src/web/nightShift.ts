@@ -9,6 +9,7 @@ import {
   ConflictError,
   NotFoundError,
   NightJob,
+  NightJobAskFallback,
   NightJobInput,
   NightJobStatus,
   NightReport,
@@ -16,6 +17,15 @@ import {
 } from './types';
 import { buildInbox } from './inbox';
 import { isFailurePause } from './taskPhase';
+import { normalizeAskFallback } from './policy';
+
+/** 夜航任务级 ask 兜底：缺省 inherit；非法取值直接 400，避免静默放宽。 */
+function parseAskFallback(input: Record<string, any>, fallback: NightJobAskFallback): NightJobAskFallback {
+  if (input.askFallback === undefined || input.askFallback === null || input.askFallback === '') return fallback;
+  const parsed = normalizeAskFallback(input.askFallback);
+  if (!parsed) throw new BadRequestError('askFallback 只能是 inherit、deny 或 allow');
+  return parsed;
+}
 
 export interface NightRunnerLike {
   createTask(body: any): Promise<{ task: { id: string }; runId: string | null }>;
@@ -142,6 +152,7 @@ export class NightShiftService {
     const now = Date.now();
     const scheduledFor = parseScheduleTime(input.scheduledFor, now);
     const autoApprovePlan = typeof input.autoApprovePlan === 'boolean' ? input.autoApprovePlan : true;
+    const askFallback = parseAskFallback(input, 'inherit');
     const job: NightJob = {
       id: `nj-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       title,
@@ -156,6 +167,7 @@ export class NightShiftService {
       taskPhase: null,
       taskPhaseLabel: null,
       autoApprovePlan,
+      askFallback,
       error: '',
       createdAt: now,
       startedAt: null,
@@ -174,6 +186,7 @@ export class NightShiftService {
     const patch: Partial<NightJob> = {};
     if (input.scheduledFor !== undefined) patch.scheduledFor = parseScheduleTime(input.scheduledFor, Date.now());
     if (typeof input.autoApprovePlan === 'boolean') patch.autoApprovePlan = input.autoApprovePlan;
+    if (input.askFallback !== undefined) patch.askFallback = parseAskFallback(input, cur.askFallback);
     if (typeof input.title === 'string' && input.title.trim()) patch.title = input.title.trim().slice(0, 120);
     if (typeof input.prompt === 'string' && input.prompt.trim()) patch.prompt = input.prompt.trim();
     const next = this.store.updateNightJob(id, patch);

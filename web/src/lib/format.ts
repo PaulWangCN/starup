@@ -1,5 +1,5 @@
 // 通用格式化 / 小工具
-import type { ProviderKind, TaskStatus } from '../types';
+import type { TaskStatus } from '../types';
 
 export function relativeTime(ts: number | null | undefined, now = Date.now()): string {
   if (!ts) return '—';

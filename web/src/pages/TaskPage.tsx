@@ -39,7 +39,9 @@ import {
   type ApprovalRequest,
   type GitFileDiff,
   type GitStatus,
+  type PlanStep,
   type PlanRevision,
+  type ProviderConfig,
   type Session,
   type TaskEvent,
   type TaskEventPhase,
@@ -147,6 +149,9 @@ function diffRevisions(prev: PlanRevision | null, curr: PlanRevision): RevisionC
     if (old.description !== s.description) changes.push({ kind: 'change', text: `步骤 ${i + 1} 描述已修改` });
     if (old.instruction !== s.instruction) changes.push({ kind: 'change', text: `步骤 ${i + 1} 执行说明已修改` });
     if (old.agentId !== s.agentId) changes.push({ kind: 'change', text: `步骤 ${i + 1} 执行者已更换` });
+    if ((old.modelConfigId ?? null) !== (s.modelConfigId ?? null) || (old.modelId ?? null) !== (s.modelId ?? null)) {
+      changes.push({ kind: 'change', text: `步骤 ${i + 1} 模型绑定已修改` });
+    }
     if (JSON.stringify(old.acceptance ?? []) !== JSON.stringify(s.acceptance ?? [])) {
       changes.push({ kind: 'change', text: `步骤 ${i + 1} 验收标准已修改` });
     }
@@ -170,12 +175,30 @@ interface DraftStep {
   description: string;
   instruction: string;
   agentId: string;
+  modelConfigId: string | null;
+  modelId: string | null;
   acceptanceText: string;
 }
 
 interface PlanDraft {
   summary: string;
   steps: DraftStep[];
+}
+
+/** 步骤级模型覆盖的选项值：用分隔符把配置 id 与模型 id 编成单个 select 值。 */
+function stepModelValue(configId: string | null | undefined, modelId: string | null | undefined): string {
+  return configId && modelId ? `${configId}\u0000${modelId}` : '';
+}
+
+function parseStepModelValue(value: string): { modelConfigId: string | null; modelId: string | null } {
+  const idx = value.indexOf('\u0000');
+  if (idx < 0) return { modelConfigId: null, modelId: null };
+  return { modelConfigId: value.slice(0, idx), modelId: value.slice(idx + 1) };
+}
+
+function providerModels(p: ProviderConfig): Array<{ id: string; name?: string }> {
+  if (p.models && p.models.length > 0) return p.models;
+  return p.defaultModel ? [{ id: p.defaultModel }] : [];
 }
 
 function phaseTone(phase: TaskPhase | undefined): string {
@@ -260,6 +283,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [providerList, setProviderList] = useState<ProviderConfig[]>([]);
+  const [defaultModelRef, setDefaultModelRef] = useState<{ configId: string; modelId: string } | null>(null);
   const aliveRef = useRef(true);
   const draftDirtyRef = useRef(false);
   draftDirtyRef.current = draftDirty;
@@ -268,6 +293,24 @@ export function TaskPage({ taskId }: { taskId: string }) {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+    };
+  }, []);
+
+  // 计划里的步骤级模型覆盖需要列出已保存的模型配置与模型；拉取一次，失败不阻塞任务页。
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getProviders()
+      .then((res) => {
+        if (cancelled) return;
+        setProviderList(res.providers ?? []);
+        setDefaultModelRef(
+          res.defaultConfigId && res.defaultModel ? { configId: res.defaultConfigId, modelId: res.defaultModel } : null,
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -357,6 +400,36 @@ export function TaskPage({ taskId }: { taskId: string }) {
   /** 只有「计划已提交并暂停等待确认」才是真的等你批准；生成中的 plan 行不算。 */
   const planAwaiting = phase === 'plan_review' && plan?.pauseKind === 'plan_review';
 
+  const providerModelLabel = useCallback(
+    (configId: string | null | undefined, modelId: string | null | undefined): string => {
+      if (!configId || !modelId) return '';
+      const provider = providerList.find((p) => p.id === configId);
+      return `${provider?.name ?? configId} / ${modelId}`;
+    },
+    [providerList],
+  );
+
+  /** 计划步骤最终会使用的模型：步骤覆盖 > Agent 绑定 > 全局默认。 */
+  const effectiveStepModel = useCallback(
+    (s: PlanStep): { label: string; source: '本步骤指定' | 'Agent 绑定' | '全局默认' } => {
+      if (s.modelConfigId && s.modelId) {
+        return { label: providerModelLabel(s.modelConfigId, s.modelId), source: '本步骤指定' };
+      }
+      const agent = wf?.agents.find((a) => a.id === s.agentId);
+      if (agent?.modelConfigId && agent.modelId) {
+        return { label: providerModelLabel(agent.modelConfigId, agent.modelId), source: 'Agent 绑定' };
+      }
+      if (defaultModelRef) {
+        return {
+          label: providerModelLabel(defaultModelRef.configId, defaultModelRef.modelId),
+          source: '全局默认',
+        };
+      }
+      return { label: '跟随全局默认模型', source: '全局默认' };
+    },
+    [providerList, providerModelLabel, wf?.agents, defaultModelRef],
+  );
+
   // 计划确认中：同步可编辑草稿（用户未改动时跟随最新版本）
   const planKey = plan && plan.pauseKind === 'plan_review' ? `${plan.version ?? 1}-${plan.updatedAt}` : '';
   useEffect(() => {
@@ -379,6 +452,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
         description: s.description,
         instruction: s.instruction,
         agentId: s.agentId || fallbackAgent,
+        modelConfigId: s.modelConfigId ?? null,
+        modelId: s.modelId ?? null,
         acceptanceText: (s.acceptance ?? []).join('\n'),
       })),
     });
@@ -497,6 +572,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
         description: s.description.trim(),
         instruction: (s.instruction || s.description).trim(),
         agentId: s.agentId,
+        modelConfigId: s.modelConfigId,
+        modelId: s.modelId,
         acceptance: s.acceptanceText
           .split('\n')
           .map((x) => x.trim())
@@ -637,7 +714,18 @@ export function TaskPage({ taskId }: { taskId: string }) {
       const agentId = d.steps[d.steps.length - 1]?.agentId ?? wf?.agents.find((a) => a.enabled)?.id ?? 'builtin-assistant';
       return {
         ...d,
-        steps: [...d.steps, { title: '', description: '', instruction: '', agentId, acceptanceText: '' }],
+        steps: [
+          ...d.steps,
+          {
+            title: '',
+            description: '',
+            instruction: '',
+            agentId,
+            modelConfigId: null,
+            modelId: null,
+            acceptanceText: '',
+          },
+        ],
       };
     });
     setDraftDirty(true);
@@ -889,6 +977,47 @@ export function TaskPage({ taskId }: { taskId: string }) {
                       onChange={(e) => updateDraftStep(i, { acceptanceText: e.target.value })}
                     />
                   </label>
+                  <label className="task-field task-field-full">
+                    <span>本步骤模型（可选）</span>
+                    <select
+                      className="task-input"
+                      aria-label={`步骤 ${i + 1} 使用的模型`}
+                      value={stepModelValue(s.modelConfigId, s.modelId)}
+                      onChange={(e) => updateDraftStep(i, parseStepModelValue(e.target.value))}
+                    >
+                      <option value="">继承：使用该步骤 Agent 的绑定模型（未绑定则全局默认）</option>
+                      {s.modelConfigId &&
+                        s.modelId &&
+                        !providerList.some(
+                          (p) =>
+                            p.id === s.modelConfigId &&
+                            providerModels(p).some((m) => m.id === s.modelId),
+                        ) && (
+                          <option value={stepModelValue(s.modelConfigId, s.modelId)}>
+                            {s.modelConfigId} / {s.modelId}（当前设置）
+                          </option>
+                        )}
+                      {providerList.map((p) => {
+                        const models = providerModels(p);
+                        if (models.length === 0) return null;
+                        return (
+                          <optgroup
+                            key={p.id}
+                            label={`${p.name}${p.requiresApiKey && !p.hasApiKey ? '（未配置 API Key）' : ''}`}
+                          >
+                            {models.map((m) => (
+                              <option key={m.id} value={stepModelValue(p.id, m.id)}>
+                                {m.name && m.name !== m.id ? `${m.name} · ${m.id}` : m.id}
+                              </option>
+                            ))}
+                          </optgroup>
+                        );
+                      })}
+                    </select>
+                    <small className="task-field-hint">
+                      只影响本步骤及其只读委派；不选则回退到 Agent 绑定模型，再回退到全局默认模型。不同难度和成本的步骤可以混用不同模型。
+                    </small>
+                  </label>
                 </div>
               </div>
             ))}
@@ -947,6 +1076,28 @@ export function TaskPage({ taskId }: { taskId: string }) {
                         {s.attempts > 1 ? ` · 第 ${s.attempts} 次尝试` : ''}
                       </span>
                     </div>
+                    <div className={cx('task-step-model', s.modelConfigId && s.modelId && 'is-override')}>
+                      <Sparkles size={12} />
+                      <span>
+                        生效模型：<strong>{effectiveStepModel(s).label}</strong>
+                      </span>
+                      <span className="task-step-model-source">{effectiveStepModel(s).source}</span>
+                    </div>
+                    {wf?.stepUsage?.[s.id] && (
+                      <div className="task-step-usage">
+                        <Gauge size={12} />
+                        <span>
+                          本步骤用量：{wf.stepUsage[s.id].calls} 次调用 ·{' '}
+                          {wf.stepUsage[s.id].totalTokens.toLocaleString('zh-CN')} tokens
+                          {wf.stepUsage[s.id].costUsd > 0
+                            ? ` · 估算 $${wf.stepUsage[s.id].costUsd.toFixed(4)}`
+                            : ''}
+                          {wf.stepUsage[s.id].unpricedCalls > 0
+                            ? ` · ${wf.stepUsage[s.id].unpricedCalls} 次未定价`
+                            : ''}
+                        </span>
+                      </div>
+                    )}
                     {s.description && <p className="task-step-desc">{s.description}</p>}
                     {s.acceptance && s.acceptance.length > 0 && (
                       <ul className="task-step-accept">
@@ -1073,7 +1224,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               title="检查点：随时保存工作区快照，出错时一键回滚"
             >
               <History size={14} /> 检查点
-              {(wf?.checkpoints?.length ?? 0) > 0 && <span className="task-ckpt-count">{wf?.checkpoints.length}</span>}
+              {(wf?.checkpoints?.length ?? 0) > 0 && <span className="task-ckpt-count">{wf?.checkpoints?.length ?? 0}</span>}
             </button>
           </div>
         </div>
@@ -1222,7 +1373,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     title={r.kind === 'review' ? '查看验证记录' : '查看执行过程'}
                   >
                     <span>
-                      {r.kind === 'plan' ? '规划' : r.kind === 'review' ? '独立评审' : r.kind === 'chat' ? '需求沟通' : '执行'} ·{' '}
+                      {r.kind === 'plan' ? '规划' : r.kind === 'review' ? '独立评审' : '执行'} ·{' '}
                       {agentName(r.agentId)}
                     </span>
                     <small>

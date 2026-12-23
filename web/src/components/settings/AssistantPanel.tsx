@@ -43,6 +43,7 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
   const toast = useToast();
   const [savingPlan, setSavingPlan] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState<PolicyCategory | 'all' | null>(null);
+  const [savingGuard, setSavingGuard] = useState(false);
   const [metrics, setMetrics] = useState<ProductMetrics | null>(null);
   const [metricsLoading, setMetricsLoading] = useState(true);
   const [metricsError, setMetricsError] = useState<string | null>(null);
@@ -51,6 +52,7 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
   const planDefault = settings.planApprovalDefault ?? 'always';
   const policy = settings.autonomyPolicy;
   const categories = settings.policyCategories ?? [];
+  const nightGuard = settings.nightGuardPolicy ?? { onAsk: 'deny' as const };
 
   const loadMetrics = useCallback(async (silent = false) => {
     if (!silent) {
@@ -103,6 +105,20 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
   const changePolicy = (cat: PolicyCategory, effect: PolicyEffect) => {
     if (!policy || policy[cat] === effect) return;
     void savePolicy({ ...policy, [cat]: effect });
+  };
+
+  const saveNightGuard = async (onAsk: 'deny' | 'allow') => {
+    if (nightGuard.onAsk === onAsk || savingGuard) return;
+    setSavingGuard(true);
+    try {
+      const res = await api.putSettings({ nightGuardPolicy: { onAsk } });
+      onSettings(res);
+      toast.success(onAsk === 'deny' ? '夜航守卫已更新：无人值守时拒绝需要批准的动作' : '夜航守卫已更新：无人值守时自动放行需要批准的动作');
+    } catch (e) {
+      toast.error(errMsg(e, '保存夜航守卫失败'));
+    } finally {
+      setSavingGuard(false);
+    }
   };
 
   const q = metrics?.quality;
@@ -200,8 +216,40 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
           )}
           <p className="asst-footnote">
             <ShieldCheck size={12} aria-hidden="true" />
-            当策略要求「先问我」时，Agent 会暂停那一步并在「收件箱」等你允许本次、本会话内都允许或拒绝；拒绝结果会返回给 Agent 以便换方案。
+            白天交互时，策略要求「先问我」的动作会暂停那一步，并在「收件箱」等你允许本次、本会话内都允许或拒绝；拒绝结果会返回给 Agent 以便换方案。
           </p>
+          <div className="asst-policy asst-night-guard" role="radiogroup" aria-label="夜航 / 无人值守守卫">
+            <div className="asst-policy-row">
+              <div className="asst-policy-info">
+                <span className="asst-policy-name">夜航 / 无人值守守卫</span>
+                <span className="asst-policy-desc">
+                  夜间自动运行时遇到上面设为「先问我」的动作：默认一律拒绝并告知 Agent 换方案，不创建审批、不挂起等待。单个夜航任务可在创建时单独覆盖。
+                </span>
+              </div>
+              <div className="asst-policy-seg">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={nightGuard.onAsk === 'deny'}
+                  disabled={savingGuard}
+                  className={cx('asst-seg-btn', nightGuard.onAsk === 'deny' && 'is-on is-deny')}
+                  onClick={() => void saveNightGuard('deny')}
+                >
+                  拒绝（推荐）
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={nightGuard.onAsk === 'allow'}
+                  disabled={savingGuard}
+                  className={cx('asst-seg-btn', nightGuard.onAsk === 'allow' && 'is-on is-auto')}
+                  onClick={() => void saveNightGuard('allow')}
+                >
+                  自动放行
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 

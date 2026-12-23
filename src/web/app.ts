@@ -54,17 +54,19 @@ import { WebRunner } from './runner';
 import { WorkflowOrchestrator } from './orchestrator';
 import { buildInbox } from './inbox';
 import { computeProductMetrics } from './metrics';
-import { POLICY_CATEGORIES, loadPolicy, savePolicy } from './policy';
+import { POLICY_CATEGORIES, loadNightGuardPolicy, loadPolicy, saveNightGuardPolicy, savePolicy } from './policy';
 import { listTaskEventsWithProjection } from './taskEvents';
 import { catalogView } from './providerCatalog';
 import { WebMemoryService } from './memory';
 import { UsageService } from './usage';
+import { buildCostReport, redactCostReport, renderCostReportCsv, renderCostReportMarkdown } from './costReport';
 import { LLMService } from '../core/llm/LLMService';
 import { resolveEffectiveModel, resolveUtilityModel } from './providers';
 import { budgetBlockReason } from './budget';
 import { NightShiftService } from './nightShift';
 import { preflightWorkspace, prepareWorkspaceDependencies } from './preflight';
 import { buildAcceptanceReport, createAcceptanceReportShare } from './acceptanceReport';
+import { captureBrowserEvidence, readEvidenceScreenshot } from './browserEvidence';
 import {
   collectSelfIterationStatus,
   createTaskFromSuggestion,
@@ -115,6 +117,8 @@ export function createWebApp(
   const distDir = opts.distDir || path.resolve(__dirname, '../../web/dist');
   const orchestrator = opts.orchestrator || new WorkflowOrchestrator(store, runner);
   if (!opts.orchestrator) orchestrator.recoverInterrupted();
+  // 2.6：上一个进程遗留的 pending 审批不会再有人处理，启动时统一标记过期。
+  store.expireStaleApprovals();
   const memorySvc = new WebMemoryService(store);
   const usageSvc = new UsageService(store);
   const contextSvc = runner.contextService;
@@ -148,6 +152,17 @@ export function createWebApp(
       } catch {
         /* ignore */
       }
+    }
+  }
+
+  /** 删除任务证据截图目录；只允许落在 dataDir/evidence 下，避免路径拼接误删。 */
+  function removeTaskEvidenceFiles(taskId: string): void {
+    try {
+      const root = path.resolve(store.dataDir, 'evidence');
+      const dir = path.resolve(root, taskId);
+      if (dir.startsWith(root + path.sep)) fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* 文件清理失败不影响任务删除 */
     }
   }
 
@@ -577,6 +592,7 @@ export function createWebApp(
     '/api/sessions/:id',
     h(async (req: any, res: any) => {
       const result = await runner.deleteSession(req.params.id);
+      removeTaskEvidenceFiles(req.params.id);
       broadcast('sessions', req.params.id);
       broadcast('tasks', req.params.id);
       broadcast('worktrees');
@@ -768,6 +784,36 @@ export function createWebApp(
     h((req: any, res: any) => {
       const days = Number(req.query?.days) || 30;
       res.json(usageSvc.summary(days));
+    })
+  );
+
+  // 2.6 成本归因报表：按任务 / Agent / 模型 / 来源聚合，并附带未定价与预算告警（只读）。
+  app.get(
+    '/api/cost-report',
+    h((req: any, res: any) => {
+      const days = Number(req.query?.days) || 30;
+      const format = String(req.query?.format || '').toLowerCase();
+      const redact = ['1', 'true', 'yes'].includes(String(req.query?.redact || '').toLowerCase());
+      const report = buildCostReport(store, days);
+      if (!format) {
+        res.json(report);
+        return;
+      }
+      const safeReport = redact ? redactCostReport(report) : report;
+      const suffix = redact ? '-redacted' : '';
+      if (format === 'markdown' || format === 'md') {
+        res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="starup-cost-report-${safeReport.days}d${suffix}.md"`);
+        res.send(renderCostReportMarkdown(safeReport));
+        return;
+      }
+      if (format === 'csv') {
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="starup-cost-report-${safeReport.days}d${suffix}.csv"`);
+        res.send(renderCostReportCsv(safeReport));
+        return;
+      }
+      res.status(400).json({ error: '不支持的成本报表格式（可选 markdown 或 csv）' });
     })
   );
 
@@ -1112,6 +1158,7 @@ export function createWebApp(
     '/api/tasks/:id',
     h(async (req: any, res: any) => {
       const result = await runner.deleteSession(req.params.id);
+      removeTaskEvidenceFiles(req.params.id);
       broadcast('tasks', req.params.id);
       broadcast('sessions', req.params.id);
       broadcast('worktrees');
@@ -1352,6 +1399,7 @@ export function createWebApp(
       planApprovalDefault: store.getSetting('plan_approval_default') === 'auto' ? 'auto' : 'always',
       autonomyPolicy: loadPolicy(store),
       policyCategories: POLICY_CATEGORIES,
+      nightGuardPolicy: loadNightGuardPolicy(store),
       utilityModelConfigId: store.getSetting('utility_model_config_id') || '',
       utilityModelId: store.getSetting('utility_model_id') || '',
       utilityModelResolved: (() => {
@@ -1388,6 +1436,14 @@ export function createWebApp(
         savePolicy(store, req.body.autonomyPolicy);
         broadcast('settings', 'autonomyPolicy');
       }
+      if (req.body && req.body.nightGuardPolicy !== undefined) {
+        const input = req.body.nightGuardPolicy;
+        if (!input || typeof input !== 'object' || (input.onAsk !== 'deny' && input.onAsk !== 'allow')) {
+          throw new BadRequestError('nightGuardPolicy.onAsk 只能是 deny 或 allow');
+        }
+        saveNightGuardPolicy(store, input);
+        broadcast('settings', 'nightGuardPolicy');
+      }
       if (req.body && (req.body.utilityModelConfigId !== undefined || req.body.utilityModelId !== undefined)) {
         const cfgId = String(req.body.utilityModelConfigId ?? '').trim();
         const modelId = String(req.body.utilityModelId ?? '').trim();
@@ -1410,6 +1466,56 @@ export function createWebApp(
   );
 
   // ------------------------------------------------------------ 2.4 分享验收单
+  // 2.6 浏览器验收证据：本机只读截图接口（仅返回落库证据自己的 PNG），不暴露数据目录。
+  app.get(
+    '/api/evidence/:id/screenshot',
+    h((req: any, res: any) => {
+      const evidence = store.getBrowserEvidence(req.params.id);
+      const buf = readEvidenceScreenshot(store.dataDir, evidence);
+      if (!buf) {
+        res.status(404).type('text/plain; charset=utf-8').send('证据截图不存在');
+        return;
+      }
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.end(buf);
+    })
+  );
+
+  // 人工从验收单弹窗采集页面证据：打开真实页面，记录截图、控制台错误与失败请求。
+  app.post(
+    '/api/tasks/:id/acceptance-report/evidence',
+    h(async (req: any, res: any) => {
+      const taskId = req.params.id;
+      const row = store.getSessionRow(taskId);
+      if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
+      const body = req.body || {};
+      if (body.stepId !== undefined && body.stepId !== null && typeof body.stepId !== 'string') {
+        throw new BadRequestError('stepId 必须是字符串');
+      }
+      let stepId = typeof body.stepId === 'string' && body.stepId.trim() ? body.stepId.trim() : null;
+      if (stepId) {
+        const wf = orchestrator.getWorkflow(taskId);
+        if (!(wf.steps || []).some((s: any) => s.id === stepId)) throw new BadRequestError('指定步骤不属于当前任务');
+      } else {
+        stepId = null;
+      }
+      const captured = await captureBrowserEvidence(store, store.dataDir, {
+        taskId,
+        url: body.url,
+        stepId,
+        waitMs: typeof body.waitMs === 'number' && Number.isFinite(body.waitMs) ? body.waitMs : undefined,
+        fullPage: body.fullPage === true,
+        timeoutMs: typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs) ? body.timeoutMs : undefined,
+      });
+      broadcast('tasks', taskId);
+      const report = await buildAcceptanceReport(store, orchestrator, taskId);
+      const evidence = report.browserEvidence.find((e) => e.id === captured.id) ?? report.browserEvidence[report.browserEvidence.length - 1];
+      res.status(201).json({ evidence, report });
+    })
+  );
+
   app.get(
     '/api/tasks/:id/acceptance-report',
     h(async (req: any, res: any) => {

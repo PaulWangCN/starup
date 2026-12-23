@@ -44,11 +44,14 @@ export function ContextPanel({ session, providers, onRefresh, onGoModels }: Cont
   const [resetting, setResetting] = useState(false);
 
   const loadContext = useCallback(async () => {
+    setContextLoading(true);
     try {
       const res = await api.getSessionContext(session.id);
       setContext(res.context);
     } catch {
       // 上下文面板加载失败不阻塞其它会话操作
+    } finally {
+      setContextLoading(false);
     }
   }, [session.id]);
 

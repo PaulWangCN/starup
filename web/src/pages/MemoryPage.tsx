@@ -9,7 +9,6 @@ import {
   RefreshCw,
   Search,
   Sparkles,
-  X,
 } from 'lucide-react';
 import { api, errMsg, type MemoryPayload } from '../api';
 import type {

@@ -53,7 +53,14 @@ import {
   phaseForStageKind,
   toolEventType,
 } from './taskEvents';
-import { ToolAssessment, WorkMode, assessToolCall, loadPolicy } from './policy';
+import {
+  ToolAssessment,
+  WorkMode,
+  assessToolCall,
+  loadNightGuardPolicy,
+  loadPolicy,
+  resolveUnattendedAsk,
+} from './policy';
 import { ensureDefaultBoard } from './boards';
 import {
   TaskBatchContext,
@@ -69,6 +76,9 @@ import { LLMService } from '../core/llm/LLMService';
 import { listSkills, assignedEffectiveSkills, formatSkillDirectory } from './skills';
 import {
   builtinToolDefs,
+  CAPTURE_BROWSER_EVIDENCE_TOOL_DEF,
+  DELEGATE_READONLY_TOOL_NAMES,
+  DELEGATE_TASK_TOOL_DEF,
   executeBuiltinTool,
   FunctionToolDef,
   isBuiltinToolName,
@@ -77,6 +87,7 @@ import {
   WorkflowToolRuntime,
   MemoryToolRuntime,
 } from './tools';
+import { captureBrowserEvidence, evidenceSummary, validateEvidenceUrl } from './browserEvidence';
 import {
   EffectiveModel,
   ModelLookupCache,
@@ -174,6 +185,12 @@ export interface WorkflowHooks {
   saveArtifact(ctx: WorkflowHookContext, args: any): { success: boolean; result?: string; error?: string };
 }
 
+/** 只读子代理运行标记：带此标记的 run 走 delegate 只读模式（独立子会话、白名单工具、不可递归委派）。 */
+interface DelegationRunInfo {
+  label: string;
+  parentSessionId: string;
+}
+
 interface RunState {
   runId: string;
   controller: AbortController;
@@ -183,8 +200,25 @@ interface RunState {
   outcome: Promise<WorkflowTurnResult>;
   resolveOutcome: (result: WorkflowTurnResult) => void;
   workflow?: WorkflowRunInfo;
+  /** 仅只读子代理委派的运行存在。 */
+  delegation?: DelegationRunInfo;
+  /** 本次运行的模型推理轮数上限（普通运行 24；只读子代理 10）。 */
+  maxIterations: number;
   /** 本轮已成功提交计划/验收结论；执行循环会在收尾工具调用后立即结束。 */
   terminalToolSuccess: boolean;
+}
+
+/** delegate_task 的可观测元信息：写入 task_events 的 tool_call 事件。 */
+interface DelegationMeta {
+  label: string;
+  parentSessionId: string;
+  childSessionId: string;
+  childAgentId: string;
+  childAgentName: string;
+  childModel: string;
+  turns: number;
+  durationMs: number;
+  summary: string;
 }
 
 interface EventLog {
@@ -199,6 +233,8 @@ interface Toolset {
   skills: Skill[];
   workflow: WorkflowToolRuntime | null;
   memory: MemoryToolRuntime | null;
+  /** 只读子代理工具集（仅 DELEGATE_READONLY_TOOL_NAMES 白名单，无 MCP、无编排工具）。 */
+  readonly?: boolean;
 }
 
 export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'skills', id?: string) => void;
@@ -207,6 +243,14 @@ const EVENT_BUFFER_LIMIT = 4000;
 const MAX_ITERATIONS = 24;
 const MAX_MESSAGE_CHARS = 200000;
 const MAX_TITLE_CHARS = 200;
+/** 只读子代理委派的运行限制：模型轮数、墙钟超时、回传结论长度（导出以便测试覆盖）。 */
+export const DELEGATION_LIMITS = {
+  maxIterations: 10,
+  timeoutMs: 120_000,
+  outputMaxChars: 8000,
+};
+const DELEGATE_LABEL_MAX_CHARS = 40;
+const DELEGATE_TASK_MAX_CHARS = 4000;
 export const WEB_EXECUTION_MODE_NOTE = '执行模式：全自动 · Git 无禁止操作 · 仅消息触发 AI';
 
 /** 对话里由主控调用的「开始开发」工具：把当前对话直接转成任务并交给编排器。 */
@@ -1237,7 +1281,13 @@ export class WebRunner {
 
   // ---------------------------------------------------------------- 消息与运行
 
-  private beginRun(row: SessionRow, runId: string, messageId: string, workflow?: WorkflowRunInfo): number {
+  private beginRun(
+    row: SessionRow,
+    runId: string,
+    messageId: string,
+    workflow?: WorkflowRunInfo,
+    opts?: { delegation?: DelegationRunInfo; maxIterations?: number }
+  ): number {
     const controller = new AbortController();
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => {
@@ -1256,6 +1306,8 @@ export class WebRunner {
       outcome,
       resolveOutcome,
       workflow,
+      delegation: opts?.delegation,
+      maxIterations: opts?.maxIterations ?? MAX_ITERATIONS,
       terminalToolSuccess: false,
     };
     this.runs.set(row.id, run);
@@ -1277,7 +1329,14 @@ export class WebRunner {
    */
   async createWorkflowSession(
     taskRow: SessionRow,
-    opts: { agentId: unknown; title: unknown; description?: unknown; planStepId?: string | null }
+    opts: {
+      agentId: unknown;
+      title: unknown;
+      description?: unknown;
+      planStepId?: string | null;
+      modelConfigId?: string | null;
+      modelId?: string | null;
+    }
   ): Promise<SessionRow> {
     if (taskRow.kind !== 'task') throw new BadRequestError('只有任务会话可以创建流程子会话');
     const agent = await this.resolveAgentForNewSession(opts.agentId);
@@ -1285,6 +1344,10 @@ export class WebRunner {
     if (!title) title = '流程会话';
     if (title.length > MAX_TITLE_CHARS) title = title.slice(0, MAX_TITLE_CHARS);
     const description = typeof opts.description === 'string' ? opts.description.slice(0, MAX_MESSAGE_CHARS) : '';
+    const overrideConfigId =
+      typeof opts.modelConfigId === 'string' && opts.modelConfigId.trim() ? opts.modelConfigId.trim() : null;
+    const overrideModelId =
+      overrideConfigId && typeof opts.modelId === 'string' && opts.modelId.trim() ? opts.modelId.trim() : null;
     const now = Date.now();
     const id = randomUUID();
     const row: SessionRow = {
@@ -1304,8 +1367,8 @@ export class WebRunner {
       branch: taskRow.branch,
       baseBranch: taskRow.baseBranch,
       worktreeId: taskRow.worktreeId,
-      modelConfigId: null,
-      modelId: null,
+      modelConfigId: overrideModelId ? overrideConfigId : null,
+      modelId: overrideModelId,
       taskStatus: taskRow.taskStatus,
       taskOrder: null,
       statusChangedAt: now,
@@ -1354,6 +1417,244 @@ export class WebRunner {
     const run = this.runs.get(sessionId);
     if (!run) throw new HttpError(500, '启动流程运行失败');
     return { runId, result: run.outcome };
+  }
+
+  /**
+   * delegate_task：把只读调研委派给独立的只读子代理（隐藏 kind='step' 子会话），同步等待其文字结论。
+   * - 工具集：仅 DELEGATE_READONLY_TOOL_NAMES 白名单；策略层 delegate 模式对其余工具硬拒绝。
+   * - 模型：agentId 指定时用该 Agent 绑定模型；否则继承当前步骤/会话的模型设置与 Agent。
+   * - 隔离：子会话拥有独立消息/事件缓冲，写入 parentTaskId/planStepId 之下；不产生计划步骤，随任务级联删除。
+   * - 稳健：绝不向主流程抛错；失败/超时/被中止/无最终回答都转成清晰的错误文本，超时与取消通过 stopSession 透传到子运行。
+   */
+  private async delegateTask(
+    parentRow: SessionRow,
+    args: any,
+    parentRun: RunState | undefined,
+    signal: AbortSignal
+  ): Promise<{ success: boolean; result?: string; error?: string; meta?: DelegationMeta }> {
+    const startedAt = Date.now();
+    let child: SessionRow | null = null;
+    let childStarted = false;
+    try {
+      if (parentRun?.delegation) {
+        return {
+          success: false,
+          error: '只读子代理不能再委派其他子代理（禁止递归委派）。请直接基于已读取到的内容完成结论。',
+        };
+      }
+      if (parentRow.kind !== 'step') {
+        return { success: false, error: 'delegate_task 仅能在任务工作流的执行/验收运行中使用' };
+      }
+      const label = typeof args?.label === 'string' ? args.label.trim() : '';
+      if (!label) return { success: false, error: '缺少参数 label：请提供 1-40 字符的简短委派标签' };
+      if (label.length > DELEGATE_LABEL_MAX_CHARS) {
+        return { success: false, error: `参数 label 过长（${label.length} 字符），最多 ${DELEGATE_LABEL_MAX_CHARS} 个字符` };
+      }
+      const task = typeof args?.task === 'string' ? args.task.trim() : '';
+      if (!task) return { success: false, error: '缺少参数 task：请完整描述要只读子代理完成的调研任务与期望输出' };
+      if (task.length > DELEGATE_TASK_MAX_CHARS) {
+        return { success: false, error: `参数 task 过长（${task.length} 字符），最多 ${DELEGATE_TASK_MAX_CHARS} 个字符；请聚焦范围` };
+      }
+      if (signal.aborted) return { success: false, error: '已停止生成' };
+      if (!parentRow.parentTaskId) {
+        return { success: false, error: '当前步骤会话未关联任务，无法委派只读子代理' };
+      }
+
+      // 子代理与模型选择：显式 agentId 用该 Agent 绑定的模型（会话覆盖留空）；否则继承当前步骤的 Agent 与会话级模型覆盖。
+      const requestedAgentId = typeof args?.agentId === 'string' ? args.agentId.trim() : '';
+      let childAgent: Agent | null;
+      let modelConfigId: string | null;
+      let modelId: string | null;
+      if (requestedAgentId) {
+        childAgent = this.store.getAgentRow(requestedAgentId);
+        if (!childAgent) return { success: false, error: `指定的子代理 Agent 不存在：${requestedAgentId}` };
+        if (!childAgent.enabled) {
+          return { success: false, error: `指定的子代理 Agent「${childAgent.name}」已停用，无法委派；请改用其他已启用的 Agent 或省略 agentId` };
+        }
+        modelConfigId = null;
+        modelId = null;
+      } else {
+        childAgent = this.store.getAgentRow(parentRow.agentId);
+        if (!childAgent) return { success: false, error: '当前步骤关联的 Agent 已不存在，无法委派只读子代理' };
+        modelConfigId = parentRow.modelConfigId;
+        modelId = parentRow.modelId;
+      }
+
+      // 创建独立的隐藏只读子会话（kind='step'，标题带「[只读子代理]」前缀，不进入计划步骤列表）。
+      child = this.buildDelegateSessionRow(parentRow, {
+        agent: childAgent,
+        label,
+        modelConfigId,
+        modelId,
+      });
+      let resolvedModel: EffectiveModel;
+      try {
+        this.precheckRunnable(child);
+        resolvedModel = this.resolveModelOrThrow(child);
+      } catch (e: any) {
+        return { success: false, error: `无法启动只读子代理：${errText(e)}` };
+      }
+      this.store.insertSession(child);
+      const childModel = resolvedModel.model;
+      const prompt = `[只读子代理委派｜标签：${label}]\n请完成以下只读任务，并直接给出带证据（文件路径:行号）的结论：\n\n${task}`;
+      const runId = randomUUID();
+      const message = this.store.addMessage(child.id, { role: 'user', content: prompt });
+      this.beginRun(child, runId, message.id, undefined, {
+        delegation: { label, parentSessionId: parentRow.id },
+        maxIterations: DELEGATION_LIMITS.maxIterations,
+      });
+      const childRun = this.runs.get(child.id);
+      if (!childRun) {
+        return { success: false, error: `只读子代理「${label}」启动失败` };
+      }
+      childStarted = true;
+
+      // 超时与主流程取消：都通过 stopSession 透传到子运行（子运行内部据此中止模型流与工具）。子运行已启动后才挂监听，避免同步 stop 落空。
+      let timedOut = false;
+      const stopChild = (isTimeout: boolean) => {
+        if (isTimeout) timedOut = true;
+        try {
+          this.stopSession(child!.id);
+        } catch {
+          /* 子运行已结束时忽略 */
+        }
+      };
+      const onAbort = () => stopChild(false);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+      const timeoutMs = DELEGATION_LIMITS.timeoutMs;
+      const timer = setTimeout(() => stopChild(true), timeoutMs);
+      let outcome: WorkflowTurnResult;
+      try {
+        outcome = await childRun.outcome;
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        this.logs.delete(child.id);
+      }
+
+      const durationMs = Date.now() - startedAt;
+      const runMessages = this.store.listMessages(child.id).filter((m) => m.runId === runId);
+      const turns = runMessages.filter((m) => m.role === 'assistant').length;
+      const answerMsg = [...runMessages]
+        .reverse()
+        .find((m) => m.role === 'assistant' && typeof m.content === 'string' && m.content.trim());
+      const finalText = answerMsg ? answerMsg.content.trim() : '';
+      const meta: DelegationMeta = {
+        label,
+        parentSessionId: parentRow.id,
+        childSessionId: child.id,
+        childAgentId: childAgent.id,
+        childAgentName: childAgent.name,
+        childModel,
+        turns,
+        durationMs,
+        summary: finalText.replace(/\s+/g, ' ').slice(0, 240),
+      };
+
+      if (signal.aborted) {
+        return { success: false, error: '已停止生成（只读子代理已随主流程取消）', meta };
+      }
+      if (timedOut) {
+        return {
+          success: false,
+          error: `只读子代理「${label}」执行超时（${Math.round(timeoutMs / 1000)}s），已中止。请缩小任务范围（例如限定目录或文件）后重试，或由主 Agent 直接完成该部分。`,
+          meta,
+        };
+      }
+      if (outcome.status === 'error') {
+        return {
+          success: false,
+          error: `只读子代理「${label}」执行失败：${outcome.error || '未知错误'}。主流程不受影响，请由主 Agent 自行核实该部分或换一种方式重试。`,
+          meta,
+        };
+      }
+      if (outcome.status !== 'completed') {
+        return {
+          success: false,
+          error: `只读子代理「${label}」已被停止（状态：${outcome.status}），未返回结论。主流程不受影响，可稍后重试。`,
+          meta,
+        };
+      }
+      if (!finalText) {
+        return {
+          success: false,
+          error: `只读子代理「${label}」已完成（${turns} 轮）但未给出最终文字结论。请缩小问题范围或换一种问法后重试，或由主 Agent 自行完成该部分。`,
+          meta,
+        };
+      }
+
+      const maxOutputChars = DELEGATION_LIMITS.outputMaxChars;
+      const truncated = finalText.length > maxOutputChars;
+      const body = truncated
+        ? `${finalText.slice(0, maxOutputChars)}\n\n…（只读子代理输出过长，已截断；原文共 ${finalText.length} 字符）`
+        : finalText;
+      const result = [
+        '只读子代理结论（仅供参考，主 Agent 需自行核实）',
+        `[标签: ${label}｜子代理: ${childAgent.name}｜模型: ${childModel}｜轮次: ${turns}｜耗时: ${(durationMs / 1000).toFixed(1)}s｜子会话: ${child.id}]`,
+        '',
+        body,
+      ].join('\n');
+      return { success: true, result, meta };
+    } catch (e: any) {
+      if (signal.aborted) return { success: false, error: '已停止生成' };
+      return {
+        success: false,
+        error: `只读子代理委派失败：${errText(e)}。主流程不受影响，请由主 Agent 自行核实该部分或换一种方式重试。`,
+      };
+    } finally {
+      // 极端情况下子运行仍挂起（不应发生）：确保不残留运行，取消之。
+      if (child && childStarted && this.runs.has(child.id)) {
+        try {
+          this.stopSession(child.id);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  /** 构造只读子代理的隐藏会话行（尚未入库）：kind='step'，继承父步骤的工作目录/worktree/看板/任务归属与 Agent 身份。 */
+  private buildDelegateSessionRow(
+    parentRow: SessionRow,
+    opts: { agent: Agent; label: string; modelConfigId: string | null; modelId: string | null }
+  ): SessionRow {
+    const now = Date.now();
+    const agent = opts.agent;
+    return {
+      id: randomUUID(),
+      kind: 'step',
+      title: `[只读子代理] ${opts.label}`,
+      description: `delegate_task 只读子代理委派：${opts.label}（父会话 ${parentRow.id}${parentRow.planStepId ? `，步骤 ${parentRow.planStepId}` : ''}）`,
+      workspaceId: parentRow.workspaceId,
+      workspacePath: parentRow.workspacePath,
+      agentId: agent.id,
+      agentName: agent.name,
+      agentIcon: agent.icon,
+      agentColor: agent.color,
+      cwd: parentRow.cwd,
+      isolation: parentRow.isolation,
+      gitMode: parentRow.gitMode,
+      branch: parentRow.branch,
+      baseBranch: parentRow.baseBranch,
+      worktreeId: parentRow.worktreeId,
+      modelConfigId: opts.modelConfigId,
+      modelId: opts.modelId,
+      taskStatus: parentRow.taskStatus,
+      taskOrder: null,
+      statusChangedAt: now,
+      boardId: parentRow.boardId,
+      autoFlow: false,
+      parentTaskId: parentRow.parentTaskId,
+      planStepId: parentRow.planStepId,
+      budgetMaxCostUsd: 0,
+      budgetMaxTokens: 0,
+      budgetMaxWallMinutes: 0,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      lastMessageAt: now,
+    };
   }
 
   private precheckRunnable(row: SessionRow): void {
@@ -1474,17 +1775,18 @@ export class WebRunner {
     row: SessionRow,
     agent: Agent,
     workflow: WorkflowRunInfo | null = null,
-    runId = ''
+    runId = '',
+    readonly = false
   ): Promise<Toolset> {
     const all = listSkills(this.store);
     const skills = assignedEffectiveSkills(this.store, row.cwd, all, agent.skillIds || []);
-    const defs: FunctionToolDef[] = builtinToolDefs(skills);
-    if (!workflow && row.kind === 'chat') {
+    let defs: FunctionToolDef[] = builtinToolDefs(skills);
+    if (!readonly && !workflow && row.kind === 'chat') {
       // 对话里需求谈清楚后，主控可以一键把对话转成任务并启动研发流程
       defs.push(START_TASK_TOOL_DEF);
     }
     let workflowRuntime: WorkflowToolRuntime | null = null;
-    if (workflow && this.workflowHooks) {
+    if (!readonly && workflow && this.workflowHooks) {
       const hooks = this.workflowHooks;
       const base: WorkflowHookContext = {
         taskId: workflow.taskId,
@@ -1501,6 +1803,11 @@ export class WebRunner {
         saveArtifact: (args) => hooks.saveArtifact(base, args),
       };
       defs.push(...workflowToolDefs(workflow.mode));
+    }
+    // 只读子代理委派：仅工作流执行/验收阶段（step / review）对主 Agent 暴露；只读子代理自身与 plan/chat 均不暴露。
+    if (!readonly && workflow && (workflow.mode === 'step' || workflow.mode === 'review')) {
+      defs.push(DELEGATE_TASK_TOOL_DEF);
+      defs.push(CAPTURE_BROWSER_EVIDENCE_TOOL_DEF);
     }
     const memoryRuntime: MemoryToolRuntime = {
       search: (args) => {
@@ -1598,6 +1905,11 @@ export class WebRunner {
         });
       }
     }
+    if (readonly) {
+      // 只读子代理：工具集层面只保留白名单内的只读检索工具；不接入 MCP、不提供编排/写入/执行/委派工具。
+      defs = defs.filter((d) => DELEGATE_READONLY_TOOL_NAMES.has(d.function.name));
+      return { defs, mcpMap: new Map(), skills, workflow: null, memory: memoryRuntime, readonly: true };
+    }
     return { defs, mcpMap, skills, workflow: workflowRuntime, memory: memoryRuntime };
   }
 
@@ -1616,6 +1928,42 @@ export class WebRunner {
       `- 操作系统：${process.platform} ${process.arch}`,
       `- 当前时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`,
     ];
+    if (toolset.readonly) {
+      // 只读子代理提示词：与主 Agent 的运行模式文档隔离，只强调只读检索、证据与不可越权。
+      const roParts: string[] = [];
+      roParts.push(
+        `你是 StarUp 主 Agent 通过 delegate_task 委派的只读子代理（标题：${row.title}），身份是「${agent.name}」。你的唯一职责是只读检索、核对证据并给出简洁结论，交由主 Agent 核实后使用。请以中文作答（任务使用其他语言时跟随任务）。`
+      );
+      const roSp = (agent.systemPrompt || '').trim();
+      if (roSp) roParts.push(`## Agent 系统提示词\n${roSp}`);
+      roParts.push(
+        [
+          '## 只读约束（硬性，必须遵守）',
+          '- 你只能调用这些只读检索工具：read_file、list_dir、grep_search' +
+            (toolset.skills.length > 0 ? '、load_skill' : '') +
+            '、memory_search、fetch_url。',
+          '- 不能修改、创建或删除任何文件，不能执行命令，不能写入产物/记忆/浏览器证据，不能调用 MCP、发布或其他任何写入工具；不要声称已经修改了任何内容。',
+          '- 禁止再次委派子代理（delegate_task 未提供，调用会被硬拒绝）。',
+          '- 不需要也不能请求用户批准或等待用户输入：只读工具会自动执行，其余调用一律被拒绝并记录到任务时间线；被拒绝后不要重试，改为基于已读取的内容作答。',
+          '- 先定位再精读：用 list_dir / grep_search 找到目标，再用 read_file 读关键片段。',
+        ].join('\n')
+      );
+      roParts.push(
+        [
+          '## 输出要求',
+          '- 直接给出结论（Markdown），采用「结论 → 证据（文件路径:行号 或 URL）→ 未确认/风险」的结构，结论要可被主 Agent 复核。',
+          '- 只陈述你实际读到的内容；没有读到的不要猜测，不确定之处明确标注「未确认」。',
+          '- 若任务不适合只读完成，说明原因并给出建议，不要尝试越权。',
+        ].join('\n')
+      );
+      roParts.push(`## 运行环境\n${envLines.join('\n')}`);
+      if (toolset.skills.length > 0) {
+        roParts.push(
+          `## 可用 Skills\n以下 Skills 与主 Agent 共享（已启用且分配给当前 Agent）。开始相关任务前先调用 load_skill 读取正文；不要凭名称猜测内容。\n${formatSkillDirectory(toolset.skills)}`
+        );
+      }
+      return roParts.join('\n\n');
+    }
     const parts: string[] = [];
     parts.push(
       `你是 StarUp 的 AI 编程与任务助手「${agent.name}」，在用户本机的工作区中工作。请以中文与用户沟通（用户使用其他语言时跟随用户），使用工具真实地读取、修改、运行和验证，而不是凭空描述。`
@@ -1701,13 +2049,14 @@ export class WebRunner {
       }
     }
 
-    // 2) 动作级权限策略：自动 / 需要批准 / 禁止；规划与验证阶段只读
-    const wf = run?.workflow ?? null;
-    const mode: WorkMode = wf?.mode ?? 'chat';
+    // 2) 动作级权限策略：自动 / 需要批准 / 禁止；规划与验证阶段只读；只读子代理仅白名单只读检索
+    const wf = run?.delegation ? null : run?.workflow ?? null;
+    const mode: WorkMode = run?.delegation ? 'delegate' : wf?.mode ?? 'chat';
     const policy = loadPolicy(this.store);
     const assessment = assessToolCall(name, args, mode, policy);
+    const granted = !!this.sessionGrants.get(row.id)?.has(assessment.actionKey);
     let effect = assessment.effect;
-    if (effect === 'ask' && this.sessionGrants.get(row.id)?.has(assessment.actionKey)) effect = 'auto';
+    if (effect === 'ask' && granted) effect = 'auto';
 
     const rootTaskRow =
       row.kind === 'task'
@@ -1715,6 +2064,18 @@ export class WebRunner {
         : row.kind === 'step' && row.parentTaskId
           ? this.store.getSessionRow(row.parentTaskId)
           : null;
+    // 2.6 夜航/无人值守守卫：仅当 root task 仍挂在活跃夜航项上时接管基础策略为 ask 的动作；
+    // 白天人工续跑、或夜航已终结（completed/failed/cancelled）后回到原有的人工审批。
+    const activeNightJob = rootTaskRow ? this.store.getActiveNightJobByTaskId(rootTaskRow.id) : null;
+    const guardDecision = assessment.hardDeny
+      ? ({ apply: false } as const)
+      : resolveUnattendedAsk({
+          effect: assessment.effect,
+          granted,
+          unattended: !!activeNightJob,
+          jobFallback: activeNightJob?.askFallback ?? 'inherit',
+          guard: loadNightGuardPolicy(this.store),
+        });
     const stageKind = rootTaskRow?.boardId
       ? this.store.getBoardRow(rootTaskRow.boardId)?.stages.find((s) => s.id === rootTaskRow.taskStatus)?.kind
       : undefined;
@@ -1725,17 +2086,17 @@ export class WebRunner {
       const p = phaseForStageKind(stageKind);
       return p === 'system' ? 'feedback' : p;
     };
-    const recordDenied = (title: string, detail: string) => {
+    const recordDenied = (title: string, detail: string, extra?: Record<string, any>, actorName = '权限策略') => {
       this.recordTaskEvent(row.id, {
         type: 'tool_call',
         phase: toolPhase(),
         actorKind: 'system',
-        actorName: '权限策略',
+        actorName,
         title,
         detail,
         status: 'failed',
         runId: run?.runId ?? null,
-        payload: { tool: name, actionKey: assessment.actionKey, category: assessment.category },
+        payload: { tool: name, actionKey: assessment.actionKey, category: assessment.category, ...(extra || {}) },
       });
     };
     if (assessment.hardDeny) {
@@ -1746,6 +2107,42 @@ export class WebRunner {
       const msg = `该操作被自动化策略禁止：${assessment.title}。如确需执行，请让用户在「设置 → 自主权限」中调整策略。`;
       recordDenied(`策略禁止：${assessment.title}`, assessment.effectText || msg);
       return { success: false, error: msg };
+    }
+    if (guardDecision.apply && guardDecision.effect === 'deny') {
+      // 无人值守且守卫为 deny：不创建 pending 审批、不挂起，直接把拒绝结果交还给模型。
+      const sourceText = guardDecision.source === 'job' ? '该夜航任务' : '夜航权限守卫';
+      const msg = `夜航守卫已拒绝：无人值守时不会自动放行需要用户批准的操作「${assessment.title}」（${sourceText}当前设为拒绝）。不要重试或绕过这项操作；继续完成不依赖它的部分，并在最终结果或报告里写明这项操作需要用户白天手动处理。`;
+      recordDenied(`夜航守卫拒绝：${assessment.title}`, msg, {
+        byNightGuard: true,
+        guardEffect: 'deny',
+        guardSource: guardDecision.source,
+      }, '夜航守卫');
+      return { success: false, error: msg };
+    }
+    if (guardDecision.apply && guardDecision.effect === 'auto') {
+      // 无人值守且守卫为 allow：先落一条审计事件，再按自动允许继续执行。
+      effect = 'auto';
+      const sourceText = guardDecision.source === 'job' ? '该夜航任务' : '全局夜航守卫';
+      const audit = `无人值守期间按${sourceText}的放行设置自动允许：${assessment.title}`;
+      this.recordTaskEvent(row.id, {
+        type: 'tool_call',
+        phase: toolPhase(),
+        actorKind: 'system',
+        actorName: '夜航守卫',
+        title: `夜航守卫放行：${assessment.title}`,
+        detail: assessment.detail ? `${audit}\n${assessment.detail}` : audit,
+        status: 'done',
+        runId: run?.runId ?? null,
+        payload: {
+          tool: name,
+          actionKey: assessment.actionKey,
+          category: assessment.category,
+          byNightGuard: true,
+          guardEffect: 'allow',
+          guardSource: guardDecision.source,
+          nightJobId: activeNightJob?.id ?? null,
+        },
+      });
     }
     if (effect === 'ask') {
       const decided = await this.awaitApproval(row, run, signal, name, assessment);
@@ -1759,17 +2156,21 @@ export class WebRunner {
     }
     if (signal.aborted) return { success: false, error: '已停止生成' };
 
-    // 3) 执行并写入任务事件时间线（只读检索类工具不记流水）
+    // 3) 执行并写入任务事件时间线（只读检索类工具不记流水；delegate_task 例外：按工具调用记录委派元信息）
     const startedAt = Date.now();
     const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s);
-    const logTool = (result: { success: boolean; result?: string; error?: string }) => {
+    let delegateMeta: DelegationMeta | null = null;
+    const logTool = (result: { success: boolean; result?: string; error?: string }, meta?: DelegationMeta | null) => {
       if (['submit_plan', 'report_review', 'save_artifact', 'load_skill', 'start_task'].includes(name)) return;
-      if (assessment.category === 'read' && name !== 'fetch_url' && !name.startsWith('mcp__')) return;
+      if (name !== 'delegate_task' && assessment.category === 'read' && name !== 'fetch_url' && !name.startsWith('mcp__')) return;
       const output = [result.error, result.result].filter(Boolean).join('\n\n');
       let type: TaskEventType = 'tool_call';
       let title = assessment.title || `调用工具：${name}`;
       let status: TaskEvent['status'] = result.success ? 'done' : 'failed';
-      if (name === 'exec_command') {
+      if (name === 'delegate_task') {
+        const labelText = meta?.label || clip(String(args.label ?? '').trim(), 40);
+        title = `只读子代理委派：${labelText || '（未命名）'}`;
+      } else if (name === 'exec_command') {
         const command = String(args.command ?? '');
         const test = isTestCommand(command);
         type = test ? 'test_result' : 'command_run';
@@ -1788,13 +2189,18 @@ export class WebRunner {
         const mapped = toolEventType(name);
         type = mapped.type;
       }
+      const delegateHeader = meta
+        ? `[只读子代理｜标签: ${meta.label}｜子代理: ${meta.childAgentName}（${meta.childAgentId}）｜模型: ${meta.childModel}｜轮次: ${meta.turns}｜耗时: ${meta.durationMs}ms｜子会话: ${meta.childSessionId}]\n`
+        : name === 'delegate_task'
+        ? `[只读子代理｜标签: ${clip(String(args.label ?? '').trim(), 40)}｜未启动或启动失败]\n`
+        : '';
       this.recordTaskEvent(row.id, {
         type,
         phase: toolPhase(),
         actorKind: 'agent',
         actorName: row.agentName,
         title,
-        detail: clip(output, 4000),
+        detail: clip(`${delegateHeader}${output}`, 4000),
         status,
         runId: run?.runId ?? null,
         startedAt,
@@ -1806,10 +2212,80 @@ export class WebRunner {
           target: assessment.target,
           command: name === 'exec_command' ? clip(String(args.command ?? ''), 1000) : undefined,
           exit: result.success ? 0 : undefined,
+          ...(name === 'delegate_task'
+            ? {
+                delegation: true,
+                readonly: true,
+                label: meta?.label ?? String(args.label ?? '').trim(),
+                parentSessionId: meta?.parentSessionId ?? row.id,
+                childSessionId: meta?.childSessionId,
+                childAgentId: meta?.childAgentId,
+                childAgentName: meta?.childAgentName,
+                childModel: meta?.childModel,
+                turns: meta?.turns,
+                summary: meta?.summary,
+              }
+            : {}),
         },
       });
     };
     try {
+      if (name === 'delegate_task') {
+        // 只读子代理委派：由运行器直接执行（需要会话/模型/用量/取消能力的贯通）。
+        // 仅当本次运行的工具集确实暴露了 delegate_task 且处于主流程 step/review 时才允许，防止幻觉或越权调用。
+        const exposed = toolset.defs.some((d) => d.function.name === 'delegate_task');
+        if (!exposed || run?.delegation || (mode !== 'step' && mode !== 'review')) {
+          const denied = { success: false, error: 'delegate_task 仅在任务工作流的执行/验收步骤中、且由主 Agent 调用时可用' };
+          logTool(denied);
+          return denied;
+        }
+        const delegated = await this.delegateTask(row, args, run, signal);
+        delegateMeta = delegated.meta ?? null;
+        const out = { success: delegated.success, result: delegated.result, error: delegated.error };
+        logTool(out, delegateMeta);
+        return out;
+      }
+      if (name === 'capture_browser_evidence') {
+        // 浏览器验收证据：由运行器直接执行（需要任务上下文、数据目录与落库能力）。
+        // 仅当本次运行的工具集确实暴露了该工具且处于主流程 step/review 时才允许，防止幻觉或越权调用。
+        const exposed = toolset.defs.some((d) => d.function.name === 'capture_browser_evidence');
+        if (!exposed || run?.delegation || (mode !== 'step' && mode !== 'review') || row.kind !== 'step' || !row.parentTaskId) {
+          const denied = { success: false, error: 'capture_browser_evidence 仅在任务工作流的执行/验收步骤中、且由主 Agent 调用时可用' };
+          logTool(denied);
+          return denied;
+        }
+        try {
+          const url = validateEvidenceUrl(args.url);
+          const num = (v: unknown, fallback: number, min: number, max: number): number => {
+            const n = typeof v === 'number' ? v : Number(v);
+            return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.trunc(n))) : fallback;
+          };
+          const evidence = await captureBrowserEvidence(this.store, this.store.dataDir, {
+            taskId: row.parentTaskId,
+            stepId: row.planStepId ?? null,
+            url,
+            waitMs: num(args.waitMs, 1500, 0, 10000),
+            fullPage: args.fullPage === true,
+            timeoutMs: num(args.timeoutMs, 20000, 5000, 60000),
+          });
+          const summary = evidenceSummary(evidence);
+          const out =
+            evidence.status === 'passed'
+              ? { success: true, result: `已保存浏览器验收证据（id: ${evidence.id}，状态：通过）：${summary}。验收单与风险提示会自动包含这项证据。` }
+              : {
+                  success: false,
+                  result: `浏览器验收证据已保存（id: ${evidence.id}，状态：未通过，已写入验收单与风险提示）。`,
+                  error: `${summary}。请根据上面的问题修复后重新采集；如无法在本步骤修复，请在总结中明确说明。`,
+                };
+          this.onInvalidate?.('tasks', row.parentTaskId);
+          logTool(out);
+          return out;
+        } catch (e: any) {
+          const out = { success: false, error: `浏览器验收证据采集失败：${errText(e)}` };
+          logTool(out);
+          return out;
+        }
+      }
       if (isBuiltin) {
         const result = await executeBuiltinTool(name, args, {
           cwd: row.cwd,
@@ -1958,14 +2434,16 @@ export class WebRunner {
           /* 辅助调用用量记录失败不影响主流程 */
         }
       };
-      const wf: WorkflowRunInfo | null =
-        run.workflow ??
-        (row.kind === 'task'
-          ? { mode: 'chat', taskId: row.id, stageId: row.taskStatus, stepId: null }
-          : row.kind === 'step' && row.parentTaskId
-          ? { mode: 'step', taskId: row.parentTaskId, stageId: row.taskStatus, stepId: row.planStepId }
-          : null);
-      const toolset = await this.buildToolset(row, agent, wf, run.runId);
+      // 只读子代理：无工作流上下文（不加载编排工具、不产生计划步骤），工具集只保留只读白名单。
+      const wf: WorkflowRunInfo | null = run.delegation
+        ? null
+        : run.workflow ??
+          (row.kind === 'task'
+            ? { mode: 'chat', taskId: row.id, stageId: row.taskStatus, stepId: null }
+            : row.kind === 'step' && row.parentTaskId
+            ? { mode: 'step', taskId: row.parentTaskId, stageId: row.taskStatus, stepId: row.planStepId }
+            : null);
+      const toolset = await this.buildToolset(row, agent, wf, run.runId, !!run.delegation);
       const systemPrompt = await this.buildSystemPrompt(row, agent, toolset);
       const rootBoard = row.boardId ? this.store.getBoardRow(row.boardId) : null;
       const rootStageKind = rootBoard?.stages.find((s) => s.id === row.taskStatus)?.kind;
@@ -1990,7 +2468,7 @@ export class WebRunner {
       try {
         const recentMessages = this.store.listMessages(sessionId);
         lastUserText = [...recentMessages].reverse().find((m) => m.role === 'user')?.content || '';
-        memoryBlock = this.memoryService.buildInjection(sessionId, lastUserText, { touch: true }).block;
+        memoryBlock = this.memoryService.buildInjection(sessionId, lastUserText, { touch: !run.delegation }).block;
       } catch {
         memoryBlock = '';
       }
@@ -2008,7 +2486,8 @@ export class WebRunner {
       const signal = run.controller.signal;
       const checkStopped = () => run.stopRequested || signal.aborted;
 
-      for (let iteration = 1; iteration <= MAX_ITERATIONS; iteration++) {
+      const maxIterations = run.maxIterations;
+      for (let iteration = 1; iteration <= maxIterations; iteration++) {
         if (checkStopped()) {
           status = 'stopped';
           break;
@@ -2116,7 +2595,7 @@ export class WebRunner {
             provider: provider.provider,
             model: resolved.model,
             protocol: provider.protocol || 'openai',
-            source: row.kind === 'step' ? 'workflow' : row.kind === 'task' ? 'task' : 'chat',
+            source: run.delegation ? 'delegation' : row.kind === 'step' ? 'workflow' : row.kind === 'task' ? 'task' : 'chat',
             pricing: usagePricing,
             usage: capturedUsage || (result as any)?.usage || null,
             fallbackText: {
@@ -2144,7 +2623,7 @@ export class WebRunner {
           });
           this.live.delete(sessionId);
           this.emit(sessionId, { type: 'assistant_message', message: assistantMsg });
-          if (content.trim() && (row.kind === 'task' || row.kind === 'step')) {
+          if (content.trim() && (row.kind === 'task' || row.kind === 'step') && !run.delegation) {
             this.recordTaskEvent(sessionId, {
               type: 'agent_message',
               phase: agentMsgPhase,
@@ -2159,7 +2638,7 @@ export class WebRunner {
           }
           status = stoppedNow ? 'stopped' : 'completed';
           finalEmitted = true;
-          if (status === 'completed' && content.trim() && lastUserText.trim()) {
+          if (status === 'completed' && content.trim() && lastUserText.trim() && !run.delegation) {
             const userTextForMemory = lastUserText;
             const assistantTextForMemory = content;
             const extractMemory = async () => {
@@ -2295,7 +2774,7 @@ export class WebRunner {
         });
         this.live.delete(sessionId);
         this.emit(sessionId, { type: 'assistant_message', message: assistantToolMsg });
-        if (content.trim() && (row.kind === 'task' || row.kind === 'step')) {
+        if (content.trim() && (row.kind === 'task' || row.kind === 'step') && !run.delegation) {
           this.recordTaskEvent(sessionId, {
             type: 'agent_message',
             phase: agentMsgPhase,
@@ -2350,8 +2829,10 @@ export class WebRunner {
           finalEmitted = true;
           break;
         }
-        if (iteration === MAX_ITERATIONS) {
-          const msg = `已达到单次执行的最大推理轮数（${MAX_ITERATIONS} 轮），本次执行已自动停止。你可以发送「继续」或重新描述剩余工作来接着处理。`;
+        if (iteration === maxIterations) {
+          const msg = run.delegation
+            ? `只读子代理已达到最大推理轮数（${maxIterations} 轮），本次委派已结束。请缩小任务范围或拆分后重试。`
+            : `已达到单次执行的最大推理轮数（${maxIterations} 轮），本次执行已自动停止。你可以发送「继续」或重新描述剩余工作来接着处理。`;
           this.store.addMessage(sessionId, { role: 'error', content: msg, isError: true, runId: run.runId });
           status = 'error';
           errorText = msg;
@@ -2584,6 +3065,17 @@ export class WebRunner {
   /** 服务关闭时中止所有运行（不等待，调用方按需短暂等待）。 */
   async shutdown(): Promise<void> {
     const runs = [...this.runs.values()];
+    // 先把仍在等待的审批落库为已取消，避免进程退出后收件箱残留永远无人处理的 pending。
+    for (const w of [...this.approvalWaiters.values()]) {
+      try {
+        const cur = this.store.getApproval(w.approvalId);
+        if (cur && cur.status === 'pending') {
+          this.store.updateApproval(w.approvalId, { status: 'cancelled', decisionNote: '服务正在关闭', decidedAt: Date.now() });
+        }
+      } catch {
+        /* ignore */
+      }
+    }
     for (const r of runs) {
       r.stopRequested = true;
       if (!r.controller.signal.aborted) r.controller.abort();

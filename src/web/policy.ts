@@ -1,5 +1,13 @@
-import { AutonomyPolicy, PolicyCategory, PolicyEffect } from './types';
+import {
+  AutonomyPolicy,
+  NightGuardAction,
+  NightGuardPolicy,
+  NightJobAskFallback,
+  PolicyCategory,
+  PolicyEffect,
+} from './types';
 import { Store } from './store';
+import { DELEGATE_READONLY_TOOL_NAMES } from './tools';
 
 export const AUTONOMY_SETTING_KEY = 'autonomy_policy';
 
@@ -52,7 +60,80 @@ export function savePolicy(store: Store, patch: unknown): AutonomyPolicy {
   return merged;
 }
 
-export type WorkMode = 'chat' | 'plan' | 'step' | 'review';
+// ------------------------------------------------------------------ 夜航 / 无人值守权限守卫
+
+export const NIGHT_GUARD_SETTING_KEY = 'night_guard_policy';
+
+/** 默认最安全：无人值守时基础策略为 ask 的动作一律拒绝，绝不静默放行。 */
+export const DEFAULT_NIGHT_GUARD_POLICY: NightGuardPolicy = { onAsk: 'deny' };
+
+export const NIGHT_JOB_ASK_FALLBACKS: NightJobAskFallback[] = ['inherit', 'deny', 'allow'];
+
+export function normalizeNightGuardPolicy(raw: unknown): NightGuardPolicy {
+  const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return { onAsk: input.onAsk === 'allow' ? 'allow' : 'deny' };
+}
+
+export function loadNightGuardPolicy(store: Store): NightGuardPolicy {
+  const raw = store.getSetting(NIGHT_GUARD_SETTING_KEY);
+  if (!raw) return { ...DEFAULT_NIGHT_GUARD_POLICY };
+  try {
+    return normalizeNightGuardPolicy(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_NIGHT_GUARD_POLICY };
+  }
+}
+
+export function saveNightGuardPolicy(store: Store, patch: unknown): NightGuardPolicy {
+  const current = loadNightGuardPolicy(store);
+  const merged = normalizeNightGuardPolicy({ ...current, ...(patch && typeof patch === 'object' ? patch : {}) });
+  store.setSetting(NIGHT_GUARD_SETTING_KEY, JSON.stringify(merged));
+  return merged;
+}
+
+/** 每任务 askFallback 的归一化；非法/缺省返回 null，由调用方决定报错还是 inherit。 */
+export function normalizeAskFallback(raw: unknown): NightJobAskFallback | null {
+  return raw === 'inherit' || raw === 'deny' || raw === 'allow' ? raw : null;
+}
+
+export interface UnattendedAskInput {
+  /** 基础策略/只读硬约束判定后的效果。 */
+  effect: PolicyEffect;
+  /** 本任务内用户是否已「本会话始终允许」该动作。 */
+  granted: boolean;
+  /** 当前步骤是否属于进行中的夜航任务。 */
+  unattended: boolean;
+  /** 所属夜航任务的 askFallback；缺省视为 inherit。 */
+  jobFallback?: NightJobAskFallback | null;
+  guard: NightGuardPolicy;
+}
+
+export type UnattendedAskResolution =
+  | { apply: false }
+  | { apply: true; effect: 'auto' | 'deny'; source: 'job' | 'global'; configured: NightGuardAction };
+
+/**
+ * 无人值守守卫的唯一判定函数：
+ * 只接管「基础策略为 ask 且未被会话授权」的动作；auto/deny/hardDeny 永不改写。
+ * 夜航任务的 askFallback 优先于全局 onAsk，两者都为 allow 才放行，其余一律拒绝。
+ */
+export function resolveUnattendedAsk(input: UnattendedAskInput): UnattendedAskResolution {
+  if (!input.unattended || input.granted || input.effect !== 'ask') return { apply: false };
+  const jobFallback = normalizeAskFallback(input.jobFallback);
+  const hasJobPolicy = jobFallback === 'deny' || jobFallback === 'allow';
+  const configured: NightGuardAction = hasJobPolicy
+    ? (jobFallback as NightGuardAction)
+    : normalizeNightGuardPolicy(input.guard).onAsk;
+  return {
+    apply: true,
+    effect: configured === 'allow' ? 'auto' : 'deny',
+    source: hasJobPolicy ? 'job' : 'global',
+    configured,
+  };
+}
+
+/** delegate：只读子代理运行模式（只允许只读检索工具，其余一律硬拒绝）。 */
+export type WorkMode = 'chat' | 'plan' | 'step' | 'review' | 'delegate';
 
 export interface ToolAssessment {
   category: PolicyCategory;
@@ -68,7 +149,15 @@ export interface ToolAssessment {
   hardDeny?: string;
 }
 
-const AUTO_TOOLS = new Set(['submit_plan', 'report_review', 'save_artifact', 'load_skill', 'memory_search', 'memory_save']);
+export const AUTO_TOOLS = new Set([
+  'submit_plan',
+  'report_review',
+  'save_artifact',
+  'load_skill',
+  'memory_search',
+  'memory_save',
+  'delegate_task',
+]);
 const WRITE_TOOLS = new Set(['write_file', 'edit_file']);
 
 function clip(text: string, max = 240): string {
@@ -211,7 +300,89 @@ export function assessToolCall(
   mode: WorkMode,
   policy: AutonomyPolicy
 ): ToolAssessment {
+  // 只读子代理（delegate）：只能调用只读检索白名单；其他任何工具（含写入、执行、MCP、发布、递归 delegate_task）一律硬拒绝，
+  // 不走 ask/审批，也不受自主权策略放宽。这是「工具集不提供」之外的第二道硬保障，防止模型幻觉调用。
+  if (mode === 'delegate') {
+    if (DELEGATE_READONLY_TOOL_NAMES.has(toolName) && toolName !== 'delegate_task') {
+      const target = String(args?.path ?? args?.pattern ?? args?.url ?? args?.skillId ?? args?.query ?? '');
+      return {
+        category: 'read',
+        effect: 'auto',
+        actionKey: `read:${toolName}`,
+        title: `只读子代理读取：${clip(target, 80) || '工作区'}`,
+        detail: `工具 ${toolName}`,
+        target,
+        effectText: '只读子代理只能读取工作区内容。',
+        risk: 'low',
+      };
+    }
+    const allowText = 'read_file、list_dir、grep_search、load_skill、memory_search、fetch_url';
+    return {
+      category: 'exec',
+      effect: 'deny',
+      actionKey: `delegate:deny:${toolName}`,
+      title: `只读子代理越权调用：${toolName}`,
+      detail: clip(JSON.stringify(args ?? {}), 300),
+      target: toolName,
+      effectText: '',
+      risk: 'high',
+      hardDeny: `只读子代理只能调用只读检索工具（${allowText}），禁止调用 ${toolName}。请直接基于已读到的内容作答，不要尝试写入、执行命令或再次委派；需要改动或进一步检查时在结论里写明建议，由主 Agent 处理。`,
+    };
+  }
   const readonlyMode = mode === 'plan' || mode === 'review';
+  // 浏览器验收证据：执行/验收阶段可用，只访问 http/https 并被本机浏览器读取；按网络策略授权。
+  if (toolName === 'capture_browser_evidence') {
+    if (mode === 'step' || mode === 'review') {
+      return {
+        category: 'network',
+        effect: policy.network,
+        actionKey: 'network:capture-browser-evidence',
+        title: `采集浏览器验收证据：${clip(String(args?.url ?? ''), 100)}`,
+        detail: String(args?.url ?? ''),
+        target: String(args?.url ?? ''),
+        effectText: '会用本机无头浏览器访问该页面，并把截图、控制台错误与失败请求作为验收证据保存。',
+        risk: 'low',
+      };
+    }
+    return {
+      category: 'exec',
+      effect: 'deny',
+      actionKey: 'evidence:unavailable',
+      title: '采集浏览器验收证据',
+      detail: '',
+      target: '',
+      effectText: '',
+      risk: 'low',
+      hardDeny: 'capture_browser_evidence 仅在任务工作流的执行（step）/验收（review）阶段可用；当前模式不提供该工具。',
+    };
+  }
+  // 只读子代理委派：仅工作流执行/验收阶段可用（delegate_task 已加入 AUTO_TOOLS，这里收紧模式范围并自动放行）。
+  // 规划/对话阶段即便模型幻觉调用也会被策略层硬拒绝，且工具集本身不暴露该工具。
+  if (toolName === 'delegate_task') {
+    if (mode === 'step' || mode === 'review') {
+      return {
+        category: 'read',
+        effect: 'auto',
+        actionKey: 'auto:delegate_task',
+        title: `只读子代理委派：${clip(String(args?.label ?? ''), 40) || '未命名'}`,
+        detail: '',
+        target: String(args?.label ?? ''),
+        effectText: '',
+        risk: 'low',
+      };
+    }
+    return {
+      category: 'exec',
+      effect: 'deny',
+      actionKey: 'delegate:unavailable',
+      title: '只读子代理委派',
+      detail: '',
+      target: '',
+      effectText: '',
+      risk: 'low',
+      hardDeny: 'delegate_task 仅在任务工作流的执行（step）/验收（review）阶段可用；当前模式不提供该工具。',
+    };
+  }
   if (AUTO_TOOLS.has(toolName)) {
     return {
       category: 'read',

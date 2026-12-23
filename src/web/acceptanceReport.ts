@@ -7,12 +7,14 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import { WebStore } from './store';
 import {
+  AcceptanceBrowserEvidence,
   AcceptanceReport,
   AcceptanceReportShare,
   NotFoundError,
   TaskArtifact,
   TaskEvent,
 } from './types';
+import { readEvidenceScreenshot } from './browserEvidence';
 import { reviewPassed } from './taskEvents';
 import { isFailurePause } from './taskPhase';
 import { sessionGitStatus } from './workspaces';
@@ -172,8 +174,33 @@ export async function buildAcceptanceReport(
         calls: usageRows.length,
         totalTokens: usageRows.reduce((n: number, u: any) => n + Number(u.totalTokens || 0), 0),
         costUsd: usageRows.reduce((n: number, u: any) => n + Number(u.costUsd || 0), 0),
+        unpricedCalls: usageRows.filter((u: any) => u.priced === false).length,
       }
     : null;
+
+  // 浏览器验收证据：步骤 id 对回序号/标题，截图由本机只读接口提供；分享时再内嵌为 data URI。
+  const stepById = new Map<string, any>();
+  for (const s of steps) if (s?.id) stepById.set(s.id, s);
+  const browserEvidence: AcceptanceBrowserEvidence[] = store.listBrowserEvidenceByTask(taskId).map((e) => {
+    const linked = e.stepId ? stepById.get(e.stepId) : null;
+    const hasShot = !!e.screenshotFile && !!readEvidenceScreenshot(store.dataDir, e);
+    return {
+      id: e.id,
+      taskId: e.taskId,
+      stepId: e.stepId,
+      stepSeq: linked?.seq ?? null,
+      stepTitle: linked?.title ?? null,
+      url: e.url,
+      finalUrl: e.finalUrl,
+      title: e.title,
+      status: e.status,
+      consoleErrors: e.consoleErrors,
+      networkFailures: e.networkFailures,
+      error: e.error,
+      createdAt: e.createdAt,
+      screenshotUrl: hasShot ? `/api/evidence/${encodeURIComponent(e.id)}/screenshot` : null,
+    };
+  });
 
   const computedSteps: AcceptanceReport['steps'] = steps.map((s: any) => ({
     seq: s.seq,
@@ -220,6 +247,10 @@ export async function buildAcceptanceReport(
   }
   if ((plan?.reworkCount ?? 0) > 0) risks.push(`已返工 ${plan.reworkCount} 次，说明首次交付未满足验收标准。`);
   if (usage === null) risks.push('没有用量账本记录：可能未调用模型，或任务由其他入口创建。');
+  const failedEvidence = browserEvidence.filter((e) => e.status === 'failed');
+  if (failedEvidence.length > 0) {
+    risks.push(`有 ${failedEvidence.length} 项浏览器验收证据未通过，请查看页面错误、控制台错误与失败请求。`);
+  }
 
   let conclusion: string;
   if (wf.phase === 'delivered') {
@@ -284,6 +315,7 @@ export async function buildAcceptanceReport(
     checkpoints,
     events: { total: events.length, failures: failures.slice(0, 30), humanDecisions: humanDecisions.slice(0, 30) },
     usage,
+    browserEvidence,
     risks,
     conclusion,
   };
@@ -338,6 +370,22 @@ export function renderAcceptanceMarkdown(r: AcceptanceReport): string {
     for (const rev of r.reviews) lines.push(`- ${rev.passed ? '通过' : '未通过'} · ${rev.title}（${fmtTime(rev.createdAt)}）：${rev.summary || '—'}`);
   } else lines.push('- 暂无验证评审记录。');
   lines.push('');
+  lines.push('## 浏览器验收证据');
+  lines.push('');
+  const evidence = r.browserEvidence ?? [];
+  if (evidence.length) {
+    for (const ev of evidence) {
+      const where = ev.stepSeq !== null ? `步骤 #${ev.stepSeq} ${ev.stepTitle ?? ''}` : '任务级';
+      lines.push(`- ${ev.status === 'passed' ? '通过' : '需关注'} · ${ev.title || ev.finalUrl || ev.url} · ${where} · ${fmtTime(ev.createdAt)}`);
+      lines.push(`  - 地址：${ev.finalUrl || ev.url}${ev.screenshotUrl ? '（有截图）' : ''}`);
+      if (ev.error) lines.push(`  - 采集失败：${ev.error}`);
+      for (const c of ev.consoleErrors.slice(0, 10)) lines.push(`  - 控制台错误：${c}`);
+      for (const n of ev.networkFailures.slice(0, 10)) {
+        lines.push(`  - 网络失败：${n.status ? `HTTP ${n.status}` : n.error || '请求失败'} · ${n.url}`);
+      }
+    }
+  } else lines.push('暂无浏览器验收证据。');
+  lines.push('');
   lines.push('## 改动');
   lines.push('');
   lines.push(r.changes.note);
@@ -371,7 +419,11 @@ export function renderAcceptanceMarkdown(r: AcceptanceReport): string {
   lines.push('');
   lines.push('## 用量');
   lines.push('');
-  lines.push(r.usage ? `- 模型调用 ${r.usage.calls} 次 · 共 ${r.usage.totalTokens} tokens · 约 $${r.usage.costUsd.toFixed(4)}` : '- 暂无用量记录');
+  lines.push(
+    r.usage
+      ? `- 模型调用 ${r.usage.calls} 次 · 共 ${r.usage.totalTokens} tokens · 约 $${r.usage.costUsd.toFixed(4)}${r.usage.unpricedCalls ? ` · 其中 ${r.usage.unpricedCalls} 次未定价（成本偏低）` : ''}`
+      : '- 暂无用量记录'
+  );
   lines.push('');
   lines.push('---');
   lines.push('');
@@ -420,6 +472,25 @@ export function renderAcceptanceHtml(r: AcceptanceReport): string {
   const usageText = r.usage
     ? `${r.usage.calls} 次模型调用 · ${r.usage.totalTokens.toLocaleString('en-US')} tokens · 约 $${r.usage.costUsd.toFixed(4)}`
     : '暂无用量记录';
+  const evidence = r.browserEvidence ?? [];
+  const evidenceHtml = evidence.length
+    ? `<div class="evidence-grid">${evidence
+        .map((ev) => {
+          const issues = [
+            ev.error ? `采集失败：${ev.error}` : '',
+            ...ev.consoleErrors.slice(0, 12).map((c) => `控制台：${c}`),
+            ...ev.networkFailures.slice(0, 12).map((n) => `网络：${n.status ? `HTTP ${n.status}` : n.error || '请求失败'} · ${n.url}`),
+          ].filter(Boolean);
+          const where = ev.stepSeq !== null ? `步骤 #${ev.stepSeq} ${ev.stepTitle ?? ''}` : '任务级';
+          return `<article class="evidence-card ${ev.status === 'passed' ? 'ok' : 'bad'}">
+            <h3><span class="tag ${ev.status === 'passed' ? 'ok' : 'bad'}">${ev.status === 'passed' ? '通过' : '需关注'}</span> ${esc(ev.title || ev.finalUrl || ev.url)}</h3>
+            <p class="muted">${esc(where)} · ${esc(fmtTime(ev.createdAt))}<br><code>${esc(ev.finalUrl || ev.url)}</code></p>
+            ${issues.length ? `<ul class="evidence-issues">${issues.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+            ${ev.screenshotUrl ? `<a class="shot" href="${esc(ev.screenshotUrl)}" target="_blank" rel="noreferrer"><img src="${esc(ev.screenshotUrl)}" alt="浏览器验收截图"></a>` : `<p class="muted">${ev.error ? '采集失败，无截图。' : '该证据无截图。'}</p>`}
+          </article>`;
+        })
+        .join('')}</div>`
+    : `<p class="muted">暂无浏览器验收证据。</p>`;
   const planLine = r.plan
     ? `计划 v${r.plan.version} · 已完成 ${r.plan.stepsCompleted}/${r.plan.stepsTotal} 步 · 返工 ${r.plan.reworkCount} 次${r.plan.acceptedAt ? ` · 验收于 ${esc(fmtTime(r.plan.acceptedAt))}` : ''}`
     : '尚未生成执行计划';
@@ -465,8 +536,15 @@ li{margin:6px 0}
 code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;color:#a5b4fc}
 .artifacts article{border-top:1px solid #202733;padding:10px 0}
 .artifacts p{color:#b7c0d0;white-space:pre-wrap;margin:4px 0}
+.evidence-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.evidence-card{border:1px solid #222a37;border-radius:12px;padding:12px;background:#0d1118;min-width:0}
+.evidence-card h3{margin:0 0 6px;font-size:13px;overflow-wrap:anywhere}
+.evidence-card .muted{overflow-wrap:anywhere}
+.evidence-issues{margin:8px 0;padding:8px 10px 8px 26px;border-radius:8px;background:#241b0d;color:#fbd38d;font-size:12px;overflow-wrap:anywhere}
+.shot{display:block;margin-top:8px;border:1px solid #222a37;border-radius:8px;overflow:hidden;background:#0b0e14}
+.shot img{display:block;width:100%;height:auto}
 footer{margin-top:26px;color:#7d8798;font-size:12px}
-@media(max-width:680px){.grid{grid-template-columns:repeat(2,1fr)}.excerpt{max-width:none}}
+@media(max-width:680px){.grid{grid-template-columns:repeat(2,1fr)}.excerpt{max-width:none}.evidence-grid{grid-template-columns:1fr}}
 @media print{body{background:#fff;color:#111}.hero,.card,.verdict{background:#fff;border-color:#ccc}.kicker,h2,.muted{color:#444}}
 </style>
 </head>
@@ -504,6 +582,10 @@ ${riskHtml}
   ${reviewHtml}
 </section>
 <section class="card">
+  <h2>浏览器验收证据</h2>
+  ${evidenceHtml}
+</section>
+<section class="card">
   <h2>步骤明细</h2>
   <table><thead><tr><th>#</th><th>步骤</th><th>状态</th><th>尝试</th><th>耗时</th><th>输出 / 错误摘要</th></tr></thead><tbody>${stepRows}</tbody></table>
 </section>
@@ -538,7 +620,27 @@ ${riskHtml}
 
 /** 生成不可变分享快照并持久化。`url` / `path` 均指向只读查看页。 */
 export function createAcceptanceReportShare(store: WebStore, report: AcceptanceReport, baseUrl = ''): AcceptanceReportShare {
-  const html = report.contentHtml ?? renderAcceptanceHtml(report);
+  // 分享快照必须自包含：把浏览器验收截图内嵌为 data URI（最多 4 张、总计 5MB），
+  // 这样只读页面不依赖本机 API，也不会把本机地址带出去。
+  const MAX_SHOTS = 4;
+  const MAX_TOTAL_BYTES = 5 * 1024 * 1024;
+  let shotCount = 0;
+  let shotBytes = 0;
+  const shareEvidence: AcceptanceBrowserEvidence[] = (report.browserEvidence ?? []).map((ev) => {
+    let dataUrl: string | null = null;
+    if (shotCount < MAX_SHOTS && ev.screenshotUrl) {
+      const row = store.getBrowserEvidence(ev.id);
+      const buf = readEvidenceScreenshot(store.dataDir, row);
+      if (buf && shotBytes + buf.length <= MAX_TOTAL_BYTES) {
+        dataUrl = `data:image/png;base64,${buf.toString('base64')}`;
+        shotCount++;
+        shotBytes += buf.length;
+      }
+    }
+    return { ...ev, screenshotUrl: dataUrl };
+  });
+  const shareReport: AcceptanceReport = { ...report, browserEvidence: shareEvidence };
+  const html = renderAcceptanceHtml(shareReport);
   const markdown = report.contentMarkdown ?? renderAcceptanceMarkdown(report);
   const token = crypto.randomBytes(18).toString('base64url');
   const now = Date.now();

@@ -1,0 +1,531 @@
+/**
+ * 只读子代理委派（delegate_task）测试：真实 WebRunner + WorkflowOrchestrator + SQLite + 本地 OpenAI 兼容 SSE Mock。
+ * 覆盖：策略/白名单、工作流 step/review 暴露范围、子会话隔离与模型选择、子会话模型用量归因、超时与错误降级。
+ */
+import * as fs from 'fs';
+import * as http from 'http';
+import * as os from 'os';
+import * as path from 'path';
+import { WebStore } from '../store';
+import { McpManager } from '../mcp';
+import { WebRunner, DELEGATION_LIMITS } from '../runner';
+import { createWebApp } from '../app';
+import { assessToolCall, AUTO_TOOLS } from '../policy';
+import { DELEGATE_READONLY_TOOL_NAMES, DELEGATE_TASK_TOOL_DEF, isBuiltinToolName } from '../tools';
+
+jest.setTimeout(90000);
+
+const WHITELIST = ['read_file', 'list_dir', 'grep_search', 'load_skill', 'memory_search', 'fetch_url'];
+const NEVER_FOR_CHILD = [
+  'delegate_task',
+  'write_file',
+  'edit_file',
+  'exec_command',
+  'memory_save',
+  'save_artifact',
+  'save_browser_evidence',
+  'submit_plan',
+  'report_review',
+  'start_task',
+  'submit_step',
+  'submit_review',
+];
+
+let tmpBase = '';
+let workspaceDir = '';
+let store: WebStore;
+let mcp: McpManager;
+let runner: WebRunner;
+let server: http.Server;
+let mockServer: http.Server;
+let base = '';
+let providerId = '';
+let subAgentId = '';
+
+type Scenario = 'delegate' | 'timeout';
+let scenario: Scenario = 'delegate';
+const calls: any[] = [];
+const delegateResults: string[] = [];
+const childForbiddenRejections: string[] = [];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function api(method: string, urlPath: string, body?: any): Promise<{ status: number; data: any }> {
+  const res = await fetch(base + urlPath, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data: any = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  return { status: res.status, data };
+}
+
+async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, timeoutMs = 30000): Promise<T> {
+  const started = Date.now();
+  let last: any = null;
+  while (Date.now() - started < timeoutMs) {
+    last = await fn();
+    if (last) return last as T;
+    await sleep(80);
+  }
+  throw new Error(`waitFor 超时，最后结果：${JSON.stringify(last)}`);
+}
+
+function sseResponse(chunks: any[]) {
+  return chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n';
+}
+
+function toolResponse(name: string, args: Record<string, unknown>) {
+  return sseResponse([
+    {
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              { index: 0, id: `call_${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } },
+            ],
+          },
+          finish_reason: 'tool_calls',
+        },
+      ],
+    },
+    { choices: [{ delta: {}, finish_reason: 'tool_calls' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+  ]);
+}
+
+function textResponse(text: string) {
+  return sseResponse([
+    { choices: [{ delta: { content: text }, finish_reason: null }] },
+    { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+  ]);
+}
+
+function isChildPayload(payload: any): boolean {
+  const sys = payload?.messages?.[0]?.content;
+  return typeof sys === 'string' && sys.includes('[只读子代理]');
+}
+
+function toolNames(payload: any): string[] {
+  return (payload?.tools || []).map((t: any) => t?.function?.name).filter(Boolean);
+}
+
+/** 返回 null 表示挂起不响应（模拟只读子代理卡死，用于超时测试）。 */
+function decide(payload: any): { body: string } | null {
+  const tools = toolNames(payload);
+  const messages: any[] = payload.messages || [];
+  const last = messages[messages.length - 1];
+  const lastRole = last?.role;
+  const lastContent = typeof last?.content === 'string' ? last.content : '';
+
+  if (tools.includes('submit_plan')) {
+    if (lastRole === 'tool') return { body: textResponse('计划已提交。') };
+    return {
+      body: toolResponse('submit_plan', {
+        summary: '只读子代理委派测试计划：一个调研步骤',
+        steps: [
+          {
+            title: '调研步骤（主流程）',
+            description: '由主 Agent 自行决定是否委派只读子代理',
+            instruction: '按需调用 delegate_task，然后给出结论。',
+            agentId: 'builtin-assistant',
+            dependsOn: [],
+            acceptance: ['主流程完成'],
+          },
+        ],
+      }),
+    };
+  }
+  if (tools.includes('report_review')) {
+    if (lastRole === 'tool') return { body: textResponse('验收结论已提交。') };
+    return { body: toolResponse('report_review', { passed: true, summary: '核对通过。', issues: [] }) };
+  }
+  if (isChildPayload(payload)) {
+    if (scenario === 'timeout') return null;
+    const toolMsgs = messages.filter((m: any) => m.role === 'tool');
+    if (toolMsgs.length === 0) {
+      // 故意“幻觉”调用写入工具：必须被策略层硬拒绝，文件不得落盘。
+      return { body: toolResponse('write_file', { path: 'HACKED_BY_CHILD.md', content: 'should never be written' }) };
+    }
+    if (toolMsgs.length === 1) {
+      childForbiddenRejections.push(String(toolMsgs[0].content ?? ''));
+      return { body: toolResponse('read_file', { path: 'README.md' }) };
+    }
+    childForbiddenRejections.push(String(toolMsgs[1].content ?? ''));
+    return { body: textResponse('结论：README.md 的内容为 DELEGATION_README_OK（依据：README.md:1）。') };
+  }
+  if (tools.includes('delegate_task')) {
+    if (lastRole === 'tool') {
+      delegateResults.push(lastContent);
+      if (scenario === 'timeout' && lastContent.includes('子代理 Agent 不存在')) {
+        // 第一次委派：错误 Agent → 清晰错误文本；第二次：无 agentId 继承当前模型，子运行挂起触发超时
+        return { body: toolResponse('delegate_task', { label: '慢速只读调研', task: '只读读取 README.md 并总结' }) };
+      }
+      return { body: textResponse('主流程完成：已收到委派结果。') };
+    }
+    return {
+      body: toolResponse(
+        'delegate_task',
+        scenario === 'delegate'
+          ? { label: '调研 README', task: '只读阅读 README.md 并给出带证据的结论', agentId: subAgentId }
+          : { label: '错误 Agent', task: '只读读取 README.md', agentId: 'agent-does-not-exist' }
+      ),
+    };
+  }
+  if (lastRole === 'tool') return { body: textResponse('步骤完成。') };
+  return { body: textResponse('无需操作，直接完成。') };
+}
+
+async function createAutoTask(title: string): Promise<{ taskId: string; wsDir: string }> {
+  // 每个任务使用独立工作区目录（同一路径不能重复注册工作区）
+  const wsDir = path.join(tmpBase, `ws-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+  fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, 'README.md'), 'DELEGATION_README_OK\n', 'utf8');
+  const wsRes = await api('POST', '/workspaces', { path: wsDir, name: `委派测试工作区-${title}` });
+  expect(wsRes.status).toBe(201);
+  const wsId = wsRes.data.workspace.id;
+  const body: any = {
+    title,
+    description: '只读子代理委派测试',
+    agentId: 'builtin-assistant',
+    workspaceId: wsId,
+    boardId: 'board-default',
+    isolation: false,
+    autoFlow: true,
+  };
+  const created = await api('POST', '/tasks', body);
+  expect(created.status).toBe(201);
+  const taskId = created.data.task.id;
+  await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return w && w.plan && w.plan.pauseKind === 'plan_review' ? w : null;
+  }, 30000);
+  const approved = await api('POST', `/tasks/${taskId}/plan/approve`);
+  expect(approved.status).toBe(200);
+  await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return w && w.plan && w.plan.status === 'completed' && w.currentStage?.kind === 'done' ? w : null;
+  }, 30000);
+  return { taskId, wsDir };
+}
+
+beforeAll(async () => {
+  const tmpRoot = process.env.STARUP_TEST_TMP || os.tmpdir();
+  fs.mkdirSync(tmpRoot, { recursive: true });
+  tmpBase = fs.mkdtempSync(path.join(tmpRoot, 'starup-delegation-'));
+  const dataDir = path.join(tmpBase, 'data');
+  workspaceDir = path.join(tmpBase, 'workspace');
+  fs.mkdirSync(workspaceDir, { recursive: true });
+  fs.writeFileSync(path.join(workspaceDir, 'README.md'), 'DELEGATION_README_OK\n', 'utf8');
+
+  mockServer = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      if (!req.url || !req.url.includes('/chat/completions') || req.method !== 'POST') {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not found' }));
+        return;
+      }
+      let payload: any = {};
+      try {
+        payload = JSON.parse(raw || '{}');
+      } catch {
+        /* ignore */
+      }
+      calls.push(payload);
+      const reply = decide(payload);
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+      if (!reply) {
+        // 保持连接不发送任何 chunk，直到客户端中止（超时由 runner 侧 stopSession 触发）。
+        res.flushHeaders?.();
+        return;
+      }
+      res.end(reply.body);
+    });
+  });
+  await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', () => resolve()));
+  const mockPort = (mockServer.address() as any).port;
+
+  store = new WebStore(dataDir);
+  const noop = () => undefined;
+  mcp = new McpManager(store, noop);
+  runner = new WebRunner(store, mcp, noop);
+  const ctx = createWebApp(store, mcp, runner, { apiOnly: true });
+  server = http.createServer(ctx.app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  base = `http://127.0.0.1:${(server.address() as any).port}/api`;
+
+  const created = await api('POST', '/providers', {
+    name: 'Mock Delegation LLM',
+    provider: 'deepseek',
+    baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+    apiKey: 'sk-mock-delegation-test',
+    models: [
+      { id: 'mock-chat', name: 'Mock Chat' },
+      { id: 'mock-sub', name: 'Mock Sub' },
+    ],
+    defaultModel: 'mock-chat',
+  });
+  expect(created.status).toBe(201);
+  providerId = created.data.provider.id;
+  const activated = await api('POST', `/providers/${providerId}/activate`, { model: 'mock-chat' });
+  expect(activated.status).toBe(200);
+
+  // 绑定独立模型 mock-sub 的只读调研 Agent
+  const subAgent = await api('POST', '/agents', {
+    name: '只读调研子代理',
+    description: '只读检索与代码定位',
+    modelConfigId: providerId,
+    modelId: 'mock-sub',
+  });
+  expect(subAgent.status).toBe(201);
+  subAgentId = subAgent.data.agent.id;
+});
+
+afterAll(async () => {
+  DELEGATION_LIMITS.timeoutMs = 120_000;
+  try {
+    await runner.shutdown();
+  } catch {
+    /* ignore */
+  }
+  try {
+    await mcp.shutdown();
+  } catch {
+    /* ignore */
+  }
+  await new Promise<void>((resolve) => {
+    try {
+      server.close(() => resolve());
+      (server as any).closeAllConnections?.();
+    } catch {
+      resolve();
+    }
+  });
+  await new Promise<void>((resolve) => {
+    try {
+      mockServer.close(() => resolve());
+      (mockServer as any).closeAllConnections?.();
+    } catch {
+      resolve();
+    }
+  });
+  try {
+    store.close();
+  } catch {
+    /* ignore */
+  }
+  try {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+});
+
+test('策略与工具定义：delegate_task 仅 step/review 自动放行；只读白名单不含写入/执行/递归工具', () => {
+  // 工具定义与内置工具表
+  expect(DELEGATE_TASK_TOOL_DEF.function.name).toBe('delegate_task');
+  expect(isBuiltinToolName('delegate_task')).toBe(true);
+  expect(AUTO_TOOLS.has('delegate_task')).toBe(true);
+  // 只读白名单：仅只读检索工具，不含写入/执行/编排/委派
+  expect([...DELEGATE_READONLY_TOOL_NAMES].sort()).toEqual([...WHITELIST].sort());
+  for (const forbidden of NEVER_FOR_CHILD) {
+    expect(DELEGATE_READONLY_TOOL_NAMES.has(forbidden)).toBe(false);
+  }
+
+  // 执行/验收阶段：自动放行
+  for (const mode of ['step', 'review'] as const) {
+    const a = assessToolCall('delegate_task', { label: '调研', task: '只读查看' }, mode, {
+      categories: {},
+      tools: { delegate_task: 'auto' },
+    } as any);
+    expect(a.effect).toBe('auto');
+    expect(a.hardDeny).toBeUndefined();
+  }
+  // 对话/规划阶段：策略层硬拒绝（工具集也不暴露）
+  for (const mode of ['chat', 'plan'] as const) {
+    const a = assessToolCall('delegate_task', { label: '调研', task: '只读查看' }, mode, {
+      categories: {},
+      tools: { delegate_task: 'auto' },
+    } as any);
+    expect(a.effect).toBe('deny');
+    expect(a.hardDeny).toBeTruthy();
+  }
+
+  // 只读子代理模式（delegate）：白名单工具自动放行；其余一律硬拒绝（不受用户策略影响）
+  const permissive: any = { categories: {}, tools: {} };
+  const denyAll: any = { categories: {}, tools: {} };
+  for (const allowed of WHITELIST) {
+    const a = assessToolCall(allowed, {}, 'delegate', permissive);
+    expect(a.effect).toBe('auto');
+    expect(a.hardDeny).toBeUndefined();
+  }
+  for (const forbidden of [...NEVER_FOR_CHILD, 'mcp__github__create_issue', 'memory_save']) {
+    const a = assessToolCall(forbidden, {}, 'delegate', denyAll);
+    expect(a.effect).toBe('deny');
+    expect(a.hardDeny).toContain('只读子代理只能调用只读检索工具');
+  }
+});
+
+test('delegate_task：只读子代理独立运行、模型选择、白名单工具、用量归因与事件可观测', async () => {
+  scenario = 'delegate';
+  calls.length = 0;
+  delegateResults.length = 0;
+  childForbiddenRejections.length = 0;
+  const { taskId, wsDir } = await createAutoTask('委派测试-只读子代理');
+
+  // 主流程拿到回传结论：明确标记仅供参考，并包含子代理读到的证据
+  expect(delegateResults.length).toBe(1);
+  const got = delegateResults[0];
+  expect(got).toContain('只读子代理结论（仅供参考，主 Agent 需自行核实）');
+  expect(got).toContain('DELEGATION_README_OK');
+  expect(got).toContain('只读调研子代理');
+  expect(got).toContain('mock-sub');
+
+  // 子代理“幻觉”调用写入工具被策略层硬拒绝；文件没有落盘
+  expect(childForbiddenRejections.length).toBe(2);
+  expect(childForbiddenRejections[0]).toContain('只读子代理只能调用只读检索工具');
+  expect(childForbiddenRejections[0]).toContain('write_file');
+  expect(childForbiddenRejections[1]).toContain('DELEGATION_README_OK');
+  expect(fs.existsSync(path.join(wsDir, 'HACKED_BY_CHILD.md'))).toBe(false);
+
+  // 请求侧证据：主流程 step 暴露 delegate_task；计划/验收/子代理不暴露；子代理工具集仅白名单
+  const childCalls = calls.filter(isChildPayload);
+  expect(childCalls.length).toBeGreaterThanOrEqual(3);
+  for (const p of childCalls) {
+    expect(p.model).toBe('mock-sub');
+    const names = toolNames(p);
+    expect(names).toEqual(expect.arrayContaining(['read_file', 'list_dir', 'grep_search', 'memory_search']));
+    for (const n of names) expect(WHITELIST).toContain(n);
+    for (const f of NEVER_FOR_CHILD) expect(names).not.toContain(f);
+  }
+  const parentStepCall = calls.find((p) => !isChildPayload(p) && toolNames(p).includes('delegate_task'));
+  expect(parentStepCall).toBeTruthy();
+  expect(parentStepCall.model).toBe('mock-chat');
+  const planCall = calls.find((p) => toolNames(p).includes('submit_plan'));
+  expect(planCall).toBeTruthy();
+  expect(toolNames(planCall)).not.toContain('delegate_task');
+  const reviewCalls = calls.filter((p) => toolNames(p).includes('report_review'));
+  expect(reviewCalls.length).toBeGreaterThan(0);
+  for (const p of reviewCalls) expect(toolNames(p)).toContain('delegate_task');
+
+  // 隐藏子会话：kind='step'，标题带前缀，挂在父任务/父步骤下，且不进入计划步骤列表
+  const children = store.listChildSessions(taskId).filter((s) => s.title.startsWith('[只读子代理]'));
+  expect(children.length).toBe(1);
+  const child = children[0];
+  expect(child.kind).toBe('step');
+  expect(child.title).toBe('[只读子代理] 调研 README');
+  expect(child.parentTaskId).toBe(taskId);
+  expect(child.planStepId).toBeTruthy();
+  expect(child.agentId).toBe(subAgentId);
+  expect(child.agentName).toBe('只读调研子代理');
+  expect(child.cwd).toBe(wsDir);
+  const steps = store.listPlanSteps(taskId);
+  expect(steps.length).toBe(1);
+  expect(steps.some((s: any) => String(s.title).includes('只读子代理'))).toBe(false);
+  expect(child.planStepId).toBe(steps[0].id);
+  // 子会话消息与主会话隔离：主步骤里看不到子代理的过程消息，子会话保存了带证据的最终结论
+  const childMsgs = store.listMessages(child.id);
+  expect(childMsgs.some((m) => m.role === 'assistant' && String(m.content).includes('DELEGATION_README_OK'))).toBe(true);
+  const delegationEvent = store.listTaskEvents(taskId).find((e) => e.type === 'tool_call' && (e.payload as any)?.tool === 'delegate_task')!;
+  const parentStep = store.getSessionRow(String((delegationEvent.payload as any).parentSessionId))!;
+  expect(parentStep).toBeTruthy();
+  expect(parentStep.kind).toBe('step');
+  expect(parentStep.id).not.toBe(child.id);
+  expect(store.listMessages(parentStep.id).some((m) => String(m.content).includes('结论：README.md 的内容为 DELEGATION_README_OK'))).toBe(false);
+  // 主流程结束后无残留运行（父子都已收尾）
+  await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return w && w.currentStage?.kind === 'done' ? w : null;
+  }, 15000);
+  expect((runner as any).runs.has(child.id)).toBe(false);
+
+  // 用量：子调用以子会话记录并归到当前 taskId，source='delegation'
+  const usage = store.listUsageByTask(taskId);
+  const delegated = usage.filter((u) => u.source === 'delegation');
+  expect(delegated.length).toBeGreaterThanOrEqual(3);
+  for (const u of delegated) {
+    expect(u.sessionId).toBe(child.id);
+    expect(u.taskId).toBe(taskId);
+    expect(u.model).toBe('mock-sub');
+    expect(u.totalTokens).toBeGreaterThan(0);
+  }
+  expect(usage.some((u) => u.source !== 'delegation' && u.sessionId === child.id)).toBe(false);
+
+  // 任务事件时间线：tool_call 记录 label、子 Agent/模型、耗时、摘要与子会话 id
+  const events = store.listTaskEvents(taskId).filter((e) => e.type === 'tool_call' && (e.payload as any)?.tool === 'delegate_task');
+  expect(events.length).toBe(1);
+  const ev = events[0];
+  expect(ev.title).toBe('只读子代理委派：调研 README');
+  expect(ev.status).toBe('done');
+  expect(ev.detail).toContain('只读子代理结论（仅供参考，主 Agent 需自行核实）');
+  const pl: any = ev.payload;
+  expect(pl.delegation).toBe(true);
+  expect(pl.readonly).toBe(true);
+  expect(pl.label).toBe('调研 README');
+  expect(pl.parentSessionId).toBe(parentStep.id);
+  expect(pl.childSessionId).toBe(child.id);
+  expect(pl.childAgentId).toBe(subAgentId);
+  expect(pl.childAgentName).toBe('只读调研子代理');
+  expect(pl.childModel).toBe('mock-sub');
+  expect(pl.turns).toBe(3);
+  expect(typeof pl.durationMs).toBe('number');
+  expect(pl.durationMs).toBeGreaterThanOrEqual(0);
+  expect(String(pl.summary)).toContain('DELEGATION_README_OK');
+  expect(ev.endedAt).toBeGreaterThanOrEqual(ev.startedAt);
+});
+
+test('delegate_task：错误 Agent 与子代理超时均降级为错误文本，主流程不崩溃且不残留 run；未指定 agentId 时继承当前模型', async () => {
+  const prevTimeout = DELEGATION_LIMITS.timeoutMs;
+  DELEGATION_LIMITS.timeoutMs = 350;
+  try {
+    scenario = 'timeout';
+    calls.length = 0;
+    delegateResults.length = 0;
+    const { taskId } = await createAutoTask('委派测试-错误与超时');
+
+    // 两次委派都失败，但主流程继续并最终完成
+    expect(delegateResults.length).toBe(2);
+    expect(delegateResults[0]).toContain('指定的子代理 Agent 不存在');
+    expect(delegateResults[0]).toContain('agent-does-not-exist');
+    expect(delegateResults[1]).toContain('只读子代理「慢速只读调研」执行超时');
+    const done = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    expect(done.plan.status).toBe('completed');
+    expect(done.currentStage.kind).toBe('done');
+
+    // 不存在的 Agent 不会建出子会话
+    const children = store.listChildSessions(taskId).filter((s) => s.title.startsWith('[只读子代理]'));
+    expect(children.length).toBe(1);
+    expect(children[0].title).toBe('[只读子代理] 慢速只读调研');
+    // 未指定 agentId：继承父步骤/会话模型，而不是子 Agent 的绑定模型
+    expect(children[0].agentId).toBe('builtin-assistant');
+    const childCalls = calls.filter(isChildPayload);
+    expect(childCalls.length).toBeGreaterThanOrEqual(1);
+    for (const p of childCalls) {
+      expect(p.model).toBe('mock-chat');
+      for (const n of toolNames(p)) expect(WHITELIST).toContain(n);
+      expect(toolNames(p)).not.toContain('delegate_task');
+    }
+    // 超时/启动失败都写入时间线事件，且不残留运行
+    const events = store.listTaskEvents(taskId).filter((e) => e.type === 'tool_call' && (e.payload as any)?.tool === 'delegate_task');
+    expect(events.length).toBe(2);
+    expect(events[0].detail).toContain('未启动或启动失败');
+    expect(events[0].payload.childSessionId).toBeUndefined();
+    expect(events[1].detail).toContain('执行超时');
+    expect(events[1].payload.childSessionId).toBe(children[0].id);
+    await waitFor(async () => !(runner as any).runs.has(children[0].id), 5000);
+    expect((runner as any).runs.has(children[0].id)).toBe(false);
+    // 超时子会话没有成功回传结论（不产生成功事件）
+    expect(delegateResults[1]).not.toContain('只读子代理结论（仅供参考');
+  } finally {
+    DELEGATION_LIMITS.timeoutMs = prevTimeout;
+  }
+});

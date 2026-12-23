@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Activity, BarChart3, Brain, Coins, RefreshCw, TrendingDown, Zap } from 'lucide-react';
+import { Activity, AlertTriangle, BarChart3, Brain, Coins, Download, RefreshCw, Shield, ShieldAlert, TrendingDown, Zap } from 'lucide-react';
 import { api, errMsg } from '../api';
-import type { UsageSummary } from '../types';
+import type { CostReport, UsageSummary } from '../types';
 import { Button, EmptyState } from '../components/ui';
 import { cx } from '../lib/cx';
+import { navigate } from '../router';
 
 const SOURCE_LABEL: Record<string, string> = {
   chat: '对话', agent: 'Agent', task: '看板任务', step: '任务步骤', verify: '验证者', plan: '总控规划',
-  compact: '上下文压缩', memory: '记忆提炼', commit: '提交信息起草', title: '标题生成', test: '连通测试',
+  compact: '上下文压缩', memory: '记忆提炼', commit: '提交信息起草', title: '标题生成', test: '连通测试', delegation: '只读子代理',
   other: '其它',
 };
 
@@ -26,6 +27,7 @@ function money(n: number): string {
 export function UsagePage() {
   const [days, setDays] = useState(30);
   const [data, setData] = useState<UsageSummary | null>(null);
+  const [cost, setCost] = useState<CostReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,8 +35,9 @@ export function UsagePage() {
   const load = useCallback(async (d: number, silent = false) => {
     try {
       if (!silent) setLoading(true);
-      const res = await api.getUsage(d);
+      const [res, costRes] = await Promise.all([api.getUsage(d), api.getCostReport(d)]);
       setData(res);
+      setCost(costRes);
       setError(null);
     } catch (e) {
       if (!silent) setError(errMsg(e, '加载用量数据失败'));
@@ -115,6 +118,147 @@ export function UsagePage() {
               <span className="ins-stat-sub">压缩 {data.savings.compactions} 次 · 记忆 {data.savings.memories} 条 / 引用 {data.savings.memoryUses} 次</span>
             </div>
           </section>
+
+          {cost && (cost.totals.calls > 0 || cost.byTask.length > 0) && (
+            <section className="ins-card ins-cost-card" aria-label="成本归因与预算预警">
+              <div className="ins-card-head">
+                <div>
+                  <h2><ShieldAlert size={14} /> 成本归因与预算预警</h2>
+                  <p>近 {cost.days} 天成本按任务、Agent 与模型归因；任务预算为累计口径，未定价调用不计入估算成本，但会单独提示。</p>
+                </div>
+                <div className="ins-cost-head-actions">
+                  <span className="ins-cost-total mono">{money(cost.totals.costUsd)}</span>
+                  <div className="ins-cost-exports">
+                    <a
+                      className="ins-cost-export"
+                      href={api.costReportExportUrl(cost.days, 'markdown', false)}
+                      title="导出当前区间的 Markdown 成本摘要（含任务标题）"
+                    >
+                      <Download size={12} /> Markdown
+                    </a>
+                    <a
+                      className="ins-cost-export"
+                      href={api.costReportExportUrl(cost.days, 'markdown', true)}
+                      title="隐藏任务与 Agent 名称，只保留用量与成本"
+                    >
+                      <Shield size={12} /> 脱敏摘要
+                    </a>
+                    <a
+                      className="ins-cost-export"
+                      href={api.costReportExportUrl(cost.days, 'csv', true)}
+                      title="按任务导出脱敏 CSV，可用表格软件打开"
+                    >
+                      <Shield size={12} /> 脱敏 CSV
+                    </a>
+                  </div>
+                </div>
+              </div>
+
+              {cost.alerts.length > 0 && (
+                <div className="ins-cost-alerts" role="list">
+                  {cost.alerts.slice(0, 6).map((a, i) => (
+                    <div key={`${a.kind}-${i}`} className={cx('ins-cost-alert', `is-${a.kind}`)} role="listitem">
+                      <AlertTriangle size={13} />
+                      <div>
+                        <strong>{a.title}</strong>
+                        <span>{a.detail}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="ins-cost-grid">
+                <div className="ins-cost-block ins-cost-block-wide">
+                  <h3>按任务</h3>
+                  {cost.byTask.length === 0 ? (
+                    <div className="ins-hint">本周期没有任务级调用。</div>
+                  ) : (
+                    <div className="ins-table-wrap">
+                      <table className="ins-table">
+                        <thead>
+                          <tr><th>任务</th><th>阶段</th><th className="num">调用</th><th className="num">Tokens</th><th className="num">估算成本</th><th>预算</th></tr>
+                        </thead>
+                        <tbody>
+                          {cost.byTask.slice(0, 8).map((t) => (
+                            <tr key={t.taskId} className="ins-cost-row" onClick={() => navigate(`/tasks/${encodeURIComponent(t.taskId)}`)}>
+                              <td><strong className="ins-cost-task-title" title={t.title}>{t.title}</strong><span className="ins-table-sub">#{t.taskId.slice(0, 8)}</span></td>
+                              <td>{t.phaseLabel}</td>
+                              <td className="num">{t.calls}{t.unpricedCalls > 0 ? ` (${t.unpricedCalls} 未定价)` : ''}</td>
+                              <td className="num">{fmt(t.totalTokens)}</td>
+                              <td className="num">{money(t.costUsd)}</td>
+                              <td>
+                                {t.budget?.configured ? (
+                                  <span className={cx('ins-cost-pill', t.budget.exceeded ? 'is-exceeded' : t.budget.near ? 'is-near' : 'is-ok')}>
+                                    {t.budget.exceeded ? '已超预算' : t.budget.near ? '接近上限' : '预算内'}
+                                    {t.budget.maxCostUsd > 0 ? ` · ${Math.round((t.budget.costRatio ?? 0) * 100)}%` : ''}
+                                  </span>
+                                ) : (
+                                  <span className="ins-cost-pill is-none">未设预算</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                <div className="ins-cost-block">
+                  <h3>按 Agent</h3>
+                  {cost.byAgent.filter((a) => a.calls > 0).length === 0 ? (
+                    <div className="ins-hint">本周期没有 Agent 调用。</div>
+                  ) : (
+                    <div className="ins-table-wrap">
+                      <table className="ins-table">
+                        <thead><tr><th>Agent</th><th className="num">调用</th><th className="num">成本</th><th className="num">占比</th></tr></thead>
+                        <tbody>
+                          {cost.byAgent.filter((a) => a.calls > 0).slice(0, 6).map((a) => (
+                            <tr key={a.agentId ?? 'unassigned'}>
+                              <td>{a.name}{a.calls > 0 && !a.enabled && a.agentId ? <span className="ins-table-sub">已停用</span> : null}</td>
+                              <td className="num">{a.calls}{a.unpricedCalls > 0 ? ` · ${a.unpricedCalls} 未定价` : ''}</td>
+                              <td className="num">{money(a.costUsd)}</td>
+                              <td className="num">{Math.round(a.costShare * 100)}%</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                <div className="ins-cost-block">
+                  <h3>按模型</h3>
+                  {cost.byModel.length === 0 ? (
+                    <div className="ins-hint">本周期没有模型调用。</div>
+                  ) : (
+                    <div className="ins-table-wrap">
+                      <table className="ins-table">
+                        <thead><tr><th>模型</th><th className="num">调用</th><th className="num">缓存命中</th><th className="num">成本</th></tr></thead>
+                        <tbody>
+                          {cost.byModel.slice(0, 6).map((m) => (
+                            <tr key={`${m.provider}-${m.model}`}>
+                              <td><span className="mono">{m.model}</span><span className="ins-table-sub">{m.provider}</span></td>
+                              <td className="num">{m.calls}{m.unpricedCalls > 0 ? ` · ${m.unpricedCalls} 未定价` : ''}</td>
+                              <td className="num">{m.promptTokens > 0 ? `${Math.round(m.cacheRate * 100)}%` : '—'}</td>
+                              <td className="num">{money(m.costUsd)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="ins-usage-note">
+                {cost.totals.untrackedCalls > 0 && `未归属任务的调用 ${cost.totals.untrackedCalls} 次（${money(cost.totals.costUntrackedUsd)}），仍计入总成本；`}
+                {cost.totals.unpricedCalls > 0 && `未定价调用 ${cost.totals.unpricedCalls} 次，实际成本可能高于当前估算；`}
+                预算统计为任务累计口径，可能包含本周期之前的调用；金额均为本地估算，实际账单以供应商为准。
+              </div>
+            </section>
+          )}
 
           {t.calls === 0 ? (
             <EmptyState

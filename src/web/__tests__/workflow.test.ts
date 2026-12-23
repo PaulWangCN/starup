@@ -24,6 +24,7 @@ let server: http.Server;
 let mockServer: http.Server;
 let base = '';
 let providerId = '';
+let mockBase = '';
 const requests: any[] = [];
 
 function sleep(ms: number): Promise<void> {
@@ -158,6 +159,7 @@ beforeAll(async () => {
   });
   await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', () => resolve()));
   const mockPort = (mockServer.address() as any).port;
+  mockBase = `http://127.0.0.1:${mockPort}/v1`;
 
   store = new WebStore(dataDir);
   const noop = () => undefined;
@@ -690,4 +692,94 @@ test('无效配置不产生脏任务：未知看板、看板外 Agent、缺工�
 
   const noTitle = await api('POST', '/tasks', { title: '   ', agentId: 'builtin-assistant', workspaceId: ws.id });
   expect(noTitle.status).toBe(400);
+});
+
+test('步骤级模型覆盖：执行步骤使用指定模型，校验完整并汇总步骤用量', async () => {
+  const cheap = await api('POST', '/providers', {
+    name: 'Mock Cheap',
+    provider: 'deepseek',
+    baseUrl: mockBase,
+    apiKey: 'sk-mock-cheap',
+    models: [{ id: 'mock-cheap', name: 'Mock Cheap', inputPrice: 1, outputPrice: 1 }],
+    defaultModel: 'mock-cheap',
+  });
+  expect(cheap.status).toBe(201);
+  const cheapProviderId = cheap.data.provider.id;
+  const wsList = await api('GET', '/workspaces');
+  const ws = wsList.data.workspaces[0];
+  const created = await api('POST', '/tasks', {
+    title: '步骤模型覆盖测试',
+    description: '验证步骤级模型路由与用量汇总',
+    agentId: 'builtin-assistant',
+    workspaceId: ws.id,
+    isolation: false,
+    autoFlow: true,
+  });
+  expect(created.status).toBe(201);
+  const taskId = created.data.task.id;
+  const pending = await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return w?.plan?.pauseKind === 'plan_review' && w.steps?.length ? w : null;
+  }, 20000);
+  const step = pending.steps[0];
+  expect(step.modelConfigId).toBeNull();
+  expect(step.modelId).toBeNull();
+
+  const stepBody = (s: any, extra: any = {}) => ({
+    id: s.id,
+    title: s.title,
+    agentId: s.agentId,
+    instruction: s.instruction,
+    acceptance: s.acceptance,
+    ...extra,
+  });
+  // 只填配置不填模型：拒绝，避免“看起来绑定了却静默回退”。
+  const half = await api('PUT', `/tasks/${taskId}/plan`, {
+    steps: [stepBody(step, { modelConfigId: cheapProviderId, modelId: '' })],
+  });
+  expect(half.status).toBe(400);
+  // 不存在的供应商配置同样拒绝。
+  const ghost = await api('PUT', `/tasks/${taskId}/plan`, {
+    steps: [stepBody(step, { modelConfigId: 'ghost-provider', modelId: 'mock-cheap' })],
+  });
+  expect(ghost.status).toBe(400);
+
+  const setOverride = await api('PUT', `/tasks/${taskId}/plan`, {
+    steps: [stepBody(step, { modelConfigId: cheapProviderId, modelId: 'mock-cheap' })],
+  });
+  expect(setOverride.status).toBe(200);
+  expect(setOverride.data.workflow.steps[0].modelConfigId).toBe(cheapProviderId);
+  expect(setOverride.data.workflow.steps[0].modelId).toBe('mock-cheap');
+  // 清空两项恢复继承，再重新绑定，验证字段可双向编辑。
+  const cleared = await api('PUT', `/tasks/${taskId}/plan`, {
+    steps: [stepBody(step, { modelConfigId: '', modelId: '' })],
+  });
+  expect(cleared.status).toBe(200);
+  expect(cleared.data.workflow.steps[0].modelConfigId).toBeNull();
+  expect(cleared.data.workflow.steps[0].modelId).toBeNull();
+  const rebound = await api('PUT', `/tasks/${taskId}/plan`, {
+    steps: [stepBody(step, { modelConfigId: cheapProviderId, modelId: 'mock-cheap' })],
+  });
+  expect(rebound.status).toBe(200);
+
+  const before = requests.length;
+  const approved = await api('POST', `/tasks/${taskId}/plan/approve`);
+  expect(approved.status).toBe(200);
+  const done = await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return w && w.plan && w.plan.status === 'completed' && w.currentStage?.kind === 'done' && !w.running ? w : null;
+  }, 30000);
+  // 规划与评审仍走全局默认模型；只有挂了步骤覆盖的执行请求走 mock-cheap。
+  const stepRequests = requests.slice(before).filter((r) => r.model === 'mock-cheap');
+  expect(stepRequests.length).toBeGreaterThan(0);
+  for (const req of stepRequests) {
+    const names = (req.tools || []).map((t: any) => t.function?.name);
+    expect(names).not.toContain('submit_plan');
+    expect(names).not.toContain('report_review');
+  }
+  const usage = done.stepUsage?.[step.id];
+  expect(usage).toBeTruthy();
+  expect(usage.calls).toBeGreaterThan(0);
+  expect(usage.totalTokens).toBeGreaterThan(0);
+  expect(usage.costUsd).toBeGreaterThan(0);
 });

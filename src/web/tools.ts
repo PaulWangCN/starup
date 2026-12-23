@@ -742,6 +742,66 @@ export function builtinToolDefs(skills: Skill[]): FunctionToolDef[] {
   return defs;
 }
 
+/**
+ * 只读子代理可用的检索工具白名单。
+ * 工具集层面只对这些工具生成定义；策略层（policy.ts 的 delegate 模式）再硬拒绝白名单之外的任何调用。
+ * 注意：delegate_task 本身、write_file/edit_file、exec_command、memory_save、save_artifact、save_browser_evidence、
+ * submit_plan/report_review、所有 MCP 工具均不在其中，从根上杜绝写入、发布与递归委派。
+ */
+export const DELEGATE_READONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'read_file',
+  'list_dir',
+  'grep_search',
+  'load_skill',
+  'memory_search',
+  'fetch_url',
+]);
+
+/** 只读子代理委派工具：仅在任务工作流的 step / review 模式对主 Agent 暴露（只读子代理自身不再暴露）。 */
+export const DELEGATE_TASK_TOOL_DEF: FunctionToolDef = {
+  type: 'function',
+  function: {
+    name: 'delegate_task',
+    description:
+      '把一个自包含的只读调研/代码定位任务委派给独立的只读子代理，并同步等待其文字结论。子代理拥有独立上下文，只能调用 read_file/list_dir/grep_search/load_skill/memory_search/fetch_url，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查的只读工作；简单一两个文件就能看完的请自己读。',
+    parameters: {
+      type: 'object',
+      properties: {
+        label: { type: 'string', description: '简短标签（1-40 字符），用于子会话标题与任务时间线事件' },
+        task: {
+          type: 'string',
+          description: '交给子代理的完整、自包含任务说明（1-4000 字符）：背景、要回答的具体问题、排查范围与期望输出格式',
+        },
+        agentId: {
+          type: 'string',
+          description: '可选。指定一个已启用的 Agent 执行本次只读委派（使用该 Agent 绑定的模型）；省略时沿用当前步骤的 Agent 与模型设置',
+        },
+      },
+      required: ['label', 'task'],
+    },
+  },
+};
+
+/** 浏览器验收证据工具：仅在任务工作流执行/验收阶段对主 Agent 暴露，由 runner 直接执行。 */
+export const CAPTURE_BROWSER_EVIDENCE_TOOL_DEF: FunctionToolDef = {
+  type: 'function',
+  function: {
+    name: 'capture_browser_evidence',
+    description:
+      '用本机无头 Chrome/Edge 打开一个 http/https 页面，真实采集页面截图、控制台错误、运行时异常和失败的网络请求（含 4xx/5xx），写入当前任务的验收证据。适用于前端页面、文档站点或本地开发服务的验收；页面需要登录态时可能无法覆盖。采集到控制台错误或网络失败会以失败结果返回，应修复后重新采集。',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: '要验收的完整页面地址，包含 http:// 或 https://' },
+        waitMs: { type: 'integer', description: '页面加载后额外等待的毫秒数，默认 1500，范围 0-10000，用于等待前端渲染完成' },
+        fullPage: { type: 'boolean', description: '是否截取完整页面，默认 false（仅视口）' },
+        timeoutMs: { type: 'integer', description: '采集超时毫秒数，默认 20000，范围 5000-60000' },
+      },
+      required: ['url'],
+    },
+  },
+};
+
 export function isBuiltinToolName(name: string): boolean {
   return [
     'read_file',
@@ -757,6 +817,8 @@ export function isBuiltinToolName(name: string): boolean {
     'submit_plan',
     'report_review',
     'save_artifact',
+    'delegate_task',
+    'capture_browser_evidence',
   ].includes(name);
 }
 
@@ -856,6 +918,14 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
     if (name === 'save_artifact') {
       if (!ctx.workflow?.saveArtifact) return { success: false, error: '当前运行不支持 save_artifact（仅任务流程可用）' };
       return ctx.workflow.saveArtifact(args);
+    }
+    if (name === 'delegate_task') {
+      // 委派由运行器在主流程中特殊处理（需要访问会话/模型/用量）；这里只做兜底拒绝，绝不静默成功。
+      return { success: false, error: 'delegate_task 只能由主 Agent 在工作流步骤/验收运行中调用，只读子代理与普通对话不可用' };
+    }
+    if (name === 'capture_browser_evidence') {
+      // 验收证据采集需要任务数据目录与落库能力，同样由运行器在主流程中执行。
+      return { success: false, error: 'capture_browser_evidence 只能由主 Agent 在工作流执行/验收步骤中调用，普通对话不可用' };
     }
     switch (name) {
       case 'read_file':

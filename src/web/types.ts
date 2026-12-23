@@ -585,6 +585,9 @@ export interface PlanStep {
   description: string;
   instruction: string;
   agentId: string;
+  /** 步骤级模型覆盖；两项都为空时回退到该步骤 Agent 的绑定模型，再回退全局默认。 */
+  modelConfigId: string | null;
+  modelId: string | null;
   dependsOn: string[];
   acceptance: string[];
   status: StepStatus;
@@ -754,6 +757,8 @@ export interface PlanRevision {
     description: string;
     instruction: string;
     agentId: string;
+    modelConfigId?: string | null;
+    modelId?: string | null;
     acceptance: string[];
   }>;
   comment: string;
@@ -804,6 +809,16 @@ export interface AutonomyPolicy {
   secrets: PolicyEffect;
   delete: PolicyEffect;
 }
+
+/** 夜航/无人值守守卫：基础策略为 ask 且未获会话授权时，自动拒绝还是自动放行。 */
+export type NightGuardAction = 'deny' | 'allow';
+
+export interface NightGuardPolicy {
+  onAsk: NightGuardAction;
+}
+
+/** 单个夜航任务的 ask 兜底：inherit 跟随全局守卫，其余覆盖全局。 */
+export type NightJobAskFallback = 'inherit' | 'deny' | 'allow';
 
 export type ApprovalDecision = 'approve_once' | 'approve_session' | 'deny';
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'cancelled' | 'expired';
@@ -925,12 +940,21 @@ export interface WorkflowView extends WorkflowSummary {
   artifacts: TaskArtifact[];
   checkpoints: TaskCheckpoint[];
   agents: Agent[];
+  /** 每个步骤（含其只读子代理）累计的模型用量与费用。 */
+  stepUsage: Record<string, StepUsageView>;
   /** 任务级成本 / Token / 执行时长护栏的实时用量。 */
   budget: TaskBudgetView;
   canStart: boolean;
   canPause: boolean;
   canRetry: boolean;
   canCancel: boolean;
+}
+
+export interface StepUsageView {
+  calls: number;
+  totalTokens: number;
+  costUsd: number;
+  unpricedCalls: number;
 }
 
 export interface TaskBudgetView {
@@ -989,6 +1013,7 @@ export interface NightJob {
   taskPhase: string | null;
   taskPhaseLabel: string | null;
   autoApprovePlan: boolean;
+  askFallback: NightJobAskFallback;
   error: string;
   createdAt: number;
   startedAt: number | null;
@@ -1002,6 +1027,7 @@ export interface NightJobInput {
   agentId?: string | null;
   scheduledFor?: number | string;
   autoApprovePlan?: boolean;
+  askFallback?: NightJobAskFallback;
 }
 
 export interface NightReportGroup {
@@ -1077,6 +1103,24 @@ export interface PrepareResult {
   preflight: WorkspacePreflight;
 }
 
+export interface AcceptanceBrowserEvidence {
+  id: string;
+  taskId: string;
+  stepId: string | null;
+  stepSeq: number | null;
+  stepTitle: string | null;
+  url: string;
+  finalUrl: string;
+  title: string;
+  status: 'passed' | 'failed';
+  consoleErrors: string[];
+  networkFailures: Array<{ url: string; status?: number; error?: string; type?: string }>;
+  error: string | null;
+  createdAt: number;
+  /** 本机验收单接口地址；分享快照会内嵌为 data URI，不暴露本机。 */
+  screenshotUrl: string | null;
+}
+
 export interface AcceptanceReport {
   taskId: string;
   generatedAt: number;
@@ -1105,6 +1149,7 @@ export interface AcceptanceReport {
     durationMs: number | null;
     outputExcerpt: string;
     error: string | null;
+    stepId?: string | null;
   }>;
   reviews: Array<{
     title: string;
@@ -1136,7 +1181,8 @@ export interface AcceptanceReport {
     failures: Array<{ title: string; detail: string; at: number }>;
     humanDecisions: Array<{ title: string; detail: string; at: number }>;
   };
-  usage: { calls: number; totalTokens: number; costUsd: number } | null;
+  usage: { calls: number; totalTokens: number; costUsd: number; unpricedCalls?: number } | null;
+  browserEvidence: AcceptanceBrowserEvidence[];
   risks: string[];
   conclusion: string;
   contentHtml?: string;
