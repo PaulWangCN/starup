@@ -712,6 +712,8 @@ export type TaskEventType =
   | 'rework_requested'
   | 'delivered'
   | 'cancelled'
+  | 'checkpoint_created'
+  | 'checkpoint_restored'
   | 'info';
 
 export type TaskEventPhase = 'understand' | 'plan' | 'execute' | 'verify' | 'accept' | 'feedback' | 'system';
@@ -761,6 +763,29 @@ export interface TaskInstruction {
   status: 'pending' | 'applied' | 'dismissed';
   createdAt: number;
   appliedAt: number | null;
+}
+
+/** 任务工作区检查点：用仓库对象库保存一份可回滚的文件快照，不切换任务分支。 */
+export type CheckpointKind = 'before_step' | 'after_step' | 'manual' | 'pre_rollback';
+
+export interface TaskCheckpoint {
+  id: string;
+  taskId: string;
+  stepId: string | null;
+  kind: CheckpointKind;
+  label: string;
+  reason: string;
+  /** 快照提交（位于 refs/starup/checkpoints/* 命名空间，不进入任务分支历史）。 */
+  commit: string;
+  ref: string;
+  branch: string | null;
+  files: string[];
+  fileCount: number;
+  insertions: number;
+  deletions: number;
+  /** 快照完成到第几个计划步骤；回滚时序号更大的步骤会回到待执行。 */
+  completedThrough: number;
+  createdAt: number;
 }
 
 export type PolicyEffect = 'auto' | 'ask' | 'deny';
@@ -894,6 +919,7 @@ export interface WorkflowView extends WorkflowSummary {
   steps: PlanStep[];
   runs: TaskRun[];
   artifacts: TaskArtifact[];
+  checkpoints: TaskCheckpoint[];
   agents: Agent[];
   canStart: boolean;
   canPause: boolean;

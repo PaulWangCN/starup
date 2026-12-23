@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
+import { execFileSync } from 'child_process';
 import { WebStore } from '../store';
 import { McpManager } from '../mcp';
 import { WebRunner } from '../runner';
@@ -131,6 +132,9 @@ beforeAll(async () => {
   workspaceDir = path.join(tmpBase, 'workspace');
   fs.mkdirSync(workspaceDir, { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, 'README.md'), '# workflow test\n', 'utf8');
+  // 工作区是一个 Git 仓库时，编排器每一步前后会自动保存检查点；这里用于端到端验证。
+  execFileSync('git', ['init'], { cwd: workspaceDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: workspaceDir, stdio: 'ignore' });
 
   mockServer = http.createServer((req, res) => {
     let raw = '';
@@ -388,6 +392,41 @@ test('任务自动编排：规划 → 执行步骤 → 人工确认门 → 双�
   const finalDetail = await api('GET', `/sessions/${taskId}`);
   expect(finalDetail.data.session.task.status).toBe('done');
   expect(finalDetail.data.session.workflow.status).toBe('completed');
+
+  // 2.3 检查点：步骤先后自动留档、不动 HEAD；回滚能恢复文件并删除检查点之后的多余改动；
+  // 回滚前自动备份，使回滚本身也可撤销。
+  const auto = done.checkpoints ?? [];
+  const before = auto.find((c: any) => c.kind === 'before_step');
+  const after = auto.find((c: any) => c.kind === 'after_step');
+  expect(before).toBeTruthy();
+  expect(after).toBeTruthy();
+  expect(before.completedThrough).toBe(0);
+  expect(after.completedThrough).toBe(1);
+  expect(after.files).toEqual(expect.arrayContaining(['WORKFLOW_DONE.md']));
+  expect(after.commit).not.toBe(before.commit);
+  const branchBefore = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: workspaceDir, encoding: 'utf8' }).trim();
+  const manual = await api('POST', `/tasks/${taskId}/checkpoints`, { label: '验收后手动快照' });
+  expect(manual.status).toBe(201);
+  const manualCp = manual.data.workflow.checkpoints.find((c: any) => c.label === '验收后手动快照');
+  expect(manualCp.kind).toBe('manual');
+  fs.writeFileSync(path.join(workspaceDir, 'WORKFLOW_DONE.md'), 'broken later change\n');
+  fs.writeFileSync(path.join(workspaceDir, 'LATER_EXTRA.md'), 'should be removed\n');
+  const rolled = await api('POST', `/tasks/${taskId}/checkpoints/${manualCp.id}/rollback`);
+  expect(rolled.status).toBe(200);
+  expect(fs.readFileSync(path.join(workspaceDir, 'WORKFLOW_DONE.md'), 'utf8')).toBe('done\n');
+  expect(fs.existsSync(path.join(workspaceDir, 'LATER_EXTRA.md'))).toBe(false);
+  expect(execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: workspaceDir, encoding: 'utf8' }).trim()).toBe(branchBefore);
+  expect(rolled.data.workflow.plan.status).toBe('paused');
+  expect(rolled.data.workflow.currentStage.kind).toBe('execution');
+  const backup = rolled.data.workflow.checkpoints.find((c: any) => c.kind === 'pre_rollback');
+  expect(backup).toBeTruthy();
+  expect(rolled.data.workflow.checkpoints.some((c: any) => c.id === manualCp.id)).toBe(true);
+  const restoreRollback = await api('POST', `/tasks/${taskId}/checkpoints/${backup.id}/rollback`);
+  expect(restoreRollback.status).toBe(200);
+  expect(fs.readFileSync(path.join(workspaceDir, 'WORKFLOW_DONE.md'), 'utf8')).toBe('broken later change\n');
+  expect(fs.existsSync(path.join(workspaceDir, 'LATER_EXTRA.md'))).toBe(true);
+  const checkpointEvents = (await api('GET', `/tasks/${taskId}/events`)).data.events.map((e: any) => e.type);
+  expect(checkpointEvents).toEqual(expect.arrayContaining(['checkpoint_created', 'checkpoint_restored']));
 
   // 历史记录包含自动流转过程
   const history = await api('GET', `/tasks/${taskId}/history`);

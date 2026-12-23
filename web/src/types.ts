@@ -396,6 +396,26 @@ export interface TaskArtifact {
   createdAt: number;
 }
 
+export type CheckpointKind = 'manual' | 'before_step' | 'after_step' | 'pre_rollback';
+
+export interface TaskCheckpoint {
+  id: string;
+  taskId: string;
+  stepId: string | null;
+  kind: CheckpointKind;
+  label: string;
+  reason: string;
+  commit: string;
+  ref: string;
+  branch: string | null;
+  files: string[];
+  fileCount: number;
+  insertions: number;
+  deletions: number;
+  completedThrough: number;
+  createdAt: number;
+}
+
 export interface WorkflowSummary {
   status: PlanStatus | 'idle';
   pauseReason: string | null;
@@ -435,6 +455,7 @@ export interface WorkflowView {
   steps: PlanStep[];
   runs: TaskRun[];
   artifacts: TaskArtifact[];
+  checkpoints?: TaskCheckpoint[];
   agents: Agent[];
   canStart: boolean;
   canPause: boolean;
@@ -855,6 +876,8 @@ export type TaskEventType =
   | 'approval_decided'
   | 'instruction_added'
   | 'instruction_applied'
+  | 'checkpoint_created'
+  | 'checkpoint_restored'
   | 'stage_changed'
   | 'paused'
   | 'resumed'

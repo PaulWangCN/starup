@@ -26,7 +26,7 @@ export interface GitExecResult {
 export function execGit(
   cwd: string,
   args: string[],
-  opts: { timeoutMs?: number; allowFailure?: boolean; input?: string } = {}
+  opts: { timeoutMs?: number; allowFailure?: boolean; input?: string; env?: NodeJS.ProcessEnv } = {}
 ): Promise<GitExecResult> {
   const timeoutMs = opts.timeoutMs ?? 120000;
   return new Promise((resolve, reject) => {
@@ -40,6 +40,7 @@ export function execGit(
         cwd,
         env: {
           ...process.env,
+          ...(opts.env ?? {}),
           GIT_TERMINAL_PROMPT: '0',
           GIT_MERGE_AUTOEDIT: 'no',
         },

@@ -21,6 +21,8 @@ import {
   SkillScope,
   StepStatus,
   TaskArtifact,
+  TaskCheckpoint,
+  CheckpointKind,
   TaskEvent,
   TaskEventPhase,
   TaskEventType,
@@ -390,6 +392,24 @@ export class WebStore {
         applied_at INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_task_instructions_task ON task_instructions(task_id, created_at);
+      CREATE TABLE IF NOT EXISTS task_checkpoints (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        step_id TEXT,
+        kind TEXT NOT NULL DEFAULT 'manual',
+        label TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        commit_sha TEXT NOT NULL,
+        ref_name TEXT NOT NULL,
+        branch TEXT,
+        files TEXT NOT NULL DEFAULT '[]',
+        file_count INTEGER NOT NULL DEFAULT 0,
+        insertions INTEGER NOT NULL DEFAULT 0,
+        deletions INTEGER NOT NULL DEFAULT 0,
+        completed_through INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_checkpoints_task ON task_checkpoints(task_id, created_at);
       CREATE TABLE IF NOT EXISTS approvals (
         id TEXT PRIMARY KEY,
         task_id TEXT,
@@ -1286,6 +1306,7 @@ export class WebStore {
       this.db.prepare('DELETE FROM task_plans WHERE task_id = ?').run(taskId);
       this.db.prepare('DELETE FROM task_runs WHERE task_id = ?').run(taskId);
       this.db.prepare('DELETE FROM task_artifacts WHERE task_id = ?').run(taskId);
+      this.db.prepare('DELETE FROM task_checkpoints WHERE task_id = ?').run(taskId);
     });
     tx();
   }
@@ -1565,6 +1586,73 @@ export class WebStore {
          VALUES (@id, @taskId, @stepId, @stageId, @type, @title, @content, @createdAt)`
       )
       .run({ ...artifact, stepId: artifact.stepId ?? null, stageId: artifact.stageId ?? null });
+  }
+
+  /** 删除某时刻之后产生的任务产物（回滚后旧结论不再作为当前交付证据）。 */
+  deleteTaskArtifactsAfter(taskId: string, createdAt: number): number {
+    const info = this.db
+      .prepare('DELETE FROM task_artifacts WHERE task_id = ? AND created_at > ?')
+      .run(taskId, createdAt);
+    return info.changes;
+  }
+
+  // ------------------------------------------------------------------ 2.3 任务工作区检查点
+  private taskCheckpointRow(row: any): TaskCheckpoint {
+    return {
+      id: row.id,
+      taskId: row.task_id,
+      stepId: row.step_id ?? null,
+      kind: row.kind as CheckpointKind,
+      label: row.label ?? '',
+      reason: row.reason ?? '',
+      commit: row.commit_sha,
+      ref: row.ref_name,
+      branch: row.branch ?? null,
+      files: parseJson<string[]>(row.files, []),
+      fileCount: Number(row.file_count ?? 0),
+      insertions: Number(row.insertions ?? 0),
+      deletions: Number(row.deletions ?? 0),
+      completedThrough: Number(row.completed_through ?? 0),
+      createdAt: Number(row.created_at),
+    };
+  }
+
+  insertTaskCheckpoint(checkpoint: TaskCheckpoint): void {
+    this.db
+      .prepare(
+        `INSERT INTO task_checkpoints (id, task_id, step_id, kind, label, reason, commit_sha, ref_name, branch, files, file_count, insertions, deletions, completed_through, created_at)
+         VALUES (@id, @taskId, @stepId, @kind, @label, @reason, @commit, @ref, @branch, @files, @fileCount, @insertions, @deletions, @completedThrough, @createdAt)`
+      )
+      .run({
+        id: checkpoint.id,
+        taskId: checkpoint.taskId,
+        stepId: checkpoint.stepId ?? null,
+        kind: checkpoint.kind,
+        label: checkpoint.label,
+        reason: checkpoint.reason ?? '',
+        commit: checkpoint.commit,
+        ref: checkpoint.ref,
+        branch: checkpoint.branch ?? null,
+        files: JSON.stringify(checkpoint.files ?? []),
+        fileCount: checkpoint.fileCount,
+        insertions: checkpoint.insertions,
+        deletions: checkpoint.deletions,
+        completedThrough: checkpoint.completedThrough,
+        createdAt: checkpoint.createdAt,
+      });
+  }
+
+  getTaskCheckpoint(id: string): TaskCheckpoint | null {
+    const row = this.db.prepare('SELECT * FROM task_checkpoints WHERE id = ?').get(id);
+    return row ? this.taskCheckpointRow(row) : null;
+  }
+
+  /** 最新在前。 */
+  listTaskCheckpoints(taskId: string): TaskCheckpoint[] {
+    const rows = this.db
+      .prepare('SELECT * FROM task_checkpoints WHERE task_id = ? ORDER BY created_at DESC, rowid DESC')
+      .all(taskId) as any[];
+    return rows.map((r) => this.taskCheckpointRow(r));
   }
 
   // ------------------------------------------------------------------ 2.1 任务事件流

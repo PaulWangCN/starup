@@ -366,6 +366,11 @@ export const api = {
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/rework`, { reason }),
   addInstruction: (id: string, content: string) =>
     request<{ instruction: TaskInstruction }>('POST', `/tasks/${enc(id)}/instructions`, { content }),
+  // ---------- 2.3 检查点：手动保存工作区快照 / 回滚到某个快照 ----------
+  createCheckpoint: (id: string, body: { label?: string; reason?: string } = {}) =>
+    request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/checkpoints`, body),
+  rollbackCheckpoint: (id: string, checkpointId: string) =>
+    request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/checkpoints/${enc(checkpointId)}/rollback`),
   getTaskEvents: (id: string, afterSeq = 0) =>
     request<{ taskId: string; events: TaskEvent[] }>('GET', `/tasks/${enc(id)}/events${afterSeq ? `?after=${afterSeq}` : ''}`),
   getInbox: () => request<InboxView>('GET', '/inbox'),

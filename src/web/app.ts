@@ -913,6 +913,27 @@ export function createWebApp(
     })
   );
 
+  // ------------------------------------------------------------ 任务工作区检查点（2.3 可恢复执行）
+  app.post(
+    '/api/tasks/:id/checkpoints',
+    h(async (req: any, res: any) => {
+      const workflow = await orchestrator.createCheckpoint(req.params.id, req.body || {});
+      broadcast('tasks', req.params.id);
+      broadcast('sessions', req.params.id);
+      res.status(201).json({ workflow });
+    })
+  );
+
+  app.post(
+    '/api/tasks/:id/checkpoints/:checkpointId/rollback',
+    h(async (req: any, res: any) => {
+      const workflow = await orchestrator.rollbackCheckpoint(req.params.id, req.params.checkpointId);
+      broadcast('tasks', req.params.id);
+      broadcast('sessions', req.params.id);
+      res.json({ workflow });
+    })
+  );
+
   app.get(
     '/api/tasks/:id/events',
     h((req: any, res: any) => {

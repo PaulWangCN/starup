@@ -24,6 +24,8 @@ import {
   PlanStep,
   SessionRow,
   TaskArtifact,
+  TaskCheckpoint,
+  CheckpointKind,
   TaskEvent,
   TaskEventPhase,
   TaskPlan,
@@ -38,6 +40,7 @@ import {
 } from './runner';
 import { buildPhaseInfo, summarizeWorkflow as summarizeWorkflowFromPhase } from './taskPhase';
 import { TaskEventLog, phaseForStageKind } from './taskEvents';
+import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 
 /** 编排器只需要 Runner 的这些能力，便于测试时注入伪 Runner。 */
 export interface WorkflowRunnerLike {
@@ -183,6 +186,7 @@ export class WorkflowOrchestrator {
       steps,
       runs: this.store.listTaskRuns(taskId),
       artifacts: this.store.listTaskArtifacts(taskId),
+      checkpoints: this.store.listTaskCheckpoints(taskId),
       agents,
       ...(workflowSummary ?? {
         status: (plan?.status ?? 'idle') as WorkflowView['status'],
@@ -515,6 +519,159 @@ export class WorkflowOrchestrator {
     });
     this.notify(taskId);
     return this.getWorkflow(taskId);
+  }
+
+  // ------------------------------------------------------------------ 检查点（2.3 可恢复执行）
+
+  /** 手动保存当前工作区为一个检查点（不动 HEAD、不入任务分支历史）。 */
+  async createCheckpoint(taskId: string, body?: any): Promise<WorkflowView> {
+    const row = this.requireTask(taskId);
+    if (this.busy.has(taskId)) throw new ConflictError('任务正在运行；请先暂停或等待当前步骤结束再手动保存检查点');
+    if (!row.cwd) throw new BadRequestError('任务没有可访问的工作区目录');
+    const label = cleanText(body?.label, 120) || '手动检查点';
+    const reason = cleanText(body?.reason, 1000);
+    try {
+      await this.saveCheckpoint(row, 'manual', null, label, reason, this.maxCompletedSeq(taskId), 'user');
+    } catch (e) {
+      throw new BadRequestError(`无法创建检查点：${errText(e)}`);
+    }
+    this.notify(taskId);
+    return this.getWorkflow(taskId);
+  }
+
+  /**
+   * 把任务工作区回滚到某个检查点：先自动备份当前工作区（pre_rollback），再恢复文件；
+   * 序号在该检查点之后的步骤回到待执行、旧产物删除，任务停在暂停态等待用户点击继续。
+   */
+  async rollbackCheckpoint(taskId: string, checkpointId: string): Promise<WorkflowView> {
+    const row = this.requireTask(taskId);
+    if (this.busy.has(taskId)) throw new ConflictError('任务正在运行；请先暂停或等待当前步骤结束再回滚');
+    if (!row.cwd) throw new BadRequestError('任务没有可访问的工作区目录');
+    const target = this.store.getTaskCheckpoint(checkpointId);
+    if (!target || target.taskId !== taskId) throw new NotFoundError('检查点不存在');
+    const backupLabel = `回滚到「${snippet(target.label, 60)}」前自动备份`;
+    let backupId = '';
+    try {
+      const backup = await this.saveCheckpoint(
+        row,
+        'pre_rollback',
+        null,
+        backupLabel,
+        `自动保存回滚前的工作区（目标检查点：${target.label}）`,
+        this.maxCompletedSeq(taskId),
+        'system'
+      );
+      backupId = backup?.id ?? '';
+      await restoreWorktreeSnapshot(row.cwd, target.commit);
+    } catch (e) {
+      throw new BadRequestError(`回滚失败：${errText(e)}`);
+    }
+    const t = now();
+    this.store.deleteTaskArtifactsAfter(taskId, target.createdAt);
+    for (const s of this.store.listPlanSteps(taskId)) {
+      if (s.seq > target.completedThrough) {
+        this.store.updatePlanStep(s.id, {
+          status: 'pending',
+          attempts: 0,
+          output: null,
+          error: null,
+          sessionId: null,
+          startedAt: null,
+          finishedAt: null,
+        });
+      }
+    }
+    const plan = this.store.getTaskPlan(taskId);
+    if (plan) {
+      this.store.upsertTaskPlan({
+        ...plan,
+        status: 'paused',
+        pauseKind: 'manual',
+        pauseReason: `已回滚到检查点「${snippet(target.label, 80)}」；确认工作区后点击继续，将从第 ${target.completedThrough + 1} 步重新执行`,
+        error: null,
+        acceptedAt: null,
+        updatedAt: t,
+      });
+    }
+    const board = this.boardOf(row);
+    const stage = board?.stages.find((s) => s.kind === 'execution') ?? board?.stages.find((s) => s.kind === 'planning');
+    if (stage && row.taskStatus !== stage.id) this.store.updateTask(taskId, { status: stage.id });
+    this.recordEvent(taskId, {
+      type: 'checkpoint_restored',
+      phase: 'execute',
+      actorKind: 'user',
+      actorName: '你',
+      title: `已回滚到检查点「${snippet(target.label, 100)}」`,
+      detail:
+        `工作区已恢复到该快照；第 ${target.completedThrough + 1} 步及之后回到待执行，之后的产物已移除。` +
+        `回滚前的状态已自动备份为检查点「${backupLabel}」，可再次回滚找回。`,
+      status: 'done',
+      payload: { checkpointId: target.id, backupCheckpointId: backupId },
+    });
+    this.notify(taskId);
+    return this.getWorkflow(taskId);
+  }
+
+  private maxCompletedSeq(taskId: string): number {
+    let max = 0;
+    for (const s of this.store.listPlanSteps(taskId)) {
+      if (s.status === 'completed' || s.status === 'skipped') max = Math.max(max, s.seq);
+    }
+    return max;
+  }
+
+  private async saveCheckpoint(
+    row: SessionRow,
+    kind: CheckpointKind,
+    stepId: string | null,
+    label: string,
+    reason: string,
+    completedThrough: number,
+    actorKind: 'system' | 'user'
+  ): Promise<TaskCheckpoint> {
+    if (!row.cwd) throw new Error('任务没有工作区目录');
+    const id = randomUUID();
+    const t = now();
+    const snap = await saveWorktreeSnapshot(row.cwd, row.id, id, `StarUp ${kind}：${label}`);
+    const cp: TaskCheckpoint = {
+      id,
+      taskId: row.id,
+      stepId,
+      kind,
+      label,
+      reason,
+      commit: snap.commit,
+      ref: snap.ref,
+      branch: snap.branch,
+      files: snap.files.slice(0, 500),
+      fileCount: snap.files.length,
+      insertions: snap.insertions,
+      deletions: snap.deletions,
+      completedThrough,
+      createdAt: t,
+    };
+    this.store.insertTaskCheckpoint(cp);
+    this.recordEvent(row.id, {
+      type: 'checkpoint_created',
+      phase: 'execute',
+      actorKind,
+      actorName: actorKind === 'user' ? '你' : '编排器',
+      title: `${actorKind === 'user' ? '已保存检查点' : '已自动保存检查点'}：${snippet(label, 100)}`,
+      detail: `${snap.files.length} 个文件有变化（+${snap.insertions} / -${snap.deletions}）${reason ? `；${reason}` : ''}`,
+      status: 'done',
+      payload: { checkpointId: id, kind },
+    });
+    return cp;
+  }
+
+  private async autoCheckpoint(row: SessionRow, kind: CheckpointKind, stepId: string, label: string, completedThrough: number): Promise<void> {
+    if (!row.cwd) return;
+    try {
+      await this.saveCheckpoint(row, kind, stepId, label, '', completedThrough, 'system');
+      this.notify(row.id);
+    } catch {
+      /* 非 Git 工作区、空仓库异常或磁盘问题不阻断任务执行；主流程照常运行，页面上不会出现该检查点 */
+    }
   }
 
   /**
@@ -1303,6 +1460,9 @@ export class WorkflowOrchestrator {
         this.store.updatePlanStep(stepId, { status: 'failed', error: agentIssue, finishedAt: now() });
         return 'failed';
       }
+      // 可恢复执行：每次尝试前先保存一份检查点（失败自动跳过非 Git 工作区）。
+      await this.autoCheckpoint(row, 'before_step', stepId, `步骤 ${step.seq} 执行前`, this.maxCompletedSeq(taskId));
+      if (rt.paused || rt.cancelled) return 'paused';
       const t = now();
       const runningStep = this.store.updatePlanStep(stepId, {
         status: 'running',
@@ -1434,6 +1594,13 @@ export class WorkflowOrchestrator {
           status: 'done',
           runId: run.id,
         });
+        await this.autoCheckpoint(
+          row,
+          'after_step',
+          stepId,
+          `步骤 ${runningStep.seq} 完成`,
+          Math.max(runningStep.seq, this.maxCompletedSeq(taskId))
+        );
         return 'completed';
       }
       if (result.status === 'stopped') {

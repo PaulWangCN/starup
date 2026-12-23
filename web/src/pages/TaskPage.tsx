@@ -9,6 +9,7 @@ import {
   FileText,
   GitCompare,
   GitBranch,
+  History,
   ListChecks,
   Loader2,
   MessageSquare,
@@ -85,6 +86,13 @@ const ACTION_CATEGORY_LABEL: Record<string, string> = {
   publish: '发布',
   secrets: '密钥',
   delete: '删除',
+};
+
+const CHECKPOINT_KIND_LABEL: Record<string, string> = {
+  manual: '手动保存',
+  before_step: '步骤前自动',
+  after_step: '步骤后自动',
+  pre_rollback: '回滚前自动备份',
 };
 
 const APPROVAL_RISK_LABEL: Record<string, string> = {
@@ -237,6 +245,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [showRevisions, setShowRevisions] = useState(false);
   const [eventPhase, setEventPhase] = useState<'all' | TaskEventPhase>('all');
   const [showRelations, setShowRelations] = useState(false);
+  const [showCheckpoints, setShowCheckpoints] = useState(false);
+  const [checkpointLabel, setCheckpointLabel] = useState('');
   const [diffFile, setDiffFile] = useState<string | null>(null);
   const [fileDiff, setFileDiff] = useState<GitFileDiff | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
@@ -390,6 +400,23 @@ export function TaskPage({ taskId }: { taskId: string }) {
   );
 
   const act = (action: WorkflowAction) => run(action, () => api.workflowAction(taskId, action));
+
+  const saveCheckpoint = async () => {
+    const ok = await run(
+      'save-checkpoint',
+      () => api.createCheckpoint(taskId, { label: checkpointLabel.trim() || undefined }),
+      '已保存检查点，之后可以回滚到此刻',
+    );
+    if (ok) setCheckpointLabel('');
+  };
+
+  const rollbackCheckpoint = async (checkpointId: string, label: string) => {
+    const ok = window.confirm(
+      `回滚到检查点「${label}」？\n\n工作区会恢复到当时的状态，该检查点之后的步骤回到待执行、之后的产出物移除；回滚前会先自动备份当前状态，不会丢失。`,
+    );
+    if (!ok) return;
+    await run('rollback-' + checkpointId, () => api.rollbackCheckpoint(taskId, checkpointId), '已回滚，确认工作区后可点击继续执行');
+  };
 
   const savePlanEdits = useCallback(
     async (silent = false): Promise<boolean> => {
@@ -969,6 +996,16 @@ export function TaskPage({ taskId }: { taskId: string }) {
             >
               <Network size={14} /> 查看关系
             </button>
+            <button
+              type="button"
+              className={cx('task-back', showCheckpoints && 'is-active')}
+              aria-expanded={showCheckpoints}
+              onClick={() => setShowCheckpoints((v) => !v)}
+              title="检查点：随时保存工作区快照，出错时一键回滚"
+            >
+              <History size={14} /> 检查点
+              {(wf?.checkpoints?.length ?? 0) > 0 && <span className="task-ckpt-count">{wf?.checkpoints.length}</span>}
+            </button>
           </div>
         </div>
         <div className="task-head-row">
@@ -1135,6 +1172,85 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 <FileText size={12} /> 产出物 {wf?.artifacts.length ?? 0} 项 · 验证结论 {reviewArtifacts.length} 条
               </div>
             </div>
+          </div>
+        </section>
+      )}
+
+      {showCheckpoints && (
+        <section className="task-card task-ckpt-card">
+          <div className="task-card-head">
+            <div className="task-card-title">
+              <History size={16} />
+              <h2>检查点与回滚</h2>
+              <span className="task-card-sub">执行每一步前/后自动留档；也可以手动保存当前工作区，随时一键恢复到那一刻</span>
+            </div>
+            <button type="button" className="task-icon-btn" title="收起检查点" onClick={() => setShowCheckpoints(false)}>
+              <X size={15} />
+            </button>
+          </div>
+          <div className="task-ckpt-create">
+            <input
+              value={checkpointLabel}
+              onChange={(e) => setCheckpointLabel(e.target.value)}
+              placeholder="给此刻起个名字（可选，例如：调色板改版完成）"
+              maxLength={120}
+              disabled={busy !== null}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && busy === null && !running) void saveCheckpoint();
+              }}
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={busy === 'save-checkpoint' ? <Loader2 size={13} className="spin" /> : <Plus size={13} />}
+              disabled={busy !== null || running}
+              onClick={() => void saveCheckpoint()}
+              title={running ? 'AI 正在执行，请先暂停后再手动保存' : '把当前工作区保存为一个检查点'}
+            >
+              保存此刻为检查点
+            </Button>
+          </div>
+          {running && <div className="task-ckpt-hint">AI 正在执行时不能手动保存或回滚；步骤前后的检查点会自动保存。</div>}
+          <div className="task-ckpt-list">
+            {[...(wf?.checkpoints ?? [])]
+              .sort((a, b) => b.createdAt - a.createdAt)
+              .map((cp) => (
+                <div key={cp.id} className="task-ckpt-row">
+                  <div className="task-ckpt-dot" />
+                  <div className="task-ckpt-main">
+                    <div className="task-ckpt-title">
+                      <strong>{cp.label}</strong>
+                      <span className={`task-ckpt-kind is-${cp.kind}`}>{CHECKPOINT_KIND_LABEL[cp.kind] ?? cp.kind}</span>
+                    </div>
+                    <div className="task-ckpt-meta">
+                      <span>{fmtTime(cp.createdAt)}</span>
+                      <span>
+                        覆盖到第 {cp.completedThrough} 步
+                      </span>
+                      <span title={cp.files.slice(0, 30).join('\n')}>
+                        {cp.fileCount} 个文件变化（+{cp.insertions} / -{cp.deletions}）
+                      </span>
+                      {cp.branch && <span>分支 {cp.branch}</span>}
+                    </div>
+                    {cp.reason && <div className="task-ckpt-reason">{cp.reason}</div>}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={busy === 'rollback-' + cp.id ? <Loader2 size={13} className="spin" /> : <RotateCcw size={13} />}
+                    disabled={busy !== null || running || !wf?.steps?.length}
+                    onClick={() => void rollbackCheckpoint(cp.id, cp.label)}
+                    title="把工作区恢复到这个检查点，之后的步骤回到待执行"
+                  >
+                    回滚到此
+                  </Button>
+                </div>
+              ))}
+            {(wf?.checkpoints?.length ?? 0) === 0 && (
+              <div className="task-ckpt-empty">
+                还没有检查点。开始执行后每一步前后都会自动留档；也可以在 AI 空闲时手动保存当前工作区。
+              </div>
+            )}
           </div>
         </section>
       )}
