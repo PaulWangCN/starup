@@ -37,6 +37,9 @@ function sessionRow(id: string): SessionRow {
     createdAt: now,
     updatedAt: now,
     lastMessageAt: now,
+    budgetMaxCostUsd: 0,
+    budgetMaxTokens: 0,
+    budgetMaxWallMinutes: 0,
   };
 }
 

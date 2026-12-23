@@ -41,6 +41,7 @@ import {
 import { buildPhaseInfo, computePhase, summarizeWorkflow as summarizeWorkflowFromPhase } from './taskPhase';
 import { TaskEventLog, phaseForStageKind } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
+import { BUDGET_EXCEEDED_PREFIX, budgetStatus } from './budget';
 
 /** 编排器只需要 Runner 的这些能力，便于测试时注入伪 Runner。 */
 export interface WorkflowRunnerLike {
@@ -127,6 +128,8 @@ export class WorkflowOrchestrator {
   private events: TaskEventLog;
   /** 下一步开始前注入的补充要求（来自「补充说明」）；按顺序消费。 */
   private steering = new Map<string, string[]>();
+  /** 已发出过的预算预警签名，避免每轮重复提示同一条预警。 */
+  private budgetWarned = new Map<string, string>();
 
   constructor(store: WebStore, runner: WorkflowRunnerLike) {
     this.store = store;
@@ -189,6 +192,7 @@ export class WorkflowOrchestrator {
       artifacts: this.store.listTaskArtifacts(taskId),
       checkpoints: this.store.listTaskCheckpoints(taskId),
       agents,
+      budget: budgetStatus(this.store, row),
       ...(workflowSummary ?? {
         status: (plan?.status ?? 'idle') as WorkflowView['status'],
         pauseReason: plan?.pauseReason ?? null,
@@ -240,9 +244,23 @@ export class WorkflowOrchestrator {
       return this.approvePlan(taskId);
     }
     if (plan && plan.status === 'paused' && plan.pauseKind === 'budget') {
-      throw new BadRequestError('研发流程已达到最大运行次数预算，无法继续');
-    }
-    if (plan && plan.status === 'paused' && plan.pauseKind && ERROR_KINDS.includes(plan.pauseKind)) {
+      // 预算护栏暂停后，只有用户明确提高预算并重新继续才放行；仍超限则拒绝。
+      const latest = this.store.getSessionRow(taskId) ?? row;
+      const status = budgetStatus(this.store, latest);
+      if (status.exceeded) {
+        throw new BadRequestError(`任务预算仍不够：${status.reasons.join('；')}。请先提高预算后再继续`);
+      }
+      this.store.upsertTaskPlan({
+        ...plan,
+        status: this.phaseForStage(stage.kind),
+        pauseKind: null,
+        pauseReason: null,
+        error: null,
+        updatedAt: now(),
+      });
+      // 预算中断时当前步骤会记为 failed；恢复后要回到 pending 才能被再次调度。
+      this.normalizeSteps(taskId, true);
+    } else if (plan && plan.status === 'paused' && plan.pauseKind && ERROR_KINDS.includes(plan.pauseKind)) {
       this.prepareRetry(taskId, plan, board);
     } else {
       // 清除暂停态，同时保留已完成的步骤；被取消/中断遗留的 running 步骤回到 pending。
@@ -310,7 +328,10 @@ export class WorkflowOrchestrator {
     }
     const plan = this.store.getTaskPlan(taskId);
     if (plan && plan.pauseKind === 'budget') {
-      throw new BadRequestError('研发流程已达到最大运行次数预算，无法继续重试');
+      const status = budgetStatus(this.store, row);
+      if (status.exceeded) {
+        throw new BadRequestError(`任务预算仍不够：${status.reasons.join('；')}。请先提高预算后再重试`);
+      }
     }
     let continueOnly = true;
     if (!plan || plan.pauseKind === 'plan_failed' || (plan.pauseKind === 'runtime_error' && this.store.listPlanSteps(taskId).length === 0)) {
@@ -367,7 +388,18 @@ export class WorkflowOrchestrator {
     const plan = this.store.getTaskPlan(taskId);
     if (!plan || plan.status === 'cancelled') throw new BadRequestError('当前没有可批准的执行计划');
     if (plan.status === 'completed') throw new BadRequestError('执行计划已完成，无需再次批准');
-    if (this.store.listPlanSteps(taskId).length === 0) throw new BadRequestError('计划还没有步骤，请先补充步骤或重新生成计划');
+    if (plan.pauseKind === 'budget') {
+      // 预算护栏暂停：仍超限时拒绝批准/继续，避免刚批准又被下一步拦截。
+      const status = budgetStatus(this.store, row);
+      if (status.exceeded) {
+        throw new BadRequestError(`任务预算仍不够：${status.reasons.join('；')}。请先提高预算后再继续`);
+      }
+    }
+    if (this.store.listPlanSteps(taskId).length === 0) {
+      // 规划轮在 submit_plan 执行前就被预算拦截时，只剩占位计划；提高预算后应重新规划而不是报“没有步骤”。
+      if (plan.pauseKind === 'budget') return this.start(taskId);
+      throw new BadRequestError('计划还没有步骤，请先补充步骤或重新生成计划');
+    }
     if (!plan.approvedAt) {
       const t = now();
       this.store.upsertTaskPlan({
@@ -389,6 +421,7 @@ export class WorkflowOrchestrator {
         status: 'done',
       });
     } else if (plan.pauseKind) {
+      if (plan.pauseKind === 'budget') this.normalizeSteps(taskId, true);
       this.store.upsertTaskPlan({ ...plan, pauseKind: null, pauseReason: null, error: null, updatedAt: now() });
     }
     this.launch(taskId, true);
@@ -665,13 +698,15 @@ export class WorkflowOrchestrator {
     return cp;
   }
 
-  private async autoCheckpoint(row: SessionRow, kind: CheckpointKind, stepId: string, label: string, completedThrough: number): Promise<void> {
-    if (!row.cwd) return;
+  private async autoCheckpoint(row: SessionRow, kind: CheckpointKind, stepId: string, label: string, completedThrough: number): Promise<boolean> {
+    if (!row.cwd) return false;
     try {
       await this.saveCheckpoint(row, kind, stepId, label, '', completedThrough, 'system');
       this.notify(row.id);
+      return true;
     } catch {
       /* 非 Git 工作区、空仓库异常或磁盘问题不阻断任务执行；主流程照常运行，页面上不会出现该检查点 */
+      return false;
     }
   }
 
@@ -984,6 +1019,7 @@ export class WorkflowOrchestrator {
         this.finishPlan(taskId, 'cancelled');
         return;
       }
+      if (await this.budgetGate(rt, row)) return;
 
       if (stage.kind === 'discussion') {
         const planNow = this.store.getTaskPlan(taskId);
@@ -1177,7 +1213,20 @@ export class WorkflowOrchestrator {
       finishedAt: finished,
     });
     this.notify(taskId);
-    if (rt.cancelled || rt.paused) return;
+    if (rt.cancelled) return;
+    if (rt.paused) {
+      // 手动确认模式下，Agent 在本轮规划中调用 submit_plan 就会把 rt.paused 置为 true。
+      // 预算仍须按本轮最新用量复检，避免「计划刚好越线」却停在待确认而漏掉预算暂停与检查点。
+      const pausedPlan = this.store.getTaskPlan(taskId);
+      if (pausedPlan?.status === 'paused' && pausedPlan.pauseKind === 'plan_review') {
+        await this.budgetGate(rt, this.store.getSessionRow(taskId) ?? row);
+      }
+      return;
+    }
+    if (result.status === 'error' && result.error?.startsWith(BUDGET_EXCEEDED_PREFIX)) {
+      await this.budgetGate(rt, this.store.getSessionRow(taskId) ?? row);
+      return;
+    }
     if (result.status !== 'completed') {
       this.pauseTask(rt, 'plan_failed', `规划运行失败：${result.error || (result.status === 'stopped' ? '运行被停止' : '未知错误')}`);
       return;
@@ -1400,6 +1449,7 @@ export class WorkflowOrchestrator {
     this.normalizeSteps(taskId, false);
     let guard = 0;
     while (!rt.paused && !rt.cancelled && guard++ < 500) {
+      if (await this.budgetGate(rt, this.store.getSessionRow(taskId) ?? row)) return 'paused';
       const steps = this.store.listPlanSteps(taskId);
       if (steps.every((s) => s.status === 'completed' || s.status === 'skipped')) return 'complete';
       const ready = steps
@@ -1442,6 +1492,7 @@ export class WorkflowOrchestrator {
     const taskId = row.id;
     for (;;) {
       if (rt.paused || rt.cancelled) return 'paused';
+      if (await this.budgetGate(rt, this.store.getSessionRow(taskId) ?? row, stepId)) return 'paused';
       const step = this.store.getPlanStep(stepId);
       if (!step) return 'failed';
       if (step.attempts >= board.maxAttempts) return 'failed';
@@ -1546,6 +1597,7 @@ export class WorkflowOrchestrator {
       }
       rt.currentSessionId = undefined;
       rt.currentRunId = undefined;
+      rt.currentStepId = undefined;
 
       const output = result.status === 'completed' ? this.lastAssistantText(session.id) : '';
       this.store.updateTaskRun(run.id, {
@@ -1565,6 +1617,10 @@ export class WorkflowOrchestrator {
       }
       if (rt.paused) {
         this.store.updatePlanStep(stepId, { status: 'pending', finishedAt: null, error: null });
+        return 'paused';
+      }
+      if (result.status === 'error' && result.error?.startsWith(BUDGET_EXCEEDED_PREFIX)) {
+        await this.budgetGate(rt, this.store.getSessionRow(taskId) ?? row, stepId);
         return 'paused';
       }
       if (result.status === 'completed') {
@@ -1723,6 +1779,10 @@ export class WorkflowOrchestrator {
     });
     this.notify(taskId);
     if (rt.cancelled || rt.paused) return null;
+    if (result.status === 'error' && result.error?.startsWith(BUDGET_EXCEEDED_PREFIX)) {
+      await this.budgetGate(rt, this.store.getSessionRow(taskId) ?? row);
+      return null;
+    }
     if (result.status !== 'completed') {
       this.pauseTask(rt, 'review_error', `验收运行失败：${result.error || (result.status === 'stopped' ? '运行被停止' : '未知错误')}`);
       return null;
@@ -1957,6 +2017,57 @@ export class WorkflowOrchestrator {
     });
   }
 
+  /**
+   * 任务级预算护栏：接近上限时预警一次，超过上限时自动保存检查点并暂停。
+   * 返回 true 表示已暂停（调用方应立即停止推进）。
+   */
+  private async budgetGate(rt: Runtime, row: SessionRow, explicitStepId?: string): Promise<boolean> {
+    const status = budgetStatus(this.store, row);
+    if (!status.configured) return false;
+    const signature = status.warnings.join(' | ');
+    if (signature) {
+      if (this.budgetWarned.get(row.id) !== signature) {
+        this.budgetWarned.set(row.id, signature);
+        this.recordEvent(row.id, {
+          type: 'info',
+          phase: 'system',
+          actorKind: 'system',
+          actorName: '编排器',
+          title: '预算预警',
+          detail: `任务 ${row.title}：${status.warnings.join('；')}`,
+          status: 'waiting',
+          payload: { budget: status },
+        });
+      }
+    } else if (this.budgetWarned.has(row.id)) {
+      this.budgetWarned.delete(row.id);
+    }
+    if (!status.exceeded) return false;
+
+    const reason = `任务预算已触发：${status.reasons.join('；')}`;
+    const stepId = explicitStepId ?? rt.currentStepId;
+    if (stepId && this.store.getPlanStep(stepId)?.status === 'running') {
+      this.store.updatePlanStep(stepId, { status: 'failed', error: reason, finishedAt: now() });
+    }
+    const checkpointSaved = await this.autoCheckpoint(
+      row,
+      'budget',
+      stepId ?? '',
+      `预算用尽自动保存（${status.reasons[0]}）`,
+      this.maxCompletedSeq(row.id)
+    );
+    this.pauseTask(
+      rt,
+      'budget',
+      `${reason}。${
+        checkpointSaved
+          ? '已自动保存检查点；请提高预算后再继续，或取消任务。'
+          : '当前工作区无法自动保存检查点（非 Git 仓库或没有工作目录）；请提高预算后再继续，或取消任务。'
+      }`
+    );
+    return true;
+  }
+
   private pauseTask(rt: Runtime, kind: PauseKind, reason: string, error: string | null = null): void {
     rt.paused = true;
     this.updatePlanPaused(rt.taskId, kind, reason, error);
@@ -1965,7 +2076,7 @@ export class WorkflowOrchestrator {
       phase: 'system',
       actorKind: 'system',
       actorName: '编排器',
-      title: kind === 'budget' ? '已暂停：达到运行次数上限' : kind === 'runtime_error' ? '已暂停：运行出错' : kind === 'manual' ? '已暂停' : '已暂停：需要你处理',
+      title: kind === 'budget' ? '已暂停：达到预算上限' : kind === 'runtime_error' ? '已暂停：运行出错' : kind === 'manual' ? '已暂停' : '已暂停：需要你处理',
       detail: reason,
       status: kind === 'manual' || kind === 'gate' || kind === 'plan_review' ? 'waiting' : 'failed',
       payload: { pauseKind: kind },
@@ -2053,7 +2164,8 @@ export class WorkflowOrchestrator {
         if (!activePlan && !danglingRun) continue;
         for (const r of runs) {
           if (r.status === 'running') {
-            this.store.updateTaskRun(r.id, { status: 'failed', error: '服务重启中断', finishedAt: now() });
+            // 停机期间的时长没有心跳可证，不能算进任务预算；按开始时间收尾，避免重启后误判时长超限。
+            this.store.updateTaskRun(r.id, { status: 'failed', error: '服务重启中断', finishedAt: r.startedAt });
           }
         }
         for (const s of this.store.listPlanSteps(task.id)) {

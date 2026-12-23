@@ -162,6 +162,15 @@ export interface TaskCreatePayload {
   isolation?: boolean;
   boardId?: string;
   autoFlow?: boolean;
+  budgetMaxCostUsd?: number;
+  budgetMaxTokens?: number;
+  budgetMaxWallMinutes?: number;
+}
+
+export interface TaskBudgetPayload {
+  budgetMaxCostUsd?: number;
+  budgetMaxTokens?: number;
+  budgetMaxWallMinutes?: number;
 }
 
 export interface WorkspaceCreatePayload {
@@ -314,6 +323,8 @@ export const api = {
   listBoards: () => request<{ boards: Board[] }>('GET', '/boards'),
   listTasks: () => request<{ tasks: Session[] }>('GET', '/tasks'),
   createTask: (body: TaskCreatePayload) => request<CreateTaskResponse>('POST', '/tasks', body),
+  updateTaskBudget: (id: string, body: TaskBudgetPayload) =>
+    request<{ task: Session }>('PATCH', `/tasks/${enc(id)}`, body),
   getTaskWorkflow: (id: string) => request<{ workflow: WorkflowView }>('GET', `/tasks/${enc(id)}/workflow`),
   workflowAction: (id: string, action: WorkflowAction) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/workflow/${action}`),
@@ -401,6 +412,8 @@ export const api = {
     defaultWorkspaceId?: string;
     planApprovalDefault?: 'always' | 'auto';
     autonomyPolicy?: Partial<AutonomyPolicy>;
+    utilityModelConfigId?: string;
+    utilityModelId?: string;
   }) =>
     request<SettingsInfo>('PUT', '/settings', body),
   getWorktrees: () => request<{ worktrees: WorktreeRecord[] }>('GET', '/worktrees'),

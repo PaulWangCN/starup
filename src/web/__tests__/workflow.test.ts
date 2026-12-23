@@ -427,6 +427,232 @@ test('任务自动编排：规划 → 执行步骤 → 人工确认门 → 双�
   expect(toStatuses).toEqual(expect.arrayContaining(['in_progress', 'to_test', 'testing', 'done']));
 });
 
+test('任务预算护栏：执行中超 Token 上限自动暂停并保存检查点，调高预算后可继续完成', async () => {
+  const wsDir = path.join(tmpBase, 'budget-workspace');
+  fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(path.join(wsDir, 'README.md'), '# budget test\n', 'utf8');
+  execFileSync('git', ['init'], { cwd: wsDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: wsDir, stdio: 'ignore' });
+  const wsRes = await api('POST', '/workspaces', { path: wsDir, name: '预算测试工作区' });
+  expect(wsRes.status).toBe(201);
+
+  // Mock 每次调用 15 tokens：规划消耗 15 后不超 16，执行第一步第二次调用后累计 30 超限。
+  const created = await api('POST', '/tasks', {
+    title: '预算护栏测试任务',
+    description: '创建说明文件并验证预算暂停与恢复',
+    agentId: 'builtin-assistant',
+    workspaceId: wsRes.data.workspace.id,
+    boardId: 'board-default',
+    isolation: false,
+    autoFlow: true,
+    budgetMaxTokens: 16,
+  });
+  expect(created.status).toBe(201);
+  const taskId = created.data.task.id;
+
+  const planned = await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return w && w.plan && w.plan.pauseKind === 'plan_review' ? w : null;
+  }, 30000);
+  expect(planned.budget.exceeded).toBe(false);
+  expect(planned.budget.spentTokens).toBe(15);
+  expect(planned.budget.maxTokens).toBe(16);
+  expect(planned.budget.configured).toBe(true);
+
+  // 批准计划开始执行；第二次模型调用后超限，应在执行工具前暂停。
+  const approved = await api('POST', `/tasks/${taskId}/plan/approve`);
+  expect(approved.status).toBe(200);
+  const paused = await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return w && w.plan && w.plan.pauseKind === 'budget' && !w.running ? w : null;
+  }, 30000);
+  expect(paused.plan.status).toBe('paused');
+  expect(paused.budget.exceeded).toBe(true);
+  expect(paused.budget.spentTokens).toBe(30);
+  expect(paused.budget.tokenRatio).toBeGreaterThanOrEqual(1);
+  expect(paused.budget.reasons.join('|')).toContain('Token 已达上限');
+  expect(fs.existsSync(path.join(wsDir, 'WORKFLOW_DONE.md'))).toBe(false);
+  expect(paused.checkpoints.some((c: any) => c.kind === 'budget')).toBe(true);
+  expect(paused.steps.find((s: any) => s.status === 'running')).toBeUndefined();
+  const pausedStep = paused.steps.find((s: any) => s.status === 'failed');
+  expect(pausedStep).toBeTruthy();
+  expect(String(pausedStep.error || '')).toContain('任务预算已触发');
+  const failedRun = paused.runs.find((r: any) => r.status === 'failed');
+  expect(failedRun).toBeTruthy();
+  expect(String(failedRun.error || '')).toContain('任务预算已触发');
+  // 参数仍校验
+  expect((await api('PATCH', `/tasks/${taskId}`, { budgetMaxTokens: -1 })).status).toBe(400);
+  expect((await api('PATCH', `/tasks/${taskId}`, { budgetMaxTokens: 1.5 })).status).toBe(400);
+
+  // 预算未提高前：继续/批准都应被拒绝，不产生新调用。
+  const stillBlocked = await api('POST', `/tasks/${taskId}/plan/approve`);
+  expect(stillBlocked.status).toBe(400);
+  expect(String(stillBlocked.data.error || stillBlocked.data.message)).toContain('预算仍不够');
+  const startBlocked = await api('POST', `/tasks/${taskId}/workflow/start`);
+  expect(startBlocked.status).toBe(400);
+
+  // 调高 Token 上限后继续：进入步骤执行并完成整条流水线。
+  const raised = await api('PATCH', `/tasks/${taskId}`, { budgetMaxTokens: 5000 });
+  expect(raised.status).toBe(200);
+  const resumed = await api('POST', `/tasks/${taskId}/workflow/start`);
+  expect(resumed.status).toBe(200);
+  const done = await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return w && w.plan && w.plan.status === 'completed' && w.currentStage?.kind === 'done' ? w : null;
+  }, 30000);
+  expect(done.budget.exceeded).toBe(false);
+  expect(done.budget.maxTokens).toBe(5000);
+  expect(done.budget.spentTokens).toBeGreaterThan(30);
+  expect(done.plan.pauseKind).toBeNull();
+  expect(fs.readFileSync(path.join(wsDir, 'WORKFLOW_DONE.md'), 'utf8')).toBe('done\n');
+  expect(done.checkpoints.some((c: any) => c.kind === 'budget')).toBe(true);
+});
+
+test('计划确认模式下规划越线即进入预算暂停，且手动压缩/提交信息草稿不得绕过预算', async () => {
+  const wsDir = path.join(tmpBase, 'budget-plan-workspace');
+  fs.mkdirSync(wsDir, { recursive: true });
+  execFileSync('git', ['init'], { cwd: wsDir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: wsDir, stdio: 'ignore' });
+  const wsRes = await api('POST', '/workspaces', { path: wsDir, name: '规划预算测试工作区' });
+  expect(wsRes.status).toBe(201);
+  const ws = wsRes.data.workspace;
+  const created = await api('POST', '/tasks', {
+    title: '规划越线预算测试',
+    description: '验证规划轮超限后状态、检查点与旁路入口',
+    agentId: 'builtin-assistant',
+    workspaceId: ws.id,
+    boardId: 'board-default',
+    isolation: false,
+    autoFlow: true,
+    budgetMaxTokens: 10,
+  });
+  expect(created.status).toBe(201);
+  const taskId = created.data.task.id;
+
+  const paused = await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return w && w.plan && w.plan.pauseKind === 'budget' && !w.running ? w : null;
+  }, 30000);
+  expect(paused.plan.status).toBe('paused');
+  expect(paused.plan.approvedAt ?? null).toBeNull();
+  expect(paused.budget.exceeded).toBe(true);
+  expect(paused.budget.spentTokens).toBe(15);
+  expect(paused.budget.reasons.join('|')).toContain('Token 已达上限');
+  expect(paused.checkpoints.some((c: any) => c.kind === 'budget')).toBe(true);
+  // 预算未提高前，批准计划必须被拒绝
+  const approveBlocked = await api('POST', `/tasks/${taskId}/plan/approve`);
+  expect(approveBlocked.status).toBe(400);
+  expect(String(approveBlocked.data.error || approveBlocked.data.message)).toContain('预算仍不够');
+
+  // 超限任务上的手动压缩与提交信息草稿必须在调用模型前拒绝，且不增加 Mock 请求
+  const beforeCalls = requests.length;
+  const draft = await api('POST', `/sessions/${taskId}/git/draft-commit`);
+  expect(draft.status).toBe(400);
+  expect(String(draft.data.error || draft.data.message)).toContain('任务预算已触发');
+  const compact = await api('POST', `/sessions/${taskId}/compact`);
+  expect(compact.status).toBe(400);
+  expect(String(compact.data.error || compact.data.message)).toContain('任务预算已触发');
+  expect(requests.length).toBe(beforeCalls);
+});
+
+test('非 Git 工作区预算暂停：不虚报已保存检查点，并明确提示无法快照', async () => {
+  const plainDir = path.join(tmpBase, 'budget-plain-workspace');
+  fs.mkdirSync(plainDir, { recursive: true });
+  const wsRes = await api('POST', '/workspaces', { path: plainDir, name: '预算非 Git 测试工作区' });
+  expect(wsRes.status).toBe(201);
+  const created = await api('POST', '/tasks', {
+    title: '非 Git 预算暂停测试',
+    description: '验证无法快照时的暂停文案',
+    agentId: 'builtin-assistant',
+    workspaceId: wsRes.data.workspace.id,
+    boardId: 'board-default',
+    isolation: false,
+    autoFlow: true,
+    budgetMaxTokens: 10,
+  });
+  expect(created.status).toBe(201);
+  const taskId = created.data.task.id;
+  const paused = await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return w && w.plan && w.plan.pauseKind === 'budget' && !w.running ? w : null;
+  }, 30000);
+  expect(paused.checkpoints.some((c: any) => c.kind === 'budget')).toBe(false);
+  expect(paused.checkpoints.length).toBe(0);
+  expect(paused.pauseReason).toContain('任务预算已触发');
+  expect(paused.pauseReason).toContain('无法自动保存检查点');
+  expect(paused.pauseReason).not.toContain('已自动保存检查点');
+});
+
+test('辅助模型设置：可绑定独立模型、缺省回退全局默认、未知配置被拒绝', async () => {
+  // 创建第二个模型配置作为辅助模型
+  const created = await api('POST', '/providers', {
+    name: 'Mock Utility',
+    provider: 'deepseek',
+    baseUrl: 'http://127.0.0.1:9/v1',
+    apiKey: '',
+    requiresApiKey: false,
+    models: [{ id: 'mock-utility', name: 'Mock Utility' }],
+    defaultModel: 'mock-utility',
+  });
+  expect(created.status).toBe(201);
+  const utilityProviderId = created.data.provider.id;
+
+  // 默认：未绑定辅助模型，解析为全局默认
+  const before = await api('GET', '/settings');
+  expect(before.status).toBe(200);
+  expect(before.data.utilityModelConfigId).toBe('');
+  expect(before.data.utilityModelResolved?.configId).toBe(providerId);
+  expect(before.data.utilityModelResolved?.source).toBe('default');
+
+  // 绑定后立即解析为独立辅助模型
+  const bound = await api('PUT', '/settings', {
+    utilityModelConfigId: utilityProviderId,
+    utilityModelId: 'mock-utility',
+  });
+  expect(bound.status).toBe(200);
+  expect(bound.data.utilityModelConfigId).toBe(utilityProviderId);
+  expect(bound.data.utilityModelId).toBe('mock-utility');
+  expect(bound.data.utilityModelResolved).toEqual({
+    configId: utilityProviderId,
+    model: 'mock-utility',
+    source: 'utility',
+  });
+  const persisted = await api('GET', '/settings');
+  expect(persisted.data.utilityModelResolved.source).toBe('utility');
+
+  // 仅传一半或未知配置：一半视为清空回退；未知配置 400 且不破坏已有绑定
+  const half = await api('PUT', '/settings', { utilityModelConfigId: providerId, utilityModelId: '' });
+  expect(half.status).toBe(200);
+  expect(half.data.utilityModelConfigId).toBe('');
+  expect(half.data.utilityModelResolved.source).toBe('default');
+
+  const unknown = await api('PUT', '/settings', {
+    utilityModelConfigId: 'ghost-provider',
+    utilityModelId: 'ghost-model',
+  });
+  expect(unknown.status).toBe(400);
+  const afterUnknown = await api('GET', '/settings');
+  expect(afterUnknown.data.utilityModelConfigId).toBe('');
+  const unknownModel = await api('PUT', '/settings', {
+    utilityModelConfigId: utilityProviderId,
+    utilityModelId: 'ghost-model',
+  });
+  expect(unknownModel.status).toBe(400);
+  expect(String(unknownModel.data.error || unknownModel.data.message)).toContain('辅助模型不在所选配置');
+  const afterUnknownModel = await api('GET', '/settings');
+  expect(afterUnknownModel.data.utilityModelConfigId).toBe('');
+
+  // 无 Key 也可先保存绑定（与原模型配置约定一致）
+  const rebound = await api('PUT', '/settings', {
+    utilityModelConfigId: utilityProviderId,
+    utilityModelId: 'mock-utility',
+  });
+  expect(rebound.status).toBe(200);
+  const cleared = await api('PUT', '/settings', { utilityModelConfigId: '', utilityModelId: '' });
+  expect(cleared.status).toBe(200);
+  expect(cleared.data.utilityModelResolved.source).toBe('default');
+});
+
 test('任务取消：停止自动流程并移动到取消阶段', async () => {
   const wsList = await api('GET', '/workspaces');
   const ws = wsList.data.workspaces.find((w: any) => w.name === '流程测试工作区');

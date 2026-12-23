@@ -83,10 +83,13 @@ import {
   createModelLookupCache,
   resolveEffectiveModel,
   resolveEffectiveModelBatch,
+  resolveUtilityModel,
+  UtilityModel,
 } from './providers';
 import { WebContextService } from './context';
 import { WebMemoryService } from './memory';
 import { UsageService } from './usage';
+import { BUDGET_EXCEEDED_PREFIX, budgetBlockMessage, budgetBlockReason, budgetStatus, normalizeBudgetInput } from './budget';
 import { currentBranch, diffText, getGitInfo, statusShort } from './git';
 import {
   cleanupWorktree,
@@ -312,6 +315,33 @@ export function summarizeWorkflow(store: WebStore, taskId: string): WorkflowSumm
 }
 
 // ------------------------------------------------------------------ Runner
+
+/** 解析任务创建/更新请求中的预算字段；只处理请求里出现的字段，0 表示取消该维度限制。 */
+function parseBudgetFields(
+  body: any,
+  partial: boolean
+): { budgetMaxCostUsd?: number; budgetMaxTokens?: number; budgetMaxWallMinutes?: number } {
+  const out: { budgetMaxCostUsd?: number; budgetMaxTokens?: number; budgetMaxWallMinutes?: number } = {};
+  const fields: Array<[keyof typeof out, 'maxCostUsd' | 'maxTokens' | 'maxWallMinutes']> = [
+    ['budgetMaxCostUsd', 'maxCostUsd'],
+    ['budgetMaxTokens', 'maxTokens'],
+    ['budgetMaxWallMinutes', 'maxWallMinutes'],
+  ];
+  for (const [key, kind] of fields) {
+    if (!body || body[key] === undefined) continue;
+    try {
+      out[key] = normalizeBudgetInput(kind, body[key]);
+    } catch (e) {
+      throw new BadRequestError(e instanceof Error ? e.message : String(e));
+    }
+  }
+  if (!partial) {
+    if (out.budgetMaxCostUsd === undefined) out.budgetMaxCostUsd = 0;
+    if (out.budgetMaxTokens === undefined) out.budgetMaxTokens = 0;
+    if (out.budgetMaxWallMinutes === undefined) out.budgetMaxWallMinutes = 0;
+  }
+  return out;
+}
 
 export class WebRunner {
   private store: WebStore;
@@ -850,6 +880,9 @@ export class WebRunner {
       isolation?: unknown;
       boardId?: unknown;
       autoFlow?: unknown;
+      budgetMaxCostUsd?: unknown;
+      budgetMaxTokens?: unknown;
+      budgetMaxWallMinutes?: unknown;
     }
   ): Promise<SessionRow> {
     let workspaceId = typeof opts.workspaceId === 'string' ? opts.workspaceId.trim() : '';
@@ -944,6 +977,9 @@ export class WebRunner {
       autoFlow,
       parentTaskId: null,
       planStepId: null,
+      budgetMaxCostUsd: Number(opts.budgetMaxCostUsd) || 0,
+      budgetMaxTokens: Number(opts.budgetMaxTokens) || 0,
+      budgetMaxWallMinutes: Number(opts.budgetMaxWallMinutes) || 0,
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -1016,6 +1052,7 @@ export class WebRunner {
         throw new BadRequestError('尚未配置可用的模型：请先前往「模型」页添加并激活一个模型配置');
       }
     }
+    const budget = parseBudgetFields(body, false);
     const row = await this.createSessionRow('task', {
       workspaceId: body?.workspaceId,
       agentId: body?.agentId,
@@ -1024,6 +1061,7 @@ export class WebRunner {
       isolation: body?.isolation,
       boardId: body?.boardId,
       autoFlow: body?.autoFlow,
+      ...budget,
     });
     this.invalidate('tasks', row.id);
     this.invalidate('sessions', row.id);
@@ -1063,7 +1101,15 @@ export class WebRunner {
   async updateTask(id: string, body: any): Promise<SessionDetail> {
     const row = this.store.getSessionRow(id);
     if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
-    const patch: { title?: string; description?: string; status?: TaskStatus; order?: number } = {};
+    const patch: {
+      title?: string;
+      description?: string;
+      status?: TaskStatus;
+      order?: number;
+      budgetMaxCostUsd?: number;
+      budgetMaxTokens?: number;
+      budgetMaxWallMinutes?: number;
+    } = { ...parseBudgetFields(body, true) };
     if (body?.title !== undefined) {
       const title = typeof body.title === 'string' ? body.title.trim() : '';
       if (!title) throw new BadRequestError('任务标题不能为空');
@@ -1267,6 +1313,9 @@ export class WebRunner {
       autoFlow: false,
       parentTaskId: taskRow.id,
       planStepId: opts.planStepId ?? null,
+      budgetMaxCostUsd: 0,
+      budgetMaxTokens: 0,
+      budgetMaxWallMinutes: 0,
       archivedAt: null,
       createdAt: now,
       updatedAt: now,
@@ -1812,9 +1861,31 @@ export class WebRunner {
     let finalEmitted = false;
     let mainTaskRun = false;
     let settlePhase: TaskEvent['phase'] = 'feedback';
+    const stopForBudget = (reason: string): void => {
+      status = 'error';
+      errorText = reason;
+      finalEmitted = true;
+      try {
+        this.store.addMessage(sessionId, {
+          role: 'error',
+          content: reason.replace(BUDGET_EXCEEDED_PREFIX, ''),
+          isError: true,
+          runId: run.runId,
+        });
+      } catch {
+        /* 预算错误写入失败时仍把错误返回给编排器 */
+      }
+    };
     try {
       const row = this.store.getSessionRow(sessionId);
       if (!row) throw new Error('会话不存在');
+      // 任务级预算护栏：无论由编排器、主会话还是步骤子会话发起，超限后都拒绝继续调用模型。
+      const budgetTaskId = run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null);
+      const blockedAtStart = budgetTaskId ? budgetBlockMessage(this.store, budgetTaskId) : null;
+      if (blockedAtStart) {
+        stopForBudget(blockedAtStart);
+        return;
+      }
       const agentRow = this.store.getAgentRow(row.agentId);
       if (!agentRow) throw new Error('该会话关联的 Agent 已不存在');
       if (!agentRow.enabled) throw new Error('该 Agent 已停用，无法继续执行');
@@ -1839,6 +1910,54 @@ export class WebRunner {
         modelInfo && (modelInfo.inputPrice !== undefined || modelInfo.outputPrice !== undefined)
           ? { inputPrice: modelInfo.inputPrice, outputPrice: modelInfo.outputPrice, cacheReadPrice: modelInfo.cacheReadPrice }
           : null;
+      // 辅助模型（上下文压缩 / 记忆提炼 / 提交信息）：绑定优先，其次全局默认，仍不可用时回退当前会话主模型；
+      // 调用同样计入用量与任务预算。
+      const utilityResolved = resolveUtilityModel(this.store);
+      const utilityLlm = utilityResolved
+        ? new LLMService({
+            provider: utilityResolved.record.provider,
+            apiKey: utilityResolved.record.apiKey,
+            model: utilityResolved.model,
+            baseUrl: utilityResolved.record.baseUrl,
+            protocol: utilityResolved.record.protocol || 'openai',
+            temperature: utilityResolved.record.temperature,
+            maxTokens: utilityResolved.record.maxTokens,
+            sessionId: row.id,
+          })
+        : null;
+      const auxProvider = utilityResolved?.record ?? provider;
+      const auxModel = utilityResolved?.model ?? resolved.model;
+      const auxModelInfo = ((auxProvider.models || []) as any[]).find((m) => m.id === auxModel);
+      const auxPricing =
+        auxModelInfo && (auxModelInfo.inputPrice !== undefined || auxModelInfo.outputPrice !== undefined)
+          ? { inputPrice: auxModelInfo.inputPrice, outputPrice: auxModelInfo.outputPrice, cacheReadPrice: auxModelInfo.cacheReadPrice }
+          : utilityResolved
+          ? null
+          : usagePricing;
+      const auxLlm = utilityLlm ?? llm;
+      const recordAuxUsage = (res: any) => {
+        try {
+          this.usageService.record({
+            sessionId,
+            runId: run.runId,
+            taskId: usageTaskId,
+            agentId: row.agentId,
+            configId: auxProvider.id,
+            provider: auxProvider.provider,
+            model: auxModel,
+            protocol: auxProvider.protocol || 'openai',
+            source: 'utility',
+            pricing: auxPricing,
+            usage: res?.usage ?? null,
+            fallbackText: {
+              promptText: '',
+              completionText: String(res?.content || '').slice(0, 60_000),
+            },
+          });
+        } catch {
+          /* 辅助调用用量记录失败不影响主流程 */
+        }
+      };
       const wf: WorkflowRunInfo | null =
         run.workflow ??
         (row.kind === 'task'
@@ -1894,6 +2013,11 @@ export class WebRunner {
           status = 'stopped';
           break;
         }
+        const blockedBeforeCall = budgetTaskId ? budgetBlockMessage(this.store, budgetTaskId) : null;
+        if (blockedBeforeCall) {
+          stopForBudget(blockedBeforeCall);
+          break;
+        }
         // 上下文自动压缩：达到阈值且开启时，在调用模型前把较早消息压缩为滚动摘要
         try {
           view = this.contextService.build(sessionId, { overhead }).view;
@@ -1902,7 +2026,8 @@ export class WebRunner {
             const compacted = await this.contextService.compact(
               sessionId,
               async (prompt, sig) => {
-                const res = await llm.chat(prompt as any, undefined, { maxTokens: 1800, temperature: 0.2, signal: sig });
+                const res = await auxLlm.chat(prompt as any, undefined, { maxTokens: 1800, temperature: 0.2, signal: sig });
+                recordAuxUsage(res);
                 return { content: String(res?.content || '') };
               },
               { mode: 'auto', overhead, signal }
@@ -1916,6 +2041,12 @@ export class WebRunner {
           }
         } catch {
           /* 自动压缩失败不阻塞主流程，完整上下文仍会继续使用 */
+        }
+        // 压缩本身也是一次模型调用；若它让任务越过预算，主模型调用必须停下。
+        const blockedAfterCompact = budgetTaskId ? budgetBlockMessage(this.store, budgetTaskId) : null;
+        if (blockedAfterCompact) {
+          stopForBudget(blockedAfterCompact);
+          break;
         }
         const liveState: LiveState = { runId: run.runId, iteration, content: '', reasoning: '', toolCalls: [] };
         this.live.set(sessionId, liveState);
@@ -1996,6 +2127,11 @@ export class WebRunner {
         } catch {
           /* 用量统计失败不影响对话 */
         }
+        const blockedAfterCall = budgetTaskId ? budgetBlockMessage(this.store, budgetTaskId) : null;
+        if (blockedAfterCall) {
+          stopForBudget(blockedAfterCall);
+          break;
+        }
 
         if (rawCalls.length === 0) {
           const stoppedNow = checkStopped();
@@ -2026,17 +2162,42 @@ export class WebRunner {
           if (status === 'completed' && content.trim() && lastUserText.trim()) {
             const userTextForMemory = lastUserText;
             const assistantTextForMemory = content;
-            setImmediate(() => {
-              void this.memoryService
-                .extractFromExchange(sessionId, userTextForMemory, assistantTextForMemory, async (msgs) => {
-                  const res = await llm.chat(msgs as any, undefined, { maxTokens: 500, temperature: 0.1 });
-                  return { content: String(res?.content || '') };
-                })
-                .then((created) => {
-                  if (created.length > 0) this.invalidate('sessions', sessionId);
-                })
-                .catch(() => undefined);
-            });
+            const extractMemory = async () => {
+              try {
+                const created = await this.memoryService.extractFromExchange(
+                  sessionId,
+                  userTextForMemory,
+                  assistantTextForMemory,
+                  async (msgs) => {
+                    if (budgetTaskId) {
+                      const blocked = budgetBlockMessage(this.store, budgetTaskId);
+                      if (blocked) throw new Error(blocked);
+                    }
+                    const res = await auxLlm.chat(msgs as any, undefined, { maxTokens: 500, temperature: 0.1 });
+                    recordAuxUsage(res);
+                    return { content: String(res?.content || '') };
+                  }
+                );
+                if (created.length > 0) this.invalidate('sessions', sessionId);
+              } catch {
+                /* 记忆提炼失败不影响主流程 */
+              }
+            };
+            // 有任务预算时把提炼纳入本轮收尾：调用前检查、完成后复检，避免异步调用在任务完成后越线而无人暂停。
+            const memoryTaskRow = budgetTaskId ? this.store.getSessionRow(budgetTaskId) : null;
+            const memoryBudgetConfigured = !!memoryTaskRow && budgetStatus(this.store, memoryTaskRow).configured;
+            if (memoryBudgetConfigured) {
+              await extractMemory();
+              const blockedAfterMemory = budgetTaskId ? budgetBlockMessage(this.store, budgetTaskId) : null;
+              if (blockedAfterMemory) {
+                stopForBudget(blockedAfterMemory);
+                break;
+              }
+            } else {
+              setImmediate(() => {
+                void extractMemory();
+              });
+            }
           }
           break;
         }
@@ -2295,6 +2456,9 @@ export class WebRunner {
   async draftCommitMessage(sessionId: string): Promise<{ message: string }> {
     const row = this.store.getSessionRow(sessionId);
     if (!row) throw new NotFoundError('会话不存在');
+    // 起草提交信息会真实调用模型：所属任务预算已触发时在调用前拒绝，避免反复点击绕过预算。
+    const budgetBlocked = budgetBlockReason(this.store, row.kind === 'task' ? row.id : row.parentTaskId ?? null);
+    if (budgetBlocked) throw new BadRequestError(budgetBlocked);
     const resolved = resolveEffectiveModel(this.store, row);
     if (!resolved) {
       throw new BadRequestError('尚未配置可用的模型，无法自动起草提交信息；你仍然可以在下方手动填写提交信息');
@@ -2330,17 +2494,46 @@ export class WebRunner {
       diff.trim() ? diff.slice(0, 12000) : '（无已跟踪文件差异）',
     ].join('\n');
     try {
+      const utility = resolveUtilityModel(this.store);
+      const target = utility ?? resolved;
+      const targetModelInfo = ((target.record.models || []) as any[]).find((m) => m.id === target.model);
+      const targetPricing =
+        targetModelInfo && (targetModelInfo.inputPrice !== undefined || targetModelInfo.outputPrice !== undefined)
+          ? {
+              inputPrice: targetModelInfo.inputPrice,
+              outputPrice: targetModelInfo.outputPrice,
+              cacheReadPrice: targetModelInfo.cacheReadPrice,
+            }
+          : null;
       const llm = new LLMService({
-        provider: resolved.record.provider,
-        apiKey: resolved.record.apiKey,
-        model: resolved.model,
-        baseUrl: resolved.record.baseUrl,
-        protocol: resolved.record.protocol || 'openai',
+        provider: target.record.provider,
+        apiKey: target.record.apiKey,
+        model: target.model,
+        baseUrl: target.record.baseUrl,
+        protocol: target.record.protocol || 'openai',
         temperature: 0.2,
         maxTokens: 200,
         sessionId: row.id,
       });
       const res = await llm.chat([{ role: 'user', content: prompt }] as any, undefined, { maxTokens: 200, temperature: 0.2 });
+      try {
+        this.usageService.record({
+          sessionId: row.id,
+          runId: null,
+          taskId: row.kind === 'task' ? row.id : row.parentTaskId ?? null,
+          agentId: row.agentId,
+          configId: target.record.id,
+          provider: target.record.provider,
+          model: target.model,
+          protocol: target.record.protocol || 'openai',
+          source: utility ? 'utility' : 'commit',
+          pricing: targetPricing,
+          usage: res?.usage ?? null,
+          fallbackText: { promptText: prompt.slice(-20_000), completionText: String(res?.content || '').slice(0, 4000) },
+        });
+      } catch {
+        /* 用量统计失败不影响提交信息生成 */
+      }
       let text = String(res?.content || '').trim();
       text = text.replace(/^```[a-zA-Z]*\s*/g, '').replace(/```\s*$/g, '').trim();
       text = text.replace(/^["'`]|["'`]$/g, '').trim();

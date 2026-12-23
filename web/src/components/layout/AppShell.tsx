@@ -77,7 +77,7 @@ export function AppShell({ routeName, children }: AppShellProps) {
   return (
     <div className="app-shell">
       <aside className="app-sidebar" aria-label="主导航">
-        <button type="button" className="brand" onClick={() => navigate('/chat')} title="StarUp 2.4">
+        <button type="button" className="brand" onClick={() => navigate('/chat')} title="StarUp 2.5">
           <span className="brand-mark" aria-hidden="true">
             <Sparkles size={17} strokeWidth={2.2} />
           </span>

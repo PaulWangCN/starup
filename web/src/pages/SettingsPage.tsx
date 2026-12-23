@@ -26,6 +26,7 @@ import { Badge, Button, EmptyState, ErrorBanner, IconButton, Select, Spinner } f
 import { FsPicker } from '../components/FsPicker';
 import { CleanupDialog, type CleanupTarget } from '../components/git/GitDialogs';
 import { AssistantPanel } from '../components/settings/AssistantPanel';
+import { UtilityModelPanel } from '../components/settings/UtilityModelPanel';
 import { useTheme } from '../hooks/useTheme';
 import { copyText } from '../lib/clipboard';
 import { cx } from '../lib/cx';
@@ -349,6 +350,9 @@ export function SettingsPage() {
         <div className="settings-stack">
           {/* ---------- 2.1 工作方式与自主权 / 产品度量 ---------- */}
           <AssistantPanel settings={settings} onSettings={setSettings} />
+
+          {/* ---------- 2.5 辅助模型 ---------- */}
+          <UtilityModelPanel settings={settings} onSettings={setSettings} />
 
           {/* ---------- 工作区与 Worktree ---------- */}
           <section className="section-card" aria-labelledby="settings-worktree-title">

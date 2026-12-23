@@ -48,6 +48,9 @@ export function CreateTaskModal({
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [budgetCost, setBudgetCost] = useState('');
+  const [budgetTokens, setBudgetTokens] = useState('');
+  const [budgetMinutes, setBudgetMinutes] = useState('');
   const [workspaceId, setWorkspaceId] = useState('');
   const [agentId, setAgentId] = useState('');
   const [isolation, setIsolation] = useState(true);
@@ -70,6 +73,9 @@ export function CreateTaskModal({
     if (!open) return;
     setTitle('');
     setDescription('');
+    setBudgetCost('');
+    setBudgetTokens('');
+    setBudgetMinutes('');
     let last = '';
     try {
       last = window.localStorage.getItem(LAST_WORKSPACE_KEY) ?? '';
@@ -114,6 +120,9 @@ export function CreateTaskModal({
         workspaceId,
         isolation: canWorktree ? isolation : false,
         boardId: selectedBoard?.id,
+        budgetMaxCostUsd: budgetCost.trim() === '' ? 0 : Number(budgetCost),
+        budgetMaxTokens: budgetTokens.trim() === '' ? 0 : Number(budgetTokens),
+        budgetMaxWallMinutes: budgetMinutes.trim() === '' ? 0 : Number(budgetMinutes),
       });
       try {
         window.localStorage.setItem(LAST_WORKSPACE_KEY, workspaceId);
@@ -305,6 +314,51 @@ export function CreateTaskModal({
                         ? '该工作区不是 Git 仓库或尚无提交，只能在原目录直接执行。'
                         : `基于 ${selectedWs.baseBranch || selectedWs.git.effectiveBaseBranch || '当前分支'} 创建隔离分支；你的工作目录在你验收前不会被改动。`}
                   </div>
+                </div>
+              </div>
+
+              <div className="ct-budget-block">
+                <div className="ct-budget-head">
+                  <div className="ct-budget-title">任务预算护栏（可选）</div>
+                  <div className="ct-budget-hint">留空或填 0 表示不限。达到 80% 会预警；超限后自动保存检查点并暂停，调高预算即可继续。</div>
+                </div>
+                <div className="ct-budget-grid">
+                  <Field label="成本上限" htmlFor="ct-budget-cost" hint="单位 USD，按模型参考单价估算">
+                    <Input
+                      id="ct-budget-cost"
+                      type="number"
+                      min={0}
+                      step={0.01}
+                      inputMode="decimal"
+                      placeholder="不限制"
+                      value={budgetCost}
+                      onChange={(e) => setBudgetCost(e.target.value)}
+                    />
+                  </Field>
+                  <Field label="Token 上限" htmlFor="ct-budget-tokens" hint="所有模型调用的总 Token">
+                    <Input
+                      id="ct-budget-tokens"
+                      type="number"
+                      min={0}
+                      step={1}
+                      inputMode="numeric"
+                      placeholder="不限制"
+                      value={budgetTokens}
+                      onChange={(e) => setBudgetTokens(e.target.value)}
+                    />
+                  </Field>
+                  <Field label="执行时长上限" htmlFor="ct-budget-minutes" hint="单位分钟，累计模型运行时长">
+                    <Input
+                      id="ct-budget-minutes"
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      inputMode="decimal"
+                      placeholder="不限制"
+                      value={budgetMinutes}
+                      onChange={(e) => setBudgetMinutes(e.target.value)}
+                    />
+                  </Field>
                 </div>
               </div>
             </div>

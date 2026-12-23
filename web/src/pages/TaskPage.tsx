@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock,
   FileText,
+  Gauge,
   GitCompare,
   GitBranch,
   History,
@@ -94,6 +95,7 @@ const CHECKPOINT_KIND_LABEL: Record<string, string> = {
   before_step: '步骤前自动',
   after_step: '步骤后自动',
   pre_rollback: '回滚前自动备份',
+  budget: '预算用尽自动保存',
 };
 
 const APPROVAL_RISK_LABEL: Record<string, string> = {
@@ -247,6 +249,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [eventPhase, setEventPhase] = useState<'all' | TaskEventPhase>('all');
   const [showRelations, setShowRelations] = useState(false);
   const [showCheckpoints, setShowCheckpoints] = useState(false);
+  const [editingBudget, setEditingBudget] = useState(false);
+  const [budgetDraft, setBudgetDraft] = useState({ cost: '', tokens: '', minutes: '' });
+  const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [budgetSaving, setBudgetSaving] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [checkpointLabel, setCheckpointLabel] = useState('');
   const [diffFile, setDiffFile] = useState<string | null>(null);
@@ -298,6 +304,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setTab('overview');
     setEventPhase('all');
     setShowRelations(false);
+    setEditingBudget(false);
+    setBudgetDraft({ cost: '', tokens: '', minutes: '' });
+    setBudgetError(null);
+    setBudgetSaving(false);
     setDiffFile(null);
     setFileDiff(null);
     setDiffError(null);
@@ -402,6 +412,63 @@ export function TaskPage({ taskId }: { taskId: string }) {
   );
 
   const act = (action: WorkflowAction) => run(action, () => api.workflowAction(taskId, action));
+
+  const budget = wf?.budget ?? null;
+  const fmtBudgetUsd = (v: number | null | undefined) => {
+    const n = Number(v) || 0;
+    return n >= 1 ? `$${n.toFixed(2)}` : n > 0 ? `$${n.toFixed(4)}` : '$0';
+  };
+  const fmtBudgetTokens = (v: number | null | undefined) => {
+    const n = Math.max(0, Math.round(Number(v) || 0));
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+    if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+    return String(n);
+  };
+  const openBudgetEdit = () => {
+    setBudgetDraft({
+      cost: budget?.maxCostUsd ? String(budget.maxCostUsd) : '',
+      tokens: budget?.maxTokens ? String(budget.maxTokens) : '',
+      minutes: budget?.maxWallMinutes ? String(budget.maxWallMinutes) : '',
+    });
+    setBudgetError(null);
+    setEditingBudget(true);
+  };
+  const saveBudget = async () => {
+    if (budgetSaving) return;
+    const parse = (raw: string, integer: boolean): number | null => {
+      const trimmed = raw.trim();
+      if (!trimmed) return 0;
+      const value = Number(trimmed);
+      if (!Number.isFinite(value) || value < 0) return null;
+      if (integer && !Number.isInteger(value)) return null;
+      return value;
+    };
+    const cost = parse(budgetDraft.cost, false);
+    const tokens = parse(budgetDraft.tokens, true);
+    const minutes = parse(budgetDraft.minutes, false);
+    if (cost === null || tokens === null || minutes === null) {
+      setBudgetError('预算必须是非负数字；Token 上限必须是整数。留空表示不限制。');
+      return;
+    }
+    setBudgetError(null);
+    setBudgetSaving(true);
+    try {
+      await api.updateTaskBudget(taskId, {
+        budgetMaxCostUsd: cost,
+        budgetMaxTokens: tokens,
+        budgetMaxWallMinutes: minutes,
+      });
+      toast.success(cost === 0 && tokens === 0 && minutes === 0 ? '已清除预算上限' : '预算已更新');
+      setEditingBudget(false);
+      await load(true);
+    } catch (err) {
+      const msg = errMsg(err, '更新预算失败');
+      setBudgetError(msg);
+      toast.error(msg);
+    } finally {
+      if (aliveRef.current) setBudgetSaving(false);
+    }
+  };
 
   const saveCheckpoint = async () => {
     const ok = await run(
@@ -1770,6 +1837,151 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   <SquareKanban size={13} /> 查看收件箱
                 </button>
               </div>
+            </section>
+
+            <section className="task-card task-side-card task-budget-card">
+              <div className="task-side-head">
+                <h3>
+                  <Gauge size={15} /> 任务预算
+                </h3>
+                {!editingBudget && budget && (
+                  <button type="button" className="task-link" disabled={busy !== null || budgetSaving} onClick={openBudgetEdit}>
+                    {budget.configured ? '调整预算' : '设置预算'}
+                  </button>
+                )}
+              </div>
+              {!budget ? (
+                <p className="task-muted">预算信息加载中…</p>
+              ) : editingBudget ? (
+                <div className="budget-editor">
+                  <p className="budget-editor-hint">留空或填 0 表示不限。保存后，如预算已恢复足够可点暂停提示里的「继续 / 重试」。</p>
+                  <label className="budget-field">
+                    <span>成本上限（USD）</span>
+                    <input
+                      className="task-input"
+                      type="number"
+                      min={0}
+                      step={0.01}
+                      inputMode="decimal"
+                      placeholder="不限制"
+                      value={budgetDraft.cost}
+                      onChange={(e) => setBudgetDraft((d) => ({ ...d, cost: e.target.value }))}
+                    />
+                  </label>
+                  <label className="budget-field">
+                    <span>Token 上限</span>
+                    <input
+                      className="task-input"
+                      type="number"
+                      min={0}
+                      step={1}
+                      inputMode="numeric"
+                      placeholder="不限制"
+                      value={budgetDraft.tokens}
+                      onChange={(e) => setBudgetDraft((d) => ({ ...d, tokens: e.target.value }))}
+                    />
+                  </label>
+                  <label className="budget-field">
+                    <span>执行时长上限（分钟）</span>
+                    <input
+                      className="task-input"
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      inputMode="decimal"
+                      placeholder="不限制"
+                      value={budgetDraft.minutes}
+                      onChange={(e) => setBudgetDraft((d) => ({ ...d, minutes: e.target.value }))}
+                    />
+                  </label>
+                  {budgetError && (
+                    <div className="budget-alert" role="alert">
+                      <AlertTriangle size={13} /> {budgetError}
+                    </div>
+                  )}
+                  <div className="budget-editor-actions">
+                    <Button variant="ghost" size="sm" disabled={budgetSaving} onClick={() => setEditingBudget(false)}>
+                      取消
+                    </Button>
+                    <Button variant="primary" size="sm" loading={budgetSaving} onClick={() => void saveBudget()}>
+                      保存预算
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {budget.configured ? (
+                    <div className="budget-meters">
+                      {budget.maxCostUsd > 0 && (
+                        <div className={cx('budget-meter', budget.exceeded && (budget.costRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
+                          <div className="budget-meter-top">
+                            <span>成本</span>
+                            <strong>
+                              {fmtBudgetUsd(budget.spentCostUsd)} <em>/ {fmtBudgetUsd(budget.maxCostUsd)}</em>
+                            </strong>
+                          </div>
+                          <div className="budget-track" role="progressbar" aria-label="成本预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.costRatio ?? 0) * 100))}>
+                            <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.costRatio ?? 0) * 100))}%` }} />
+                          </div>
+                        </div>
+                      )}
+                      {budget.maxTokens > 0 && (
+                        <div className={cx('budget-meter', budget.exceeded && (budget.tokenRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
+                          <div className="budget-meter-top">
+                            <span>Token</span>
+                            <strong>
+                              {fmtBudgetTokens(budget.spentTokens)} <em>/ {fmtBudgetTokens(budget.maxTokens)}</em>
+                            </strong>
+                          </div>
+                          <div className="budget-track" role="progressbar" aria-label="Token 预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.tokenRatio ?? 0) * 100))}>
+                            <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.tokenRatio ?? 0) * 100))}%` }} />
+                          </div>
+                        </div>
+                      )}
+                      {budget.maxWallMinutes > 0 && (
+                        <div className={cx('budget-meter', budget.exceeded && (budget.timeRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
+                          <div className="budget-meter-top">
+                            <span>执行时长</span>
+                            <strong>
+                              {budget.spentMinutes.toFixed(1)} <em>/ {budget.maxWallMinutes} 分钟</em>
+                            </strong>
+                          </div>
+                          <div className="budget-track" role="progressbar" aria-label="时长预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.timeRatio ?? 0) * 100))}>
+                            <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.timeRatio ?? 0) * 100))}%` }} />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="budget-empty">
+                      <p>未设置上限，当前任务可自由消耗模型调用。</p>
+                      <div className="budget-spent-inline">
+                        已花费 {fmtBudgetUsd(budget.spentCostUsd)} · {fmtBudgetTokens(budget.spentTokens)} tokens · {budget.spentMinutes.toFixed(1)} 分钟
+                      </div>
+                    </div>
+                  )}
+                  {budget.configured && (
+                    <div className="budget-foot">
+                      {budget.calls} 次模型调用{budget.maxCostUsd > 0 && budget.unpricedCalls > 0 ? ` · ${budget.unpricedCalls} 次未定价` : ''}
+                    </div>
+                  )}
+                  {budget.warnings.map((w) => (
+                    <div key={w} className="budget-warn">
+                      <AlertTriangle size={13} /> {w}
+                    </div>
+                  ))}
+                  {budget.exceeded && (
+                    <div className="budget-alert">
+                      <AlertTriangle size={13} />
+                      <div>
+                        {plan?.pauseKind === 'budget'
+                          ? '预算已用尽，任务已自动暂停。请调高预算后点击「继续」或「重试」；预算仍不足时会被拒绝。'
+                          : '预算已用尽。请调高预算后再开始下一步。'}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
             </section>
 
             <section className="task-card task-side-card">

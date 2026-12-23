@@ -60,7 +60,8 @@ import { catalogView } from './providerCatalog';
 import { WebMemoryService } from './memory';
 import { UsageService } from './usage';
 import { LLMService } from '../core/llm/LLMService';
-import { resolveEffectiveModel } from './providers';
+import { resolveEffectiveModel, resolveUtilityModel } from './providers';
+import { budgetBlockReason } from './budget';
 import { NightShiftService } from './nightShift';
 import { preflightWorkspace, prepareWorkspaceDependencies } from './preflight';
 import { buildAcceptanceReport, createAcceptanceReportShare } from './acceptanceReport';
@@ -641,14 +642,24 @@ export function createWebApp(
       const row = store.getSessionRow(req.params.id);
       if (!row) throw new NotFoundError('会话不存在');
       if (runner.isSessionRunning(req.params.id)) throw new ConflictError('当前会话正在执行，请等待完成或先停止生成后再压缩上下文');
+      // 手动压缩同样是付费模型调用：所属任务预算已触发时在调用前拒绝，避免绕过护栏继续花钱。
+      const budgetBlocked = budgetBlockReason(store, row.kind === 'task' ? row.id : row.parentTaskId ?? null);
+      if (budgetBlocked) throw new BadRequestError(budgetBlocked);
       const resolved = resolveEffectiveModel(store, row);
       if (!resolved) throw new BadRequestError('尚未配置可用的模型，无法生成摘要');
+      const utility = resolveUtilityModel(store);
+      const target = utility ?? resolved;
+      const modelInfo = ((target.record.models || []) as any[]).find((m) => m.id === target.model);
+      const pricing =
+        modelInfo && (modelInfo.inputPrice !== undefined || modelInfo.outputPrice !== undefined)
+          ? { inputPrice: modelInfo.inputPrice, outputPrice: modelInfo.outputPrice, cacheReadPrice: modelInfo.cacheReadPrice }
+          : null;
       const llm = new LLMService({
-        provider: resolved.record.provider,
-        apiKey: resolved.record.apiKey,
-        model: resolved.model,
-        baseUrl: resolved.record.baseUrl,
-        protocol: resolved.record.protocol || 'openai',
+        provider: target.record.provider,
+        apiKey: target.record.apiKey,
+        model: target.model,
+        baseUrl: target.record.baseUrl,
+        protocol: target.record.protocol || 'openai',
         temperature: 0.2,
         maxTokens: 1800,
         sessionId: row.id,
@@ -657,6 +668,24 @@ export function createWebApp(
         req.params.id,
         async (messages, signal) => {
           const r = await llm.chat(messages as any, undefined, { maxTokens: 1800, temperature: 0.2, signal });
+          try {
+            usageSvc.record({
+              sessionId: row.id,
+              runId: null,
+              taskId: row.kind === 'task' ? row.id : row.parentTaskId ?? null,
+              agentId: row.agentId,
+              configId: target.record.id,
+              provider: target.record.provider,
+              model: target.model,
+              protocol: target.record.protocol || 'openai',
+              source: utility ? 'utility' : 'compact',
+              pricing,
+              usage: r?.usage ?? null,
+              fallbackText: { promptText: '', completionText: String(r?.content || '').slice(0, 60_000) },
+            });
+          } catch {
+            /* 用量统计失败不影响上下文压缩 */
+          }
           return { content: String(r?.content || '') };
         },
         { mode: 'manual' }
@@ -1323,6 +1352,12 @@ export function createWebApp(
       planApprovalDefault: store.getSetting('plan_approval_default') === 'auto' ? 'auto' : 'always',
       autonomyPolicy: loadPolicy(store),
       policyCategories: POLICY_CATEGORIES,
+      utilityModelConfigId: store.getSetting('utility_model_config_id') || '',
+      utilityModelId: store.getSetting('utility_model_id') || '',
+      utilityModelResolved: (() => {
+        const u = resolveUtilityModel(store);
+        return u ? { configId: u.configId, model: u.model, source: u.source } : null;
+      })(),
     };
   };
 
@@ -1352,6 +1387,23 @@ export function createWebApp(
       if (req.body && req.body.autonomyPolicy !== undefined) {
         savePolicy(store, req.body.autonomyPolicy);
         broadcast('settings', 'autonomyPolicy');
+      }
+      if (req.body && (req.body.utilityModelConfigId !== undefined || req.body.utilityModelId !== undefined)) {
+        const cfgId = String(req.body.utilityModelConfigId ?? '').trim();
+        const modelId = String(req.body.utilityModelId ?? '').trim();
+        if (!cfgId || !modelId) {
+          store.setSetting('utility_model_config_id', '');
+          store.setSetting('utility_model_id', '');
+        } else {
+          const rec = store.getProviderRecord(cfgId);
+          if (!rec) throw new BadRequestError('辅助模型配置不存在，请重新选择');
+          if (!Array.isArray(rec.models) || !rec.models.some((m) => m && m.id === modelId)) {
+            throw new BadRequestError('辅助模型不在所选配置的模型列表中，请重新选择');
+          }
+          store.setSetting('utility_model_config_id', cfgId);
+          store.setSetting('utility_model_id', modelId);
+        }
+        broadcast('settings', 'utilityModel');
       }
       res.json(settingsView());
     })

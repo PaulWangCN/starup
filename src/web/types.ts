@@ -332,6 +332,10 @@ export interface SessionRow {
   autoFlow: boolean;
   parentTaskId: string | null;
   planStepId: string | null;
+  /** 任务级预算上限；0 表示不限制（仅任务类型使用）。 */
+  budgetMaxCostUsd: number;
+  budgetMaxTokens: number;
+  budgetMaxWallMinutes: number;
   /** 软归档时间；非 null 时默认不在侧栏展示，可在看板/已归档列表中恢复。 */
   archivedAt: number | null;
   createdAt: number;
@@ -766,7 +770,7 @@ export interface TaskInstruction {
 }
 
 /** 任务工作区检查点：用仓库对象库保存一份可回滚的文件快照，不切换任务分支。 */
-export type CheckpointKind = 'before_step' | 'after_step' | 'manual' | 'pre_rollback';
+export type CheckpointKind = 'before_step' | 'after_step' | 'manual' | 'pre_rollback' | 'budget';
 
 export interface TaskCheckpoint {
   id: string;
@@ -921,10 +925,32 @@ export interface WorkflowView extends WorkflowSummary {
   artifacts: TaskArtifact[];
   checkpoints: TaskCheckpoint[];
   agents: Agent[];
+  /** 任务级成本 / Token / 执行时长护栏的实时用量。 */
+  budget: TaskBudgetView;
   canStart: boolean;
   canPause: boolean;
   canRetry: boolean;
   canCancel: boolean;
+}
+
+export interface TaskBudgetView {
+  configured: boolean;
+  exceeded: boolean;
+  near: boolean;
+  reasons: string[];
+  warnings: string[];
+  maxCostUsd: number;
+  maxTokens: number;
+  maxWallMinutes: number;
+  spentCostUsd: number;
+  spentTokens: number;
+  spentMinutes: number;
+  calls: number;
+  pricedCalls: number;
+  unpricedCalls: number;
+  costRatio: number | null;
+  tokenRatio: number | null;
+  timeRatio: number | null;
 }
 
 export interface ManagedWorktree extends WorktreeInfo {

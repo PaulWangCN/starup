@@ -262,6 +262,9 @@ export class WebStore {
         auto_flow INTEGER NOT NULL DEFAULT 0,
         parent_task_id TEXT,
         plan_step_id TEXT,
+        budget_max_cost_usd REAL NOT NULL DEFAULT 0,
+        budget_max_tokens INTEGER NOT NULL DEFAULT 0,
+        budget_max_wall_minutes REAL NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         last_message_at INTEGER NOT NULL
@@ -552,6 +555,10 @@ export class WebStore {
     this.ensureColumn('sessions', 'parent_task_id', 'TEXT');
     this.ensureColumn('sessions', 'plan_step_id', 'TEXT');
     this.ensureColumn('sessions', 'archived_at', 'INTEGER');
+    // 任务级护栏：费用（美元）/ Token / 累计执行时长（分钟），0 表示不限制。
+    this.ensureColumn('sessions', 'budget_max_cost_usd', 'REAL NOT NULL DEFAULT 0');
+    this.ensureColumn('sessions', 'budget_max_tokens', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('sessions', 'budget_max_wall_minutes', 'REAL NOT NULL DEFAULT 0');
     // 2.1：计划确认模式（旧看板默认 auto，保持原有自动执行行为）、验收与版本、计划评审与事件流表。
     this.ensureColumn('boards', 'plan_approval', "TEXT NOT NULL DEFAULT 'auto'");
     this.ensureColumn('task_plans', 'version', 'INTEGER NOT NULL DEFAULT 1');
@@ -1134,6 +1141,9 @@ export class WebStore {
       autoFlow: !!row.auto_flow,
       parentTaskId: row.parent_task_id ?? null,
       planStepId: row.plan_step_id ?? null,
+      budgetMaxCostUsd: Number(row.budget_max_cost_usd) || 0,
+      budgetMaxTokens: Number(row.budget_max_tokens) || 0,
+      budgetMaxWallMinutes: Number(row.budget_max_wall_minutes) || 0,
       archivedAt: row.archived_at ?? null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
@@ -1145,9 +1155,11 @@ export class WebStore {
     this.db
       .prepare(
         `INSERT INTO sessions (id, kind, title, description, workspace_id, workspace_path, agent_id, agent_name, agent_icon, agent_color, cwd, isolation, git_mode, branch, base_branch, worktree_id,
-          model_config_id, model_id, task_status, task_order, status_changed_at, board_id, auto_flow, parent_task_id, plan_step_id, archived_at, created_at, updated_at, last_message_at)
+          model_config_id, model_id, task_status, task_order, status_changed_at, board_id, auto_flow, parent_task_id, plan_step_id,
+          budget_max_cost_usd, budget_max_tokens, budget_max_wall_minutes, archived_at, created_at, updated_at, last_message_at)
          VALUES (@id, @kind, @title, @description, @workspaceId, @workspacePath, @agentId, @agentName, @agentIcon, @agentColor, @cwd, @isolation, @gitMode, @branch, @baseBranch, @worktreeId,
-          @modelConfigId, @modelId, @taskStatus, @taskOrder, @statusChangedAt, @boardId, @autoFlow, @parentTaskId, @planStepId, @archivedAt, @createdAt, @updatedAt, @lastMessageAt)`
+          @modelConfigId, @modelId, @taskStatus, @taskOrder, @statusChangedAt, @boardId, @autoFlow, @parentTaskId, @planStepId,
+          @budgetMaxCostUsd, @budgetMaxTokens, @budgetMaxWallMinutes, @archivedAt, @createdAt, @updatedAt, @lastMessageAt)`
       )
       .run({
         ...s,
@@ -1156,6 +1168,9 @@ export class WebStore {
         autoFlow: s.autoFlow ? 1 : 0,
         parentTaskId: s.parentTaskId ?? null,
         planStepId: s.planStepId ?? null,
+        budgetMaxCostUsd: s.budgetMaxCostUsd || 0,
+        budgetMaxTokens: s.budgetMaxTokens || 0,
+        budgetMaxWallMinutes: s.budgetMaxWallMinutes || 0,
         archivedAt: s.archivedAt ?? null,
       });
   }
@@ -1190,7 +1205,9 @@ export class WebStore {
         `UPDATE sessions SET title=@title, description=@description, agent_name=@agentName, agent_icon=@agentIcon, agent_color=@agentColor,
           branch=@branch, base_branch=@baseBranch, cwd=@cwd, model_config_id=@modelConfigId, model_id=@modelId,
           task_status=@taskStatus, task_order=@taskOrder, status_changed_at=@statusChangedAt, board_id=@boardId, auto_flow=@autoFlow,
-          parent_task_id=@parentTaskId, plan_step_id=@planStepId, archived_at=@archivedAt, updated_at=@updatedAt, last_message_at=@lastMessageAt, isolation=@isolation, git_mode=@gitMode
+          parent_task_id=@parentTaskId, plan_step_id=@planStepId,
+          budget_max_cost_usd=@budgetMaxCostUsd, budget_max_tokens=@budgetMaxTokens, budget_max_wall_minutes=@budgetMaxWallMinutes,
+          archived_at=@archivedAt, updated_at=@updatedAt, last_message_at=@lastMessageAt, isolation=@isolation, git_mode=@gitMode
          WHERE id=@id`
       )
       .run({
@@ -1200,6 +1217,9 @@ export class WebStore {
         autoFlow: next.autoFlow ? 1 : 0,
         parentTaskId: next.parentTaskId ?? null,
         planStepId: next.planStepId ?? null,
+        budgetMaxCostUsd: next.budgetMaxCostUsd || 0,
+        budgetMaxTokens: next.budgetMaxTokens || 0,
+        budgetMaxWallMinutes: next.budgetMaxWallMinutes || 0,
         archivedAt: next.archivedAt ?? null,
       });
   }
@@ -1365,7 +1385,15 @@ export class WebStore {
 
   updateTask(
     id: string,
-    patch: { title?: string; description?: string; status?: TaskStatus; order?: number }
+    patch: {
+      title?: string;
+      description?: string;
+      status?: TaskStatus;
+      order?: number;
+      budgetMaxCostUsd?: number;
+      budgetMaxTokens?: number;
+      budgetMaxWallMinutes?: number;
+    }
   ): SessionRow | null {
     const tx = this.db.transaction(() => {
       const current = this.getSessionRow(id);
@@ -1385,6 +1413,9 @@ export class WebStore {
       }
       if (patch.title !== undefined) next.title = patch.title;
       if (patch.description !== undefined) next.description = patch.description;
+      if (patch.budgetMaxCostUsd !== undefined) next.budgetMaxCostUsd = patch.budgetMaxCostUsd;
+      if (patch.budgetMaxTokens !== undefined) next.budgetMaxTokens = patch.budgetMaxTokens;
+      if (patch.budgetMaxWallMinutes !== undefined) next.budgetMaxWallMinutes = patch.budgetMaxWallMinutes;
       next.updatedAt = now;
       this.updateSession(id, next);
       if (statusChanged) {
@@ -2199,6 +2230,12 @@ export class WebStore {
 
   listUsageSince(since: number, limit = 20000): StoredUsage[] {
     const rows = this.db.prepare('SELECT * FROM model_usage WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?').all(since, limit) as any[];
+    return rows.map((r) => this.usageRow(r));
+  }
+
+  /** 某任务（含其规划、步骤与验收子运行）的全部用量记录，用于任务级成本护栏。 */
+  listUsageByTask(taskId: string): StoredUsage[] {
+    const rows = this.db.prepare('SELECT * FROM model_usage WHERE task_id = ? ORDER BY created_at ASC').all(taskId) as any[];
     return rows.map((r) => this.usageRow(r));
   }
 

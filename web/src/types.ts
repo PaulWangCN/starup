@@ -396,7 +396,7 @@ export interface TaskArtifact {
   createdAt: number;
 }
 
-export type CheckpointKind = 'manual' | 'before_step' | 'after_step' | 'pre_rollback';
+export type CheckpointKind = 'manual' | 'before_step' | 'after_step' | 'pre_rollback' | 'budget';
 
 export interface TaskCheckpoint {
   id: string;
@@ -457,10 +457,32 @@ export interface WorkflowView {
   artifacts: TaskArtifact[];
   checkpoints?: TaskCheckpoint[];
   agents: Agent[];
+  /** 任务级成本 / Token / 执行时长护栏的实时用量。 */
+  budget: TaskBudgetView;
   canStart: boolean;
   canPause: boolean;
   canRetry: boolean;
   canCancel: boolean;
+}
+
+export interface TaskBudgetView {
+  configured: boolean;
+  exceeded: boolean;
+  near: boolean;
+  reasons: string[];
+  warnings: string[];
+  maxCostUsd: number;
+  maxTokens: number;
+  maxWallMinutes: number;
+  spentCostUsd: number;
+  spentTokens: number;
+  spentMinutes: number;
+  calls: number;
+  pricedCalls: number;
+  unpricedCalls: number;
+  costRatio: number | null;
+  tokenRatio: number | null;
+  timeRatio: number | null;
 }
 
 export interface SessionModelInfo {
@@ -765,10 +787,14 @@ export interface SettingsInfo {
   isDefaultWorktreeRoot: boolean;
   /** 2.1：新任务计划确认的全局默认；看板级 always 优先。 */
   planApprovalDefault?: 'always' | 'auto';
-  /** 2.1：动作级自主权限策略。 */
-  autonomyPolicy?: AutonomyPolicy;
-  policyCategories?: Array<{ key: PolicyCategory; label: string; description: string }>;
-}
+    /** 2.1：动作级自主权限策略。 */
+    autonomyPolicy?: AutonomyPolicy;
+    policyCategories?: Array<{ key: PolicyCategory; label: string; description: string }>;
+    /** 2.5：辅助模型（上下文压缩、记忆提炼、提交信息草稿）；未设置回退全局默认。 */
+    utilityModelConfigId?: string;
+    utilityModelId?: string;
+    utilityModelResolved?: { configId: string; model: string; source: 'utility' | 'default' } | null;
+  }
 
 export interface OpencodeCandidate {
   name: string;

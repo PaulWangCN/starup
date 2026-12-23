@@ -323,7 +323,7 @@ export async function fetchRemoteModels(rec: ProviderRecord): Promise<ModelRef[]
   const protocol: ProviderProtocol = rec.protocol || inferProtocol(rec.provider);
   const root = normalizeApiRoot(rec.provider, rec.baseUrl, protocol);
   let url = '';
-  const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'StarUp/2.4.0' };
+  const headers: Record<string, string> = { Accept: 'application/json', 'User-Agent': 'StarUp/2.5.0' };
   if (protocol === 'anthropic') {
     url = /\/v1$/i.test(root) ? `${root}/models` : `${root}/v1/models`;
     if (rec.apiKey) headers['x-api-key'] = rec.apiKey;
@@ -466,4 +466,32 @@ export function resolveEffectiveModel(
   const def = getDefaultState(store);
   if (!def.defaultConfigId || !def.defaultModel) return null;
   return pick(def.defaultConfigId, def.defaultModel, 'global');
+}
+
+export interface UtilityModel {
+  record: ProviderRecord;
+  configId: string;
+  model: string;
+  source: 'utility' | 'default';
+}
+
+/**
+ * 轻量辅助调用（上下文压缩、记忆提炼、提交信息起草）使用的模型。
+ * 优先取系统设置中指定的「辅助模型」，未指定或配置失效时退回全局默认模型。
+ */
+export function resolveUtilityModel(store: WebStore): UtilityModel | null {
+  const cfgId = store.getSetting('utility_model_config_id');
+  const model = store.getSetting('utility_model_id');
+  if (cfgId && model) {
+    const record = store.getProviderRecord(cfgId);
+    const modelStillExists = !!record && Array.isArray(record.models) && record.models.some((m: any) => m && m.id === model);
+    if (record && modelStillExists && (!record.requiresApiKey || record.apiKey)) {
+      return { record, configId: cfgId, model, source: 'utility' };
+    }
+  }
+  const def = getDefaultState(store);
+  if (!def.defaultConfigId || !def.defaultModel) return null;
+  const record = store.getProviderRecord(def.defaultConfigId);
+  if (!record || (record.requiresApiKey && !record.apiKey)) return null;
+  return { record, configId: def.defaultConfigId, model: def.defaultModel, source: 'default' };
 }

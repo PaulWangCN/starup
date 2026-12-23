@@ -2859,3 +2859,138 @@
     flex-wrap: wrap;
   }
 }
+
+/* ---------- 任务预算护栏 ---------- */
+.task-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 11px;
+}
+.task-side-head h3 {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 660;
+  color: var(--text);
+}
+.task-budget-card .task-link:disabled {
+  opacity: 0.45;
+  cursor: default;
+  text-decoration: none;
+}
+.budget-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.budget-meter-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.budget-meter-top strong {
+  font-weight: 620;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.budget-meter-top em {
+  font-style: normal;
+  font-weight: 450;
+  color: var(--text-3);
+}
+.budget-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+.budget-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--purple, #a78bfa));
+  transition: width 0.35s var(--ease-out);
+}
+.budget-meter.is-warn .budget-fill {
+  background: linear-gradient(90deg, var(--warn), #f0c06b);
+}
+.budget-meter.is-danger .budget-fill {
+  background: linear-gradient(90deg, var(--danger), #ff8f96);
+}
+.budget-foot {
+  margin-top: 9px;
+  font-size: 10.5px;
+  color: var(--text-4);
+}
+.budget-empty p {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+.budget-spent-inline {
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.budget-warn,
+.budget-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 9px;
+  padding: 8px 9px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.budget-warn svg,
+.budget-alert svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.budget-warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+}
+.budget-alert {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+}
+.budget-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.budget-editor-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+.budget-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.budget-field > span {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.budget-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}

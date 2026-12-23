@@ -1158,6 +1158,33 @@
   gap: 6px;
 }
 
+.ct-budget-block {
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+.ct-budget-head {
+  margin-bottom: 9px;
+}
+.ct-budget-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+.ct-budget-hint {
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+.ct-budget-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.ct-budget-grid .field-hint {
+  font-size: 10.5px;
+}
+
 /* ---------- 响应式 ---------- */
 @media (max-width: 1360px) {
   .ov-board {
@@ -1176,6 +1203,9 @@
 }
 
 @media (max-width: 620px) {
+  .ct-budget-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .ov-board {
     grid-template-columns: minmax(0, 1fr);
   }
