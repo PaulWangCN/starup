@@ -40,6 +40,10 @@ import type {
   ProvidersResponse,
   RetryResponse,
   ReviewCommentSide,
+  Schedule,
+  ScheduleInput,
+  ScheduleMeta,
+  ScheduleRun,
   SendMessageResponse,
   Session,
   SessionContextView,
@@ -516,6 +520,21 @@ export const api = {
   approveNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/approve`, {}),
   cancelNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/cancel`, {}),
   deleteNightJob: (id: string) => request<{ ok: boolean }>('DELETE', `/night-shift/jobs/${enc(id)}`),
+
+  // ---------- 5.0 定时任务 ----------
+  getSchedules: () => request<{ schedules: Schedule[]; meta: ScheduleMeta }>('GET', '/schedules'),
+  createSchedule: (body: ScheduleInput) => request<{ schedule: Schedule }>('POST', '/schedules', body),
+  updateSchedule: (id: string, body: Partial<ScheduleInput>) =>
+    request<{ schedule: Schedule }>('PATCH', `/schedules/${enc(id)}`, body),
+  deleteSchedule: (id: string) => request<{ ok: true }>('DELETE', `/schedules/${enc(id)}`),
+  pauseSchedule: (id: string) => request<{ schedule: Schedule }>('POST', `/schedules/${enc(id)}/pause`),
+  resumeSchedule: (id: string) => request<{ schedule: Schedule }>('POST', `/schedules/${enc(id)}/resume`),
+  runSchedule: (id: string) =>
+    request<{ ok: boolean; run: ScheduleRun }>('POST', `/schedules/${enc(id)}/run`),
+  getScheduleRuns: (id: string, limit = 20) =>
+    request<{ runs: ScheduleRun[] }>('GET', `/schedules/${enc(id)}/runs?limit=${limit}`),
+  getRecentScheduleRuns: (limit = 30) =>
+    request<{ runs: ScheduleRun[] }>('GET', `/schedules/runs?limit=${limit}`),
 
   // ---------- 2.4 验收单 ----------
   getAcceptanceReport: (taskId: string) =>

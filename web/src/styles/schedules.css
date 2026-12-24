@@ -1,0 +1,2413 @@
+/* StarUp 5.0 · 定时任务（Schedules）
+   只作用于 .sched-* 命名空间，颜色全部走 tokens.css 变量，深浅色主题共用一套结构。 */
+
+.sched-page {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 22px 28px 56px;
+  scrollbar-gutter: stable;
+}
+
+.sched-inner {
+  width: 100%;
+  max-width: 1480px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.sched-page :where(button, a, input, select, textarea):focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* ------------------------------------------------------------ Hero */
+
+.sched-hero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: 24px 26px 24px;
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  background: linear-gradient(135deg, var(--bg-elev) 0%, var(--bg-panel) 52%, var(--bg-elev) 100%);
+  box-shadow: var(--shadow-sm);
+}
+
+.sched-hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background:
+    radial-gradient(560px 220px at 92% -12%, var(--accent-glow), transparent 72%),
+    radial-gradient(420px 200px at 4% 120%, var(--purple-soft), transparent 72%);
+  pointer-events: none;
+}
+
+.sched-hero::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background-image:
+    linear-gradient(var(--border) 1px, transparent 1px),
+    linear-gradient(90deg, var(--border) 1px, transparent 1px);
+  background-size: 34px 34px;
+  -webkit-mask-image: radial-gradient(560px 280px at 84% 0%, rgba(0, 0, 0, 0.7), transparent 76%);
+  mask-image: radial-gradient(560px 280px at 84% 0%, rgba(0, 0, 0, 0.7), transparent 76%);
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.sched-hero-decor {
+  position: absolute;
+  top: -132px;
+  right: -72px;
+  width: 392px;
+  height: 392px;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0.9;
+}
+
+.sched-orbit {
+  position: absolute;
+  border-radius: 50%;
+  border: 1px solid var(--accent-border);
+}
+
+.sched-orbit-1 {
+  inset: 0;
+  border-style: dashed;
+  opacity: 0.5;
+  animation: sched-spin 70s linear infinite;
+}
+
+.sched-orbit-2 {
+  inset: 52px;
+  opacity: 0.42;
+}
+
+.sched-orbit-3 {
+  inset: 108px;
+  border-color: var(--purple-border);
+  opacity: 0.5;
+}
+
+.sched-orbit-dot {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.sched-orbit-dot-1 {
+  top: 198px;
+  left: -3px;
+  width: 8px;
+  height: 8px;
+  background: var(--accent);
+  box-shadow: 0 0 14px var(--accent);
+}
+
+.sched-orbit-dot-2 {
+  top: 74px;
+  right: 44px;
+  width: 6px;
+  height: 6px;
+  background: var(--purple);
+  box-shadow: 0 0 12px var(--purple);
+}
+
+.sched-hero-main {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px 32px;
+  flex-wrap: wrap;
+}
+
+.sched-hero-copy {
+  flex: 1 1 420px;
+  min-width: 0;
+  max-width: 760px;
+}
+
+.sched-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+}
+
+.sched-title {
+  margin: 11px 0 6px;
+  font-size: 28px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--text);
+}
+
+.sched-desc {
+  margin: 0;
+  max-width: 640px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.sched-hero-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+/* ------------------------------------------------------------ 概览统计 */
+
+.sched-stats {
+  flex: 0 1 408px;
+  min-width: min(100%, 344px);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(148px, 1fr));
+  gap: 10px;
+}
+
+.sched-stat {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 13px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: var(--bg-glass);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: var(--shadow-sm);
+  min-width: 0;
+  transition:
+    border-color var(--t) var(--ease),
+    transform var(--t) var(--ease-out);
+}
+
+.sched-stat:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.sched-stat-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-hover-strong);
+  color: var(--text-2);
+}
+
+.sched-stat.is-accent .sched-stat-icon {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sched-stat.is-warn {
+  border-color: var(--warn-border);
+  background:
+    linear-gradient(160deg, var(--warn-soft), transparent 72%),
+    var(--bg-glass);
+}
+
+.sched-stat.is-warn .sched-stat-icon {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.sched-stat.is-danger {
+  border-color: var(--danger-border);
+  background:
+    linear-gradient(160deg, var(--danger-soft), transparent 72%),
+    var(--bg-glass);
+}
+
+.sched-stat.is-danger .sched-stat-icon {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.sched-stat-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sched-stat-value {
+  font-size: 24px;
+  font-weight: 750;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.sched-stat.is-warn .sched-stat-value {
+  color: var(--warn);
+}
+
+.sched-stat.is-danger .sched-stat-value {
+  color: var(--danger);
+}
+
+.sched-stat-label {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+
+.sched-stat-hint {
+  margin-top: 1px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+/* ------------------------------------------------------------ 布局 */
+
+.sched-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(318px, 372px);
+  gap: 18px;
+  align-items: start;
+  margin-top: 18px;
+}
+
+.sched-list {
+  min-width: 0;
+}
+
+.sched-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+  padding: 0 2px;
+}
+
+.sched-list-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sched-list-title h2,
+.sched-aside-title h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.sched-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-muted);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.sched-list-note {
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+.sched-load-error {
+  margin-bottom: 12px;
+}
+
+.sched-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* ------------------------------------------------------------ 计划卡片 */
+
+.sched-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, var(--bg-panel) 0%, var(--bg-elev) 100%);
+  box-shadow: var(--shadow-sm);
+  transition:
+    border-color var(--t) var(--ease),
+    box-shadow var(--t) var(--ease),
+    transform var(--t) var(--ease-out);
+}
+
+.sched-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+}
+
+.sched-card.is-expanded {
+  border-color: var(--accent-border);
+  box-shadow: var(--shadow-md);
+}
+
+.sched-card.is-busy {
+  border-color: var(--border-strong);
+}
+
+.sched-rail {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--border-strong);
+  pointer-events: none;
+}
+
+.sched-card.is-active .sched-rail {
+  background: linear-gradient(180deg, var(--success) 0%, rgba(78, 195, 140, 0.12) 100%);
+}
+
+.sched-card.is-auto_paused .sched-rail {
+  background: linear-gradient(180deg, var(--warn) 0%, rgba(232, 171, 82, 0.1) 100%);
+}
+
+.sched-card.is-done .sched-rail {
+  background: linear-gradient(180deg, var(--purple) 0%, rgba(179, 144, 255, 0.1) 100%);
+}
+
+.sched-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px 13px 21px;
+  min-width: 0;
+}
+
+.sched-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  min-width: 0;
+}
+
+.sched-card-id {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sched-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sched-badges .badge {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 1px 8px;
+}
+
+.sched-status.is-active .badge-dot {
+  animation: sched-pulse 2.4s ease-in-out infinite;
+}
+
+.sched-card-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.sched-prompt {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.68;
+  color: var(--text-2);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 下一次运行 */
+
+.sched-when {
+  flex: 0 0 auto;
+  min-width: 142px;
+  padding: 9px 12px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sched-when.is-upcoming {
+  border-color: var(--accent-border);
+  background: linear-gradient(160deg, var(--accent-soft) 0%, transparent 78%), var(--bg-muted);
+}
+
+.sched-when-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+}
+
+.sched-when.is-upcoming .sched-when-label {
+  color: var(--accent);
+}
+
+.sched-when-time {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.sched-when-hm {
+  font-size: 22px;
+  font-weight: 750;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.sched-when-day {
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--text-2);
+}
+
+.sched-when-rel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 1px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sched-pulse {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: sched-ring 2s ease-out infinite;
+}
+
+.sched-when-off {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text-4);
+}
+
+.sched-when-note {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+
+/* 规则与事实 */
+
+.sched-card-mid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sched-rule {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 4px 10px 4px 5px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  min-width: 0;
+}
+
+.sched-rule-icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sched-rule-text {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.sched-rule-code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.6;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.sched-facts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+  min-width: 0;
+}
+
+.sched-fact {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sched-fact > svg {
+  flex: none;
+  color: var(--text-3);
+}
+
+.sched-fact-k {
+  flex: none;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.sched-fact-v {
+  min-width: 0;
+  max-width: 230px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 550;
+  color: var(--text-2);
+}
+
+/* 最近一次运行 */
+
+.sched-last {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--divider);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+  min-width: 0;
+}
+
+.sched-last-label {
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+
+.sched-last-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 1px 7px;
+}
+
+.sched-last-time {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+
+.sched-last-rel {
+  color: var(--text-3);
+}
+
+.sched-last-none {
+  font-style: italic;
+  color: var(--text-3);
+}
+
+/* 错误与连续失败 */
+
+.sched-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.6;
+  min-width: 0;
+}
+
+.sched-error > svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+.sched-error-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sched-error-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--danger);
+}
+
+.sched-error-text {
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-height: 140px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.sched-failures {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--warn);
+  min-width: 0;
+}
+
+.sched-failures > svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+.sched-failures strong {
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.sched-failures.is-paused {
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+}
+
+.sched-failures.is-paused > svg {
+  margin-top: 2px;
+}
+
+/* 卡片底部操作 */
+
+.sched-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-top: 1px;
+}
+
+.sched-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+.sched-card-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.sched-history-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition:
+    background var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
+}
+
+.sched-history-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sched-history-toggle.is-open {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.sched-caret {
+  transition: transform var(--t) var(--ease);
+}
+
+.sched-history-toggle.is-open .sched-caret {
+  transform: rotate(180deg);
+}
+
+/* 展开的运行历史 */
+
+.sched-history {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 1px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--divider);
+  animation: sched-reveal 0.22s var(--ease-out);
+  min-width: 0;
+}
+
+.sched-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sched-history-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--text-2);
+  min-width: 0;
+}
+
+.sched-history-title > svg {
+  color: var(--text-3);
+  flex: none;
+}
+
+.sched-history-hint {
+  margin-left: 4px;
+  font-size: 10.5px;
+  font-weight: 450;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.sched-link-btn {
+  flex: none;
+  padding: 2px 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background var(--t-fast) var(--ease);
+}
+
+.sched-link-btn:hover {
+  background: var(--accent-soft);
+}
+
+.sched-link-btn:disabled {
+  color: var(--text-3);
+  cursor: default;
+  background: transparent;
+}
+
+.sched-history-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  background: var(--bg-muted);
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.sched-history-state > svg {
+  flex: none;
+}
+
+.sched-history-state.is-error {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+}
+
+.sched-history-error-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sched-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ------------------------------------------------------------ 最近运行面板 */
+
+.sched-aside {
+  position: sticky;
+  top: 0;
+  min-width: 0;
+}
+
+.sched-aside-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: min(calc(100vh - 104px), 860px);
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-sm);
+}
+
+.sched-aside-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 15px 15px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background:
+    radial-gradient(280px 110px at 100% 0%, var(--accent-soft), transparent 78%),
+    var(--bg-panel);
+}
+
+.sched-aside-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sched-aside-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sched-aside-count {
+  font-size: 10.5px;
+  padding: 1px 7px;
+  line-height: 1.5;
+}
+
+.sched-aside-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+
+.sched-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.sched-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 5px 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
+}
+
+.sched-filter-chip:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.sched-filter-chip.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.sched-filter-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-hover-strong);
+  color: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.sched-filter-chip.is-active .sched-filter-count {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.sched-runs {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow-y: auto;
+  padding: 12px;
+  scrollbar-gutter: stable;
+}
+
+.sched-run-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sched-runs-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 30px 14px 26px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.sched-runs-empty-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-muted);
+  color: var(--text-3);
+}
+
+.sched-runs-empty p {
+  margin: 0;
+  max-width: 250px;
+}
+
+.sched-aside-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+  color: var(--text-3);
+  font-size: 10.5px;
+  letter-spacing: 0.01em;
+  line-height: 1.5;
+}
+
+/* ------------------------------------------------------------ 运行记录条目 */
+
+.sched-run {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 11px 9px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elev);
+  transition:
+    border-color var(--t) var(--ease),
+    background var(--t) var(--ease);
+}
+
+.sched-run:hover {
+  border-color: var(--border);
+  background: var(--bg-panel);
+}
+
+.sched-run.is-failed {
+  border-color: var(--danger-border);
+  background:
+    linear-gradient(180deg, var(--danger-soft) 0%, transparent 58%),
+    var(--bg-elev);
+}
+
+.sched-history .sched-run {
+  background: var(--bg-muted);
+}
+
+.sched-run-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+  min-width: 0;
+}
+
+.sched-run-dot {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sched-run-dot.is-started {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sched-run-dot.is-failed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.sched-run-dot.is-skipped {
+  background: var(--bg-hover-strong);
+  color: var(--text-3);
+}
+
+.sched-run-name {
+  flex: 1 1 60px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+  line-height: 1.5;
+}
+
+.sched-run-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  line-height: 1.5;
+}
+
+.sched-run-trigger {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.sched-run-trigger.is-manual {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sched-run-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.62;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sched-run-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.6;
+  min-width: 0;
+}
+
+.sched-run-error > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--danger);
+}
+
+.sched-run-error-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-height: 170px;
+  overflow-y: auto;
+}
+
+.sched-run-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  min-width: 0;
+}
+
+.sched-run-time {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 5px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.sched-run-rel {
+  color: var(--text-3);
+}
+
+.sched-run-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+  transition:
+    background var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease);
+}
+
+.sched-run-link:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+/* ------------------------------------------------------------ 空状态与骨架屏 */
+
+.sched-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 44px 24px 46px;
+  text-align: center;
+  border-radius: 16px;
+  border: 1px dashed var(--border-strong);
+  background:
+    radial-gradient(420px 200px at 50% 0%, var(--accent-soft), transparent 72%),
+    var(--bg-panel);
+}
+
+.sched-empty-art {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sched-empty-ring {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.sched-empty-ring-1 {
+  inset: 0;
+  border: 1px dashed var(--accent-border);
+  opacity: 0.7;
+  animation: sched-spin 40s linear infinite;
+}
+
+.sched-empty-ring-2 {
+  inset: 17px;
+  border: 1px solid var(--border-strong);
+  opacity: 0.75;
+}
+
+.sched-empty-icon {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  background: var(--bg-elev);
+  border: 1px solid var(--accent-border);
+  box-shadow:
+    0 10px 30px var(--accent-glow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.sched-empty-dot {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.sched-empty-dot-1 {
+  top: 13px;
+  right: 21px;
+  width: 8px;
+  height: 8px;
+  background: var(--accent);
+  box-shadow: 0 0 10px var(--accent);
+}
+
+.sched-empty-dot-2 {
+  bottom: 17px;
+  left: 15px;
+  width: 6px;
+  height: 6px;
+  background: var(--purple);
+  box-shadow: 0 0 10px var(--purple);
+}
+
+.sched-empty h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.sched-empty p {
+  margin: 0 0 14px;
+  max-width: 440px;
+  font-size: 12.5px;
+  line-height: 1.72;
+  color: var(--text-2);
+}
+
+.sched-skeleton-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sched-skeleton-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.sched-skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sched-skeleton {
+  display: block;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--bg-hover) 25%, var(--bg-hover-strong) 37%, var(--bg-hover) 63%);
+  background-size: 400% 100%;
+  animation: sched-shimmer 1.6s ease-in-out infinite;
+}
+
+.sched-sk-badge {
+  width: 66px;
+  height: 20px;
+  border-radius: 999px;
+}
+
+.sched-sk-badge.is-short {
+  width: 46px;
+}
+
+.sched-sk-title {
+  width: 44%;
+  height: 18px;
+  margin-top: 2px;
+}
+
+.sched-sk-line {
+  width: 90%;
+  height: 12px;
+}
+
+.sched-sk-line.is-short {
+  width: 58%;
+}
+
+.sched-skeleton-foot {
+  margin-top: 6px;
+}
+
+.sched-sk-btn {
+  width: 92px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+.sched-sk-btn.is-short {
+  width: 64px;
+}
+
+.sched-run-skeletons {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sched-run-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elev);
+}
+
+.sched-run-skeleton .sched-sk-line {
+  width: 82%;
+}
+
+.sched-run-skeleton .sched-sk-line.is-short {
+  width: 52%;
+}
+
+/* ------------------------------------------------------------ 新建 / 编辑弹层 */
+
+.sched-modal .modal-body {
+  padding-top: 16px;
+  padding-bottom: 16px;
+}
+
+.sched-form {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.sched-form .textarea {
+  resize: vertical;
+  min-height: 112px;
+  line-height: 1.66;
+}
+
+.sched-counter {
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sched-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+}
+
+.sched-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.sched-section-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--text);
+}
+
+.sched-section-hint {
+  font-size: 11px;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+/* 触发方式预设 */
+
+.sched-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sched-preset {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  cursor: pointer;
+  transition:
+    border-color var(--t) var(--ease),
+    background var(--t) var(--ease),
+    box-shadow var(--t) var(--ease),
+    transform var(--t) var(--ease-out);
+}
+
+.sched-preset:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.sched-preset.is-active {
+  border-color: var(--accent-border);
+  background:
+    linear-gradient(150deg, var(--accent-soft) 0%, transparent 78%),
+    var(--bg-panel);
+  box-shadow:
+    0 0 0 1px var(--accent-border),
+    0 6px 18px rgba(91, 140, 255, 0.12);
+}
+
+.sched-radio-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sched-preset-icon,
+.sched-target-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-hover);
+  color: var(--text-3);
+  transition:
+    background var(--t) var(--ease),
+    color var(--t) var(--ease);
+}
+
+.sched-preset-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+}
+
+.sched-preset.is-active .sched-preset-icon {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sched-radio-input:focus-visible ~ .sched-preset-icon,
+.sched-radio-input:focus-visible ~ .sched-target-icon {
+  box-shadow: var(--focus-ring);
+}
+
+.sched-preset-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.sched-preset-label {
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.sched-preset-hint {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.sched-preset.is-active .sched-preset-hint {
+  color: var(--accent);
+  opacity: 0.85;
+}
+
+/* 触发配置区 */
+
+.sched-config {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+
+.sched-config-row {
+  display: grid;
+  grid-template-columns: minmax(0, 180px) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.sched-config .field-hint {
+  line-height: 1.55;
+}
+
+.sched-time-input {
+  max-width: 180px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sched-once-input {
+  max-width: 240px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sched-cron-input {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  letter-spacing: 0.02em;
+}
+
+.sched-interval-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sched-interval-input {
+  width: 128px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sched-interval-unit {
+  width: 112px;
+  flex: none;
+}
+
+.sched-cron-examples,
+.sched-quick-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sched-examples-label {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  color: var(--text-3);
+}
+
+.sched-examples-list,
+.sched-quick-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sched-example {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition:
+    border-color var(--t-fast) var(--ease),
+    background var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
+}
+
+.sched-example code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.sched-example:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.sched-example.is-active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sched-example.is-active code {
+  color: var(--accent);
+}
+
+.sched-quick {
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.5;
+  cursor: pointer;
+  transition:
+    border-color var(--t-fast) var(--ease),
+    background var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease);
+}
+
+.sched-quick:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sched-trigger-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--danger);
+}
+
+.sched-trigger-error > svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.sched-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px dashed var(--accent-border);
+  background: linear-gradient(90deg, var(--accent-soft) 0%, transparent 85%);
+  font-size: 12px;
+  line-height: 1.55;
+  min-width: 0;
+}
+
+.sched-preview-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.sched-preview-text {
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.sched-preview-code {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.6;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+/* 运行目标 */
+
+.sched-targets {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.sched-target {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  cursor: pointer;
+  transition:
+    border-color var(--t) var(--ease),
+    background var(--t) var(--ease),
+    box-shadow var(--t) var(--ease),
+    transform var(--t) var(--ease-out);
+}
+
+.sched-target:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.sched-target.is-active {
+  border-color: var(--accent-border);
+  background:
+    linear-gradient(150deg, var(--accent-soft) 0%, transparent 78%),
+    var(--bg-panel);
+  box-shadow:
+    0 0 0 1px var(--accent-border),
+    0 6px 18px rgba(91, 140, 255, 0.12);
+}
+
+.sched-target.is-chat.is-active {
+  border-color: var(--purple-border);
+  background:
+    linear-gradient(150deg, var(--purple-soft) 0%, transparent 78%),
+    var(--bg-panel);
+  box-shadow:
+    0 0 0 1px var(--purple-border),
+    0 6px 18px rgba(179, 144, 255, 0.12);
+}
+
+.sched-target-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: var(--text-2);
+}
+
+.sched-target.is-active .sched-target-icon {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.sched-target.is-chat.is-active .sched-target-icon {
+  background: var(--purple-soft);
+  color: var(--purple);
+}
+
+.sched-target-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sched-target-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+.sched-target-label {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.sched-target-tag {
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-hover);
+  color: var(--text-3);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.sched-target-desc {
+  font-size: 11.5px;
+  line-height: 1.58;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.sched-target-radio {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  margin-left: auto;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color var(--t) var(--ease);
+}
+
+.sched-target.is-active .sched-target-radio {
+  border-color: var(--accent);
+}
+
+.sched-target.is-active .sched-target-radio::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.sched-target.is-chat.is-active .sched-target-radio {
+  border-color: var(--purple);
+}
+
+.sched-target.is-chat.is-active .sched-target-radio::after {
+  background: var(--purple);
+}
+
+/* 任务目标专属开关 */
+
+.sched-switches {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sched-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+
+.sched-switch-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sched-switch-title {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--t-fast) var(--ease);
+}
+
+.sched-switch-title:hover {
+  color: var(--accent);
+}
+
+.sched-switch-hint {
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+.sched-switch-row .switch {
+  flex: none;
+}
+
+.sched-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--purple-border);
+  background: var(--purple-soft);
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.sched-note > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--purple);
+}
+
+/* 工作区 / Agent */
+
+.sched-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+/* ------------------------------------------------------------ 动效 */
+
+@keyframes sched-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes sched-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@keyframes sched-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(91, 140, 255, 0.45);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 6px rgba(91, 140, 255, 0);
+  }
+}
+
+@keyframes sched-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: 0 0;
+  }
+}
+
+@keyframes sched-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ------------------------------------------------------------ 浅色主题微调 */
+
+[data-theme='light'] .sched-hero {
+  background: linear-gradient(135deg, #ffffff 0%, #f7f9fd 52%, #ffffff 100%);
+}
+
+[data-theme='light'] .sched-hero::after {
+  opacity: 0.55;
+}
+
+[data-theme='light'] .sched-stat {
+  background: rgba(255, 255, 255, 0.82);
+}
+
+[data-theme='light'] .sched-stat.is-warn {
+  background:
+    linear-gradient(160deg, var(--warn-soft) 0%, transparent 72%),
+    rgba(255, 255, 255, 0.9);
+}
+
+[data-theme='light'] .sched-stat.is-danger {
+  background:
+    linear-gradient(160deg, var(--danger-soft) 0%, transparent 72%),
+    rgba(255, 255, 255, 0.9);
+}
+
+[data-theme='light'] .sched-card {
+  background: linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
+}
+
+[data-theme='light'] .sched-empty-icon {
+  box-shadow:
+    0 10px 26px rgba(59, 111, 232, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+[data-theme='light'] .sched-aside-head {
+  background:
+    radial-gradient(280px 110px at 100% 0%, var(--accent-soft), transparent 78%),
+    #ffffff;
+}
+
+[data-theme='light'] .sched-run.is-failed {
+  background:
+    linear-gradient(180deg, var(--danger-soft) 0%, transparent 58%),
+    #ffffff;
+}
+
+[data-theme='light'] .sched-history .sched-run {
+  background: var(--bg-elev-2);
+}
+
+/* ------------------------------------------------------------ 响应式 */
+
+@media (max-width: 1240px) {
+  .sched-hero-decor {
+    opacity: 0.55;
+  }
+
+  .sched-stats {
+    flex-basis: 372px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .sched-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sched-aside {
+    position: static;
+  }
+
+  .sched-aside-panel {
+    max-height: none;
+  }
+
+  .sched-runs {
+    max-height: 460px;
+  }
+}
+
+@media (max-width: 900px) {
+  .sched-page {
+    padding: 18px 18px 48px;
+  }
+
+  .sched-hero {
+    padding: 20px 20px 20px;
+  }
+
+  .sched-hero-decor {
+    display: none;
+  }
+
+  .sched-title {
+    font-size: 25px;
+  }
+
+  .sched-stats {
+    flex-basis: 100%;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 760px) {
+  .sched-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .sched-page {
+    padding: 14px 12px 40px;
+  }
+
+  .sched-hero {
+    padding: 17px 15px 16px;
+    border-radius: 15px;
+  }
+
+  .sched-title {
+    font-size: 23px;
+  }
+
+  .sched-desc {
+    font-size: 12.5px;
+  }
+
+  .sched-hero-actions {
+    gap: 6px;
+    margin-top: 13px;
+  }
+
+  .sched-layout {
+    gap: 14px;
+    margin-top: 14px;
+  }
+
+  .sched-card-main {
+    padding: 14px 13px 12px 17px;
+    gap: 11px;
+  }
+
+  .sched-card-top {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .sched-when {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 10px;
+    width: 100%;
+    min-width: 0;
+    padding: 8px 10px;
+  }
+
+  .sched-when-label {
+    flex: 1 1 100%;
+  }
+
+  .sched-when-time {
+    gap: 6px;
+  }
+
+  .sched-when-rel {
+    margin-top: 0;
+    margin-left: auto;
+  }
+
+  .sched-when-off {
+    display: none;
+  }
+
+  .sched-when-note {
+    flex: 1 1 auto;
+  }
+
+  .sched-fact-v {
+    max-width: 170px;
+  }
+
+  .sched-card-foot {
+    align-items: flex-start;
+  }
+
+  .sched-card-tools {
+    margin-left: auto;
+  }
+
+  .sched-history-hint {
+    display: none;
+  }
+
+  .sched-presets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .sched-targets {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sched-config-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sched-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sched-section {
+    padding: 11px;
+  }
+
+  .sched-config {
+    padding: 10px;
+  }
+
+  .sched-preview-code {
+    margin-left: 0;
+  }
+}
+
+/* ------------------------------------------------------------ 减少动态效果 */
+
+@media (prefers-reduced-motion: reduce) {
+  .sched-orbit-1,
+  .sched-empty-ring-1,
+  .sched-pulse,
+  .sched-status.is-active .badge-dot,
+  .sched-skeleton {
+    animation: none !important;
+  }
+
+  .sched-history {
+    animation: none !important;
+  }
+
+  .sched-card,
+  .sched-preset,
+  .sched-target,
+  .sched-stat,
+  .sched-history-toggle,
+  .sched-caret {
+    transition: none !important;
+  }
+
+  .sched-card:hover,
+  .sched-preset:hover,
+  .sched-target:hover,
+  .sched-stat:hover {
+    transform: none;
+  }
+}

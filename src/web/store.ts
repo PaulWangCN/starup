@@ -44,6 +44,8 @@ import {
   NightJob,
   NightJobStatus,
   ProviderProtocol,
+  Schedule,
+  ScheduleRun,
   TaskRun,
   TaskStatus,
   UiMessage,
@@ -620,6 +622,48 @@ export class WebStore {
         sent_at INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_task_review_comments_task ON task_review_comments(task_id, status, created_at);
+      CREATE TABLE IF NOT EXISTS schedules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        trigger_type TEXT NOT NULL DEFAULT 'cron',
+        cron_expr TEXT,
+        interval_minutes INTEGER,
+        run_at INTEGER,
+        next_run_at INTEGER,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        auto_paused INTEGER NOT NULL DEFAULT 0,
+        target TEXT NOT NULL DEFAULT 'task',
+        workspace_id TEXT,
+        agent_id TEXT,
+        isolation INTEGER NOT NULL DEFAULT 0,
+        auto_approve_plan INTEGER NOT NULL DEFAULT 1,
+        last_run_at INTEGER,
+        last_status TEXT,
+        last_error TEXT,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(enabled, next_run_at);
+      CREATE TABLE IF NOT EXISTS schedule_runs (
+        id TEXT PRIMARY KEY,
+        schedule_id TEXT NOT NULL,
+        schedule_name TEXT NOT NULL DEFAULT '',
+        trigger_kind TEXT NOT NULL DEFAULT 'schedule',
+        status TEXT NOT NULL,
+        target TEXT NOT NULL DEFAULT 'task',
+        scheduled_for INTEGER NOT NULL,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER NOT NULL,
+        session_id TEXT,
+        task_id TEXT,
+        auto_approve_plan INTEGER NOT NULL DEFAULT 0,
+        summary TEXT NOT NULL DEFAULT '',
+        error TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule ON schedule_runs(schedule_id, started_at);
+      CREATE INDEX IF NOT EXISTS idx_schedule_runs_started ON schedule_runs(started_at);
     `);
     // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
     const skillColumns = this.db.prepare('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
@@ -2972,6 +3016,228 @@ export class WebStore {
   getBrowserEvidence(id: string): BrowserEvidence | null {
     const row = this.db.prepare('SELECT * FROM browser_evidence WHERE id = ?').get(id) as any;
     return row ? this.browserEvidenceRow(row) : null;
+  }
+
+  // ------------------------------------------------------------------ 5.0 定时任务
+  private scheduleRow(row: any): Schedule {
+    return {
+      id: row.id,
+      name: row.name,
+      prompt: row.prompt,
+      triggerType: row.trigger_type,
+      cronExpr: row.cron_expr ?? null,
+      intervalMinutes: row.interval_minutes === null || row.interval_minutes === undefined ? null : Number(row.interval_minutes),
+      runAt: row.run_at === null || row.run_at === undefined ? null : Number(row.run_at),
+      nextRunAt: row.next_run_at === null || row.next_run_at === undefined ? null : Number(row.next_run_at),
+      enabled: !!row.enabled,
+      autoPaused: !!row.auto_paused,
+      target: row.target,
+      workspaceId: row.workspace_id ?? null,
+      workspaceName: null,
+      agentId: row.agent_id ?? null,
+      agentName: null,
+      isolation: !!row.isolation,
+      autoApprovePlan: !!row.auto_approve_plan,
+      lastRunAt: row.last_run_at === null || row.last_run_at === undefined ? null : Number(row.last_run_at),
+      lastStatus: row.last_status ?? null,
+      lastError: row.last_error ?? null,
+      consecutiveFailures: Number(row.consecutive_failures) || 0,
+      createdAt: Number(row.created_at) || 0,
+      updatedAt: Number(row.updated_at) || 0,
+    };
+  }
+
+  private scheduleRunRow(row: any): ScheduleRun {
+    return {
+      id: row.id,
+      scheduleId: row.schedule_id,
+      scheduleName: row.schedule_name || '',
+      trigger: row.trigger_kind === 'manual' ? 'manual' : 'schedule',
+      status: row.status,
+      target: row.target === 'chat' ? 'chat' : 'task',
+      scheduledFor: Number(row.scheduled_for) || 0,
+      startedAt: Number(row.started_at) || 0,
+      finishedAt: Number(row.finished_at) || 0,
+      sessionId: row.session_id ?? null,
+      taskId: row.task_id ?? null,
+      autoApprovePlan: !!row.auto_approve_plan,
+      summary: row.summary || '',
+      error: row.error ?? null,
+    };
+  }
+
+  insertSchedule(s: Schedule): void {
+    this.db
+      .prepare(
+        `INSERT INTO schedules
+          (id, name, prompt, trigger_type, cron_expr, interval_minutes, run_at, next_run_at, enabled, auto_paused,
+           target, workspace_id, agent_id, isolation, auto_approve_plan, last_run_at, last_status, last_error,
+           consecutive_failures, created_at, updated_at)
+         VALUES
+          (@id, @name, @prompt, @triggerType, @cronExpr, @intervalMinutes, @runAt, @nextRunAt, @enabled, @autoPaused,
+           @target, @workspaceId, @agentId, @isolation, @autoApprovePlan, @lastRunAt, @lastStatus, @lastError,
+           @consecutiveFailures, @createdAt, @updatedAt)`
+      )
+      .run({
+        id: s.id,
+        name: s.name,
+        prompt: s.prompt,
+        triggerType: s.triggerType,
+        cronExpr: s.cronExpr ?? null,
+        intervalMinutes: s.intervalMinutes ?? null,
+        runAt: s.runAt ?? null,
+        nextRunAt: s.nextRunAt ?? null,
+        enabled: s.enabled ? 1 : 0,
+        autoPaused: s.autoPaused ? 1 : 0,
+        target: s.target,
+        workspaceId: s.workspaceId ?? null,
+        agentId: s.agentId ?? null,
+        isolation: s.isolation ? 1 : 0,
+        autoApprovePlan: s.autoApprovePlan ? 1 : 0,
+        lastRunAt: s.lastRunAt ?? null,
+        lastStatus: s.lastStatus ?? null,
+        lastError: s.lastError ?? null,
+        consecutiveFailures: s.consecutiveFailures ?? 0,
+        createdAt: s.createdAt,
+        updatedAt: s.updatedAt,
+      });
+  }
+
+  getScheduleRow(id: string): Schedule | null {
+    const row = this.db.prepare('SELECT * FROM schedules WHERE id = ?').get(id) as any;
+    return row ? this.scheduleRow(row) : null;
+  }
+
+  listScheduleRows(): Schedule[] {
+    const rows = this.db.prepare('SELECT * FROM schedules ORDER BY created_at ASC, rowid ASC').all() as any[];
+    return rows.map((r) => this.scheduleRow(r));
+  }
+
+  listDueScheduleRows(now: number): Schedule[] {
+    const rows = this.db
+      .prepare('SELECT * FROM schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC, rowid ASC')
+      .all(now) as any[];
+    return rows.map((r) => this.scheduleRow(r));
+  }
+
+  updateScheduleRow(
+    id: string,
+    patch: Partial<
+      Pick<
+        Schedule,
+        | 'name'
+        | 'prompt'
+        | 'triggerType'
+        | 'cronExpr'
+        | 'intervalMinutes'
+        | 'runAt'
+        | 'nextRunAt'
+        | 'enabled'
+        | 'autoPaused'
+        | 'target'
+        | 'workspaceId'
+        | 'agentId'
+        | 'isolation'
+        | 'autoApprovePlan'
+        | 'lastRunAt'
+        | 'lastStatus'
+        | 'lastError'
+        | 'consecutiveFailures'
+        | 'updatedAt'
+      >
+    >
+  ): Schedule | null {
+    const columns: Record<string, string> = {
+      name: 'name',
+      prompt: 'prompt',
+      triggerType: 'trigger_type',
+      cronExpr: 'cron_expr',
+      intervalMinutes: 'interval_minutes',
+      runAt: 'run_at',
+      nextRunAt: 'next_run_at',
+      enabled: 'enabled',
+      autoPaused: 'auto_paused',
+      target: 'target',
+      workspaceId: 'workspace_id',
+      agentId: 'agent_id',
+      isolation: 'isolation',
+      autoApprovePlan: 'auto_approve_plan',
+      lastRunAt: 'last_run_at',
+      lastStatus: 'last_status',
+      lastError: 'last_error',
+      consecutiveFailures: 'consecutive_failures',
+      updatedAt: 'updated_at',
+    };
+    const sets: string[] = [];
+    const values: any[] = [];
+    for (const [key, col] of Object.entries(columns)) {
+      if (!Object.prototype.hasOwnProperty.call(patch, key)) continue;
+      const raw = (patch as any)[key];
+      sets.push(`${col} = ?`);
+      if (key === 'enabled' || key === 'autoPaused' || key === 'isolation' || key === 'autoApprovePlan') {
+        values.push(raw ? 1 : 0);
+      } else {
+        values.push(raw === undefined ? null : raw);
+      }
+    }
+    if (sets.length > 0) {
+      this.db.prepare(`UPDATE schedules SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
+    }
+    return this.getScheduleRow(id);
+  }
+
+  deleteScheduleRow(id: string): boolean {
+    const tx = this.db.transaction((scheduleId: string) => {
+      this.db.prepare('DELETE FROM schedule_runs WHERE schedule_id = ?').run(scheduleId);
+      const info = this.db.prepare('DELETE FROM schedules WHERE id = ?').run(scheduleId);
+      return (Number(info.changes) || 0) > 0;
+    });
+    return tx(id);
+  }
+
+  insertScheduleRun(run: ScheduleRun): void {
+    this.db
+      .prepare(
+        `INSERT INTO schedule_runs
+          (id, schedule_id, schedule_name, trigger_kind, status, target, scheduled_for, started_at, finished_at,
+           session_id, task_id, auto_approve_plan, summary, error)
+         VALUES
+          (@id, @scheduleId, @scheduleName, @trigger, @status, @target, @scheduledFor, @startedAt, @finishedAt,
+           @sessionId, @taskId, @autoApprovePlan, @summary, @error)`
+      )
+      .run({
+        id: run.id,
+        scheduleId: run.scheduleId,
+        scheduleName: run.scheduleName,
+        trigger: run.trigger,
+        status: run.status,
+        target: run.target,
+        scheduledFor: run.scheduledFor,
+        startedAt: run.startedAt,
+        finishedAt: run.finishedAt,
+        sessionId: run.sessionId ?? null,
+        taskId: run.taskId ?? null,
+        autoApprovePlan: run.autoApprovePlan ? 1 : 0,
+        summary: run.summary || '',
+        error: run.error ?? null,
+      });
+  }
+
+  getScheduleRun(id: string): ScheduleRun | null {
+    const row = this.db.prepare('SELECT * FROM schedule_runs WHERE id = ?').get(id) as any;
+    return row ? this.scheduleRunRow(row) : null;
+  }
+
+  listScheduleRuns(scheduleId?: string, limit = 50): ScheduleRun[] {
+    const capped = Math.max(1, Math.min(200, Math.trunc(limit) || 50));
+    const rows = scheduleId
+      ? (this.db
+          .prepare('SELECT * FROM schedule_runs WHERE schedule_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?')
+          .all(scheduleId, capped) as any[])
+      : (this.db
+          .prepare('SELECT * FROM schedule_runs ORDER BY started_at DESC, rowid DESC LIMIT ?')
+          .all(capped) as any[]);
+    return rows.map((r) => this.scheduleRunRow(r));
   }
 }
 

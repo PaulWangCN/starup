@@ -1358,6 +1358,79 @@ export interface SelfIterationStatus {
     enabledProviders: number;
   };
 }
+
+// ------------------------------------------------------------------ 5.0 定时任务 / 自动化
+
+export type ScheduleTriggerType = 'once' | 'interval' | 'cron';
+export type ScheduleTarget = 'task' | 'chat';
+export type ScheduleRunStatus = 'started' | 'failed' | 'skipped';
+export type ScheduleRunTrigger = 'schedule' | 'manual';
+
+/** 定时任务：按一次 / 固定间隔 / Cron 触发，创建一个看板任务或发起一段新对话。 */
+export interface Schedule {
+  id: string;
+  name: string;
+  prompt: string;
+  triggerType: ScheduleTriggerType;
+  cronExpr: string | null;
+  intervalMinutes: number | null;
+  runAt: number | null;
+  nextRunAt: number | null;
+  enabled: boolean;
+  /** 连续失败达到阈值后被系统自动暂停；恢复后清零。 */
+  autoPaused: boolean;
+  target: ScheduleTarget;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  agentId: string | null;
+  agentName: string | null;
+  isolation: boolean;
+  autoApprovePlan: boolean;
+  lastRunAt: number | null;
+  lastStatus: ScheduleRunStatus | null;
+  lastError: string | null;
+  consecutiveFailures: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ScheduleInput {
+  name?: string;
+  prompt: string;
+  triggerType: ScheduleTriggerType;
+  cronExpr?: string | null;
+  intervalMinutes?: number | null;
+  runAt?: number | null;
+  workspaceId?: string | null;
+  agentId?: string | null;
+  target?: ScheduleTarget;
+  isolation?: boolean;
+  autoApprovePlan?: boolean;
+}
+
+/** 一次定时触发或手动立即运行的审计记录；status=started 表示目标已被创建并启动。 */
+export interface ScheduleRun {
+  id: string;
+  scheduleId: string;
+  scheduleName: string;
+  trigger: ScheduleRunTrigger;
+  status: ScheduleRunStatus;
+  target: ScheduleTarget;
+  scheduledFor: number;
+  startedAt: number;
+  finishedAt: number;
+  sessionId: string | null;
+  taskId: string | null;
+  autoApprovePlan: boolean;
+  summary: string;
+  error: string | null;
+}
+
+export interface ScheduleMeta {
+  timezone: string;
+  autoPauseAfter: number;
+}
+
 export class HttpError extends Error {
   status: number;
   constructor(status: number, message: string) {

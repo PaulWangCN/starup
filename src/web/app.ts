@@ -68,6 +68,7 @@ import { LLMService } from '../core/llm/LLMService';
 import { resolveEffectiveModel, resolveUtilityModel } from './providers';
 import { budgetBlockReason } from './budget';
 import { NightShiftService } from './nightShift';
+import { ScheduleService } from './scheduler';
 import { preflightWorkspace, prepareWorkspaceDependencies } from './preflight';
 import { buildAcceptanceReport, createAcceptanceReportShare } from './acceptanceReport';
 import { captureBrowserEvidence, readEvidenceScreenshot } from './browserEvidence';
@@ -156,6 +157,9 @@ export function createWebApp(
   const nightSvc = new NightShiftService(store, runner, orchestrator, (entity, id) => broadcast(entity, id));
   // 测试进程不自动轮询；其余环境启动后自动巡夜。
   nightSvc.start(!process.env.JEST_WORKER_ID && process.env.STARUP_DISABLE_NIGHT_SHIFT !== '1');
+  const scheduleSvc = new ScheduleService(store, runner, orchestrator, (entity, id) => broadcast(entity, id));
+  // 测试进程不自动轮询；保持与夜航相同的开关约定。
+  scheduleSvc.start(!process.env.JEST_WORKER_ID && process.env.STARUP_DISABLE_SCHEDULES !== '1');
 
   // ------------------------------------------------------------ 全局 SSE 失效通道
   const clients = new Set<GlobalClient>();
@@ -175,6 +179,7 @@ export function createWebApp(
 
   function closeSse(): void {
     nightSvc.stop();
+    scheduleSvc.stop();
     for (const c of [...clients]) {
       clearInterval(c.heartbeat);
       clients.delete(c);
@@ -1924,6 +1929,75 @@ export function createWebApp(
       }
     })
   );
+
+  // ------------------------------------------------------------ 5.0 定时任务 / 自动化
+  app.get('/api/schedules', (req: any, res: any) => {
+    res.json({ schedules: scheduleSvc.listSchedules(), meta: scheduleSvc.meta() });
+  });
+
+  app.get('/api/schedules/runs', (req: any, res: any) => {
+    const limitRaw = optNum(req.query.limit);
+    const limit = limitRaw === undefined ? 50 : Math.max(1, Math.min(200, Math.trunc(limitRaw)));
+    res.json({ runs: scheduleSvc.listRuns(undefined, limit) });
+  });
+
+  app.post(
+    '/api/schedules',
+    h(async (req: any, res: any) => {
+      const schedule = await scheduleSvc.createSchedule(req.body || {});
+      res.status(201).json({ schedule });
+    })
+  );
+
+  app.get('/api/schedules/:id', (req: any, res: any) => {
+    res.json({ schedule: scheduleSvc.getSchedule(req.params.id) });
+  });
+
+  app.patch(
+    '/api/schedules/:id',
+    h(async (req: any, res: any) => {
+      const schedule = await scheduleSvc.updateSchedule(req.params.id, req.body || {});
+      res.json({ schedule });
+    })
+  );
+
+  app.delete(
+    '/api/schedules/:id',
+    h(async (req: any, res: any) => {
+      scheduleSvc.removeSchedule(req.params.id);
+      res.json({ ok: true });
+    })
+  );
+
+  app.post(
+    '/api/schedules/:id/pause',
+    h(async (req: any, res: any) => {
+      const schedule = scheduleSvc.pauseSchedule(req.params.id);
+      res.json({ schedule });
+    })
+  );
+
+  app.post(
+    '/api/schedules/:id/resume',
+    h(async (req: any, res: any) => {
+      const schedule = await scheduleSvc.resumeSchedule(req.params.id);
+      res.json({ schedule });
+    })
+  );
+
+  app.post(
+    '/api/schedules/:id/run',
+    h(async (req: any, res: any) => {
+      const run = await scheduleSvc.runNow(req.params.id);
+      res.json({ ok: run.status === 'started', run, error: run.error || undefined });
+    })
+  );
+
+  app.get('/api/schedules/:id/runs', (req: any, res: any) => {
+    const limitRaw = optNum(req.query.limit);
+    const limit = limitRaw === undefined ? 50 : Math.max(1, Math.min(200, Math.trunc(limitRaw)));
+    res.json({ runs: scheduleSvc.listRuns(req.params.id, limit) });
+  });
 
   // ------------------------------------------------------------ 静态前端 / SPA 回退
   if (!opts.apiOnly) {

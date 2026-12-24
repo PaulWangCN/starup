@@ -17,6 +17,7 @@ const MemoryPage = lazy(() => import('./pages/MemoryPage').then((m) => ({ defaul
 const UsagePage = lazy(() => import('./pages/UsagePage').then((m) => ({ default: m.UsagePage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const NightShiftPage = lazy(() => import('./pages/NightShiftPage').then((m) => ({ default: m.NightShiftPage })));
+const SchedulesPage = lazy(() => import('./pages/SchedulesPage').then((m) => ({ default: m.SchedulesPage })));
 const SelfIterationPage = lazy(() => import('./pages/SelfIterationPage').then((m) => ({ default: m.SelfIterationPage })));
 const CodeGraphPage = lazy(() => import('./pages/CodeGraphPage').then((m) => ({ default: m.CodeGraphPage })));
 
@@ -26,6 +27,7 @@ const PAGE_TITLES: Record<RouteName, string> = {
   inbox: '收件箱',
   tasks: '任务',
   night: '夜航',
+  schedules: '定时任务',
   agents: 'Agent',
   models: '模型',
   codegraph: '代码图谱',
@@ -69,6 +71,7 @@ export function App() {
             {route.name === 'inbox' && <InboxPage />}
             {route.name === 'tasks' && route.id && <TaskPage taskId={route.id} />}
             {route.name === 'night' && <NightShiftPage />}
+            {route.name === 'schedules' && <SchedulesPage />}
             {route.name === 'agents' && <AgentsPage />}
             {route.name === 'models' && <ModelsPage />}
             {route.name === 'codegraph' && <CodeGraphPage />}

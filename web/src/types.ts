@@ -1658,3 +1658,72 @@ export interface CodeSearchResult {
   results: CodeSearchItem[];
   truncated: boolean;
 }
+
+// ------------------------------------------------------------------ 5.0 定时任务
+
+export type ScheduleTriggerType = 'once' | 'interval' | 'cron';
+export type ScheduleTarget = 'task' | 'chat';
+export type ScheduleRunStatus = 'started' | 'failed' | 'skipped';
+export type ScheduleRunTrigger = 'schedule' | 'manual';
+
+export interface Schedule {
+  id: string;
+  name: string;
+  prompt: string;
+  triggerType: ScheduleTriggerType;
+  cronExpr: string | null;
+  intervalMinutes: number | null;
+  runAt: number | null;
+  nextRunAt: number | null;
+  enabled: boolean;
+  autoPaused: boolean;
+  target: ScheduleTarget;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  agentId: string | null;
+  agentName: string | null;
+  isolation: boolean;
+  autoApprovePlan: boolean;
+  lastRunAt: number | null;
+  lastStatus: ScheduleRunStatus | null;
+  lastError: string | null;
+  consecutiveFailures: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ScheduleRun {
+  id: string;
+  scheduleId: string;
+  scheduleName: string;
+  trigger: ScheduleRunTrigger;
+  status: ScheduleRunStatus;
+  target: ScheduleTarget;
+  scheduledFor: number;
+  startedAt: number;
+  finishedAt: number;
+  sessionId: string | null;
+  taskId: string | null;
+  autoApprovePlan: boolean;
+  summary: string;
+  error: string | null;
+}
+
+export interface ScheduleInput {
+  name?: string;
+  prompt: string;
+  triggerType: ScheduleTriggerType;
+  cronExpr?: string | null;
+  intervalMinutes?: number | null;
+  runAt?: number | null;
+  workspaceId?: string | null;
+  agentId?: string | null;
+  target?: ScheduleTarget;
+  isolation?: boolean;
+  autoApprovePlan?: boolean;
+}
+
+export interface ScheduleMeta {
+  timezone: string;
+  autoPauseAfter: number;
+}

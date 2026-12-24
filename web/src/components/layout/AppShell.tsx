@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import {
   Bot,
   Brain,
+  CalendarClock,
   ChartNoAxesColumn,
   Inbox,
   Network,
@@ -35,6 +36,7 @@ const NAV_ITEMS: NavItem[] = [
   { name: 'inbox', label: '收件箱', hint: '所有需要你决定和验收的事', icon: <Inbox size={17} /> },
   { name: 'board', label: '看板', hint: '团队任务总览：阶段、进展、是否在等你', icon: <SquareKanban size={17} /> },
   { name: 'night', label: '夜航', hint: '到点自动开工，早上直接看结果与待办', icon: <MoonStar size={17} /> },
+  { name: 'schedules', label: '定时任务', hint: '让 Agent 按你的节奏自动巡检、汇报与开发', icon: <CalendarClock size={17} /> },
   { name: 'agents', label: 'Agent', hint: '角色、模型与技能编排', icon: <Bot size={17} /> },
   { name: 'models', label: '模型', hint: '模型配置与全局默认', icon: <Cpu size={17} /> },
   { name: 'codegraph', label: '代码图谱', hint: '本地代码索引、依赖图谱与符号检索：让 Agent 先看地图，再读代码', icon: <Network size={17} /> },
@@ -97,15 +99,15 @@ export function AppShell({ routeName, children }: AppShellProps) {
 
         <nav className="app-nav" aria-label="页面">
           <div className="nav-section-label">工作台</div>
-          {NAV_ITEMS.slice(0, 4).map((item) => (
+          {NAV_ITEMS.slice(0, 5).map((item) => (
             <NavButton key={item.name} item={item} active={routeName === item.name || (item.name === 'board' && routeName === 'tasks')} badge={item.name === 'inbox' ? inboxCount : 0} />
           ))}
           <div className="nav-section-label">编排</div>
-          {NAV_ITEMS.slice(4, 10).map((item) => (
+          {NAV_ITEMS.slice(5, 11).map((item) => (
             <NavButton key={item.name} item={item} active={routeName === item.name} />
           ))}
           <div className="nav-section-label">洞察</div>
-          {NAV_ITEMS.slice(10).map((item) => (
+          {NAV_ITEMS.slice(11).map((item) => (
             <NavButton key={item.name} item={item} active={routeName === item.name} />
           ))}
         </nav>
