@@ -5,7 +5,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { Session, ConversationMessage } from '../../types';
+import { Session, ConversationMessage, messageContentText } from '../../types';
 import { logger, safeStringify } from '../../utils/Logger';
 
 /**
@@ -262,8 +262,9 @@ export class SessionSnapshotManager {
     const lines: string[] = [];
     for (const msg of messages) {
       if (msg.role === 'user') {
-        const content = msg.content.substring(0, 80);
-        lines.push(`User: ${content}${msg.content.length > 80 ? '...' : ''}`);
+        const text = messageContentText(msg.content);
+        const content = text.substring(0, 80);
+        lines.push(`User: ${content}${text.length > 80 ? '...' : ''}`);
       } else if (msg.role === 'assistant' && msg.tool_calls && msg.tool_calls.length > 0) {
         const names = msg.tool_calls.map((tc) => tc.function.name).join(', ');
         lines.push(`Tools used: ${names}`);
@@ -296,7 +297,7 @@ export class SessionSnapshotManager {
 
     for (const message of messages) {
       for (const { type, regex } of patterns) {
-        const matches = message.content.match(regex);
+        const matches = messageContentText(message.content).match(regex);
         if (matches) {
           for (const match of matches) {
             const key = `${type}:${match}`;
@@ -343,7 +344,7 @@ export class SessionSnapshotManager {
     for (const message of messages) {
       for (const pattern of taskPatterns) {
         let match;
-        while ((match = pattern.exec(message.content)) !== null) {
+        while ((match = pattern.exec(messageContentText(message.content))) !== null) {
           tasks.push({
             id: `task_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
             description: match[1].trim(),
@@ -372,7 +373,7 @@ export class SessionSnapshotManager {
     }
 
     // 简单的意图关键词匹配
-    const content = lastUserMessage.content.toLowerCase();
+    const content = messageContentText(lastUserMessage.content).toLowerCase();
     
     if (content.includes('搜索') || content.includes('search') || content.includes('find')) {
       return 'search';
@@ -404,7 +405,7 @@ export class SessionSnapshotManager {
       // 提取键值对模式
       const kvPattern = /(\w+)[:：]\s*(.+?)(?:\n|$)/g;
       let match;
-      while ((match = kvPattern.exec(message.content)) !== null) {
+      while ((match = kvPattern.exec(messageContentText(message.content))) !== null) {
         slots[match[1].trim()] = match[2].trim();
       }
     }

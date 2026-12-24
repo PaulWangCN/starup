@@ -1,8 +1,8 @@
 import { randomUUID } from 'crypto';
-import { ConversationMessage } from '../types';
+import { ConversationContentPart, ConversationMessage } from '../types';
 import { WebStore, StoredSessionContext } from './store';
 import { resolveEffectiveModel } from './providers';
-import { CompactionRecord, ModelRef, SessionContextView, UiMessage } from './types';
+import { CompactionRecord, ModelRef, SessionContextView, UiAttachment, UiMessage } from './types';
 
 export type WebChatMessage = ConversationMessage & { reasoning_content?: string; name?: string };
 
@@ -18,6 +18,34 @@ export interface ModelContextInfo {
 
 const DEFAULT_CONTEXT_WINDOW = 128000;
 const DEFAULT_MAX_OUTPUT = 8192;
+/** 单张图片的保守上下文预算（tokens）；用于阈值判断与压缩统计，不表示上游账单绝对值。 */
+export const IMAGE_TOKEN_ESTIMATE = 800;
+
+/** 提取协议无关内容中的纯文本；图片块与 base64 不进入 token 文本估算或摘要。 */
+export function contentText(content: string | ConversationContentPart[] | null | undefined): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((p): p is Extract<ConversationContentPart, { type: 'text' }> => p.type === 'text')
+    .map((p) => p.text || '')
+    .join('\n');
+}
+
+function imageCount(content: string | ConversationContentPart[] | null | undefined): number {
+  if (!Array.isArray(content)) return 0;
+  return content.filter((p) => p.type === 'image_url').length;
+}
+
+export function estimateContentTokens(content: string | ConversationContentPart[] | null | undefined): number {
+  if (typeof content === 'string') return estimateTextTokens(content || '');
+  if (!Array.isArray(content)) return 0;
+  let total = 0;
+  for (const part of content) {
+    if (part.type === 'text') total += estimateTextTokens(part.text || '');
+    else if (part.type === 'image_url') total += IMAGE_TOKEN_ESTIMATE;
+  }
+  return total;
+}
 
 /** 粗略 token 估算：中文约 1 token/字，其他字符约 4 字符/token（与 DSH 的估算口径一致）。 */
 export function estimateTextTokens(text: string): number {
@@ -36,7 +64,7 @@ export function estimateChatTokens(messages: WebChatMessage[]): number {
   let total = 0;
   for (const m of messages) {
     total += 6;
-    total += estimateTextTokens(m.content || '');
+    total += estimateContentTokens(m.content);
     if (m.reasoning_content) total += estimateTextTokens(m.reasoning_content);
     if (m.tool_calls && m.tool_calls.length) total += estimateTextTokens(JSON.stringify(m.tool_calls));
     if (m.name) total += estimateTextTokens(m.name);
@@ -101,12 +129,29 @@ export function resolveModelContext(store: WebStore, sessionId: string): ModelCo
   };
 }
 
-/** 把数据库里保存的消息展开成模型请求格式（assistant.toolCalls → tool_calls + tool 结果）。 */
-export function expandStoredMessages(messages: UiMessage[]): WebChatMessage[] {
+export type ImageResolver = (attachment: UiAttachment) => string | null;
+
+/**
+ * 把数据库里保存的消息展开成模型请求格式（assistant.toolCalls → tool_calls + tool 结果）。
+ * 带图片的用户消息在此时才读取附件 data URL 并组装协议无关内容块；摘要/占位路径不读取二进制。
+ */
+export function expandStoredMessages(messages: UiMessage[], resolveImage?: ImageResolver): WebChatMessage[] {
   const out: WebChatMessage[] = [];
   for (const m of messages) {
     if (m.role === 'user') {
-      out.push({ role: 'user', content: m.content, timestamp: m.createdAt });
+      const attachments = (m.attachments || []).filter((a) => a.kind === 'image');
+      if (attachments.length) {
+        const parts: ConversationContentPart[] = [];
+        for (const a of attachments) {
+          const url = resolveImage ? resolveImage(a) : null;
+          if (url) parts.push({ type: 'image_url', image_url: { url } });
+        }
+        if (m.content) parts.push({ type: 'text', text: m.content });
+        if (!parts.length) parts.push({ type: 'text', text: '（用户发送了图片，但附件文件当前不可用）' });
+        out.push({ role: 'user', content: parts, timestamp: m.createdAt });
+      } else {
+        out.push({ role: 'user', content: m.content, timestamp: m.createdAt });
+      }
       continue;
     }
     if (m.role !== 'assistant') continue;
@@ -138,12 +183,15 @@ export function expandStoredMessages(messages: UiMessage[]): WebChatMessage[] {
 
 function transcriptLine(m: WebChatMessage): string {
   if (m.role === 'tool') {
-    const text = (m.content || '').replace(/\s+/g, ' ').trim();
+    const text = contentText(m.content).replace(/\s+/g, ' ').trim();
     return `[工具结果] ${text.length > 500 ? `${text.slice(0, 500)}…` : text}`;
   }
   const who = m.role === 'user' ? '用户' : '助手';
   const parts: string[] = [];
-  if (m.content && m.content.trim()) parts.push(m.content.trim());
+  const text = contentText(m.content).trim();
+  if (text) parts.push(text);
+  const images = imageCount(m.content);
+  if (images) parts.push(images === 1 ? '[图片]' : `[图片×${images}]`);
   if (m.tool_calls && m.tool_calls.length) {
     const names = m.tool_calls.map((tc) => tc.function?.name || tc.id).join('、');
     parts.push(`（调用了工具：${names}）`);
@@ -196,7 +244,15 @@ export interface ContextOverhead {
 const SUMMARY_HEADER = '[历史会话摘要] 以下是本会话较早内容的压缩记录，仅作为已发生事实的背景；继续以原始消息中的最新用户要求为准。\n\n';
 
 export class WebContextService {
-  constructor(private readonly store: WebStore, private readonly compactionModel = 'cm') {}
+  constructor(
+    private readonly store: WebStore,
+    private readonly compactionModel = 'cm',
+    private readonly imageResolver?: ImageResolver
+  ) {}
+
+  private expand(messages: UiMessage[]): WebChatMessage[] {
+    return expandStoredMessages(messages, this.imageResolver);
+  }
 
   private messages(sessionId: string): UiMessage[] {
     return this.store.listMessages(sessionId);
@@ -229,8 +285,8 @@ export class WebContextService {
     const meta = opts.info || resolveModelContext(this.store, sessionId);
     const start = this.retainedStart(all, ctx);
     const retained = start > 0 ? all.slice(start) : all;
-    const rawMessages = expandStoredMessages(all);
-    const expandedAll = expandStoredMessages(retained);
+    const rawMessages = this.expand(all);
+    const expandedAll = this.expand(retained);
     const summary = ctx?.summary || '';
     const messages: WebChatMessage[] = [];
     if (summary) messages.push({ role: 'user', content: SUMMARY_HEADER + summary, timestamp: ctx?.updatedAt || Date.now() });
@@ -287,13 +343,13 @@ export class WebContextService {
     const keepBudget = Math.max(1024, Math.min(24_000, Math.floor(meta.contextWindow * 0.2)));
     let keepTokens = 0;
     let splitIndex = all.length;
-    const expanded = expandStoredMessages(all);
+    const expanded = this.expand(all);
     const perMessageTokens = new Map<string, number>();
     // 逐条计算每条原始消息展开后的 token
     {
       let cursor = 0;
       for (const m of all) {
-        const expandedOne = expandStoredMessages([m]);
+        const expandedOne = this.expand([m]);
         const countForMessage = Math.max(1, expandedOne.length);
         perMessageTokens.set(m.id, estimateChatTokens(expanded.slice(cursor, cursor + countForMessage)));
         cursor += countForMessage;
@@ -315,7 +371,7 @@ export class WebContextService {
     }
 
     const slice = all.slice(start, splitIndex);
-    const transcript = expandStoredMessages(slice);
+    const transcript = this.expand(slice);
     const prompt = buildCompactionPrompt(ctx?.summary || '', transcript);
     let raw = '';
     try {

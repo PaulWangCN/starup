@@ -2,6 +2,8 @@ import { Suspense, lazy } from 'react';
 import { AlertCircle, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import type { LiveState, UiMessage } from '../../types';
 import { Badge, Button } from '../ui';
+import { cx } from '../../lib/cx';
+import { MessageAttachments } from './MessageAttachments';
 import { ReasoningBlock } from './ReasoningBlock';
 import { ToolCallCard, type AnyToolCall } from './ToolCallCard';
 
@@ -65,9 +67,17 @@ export interface MessageItemProps {
 
 export function MessageItem({ message, canRetry, retrying, onRetry }: MessageItemProps) {
   if (message.role === 'user') {
+    const attachments = message.attachments ?? [];
+    const hasText = message.content.length > 0;
+    const hasAttachments = attachments.length > 0;
+    const attachmentLayout =
+      attachments.length === 1 ? 'attachments-single' : attachments.length === 2 ? 'attachments-duo' : hasAttachments ? 'attachments-grid' : null;
     return (
       <div className="msg msg-user">
-        <div className="msg-user-bubble">{message.content}</div>
+        <div className={cx('msg-user-bubble', hasAttachments && 'has-attachments', attachmentLayout, !hasText && 'is-media-only')}>
+          {hasText && <div className="msg-user-text">{message.content}</div>}
+          {hasAttachments && <MessageAttachments attachments={attachments} />}
+        </div>
       </div>
     );
   }

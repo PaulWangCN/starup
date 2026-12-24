@@ -633,6 +633,48 @@ export interface UiToolCall {
   durationMs?: number | null;
 }
 
+/** 用户消息里的图片附件元数据；原始文件通过 /api/chat/attachments/:id 读取。 */
+export interface UiAttachment {
+  id: string;
+  kind: 'image';
+  mime: string;
+  name: string;
+  size: number;
+  createdAt: number;
+}
+
+/** 对话语音输入方式：浏览器实时听写，或 OpenAI 兼容 /audio/transcriptions 服务端转写。 */
+export type SpeechProvider = 'browser' | 'openai-compatible';
+
+export interface SpeechConfig {
+  provider: SpeechProvider;
+  baseUrl: string;
+  model: string;
+  language: string;
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+  configured: boolean;
+  /** 后端可选的录音大小/转写超时限制，用于界面提示。 */
+  serverMaxBytes?: number;
+  serverTimeoutMs?: number;
+}
+
+export interface SpeechConfigUpdate {
+  provider?: SpeechProvider;
+  baseUrl?: string;
+  model?: string;
+  language?: string;
+  /** 留空表示不修改已保存的密钥。 */
+  apiKey?: string;
+  clearApiKey?: boolean;
+}
+
+export interface SpeechTranscriptionResponse {
+  ok: true;
+  text: string;
+  model: string;
+}
+
 export interface UiMessage {
   id: string;
   role: 'user' | 'assistant' | 'error';
@@ -643,6 +685,7 @@ export interface UiMessage {
   stopped?: boolean;
   isError?: boolean;
   toolCalls?: UiToolCall[];
+  attachments?: UiAttachment[];
 }
 
 export interface LiveToolCall {

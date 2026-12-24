@@ -3,7 +3,7 @@
  * 贯穿所有压缩路径的核心辅助
  */
 
-import { ConversationMessage } from '../../types';
+import { ConversationMessage, messageContentText } from '../../types';
 
 /**
  * 粗略估算单条文本的 token 数
@@ -19,7 +19,11 @@ export function roughTokenCountEstimation(text: string): number {
  * 估算单条消息的 token 数
  */
 export function estimateMessageTokens(message: ConversationMessage): number {
-  let total = roughTokenCountEstimation(message.content);
+  const images = Array.isArray(message.content)
+    ? message.content.filter((part) => part?.type === 'image_url').length
+    : 0;
+  // 图片按保守固定估算（约 800 token/张），不计 base64 字符数。
+  let total = roughTokenCountEstimation(messageContentText(message.content)) + images * 800;
 
   if (message.tool_calls) {
     for (const tc of message.tool_calls) {

@@ -60,12 +60,34 @@ export interface SpawnOptions {
 
 // ==================== 对话上下文 ====================
 
+/** 协议无关的多模态内容块：文本 + 图片 data URL；由各协议适配器转成对应格式。 */
+export type ConversationContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
 export interface ConversationMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string;
+  content: string | ConversationContentPart[];
   tool_calls?: ToolCall[];
   tool_call_id?: string;
   timestamp: number;
+}
+
+/**
+ * 提取消息中的纯文本；图片块统一折叠为「[图片]」占位，不把 base64 当文字计数、压缩或展示。
+ * 仅多模态模型调用路径保留完整 content parts（由 LLMService 按协议编码）。
+ */
+export function messageContentText(content: ConversationMessage['content'] | null | undefined): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => {
+      if (part?.type === 'text') return String(part.text ?? '');
+      if (part?.type === 'image_url') return '[图片]';
+      return '';
+    })
+    .filter(Boolean)
+    .join('\n');
 }
 
 export interface ToolCall {

@@ -56,7 +56,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    document.title = `${PAGE_TITLES[route.name]} · StarUp 2.9`;
+    document.title = `${PAGE_TITLES[route.name]} · StarUp 3.0`;
   }, [route.name]);
 
   return (

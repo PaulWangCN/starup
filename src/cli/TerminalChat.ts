@@ -5,6 +5,7 @@ import { StarUpCore } from '../index';
 import { PromptAssembler, createDefaultConfig, RuntimeContext } from '../core/prompt/PromptAssembler';
 import { logger } from '../utils/Logger';
 import { metricService } from '../core/metrics/MetricService';
+import { messageContentText } from '../types';
 
 /**
  * 终端聊天界面
@@ -725,11 +726,12 @@ export class TerminalChat {
     console.log(chalk.gray('─'.repeat(50)));
 
     for (const msg of messages) {
+      const text = messageContentText(msg.content);
       if (msg.role === 'user') {
-        console.log(chalk.cyan(`> ${msg.content}`));
+        console.log(chalk.cyan(`> ${text}`));
       } else if (msg.role === 'assistant') {
-        const content = msg.content.substring(0, 80);
-        const suffix = msg.content.length > 80 ? '...' : '';
+        const content = text.substring(0, 80);
+        const suffix = text.length > 80 ? '...' : '';
         console.log(chalk.green(`🤖 ${content}${suffix}`));
       }
     }

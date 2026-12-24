@@ -60,6 +60,7 @@ import { POLICY_CATEGORIES, loadNightGuardPolicy, loadPolicy, saveNightGuardPoli
 import { listTaskEventsWithProjection } from './taskEvents';
 import { catalogView } from './providerCatalog';
 import { WebMemoryService } from './memory';
+import { SpeechService } from './speech';
 import { UsageService } from './usage';
 import { buildCostReport, redactCostReport, renderCostReportCsv, renderCostReportMarkdown } from './costReport';
 import { LLMService } from '../core/llm/LLMService';
@@ -123,6 +124,7 @@ export function createWebApp(
   store.expireStaleApprovals();
   const memorySvc = new WebMemoryService(store);
   const usageSvc = new UsageService(store);
+  const speechSvc = new SpeechService(store);
   const contextSvc = runner.contextService;
   const nightSvc = new NightShiftService(store, runner, orchestrator, (entity, id) => broadcast(entity, id));
   // 测试进程不自动轮询；其余环境启动后自动巡夜。
@@ -170,7 +172,8 @@ export function createWebApp(
 
   // ------------------------------------------------------------ 通用中间件
   app.disable('x-powered-by');
-  app.use('/api', express.json({ limit: '10mb' }));
+  // 单张对话图片上限 8MiB，data URL 约 10.7MiB；与文本请求共用 20mb 上限。
+  app.use('/api', express.json({ limit: '20mb' }));
 
   // 包装异步 handler，把错误交给统一错误中间件
   const h =
@@ -646,8 +649,53 @@ export function createWebApp(
   app.post(
     '/api/sessions/:id/messages',
     h(async (req: any, res: any) => {
-      const result = await runner.sendMessage(req.params.id, req.body?.content);
+      const result = await runner.sendMessage(req.params.id, req.body?.content, {
+        attachmentIds: req.body?.attachmentIds,
+      });
       res.status(202).json(result);
+    })
+  );
+
+  // ------------------------------------------------------------ 多模态：图片附件与语音输入
+  app.post(
+    '/api/sessions/:id/attachments',
+    h((req: any, res: any) => {
+      const attachment = runner.mediaService.saveImage(req.params.id, req.body || {});
+      res.status(201).json({ ok: true, attachment });
+    })
+  );
+
+  app.get(
+    '/api/chat/attachments/:id',
+    h((req: any, res: any) => {
+      const { attachment, buffer } = runner.mediaService.readAttachment(req.params.id);
+      res.setHeader('Content-Type', attachment.mime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
+      res.setHeader('Content-Length', String(buffer.length));
+      res.end(buffer);
+    })
+  );
+
+  app.get(
+    '/api/speech/config',
+    h((req: any, res: any) => {
+      res.json({ config: speechSvc.getConfig() });
+    })
+  );
+
+  app.put(
+    '/api/speech/config',
+    h((req: any, res: any) => {
+      res.json({ ok: true, config: speechSvc.updateConfig(req.body) });
+    })
+  );
+
+  app.post(
+    '/api/speech/transcribe',
+    h(async (req: any, res: any) => {
+      const result = await speechSvc.transcribe(req.body || {});
+      res.json(result);
     })
   );
 

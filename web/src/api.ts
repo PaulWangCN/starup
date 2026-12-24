@@ -65,6 +65,10 @@ import type {
   CodeGraphStatus,
   CodeGraphData,
   CodeSearchResult,
+  SpeechConfig,
+  SpeechConfigUpdate,
+  SpeechTranscriptionResponse,
+  UiAttachment,
 } from './types';
 
 const BASE = '/api';
@@ -311,8 +315,18 @@ export const api = {
   setSessionModel: (id: string, configId: string | null, model: string | null) =>
     request<{ session: Session }>('POST', `/sessions/${enc(id)}/model`, { configId, model }),
   getMessages: (id: string) => request<MessagesResponse>('GET', `/sessions/${enc(id)}/messages`),
-  sendMessage: (id: string, content: string) =>
-    request<SendMessageResponse>('POST', `/sessions/${enc(id)}/messages`, { content }),
+  sendMessage: (id: string, content: string, attachmentIds?: string[]) =>
+    request<SendMessageResponse>('POST', `/sessions/${enc(id)}/messages`, {
+      content,
+      ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
+    }),
+  /** 上传一张对话图片，返回可随消息提交的附件元数据。 */
+  uploadAttachment: (sessionId: string, dataUrl: string, name?: string) =>
+    request<{ ok: true; attachment: UiAttachment }>('POST', `/sessions/${enc(sessionId)}/attachments`, {
+      dataUrl,
+      ...(name ? { name } : {}),
+    }),
+  attachmentUrl: (id: string) => `${BASE}/chat/attachments/${enc(id)}`,
   retrySession: (id: string, runId?: string | null) =>
     request<RetryResponse>('POST', `/sessions/${enc(id)}/retry`, runId ? { runId } : {}),
   stopSession: (id: string) => request<StopResponse>('POST', `/sessions/${enc(id)}/stop`),
@@ -441,6 +455,18 @@ export const api = {
   }) =>
     request<SettingsInfo>('PUT', '/settings', body),
   getWorktrees: () => request<{ worktrees: WorktreeRecord[] }>('GET', '/worktrees'),
+
+  // ---------- 语音输入配置 / 转写 ----------
+  getSpeechConfig: async (): Promise<SpeechConfig> => {
+    const res = await request<{ config: SpeechConfig }>('GET', '/speech/config');
+    return res.config;
+  },
+  putSpeechConfig: async (body: SpeechConfigUpdate): Promise<SpeechConfig> => {
+    const res = await request<{ ok: true; config: SpeechConfig }>('PUT', '/speech/config', body);
+    return res.config;
+  },
+  transcribeSpeech: (body: { audioBase64: string; mimeType: string; language?: string }) =>
+    request<SpeechTranscriptionResponse>('POST', '/speech/transcribe', body),
 
   // ---------- 2.4 工作区预检 / 依赖准备 ----------
   preflightWorkspace: (id: string) =>

@@ -99,6 +99,7 @@ import {
   UtilityModel,
 } from './providers';
 import { WebContextService } from './context';
+import { ChatMediaService } from './chatMedia';
 import { WebMemoryService } from './memory';
 import { UsageService } from './usage';
 import { CodeIndexService, renderReferences, renderSearchResult } from './codeIndex';
@@ -422,13 +423,18 @@ export class WebRunner {
   onTaskRunSettled?: (taskId: string) => void;
   /** 任务自动流程运行中时，对话消息需要等待/暂停，避免两个 Agent 同时改同一工作目录。 */
   isTaskBusy?: (taskId: string) => boolean;
+  /** 对话图片附件的校验、存储与给模型读取 data URL 的服务。 */
+  readonly mediaService: ChatMediaService;
 
   constructor(store: WebStore, mcp: McpManager, onInvalidate?: SessionInvalidator) {
     this.store = store;
     this.mcp = mcp;
     this.onInvalidate = onInvalidate;
     this.events = new TaskEventLog(store);
-    this.contextService = new WebContextService(store);
+    this.mediaService = new ChatMediaService(store);
+    this.contextService = new WebContextService(store, 'cm', (attachment) =>
+      this.mediaService.dataUrlForAttachment(attachment.id)
+    );
     this.memoryService = new WebMemoryService(store);
     this.usageService = new UsageService(store);
     this.codeIndexService = new CodeIndexService(store.dataDir);
@@ -737,6 +743,22 @@ export class WebRunner {
       throw new BadRequestError('尚未配置可用的模型：请先前往「模型」页添加并激活一个模型配置（需填写有效的 API Key 与模型 ID）');
     }
     return model;
+  }
+
+  /**
+   * 图片能力三态：有 vision/multimodal/image 标签 → 支持；标签列表非空但无任一 → 明确不支持并拦截；
+   * 未提供能力标签（旧配置/自建网关）→ 放行，由上游实际能力决定（失败走现有错误处理与重试）。
+   */
+  private assertVisionSupport(model: EffectiveModel): void {
+    const ref = (model.record.models || []).find((m) => m.id === model.model);
+    const caps = ref?.capabilities;
+    if (!Array.isArray(caps) || caps.length === 0) return;
+    const supports = caps.some((c) => typeof c === 'string' && /vision|multimodal|image/i.test(c));
+    if (!supports) {
+      throw new BadRequestError(
+        `当前模型「${model.model}」未标记图片理解能力（vision）。请切换到支持视觉的模型后再发送图片，或在「模型」页刷新该供应商的模型能力；已输入的草稿和图片不会被清空。`
+      );
+    }
   }
 
   private async resolveLiveBranch(row: SessionRow, batch?: SessionListBatch): Promise<string | null> {
@@ -1663,19 +1685,20 @@ export class WebRunner {
     };
   }
 
-  private precheckRunnable(row: SessionRow): void {
+  private precheckRunnable(row: SessionRow): EffectiveModel {
     if (!row.cwd || !fs.existsSync(row.cwd)) {
       throw new BadRequestError(`会话工作目录不存在：${row.cwd}。请检查工作区或 worktree 目录是否被移动、删除`);
     }
     const agent = this.store.getAgentRow(row.agentId);
     if (!agent) throw new BadRequestError('该会话关联的 Agent 已不存在，无法继续执行');
     if (!agent.enabled) throw new BadRequestError('该 Agent 已停用，无法继续执行；请先在「Agent」页重新启用它');
-    this.resolveModelOrThrow(row);
+    return this.resolveModelOrThrow(row);
   }
 
   async sendMessage(
     sessionId: string,
-    content: unknown
+    content: unknown,
+    options: { attachmentIds?: unknown } = {}
   ): Promise<{ ok: true; runId: string; message: UiMessage; eventSeq: number }> {
     const row = this.store.getSessionRow(sessionId);
     if (!row) throw new NotFoundError('会话不存在');
@@ -1685,14 +1708,18 @@ export class WebRunner {
     if (row.kind === 'task' && this.isTaskBusy?.(row.id)) {
       throw new ConflictError('任务正在自动流转中，请等待当前阶段完成或先暂停工作流，再继续在对话中沟通');
     }
-    if (typeof content !== 'string') throw new BadRequestError('消息内容必须是字符串');
-    const text = content.trim();
-    if (!text) throw new BadRequestError('消息内容不能为空');
+    if (content !== undefined && content !== null && typeof content !== 'string') {
+      throw new BadRequestError('消息内容必须是字符串');
+    }
+    const text = typeof content === 'string' ? content.trim() : '';
+    const attachmentIds = this.mediaService.validateForMessage(sessionId, options?.attachmentIds);
+    if (!text && attachmentIds.length === 0) throw new BadRequestError('消息内容不能为空');
     if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError(`消息内容过长（最多 ${MAX_MESSAGE_CHARS} 字符）`);
-    this.precheckRunnable(row);
+    const resolvedModel = this.precheckRunnable(row);
+    if (attachmentIds.length > 0) this.assertVisionSupport(resolvedModel);
     if (row.archivedAt !== null) await this.restoreSession(row.id);
     const runId = randomUUID();
-    const message = this.store.addMessage(sessionId, { role: 'user', content: text });
+    const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds });
     if (row.kind === 'task') {
       this.events.record(sessionId, {
         type: 'user_message',
@@ -1700,7 +1727,7 @@ export class WebRunner {
         actorKind: 'user',
         actorName: '你',
         title: '你发送了消息',
-        detail: text,
+        detail: text || `已发送 ${attachmentIds.length} 张图片`,
         status: 'done',
         runId,
         payload: { messageId: message.id },
@@ -1728,7 +1755,8 @@ export class WebRunner {
       }
     }
     if (!lastUser) throw new BadRequestError('没有可重试的用户消息');
-    this.precheckRunnable(row);
+    const resolvedModel = this.precheckRunnable(row);
+    if (lastUser.attachments && lastUser.attachments.length > 0) this.assertVisionSupport(resolvedModel);
     if (row.archivedAt !== null) await this.restoreSession(row.id);
     // 删除末尾的错误气泡（只删 role='error'，不重复插入 user 消息）
     let changed = true;
@@ -2527,7 +2555,8 @@ export class WebRunner {
       let lastUserText = '';
       try {
         const recentMessages = this.store.listMessages(sessionId);
-        lastUserText = [...recentMessages].reverse().find((m) => m.role === 'user')?.content || '';
+        const lastUser = [...recentMessages].reverse().find((m) => m.role === 'user');
+        lastUserText = lastUser?.content?.trim() || (lastUser?.attachments?.length ? '[图片]' : '');
         memoryBlock = this.memoryService.buildInjection(sessionId, lastUserText, { touch: !run.delegation }).block;
       } catch {
         memoryBlock = '';

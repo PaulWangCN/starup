@@ -26,6 +26,7 @@ import { Badge, Button, EmptyState, ErrorBanner, IconButton, Select, Spinner } f
 import { FsPicker } from '../components/FsPicker';
 import { CleanupDialog, type CleanupTarget } from '../components/git/GitDialogs';
 import { AssistantPanel } from '../components/settings/AssistantPanel';
+import { SpeechPanel } from '../components/settings/SpeechPanel';
 import { UtilityModelPanel } from '../components/settings/UtilityModelPanel';
 import { useTheme } from '../hooks/useTheme';
 import { copyText } from '../lib/clipboard';
@@ -804,6 +805,9 @@ export function SettingsPage() {
               </div>
             )}
           </section>
+
+          {/* ---------- 语音输入（浏览器听写 / OpenAI 兼容服务端转写） ---------- */}
+          <SpeechPanel />
         </div>
       ) : null}
 

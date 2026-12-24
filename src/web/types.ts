@@ -496,6 +496,38 @@ export interface UiMessage {
   stopped?: boolean;
   isError?: boolean;
   toolCalls?: UiToolCall[];
+  /** 已持久化的用户上传附件（仅元数据；原始文件通过 /api/chat/attachments/:id 读取）。 */
+  attachments?: UiAttachment[];
+}
+
+export interface UiAttachment {
+  id: string;
+  kind: 'image';
+  mime: string;
+  name: string;
+  size: number;
+  createdAt: number;
+}
+
+/** 已落盘附件的完整记录（内部使用，不直接返回给前端）。 */
+export interface StoredAttachment extends UiAttachment {
+  sessionId: string;
+  messageId: string | null;
+  fileName: string;
+}
+
+export type SpeechProvider = 'browser' | 'openai-compatible';
+
+export interface SpeechConfigView {
+  provider: SpeechProvider;
+  baseUrl: string;
+  model: string;
+  language: string;
+  hasApiKey: boolean;
+  apiKeyMasked: string;
+  configured: boolean;
+  serverMaxBytes: number;
+  serverTimeoutMs: number;
 }
 
 export interface LiveToolCall {

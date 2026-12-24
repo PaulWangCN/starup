@@ -3,7 +3,7 @@
  * 使用 Fork Agent（spawnSubAgent）生成结构化摘要
  */
 
-import { ConversationMessage, Session, LLMConfig } from '../../types';
+import { ConversationMessage, Session, LLMConfig, messageContentText } from '../../types';
 import { SessionManager } from '../session/SessionManager';
 import { LLMService } from '../llm/LLMService';
 import { estimateMessagesTokens, roughTokenCountEstimation } from './tokens';
@@ -26,7 +26,7 @@ function formatMessagesForCompact(messages: ConversationMessage[]): string {
   return messages
     .map((m) => {
       const prefix = m.role.toUpperCase();
-      let body = m.content;
+      let body = messageContentText(m.content);
       if (m.tool_calls) {
         body += '\n[tool_calls: ' + m.tool_calls.map((tc) => `${tc.function.name}(${tc.id})`).join(', ') + ']';
       }
@@ -41,7 +41,7 @@ function formatMessagesForCompact(messages: ConversationMessage[]): string {
 function stripImagesFromMessages(messages: ConversationMessage[]): ConversationMessage[] {
   return messages.map((m) => ({
     ...m,
-    content: m.content.replace(/!\[.*?\]\(.*?\)/g, '[image]'),
+    content: messageContentText(m.content).replace(/!\[.*?\]\(.*?\)/g, '[image]'),
   }));
 }
 
@@ -170,7 +170,10 @@ export async function compactConversation(
   let normalized = normalizeMessagesForAPI(stripImagesFromMessages(messages));
 
   // 动态选择压缩策略
-  const { prompt: selectedPrompt, mode, analysis } = selectCompactPrompt(normalized, options?.forceMode);
+  const { prompt: selectedPrompt, mode, analysis } = selectCompactPrompt(
+    normalized.map((m) => ({ role: m.role, content: messageContentText(m.content) })),
+    options?.forceMode
+  );
   
   // 通知调用方分析结果（用于日志记录）
   options?.onAnalysis?.(analysis);

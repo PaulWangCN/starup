@@ -6,6 +6,7 @@ import {
   Agent,
   ApprovalRequest,
   ApprovalStatus,
+  BadRequestError,
   Board,
   BoardStage,
   McpServerRow,
@@ -18,6 +19,7 @@ import {
   ProviderRecord,
   SessionKind,
   SessionRow,
+  StoredAttachment,
   SkillScope,
   StepStatus,
   TaskArtifact,
@@ -41,6 +43,7 @@ import {
   TaskStatus,
   UiMessage,
   UiToolCall,
+  UiAttachment,
   WorkflowRunKind,
   UsageRecord,
   WebProviderKind,
@@ -48,6 +51,7 @@ import {
   WorktreeRecord,
 } from './types';
 import type { BrowserEvidence } from './browserEvidence';
+import { removeSessionAttachmentDir } from './chatMedia';
 
 export interface StoredSessionContext {
   sessionId: string;
@@ -81,6 +85,7 @@ export interface MessageInput {
   stopped?: boolean;
   isError?: boolean;
   toolCalls?: UiToolCall[];
+  attachmentIds?: string[];
 }
 
 export interface StoredAcceptanceReport {
@@ -289,6 +294,20 @@ export class WebStore {
         position INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, position);
+      CREATE TABLE IF NOT EXISTS message_attachments (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        message_id TEXT,
+        position INTEGER NOT NULL DEFAULT 0,
+        kind TEXT NOT NULL DEFAULT 'image',
+        mime TEXT NOT NULL,
+        name TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        file_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_attachments_session ON message_attachments(session_id);
+      CREATE INDEX IF NOT EXISTS idx_attachments_message ON message_attachments(message_id);
       CREATE TABLE IF NOT EXISTS task_status_history (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         session_id TEXT NOT NULL,
@@ -628,6 +647,8 @@ export class WebStore {
         console.error('[web] 2.1 默认流程迁移失败:', err);
       }
     }
+    // 兼容早期开发库：position 用于保持一条消息内图片的发送顺序。
+    this.ensureColumn('message_attachments', 'position', 'INTEGER NOT NULL DEFAULT 0');
   }
 
   private ensureColumn(table: string, column: string, ddl: string): void {
@@ -1283,12 +1304,15 @@ export class WebStore {
   }
 
   deleteSession(id: string): void {
+    const removedSessionIds: string[] = [id];
     const tx = this.db.transaction(() => {
       const isTask = this.getSessionRow(id)?.kind === 'task';
       // 任务被删除时，其计划步骤的隐藏执行会话一并清理。
       if (isTask) {
         const children = this.db.prepare('SELECT id FROM sessions WHERE parent_task_id = ?').all(id) as Array<{ id: string }>;
         for (const c of children) {
+          removedSessionIds.push(c.id);
+          this.db.prepare('DELETE FROM message_attachments WHERE session_id = ?').run(c.id);
           this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(c.id);
           this.db.prepare('DELETE FROM task_status_history WHERE session_id = ?').run(c.id);
           this.db.prepare('DELETE FROM session_contexts WHERE session_id = ?').run(c.id);
@@ -1307,6 +1331,7 @@ export class WebStore {
         this.db.prepare('DELETE FROM browser_evidence WHERE task_id = ?').run(id);
         this.db.prepare('DELETE FROM acceptance_reports WHERE task_id = ?').run(id);
       }
+      this.db.prepare('DELETE FROM message_attachments WHERE session_id = ?').run(id);
       this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(id);
       this.db.prepare('DELETE FROM task_status_history WHERE session_id = ?').run(id);
       this.db.prepare('DELETE FROM session_contexts WHERE session_id = ?').run(id);
@@ -1316,10 +1341,29 @@ export class WebStore {
       this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
     });
     tx();
+    for (const sessionId of removedSessionIds) removeSessionAttachmentDir(this.dataDir, sessionId);
   }
 
   // ------------------------------------------------------------------ messages
-  private messageRow(row: StoredMessageRow): UiMessage {
+  private attachmentRow(row: any): StoredAttachment {
+    return {
+      id: row.id,
+      sessionId: row.session_id,
+      messageId: row.message_id ?? null,
+      kind: row.kind === 'image' ? 'image' : 'image',
+      mime: row.mime,
+      name: row.name,
+      size: Number(row.size),
+      fileName: row.file_name,
+      createdAt: Number(row.created_at),
+    };
+  }
+
+  private publicAttachments(records: StoredAttachment[]): UiAttachment[] {
+    return records.map((r) => ({ id: r.id, kind: r.kind, mime: r.mime, name: r.name, size: r.size, createdAt: r.createdAt }));
+  }
+
+  private messageRow(row: StoredMessageRow, attachments: StoredAttachment[] = []): UiMessage {
     const msg: UiMessage = {
       id: row.id,
       role: row.role,
@@ -1334,7 +1378,52 @@ export class WebStore {
       const calls = parseJson<UiToolCall[] | null>(row.tool_calls, null);
       if (calls && calls.length > 0) msg.toolCalls = calls;
     }
+    if (attachments.length > 0) msg.attachments = this.publicAttachments(attachments);
     return msg;
+  }
+
+  // ------------------------------------------------------------------ message attachments
+  insertAttachment(input: StoredAttachment): StoredAttachment {
+    this.db
+      .prepare(
+        `INSERT INTO message_attachments (id, session_id, message_id, kind, mime, name, size, file_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        input.id,
+        input.sessionId,
+        input.messageId ?? null,
+        input.kind,
+        input.mime,
+        input.name,
+        input.size,
+        input.fileName,
+        input.createdAt
+      );
+    return input;
+  }
+
+  getAttachmentRecord(id: string): StoredAttachment | null {
+    const row = this.db.prepare('SELECT * FROM message_attachments WHERE id = ?').get(id) as any;
+    return row ? this.attachmentRow(row) : null;
+  }
+
+  listAttachmentsBySession(sessionId: string): StoredAttachment[] {
+    const rows = this.db
+      .prepare('SELECT * FROM message_attachments WHERE session_id = ? ORDER BY created_at ASC, id ASC')
+      .all(sessionId) as any[];
+    return rows.map((r) => this.attachmentRow(r));
+  }
+
+  listUnboundAttachmentsBefore(cutoff: number): StoredAttachment[] {
+    const rows = this.db
+      .prepare('SELECT * FROM message_attachments WHERE message_id IS NULL AND created_at < ? ORDER BY created_at ASC')
+      .all(cutoff) as any[];
+    return rows.map((r) => this.attachmentRow(r));
+  }
+
+  deleteAttachmentRecord(id: string): void {
+    this.db.prepare('DELETE FROM message_attachments WHERE id = ?').run(id);
   }
 
   addMessage(sessionId: string, input: MessageInput): UiMessage {
@@ -1362,6 +1451,13 @@ export class WebStore {
           input.isError ? 1 : 0,
           row.p + 1
         );
+      const attachmentIds = input.attachmentIds || [];
+      for (let position = 0; position < attachmentIds.length; position++) {
+        const bound = this.db
+          .prepare('UPDATE message_attachments SET message_id = ?, position = ? WHERE id = ? AND session_id = ? AND message_id IS NULL')
+          .run(id, position, attachmentIds[position], sessionId);
+        if (bound.changes !== 1) throw new BadRequestError('附件不可用或已绑定其它消息');
+      }
       this.db.prepare('UPDATE sessions SET last_message_at = ?, updated_at = ? WHERE id = ?').run(now, now, sessionId);
     });
     tx();
@@ -1370,18 +1466,47 @@ export class WebStore {
 
   getMessage(id: string): UiMessage | null {
     const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as StoredMessageRow | undefined;
-    return row ? this.messageRow(row) : null;
+    if (!row) return null;
+    const attachmentRows = this.db
+      .prepare('SELECT * FROM message_attachments WHERE message_id = ? ORDER BY position ASC, created_at ASC, id ASC')
+      .all(id) as any[];
+    return this.messageRow(row, attachmentRows.map((r) => this.attachmentRow(r)));
   }
 
   listMessages(sessionId: string): UiMessage[] {
     const rows = this.db
       .prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY position ASC')
       .all(sessionId) as StoredMessageRow[];
-    return rows.map((r) => this.messageRow(r));
+    if (!rows.length) return [];
+    const attachmentRows = this.db
+      .prepare('SELECT * FROM message_attachments WHERE session_id = ? AND message_id IS NOT NULL ORDER BY position ASC, created_at ASC, id ASC')
+      .all(sessionId) as any[];
+    const byMessage = new Map<string, StoredAttachment[]>();
+    for (const raw of attachmentRows) {
+      const rec = this.attachmentRow(raw);
+      if (!rec.messageId) continue;
+      const list = byMessage.get(rec.messageId) || [];
+      list.push(rec);
+      byMessage.set(rec.messageId, list);
+    }
+    return rows.map((r) => this.messageRow(r, byMessage.get(r.id) || []));
   }
 
   deleteMessage(sessionId: string, messageId: string): void {
+    const atts = this.db.prepare('SELECT file_name FROM message_attachments WHERE message_id = ?').all(messageId) as Array<{ file_name: string }>;
+    this.db.prepare('DELETE FROM message_attachments WHERE message_id = ?').run(messageId);
     this.db.prepare('DELETE FROM messages WHERE session_id = ? AND id = ?').run(sessionId, messageId);
+    if (atts.length) {
+      const root = path.resolve(this.dataDir, 'chat-attachments');
+      for (const a of atts) {
+        try {
+          const abs = path.resolve(root, a.file_name);
+          if (abs.startsWith(root + path.sep)) fs.rmSync(abs, { force: true });
+        } catch {
+          /* ignore */
+        }
+      }
+    }
   }
 
   // ------------------------------------------------------------------ tasks

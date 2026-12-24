@@ -118,6 +118,96 @@ function pickDeltaText(value: any): string {
   return '';
 }
 
+/** 解析 data:image/...;base64,... 为协议所需的裸 base64 与 MIME；非法/远程 URL 返回 null。 */
+function parseImageDataUrl(url: string): { mimeType: string; data: string } | null {
+  if (typeof url !== 'string') return null;
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(url);
+  if (!match) return null;
+  const data = match[2].replace(/\s+/g, '');
+  if (!data) return null;
+  return { mimeType: match[1].toLowerCase(), data };
+}
+
+export function contentTextOnly(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return content == null ? '' : String(content);
+  return content
+    .map((p: any) => (p?.type === 'text' ? String(p.text ?? '') : ''))
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** OpenAI 兼容 content：普通消息保持字符串；仅 user 的图文内容转成 content parts。 */
+export function openAIContent(content: unknown, role: string): any {
+  if (!Array.isArray(content)) return content == null ? '' : content;
+  if (role !== 'user') return contentTextOnly(content);
+  const parts: any[] = [];
+  for (const p of content as any[]) {
+    if (p?.type === 'text') {
+      if (p.text) parts.push({ type: 'text', text: String(p.text) });
+    } else if (p?.type === 'image_url' && p.image_url?.url) {
+      const url = String(p.image_url.url);
+      if (parseImageDataUrl(url) || /^https?:\/\//i.test(url)) {
+        parts.push({ type: 'image_url', image_url: { url, detail: 'auto' } });
+      }
+    }
+  }
+  return parts.length ? parts : '';
+}
+
+/** Anthropic user blocks：图片必须走 base64 source（data URL 解析成 media_type + data）。 */
+export function anthropicUserBlocks(content: unknown): any[] {
+  if (!Array.isArray(content)) {
+    const text = typeof content === 'string' ? content : contentTextOnly(content);
+    return text ? [{ type: 'text', text }] : [];
+  }
+  const blocks: any[] = [];
+  for (const p of content as any[]) {
+    if (p?.type === 'text' && p.text) {
+      blocks.push({ type: 'text', text: String(p.text) });
+    } else if (p?.type === 'image_url' && p.image_url?.url) {
+      const url = String(p.image_url.url);
+      const parsed = parseImageDataUrl(url);
+      if (parsed) {
+        blocks.push({ type: 'image', source: { type: 'base64', media_type: parsed.mimeType, data: parsed.data } });
+      } else if (/^https?:\/\//i.test(url)) {
+        blocks.push({ type: 'image', source: { type: 'url', url } });
+      }
+    }
+  }
+  return blocks;
+}
+
+/** Gemini 的 parts：图片是 inlineData {mimeType, data}，不是 OpenAI 的 image_url。 */
+export function geminiContentParts(content: unknown): any[] {
+  if (!Array.isArray(content)) {
+    const text = typeof content === 'string' ? content : contentTextOnly(content);
+    return text ? [{ text }] : [];
+  }
+  const parts: any[] = [];
+  for (const p of content as any[]) {
+    if (p?.type === 'text' && p.text) parts.push({ text: String(p.text) });
+    else if (p?.type === 'image_url' && p.image_url?.url) {
+      const parsed = parseImageDataUrl(String(p.image_url.url));
+      if (parsed) parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
+    }
+  }
+  return parts;
+}
+
+/** Ollama /api/chat：content 是文字字符串，图片放同级 images 数组且不带 data: 前缀。 */
+export function ollamaImages(content: unknown): string[] {
+  if (!Array.isArray(content)) return [];
+  const images: string[] = [];
+  for (const p of content as any[]) {
+    if (p?.type === 'image_url' && p.image_url?.url) {
+      const parsed = parseImageDataUrl(String(p.image_url.url));
+      if (parsed) images.push(parsed.data);
+    }
+  }
+  return images;
+}
+
 function parseArgs(raw: unknown): Record<string, any> {
   if (raw && typeof raw === 'object') return raw as Record<string, any>;
   if (typeof raw !== 'string' || !raw.trim()) return {};
@@ -244,7 +334,7 @@ export class LLMService {
     const payload: Record<string, any> = {
       model: cfg.model,
       messages: (messages as CompatMessage[]).map((m) => {
-        const out: Record<string, any> = { role: m.role, content: m.content ?? '' };
+        const out: Record<string, any> = { role: m.role, content: openAIContent(m.content, m.role) };
         if (m.tool_calls && m.tool_calls.length > 0) {
           out.tool_calls = m.tool_calls.map((tc: any) => ({
             id: tc.id,
@@ -255,7 +345,6 @@ export class LLMService {
         if (m.tool_call_id) out.tool_call_id = m.tool_call_id;
         if (m.name) out.name = m.name;
         if (m.role === 'assistant' && m.reasoning_content) out.reasoning_content = m.reasoning_content;
-        if (typeof out.content !== 'string') out.content = out.content == null ? '' : Array.isArray(out.content) ? out.content : String(out.content);
         // DeepSeek 等思考模型在工具调用轮次后要求 assistant.content 至少为空串，保留现状
         return out;
       }),
@@ -292,7 +381,7 @@ export class LLMService {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         Accept: stream ? 'text/event-stream' : 'application/json',
-        'User-Agent': 'StarUp/2.9.0',
+        'User-Agent': 'StarUp/3.0.0',
       };
       if (cfg.apiKey) {
         if (cfg.provider === 'azure' || cfg.provider === 'azure-openai' || cfg.provider === 'azure-ai-foundry') headers['api-key'] = cfg.apiKey;
@@ -490,8 +579,8 @@ export class LLMService {
         pushMessage('assistant', blocks.length ? blocks : [{ type: 'text', text: '（继续）' }]);
         continue;
       }
-      const text = typeof raw.content === 'string' ? raw.content : pickDeltaText(raw.content);
-      pushMessage('user', text ? [{ type: 'text', text }] : [{ type: 'text', text: '（空消息）' }]);
+      const blocks = anthropicUserBlocks(raw.content);
+      pushMessage('user', blocks.length ? blocks : [{ type: 'text', text: '（空消息）' }]);
     }
     const payload: Record<string, any> = { model: cfg.model, max_tokens: maxTokens, messages: out };
     if (systemParts.length) payload.system = systemParts.join('\n\n');
@@ -518,7 +607,7 @@ export class LLMService {
       'Content-Type': 'application/json',
       Accept: stream ? 'text/event-stream' : 'application/json',
       'anthropic-version': '2023-06-01',
-      'user-agent': 'StarUp/2.9.0',
+      'user-agent': 'StarUp/3.0.0',
     };
     if (cfg.apiKey) {
       headers['x-api-key'] = cfg.apiKey;
@@ -651,7 +740,7 @@ export class LLMService {
     const root = (cfg.baseUrl || 'https://generativelanguage.googleapis.com/v1beta').trim().replace(/\/+$/, '');
     const method = stream ? 'streamGenerateContent' : 'generateContent';
     const url = `${root}/models/${encodeURIComponent(model)}:${method}${stream ? '?alt=sse' : ''}`;
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'User-Agent': 'StarUp/2.9.0' };
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'User-Agent': 'StarUp/3.0.0' };
     if (cfg.apiKey) {
       if (/generativelanguage\.googleapis\.com/i.test(root)) headers['x-goog-api-key'] = cfg.apiKey;
       else headers.Authorization = `Bearer ${cfg.apiKey}`;
@@ -692,8 +781,8 @@ export class LLMService {
         push('model', parts.length ? parts : [{ text: '（继续）' }]);
         continue;
       }
-      const text = typeof raw.content === 'string' ? raw.content : pickDeltaText(raw.content);
-      push('user', [{ text: text || '（空消息）' }]);
+      const parts = geminiContentParts(raw.content);
+      push('user', parts.length ? parts : [{ text: '（空消息）' }]);
     }
     const isGemma = /gemma/i.test(cfg.model);
     const payload: Record<string, any> = {
@@ -848,7 +937,14 @@ export class LLMService {
       if (m.role === 'tool') {
         return { role: 'tool', content: m.content ?? '', ...(m.tool_call_id ? { tool_name: nameById.get(m.tool_call_id) || m.tool_call_id } : {}) };
       }
-      const out: any = { role: m.role, content: m.content ?? '' };
+      const out: any = {
+        role: m.role,
+        content: Array.isArray(m.content) ? contentTextOnly(m.content) : m.content ?? '',
+      };
+      if (m.role === 'user') {
+        const images = ollamaImages(m.content);
+        if (images.length) out.images = images;
+      }
       if (m.role === 'assistant' && m.tool_calls?.length) {
         out.tool_calls = m.tool_calls.map((tc: any) => {
           if (tc.id) nameById.set(tc.id, tc.function?.name || '');

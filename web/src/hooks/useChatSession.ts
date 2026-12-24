@@ -20,7 +20,7 @@ export interface ChatSessionApi {
   /** 重新拉取快照并重连 SSE（Git 操作后、重试后使用） */
   refresh: () => void;
   applySession: (session: Session) => void;
-  send: (content: string) => Promise<void>;
+  send: (content: string, attachmentIds?: string[]) => Promise<void>;
   stop: () => Promise<void>;
   retry: (errorMessageId?: string, runId?: string | null) => Promise<void>;
 }
@@ -389,11 +389,11 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
   }, []);
 
   const send = useCallback(
-    async (content: string) => {
+    async (content: string, attachmentIds?: string[]) => {
       if (!sessionId) return;
       setSending(true);
       try {
-        const res = await api.sendMessage(sessionId, content);
+        const res = await api.sendMessage(sessionId, content, attachmentIds);
         setMessages((prev) => upsertMessage(prev, res.message));
         setRunning(true);
         runningRef.current = true;

@@ -35,6 +35,20 @@ export interface ChatPanelProps {
   onGoModels?: () => void;
 }
 
+/** 把待发送图片读成 data URL，随后由上传接口换取附件 ID。 */
+function readImageAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('图片读取失败'));
+    };
+    reader.onerror = () => reject(new Error('图片读取失败'));
+    reader.onabort = () => reject(new Error('图片读取已取消'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function ChatPanel({
   sessionId,
   mode = 'page',
@@ -161,8 +175,8 @@ export function ChatPanel({
   };
 
   // ---------------- 发送 / 停止 / 重试 ----------------
-  const handleSend = async (content: string): Promise<boolean> => {
-    if (!sessionId) return false;
+  const handleSend = async (content: string, images: File[] = []): Promise<boolean> => {
+    if (!sessionId || hook.sending) return false;
     if (session && session.model === null) {
       toast.error('尚未配置可用模型，请先前往「模型」页配置');
       return false;
@@ -170,10 +184,17 @@ export function ChatPanel({
     autoFollowRef.current = true;
     setShowJump(false);
     try {
-      await hook.send(content);
+      const attachmentIds: string[] = [];
+      for (const file of images) {
+        const dataUrl = await readImageAsDataUrl(file);
+        const res = await api.uploadAttachment(sessionId, dataUrl, file.name || undefined);
+        if (!res.attachment?.id) throw new Error('服务端未返回附件 ID');
+        attachmentIds.push(res.attachment.id);
+      }
+      await hook.send(content, attachmentIds.length > 0 ? attachmentIds : undefined);
       return true;
     } catch (e) {
-      toast.error(errMsg(e, '发送失败'));
+      toast.error(errMsg(e, images.length > 0 ? '图片上传或发送失败，请重试' : '发送失败'));
       return false;
     }
   };
