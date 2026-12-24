@@ -4,6 +4,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { randomUUID } from 'crypto';
 import { WebStore } from './store';
 import { BadRequestError, ConflictError, HttpError, NotFoundError } from './types';
 import {
@@ -109,6 +110,30 @@ function packageVersion(): string {
   }
 }
 
+/** 4.0 改动页行内批注：统一校验并裁剪请求体。 */
+function parseReviewCommentBody(body: any): {
+  filePath: string;
+  lineNo: number;
+  side: 'new' | 'old' | 'context';
+  lineText: string;
+  body: string;
+} {
+  const filePath = typeof body?.filePath === 'string' ? body.filePath.trim().replace(/\\/g, '/') : '';
+  if (!filePath) throw new BadRequestError('filePath 不能为空');
+  if (filePath.length > 500) throw new BadRequestError('filePath 过长（最多 500 字）');
+  const lineNo = typeof body?.lineNo === 'number' ? body.lineNo : Number(body?.lineNo);
+  if (!Number.isInteger(lineNo) || lineNo < 1) throw new BadRequestError('lineNo 必须是从 1 开始的行号');
+  if (body?.side !== undefined && !['new', 'old', 'context'].includes(body.side)) {
+    throw new BadRequestError('side 只能是 new / old / context');
+  }
+  const side = (body?.side ?? 'new') as 'new' | 'old' | 'context';
+  const lineText = (typeof body?.lineText === 'string' ? body.lineText.trim() : '').slice(0, 500);
+  const commentBody = typeof body?.body === 'string' ? body.body.trim() : '';
+  if (!commentBody) throw new BadRequestError('批注内容不能为空');
+  if (commentBody.length > 2000) throw new BadRequestError('单条批注最多 2000 字');
+  return { filePath, lineNo, side, lineText, body: commentBody };
+}
+
 export function createWebApp(
   store: WebStore,
   mcp: McpManager,
@@ -122,6 +147,8 @@ export function createWebApp(
   if (!opts.orchestrator) orchestrator.recoverInterrupted();
   // 2.6：上一个进程遗留的 pending 审批不会再有人处理，启动时统一标记过期。
   store.expireStaleApprovals();
+  // 4.0：同理，上一个进程遗留的 pending 提问标记取消，收件箱不再显示无法回答的问题。
+  store.expireStaleQuestions();
   const memorySvc = new WebMemoryService(store);
   const usageSvc = new UsageService(store);
   const speechSvc = new SpeechService(store);
@@ -1193,6 +1220,109 @@ export function createWebApp(
       const after = Number.isFinite(afterNum) && afterNum > 0 ? afterNum : 0;
       const events = listTaskEventsWithProjection(store, req.params.id, after);
       res.json({ taskId: req.params.id, events });
+    })
+  );
+
+  // ------------------------------------------------------------ 4.0 Agent 结构化提问（ask_user）
+  app.get(
+    '/api/questions',
+    h((req: any, res: any) => {
+      const statusRaw = typeof req.query.status === 'string' ? req.query.status : '';
+      if (statusRaw && !['pending', 'answered', 'cancelled'].includes(statusRaw)) {
+        throw new BadRequestError('status 只能是 pending / answered / cancelled');
+      }
+      const taskId = typeof req.query.taskId === 'string' && req.query.taskId ? req.query.taskId : undefined;
+      const sessionId = typeof req.query.sessionId === 'string' && req.query.sessionId ? req.query.sessionId : undefined;
+      const limitRaw = Number(req.query.limit);
+      const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(500, Math.trunc(limitRaw)) : 100;
+      const questions = store.listQuestions({
+        status: (statusRaw || undefined) as 'pending' | 'answered' | 'cancelled' | undefined,
+        taskId,
+        sessionId,
+        limit,
+      });
+      res.json({ questions });
+    })
+  );
+
+  app.post(
+    '/api/questions/:id/answer',
+    h(async (req: any, res: any) => {
+      const question = await runner.answerQuestion(req.params.id, req.body || {});
+      broadcast('sessions', question.sessionId);
+      if (question.taskId) broadcast('tasks', question.taskId);
+      res.json({ question });
+    })
+  );
+
+  app.post(
+    '/api/questions/:id/cancel',
+    h(async (req: any, res: any) => {
+      const question = await runner.cancelQuestion(req.params.id);
+      broadcast('sessions', question.sessionId);
+      if (question.taskId) broadcast('tasks', question.taskId);
+      res.json({ question });
+    })
+  );
+
+  // ------------------------------------------------------------ 4.0 改动页 Diff 行内批注
+  app.get(
+    '/api/tasks/:id/review-comments',
+    h((req: any, res: any) => {
+      const row = store.getSessionRow(req.params.id);
+      if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
+      const statusRaw = typeof req.query.status === 'string' ? req.query.status : '';
+      if (statusRaw && statusRaw !== 'open' && statusRaw !== 'sent') {
+        throw new BadRequestError('status 只能是 open / sent');
+      }
+      const comments = store.listReviewComments(req.params.id, statusRaw || undefined);
+      res.json({ comments });
+    })
+  );
+
+  app.post(
+    '/api/tasks/:id/review-comments',
+    h((req: any, res: any) => {
+      const row = store.getSessionRow(req.params.id);
+      if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
+      const input = parseReviewCommentBody(req.body || {});
+      const comment = {
+        id: `rc-${randomUUID()}`,
+        taskId: req.params.id,
+        ...input,
+        status: 'open' as const,
+        createdAt: Date.now(),
+        sentAt: null,
+      };
+      store.insertReviewComment(comment);
+      broadcast('tasks', req.params.id);
+      res.status(201).json({ comment });
+    })
+  );
+
+  app.delete(
+    '/api/tasks/:id/review-comments/:commentId',
+    h((req: any, res: any) => {
+      const comment = store.getReviewComment(req.params.commentId);
+      if (!comment || comment.taskId !== req.params.id) throw new NotFoundError('批注不存在');
+      if (comment.status !== 'open') throw new ConflictError('已发送给 Agent 的批注不能删除');
+      if (!store.deleteReviewComment(req.params.id, req.params.commentId)) throw new NotFoundError('批注不存在');
+      broadcast('tasks', req.params.id);
+      res.json({ ok: true });
+    })
+  );
+
+  app.post(
+    '/api/tasks/:id/review-comments/send',
+    h((req: any, res: any) => {
+      const raw = req.body?.ids;
+      if (raw !== undefined && (!Array.isArray(raw) || raw.some((x: any) => typeof x !== 'string'))) {
+        throw new BadRequestError('ids 必须是批注 id 字符串数组');
+      }
+      const result = orchestrator.addReviewComments(req.params.id, raw as string[] | undefined);
+      broadcast('tasks', req.params.id);
+      broadcast('sessions', req.params.id);
+      res.json(result);
     })
   );
 

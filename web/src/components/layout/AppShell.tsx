@@ -55,6 +55,7 @@ export interface AppShellProps {
 export function AppShell({ routeName, children }: AppShellProps) {
   const { theme, toggleTheme } = useTheme();
   const [inboxCount, setInboxCount] = useState(0);
+  const [version, setVersion] = useState('');
 
   const loadInbox = async () => {
     try {
@@ -67,6 +68,11 @@ export function AppShell({ routeName, children }: AppShellProps) {
 
   useEffect(() => {
     void loadInbox();
+    // 版本号由后端统一提供，避免侧栏硬编码在发版后过时
+    void api
+      .getSettings()
+      .then((info) => setVersion(info.version || ''))
+      .catch(() => undefined);
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'hidden') void loadInbox();
     }, 8000);
@@ -79,13 +85,13 @@ export function AppShell({ routeName, children }: AppShellProps) {
   return (
     <div className="app-shell">
       <aside className="app-sidebar" aria-label="主导航">
-        <button type="button" className="brand" onClick={() => navigate('/chat')} title="StarUp 3.0">
+        <button type="button" className="brand" onClick={() => navigate('/chat')} title={`StarUp${version ? ` ${version}` : ''}`}>
           <span className="brand-mark" aria-hidden="true">
             <Sparkles size={17} strokeWidth={2.2} />
           </span>
           <span className="brand-text">
             <span className="brand-name">StarUp</span>
-            <span className="brand-sub">3.0 · CONSOLE</span>
+            <span className="brand-sub">{version ? `v${version} · CONSOLE` : 'CONSOLE'}</span>
           </span>
         </button>
 
@@ -122,7 +128,7 @@ export function AppShell({ routeName, children }: AppShellProps) {
             <span className="local-dot" aria-hidden="true" />
             <span>本机单用户</span>
             <span className="meta-sep">·</span>
-            <span className="mono">v3.0</span>
+            <span className="mono">{version ? `v${version}` : '—'}</span>
           </div>
         </div>
       </aside>

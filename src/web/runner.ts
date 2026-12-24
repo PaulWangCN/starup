@@ -12,6 +12,7 @@ import { randomUUID } from 'crypto';
 import { WebStore } from './store';
 import {
   Agent,
+  AgentQuestion,
   ApprovalDecision,
   ApprovalRequest,
   Board,
@@ -391,6 +392,40 @@ function parseBudgetFields(
   return out;
 }
 
+export interface AskUserInput {
+  title: string;
+  detail: string;
+  options: string[];
+  allowMultiple: boolean;
+  allowFreeText: boolean;
+}
+
+/** 校验并裁剪 ask_user 参数；标题为空、或既无选项又不允许自由输入时返回可读错误让模型修正。 */
+export function parseAskUserArgs(args: any): { ok: true; value: AskUserInput } | { ok: false; error: string } {
+  const rawTitle = typeof args?.title === 'string' ? args.title.trim() : '';
+  if (!rawTitle) return { ok: false, error: 'ask_user 缺少必填的 title（一句话问题标题）' };
+  const title = rawTitle.slice(0, 120);
+  const detail = typeof args?.detail === 'string' ? args.detail.trim().slice(0, 2000) : '';
+  const seen = new Set<string>();
+  const options: string[] = [];
+  if (Array.isArray(args?.options)) {
+    for (const item of args.options) {
+      if (typeof item !== 'string') continue;
+      const opt = item.trim().slice(0, 120);
+      if (!opt || seen.has(opt)) continue;
+      seen.add(opt);
+      options.push(opt);
+      if (options.length >= 6) break;
+    }
+  }
+  const allowMultiple = args?.allowMultiple === true;
+  const allowFreeText = args?.allowFreeText !== false;
+  if (options.length === 0 && !allowFreeText) {
+    return { ok: false, error: 'ask_user 至少需要提供一个可选答案选项，或允许用户自由输入（allowFreeText=true）' };
+  }
+  return { ok: true, value: { title, detail, options, allowMultiple, allowFreeText } };
+}
+
 export class WebRunner {
   private store: WebStore;
   private mcp: McpManager;
@@ -411,6 +446,11 @@ export class WebRunner {
   private approvalWaiters = new Map<
     string,
     { approvalId: string; sessionId: string; runId: string | null; resolve: (decision: ApprovalDecision, note: string) => void }
+  >();
+  /** 正在等待用户回答的 ask_user 调用（问题已持久化，回答后原地恢复本轮运行）。 */
+  private questionWaiters = new Map<
+    string,
+    { questionId: string; sessionId: string; resolve: (answer: string | null) => void }
   >();
 
   /** 任务编排器注入的钩子；未注入时任务对话仍可正常使用，但不暴露编排工具。 */
@@ -507,6 +547,215 @@ export class WebRunner {
     this.invalidate('sessions', approval.sessionId);
     if (approval.taskId) this.invalidate('tasks', approval.taskId);
     return updated;
+  }
+
+  // ---------------------------------------------------------------- 4.0 结构化提问（ask_user）
+
+  /** 把已回答的问题整理成工具结果，让 Agent 明确知道用户选了哪些方案以及如何继续。 */
+  private formatQuestionAnswer(question: AgentQuestion, selected: string[], text: string): string {
+    const lines: string[] = [`用户回答了你提出的问题「${question.title}」：`];
+    if (selected.length > 0) {
+      lines.push(question.allowMultiple ? '选择的选项：' : '选择的选项：');
+      for (const item of selected) lines.push(`- ${item}`);
+    }
+    if (text) {
+      if (selected.length > 0) lines.push('', '用户的补充说明：', text);
+      else lines.push('用户的自定义回答：', text);
+    }
+    lines.push('', '请根据用户的回答继续当前任务，不要重复发起同一个问题；如果回答否定了关键前提，先说明影响再调整方案。');
+    return lines.join('\n');
+  }
+
+  /** 用户在任务页 / 对话页 / 收件箱回答问题：持久化答案并唤醒挂起的运行。 */
+  async answerQuestion(id: string, body: any): Promise<AgentQuestion> {
+    const question = this.store.getQuestion(id);
+    if (!question) throw new NotFoundError('问题不存在');
+    if (question.status !== 'pending') throw new ConflictError('该问题已回答、已取消或已过期');
+    if (body?.selected !== undefined && !Array.isArray(body.selected)) {
+      throw new BadRequestError('selected 必须是选项字符串数组');
+    }
+    const rawSelected = Array.isArray(body?.selected) ? body.selected : [];
+    const selected: string[] = [];
+    for (const raw of rawSelected) {
+      if (typeof raw !== 'string') throw new BadRequestError('selected 只能包含字符串');
+      const value = raw.trim();
+      if (!value) continue;
+      if (!question.options.includes(value)) throw new BadRequestError(`选项不在本题的可选答案中：${value.slice(0, 60)}`);
+      if (!selected.includes(value)) selected.push(value);
+    }
+    if (!question.allowMultiple && selected.length > 1) throw new BadRequestError('该问题只允许单选');
+    if (selected.length > 0 && question.options.length === 0) throw new BadRequestError('该问题没有可选项，请直接填写回答');
+    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    if (text.length > 4000) throw new BadRequestError('补充回答过长（最多 4000 字）');
+    if (text && !question.allowFreeText) throw new BadRequestError('该问题不允许自由输入，请选择给定选项');
+    if (selected.length === 0 && !text) throw new BadRequestError('请选择一个选项或填写回答');
+
+    const waiter = this.questionWaiters.get(id);
+    if (!waiter) {
+      // 挂起的运行已经结束（或服务重启）：不能再让问题停留在收件箱里。
+      this.store.answerQuestion(id, { status: 'cancelled', answerText: '运行已结束，问题已失效', answeredAt: Date.now() });
+      this.invalidate('sessions', question.sessionId);
+      if (question.taskId) this.invalidate('tasks', question.taskId);
+      throw new ConflictError('该问题对应的运行已结束，无法回答');
+    }
+    const now = Date.now();
+    const updated = this.store.answerQuestion(id, {
+      status: 'answered',
+      selected,
+      answerText: text,
+      answeredAt: now,
+    }) as AgentQuestion;
+    this.questionWaiters.delete(id);
+    const answer = this.formatQuestionAnswer(question, selected, text);
+    this.recordTaskEvent(question.sessionId, {
+      type: 'info',
+      phase: 'execute',
+      actorKind: 'user',
+      actorName: '你',
+      title: `已回答：${question.title}`,
+      detail: [selected.length ? `选择：${selected.join('、')}` : '', text ? `补充：${text}` : ''].filter(Boolean).join('\n'),
+      status: 'done',
+      runId: question.runId,
+      payload: { question: true, questionId: id, selected, answerText: text },
+    });
+    waiter.resolve(answer);
+    this.invalidate('sessions', question.sessionId);
+    if (question.taskId) this.invalidate('tasks', question.taskId);
+    return updated;
+  }
+
+  /** 用户取消一个待回答的问题：Agent 收到明确的取消理由，不会把空回答当成选择。 */
+  async cancelQuestion(id: string): Promise<AgentQuestion> {
+    const question = this.store.getQuestion(id);
+    if (!question) throw new NotFoundError('问题不存在');
+    if (question.status !== 'pending') throw new ConflictError('该问题已回答、已取消或已过期');
+    const updated = this.store.answerQuestion(id, {
+      status: 'cancelled',
+      answerText: '用户取消了这次提问',
+      answeredAt: Date.now(),
+    }) as AgentQuestion;
+    const waiter = this.questionWaiters.get(id);
+    this.questionWaiters.delete(id);
+    this.recordTaskEvent(question.sessionId, {
+      type: 'info',
+      phase: 'execute',
+      actorKind: 'user',
+      actorName: '你',
+      title: `已取消提问：${question.title}`,
+      detail: '用户取消了这次提问，没有给出选择。',
+      status: 'stopped',
+      runId: question.runId,
+      payload: { question: true, questionId: id, cancelled: true },
+    });
+    waiter?.resolve(null);
+    this.invalidate('sessions', question.sessionId);
+    if (question.taskId) this.invalidate('tasks', question.taskId);
+    return updated;
+  }
+
+  /**
+   * ask_user 的真正等待点：写入 pending 问题与任务事件，挂起本轮（不继续消耗模型），
+   * 直到用户回答（返回整理后的答案）或取消/运行中止（返回失败）。
+   */
+  private awaitQuestion(
+    row: SessionRow,
+    run: RunState | undefined,
+    signal: AbortSignal,
+    input: AskUserInput,
+    phase: TaskEvent['phase']
+  ): Promise<{ success: boolean; result?: string; error?: string }> {
+    const questionId = `q-${randomUUID()}`;
+    const rootTaskId = row.kind === 'task' ? row.id : row.kind === 'step' ? row.parentTaskId : null;
+    const question: AgentQuestion = {
+      id: questionId,
+      taskId: rootTaskId ?? null,
+      sessionId: row.id,
+      runId: run?.runId ?? null,
+      agentName: row.agentName || '',
+      title: input.title,
+      detail: input.detail,
+      options: input.options,
+      allowMultiple: input.allowMultiple,
+      allowFreeText: input.allowFreeText,
+      status: 'pending',
+      selected: [],
+      answerText: '',
+      createdAt: Date.now(),
+      answeredAt: null,
+    };
+    this.store.insertQuestion(question);
+    const optionLines = input.options.map((opt, i) => `${i + 1}. ${opt}`).join('\n');
+    this.recordTaskEvent(row.id, {
+      type: 'info',
+      phase,
+      actorKind: 'agent',
+      actorName: row.agentName || 'Agent',
+      title: `${row.agentName || 'Agent'} 向你提问：${input.title}`,
+      detail: [input.detail, optionLines ? `可选项：\n${optionLines}` : '', input.allowMultiple ? '（可多选）' : '']
+        .filter(Boolean)
+        .join('\n\n'),
+      status: 'waiting',
+      runId: run?.runId ?? null,
+      payload: {
+        question: true,
+        questionId,
+        options: input.options,
+        allowMultiple: input.allowMultiple,
+        allowFreeText: input.allowFreeText,
+      },
+    });
+    this.invalidate('sessions', row.id);
+    if (rootTaskId) this.invalidate('tasks', rootTaskId);
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (answer: string | null) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        if (answer === null) {
+          resolve({
+            success: false,
+            error:
+              '用户取消了这次提问，没有给出选择或回答。请向用户说明当前阻塞点和需要确认的内容，不要假定答案，也不要重复发起同一个问题；如果无法继续，请明确停下并说明原因。',
+          });
+        } else {
+          resolve({ success: true, result: answer });
+        }
+      };
+      const onAbort = () => {
+        this.questionWaiters.delete(questionId);
+        try {
+          const current = this.store.getQuestion(questionId);
+          if (current && current.status === 'pending') {
+            this.store.answerQuestion(questionId, {
+              status: 'cancelled',
+              answerText: '运行已停止，问题未回答',
+              answeredAt: Date.now(),
+            });
+            this.recordTaskEvent(row.id, {
+              type: 'info',
+              phase,
+              actorKind: 'system',
+              actorName: '系统',
+              title: `提问已失效：${input.title}`,
+              detail: '本轮运行已停止，问题未回答。',
+              status: 'stopped',
+              runId: run?.runId ?? null,
+              payload: { question: true, questionId, cancelled: true },
+            });
+            this.invalidate('sessions', row.id);
+            if (rootTaskId) this.invalidate('tasks', rootTaskId);
+          }
+        } catch {
+          /* ignore */
+        }
+        finish(null);
+      };
+      this.questionWaiters.set(questionId, { questionId, sessionId: row.id, resolve: finish });
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   /**
@@ -2316,6 +2565,20 @@ export class WebRunner {
       });
     };
     try {
+      if (name === 'ask_user') {
+        // 结构化提问：只允许主 Agent 调用，运行在这里挂起直到用户回答/取消。
+        // 问题的创建、计时与回答事件都在 awaitQuestion 内落库；不要再写一条等价的 tool_call 事件。
+        if (run?.delegation) {
+          return { success: false, error: '只读子代理不能向用户提问；请把需要用户决定的事项写进结论，由主 Agent 提问' };
+        }
+        const parsed = parseAskUserArgs(args);
+        if (!parsed.ok) {
+          const invalid = { success: false, error: parsed.error };
+          logTool(invalid);
+          return invalid;
+        }
+        return await this.awaitQuestion(row, run, signal, parsed.value, toolPhase());
+      }
       if (name === 'delegate_task') {
         // 只读子代理委派：由运行器直接执行（需要会话/模型/用量/取消能力的贯通）。
         // 仅当本次运行的工具集确实暴露了 delegate_task 且处于主流程 step/review 时才允许，防止幻觉或越权调用。
@@ -3173,6 +3436,20 @@ export class WebRunner {
         /* ignore */
       }
     }
+    for (const w of [...this.questionWaiters.values()]) {
+      try {
+        const cur = this.store.getQuestion(w.questionId);
+        if (cur && cur.status === 'pending') {
+          this.store.answerQuestion(w.questionId, {
+            status: 'cancelled',
+            answerText: '服务正在关闭，问题已失效',
+            answeredAt: Date.now(),
+          });
+        }
+      } catch {
+        /* ignore */
+      }
+    }
     for (const r of runs) {
       r.stopRequested = true;
       if (!r.controller.signal.aborted) r.controller.abort();
@@ -3185,6 +3462,14 @@ export class WebRunner {
       }
     }
     this.approvalWaiters.clear();
+    for (const w of [...this.questionWaiters.values()]) {
+      try {
+        w.resolve(null);
+      } catch {
+        /* ignore */
+      }
+    }
+    this.questionWaiters.clear();
     if (runs.length) await Promise.race([Promise.all(runs.map((r) => r.done)), delay(3000)]);
   }
 }

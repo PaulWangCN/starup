@@ -889,6 +889,49 @@ export interface ApprovalRequest {
   taskTitle?: string;
 }
 
+/** Agent 结构化提问：运行挂起在 ask_user 工具内，用户回答后原地继续。 */
+export type AgentQuestionStatus = 'pending' | 'answered' | 'cancelled';
+
+export interface AgentQuestion {
+  id: string;
+  /** 任务或步骤子会话统一归到根任务 id；普通对话为 null。 */
+  taskId: string | null;
+  sessionId: string;
+  runId: string | null;
+  agentName: string;
+  title: string;
+  detail: string;
+  options: string[];
+  allowMultiple: boolean;
+  allowFreeText: boolean;
+  status: AgentQuestionStatus;
+  selected: string[];
+  answerText: string;
+  createdAt: number;
+  answeredAt: number | null;
+  /** 列表展示用。 */
+  sessionTitle?: string;
+  taskTitle?: string;
+}
+
+/** Diff 行内批注的侧别：新增行 / 删除行 / 上下文行。 */
+export type ReviewCommentSide = 'new' | 'old' | 'context';
+export type ReviewCommentStatus = 'open' | 'sent';
+
+export interface TaskReviewComment {
+  id: string;
+  taskId: string;
+  filePath: string;
+  lineNo: number;
+  side: ReviewCommentSide;
+  /** 批注时该行文本快照（已截断），Agent 用来定位。 */
+  lineText: string;
+  body: string;
+  status: ReviewCommentStatus;
+  createdAt: number;
+  sentAt: number | null;
+}
+
 export interface InboxItem {
   id: string;
   group: 'approval' | 'plan' | 'failure' | 'acceptance' | 'gate';

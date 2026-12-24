@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowDown,
   Loader2,
+  MessageCircleQuestion,
   PanelRight,
   Pencil,
   ShieldCheck,
@@ -11,8 +12,16 @@ import {
 } from 'lucide-react';
 import { api, errMsg } from '../../api';
 import { useChatSession } from '../../hooks/useChatSession';
-import { TASK_STATUS_MAP, type ProvidersResponse, type Session, type TaskStatus, type UiMessage } from '../../types';
+import {
+  TASK_STATUS_MAP,
+  type AgentQuestion,
+  type ProvidersResponse,
+  type Session,
+  type TaskStatus,
+  type UiMessage,
+} from '../../types';
 import { ErrorBanner, IconButton, Button, Badge } from '../ui';
+import { AgentQuestionCard } from '../AgentQuestionCard';
 import { useToast } from '../ToastProvider';
 import { Composer } from './Composer';
 import { ContextPanel } from './ContextPanel';
@@ -81,6 +90,35 @@ export function ChatPanel({
     hook.session && hook.session.id === sessionId ? hook.session : initialSession ?? null;
   const running = hook.running;
   const noModel = !!session && session.model === null;
+
+  // ---------- 4.0 结构化提问：每 ~2s 拉取当前会话的待回答问题，回答后刷新快照并重连 SSE ----------
+  const [questions, setQuestions] = useState<AgentQuestion[]>([]);
+  const questionsReqRef = useRef(0);
+  const loadQuestions = useCallback(async () => {
+    const seq = ++questionsReqRef.current;
+    try {
+      const res = await api.getQuestions({ status: 'pending', sessionId });
+      if (seq === questionsReqRef.current) setQuestions(res.questions ?? []);
+    } catch {
+      // 轮询失败不影响对话，下一轮自动重试
+    }
+  }, [sessionId]);
+
+  useEffect(() => {
+    questionsReqRef.current++;
+    setQuestions([]);
+    void loadQuestions();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void loadQuestions();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [sessionId, loadQuestions]);
+
+  const handleQuestionResolved = useCallback(() => {
+    void loadQuestions();
+    void hook.refresh();
+  }, [hook.refresh, loadQuestions]);
 
   // ---------------- 标题重命名 ----------------
   const [renaming, setRenaming] = useState(false);
@@ -445,8 +483,18 @@ export function ChatPanel({
                     </div>
                     <div className="msg-main">
                       <div className="thinking-row">
-                        <Loader2 size={14} className="spin" aria-hidden="true" />
-                        <span>{hook.stopping ? '正在停止…' : '正在思考…'}</span>
+                        {questions.length > 0 ? (
+                          <MessageCircleQuestion size={14} aria-hidden="true" />
+                        ) : (
+                          <Loader2 size={14} className="spin" aria-hidden="true" />
+                        )}
+                        <span>
+                          {questions.length > 0
+                            ? '等待你的回答…'
+                            : hook.stopping
+                              ? '正在停止…'
+                              : '正在思考…'}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -461,6 +509,23 @@ export function ChatPanel({
               </button>
             )}
           </div>
+
+          {questions.length > 0 && (
+            <div className="chat-question-dock" role="region" aria-label="Agent 在等你回答">
+              <div className="chat-question-dock-head">
+                <MessageCircleQuestion size={14} aria-hidden="true" />
+                <span>Agent 在等你回答</span>
+                <span className="chat-question-dock-sub">
+                  共 {questions.length} 个问题，提交后会自动继续当前运行
+                </span>
+              </div>
+              <div className="chat-question-dock-list">
+                {questions.map((q) => (
+                  <AgentQuestionCard key={q.id} question={q} compact onResolved={handleQuestionResolved} />
+                ))}
+              </div>
+            </div>
+          )}
 
           <Composer
             running={running}

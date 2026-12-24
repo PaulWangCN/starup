@@ -1090,6 +1090,46 @@ export interface InboxView {
   handled: HandledItem[];
 }
 
+// ---------- 4.0 人机协作闭环：结构化提问 / Diff 行内批注 ----------
+export type AgentQuestionStatus = 'pending' | 'answered' | 'cancelled';
+
+export interface AgentQuestion {
+  id: string;
+  /** 任务/步骤子会话统一归属根任务 id；对话中的问题为 null */
+  taskId: string | null;
+  sessionId: string;
+  runId: string | null;
+  agentName: string;
+  title: string;
+  detail: string;
+  options: string[];
+  allowMultiple: boolean;
+  allowFreeText: boolean;
+  status: AgentQuestionStatus;
+  selected: string[];
+  answerText: string;
+  createdAt: number;
+  answeredAt: number | null;
+  sessionTitle?: string;
+  taskTitle?: string;
+}
+
+export type ReviewCommentSide = 'new' | 'old' | 'context';
+export type ReviewCommentStatus = 'open' | 'sent';
+
+export interface TaskReviewComment {
+  id: string;
+  taskId: string;
+  filePath: string;
+  lineNo: number;
+  side: ReviewCommentSide;
+  lineText: string;
+  body: string;
+  status: ReviewCommentStatus;
+  createdAt: number;
+  sentAt: number | null;
+}
+
 export interface ProductMetrics {
   generatedAt: number;
   definitions: Record<string, string>;

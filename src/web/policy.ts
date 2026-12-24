@@ -383,6 +383,20 @@ export function assessToolCall(
       hardDeny: 'delegate_task 仅在任务工作流的执行（step）/验收（review）阶段可用；当前模式不提供该工具。',
     };
   }
+  // 结构化提问：只向用户收集决策/信息，不触达工作区或外部系统，所有非委派模式一律自动放行。
+  // 真正调用前由 runner 先做参数校验；即使参数无效也不会产生副作用。
+  if (toolName === 'ask_user') {
+    return {
+      category: 'exec',
+      effect: 'auto',
+      actionKey: 'auto:ask_user',
+      title: `向用户提问：${clip(String(args?.title ?? ''), 60) || '等待你的决定'}`,
+      detail: '',
+      target: '',
+      effectText: '',
+      risk: 'low',
+    };
+  }
   if (AUTO_TOOLS.has(toolName)) {
     return {
       category: 'read',

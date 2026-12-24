@@ -9,14 +9,18 @@ import {
   Clock3,
   Inbox as InboxIcon,
   Loader2,
+  MessageCircleQuestion,
+  MessageSquare,
   PackageCheck,
   RefreshCw,
   ShieldCheck,
+  SquareKanban,
   X,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
-import type { ApprovalDecision, InboxGroup, InboxItem, InboxView } from '../types';
+import type { AgentQuestion, ApprovalDecision, InboxGroup, InboxItem, InboxView } from '../types';
 import { Button } from '../components/ui';
+import { AgentQuestionCard } from '../components/AgentQuestionCard';
 import { useToast } from '../components/ToastProvider';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
@@ -54,20 +58,30 @@ export function InboxPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [questions, setQuestions] = useState<AgentQuestion[]>([]);
+  const [questionsError, setQuestionsError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [showHandled, setShowHandled] = useState(false);
 
   const load = useCallback(async (silent = false) => {
-    try {
-      if (!silent) setLoading(true);
-      const data = await api.getInbox();
-      setView(data);
+    if (!silent) setLoading(true);
+    const [inboxRes, questionsRes] = await Promise.allSettled([
+      api.getInbox(),
+      api.getQuestions({ status: 'pending' }),
+    ]);
+    if (inboxRes.status === 'fulfilled') {
+      setView(inboxRes.value);
       setError(null);
-    } catch (e) {
-      if (!silent) setError(errMsg(e, '加载收件箱失败'));
-    } finally {
-      if (!silent) setLoading(false);
+    } else if (!silent) {
+      setError(errMsg(inboxRes.reason, '加载收件箱失败'));
     }
+    if (questionsRes.status === 'fulfilled') {
+      setQuestions(questionsRes.value.questions ?? []);
+      setQuestionsError(null);
+    } else if (!silent) {
+      setQuestionsError(errMsg(questionsRes.reason, '加载待回答问题失败'));
+    }
+    if (!silent) setLoading(false);
   }, []);
 
   useEffect(() => {
@@ -103,8 +117,14 @@ export function InboxPage() {
   };
 
   const total = view?.total ?? 0;
+  const pendingQuestionCount = questions.length;
+  const pendingTotal = total + pendingQuestionCount;
   const handled = useMemo(() => [...(view?.handled ?? [])].sort((a, b) => b.at - a.at), [view?.handled]);
   const groups = view?.groups ?? [];
+  const openQuestionTarget = (q: AgentQuestion) => {
+    if (q.taskId) taskLink(q.taskId);
+    else navigate(`/chat/${encodeURIComponent(q.sessionId)}`);
+  };
 
   return (
     <div className="inbox-page">
@@ -114,7 +134,7 @@ export function InboxPage() {
             <InboxIcon size={13} /> 只放需要你出手的事
           </div>
           <h1>收件箱</h1>
-          <p>计划待确认、操作审批、失败处理和待验收交付，全部收敛到这里；其余进度去任务主页或看板看。</p>
+          <p>待你回答的问题、计划待确认、操作审批、失败处理和待验收交付，全部收敛到这里；其余进度去任务主页或看板看。</p>
         </div>
         <div className="ov-head-actions">
           <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
@@ -126,13 +146,18 @@ export function InboxPage() {
         </div>
       </header>
 
-      {total > 0 && (
+      {pendingTotal > 0 && (
         <div className="inbox-summary">
           <div className="inbox-summary-main">
-            <span className="inbox-summary-count">{total}</span>
+            <span className="inbox-summary-count">{pendingTotal}</span>
             <span>件待你处理</span>
           </div>
           <div className="inbox-summary-chips">
+            {pendingQuestionCount > 0 && (
+              <span className={cx('inbox-chip', 'is-question')}>
+                <MessageCircleQuestion size={13} /> 待你回答 {pendingQuestionCount}
+              </span>
+            )}
             {groups
               .filter((g) => g.count > 0)
               .map((g) => (
@@ -153,17 +178,26 @@ export function InboxPage() {
         </div>
       )}
 
+      {questionsError && (
+        <div className="ov-error" role="alert">
+          <AlertTriangle size={15} /> {questionsError}
+          <button type="button" onClick={() => void load(false)}>
+            重试
+          </button>
+        </div>
+      )}
+
       {loading && !view ? (
         <div className="ov-loading">
           <Loader2 size={18} className="spin" /> 正在整理收件箱…
         </div>
-      ) : total === 0 ? (
+      ) : pendingTotal === 0 ? (
         <div className="inbox-empty">
           <div className="inbox-empty-icon">
             <CheckCircle2 size={26} />
           </div>
           <h2>收件箱清空了</h2>
-          <p>没有等你批准的计划、待审批操作、失败任务或待验收的交付。主控和验证者会继续在后台推进，有新事项时会自动出现并计数。</p>
+          <p>没有等你回答的问题、待批准的计划、待审批操作、失败任务或待验收的交付。主控和验证者会继续在后台推进，有新事项时会自动出现并计数。</p>
           <div className="ov-empty-actions">
             <Button variant="primary" icon={<ArrowRight size={14} />} onClick={() => navigate('/board')}>
               看看团队进度
@@ -175,6 +209,53 @@ export function InboxPage() {
         </div>
       ) : (
         <div className="inbox-groups">
+          {questions.length > 0 && (
+            <section className="inbox-group is-question" aria-label="待你回答">
+              <header className="inbox-group-head">
+                <span className="inbox-group-icon is-question">
+                  <MessageCircleQuestion size={16} />
+                </span>
+                <div className="inbox-group-title">
+                  <h2>
+                    待你回答 <span className="inbox-group-count">{questions.length}</span>
+                  </h2>
+                  <p>Agent 在运行中向你提问，选择或填写答案后会自动继续；拿不准时也可以先打开所属任务或对话查看上下文。</p>
+                </div>
+              </header>
+              <div className="inbox-questions">
+                {questions.map((q) => (
+                  <article key={q.id} className="inbox-question-card">
+                    <div className="inbox-question-meta">
+                      <button
+                        type="button"
+                        className="inbox-question-link"
+                        onClick={() => openQuestionTarget(q)}
+                        title={q.taskId ? '打开所属任务' : '打开所属对话'}
+                      >
+                        {q.taskId ? <SquareKanban size={12} /> : <MessageSquare size={12} />}
+                        <span className="inbox-question-owner">
+                          {q.taskId ? q.taskTitle || '查看任务' : q.sessionTitle || '查看对话'}
+                        </span>
+                        <span className="inbox-question-kind">{q.taskId ? '任务' : '对话'}</span>
+                        <ArrowRight size={12} />
+                      </button>
+                      <span className="inbox-question-time">
+                        <Clock3 size={11} /> {relativeTime(q.createdAt)}
+                      </span>
+                    </div>
+                    <AgentQuestionCard
+                      question={q}
+                      compact
+                      onResolved={(resolved) => {
+                        setQuestions((prev) => prev.filter((item) => item.id !== resolved.id));
+                        void load(true);
+                      }}
+                    />
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
           {groups
             .filter((g) => g.items.length > 0)
             .map((g) => (

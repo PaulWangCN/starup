@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -14,6 +14,7 @@ import {
   ListChecks,
   Loader2,
   MessageSquare,
+  MessageCircleQuestion,
   Network,
   Pause,
   Play,
@@ -30,22 +31,26 @@ import {
 import { api, errMsg, type WorkflowAction } from '../api';
 import { navigate } from '../router';
 import { useToast } from '../components/ToastProvider';
-import { Button, Badge } from '../components/ui';
+import { Button, Badge, ConfirmDialog } from '../components/ui';
 import { AcceptanceReportModal } from '../components/task/AcceptanceReportModal';
+import { AgentQuestionCard } from '../components/AgentQuestionCard';
 import { cx } from '../lib/cx';
 import { fmtDuration, fmtTime, nextActionText, pauseKindHint, PHASE_ORDER, readableMultiline } from '../lib/taskStatusText';
 import {
   TASK_PHASE_LABELS,
+  type AgentQuestion,
   type ApprovalRequest,
   type GitFileDiff,
   type GitStatus,
   type PlanStep,
   type PlanRevision,
   type ProviderConfig,
+  type ReviewCommentSide,
   type Session,
   type TaskEvent,
   type TaskEventPhase,
   type TaskPhase,
+  type TaskReviewComment,
   type UiMessage,
   type WorkflowView,
 } from '../types';
@@ -59,6 +64,98 @@ const TABS: Array<{ key: Tab; label: string }> = [
   { key: 'verify', label: '验证' },
   { key: 'artifacts', label: '产出物' },
 ];
+
+// ---------- 4.0 Diff 行内批注：统一 diff 逐行解析出真实行号与侧 ----------
+
+interface DiffDisplayLine {
+  key: string;
+  text: string;
+  tone: 'meta' | 'add' | 'del' | 'context';
+  /** 可批注的行才有侧与行号；meta 行为 null */
+  side: ReviewCommentSide | null;
+  lineNo: number | null;
+  /** 去掉 diff 前缀后的原始代码行，作为批注的 lineText 快照 */
+  code: string;
+}
+
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+function parseUnifiedDiff(diff: string): DiffDisplayLine[] {
+  const out: DiffDisplayLine[] = [];
+  const lines = diff.split('\n');
+  let oldLine = 0;
+  let newLine = 0;
+  let inHunk = false;
+  const pushMeta = (i: number, text: string) => {
+    out.push({ key: `l${i}`, text, tone: 'meta', side: null, lineNo: null, code: '' });
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!inHunk) {
+      const m = HUNK_HEADER_RE.exec(line);
+      if (m) {
+        oldLine = Number(m[1]);
+        newLine = Number(m[2]);
+        inHunk = true;
+      }
+      pushMeta(i, line);
+      continue;
+    }
+    // 进入 hunk 后：下一个 hunk 头、新文件头 \ No newline 标记都是元信息
+    if (line.startsWith('@@')) {
+      const m = HUNK_HEADER_RE.exec(line);
+      if (m) {
+        oldLine = Number(m[1]);
+        newLine = Number(m[2]);
+      }
+      pushMeta(i, line);
+      continue;
+    }
+    if (line.startsWith('diff --git ')) {
+      inHunk = false;
+      pushMeta(i, line);
+      continue;
+    }
+    if (line.startsWith('\\')) {
+      pushMeta(i, line);
+      continue;
+    }
+    if (line.startsWith('+')) {
+      out.push({ key: `l${i}`, text: line, tone: 'add', side: 'new', lineNo: newLine, code: line.slice(1) });
+      newLine++;
+      continue;
+    }
+    if (line.startsWith('-')) {
+      out.push({ key: `l${i}`, text: line, tone: 'del', side: 'old', lineNo: oldLine, code: line.slice(1) });
+      oldLine++;
+      continue;
+    }
+    if (line.startsWith(' ')) {
+      out.push({ key: `l${i}`, text: line, tone: 'context', side: 'context', lineNo: newLine, code: line.slice(1) });
+      oldLine++;
+      newLine++;
+      continue;
+    }
+    if (line === '') {
+      // split 产生的末尾空串是 diff 结尾换行的哨兵，不显示；中间的空串按空白上下文行处理
+      if (i === lines.length - 1) continue;
+      out.push({ key: `l${i}`, text: ' ', tone: 'context', side: 'context', lineNo: newLine, code: '' });
+      oldLine++;
+      newLine++;
+      continue;
+    }
+    pushMeta(i, line);
+  }
+  return out;
+}
+
+function commentKeyOf(filePath: string, side: ReviewCommentSide, lineNo: number): string {
+  return `${filePath}:${side}:${lineNo}`;
+}
+
+function commentSideLabel(side: ReviewCommentSide): string {
+  return side === 'new' ? '新文件行' : side === 'old' ? '旧文件行' : '上下文行';
+}
 
 const ARTIFACT_LABEL: Record<string, string> = {
   plan: '计划',
@@ -282,10 +379,34 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [fileDiff, setFileDiff] = useState<GitFileDiff | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
+  // ---------- 4.0 结构化提问：待你回答的 Agent 问题 ----------
+  const [questions, setQuestions] = useState<AgentQuestion[]>([]);
+  // ---------- 4.0 Diff 行内批注 ----------
+  const [reviewComments, setReviewComments] = useState<TaskReviewComment[]>([]);
+  const [commentsError, setCommentsError] = useState<string | null>(null);
+  const [commentTarget, setCommentTarget] = useState<{
+    key: string;
+    filePath: string;
+    lineNo: number;
+    side: ReviewCommentSide;
+    lineText: string;
+  } | null>(null);
+  const [commentBodies, setCommentBodies] = useState<Record<string, string>>({});
+  const [commentSaving, setCommentSaving] = useState(false);
+  const [commentSaveError, setCommentSaveError] = useState<string | null>(null);
+  const [sendingComments, setSendingComments] = useState(false);
+  const [sendCommentsError, setSendCommentsError] = useState<string | null>(null);
+  const [focusCommentKey, setFocusCommentKey] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<TaskReviewComment | null>(null);
+  const [deletingComment, setDeletingComment] = useState(false);
+  const [deleteCommentError, setDeleteCommentError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [providerList, setProviderList] = useState<ProviderConfig[]>([]);
   const [defaultModelRef, setDefaultModelRef] = useState<{ configId: string; modelId: string } | null>(null);
   const aliveRef = useRef(true);
+  const diffRef = useRef<HTMLDivElement | null>(null);
+  const questionsReqRef = useRef(0);
+  const commentsReqRef = useRef(0);
   const draftDirtyRef = useRef(false);
   draftDirtyRef.current = draftDirty;
 
@@ -773,6 +894,204 @@ export function TaskPage({ taskId }: { taskId: string }) {
     return acc;
   }, {});
   const filteredEvents = eventPhase === 'all' ? events : events.filter((ev) => ev.phase === eventPhase);
+
+  // ---------- 4.0 结构化提问：每 ~2s 拉取当前任务待回答的问题；回答/取消后立刻重拉并刷新任务 ----------
+  const loadQuestions = useCallback(async () => {
+    const seq = ++questionsReqRef.current;
+    try {
+      const res = await api.getQuestions({ status: 'pending', taskId });
+      if (aliveRef.current && seq === questionsReqRef.current) setQuestions(res.questions ?? []);
+    } catch {
+      // 轮询失败不打断任务页，下一轮自动重试
+    }
+  }, [taskId]);
+
+  useEffect(() => {
+    questionsReqRef.current++;
+    commentsReqRef.current++;
+    setQuestions([]);
+    setReviewComments([]);
+    setCommentTarget(null);
+    setCommentBodies({});
+    setCommentSaveError(null);
+    setSendCommentsError(null);
+    setCommentsError(null);
+    setFocusCommentKey(null);
+    setDeleteTarget(null);
+    setDeleteCommentError(null);
+    void loadQuestions();
+  }, [taskId, loadQuestions]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void loadQuestions();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [loadQuestions]);
+
+  const handleQuestionResolved = useCallback(() => {
+    void loadQuestions();
+    void load(true);
+  }, [load, loadQuestions]);
+
+  // ---------- 4.0 Diff 行内批注 ----------
+  const loadComments = useCallback(
+    async (opts: { silent?: boolean } = {}) => {
+      const seq = ++commentsReqRef.current;
+      try {
+        const res = await api.getReviewComments(taskId);
+        if (!aliveRef.current || seq !== commentsReqRef.current) return;
+        setReviewComments(res.comments ?? []);
+        setCommentsError(null);
+      } catch (e) {
+        if (aliveRef.current && seq === commentsReqRef.current && !opts.silent) {
+          setCommentsError(errMsg(e, '加载批注失败'));
+        }
+      }
+    },
+    [taskId],
+  );
+
+  // 改动 tab 展示时拉取批注；任务事件更新时同步一次（Agent 可能已消费批注）
+  useEffect(() => {
+    if (tab !== 'changes') return;
+    void loadComments();
+  }, [tab, loadComments, events.length]);
+
+  const openComments = useMemo(() => reviewComments.filter((c) => c.status === 'open'), [reviewComments]);
+  const sentCommentCount = reviewComments.length - openComments.length;
+  const diffLines = useMemo(() => (fileDiff && !fileDiff.binary ? parseUnifiedDiff(fileDiff.diff ?? '') : []), [fileDiff]);
+
+  const selectDiffFile = (path: string) => {
+    setDiffFile(path);
+    setCommentTarget(null);
+    setCommentSaveError(null);
+    setFocusCommentKey(null);
+  };
+
+  const openCommentComposer = (row: DiffDisplayLine) => {
+    if (!fileDiff || !diffFile || row.side === null || row.lineNo === null) return;
+    const key = commentKeyOf(diffFile, row.side, row.lineNo);
+    setCommentSaveError(null);
+    setFocusCommentKey(null);
+    setCommentTarget((prev) =>
+      prev && prev.key === key
+        ? null
+        : { key, filePath: diffFile, lineNo: row.lineNo as number, side: row.side as ReviewCommentSide, lineText: row.code },
+    );
+  };
+
+  const saveComment = async () => {
+    if (!commentTarget || commentSaving) return;
+    const body = (commentBodies[commentTarget.key] ?? '').trim();
+    if (!body) {
+      setCommentSaveError('请填写批注内容');
+      return;
+    }
+    if (body.length > 1000) {
+      setCommentSaveError('批注最多 1000 字，请精简后再保存');
+      return;
+    }
+    setCommentSaving(true);
+    setCommentSaveError(null);
+    try {
+      await api.addReviewComment(taskId, {
+        filePath: commentTarget.filePath,
+        lineNo: commentTarget.lineNo,
+        side: commentTarget.side,
+        lineText: commentTarget.lineText,
+        body,
+      });
+      setCommentBodies((prev) => {
+        const next = { ...prev };
+        delete next[commentTarget.key];
+        return next;
+      });
+      setCommentTarget(null);
+      setSendCommentsError(null);
+      toast.success('已保存批注，发送后交给 Agent 处理');
+      await loadComments();
+    } catch (e) {
+      const msg = errMsg(e, '保存批注失败，请重试');
+      setCommentSaveError(msg);
+      toast.error(msg);
+    } finally {
+      setCommentSaving(false);
+    }
+  };
+
+  const locateComment = (c: TaskReviewComment) => {
+    const files = git?.changedFiles ?? [];
+    if (!files.some((f) => f.path === c.filePath)) {
+      toast.info('该文件不在当前改动列表中，可能已提交或回滚');
+      return;
+    }
+    setCommentTarget(null);
+    setCommentSaveError(null);
+    setDiffFile(c.filePath);
+    setFocusCommentKey(commentKeyOf(c.filePath, c.side, c.lineNo));
+  };
+
+  const confirmDeleteComment = async () => {
+    if (!deleteTarget || deletingComment) return;
+    setDeletingComment(true);
+    setDeleteCommentError(null);
+    try {
+      await api.deleteReviewComment(taskId, deleteTarget.id);
+      toast.success('已删除批注');
+      setDeleteTarget(null);
+      await loadComments();
+    } catch (e) {
+      const msg = errMsg(e, '删除批注失败，请重试');
+      setDeleteCommentError(msg);
+    } finally {
+      setDeletingComment(false);
+    }
+  };
+
+  const sendComments = async () => {
+    if (openComments.length === 0 || sendingComments) return;
+    setSendingComments(true);
+    setSendCommentsError(null);
+    try {
+      const res = await api.sendReviewComments(taskId);
+      const sentCount = typeof res.sent === 'number' ? res.sent : openComments.length;
+      toast.success(
+        res.mode === 'rework'
+          ? `已发送 ${sentCount} 条批注，任务已按批注退回返工`
+          : `已发送 ${sentCount} 条批注，Agent 会在下一步开始前按补充说明处理`,
+      );
+      await loadComments();
+      await load(true);
+    } catch (e) {
+      const msg = errMsg(e, '发送批注失败，批注已保留');
+      setSendCommentsError(msg);
+      toast.error(msg);
+      // 后端明确拒绝时批注保持 open；重新拉取以同步真实状态，失败也不丢当前列表
+      await loadComments({ silent: true });
+    } finally {
+      setSendingComments(false);
+    }
+  };
+
+  // 定位批注：diff 渲染后把对应行滚动到可见位置并高亮
+  useEffect(() => {
+    if (!focusCommentKey || !fileDiff) return;
+    const el = diffRef.current?.querySelector('.task-diff-row.is-comment-focus');
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [focusCommentKey, fileDiff, diffLoading]);
+
+  // 打开行内批注输入框后自动聚焦并把输入区滚入视野
+  useEffect(() => {
+    if (!commentTarget) return;
+    const timer = window.setTimeout(() => {
+      const box = diffRef.current?.querySelector('.task-diff-composer');
+      box?.scrollIntoView({ block: 'nearest' });
+      box?.querySelector('textarea')?.focus();
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [commentTarget?.key]);
 
   // 改动 tab：选中文件后拉取真实 diff；未选或文件列表变化时默认选第一个。
   useEffect(() => {
@@ -1305,6 +1624,24 @@ export function TaskPage({ taskId }: { taskId: string }) {
           {phase === 'cancelled' && <span className="task-cancelled-tag">任务已取消</span>}
         </div>
       </header>
+
+      {questions.length > 0 && (
+        <section className="task-questions" aria-label="待你回答的问题">
+          <div className="task-questions-head">
+            <span className="task-questions-title">
+              <MessageCircleQuestion size={15} /> Agent 在等你回答
+            </span>
+            <span className="task-questions-sub">
+              共 {questions.length} 个问题，回答后 Agent 会带着你的选择继续执行；不回答则运行会一直等待。
+            </span>
+          </div>
+          <div className="task-questions-list">
+            {questions.map((q) => (
+              <AgentQuestionCard key={q.id} question={q} onResolved={handleQuestionResolved} />
+            ))}
+          </div>
+        </section>
+      )}
 
       {showRelations && (
         <section className="task-card task-rel-card">
@@ -2318,7 +2655,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                           className={cx('task-file-pick', diffFile === f.path && 'is-selected')}
                           aria-pressed={diffFile === f.path}
                           title={`查看 ${f.path} 的差异`}
-                          onClick={() => setDiffFile(f.path)}
+                          onClick={() => selectDiffFile(f.path)}
                         >
                           <span className="task-file-status">{f.status}</span>
                           <span className="mono">{f.path}</span>
@@ -2349,27 +2686,138 @@ export function TaskPage({ taskId }: { taskId: string }) {
                         {fileDiff.binary ? (
                           <div className="task-placeholder">二进制文件不显示文本差异。</div>
                         ) : fileDiff.diff ? (
-                          <pre className="task-diff">
-                            {fileDiff.diff.split('\n').map((line, i) => (
-                              <span
-                                key={i}
-                                className={cx(
-                                  'task-diff-line',
-                                  line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')
-                                    ? 'is-meta'
-                                    : line.startsWith('+')
-                                      ? 'is-add'
-                                      : line.startsWith('-')
-                                        ? 'is-del'
-                                        : '',
-                                )}
-                              >
-                                {line || ' '}
-                              </span>
-                            ))}
-                          </pre>
+                          <div className="task-diff" ref={diffRef} role="region" aria-label={`${fileDiff.path} 的差异与行内批注`}>
+                            {diffLines.map((row, i) => {
+                              const toneClass =
+                                row.tone === 'add' ? 'is-add' : row.tone === 'del' ? 'is-del' : row.tone === 'meta' ? 'is-meta' : '';
+                              if (row.side === null || row.lineNo === null || !diffFile) {
+                                return (
+                                  <div key={row.key} className={cx('task-diff-row', toneClass)}>
+                                    <span className="task-diff-gutter is-meta" aria-hidden="true" />
+                                    <span className="task-diff-code">{row.text || ' '}</span>
+                                  </div>
+                                );
+                              }
+                              const rowKey = commentKeyOf(diffFile, row.side, row.lineNo);
+                              const isComposing = !!commentTarget && commentTarget.key === rowKey;
+                              const isFocus = !!focusCommentKey && focusCommentKey === rowKey;
+                              return (
+                                <Fragment key={row.key}>
+                                  <div
+                                    className={cx(
+                                      'task-diff-row',
+                                      toneClass,
+                                      isComposing && 'is-commenting',
+                                      isFocus && 'is-comment-focus',
+                                    )}
+                                  >
+                                    <button
+                                      type="button"
+                                      className="task-diff-gutter"
+                                      onClick={() => openCommentComposer(row)}
+                                      aria-expanded={isComposing}
+                                      aria-label={
+                                        isComposing
+                                          ? `收起第 ${row.lineNo} 行的批注输入框`
+                                          : `为${commentSideLabel(row.side)}第 ${row.lineNo} 行添加批注`
+                                      }
+                                      title={
+                                        isComposing
+                                          ? '收起批注输入框'
+                                          : `添加行内批注（${commentSideLabel(row.side)} ${row.lineNo}）`
+                                      }
+                                    >
+                                      <span className="task-diff-ln">{row.lineNo}</span>
+                                      <Plus size={11} className="task-diff-plus" aria-hidden="true" />
+                                    </button>
+                                    <span className="task-diff-code">{row.text || ' '}</span>
+                                  </div>
+                                  {isComposing && commentTarget && (
+                                    <div
+                                      className="task-diff-composer"
+                                      role="group"
+                                      aria-label={`${commentSideLabel(commentTarget.side)} ${commentTarget.lineNo} 的批注`}
+                                    >
+                                      <div className="task-diff-composer-head">
+                                        <span className={cx('task-diff-composer-anchor', `is-${commentTarget.side}`)}>
+                                          {commentSideLabel(commentTarget.side)} L{commentTarget.lineNo}
+                                        </span>
+                                        <code className="task-diff-composer-code" title={commentTarget.lineText}>
+                                          {commentTarget.lineText || '（空行）'}
+                                        </code>
+                                      </div>
+                                      <textarea
+                                        className="task-diff-composer-input"
+                                        rows={3}
+                                        maxLength={1000}
+                                        placeholder="写下这一行的问题或修改建议（最多 1000 字），Ctrl/⌘ + Enter 保存"
+                                        aria-label={`第 ${commentTarget.lineNo} 行的批注内容`}
+                                        value={commentBodies[commentTarget.key] ?? ''}
+                                        disabled={commentSaving}
+                                        onChange={(e) => {
+                                          const value = e.target.value;
+                                          setCommentBodies((prev) => ({ ...prev, [commentTarget.key]: value }));
+                                          if (commentSaveError) setCommentSaveError(null);
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Escape') {
+                                            e.preventDefault();
+                                            if (!commentSaving) {
+                                              setCommentTarget(null);
+                                              setCommentSaveError(null);
+                                            }
+                                          } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                                            e.preventDefault();
+                                            void saveComment();
+                                          }
+                                        }}
+                                      />
+                                      <div className="task-diff-composer-foot">
+                                        <span className="task-diff-composer-count">
+                                          {(commentBodies[commentTarget.key] ?? '').trim().length}/1000
+                                        </span>
+                                        {commentSaveError && (
+                                          <span className="task-diff-composer-error" role="alert">
+                                            <AlertTriangle size={12} /> {commentSaveError}
+                                          </span>
+                                        )}
+                                        <div className="task-diff-composer-actions">
+                                          <Button
+                                            variant="ghost"
+                                            size="sm"
+                                            disabled={commentSaving}
+                                            onClick={() => {
+                                              setCommentTarget(null);
+                                              setCommentSaveError(null);
+                                            }}
+                                          >
+                                            取消
+                                          </Button>
+                                          <Button
+                                            variant="primary"
+                                            size="sm"
+                                            icon={<MessageSquare size={13} />}
+                                            loading={commentSaving}
+                                            disabled={commentSaving || !(commentBodies[commentTarget.key] ?? '').trim()}
+                                            onClick={() => void saveComment()}
+                                          >
+                                            保存批注
+                                          </Button>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
+                                </Fragment>
+                              );
+                            })}
+                          </div>
                         ) : (
                           <div className="task-placeholder">没有可显示的文本差异（可能是重命名、权限变化，或改动已提交）。</div>
+                        )}
+                        {!fileDiff.binary && fileDiff.diff && diffLines.some((l) => l.side !== null) && (
+                          <p className="task-diff-hint">
+                            点击差异行左侧的行号或悬停出现的「+」，即可为该行添加批注；「新文件行」用新文件行号，「旧文件行」用旧文件行号，「上下文行」用新文件行号。
+                          </p>
                         )}
                       </>
                     )}
@@ -2379,6 +2827,96 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   </div>
                 </div>
               )}
+              <section className="task-comments" aria-label="行内批注">
+                <div className="task-comments-head">
+                  <div className="task-comments-title">
+                    <MessageSquare size={15} />
+                    <h3>行内批注</h3>
+                    <span className={cx('task-comments-count', openComments.length > 0 && 'is-active')}>
+                      {openComments.length} 条待发送
+                    </span>
+                  </div>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<Send size={13} />}
+                    loading={sendingComments}
+                    disabled={openComments.length === 0 || sendingComments}
+                    onClick={() => void sendComments()}
+                    title={
+                      openComments.length === 0
+                        ? '还没有待发送的批注'
+                        : '把全部待发送批注作为反馈交给 Agent'
+                    }
+                  >
+                    发送给 Agent（{openComments.length}）
+                  </Button>
+                </div>
+                <p className="task-comments-tip">
+                  任务执行中或等待确认计划时，批注作为补充说明交给 Agent；待验收或已交付时触发返工。发送失败或被拒绝时批注会保留。
+                  {sentCommentCount > 0 && <> 已发送 {sentCommentCount} 条，不再显示在待发送列表中。</>}
+                </p>
+                {sendCommentsError && (
+                  <div className="task-inline-error" role="alert">
+                    <AlertTriangle size={14} /> {sendCommentsError}
+                  </div>
+                )}
+                {commentsError && (
+                  <div className="task-inline-error" role="alert">
+                    <AlertTriangle size={14} /> {commentsError}
+                    <button type="button" className="task-comments-retry" onClick={() => void loadComments()}>
+                      重试
+                    </button>
+                  </div>
+                )}
+                {openComments.length === 0 ? (
+                  <div className="task-comments-empty">
+                    <MessageSquare size={14} />
+                    <span>还没有待发送的批注。在右侧差异中点击行号或「+」，为具体代码行写下修改意见。</span>
+                  </div>
+                ) : (
+                  <ul className="task-comments-list">
+                    {openComments.map((c) => (
+                      <li key={c.id} className={cx('task-comment-item', diffFile === c.filePath && 'is-in-file')}>
+                        <div className="task-comment-top">
+                          <button
+                            type="button"
+                            className="task-comment-locate"
+                            onClick={() => locateComment(c)}
+                            title={`定位到 ${c.filePath} ${commentSideLabel(c.side)} ${c.lineNo}`}
+                          >
+                            <span className="task-comment-file mono">{c.filePath}</span>
+                            <span className={cx('task-comment-side', `is-${c.side}`)}>{commentSideLabel(c.side)}</span>
+                            <span className="task-comment-line mono">L{c.lineNo}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="task-comment-delete"
+                            onClick={() => {
+                              setDeleteCommentError(null);
+                              setDeleteTarget(c);
+                            }}
+                            aria-label={`删除 ${c.filePath} 第 ${c.lineNo} 行的批注`}
+                            title="删除这条批注"
+                          >
+                            <Trash2 size={13} /> 删除
+                          </button>
+                        </div>
+                        <p className="task-comment-body">{c.body}</p>
+                        {c.lineText && (
+                          <code className="task-comment-code" title={c.lineText}>
+                            {c.lineText}
+                          </code>
+                        )}
+                        <div className="task-comment-foot">
+                          <span>{fmtTime(c.createdAt)}</span>
+                          <span>点击文件与行号可定位到对应差异行</span>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
               <p className="task-accept-note">需要提交或合并时，请点击右侧「在对话页打开」，在上下文面板中手动操作。</p>
             </>
           )}
@@ -2471,6 +3009,32 @@ export function TaskPage({ taskId }: { taskId: string }) {
         </section>
       )}
       <AcceptanceReportModal taskId={taskId} open={reportOpen} onClose={() => setReportOpen(false)} />
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title="删除这条批注？"
+        description={
+          deleteTarget
+            ? `${deleteTarget.filePath} · ${commentSideLabel(deleteTarget.side)} L${deleteTarget.lineNo}`
+            : undefined
+        }
+        confirmLabel="删除批注"
+        danger
+        loading={deletingComment}
+        error={deleteCommentError}
+        onClose={() => {
+          if (deletingComment) return;
+          setDeleteTarget(null);
+          setDeleteCommentError(null);
+        }}
+        onConfirm={() => void confirmDeleteComment()}
+      >
+        {deleteTarget && (
+          <div className="task-comment-confirm">
+            <p>{deleteTarget.body}</p>
+            <span>删除后该批注不会发送给 Agent，且无法恢复。</span>
+          </div>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }

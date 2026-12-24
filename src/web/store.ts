@@ -4,6 +4,8 @@ import * as path from 'path';
 import { v4 as uuid } from 'uuid';
 import {
   Agent,
+  AgentQuestion,
+  AgentQuestionStatus,
   ApprovalRequest,
   ApprovalStatus,
   BadRequestError,
@@ -31,6 +33,9 @@ import {
   TaskHistoryEntry,
   TaskInstruction,
   TaskPlan,
+  TaskReviewComment,
+  ReviewCommentSide,
+  ReviewCommentStatus,
   PlanRevision,
   CompactionRecord,
   MemoryCategory,
@@ -582,6 +587,39 @@ export class WebStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_browser_evidence_task ON browser_evidence(task_id, created_at);
+      CREATE TABLE IF NOT EXISTS agent_questions (
+        id TEXT PRIMARY KEY,
+        task_id TEXT,
+        session_id TEXT NOT NULL,
+        run_id TEXT,
+        agent_name TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        options TEXT NOT NULL DEFAULT '[]',
+        allow_multiple INTEGER NOT NULL DEFAULT 0,
+        allow_free_text INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'pending',
+        selected TEXT NOT NULL DEFAULT '[]',
+        answer_text TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        answered_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_questions_status ON agent_questions(status, created_at);
+      CREATE INDEX IF NOT EXISTS idx_agent_questions_task ON agent_questions(task_id, status);
+      CREATE INDEX IF NOT EXISTS idx_agent_questions_session ON agent_questions(session_id, status);
+      CREATE TABLE IF NOT EXISTS task_review_comments (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        line_no INTEGER NOT NULL,
+        side TEXT NOT NULL DEFAULT 'new',
+        line_text TEXT NOT NULL DEFAULT '',
+        body TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        created_at INTEGER NOT NULL,
+        sent_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_review_comments_task ON task_review_comments(task_id, status, created_at);
     `);
     // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
     const skillColumns = this.db.prepare('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
@@ -2234,6 +2272,200 @@ export class WebStore {
       .prepare("UPDATE approvals SET status = 'expired', decided_at = ?, decision_note = '服务重启，请求已过期' WHERE status = 'pending'")
       .run(now);
     return Number(info.changes) || 0;
+  }
+
+  // ------------------------------------------------------------------ 4.0 Agent 结构化提问 / Diff 行内批注
+  private questionRow(row: any): AgentQuestion {
+    const parseList = (value: any): string[] => {
+      try {
+        const parsed = JSON.parse(String(value ?? '[]'));
+        return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+      } catch {
+        return [];
+      }
+    };
+    const question: AgentQuestion = {
+      id: row.id,
+      taskId: row.task_id ?? null,
+      sessionId: row.session_id,
+      runId: row.run_id ?? null,
+      agentName: row.agent_name ?? '',
+      title: row.title ?? '',
+      detail: row.detail ?? '',
+      options: parseList(row.options),
+      allowMultiple: !!row.allow_multiple,
+      allowFreeText: !!row.allow_free_text,
+      status: row.status,
+      selected: parseList(row.selected),
+      answerText: row.answer_text ?? '',
+      createdAt: Number(row.created_at),
+      answeredAt: row.answered_at === null || row.answered_at === undefined ? null : Number(row.answered_at),
+    };
+    if (row.session_title !== undefined) question.sessionTitle = row.session_title ?? '';
+    if (row.task_title !== undefined) question.taskTitle = row.task_title ?? '';
+    return question;
+  }
+
+  insertQuestion(question: AgentQuestion): void {
+    this.db
+      .prepare(
+        `INSERT INTO agent_questions (id, task_id, session_id, run_id, agent_name, title, detail, options, allow_multiple, allow_free_text, status, selected, answer_text, created_at, answered_at)
+         VALUES (@id, @taskId, @sessionId, @runId, @agentName, @title, @detail, @options, @allowMultiple, @allowFreeText, @status, @selected, @answerText, @createdAt, @answeredAt)`
+      )
+      .run({
+        id: question.id,
+        taskId: question.taskId ?? null,
+        sessionId: question.sessionId,
+        runId: question.runId ?? null,
+        agentName: question.agentName ?? '',
+        title: question.title,
+        detail: question.detail ?? '',
+        options: JSON.stringify(question.options ?? []),
+        allowMultiple: question.allowMultiple ? 1 : 0,
+        allowFreeText: question.allowFreeText ? 1 : 0,
+        status: question.status,
+        selected: JSON.stringify(question.selected ?? []),
+        answerText: question.answerText ?? '',
+        createdAt: question.createdAt,
+        answeredAt: question.answeredAt ?? null,
+      });
+  }
+
+  getQuestion(id: string): AgentQuestion | null {
+    const row = this.db
+      .prepare(
+        `SELECT q.*, s.title AS session_title, t.title AS task_title FROM agent_questions q
+         LEFT JOIN sessions s ON s.id = q.session_id LEFT JOIN sessions t ON t.id = q.task_id WHERE q.id = ?`
+      )
+      .get(id) as any;
+    return row ? this.questionRow(row) : null;
+  }
+
+  listQuestions(
+    filter: { status?: AgentQuestionStatus; taskId?: string; sessionId?: string; limit?: number } = {}
+  ): AgentQuestion[] {
+    const where: string[] = [];
+    const params: any[] = [];
+    if (filter.status) {
+      where.push('q.status = ?');
+      params.push(filter.status);
+    }
+    if (filter.taskId) {
+      where.push('q.task_id = ?');
+      params.push(filter.taskId);
+    }
+    if (filter.sessionId) {
+      where.push('q.session_id = ?');
+      params.push(filter.sessionId);
+    }
+    const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
+    const rows = this.db
+      .prepare(
+        `SELECT q.*, s.title AS session_title, t.title AS task_title FROM agent_questions q
+         LEFT JOIN sessions s ON s.id = q.session_id LEFT JOIN sessions t ON t.id = q.task_id
+         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+         ORDER BY q.created_at DESC, q.rowid DESC LIMIT ?`
+      )
+      .all(...params, limit) as any[];
+    return rows.map((r) => this.questionRow(r));
+  }
+
+  answerQuestion(
+    id: string,
+    patch: { status: 'answered' | 'cancelled'; selected?: string[]; answerText?: string; answeredAt?: number }
+  ): AgentQuestion | null {
+    this.db
+      .prepare(
+        "UPDATE agent_questions SET status = @status, selected = @selected, answer_text = @answerText, answered_at = @answeredAt WHERE id = @id AND status = 'pending'"
+      )
+      .run({
+        id,
+        status: patch.status,
+        selected: JSON.stringify(patch.selected ?? []),
+        answerText: patch.answerText ?? '',
+        answeredAt: patch.answeredAt ?? null,
+      });
+    return this.getQuestion(id);
+  }
+
+  /** 进程重启后，上一个进程遗留的 pending 提问不会再有人处理：标记为已取消。 */
+  expireStaleQuestions(now = Date.now()): number {
+    const info = this.db
+      .prepare(
+        "UPDATE agent_questions SET status = 'cancelled', answer_text = '服务重启，问题已失效', answered_at = ? WHERE status = 'pending'"
+      )
+      .run(now);
+    return Number(info.changes) || 0;
+  }
+
+  private reviewCommentRow(row: any): TaskReviewComment {
+    return {
+      id: row.id,
+      taskId: row.task_id,
+      filePath: row.file_path,
+      lineNo: Number(row.line_no),
+      side: row.side as ReviewCommentSide,
+      lineText: row.line_text ?? '',
+      body: row.body ?? '',
+      status: row.status as ReviewCommentStatus,
+      createdAt: Number(row.created_at),
+      sentAt: row.sent_at === null || row.sent_at === undefined ? null : Number(row.sent_at),
+    };
+  }
+
+  insertReviewComment(comment: TaskReviewComment): void {
+    this.db
+      .prepare(
+        `INSERT INTO task_review_comments (id, task_id, file_path, line_no, side, line_text, body, status, created_at, sent_at)
+         VALUES (@id, @taskId, @filePath, @lineNo, @side, @lineText, @body, @status, @createdAt, @sentAt)`
+      )
+      .run({
+        id: comment.id,
+        taskId: comment.taskId,
+        filePath: comment.filePath,
+        lineNo: comment.lineNo,
+        side: comment.side,
+        lineText: comment.lineText ?? '',
+        body: comment.body,
+        status: comment.status,
+        createdAt: comment.createdAt,
+        sentAt: comment.sentAt ?? null,
+      });
+  }
+
+  getReviewComment(id: string): TaskReviewComment | null {
+    const row = this.db.prepare('SELECT * FROM task_review_comments WHERE id = ?').get(id) as any;
+    return row ? this.reviewCommentRow(row) : null;
+  }
+
+  listReviewComments(taskId: string, status?: ReviewCommentStatus): TaskReviewComment[] {
+    const rows = status
+      ? (this.db
+          .prepare('SELECT * FROM task_review_comments WHERE task_id = ? AND status = ? ORDER BY created_at DESC, rowid DESC')
+          .all(taskId, status) as any[])
+      : (this.db
+          .prepare('SELECT * FROM task_review_comments WHERE task_id = ? ORDER BY created_at DESC, rowid DESC')
+          .all(taskId) as any[]);
+    return rows.map((r) => this.reviewCommentRow(r));
+  }
+
+  /** 只允许删除尚未发送的批注，已发送的保留为历史。 */
+  deleteReviewComment(taskId: string, id: string): boolean {
+    const info = this.db
+      .prepare("DELETE FROM task_review_comments WHERE id = ? AND task_id = ? AND status = 'open'")
+      .run(id, taskId);
+    return (Number(info.changes) || 0) > 0;
+  }
+
+  markReviewCommentsSent(ids: string[], sentAt = Date.now()): number {
+    if (ids.length === 0) return 0;
+    const stmt = this.db.prepare("UPDATE task_review_comments SET status = 'sent', sent_at = ? WHERE id = ? AND status = 'open'");
+    const tx = this.db.transaction((list: string[]) => {
+      let count = 0;
+      for (const id of list) count += Number(stmt.run(sentAt, id).changes) || 0;
+      return count;
+    });
+    return tx(ids);
   }
 
   // ------------------------------------------------------------------ 2.1 对话转任务

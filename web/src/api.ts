@@ -1,6 +1,7 @@
 // StarUp 2.1 Web 控制台 — 统一 API 层（全部接口前缀 /api，错误统一抛出 ApiError）
 import type {
   Agent,
+  AgentQuestion,
   AgentRoleTemplate,
   ApprovalDecision,
   ApprovalRequest,
@@ -29,6 +30,7 @@ import type {
   PlanRevision,
   TaskEvent,
   TaskInstruction,
+  TaskReviewComment,
   MessagesResponse,
   OpencodePreview,
   ProviderConfig,
@@ -37,6 +39,7 @@ import type {
   ProviderProtocol,
   ProvidersResponse,
   RetryResponse,
+  ReviewCommentSide,
   SendMessageResponse,
   Session,
   SessionContextView,
@@ -391,6 +394,36 @@ export const api = {
   getTaskEvents: (id: string, afterSeq = 0) =>
     request<{ taskId: string; events: TaskEvent[] }>('GET', `/tasks/${enc(id)}/events${afterSeq ? `?after=${afterSeq}` : ''}`),
   getInbox: () => request<InboxView>('GET', '/inbox'),
+  // ---------- 4.0 人机协作闭环：结构化提问 ----------
+  getQuestions: (
+    params: { status?: 'pending' | 'answered' | 'cancelled'; taskId?: string; sessionId?: string } = {},
+  ) =>
+    request<{ questions: AgentQuestion[] }>(
+      'GET',
+      `/questions${qs({ status: params.status, taskId: params.taskId, sessionId: params.sessionId })}`,
+    ),
+  answerQuestion: (id: string, body: { selected?: string[]; text?: string }) =>
+    request<{ question: AgentQuestion }>('POST', `/questions/${enc(id)}/answer`, body),
+  cancelQuestion: (id: string) =>
+    request<{ question: AgentQuestion }>('POST', `/questions/${enc(id)}/cancel`, {}),
+  // ---------- 4.0 人机协作闭环：Diff 行内批注 ----------
+  getReviewComments: (taskId: string, status?: 'open' | 'sent') =>
+    request<{ comments: TaskReviewComment[] }>(
+      'GET',
+      `/tasks/${enc(taskId)}/review-comments${qs({ status })}`,
+    ),
+  addReviewComment: (
+    taskId: string,
+    body: { filePath: string; lineNo: number; side: ReviewCommentSide; lineText: string; body: string },
+  ) => request<{ comment: TaskReviewComment }>('POST', `/tasks/${enc(taskId)}/review-comments`, body),
+  deleteReviewComment: (taskId: string, commentId: string) =>
+    request<{ ok: true }>('DELETE', `/tasks/${enc(taskId)}/review-comments/${enc(commentId)}`),
+  sendReviewComments: (taskId: string, ids?: string[]) =>
+    request<{ workflow: WorkflowView; mode: 'instruction' | 'rework'; sent: number; instruction: string }>(
+      'POST',
+      `/tasks/${enc(taskId)}/review-comments/send`,
+      ids && ids.length > 0 ? { ids } : {},
+    ),
   listApprovals: (status = 'pending') => request<{ approvals: ApprovalRequest[] }>('GET', `/approvals?status=${enc(status)}`),
   decideApproval: (id: string, decision: ApprovalDecision, note = '') =>
     request<{ approval: ApprovalRequest }>('POST', `/approvals/${enc(id)}`, { decision, note }),

@@ -786,6 +786,7 @@ export function builtinToolDefs(skills: Skill[]): FunctionToolDef[] {
       },
     },
   ];
+  defs.push(ASK_USER_TOOL_DEF);
   if (skills.length > 0) {
     defs.push({
       type: 'function',
@@ -866,6 +867,35 @@ export const CAPTURE_BROWSER_EVIDENCE_TOOL_DEF: FunctionToolDef = {
   },
 };
 
+/**
+ * 结构化向用户提问：仅在主 Agent 的对话/计划/执行/验收模式暴露。
+ * 调用后本轮运行挂起（不继续消耗模型），直到用户选择或取消；答案以工具结果返回，
+ * 同时进入收件箱与任务时间线，避免关键决策只埋在聊天里。
+ */
+export const ASK_USER_TOOL_DEF: FunctionToolDef = {
+  type: 'function',
+  function: {
+    name: 'ask_user',
+    description:
+      '当你缺少无法从代码/环境自行确认的关键信息，或需要用户在几个明确方案中做决定时，向用户发起一个结构化提问（最多 1 个标题 + 2-6 个选项 + 可选补充输入）。调用后本轮会挂起，用户回答后你会收到其选择并原地继续；用户取消时返回失败并应停止等待。不要用它询问能从仓库/日志/需求中直接确认的信息，也不要一次抛出多个问题；能在一次调用里问清的就不要连续多次调用。提问期间用户也能在收件箱里回答。',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '一句话问题标题，不超过 120 字，让人不读长文也能理解要决定什么' },
+        detail: { type: 'string', description: '背景、选项差异、你的建议及原因，不超过 2000 字；可包含关键代码/命令摘录' },
+        options: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选答案列表（0-6 项，每项不超过 120 字）。需要用户在方案/范围/优先级中选时提供；纯开放式提问可留空数组',
+        },
+        allowMultiple: { type: 'boolean', description: '是否允许多选，默认 false' },
+        allowFreeText: { type: 'boolean', description: '是否允许用户补充自由文本，默认 true' },
+      },
+      required: ['title', 'detail'],
+    },
+  },
+};
+
 export function isBuiltinToolName(name: string): boolean {
   return [
     'read_file',
@@ -886,6 +916,7 @@ export function isBuiltinToolName(name: string): boolean {
     'save_artifact',
     'delegate_task',
     'capture_browser_evidence',
+    'ask_user',
   ].includes(name);
 }
 

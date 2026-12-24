@@ -496,7 +496,8 @@ export class WorkflowOrchestrator {
     if (!stage || stage.kind === 'cancelled') throw new BadRequestError(stage?.kind === 'cancelled' ? '任务已取消' : '任务未绑定有效的看板阶段');
     const plan = this.store.getTaskPlan(taskId);
     if (!plan) throw new BadRequestError('当前任务还没有可打回的交付物');
-    const note = cleanText(reason, 2000);
+    // 4.0：Diff 行内批注可一次汇总发送，验收打回原因上限放宽到 8000 字。
+    const note = cleanText(reason, 8000);
     if (!note) throw new BadRequestError('请填写打回原因或需要修改的内容');
     const target = board.stages.find((s) => s.kind === 'execution') ?? board.stages.find((s) => s.kind === 'planning');
     if (!target) throw new BadRequestError('看板缺少可执行阶段，无法重新规划');
@@ -555,9 +556,9 @@ export class WorkflowOrchestrator {
   }
 
   /** 向正在执行的任务追加补充说明；下一步开始前生效。 */
-  addInstruction(taskId: string, text: string): WorkflowView {
+  addInstruction(taskId: string, text: string, maxChars = 2000): WorkflowView {
     const row = this.requireTask(taskId);
-    const note = cleanText(text, 2000);
+    const note = cleanText(text, maxChars);
     if (!note) throw new BadRequestError('补充说明不能为空');
     this.addSteering(taskId, note);
     const t = now();
@@ -584,6 +585,74 @@ export class WorkflowOrchestrator {
     });
     this.notify(taskId);
     return this.getWorkflow(taskId);
+  }
+
+  /**
+   * 4.0 代码评审批注：把用户在改动页标出的行内批注一次性回传给 Agent。
+   * - 任务已交付/待验收且空闲：作为打回反馈触发补充规划与执行（rework）。
+   * - 任务仍在执行/暂停/等待计划确认：作为补充要求进入队列，下一步开始前生效（instruction）。
+   * 返回实际使用的处理方式与条数；只有提交成功才把批注标为已发送（由调用方在成功后更新）。
+   */
+  addReviewComments(
+    taskId: string,
+    commentIds?: string[]
+  ): { workflow: WorkflowView; mode: 'rework' | 'instruction'; sent: number; instruction: string } {
+    const row = this.requireTask(taskId);
+    const board = this.boardOf(row);
+    const stage = board?.stages.find((s) => s.id === row.taskStatus);
+    if (stage?.kind === 'cancelled') throw new BadRequestError('任务已取消，无法再发送批注');
+    const open = this.store.listReviewComments(taskId, 'open');
+    let chosen = open;
+    if (Array.isArray(commentIds) && commentIds.length > 0) {
+      const wanted = new Set(commentIds);
+      chosen = open.filter((c) => wanted.has(c.id));
+      if (chosen.length !== wanted.size) {
+        throw new BadRequestError('部分批注不存在、已发送或已被删除，请刷新改动页后重试');
+      }
+    }
+    if (chosen.length === 0) throw new BadRequestError('没有可发送的批注；请先在改动页添加批注');
+    const sorted = [...chosen].sort(
+      (a, b) => a.filePath.localeCompare(b.filePath) || a.lineNo - b.lineNo || a.createdAt - b.createdAt
+    );
+    const lines = [
+      `用户在改动页留下了 ${sorted.length} 条代码评审批注。请逐条核对对应文件与行（行号基于当前改动视图，行文本用于定位），按批注意见修改代码并验证；如果某条批注需要澄清或你判断不需要修改，请说明理由，不要静默忽略。处理完后在总结中列出每条批注的处理结果。`,
+      '',
+    ];
+    for (const c of sorted) {
+      const sideTag = c.side === 'old' ? '（删除行）' : c.side === 'context' ? '（上下文行）' : '（新增行）';
+      lines.push(`- ${c.filePath}:${c.lineNo}${sideTag}${c.lineText ? ` 「${c.lineText}」` : ''}`);
+      lines.push(`  批注：${c.body.replace(/\s+/g, ' ').trim()}`);
+    }
+    const instruction = lines.join('\n');
+    if (instruction.length > 8000) {
+      throw new BadRequestError(
+        `批注内容总长度超过 8000 字（当前 ${instruction.length} 字），请减少本次发送的批注或精简文字后重试`
+      );
+    }
+    const busy = this.busy.has(taskId);
+    const plan = this.store.getTaskPlan(taskId);
+    // 与 taskPhase.ts 一致：阶段为 done 或计划已完成，即处于待验收/已交付状态，可直接打回重做。
+    const awaitingAcceptance = !busy && !!plan && (stage?.kind === 'done' || plan.status === 'completed');
+    const mode: 'rework' | 'instruction' = awaitingAcceptance ? 'rework' : 'instruction';
+    let workflow: WorkflowView;
+    if (mode === 'rework') {
+      workflow = this.rework(taskId, instruction);
+    } else {
+      workflow = this.addInstruction(taskId, instruction, 8000);
+    }
+    const ids = sorted.map((c) => c.id);
+    this.store.markReviewCommentsSent(ids);
+    this.recordEvent(taskId, {
+      type: 'info',
+      phase: mode === 'rework' ? 'accept' : 'execute',
+      actorKind: 'user',
+      actorName: '你',
+      title: `已发送 ${ids.length} 条代码评审批注`,
+      detail: instruction,
+      status: 'done',
+    });
+    this.notify(taskId);
+    return { workflow: this.getWorkflow(taskId), mode, sent: ids.length, instruction };
   }
 
   // ------------------------------------------------------------------ 检查点（2.3 可恢复执行）
