@@ -319,8 +319,3 @@ export function inferProtocol(provider: string): ProviderProtocol {
 export function providerLabel(provider: string): string {
   return PRESET_MAP.get(provider)?.label || provider || '自定义';
 }
-
-/** Anthropic / Gemini / Ollama 原生协议下从模型列表解析的常用默认 Base URL。 */
-export function defaultBaseUrlForPreset(provider: string): string {
-  return PRESET_MAP.get(provider)?.baseUrl || `http://localhost:8080/v1`;
-}

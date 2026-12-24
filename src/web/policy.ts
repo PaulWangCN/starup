@@ -503,7 +503,3 @@ export function assessToolCall(
     risk: 'medium',
   };
 }
-
-export function policyEffectLabel(effect: PolicyEffect): string {
-  return effect === 'auto' ? '自动允许' : effect === 'ask' ? '需要我批准' : '禁止';
-}

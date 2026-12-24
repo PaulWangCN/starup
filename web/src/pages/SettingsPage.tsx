@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import '../styles/settings.css';
+import '../styles/settings-assistant.css';
 import {
   AlertTriangle,
   Check,

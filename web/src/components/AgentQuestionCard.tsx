@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import '../styles/questions.css';
 import { AlertCircle, Check, MessageCircleQuestion, Send, X } from 'lucide-react';
 import { api, errMsg } from '../api';
 import type { AgentQuestion } from '../types';

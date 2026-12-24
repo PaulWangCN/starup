@@ -196,11 +196,6 @@ export function resetBuiltinAgent(store: WebStore, id: string): Agent {
   return getAgent(store, id);
 }
 
-/** 内置角色各自的固定 ID，供看板与编排器校验。 */
-export function isBuiltinRoleId(id: string): boolean {
-  return BUILTIN_ROLE_TEMPLATES.some((t) => builtinAgentId(t.key) === id);
-}
-
 /** MCP 被删除时，把各 agent 的 mcpServerIds 中的引用摘掉，避免悬空 ID。 */
 export function detachMcpFromAgents(store: WebStore, mcpId: string): void {
   for (const a of store.listAgentRows()) {

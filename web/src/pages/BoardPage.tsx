@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import '../styles/overview.css';
 import {
   AlertTriangle,
   ArrowRight,
@@ -25,6 +26,7 @@ import { Button } from '../components/ui';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
 import { firstLine, relativeTime, truncate } from '../lib/format';
+import { keepIfSame } from '../lib/snapshot';
 import { navigate } from '../router';
 
 /** 看板总览按「用户看得见的阶段」分列；已取消的任务收在底部折叠区。 */
@@ -156,6 +158,67 @@ function taskPhase(t: Session): TaskPhase {
   return t.task?.phase ?? 'clarifying';
 }
 
+const EMPTY_TASKS: Session[] = [];
+
+const BoardCard = memo(function BoardCard({ task }: { task: Session }) {
+  const phaseOfTask = taskPhase(task);
+  const sig = signalOf(task, phaseOfTask);
+  const active = sig.tone === 'run';
+  return (
+    <button
+      type="button"
+      role="listitem"
+      className={cx('ov-card', `is-${sig.tone}`, sig.waiting && 'is-waiting')}
+      onClick={() => navigate(`/tasks/${encodeURIComponent(task.id)}`)}
+    >
+      <div className="ov-card-title">{task.title || '未命名任务'}</div>
+      {sig.waiting && sig.waitingLabel && (
+        <span className={cx('ov-card-wait', sig.tone === 'danger' && 'is-danger')}>
+          {sig.tone === 'danger' ? <AlertTriangle size={11} /> : <span className="ov-card-wait-dot" />}
+          {sig.waitingLabel}
+        </span>
+      )}
+      <div className="ov-card-progress">
+        <div className="ov-card-progress-text">
+          {active && <Loader2 size={12} className="spin" />}
+          {sig.tone === 'done' && <Check size={12} />}
+          <span>{sig.progressText}</span>
+          {sig.percent !== null && <span className="ov-card-percent">{sig.percent}%</span>}
+        </div>
+        {sig.percent !== null && (
+          <div className="ov-card-track">
+            <div className="ov-card-fill" style={{ width: `${sig.percent}%` }} />
+          </div>
+        )}
+        {sig.progressDetail && <div className="ov-card-detail">{sig.progressDetail}</div>}
+      </div>
+      <div className="ov-card-foot">
+        <span>{task.agentName || '主控'}</span>
+        <span>{relativeTime(task.updatedAt)}</span>
+      </div>
+    </button>
+  );
+});
+
+const BoardColumn = memo(function BoardColumn({ phase, tasks }: { phase: TaskPhase; tasks: Session[] }) {
+  return (
+    <section className={cx('ov-col', `is-${phase}`)} aria-label={TASK_PHASE_LABELS[phase]}>
+      <header className="ov-col-head">
+        <span className="ov-col-dot" style={{ background: PHASE_DOT[phase] }} />
+        <h2>{TASK_PHASE_LABELS[phase]}</h2>
+        <span className="ov-col-count">{tasks.length}</span>
+      </header>
+      <p className="ov-col-hint">{PHASE_HINT[phase]}</p>
+      <div className="ov-col-body" role="list">
+        {tasks.map((t) => (
+          <BoardCard key={t.id} task={t} />
+        ))}
+        {tasks.length === 0 && <div className="ov-col-empty">暂无</div>}
+      </div>
+    </section>
+  );
+});
+
 export function BoardPage() {
   const [tasks, setTasks] = useState<Session[]>([]);
   const [boards, setBoards] = useState<Board[]>([]);
@@ -178,11 +241,11 @@ export function BoardPage() {
         api.listAgents(),
         api.getInbox().catch(() => null),
       ]);
-      setTasks(t.tasks);
-      setBoards(b.boards);
-      setWorkspaces(w.workspaces);
-      setAgents(a.agents);
-      setInbox(i);
+      setTasks((prev) => keepIfSame(prev, t.tasks));
+      setBoards((prev) => keepIfSame(prev, b.boards));
+      setWorkspaces((prev) => keepIfSame(prev, w.workspaces));
+      setAgents((prev) => keepIfSame(prev, a.agents));
+      setInbox((prev) => keepIfSame(prev, i));
       setError(null);
     } catch (err) {
       if (!silent) setError(errMsg(err, '加载看板失败'));
@@ -291,62 +354,9 @@ export function BoardPage() {
       ) : (
         <>
           <div className="ov-board" role="list" aria-label="任务阶段总览">
-            {OVERVIEW_PHASES.map((phase) => {
-              const list = grouped.map.get(phase) ?? [];
-              return (
-                <section key={phase} className={cx('ov-col', `is-${phase}`)} aria-label={TASK_PHASE_LABELS[phase]}>
-                  <header className="ov-col-head">
-                    <span className="ov-col-dot" style={{ background: PHASE_DOT[phase] }} />
-                    <h2>{TASK_PHASE_LABELS[phase]}</h2>
-                    <span className="ov-col-count">{list.length}</span>
-                  </header>
-                  <p className="ov-col-hint">{PHASE_HINT[phase]}</p>
-                  <div className="ov-col-body" role="list">
-                    {list.map((t) => {
-                      const phaseOfTask = taskPhase(t);
-                      const sig = signalOf(t, phaseOfTask);
-                      const active = sig.tone === 'run';
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          role="listitem"
-                          className={cx('ov-card', `is-${sig.tone}`, sig.waiting && 'is-waiting')}
-                          onClick={() => navigate(`/tasks/${encodeURIComponent(t.id)}`)}
-                        >
-                          <div className="ov-card-title">{t.title || '未命名任务'}</div>
-                          {sig.waiting && sig.waitingLabel && (
-                            <span className={cx('ov-card-wait', sig.tone === 'danger' && 'is-danger')}>
-                              {sig.tone === 'danger' ? <AlertTriangle size={11} /> : <span className="ov-card-wait-dot" />}
-                              {sig.waitingLabel}
-                            </span>
-                          )}
-                          <div className="ov-card-progress">
-                            <div className="ov-card-progress-text">
-                              {active && <Loader2 size={12} className="spin" />}
-                              {sig.tone === 'done' && <Check size={12} />}
-                              <span>{sig.progressText}</span>
-                              {sig.percent !== null && <span className="ov-card-percent">{sig.percent}%</span>}
-                            </div>
-                            {sig.percent !== null && (
-                              <div className="ov-card-track">
-                                <div className="ov-card-fill" style={{ width: `${sig.percent}%` }} />
-                              </div>
-                            )}
-                            {sig.progressDetail && <div className="ov-card-detail">{sig.progressDetail}</div>}
-                          </div>
-                          <div className="ov-card-foot">
-                            <span>{t.agentName || '主控'}</span>
-                            <span>{relativeTime(t.updatedAt)}</span>
-                          </div>
-                        </button>
-                      );
-                    })}
-                    {list.length === 0 && <div className="ov-col-empty">暂无</div>}
-                  </div>
-                </section>
-              );
-            })}
+            {OVERVIEW_PHASES.map((phase) => (
+              <BoardColumn key={phase} phase={phase} tasks={grouped.map.get(phase) ?? EMPTY_TASKS} />
+            ))}
           </div>
 
           {grouped.cancelled.length > 0 && (

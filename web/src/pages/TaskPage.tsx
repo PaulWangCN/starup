@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import '../styles/task.css';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -35,6 +36,7 @@ import { Button, Badge, ConfirmDialog } from '../components/ui';
 import { AcceptanceReportModal } from '../components/task/AcceptanceReportModal';
 import { AgentQuestionCard } from '../components/AgentQuestionCard';
 import { cx } from '../lib/cx';
+import { keepIfSame } from '../lib/snapshot';
 import { fmtDuration, fmtTime, nextActionText, pauseKindHint, PHASE_ORDER, readableMultiline } from '../lib/taskStatusText';
 import {
   TASK_PHASE_LABELS,
@@ -447,12 +449,14 @@ export function TaskPage({ taskId }: { taskId: string }) {
           api.listApprovals('pending'),
         ]);
         if (!aliveRef.current) return;
-        setSession(s.session);
-        setWf(w.workflow);
-        setMessages(m.messages ?? []);
-        setEvents(e.events ?? []);
-        setRevisions(r.revisions ?? []);
-        setApprovals((a.approvals ?? []).filter((x) => x.taskId === taskId || x.sessionId === taskId));
+        const nextApprovals = (a.approvals ?? []).filter((x) => x.taskId === taskId || x.sessionId === taskId);
+        // 2.5s 轮询常见情况下 6 个接口内容完全没变：保持旧引用以跳过整套任务页重渲染。
+        setSession((prev) => keepIfSame(prev, s.session));
+        setWf((prev) => keepIfSame(prev, w.workflow));
+        setMessages((prev) => keepIfSame(prev, m.messages ?? []));
+        setEvents((prev) => keepIfSame(prev, e.events ?? []));
+        setRevisions((prev) => keepIfSame(prev, r.revisions ?? []));
+        setApprovals((prev) => keepIfSame(prev, nextApprovals));
         setError(null);
       } catch (err) {
         if (aliveRef.current && !silent) setError(errMsg(err));
@@ -900,7 +904,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
     const seq = ++questionsReqRef.current;
     try {
       const res = await api.getQuestions({ status: 'pending', taskId });
-      if (aliveRef.current && seq === questionsReqRef.current) setQuestions(res.questions ?? []);
+      if (aliveRef.current && seq === questionsReqRef.current) {
+        const next = res.questions ?? [];
+        setQuestions((prev) => keepIfSame(prev, next));
+      }
     } catch {
       // 轮询失败不打断任务页，下一轮自动重试
     }
@@ -942,7 +949,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
       try {
         const res = await api.getReviewComments(taskId);
         if (!aliveRef.current || seq !== commentsReqRef.current) return;
-        setReviewComments(res.comments ?? []);
+        const next = res.comments ?? [];
+        setReviewComments((prev) => keepIfSame(prev, next));
         setCommentsError(null);
       } catch (e) {
         if (aliveRef.current && seq === commentsReqRef.current && !opts.silent) {

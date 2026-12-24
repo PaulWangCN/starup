@@ -16,7 +16,6 @@ import {
   CodeImport,
   CodeSymbol,
   FileIndexData,
-  LANGUAGE_BY_EXT,
   SKIPPED_DIRS,
   SUPPORTED_EXTENSIONS,
   codeTerms,
@@ -722,7 +721,7 @@ export class CodeIndexService {
           skipped++;
           continue;
         }
-        if (resultFiles(files) >= MAX_FILES || totalBytes + st.size > MAX_TOTAL_BYTES) {
+        if (files.length >= MAX_FILES || totalBytes + st.size > MAX_TOTAL_BYTES) {
           truncated = true;
           break;
         }
@@ -2101,14 +2100,4 @@ export function renderReferences(result: CodeReferencesResult): string {
   return lines.join('\n');
 }
 
-/** 供 API 层/测试快速检查支持的扩展名。 */
-export function supportedLanguages(): string[] {
-  return [...new Set(Object.values(LANGUAGE_BY_EXT))].sort();
-}
-
 export { MAX_FILE_BYTES, MAX_TOTAL_BYTES, MAX_FILES, SUPPORTED_EXTENSIONS };
-
-// 占位辅助：保持函数声明顺序可读；resultFiles 只是 files.length 的别名。
-function resultFiles(files: unknown[]): number {
-  return files.length;
-}

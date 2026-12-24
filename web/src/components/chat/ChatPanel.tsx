@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api, errMsg } from '../../api';
 import { useChatSession } from '../../hooks/useChatSession';
+import { sameSnapshot } from '../../lib/snapshot';
 import {
   TASK_STATUS_MAP,
   type AgentQuestion,
@@ -98,7 +99,10 @@ export function ChatPanel({
     const seq = ++questionsReqRef.current;
     try {
       const res = await api.getQuestions({ status: 'pending', sessionId });
-      if (seq === questionsReqRef.current) setQuestions(res.questions ?? []);
+      if (seq === questionsReqRef.current) {
+        const next = res.questions ?? [];
+        setQuestions((prev) => (sameSnapshot(prev, next) ? prev : next));
+      }
     } catch {
       // 轮询失败不影响对话，下一轮自动重试
     }
@@ -247,19 +251,25 @@ export function ChatPanel({
   };
 
   const [retryingId, setRetryingId] = useState<string | null>(null);
-  const handleRetry = async (message: UiMessage) => {
-    if (retryingId) return;
-    setRetryingId(message.id);
-    autoFollowRef.current = true;
-    setShowJump(false);
-    try {
-      await hook.retry(message.id, message.runId ?? undefined);
-    } catch (e) {
-      toast.error(errMsg(e, '重试失败'));
-    } finally {
-      setRetryingId(null);
-    }
-  };
+  const retryingRef = useRef<string | null>(null);
+  const handleRetry = useCallback(
+    async (message: UiMessage) => {
+      if (retryingRef.current) return;
+      retryingRef.current = message.id;
+      setRetryingId(message.id);
+      autoFollowRef.current = true;
+      setShowJump(false);
+      try {
+        await hook.retry(message.id, message.runId ?? undefined);
+      } catch (e) {
+        toast.error(errMsg(e, '重试失败'));
+      } finally {
+        retryingRef.current = null;
+        setRetryingId(null);
+      }
+    },
+    [hook.retry, toast],
+  );
 
   const handleModelChanged = (next: Session) => {
     hook.applySession(next);
@@ -470,7 +480,7 @@ export function ChatPanel({
                     message={m}
                     canRetry={m.role === 'error' && m.id === lastMessage?.id && !running}
                     retrying={retryingId === m.id}
-                    onRetry={(msg) => void handleRetry(msg)}
+                    onRetry={handleRetry}
                   />
                 ))}
 

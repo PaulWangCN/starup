@@ -40,7 +40,7 @@ export interface PhaseInput {
   row: Pick<SessionRow, 'title' | 'taskStatus' | 'statusChangedAt' | 'createdAt' | 'updatedAt' | 'autoFlow'>;
   stage: BoardStage | null;
   plan: TaskPlan | null;
-  steps: PlanStep[];
+  steps: Array<Pick<PlanStep, 'status' | 'title' | 'seq'>>;
   pendingApprovals: number;
 }
 
@@ -199,13 +199,13 @@ export function buildPhaseInfo(store: Store, row: Pick<SessionRow, 'id' | 'title
 export interface TaskBatchContext {
   boards: Map<string, Board>;
   plans: Map<string, TaskPlan>;
-  steps: Map<string, PlanStep[]>;
+  steps: Map<string, Array<Pick<PlanStep, 'taskId' | 'seq' | 'title' | 'status'>>>;
   pendingApprovals: Map<string, number>;
 }
 
 export function loadTaskBatchContext(store: Store): TaskBatchContext {
-  const steps = new Map<string, PlanStep[]>();
-  for (const step of store.listAllPlanSteps()) {
+  const steps = new Map<string, Array<Pick<PlanStep, 'taskId' | 'seq' | 'title' | 'status'>>>();
+  for (const step of store.listPlanStepSummaries()) {
     const list = steps.get(step.taskId);
     if (list) list.push(step);
     else steps.set(step.taskId, [step]);
@@ -248,7 +248,7 @@ export function summarizeWorkflowFromBatch(batch: TaskBatchContext, row: Pick<Se
 
 export function summarizeWorkflow(input: {
   plan: TaskPlan | null;
-  steps: PlanStep[];
+  steps: Array<Pick<PlanStep, 'seq' | 'title' | 'status'>>;
   phase: PhaseInfo;
 }): WorkflowSummary | null {
   const { plan, steps, phase } = input;

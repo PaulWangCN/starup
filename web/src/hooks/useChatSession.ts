@@ -29,6 +29,9 @@ function blankLive(): LiveState {
   return { runId: '', iteration: 0, content: '', reasoning: '', toolCalls: [] };
 }
 
+/** 流式 token 合批窗口：把高频 SSE 增量合并为一次 React 提交（约 15 次/秒）。 */
+const STREAM_FLUSH_MS = 64;
+
 function upsertMessage(list: UiMessage[], msg: UiMessage): UiMessage[] {
   const idx = list.findIndex((m) => m.id === msg.id);
   if (idx >= 0) {
@@ -99,6 +102,44 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
     let es: EventSource | null = null;
     let syncTimer: number | null = null;
     let followUpTimer: number | null = null;
+    let deltaTimer: number | null = null;
+    let pendingContent = '';
+    let pendingReasoning = '';
+
+    /** 丢弃尚未提交的增量（快照/收尾事件到来时以权威状态为准） */
+    const dropPendingDeltas = () => {
+      if (deltaTimer !== null) {
+        window.clearTimeout(deltaTimer);
+        deltaTimer = null;
+      }
+      pendingContent = '';
+      pendingReasoning = '';
+    };
+
+    const flushDeltas = () => {
+      if (deltaTimer !== null) {
+        window.clearTimeout(deltaTimer);
+        deltaTimer = null;
+      }
+      if (disposed || (!pendingContent && !pendingReasoning)) return;
+      const content = pendingContent;
+      const reasoning = pendingReasoning;
+      pendingContent = '';
+      pendingReasoning = '';
+      setLive((prev) => {
+        const base = prev ?? blankLive();
+        return {
+          ...base,
+          content: content ? base.content + content : base.content,
+          reasoning: reasoning ? base.reasoning + reasoning : base.reasoning,
+        };
+      });
+    };
+
+    const scheduleDeltaFlush = () => {
+      if (deltaTimer !== null) return;
+      deltaTimer = window.setTimeout(flushDeltas, STREAM_FLUSH_MS);
+    };
 
     setSessionState(null);
     setMessages([]);
@@ -127,6 +168,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
 
     const applySnapshot = (snap: MessagesResponse) => {
       loaded = true;
+      dropPendingDeltas();
       setSessionState(snap.session);
       setMessages(snap.messages ?? []);
       setLive(snap.live ?? null);
@@ -203,6 +245,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
     function handleEvent(evt: SessionEvent): void {
       switch (evt.type) {
         case 'run_start': {
+          dropPendingDeltas();
           setRunning(true);
           runningRef.current = true;
           setLive((prev) => prev ?? { runId: evt.runId ?? '', iteration: 0, content: '', reasoning: '', toolCalls: [] });
@@ -210,6 +253,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
         }
         case 'iteration': {
           const iteration = typeof evt.iteration === 'number' ? evt.iteration : 0;
+          dropPendingDeltas();
           setRunning(true);
           runningRef.current = true;
           setLive((prev) => ({
@@ -224,24 +268,21 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
         case 'reasoning_delta': {
           const delta = typeof evt.delta === 'string' ? evt.delta : '';
           if (!delta) break;
-          setLive((prev) => {
-            const base = prev ?? blankLive();
-            return { ...base, reasoning: base.reasoning + delta };
-          });
+          pendingReasoning += delta;
+          scheduleDeltaFlush();
           break;
         }
         case 'text_delta': {
           const delta = typeof evt.delta === 'string' ? evt.delta : '';
           if (!delta) break;
-          setLive((prev) => {
-            const base = prev ?? blankLive();
-            return { ...base, content: base.content + delta };
-          });
+          pendingContent += delta;
+          scheduleDeltaFlush();
           break;
         }
         case 'tool_call_start': {
           const tc = evt.toolCall;
           if (!tc) break;
+          flushDeltas();
           setLive((prev) => {
             const base = prev ?? blankLive();
             const call: LiveToolCall = {
@@ -262,6 +303,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
         }
         case 'tool_call_end': {
           const callId = evt.id ?? '';
+          flushDeltas();
           setLive((prev) => {
             const base = prev ?? blankLive();
             const patch: Partial<LiveToolCall> = {
@@ -290,6 +332,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
           break;
         }
         case 'assistant_message': {
+          dropPendingDeltas();
           if (evt.message) {
             const msg = evt.message;
             setMessages((prev) => upsertMessage(prev, msg));
@@ -298,6 +341,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
           break;
         }
         case 'run_end': {
+          dropPendingDeltas();
           setRunning(false);
           runningRef.current = false;
           setStopping(false);
@@ -311,6 +355,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
           break;
         }
         case 'resync': {
+          dropPendingDeltas();
           closeEs();
           setStreamState('reconnecting');
           if (syncTimer !== null) window.clearTimeout(syncTimer);
@@ -326,6 +371,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
 
     function resync(): void {
       if (disposed) return;
+      dropPendingDeltas();
       closeEs();
       setStreamState('connecting');
       void (async () => {
@@ -367,6 +413,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
 
     return () => {
       disposed = true;
+      dropPendingDeltas();
       if (syncTimer !== null) window.clearTimeout(syncTimer);
       if (followUpTimer !== null) window.clearTimeout(followUpTimer);
       closeEs();

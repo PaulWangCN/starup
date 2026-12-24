@@ -2427,7 +2427,3 @@ export class WorkflowOrchestrator {
 function screenStep(s: PlanStep): PlanStep {
   return s;
 }
-
-export function summarizePlanForRunner(plan: TaskPlan | null): PlanStatus | null {
-  return plan ? plan.status : null;
-}

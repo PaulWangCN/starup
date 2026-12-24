@@ -284,29 +284,7 @@
   opacity: 0.68;
 }
 
-/* Drawer form primitives ---------------------------------------------------- */
-
-.form-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-width: 0;
-}
-
-.form-grid-2,
-.field-row-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  align-items: start;
-}
-
-@media (max-width: 560px) {
-  .form-grid-2,
-  .field-row-2 {
-    grid-template-columns: 1fr;
-  }
-}
+/* Drawer switch field ------------------------------------------------------ */
 
 .switch-field {
   display: flex;
@@ -624,25 +602,6 @@
   opacity: 0.55;
 }
 
-.pick-check {
-  width: 16px;
-  height: 16px;
-  margin-top: 2px;
-  flex-shrink: 0;
-  display: grid;
-  place-items: center;
-  color: transparent;
-  background: var(--bg-elev);
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
-  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-}
-
-.pick-check.is-checked {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-}
 
 .pick-row-main {
   flex: 1;
@@ -843,15 +802,6 @@
 
 .status-dot.is-pulsing {
   animation: pulse-dot 1.4s ease-in-out infinite;
-}
-
-.drawer-foot-note {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-3);
 }
 
 .drawer-foot-note svg {

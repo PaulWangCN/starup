@@ -1264,3 +1264,287 @@ button.checkbox:hover {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ============ shared utilities used across lazy routes ============ */
+
+/* visually hidden */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.nav-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+  color: var(--warn);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.nav-item.is-active .nav-badge {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: var(--text-inverse);
+}
+
+/* sidebar/test counts + list search field */
+.count-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--text-4);
+  pointer-events: none;
+}
+
+.search-input {
+  width: 100%;
+  height: 33px;
+  padding: 0 30px 0 31px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  transition: border-color var(--t-fast), box-shadow var(--t-fast), background var(--t-fast);
+}
+
+.search-input::placeholder {
+  color: var(--text-4);
+}
+
+.search-input:hover {
+  border-color: var(--border-strong);
+}
+
+.search-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--bg-elev);
+  box-shadow: var(--focus-ring);
+}
+
+.search-clear {
+  position: absolute;
+  right: 5px;
+  width: 23px;
+  height: 23px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--text-3);
+  transition: background var(--t-fast), color var(--t-fast);
+}
+
+.search-clear:hover {
+  background: var(--bg-hover-strong);
+  color: var(--text);
+}
+
+.input-with-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.input-with-btn > .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.input-with-btn > .icon-btn {
+  flex-shrink: 0;
+}
+
+/* collapsible advanced panel (provider / MCP forms) */
+/* 高级参数折叠 ---------------------------------------------------------------- */
+
+.advanced-box {
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.advanced-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.advanced-toggle:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.advanced-chevron {
+  flex-shrink: 0;
+  color: var(--text-3);
+  transition: transform 0.16s ease;
+}
+
+.advanced-box:not(.is-open) .advanced-chevron {
+  transform: rotate(-90deg);
+}
+
+.advanced-summary {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 62%;
+  font-size: 11px;
+  font-weight: 450;
+  color: var(--text-3);
+}
+
+.advanced-body {
+  padding: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.advanced-box:not(.is-open) .advanced-body {
+  display: none;
+}
+
+.page-actions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+/* multi-pick checkbox (MCP import / agent model multi-select) */
+.pick-check {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: transparent;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.pick-check.is-checked {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+/* drawer foot note: inline icon+text */
+.drawer-foot-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+/* page loading / error states reused outside board & inbox */
+.ov-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12.5px;
+}
+.ov-error button {
+  margin-left: auto;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-weight: 650;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.ov-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 56px 0;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+/* insights-style scroll container (memory / usage / codegraph) */
+.ins-page {
+  flex: 1; width: 100%; height: 100%; min-height: 0; overflow-y: auto;
+  padding: 24px 28px 56px; display: flex; flex-direction: column; gap: 16px;
+}
+
+.ins-page .empty-state { margin: 8px 0; }
+.ins-page .ov-loading { padding: 40px 0; text-align: center; color: var(--text-3); }
+.ins-page .ov-error { display: flex; align-items: center; gap: 10px; }
+.ins-page .ov-error button { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; }
+
+@media (max-width: 720px) {
+  .ins-page { padding: 18px 14px 40px; }
+}

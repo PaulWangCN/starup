@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import '../styles/chat.css';
 import {
   AlertCircle,
   Archive,

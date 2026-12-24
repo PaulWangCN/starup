@@ -80,15 +80,10 @@ export class TaskEventLog {
     if (!root) return null;
     this.ensureProjected(root.id);
     const now = Date.now();
-    const seq =
-      Number(
-        (this.store as any).db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM task_events WHERE task_id = ?').get(root.id).m
-      ) + 1;
     const startedAt = input.startedAt ?? now;
-    const event: TaskEvent = {
+    const event: Omit<TaskEvent, 'seq'> = {
       id: `evt-${uuid()}`,
       taskId: root.id,
-      seq,
       type: input.type,
       phase: input.phase ?? 'system',
       actorKind: input.actorKind ?? 'system',
@@ -103,8 +98,8 @@ export class TaskEventLog {
       artifactId: input.artifactId ?? null,
       payload: input.payload ?? {},
     };
-    this.store.insertTaskEvent(event);
-    return event;
+    // seq 由 store.insertTaskEvent 统一分配并返回，事件记录不再绕过 store 直接 prepare。
+    return this.store.insertTaskEvent(event);
   }
 
   private resolveRootTask(sessionId: string): SessionRow | null {

@@ -6,7 +6,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as ts from 'typescript';
 import {
-  CodeImport,
   CodeSymbol,
   FileIndexData,
   ImportBinding,
@@ -647,8 +646,4 @@ export function renderRepoMap(graph: CompiledGraph, maxTokens: number, generated
   }
   if (listed === 0) return '';
   return [...header, ...lines].join('\n');
-}
-
-export function isResolvedLocalImport(imp: ResolvedImport | CodeImport): imp is ResolvedImport {
-  return typeof (imp as ResolvedImport).to === 'string';
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import '../styles/codegraph.css';
 import {
   Activity,
   AlertTriangle,

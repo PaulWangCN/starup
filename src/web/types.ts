@@ -254,22 +254,10 @@ export interface WorktreeInfo {
 /** 任务阶段 ID。内置阶段使用下列固定 ID；自定义看板可使用任意合法阶段 ID。 */
 export type TaskStatus = string;
 
-export const TASK_STATUSES: TaskStatus[] = [
-  'discussion',
-  'todo',
-  'in_progress',
-  'to_test',
-  'testing',
-  'done',
-  'cancelled',
-];
-
 export type SessionKind = 'chat' | 'task' | 'step';
 
 /** 阶段语义固定：讨论 → 规划 → 执行 → 验收/测试 → 完成/取消。显示名、颜色、顺序与负责角色可自定义。 */
 export type StageKind = 'discussion' | 'planning' | 'execution' | 'review' | 'testing' | 'done' | 'cancelled';
-
-export const STAGE_KINDS: StageKind[] = ['discussion', 'planning', 'execution', 'review', 'testing', 'done', 'cancelled'];
 
 export interface BoardStage {
   id: string;
@@ -703,16 +691,6 @@ export type TaskPhase =
   | 'awaiting_acceptance'
   | 'delivered'
   | 'cancelled';
-
-export const TASK_PHASES: TaskPhase[] = [
-  'clarifying',
-  'plan_review',
-  'developing',
-  'verifying',
-  'awaiting_acceptance',
-  'delivered',
-  'cancelled',
-];
 
 export const TASK_PHASE_LABELS: Record<TaskPhase, string> = {
   clarifying: '需求澄清',
@@ -1290,14 +1268,6 @@ export interface SelfIterationCheck {
   label: string;
   status: PreflightStatus;
   detail: string;
-}
-
-export interface SelfIterationAction {
-  key: string;
-  label: string;
-  description: string;
-  /** 需要先做的准备（如绑定源码工作区）。 */
-  needsSource?: boolean;
 }
 
 export interface SelfIterationSuggestion {

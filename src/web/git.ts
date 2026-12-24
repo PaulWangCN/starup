@@ -158,15 +158,6 @@ export async function refExists(repoRoot: string, ref: string): Promise<boolean>
   }
 }
 
-export async function listBranches(dir: string): Promise<string[]> {
-  try {
-    const out = await gitText(dir, ['branch', '--format=%(refname:short)'], true);
-    return out ? out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
-  } catch {
-    return [];
-  }
-}
-
 export async function getGitInfo(dir: string, configuredBase?: string | null): Promise<GitInfo> {
   const repoRoot = await getRepoRoot(dir);
   if (!repoRoot) {
@@ -234,26 +225,6 @@ export async function addWorktree(repoRoot: string, baseBranch: string, branch: 
   await execGit(repoRoot, ['worktree', 'add', '-b', branch, targetPath, baseBranch], { timeoutMs: 300000 });
 }
 
-export async function listGitWorktrees(repoRoot: string): Promise<Array<{ path: string; branch: string | null }>> {
-  try {
-    const out = await gitText(repoRoot, ['worktree', 'list', '--porcelain'], true);
-    const items: Array<{ path: string; branch: string | null }> = [];
-    let cur: { path: string; branch: string | null } | null = null;
-    for (const line of out.split(/\r?\n/)) {
-      if (line.startsWith('worktree ')) {
-        if (cur) items.push(cur);
-        cur = { path: normalizeFsPath(line.slice(9).trim()), branch: null };
-      } else if (line.startsWith('branch ') && cur) {
-        cur.branch = line.slice(7).trim().replace(/^refs\/heads\//, '');
-      }
-    }
-    if (cur) items.push(cur);
-    return items;
-  } catch {
-    return [];
-  }
-}
-
 export async function isBranchMerged(repoRoot: string, branch: string, baseBranch: string): Promise<boolean> {
   try {
     if (!(await refExists(repoRoot, branch)) || !(await refExists(repoRoot, baseBranch))) return false;
@@ -264,21 +235,8 @@ export async function isBranchMerged(repoRoot: string, branch: string, baseBranc
   }
 }
 
-export async function removeWorktree(repoRoot: string, targetPath: string): Promise<void> {
-  if (fs.existsSync(targetPath)) {
-    await execGit(repoRoot, ['worktree', 'remove', targetPath], { timeoutMs: 120000 });
-  } else {
-    await execGit(repoRoot, ['worktree', 'prune'], { allowFailure: true, timeoutMs: 60000 });
-  }
-}
-
 export async function deleteBranch(repoRoot: string, branch: string): Promise<void> {
   await execGit(repoRoot, ['branch', '-d', branch], { timeoutMs: 30000 });
-}
-
-export async function createOrSwitchBranch(cwd: string, branch: string, create: boolean): Promise<void> {
-  if (create) await execGit(cwd, ['checkout', '-b', branch], { timeoutMs: 60000 });
-  else await execGit(cwd, ['checkout', branch], { timeoutMs: 60000 });
 }
 
 export async function commitAll(cwd: string, message: string): Promise<{ commit: string; output: string }> {

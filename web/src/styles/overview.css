@@ -2,41 +2,6 @@
    StarUp 2.1 · 看板总览 / 收件箱 / 精简新建任务 / 侧栏徽标
    ───────────────────────────────────────────────────────────── */
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-.nav-badge {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--warn-soft);
-  border: 1px solid var(--warn-border);
-  color: var(--warn);
-  font-size: 10px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-}
-.nav-item.is-active .nav-badge {
-  background: var(--warn);
-  border-color: var(--warn);
-  color: var(--text-inverse);
-}
-
 /* ---------- 看板总览页 ---------- */
 .ov-page {
   flex: 1;
@@ -176,39 +141,6 @@
   background: var(--warn-soft);
   border-color: var(--warn-border);
   color: var(--warn);
-}
-
-.ov-error {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  margin-bottom: 12px;
-  border-radius: 10px;
-  border: 1px solid var(--danger-border);
-  background: var(--danger-soft);
-  color: var(--danger);
-  font-size: 12.5px;
-}
-.ov-error button {
-  margin-left: auto;
-  background: transparent;
-  border: none;
-  color: inherit;
-  font-weight: 650;
-  font-size: 12px;
-  cursor: pointer;
-  text-decoration: underline;
-}
-
-.ov-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 56px 0;
-  font-size: 12.5px;
-  color: var(--text-3);
 }
 
 .ov-board {
@@ -561,45 +493,6 @@
   justify-content: center;
   gap: 8px;
   margin-top: 16px;
-}
-
-/* ---------- 对话页「开始开发」提示条 ---------- */
-.chat-promote-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  flex-wrap: wrap;
-  padding: 8px 14px;
-  margin: 10px 14px 0;
-  border-radius: 11px;
-  border: 1px solid var(--accent-border);
-  background: linear-gradient(100deg, var(--accent-soft), transparent 75%), var(--bg-panel);
-  flex-shrink: 0;
-}
-.chat-promote-text {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--text-2);
-  min-width: 0;
-  flex: 1 1 300px;
-}
-.chat-promote-text svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--accent);
-}
-.chat-promote-text strong {
-  color: var(--text);
-  font-weight: 650;
-  margin-right: 4px;
-}
-.chat-promote-bar .btn,
-.chat-promote-bar button {
-  flex-shrink: 0;
 }
 
 /* ---------- 收件箱 ---------- */

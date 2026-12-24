@@ -161,6 +161,7 @@ interface SessionListBatch {
   task: TaskBatchContext;
   models: ModelLookupCache;
   branches: Map<string, Promise<string | null>>;
+  cwdExists: Map<string, boolean>;
 }
 
 export interface WorkflowRunInfo {
@@ -1012,18 +1013,28 @@ export class WebRunner {
 
   private async resolveLiveBranch(row: SessionRow, batch?: SessionListBatch): Promise<string | null> {
     try {
-      if (row.cwd && fs.existsSync(row.cwd)) {
-        let b: string | null;
-        if (batch) {
-          let pending = batch.branches.get(row.cwd);
-          if (!pending) {
-            pending = currentBranch(row.cwd).then((value) => value || null).catch(() => null);
-            batch.branches.set(row.cwd, pending);
-          }
-          b = await pending;
-        } else {
-          b = await currentBranch(row.cwd);
+      if (batch) {
+        const pending = batch.branches.get(row.cwd);
+        if (pending) {
+          const b = await pending;
+          return b || row.branch;
         }
+        let exists = batch.cwdExists.get(row.cwd);
+        if (exists === undefined) {
+          exists = fs.existsSync(row.cwd);
+          batch.cwdExists.set(row.cwd, exists);
+        }
+        if (exists) {
+          const next = currentBranch(row.cwd).then((value) => value || null).catch(() => null);
+          batch.branches.set(row.cwd, next);
+          const b = await next;
+          return b || row.branch;
+        }
+        batch.branches.set(row.cwd, Promise.resolve(null));
+        return row.branch;
+      }
+      if (row.cwd && fs.existsSync(row.cwd)) {
+        const b = await currentBranch(row.cwd);
         if (b) return b;
       }
     } catch {
@@ -1040,6 +1051,7 @@ export class WebRunner {
       task: loadTaskBatchContext(this.store),
       models: createModelLookupCache(this.store),
       branches: new Map(),
+      cwdExists: new Map(),
     };
   }
 

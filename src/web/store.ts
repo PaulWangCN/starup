@@ -137,6 +137,8 @@ export class WebStore {
   readonly dataDir: string;
   readonly dbPath: string;
   private db: Database.Database;
+  private stmtCache = new Map<string, Database.Statement>();
+  private static readonly STMT_CACHE_LIMIT = 512;
 
   constructor(dataDir: string) {
     this.dataDir = path.resolve(dataDir);
@@ -162,6 +164,28 @@ export class WebStore {
     } catch {
       // ignore
     }
+    this.stmtCache.clear();
+  }
+
+  /**
+   * 预编译语句 LRU 缓存：列表/看板/收件箱等只读接口一次请求会重复执行几十条固定 SQL，
+   * better-sqlite3 的每次 prepare 都要重新解析与编译 SQL。按 SQL 文本复用 Statement，
+   * 动态 `IN (?,?,?)` 的有限形态也由有界 LRU 兜底，避免缓存无界增长。
+   */
+  private stmt(sql: string): Database.Statement {
+    const cached = this.stmtCache.get(sql);
+    if (cached) {
+      this.stmtCache.delete(sql);
+      this.stmtCache.set(sql, cached);
+      return cached;
+    }
+    const prepared = this.db.prepare(sql);
+    if (this.stmtCache.size >= WebStore.STMT_CACHE_LIMIT) {
+      const oldest = this.stmtCache.keys().next().value;
+      if (oldest !== undefined) this.stmtCache.delete(oldest);
+    }
+    this.stmtCache.set(sql, prepared);
+    return prepared;
   }
 
   private migrate(): void {
@@ -418,6 +442,10 @@ export class WebStore {
         payload TEXT NOT NULL DEFAULT '{}'
       );
       CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, seq);
+      CREATE INDEX IF NOT EXISTS idx_task_events_started ON task_events(started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_task_events_actor_type ON task_events(actor_kind, type, task_id);
+      CREATE INDEX IF NOT EXISTS idx_task_events_type_task ON task_events(type, task_id);
+      CREATE INDEX IF NOT EXISTS idx_task_events_type_started ON task_events(type, started_at DESC);
       CREATE TABLE IF NOT EXISTS plan_revisions (
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL,
@@ -666,7 +694,7 @@ export class WebStore {
       CREATE INDEX IF NOT EXISTS idx_schedule_runs_started ON schedule_runs(started_at);
     `);
     // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
-    const skillColumns = this.db.prepare('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
+    const skillColumns = this.stmt('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
     if (!skillColumns.some((c) => c.name === 'scope')) {
       this.db.exec("ALTER TABLE skill_settings ADD COLUMN scope TEXT NOT NULL DEFAULT 'normal'");
     }
@@ -716,11 +744,9 @@ export class WebStore {
     if (!this.getSetting('migration_2_1_defaults')) {
       try {
         const defaultBoardId = this.getSetting('default_board_id') || 'board-default';
-        this.db
-          .prepare("UPDATE boards SET auto_flow = 1, plan_approval = 'always' WHERE id = ?")
+        this.stmt("UPDATE boards SET auto_flow = 1, plan_approval = 'always' WHERE id = ?")
           .run(defaultBoardId);
-        this.db
-          .prepare(
+        this.stmt(
             "UPDATE task_plans SET approved_at = COALESCE(updated_at, created_at) WHERE approved_at IS NULL AND status IN ('executing', 'review', 'completed')"
           )
           .run();
@@ -734,7 +760,7 @@ export class WebStore {
   }
 
   private ensureColumn(table: string, column: string, ddl: string): void {
-    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    const cols = this.stmt(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === column)) {
       this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
     }
@@ -742,7 +768,7 @@ export class WebStore {
 
   // ------------------------------------------------------------------ settings
   getSetting(key: string): string | null {
-    const row = this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
+    const row = this.stmt('SELECT value FROM settings WHERE key = ?').get(key) as
       | { value: string }
       | undefined;
     return row ? row.value : null;
@@ -750,10 +776,9 @@ export class WebStore {
 
   setSetting(key: string, value: string | null): void {
     if (value === null) {
-      this.db.prepare('DELETE FROM settings WHERE key = ?').run(key);
+      this.stmt('DELETE FROM settings WHERE key = ?').run(key);
     } else {
-      this.db
-        .prepare(
+      this.stmt(
           'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
         )
         .run(key, value);
@@ -762,8 +787,7 @@ export class WebStore {
 
   /** 一次取出某前缀的全部设置（旧数据投影标记等按批判定，避免每任务一次查询）。 */
   getSettingsByPrefix(prefix: string): Map<string, string> {
-    const rows = this.db
-      .prepare('SELECT key, value FROM settings WHERE substr(key, 1, ?) = ?')
+    const rows = this.stmt('SELECT key, value FROM settings WHERE substr(key, 1, ?) = ?')
       .all(prefix.length, prefix) as Array<{ key: string; value: string }>;
     return new Map(rows.map((r) => [r.key, r.value]));
   }
@@ -790,18 +814,17 @@ export class WebStore {
   }
 
   listProviderRecords(): ProviderRecord[] {
-    const rows = this.db.prepare('SELECT * FROM provider_configs ORDER BY created_at ASC').all();
+    const rows = this.stmt('SELECT * FROM provider_configs ORDER BY created_at ASC').all();
     return rows.map((r) => this.providerRow(r));
   }
 
   getProviderRecord(id: string): ProviderRecord | null {
-    const row = this.db.prepare('SELECT * FROM provider_configs WHERE id = ?').get(id);
+    const row = this.stmt('SELECT * FROM provider_configs WHERE id = ?').get(id);
     return row ? this.providerRow(row) : null;
   }
 
   insertProvider(rec: ProviderRecord): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO provider_configs (id, name, provider, protocol, requires_api_key, base_url, api_key, models, default_model, models_source, models_fetched_at, temperature, max_tokens, created_at, updated_at)
          VALUES (@id, @name, @provider, @protocol, @requiresApiKey, @baseUrl, @apiKey, @models, @defaultModel, @modelsSource, @modelsFetchedAt, @temperature, @maxTokens, @createdAt, @updatedAt)`
       )
@@ -815,8 +838,7 @@ export class WebStore {
   }
 
   updateProvider(rec: ProviderRecord): void {
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE provider_configs SET name=@name, provider=@provider, protocol=@protocol, requires_api_key=@requiresApiKey, base_url=@baseUrl, api_key=@apiKey, models=@models,
            default_model=@defaultModel, models_source=@modelsSource, models_fetched_at=@modelsFetchedAt, temperature=@temperature, max_tokens=@maxTokens, updated_at=@updatedAt WHERE id=@id`
       )
@@ -831,12 +853,10 @@ export class WebStore {
 
   deleteProvider(id: string): void {
     const tx = this.db.transaction(() => {
-      this.db.prepare('DELETE FROM provider_configs WHERE id = ?').run(id);
-      this.db
-        .prepare('UPDATE agents SET model_config_id = NULL, model_id = NULL WHERE model_config_id = ?')
+      this.stmt('DELETE FROM provider_configs WHERE id = ?').run(id);
+      this.stmt('UPDATE agents SET model_config_id = NULL, model_id = NULL WHERE model_config_id = ?')
         .run(id);
-      this.db
-        .prepare('UPDATE sessions SET model_config_id = NULL, model_id = NULL WHERE model_config_id = ?')
+      this.stmt('UPDATE sessions SET model_config_id = NULL, model_id = NULL WHERE model_config_id = ?')
         .run(id);
     });
     tx();
@@ -856,17 +876,16 @@ export class WebStore {
   }
 
   listWorkspaceRows(): Array<Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>> {
-    return this.db.prepare('SELECT * FROM workspaces ORDER BY updated_at DESC').all().map((r) => this.workspaceRow(r));
+    return this.stmt('SELECT * FROM workspaces ORDER BY updated_at DESC').all().map((r) => this.workspaceRow(r));
   }
 
   getWorkspaceRow(id: string): Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'> | null {
-    const row = this.db.prepare('SELECT * FROM workspaces WHERE id = ?').get(id);
+    const row = this.stmt('SELECT * FROM workspaces WHERE id = ?').get(id);
     return row ? this.workspaceRow(row) : null;
   }
 
   insertWorkspace(w: Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO workspaces (id, name, path, base_branch, color, created_at, updated_at)
          VALUES (@id, @name, @path, @baseBranch, @color, @createdAt, @updatedAt)`
       )
@@ -874,13 +893,12 @@ export class WebStore {
   }
 
   updateWorkspace(w: Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>): void {
-    this.db
-      .prepare('UPDATE workspaces SET name=@name, base_branch=@baseBranch, color=@color, updated_at=@updatedAt WHERE id=@id')
+    this.stmt('UPDATE workspaces SET name=@name, base_branch=@baseBranch, color=@color, updated_at=@updatedAt WHERE id=@id')
       .run(w);
   }
 
   deleteWorkspace(id: string): void {
-    this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
+    this.stmt('DELETE FROM workspaces WHERE id = ?').run(id);
   }
 
   /**
@@ -894,25 +912,30 @@ export class WebStore {
     now: number
   ): { movedSessions: number; movedTasks: number } {
     const tx = this.db.transaction(() => {
-      const counts = this.db
-        .prepare(
+      const counts = this.stmt(
           "SELECT COUNT(*) AS total, SUM(CASE WHEN kind = 'task' THEN 1 ELSE 0 END) AS tasks FROM sessions WHERE workspace_id = ? AND kind IN ('chat', 'task')"
         )
         .get(id) as { total: number; tasks: number | null };
-      this.db
-        .prepare('UPDATE sessions SET workspace_id = ?, workspace_path = ?, updated_at = ? WHERE workspace_id = ?')
+      this.stmt('UPDATE sessions SET workspace_id = ?, workspace_path = ?, updated_at = ? WHERE workspace_id = ?')
         .run(toWorkspaceId, toWorkspacePath, now, id);
-      this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id);
+      this.stmt('DELETE FROM workspaces WHERE id = ?').run(id);
       return { movedSessions: Number(counts.total) || 0, movedTasks: Number(counts.tasks) || 0 };
     });
     return tx();
   }
 
   countSessionsByWorkspace(workspaceId: string): number {
-    const row = this.db.prepare('SELECT COUNT(*) AS c FROM sessions WHERE workspace_id = ?').get(workspaceId) as {
+    const row = this.stmt('SELECT COUNT(*) AS c FROM sessions WHERE workspace_id = ?').get(workspaceId) as {
       c: number;
     };
     return row.c;
+  }
+
+  /** 一次 GROUP BY 取回全部工作区的会话数，供工作区列表避免逐行 COUNT。 */
+  countSessionsByWorkspaceAll(): Map<string, number> {
+    const rows = this.stmt('SELECT workspace_id, COUNT(*) AS c FROM sessions GROUP BY workspace_id')
+      .all() as Array<{ workspace_id: string; c: number }>;
+    return new Map(rows.map((r) => [r.workspace_id, Number(r.c) || 0]));
   }
 
   // ------------------------------------------------------------------ agents
@@ -937,17 +960,16 @@ export class WebStore {
   }
 
   listAgentRows(): Agent[] {
-    return this.db.prepare('SELECT * FROM agents ORDER BY created_at ASC').all().map((r) => this.agentRow(r));
+    return this.stmt('SELECT * FROM agents ORDER BY created_at ASC').all().map((r) => this.agentRow(r));
   }
 
   getAgentRow(id: string): Agent | null {
-    const row = this.db.prepare('SELECT * FROM agents WHERE id = ?').get(id);
+    const row = this.stmt('SELECT * FROM agents WHERE id = ?').get(id);
     return row ? this.agentRow(row) : null;
   }
 
   insertAgent(a: Agent): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO agents (id, name, description, icon, color, system_prompt, model_config_id, model_id, enabled, skill_ids, mcp_server_ids, builtin, role_key, created_at, updated_at)
          VALUES (@id, @name, @description, @icon, @color, @systemPrompt, @modelConfigId, @modelId, @enabled, @skillIds, @mcpServerIds, @builtin, @roleKey, @createdAt, @updatedAt)`
       )
@@ -962,8 +984,7 @@ export class WebStore {
   }
 
   updateAgent(a: Agent): void {
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE agents SET name=@name, description=@description, icon=@icon, color=@color, system_prompt=@systemPrompt,
           model_config_id=@modelConfigId, model_id=@modelId, enabled=@enabled, skill_ids=@skillIds, mcp_server_ids=@mcpServerIds,
           builtin=@builtin, role_key=@roleKey, updated_at=@updatedAt
@@ -980,17 +1001,17 @@ export class WebStore {
   }
 
   deleteAgent(id: string): void {
-    this.db.prepare('DELETE FROM agents WHERE id = ?').run(id);
+    this.stmt('DELETE FROM agents WHERE id = ?').run(id);
   }
 
   countSessionsByAgent(agentId: string): number {
-    const row = this.db.prepare('SELECT COUNT(*) AS c FROM sessions WHERE agent_id = ?').get(agentId) as { c: number };
+    const row = this.stmt('SELECT COUNT(*) AS c FROM sessions WHERE agent_id = ?').get(agentId) as { c: number };
     return row.c;
   }
 
   // ------------------------------------------------------------------ skills overrides
   getSkillSettings(): Map<string, boolean> {
-    const rows = this.db.prepare('SELECT skill_id, enabled FROM skill_settings').all() as Array<{
+    const rows = this.stmt('SELECT skill_id, enabled FROM skill_settings').all() as Array<{
       skill_id: string;
       enabled: number;
     }>;
@@ -1000,15 +1021,14 @@ export class WebStore {
   }
 
   setSkillEnabled(skillId: string, enabled: boolean): void {
-    this.db
-      .prepare(
+    this.stmt(
         'INSERT INTO skill_settings (skill_id, enabled, updated_at) VALUES (?, ?, ?) ON CONFLICT(skill_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at'
       )
       .run(skillId, enabled ? 1 : 0, Date.now());
   }
 
   getSkillScopes(): Map<string, SkillScope> {
-    const rows = this.db.prepare('SELECT skill_id, scope FROM skill_settings').all() as Array<{
+    const rows = this.stmt('SELECT skill_id, scope FROM skill_settings').all() as Array<{
       skill_id: string;
       scope: string;
     }>;
@@ -1018,20 +1038,19 @@ export class WebStore {
   }
 
   setSkillScope(skillId: string, scope: SkillScope): void {
-    this.db
-      .prepare(
+    this.stmt(
         "INSERT INTO skill_settings (skill_id, enabled, scope, updated_at) VALUES (?, 1, ?, ?) ON CONFLICT(skill_id) DO UPDATE SET scope = excluded.scope, updated_at = excluded.updated_at"
       )
       .run(skillId, scope === 'public' ? 'public' : 'normal', Date.now());
   }
 
   deleteSkillOverride(skillId: string): void {
-    this.db.prepare('DELETE FROM skill_settings WHERE skill_id = ?').run(skillId);
+    this.stmt('DELETE FROM skill_settings WHERE skill_id = ?').run(skillId);
   }
 
   /** Skill 调用统计：load_skill 成功读取一次正文即累计一次。 */
   getSkillUsage(): Map<string, { callCount: number; lastUsedAt: number | null }> {
-    const rows = this.db.prepare('SELECT skill_id, call_count, last_used_at FROM skill_usage').all() as Array<{
+    const rows = this.stmt('SELECT skill_id, call_count, last_used_at FROM skill_usage').all() as Array<{
       skill_id: string;
       call_count: number;
       last_used_at: number | null;
@@ -1042,15 +1061,14 @@ export class WebStore {
   }
 
   incrementSkillUsage(skillId: string): void {
-    this.db
-      .prepare(
+    this.stmt(
         'INSERT INTO skill_usage (skill_id, call_count, last_used_at) VALUES (?, 1, ?) ON CONFLICT(skill_id) DO UPDATE SET call_count = skill_usage.call_count + 1, last_used_at = excluded.last_used_at'
       )
       .run(skillId, Date.now());
   }
 
   deleteSkillUsage(skillId: string): void {
-    this.db.prepare('DELETE FROM skill_usage WHERE skill_id = ?').run(skillId);
+    this.stmt('DELETE FROM skill_usage WHERE skill_id = ?').run(skillId);
   }
 
   // ------------------------------------------------------------------ mcp
@@ -1074,17 +1092,16 @@ export class WebStore {
   }
 
   listMcpRows(): McpServerRow[] {
-    return this.db.prepare('SELECT * FROM mcp_servers ORDER BY created_at ASC').all().map((r) => this.mcpRow(r));
+    return this.stmt('SELECT * FROM mcp_servers ORDER BY created_at ASC').all().map((r) => this.mcpRow(r));
   }
 
   getMcpRow(id: string): McpServerRow | null {
-    const row = this.db.prepare('SELECT * FROM mcp_servers WHERE id = ?').get(id);
+    const row = this.stmt('SELECT * FROM mcp_servers WHERE id = ?').get(id);
     return row ? this.mcpRow(row) : null;
   }
 
   insertMcp(row: McpServerRow): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO mcp_servers (id, name, slug, enabled, auto_start, transport, command, args, cwd, env, url, headers, created_at, updated_at)
          VALUES (@id, @name, @slug, @enabled, @autoStart, @transport, @command, @args, @cwd, @env, @url, @headers, @createdAt, @updatedAt)`
       )
@@ -1099,8 +1116,7 @@ export class WebStore {
   }
 
   updateMcp(row: McpServerRow): void {
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE mcp_servers SET name=@name, slug=@slug, enabled=@enabled, auto_start=@autoStart, transport=@transport, command=@command,
           args=@args, cwd=@cwd, env=@env, url=@url, headers=@headers, updated_at=@updatedAt WHERE id=@id`
       )
@@ -1115,7 +1131,7 @@ export class WebStore {
   }
 
   deleteMcp(id: string): void {
-    this.db.prepare('DELETE FROM mcp_servers WHERE id = ?').run(id);
+    this.stmt('DELETE FROM mcp_servers WHERE id = ?').run(id);
   }
 
   // ------------------------------------------------------------------ worktrees
@@ -1134,8 +1150,7 @@ export class WebStore {
   }
 
   insertWorktree(w: WorktreeRecord): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO worktrees (id, session_id, repo_root, repo_name, path, branch, base_branch, created_at, removed_at)
          VALUES (@id, @sessionId, @repoRoot, @repoName, @path, @branch, @baseBranch, @createdAt, @removedAt)`
       )
@@ -1143,20 +1158,20 @@ export class WebStore {
   }
 
   getWorktreeRecord(id: string): WorktreeRecord | null {
-    const row = this.db.prepare('SELECT * FROM worktrees WHERE id = ?').get(id);
+    const row = this.stmt('SELECT * FROM worktrees WHERE id = ?').get(id);
     return row ? this.worktreeRow(row) : null;
   }
 
   listWorktreeRecords(): WorktreeRecord[] {
-    return this.db.prepare('SELECT * FROM worktrees ORDER BY created_at DESC').all().map((r) => this.worktreeRow(r));
+    return this.stmt('SELECT * FROM worktrees ORDER BY created_at DESC').all().map((r) => this.worktreeRow(r));
   }
 
   markWorktreeRemoved(id: string, removedAt: number): void {
-    this.db.prepare('UPDATE worktrees SET removed_at = ? WHERE id = ?').run(removedAt, id);
+    this.stmt('UPDATE worktrees SET removed_at = ? WHERE id = ?').run(removedAt, id);
   }
 
   setWorktreeSession(id: string, sessionId: string): void {
-    this.db.prepare('UPDATE worktrees SET session_id = ? WHERE id = ?').run(sessionId, id);
+    this.stmt('UPDATE worktrees SET session_id = ? WHERE id = ?').run(sessionId, id);
   }
 
   // ------------------------------------------------------------------ boards
@@ -1185,11 +1200,10 @@ export class WebStore {
   }
 
   listBoardRows(): Board[] {
-    const rows = this.db
-      .prepare('SELECT * FROM boards ORDER BY builtin DESC, created_at ASC')
+    const rows = this.stmt('SELECT * FROM boards ORDER BY builtin DESC, created_at ASC')
       .all() as any[];
     const taskCounts = new Map(
-      (this.db.prepare("SELECT board_id, COUNT(*) AS c FROM sessions WHERE kind = 'task' AND board_id IS NOT NULL GROUP BY board_id").all() as Array<{ board_id: string; c: number }>).map(
+      (this.stmt("SELECT board_id, COUNT(*) AS c FROM sessions WHERE kind = 'task' AND board_id IS NOT NULL GROUP BY board_id").all() as Array<{ board_id: string; c: number }>).map(
         (r) => [r.board_id, Number(r.c) || 0] as const
       )
     );
@@ -1198,13 +1212,12 @@ export class WebStore {
   }
 
   getBoardRow(id: string): Board | null {
-    const row = this.db.prepare('SELECT * FROM boards WHERE id = ?').get(id) as any;
+    const row = this.stmt('SELECT * FROM boards WHERE id = ?').get(id) as any;
     return row ? this.boardRow(row) : null;
   }
 
   insertBoard(b: Board): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO boards (id, name, description, icon, color, stages, agent_ids, coordinator_agent_id, auto_flow, plan_approval, max_steps, max_attempts, max_runs, builtin, created_at, updated_at)
          VALUES (@id, @name, @description, @icon, @color, @stages, @agentIds, @coordinatorAgentId, @autoFlow, @planApproval, @maxSteps, @maxAttempts, @maxRuns, @builtin, @createdAt, @updatedAt)`
       )
@@ -1220,8 +1233,7 @@ export class WebStore {
   }
 
   updateBoard(b: Board): void {
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE boards SET name=@name, description=@description, icon=@icon, color=@color, stages=@stages, agent_ids=@agentIds,
           coordinator_agent_id=@coordinatorAgentId, auto_flow=@autoFlow, plan_approval=@planApproval, max_steps=@maxSteps, max_attempts=@maxAttempts, max_runs=@maxRuns,
           builtin=@builtin, updated_at=@updatedAt WHERE id=@id`
@@ -1238,11 +1250,11 @@ export class WebStore {
   }
 
   deleteBoard(id: string): void {
-    this.db.prepare('DELETE FROM boards WHERE id = ?').run(id);
+    this.stmt('DELETE FROM boards WHERE id = ?').run(id);
   }
 
   countTasksByBoard(boardId: string): number {
-    const row = this.db.prepare('SELECT COUNT(*) AS c FROM sessions WHERE kind = ? AND board_id = ?').get('task', boardId) as {
+    const row = this.stmt('SELECT COUNT(*) AS c FROM sessions WHERE kind = ? AND board_id = ?').get('task', boardId) as {
       c: number;
     };
     return row.c;
@@ -1250,9 +1262,14 @@ export class WebStore {
 
   /** 旧版本创建的任务没有 board_id，自动归入默认看板。 */
   adoptOrphanTasks(boardId: string): number {
-    const info = this.db
-      .prepare("UPDATE sessions SET board_id = ? WHERE kind = 'task' AND (board_id IS NULL OR board_id = '')")
-      .run(boardId);
+    // 读路径（GET /api/boards）也会调用本方法；没有孤儿任务时不做写事务。
+    const orphan = this.stmt(
+      "SELECT 1 AS found FROM sessions WHERE kind = 'task' AND (board_id IS NULL OR board_id = '') LIMIT 1"
+    ).get();
+    if (!orphan) return 0;
+    const info = this.stmt("UPDATE sessions SET board_id = ? WHERE kind = 'task' AND (board_id IS NULL OR board_id = '')").run(
+      boardId
+    );
     return Number(info.changes) || 0;
   }
 
@@ -1295,8 +1312,7 @@ export class WebStore {
   }
 
   insertSession(s: SessionRow): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO sessions (id, kind, title, description, workspace_id, workspace_path, agent_id, agent_name, agent_icon, agent_color, cwd, isolation, git_mode, branch, base_branch, worktree_id,
           model_config_id, model_id, task_status, task_order, status_changed_at, board_id, auto_flow, parent_task_id, plan_step_id,
           budget_max_cost_usd, budget_max_tokens, budget_max_wall_minutes, archived_at, created_at, updated_at, last_message_at)
@@ -1319,7 +1335,7 @@ export class WebStore {
   }
 
   getSessionRow(id: string): SessionRow | null {
-    const row = this.db.prepare('SELECT * FROM sessions WHERE id = ?').get(id);
+    const row = this.stmt('SELECT * FROM sessions WHERE id = ?').get(id);
     return row ? this.sessionRawToRow(row) : null;
   }
 
@@ -1335,7 +1351,7 @@ export class WebStore {
       params.push(workspaceId);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const rows = this.db.prepare(`SELECT * FROM sessions ${where} ORDER BY last_message_at DESC, updated_at DESC`).all(...params);
+    const rows = this.stmt(`SELECT * FROM sessions ${where} ORDER BY last_message_at DESC, updated_at DESC`).all(...params);
     return rows.map((r) => this.sessionRawToRow(r));
   }
 
@@ -1343,8 +1359,7 @@ export class WebStore {
     const current = this.getSessionRow(id);
     if (!current) return;
     const next: SessionRow = { ...current, ...patch };
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE sessions SET title=@title, description=@description, agent_name=@agentName, agent_icon=@agentIcon, agent_color=@agentColor,
           branch=@branch, base_branch=@baseBranch, cwd=@cwd, model_config_id=@modelConfigId, model_id=@modelId,
           task_status=@taskStatus, task_order=@taskOrder, status_changed_at=@statusChangedAt, board_id=@boardId, auto_flow=@autoFlow,
@@ -1369,16 +1384,14 @@ export class WebStore {
 
   /** 归档/恢复单个会话；archivedAt=null 表示恢复。不会删除消息，也不影响运行中的任务。 */
   setSessionArchived(id: string, archivedAt: number | null, now = Date.now()): boolean {
-    const info = this.db
-      .prepare('UPDATE sessions SET archived_at = ?, updated_at = ? WHERE id = ?')
+    const info = this.stmt('UPDATE sessions SET archived_at = ?, updated_at = ? WHERE id = ?')
       .run(archivedAt, now, id);
     return Number(info.changes) > 0;
   }
 
   /** 归档工作区下的所有普通会话与看板任务；隐藏的流程步骤会话不参与。返回本次新归档的数量。 */
   archiveSessionsByWorkspace(workspaceId: string, now = Date.now()): number {
-    const info = this.db
-      .prepare(
+    const info = this.stmt(
         "UPDATE sessions SET archived_at = ?, updated_at = ? WHERE workspace_id = ? AND kind IN ('chat', 'task') AND archived_at IS NULL"
       )
       .run(now, now, workspaceId);
@@ -1391,36 +1404,36 @@ export class WebStore {
       const isTask = this.getSessionRow(id)?.kind === 'task';
       // 任务被删除时，其计划步骤的隐藏执行会话一并清理。
       if (isTask) {
-        const children = this.db.prepare('SELECT id FROM sessions WHERE parent_task_id = ?').all(id) as Array<{ id: string }>;
+        const children = this.stmt('SELECT id FROM sessions WHERE parent_task_id = ?').all(id) as Array<{ id: string }>;
         for (const c of children) {
           removedSessionIds.push(c.id);
-          this.db.prepare('DELETE FROM message_attachments WHERE session_id = ?').run(c.id);
-          this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(c.id);
-          this.db.prepare('DELETE FROM task_status_history WHERE session_id = ?').run(c.id);
-          this.db.prepare('DELETE FROM session_contexts WHERE session_id = ?').run(c.id);
-          this.db.prepare('DELETE FROM compactions WHERE session_id = ?').run(c.id);
-          this.db.prepare('DELETE FROM model_usage WHERE session_id = ?').run(c.id);
-          this.db.prepare('DELETE FROM sessions WHERE id = ?').run(c.id);
+          this.stmt('DELETE FROM message_attachments WHERE session_id = ?').run(c.id);
+          this.stmt('DELETE FROM messages WHERE session_id = ?').run(c.id);
+          this.stmt('DELETE FROM task_status_history WHERE session_id = ?').run(c.id);
+          this.stmt('DELETE FROM session_contexts WHERE session_id = ?').run(c.id);
+          this.stmt('DELETE FROM compactions WHERE session_id = ?').run(c.id);
+          this.stmt('DELETE FROM model_usage WHERE session_id = ?').run(c.id);
+          this.stmt('DELETE FROM sessions WHERE id = ?').run(c.id);
         }
-        this.db.prepare('DELETE FROM task_plans WHERE task_id = ?').run(id);
-        this.db.prepare('DELETE FROM plan_steps WHERE task_id = ?').run(id);
-        this.db.prepare('DELETE FROM task_runs WHERE task_id = ?').run(id);
-        this.db.prepare('DELETE FROM task_artifacts WHERE task_id = ?').run(id);
-        this.db.prepare('DELETE FROM task_events WHERE task_id = ?').run(id);
-        this.db.prepare('DELETE FROM plan_revisions WHERE task_id = ?').run(id);
-        this.db.prepare('DELETE FROM task_instructions WHERE task_id = ?').run(id);
-        this.db.prepare('DELETE FROM approvals WHERE task_id = ? OR session_id = ?').run(id, id);
-        this.db.prepare('DELETE FROM browser_evidence WHERE task_id = ?').run(id);
-        this.db.prepare('DELETE FROM acceptance_reports WHERE task_id = ?').run(id);
+        this.stmt('DELETE FROM task_plans WHERE task_id = ?').run(id);
+        this.stmt('DELETE FROM plan_steps WHERE task_id = ?').run(id);
+        this.stmt('DELETE FROM task_runs WHERE task_id = ?').run(id);
+        this.stmt('DELETE FROM task_artifacts WHERE task_id = ?').run(id);
+        this.stmt('DELETE FROM task_events WHERE task_id = ?').run(id);
+        this.stmt('DELETE FROM plan_revisions WHERE task_id = ?').run(id);
+        this.stmt('DELETE FROM task_instructions WHERE task_id = ?').run(id);
+        this.stmt('DELETE FROM approvals WHERE task_id = ? OR session_id = ?').run(id, id);
+        this.stmt('DELETE FROM browser_evidence WHERE task_id = ?').run(id);
+        this.stmt('DELETE FROM acceptance_reports WHERE task_id = ?').run(id);
       }
-      this.db.prepare('DELETE FROM message_attachments WHERE session_id = ?').run(id);
-      this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(id);
-      this.db.prepare('DELETE FROM task_status_history WHERE session_id = ?').run(id);
-      this.db.prepare('DELETE FROM session_contexts WHERE session_id = ?').run(id);
-      this.db.prepare('DELETE FROM compactions WHERE session_id = ?').run(id);
-      this.db.prepare('DELETE FROM model_usage WHERE session_id = ?').run(id);
-      this.db.prepare("DELETE FROM memories WHERE scope = 'session' AND session_id = ?").run(id);
-      this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
+      this.stmt('DELETE FROM message_attachments WHERE session_id = ?').run(id);
+      this.stmt('DELETE FROM messages WHERE session_id = ?').run(id);
+      this.stmt('DELETE FROM task_status_history WHERE session_id = ?').run(id);
+      this.stmt('DELETE FROM session_contexts WHERE session_id = ?').run(id);
+      this.stmt('DELETE FROM compactions WHERE session_id = ?').run(id);
+      this.stmt('DELETE FROM model_usage WHERE session_id = ?').run(id);
+      this.stmt("DELETE FROM memories WHERE scope = 'session' AND session_id = ?").run(id);
+      this.stmt('DELETE FROM sessions WHERE id = ?').run(id);
     });
     tx();
     for (const sessionId of removedSessionIds) removeSessionAttachmentDir(this.dataDir, sessionId);
@@ -1466,8 +1479,7 @@ export class WebStore {
 
   // ------------------------------------------------------------------ message attachments
   insertAttachment(input: StoredAttachment): StoredAttachment {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO message_attachments (id, session_id, message_id, kind, mime, name, size, file_name, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
@@ -1486,37 +1498,33 @@ export class WebStore {
   }
 
   getAttachmentRecord(id: string): StoredAttachment | null {
-    const row = this.db.prepare('SELECT * FROM message_attachments WHERE id = ?').get(id) as any;
+    const row = this.stmt('SELECT * FROM message_attachments WHERE id = ?').get(id) as any;
     return row ? this.attachmentRow(row) : null;
   }
 
   listAttachmentsBySession(sessionId: string): StoredAttachment[] {
-    const rows = this.db
-      .prepare('SELECT * FROM message_attachments WHERE session_id = ? ORDER BY created_at ASC, id ASC')
+    const rows = this.stmt('SELECT * FROM message_attachments WHERE session_id = ? ORDER BY created_at ASC, id ASC')
       .all(sessionId) as any[];
     return rows.map((r) => this.attachmentRow(r));
   }
 
   listUnboundAttachmentsBefore(cutoff: number): StoredAttachment[] {
-    const rows = this.db
-      .prepare('SELECT * FROM message_attachments WHERE message_id IS NULL AND created_at < ? ORDER BY created_at ASC')
+    const rows = this.stmt('SELECT * FROM message_attachments WHERE message_id IS NULL AND created_at < ? ORDER BY created_at ASC')
       .all(cutoff) as any[];
     return rows.map((r) => this.attachmentRow(r));
   }
 
   deleteAttachmentRecord(id: string): void {
-    this.db.prepare('DELETE FROM message_attachments WHERE id = ?').run(id);
+    this.stmt('DELETE FROM message_attachments WHERE id = ?').run(id);
   }
 
   addMessage(sessionId: string, input: MessageInput): UiMessage {
     const now = Date.now();
     const id = uuid();
     const tx = this.db.transaction(() => {
-      const row = this.db
-        .prepare('SELECT COALESCE(MAX(position), 0) AS p FROM messages WHERE session_id = ?')
+      const row = this.stmt('SELECT COALESCE(MAX(position), 0) AS p FROM messages WHERE session_id = ?')
         .get(sessionId) as { p: number };
-      this.db
-        .prepare(
+      this.stmt(
           `INSERT INTO messages (id, session_id, role, content, reasoning, tool_calls, created_at, run_id, stopped, is_error, position)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
@@ -1535,33 +1543,29 @@ export class WebStore {
         );
       const attachmentIds = input.attachmentIds || [];
       for (let position = 0; position < attachmentIds.length; position++) {
-        const bound = this.db
-          .prepare('UPDATE message_attachments SET message_id = ?, position = ? WHERE id = ? AND session_id = ? AND message_id IS NULL')
+        const bound = this.stmt('UPDATE message_attachments SET message_id = ?, position = ? WHERE id = ? AND session_id = ? AND message_id IS NULL')
           .run(id, position, attachmentIds[position], sessionId);
         if (bound.changes !== 1) throw new BadRequestError('附件不可用或已绑定其它消息');
       }
-      this.db.prepare('UPDATE sessions SET last_message_at = ?, updated_at = ? WHERE id = ?').run(now, now, sessionId);
+      this.stmt('UPDATE sessions SET last_message_at = ?, updated_at = ? WHERE id = ?').run(now, now, sessionId);
     });
     tx();
     return this.getMessage(id) as UiMessage;
   }
 
   getMessage(id: string): UiMessage | null {
-    const row = this.db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as StoredMessageRow | undefined;
+    const row = this.stmt('SELECT * FROM messages WHERE id = ?').get(id) as StoredMessageRow | undefined;
     if (!row) return null;
-    const attachmentRows = this.db
-      .prepare('SELECT * FROM message_attachments WHERE message_id = ? ORDER BY position ASC, created_at ASC, id ASC')
+    const attachmentRows = this.stmt('SELECT * FROM message_attachments WHERE message_id = ? ORDER BY position ASC, created_at ASC, id ASC')
       .all(id) as any[];
     return this.messageRow(row, attachmentRows.map((r) => this.attachmentRow(r)));
   }
 
   listMessages(sessionId: string): UiMessage[] {
-    const rows = this.db
-      .prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY position ASC')
+    const rows = this.stmt('SELECT * FROM messages WHERE session_id = ? ORDER BY position ASC')
       .all(sessionId) as StoredMessageRow[];
     if (!rows.length) return [];
-    const attachmentRows = this.db
-      .prepare('SELECT * FROM message_attachments WHERE session_id = ? AND message_id IS NOT NULL ORDER BY position ASC, created_at ASC, id ASC')
+    const attachmentRows = this.stmt('SELECT * FROM message_attachments WHERE session_id = ? AND message_id IS NOT NULL ORDER BY position ASC, created_at ASC, id ASC')
       .all(sessionId) as any[];
     const byMessage = new Map<string, StoredAttachment[]>();
     for (const raw of attachmentRows) {
@@ -1575,9 +1579,9 @@ export class WebStore {
   }
 
   deleteMessage(sessionId: string, messageId: string): void {
-    const atts = this.db.prepare('SELECT file_name FROM message_attachments WHERE message_id = ?').all(messageId) as Array<{ file_name: string }>;
-    this.db.prepare('DELETE FROM message_attachments WHERE message_id = ?').run(messageId);
-    this.db.prepare('DELETE FROM messages WHERE session_id = ? AND id = ?').run(sessionId, messageId);
+    const atts = this.stmt('SELECT file_name FROM message_attachments WHERE message_id = ?').all(messageId) as Array<{ file_name: string }>;
+    this.stmt('DELETE FROM message_attachments WHERE message_id = ?').run(messageId);
+    this.stmt('DELETE FROM messages WHERE session_id = ? AND id = ?').run(sessionId, messageId);
     if (atts.length) {
       const root = path.resolve(this.dataDir, 'chat-attachments');
       for (const a of atts) {
@@ -1593,8 +1597,7 @@ export class WebStore {
 
   // ------------------------------------------------------------------ tasks
   nextTaskOrder(status: TaskStatus): number {
-    const row = this.db
-      .prepare('SELECT MAX(task_order) AS m FROM sessions WHERE kind = ? AND task_status = ?')
+    const row = this.stmt('SELECT MAX(task_order) AS m FROM sessions WHERE kind = ? AND task_status = ?')
       .get('task', status) as { m: number | null };
     if (row.m === null || row.m === undefined) return Date.now();
     return row.m + 1;
@@ -1604,8 +1607,7 @@ export class WebStore {
     const tx = this.db.transaction(() => {
       this.insertSession(session);
       const initialStatus = session.taskStatus || 'discussion';
-      this.db
-        .prepare('INSERT INTO task_status_history (session_id, from_status, to_status, changed_at) VALUES (?, NULL, ?, ?)')
+      this.stmt('INSERT INTO task_status_history (session_id, from_status, to_status, changed_at) VALUES (?, NULL, ?, ?)')
         .run(session.id, initialStatus, now);
     });
     tx();
@@ -1614,8 +1616,8 @@ export class WebStore {
   /** 清空任务计划及其步骤（保留历史产物与运行记录）；用于重新规划。 */
   clearTaskPlan(taskId: string): void {
     const tx = this.db.transaction(() => {
-      this.db.prepare('DELETE FROM plan_steps WHERE task_id = ?').run(taskId);
-      this.db.prepare('DELETE FROM task_plans WHERE task_id = ?').run(taskId);
+      this.stmt('DELETE FROM plan_steps WHERE task_id = ?').run(taskId);
+      this.stmt('DELETE FROM task_plans WHERE task_id = ?').run(taskId);
     });
     tx();
   }
@@ -1623,11 +1625,11 @@ export class WebStore {
   /** 删除任务时清理其编排数据（看板任务会话本身由 deleteSession 处理）。 */
   deleteTaskWorkflow(taskId: string): void {
     const tx = this.db.transaction(() => {
-      this.db.prepare('DELETE FROM plan_steps WHERE task_id = ?').run(taskId);
-      this.db.prepare('DELETE FROM task_plans WHERE task_id = ?').run(taskId);
-      this.db.prepare('DELETE FROM task_runs WHERE task_id = ?').run(taskId);
-      this.db.prepare('DELETE FROM task_artifacts WHERE task_id = ?').run(taskId);
-      this.db.prepare('DELETE FROM task_checkpoints WHERE task_id = ?').run(taskId);
+      this.stmt('DELETE FROM plan_steps WHERE task_id = ?').run(taskId);
+      this.stmt('DELETE FROM task_plans WHERE task_id = ?').run(taskId);
+      this.stmt('DELETE FROM task_runs WHERE task_id = ?').run(taskId);
+      this.stmt('DELETE FROM task_artifacts WHERE task_id = ?').run(taskId);
+      this.stmt('DELETE FROM task_checkpoints WHERE task_id = ?').run(taskId);
     });
     tx();
   }
@@ -1668,8 +1670,7 @@ export class WebStore {
       next.updatedAt = now;
       this.updateSession(id, next);
       if (statusChanged) {
-        this.db
-          .prepare('INSERT INTO task_status_history (session_id, from_status, to_status, changed_at) VALUES (?, ?, ?, ?)')
+        this.stmt('INSERT INTO task_status_history (session_id, from_status, to_status, changed_at) VALUES (?, ?, ?, ?)')
           .run(id, current.taskStatus, next.taskStatus, now);
       }
       return this.getSessionRow(id);
@@ -1678,8 +1679,7 @@ export class WebStore {
   }
 
   listTaskHistory(sessionId: string): TaskHistoryEntry[] {
-    const rows = this.db
-      .prepare('SELECT id, from_status, to_status, changed_at FROM task_status_history WHERE session_id = ? ORDER BY id ASC')
+    const rows = this.stmt('SELECT id, from_status, to_status, changed_at FROM task_status_history WHERE session_id = ? ORDER BY id ASC')
       .all(sessionId) as Array<{ id: number; from_status: TaskStatus | null; to_status: TaskStatus; changed_at: number }>;
     return rows.map((r) => ({
       id: r.id,
@@ -1691,18 +1691,15 @@ export class WebStore {
 
   listTaskSessionRows(boardId?: string): SessionRow[] {
     const rows = boardId
-      ? (this.db
-          .prepare("SELECT * FROM sessions WHERE kind = 'task' AND board_id = ? ORDER BY task_order ASC, created_at ASC")
+      ? (this.stmt("SELECT * FROM sessions WHERE kind = 'task' AND board_id = ? ORDER BY task_order ASC, created_at ASC")
           .all(boardId) as any[])
-      : (this.db
-          .prepare("SELECT * FROM sessions WHERE kind = 'task' ORDER BY last_message_at DESC, updated_at DESC")
+      : (this.stmt("SELECT * FROM sessions WHERE kind = 'task' ORDER BY last_message_at DESC, updated_at DESC")
           .all() as any[]);
     return rows.map((r) => this.sessionRawToRow(r));
   }
 
   listChildSessions(taskId: string): SessionRow[] {
-    const rows = this.db
-      .prepare('SELECT * FROM sessions WHERE parent_task_id = ? ORDER BY created_at ASC')
+    const rows = this.stmt('SELECT * FROM sessions WHERE parent_task_id = ? ORDER BY created_at ASC')
       .all(taskId) as any[];
     return rows.map((r) => this.sessionRawToRow(r));
   }
@@ -1727,19 +1724,18 @@ export class WebStore {
   }
 
   getTaskPlan(taskId: string): TaskPlan | null {
-    const row = this.db.prepare('SELECT * FROM task_plans WHERE task_id = ?').get(taskId);
+    const row = this.stmt('SELECT * FROM task_plans WHERE task_id = ?').get(taskId);
     return row ? this.planRow(row) : null;
   }
 
   /** 列表/收件箱/度量按批读取计划，避免每任务重复查询。 */
   listTaskPlans(): TaskPlan[] {
-    const rows = this.db.prepare('SELECT * FROM task_plans ORDER BY updated_at ASC').all() as any[];
+    const rows = this.stmt('SELECT * FROM task_plans ORDER BY updated_at ASC').all() as any[];
     return rows.map((r) => this.planRow(r));
   }
 
   upsertTaskPlan(plan: TaskPlan): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO task_plans (task_id, summary, status, pause_reason, pause_kind, error, run_count, version, approved_at, accepted_at, rework_count, created_at, updated_at)
          VALUES (@taskId, @summary, @status, @pauseReason, @pauseKind, @error, @runCount, @version, @approvedAt, @acceptedAt, @reworkCount, @createdAt, @updatedAt)
          ON CONFLICT(task_id) DO UPDATE SET summary=excluded.summary, status=excluded.status, pause_reason=excluded.pause_reason,
@@ -1767,8 +1763,7 @@ export class WebStore {
   }
 
   incrementPlanRunCount(taskId: string): number {
-    this.db
-      .prepare('UPDATE task_plans SET run_count = run_count + 1, updated_at = ? WHERE task_id = ?')
+    this.stmt('UPDATE task_plans SET run_count = run_count + 1, updated_at = ? WHERE task_id = ?')
       .run(Date.now(), taskId);
     return this.getTaskPlan(taskId)?.runCount ?? 0;
   }
@@ -1798,23 +1793,33 @@ export class WebStore {
   }
 
   listPlanSteps(taskId: string): PlanStep[] {
-    const rows = this.db.prepare('SELECT * FROM plan_steps WHERE task_id = ? ORDER BY seq ASC').all(taskId) as any[];
+    const rows = this.stmt('SELECT * FROM plan_steps WHERE task_id = ? ORDER BY seq ASC').all(taskId) as any[];
     return rows.map((r) => this.planStepRow(r));
   }
 
   listAllPlanSteps(): PlanStep[] {
-    const rows = this.db.prepare('SELECT * FROM plan_steps ORDER BY task_id ASC, seq ASC').all() as any[];
+    const rows = this.stmt('SELECT * FROM plan_steps ORDER BY task_id ASC, seq ASC').all() as any[];
     return rows.map((r) => this.planStepRow(r));
   }
 
+  /** 列表/收件箱/度量只需步骤的状态与标题，避免把所有步骤的长文本和 JSON 字段读出来。 */
+  listPlanStepSummaries(): Array<Pick<PlanStep, 'taskId' | 'seq' | 'title' | 'status'>> {
+    const rows = this.stmt('SELECT task_id, seq, title, status FROM plan_steps ORDER BY task_id ASC, seq ASC').all() as any[];
+    return rows.map((r) => ({
+      taskId: r.task_id,
+      seq: Number(r.seq),
+      title: r.title ?? '',
+      status: r.status as StepStatus,
+    }));
+  }
+
   getPlanStep(id: string): PlanStep | null {
-    const row = this.db.prepare('SELECT * FROM plan_steps WHERE id = ?').get(id);
+    const row = this.stmt('SELECT * FROM plan_steps WHERE id = ?').get(id);
     return row ? this.planStepRow(row) : null;
   }
 
   insertPlanStep(step: PlanStep): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO plan_steps (id, task_id, seq, title, description, instruction, agent_id, model_config_id, model_id, depends_on, acceptance, status, attempts, output, error, session_id, started_at, finished_at, updated_at)
          VALUES (@id, @taskId, @seq, @title, @description, @instruction, @agentId, @modelConfigId, @modelId, @dependsOn, @acceptance, @status, @attempts, @output, @error, @sessionId, @startedAt, @finishedAt, @updatedAt)`
       )
@@ -1836,8 +1841,7 @@ export class WebStore {
     const current = this.getPlanStep(id);
     if (!current) return null;
     const next: PlanStep = { ...current, ...patch, id: current.id, taskId: current.taskId, updatedAt: Date.now() };
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE plan_steps SET seq=@seq, title=@title, description=@description, instruction=@instruction, agent_id=@agentId,
           model_config_id=@modelConfigId, model_id=@modelId,
           depends_on=@dependsOn, acceptance=@acceptance, status=@status, attempts=@attempts, output=@output, error=@error,
@@ -1876,18 +1880,17 @@ export class WebStore {
   }
 
   listTaskRuns(taskId: string): TaskRun[] {
-    const rows = this.db.prepare('SELECT * FROM task_runs WHERE task_id = ? ORDER BY started_at ASC').all(taskId) as any[];
+    const rows = this.stmt('SELECT * FROM task_runs WHERE task_id = ? ORDER BY started_at ASC').all(taskId) as any[];
     return rows.map((r) => this.taskRunRow(r));
   }
 
   getTaskRun(id: string): TaskRun | null {
-    const row = this.db.prepare('SELECT * FROM task_runs WHERE id = ?').get(id);
+    const row = this.stmt('SELECT * FROM task_runs WHERE id = ?').get(id);
     return row ? this.taskRunRow(row) : null;
   }
 
   insertTaskRun(run: TaskRun): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO task_runs (id, task_id, step_id, stage_id, agent_id, kind, status, session_id, error, summary, started_at, finished_at)
          VALUES (@id, @taskId, @stepId, @stageId, @agentId, @kind, @status, @sessionId, @error, @summary, @startedAt, @finishedAt)`
       )
@@ -1898,8 +1901,7 @@ export class WebStore {
     const current = this.getTaskRun(id);
     if (!current) return null;
     const next: TaskRun = { ...current, ...patch, id: current.id, taskId: current.taskId };
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE task_runs SET status=@status, session_id=@sessionId, error=@error, summary=@summary, finished_at=@finishedAt WHERE id=@id`
       )
       .run({ ...next, sessionId: next.sessionId ?? null, error: next.error ?? null, summary: next.summary ?? null, finishedAt: next.finishedAt ?? null });
@@ -1907,14 +1909,13 @@ export class WebStore {
   }
 
   countTaskRuns(taskId: string): number {
-    const row = this.db.prepare('SELECT COUNT(*) AS c FROM task_runs WHERE task_id = ?').get(taskId) as { c: number };
+    const row = this.stmt('SELECT COUNT(*) AS c FROM task_runs WHERE task_id = ?').get(taskId) as { c: number };
     return row.c;
   }
 
   /** 每个任务的运行次数与首次开始时间（用于模板式进度摘要，不拉整行）。 */
   listTaskRunStats(): Map<string, { count: number; firstStartedAt: number | null }> {
-    const rows = this.db
-      .prepare('SELECT task_id, COUNT(*) AS c, MIN(started_at) AS first FROM task_runs GROUP BY task_id')
+    const rows = this.stmt('SELECT task_id, COUNT(*) AS c, MIN(started_at) AS first FROM task_runs GROUP BY task_id')
       .all() as Array<{ task_id: string; c: number; first: number | null }>;
     return new Map(rows.map((r) => [r.task_id, { count: Number(r.c), firstStartedAt: r.first ?? null }]));
   }
@@ -1933,7 +1934,7 @@ export class WebStore {
   }
 
   listTaskArtifacts(taskId: string): TaskArtifact[] {
-    const rows = this.db.prepare('SELECT * FROM task_artifacts WHERE task_id = ? ORDER BY created_at ASC').all(taskId) as any[];
+    const rows = this.stmt('SELECT * FROM task_artifacts WHERE task_id = ? ORDER BY created_at ASC').all(taskId) as any[];
     return rows.map((r) => this.taskArtifactRow(r));
   }
 
@@ -1941,15 +1942,13 @@ export class WebStore {
   listReviewArtifactsForTasks(taskIds: string[]): Array<{ taskId: string; title: string; content: string }> {
     if (taskIds.length === 0) return [];
     const marks = taskIds.map(() => '?').join(',');
-    const rows = this.db
-      .prepare(`SELECT task_id, title, content FROM task_artifacts WHERE type = 'review' AND task_id IN (${marks}) ORDER BY created_at ASC`)
+    const rows = this.stmt(`SELECT task_id, title, content FROM task_artifacts WHERE type = 'review' AND task_id IN (${marks}) ORDER BY created_at ASC`)
       .all(...taskIds) as Array<{ task_id: string; title: string; content: string }>;
     return rows.map((r) => ({ taskId: r.task_id, title: r.title ?? '', content: r.content ?? '' }));
   }
 
   insertTaskArtifact(artifact: TaskArtifact): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO task_artifacts (id, task_id, step_id, stage_id, type, title, content, created_at)
          VALUES (@id, @taskId, @stepId, @stageId, @type, @title, @content, @createdAt)`
       )
@@ -1958,8 +1957,7 @@ export class WebStore {
 
   /** 删除某时刻之后产生的任务产物（回滚后旧结论不再作为当前交付证据）。 */
   deleteTaskArtifactsAfter(taskId: string, createdAt: number): number {
-    const info = this.db
-      .prepare('DELETE FROM task_artifacts WHERE task_id = ? AND created_at > ?')
+    const info = this.stmt('DELETE FROM task_artifacts WHERE task_id = ? AND created_at > ?')
       .run(taskId, createdAt);
     return info.changes;
   }
@@ -1986,8 +1984,7 @@ export class WebStore {
   }
 
   insertTaskCheckpoint(checkpoint: TaskCheckpoint): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO task_checkpoints (id, task_id, step_id, kind, label, reason, commit_sha, ref_name, branch, files, file_count, insertions, deletions, completed_through, created_at)
          VALUES (@id, @taskId, @stepId, @kind, @label, @reason, @commit, @ref, @branch, @files, @fileCount, @insertions, @deletions, @completedThrough, @createdAt)`
       )
@@ -2011,14 +2008,13 @@ export class WebStore {
   }
 
   getTaskCheckpoint(id: string): TaskCheckpoint | null {
-    const row = this.db.prepare('SELECT * FROM task_checkpoints WHERE id = ?').get(id);
+    const row = this.stmt('SELECT * FROM task_checkpoints WHERE id = ?').get(id);
     return row ? this.taskCheckpointRow(row) : null;
   }
 
   /** 最新在前。 */
   listTaskCheckpoints(taskId: string): TaskCheckpoint[] {
-    const rows = this.db
-      .prepare('SELECT * FROM task_checkpoints WHERE task_id = ? ORDER BY created_at DESC, rowid DESC')
+    const rows = this.stmt('SELECT * FROM task_checkpoints WHERE task_id = ? ORDER BY created_at DESC, rowid DESC')
       .all(taskId) as any[];
     return rows.map((r) => this.taskCheckpointRow(r));
   }
@@ -2046,49 +2042,59 @@ export class WebStore {
   }
 
   countTaskEvents(taskId: string): number {
-    const row = this.db.prepare('SELECT COUNT(*) AS c FROM task_events WHERE task_id = ?').get(taskId) as { c: number };
+    const row = this.stmt('SELECT COUNT(*) AS c FROM task_events WHERE task_id = ?').get(taskId) as { c: number };
     return row.c;
   }
 
   /** 每任务人工介入次数与计划编辑标记（一次聚合查询，产品度量不再逐任务扫事件/投影）。 */
   getTaskEventEngagementStats(): Map<string, { human: number; edited: boolean }> {
-    const rows = this.db
-      .prepare(
+    const rows = this.stmt(
         `SELECT task_id,
-           SUM(CASE WHEN actor_kind = 'user' AND type IN
-             ('user_message','plan_edited','plan_regenerated','plan_approved','rework_requested','approval_decided','instruction_added','accepted','paused','resumed')
-             THEN 1 ELSE 0 END) AS human,
-           MAX(CASE WHEN type = 'plan_edited' THEN 1 ELSE 0 END) AS edited
-         FROM task_events GROUP BY task_id`
+           COUNT(*) AS human
+         FROM task_events WHERE actor_kind = 'user' AND type IN
+           ('user_message','plan_edited','plan_regenerated','plan_approved','rework_requested','approval_decided','instruction_added','accepted','paused','resumed')
+         GROUP BY task_id`
       )
-      .all() as Array<{ task_id: string; human: number | null; edited: number | null }>;
-    return new Map(rows.map((r) => [r.task_id, { human: Number(r.human) || 0, edited: Number(r.edited) === 1 }]));
+      .all() as Array<{ task_id: string; human: number | null }>;
+    const editedRows = this.stmt("SELECT DISTINCT task_id FROM task_events WHERE type = 'plan_edited'").all() as Array<{
+      task_id: string;
+    }>;
+    const stats = new Map<string, { human: number; edited: boolean }>();
+    for (const r of rows) stats.set(r.task_id, { human: Number(r.human) || 0, edited: false });
+    for (const r of editedRows) {
+      const current = stats.get(r.task_id);
+      if (current) current.edited = true;
+      else stats.set(r.task_id, { human: 0, edited: true });
+    }
+    return stats;
   }
 
   listTaskEvents(taskId: string, afterSeq = 0): TaskEvent[] {
-    const rows = this.db
-      .prepare('SELECT * FROM task_events WHERE task_id = ? AND seq > ? ORDER BY seq ASC')
+    const rows = this.stmt('SELECT * FROM task_events WHERE task_id = ? AND seq > ? ORDER BY seq ASC')
       .all(taskId, afterSeq) as any[];
     return rows.map((r) => this.taskEventRow(r));
   }
 
   listRecentTaskEvents(types: string[], limit = 30): Array<TaskEvent & { taskTitle: string }> {
     if (types.length === 0) return [];
-    const marks = types.map(() => '?').join(', ');
-    const rows = this.db
-      .prepare(
-        `SELECT e.*, COALESCE(s.title, '') AS task_title FROM task_events e LEFT JOIN sessions s ON s.id = e.task_id
-         WHERE e.type IN (${marks}) ORDER BY e.started_at DESC, e.rowid DESC LIMIT ?`
-      )
-      .all(...types, limit) as any[];
-    return rows.map((r) => ({ ...this.taskEventRow(r), taskTitle: r.task_title ?? '' }));
+    // 按 type 各取最近 limit 条再归并：命中 (type, started_at DESC) 索引，避免对全部事件做过滤排序。
+    const rows: any[] = [];
+    for (const type of types) {
+      rows.push(
+        ...(this.stmt(
+          `SELECT e.*, COALESCE((SELECT title FROM sessions s WHERE s.id = e.task_id), '') AS task_title, e.rowid AS event_rowid
+           FROM task_events e WHERE e.type = ? ORDER BY e.started_at DESC, e.rowid DESC LIMIT ?`
+        ).all(type, limit) as any[])
+      );
+    }
+    rows.sort((a, b) => Number(b.started_at) - Number(a.started_at) || Number(b.event_rowid) - Number(a.event_rowid));
+    return rows.slice(0, limit).map((r) => ({ ...this.taskEventRow(r), taskTitle: r.task_title ?? '' }));
   }
 
   countEventsByTask(types: string[]): Record<string, number> {
     if (types.length === 0) return {};
     const marks = types.map(() => '?').join(', ');
-    const rows = this.db
-      .prepare(`SELECT task_id, COUNT(*) AS c FROM task_events WHERE type IN (${marks}) GROUP BY task_id`)
+    const rows = this.stmt(`SELECT task_id, COUNT(*) AS c FROM task_events WHERE type IN (${marks}) GROUP BY task_id`)
       .all(...types) as Array<{ task_id: string; c: number }>;
     const out: Record<string, number> = {};
     for (const r of rows) out[r.task_id] = Number(r.c);
@@ -2099,12 +2105,11 @@ export class WebStore {
     const seq =
       event.seq ??
       Number(
-        (this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS m FROM task_events WHERE task_id = ?').get(event.taskId) as {
+        (this.stmt('SELECT COALESCE(MAX(seq), 0) AS m FROM task_events WHERE task_id = ?').get(event.taskId) as {
           m: number;
         }).m
       ) + 1;
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO task_events (id, task_id, seq, type, phase, actor_kind, actor_name, title, detail, status, parent_id, run_id, started_at, ended_at, artifact_id, payload)
          VALUES (@id, @taskId, @seq, @type, @phase, @actorKind, @actorName, @title, @detail, @status, @parentId, @runId, @startedAt, @endedAt, @artifactId, @payload)`
       )
@@ -2138,8 +2143,7 @@ export class WebStore {
   }
 
   insertPlanRevision(rev: PlanRevision): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO plan_revisions (id, task_id, version, kind, summary, steps, comment, created_at)
          VALUES (@id, @taskId, @version, @kind, @summary, @steps, @comment, @createdAt)`
       )
@@ -2147,14 +2151,13 @@ export class WebStore {
   }
 
   listPlanRevisions(taskId: string): PlanRevision[] {
-    const rows = this.db
-      .prepare('SELECT * FROM plan_revisions WHERE task_id = ? ORDER BY created_at ASC, rowid ASC')
+    const rows = this.stmt('SELECT * FROM plan_revisions WHERE task_id = ? ORDER BY created_at ASC, rowid ASC')
       .all(taskId) as any[];
     return rows.map((r) => this.planRevisionRow(r));
   }
 
   deletePlanRevisions(taskId: string): void {
-    this.db.prepare('DELETE FROM plan_revisions WHERE task_id = ?').run(taskId);
+    this.stmt('DELETE FROM plan_revisions WHERE task_id = ?').run(taskId);
   }
 
   // ------------------------------------------------------------------ 2.1 追加指令（任务运行中的用户纠偏）
@@ -2170,8 +2173,7 @@ export class WebStore {
   }
 
   insertInstruction(instruction: TaskInstruction): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO task_instructions (id, task_id, content, status, created_at, applied_at)
          VALUES (@id, @taskId, @content, @status, @createdAt, @appliedAt)`
       )
@@ -2179,25 +2181,22 @@ export class WebStore {
   }
 
   listInstructions(taskId: string): TaskInstruction[] {
-    const rows = this.db
-      .prepare('SELECT * FROM task_instructions WHERE task_id = ? ORDER BY created_at ASC, rowid ASC')
+    const rows = this.stmt('SELECT * FROM task_instructions WHERE task_id = ? ORDER BY created_at ASC, rowid ASC')
       .all(taskId) as any[];
     return rows.map((r) => this.instructionRow(r));
   }
 
   pendingInstructions(taskId: string): TaskInstruction[] {
-    const rows = this.db
-      .prepare("SELECT * FROM task_instructions WHERE task_id = ? AND status = 'pending' ORDER BY created_at ASC, rowid ASC")
+    const rows = this.stmt("SELECT * FROM task_instructions WHERE task_id = ? AND status = 'pending' ORDER BY created_at ASC, rowid ASC")
       .all(taskId) as any[];
     return rows.map((r) => this.instructionRow(r));
   }
 
   updateInstruction(id: string, patch: Partial<TaskInstruction>): TaskInstruction | null {
-    const row = this.db.prepare('SELECT * FROM task_instructions WHERE id = ?').get(id) as any;
+    const row = this.stmt('SELECT * FROM task_instructions WHERE id = ?').get(id) as any;
     if (!row) return null;
     const next = { ...this.instructionRow(row), ...patch, id };
-    this.db
-      .prepare('UPDATE task_instructions SET status = @status, applied_at = @appliedAt WHERE id = @id')
+    this.stmt('UPDATE task_instructions SET status = @status, applied_at = @appliedAt WHERE id = @id')
       .run({ id: next.id, status: next.status, appliedAt: next.appliedAt ?? null });
     return next;
   }
@@ -2229,8 +2228,7 @@ export class WebStore {
   }
 
   insertApproval(approval: ApprovalRequest): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO approvals (id, task_id, session_id, run_id, agent_name, tool_name, action_key, category, title, detail, target, effect, risk, status, decision_note, created_at, decided_at)
          VALUES (@id, @taskId, @sessionId, @runId, @agentName, @toolName, @actionKey, @category, @title, @detail, @target, @effect, @risk, @status, @decisionNote, @createdAt, @decidedAt)`
       )
@@ -2244,8 +2242,7 @@ export class WebStore {
   }
 
   getApproval(id: string): ApprovalRequest | null {
-    const row = this.db
-      .prepare(
+    const row = this.stmt(
         `SELECT a.*, s.title AS session_title, t.title AS task_title FROM approvals a
          LEFT JOIN sessions s ON s.id = a.session_id LEFT JOIN sessions t ON t.id = a.task_id WHERE a.id = ?`
       )
@@ -2269,8 +2266,7 @@ export class WebStore {
       params.push(filter.sessionId);
     }
     const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
-    const rows = this.db
-      .prepare(
+    const rows = this.stmt(
         `SELECT a.*, s.title AS session_title, t.title AS task_title FROM approvals a
          LEFT JOIN sessions s ON s.id = a.session_id LEFT JOIN sessions t ON t.id = a.task_id
          ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
@@ -2281,16 +2277,14 @@ export class WebStore {
   }
 
   countPendingApprovals(taskId: string): number {
-    const row = this.db
-      .prepare("SELECT COUNT(*) AS c FROM approvals WHERE status = 'pending' AND task_id = ?")
+    const row = this.stmt("SELECT COUNT(*) AS c FROM approvals WHERE status = 'pending' AND task_id = ?")
       .get(taskId) as { c: number };
     return Number(row.c) || 0;
   }
 
   /** 一次统计所有任务的待审批数量（任务列表、收件箱与计划状态判定共用）。 */
   countPendingApprovalsByTask(): Map<string, number> {
-    const rows = this.db
-      .prepare("SELECT task_id, COUNT(*) AS c FROM approvals WHERE status = 'pending' AND task_id IS NOT NULL GROUP BY task_id")
+    const rows = this.stmt("SELECT task_id, COUNT(*) AS c FROM approvals WHERE status = 'pending' AND task_id IS NOT NULL GROUP BY task_id")
       .all() as Array<{ task_id: string; c: number }>;
     return new Map(rows.map((r) => [r.task_id, Number(r.c) || 0]));
   }
@@ -2299,8 +2293,7 @@ export class WebStore {
     id: string,
     patch: { status: ApprovalStatus; decisionNote?: string; decidedAt?: number | null }
   ): ApprovalRequest | null {
-    this.db
-      .prepare('UPDATE approvals SET status = @status, decision_note = @decisionNote, decided_at = @decidedAt WHERE id = @id')
+    this.stmt('UPDATE approvals SET status = @status, decision_note = @decisionNote, decided_at = @decidedAt WHERE id = @id')
       .run({
         id,
         status: patch.status,
@@ -2312,8 +2305,7 @@ export class WebStore {
 
   /** 进程重启后，上一个进程遗留的 pending 审批不会再有人处理：标记为过期，收件箱不再显示。 */
   expireStaleApprovals(now = Date.now()): number {
-    const info = this.db
-      .prepare("UPDATE approvals SET status = 'expired', decided_at = ?, decision_note = '服务重启，请求已过期' WHERE status = 'pending'")
+    const info = this.stmt("UPDATE approvals SET status = 'expired', decided_at = ?, decision_note = '服务重启，请求已过期' WHERE status = 'pending'")
       .run(now);
     return Number(info.changes) || 0;
   }
@@ -2351,8 +2343,7 @@ export class WebStore {
   }
 
   insertQuestion(question: AgentQuestion): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO agent_questions (id, task_id, session_id, run_id, agent_name, title, detail, options, allow_multiple, allow_free_text, status, selected, answer_text, created_at, answered_at)
          VALUES (@id, @taskId, @sessionId, @runId, @agentName, @title, @detail, @options, @allowMultiple, @allowFreeText, @status, @selected, @answerText, @createdAt, @answeredAt)`
       )
@@ -2376,8 +2367,7 @@ export class WebStore {
   }
 
   getQuestion(id: string): AgentQuestion | null {
-    const row = this.db
-      .prepare(
+    const row = this.stmt(
         `SELECT q.*, s.title AS session_title, t.title AS task_title FROM agent_questions q
          LEFT JOIN sessions s ON s.id = q.session_id LEFT JOIN sessions t ON t.id = q.task_id WHERE q.id = ?`
       )
@@ -2403,8 +2393,7 @@ export class WebStore {
       params.push(filter.sessionId);
     }
     const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
-    const rows = this.db
-      .prepare(
+    const rows = this.stmt(
         `SELECT q.*, s.title AS session_title, t.title AS task_title FROM agent_questions q
          LEFT JOIN sessions s ON s.id = q.session_id LEFT JOIN sessions t ON t.id = q.task_id
          ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
@@ -2418,8 +2407,7 @@ export class WebStore {
     id: string,
     patch: { status: 'answered' | 'cancelled'; selected?: string[]; answerText?: string; answeredAt?: number }
   ): AgentQuestion | null {
-    this.db
-      .prepare(
+    this.stmt(
         "UPDATE agent_questions SET status = @status, selected = @selected, answer_text = @answerText, answered_at = @answeredAt WHERE id = @id AND status = 'pending'"
       )
       .run({
@@ -2434,8 +2422,7 @@ export class WebStore {
 
   /** 进程重启后，上一个进程遗留的 pending 提问不会再有人处理：标记为已取消。 */
   expireStaleQuestions(now = Date.now()): number {
-    const info = this.db
-      .prepare(
+    const info = this.stmt(
         "UPDATE agent_questions SET status = 'cancelled', answer_text = '服务重启，问题已失效', answered_at = ? WHERE status = 'pending'"
       )
       .run(now);
@@ -2458,8 +2445,7 @@ export class WebStore {
   }
 
   insertReviewComment(comment: TaskReviewComment): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO task_review_comments (id, task_id, file_path, line_no, side, line_text, body, status, created_at, sent_at)
          VALUES (@id, @taskId, @filePath, @lineNo, @side, @lineText, @body, @status, @createdAt, @sentAt)`
       )
@@ -2478,32 +2464,29 @@ export class WebStore {
   }
 
   getReviewComment(id: string): TaskReviewComment | null {
-    const row = this.db.prepare('SELECT * FROM task_review_comments WHERE id = ?').get(id) as any;
+    const row = this.stmt('SELECT * FROM task_review_comments WHERE id = ?').get(id) as any;
     return row ? this.reviewCommentRow(row) : null;
   }
 
   listReviewComments(taskId: string, status?: ReviewCommentStatus): TaskReviewComment[] {
     const rows = status
-      ? (this.db
-          .prepare('SELECT * FROM task_review_comments WHERE task_id = ? AND status = ? ORDER BY created_at DESC, rowid DESC')
+      ? (this.stmt('SELECT * FROM task_review_comments WHERE task_id = ? AND status = ? ORDER BY created_at DESC, rowid DESC')
           .all(taskId, status) as any[])
-      : (this.db
-          .prepare('SELECT * FROM task_review_comments WHERE task_id = ? ORDER BY created_at DESC, rowid DESC')
+      : (this.stmt('SELECT * FROM task_review_comments WHERE task_id = ? ORDER BY created_at DESC, rowid DESC')
           .all(taskId) as any[]);
     return rows.map((r) => this.reviewCommentRow(r));
   }
 
   /** 只允许删除尚未发送的批注，已发送的保留为历史。 */
   deleteReviewComment(taskId: string, id: string): boolean {
-    const info = this.db
-      .prepare("DELETE FROM task_review_comments WHERE id = ? AND task_id = ? AND status = 'open'")
+    const info = this.stmt("DELETE FROM task_review_comments WHERE id = ? AND task_id = ? AND status = 'open'")
       .run(id, taskId);
     return (Number(info.changes) || 0) > 0;
   }
 
   markReviewCommentsSent(ids: string[], sentAt = Date.now()): number {
     if (ids.length === 0) return 0;
-    const stmt = this.db.prepare("UPDATE task_review_comments SET status = 'sent', sent_at = ? WHERE id = ? AND status = 'open'");
+    const stmt = this.stmt("UPDATE task_review_comments SET status = 'sent', sent_at = ? WHERE id = ? AND status = 'open'");
     const tx = this.db.transaction((list: string[]) => {
       let count = 0;
       for (const id of list) count += Number(stmt.run(sentAt, id).changes) || 0;
@@ -2532,15 +2515,13 @@ export class WebStore {
       const current = this.getSessionRow(id);
       if (!current || current.kind !== 'chat') return null;
       const order = this.nextTaskOrder(opts.taskStatus);
-      this.db
-        .prepare(
+      this.stmt(
           `UPDATE sessions SET kind = 'task', agent_id = @agentId, agent_name = @agentName, agent_icon = @agentIcon, agent_color = @agentColor,
              board_id = @boardId, auto_flow = @autoFlow, task_status = @taskStatus, task_order = @order, status_changed_at = @statusChangedAt,
              title = @title, description = @description, updated_at = @statusChangedAt WHERE id = @id`
         )
         .run({ ...opts, autoFlow: opts.autoFlow ? 1 : 0, order, id });
-      this.db
-        .prepare('INSERT INTO task_status_history (session_id, from_status, to_status, changed_at) VALUES (?, NULL, ?, ?)')
+      this.stmt('INSERT INTO task_status_history (session_id, from_status, to_status, changed_at) VALUES (?, NULL, ?, ?)')
         .run(id, opts.taskStatus, opts.statusChangedAt);
       return this.getSessionRow(id);
     });
@@ -2549,7 +2530,7 @@ export class WebStore {
 
   // ------------------------------------------------------------------ 2.2 上下文压缩
   getSessionContext(sessionId: string): StoredSessionContext | null {
-    const row = this.db.prepare('SELECT * FROM session_contexts WHERE session_id = ?').get(sessionId) as any;
+    const row = this.stmt('SELECT * FROM session_contexts WHERE session_id = ?').get(sessionId) as any;
     if (!row) return null;
     return {
       sessionId: row.session_id,
@@ -2565,7 +2546,7 @@ export class WebStore {
   }
 
   listSessionContexts(): StoredSessionContext[] {
-    const rows = this.db.prepare('SELECT * FROM session_contexts ORDER BY updated_at DESC').all() as any[];
+    const rows = this.stmt('SELECT * FROM session_contexts ORDER BY updated_at DESC').all() as any[];
     return rows.map((row) => ({
       sessionId: row.session_id,
       summary: row.summary ?? '',
@@ -2592,8 +2573,7 @@ export class WebStore {
       lastModel: patch.lastModel ?? cur?.lastModel ?? '',
       updatedAt: patch.updatedAt ?? Date.now(),
     };
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO session_contexts (session_id, summary, summary_tokens, cutoff_message_id, cutoff_position, compactions, tokens_saved, last_model, updated_at)
          VALUES (@sessionId, @summary, @summaryTokens, @cutoffMessageId, @cutoffPosition, @compactions, @tokensSaved, @lastModel, @updatedAt)
          ON CONFLICT(session_id) DO UPDATE SET summary=excluded.summary, summary_tokens=excluded.summary_tokens,
@@ -2605,12 +2585,11 @@ export class WebStore {
   }
 
   deleteSessionContext(sessionId: string): void {
-    this.db.prepare('DELETE FROM session_contexts WHERE session_id = ?').run(sessionId);
+    this.stmt('DELETE FROM session_contexts WHERE session_id = ?').run(sessionId);
   }
 
   insertCompaction(rec: StoredCompaction): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO compactions (id, session_id, mode, model, tokens_before, tokens_after, saved_tokens, summarized_messages, kept_messages, summary, duration_ms, created_at)
          VALUES (@id, @sessionId, @mode, @model, @tokensBefore, @tokensAfter, @savedTokens, @summarizedMessages, @keptMessages, @summary, @durationMs, @createdAt)`
       )
@@ -2618,8 +2597,7 @@ export class WebStore {
   }
 
   listCompactions(sessionId: string, limit = 50): StoredCompaction[] {
-    const rows = this.db
-      .prepare('SELECT * FROM compactions WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
+    const rows = this.stmt('SELECT * FROM compactions WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
       .all(sessionId, Math.min(Math.max(limit, 1), 500)) as any[];
     return rows.map((row) => ({
       id: row.id,
@@ -2639,8 +2617,7 @@ export class WebStore {
 
   // ------------------------------------------------------------------ 2.2 用量账本
   insertUsage(rec: UsageInsert): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO model_usage (id, session_id, run_id, task_id, agent_id, config_id, provider, model, protocol, prompt_tokens, completion_tokens, total_tokens, cached_tokens, reasoning_tokens, cost_usd, priced, source, created_at)
          VALUES (@id, @sessionId, @runId, @taskId, @agentId, @configId, @provider, @model, @protocol, @promptTokens, @completionTokens, @totalTokens, @cachedTokens, @reasoningTokens, @costUsd, @priced, @source, @createdAt)`
       )
@@ -2679,18 +2656,18 @@ export class WebStore {
   }
 
   listUsageSince(since: number, limit = 20000): StoredUsage[] {
-    const rows = this.db.prepare('SELECT * FROM model_usage WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?').all(since, limit) as any[];
+    const rows = this.stmt('SELECT * FROM model_usage WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?').all(since, limit) as any[];
     return rows.map((r) => this.usageRow(r));
   }
 
   /** 某任务（含其规划、步骤与验收子运行）的全部用量记录，用于任务级成本护栏。 */
   listUsageByTask(taskId: string): StoredUsage[] {
-    const rows = this.db.prepare('SELECT * FROM model_usage WHERE task_id = ? ORDER BY created_at ASC').all(taskId) as any[];
+    const rows = this.stmt('SELECT * FROM model_usage WHERE task_id = ? ORDER BY created_at ASC').all(taskId) as any[];
     return rows.map((r) => this.usageRow(r));
   }
 
   listRecentUsage(limit = 30): StoredUsage[] {
-    const rows = this.db.prepare('SELECT * FROM model_usage ORDER BY created_at DESC, rowid DESC LIMIT ?').all(limit) as any[];
+    const rows = this.stmt('SELECT * FROM model_usage ORDER BY created_at DESC, rowid DESC LIMIT ?').all(limit) as any[];
     return rows.map((r) => this.usageRow(r));
   }
 
@@ -2752,20 +2729,18 @@ export class WebStore {
       params.push(like, like, like);
     }
     const limit = Math.min(Math.max(filter.limit ?? 500, 1), 2000);
-    const rows = this.db
-      .prepare(`SELECT * FROM memories ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY pinned DESC, updated_at DESC, rowid DESC LIMIT ?`)
+    const rows = this.stmt(`SELECT * FROM memories ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY pinned DESC, updated_at DESC, rowid DESC LIMIT ?`)
       .all(...params, limit) as any[];
     return rows.map((r) => this.memoryRow(r));
   }
 
   getMemory(id: string): MemoryRecord | null {
-    const row = this.db.prepare('SELECT * FROM memories WHERE id = ?').get(id) as any;
+    const row = this.stmt('SELECT * FROM memories WHERE id = ?').get(id) as any;
     return row ? this.memoryRow(row) : null;
   }
 
   insertMemory(rec: MemoryRecord): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO memories (id, title, content, scope, category, tags, pinned, enabled, source, confidence, session_id, workspace_id, agent_id, created_at, updated_at, last_used_at, use_count)
          VALUES (@id, @title, @content, @scope, @category, @tags, @pinned, @enabled, @source, @confidence, @sessionId, @workspaceId, @agentId, @createdAt, @updatedAt, @lastUsedAt, @useCount)`
       )
@@ -2793,8 +2768,7 @@ export class WebStore {
       tags: patch.tags ?? cur.tags,
       updatedAt: patch.updatedAt ?? Date.now(),
     };
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE memories SET title=@title, content=@content, scope=@scope, category=@category, tags=@tags, pinned=@pinned, enabled=@enabled,
            confidence=@confidence, session_id=@sessionId, workspace_id=@workspaceId, agent_id=@agentId, updated_at=@updatedAt, last_used_at=@lastUsedAt, use_count=@useCount WHERE id=@id`
       )
@@ -2819,12 +2793,12 @@ export class WebStore {
   }
 
   deleteMemory(id: string): void {
-    this.db.prepare('DELETE FROM memories WHERE id = ?').run(id);
+    this.stmt('DELETE FROM memories WHERE id = ?').run(id);
   }
 
   touchMemories(ids: string[], now = Date.now()): void {
     if (!ids.length) return;
-    const stmt = this.db.prepare('UPDATE memories SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?');
+    const stmt = this.stmt('UPDATE memories SET last_used_at = ?, use_count = use_count + 1 WHERE id = ?');
     const tx = this.db.transaction(() => {
       for (const id of ids) stmt.run(now, id);
     });
@@ -2856,19 +2830,18 @@ export class WebStore {
   }
 
   listNightJobs(): NightJob[] {
-    const rows = this.db.prepare('SELECT * FROM night_jobs ORDER BY scheduled_for ASC, created_at ASC').all() as any[];
+    const rows = this.stmt('SELECT * FROM night_jobs ORDER BY scheduled_for ASC, created_at ASC').all() as any[];
     return rows.map((r) => this.nightJobRow(r));
   }
 
   getNightJob(id: string): NightJob | null {
-    const row = this.db.prepare('SELECT * FROM night_jobs WHERE id = ?').get(id) as any;
+    const row = this.stmt('SELECT * FROM night_jobs WHERE id = ?').get(id) as any;
     return row ? this.nightJobRow(row) : null;
   }
 
   /** 按任务查仍在进行中的夜航项（已终结的 completed/failed/cancelled 不算）。 */
   getActiveNightJobByTaskId(taskId: string): NightJob | null {
-    const row = this.db
-      .prepare(
+    const row = this.stmt(
         "SELECT * FROM night_jobs WHERE task_id = ? AND status IN ('running', 'awaiting_plan', 'awaiting_acceptance') ORDER BY created_at DESC LIMIT 1"
       )
       .get(taskId) as any;
@@ -2876,8 +2849,7 @@ export class WebStore {
   }
 
   insertNightJob(job: NightJob): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO night_jobs (id, title, prompt, workspace_id, agent_id, scheduled_for, status, task_id, auto_approve_plan, ask_fallback, error, created_at, started_at, finished_at)
          VALUES (@id, @title, @prompt, @workspaceId, @agentId, @scheduledFor, @status, @taskId, @autoApprovePlan, @askFallback, @error, @createdAt, @startedAt, @finishedAt)`
       )
@@ -2906,8 +2878,7 @@ export class WebStore {
     const cur = this.getNightJob(id);
     if (!cur) return null;
     const next = { ...cur, ...patch };
-    this.db
-      .prepare(
+    this.stmt(
         `UPDATE night_jobs SET status=@status, task_id=@taskId, scheduled_for=@scheduledFor, error=@error,
            started_at=@startedAt, finished_at=@finishedAt, auto_approve_plan=@autoApprovePlan, ask_fallback=@askFallback, title=@title, prompt=@prompt WHERE id=@id`
       )
@@ -2928,20 +2899,19 @@ export class WebStore {
   }
 
   deleteNightJob(id: string): void {
-    this.db.prepare('DELETE FROM night_jobs WHERE id = ?').run(id);
+    this.stmt('DELETE FROM night_jobs WHERE id = ?').run(id);
   }
 
   // ------------------------------------------------------------------ 2.4 可分享验收单
   insertAcceptanceReport(rec: StoredAcceptanceReport): void {
-    this.db
-      .prepare(
+    this.stmt(
         'INSERT INTO acceptance_reports (id, token, task_id, title, html, markdown, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
       )
       .run(rec.id, rec.token, rec.taskId, rec.title, rec.html, rec.markdown, rec.createdAt);
   }
 
   getAcceptanceReportByToken(token: string): StoredAcceptanceReport | null {
-    const row = this.db.prepare('SELECT * FROM acceptance_reports WHERE token = ?').get(token) as any;
+    const row = this.stmt('SELECT * FROM acceptance_reports WHERE token = ?').get(token) as any;
     if (!row) return null;
     return {
       id: row.id,
@@ -2955,20 +2925,18 @@ export class WebStore {
   }
 
   listAcceptanceReports(taskId: string): Array<{ id: string; token: string; title: string; createdAt: number }> {
-    const rows = this.db
-      .prepare('SELECT id, token, title, created_at FROM acceptance_reports WHERE task_id = ? ORDER BY created_at DESC')
+    const rows = this.stmt('SELECT id, token, title, created_at FROM acceptance_reports WHERE task_id = ? ORDER BY created_at DESC')
       .all(taskId) as any[];
     return rows.map((r) => ({ id: r.id, token: r.token, title: r.title, createdAt: r.created_at }));
   }
 
   deleteAcceptanceReports(taskId: string): void {
-    this.db.prepare('DELETE FROM acceptance_reports WHERE task_id = ?').run(taskId);
+    this.stmt('DELETE FROM acceptance_reports WHERE task_id = ?').run(taskId);
   }
 
   // ------------------------------------------------------------------ 2.6 浏览器验收证据
   insertBrowserEvidence(e: BrowserEvidence): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO browser_evidence
           (id, task_id, step_id, url, final_url, title, status, screenshot_file, console_errors, network_failures, error, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -3007,14 +2975,13 @@ export class WebStore {
   }
 
   listBrowserEvidenceByTask(taskId: string): BrowserEvidence[] {
-    const rows = this.db
-      .prepare('SELECT * FROM browser_evidence WHERE task_id = ? ORDER BY created_at ASC')
+    const rows = this.stmt('SELECT * FROM browser_evidence WHERE task_id = ? ORDER BY created_at ASC')
       .all(taskId) as any[];
     return rows.map((r) => this.browserEvidenceRow(r));
   }
 
   getBrowserEvidence(id: string): BrowserEvidence | null {
-    const row = this.db.prepare('SELECT * FROM browser_evidence WHERE id = ?').get(id) as any;
+    const row = this.stmt('SELECT * FROM browser_evidence WHERE id = ?').get(id) as any;
     return row ? this.browserEvidenceRow(row) : null;
   }
 
@@ -3067,8 +3034,7 @@ export class WebStore {
   }
 
   insertSchedule(s: Schedule): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO schedules
           (id, name, prompt, trigger_type, cron_expr, interval_minutes, run_at, next_run_at, enabled, auto_paused,
            target, workspace_id, agent_id, isolation, auto_approve_plan, last_run_at, last_status, last_error,
@@ -3104,18 +3070,17 @@ export class WebStore {
   }
 
   getScheduleRow(id: string): Schedule | null {
-    const row = this.db.prepare('SELECT * FROM schedules WHERE id = ?').get(id) as any;
+    const row = this.stmt('SELECT * FROM schedules WHERE id = ?').get(id) as any;
     return row ? this.scheduleRow(row) : null;
   }
 
   listScheduleRows(): Schedule[] {
-    const rows = this.db.prepare('SELECT * FROM schedules ORDER BY created_at ASC, rowid ASC').all() as any[];
+    const rows = this.stmt('SELECT * FROM schedules ORDER BY created_at ASC, rowid ASC').all() as any[];
     return rows.map((r) => this.scheduleRow(r));
   }
 
   listDueScheduleRows(now: number): Schedule[] {
-    const rows = this.db
-      .prepare('SELECT * FROM schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC, rowid ASC')
+    const rows = this.stmt('SELECT * FROM schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC, rowid ASC')
       .all(now) as any[];
     return rows.map((r) => this.scheduleRow(r));
   }
@@ -3181,23 +3146,22 @@ export class WebStore {
       }
     }
     if (sets.length > 0) {
-      this.db.prepare(`UPDATE schedules SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
+      this.stmt(`UPDATE schedules SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
     }
     return this.getScheduleRow(id);
   }
 
   deleteScheduleRow(id: string): boolean {
     const tx = this.db.transaction((scheduleId: string) => {
-      this.db.prepare('DELETE FROM schedule_runs WHERE schedule_id = ?').run(scheduleId);
-      const info = this.db.prepare('DELETE FROM schedules WHERE id = ?').run(scheduleId);
+      this.stmt('DELETE FROM schedule_runs WHERE schedule_id = ?').run(scheduleId);
+      const info = this.stmt('DELETE FROM schedules WHERE id = ?').run(scheduleId);
       return (Number(info.changes) || 0) > 0;
     });
     return tx(id);
   }
 
   insertScheduleRun(run: ScheduleRun): void {
-    this.db
-      .prepare(
+    this.stmt(
         `INSERT INTO schedule_runs
           (id, schedule_id, schedule_name, trigger_kind, status, target, scheduled_for, started_at, finished_at,
            session_id, task_id, auto_approve_plan, summary, error)
@@ -3224,18 +3188,16 @@ export class WebStore {
   }
 
   getScheduleRun(id: string): ScheduleRun | null {
-    const row = this.db.prepare('SELECT * FROM schedule_runs WHERE id = ?').get(id) as any;
+    const row = this.stmt('SELECT * FROM schedule_runs WHERE id = ?').get(id) as any;
     return row ? this.scheduleRunRow(row) : null;
   }
 
   listScheduleRuns(scheduleId?: string, limit = 50): ScheduleRun[] {
     const capped = Math.max(1, Math.min(200, Math.trunc(limit) || 50));
     const rows = scheduleId
-      ? (this.db
-          .prepare('SELECT * FROM schedule_runs WHERE schedule_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?')
+      ? (this.stmt('SELECT * FROM schedule_runs WHERE schedule_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?')
           .all(scheduleId, capped) as any[])
-      : (this.db
-          .prepare('SELECT * FROM schedule_runs ORDER BY started_at DESC, rowid DESC LIMIT ?')
+      : (this.stmt('SELECT * FROM schedule_runs ORDER BY started_at DESC, rowid DESC LIMIT ?')
           .all(capped) as any[]);
     return rows.map((r) => this.scheduleRunRow(r));
   }

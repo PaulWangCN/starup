@@ -30,16 +30,6 @@ export const TASK_STATUS_MAP: Record<TaskStatus, TaskColumnMeta> = TASK_COLUMNS.
 
 export type StageKind = 'discussion' | 'planning' | 'execution' | 'review' | 'testing' | 'done' | 'cancelled';
 
-export const STAGE_KINDS: { key: StageKind; label: string; hint: string; color: string }[] = [
-  { key: 'discussion', label: '讨论', hint: '需求讨论与方案梳理，人工发起自动编排', color: '#8b9bb4' },
-  { key: 'planning', label: '规划', hint: '总控 Agent 拆解任务、生成计划与步骤 DAG', color: '#6c8cff' },
-  { key: 'execution', label: '执行', hint: '逐步执行计划步骤，自动选择负责 Agent', color: '#f0a94a' },
-  { key: 'review', label: '验收', hint: '验收 Agent 按验收标准评审产出', color: '#b18cff' },
-  { key: 'testing', label: '测试', hint: '测试 Agent 做安全与回归复查', color: '#4fc3d9' },
-  { key: 'done', label: '完成', hint: '终态：所有步骤与验收均通过', color: '#56b980' },
-  { key: 'cancelled', label: '取消', hint: '终态：人工取消自动流程', color: '#b07171' },
-];
-
 export interface BoardStage {
   id: string;
   name: string;
@@ -931,8 +921,6 @@ export const TASK_PHASE_LABELS: Record<TaskPhase, string> = {
   delivered: '已交付',
   cancelled: '已取消',
 };
-
-export const TASK_PHASES: TaskPhase[] = ['clarifying', 'plan_review', 'developing', 'verifying', 'awaiting_acceptance', 'delivered', 'cancelled'];
 
 export type TaskEventType =
   | 'task_created'

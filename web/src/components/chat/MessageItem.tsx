@@ -1,4 +1,4 @@
-import { Suspense, lazy } from 'react';
+import { Suspense, lazy, memo } from 'react';
 import { AlertCircle, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import type { LiveState, UiMessage } from '../../types';
 import { Badge, Button } from '../ui';
@@ -36,9 +36,15 @@ function AssistantBody({ content, reasoning, toolCalls, streaming, stopped }: As
       )}
       {hasContent && (
         <div className="msg-content">
-          <Suspense fallback={<div className="md-lazy-fallback">{content}</div>}>
-            <Markdown content={content} />
-          </Suspense>
+          {streaming ? (
+            // 流式阶段只渲染纯文本（增量已由 useChatSession 合批），避免每个增量都重跑 Markdown 解析与语法高亮；
+            // 本轮结束后由落库消息走下面的完整 Markdown 渲染。
+            <div className="md-lazy-fallback">{content}</div>
+          ) : (
+            <Suspense fallback={<div className="md-lazy-fallback">{content}</div>}>
+              <Markdown content={content} />
+            </Suspense>
+          )}
           {streaming && <span className="stream-caret" aria-hidden="true" />}
         </div>
       )}
@@ -62,10 +68,14 @@ export interface MessageItemProps {
   message: UiMessage;
   canRetry?: boolean;
   retrying?: boolean;
-  onRetry?: (message: UiMessage) => void;
+  onRetry?: (message: UiMessage) => void | Promise<void>;
 }
 
-export function MessageItem({ message, canRetry, retrying, onRetry }: MessageItemProps) {
+/**
+ * 已落库消息的纯展示组件。流式增量只会更新 LiveMessage，父级重渲染时
+ * 未变化的旧消息通过 memo 直接跳过（回调需保持稳定引用）。
+ */
+export const MessageItem = memo(function MessageItem({ message, canRetry, retrying, onRetry }: MessageItemProps) {
   if (message.role === 'user') {
     const attachments = message.attachments ?? [];
     const hasText = message.content.length > 0;
@@ -99,7 +109,7 @@ export function MessageItem({ message, canRetry, retrying, onRetry }: MessageIte
                   variant="secondary"
                   icon={<RotateCcw size={13} />}
                   loading={retrying}
-                  onClick={() => onRetry(message)}
+                  onClick={() => void onRetry(message)}
                 >
                   重试
                 </Button>
@@ -121,7 +131,7 @@ export function MessageItem({ message, canRetry, retrying, onRetry }: MessageIte
       </div>
     </div>
   );
-}
+});
 
 export function LiveMessage({ live, stopping }: { live: LiveState; stopping?: boolean }) {
   return (

@@ -1,11 +1,11 @@
 import { isValidElement, memo, useState, type ComponentProps, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import rehypeHighlight from 'rehype-highlight';
 import { Check, Copy } from 'lucide-react';
 import { cx } from '../lib/cx';
 import { copyText } from '../lib/clipboard';
 import { useToast } from './ToastProvider';
+import rehypeHighlightSelected from './rehypeHighlightSelected';
 import './markdown.css';
 
 function extractText(node: ReactNode): string {
@@ -68,7 +68,7 @@ function PreBlock({ children }: { children?: ReactNode }) {
 }
 
 const REMARK_PLUGINS = [remarkGfm];
-const REHYPE_PLUGINS: ComponentProps<typeof ReactMarkdown>['rehypePlugins'] = [[rehypeHighlight, { detect: false, ignoreMissing: true }]];
+const REHYPE_PLUGINS: ComponentProps<typeof ReactMarkdown>['rehypePlugins'] = [rehypeHighlightSelected];
 
 const COMPONENTS: ComponentProps<typeof ReactMarkdown>['components'] = {
   pre: ({ children }) => <PreBlock>{children}</PreBlock>,

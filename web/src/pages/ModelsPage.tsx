@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import '../styles/models.css';
 import {
   AlertTriangle,
   Cpu,

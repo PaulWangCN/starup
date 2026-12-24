@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import '../styles/overview.css';
 import {
   AlertTriangle,
   ArrowRight,
@@ -25,6 +26,7 @@ import { useToast } from '../components/ToastProvider';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
 import { relativeTime, truncate } from '../lib/format';
+import { keepIfSame } from '../lib/snapshot';
 import { navigate } from '../router';
 
 const GROUP_ICON: Record<InboxGroup['key'], React.ReactNode> = {
@@ -70,13 +72,14 @@ export function InboxPage() {
       api.getQuestions({ status: 'pending' }),
     ]);
     if (inboxRes.status === 'fulfilled') {
-      setView(inboxRes.value);
+      setView((prev) => keepIfSame(prev, inboxRes.value));
       setError(null);
     } else if (!silent) {
       setError(errMsg(inboxRes.reason, '加载收件箱失败'));
     }
     if (questionsRes.status === 'fulfilled') {
-      setQuestions(questionsRes.value.questions ?? []);
+      const next = questionsRes.value.questions ?? [];
+      setQuestions((prev) => keepIfSame(prev, next));
       setQuestionsError(null);
     } else if (!silent) {
       setQuestionsError(errMsg(questionsRes.reason, '加载待回答问题失败'));
@@ -103,18 +106,21 @@ export function InboxPage() {
     setRefreshing(false);
   };
 
-  const decide = async (approvalId: string, decision: ApprovalDecision, label: string) => {
-    setBusy(approvalId);
-    try {
-      await api.decideApproval(approvalId, decision);
-      toast.success(label);
-      await load(true);
-    } catch (e) {
-      toast.error(errMsg(e, '提交审批结果失败'));
-    } finally {
-      setBusy(null);
-    }
-  };
+  const decide = useCallback(
+    async (approvalId: string, decision: ApprovalDecision, label: string) => {
+      setBusy(approvalId);
+      try {
+        await api.decideApproval(approvalId, decision);
+        toast.success(label);
+        await load(true);
+      } catch (e) {
+        toast.error(errMsg(e, '提交审批结果失败'));
+      } finally {
+        setBusy(null);
+      }
+    },
+    [load, toast],
+  );
 
   const total = view?.total ?? 0;
   const pendingQuestionCount = questions.length;
@@ -275,11 +281,9 @@ export function InboxPage() {
                       key={item.id}
                       item={item}
                       groupKey={g.key}
-                      busy={busy}
-                      onOpen={() => taskLink(item.taskId)}
-                      onApproveOnce={(id) => void decide(id, 'approve_once', '已允许本次操作')}
-                      onApproveSession={(id) => void decide(id, 'approve_session', '已允许并记住本次会话的同类操作')}
-                      onDeny={(id) => void decide(id, 'deny', '已拒绝该操作')}
+                      pending={!!item.approvalId && busy === item.approvalId}
+                      onOpen={taskLink}
+                      onDecide={decide}
                     />
                   ))}
                 </div>
@@ -323,22 +327,19 @@ export function InboxPage() {
 interface InboxCardProps {
   item: InboxItem;
   groupKey: InboxGroup['key'];
-  busy: string | null;
-  onOpen: () => void;
-  onApproveOnce: (approvalId: string) => void;
-  onApproveSession: (approvalId: string) => void;
-  onDeny: (approvalId: string) => void;
+  pending: boolean;
+  onOpen: (taskId: string) => void;
+  onDecide: (approvalId: string, decision: ApprovalDecision, label: string) => void;
 }
 
-function InboxCard({ item, groupKey, busy, onOpen, onApproveOnce, onApproveSession, onDeny }: InboxCardProps) {
+const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onDecide }: InboxCardProps) {
   const approvalId = item.approvalId ?? '';
-  const pending = busy === approvalId;
   return (
     <article className={cx('inbox-card', GROUP_TONE[groupKey])}>
       <div className="inbox-card-rail" aria-hidden="true" />
       <div className="inbox-card-body">
         <div className="inbox-card-top">
-          <button type="button" className="inbox-card-title" onClick={onOpen}>
+          <button type="button" className="inbox-card-title" onClick={() => onOpen(item.taskId)}>
             {item.taskTitle || '未命名任务'}
           </button>
           <span className="inbox-card-time">
@@ -352,18 +353,36 @@ function InboxCard({ item, groupKey, busy, onOpen, onApproveOnce, onApproveSessi
           <div className="inbox-card-buttons">
             {groupKey === 'approval' && approvalId ? (
               <>
-                <Button variant="primary" size="sm" icon={<Check size={13} />} disabled={pending} onClick={() => onApproveOnce(approvalId)}>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<Check size={13} />}
+                  disabled={pending}
+                  onClick={() => onDecide(approvalId, 'approve_once', '已允许本次操作')}
+                >
                   允许本次
                 </Button>
-                <Button variant="secondary" size="sm" icon={<ShieldCheck size={13} />} disabled={pending} onClick={() => onApproveSession(approvalId)}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<ShieldCheck size={13} />}
+                  disabled={pending}
+                  onClick={() => onDecide(approvalId, 'approve_session', '已允许并记住本次会话的同类操作')}
+                >
                   本会话内都允许
                 </Button>
-                <Button variant="danger-ghost" size="sm" icon={<X size={13} />} disabled={pending} onClick={() => onDeny(approvalId)}>
+                <Button
+                  variant="danger-ghost"
+                  size="sm"
+                  icon={<X size={13} />}
+                  disabled={pending}
+                  onClick={() => onDecide(approvalId, 'deny', '已拒绝该操作')}
+                >
                   拒绝
                 </Button>
               </>
             ) : (
-              <Button variant="primary" size="sm" icon={<ArrowRight size={13} />} onClick={onOpen}>
+              <Button variant="primary" size="sm" icon={<ArrowRight size={13} />} onClick={() => onOpen(item.taskId)}>
                 {groupKey === 'plan' ? '查看并确认计划' : groupKey === 'acceptance' ? '查看改动并验收' : '查看并处理'}
               </Button>
             )}
@@ -373,4 +392,4 @@ function InboxCard({ item, groupKey, busy, onOpen, onApproveOnce, onApproveSessi
       </div>
     </article>
   );
-}
+});

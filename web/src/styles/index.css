@@ -1,22 +1,10 @@
-/* StarUp 2.0 console — global stylesheet entry.
-   Order matters: tokens → base → layout → shared UI kit → page stylesheets. */
+/* StarUp console — global stylesheet entry.
+   Keep only tokens, the app shell, the shared UI kit and toast/board primitives.
+   Page-specific CSS is imported by the page/component that owns it, so it loads
+   together with the lazy route chunk instead of blocking first paint. */
 @import './tokens.css';
 @import './base.css';
 @import './layout.css';
 @import './ui.css';
-@import './chat.css';
 @import './board.css';
-@import '../components/markdown.css';
 @import '../components/toast.css';
-@import './agents.css';
-@import './models.css';
-@import './skills.css';
-@import './mcp.css';
-@import './settings.css';
-@import './task.css';
-@import './overview.css';
-@import './settings-assistant.css';
-@import './insights.css';
-@import './ops.css';
-@import './codegraph.css';
-@import './questions.css';

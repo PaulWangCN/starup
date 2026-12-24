@@ -9,9 +9,6 @@ function median(values: number[]): number | null {
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 0 ? Math.round((sorted[mid - 1] + sorted[mid]) / 2) : sorted[mid];
 }
-function avg(total: number, count: number): number | null {
-  return count > 0 ? total / count : null;
-}
 function ratio(num: number, den: number): number | null {
   return den > 0 ? num / den : null;
 }
@@ -23,12 +20,12 @@ function ratio(num: number, den: number): number | null {
  */
 export function computeProductMetrics(store: Store, now = Date.now()): ProductMetrics {
   const tasks = store.listTaskSessionRows();
-  const boards = store.listBoardRows();
   const agents = store.listAgentRows();
   const eventsLog = new TaskEventLog(store);
   const taskIds = tasks.map((t) => t.id);
   eventsLog.primeProjected(taskIds);
   const batch = loadTaskBatchContext(store);
+  const boards = [...batch.boards.values()];
   const eventStats = store.getTaskEventEngagementStats();
   const runStats = store.listTaskRunStats();
   const reviewArtifacts = new Map<string, Array<{ title: string; content: string }>>();
@@ -127,7 +124,6 @@ export function computeProductMetrics(store: Store, now = Date.now()): ProductMe
   for (const b of boards) for (const id of b.agentIds) usedAgents.add(id);
   for (const t of tasks) usedAgents.add(t.agentId);
   const unusedCustomAgents = agents.filter((a) => !a.builtin && !usedAgents.has(a.id));
-  const unusedCustomBoards = boards.filter((b) => !b.builtin && (b.taskCount ?? 0) === 0);
 
   const metrics: ProductMetrics = {
     generatedAt: now,
@@ -183,7 +179,6 @@ export function computeProductMetrics(store: Store, now = Date.now()): ProductMe
 
   const suggestions: ProductMetrics['suggestions'] = [];
   // 看板不再由界面管理：遗留的自定义看板行不产生让用户去「看板设置」操作的提示。
-  void unusedCustomBoards;
   if (unusedCustomAgents.length > 0) {
     suggestions.push({
       id: 'unused-agents',

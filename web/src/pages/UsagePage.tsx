@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import '../styles/insights.css';
 import { Activity, AlertTriangle, BarChart3, Brain, Coins, Download, RefreshCw, Shield, ShieldAlert, TrendingDown, Zap } from 'lucide-react';
 import { api, errMsg } from '../api';
 import type { CostReport, UsageSummary } from '../types';

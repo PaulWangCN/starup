@@ -70,13 +70,6 @@ export function normalizeApiRoot(provider: string, baseUrl: string | undefined |
   return root.replace(/\/+$/, '');
 }
 
-/** Chat Completions 完整地址（OpenAI 兼容协议）。 */
-export function chatCompletionsUrl(provider: string, baseUrl: string | undefined | null): string {
-  const root = normalizeApiRoot(provider, baseUrl, 'openai');
-  if (/\/chat\/completions$/i.test(root)) return root;
-  return `${root}/chat/completions`;
-}
-
 /** 厂家模型目录地址（兼容旧调用，默认 OpenAI 兼容协议）。 */
 export function modelsEndpoint(provider: string, baseUrl: string | undefined | null): string {
   const root = normalizeApiRoot(provider, baseUrl);
@@ -147,10 +140,6 @@ export function sanitizeModels(raw: unknown): ModelRef[] {
     out.push(model);
   }
   return out;
-}
-
-function parseModelSource(v: unknown): ModelSource | undefined {
-  return MODEL_SOURCES.includes(v as ModelSource) ? (v as ModelSource) : undefined;
 }
 
 function parseModelsSource(v: unknown): ModelsSource | undefined {

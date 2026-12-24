@@ -7,6 +7,7 @@ import { WebStore } from './store';
 import {
   BadRequestError,
   ConflictError,
+  GitInfo,
   HttpError,
   ManagedWorktree,
   NotFoundError,
@@ -185,21 +186,59 @@ export function setWorktreeRoot(store: WebStore, raw: unknown): string {
   return resolved;
 }
 
-export async function workspaceView(store: WebStore, row: WorkspaceRow): Promise<Workspace> {
+/**
+ * 工作区 git 探测需要拉起 git 子进程；列表页每 5 秒轮询一次，逐个工作区实时探测
+ * 会让一次 GET /api/workspaces 耗时上百毫秒。这里按「路径 + 基线分支」做 10 秒
+ * 短期记忆，并在本应用修改工作区时显式失效；仓库外部变化最多延迟一个 TTL。
+ */
+const WORKSPACE_GIT_TTL_MS = 10_000;
+const WORKSPACE_GIT_CACHE_MAX = 256;
+const workspaceGitCache = new Map<string, { git: GitInfo; expiresAt: number }>();
+
+export function invalidateWorkspaceGitCache(): void {
+  workspaceGitCache.clear();
+}
+
+async function workspaceGitInfo(row: WorkspaceRow): Promise<GitInfo> {
+  const key = `${normalizeFsPath(row.path)}\0${row.baseBranch ?? ''}`;
+  const now = Date.now();
+  const hit = workspaceGitCache.get(key);
+  if (hit && hit.expiresAt > now) return hit.git;
   const git = await getGitInfo(row.path, row.baseBranch);
-  const def = ensureDefaultWorkspace(store);
+  if (workspaceGitCache.size >= WORKSPACE_GIT_CACHE_MAX) {
+    for (const [k, v] of workspaceGitCache) {
+      if (v.expiresAt <= now) workspaceGitCache.delete(k);
+    }
+    if (workspaceGitCache.size >= WORKSPACE_GIT_CACHE_MAX) {
+      const oldest = workspaceGitCache.keys().next().value;
+      if (oldest !== undefined) workspaceGitCache.delete(oldest);
+    }
+  }
+  workspaceGitCache.set(key, { git, expiresAt: now + WORKSPACE_GIT_TTL_MS });
+  return git;
+}
+
+function workspaceViewFromRow(row: WorkspaceRow, git: GitInfo, sessionCount: number, defaultId: string): Workspace {
   return {
     ...row,
     git,
-    sessionCount: store.countSessionsByWorkspace(row.id),
-    isDefault: def.id === row.id,
+    sessionCount,
+    isDefault: defaultId === row.id,
   };
 }
 
+export async function workspaceView(store: WebStore, row: WorkspaceRow): Promise<Workspace> {
+  const git = await workspaceGitInfo(row);
+  const def = ensureDefaultWorkspace(store);
+  return workspaceViewFromRow(row, git, store.countSessionsByWorkspace(row.id), def.id);
+}
+
 export async function listWorkspaces(store: WebStore): Promise<Workspace[]> {
-  ensureDefaultWorkspace(store);
+  const def = ensureDefaultWorkspace(store);
   const rows = store.listWorkspaceRows();
-  return Promise.all(rows.map((r) => workspaceView(store, r)));
+  const counts = store.countSessionsByWorkspaceAll();
+  const gits = await Promise.all(rows.map((r) => workspaceGitInfo(r)));
+  return rows.map((row, i) => workspaceViewFromRow(row, gits[i], counts.get(row.id) ?? 0, def.id));
 }
 
 export async function getWorkspaceView(store: WebStore, id: string): Promise<Workspace> {
@@ -241,6 +280,7 @@ export async function createWorkspace(store: WebStore, body: any): Promise<Works
   const color = typeof body?.color === 'string' && body.color.trim() ? body.color.trim() : null;
   const row: WorkspaceRow = { id: uuid(), name, path: canonical, baseBranch, color, createdAt: now, updatedAt: now };
   store.insertWorkspace(row);
+  invalidateWorkspaceGitCache();
   return workspaceView(store, row);
 }
 
@@ -271,6 +311,7 @@ export async function updateWorkspace(store: WebStore, id: string, body: any): P
   }
   next.updatedAt = Date.now();
   store.updateWorkspace(next);
+  invalidateWorkspaceGitCache();
   return workspaceView(store, next);
 }
 
@@ -296,6 +337,7 @@ export function deleteWorkspace(store: WebStore, id: string): DeleteWorkspaceRes
   }
   const now = Date.now();
   const moved = store.deleteWorkspaceAndMoveSessions(id, def.id, def.path, now);
+  invalidateWorkspaceGitCache();
   const movedNote =
     moved.movedSessions > 0
       ? `，${moved.movedSessions} 个会话/任务已移至默认工作区「${def.name}」`

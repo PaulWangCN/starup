@@ -418,21 +418,6 @@
 
 /* 弹窗内的表单组合 ------------------------------------------------------------ */
 
-.input-with-btn {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.input-with-btn > .input {
-  flex: 1;
-  min-width: 0;
-}
-
-.input-with-btn > .icon-btn {
-  flex-shrink: 0;
-}
 
 .model-editor {
   display: flex;
@@ -585,67 +570,6 @@
   background: var(--bg-hover);
   border-radius: 5px;
   overflow-wrap: anywhere;
-}
-
-/* 高级参数折叠 ---------------------------------------------------------------- */
-
-.advanced-box {
-  background: var(--bg-inset);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  overflow: hidden;
-}
-
-.advanced-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 10px 12px;
-  text-align: left;
-  font-size: 12.5px;
-  font-weight: 550;
-  color: var(--text-2);
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-  transition: color 0.12s ease, background 0.12s ease;
-}
-
-.advanced-toggle:hover {
-  color: var(--text);
-  background: var(--bg-hover);
-}
-
-.advanced-chevron {
-  flex-shrink: 0;
-  color: var(--text-3);
-  transition: transform 0.16s ease;
-}
-
-.advanced-box:not(.is-open) .advanced-chevron {
-  transform: rotate(-90deg);
-}
-
-.advanced-summary {
-  margin-left: auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 62%;
-  font-size: 11px;
-  font-weight: 450;
-  color: var(--text-3);
-}
-
-.advanced-body {
-  padding: 12px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.advanced-box:not(.is-open) .advanced-body {
-  display: none;
 }
 
 /* ---------- 2.2 模型供应商目录 ---------- */

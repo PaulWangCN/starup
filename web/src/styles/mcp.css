@@ -2,15 +2,6 @@
    MCP 服务页 + 服务弹窗 + OpenCode 导入弹窗 + 日志抽屉
    ========================================================================== */
 
-.page-actions {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-top: 2px;
-}
-
 .mcp-page {
   max-width: 1220px;
 }

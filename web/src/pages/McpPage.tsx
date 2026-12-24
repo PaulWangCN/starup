@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import '../styles/mcp.css';
 import {
   AlertTriangle,
   Download,
