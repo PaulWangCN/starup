@@ -428,6 +428,8 @@ export function CodeGraphPage() {
 
   // 后台同步中：每 3 秒静默拉一次状态
   const syncing = !!status?.syncing;
+  const jobMode = status?.jobMode ?? (syncing ? 'sync' : null);
+  const rebuildingIndex = syncing && jobMode === 'rebuild';
   useEffect(() => {
     if (!wsId || !syncing) return;
     const timer = window.setInterval(() => {
@@ -489,7 +491,7 @@ export function CodeGraphPage() {
       setStatusError(null);
       if (res.syncing) {
         // 兼容后端异步重建：返回 syncing=true 时交给 3 秒轮询，结束后由 prevSyncing 效应重载图谱。
-        if (res.indexed) void loadGraph(target, null);
+        // 后台任务期间图谱查询会被保护性拒绝；此时不要立即重载旧图谱，等同步结束再刷新。
         toast.info('正在建立索引，完成后会自动刷新图谱');
       } else if (res.indexed) {
         await loadGraph(target, null);
@@ -712,11 +714,18 @@ export function CodeGraphPage() {
       ) : !status.indexed ? (
         // ================= 未索引：引导 =================
         <>
+          {status.jobError && (
+            <ErrorBanner
+              message={`后台索引任务失败：${status.jobError}`}
+              retryLabel="重试建立"
+              onRetry={() => void onRebuild()}
+            />
+          )}
           <section className="cg-hero" aria-label="尚未建立代码索引">
-            {busy === 'rebuild' && (
+            {(busy === 'rebuild' || syncing) && (
               <div className="cg-hero-progress" role="status" aria-live="polite">
                 <i aria-hidden="true" />
-                <span>正在解析仓库并写入本地索引，文件较多时可能需要几十秒…</span>
+                <span>正在后台解析仓库并写入本地索引，文件较多时可能需要几十秒…期间页面可继续使用。</span>
               </div>
             )}
             <div className="cg-hero-copy">
@@ -765,11 +774,11 @@ export function CodeGraphPage() {
                 <Button
                   variant="primary"
                   icon={<Sparkles size={15} />}
-                  loading={busy === 'rebuild'}
-                  disabled={!!busy}
+                  loading={busy === 'rebuild' || rebuildingIndex}
+                  disabled={!!busy || syncing}
                   onClick={() => void onRebuild()}
                 >
-                  {busy === 'rebuild' ? '正在建立索引…' : '建立索引'}
+                  {busy === 'rebuild' || syncing ? '正在建立索引…' : '建立索引'}
                 </Button>
                 <span className="cg-hero-est">
                   <Clock size={12} aria-hidden="true" />
@@ -833,6 +842,13 @@ export function CodeGraphPage() {
       ) : (
         // ================= 已索引：控制台 =================
         <>
+          {status.jobError && (
+            <ErrorBanner
+              message={`后台索引任务失败：${status.jobError}`}
+              retryLabel="重试重建"
+              onRetry={() => void onRebuild()}
+            />
+          )}
           {statusError && (
             <ErrorBanner message={statusError} onRetry={() => void loadStatus(wsId, false)} />
           )}
@@ -841,7 +857,9 @@ export function CodeGraphPage() {
           <section className={cx('cg-ribbon', syncing && 'is-syncing')} aria-label="索引状态">
             <div className="cg-ribbon-main">
               <span className={cx('cg-pulse', syncing && 'is-syncing')} aria-hidden="true" />
-              <strong className="cg-ribbon-state">{syncing ? '正在同步索引…' : '索引就绪'}</strong>
+              <strong className="cg-ribbon-state">
+                {syncing ? (rebuildingIndex ? '正在后台重建索引…' : '正在后台同步索引…') : '索引就绪'}
+              </strong>
               <span className="cg-ribbon-root" title={status.root}>
                 <FolderGit2 size={12} aria-hidden="true" />
                 <span className="mono">{status.root || currentWorkspace?.path || '—'}</span>

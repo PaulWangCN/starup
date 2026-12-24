@@ -32,9 +32,9 @@ const MODELS_SOURCES: ModelsSource[] = ['vendor-api', 'preset', 'manual', 'unkno
 const USER_AGENT = (() => {
   try {
     const version = require('../../package.json').version;
-    return `StarUp/${version || '2.8.0'}`;
+    return `StarUp/${version || '2.9.0'}`;
   } catch {
-    return 'StarUp/2.8.0';
+    return 'StarUp/2.9.0';
   }
 })();
 

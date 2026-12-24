@@ -421,6 +421,139 @@ describe('CodeIndexService 本地代码索引', () => {
   });
 });
 
+describe('CodeIndexService 后台索引任务契约', () => {
+  let tmp: string;
+  let root: string;
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'starup-cg-bg-'));
+    root = path.join(tmp, 'repo');
+    makeProject(root);
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  test('后台重建期间 status 返回进行中、工具查询被保护、完成后回调且清空错误', async () => {
+    const payloads: any[] = [];
+    let resolveJob!: (status: any) => void;
+    const runner = jest.fn(
+      (payload: any) =>
+        new Promise<any>((resolve) => {
+          payloads.push(payload);
+          resolveJob = resolve;
+        })
+    );
+    const svc = new CodeIndexService(path.join(tmp, 'data'), { jobRunner: runner });
+    const done = jest.fn();
+    try {
+      const snap = svc.startBackgroundRebuild(root, { workspaceId: 'ws-bg', workspaceName: '后台仓库' }, done);
+      expect(snap.indexed).toBe(false);
+      expect(snap.syncing).toBe(true);
+      expect(snap.jobMode).toBe('rebuild');
+      expect(snap.jobStartedAt).toBeTruthy();
+      expect(snap.jobError).toBeNull();
+      expect(runner).toHaveBeenCalledTimes(1);
+      expect(payloads[0]).toMatchObject({ root: root, mode: 'rebuild', dataDir: path.join(tmp, 'data') });
+
+      const during = svc.status(root, { workspaceId: 'ws-bg', workspaceName: '后台仓库' });
+      expect(during.syncing).toBe(true);
+      expect(during.jobMode).toBe('rebuild');
+      expect(during.jobStartedAt).toBe(snap.jobStartedAt);
+      expect(() => svc.search(root, 'add')).toThrow(/后台重建/);
+      expect(() => svc.references(root, 'add')).toThrow(/后台重建/);
+
+      // 重复触发（含另一种模式）只返回同一任务状态，不重复启动。
+      const again = svc.startBackgroundSync(root, { workspaceId: 'ws-bg' }, { force: true, onDone: done });
+      expect(runner).toHaveBeenCalledTimes(1);
+      expect(again.syncing).toBe(true);
+      expect(again.jobMode).toBe('rebuild');
+
+      // 用独立实例在另一个连接生成真实完成态，模拟 worker 返回。
+      const other = new CodeIndexService(path.join(tmp, 'data'));
+      const final = other.rebuild(root, { workspaceId: 'ws-bg', workspaceName: '后台仓库' });
+      other.close();
+      resolveJob({ ...final, syncing: false });
+      await flush();
+
+      expect(done).toHaveBeenCalledTimes(1);
+      expect(done.mock.calls[0][0]).toMatchObject({ indexed: true, syncing: false, jobMode: null, jobError: null });
+      const after = svc.status(root, { workspaceId: 'ws-bg', workspaceName: '后台仓库' });
+      expect(after.indexed).toBe(true);
+      expect(after.syncing).toBe(false);
+      expect(after.jobStartedAt).toBeNull();
+      expect(after.jobError).toBeNull();
+      expect(svc.search(root, 'add').results.length).toBeGreaterThan(0);
+    } finally {
+      svc.close();
+    }
+  });
+
+  test('后台任务失败记录 jobError、不触发完成回调，下一次启动清错并恢复可用', async () => {
+    const pending: Array<{ resolve: (s: any) => void; reject: (e: any) => void }> = [];
+    const runner = jest.fn(
+      () =>
+        new Promise<any>((resolve, reject) => {
+          pending.push({ resolve, reject });
+        })
+    );
+    const svc = new CodeIndexService(path.join(tmp, 'data'), { jobRunner: runner });
+    const done = jest.fn();
+    try {
+      svc.startBackgroundSync(root, { workspaceId: 'ws-bg' }, { force: true, onDone: done });
+      expect(runner).toHaveBeenCalledTimes(1);
+      pending[0].reject(new Error('模拟后台线程异常'));
+      await flush();
+      const failed = svc.status(root, { workspaceId: 'ws-bg' });
+      expect(failed.syncing).toBe(false);
+      expect(failed.jobError).toContain('模拟后台线程异常');
+      expect(failed.indexed).toBe(false);
+      expect(done).not.toHaveBeenCalled();
+      expect(() => svc.search(root, 'add')).not.toThrow();
+
+      const retry = svc.startBackgroundRebuild(root, { workspaceId: 'ws-bg' }, done);
+      expect(retry.syncing).toBe(true);
+      expect(retry.jobError).toBeNull();
+      expect(runner).toHaveBeenCalledTimes(2);
+      const other = new CodeIndexService(path.join(tmp, 'data'));
+      const final = other.rebuild(root, { workspaceId: 'ws-bg' });
+      other.close();
+      pending[1].resolve({ ...final, syncing: false });
+      await flush();
+      expect(done).toHaveBeenCalledTimes(1);
+      const recovered = svc.status(root, { workspaceId: 'ws-bg' });
+      expect(recovered.indexed).toBe(true);
+      expect(recovered.jobError).toBeNull();
+      expect(recovered.syncing).toBe(false);
+    } finally {
+      svc.close();
+    }
+  });
+
+  test('后台任务进行中关闭服务后，迟到的完成态不再回调', async () => {
+    let resolveJob!: (status: any) => void;
+    const runner = jest.fn(
+      () =>
+        new Promise<any>((resolve) => {
+          resolveJob = resolve;
+        })
+    );
+    const svc = new CodeIndexService(path.join(tmp, 'data'), { jobRunner: runner });
+    const done = jest.fn();
+    const other = new CodeIndexService(path.join(tmp, 'data'));
+    const final = other.rebuild(root, { workspaceId: 'ws-bg' });
+    other.close();
+    svc.startBackgroundRebuild(root, { workspaceId: 'ws-bg' }, done);
+    svc.close();
+    resolveJob(final);
+    await flush();
+    expect(done).not.toHaveBeenCalled();
+  });
+});
+
 describe('代码图谱工具声明、只读权限与运行时', () => {
   let tmp: string;
   let store: WebStore;

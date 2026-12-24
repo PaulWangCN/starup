@@ -23,9 +23,9 @@ function readArg(argv: string[], name: string): string | undefined {
 
 function readVersion(): string {
   try {
-    return String(require('../../package.json').version || '2.8.0');
+    return String(require('../../package.json').version || '2.9.0');
   } catch {
-    return '2.8.0';
+    return '2.9.0';
   }
 }
 

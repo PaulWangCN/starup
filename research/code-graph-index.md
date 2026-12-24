@@ -1,7 +1,7 @@
 # 大型代码库理解与检索：调研、方案取舍与落地
 
 > 调研时间：2026-12-24。外部链接与数字均来自当时可访问的公开资料；厂商自报的收益不是 StarUp 的实测结果。
-> 对应版本：StarUp 2.8.0（代码图谱 / CodeGraph）。
+> 对应版本：StarUp 2.9.0（代码图谱 / CodeGraph）。
 
 ## 1. 问题与目标
 
@@ -51,6 +51,7 @@
 | R4 Agent 工具 | `code_search`、`code_references`、`code_context`；自动注入仓库地图；对话 / 任务 / 只读子代理可用，禁用时完全不暴露 | 已完成 |
 | R5 API 与前端 | 6 个 `/api/code-index*` 接口；「编排 → 代码图谱」页面（依赖星图/全局图、聚焦、搜索、健康度、设置） | 已完成 |
 | R6 验证与交付 | 后端单测 / 集成 / HTTP 测试、TypeScript 检查、前后端构建、Chrome 真实页面验收、README 与调研文档 | 已完成（命令与验收记录见最终交付说明） |
+| R7 后台构建与写入性能 | 重建 / 同步迁入 `worker_threads`，接口立即返回任务快照；词项写入改为 TEMP 暂存表 + 全局排序合并；任务失败可在页面重试 | 已完成 |
 
 当前未做、留作后续的增强：LSP/SCIP 精确层（逐步按语言接入，优先 TypeScript / Python）、全语言 tree-sitter 解析、基于嵌入的语义检索、大仓库分片并发解析、Merkle 级内容哈希与增量团队复用。它们在有明确需求与可用依赖时再引入，不阻塞当前版本。
 
@@ -62,6 +63,8 @@
 - `meta` 保存 schema / revision / builtAt / updatedAt / 上次同步信息；`files` 保存每个文件的符号、导入、外部依赖、引用计数、调用计数与解析错误（JSON 列）；`terms WITHOUT ROWID` 作为词法倒排（term, path, line）。
 - 增量基于文件 `mtime` + `bytes`：只对新增/变化的文件重新解析并替换其行；删除不存在的文件；未变化文件直接跳过。文件扫描默认跳过依赖、构建产物、虚拟环境、版本库元数据等，默认上限 20,000 文件、单文件 512 KiB、总量 96 MiB，超出在状态中标记 `truncated/skipped`。
 - 索引是派生的：打开失败的只读路径按未索引处理，写路径尝试清理一次重建；全量重建只删除该工作区自己的索引文件。文件写回使用事务，对外 revision 只在同步完成后推进。
+- 后台任务：编译运行时由 `codeIndexWorker.ts` 在独立 `worker_threads` 线程中执行重建 / 同步；`startBackgroundRebuild` / `startBackgroundSync` 立即返回 `syncing: true` 的状态快照（含 `jobMode`、`jobStartedAt`）并通过回调广播完成。同一工作区重复启动会复用进行中的任务，任务期间对图谱/搜索的查询会被明确拒绝，避免读到半成品；失败原因截断后保留在 `jobError`，下一次启动时清除。测试 / 未编译环境没有 worker 文件时退化为同步执行并保留旧契约。
+- 词项写入：`terms(term, path, line) WITHOUT ROWID` 的主键决定了按源文件顺序直接写入会产生随机 B 树插入（批量无序直插甚至比逐行更慢）。现在先在无索引的 `TEMP` 暂存表批量写入，事务末尾用 `INSERT ... SELECT ... ORDER BY term, path, line` 一次并入主表；实测 232,500 行词项写入约 1.06s → 0.85s，整仓构建主要耗时仍是读取与语法解析，因此端到端收益有限，真正的体验改善来自主线程不再被阻塞。
 
 ### 5.2 解析与图
 
@@ -80,18 +83,18 @@
 
 ### 5.4 API 与页面
 
-- `app.ts` 暴露：`GET /api/code-index?workspaceId=`（状态）、`POST /api/code-index/rebuild`、`POST /api/code-index/sync`、`POST /api/code-index/config`、`GET /api/code-index/graph`、`GET /api/code-index/search`。所有接口校验工作区存在与路径归属，错误转成明确 JSON 错误，不泄漏堆栈。
+- `app.ts` 暴露：`GET /api/code-index?workspaceId=`（状态）、`POST /api/code-index/rebuild`、`POST /api/code-index/sync`（均立即返回后台任务快照，完成后 SSE 通知）、`POST /api/code-index/config`、`GET /api/code-index/graph`、`GET /api/code-index/search`。所有接口校验工作区存在与路径归属，错误转成明确 JSON 错误，不泄漏堆栈。
 - 前端「编排 → 代码图谱」：`web/src/pages/CodeGraphPage.tsx` + `components/codegraph/{GraphCanvas,SearchPanel,SettingsPanel}.tsx` + `styles/codegraph.css`；路由 `/codegraph`，导航图标 `Network`。页面包含工作区选择、索引状态/健康度与语言分布、SVG 依赖图、符号检索、设置卡与使用量统计；无索引时只引导手动建立，不自动触发重建。
 - 图谱为确定性布局：文件按顶层目录分簇，宽屏双簇并排/多簇椭圆环绕，簇内向日葵式散点 + 局部斥力消除重叠；最多展示 80 个核心文件，悬停/点击显示详情与邻接高亮，点击节点按一跳邻域聚焦（聚焦视图将中心节点置中、邻居均布在椭圆环上）。
 
 ## 6. 验证与局限
 
-- 自动化覆盖（`src/web/__tests__/codegraph.test.ts` + 更新后的 `delegation.test.ts`）：状态只读、首次重建、忽略目录、增删改增量同步、原型属性名安全、符号/文本/路径/正则搜索、定义/导入/调用/再导出与调用者、别名与 barrel 链、上下文裁剪、地图预算与开关、图谱聚焦与自动建索引、设置持久化与校验、损坏库重建、工具声明与只读白名单、运行时查询和用量统计、HTTP API 契约。
+- 自动化覆盖（`src/web/__tests__/codegraph.test.ts` + 更新后的 `delegation.test.ts`）：状态只读、首次重建、忽略目录、增删改增量同步、原型属性名安全、符号/文本/路径/正则搜索、定义/导入/调用/再导出与调用者、别名与 barrel 链、上下文裁剪、地图预算与开关、图谱聚焦与自动建索引、设置持久化与校验、损坏库重建、工具声明与只读白名单、运行时查询和用量统计、HTTP API 契约，以及后台任务的运行中快照 / 查询保护 / 重复触发复用 / 完成回调 / 失败记录与重试 / 关闭后忽略迟到结果。
 - 浏览器验收：在隔离数据目录和端口启动构建产物，用真实 Chrome 打开页面，验证图谱渲染、聚焦、搜索、设置、无控制台/页面错误；具体命令与结果记录在交付说明中。
 - 明确局限：
   - 非 TS/JS 语言为词法启发式，可能漏掉复杂实例化调用、动态导入、运行时字符串调用与反射；引用结果标注置信度，关键改动仍需测试验证。
   - 不做类型检查/跨包编译分析；路径别名支持常见配置形态，不保证覆盖所有 Monorepo 工具约定。
-  - 单线程同步，超大仓库首次索引需等待；超过文件/体积上限时明确提示截断，不保证未索引部分可查询。
+  - 后台任务目前由单个 worker 串行执行（不并发解析），超大仓库首次索引仍需等待数秒到数十秒，只是不阻塞 Web 界面；超过文件/体积上限时明确提示截断，不保证未索引部分可查询。
   - 地图与工具节省量是按整文件读取的估算，不是厂商账单，也不代表实际模型计量；不要将其当作精确成本数据。
   - 本机索引包含源码符号与摘要，位于数据目录，不加密；与 `web.db` 一样应依赖本机账户与磁盘安全，不上传外部服务。
 

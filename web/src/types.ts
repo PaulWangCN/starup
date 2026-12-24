@@ -1516,6 +1516,9 @@ export interface CodeGraphStatus {
   dbBytes: number;
   revision: number;
   syncing: boolean;
+  jobError?: string | null;
+  jobStartedAt?: string | null;
+  jobMode?: 'rebuild' | 'sync' | null;
   settings: CodeGraphSettings;
   usage: CodeGraphUsage;
   /** 最近的检索/同步等短事件，最多 20 条，新→旧 */

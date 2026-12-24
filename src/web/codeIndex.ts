@@ -10,6 +10,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { Worker } from 'worker_threads';
 import Database from 'better-sqlite3';
 import {
   CodeImport,
@@ -75,6 +76,22 @@ export interface CodeGraphActivity {
   text: string;
 }
 
+/** 可通过 worker_threads 传给后台索引任务的纯 JSON 载荷。 */
+export interface CodeIndexJobPayload {
+  dataDir: string;
+  root: string;
+  mode: 'rebuild' | 'sync';
+  info: { workspaceId?: string; workspaceName?: string };
+  force?: boolean;
+}
+
+/** 测试可注入的后台任务执行器；默认在编译产物中用 worker_threads 运行。 */
+export type CodeIndexJobRunner = (payload: CodeIndexJobPayload) => Promise<CodeIndexStatus>;
+
+export interface CodeIndexServiceOptions {
+  jobRunner?: CodeIndexJobRunner;
+}
+
 export interface CodeIndexStatus {
   workspaceId: string;
   workspaceName: string;
@@ -96,6 +113,12 @@ export interface CodeIndexStatus {
   dbBytes: number;
   revision: number;
   syncing: boolean;
+  /** 最近一次后台任务失败原因；成功启动/完成后清空。 */
+  jobError?: string | null;
+  /** 当前后台任务开始时间（ISO）；未运行时为 null。 */
+  jobStartedAt?: string | null;
+  /** 当前后台任务类型；未运行时为 null。 */
+  jobMode?: 'rebuild' | 'sync' | null;
   settings: CodeGraphSettings;
   usage: CodeGraphUsage;
   recentActivity: CodeGraphActivity[];
@@ -272,10 +295,21 @@ export class CodeIndexService {
   private readonly indexDir: string;
   private readonly settingsPath: string;
   private readonly handles = new Map<string, Handle>();
+  private readonly activeJobs = new Map<
+    string,
+    {
+      mode: 'rebuild' | 'sync';
+      base: CodeIndexStatus;
+      startedAt: string;
+      onDone?: (status: CodeIndexStatus) => void;
+    }
+  >();
+  private readonly workers = new Map<string, Worker>();
+  private readonly jobErrors = new Map<string, string>();
   private settingsCache: CodeGraphSettings | null = null;
   private readonly maxHandles = 4;
 
-  constructor(private readonly dataDir: string) {
+  constructor(private readonly dataDir: string, private readonly options: CodeIndexServiceOptions = {}) {
     this.indexDir = path.join(dataDir, 'code-index');
     this.settingsPath = path.join(this.indexDir, 'settings.json');
     fs.mkdirSync(this.indexDir, { recursive: true });
@@ -360,8 +394,191 @@ export class CodeIndexService {
     this.handles.delete(key);
   }
 
+  private assertRootDirectory(canonical: string): void {
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(canonical);
+    } catch {
+      throw new Error(`工作区目录不存在：${canonical}`);
+    }
+    if (!st.isDirectory()) throw new Error(`工作区路径不是目录：${canonical}`);
+  }
+
   close(): void {
+    // 先终止后台 worker 并清空活动任务：随后到达的 worker 退出/消息不应再改写已关闭实例的错误状态。
+    for (const worker of this.workers.values()) {
+      try {
+        void worker.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    this.workers.clear();
+    this.activeJobs.clear();
     for (const key of [...this.handles.keys()]) this.closeHandle(key);
+  }
+
+  private workerAvailable(): boolean {
+    if (this.options.jobRunner) return true;
+    if (path.extname(__filename) !== '.js') return false;
+    return fs.existsSync(path.join(__dirname, 'codeIndexWorker.js'));
+  }
+
+  private runWorker(payload: CodeIndexJobPayload): Promise<CodeIndexStatus> {
+    if (this.options.jobRunner) return this.options.jobRunner(payload);
+    const workerFile = path.join(__dirname, 'codeIndexWorker.js');
+    const key = this.keyOf(payload.root);
+    let worker: Worker;
+    try {
+      worker = new Worker(workerFile, { workerData: payload });
+    } catch (e: any) {
+      return Promise.reject(e);
+    }
+    this.workers.set(key, worker);
+    return new Promise<CodeIndexStatus>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        if (this.workers.get(key) === worker) this.workers.delete(key);
+      };
+      const fail = (e: any) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(e instanceof Error ? e : new Error(String(e)));
+      };
+      worker.once('message', (msg: any) => {
+        if (settled) return;
+        if (msg?.ok && msg.status) {
+          settled = true;
+          cleanup();
+          resolve(msg.status as CodeIndexStatus);
+        } else {
+          fail(new Error(msg?.error || '后台索引线程未返回状态'));
+        }
+      });
+      worker.once('error', fail);
+      worker.once('exit', (code) => {
+        if (!settled) fail(new Error(`后台索引线程异常退出（exit ${code}）`));
+      });
+    });
+  }
+
+  private activeJobMessage(mode: 'rebuild' | 'sync'): string {
+    return `索引正在后台${mode === 'rebuild' ? '重建' : '同步'}，完成后会自动刷新，请稍后重试`;
+  }
+
+  private guardActiveJob(root: string): void {
+    const job = this.activeJobs.get(this.keyOf(this.canonical(root)));
+    if (job) throw new Error(this.activeJobMessage(job.mode));
+  }
+
+  /**
+   * 后台全量重建：立即返回旧状态（syncing=true），由 worker 线程解析/写库，完成后回调并广播。
+   * 编译后的 Node 环境使用 worker_threads；ts-jest / 单文件运行环境无 worker 但无注入 runner 时退化为同步执行。
+   */
+  startBackgroundRebuild(
+    root: string,
+    info: { workspaceId?: string; workspaceName?: string } = {},
+    onDone?: (status: CodeIndexStatus) => void
+  ): CodeIndexStatus {
+    return this.startBackgroundJob('rebuild', root, info, true, onDone);
+  }
+
+  /** 后台增量同步，语义与同步版本一致；同一工作区已有任务时直接返回进行中的状态。 */
+  startBackgroundSync(
+    root: string,
+    info: { workspaceId?: string; workspaceName?: string } = {},
+    opts: { force?: boolean; onDone?: (status: CodeIndexStatus) => void } = {}
+  ): CodeIndexStatus {
+    return this.startBackgroundJob('sync', root, info, opts.force !== false, opts.onDone);
+  }
+
+  private startBackgroundJob(
+    mode: 'rebuild' | 'sync',
+    root: string,
+    info: { workspaceId?: string; workspaceName?: string },
+    force: boolean,
+    onDone?: (status: CodeIndexStatus) => void
+  ): CodeIndexStatus {
+    const canonical = this.canonical(root);
+    this.assertRootDirectory(canonical);
+    const key = this.keyOf(canonical);
+    const active = this.activeJobs.get(key);
+    if (active) {
+      return {
+        ...active.base,
+        workspaceId: info.workspaceId || active.base.workspaceId,
+        workspaceName: info.workspaceName || active.base.workspaceName,
+        syncing: true,
+        jobError: null,
+        jobStartedAt: active.startedAt,
+        jobMode: active.mode,
+      };
+    }
+    // 无后台执行能力（测试 transform 或未编译的源码运行）时保留旧的同步契约。
+    if (!this.workerAvailable()) {
+      const final = mode === 'rebuild' ? this.rebuild(canonical, info) : this.sync(canonical, { force, ...info });
+      try {
+        onDone?.(final);
+      } catch {
+        // 完成回调失败不影响索引结果。
+      }
+      return final;
+    }
+    const base = this.status(canonical, info);
+    this.closeHandle(key);
+    this.jobErrors.delete(key);
+    const startedAt = new Date().toISOString();
+    const runningBase: CodeIndexStatus = {
+      ...base,
+      workspaceId: info.workspaceId || base.workspaceId,
+      workspaceName: info.workspaceName || base.workspaceName,
+      syncing: true,
+      jobError: null,
+      jobStartedAt: startedAt,
+      jobMode: mode,
+    };
+    const job = { mode, base: runningBase, startedAt, onDone };
+    this.activeJobs.set(key, job);
+    const payload: CodeIndexJobPayload = {
+      dataDir: this.dataDir,
+      root: canonical,
+      mode,
+      info: { workspaceId: info.workspaceId, workspaceName: info.workspaceName },
+      force,
+    };
+    let pending: Promise<CodeIndexStatus>;
+    try {
+      pending = this.runWorker(payload);
+    } catch (e) {
+      pending = Promise.reject(e);
+    }
+    Promise.resolve(pending)
+      .then((raw) => {
+        if (this.activeJobs.get(key) !== job) return;
+        this.activeJobs.delete(key);
+        const final: CodeIndexStatus = {
+          ...raw,
+          workspaceId: info.workspaceId || raw.workspaceId || base.workspaceId,
+          workspaceName: info.workspaceName || raw.workspaceName || base.workspaceName,
+          syncing: false,
+          jobError: null,
+          jobStartedAt: null,
+          jobMode: null,
+        };
+        try {
+          onDone?.(final);
+        } catch {
+          // 广播/回调失败不影响任务完成状态。
+        }
+      })
+      .catch((e: any) => {
+        if (this.activeJobs.get(key) !== job) return;
+        this.activeJobs.delete(key);
+        const message = String(e?.message || e || '未知错误').slice(0, 400);
+        this.jobErrors.set(key, message);
+      });
+    return runningBase;
   }
 
   private openHandle(root: string, create: boolean, allowRecover = true): Handle | null {
@@ -406,6 +623,11 @@ export class CodeIndexService {
           PRIMARY KEY (term, path, line)
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS idx_terms_path ON terms(path);
+        CREATE TEMP TABLE IF NOT EXISTS code_index_term_stage (
+          term TEXT NOT NULL,
+          path TEXT NOT NULL,
+          line INTEGER NOT NULL
+        );
       `);
       const getMeta = db.prepare('SELECT value FROM meta WHERE key = ?');
       const setMeta = db.prepare('INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
@@ -514,13 +736,7 @@ export class CodeIndexService {
 
   private openOrCreate(root: string): Handle {
     const canonical = this.canonical(root);
-    let st: fs.Stats;
-    try {
-      st = fs.statSync(canonical);
-    } catch {
-      throw new Error(`工作区目录不存在：${canonical}`);
-    }
-    if (!st.isDirectory()) throw new Error(`工作区路径不是目录：${canonical}`);
+    this.assertRootDirectory(canonical);
     const h = this.openHandle(canonical, true);
     if (!h) throw new Error(`无法打开代码索引存储：${canonical}`);
     return h;
@@ -552,8 +768,31 @@ export class CodeIndexService {
       const insFile = h.db.prepare(
         'INSERT INTO files(path, language, bytes, lines, mtime, summary, symbols, imports, external, refs, calls, parse_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       );
-      const insTerm = h.db.prepare('INSERT OR IGNORE INTO terms(term, path, line) VALUES (?, ?, ?)');
+      // 每文件词项倒排可能上千行：先批量写入无索引的临时暂存表，变更结束后按主键
+      // (term, path, line) 全局排序一次性并入 WITHOUT ROWID 主表。
+      // 直接按源文件顺序写入会随机插入 B 树，实测反而比逐行写入慢；暂存表无索引写入快，
+      // 排序合并由 SQLite 的批量排序完成，单文件增量与整仓重建都能受益。
+      const TERM_BATCH = 300;
+      const batchStatements = new Map<number, Database.Statement>();
+      const stageTerms = (rows: Array<[string, string, number]>) => {
+        if (!rows.length) return;
+        let stmt = batchStatements.get(rows.length);
+        if (!stmt) {
+          stmt = h.db.prepare(
+            `INSERT INTO temp.code_index_term_stage(term, path, line) VALUES ${rows.map(() => '(?, ?, ?)').join(', ')}`
+          );
+          batchStatements.set(rows.length, stmt);
+        }
+        const params: Array<string | number> = new Array(rows.length * 3);
+        for (let i = 0; i < rows.length; i++) {
+          params[i * 3] = rows[i][0];
+          params[i * 3 + 1] = rows[i][1];
+          params[i * 3 + 2] = rows[i][2];
+        }
+        stmt.run(...params);
+      };
       const apply = h.db.transaction(() => {
+        h.db.exec('DELETE FROM temp.code_index_term_stage');
         for (const p of deleted) {
           delFile.run(p);
           delTerms.run(p);
@@ -585,11 +824,24 @@ export class CodeIndexService {
           );
           if (source) {
             const terms = fileTerms(source, data.language);
+            const rows: Array<[string, string, number]> = [];
             for (const [term, lines] of terms) {
-              for (const ln of lines) insTerm.run(term, data.path, ln);
+              for (const ln of lines) {
+                rows.push([term, data.path, ln]);
+                if (rows.length >= TERM_BATCH) {
+                  stageTerms(rows.splice(0, rows.length));
+                }
+              }
             }
+            if (rows.length) stageTerms(rows);
           }
         }
+        h.db.exec(`
+          INSERT INTO terms(term, path, line)
+          SELECT term, path, line FROM temp.code_index_term_stage
+          ORDER BY term, path, line;
+          DELETE FROM temp.code_index_term_stage;
+        `);
       });
       apply();
       h.revision += 1;
@@ -620,6 +872,7 @@ export class CodeIndexService {
 
   /** 供工具与 API 使用：按 TTL 轻量同步（一次 mtime/size 扫描，只重解析变更文件）。 */
   ensure(root: string, maxAgeMs: number = DEFAULT_SYNC_TTL_MS): Handle {
+    this.guardActiveJob(root);
     const h = this.openOrCreate(root);
     if (Date.now() - h.lastSyncAt >= maxAgeMs) {
       this.doSync(h, { force: false });
@@ -628,22 +881,23 @@ export class CodeIndexService {
   }
 
   /** 强制同步：扫描所有索引文件并增量更新。 */
-  sync(root: string, opts: { force?: boolean } = {}): CodeIndexStatus {
+  sync(
+    root: string,
+    opts: { force?: boolean; workspaceId?: string; workspaceName?: string } = {}
+  ): CodeIndexStatus {
+    this.jobErrors.delete(this.keyOf(this.canonical(root)));
     const h = this.openOrCreate(root);
     const res = this.doSync(h, { force: opts.force !== false });
     this.recordActivityInternal(h, 'sync', res.changed || res.deleted ? `同步索引：更新 ${res.changed} 个文件，移除 ${res.deleted} 个文件` : '同步索引：没有文件变化');
-    return this.buildStatus(h, {});
+    return this.buildStatus(h, { workspaceId: opts.workspaceId, workspaceName: opts.workspaceName });
   }
 
   /** 全量重建：删除该根目录的索引库并重新解析。 */
   rebuild(root: string, info: { workspaceId?: string; workspaceName?: string } = {}): CodeIndexStatus {
     const canonical = this.canonical(root);
     const key = this.keyOf(canonical);
-    try {
-      fs.statSync(canonical);
-    } catch {
-      throw new Error(`工作区目录不存在：${canonical}`);
-    }
+    this.assertRootDirectory(canonical);
+    this.jobErrors.delete(key);
     this.closeHandle(key);
     const base = this.dbPath(canonical);
     if (path.dirname(base) !== this.indexDir) throw new Error('非法的索引路径');
@@ -801,6 +1055,9 @@ export class CodeIndexService {
       dbBytes: this.dbBytes(h.root),
       revision: h.revision,
       syncing: false,
+      jobError: this.jobErrors.get(h.key) || null,
+      jobStartedAt: null,
+      jobMode: null,
       settings: this.getSettings(),
       usage: this.readUsage(h),
       recentActivity: this.readActivity(h),
@@ -810,6 +1067,21 @@ export class CodeIndexService {
   /** 只读状态；不扫描目录、不创建索引库、不触发编译。 */
   status(root: string, info: { workspaceId?: string; workspaceName?: string } = {}): CodeIndexStatus {
     const canonical = this.canonical(root);
+    const key = this.keyOf(canonical);
+    const active = this.activeJobs.get(key);
+    if (active) {
+      // 后台任务运行期间不打开数据库：直接返回任务启动前的轻量快照，避免与 worker 抢读锁或触发缓存失效。
+      return {
+        ...active.base,
+        workspaceId: info.workspaceId || active.base.workspaceId,
+        workspaceName: info.workspaceName || active.base.workspaceName,
+        syncing: true,
+        jobError: null,
+        jobStartedAt: active.startedAt,
+        jobMode: active.mode,
+      };
+    }
+    const jobError = this.jobErrors.get(key) || null;
     const empty: CodeIndexStatus = {
       workspaceId: info.workspaceId || '',
       workspaceName: info.workspaceName || '',
@@ -819,6 +1091,7 @@ export class CodeIndexService {
       files: 0, lines: 0, bytes: 0, symbols: 0, edges: 0, references: 0,
       languages: {}, parseErrors: 0, skipped: 0, truncated: false,
       dbBytes: 0, revision: 0, syncing: false,
+      jobError, jobStartedAt: null, jobMode: null,
       settings: this.getSettings(), usage: defaultUsage(), recentActivity: [],
     };
     const h = this.openHandle(canonical, false);
