@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowRight, ArrowUp, CornerRightDown, Folder, HardDrive, Loader2, RefreshCw } from 'lucide-react';
 import { api, errMsg } from '../api';
+import { getDesktopBridge, pickNativeDirectory } from '../lib/desktop';
 import type { FsListResponse } from '../types';
 import { Button, Modal } from './ui';
 
@@ -27,6 +28,14 @@ export function FsPicker({ open, title = '选择目录', initialPath, onClose, o
   const [error, setError] = useState<string | null>(null);
   const listReqRef = useRef(0);
 
+  // 桌面端（Electron preload 注入了 window.starupDesktop）用系统原生目录对话框替代 Web 弹窗
+  const desktopAvailable = getDesktopBridge() !== null;
+  const latestRef = useRef({ title, initialPath, onClose, onSelect });
+  latestRef.current = { title, initialPath, onClose, onSelect };
+  const [nativeError, setNativeError] = useState<string | null>(null);
+  const [nativeAttempt, setNativeAttempt] = useState(0);
+  const nativeSeqRef = useRef(0);
+
   const load = useCallback(async (path: string) => {
     const reqId = ++listReqRef.current;
     setLoading(true);
@@ -45,7 +54,7 @@ export function FsPicker({ open, title = '选择目录', initialPath, onClose, o
   }, []);
 
   useEffect(() => {
-    if (!open) {
+    if (!open || desktopAvailable) {
       listReqRef.current++;
       return;
     }
@@ -53,7 +62,34 @@ export function FsPicker({ open, title = '选择目录', initialPath, onClose, o
     setError(null);
     setInput(initialPath ?? '');
     void load(initialPath ?? '');
-  }, [open, initialPath, load]);
+  }, [open, initialPath, load, desktopAvailable]);
+
+  // 仅在「打开」状态切换、桌面能力变化或用户点击重试时拉起原生对话框；
+  // 父组件重渲染导致回调变化不会重复弹窗（回调从 latestRef 读取）。
+  useEffect(() => {
+    if (!open) {
+      nativeSeqRef.current++;
+      setNativeError(null);
+      return;
+    }
+    if (!desktopAvailable) return;
+    const seq = ++nativeSeqRef.current;
+    setNativeError(null);
+    const { title: pickTitle, initialPath: pickInitial, onClose: close, onSelect: select } = latestRef.current;
+    void pickNativeDirectory({ title: pickTitle, defaultPath: pickInitial || undefined })
+      .then((picked) => {
+        if (seq !== nativeSeqRef.current) return;
+        if (picked) select(picked);
+        close();
+      })
+      .catch((e) => {
+        if (seq !== nativeSeqRef.current) return;
+        setNativeError(errMsg(e, '无法打开系统文件夹选择器'));
+      });
+    return () => {
+      if (nativeSeqRef.current === seq) nativeSeqRef.current++;
+    };
+  }, [open, desktopAvailable, nativeAttempt]);
 
   const currentPath = data?.path ?? '';
   const isDriveList = currentPath === '';
@@ -71,6 +107,30 @@ export function FsPicker({ open, title = '选择目录', initialPath, onClose, o
     onSelect(currentPath);
     onClose();
   };
+
+  if (open && desktopAvailable) {
+    return (
+      <div className="desktop-native-layer">
+        {nativeError ? (
+          <div className="desktop-native-hint is-error" role="alert">
+            <AlertCircle size={15} aria-hidden="true" />
+            <span className="desktop-native-text">{nativeError}</span>
+            <Button size="sm" variant="secondary" icon={<RefreshCw size={12} />} onClick={() => setNativeAttempt((n) => n + 1)}>
+              重试
+            </Button>
+            <Button size="sm" variant="ghost" onClick={onClose}>
+              取消
+            </Button>
+          </div>
+        ) : (
+          <div className="desktop-native-hint" role="status" aria-live="polite">
+            <Loader2 size={14} className="spin" aria-hidden="true" />
+            <span className="desktop-native-text">正在打开文件夹选择器…</span>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <Modal

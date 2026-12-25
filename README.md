@@ -1,29 +1,61 @@
 # StarUp
 
-StarUp 是面向全栈开发工程师的本机 AI 开发团队控制台。你只需和 AI 主控说清楚要做什么，确认一份可修改的开发计划，剩下的编码、跑测试、验证由 AI 团队完成；需要你拍板时（确认计划、高风险动作审批、预算超限、验收交付）才会出现「待你决定」的信号。它包含一个 Web 控制台和一套共享模型配置的终端 CLI，支持接入 63 家模型供应商并实时同步厂商最新模型目录、按 Agent / 步骤 / 任务绑定模型、辅助轻量调用单独选模型、执行/验收阶段委派只读子代理、本地代码图谱索引与仓库地图注入、对话图片与语音输入、任务成本 / Token / 时长预算护栏、按任务与模型的成本归因及脱敏导出、浏览器验收证据、夜航无人值守守卫、长对话自动压缩、跨会话长期记忆、模型用量账本、自动检查点与回滚、夜航预约、可持久化的定时任务与运行历史、工作区环境预检、可分享验收单，以及围绕自身源码的自迭代中心。
+StarUp 是面向全栈开发工程师的本机 AI 开发团队桌面应用，支持 Windows 与 macOS。安装后打开即用，不需要手动启动服务、打开浏览器或配置端口。你只需和 AI 主控说清楚要做什么，确认一份可修改的开发计划，剩下的编码、跑测试、验证由 AI 团队完成；需要你拍板时（确认计划、高风险动作审批、预算超限、验收交付）才会出现「待你决定」的信号。
+
+桌面端内置完整的 StarUp 控制台，并保留可选的本地 Web 控制台与共享模型配置的终端 CLI。支持接入 63 家模型供应商并实时同步厂商最新模型目录、按 Agent / 步骤 / 任务绑定模型、辅助轻量调用单独选模型、执行/验收阶段委派只读子代理、本地代码图谱索引与仓库地图注入、对话图片与语音输入、任务成本 / Token / 时长预算护栏、按任务与模型的成本归因及脱敏导出、浏览器验收证据、夜航无人值守守卫、长对话自动压缩、跨会话长期记忆、模型用量账本、自动检查点与回滚、夜航预约、可持久化的定时任务与运行历史、工作区环境预检、可分享验收单，以及围绕自身源码的自迭代中心。
 
 人机协作方面，Agent 遇到需要你拍板的问题会调用 `ask_user` 发出结构化问答卡，回答后当前运行原地继续；改动页的 diff 支持按行批注，并把批注批量回传成补充说明或返工要求。
 
-Web 控制台默认地址为 `http://127.0.0.1:3200`，技术栈是 TypeScript + Node.js + Express + SQLite（better-sqlite3）+ React + Vite。
+技术栈是 TypeScript + Node.js + Express + SQLite（Node 内置 `node:sqlite`）+ React + Vite，桌面壳使用 Electron。桌面端内嵌本机服务；可选的 Web 控制台默认地址为 `http://127.0.0.1:3200`。
 
 ## 快速开始
 
-环境要求：Node.js 20.19+ 或 22.12+。
+### 桌面端（推荐）
+
+从 [GitHub Releases](https://github.com/PaulWangCN/starup/releases) 下载对应系统的安装包：
+
+| 系统 | 安装包 |
+| --- | --- |
+| Windows x64 | `StarUp-<版本>-win-x64-setup.exe`（安装版）或 `StarUp-<版本>-win-x64.zip`（免安装版） |
+| macOS（Apple 芯片） | `StarUp-<版本>-mac-arm64.dmg` 或 `.zip` |
+| macOS（Intel） | `StarUp-<版本>-mac-x64.dmg` 或 `.zip` |
+
+打开应用后是三步欢迎向导：确认欢迎页 → 连接模型 → 选择工作区；每一步都可以先跳过，之后在应用内继续配置。首次使用一般只需要：
+
+1. 在「模型」页添加一个模型配置：内置 63 个供应商预设，可按名称或模型搜索并自动带出协议、Base URL 与参考模型；没有 API Key 也可以先保存配置，之后补填即可。填写 API Key 后会自动从厂商 `/models` 接口拉取最新可用模型。
+2. 在「对话」页或看板的「新建任务」里确认工作区（首次使用会创建默认工作区；也可以添加自己的 Git 仓库目录作为工作区）。
+3. 直接说出你的需求。在看板新建任务，或把对话里已经聊清楚的需求一键转为开发任务，主控会先产出计划，你确认或修改后才开始动手。
+
+当前发布产物未配置 Apple Developer ID 签名 / 公证与 Windows 代码签名证书。macOS 首次打开若被拦截，可在「系统设置 → 隐私与安全性」中允许打开，或执行 `xattr -dr com.apple.quarantine /Applications/StarUp.app`；Windows 可在 SmartScreen 提示中选择「更多信息 → 仍要运行」。
+
+### 从源码运行
+
+环境要求：Node.js 24 或更高版本（前后端与桌面端统一使用 Node 内置 SQLite，无需安装原生编译工具链）。
 
 ```bash
 npm install
+
+# 编译并启动桌面端
+npm run desktop:dev
+
+# 可选：仅启动本地 Web 控制台（http://127.0.0.1:3200）
 npm run web
 ```
 
-首次启动会在数据目录创建默认研发流程、内置角色与设置。打开控制台后一般只需三步：
+首次启动会在数据目录创建默认研发流程、内置角色、默认工作区与设置。
 
-1. 在「模型」页添加一个模型配置：内置 63 个供应商预设，可按名称或模型搜索并自动带出协议、Base URL 与参考模型；没有 API Key 也可以先保存配置，之后补填即可。填写 API Key 后会自动从厂商 `/models` 接口拉取最新可用模型，新配置不会再停留在可能过期的预设列表上。
-2. 在「对话」页或看板的「新建任务」里确认工作区（首次使用会有默认工作区；也可以添加自己的 Git 仓库目录作为工作区）。
-3. 直接说出你的需求。在看板新建任务，或把对话里已经聊清楚的需求一键转为开发任务，主控会先产出计划，你确认或修改后才开始动手。
+## 桌面端
+
+- **即开即用**：Electron 主进程启动内嵌的 Express 服务并自动打开窗口，服务数据、日志与窗口状态都保存在系统用户数据目录；应用单实例运行，重复打开会聚焦已有窗口，尽量还原上次窗口大小、位置与最大化状态。
+- **原生集成**：Windows / macOS 原生菜单包含新建对话（`Ctrl/Cmd+N`）、打开设置（`CmdOrCtrl+,`）、检查更新、打开数据目录 / 日志目录与关于；输入框选择目录使用系统目录选择器，工作区菜单可在访达 / 资源管理器中打开目录。
+- **Mac 与 Windows 体验**：macOS 使用隐藏式标题栏与交通灯按钮并处理全屏；Windows 使用系统标题栏。默认窗口 1380 × 880，最小 960 × 640。
+- **模型供应商配置**：模型页写入本机数据库后，桌面端立即使用，无需重启。
+- **更新检查**：菜单中的「检查更新」与设置页版本区域会查询 GitHub Releases，按版本号逐段比较（例如 26.12.2 高于 26.12.1），有更新时展示更新说明并可打开下载页；不会在后台自动替换正在运行的程序。
+- **安装包**：由 `electron-builder.yml` 定义 Windows NSIS 安装版与 zip、macOS dmg 与 zip（x64、arm64），应用 ID 为 `com.starup.desktop`，最低 macOS 12.0。应用图标位于 `build/icon.png`，macOS 签名使用 `build/entitlements.mac.plist` 的权限声明。
 
 ## Web 控制台
 
-左侧导航分为三组：
+桌面端与可选的 Web 控制台共用同一套界面与后端。左侧导航分为三组：
 
 - **工作台**：对话、收件箱、看板、夜航、定时任务。
 - **编排**：Agent、模型、代码图谱、Skills、MCP、设置（工作区、Worktree、工作方式与自主权、产品度量、主题与版本）。
@@ -207,7 +239,7 @@ StarUp 默认全自动执行常规开发动作，只在真正需要负责的地�
 
 ### 设置
 
-设置页包含：默认工作区切换、全局 worktree 根目录（绝对路径）与受管 worktree 列表（清理/删除分支）、工作方式与自主权（新任务的计划确认默认值、动作级自主权矩阵、夜航无人值守守卫的全局 ask 策略）、产品度量（如一次验收通过率、人工介入、返工与交付周期等从任务事件计算出的指标）、辅助模型（独立选择轻量调用使用的配置与模型，或恢复为全局默认）、深浅主题与版本信息。所有业务配置都即时写入 `web.db`，无需改配置文件或重启。
+设置页包含：默认工作区切换、全局 worktree 根目录（绝对路径）与受管 worktree 列表（清理/删除分支）、工作方式与自主权（新任务的计划确认默认值、动作级自主权矩阵、夜航无人值守守卫的全局 ask 策略）、产品度量（如一次验收通过率、人工介入、返工与交付周期等从任务事件计算出的指标）、辅助模型（独立选择轻量调用使用的配置与模型，或恢复为全局默认）、语音输入、深浅主题、版本信息与检查更新。所有业务配置都即时写入 `web.db`，无需改配置文件或重启。
 
 ## 命令行
 
@@ -215,11 +247,11 @@ StarUp 默认全自动执行常规开发动作，只在真正需要负责的地�
 npm run chat
 ```
 
-编译后端后也可以运行 `node dist/cli/index.js`。CLI 启动时读取 `web.db` 中的全局默认模型配置；没有可用配置时会在对话中提示先在 Web「模型」页设置，不回退到 `.env`。
+编译后端后也可以运行 `node dist/cli/index.js`。CLI 启动时读取 `web.db` 中的全局默认模型配置；没有可用配置时会在对话中提示先在桌面端或 Web 控制台「模型」页设置，不回退到 `.env`。
 
-CLI 提供与 Web 控制台独立的终端交互体验：
+CLI 提供与桌面端 / Web 控制台独立的终端交互体验：
 
-- 基于 ReAct 循环的对话与工具调用，复杂任务由 `DynamicAgentOrchestrator` 自动组建 Agent Team 协作处理（Web 会话不启用这一机制，改由任务流程中的主控显式编排）。
+- 基于 ReAct 循环的对话与工具调用，复杂任务由 `DynamicAgentOrchestrator` 自动组建 Agent Team 协作处理（控制台会话不启用这一机制，改由任务流程中的主控显式编排）。
 - 七层系统提示词：`AGENTS.md`、`SOUL.md`、`IDENTITY.md`、`USER.md`、工具清单、Skills 索引与运行时上下文，模板位于 `.starup/`。
 - 三层记忆：会话记忆 `.starup/session/memory.md`、按 user / feedback / project / reference 分类的持久记忆 `.starup/memory/<type>/*.md`，以及由 AutoDream 自动整合的 `.starup/memory/autodream/memory.json`。
 - 内置读写、搜索、命令执行、Git、项目理解、代码分析与重构、Web 请求、Skills 加载等工具（可通过 `/tools` 查看当前会话已注册的工具）。
@@ -243,13 +275,13 @@ CLI 提供与 Web 控制台独立的终端交互体验：
 | `/clear` | 清空屏幕 |
 | `/exit`、`/quit` | 退出程序 |
 
-Web 会话与 CLI 的提示词和记忆是分开的：Web 会话由 `src/web/runner.ts` 执行，系统提示词由 Agent 系统提示词与运行时块（工作目录、分支、隔离方式、可用 Skills 摘要、MCP 工具、当前时间等）组成，不加载 CLI 的七层模板，也不接入 AutoDream 记忆或自动 Agent Team。
+控制台会话与 CLI 的提示词和记忆是分开的：桌面端与 Web 控制台的会话由 `src/web/runner.ts` 执行，系统提示词由 Agent 系统提示词与运行时块（工作目录、分支、隔离方式、可用 Skills 摘要、MCP 工具、当前时间等）组成，不加载 CLI 的七层模板，也不接入 AutoDream 记忆或自动 Agent Team。
 
 ## 配置
 
 ### 环境变量
 
-StarUp **不会**自动加载 `.env`，模型、Agent、Skills、MCP、看板、自主权策略等业务配置全部由 Web 控制台写入 `web.db`，不从环境变量读取。下列变量只用于运行参数，可通过操作系统环境变量或 `node --env-file=.env dist/web/cli.js`（Node 20+）注入；`.env.example` 是参考模板。
+StarUp **不会**自动加载 `.env`，模型、Agent、Skills、MCP、看板、自主权策略等业务配置全部由桌面端 / Web 控制台写入 `web.db`，不从环境变量读取。下表变量用于源码运行的 Web 服务与 CLI 运行参数（桌面端自行管理内嵌服务的端口、数据目录与访问凭据），可通过操作系统环境变量或 `node --env-file=.env dist/web/cli.js` 注入；`.env.example` 是参考模板。
 
 | 变量 | 说明 | 默认值 |
 | --- | --- | --- |
@@ -262,7 +294,7 @@ StarUp **不会**自动加载 `.env`，模型、Agent、Skills、MCP、看板、
 | `OPENCODE_CONFIG` | 可选，OpenCode 配置文件路径，用于「从 OpenCode 导入」MCP | `~/.config/opencode/opencode.json` |
 | `LOG_LEVEL` | 日志级别：`debug`、`info`、`warn`、`error` | `info` |
 
-源码还支持少量调试开关（`DISABLE_PROJECT_ANALYSIS`、`DISABLE_COMPACT`、`DISABLE_AUTO_COMPACT`、`STAR_UP_AUTO_COMPACT_WINDOW`），示例模板中有注释说明。模型 API Key 只在 Web「模型」页录入，不读取 `.env` 中的厂家密钥或代理变量。
+源码还支持少量调试开关（`DISABLE_PROJECT_ANALYSIS`、`DISABLE_COMPACT`、`DISABLE_AUTO_COMPACT`、`STAR_UP_AUTO_COMPACT_WINDOW`），示例模板中有注释说明。模型 API Key 只在「模型」页录入，不读取 `.env` 中的厂家密钥或代理变量。
 
 运行已构建的 Web 控制台时，也可以用命令行参数覆盖监听与数据目录：
 
@@ -272,7 +304,12 @@ node dist/web/cli.js --port 3210 --host 127.0.0.1 --data-dir D:\starup-data
 
 ### 本机数据
 
-默认数据目录是项目下的 `.starup/`（已被 Git 忽略），可用 `STARUP_DATA_DIR` 或 `--data-dir` 改为其他位置。重新安装依赖或升级代码不会影响该目录。
+桌面端把数据保存在系统用户数据目录，重装应用或升级版本不会清空：
+
+- Windows：`%APPDATA%\StarUp\data`（`web.db`、`chat-attachments/`、`code-index/` 等都在这里）；日志在 `%APPDATA%\StarUp\logs`，窗口状态在 `%APPDATA%\StarUp\window-state.json`。
+- macOS：`~/Library/Application Support/StarUp/data`；日志在 `~/Library/Application Support/StarUp/logs`，窗口状态在 `~/Library/Application Support/StarUp/window-state.json`。
+
+桌面端菜单「打开数据目录」「打开日志目录」可直接定位到这些位置。从源码运行 Web 控制台或 CLI 时，默认数据目录是项目下的 `.starup/`（已被 Git 忽略），可用 `STARUP_DATA_DIR` 或 `--data-dir` 改为其他位置；桌面端与 Web 控制台的数据目录彼此独立，Web 控制台读取的是自己数据目录下的 `web.db`。
 
 | 路径 | 内容 |
 | --- | --- |
@@ -280,7 +317,7 @@ node dist/web/cli.js --port 3210 --host 127.0.0.1 --data-dir D:\starup-data
 | `<数据目录>/chat-attachments/` | 对话图片原图，按会话哈希分子目录存放；数据库只保存附件元数据，删除会话或清理超过 24 小时仍未发送的孤儿附件时一并删除 |
 | `<数据目录>/code-index/` | 每个工作区一个本地代码图谱 SQLite 索引（文件清单、符号、导入、调用、引用与扩展解析元数据），按需增量同步，可随时从页面重建 |
 | `<数据目录>/evidence/` | 浏览器验收证据截图，按任务与证据 ID 存放；不写入工作区仓库，删除任务时一并清理 |
-| `<数据目录>/skills/` | Web 控制台读取的 Skills 目录 |
+| `<数据目录>/skills/` | 控制台读取的 Skills 目录 |
 | `<数据目录>/starup.db` | CLI 会话与运行数据 |
 | `<数据目录>/memory/`、`session/` | CLI 的分层记忆与 AutoDream 数据 |
 | `<数据目录>/scheduler.json` | CLI 定时任务定义 |
@@ -291,12 +328,15 @@ Worktree 根目录与当前默认工作区保存在 `web.db` 的设置中；`STA
 
 ## 架构
 
-StarUp 有两条相对独立的运行路径：Web 控制台使用 `src/web/` 中的服务端执行器，CLI 使用 `StarUpCore`。两者共享同一份模型配置（CLI 读取 `web.db` 的全局默认模型）。
+StarUp 由桌面端、本机服务（含共用的前端界面）与 CLI 组成：桌面端通过 Electron 主进程启动内嵌服务并加载控制台界面；Web 控制台直接运行同一个服务；CLI 使用 `StarUpCore`。桌面端、Web 控制台与 CLI 共享同一套模型配置格式（CLI 读取 `web.db` 的全局默认模型，使用桌面端数据库需把 `STARUP_DATA_DIR` 指向桌面端数据目录）。
 
-- **Web 前端**：`web/` 下的 React 19 + TypeScript 单页应用，由 Vite 构建到 `web/dist`，生产模式下由 Express 后端直接托管。页面、组件、主题令牌与手写样式都在该目录内，前后端通过 REST 与 SSE 通信。十五个页面（对话、收件箱、看板、任务、Agent、模型、代码图谱、Skills、MCP、设置、记忆、用量、夜航、定时任务、自迭代）按路由懒加载，首屏只下载当前页面所需的代码与样式；Markdown 渲染、代码高亮及其 CSS 进一步拆为独立 chunk，在对话中首次出现消息时才按需加载，加载前以保留换行的纯文本展示内容。代码高亮只注册常用语言子集（JS / TS / Python / Go / Rust / SQL / Shell / Markdown 等 32 种，未知语言回退纯文本），不再打包 highlight.js 全量语言库。
-- **Web 后端**：`src/web/` 下的 Express 服务。`app.ts` 提供 REST 路由（含会话消息 / 图片附件上传与读取、语音输入配置与服务端转写、代码图谱状态 / 重建 / 同步 / 配置 / 图谱 / 检索、厂商模型目录发现与同步、成本归因与脱敏 / CSV 导出、浏览器证据、夜航守卫设置、定时任务 CRUD / 启停 / 立即运行 / 运行历史）、只读验收单分享页与 SSE 事件通道；`runner.ts` 负责会话执行循环、流式输出、工具调用、停止与重试、审批等待与只读验证模式，校验图片附件的会话归属、未绑定状态与模型视觉能力，并在每轮前后接入上下文压缩、长期记忆注入与自动提炼、仓库地图注入、用量记账；它也执行步骤级模型覆盖、只读子代理委派与 `capture_browser_evidence` 采集；`chatMedia.ts` 的 `ChatMediaService` 按魔数和体积校验图片、落盘原图并记录附件或按附件 ID 读取原字节；`speech.ts` 的 `SpeechService` 保存语音配置并代理 OpenAI 兼容转写请求；`codeIndex.ts` 的 `CodeIndexService` 管理本地代码图谱索引的生命周期、增量同步队列、草稿索引校验与原子发布、仓库地图预算拼装、检索 / 引用 / 上下文查询与统计；`codeIndexParser.ts` 基于 TypeScript 编译器 API 抽取文件 / 符号 / 导入 / 调用 / 引用（含 HTML 内联脚本）；`codeIndexGraph.ts` 构建文件依赖图、去重边与分层引用 / 调用追踪；`context.ts` 的 `ContextService` 计算模型窗口与压缩阈值（含图片 token 估算）、构建协议无关的用户消息内容块并执行滚动摘要压缩；`memory.ts` 的 `MemoryService` 管理长期记忆 CRUD、置顶、注入挑选、统计与自动提炼结果入库；`usage.ts` 的 `UsageService` 记录每次模型调用并汇总按日 / 来源 / 模型用量与参考成本；`costReport.ts` 按任务 / Agent / 模型 / 来源 / 日聚合成本归因，列出未定价与未归属调用、预算告警，并提供脱敏 Markdown 与 CSV 导出；`budget.ts` 聚合任务的成本 / Token / 执行时长预算状态，提供 80% 预警、超限原因与硬拦截；`providerCatalog.ts` 保存 63 个供应商预设，`providers.ts` 管理模型配置 CRUD、连通性测试、厂商模型目录发现与实时同步（归一化上下文 / 价格 / 视觉能力、用远端结果替换过期预设并保留手动模型）、有效主模型解析与辅助模型解析（绑定优先，缺省或不可用时回退全局默认）；`boards.ts` 管理看板 CRUD、动态阶段校验、总控/预算与默认看板；`orchestrator.ts` 是 `WorkflowOrchestrator`：规划、计划版本与确认、步骤执行、只读验证、失败重试、补充说明、验收交付与返工、暂停恢复取消、阶段门控与预算暂停 / 恢复，并校验与保存步骤级模型覆盖、按步骤汇总用量；`checkpoints.ts` 为任务提供步骤级自动快照、手动检查点、回滚备份与回滚后从正确步骤恢复；`taskPhase.ts` 把底层阶段、暂停原因、计划与审批映射成对外可见的阶段与「是否在等你」信号；`taskEvents.ts` 维护任务事件流并自动把旧任务数据投影为事件；`inbox.ts` 汇总待你决定的事项与已处理记录；`policy.ts` 实现动作级自主权策略、工具分类、只读委派白名单与夜间无人值守 ask 守卫；`metrics.ts` 计算产品度量；`nightShift.ts` 管理夜航排期、自动批准、每任务 ask 兜底策略与早报聚合；`cron.ts` 提供 5 字段 Cron 的严格校验与下一次触发时间计算（支持列表、范围、步长、本机时区与夏令时跳过）；`scheduler.ts` 的 `ScheduleService` 管理定时任务 CRUD、启停、立即运行、5 秒巡检、错过触发只补一次、连续失败自动暂停、自动批准计划与运行历史，并复用 `runner` 创建任务或对话；`selfIteration.ts` 负责源码工作区绑定、八项就绪检查、路线图与确定性建议；`preflight.ts` 提供只读环境预检、包管理器 / 脚本识别与受控依赖准备；`acceptanceReport.ts` 聚合验收单、风险（含失败的浏览器证据）、浏览器证据与不可变分享快照（内嵌截图）；`browserEvidence.ts` 通过本机无头 Chrome/Edge 与 CDP 采集页面截图、控制台 / 运行时错误与失败请求；`roles.ts` 与 `seed.ts` 提供内置研发角色、模板与首次启动种子；`workspaces.ts` 管理 worktree 生命周期与 Git 操作；`mcp.ts` 管理 MCP 客户端；`store.ts` 用 better-sqlite3 持久化 `web.db`。
-- **Web 内置工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、`grep_search`、`exec_command`、`fetch_url`、`load_skill`、`memory_search`、`memory_save`；对话、规划、执行与验收阶段还可调用 `ask_user` 发起结构化提问（等待用户回答或取消后原地继续，只读子代理不可用）；启用代码图谱后追加只读的 `code_search`、`code_references`、`code_context`；对话会话还会追加 `start_task`，流程会话按模式向主控 / 执行 / 验证 Agent 追加 `submit_plan`、`save_artifact`、`report_review`；执行与只读验收阶段的主 Agent 还可使用 `delegate_task` 与 `capture_browser_evidence`（采集到的浏览器证据计入当前任务与步骤）。文件类工具解析到当前会话的工作目录内，并拒绝通过符号链接逃逸；`exec_command` 使用系统 shell 在会话工作目录中非交互执行命令；`fetch_url` 用于读取网页内容。除此之外，Agent 还可以调用分配给它的 MCP 工具（只读子代理除外）。工具调用前会按动作类别经过自主权策略检查，需要询问时创建审批并等待决定（夜航无人值守时按守卫策略处理）；验证会话处于只读模式，写操作会被拒绝。
-- **CLI 核心**：`src/index.ts` 的 `StarUpCore` 串联 `LLMService`、`SessionManager`、`ToolRegistry`、`SkillRegistry`、`MemoryManager` / AutoDream、`TaskScheduler`、`KairosEngine` 与 `DynamicAgentOrchestrator`（CLI 的 Agent Team 自动协作仍保留；Web 会话不使用它）。`src/core/llm/LLMService.ts` 统一实现 OpenAI 兼容、Anthropic Messages、Google Gemini 与 Ollama 四种协议的流式调用，并返回输入 / 输出 / 推理 / 缓存 token 用量；Web 对话的图片会按各协议转换为 OpenAI `image_url`、Anthropic `base64`、Gemini `inline_data` 或 Ollama `images`。
+- **桌面端**：`desktop/main.ts` 是 Electron 主进程。它在应用就绪后以系统分配的随机端口在 `127.0.0.1` 启动内嵌 Express 服务，并生成 32 字节随机访问令牌；窗口首次加载 `/?desktop_token=…`，服务校验后设置 HttpOnly、SameSite=Strict 的会话 Cookie 并重定向去掉地址中的令牌，此后页面请求自动携带 Cookie，API 调用也可直接用 `X-StarUp-Desktop-Token` 请求头。它负责单实例锁、窗口状态持久化、原生菜单、系统目录选择、打开数据 / 日志目录、检查 GitHub Releases 更新以及退出时优雅停止服务与数据库；`desktop/preload.ts` 通过 `contextBridge` 只暴露 `window.starupDesktop` 白名单接口（平台、版本、选目录、打开目录、检查更新、菜单命令订阅）。渲染进程启用 `contextIsolation`、`sandbox`，禁用 Node 集成，配置 CSP 并拦截站外导航与新窗口；仅按白名单授予剪贴板、媒体、通知、全屏等权限。Electron 43 内置 Node 24，应用直接使用其内置 `node:sqlite`。
+- **SQLite 适配层**：`src/core/persistence/sqlite.ts` 封装 `node:sqlite` 的 `DatabaseSync`，提供事务、预编译语句缓存所需的接口；`src/core/persistence/Database.ts`、`src/web/store.ts` 与 `src/web/codeIndex.ts` 统一经由它访问数据库，因此安装包不需要编译或携带原生 SQLite 扩展。
+
+- **前端（桌面端与 Web 共用）**：`web/` 下的 React 19 + TypeScript 单页应用，由 Vite 构建到 `web/dist`，由 Express 后端直接托管，Electron 窗口与浏览器访问的是同一套界面。页面、组件、主题令牌与手写样式都在该目录内，前后端通过 REST 与 SSE 通信。十五个页面（对话、收件箱、看板、任务、Agent、模型、代码图谱、Skills、MCP、设置、记忆、用量、夜航、定时任务、自迭代）按路由懒加载，首屏只下载当前页面所需的代码与样式；Markdown 渲染、代码高亮及其 CSS 进一步拆为独立 chunk，在对话中首次出现消息时才按需加载，加载前以保留换行的纯文本展示内容。代码高亮只注册常用语言子集（JS / TS / Python / Go / Rust / SQL / Shell / Markdown 等 32 种，未知语言回退纯文本），不再打包 highlight.js 全量语言库。
+- **本机服务后端**：`src/web/cli.ts` 是独立 Web 服务入口，`src/web/server.ts` 封装可复用的启动 / 停止逻辑，供独立 Web 控制台与桌面端共用；`src/web/app.ts` 提供 REST 路由（含会话消息 / 图片附件上传与读取、语音输入配置与服务端转写、代码图谱状态 / 重建 / 同步 / 配置 / 图谱 / 检索、厂商模型目录发现与同步、成本归因与脱敏 / CSV 导出、浏览器证据、夜航守卫设置、定时任务 CRUD / 启停 / 立即运行 / 运行历史）、只读验收单分享页与 SSE 事件通道；`runner.ts` 负责会话执行循环、流式输出、工具调用、停止与重试、审批等待与只读验证模式，校验图片附件的会话归属、未绑定状态与模型视觉能力，并在每轮前后接入上下文压缩、长期记忆注入与自动提炼、仓库地图注入、用量记账；它也执行步骤级模型覆盖、只读子代理委派与 `capture_browser_evidence` 采集；`chatMedia.ts` 的 `ChatMediaService` 按魔数和体积校验图片、落盘原图并记录附件或按附件 ID 读取原字节；`speech.ts` 的 `SpeechService` 保存语音配置并代理 OpenAI 兼容转写请求；`codeIndex.ts` 的 `CodeIndexService` 管理本地代码图谱索引的生命周期、增量同步队列、草稿索引校验与原子发布、仓库地图预算拼装、检索 / 引用 / 上下文查询与统计；`codeIndexParser.ts` 基于 TypeScript 编译器 API 抽取文件 / 符号 / 导入 / 调用 / 引用（含 HTML 内联脚本）；`codeIndexGraph.ts` 构建文件依赖图、去重边与分层引用 / 调用追踪；`context.ts` 的 `ContextService` 计算模型窗口与压缩阈值（含图片 token 估算）、构建协议无关的用户消息内容块并执行滚动摘要压缩；`memory.ts` 的 `MemoryService` 管理长期记忆 CRUD、置顶、注入挑选、统计与自动提炼结果入库；`usage.ts` 的 `UsageService` 记录每次模型调用并汇总按日 / 来源 / 模型用量与参考成本；`costReport.ts` 按任务 / Agent / 模型 / 来源 / 日聚合成本归因，列出未定价与未归属调用、预算告警，并提供脱敏 Markdown 与 CSV 导出；`budget.ts` 聚合任务的成本 / Token / 执行时长预算状态，提供 80% 预警、超限原因与硬拦截；`providerCatalog.ts` 保存 63 个供应商预设，`providers.ts` 管理模型配置 CRUD、连通性测试、厂商模型目录发现与实时同步（归一化上下文 / 价格 / 视觉能力、用远端结果替换过期预设并保留手动模型）、有效主模型解析与辅助模型解析（绑定优先，缺省或不可用时回退全局默认）；`boards.ts` 管理看板 CRUD、动态阶段校验、总控/预算与默认看板；`orchestrator.ts` 是 `WorkflowOrchestrator`：规划、计划版本与确认、步骤执行、只读验证、失败重试、补充说明、验收交付与返工、暂停恢复取消、阶段门控与预算暂停 / 恢复，并校验与保存步骤级模型覆盖、按步骤汇总用量；`checkpoints.ts` 为任务提供步骤级自动快照、手动检查点、回滚备份与回滚后从正确步骤恢复；`taskPhase.ts` 把底层阶段、暂停原因、计划与审批映射成对外可见的阶段与「是否在等你」信号；`taskEvents.ts` 维护任务事件流并自动把旧任务数据投影为事件；`inbox.ts` 汇总待你决定的事项与已处理记录；`policy.ts` 实现动作级自主权策略、工具分类、只读委派白名单与夜间无人值守 ask 守卫；`metrics.ts` 计算产品度量；`nightShift.ts` 管理夜航排期、自动批准、每任务 ask 兜底策略与早报聚合；`cron.ts` 提供 5 字段 Cron 的严格校验与下一次触发时间计算（支持列表、范围、步长、本机时区与夏令时跳过）；`scheduler.ts` 的 `ScheduleService` 管理定时任务 CRUD、启停、立即运行、5 秒巡检、错过触发只补一次、连续失败自动暂停、自动批准计划与运行历史，并复用 `runner` 创建任务或对话；`selfIteration.ts` 负责源码工作区绑定、八项就绪检查、路线图与确定性建议；`preflight.ts` 提供只读环境预检、包管理器 / 脚本识别与受控依赖准备；`acceptanceReport.ts` 聚合验收单、风险（含失败的浏览器证据）、浏览器证据与不可变分享快照（内嵌截图）；`browserEvidence.ts` 通过本机无头 Chrome/Edge 与 CDP 采集页面截图、控制台 / 运行时错误与失败请求；`roles.ts` 与 `seed.ts` 提供内置研发角色、模板与首次启动种子；`workspaces.ts` 管理 worktree 生命周期与 Git 操作；`mcp.ts` 管理 MCP 客户端；`store.ts` 用 better-sqlite3 持久化 `web.db`。
+- **控制台内置工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、`grep_search`、`exec_command`、`fetch_url`、`load_skill`、`memory_search`、`memory_save`；对话、规划、执行与验收阶段还可调用 `ask_user` 发起结构化提问（等待用户回答或取消后原地继续，只读子代理不可用）；启用代码图谱后追加只读的 `code_search`、`code_references`、`code_context`；对话会话还会追加 `start_task`，流程会话按模式向主控 / 执行 / 验证 Agent 追加 `submit_plan`、`save_artifact`、`report_review`；执行与只读验收阶段的主 Agent 还可使用 `delegate_task` 与 `capture_browser_evidence`（采集到的浏览器证据计入当前任务与步骤）。文件类工具解析到当前会话的工作目录内，并拒绝通过符号链接逃逸；`exec_command` 使用系统 shell 在会话工作目录中非交互执行命令；`fetch_url` 用于读取网页内容。除此之外，Agent 还可以调用分配给它的 MCP 工具（只读子代理除外）。工具调用前会按动作类别经过自主权策略检查，需要询问时创建审批并等待决定（夜航无人值守时按守卫策略处理）；验证会话处于只读模式，写操作会被拒绝。
+- **CLI 核心**：`src/index.ts` 的 `StarUpCore` 串联 `LLMService`、`SessionManager`、`ToolRegistry`、`SkillRegistry`、`MemoryManager` / AutoDream、`TaskScheduler`、`KairosEngine` 与 `DynamicAgentOrchestrator`（CLI 的 Agent Team 自动协作仍保留；控制台会话不使用它）。`src/core/llm/LLMService.ts` 统一实现 OpenAI 兼容、Anthropic Messages、Google Gemini 与 Ollama 四种协议的流式调用，并返回输入 / 输出 / 推理 / 缓存 token 用量；控制台对话的图片会按各协议转换为 OpenAI `image_url`、Anthropic `base64`、Gemini `inline_data` 或 Ollama `images`。
 - **流程与职责**：主控负责理解需求、拆计划、按计划单线程执行与汇总；执行由主控或所分配的工程师 Agent 在独立流程子会话中完成；验证由只读验证者执行检查并提交结论与问题，通过后任务进入待验收，由你决定接受交付、继续修改或打回重做。
 - **Git 与 worktree**：使用系统 `git` 命令。创建、合并与清理 worktree 通过 `git worktree`、`git merge --no-ff` 等命令完成；会话、消息、任务事件与状态记录在 `web.db`，工作区文件与 Git 仓库本身不被复制进数据库。
 
@@ -304,11 +344,24 @@ StarUp 有两条相对独立的运行路径：Web 控制台使用 `src/web/` 中
 
 ```text
 starup/
+├── desktop/
+│   ├── main.ts                 Electron 主进程：内嵌服务、窗口、菜单、鉴权 Cookie、目录选择、更新检查
+│   └── preload.ts              预加载脚本：通过 contextBridge 暴露 window.starupDesktop 白名单
+├── build/
+│   ├── icon.png                应用图标
+│   └── entitlements.mac.plist  macOS 硬化运行时权限声明
+├── scripts/
+│   ├── version.cjs             {年份}.{月份}.{构建次数} 版本计算、写入、校验与 CI 落盘
+│   └── ...                     性能基准等开发脚本
+├── .github/workflows/
+│   ├── ci.yml                  版本校验、测试、编译与前端构建
+│   └── release.yml             版本准备、Windows / macOS 打包与 GitHub Release 发布
 ├── src/
 │   ├── index.ts                StarUpCore 核心入口
 │   ├── cli/                    交互式 CLI（入口、对话、终端渲染）
-│   ├── web/                    Web 控制台后端
-│   │   ├── cli.ts              服务入口（--port / --host / --data-dir）
+│   ├── web/                    本机服务后端（桌面端与 Web 控制台共用）
+│   │   ├── cli.ts              独立 Web 服务入口（--port / --host / --data-dir）
+│   │   ├── server.ts           startWebServer：可复用的启动 / 停止逻辑，支持访问令牌鉴权
 │   │   ├── app.ts              REST 路由、SSE 与静态资源托管
 │   │   ├── runner.ts           会话执行、工具循环、流式事件、上下文、审批与只读验证
 │   │   ├── boards.ts           多阶段看板、阶段校验、总控/预算、默认看板
@@ -345,11 +398,14 @@ starup/
 │   │   ├── agents.ts           Agent 模板校验与生命周期
 │   │   ├── skills.ts           Skills 扫描、新建 / 编辑、分类、启停覆盖层与删除
 │   │   ├── mcp.ts              MCP 配置、stdio 托管、HTTP/SSE 连接与导入
-│   │   ├── tools.ts            Web 内置工具
+│   │   ├── tools.ts            控制台内置工具
 │   │   ├── store.ts            WebStore（SQLite web.db）
 │   │   ├── types.ts            后端类型与错误类型
-│   │   └── __tests__/          Web 后端自动化测试
+│   │   └── __tests__/          本机服务后端自动化测试
 │   ├── core/                   CLI 核心：LLM、会话、记忆、提示词、工具、调度、KAIROS 等
+│   │   └── persistence/
+│   │       ├── Database.ts     核心数据库访问
+│   │       └── sqlite.ts       node:sqlite 同步封装（桌面端与 Web 共用）
 │   ├── types/                  共享类型
 │   ├── utils/                  日志与崩溃记录
 │   └── __tests__/              核心单元测试
@@ -364,22 +420,40 @@ starup/
 ├── .env.example                环境变量模板
 ├── vite.config.ts              前端构建与开发代理配置
 ├── tsconfig.json               后端 TypeScript 配置
+├── tsconfig.desktop.json       桌面主进程 / 预加载脚本 TypeScript 配置
+├── electron-builder.yml        Windows / macOS 安装包配置
 ├── jest.config.js              Jest 配置
 └── package.json
 ```
 
-`dist/`（后端构建产物）、`web/dist/`（前端构建产物）、`.starup/`（本机数据）、`.env` 与 `node_modules/` 均为本地生成内容，不纳入版本控制。
+`dist/`（后端与桌面主进程构建产物）、`web/dist/`（前端构建产物）、`release/`（桌面安装包）、`.starup/`（本机数据）、`.env` 与 `node_modules/` 均为本地生成内容，不纳入版本控制。
 
-## 开发与测试
+## 开发、构建与打包
 
 ```bash
-# 仅编译后端（src → dist）
+# 仅编译后端与 CLI 核心（src → dist）
 npm run build
+
+# 仅编译 Electron 主进程与预加载脚本（desktop → dist/desktop）
+npm run build:desktop
 
 # 仅构建前端（web → web/dist）
 npm run web:build
 
-# 构建前后端并启动 Web 控制台
+# 构建前后端与桌面主进程并启动桌面端
+npm run desktop:dev
+
+# 打包当前平台的解包目录（release/<平台>-unpacked，不生成安装包）
+npm run pack
+
+# 生成当前平台安装包到 release/
+npm run dist
+
+# 在对应系统上分别生成 Windows / macOS 安装包
+npm run dist:win
+npm run dist:mac
+
+# 构建前后端并启动独立 Web 控制台（http://127.0.0.1:3200）
 npm run web
 
 # 仅启动已构建的 Web 控制台
@@ -392,11 +466,11 @@ npm run web:dev
 # 启动交互式 CLI
 npm run chat
 
-# 运行 Jest 测试（核心 + Web 后端）
+# 运行 Jest 测试（核心 + 本机服务后端）
 npm test
 ```
 
-Web 后端测试使用临时数据目录与临时仓库，不调用真实大模型。修改代码后至少运行 `npm run build`、`npm run web:build` 与 `npm test`，确保两端构建和测试全部通过。
+后端测试使用临时数据目录与临时仓库，不调用真实大模型。修改代码后至少运行 `npm run build`、`npm run build:desktop`、`npm run web:build` 与 `npm test`，确保三端编译与测试全部通过。
 
 需要复核后端读接口性能时，可运行可复现的基准脚本（在 `--data` 生成独立的 400 任务数据集，不触碰真实库，结束后自动停止服务）：
 
@@ -410,14 +484,22 @@ node scripts/bench-web.cjs --data D:\dsh-space\bench\data --out D:\dsh-space\ben
 
 前端渲染约定：每个页面与组件按需引入自己的 CSS（全局入口只保留令牌、布局与基础组件），新增页面样式不要重新塞回入口；流式回复的 `text_delta` / `reasoning_delta` 按 64ms 合批刷新，流式期间只渲染纯文本，消息结束后才交给 Markdown 渲染；列表与详情轮询通过内容快照复用未变化的 state，避免无变化时整页重渲染；列表卡片与消息项用 `memo`，传给它们的回调保持稳定。
 
+## 版本号与发布
+
+- **版本规则**：`{年份}.{月份}.{构建次数}`，年份取两位、月份与构建次数不补零，例如 `26.12.1`、`26.12.2`、`27.1.1`。同一自然月内每次发版构建次数加 1，进入新的自然月后从 1 重新计数；月份按 `Asia/Shanghai` 计算，保证本机与 GitHub Actions（UTC）得到同一版本号。三段整数天然符合 SemVer，Electron 与 npm 可正常读取比较。
+- **版本落盘**：`npm run version:next` 预览下一个版本，`npm run version:apply` 将下一个版本写入 `package.json` 与 `package-lock.json`，`npm run version:check` 校验格式与两处一致；`node scripts/version.cjs --ci-apply` 供 CI 使用：本月还没有已发布标签时沿用 `package.json` 当前版本（不跳号），已有标签时在本月最大构建号上加 1，跨月归 1。
+- **自动发布**：在 GitHub Actions 手动运行 `Release Desktop` 工作流即可发版。`prepare` 任务按标签计算并落盘版本、提交版本号变更（若有）并打 `v{版本}` 标签；随后在 `windows-latest` 打包 Windows x64（NSIS 安装版 + zip），在 `macos-latest` 打包 macOS x64 与 arm64（dmg + zip），最后创建 GitHub Release 并上传安装包、blockmap 与 `latest.yml`。
+- **手动发版**：也可以先执行 `npm run version:apply` 并提交版本变更，再推送 `v{版本}` 标签触发同一工作流；`prepare` 会校验标签与 `package.json` 一致、并运行版本格式检查。
+- **持续集成**：`.github/workflows/ci.yml` 在推送到 `master` / `dev`、拉取请求与手动触发时运行版本检查、Jest 测试、后端与桌面主进程编译以及前端构建。
+
 ## 安全说明
 
-- **仅本机使用**：Web 控制台默认只监听 `127.0.0.1`，没有登录或权限校验，面向本机单用户。不要把它直接暴露到公网或不受信任的网络；如需远程访问，请自行在网络层增加认证与访问控制。
+- **仅本机使用**：桌面端内嵌服务只监听 `127.0.0.1` 的系统分配端口，所有请求都必须携带桌面端 32 字节随机令牌（经 `X-StarUp-Desktop-Token` 请求头或首次导航换取的 HttpOnly、SameSite=Strict 会话 Cookie）；渲染进程启用 `contextIsolation`、`sandbox`，禁用 Node 集成、配置 CSP，并拦截站外导航、任意新窗口与未授权权限申请。独立 Web 控制台（`npm run web` / `node dist/web/cli.js`）默认监听 `127.0.0.1:3200`，没有登录或权限校验，面向本机单用户；不要把它直接暴露到公网或不受信任的网络，如需远程访问请自行在网络层增加认证与访问控制。
 - **自主权策略**：默认情况下读取、修改代码与文档、执行命令与测试、访问网络为自动；发布与推送、访问密钥与敏感配置、删除与破坏性操作为需要询问；新任务默认在计划确认处停下。策略可在设置中调整，也可以改为禁止，但请不要把不受信任的项目配置为完全自动。
 - **无人值守与只读委派**：夜航守卫只接管需要审批的基础动作，默认拒绝；每个夜航任务可覆盖为继承全局、拒绝或允许，允许时会先写入审计事件。它只在活跃夜航任务上生效，白天续跑或普通任务仍等待人工审批。`delegate_task` 只读子代理受工具集与策略双重限制，但不是操作系统沙箱；其结论仅供参考，主 Agent 必须核实。
 - **浏览器验收证据**：`capture_browser_evidence` 或验收弹窗会启动本机 Chrome/Edge 访问你填写的 http/https 地址并保存截图，页面可能携带登录态或展示敏感数据；截图保存在本机数据目录，验收单分享会把最多 4 张截图内嵌进只读快照，分享前请自行确认画面内容。
 - **信任边界**：文件类内置工具限制在当前会话的工作目录内，但 `exec_command` 可以运行任意 shell 命令，`fetch_url` 与 MCP 工具可以访问网络或本机服务。审批只在策略命中时发生，自动允许的类别不会逐条确认；请只在可信项目中使用，审慎选择 Agent 提示词、工作区、MCP 服务与自主权设置，并自行备份重要数据。
-- **密钥**：模型 API Key 只保存在本机 `web.db` 中，不从 `.env` 提供；`.env` 与 `.starup/` 已被 Git 忽略，请勿提交或分享。界面会掩码显示 Key，但本机数据文件本身未加密，请注意本机账户与磁盘安全。允许无 Key 保存配置只表示可以先完成接入配置，真正调用仍需要供应商签发的有效凭据。
+- **密钥**：模型 API Key 只保存在本机 `web.db` 中，不从 `.env` 提供；`.env`、`.starup/` 与 `release/` 已被 Git 忽略，请勿提交或分享。界面会掩码显示 Key，但本机数据文件本身未加密，请注意本机账户与磁盘安全。允许无 Key 保存配置只表示可以先完成接入配置，真正调用仍需要供应商签发的有效凭据。
 - **对话图片与语音**：上传的图片只保存在本机数据目录，仅支持 PNG / JPEG / WebP / GIF 位图并依魔数重命名，不接受 SVG；带图消息在调用模型时会发送给当前配置的模型供应商，请勿上传不愿交给该供应商的内容。浏览器听写依赖浏览器的 Web Speech API，部分浏览器会把音频传给其厂商服务识别；服务端转写会把录音发送到你在设置中填写的 OpenAI 兼容端点，请使用可信地址并自行确认其隐私政策。语音 API Key 与模型 Key 一样在 `web.db` 里明文保存、接口只返回掩码；未配置 Key 也可先保存本地或私有端点，转写请求由本机后端代为发出。
 - **用量与成本**：用量账本与成本都是由本机估算与记录，参考价格默认取自厂商 `/models` 返回的参考价，缺失时可手动填写，不构成供应商账单；调用失败时以供应商返回的错误为准。
 - **流程约束不是沙箱**：任务预算（成本 / Token / 执行时长）、步骤数、重试次数、运行次数与计划确认用于防止失控循环并让你掌握方向，不构成安全隔离；验证者默认只读运行测试，但整个体系仍运行在你的本机账户权限之下。

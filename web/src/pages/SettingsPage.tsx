@@ -9,6 +9,7 @@ import {
   Copy,
   Database,
   ExternalLink,
+  FileText,
   FileJson,
   FolderOpen,
   GitBranch,
@@ -35,6 +36,7 @@ import { copyText } from '../lib/clipboard';
 import { cx } from '../lib/cx';
 import { basename, formatBytes, formatDateTime, formatDuration, relativeTime } from '../lib/format';
 import { useInvalidate } from '../lib/events';
+import { checkDesktopUpdates, isDesktop, openDesktopDataDir, openDesktopLogsDir } from '../lib/desktop';
 
 function CopyButton({ text, label, onCopied, onFailed }: { text: string; label: string; onCopied: (label: string) => void; onFailed: () => void }) {
   return (
@@ -190,6 +192,7 @@ function WorktreeCard({ record, busy, onCleanup, onCopied, onCopyFailed }: Workt
 export function SettingsPage() {
   const toast = useToast();
   const { theme, setTheme } = useTheme();
+  const desktop = isDesktop();
 
   const [settings, setSettings] = useState<SettingsInfo | null>(null);
   const [health, setHealth] = useState<HealthInfo | null>(null);
@@ -204,6 +207,8 @@ export function SettingsPage() {
   const [fsOpen, setFsOpen] = useState(false);
   const [savingRoot, setSavingRoot] = useState(false);
   const [cleanupTarget, setCleanupTarget] = useState<CleanupTarget | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [openingDir, setOpeningDir] = useState<'data' | 'logs' | null>(null);
 
   // 默认工作区
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -275,6 +280,46 @@ export function SettingsPage() {
 
   const onCopied = (label: string) => toast.success(`已复制${label}`);
   const onCopyFailed = () => toast.error('复制失败，请手动选择文本复制');
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const res = await checkDesktopUpdates();
+      if (!res) {
+        toast.error('当前环境不支持检查更新');
+        return;
+      }
+      if (res.status === 'available') {
+        const label = res.latestVersion ? `v${res.latestVersion}` : '新版本';
+        if (res.opened === false) toast.info(`发现新版本 ${label}，请前往下载页更新`);
+        else if (res.opened === true) toast.success(`发现新版本 ${label}，已打开下载页`);
+        // 新版主进程在非 silent 模式下自行弹出原生更新对话框，这里只做轻提示，避免重复引导
+        else toast.success(`发现新版本 ${label}，请在弹窗中查看更新`);
+      } else if (res.status === 'up-to-date') {
+        toast.success('已是最新版本');
+      } else {
+        toast.error(res.error || '检查更新失败，请稍后重试');
+      }
+    } catch (e) {
+      toast.error(errMsg(e, '检查更新失败，请稍后重试'));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleOpenDir = async (kind: 'data' | 'logs') => {
+    if (openingDir) return;
+    setOpeningDir(kind);
+    try {
+      const ok = kind === 'data' ? await openDesktopDataDir() : await openDesktopLogsDir();
+      if (!ok) toast.error(kind === 'data' ? '无法打开数据目录' : '无法打开日志目录');
+    } catch (e) {
+      toast.error(errMsg(e, kind === 'data' ? '打开数据目录失败' : '打开日志目录失败'));
+    } finally {
+      setOpeningDir(null);
+    }
+  };
 
   const saveRoot = async (path: string) => {
     setSavingRoot(true);
@@ -686,7 +731,7 @@ export function SettingsPage() {
                   </span>
                   关于
                 </h2>
-                <p className="section-desc">本机运行信息与执行模式。以上信息只读。</p>
+                <p className="section-desc">版本、本机目录与运行状态。桌面版可在这里检查更新，或直接打开数据目录与日志目录；以上信息只读。</p>
               </div>
               <div className="section-head-side">
                 {health?.ok ? (
@@ -711,8 +756,21 @@ export function SettingsPage() {
                   <Badge variant="outline" mono>
                     StarUp v{settings.version}
                   </Badge>
+                  {desktop && <Badge variant="accent">桌面版</Badge>}
                 </span>
-                <span className="about-action" />
+                <span className="about-action">
+                  {desktop && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<RefreshCw size={13} />}
+                      loading={checkingUpdate}
+                      onClick={() => void handleCheckUpdate()}
+                    >
+                      {checkingUpdate ? '检查中…' : '检查更新'}
+                    </Button>
+                  )}
+                </span>
               </div>
               <div className="about-row">
                 <span className="about-key">
@@ -725,9 +783,42 @@ export function SettingsPage() {
                   </code>
                 </span>
                 <span className="about-action">
+                  {desktop && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<FolderOpen size={13} />}
+                      loading={openingDir === 'data'}
+                      onClick={() => void handleOpenDir('data')}
+                    >
+                      打开文件夹
+                    </Button>
+                  )}
                   <CopyButton text={settings.dataDir} label="数据目录" onCopied={onCopied} onFailed={onCopyFailed} />
                 </span>
               </div>
+              {desktop && (
+                <div className="about-row">
+                  <span className="about-key">
+                    <FileText size={14} aria-hidden="true" />
+                    日志目录
+                  </span>
+                  <span className="about-val">
+                    <span className="about-muted">运行日志与后台服务输出，排查问题时可先查看这里。</span>
+                  </span>
+                  <span className="about-action">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<FolderOpen size={13} />}
+                      loading={openingDir === 'logs'}
+                      onClick={() => void handleOpenDir('logs')}
+                    >
+                      打开日志目录
+                    </Button>
+                  </span>
+                </div>
+              )}
               <div className="about-row">
                 <span className="about-key">
                   <Database size={14} aria-hidden="true" />

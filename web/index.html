@@ -11,13 +11,8 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234678ee'/%3E%3Cpath d='M16 7l2.3 6.7L25 16l-6.7 2.3L16 25l-2.3-6.7L7 16l6.7-2.3z' fill='white'/%3E%3C/svg%3E"
     />
-    <script>
-      // 在样式加载前应用主题，避免首屏闪烁
-      try {
-        var t = localStorage.getItem('starup.theme');
-        document.documentElement.dataset.theme = t === 'light' ? 'light' : 'dark';
-      } catch (e) {}
-    </script>
+    <!-- 外置主题初始化脚本：兼容严格 CSP（script-src 'self'），并在样式加载前应用主题，避免首屏闪烁 -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

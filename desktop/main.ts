@@ -1,0 +1,853 @@
+/**
+ * StarUp 桌面端主进程（Electron）。
+ *
+ * 设计要点：
+ * - 复用与 Web 控制台完全相同的 Express 服务（src/web/server.ts），只监听 127.0.0.1 的随机空闲端口；
+ * - 每次启动生成随机令牌，通过首次导航的 ?desktop_token 换成 HttpOnly + SameSite=Strict Cookie，
+ *   渲染层脚本拿不到令牌；渲染页面启用 contextIsolation + sandbox，禁用 nodeIntegration；
+ * - 数据、日志与窗口状态统一保存在系统用户数据目录（Windows: %APPDATA%\StarUp，macOS: ~/Library/Application Support/StarUp）；
+ * - 关闭窗口时优雅停止后台运行器、MCP 与 SQLite，再退出进程；不依赖系统 Node 或命令行。
+ */
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  dialog,
+  ipcMain,
+  nativeImage,
+  screen,
+  session,
+  shell,
+} from 'electron';
+import type { IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from 'electron';
+import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as util from 'util';
+// 运行期从已编译的 dist/web/server.js 加载（与 Web 控制台共用同一份服务实现）；
+// 桌面独立 tsconfig 的 rootDir 为 desktop，因此这里用局部接口描述所需契约，避免把后端整棵依赖树纳入编译。
+interface StartWebServerOptions {
+  port?: number;
+  host?: string;
+  dataDir: string;
+  version?: string;
+  distDir?: string;
+  apiOnly?: boolean;
+  authToken?: string;
+  desktop?: boolean;
+}
+
+interface RunningWebServer {
+  url: string;
+  close: () => Promise<void>;
+}
+
+const { startWebServer } = require('../web/server') as {
+  startWebServer: (options: StartWebServerOptions) => Promise<RunningWebServer>;
+};
+
+const APP_NAME = 'StarUp';
+const APP_ID = 'com.starup.desktop';
+const APP_VERSION: string = (() => {
+  try {
+    return String(require('../../package.json').version || '0.0.0');
+  } catch {
+    try {
+      return app.getVersion();
+    } catch {
+      return '0.0.0';
+    }
+  }
+})();
+const IS_DEV = !app.isPackaged;
+const IS_E2E = process.env.STARUP_DESKTOP_E2E === '1';
+const UPDATE_REPO = process.env.STARUP_UPDATE_REPO || 'PaulWangCN/starup';
+const UPDATE_API_BASE = (process.env.STARUP_UPDATE_API_BASE || 'https://api.github.com').replace(/\/+$/, '');
+const RELEASES_URL = `https://github.com/${UPDATE_REPO}/releases`;
+
+app.setName(APP_NAME);
+app.setAppUserModelId(APP_ID);
+
+// 用户数据目录：开发、测试与正式版都可覆盖；正式版固定为 <appData>/StarUp（macOS 为 ~/Library/Application Support/StarUp）。
+const USER_DATA_DIR = process.env.STARUP_DESKTOP_USER_DATA
+  ? path.resolve(process.env.STARUP_DESKTOP_USER_DATA)
+  : path.join(app.getPath('appData'), APP_NAME);
+try {
+  fs.mkdirSync(USER_DATA_DIR, { recursive: true });
+  app.setPath('userData', USER_DATA_DIR);
+} catch {
+  /* 极少数只读环境：沿用 Electron 默认 userData */
+}
+const DATA_DIR = process.env.STARUP_DESKTOP_DATA_DIR
+  ? path.resolve(process.env.STARUP_DESKTOP_DATA_DIR)
+  : path.join(USER_DATA_DIR, 'data');
+const LOGS_DIR = path.join(USER_DATA_DIR, 'logs');
+const LOG_FILE = path.join(LOGS_DIR, 'main.log');
+const WINDOW_STATE_FILE = path.join(USER_DATA_DIR, 'window-state.json');
+
+// 调试端口仅用于开发/验收（配合 STARUP_DESKTOP_E2E），正式使用不会打开。
+if (IS_DEV && process.env.STARUP_DESKTOP_DEBUG_PORT) {
+  const debugPort = Number(process.env.STARUP_DESKTOP_DEBUG_PORT);
+  if (Number.isInteger(debugPort) && debugPort > 0 && debugPort < 65536) {
+    app.commandLine.appendSwitch('remote-debugging-port', String(debugPort));
+    app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
+  }
+}
+
+// ------------------------------------------------------------ 日志（控制台 + 用户数据目录 logs/main.log）
+let loggingReady = false;
+function setupLogging(): void {
+  if (loggingReady) return;
+  loggingReady = true;
+  try {
+    fs.mkdirSync(LOGS_DIR, { recursive: true });
+    // 启动时轮转超过 5MB 的旧日志，保留一份 main.log.1
+    try {
+      const stat = fs.statSync(LOG_FILE);
+      if (stat.size > 5 * 1024 * 1024) fs.renameSync(LOG_FILE, `${LOG_FILE}.1`);
+    } catch {
+      /* 文件不存在即首次启动 */
+    }
+  } catch {
+    /* 日志目录不可写时忽略文件日志 */
+  }
+  const levels = ['log', 'info', 'warn', 'error'] as const;
+  for (const level of levels) {
+    const original = console[level].bind(console);
+    (console as any)[level] = (...args: unknown[]) => {
+      original(...args);
+      try {
+        if (!loggingReady) return;
+        const line = `[${new Date().toISOString()}] [${level}] ${util.format(...args)}\n`;
+        fs.appendFileSync(LOG_FILE, line, 'utf8');
+      } catch {
+        /* 写日志失败不影响主流程 */
+      }
+    };
+  }
+}
+setupLogging();
+
+process.on('uncaughtException', (err) => {
+  try {
+    console.error('[desktop] uncaughtException:', err);
+  } catch {
+    /* ignore */
+  }
+});
+process.on('unhandledRejection', (reason) => {
+  try {
+    console.error('[desktop] unhandledRejection:', reason);
+  } catch {
+    /* ignore */
+  }
+});
+
+// ------------------------------------------------------------ 单实例
+const gotLock = IS_E2E || process.env.STARUP_DESKTOP_ALLOW_MULTI === '1' ? true : app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+}
+
+let mainWindow: BrowserWindow | null = null;
+let server: RunningWebServer | null = null;
+let desktopToken = '';
+let serverStarting = false;
+let serverStartError = '';
+let cleanedUp = false;
+let cleaningUp = false;
+
+function iconPath(): string | undefined {
+  const candidates = IS_DEV
+    ? [path.join(app.getAppPath(), 'build', 'icon.png'), path.join(app.getAppPath(), 'build', 'icon.ico')]
+    : [path.join(process.resourcesPath, 'icon.png'), path.join(process.resourcesPath, 'icon.ico')];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {
+      /* ignore */
+    }
+  }
+  return undefined;
+}
+
+// ------------------------------------------------------------ 窗口状态
+interface WindowState {
+  width: number;
+  height: number;
+  x?: number;
+  y?: number;
+  isMaximized?: boolean;
+}
+
+function intersectsAnyDisplay(bounds: Rectangle): boolean {
+  try {
+    return screen.getAllDisplays().some((d) => {
+      const w = d.workArea;
+      return (
+        bounds.x < w.x + w.width - 80 &&
+        bounds.x + bounds.width > w.x + 80 &&
+        bounds.y < w.y + w.height - 80 &&
+        bounds.y + bounds.height > w.y + 40
+      );
+    });
+  } catch {
+    return true;
+  }
+}
+
+function loadWindowState(): WindowState {
+  const fallback: WindowState = { width: 1380, height: 880 };
+  const sizeEnv = process.env.STARUP_DESKTOP_WINDOW_SIZE;
+  if (sizeEnv && /^\d{3,4}x\d{3,4}$/.test(sizeEnv)) {
+    const [w, h] = sizeEnv.split('x').map(Number);
+    return { width: Math.max(960, Math.min(4000, w)), height: Math.max(640, Math.min(3000, h)) };
+  }
+  if (IS_E2E) return fallback;
+  try {
+    if (!fs.existsSync(WINDOW_STATE_FILE)) return fallback;
+    const raw = JSON.parse(fs.readFileSync(WINDOW_STATE_FILE, 'utf8'));
+    const width = Math.max(960, Math.min(5000, Number(raw.width) || fallback.width));
+    const height = Math.max(640, Math.min(3500, Number(raw.height) || fallback.height));
+    const state: WindowState = { width, height, isMaximized: Boolean(raw.isMaximized) };
+    if (Number.isFinite(Number(raw.x)) && Number.isFinite(Number(raw.y))) {
+      const bounds = { x: Math.round(Number(raw.x)), y: Math.round(Number(raw.y)), width, height };
+      if (intersectsAnyDisplay(bounds)) {
+        state.x = bounds.x;
+        state.y = bounds.y;
+      }
+    }
+    return state;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveWindowState(): void {
+  if (IS_E2E || !mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    const bounds = mainWindow.getNormalBounds();
+    const state = {
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      isMaximized: mainWindow.isMaximized(),
+    };
+    fs.writeFileSync(WINDOW_STATE_FILE, JSON.stringify(state), 'utf8');
+  } catch {
+    /* ignore */
+  }
+}
+
+// ------------------------------------------------------------ 更新检查
+interface UpdateResult {
+  status: 'available' | 'up-to-date' | 'error';
+  currentVersion: string;
+  latestVersion?: string;
+  releaseUrl?: string;
+  releaseName?: string;
+  notes?: string;
+  error?: string;
+}
+
+function parseSemver(input: unknown): number[] | null {
+  if (typeof input !== 'string') return null;
+  const m = /^v?(\d{1,4})\.(\d{1,4})\.(\d{1,6})$/.exec(input.trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function compareSemver(a: number[], b: number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const diff = (a[i] || 0) - (b[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function messageBox(options: Electron.MessageBoxOptions): Promise<Electron.MessageBoxReturnValue> {
+  return mainWindow && !mainWindow.isDestroyed()
+    ? dialog.showMessageBox(mainWindow, options)
+    : dialog.showMessageBox(options);
+}
+
+async function openExternal(url: string): Promise<boolean> {
+  try {
+    const parsed = new URL(url);
+    if (!['https:', 'http:', 'mailto:'].includes(parsed.protocol)) return false;
+    await shell.openExternal(parsed.toString());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 检查 GitHub Releases 中是否有比当前更高的版本号（按数字逐段比较）。
+ * renderer 调用（showErrorDialog=false）：可用/最新由主进程弹原生提示，网络错误只返回 error 供页面 toast；
+ * 菜单调用（showErrorDialog=true）：错误也由主进程弹窗。silent=true 时不弹任何原生框。
+ */
+async function checkForUpdates(options: { silent?: boolean; showErrorDialog?: boolean } = {}): Promise<UpdateResult> {
+  const current = APP_VERSION;
+  const silent = Boolean(options.silent);
+  const showErrorDialog = Boolean(options.showErrorDialog);
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    let res: Response;
+    try {
+      res = await fetch(`${UPDATE_API_BASE}/repos/${UPDATE_REPO}/releases?per_page=30`, {
+        headers: {
+          'User-Agent': `StarUp/${current}`,
+          Accept: 'application/vnd.github+json',
+        },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!res.ok) throw new Error(`更新服务返回 HTTP ${res.status}`);
+    const payload: any = await res.json();
+    if (!Array.isArray(payload)) throw new Error('更新服务返回了无法识别的数据');
+
+    let best: { parsed: number[]; tag: string; release: any } | null = null;
+    for (const release of payload) {
+      if (!release || release.draft) continue;
+      const parsed = parseSemver(release.tag_name);
+      if (!parsed) continue;
+      if (!best || compareSemver(parsed, best.parsed) > 0) {
+        best = { parsed, tag: String(release.tag_name), release };
+      }
+    }
+    const currentParsed = parseSemver(current) || [0, 0, 0];
+    if (!best || compareSemver(best.parsed, currentParsed) <= 0) {
+      if (!silent) {
+        await messageBox({
+          type: 'info',
+          title: '检查更新',
+          message: '当前已是最新版本',
+          detail: `StarUp ${current} 已经是最新版本。`,
+          buttons: ['好的'],
+          defaultId: 0,
+          noLink: true,
+        });
+      }
+      return { status: 'up-to-date', currentVersion: current };
+    }
+
+    const latestVersion = best.parsed.join('.');
+    const htmlUrl = typeof best.release.html_url === 'string' ? best.release.html_url : '';
+    const releaseUrl = /^https:\/\/github\.com\//i.test(htmlUrl) ? htmlUrl : RELEASES_URL;
+    const releaseName = typeof best.release.name === 'string' && best.release.name.trim() ? best.release.name.trim() : `StarUp ${latestVersion}`;
+    const notes = typeof best.release.body === 'string' ? best.release.body.trim().slice(0, 1200) : '';
+    if (!silent) {
+      const pick = await messageBox({
+        type: 'info',
+        title: '发现新版本',
+        message: `StarUp ${latestVersion} 已发布`,
+        detail: `当前版本 ${current}，最新版本 ${latestVersion}。${notes ? `\n\n${notes}` : ''}`,
+        buttons: ['前往下载', '稍后'],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (pick.response === 0) await openExternal(releaseUrl);
+    }
+    return {
+      status: 'available',
+      currentVersion: current,
+      latestVersion,
+      releaseUrl,
+      releaseName,
+      notes,
+    };
+  } catch (err: any) {
+    const message =
+      err && err.name === 'AbortError'
+        ? '检查更新超时，请稍后重试'
+        : `检查更新失败：${err?.message || '网络不可用'}`;
+    console.warn('[desktop] checkForUpdates:', message);
+    if (showErrorDialog) {
+      dialog.showErrorBox('检查更新', `${message}\n\n当前版本：${current}`);
+    }
+    return { status: 'error', currentVersion: current, error: message };
+  }
+}
+
+async function showAbout(): Promise<void> {
+  await messageBox({
+    type: 'info',
+    title: `关于 ${APP_NAME}`,
+    message: `${APP_NAME} ${APP_VERSION}`,
+    detail: [
+      '面向全栈开发工程师的 AI 开发团队桌面控制台。',
+      '',
+      `系统：${process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : process.platform} ${process.arch}`,
+      `Electron ${process.versions.electron} · Chromium ${process.versions.chrome} · Node ${process.versions.node}`,
+      `数据目录：${DATA_DIR}`,
+      '',
+      '以同一份本地服务驱动，所有项目数据都保存在这台电脑上。',
+    ].join('\n'),
+    buttons: ['好的'],
+    defaultId: 0,
+    noLink: true,
+  });
+}
+
+// ------------------------------------------------------------ IPC 白名单（只服务主窗口同源页面）
+function isTrustedEvent(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
+  if (!server || !mainWindow || mainWindow.isDestroyed()) return false;
+  if (event.sender !== mainWindow.webContents) return false;
+  try {
+    const frameUrl = (event as any).senderFrame?.url || event.sender.getURL();
+    if (typeof frameUrl !== 'string' || !frameUrl) return false;
+    return new URL(frameUrl).origin === new URL(server.url).origin;
+  } catch {
+    return false;
+  }
+}
+
+function registerIpc(): void {
+  // 同步暴露只读版本信息给 preload（不包含令牌与路径）
+  ipcMain.on('desktop:sync-info', (event: IpcMainEvent) => {
+    event.returnValue = {
+      platform: process.platform,
+      arch: process.arch,
+      version: APP_VERSION,
+    };
+  });
+
+  ipcMain.handle('desktop:pick-directory', async (event, options: any) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    if (!mainWindow || mainWindow.isDestroyed()) return null;
+    const title =
+      options && typeof options.title === 'string' && options.title.trim()
+        ? options.title.trim().slice(0, 100)
+        : '选择项目目录';
+    let defaultPath: string | undefined;
+    if (options && typeof options.defaultPath === 'string' && path.isAbsolute(options.defaultPath)) {
+      try {
+        if (fs.statSync(options.defaultPath).isDirectory()) defaultPath = options.defaultPath;
+      } catch {
+        /* 无效默认路径则忽略 */
+      }
+    }
+    if (!defaultPath) {
+      try {
+        defaultPath = app.getPath('documents');
+      } catch {
+        /* ignore */
+      }
+    }
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title,
+      defaultPath,
+      buttonLabel: '选择此目录',
+      properties: ['openDirectory', 'createDirectory', 'promptToCreate'],
+    });
+    if (result.canceled || !result.filePaths.length) return null;
+    return result.filePaths[0];
+  });
+
+  const openDirectory = async (event: IpcMainInvokeEvent, dir: string): Promise<boolean> => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const error = await shell.openPath(dir);
+      if (error) {
+        console.warn('[desktop] shell.openPath 失败：', error);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      console.warn('[desktop] 打开目录失败：', err);
+      return false;
+    }
+  };
+
+  ipcMain.handle('desktop:open-data-dir', (event) => openDirectory(event, DATA_DIR));
+  ipcMain.handle('desktop:open-logs-dir', (event) => openDirectory(event, LOGS_DIR));
+
+  ipcMain.handle('desktop:check-for-updates', async (event, options: any) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    return checkForUpdates({ silent: Boolean(options && options.silent), showErrorDialog: false });
+  });
+}
+
+function sendCommand(command: string): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('desktop:command', command);
+}
+
+// ------------------------------------------------------------ 应用菜单
+function buildMenu(): void {
+  const isMac = process.platform === 'darwin';
+  const template: MenuItemConstructorOptions[] = [];
+  if (isMac) {
+    template.push({
+      label: APP_NAME,
+      submenu: [
+        { label: `关于 ${APP_NAME}`, click: () => void showAbout() },
+        { label: '检查更新…', click: () => void checkForUpdates({ silent: false, showErrorDialog: true }) },
+        { type: 'separator' },
+        { label: '设置…', accelerator: 'CmdOrCtrl+,', click: () => sendCommand('open-settings') },
+        { type: 'separator' },
+        { role: 'services', label: '服务' },
+        { type: 'separator' },
+        { role: 'hide', label: `隐藏 ${APP_NAME}` },
+        { role: 'hideOthers', label: '隐藏其他' },
+        { role: 'unhide', label: '全部显示' },
+        { type: 'separator' },
+        { role: 'quit', label: `退出 ${APP_NAME}` },
+      ],
+    });
+  }
+  template.push({
+    label: '文件',
+    submenu: [
+      { label: '新建对话', accelerator: 'CmdOrCtrl+N', click: () => sendCommand('new-chat') },
+      { label: '设置…', accelerator: isMac ? undefined : 'CmdOrCtrl+,', click: () => sendCommand('open-settings') },
+      { type: 'separator' },
+      ...(isMac
+        ? ([{ role: 'close', label: '关闭窗口' }] as MenuItemConstructorOptions[])
+        : ([{ role: 'quit', label: '退出 StarUp' }] as MenuItemConstructorOptions[])),
+    ],
+  });
+  template.push({
+    label: '编辑',
+    submenu: [
+      { role: 'undo', label: '撤销' },
+      { role: 'redo', label: '重做' },
+      { type: 'separator' },
+      { role: 'cut', label: '剪切' },
+      { role: 'copy', label: '复制' },
+      { role: 'paste', label: '粘贴' },
+      { role: 'selectAll', label: '全选' },
+    ],
+  });
+  const viewItems: MenuItemConstructorOptions[] = [
+    { role: 'reload', label: '重新载入' },
+    ...(IS_DEV ? ([{ role: 'toggleDevTools', label: '开发者工具' }] as MenuItemConstructorOptions[]) : []),
+    { type: 'separator' },
+    { role: 'resetZoom', label: '实际大小' },
+    { role: 'zoomIn', label: '放大' },
+    { role: 'zoomOut', label: '缩小' },
+    { type: 'separator' },
+    { role: 'togglefullscreen', label: '全屏' },
+  ];
+  template.push({ label: '视图', submenu: viewItems });
+  template.push({
+    label: '窗口',
+    submenu: [
+      { role: 'minimize', label: '最小化' },
+      ...(isMac ? ([{ role: 'zoom', label: '缩放' }, { role: 'front', label: '前置全部窗口' }] as MenuItemConstructorOptions[]) : []),
+    ],
+  });
+  template.push({
+    label: '帮助',
+    submenu: [
+      { label: '检查更新…', click: () => void checkForUpdates({ silent: false, showErrorDialog: true }) },
+      { label: '打开数据目录', click: () => void (fs.mkdirSync(DATA_DIR, { recursive: true }), shell.openPath(DATA_DIR)) },
+      { label: '打开日志目录', click: () => void (fs.mkdirSync(LOGS_DIR, { recursive: true }), shell.openPath(LOGS_DIR)) },
+      { type: 'separator' },
+      { label: '项目主页', click: () => void openExternal(`https://github.com/${UPDATE_REPO}`) },
+      ...(!isMac ? ([{ type: 'separator' }, { label: `关于 ${APP_NAME}`, click: () => void showAbout() }] as MenuItemConstructorOptions[]) : []),
+    ],
+  });
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// ------------------------------------------------------------ 加载页（服务启动期间）
+function loadingPage(): string {
+  const html = [
+    '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">',
+    '<meta name="color-scheme" content="dark"><title>StarUp</title>',
+    '<style>',
+    'html,body{height:100%;margin:0;background:#0b0d13;color:#e8ecf4;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;}',
+    '.wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;}',
+    '.mark{width:64px;height:64px;border-radius:18px;background:linear-gradient(135deg,#4678ee,#7c5cf5);display:flex;align-items:center;justify-content:center;box-shadow:0 16px 48px rgba(70,120,238,.35);}',
+    '.mark svg{width:38px;height:38px;}',
+    '.title{font-size:22px;font-weight:700;letter-spacing:.02em;}',
+    '.sub{font-size:13px;color:#8f9bb3;display:flex;align-items:center;gap:10px;}',
+    '.spinner{width:14px;height:14px;border-radius:50%;border:2px solid rgba(143,155,179,.28);border-top-color:#7ea2ff;animation:spin .8s linear infinite;}',
+    '@keyframes spin{to{transform:rotate(360deg)}}',
+    '</style></head><body><div class="wrap">',
+    '<div class="mark"><svg viewBox="0 0 32 32" fill="none"><path d="M16 4l3.1 8.9L28 16l-8.9 3.1L16 28l-3.1-8.9L4 16l8.9-3.1z" fill="white"/></svg></div>',
+    '<div class="title">StarUp</div>',
+    '<div class="sub"><span class="spinner"></span><span>正在启动本地工作台…</span></div>',
+    `</div></body></html>`,
+  ].join('');
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
+
+// ------------------------------------------------------------ 会话安全策略
+function configureSession(): void {
+  const ses = session.defaultSession;
+  const appOrigin = () => {
+    try {
+      return server ? new URL(server.url).origin : '';
+    } catch {
+      return '';
+    }
+  };
+  const trusted = (url: string | undefined): boolean => {
+    if (!url) return false;
+    try {
+      return new URL(url).origin === appOrigin();
+    } catch {
+      return false;
+    }
+  };
+  const allowedPermissions = new Set(['media', 'notifications', 'clipboard-sanitized-write', 'fullscreen']);
+  ses.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    const origin = (details as any)?.requestingUrl || (details as any)?.securityOrigin || '';
+    callback(Boolean(appOrigin()) && trusted(origin) && allowedPermissions.has(permission));
+  });
+  ses.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
+    return Boolean(appOrigin()) && trusted(requestingOrigin) && allowedPermissions.has(permission);
+  });
+  ses.webRequest.onHeadersReceived((details, callback) => {
+    const headers = details.responseHeaders || {};
+    const isApp = Boolean(server) && details.url.startsWith(`${server!.url}/`);
+    const hasCsp = Object.keys(headers).some((k) => k.toLowerCase() === 'content-security-policy');
+    if (isApp && !hasCsp) {
+      headers['Content-Security-Policy'] = [
+        [
+          "default-src 'self'",
+          "script-src 'self'",
+          "style-src 'self' 'unsafe-inline'",
+          "img-src 'self' data: blob: https:",
+          "media-src 'self' blob: data:",
+          "font-src 'self' data:",
+          "connect-src 'self'",
+          "worker-src 'self' blob:",
+          "frame-src 'none'",
+          "object-src 'none'",
+          "base-uri 'self'",
+          "form-action 'self'",
+        ].join('; '),
+      ];
+    }
+    callback({ responseHeaders: headers });
+  });
+}
+
+// ------------------------------------------------------------ 主窗口
+function createWindow(): BrowserWindow {
+  const state = loadWindowState();
+  const win = new BrowserWindow({
+    width: state.width,
+    height: state.height,
+    ...(state.x !== undefined && state.y !== undefined ? { x: state.x, y: state.y } : {}),
+    minWidth: 960,
+    minHeight: 640,
+    show: false,
+    title: APP_NAME,
+    backgroundColor: '#0b0d13',
+    icon: iconPath(),
+    autoHideMenuBar: process.platform !== 'darwin',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 16 } : undefined,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      spellcheck: false,
+      webviewTag: false,
+      devTools: IS_DEV || process.env.STARUP_DESKTOP_E2E === '1',
+    },
+  });
+  mainWindow = win;
+  win.once('ready-to-show', () => {
+    if (!win.isDestroyed()) {
+      win.show();
+      if (state.isMaximized) win.maximize();
+    }
+  });
+  win.on('close', () => saveWindowState());
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+  win.on('unresponsive', () => console.warn('[desktop] 窗口无响应'));
+  win.webContents.on('render-process-gone', (_e, details) => {
+    console.error('[desktop] 渲染进程退出：', details.reason, details.exitCode);
+    if (details.reason !== 'clean-exit' && !cleanedUp) {
+      dialog.showErrorBox('StarUp 页面异常退出', `页面进程意外退出（${details.reason}）。\n请重新启动 StarUp；如反复出现，请查看日志：\n${LOGS_DIR}`);
+    }
+  });
+  win.webContents.on('will-attach-webview', (event) => event.preventDefault());
+  win.webContents.on('will-navigate', (event, url) => {
+    if (server) {
+      try {
+        if (new URL(url).origin === new URL(server.url).origin) return;
+      } catch {
+        /* fallthrough */
+      }
+    }
+    event.preventDefault();
+    if (/^https?:\/\//i.test(url) || url.startsWith('mailto:')) void openExternal(url);
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (server) {
+      try {
+        if (new URL(url).origin === new URL(server.url).origin) {
+          void win.loadURL(url);
+          return { action: 'deny' };
+        }
+      } catch {
+        /* fallthrough */
+      }
+    }
+    if (/^https?:\/\//i.test(url) || url.startsWith('mailto:')) void openExternal(url);
+    return { action: 'deny' };
+  });
+  if (!IS_DEV && process.env.STARUP_DESKTOP_E2E !== '1') {
+    win.webContents.on('before-input-event', (event, input) => {
+      const key = (input.key || '').toLowerCase();
+      const block =
+        key === 'f12' ||
+        ((input.control || input.meta) && input.shift && (key === 'i' || key === 'j' || key === 'c')) ||
+        (input.control && key === 'u');
+      if (block) event.preventDefault();
+    });
+  }
+  return win;
+}
+
+// ------------------------------------------------------------ 启动与退出
+async function boot(): Promise<void> {
+  await app.whenReady();
+  if (!gotLock) return;
+  if (process.platform === 'darwin') {
+    try {
+      app.setAboutPanelOptions({
+        applicationName: APP_NAME,
+        applicationVersion: APP_VERSION,
+        version: APP_VERSION,
+        copyright: '本地优先的 AI 开发团队控制台',
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+  desktopToken = crypto.randomBytes(32).toString('hex');
+  let win: BrowserWindow;
+  try {
+    win = createWindow();
+  } catch (err) {
+    console.error('[desktop] 创建窗口失败：', err);
+    dialog.showErrorBox('StarUp 启动失败', `无法创建应用窗口。\n${(err as Error)?.message || err}`);
+    app.quit();
+    return;
+  }
+  registerIpc();
+  configureSession();
+  buildMenu();
+  try {
+    await win.loadURL(loadingPage());
+  } catch {
+    /* 加载页失败不阻断启动 */
+  }
+  if (!win.isVisible()) win.show();
+
+  serverStarting = true;
+  try {
+    server = await startWebServer({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir: DATA_DIR,
+      version: APP_VERSION,
+      authToken: desktopToken,
+      desktop: true,
+    });
+    serverStarting = false;
+    console.log(`[desktop] StarUp ${APP_VERSION} 本地服务已启动：${server.url}（数据目录：${DATA_DIR}）`);
+  } catch (err: any) {
+    serverStarting = false;
+    serverStartError = err?.message || String(err);
+    console.error('[desktop] 本地服务启动失败：', err);
+    dialog.showErrorBox(
+      'StarUp 启动失败',
+      `本地工作台服务未能启动：${serverStartError}\n\n数据目录：${DATA_DIR}\n日志目录：${LOGS_DIR}`
+    );
+    app.quit();
+    return;
+  }
+
+  // 用一次性入口令牌导航；后端校验后写入 HttpOnly Cookie 并 302 去掉地址栏中的令牌。
+  const bootUrl = `${server.url}/?desktop_token=${encodeURIComponent(desktopToken)}`;
+  try {
+    await win.loadURL(bootUrl);
+  } catch (err: any) {
+    // 主动取消的导航（如同时发起下一次 loadURL）可忽略；其他错误记录并展示日志入口。
+    console.warn('[desktop] 加载工作台失败：', err?.message || err);
+    if (!win.isDestroyed()) {
+      await messageBox({ type: 'error', title: 'StarUp', message: '加载工作台页面失败', detail: `请查看日志：${LOGS_DIR}\n${err?.message || ''}`, buttons: ['好的'], noLink: true });
+    }
+  }
+}
+
+async function cleanup(): Promise<void> {
+  if (cleanedUp || cleaningUp) return;
+  cleaningUp = true;
+  const current = server;
+  try {
+    if (current) {
+      await Promise.race([current.close(), new Promise<void>((r) => setTimeout(r, 5000))]);
+    }
+  } catch (err) {
+    console.warn('[desktop] 关闭本地服务时出错：', err);
+  }
+  cleanedUp = true;
+  cleaningUp = false;
+}
+
+if (gotLock) {
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+  });
+
+  app.on('before-quit', (event) => {
+    if (!server || cleanedUp) return;
+    event.preventDefault();
+    if (cleaningUp) return;
+    console.log('[desktop] 正在关闭…');
+    void cleanup().finally(() => {
+      app.quit();
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+
+  app.on('activate', () => {
+    if (server && (!mainWindow || mainWindow.isDestroyed())) {
+      const win = createWindow();
+      void win.loadURL(`${server.url}/`);
+    }
+  });
+
+  app
+    .whenReady()
+    .then(() => boot())
+    .catch((err) => {
+      console.error('[desktop] 启动异常：', err);
+      try {
+        dialog.showErrorBox('StarUp 启动失败', `${err?.message || err}\n\n日志目录：${LOGS_DIR}`);
+      } catch {
+        /* ignore */
+      }
+      app.quit();
+    });
+}
+
+export { checkForUpdates, parseSemver, compareSemver };

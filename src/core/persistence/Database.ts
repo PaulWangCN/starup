@@ -4,7 +4,7 @@
  * 支持自我恢复和 KAIROS 模式
  */
 
-import Database from 'better-sqlite3';
+import Database, { type SqliteDatabase } from './sqlite';
 import * as path from 'path';
 import { logger, safeStringify } from '../../utils/Logger';
 
@@ -77,7 +77,7 @@ export interface SkillExecutionMetrics {
 }
 
 export class StarUpDatabase {
-  private db: Database.Database | null = null;
+  private db: SqliteDatabase | null = null;
   private dbPath: string;
 
   constructor(dbPath?: string) {

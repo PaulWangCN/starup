@@ -32,6 +32,7 @@ import { useProviders } from '../hooks/useProviders';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
 import { relativeTime } from '../lib/format';
+import { DESKTOP_NEW_CHAT_EVENT, consumePendingNewChat, isDesktop } from '../lib/desktop';
 import { navigate } from '../router';
 
 interface SessionGroup {
@@ -47,6 +48,7 @@ interface SessionGroup {
 export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const toast = useToast();
   const providers = useProviders();
+  const desktop = isDesktop();
 
   const [sessions, setSessions] = useState<Session[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -282,10 +284,22 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     });
   };
 
-  const openCreate = () => {
+  const openCreate = useCallback(() => {
     void refreshAgents();
     setCreateOpen(true);
-  };
+  }, [refreshAgents]);
+
+  // 桌面端外部“新建对话”入口（首启引导结束、原生菜单命令）：
+  // 挂载时消费会话级标记；同页命令通过 window 事件到达（hash 未变化不会重新挂载）。
+  useEffect(() => {
+    const handleExternalNewChat = () => {
+      consumePendingNewChat();
+      openCreate();
+    };
+    if (consumePendingNewChat()) openCreate();
+    window.addEventListener(DESKTOP_NEW_CHAT_EVENT, handleExternalNewChat);
+    return () => window.removeEventListener(DESKTOP_NEW_CHAT_EVENT, handleExternalNewChat);
+  }, [openCreate]);
 
   const handleCreated = (session: Session) => {
     setSessions((prev) => [session, ...prev.filter((s) => s.id !== session.id)]);
@@ -906,6 +920,17 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                 <span>Enter 发送 · Shift+Enter 换行</span>
               </div>
             </div>
+            {desktop && providers.data && providers.data.providers.length === 0 && (
+              <div className="chat-empty-model-hint" role="status">
+                <span className="chat-empty-model-icon" aria-hidden="true">
+                  <Sparkles size={14} />
+                </span>
+                <span>尚未连接模型，配置后即可开始对话</span>
+                <Button variant="secondary" size="sm" onClick={() => navigate('/models')}>
+                  去配置
+                </Button>
+              </div>
+            )}
             {listError && (
               <div className="chat-empty-error">
                 <ErrorBanner message={listError} onRetry={() => void refreshSessions()} />

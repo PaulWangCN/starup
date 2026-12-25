@@ -1,17 +1,14 @@
 #!/usr/bin/env node
 /**
- * StarUp 2.4 Web 控制台入口：node dist/web/cli.js
+ * StarUp Web 控制台入口：node dist/web/cli.js
  * 运维环境变量：STARUP_WEB_PORT / PORT（默认 3200）、STARUP_WEB_HOST（默认 127.0.0.1）、STARUP_DATA_DIR
  * 命令行：--port <n>、--host <addr>、--data-dir <dir>
  * 模型/Agent/看板配置全部保存在 SQLite（<data-dir>/web.db），不读取 .env。
+ * 服务的创建与关闭逻辑位于 ./server.ts，命令行入口只负责参数解析、日志与进程信号。
  */
 import * as path from 'path';
 import * as fs from 'fs';
-import * as http from 'http';
-import { WebStore } from './store';
-import { McpManager } from './mcp';
-import { WebRunner } from './runner';
-import { createWebApp } from './app';
+import { startWebServer, RunningWebServer } from './server';
 
 function readArg(argv: string[], name: string): string | undefined {
   const eq = argv.find((a) => a.startsWith(`--${name}=`));
@@ -45,60 +42,26 @@ async function main(): Promise<void> {
   );
   if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
 
-  const store = new WebStore(dataDir);
-  let broadcastRef: (entity: string, id?: string) => void = () => undefined;
-  const mcp = new McpManager(store, (serverId) => {
-    try {
-      broadcastRef('mcp', serverId);
-    } catch {
-      /* ignore */
-    }
-  });
-  const runner = new WebRunner(store, mcp, (entity, id) => {
-    try {
-      broadcastRef(entity, id);
-    } catch {
-      /* ignore */
-    }
-  });
-  const { app, broadcast, closeSse } = createWebApp(store, mcp, runner, {
-    version: readVersion(),
-  });
-  broadcastRef = broadcast;
-
-  const server = http.createServer(app);
-  // SSE 长连接：禁用超时，心跳由各自通道维护
-  server.requestTimeout = 0;
-  server.headersTimeout = 60000;
-  server.keepAliveTimeout = 65000;
-
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, host, () => {
-      server.removeListener('error', reject);
-      resolve();
-    });
-  }).catch((err: any) => {
+  let started: RunningWebServer;
+  try {
+    started = await startWebServer({ port, host, dataDir, version: readVersion() });
+  } catch (err: any) {
     if (err && err.code === 'EADDRINUSE') {
       console.error(`端口 ${port} 已被占用。请先关闭占用该端口的进程，或用 --port 指定其他端口。`);
     } else {
       console.error('启动 Web 服务失败：', err?.message || err);
     }
-    store.close();
     process.exitCode = 1;
     throw err;
-  });
+  }
 
   const shownHost = host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host;
   console.log('');
   console.log(`  StarUp ${readVersion()} Console`);
-  console.log(`  ➜ 本地访问:  http://${shownHost}:${port}`);
+  console.log(`  ➜ 本地访问:  http://${shownHost}:${started.port}`);
   console.log(`  ➜ 数据目录:  ${dataDir}`);
   console.log(`  ➜ 版本:      v${readVersion()}`);
   console.log('');
-
-  // 后台恢复自动启动的 MCP（不阻塞 HTTP 就绪）
-  mcp.init().catch((e) => console.warn('[starup] MCP 自动启动失败：', (e as Error)?.message || e));
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
@@ -114,28 +77,7 @@ async function main(): Promise<void> {
     }, 6000);
     force.unref?.();
     try {
-      closeSse();
-    } catch {
-      /* ignore */
-    }
-    try {
-      server.close();
-      (server as any).closeAllConnections?.();
-    } catch {
-      /* ignore */
-    }
-    try {
-      await Promise.race([runner.shutdown(), new Promise((r) => setTimeout(r, 4000))]);
-    } catch {
-      /* ignore */
-    }
-    try {
-      await Promise.race([mcp.shutdown(), new Promise((r) => setTimeout(r, 3000))]);
-    } catch {
-      /* ignore */
-    }
-    try {
-      store.close();
+      await started.close();
     } catch {
       /* ignore */
     }

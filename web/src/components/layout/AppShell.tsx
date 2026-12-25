@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Bot,
   Brain,
@@ -23,6 +23,7 @@ import { useTheme } from '../../hooks/useTheme';
 import { cx } from '../../lib/cx';
 import { api } from '../../api';
 import { useInvalidate } from '../../lib/events';
+import { getDesktopBridge, markPendingNewChat, requestNewChat } from '../../lib/desktop';
 
 interface NavItem {
   name: RouteName;
@@ -58,6 +59,9 @@ export function AppShell({ routeName, children }: AppShellProps) {
   const { theme, toggleTheme } = useTheme();
   const [inboxCount, setInboxCount] = useState(0);
   const [version, setVersion] = useState('');
+  const desktop = getDesktopBridge() !== null;
+  const routeRef = useRef(routeName);
+  routeRef.current = routeName;
 
   const loadInbox = async () => {
     try {
@@ -84,6 +88,40 @@ export function AppShell({ routeName, children }: AppShellProps) {
 
   useInvalidate(['inbox', 'tasks', 'workflow', 'approvals'], () => void loadInbox());
 
+  // 桌面端原生菜单 / 托盘命令：订阅一次，卸载时取消订阅
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    let unsubscribe: (() => void) | undefined;
+    try {
+      unsubscribe = bridge.onCommand((command) => {
+        if (command === 'open-settings') navigate('/settings');
+        else if (command === 'open-inbox') navigate('/inbox');
+        else if (command === 'open-models') navigate('/models');
+        else if (command === 'new-chat') {
+          if (routeRef.current === 'chat') {
+            // 已在对话页：hash 不会变化，直接通知已挂载的 ChatPage 打开新建弹窗
+            requestNewChat();
+          } else {
+            // 其它页面：写入标记再跳转，ChatPage 挂载时消费标记
+            markPendingNewChat();
+            navigate('/chat');
+          }
+        }
+      });
+    } catch {
+      /* preload 订阅失败时不影响主界面使用 */
+    }
+    return () => {
+      if (typeof unsubscribe !== 'function') return;
+      try {
+        unsubscribe();
+      } catch {
+        /* 忽略卸载阶段的桥异常 */
+      }
+    };
+  }, []);
+
   return (
     <div className="app-shell">
       <aside className="app-sidebar" aria-label="主导航">
@@ -93,7 +131,7 @@ export function AppShell({ routeName, children }: AppShellProps) {
           </span>
           <span className="brand-text">
             <span className="brand-name">StarUp</span>
-            <span className="brand-sub">{version ? `v${version} · CONSOLE` : 'CONSOLE'}</span>
+            <span className="brand-sub">{version ? `v${version} · ${desktop ? 'DESKTOP' : 'CONSOLE'}` : desktop ? 'DESKTOP' : 'CONSOLE'}</span>
           </span>
         </button>
 

@@ -1,0 +1,154 @@
+name: Release Desktop
+
+# 两种触发方式：
+# 1. 推送版本标签（v26.12.1）——校验标签与 package.json 一致后打包并发布；
+# 2. 手动运行（workflow_dispatch）——按 {年份}.{月份}.{构建次数} 规则自动计算本次版本，
+#    提交版本号、打标签、推送，再构建 Windows / macOS 安装包并创建 GitHub Release。
+on:
+  push:
+    tags:
+      - "v[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: 准备版本
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: 计算或校验本次发布版本
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            node scripts/version.cjs --ci-apply
+            VERSION="$(node -p "require('./package.json').version")"
+            TAG="v$VERSION"
+            if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+              echo "标签 $TAG 已存在，请检查版本规则脚本或仓库标签" >&2
+              exit 1
+            fi
+            git add package.json package-lock.json
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(release): $TAG"
+            fi
+            git tag "$TAG"
+            git push origin "HEAD:$REF_NAME" "$TAG"
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          else
+            TAG="$REF_NAME"
+            VERSION="$TAG"
+            VERSION="${VERSION#v}"
+            PKG_VERSION="$(node -p "require('./package.json').version")"
+            if [ "$TAG" != "v$PKG_VERSION" ]; then
+              echo "标签 $TAG 与 package.json 版本 $PKG_VERSION 不一致。请先运行 npm run version:apply 并提交，再推送对应标签。" >&2
+              exit 1
+            fi
+            node scripts/version.cjs --check
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: 打包 ${{ matrix.label }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: win
+            label: Windows x64
+          - os: macos-latest
+            platform: mac
+            label: macOS x64 + arm64
+    runs-on: ${{ matrix.os }}
+    env:
+      # 未配置签名证书时生成未签名产物；正式发布可在仓库 Secrets 配置签名后移除此开关并启用签名/公证。
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 校验版本号规则
+        run: npm run version:check
+
+      - name: 编译后端、桌面主进程与前端
+        run: |
+          npm run build
+          npm run build:desktop
+          npm run web:build
+
+      - name: 打包桌面端
+        run: npx electron-builder --${{ matrix.platform }} --config electron-builder.yml --publish never
+
+      - name: 上传安装包
+        uses: actions/upload-artifact@v4
+        with:
+          name: starup-${{ matrix.platform }}-${{ needs.prepare.outputs.version }}
+          if-no-files-found: error
+          path: |
+            release/*.exe
+            release/*.blockmap
+            release/*.zip
+            release/*.dmg
+            release/latest*.yml
+
+  publish:
+    name: 创建 GitHub Release
+    needs:
+      - prepare
+      - build
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载全部构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: 发布
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: StarUp ${{ needs.prepare.outputs.version }}
+          generate_release_notes: true
+          files: artifacts/*
+          fail_on_unmatched_files: true

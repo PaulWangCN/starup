@@ -48,6 +48,7 @@ import type {
   Session,
   SessionContextView,
   SettingsInfo,
+  SetupState,
   Skill,
   SkillScope,
   StopResponse,
@@ -255,6 +256,11 @@ export const api = {
   health: () => request<HealthInfo>('GET', '/health'),
   sessionEventsUrl: (id: string, after: number) => `${BASE}/sessions/${enc(id)}/events?after=${after}`,
   globalEventsUrl: () => `${BASE}/events`,
+
+  // ---------- 桌面端首次启动引导 ----------
+  getSetup: () => request<SetupState>('GET', '/setup'),
+  /** 标记引导完成（完成最后一步或“稍后设置”时调用）；是否 skipped 由后端按配置状态判定。 */
+  completeSetup: () => request<SetupState>('POST', '/setup/complete'),
 
   // ---------- 模型配置 ----------
   getProviders: () => request<ProvidersResponse>('GET', '/providers'),

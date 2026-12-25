@@ -1715,3 +1715,11 @@ export interface ScheduleMeta {
   timezone: string;
   autoPauseAfter: number;
 }
+
+/** 桌面端首次启动引导状态（GET /api/setup、POST /api/setup/complete）。 */
+export interface SetupState {
+  completed: boolean;
+  hasProvider: boolean;
+  hasWorkspace: boolean;
+  skipped: boolean;
+}

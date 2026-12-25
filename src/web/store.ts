@@ -1,4 +1,4 @@
-import Database from 'better-sqlite3';
+import Database, { type SqliteDatabase, type SqliteStatement } from '../core/persistence/sqlite';
 import * as fs from 'fs';
 import * as path from 'path';
 import { v4 as uuid } from 'uuid';
@@ -136,8 +136,8 @@ function parseJson<T>(raw: unknown, fallback: T): T {
 export class WebStore {
   readonly dataDir: string;
   readonly dbPath: string;
-  private db: Database.Database;
-  private stmtCache = new Map<string, Database.Statement>();
+  private db: SqliteDatabase;
+  private stmtCache = new Map<string, SqliteStatement>();
   private static readonly STMT_CACHE_LIMIT = 512;
 
   constructor(dataDir: string) {
@@ -172,7 +172,7 @@ export class WebStore {
    * better-sqlite3 的每次 prepare 都要重新解析与编译 SQL。按 SQL 文本复用 Statement，
    * 动态 `IN (?,?,?)` 的有限形态也由有界 LRU 兜底，避免缓存无界增长。
    */
-  private stmt(sql: string): Database.Statement {
+  private stmt(sql: string): SqliteStatement {
     const cached = this.stmtCache.get(sql);
     if (cached) {
       this.stmtCache.delete(sql);

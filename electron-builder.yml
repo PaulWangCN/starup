@@ -1,0 +1,108 @@
+# StarUp 桌面端打包配置（electron-builder）
+# 版本号唯一来源是 package.json（规则 {两位年份}.{月份}.{本月构建次数}，由 scripts/version.cjs 维护）。
+appId: com.starup.desktop
+productName: StarUp
+copyright: Copyright © 2026 StarUp
+
+directories:
+  output: release
+  buildResources: build
+
+# 只把运行期需要的文件放进安装包；数据库使用 Node / Electron 内置的 node:sqlite，无需重编译原生模块。
+files:
+  - dist/**/*
+  - web/dist/**/*
+  - package.json
+  - "!**/*.map"
+  - "!**/__tests__/**"
+
+# 窗口图标与后续可能的托盘图标放在 resources 下，运行期由 process.resourcesPath 读取。
+extraResources:
+  - from: build/icon.png
+    to: icon.png
+
+asar: true
+npmRebuild: false
+nodeGypRebuild: false
+buildDependenciesFromSource: false
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: zip
+      arch:
+        - x64
+  artifactName: StarUp-${version}-win-${arch}.${ext}
+  requestedExecutionLevel: asInvoker
+  # 发布前可替换为代码签名证书的 subjectName / publisherName；未配置时 Windows SmartScreen 可能提示未知发布者。
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: StarUp
+  uninstallDisplayName: StarUp
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  artifactName: StarUp-${version}-win-${arch}-setup.${ext}
+  # 安装界面中英文双语（简体中文优先）
+  installerLanguages:
+    - zh_CN
+    - en_US
+  language: 2052
+
+mac:
+  icon: build/icon.icns
+  category: public.app-category.developer-tools
+  target:
+    - target: dmg
+      arch:
+        - x64
+        - arm64
+    - target: zip
+      arch:
+        - x64
+        - arm64
+  artifactName: StarUp-${version}-mac-${arch}.${ext}
+  minimumSystemVersion: "12.0"
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    NSMicrophoneUsageDescription: StarUp 需要使用麦克风，以便在对话中录制语音并转写为文字。
+    NSCameraUsageDescription: StarUp 仅在您主动拍摄或上传图片时使用摄像头。
+    LSApplicationCategoryType: public.app-category.developer-tools
+    NSHumanReadableCopyright: Copyright © 2026 StarUp
+  # 正式发布请通过 CSC_LINK / CSC_KEY_PASSWORD 提供 Developer ID Application 证书，并配置 APPLE_ID、
+  # APPLE_APP_SPECIFIC_PASSWORD、APPLE_TEAM_ID 进行公证；未配置时构建产物未签名，首次打开需在
+  # “系统设置 → 隐私与安全性”中允许，或由 CI 使用 ad-hoc 签名。
+
+dmg:
+  sign: false
+  artifactName: StarUp-${version}-mac-${arch}.${ext}
+  title: StarUp ${version}
+  icon: build/icon.icns
+  backgroundColor: "#0b0d13"
+  iconSize: 96
+  window:
+    width: 620
+    height: 400
+  contents:
+    - x: 172
+      y: 196
+      type: file
+    - x: 448
+      y: 196
+      type: link
+      path: /Applications
+  # DMG 的简体中文卷标与许可文件由 scripts 维持最小化；无需额外配置。

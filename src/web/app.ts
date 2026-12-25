@@ -4,7 +4,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { randomUUID } from 'crypto';
+import { randomUUID, timingSafeEqual } from 'crypto';
 import { WebStore } from './store';
 import { BadRequestError, ConflictError, HttpError, NotFoundError } from './types';
 import {
@@ -88,6 +88,14 @@ export interface WebAppOptions {
   orchestrator?: WorkflowOrchestrator;
   /** 注入「在文件夹显示」的系统打开函数（自动化测试用；默认调用系统资源管理器）。 */
   revealOpener?: FolderOpener;
+  /**
+   * 桌面端本机令牌。设置后所有请求（含静态资源、/api 与 SSE）都必须携带
+   * X-StarUp-Desktop-Token 请求头，防止本机其他程序或网页直接调用桌面端接口。
+   * 浏览器 Web 模式不设置，保持原有行为。
+   */
+  authToken?: string;
+  /** 桌面端模式：启用首次启动引导状态（/api/setup）与桌面端专用行为。 */
+  desktop?: boolean;
 }
 
 interface GlobalClient {
@@ -204,6 +212,65 @@ export function createWebApp(
 
   // ------------------------------------------------------------ 通用中间件
   app.disable('x-powered-by');
+  app.use((req: any, res: any, next: any) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+
+  // 桌面端只监听 127.0.0.1，并额外要求本机令牌；令牌只保存在 Electron 主进程与预加载层，
+  // 不进入页面脚本。浏览器首次导航带 ?desktop_token=<一次性入口>，校验后换成 HttpOnly +
+  // SameSite=Strict 的会话 Cookie 并 302 去掉地址栏里的令牌；此后页面脚本的 fetch / EventSource /
+  // 静态资源都由浏览器自动携带 Cookie，无需也不应把令牌暴露给渲染层。API 调用方也可直接带
+  // X-StarUp-Desktop-Token 请求头。检查必须在 express.json 之前，未授权请求不会进入任何业务路由。
+  if (opts.authToken) {
+    const expected = Buffer.from(String(opts.authToken), 'utf8');
+    const cookieName = 'starup_desktop_session';
+    const safeEqual = (value: unknown): boolean => {
+      const provided = Buffer.from(typeof value === 'string' ? value : '', 'utf8');
+      return provided.length === expected.length && provided.length > 0 && timingSafeEqual(provided, expected);
+    };
+    const readCookie = (header: unknown, name: string): string => {
+      if (typeof header !== 'string') return '';
+      for (const part of header.split(';')) {
+        const idx = part.indexOf('=');
+        if (idx < 0) continue;
+        if (part.slice(0, idx).trim() !== name) continue;
+        try {
+          return decodeURIComponent(part.slice(idx + 1).trim());
+        } catch {
+          return '';
+        }
+      }
+      return '';
+    };
+    app.use((req: any, res: any, next: any) => {
+      const raw = req.get('x-starup-desktop-token');
+      const cookieToken = readCookie(req.headers.cookie, cookieName);
+      const queryToken = req.method === 'GET' ? req.query.desktop_token : undefined;
+      let authorized = safeEqual(raw) || (!raw && safeEqual(cookieToken));
+      if (!authorized && typeof queryToken === 'string' && safeEqual(queryToken)) {
+        // 首次页面导航：用查询参数换取 HttpOnly 会话 Cookie，随后重定向到不带令牌的同一地址。
+        res.setHeader(
+          'Set-Cookie',
+          `${cookieName}=${encodeURIComponent(queryToken)}; Path=/; HttpOnly; SameSite=Strict`
+        );
+        authorized = true;
+      }
+      if (!authorized) return res.status(401).json({ error: '未授权的本机请求' });
+      if (req.method === 'GET' && typeof queryToken === 'string') {
+        try {
+          const clean = new URL(req.originalUrl, 'http://127.0.0.1');
+          clean.searchParams.delete('desktop_token');
+          return res.redirect(302, `${clean.pathname}${clean.search}`);
+        } catch {
+          return res.redirect(302, '/');
+        }
+      }
+      next();
+    });
+  }
   // 单张对话图片上限 8MiB，data URL 约 10.7MiB；与文本请求共用 20mb 上限。
   app.use('/api', express.json({ limit: '20mb' }));
 
@@ -231,6 +298,34 @@ export function createWebApp(
       webDbPath: path.join(store.dataDir, 'web.db'),
     });
   });
+
+  // ------------------------------------------------------------ 桌面端首次启动引导
+  const setupStatus = () => {
+    const completed = opts.desktop ? Boolean(store.getSetting('desktop_setup_completed')) : true;
+    const hasProvider = store.listProviderRecords().length > 0;
+    const hasWorkspace = store.listWorkspaceRows().length > 0;
+    const skipped = opts.desktop ? store.getSetting('desktop_setup_skipped') === '1' : false;
+    return { completed, hasProvider, hasWorkspace, skipped };
+  };
+
+  app.get('/api/setup', (req: any, res: any) => {
+    res.json(setupStatus());
+  });
+
+  app.post(
+    '/api/setup/complete',
+    h((req: any, res: any) => {
+      if (opts.desktop) {
+        // 完成/跳过引导时确保默认工作区可用，首次进入对话页即可直接创建会话。
+        ensureDefaultWorkspace(store);
+        const hasProvider = store.listProviderRecords().length > 0;
+        store.setSetting('desktop_setup_skipped', hasProvider ? '0' : '1');
+        store.setSetting('desktop_setup_completed', String(Date.now()));
+        broadcast('setup');
+      }
+      res.json(setupStatus());
+    })
+  );
 
   app.get('/api/events', (req: any, res: any) => {
     res.status(200);

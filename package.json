@@ -1,10 +1,15 @@
 {
   "name": "starup",
-  "version": "5.1.0",
-  "description": "StarUp 5.1 — 面向全栈开发工程师的 AI 开发团队控制台：低延迟读路径与按需加载的 Web 前端、持久化定时任务与自动化调度（一次性 / 固定间隔 / 5 字段 Cron、看板任务或新对话、立即运行、运行历史、连续失败自动暂停与计划自动批准）、结构化提问与回答后原地继续、Diff 行内批注回传、本地代码图谱索引、仓库地图注入、符号检索与引用追踪、后台索引线程与批量入库、对话即开发、计划确认与只读验证、步骤级模型覆盖与只读子代理委派、任务成本 / Token / 时长预算护栏、辅助模型独立绑定、成本归因分析与脱敏导出、浏览器验收证据、夜航无人值守守卫、自动检查点与回滚、收件箱验收、夜航预约、自迭代中心、工作区预检、可分享验收单、63 家模型预设与厂商接口实时模型同步、上下文压缩、长期记忆与用量成本洞察",
-  "main": "dist/index.js",
+  "version": "26.12.1",
+  "description": "StarUp — 面向全栈开发工程师的 AI 开发团队桌面控制台（Windows / macOS）",
+  "author": "",
+  "main": "dist/desktop/main.js",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "scripts": {
     "build": "tsc",
+    "build:desktop": "tsc -p tsconfig.desktop.json",
     "dev": "ts-node src/index.ts",
     "start": "node dist/index.js",
     "chat": "ts-node src/cli/index.ts",
@@ -12,7 +17,15 @@
     "web:build": "vite build",
     "web:dev": "vite",
     "web:start": "node dist/web/cli.js",
-    "test": "jest"
+    "test": "jest",
+    "desktop:dev": "npm run build && npm run build:desktop && npm run web:build && electron .",
+    "pack": "npm run build && npm run build:desktop && npm run web:build && electron-builder --dir --config electron-builder.yml",
+    "dist": "npm run build && npm run build:desktop && npm run web:build && electron-builder --config electron-builder.yml",
+    "dist:win": "npm run build && npm run build:desktop && npm run web:build && electron-builder --win --config electron-builder.yml",
+    "dist:mac": "npm run build && npm run build:desktop && npm run web:build && electron-builder --mac --config electron-builder.yml",
+    "version:next": "node scripts/version.cjs --next",
+    "version:check": "node scripts/version.cjs --check",
+    "version:apply": "node scripts/version.cjs --apply"
   },
   "keywords": [
     "ai",
@@ -20,13 +33,10 @@
     "llm",
     "automation"
   ],
-  "author": "",
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "@types/better-sqlite3": "^7.6.13",
     "@types/uuid": "^10.0.0",
-    "better-sqlite3": "^12.8.0",
     "chalk": "^4.1.2",
     "express": "^4.21.2",
     "glob": "^13.0.6",
@@ -41,6 +51,8 @@
     "@types/node": "^22.19.17",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.2.0",
+    "electron": "^43.10.1",
+    "electron-builder": "^26.18.0",
     "highlight.js": "^11.13.0",
     "jest": "^30.3.0",
     "lowlight": "^3.3.0",

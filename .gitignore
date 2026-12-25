@@ -12,7 +12,13 @@ yarn.lock
 # Build output
 dist/
 dist-ink/
-build/
+build/*
+# 桌面端打包资源（图标与 macOS 权限声明）需要随仓库提交；build/icons 等生成物仍忽略。
+!build/icon.png
+!build/icon.ico
+!build/icon.icns
+!build/entitlements.mac.plist
+release/
 *.js.map
 *.tsbuildinfo
 

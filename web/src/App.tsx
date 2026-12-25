@@ -1,7 +1,11 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { ThemeProvider } from './hooks/useTheme';
 import { ToastProvider } from './components/ToastProvider';
 import { AppShell } from './components/layout/AppShell';
+import { DesktopBootSplash, Onboarding } from './components/Onboarding';
+import { api } from './api';
+import { isDesktop, markPendingNewChat } from './lib/desktop';
+import type { SetupState } from './types';
 import { navigate, useHashRoute, type RouteName } from './router';
 
 // 按路由懒加载页面：首屏只下载当前页面代码，Markdown 渲染与代码高亮等重依赖留在对话页 chunk。
@@ -50,6 +54,36 @@ function PageFallback() {
 
 export function App() {
   const route = useHashRoute();
+  // 桌面端启动时先探测首次引导状态；浏览器 Web 模式始终直接进入工作台。
+  const [setupState, setSetupState] = useState<{ phase: 'checking' | 'done'; setup: SetupState | null }>(() =>
+    isDesktop() ? { phase: 'checking', setup: null } : { phase: 'done', setup: null },
+  );
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let cancelled = false;
+    api
+      .getSetup()
+      .then((res) => {
+        if (cancelled) return;
+        setSetupState({ phase: 'done', setup: res });
+      })
+      .catch(() => {
+        // 引导状态读取失败时回退到正常界面，不能把用户卡在启动页
+        if (!cancelled) setSetupState({ phase: 'done', setup: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleOnboardingDone = useCallback((startNewChat: boolean) => {
+    // 引导结束后统一进入对话页：对话页挂载时会消费会话级标记并自动打开“新建对话”弹窗，
+    // 这样即使应用之前停留在其它 hash，也不会错过首启的新建对话入口。
+    if (startNewChat) markPendingNewChat();
+    navigate('/chat');
+    setSetupState({ phase: 'done', setup: null });
+  }, []);
 
   useEffect(() => {
     if (!window.location.hash || window.location.hash === '#' || window.location.hash === '#/') {
@@ -61,28 +95,37 @@ export function App() {
     document.title = `${PAGE_TITLES[route.name]} · StarUp`;
   }, [route.name]);
 
+  const setup = setupState.setup;
+  const showOnboarding = setupState.phase === 'done' && setup !== null && !setup.completed;
+
   return (
     <ThemeProvider>
       <ToastProvider>
-        <AppShell routeName={route.name}>
-          <Suspense fallback={<PageFallback />}>
-            {route.name === 'chat' && <ChatPage sessionId={route.id} />}
-            {route.name === 'board' && <BoardPage />}
-            {route.name === 'inbox' && <InboxPage />}
-            {route.name === 'tasks' && route.id && <TaskPage taskId={route.id} />}
-            {route.name === 'night' && <NightShiftPage />}
-            {route.name === 'schedules' && <SchedulesPage />}
-            {route.name === 'agents' && <AgentsPage />}
-            {route.name === 'models' && <ModelsPage />}
-            {route.name === 'codegraph' && <CodeGraphPage />}
-            {route.name === 'skills' && <SkillsPage />}
-            {route.name === 'mcp' && <McpPage />}
-            {route.name === 'memory' && <MemoryPage />}
-            {route.name === 'usage' && <UsagePage />}
-            {route.name === 'iteration' && <SelfIterationPage />}
-            {route.name === 'settings' && <SettingsPage />}
-          </Suspense>
-        </AppShell>
+        {setupState.phase === 'checking' ? (
+          <DesktopBootSplash />
+        ) : showOnboarding ? (
+          <Onboarding initialSetup={setup} onComplete={handleOnboardingDone} />
+        ) : (
+          <AppShell routeName={route.name}>
+            <Suspense fallback={<PageFallback />}>
+              {route.name === 'chat' && <ChatPage sessionId={route.id} />}
+              {route.name === 'board' && <BoardPage />}
+              {route.name === 'inbox' && <InboxPage />}
+              {route.name === 'tasks' && route.id && <TaskPage taskId={route.id} />}
+              {route.name === 'night' && <NightShiftPage />}
+              {route.name === 'schedules' && <SchedulesPage />}
+              {route.name === 'agents' && <AgentsPage />}
+              {route.name === 'models' && <ModelsPage />}
+              {route.name === 'codegraph' && <CodeGraphPage />}
+              {route.name === 'skills' && <SkillsPage />}
+              {route.name === 'mcp' && <McpPage />}
+              {route.name === 'memory' && <MemoryPage />}
+              {route.name === 'usage' && <UsagePage />}
+              {route.name === 'iteration' && <SelfIterationPage />}
+              {route.name === 'settings' && <SettingsPage />}
+            </Suspense>
+          </AppShell>
+        )}
       </ToastProvider>
     </ThemeProvider>
   );

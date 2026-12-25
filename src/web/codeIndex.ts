@@ -11,7 +11,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Worker } from 'worker_threads';
-import Database from 'better-sqlite3';
+import Database, { type SqliteDatabase, type SqliteStatement } from '../core/persistence/sqlite';
 import {
   CodeImport,
   CodeSymbol,
@@ -228,7 +228,7 @@ export interface CodeGraphData {
 interface Handle {
   key: string;
   root: string;
-  db: Database.Database;
+  db: SqliteDatabase;
   revision: number;
   lastSyncAt: number;
   graph: CompiledGraph | null;
@@ -593,7 +593,7 @@ export class CodeIndexService {
     const dbFile = this.dbPath(canonical);
     if (!create && !fs.existsSync(dbFile)) return null;
     if (create) fs.mkdirSync(this.indexDir, { recursive: true });
-    let db: Database.Database | null = null;
+    let db: SqliteDatabase | null = null;
     try {
       db = new Database(dbFile);
       db.pragma('journal_mode = WAL');
@@ -772,7 +772,7 @@ export class CodeIndexService {
       // 直接按源文件顺序写入会随机插入 B 树，实测反而比逐行写入慢；暂存表无索引写入快，
       // 排序合并由 SQLite 的批量排序完成，单文件增量与整仓重建都能受益。
       const TERM_BATCH = 300;
-      const batchStatements = new Map<number, Database.Statement>();
+    const batchStatements = new Map<number, SqliteStatement>();
       const stageTerms = (rows: Array<[string, string, number]>) => {
         if (!rows.length) return;
         let stmt = batchStatements.get(rows.length);
