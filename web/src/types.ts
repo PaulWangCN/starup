@@ -324,7 +324,7 @@ export interface SessionTaskInfo {
 }
 
 export type PlanStatus = 'planning' | 'executing' | 'review' | 'paused' | 'failed' | 'completed' | 'cancelled';
-export type PauseKind = 'manual' | 'gate' | 'plan_review' | 'review_failed' | 'review_error' | 'budget' | 'step_failed' | 'plan_failed' | 'runtime_error';
+export type PauseKind = 'manual' | 'gate' | 'plan_review' | 'review_failed' | 'review_error' | 'budget' | 'step_failed' | 'plan_failed' | 'runtime_error' | 'rate_limited';
 export type StepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'blocked' | 'skipped' | 'cancelled';
 export type WorkflowRunKind = 'plan' | 'step' | 'review';
 export type ArtifactType = 'plan' | 'step' | 'review' | 'note' | 'doc' | 'test' | 'code';
@@ -459,6 +459,8 @@ export interface WorkflowView {
   stepUsage?: Record<string, StepUsageView>;
   /** 任务级成本 / Token / 执行时长护栏的实时用量。 */
   budget: TaskBudgetView;
+  /** 当前是否有会话正处于供应商限流自动等待中（用于展示倒计时与“不会失败”的提示）。 */
+  rateLimit?: RateLimitWaitInfo | null;
   canStart: boolean;
   canPause: boolean;
   canRetry: boolean;
@@ -484,6 +486,8 @@ export interface TaskBudgetView {
   spentCostUsd: number;
   spentTokens: number;
   spentMinutes: number;
+  /** 因供应商限流自动等待的总时长（毫秒）；已从执行时长中扣除。 */
+  rateLimitWaitMs?: number;
   calls: number;
   pricedCalls: number;
   unpricedCalls: number;
@@ -720,8 +724,19 @@ export interface MessagesResponse {
   messages: UiMessage[];
   live: LiveState | null;
   running: boolean;
+  /** 运行中且正在因 429 自动等待时的时间信息。 */
+  rateLimit?: RateLimitWaitInfo | null;
   eventSeq: number;
   session: Session;
+}
+
+/** 供应商限流自动等待的实时信息（服务端 RateLimitWaitInfo 的前端镜像）。 */
+export interface RateLimitWaitInfo {
+  providerKey: string;
+  startedAt: number;
+  resumeAt: number;
+  waitMs: number;
+  attempt: number;
 }
 
 export interface SendMessageResponse {
@@ -904,6 +919,12 @@ export interface SessionEvent {
   durationMs?: number;
   message?: UiMessage;
   status?: 'completed' | 'stopped' | 'error';
+  /** rate_limit_wait / rate_limit_resumed 事件携带的自动等待信息。 */
+  resumeAt?: number;
+  waitMs?: number;
+  attempt?: number;
+  reason?: string;
+  waitedMs?: number;
 }
 
 // ------------------------------------------------------------------ 任务协作 2.1（前端视图类型）
@@ -933,6 +954,7 @@ export type TaskEventType =
   | 'run_started'
   | 'run_finished'
   | 'loop_detected'
+  | 'rate_limit'
   | 'tool_call'
   | 'file_changed'
   | 'command_run'

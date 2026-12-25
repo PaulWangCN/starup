@@ -43,9 +43,10 @@ Interactive board tasks proceed through their plans by default (high-risk action
 
 ### Resilience built in
 
-- **Request resilience** — network errors, 429s, 5xx responses, and timeouts are retried with backoff, honoring `Retry-After`. Once a stream has emitted anything it is never replayed, so text cannot be duplicated; runs stay abortable. Defaults: 180s per request, 120s stream-idle timeout, 3 retries — tunable via `STARUP_LLM_*` environment variables.
+- **Request resilience** — network errors, 5xx responses, and timeouts are retried with backoff, honoring `Retry-After`. Once a stream has emitted anything it is never replayed, so text cannot be duplicated; runs stay abortable. Defaults: 180s per request, 120s stream-idle timeout, up to 3 regular retries — tunable via `STARUP_LLM_*` environment variables.
+- **429 self-healing waits** — a provider rate limit never kills a chat or a board task. Once regular retries are exhausted, the run enters a wait state: the UI shows why it is waiting, when the next attempt is due, and how long it has waited — you can walk away, wake it now, or stop it. The wait policy backs off adaptively from the rate-limit window and `Retry-After` up to a cap; sessions, subagents, and background helper calls on the same provider share a concurrency allowance and resume in waves. **Waiting time is deducted from task time budgets and costs no steps or retries.** Sessions and board tasks interrupted by a rate limit resume automatically even after a process restart.
 - **Repeat-call guard** — identical tool calls with identical arguments are blocked on the 3rd attempt with a corrective hint, and terminate the run on the 5th. Thresholds are configurable.
-- **Interrupted runs** — after a service restart, dangling runs are closed as interrupted and active plans are paused in a retryable state instead of pretending to still be running. Downtime is not billed to the task's time budget.
+- **Interrupted runs** — runs interrupted by rate limits resume automatically after a restart; other dangling runs are closed as interrupted and active plans are paused in a retryable state instead of pretending to still be running. Downtime is not billed to the task's time budget.
 - **Checkpoints and rollback** — automatic per-step snapshots and manual checkpoints; rollback backs up current state first and applies only in Git workspaces.
 - **Budget guards** — cost, token, and wall-time budgets warn at 80% and stop hard when exceeded; boards also set maximum runs and retry limits.
 - **Unattended operation** — scheduled tasks pause themselves after 5 consecutive failures, fire missed triggers only once, and the night shift produces a morning digest. When nobody is watching, the approval guard denies by default.
@@ -170,9 +171,13 @@ npm test               # Jest: core, console backend, and desktop main process
 npm run build          # Backend TypeScript
 npm run build:desktop  # Electron main process / preload
 npm run web:build      # Frontend Vite build
+
+# Real Electron window acceptance (launches the packaged app and drives CDP across every route, theme, and runtime error)
+node scripts/electron-smoke.cjs            # builds first by default
+node scripts/electron-smoke.cjs --skip-build
 ```
 
-Tests run against temporary data directories and temporary Git repositories and never call a real model. The suites cover security boundaries and secret encryption, delivery receipts, runtime resilience and context governance, AI self-iteration, workflow and collaboration, delegation and approvals, scheduled tasks and the night shift, MCP and Skills, the code graph, usage and cost, multimodal input, and desktop update installation. After a change, keep all four commands and `npm test` green.
+Tests run against temporary data directories and temporary Git repositories and never call a real model. The suites cover security boundaries and secret encryption, delivery receipts, runtime resilience (retries / timeouts / repeat-call guard / 429 self-healing waits and restart resume) and context governance, AI self-iteration, workflow and collaboration, delegation and approvals, scheduled tasks and the night shift, MCP and Skills, the code graph, usage and cost, multimodal input, and desktop update installation. After a change, keep all four commands and `npm test` green; desktop changes should also be verified in a real Electron window (see [Electron real-window acceptance](docs/testing/electron-smoke.md)).
 
 For the architecture map, data flows, extension points, and pitfalls, see [AGENTS.md](AGENTS.md). For product reasoning and market research, see [`research/positioning-2026-12/`](research/positioning-2026-12/README.md).
 

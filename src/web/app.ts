@@ -187,7 +187,11 @@ export function createWebApp(
   const version = opts.version || packageVersion();
   const distDir = opts.distDir || path.resolve(__dirname, '../../web/dist');
   const orchestrator = opts.orchestrator || new WorkflowOrchestrator(store, runner);
-  if (!opts.orchestrator) orchestrator.recoverInterrupted();
+  if (!opts.orchestrator) {
+    orchestrator.recoverInterrupted();
+    // 编排器先收口并接管活动计划中的限流等待；普通会话/无活动计划的会话由此处自动续跑。
+    runner.recoverRateLimitedSessions();
+  }
   // 2.6：上一个进程遗留的 pending 审批不会再有人处理，启动时统一标记过期。
   store.expireStaleApprovals();
   // 4.0：同理，上一个进程遗留的 pending 提问标记取消，收件箱不再显示无法回答的问题。

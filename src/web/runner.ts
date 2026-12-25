@@ -27,6 +27,7 @@ import {
   PlanStep,
   PauseKind,
   PhaseInfo,
+  RateLimitWaitInfo,
   RunEndStatus,
   SessionKind,
   SessionEvent,
@@ -77,7 +78,7 @@ import {
   summarizeWorkflowFromBatch,
 } from './taskPhase';
 import { McpManager } from './mcp';
-import { LLMService } from '../core/llm/LLMService';
+import { LLMService, RateLimitResumeEvent, RateLimitWaitEvent } from '../core/llm/LLMService';
 import { listSkills, assignedEffectiveSkills, formatSkillDirectory } from './skills';
 import {
   builtinToolDefs,
@@ -216,6 +217,8 @@ interface RunState {
   maxIterations: number;
   /** 本轮已成功提交计划/验收结论；执行循环会在收尾工具调用后立即结束。 */
   terminalToolSuccess: boolean;
+  /** 当前正在因供应商限流而自动等待（waitId 为账本行，用于恢复/收口）。 */
+  rateLimit?: RateLimitWaitInfo & { waitId: number };
 }
 
 /** delegate_task 的可观测元信息：写入 task_events 的 tool_call 事件。 */
@@ -1817,12 +1820,42 @@ export class WebRunner {
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
       const timeoutMs = DELEGATION_LIMITS.timeoutMs;
-      const timer = setTimeout(() => stopChild(true), timeoutMs);
+      // 末级自愈：子代理因 429 进入自动等待时，超时计时随之暂停（等待由模型层续跑，不把子代理判超时）。
+      // 等待结束后按剩余时间继续计时；若主流程取消则立即停止。
+      let waitAccumulatedMs = 0;
+      let waitingSince = 0;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const scheduleTimeout = (): void => {
+        if (signal.aborted || timedOut) return;
+        const now = Date.now();
+        if (waitingSince) {
+          waitAccumulatedMs += Math.max(0, now - waitingSince);
+          waitingSince = 0;
+        }
+        const remaining = timeoutMs - (now - startedAt - waitAccumulatedMs);
+        if (remaining <= 0) {
+          if (childRun.rateLimit) {
+            timer = setTimeout(scheduleTimeout, 250);
+            return;
+          }
+          stopChild(true);
+          return;
+        }
+        timer = setTimeout(() => {
+          if (childRun.rateLimit) {
+            if (!waitingSince) waitingSince = Math.min(now, childRun.rateLimit.startedAt);
+            timer = setTimeout(scheduleTimeout, 250);
+            return;
+          }
+          scheduleTimeout();
+        }, remaining);
+      };
+      scheduleTimeout();
       let outcome: WorkflowTurnResult;
       try {
         outcome = await childRun.outcome;
       } finally {
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         signal.removeEventListener('abort', onAbort);
         this.logs.delete(child.id);
       }
@@ -2054,6 +2087,7 @@ export class WebRunner {
     messages: UiMessage[];
     live: LiveState | null;
     running: boolean;
+    rateLimit: RateLimitWaitInfo | null;
     eventSeq: number;
     session: SessionDetail;
   }> {
@@ -2064,9 +2098,89 @@ export class WebRunner {
       messages: this.store.listMessages(sessionId),
       live: live ? { ...live, toolCalls: live.toolCalls.map((t) => ({ ...t })) } : null,
       running: this.runs.has(sessionId),
+      rateLimit: (() => {
+        const rl = this.runs.get(sessionId)?.rateLimit;
+        return rl ? { providerKey: rl.providerKey, startedAt: rl.startedAt, resumeAt: rl.resumeAt, waitMs: rl.waitMs, attempt: rl.attempt } : null;
+      })(),
       eventSeq: this.log(sessionId).seq,
       session: await this.sessionDetail(row),
     };
+  }
+
+  /**
+   * 启动恢复：把停机时正因 429 处于自动等待的普通会话 / 任务会话直接续跑。
+   * 流程步骤会话（kind='step'）交给 WorkflowOrchestrator.recoverInterrupted 按任务整体恢复，避免绕过状态机；
+   * 仍处于活动计划中的任务会话也由编排器接管。没有留下等待账本的运行维持原有“中断”语义。
+   */
+  recoverRateLimitedSessions(): string[] {
+    const open = this.store.getOpenRateLimitWaits();
+    if (open.length === 0) return [];
+    const bySession = new Map<string, number[]>();
+    for (const w of open) {
+      const list = bySession.get(w.session_id) ?? [];
+      list.push(w.id);
+      bySession.set(w.session_id, list);
+    }
+    const closeAll = (ids: number[]): void => {
+      for (const id of ids) {
+        try {
+          this.store.endRateLimitWait(id, Date.now(), 'interrupted');
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+    const resumed: string[] = [];
+    for (const [sessionId, waitIds] of bySession) {
+      let row: SessionRow | null;
+      try {
+        row = this.store.getSessionRow(sessionId);
+      } catch {
+        row = null;
+      }
+      if (!row || row.kind === 'step' || this.runs.has(sessionId)) {
+        closeAll(waitIds);
+        continue;
+      }
+      let planStatus: string | null = null;
+      if (row.kind === 'task') {
+        try {
+          planStatus = this.store.getTaskPlan(row.id)?.status ?? null;
+        } catch {
+          planStatus = null;
+        }
+      }
+      if (planStatus === 'planning' || planStatus === 'executing' || planStatus === 'review') {
+        // 编排器会在同一轮启动恢复里自动 start() 该任务，这里只收口等待行。
+        closeAll(waitIds);
+        continue;
+      }
+      const lastUser = [...this.store.listMessages(sessionId)].reverse().find((m) => m.role === 'user');
+      if (!lastUser) {
+        closeAll(waitIds);
+        continue;
+      }
+      closeAll(waitIds);
+      try {
+        this.precheckRunnable(row);
+        const runId = randomUUID();
+        this.beginRun(row, runId, lastUser.id);
+        resumed.push(sessionId);
+        this.recordTaskEvent(sessionId, {
+          type: 'rate_limit',
+          phase: 'system',
+          actorKind: 'system',
+          actorName: '限流自愈',
+          title: '服务重启后自动恢复限流中的运行',
+          detail: '检测到上次服务停止时有正在等待供应商限流的运行，已自动继续执行；无需手动重试。',
+          status: 'running',
+          runId,
+        });
+      } catch {
+        /* 预检失败保持原样，用户手动重试时会得到明确错误 */
+      }
+    }
+    return resumed;
   }
 
   // ---------------------------------------------------------------- 工具
@@ -2739,6 +2853,87 @@ export class WebRunner {
       if (!row) throw new Error('会话不存在');
       // 任务级预算护栏：无论由编排器、主会话还是步骤子会话发起，超限后都拒绝继续调用模型。
       const budgetTaskId = run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null);
+      // 限流自愈：模型层进入 429 冷却等待时，记录账本（用于预算扣除与重启恢复）并广播给界面；
+      // 恢复后收口。等待是内联的，run 仍是 running，用户离开期间任务不会因此失败。
+      const handleRateLimitWait = (notice: RateLimitWaitEvent): void => {
+        const startedAt = Date.now();
+        const waitMs = Math.max(0, Math.round(notice.waitMs));
+        const resumeAt = startedAt + waitMs;
+        let waitId = 0;
+        try {
+          waitId = this.store.beginRateLimitWait({
+            sessionId,
+            runId: run.runId,
+            taskId: budgetTaskId,
+            providerKey: notice.providerKey,
+            sessionKind: row.kind,
+            attempt: notice.attempt,
+            reason: notice.reason,
+            startedAt,
+            resumeAt,
+          });
+        } catch {
+          /* 账本写入失败不能阻止自动等待重试 */
+        }
+        run.rateLimit = { providerKey: notice.providerKey, startedAt, resumeAt, waitMs, attempt: notice.attempt, waitId };
+        try {
+          this.emit(sessionId, {
+            type: 'rate_limit_wait',
+            runId: run.runId,
+            startedAt,
+            resumeAt,
+            waitMs,
+            attempt: notice.attempt,
+            reason: notice.reason,
+          } as any);
+        } catch {
+          /* ignore */
+        }
+        const seconds = Math.max(1, Math.ceil(waitMs / 1000));
+        this.recordTaskEvent(budgetTaskId ?? sessionId, {
+          type: 'rate_limit',
+          phase: 'system',
+          actorKind: 'system',
+          actorName: '限流自愈',
+          title: '模型限流，已进入自动等待',
+          detail: `供应商返回 429 限流（第 ${notice.attempt + 1} 次调用），预计 ${seconds} 秒后自动重试。等待期间不计入执行时长，任务不会因此失败，无需手动操作。`,
+          status: 'waiting',
+          runId: run.runId,
+        });
+        this.invalidate('tasks');
+      };
+      const handleRateLimitResumed = (notice: RateLimitResumeEvent): void => {
+        const current = run.rateLimit;
+        if (!current) return;
+        run.rateLimit = undefined;
+        try {
+          if (current.waitId > 0) this.store.endRateLimitWait(current.waitId, Date.now(), 'resumed');
+        } catch {
+          /* ignore */
+        }
+        try {
+          this.emit(sessionId, {
+            type: 'rate_limit_resumed',
+            runId: run.runId,
+            attempt: notice.attempt,
+            waitedMs: notice.waitedMs,
+          } as any);
+        } catch {
+          /* ignore */
+        }
+        const seconds = Math.max(1, Math.round(notice.waitedMs / 1000));
+        this.recordTaskEvent(budgetTaskId ?? sessionId, {
+          type: 'rate_limit',
+          phase: 'system',
+          actorKind: 'system',
+          actorName: '限流自愈',
+          title: '限流等待结束，自动继续执行',
+          detail: `已等待约 ${seconds} 秒并恢复调用，无需手动重试。`,
+          status: 'running',
+          runId: run.runId,
+        });
+        this.invalidate('tasks');
+      };
       const blockedAtStart = budgetTaskId ? budgetBlockMessage(this.store, budgetTaskId) : null;
       if (blockedAtStart) {
         stopForBudget(blockedAtStart);
@@ -2761,6 +2956,7 @@ export class WebRunner {
         temperature: provider.temperature,
         maxTokens: provider.maxTokens,
         sessionId: row.id,
+        rateLimitKey: provider.id || `${provider.provider}|${provider.baseUrl || ''}`,
       });
       const usageTaskId = run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null);
       const modelInfo = ((provider.models || []) as any[]).find((m) => m.id === resolved.model);
@@ -2781,6 +2977,7 @@ export class WebRunner {
             temperature: utilityResolved.record.temperature,
             maxTokens: utilityResolved.record.maxTokens,
             sessionId: row.id,
+            rateLimitKey: utilityResolved.record.id || `${utilityResolved.record.provider}|${utilityResolved.record.baseUrl || ''}`,
           })
         : null;
       const auxProvider = utilityResolved?.record ?? provider;
@@ -2912,7 +3109,13 @@ export class WebRunner {
             const compacted = await this.contextService.compact(
               sessionId,
               async (prompt, sig) => {
-                const res = await auxLlm.chat(prompt as any, undefined, { maxTokens: 1800, temperature: 0.2, signal: sig });
+                const res = await auxLlm.chat(prompt as any, undefined, {
+                  maxTokens: 1800,
+                  temperature: 0.2,
+                  signal: sig,
+                  // 辅助调用不能把主流程无限卡住：限流时最多等 60 秒，失败则跳过压缩，主调用自行等待。
+                  rateLimitMaxWaitMs: 60_000,
+                });
                 recordAuxUsage(res);
                 return { content: String(res?.content || '') };
               },
@@ -2965,7 +3168,12 @@ export class WebRunner {
                 capturedUsage = usage;
               },
             },
-            { signal }
+            {
+              signal,
+              rateLimitKey: provider.id || `${provider.provider}|${provider.baseUrl || ''}`,
+              onRateLimitWait: handleRateLimitWait,
+              onRateLimitResumed: handleRateLimitResumed,
+            }
           );
         } catch (e: any) {
           if (checkStopped() || e?.name === 'AbortError' || e?.name === 'CanceledError' || e?.code === 'ERR_CANCELED') {
@@ -3059,7 +3267,12 @@ export class WebRunner {
                       const blocked = budgetBlockMessage(this.store, budgetTaskId);
                       if (blocked) throw new Error(blocked);
                     }
-                    const res = await auxLlm.chat(msgs as any, undefined, { maxTokens: 500, temperature: 0.1 });
+                    const res = await auxLlm.chat(msgs as any, undefined, {
+                      maxTokens: 500,
+                      temperature: 0.1,
+                      // 记忆提炼失败不影响主流程：限流时最多等 60 秒即跳过。
+                      rateLimitMaxWaitMs: 60_000,
+                    });
                     recordAuxUsage(res);
                     return { content: String(res?.content || '') };
                   }
@@ -3336,6 +3549,16 @@ export class WebRunner {
     } finally {
       this.live.delete(sessionId);
       this.runs.delete(sessionId);
+      // 本轮无论以何种方式收尾，都不能把“限流等待中”留在账本或界面上。
+      try {
+        if (run.rateLimit) {
+          run.rateLimit = undefined;
+          this.emit(sessionId, { type: 'rate_limit_resumed', runId: run.runId, attempt: 0, waitedMs: 0 } as any);
+        }
+        this.store.endOpenRateLimitWaitsForRun(run.runId, Date.now(), 'run_ended');
+      } catch {
+        /* ignore */
+      }
       const endPayload: any = { type: 'run_end', runId: run.runId, status };
       if ((status === 'error' || status === 'failed') && errorText) endPayload.error = errorText;
       try {

@@ -1,7 +1,7 @@
 // 单个会话的对话状态机：GET 快照 + SSE 增量 + 权威重同步
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errMsg } from '../api';
-import type { LiveState, LiveToolCall, MessagesResponse, Session, SessionEvent, UiMessage } from '../types';
+import type { LiveState, LiveToolCall, MessagesResponse, RateLimitWaitInfo, Session, SessionEvent, UiMessage } from '../types';
 
 export type StreamState = 'idle' | 'connecting' | 'open' | 'reconnecting';
 
@@ -10,6 +10,8 @@ export interface ChatSessionApi {
   messages: UiMessage[];
   live: LiveState | null;
   running: boolean;
+  /** 正在因供应商 429 自动等待时的倒计时信息；null 表示未处于限流等待。 */
+  rateLimit: RateLimitWaitInfo | null;
   loading: boolean;
   loadError: string | null;
   sending: boolean;
@@ -64,6 +66,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [live, setLive] = useState<LiveState | null>(null);
   const [running, setRunning] = useState(false);
+  const [rateLimit, setRateLimit] = useState<RateLimitWaitInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -87,6 +90,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
       setMessages([]);
       setLive(null);
       setRunning(false);
+      setRateLimit(null);
       runningRef.current = false;
       setLoading(false);
       setLoadError(null);
@@ -145,6 +149,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
     setMessages([]);
     setLive(null);
     setRunning(false);
+    setRateLimit(null);
     runningRef.current = false;
     setLoading(true);
     setLoadError(null);
@@ -174,6 +179,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
       setLive(snap.live ?? null);
       const active = !!snap.running;
       setRunning(active);
+      setRateLimit(active ? snap.rateLimit ?? null : null);
       runningRef.current = active;
       if (!active) setStopping(false);
       seqRef.current = snap.eventSeq || 0;
@@ -247,6 +253,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
         case 'run_start': {
           dropPendingDeltas();
           setRunning(true);
+          setRateLimit(null);
           runningRef.current = true;
           setLive((prev) => prev ?? { runId: evt.runId ?? '', iteration: 0, content: '', reasoning: '', toolCalls: [] });
           break;
@@ -340,9 +347,26 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
           setLive(null);
           break;
         }
+        case 'rate_limit_wait': {
+          setRunning(true);
+          runningRef.current = true;
+          setRateLimit({
+            providerKey: '',
+            startedAt: typeof evt.startedAt === 'number' ? evt.startedAt : Date.now(),
+            resumeAt: typeof evt.resumeAt === 'number' ? evt.resumeAt : Date.now(),
+            waitMs: typeof evt.waitMs === 'number' ? evt.waitMs : 0,
+            attempt: typeof evt.attempt === 'number' ? evt.attempt : 0,
+          });
+          break;
+        }
+        case 'rate_limit_resumed': {
+          setRateLimit(null);
+          break;
+        }
         case 'run_end': {
           dropPendingDeltas();
           setRunning(false);
+          setRateLimit(null);
           runningRef.current = false;
           setStopping(false);
           setLive(null);
@@ -487,6 +511,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
     messages,
     live,
     running,
+    rateLimit,
     loading,
     loadError,
     sending,

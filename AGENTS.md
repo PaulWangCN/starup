@@ -27,6 +27,7 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 | `src/web/secrets.ts` | Provider 密钥静态加密：AES-256-GCM，密文 `enc:v1:<iv>:<tag>:<ciphertext>` |
 | `src/web/receipt.ts` | 交付回执：Git 事实、验证命令探测与执行、`payload_hash` 校验、JSON/JUnit 导出 |
 | `src/web/runGuard.ts` | 重复调用守卫：同一工具 + 规范化参数指纹，第 3 次拦截、第 5 次熔断（可配 `loop_guard`） |
+| `src/core/llm/rateLimitGate.ts` | 429 长等待自愈的进程级闸门：`acquireRateLimitSlot`（返回幂等 release）、`noteRateLimit`、`noteRateLimitSuccess`、`getRateLimitGateSnapshot`、`resetRateLimitGates`；`run_waits` 表持久化等待区间 |
 | `src/web/agentDocs.ts` / `promptAssembly.ts` | 工作区 `AGENTS.md` 发现与按需注入；系统提示拼装（静态前缀在前，动态块在后） |
 | `src/web/evolution.ts` | AI 自我迭代：偏好档案、证据驱动提案、版本快照与回滚、试用效果对比、事件轨迹。路由为 `/api/evolution/*`；前端 API 封装在 `web/src/evolutionApi.ts` |
 | `src/web/policy.ts` | 动作级自主权策略、工具分类 `assessToolCall`、只读委派白名单、夜航/无人值守 ask 守卫 |
@@ -67,8 +68,10 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
   → buildToolset → buildSystemPrompt
   → composeSystemPrompt(静态提示, { agentDocs, profile, memory })   ← 静态前缀在前，动态块在后（profile 来自 evolution.ts）
   → ContextService.build（估算 token、按阈值滚动压缩）
-  → LLMService 流式调用（requestPolicy 对 429/5xx/网络错误退避重试；流已输出则不重放）
+  → LLMService 流式调用（每次尝试前向 rateLimitGate 申请并发槽并在本次尝试结束释放；5xx/网络错误/超时按常规预算退避重试，默认最多 3 次；流已输出则不重放；429 不消耗常规重试）
   → 事件 text_delta / reasoning_delta / tool_call_start 写入并在有订阅者时广播
+  → 429（且尚未输出内容、非“账户额度/计费”类永久错误）：noteRateLimit 记录冷却并把该供应商并发额度 −1（不低于 1）→ 下一轮 acquireRateLimitSlot 在冷却窗口内睡眠（可被停止信号中止）→ onRateLimitWait 回调让 Runner 写 run_waits(open)、设置 run.rateLimit、广播事件并记任务事件 → 冷却结束恢复调用后 onRateLimitResumed 收口等待行与状态 → 从同一轮重试（此时尚未向界面输出任何内容）
+       主对话/主任务调用不设累计等待上限，只受单次冷却上限（默认 5 分钟；Retry-After 可突破冷却上限，但封顶 1 小时）与用户停止约束；后台辅助调用可传 rateLimitMaxWaitMs（自动压缩传 60s），超限则放弃该次辅助调用。停机时仍在等待的运行由 recoverRateLimitedSessions 在重启后续跑
   → for each tool_call:
         RunGuard.inspect(工具名 + 规范化参数)        ← 第 3 次拦截并回提示，第 5 次熔断本轮
         executeOneTool → executeBuiltinTool / MCP 工具 / 子代理
@@ -83,6 +86,8 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - **自我迭代注入**：每个 run 开始时由 `buildProfilePromptBlock(store)` 读取生效的偏好规则与提示词补充，作为 `profile` 动态块拼进系统提示。每个非委派 run 结束时调用 `maybeAutoLearn(store)`：默认 2 分钟冷却，只从近期任务推导并写入习惯候选与 `learning` 事件，不会生成提案、改设置或写提示词（提案只能由用户点「重新分析 / 学习」或显式调用 API 生成）。应用 / 回滚版本后 `profile` 块才会变化。
 - **工作区 `AGENTS.md`**：根文档先注入；工具访问子目录时把嵌套 `AGENTS.md` 按「根 → 子目录」追加到该次工具结果。没有 `AGENTS.md` 时回退 `CLAUDE.md`；永不读取 `AGENTS.local.md`、工作区外路径。总预算 12000 字符、单文件 6000 字符。
 - **委派**：`delegate_task` 创建只读子代理（工具集白名单 `DELEGATE_READONLY_TOOL_NAMES` + 策略层双重限制），不是操作系统沙箱。
+- **429 长等待自愈**：限流闸门是按 key 共享的进程内 Map（`rateLimitGate.ts`），Web 主控、只读子代理、辅助调用、并行会话只要传同一个 key 就共享冷却与并发额度；Runner 对主调用与辅助调用都传 `rateLimitKey: provider.id || \`${provider.provider}|${provider.baseUrl || ''}\``，未传时 `LLMService` 退化为按 provider + baseUrl + model 推导。429 时 `noteRateLimit` 记一次连续限流：冷却 = `min(上限, base × 2^(n-1)) × 抖动(0.9–1.1)`，与 `min(Retry-After, retryAfter上限)` 取较大值；同时并发额度 −1（不低于 1）。默认 `STARUP_LLM_RATE_LIMIT_BASE_MS=1000`、`STARUP_LLM_RATE_LIMIT_MAX_COOLDOWN_MS=300000`（5 分钟）、`STARUP_LLM_RATE_LIMIT_MAX_RETRY_AFTER_MS=3600000`（1 小时）、`STARUP_LLM_PROVIDER_CONCURRENCY=3`。冷却结束后的成功请求才累计恢复：连续稳定成功 4 次并发额度 +1，上限为 maxConcurrency；冷却期内到达的旧成功不重置计数。`acquireRateLimitSlot(key, signal, onWait)` 在冷却中分片睡眠、并发满时 120ms 轮询，只在因冷却进入等待时回调一次 `onWait`，返回幂等的 release；获取与释放都在 `LLMService` 的速率循环内，不在 Runner 或工具层。**永久限流**（`isPermanentRateLimitError`：账户额度不足/计费受限）直接报错不等待；已输出内容后出现的 429 不重试。限流闸门只在进程内共享，不跨进程持久化（重启后从零开始，open wait 由账本恢复）。
+- **等待可视化与账本**：`RateLimitWaitEvent`（providerKey/reason/waitMs/resumeAt/attempt）经 `onRateLimitWait` 交给 Runner：`store.beginRateLimitWait` 写 `run_waits`（含 session_id/run_id/task_id/provider_key/started_at/resume_at/ended_at/reason/attempt），`run.rateLimit = { providerKey, startedAt, resumeAt, waitMs, attempt, waitId }`，向前端发 `rate_limit_wait` 事件并写任务事件；`onRateLimitResumed` 关等待行并清 `run.rateLimit`。会话接口的 `rateLimit` 为 `RateLimitWaitInfo | null`，`useChatSession` 合并进 `hook.rateLimit`；看板任务级 `workflow.rateLimit` 经 `tasks` 刷新。`RateLimitBanner` 只是**只读倒计时条**（无唤醒/停止按钮，停止请用现有“停止运行/暂停任务”）；`TaskPage` 在等待时保持“进行中”chip 并隐藏长耗时提示。预算 `budgetStatus` 用 `rateLimitWaitMs` 扣减等待时间（含未收口的等待段，按 `min(now, resumeAt) - startedAt` 计）。`recoverRateLimitedSessions()`：对停机时仍有 open `run_waits` 的普通会话，按最后一条用户消息重新 beginRun（**重跑该轮，不是从断点恢复**，因此已产生的工具副作用可能重放，属于已知边界）；`kind='step'` 或对应任务计划仍处于 planning/executing/review 的，由 `WorkflowOrchestrator.recoverInterrupted()` 启动/续推任务；不存在的会话只收口等待行；其他悬空运行仍按原逻辑标中断。
 - **流式事件**：`GET /api/events` 全局失效通知 + `GET /api/sessions/:id/events` 会话事件流；`broadcast('tasks', id)` 等名目驱动前端刷新。
 
 ### 看板任务（`orchestrator.ts`）
@@ -96,7 +101,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
         receipt.status === 'failed' → 阻断验收并走 autoReworkForReceipt（有上限，超限则 pauseTask(review_failed)）
         verified / inconclusive → 正常进入待验收
   → 人工验收：接受交付 / 继续修改 / 打回重做（rework_count 递增）
-  → 服务重启：recoverInterrupted() 把悬空 running 运行标为 failed，活跃计划置为 paused(runtime_error)，可点重试
+  → 服务重启：recoverRateLimitedSessions() 先处理 open wait：有 open wait 的会话/任务自动续跑（等待中的运行不标 failed）；其余 recoverInterrupted() 把悬空 running 运行标为 failed，活跃计划置为 paused(runtime_error)，可点重试
   → 步骤检查点：checkpoints.ts 自动/手动快照与回滚（先备份，仅 Git 工作区）
 ```
 
@@ -145,6 +150,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 | 桌面端开发启动 / 打包 | `npm run desktop:dev`、`npm run pack`、`npm run dist`、`npm run dist:win`、`npm run dist:mac` |
 | 交互式 CLI | `npm run chat` |
 | 全部测试 / 单文件 | `npm test` / `npm test -- src/web/__tests__/security.test.ts` |
+| 真实 Electron 窗口验收（CDP） | `node scripts/electron-smoke.cjs`（默认先构建）、`node scripts/electron-smoke.cjs --skip-build`；说明见 `docs/testing/electron-smoke.md` |
 | 版本号 | `npm run version:next`、`npm run version:check`、`npm run version:apply` |
 
 **测试约定**：`jest.config.js` 只收 `**/__tests__/**/*.test.ts`（roots：`src`、`desktop`），单测超时 30s。Web 后端测试通过 `createWebApp` / `startWebServer`（临时 `dataDir`）与临时 Git 仓库运行，**不调用真实大模型**；新增测试沿用临时目录（`fs.mkdtemp`），不要读写真实 `.starup` 或用户数据目录。关键套件：
@@ -152,12 +158,13 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - `src/web/__tests__/security.test.ts`：环境清洗、Docker 参数与失败关闭、`auto` 回退、`SecretBox`、密钥迁移、MCP 环境、安全路由、审批默认值
 - `src/web/__tests__/receipt.test.ts`：回执纯函数、真实 git 工作树（clean / dirty / 非 git）、哈希防篡改、HTTP 路由与导出
 - `src/web/__tests__/runtime-resilience.test.ts`：LLM 重试/超时/中止/流中断、`runGuard`、`agentDocs`、`promptAssembly`
+- `src/web/__tests__/rate-limit-resilience.test.ts`：`rateLimitGate` 退避与并发槽、429 端到端等待/恢复/SSE、等待期停机后重启自动续跑、看板任务重启续跑、预算扣除等待、异常 open wait 收口
 - `src/web/__tests__/evolution.test.ts`：习惯档案与候选推导、`buildProfilePromptBlock`、提案白名单、版本化应用 / 试用评估 / 回滚、指标快照、`/api/evolution/*`
 - `src/web/__tests__/workflow.test.ts`、`collaboration.test.ts`、`delegation.test.ts`、`schedules.test.ts`、`unattended-guard.test.ts`、`web-api.test.ts`、`codegraph.test.ts`、`multimodal.test.ts`、`provider-models.test.ts`、`cost-report.test.ts`、`budget.test.ts`、`checkpoints.test.ts`、`context.test.ts`、`workspace-tools.test.ts`、`browser-evidence*.test.ts`、`desktop-server.test.ts`、`utility.test.ts`
 - `src/__tests__/`：`version.test.ts`（版本规则）、`LoopDetector.test.ts`、`AutoDream.test.ts`、`persistence.test.ts`、`edit.test.ts`、`metrics.test.ts`
 - `desktop/__tests__/`：更新安装、更新管理与 updater
 
-**合并前质量门**：`npm run build`、`npm run build:desktop`、`npm run web:build`、`npm test` 全部通过；提交前 `npm run version:check`。CI（`.github/workflows/ci.yml`）跑同样的版本检查、测试、编译与前端构建。不要为了让测试变绿而跳过失败用例或放宽断言；新增行为至少补一条针对该行为的测试（现有安全/回执/韧性套件就是模板）。
+**合并前质量门**：`npm run build`、`npm run build:desktop`、`npm run web:build`、`npm test` 全部通过；提交前 `npm run version:check`。CI（`.github/workflows/ci.yml`）跑同样的版本检查、测试、编译与前端构建。不要为了让测试变绿而跳过失败用例或放宽断言；新增行为至少补一条针对该行为的测试（现有安全/回执/韧性套件就是模板）。桌面端改动还要跑一次 `node scripts/electron-smoke.cjs`（无显示器/CI 环境可按文档说明跳过，但 Windows 开发机必须实际跑真实窗口）。
 
 **数据目录与端口**：独立 Web 默认 `./.starup`（`--data-dir` / `STARUP_DATA_DIR` 可改），桌面端用 `%APPDATA%\StarUp\data` 或 `~/Library/Application Support/StarUp/data`；`web.db` 存业务数据，`chat-attachments/`、`code-index/`、`evidence/`、`skills/`、`starup.db`、`memory/`、`snapshots/` 等同级。测试用临时目录，不碰这些路径。
 
@@ -167,7 +174,8 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - **命令执行边界**：`sandbox.ts` 默认 `local` 后端，它是**受控本地执行**（环境清洗 + 超时 + 进程树清理 + 审计），不是 OS 级沙箱；`docker` 后端显式选择但 Docker 不可用时**失败关闭**（不静默降级）；`auto` 探测后回退 `local` 并把实际后端写入结果 metadata 与审计。宿主环境变量默认只保留运行必需项，`exec_env_passthrough` 可加非敏感变量，敏感变量（`*KEY*`、`*TOKEN*`、`*SECRET*`、`*PASSWORD*`、连接串等）永不透传。调整时保持 `security.test.ts` 通过并补用例。
 - **密钥**：Provider API Key 落盘前加密（`secrets.ts`，`enc:v1:` 前缀，AES-256-GCM）；主密钥优先 Electron `safeStorage`（Windows DPAPI / macOS Keychain），否则数据目录 `.secret.key`（0600 尽力）。解密失败返回空串并告警、密文原样保留，不崩服务。API 视图只返回掩码；日志、事件、错误信息里不要出现明文 Key。历史明文在启动时 `migrateProviderSecrets()` 幂等迁移。`.env` 不参与业务配置，StarUp 也不会自动加载 `.env`。
 - **提示词缓存友好**：`composeSystemPrompt` 保证静态提示显著在前、动态块（AGENTS.md、个人习惯、记忆）在后；不要在静态提示里拼当前时间、随机数或用户消息，否则破坏前缀缓存。`AGENTS.md` 根文档进动态块，嵌套文档只在访问对应目录时追加到工具结果，不每轮重发。
-- **LLM 重试语义**：只重试可重试错误（网络错误、429、5xx、超时）；其他 4xx、协议/格式错误不重试；调用方 `AbortSignal` 中止立即停止；**流已输出任何内容后不重试、不重放**（避免重复文本），只报清晰错误。默认 `maxRetries=3`、`requestTimeoutMs=180000`、`streamIdleTimeoutMs=120000`，环境变量 `STARUP_LLM_*` 可覆盖（见 `requestPolicy.ts`）。
+- **LLM 重试语义**：`LLMService` 的 `runWithRateLimit` 循环自己实现重试（`requestPolicy.ts` 提供策略、错误分类、`retryDelayMs`、`parseRetryAfter`、`sleepAbortable`）：常规可重试错误（网络错误、5xx、超时）最多 3 次指数退避，其他 4xx、协议/格式错误不重试；调用方 `AbortSignal` 中止立即停止；**流已输出任何内容后不重试、不重放**。429 不占常规重试：未输出内容时调用 `noteRateLimit` 后 `continue`，下一轮在 `acquireRateLimitSlot` 里等冷却；**等待期间 run 仍是 running，不标 failed、不消耗常规重试、不新增步骤**；`acquireRateLimitSlot` 仅响应调用方 signal（停止运行/新消息/关停）。`rateLimitMaxWaitMs` 是可选的累计等待上限，只给后台辅助调用（自动压缩 60s），达到上限抛 `LLMRequestError`（标记为不自动重试），不回退到界面；主对话与主任务调用不传该上限。
+- **Electron 真实窗口验收**：`scripts/electron-smoke.cjs` 零第三方依赖（内置 `WebSocket` 走 CDP），启动 `electron .` 时通过 `desktop/main.ts` 的 `STARUP_DESKTOP_E2E=1` / `STARUP_DESKTOP_DEBUG_PORT` / 独立 `STARUP_DESKTOP_USER_DATA` 与 `STARUP_DESKTOP_DATA_DIR` 钩子，不触碰真实用户数据；逐路由截图、切换明暗主题、收集 console/网络错误，报告在 `docs/testing/electron-smoke.md`。新增页面或全局样式改动后应把该页加入 smoke 路由清单并重跑；看不到窗口不算通过（必须验证窗口可见、页面 ready 且非空白、console error 为 0）。
 - **重复调用守卫**：指纹 = 工具名 + 规范化参数 JSON（对象键序无关，数组顺序有关）；单次 run 内累计，不受中间其他调用影响；默认第 3 次拦截、第 5 次熔断本轮。阈值来自设置 `loop_guard`，硬限制 `warnAt>=1`、`terminateAt` 2..50。改动 `runGuard.ts` 时保持快照/恢复语义与 `runtime-resilience.test.ts` 一致。
 - **交付回执只认真实结果**：dirty 工作树不得用 HEAD 干净树冒充；没跑任何检查（`commands: []` 或 dirty + `clean=true`）应为 `inconclusive` 而非 `verified`；`payload_hash` 覆盖所有影响结论的字段，新增字段要参与规范化并补篡改测试。回执生成异常只告警返回 `null`，不能拖垮验收流程。
 - **SQLite**：`node:sqlite` 是同步 API，所有方法同步；高频读路径有预编译语句缓存、请求内批量上下文和索引（见 `store.ts`），新增列表接口不要在循环里逐条查库或重复解析 JSON。`WebStore` 在构造时 `migrate()`，表结构变化要兼容已有 `web.db`（`CREATE TABLE IF NOT EXISTS` + `ensureColumn`），不要写一次性破坏性迁移。

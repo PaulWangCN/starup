@@ -63,6 +63,7 @@ import {
   EvolutionProposalRow,
   EvolutionVersionRow,
   EvolutionEventRow,
+  RateLimitWaitRow,
 } from './types';
 import type { BrowserEvidence } from './browserEvidence';
 import { removeSessionAttachmentDir } from './chatMedia';
@@ -845,6 +846,23 @@ export class WebStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_evolution_events_created ON evolution_events(created_at DESC);
+      -- 限流等待账本：进入冷却等待时写一条，恢复/中止/重启时收口；用于扣除预算执行时长与重启后自动续跑。
+      CREATE TABLE IF NOT EXISTS rate_limit_waits (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        task_id TEXT,
+        provider_key TEXT NOT NULL DEFAULT '',
+        session_kind TEXT NOT NULL DEFAULT '',
+        attempt INTEGER NOT NULL DEFAULT 0,
+        reason TEXT NOT NULL DEFAULT 'rate_limit',
+        started_at INTEGER NOT NULL,
+        resume_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        outcome TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_rate_limit_waits_open ON rate_limit_waits(ended_at, session_id);
+      CREATE INDEX IF NOT EXISTS idx_rate_limit_waits_task ON rate_limit_waits(task_id, started_at);
     `);
     // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
     const skillColumns = this.stmt('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
@@ -3786,6 +3804,69 @@ export class WebStore {
       row.detail,
       row.created_at
     );
+  }
+
+  // ------------------------------------------------------------------ 限流等待账本
+
+  /** 记录一次限流冷却等待的开始，返回账本行 id。 */
+  beginRateLimitWait(input: {
+    sessionId: string;
+    runId: string;
+    taskId?: string | null;
+    providerKey?: string;
+    sessionKind?: string;
+    attempt?: number;
+    reason?: string;
+    startedAt: number;
+    resumeAt: number;
+  }): number {
+    const result = this.stmt(
+      `INSERT INTO rate_limit_waits
+        (session_id, run_id, task_id, provider_key, session_kind, attempt, reason, started_at, resume_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      input.sessionId,
+      input.runId,
+      input.taskId ?? null,
+      input.providerKey ?? '',
+      input.sessionKind ?? '',
+      Math.max(0, Math.trunc(input.attempt ?? 0)),
+      input.reason ?? 'rate_limit',
+      input.startedAt,
+      input.resumeAt
+    );
+    return Number(result.lastInsertRowid);
+  }
+
+  /** 收口一条等待记录；已收口的不会被覆盖（幂等）。 */
+  endRateLimitWait(id: number, endedAt: number, outcome: string): void {
+    this.stmt('UPDATE rate_limit_waits SET ended_at = ?, outcome = ? WHERE id = ? AND ended_at IS NULL').run(endedAt, outcome, id);
+  }
+
+  /** 收口某个 run 所有仍未结束的等待（兜底：run 结束 / 恢复中断时调用）。 */
+  endOpenRateLimitWaitsForRun(runId: string, endedAt: number, outcome: string): void {
+    this.stmt('UPDATE rate_limit_waits SET ended_at = ?, outcome = ? WHERE run_id = ? AND ended_at IS NULL').run(endedAt, outcome, runId);
+  }
+
+  getOpenRateLimitWaits(): RateLimitWaitRow[] {
+    return this.stmt('SELECT * FROM rate_limit_waits WHERE ended_at IS NULL ORDER BY id ASC').all() as RateLimitWaitRow[];
+  }
+
+  getOpenRateLimitWaitsForTask(taskId: string): RateLimitWaitRow[] {
+    return this.stmt('SELECT * FROM rate_limit_waits WHERE task_id = ? AND ended_at IS NULL ORDER BY id ASC').all(taskId) as RateLimitWaitRow[];
+  }
+
+  /** 任务的全部等待区间（含未收口的，end 用 now 兜底），用于扣除预算里的执行时长。 */
+  listRateLimitWaitsForTask(taskId: string): RateLimitWaitRow[] {
+    return this.stmt('SELECT * FROM rate_limit_waits WHERE task_id = ? ORDER BY started_at ASC').all(taskId) as RateLimitWaitRow[];
+  }
+
+  /** 统计任务的限流等待总时长（毫秒，未收口的按 now 计）。 */
+  sumRateLimitWaitMsForTask(taskId: string, now: number = Date.now()): number {
+    const row = this.stmt(
+      'SELECT COALESCE(SUM(MAX(0, COALESCE(ended_at, ?) - started_at)), 0) AS total FROM rate_limit_waits WHERE task_id = ?'
+    ).get(now, taskId) as { total: number } | undefined;
+    return Math.max(0, Number(row?.total) || 0);
   }
 }
 

@@ -2742,3 +2742,7 @@
 .preflight-result pre { margin: 9px 0 0; max-height: 190px; overflow: auto; padding: 9px 10px; border-radius: 8px; background: var(--bg-muted); color: var(--text-2); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
 .preflight-foot-note { margin: 0; font-size: 11.5px; line-height: 1.65; color: var(--text-3); }
 .preflight-foot-note code { display: inline-block; margin: 1px 3px; padding: 1px 5px; border-radius: 4px; background: var(--bg-muted); font-family: var(--font-mono, ui-monospace, monospace); font-size: 10.5px; color: var(--text-2); }
+
+/* 供应商 429 自动等待横幅：占满消息区宽度，复用 RateLimitBanner 的暖色样式 */
+.chat-banner.chat-banner-rate-limit { align-items: stretch; padding: 0; background: transparent; border: none; }
+.chat-banner-rate-limit .rl-banner { flex: 1; min-width: 0; }

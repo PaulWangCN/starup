@@ -495,6 +495,8 @@ export interface LLMConfig {
   maxTokens?: number;
   /** 会话标识：用于 OpenCode Go 的 x-opencode-session 路由/缓存头，同一会话保持稳定。 */
   sessionId?: string;
+  /** 共享限流门控的供应商标识（同 key 的请求共享冷却与并发额度）；缺省按 provider + baseUrl + model 推导。 */
+  rateLimitKey?: string;
 }
 
 // ==================== 系统配置 ====================

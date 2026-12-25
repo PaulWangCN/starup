@@ -36,6 +36,7 @@ import { Button, Badge, ConfirmDialog } from '../components/ui';
 import { AcceptanceReportModal } from '../components/task/AcceptanceReportModal';
 import { ReceiptPanel } from '../components/receipt/ReceiptPanel';
 import { AgentQuestionCard } from '../components/AgentQuestionCard';
+import { RateLimitBanner } from '../components/RateLimitBanner';
 import { cx } from '../lib/cx';
 import { keepIfSame } from '../lib/snapshot';
 import { fmtDuration, fmtTime, nextActionText, pauseKindHint, PHASE_ORDER, readableMultiline } from '../lib/taskStatusText';
@@ -1925,6 +1926,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
         </section>
       )}
 
+      {wf?.rateLimit && (
+        <div className="task-rate-limit-banner">
+          <RateLimitBanner info={wf.rateLimit} />
+        </div>
+      )}
+
       <nav className="task-tabs" aria-label="任务视图">
         {TABS.map((t) => {
           const count =
@@ -1954,7 +1961,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   <div className="task-eyebrow">此刻</div>
                   <h2 className="task-now-title">{nextActionText(phase, { planAwaiting, running, pauseKind: plan?.pauseKind })}</h2>
                 </div>
-                {running && waitingLong && (
+                {running && waitingLong && !wf?.rateLimit && (
                   <span
                     className="task-stale-chip"
                     title={`最近一次动态：${lastActivityAt ? fmtTime(lastActivityAt) : '未知'}`}
@@ -1962,13 +1969,13 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     <AlertTriangle size={13} /> 已 {Math.max(1, Math.floor((nowTick - lastActivityAt) / 60000))} 分钟无新动态
                   </span>
                 )}
-                {running && !waitingLong && (
+                {running && (!waitingLong || !!wf?.rateLimit) && (
                   <span className="task-running-chip">
                     <Loader2 size={13} className="spin" /> 进行中
                   </span>
                 )}
               </div>
-              {running && waitingLong && (
+              {running && waitingLong && !wf?.rateLimit && (
                 <p className="task-now-hint">
                   AI 可能仍在思考，或在执行一条较长的命令。可以到「过程」查看最后一条事件；若持续没有变化，可先到「改动」确认已产出的内容，再暂停任务等待排查。
                 </p>

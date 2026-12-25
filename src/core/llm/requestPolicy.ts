@@ -3,7 +3,10 @@
  *
  * 约定：
  * - 只有明确标记 `retryable` 的错误才会重试：网络层错误（fetch 抛错 / socket hang up / ECONNRESET 等）、
- *   HTTP 429 与 5xx、超时；其余 4xx、响应格式错误、协议级错误一律不重试。
+ *   HTTP 5xx、超时；其余 4xx、响应格式错误、协议级错误一律不重试。
+ * - HTTP 429 限流走「长等待」通道（见 rateLimitGate.ts）：不计入 maxRetries，按供应商共享冷却与
+ *   Retry-After 持续等待并重试，直到成功、调用方中止或累计等待超过 rateLimitMaxWaitMs。
+ *   账户额度不足 / 计费受限（insufficient_quota 等）属于永久性错误，不无限等待。
  * - 调用方 signal 中止立即停止，保持 AbortError 语义；内部超时 signal 与之隔离，超时才会重试。
  * - 流式请求：一旦向 callbacks 输出过内容（`emitted`）就不再重试，避免把已显示的文本再输出一遍。
  */
@@ -70,6 +73,33 @@ export function resolveLLMRequestPolicy(overrides?: LLMRequestPolicyOverrides | 
 /** 可重试的 HTTP 状态码：429 限流与 5xx 服务端错误；其余 4xx 属于调用方/鉴权问题，不重试。 */
 export function isRetryableHttpStatus(status: number): boolean {
   return status === 429 || (status >= 500 && status <= 599);
+}
+
+/**
+ * 429 里的永久性错误：账户余额/额度彻底耗尽或计费受限，继续等待没有意义，应尽快把原因告诉用户。
+ * 注意：普通限流文案里的 "rate limit" / "quota"（如 RPM/TPM 配额）不算永久性错误。
+ */
+export function isPermanentRateLimitError(error: { message?: string } | null | undefined): boolean {
+  const text = String(error?.message || '');
+  return /insufficient[ _]quota|insufficient[ _]balance|billing[_ ](hard[_ ]limit|not[_ ]active)|exceeded your current quota|check your plan and billing|余额不足|欠费|账户.*(额度|余额).*(不足|耗尽|用尽)/i.test(text);
+}
+
+/**
+ * 从流式响应里携带的错误帧（HTTP 状态已是 200）推断出等价的 429 语义。
+ * OpenAI 兼容、Anthropic、Gemini 的限流错误帧应进入与 HTTP 429 相同的门控与长等待通道。
+ */
+export function streamErrorRateLimitStatus(err: any): number | undefined {
+  if (!err) return undefined;
+  if (typeof err === 'object') {
+    const status = Number(err.status ?? err.statusCode ?? err.code);
+    if (status === 429) return 429;
+  }
+  const code = typeof err === 'object' ? String(err.code ?? err.type ?? err.status ?? '') : '';
+  const message = typeof err === 'string' ? err : String(err.message ?? '');
+  if (/rate[_ ]?limit|too[_ ]many[_ ]requests|resource[_ ]exhausted|quota[_ ]exceeded[^]*?(rpm|tpm|per minute|retry)|too many requests|请求过于频繁|限流/i.test(`${code} ${message}`)) {
+    return 429;
+  }
+  return undefined;
 }
 
 /** 解析 Retry-After（秒数或 HTTP-date），返回毫秒；无法解析返回 null。 */

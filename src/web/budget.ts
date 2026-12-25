@@ -51,9 +51,34 @@ function int(n: number): string {
   return Math.round(n).toLocaleString('en-US');
 }
 
+/** 合并重叠区间，返回按起点排序的并集（用于同一任务内多个会话并行限流时不重复扣除等待时长）。 */
+function mergeIntervals(intervals: Array<[number, number]>): Array<[number, number]> {
+  const sorted = intervals.filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0]);
+  const out: Array<[number, number]> = [];
+  for (const [a, b] of sorted) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+
+/** 等待区间与运行区间的交集总长度：只扣除真正落在执行窗口内的限流等待。 */
+function overlapMs(waits: Array<[number, number]>, start: number, end: number): number {
+  let total = 0;
+  for (const [a, b] of waits) {
+    const lo = Math.max(a, start);
+    const hi = Math.min(b, end);
+    if (hi > lo) total += hi - lo;
+  }
+  return total;
+}
+
 /**
  * 汇总任务实际用量并判定是否超限。费用按已记录单价计算；若有未定价调用，会在提示中说明
- * 实际费用可能更高（不会把未定价误报为 $0 精确值）。时长按 task_runs 累计执行时间统计。
+ * 实际费用可能更高（不会把未定价误报为 $0 精确值）。时长按 task_runs 累计执行时间统计，
+ * 并扣除其中的供应商限流等待区间（等待是供应商容量问题，不应耗尽用户的运行时预算；
+ * 否则一次 429 长等待就会把任务误判为“时长超预算”而停掉，用户离开回来仍看到失败）。
  */
 export function budgetStatus(store: WebStore, row: SessionRow, now = Date.now()): TaskBudgetView {
   const limits = limitsOf(row);
@@ -70,12 +95,25 @@ export function budgetStatus(store: WebStore, row: SessionRow, now = Date.now())
   }
   spentCostUsd = Math.round(spentCostUsd * 1e8) / 1e8;
 
+  // 兼容只实现预算所需方法的轻量 store 替身（旧测试/嵌入调用）；真实 WebStore 始终提供该查询。
+  const waits = typeof store.listRateLimitWaitsForTask === 'function' ? store.listRateLimitWaitsForTask(row.id) : [];
+  const waitIntervals = mergeIntervals(
+    waits.map((w) => [Number(w.started_at) || 0, Number(w.ended_at ?? now) || 0] as [number, number])
+  );
   let elapsedMs = 0;
+  let rateLimitWaitMs = 0;
   for (const r of store.listTaskRuns(row.id)) {
     const start = Number(r.startedAt) || 0;
     const end = r.status === 'running' ? now : Number(r.finishedAt) || now;
-    if (start > 0) elapsedMs += Math.max(0, end - start);
+    if (start > 0 && end > start) {
+      elapsedMs += end - start;
+      const waited = overlapMs(waitIntervals, start, end);
+      rateLimitWaitMs += waited;
+      elapsedMs -= waited;
+    }
   }
+  elapsedMs = Math.max(0, elapsedMs);
+  rateLimitWaitMs = Math.max(0, Math.round(rateLimitWaitMs));
   const spentMinutes = Math.round((elapsedMs / 60000) * 100) / 100;
 
   const reasons: string[] = [];
@@ -117,6 +155,7 @@ export function budgetStatus(store: WebStore, row: SessionRow, now = Date.now())
     spentCostUsd,
     spentTokens,
     spentMinutes,
+    rateLimitWaitMs,
     calls: usages.length,
     pricedCalls,
     unpricedCalls,

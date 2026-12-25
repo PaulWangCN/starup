@@ -166,7 +166,6 @@ export class WorkflowOrchestrator {
     runner.onTaskRunSettled = (sessionId) => {
       this.kickoffFromRunSettled(sessionId);
     };
-    this.recoverInterrupted();
   }
 
   // ------------------------------------------------------------------ 公共操作
@@ -184,6 +183,8 @@ export class WorkflowOrchestrator {
     const pendingApprovals = this.store.countPendingApprovals(taskId);
     const phase = computePhase({ row, stage: currentStage, plan, steps, pendingApprovals });
     const workflowSummary = summarizeWorkflowFromPhase({ plan, steps, phase });
+    // 当前是否有步骤/主会话正因供应商限流自动等待：读账本里未收口的等待行。
+    const openLimitWait = running ? this.store.getOpenRateLimitWaitsForTask(taskId)[0] : undefined;
     const agents = (board?.agentIds ?? [])
       .map((id) => this.store.getAgentRow(id))
       .filter((a): a is Agent => !!a);
@@ -224,6 +225,15 @@ export class WorkflowOrchestrator {
       agents,
       stepUsage,
       budget: budgetStatus(this.store, row),
+      rateLimit: openLimitWait
+        ? {
+            providerKey: openLimitWait.provider_key || '',
+            startedAt: openLimitWait.started_at,
+            resumeAt: openLimitWait.resume_at,
+            waitMs: Math.max(0, openLimitWait.resume_at - openLimitWait.started_at),
+            attempt: openLimitWait.attempt,
+          }
+        : null,
       ...(workflowSummary ?? {
         status: (plan?.status ?? 'idle') as WorkflowView['status'],
         pauseReason: plan?.pauseReason ?? null,
@@ -2477,6 +2487,7 @@ export class WorkflowOrchestrator {
   }
 
   recoverInterrupted(): void {
+    const resumeAfterRateLimit: string[] = [];
     let boards: Board[] = [];
     try {
       boards = this.store.listBoardRows();
@@ -2493,6 +2504,8 @@ export class WorkflowOrchestrator {
       for (const task of tasks) {
         const plan = this.store.getTaskPlan(task.id);
         const runs = this.store.listTaskRuns(task.id);
+        // 停机那一刻正因 429 等待的任务：重启后自动续跑，而不是判为失败等用户手动点重试。
+        const hadRateLimitWait = this.store.getOpenRateLimitWaitsForTask(task.id).length > 0;
         const danglingRun = runs.some((r) => r.status === 'running');
         const activePlan = plan && (plan.status === 'planning' || plan.status === 'executing' || plan.status === 'review');
         if (!activePlan && !danglingRun) continue;
@@ -2508,16 +2521,43 @@ export class WorkflowOrchestrator {
           }
         }
         if (plan && activePlan) {
-          this.store.upsertTaskPlan({
-            ...plan,
-            status: 'paused',
-            pauseKind: 'runtime_error',
-            pauseReason: '服务重启中断了自动流程，可点击重试继续',
-            error: '服务重启中断',
-            updatedAt: now(),
-          });
+          if (hadRateLimitWait) {
+            // 保留 active 状态，稍后由 start() 从断点继续（已完成的步骤不会重跑）。
+            this.store.upsertTaskPlan({ ...plan, pauseKind: null, pauseReason: null, error: null, updatedAt: now() });
+            resumeAfterRateLimit.push(task.id);
+          } else {
+            this.store.upsertTaskPlan({
+              ...plan,
+              status: 'paused',
+              pauseKind: 'runtime_error',
+              pauseReason: '服务重启中断了自动流程，可点击重试继续',
+              error: '服务重启中断',
+              updatedAt: now(),
+            });
+          }
+        }
+        for (const w of this.store.getOpenRateLimitWaitsForTask(task.id)) {
+          this.store.endRateLimitWait(w.id, now(), 'interrupted');
         }
       }
+    }
+    for (const taskId of resumeAfterRateLimit) {
+      setImmediate(() => {
+        try {
+          this.start(taskId);
+        } catch (e: any) {
+          try {
+            const p = this.store.getTaskPlan(taskId);
+            if (p && p.status !== 'paused' && p.status !== 'completed' && p.status !== 'cancelled') {
+              const msg = `重启后自动恢复限流中的任务失败：${e?.message || String(e)}`;
+              this.store.upsertTaskPlan({ ...p, status: 'paused', pauseKind: 'runtime_error', pauseReason: msg, error: msg, updatedAt: now() });
+            }
+          } catch {
+            /* ignore */
+          }
+          this.notify(taskId);
+        }
+      });
     }
   }
 

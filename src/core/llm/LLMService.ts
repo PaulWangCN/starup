@@ -7,12 +7,20 @@ import {
   LLMRequestPolicyOverrides,
   abortError,
   isAbortLike,
+  isPermanentRateLimitError,
   isTransientNetworkError,
   parseRetryAfter,
   resolveLLMRequestPolicy,
   retryDelayMs,
   sleepAbortable,
+  streamErrorRateLimitStatus,
 } from './requestPolicy';
+import {
+  acquireRateLimitSlot,
+  noteRateLimit,
+  noteRateLimitSuccess,
+  RateLimitWaitReason,
+} from './rateLimitGate';
 
 export interface LLMUsage {
   prompt_tokens?: number;
@@ -48,6 +56,34 @@ export interface LLMRequestOptions {
   maxDelayMs?: number;
   requestTimeoutMs?: number;
   streamIdleTimeoutMs?: number;
+  /** 共享限流门控的供应商标识；缺省用 LLMConfig.rateLimitKey，再缺省按 provider + baseUrl + model 推导。 */
+  rateLimitKey?: string;
+  /**
+   * 429 限流长等待的累计上限（毫秒）；0 或不传 = 不设上限，一直等待并重试，直到成功或调用方中止。
+   * 仅统计真正处于冷却等待中的时间，不包含请求执行时间。
+   */
+  rateLimitMaxWaitMs?: number;
+  /** 进入限流冷却等待时回调（同一段等待只回调一次；恢复时回调 onRateLimitResumed）。 */
+  onRateLimitWait?: (notice: RateLimitWaitEvent) => void;
+  onRateLimitResumed?: (notice: RateLimitResumeEvent) => void;
+}
+
+export interface RateLimitWaitEvent {
+  providerKey: string;
+  reason: RateLimitWaitReason;
+  /** 进入等待时预计的等待时长（毫秒）；冷却可能被其他并发请求延长。 */
+  waitMs: number;
+  /** 进入等待时预计的恢复时间戳。 */
+  resumeAt: number;
+  /** 已发出的请求尝试序号（从 0 开始）。 */
+  attempt: number;
+}
+
+export interface RateLimitResumeEvent {
+  providerKey: string;
+  attempt: number;
+  /** 本次实际等待了多久（毫秒）。 */
+  waitedMs: number;
 }
 
 export interface LLMResult {
@@ -369,6 +405,9 @@ export class LLMService {
   /**
    * 统一请求韧性：超时 + 重试 + 退避。attempt 内部使用 ctx.signal 发起 fetch / 读取流；
    * 每次重试都会重新调用 attempt（因此 fetch、body reader、decoder 都必须是 attempt 内的新对象）。
+   *
+   * 429 限流不走普通重试预算：进入供应商级冷却队列长期等待，可被另外的并发请求延长冷却，
+   * 但不会因为“重试次数用完”而让对话 / 任务失败。只有用户中止、累计等待超上限或永久性额度错误才结束。
    */
   private async withRequestPolicy<T>(
     label: string,
@@ -377,9 +416,39 @@ export class LLMService {
   ): Promise<T> {
     const policy = resolveLLMRequestPolicy(options);
     const callerSignal = options?.signal;
+    const rateLimitKey =
+      options?.rateLimitKey || this.config.rateLimitKey || `${this.config.provider}|${this.config.baseUrl || ''}|${this.config.model || ''}`;
+    const rateLimitMaxWaitMs =
+      options?.rateLimitMaxWaitMs !== undefined && Number.isFinite(options.rateLimitMaxWaitMs) && options.rateLimitMaxWaitMs > 0
+        ? Math.floor(options.rateLimitMaxWaitMs)
+        : 0;
     let emitted = false;
-    for (let attemptIndex = 0; ; attemptIndex++) {
+    /** 常规可重试错误（5xx / 网络 / 超时）已使用的重试次数；429 限流不占用该预算。 */
+    let retryCount = 0;
+    let attemptOrdinal = 0;
+    /** 已经因限流冷却实际等待的总时长（毫秒）。 */
+    let rateLimitWaitedMs = 0;
+    for (;;) {
       if (callerSignal?.aborted) throw abortError(callerSignal);
+      let pendingWait: RateLimitWaitEvent | null = null;
+      let waitStartedAt = 0;
+      const releaseSlot = await acquireRateLimitSlot(rateLimitKey, callerSignal, (notice) => {
+        if (pendingWait) return;
+        pendingWait = {
+          providerKey: notice.providerKey,
+          reason: notice.reason,
+          waitMs: notice.waitMs,
+          resumeAt: notice.resumeAt,
+          attempt: attemptOrdinal,
+        };
+        waitStartedAt = Date.now();
+        options?.onRateLimitWait?.({ ...pendingWait });
+      });
+      if (pendingWait) {
+        const waitedMs = Math.max(0, Date.now() - waitStartedAt);
+        rateLimitWaitedMs += waitedMs;
+        options?.onRateLimitResumed?.({ providerKey: rateLimitKey, attempt: attemptOrdinal, waitedMs });
+      }
       const ctrl = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       let timedOut = false;
@@ -407,8 +476,11 @@ export class LLMService {
         markOutput: () => { emitted = true; },
       };
       let failure: LLMRequestError | null = null;
+      let succeeded = false;
+      let result: T | undefined;
       try {
-        return await attempt(ctx);
+        result = await attempt(ctx);
+        succeeded = true;
       } catch (raw: any) {
         if (callerSignal?.aborted) throw isAbortLike(raw) ? abortError(callerSignal) : raw;
         if (timedOut) {
@@ -425,10 +497,42 @@ export class LLMService {
           });
         }
       } finally {
+        releaseSlot();
         if (timer) clearTimeout(timer);
         if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
       }
-      const canRetry = failure.retryable && attemptIndex < policy.maxRetries && !emitted;
+      if (succeeded) {
+        noteRateLimitSuccess(rateLimitKey);
+        return result as T;
+      }
+      if (!failure) throw new LLMRequestError(`${label} API error: unknown failure`);
+      // ---- 429 限流：长等待通道，不计入 maxRetries ----
+      if (failure.status === 429 && !emitted) {
+        if (isPermanentRateLimitError(failure)) {
+          const permanent = new LLMRequestError(`${failure.message}（账户额度不足或计费受限，不自动重试）`, {
+            retryable: false,
+            status: failure.status,
+          });
+          logger.error('LLMService', permanent.message);
+          throw permanent;
+        }
+        if (rateLimitMaxWaitMs > 0 && rateLimitWaitedMs >= rateLimitMaxWaitMs) {
+          const exhausted = new LLMRequestError(
+            `${failure.message}（限流累计等待已达上限 ${Math.round(rateLimitMaxWaitMs / 1000)}s，停止本轮）`,
+            { retryable: false, status: failure.status }
+          );
+          logger.error('LLMService', exhausted.message);
+          throw exhausted;
+        }
+        const delay = noteRateLimit(rateLimitKey, failure instanceof LLMHttpError ? failure.retryAfterMs : undefined);
+        logger.warn(
+          'LLMService',
+          `${label} 触发限流（429），已进入长等待：约 ${Math.max(1, Math.ceil(delay / 1000))}s 后自动重试（第 ${attemptOrdinal + 1} 次；可随时中止，不计入常规重试上限）`
+        );
+        attemptOrdinal += 1;
+        continue;
+      }
+      const canRetry = failure.retryable && retryCount < policy.maxRetries && !emitted;
       if (!canRetry) {
         let finalError = failure;
         if (failure.retryable && emitted) {
@@ -440,10 +544,12 @@ export class LLMService {
         logger.error('LLMService', finalError.message);
         throw finalError;
       }
-      const delay = retryDelayMs(attemptIndex, policy, failure instanceof LLMHttpError ? failure.retryAfterMs : undefined);
+      retryCount += 1;
+      attemptOrdinal += 1;
+      const delay = retryDelayMs(retryCount - 1, policy, failure instanceof LLMHttpError ? failure.retryAfterMs : undefined);
       logger.warn(
         'LLMService',
-        `${label} 请求失败，将在 ${delay}ms 后进行第 ${attemptIndex + 1}/${policy.maxRetries} 次重试：${failure.message}`
+        `${label} 请求失败，将在 ${delay}ms 后进行第 ${retryCount}/${policy.maxRetries} 次重试：${failure.message}`
       );
       await sleepAbortable(delay, callerSignal);
     }
@@ -587,7 +693,12 @@ export class LLMService {
       try { data = JSON.parse(trimmed); } catch { return false; }
       if (data?.error) {
         const err = data.error;
-        throw new Error(`${label} Stream API error: ${typeof err === 'string' ? err : err.message || JSON.stringify(err)}`);
+        const errMessage = typeof err === 'string' ? err : err.message || JSON.stringify(err);
+        const rateLimitStatus = streamErrorRateLimitStatus(err) ?? streamErrorRateLimitStatus(errMessage);
+        throw new LLMRequestError(`${label} Stream API error: ${errMessage}`, {
+          retryable: !!rateLimitStatus,
+          ...(rateLimitStatus ? { status: rateLimitStatus } : {}),
+        });
       }
       // 部分 OpenAI 兼容服务把 usage 放在顶层；也兼容 Responses 风格 response.completed 事件
       const usageObj = data?.usage || data?.response?.usage;
@@ -816,9 +927,13 @@ export class LLMService {
         if (data.type === 'error' || data.error) {
           const err = data.error;
           const errType = String(err?.type || '');
+          const rateLimitStatus = streamErrorRateLimitStatus(err) ?? streamErrorRateLimitStatus(typeof err === 'string' ? err : err?.message || '');
           throw new LLMRequestError(
             `${label} Stream API error: ${typeof err === 'string' ? err : err?.message || JSON.stringify(err)}`,
-            { retryable: /overloaded|api_error|rate_limit|timeout/i.test(errType) }
+            {
+              retryable: !!rateLimitStatus || /overloaded|api_error|rate_limit|timeout/i.test(errType),
+              ...(rateLimitStatus ? { status: rateLimitStatus } : {}),
+            }
           );
         }
         if (data.type === 'message_start') {
@@ -1049,9 +1164,13 @@ export class LLMService {
         if (data?.error) {
           const err = data.error;
           const status = String(err?.status || '');
+          const rateLimitStatus = streamErrorRateLimitStatus(err) ?? streamErrorRateLimitStatus(String(err?.message || ''));
           throw new LLMRequestError(
             `${label} Stream API error: ${typeof err === 'string' ? err : err?.message || JSON.stringify(err)}`,
-            { retryable: /UNAVAILABLE|INTERNAL|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED/i.test(status) }
+            {
+              retryable: /UNAVAILABLE|INTERNAL|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED/i.test(status),
+              ...(rateLimitStatus ? { status: rateLimitStatus } : {}),
+            }
           );
         }
         for (const cand of data?.candidates || []) {
@@ -1218,7 +1337,14 @@ export class LLMService {
             if (!line) continue;
             let data: any;
             try { data = JSON.parse(line); } catch { continue; }
-            if (data.error) throw new LLMRequestError(`Ollama Stream API error: ${typeof data.error === 'string' ? data.error : data.error.message || JSON.stringify(data.error)}`, { retryable: false });
+            if (data.error) {
+              const errMessage = typeof data.error === 'string' ? data.error : data.error.message || JSON.stringify(data.error);
+              const rateLimitStatus = streamErrorRateLimitStatus(data.error) ?? streamErrorRateLimitStatus(errMessage);
+              throw new LLMRequestError(`Ollama Stream API error: ${errMessage}`, {
+                retryable: !!rateLimitStatus,
+                ...(rateLimitStatus ? { status: rateLimitStatus } : {}),
+              });
+            }
             const piece: string = data.message?.content || '';
             if (piece) { content += piece; outCallbacks?.onChunk?.(piece); }
             const thought: string = data.message?.thinking || '';

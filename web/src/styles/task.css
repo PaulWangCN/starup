@@ -3100,3 +3100,6 @@
   .accept-report-capture-row { flex-direction: column; align-items: stretch; }
   .accept-report-browser-card-head { flex-direction: column; gap: 4px; }
 }
+
+/* 供应商 429 自动等待横幅（任务页）：位于视图标签上方，独立成行 */
+.task-rate-limit-banner { margin: 0 0 14px; }

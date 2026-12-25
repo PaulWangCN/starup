@@ -563,7 +563,27 @@ export type SessionEvent =
     }
   | { seq: number; type: 'assistant_message'; message: UiMessage }
   | { seq: number; type: 'run_end'; runId: string; status: RunEndStatus; error?: string }
+  | {
+      seq: number;
+      type: 'rate_limit_wait';
+      runId: string;
+      startedAt: number;
+      resumeAt: number;
+      waitMs: number;
+      attempt: number;
+      reason: 'rate_limit' | 'concurrency';
+    }
+  | { seq: number; type: 'rate_limit_resumed'; runId: string; attempt: number; waitedMs: number }
   | { seq: number; type: 'resync' };
+
+/** 当前正在因供应商限流而自动等待的状态（供聊天 / 任务界面展示与断线恢复）。 */
+export interface RateLimitWaitInfo {
+  providerKey: string;
+  startedAt: number;
+  resumeAt: number;
+  waitMs: number;
+  attempt: number;
+}
 
 export interface TaskHistoryEntry {
   id: number;
@@ -585,6 +605,7 @@ export type PauseKind =
   | 'budget'
   | 'step_failed'
   | 'plan_failed'
+  | 'rate_limited'
   | 'runtime_error';
 
 export type StepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'blocked' | 'skipped' | 'cancelled';
@@ -719,6 +740,7 @@ export type TaskEventType =
   | 'run_started'
   | 'run_finished'
   | 'loop_detected'
+  | 'rate_limit'
   | 'tool_call'
   | 'file_changed'
   | 'command_run'
@@ -1010,6 +1032,8 @@ export interface WorkflowView extends WorkflowSummary {
   stepUsage: Record<string, StepUsageView>;
   /** 任务级成本 / Token / 执行时长护栏的实时用量。 */
   budget: TaskBudgetView;
+  /** 当前步骤会话正处于限流等待时，供任务页展示自动重试倒计时。 */
+  rateLimit?: RateLimitWaitInfo | null;
   canStart: boolean;
   canPause: boolean;
   canRetry: boolean;
@@ -1035,6 +1059,8 @@ export interface TaskBudgetView {
   spentCostUsd: number;
   spentTokens: number;
   spentMinutes: number;
+  /** 因供应商限流自动等待的总时长（毫秒）；已从执行时长中扣除，不计入时长预算。 */
+  rateLimitWaitMs: number;
   calls: number;
   pricedCalls: number;
   unpricedCalls: number;
@@ -1659,6 +1685,22 @@ export interface EvolutionEventRow {
   summary: string;
   detail: string;
   created_at: number;
+}
+
+/** 限流等待账本行：用于预算扣除、界面恢复与服务重启后的自动续跑。 */
+export interface RateLimitWaitRow {
+  id: number;
+  session_id: string;
+  run_id: string;
+  task_id: string | null;
+  provider_key: string;
+  session_kind: string;
+  attempt: number;
+  reason: string;
+  started_at: number;
+  resume_at: number;
+  ended_at: number | null;
+  outcome: string | null;
 }
 
 export interface EvolutionEvent {

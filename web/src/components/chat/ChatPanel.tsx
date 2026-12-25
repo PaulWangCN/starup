@@ -28,6 +28,7 @@ import { Composer } from './Composer';
 import { ContextPanel } from './ContextPanel';
 import { LiveMessage, MessageItem } from './MessageItem';
 import { ModelSwitcher } from './ModelSwitcher';
+import { RateLimitBanner } from '../RateLimitBanner';
 
 export interface ChatPanelProps {
   sessionId: string;
@@ -418,6 +419,11 @@ export function ChatPanel({
           <Button size="sm" variant="secondary" onClick={hook.refresh}>
             重试
           </Button>
+        </div>
+      )}
+      {hook.rateLimit && (
+        <div className="chat-banner chat-banner-rate-limit">
+          <RateLimitBanner info={hook.rateLimit} compact={compact} />
         </div>
       )}
 
