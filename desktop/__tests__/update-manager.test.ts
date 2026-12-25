@@ -1,0 +1,540 @@
+/**
+ * 更新状态机测试：检查更新、自动/手动下载、暂停与跨重启续传、完整性校验、安装失败恢复，
+ * 以及 Windows 静默安装与 macOS 引导式/自助替换两种安装计划。全部离线运行。
+ */
+import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { UpdateManager, type UpdateManagerOptions } from '../update-manager';
+import {
+  assetNameForTarget,
+  expectedAssetUrl,
+  manifestNameForPlatform,
+  type FetchLike,
+  type FetchResponseLike,
+  type UpdateInstallPlan,
+  type UpdateState,
+} from '../updater';
+
+jest.setTimeout(20000);
+
+const API_BASE = 'https://api.github.test';
+const DOWNLOAD_BASE = 'https://downloads.github.test/starup/releases';
+const RELEASES_URL = 'https://github.com/owner/starup/releases';
+const REPO = 'owner/starup';
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+class TestResponse implements FetchResponseLike {
+  ok: boolean;
+  status: number;
+  headers: { get(name: string): string | null };
+  body: any;
+  private readonly textValue: string;
+
+  constructor(status: number, textValue: string, body: any, headers: Record<string, string> = {}) {
+    this.status = status;
+    this.ok = status >= 200 && status < 300;
+    this.textValue = textValue;
+    this.body = body;
+    const normalized: Record<string, string> = {};
+    for (const [key, value] of Object.entries(headers)) normalized[key.toLowerCase()] = value;
+    this.headers = { get: (name: string) => normalized[String(name).toLowerCase()] ?? null };
+  }
+
+  async text(): Promise<string> {
+    return this.textValue;
+  }
+
+  async json(): Promise<any> {
+    return JSON.parse(this.textValue);
+  }
+}
+
+function sha512(data: Buffer): string {
+  return crypto.createHash('sha512').update(data).digest('base64');
+}
+
+function createBinary(size: number): Buffer {
+  const buffer = Buffer.alloc(size);
+  for (let i = 0; i < size; i++) buffer[i] = (i * 17 + (i >> 9) * 29 + 11) & 0xff;
+  return buffer;
+}
+
+type DownloadMode = 'normal' | 'corrupt' | 'delayed' | 'fail';
+
+class UpdateFixture {
+  readonly apiBase = API_BASE;
+  readonly downloadBase = DOWNLOAD_BASE;
+  readonly releasesUrl = RELEASES_URL;
+  readonly repo = REPO;
+  readonly platform: string;
+  readonly arch: string;
+  readonly version: string;
+  readonly tag: string;
+  readonly binary: Buffer;
+  readonly digest: string;
+  readonly assetName: string;
+  readonly manifestName: string | null;
+
+  omitManifestEntry = false;
+  failApi = false;
+  downloadMode: DownloadMode = 'normal';
+  chunkDelayMs = 30;
+  readonly calls: Array<{ url: string; range?: string }> = [];
+  readonly fetchImpl: FetchLike;
+
+  constructor(options: { platform?: string; arch?: string; version?: string; binarySize?: number } = {}) {
+    this.platform = options.platform ?? 'win32';
+    this.arch = options.arch ?? 'x64';
+    this.version = options.version ?? '26.12.2';
+    this.tag = `v${this.version}`;
+    this.binary = createBinary(options.binarySize ?? 256 * 1024);
+    this.digest = sha512(this.binary);
+    this.assetName =
+      assetNameForTarget(this.version, this.platform, this.arch) ??
+      `StarUp-${this.version}-${this.platform}-${this.arch}.bin`;
+    this.manifestName = manifestNameForPlatform(this.platform);
+    this.fetchImpl = async (url, init) => this.fetch(url, init);
+  }
+
+  private manifestText(assetName: string): string {
+    return [
+      `version: '${this.version}'`,
+      'files:',
+      `  - url: ${assetName}`,
+      `    sha512: '${this.digest}'`,
+      `    size: ${this.binary.length}`,
+      `path: ${assetName}`,
+      `sha512: '${this.digest}'`,
+      '',
+    ].join('\n');
+  }
+
+  private releasesPayload(): unknown[] {
+    const assets: any[] = [];
+    if (this.manifestName) assets.push({ name: this.manifestName, size: 512 });
+    assets.push({ name: this.assetName, size: this.binary.length });
+    return [
+      {
+        tag_name: this.tag,
+        name: `StarUp ${this.version}`,
+        body: `## StarUp ${this.version}\n\n- 桌面端更新体验优化`,
+        html_url: `${RELEASES_URL}/tag/${this.tag}`,
+        published_at: '2026-12-20T08:00:00Z',
+        draft: false,
+        prerelease: false,
+        assets,
+      },
+    ];
+  }
+
+  private async fetch(url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal }): Promise<FetchResponseLike> {
+    this.calls.push({ url, range: init?.headers?.Range });
+    if (url === `${API_BASE}/repos/${REPO}/releases?per_page=30`) {
+      if (this.failApi) throw new Error('getaddrinfo ENOTFOUND api.github.test');
+      return new TestResponse(200, JSON.stringify(this.releasesPayload()), null, { 'content-type': 'application/json' });
+    }
+    if (this.manifestName && url === expectedAssetUrl(DOWNLOAD_BASE, this.tag, this.manifestName)) {
+      const listed = this.omitManifestEntry ? 'StarUp-26.12.2-win-arm64-setup.exe' : this.assetName;
+      return new TestResponse(200, this.manifestText(listed), null);
+    }
+    if (url === expectedAssetUrl(DOWNLOAD_BASE, this.tag, this.assetName)) {
+      return this.downloadResponse(init);
+    }
+    return new TestResponse(404, 'not found', null);
+  }
+
+  private downloadResponse(init?: { headers?: Record<string, string>; signal?: AbortSignal }): FetchResponseLike {
+    if (this.downloadMode === 'fail') throw new Error('socket hang up');
+    const range = init?.headers?.Range;
+    let start = 0;
+    if (range) {
+      const match = /^bytes=(\d+)-$/.exec(range);
+      if (!match) return new TestResponse(400, 'bad range', null);
+      start = Number(match[1]);
+    }
+    if (start > this.binary.length) return new TestResponse(416, '', null);
+
+    if (this.downloadMode === 'delayed') {
+      const chunkSize = 32 * 1024;
+      const chunks: Buffer[] = [];
+      for (let offset = start; offset < this.binary.length; offset += chunkSize) {
+        chunks.push(this.binary.subarray(offset, Math.min(this.binary.length, offset + chunkSize)));
+      }
+      const signal = init?.signal;
+      const body = (async function* () {
+        for (const chunk of chunks) {
+          await delay(30);
+          if (signal?.aborted) {
+            const err = new Error('The operation was aborted');
+            err.name = 'AbortError';
+            throw err;
+          }
+          yield chunk;
+        }
+      })();
+      const headers: Record<string, string> = start > 0 ? { 'content-range': `bytes ${start}-${this.binary.length - 1}/${this.binary.length}` } : {};
+      return new TestResponse(start > 0 ? 206 : 200, '', body, headers);
+    }
+
+    let payload = this.binary;
+    if (this.downloadMode === 'corrupt') {
+      payload = Buffer.from(this.binary);
+      payload[0] ^= 0xff;
+    }
+    if (start > 0) {
+      return new TestResponse(206, '', (async function* () { yield payload.subarray(start); })(), {
+        'content-range': `bytes ${start}-${payload.length - 1}/${payload.length}`,
+      });
+    }
+    const half = Math.floor(payload.length / 2);
+    const body = (async function* () {
+      yield payload.subarray(0, half);
+      yield payload.subarray(half);
+    })();
+    return new TestResponse(200, '', body, { 'content-length': String(payload.length) });
+  }
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) throw new Error('waitFor timed out');
+    await delay(10);
+  }
+}
+
+function buildManager(fx: UpdateFixture, updateDir: string, overrides: Partial<UpdateManagerOptions> = {}) {
+  const states: UpdateState[] = [];
+  const defaultInstall = jest.fn(async (_plan: UpdateInstallPlan) => ({ action: 'restarting' as const }));
+  const performInstall = (overrides.performInstall ?? defaultInstall) as unknown as jest.Mock;
+  const manager = new UpdateManager({
+    currentVersion: '26.12.1',
+    platform: fx.platform,
+    arch: fx.arch,
+    repo: fx.repo,
+    apiBase: fx.apiBase,
+    releasesUrl: fx.releasesUrl,
+    downloadBase: fx.downloadBase,
+    updateDir,
+    fetchImpl: fx.fetchImpl,
+    autoDownload: false,
+    timeoutMs: 5000,
+    onState: (state) => states.push(state),
+    ...overrides,
+    performInstall,
+  });
+  return { manager, states, performInstall };
+}
+
+describe('desktop update manager', () => {
+  let tmpRoot = '';
+
+  beforeEach(() => {
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'starup-update-manager-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  function makeUpdateDir(name = 'updates'): string {
+    return path.join(tmpRoot, name);
+  }
+
+  test('checks, downloads, verifies and installs a Windows update, then recovers ready state after restart', async () => {
+    const fx = new UpdateFixture();
+    const updateDir = makeUpdateDir();
+    const { manager, states, performInstall } = buildManager(fx, updateDir);
+
+    const checked = await manager.checkForUpdates({ manual: true });
+    expect(checked).toMatchObject({
+      phase: 'available',
+      currentVersion: '26.12.1',
+      latestVersion: '26.12.2',
+      releaseName: 'StarUp 26.12.2',
+      assetName: 'StarUp-26.12.2-win-x64-setup.exe',
+      assetSize: fx.binary.length,
+      sha512: fx.digest,
+      installMode: 'silent',
+      canInstall: false,
+      supportsAutoUpdate: true,
+    });
+    expect(checked.releaseUrl).toBe(`${RELEASES_URL}/tag/v26.12.2`);
+    expect(checked.releaseNotes).toContain('- 桌面端更新体验优化');
+    expect(manager.getPendingInfo()).toMatchObject({ version: '26.12.2', ready: false });
+    expect(fs.existsSync(path.join(updateDir, 'pending.json'))).toBe(true);
+
+    const ready = await manager.startDownload();
+    expect(ready.phase).toBe('ready');
+    expect(ready.percent).toBe(100);
+    expect(ready.downloadedBytes).toBe(fx.binary.length);
+    expect(ready.canInstall).toBe(true);
+    expect(ready.canPause).toBe(false);
+    expect(ready.canResume).toBe(false);
+    const info = manager.getPendingInfo()!;
+    expect(info.ready).toBe(true);
+    expect(fs.readFileSync(info.filePath).equals(fx.binary)).toBe(true);
+    expect(fs.existsSync(`${info.filePath}.part`)).toBe(false);
+    const phases = states.map((state) => state.phase);
+    expect(phases).toEqual(expect.arrayContaining(['checking', 'available', 'downloading', 'verifying', 'ready']));
+
+    const applied = await manager.applyUpdate();
+    expect(applied).toEqual({ ok: true, action: 'restarting' });
+    expect(performInstall).toHaveBeenCalledTimes(1);
+    expect(performInstall).toHaveBeenCalledWith({
+      mode: 'silent',
+      filePath: info.filePath,
+      version: '26.12.2',
+      assetName: 'StarUp-26.12.2-win-x64-setup.exe',
+    });
+    expect(manager.getState()).toMatchObject({ phase: 'installing', canInstall: false, canPause: false });
+
+    const restarted = buildManager(fx, updateDir);
+    expect(restarted.manager.getState()).toMatchObject({
+      phase: 'ready',
+      latestVersion: '26.12.2',
+      downloadedBytes: fx.binary.length,
+      percent: 100,
+      installMode: 'silent',
+      canInstall: true,
+      supportsAutoUpdate: true,
+    });
+    expect(restarted.manager.getPendingInfo()).toMatchObject({ version: '26.12.2', ready: true });
+  });
+
+  test('reports up-to-date correctly and surfaces API failures as recoverable error states', async () => {
+    const currentFx = new UpdateFixture({ version: '26.12.2' });
+    const upToDate = buildManager(currentFx, makeUpdateDir('current'), { currentVersion: '26.12.2' });
+    const state = await upToDate.manager.checkForUpdates({ manual: true });
+    expect(state).toMatchObject({ phase: 'up-to-date', canInstall: false, canPause: false });
+    expect(state.latestVersion).toBeUndefined();
+    expect(typeof state.checkedAt).toBe('number');
+    expect(fs.existsSync(path.join(makeUpdateDir('current'), 'pending.json'))).toBe(false);
+
+    const fx = new UpdateFixture();
+    fx.failApi = true;
+    const { manager } = buildManager(fx, makeUpdateDir('offline'));
+    const failed = await manager.checkForUpdates({ manual: true });
+    expect(failed.phase).toBe('error');
+    expect(failed.errorCode).toBe('network');
+    expect(failed.error).toContain('检查更新失败');
+    expect(failed.latestVersion).toBeUndefined();
+
+    fx.failApi = false;
+    const retried = await manager.checkForUpdates({ manual: true });
+    expect(retried.phase).toBe('available');
+    expect(retried.latestVersion).toBe('26.12.2');
+    expect(retried.error).toBeUndefined();
+  });
+
+  test('falls back to manual download when assets are missing or the platform is unsupported', async () => {
+    const fx = new UpdateFixture();
+    fx.omitManifestEntry = true;
+    const { manager } = buildManager(fx, makeUpdateDir());
+    const fallback = await manager.checkForUpdates({ manual: true });
+    expect(fallback.phase).toBe('available');
+    expect(fallback.latestVersion).toBe('26.12.2');
+    expect(fallback.supportsAutoUpdate).toBe(false);
+    expect(fallback.canInstall).toBe(false);
+    expect(fallback.installMode).toBe('none');
+    expect(fallback.notice).toContain('此设备的安装包');
+    expect(manager.getPendingInfo()).toBeNull();
+    const callsBefore = fx.calls.length;
+    const noDownload = await manager.startDownload();
+    expect(noDownload.phase).toBe('available');
+    expect(fx.calls.length).toBe(callsBefore);
+
+    const linuxFx = new UpdateFixture({ platform: 'linux', arch: 'x64' });
+    const linux = buildManager(linuxFx, makeUpdateDir('linux'));
+    const unsupported = await linux.manager.checkForUpdates({ manual: true });
+    expect(unsupported.phase).toBe('available');
+    expect(unsupported.supportsAutoUpdate).toBe(false);
+    expect(unsupported.canInstall).toBe(false);
+    expect(unsupported.notice).toContain('暂不支持应用内更新');
+  });
+
+  test('deletes a corrupted package after an integrity failure and succeeds on retry', async () => {
+    const fx = new UpdateFixture();
+    const updateDir = makeUpdateDir();
+    fx.downloadMode = 'corrupt';
+    const { manager, states, performInstall } = buildManager(fx, updateDir);
+    await manager.checkForUpdates({ manual: true });
+    const failed = await manager.startDownload();
+    expect(failed.phase).toBe('error');
+    expect(failed.errorCode).toBe('integrity');
+    expect(failed.error).toContain('完整性校验失败');
+    expect(failed.canInstall).toBe(false);
+    expect(failed.canResume).toBe(false);
+    const info = manager.getPendingInfo()!;
+    expect(info.ready).toBe(false);
+    expect(fs.existsSync(info.filePath)).toBe(false);
+    expect(fs.existsSync(`${info.filePath}.part`)).toBe(false);
+    expect(states.some((state) => state.phase === 'error' && state.errorCode === 'integrity')).toBe(true);
+
+    fx.downloadMode = 'normal';
+    const ready = await manager.startDownload();
+    expect(ready.phase).toBe('ready');
+    expect(fs.readFileSync(info.filePath).equals(fx.binary)).toBe(true);
+    const applied = await manager.applyUpdate();
+    expect(applied).toEqual({ ok: true, action: 'restarting' });
+    expect(performInstall).toHaveBeenCalledTimes(1);
+  });
+
+  test('pauses with a partial file, persists across restart, and resumes with HTTP Range', async () => {
+    const fx = new UpdateFixture();
+    fx.downloadMode = 'delayed';
+    const updateDir = makeUpdateDir();
+    const { manager } = buildManager(fx, updateDir);
+    await manager.checkForUpdates({ manual: true });
+
+    const running = manager.startDownload();
+    await waitFor(() => {
+      const state = manager.getState();
+      return state.phase === 'downloading' && state.downloadedBytes > 0 && state.downloadedBytes < fx.binary.length;
+    });
+    const paused = await manager.pauseDownload();
+    await running;
+    expect(paused.phase).toBe('paused');
+    expect(paused.canResume).toBe(true);
+    expect(paused.canPause).toBe(false);
+    expect(paused.downloadedBytes).toBeGreaterThan(0);
+    expect(paused.downloadedBytes).toBeLessThan(fx.binary.length);
+    expect(paused.error).toBeUndefined();
+    const filePath = path.join(updateDir, 'StarUp-26.12.2-win-x64-setup.exe');
+    expect(fs.existsSync(filePath)).toBe(false);
+    expect(fs.statSync(`${filePath}.part`).size).toBe(paused.downloadedBytes);
+
+    const restarted = buildManager(fx, updateDir);
+    const restored = restarted.manager.getState();
+    expect(restored).toMatchObject({
+      phase: 'paused',
+      latestVersion: '26.12.2',
+      downloadedBytes: paused.downloadedBytes,
+      canResume: true,
+      canPause: false,
+      installMode: 'silent',
+    });
+    expect(restored.readyAt).toBeUndefined();
+    expect(restored.percent).toBeGreaterThan(0);
+    expect(restored.percent).toBeLessThan(100);
+
+    const resumed = await restarted.manager.startDownload();
+    expect(resumed.phase).toBe('ready');
+    expect(resumed.percent).toBe(100);
+    expect(resumed.downloadedBytes).toBe(fx.binary.length);
+    expect(fs.readFileSync(filePath).equals(fx.binary)).toBe(true);
+    expect(fs.existsSync(`${filePath}.part`)).toBe(false);
+    const downloadCall = fx.calls.find((call) => call.url === expectedAssetUrl(DOWNLOAD_BASE, fx.tag, fx.assetName) && call.range);
+    expect(downloadCall?.range).toBe(`bytes=${paused.downloadedBytes}-`);
+    expect(restarted.manager.getPendingInfo()).toMatchObject({ ready: true });
+  });
+
+  test('refuses to install a tampered ready package and allows a clean redownload', async () => {
+    const fx = new UpdateFixture();
+    const updateDir = makeUpdateDir();
+    const { manager, performInstall } = buildManager(fx, updateDir);
+    await manager.checkForUpdates({ manual: true });
+    await manager.startDownload();
+    const info = manager.getPendingInfo()!;
+    const tampered = Buffer.from(fs.readFileSync(info.filePath));
+    tampered[Math.floor(tampered.length / 2)] ^= 0x5a;
+    fs.writeFileSync(info.filePath, tampered);
+
+    const result = await manager.applyUpdate();
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('完整性校验失败');
+    expect(performInstall).not.toHaveBeenCalled();
+    expect(manager.getState()).toMatchObject({
+      phase: 'error',
+      errorCode: 'integrity',
+      canInstall: false,
+      downloadedBytes: 0,
+      percent: 0,
+    });
+    expect(fs.existsSync(info.filePath)).toBe(false);
+
+    const redownloaded = await manager.startDownload();
+    expect(redownloaded.phase).toBe('ready');
+    expect(fs.readFileSync(info.filePath).equals(fx.binary)).toBe(true);
+  });
+
+  test('keeps a verified package ready when launching the installer fails', async () => {
+    const fx = new UpdateFixture();
+    const performInstall = jest.fn(async () => {
+      throw new Error('安装程序被系统策略阻止');
+    });
+    const { manager } = buildManager(fx, makeUpdateDir(), { performInstall });
+    await manager.checkForUpdates({ manual: true });
+    await manager.startDownload();
+    const result = await manager.applyUpdate();
+    expect(result).toEqual({ ok: false, error: '安装程序被系统策略阻止' });
+    const state = manager.getState();
+    expect(state.phase).toBe('ready');
+    expect(state.canInstall).toBe(true);
+    expect(state.error).toBeUndefined();
+    expect(manager.getPendingInfo()).toMatchObject({ ready: true });
+  });
+
+  test('uses guided-dmg on macOS when self-replace is unavailable and auto-replace when available', async () => {
+    const guidedFx = new UpdateFixture({ platform: 'darwin', arch: 'arm64' });
+    const guidedInstall = jest.fn(async (_plan: UpdateInstallPlan) => ({ action: 'opened' as const }));
+    const guidedDir = makeUpdateDir('guided');
+    const guided = buildManager(guidedFx, guidedDir, {
+      canAutoReplaceMac: () => false,
+      performInstall: guidedInstall,
+    });
+    const available = await guided.manager.checkForUpdates({ manual: true });
+    expect(available).toMatchObject({
+      phase: 'available',
+      assetName: 'StarUp-26.12.2-mac-arm64.dmg',
+      installMode: 'guided-dmg',
+      supportsAutoUpdate: true,
+    });
+    const guidedReady = await guided.manager.startDownload();
+    expect(guidedReady).toMatchObject({ phase: 'ready', canInstall: true, installMode: 'guided-dmg' });
+    const guidedResult = await guided.manager.applyUpdate();
+    expect(guidedResult).toEqual({ ok: true, action: 'opened' });
+    expect(guidedInstall).toHaveBeenCalledWith({
+      mode: 'guided-dmg',
+      filePath: path.join(guidedDir, 'StarUp-26.12.2-mac-arm64.dmg'),
+      version: '26.12.2',
+      assetName: 'StarUp-26.12.2-mac-arm64.dmg',
+    });
+    expect(guided.manager.getState()).toMatchObject({ phase: 'ready', canInstall: true, installMode: 'guided-dmg' });
+    expect(guidedFx.calls.some((call) => call.url === expectedAssetUrl(DOWNLOAD_BASE, 'v26.12.2', 'latest-mac.yml'))).toBe(true);
+
+    const autoFx = new UpdateFixture({ platform: 'darwin', arch: 'arm64' });
+    const autoInstall = jest.fn(async (_plan: UpdateInstallPlan) => ({ action: 'restarting' as const }));
+    const auto = buildManager(autoFx, makeUpdateDir('auto'), {
+      canAutoReplaceMac: () => true,
+      performInstall: autoInstall,
+    });
+    const autoChecked = await auto.manager.checkForUpdates({ manual: true });
+    expect(autoChecked.installMode).toBe('auto-replace');
+    const autoReady = await auto.manager.startDownload();
+    expect(autoReady).toMatchObject({ phase: 'ready', canInstall: true, installMode: 'auto-replace' });
+    const autoResult = await auto.manager.applyUpdate();
+    expect(autoResult).toEqual({ ok: true, action: 'restarting' });
+    expect(autoInstall).toHaveBeenCalledWith(expect.objectContaining({ mode: 'auto-replace' }));
+    expect(auto.manager.getState().phase).toBe('installing');
+  });
+
+  test('drops a pending update and its package once the installed version catches up', async () => {
+    const fx = new UpdateFixture();
+    const updateDir = makeUpdateDir();
+    const first = buildManager(fx, updateDir);
+    await first.manager.checkForUpdates({ manual: true });
+    await first.manager.startDownload();
+    const info = first.manager.getPendingInfo()!;
+    expect(fs.existsSync(info.filePath)).toBe(true);
+
+    const upgraded = buildManager(fx, updateDir, { currentVersion: '26.12.2' });
+    expect(upgraded.manager.getState()).toMatchObject({ phase: 'idle', currentVersion: '26.12.2' });
+    expect(upgraded.manager.getPendingInfo()).toBeNull();
+    expect(fs.existsSync(path.join(updateDir, 'pending.json'))).toBe(false);
+    expect(fs.existsSync(info.filePath)).toBe(false);
+  });
+});

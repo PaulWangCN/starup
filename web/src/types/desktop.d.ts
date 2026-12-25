@@ -6,21 +6,75 @@
  * （统一走 `web/src/lib/desktop.ts` 的封装）。
  */
 
-/** 桌面原生菜单 / 托盘向渲染层下发的命令（当前主进程发送 new-chat / open-settings，其余为兼容保留）。 */
-type StarUpDesktopCommand = 'new-chat' | 'open-settings' | 'open-inbox' | 'open-models';
+/**
+ * 桌面原生菜单 / 托盘向渲染层下发的命令：
+ * - new-chat / open-settings / open-inbox / open-models：页面导航与快捷动作；
+ * - show-update：打开更新中心（主进程已完成检查或静默发现更新时）；
+ * - check-updates：打开更新中心并发起一次手动检查（菜单「检查更新…」）。
+ */
+type StarUpDesktopCommand = 'new-chat' | 'open-settings' | 'open-inbox' | 'open-models' | 'show-update' | 'check-updates';
 
-/** `checkForUpdates` 的返回结构。非 silent 模式下 available / up-to-date 由主进程弹原生对话框，error 只返回错误。 */
-interface StarUpUpdateResult {
-  status: 'available' | 'up-to-date' | 'error';
+/** 桌面端更新的生命周期阶段。 */
+type StarUpUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'paused'
+  | 'ready'
+  | 'installing'
+  | 'up-to-date'
+  | 'error';
+
+/** 更新安装方式：Windows 静默安装 / macOS 应用内替换 / macOS DMG 引导 / 不支持。 */
+type StarUpUpdateInstallMode = 'silent' | 'auto-replace' | 'guided-dmg' | 'none';
+
+/** 更新失败归类；error 状态下由主进程给出，可能缺失。 */
+type StarUpUpdateErrorCode = 'network' | 'asset' | 'integrity' | 'permission' | 'install' | 'io' | 'unknown';
+
+/**
+ * 主进程维护并广播给渲染层的完整更新状态快照。
+ * 渲染层只读展示；所有变更通过 check / download / pause / apply 动作触发。
+ */
+interface StarUpUpdateState {
+  phase: StarUpUpdatePhase;
   currentVersion: string;
   latestVersion?: string;
-  releaseUrl?: string;
   releaseName?: string;
-  notes?: string;
-  /** 非 silent 检查失败时的错误说明 */
+  /** GitHub Release 正文，可能含 Markdown，最长约 6000 字 */
+  releaseNotes?: string;
+  /** https://github.com/PaulWangCN/starup/releases/tag/v... */
+  releaseUrl?: string;
+  publishedAt?: string;
+  assetName?: string;
+  assetSize?: number;
+  sha512?: string;
+  downloadedBytes: number;
+  /** 0..100 */
+  percent: number;
+  bytesPerSecond?: number;
+  etaSeconds?: number;
   error?: string;
-  /** 旧版主进程：是否已打开下载 / 发布页；新版契约不返回该字段（原生弹窗已处理） */
-  opened?: boolean;
+  errorCode?: StarUpUpdateErrorCode;
+  checkedAt?: number;
+  readyAt?: number;
+  platform: string;
+  arch: string;
+  installMode?: StarUpUpdateInstallMode;
+  canInstall: boolean;
+  canPause: boolean;
+  canResume: boolean;
+  supportsAutoUpdate: boolean;
+  /** 主进程给出的补充说明（如无可用安装包、macOS 建议移入「应用程序」等） */
+  notice?: string;
+}
+
+/** `applyUpdate()` 的返回结构；action 说明主进程实际采取的安装动作。 */
+interface StarUpUpdateApplyResult {
+  ok: boolean;
+  action?: 'restarting' | 'opened' | 'manual' | 'unavailable';
+  error?: string;
 }
 
 interface StarUpDesktopBridge {
@@ -33,7 +87,18 @@ interface StarUpDesktopBridge {
   openDataDir(): Promise<boolean>;
   /** 在系统文件管理器中打开日志目录；成功与否以布尔值返回 */
   openLogsDir(): Promise<boolean>;
-  checkForUpdates(options?: { silent?: boolean }): Promise<StarUpUpdateResult>;
+  /** 获取当前更新状态快照（含已下载完成、可安装的更新） */
+  getUpdateState(): Promise<StarUpUpdateState>;
+  /** 检查更新；manual=false 时用于后台静默检查，manual=true 用于用户主动检查 */
+  checkForUpdates(options?: { manual?: boolean }): Promise<StarUpUpdateState>;
+  /** 开始 / 继续下载待更新安装包（重复调用安全，支持断点续传） */
+  startUpdateDownload(): Promise<StarUpUpdateState>;
+  /** 暂停下载并保留已下载部分 */
+  pauseUpdateDownload(): Promise<StarUpUpdateState>;
+  /** 校验并应用已下载的更新（Windows 静默安装 / macOS 替换或打开 DMG） */
+  applyUpdate(): Promise<StarUpUpdateApplyResult>;
+  /** 订阅主进程推送的更新状态，返回取消订阅函数 */
+  onUpdateState(handler: (state: StarUpUpdateState) => void): () => void;
   /** 订阅主进程命令，返回取消订阅函数 */
   onCommand(handler: (command: StarUpDesktopCommand) => void): () => void;
 }

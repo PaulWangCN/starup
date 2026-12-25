@@ -24,6 +24,8 @@ import { cx } from '../../lib/cx';
 import { api } from '../../api';
 import { useInvalidate } from '../../lib/events';
 import { getDesktopBridge, markPendingNewChat, requestNewChat } from '../../lib/desktop';
+import { UpdatePill } from '../update/UpdatePill';
+import { useUpdate } from '../update/UpdateProvider';
 
 interface NavItem {
   name: RouteName;
@@ -57,6 +59,10 @@ export interface AppShellProps {
 /** 应用外框：左侧固定导航 + 右侧页面内容 */
 export function AppShell({ routeName, children }: AppShellProps) {
   const { theme, toggleTheme } = useTheme();
+  const update = useUpdate();
+  // 菜单命令只在挂载时订阅一次；用 ref 读取最新的更新上下文，避免因状态变化反复重订阅。
+  const updateRef = useRef(update);
+  updateRef.current = update;
   const [inboxCount, setInboxCount] = useState(0);
   const [version, setVersion] = useState('');
   const desktop = getDesktopBridge() !== null;
@@ -98,7 +104,13 @@ export function AppShell({ routeName, children }: AppShellProps) {
         if (command === 'open-settings') navigate('/settings');
         else if (command === 'open-inbox') navigate('/inbox');
         else if (command === 'open-models') navigate('/models');
-        else if (command === 'new-chat') {
+        else if (command === 'show-update') {
+          // 主进程已发起检查，这里只负责打开更新中心，不重复检查。
+          updateRef.current?.openPanel();
+        } else if (command === 'check-updates') {
+          // 菜单「检查更新…」：打开更新中心并发起一次手动检查。
+          void updateRef.current?.checkNow();
+        } else if (command === 'new-chat') {
           if (routeRef.current === 'chat') {
             // 已在对话页：hash 不会变化，直接通知已挂载的 ChatPage 打开新建弹窗
             requestNewChat();
@@ -151,6 +163,7 @@ export function AppShell({ routeName, children }: AppShellProps) {
         </nav>
 
         <div className="app-sidebar-foot">
+          <UpdatePill />
           <button
             type="button"
             className="theme-toggle"

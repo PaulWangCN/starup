@@ -50,7 +50,7 @@ npm run web
 - **原生集成**：Windows / macOS 原生菜单包含新建对话（`Ctrl/Cmd+N`）、打开设置（`CmdOrCtrl+,`）、检查更新、打开数据目录 / 日志目录与关于；输入框选择目录使用系统目录选择器，工作区菜单可在访达 / 资源管理器中打开目录。
 - **Mac 与 Windows 体验**：macOS 使用隐藏式标题栏与交通灯按钮并处理全屏；Windows 使用系统标题栏。默认窗口 1380 × 880，最小 960 × 640。
 - **模型供应商配置**：模型页写入本机数据库后，桌面端立即使用，无需重启。
-- **更新检查**：菜单中的「检查更新」与设置页版本区域会查询 GitHub Releases，按版本号逐段比较（例如 26.12.2 高于 26.12.1），有更新时展示更新说明并可打开下载页；不会在后台自动替换正在运行的程序。
+- **应用内更新**：启动约 8 秒后及每 6 小时静默查询 GitHub Releases 的 `latest.yml` / `latest-mac.yml`，也可从菜单、设置页或侧栏更新入口手动检查。发现新版本后侧栏显示进度胶囊，更新中心展示发布说明、包大小与下载进度，支持暂停 / 断点续传、SHA-512 校验与失败重试，校验不通过不会安装。Windows 下载完成后由 NSIS 安装器静默升级并重新打开；macOS 在应用位于可写的「应用程序」目录时由退出后的辅助脚本原子替换应用包并重新打开，否则引导打开 DMG 手动拖入「应用程序」。未签名应用首次启动若被系统拦截，按下方「安装包」说明解除隔离即可；应用内更新不会绕过系统安全机制。
 - **安装包**：由 `electron-builder.yml` 定义 Windows NSIS 安装版与 zip、macOS dmg 与 zip（x64、arm64），应用 ID 为 `com.starup.desktop`，最低 macOS 12.0。应用图标位于 `build/icon.png`，macOS 签名使用 `build/entitlements.mac.plist` 的权限声明。
 
 ## Web 控制台
@@ -330,7 +330,7 @@ Worktree 根目录与当前默认工作区保存在 `web.db` 的设置中；`STA
 
 StarUp 由桌面端、本机服务（含共用的前端界面）与 CLI 组成：桌面端通过 Electron 主进程启动内嵌服务并加载控制台界面；Web 控制台直接运行同一个服务；CLI 使用 `StarUpCore`。桌面端、Web 控制台与 CLI 共享同一套模型配置格式（CLI 读取 `web.db` 的全局默认模型，使用桌面端数据库需把 `STARUP_DATA_DIR` 指向桌面端数据目录）。
 
-- **桌面端**：`desktop/main.ts` 是 Electron 主进程。它在应用就绪后以系统分配的随机端口在 `127.0.0.1` 启动内嵌 Express 服务，并生成 32 字节随机访问令牌；窗口首次加载 `/?desktop_token=…`，服务校验后设置 HttpOnly、SameSite=Strict 的会话 Cookie 并重定向去掉地址中的令牌，此后页面请求自动携带 Cookie，API 调用也可直接用 `X-StarUp-Desktop-Token` 请求头。它负责单实例锁、窗口状态持久化、原生菜单、系统目录选择、打开数据 / 日志目录、检查 GitHub Releases 更新以及退出时优雅停止服务与数据库；`desktop/preload.ts` 通过 `contextBridge` 只暴露 `window.starupDesktop` 白名单接口（平台、版本、选目录、打开目录、检查更新、菜单命令订阅）。渲染进程启用 `contextIsolation`、`sandbox`，禁用 Node 集成，配置 CSP 并拦截站外导航与新窗口；仅按白名单授予剪贴板、媒体、通知、全屏等权限。Electron 43 内置 Node 24，应用直接使用其内置 `node:sqlite`。
+- **桌面端**：`desktop/main.ts` 是 Electron 主进程。它在应用就绪后以系统分配的随机端口在 `127.0.0.1` 启动内嵌 Express 服务，并生成 32 字节随机访问令牌；窗口首次加载 `/?desktop_token=…`，服务校验后设置 HttpOnly、SameSite=Strict 的会话 Cookie 并重定向去掉地址中的令牌，此后页面请求自动携带 Cookie，API 调用也可直接用 `X-StarUp-Desktop-Token` 请求头。它负责单实例锁、窗口状态持久化、原生菜单、系统目录选择、打开数据 / 日志目录、更新调度与安装以及退出时优雅停止服务与数据库；`desktop/preload.ts` 通过 `contextBridge` 只暴露 `window.starupDesktop` 白名单接口（平台、版本、选目录、打开目录、更新状态读取、检查、下载、暂停、应用与状态订阅、菜单命令订阅）。更新逻辑拆分为 `desktop/updater.ts`（发布源选择、版本比较、更新清单解析与资产下载校验）、`desktop/update-manager.ts`（状态机、断点续传、磁盘暂存与自动检查）与 `desktop/update-install.ts`（Windows 静默安装、macOS 替换辅助脚本与 DMG 引导），下载目录为系统用户数据目录下的 `updates`。渲染进程启用 `contextIsolation`、`sandbox`，禁用 Node 集成，配置 CSP 并拦截站外导航与新窗口；仅按白名单授予剪贴板、媒体、通知、全屏等权限。Electron 43 内置 Node 24，应用直接使用其内置 `node:sqlite`。
 - **SQLite 适配层**：`src/core/persistence/sqlite.ts` 封装 `node:sqlite` 的 `DatabaseSync`，提供事务、预编译语句缓存所需的接口；`src/core/persistence/Database.ts`、`src/web/store.ts` 与 `src/web/codeIndex.ts` 统一经由它访问数据库，因此安装包不需要编译或携带原生 SQLite 扩展。
 
 - **前端（桌面端与 Web 共用）**：`web/` 下的 React 19 + TypeScript 单页应用，由 Vite 构建到 `web/dist`，由 Express 后端直接托管，Electron 窗口与浏览器访问的是同一套界面。页面、组件、主题令牌与手写样式都在该目录内，前后端通过 REST 与 SSE 通信。十五个页面（对话、收件箱、看板、任务、Agent、模型、代码图谱、Skills、MCP、设置、记忆、用量、夜航、定时任务、自迭代）按路由懒加载，首屏只下载当前页面所需的代码与样式；Markdown 渲染、代码高亮及其 CSS 进一步拆为独立 chunk，在对话中首次出现消息时才按需加载，加载前以保留换行的纯文本展示内容。代码高亮只注册常用语言子集（JS / TS / Python / Go / Rust / SQL / Shell / Markdown 等 32 种，未知语言回退纯文本），不再打包 highlight.js 全量语言库。
@@ -488,7 +488,7 @@ node scripts/bench-web.cjs --data D:\dsh-space\bench\data --out D:\dsh-space\ben
 
 - **版本规则**：`{年份}.{月份}.{构建次数}`，年份取两位、月份与构建次数不补零，例如 `26.12.1`、`26.12.2`、`27.1.1`。同一自然月内每次发版构建次数加 1，进入新的自然月后从 1 重新计数；月份按 `Asia/Shanghai` 计算，保证本机与 GitHub Actions（UTC）得到同一版本号。三段整数天然符合 SemVer，Electron 与 npm 可正常读取比较。
 - **版本落盘**：`npm run version:next` 预览下一个版本，`npm run version:apply` 将下一个版本写入 `package.json` 与 `package-lock.json`，`npm run version:check` 校验格式与两处一致；`node scripts/version.cjs --ci-apply` 供 CI 使用：本月还没有已发布标签时沿用 `package.json` 当前版本（不跳号），已有标签时在本月最大构建号上加 1，跨月归 1。
-- **自动发布**：在 GitHub Actions 手动运行 `Release Desktop` 工作流即可发版。`prepare` 任务按标签计算并落盘版本、提交版本号变更（若有）并打 `v{版本}` 标签；随后在 `windows-latest` 打包 Windows x64（NSIS 安装版 + zip），在 `macos-15-intel` 上交叉打包 macOS x64 与 arm64（dmg + zip），最后创建 GitHub Release 并上传安装包、blockmap 与 `latest.yml`。
+- **自动发布**：在 GitHub Actions 手动运行 `Release Desktop` 工作流即可发版。`prepare` 任务按标签计算并落盘版本、提交版本号变更（若有）并打 `v{版本}` 标签；随后在 `windows-latest` 打包 Windows x64（NSIS 安装版 + zip），在 `macos-15-intel` 上交叉打包 macOS x64 与 arm64（dmg + zip），最后创建 GitHub Release 并上传安装包、blockmap、`latest.yml` 与 `latest-mac.yml`；应用内更新直接读取这些发布资产。
 - **手动发版**：也可以先执行 `npm run version:apply` 并提交版本变更，再推送 `v{版本}` 标签触发同一工作流；`prepare` 会校验标签与 `package.json` 一致、并运行版本格式检查。
 - **持续集成**：`.github/workflows/ci.yml` 在推送到 `master` / `dev`、拉取请求与手动触发时运行版本检查、Jest 测试、后端与桌面主进程编译以及前端构建。
 

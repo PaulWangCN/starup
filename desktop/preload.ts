@@ -41,11 +41,41 @@ const bridge = {
   /** 用系统文件管理器打开日志目录。 */
   openLogsDir: (): Promise<boolean> => ipcRenderer.invoke('desktop:open-logs-dir'),
 
+  /** 获取当前更新状态快照（含已下载完成、可安装的更新）。 */
+  getUpdateState: (): Promise<any> => ipcRenderer.invoke('desktop:update-state'),
+
+  /** 手动或静默检查更新；返回最新 UpdateState。 */
+  checkForUpdates: (options?: { manual?: boolean }): Promise<any> =>
+    ipcRenderer.invoke('desktop:update-check', { manual: options?.manual !== false }),
+
+  /** 开始/继续下载当前待更新安装包；重复调用安全。 */
+  startUpdateDownload: (): Promise<any> => ipcRenderer.invoke('desktop:update-download'),
+
+  /** 暂停下载并保留已下载部分以便续传。 */
+  pauseUpdateDownload: (): Promise<any> => ipcRenderer.invoke('desktop:update-pause'),
+
   /**
-   * 检查更新。available / up-to-date 会由主进程弹原生提示；error 只返回 error 字段，由页面 toast 呈现。
+   * 校验并安装已下载的更新。
+   * 返回 { ok, action?: 'restarting' | 'opened' | 'manual' | 'unavailable', error?: string }。
    */
-  checkForUpdates: (options?: { silent?: boolean }): Promise<any> =>
-    ipcRenderer.invoke('desktop:check-for-updates', { silent: Boolean(options && options.silent) }),
+  applyUpdate: (): Promise<any> => ipcRenderer.invoke('desktop:update-apply'),
+
+  /** 订阅更新状态变化，返回取消订阅函数。页面重载后应重新调用 getUpdateState。 */
+  onUpdateState: (handler: (state: any) => void): (() => void) => {
+    if (typeof handler !== 'function') return () => undefined;
+    const listener = (_event: unknown, state: unknown) => {
+      if (!state || typeof state !== 'object') return;
+      try {
+        handler(state);
+      } catch {
+        /* 页面回调异常不影响主进程 */
+      }
+    };
+    ipcRenderer.on('desktop:update-state', listener);
+    return () => {
+      ipcRenderer.removeListener('desktop:update-state', listener);
+    };
+  },
 
   /** 订阅主进程菜单命令（'new-chat' | 'open-settings'），返回取消订阅函数。 */
   onCommand: (handler: (command: string) => void): (() => void) => {

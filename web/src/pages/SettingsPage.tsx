@@ -3,6 +3,7 @@ import '../styles/settings.css';
 import '../styles/settings-assistant.css';
 import {
   AlertTriangle,
+  ArrowUpCircle,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -31,12 +32,13 @@ import { CleanupDialog, type CleanupTarget } from '../components/git/GitDialogs'
 import { AssistantPanel } from '../components/settings/AssistantPanel';
 import { SpeechPanel } from '../components/settings/SpeechPanel';
 import { UtilityModelPanel } from '../components/settings/UtilityModelPanel';
+import { useUpdate } from '../components/update/UpdateProvider';
 import { useTheme } from '../hooks/useTheme';
 import { copyText } from '../lib/clipboard';
 import { cx } from '../lib/cx';
 import { basename, formatBytes, formatDateTime, formatDuration, relativeTime } from '../lib/format';
 import { useInvalidate } from '../lib/events';
-import { checkDesktopUpdates, isDesktop, openDesktopDataDir, openDesktopLogsDir } from '../lib/desktop';
+import { isDesktop, openDesktopDataDir, openDesktopLogsDir } from '../lib/desktop';
 
 function CopyButton({ text, label, onCopied, onFailed }: { text: string; label: string; onCopied: (label: string) => void; onFailed: () => void }) {
   return (
@@ -192,6 +194,7 @@ function WorktreeCard({ record, busy, onCleanup, onCopied, onCopyFailed }: Workt
 export function SettingsPage() {
   const toast = useToast();
   const { theme, setTheme } = useTheme();
+  const update = useUpdate();
   const desktop = isDesktop();
 
   const [settings, setSettings] = useState<SettingsInfo | null>(null);
@@ -207,7 +210,6 @@ export function SettingsPage() {
   const [fsOpen, setFsOpen] = useState(false);
   const [savingRoot, setSavingRoot] = useState(false);
   const [cleanupTarget, setCleanupTarget] = useState<CleanupTarget | null>(null);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [openingDir, setOpeningDir] = useState<'data' | 'logs' | null>(null);
 
   // 默认工作区
@@ -281,32 +283,50 @@ export function SettingsPage() {
   const onCopied = (label: string) => toast.success(`已复制${label}`);
   const onCopyFailed = () => toast.error('复制失败，请手动选择文本复制');
 
-  const handleCheckUpdate = async () => {
-    if (checkingUpdate) return;
-    setCheckingUpdate(true);
-    try {
-      const res = await checkDesktopUpdates();
-      if (!res) {
-        toast.error('当前环境不支持检查更新');
-        return;
-      }
-      if (res.status === 'available') {
-        const label = res.latestVersion ? `v${res.latestVersion}` : '新版本';
-        if (res.opened === false) toast.info(`发现新版本 ${label}，请前往下载页更新`);
-        else if (res.opened === true) toast.success(`发现新版本 ${label}，已打开下载页`);
-        // 新版主进程在非 silent 模式下自行弹出原生更新对话框，这里只做轻提示，避免重复引导
-        else toast.success(`发现新版本 ${label}，请在弹窗中查看更新`);
-      } else if (res.status === 'up-to-date') {
-        toast.success('已是最新版本');
-      } else {
-        toast.error(res.error || '检查更新失败，请稍后重试');
-      }
-    } catch (e) {
-      toast.error(errMsg(e, '检查更新失败，请稍后重试'));
-    } finally {
-      setCheckingUpdate(false);
+  // 桌面更新：版本行按钮与更新中心共用 UpdateProvider 的状态与动作。
+  const updateState = desktop ? (update?.state ?? null) : null;
+  const updatePhase = updateState?.phase ?? 'idle';
+  const updateChecking = updatePhase === 'checking';
+  const updateReady = updatePhase === 'ready';
+  const updatePercent = Math.min(100, Math.max(0, Math.round(updateState?.percent ?? 0)));
+  const updateLatest = updateState?.latestVersion ?? '';
+  let updateStatus: { tone: 'ok' | 'accent' | 'warn' | 'muted'; label: string } | null = null;
+  if (updateState) {
+    switch (updatePhase) {
+      case 'checking':
+        updateStatus = { tone: 'muted', label: '正在检查更新…' };
+        break;
+      case 'up-to-date':
+        updateStatus = { tone: 'ok', label: '已是最新版本' };
+        break;
+      case 'available':
+        updateStatus = { tone: 'accent', label: updateLatest ? `发现新版本 v${updateLatest}` : '发现新版本' };
+        break;
+      case 'downloading':
+        updateStatus = { tone: 'accent', label: `正在下载更新 ${updatePercent}%` };
+        break;
+      case 'verifying':
+        updateStatus = { tone: 'accent', label: '正在校验安装包' };
+        break;
+      case 'paused':
+        updateStatus = {
+          tone: 'warn',
+          label: updateLatest ? `更新已暂停 ${updatePercent}% · v${updateLatest}` : `更新已暂停 ${updatePercent}%`,
+        };
+        break;
+      case 'ready':
+        updateStatus = { tone: 'ok', label: updateLatest ? `更新已就绪 v${updateLatest}` : '更新已就绪' };
+        break;
+      case 'installing':
+        updateStatus = { tone: 'accent', label: '正在重启更新…' };
+        break;
+      case 'error':
+        updateStatus = { tone: 'warn', label: updateLatest ? '更新下载失败' : '上次检查失败' };
+        break;
+      default:
+        updateStatus = null;
     }
-  };
+  }
 
   const handleOpenDir = async (kind: 'data' | 'logs') => {
     if (openingDir) return;
@@ -757,18 +777,40 @@ export function SettingsPage() {
                     StarUp v{settings.version}
                   </Badge>
                   {desktop && <Badge variant="accent">桌面版</Badge>}
+                  {updateStatus && (
+                    <span
+                      className={`update-settings-status is-${updateStatus.tone}`}
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <span className="update-settings-dot" aria-hidden="true" />
+                      {updateStatus.label}
+                    </span>
+                  )}
                 </span>
                 <span className="about-action">
                   {desktop && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon={<RefreshCw size={13} />}
-                      loading={checkingUpdate}
-                      onClick={() => void handleCheckUpdate()}
-                    >
-                      {checkingUpdate ? '检查中…' : '检查更新'}
-                    </Button>
+                    updateReady ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={<ArrowUpCircle size={13} />}
+                        onClick={() => update?.openPanel()}
+                      >
+                        查看更新
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={<RefreshCw size={13} />}
+                        loading={updateChecking}
+                        disabled={updateChecking || !update}
+                        onClick={() => void update?.checkNow()}
+                      >
+                        {updateChecking ? '检查中…' : '检查更新'}
+                      </Button>
+                    )
                   )}
                 </span>
               </div>

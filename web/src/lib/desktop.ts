@@ -63,11 +63,72 @@ export async function openDesktopLogsDir(): Promise<boolean> {
   return ok !== false;
 }
 
-/** 检查更新；非桌面或桥不支持时返回 null。非 silent 模式下主进程负责原生弹窗与打开下载页。 */
-export async function checkDesktopUpdates(options?: { silent?: boolean }): Promise<StarUpUpdateResult | null> {
+function getUpdateBridge(): StarUpDesktopBridge | null {
   const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.getUpdateState !== 'function') return null;
+  return bridge;
+}
+
+/** 读取当前更新状态快照；非桌面或桥不支持更新时返回 null。 */
+export async function getDesktopUpdateState(): Promise<StarUpUpdateState | null> {
+  const bridge = getUpdateBridge();
+  if (!bridge) return null;
+  return bridge.getUpdateState();
+}
+
+/**
+ * 检查更新；非桌面或桥不支持更新时返回 null。
+ * 更新检查不会弹原生对话框，结果统一通过返回的 UpdateState 与 onUpdateState 事件呈现。
+ */
+export async function checkDesktopUpdates(options?: { manual?: boolean }): Promise<StarUpUpdateState | null> {
+  const bridge = getUpdateBridge();
   if (!bridge || typeof bridge.checkForUpdates !== 'function') return null;
   return bridge.checkForUpdates(options);
+}
+
+/** 开始 / 继续下载更新安装包；非桌面或桥不支持时返回 null。 */
+export async function startDesktopUpdateDownload(): Promise<StarUpUpdateState | null> {
+  const bridge = getUpdateBridge();
+  if (!bridge || typeof bridge.startUpdateDownload !== 'function') return null;
+  return bridge.startUpdateDownload();
+}
+
+/** 暂停更新下载（保留断点）；非桌面或桥不支持时返回 null。 */
+export async function pauseDesktopUpdateDownload(): Promise<StarUpUpdateState | null> {
+  const bridge = getUpdateBridge();
+  if (!bridge || typeof bridge.pauseUpdateDownload !== 'function') return null;
+  return bridge.pauseUpdateDownload();
+}
+
+/** 应用已下载的更新；非桌面或桥不支持时返回 null。 */
+export async function applyDesktopUpdate(): Promise<StarUpUpdateApplyResult | null> {
+  const bridge = getUpdateBridge();
+  if (!bridge || typeof bridge.applyUpdate !== 'function') return null;
+  return bridge.applyUpdate();
+}
+
+/** 订阅主进程推送的更新状态；非桌面或桥不支持时返回空取消函数。 */
+export function onDesktopUpdateState(handler: (state: StarUpUpdateState) => void): () => void {
+  const bridge = getUpdateBridge();
+  if (!bridge || typeof bridge.onUpdateState !== 'function') return () => undefined;
+  try {
+    const unsubscribe = bridge.onUpdateState(handler);
+    return typeof unsubscribe === 'function' ? unsubscribe : () => undefined;
+  } catch {
+    return () => undefined;
+  }
+}
+
+/** 订阅主进程菜单命令；非桌面或桥不支持时返回空取消函数。 */
+export function onDesktopCommand(handler: (command: StarUpDesktopCommand) => void): () => void {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.onCommand !== 'function') return () => undefined;
+  try {
+    const unsubscribe = bridge.onCommand(handler);
+    return typeof unsubscribe === 'function' ? unsubscribe : () => undefined;
+  } catch {
+    return () => undefined;
+  }
 }
 
 /** 仅写入会话级标记（不派发事件），用于引导关闭后由新挂载的对话页消费。 */

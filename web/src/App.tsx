@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { ThemeProvider } from './hooks/useTheme';
 import { ToastProvider } from './components/ToastProvider';
+import { UpdateProvider } from './components/update/UpdateProvider';
 import { AppShell } from './components/layout/AppShell';
 import { DesktopBootSplash, Onboarding } from './components/Onboarding';
 import { api } from './api';
@@ -101,31 +102,33 @@ export function App() {
   return (
     <ThemeProvider>
       <ToastProvider>
-        {setupState.phase === 'checking' ? (
-          <DesktopBootSplash />
-        ) : showOnboarding ? (
-          <Onboarding initialSetup={setup} onComplete={handleOnboardingDone} />
-        ) : (
-          <AppShell routeName={route.name}>
-            <Suspense fallback={<PageFallback />}>
-              {route.name === 'chat' && <ChatPage sessionId={route.id} />}
-              {route.name === 'board' && <BoardPage />}
-              {route.name === 'inbox' && <InboxPage />}
-              {route.name === 'tasks' && route.id && <TaskPage taskId={route.id} />}
-              {route.name === 'night' && <NightShiftPage />}
-              {route.name === 'schedules' && <SchedulesPage />}
-              {route.name === 'agents' && <AgentsPage />}
-              {route.name === 'models' && <ModelsPage />}
-              {route.name === 'codegraph' && <CodeGraphPage />}
-              {route.name === 'skills' && <SkillsPage />}
-              {route.name === 'mcp' && <McpPage />}
-              {route.name === 'memory' && <MemoryPage />}
-              {route.name === 'usage' && <UsagePage />}
-              {route.name === 'iteration' && <SelfIterationPage />}
-              {route.name === 'settings' && <SettingsPage />}
-            </Suspense>
-          </AppShell>
-        )}
+        <UpdateProvider>
+          {setupState.phase === 'checking' ? (
+            <DesktopBootSplash />
+          ) : showOnboarding ? (
+            <Onboarding initialSetup={setup} onComplete={handleOnboardingDone} />
+          ) : (
+            <AppShell routeName={route.name}>
+              <Suspense fallback={<PageFallback />}>
+                {route.name === 'chat' && <ChatPage sessionId={route.id} />}
+                {route.name === 'board' && <BoardPage />}
+                {route.name === 'inbox' && <InboxPage />}
+                {route.name === 'tasks' && route.id && <TaskPage taskId={route.id} />}
+                {route.name === 'night' && <NightShiftPage />}
+                {route.name === 'schedules' && <SchedulesPage />}
+                {route.name === 'agents' && <AgentsPage />}
+                {route.name === 'models' && <ModelsPage />}
+                {route.name === 'codegraph' && <CodeGraphPage />}
+                {route.name === 'skills' && <SkillsPage />}
+                {route.name === 'mcp' && <McpPage />}
+                {route.name === 'memory' && <MemoryPage />}
+                {route.name === 'usage' && <UsagePage />}
+                {route.name === 'iteration' && <SelfIterationPage />}
+                {route.name === 'settings' && <SettingsPage />}
+              </Suspense>
+            </AppShell>
+          )}
+        </UpdateProvider>
       </ToastProvider>
     </ThemeProvider>
   );

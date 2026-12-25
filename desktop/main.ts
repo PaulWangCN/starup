@@ -24,6 +24,20 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as util from 'util';
+import { UpdateManager } from './update-manager';
+import {
+  UpdateError,
+  compareSemver,
+  parseSemver,
+  type UpdateInstallPlan,
+  type UpdateState,
+} from './updater';
+import {
+  canAutoReplaceMacApp,
+  launchMacHelper,
+  launchWindowsInstaller,
+  prepareMacAutoReplace,
+} from './update-install';
 // 运行期从已编译的 dist/web/server.js 加载（与 Web 控制台共用同一份服务实现）；
 // 桌面独立 tsconfig 的 rootDir 为 desktop，因此这里用局部接口描述所需契约，避免把后端整棵依赖树纳入编译。
 interface StartWebServerOptions {
@@ -64,6 +78,9 @@ const IS_E2E = process.env.STARUP_DESKTOP_E2E === '1';
 const UPDATE_REPO = process.env.STARUP_UPDATE_REPO || 'PaulWangCN/starup';
 const UPDATE_API_BASE = (process.env.STARUP_UPDATE_API_BASE || 'https://api.github.com').replace(/\/+$/, '');
 const RELEASES_URL = `https://github.com/${UPDATE_REPO}/releases`;
+const UPDATE_DOWNLOAD_BASE =
+  process.env.STARUP_UPDATE_DOWNLOAD_BASE || `https://github.com/${UPDATE_REPO}/releases/download`;
+const UPDATE_AUTO_DOWNLOAD = process.env.STARUP_UPDATE_AUTO_DOWNLOAD !== '0';
 
 app.setName(APP_NAME);
 app.setAppUserModelId(APP_ID);
@@ -84,6 +101,7 @@ const DATA_DIR = process.env.STARUP_DESKTOP_DATA_DIR
 const LOGS_DIR = path.join(USER_DATA_DIR, 'logs');
 const LOG_FILE = path.join(LOGS_DIR, 'main.log');
 const WINDOW_STATE_FILE = path.join(USER_DATA_DIR, 'window-state.json');
+const UPDATE_DIR = path.join(USER_DATA_DIR, 'updates');
 
 // 调试端口仅用于开发/验收（配合 STARUP_DESKTOP_E2E），正式使用不会打开。
 if (IS_DEV && process.env.STARUP_DESKTOP_DEBUG_PORT) {
@@ -240,30 +258,110 @@ function saveWindowState(): void {
   }
 }
 
-// ------------------------------------------------------------ 更新检查
-interface UpdateResult {
-  status: 'available' | 'up-to-date' | 'error';
-  currentVersion: string;
-  latestVersion?: string;
-  releaseUrl?: string;
-  releaseName?: string;
-  notes?: string;
-  error?: string;
+// ------------------------------------------------------------ 应用内更新
+function currentMacBundlePath(): string {
+  // app.getPath('exe') 在 macOS 为 <StarUp.app>/Contents/MacOS/StarUp。
+  return path.resolve(path.dirname(app.getPath('exe')), '../..');
 }
 
-function parseSemver(input: unknown): number[] | null {
-  if (typeof input !== 'string') return null;
-  const m = /^v?(\d{1,4})\.(\d{1,4})\.(\d{1,6})$/.exec(input.trim());
-  if (!m) return null;
-  return [Number(m[1]), Number(m[2]), Number(m[3])];
+function canAutoReplaceCurrentMacApp(): boolean {
+  return canAutoReplaceMacApp({
+    bundlePath: currentMacBundlePath(),
+    packaged: app.isPackaged,
+    platform: process.platform,
+    homeDir: app.getPath('home'),
+  });
 }
 
-function compareSemver(a: number[], b: number[]): number {
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    const diff = (a[i] || 0) - (b[i] || 0);
-    if (diff !== 0) return diff;
+/**
+ * 真正执行安装。Windows 启动静默 NSIS 升级；macOS 位于可写应用程序目录时启动退出后自替换助手，
+ * 否则打开 DMG 引导用户拖拽。返回后调用方（UpdateManager）会更新状态。
+ */
+async function performUpdateInstall(plan: UpdateInstallPlan): Promise<{ action: 'restarting' | 'opened' | 'manual' }> {
+  if (plan.mode === 'silent') {
+    if (process.platform !== 'win32') throw new UpdateError('install', '当前系统不支持 Windows 静默安装');
+    await launchWindowsInstaller(plan.filePath);
+    console.log(`[desktop] 已启动 Windows 静默安装程序：${plan.assetName}`);
+    // 给安装器留出启动时间，再走正常退出流程；NSIS 会等待旧进程退出后覆盖并重启。
+    setTimeout(() => app.quit(), 450);
+    return { action: 'restarting' };
   }
-  return 0;
+  if (plan.mode === 'auto-replace') {
+    if (process.platform !== 'darwin') throw new UpdateError('install', '当前系统不支持 macOS 自助替换');
+    const prepared = await prepareMacAutoReplace({
+      dmgPath: plan.filePath,
+      appPath: currentMacBundlePath(),
+      updateDir: UPDATE_DIR,
+      version: plan.version,
+      pid: process.pid,
+    });
+    await launchMacHelper(prepared.scriptPath);
+    console.log(`[desktop] 已启动 macOS 更新助手：${prepared.scriptPath}`);
+    setTimeout(() => app.quit(), 650);
+    return { action: 'restarting' };
+  }
+  if (plan.mode === 'guided-dmg') {
+    if (process.platform !== 'darwin') throw new UpdateError('install', '当前系统不支持 DMG 引导安装');
+    const error = await shell.openPath(plan.filePath);
+    if (error) throw new UpdateError('install', `无法打开安装包：${error}`);
+    return { action: 'opened' };
+  }
+  throw new UpdateError('install', '当前平台暂不支持应用内安装更新');
+}
+
+const updateManager = new UpdateManager({
+  currentVersion: APP_VERSION,
+  platform: process.platform,
+  arch: process.arch,
+  repo: UPDATE_REPO,
+  apiBase: UPDATE_API_BASE,
+  releasesUrl: RELEASES_URL,
+  downloadBase: UPDATE_DOWNLOAD_BASE,
+  updateDir: UPDATE_DIR,
+  fetchImpl: (url, init) => fetch(url, init as any),
+  autoDownload: UPDATE_AUTO_DOWNLOAD,
+  canAutoReplaceMac: canAutoReplaceCurrentMacApp,
+  onState: (state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('desktop:update-state', state);
+    }
+  },
+  performInstall: performUpdateInstall,
+});
+
+function sendUpdateState(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('desktop:update-state', updateManager.getState());
+  }
+}
+
+let updateAutoCheckStarted = false;
+function startAutoUpdateChecks(): void {
+  if (updateAutoCheckStarted) return;
+  updateAutoCheckStarted = true;
+  if (process.env.STARUP_UPDATE_DISABLE_AUTOCHECK === '1') return;
+  const envInterval = Number(process.env.STARUP_UPDATE_CHECK_INTERVAL_MS);
+  if (IS_E2E && (!Number.isFinite(envInterval) || envInterval <= 0)) return;
+  const interval = Number.isFinite(envInterval) && envInterval >= 200 ? envInterval : 6 * 60 * 60 * 1000;
+  const envDelay = Number(process.env.STARUP_UPDATE_CHECK_DELAY_MS);
+  const delay = process.env.STARUP_UPDATE_CHECK_DELAY_MS !== undefined && Number.isFinite(envDelay) && envDelay >= 0 ? envDelay : 8000;
+  const tick = () => {
+    const phase = updateManager.getState().phase;
+    if (phase === 'idle' || phase === 'up-to-date' || phase === 'error') {
+      void updateManager.checkForUpdates({ manual: false });
+    }
+  };
+  const firstTimer = setTimeout(() => {
+    tick();
+    const intervalTimer = setInterval(tick, interval);
+    if (typeof (intervalTimer as any).unref === 'function') (intervalTimer as any).unref();
+  }, Math.min(delay, 2_147_000_000));
+  if (typeof (firstTimer as any).unref === 'function') (firstTimer as any).unref();
+}
+
+/** 兼容旧调用点：由更新状态机统一检查，不再弹原生「发现新版本」对话框。 */
+async function checkForUpdates(options: { silent?: boolean; manual?: boolean } = {}): Promise<UpdateState> {
+  return updateManager.checkForUpdates({ manual: options.manual !== false && !options.silent });
 }
 
 function messageBox(options: Electron.MessageBoxOptions): Promise<Electron.MessageBoxReturnValue> {
@@ -280,98 +378,6 @@ async function openExternal(url: string): Promise<boolean> {
     return true;
   } catch {
     return false;
-  }
-}
-
-/**
- * 检查 GitHub Releases 中是否有比当前更高的版本号（按数字逐段比较）。
- * renderer 调用（showErrorDialog=false）：可用/最新由主进程弹原生提示，网络错误只返回 error 供页面 toast；
- * 菜单调用（showErrorDialog=true）：错误也由主进程弹窗。silent=true 时不弹任何原生框。
- */
-async function checkForUpdates(options: { silent?: boolean; showErrorDialog?: boolean } = {}): Promise<UpdateResult> {
-  const current = APP_VERSION;
-  const silent = Boolean(options.silent);
-  const showErrorDialog = Boolean(options.showErrorDialog);
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
-    let res: Response;
-    try {
-      res = await fetch(`${UPDATE_API_BASE}/repos/${UPDATE_REPO}/releases?per_page=30`, {
-        headers: {
-          'User-Agent': `StarUp/${current}`,
-          Accept: 'application/vnd.github+json',
-        },
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (!res.ok) throw new Error(`更新服务返回 HTTP ${res.status}`);
-    const payload: any = await res.json();
-    if (!Array.isArray(payload)) throw new Error('更新服务返回了无法识别的数据');
-
-    let best: { parsed: number[]; tag: string; release: any } | null = null;
-    for (const release of payload) {
-      if (!release || release.draft) continue;
-      const parsed = parseSemver(release.tag_name);
-      if (!parsed) continue;
-      if (!best || compareSemver(parsed, best.parsed) > 0) {
-        best = { parsed, tag: String(release.tag_name), release };
-      }
-    }
-    const currentParsed = parseSemver(current) || [0, 0, 0];
-    if (!best || compareSemver(best.parsed, currentParsed) <= 0) {
-      if (!silent) {
-        await messageBox({
-          type: 'info',
-          title: '检查更新',
-          message: '当前已是最新版本',
-          detail: `StarUp ${current} 已经是最新版本。`,
-          buttons: ['好的'],
-          defaultId: 0,
-          noLink: true,
-        });
-      }
-      return { status: 'up-to-date', currentVersion: current };
-    }
-
-    const latestVersion = best.parsed.join('.');
-    const htmlUrl = typeof best.release.html_url === 'string' ? best.release.html_url : '';
-    const releaseUrl = /^https:\/\/github\.com\//i.test(htmlUrl) ? htmlUrl : RELEASES_URL;
-    const releaseName = typeof best.release.name === 'string' && best.release.name.trim() ? best.release.name.trim() : `StarUp ${latestVersion}`;
-    const notes = typeof best.release.body === 'string' ? best.release.body.trim().slice(0, 1200) : '';
-    if (!silent) {
-      const pick = await messageBox({
-        type: 'info',
-        title: '发现新版本',
-        message: `StarUp ${latestVersion} 已发布`,
-        detail: `当前版本 ${current}，最新版本 ${latestVersion}。${notes ? `\n\n${notes}` : ''}`,
-        buttons: ['前往下载', '稍后'],
-        defaultId: 0,
-        cancelId: 1,
-        noLink: true,
-      });
-      if (pick.response === 0) await openExternal(releaseUrl);
-    }
-    return {
-      status: 'available',
-      currentVersion: current,
-      latestVersion,
-      releaseUrl,
-      releaseName,
-      notes,
-    };
-  } catch (err: any) {
-    const message =
-      err && err.name === 'AbortError'
-        ? '检查更新超时，请稍后重试'
-        : `检查更新失败：${err?.message || '网络不可用'}`;
-    console.warn('[desktop] checkForUpdates:', message);
-    if (showErrorDialog) {
-      dialog.showErrorBox('检查更新', `${message}\n\n当前版本：${current}`);
-    }
-    return { status: 'error', currentVersion: current, error: message };
   }
 }
 
@@ -469,9 +475,40 @@ function registerIpc(): void {
   ipcMain.handle('desktop:open-data-dir', (event) => openDirectory(event, DATA_DIR));
   ipcMain.handle('desktop:open-logs-dir', (event) => openDirectory(event, LOGS_DIR));
 
+  ipcMain.handle('desktop:update-state', async (event) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    return updateManager.getState();
+  });
+
+  ipcMain.handle('desktop:update-check', async (event, options: any) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    return updateManager.checkForUpdates({ manual: Boolean(options && options.manual) });
+  });
+
+  ipcMain.handle('desktop:update-download', async (event) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    // 下载是长任务：立即返回「downloading」快照，让渲染层解除按钮忙碌态并可随时暂停；
+    // 后续进度与完成/失败状态全部通过 desktop:update-state 推送。
+    if (updateManager.getState().phase !== 'downloading') {
+      void updateManager.startDownload();
+    }
+    return updateManager.getState();
+  });
+
+  ipcMain.handle('desktop:update-pause', async (event) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    return updateManager.pauseDownload();
+  });
+
+  ipcMain.handle('desktop:update-apply', async (event) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    return updateManager.applyUpdate();
+  });
+
+  // 旧渲染层/兼容调用：同一状态机，不再产生原生弹窗。
   ipcMain.handle('desktop:check-for-updates', async (event, options: any) => {
     if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
-    return checkForUpdates({ silent: Boolean(options && options.silent), showErrorDialog: false });
+    return updateManager.checkForUpdates({ manual: !(options && options.silent) });
   });
 }
 
@@ -489,7 +526,7 @@ function buildMenu(): void {
       label: APP_NAME,
       submenu: [
         { label: `关于 ${APP_NAME}`, click: () => void showAbout() },
-        { label: '检查更新…', click: () => void checkForUpdates({ silent: false, showErrorDialog: true }) },
+        { label: '检查更新…', click: () => sendCommand('check-updates') },
         { type: 'separator' },
         { label: '设置…', accelerator: 'CmdOrCtrl+,', click: () => sendCommand('open-settings') },
         { type: 'separator' },
@@ -547,7 +584,7 @@ function buildMenu(): void {
   template.push({
     label: '帮助',
     submenu: [
-      { label: '检查更新…', click: () => void checkForUpdates({ silent: false, showErrorDialog: true }) },
+      { label: '检查更新…', click: () => sendCommand('check-updates') },
       { label: '打开数据目录', click: () => void (fs.mkdirSync(DATA_DIR, { recursive: true }), shell.openPath(DATA_DIR)) },
       { label: '打开日志目录', click: () => void (fs.mkdirSync(LOGS_DIR, { recursive: true }), shell.openPath(LOGS_DIR)) },
       { type: 'separator' },
@@ -790,6 +827,8 @@ async function boot(): Promise<void> {
       await messageBox({ type: 'error', title: 'StarUp', message: '加载工作台页面失败', detail: `请查看日志：${LOGS_DIR}\n${err?.message || ''}`, buttons: ['好的'], noLink: true });
     }
   }
+  sendUpdateState();
+  startAutoUpdateChecks();
 }
 
 async function cleanup(): Promise<void> {
