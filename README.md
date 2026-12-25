@@ -488,7 +488,7 @@ node scripts/bench-web.cjs --data D:\dsh-space\bench\data --out D:\dsh-space\ben
 
 - **版本规则**：`{年份}.{月份}.{构建次数}`，年份取两位、月份与构建次数不补零，例如 `26.12.1`、`26.12.2`、`27.1.1`。同一自然月内每次发版构建次数加 1，进入新的自然月后从 1 重新计数；月份按 `Asia/Shanghai` 计算，保证本机与 GitHub Actions（UTC）得到同一版本号。三段整数天然符合 SemVer，Electron 与 npm 可正常读取比较。
 - **版本落盘**：`npm run version:next` 预览下一个版本，`npm run version:apply` 将下一个版本写入 `package.json` 与 `package-lock.json`，`npm run version:check` 校验格式与两处一致；`node scripts/version.cjs --ci-apply` 供 CI 使用：本月还没有已发布标签时沿用 `package.json` 当前版本（不跳号），已有标签时在本月最大构建号上加 1，跨月归 1。
-- **自动发布**：在 GitHub Actions 手动运行 `Release Desktop` 工作流即可发版。`prepare` 任务按标签计算并落盘版本、提交版本号变更（若有）并打 `v{版本}` 标签；随后在 `windows-latest` 打包 Windows x64（NSIS 安装版 + zip），在 `macos-latest` 打包 macOS x64 与 arm64（dmg + zip），最后创建 GitHub Release 并上传安装包、blockmap 与 `latest.yml`。
+- **自动发布**：在 GitHub Actions 手动运行 `Release Desktop` 工作流即可发版。`prepare` 任务按标签计算并落盘版本、提交版本号变更（若有）并打 `v{版本}` 标签；随后在 `windows-latest` 打包 Windows x64（NSIS 安装版 + zip），在 `macos-15-intel` 上交叉打包 macOS x64 与 arm64（dmg + zip），最后创建 GitHub Release 并上传安装包、blockmap 与 `latest.yml`。
 - **手动发版**：也可以先执行 `npm run version:apply` 并提交版本变更，再推送 `v{版本}` 标签触发同一工作流；`prepare` 会校验标签与 `package.json` 一致、并运行版本格式检查。
 - **持续集成**：`.github/workflows/ci.yml` 在推送到 `master` / `dev`、拉取请求与手动触发时运行版本检查、Jest 测试、后端与桌面主进程编译以及前端构建。
 

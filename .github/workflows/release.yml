@@ -86,7 +86,9 @@ jobs:
           - os: windows-latest
             platform: win
             label: Windows x64
-          - os: macos-latest
+          # 标准 macOS arm64 运行器在公共仓库高峰期会被取消，Intel 运行器更稳定；
+          # electron-builder 可在 Intel 运行器上同时交叉打包 x64 与 arm64 产物。
+          - os: macos-15-intel
             platform: mac
             label: macOS x64 + arm64
     runs-on: ${{ matrix.os }}
