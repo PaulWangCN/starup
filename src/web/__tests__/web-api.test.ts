@@ -906,6 +906,8 @@ test('默认工作区：设置切换、归档/恢复与删除迁移', async () =
     workspaceId: wsAId,
     description: '',
     isolation: false,
+    // 本用例只验证工作区归档/删除时的会话迁移，显式关闭自动流转，避免后台计划任务与归档操作竞态。
+    autoFlow: false,
   });
   expect(taskA.status).toBe(201);
   expect(taskA.data.runId).toBeNull();
