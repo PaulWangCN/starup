@@ -285,7 +285,8 @@ export class ScheduleService {
     }
     const ws = this.resolveWorkspace(workspaceId);
     const agentId = this.validateAgent(body.agentId);
-    const autoApprovePlan = optionalBool(body.autoApprovePlan, 'autoApprovePlan') ?? true;
+    // 无人值守失败关闭：定时任务默认不自动批准计划，必须由用户显式开启 autoApprovePlan。
+    const autoApprovePlan = optionalBool(body.autoApprovePlan, 'autoApprovePlan') ?? false;
 
     let isolation: boolean;
     if (target === 'chat') {

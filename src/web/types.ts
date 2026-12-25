@@ -536,7 +536,8 @@ export interface LiveState {
   toolCalls: LiveToolCall[];
 }
 
-export type RunEndStatus = 'completed' | 'stopped' | 'error';
+/** failed 用于运行守卫熔断（重复调用循环）等明确的失败终态；error 用于异常/预算中止等可恢复错误。 */
+export type RunEndStatus = 'completed' | 'stopped' | 'error' | 'failed';
 
 export type SessionEvent =
   | { seq: number; type: 'run_start'; runId: string; startedAt: number; messageId: string }
@@ -717,6 +718,7 @@ export type TaskEventType =
   | 'agent_message'
   | 'run_started'
   | 'run_finished'
+  | 'loop_detected'
   | 'tool_call'
   | 'file_changed'
   | 'command_run'
@@ -1429,4 +1431,349 @@ export class NotFoundError extends HttpError {
     super(404, message);
     this.name = 'NotFoundError';
   }
+}
+
+// ============================================================ AI 自我迭代（Evolution）
+// 习惯 / 调优提案 / 版本快照 / 成长事件。持久化行用 snake_case，对外视图用 camelCase。
+
+export type EvolutionPreferenceCategory = 'communication' | 'code_style' | 'workflow' | 'verification' | 'safety' | 'general';
+export type EvolutionPreferenceSource = 'user' | 'learned' | 'proposal';
+export type EvolutionPreferenceStatus = 'active' | 'candidate' | 'archived';
+
+export interface EvolutionPreferenceEvidenceSample {
+  id: string;
+  title: string;
+  at: number | null;
+  quote: string;
+  kind: string;
+}
+
+export interface EvolutionPreferenceEvidence {
+  /** 命中该模式的真实次数（驳回 / 评审未通过 / 补充指令等）。 */
+  count: number;
+  summary: string;
+  windowTasks?: number;
+  /** 命中涉及的去重任务数。 */
+  distinctTasks?: number;
+  patternKey?: string;
+  sampleTasks?: EvolutionPreferenceEvidenceSample[];
+}
+
+export interface EvolutionPreferenceRow {
+  id: string;
+  title: string;
+  instruction: string;
+  category: string;
+  source: string;
+  status: string;
+  evidence: string;
+  pattern_key: string | null;
+  created_at: number;
+  updated_at: number;
+  accepted_at: number | null;
+  applied_count: number;
+  last_applied_at: number | null;
+}
+
+export interface EvolutionPreference {
+  id: string;
+  title: string;
+  instruction: string;
+  category: EvolutionPreferenceCategory;
+  source: EvolutionPreferenceSource;
+  status: EvolutionPreferenceStatus;
+  evidence: EvolutionPreferenceEvidence;
+  patternKey: string | null;
+  createdAt: number;
+  updatedAt: number;
+  acceptedAt: number | null;
+  /** 动态计算：生效版本快照中包含该习惯的版本数。 */
+  appliedCount: number;
+  lastAppliedAt: number | null;
+}
+
+export interface EvolutionSettingChange {
+  key: string;
+  value: string;
+}
+
+/** 提案 / 版本对 harness 的唯一可控补丁形态。 */
+export interface EvolutionPatch {
+  promptAdditions?: string[];
+  preferenceIds?: string[];
+  settings?: EvolutionSettingChange[];
+}
+
+export type EvolutionProposalKind = 'profile_prompt' | 'workflow' | 'verification' | 'autonomy' | 'model_route' | 'context';
+export type EvolutionProposalStatus = 'draft' | 'trial' | 'active' | 'rejected' | 'rolled_back' | 'superseded';
+export type EvolutionProposalMode = 'trial' | 'active';
+
+export interface EvolutionProposalRow {
+  id: string;
+  kind: string;
+  title: string;
+  rationale: string;
+  evidence: string;
+  patch: string;
+  status: string;
+  mode: string | null;
+  before_metrics: string | null;
+  dedupe_key: string;
+  created_at: number;
+  applied_at: number | null;
+  rolled_back_at: number | null;
+  version_id: string | null;
+}
+
+export interface EvolutionMetricDelta {
+  passRate: number | null;
+  avgReworks: number | null;
+  failureRate: number | null;
+  avgCostPerDelivered: number | null;
+  avgTokensPerDelivered: number | null;
+  avgDurationMin: number | null;
+}
+
+export interface EvolutionMetrics {
+  /** 终态任务样本数（已验收 + 失败）。 */
+  sampleCount: number;
+  deliveredCount: number;
+  failedCount: number;
+  /** 一次通过率：已验收任务中未经返工的比例（0..1）。 */
+  passRate: number | null;
+  /** 返工率：已验收任务中至少返工过一次的比例。 */
+  reworkRate: number | null;
+  /** 已验收任务的平均返工次数。 */
+  avgReworks: number | null;
+  /** 失败率：失败 / 终态任务。 */
+  failureRate: number | null;
+  avgCostPerDelivered: number | null;
+  avgTokensPerDelivered: number | null;
+  avgDurationMin: number | null;
+  avgCompactionsPerDelivered: number | null;
+}
+
+export interface EvolutionEvaluation {
+  status: 'inconclusive' | 'improving' | 'regressing' | 'neutral';
+  recommendation: 'keep' | 'rollback' | 'observe';
+  sampleSize: number;
+  baselineSampleSize: number;
+  minSamples: number;
+  windowFrom: number | null;
+  windowTo: number;
+  trial: EvolutionMetrics;
+  baseline: EvolutionMetrics | null;
+  /** trial - baseline；无法计算时为 null。 */
+  deltas: EvolutionMetricDelta;
+  regressions: string[];
+  improvements: string[];
+  reasons: string[];
+}
+
+export interface EvolutionSnapshot {
+  promptAdditions: string[];
+  /** 白名单设置键的显式值（只记录被设过的键）。 */
+  settings: Record<string, string>;
+  /** 快照生效时的 active 偏好 id。 */
+  preferenceIds: string[];
+  /** 快照生效时全部已知偏好的状态，回滚时按此恢复。 */
+  preferenceStates: Record<string, EvolutionPreferenceStatus>;
+}
+
+export interface EvolutionTrialBaseline {
+  capturedAt: number;
+  /** 基线样本任务 id（应用前最近的终态任务）。 */
+  sampleIds: string[];
+  metrics: EvolutionMetrics;
+  /** 被本版本 patch 激活的偏好在此之前的状态，用于回滚。 */
+  patchPreferencePreviousStates: Record<string, EvolutionPreferenceStatus>;
+}
+
+export interface EvolutionVersionRow {
+  id: string;
+  version: number;
+  created_at: number;
+  note: string;
+  proposal_id: string | null;
+  parent_version_id: string | null;
+  kind: string;
+  snapshot: string;
+  prev_snapshot: string | null;
+  status: string;
+  trial: number;
+  baseline: string | null;
+  rolled_back_at: number | null;
+}
+
+export interface EvolutionVersion {
+  id: string;
+  version: number;
+  createdAt: number;
+  note: string;
+  proposalId: string | null;
+  parentVersionId: string | null;
+  kind: 'apply' | 'rollback';
+  snapshot: EvolutionSnapshot;
+  prevSnapshot: EvolutionSnapshot | null;
+  status: 'active' | 'trial' | 'superseded' | 'rolled_back';
+  trial: boolean;
+  baseline: EvolutionTrialBaseline | null;
+  rolledBackAt: number | null;
+  evaluation: EvolutionEvaluation | null;
+}
+
+export interface EvolutionProposalEvidence {
+  signals: Array<{ label: string; value: string | number; detail?: string }>;
+  sampleTasks: EvolutionPreferenceEvidenceSample[];
+  metrics?: EvolutionMetrics;
+  patternKey?: string;
+  preferenceId?: string;
+}
+
+export interface EvolutionProposal {
+  id: string;
+  kind: EvolutionProposalKind;
+  title: string;
+  rationale: string;
+  evidence: EvolutionProposalEvidence;
+  patch: EvolutionPatch;
+  /** 面向用户的改动预览（每条一句话）。 */
+  patchSummary: string[];
+  status: EvolutionProposalStatus;
+  mode: EvolutionProposalMode | null;
+  dedupeKey: string;
+  createdAt: number;
+  appliedAt: number | null;
+  rolledBackAt: number | null;
+  versionId: string | null;
+  versionNumber: number | null;
+  beforeMetrics: EvolutionMetrics | null;
+  afterMetrics: EvolutionMetrics | null;
+  evaluation: EvolutionEvaluation | null;
+  recommendation: 'keep' | 'rollback' | 'observe' | null;
+}
+
+export interface EvolutionEventRow {
+  id: string;
+  type: string;
+  summary: string;
+  detail: string;
+  created_at: number;
+}
+
+export interface EvolutionEvent {
+  id: string;
+  type: string;
+  summary: string;
+  detail: any;
+  createdAt: number;
+}
+
+export interface EvolutionTrendPoint {
+  date: string;
+  sampleCount: number;
+  deliveredCount: number;
+  failedCount: number;
+  passRate: number | null;
+  reworkRate: number | null;
+  avgReworks: number | null;
+  failureRate: number | null;
+  avgCostPerDelivered: number | null;
+  avgTokensPerDelivered: number | null;
+}
+
+export interface EvolutionInsight {
+  id: string;
+  level: 'good' | 'info' | 'warn';
+  title: string;
+  detail: string;
+}
+
+export interface EvolutionWhitelistSettingInfo {
+  key: string;
+  label: string;
+  description: string;
+  kind: 'boolean' | 'integer' | 'enum';
+  values?: string[];
+  valueLabels?: Record<string, string>;
+  min?: number;
+  max?: number;
+  defaultValue: string;
+}
+
+export interface EvolutionOverview {
+  generatedAt: number;
+  version: { active: EvolutionVersion | null; history: EvolutionVersion[] };
+  preferences: EvolutionPreference[];
+  proposals: EvolutionProposal[];
+  metrics: {
+    overall: EvolutionMetrics;
+    baseline: EvolutionMetrics | null;
+    trial: EvolutionMetrics | null;
+    trend: EvolutionTrendPoint[];
+  };
+  insights: EvolutionInsight[];
+  learning: { autoLearn: boolean; lastLearnedAt: number | null };
+  events: EvolutionEvent[];
+  whitelist: {
+    settings: EvolutionWhitelistSettingInfo[];
+    promptAdditionsMaxChars: number;
+    profilePromptMaxChars: number;
+    minTrialSamples: number;
+    regressionThresholds: { passRateDrop: number; failureRateRise: number; avgReworksRise: number; costRisePct: number };
+    improvementThresholds: { passRateRise: number; failureRateDrop: number; avgReworksDrop: number; costDropPct: number };
+  };
+  /** 当前生效的白名单设置键值（含默认值）。 */
+  settings: Record<string, string>;
+  samples: { windowTasks: number; windowDays: number; inProgress: number; terminal: number };
+}
+
+// ------------------------------------------------------------------ 交付回执（Delivery Receipt）
+/** verified：所有检查通过；failed：至少一项检查失败；inconclusive：无法判定（没有可运行检查 / 未能在干净环境验证 / 检查无法执行）。 */
+export type DeliveryReceiptStatus = 'verified' | 'failed' | 'inconclusive';
+
+export type ReceiptCheckStatus = 'passed' | 'failed' | 'error';
+
+export interface ReceiptCheck {
+  /** 实际执行的命令行。 */
+  command: string;
+  label: string;
+  exitCode: number | null;
+  durationMs: number;
+  timedOut: boolean;
+  /** 输出末尾（上限 6000 字符）。 */
+  output: string;
+  /** 对保存的 output 计算的 sha256，用于完整性校验。 */
+  outputSha256: string;
+  status: ReceiptCheckStatus;
+}
+
+/** 机器可核验、可复现的交付证据。 */
+export interface DeliveryReceipt {
+  id: string;
+  taskId: string | null;
+  sessionId: string | null;
+  workspaceId: string | null;
+  createdAt: number;
+  status: DeliveryReceiptStatus;
+  /** 验证时所在工作树是否与 HEAD 一致（干净 Git 检出）。 */
+  clean: boolean;
+  /** 受检的提交（HEAD）；非 Git 仓库或无提交时为 null。 */
+  commit: string | null;
+  branch: string | null;
+  /** 生成回执时工作树是否存在未提交/未跟踪改动。 */
+  dirty: boolean;
+  dirtyFiles: string[];
+  changedFiles: string[];
+  diffStat: string;
+  /** 检查实际运行的位置：干净的临时 worktree（HEAD）或真实工作目录。 */
+  mode: 'worktree' | 'cwd';
+  noRepo: boolean;
+  checks: ReceiptCheck[];
+  summary: string;
+  /** 无法判定 / 未通过的具体原因；已通过且无附加说明时为空串。 */
+  reason: string;
+  cwd: string;
+  durationMs: number;
+  payloadHash: string;
 }

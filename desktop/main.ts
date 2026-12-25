@@ -15,6 +15,7 @@ import {
   dialog,
   ipcMain,
   nativeImage,
+  safeStorage,
   screen,
   session,
   shell,
@@ -49,6 +50,9 @@ interface StartWebServerOptions {
   apiOnly?: boolean;
   authToken?: string;
   desktop?: boolean;
+  /** 静态加密主密钥（32 字节 hex/base64）；由 safeStorage 保护的 master.key 解出。 */
+  masterKey?: string;
+  masterKeySource?: 'masterKey' | 'safeStorage';
 }
 
 interface RunningWebServer {
@@ -756,6 +760,65 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
+// ------------------------------------------------------------ 静态加密主密钥（safeStorage）
+const MASTER_KEY_FILE = path.join(USER_DATA_DIR, 'master.key');
+
+function bestEffortChmod(file: string): void {
+  try {
+    fs.chmodSync(file, 0o600);
+  } catch {
+    /* Windows 上 chmod 只是尽力而为；DPAPI 加密本身已绑定当前用户 */
+  }
+}
+
+/** 旧版本/CLI 在数据目录生成的 32 字节十六进制密钥（存在且合法时沿用，保证历史密文可解密）。 */
+function readLegacyKeyFile(): string | null {
+  try {
+    const raw = fs.readFileSync(path.join(DATA_DIR, '.secret.key'), 'utf8').trim();
+    return /^[0-9a-fA-F]{64}$/.test(raw) ? raw.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 用 Electron safeStorage（Windows DPAPI / macOS Keychain）保护静态加密主密钥：
+ * - 首次启动生成随机 32 字节密钥，加密后写入 <userData>/master.key（base64 密文，权限 0600）；
+ * - 若数据目录已有 .secret.key，则优先用它作为主密钥再加密保存，避免旧密文失效；
+ * - safeStorage 不可用、密文损坏或任何异常时返回 null，由 server 回退到数据目录密钥文件。
+ */
+function resolveDesktopMasterKey(): { masterKey: string; masterKeySource: 'safeStorage' } | null {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) {
+      console.warn('[desktop] safeStorage 不可用，主密钥回退到数据目录 .secret.key');
+      return null;
+    }
+    let masterKey: string | null = null;
+    try {
+      const stored = fs.readFileSync(MASTER_KEY_FILE, 'utf8').trim();
+      const decrypted = safeStorage.decryptString(Buffer.from(stored, 'base64')).trim();
+      if (/^[0-9a-fA-F]{64}$/.test(decrypted)) masterKey = decrypted.toLowerCase();
+      else console.warn('[desktop] master.key 内容无效，将重新生成');
+    } catch {
+      /* 首次启动尚无 master.key */
+    }
+    if (!masterKey) {
+      masterKey = readLegacyKeyFile() || crypto.randomBytes(32).toString('hex');
+      const sealed = safeStorage.encryptString(masterKey);
+      fs.mkdirSync(USER_DATA_DIR, { recursive: true });
+      const tmp = `${MASTER_KEY_FILE}.tmp`;
+      fs.writeFileSync(tmp, sealed.toString('base64'), { mode: 0o600 });
+      bestEffortChmod(tmp);
+      fs.renameSync(tmp, MASTER_KEY_FILE);
+      bestEffortChmod(MASTER_KEY_FILE);
+    }
+    return { masterKey, masterKeySource: 'safeStorage' };
+  } catch (err: any) {
+    console.warn('[desktop] safeStorage 主密钥初始化失败，回退到数据目录 .secret.key：', err?.message || err);
+    return null;
+  }
+}
+
 // ------------------------------------------------------------ 启动与退出
 async function boot(): Promise<void> {
   await app.whenReady();
@@ -794,6 +857,7 @@ async function boot(): Promise<void> {
 
   serverStarting = true;
   try {
+    const masterKey = resolveDesktopMasterKey();
     server = await startWebServer({
       port: 0,
       host: '127.0.0.1',
@@ -801,6 +865,7 @@ async function boot(): Promise<void> {
       version: APP_VERSION,
       authToken: desktopToken,
       desktop: true,
+      ...(masterKey ? { masterKey: masterKey.masterKey, masterKeySource: masterKey.masterKeySource } : {}),
     });
     serverStarting = false;
     console.log(`[desktop] StarUp ${APP_VERSION} 本地服务已启动：${server.url}（数据目录：${DATA_DIR}）`);

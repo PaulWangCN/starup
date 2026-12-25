@@ -113,7 +113,7 @@ const USAGE_CELLS: { key: keyof CodeGraphStatus['usage']; label: string; hint: s
   { key: 'searches', label: '检索', hint: 'Agent 调用代码检索的次数' },
   { key: 'references', label: '引用', hint: '符号引用查询次数' },
   { key: 'contexts', label: '上下文', hint: '按符号取上下文片段的次数' },
-  { key: 'repoMaps', label: '地图注入', hint: '仓库地图被读取 / 注入的次数' },
+  { key: 'repoMaps', label: '地图读取', hint: '仓库地图被读取的次数（旧版自动注入已停用）' },
   { key: 'toolCalls', label: '工具调用', hint: '代码索引工具累计调用次数' },
 ];
 
@@ -124,18 +124,11 @@ function HeroArt() {
   return (
     <svg className="cg-art" viewBox="0 0 440 320" aria-hidden="true" focusable="false">
       <defs>
-        <radialGradient id="cgArtGlow" cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.32" />
-          <stop offset="55%" stopColor="var(--accent)" stopOpacity="0.1" />
-          <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
-        </radialGradient>
         <linearGradient id="cgArtEdge" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.55" />
           <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.08" />
         </linearGradient>
       </defs>
-
-      <circle cx="220" cy="160" r="160" fill="url(#cgArtGlow)" />
 
       <g className="cg-art-rings">
         <circle cx="220" cy="160" r="64" className="cg-art-ring is-inner" />
@@ -620,8 +613,8 @@ export function CodeGraphPage() {
           </div>
           <h1 className="cg-title">代码图谱</h1>
           <p className="cg-sub">
-            让 Agent 先看地图，再读代码。
-            <span>本地建立文件、符号与依赖索引，先喂一张紧凑的仓库地图，再按符号精确取用片段。</span>
+            让 Agent 按需查代码，而不是整仓库通读。
+            <span>本地建立文件、符号与依赖索引；需要哪段，就让工具按符号精确定位哪段。</span>
           </p>
         </div>
 
@@ -737,10 +730,10 @@ export function CodeGraphPage() {
               <h2 className="cg-hero-title">
                 先为这个仓库画一张地图，
                 <br />
-                <em>再让 Agent 去读代码。</em>
+                <em>再让 Agent 按需去读代码。</em>
               </h2>
               <p className="cg-hero-lead">
-                代码图谱在本机解析工作区，为每个文件建立符号、导入、引用与调用索引。Agent 生成计划与执行前先读一张紧凑的仓库地图；需要细节时，再用 <code>code_search</code> 等工具精确取用片段 —— 不必把整个文件、整个目录一遍遍塞进上下文。
+                代码图谱在本机解析工作区，为每个文件建立符号、导入、引用与调用索引。Agent 不再每轮预先读取仓库地图；需要时由它自己调用 <code>code_search</code>、<code>code_references</code>、<code>code_context</code> 按符号精确取用片段 —— 不必把整个文件、整个目录一遍遍塞进上下文。
               </p>
               <ul className="cg-hero-points">
                 <li>
@@ -805,7 +798,7 @@ export function CodeGraphPage() {
                     <ArrowRight size={15} />
                     建立索引后会发生什么
                   </h2>
-                  <p>只读、本地、可随时重建；任何时候关闭开关都会停止注入与工具调用。</p>
+                  <p>只读、本地、可随时重建；关闭开关后会停止提供代码检索工具，索引数据仍保留。</p>
                 </div>
               </div>
               <ol className="cg-outline-steps">
@@ -819,8 +812,8 @@ export function CodeGraphPage() {
                 <li>
                   <span className="cg-step-no mono">02</span>
                   <div>
-                    <strong>生成仓库地图</strong>
-                    <p>按目录与依赖核心度挑选关键文件，压进 token 预算；Agent 生成计划与执行前自动读取。</p>
+                    <strong>维护仓库地图</strong>
+                    <p>按目录与依赖核心度挑选关键文件，压进 token 预算，供你了解仓库结构；不再自动注入提示词。</p>
                   </div>
                 </li>
                 <li>
@@ -878,7 +871,7 @@ export function CodeGraphPage() {
                 <Badge variant={status.settings.enabled ? 'success' : 'outline'} dot>
                   {status.settings.enabled ? 'Agent 接入已开启' : 'Agent 接入已关闭'}
                 </Badge>
-                {status.settings.enabled && status.settings.autoInject && <Badge variant="accent">自动注入</Badge>}
+                {status.settings.enabled && <Badge variant="outline">按需检索</Badge>}
                 {status.truncated && <Badge variant="warn">索引已截断</Badge>}
                 {status.parseErrors > 0 && <Badge variant="warn">{fmtInt(status.parseErrors)} 个解析告警</Badge>}
               </span>
@@ -1177,7 +1170,7 @@ export function CodeGraphPage() {
                 </span>
               </p>
               <p className="cg-usage-foot">
-                仓库地图累计 {fmtInt(status.usage.repoMapTokens)} tokens · 预算 {fmtInt(status.settings.maxMapTokens)} tokens
+                仓库地图累计读取 {fmtInt(status.usage.repoMapTokens)} tokens · 预算 {fmtInt(status.settings.maxMapTokens)} tokens
               </p>
             </section>
 
@@ -1192,7 +1185,7 @@ export function CodeGraphPage() {
               {activity.length === 0 ? (
                 <div className="cg-activity-empty">
                   <Activity size={18} aria-hidden="true" />
-                  <span>还没有活动记录。Agent 检索代码、查询引用、读取仓库地图或同步索引后，事件会出现在这里。</span>
+                  <span>还没有活动记录。Agent 检索代码、查询引用或同步索引后，事件会出现在这里。</span>
                 </div>
               ) : (
                 <ol className="cg-activity">

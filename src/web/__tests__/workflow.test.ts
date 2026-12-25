@@ -182,6 +182,9 @@ beforeAll(async () => {
   providerId = created.data.provider.id;
   const activated = await api('POST', `/providers/${providerId}/activate`, { model: 'mock-chat' });
   expect(activated.status).toBe(200);
+  // 本文件的端到端用例覆盖「用户显式要求计划先确认」的门控流程；交互式风险驱动默认值（auto）由 security.test.ts 覆盖。
+  const strictPlan = await api('PUT', '/settings', { planApprovalDefault: 'always' });
+  expect(strictPlan.status).toBe(200);
 });
 
 afterAll(async () => {
@@ -236,7 +239,7 @@ test('看板只读总览、内置角色种子与 Agent 模板生效', async () =
   expect(def.agentIds).toEqual(expect.arrayContaining(['builtin-assistant', 'builtin-qa-engineer']));
   expect(def.agentIds.length).toBeLessThanOrEqual(2);
   expect(def.autoFlow).toBe(true);
-  expect(def.planApproval).toBe('always');
+  expect(def.planApproval).toBe('auto');
 
   const agents = await api('GET', '/agents');
   expect(agents.status).toBe(200);

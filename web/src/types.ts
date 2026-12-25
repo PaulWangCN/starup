@@ -835,8 +835,12 @@ export interface SettingsInfo {
   opencodeConfigPath: string;
   opencodeConfigAvailable: boolean;
   isDefaultWorktreeRoot: boolean;
-  /** 2.1：新任务计划确认的全局默认；看板级 always 优先。 */
+  /** 2.1：新任务计划确认的全局默认。默认 'auto'（风险驱动直接推进）；设为 'always' 则所有交互式新任务先审计划。 */
   planApprovalDefault?: 'always' | 'auto';
+  /** 安全底座：命令执行后端（local 默认 | docker | auto）、镜像、额外透传的环境变量名。 */
+  execBackend?: 'local' | 'docker' | 'auto';
+  execDockerImage?: string;
+  execEnvPassthrough?: string[];
     /** 2.1：动作级自主权限策略。 */
     autonomyPolicy?: AutonomyPolicy;
     policyCategories?: Array<{ key: PolicyCategory; label: string; description: string }>;
@@ -928,6 +932,7 @@ export type TaskEventType =
   | 'agent_message'
   | 'run_started'
   | 'run_finished'
+  | 'loop_detected'
   | 'tool_call'
   | 'file_changed'
   | 'command_run'
@@ -1722,4 +1727,65 @@ export interface SetupState {
   hasProvider: boolean;
   hasWorkspace: boolean;
   skipped: boolean;
+}
+
+// ------------------------------------------------------------------ 交付回执（Delivery Receipt）
+export type DeliveryReceiptStatus = 'verified' | 'failed' | 'inconclusive';
+
+export type ReceiptCheckStatus = 'passed' | 'failed' | 'error';
+
+export interface ReceiptCheck {
+  command: string;
+  label: string;
+  exitCode: number | null;
+  durationMs: number;
+  timedOut: boolean;
+  /** 输出末尾（上限 6000 字符）。 */
+  output: string;
+  outputSha256: string;
+  status: ReceiptCheckStatus;
+}
+
+export interface ReceiptCommandInput {
+  command: string;
+  label?: string;
+}
+
+export interface DeliveryReceipt {
+  id: string;
+  taskId: string | null;
+  sessionId: string | null;
+  workspaceId: string | null;
+  createdAt: number;
+  status: DeliveryReceiptStatus;
+  /** 验证时所在工作树是否与 HEAD 一致（干净 Git 检出）。 */
+  clean: boolean;
+  commit: string | null;
+  branch: string | null;
+  dirty: boolean;
+  dirtyFiles: string[];
+  changedFiles: string[];
+  diffStat: string;
+  mode: 'worktree' | 'cwd';
+  noRepo: boolean;
+  checks: ReceiptCheck[];
+  summary: string;
+  reason: string;
+  cwd: string;
+  durationMs: number;
+  payloadHash: string;
+}
+
+export interface ReceiptVerifyResult {
+  valid: boolean;
+  expected: string;
+  actual: string;
+}
+
+/** 回执设置：commands 为 null 表示未显式配置（自动探测 package.json 脚本）；[] 表示显式不运行任何检查。 */
+export interface ReceiptSettings {
+  enabled: boolean;
+  commands: ReceiptCommandInput[] | null;
+  timeoutMs: number;
+  autoDetected: boolean;
 }

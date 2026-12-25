@@ -873,7 +873,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                 <div className="chat-promote-text">
                   <Rocket size={14} aria-hidden="true" />
                   <span>
-                    <strong>需求聊清楚了？</strong> 开始开发后会自动生成计划，你确认后才改代码，整个过程可在任务主页跟踪。
+                    <strong>需求聊清楚了？</strong> 开始开发后会自动生成计划并逐步推进；需要你确认时，确认后才开始改代码，可在任务主页跟踪。
                   </span>
                 </div>
                 <Button variant="primary" size="sm" icon={<Rocket size={13} />} loading={promoting} onClick={() => void promoteToTask()}>

@@ -332,7 +332,8 @@ describe('5.0 定时任务 — 创建/编辑/启停校验', () => {
     expect(s.workspaceName).toBe('默认工作区');
     expect(s.agentName).toBeNull();
     expect(s.isolation).toBe(false);
-    expect(s.autoApprovePlan).toBe(true);
+    // 无人值守默认不自动批准计划（失败关闭），必须显式开启
+    expect(s.autoApprovePlan).toBe(false);
     expect(s.consecutiveFailures).toBe(0);
     expect(s.nextRunAt).toBeGreaterThanOrEqual(before + 15 * 60000);
     expect(s.nextRunAt!).toBeLessThanOrEqual(Date.now() + 15 * 60000);
@@ -525,7 +526,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
 
   test('单次任务：未到点不触发；到点触发一次并自动停用', async () => {
     const runAt = Date.now() + 60_000;
-    const s = await svc.createSchedule({ prompt: '发布前检查', name: '上线检查', triggerType: 'once', runAt });
+    const s = await svc.createSchedule({ prompt: '发布前检查', name: '上线检查', triggerType: 'once', runAt, autoApprovePlan: true });
     expect(await svc.tick(runAt - 1000)).toEqual([]);
     expect(runner.taskCalls).toHaveLength(0);
 

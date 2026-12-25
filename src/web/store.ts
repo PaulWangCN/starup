@@ -25,6 +25,9 @@ import {
   SkillScope,
   StepStatus,
   TaskArtifact,
+  DeliveryReceipt,
+  DeliveryReceiptStatus,
+  ReceiptCheck,
   TaskCheckpoint,
   CheckpointKind,
   TaskEvent,
@@ -56,9 +59,15 @@ import {
   WebProviderKind,
   Workspace,
   WorktreeRecord,
+  EvolutionPreferenceRow,
+  EvolutionProposalRow,
+  EvolutionVersionRow,
+  EvolutionEventRow,
 } from './types';
 import type { BrowserEvidence } from './browserEvidence';
 import { removeSessionAttachmentDir } from './chatMedia';
+import { createSecretBox, SECRET_ALGO, SecretBox, type SecretKeySource } from './secrets';
+import type { ExecAuditEvent } from './sandbox';
 
 export interface StoredSessionContext {
   sessionId: string;
@@ -105,6 +114,38 @@ export interface StoredAcceptanceReport {
   createdAt: number;
 }
 
+export interface WebStoreOptions {
+  /** 32 字节主密钥（hex/base64）；不传则使用数据目录 .secret.key（首次自动生成）。 */
+  masterKey?: string | Buffer;
+  /** 主密钥来源标记（Electron safeStorage 解出时传 'safeStorage'）。 */
+  masterKeySource?: 'masterKey' | 'safeStorage';
+}
+
+export interface SecretStatus {
+  atRest: string;
+  keySource: SecretKeySource;
+  keyWarning?: string;
+}
+
+export interface ExecAuditInput extends ExecAuditEvent {
+  workspaceId?: string | null;
+  sessionId?: string | null;
+  taskId?: string | null;
+}
+
+export interface ExecAuditRecord {
+  id: string;
+  ts: number;
+  workspaceId: string | null;
+  sessionId: string | null;
+  taskId: string | null;
+  command: string;
+  backend: string;
+  exitCode: number | null;
+  durationMs: number;
+  timedOut: boolean;
+}
+
 interface StoredMessageRow {
   id: string;
   session_id: string;
@@ -139,15 +180,22 @@ export class WebStore {
   private db: SqliteDatabase;
   private stmtCache = new Map<string, SqliteStatement>();
   private static readonly STMT_CACHE_LIMIT = 512;
+  private readonly secretBox: SecretBox;
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, options: WebStoreOptions = {}) {
     this.dataDir = path.resolve(dataDir);
     fs.mkdirSync(this.dataDir, { recursive: true });
+    // 静态加密密钥必须在读写 provider_configs 之前就绪（主密钥 > 数据目录密钥文件）。
+    this.secretBox = createSecretBox(this.dataDir, {
+      masterKey: options.masterKey,
+      masterKeySource: options.masterKeySource,
+    });
     this.dbPath = path.join(this.dataDir, 'web.db');
     this.db = new Database(this.dbPath);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('synchronous = NORMAL');
     this.migrate();
+    this.migrateProviderSecrets();
     // 延迟加载，避免 store ↔ roles/boards 的模块初始化环。
     try {
       // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -584,7 +632,7 @@ export class WebStore {
         scheduled_for INTEGER NOT NULL,
         status TEXT NOT NULL DEFAULT 'queued',
         task_id TEXT,
-        auto_approve_plan INTEGER NOT NULL DEFAULT 1,
+        auto_approve_plan INTEGER NOT NULL DEFAULT 0,
         ask_fallback TEXT NOT NULL DEFAULT 'inherit',
         error TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL,
@@ -665,7 +713,7 @@ export class WebStore {
         workspace_id TEXT,
         agent_id TEXT,
         isolation INTEGER NOT NULL DEFAULT 0,
-        auto_approve_plan INTEGER NOT NULL DEFAULT 1,
+        auto_approve_plan INTEGER NOT NULL DEFAULT 0,
         last_run_at INTEGER,
         last_status TEXT,
         last_error TEXT,
@@ -692,6 +740,111 @@ export class WebStore {
       );
       CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule ON schedule_runs(schedule_id, started_at);
       CREATE INDEX IF NOT EXISTS idx_schedule_runs_started ON schedule_runs(started_at);
+      CREATE TABLE IF NOT EXISTS exec_audit (
+        id TEXT PRIMARY KEY,
+        ts INTEGER NOT NULL,
+        workspace_id TEXT,
+        session_id TEXT,
+        task_id TEXT,
+        command TEXT NOT NULL DEFAULT '',
+        backend TEXT NOT NULL,
+        exit_code INTEGER,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        timed_out INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_exec_audit_ts ON exec_audit(ts DESC);
+
+      -- 交付回执：把「代理说做完了」变成机器可核验、可复现、可校验完整性的交付证据
+      CREATE TABLE IF NOT EXISTS delivery_receipts (
+        id TEXT PRIMARY KEY,
+        task_id TEXT,
+        session_id TEXT,
+        workspace_id TEXT,
+        created_at INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        clean INTEGER NOT NULL DEFAULT 0,
+        commit_sha TEXT,
+        branch TEXT,
+        dirty INTEGER NOT NULL DEFAULT 0,
+        dirty_files_json TEXT NOT NULL DEFAULT '[]',
+        changed_files_json TEXT NOT NULL DEFAULT '[]',
+        diff_stat TEXT NOT NULL DEFAULT '',
+        mode TEXT NOT NULL DEFAULT 'cwd',
+        no_repo INTEGER NOT NULL DEFAULT 0,
+        checks_json TEXT NOT NULL DEFAULT '[]',
+        summary TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        cwd TEXT NOT NULL DEFAULT '',
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        payload_hash TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_delivery_receipts_task ON delivery_receipts(task_id, created_at DESC);
+
+      -- AI 自我迭代：用户习惯档案（手工 / 系统学习 / 提案激活）
+      CREATE TABLE IF NOT EXISTS evolution_preferences (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        instruction TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'general',
+        source TEXT NOT NULL DEFAULT 'user',
+        status TEXT NOT NULL DEFAULT 'active',
+        evidence TEXT NOT NULL DEFAULT '{}',
+        pattern_key TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        accepted_at INTEGER,
+        applied_count INTEGER NOT NULL DEFAULT 0,
+        last_applied_at INTEGER
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_evolution_preferences_pattern
+        ON evolution_preferences(pattern_key) WHERE pattern_key IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_evolution_preferences_status ON evolution_preferences(status, updated_at DESC);
+      -- 证据驱动的调优提案（白名单 patch）
+      CREATE TABLE IF NOT EXISTS evolution_proposals (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        rationale TEXT NOT NULL DEFAULT '',
+        evidence TEXT NOT NULL DEFAULT '{}',
+        patch TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'draft',
+        mode TEXT,
+        before_metrics TEXT,
+        dedupe_key TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        applied_at INTEGER,
+        rolled_back_at INTEGER,
+        version_id TEXT
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_evolution_proposals_dedupe
+        ON evolution_proposals(dedupe_key) WHERE dedupe_key <> '';
+      CREATE INDEX IF NOT EXISTS idx_evolution_proposals_status ON evolution_proposals(status, created_at DESC);
+      -- harness 版本快照：每次应用 / 回滚生成一个新版本，历史链只增不改
+      CREATE TABLE IF NOT EXISTS evolution_versions (
+        id TEXT PRIMARY KEY,
+        version INTEGER NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        proposal_id TEXT,
+        parent_version_id TEXT,
+        kind TEXT NOT NULL DEFAULT 'apply',
+        snapshot TEXT NOT NULL DEFAULT '{}',
+        prev_snapshot TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        trial INTEGER NOT NULL DEFAULT 0,
+        baseline TEXT,
+        rolled_back_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_evolution_versions_status ON evolution_versions(status, version DESC);
+      -- 成长轨迹：学习、采纳、应用、回滚、设置变更
+      CREATE TABLE IF NOT EXISTS evolution_events (
+        id TEXT PRIMARY KEY,
+        type TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        detail TEXT NOT NULL DEFAULT '{}',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_evolution_events_created ON evolution_events(created_at DESC);
     `);
     // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
     const skillColumns = this.stmt('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
@@ -755,6 +908,18 @@ export class WebStore {
         console.error('[web] 2.1 默认流程迁移失败:', err);
       }
     }
+    // 风险驱动默认值（一次性）：内置默认看板不再强制先审计划，交互式任务默认自动推进；
+    // 用户若在设置中显式选择 plan_approval_default='always'，编排器仍会要求先确认计划。
+    if (!this.getSetting('migration_risk_driven_plan_approval')) {
+      try {
+        const defaultBoardId = this.getSetting('default_board_id') || 'board-default';
+        this.stmt("UPDATE boards SET plan_approval = 'auto' WHERE id = ? AND plan_approval = 'always'")
+          .run(defaultBoardId);
+        this.setSetting('migration_risk_driven_plan_approval', String(Date.now()));
+      } catch (err) {
+        console.error('[web] 计划审批默认值迁移失败:', err);
+      }
+    }
     // 兼容早期开发库：position 用于保持一条消息内图片的发送顺序。
     this.ensureColumn('message_attachments', 'position', 'INTEGER NOT NULL DEFAULT 0');
   }
@@ -764,6 +929,32 @@ export class WebStore {
     if (!cols.some((c) => c.name === column)) {
       this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
     }
+  }
+
+  /** 启动时把历史明文 Provider Key 迁移为 enc:v1: 密文（幂等；已加密的行不会被二次加密）。 */
+  private migrateProviderSecrets(): void {
+    try {
+      const rows = this.stmt(
+        "SELECT id, api_key FROM provider_configs WHERE api_key <> '' AND api_key NOT LIKE 'enc:v1:%'"
+      ).all() as Array<{ id: string; api_key: string }>;
+      if (!rows.length) return;
+      const update = this.stmt('UPDATE provider_configs SET api_key = ? WHERE id = ?');
+      const tx = this.db.transaction(() => {
+        for (const row of rows) update.run(this.secretBox.encrypt(row.api_key), row.id);
+      });
+      tx();
+    } catch (err) {
+      console.error('[web] Provider 密钥加密迁移失败:', err);
+    }
+  }
+
+  /** 静态加密状态（供 /api/security/status 使用）。 */
+  getSecretStatus(): SecretStatus {
+    return {
+      atRest: SECRET_ALGO,
+      keySource: this.secretBox.keySource,
+      ...(this.secretBox.keyWarning ? { keyWarning: this.secretBox.keyWarning } : {}),
+    };
   }
 
   // ------------------------------------------------------------------ settings
@@ -801,7 +992,8 @@ export class WebStore {
       protocol: ((row.protocol as ProviderProtocol) || 'openai') as ProviderProtocol,
       requiresApiKey: row.requires_api_key === undefined || row.requires_api_key === null ? true : !!row.requires_api_key,
       baseUrl: row.base_url,
-      apiKey: row.api_key,
+      // 落盘为 enc:v1: 密文；历史明文原样返回，无法解密时返回空串（密文保持不变）。
+      apiKey: this.secretBox.decrypt(row.api_key, `provider ${row.id}`),
       models: parseJson<ModelRef[]>(row.models, []),
       defaultModel: row.default_model,
       modelsSource: row.models_source || 'unknown',
@@ -830,6 +1022,7 @@ export class WebStore {
       )
       .run({
         ...rec,
+        apiKey: this.secretBox.encrypt(rec.apiKey ?? ''),
         requiresApiKey: rec.requiresApiKey ? 1 : 0,
         models: JSON.stringify(rec.models),
         modelsSource: rec.modelsSource || 'unknown',
@@ -844,6 +1037,7 @@ export class WebStore {
       )
       .run({
         ...rec,
+        apiKey: this.secretBox.encrypt(rec.apiKey ?? ''),
         requiresApiKey: rec.requiresApiKey ? 1 : 0,
         models: JSON.stringify(rec.models),
         modelsSource: rec.modelsSource || 'unknown',
@@ -860,6 +1054,66 @@ export class WebStore {
         .run(id);
     });
     tx();
+  }
+
+  // ------------------------------------------------------------------ exec 审计
+  private execAuditRow(row: any): ExecAuditRecord {
+    return {
+      id: row.id,
+      ts: row.ts,
+      workspaceId: row.workspace_id ?? null,
+      sessionId: row.session_id ?? null,
+      taskId: row.task_id ?? null,
+      command: row.command,
+      backend: row.backend,
+      exitCode: row.exit_code ?? null,
+      durationMs: row.duration_ms,
+      timedOut: !!row.timed_out,
+    };
+  }
+
+  /** 记录一次受控命令执行（命令最多保留 500 字符）。 */
+  insertExecAudit(input: ExecAuditInput): ExecAuditRecord {
+    const record: ExecAuditRecord = {
+      id: uuid(),
+      ts: Date.now(),
+      workspaceId: input.workspaceId ?? null,
+      sessionId: input.sessionId ?? null,
+      taskId: input.taskId ?? null,
+      command: String(input.command ?? '').slice(0, 500),
+      backend: String(input.backend || 'local'),
+      exitCode: input.exitCode === undefined || input.exitCode === null ? null : Number(input.exitCode),
+      durationMs: Math.max(0, Math.round(Number(input.durationMs) || 0)),
+      timedOut: !!input.timedOut,
+    };
+    this.stmt(
+      `INSERT INTO exec_audit (id, ts, workspace_id, session_id, task_id, command, backend, exit_code, duration_ms, timed_out)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      record.id,
+      record.ts,
+      record.workspaceId,
+      record.sessionId,
+      record.taskId,
+      record.command,
+      record.backend,
+      record.exitCode,
+      record.durationMs,
+      record.timedOut ? 1 : 0
+    );
+    return record;
+  }
+
+  /** 最近 limit 条命令执行审计（默认 20，范围 1..200，按时间倒序）。 */
+  listExecAudit(limit: number = 20): ExecAuditRecord[] {
+    const n = Math.min(200, Math.max(1, Number.isFinite(Number(limit)) ? Math.trunc(Number(limit)) : 20));
+    const rows = this.stmt('SELECT * FROM exec_audit ORDER BY ts DESC, rowid DESC LIMIT ?').all(n);
+    return rows.map((r) => this.execAuditRow(r));
+  }
+
+  countExecAudit(): number {
+    const row = this.stmt('SELECT COUNT(*) AS c FROM exec_audit').get() as { c: number } | undefined;
+    return row ? Number(row.c) : 0;
   }
 
   // ------------------------------------------------------------------ workspaces
@@ -2934,6 +3188,105 @@ export class WebStore {
     this.stmt('DELETE FROM acceptance_reports WHERE task_id = ?').run(taskId);
   }
 
+  // ------------------------------------------------------------------ 交付回执（Delivery Receipt）
+  private deliveryReceiptRow(row: any): DeliveryReceipt {
+    const parseJson = <T>(raw: unknown, fallback: T): T => {
+      try {
+        const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        return value === null || value === undefined ? fallback : (value as T);
+      } catch {
+        return fallback;
+      }
+    };
+    const dirtyFiles = parseJson<unknown>(row.dirty_files_json, []);
+    const changedFiles = parseJson<unknown>(row.changed_files_json, []);
+    const checks = parseJson<unknown>(row.checks_json, []);
+    return {
+      id: row.id,
+      taskId: row.task_id ?? null,
+      sessionId: row.session_id ?? null,
+      workspaceId: row.workspace_id ?? null,
+      createdAt: Number(row.created_at) || 0,
+      status: row.status as DeliveryReceiptStatus,
+      clean: !!row.clean,
+      commit: row.commit_sha ?? null,
+      branch: row.branch ?? null,
+      dirty: !!row.dirty,
+      dirtyFiles: Array.isArray(dirtyFiles) ? (dirtyFiles as string[]) : [],
+      changedFiles: Array.isArray(changedFiles) ? (changedFiles as string[]) : [],
+      diffStat: row.diff_stat ?? '',
+      mode: row.mode === 'worktree' ? 'worktree' : 'cwd',
+      noRepo: !!row.no_repo,
+      checks: Array.isArray(checks) ? (checks as ReceiptCheck[]) : [],
+      summary: row.summary ?? '',
+      reason: row.reason ?? '',
+      cwd: row.cwd ?? '',
+      durationMs: Number(row.duration_ms) || 0,
+      payloadHash: row.payload_hash ?? '',
+    };
+  }
+
+  createDeliveryReceipt(rec: DeliveryReceipt): void {
+    this.stmt(
+      `INSERT INTO delivery_receipts
+        (id, task_id, session_id, workspace_id, created_at, status, clean, commit_sha, branch, dirty,
+         dirty_files_json, changed_files_json, diff_stat, mode, no_repo, checks_json, summary, reason, cwd, duration_ms, payload_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      rec.id,
+      rec.taskId ?? null,
+      rec.sessionId ?? null,
+      rec.workspaceId ?? null,
+      rec.createdAt,
+      rec.status,
+      rec.clean ? 1 : 0,
+      rec.commit ?? null,
+      rec.branch ?? null,
+      rec.dirty ? 1 : 0,
+      JSON.stringify(rec.dirtyFiles ?? []),
+      JSON.stringify(rec.changedFiles ?? []),
+      rec.diffStat ?? '',
+      rec.mode === 'worktree' ? 'worktree' : 'cwd',
+      rec.noRepo ? 1 : 0,
+      JSON.stringify(rec.checks ?? []),
+      rec.summary ?? '',
+      rec.reason ?? '',
+      rec.cwd ?? '',
+      rec.durationMs ?? 0,
+      rec.payloadHash
+    );
+  }
+
+  getDeliveryReceipt(id: string): DeliveryReceipt | null {
+    const row = this.stmt('SELECT * FROM delivery_receipts WHERE id = ?').get(id) as any;
+    return row ? this.deliveryReceiptRow(row) : null;
+  }
+
+  getLatestDeliveryReceiptByTask(taskId: string): DeliveryReceipt | null {
+    const row = this.stmt(
+      'SELECT * FROM delivery_receipts WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1'
+    ).get(taskId) as any;
+    return row ? this.deliveryReceiptRow(row) : null;
+  }
+
+  /** getLatestDeliveryReceiptByTask 的别名。 */
+  listLatestByTask(taskId: string): DeliveryReceipt | null {
+    return this.getLatestDeliveryReceiptByTask(taskId);
+  }
+
+  /** 按时间倒序返回某任务的全部回执（最新在前）。 */
+  listDeliveryReceiptsByTask(taskId: string, limit = 50): DeliveryReceipt[] {
+    const capped = Math.max(1, Math.min(200, Math.trunc(limit) || 50));
+    const rows = this.stmt(
+      'SELECT * FROM delivery_receipts WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?'
+    ).all(taskId, capped) as any[];
+    return rows.map((r) => this.deliveryReceiptRow(r));
+  }
+
+  deleteDeliveryReceipts(taskId: string): void {
+    this.stmt('DELETE FROM delivery_receipts WHERE task_id = ?').run(taskId);
+  }
+
   // ------------------------------------------------------------------ 2.6 浏览器验收证据
   insertBrowserEvidence(e: BrowserEvidence): void {
     this.stmt(
@@ -3200,6 +3553,239 @@ export class WebStore {
       : (this.stmt('SELECT * FROM schedule_runs ORDER BY started_at DESC, rowid DESC LIMIT ?')
           .all(capped) as any[]);
     return rows.map((r) => this.scheduleRunRow(r));
+  }
+
+  /** 通过任务 ID 反查最近一次定时任务运行（无人值守计划审批失败关闭用）。 */
+  getScheduleRunByTaskId(taskId: string): ScheduleRun | null {
+    const row = this.stmt(
+      'SELECT * FROM schedule_runs WHERE task_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1'
+    ).get(taskId) as any;
+    return row ? this.scheduleRunRow(row) : null;
+  }
+
+  // ------------------------------------------------------------ AI 自我迭代：习惯 / 提案 / 版本 / 事件
+
+  listEvolutionPreferences(): EvolutionPreferenceRow[] {
+    return this.stmt(
+      "SELECT * FROM evolution_preferences ORDER BY CASE status WHEN 'candidate' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, updated_at DESC, rowid DESC"
+    ).all() as EvolutionPreferenceRow[];
+  }
+
+  getEvolutionPreference(id: string): EvolutionPreferenceRow | null {
+    const row = this.stmt('SELECT * FROM evolution_preferences WHERE id = ?').get(id) as EvolutionPreferenceRow | undefined;
+    return row ?? null;
+  }
+
+  getEvolutionPreferenceByPattern(patternKey: string): EvolutionPreferenceRow | null {
+    const row = this.stmt('SELECT * FROM evolution_preferences WHERE pattern_key = ?').get(patternKey) as EvolutionPreferenceRow | undefined;
+    return row ?? null;
+  }
+
+  insertEvolutionPreference(row: EvolutionPreferenceRow): void {
+    this.stmt(
+      `INSERT INTO evolution_preferences
+        (id, title, instruction, category, source, status, evidence, pattern_key, created_at, updated_at, accepted_at, applied_count, last_applied_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      row.id,
+      row.title,
+      row.instruction,
+      row.category,
+      row.source,
+      row.status,
+      row.evidence,
+      row.pattern_key ?? null,
+      row.created_at,
+      row.updated_at,
+      row.accepted_at ?? null,
+      row.applied_count ?? 0,
+      row.last_applied_at ?? null
+    );
+  }
+
+  updateEvolutionPreference(
+    id: string,
+    patch: Partial<
+      Pick<
+        EvolutionPreferenceRow,
+        'title' | 'instruction' | 'category' | 'source' | 'status' | 'evidence' | 'accepted_at' | 'updated_at' | 'applied_count' | 'last_applied_at'
+      >
+    >
+  ): void {
+    const sets: string[] = [];
+    const values: any[] = [];
+    const put = (col: string, value: any): void => {
+      if (value !== undefined) {
+        sets.push(`${col} = ?`);
+        values.push(value);
+      }
+    };
+    put('title', patch.title);
+    put('instruction', patch.instruction);
+    put('category', patch.category);
+    put('source', patch.source);
+    put('status', patch.status);
+    put('evidence', patch.evidence);
+    put('accepted_at', patch.accepted_at);
+    put('updated_at', patch.updated_at);
+    put('applied_count', patch.applied_count);
+    put('last_applied_at', patch.last_applied_at);
+    if (!sets.length) return;
+    this.stmt(`UPDATE evolution_preferences SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
+  }
+
+  deleteEvolutionPreference(id: string): void {
+    this.stmt('DELETE FROM evolution_preferences WHERE id = ?').run(id);
+  }
+
+  listEvolutionProposals(): EvolutionProposalRow[] {
+    return this.stmt('SELECT * FROM evolution_proposals ORDER BY created_at DESC, rowid DESC').all() as EvolutionProposalRow[];
+  }
+
+  getEvolutionProposal(id: string): EvolutionProposalRow | null {
+    const row = this.stmt('SELECT * FROM evolution_proposals WHERE id = ?').get(id) as EvolutionProposalRow | undefined;
+    return row ?? null;
+  }
+
+  getEvolutionProposalByDedupe(dedupeKey: string): EvolutionProposalRow | null {
+    const row = this.stmt('SELECT * FROM evolution_proposals WHERE dedupe_key = ?').get(dedupeKey) as EvolutionProposalRow | undefined;
+    return row ?? null;
+  }
+
+  insertEvolutionProposal(row: EvolutionProposalRow): void {
+    this.stmt(
+      `INSERT INTO evolution_proposals
+        (id, kind, title, rationale, evidence, patch, status, mode, before_metrics, dedupe_key, created_at, applied_at, rolled_back_at, version_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      row.id,
+      row.kind,
+      row.title,
+      row.rationale,
+      row.evidence,
+      row.patch,
+      row.status,
+      row.mode ?? null,
+      row.before_metrics ?? null,
+      row.dedupe_key ?? '',
+      row.created_at,
+      row.applied_at ?? null,
+      row.rolled_back_at ?? null,
+      row.version_id ?? null
+    );
+  }
+
+  updateEvolutionProposal(
+    id: string,
+    patch: Partial<Pick<EvolutionProposalRow, 'status' | 'mode' | 'before_metrics' | 'applied_at' | 'rolled_back_at' | 'version_id' | 'rationale' | 'evidence' | 'patch' | 'title' | 'kind'>>
+  ): void {
+    const sets: string[] = [];
+    const values: any[] = [];
+    const put = (col: string, value: any): void => {
+      if (value !== undefined) {
+        sets.push(`${col} = ?`);
+        values.push(value);
+      }
+    };
+    put('status', patch.status);
+    put('mode', patch.mode);
+    put('before_metrics', patch.before_metrics);
+    put('applied_at', patch.applied_at);
+    put('rolled_back_at', patch.rolled_back_at);
+    put('version_id', patch.version_id);
+    put('rationale', patch.rationale);
+    put('evidence', patch.evidence);
+    put('patch', patch.patch);
+    put('title', patch.title);
+    put('kind', patch.kind);
+    if (!sets.length) return;
+    this.stmt(`UPDATE evolution_proposals SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
+  }
+
+  listEvolutionVersions(): EvolutionVersionRow[] {
+    return this.stmt('SELECT * FROM evolution_versions ORDER BY version DESC').all() as EvolutionVersionRow[];
+  }
+
+  getEvolutionVersion(id: string): EvolutionVersionRow | null {
+    const row = this.stmt('SELECT * FROM evolution_versions WHERE id = ?').get(id) as EvolutionVersionRow | undefined;
+    return row ?? null;
+  }
+
+  getEvolutionVersionByNumber(version: number): EvolutionVersionRow | null {
+    const row = this.stmt('SELECT * FROM evolution_versions WHERE version = ?').get(version) as EvolutionVersionRow | undefined;
+    return row ?? null;
+  }
+
+  /** 当前生效版本（active 或 trial），同一时刻至多一个。 */
+  getCurrentEvolutionVersion(): EvolutionVersionRow | null {
+    const row = this.stmt("SELECT * FROM evolution_versions WHERE status IN ('active', 'trial') ORDER BY version DESC LIMIT 1").get() as
+      | EvolutionVersionRow
+      | undefined;
+    return row ?? null;
+  }
+
+  getLatestEvolutionVersion(): EvolutionVersionRow | null {
+    const row = this.stmt('SELECT * FROM evolution_versions ORDER BY version DESC LIMIT 1').get() as EvolutionVersionRow | undefined;
+    return row ?? null;
+  }
+
+  insertEvolutionVersion(row: EvolutionVersionRow): void {
+    this.stmt(
+      `INSERT INTO evolution_versions
+        (id, version, created_at, note, proposal_id, parent_version_id, kind, snapshot, prev_snapshot, status, trial, baseline, rolled_back_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      row.id,
+      row.version,
+      row.created_at,
+      row.note,
+      row.proposal_id ?? null,
+      row.parent_version_id ?? null,
+      row.kind,
+      row.snapshot,
+      row.prev_snapshot ?? null,
+      row.status,
+      row.trial ? 1 : 0,
+      row.baseline ?? null,
+      row.rolled_back_at ?? null
+    );
+  }
+
+  updateEvolutionVersion(
+    id: string,
+    patch: Partial<Pick<EvolutionVersionRow, 'status' | 'rolled_back_at' | 'baseline' | 'note' | 'snapshot' | 'prev_snapshot'>>
+  ): void {
+    const sets: string[] = [];
+    const values: any[] = [];
+    const put = (col: string, value: any): void => {
+      if (value !== undefined) {
+        sets.push(`${col} = ?`);
+        values.push(value);
+      }
+    };
+    put('status', patch.status);
+    put('rolled_back_at', patch.rolled_back_at);
+    put('baseline', patch.baseline);
+    put('note', patch.note);
+    put('snapshot', patch.snapshot);
+    put('prev_snapshot', patch.prev_snapshot);
+    if (!sets.length) return;
+    this.stmt(`UPDATE evolution_versions SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
+  }
+
+  listEvolutionEvents(limit = 80): EvolutionEventRow[] {
+    const capped = Math.max(1, Math.min(500, Math.trunc(limit) || 80));
+    return this.stmt('SELECT * FROM evolution_events ORDER BY created_at DESC, rowid DESC LIMIT ?').all(capped) as EvolutionEventRow[];
+  }
+
+  insertEvolutionEvent(row: EvolutionEventRow): void {
+    this.stmt('INSERT INTO evolution_events (id, type, summary, detail, created_at) VALUES (?, ?, ?, ?, ?)').run(
+      row.id,
+      row.type,
+      row.summary,
+      row.detail,
+      row.created_at
+    );
   }
 }
 

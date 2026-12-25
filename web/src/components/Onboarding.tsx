@@ -460,8 +460,6 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
 
   return (
     <div className="onboarding">
-      <div className="ob-glow ob-glow-a" aria-hidden="true" />
-      <div className="ob-glow ob-glow-b" aria-hidden="true" />
       <div className="ob-card" role="dialog" aria-modal="true" aria-labelledby="ob-title">
         <header className="ob-head">
           <div className="ob-brand">
@@ -530,13 +528,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
           <div className="ob-body is-welcome" key="ob-welcome">
             <div className="ob-welcome">
               <div className="ob-emblem" aria-hidden="true">
-                <span className="ob-emblem-glow" />
-                <span className="ob-emblem-ring">
-                  <span className="ob-emblem-dot" />
-                </span>
-                <span className="ob-emblem-core">
-                  <Sparkles size={28} strokeWidth={2} />
-                </span>
+                <span className="ob-emblem-core">S</span>
               </div>
               <p className="ob-eyebrow">
                 <Sparkles size={12} aria-hidden="true" /> StarUp 桌面版{version ? ` · v${version}` : ''}

@@ -139,7 +139,7 @@ export function AppShell({ routeName, children }: AppShellProps) {
       <aside className="app-sidebar" aria-label="主导航">
         <button type="button" className="brand" onClick={() => navigate('/chat')} title={`StarUp${version ? ` ${version}` : ''}`}>
           <span className="brand-mark" aria-hidden="true">
-            <Sparkles size={17} strokeWidth={2.2} />
+            S
           </span>
           <span className="brand-text">
             <span className="brand-name">StarUp</span>

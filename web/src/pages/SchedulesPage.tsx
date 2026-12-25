@@ -854,7 +854,7 @@ export function SchedulesPage() {
   const [onceAt, setOnceAt] = useState('');
   const [target, setTarget] = useState<ScheduleTarget>('task');
   const [isolation, setIsolation] = useState(false);
-  const [autoApprove, setAutoApprove] = useState(true);
+  const [autoApprove, setAutoApprove] = useState(false);
   const [workspaceId, setWorkspaceId] = useState('');
   const [agentId, setAgentId] = useState('');
 
@@ -1101,7 +1101,7 @@ export function SchedulesPage() {
     setOnceAt(toLocalInput(roundUpToFiveMinutes(Date.now() + 10 * 60000)));
     setTarget('task');
     setIsolation(false);
-    setAutoApprove(true);
+    setAutoApprove(false);
     setWorkspaceId('');
     setAgentId('');
     setModalOpen(true);
@@ -1243,7 +1243,7 @@ export function SchedulesPage() {
       agentId: agentId || null,
       target,
       isolation: target === 'task' ? isolation : false,
-      autoApprovePlan: target === 'task' ? autoApprove : true,
+      autoApprovePlan: target === 'task' ? autoApprove : false,
     };
 
     setSaving(true);
@@ -1990,7 +1990,7 @@ export function SchedulesPage() {
                     <button type="button" className="sched-switch-title" onClick={() => setAutoApprove((v) => !v)}>
                       自动确认计划并执行
                     </button>
-                    <span className="sched-switch-hint">关闭后，每次运行创建任务并停在计划确认，等你处理。</span>
+                    <span className="sched-switch-hint">默认关闭：每次运行创建任务并停在计划确认，等你处理；开启后计划生成即自动确认并开始执行。</span>
                   </div>
                   <Switch checked={autoApprove} onChange={setAutoApprove} label="自动确认计划并执行" />
                 </div>

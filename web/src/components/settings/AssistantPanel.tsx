@@ -20,8 +20,8 @@ const EFFECT_LABEL: Record<PolicyEffect, string> = { auto: '自动允许', ask: 
 const EFFECT_ORDER: PolicyEffect[] = ['auto', 'ask', 'deny'];
 
 const PLAN_OPTIONS: Array<{ value: 'always' | 'auto'; title: string; desc: string }> = [
-  { value: 'always', title: '计划先给我确认', desc: '主控生成计划后暂停，等你批准或修改才开始写代码。推荐，返工最少。' },
-  { value: 'auto', title: '直接开干', desc: '主控生成计划后直接执行，适合需求清晰、改动很小的任务。验收照旧由你把关。' },
+  { value: 'always', title: '计划先给我确认', desc: '主控生成计划后暂停，等你批准或修改才开始写代码（最高把关强度）。' },
+  { value: 'auto', title: '直接开干（默认）', desc: '风险驱动：计划生成后直接推进执行，发布、读取密钥、删除等高风险动作仍会先问你；验收照旧由你把关。' },
 ];
 
 function pct(v: number | null | undefined): string {
@@ -49,7 +49,7 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
   const [metricsError, setMetricsError] = useState<string | null>(null);
   const [metricsAt, setMetricsAt] = useState<number>(0);
 
-  const planDefault = settings.planApprovalDefault ?? 'always';
+  const planDefault = settings.planApprovalDefault ?? 'auto';
   const policy = settings.autonomyPolicy;
   const categories = settings.policyCategories ?? [];
   const nightGuard = settings.nightGuardPolicy ?? { onAsk: 'deny' as const };
@@ -146,7 +146,7 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
         <div className="asst-block">
           <div className="asst-block-head">
             <h3>新任务的计划确认</h3>
-            <span className="asst-block-hint">看板级设置会覆盖这里的全局默认</span>
+            <span className="asst-block-hint">设为「计划先给我确认」后，所有交互式新任务的计划都会先停下等你批准</span>
           </div>
           <div className="asst-plan-options" role="radiogroup" aria-label="新任务计划确认默认值">
             {PLAN_OPTIONS.map((opt) => {

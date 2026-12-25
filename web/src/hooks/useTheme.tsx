@@ -12,9 +12,10 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 function readInitialTheme(): Theme {
   try {
-    return localStorage.getItem('starup.theme') === 'light' ? 'light' : 'dark';
+    // 默认浅色（纸感）。只有用户此前显式选择过深色时才沿用存储值。
+    return localStorage.getItem('starup.theme') === 'dark' ? 'dark' : 'light';
   } catch {
-    return 'dark';
+    return 'light';
   }
 }
 

@@ -99,7 +99,8 @@ export function createDefaultBoard(agentIds: string[], at = now()): Board {
     agentIds: team,
     coordinatorAgentId: team.includes('builtin-assistant') ? 'builtin-assistant' : team[0] ?? null,
     autoFlow: true,
-    planApproval: 'always',
+    // 风险驱动默认：计划提交后自动推进；真正的破坏性动作仍由动作级权限策略单独拦截。
+    planApproval: 'auto',
     maxSteps: 12,
     maxAttempts: 2,
     maxRuns: 40,
@@ -209,7 +210,8 @@ export function applyRecommendedPreset(store: WebStore, id: string): Board {
     agentIds: nextAgentIds,
     coordinatorAgentId,
     autoFlow: true,
-    planApproval: 'always',
+    // 恢复推荐设置同样采用风险驱动默认（不再强制先审计划）。
+    planApproval: 'auto',
     updatedAt: now(),
   };
   store.updateBoard(next);

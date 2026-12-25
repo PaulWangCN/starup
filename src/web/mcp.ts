@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { v4 as uuid } from 'uuid';
 import { WebStore } from './store';
+import { loadExecPolicy, sanitizeHostEnv } from './sandbox';
 import {
   BadRequestError,
   ConflictError,
@@ -288,11 +289,18 @@ export function buildMcpRow(store: WebStore, body: any, existing?: McpServerRow)
   };
 }
 
-function stdioEnv(extra: Record<string, string>): Record<string, string> {
-  // SDK 默认只传最小白名单；这里在父进程环境基础上叠加用户的自定义环境变量
-  const base: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined) base[k] = v;
-  return { ...base, ...extra };
+/**
+ * stdio MCP 子进程环境：默认做宿主环境清洗（只保留运行必需变量，Provider Key / Token / 连接串等一律不下发），
+ * 再叠加该 MCP server 配置里显式声明的 env；需要额外透传宿主变量时用设置 exec_env_passthrough 显式声明
+ * （敏感变量即使写进 passthrough 也会被拒绝）。导出供单测直接验证。
+ */
+export function stdioEnv(
+  extra: Record<string, string>,
+  passthrough: string | string[] | null = null,
+  sourceEnv: Record<string, string | undefined> = process.env
+): Record<string, string> {
+  const { env } = sanitizeHostEnv(sourceEnv, passthrough);
+  return { ...env, ...extra };
 }
 
 function flattenToolResult(res: any): string {
@@ -465,7 +473,7 @@ export class McpManager {
           command: row.command,
           args: row.args,
           cwd: row.cwd || undefined,
-          env: stdioEnv(row.env),
+          env: stdioEnv(row.env, loadExecPolicy(this.store).envPassthrough),
           stderr: 'pipe',
         });
         child = transport.stderr;

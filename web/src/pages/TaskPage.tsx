@@ -34,6 +34,7 @@ import { navigate } from '../router';
 import { useToast } from '../components/ToastProvider';
 import { Button, Badge, ConfirmDialog } from '../components/ui';
 import { AcceptanceReportModal } from '../components/task/AcceptanceReportModal';
+import { ReceiptPanel } from '../components/receipt/ReceiptPanel';
 import { AgentQuestionCard } from '../components/AgentQuestionCard';
 import { cx } from '../lib/cx';
 import { keepIfSame } from '../lib/snapshot';
@@ -2164,6 +2165,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   </div>
                 </div>
               )}
+
+              {phase !== 'clarifying' && <ReceiptPanel taskId={taskId} phase={phase} />}
 
               {phase === 'clarifying' && replyMode === null && (
                 <div className="task-clarify-hint">

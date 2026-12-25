@@ -16,6 +16,7 @@ import {
   Board,
   BoardStage,
   ConflictError,
+  DeliveryReceipt,
   NotFoundError,
   PauseKind,
   PhaseInfo,
@@ -43,6 +44,7 @@ import { buildPhaseInfo, computePhase, summarizeWorkflow as summarizeWorkflowFro
 import { TaskEventLog, phaseForStageKind } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 import { BUDGET_EXCEEDED_PREFIX, budgetStatus } from './budget';
+import { maybeGenerateTaskReceipt } from './receipt';
 
 /** 编排器只需要 Runner 的这些能力，便于测试时注入伪 Runner。 */
 export interface WorkflowRunnerLike {
@@ -1074,9 +1076,25 @@ export class WorkflowOrchestrator {
     }
   }
 
-  private autoApprovePlan(board: Board | null): boolean {
-    if (board && board.planApproval === 'auto') return true;
-    return this.store.getSetting('plan_approval_default') === 'auto';
+  /**
+   * 是否在计划提交后自动批准、直接推进执行（风险驱动、无人值守失败关闭）：
+   * - 无人值守任务（夜航 / 定时任务）：默认不自动批准计划，只有任务自身显式开启 autoApprovePlan 才自动推进；
+   * - 交互式任务：默认自动推进；全局设置显式 always 或看板显式 always 时仍先审计划；
+   * - 真正高风险的工具动作不在这里放行，仍由动作级权限策略拦截询问（publish / secrets / delete 等）。
+   */
+  private autoApprovePlan(board: Board | null, taskId?: string): boolean {
+    if (taskId) {
+      const job = this.store.getActiveNightJobByTaskId(taskId);
+      if (job) return job.autoApprovePlan === true;
+      const run = this.store.getScheduleRunByTaskId(taskId);
+      if (run) {
+        const schedule = this.store.getScheduleRow(run.scheduleId);
+        return !!schedule && schedule.enabled && schedule.autoApprovePlan === true;
+      }
+    }
+    if (this.store.getSetting('plan_approval_default') === 'always') return false;
+    if (board && board.planApproval === 'always') return false;
+    return true;
   }
 
   /** 主会话的一轮对话结束后：若计划已批准且处于可继续状态，自动续跑。 */
@@ -1232,6 +1250,29 @@ export class WorkflowOrchestrator {
       if (rt.paused || rt.cancelled) return;
       if (decision?.passed) {
         const target = this.nextStage(board, stage);
+        const enteringAcceptance = !target || target.kind === 'done';
+        if (enteringAcceptance) {
+          // 交付回执：评审通过后、进入 awaiting_acceptance 之前，用机器可复现的检查核验交付物。
+          // 只有 failed 会阻断验收并自动返工；inconclusive / verified 正常进入验收。
+          const receipt = await maybeGenerateTaskReceipt(
+            { store: this.store },
+            {
+              taskId,
+              sessionId: row.id,
+              workspaceId: row.workspaceId ?? null,
+              cwd: row.cwd,
+              clean: undefined,
+            }
+          );
+          if (rt.paused || rt.cancelled) return;
+          if (receipt) {
+            this.recordReceiptEvent(taskId, receipt);
+            if (receipt.status === 'failed') {
+              if (this.autoReworkForReceipt(rt, row, board, stage, receipt)) continue;
+              return;
+            }
+          }
+        }
         if (target) {
           this.moveStage(rt, row, board, target, false);
           continue;
@@ -1338,7 +1379,7 @@ export class WorkflowOrchestrator {
       result.status === 'completed' ? 'completed' : result.status === 'stopped' ? 'stopped' : 'failed';
     this.store.updateTaskRun(run.id, {
       status: runStatus,
-      error: result.status === 'error' ? result.error ?? '规划失败' : null,
+      error: (result.status === 'error' || result.status === 'failed') ? result.error ?? '规划失败' : null,
       summary: pendingPlan ? `已提交执行计划（${pendingPlan.stepCount} 步）` : null,
       finishedAt: finished,
     });
@@ -1353,7 +1394,7 @@ export class WorkflowOrchestrator {
       }
       return;
     }
-    if (result.status === 'error' && result.error?.startsWith(BUDGET_EXCEEDED_PREFIX)) {
+    if ((result.status === 'error' || result.status === 'failed') && result.error?.startsWith(BUDGET_EXCEEDED_PREFIX)) {
       await this.budgetGate(rt, this.store.getSessionRow(taskId) ?? row);
       return;
     }
@@ -1532,7 +1573,7 @@ export class WorkflowOrchestrator {
       createdAt: t,
     });
     rt.pendingPlan = { stepCount: parsed.length };
-    const autoApprove = this.autoApprovePlan(board);
+    const autoApprove = this.autoApprovePlan(board, ctx.taskId);
     if (autoApprove) {
       this.store.upsertTaskPlan({ ...basePlan, approvedAt: t, updatedAt: t });
       this.recordEvent(ctx.taskId, {
@@ -1739,7 +1780,7 @@ export class WorkflowOrchestrator {
       const output = result.status === 'completed' ? this.lastAssistantText(session.id) : '';
       this.store.updateTaskRun(run.id, {
         status: result.status === 'completed' ? 'completed' : result.status === 'stopped' ? 'stopped' : 'failed',
-        error: result.status === 'error' ? result.error ?? '步骤失败' : null,
+        error: (result.status === 'error' || result.status === 'failed') ? result.error ?? '步骤失败' : null,
         summary: result.status === 'completed' ? snippet(output || '（无文本输出）', 500) : null,
         finishedAt: now(),
       });
@@ -1756,7 +1797,7 @@ export class WorkflowOrchestrator {
         this.store.updatePlanStep(stepId, { status: 'pending', finishedAt: null, error: null });
         return 'paused';
       }
-      if (result.status === 'error' && result.error?.startsWith(BUDGET_EXCEEDED_PREFIX)) {
+      if ((result.status === 'error' || result.status === 'failed') && result.error?.startsWith(BUDGET_EXCEEDED_PREFIX)) {
         await this.budgetGate(rt, this.store.getSessionRow(taskId) ?? row, stepId);
         return 'paused';
       }
@@ -1910,13 +1951,13 @@ export class WorkflowOrchestrator {
     const decision = rt.pendingReview as ReviewDecision | null;
     this.store.updateTaskRun(run.id, {
       status: result.status === 'completed' ? 'completed' : result.status === 'stopped' ? 'stopped' : 'failed',
-      error: result.status === 'error' ? result.error ?? '验收失败' : null,
+      error: (result.status === 'error' || result.status === 'failed') ? result.error ?? '验收失败' : null,
       summary: decision ? snippet(decision.summary, 500) : null,
       finishedAt: now(),
     });
     this.notify(taskId);
     if (rt.cancelled || rt.paused) return null;
-    if (result.status === 'error' && result.error?.startsWith(BUDGET_EXCEEDED_PREFIX)) {
+    if ((result.status === 'error' || result.status === 'failed') && result.error?.startsWith(BUDGET_EXCEEDED_PREFIX)) {
       await this.budgetGate(rt, this.store.getSessionRow(taskId) ?? row);
       return null;
     }
@@ -2021,6 +2062,162 @@ export class WorkflowOrchestrator {
 
   private boardOf(row: SessionRow): Board | null {
     return row.boardId ? this.store.getBoardRow(row.boardId) : null;
+  }
+
+  /** 记录自动回执事件（verified / failed / inconclusive 都留痕）。 */
+  private recordReceiptEvent(taskId: string, receipt: DeliveryReceipt): void {
+    try {
+      const failed = receipt.checks.filter((c) => c.status === 'failed' || c.status === 'error');
+      const parts: string[] = [receipt.summary];
+      if (receipt.reason) parts.push(receipt.reason);
+      for (const c of failed.slice(0, 3)) {
+        const tail = snippet((c.output || '').trim(), 800);
+        parts.push(`$ ${c.command}${c.timedOut ? '（超时）' : `（退出码 ${c.exitCode ?? 'null'}）`}${tail ? `\n${tail}` : ''}`);
+      }
+      this.recordEvent(taskId, {
+        type: 'test_result',
+        phase: 'verify',
+        actorKind: 'system',
+        actorName: '交付回执',
+        title:
+          receipt.status === 'verified'
+            ? '机器验证通过（交付回执）'
+            : receipt.status === 'failed'
+              ? '机器验证未通过（交付回执）'
+              : '交付回执：无法判定',
+        detail: snippet(parts.filter(Boolean).join('\n'), 4000),
+        status: receipt.status === 'verified' ? 'done' : receipt.status === 'failed' ? 'failed' : 'info',
+        payload: {
+          receiptId: receipt.id,
+          receiptStatus: receipt.status,
+          commit: receipt.commit,
+          dirty: receipt.dirty,
+          clean: receipt.clean,
+          mode: receipt.mode,
+          checks: receipt.checks.map((c) => ({
+            label: c.label,
+            command: c.command,
+            exitCode: c.exitCode,
+            status: c.status,
+            timedOut: c.timedOut,
+          })),
+        },
+      });
+    } catch {
+      /* 事件写入失败不影响验收推进 */
+    }
+  }
+
+  /**
+   * 机器验证未通过：作为评审失败反馈给返工流程。
+   * 与验收打回一致：保存当前计划版本、追加反馈、清空计划回到执行/规划阶段，并带上修复说明；
+   * 自动返工次数达到上限或剩余运行预算不足时暂停，等待人工处理。
+   * 返回 true 表示已重排阶段，调用方应继续 drive 循环。
+   */
+  private autoReworkForReceipt(rt: Runtime, row: SessionRow, board: Board, stage: BoardStage, receipt: DeliveryReceipt): boolean {
+    const taskId = row.id;
+    const maxAuto = 3;
+    const failedChecks = receipt.checks.filter((c) => c.status === 'failed');
+    const failedText = failedChecks
+      .map((c) => `${c.label || c.command}${c.timedOut ? '（超时）' : c.exitCode !== null ? `（退出码 ${c.exitCode}）` : ''}`)
+      .join('、');
+    let failedCount = 0;
+    try {
+      failedCount = this.store.listDeliveryReceiptsByTask(taskId, 200).filter((r) => r.status === 'failed').length;
+    } catch {
+      failedCount = 1;
+    }
+    const runsUsed = this.store.countTaskRuns(taskId);
+    const remaining = board.maxRuns - runsUsed;
+    if (failedCount > maxAuto || remaining < 2) {
+      const why =
+        failedCount > maxAuto
+          ? `机器验证已连续 ${failedCount} 次未通过，自动返工已达上限（${maxAuto} 次）`
+          : `机器验证未通过，且剩余运行次数（${Math.max(0, remaining)}）不足以自动返工`;
+      this.pauseTask(rt, 'review_failed', `${why}：${failedText || receipt.summary}。请查看交付回执，修复后重试或打回重做。`);
+      return false;
+    }
+    const target = board.stages.find((s) => s.kind === 'execution') ?? board.stages.find((s) => s.kind === 'planning');
+    const plan = this.store.getTaskPlan(taskId);
+    if (!target || !plan) {
+      this.pauseTask(
+        rt,
+        'review_failed',
+        `机器验证未通过：${failedText || receipt.summary}。${!target ? '看板缺少可执行阶段' : '当前任务没有可返工的计划'}，无法自动返工。`
+      );
+      return false;
+    }
+    const t = now();
+    const noteLines: string[] = [`自动回执 ${receipt.id} 机器验证未通过：${failedText || receipt.summary}`];
+    for (const c of failedChecks.slice(0, 5)) {
+      noteLines.push(`- 命令：${c.command}${c.timedOut ? '（超时）' : c.exitCode !== null ? `（退出码 ${c.exitCode}）` : ''}`);
+      const tail = snippet((c.output || '').trim(), 600);
+      if (tail) noteLines.push(tail);
+    }
+    if (receipt.reason) noteLines.push(`说明：${snippet(receipt.reason, 800)}`);
+    noteLines.push('请优先修复上述失败检查，再重新交付。');
+    const note = snippet(noteLines.join('\n'), 4000);
+    try {
+      this.store.insertPlanRevision({
+        id: randomUUID(),
+        taskId,
+        version: plan.version ?? 1,
+        kind: 'feedback',
+        summary: plan.summary,
+        steps: this.store.listPlanSteps(taskId).map((s) => ({
+          id: s.id,
+          seq: s.seq,
+          title: s.title,
+          description: s.description,
+          instruction: s.instruction,
+          agentId: s.agentId,
+          modelConfigId: s.modelConfigId,
+          modelId: s.modelId,
+          acceptance: s.acceptance,
+        })),
+        comment: `机器验证未通过（自动返工）：${snippet(failedText || receipt.summary, 300)}`,
+        createdAt: t,
+      });
+      this.store.clearTaskPlan(taskId);
+      this.store.updateTask(taskId, { status: target.id });
+      const placeholder: TaskPlan = {
+        taskId,
+        summary: '',
+        status: 'planning',
+        pauseReason: null,
+        pauseKind: null,
+        error: null,
+        runCount: runsUsed,
+        createdAt: plan.createdAt,
+        updatedAt: t,
+        version: (plan.version ?? 1) + 1,
+        approvedAt: null,
+        acceptedAt: null,
+        reworkCount: (plan.reworkCount ?? 0) + 1,
+      };
+      this.store.upsertTaskPlan(placeholder);
+      this.recordEvent(taskId, {
+        type: 'rework_requested',
+        phase: 'verify',
+        actorKind: 'system',
+        actorName: '交付回执',
+        title: `机器验证未通过，自动返工（第 ${Math.min(failedCount, maxAuto)} 次）`,
+        detail: snippet(note, 3000),
+        status: 'failed',
+        payload: { receiptId: receipt.id, auto: true, receiptStatus: 'failed', targetStageId: target.id, fromStageId: stage.id },
+      });
+      this.addSteering(taskId, `机器验证未通过（交付回执），请优先修复后重新交付：\n${note}`);
+      rt.continueOnly = false;
+      this.notify(taskId);
+      return true;
+    } catch (e) {
+      this.pauseTask(
+        rt,
+        'review_failed',
+        `机器验证未通过：${failedText || receipt.summary}。自动返工重排失败：${e instanceof Error ? e.message : String(e)}`
+      );
+      return false;
+    }
   }
 
   private notify(taskId: string): void {

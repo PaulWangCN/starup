@@ -33,35 +33,13 @@
   padding: 24px 26px 24px;
   border-radius: 18px;
   border: 1px solid var(--border);
-  background: linear-gradient(135deg, var(--bg-elev) 0%, var(--bg-panel) 52%, var(--bg-elev) 100%);
-  box-shadow: var(--shadow-sm);
+  background: var(--bg-panel);
+  box-shadow: none;
 }
 
-.sched-hero::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -2;
-  background:
-    radial-gradient(560px 220px at 92% -12%, var(--accent-glow), transparent 72%),
-    radial-gradient(420px 200px at 4% 120%, var(--purple-soft), transparent 72%);
-  pointer-events: none;
-}
+.sched-hero::before { display: none; }
 
-.sched-hero::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background-image:
-    linear-gradient(var(--border) 1px, transparent 1px),
-    linear-gradient(90deg, var(--border) 1px, transparent 1px);
-  background-size: 34px 34px;
-  -webkit-mask-image: radial-gradient(560px 280px at 84% 0%, rgba(0, 0, 0, 0.7), transparent 76%);
-  mask-image: radial-gradient(560px 280px at 84% 0%, rgba(0, 0, 0, 0.7), transparent 76%);
-  opacity: 0.42;
-  pointer-events: none;
-}
+.sched-hero::after { display: none; }
 
 .sched-hero-decor {
   position: absolute;
@@ -109,7 +87,6 @@
   width: 8px;
   height: 8px;
   background: var(--accent);
-  box-shadow: 0 0 14px var(--accent);
 }
 
 .sched-orbit-dot-2 {
@@ -118,7 +95,6 @@
   width: 6px;
   height: 6px;
   background: var(--purple);
-  box-shadow: 0 0 12px var(--purple);
 }
 
 .sched-hero-main {
@@ -194,10 +170,7 @@
   padding: 12px 13px;
   border-radius: 13px;
   border: 1px solid var(--border);
-  background: var(--bg-glass);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  box-shadow: var(--shadow-sm);
+  background: var(--bg-panel);
   min-width: 0;
   transition:
     border-color var(--t) var(--ease),
@@ -228,9 +201,7 @@
 
 .sched-stat.is-warn {
   border-color: var(--warn-border);
-  background:
-    linear-gradient(160deg, var(--warn-soft), transparent 72%),
-    var(--bg-glass);
+  background: var(--bg-panel);
 }
 
 .sched-stat.is-warn .sched-stat-icon {
@@ -240,9 +211,7 @@
 
 .sched-stat.is-danger {
   border-color: var(--danger-border);
-  background:
-    linear-gradient(160deg, var(--danger-soft), transparent 72%),
-    var(--bg-glass);
+  background: var(--bg-panel);
 }
 
 .sched-stat.is-danger .sched-stat-icon {
@@ -367,8 +336,8 @@
   overflow: hidden;
   border-radius: 16px;
   border: 1px solid var(--border);
-  background: linear-gradient(180deg, var(--bg-panel) 0%, var(--bg-elev) 100%);
-  box-shadow: var(--shadow-sm);
+  background: var(--bg-panel);
+  box-shadow: none;
   transition:
     border-color var(--t) var(--ease),
     box-shadow var(--t) var(--ease),
@@ -377,13 +346,10 @@
 
 .sched-card:hover {
   border-color: var(--border-strong);
-  box-shadow: var(--shadow-md);
-  transform: translateY(-1px);
 }
 
 .sched-card.is-expanded {
-  border-color: var(--accent-border);
-  box-shadow: var(--shadow-md);
+  border-color: var(--border-strong);
 }
 
 .sched-card.is-busy {
@@ -401,15 +367,15 @@
 }
 
 .sched-card.is-active .sched-rail {
-  background: linear-gradient(180deg, var(--success) 0%, rgba(78, 195, 140, 0.12) 100%);
+  background: var(--success);
 }
 
 .sched-card.is-auto_paused .sched-rail {
-  background: linear-gradient(180deg, var(--warn) 0%, rgba(232, 171, 82, 0.1) 100%);
+  background: var(--warn);
 }
 
 .sched-card.is-done .sched-rail {
-  background: linear-gradient(180deg, var(--purple) 0%, rgba(179, 144, 255, 0.1) 100%);
+  background: var(--text-3);
 }
 
 .sched-card-main {
@@ -493,7 +459,7 @@
 
 .sched-when.is-upcoming {
   border-color: var(--accent-border);
-  background: linear-gradient(160deg, var(--accent-soft) 0%, transparent 78%), var(--bg-muted);
+  background: var(--bg-muted);
 }
 
 .sched-when-label {
@@ -977,9 +943,7 @@
   gap: 7px;
   padding: 15px 15px 12px;
   border-bottom: 1px solid var(--border-subtle);
-  background:
-    radial-gradient(280px 110px at 100% 0%, var(--accent-soft), transparent 78%),
-    var(--bg-panel);
+  background: var(--bg-panel);
 }
 
 .sched-aside-title {
@@ -1152,9 +1116,7 @@
 
 .sched-run.is-failed {
   border-color: var(--danger-border);
-  background:
-    linear-gradient(180deg, var(--danger-soft) 0%, transparent 58%),
-    var(--bg-elev);
+  background: var(--bg-elev);
 }
 
 .sched-history .sched-run {
@@ -1332,9 +1294,7 @@
   text-align: center;
   border-radius: 16px;
   border: 1px dashed var(--border-strong);
-  background:
-    radial-gradient(420px 200px at 50% 0%, var(--accent-soft), transparent 72%),
-    var(--bg-panel);
+  background: var(--bg-panel);
 }
 
 .sched-empty-art {
@@ -1376,9 +1336,7 @@
   color: var(--accent);
   background: var(--bg-elev);
   border: 1px solid var(--accent-border);
-  box-shadow:
-    0 10px 30px var(--accent-glow),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: none;
 }
 
 .sched-empty-dot {
@@ -1392,7 +1350,6 @@
   width: 8px;
   height: 8px;
   background: var(--accent);
-  box-shadow: 0 0 10px var(--accent);
 }
 
 .sched-empty-dot-2 {
@@ -1401,7 +1358,6 @@
   width: 6px;
   height: 6px;
   background: var(--purple);
-  box-shadow: 0 0 10px var(--purple);
 }
 
 .sched-empty h3 {
@@ -1603,12 +1559,8 @@
 
 .sched-preset.is-active {
   border-color: var(--accent-border);
-  background:
-    linear-gradient(150deg, var(--accent-soft) 0%, transparent 78%),
-    var(--bg-panel);
-  box-shadow:
-    0 0 0 1px var(--accent-border),
-    0 6px 18px rgba(91, 140, 255, 0.12);
+  background: var(--bg-muted);
+  box-shadow: none;
 }
 
 .sched-radio-input {
@@ -1841,7 +1793,7 @@
   padding: 8px 10px;
   border-radius: 10px;
   border: 1px dashed var(--accent-border);
-  background: linear-gradient(90deg, var(--accent-soft) 0%, transparent 85%);
+  background: var(--bg-muted);
   font-size: 12px;
   line-height: 1.55;
   min-width: 0;
@@ -1912,22 +1864,14 @@
 
 .sched-target.is-active {
   border-color: var(--accent-border);
-  background:
-    linear-gradient(150deg, var(--accent-soft) 0%, transparent 78%),
-    var(--bg-panel);
-  box-shadow:
-    0 0 0 1px var(--accent-border),
-    0 6px 18px rgba(91, 140, 255, 0.12);
+  background: var(--bg-muted);
+  box-shadow: none;
 }
 
 .sched-target.is-chat.is-active {
-  border-color: var(--purple-border);
-  background:
-    linear-gradient(150deg, var(--purple-soft) 0%, transparent 78%),
-    var(--bg-panel);
-  box-shadow:
-    0 0 0 1px var(--purple-border),
-    0 6px 18px rgba(179, 144, 255, 0.12);
+  border-color: var(--border-strong);
+  background: var(--bg-muted);
+  box-shadow: none;
 }
 
 .sched-target-icon {
@@ -2127,11 +2071,11 @@
 
 @keyframes sched-ring {
   0% {
-    box-shadow: 0 0 0 0 rgba(91, 140, 255, 0.45);
+    box-shadow: 0 0 0 0 var(--accent-border);
   }
   70%,
   100% {
-    box-shadow: 0 0 0 6px rgba(91, 140, 255, 0);
+    box-shadow: 0 0 0 6px transparent;
   }
 }
 
@@ -2157,51 +2101,14 @@
 
 /* ------------------------------------------------------------ 浅色主题微调 */
 
-[data-theme='light'] .sched-hero {
-  background: linear-gradient(135deg, #ffffff 0%, #f7f9fd 52%, #ffffff 100%);
-}
 
-[data-theme='light'] .sched-hero::after {
-  opacity: 0.55;
-}
 
-[data-theme='light'] .sched-stat {
-  background: rgba(255, 255, 255, 0.82);
-}
 
-[data-theme='light'] .sched-stat.is-warn {
-  background:
-    linear-gradient(160deg, var(--warn-soft) 0%, transparent 72%),
-    rgba(255, 255, 255, 0.9);
-}
 
-[data-theme='light'] .sched-stat.is-danger {
-  background:
-    linear-gradient(160deg, var(--danger-soft) 0%, transparent 72%),
-    rgba(255, 255, 255, 0.9);
-}
 
-[data-theme='light'] .sched-card {
-  background: linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
-}
 
-[data-theme='light'] .sched-empty-icon {
-  box-shadow:
-    0 10px 26px rgba(59, 111, 232, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
-}
 
-[data-theme='light'] .sched-aside-head {
-  background:
-    radial-gradient(280px 110px at 100% 0%, var(--accent-soft), transparent 78%),
-    #ffffff;
-}
 
-[data-theme='light'] .sched-run.is-failed {
-  background:
-    linear-gradient(180deg, var(--danger-soft) 0%, transparent 58%),
-    #ffffff;
-}
 
 [data-theme='light'] .sched-history .sched-run {
   background: var(--bg-elev-2);
@@ -2410,4 +2317,9 @@
   .sched-stat:hover {
     transform: none;
   }
+}
+
+/* Alma 收敛：隐藏装饰性轨道环，只留内容本身 */
+.sched-orbit {
+  display: none;
 }

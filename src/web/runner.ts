@@ -63,6 +63,10 @@ import {
   resolveUnattendedAsk,
 } from './policy';
 import { ensureDefaultBoard } from './boards';
+import { RunGuard, RUN_GUARD_SETTING_KEY, resolveRunGuardConfig } from './runGuard';
+import { AgentDocTracker, agentDocsTargetForToolCall } from './agentDocs';
+import { composeSystemPrompt } from './promptAssembly';
+import { buildProfilePromptBlock, maybeAutoLearn } from './evolution';
 import {
   TaskBatchContext,
   buildPhaseInfo,
@@ -89,6 +93,7 @@ import {
   MemoryToolRuntime,
   CodeIndexToolRuntime,
 } from './tools';
+import { loadExecPolicy } from './sandbox';
 import { captureBrowserEvidence, evidenceSummary, validateEvidenceUrl } from './browserEvidence';
 import {
   EffectiveModel,
@@ -439,7 +444,7 @@ export class WebRunner {
   readonly contextService: WebContextService;
   readonly memoryService: WebMemoryService;
   readonly usageService: UsageService;
-  /** 大型项目代码图谱：持久化增量索引 + 符号/引用/上下文 + 仓库地图自动注入。 */
+  /** 大型项目代码图谱：持久化增量索引 + 符号/引用/上下文（按需工具；仓库地图不再每轮自动注入系统提示）。 */
   readonly codeIndexService: CodeIndexService;
   /** 用户选择「本会话后续同类操作自动允许」后记住的动作键（按会话）。 */
   private sessionGrants = new Map<string, Set<string>>();
@@ -1851,7 +1856,7 @@ export class WebRunner {
           meta,
         };
       }
-      if (outcome.status === 'error') {
+      if (outcome.status === 'error' || outcome.status === 'failed') {
         return {
           success: false,
           error: `只读子代理「${label}」执行失败：${outcome.error || '未知错误'}。主流程不受影响，请由主 Agent 自行核实该部分或换一种方式重试。`,
@@ -2344,7 +2349,7 @@ export class WebRunner {
     parts.push(
         `## 可用工具\n内置工具：${otherTools.join('、') || '无'}\n${
         mcpTools.length ? `已接入的 MCP 工具（前缀 mcp__ 的工具来自用户已启用并分配给本 Agent 的 MCP 服务）：\n${mcpTools.join('\n')}` : '本次没有可用的 MCP 工具。'
-      }\n\n使用建议：\n- 大型项目或跨文件定位优先用代码图谱工具：code_search 搜索符号/文本（优于整库 grep_search，结果带 文件:行号 与相关性排序）、code_references 查定义/调用者/导入与影响面（改导出符号或签名前必查）、code_context 一次取文件大纲+符号实现+调用/依赖关系（严格预算，代替通读多个大文件）。小范围单文件修改再接 read_file / grep_search / list_dir。系统提示词可能已注入仓库地图，先依据地图定位，再用这三个工具按需下钻；修改前用 read_file 精读需改动的精确行。\n- 读文件/搜索用 read_file、grep_search、list_dir；修改小段内容用 edit_file，整文件覆写用 write_file。\n- exec_command 是非交互的（stdin 已关闭），适合跑构建、测试、git 等命令；请自行设置合理的 timeout_ms，避免启动不会退出的交互程序或常驻服务。\n- 工具参数必须是合法 JSON。工具失败时先读错误信息再调整，不要无限重复同样的失败调用。`
+      }\n\n使用建议：\n- 大型项目或跨文件定位优先用代码图谱工具：code_search 搜索符号/文本（优于整库 grep_search，结果带 文件:行号 与相关性排序）、code_references 查定义/调用者/导入与影响面（改导出符号或签名前必查）、code_context 一次取文件大纲+符号实现+调用/依赖关系（严格预算，代替通读多个大文件）。小范围单文件修改再接 read_file / grep_search / list_dir。代码索引不会每轮自动注入仓库地图：需要定位或评估改动影响面时，请按需调用这三个工具下钻；修改前用 read_file 精读需改动的精确行。\n- 读文件/搜索用 read_file、grep_search、list_dir；修改小段内容用 edit_file，整文件覆写用 write_file。\n- exec_command 是非交互的（stdin 已关闭），适合跑构建、测试、git 等命令；请自行设置合理的 timeout_ms，避免启动不会退出的交互程序或常驻服务。\n- 工具参数必须是合法 JSON。工具失败时先读错误信息再调整，不要无限重复同样的失败调用。`
     );
     return parts.join('\n\n');
   }
@@ -2655,6 +2660,21 @@ export class WebRunner {
           workflow: toolset.workflow ?? undefined,
           memory: toolset.memory ?? undefined,
           codeIndex: toolset.codeIndex ?? undefined,
+          exec: {
+            policy: loadExecPolicy(this.store),
+            onAudit: (event) => {
+              try {
+                this.store.insertExecAudit({
+                  ...event,
+                  workspaceId: (rootTaskRow as any)?.workspaceId ?? (row as any).workspaceId ?? null,
+                  sessionId: row.id,
+                  taskId: rootTaskRow?.id ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? row.id),
+                });
+              } catch {
+                /* 审计写入失败不影响命令结果 */
+              }
+            },
+          },
         });
         if (name === 'load_skill' && result.success && typeof args.skillId === 'string') {
           const skill = toolset.skills.find((s) => s.id === args.skillId);
@@ -2807,6 +2827,8 @@ export class WebRunner {
             : null);
       const toolset = await this.buildToolset(row, agent, wf, run.runId, !!run.delegation);
       const systemPrompt = await this.buildSystemPrompt(row, agent, toolset);
+      // 重复调用守卫：阈值可由设置项 loop_guard 覆盖（默认第 3 次拦截、第 5 次熔断），每次 run 独立计数。
+      const runGuard = new RunGuard(resolveRunGuardConfig(this.store.getSetting(RUN_GUARD_SETTING_KEY)));
       const rootBoard = row.boardId ? this.store.getBoardRow(row.boardId) : null;
       const rootStageKind = rootBoard?.stages.find((s) => s.id === row.taskStatus)?.kind;
       const agentMsgPhase: TaskEvent['phase'] =
@@ -2826,7 +2848,6 @@ export class WebRunner {
 
       // 长期记忆：按本轮用户消息检索相关记忆并注入系统提示词（使用计数+1）
       let memoryBlock = '';
-      let repoMapBlock = '';
       let lastUserText = '';
       try {
         const recentMessages = this.store.listMessages(sessionId);
@@ -2836,15 +2857,29 @@ export class WebRunner {
       } catch {
         memoryBlock = '';
       }
-      // 代码图谱：大型项目自动注入预算内的仓库地图（核心文件/符号/依赖度），把整库探索变成按图下钻。
-      if (this.codeIndexService.getSettings().enabled && toolset.defs.some((d) => d.function.name === 'code_search')) {
-        try {
-          repoMapBlock = this.codeIndexService.repoMapForPrompt(row.cwd);
-        } catch {
-          repoMapBlock = '';
-        }
+      // 工作区约定文档（AGENTS.md）：只在工作区内读取，根文档进入稳定动态块；
+      // 进入子目录时按需把嵌套 AGENTS.md 追加到对应工具结果，避免每轮膨胀提示词。
+      const agentDocs = new AgentDocTracker(row.cwd || '.');
+      let agentDocsBlock = '';
+      try {
+        agentDocsBlock = agentDocs.injectForRoot().block;
+      } catch {
+        agentDocsBlock = '';
       }
-      const fullSystemPrompt = [systemPrompt, repoMapBlock, memoryBlock].filter(Boolean).join('\n\n');
+      // 自我迭代：注入当前生效的个人习惯与调优补充（仅在 apply / rollback 后变化，每个 run 读取一次）。
+      let profileBlock = '';
+      try {
+        profileBlock = buildProfilePromptBlock(this.store);
+      } catch {
+        profileBlock = '';
+      }
+      // 上下文结构治理：静态系统提示（稳定前缀）在前，动态块（AGENTS.md、个人习惯、记忆）在后；
+      // 代码图谱不再每轮自动注入 repoMap——保留为 code_search / code_references / code_context 按需工具。
+      const fullSystemPrompt = composeSystemPrompt(systemPrompt, {
+        agentDocs: agentDocsBlock,
+        profile: profileBlock,
+        memory: memoryBlock,
+      });
       const overhead = { systemPrompt: fullSystemPrompt, toolDefs: toolset.defs };
       const rebuildMessages = (): any[] => [
         { role: 'system', content: fullSystemPrompt },
@@ -3083,6 +3118,8 @@ export class WebRunner {
         liveState.toolCalls.push(...liveCalls);
 
         let abortedDuringTools = checkStopped();
+        // 本轮是否已因重复调用达到熔断阈值；一旦触发，同批剩余工具调用不再执行。
+        let loopTerminated: { message: string; toolName: string; count: number; fingerprint: string } | null = null;
         for (let i = 0; i < toolCalls.length; i++) {
           const tc = toolCalls[i];
           const liveTc = liveCalls[i];
@@ -3097,6 +3134,16 @@ export class WebRunner {
             liveTc.durationMs = 0;
             continue;
           }
+          if (loopTerminated) {
+            tc.success = false;
+            tc.result = '本轮因检测到重复调用循环已终止，未执行';
+            tc.durationMs = 0;
+            liveTc.status = 'done';
+            liveTc.success = false;
+            liveTc.result = tc.result;
+            liveTc.durationMs = 0;
+            continue;
+          }
           liveTc.status = 'running';
           this.emit(sessionId, {
             type: 'tool_call_start',
@@ -3104,7 +3151,33 @@ export class WebRunner {
             toolCall: { id: tc.id, name: tc.name, arguments: tc.arguments },
           });
           const started = Date.now();
-          const res = await this.executeOneTool(row, tc, tc.arguments, toolset, signal, run);
+          // 重复调用守卫：工具名 + 规范化参数相同才视为同一指纹；第 warnAt 次起拦截，
+          // 第 terminateAt 次熔断本轮 run。不同参数/合法重复（前两次）照常执行。
+          const guardDecision = runGuard.inspect(tc.name, tc.arguments);
+          let res: { success: boolean; result?: string; error?: string };
+          if (guardDecision.action === 'execute') {
+            res = await this.executeOneTool(row, tc, tc.arguments, toolset, signal, run);
+            // 子目录约定文档：访问到某路径后，把路径祖先目录中尚未注入的 AGENTS.md 按「根 → 子目录」追加到工具结果。
+            try {
+              const docTarget = agentDocsTargetForToolCall(tc.name, tc.arguments);
+              if (docTarget) {
+                const extraDocs = agentDocs.injectForTarget(docTarget).block;
+                if (extraDocs) res = { ...res, result: [res.result, extraDocs].filter(Boolean).join('\n\n') };
+              }
+            } catch {
+              /* 约定文档读取/注入失败不影响工具执行结果 */
+            }
+          } else if (guardDecision.action === 'block') {
+            res = { success: false, error: '重复调用已拦截（本次未执行）', result: guardDecision.message };
+          } else {
+            res = { success: false, error: '重复调用达到熔断阈值（本轮运行终止）', result: guardDecision.message };
+            loopTerminated = {
+              message: guardDecision.message,
+              toolName: guardDecision.toolName,
+              count: guardDecision.count,
+              fingerprint: guardDecision.fingerprint,
+            };
+          }
           const durationMs = Date.now() - started;
           const display = res.success
             ? res.result ?? ''
@@ -3195,6 +3268,35 @@ export class WebRunner {
           finalEmitted = true;
           break;
         }
+        if (loopTerminated) {
+          // 同一工具 + 完全相同参数累计达到熔断阈值：以 failed 结束本轮，写入错误消息与任务事件，避免 run 悬挂或继续空转。
+          status = 'failed';
+          errorText = loopTerminated.message;
+          finalEmitted = true;
+          try {
+            this.store.addMessage(sessionId, { role: 'error', content: errorText, isError: true, runId: run.runId });
+          } catch {
+            /* ignore */
+          }
+          this.recordTaskEvent(sessionId, {
+            type: 'loop_detected',
+            phase: 'execute',
+            actorKind: 'system',
+            actorName: '运行守卫',
+            title: '检测到重复工具调用循环，已终止本轮',
+            detail: `工具「${loopTerminated.toolName}」以完全相同参数累计调用 ${loopTerminated.count} 次（熔断阈值 ${runGuard.config.terminateAt} 次）`,
+            status: 'failed',
+            runId: run.runId,
+            payload: {
+              toolName: loopTerminated.toolName,
+              count: loopTerminated.count,
+              fingerprint: loopTerminated.fingerprint,
+              warnAt: runGuard.config.warnAt,
+              terminateAt: runGuard.config.terminateAt,
+            },
+          });
+          break;
+        }
         if (run.terminalToolSuccess) {
           // 已提交结构性交付物（计划 / 验收结论）：立即结束本轮，后续由编排器接管
           status = 'completed';
@@ -3235,7 +3337,7 @@ export class WebRunner {
       this.live.delete(sessionId);
       this.runs.delete(sessionId);
       const endPayload: any = { type: 'run_end', runId: run.runId, status };
-      if (status === 'error' && errorText) endPayload.error = errorText;
+      if ((status === 'error' || status === 'failed') && errorText) endPayload.error = errorText;
       try {
         this.emit(sessionId, endPayload);
       } catch {
@@ -3256,6 +3358,14 @@ export class WebRunner {
         run.resolveOutcome({ status, error: errorText });
       } catch {
         /* ignore */
+      }
+      // 任务运行收尾后按冷却时间自动从近期反馈中学习习惯候选（仅生成 candidate，不自动生效）。
+      if (!run.delegation) {
+        try {
+          maybeAutoLearn(this.store);
+        } catch {
+          /* 学习失败不影响主流程 */
+        }
       }
       try {
         const current = this.store.getSessionRow(sessionId);

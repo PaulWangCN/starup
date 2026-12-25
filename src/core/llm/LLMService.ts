@@ -1,6 +1,18 @@
 import { LLMConfig, ConversationMessage, LLMProtocol } from '../../types';
 import { logger } from '../../utils/Logger';
 import { randomUUID } from 'crypto';
+import {
+  LLMHttpError,
+  LLMRequestError,
+  LLMRequestPolicyOverrides,
+  abortError,
+  isAbortLike,
+  isTransientNetworkError,
+  parseRetryAfter,
+  resolveLLMRequestPolicy,
+  retryDelayMs,
+  sleepAbortable,
+} from './requestPolicy';
 
 export interface LLMUsage {
   prompt_tokens?: number;
@@ -30,6 +42,12 @@ export interface LLMRequestOptions {
   signal?: AbortSignal;
   /** 仅对支持的模型透传 thinking 参数；默认不发送。 */
   thinking?: boolean;
+  /** 韧性策略覆盖（默认见 requestPolicy.ts；也可用 STARUP_LLM_* 环境变量覆盖）。 */
+  maxRetries?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+  requestTimeoutMs?: number;
+  streamIdleTimeoutMs?: number;
 }
 
 export interface LLMResult {
@@ -40,6 +58,25 @@ export interface LLMResult {
 }
 
 type CompatMessage = ConversationMessage & { reasoning_content?: string; name?: string };
+
+/** 一次请求尝试的上下文：内部超时/调用方中止合并后的 signal，以及流空闲计时器控制。 */
+interface LLMAttemptContext {
+  signal: AbortSignal;
+  /** 收到响应头 / 每次读取流数据前调用：把超时切换为“流空闲超时”并重新计时。 */
+  armIdle: () => void;
+  /** 标记已向调用方 callbacks 输出过内容：此后失败不再自动重试。 */
+  markOutput: () => void;
+}
+
+/** 包装流式回调：任何向外的 chunk / reasoning 输出都会先标记 emitted，防止重试重复输出。 */
+function markOutputCallbacks(cb: LLMStreamCallbacks | undefined, mark: () => void): LLMStreamCallbacks | undefined {
+  if (!cb) return undefined;
+  return {
+    onChunk: cb.onChunk ? (chunk: string) => { if (chunk) mark(); cb.onChunk!(chunk); } : undefined,
+    onReasoning: cb.onReasoning ? (chunk: string) => { if (chunk) mark(); cb.onReasoning!(chunk); } : undefined,
+    onUsage: cb.onUsage ? (usage: LLMUsage) => cb.onUsage!(usage) : undefined,
+  };
+}
 
 function providerName(provider: string): string {
   switch (provider) {
@@ -329,6 +366,89 @@ export class LLMService {
   // ---------------------------------------------------------------------------
   // OpenAI 兼容协议
   // ---------------------------------------------------------------------------
+  /**
+   * 统一请求韧性：超时 + 重试 + 退避。attempt 内部使用 ctx.signal 发起 fetch / 读取流；
+   * 每次重试都会重新调用 attempt（因此 fetch、body reader、decoder 都必须是 attempt 内的新对象）。
+   */
+  private async withRequestPolicy<T>(
+    label: string,
+    options: LLMRequestOptions | undefined,
+    attempt: (ctx: LLMAttemptContext) => Promise<T>
+  ): Promise<T> {
+    const policy = resolveLLMRequestPolicy(options);
+    const callerSignal = options?.signal;
+    let emitted = false;
+    for (let attemptIndex = 0; ; attemptIndex++) {
+      if (callerSignal?.aborted) throw abortError(callerSignal);
+      const ctrl = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      let timeoutMessage = '';
+      let timeoutMs = policy.requestTimeoutMs;
+      const arm = (ms: number, kind: 'request' | 'stream') => {
+        timeoutMs = ms;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          timedOut = true;
+          timeoutMessage =
+            kind === 'stream'
+              ? `${label} Stream API timeout: 流式响应超过 ${ms}ms 未收到新数据`
+              : `${label} API timeout: 请求超过 ${ms}ms 未收到响应`;
+          ctrl.abort();
+        }, Math.max(1, ms));
+        (timer as any).unref?.();
+      };
+      const onCallerAbort = () => ctrl.abort();
+      if (callerSignal) callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+      arm(policy.requestTimeoutMs, 'request');
+      const ctx: LLMAttemptContext = {
+        signal: ctrl.signal,
+        armIdle: () => arm(policy.streamIdleTimeoutMs, 'stream'),
+        markOutput: () => { emitted = true; },
+      };
+      let failure: LLMRequestError | null = null;
+      try {
+        return await attempt(ctx);
+      } catch (raw: any) {
+        if (callerSignal?.aborted) throw isAbortLike(raw) ? abortError(callerSignal) : raw;
+        if (timedOut) {
+          failure = new LLMRequestError(timeoutMessage || `${label} API timeout: ${timeoutMs}ms`, { retryable: true });
+        } else if (isAbortLike(raw)) {
+          // 非本策略发起的 AbortError（例如上层取消）：不重试，保持原样。
+          throw raw;
+        } else if (raw instanceof LLMRequestError) {
+          failure = raw;
+        } else {
+          failure = new LLMRequestError(`${label} API error: ${extractErrorDetail(raw)}`, {
+            retryable: isTransientNetworkError(raw),
+            cause: raw,
+          });
+        }
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+      const canRetry = failure.retryable && attemptIndex < policy.maxRetries && !emitted;
+      if (!canRetry) {
+        let finalError = failure;
+        if (failure.retryable && emitted) {
+          finalError = new LLMRequestError(`${failure.message}（流式响应已输出部分内容，为避免重复输出不自动重试）`, {
+            retryable: false,
+            status: failure.status,
+          });
+        }
+        logger.error('LLMService', finalError.message);
+        throw finalError;
+      }
+      const delay = retryDelayMs(attemptIndex, policy, failure instanceof LLMHttpError ? failure.retryAfterMs : undefined);
+      logger.warn(
+        'LLMService',
+        `${label} 请求失败，将在 ${delay}ms 后进行第 ${attemptIndex + 1}/${policy.maxRetries} 次重试：${failure.message}`
+      );
+      await sleepAbortable(delay, callerSignal);
+    }
+  }
+
   private buildPayload(messages: ConversationMessage[], tools?: any[], options?: LLMRequestOptions): Record<string, any> {
     const cfg = this.config;
     const payload: Record<string, any> = {
@@ -374,71 +494,83 @@ export class LLMService {
       payload.max_completion_tokens = payload.max_tokens;
       delete payload.max_tokens;
     }
-    const signal = options?.signal;
-
-    let response: Response;
-    try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        Accept: stream ? 'text/event-stream' : 'application/json',
-        'User-Agent': 'StarUp/3.0.0',
-      };
-      if (cfg.apiKey) {
-        if (cfg.provider === 'azure' || cfg.provider === 'azure-openai' || cfg.provider === 'azure-ai-foundry') headers['api-key'] = cfg.apiKey;
-        else headers.Authorization = `Bearer ${cfg.apiKey}`;
-      }
-      // OpenCode Go：要求客户端自报身份，并为每个会话发送稳定的路由/缓存头。
-      if (cfg.provider === 'opencode-go') headers['x-opencode-session'] = cfg.sessionId || this.fallbackSessionId;
-      if (cfg.provider === 'openrouter') {
-        headers['HTTP-Referer'] = 'https://starup.local';
-        headers['X-Title'] = 'StarUp';
-      }
-      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal });
-    } catch (error: any) {
-      if (signal?.aborted || error?.name === 'AbortError') throw error;
-      const detail = extractErrorDetail(error);
-      logger.error('LLMService', `${label} API error: ${detail}`);
-      throw new Error(`${label} API error: ${detail}`);
-    }
-
-    if (!response.ok) {
-      const bodyText = await response.text().catch(() => '');
-      const detail = errorFromBody(response.status, bodyText);
-      logger.error('LLMService', `${label} API error: ${detail}`);
-      throw new Error(`${label} API error: ${detail}`);
-    }
-
-    if (!stream) {
-      let data: any;
+    const body = JSON.stringify(payload);
+    return this.withRequestPolicy<LLMResult>(label, options, async (ctx) => {
+      const outCallbacks = markOutputCallbacks(callbacks, ctx.markOutput);
+      let response: Response;
       try {
-        data = await response.json();
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          Accept: stream ? 'text/event-stream' : 'application/json',
+          'User-Agent': 'StarUp/3.0.0',
+        };
+        if (cfg.apiKey) {
+          if (cfg.provider === 'azure' || cfg.provider === 'azure-openai' || cfg.provider === 'azure-ai-foundry') headers['api-key'] = cfg.apiKey;
+          else headers.Authorization = `Bearer ${cfg.apiKey}`;
+        }
+        // OpenCode Go：要求客户端自报身份，并为每个会话发送稳定的路由/缓存头。
+        if (cfg.provider === 'opencode-go') headers['x-opencode-session'] = cfg.sessionId || this.fallbackSessionId;
+        if (cfg.provider === 'openrouter') {
+          headers['HTTP-Referer'] = 'https://starup.local';
+          headers['X-Title'] = 'StarUp';
+        }
+        response = await fetch(url, { method: 'POST', headers, body, signal: ctx.signal });
       } catch (error: any) {
-        if (signal?.aborted) throw error;
-        throw new Error(`${label} API error: 响应不是合法 JSON（${extractErrorDetail(error)}）`);
+        if (ctx.signal.aborted || isAbortLike(error)) throw error;
+        throw new LLMRequestError(`${label} API error: ${extractErrorDetail(error)}`, {
+          retryable: isTransientNetworkError(error),
+          cause: error,
+        });
       }
-      return parseOpenAIJson(data);
-    }
+      // 已收到响应头：切换为流空闲超时（读取响应体/流期间每读一次都会重新计时）。
+      ctx.armIdle();
 
-    const contentType = response.headers.get('content-type') || '';
-    if (contentType.includes('application/json') && !contentType.includes('event-stream')) {
-      let data: any;
-      try {
-        data = await response.json();
-      } catch (error: any) {
-        if (signal?.aborted) throw error;
-        throw new Error(`${label} Stream API error: ${extractErrorDetail(error)}`);
+      if (!response.ok) {
+        const bodyText = await response.text().catch(() => '');
+        throw new LLMHttpError(`${label} API error: ${errorFromBody(response.status, bodyText)}`, {
+          status: response.status,
+          retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
+        });
       }
-      const parsed = parseOpenAIJson(data);
-      if (parsed.reasoning_content) callbacks?.onReasoning?.(parsed.reasoning_content);
-      if (parsed.content) callbacks?.onChunk?.(parsed.content);
-      if (parsed.usage) callbacks?.onUsage?.(parsed.usage);
-      return parsed;
-    }
-    return this.readOpenAISSE(response, label, callbacks, signal);
+
+      if (!stream) {
+        let data: any;
+        try {
+          data = await response.json();
+        } catch (error: any) {
+          if (ctx.signal.aborted || isAbortLike(error)) throw error;
+          throw new LLMRequestError(`${label} API error: 响应不是合法 JSON（${extractErrorDetail(error)}）`, {
+            retryable: isTransientNetworkError(error),
+            cause: error,
+          });
+        }
+        return parseOpenAIJson(data);
+      }
+
+      const contentType = response.headers.get('content-type') || '';
+      if (contentType.includes('application/json') && !contentType.includes('event-stream')) {
+        let data: any;
+        try {
+          data = await response.json();
+        } catch (error: any) {
+          if (ctx.signal.aborted || isAbortLike(error)) throw error;
+          throw new LLMRequestError(`${label} Stream API error: ${extractErrorDetail(error)}`, {
+            retryable: isTransientNetworkError(error),
+            cause: error,
+          });
+        }
+        const parsed = parseOpenAIJson(data);
+        if (parsed.reasoning_content) outCallbacks?.onReasoning?.(parsed.reasoning_content);
+        if (parsed.content) outCallbacks?.onChunk?.(parsed.content);
+        if (parsed.usage) outCallbacks?.onUsage?.(parsed.usage);
+        return parsed;
+      }
+      return this.readOpenAISSE(response, label, outCallbacks!, ctx);
+    });
   }
 
-  private async readOpenAISSE(response: Response, label: string, callbacks: LLMStreamCallbacks, signal?: AbortSignal): Promise<LLMResult> {
-    if (!response.body) throw new Error(`${label} Stream API error: 响应没有可读的流`);
+  private async readOpenAISSE(response: Response, label: string, callbacks: LLMStreamCallbacks, ctx: LLMAttemptContext): Promise<LLMResult> {
+    if (!response.body) throw new LLMRequestError(`${label} Stream API error: 响应没有可读的流`, { retryable: false });
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buffer = '';
@@ -492,6 +624,7 @@ export class LLMService {
     try {
       let done = false;
       while (!done) {
+        ctx.armIdle();
         const { value, done: streamDone } = await reader.read();
         if (streamDone) break;
         buffer += decoder.decode(value, { stream: true });
@@ -514,11 +647,16 @@ export class LLMService {
       if (done) { try { await reader.cancel(); } catch { /* ignore */ } }
     } catch (error: any) {
       try { await reader.cancel(); } catch { /* ignore */ }
-      if (signal?.aborted || error?.name === 'AbortError') throw error;
-      if (String(error?.message || '').startsWith(`${label} Stream API error`)) throw error;
+      if (ctx.signal.aborted || isAbortLike(error)) throw error;
+      if (error instanceof LLMRequestError) throw error;
+      if (String(error?.message || '').startsWith(`${label} Stream API error`)) {
+        throw new LLMRequestError(String(error.message), { retryable: false, cause: error });
+      }
       const detail = extractErrorDetail(error);
-      logger.error('LLMService', `${label} Stream API error: ${detail}`);
-      throw new Error(`${label} Stream API error: ${detail}`);
+      throw new LLMRequestError(`${label} Stream API error: ${detail}`, {
+        retryable: isTransientNetworkError(error),
+        cause: error,
+      });
     }
 
     return {
@@ -602,7 +740,6 @@ export class LLMService {
     const stream = !!callbacks;
     const url = this.anthropicUrl();
     const payload = this.buildAnthropicPayload(messages, tools, options, stream);
-    const signal = options?.signal;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: stream ? 'text/event-stream' : 'application/json',
@@ -614,122 +751,147 @@ export class LLMService {
       // 第三方 Anthropic 兼容网关常要求 Bearer；官方端点仅用 x-api-key
       if (cfg.provider !== 'anthropic' && !/api\.anthropic\.com/i.test(url)) headers.Authorization = `Bearer ${cfg.apiKey}`;
     }
-    let response: Response;
-    try {
-      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal });
-    } catch (error: any) {
-      if (signal?.aborted || error?.name === 'AbortError') throw error;
-      const detail = extractErrorDetail(error);
-      logger.error('LLMService', `${label} API error: ${detail}`);
-      throw new Error(`${label} API error: ${detail}`);
-    }
-    if (!response.ok) {
-      const bodyText = await response.text().catch(() => '');
-      const detail = errorFromBody(response.status, bodyText);
-      logger.error('LLMService', `${label} API error: ${detail}`);
-      throw new Error(`${label} API error: ${detail}`);
-    }
-    if (!stream) {
-      const data: any = await response.json();
+    return this.withRequestPolicy<LLMResult>(label, options, async (ctx) => {
+      const outCallbacks = markOutputCallbacks(callbacks, ctx.markOutput);
+      let response: Response;
+      try {
+        response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: ctx.signal });
+      } catch (error: any) {
+        if (ctx.signal.aborted || isAbortLike(error)) throw error;
+        throw new LLMRequestError(`${label} API error: ${extractErrorDetail(error)}`, {
+          retryable: isTransientNetworkError(error),
+          cause: error,
+        });
+      }
+      ctx.armIdle();
+      if (!response.ok) {
+        const bodyText = await response.text().catch(() => '');
+        throw new LLMHttpError(`${label} API error: ${errorFromBody(response.status, bodyText)}`, {
+          status: response.status,
+          retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
+        });
+      }
+      if (!stream) {
+        let data: any;
+        try {
+          data = await response.json();
+        } catch (error: any) {
+          if (ctx.signal.aborted || isAbortLike(error)) throw error;
+          throw new LLMRequestError(`${label} API error: 响应不是合法 JSON（${extractErrorDetail(error)}）`, {
+            retryable: isTransientNetworkError(error),
+            cause: error,
+          });
+        }
+        let content = '';
+        let reasoning = '';
+        const toolCalls: any[] = [];
+        for (const block of data?.content || []) {
+          if (block.type === 'text') content += block.text || '';
+          else if (block.type === 'thinking') reasoning += block.thinking || '';
+          else if (block.type === 'tool_use') {
+            toolCalls.push({ id: block.id, type: 'function', function: { name: block.name, arguments: JSON.stringify(block.input ?? {}) } });
+          }
+        }
+        return {
+          content,
+          tool_calls: toolCalls.length ? toolCalls : undefined,
+          ...(reasoning ? { reasoning_content: reasoning } : {}),
+          usage: compactAnthropicUsage(data?.usage, data?.usage),
+        };
+      }
+      if (!response.body) throw new LLMRequestError(`${label} Stream API error: 响应没有可读的流`, { retryable: false });
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
       let content = '';
       let reasoning = '';
-      const toolCalls: any[] = [];
-      for (const block of data?.content || []) {
-        if (block.type === 'text') content += block.text || '';
-        else if (block.type === 'thinking') reasoning += block.thinking || '';
-        else if (block.type === 'tool_use') {
-          toolCalls.push({ id: block.id, type: 'function', function: { name: block.name, arguments: JSON.stringify(block.input ?? {}) } });
+      let inputUsage: any = null;
+      let outputUsage: any = null;
+      const toolBlocks: Record<number, { id: string; name: string; arguments: string }> = {};
+      const applyData = (dataText: string) => {
+        const trimmed = dataText.trim();
+        if (!trimmed) return;
+        let data: any;
+        try { data = JSON.parse(trimmed); } catch { return; }
+        if (data.type === 'error' || data.error) {
+          const err = data.error;
+          const errType = String(err?.type || '');
+          throw new LLMRequestError(
+            `${label} Stream API error: ${typeof err === 'string' ? err : err?.message || JSON.stringify(err)}`,
+            { retryable: /overloaded|api_error|rate_limit|timeout/i.test(errType) }
+          );
         }
+        if (data.type === 'message_start') {
+          inputUsage = data.message?.usage || inputUsage;
+        } else if (data.type === 'content_block_start') {
+          const block = data.content_block || {};
+          if (block.type === 'tool_use') toolBlocks[data.index] = { id: block.id || `call_${Date.now()}_${data.index}`, name: block.name || '', arguments: '' };
+          else if (block.type === 'text' && block.text) { content += block.text; outCallbacks?.onChunk?.(block.text); }
+          else if (block.type === 'thinking' && block.thinking) { reasoning += block.thinking; outCallbacks?.onReasoning?.(block.thinking); }
+        } else if (data.type === 'content_block_delta') {
+          const delta = data.delta || {};
+          if (delta.type === 'text_delta' && delta.text) { content += delta.text; outCallbacks?.onChunk?.(delta.text); }
+          else if (delta.type === 'thinking_delta' && delta.thinking) { reasoning += delta.thinking; outCallbacks?.onReasoning?.(delta.thinking); }
+          else if (delta.type === 'input_json_delta') {
+            const tb = toolBlocks[data.index] || (toolBlocks[data.index] = { id: `call_${Date.now()}_${data.index}`, name: '', arguments: '' });
+            tb.arguments += delta.partial_json || '';
+          }
+        } else if (data.type === 'message_delta') {
+          outputUsage = data.usage || outputUsage;
+        }
+      };
+      try {
+        let finished = false;
+        while (!finished) {
+          ctx.armIdle();
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? '';
+          for (const rawLine of lines) {
+            const line = rawLine.trimEnd();
+            if (!line.startsWith('data:')) continue;
+            const dataText = line.slice(5).trimStart();
+            applyData(dataText);
+            if (dataText.includes('"message_stop"')) { finished = true; break; }
+          }
+        }
+        if (!finished) {
+          buffer += decoder.decode();
+          for (const rawLine of buffer.split(/\r?\n/)) {
+            const line = rawLine.trim();
+            if (line.startsWith('data:')) applyData(line.slice(5).trimStart());
+          }
+        } else {
+          try { await reader.cancel(); } catch { /* ignore */ }
+        }
+      } catch (error: any) {
+        try { await reader.cancel(); } catch { /* ignore */ }
+        if (ctx.signal.aborted || isAbortLike(error)) throw error;
+        if (error instanceof LLMRequestError) throw error;
+        if (String(error?.message || '').startsWith(`${label} Stream API error`)) {
+          throw new LLMRequestError(String(error.message), { retryable: false, cause: error });
+        }
+        const detail = extractErrorDetail(error);
+        throw new LLMRequestError(`${label} Stream API error: ${detail}`, {
+          retryable: isTransientNetworkError(error),
+          cause: error,
+        });
       }
+      const toolCalls = Object.keys(toolBlocks)
+        .sort((a, b) => Number(a) - Number(b))
+        .map((k) => ({ id: toolBlocks[Number(k)].id, type: 'function', function: { name: toolBlocks[Number(k)].name, arguments: toolBlocks[Number(k)].arguments || '{}' } }))
+        .filter((tc) => tc.function.name);
+      const usage = compactAnthropicUsage(inputUsage, outputUsage || inputUsage);
+      if (usage) outCallbacks?.onUsage?.(usage);
       return {
         content,
         tool_calls: toolCalls.length ? toolCalls : undefined,
         ...(reasoning ? { reasoning_content: reasoning } : {}),
-        usage: compactAnthropicUsage(data?.usage, data?.usage),
+        ...(usage ? { usage } : {}),
       };
-    }
-    if (!response.body) throw new Error(`${label} Stream API error: 响应没有可读的流`);
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buffer = '';
-    let content = '';
-    let reasoning = '';
-    let inputUsage: any = null;
-    let outputUsage: any = null;
-    const toolBlocks: Record<number, { id: string; name: string; arguments: string }> = {};
-    const applyData = (dataText: string) => {
-      const trimmed = dataText.trim();
-      if (!trimmed) return;
-      let data: any;
-      try { data = JSON.parse(trimmed); } catch { return; }
-      if (data.type === 'error' || data.error) {
-        const err = data.error;
-        throw new Error(`${label} Stream API error: ${typeof err === 'string' ? err : err?.message || JSON.stringify(err)}`);
-      }
-      if (data.type === 'message_start') {
-        inputUsage = data.message?.usage || inputUsage;
-      } else if (data.type === 'content_block_start') {
-        const block = data.content_block || {};
-        if (block.type === 'tool_use') toolBlocks[data.index] = { id: block.id || `call_${Date.now()}_${data.index}`, name: block.name || '', arguments: '' };
-        else if (block.type === 'text' && block.text) { content += block.text; callbacks?.onChunk?.(block.text); }
-        else if (block.type === 'thinking' && block.thinking) { reasoning += block.thinking; callbacks?.onReasoning?.(block.thinking); }
-      } else if (data.type === 'content_block_delta') {
-        const delta = data.delta || {};
-        if (delta.type === 'text_delta' && delta.text) { content += delta.text; callbacks?.onChunk?.(delta.text); }
-        else if (delta.type === 'thinking_delta' && delta.thinking) { reasoning += delta.thinking; callbacks?.onReasoning?.(delta.thinking); }
-        else if (delta.type === 'input_json_delta') {
-          const tb = toolBlocks[data.index] || (toolBlocks[data.index] = { id: `call_${Date.now()}_${data.index}`, name: '', arguments: '' });
-          tb.arguments += delta.partial_json || '';
-        }
-      } else if (data.type === 'message_delta') {
-        outputUsage = data.usage || outputUsage;
-      }
-    };
-    try {
-      let finished = false;
-      while (!finished) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() ?? '';
-        for (const rawLine of lines) {
-          const line = rawLine.trimEnd();
-          if (!line.startsWith('data:')) continue;
-          const dataText = line.slice(5).trimStart();
-          applyData(dataText);
-          if (dataText.includes('"message_stop"')) { finished = true; break; }
-        }
-      }
-      if (!finished) {
-        buffer += decoder.decode();
-        for (const rawLine of buffer.split(/\r?\n/)) {
-          const line = rawLine.trim();
-          if (line.startsWith('data:')) applyData(line.slice(5).trimStart());
-        }
-      } else {
-        try { await reader.cancel(); } catch { /* ignore */ }
-      }
-    } catch (error: any) {
-      try { await reader.cancel(); } catch { /* ignore */ }
-      if (signal?.aborted || error?.name === 'AbortError') throw error;
-      if (String(error?.message || '').startsWith(`${label} Stream API error`)) throw error;
-      const detail = extractErrorDetail(error);
-      logger.error('LLMService', `${label} Stream API error: ${detail}`);
-      throw new Error(`${label} Stream API error: ${detail}`);
-    }
-    const toolCalls = Object.keys(toolBlocks)
-      .sort((a, b) => Number(a) - Number(b))
-      .map((k, idx) => ({ id: toolBlocks[Number(k)].id, type: 'function', function: { name: toolBlocks[Number(k)].name, arguments: toolBlocks[Number(k)].arguments || '{}' } }))
-      .filter((tc) => tc.function.name);
-    const usage = compactAnthropicUsage(inputUsage, outputUsage || inputUsage);
-    if (usage) callbacks?.onUsage?.(usage);
-    return {
-      content,
-      tool_calls: toolCalls.length ? toolCalls : undefined,
-      ...(reasoning ? { reasoning_content: reasoning } : {}),
-      ...(usage ? { usage } : {}),
-    };
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -825,103 +987,125 @@ export class LLMService {
     const stream = !!callbacks;
     const { url, headers } = this.geminiUrl(cfg.model, stream);
     const payload = this.buildGeminiPayload(messages, tools, options);
-    const signal = options?.signal;
-    let response: Response;
-    try {
-      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal });
-    } catch (error: any) {
-      if (signal?.aborted || error?.name === 'AbortError') throw error;
-      const detail = extractErrorDetail(error);
-      logger.error('LLMService', `${label} API error: ${detail}`);
-      throw new Error(`${label} API error: ${detail}`);
-    }
-    if (!response.ok) {
-      const bodyText = await response.text().catch(() => '');
-      const detail = errorFromBody(response.status, bodyText);
-      logger.error('LLMService', `${label} API error: ${detail}`);
-      throw new Error(`${label} API error: ${detail}`);
-    }
-    if (!stream) {
-      const data: any = await response.json();
-      const toolCalls: any[] = [];
+    return this.withRequestPolicy<LLMResult>(label, options, async (ctx) => {
+      const outCallbacks = markOutputCallbacks(callbacks, ctx.markOutput);
+      let response: Response;
+      try {
+        response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: ctx.signal });
+      } catch (error: any) {
+        if (ctx.signal.aborted || isAbortLike(error)) throw error;
+        throw new LLMRequestError(`${label} API error: ${extractErrorDetail(error)}`, {
+          retryable: isTransientNetworkError(error),
+          cause: error,
+        });
+      }
+      ctx.armIdle();
+      if (!response.ok) {
+        const bodyText = await response.text().catch(() => '');
+        throw new LLMHttpError(`${label} API error: ${errorFromBody(response.status, bodyText)}`, {
+          status: response.status,
+          retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
+        });
+      }
+      if (!stream) {
+        let data: any;
+        try {
+          data = await response.json();
+        } catch (error: any) {
+          if (ctx.signal.aborted || isAbortLike(error)) throw error;
+          throw new LLMRequestError(`${label} API error: 响应不是合法 JSON（${extractErrorDetail(error)}）`, {
+            retryable: isTransientNetworkError(error),
+            cause: error,
+          });
+        }
+        const toolCalls: any[] = [];
+        let content = '';
+        let reasoning = '';
+        for (const cand of data?.candidates || []) {
+          const parsed = this.parseGeminiParts(cand?.content?.parts || [], toolCalls);
+          content += parsed.text;
+          reasoning += parsed.thought;
+        }
+        return {
+          content,
+          tool_calls: toolCalls.length ? toolCalls : undefined,
+          ...(reasoning ? { reasoning_content: reasoning } : {}),
+          usage: compactGeminiUsage(data?.usageMetadata),
+        };
+      }
+      if (!response.body) throw new LLMRequestError(`${label} Stream API error: 响应没有可读的流`, { retryable: false });
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
       let content = '';
       let reasoning = '';
-      for (const cand of data?.candidates || []) {
-        const parsed = this.parseGeminiParts(cand?.content?.parts || [], toolCalls);
-        content += parsed.text;
-        reasoning += parsed.thought;
+      let usage: LLMUsage | undefined;
+      const toolCalls: any[] = [];
+      const applyData = (dataText: string) => {
+        const trimmed = dataText.trim();
+        if (!trimmed || trimmed === '[DONE]') return;
+        let data: any;
+        try { data = JSON.parse(trimmed); } catch { return; }
+        if (data?.error) {
+          const err = data.error;
+          const status = String(err?.status || '');
+          throw new LLMRequestError(
+            `${label} Stream API error: ${typeof err === 'string' ? err : err?.message || JSON.stringify(err)}`,
+            { retryable: /UNAVAILABLE|INTERNAL|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED/i.test(status) }
+          );
+        }
+        for (const cand of data?.candidates || []) {
+          const parsed = this.parseGeminiParts(cand?.content?.parts || [], toolCalls);
+          if (parsed.text) { content += parsed.text; outCallbacks?.onChunk?.(parsed.text); }
+          if (parsed.thought) { reasoning += parsed.thought; outCallbacks?.onReasoning?.(parsed.thought); }
+        }
+        const u = compactGeminiUsage(data?.usageMetadata);
+        if (u) { usage = u; outCallbacks?.onUsage?.(u); }
+      };
+      try {
+        let done = false;
+        while (!done) {
+          ctx.armIdle();
+          const { value, done: streamDone } = await reader.read();
+          if (streamDone) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? '';
+          for (const rawLine of lines) {
+            const line = rawLine.trimEnd();
+            if (!line.startsWith('data:')) continue;
+            const dataText = line.slice(5).trimStart();
+            applyData(dataText);
+            if (dataText.trim() === '[DONE]') { done = true; break; }
+          }
+        }
+        if (!done) {
+          buffer += decoder.decode();
+          for (const rawLine of buffer.split(/\r?\n/)) {
+            const line = rawLine.trim();
+            if (line.startsWith('data:')) applyData(line.slice(5).trimStart());
+          }
+        }
+      } catch (error: any) {
+        try { await reader.cancel(); } catch { /* ignore */ }
+        if (ctx.signal.aborted || isAbortLike(error)) throw error;
+        if (error instanceof LLMRequestError) throw error;
+        if (String(error?.message || '').startsWith(`${label} Stream API error`)) {
+          throw new LLMRequestError(String(error.message), { retryable: false, cause: error });
+        }
+        const detail = extractErrorDetail(error);
+        throw new LLMRequestError(`${label} Stream API error: ${detail}`, {
+          retryable: isTransientNetworkError(error),
+          cause: error,
+        });
       }
       return {
         content,
         tool_calls: toolCalls.length ? toolCalls : undefined,
         ...(reasoning ? { reasoning_content: reasoning } : {}),
-        usage: compactGeminiUsage(data?.usageMetadata),
+        ...(usage ? { usage } : {}),
       };
-    }
-    if (!response.body) throw new Error(`${label} Stream API error: 响应没有可读的流`);
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buffer = '';
-    let content = '';
-    let reasoning = '';
-    let usage: LLMUsage | undefined;
-    const toolCalls: any[] = [];
-    const applyData = (dataText: string) => {
-      const trimmed = dataText.trim();
-      if (!trimmed || trimmed === '[DONE]') return;
-      let data: any;
-      try { data = JSON.parse(trimmed); } catch { return; }
-      if (data?.error) {
-        const err = data.error;
-        throw new Error(`${label} Stream API error: ${typeof err === 'string' ? err : err?.message || JSON.stringify(err)}`);
-      }
-      for (const cand of data?.candidates || []) {
-        const beforeTools = toolCalls.length;
-        const parsed = this.parseGeminiParts(cand?.content?.parts || [], toolCalls);
-        if (parsed.text) { content += parsed.text; callbacks?.onChunk?.(parsed.text); }
-        if (parsed.thought) { reasoning += parsed.thought; callbacks?.onReasoning?.(parsed.thought); }
-        void beforeTools;
-      }
-      const u = compactGeminiUsage(data?.usageMetadata);
-      if (u) { usage = u; callbacks?.onUsage?.(u); }
-    };
-    try {
-      let done = false;
-      while (!done) {
-        const { value, done: streamDone } = await reader.read();
-        if (streamDone) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() ?? '';
-        for (const rawLine of lines) {
-          const line = rawLine.trimEnd();
-          if (!line.startsWith('data:')) continue;
-          const dataText = line.slice(5).trimStart();
-          applyData(dataText);
-          if (dataText.trim() === '[DONE]') { done = true; break; }
-        }
-      }
-      if (!done) {
-        buffer += decoder.decode();
-        for (const rawLine of buffer.split(/\r?\n/)) {
-          const line = rawLine.trim();
-          if (line.startsWith('data:')) applyData(line.slice(5).trimStart());
-        }
-      }
-    } catch (error: any) {
-      try { await reader.cancel(); } catch { /* ignore */ }
-      if (signal?.aborted || error?.name === 'AbortError') throw error;
-      if (String(error?.message || '').startsWith(`${label} Stream API error`)) throw error;
-      const detail = extractErrorDetail(error);
-      logger.error('LLMService', `${label} Stream API error: ${detail}`);
-      throw new Error(`${label} Stream API error: ${detail}`);
-    }
-    return {
-      content,
-      tool_calls: toolCalls.length ? toolCalls : undefined,
-      ...(reasoning ? { reasoning_content: reasoning } : {}),
-      ...(usage ? { usage } : {}),
-    };
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -973,76 +1157,99 @@ export class LLMService {
     };
     if (options?.maxTokens) payload.options.num_predict = options.maxTokens;
     if (tools && tools.length > 0) payload.tools = tools;
-    let response: Response;
-    try {
-      response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: options?.signal });
-    } catch (error: any) {
-      if (options?.signal?.aborted || error?.name === 'AbortError') throw error;
-      const detail = extractErrorDetail(error);
-      logger.error('LLMService', `Ollama API error: ${detail}`);
-      throw new Error(`Ollama API error: ${detail}`);
-    }
-    if (!response.ok) {
-      const detail = errorFromBody(response.status, await response.text().catch(() => ''));
-      logger.error('LLMService', `Ollama API error: ${detail}`);
-      throw new Error(`Ollama API error: ${detail}`);
-    }
-    if (!stream) {
-      const data: any = await response.json();
-      const usage = this.mapOllamaUsage(data);
+    return this.withRequestPolicy<LLMResult>('Ollama', options, async (ctx) => {
+      const outCallbacks = markOutputCallbacks(callbacks, ctx.markOutput);
+      let response: Response;
+      try {
+        response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: ctx.signal });
+      } catch (error: any) {
+        if (ctx.signal.aborted || isAbortLike(error)) throw error;
+        throw new LLMRequestError(`Ollama API error: ${extractErrorDetail(error)}`, {
+          retryable: isTransientNetworkError(error),
+          cause: error,
+        });
+      }
+      ctx.armIdle();
+      if (!response.ok) {
+        const detail = errorFromBody(response.status, await response.text().catch(() => ''));
+        throw new LLMHttpError(`Ollama API error: ${detail}`, {
+          status: response.status,
+          retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
+        });
+      }
+      if (!stream) {
+        let data: any;
+        try {
+          data = await response.json();
+        } catch (error: any) {
+          if (ctx.signal.aborted || isAbortLike(error)) throw error;
+          throw new LLMRequestError(`Ollama API error: 响应不是合法 JSON（${extractErrorDetail(error)}）`, {
+            retryable: isTransientNetworkError(error),
+            cause: error,
+          });
+        }
+        const usage = this.mapOllamaUsage(data);
+        return {
+          content: data?.message?.content || '',
+          tool_calls: compactToolCalls(Array.isArray(data?.message?.tool_calls) ? data.message.tool_calls : undefined),
+          ...(data?.message?.thinking ? { reasoning_content: data.message.thinking } : {}),
+          ...(usage ? { usage } : {}),
+        };
+      }
+      if (!response.body) throw new LLMRequestError('Ollama Stream API error: 响应没有可读的流', { retryable: false });
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let content = '';
+      let reasoning = '';
+      let usage: LLMUsage | undefined;
+      const toolCalls: any[] = [];
+      try {
+        let finished = false;
+        while (!finished) {
+          ctx.armIdle();
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? '';
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            let data: any;
+            try { data = JSON.parse(line); } catch { continue; }
+            if (data.error) throw new LLMRequestError(`Ollama Stream API error: ${typeof data.error === 'string' ? data.error : data.error.message || JSON.stringify(data.error)}`, { retryable: false });
+            const piece: string = data.message?.content || '';
+            if (piece) { content += piece; outCallbacks?.onChunk?.(piece); }
+            const thought: string = data.message?.thinking || '';
+            if (thought) { reasoning += thought; outCallbacks?.onReasoning?.(thought); }
+            if (Array.isArray(data.message?.tool_calls)) {
+              for (const tc of data.message.tool_calls) toolCalls.push({ id: tc.id || `call_ollama_${toolCalls.length}`, type: 'function', function: { name: tc.function?.name || '', arguments: typeof tc.function?.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function?.arguments ?? {}) } });
+            }
+            const u = this.mapOllamaUsage(data);
+            if (u) { usage = u; outCallbacks?.onUsage?.(u); }
+            if (data.done === true) { finished = true; break; }
+          }
+        }
+        if (finished) { try { await reader.cancel(); } catch { /* ignore */ } }
+      } catch (error: any) {
+        try { await reader.cancel(); } catch { /* ignore */ }
+        if (ctx.signal.aborted || isAbortLike(error)) throw error;
+        if (error instanceof LLMRequestError) throw error;
+        if (String(error?.message || '').startsWith('Ollama Stream API error')) {
+          throw new LLMRequestError(String(error.message), { retryable: false, cause: error });
+        }
+        throw new LLMRequestError(`Ollama Stream API error: ${extractErrorDetail(error)}`, {
+          retryable: isTransientNetworkError(error),
+          cause: error,
+        });
+      }
       return {
-        content: data?.message?.content || '',
-        tool_calls: compactToolCalls(Array.isArray(data?.message?.tool_calls) ? data.message.tool_calls : undefined),
-        ...(data?.message?.thinking ? { reasoning_content: data.message.thinking } : {}),
+        content,
+        tool_calls: compactToolCalls(toolCalls),
+        ...(reasoning ? { reasoning_content: reasoning } : {}),
         ...(usage ? { usage } : {}),
       };
-    }
-    if (!response.body) throw new Error('Ollama Stream API error: 响应没有可读的流');
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buffer = '';
-    let content = '';
-    let reasoning = '';
-    let usage: LLMUsage | undefined;
-    const toolCalls: any[] = [];
-    try {
-      let finished = false;
-      while (!finished) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() ?? '';
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line) continue;
-          let data: any;
-          try { data = JSON.parse(line); } catch { continue; }
-          if (data.error) throw new Error(`Ollama Stream API error: ${typeof data.error === 'string' ? data.error : data.error.message || JSON.stringify(data.error)}`);
-          const piece: string = data.message?.content || '';
-          if (piece) { content += piece; callbacks?.onChunk?.(piece); }
-          const thought: string = data.message?.thinking || '';
-          if (thought) { reasoning += thought; callbacks?.onReasoning?.(thought); }
-          if (Array.isArray(data.message?.tool_calls)) {
-            for (const tc of data.message.tool_calls) toolCalls.push({ id: tc.id || `call_ollama_${toolCalls.length}`, type: 'function', function: { name: tc.function?.name || '', arguments: typeof tc.function?.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function?.arguments ?? {}) } });
-          }
-          const u = this.mapOllamaUsage(data);
-          if (u) { usage = u; callbacks?.onUsage?.(u); }
-          if (data.done === true) { finished = true; break; }
-        }
-      }
-      if (finished) { try { await reader.cancel(); } catch { /* ignore */ } }
-    } catch (error: any) {
-      try { await reader.cancel(); } catch { /* ignore */ }
-      if (options?.signal?.aborted || error?.name === 'AbortError') throw error;
-      if (String(error?.message || '').startsWith('Ollama Stream API error')) throw error;
-      throw new Error(`Ollama Stream API error: ${extractErrorDetail(error)}`);
-    }
-    return {
-      content,
-      tool_calls: compactToolCalls(toolCalls),
-      ...(reasoning ? { reasoning_content: reasoning } : {}),
-      ...(usage ? { usage } : {}),
-    };
+    });
   }
 }

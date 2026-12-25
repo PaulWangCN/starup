@@ -6,6 +6,15 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID, timingSafeEqual } from 'crypto';
 import { WebStore } from './store';
+import {
+  generateDeliveryReceipt,
+  getReceiptSettingsView,
+  normalizeReceiptCommands,
+  receiptToJson,
+  receiptToJunit,
+  saveReceiptSettings,
+  verifyDeliveryReceipt,
+} from './receipt';
 import { BadRequestError, ConflictError, HttpError, NotFoundError } from './types';
 import {
   activateProvider,
@@ -70,6 +79,7 @@ import { budgetBlockReason } from './budget';
 import { NightShiftService } from './nightShift';
 import { ScheduleService } from './scheduler';
 import { preflightWorkspace, prepareWorkspaceDependencies } from './preflight';
+import { discoverWorkspaceAgentDocs } from './agentDocs';
 import { buildAcceptanceReport, createAcceptanceReportShare } from './acceptanceReport';
 import { captureBrowserEvidence, readEvidenceScreenshot } from './browserEvidence';
 import {
@@ -77,6 +87,30 @@ import {
   createTaskFromSuggestion,
   updateSelfIterationSettings,
 } from './selfIteration';
+import {
+  acceptEvolutionPreference,
+  applyEvolutionProposal,
+  buildEvolutionOverview,
+  createEvolutionPreference,
+  deleteEvolutionPreference,
+  dismissEvolutionPreference,
+  generateEvolutionProposals,
+  learnEvolutionPreferences,
+  rejectEvolutionProposal,
+  rollbackEvolutionProposal,
+  rollbackEvolutionVersion,
+  setAutoLearn,
+  updateEvolutionPreference,
+} from './evolution';
+import {
+  EXEC_BACKEND_SETTING,
+  EXEC_DOCKER_IMAGE_SETTING,
+  EXEC_ENV_PASSTHROUGH_SETTING,
+  getExecBackendStatus,
+  isValidDockerImage,
+  loadExecPolicy,
+  parseEnvPassthrough,
+} from './sandbox';
 
 const express = require('express');
 
@@ -524,6 +558,16 @@ export function createWebApp(
     h((req: any, res: any) => {
       const result = revealWorkspace(store, req.params.id, opts.revealOpener);
       res.json(result);
+    })
+  );
+
+  // 工作区约定文档（AGENTS.md）：只返回工作区内已发现文档的元信息与合并字符数，不返回全文。
+  app.get(
+    '/api/workspaces/:id/agents-docs',
+    h(async (req: any, res: any) => {
+      const row = store.getWorkspaceRow(req.params.id);
+      if (!row) throw new NotFoundError('工作区不存在');
+      res.json(discoverWorkspaceAgentDocs(row.path));
     })
   );
 
@@ -1683,6 +1727,7 @@ export function createWebApp(
   const settingsView = () => {
     const def = defaultWorktreeRoot(store.dataDir);
     const root = getWorktreeRoot(store);
+    const execPolicy = loadExecPolicy(store);
     const cfgPath = opencodeConfigPath();
     const defaultWorkspace = ensureDefaultWorkspace(store);
     return {
@@ -1699,7 +1744,11 @@ export function createWebApp(
       opencodeConfigAvailable: fs.existsSync(cfgPath),
       isDefaultWorktreeRoot:
         path.resolve(def).toLowerCase() === path.resolve(root).toLowerCase(),
-      planApprovalDefault: store.getSetting('plan_approval_default') === 'auto' ? 'auto' : 'always',
+      // 风险驱动默认：交互式新任务不再一律先审计划；显式设为 always 时仍要求先确认（设置界面会回显 always）。
+      planApprovalDefault: store.getSetting('plan_approval_default') === 'always' ? 'always' : 'auto',
+      execBackend: execPolicy.backend,
+      execDockerImage: execPolicy.dockerImage,
+      execEnvPassthrough: execPolicy.envPassthrough,
       autonomyPolicy: loadPolicy(store),
       policyCategories: POLICY_CATEGORIES,
       nightGuardPolicy: loadNightGuardPolicy(store),
@@ -1735,6 +1784,32 @@ export function createWebApp(
         store.setSetting('plan_approval_default', req.body.planApprovalDefault);
         broadcast('settings', 'planApprovalDefault');
       }
+      if (req.body && req.body.execBackend !== undefined) {
+        const backend = req.body.execBackend;
+        if (backend !== 'local' && backend !== 'docker' && backend !== 'auto') {
+          throw new BadRequestError('execBackend 只能是 local、docker 或 auto');
+        }
+        store.setSetting(EXEC_BACKEND_SETTING, backend);
+        broadcast('settings', 'execBackend');
+      }
+      if (req.body && req.body.execDockerImage !== undefined) {
+        const image = typeof req.body.execDockerImage === 'string' ? req.body.execDockerImage.trim() : '';
+        if (!image || !isValidDockerImage(image)) {
+          throw new BadRequestError('execDockerImage 不是合法的容器镜像名');
+        }
+        store.setSetting(EXEC_DOCKER_IMAGE_SETTING, image);
+        broadcast('settings', 'execDockerImage');
+      }
+      if (req.body && req.body.execEnvPassthrough !== undefined) {
+        const raw = req.body.execEnvPassthrough;
+        if (!Array.isArray(raw)) throw new BadRequestError('execEnvPassthrough 必须是变量名数组');
+        const parsed = parseEnvPassthrough(raw);
+        if (parsed.rejected.length) {
+          throw new BadRequestError(`敏感变量不允许透传给命令：${parsed.rejected.join('、')}`);
+        }
+        store.setSetting(EXEC_ENV_PASSTHROUGH_SETTING, JSON.stringify(parsed.names));
+        broadcast('settings', 'execEnvPassthrough');
+      }
       if (req.body && req.body.autonomyPolicy !== undefined) {
         savePolicy(store, req.body.autonomyPolicy);
         broadcast('settings', 'autonomyPolicy');
@@ -1765,6 +1840,29 @@ export function createWebApp(
         broadcast('settings', 'utilityModel');
       }
       res.json(settingsView());
+    })
+  );
+
+  // ------------------------------------------------------------ 安全状态与命令执行审计
+  app.get(
+    '/api/security/status',
+    h(async (req: any, res: any) => {
+      const policy = loadExecPolicy(store);
+      const exec = await getExecBackendStatus(policy);
+      res.json({
+        exec,
+        secrets: store.getSecretStatus(),
+        audit: { count: store.countExecAudit(), recent: store.listExecAudit(20) },
+      });
+    })
+  );
+
+  app.get(
+    '/api/security/audit',
+    h((req: any, res: any) => {
+      const raw = Number(req.query?.limit);
+      const limit = Number.isFinite(raw) && raw > 0 ? Math.min(200, Math.max(1, Math.trunc(raw))) : 20;
+      res.json({ count: store.countExecAudit(), records: store.listExecAudit(limit) });
     })
   );
 
@@ -1875,6 +1973,161 @@ export function createWebApp(
       broadcast('sessions');
       broadcast('worktrees');
       res.status(201).json(result);
+    })
+  );
+
+  // ------------------------------------------------------------ 2.5 AI 自我迭代（Evolution）
+  // 习惯档案 → 证据驱动的调优提案 → 白名单版本快照（试用/启用/回滚）→ 试用效果评估。
+  const evolutionChanged = (): void => {
+    broadcast('evolution');
+    broadcast('self-iteration');
+    broadcast('settings');
+  };
+
+  app.get(
+    '/api/evolution/overview',
+    h(async (req: any, res: any) => {
+      res.json(buildEvolutionOverview(store));
+    })
+  );
+
+  app.get(
+    '/api/evolution/versions',
+    h(async (req: any, res: any) => {
+      const overview = buildEvolutionOverview(store);
+      res.json({ active: overview.version.active, history: overview.version.history });
+    })
+  );
+
+  app.get(
+    '/api/evolution/preferences',
+    h(async (req: any, res: any) => {
+      const overview = buildEvolutionOverview(store);
+      res.json({ preferences: overview.preferences });
+    })
+  );
+
+  app.post(
+    '/api/evolution/preferences',
+    h(async (req: any, res: any) => {
+      const pref = createEvolutionPreference(store, req.body || {});
+      evolutionChanged();
+      res.status(201).json(pref);
+    })
+  );
+
+  app.patch(
+    '/api/evolution/preferences/:id',
+    h(async (req: any, res: any) => {
+      const pref = updateEvolutionPreference(store, req.params.id, req.body || {});
+      evolutionChanged();
+      res.json(pref);
+    })
+  );
+
+  app.delete(
+    '/api/evolution/preferences/:id',
+    h(async (req: any, res: any) => {
+      const result = deleteEvolutionPreference(store, req.params.id);
+      evolutionChanged();
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/evolution/preferences/:id/accept',
+    h(async (req: any, res: any) => {
+      const pref = acceptEvolutionPreference(store, req.params.id);
+      evolutionChanged();
+      res.json(pref);
+    })
+  );
+
+  app.post(
+    '/api/evolution/preferences/:id/dismiss',
+    h(async (req: any, res: any) => {
+      const pref = dismissEvolutionPreference(store, req.params.id);
+      evolutionChanged();
+      res.json(pref);
+    })
+  );
+
+  app.post(
+    '/api/evolution/preferences/:id/ignore',
+    h(async (req: any, res: any) => {
+      const pref = dismissEvolutionPreference(store, req.params.id);
+      evolutionChanged();
+      res.json(pref);
+    })
+  );
+
+  app.post(
+    '/api/evolution/learn',
+    h(async (req: any, res: any) => {
+      const now = Date.now();
+      const learned = learnEvolutionPreferences(store, { now, force: true });
+      if (learned.created.length > 0) evolutionChanged();
+      res.json({ ...learned, overview: buildEvolutionOverview(store, { now, skipAutoLearn: true }) });
+    })
+  );
+
+  app.put(
+    '/api/evolution/settings',
+    h(async (req: any, res: any) => {
+      const body = req.body || {};
+      const keys = Object.keys(body);
+      if (keys.some((k) => k !== 'autoLearn')) throw new BadRequestError('仅支持设置 autoLearn；其他设置只能通过白名单调优提案修改');
+      if (typeof body.autoLearn !== 'boolean') throw new BadRequestError('autoLearn 必须是布尔值');
+      const overview = setAutoLearn(store, body.autoLearn);
+      evolutionChanged();
+      res.json(overview);
+    })
+  );
+
+  app.post(
+    '/api/evolution/proposals/generate',
+    h(async (req: any, res: any) => {
+      const result = generateEvolutionProposals(store);
+      if (result.createdProposals.length > 0 || result.createdPreferences.length > 0) evolutionChanged();
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/evolution/proposals/:id/apply',
+    h(async (req: any, res: any) => {
+      const mode = req.body?.mode;
+      if (mode !== undefined && mode !== 'trial' && mode !== 'active') throw new BadRequestError('mode 必须是 trial 或 active');
+      const result = applyEvolutionProposal(store, req.params.id, { mode });
+      evolutionChanged();
+      res.json({ ...result, overview: buildEvolutionOverview(store, { skipAutoLearn: true }) });
+    })
+  );
+
+  app.post(
+    '/api/evolution/proposals/:id/reject',
+    h(async (req: any, res: any) => {
+      const result = rejectEvolutionProposal(store, req.params.id, { reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined });
+      evolutionChanged();
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/evolution/proposals/:id/rollback',
+    h(async (req: any, res: any) => {
+      const result = rollbackEvolutionProposal(store, req.params.id, { reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined });
+      evolutionChanged();
+      res.json({ ...result, overview: buildEvolutionOverview(store, { skipAutoLearn: true }) });
+    })
+  );
+
+  app.post(
+    '/api/evolution/versions/:id/rollback',
+    h(async (req: any, res: any) => {
+      const result = rollbackEvolutionVersion(store, req.params.id, { reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined });
+      evolutionChanged();
+      res.json({ ...result, overview: buildEvolutionOverview(store, { skipAutoLearn: true }) });
     })
   );
 
@@ -2093,6 +2346,132 @@ export function createWebApp(
     const limit = limitRaw === undefined ? 50 : Math.max(1, Math.min(200, Math.trunc(limitRaw)));
     res.json({ runs: scheduleSvc.listRuns(req.params.id, limit) });
   });
+
+  // ------------------------------------------------------------ 交付回执（Delivery Receipt）
+  // 机器可核验的交付证据：POST 生成（同步执行验证检查）→ GET 最新 / 详情 → verify 重算哈希 → export 下载。
+  app.post(
+    '/api/tasks/:id/receipt',
+    h(async (req: any, res: any) => {
+      const taskId = req.params.id;
+      const row = store.getSessionRow(taskId);
+      if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
+      if (!row.cwd) throw new BadRequestError('任务没有可用的工作区目录，无法生成交付回执');
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      let commands: unknown;
+      if (body.commands !== undefined) {
+        try {
+          commands = normalizeReceiptCommands(body.commands, { strict: true });
+        } catch (e) {
+          throw new BadRequestError(e instanceof Error ? e.message : 'commands 格式不正确');
+        }
+      }
+      if (body.clean !== undefined && typeof body.clean !== 'boolean') {
+        throw new BadRequestError('clean 必须是布尔值');
+      }
+      let timeoutMs: number | undefined;
+      if (body.timeoutMs !== undefined) {
+        const n = Number(body.timeoutMs);
+        if (!Number.isFinite(n) || n <= 0) throw new BadRequestError('timeoutMs 必须是正数（毫秒）');
+        timeoutMs = n;
+      }
+      const receipt = await generateDeliveryReceipt(
+        { store },
+        {
+          taskId,
+          sessionId: row.id,
+          workspaceId: row.workspaceId ?? null,
+          cwd: row.cwd,
+          commands,
+          clean: body.clean,
+          timeoutMs,
+        }
+      );
+      try {
+        broadcast('receipt', taskId);
+        broadcast('tasks', taskId);
+      } catch {
+        /* ignore */
+      }
+      res.status(201).json(receipt);
+    })
+  );
+
+  app.get(
+    '/api/tasks/:id/receipt',
+    h(async (req: any, res: any) => {
+      const taskId = req.params.id;
+      const row = store.getSessionRow(taskId);
+      if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
+      const receipt = store.getLatestDeliveryReceiptByTask(taskId);
+      if (!receipt) throw new NotFoundError('该任务还没有交付回执');
+      res.json(receipt);
+    })
+  );
+
+  app.get(
+    '/api/receipts/settings',
+    h(async (req: any, res: any) => {
+      res.json(getReceiptSettingsView({ store }));
+    })
+  );
+
+  app.put(
+    '/api/receipts/settings',
+    h(async (req: any, res: any) => {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      try {
+        const view = saveReceiptSettings({ store }, body);
+        try {
+          broadcast('receipt', 'settings');
+        } catch {
+          /* ignore */
+        }
+        res.json(view);
+      } catch (e) {
+        throw new BadRequestError(e instanceof Error ? e.message : '回执设置不正确');
+      }
+    })
+  );
+
+  app.get(
+    '/api/receipts/:id',
+    h(async (req: any, res: any) => {
+      const receipt = store.getDeliveryReceipt(req.params.id);
+      if (!receipt) throw new NotFoundError('回执不存在');
+      res.json(receipt);
+    })
+  );
+
+  app.post(
+    '/api/receipts/:id/verify',
+    h(async (req: any, res: any) => {
+      const receipt = store.getDeliveryReceipt(req.params.id);
+      if (!receipt) throw new NotFoundError('回执不存在');
+      res.json(verifyDeliveryReceipt(receipt));
+    })
+  );
+
+  app.get(
+    '/api/receipts/:id/export',
+    h(async (req: any, res: any) => {
+      const format = String(req.query?.format ?? 'json').trim().toLowerCase();
+      if (format !== 'json' && format !== 'junit') {
+        throw new BadRequestError('format 仅支持 json 或 junit');
+      }
+      const receipt = store.getDeliveryReceipt(req.params.id);
+      if (!receipt) throw new NotFoundError('回执不存在');
+      const base = `receipt-${receipt.taskId || 'task'}-${receipt.id}`.replace(/[^a-zA-Z0-9._-]/g, '_');
+      if (format === 'json') {
+        res.setHeader('Content-Disposition', `attachment; filename="${base}.json"`);
+        res.type('application/json; charset=utf-8');
+        res.send(receiptToJson(receipt));
+      } else {
+        res.setHeader('Content-Disposition', `attachment; filename="${base}.junit.xml"`);
+        res.type('application/xml; charset=utf-8');
+        res.send(receiptToJunit(receipt));
+      }
+    })
+  );
 
   // ------------------------------------------------------------ 静态前端 / SPA 回退
   if (!opts.apiOnly) {

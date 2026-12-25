@@ -257,14 +257,14 @@
 }
 .ov-card.is-waiting {
   border-color: var(--warn-border);
-  background: linear-gradient(160deg, var(--warn-soft), transparent 62%), var(--bg-elev);
+  background: var(--bg-elev);
 }
 .ov-card.is-waiting:hover {
   border-color: var(--warn);
 }
 .ov-card.is-danger {
   border-color: var(--danger-border);
-  background: linear-gradient(160deg, var(--danger-soft), transparent 62%), var(--bg-elev);
+  background: var(--bg-elev);
 }
 .ov-card.is-danger:hover {
   border-color: var(--danger);
@@ -309,6 +309,9 @@
 .ov-card-wait.is-danger {
   background: var(--danger);
   color: #fff;
+}
+[data-theme='dark'] .ov-card-wait.is-danger {
+  color: #241416;
 }
 .ov-card-wait-dot {
   width: 5px;
@@ -539,7 +542,7 @@
   margin-bottom: 16px;
   border-radius: 12px;
   border: 1px solid var(--warn-border);
-  background: linear-gradient(120deg, var(--warn-soft), transparent 70%), var(--bg-panel);
+  background: var(--bg-panel);
 }
 .inbox-summary-main {
   display: inline-flex;

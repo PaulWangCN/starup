@@ -737,7 +737,7 @@
 }
 
 .skill-scope-radio.is-checked {
-  color: #fff;
+  color: var(--accent-fg);
   background: var(--accent);
   border-color: var(--accent);
 }

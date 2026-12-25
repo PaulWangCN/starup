@@ -151,7 +151,8 @@ export class NightShiftService {
     if (title.length > 120) throw new BadRequestError('标题过长（最多 120 字符）');
     const now = Date.now();
     const scheduledFor = parseScheduleTime(input.scheduledFor, now);
-    const autoApprovePlan = typeof input.autoApprovePlan === 'boolean' ? input.autoApprovePlan : true;
+    // 无人值守失败关闭：夜航任务默认不自动批准计划，必须由用户显式开启 autoApprovePlan。
+    const autoApprovePlan = typeof input.autoApprovePlan === 'boolean' ? input.autoApprovePlan : false;
     const askFallback = parseAskFallback(input, 'inherit');
     const job: NightJob = {
       id: `nj-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,

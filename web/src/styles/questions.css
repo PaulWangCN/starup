@@ -12,12 +12,10 @@
   flex-direction: column;
   gap: 12px;
   padding: 16px 18px 15px;
-  border: 1px solid var(--purple-border);
+  border: 1px solid var(--border);
   border-radius: 14px;
-  background:
-    radial-gradient(420px 180px at 0% 0%, var(--purple-soft), transparent 72%),
-    var(--bg-panel);
-  box-shadow: 0 14px 34px -26px color-mix(in srgb, var(--purple) 72%, transparent);
+  background: var(--bg-panel);
+  box-shadow: none;
   animation: aq-in 0.22s ease both;
 }
 
@@ -164,8 +162,8 @@
 }
 
 .aq-option.is-selected {
-  border-color: color-mix(in srgb, var(--purple) 62%, transparent);
-  background: color-mix(in srgb, var(--purple) 12%, var(--bg-elev));
+  border-color: var(--purple-border);
+  background: var(--bg-muted);
 }
 
 .aq-option:disabled {
@@ -295,12 +293,10 @@
 .task-questions {
   margin-bottom: 14px;
   padding: 13px 15px 15px;
-  border: 1px solid var(--purple-border);
+  border: 1px solid var(--border);
   border-radius: 14px;
-  background:
-    radial-gradient(520px 200px at 0% 0%, var(--purple-soft), transparent 72%),
-    var(--bg-panel);
-  box-shadow: 0 16px 36px -30px color-mix(in srgb, var(--purple) 80%, transparent);
+  background: var(--bg-panel);
+  box-shadow: none;
 }
 
 .task-questions-head {
@@ -334,9 +330,7 @@
 }
 
 .task-questions-list .aq-card {
-  background:
-    radial-gradient(420px 180px at 0% 0%, color-mix(in srgb, var(--purple-soft) 70%, transparent), transparent 72%),
-    var(--bg-elev);
+  background: var(--bg-elev);
 }
 
 /* ========== 对话页：提问停靠区（消息流与输入框之间） ========== */
@@ -345,11 +339,9 @@
   max-height: 46vh;
   overflow-y: auto;
   padding: 10px 24px 12px;
-  border-top: 1px solid var(--purple-border);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--purple-soft) 62%, transparent), transparent 78%),
-    var(--bg-panel);
-  box-shadow: 0 -12px 28px -24px color-mix(in srgb, var(--purple) 85%, transparent);
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel);
+  box-shadow: none;
   scrollbar-gutter: stable;
 }
 
@@ -542,11 +534,10 @@
   width: min(720px, calc(100% - 86px));
   margin: 6px 0 12px 74px;
   padding: 10px 12px 11px;
-  border: 1px solid var(--purple-border);
+  border: 1px solid var(--border);
   border-radius: 11px;
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--purple-soft) 48%, var(--bg-elev)), var(--bg-elev));
-  box-shadow: 0 12px 28px -22px color-mix(in srgb, var(--bg) 92%, transparent);
+  background: var(--bg-elev);
+  box-shadow: none;
   white-space: normal;
 }
 
@@ -685,9 +676,7 @@
   padding: 13px 14px 14px;
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 42%, transparent), transparent 92px),
-    var(--bg-panel);
+  background: var(--bg-panel);
 }
 
 .task-comments-head {
@@ -832,9 +821,7 @@
 .task-comment-item.is-in-file {
   border-color: var(--accent-border);
   border-left-color: var(--accent);
-  background:
-    linear-gradient(120deg, color-mix(in srgb, var(--accent-soft) 62%, transparent), transparent 62%),
-    var(--bg-elev);
+  background: var(--bg-elev);
 }
 
 .task-comment-top {
@@ -1129,10 +1116,8 @@
 
 .inbox-question-card > .aq-card {
   border-radius: 0 0 13px 13px;
-  background:
-    radial-gradient(420px 180px at 0% 0%, color-mix(in srgb, var(--purple-soft) 60%, transparent), transparent 72%),
-    var(--bg-panel);
-  box-shadow: 0 16px 34px -30px color-mix(in srgb, var(--purple) 72%, transparent);
+  background: var(--bg-panel);
+  box-shadow: none;
 }
 
 .inbox-question-card > .aq-card:hover {

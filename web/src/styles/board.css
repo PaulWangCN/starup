@@ -360,7 +360,7 @@
 .checkbox.is-checked {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg);
 }
 
 .checkbox.is-checked:disabled,

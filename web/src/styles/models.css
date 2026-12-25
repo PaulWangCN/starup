@@ -21,8 +21,8 @@
 }
 
 .global-default-bar.is-warn {
-  border-color: rgba(227, 164, 79, 0.4);
-  background: linear-gradient(0deg, var(--warn-soft), var(--warn-soft)), var(--bg-elev);
+  border-color: var(--warn-border);
+  background: var(--bg-elev);
 }
 
 .global-default-icon {
@@ -155,29 +155,21 @@
 }
 
 .provider-logo.is-deepseek {
-  color: #7d9dff;
-  background: rgba(84, 122, 255, 0.16);
-  border-color: rgba(84, 122, 255, 0.3);
+  color: var(--text-2);
+  background: var(--surface-sunken);
+  border-color: var(--border-subtle);
 }
 
 .provider-logo.is-opencode-go {
-  color: #4fd1a5;
-  background: rgba(52, 196, 148, 0.14);
-  border-color: rgba(52, 196, 148, 0.3);
+  color: var(--text-2);
+  background: var(--surface-sunken);
+  border-color: var(--border-subtle);
 }
 
 .provider-logo.is-custom {
-  color: var(--purple);
-  background: rgba(177, 140, 255, 0.14);
-  border-color: rgba(177, 140, 255, 0.3);
-}
-
-[data-theme='light'] .provider-logo.is-deepseek {
-  color: #3559d9;
-}
-
-[data-theme='light'] .provider-logo.is-opencode-go {
-  color: #0f8f66;
+  color: var(--text-2);
+  background: var(--surface-sunken);
+  border-color: var(--border-subtle);
 }
 
 .provider-card-head-main {
@@ -577,25 +569,25 @@
 .provider-catalog-picker { display: flex; flex-direction: column; gap: 8px; }
 .provider-cat-tabs { display: flex; flex-wrap: wrap; gap: 5px; }
 .provider-cat-tab {
-  border: 1px solid var(--border-subtle, #2a3142); background: transparent; color: var(--text-secondary, #9aa4b8);
+  border: 1px solid var(--border-subtle); background: transparent; color: var(--text-2);
   border-radius: 999px; padding: 3px 9px; font-size: 11.5px; cursor: pointer; transition: all .15s;
 }
-.provider-cat-tab:hover { color: var(--text-primary, #e8edf7); border-color: var(--border-strong, #475069); }
-.provider-cat-tab.is-active { background: var(--accent-soft, rgba(108,140,255,.16)); color: var(--accent, #8fa8ff); border-color: var(--accent, #8fa8ff); }
+.provider-cat-tab:hover { color: var(--text); border-color: var(--border-strong); }
+.provider-cat-tab.is-active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
 .provider-cat-tab span { opacity: .7; margin-left: 2px; }
 .provider-preset-search { position: relative; display: flex; align-items: center; }
-.provider-preset-search > svg { position: absolute; left: 9px; color: var(--text-tertiary, #7f889b); pointer-events: none; z-index: 1; }
+.provider-preset-search > svg { position: absolute; left: 9px; color: var(--text-3); pointer-events: none; z-index: 1; }
 .provider-preset-search .input { padding-left: 28px; height: 32px; font-size: 12.5px; }
 .provider-preset-note {
-  border: 1px solid var(--border-subtle, #2a3142); border-radius: 10px; padding: 10px 12px;
-  background: rgba(127, 140, 170, .06); font-size: 12px; color: var(--text-secondary, #a8b1c4);
+  border: 1px solid var(--border-subtle); border-radius: 10px; padding: 10px 12px;
+  background: var(--bg-hover); font-size: 12px; color: var(--text-2);
 }
 .provider-preset-note-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
-.provider-preset-note-head a { color: var(--accent, #8fa8ff); text-decoration: none; font-size: 12px; }
+.provider-preset-note-head a { color: var(--accent); text-decoration: none; font-size: 12px; }
 .provider-preset-note-head a:hover { text-decoration: underline; }
 .provider-preset-note p { margin: 2px 0 0; line-height: 1.6; }
-.provider-tag { font-size: 11px; padding: 1px 6px; border-radius: 5px; background: rgba(127,140,170,.16); color: var(--text-secondary); }
+.provider-tag { font-size: 11px; padding: 1px 6px; border-radius: 5px; background: var(--bg-hover); color: var(--text-2); }
 .provider-model-chips { max-height: 180px; overflow: auto; }
 .model-chip-star { display: inline-flex; align-items: center; color: inherit; opacity: .45; background: none; border: 0; padding: 0 2px; cursor: pointer; }
-.model-chip.is-default .model-chip-star, .model-chip-star:hover { opacity: 1; color: #f5b942; }
+.model-chip.is-default .model-chip-star, .model-chip-star:hover { opacity: 1; color: var(--star-default); }
 .model-chip-meta { font-size: 10.5px; opacity: .55; }

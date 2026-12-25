@@ -24,6 +24,13 @@ export interface StartWebServerOptions {
   authToken?: string;
   /** 桌面端模式：启用首次启动引导状态。 */
   desktop?: boolean;
+  /**
+   * 静态加密主密钥（32 字节的 hex/base64）。桌面端由 Electron safeStorage 解出后传入；
+   * 不传则使用数据目录下的 .secret.key（首次自动生成）。
+   */
+  masterKey?: string;
+  /** 主密钥来源标记：桌面端 safeStorage 解出时传 'safeStorage'（状态接口原样展示）。 */
+  masterKeySource?: 'masterKey' | 'safeStorage';
 }
 
 export interface RunningWebServer {
@@ -65,7 +72,10 @@ export async function startWebServer(options: StartWebServerOptions): Promise<Ru
   }
   const version = options.version || packageVersion();
 
-  const store = new WebStore(dataDir);
+  const store = new WebStore(dataDir, {
+    masterKey: options.masterKey,
+    masterKeySource: options.masterKeySource,
+  });
   let broadcastRef: (entity: string, id?: string) => void = () => undefined;
   const mcp = new McpManager(store, (serverId) => {
     try {

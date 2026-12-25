@@ -1,0 +1,639 @@
+/* 交付回执（Delivery Receipt）— 克制的证据式排版，与全局 paper & graphite 设计一致；颜色一律取自全局 token。 */
+
+.receipt-panel {
+  margin-top: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.receipt-head {
+  margin-bottom: 0;
+  align-items: center;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+}
+
+.receipt-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+/* ---------- 状态徽标 ---------- */
+.receipt-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.receipt-status.is-pass {
+  color: var(--success);
+  background: var(--success-soft);
+  border-color: var(--success-border);
+}
+.receipt-status.is-fail {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+}
+.receipt-status.is-warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+}
+
+/* ---------- 运行 / 空态 ---------- */
+.receipt-running {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.receipt-running svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.receipt-skeleton {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+.receipt-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 4px 0 2px;
+}
+.receipt-empty > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warn);
+}
+.receipt-empty-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-sunken);
+  color: var(--text-2);
+}
+.receipt-empty-title {
+  margin: 0 0 3px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.receipt-empty-desc {
+  margin: 0 0 8px;
+  max-width: 64ch;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
+/* ---------- 结论与说明 ---------- */
+.receipt-summary-row {
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-sunken);
+}
+.receipt-summary-row.is-pass {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+}
+.receipt-summary-row.is-fail {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+.receipt-summary-row.is-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+}
+.receipt-summary {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.55;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.receipt-reason {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.receipt-reason svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--text-3);
+}
+.receipt-reason p {
+  margin: 0;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.receipt-reason.is-fail {
+  background: var(--danger-soft);
+  color: var(--text);
+}
+.receipt-reason.is-fail svg {
+  color: var(--danger);
+}
+.receipt-reason.is-warn {
+  background: var(--warn-soft);
+  color: var(--text);
+}
+.receipt-reason.is-warn svg {
+  color: var(--warn);
+}
+
+/* ---------- Git 事实 ---------- */
+.receipt-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+  padding: 10px 0;
+  border-top: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+}
+.receipt-meta dt {
+  margin-bottom: 2px;
+  font-size: 11px;
+  letter-spacing: 0.02em;
+  color: var(--text-3);
+}
+.receipt-meta dd {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.receipt-meta dd.receipt-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* ---------- 逐项检查 ---------- */
+.receipt-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.receipt-section-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-3);
+}
+.receipt-section-label > svg {
+  flex: none;
+}
+.receipt-section-count {
+  margin-left: auto;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+.receipt-no-checks {
+  margin: 0;
+  padding: 8px 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.receipt-check {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+  transition: border-color 0.15s ease;
+}
+.receipt-check.is-fail {
+  border-color: var(--danger-border);
+}
+.receipt-check.is-warn {
+  border-color: var(--warn-border);
+}
+
+.receipt-check-head {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.receipt-check-head:hover {
+  background: var(--surface-sunken);
+}
+.receipt-check-head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.receipt-check-icon {
+  flex: none;
+  display: inline-flex;
+  color: var(--text-3);
+}
+.receipt-check.is-pass .receipt-check-icon {
+  color: var(--success);
+}
+.receipt-check.is-fail .receipt-check-icon {
+  color: var(--danger);
+}
+.receipt-check.is-warn .receipt-check-icon {
+  color: var(--warn);
+}
+.receipt-check-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.receipt-check-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.receipt-check-cmd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.receipt-check-metrics {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.receipt-check-exit {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.receipt-check-exit.is-pass {
+  color: var(--success);
+  background: var(--success-soft);
+}
+.receipt-check-exit.is-fail {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.receipt-check-exit.is-warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+.receipt-check-time {
+  min-width: 38px;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.receipt-check-body {
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--hairline);
+  background: var(--surface-sunken);
+}
+.receipt-output {
+  margin: 0;
+  padding: 0;
+  max-height: 260px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.receipt-output.is-empty {
+  color: var(--text-3);
+}
+
+/* ---------- 改动文件 ---------- */
+.receipt-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.receipt-files-toggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.receipt-files-toggle:hover {
+  color: var(--text-strong);
+}
+.receipt-files-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.receipt-files-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+.receipt-diffstat {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-2);
+  white-space: pre;
+  overflow-x: auto;
+}
+.receipt-file-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 180px;
+  overflow: auto;
+}
+.receipt-file-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+}
+.receipt-file-flag {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-3);
+}
+.receipt-file-flag.is-dirty {
+  color: var(--warn);
+}
+.receipt-file-list code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.receipt-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+/* ---------- 完整性校验 ---------- */
+.receipt-verify {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.receipt-verify > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.receipt-verify p {
+  margin: 0;
+}
+.receipt-verify.is-pass {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+}
+.receipt-verify.is-pass > svg {
+  color: var(--success);
+}
+.receipt-verify.is-fail {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+.receipt-verify.is-fail > svg {
+  color: var(--danger);
+}
+.receipt-verify-hash {
+  margin-top: 4px !important;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 底部操作 ---------- */
+.receipt-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+}
+.receipt-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-left: -6px;
+}
+.receipt-export {
+  text-decoration: none;
+}
+.receipt-hash {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.01em;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+/* ---------- 回执设置（折叠面板） ---------- */
+.receipt-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.receipt-setting-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  cursor: pointer;
+  color: var(--text);
+}
+.receipt-setting-check input {
+  flex: none;
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+.receipt-setting-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.receipt-setting-field label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.receipt-setting-field textarea,
+.receipt-setting-row input {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.receipt-setting-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 62px;
+  resize: vertical;
+  white-space: pre;
+  overflow-x: auto;
+}
+.receipt-setting-field textarea::placeholder {
+  color: var(--text-3);
+  white-space: pre-wrap;
+}
+.receipt-setting-field textarea:focus,
+.receipt-setting-row input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.receipt-setting-row {
+  display: flex;
+  align-items: center;
+  gap: 6px 14px;
+  flex-wrap: wrap;
+}
+.receipt-setting-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.receipt-setting-row input {
+  width: 76px;
+  padding: 4px 7px;
+  font-variant-numeric: tabular-nums;
+}
+.receipt-setting-row .receipt-hint {
+  flex: 1 1 200px;
+}
+.receipt-settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-left: -6px;
+}
+
+@media (max-width: 560px) {
+  .receipt-check-head {
+    flex-wrap: wrap;
+  }
+  .receipt-check-metrics {
+    width: 100%;
+    justify-content: flex-end;
+    padding-left: 24px;
+  }
+  .receipt-footer-actions {
+    margin-left: 0;
+  }
+}

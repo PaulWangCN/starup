@@ -1,0 +1,185 @@
+# AGENTS.md — StarUp 开发地图
+
+StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，让任意大模型安全地、可恢复地完成长程任务，并交付可复验的证据。一个看板任务由「主控规划 → 执行 → 只读验证 → 交付回执 → 人工验收」驱动；Electron 桌面端与独立 Web 控制台共用同一套后端（`src/web/`）和前端（`web/`）。
+
+**设计取舍先读** [`research/positioning-2026-12/README.md`](research/positioning-2026-12/README.md)：会随模型变强而失效的壳功能少做；执行边界、可复验证据、运行韧性、上下文治理、可插拔扩展与自我迭代做深。新增能力先回答「模型再强一代，它是否仍然必要」，再动代码。
+
+## 运行时与技术栈
+
+- Node.js `>=24.0.0`（见 `package.json` `engines`），TypeScript 5.8（后端 `strict: true`，CommonJS，输出 `dist/`）。
+- 后端：Express 4、Node 内置 `node:sqlite`（同步 API）。**不要**再引入 better-sqlite3、ORM 或新的 Web 框架。
+- 前端：React 19 + Vite 7，手写 CSS（按页面/组件各自 `import './xxx.css'`），图标用 `lucide-react`。
+- 桌面：Electron 43 + electron-builder 26。
+- 测试：Jest 30 + ts-jest，无 ESLint/Prettier 脚本；风格跟随所在文件。
+
+## 目录地图
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/web/app.ts` | 全部 HTTP 路由（`/api/*`）、SSE 通道、静态资源托管；约 2500 行，按注释分节 |
+| `src/web/server.ts` | `startWebServer(options)`：装配 `WebStore` → `McpManager` → `WebRunner` → `WorkflowOrchestrator` → `createWebApp`，返回 `{ server, url, close, … }` |
+| `src/web/cli.ts` | 独立 Web 服务入口：`--port`（默认 3200）、`--host`、`--data-dir` |
+| `src/web/runner.ts` | 会话执行循环：组装提示词与工具、流式调用模型、执行工具、事件持久化与广播、审批、委派、上下文压缩、记忆注入 |
+| `src/web/orchestrator.ts` | 看板任务状态机：规划 → 计划确认 → 逐步执行 → 只读验证 → 交付回执 → 验收 / 返工 / 重做 |
+| `src/web/store.ts` | `WebStore`：建表、迁移、CRUD、设置项；`delivery_receipts`、`evolution_*`、`exec_audit` 等都在此 |
+| `src/web/tools.ts` | 内置工具定义 `builtinToolDefs` / `workflowToolDefs` / `executeBuiltinTool` 与 `ToolRunContext` |
+| `src/web/sandbox.ts` | 受控命令执行：环境清洗、`local` / `docker` / `auto` 后端、超时与进程树清理、`probeDocker` |
+| `src/web/secrets.ts` | Provider 密钥静态加密：AES-256-GCM，密文 `enc:v1:<iv>:<tag>:<ciphertext>` |
+| `src/web/receipt.ts` | 交付回执：Git 事实、验证命令探测与执行、`payload_hash` 校验、JSON/JUnit 导出 |
+| `src/web/runGuard.ts` | 重复调用守卫：同一工具 + 规范化参数指纹，第 3 次拦截、第 5 次熔断（可配 `loop_guard`） |
+| `src/web/agentDocs.ts` / `promptAssembly.ts` | 工作区 `AGENTS.md` 发现与按需注入；系统提示拼装（静态前缀在前，动态块在后） |
+| `src/web/evolution.ts` | AI 自我迭代：偏好档案、证据驱动提案、版本快照与回滚、试用效果对比、事件轨迹。路由为 `/api/evolution/*`；前端 API 封装在 `web/src/evolutionApi.ts` |
+| `src/web/policy.ts` | 动作级自主权策略、工具分类 `assessToolCall`、只读委派白名单、夜航/无人值守 ask 守卫 |
+| `src/web/boards.ts` / `taskPhase.ts` / `taskEvents.ts` / `checkpoints.ts` / `inbox.ts` / `budget.ts` | 看板与阶段、对外阶段信号、任务事件流、步骤检查点与回滚、收件箱、预算 |
+| `src/web/scheduler.ts` / `cron.ts` / `nightShift.ts` | 定时任务与 Cron 校验；夜航排期、早报、无人值守策略 |
+| `src/web/providers.ts` / `providerCatalog.ts` | 模型配置 CRUD、连通性测试、厂商模型目录同步、全局默认 / 辅助模型解析；供应商预设 |
+| `src/web/context.ts` / `memory.ts` / `usage.ts` / `costReport.ts` | 上下文压缩、长期记忆、用量账本、成本归因导出 |
+| `src/web/codeIndex*.ts` | 本地代码索引（TS 编译器 API、worker_threads 后台索引）与 `code_search` 等工具 |
+| `src/web/mcp.ts` | MCP stdio / Streamable HTTP / SSE 连接与工具桥接；stdio 子进程环境清洗 |
+| `src/web/skills.ts` / `agents.ts` / `workspaces.ts` | Skills 扫描与启停覆盖层、Agent 模板、工作区与 Git worktree |
+| `src/web/selfIteration.ts` | 「源码进化」标签页的后端：源码仓库绑定、就绪检查、建议转任务（与 `evolution.ts` 是两套功能，页面里并存） |
+| `src/web/acceptanceReport.ts` / `browserEvidence.ts` | 验收单只读分享快照；无头 Chrome/Edge 截图与控制台证据 |
+| `src/web/chatMedia.ts` / `speech.ts` / `preflight.ts` / `metrics.ts` / `seed.ts` / `roles.ts` | 图片附件、语音转写、环境预检、产品度量、首次启动种子、内置角色 |
+| `src/core/llm/LLMService.ts` + `requestPolicy.ts` | Web 与 CLI 共用的四协议流式模型调用；重试 / 超时策略 |
+| `src/index.ts` / `src/cli/` / `src/core/` | 交互式 CLI（`npm run chat`）与核心库：会话、记忆、提示词、工具、KAIROS 等。控制台流程不经过这里的 Agent Team 编排 |
+| `web/src/` | 前端：`App.tsx` 路由、`router.ts`、`api.ts`、`pages/`（15 页，懒加载）、`components/`（按域分子目录）、`styles/`、`types/`、`lib/` |
+| `desktop/` | Electron 主进程 `main.ts`、`preload.ts`（`contextBridge` 白名单）、自动更新 `updater/update-manager/update-install.ts` |
+| `src/__tests__/`、`src/web/__tests__/`、`desktop/__tests__/` | Jest 用例；`src/web/__tests__/` 是控制台后端主战场 |
+| `scripts/` | `version.cjs`（版本号计算/校验）与基准等开发脚本 |
+| `research/`、`docs/` | 调研与方案取舍、截图与用户文档；`docs/prd/` 等是历史资料，可能滞后于代码 |
+
+## 关键数据流
+
+### 启动
+
+```text
+desktop/main.ts ──(authToken、safeStorage 解出的 masterKey、随机端口)──▶ startWebServer
+src/web/cli.ts ──(--port/--host/--data-dir)──────────────────────────────▶ startWebServer
+startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → new WorkflowOrchestrator → createWebApp → listen
+```
+
+独立 Web 控制台默认 `http://127.0.0.1:3200`，无登录校验；桌面端监听 `127.0.0.1` 随机端口，每次启动生成令牌，首次以 `?desktop_token=` 换 `HttpOnly; SameSite=Strict` Cookie，之后所有请求都要通过校验（`server.ts` + `app.ts` 中间件）。渲染进程 `contextIsolation` + `sandbox`，通过 `window.starupDesktop` 暴露白名单能力。
+
+### 会话执行（`runner.ts` `executeRun`）
+
+```text
+用户消息 → 选择 Agent / 模型（步骤覆盖 > Agent 绑定 > 全局默认）
+  → buildToolset → buildSystemPrompt
+  → composeSystemPrompt(静态提示, { agentDocs, profile, memory })   ← 静态前缀在前，动态块在后（profile 来自 evolution.ts）
+  → ContextService.build（估算 token、按阈值滚动压缩）
+  → LLMService 流式调用（requestPolicy 对 429/5xx/网络错误退避重试；流已输出则不重放）
+  → 事件 text_delta / reasoning_delta / tool_call_start 写入并在有订阅者时广播
+  → for each tool_call:
+        RunGuard.inspect(工具名 + 规范化参数)        ← 第 3 次拦截并回提示，第 5 次熔断本轮
+        executeOneTool → executeBuiltinTool / MCP 工具 / 子代理
+        tools.ts：read_file/write_file/edit_file/list_dir/grep_search 限制在会话 cwd 内（防符号链接逃逸）
+        exec_command → sandbox.runControlledExec → 写 exec_audit
+        需要审批 → policy.assessToolCall → 审批（ask_user 结构化提问）/ 夜航守卫
+        工具结果返回，进入下一轮
+  → 无工具调用即结束；按设置触发记忆自动提炼
+```
+
+- **系统提示分块**：静态提示只以稳定前缀出现，`AGENTS.md`、个人习惯（`profile`）与长期记忆作为动态块追加；**代码图谱不再每轮自动注入仓库地图**，需要时由模型调用 `code_search` / `code_references` / `code_context`。
+- **自我迭代注入**：每个 run 开始时由 `buildProfilePromptBlock(store)` 读取生效的偏好规则与提示词补充，作为 `profile` 动态块拼进系统提示。每个非委派 run 结束时调用 `maybeAutoLearn(store)`：默认 2 分钟冷却，只从近期任务推导并写入习惯候选与 `learning` 事件，不会生成提案、改设置或写提示词（提案只能由用户点「重新分析 / 学习」或显式调用 API 生成）。应用 / 回滚版本后 `profile` 块才会变化。
+- **工作区 `AGENTS.md`**：根文档先注入；工具访问子目录时把嵌套 `AGENTS.md` 按「根 → 子目录」追加到该次工具结果。没有 `AGENTS.md` 时回退 `CLAUDE.md`；永不读取 `AGENTS.local.md`、工作区外路径。总预算 12000 字符、单文件 6000 字符。
+- **委派**：`delegate_task` 创建只读子代理（工具集白名单 `DELEGATE_READONLY_TOOL_NAMES` + 策略层双重限制），不是操作系统沙箱。
+- **流式事件**：`GET /api/events` 全局失效通知 + `GET /api/sessions/:id/events` 会话事件流；`broadcast('tasks', id)` 等名目驱动前端刷新。
+
+### 看板任务（`orchestrator.ts`）
+
+```text
+看板阶段（stages 带 kind：clarifying / plan / develop / review / done 等）
+  → planFlow：主控 Agent 产出计划（submit_plan）→ 计划默认 auto 批准直接执行；plan_approval_default=always 或看板 planApproval=always 时停在计划待确认
+  → executeSteps：按步骤在流程子会话里由主控/执行 Agent 执行，进度回写 task_plan / plan_steps / task_runs
+  → reviewFlow：只读验证者运行测试并 submit_plan / report_review
+  → 验证通过、即将进入 awaiting_acceptance 前：maybeGenerateTaskReceipt
+        receipt.status === 'failed' → 阻断验收并走 autoReworkForReceipt（有上限，超限则 pauseTask(review_failed)）
+        verified / inconclusive → 正常进入待验收
+  → 人工验收：接受交付 / 继续修改 / 打回重做（rework_count 递增）
+  → 服务重启：recoverInterrupted() 把悬空 running 运行标为 failed，活跃计划置为 paused(runtime_error)，可点重试
+  → 步骤检查点：checkpoints.ts 自动/手动快照与回滚（先备份，仅 Git 工作区）
+```
+
+- **审批默认值**：交互式新任务风险驱动、默认直接推进（`plan_approval_default=auto`，可显式改为 `always`）；**无人值守（定时任务 / 夜航）默认不自动批准计划**，必须显式打开 `autoApprovePlan`。夜航守卫对需要审批的动作默认 `deny`。
+- **交付回执**（`receipt.ts`）：收集 Git 事实（分支、HEAD、dirty、改动文件、diff stat）；工作树干净时在干净临时 worktree（HEAD）中跑检查，dirty 时在真实工作目录跑并如实标记 `dirty`/`clean`；自动探测 `typecheck` / `type-check` / `build` / `test`（排除常驻脚本）；`payload_hash` 为规范化内容的 sha256，可 `verify` 防篡改；导出 JSON / JUnit XML；落库 `delivery_receipts`。
+- **预算与次数**：成本 / Token / 时长预算（80% 预警、硬拦截）、`maxRuns`、重试上限都在 orchestrator；超限暂停而非静默继续。
+
+### 前端 `web/`
+
+- `web/src/main.tsx` → `App.tsx` → 布局与懒加载页面；`api.ts` 统一 fetch 封装；`types.ts` 与 `src/web/types.ts` **双写**，改接口时两边同步。
+- 构建：`npm run web:build`（Vite，`root: web`，产物 `web/dist/`，由 Express 托管）。后端改动后要重新 `npm run build`；`node dist/web/cli.js` 不会热加载。
+- 开发：`npm run web:dev` 起 Vite（5173，`/api` 代理到 3200），另开终端跑后端（`npm run web` 或先 `npm run build` 再 `node dist/web/cli.js`）。
+- CSS 约定：全局入口只放令牌、布局与基础组件；页面/组件各自 `import` 自己的 CSS；流式回复按 64ms 合批、结束后才走 Markdown 渲染；轮询用内容快照复用未变 state。新增页面样式不要塞回入口。
+
+### 桌面 `desktop/`
+
+`main.ts` 内嵌 `startWebServer`（随机端口、`authToken`、`masterKey` 由 Electron `safeStorage` 解密或生成，见 `resolveDesktopMasterKey`），加载 `web/dist/index.html`。`preload.ts` 通过 `contextBridge.exposeInMainWorld('starupDesktop', …)` 暴露白名单 API；类型声明在 `web/src/types/desktop.d.ts`。更新走 GitHub Release 资产 `latest.yml` / `latest-mac.yml` 与 SHA-512 校验。`npm run desktop:dev` 会重新编译前后端再启动 Electron。
+
+## 常见改动落点
+
+| 要改什么 | 改哪里 |
+| --- | --- |
+| 新增内置工具 | `tools.ts`：`builtinToolDefs` 加 schema，`executeBuiltinTool` 加分支，`ToolRunContext` 加所需运行时；`policy.ts` `assessToolCall` 补动作分类；需要审批的类别进 `POLICY_CATEGORIES`；只读委派可用性看 `DELEGATE_READONLY_TOOL_NAMES` |
+| 新增模型供应商 / 协议 | 预设：`providerCatalog.ts`；配置解析与默认模型：`providers.ts`；新协议实现：`src/core/llm/LLMService.ts`（四种协议：OpenAI 兼容、Anthropic、Gemini、Ollama）；重试策略在 `src/core/llm/requestPolicy.ts` |
+| 新增设置项 | 读取 `store.getSetting(key)`；写入在 `app.ts` `PUT /api/settings` 做校验并 `broadcast('settings', key)`（不要直接信任 req.body）。若希望 AI 自我迭代能提案修改，还要加入 `evolution.ts` 的 `SETTING_RULES` 与 `EvolutionSettingKey`（现有白名单仅 `autoCompact`、`memoryAutoExtract`、`plan_approval_default`），并为校验补测试。策略类设置由 `policy.ts` 的 `loadPolicy` / `savePolicy` 管理 |
+| 新增 HTTP 路由 | `app.ts` 分节内注册；用 `h()` 包裹异步处理、抛 `BadRequestError` / `NotFoundError`；变更后 `broadcast(scope, id)`；路由必须定义在末尾静态/SPA 回退之前 |
+| 新增前端页面 | `web/src/pages/XxxPage.tsx` + `web/src/router.ts` 与导航入口 + 侧边栏/布局文件；类型同步两处 `types.ts` |
+| 新增命令执行 | 一律走 `sandbox.runControlledExec`（工作目录、超时、输出截断、环境清洗、审计）；不要直接 `child_process.spawn`；MCP stdio 子进程用 `sanitizeHostEnv` |
+| 新增 Agent / Skill | Agent：`agents.ts` + `seed.ts` 内置模板；Skill：`skills.ts` 扫描数据目录 `skills/`，`load_skill` 由模型按需加载 |
+| MCP | `mcp.ts` 的 `McpManager`；stdio 默认托管，HTTP/SSE 连接；工具名 `mcp__<服务>__<工具>` |
+| 定时 / 夜航 | `scheduler.ts`（5 秒巡检、错过只补一次、连续失败 5 次自动暂停）、`cron.ts`、`nightShift.ts` |
+| 交付回执规则 | `receipt.ts`（命令探测、检查执行、哈希、导出）；设置键 `receipt_enabled`、`receipt_commands`、`receipt_timeout_ms`；流程挂点在 `orchestrator.ts` 评审通过后 |
+| 自我迭代 | `evolution.ts`（纯函数 + store 读写），路由在 `app.ts` `/api/evolution/*`；前端为 `web/src/pages/SelfIterationPage.tsx`（三个标签：我的习惯 / 自动调优 / 源码进化），组件在 `web/src/components/evolution/EvolutionHabits.tsx`、`EvolutionTuning.tsx`、`EvolutionSource.tsx`，请求封装 `web/src/evolutionApi.ts`，样式 `web/src/styles/evolution.css`。事件必须写 `evolution_events`；回归只提示、不自动回滚 |
+| 数据库表 / 列 | `store.ts`：新表写 `CREATE TABLE IF NOT EXISTS`；给已有表加列用 `ensureColumn`（`migrate()` 末尾）；读取时对旧数据做兼容默认值 |
+| 新增 API 错误码/类型 | `src/web/types.ts`（后端）与 `web/src/types.ts`（前端）成对修改 |
+
+## 命令与测试
+
+脚本的唯一来源是 `package.json`，常用：
+
+| 目的 | 命令 |
+| --- | --- |
+| 后端 + 桌面主进程编译 | `npm run build`、`npm run build:desktop` |
+| 前端构建 / 开发服务器 | `npm run web:build`、`npm run web:dev` |
+| 独立 Web 控制台（构建后启动，`http://127.0.0.1:3200`） | `npm run web`（或已构建后 `npm run web:start`） |
+| 桌面端开发启动 / 打包 | `npm run desktop:dev`、`npm run pack`、`npm run dist`、`npm run dist:win`、`npm run dist:mac` |
+| 交互式 CLI | `npm run chat` |
+| 全部测试 / 单文件 | `npm test` / `npm test -- src/web/__tests__/security.test.ts` |
+| 版本号 | `npm run version:next`、`npm run version:check`、`npm run version:apply` |
+
+**测试约定**：`jest.config.js` 只收 `**/__tests__/**/*.test.ts`（roots：`src`、`desktop`），单测超时 30s。Web 后端测试通过 `createWebApp` / `startWebServer`（临时 `dataDir`）与临时 Git 仓库运行，**不调用真实大模型**；新增测试沿用临时目录（`fs.mkdtemp`），不要读写真实 `.starup` 或用户数据目录。关键套件：
+
+- `src/web/__tests__/security.test.ts`：环境清洗、Docker 参数与失败关闭、`auto` 回退、`SecretBox`、密钥迁移、MCP 环境、安全路由、审批默认值
+- `src/web/__tests__/receipt.test.ts`：回执纯函数、真实 git 工作树（clean / dirty / 非 git）、哈希防篡改、HTTP 路由与导出
+- `src/web/__tests__/runtime-resilience.test.ts`：LLM 重试/超时/中止/流中断、`runGuard`、`agentDocs`、`promptAssembly`
+- `src/web/__tests__/evolution.test.ts`：习惯档案与候选推导、`buildProfilePromptBlock`、提案白名单、版本化应用 / 试用评估 / 回滚、指标快照、`/api/evolution/*`
+- `src/web/__tests__/workflow.test.ts`、`collaboration.test.ts`、`delegation.test.ts`、`schedules.test.ts`、`unattended-guard.test.ts`、`web-api.test.ts`、`codegraph.test.ts`、`multimodal.test.ts`、`provider-models.test.ts`、`cost-report.test.ts`、`budget.test.ts`、`checkpoints.test.ts`、`context.test.ts`、`workspace-tools.test.ts`、`browser-evidence*.test.ts`、`desktop-server.test.ts`、`utility.test.ts`
+- `src/__tests__/`：`version.test.ts`（版本规则）、`LoopDetector.test.ts`、`AutoDream.test.ts`、`persistence.test.ts`、`edit.test.ts`、`metrics.test.ts`
+- `desktop/__tests__/`：更新安装、更新管理与 updater
+
+**合并前质量门**：`npm run build`、`npm run build:desktop`、`npm run web:build`、`npm test` 全部通过；提交前 `npm run version:check`。CI（`.github/workflows/ci.yml`）跑同样的版本检查、测试、编译与前端构建。不要为了让测试变绿而跳过失败用例或放宽断言；新增行为至少补一条针对该行为的测试（现有安全/回执/韧性套件就是模板）。
+
+**数据目录与端口**：独立 Web 默认 `./.starup`（`--data-dir` / `STARUP_DATA_DIR` 可改），桌面端用 `%APPDATA%\StarUp\data` 或 `~/Library/Application Support/StarUp/data`；`web.db` 存业务数据，`chat-attachments/`、`code-index/`、`evidence/`、`skills/`、`starup.db`、`memory/`、`snapshots/` 等同级。测试用临时目录，不碰这些路径。
+
+## 约定与坑
+
+- **Windows 优先**：开发机、CI 与用户以 Windows 为主，同时支持 macOS。`.cmd` / `.bat`（如 `npm.cmd`）交给 `execFile` 会 `EINVAL` 或找不到，命令执行走 `cmd.exe` / `shell: true`，并注意参数数组 vs 字符串的引号规则（Docker 路径用参数数组防注入）。测试里创建符号链接/junction 失败时走平台兼容分支。路径比较注意大小写与分隔符。
+- **命令执行边界**：`sandbox.ts` 默认 `local` 后端，它是**受控本地执行**（环境清洗 + 超时 + 进程树清理 + 审计），不是 OS 级沙箱；`docker` 后端显式选择但 Docker 不可用时**失败关闭**（不静默降级）；`auto` 探测后回退 `local` 并把实际后端写入结果 metadata 与审计。宿主环境变量默认只保留运行必需项，`exec_env_passthrough` 可加非敏感变量，敏感变量（`*KEY*`、`*TOKEN*`、`*SECRET*`、`*PASSWORD*`、连接串等）永不透传。调整时保持 `security.test.ts` 通过并补用例。
+- **密钥**：Provider API Key 落盘前加密（`secrets.ts`，`enc:v1:` 前缀，AES-256-GCM）；主密钥优先 Electron `safeStorage`（Windows DPAPI / macOS Keychain），否则数据目录 `.secret.key`（0600 尽力）。解密失败返回空串并告警、密文原样保留，不崩服务。API 视图只返回掩码；日志、事件、错误信息里不要出现明文 Key。历史明文在启动时 `migrateProviderSecrets()` 幂等迁移。`.env` 不参与业务配置，StarUp 也不会自动加载 `.env`。
+- **提示词缓存友好**：`composeSystemPrompt` 保证静态提示显著在前、动态块（AGENTS.md、个人习惯、记忆）在后；不要在静态提示里拼当前时间、随机数或用户消息，否则破坏前缀缓存。`AGENTS.md` 根文档进动态块，嵌套文档只在访问对应目录时追加到工具结果，不每轮重发。
+- **LLM 重试语义**：只重试可重试错误（网络错误、429、5xx、超时）；其他 4xx、协议/格式错误不重试；调用方 `AbortSignal` 中止立即停止；**流已输出任何内容后不重试、不重放**（避免重复文本），只报清晰错误。默认 `maxRetries=3`、`requestTimeoutMs=180000`、`streamIdleTimeoutMs=120000`，环境变量 `STARUP_LLM_*` 可覆盖（见 `requestPolicy.ts`）。
+- **重复调用守卫**：指纹 = 工具名 + 规范化参数 JSON（对象键序无关，数组顺序有关）；单次 run 内累计，不受中间其他调用影响；默认第 3 次拦截、第 5 次熔断本轮。阈值来自设置 `loop_guard`，硬限制 `warnAt>=1`、`terminateAt` 2..50。改动 `runGuard.ts` 时保持快照/恢复语义与 `runtime-resilience.test.ts` 一致。
+- **交付回执只认真实结果**：dirty 工作树不得用 HEAD 干净树冒充；没跑任何检查（`commands: []` 或 dirty + `clean=true`）应为 `inconclusive` 而非 `verified`；`payload_hash` 覆盖所有影响结论的字段，新增字段要参与规范化并补篡改测试。回执生成异常只告警返回 `null`，不能拖垮验收流程。
+- **SQLite**：`node:sqlite` 是同步 API，所有方法同步；高频读路径有预编译语句缓存、请求内批量上下文和索引（见 `store.ts`），新增列表接口不要在循环里逐条查库或重复解析 JSON。`WebStore` 在构造时 `migrate()`，表结构变化要兼容已有 `web.db`（`CREATE TABLE IF NOT EXISTS` + `ensureColumn`），不要写一次性破坏性迁移。
+- **类型双写**：`src/web/types.ts` 与 `web/src/types.ts` 都要改；后端 `DeliveryReceipt` 等类型导出给前端时保持字段同名同义。
+- **路由与广播**：`app.ts` 的 `/api/*` 必须在静态/SPA 回退之前；带鉴权的桌面模式由 `server.ts` 传 `authToken` 给 `createWebApp`。新增变更型接口要 `broadcast`，否则前端不会刷新。
+- **前端构建产物**：`web/dist/`、`dist/` 不入库；改完前端必须 `npm run web:build`，改完后端必须 `npm run build`，再验证页面/接口。Vite dev 模式只代理 `/api` 到 3200，SSE 也在 `/api` 下。
+- **默认值与安全姿态**：交互式新任务默认自动批准计划（`plan_approval_default=auto`），高风险动作（推送、发布、删除、访问密钥等）仍走审批；无人值守计划默认不自动批准（`autoApprovePlan` 默认 false）；夜航守卫 `onAsk` 默认 `deny`。改默认值属于产品决策，要同步测试与 README。
+- **自我迭代的边界**：`evolution.ts` 只能提案并应用**白名单**内的设置变更、提示词补充与偏好激活；版本快照可回滚；试用对比只给建议，回归不自动回滚；每次学习/应用/回滚/试用评估都写 `evolution_events`。不要绕过白名单直接写任意 setting。`evolution.ts` 与旧的 `selfIteration.ts`（源码绑定/就绪检查/建议转任务）是并存的两套能力，别混用命名。
+- **不做表面功夫**：README 只描述已接线并有测试/代码证据的能力；不要把提案里的路线图写成现状。新增「让模型更强后就没用」的功能前先对照定位原则。
+
+## 延伸阅读
+
+- 定位与取舍：[`research/positioning-2026-12/README.md`](research/positioning-2026-12/README.md)；现状审计 `01-current-system-audit.md`、市场调研 `02-market-harness-agents.md`、早期研究摘要 `03-prior-research-digest.md`。
+- 用户向文档：[`README.md`](README.md)（中文，主文件）与 [`README.en.md`](README.en.md)。
+- 历史 PRD 与 Skills 指南在 `docs/prd/`、`docs/skills/`、`docs/tips/`，仅供追溯，可能已与代码不一致——以代码与测试为准。

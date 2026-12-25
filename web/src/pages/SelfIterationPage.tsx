@@ -1,68 +1,103 @@
 import { useCallback, useEffect, useState } from 'react';
-import '../styles/ops.css';
-import {
-  Activity,
-  BadgeCheck,
-  Check,
-  CheckCircle2,
-  CircleAlert,
-  CircleDot,
-  Copy,
-  ExternalLink,
-  Flag,
-  GitBranch,
-  History,
-  Lightbulb,
-  RefreshCw,
-  Rocket,
-  ShieldCheck,
-  Sparkles,
-  Target,
-  Wrench,
-  XCircle,
-} from 'lucide-react';
-import { api, errMsg } from '../api';
-import type { SelfIterationSuggestion, SelfIterationStatus, Workspace } from '../types';
-import { Badge, Button, Field, Select, Switch, EmptyState } from '../components/ui';
+import '../styles/evolution.css';
+import { CircleAlert, RefreshCw } from 'lucide-react';
+import { evolutionApi, evoErrMsg, type EvolutionOverview, type EvolutionTrendPoint } from '../evolutionApi';
 import { useToast } from '../components/ToastProvider';
 import { useInvalidate } from '../lib/events';
-import { cx } from '../lib/cx';
-import { copyText } from '../lib/clipboard';
-import { navigate } from '../router';
+import { EvolutionHabits } from '../components/evolution/EvolutionHabits';
+import { EvolutionTuning } from '../components/evolution/EvolutionTuning';
+import { EvolutionSource } from '../components/evolution/EvolutionSource';
+import {
+  Chip,
+  EvoEvaluation,
+  EVAL_LABELS,
+  MetricsStrip,
+  fmtCost,
+  fmtDay,
+  fmtNum,
+  fmtPct,
+  fmtShortTime,
+  fmtTokens,
+} from '../components/evolution/shared';
 
-const CATEGORY_LABEL: Record<string, string> = {
-  reliability: '可靠性',
-  throughput: '效率',
-  experience: '体验',
-  quality: '质量',
-  operations: '运营',
-};
-const PRIORITY_LABEL: Record<string, string> = { high: '高优先', medium: '中优先', low: '低优先' };
-const PRIORITY_VARIANT: Record<string, 'danger' | 'warn' | 'neutral'> = { high: 'danger', medium: 'warn', low: 'neutral' };
+type TabKey = 'habits' | 'tuning' | 'source';
+
+const TABS: Array<{ key: TabKey; label: string; hint: string }> = [
+  { key: 'habits', label: '我的习惯', hint: '偏好档案与候选建议' },
+  { key: 'tuning', label: '自动调优', hint: '证据提案、版本与评估' },
+  { key: 'source', label: '源码进化', hint: '绑定源码、建议转任务、发布与恢复' },
+];
+
+/** 14 天轻量趋势：用纯 SVG 画按天一次通过率，悬浮显示当天样本。 */
+function TrendChart({ trend }: { trend: EvolutionTrendPoint[] }) {
+  const W = 392;
+  const H = 92;
+  const top = 8;
+  const chartH = 64;
+  const slot = W / trend.length;
+  const barW = Math.max(8, slot - 10);
+  const points = trend;
+  const anyData = points.some((p) => p.passRate !== null);
+  const firstLabel = points[0]?.date || '';
+  const lastLabel = points[points.length - 1]?.date || '';
+  return (
+    <div className="evo-trend">
+      <div className="evo-trend-head">
+        <span className="evo-trend-title">近 14 天 · 按天一次通过率</span>
+        <span className="evo-trend-legend">
+          <i className="evo-trend-key" aria-hidden /> 一次通过率（0–100%）
+        </span>
+      </div>
+      <div className="evo-trend-plot">
+        <svg viewBox={`0 0 ${W} ${H}`} className="evo-trend-svg" role="img" aria-label="近 14 天按天一次通过率柱状图">
+          <line x1={0} y1={top + chartH} x2={W} y2={top + chartH} className="evo-trend-axis" />
+          <line x1={0} y1={top + chartH / 2} x2={W} y2={top + chartH / 2} className="evo-trend-grid" />
+          {points.map((p, i) => {
+            const x = i * slot + (slot - barW) / 2;
+            if (p.passRate === null) {
+              return (
+                <rect key={p.date} x={x} y={top + chartH - 2} width={barW} height={2} rx={1} className="evo-trend-bar is-empty">
+                  <title>{`${p.date}：暂无已验收任务${p.sampleCount ? `（${p.sampleCount} 个终态任务，均失败或尚未验收）` : ''}`}</title>
+                </rect>
+              );
+            }
+            const h = Math.max(3, Math.round(p.passRate * chartH));
+            return (
+              <rect key={p.date} x={x} y={top + chartH - h} width={barW} height={h} rx={2} className="evo-trend-bar">
+                <title>{`${p.date}：一次通过率 ${fmtPct(p.passRate)} · 已验收 ${p.deliveredCount} · 失败 ${p.failedCount}`}</title>
+              </rect>
+            );
+          })}
+        </svg>
+        <div className="evo-trend-axis-labels">
+          <span>{firstLabel ? fmtDay(firstLabel) : ''}</span>
+          <span>{lastLabel ? fmtDay(lastLabel) : ''}</span>
+        </div>
+      </div>
+      {!anyData && <p className="evo-muted evo-trend-empty">近 14 天还没有已验收任务，暂时画不出通过率趋势。完成并验收第一个任务后这里会亮起来。</p>}
+    </div>
+  );
+}
 
 export function SelfIterationPage() {
   const toast = useToast();
-  const [status, setStatus] = useState<SelfIterationStatus | null>(null);
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [overview, setOverview] = useState<EvolutionOverview | null>(null);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [sourceId, setSourceId] = useState('');
-  const [autoSuggest, setAutoSuggest] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [busySuggestion, setBusySuggestion] = useState<string | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [tab, setTab] = useState<TabKey>('habits');
+  const [sourceRefreshKey, setSourceRefreshKey] = useState(0);
+  const [rollbackBusy, setRollbackBusy] = useState(false);
 
   const load = useCallback(async (silent = false) => {
     try {
       if (!silent) setLoading(true);
-      const [st, ws] = await Promise.all([api.getSelfIteration(), api.getWorkspaces()]);
-      setStatus(st);
-      setSourceId(st.settings.sourceWorkspaceId || '');
-      setAutoSuggest(st.settings.autoSuggest);
-      setWorkspaces(ws.workspaces || []);
+      const ov = await evolutionApi.overview();
+      setOverview(ov);
       setError(null);
     } catch (e) {
-      if (!silent) setError(errMsg(e, '加载自迭代中心失败'));
+      if (!silent) setError(evoErrMsg(e, '加载自我迭代数据失败'));
+      else toast.error(evoErrMsg(e, '刷新自我迭代数据失败'));
     } finally {
       if (!silent) setLoading(false);
     }
@@ -70,303 +105,271 @@ export function SelfIterationPage() {
 
   useEffect(() => {
     void load(false);
-  }, [load]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  useInvalidate(['self-iteration', 'tasks', 'workflow', 'settings', 'workspaces'], () => void load(true));
+  // 其它页面/后台任务写入 evolution 事件时静默刷新；源码自迭代相关事件同步触发源码区刷新。
+  useInvalidate(['evolution', 'self-iteration'], () => {
+    void load(true);
+    setSourceRefreshKey((k) => k + 1);
+  });
 
-  const refresh = async () => {
-    setRefreshing(true);
-    await load(true);
-    setRefreshing(false);
-  };
-
-  const saveSettings = async (patch: { sourceWorkspaceId?: string | null; autoSuggest?: boolean }) => {
-    setSaving(true);
+  const analyze = async () => {
+    setAnalyzing(true);
     try {
-      const st = await api.putSelfIterationSettings(patch);
-      setStatus(st);
-      setSourceId(st.settings.sourceWorkspaceId || '');
-      setAutoSuggest(st.settings.autoSuggest);
-      toast.success('自迭代设置已保存');
-    } catch (e) {
-      toast.error(errMsg(e, '保存自迭代设置失败'));
+      const res = await evolutionApi.generateProposals();
       await load(true);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const convert = async (suggestion: SelfIterationSuggestion) => {
-    setBusySuggestion(suggestion.id);
-    try {
-      const res = await api.createTaskFromSuggestion(suggestion.id);
-      setStatus(res.status);
-      toast.success('已转成自迭代任务，正在打开任务主页');
-      navigate(`/tasks/${res.task.id}`);
+      const np = res.createdProposals?.length ?? 0;
+      const npref = res.createdPreferences?.length ?? 0;
+      if (np > 0 || npref > 0) {
+        toast.success(`分析完成：新增 ${np} 条调优提案${npref > 0 ? `、${npref} 条候选习惯` : ''}。${res.message || ''}`.trim());
+      } else {
+        toast.success(res.message || '分析完成：样本不足或运行良好，当前没有需要调整的信号');
+      }
+      if (np > 0 && tab === 'habits') setTab('tuning');
     } catch (e) {
-      toast.error(errMsg(e, '转换失败'));
+      toast.error(evoErrMsg(e, '重新分析失败'));
     } finally {
-      setBusySuggestion(null);
+      setAnalyzing(false);
     }
   };
 
-  const copy = async (text: string, label: string) => {
-    const ok = await copyText(text);
-    if (ok) toast.success(`${label} 已复制`);
-    else toast.error('复制失败，请手动选择文本');
+  const manualRefresh = async () => {
+    setLoading(true);
+    await load(false);
+    setSourceRefreshKey((k) => k + 1);
   };
 
-  const readyCount = status?.loop.filter((l) => l.ready).length ?? 0;
-  const loopTotal = status?.loop.length ?? 0;
-  const suggestionCount = status?.suggestions.length ?? 0;
+  const rollbackTrial = async () => {
+    const active = overview?.version.active;
+    if (!active) return;
+    setRollbackBusy(true);
+    try {
+      const res = await evolutionApi.rollbackVersion(active.version, '用户根据试用评估手动回滚');
+      await load(true);
+      toast.success(res.message || `已回滚 v${active.version}`);
+    } catch (e) {
+      toast.error(evoErrMsg(e, '回滚失败'));
+    } finally {
+      setRollbackBusy(false);
+    }
+  };
+
+  const active = overview?.version.active ?? null;
+  const prefs = overview?.preferences ?? [];
+  const activePrefCount = prefs.filter((p) => p.status === 'active').length;
+  const candidateCount = prefs.filter((p) => p.status === 'candidate').length;
+  const proposals = overview?.proposals ?? [];
+  const pendingProposalCount = proposals.filter((p) => p.status === 'draft').length;
+  const runningProposalCount = proposals.filter((p) => p.status === 'trial' || p.status === 'active').length;
+  const overall = overview?.metrics.overall;
+  const trialEval = active?.trial && active.evaluation && active.evaluation.baseline ? active.evaluation : null;
+  const trend = overview?.metrics.trend ?? [];
 
   return (
-    <div className="iter-page">
-      <header className="iter-head">
-        <div>
-          <div className="iter-eyebrow"><RefreshCw size={13} /> 自迭代中心 · 让 StarUp 在护栏内改进自己</div>
-          <h1>自迭代</h1>
-          <p>把它绑定到 StarUp 自己的源码仓库，它会根据真实运行数据提出改进建议。每条建议都能一键转成普通开发任务：走计划确认、只读验证、人工验收、检查点和 Git，而不是让 AI 直接改正在运行的自己。</p>
+    <div className="evo-page">
+      <header className="evo-head">
+        <div className="evo-head-main">
+          <span className="evo-eyebrow">Evolution · 自我迭代</span>
+          <h1>自我迭代</h1>
+          <p className="evo-sub">让 StarUp 越用越贴合你的习惯。每一次学习、调整与回滚都有证据、有版本、可撤回。</p>
         </div>
-        <div className="iter-head-actions">
-          <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
-            刷新分析
-          </Button>
-          <Button variant="primary" size="sm" icon={<Lightbulb size={14} />} onClick={() => navigate('/board')}>
-            去看板安排任务
-          </Button>
+        <div className="evo-head-actions">
+          {active ? (
+            <span className="evo-version-badge" title={`${active.note} · 创建于 ${fmtShortTime(active.createdAt)}`}>
+              harness v{active.version}
+              {active.trial || active.status === 'trial' ? <em>试用中</em> : null}
+            </span>
+          ) : (
+            <span className="evo-version-badge is-empty" title="应用第一条调优提案后会生成 v1">
+              尚未版本化
+            </span>
+          )}
+          <button type="button" className="evo-btn evo-btn-primary" disabled={analyzing} onClick={() => void analyze()}>
+            <RefreshCw size={14} strokeWidth={1.7} aria-hidden className={analyzing ? 'evo-spin' : undefined} />
+            {analyzing ? '正在分析…' : '重新分析 / 学习'}
+          </button>
         </div>
       </header>
 
-      {error && (
-        <div className="ov-error" role="alert">
-          {error}
-          <button type="button" onClick={() => void load(false)}>重试</button>
+      {loading && !overview ? (
+        <div className="evo-loading" aria-busy="true" aria-label="正在加载自我迭代数据">
+          <div className="evo-skeleton evo-skeleton-metrics" />
+          <div className="evo-skeleton evo-skeleton-block" />
+          <div className="evo-skeleton evo-skeleton-block" />
         </div>
-      )}
-
-      {loading && !status ? (
-        <div className="ov-loading">正在分析自迭代就绪状态…</div>
-      ) : status && (
+      ) : error && !overview ? (
+        <div className="evo-error" role="alert">
+          <CircleAlert size={16} strokeWidth={1.7} aria-hidden />
+          <div>
+            <strong>自我迭代数据加载失败</strong>
+            <p>{error}</p>
+          </div>
+          <button type="button" className="evo-btn evo-btn-sm" onClick={() => void load(false)}>
+            重试
+          </button>
+        </div>
+      ) : (
         <>
-          <section className="iter-stats" aria-label="自迭代概览">
-            <div className="iter-stat">
-              <span>闭环就绪度</span>
-              <strong>{readyCount}<small> / {loopTotal}</small></strong>
-              <em>{readyCount === loopTotal ? '全部能力就绪' : `还有 ${loopTotal - readyCount} 项待补`}</em>
+          {error && overview && (
+            <div className="evo-error evo-error-inline" role="alert">
+              <CircleAlert size={14} strokeWidth={1.7} aria-hidden />
+              <span>{error}</span>
+              <button type="button" className="evo-btn evo-btn-xs" onClick={() => void load(false)}>
+                重试
+              </button>
             </div>
-            <div className="iter-stat is-accent"><span>本次可执行建议</span><strong>{suggestionCount}</strong><em>{status.settings.autoSuggest ? '由运行数据确定性生成' : '自动建议已关闭'}</em></div>
-            <div className="iter-stat"><span>已交付任务</span><strong>{status.stats.delivered}</strong><em>共 {status.stats.tasks} 个任务</em></div>
-            <div className="iter-stat"><span>团队记忆</span><strong>{status.stats.memories}</strong><em>可复用约定与经验</em></div>
-            <div className="iter-stat"><span>可用模型接入</span><strong>{status.stats.enabledProviders}</strong><em>运行版本 v{status.runtimeVersion}</em></div>
-          </section>
+          )}
 
-          <div className="iter-layout">
-            <div className="iter-main">
-              <section className="iter-card">
-                <div className="iter-card-head">
-                  <div className="iter-card-icon is-violet"><RefreshCw size={16} /></div>
-                  <div>
-                    <h2>自迭代闭环</h2>
-                    <p>从「知道自己是谁」到「安全发布」，缺哪一步一眼看见；未就绪项会直接出现在下方改进建议里。</p>
-                  </div>
-                  <Badge variant={readyCount === loopTotal ? 'success' : 'warn'}>{readyCount} / {loopTotal} 就绪</Badge>
+          {overview && overall && (
+            <section className="evo-overview" aria-label="成长概览">
+              <div className="evo-overview-head">
+                <div>
+                  <h2>成长概览</h2>
+                  <p>
+                    统计窗口：最近 {overview.samples.windowDays} 天，共分析 {overview.samples.windowTasks} 个近期任务（终态 {overview.samples.terminal} 个
+                    {overview.samples.inProgress > 0 ? `，进行中 ${overview.samples.inProgress} 个` : ''}）。一次通过率、返工只统计已验收任务；失败率统计全部终态任务。
+                  </p>
                 </div>
-                <div className="iter-loop">
-                  {status.loop.map((step, i) => (
-                    <div key={step.key} className={cx('iter-loop-step', step.ready ? 'is-ready' : 'is-gap')}>
-                      <div className="iter-loop-index">{step.ready ? <Check size={13} /> : <CircleDot size={13} />}</div>
-                      <div className="iter-loop-body">
-                        <div className="iter-loop-title">
-                          <span className="iter-loop-seq">{String(i + 1).padStart(2, '0')}</span>
-                          <strong>{step.title}</strong>
-                          <Badge variant={step.ready ? 'success' : 'warn'}>{step.ready ? '已就绪' : '待补齐'}</Badge>
-                        </div>
-                        <p>{step.detail}</p>
-                      </div>
-                    </div>
-                  ))}
+                <div className="evo-overview-tools">
+                  <span className="evo-muted">更新于 {fmtShortTime(overview.generatedAt)}</span>
+                  <button type="button" className="evo-icon-btn" title="刷新数据" aria-label="刷新数据" onClick={() => void manualRefresh()}>
+                    <RefreshCw size={13} strokeWidth={1.7} aria-hidden className={loading ? 'evo-spin' : undefined} />
+                  </button>
                 </div>
-              </section>
+              </div>
 
-              <section className="iter-card">
-                <div className="iter-card-head">
-                  <div className="iter-card-icon"><Lightbulb size={16} /></div>
-                  <div>
-                    <h2>改进建议</h2>
-                    <p>每一条都带证据、改动方向和验收标准。转成任务后不会直接改线上实例，仍需你确认计划并验收。</p>
-                  </div>
-                  <Badge variant="outline">{suggestionCount} 条</Badge>
+              {overall.sampleCount === 0 ? (
+                <div className="evo-empty">
+                  <strong>还没有可统计的任务样本</strong>
+                  <p>
+                    当任务被验收或失败后，这里会显示一次通过率、返工、失败率与每交付任务成本。
+                    {overview.samples.inProgress > 0 ? `当前有 ${overview.samples.inProgress} 个任务正在进行，完成后会自动进入统计。` : '先去看板完成一个任务，或让 StarUp 在后续任务里积累数据。'}
+                  </p>
                 </div>
-                {!status.settings.autoSuggest ? (
-                  <EmptyState
-                    icon={<Lightbulb size={22} />}
-                    title="自动建议已关闭"
-                    description="打开「自动建议」后，会根据真实任务数据、失败模式与成本重新生成本次建议。"
-                    compact
-                  />
-                ) : status.suggestions.length === 0 ? (
-                  <EmptyState
-                    icon={<CheckCircle2 size={22} />}
-                    title="暂时没有需要优先处理的问题"
-                    description="当前运行数据里没有触发建议的明确信号。继续积累任务后刷新分析。"
-                    compact
-                  />
-                ) : (
-                  <div className="iter-suggestions">
-                    {status.suggestions.map((s) => (
-                      <article key={s.id} className="iter-suggestion">
-                        <div className="iter-suggestion-head">
-                          <div className="iter-suggestion-badges">
-                            <Badge variant={PRIORITY_VARIANT[s.priority] || 'neutral'} dot>{PRIORITY_LABEL[s.priority] || s.priority}</Badge>
-                            <Badge variant="purple">{CATEGORY_LABEL[s.category] || s.category}</Badge>
+              ) : (
+                <MetricsStrip metrics={overall} />
+              )}
+
+              <div className="evo-overview-body">
+                <TrendChart trend={trend} />
+                <div className="evo-overview-side">
+                  {active && active.trial ? (
+                    <div className="evo-trial-box">
+                      {trialEval ? (
+                        <EvoEvaluation
+                          evaluation={trialEval}
+                          onRollback={() => void rollbackTrial()}
+                          rollbackBusy={rollbackBusy}
+                          rollbackLabel="回滚此试用版本"
+                        />
+                      ) : active.baseline ? (
+                        <>
+                          <div className="evo-eval-head">
+                            <Chip tone="neutral">{EVAL_LABELS.inconclusive}</Chip>
+                            <span className="evo-eval-samples">
+                              试用中 · v{active.version} 还在积累样本（基线 {active.baseline.metrics.sampleCount} 个样本）
+                            </span>
                           </div>
-                          <h3>{s.title}</h3>
-                          <p>{s.detail}</p>
-                        </div>
-                        <div className="iter-suggestion-evidence">
-                          <div><span><Activity size={12} /> 证据</span><p>{s.evidence}</p></div>
-                          <div><span><Wrench size={12} /> 改动方向</span><p>{s.proposedChange}</p></div>
-                          <div><span><Flag size={12} /> 验收标准</span><p>{s.acceptance}</p></div>
-                        </div>
-                        <div className="iter-suggestion-foot">
-                          <span className="iter-suggestion-hint">转成的任务将自动定位到当前源码工作区</span>
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            icon={<Sparkles size={13} />}
-                            loading={busySuggestion === s.id}
-                            onClick={() => void convert(s)}
-                          >
-                            转成开发任务
-                          </Button>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                )}
-              </section>
-
-              <section className="iter-card">
-                <div className="iter-card-head">
-                  <div className="iter-card-icon is-warn"><History size={16} /></div>
-                  <div>
-                    <h2>发布与失败恢复</h2>
-                    <p>自迭代改动先构建、在新实例验收，再替换正在运行的实例；任何一步不通过都不合并、不推送。</p>
-                  </div>
-                  <Badge variant="warn">需要重启实例</Badge>
-                </div>
-                <ol className="iter-deploy-steps">
-                  {status.deploy.commands.map((cmd, i) => (
-                    <li key={cmd.label}>
-                      <div className="iter-deploy-label"><span>{i + 1}</span><strong>{cmd.label}</strong><em>{cmd.description}</em></div>
-                      <div className="iter-command">
-                        <code>{cmd.command}</code>
-                        <button type="button" onClick={() => void copy(cmd.command, cmd.label)} aria-label={`复制${cmd.label}命令`}><Copy size={13} /></button>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-                <div className="iter-rollback">
-                  <div className="iter-rollback-title"><ShieldCheck size={14} /> 失败时怎么退回来</div>
-                  <p>{status.deploy.rollback}</p>
-                </div>
-                <ul className="iter-caveats">
-                  {status.deploy.caveats.map((c, i) => <li key={i}><CircleAlert size={13} /> {c}</li>)}
-                </ul>
-              </section>
-            </div>
-
-            <aside className="iter-side">
-              <section className="iter-card iter-source-card">
-                <div className="iter-card-head">
-                  <div className="iter-card-icon"><GitBranch size={16} /></div>
-                  <div>
-                    <h2>源码绑定</h2>
-                    <p>指向需要被迭代的 StarUp 仓库；建议只会转到这个工作区。</p>
-                  </div>
-                </div>
-                <div className="iter-source-current">
-                  <div className="iter-source-line">
-                    <span>运行版本</span><Badge variant="accent" mono>v{status.runtimeVersion}</Badge>
-                  </div>
-                  <div className="iter-source-line">
-                    <span>源码仓库</span>
-                    <strong>{status.source.workspaceName || '尚未绑定'}</strong>
-                  </div>
-                  {status.source.workspaceId && (
-                    <>
-                      <div className="iter-source-path mono" title={status.source.path || ''}>{status.source.path}</div>
-                      <div className="iter-source-badges">
-                        {status.source.isStarUpRepo && <Badge variant="success" icon={<BadgeCheck size={11} />}>StarUp 仓库 v{status.source.repoVersion || '?'}</Badge>}
-                        {status.source.branch && <Badge variant="outline" mono>{status.source.branch}</Badge>}
-                        {status.source.dirtyFiles !== null && (
-                          <Badge variant={status.source.dirtyFiles > 0 ? 'warn' : 'success'}>
-                            {status.source.dirtyFiles > 0 ? `${status.source.dirtyFiles} 个未提交改动` : '工作区干净'}
-                          </Badge>
-                        )}
-                      </div>
-                      <p className="iter-source-note">{status.source.note}</p>
-                    </>
+                          <p className="evo-eval-note">继续完成并验收任务，试用效果会在新终态任务相对基线可比较时给出判定。</p>
+                        </>
+                      ) : (
+                        <p className="evo-eval-note">v{active.version} 正在试用中，等待任务样本。</p>
+                      )}
+                    </div>
+                  ) : overview.insights.length > 0 ? (
+                    <div className="evo-insights-box">
+                      <span className="evo-kicker">观察</span>
+                      <ul className="evo-insights">
+                        {overview.insights.map((ins) => (
+                          <li key={ins.id} className={`is-${ins.level}`}>
+                            <strong>{ins.title}</strong>
+                            <span>{ins.detail}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : (
+                    <div className="evo-insights-box evo-insights-empty">
+                      <span className="evo-kicker">观察</span>
+                      <p className="evo-muted">当前数据没有暴露出明显的改进或风险信号。</p>
+                    </div>
+                  )}
+                  {active && active.trial && overview.insights.length > 0 && (
+                    <ul className="evo-insights evo-insights-compact">
+                      {overview.insights.map((ins) => (
+                        <li key={ins.id} className={`is-${ins.level}`}>
+                          <strong>{ins.title}</strong>
+                          <span>{ins.detail}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {!active && overview.insights.length === 0 && overall.sampleCount > 0 && (
+                    <p className="evo-muted evo-insight-foot">
+                      最近成本 {fmtCost(overall.avgCostPerDelivered)} / 交付任务{overall.avgTokensPerDelivered !== null ? ` · 约 ${fmtTokens(overall.avgTokensPerDelivered)} tokens` : ''}
+                      {overall.avgReworks !== null ? ` · 平均返工 ${fmtNum(overall.avgReworks)} 次` : ''}。
+                    </p>
                   )}
                 </div>
-                <Field label="绑定到源码工作区" hint="建议选择已提交、工作区干净的 StarUp 源码仓库；运行版与开发版分开更安全。">
-                  <Select
-                    value={sourceId}
-                    disabled={saving}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setSourceId(next);
-                      void saveSettings({ sourceWorkspaceId: next || null });
-                    }}
-                  >
-                    <option value="">不绑定源码工作区</option>
-                    {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name} · {w.path}</option>)}
-                  </Select>
-                </Field>
-                <label className="iter-switch-row">
-                  <Switch
-                    checked={autoSuggest}
-                    disabled={saving}
-                    onChange={(v) => {
-                      setAutoSuggest(v);
-                      void saveSettings({ autoSuggest: v });
-                    }}
-                    label="自动建议"
-                  />
-                  <div>
-                    <strong>自动建议</strong>
-                    <span>根据任务一次验收通过率、返工、失败与成本账本等运行数据，自动计算改进建议。</span>
-                  </div>
-                </label>
-              </section>
+              </div>
+            </section>
+          )}
 
-              <section className="iter-card iter-readiness">
-                <div className="iter-card-head">
-                  <div className="iter-card-icon is-ok"><Target size={16} /></div>
-                  <div>
-                    <h2>就绪检查</h2>
-                    <p>这些是绑定时必须确认的前提条件。</p>
-                  </div>
-                </div>
-                <ul className="iter-checks">
-                  {status.readiness.map((check) => (
-                    <li key={check.id} className={`is-${check.status}`}>
-                      <span className="iter-check-icon">
-                        {check.status === 'pass' ? <CheckCircle2 size={15} /> : check.status === 'warn' ? <CircleAlert size={15} /> : <XCircle size={15} />}
+          <nav className="evo-tabs" role="tablist" aria-label="自我迭代分区">
+            {TABS.map((t) => {
+              const selected = tab === t.key;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  role="tab"
+                  id={`evo-tab-${t.key}`}
+                  aria-selected={selected}
+                  aria-controls={`evo-panel-${t.key}`}
+                  className={`evo-tab ${selected ? 'is-active' : ''}`}
+                  onClick={() => setTab(t.key)}
+                >
+                  <span className="evo-tab-label">
+                    {t.label}
+                    {t.key === 'habits' && (activePrefCount > 0 || candidateCount > 0) && (
+                      <span className="evo-tab-count" title={`${activePrefCount} 条生效${candidateCount > 0 ? `，${candidateCount} 条待采纳` : ''}`}>
+                        {activePrefCount}
+                        {candidateCount > 0 ? ` + ${candidateCount}` : ''}
                       </span>
-                      <div><strong>{check.label}</strong><p>{check.detail}</p></div>
-                    </li>
-                  ))}
-                </ul>
-              </section>
+                    )}
+                    {t.key === 'tuning' && (pendingProposalCount > 0 || runningProposalCount > 0) && (
+                      <span className="evo-tab-count" title={`${pendingProposalCount} 条待决定${runningProposalCount > 0 ? `，${runningProposalCount} 条已应用` : ''}`}>
+                        {pendingProposalCount > 0 ? pendingProposalCount : `v${active?.version ?? ''}`}
+                      </span>
+                    )}
+                  </span>
+                  <span className="evo-tab-hint">{t.hint}</span>
+                </button>
+              );
+            })}
+          </nav>
 
-              <section className="iter-card iter-why">
-                <div className="iter-why-title"><CircleAlert size={14} /> 为什么不直接改自己</div>
-                <p>正在运行的实例如果一边执行任务一边改自己的代码与数据，很容易把错误带进下一次启动。所以这里采用更稳的方式：<strong>建议 → 普通任务 → 计划确认 → 独立验证 → 你验收 → 检查点/回滚 → 你决定发布</strong>。</p>
-                <button type="button" className="iter-link" onClick={() => navigate('/night')}><Rocket size={13} /> 想把自迭代任务放到晚上跑？去夜航 <ExternalLink size={12} /></button>
-              </section>
-            </aside>
+          <div className="evo-tabpanel" role="tabpanel" id={`evo-panel-${tab}`} aria-labelledby={`evo-tab-${tab}`}>
+            {tab === 'habits' &&
+              (overview ? (
+                <EvolutionHabits overview={overview} reload={load} toast={toast} />
+              ) : (
+                <div className="evo-empty">
+                  <strong>习惯档案暂不可用</strong>
+                  <p>数据尚未加载成功，请点击上方重试。</p>
+                </div>
+              ))}
+            {tab === 'tuning' &&
+              (overview ? (
+                <EvolutionTuning overview={overview} reload={load} toast={toast} />
+              ) : (
+                <div className="evo-empty">
+                  <strong>调优数据暂不可用</strong>
+                  <p>数据尚未加载成功，请点击上方重试。</p>
+                </div>
+              ))}
+            {tab === 'source' && <EvolutionSource toast={toast} refreshKey={sourceRefreshKey} onChanged={() => void load(true)} />}
           </div>
         </>
       )}

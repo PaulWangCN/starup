@@ -274,6 +274,9 @@ beforeAll(async () => {
     ],
     defaultModel: 'mock-chat',
   });
+  // 本文件用例通过「停在 plan_review → 手动批准」驱动委派流程：显式切到先审计划模式，保持原有语义。
+  const strictPlan = await api('PUT', '/settings', { planApprovalDefault: 'always' });
+  expect(strictPlan.status).toBe(200);
   expect(created.status).toBe(201);
   providerId = created.data.provider.id;
   const activated = await api('POST', `/providers/${providerId}/activate`, { model: 'mock-chat' });

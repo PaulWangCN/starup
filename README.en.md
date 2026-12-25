@@ -1,0 +1,189 @@
+# StarUp
+
+**A harness agent for developers**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-2c5f63?style=flat-square)](LICENSE)
+[![Node](https://img.shields.io/badge/Node-%E2%89%A524-6b7280?style=flat-square)](package.json)
+[![Desktop](https://img.shields.io/badge/Desktop-Windows%20%C2%B7%20macOS-6b7280?style=flat-square)](#quick-start)
+
+English | [中文](README.md)
+
+> StarUp puts the model of your choice to work on long-running tasks in real repositories — and turns "done" into something you can verify, through execution boundaries, machine-checked delivery receipts, recoverable runs, and self-iteration.
+
+![StarUp board: six stages from clarification to delivered, with inbox and task progress at a glance](docs/screenshots/home-light.png)
+
+## We only build what gets more valuable as models get stronger
+
+Every model release erodes prompt tricks, hard-coded role pipelines, bundled content, and prettier chat shells. **Constraints, evidence, state, and learning** do not decay — the stronger the model and the wider its autonomy, the more they matter. That is where StarUp spends its effort.
+
+| What never goes out of style | How StarUp does it |
+| --- | --- |
+| Execution boundaries | Controlled command execution with environment scrubbing, action-level autonomy, encrypted secrets, read-only verifiers and read-only delegation |
+| Verifiable delivery | Delivery receipts: Git facts + real exit codes and output + a tamper-evident hash + JSON / JUnit export |
+| Recoverable long-running work | Board stages, step checkpoints and rollback, recovery after restarts, budget guards |
+| Context governance | On-demand `AGENTS.md`, long-term memory, rolling compaction, code index queried on demand, a stable prompt prefix |
+| Open extension points | 63 provider presets, four model protocols, MCP, Skills, Agents, per-step model overrides |
+| Self-iteration | Preferences inferred from real rework and rejections, evidence-backed proposals, versioned application, trial evaluation and rollback |
+
+## What StarUp does
+
+### From a single request to an inspectable delivery
+
+A **board task** moves work toward an outcome you can accept, with every step visible and interruptible:
+
+1. **Clarify and plan** — the coordinating Agent works out the requirement with you and produces a reviewable, editable, versioned plan.
+2. **Execute in steps** — the coordinator or the responsible Agent works through the plan in isolated step sessions. Each step can use its own model; every edit, command, and decision is recorded.
+3. **Read-only verification** — a verifier runs tests and checks in a read-only session and reports a structured verdict. `delegate_task` spins up read-only subagents for independent investigation, limited by both a tool whitelist and the policy layer.
+4. **Delivery receipt** — after review passes and before the task reaches acceptance, the machine runs the real checks again (it auto-detects `typecheck` / `type-check` / `build` / `test` scripts in `package.json`, or you can supply your own commands). The receipt records the branch, HEAD, whether the worktree is clean, changed files and diff stats, plus each check's command, exit code, duration, and output tail. It also computes a `payload_hash` you can recompute later to detect tampering. A failing check blocks acceptance and triggers bounded automatic rework; when no verdict is possible, the receipt says so instead of pretending to pass.
+5. **Human acceptance** — you inspect the process, the diff, the verification, and the receipt on the task page, then accept, request changes, or send it back. Acceptance reports can be shared as read-only snapshots.
+
+Along the way, Agents can ask structured questions with `ask_user`; you can add notes or leave inline comments on the diff; key steps leave automatic checkpoints that can be rolled back in Git workspaces, with a backup taken first.
+
+Interactive board tasks proceed through their plans by default (high-risk actions still need approval). To review every plan before code is written, switch the default to always require plan confirmation in Settings. Unattended work — scheduled tasks and the night shift — is different: **plans are not auto-approved unless explicitly enabled**.
+
+### Resilience built in
+
+- **Request resilience** — network errors, 429s, 5xx responses, and timeouts are retried with backoff, honoring `Retry-After`. Once a stream has emitted anything it is never replayed, so text cannot be duplicated; runs stay abortable. Defaults: 180s per request, 120s stream-idle timeout, 3 retries — tunable via `STARUP_LLM_*` environment variables.
+- **Repeat-call guard** — identical tool calls with identical arguments are blocked on the 3rd attempt with a corrective hint, and terminate the run on the 5th. Thresholds are configurable.
+- **Interrupted runs** — after a service restart, dangling runs are closed as interrupted and active plans are paused in a retryable state instead of pretending to still be running. Downtime is not billed to the task's time budget.
+- **Checkpoints and rollback** — automatic per-step snapshots and manual checkpoints; rollback backs up current state first and applies only in Git workspaces.
+- **Budget guards** — cost, token, and wall-time budgets warn at 80% and stop hard when exceeded; boards also set maximum runs and retry limits.
+- **Unattended operation** — scheduled tasks pause themselves after 5 consecutive failures, fire missed triggers only once, and the night shift produces a morning digest. When nobody is watching, the approval guard denies by default.
+
+### Context that stays governed
+
+- **Workspace conventions on demand** — the root `AGENTS.md` (falling back to `CLAUDE.md`) goes into the system prompt; when the Agent touches a subdirectory, nested `AGENTS.md` files are appended to that tool result in root-to-leaf order instead of being re-sent every turn. Only files inside the workspace are read, `AGENTS.local.md` is never read, and total and per-file character budgets apply.
+- **Cache-friendly prompts** — the static system prompt always sits first as a stable prefix; `AGENTS.md`, personal preferences, and long-term memory follow as dynamic blocks.
+- **Code index on demand** — no repository map is injected every turn. When the model needs it, it calls `code_search`, `code_references`, and `code_context` against a local code index built by a background worker and kept in sync incrementally.
+- **Long-term memory** — scoped memory CRUD, pinning, retrieval-based injection per message, and automatic extraction; **auto-compaction** summarizes earlier conversation as the model window fills, and you can compact manually at any time.
+- **Usage and cost** — every model call is metered and aggregated by task, Agent, model, source, and day, with unpriced and unattributed calls called out and sanitized Markdown / CSV export.
+
+### Your model, not ours
+
+- **63 provider presets** spanning international labs, aggregators and routers, Chinese model providers, cloud platforms, local inference, and self-hosted gateways — all through four protocols: OpenAI-compatible, Anthropic, Google Gemini, and Ollama.
+- **Save now, add the key later** — a provider profile can be saved without a working key; one is only needed when calls are actually made. Connectivity tests and `/models` sync pull in context windows, reference prices, and vision support while keeping your manually added models.
+- **Layered model resolution** — step override > Agent binding > global default. A utility model can handle lightweight work such as context compaction and memory extraction, falling back when unbound or unavailable, and is billed to usage like any other call.
+- Local endpoints (such as Ollama and LM Studio) need no API key.
+
+### Open extension points: MCP, Skills, Agents, and automation
+
+| Entry point | What it gives you |
+| --- | --- |
+| **MCP** | Managed stdio child processes, plus Streamable HTTP and SSE servers. Tools arrive as `mcp__<server>__<tool>`; configuration can be imported from OpenCode; stdio children run with a scrubbed environment |
+| **Skills** | A `SKILL.md` in the data directory's `skills/` folder, or `manifest.yaml` + `PROMPT.md`. Loaded by the model on demand with `load_skill`; public/private scoping, group enable/disable overrides, and confirmed deletion |
+| **Agents** | Built-in engineering role templates, or custom Agents with their own prompt, bound model, Skills, and MCP servers. A board's coordinator, implementers, and verifier are configured separately |
+| **Scheduled tasks** | One-off, fixed interval, or 5-field Cron (local timezone). Can create board tasks or new conversations; run now, run history, missed triggers fire once, auto-pause after repeated failures |
+| **Night shift** | Runs tasks during a configured window and aggregates a morning digest; per-task approval fallbacks (inherit / deny / allow, with an audit record when allowing) |
+| **Code graph** | A local code index and dependency graph (TypeScript compiler API plus a background thread, incremental sync), exposed through the on-demand query tools |
+| **Browser evidence** | Headless local Chrome / Edge captures screenshots, console and runtime errors, and failed requests as part of acceptance evidence |
+| **Images and voice** | Image attachments are magic-byte validated and stored locally; voice input via browser dictation or an OpenAI-compatible transcription endpoint |
+
+## Secure defaults, and where the limits are
+
+- **Local-only by default** — the desktop app's embedded server listens only on `127.0.0.1` on an OS-assigned port and generates a random token per launch, exchanged on first navigation for an `HttpOnly; SameSite=Strict` cookie. The renderer runs with `contextIsolation` and `sandbox`, without Node integration. The standalone Web console listens on `127.0.0.1:3200` and has no login, by design for a single local user — do not expose it to a public network or one you do not trust.
+- **Command execution boundary** — `exec_command` and MCP stdio children inherit only the environment variables needed to run; anything resembling a key, token, password, or connection string is stripped. `exec_env_passthrough` lets you forward additional non-sensitive variables, but sensitive names are always refused. Executions have a timeout (120s by default), output truncation, and process-tree cleanup. Every run is audited (command, actual backend, exit code, duration, timeout) and visible in security status.
+- **Optional Docker isolation** — with the `docker` backend, commands run in a throwaway container: `--rm --init --network none`, 2 GB memory, 2 CPUs, a PID cap, and only the task workspace mounted. Explicit `docker` fails closed if Docker is unavailable instead of silently degrading. `auto` probes Docker and falls back to controlled local execution, recording the actual backend in the result and audit log.
+- **Secret protection** — provider API keys are encrypted at rest with AES-256-GCM (`enc:v1:` format). On desktop, the master key is protected by OS secure storage (Windows DPAPI / macOS Keychain) where available, otherwise by a permission-restricted `.secret.key` in the data directory. APIs only return masks; legacy plaintext keys migrate idempotently at startup; a failed decryption keeps the ciphertext and raises a warning instead of breaking the service.
+- **Action-level autonomy** — reading, editing code and docs, running commands and tests, and network access are automatic by default. Publishing and pushing, accessing secrets and sensitive config, and deleting or destructive operations **ask** by default; each category can also be set to deny. An action awaiting approval stops and waits for your decision.
+- **Default posture** — interactive tasks move through plans by default, while high-risk actions still need approval. Scheduled tasks and the night shift never auto-approve plans unless told to. The night-shift guard denies approval-requiring actions by default. Verification sessions are read-only.
+- **Files and sharing** — file tools are confined to the session's workspace and refuse symlink escapes. A shared acceptance report is a read-only snapshot that embeds up to four browser-evidence screenshots; check the images before sharing.
+
+Worth knowing: the default `local` backend is **controlled local execution**, not an OS-level sandbox — choose the Docker backend when you need stronger isolation. `exec_command` can still run arbitrary commands within that boundary, and `fetch_url` and MCP servers can reach the network or local services, so use StarUp in projects you trust and choose Agent prompts, MCP servers, and autonomy settings deliberately. Usage and cost figures are local estimates, not vendor invoices.
+
+## Self-iteration: more useful the more you use it
+
+StarUp treats every real collaboration as feedback: what was rejected, what needed rework, what you had to keep repeating. It uses that signal to improve the harness itself under three rules: **only whitelisted changes, always versioned and reversible, always measured against data.**
+
+- **A habit profile** — preference candidates are derived deterministically from real rework, acceptance rejections, and supplemental instructions, each with its evidence. Accept a candidate and it becomes a standing rule for the Agent; you can also add, edit, or delete rules by hand. Active preferences are injected into later runs, so they change how the Agent works rather than sitting idle in settings.
+- **Evidence-driven proposals** — based on recent real tasks (pass rate, failure rate, rework count, cost, recurring instructions), proposals are limited to a few kinds of change: whitelisted settings (auto context compaction, automatic memory extraction, plan-confirmation policy), a short prompt addition (at most 800 characters each, 12 in total), or activating a preference. Every proposal shows the current and proposed value, the evidence, and the expected effect.
+- **Versioned application and rollback** — proposals are applied as a trial by default: the current baseline is recorded first, then later tasks are observed. Each application creates a version snapshot (`harness v1`, `v2`, …) that can be rolled back to an earlier version with the preference states of that time restored, and the rollback itself stays on the history chain. Learning, application, evaluation, and rollback all land in the growth trail.
+- **Trial evaluation** — tasks completed after an application are compared against a baseline on pass rate, failure rate, average rework, and cost; nothing is judged until at least three new samples exist. Improvements are reported as improvements; **regressions only raise an advisory and never roll back automatically** — keeping or reverting stays your call.
+- **Background learning only proposes** — when a non-delegated run finishes, StarUp fires one automatic learning pass (with a two-minute cooldown): it derives habit candidates with evidence from recent tasks and stops there. It never silently changes settings or writes prompt text; proposals are triggered explicitly and applied only with your confirmation.
+
+The page has three tabs: **My habits** (active rules and candidate suggestions), **Auto-tuning** (proposals, the version timeline, and the growth trail), and **Source evolution** (bind StarUp to its own source workspace, run readiness checks, and turn improvement suggestions into ordinary board tasks — changes still go through a plan, independent verification, a delivery receipt, and your acceptance, rather than letting the AI edit the running harness directly).
+
+![StarUp self-iteration page: the growth overview with My habits, Auto-tuning, and Source evolution tabs, three habits active](docs/screenshots/self-iteration-light.png)
+
+## The interface
+
+The interface is a restrained, paper-like light theme — `#fbfbfc` surfaces, a `#f2f2f4` sidebar, and a single low-saturation teal accent (`#2c5f63`; `#8fc4be` in dark mode). Primary buttons are ink-colored blocks and semantic colors are muted to match; the dark theme is built on graphite (`#1a1a1e` / `#151518`) and is a toggle away. The console answers three questions at a glance: where is the task now, how is it going, and is it waiting on you?
+
+| Conversation: streamed replies, reasoning, context and workspace state, execution mode | Board in the graphite dark theme |
+| --- | --- |
+| ![Conversation page: reasoning, Markdown reply, auto-compaction in the context panel, and workspace state](docs/screenshots/chat-light.png) | ![Board in the graphite dark theme, with the same six stages and tasks](docs/screenshots/home-dark.png) |
+
+## How StarUp relates to Claude Code, Codex, and friends
+
+Claude Code, Codex, and other coding agents are excellent products in this space: they are tightly integrated with their own models and entry points, and they are rapidly adding isolation, verification, and automation. StarUp does not train models and does not build an IDE plug-in. It works on a different question: **when any model can be swapped in, how do you make delivery trustworthy, reproducible, recoverable, and increasingly tailored to you?**
+
+- If you want to use **several providers or your own endpoints**, switching per task or even per step without being tied to one account ecosystem, StarUp fits.
+- If you want **an acceptance-ready task instead of "I'm done"** — a reviewable plan, a read-only verifier, a recomputable receipt, rework on failed checks, and a final human decision — the StarUp board is built for that.
+- If you value **local data and single-machine control**, and want the harness to learn from your rework and preferences, StarUp is desktop-first by design.
+- If you would rather have the tightest terminal / IDE experience for one model ecosystem, or cloud hosting and mature enterprise team features, Claude Code, Codex, and similar tools are the more natural choice — and they keep investing there too.
+
+They can be used together: StarUp supports MCP, Skills, and `AGENTS.md` (falling back to `CLAUDE.md`), so the conventions and tools your workspace already has carry over.
+
+## Quick start
+
+### Desktop (recommended)
+
+Download the build for your platform from [GitHub Releases](https://github.com/PaulWangCN/starup/releases):
+
+- **Windows**: NSIS installer or zip (x64).
+- **macOS**: dmg or zip (x64 / arm64). The packages are not code-signed or notarized, and the macOS builds are cross-built in CI — **they have not yet been verified by launching on a physical Mac**. If the system blocks the first launch, allow it through System Settings after confirming you trust the source, or run `xattr -dr com.apple.quarantine /Applications/StarUp.app` and open it again.
+
+On first launch, StarUp walks you through adding a model configuration and choosing a workspace. You can save a provider profile now and add its key later. Desktop data lives in `%APPDATA%\StarUp\data` on Windows and `~/Library/Application Support/StarUp/data` on macOS. Updates can be checked and downloaded from within the app (SHA-512 verified).
+
+### Run from source
+
+Requires Node.js `>= 24.0.0` and npm.
+
+```bash
+npm install
+
+# Desktop: compile the backend, Electron main process, and frontend, then launch Electron
+npm run desktop:dev
+
+# Or the standalone Web console: build and serve at http://127.0.0.1:3200
+npm run web
+
+# Interactive CLI
+npm run chat
+```
+
+For frontend development, run `npm run web:dev` in a second terminal (Vite on `127.0.0.1:5173`, proxying `/api` to `127.0.0.1:3200`; the backend must be running). All commands come from [`package.json`](package.json).
+
+### Configure a model
+
+1. Open **Models** in the sidebar, pick a built-in preset or add an OpenAI-compatible endpoint, and fill in the base URL, model, and API key (you can save now and add the key later).
+2. Run a **connectivity test** if you like, then **sync the model catalog** from the provider's `/models` to pull context windows, prices, and vision support.
+3. Pick a global default model. Optionally bind a utility model so lightweight work such as context compaction and memory extraction uses a cheaper choice.
+
+### Versioning
+
+Versions follow `{two-digit year}.{month}.{build within month}` in `Asia/Shanghai`, resetting to 1 each month (for example `26.12.1`); the three integers are valid SemVer. The current version lives in [`package.json`](package.json) and in Releases. `npm run version:next` previews the next version, `npm run version:apply` writes it, and `npm run version:check` validates it.
+
+## Development and tests
+
+```bash
+npm test               # Jest: core, console backend, and desktop main process
+npm run build          # Backend TypeScript
+npm run build:desktop  # Electron main process / preload
+npm run web:build      # Frontend Vite build
+```
+
+Tests run against temporary data directories and temporary Git repositories and never call a real model. The suites cover security boundaries and secret encryption, delivery receipts, runtime resilience and context governance, AI self-iteration, workflow and collaboration, delegation and approvals, scheduled tasks and the night shift, MCP and Skills, the code graph, usage and cost, multimodal input, and desktop update installation. After a change, keep all four commands and `npm test` green.
+
+For the architecture map, data flows, extension points, and pitfalls, see [AGENTS.md](AGENTS.md). For product reasoning and market research, see [`research/positioning-2026-12/`](research/positioning-2026-12/README.md).
+
+## Documentation
+
+- [AGENTS.md](AGENTS.md) — the developer map for coding agents: layout, data flows, extension points, commands, tests, and conventions
+- [research/positioning-2026-12/README.md](research/positioning-2026-12/README.md) — positioning and improvement proposal, with current-state audit, market research, and earlier research notes (Chinese)
+- [docs/screenshots/](docs/screenshots/) — the interface screenshots used here
+- [.env.example](.env.example) — optional runtime environment variables (StarUp never loads `.env` automatically)
+- [docs/prd/](docs/prd/), [docs/skills/](docs/skills/), [docs/tips/](docs/tips/) — historical PRDs and Skill guides, kept for reference
+
+## License
+
+[MIT](LICENSE) © 2026 PaulWangCN

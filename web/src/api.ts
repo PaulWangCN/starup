@@ -77,6 +77,10 @@ import type {
   SpeechConfigUpdate,
   SpeechTranscriptionResponse,
   UiAttachment,
+  DeliveryReceipt,
+  ReceiptCommandInput,
+  ReceiptSettings,
+  ReceiptVerifyResult,
 } from './types';
 
 const BASE = '/api';
@@ -491,6 +495,9 @@ export const api = {
     worktreeRoot?: string;
     defaultWorkspaceId?: string;
     planApprovalDefault?: 'always' | 'auto';
+    execBackend?: 'local' | 'docker' | 'auto';
+    execDockerImage?: string;
+    execEnvPassthrough?: string[];
     autonomyPolicy?: Partial<AutonomyPolicy>;
     nightGuardPolicy?: NightGuardPolicy;
     utilityModelConfigId?: string;
@@ -604,4 +611,33 @@ export const api = {
         file: params.file?.trim() || undefined,
       })}`,
     ),
+
+  // ---------- 交付回执（Delivery Receipt） ----------
+  /** 读取任务最新回执；还没有回执（404）时返回 null，由界面展示空状态。 */
+  getTaskReceipt: async (taskId: string): Promise<DeliveryReceipt | null> => {
+    try {
+      return await request<DeliveryReceipt>('GET', `/tasks/${enc(taskId)}/receipt`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  },
+  /** 立即生成一份新回执（同步运行验证检查）。 */
+  generateTaskReceipt: (
+    taskId: string,
+    body: { commands?: Array<string | ReceiptCommandInput>; clean?: boolean } = {}
+  ) => request<DeliveryReceipt>('POST', `/tasks/${enc(taskId)}/receipt`, body),
+  getReceipt: (id: string) => request<DeliveryReceipt>('GET', `/receipts/${enc(id)}`),
+  /** 重算 payload_hash 并比对，验证回执生成后未被篡改。 */
+  verifyReceipt: (id: string) => request<ReceiptVerifyResult>('POST', `/receipts/${enc(id)}/verify`, {}),
+  /** 回执导出下载地址（json | junit）。 */
+  receiptExportUrl: (id: string, format: 'json' | 'junit') => `${BASE}/receipts/${enc(id)}/export?format=${format}`,
+  /** 读取回执设置（是否自动生成、验证命令、单检查超时）。 */
+  getReceiptSettings: () => request<ReceiptSettings>('GET', '/receipts/settings'),
+  /** 保存回执设置；commands 传 null 恢复自动探测，timeoutMs 传 null 恢复默认。 */
+  updateReceiptSettings: (body: {
+    enabled?: boolean;
+    commands?: Array<string | ReceiptCommandInput> | null;
+    timeoutMs?: number | null;
+  }) => request<ReceiptSettings>('PUT', '/receipts/settings', body),
 };

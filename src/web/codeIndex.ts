@@ -1104,7 +1104,7 @@ export class CodeIndexService {
 
   // ───────────────────────────── 仓库地图 ─────────────────────────────
 
-  /** 自动注入用：受 enabled + autoInject 控制；索引不存在时按需首次构建。返回空串表示本次不注入。 */
+  /** 兼容旧自动注入入口（runner 已不再调用）：受 enabled + autoInject 控制，返回预算内地图文本。 */
   repoMapForPrompt(root: string, maxTokensOverride?: number): string {
     const settings = this.getSettings();
     if (!settings.enabled || !settings.autoInject) return '';
@@ -1135,7 +1135,7 @@ export class CodeIndexService {
       const est = estimateTokens(text);
       this.recordUsage(h.root, 'repoMap', {
         repoMapTokens: est,
-        text: `向 Agent 注入仓库地图（约 ${est} tokens，${g.files.size} 个文件）`,
+        text: `生成仓库地图预览（约 ${est} tokens，${g.files.size} 个文件）`,
       });
     }
     return text;

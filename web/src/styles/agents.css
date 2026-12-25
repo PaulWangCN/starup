@@ -718,7 +718,7 @@
   height: 15px;
   margin-top: 2px;
   border-radius: 50%;
-  color: #fff;
+  color: var(--accent-fg);
   background: var(--accent);
 }
 

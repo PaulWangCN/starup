@@ -60,9 +60,9 @@
 
 .btn-primary {
   background: var(--accent);
-  border-color: rgba(255, 255, 255, 0.08);
+  border-color: transparent;
   color: var(--accent-fg);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 1px 2px rgba(0, 0, 0, 0.32);
+  box-shadow: none;
 }
 .btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
@@ -75,7 +75,7 @@
   background: var(--bg-elev);
   border-color: var(--border-strong);
   color: var(--text);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
 }
 .btn-secondary:hover:not(:disabled) {
   background: var(--bg-elev-2);
@@ -93,9 +93,12 @@
 
 .btn-danger {
   background: var(--danger);
-  border-color: rgba(255, 255, 255, 0.1);
+  border-color: transparent;
   color: #fff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.28);
+  box-shadow: none;
+}
+[data-theme='dark'] .btn-danger {
+  color: #1e1214;
 }
 .btn-danger:hover:not(:disabled) {
   filter: brightness(1.08);
@@ -457,7 +460,7 @@
 .switch.is-on {
   background: var(--accent);
   border-color: transparent;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: none;
 }
 
 .switch:disabled {
@@ -475,20 +478,20 @@
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #8a97aa;
+  background: var(--text-3);
   transform: translateY(-50%);
   transition: left 170ms var(--ease), background-color 170ms ease;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
 }
 
 .switch.is-on .switch-knob {
   left: 16px;
-  background: #ffffff;
+  background: var(--accent-fg);
 }
 
 [data-theme='light'] .switch {
-  background: #d7dee9;
-  border-color: #c3ccda;
+  background: var(--border);
+  border-color: var(--border-strong);
 }
 
 [data-theme='light'] .switch.is-on {
@@ -497,8 +500,12 @@
 }
 
 [data-theme='light'] .switch-knob {
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.22);
+  background: var(--bg-panel);
+  box-shadow: 0 1px 2px rgba(24, 24, 28, 0.2);
+}
+
+[data-theme='light'] .switch.is-on .switch-knob {
+  background: var(--accent-fg);
 }
 
 /* checkbox rendered as a button/span */
@@ -525,7 +532,7 @@ button.checkbox:hover {
 .checkbox.is-checked {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg);
 }
 
 .checkbox.is-checked::after {
@@ -892,8 +899,6 @@ button.checkbox:hover {
   z-index: 1000;
   display: flex;
   background: var(--bg-backdrop);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
   animation: overlay-in 150ms ease;
 }
 
@@ -1487,7 +1492,7 @@ button.checkbox:hover {
 .pick-check.is-checked {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg);
 }
 
 /* drawer foot note: inline icon+text */

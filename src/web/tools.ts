@@ -1,7 +1,7 @@
-import { spawn, ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Skill } from './types';
+import { loadExecPolicy, runControlledExec, type ExecAuditEvent, type ExecPolicy } from './sandbox';
 
 export interface ToolRunContext {
   cwd: string;
@@ -14,6 +14,13 @@ export interface ToolRunContext {
   memory?: MemoryToolRuntime;
   /** 代码图谱工具回调；未注入时（旧测试或独立调用）工具返回明确错误。 */
   codeIndex?: CodeIndexToolRuntime;
+  /** 受控命令执行的策略与审计回调（由 WebRunner 注入；未注入时按默认 local 策略执行）。 */
+  exec?: ExecToolRuntime;
+}
+
+export interface ExecToolRuntime {
+  policy?: ExecPolicy;
+  onAudit?: (event: ExecAuditEvent) => void;
 }
 
 export type WorkflowToolMode = 'chat' | 'plan' | 'step' | 'review';
@@ -34,6 +41,8 @@ export interface ToolExecutionResult {
   success: boolean;
   result?: string;
   error?: string;
+  /** 结构化执行元数据（如命令执行的实际 backend、退出码、耗时）。 */
+  metadata?: Record<string, any>;
 }
 
 export interface MemoryToolRuntime {
@@ -261,152 +270,34 @@ async function doFetchUrl(args: any, ctx: ToolRunContext): Promise<ToolExecution
   }
 }
 
-function killTree(child: ChildProcess): void {
-  const pid = child.pid;
-  if (!pid) return;
-  if (process.platform === 'win32') {
-    try {
-      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-      killer.on('error', () => {
-        try {
-          child.kill();
-        } catch {
-          /* ignore */
-        }
-      });
-    } catch {
-      try {
-        child.kill();
-      } catch {
-        /* ignore */
-      }
-    }
-  } else {
-    try {
-      process.kill(-pid, 'SIGKILL');
-    } catch {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-}
-
 async function doExec(args: any, ctx: ToolRunContext): Promise<ToolExecutionResult> {
   const command = requireString(args, 'command');
   const timeoutMs = clampInt(args.timeout_ms, 120000, 1000, 600000);
-  if (ctx.signal?.aborted) return { success: false, error: '已停止生成' };
-  const maxOut = 30000;
-  return await new Promise<ToolExecutionResult>((resolve) => {
-    let child: ChildProcess;
-    try {
-      child = spawn(command, {
-        cwd: ctx.cwd,
-        shell: true,
-        windowsHide: true,
-        env: { ...process.env },
-        stdio: ['ignore', 'pipe', 'pipe'],
-        detached: process.platform !== 'win32',
-      });
-    } catch (e: any) {
-      resolve({ success: false, error: `启动命令失败：${e?.message || e}` });
-      return;
-    }
-    let stdout = '';
-    let stderr = '';
-    let outTrunc = false;
-    let errTrunc = false;
-    let settled = false;
-    let timedOut = false;
-    let aborted = false;
-    let finishedByTimer: NodeJS.Timeout | undefined;
-    const finish = (code: number | null, sig: NodeJS.Signals | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (finishedByTimer) clearTimeout(finishedByTimer);
-      try {
-        ctx.signal?.removeEventListener('abort', onAbort);
-      } catch {
-        /* ignore */
-      }
-      const appended = (text: string, truncated: boolean) => (truncated ? text + '\n…（输出过长，已截断）' : text);
-      if (aborted) {
-        resolve({ success: false, error: '已停止生成', result: stdout || undefined });
-        return;
-      }
-      if (timedOut) {
-        resolve({
-          success: false,
-          error: `命令执行超时（${timeoutMs}ms），已终止${stderr ? `\n${appended(stderr.trim(), errTrunc)}` : ''}`,
-          result: stdout ? appended(stdout, outTrunc) : undefined,
-        });
-        return;
-      }
-      if (code === 0) {
-        let result = stdout.trim() ? appended(stdout.replace(/\s+$/, ''), outTrunc) : '';
-        if (stderr.trim()) result = `${result}${result ? '\n' : ''}[stderr]\n${appended(stderr.trim(), errTrunc)}`;
-        if (!result) result = '(命令执行成功，无输出)';
-        resolve({ success: true, result });
-        return;
-      }
-      const detail = [`命令执行失败（退出码 ${code ?? 'null'}${sig ? `，信号 ${sig}` : ''}）`];
-      if (stderr.trim()) detail.push(appended(stderr.trim(), errTrunc));
-      resolve({ success: false, error: detail.join('\n'), result: stdout ? appended(stdout.trimEnd(), outTrunc) : undefined });
-    };
-    child.stdout?.on('data', (chunk: Buffer) => {
-      if (stdout.length >= maxOut) {
-        outTrunc = true;
-        return;
-      }
-      stdout += chunk.toString('utf8');
-      if (stdout.length > maxOut) {
-        stdout = stdout.slice(0, maxOut);
-        outTrunc = true;
-      }
-    });
-    child.stderr?.on('data', (chunk: Buffer) => {
-      if (stderr.length >= maxOut) {
-        errTrunc = true;
-        return;
-      }
-      stderr += chunk.toString('utf8');
-      if (stderr.length > maxOut) {
-        stderr = stderr.slice(0, maxOut);
-        errTrunc = true;
-      }
-    });
-    child.on('error', (e: any) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try {
-        ctx.signal?.removeEventListener('abort', onAbort);
-      } catch {
-        /* ignore */
-      }
-      resolve({ success: false, error: `启动命令失败：${e?.message || e}` });
-    });
-    child.on('close', (code, sig) => finish(code, sig));
-    const onAbort = () => {
-      if (settled || aborted) return;
-      aborted = true;
-      killTree(child);
-      finishedByTimer = setTimeout(() => finish(null, 'SIGKILL'), 2000);
-    };
-    const timer = setTimeout(() => {
-      if (settled) return;
-      timedOut = true;
-      killTree(child);
-      finishedByTimer = setTimeout(() => finish(null, 'SIGKILL'), 2000);
-    }, timeoutMs);
-    if (ctx.signal) {
-      if (ctx.signal.aborted) onAbort();
-      else ctx.signal.addEventListener('abort', onAbort, { once: true });
-    }
+  const policy = ctx.exec?.policy ?? loadExecPolicy({ getSetting: () => null });
+  const outcome = await runControlledExec({
+    command,
+    cwd: ctx.cwd,
+    timeoutMs,
+    maxOutput: 30000,
+    signal: ctx.signal,
+    policy,
   });
+  // 每次真实执行都写审计（含失败、超时、中止与 Docker 不可用）；审计失败不影响命令结果。
+  try {
+    ctx.exec?.onAudit?.({
+      command,
+      backend: outcome.metadata.backend,
+      exitCode: outcome.metadata.exitCode,
+      durationMs: outcome.metadata.durationMs,
+      timedOut: outcome.metadata.timedOut,
+    });
+  } catch {
+    /* ignore */
+  }
+  const result: ToolExecutionResult = { success: outcome.success, metadata: { ...outcome.metadata } };
+  if (outcome.result !== undefined) result.result = outcome.result;
+  if (outcome.error !== undefined) result.error = outcome.error;
+  return result;
 }
 
 function doReadFile(args: any, ctx: ToolRunContext): ToolExecutionResult {

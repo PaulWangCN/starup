@@ -82,7 +82,7 @@ export function NightShiftPage() {
   const [workspaceId, setWorkspaceId] = useState('');
   const [agentId, setAgentId] = useState('');
   const [scheduled, setScheduled] = useState(() => toLocalInput(tonightAt(23, 0)));
-  const [autoApprovePlan, setAutoApprovePlan] = useState(true);
+  const [autoApprovePlan, setAutoApprovePlan] = useState(false);
   const [askFallback, setAskFallback] = useState<NightJobAskFallback>('inherit');
 
   const load = useCallback(async (silent = false) => {
@@ -122,7 +122,7 @@ export function NightShiftPage() {
     setWorkspaceId('');
     setAgentId('');
     setScheduled(toLocalInput(tonightAt(23, 0)));
-    setAutoApprovePlan(true);
+    setAutoApprovePlan(false);
     setAskFallback('inherit');
     setFormError(null);
     setModalOpen(true);
@@ -420,7 +420,7 @@ export function NightShiftPage() {
             <Switch checked={autoApprovePlan} onChange={setAutoApprovePlan} label="自动确认执行计划" />
             <div>
               <strong>自动确认执行计划</strong>
-              <span>开启后，AI 生成计划就直接开始开发；关闭后计划会停下等你确认（更适合范围较模糊的任务）。</span>
+              <span>无人值守默认关闭：计划会停下等你确认；开启后 AI 生成计划就直接开始开发（高风险动作仍按下方守卫策略处理）。</span>
             </div>
           </label>
           <Field

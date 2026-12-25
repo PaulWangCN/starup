@@ -166,9 +166,7 @@
   position: relative;
   margin-bottom: 12px;
   border-color: var(--border-strong);
-  background:
-    radial-gradient(120% 160% at 0% 0%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 55%),
-    var(--bg-inset);
+  background: var(--bg-elev);
   overflow: hidden;
 }
 
@@ -656,12 +654,12 @@
 }
 
 .theme-preview {
-  --tp-bg: #0c0e11;
-  --tp-elev: #13171d;
-  --tp-side: #101318;
-  --tp-bd: #222833;
-  --tp-text: #5d6879;
-  --tp-solid: #2f3847;
+  --tp-bg: #1a1a1e;
+  --tp-elev: #222226;
+  --tp-side: #151518;
+  --tp-bd: rgba(255, 255, 255, 0.09);
+  --tp-text: #8a8a93;
+  --tp-solid: #3a3a42;
   display: grid;
   grid-template-columns: 30% minmax(0, 1fr);
   gap: 0;
@@ -674,12 +672,12 @@
 }
 
 .theme-preview-light {
-  --tp-bg: #f4f6f9;
+  --tp-bg: #fbfbfc;
   --tp-elev: #ffffff;
-  --tp-side: #ffffff;
-  --tp-bd: #dfe4ec;
-  --tp-text: #a5afbf;
-  --tp-solid: #cdd5e2;
+  --tp-side: #f2f2f4;
+  --tp-bd: #e6e6e9;
+  --tp-text: #9a9aa2;
+  --tp-solid: #d9d9de;
 }
 
 .theme-preview-dark .tp-side {
@@ -708,7 +706,7 @@
 
 .tp-dot.is-accent {
   background: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  box-shadow: none;
 }
 
 .tp-line {
@@ -721,7 +719,7 @@
 
 .tp-line.is-active {
   opacity: 1;
-  background: color-mix(in srgb, var(--accent) 60%, var(--tp-solid));
+  background: var(--tp-text);
 }
 
 .tp-main {
@@ -749,7 +747,7 @@
 
 .tp-bubble.is-user {
   align-self: flex-end;
-  background: color-mix(in srgb, var(--accent) 72%, transparent);
+  background: var(--tp-solid);
 }
 
 .tp-bubble.is-ai {
@@ -807,7 +805,7 @@
 .theme-card-check.is-on {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg);
 }
 
 /* 关于 ---------------------------------------------------------------------- */

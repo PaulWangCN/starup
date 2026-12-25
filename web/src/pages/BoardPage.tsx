@@ -33,21 +33,21 @@ import { navigate } from '../router';
 const OVERVIEW_PHASES: TaskPhase[] = ['clarifying', 'plan_review', 'developing', 'verifying', 'awaiting_acceptance', 'delivered'];
 
 const PHASE_DOT: Record<string, string> = {
-  clarifying: '#8b9bb4',
-  plan_review: '#e7b04b',
-  developing: '#6c8cff',
-  verifying: '#b18cff',
-  awaiting_acceptance: '#3fc7a4',
-  delivered: '#56b980',
+  clarifying: '#98a2ae',
+  plan_review: '#c99a3f',
+  developing: '#5b86a8',
+  verifying: '#a0785a',
+  awaiting_acceptance: '#3fa890',
+  delivered: '#5aa877',
   cancelled: '#8a8f9c',
 };
 
 const PHASE_HINT: Record<string, string> = {
   clarifying: '先把需求聊清楚',
-  plan_review: '计划待你确认后才会执行',
-  developing: '主控按批准的步骤推进',
+  plan_review: '计划确认后才会开始开发',
+  developing: '主控按计划逐步推进',
   verifying: '验证者只读检查并跑测试',
-  awaiting_acceptance: 'AI 说完成了，等你验收',
+  awaiting_acceptance: '开发完成，等你验收',
   delivered: '你已验收的交付',
   cancelled: '已取消，历史仍保留',
 };
@@ -67,7 +67,14 @@ function signalOf(t: Session, phase: TaskPhase): CardSignal {
   const done = wf?.stepsCompleted ?? 0;
   const attention = t.task?.attention ?? null;
   const waiting = !!t.task?.waitingOnYou;
-  const running = !!t.running || (!!t.workflow?.status && ['planning', 'executing', 'review'].includes(t.workflow.status) && !waiting);
+  // 后端以持久化的 workflow.status 判定阶段；进程重启后内存里的 running 标记会丢失，
+  // 此时只要流程仍处于 planning / executing / review 且没有暂停或等待，就仍按推进中展示。
+  const running =
+    !!t.running ||
+    (!!t.workflow?.status &&
+      ['planning', 'executing', 'review', 'running'].includes(t.workflow.status) &&
+      !waiting &&
+      !t.workflow.pauseKind);
   const base = { waiting, waitingLabel: null as string | null };
 
   if (attention && (attention.kind === 'failure' || attention.kind === 'approval') && phase !== 'delivered' && phase !== 'cancelled') {
@@ -96,7 +103,7 @@ function signalOf(t: Session, phase: TaskPhase): CardSignal {
         return {
           ...base,
           progressText: '计划已生成',
-          progressDetail: `共 ${total} 步 · 批准后才会改代码`,
+          progressDetail: `共 ${total} 步 · 确认后才会开始开发`,
           percent: null,
           waiting: true,
           waitingLabel: '待你批准计划',
@@ -104,9 +111,9 @@ function signalOf(t: Session, phase: TaskPhase): CardSignal {
         };
       }
       if (running) {
-        return { ...base, progressText: '主控正在编写执行计划…', progressDetail: '写好后会停下来请你确认', percent: null, tone: 'run' };
+        return { ...base, progressText: '主控正在编写执行计划…', progressDetail: '写好后会请你确认', percent: null, tone: 'run' };
       }
-      return { ...base, progressText: '等待主控梳理计划', progressDetail: '已暂停或尚未开始', percent: null, tone: 'idle' };
+      return { ...base, progressText: '等待主控梳理计划', progressDetail: '尚未开始或已暂停', percent: null, tone: 'idle' };
     }
     case 'developing': {
       const active = wf?.activeStepTitle ? firstLine(wf.activeStepTitle) : '';
@@ -393,7 +400,7 @@ export function BoardPage() {
                 <Sparkles size={20} />
               </div>
               <h3>还没有任务</h3>
-              <p>点「新建任务」，用一句话说清要做什么。聊清需求后主控会先给计划，确认后才开始写代码。</p>
+              <p>点「新建任务」，用一句话说清要做什么。聊清需求后主控会先给出计划，再按计划推进开发。</p>
               <div className="ov-empty-actions">
                 <Button variant="primary" icon={<Plus size={14} />} onClick={() => setCreateOpen(true)}>
                   新建第一个任务
