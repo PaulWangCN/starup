@@ -1,6 +1,6 @@
 {
   "name": "starup",
-  "version": "26.12.1",
+  "version": "26.12.2",
   "description": "StarUp — 面向全栈开发工程师的 AI 开发团队桌面控制台（Windows / macOS）",
   "author": "",
   "main": "dist/desktop/main.js",
