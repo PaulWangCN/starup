@@ -60,12 +60,14 @@ const ROUTES = [
   { name: 'usage', label: '用量', hash: '#/usage', title: '用量 · StarUp', required: false },
   { name: 'iteration', label: '自我迭代', hash: '#/iteration', title: '自迭代 · StarUp', required: true },
   { name: 'hooks', label: 'Hooks', hash: '#/hooks', title: 'Hooks · StarUp', root: '.hooks-page', required: false },
+  { name: 'reliability', label: '可靠性', hash: '#/reliability', title: '可靠性 · StarUp', root: '.reliability-page', required: false },
 ];
 
 const SCREENSHOTS = {
   homeLight: 'electron-home-light.png',
   homeDark: 'electron-home-dark.png',
   selfIteration: 'electron-self-iteration.png',
+  reliability: 'electron-reliability.png',
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1305,9 +1307,14 @@ async function main() {
         }
       }
       let selfIterationSaved = null;
+      let reliabilitySaved = null;
       if (spec.name === 'iteration' && routeShot) {
         selfIterationSaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.selfIteration));
         report.screenshots[SCREENSHOTS.selfIteration] = selfIterationSaved;
+      }
+      if (spec.name === 'reliability' && routeShot) {
+        reliabilitySaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.reliability));
+        report.screenshots[SCREENSHOTS.reliability] = reliabilitySaved;
       }
       const routeIssues = evaluateRouteFailures(spec.name, spec.required);
       const readyDiag = ready ? null : await evaluate(pageCdp, `(() => ({ title: document.title, url: location.href, hash: location.hash, loading: Boolean(document.querySelector('.page-loading')), text: ((document.querySelector('main.app-main') || document.body || {}).innerText || '').slice(0, 300) }))()`).catch((e) => ({ error: e.message }));
@@ -1349,6 +1356,12 @@ async function main() {
       addFailure(report, 'SCREENSHOT_MISSING', `未生成 ${SCREENSHOTS.selfIteration}（自我迭代页未就绪）`);
     } else if (report.screenshots[SCREENSHOTS.selfIteration].bytes <= 12000) {
       addFailure(report, 'SCREENSHOT_BLANK', `${SCREENSHOTS.selfIteration} 仅 ${report.screenshots[SCREENSHOTS.selfIteration].bytes} B，疑似空白`);
+    }
+    // reliability 截图断言
+    if (!report.screenshots[SCREENSHOTS.reliability]) {
+      addFailure(report, 'SCREENSHOT_MISSING', `未生成 ${SCREENSHOTS.reliability}（可靠性页未就绪）`);
+    } else if (report.screenshots[SCREENSHOTS.reliability].bytes <= 12000) {
+      addFailure(report, 'SCREENSHOT_BLANK', `${SCREENSHOTS.reliability} 仅 ${report.screenshots[SCREENSHOTS.reliability].bytes} B，疑似空白`);
     }
 
     // 全局 console / 网络问题归类（未归属到已知路由的事件）

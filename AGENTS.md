@@ -31,6 +31,7 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 | `src/web/hooks.ts` | 工作区 Hooks v1：清单校验与指纹、信任、受控执行、审计。表 `hook_trust` / `hook_audit`，路由 `/api/workspaces/:id/hooks*`，前端 `web/src/pages/HooksPage.tsx` |
 | `src/web/runGuard.ts` | 重复调用守卫：同一工具 + 规范化参数指纹，第 3 次拦截、第 5 次熔断（可配 `loop_guard`） |
 | `src/core/llm/rateLimitGate.ts` | 429 长等待自愈的进程级闸门：`acquireRateLimitSlot`（返回幂等 release）、`noteRateLimit`、`noteRateLimitSuccess`、`getRateLimitGateSnapshot`、`resetRateLimitGates`；`run_waits` 表持久化等待区间 |
+| `src/web/trace.ts` | 可观测性 v1：`buildTaskTrace`（任务 Trace + 当前根因 + 历史 failures）、`buildReliabilityOverview`（窗口聚合与失败分布）、`classifyFailureText`（失败文本 12 类归因）；只读推导既有表，不新增表；路由 `/api/traces/:taskId`、`/api/reliability/overview?limit=`，前端 `ReliabilityPage.tsx` |
 | `src/web/agentDocs.ts` / `promptAssembly.ts` | 工作区 `AGENTS.md` 发现与按需注入；系统提示拼装（静态前缀在前，动态块在后） |
 | `src/web/evolution.ts` | AI 自我迭代：偏好档案、证据驱动提案、版本快照与回滚、试用效果对比、事件轨迹。路由为 `/api/evolution/*`；前端 API 封装在 `web/src/evolutionApi.ts` |
 | `src/web/policy.ts` | 动作级自主权策略、工具分类 `assessToolCall`、只读委派白名单、夜航/无人值守 ask 守卫 |
@@ -47,7 +48,7 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 | `src/web/chatMedia.ts` / `speech.ts` / `preflight.ts` / `metrics.ts` / `seed.ts` / `roles.ts` | 图片附件、语音转写、环境预检、产品度量、首次启动种子、内置角色 |
 | `src/core/llm/LLMService.ts` + `requestPolicy.ts` | Web 与 CLI 共用的四协议流式模型调用；重试 / 超时策略 |
 | `src/index.ts` / `src/cli/` / `src/core/` | 交互式 CLI（`npm run chat`）与核心库：会话、记忆、提示词、工具、KAIROS 等。控制台流程不经过这里的 Agent Team 编排 |
-| `web/src/` | 前端：`App.tsx` 路由、`router.ts`、`api.ts`、`pages/`（16 页，懒加载，含 `HooksPage.tsx`）、`components/`（按域分子目录）、`styles/`、`types/`、`lib/` |
+| `web/src/` | 前端：`App.tsx` 路由、`router.ts`、`api.ts`、`pages/`（17 页，懒加载，含 `HooksPage.tsx`、`ReliabilityPage.tsx`）、`components/`（按域分子目录）、`styles/`、`types/`、`lib/` |
 | `desktop/` | Electron 主进程 `main.ts`、`preload.ts`（`contextBridge` 白名单）、自动更新 `updater/update-manager/update-install.ts` |
 | `src/__tests__/`、`src/web/__tests__/`、`desktop/__tests__/` | Jest 用例；`src/web/__tests__/` 是控制台后端主战场 |
 | `scripts/` | `version.cjs`（版本号计算/校验）与基准等开发脚本 |
@@ -116,6 +117,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - **Hooks v1**：清单固定为 `<workspace>/.starup/hooks.json`（version 1，最多 64 条，≤256KB）；事件 `pre_tool_use` / `post_tool_use` / `session_start` / `session_end`，默认不运行。SQLite `hook_trust` 存 `enabled + manifest_hash`，只有显式启用且当前清单原始字节 hash 一致才执行；清单任意变化即 stale，需重新确认（启用接口带 `expectedHash`，不匹配 409）。执行走 `sandbox.runControlledExec`（JSON 事件经 stdin，附 `STARUP_HOOK_*` env；超时默认 15s、钳制 1–60s）。`pre_tool_use` exit 0 允许（可带 `additionalContext`），exit 2 或 stdout `{"decision":"block","reason":"..."}` 阻止，其他非零/超时/未知输出 fail-open 并审计；`post_tool_use` 只能追加反馈（单 hook 4000、合计 8000 字符），不能回滚；`session_start` 动态块追加在静态提示后（≤12000 字符）；`session_end` 仅非委派主 run，在 `executeRun` 的 `finally` 尽力执行（总预算 15s）。hook 自身调用不递归触发 hook。审计表 `hook_audit`；API `GET /api/workspaces/:id/hooks?auditLimit=`、`PUT /api/workspaces/:id/hooks/trust`、`GET /api/workspaces/:id/hooks/audit?limit=`。
 - **交付回执**（`receipt.ts`）：收集 Git 事实（分支、HEAD、dirty、改动文件、diff stat）；工作树干净时在干净临时 worktree（HEAD）中跑检查，dirty 时在真实工作目录跑并如实标记 `dirty`/`clean`；自动探测 `typecheck` / `type-check` / `build` / `test`（排除常驻脚本）；`payload_hash` 为规范化内容的 sha256，可 `verify` 防篡改；导出 JSON / JUnit XML；落库 `delivery_receipts`。
 - **预算与次数**：成本 / Token / 时长预算（80% 预警、硬拦截）、`maxRuns`、重试上限都在 orchestrator；超限暂停而非静默继续。
+- **可观测性与失败归因**（`trace.ts`，只读推导，不新增表/列）：`buildTaskTrace(store, taskId, opts?)` 从 `task_runs` / `task_events` / 用量账本 / `run_waits` / `approvals` / `delivery_receipts` / `task_plans` 推导 `TaskTrace`——`outcome` 为 `delivered | paused | failed | active | idle | unknown`；`failureKind / failureSummary` 只描述**此刻尚未解决**的根因（delivered 后归零），`failures[]` 保留发生过的失败信号（时间倒序、去重、最多 50 条、message ≤500 字符）；`spans[]` 按 `startedAt` 升序保留最近 400 条并标 `spansTruncated`。失败文本分类优先级：预算 > 循环守卫 > 账户额度 > 普通限流 > 审批拒绝 > Hook 拦截 > 回执失败 > 测试失败 > 验收失败 > 中断 > 模型错误 > 工具错误，无法归类为 `unknown`；`quota_exhausted` 必须先于 `rate_limited`（额度不足常伴随 429 但不可恢复），回执失败优先于测试/评审结论。手动/门禁/待验收暂停不算失败，`paused` 且 `failureKind` 非空计入 `failedTasks`。`buildReliabilityOverview(store, { limit, now })` 按 `updatedAt` 倒序取窗口（默认 50、钳制 1..200），`totalTasks` 始终是全部任务数；`failureBuckets` 每个失败任务只计一个根因（各桶之和 ≤ `failedTasks`）。API：`GET /api/traces/:taskId`（任务不存在或非任务会话 404 JSON）、`GET /api/reliability/overview?limit=`。改口径同步 `src/web/__tests__/trace.test.ts`、README 与定位提案 §7。
 
 ### 前端 `web/`
 
@@ -138,6 +140,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 | 新增 HTTP 路由 | `app.ts` 分节内注册；用 `h()` 包裹异步处理、抛 `BadRequestError` / `NotFoundError`；变更后 `broadcast(scope, id)`；路由必须定义在末尾静态/SPA 回退之前 |
 | 审批 / 授权 | 纯逻辑 `approvalGrants.ts`；表方法在 `store.ts`（`insertApprovalGrant` / `findActiveApprovalGrant` / `listApprovalGrants` / `revokeApprovalGrant` / `pruneApprovalGrants`）；决定入口 `runner.ts` `decideApproval`；执行前匹配在 `executeOneTool`。新增审批按钮要同时覆盖 `InboxPage.tsx` 与 `TaskPage.tsx`，设置页列表在 `SettingsPage.tsx` |
 | Hooks | 清单校验/执行/信任在 `hooks.ts`；Runner 接入点：`executeOneTool` 的真实分派前后、`executeRun` 的 `session_start` 与 `finally` 的 `session_end`；前端 `HooksPage.tsx` + `hooks.css` + 路由/侧栏/`electron-smoke.cjs` ROUTES |
+| 可观测性 / Trace / 可靠性 | 推导在 `trace.ts`（只读事实层，不在此处写表）；新增事件类型时补 `taskEventToSpan` 的映射与失败分类；路由在 `app.ts` `/api/traces/:taskId`、`/api/reliability/overview`；前端 `ReliabilityPage.tsx` + `reliability.css` + `api.ts` 的 `getReliabilityOverview` / `getTaskTrace`；类型双写 `TaskTrace` / `ReliabilityOverview` 一族 |
 | 新增前端页面 | `web/src/pages/XxxPage.tsx` + `web/src/router.ts` 与导航入口 + 侧边栏/布局文件；类型同步两处 `types.ts` |
 | 新增命令执行 | 一律走 `sandbox.runControlledExec`（工作目录、超时、输出截断、环境清洗、审计）；不要直接 `child_process.spawn`；MCP stdio 子进程用 `sanitizeHostEnv` |
 | 新增 Agent / Skill | Agent：`agents.ts` + `seed.ts` 内置模板；Skill：`skills.ts` 扫描数据目录 `skills/`，`load_skill` 由模型按需加载 |
@@ -174,6 +177,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - `src/web/__tests__/verify-cli.test.ts`：`starup verify` fresh / `--receipt` / 篡改检测 / `--rerun` 比对 / 退出码 / JSON 与 JUnit / 子进程与敏感 env 清洗（40 项）
 - `src/web/__tests__/code-intelligence.test.ts`：TS 诊断、影响面（文件/符号/深度/测试建议/未注入索引兜底）、持久索引 impact 与工具接线（14 项）
 - `src/web/__tests__/rate-limit-resilience.test.ts`：`rateLimitGate` 退避与并发槽、429 端到端等待/恢复/SSE、等待期停机后重启自动续跑、看板任务重启续跑、预算扣除等待、异常 open wait 收口
+- `src/web/__tests__/trace.test.ts`：12 类失败文本识别与优先级、Trace span 映射/排序与 400 条截断、失败去重与 50 条上限/500 字符截断、delivered/非失败 paused/失败类 paused/failed 的归因优先级、历史失败与当前根因分离、多任务汇总互斥计数与 `failureBuckets`、limit 钳制、空库、HTTP 路由 404/与纯函数一致（27 项）
 - `src/web/__tests__/evolution.test.ts`：习惯档案与候选推导、`buildProfilePromptBlock`、提案白名单、版本化应用 / 试用评估 / 回滚、指标快照、`/api/evolution/*`
 - `src/web/__tests__/workflow.test.ts`、`collaboration.test.ts`、`delegation.test.ts`、`schedules.test.ts`、`unattended-guard.test.ts`、`web-api.test.ts`、`codegraph.test.ts`、`multimodal.test.ts`、`provider-models.test.ts`、`cost-report.test.ts`、`budget.test.ts`、`checkpoints.test.ts`、`context.test.ts`、`workspace-tools.test.ts`、`browser-evidence*.test.ts`、`desktop-server.test.ts`、`utility.test.ts`
 - `src/__tests__/`：`version.test.ts`（版本规则）、`LoopDetector.test.ts`、`AutoDream.test.ts`、`persistence.test.ts`、`edit.test.ts`、`metrics.test.ts`
@@ -194,6 +198,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - **`starup verify` 语义**：退出码常量在 `verify.ts`（0 通过 / 1 失败或完整性错误 / 2 inconclusive / 64 用法错 / 70 内部错）；`--rerun` 先校验回执完整性，校验失败不得执行任何命令；fresh 不落库、不调用模型；CLI 只复用 `receipt.ts`/`verify.ts` 纯函数与沙箱受控执行，旁路启动服务或写用户数据目录都算 bug。
 - **LLM 重试语义**：`LLMService` 的 `runWithRateLimit` 循环自己实现重试（`requestPolicy.ts` 提供策略、错误分类、`retryDelayMs`、`parseRetryAfter`、`sleepAbortable`）：常规可重试错误（网络错误、5xx、超时）最多 3 次指数退避，其他 4xx、协议/格式错误不重试；调用方 `AbortSignal` 中止立即停止；**流已输出任何内容后不重试、不重放**。429 不占常规重试：未输出内容时调用 `noteRateLimit` 后 `continue`，下一轮在 `acquireRateLimitSlot` 里等冷却；**等待期间 run 仍是 running，不标 failed、不消耗常规重试、不新增步骤**；`acquireRateLimitSlot` 仅响应调用方 signal（停止运行/新消息/关停）。`rateLimitMaxWaitMs` 是可选的累计等待上限，只给后台辅助调用（自动压缩 60s），达到上限抛 `LLMRequestError`（标记为不自动重试），不回退到界面；主对话与主任务调用不传该上限。
 - **Electron 真实窗口验收**：`scripts/electron-smoke.cjs` 零第三方依赖（内置 `WebSocket` 走 CDP），启动 `electron .` 时通过 `desktop/main.ts` 的 `STARUP_DESKTOP_E2E=1` / `STARUP_DESKTOP_DEBUG_PORT` / 独立 `STARUP_DESKTOP_USER_DATA` 与 `STARUP_DESKTOP_DATA_DIR` 钩子，不触碰真实用户数据；逐路由截图、切换明暗主题、收集 console/网络错误，报告在 `docs/testing/electron-smoke.md`。新增页面或全局样式改动后应把该页加入 smoke 路由清单并重跑；看不到窗口不算通过（必须验证窗口可见、页面 ready 且非空白、console error 为 0）。
+- **可观测性口径**：Trace 只从既有持久事实推导，不新增埋点表、不在 `trace.ts` 写库；`failureKind` 是「当前未解决根因」、`failures[]` 是「发生过的失败信号」，已交付任务不得因历史失败被重新标失败；`failureBuckets` 每任务只归一个根因。`spans` 超 400、`failures` 超 50 必须显式截断标记，不得静默丢数据。新增事件或错误文案后，核对 `taskEventToSpan`、`classifyFailureText` 与优先级测试；前端可靠性页遵守 Alma 视觉（无紫渐变，使用语义令牌），并保留空态、错误态、加载旧数据防闪烁与请求序号防竞态。
 - **重复调用守卫**：指纹 = 工具名 + 规范化参数 JSON（对象键序无关，数组顺序有关）；单次 run 内累计，不受中间其他调用影响；默认第 3 次拦截、第 5 次熔断本轮。阈值来自设置 `loop_guard`，硬限制 `warnAt>=1`、`terminateAt` 2..50。改动 `runGuard.ts` 时保持快照/恢复语义与 `runtime-resilience.test.ts` 一致。
 - **交付回执只认真实结果**：dirty 工作树不得用 HEAD 干净树冒充；没跑任何检查（`commands: []` 或 dirty + `clean=true`）应为 `inconclusive` 而非 `verified`；`payload_hash` 覆盖所有影响结论的字段，新增字段要参与规范化并补篡改测试。回执生成异常只告警返回 `null`，不能拖垮验收流程。
 - **SQLite**：`node:sqlite` 是同步 API，所有方法同步；高频读路径有预编译语句缓存、请求内批量上下文和索引（见 `store.ts`），新增列表接口不要在循环里逐条查库或重复解析 JSON。`WebStore` 在构造时 `migrate()`，表结构变化要兼容已有 `web.db`（`CREATE TABLE IF NOT EXISTS` + `ensureColumn`），不要写一次性破坏性迁移。

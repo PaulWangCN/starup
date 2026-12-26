@@ -20,6 +20,7 @@ const SkillsPage = lazy(() => import('./pages/SkillsPage').then((m) => ({ defaul
 const McpPage = lazy(() => import('./pages/McpPage').then((m) => ({ default: m.McpPage })));
 const MemoryPage = lazy(() => import('./pages/MemoryPage').then((m) => ({ default: m.MemoryPage })));
 const UsagePage = lazy(() => import('./pages/UsagePage').then((m) => ({ default: m.UsagePage })));
+const ReliabilityPage = lazy(() => import('./pages/ReliabilityPage').then((m) => ({ default: m.ReliabilityPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const NightShiftPage = lazy(() => import('./pages/NightShiftPage').then((m) => ({ default: m.NightShiftPage })));
 const SchedulesPage = lazy(() => import('./pages/SchedulesPage').then((m) => ({ default: m.SchedulesPage })));
@@ -41,6 +42,7 @@ const PAGE_TITLES: Record<RouteName, string> = {
   mcp: 'MCP',
   memory: '记忆',
   usage: '用量',
+  reliability: '可靠性',
   iteration: '自迭代',
   hooks: 'Hooks',
   settings: '设置',
@@ -125,6 +127,7 @@ export function App() {
                 {route.name === 'mcp' && <McpPage />}
                 {route.name === 'memory' && <MemoryPage />}
                 {route.name === 'usage' && <UsagePage />}
+                {route.name === 'reliability' && <ReliabilityPage />}
                 {route.name === 'iteration' && <SelfIterationPage />}
                 {route.name === 'hooks' && <HooksPage />}
                 {route.name === 'settings' && <SettingsPage />}

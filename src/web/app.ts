@@ -56,6 +56,7 @@ import {
 import { listBoards } from './boards';
 import { createSkill, deleteSkill, listSkills, setSkillEnabled, updateSkill } from './skills';
 import { HooksTrustError, getHooksView, setHooksTrust } from './hooks';
+import { buildReliabilityOverview, buildTaskTrace } from './trace';
 import {
   McpManager,
   buildMcpRow,
@@ -2544,6 +2545,25 @@ export function createWebApp(
         res.type('application/xml; charset=utf-8');
         res.send(receiptToJunit(receipt));
       }
+    })
+  );
+
+  // ------------------------------------------------------------ Trace 与可靠性（v1）
+  app.get(
+    '/api/traces/:taskId',
+    h((req: any, res: any) => {
+      res.json(buildTaskTrace(store, req.params.taskId));
+    })
+  );
+
+  app.get(
+    '/api/reliability/overview',
+    h((req: any, res: any) => {
+      // 非法/缺省值由 buildReliabilityOverview 统一归一：NaN→50，越界钳制到 1..200。
+      const raw = req.query.limit;
+      // 缺省 / 空串 → undefined（默认 50）；非数字 → NaN（默认 50）；数字越界 → 钳制到 1..200。
+      const rawLimit = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : undefined;
+      res.json(buildReliabilityOverview(store, { limit: rawLimit }));
     })
   );
 

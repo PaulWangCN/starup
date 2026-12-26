@@ -21,6 +21,7 @@ Every model release erodes prompt tricks, hard-coded role pipelines, bundled con
 | Execution boundaries | Controlled command execution with environment scrubbing, action-level autonomy, encrypted secrets, read-only verifiers and read-only delegation |
 | Verifiable delivery | Delivery receipts: Git facts + real exit codes and output + a tamper-evident hash + JSON / JUnit export |
 | Recoverable long-running work | Board stages, step checkpoints and rollback, recovery after restarts, budget guards |
+| Observability and attribution | One exportable Trace per task — runs, tools, rate-limit waits, approvals, receipts, and root causes — plus a reliability overview |
 | Context governance | On-demand `AGENTS.md`, long-term memory, rolling compaction, code index queried on demand, a stable prompt prefix |
 | Open extension points | 63 provider presets, four model protocols, MCP, Skills, Agents, per-step model overrides |
 | Self-iteration | Preferences inferred from real rework and rejections, evidence-backed proposals, versioned application, trial evaluation and rollback |
@@ -50,6 +51,17 @@ Interactive board tasks proceed through their plans by default (high-risk action
 - **Checkpoints and rollback** — automatic per-step snapshots and manual checkpoints; rollback backs up current state first and applies only in Git workspaces.
 - **Budget guards** — cost, token, and wall-time budgets warn at 80% and stop hard when exceeded; boards also set maximum runs and retry limits.
 - **Unattended operation** — scheduled tasks pause themselves after 5 consecutive failures, fire missed triggers only once, and the night shift produces a morning digest. When nobody is watching, the approval guard denies by default.
+
+### Observability and failure attribution
+
+Every board task already leaves records behind, but the hard question is why a task did not finish. The **Reliability** page (`#/reliability`) turns the existing run ledgers into two complementary views — no new instrumentation and no new tables:
+
+- **Task Trace** — one time-ordered trajectory per task: model calls (tokens, cache hits, cost, duration), tools and commands, rate-limit waits (reason, provider, duration), approvals, plan submissions and edits, receipt generation, and more. The most recent 400 spans are kept by default; when truncated, both the UI and the API say so instead of silently dropping history.
+- **Failure attribution** — run errors, pause reasons, hook blocks, loop-guard trips, failed receipts, and test or review failures are classified into 12 root-cause kinds (plus `unknown` when nothing matches), each with a readable summary. Priority is fixed: budget and loop guard first, account quota above ordinary rate limiting, receipt failure above the review verdict. A delivered task keeps its historical failures, but its current root cause is cleared; manual pauses, pending plan confirmation, and awaiting-acceptance are not failures. Duplicate failures from the same source at the same moment are collapsed, and summaries are truncated at 500 characters.
+- **Reliability overview** — over a window of the most recent 20 / 50 / 100 tasks: delivered versus paused and failed tasks, run success rate, rate-limit recoveries, cache hit rate, pending and denied approvals, verified / failed / inconclusive receipts, total cost, and a failure distribution ordered by root cause. Each failed task is counted under exactly one root cause, so the buckets never sum to more than the failed tasks.
+- **Reusable export** — the Export button on the page saves the current overview or the selected task's Trace as JSON (`starup-trace-*.json`) for issues, archives, or later regression analysis; the endpoints are `GET /api/reliability/overview?limit=` and `GET /api/traces/:taskId`.
+
+Trace is deliberately a **minimal trusted fact layer**: it derives everything from already-persisted runs, events, usage, waits, approvals, and receipts, so nothing is double-counted and no separate collector is needed. OpenTelemetry span storage / OTLP export, a Golden Set, and an upgrade regression gate remain next-stage work (see §7 of the positioning proposal); we do not promise metrics that lack real samples.
 
 ### Context that stays governed
 
@@ -189,7 +201,7 @@ node scripts/electron-smoke.cjs --skip-build
 
 `starup verify` exit codes: `0` verified, `1` a check failed or receipt integrity / re-run comparison failed, `2` inconclusive, `64` usage error, `70` internal error. `--rerun` verifies receipt integrity first, so a tampered receipt never triggers any command execution. The published npm package exposes the `starup` command (`bin` points to `dist/cli/starup.js`).
 
-Tests run against temporary data directories and temporary Git repositories and never call a real model. The suites cover security boundaries and secret encryption, delivery receipts and `starup verify`, runtime resilience (retries / timeouts / repeat-call guard / 429 self-healing waits and restart resume) and context governance, Hooks trust and audit, scoped approval grants, AI self-iteration, workflow and collaboration, delegation, scheduled tasks and the night shift, MCP and Skills, the code graph plus code diagnostics/impact, usage and cost, multimodal input, and desktop update installation. After a change, keep all four commands and `npm test` green; desktop changes should also be verified in a real Electron window (see [Electron real-window acceptance](docs/testing/electron-smoke.md)).
+Tests run against temporary data directories and temporary Git repositories and never call a real model. The suites cover security boundaries and secret encryption, delivery receipts and `starup verify`, runtime resilience (retries / timeouts / repeat-call guard / 429 self-healing waits and restart resume), Trace / failure attribution / reliability overview, and context governance, Hooks trust and audit, scoped approval grants, AI self-iteration, workflow and collaboration, delegation, scheduled tasks and the night shift, MCP and Skills, the code graph plus code diagnostics/impact, usage and cost, multimodal input, and desktop update installation. After a change, keep all four commands and `npm test` green; desktop changes should also be verified in a real Electron window (see [Electron real-window acceptance](docs/testing/electron-smoke.md)).
 
 For the architecture map, data flows, extension points, and pitfalls, see [AGENTS.md](AGENTS.md). For product reasoning and market research, see [`research/positioning-2026-12/`](research/positioning-2026-12/README.md).
 

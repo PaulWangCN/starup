@@ -40,8 +40,8 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 3. **启动真实 Electron**：`spawn(electron.exe, ['.'])`，轮询 `http://127.0.0.1:<debugPort>/json/list` 等到本地页面 target；用 Node 24 内置 `WebSocket` 实现最小 CDP 客户端（无第三方依赖），启用 `Runtime`/`Log`/`Page`/`Network`（禁用缓存）并在 reload 前持续采集。
 4. **首启引导**：全新数据目录会先出现桌面首次引导（`.onboarding`）。脚本通过 `POST /api/setup/complete` 完成引导（与「跳过」按钮同一 API），随后 `Page.reload` 进入正常 `app-shell`，并要求首次加载为 `对话 · StarUp`。同时校验一次性 `desktop_token` 已被 302 移除、最终地址栏是 `http://127.0.0.1:<port>/#/chat`；报告中的 URL 一律将 `desktop_token` 值替换为 `<redacted>`（不落盘明文）。
 5. **首页与主题**：采样首屏（地址/标题/侧栏/强调色/背景/主区文案），截图浅色首页 → 点击 `.theme-toggle` 切深色（校验 `data-theme`、`localStorage['starup.theme']`、背景变化、按钮文案）→ 截图深色首页 → 再点一次切回浅色并校验还原。默认必须是 `light`。
-6. **紫色渐变与强调色扫描**：对每个页面同时扫描 (a) 所有可见元素的计算样式 `backgroundImage`，判断渐变中是否出现紫色区间（HSL：色相 235°–325°、饱和度 ≥ 0.30、亮度 0.12–0.90、alpha > 0.05）；(b) 页面可访问的样式表规则中 gradient 函数里的 `--purple` 引用或紫色字面量；(c) 实际 `--accent` 色值须为青/松石青（色相 150°–205°、饱和度 ≥ 0.15），`--purple` 令牌须为低饱和中性石墨而非紫色。浅色/深色首页与 14 条路由全部执行。
-7. **路由巡检**：经 `location.hash` 依次进入全部 14 个页面（直接触发懒加载与接口请求），等待 `document.title` 匹配、`.app-shell` 存在、无 `.page-loading`、`main.app-main` 有可见文本且页面根节点存在；静默网络后截图（仅 `iteration` 保存为 `docs/screenshots/electron-self-iteration.png`），并采样计算样式与路由内的 console/网络异常。
+6. **紫色渐变与强调色扫描**：对每个页面同时扫描 (a) 所有可见元素的计算样式 `backgroundImage`，判断渐变中是否出现紫色区间（HSL：色相 235°–325°、饱和度 ≥ 0.30、亮度 0.12–0.90、alpha > 0.05）；(b) 页面可访问的样式表规则中 gradient 函数里的 `--purple` 引用或紫色字面量；(c) 实际 `--accent` 色值须为青/松石青（色相 150°–205°、饱和度 ≥ 0.15），`--purple` 令牌须为低饱和中性石墨而非紫色。浅色/深色首页与 16 条路由全部执行。
+7. **路由巡检**：经 `location.hash` 依次进入全部 16 个页面（直接触发懒加载与接口请求），等待 `document.title` 匹配、`.app-shell` 存在、无 `.page-loading`、`main.app-main` 有可见文本且页面根节点存在；静默网络后逐路由截图，其中 `iteration` 保存为 `docs/screenshots/electron-self-iteration.png`、`reliability` 保存为 `docs/screenshots/electron-reliability.png`（均为路由截图，首页另有浅/深两张），并采样计算样式与路由内的 console/网络异常。
 
    | 路由 | hash | 期望标题 | 必测 |
    | --- | --- | --- | --- |
@@ -59,6 +59,8 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
    | memory | `#/memory` | 记忆 · StarUp | 否（附加） |
    | usage | `#/usage` | 用量 · StarUp | 否（附加） |
    | iteration 自我迭代 | `#/iteration` | 自迭代 · StarUp（h1 自我迭代） | 是 |
+   | hooks | `#/hooks` | Hooks · StarUp | 否（附加） |
+   | reliability 可靠性 | `#/reliability` | 可靠性 · StarUp（h1 可靠性与 Trace） | 否（附加） |
 
    「必测」路由失败记为 failure；附加路由同样执行断言，失败也计入（便于发现新页面回归）。
 8. **真实窗口可见性探测**（Windows）：调用 `user32` 的 `EnumWindows`/`IsWindowVisible`/`IsIconic`/`GetWindowTextW`/`GetWindowRect`/`GetForegroundWindow`/`SendMessageTimeout(WM_NULL)`，按 Electron 主进程 PID 找到顶层窗口，报告标题、矩形、是否可见/最小化/响应/前台。窗口不可见、无响应、尺寸异常记为 failure。非 Windows 记为 warning 并跳过。
@@ -74,30 +76,31 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 
 - 真实 Electron 43.10.1 / Chromium 150 进程（`electron.exe .`）创建的窗口存在且标题为 `StarUp`，加载 `http://127.0.0.1:<随机端口>/?desktop_token=...`，随后 302 到 `#/chat` 且地址栏不再含令牌；UA 含 `StarUp/26.12.2` 与 `Electron/43.10.1`；`window.starupDesktop` 桥存在（侧栏显示 `v26.12.2 · DESKTOP`）。
 - 全新数据目录首屏出现首次引导；经 `/api/setup/complete` 后 reload 直接进入应用。
-- 首页与 14 条路由：标题、h1/正文可见文本（非空白、无加载占位）、根节点存在、浅/深色下背景无紫色渐变、强调色为松石青、单路由截图 > 12 KB 且为合法 PNG（宽高与视口一致）。
+- 首页与 16 条路由：标题、h1/正文可见文本（非空白、无加载占位）、根节点存在、浅/深色下背景无紫色渐变、强调色为松石青、单路由截图 > 12 KB 且为合法 PNG（宽高与视口一致）。
 - 主题：默认 `light`；切换后 `data-theme=dark`、localStorage 持久化、`body` 背景由 `rgb(251,251,252)` 变 `rgb(26,26,30)`；切回浅色完全还原；深色强调色 `#8fc4be`。
 - 全局：无未捕获 `Runtime.exceptionThrown`、无 `Runtime.consoleAPICalled(type=error)`、无 CSP 违规日志、无 `Network.loadingFailed`（本机）、无 `/api/*` 4xx/5xx、无外部主机请求、主进程日志无 crash 痕迹、Electron 优雅退出且无残留进程。
 
 ## 基线结果
 
-2026-12-26，基线 commit `f35ac93` + 并行改动工作区，StarUp `26.12.2`，Electron `43.10.1`（Chromium 150.0.7871.250），Node `v24.22.3`，Windows x64。
+2026-12-26，阶段四改动工作区（README `26.12.2`），StarUp `26.12.2`，Electron `43.10.1`（Chromium 150.0.7871.250），Node `v24.22.3`，Windows x64。
 
 | 项目 | 结果 |
 | --- | --- |
-| 首屏/启动 | 引导页首次出现；CDP 连接 1.23s；reload 202ms；app-shell 2.35s（从启动算） |
+| 首屏/启动 | 引导页首次出现；CDP 连接 1.76s；reload 248ms；app-shell 3.13s（从启动算） |
 | 真实窗口（user32 探测） | 找到 Electron 主窗口 pid，可见 `isVisible=true`、未最小化、响应 `WM_NULL`、前台；1380×880 @ (270,80)，标题「对话 · StarUp」 |
 | 主题 | 默认 light（`#2c5f63`，bg `rgb(251,251,252)`，侧栏 `rgb(242,242,244)`）→ dark（`#8fc4be`，bg `rgb(26,26,30)`）→ light 还原；localStorage 同步 |
-| 样式 | 浅/深首页及 14 路由：计算样式紫色渐变 0、样式表紫色 gradient 规则 0、accent 全部为松石青、`--purple` 为中性石墨 |
-| 路由（readyMs / 正文长度 / 截图） | chat 4ms/184B/60.7KB；inbox 369ms/156/55.5KB；board 330ms/259/68.0KB；night 341ms/454/87.2KB；schedules 361ms/387/98.7KB；agents 466ms/2557/144.6KB；models 339ms/222/58.4KB；codegraph 334ms/1236/178.0KB；skills 340ms/459/79.1KB；mcp 329ms/237/55.4KB；settings 406ms/2840/114.1KB；memory 356ms/423/84.1KB；usage 336ms/297/61.3KB；iteration 374ms/628/101.6KB。全部 `ready=true`、`blank=false` |
-| 错误清单 | 未捕获异常 0、console.error 0、浏览器日志 error 0、API 4xx 0、5xx 0、失败请求 0、外部主机 0；105 个请求 / 45 个 API 响应均 2xx；主进程日志 2 行无可疑行 |
+| 样式 | 浅/深首页及 16 路由：计算样式紫色渐变 0、样式表紫色 gradient 规则 0、accent 全部为松石青、`--purple` 为中性石墨 |
+| 路由（readyMs / 正文长度 / 截图） | chat 4ms/184B/60.6KB；inbox 349ms/156/55.6KB；board 365ms/259/67.8KB；night 339ms/454/86.5KB；schedules 360ms/387/97.9KB；agents 451ms/2584/143.1KB；models 327ms/222/58.5KB；codegraph 333ms/1236/175.3KB；skills 335ms/459/78.6KB；mcp 339ms/237/55.5KB；settings 424ms/3077/112.9KB；memory 333ms/423/83.5KB；usage 336ms/297/61.3KB；iteration 340ms/628/100.5KB；hooks 332ms/1290/111.7KB；reliability 340ms/147/48.9KB。全部 `ready=true`、`blank=false` |
+| 错误清单 | 未捕获异常 0、console.error 0、浏览器日志 error 0、API 4xx 0、5xx 0、失败请求 0、外部主机 0；51 个 API 响应均 2xx；主进程日志 2 行无可疑行 |
 | 退出与清理 | Electron 退出码 0、`gracefulExit=true`、未强制结束、残留 Electron 进程 0、临时目录删除成功 |
-| 耗时 | 完整运行（含构建）39.3s：`npm run build` 8.85s + `build:desktop` 1.64s + `web:build` 6.51s = 17.0s 构建，冒烟自身约 22s；`--skip-build --hold 10000` 共 31.8s（含 10s 保持窗口）；`--skip-build` 约 21–22s |
+| 耗时 | 本轮 `--skip-build` 运行 25.6s（含并行测试负载下的波动）；完整运行（含构建）上一基线为 39.3s，其中构建 17.0s，冒烟自身约 21–25s |
 
 截图（CDP `Page.captureScreenshot`，来自真实 Electron 渲染进程，1364×841）：
 
 - `docs/screenshots/electron-home-light.png`
 - `docs/screenshots/electron-home-dark.png`
 - `docs/screenshots/electron-self-iteration.png`
+- `docs/screenshots/electron-reliability.png`
 
 基线与最终产物（`--skip-build` 快速全量）均全部通过；若其他改动重编后出现页面回归，以 `failures` 为准。
 

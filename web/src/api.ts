@@ -85,6 +85,8 @@ import type {
   HookAuditRecord,
   HookAuditSummary,
   HooksView,
+  ReliabilityOverview,
+  TaskTrace,
 } from './types';
 
 const BASE = '/api';
@@ -667,4 +669,14 @@ export const api = {
       'GET',
       `/workspaces/${enc(workspaceId)}/hooks/audit${qs({ limit: limit !== undefined ? String(limit) : undefined })}`,
     ),
+
+  // ---------- 可靠性与 Trace ----------
+  /** 可靠性概览：窗口内任务结果、失败分布与运行质量汇总（只读，由持久事实推导）。 */
+  getReliabilityOverview: (limit?: number) =>
+    request<ReliabilityOverview>(
+      'GET',
+      `/reliability/overview${qs({ limit: limit !== undefined ? String(limit) : undefined })}`,
+    ),
+  /** 任务级 Trace：时间线、失败信号、计划与回执摘要、运行统计。 */
+  getTaskTrace: (taskId: string) => request<TaskTrace>('GET', `/traces/${enc(taskId)}`),
 };

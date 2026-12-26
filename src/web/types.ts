@@ -1916,3 +1916,194 @@ export interface HooksView {
   auditSummary: HookAuditSummary;
   recentAudit: HookAuditRecord[];
 }
+
+// ---------------------------------------------------------------- Trace 与可靠性（v1）
+
+export type TraceOutcome = 'delivered' | 'active' | 'paused' | 'failed' | 'idle' | 'unknown';
+
+/** 失败归因：由持久事实（任务运行、事件、等待、审批、回执）推导，不改写原始状态。 */
+export type TraceFailureKind =
+  | 'budget_exceeded'
+  | 'loop_detected'
+  | 'rate_limited'
+  | 'quota_exhausted'
+  | 'approval_denied'
+  | 'hook_blocked'
+  | 'receipt_failed'
+  | 'tests_failed'
+  | 'review_failed'
+  | 'model_error'
+  | 'tool_error'
+  | 'interrupted'
+  | 'unknown';
+
+export type TraceSpanKind =
+  | 'run'
+  | 'model'
+  | 'tool'
+  | 'command'
+  | 'test'
+  | 'wait'
+  | 'approval'
+  | 'hook'
+  | 'plan'
+  | 'step'
+  | 'review'
+  | 'milestone'
+  | 'failure'
+  | 'pause'
+  | 'event';
+
+export type TraceSpanStatus = 'ok' | 'failed' | 'waiting' | 'stopped' | 'info';
+
+export interface TraceSpan {
+  id: string;
+  kind: TraceSpanKind;
+  /** 机器可读名称：工具名、事件类型、rate_limit 等。 */
+  name: string;
+  title: string;
+  status: TraceSpanStatus;
+  startedAt: number;
+  endedAt: number | null;
+  durationMs: number | null;
+  runId: string | null;
+  detail?: string;
+}
+
+export interface TraceFailure {
+  kind: TraceFailureKind;
+  label: string;
+  message: string;
+  at: number;
+  runId: string | null;
+  source: 'run' | 'event' | 'plan' | 'receipt';
+}
+
+export interface TraceStats {
+  runs: number;
+  runsCompleted: number;
+  runsFailed: number;
+  runsStopped: number;
+  modelCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  /** cachedTokens / promptTokens；没有提示词用量时为 null。 */
+  cacheHitRate: number | null;
+  costUsd: number;
+  toolCalls: number;
+  toolFailures: number;
+  rateLimitWaits: number;
+  rateLimitWaitMs: number;
+  rateLimitRecovered: number;
+  approvals: number;
+  approvalsPending: number;
+  approvalsDenied: number;
+  receipts: number;
+  receiptFailed: number;
+  spansTotal: number;
+  spansTruncated: boolean;
+}
+
+export interface TracePlanSummary {
+  status: string;
+  summary: string;
+  pauseKind: string | null;
+  pauseReason: string | null;
+  error: string | null;
+  runCount: number;
+}
+
+export interface TraceReceiptSummary {
+  id: string;
+  status: DeliveryReceiptStatus;
+  createdAt: number;
+}
+
+export interface TaskTrace {
+  taskId: string;
+  title: string;
+  sessionId: string | null;
+  agentName: string;
+  cwd: string;
+  boardId: string;
+  taskStatus: string;
+  generatedAt: number;
+  outcome: TraceOutcome;
+  failureKind: TraceFailureKind | null;
+  failureSummary: string | null;
+  startedAt: number | null;
+  endedAt: number | null;
+  durationMs: number | null;
+  plan: TracePlanSummary | null;
+  receipt: TraceReceiptSummary | null;
+  stats: TraceStats;
+  /** 历史失败信号（时间倒序，最多 50 条）；任务已恢复时 failureKind 仍可能为 null。 */
+  failures: TraceFailure[];
+  /** 时间线（按 startedAt 升序，最多 MAX_TRACE_SPANS 条；超出时保留最近的一段）。 */
+  spans: TraceSpan[];
+}
+
+export interface ReliabilityTaskRow {
+  taskId: string;
+  title: string;
+  taskStatus: string;
+  outcome: TraceOutcome;
+  failureKind: TraceFailureKind | null;
+  runs: number;
+  runsFailed: number;
+  modelCalls: number;
+  totalTokens: number;
+  cachedTokens: number;
+  cacheHitRate: number | null;
+  costUsd: number;
+  rateLimitWaits: number;
+  rateLimitWaitMs: number;
+  pendingApprovals: number;
+  receiptStatus: DeliveryReceiptStatus | null;
+  updatedAt: number;
+}
+
+export interface TraceFailureBucket {
+  kind: TraceFailureKind;
+  label: string;
+  count: number;
+}
+
+export interface ReliabilityTotals {
+  tasks: number;
+  delivered: number;
+  failedTasks: number;
+  pausedTasks: number;
+  activeTasks: number;
+  otherTasks: number;
+  runs: number;
+  runsCompleted: number;
+  runsFailed: number;
+  runsStopped: number;
+  modelCalls: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  cacheHitRate: number | null;
+  costUsd: number;
+  toolCalls: number;
+  toolFailures: number;
+  rateLimitWaits: number;
+  rateLimitWaitMs: number;
+  rateLimitRecovered: number;
+  approvalsPending: number;
+  approvalsDenied: number;
+  receiptsVerified: number;
+  receiptsFailed: number;
+  receiptsInconclusive: number;
+}
+
+export interface ReliabilityOverview {
+  generatedAt: number;
+  limit: number;
+  totalTasks: number;
+  totals: ReliabilityTotals;
+  failureBuckets: TraceFailureBucket[];
+  tasks: ReliabilityTaskRow[];
+}
