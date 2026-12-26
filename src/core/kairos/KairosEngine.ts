@@ -14,7 +14,6 @@ import * as path from 'path';
 import { StarUpCore } from '../../index';
 import { starupDB } from '../persistence/Database';
 import { sessionPersistence } from '../persistence/SessionPersistence';
-import { selfHealing } from '../resilience/SelfHealing';
 import { logger } from '../../utils/Logger';
 import { autoDream, AutoDream } from '../memory/AutoDream';
 
@@ -50,7 +49,6 @@ export class KairosEngine {
   private isRunning: boolean = false;
   private currentTick: KairosTick | null = null;
   private sessionId: string | null = null;
-  private readonly BRIEF_MODE = true; // KAIROS 模式使用简洁输出
 
   constructor(config?: Partial<KairosConfig>) {
     this.config = {
@@ -450,156 +448,6 @@ export class KairosEngine {
 
     } catch (error) {
       starupDB.logKairos('error', 'autodream', `Memory consolidation failed: ${error}`);
-    }
-  }
-
-  /**
-   * 扫描记忆文件
-   */
-  private async scanMemories(dir: string): Promise<Array<{path: string; content: string; mtime: number}>> {
-    const memories: Array<{path: string; content: string; mtime: number}> = [];
-
-    try {
-      const scanDir = async (currentDir: string) => {
-        const entries = await fs.readdir(currentDir, { withFileTypes: true });
-        
-        for (const entry of entries) {
-          const fullPath = path.join(currentDir, entry.name);
-          
-          if (entry.isDirectory()) {
-            await scanDir(fullPath);
-          } else if (entry.name.endsWith('.md') && entry.name !== 'MEMORY.md') {
-            try {
-              const content = await fs.readFile(fullPath, 'utf-8');
-              const stats = await fs.stat(fullPath);
-              memories.push({ path: fullPath, content, mtime: stats.mtimeMs });
-            } catch {
-              // 忽略读取错误
-            }
-          }
-        }
-      };
-
-      await scanDir(dir);
-    } catch {
-      // 目录可能不存在
-    }
-
-    return memories;
-  }
-
-  /**
-   * 查找重复记忆
-   */
-  private findDuplicateMemories(
-    memories: Array<{path: string; content: string}>
-  ): Array<Array<{path: string; content: string}>> {
-    const groups: Array<Array<{path: string; content: string}>> = [];
-    const processed = new Set<string>();
-
-    for (let i = 0; i < memories.length; i++) {
-      if (processed.has(memories[i].path)) continue;
-
-      const group: Array<{path: string; content: string}> = [memories[i]];
-      processed.add(memories[i].path);
-
-      // 提取关键词（简化版本）
-      const keywords1 = this.extractKeywords(memories[i].content);
-
-      for (let j = i + 1; j < memories.length; j++) {
-        if (processed.has(memories[j].path)) continue;
-
-        const keywords2 = this.extractKeywords(memories[j].content);
-        const similarity = this.calculateSimilarity(keywords1, keywords2);
-
-        if (similarity > 0.7) { // 70% 相似度阈值
-          group.push(memories[j]);
-          processed.add(memories[j].path);
-        }
-      }
-
-      if (group.length > 1) {
-        groups.push(group);
-      }
-    }
-
-    return groups;
-  }
-
-  /**
-   * 提取关键词
-   */
-  private extractKeywords(content: string): Set<string> {
-    const words = content
-      .toLowerCase()
-      .replace(/[^\u4e00-\u9fa5a-z0-9\s]/g, ' ')
-      .split(/\s+/)
-      .filter(w => w.length > 2);
-    
-    return new Set(words);
-  }
-
-  /**
-   * 计算相似度
-   */
-  private calculateSimilarity(set1: Set<string>, set2: Set<string>): number {
-    const intersection = new Set([...set1].filter(x => set2.has(x)));
-    const union = new Set([...set1, ...set2]);
-    return intersection.size / union.size;
-  }
-
-  /**
-   * 合并记忆
-   */
-  private async mergeMemories(group: Array<{path: string; content: string}>): Promise<void> {
-    // 简化版本：保留最新的，删除其他的
-    const sorted = [...group].sort((a, b) => {
-      // 从内容中提取时间
-      const timeA = this.extractTime(a.content);
-      const timeB = this.extractTime(b.content);
-      return timeB - timeA;
-    });
-
-    // 删除旧的
-    for (let i = 1; i < sorted.length; i++) {
-      try {
-        await fs.unlink(sorted[i].path);
-        starupDB.logKairos('debug', 'autodream', `Removed duplicate memory: ${sorted[i].path}`);
-      } catch {
-        // 忽略删除错误
-      }
-    }
-  }
-
-  /**
-   * 从内容提取时间
-   */
-  private extractTime(content: string): number {
-    const match = content.match(/updated:\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/);
-    if (match) {
-      return new Date(match[1]).getTime();
-    }
-    return 0;
-  }
-
-  /**
-   * 清理过期记忆
-   */
-  private async cleanupOldMemories(
-    memories: Array<{path: string; content: string; mtime: number}>
-  ): Promise<void> {
-    const cutoff = Date.now() - (90 * 24 * 60 * 60 * 1000); // 90 天
-
-    for (const memory of memories) {
-      if (memory.mtime < cutoff) {
-        // 归档到冷存储（简化版本：删除）
-        try {
-          // await fs.unlink(memory.path);
-          starupDB.logKairos('debug', 'autodream', `Archived old memory: ${memory.path}`);
-        } catch {
-          // 忽略错误
-        }
-      }
     }
   }
 

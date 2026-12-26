@@ -428,19 +428,6 @@ export class WebContextService {
     return { compacted: true, record, view: viewAfter };
   }
 
-  /** 若达到阈值且开启自动压缩则压缩；失败不抛出，返回原因。 */
-  async maybeCompact(
-    sessionId: string,
-    summarize: SummarizeFn,
-    opts: { overhead?: ContextOverhead; info?: ModelContextInfo; signal?: AbortSignal } = {}
-  ): Promise<CompactionOutcome & { attempted: boolean }> {
-    const before = this.build(sessionId, opts).view;
-    if (!before.autoCompact) return { compacted: false, attempted: false, view: before };
-    if (before.estimatedTokens < before.threshold) return { compacted: false, attempted: false, view: before };
-    const res = await this.compact(sessionId, summarize, { ...opts, mode: 'auto' });
-    return { ...res, attempted: true };
-  }
-
   /** 清空会话摘要（原始消息仍在，仅恢复完整上下文）。 */
   reset(sessionId: string): void {
     this.store.deleteSessionContext(sessionId);

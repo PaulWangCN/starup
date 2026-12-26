@@ -372,14 +372,6 @@ export class LoopDetector {
   }
 
   /**
-   * 检查是否应该强制中断
-   */
-  shouldForceBreak(): boolean {
-    const result = this.detectLoop();
-    return result.shouldForceBreak;
-  }
-
-  /**
    * 获取检测统计
    */
   getStats(): {

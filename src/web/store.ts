@@ -249,6 +249,8 @@ export class WebStore {
   private stmtCache = new Map<string, SqliteStatement>();
   private static readonly STMT_CACHE_LIMIT = 512;
   private readonly secretBox: SecretBox;
+  private modelCacheVersion = -1;
+  private modelCache = new Map<string, unknown>();
 
   constructor(dataDir: string, options: WebStoreOptions = {}) {
     this.dataDir = path.resolve(dataDir);
@@ -281,6 +283,28 @@ export class WebStore {
       // ignore
     }
     this.stmtCache.clear();
+    this.modelCache.clear();
+  }
+
+  /** 当前连接的写入版本；任何成功的写入都会递增，用于让派生只读视图精确失效。 */
+  get readVersion(): number {
+    return this.db.version;
+  }
+
+  /**
+   * 请求内/跨请求共享的派生读缓存：按写版本整体失效，不引入过期窗口。
+   * 只允许缓存完全由数据库内容推导出的只读结果；依赖文件系统、git 实时状态或进程内运行态的数据不要放进来。
+   */
+  readThrough<T>(key: string, build: () => T): T {
+    const version = this.db.version;
+    if (version !== this.modelCacheVersion) {
+      this.modelCache.clear();
+      this.modelCacheVersion = version;
+    }
+    if (this.modelCache.has(key)) return this.modelCache.get(key) as T;
+    const value = build();
+    this.modelCache.set(key, value);
+    return value;
   }
 
   /**
@@ -1879,10 +1903,6 @@ export class WebStore {
     this.stmt('UPDATE worktrees SET removed_at = ? WHERE id = ?').run(removedAt, id);
   }
 
-  setWorktreeSession(id: string, sessionId: string): void {
-    this.stmt('UPDATE worktrees SET session_id = ? WHERE id = ?').run(sessionId, id);
-  }
-
   // ------------------------------------------------------------------ boards
   private boardRow(row: any, context?: { defaultBoardId: string | null; taskCounts: Map<string, number> }): Board {
     const stages = parseJson<BoardStage[]>(row.stages, []);
@@ -1956,10 +1976,6 @@ export class WebStore {
         builtin: b.builtin ? 1 : 0,
         coordinatorAgentId: b.coordinatorAgentId ?? null,
       });
-  }
-
-  deleteBoard(id: string): void {
-    this.stmt('DELETE FROM boards WHERE id = ?').run(id);
   }
 
   countTasksByBoard(boardId: string): number {
@@ -2211,12 +2227,6 @@ export class WebStore {
     return row ? this.attachmentRow(row) : null;
   }
 
-  listAttachmentsBySession(sessionId: string): StoredAttachment[] {
-    const rows = this.stmt('SELECT * FROM message_attachments WHERE session_id = ? ORDER BY created_at ASC, id ASC')
-      .all(sessionId) as any[];
-    return rows.map((r) => this.attachmentRow(r));
-  }
-
   listUnboundAttachmentsBefore(cutoff: number): StoredAttachment[] {
     const rows = this.stmt('SELECT * FROM message_attachments WHERE message_id IS NULL AND created_at < ? ORDER BY created_at ASC')
       .all(cutoff) as any[];
@@ -2328,19 +2338,7 @@ export class WebStore {
       this.stmt('DELETE FROM plan_steps WHERE task_id = ?').run(taskId);
       this.stmt('DELETE FROM task_plans WHERE task_id = ?').run(taskId);
     });
-    tx();
-  }
-
-  /** 删除任务时清理其编排数据（看板任务会话本身由 deleteSession 处理）。 */
-  deleteTaskWorkflow(taskId: string): void {
-    const tx = this.db.transaction(() => {
-      this.stmt('DELETE FROM plan_steps WHERE task_id = ?').run(taskId);
-      this.stmt('DELETE FROM task_plans WHERE task_id = ?').run(taskId);
-      this.stmt('DELETE FROM task_runs WHERE task_id = ?').run(taskId);
-      this.stmt('DELETE FROM task_artifacts WHERE task_id = ?').run(taskId);
-      this.stmt('DELETE FROM task_checkpoints WHERE task_id = ?').run(taskId);
-    });
-    tx();
+  tx();
   }
 
   updateTask(
@@ -2463,20 +2461,6 @@ export class WebStore {
       });
   }
 
-  updateTaskPlan(taskId: string, patch: Partial<TaskPlan>): TaskPlan | null {
-    const current = this.getTaskPlan(taskId);
-    if (!current) return null;
-    const next: TaskPlan = { ...current, ...patch, taskId: current.taskId, updatedAt: Date.now() };
-    this.upsertTaskPlan(next);
-    return this.getTaskPlan(taskId);
-  }
-
-  incrementPlanRunCount(taskId: string): number {
-    this.stmt('UPDATE task_plans SET run_count = run_count + 1, updated_at = ? WHERE task_id = ?')
-      .run(Date.now(), taskId);
-    return this.getTaskPlan(taskId)?.runCount ?? 0;
-  }
-
   private planStepRow(row: any): PlanStep {
     return {
       id: row.id,
@@ -2503,11 +2487,6 @@ export class WebStore {
 
   listPlanSteps(taskId: string): PlanStep[] {
     const rows = this.stmt('SELECT * FROM plan_steps WHERE task_id = ? ORDER BY seq ASC').all(taskId) as any[];
-    return rows.map((r) => this.planStepRow(r));
-  }
-
-  listAllPlanSteps(): PlanStep[] {
-    const rows = this.stmt('SELECT * FROM plan_steps ORDER BY task_id ASC, seq ASC').all() as any[];
     return rows.map((r) => this.planStepRow(r));
   }
 
@@ -2750,11 +2729,6 @@ export class WebStore {
     };
   }
 
-  countTaskEvents(taskId: string): number {
-    const row = this.stmt('SELECT COUNT(*) AS c FROM task_events WHERE task_id = ?').get(taskId) as { c: number };
-    return row.c;
-  }
-
   /** 每任务人工介入次数与计划编辑标记（一次聚合查询，产品度量不再逐任务扫事件/投影）。 */
   getTaskEventEngagementStats(): Map<string, { human: number; edited: boolean }> {
     const rows = this.stmt(
@@ -2798,16 +2772,6 @@ export class WebStore {
     }
     rows.sort((a, b) => Number(b.started_at) - Number(a.started_at) || Number(b.event_rowid) - Number(a.event_rowid));
     return rows.slice(0, limit).map((r) => ({ ...this.taskEventRow(r), taskTitle: r.task_title ?? '' }));
-  }
-
-  countEventsByTask(types: string[]): Record<string, number> {
-    if (types.length === 0) return {};
-    const marks = types.map(() => '?').join(', ');
-    const rows = this.stmt(`SELECT task_id, COUNT(*) AS c FROM task_events WHERE type IN (${marks}) GROUP BY task_id`)
-      .all(...types) as Array<{ task_id: string; c: number }>;
-    const out: Record<string, number> = {};
-    for (const r of rows) out[r.task_id] = Number(r.c);
-    return out;
   }
 
   insertTaskEvent(event: Omit<TaskEvent, 'seq'> & { seq?: number }): TaskEvent {
@@ -2863,10 +2827,6 @@ export class WebStore {
     const rows = this.stmt('SELECT * FROM plan_revisions WHERE task_id = ? ORDER BY created_at ASC, rowid ASC')
       .all(taskId) as any[];
     return rows.map((r) => this.planRevisionRow(r));
-  }
-
-  deletePlanRevisions(taskId: string): void {
-    this.stmt('DELETE FROM plan_revisions WHERE task_id = ?').run(taskId);
   }
 
   // ------------------------------------------------------------------ 2.1 追加指令（任务运行中的用户纠偏）
@@ -3633,16 +3593,6 @@ export class WebStore {
     };
   }
 
-  listAcceptanceReports(taskId: string): Array<{ id: string; token: string; title: string; createdAt: number }> {
-    const rows = this.stmt('SELECT id, token, title, created_at FROM acceptance_reports WHERE task_id = ? ORDER BY created_at DESC')
-      .all(taskId) as any[];
-    return rows.map((r) => ({ id: r.id, token: r.token, title: r.title, createdAt: r.created_at }));
-  }
-
-  deleteAcceptanceReports(taskId: string): void {
-    this.stmt('DELETE FROM acceptance_reports WHERE task_id = ?').run(taskId);
-  }
-
   // ------------------------------------------------------------------ 交付回执（Delivery Receipt）
   private deliveryReceiptRow(row: any): DeliveryReceipt {
     const parseJson = <T>(raw: unknown, fallback: T): T => {
@@ -4179,11 +4129,6 @@ export class WebStore {
     return row ?? null;
   }
 
-  getLatestEvolutionVersion(): EvolutionVersionRow | null {
-    const row = this.stmt('SELECT * FROM evolution_versions ORDER BY version DESC LIMIT 1').get() as EvolutionVersionRow | undefined;
-    return row ?? null;
-  }
-
   insertEvolutionVersion(row: EvolutionVersionRow): void {
     this.stmt(
       `INSERT INTO evolution_versions
@@ -4296,14 +4241,6 @@ export class WebStore {
   /** 任务的全部等待区间（含未收口的，end 用 now 兜底），用于扣除预算里的执行时长。 */
   listRateLimitWaitsForTask(taskId: string): RateLimitWaitRow[] {
     return this.stmt('SELECT * FROM rate_limit_waits WHERE task_id = ? ORDER BY started_at ASC').all(taskId) as RateLimitWaitRow[];
-  }
-
-  /** 统计任务的限流等待总时长（毫秒，未收口的按 now 计）。 */
-  sumRateLimitWaitMsForTask(taskId: string, now: number = Date.now()): number {
-    const row = this.stmt(
-      'SELECT COALESCE(SUM(MAX(0, COALESCE(ended_at, ?) - started_at)), 0) AS total FROM rate_limit_waits WHERE task_id = ?'
-    ).get(now, taskId) as { total: number } | undefined;
-    return Math.max(0, Number(row?.total) || 0);
   }
 
   // ------------------------------------------------------------------ 回归评测与升级回归门（v1）

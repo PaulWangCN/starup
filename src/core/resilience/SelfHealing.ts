@@ -3,8 +3,6 @@
  * 实现看门狗监控、崩溃检测和自动恢复
  */
 
-import { spawn, ChildProcess } from 'child_process';
-import * as path from 'path';
 import { starupDB } from '../persistence/Database';
 import { sessionPersistence } from '../persistence/SessionPersistence';
 import { logger } from '../../utils/Logger';
@@ -24,17 +22,11 @@ export interface RecoveryAction {
 }
 
 export class SelfHealingSystem {
-  private watchdogTimer: NodeJS.Timeout | null = null;
   private healthCheckTimer: NodeJS.Timeout | null = null;
   private heartbeatTimestamp: number = Date.now();
   private readonly HEARTBEAT_TIMEOUT = 60000; // 60 秒心跳超时
   private readonly HEALTH_CHECK_INTERVAL = 30000; // 30 秒健康检查
-  private readonly MAX_RESTART_ATTEMPTS = 3;
-  private restartAttempts: number = 0;
-  private lastRestartTime: number = 0;
-  private childProcess: ChildProcess | null = null;
   private onRecoveryCallback?: (action: RecoveryAction) => void;
-  private isRunning: boolean = false;
 
   /**
    * 初始化自我恢复系统
@@ -46,7 +38,6 @@ export class SelfHealingSystem {
     await this.checkForRecovery();
     
     this.startHealthMonitoring();
-    this.isRunning = true;
     
     logger.info('SelfHealing', 'Self-healing system initialized');
   }
@@ -56,18 +47,6 @@ export class SelfHealingSystem {
    */
   onRecovery(callback: (action: RecoveryAction) => void): void {
     this.onRecoveryCallback = callback;
-  }
-
-  /**
-   * 发送心跳（由主进程定期调用）
-   */
-  heartbeat(): void {
-    this.heartbeatTimestamp = Date.now();
-    
-    // 记录系统状态
-    starupDB.setSystemState('last_heartbeat', this.heartbeatTimestamp.toString());
-    starupDB.setSystemState('memory_usage', JSON.stringify(process.memoryUsage()));
-    starupDB.setSystemState('pid', process.pid.toString());
   }
 
   /**
@@ -214,138 +193,14 @@ export class SelfHealingSystem {
   }
 
   /**
-   * 优雅重启
-   */
-  async gracefulRestart(reason: string): Promise<void> {
-    logger.info('SelfHealing', `Graceful restart initiated: ${reason}`);
-    
-    // 检查重启频率
-    const now = Date.now();
-    if (now - this.lastRestartTime < 60000) {
-      this.restartAttempts++;
-    } else {
-      this.restartAttempts = 1;
-    }
-    this.lastRestartTime = now;
-
-    if (this.restartAttempts > this.MAX_RESTART_ATTEMPTS) {
-      logger.error('SelfHealing', 'Max restart attempts reached, giving up');
-      const action: RecoveryAction = {
-        type: 'notify',
-        reason: 'Max restart attempts reached',
-      };
-      this.onRecoveryCallback?.(action);
-      return;
-    }
-
-    // 保存所有状态
-    await sessionPersistence.shutdown();
-
-    // 通知恢复
-    const action: RecoveryAction = {
-      type: 'restart_process',
-      reason,
-    };
-    this.onRecoveryCallback?.(action);
-
-    // 实际重启逻辑由调用者处理
-    logger.info('SelfHealing', 'State saved, ready for restart');
-  }
-
-  /**
-   * 紧急恢复（严重错误时）
-   */
-  async emergencyRecovery(): Promise<void> {
-    logger.error('SelfHealing', 'Emergency recovery initiated');
-
-    try {
-      // 尝试保存所有会话
-      await sessionPersistence.shutdown();
-    } catch (error) {
-      logger.error('SelfHealing', `Failed to save state during emergency: ${error}`);
-    }
-
-    // 清空可能导致问题的状态
-    starupDB.setSystemState('emergency_recovery', Date.now().toString());
-
-    const action: RecoveryAction = {
-      type: 'clear_state',
-      reason: 'Emergency recovery - clearing problematic state',
-    };
-    this.onRecoveryCallback?.(action);
-  }
-
-  /**
-   * 启动守护进程模式（作为独立进程监控主进程）
-   */
-  startDaemonMode(scriptPath: string): void {
-    if (this.childProcess) {
-      logger.warn('SelfHealing', 'Daemon already running');
-      return;
-    }
-
-    const startChild = () => {
-      logger.info('SelfHealing', `Starting daemon child process: ${scriptPath}`);
-
-      this.childProcess = spawn('node', [scriptPath], {
-        stdio: 'inherit',
-        env: { ...process.env, STARUP_DAEMON_MODE: 'true' },
-      });
-
-      this.childProcess.on('exit', (code) => {
-        logger.warn('SelfHealing', `Child process exited with code ${code}`);
-        this.childProcess = null;
-
-        if (code !== 0 && this.isRunning) {
-          // 非正常退出，尝试重启
-          const delay = Math.min(1000 * Math.pow(2, this.restartAttempts), 30000);
-          logger.info('SelfHealing', `Restarting in ${delay}ms...`);
-          
-          setTimeout(() => {
-            if (this.isRunning) {
-              startChild();
-            }
-          }, delay);
-        }
-      });
-
-      this.childProcess.on('error', (error) => {
-        logger.error('SelfHealing', `Child process error: ${error}`);
-      });
-    };
-
-    startChild();
-  }
-
-  /**
-   * 停止守护进程
-   */
-  stopDaemon(): void {
-    this.isRunning = false;
-    
-    if (this.childProcess) {
-      this.childProcess.kill('SIGTERM');
-      this.childProcess = null;
-    }
-  }
-
-  /**
    * 关闭自我恢复系统
    */
   async shutdown(): Promise<void> {
-    this.isRunning = false;
-    
     if (this.healthCheckTimer) {
       clearInterval(this.healthCheckTimer);
       this.healthCheckTimer = null;
     }
 
-    if (this.watchdogTimer) {
-      clearInterval(this.watchdogTimer);
-      this.watchdogTimer = null;
-    }
-
-    this.stopDaemon();
     await sessionPersistence.shutdown();
 
     logger.info('SelfHealing', 'Self-healing system shutdown complete');

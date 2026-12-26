@@ -46,13 +46,6 @@ export class TaskScheduler {
     logger.debug('TaskScheduler', `Initialized with ${this.tasks.size} tasks`);
   }
 
-  async shutdown(): Promise<void> {
-    for (const job of this.jobs.values()) {
-      job.stop();
-    }
-    this.jobs.clear();
-  }
-
   /**
    * 创建定时任务
    */

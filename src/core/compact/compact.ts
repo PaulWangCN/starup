@@ -16,7 +16,6 @@ import {
 } from './prompt';
 import { calculateMessagesToKeepIndex } from './autoCompact';
 
-const MAX_OUTPUT_TOKENS_FOR_SUMMARY = 8_000;
 const MAX_PTL_RETRIES = 1;
 
 /**

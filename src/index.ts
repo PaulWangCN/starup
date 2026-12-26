@@ -21,10 +21,8 @@ import { skillRegistry } from './core/skills/SkillRegistry';
 import { LLMService } from './core/llm/LLMService';
 import { TaskScheduler, taskScheduler } from './core/scheduler/TaskScheduler';
 import { sessionSnapshotManager } from './core/session/SessionSnapshot';
-import { sessionPersistence } from './core/persistence/SessionPersistence';
 import { selfHealing } from './core/resilience/SelfHealing';
 import { LoopDetector, loopDetector } from './core/resilience/LoopDetector';
-import { kairosEngine, KairosEngine } from './core/kairos/KairosEngine';
 import { DynamicAgentOrchestrator } from './core/agentic/DynamicAgentOrchestrator';
 import {
   applyMicroCompact,
@@ -56,7 +54,6 @@ export class StarUpCore {
   skillRegistry: typeof skillRegistry;
   llmService: LLMService | null = null;
   scheduler: TaskScheduler;
-  kairosEngine: KairosEngine;
   agentOrchestrator: DynamicAgentOrchestrator | null = null;
   projectUnderstanding: import('./core/project/AdvancedProjectUnderstanding').AdvancedProjectUnderstanding | null = null;
   conversationObservers: Map<string, ConversationObserver> = new Map(); // 每个会话一个观察器
@@ -73,7 +70,6 @@ export class StarUpCore {
     this.toolRegistry = toolRegistry;
     this.skillRegistry = skillRegistry;
     this.scheduler = taskScheduler;
-    this.kairosEngine = kairosEngine;
 
     // 模型配置的唯一事实来源是 SQLite（Web 控制台「模型」页维护的默认配置与默认模型）；
     // CLI 与 Web 共享同一份配置，不再从环境变量/.env 读取模型与密钥。
@@ -254,13 +250,6 @@ export class StarUpCore {
    */
   setSystemPrompt(prompt: string): void {
     this.systemPrompt = prompt;
-  }
-
-  /**
-   * 获取系统提示词
-   */
-  getSystemPrompt(): string | null {
-    return this.systemPrompt;
   }
 
   /**
@@ -722,51 +711,6 @@ export class StarUpCore {
     return '未知系统命令。';
   }
 
-  async shutdown(): Promise<void> {
-    logger.info('StarUpCore', 'Shutting down...');
-    
-    // 关闭数据库
-    starupDB.close();
-    
-    // 停止 KAIROS 引擎
-    await this.kairosEngine.stop();
-    
-    // 停止自我恢复系统
-    if (this.selfHealingEnabled) {
-      await selfHealing.shutdown();
-    }
-    
-    // 停止 AutoDream
-    await autoDream.stop();
-    logger.info('StarUpCore', 'AutoDream stopped');
-    
-    // 清理对话观察器
-    this.conversationObservers.clear();
-    
-    // 清理循环检测器
-    this.loopDetectors.clear();
-    
-    await this.scheduler.shutdown();
-    this.skillRegistry.stopAutoScan();
-    logger.info('StarUpCore', 'Shutdown complete');
-  }
-
-  /**
-   * 启动 KAIROS 始终在线模式
-   */
-  async startKairosMode(): Promise<void> {
-    await this.kairosEngine.start(this);
-    logger.info('StarUpCore', 'KAIROS mode started');
-  }
-
-  /**
-   * 停止 KAIROS 模式
-   */
-  async stopKairosMode(): Promise<void> {
-    await this.kairosEngine.stop();
-    logger.info('StarUpCore', 'KAIROS mode stopped');
-  }
-
   /**
    * 观察对话并记录到 AutoDream
    */
@@ -869,23 +813,6 @@ export class StarUpCore {
   }
 
   /**
-   * 注册会话进行持久化
-   */
-  registerSession(sessionId: string): void {
-    const session = this.sessionManager.getSession(sessionId);
-    if (session) {
-      sessionPersistence.registerSession(session);
-    }
-  }
-
-  /**
-   * 取消注册会话
-   */
-  unregisterSession(sessionId: string): void {
-    sessionPersistence.unregisterSession(sessionId);
-  }
-
-  /**
    * 检测文本是否可能截断
    */
   private seemsTruncated(content: string): boolean {
@@ -899,7 +826,3 @@ export class StarUpCore {
 }
 
 export default StarUpCore;
-
-// 版本信息
-export const VERSION = '2.0.0';
-export const CODENAME = 'Nightingale';

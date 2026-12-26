@@ -1,6 +1,6 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { MemoryEntry, MemoryType, MemoryFrontmatter, ParsedMemory, RelevantMemory } from '../../types';
+import { MemoryType, MemoryFrontmatter, ParsedMemory, RelevantMemory } from '../../types';
 import { LLMService } from '../llm/LLMService';
 import { logger } from '../../utils/Logger';
 import { AutoDream, Fact } from './AutoDream';
@@ -22,16 +22,10 @@ import { AutoDream, Fact } from './AutoDream';
  */
 export class MemoryManager {
   private memoryDir: string;
-  private sessionDir: string;
-  private logsDir: string;
   private longTermIndex: string = 'MEMORY.md';
   private llmService?: LLMService;
   private autoDream?: AutoDream;
 
-  // 索引限制
-  private readonly MAX_ENTRYPOINT_LINES = 200;
-  private readonly MAX_ENTRYPOINT_BYTES = 25000;
-  
   // 召回限制
   private readonly MAX_RELEVANT_MEMORIES = 5;
   private readonly MAX_RELEVANT_FACTS = 3;
@@ -39,15 +33,9 @@ export class MemoryManager {
   private readonly FRESHNESS_WARNING_DAYS = 1;
   private readonly MAX_MEMORY_AGE_DAYS = 90;
 
-  // Session Memory 限制
-  private readonly MAX_SECTION_LENGTH = 2000;
-  private readonly MAX_TOTAL_SESSION_MEMORY_TOKENS = 12000;
-
   constructor(llmService?: LLMService, autoDream?: AutoDream) {
     const baseDir = path.join(process.cwd(), '.starup');
     this.memoryDir = path.join(baseDir, 'memory');
-    this.sessionDir = path.join(baseDir, 'session');
-    this.logsDir = path.join(baseDir, 'logs');
     this.llmService = llmService;
     this.autoDream = autoDream;
     this.ensureDirectories();
@@ -73,8 +61,6 @@ export class MemoryManager {
   async ensureDirectories(): Promise<void> {
     const dirs = [
       this.memoryDir,
-      this.sessionDir,
-      this.logsDir,
       path.join(this.memoryDir, 'user'),
       path.join(this.memoryDir, 'feedback'),
       path.join(this.memoryDir, 'project'),
@@ -93,21 +79,6 @@ export class MemoryManager {
   }
 
   // ==================== AutoDream 集成 ====================
-
-  /**
-   * 查询 AutoDream Facts
-   */
-  queryAutoDreamFacts(query: string, limit: number = 3): Array<{content: string; confidence: number}> {
-    if (!this.autoDream) {
-      return [];
-    }
-    
-    const facts = this.autoDream.queryFacts(query, limit);
-    return facts.map(f => ({
-      content: f.content,
-      confidence: f.confidence
-    }));
-  }
 
   /**
    * 将高置信度 facts 导出到 Markdown 文件
@@ -175,39 +146,6 @@ export class MemoryManager {
   }
 
   /**
-   * 从观察自动创建记忆文件
-   * 当 AutoDream 整合出高置信度事实时，可自动写入记忆文件
-   */
-  async autoCreateMemoryFromFact(fact: Fact, type: MemoryType = 'project'): Promise<void> {
-    const filename = `autodream_${fact.id}.md`;
-    const name = fact.content.substring(0, 30) + (fact.content.length > 30 ? '...' : '');
-    
-    const frontmatter: MemoryFrontmatter = {
-      name,
-      description: `AutoDream 自动生成 (置信度: ${(fact.confidence * 100).toFixed(0)}%)`,
-      type,
-      tags: ['autodream', 'auto-generated']
-    };
-
-    const content = `
-${fact.content}
-
----
-
-**来源**: AutoDream 记忆整合
-**置信度**: ${(fact.confidence * 100).toFixed(1)}%
-**观察来源**: ${fact.sources.join(', ')}
-**生成时间**: ${new Date(fact.createdAt).toISOString()}
-
-> 此记忆由系统自动生成，基于多次观察整合。
-> 如需修改，请直接编辑此文件。
-`;
-
-    await this.writeMemoryFile(filename, frontmatter, content, type);
-    logger.info('MemoryManager', `Auto-created memory file from fact: ${filename}`);
-  }
-
-  /**
    * 定期维护：导出 facts、清理旧记忆
    */
   async performMaintenance(): Promise<{
@@ -241,103 +179,6 @@ ${fact.content}
     );
     
     return result;
-  }
-
-  // ==================== Session Memory (L1) ====================
-
-  /**
-   * 获取 Session Memory 路径
-   */
-  getSessionMemoryPath(): string {
-    return path.join(this.sessionDir, 'memory.md');
-  }
-
-  /**
-   * 读取 Session Memory
-   */
-  async readSessionMemory(): Promise<string> {
-    try {
-      return await fs.readFile(this.getSessionMemoryPath(), 'utf-8');
-    } catch (error) {
-      // 返回模板
-      return this.getSessionMemoryTemplate();
-    }
-  }
-
-  /**
-   * 写入 Session Memory
-   */
-  async writeSessionMemory(content: string): Promise<void> {
-    await fs.writeFile(this.getSessionMemoryPath(), content, 'utf-8');
-  }
-
-  /**
-   * Session Memory 模板（10个固定章节）
-   */
-  getSessionMemoryTemplate(): string {
-    return `# Session Memory
-
-## 会话标题
-_本会话主题的简要描述_
-
-## 当前状态
-_工作当前进展状态_
-
-## 任务规格
-_当前任务需求的详细描述_
-
-## 文件与函数
-_正在处理的关键文件和函数_
-
-## 工作流程
-_正在遵循的步骤或流程_
-
-## 错误与修正
-_遇到的错误及解决方式_
-
-## 代码库与系统文档
-_重要的代码模式、约定和系统行为_
-
-## 学习收获
-_本会话中获得的见解_
-
-## 关键成果
-_重要输出、指标或成就_
-
-## 工作日志
-_按时间顺序记录的操作_
-`;
-  }
-
-  // ==================== 日志文件 ====================
-
-  /**
-   * 获取日志文件路径（按日期组织：logs/YYYY/MM/YYYY-MM-DD.md）
-   */
-  getLogPath(date?: Date): string {
-    const d = date || new Date();
-    const year = d.getFullYear().toString();
-    const month = (d.getMonth() + 1).toString().padStart(2, '0');
-    const day = d.getDate().toString().padStart(2, '0');
-    
-    return path.join(this.logsDir, year, month, `${year}-${month}-${day}.md`);
-  }
-
-  /**
-   * 追加日志条目
-   */
-  async appendLog(entry: string, date?: Date): Promise<void> {
-    const logPath = this.getLogPath(date);
-    const logDir = path.dirname(logPath);
-    
-    try {
-      await fs.mkdir(logDir, { recursive: true });
-      const timestamp = new Date().toISOString();
-      const content = `\n## ${timestamp}\n${entry}\n`;
-      await fs.appendFile(logPath, content, 'utf-8');
-    } catch (error) {
-      logger.error('MemoryManager', `Failed to append log: ${error}`);
-    }
   }
 
   // ==================== Frontmatter 解析 ====================
@@ -381,24 +222,6 @@ _按时间顺序记录的操作_
     };
   }
 
-  generateFrontmatter(frontmatter: MemoryFrontmatter): string {
-    const lines = ['---'];
-    lines.push(`name: ${frontmatter.name}`);
-    lines.push(`description: ${frontmatter.description}`);
-    lines.push(`type: ${frontmatter.type}`);
-    
-    const now = new Date().toISOString();
-    lines.push(`created: ${frontmatter.created || now}`);
-    lines.push(`updated: ${now}`);
-    
-    if (frontmatter.tags && frontmatter.tags.length > 0) {
-      lines.push(`tags: [${frontmatter.tags.join(', ')}]`);
-    }
-    
-    lines.push('---\n');
-    return lines.join('\n');
-  }
-
   // ==================== 持久记忆读写（L2） ====================
 
   async readMemoryFile(filePath: string): Promise<ParsedMemory | null> {
@@ -434,88 +257,10 @@ _按时间顺序记录的操作_
     }
   }
 
-  async writeMemoryFile(
-    filename: string,
-    frontmatter: MemoryFrontmatter,
-    content: string,
-    type?: MemoryType
-  ): Promise<void> {
-    const dir = type ? path.join(this.memoryDir, type) : this.memoryDir;
-    await fs.mkdir(dir, { recursive: true });
-
-    const filePath = path.join(dir, filename);
-    const fullContent = this.generateFrontmatter(frontmatter) + content;
-    
-    await fs.writeFile(filePath, fullContent, 'utf-8');
-    await this.updateMemoryIndex(frontmatter, filename, type);
-  }
-
-  async deleteMemoryFile(filename: string, type?: MemoryType): Promise<void> {
-    const dir = type ? path.join(this.memoryDir, type) : this.memoryDir;
-    const filePath = path.join(dir, filename);
-    
-    try {
-      await fs.unlink(filePath);
-      await this.removeFromIndex(filename, type);
-    } catch (error) {
-      logger.error('MemoryManager', `Failed to delete memory file: ${error}`);
-    }
-  }
-
   // ==================== 索引管理 ====================
 
   getIndexPath(): string {
     return path.join(this.memoryDir, this.longTermIndex);
-  }
-
-  private async updateMemoryIndex(
-    frontmatter: MemoryFrontmatter,
-    filename: string,
-    type?: MemoryType
-  ): Promise<void> {
-    const indexPath = this.getIndexPath();
-    let indexContent = '';
-    
-    try {
-      indexContent = await fs.readFile(indexPath, 'utf-8');
-    } catch {
-      indexContent = '# 记忆索引\n\n本文件索引所有持久化记忆。\n';
-      for (const t of ['user', 'feedback', 'project', 'reference']) {
-        indexContent += `\n## ${t}\n`;
-      }
-    }
-
-    const relativePath = type ? `${type}/${filename}` : filename;
-    const entryPattern = new RegExp(`- \\[[^\\]]+\\]\\(${relativePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`);
-    
-    const truncatedDesc = frontmatter.description.length > 150 
-      ? frontmatter.description.substring(0, 147) + '...'
-      : frontmatter.description;
-    
-    const newEntry = `- [${frontmatter.name}](${relativePath}) — ${truncatedDesc}`;
-
-    if (entryPattern.test(indexContent)) {
-      const lines = indexContent.split('\n');
-      const newLines = lines.map(line => {
-        if (entryPattern.test(line)) {
-          return newEntry;
-        }
-        return line;
-      });
-      indexContent = newLines.join('\n');
-    } else {
-      const typeSection = type || 'reference';
-      const sectionPattern = new RegExp(`(## ${typeSection}\\n)`);
-      
-      if (sectionPattern.test(indexContent)) {
-        indexContent = indexContent.replace(sectionPattern, `$1${newEntry}\n`);
-      } else {
-        indexContent += `\n## ${typeSection}\n${newEntry}\n`;
-      }
-    }
-
-    indexContent = this.enforceIndexLimits(indexContent);
-    await fs.writeFile(indexPath, indexContent, 'utf-8');
   }
 
   private async removeFromIndex(filename: string, type?: MemoryType): Promise<void> {
@@ -530,45 +275,6 @@ _按时间顺序记录的操作_
       await fs.writeFile(indexPath, indexContent, 'utf-8');
     } catch (error) {
       logger.error('MemoryManager', `Failed to remove from index: ${error}`);
-    }
-  }
-
-  private enforceIndexLimits(content: string): string {
-    const buffer = Buffer.from(content, 'utf-8');
-    
-    if (buffer.length > this.MAX_ENTRYPOINT_BYTES) {
-      const lines = content.split('\n');
-      let currentBytes = 0;
-      const truncatedLines: string[] = [];
-      
-      for (const line of lines) {
-        const lineBytes = Buffer.byteLength(line + '\n', 'utf-8');
-        if (currentBytes + lineBytes > this.MAX_ENTRYPOINT_BYTES - 200) {
-          break;
-        }
-        truncatedLines.push(line);
-        currentBytes += lineBytes;
-      }
-      
-      content = truncatedLines.join('\n');
-      content += '\n\n> ⚠️ **索引已截断**：已达最大大小限制，部分旧条目未显示。\n';
-    }
-    
-    const lines = content.split('\n');
-    if (lines.length > this.MAX_ENTRYPOINT_LINES) {
-      const truncated = lines.slice(0, this.MAX_ENTRYPOINT_LINES - 3);
-      content = truncated.join('\n');
-      content += '\n\n> ⚠️ **索引已截断**：已达最大行数限制，部分旧条目未显示。\n';
-    }
-    
-    return content;
-  }
-
-  async readIndex(): Promise<string> {
-    try {
-      return await fs.readFile(this.getIndexPath(), 'utf-8');
-    } catch (error) {
-      return '# 记忆索引\n\n暂无记忆条目。\n';
     }
   }
 

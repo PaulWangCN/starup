@@ -1,6 +1,6 @@
 # StarUp 新定位与改进提案：把「可信交付」做成底座
 
-> 日期：2026-12-26 ｜ 初版代码基线：`master@42c4c8c`（v26.12.1 后）｜ 性质：产品/技术提案；各阶段落地状态见 [§7 当前落地状态](#当前落地状态截至阶段八)；设计原则与取舍保持不变
+> 日期：2026-12-26 ｜ 初版代码基线：`master@42c4c8c`（v26.12.1 后）｜ 性质：产品/技术提案；各阶段落地状态见 [§7 当前落地状态](#当前落地状态截至阶段九)；设计原则与取舍保持不变
 > 支撑材料：[01 现状审计](./01-current-system-audit.md) · [02 市场调研](./02-market-harness-agents.md) · [03 旧调研整理](./03-prior-research-digest.md)
 
 ---
@@ -297,7 +297,7 @@
 
 > 估算是量级（S ≤ 1 人周，M ≈ 2–4 人周，L ≈ 1–2 人月）；依赖关系：沙箱是无人值守与安全并行的前提；回执与 headless verify 是 Best-of-N、CI 门禁与评测的前提；RunState 是长跑、交接与远程的前提。
 
-### 当前落地状态（截至阶段八）
+### 当前落地状态（截至阶段九）
 
 > 下表只记录已经接线、有测试证据的能力；未列出的原始退出标准仍属于待办，不代表已完成。
 
@@ -317,6 +317,7 @@
 | LSP 语义 + 影响面 | 🟡 部分 | `codeIntelligence.ts`：`code_diagnostics`（真实 TS 编译器诊断）、`code_impact`（基于 import 图的反向依赖闭包 + 测试建议 + 符号级引用）；持久索引 `CodeIndexService.impact()`；只读工具与只读委派可用；14 项测试 | tsserver 级 references/rename/语义诊断、调用链与所有权、影响面人工标注基线 |
 | Hooks v1 | ✅ 已落地 | `hooks.ts` + `.starup/hooks.json`（version 1）；`pre_tool_use`/`post_tool_use`/`session_start`/`session_end`；SQLite 信任（显式启用 + 清单字节 hash，变更加失效）+ `expectedHash` 409；受控执行、超时、输出限额；`hook_audit`；`HooksPage` + 3 个 API；29 项测试 | session 级 hook 仅主 run；不修改参数；post 不回滚（v1 有意边界） |
 | Trace + 评测 v1 | 🟡 v1 部分落地 | `trace.ts` 只读推导：任务 Trace（最近 400 span、显式截断）、12 类失败归因 + `unknown`、当前根因与历史 failures 分离、可靠性概览（窗口 20/50/100、每任务单根因桶）、`GET /api/traces/:taskId`、`GET /api/reliability/overview?limit=`；`ReliabilityPage`（Alma 风格，KPI/失败分布/任务列表/Trace 详情/导出 JSON）；`eval.ts`：失败样本提取（最多 8 任务 × 6 命令）、用例 CRUD、快照化受控执行（`sandbox.runControlledExec` + cwd realpath 校验 + `exec_audit`）、基线（pinned 优先，否则上一 completed）、逐条 delta 与门禁结论、4 张表与 9 个 API；`EvalsPage`（Alma 风格：用例/候选/运行历史/明细抽屉/导出）；可移植 CI 回归门 v1：`evalCore.ts` 纯判定内核（与 Web 共用同一套 delta/门禁规则）、`evalGate.ts`（`starup.eval-gate/v1` 门禁包冻结启用用例与基线快照、`payloadHash` 防篡改 + 严格 schema、按冻结基线复跑、`minPassRate` 下限、JUnit 输出、退出码 0/1/2/64/70）、`starup eval` 无头 CLI（先验完整性/格式/路径，全部通过才执行；`--json` 报告与 `--out` 一致；不启动服务、不调模型）、`EvalsPage` 导出按钮与可复制 CI 命令；OTLP/HTTP 可观测性导出 v1：`otel.ts`（`buildOtlpTrace` 确定性 ID、run→root、其余挂 run 或 root、model→kind 3、失败事件最多 50 且只含枚举与 run_id；`getOtelExporterStatus` 不回显地址/headers；`pushOtlpTrace` 单次 POST、1–30s 超时、`partialSuccess` 与 502 错误脱敏、headers 强制 JSON 且不落日志）与 `ReliabilityPage` 的导出/推送工具条（未配置/配置无效/部分拒绝/失败可见）；持续回归 v1：`evalWatch.ts` 的 `EvalWatchService`（间隔 1–525600 分钟或 5 字段 Cron，`nextCronAfter` 本机时区排期；5 秒巡检到期计划，以 `trigger:'gate'` 复用 `EvalService`，`waitForRun` 收口；`blocked` upsert regression、已启动运行 `failed`/等待异常 upsert run_failed，`pass` 全部恢复，`inconclusive` 只恢复 run_failed；启动失败不建告警但计数，连续 5 次或 Cron 无未来触发自动暂停；同工作区并发冲突不计数；确认幂等且不关闭告警，删除计划关闭活跃告警保留历史；服务启动收口遗留 running 评测；`STARUP_DISABLE_EVAL_WATCH=1` 可关闭后台巡检），`eval_schedules`/`eval_alerts` 两张表与 7 条 API（`/api/eval-schedules*`、`/api/eval-alerts*`），`EvalsPage` 的告警面板/定时计划面板/新建编辑弹层（立即运行、启停、确认、历史折叠、二次确认删除），真实服务 + Chrome 验证「首跑建基线 → 通过 → 注入回归 blocked 告警 → 确认 → 修复 pass 自动恢复 → Cron 计划新建/编辑/删除」；27 项 Trace + 33 项评测 + 26 项门禁 + 33 项 CLI + 126 项 OTLP + 33 项定时回归单测；真实 Electron 17 路由冒烟与真实服务 + mock Collector 浏览器端到端通过 | 独立 span 持久化引擎（当前 OTLP 导出与 Trace 均从既有账本推导，不新增 span 表）、冻结的 Golden Set 20–50 任务、基于告警自动起草任务或阻断发布、把回归门作为 PR check 自动阻断（当前门禁包与 CLI 已可手接 CI，桌面定时计划可在服务运行时按间隔/Cron 巡检并告警）、带模型与 harness 指纹的评测批次、告警外发；OTLP 仅支持 HTTP/JSON，无自动重试/本地队列/gRPC；定时回归只在 StarUp 服务运行时生效，不跨服务停机补跑 |
+| 工程性能与精简（阶段九） | 🟡 部分 | 只读热路径响应缓存（`store.readVersion` + 广播纪元 + 5s TTL，容量 48，非 200 不缓存；`/api/tasks` 等白名单 GET），命中带 `X-StarUp-Cache: hit`；`WebStore.readThrough` 按数据库写版本复用派生只读模型（任务列表、会话详情/列表、工作流）；超过 32KB 的缓存 JSON 按 `Accept-Encoding` 预压缩 gzip（`Vary`、`gzip;q=0` 回退）；`src/shared/apiTypes.ts` 作为前后端共享 API 类型的单一来源（两侧 `types.ts` 只重导出，运行时只用 `import type`）；`scripts/bench-web.cjs` + `npm run bench:web` 可复测 12 个只读端点（独立数据目录、400 个合成任务、9 轮均值、真实 Web 进程）；`src/web/__tests__/read-cache.test.ts` 7 项缓存/失效/gzip 用例；全量 43 套 774 项测试通过、真实 Electron 17 路由冒烟通过；本机同一数据目录前后对比：12 端点合计均值 77.11ms → 17.58ms（延迟 4.39× 降低），派生吞吐 12.97 → 56.88 req/s（4.38×），11/12 端点下降；口径与限制见 `research/positioning-2026-12/benchmarks/stage9-web-bench.md` | **「代码量减少 50%」未达成**：按 `git ls-files` 的 291 个代码文件（`.ts/.tsx/.js/.cjs/.css`，排除构建产物）加 2 个新文件统计，176,481 → 173,244 物理行（净 −3,237 行，−1.83%）；其中包含移除旧 Session Memory、旧自迭代/样式等死代码，也包含新增缓存/测试与类型迁移。进一步大幅减行需要删除或重写并存/重复的子系统（旧 `selfIteration.ts` 与 `evolution.ts`、CLI 与控制台两套内核、旧实验代码），属于破坏性产品决策，未获用户授权前不做；性能提升是单机、顺序、重复请求（热缓存）口径，不是所有页面冷启动或并发负载下的 300% 保证；缓存为进程内局部状态，多进程不共享，依赖外部文件系统/Git 状态的数据可能滞后至多 5 秒；gzip 只覆盖缓存白名单内的 JSON，静态资源压缩未做；前端 bundle 拆分与流式事件增量更新未做 |
 | 阶段 2：并行与开放生态 | ❌ 未开始 | — | 只读脚本化 fan-out、隔离 worktree Best-of-N、统一运行时与开放接口（`starup run/task`/SDK/Action）、Git 宿主闭环、生态与团队治理 |
 
 ### 阶段 0（0–6 周）｜可信底座（P0）

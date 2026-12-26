@@ -4,6 +4,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import * as zlib from 'zlib';
 import { randomUUID, timingSafeEqual } from 'crypto';
 import { WebStore } from './store';
 import {
@@ -237,8 +238,12 @@ export function createWebApp(
 
   // ------------------------------------------------------------ 全局 SSE 失效通道
   const clients = new Set<GlobalClient>();
+  // 任何失效广播也立即作废只读响应缓存：即使某次变更没有写库，前端收到 invalidate 后
+  // 立即重新拉取时也不会命中旧响应。
+  let readCacheEpoch = 0;
 
   function broadcast(entity: string, id?: string): void {
+    readCacheEpoch += 1;
     const payload: any = { type: 'invalidate', entity, at: Date.now() };
     if (id !== undefined) payload.id = id;
     const chunk = `data: ${JSON.stringify(payload)}\n\n`;
@@ -340,6 +345,94 @@ export function createWebApp(
   }
   // 单张对话图片上限 8MiB，data URL 约 10.7MiB；与文本请求共用 20mb 上限。
   app.use('/api', express.json({ limit: '20mb' }));
+
+  // 只读热路径的响应缓存：任务/会话/收件箱/指标等轮询接口每次都要把同一份派生视图重新推导、
+  // JSON.stringify 并传输数百 KB。这里按「库写版本 + 失效广播纪元 + 短 TTL」缓存最终响应体与 gzip 字节：
+  // 写操作（含运行器、调度器、评测等任何走同一 WebStore 的写入）立刻递增版本使缓存失效；
+  // 任何 broadcast 也递增纪元使缓存失效；运行器内存态（running / busy）变化前后都会写库；
+  // 纯文件系统来源（外部 git 切分支）最多滞后一个 TTL。TTL 取 5 秒与看板/收件箱 4.5–5 秒、
+  // 任务页 2.5 秒的轮询节奏对齐：没有新事件时轮询直接命中，有写入/广播时立即失效。
+  // 只缓存明确列入白名单的只读视图，不缓存 SSE、文件/进程诊断、技能目录等外部扫描。
+  const READ_CACHE_TTL_MS = 5000;
+  const READ_CACHE_LIMIT = 48;
+  const READ_GZIP_MIN_BYTES = 32 * 1024;
+  const READ_CACHE_PATHS = new Set([
+    '/api/tasks',
+    '/api/sessions',
+    '/api/boards',
+    '/api/inbox',
+    '/api/metrics',
+    '/api/agents',
+    '/api/settings',
+    '/api/providers',
+  ]);
+  const READ_CACHE_PATTERNS = [
+    /^\/api\/tasks\/[^/]+\/workflow$/,
+    /^\/api\/tasks\/[^/]+\/events$/,
+    /^\/api\/sessions\/[^/]+$/,
+  ];
+  const isCacheableRead = (reqPath: string): boolean =>
+    READ_CACHE_PATHS.has(reqPath) || READ_CACHE_PATTERNS.some((re) => re.test(reqPath));
+  const acceptsGzip = (req: any): boolean => {
+    const header = String(req.headers?.['accept-encoding'] || '');
+    return /\bgzip\b/i.test(header) && !/\bgzip\s*;\s*q=0(?:\.0+)?(?:\s*,|\s*$)/i.test(header);
+  };
+  type ReadCacheEntry = { version: number; epoch: number; at: number; body: string; gzip: Buffer | null };
+  const readCache = new Map<string, ReadCacheEntry>();
+  const sendReadBody = (req: any, res: any, entry: ReadCacheEntry): any => {
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (entry.gzip && acceptsGzip(req)) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Length', entry.gzip.length);
+      return res.end(entry.gzip);
+    }
+    res.setHeader('Content-Length', Buffer.byteLength(entry.body));
+    return res.end(entry.body);
+  };
+  app.use((req: any, res: any, next: any) => {
+    if (req.method !== 'GET' || !isCacheableRead(req.path)) return next();
+    const key = req.originalUrl;
+    const hit = readCache.get(key);
+    if (
+      hit &&
+      hit.version === store.readVersion &&
+      hit.epoch === readCacheEpoch &&
+      Date.now() - hit.at < READ_CACHE_TTL_MS
+    ) {
+      res.setHeader('X-StarUp-Cache', 'hit');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return sendReadBody(req, res, hit);
+    }
+    const originalJson = res.json.bind(res);
+    res.json = (body: any) => {
+      if (res.statusCode !== 200 || res.headersSent) return originalJson(body);
+      let text: string;
+      try {
+        text = JSON.stringify(body);
+      } catch {
+        return originalJson(body);
+      }
+      if (typeof text !== 'string') return originalJson(body);
+      const entry: ReadCacheEntry = {
+        version: store.readVersion,
+        epoch: readCacheEpoch,
+        at: Date.now(),
+        body: text,
+        gzip: Buffer.byteLength(text) >= READ_GZIP_MIN_BYTES ? zlib.gzipSync(text, { level: 4 }) : null,
+      };
+      if (readCache.size >= READ_CACHE_LIMIT) {
+        const oldest = readCache.keys().next().value;
+        if (oldest !== undefined) readCache.delete(oldest);
+      }
+      readCache.delete(key);
+      readCache.set(key, entry);
+      res.setHeader('X-StarUp-Cache', 'miss');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      sendReadBody(req, res, entry);
+      return res;
+    };
+    next();
+  });
 
   // 包装异步 handler，把错误交给统一错误中间件
   const h =

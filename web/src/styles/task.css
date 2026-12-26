@@ -1684,19 +1684,6 @@
   border-color: var(--warn-border);
   background: var(--warn-soft);
 }
-.task-file-status.is-a,
-.task-file-status.is-new {
-  color: var(--success);
-  border-color: var(--success-border);
-  background: var(--success-soft);
-}
-.task-file-status.is-d,
-.task-file-status.is-deleted {
-  color: var(--danger);
-  border-color: var(--danger-border);
-  background: var(--danger-soft);
-}
-
 /* ---------- 验证 / 产出物 ---------- */
 .task-review-runs {
   display: flex;
@@ -1812,19 +1799,12 @@
   text-transform: uppercase;
   white-space: nowrap;
 }
-.task-artifact-type.is-walkthrough,
 .task-artifact-type.is-plan {
   color: var(--purple);
   background: var(--purple-soft);
   border-color: var(--purple-border);
 }
-.task-artifact-type.is-code_change {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-}
-.task-artifact-type.is-review,
-.task-artifact-type.is-test_report {
+.task-artifact-type.is-review {
   color: var(--success);
   background: var(--success-soft);
   border-color: var(--success-border);

@@ -87,6 +87,13 @@ Trace 的定位是**最小可信事实层**：只从已持久化的运行、事�
 - **长期记忆** — 多作用域的记忆增删改、置顶、按本轮消息检索注入与自动提炼；**自动压缩**在接近模型窗口时把早期对话压成摘要，也可手动立即压缩。
 - **用量与成本** — 每次模型调用记账，按任务、Agent、模型、来源与日期聚合，标出未定价与未归属调用，支持脱敏 Markdown 与 CSV 导出。
 
+### 本地响应与精简工程
+
+- **只读热路径缓存** — 看板、任务列表、会话详情与工作流、收件箱、指标、设置等高频只读视图按「数据库写版本 + 广播失效纪元 + 5 秒 TTL」复用响应；任意写库或广播都会立即让缓存失效，非 200 响应不进入缓存，外部 Git 状态最多滞后一个 TTL。
+- **大响应压缩** — 超过 32 KB 的缓存 JSON 按 `Accept-Encoding` 协商返回 gzip，并带 `Vary: Accept-Encoding`；客户端不接受或显式拒绝 gzip 时仍返回明文，解压后的内容与明文一致。
+- **共享类型单一来源** — Web 后端与前端共用的 API 类型集中在 `src/shared/apiTypes.ts`，两侧 `types.ts` 只做重导出；运行时模块不反向依赖类型文件，前后端不会因两份手写声明漂移。
+- **可复测的响应基准** — 仓库自带 `scripts/bench-web.cjs`，在独立数据目录生成合成任务数据集，启动真实 Web 服务测量 12 个只读端点的延迟与吞吐；复测命令见「开发与测试」。
+
 ### 模型不绑定任何一家
 
 - 内置 **63 个供应商预设**，覆盖国际主流、聚合与路由、国内大模型、云厂商、本地推理与自建网关；统一支持 OpenAI 兼容、Anthropic、Google Gemini、Ollama 四种协议。
@@ -217,13 +224,16 @@ node dist/cli/starup.js eval . --bundle gate.json --min-pass-rate 0.9 --json
 # 真实 Electron 窗口验收（启动打包后的桌面端，驱动 CDP 检查全部路由、主题与运行时错误）
 node scripts/electron-smoke.cjs            # 默认先构建再启动
 node scripts/electron-smoke.cjs --skip-build
+
+# 只读 API 基准（先 npm run build；独立数据目录，不读写真实用户数据）
+npm run bench:web -- --data .tmp/bench-data --out .tmp/bench.json --tasks 400 --iterations 9
 ```
 
 `starup verify` 的退出码：`0` 已验证通过，`1` 检查失败或回执完整性/复验不一致，`2` 无法判定（`inconclusive`），`64` 用法错误，`70` 内部错误。`--rerun` 会先校验回执完整性，被篡改的回执不会触发任何命令执行。已发布的 npm 包提供 `starup` 命令入口（`bin` 指向 `dist/cli/starup.js`）。
 
 `starup eval` 的退出码：`0` 通过（有基线、零回退且满足可选通过率下限），`1` 有回归、未达下限或门禁包完整性失败，`2` 无法判定，`64` 用法 / 格式 / 输出路径冲突，`70` 内部错误。完整性与判定比先于一切执行：任何校验失败都不会执行包内命令。
 
-测试使用临时数据目录与临时 Git 仓库，不调用真实大模型。当前套件覆盖安全边界与密钥加密、交付回执与 `starup verify`、运行韧性与 Trace/失败归因/可靠性概览（重试 / 超时 / 循环守卫 / 429 长等待自愈与重启续跑）、OTLP 导出与 Collector 推送（ID 确定性、父子树、默认脱敏、环境解析与状态不泄露、mock Collector 的成功 / 部分拒绝 / 错误脱敏、HTTP 路由）、回归评测与升级回归门（失败样本提取、受控执行、基线对比、门禁结论与 API）、可移植门禁包与 `starup eval`（哈希与 schema 校验、篡改零执行、受控复跑、通过率下限、JSON / JUnit 输出与退出码）、持续回归（间隔 / Cron 计划、门禁运行、回归与运行失败告警、确认 / 自动恢复 / 自动暂停、并发冲突、重启恢复、HTTP 与 SSE）、上下文治理、Hooks 信任与审计、审批作用域授权、AI 自我迭代、工作流与协作、委派、定时任务与夜航、MCP 与 Skills、代码图谱与代码诊断/影响面、用量与成本、多模态、自动更新安装等。改动后请让上述四条命令与 `npm test` 全部通过；桌面端改动还应在真实 Electron 窗口里验收一轮（见 [Electron 真实窗口验收](docs/testing/electron-smoke.md)）。
+测试使用临时数据目录与临时 Git 仓库，不调用真实大模型。当前套件覆盖安全边界与密钥加密、交付回执与 `starup verify`、运行韧性与 Trace/失败归因/可靠性概览（重试 / 超时 / 循环守卫 / 429 长等待自愈与重启续跑）、OTLP 导出与 Collector 推送（ID 确定性、父子树、默认脱敏、环境解析与状态不泄露、mock Collector 的成功 / 部分拒绝 / 错误脱敏、HTTP 路由）、回归评测与升级回归门（失败样本提取、受控执行、基线对比、门禁结论与 API）、可移植门禁包与 `starup eval`（哈希与 schema 校验、篡改零执行、受控复跑、通过率下限、JSON / JUnit 输出与退出码）、持续回归（间隔 / Cron 计划、门禁运行、回归与运行失败告警、确认 / 自动恢复 / 自动暂停、并发冲突、重启恢复、HTTP 与 SSE）、只读缓存与 gzip 协商（写版本/广播失效、非 200 不缓存、`gzip;q=0` 回退）、上下文治理、Hooks 信任与审计、审批作用域授权、AI 自我迭代、工作流与协作、委派、定时任务与夜航、MCP 与 Skills、代码图谱与代码诊断/影响面、用量与成本、多模态、自动更新安装等。改动后请让上述四条命令与 `npm test` 全部通过；桌面端改动还应在真实 Electron 窗口里验收一轮（见 [Electron 真实窗口验收](docs/testing/electron-smoke.md)）。
 
 架构地图、数据流、扩展点与常见坑都在 [AGENTS.md](AGENTS.md)；设计取舍与市场调研在 [`research/positioning-2026-12/`](research/positioning-2026-12/README.md)。
 

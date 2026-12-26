@@ -474,27 +474,6 @@ export class AutoDream extends EventEmitter {
   }
 
   /**
-   * 获取洞察
-   */
-  getInsights(): Insight[] {
-    return Array.from(this.insights.values());
-  }
-
-  /**
-   * 获取矛盾
-   */
-  getContradictions(): Contradiction[] {
-    return Array.from(this.contradictions.values());
-  }
-
-  /**
-   * 获取观察
-   */
-  getObservations(): Observation[] {
-    return Array.from(this.observations.values());
-  }
-
-  /**
    * 强化事实（新观察证实时调用）
    */
   reinforceFact(factId: string, boost: number = 0.1): boolean {

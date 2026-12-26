@@ -144,17 +144,6 @@ export function normalizeSettingValue(key: string, raw: unknown): string | null 
   return rule.values?.includes(s) ? s : null;
 }
 
-function explicitWhitelistSettings(store: WebStore): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const key of Object.keys(SETTING_RULES)) {
-    const raw = store.getSetting(key);
-    if (raw === null || raw === undefined) continue;
-    const norm = normalizeSettingValue(key, raw);
-    if (norm !== null) out[key] = norm;
-  }
-  return out;
-}
-
 /** 某个白名单设置当前实际生效的值（显式设置非法/缺失时回退默认值）。 */
 export function effectiveEvolutionSetting(store: WebStore, key: EvolutionSettingKey): string {
   const raw = store.getSetting(key);
@@ -687,12 +676,6 @@ function collectPatternHits(samples: EvolutionTaskSample[], extract: RawPattern[
   return groups;
 }
 
-function textsOf(sample: EvolutionTaskSample, lists: Array<Array<{ text: string; at: number }>>, kind: string): Array<{ text: string; at: number; kind: string }> {
-  const out: Array<{ text: string; at: number; kind: string }> = [];
-  for (const list of lists) for (const item of list) if (item.text) out.push({ text: item.text, at: item.at, kind });
-  return out;
-}
-
 const RAW_PATTERNS: RawPattern[] = [
   {
     patternKey: 'verify_before_deliver',
@@ -929,10 +912,6 @@ function loadSnapshot(row: EvolutionVersionRow | null | undefined): EvolutionSna
 
 function pct(value: number): string {
   return `${(value * 100).toFixed(1).replace(/\.0$/, '')}%`;
-}
-
-function round3(n: number): number {
-  return Math.round(n * 1000) / 1000;
 }
 
 function round4(n: number): number {
@@ -2066,19 +2045,4 @@ export function buildProfilePromptBlock(store: WebStore, opts: { maxChars?: numb
     block = block.slice(0, Math.max(0, maxChars - notice.length)).replace(/\s+$/, '') + notice;
   }
   return block;
-}
-
-// ---------------------------------------------------------------------------
-// 兼容 / 嵌套读取用的小工具
-// ---------------------------------------------------------------------------
-
-/** 返回当前生效版本快照（无版本时为空快照）。 */
-export function currentEvolutionSnapshot(store: WebStore): { version: number | null; snapshot: EvolutionSnapshot } {
-  const current = store.getCurrentEvolutionVersion();
-  return { version: current ? Number(current.version) : null, snapshot: loadSnapshot(current) };
-}
-
-/** 读取当前生效的提示词补充列表。 */
-export function currentPromptAdditions(store: WebStore): string[] {
-  return currentEvolutionSnapshot(store).snapshot.promptAdditions;
 }

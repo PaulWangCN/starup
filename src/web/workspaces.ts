@@ -33,6 +33,9 @@ import {
   shortHead,
   slugifyBranch,
 } from './git';
+// 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
+import type { GitFileDiff } from '../shared/apiTypes';
+export type { GitFileDiff } from '../shared/apiTypes';
 
 export type WorkspaceRow = Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>;
 
@@ -120,10 +123,6 @@ export function ensureDefaultWorkspace(store: WebStore): WorkspaceRow {
   }
   store.setSetting('default_workspace_id', chosen.id);
   return chosen;
-}
-
-export function getDefaultWorkspaceId(store: WebStore): string {
-  return ensureDefaultWorkspace(store).id;
 }
 
 /** 在系统设置中指定已有工作区为默认工作区。 */
@@ -239,12 +238,6 @@ export async function listWorkspaces(store: WebStore): Promise<Workspace[]> {
   const counts = store.countSessionsByWorkspaceAll();
   const gits = await Promise.all(rows.map((r) => workspaceGitInfo(r)));
   return rows.map((row, i) => workspaceViewFromRow(row, gits[i], counts.get(row.id) ?? 0, def.id));
-}
-
-export async function getWorkspaceView(store: WebStore, id: string): Promise<Workspace> {
-  const row = store.getWorkspaceRow(id);
-  if (!row) throw new NotFoundError('工作区不存在');
-  return workspaceView(store, row);
 }
 
 export async function createWorkspace(store: WebStore, body: any): Promise<Workspace> {
@@ -780,14 +773,6 @@ export interface CommitResult {
   hash: string;
   shortHash: string;
   message: string;
-}
-
-export interface GitFileDiff {
-  path: string;
-  diff: string;
-  truncated: boolean;
-  binary: boolean;
-  untracked: boolean;
 }
 
 const DIFF_MAX_CHARS = 100_000;

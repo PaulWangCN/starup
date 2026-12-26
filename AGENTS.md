@@ -16,12 +16,13 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/web/app.ts` | 全部 HTTP 路由（`/api/*`）、SSE 通道、静态资源托管；约 2500 行，按注释分节 |
+| `src/web/app.ts` | 全部 HTTP 路由（`/api/*`）、SSE 通道、静态资源托管；按注释分节。只读热路径缓存与 gzip 协商也在这里（写版本 + 广播纪元 + 5s TTL，白名单见 `READ_CACHE_PATHS` / `READ_CACHE_PATTERNS`） |
+| `src/shared/apiTypes.ts` | Web 后端与前端共用的纯 TypeScript API 类型（只有 `interface`/`type`，无 import、无运行时依赖）；`src/web/types.ts` 与 `web/src/types.ts` 从这里重导出 |
 | `src/web/server.ts` | `startWebServer(options)`：装配 `WebStore` → `McpManager` → `WebRunner` → `WorkflowOrchestrator` → `createWebApp`，返回 `{ server, url, close, … }` |
 | `src/web/cli.ts` | 独立 Web 服务入口：`--port`（默认 3200）、`--host`、`--data-dir` |
 | `src/web/runner.ts` | 会话执行循环：组装提示词与工具、流式调用模型、执行工具、事件持久化与广播、审批、委派、上下文压缩、记忆注入 |
 | `src/web/orchestrator.ts` | 看板任务状态机：规划 → 计划确认 → 逐步执行 → 只读验证 → 交付回执 → 验收 / 返工 / 重做 |
-| `src/web/store.ts` | `WebStore`：建表、迁移、CRUD、设置项；`delivery_receipts`、`evolution_*`、`exec_audit` 等都在此 |
+| `src/web/store.ts` | `WebStore`：建表、迁移、CRUD、设置项；`delivery_receipts`、`evolution_*`、`exec_audit` 等都在此。`readVersion` / `readThrough(key, build)` 是按数据库写版本整体失效的派生读缓存，只缓存完全由数据库推导的只读结果 |
 | `src/web/tools.ts` | 内置工具定义 `builtinToolDefs` / `workflowToolDefs` / `executeBuiltinTool` 与 `ToolRunContext` |
 | `src/web/sandbox.ts` | 受控命令执行：环境清洗、`local` / `docker` / `auto` 后端、超时与进程树清理、`probeDocker` |
 | `src/web/secrets.ts` | Provider 密钥静态加密：AES-256-GCM，密文 `enc:v1:<iv>:<tag>:<ciphertext>` |
@@ -146,7 +147,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 
 ### 前端 `web/`
 
-- `web/src/main.tsx` → `App.tsx` → 布局与懒加载页面；`api.ts` 统一 fetch 封装；`types.ts` 与 `src/web/types.ts` **双写**，改接口时两边同步。
+- `web/src/main.tsx` → `App.tsx` → 布局与懒加载页面；`api.ts` 统一 fetch 封装；两侧 `types.ts` 只重导出 `src/shared/apiTypes.ts` 的共享类型（仅编译期类型，运行时只 `import type`），其余类型各自维护。
 - 构建：`npm run web:build`（Vite，`root: web`，产物 `web/dist/`，由 Express 托管）。后端改动后要重新 `npm run build`；`node dist/web/cli.js` 不会热加载。
 - 开发：`npm run web:dev` 起 Vite（5173，`/api` 代理到 3200），另开终端跑后端（`npm run web` 或先 `npm run build` 再 `node dist/web/cli.js`）。
 - CSS 约定：全局入口只放令牌、布局与基础组件；页面/组件各自 `import` 自己的 CSS；流式回复按 64ms 合批、结束后才走 Markdown 渲染；轮询用内容快照复用未变 state。新增页面样式不要塞回入口。
@@ -163,12 +164,13 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 | 新增模型供应商 / 协议 | 预设：`providerCatalog.ts`；配置解析与默认模型：`providers.ts`；新协议实现：`src/core/llm/LLMService.ts`（四种协议：OpenAI 兼容、Anthropic、Gemini、Ollama）；重试策略在 `src/core/llm/requestPolicy.ts` |
 | 新增设置项 | 读取 `store.getSetting(key)`；写入在 `app.ts` `PUT /api/settings` 做校验并 `broadcast('settings', key)`（不要直接信任 req.body）。若希望 AI 自我迭代能提案修改，还要加入 `evolution.ts` 的 `SETTING_RULES` 与 `EvolutionSettingKey`（现有白名单仅 `autoCompact`、`memoryAutoExtract`、`plan_approval_default`），并为校验补测试。策略类设置由 `policy.ts` 的 `loadPolicy` / `savePolicy` 管理 |
 | 新增 HTTP 路由 | `app.ts` 分节内注册；用 `h()` 包裹异步处理、抛 `BadRequestError` / `NotFoundError`；变更后 `broadcast(scope, id)`；路由必须定义在末尾静态/SPA 回退之前 |
+| 只读缓存 / 压缩 / 共享类型 | 只有纯数据库推导的只读视图才能加入 `READ_CACHE_PATHS` / `READ_CACHE_PATTERNS`（依赖文件系统、Git 实时状态或进程内运行态的接口不进）；共享类型单一来源在 `src/shared/apiTypes.ts`，两侧 `types.ts` 只重导出；`src/shared/` 只放编译期类型，不得引入运行时 import |
 | 审批 / 授权 | 纯逻辑 `approvalGrants.ts`；表方法在 `store.ts`（`insertApprovalGrant` / `findActiveApprovalGrant` / `listApprovalGrants` / `revokeApprovalGrant` / `pruneApprovalGrants`）；决定入口 `runner.ts` `decideApproval`；执行前匹配在 `executeOneTool`。新增审批按钮要同时覆盖 `InboxPage.tsx` 与 `TaskPage.tsx`，设置页列表在 `SettingsPage.tsx` |
 | Hooks | 清单校验/执行/信任在 `hooks.ts`；Runner 接入点：`executeOneTool` 的真实分派前后、`executeRun` 的 `session_start` 与 `finally` 的 `session_end`；前端 `HooksPage.tsx` + `hooks.css` + 路由/侧栏/`electron-smoke.cjs` ROUTES |
-| 可观测性 / Trace / 可靠性 | 推导在 `trace.ts`（只读事实层，不在此处写表）；新增事件类型时补 `taskEventToSpan` 的映射与失败分类；路由在 `app.ts` `/api/traces/:taskId`、`/api/reliability/overview`；前端 `ReliabilityPage.tsx` + `reliability.css` + `api.ts` 的 `getReliabilityOverview` / `getTaskTrace`；类型双写 `TaskTrace` / `ReliabilityOverview` 一族 |
-| OTLP 导出 / Collector 推送 | 映射、配置、推送、错误脱敏在 `otel.ts`；路由 `GET /api/otel/status`、`GET|POST /api/traces/:taskId/otlp` 在 `app.ts` 且必须在 `/api/traces/:taskId` 之前；前端 `ReliabilityPage.tsx` 的 `OtlpToolbar` + `reliability.css` + `api.ts` 的 `getOtelExporterStatus` / `getTaskOtlp` / `pushTaskOtlp`；类型双写 `OtelExporterStatus` / `OtlpPushResult` / `OtlpTraceDocument` 一族；新增属性/事件必须过脱敏白名单测试并同步 README |
-| 回归评测 / 升级回归门 | 纯判定内核 `evalCore.ts`；内核 `eval.ts`（`EvalService` / `buildEvalCandidates` / `evaluateEvalGate` / `buildEvalGateBundle`）；可移植门禁 `evalGate.ts`（包 schema、hash、校验、无头执行、JUnit）；CLI 在 `src/cli/starup.ts` 的 `eval` 分支；表与语句缓存方法在 `store.ts`（`eval_cases` / `eval_runs` / `eval_run_items` / `eval_baselines`，item 快照 `timeout_ms`）；路由在 `app.ts` `/api/evals/*`；前端 `EvalsPage.tsx` + `evals.css` + `api.ts` 的 eval 方法 + `router.ts` / `App.tsx` / `AppShell.tsx` + `electron-smoke.cjs` 的 ROUTES / SCREENSHOTS；类型双写 `Eval*` / `EvalGate*` 一族。新增判定或事件来源时同步 `eval-gate.test.ts`、`evals.test.ts`、README 与定位提案 §7 |
-| 定时回归 / 告警 | 服务 `evalWatch.ts`（`EvalWatchService`、`createSchedule` / `updateSchedule` / `tick` / `runNow` / `finalize` / `listAlerts` / `ackAlert`）；`EvalService.waitForRun` 供收口等待；表与语句缓存在 `store.ts`（`eval_schedules` / `eval_alerts`，删除收口 `deleteEvalScheduleWithAlertCleanup`）；`app.ts` 创建实例、`start(!JEST && STARUP_DISABLE_EVAL_WATCH!=='1')`、关闭时 `stop()`，路由 `/api/eval-schedules*` 与 `/api/eval-alerts*` 在 SPA 回退前；前端 `EvalsPage.tsx` 的 `EvalAlertsPanel` / `EvalSchedulesPanel` / `EvalScheduleFormModal` / `evalWatchShared`、`api.ts` 的 eval watch 方法、`evals.css`；类型双写 `EvalSchedule*` / `EvalAlert*`。改调度或告警语义同步 `eval-watch.test.ts`、README 与定位提案 §7 |
+| 可观测性 / Trace / 可靠性 | 推导在 `trace.ts`（只读事实层，不在此处写表）；新增事件类型时补 `taskEventToSpan` 的映射与失败分类；路由在 `app.ts` `/api/traces/:taskId`、`/api/reliability/overview`；前端 `ReliabilityPage.tsx` + `reliability.css` + `api.ts` 的 `getReliabilityOverview` / `getTaskTrace`；共享类型见 `apiTypes.ts` |
+| OTLP 导出 / Collector 推送 | 映射、配置、推送、错误脱敏在 `otel.ts`；路由 `GET /api/otel/status`、`GET|POST /api/traces/:taskId/otlp` 在 `app.ts` 且必须在 `/api/traces/:taskId` 之前；前端 `ReliabilityPage.tsx` 的 `OtlpToolbar` + `reliability.css` + `api.ts` 的 `getOtelExporterStatus` / `getTaskOtlp` / `pushTaskOtlp`；共享类型见 `apiTypes.ts`；新增属性/事件必须过脱敏白名单测试并同步 README |
+| 回归评测 / 升级回归门 | 纯判定内核 `evalCore.ts`；内核 `eval.ts`（`EvalService` / `buildEvalCandidates` / `evaluateEvalGate` / `buildEvalGateBundle`）；可移植门禁 `evalGate.ts`（包 schema、hash、校验、无头执行、JUnit）；CLI 在 `src/cli/starup.ts` 的 `eval` 分支；表与语句缓存方法在 `store.ts`（`eval_cases` / `eval_runs` / `eval_run_items` / `eval_baselines`，item 快照 `timeout_ms`）；路由在 `app.ts` `/api/evals/*`；前端 `EvalsPage.tsx` + `evals.css` + `api.ts` 的 eval 方法 + `router.ts` / `App.tsx` / `AppShell.tsx` + `electron-smoke.cjs` 的 ROUTES / SCREENSHOTS；共享类型见 `apiTypes.ts`。新增判定或事件来源时同步 `eval-gate.test.ts`、`evals.test.ts`、README 与定位提案 §7 |
+| 定时回归 / 告警 | 服务 `evalWatch.ts`（`EvalWatchService`、`createSchedule` / `updateSchedule` / `tick` / `runNow` / `finalize` / `listAlerts` / `ackAlert`）；`EvalService.waitForRun` 供收口等待；表与语句缓存在 `store.ts`（`eval_schedules` / `eval_alerts`，删除收口 `deleteEvalScheduleWithAlertCleanup`）；`app.ts` 创建实例、`start(!JEST && STARUP_DISABLE_EVAL_WATCH!=='1')`、关闭时 `stop()`，路由 `/api/eval-schedules*` 与 `/api/eval-alerts*` 在 SPA 回退前；前端 `EvalsPage.tsx` 的 `EvalAlertsPanel` / `EvalSchedulesPanel` / `EvalScheduleFormModal` / `evalWatchShared`、`api.ts` 的 eval watch 方法、`evals.css`；共享类型见 `apiTypes.ts`。改调度或告警语义同步 `eval-watch.test.ts`、README 与定位提案 §7 |
 | 新增前端页面 | `web/src/pages/XxxPage.tsx` + `web/src/router.ts` 与导航入口 + 侧边栏/布局文件；类型同步两处 `types.ts` |
 | 新增命令执行 | 一律走 `sandbox.runControlledExec`（工作目录、超时、输出截断、环境清洗、审计）；不要直接 `child_process.spawn`；MCP stdio 子进程用 `sanitizeHostEnv` |
 | 新增 Agent / Skill | Agent：`agents.ts` + `seed.ts` 内置模板；Skill：`skills.ts` 扫描数据目录 `skills/`，`load_skill` 由模型按需加载 |
@@ -177,7 +179,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 | 交付回执规则 | `receipt.ts`（命令探测、检查执行、哈希、导出）；设置键 `receipt_enabled`、`receipt_commands`、`receipt_timeout_ms`；流程挂点在 `orchestrator.ts` 评审通过后 |
 | 自我迭代 | `evolution.ts`（纯函数 + store 读写），路由在 `app.ts` `/api/evolution/*`；前端为 `web/src/pages/SelfIterationPage.tsx`（三个标签：我的习惯 / 自动调优 / 源码进化），组件在 `web/src/components/evolution/EvolutionHabits.tsx`、`EvolutionTuning.tsx`、`EvolutionSource.tsx`，请求封装 `web/src/evolutionApi.ts`，样式 `web/src/styles/evolution.css`。事件必须写 `evolution_events`；回归只提示、不自动回滚 |
 | 数据库表 / 列 | `store.ts`：新表写 `CREATE TABLE IF NOT EXISTS`；给已有表加列用 `ensureColumn`（`migrate()` 末尾）；读取时对旧数据做兼容默认值 |
-| 新增 API 错误码/类型 | `src/web/types.ts`（后端）与 `web/src/types.ts`（前端）成对修改 |
+| 新增或修改共享 API 类型 | 共享声明先改 `src/shared/apiTypes.ts`；`src/web/types.ts` 与 `web/src/types.ts` 通过 `import type` + `export type` 重导出，导出名与路径保持不变；后端/前端的运行时模块只以 `import type` 引用共享模块。仅一侧使用的类型留在对应文件，同名异形类型不强行合并 |
 
 ## 命令与测试
 
@@ -194,6 +196,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 | 无头回归门复跑 | 先 `npm run build`；`node dist/cli/starup.js eval --bundle <gate.json> [--out report.json] [--junit junit.xml] [--min-pass-rate 0..1] [--json] [workspaceDir]`；帮助 `node dist/cli/starup.js help eval` |
 | 全部测试 / 单文件 | `npm test` / `npm test -- src/web/__tests__/security.test.ts` |
 | 真实 Electron 窗口验收（CDP） | `node scripts/electron-smoke.cjs`（默认先构建）、`node scripts/electron-smoke.cjs --skip-build`；说明见 `docs/testing/electron-smoke.md` |
+| 只读 API 基准（需先 `npm run build`） | `npm run bench:web -- --data .tmp/bench-data --out .tmp/bench.json --tasks 400 --iterations 9`（脚本 `scripts/bench-web.cjs`：独立数据目录、合成 400 任务、真实 Web 进程、12 个只读端点；数据目录已有 `web.db` 时不再重建） |
 | 版本号 | `npm run version:next`、`npm run version:check`、`npm run version:apply` |
 
 **测试约定**：`jest.config.js` 只收 `**/__tests__/**/*.test.ts`（roots：`src`、`desktop`），单测超时 30s。Web 后端测试通过 `createWebApp` / `startWebServer`（临时 `dataDir`）与临时 Git 仓库运行，**不调用真实大模型**；新增测试沿用临时目录（`fs.mkdtemp`），不要读写真实 `.starup` 或用户数据目录。关键套件：
@@ -201,6 +204,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - `src/web/__tests__/security.test.ts`：环境清洗、Docker 参数与失败关闭、`auto` 回退、`SecretBox`、密钥迁移、MCP 环境、安全路由、审批默认值
 - `src/web/__tests__/receipt.test.ts`：回执纯函数、真实 git 工作树（clean / dirty / 非 git）、哈希防篡改、HTTP 路由与导出
 - `src/web/__tests__/runtime-resilience.test.ts`：LLM 重试/超时/中止/流中断、`runGuard`、`agentDocs`、`promptAssembly`
+- `src/web/__tests__/read-cache.test.ts`：只读热路径缓存与写版本失效（`/api/tasks`、`/api/inbox`、`/api/metrics`、`/api/boards`、会话详情与工作流）、非 200 响应不缓存、>32KB 响应按 `Accept-Encoding` 返回 gzip 且内容一致、`gzip;q=0` 回退明文、`WebStore.readThrough` 在同一写版本复用（7 项）
 - `src/web/__tests__/hooks.test.ts`：Hooks 清单校验、指纹/信任过期、pre 阻止与 fail-open、post 反馈、session_start/end、审计与 API（29 项）
 - `src/web/__tests__/approval-grants.test.ts`：作用域授权纯函数、Store 优先级/撤销/清理、Runner 自动放行+审计+跨重启、HTTP 撤销 API（15 项）
 - `src/web/__tests__/verify-cli.test.ts`：`starup verify` fresh / `--receipt` / 篡改检测 / `--rerun` 比对 / 退出码 / JSON 与 JUnit / 子进程与敏感 env 清洗（40 项）
@@ -239,8 +243,9 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - **持续回归口径**：定时计划只调用 `EvalService.startRun({trigger:'gate'})` 并等待既有运行，不另写执行/判定；基线解析、快照与 delta 仍归 `eval.ts`。只有 `blocked` 建 regression，只有已启动运行的失败/等待异常建 run_failed；`inconclusive` 只恢复 run_failed，不能关闭既有 regression；启动失败（无 runId）不建告警但计数，第 5 次或 Cron 无未来触发时停用；同工作区并发冲突不计数。同一计划同一类型同时只有一条活跃告警，复现时原地更新并保留确认状态；确认不等于恢复，只有后续运行或删除计划能收口。`STARUP_DISABLE_EVAL_WATCH=1` 与 Jest 环境下不启用后台轮询；测试用注入时钟与 `tick(now)`，不依赖真实等待。新增告警字段或状态时同步 `eval-watch.test.ts`、README、定位提案 §7 与前端面板。
 - **重复调用守卫**：指纹 = 工具名 + 规范化参数 JSON（对象键序无关，数组顺序有关）；单次 run 内累计，不受中间其他调用影响；默认第 3 次拦截、第 5 次熔断本轮。阈值来自设置 `loop_guard`，硬限制 `warnAt>=1`、`terminateAt` 2..50。改动 `runGuard.ts` 时保持快照/恢复语义与 `runtime-resilience.test.ts` 一致。
 - **交付回执只认真实结果**：dirty 工作树不得用 HEAD 干净树冒充；没跑任何检查（`commands: []` 或 dirty + `clean=true`）应为 `inconclusive` 而非 `verified`；`payload_hash` 覆盖所有影响结论的字段，新增字段要参与规范化并补篡改测试。回执生成异常只告警返回 `null`，不能拖垮验收流程。
-- **SQLite**：`node:sqlite` 是同步 API，所有方法同步；高频读路径有预编译语句缓存、请求内批量上下文和索引（见 `store.ts`），新增列表接口不要在循环里逐条查库或重复解析 JSON。`WebStore` 在构造时 `migrate()`，表结构变化要兼容已有 `web.db`（`CREATE TABLE IF NOT EXISTS` + `ensureColumn`），不要写一次性破坏性迁移。
-- **类型双写**：`src/web/types.ts` 与 `web/src/types.ts` 都要改；后端 `DeliveryReceipt` 等类型导出给前端时保持字段同名同义。
+- **SQLite**：`node:sqlite` 是同步 API，所有方法同步；高频读路径有预编译语句缓存、请求内批量上下文和索引（见 `store.ts`），新增列表接口不要在循环里逐条查库或重复解析 JSON。`Database` 的 `version` 在每次 `stmt.run` 成功或 `exec` 后递增，`WebStore.readVersion` / `readThrough` 据此整体失效；新增写路径必须经 `stmt().run` / `exec` 才会让缓存立即失效，绕过封装的 raw 写只能等 TTL。`WebStore` 在构造时 `migrate()`，表结构变化要兼容已有 `web.db`（`CREATE TABLE IF NOT EXISTS` + `ensureColumn`），不要写一次性破坏性迁移。
+- **只读热路径缓存与 gzip**：`app.ts` 对白名单 GET 接口按「`store.readVersion` + `readCacheEpoch`（每次 `broadcast()` 自增）+ 5000ms TTL」缓存 200 JSON 响应体与预压缩 gzip（容量 48，命中会移到队尾）；非 200、SSE、文件/进程诊断、技能目录等外部扫描不进缓存。命中响应带 `X-StarUp-Cache: hit`；`/api/tasks`、会话详情、任务工作流等由 `store.readThrough` 叠加派生模型缓存。新增写库或 `broadcast` 后必须立即看到新数据是回归测试的不变量（`read-cache.test.ts`）；依赖外部状态的数据源不得加入缓存，或必须接受 TTL 级滞后。gzip 阈值 32KB，带 `Vary: Accept-Encoding`，`gzip;q=0` 回退明文；缓存中间件不保存自定义响应头，若某缓存路由需要 `Cache-Control` 等头，应改由中间件统一处理或不要把该路由加入白名单。`src/web/__tests__/read-cache.test.ts` 覆盖失效与压缩。
+- **类型单一来源**：共享 API 类型在 `src/shared/apiTypes.ts`（只有类型声明，不 import 运行时模块）；`src/web/types.ts` 与 `web/src/types.ts` 只做 `import type` + `export type` 重导出，导出名与路径不变。新增/修改前后端共用类型时改共享文件，别只改一侧；运行时代码用 `import type`，否则会被编译成对空模块的 `require`。仅内部使用的类型（如 store 行类型、依赖 Node 的类型）留在各自文件。
 - **路由与广播**：`app.ts` 的 `/api/*` 必须在静态/SPA 回退之前；带鉴权的桌面模式由 `server.ts` 传 `authToken` 给 `createWebApp`。新增变更型接口要 `broadcast`，否则前端不会刷新。
 - **前端构建产物**：`web/dist/`、`dist/` 不入库；改完前端必须 `npm run web:build`，改完后端必须 `npm run build`，再验证页面/接口。Vite dev 模式只代理 `/api` 到 3200，SSE 也在 `/api` 下。
 - **默认值与安全姿态**：交互式新任务默认自动批准计划（`plan_approval_default=auto`），高风险动作（推送、发布、删除、访问密钥等）仍走审批；无人值守计划默认不自动批准（`autoApprovePlan` 默认 false）；夜航守卫 `onAsk` 默认 `deny`。改默认值属于产品决策，要同步测试与 README。

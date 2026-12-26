@@ -40,12 +40,6 @@ export interface PendingTask {
   updatedAt: number;
 }
 
-export interface SystemState {
-  key: string;
-  value: string;
-  updatedAt: number;
-}
-
 // ==================== 监控指标类型 ====================
 
 export interface ToolCallMetrics {
@@ -276,16 +270,6 @@ export class StarUpDatabase {
     const rows = stmt.all() as any[];
     
     return rows.map(row => this.mapSessionRow(row));
-  }
-
-  /**
-   * 删除会话
-   */
-  deleteSession(id: string): void {
-    if (!this.db) throw new Error('Database not initialized');
-
-    const stmt = this.db.prepare('DELETE FROM sessions WHERE id = ?');
-    stmt.run(id);
   }
 
   // ==================== Snapshot 操作 ====================
@@ -683,23 +667,6 @@ export class StarUpDatabase {
     return stmt.all(...params) as any[];
   }
 
-  /**
-   * 获取最近失败的工具调用
-   */
-  getRecentFailedToolCalls(limit: number = 10): ToolCallMetrics[] {
-    if (!this.db) return [];
-
-    const stmt = this.db.prepare(`
-      SELECT * FROM tool_call_metrics 
-      WHERE success = 0 
-      ORDER BY timestamp DESC 
-      LIMIT ?
-    `);
-
-    const rows = stmt.all(limit) as any[];
-    return rows.map(row => this.mapToolMetricsRow(row));
-  }
-
   // ==================== Skill 执行监控 ====================
 
   /**
@@ -847,21 +814,6 @@ export class StarUpDatabase {
   }
 
   // ==================== 工具方法 ====================
-
-  private mapToolMetricsRow(row: any): ToolCallMetrics {
-    return {
-      id: row.id,
-      tool_name: row.tool_name,
-      session_id: row.session_id,
-      subagent_id: row.subagent_id,
-      args_summary: row.args_summary,
-      success: row.success === 1,
-      error_type: row.error_type,
-      error_message: row.error_message,
-      duration_ms: row.duration_ms,
-      timestamp: row.timestamp,
-    };
-  }
 
   private mapSessionRow(row: any): SessionRecord {
     return {

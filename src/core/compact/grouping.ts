@@ -5,11 +5,6 @@
 
 import { ConversationMessage } from '../../types';
 
-export interface MessageGroup {
-  messages: ConversationMessage[];
-  estimatedTokens: number;
-}
-
 /**
  * 按 API 轮次分组消息
  * 设计细节：

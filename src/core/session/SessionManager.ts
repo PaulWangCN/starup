@@ -17,7 +17,6 @@ import { logger, safeStringify } from '../../utils/Logger';
  */
 export class SessionManager {
   private sessions: Map<string, Session> = new Map();
-  private mainSessionId: string | null = null;
 
   /**
    * 创建一个独立的会话（不覆盖 mainSessionId）
@@ -102,7 +101,6 @@ export class SessionManager {
     };
 
     this.sessions.set(session.id, session);
-    this.mainSessionId = session.id;
     
     logger.debug('SessionManager', `Main session created: ${session.id}`);
     return session;
@@ -162,14 +160,6 @@ export class SessionManager {
     this.setupTimeout(session);
     
     return session;
-  }
-
-  /**
-   * 获取主会话
-   */
-  getMainSession(): Session | null {
-    if (!this.mainSessionId) return null;
-    return this.sessions.get(this.mainSessionId) || null;
   }
 
   /**
@@ -243,36 +233,6 @@ export class SessionManager {
 
     this.sessions.delete(sessionId);
     logger.debug('SessionManager', `Session destroyed: ${sessionId}`);
-  }
-
-  /**
-   * 向指定会话发送消息
-   */
-  sendToSession(toSessionId: string, message: string): void {
-    const session = this.sessions.get(toSessionId);
-    if (!session) {
-      throw new Error(`Session ${toSessionId} not found`);
-    }
-
-    this.addMessage(toSessionId, {
-      role: 'system',
-      content: message,
-      timestamp: Date.now(),
-    });
-  }
-
-  /**
-   * 广播消息到所有活跃会话
-   */
-  broadcast(message: string): void {
-    const activeSessions = this.getActiveSessions();
-    for (const session of activeSessions) {
-      this.addMessage(session.id, {
-        role: 'system',
-        content: message,
-        timestamp: Date.now(),
-      });
-    }
   }
 
   /**

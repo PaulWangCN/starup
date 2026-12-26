@@ -281,7 +281,7 @@ export function EvoEvaluation({
         </ul>
       )}
       {ev.recommendation === 'rollback' && (
-        <div className="evo-eval-alert" role="alert">
+        <div className="evo-eval-alert is-danger" role="alert">
           <TriangleAlert size={15} strokeWidth={1.8} aria-hidden />
           <div>
             <strong>建议回滚</strong>

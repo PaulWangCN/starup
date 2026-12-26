@@ -1,4 +1,4 @@
-import { ToolDefinition, ToolResult, Session, ScheduledTask, TaskExecutor } from '../../types';
+import { ToolDefinition, ToolResult, Session, ScheduledTask } from '../../types';
 import * as path from 'path';
 import { logger } from '../../utils/Logger';
 import { metricService } from '../metrics/MetricService';
@@ -27,8 +27,6 @@ export class ToolRegistry {
   private tools: Map<string, ToolDefinition> = new Map();
   private toolSources: Map<string, string> = new Map();
   private workingDir: string;
-  private schedulerExecutor: TaskExecutor | null = null;
-  private scheduledTasks: Map<string, ScheduledTask> = new Map();
 
   constructor() {
     this.workingDir = process.cwd();
@@ -43,14 +41,6 @@ export class ToolRegistry {
     if (source) {
       this.toolSources.set(tool.name, source);
     }
-  }
-
-  setToolSource(name: string, source: string): void {
-    this.toolSources.set(name, source);
-  }
-
-  get(name: string): ToolDefinition | undefined {
-    return this.tools.get(name);
   }
 
   getAll(): ToolDefinition[] {
@@ -112,15 +102,6 @@ export class ToolRegistry {
     }
   }
 
-  setWorkingDir(dir: string): void {
-    this.workingDir = dir;
-    logger.debug('ToolRegistry', `Working directory set to: ${dir}`);
-  }
-
-  getWorkingDir(): string {
-    return this.workingDir;
-  }
-
   /**
    * 注册调度器相关工具
    */
@@ -142,7 +123,6 @@ export class ToolRegistry {
       handler: async (args) => {
         const result = await createTask(args.name, args.schedule, args.prompt, args.enabled !== false);
         if (result.success && result.task) {
-          this.scheduledTasks.set(result.task.id, result.task);
           return { success: true, data: { id: result.task.id, name: result.task.name, schedule: result.task.schedule } };
         }
         return { success: false, error: result.error };
@@ -181,11 +161,7 @@ export class ToolRegistry {
         if (!task) {
           return { success: false, error: `未找到任务：${args.id_or_name}` };
         }
-        const result = await cancelTask(task.id);
-        if (result.success) {
-          this.scheduledTasks.delete(task.id);
-        }
-        return result;
+        return cancelTask(task.id);
       },
     }, 'scheduler');
   }
@@ -248,19 +224,6 @@ export class ToolRegistry {
     return result;
   }
 
-  /**
-   * 获取工具统计信息
-   */
-  getStats(): { total: number; bySource: Record<string, number> } {
-    const bySource: Record<string, number> = {};
-    for (const [name, source] of this.toolSources.entries()) {
-      bySource[source] = (bySource[source] || 0) + 1;
-    }
-    return {
-      total: this.tools.size,
-      bySource
-    };
-  }
 }
 
 export const toolRegistry = new ToolRegistry();

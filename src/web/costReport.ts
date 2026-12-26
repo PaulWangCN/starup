@@ -8,126 +8,27 @@ import { WebStore } from './store';
 import { budgetStatus } from './budget';
 import { listAgents } from './agents';
 import { buildPhaseInfo } from './taskPhase';
-
-export interface CostReportBudget {
-  configured: boolean;
-  exceeded: boolean;
-  near: boolean;
-  reasons: string[];
-  warnings: string[];
-  maxCostUsd: number;
-  maxTokens: number;
-  maxWallMinutes: number;
-  spentCostUsd: number;
-  spentTokens: number;
-  spentMinutes: number;
-  calls: number;
-  unpricedCalls: number;
-  costRatio: number | null;
-  tokenRatio: number | null;
-  timeRatio: number | null;
-}
-
-export interface CostReportTaskRow {
-  taskId: string;
-  title: string;
-  /** 任务当前可见阶段标签（来自 buildPhaseInfo；找不到任务时为空）。 */
-  phaseLabel: string;
-  calls: number;
-  promptTokens: number;
-  completionTokens: number;
-  cachedTokens: number;
-  totalTokens: number;
-  costUsd: number;
-  pricedCalls: number;
-  unpricedCalls: number;
-  budget: CostReportBudget | null;
-}
-
-export interface CostReportAgentRow {
-  agentId: string | null;
-  name: string;
-  enabled: boolean;
-  calls: number;
-  totalTokens: number;
-  costUsd: number;
-  unpricedCalls: number;
-  taskCount: number;
-  costShare: number;
-}
-
-export interface CostReportModelRow {
-  provider: string;
-  model: string;
-  calls: number;
-  promptTokens: number;
-  completionTokens: number;
-  totalTokens: number;
-  cachedTokens: number;
-  costUsd: number;
-  pricedCalls: number;
-  unpricedCalls: number;
-  cacheRate: number;
-  avgCostPer1kTokens: number;
-  costShare: number;
-}
-
-export interface CostReportSourceRow {
-  source: string;
-  calls: number;
-  totalTokens: number;
-  costUsd: number;
-  unpricedCalls: number;
-  costShare: number;
-}
-
-export interface CostReportDayRow {
-  day: string;
-  calls: number;
-  totalTokens: number;
-  costUsd: number;
-}
-
-export interface CostReportAlert {
-  kind: 'budget_exceeded' | 'budget_near' | 'unpriced' | 'untracked';
-  taskId: string | null;
-  title: string;
-  detail: string;
-}
-
-export interface CostReport {
-  days: number;
-  since: number;
-  generatedAt: number;
-  totals: {
-    calls: number;
-    promptTokens: number;
-    completionTokens: number;
-    totalTokens: number;
-    cachedTokens: number;
-    reasoningTokens: number;
-    costUsd: number;
-    pricedCalls: number;
-    unpricedCalls: number;
-    cacheRate: number;
-    taskCount: number;
-    agentCount: number;
-    trackedCalls: number;
-    untrackedCalls: number;
-    costTrackedUsd: number;
-    costUntrackedUsd: number;
-    avgCostPerTaskUsd: number;
-    avgCostPerCallUsd: number;
-    budgetExceededCount: number;
-    budgetNearCount: number;
-  };
-  byTask: CostReportTaskRow[];
-  byAgent: CostReportAgentRow[];
-  byModel: CostReportModelRow[];
-  bySource: CostReportSourceRow[];
-  byDay: CostReportDayRow[];
-  alerts: CostReportAlert[];
-}
+// 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
+import type {
+  CostReport,
+  CostReportAgentRow,
+  CostReportAlert,
+  CostReportBudget,
+  CostReportDayRow,
+  CostReportModelRow,
+  CostReportSourceRow,
+  CostReportTaskRow,
+} from '../shared/apiTypes';
+export type {
+  CostReport,
+  CostReportAgentRow,
+  CostReportAlert,
+  CostReportBudget,
+  CostReportDayRow,
+  CostReportModelRow,
+  CostReportSourceRow,
+  CostReportTaskRow,
+} from '../shared/apiTypes';
 
 interface Agg {
   calls: number;

@@ -1211,15 +1211,6 @@ button.checkbox:hover {
   background: var(--border-subtle);
 }
 
-.btn-caret {
-  color: var(--text-3);
-  transition: transform 160ms var(--ease);
-}
-
-.btn-caret.is-open {
-  transform: rotate(180deg);
-}
-
 /* ============ keyframes ============ */
 @keyframes overlay-in {
   from {

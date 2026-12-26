@@ -515,44 +515,9 @@ export class WorkflowOrchestrator {
     if (!target) throw new BadRequestError('看板缺少可执行阶段，无法重新规划');
     const t = now();
     // 保留旧版本快照，再清除计划以重新规划
-    this.store.insertPlanRevision({
-      id: randomUUID(),
-      taskId,
-      version: plan.version ?? 1,
-      kind: 'feedback',
-      summary: plan.summary,
-      steps: this.store.listPlanSteps(taskId).map((s) => ({
-        id: s.id,
-        seq: s.seq,
-        title: s.title,
-        description: s.description,
-        instruction: s.instruction,
-        agentId: s.agentId,
-        modelConfigId: s.modelConfigId,
-        modelId: s.modelId,
-        acceptance: s.acceptance,
-      })),
-      comment: `验收打回：${snippet(note, 300)}`,
-      createdAt: t,
-    });
-    this.store.clearTaskPlan(taskId);
+    this.archivePlanForReplan(taskId, plan, `验收打回：${snippet(note, 300)}`, t);
     this.store.updateTask(taskId, { status: target.id });
-    const placeholder: TaskPlan = {
-      taskId,
-      summary: '',
-      status: 'planning',
-      pauseReason: null,
-      pauseKind: null,
-      error: null,
-      runCount: this.store.countTaskRuns(taskId),
-      createdAt: plan.createdAt,
-      updatedAt: t,
-      version: (plan.version ?? 1) + 1,
-      approvedAt: null,
-      acceptedAt: null,
-      reworkCount: (plan.reworkCount ?? 0) + 1,
-    };
-    this.store.upsertTaskPlan(placeholder);
+    this.upsertReplanningPlaceholder(taskId, plan, t, { bumpReworkCount: true });
     this.recordEvent(taskId, {
       type: 'rework_requested',
       phase: 'accept',
@@ -1003,47 +968,18 @@ export class WorkflowOrchestrator {
         : board.stages.find((s) => s.kind === 'planning') ?? board.stages.find((s) => s.kind === 'discussion');
     if (!target) throw new BadRequestError('看板缺少可规划阶段');
     const t = now();
-    this.store.insertPlanRevision({
-      id: randomUUID(),
+    this.archivePlanForReplan(
       taskId,
-      version: plan.version ?? 1,
-      kind: 'feedback',
-      summary: plan.summary,
-      steps: this.store.listPlanSteps(taskId).map((s) => ({
-        id: s.id,
-        seq: s.seq,
-        title: s.title,
-        description: s.description,
-        instruction: s.instruction,
-        agentId: s.agentId,
-        modelConfigId: s.modelConfigId,
-        modelId: s.modelId,
-        acceptance: s.acceptance,
-      })),
-      comment: note
+      plan,
+      note
         ? `${continuingAfterReview ? '继续修改' : '要求重写'}：${snippet(note, 300)}`
         : continuingAfterReview
           ? '验收后继续修改'
           : '要求主控重写计划',
-      createdAt: t,
-    });
-    this.store.clearTaskPlan(taskId);
+      t
+    );
     if (target.id !== row.taskStatus) this.store.updateTask(taskId, { status: target.id });
-    this.store.upsertTaskPlan({
-      taskId,
-      summary: '',
-      status: 'planning',
-      pauseReason: null,
-      pauseKind: null,
-      error: null,
-      runCount: this.store.countTaskRuns(taskId),
-      createdAt: plan.createdAt,
-      updatedAt: t,
-      version: (plan.version ?? 1) + 1,
-      approvedAt: null,
-      acceptedAt: null,
-      reworkCount: plan.reworkCount ?? 0,
-    });
+    this.upsertReplanningPlaceholder(taskId, plan, t);
     this.recordEvent(taskId, {
       type: 'plan_regenerated',
       phase: 'plan',
@@ -2168,44 +2104,14 @@ export class WorkflowOrchestrator {
     noteLines.push('请优先修复上述失败检查，再重新交付。');
     const note = snippet(noteLines.join('\n'), 4000);
     try {
-      this.store.insertPlanRevision({
-        id: randomUUID(),
+      this.archivePlanForReplan(
         taskId,
-        version: plan.version ?? 1,
-        kind: 'feedback',
-        summary: plan.summary,
-        steps: this.store.listPlanSteps(taskId).map((s) => ({
-          id: s.id,
-          seq: s.seq,
-          title: s.title,
-          description: s.description,
-          instruction: s.instruction,
-          agentId: s.agentId,
-          modelConfigId: s.modelConfigId,
-          modelId: s.modelId,
-          acceptance: s.acceptance,
-        })),
-        comment: `机器验证未通过（自动返工）：${snippet(failedText || receipt.summary, 300)}`,
-        createdAt: t,
-      });
-      this.store.clearTaskPlan(taskId);
+        plan,
+        `机器验证未通过（自动返工）：${snippet(failedText || receipt.summary, 300)}`,
+        t
+      );
       this.store.updateTask(taskId, { status: target.id });
-      const placeholder: TaskPlan = {
-        taskId,
-        summary: '',
-        status: 'planning',
-        pauseReason: null,
-        pauseKind: null,
-        error: null,
-        runCount: runsUsed,
-        createdAt: plan.createdAt,
-        updatedAt: t,
-        version: (plan.version ?? 1) + 1,
-        approvedAt: null,
-        acceptedAt: null,
-        reworkCount: (plan.reworkCount ?? 0) + 1,
-      };
-      this.store.upsertTaskPlan(placeholder);
+      this.upsertReplanningPlaceholder(taskId, plan, t, { runCount: runsUsed, bumpReworkCount: true });
       this.recordEvent(taskId, {
         type: 'rework_requested',
         phase: 'verify',
@@ -2228,6 +2134,57 @@ export class WorkflowOrchestrator {
       );
       return false;
     }
+  }
+
+  /** 归档当前计划为 feedback 修订并清空，供重新规划使用。 */
+  private archivePlanForReplan(taskId: string, plan: TaskPlan, comment: string, t: number): void {
+    this.store.insertPlanRevision({
+      id: randomUUID(),
+      taskId,
+      version: plan.version ?? 1,
+      kind: 'feedback',
+      summary: plan.summary,
+      steps: this.store.listPlanSteps(taskId).map((s) => ({
+        id: s.id,
+        seq: s.seq,
+        title: s.title,
+        description: s.description,
+        instruction: s.instruction,
+        agentId: s.agentId,
+        modelConfigId: s.modelConfigId,
+        modelId: s.modelId,
+        acceptance: s.acceptance,
+      })),
+      comment,
+      createdAt: t,
+    });
+    this.store.clearTaskPlan(taskId);
+  }
+
+  /** 写入重新规划用的空白计划占位；真实计划由主控下一轮 submit_plan 覆盖。 */
+  private upsertReplanningPlaceholder(
+    taskId: string,
+    plan: TaskPlan,
+    t: number,
+    opts: { runCount?: number; bumpReworkCount?: boolean } = {}
+  ): TaskPlan {
+    const placeholder: TaskPlan = {
+      taskId,
+      summary: '',
+      status: 'planning',
+      pauseReason: null,
+      pauseKind: null,
+      error: null,
+      runCount: opts.runCount ?? this.store.countTaskRuns(taskId),
+      createdAt: plan.createdAt,
+      updatedAt: t,
+      version: (plan.version ?? 1) + 1,
+      approvedAt: null,
+      acceptedAt: null,
+      reworkCount: (plan.reworkCount ?? 0) + (opts.bumpReworkCount ? 1 : 0),
+    };
+    this.store.upsertTaskPlan(placeholder);
+    return placeholder;
   }
 
   private notify(taskId: string): void {

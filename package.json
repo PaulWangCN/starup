@@ -1,6 +1,6 @@
 {
   "name": "starup",
-  "version": "26.12.2",
+  "version": "26.12.3",
   "description": "StarUp — 面向开发人员的本地 Harness Agent：可信交付、可恢复执行、可治理上下文（Windows / macOS）",
   "author": "",
   "main": "dist/desktop/main.js",
@@ -21,6 +21,7 @@
     "web:dev": "vite",
     "web:start": "node dist/web/cli.js",
     "verify": "node dist/cli/starup.js verify",
+    "bench:web": "node scripts/bench-web.cjs",
     "test": "jest",
     "desktop:dev": "npm run build && npm run build:desktop && npm run web:build && electron .",
     "pack": "npm run build && npm run build:desktop && npm run web:build && electron-builder --dir --config electron-builder.yml",

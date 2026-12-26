@@ -35,6 +35,9 @@ import {
   topSymbols,
 } from './codeIndexGraph';
 import { computeCodeImpact, type CodeImpactOptions, type CodeImpactResult } from './codeIntelligence';
+// 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
+import type { CodeGraphNode, CodeGraphSettings, CodeGraphUsage } from '../shared/apiTypes';
+export type { CodeGraphNode, CodeGraphSettings, CodeGraphUsage } from '../shared/apiTypes';
 
 export { estimateTokens } from './codeIndexParser';
 export type { CodeSymbol } from './codeIndexParser';
@@ -52,23 +55,6 @@ const MAX_CONTEXT_CHARS = 8_200;
 const MAX_REF_LIMIT = 100;
 const MAX_REFS_CANDIDATES = 12_000;
 const ACTIVITY_LIMIT = 20;
-
-export interface CodeGraphSettings {
-  enabled: boolean;
-  autoInject: boolean;
-  maxMapTokens: number;
-}
-
-export interface CodeGraphUsage {
-  searches: number;
-  references: number;
-  contexts: number;
-  repoMaps: number;
-  toolCalls: number;
-  savedChars: number;
-  savedTokensEstimate: number;
-  repoMapTokens: number;
-}
 
 export interface CodeGraphActivity {
   at: string;
@@ -200,20 +186,6 @@ export interface CodeContextOptions {
   symbol?: string;
   depth?: number;
   record?: boolean;
-}
-
-export interface CodeGraphNode {
-  id: string;
-  path: string;
-  label: string;
-  dir: string;
-  language: string;
-  lines: number;
-  symbols: number;
-  imports: number;
-  importedBy: number;
-  score: number;
-  topSymbols: { name: string; kind: string; line: number; signature?: string }[];
 }
 
 export interface CodeGraphData {
@@ -1117,15 +1089,6 @@ export class CodeIndexService {
     } catch {
       return '';
     }
-  }
-
-  /** 构建并渲染预算内仓库地图（不自动注入时也可调用，用于预览/设置生效测试）；受 enabled 控制。 */
-  repoMap(root: string, maxTokens?: number, opts: { record?: boolean } = {}): string {
-    const settings = this.getSettings();
-    if (!settings.enabled) return '';
-    const h = this.ensure(root);
-    const tokens = clamp(maxTokens ?? settings.maxMapTokens, 200, 4000);
-    return this.buildRepoMap(h, tokens, opts.record === true);
   }
 
   private buildRepoMap(h: Handle, tokens: number, record: boolean): string {

@@ -340,12 +340,6 @@ export interface ProbeDockerOptions {
   runner?: DockerProbeRunner;
 }
 
-/** 清空 Docker 探测缓存（测试用）。 */
-export function resetDockerProbeCache(): void {
-  dockerProbeCache = null;
-  dockerProbeInflight = null;
-}
-
 /**
  * 探测 Docker 可用性：`docker version --format {{.Server.Version}}`，短超时，结果缓存 60s，
  * 并发调用共享同一次探测，避免拖慢每次命令执行。

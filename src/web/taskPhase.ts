@@ -204,18 +204,22 @@ export interface TaskBatchContext {
 }
 
 export function loadTaskBatchContext(store: Store): TaskBatchContext {
-  const steps = new Map<string, Array<Pick<PlanStep, 'taskId' | 'seq' | 'title' | 'status'>>>();
-  for (const step of store.listPlanStepSummaries()) {
-    const list = steps.get(step.taskId);
-    if (list) list.push(step);
-    else steps.set(step.taskId, [step]);
-  }
-  return {
-    boards: new Map(store.listBoardRows().map((b) => [b.id, b])),
-    plans: new Map(store.listTaskPlans().map((p) => [p.taskId, p])),
-    steps,
-    pendingApprovals: store.countPendingApprovalsByTask(),
-  };
+  // 任务列表、收件箱、北极星指标都会构建同一份批次上下文；按 WebStore 写版本复用，
+  // 任何写操作后版本递增、整表失效，因此不会读到旧计划或旧审批数。
+  return store.readThrough('task-batch-context', () => {
+    const steps = new Map<string, Array<Pick<PlanStep, 'taskId' | 'seq' | 'title' | 'status'>>>();
+    for (const step of store.listPlanStepSummaries()) {
+      const list = steps.get(step.taskId);
+      if (list) list.push(step);
+      else steps.set(step.taskId, [step]);
+    }
+    return {
+      boards: new Map(store.listBoardRows().map((b) => [b.id, b])),
+      plans: new Map(store.listTaskPlans().map((p) => [p.taskId, p])),
+      steps,
+      pendingApprovals: store.countPendingApprovalsByTask(),
+    };
+  });
 }
 
 export function buildPhaseInfoFromBatch(

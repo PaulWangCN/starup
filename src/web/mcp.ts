@@ -423,18 +423,6 @@ export class McpManager {
     }
   }
 
-  /** 设置更新后调用：按新的启用/自动启动开关处理运行中的服务（不阻塞接口返回）。 */
-  reconcile(): void {
-    for (const row of this.store.listMcpRows()) {
-      const isLive = this.live.has(row.id);
-      if (row.enabled && row.autoStart && !isLive && this.getRuntime(row.id).status !== 'starting') {
-        void this.start(row.id).catch(() => undefined);
-      } else if ((!row.enabled || !row.autoStart) && isLive) {
-        void this.stop(row.id, false).catch(() => undefined);
-      }
-    }
-  }
-
   private emit(id: string, reason: 'updated' | 'removed' | 'runtime'): void {
     try {
       this.onInvalidate?.(id, reason);

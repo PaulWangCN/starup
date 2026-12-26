@@ -19,6 +19,15 @@ export interface SqliteStatement {
 class Database {
   private readonly db: DatabaseSync;
   private txDepth = 0;
+  /**
+   * 进程内写版本：每次成功的 run()/exec() 自增。Web 控制台据此判断按库内容推导的只读视图是否仍可复用，
+   * 避免在每次轮询时重复扫计划/步骤/事件，同时保证本连接写入后下一次读取立即看到最新结果。
+   */
+  private writeVersion = 0;
+
+  get version(): number {
+    return this.writeVersion;
+  }
 
   constructor(filename: string) {
     this.db = new DatabaseSync(filename);
@@ -39,11 +48,21 @@ class Database {
     const statement = this.db.prepare(sql);
     statement.setAllowBareNamedParameters(true);
     statement.setAllowUnknownNamedParameters(true);
-    return statement as unknown as SqliteStatement;
+    return {
+      run: (...params: any[]) => {
+        const result = statement.run(...params) as { changes: number; lastInsertRowid: number | bigint };
+        this.writeVersion += 1;
+        return result;
+      },
+      get: (...params: any[]) => statement.get(...params),
+      all: (...params: any[]) => statement.all(...params),
+      iterate: (...params: any[]) => statement.iterate(...params),
+    };
   }
 
   exec(sql: string): void {
     this.db.exec(sql);
+    this.writeVersion += 1;
   }
 
   transaction<F extends (...args: any[]) => any>(fn: F): F {

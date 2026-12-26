@@ -1,0 +1,152 @@
+{
+  "label": "baseline-e9caddc",
+  "measuredAt": "2026-12-26T18:51:41.425Z",
+  "node": "v24.22.3",
+  "dataset": {
+    "tasks": 400,
+    "messagesPerTask": 24,
+    "eventsPerTask": 80,
+    "plans": 1,
+    "stepsPerTask": 6,
+    "runsPerTask": 4,
+    "artifactsPerTask": 2,
+    "approvals": 10
+  },
+  "startup": {
+    "spawnToHealthMs": 709.4,
+    "healthWaitMs": 692
+  },
+  "health": {
+    "ok": true,
+    "version": "26.12.2",
+    "dataDir": "D:\\workspace\\starup\\.tmp\\bench-data",
+    "webDbPath": "D:\\workspace\\starup\\.tmp\\bench-data\\web.db"
+  },
+  "suite": {
+    "endpoints": 12,
+    "sumMeanMs": 77.11,
+    "requestsPerSecond": 12.97
+  },
+  "endpoints": [
+    {
+      "url": "/api/health",
+      "iterations": 9,
+      "meanMs": 2,
+      "p50Ms": 1.73,
+      "minMs": 0.63,
+      "maxMs": 5.56,
+      "rps": 499.37,
+      "avgBytes": 145
+    },
+    {
+      "url": "/api/tasks",
+      "iterations": 9,
+      "meanMs": 18.25,
+      "p50Ms": 18.09,
+      "minMs": 16.29,
+      "maxMs": 20.8,
+      "rps": 54.8,
+      "avgBytes": 534983
+    },
+    {
+      "url": "/api/sessions",
+      "iterations": 9,
+      "meanMs": 18.81,
+      "p50Ms": 18.11,
+      "minMs": 15.71,
+      "maxMs": 26.17,
+      "rps": 53.18,
+      "avgBytes": 534986
+    },
+    {
+      "url": "/api/boards",
+      "iterations": 9,
+      "meanMs": 1.84,
+      "p50Ms": 1.39,
+      "minMs": 1.16,
+      "maxMs": 4.15,
+      "rps": 544.39,
+      "avgBytes": 2384
+    },
+    {
+      "url": "/api/inbox",
+      "iterations": 9,
+      "meanMs": 12.11,
+      "p50Ms": 12.5,
+      "minMs": 10.9,
+      "maxMs": 13,
+      "rps": 82.59,
+      "avgBytes": 57157
+    },
+    {
+      "url": "/api/metrics",
+      "iterations": 9,
+      "meanMs": 15.39,
+      "p50Ms": 14.25,
+      "minMs": 12.8,
+      "maxMs": 27.28,
+      "rps": 64.98,
+      "avgBytes": 1974
+    },
+    {
+      "url": "/api/tasks/bench-task-0000/workflow",
+      "iterations": 9,
+      "meanMs": 1.59,
+      "p50Ms": 1.5,
+      "minMs": 1.25,
+      "maxMs": 2.59,
+      "rps": 627.35,
+      "avgBytes": 9249
+    },
+    {
+      "url": "/api/sessions/bench-task-0000",
+      "iterations": 9,
+      "meanMs": 1.55,
+      "p50Ms": 1.45,
+      "minMs": 1.27,
+      "maxMs": 2.11,
+      "rps": 645.12,
+      "avgBytes": 1261
+    },
+    {
+      "url": "/api/tasks/bench-task-0000/events?after=75",
+      "iterations": 9,
+      "meanMs": 0.99,
+      "p50Ms": 0.79,
+      "minMs": 0.75,
+      "maxMs": 1.57,
+      "rps": 1012.78,
+      "avgBytes": 1949
+    },
+    {
+      "url": "/api/agents",
+      "iterations": 9,
+      "meanMs": 2.49,
+      "p50Ms": 2.3,
+      "minMs": 1.91,
+      "maxMs": 3.45,
+      "rps": 401.58,
+      "avgBytes": 7797
+    },
+    {
+      "url": "/api/workspaces",
+      "iterations": 9,
+      "meanMs": 1.02,
+      "p50Ms": 0.96,
+      "minMs": 0.9,
+      "maxMs": 1.41,
+      "rps": 977.75,
+      "avgBytes": 742
+    },
+    {
+      "url": "/api/settings",
+      "iterations": 9,
+      "meanMs": 1.07,
+      "p50Ms": 1,
+      "minMs": 0.85,
+      "maxMs": 1.66,
+      "rps": 931.25,
+      "avgBytes": 1613
+    }
+  ]
+}

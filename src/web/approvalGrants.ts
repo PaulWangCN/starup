@@ -1,13 +1,7 @@
 import { randomUUID } from 'crypto';
-
-/**
- * 审批作用域授权（Approval Grants）。
- *
- * 用户在审批卡上可以选择：仅本次、本会话、本任务、本工作区。除“仅本次”外，
- * 都会生成一条有期限的授权记录：同一个 actionKey 在作用域内、过期前不再询问。
- * 授权不是策略：策略的 deny / hardDeny 永远优先，授权只能把「需要询问」提升为自动允许。
- */
-export type ApprovalGrantScope = 'session' | 'task' | 'workspace';
+// 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
+import type { ApprovalGrant, ApprovalGrantScope } from '../shared/apiTypes';
+export type { ApprovalGrant, ApprovalGrantScope } from '../shared/apiTypes';
 
 export type ScopedApprovalDecision = 'approve_once' | 'approve_session' | 'approve_task' | 'approve_workspace' | 'deny';
 
@@ -31,21 +25,6 @@ export const APPROVAL_GRANT_SCOPE_LABELS: Record<ApprovalGrantScope, string> = {
   task: '本任务',
   workspace: '本工作区',
 };
-
-/** 写入 `approval_grants` 的持久记录。 */
-export interface ApprovalGrant {
-  id: string;
-  scope: ApprovalGrantScope;
-  scopeId: string;
-  actionKey: string;
-  category: string;
-  toolName: string;
-  title: string;
-  approvalId: string | null;
-  createdAt: number;
-  expiresAt: number | null;
-  revokedAt: number | null;
-}
 
 /** 查找有效授权时用于匹配作用域的上下文。 */
 export interface ApprovalGrantContext {
@@ -73,10 +52,6 @@ export type ResolveGrantResult =
 
 export function isScopedApprovalDecision(raw: unknown): raw is ScopedApprovalDecision {
   return typeof raw === 'string' && (SCOPED_APPROVAL_DECISIONS as string[]).includes(raw);
-}
-
-export function isGrantScope(raw: unknown): raw is ApprovalGrantScope {
-  return raw === 'session' || raw === 'task' || raw === 'workspace';
 }
 
 export function isGrantActive(grant: Pick<ApprovalGrant, 'revokedAt' | 'expiresAt'>, now: number = Date.now()): boolean {

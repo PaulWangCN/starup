@@ -20,19 +20,6 @@ interface ToolCallContext {
   argsSummary: string;
 }
 
-// Skill 执行上下文
-interface SkillExecutionContext {
-  id: string;
-  skillId: string;
-  sessionId: string;
-  missionId?: string;
-  subagentRole?: string;
-  startTime: number;
-  stepsCount: number;
-  toolCallsCount: number;
-  llmCallsCount: number;
-}
-
 // 错误类型分类
 export type ErrorType = 
   | 'TIMEOUT'           // 超时
@@ -46,7 +33,6 @@ export type ErrorType =
 
 export class MetricService {
   private activeToolCalls: Map<string, ToolCallContext> = new Map();
-  private activeSkillExecutions: Map<string, SkillExecutionContext> = new Map();
 
   /**
    * 获取数据库实例
@@ -150,100 +136,6 @@ export class MetricService {
     this.activeToolCalls.delete(toolCallId);
   }
 
-  // ==================== Skill 执行监控 ====================
-
-  /**
-   * 开始记录 Skill 执行
-   */
-  startSkillExecution(
-    skillId: string,
-    sessionId: string,
-    options: {
-      missionId?: string;
-      subagentRole?: string;
-    } = {}
-  ): string {
-    const id = `skill-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-    
-    const context: SkillExecutionContext = {
-      id,
-      skillId,
-      sessionId,
-      missionId: options.missionId,
-      subagentRole: options.subagentRole,
-      startTime: Date.now(),
-      stepsCount: 0,
-      toolCallsCount: 0,
-      llmCallsCount: 0,
-    };
-
-    this.activeSkillExecutions.set(id, context);
-    return id;
-  }
-
-  /**
-   * 记录 Skill 执行中的一步
-   */
-  recordSkillStep(skillExecutionId: string, toolCalls: number = 0, llmCalls: number = 1): void {
-    const context = this.activeSkillExecutions.get(skillExecutionId);
-    if (!context) return;
-
-    context.stepsCount++;
-    context.toolCallsCount += toolCalls;
-    context.llmCallsCount += llmCalls;
-  }
-
-  /**
-   * 记录工具调用（在 Skill 执行过程中）
-   */
-  recordToolCallInSkill(skillExecutionId: string, count: number = 1): void {
-    const context = this.activeSkillExecutions.get(skillExecutionId);
-    if (!context) return;
-
-    context.toolCallsCount += count;
-  }
-
-  /**
-   * 结束 Skill 执行
-   */
-  endSkillExecution(
-    skillExecutionId: string, 
-    success: boolean, 
-    completed: boolean = true
-  ): void {
-    const context = this.activeSkillExecutions.get(skillExecutionId);
-    if (!context) {
-      logger.warn('MetricService', `Skill execution context not found: ${skillExecutionId}`);
-      return;
-    }
-
-    const duration = Date.now() - context.startTime;
-
-    try {
-      this.db.recordSkillExecutionMetrics({
-        skill_id: context.skillId,
-        session_id: context.sessionId,
-        mission_id: context.missionId,
-        subagent_role: context.subagentRole,
-        steps_count: context.stepsCount,
-        tool_calls_count: context.toolCallsCount,
-        llm_calls_count: context.llmCallsCount,
-        duration_ms: duration,
-        success,
-        completed,
-        timestamp: context.startTime,
-      });
-
-      logger.debug('MetricService', 
-        `Skill ${context.skillId} ${success ? 'succeeded' : 'failed'} ` +
-        `(${context.stepsCount} steps, ${context.toolCallsCount} tools, ${duration}ms)`);
-    } catch (error) {
-      logger.error('MetricService', `Failed to record skill metrics: ${error}`);
-    }
-
-    this.activeSkillExecutions.delete(skillExecutionId);
-  }
-
   // ==================== 统计查询 ====================
 
   /**
@@ -329,64 +221,6 @@ export class MetricService {
     };
   }
 
-  /**
-   * 生成监控报告
-   */
-  generateReport(days: number = 7): string {
-    const toolStats = this.getToolStats(days);
-    const skillStats = this.getSkillStats(days);
-
-    const lines: string[] = [];
-    lines.push(`📊 StarUp 监控报告 (最近 ${days} 天)`);
-    lines.push('=' .repeat(50));
-    lines.push('');
-
-    // 工具统计
-    lines.push(`🔧 工具调用统计`);
-    lines.push(`   总计: ${toolStats.total} 次`);
-    lines.push(`   成功: ${toolStats.success} (${((toolStats.success/toolStats.total)*100).toFixed(1)}%)`);
-    lines.push(`   失败: ${toolStats.failed} (${((toolStats.failed/toolStats.total)*100).toFixed(1)}%)`);
-    lines.push('');
-
-    if (toolStats.byTool.length > 0) {
-      lines.push('   工具使用排行:');
-      toolStats.byTool.slice(0, 5).forEach((tool, i) => {
-        const failRate = tool.fail_count > 0 
-          ? ` (失败 ${((tool.fail_count/tool.total_calls)*100).toFixed(1)}%)` 
-          : '';
-        lines.push(`   ${i+1}. ${tool.tool_name}: ${tool.total_calls} 次${failRate}`);
-      });
-      lines.push('');
-    }
-
-    if (toolStats.errors.length > 0) {
-      lines.push('   主要错误类型:');
-      toolStats.errors.slice(0, 3).forEach((err, i) => {
-        lines.push(`   ${i+1}. ${err.error_type}: ${err.error_count} 次`);
-      });
-      lines.push('');
-    }
-
-    // Skill 统计
-    lines.push(`🎯 Skill 执行统计`);
-    lines.push(`   总计: ${skillStats.total} 次`);
-    lines.push(`   成功: ${skillStats.success} (${((skillStats.success/skillStats.total)*100).toFixed(1)}%)`);
-    lines.push(`   失败: ${skillStats.failed} (${((skillStats.failed/skillStats.total)*100).toFixed(1)}%)`);
-    lines.push('');
-
-    if (skillStats.byRole.length > 0) {
-      lines.push('   Subagent 角色效率:');
-      skillStats.byRole.forEach((role, i) => {
-        lines.push(`   ${role.subagent_role}: ` +
-          `平均 ${role.avg_steps} 步, ` +
-          `成功率 ${role.success_rate}%`);
-      });
-      lines.push('');
-    }
-
-    return lines.join('\n');
-  }
-
   // ==================== 私有工具方法 ====================
 
   /**
@@ -439,26 +273,6 @@ export class MetricService {
     return 'UNKNOWN';
   }
 
-  /**
-   * 清理活跃但超时的上下文（防止内存泄漏）
-   */
-  cleanupStaleContexts(maxAgeMs: number = 30 * 60 * 1000): void {
-    const now = Date.now();
-    
-    for (const [id, context] of this.activeToolCalls) {
-      if (now - context.startTime > maxAgeMs) {
-        this.activeToolCalls.delete(id);
-        logger.debug('MetricService', `Cleaned up stale tool call context: ${id}`);
-      }
-    }
-
-    for (const [id, context] of this.activeSkillExecutions) {
-      if (now - context.startTime > maxAgeMs) {
-        this.activeSkillExecutions.delete(id);
-        logger.debug('MetricService', `Cleaned up stale skill context: ${id}`);
-      }
-    }
-  }
 }
 
 // 单例导出

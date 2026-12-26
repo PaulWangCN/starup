@@ -178,37 +178,6 @@ export class SessionPersistence {
   }
 
   /**
-   * 记录待处理任务（用于恢复）
-   */
-  recordPendingTask(
-    sessionId: string,
-    type: 'tool_call' | 'sub_agent' | 'compact',
-    payload: object
-  ): string {
-    return starupDB.addPendingTask({
-      sessionId,
-      type,
-      payload: safeStringify(payload),
-      status: 'pending',
-      retryCount: 0,
-    });
-  }
-
-  /**
-   * 完成任务
-   */
-  completeTask(taskId: string): void {
-    starupDB.updateTaskStatus(taskId, 'completed');
-  }
-
-  /**
-   * 标记任务失败
-   */
-  failTask(taskId: string): void {
-    starupDB.updateTaskStatus(taskId, 'failed');
-  }
-
-  /**
    * 获取待处理任务
    */
   getPendingTasks(sessionId?: string): Array<{

@@ -1,32 +1,6 @@
 /**
  * StarUp 核心类型定义
- * v1.2: 新增 Skill 生态系统类型
  */
-
-// ==================== 消息类型 ====================
-
-export type MessageType = 'text' | 'image' | 'file' | 'card';
-export type SenderType = 'user' | 'group' | 'bot';
-
-export interface Sender {
-  id: string;
-  name: string;
-  type: SenderType;
-}
-
-export interface MessageContent {
-  type: MessageType;
-  body: any;
-}
-
-export interface UnifiedMessage {
-  channel: string;
-  channel_msg_id: string;
-  sender: Sender;
-  content: MessageContent;
-  timestamp: number;
-  metadata: Record<string, any>;
-}
 
 // ==================== Session 类型 ====================
 
@@ -153,17 +127,6 @@ export interface RelevantMemory {
   memory: ParsedMemory;
   reason: string;              // 为什么相关
   freshness: string;           // 新鲜度描述
-}
-
-/**
- * 记忆条目（向后兼容）
- */
-export interface MemoryEntry {
-  timestamp: number;
-  topic: string;
-  summary: string;
-  importance: number;
-  type?: MemoryType;
 }
 
 // ==================== Tool 类型 ====================
@@ -311,102 +274,6 @@ export interface SkillPackage {
   updatedAt: number;
 }
 
-// 安装规范
-export interface InstallSpec {
-  source: 'marketplace' | 'git' | 'local' | 'url';
-  id?: string;                 // marketplace id
-  version?: string;            // semver 范围
-  url?: string;                // git/url source
-  path?: string;               // local path
-  registry?: string;           // 指定 registry
-}
-
-export interface InstallOptions {
-  force?: boolean;             // 强制重新安装
-  link?: boolean;              // 开发模式软链接
-  offline?: boolean;           // 离线模式
-  verify?: boolean;            // 验证签名
-}
-
-export interface InstallResult {
-  success: boolean;
-  skillId?: string;
-  version?: string;
-  message: string;
-  dependencies?: Dependency[];
-  error?: string;
-}
-
-// 依赖树
-export interface DependencyNode {
-  id: string;
-  version: string;
-  resolved: boolean;
-  children: DependencyNode[];
-}
-
-export interface VersionConflict {
-  skill_id: string;
-  required_by: string[];
-  candidates: string[];
-  resolution: 'upgrade' | 'downgrade' | 'isolate' | 'fail';
-}
-
-export interface DependencyTree {
-  root: DependencyNode;
-  conflicts: VersionConflict[];
-  install_order: SkillPackage[];
-}
-
-export interface ResolutionConstraints {
-  strategies: {
-    upgrade: 'auto' | 'prompt' | 'reject';
-    multi_version: boolean;
-    cycle_detection: 'error' | 'warn' | 'allow';
-  };
-}
-
-// Skill 运行时实例
-export interface SkillInstance {
-  id: string;
-  package: SkillPackage;
-  vm?: VMInstance;
-  tools: ToolDefinition[];
-  status: SkillStatus;
-}
-
-export interface VMInstance {
-  id: string;
-  type: SkillRuntimeType;
-  sandbox: SandboxConfig;
-  memory: number;
-  cpu: number;
-}
-
-export interface SandboxConfig {
-  permissions: Permission[];
-  skillPath: string;
-  homePath: string;
-  tempPath: string;
-}
-
-// 升级结果
-export interface UpgradeResult {
-  success: boolean;
-  oldVersion: string;
-  newVersion: string;
-  downtime_ms: number;
-  rollbackAvailable: boolean;
-}
-
-// Prompt 片段（L5 层注入）
-export interface PromptFragment {
-  section: 'skills';           // 固定为 skills
-  content: string;             // Markdown 格式
-  trigger_patterns: string[];  // 触发正则/关键词
-  context_window: number;
-}
-
 // ==================== Channel 类型 ====================
 
 export interface ChannelConfig {
@@ -414,22 +281,6 @@ export interface ChannelConfig {
   enabled: boolean;
   credentials: Record<string, string>;
   options?: Record<string, any>;
-}
-
-export interface ChannelConnector {
-  name: string;
-  initialize(config: ChannelConfig): Promise<void>;
-  start(): Promise<void>;
-  stop(): Promise<void>;
-  send(message: OutgoingMessage): Promise<void>;
-  onMessage(callback: (message: UnifiedMessage) => void): void;
-}
-
-export interface OutgoingMessage {
-  channel: string;
-  target: { user_id?: string; group_id?: string };
-  content: MessageContent;
-  metadata?: Record<string, any>;
 }
 
 // ==================== Cron & Heartbeat ====================
@@ -548,140 +399,4 @@ export interface SystemConfig {
     cache_ttl: string;
   };
   security?: SecurityConfig;
-}
-
-// ==================== 错误类型 ====================
-
-export class SkillError extends Error {
-  constructor(message: string, public code: string) {
-    super(message);
-    this.name = 'SkillError';
-  }
-}
-
-export class CapabilityError extends SkillError {
-  constructor(message: string, public permission: string) {
-    super(message, 'CAPABILITY_ERROR');
-    this.name = 'CapabilityError';
-  }
-}
-
-export class DependencyError extends SkillError {
-  constructor(message: string, public conflicts: VersionConflict[]) {
-    super(message, 'DEPENDENCY_ERROR');
-    this.name = 'DependencyError';
-  }
-}
-
-export class InstallError extends SkillError {
-  constructor(message: string, public phase: string) {
-    super(message, 'INSTALL_ERROR');
-    this.name = 'InstallError';
-  }
-}
-
-// ==================== v1.3: Meta-Skill & SkillHub 类型 ====================
-
-export interface HubSourceConfig {
-  name: string;
-  endpoint: string;
-  priority: number;
-  type?: 'http' | 'filesystem';
-  public_key?: string;
-  trusted?: boolean;
-  auth?: {
-    type: 'token' | 'oauth';
-    env?: string;
-    token?: string;
-    client_id?: string;
-  };
-}
-
-export interface SkillSearchRequest {
-  query: string;
-  filters?: {
-    category?: string;
-    runtime?: 'javascript' | 'python' | 'wasm';
-    trusted_only?: boolean;
-  };
-  hub_preference?: string[];
-}
-
-export interface SkillSearchResult {
-  id: string;
-  name: string;
-  version: string;
-  description: string;
-  installed_version?: string;
-  update_available?: boolean;
-  manifest_digest: string;
-  capabilities_preview: string[];
-  source_hub: string;
-  trusted: boolean;
-}
-
-export interface SkillCandidate {
-  id: string;
-  name: string;
-  version: string;
-  description: string;
-  source_hub: string;
-}
-
-export interface CapabilityPreview {
-  id: string;
-  name: string;
-  description: string;
-  risk_level: 'low' | 'medium' | 'high' | 'critical';
-  scope?: string[];
-}
-
-export interface InstallIntent {
-  skill_hint: string;
-  version?: string;
-  source_hub?: string;
-  force?: boolean;
-  offline?: boolean;
-}
-
-export interface ActionResult {
-  success: boolean;
-  message: string;
-  data?: any;
-  error?: string;
-  requires_confirmation?: boolean;
-  confirmation_type?: 'disambiguation' | 'capability' | 'general';
-  candidates?: SkillCandidate[];
-  capabilities?: CapabilityPreview[];
-}
-
-export interface MetaSkill {
-  id: string;
-  name: string;
-  description: string;
-  type: 'system' | 'meta';
-  permissions: Permission[];
-  handle(request: any, context: SessionContext): Promise<ActionResult>;
-}
-
-export interface SkillManagementDialog {
-  intent: 'skill.install' | 'skill.uninstall' | 'skill.update' | 'skill.query' | 'skill.search' | 'skill.config';
-  slots: Record<string, any>;
-  disambiguation?: SkillCandidate[];
-  confirmation?: CapabilityPreview[];
-  result?: ActionResult;
-  followUp?: string;
-}
-
-export interface SessionContext {
-  session: Session;
-  recentMessages: string[];
-  userPreferences: Record<string, any>;
-}
-
-export class TransactionError extends SkillError {
-  constructor(message: string, public rollbackSuccess: boolean) {
-    super(message, 'TRANSACTION_ERROR');
-    this.name = 'TransactionError';
-  }
 }

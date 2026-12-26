@@ -97,58 +97,6 @@ export class SessionSnapshotManager {
   }
 
   /**
-   * 加载快照
-   * @param sessionId 会话ID
-   * @param timestamp 可选，指定时间戳的快照
-   * @returns 快照或 null
-   */
-  async loadSnapshot(sessionId: string, timestamp?: number): Promise<SessionSnapshot | null> {
-    try {
-      let snapshotPath: string;
-      
-      if (timestamp) {
-        // 加载指定时间戳的快照
-        snapshotPath = path.join(this.snapshotDir, `${sessionId}_${timestamp}.json`);
-      } else {
-        // 加载最新的快照
-        const snapshots = await this.listSnapshots(sessionId);
-        if (snapshots.length === 0) {
-          return null;
-        }
-        // 按时间戳排序，取最新的
-        const latest = snapshots.sort((a, b) => b.timestamp - a.timestamp)[0];
-        snapshotPath = path.join(this.snapshotDir, `${sessionId}_${latest.timestamp}.json`);
-      }
-
-      if (!fs.existsSync(snapshotPath)) {
-        return null;
-      }
-
-      const data = await fs.promises.readFile(snapshotPath, 'utf-8');
-      const snapshot: SessionSnapshot = JSON.parse(data);
-      
-      logger.debug('SessionSnapshotManager', `Snapshot loaded from ${snapshotPath}`);
-      return snapshot;
-    } catch (error) {
-      logger.error('SessionSnapshotManager', `Failed to load snapshot: ${error}`);
-      return null;
-    }
-  }
-
-  /**
-   * 恢复快照到会话
-   * @param sessionId 目标会话ID
-   * @param snapshot 要恢复的快照
-   */
-  async restoreToSession(sessionId: string, snapshot: SessionSnapshot): Promise<void> {
-    // 注意：实际恢复逻辑需要根据具体应用实现
-    // 这里提供基础框架
-    logger.debug('SessionSnapshotManager', `Restoring snapshot to session ${sessionId}, Summary: ${snapshot.summary}, Entities: ${snapshot.keyEntities.length}, Tasks: ${snapshot.pendingTasks.length}, Intent: ${snapshot.contextState.currentIntent || 'none'}`);
-    
-    // 实际应用中，这里应该调用 sessionManager 来更新会话状态
-  }
-
-  /**
    * 列出历史快照
    * @param sessionId 会话ID
    * @returns 快照列表
@@ -179,72 +127,6 @@ export class SessionSnapshotManager {
     } catch (error) {
       logger.error('SessionSnapshotManager', `Failed to list snapshots: ${error}`);
       return [];
-    }
-  }
-
-  /**
-   * 清理过期快照
-   * @param sessionId 会话ID
-   * @param maxAge 最大年龄（毫秒）
-   */
-  async cleanExpiredSnapshots(sessionId: string, maxAge: number): Promise<void> {
-    try {
-      const snapshots = await this.listSnapshots(sessionId);
-      const now = Date.now();
-      let deletedCount = 0;
-
-      for (const snapshot of snapshots) {
-        if (now - snapshot.timestamp > maxAge) {
-          const snapshotPath = path.join(
-            this.snapshotDir,
-            `${sessionId}_${snapshot.timestamp}.json`
-          );
-          if (fs.existsSync(snapshotPath)) {
-            await fs.promises.unlink(snapshotPath);
-            deletedCount++;
-          }
-        }
-      }
-
-      logger.debug('SessionSnapshotManager', `Cleaned ${deletedCount} expired snapshots for ${sessionId}`);
-    } catch (error) {
-      logger.error('SessionSnapshotManager', `Failed to clean expired snapshots: ${error}`);
-    }
-  }
-
-  /**
-   * 清理所有过期快照（按会话）
-   * @param maxAge 最大年龄（毫秒），默认7天
-   */
-  async cleanAllExpiredSnapshots(maxAge: number = 7 * 24 * 60 * 60 * 1000): Promise<void> {
-    try {
-      if (!fs.existsSync(this.snapshotDir)) {
-        return;
-      }
-
-      const files = await fs.promises.readdir(this.snapshotDir);
-      const now = Date.now();
-      let deletedCount = 0;
-
-      for (const file of files) {
-        if (file.endsWith('.json')) {
-          try {
-            const filePath = path.join(this.snapshotDir, file);
-            const stat = await fs.promises.stat(filePath);
-            
-            if (now - stat.mtime.getTime() > maxAge) {
-              await fs.promises.unlink(filePath);
-              deletedCount++;
-            }
-          } catch (error) {
-            logger.warn('SessionSnapshotManager', `Failed to process file: ${file}`);
-          }
-        }
-      }
-
-      logger.debug('SessionSnapshotManager', `Cleaned ${deletedCount} total expired snapshots`);
-    } catch (error) {
-      logger.error('SessionSnapshotManager', `Failed to clean all expired snapshots: ${error}`);
     }
   }
 

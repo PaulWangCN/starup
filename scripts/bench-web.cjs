@@ -19,7 +19,7 @@ const PORT = Number(arg('--port', '3299'));
 const BASE = `http://127.0.0.1:${PORT}`;
 const ROOT = path.resolve(__dirname, '..');
 const { WebStore } = require(path.join(ROOT, 'dist', 'web', 'store.js'));
-const Database = require(path.join(ROOT, 'node_modules', 'better-sqlite3'));
+const Database = require(path.join(ROOT, 'dist', 'core', 'persistence', 'sqlite.js')).default;
 
 function seed() {
   fs.rmSync(dataDir, { recursive: true, force: true });

@@ -377,10 +377,6 @@ export class LLMService {
     this.config = { ...(this.config || ({} as LLMConfig)), ...config };
   }
 
-  getConfig(): LLMConfig {
-    return { ...this.config };
-  }
-
   /** 发送对话请求（非流式） */
   async chat(messages: ConversationMessage[], tools?: any[], options?: LLMRequestOptions): Promise<LLMResult> {
     const protocol = protocolOf(this.config);
@@ -552,6 +548,48 @@ export class LLMService {
         `${label} 请求失败，将在 ${delay}ms 后进行第 ${retryCount}/${policy.maxRetries} 次重试：${failure.message}`
       );
       await sleepAbortable(delay, callerSignal);
+    }
+  }
+
+  /** 发起一次 POST：转换网络错误、重置空闲计时，非 2xx 统一抛 LLMHttpError。 */
+  private async postLLM(
+    url: string,
+    headers: Record<string, string>,
+    payload: unknown,
+    label: string,
+    ctx: LLMAttemptContext
+  ): Promise<Response> {
+    let response: Response;
+    try {
+      response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: ctx.signal });
+    } catch (error: any) {
+      if (ctx.signal.aborted || isAbortLike(error)) throw error;
+      throw new LLMRequestError(`${label} API error: ${extractErrorDetail(error)}`, {
+        retryable: isTransientNetworkError(error),
+        cause: error,
+      });
+    }
+    ctx.armIdle();
+    if (!response.ok) {
+      const bodyText = await response.text().catch(() => '');
+      throw new LLMHttpError(`${label} API error: ${errorFromBody(response.status, bodyText)}`, {
+        status: response.status,
+        retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
+      });
+    }
+    return response;
+  }
+
+  /** 非流式响应 JSON 解析：中止原样抛出，其余包装为 LLMRequestError。 */
+  private async readLLMJson(response: Response, label: string, ctx: LLMAttemptContext): Promise<any> {
+    try {
+      return await response.json();
+    } catch (error: any) {
+      if (ctx.signal.aborted || isAbortLike(error)) throw error;
+      throw new LLMRequestError(`${label} API error: 响应不是合法 JSON（${extractErrorDetail(error)}）`, {
+        retryable: isTransientNetworkError(error),
+        cause: error,
+      });
     }
   }
 
@@ -864,35 +902,9 @@ export class LLMService {
     }
     return this.withRequestPolicy<LLMResult>(label, options, async (ctx) => {
       const outCallbacks = markOutputCallbacks(callbacks, ctx.markOutput);
-      let response: Response;
-      try {
-        response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: ctx.signal });
-      } catch (error: any) {
-        if (ctx.signal.aborted || isAbortLike(error)) throw error;
-        throw new LLMRequestError(`${label} API error: ${extractErrorDetail(error)}`, {
-          retryable: isTransientNetworkError(error),
-          cause: error,
-        });
-      }
-      ctx.armIdle();
-      if (!response.ok) {
-        const bodyText = await response.text().catch(() => '');
-        throw new LLMHttpError(`${label} API error: ${errorFromBody(response.status, bodyText)}`, {
-          status: response.status,
-          retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
-        });
-      }
+      const response = await this.postLLM(url, headers, payload, label, ctx);
       if (!stream) {
-        let data: any;
-        try {
-          data = await response.json();
-        } catch (error: any) {
-          if (ctx.signal.aborted || isAbortLike(error)) throw error;
-          throw new LLMRequestError(`${label} API error: 响应不是合法 JSON（${extractErrorDetail(error)}）`, {
-            retryable: isTransientNetworkError(error),
-            cause: error,
-          });
-        }
+        const data = await this.readLLMJson(response, label, ctx);
         let content = '';
         let reasoning = '';
         const toolCalls: any[] = [];
@@ -1104,35 +1116,9 @@ export class LLMService {
     const payload = this.buildGeminiPayload(messages, tools, options);
     return this.withRequestPolicy<LLMResult>(label, options, async (ctx) => {
       const outCallbacks = markOutputCallbacks(callbacks, ctx.markOutput);
-      let response: Response;
-      try {
-        response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: ctx.signal });
-      } catch (error: any) {
-        if (ctx.signal.aborted || isAbortLike(error)) throw error;
-        throw new LLMRequestError(`${label} API error: ${extractErrorDetail(error)}`, {
-          retryable: isTransientNetworkError(error),
-          cause: error,
-        });
-      }
-      ctx.armIdle();
-      if (!response.ok) {
-        const bodyText = await response.text().catch(() => '');
-        throw new LLMHttpError(`${label} API error: ${errorFromBody(response.status, bodyText)}`, {
-          status: response.status,
-          retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
-        });
-      }
+      const response = await this.postLLM(url, headers, payload, label, ctx);
       if (!stream) {
-        let data: any;
-        try {
-          data = await response.json();
-        } catch (error: any) {
-          if (ctx.signal.aborted || isAbortLike(error)) throw error;
-          throw new LLMRequestError(`${label} API error: 响应不是合法 JSON（${extractErrorDetail(error)}）`, {
-            retryable: isTransientNetworkError(error),
-            cause: error,
-          });
-        }
+        const data = await this.readLLMJson(response, label, ctx);
         const toolCalls: any[] = [];
         let content = '';
         let reasoning = '';
@@ -1278,35 +1264,9 @@ export class LLMService {
     if (tools && tools.length > 0) payload.tools = tools;
     return this.withRequestPolicy<LLMResult>('Ollama', options, async (ctx) => {
       const outCallbacks = markOutputCallbacks(callbacks, ctx.markOutput);
-      let response: Response;
-      try {
-        response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: ctx.signal });
-      } catch (error: any) {
-        if (ctx.signal.aborted || isAbortLike(error)) throw error;
-        throw new LLMRequestError(`Ollama API error: ${extractErrorDetail(error)}`, {
-          retryable: isTransientNetworkError(error),
-          cause: error,
-        });
-      }
-      ctx.armIdle();
-      if (!response.ok) {
-        const detail = errorFromBody(response.status, await response.text().catch(() => ''));
-        throw new LLMHttpError(`Ollama API error: ${detail}`, {
-          status: response.status,
-          retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
-        });
-      }
+      const response = await this.postLLM(url, { 'Content-Type': 'application/json' }, payload, 'Ollama', ctx);
       if (!stream) {
-        let data: any;
-        try {
-          data = await response.json();
-        } catch (error: any) {
-          if (ctx.signal.aborted || isAbortLike(error)) throw error;
-          throw new LLMRequestError(`Ollama API error: 响应不是合法 JSON（${extractErrorDetail(error)}）`, {
-            retryable: isTransientNetworkError(error),
-            cause: error,
-          });
-        }
+        const data = await this.readLLMJson(response, 'Ollama', ctx);
         const usage = this.mapOllamaUsage(data);
         return {
           content: data?.message?.content || '',

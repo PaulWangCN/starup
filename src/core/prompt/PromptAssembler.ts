@@ -383,13 +383,6 @@ export class PromptAssembler {
     return result;
   }
 
-  clearCache(): void {
-    this.cache.clear();
-  }
-
-  updateConfig(config: Partial<PromptLayerConfig>): void {
-    this.config = { ...this.config, ...config };
-  }
 }
 
 export function createDefaultConfig(): PromptLayerConfig {

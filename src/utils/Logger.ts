@@ -143,21 +143,3 @@ export function safeStringify(obj: any, space?: number): string {
     return value;
   }, space);
 }
-
-/**
- * 安全地将对象转换为字符串，用于日志输出
- */
-export function safeToString(obj: any): string {
-  if (obj === null) return 'null';
-  if (obj === undefined) return 'undefined';
-  if (typeof obj === 'string') return obj;
-  if (typeof obj === 'number') return String(obj);
-  if (typeof obj === 'boolean') return String(obj);
-  if (obj instanceof Error) return obj.message;
-  
-  try {
-    return safeStringify(obj);
-  } catch {
-    return '[Object with circular references]';
-  }
-}

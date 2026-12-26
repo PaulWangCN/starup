@@ -175,15 +175,6 @@ export class ConversationObserver {
   }
 
   /**
-   * 批量处理消息
-   */
-  onMessages(messages: ConversationMessage[]): void {
-    for (const msg of messages) {
-      this.onMessage(msg);
-    }
-  }
-
-  /**
    * 提取观察
    */
   private extractObservations(message: ConversationMessage): Omit<Observation, 'id'>[] {
@@ -258,26 +249,6 @@ export class ConversationObserver {
   }
 
   /**
-   * 手动添加观察（供外部调用）
-   */
-  addManualObservation(
-    content: string,
-    confidence: number = 0.9,
-    topics: string[] = ['manual']
-  ): void {
-    this.autoDream.addObservation({
-      timestamp: Date.now(),
-      content,
-      source: 'manual',
-      confidence,
-      topics,
-      sessionId: this.sessionId
-    });
-    
-    logger.debug('ConversationObserver', `Added manual observation: ${content.substring(0, 50)}...`);
-  }
-
-  /**
    * 记录工具调用（用于学习）
    */
   onToolCall(toolName: string, args: any, result: any): void {
@@ -294,67 +265,6 @@ export class ConversationObserver {
     }
   }
 
-  /**
-   * 记录用户反馈
-   */
-  onFeedback(feedback: 'positive' | 'negative' | 'neutral', message: string): void {
-    const confidence = feedback === 'positive' ? 0.9 : feedback === 'negative' ? 0.95 : 0.7;
-    
-    this.autoDream.addObservation({
-      timestamp: Date.now(),
-      content: `用户${feedback === 'positive' ? '满意' : feedback === 'negative' ? '不满' : '中性反馈'}: ${message}`,
-      source: 'feedback',
-      confidence,
-      topics: ['feedback', feedback],
-      sessionId: this.sessionId
-    });
-  }
-
-  /**
-   * 获取最近消息
-   */
-  getRecentMessages(): ConversationMessage[] {
-    return [...this.recentMessages];
-  }
-
-  /**
-   * 清空最近消息
-   */
-  clearRecentMessages(): void {
-    this.recentMessages = [];
-  }
-
-  /**
-   * 添加自定义规则
-   */
-  addRule(rule: ObservationRule): void {
-    this.rules.push(rule);
-  }
-
-  /**
-   * 移除规则
-   */
-  removeRule(ruleName: string): boolean {
-    const index = this.rules.findIndex(r => r.name === ruleName);
-    if (index >= 0) {
-      this.rules.splice(index, 1);
-      return true;
-    }
-    return false;
-  }
-
-  /**
-   * 获取统计
-   */
-  getStats(): {
-    rulesCount: number;
-    recentMessagesCount: number;
-  } {
-    return {
-      rulesCount: this.rules.length,
-      recentMessagesCount: this.recentMessages.length
-    };
-  }
 }
 
 export default ConversationObserver;

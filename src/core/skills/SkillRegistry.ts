@@ -23,8 +23,6 @@ export class SkillRegistry {
   private skillsDir: string;
   private skillsIndexPath: string;
   private scanInterval: NodeJS.Timeout | null = null;
-  private lastIndexContent: string = '';
-  private onSkillsUpdated: (() => void) | null = null;
 
   constructor() {
     // 所有 skills 统一放到 .starup/skills 目录下
@@ -42,26 +40,6 @@ export class SkillRegistry {
     // 加载所有 skills（统一从 .starup/skills 加载）
     await this.rescan();
     this.startAutoScan();
-  }
-
-  /**
-   * 设置 skills 更新回调
-   */
-  setOnSkillsUpdated(callback: () => void): void {
-    this.onSkillsUpdated = callback;
-  }
-
-  /**
-   * 获取 skills_index.md 的内容（用于会话初始化时注入）
-   */
-  async getSkillsIndexContent(): Promise<string> {
-    try {
-      const content = await fs.readFile(this.skillsIndexPath, 'utf-8');
-      this.lastIndexContent = content;
-      return content;
-    } catch {
-      return '_当前没有安装的 skills。需要时可以使用 clawhub skill 搜索安装。_';
-    }
   }
 
   /**
@@ -92,11 +70,6 @@ export class SkillRegistry {
     await this.scanDirectory(this.skillsDir, this.userSkills);
 
     await this.writeSkillsIndex();
-    
-    // 触发更新回调
-    if (this.onSkillsUpdated) {
-      this.onSkillsUpdated();
-    }
   }
 
   /**
@@ -250,20 +223,6 @@ export class SkillRegistry {
 
 
   /**
-   * 获取 skill
-   */
-  getSkill(id: string): Skill | undefined {
-    return this.builtinSkills.get(id) || this.userSkills.get(id);
-  }
-
-  /**
-   * 获取 package
-   */
-  getPackage(id: string): SkillPackage | undefined {
-    return this.packages.get(id);
-  }
-
-  /**
    * 列出所有 skills（兼容旧接口）
    */
   list(): { builtin: Skill[]; user: Skill[]; packages: SkillPackage[]; legacy: Skill[] } {
@@ -300,20 +259,6 @@ export class SkillRegistry {
 
 
   /**
-   * 获取依赖树（兼容旧接口）
-   */
-  async dependencyTree(skillId: string): Promise<any> {
-    return null;
-  }
-
-  /**
-   * 获取 legacy skill（兼容旧接口）
-   */
-  getLegacy(id: string): Skill | undefined {
-    return this.getSkill(id);
-  }
-
-  /**
    * 启动定时扫描（4小时）
    */
   private startAutoScan(): void {
@@ -322,16 +267,6 @@ export class SkillRegistry {
       this.rescan().catch((err) => logger.error('SkillRegistry', `Auto scan failed: ${err}`));
     }, 4 * 60 * 60 * 1000);
     (this.scanInterval as any).unref();
-  }
-
-  /**
-   * 停止定时扫描
-   */
-  stopAutoScan(): void {
-    if (this.scanInterval) {
-      clearInterval(this.scanInterval);
-      this.scanInterval = null;
-    }
   }
 }
 

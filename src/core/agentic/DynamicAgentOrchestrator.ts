@@ -239,36 +239,6 @@ export class DynamicAgentOrchestrator extends EventEmitter {
     );
   }
 
-  /**
-   * 获取 Mission 详情
-   */
-  getMission(missionId: string): AgentTeamMission | undefined {
-    return this.missions.get(missionId);
-  }
-
-  /**
-   * 强制终止 Mission
-   */
-  async abortMission(missionId: string): Promise<void> {
-    const mission = this.missions.get(missionId);
-    if (!mission) return;
-
-    logger.warn('DynamicAgentOrchestrator', `Aborting mission ${missionId}`);
-    
-    // 标记所有进行中的子任务为失败
-    for (const subtask of mission.subtasks) {
-      if (subtask.status === 'in_progress' || subtask.status === 'assigned') {
-        subtask.status = 'failed';
-      }
-    }
-    
-    mission.status = 'failed';
-    this.emit('mission_aborted', mission);
-    
-    // 清理资源
-    await this.cleanupMission(mission);
-  }
-
   // ==================== 私有实现 ====================
 
   /**
@@ -918,6 +888,3 @@ Agent ID：${agent.id}
     return results;
   }
 }
-
-// 导出单例
-export const dynamicAgentOrchestrator: DynamicAgentOrchestrator | null = null;

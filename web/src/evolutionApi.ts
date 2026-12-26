@@ -1,7 +1,41 @@
 /**
  * 自我迭代（Evolution）前端取数封装。
- * 刻意自含：类型与 fetch 封装都放在本文件，不改 api.ts / types.ts，避免与其它页面并发修改冲突。
+ * 已收敛的纯类型来自 src/shared/apiTypes.ts（仅 import type / export type，编译期擦除）；
+ * 本文件保留 fetch 封装与尚未收敛的前端独有响应类型。
  */
+
+// 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
+import type {
+  EvolutionEvaluation,
+  EvolutionInsight,
+  EvolutionMetrics,
+  EvolutionPreference,
+  EvolutionPreferenceCategory,
+  EvolutionPreferenceEvidenceSample,
+  EvolutionPreferenceStatus,
+  EvolutionProposal,
+  EvolutionSnapshot,
+  EvolutionTrendPoint,
+  EvolutionWhitelistSettingInfo,
+} from '../../src/shared/apiTypes';
+export type {
+  EvolutionEvaluation,
+  EvolutionInsight,
+  EvolutionMetricDelta,
+  EvolutionMetrics,
+  EvolutionPatch,
+  EvolutionPreference,
+  EvolutionPreferenceCategory,
+  EvolutionPreferenceEvidence,
+  EvolutionPreferenceSource,
+  EvolutionPreferenceStatus,
+  EvolutionProposal,
+  EvolutionProposalKind,
+  EvolutionProposalStatus,
+  EvolutionSnapshot,
+  EvolutionTrendPoint,
+  EvolutionWhitelistSettingInfo,
+} from '../../src/shared/apiTypes';
 
 const BASE = '/api';
 
@@ -53,90 +87,10 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T;
 }
 
-// ------------------------------------------------------------------ 类型（与 src/web/types.ts 的 Evolution* 对齐）
+// ------------------------------------------------------------------ 前端独有 / 尚未收敛的 Evolution 类型（共享类型见 src/shared/apiTypes.ts）
 
-export type EvolutionPreferenceCategory = 'communication' | 'code_style' | 'workflow' | 'verification' | 'safety' | 'general';
-export type EvolutionPreferenceSource = 'user' | 'learned' | 'proposal';
-export type EvolutionPreferenceStatus = 'active' | 'candidate' | 'archived';
-
-export interface EvolutionEvidenceSample {
-  id: string;
-  title: string;
-  at: number | null;
-  quote: string;
-  kind: string;
-}
-
-export interface EvolutionPreferenceEvidence {
-  count: number;
-  summary: string;
-  windowTasks?: number;
-  distinctTasks?: number;
-  patternKey?: string;
-  sampleTasks?: EvolutionEvidenceSample[];
-}
-
-export interface EvolutionPreference {
-  id: string;
-  title: string;
-  instruction: string;
-  category: EvolutionPreferenceCategory;
-  source: EvolutionPreferenceSource;
-  status: EvolutionPreferenceStatus;
-  evidence: EvolutionPreferenceEvidence;
-  patternKey: string | null;
-  createdAt: number;
-  updatedAt: number;
-  acceptedAt: number | null;
-  appliedCount: number;
-  lastAppliedAt: number | null;
-}
-
-export interface EvolutionMetrics {
-  sampleCount: number;
-  deliveredCount: number;
-  failedCount: number;
-  passRate: number | null;
-  reworkRate: number | null;
-  avgReworks: number | null;
-  failureRate: number | null;
-  avgCostPerDelivered: number | null;
-  avgTokensPerDelivered: number | null;
-  avgDurationMin: number | null;
-  avgCompactionsPerDelivered: number | null;
-}
-
-export interface EvolutionMetricDelta {
-  passRate: number | null;
-  avgReworks: number | null;
-  failureRate: number | null;
-  avgCostPerDelivered: number | null;
-  avgTokensPerDelivered: number | null;
-  avgDurationMin: number | null;
-}
-
-export interface EvolutionEvaluation {
-  status: 'inconclusive' | 'improving' | 'regressing' | 'neutral';
-  recommendation: 'keep' | 'rollback' | 'observe';
-  sampleSize: number;
-  baselineSampleSize: number;
-  minSamples: number;
-  windowFrom: number | null;
-  windowTo: number;
-  trial: EvolutionMetrics;
-  baseline: EvolutionMetrics | null;
-  deltas: EvolutionMetricDelta;
-  regressions: string[];
-  improvements: string[];
-  reasons: string[];
-}
-
-export interface EvolutionSnapshot {
-  promptAdditions: string[];
-  settings: Record<string, string>;
-  preferenceIds: string[];
-  preferenceStates: Record<string, EvolutionPreferenceStatus>;
-}
+/** 与后端 EvolutionPreferenceEvidenceSample 同一形状；保留本文件既有导出名。 */
+export type EvolutionEvidenceSample = EvolutionPreferenceEvidenceSample;
 
 export interface EvolutionVersion {
   id: string;
@@ -155,81 +109,12 @@ export interface EvolutionVersion {
   evaluation: EvolutionEvaluation | null;
 }
 
-export interface EvolutionPatch {
-  promptAdditions?: string[];
-  preferenceIds?: string[];
-  settings?: Array<{ key: string; value: string }>;
-}
-
-export type EvolutionProposalKind = 'profile_prompt' | 'workflow' | 'verification' | 'autonomy' | 'model_route' | 'context';
-export type EvolutionProposalStatus = 'draft' | 'trial' | 'active' | 'rejected' | 'rolled_back' | 'superseded';
-
-export interface EvolutionProposal {
-  id: string;
-  kind: EvolutionProposalKind;
-  title: string;
-  rationale: string;
-  evidence: {
-    signals: Array<{ label: string; value: string | number; detail?: string }>;
-    sampleTasks: EvolutionEvidenceSample[];
-    metrics?: EvolutionMetrics;
-    patternKey?: string;
-    preferenceId?: string;
-  };
-  patch: EvolutionPatch;
-  patchSummary: string[];
-  status: EvolutionProposalStatus;
-  mode: 'trial' | 'active' | null;
-  dedupeKey: string;
-  createdAt: number;
-  appliedAt: number | null;
-  rolledBackAt: number | null;
-  versionId: string | null;
-  versionNumber: number | null;
-  beforeMetrics: EvolutionMetrics | null;
-  afterMetrics: EvolutionMetrics | null;
-  evaluation: EvolutionEvaluation | null;
-  recommendation: 'keep' | 'rollback' | 'observe' | null;
-}
-
 export interface EvolutionEvent {
   id: string;
   type: string;
   summary: string;
   detail: unknown;
   createdAt: number;
-}
-
-export interface EvolutionTrendPoint {
-  date: string;
-  sampleCount: number;
-  deliveredCount: number;
-  failedCount: number;
-  passRate: number | null;
-  reworkRate: number | null;
-  avgReworks: number | null;
-  failureRate: number | null;
-  avgCostPerDelivered: number | null;
-  avgTokensPerDelivered: number | null;
-}
-
-export interface EvolutionInsight {
-  id: string;
-  level: 'good' | 'info' | 'warn';
-  title: string;
-  detail: string;
-}
-
-export interface EvolutionWhitelistSettingInfo {
-  key: string;
-  label: string;
-  description: string;
-  kind: 'boolean' | 'integer' | 'enum';
-  values?: string[];
-  valueLabels?: Record<string, string>;
-  min?: number;
-  max?: number;
-  defaultValue: string;
 }
 
 export interface EvolutionOverview {
