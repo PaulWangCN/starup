@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type {
+  EvalAlert,
   EvalBaselineSource,
   EvalCandidate,
   EvalCandidateCommand,
@@ -47,6 +48,7 @@ import type {
   EvalRunStatus,
   EvalRunSummary,
   EvalRunTrigger,
+  EvalSchedule,
   TraceFailureKind,
   Workspace,
 } from '../types';
@@ -70,6 +72,8 @@ import {
   type BadgeVariant,
 } from '../components/ui';
 import { useToast } from '../components/ToastProvider';
+import { EvalAlertsPanel } from '../components/evals/EvalAlertsPanel';
+import { EvalSchedulesPanel } from '../components/evals/EvalSchedulesPanel';
 import { formatDateTime, formatDuration, relativeTime, truncate } from '../lib/format';
 import { navigate } from '../router';
 import '../styles/evals.css';
@@ -78,6 +82,7 @@ const WS_STORAGE_KEY = 'starup.evals.workspaceId';
 const RUN_LIMIT = 20;
 const POLL_IDLE_MS = 2000;
 const POLL_RUNNING_MS = 900;
+const ALERT_LIMIT = 50;
 const MIN_TIMEOUT_MS = 5000;
 const MAX_TIMEOUT_MS = 600000;
 const DEFAULT_TIMEOUT_MS = 120000;
@@ -1381,6 +1386,20 @@ function CaseFormModal({ seed, workspaceId, onClose, onSaved }: CaseFormModalPro
 // 页面
 // ============================================================================
 
+/** 与概览同轮加载的定时回归数据；携带 workspaceId，避免切换工作区时闪现旧工作区的计划或告警。 */
+interface EvalWatchData {
+  workspaceId: string;
+  schedules: EvalSchedule[] | null;
+  alerts: EvalAlert[] | null;
+  activeAlertCount: number;
+}
+
+interface EvalWatchErrors {
+  workspaceId: string;
+  schedules: string | null;
+  alerts: string | null;
+}
+
 export function EvalsPage() {
   const toast = useToast();
 
@@ -1393,6 +1412,9 @@ export function EvalsPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [watch, setWatch] = useState<EvalWatchData | null>(null);
+  const [watchErrors, setWatchErrors] = useState<EvalWatchErrors | null>(null);
+  const [watchLoading, setWatchLoading] = useState(true);
 
   const [runPending, setRunPending] = useState<EvalRunTrigger | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
@@ -1423,6 +1445,7 @@ export function EvalsPage() {
   const reqRef = useRef(0);
   const pendingRef = useRef(false);
   const detailReqRef = useRef(0);
+  const watchSeqRef = useRef(0);
   const runPendingRef = useRef(false);
   const baselinePendingRef = useRef(false);
   const togglingRef = useRef(false);
@@ -1440,6 +1463,7 @@ export function EvalsPage() {
       // 卸载后让所有在途响应与轮询回调失效
       ++reqRef.current;
       ++detailReqRef.current;
+      ++watchSeqRef.current;
       if (copyTimerRef.current != null) {
         window.clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -1448,6 +1472,38 @@ export function EvalsPage() {
   }, []);
 
   // ---------- 概览加载（请求序号防竞态；静默刷新不打断已有数据） ----------
+
+  // 定时计划与回归告警和概览同轮加载：共用概览的请求序号，另加自己的 watchSeq 防重试乱序。
+  // 两份请求互不阻塞失败：一份失败只影响该区块，另一份成功的数据照常更新。
+  const loadWatch = useCallback(async (wsId: string, seq: number) => {
+    const wseq = ++watchSeqRef.current;
+    const isCurrent = () => seq === reqRef.current && wsRef.current === wsId && wseq === watchSeqRef.current && aliveRef.current;
+    setWatchLoading(true);
+    const [schedulesRes, alertsRes] = await Promise.allSettled([
+      api.getEvalSchedules(wsId),
+      api.getEvalAlerts({ workspaceId: wsId, limit: ALERT_LIMIT }),
+    ]);
+    if (!isCurrent()) return;
+    setWatch((prev) => {
+      const base: EvalWatchData =
+        prev && prev.workspaceId === wsId
+          ? prev
+          : { workspaceId: wsId, schedules: null, alerts: null, activeAlertCount: 0 };
+      return {
+        workspaceId: wsId,
+        schedules: schedulesRes.status === 'fulfilled' ? (schedulesRes.value.schedules ?? []) : base.schedules,
+        alerts: alertsRes.status === 'fulfilled' ? (alertsRes.value.alerts ?? []) : base.alerts,
+        activeAlertCount:
+          alertsRes.status === 'fulfilled' ? (alertsRes.value.activeCount ?? 0) : base.activeAlertCount,
+      };
+    });
+    setWatchErrors({
+      workspaceId: wsId,
+      schedules: schedulesRes.status === 'rejected' ? errorText(schedulesRes.reason, '定时计划加载失败') : null,
+      alerts: alertsRes.status === 'rejected' ? errorText(alertsRes.reason, '回归告警加载失败') : null,
+    });
+    setWatchLoading(false);
+  }, []);
 
   const loadOverview = useCallback(
     async (wsId: string, mode: LoadMode, notify = false) => {
@@ -1462,6 +1518,7 @@ export function EvalsPage() {
       if (showRefreshing) setRefreshing(true);
       if (mode !== 'silent') setError(null);
       try {
+        void loadWatch(wsId, seq);
         const res = await api.getEvalOverview(wsId, RUN_LIMIT);
         if (seq !== reqRef.current || wsRef.current !== wsId) return;
         setOverview(res);
@@ -1483,7 +1540,7 @@ export function EvalsPage() {
         }
       }
     },
-    [toast],
+    [loadWatch, toast],
   );
 
   // ---------- 工作区列表：首屏加载一次，默认优先上次选择 → 默认工作区 → 第一个 ----------
@@ -1530,6 +1587,7 @@ export function EvalsPage() {
       if (!next || next === wsRef.current) return;
       wsRef.current = next;
       ++reqRef.current;
+      ++watchSeqRef.current;
       pendingRef.current = false;
       runPendingRef.current = false;
       baselinePendingRef.current = false;
@@ -1538,6 +1596,9 @@ export function EvalsPage() {
       overviewRef.current = null;
       setWorkspaceId(next);
       setOverview(null);
+      setWatch(null);
+      setWatchErrors(null);
+      setWatchLoading(true);
       setError(null);
       setLoading(true);
       setRefreshing(false);
@@ -1575,7 +1636,12 @@ export function EvalsPage() {
 
   const latestStatus = overview?.latestRun?.status ?? null;
   const latestRunning = latestStatus === 'running';
-  const isRunning = latestRunning || runPending !== null;
+  // 由定时计划触发的运行也按「运行中」加快轮询（计划运行期间 overview.latestRun 可能尚未展开）
+  const scheduleRunning =
+    watch !== null && watch.workspaceId === workspaceId && (watch.schedules?.some((s) => s.running) ?? false);
+  const isRunning = latestRunning || runPending !== null || scheduleRunning;
+  const watchForWs = watch !== null && watch.workspaceId === workspaceId ? watch : null;
+  const watchErrorsForWs = watchErrors !== null && watchErrors.workspaceId === workspaceId ? watchErrors : null;
 
   useEffect(() => {
     if (!workspaceId) return;
@@ -1612,6 +1678,19 @@ export function EvalsPage() {
     setRunError(null);
     const ws = wsRef.current;
     if (ws) void loadOverview(ws, overviewRef.current ? 'manual' : 'initial', true);
+  }, [loadOverview]);
+
+  // 分区重试只重拉定时计划 / 告警，不阻塞也不清空已有数据
+  const retryWatch = useCallback(() => {
+    const ws = wsRef.current;
+    if (ws) void loadWatch(ws, reqRef.current);
+  }, [loadWatch]);
+
+  // 计划 / 告警变更后的刷新必须真正发出：若恰有一轮静默刷新在途，用 manual 抢占请求序号，
+  // 避免旧响应晚到覆盖新状态；有数据时 manual 只显示轻量「刷新中」，不闪骨架。
+  const refreshAfterWatchChange = useCallback(() => {
+    const ws = wsRef.current;
+    if (ws) void loadOverview(ws, pendingRef.current ? 'manual' : 'silent');
   }, [loadOverview]);
 
   // ---------- 运行评测 / 回归门 ----------
@@ -2153,6 +2232,28 @@ export function EvalsPage() {
               onCopy={() => void handleCopyGateCommand()}
             />
           )}
+
+          <EvalAlertsPanel
+            alerts={watchForWs?.alerts ?? null}
+            activeCount={watchForWs?.activeAlertCount ?? 0}
+            loading={watchLoading}
+            error={watchErrorsForWs?.alerts ?? null}
+            onRetry={retryWatch}
+            onOpenRun={openDetail}
+            onChanged={refreshAfterWatchChange}
+          />
+
+          <EvalSchedulesPanel
+            workspaceId={workspaceId}
+            workspaceName={overview.workspaceName}
+            schedules={watchForWs?.schedules ?? null}
+            loading={watchLoading}
+            error={watchErrorsForWs?.schedules ?? null}
+            isRunning={isRunning}
+            onRetry={retryWatch}
+            onOpenRun={openDetail}
+            onChanged={refreshAfterWatchChange}
+          />
 
           <section className="evals-kpis" aria-label="评测指标">
             <div className="evals-kpi">

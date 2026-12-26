@@ -489,6 +489,49 @@ export function buildEvalOverview(
   };
 }
 
+/**
+ * 服务启动恢复：上一个进程遗留的 running 评测不会再有人收口，统一标记为 failed / inconclusive。
+ * 按已落库的 items 重算统计（未执行条目保持 skipped，不得当成 passed）；已完成/失败的行不动。
+ * 幂等：再次调用时已无 running 行，返回 0。
+ */
+export function recoverInterruptedEvalRuns(store: WebStore, now: number = Date.now()): number {
+  const running = store.listRunningEvalRuns();
+  let recovered = 0;
+  for (const run of running) {
+    const endedAt = Number.isFinite(now) ? now : Date.now();
+    let items: EvalRunItem[] = [];
+    let loaded = false;
+    try {
+      items = store.listEvalRunItems(run.id);
+      loaded = true;
+    } catch {
+      items = [];
+    }
+    const tally = tallyEvalItems(items);
+    const total = loaded && items.length > 0 ? tally.total : run.total;
+    const skipped = loaded && items.length > 0 ? tally.skipped : run.total;
+    store.updateEvalRun(run.id, {
+      status: 'failed',
+      endedAt,
+      durationMs: Math.max(0, endedAt - run.startedAt),
+      total,
+      passed: tally.passed,
+      failed: tally.failed,
+      error: tally.error,
+      skipped,
+      passRate: total > 0 ? tally.passed / total : null,
+      regressions: tally.regressions,
+      fixed: tally.fixed,
+      same: tally.same,
+      newCases: tally.newCases,
+      verdict: 'inconclusive',
+      verdictReason: '运行中断：服务重启，评测未完成',
+    });
+    recovered += 1;
+  }
+  return recovered;
+}
+
 // ---------------------------------------------------------------- 服务
 
 export interface EvalServiceOptions {

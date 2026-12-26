@@ -2338,6 +2338,96 @@ export interface EvalOverview {
   };
 }
 
+// ---------------------------------------------------------------- 持续回归：定时评测与回归告警（v1）
+
+/** 定时回归的触发方式：interval = 每 N 分钟；cron = 5 字段本机时区 Cron。 */
+export type EvalScheduleTriggerType = 'interval' | 'cron';
+
+/** 回归告警类型：regression = 门禁结论 blocked；run_failed = 评测运行器异常中止。 */
+export type EvalAlertKind = 'regression' | 'run_failed';
+
+/** open = 待确认；acknowledged = 已确认但问题仍在；resolved = 后续门禁通过自动恢复。 */
+export type EvalAlertStatus = 'open' | 'acknowledged' | 'resolved';
+
+/** 一条定时回归计划。nextRunAt 仅在 enabled 时非空；自动暂停后 enabled=false。 */
+export interface EvalSchedule {
+  id: string;
+  workspaceId: string;
+  /** 列表查询时附带的工作区名称；创建/更新单个计划时可能为 null。 */
+  workspaceName: string | null;
+  name: string;
+  triggerType: EvalScheduleTriggerType;
+  cronExpr: string | null;
+  intervalMinutes: number | null;
+  enabled: boolean;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+  lastRunId: string | null;
+  lastVerdict: EvalGateVerdict | null;
+  lastError: string | null;
+  /** 连续基础设施失败次数（启动失败或运行器 failed）；达到上限自动暂停。 */
+  consecutiveFailures: number;
+  autoPausedAt: number | null;
+  /** 当前是否有一轮由本计划触发、仍在执行的评测。 */
+  running: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EvalScheduleCreateInput {
+  workspaceId: string;
+  name?: string;
+  triggerType: EvalScheduleTriggerType;
+  intervalMinutes?: number;
+  cronExpr?: string;
+  enabled?: boolean;
+}
+
+export interface EvalScheduleUpdateInput {
+  name?: string;
+  triggerType?: EvalScheduleTriggerType;
+  intervalMinutes?: number;
+  cronExpr?: string;
+  enabled?: boolean;
+}
+
+export interface EvalScheduleList {
+  schedules: EvalSchedule[];
+}
+
+/** 一条回归告警：同一计划同一类型同时只有一条活跃告警，后续失败原地更新，门禁通过后自动 resolved。 */
+export interface EvalAlert {
+  id: string;
+  workspaceId: string;
+  scheduleId: string;
+  scheduleName: string;
+  kind: EvalAlertKind;
+  status: EvalAlertStatus;
+  /** 产生/最近一次复现该告警的评测运行。 */
+  runId: string;
+  reason: string;
+  total: number;
+  passed: number;
+  failed: number;
+  error: number;
+  skipped: number;
+  regressions: number;
+  passRate: number | null;
+  baselineRunId: string | null;
+  openedAt: number;
+  updatedAt: number;
+  acknowledgedAt: number | null;
+  resolvedAt: number | null;
+  /** 使告警自动恢复的后续运行；由通过/完成的后续运行恢复时非空，删除计划收口时为 null。 */
+  resolvedRunId: string | null;
+}
+
+export interface EvalAlertList {
+  alerts: EvalAlert[];
+  /** 当前过滤范围内 open + acknowledged 的告警数。 */
+  activeCount: number;
+}
+
 // ---------------------------------------------------------------- 可移植 CI 回归门（门禁包 v1）
 
 /** 门禁包格式标识；CI 端只接受此版本。 */

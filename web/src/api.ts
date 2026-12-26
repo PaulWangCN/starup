@@ -100,6 +100,12 @@ import type {
   EvalRun,
   EvalRunStartInput,
   EvalRunStartResult,
+  EvalScheduleList,
+  EvalScheduleCreateInput,
+  EvalScheduleUpdateInput,
+  EvalSchedule,
+  EvalAlertList,
+  EvalAlert,
 } from './types';
 
 const BASE = '/api';
@@ -729,6 +735,34 @@ export const api = {
     request<{ ok: true }>('DELETE', `/evals/baselines/${enc(workspaceId)}`),
   /** 导出可移植 CI 门禁包（固定有效基线）；不传 runId 时由后端按 pinned → 最近 completed 解析。 */
   getEvalGateBundle: (workspaceId: string, runId?: string) => getEvalGateBundle(workspaceId, runId),
+
+  // ---------- 持续回归：定时评测与回归告警（v1） ----------
+  /** 定时回归计划列表；不传 workspaceId 返回全部工作区。 */
+  getEvalSchedules: (workspaceId?: string) =>
+    request<EvalScheduleList>('GET', `/eval-schedules${qs({ workspaceId })}`),
+  /** 新建定时回归计划（间隔分钟或 5 字段 Cron，本机时区）。 */
+  createEvalSchedule: (input: EvalScheduleCreateInput) =>
+    request<{ schedule: EvalSchedule }>('POST', '/eval-schedules', input),
+  /** 更新定时回归计划；切换 triggerType 时同时带上对应的 intervalMinutes 或 cronExpr。 */
+  updateEvalSchedule: (id: string, patch: EvalScheduleUpdateInput) =>
+    request<{ schedule: EvalSchedule }>('PATCH', `/eval-schedules/${enc(id)}`, patch),
+  deleteEvalSchedule: (id: string) =>
+    request<{ ok: true }>('DELETE', `/eval-schedules/${enc(id)}`),
+  /** 立即触发一次计划运行（202，不等待完成）；与工作区已有运行冲突时返回 409。 */
+  runEvalScheduleNow: (id: string) =>
+    request<EvalRunStartResult>('POST', `/eval-schedules/${enc(id)}/run`),
+  /** 回归告警列表（按 updatedAt 倒序）；activeCount 为当前过滤范围 open+acknowledged 总数。 */
+  getEvalAlerts: (opts?: { workspaceId?: string; limit?: number; activeOnly?: boolean }) =>
+    request<EvalAlertList>(
+      'GET',
+      `/eval-alerts${qs({
+        workspaceId: opts?.workspaceId,
+        limit: opts?.limit !== undefined ? String(opts.limit) : undefined,
+        activeOnly: opts?.activeOnly ? '1' : undefined,
+      })}`,
+    ),
+  /** 确认告警（open → acknowledged）；问题仍在直到后续通过自动恢复。 */
+  ackEvalAlert: (id: string) => request<{ alert: EvalAlert }>('POST', `/eval-alerts/${enc(id)}/ack`),
 };
 
 /**

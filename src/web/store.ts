@@ -69,6 +69,9 @@ import {
   HookEvent,
   EvalBaseline,
   EvalBaselineSource,
+  EvalAlert,
+  EvalAlertKind,
+  EvalAlertStatus,
   EvalCase,
   EvalCaseSource,
   EvalGateVerdict,
@@ -78,6 +81,8 @@ import {
   EvalRunStatus,
   EvalRunSummary,
   EvalRunTrigger,
+  EvalSchedule,
+  EvalScheduleTriggerType,
   TraceFailureKind,
 } from './types';
 import type { BrowserEvidence } from './browserEvidence';
@@ -179,6 +184,18 @@ export interface HookTrustRecord {
 
 /** 回归评测：落库的用例记录（lastStatus / lastRunId / lastRunAt 由读取时推导，不在此表）。 */
 export type EvalCaseRecord = Omit<EvalCase, 'lastStatus' | 'lastRunId' | 'lastRunAt'>;
+
+/** 定时回归计划落库记录（workspaceName 与 running 由 evalWatch 服务层推导）。 */
+export type EvalScheduleRecord = Omit<EvalSchedule, 'workspaceName' | 'running'>;
+
+/** 定时回归计划查询行：附带工作区名称（join workspaces，工作区被删时为 null）。 */
+export type EvalScheduleListRecord = EvalScheduleRecord & { workspaceName: string | null };
+
+export interface EvalAlertListQuery {
+  workspaceId?: string;
+  limit: number;
+  activeOnly?: boolean;
+}
 
 export interface HookAuditInput {
   workspaceId?: string | null;
@@ -1022,6 +1039,52 @@ export class WebStore {
         run_id TEXT NOT NULL,
         set_at INTEGER NOT NULL
       );
+      -- 持续回归 v1：定时评测计划与回归告警。告警历史保留；计划删除后仍可查旧告警（schedule_name 为快照）。
+      CREATE TABLE IF NOT EXISTS eval_schedules (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        trigger_type TEXT NOT NULL,
+        cron_expr TEXT,
+        interval_minutes INTEGER,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        next_run_at INTEGER,
+        last_run_at INTEGER,
+        last_run_id TEXT,
+        last_verdict TEXT,
+        last_error TEXT,
+        consecutive_failures INTEGER NOT NULL DEFAULT 0,
+        auto_paused_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_eval_schedules_ws_enabled_next ON eval_schedules(workspace_id, enabled, next_run_at);
+      CREATE INDEX IF NOT EXISTS idx_eval_schedules_next ON eval_schedules(next_run_at);
+      CREATE TABLE IF NOT EXISTS eval_alerts (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        schedule_id TEXT NOT NULL,
+        schedule_name TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        status TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        total INTEGER NOT NULL DEFAULT 0,
+        passed INTEGER NOT NULL DEFAULT 0,
+        failed INTEGER NOT NULL DEFAULT 0,
+        error INTEGER NOT NULL DEFAULT 0,
+        skipped INTEGER NOT NULL DEFAULT 0,
+        regressions INTEGER NOT NULL DEFAULT 0,
+        pass_rate REAL,
+        baseline_run_id TEXT,
+        opened_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        acknowledged_at INTEGER,
+        resolved_at INTEGER,
+        resolved_run_id TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_eval_alerts_ws_status_updated ON eval_alerts(workspace_id, status, updated_at);
+      CREATE INDEX IF NOT EXISTS idx_eval_alerts_schedule_status_kind ON eval_alerts(schedule_id, status, kind);
     `);
     // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
     const skillColumns = this.stmt('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
@@ -4468,6 +4531,12 @@ export class WebStore {
     return !!row;
   }
 
+  /** 所有仍为 running 的评测运行（服务启动恢复用；按开始时间升序）。 */
+  listRunningEvalRuns(): EvalRunSummary[] {
+    const rows = this.stmt("SELECT * FROM eval_runs WHERE status = 'running' ORDER BY started_at ASC, rowid ASC").all() as any[];
+    return rows.map((r) => this.evalRunRow(r));
+  }
+
   listEvalRunItems(runId: string): EvalRunItem[] {
     const rows = this.stmt('SELECT * FROM eval_run_items WHERE run_id = ? ORDER BY position ASC, case_id ASC').all(runId) as any[];
     return rows.map((r) => this.evalRunItemRow(r));
@@ -4535,6 +4604,259 @@ export class WebStore {
 
   deleteEvalBaseline(workspaceId: string): void {
     this.stmt('DELETE FROM eval_baselines WHERE workspace_id = ?').run(workspaceId);
+  }
+
+  // ------------------------------------------------------------------ 持续回归：定时评测计划与回归告警（v1）
+  private evalScheduleRow(row: any): EvalScheduleRecord {
+    return {
+      id: row.id,
+      workspaceId: row.workspace_id,
+      name: row.name ?? '',
+      triggerType: (row.trigger_type === 'cron' ? 'cron' : 'interval') as EvalScheduleTriggerType,
+      cronExpr: row.cron_expr ?? null,
+      intervalMinutes:
+        row.interval_minutes === null || row.interval_minutes === undefined ? null : Number(row.interval_minutes),
+      enabled: !!Number(row.enabled),
+      nextRunAt: row.next_run_at === null || row.next_run_at === undefined ? null : Number(row.next_run_at),
+      lastRunAt: row.last_run_at === null || row.last_run_at === undefined ? null : Number(row.last_run_at),
+      lastRunId: row.last_run_id ?? null,
+      lastVerdict: (row.last_verdict ?? null) as EvalGateVerdict | null,
+      lastError: row.last_error ?? null,
+      consecutiveFailures: Number(row.consecutive_failures) || 0,
+      autoPausedAt: row.auto_paused_at === null || row.auto_paused_at === undefined ? null : Number(row.auto_paused_at),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  /** 全部计划（可按工作区过滤）；附带 join 的工作区名称。排序：未排期的在后，其次 next_run_at 升序、updated_at 降序。 */
+  listEvalScheduleRecords(workspaceId?: string): EvalScheduleListRecord[] {
+    const base =
+      'SELECT s.*, w.name AS workspace_name FROM eval_schedules s LEFT JOIN workspaces w ON w.id = s.workspace_id';
+    const order =
+      ' ORDER BY (s.next_run_at IS NULL) ASC, s.next_run_at ASC, s.updated_at DESC, s.created_at DESC, s.id ASC';
+    const rows = (workspaceId
+      ? this.stmt(`${base} WHERE s.workspace_id = ?${order}`).all(workspaceId)
+      : this.stmt(`${base}${order}`).all()) as any[];
+    return rows.map((r) => ({ ...this.evalScheduleRow(r), workspaceName: r.workspace_name ?? null }));
+  }
+
+  getEvalScheduleRecord(id: string): EvalScheduleRecord | null {
+    const row = this.stmt('SELECT * FROM eval_schedules WHERE id = ?').get(id);
+    return row ? this.evalScheduleRow(row) : null;
+  }
+
+  /** 到点且启用的计划（next_run_at 升序），供巡检触发。 */
+  listDueEvalScheduleRecords(nowMs: number): EvalScheduleRecord[] {
+    const rows = this.stmt(
+      'SELECT * FROM eval_schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC, created_at ASC, id ASC'
+    ).all(nowMs) as any[];
+    return rows.map((r) => this.evalScheduleRow(r));
+  }
+
+  insertEvalSchedule(rec: EvalScheduleRecord): void {
+    this.stmt(
+      `INSERT INTO eval_schedules
+        (id, workspace_id, name, trigger_type, cron_expr, interval_minutes, enabled, next_run_at, last_run_at, last_run_id,
+         last_verdict, last_error, consecutive_failures, auto_paused_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      rec.id,
+      rec.workspaceId,
+      rec.name,
+      rec.triggerType,
+      rec.cronExpr ?? null,
+      rec.intervalMinutes ?? null,
+      rec.enabled ? 1 : 0,
+      rec.nextRunAt ?? null,
+      rec.lastRunAt ?? null,
+      rec.lastRunId ?? null,
+      rec.lastVerdict ?? null,
+      rec.lastError ?? null,
+      rec.consecutiveFailures,
+      rec.autoPausedAt ?? null,
+      rec.createdAt,
+      rec.updatedAt
+    );
+  }
+
+  updateEvalSchedule(rec: EvalScheduleRecord): void {
+    this.stmt(
+      `UPDATE eval_schedules SET
+        name = ?, trigger_type = ?, cron_expr = ?, interval_minutes = ?, enabled = ?, next_run_at = ?, last_run_at = ?,
+        last_run_id = ?, last_verdict = ?, last_error = ?, consecutive_failures = ?, auto_paused_at = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      rec.name,
+      rec.triggerType,
+      rec.cronExpr ?? null,
+      rec.intervalMinutes ?? null,
+      rec.enabled ? 1 : 0,
+      rec.nextRunAt ?? null,
+      rec.lastRunAt ?? null,
+      rec.lastRunId ?? null,
+      rec.lastVerdict ?? null,
+      rec.lastError ?? null,
+      rec.consecutiveFailures,
+      rec.autoPausedAt ?? null,
+      rec.updatedAt,
+      rec.id
+    );
+  }
+
+  deleteEvalSchedule(id: string): boolean {
+    const result = this.stmt('DELETE FROM eval_schedules WHERE id = ?').run(id);
+    return Number(result.changes) > 0;
+  }
+
+  /** 删除计划并把该计划仍活跃（open/acknowledged）的告警收口为 resolved（resolved_run_id 置空）；历史保留。 */
+  deleteEvalScheduleWithAlertCleanup(id: string, nowMs: number): boolean {
+    const tx = this.db.transaction(() => {
+      const del = this.stmt('DELETE FROM eval_schedules WHERE id = ?').run(id);
+      if (Number(del.changes) === 0) return false;
+      this.stmt(
+        `UPDATE eval_alerts SET status = 'resolved', resolved_at = ?, resolved_run_id = NULL, updated_at = ?
+         WHERE schedule_id = ? AND status IN ('open', 'acknowledged')`
+      ).run(nowMs, nowMs, id);
+      return true;
+    });
+    return tx() as boolean;
+  }
+
+  private evalAlertRow(row: any): EvalAlert {
+    return {
+      id: row.id,
+      workspaceId: row.workspace_id,
+      scheduleId: row.schedule_id,
+      scheduleName: row.schedule_name ?? '',
+      kind: (row.kind === 'run_failed' ? 'run_failed' : 'regression') as EvalAlertKind,
+      status: row.status as EvalAlertStatus,
+      runId: row.run_id,
+      reason: row.reason ?? '',
+      total: Number(row.total) || 0,
+      passed: Number(row.passed) || 0,
+      failed: Number(row.failed) || 0,
+      error: Number(row.error) || 0,
+      skipped: Number(row.skipped) || 0,
+      regressions: Number(row.regressions) || 0,
+      passRate: row.pass_rate === null || row.pass_rate === undefined ? null : Number(row.pass_rate),
+      baselineRunId: row.baseline_run_id ?? null,
+      openedAt: Number(row.opened_at),
+      updatedAt: Number(row.updated_at),
+      acknowledgedAt:
+        row.acknowledged_at === null || row.acknowledged_at === undefined ? null : Number(row.acknowledged_at),
+      resolvedAt: row.resolved_at === null || row.resolved_at === undefined ? null : Number(row.resolved_at),
+      resolvedRunId: row.resolved_run_id ?? null,
+    };
+  }
+
+  getEvalAlertRow(id: string): EvalAlert | null {
+    const row = this.stmt('SELECT * FROM eval_alerts WHERE id = ?').get(id);
+    return row ? this.evalAlertRow(row) : null;
+  }
+
+  findActiveEvalAlert(scheduleId: string, kind: EvalAlertKind): EvalAlert | null {
+    const row = this.stmt(
+      "SELECT * FROM eval_alerts WHERE schedule_id = ? AND kind = ? AND status IN ('open', 'acknowledged') ORDER BY opened_at DESC, updated_at DESC, id ASC LIMIT 1"
+    ).get(scheduleId, kind);
+    return row ? this.evalAlertRow(row) : null;
+  }
+
+  listActiveEvalAlertsForSchedule(scheduleId: string): EvalAlert[] {
+    const rows = this.stmt(
+      "SELECT * FROM eval_alerts WHERE schedule_id = ? AND status IN ('open', 'acknowledged') ORDER BY opened_at ASC, id ASC"
+    ).all(scheduleId) as any[];
+    return rows.map((r) => this.evalAlertRow(r));
+  }
+
+  listEvalAlerts(query: EvalAlertListQuery): EvalAlert[] {
+    const where: string[] = [];
+    const params: any[] = [];
+    if (query.workspaceId) {
+      where.push('workspace_id = ?');
+      params.push(query.workspaceId);
+    }
+    if (query.activeOnly) where.push("status IN ('open', 'acknowledged')");
+    const clause = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+    const rows = this.stmt(
+      `SELECT * FROM eval_alerts${clause} ORDER BY updated_at DESC, opened_at DESC, id ASC LIMIT ?`
+    ).all(...params, query.limit) as any[];
+    return rows.map((r) => this.evalAlertRow(r));
+  }
+
+  countActiveEvalAlerts(workspaceId?: string): number {
+    const row = workspaceId
+      ? this.stmt("SELECT COUNT(*) AS c FROM eval_alerts WHERE workspace_id = ? AND status IN ('open', 'acknowledged')").get(
+          workspaceId
+        )
+      : this.stmt("SELECT COUNT(*) AS c FROM eval_alerts WHERE status IN ('open', 'acknowledged')").get();
+    return Number((row as any)?.c) || 0;
+  }
+
+  insertEvalAlert(alert: EvalAlert): void {
+    this.stmt(
+      `INSERT INTO eval_alerts
+        (id, workspace_id, schedule_id, schedule_name, kind, status, run_id, reason, total, passed, failed, error, skipped,
+         regressions, pass_rate, baseline_run_id, opened_at, updated_at, acknowledged_at, resolved_at, resolved_run_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      alert.id,
+      alert.workspaceId,
+      alert.scheduleId,
+      alert.scheduleName,
+      alert.kind,
+      alert.status,
+      alert.runId,
+      alert.reason,
+      alert.total,
+      alert.passed,
+      alert.failed,
+      alert.error,
+      alert.skipped,
+      alert.regressions,
+      alert.passRate ?? null,
+      alert.baselineRunId ?? null,
+      alert.openedAt,
+      alert.updatedAt,
+      alert.acknowledgedAt ?? null,
+      alert.resolvedAt ?? null,
+      alert.resolvedRunId ?? null
+    );
+  }
+
+  updateEvalAlert(alert: EvalAlert): void {
+    this.stmt(
+      `UPDATE eval_alerts SET
+        schedule_name = ?, kind = ?, status = ?, run_id = ?, reason = ?, total = ?, passed = ?, failed = ?, error = ?,
+        skipped = ?, regressions = ?, pass_rate = ?, baseline_run_id = ?, opened_at = ?, updated_at = ?,
+        acknowledged_at = ?, resolved_at = ?, resolved_run_id = ?
+       WHERE id = ?`
+    ).run(
+      alert.scheduleName,
+      alert.kind,
+      alert.status,
+      alert.runId,
+      alert.reason,
+      alert.total,
+      alert.passed,
+      alert.failed,
+      alert.error,
+      alert.skipped,
+      alert.regressions,
+      alert.passRate ?? null,
+      alert.baselineRunId ?? null,
+      alert.openedAt,
+      alert.updatedAt,
+      alert.acknowledgedAt ?? null,
+      alert.resolvedAt ?? null,
+      alert.resolvedRunId ?? null,
+      alert.id
+    );
+  }
+
+  /** 计划改名时同步该计划全部告警（含历史）的 schedule_name 快照；删除计划后保留最后一次名称。 */
+  updateEvalAlertScheduleName(scheduleId: string, name: string): void {
+    this.stmt('UPDATE eval_alerts SET schedule_name = ? WHERE schedule_id = ?').run(name, scheduleId);
   }
 }
 
