@@ -1,6 +1,6 @@
 # StarUp 新定位与改进提案：把「可信交付」做成底座
 
-> 日期：2026-12-26 ｜ 代码基线：`master@42c4c8c`（v26.12.1 后）｜ 性质：只读调研与产品/技术提案，未改动源码
+> 日期：2026-12-26 ｜ 初版代码基线：`master@42c4c8c`（v26.12.1 后）｜ 性质：产品/技术提案；各阶段落地状态见 [§7 当前落地状态](#当前落地状态截至阶段三)；设计原则与取舍保持不变
 > 支撑材料：[01 现状审计](./01-current-system-audit.md) · [02 市场调研](./02-market-harness-agents.md) · [03 旧调研整理](./03-prior-research-digest.md)
 
 ---
@@ -296,6 +296,28 @@
 ## 7. 路线图、依赖与验收
 
 > 估算是量级（S ≤ 1 人周，M ≈ 2–4 人周，L ≈ 1–2 人月）；依赖关系：沙箱是无人值守与安全并行的前提；回执与 headless verify 是 Best-of-N、CI 门禁与评测的前提；RunState 是长跑、交接与远程的前提。
+
+### 当前落地状态（截至阶段三）
+
+> 下表只记录已经接线、有测试证据的能力；未列出的原始退出标准仍属于待办，不代表已完成。
+
+| 方向 | 状态 | 已落地（代码/测试证据） | 仍未完成 |
+|---|---|---|---|
+| 叙事与默认值 | ✅ 已落地 | 中文默认 README + 英文 README + `AGENTS.md` 开发地图；交互式计划默认推进、无人值守默认不自动批准计划；高风险动作逐次审批 | — |
+| 密钥保险库 | ✅ 已落地 | `secrets.ts` AES-256-GCM；桌面 `safeStorage` 主密钥（Windows DPAPI / macOS Keychain）；旧明文启动迁移；接口只回掩码 | MCP 独立 env allowlist（现有全局敏感变量剥离） |
+| 执行边界 / 容器沙箱 | 🟡 部分 | `sandbox.ts`：受控本地执行（环境清洗、超时、进程树清理、审计）+ 可选 Docker 一次性容器（`--network none`、内存/CPU/PID 限额、仅挂载工作区、显式失败关闭）+ `auto` 探测回退并记录实际后端 | 完整 ExecutionBackend（Podman/WSL2）、端口映射、网络白名单、逃逸测试集、任务面板常驻沙箱状态 |
+| 审批作用域与审计 | ✅ v1 已落地 | `approvalGrants.ts` + `approval_grants` 表；`approve_once/session/task/workspace/deny`（12h/7d/30d）；按会话 > 任务 > 工作区匹配动作键；自动放行写 `autoAllowedByGrant` 审计；收件箱/任务页/设置页管理；15 项测试 | MCP/动态工具独立风险分级；审批误报指标基线 |
+| Delivery Receipt + `starup verify` | ✅ v1 已落地 | `receipt.ts` + `verify.ts` + `src/cli/starup.ts`（`starup verify` bin/脚本）；Git 事实、真实检查、`payload_hash`、JSON/JUnit 输出、完整性校验、`--rerun` 比对、退出码；40 项 CLI 测试 + 真实子进程手测 | 容器内干净重演、GitHub Action 正式发布、红绿测试与测试改动标记、JUnit 输入解析 |
+| 指标基线 | 🟡 部分 | 用量账本、成本归因导出、预算护栏、交付回执持久化 | OTel 风格 trace、失败分类基线报告、升级回归门 |
+| RunState + 事件溯源 + 续跑 | ❌ 待做 | 现有任务事件/步骤检查点/限流等待 `run_waits` 账本；工作区 Git 检查点回滚 | 状态与对话分离、run 事件流、强杀后不重复副作用的续跑、审批等待跨重启恢复、中途 steer/切模型 |
+| 副作用账本 + 幂等 | ❌ 待做 | — | 写操作幂等键、外部状态核验、未知结果确认 |
+| Worktree 沙箱单元 | ❌ 待做 | 受管 worktree 创建/清理/合并；任务级隔离 worktree 选项 | 端口与 env 分配、setup/teardown、并发与合并护栏 |
+| 传输韧性 + 循环检测 + 增量消息 | 🟡 部分 | `requestPolicy.ts` 重试/退避/超时/`Retry-After`；`rateLimitGate.ts` 429 长等待自愈（共享冷却与并发、重启续跑、等待不计预算）；`runGuard.ts` 重复调用第 3 次拦截/第 5 次熔断；流已输出不重放 | 只读工具并行、增量消息构建 |
+| 上下文治理 | 🟡 部分 | Web 按层级读 `AGENTS.md`/`CLAUDE.md`（不读 `AGENTS.local.md`，预算 12k）；静态前缀 + 动态块（`AGENTS.md` → 个人习惯 → 记忆）后置；代码图谱默认不自动注入、按需 `code_search`/`code_references`/`code_context`；长期记忆多作用域与自动提炼；自动压缩 | Anthropic `cache_control`、缓存命中率与成本对比；记忆来源/时效/冲突/撤销；证据保留式压缩与钉住；工具输出落 artifact |
+| LSP 语义 + 影响面 | 🟡 部分 | `codeIntelligence.ts`：`code_diagnostics`（真实 TS 编译器诊断）、`code_impact`（基于 import 图的反向依赖闭包 + 测试建议 + 符号级引用）；持久索引 `CodeIndexService.impact()`；只读工具与只读委派可用；14 项测试 | tsserver 级 references/rename/语义诊断、调用链与所有权、影响面人工标注基线 |
+| Hooks v1 | ✅ 已落地 | `hooks.ts` + `.starup/hooks.json`（version 1）；`pre_tool_use`/`post_tool_use`/`session_start`/`session_end`；SQLite 信任（显式启用 + 清单字节 hash，变更加失效）+ `expectedHash` 409；受控执行、超时、输出限额；`hook_audit`；`HooksPage` + 3 个 API；29 项测试 | session 级 hook 仅主 run；不修改参数；post 不回滚（v1 有意边界） |
+| Trace + 评测 v1 | ❌ 待做 | 现有产品度量、用量导出、任务事件流 | OTel 风格 span 存储与导出、失败分类、Golden Set 20–50 任务、升级回归门、可靠性仪表盘 |
+| 阶段 2：并行与开放生态 | ❌ 未开始 | — | 只读脚本化 fan-out、隔离 worktree Best-of-N、统一运行时与开放接口（`starup run/task`/SDK/Action）、Git 宿主闭环、生态与团队治理 |
 
 ### 阶段 0（0–6 周）｜可信底座（P0）
 

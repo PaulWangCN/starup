@@ -372,6 +372,26 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
                   本会话内都允许
                 </Button>
                 <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<ShieldCheck size={13} />}
+                  disabled={pending}
+                  title="本任务 7 天内，同类操作自动允许"
+                  onClick={() => onDecide(approvalId, 'approve_task', '已允许本任务内的同类操作（7 天内有效）')}
+                >
+                  本任务内都允许
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<ShieldCheck size={13} />}
+                  disabled={pending}
+                  title="本工作区 30 天内，同类操作自动允许（可在设置中撤销）"
+                  onClick={() => onDecide(approvalId, 'approve_workspace', '已允许本工作区内的同类操作（30 天内有效）')}
+                >
+                  本工作区都允许
+                </Button>
+                <Button
                   variant="danger-ghost"
                   size="sm"
                   icon={<X size={13} />}

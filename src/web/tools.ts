@@ -2,6 +2,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Skill } from './types';
 import { loadExecPolicy, runControlledExec, type ExecAuditEvent, type ExecPolicy } from './sandbox';
+import {
+  buildWorkspaceGraphFresh,
+  collectCodeDiagnostics,
+  computeCodeImpact,
+  renderCodeDiagnostics,
+  renderCodeImpact,
+} from './codeIntelligence';
 
 export interface ToolRunContext {
   cwd: string;
@@ -55,6 +62,11 @@ export interface CodeIndexToolRuntime {
   search: (args: any) => ToolExecutionResult;
   references: (args: any) => ToolExecutionResult;
   context: (args: any) => ToolExecutionResult;
+  /**
+   * 可选：影响面（code_impact）。由 WebRunner 注入时使用持久化代码索引；
+   * 未注入（或旧运行时对象没有该回调）时 executeBuiltinTool 会按工作区源码即时构图兜底。
+   */
+  impact?: (args: any) => ToolExecutionResult;
 }
 
 export interface FunctionToolDef {
@@ -646,6 +658,38 @@ export function builtinToolDefs(skills: Skill[]): FunctionToolDef[] {
     {
       type: 'function',
       function: {
+        name: 'code_diagnostics',
+        description:
+          '对工作区内的 TypeScript / JavaScript 源码运行静态语法与类型诊断（只读，不执行代码、不写文件）。修改代码后、运行测试前用它快速发现类型错误、拼写错误、导入/导出不匹配等问题。优先读取工作区 tsconfig.json（支持 extends），没有时回退默认 ES2022 配置（jsx react-jsx、allowJs；无 React 类型的 JSX 会提示缺少 react/jsx-runtime）。参数：path（可选，工作区内相对路径的文件或目录；省略时按 tsconfig 的 include/exclude 检查整个工作区，无 tsconfig 时最多检查前 300 个源文件）；max（可选，最多返回诊断条数，默认 100，最大 500）。返回：`相对路径:行:列 TSxxxx error|warning 信息`，并统计错误/警告/总数、是否截断、跳过的文件与配置说明；无问题时明确输出“无诊断”。只报告工作区源文件，过滤 node_modules 与编译器 lib；不检查非 TS/JS 文件，不替代运行测试/构建。',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: '可选，工作区内相对路径的文件或目录（不允许绝对路径或 ..）；省略时检查整个工作区（优先遵循 tsconfig include/exclude）' },
+            max: { type: 'integer', description: '最多返回多少条诊断，默认 100，范围 1-500' },
+          },
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'code_impact',
+        description:
+          '分析修改某个文件或符号会影响哪些代码与测试（只读，不调用模型）。基于代码图谱的 import/引用关系做反向依赖闭包：按距离分组列出导入/依赖目标文件的受影响文件（附依赖来源与行号），并建议应运行的测试（影响闭包内的测试文件 + basename 与目标/直接依赖者匹配的测试文件）。适合在重构、改接口或修复共享函数前评估回归范围。参数：file（可选，工作区内相对文件路径）；symbol（可选，函数/类/方法/变量名，支持 Class.method；先定位定义文件与直接引用者再展开）；file 与 symbol 至少填一个；两者都填时先在该文件内查找符号，找不到再全局查找；depth（可选，反向依赖层数，默认 2，范围 0-5）；includeTests（可选，默认 true；false 时影响面与测试建议均排除测试文件）。返回：目标/定义位置、按距离分组的受影响文件及依赖行、测试建议与理由、深度截断说明；无影响时明确提示“未发现依赖方/测试”。符号引用为词法级估计，不等同运行时调用图；优先使用持久化代码索引，未注入时会即时扫描工作区构图（有文件上限）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            file: { type: 'string', description: '可选，工作区内相对文件路径（如 src/web/tools.ts）；与 symbol 至少填一个' },
+            symbol: { type: 'string', description: '可选，符号名；支持 Class.method；与 file 同填时先在该文件内查找定义' },
+            depth: { type: 'integer', description: '反向依赖层数，默认 2，范围 0-5' },
+            includeTests: { type: 'boolean', description: '是否包含测试文件（影响面与测试建议），默认 true' },
+          },
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
         name: 'memory_search',
         description: '搜索跨会话长期记忆（用户偏好、项目约定、已确认决策、踩坑经验、重要事实）。当用户提到过去说过的偏好/约定，或需要确认项目背景时先检索，不要凭空假设。',
         parameters: {
@@ -708,6 +752,8 @@ export const DELEGATE_READONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   'code_search',
   'code_references',
   'code_context',
+  'code_diagnostics',
+  'code_impact',
   'load_skill',
   'memory_search',
   'fetch_url',
@@ -719,7 +765,7 @@ export const DELEGATE_TASK_TOOL_DEF: FunctionToolDef = {
   function: {
     name: 'delegate_task',
     description:
-      '把一个自包含的只读调研/代码定位任务委派给独立的只读子代理，并同步等待其文字结论。子代理拥有独立上下文，只能调用 read_file/list_dir/grep_search/code_search/code_references/code_context/load_skill/memory_search/fetch_url，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查的只读工作；简单一两个文件就能看完的请自己读。',
+      '把一个自包含的只读调研/代码定位任务委派给独立的只读子代理，并同步等待其文字结论。子代理拥有独立上下文，只能调用 read_file/list_dir/grep_search/code_search/code_references/code_context/code_diagnostics/code_impact/load_skill/memory_search/fetch_url，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查的只读工作；简单一两个文件就能看完的请自己读。',
     parameters: {
       type: 'object',
       properties: {
@@ -797,6 +843,8 @@ export function isBuiltinToolName(name: string): boolean {
     'code_search',
     'code_references',
     'code_context',
+    'code_diagnostics',
+    'code_impact',
     'exec_command',
     'fetch_url',
     'load_skill',
@@ -936,6 +984,82 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
       case 'code_context':
         if (!ctx.codeIndex) return { success: false, error: '当前运行未启用代码图谱索引（code_context）' };
         return ctx.codeIndex.context(args);
+      case 'code_diagnostics': {
+        if (args?.path !== undefined && args?.path !== null && typeof args.path !== 'string') {
+          return { success: false, error: 'code_diagnostics 的 path 必须是工作区内的相对路径字符串。' };
+        }
+        if (args?.max !== undefined && args?.max !== null && (typeof args.max !== 'number' || !Number.isFinite(args.max))) {
+          return { success: false, error: 'code_diagnostics 的 max 必须是数字（默认 100，范围 1-500）。' };
+        }
+        const diag = collectCodeDiagnostics(ctx.cwd, {
+          path: typeof args?.path === 'string' ? args.path : undefined,
+          max: typeof args?.max === 'number' ? args.max : undefined,
+        });
+        return {
+          success: true,
+          result: renderCodeDiagnostics(diag),
+          metadata: {
+            status: diag.status,
+            filesChecked: diag.filesChecked,
+            totalDiagnostics: diag.total,
+            errors: diag.errors,
+            warnings: diag.warnings,
+            truncated: diag.truncated,
+            filesTruncated: diag.filesTruncated,
+            limit: diag.limit,
+            tookMs: diag.tookMs,
+          },
+        };
+      }
+      case 'code_impact': {
+        if (args?.file !== undefined && args?.file !== null && typeof args.file !== 'string') {
+          return { success: false, error: 'code_impact 的 file 必须是工作区内的相对路径字符串。' };
+        }
+        if (args?.symbol !== undefined && args?.symbol !== null && typeof args.symbol !== 'string') {
+          return { success: false, error: 'code_impact 的 symbol 必须是字符串（函数/类/方法/变量名）。' };
+        }
+        if (args?.depth !== undefined && args?.depth !== null && (typeof args.depth !== 'number' || !Number.isFinite(args.depth))) {
+          return { success: false, error: 'code_impact 的 depth 必须是数字（默认 2，范围 0-5）。' };
+        }
+        if (args?.includeTests !== undefined && args?.includeTests !== null && typeof args.includeTests !== 'boolean') {
+          return { success: false, error: 'code_impact 的 includeTests 必须是布尔值（默认 true）。' };
+        }
+        const file = typeof args?.file === 'string' ? args.file.trim() : '';
+        const symbol = typeof args?.symbol === 'string' ? args.symbol.trim() : '';
+        if (!file && !symbol) {
+          return { success: false, error: 'code_impact 需要 file（工作区内相对文件路径）或 symbol（函数/类/方法名）至少一个。' };
+        }
+        if (ctx.codeIndex && typeof ctx.codeIndex.impact === 'function') {
+          return ctx.codeIndex.impact(args ?? {});
+        }
+        // 未注入持久化索引运行时（旧测试/独立调用/未接线）：按工作区源码即时构图兜底，仍受文件上限约束。
+        const started = Date.now();
+        const fresh = buildWorkspaceGraphFresh(ctx.cwd);
+        const impact = computeCodeImpact(
+          fresh.graph,
+          fresh.root,
+          {
+            file: file || undefined,
+            symbol: symbol || undefined,
+            depth: typeof args?.depth === 'number' ? args.depth : undefined,
+            includeTests: typeof args?.includeTests === 'boolean' ? args.includeTests : undefined,
+          },
+          { source: 'fresh', notes: fresh.notes },
+        );
+        impact.tookMs = Math.max(0, Date.now() - started);
+        return {
+          success: true,
+          result: renderCodeImpact(impact),
+          metadata: {
+            graphSource: impact.graphSource,
+            graphFiles: impact.graphFiles,
+            affected: impact.affected.length,
+            testSuggestions: impact.testSuggestions.length,
+            truncatedDepth: impact.truncatedDepth,
+            tookMs: impact.tookMs,
+          },
+        };
+      }
       case 'exec_command':
         return await doExec(args, ctx);
       case 'fetch_url':

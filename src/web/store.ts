@@ -64,8 +64,18 @@ import {
   EvolutionVersionRow,
   EvolutionEventRow,
   RateLimitWaitRow,
+  HookAuditRecord,
+  HookAuditStatus,
+  HookEvent,
 } from './types';
 import type { BrowserEvidence } from './browserEvidence';
+import {
+  ApprovalGrant,
+  ApprovalGrantContext,
+  ApprovalGrantScope,
+  grantMatchesContext,
+  isGrantActive,
+} from './approvalGrants';
 import { removeSessionAttachmentDir } from './chatMedia';
 import { createSecretBox, SECRET_ALGO, SecretBox, type SecretKeySource } from './secrets';
 import type { ExecAuditEvent } from './sandbox';
@@ -145,6 +155,31 @@ export interface ExecAuditRecord {
   exitCode: number | null;
   durationMs: number;
   timedOut: boolean;
+}
+
+export interface HookTrustRecord {
+  workspaceId: string;
+  enabled: boolean;
+  manifestHash: string | null;
+  enabledAt: number | null;
+  updatedAt: number | null;
+}
+
+export interface HookAuditInput {
+  workspaceId?: string | null;
+  hookId: string;
+  hookName?: string;
+  event: HookEvent;
+  sessionId?: string | null;
+  taskId?: string | null;
+  runId?: string | null;
+  toolName?: string | null;
+  command: string;
+  status: HookAuditStatus;
+  exitCode?: number | null;
+  durationMs?: number;
+  outputExcerpt?: string;
+  reason?: string;
 }
 
 interface StoredMessageRow {
@@ -863,6 +898,50 @@ export class WebStore {
       );
       CREATE INDEX IF NOT EXISTS idx_rate_limit_waits_open ON rate_limit_waits(ended_at, session_id);
       CREATE INDEX IF NOT EXISTS idx_rate_limit_waits_task ON rate_limit_waits(task_id, started_at);
+      -- 工作区 Hooks v1：显式信任记录（只有用户显式启用且清单指纹一致才执行）+ 执行审计。
+      CREATE TABLE IF NOT EXISTS hook_trust (
+        workspace_id TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        manifest_hash TEXT,
+        enabled_at INTEGER,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS hook_audit (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT,
+        hook_id TEXT NOT NULL,
+        hook_name TEXT NOT NULL DEFAULT '',
+        event TEXT NOT NULL,
+        session_id TEXT,
+        task_id TEXT,
+        run_id TEXT,
+        tool_name TEXT,
+        command TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        exit_code INTEGER,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        output_excerpt TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_hook_audit_ws_created ON hook_audit(workspace_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_hook_audit_created ON hook_audit(created_at DESC);
+      -- 审批作用域授权：用户选择“本会话 / 本任务 / 本工作区”后生成的有期限授权（只把 ask 提升为 auto，不能绕过 deny）。
+      CREATE TABLE IF NOT EXISTS approval_grants (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        scope_id TEXT NOT NULL,
+        action_key TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT '',
+        tool_name TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        approval_id TEXT,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER,
+        revoked_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_approval_grants_action ON approval_grants(action_key, scope, scope_id);
+      CREATE INDEX IF NOT EXISTS idx_approval_grants_created ON approval_grants(created_at DESC);
     `);
     // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
     const skillColumns = this.stmt('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
@@ -1132,6 +1211,221 @@ export class WebStore {
   countExecAudit(): number {
     const row = this.stmt('SELECT COUNT(*) AS c FROM exec_audit').get() as { c: number } | undefined;
     return row ? Number(row.c) : 0;
+  }
+
+  // ------------------------------------------------------------------ Hooks v1：显式信任与执行审计
+  getHookTrust(workspaceId: string): HookTrustRecord | null {
+    const row = this.stmt('SELECT * FROM hook_trust WHERE workspace_id = ?').get(workspaceId) as any;
+    if (!row) return null;
+    return {
+      workspaceId: row.workspace_id,
+      enabled: !!row.enabled,
+      manifestHash: row.manifest_hash ?? null,
+      enabledAt: row.enabled_at ?? null,
+      updatedAt: row.updated_at ?? null,
+    };
+  }
+
+  /** 写入工作区 Hooks 的显式信任状态；禁用时保留上次启用的指纹与时间用于界面说明。 */
+  setHookTrust(workspaceId: string, enabled: boolean, manifestHash: string | null, now: number = Date.now()): HookTrustRecord {
+    const existing = this.getHookTrust(workspaceId);
+    const record: HookTrustRecord = enabled
+      ? { workspaceId, enabled: true, manifestHash: manifestHash ?? null, enabledAt: now, updatedAt: now }
+      : {
+          workspaceId,
+          enabled: false,
+          manifestHash: existing?.manifestHash ?? null,
+          enabledAt: existing?.enabledAt ?? null,
+          updatedAt: now,
+        };
+    this.stmt(
+      `INSERT INTO hook_trust (workspace_id, enabled, manifest_hash, enabled_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(workspace_id) DO UPDATE SET
+         enabled = excluded.enabled,
+         manifest_hash = excluded.manifest_hash,
+         enabled_at = excluded.enabled_at,
+         updated_at = excluded.updated_at`
+    ).run(record.workspaceId, record.enabled ? 1 : 0, record.manifestHash, record.enabledAt, record.updatedAt);
+    return record;
+  }
+
+  private hookAuditRow(row: any): HookAuditRecord {
+    return {
+      id: row.id,
+      workspaceId: row.workspace_id ?? null,
+      hookId: row.hook_id,
+      hookName: row.hook_name ?? '',
+      event: row.event as HookEvent,
+      sessionId: row.session_id ?? null,
+      taskId: row.task_id ?? null,
+      runId: row.run_id ?? null,
+      toolName: row.tool_name ?? null,
+      command: row.command ?? '',
+      status: row.status as HookAuditStatus,
+      exitCode: row.exit_code === null || row.exit_code === undefined ? null : Number(row.exit_code),
+      durationMs: Number(row.duration_ms) || 0,
+      outputExcerpt: row.output_excerpt ?? '',
+      reason: row.reason ?? '',
+      createdAt: Number(row.created_at) || 0,
+    };
+  }
+
+  insertHookAudit(input: HookAuditInput): HookAuditRecord {
+    const record: HookAuditRecord = {
+      id: uuid(),
+      workspaceId: input.workspaceId ?? null,
+      hookId: String(input.hookId ?? '').slice(0, 64),
+      hookName: String(input.hookName ?? '').slice(0, 200),
+      event: input.event,
+      sessionId: input.sessionId ?? null,
+      taskId: input.taskId ?? null,
+      runId: input.runId ?? null,
+      toolName: input.toolName ? String(input.toolName).slice(0, 120) : null,
+      command: String(input.command ?? '').slice(0, 500),
+      status: input.status,
+      exitCode:
+        input.exitCode === undefined || input.exitCode === null || !Number.isFinite(Number(input.exitCode))
+          ? null
+          : Number(input.exitCode),
+      durationMs: Math.max(0, Math.round(Number(input.durationMs) || 0)),
+      outputExcerpt: String(input.outputExcerpt ?? '').slice(0, 1200),
+      reason: String(input.reason ?? '').slice(0, 1000),
+      createdAt: Date.now(),
+    };
+    this.stmt(
+      `INSERT INTO hook_audit (id, workspace_id, hook_id, hook_name, event, session_id, task_id, run_id, tool_name,
+         command, status, exit_code, duration_ms, output_excerpt, reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      record.id,
+      record.workspaceId,
+      record.hookId,
+      record.hookName,
+      record.event,
+      record.sessionId,
+      record.taskId,
+      record.runId,
+      record.toolName,
+      record.command,
+      record.status,
+      record.exitCode,
+      record.durationMs,
+      record.outputExcerpt,
+      record.reason,
+      record.createdAt
+    );
+    return record;
+  }
+
+  /** 某工作区最近 limit 条 Hook 审计（默认 50，范围 1..200，按时间倒序）。 */
+  listHookAudit(workspaceId: string, limit: number = 50): HookAuditRecord[] {
+    const n = Math.min(200, Math.max(1, Number.isFinite(Number(limit)) ? Math.trunc(Number(limit)) : 50));
+    const rows = this.stmt(
+      'SELECT * FROM hook_audit WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?'
+    ).all(workspaceId, n);
+    return rows.map((r) => this.hookAuditRow(r));
+  }
+
+  getHookAuditSummary(workspaceId: string): { total: number; allowed: number; blocked: number; error: number; timeout: number; skipped: number } {
+    const rows = this.stmt('SELECT status, COUNT(*) AS c FROM hook_audit WHERE workspace_id = ? GROUP BY status').all(workspaceId) as Array<{
+      status: string;
+      c: number;
+    }>;
+    const summary = { total: 0, allowed: 0, blocked: 0, error: 0, timeout: 0, skipped: 0 };
+    for (const row of rows) {
+      const count = Number(row.c) || 0;
+      summary.total += count;
+      if (row.status === 'allowed' || row.status === 'blocked' || row.status === 'error' || row.status === 'timeout' || row.status === 'skipped') {
+        summary[row.status] += count;
+      }
+    }
+    return summary;
+  }
+
+  // ------------------------------------------------------------------ 审批作用域授权（approval_grants）
+  private approvalGrantRow(row: any): ApprovalGrant {
+    return {
+      id: row.id,
+      scope: row.scope as ApprovalGrantScope,
+      scopeId: row.scope_id,
+      actionKey: row.action_key,
+      category: row.category ?? '',
+      toolName: row.tool_name ?? '',
+      title: row.title ?? '',
+      approvalId: row.approval_id ?? null,
+      createdAt: Number(row.created_at) || 0,
+      expiresAt: row.expires_at === null || row.expires_at === undefined ? null : Number(row.expires_at),
+      revokedAt: row.revoked_at === null || row.revoked_at === undefined ? null : Number(row.revoked_at),
+    };
+  }
+
+  insertApprovalGrant(grant: ApprovalGrant): ApprovalGrant {
+    this.stmt(
+      `INSERT INTO approval_grants (id, scope, scope_id, action_key, category, tool_name, title, approval_id, created_at, expires_at, revoked_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      grant.id,
+      grant.scope,
+      grant.scopeId,
+      grant.actionKey,
+      grant.category || '',
+      grant.toolName || '',
+      grant.title || '',
+      grant.approvalId,
+      grant.createdAt,
+      grant.expiresAt,
+      grant.revokedAt
+    );
+    return grant;
+  }
+
+  getApprovalGrant(id: string): ApprovalGrant | null {
+    const row = this.stmt('SELECT * FROM approval_grants WHERE id = ?').get(id) as any;
+    return row ? this.approvalGrantRow(row) : null;
+  }
+
+  /** 查找覆盖当前上下文的有效授权（优先级：会话 > 任务 > 工作区；同级取最新）。 */
+  findActiveApprovalGrant(actionKey: string, ctx: ApprovalGrantContext, now: number = Date.now()): ApprovalGrant | null {
+    if (!actionKey) return null;
+    const rows = this.stmt('SELECT * FROM approval_grants WHERE action_key = ? AND revoked_at IS NULL ORDER BY created_at DESC, rowid DESC LIMIT 100').all(actionKey) as any[];
+    const rank: Record<ApprovalGrantScope, number> = { session: 0, task: 1, workspace: 2 };
+    const candidates = rows
+      .map((r) => this.approvalGrantRow(r))
+      .filter((g) => isGrantActive(g, now) && grantMatchesContext(g, ctx));
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => rank[a.scope] - rank[b.scope] || b.createdAt - a.createdAt);
+    return candidates[0];
+  }
+
+  /** 列出授权记录（默认只返回仍有效的，按创建时间倒序，最多 500 条）；用于设置页查看与撤销。 */
+  listApprovalGrants(opts: { includeInactive?: boolean; includeRevoked?: boolean; limit?: number } = {}, now: number = Date.now()): ApprovalGrant[] {
+    const limit = Math.min(500, Math.max(1, Number.isFinite(Number(opts.limit)) ? Math.trunc(Number(opts.limit)) : 200));
+    const rows = this.stmt('SELECT * FROM approval_grants ORDER BY created_at DESC, rowid DESC LIMIT ?').all(limit) as any[];
+    return rows
+      .map((r) => this.approvalGrantRow(r))
+      .filter((g) => {
+        if (opts.includeInactive) return true;
+        return isGrantActive(g, now) && (opts.includeRevoked || g.revokedAt === null);
+      });
+  }
+
+  /** 撤销授权；已撤销的保持原撤销时间（幂等）。不存在返回 null。 */
+  revokeApprovalGrant(id: string, now: number = Date.now()): ApprovalGrant | null {
+    const existing = this.getApprovalGrant(id);
+    if (!existing) return null;
+    if (existing.revokedAt !== null) return existing;
+    this.stmt('UPDATE approval_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').run(now, id);
+    return { ...existing, revokedAt: now };
+  }
+
+  /** 清理早于 cutoff 的已过期/已撤销授权记录（默认保留最近 30 天）。返回删除条数。 */
+  pruneApprovalGrants(now: number = Date.now(), keepMs: number = 30 * 24 * 60 * 60 * 1000): number {
+    const cutoff = now - Math.max(0, keepMs);
+    const res = this.stmt(
+      'DELETE FROM approval_grants WHERE (expires_at IS NOT NULL AND expires_at <= ?) OR (revoked_at IS NOT NULL AND revoked_at <= ?)'
+    ).run(cutoff, cutoff) as any;
+    return Number(res?.changes ?? 0);
   }
 
   // ------------------------------------------------------------------ workspaces

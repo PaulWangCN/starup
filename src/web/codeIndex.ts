@@ -34,6 +34,7 @@ import {
   renderRepoMap,
   topSymbols,
 } from './codeIndexGraph';
+import { computeCodeImpact, type CodeImpactOptions, type CodeImpactResult } from './codeIntelligence';
 
 export { estimateTokens } from './codeIndexParser';
 export type { CodeSymbol } from './codeIndexParser';
@@ -1827,6 +1828,21 @@ export class CodeIndexService {
         baselineFiles: result.baselineFiles,
       });
     }
+    return result;
+  }
+
+  // ───────────────────────────── 影响面 ─────────────────────────────
+
+  /**
+   * 修改影响面：基于当前持久化代码图谱（先按 TTL ensure 增量同步）计算反向 import 闭包与测试建议。
+   * 纯只读分析，不调用模型、不写工作区文件；由 tools.ts 的 code_impact 工具或 API 调用。
+   */
+  impact(root: string, opts: CodeImpactOptions = {}): CodeImpactResult {
+    const t0 = Date.now();
+    const h = this.ensure(root);
+    const g = this.getGraph(h);
+    const result = computeCodeImpact(g, h.root, opts, { source: 'index' });
+    result.tookMs = Math.max(0, Date.now() - t0);
     return result;
   }
 

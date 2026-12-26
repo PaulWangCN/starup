@@ -1433,3 +1433,121 @@
     flex: 1 1 auto;
   }
 }
+
+/* 已记住的授权（审批作用域） ---------------------------------------------- */
+
+.grants-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.grants-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.grants-inactive-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.grants-inactive-toggle input {
+  accent-color: var(--accent);
+}
+
+.grants-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-3);
+}
+
+.grants-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.grants-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 12px 14px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  transition: border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.grants-row:hover {
+  border-color: var(--border-strong);
+}
+
+.grants-row.is-inactive {
+  opacity: 0.62;
+}
+
+.grants-row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.grants-row-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.grants-row-name {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text);
+}
+
+.grants-row-key {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-subtle, var(--bg-inset));
+  border: 1px solid var(--border-subtle);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.grants-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.grants-row-meta code {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+@media (max-width: 640px) {
+  .grants-row {
+    align-items: flex-start;
+  }
+}

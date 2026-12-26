@@ -24,6 +24,7 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ de
 const NightShiftPage = lazy(() => import('./pages/NightShiftPage').then((m) => ({ default: m.NightShiftPage })));
 const SchedulesPage = lazy(() => import('./pages/SchedulesPage').then((m) => ({ default: m.SchedulesPage })));
 const SelfIterationPage = lazy(() => import('./pages/SelfIterationPage').then((m) => ({ default: m.SelfIterationPage })));
+const HooksPage = lazy(() => import('./pages/HooksPage').then((m) => ({ default: m.HooksPage })));
 const CodeGraphPage = lazy(() => import('./pages/CodeGraphPage').then((m) => ({ default: m.CodeGraphPage })));
 
 const PAGE_TITLES: Record<RouteName, string> = {
@@ -41,6 +42,7 @@ const PAGE_TITLES: Record<RouteName, string> = {
   memory: '记忆',
   usage: '用量',
   iteration: '自迭代',
+  hooks: 'Hooks',
   settings: '设置',
 };
 
@@ -124,6 +126,7 @@ export function App() {
                 {route.name === 'memory' && <MemoryPage />}
                 {route.name === 'usage' && <UsagePage />}
                 {route.name === 'iteration' && <SelfIterationPage />}
+                {route.name === 'hooks' && <HooksPage />}
                 {route.name === 'settings' && <SettingsPage />}
               </Suspense>
             </AppShell>

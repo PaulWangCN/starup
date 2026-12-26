@@ -59,6 +59,7 @@ const ROUTES = [
   { name: 'memory', label: '记忆', hash: '#/memory', title: '记忆 · StarUp', required: false },
   { name: 'usage', label: '用量', hash: '#/usage', title: '用量 · StarUp', required: false },
   { name: 'iteration', label: '自我迭代', hash: '#/iteration', title: '自迭代 · StarUp', required: true },
+  { name: 'hooks', label: 'Hooks', hash: '#/hooks', title: 'Hooks · StarUp', root: '.hooks-page', required: false },
 ];
 
 const SCREENSHOTS = {

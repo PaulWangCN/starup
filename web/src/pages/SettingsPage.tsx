@@ -19,12 +19,13 @@ import {
   Moon,
   RefreshCw,
   Settings,
+  ShieldCheck,
   Sun,
   Trash2,
   Zap,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
-import type { HealthInfo, SettingsInfo, Workspace, WorktreeRecord } from '../types';
+import type { ApprovalGrant, HealthInfo, SettingsInfo, Workspace, WorktreeRecord } from '../types';
 import { useToast } from '../components/ToastProvider';
 import { Badge, Button, EmptyState, ErrorBanner, IconButton, Select, Spinner } from '../components/ui';
 import { FsPicker } from '../components/FsPicker';
@@ -212,6 +213,13 @@ export function SettingsPage() {
   const [cleanupTarget, setCleanupTarget] = useState<CleanupTarget | null>(null);
   const [openingDir, setOpeningDir] = useState<'data' | 'logs' | null>(null);
 
+  // 审批时“记住”的作用域授权
+  const [grants, setGrants] = useState<ApprovalGrant[] | null>(null);
+  const [grantsError, setGrantsError] = useState<string | null>(null);
+  const [grantsLoading, setGrantsLoading] = useState(false);
+  const [revokingGrant, setRevokingGrant] = useState<string | null>(null);
+  const [showInactiveGrants, setShowInactiveGrants] = useState(false);
+
   // 默认工作区
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [defaultWsChoice, setDefaultWsChoice] = useState('');
@@ -265,11 +273,25 @@ export function SettingsPage() {
     }
   }, []);
 
+  const loadGrants = useCallback(async () => {
+    setGrantsLoading(true);
+    setGrantsError(null);
+    try {
+      const res = await api.listApprovalGrants(true);
+      setGrants(res.grants);
+    } catch (e) {
+      setGrantsError(errMsg(e, '加载已记住的授权失败'));
+    } finally {
+      setGrantsLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadSettings();
     void loadWorktrees();
     void loadWorkspaces();
-  }, [loadSettings, loadWorktrees, loadWorkspaces]);
+    void loadGrants();
+  }, [loadSettings, loadWorktrees, loadWorkspaces, loadGrants]);
 
   useEffect(() => {
     if (settings?.defaultWorkspaceId) setDefaultWsChoice(settings.defaultWorkspaceId);
@@ -279,6 +301,34 @@ export function SettingsPage() {
     void loadWorktrees();
     void loadWorkspaces();
   });
+
+  useInvalidate(['approvals'], () => {
+    void loadGrants();
+  });
+
+  const revokeGrant = async (grant: ApprovalGrant) => {
+    setRevokingGrant(grant.id);
+    try {
+      await api.revokeApprovalGrant(grant.id);
+      toast.success('已撤销该授权，同类操作将重新逐次询问');
+      await loadGrants();
+    } catch (e) {
+      toast.error(errMsg(e, '撤销授权失败'));
+    } finally {
+      setRevokingGrant(null);
+    }
+  };
+
+  const grantScopeLabel: Record<ApprovalGrant['scope'], string> = {
+    session: '本会话',
+    task: '本任务',
+    workspace: '本工作区',
+  };
+  const grantsNow = Date.now();
+  const grantIsActive = (g: ApprovalGrant) => !g.revokedAt && (g.expiresAt == null || g.expiresAt > grantsNow);
+  const activeGrants = (grants ?? []).filter(grantIsActive);
+  const inactiveGrants = (grants ?? []).filter((g) => !grantIsActive(g));
+  const visibleGrants = showInactiveGrants ? [...activeGrants, ...inactiveGrants] : activeGrants;
 
   const onCopied = (label: string) => toast.success(`已复制${label}`);
   const onCopyFailed = () => toast.error('复制失败，请手动选择文本复制');
@@ -500,6 +550,120 @@ export function SettingsPage() {
                   设为默认
                 </Button>
               </div>
+            </div>
+
+            <div className="grants-card">
+              <div className="wt-list-head">
+                <div className="wt-list-title-row">
+                  <h3 className="wt-list-title">已记住的授权</h3>
+                  {grants !== null && (
+                    <span className="wt-list-count">
+                      有效 {activeGrants.length} 条{inactiveGrants.length > 0 ? ` · 已失效 ${inactiveGrants.length} 条` : ''}
+                    </span>
+                  )}
+                  {grantsLoading && (
+                    <span className="wt-list-loading">
+                      <Spinner size={13} />
+                      正在加载…
+                    </span>
+                  )}
+                </div>
+                <div className="grants-head-actions">
+                  {inactiveGrants.length > 0 && (
+                    <label className="grants-inactive-toggle">
+                      <input
+                        type="checkbox"
+                        checked={showInactiveGrants}
+                        onChange={(e) => setShowInactiveGrants(e.target.checked)}
+                      />
+                      显示已失效
+                    </label>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={<RefreshCw size={13} className={grantsLoading ? 'spin' : undefined} />}
+                    onClick={() => void loadGrants()}
+                    disabled={grantsLoading}
+                  >
+                    刷新
+                  </Button>
+                </div>
+              </div>
+              <p className="grants-hint">
+                审批时选择「本会话 / 本任务 / 本工作区内都允许」后，同类操作会在有效期内自动放行并写入审计。
+                授权只匹配同一个动作键（例如 <code className="mono">write:write_file</code>、<code className="mono">publish:git-push</code>），
+                不同动作仍需单独批准；硬性拒绝、策略明确禁止与只读隔离永远不受授权影响。撤销后立即恢复逐次审批。
+              </p>
+              {grantsError ? (
+                <ErrorBanner message={grantsError} onRetry={() => void loadGrants()} />
+              ) : grants === null ? (
+                <div className="wt-skeletons" aria-busy="true">
+                  <div className="wt-card wt-card-skeleton">
+                    <div className="skeleton skeleton-line" style={{ width: '34%', height: 16 }} />
+                    <div className="skeleton skeleton-line" style={{ width: '62%' }} />
+                  </div>
+                </div>
+              ) : visibleGrants.length === 0 ? (
+                <div className="wt-empty">
+                  <EmptyState
+                    compact
+                    icon={<ShieldCheck size={26} />}
+                    title={showInactiveGrants && inactiveGrants.length > 0 ? '暂无有效的授权' : '还没有记住任何授权'}
+                    description="当某个操作反复需要你确认时，可以在审批卡片上选择作用域授权；之后同类操作会自动放行并留下审计记录，随时可以在这里撤销。"
+                  />
+                </div>
+              ) : (
+                <div className="grants-list">
+                  {visibleGrants.map((g) => {
+                    const active = grantIsActive(g);
+                    const expired = !g.revokedAt && g.expiresAt != null && g.expiresAt <= grantsNow;
+                    return (
+                      <div key={g.id} className={cx('grants-row', !active && 'is-inactive')}>
+                        <div className="grants-row-main">
+                          <div className="grants-row-title">
+                            <Badge variant={active ? 'accent' : 'neutral'} dot>
+                              {grantScopeLabel[g.scope]}
+                            </Badge>
+                            <span className="grants-row-name">{g.title || g.toolName || g.actionKey}</span>
+                            <code className="mono grants-row-key">{g.actionKey}</code>
+                            {g.revokedAt ? (
+                              <Badge variant="neutral">已撤销</Badge>
+                            ) : expired ? (
+                              <Badge variant="warn">已过期</Badge>
+                            ) : (
+                              <Badge variant="success">有效</Badge>
+                            )}
+                          </div>
+                          <div className="grants-row-meta">
+                            <span>作用域 ID：<code className="mono">{g.scopeId}</code></span>
+                            <span>审批于 {formatDateTime(g.createdAt)}</span>
+                            {g.revokedAt
+                              ? ` · 撤销于 ${formatDateTime(g.revokedAt)}`
+                              : expired
+                                ? ` · 过期于 ${formatDateTime(g.expiresAt ?? 0)}`
+                                : g.expiresAt == null
+                                  ? ' · 长期有效'
+                                  : ` · 有效至 ${formatDateTime(g.expiresAt)}（${relativeTime(g.expiresAt, grantsNow)}）`}
+                          </div>
+                        </div>
+                        {active && (
+                          <Button
+                            variant="danger-ghost"
+                            size="sm"
+                            icon={<Trash2 size={13} />}
+                            loading={revokingGrant === g.id}
+                            disabled={revokingGrant !== null}
+                            onClick={() => void revokeGrant(g)}
+                          >
+                            撤销
+                          </Button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="wt-root-card">

@@ -1890,18 +1890,52 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   size="sm"
                   variant="secondary"
                   disabled={busy !== null}
-                  title="当前任务会话内，后续同类动作不再逐次询问"
+                  title="当前会话内，后续同类动作不再逐次询问（12 小时内有效）"
                   onClick={() =>
                     void run(
                       `ap-${ap.id}`,
                       async () => {
                         await api.decideApproval(ap.id, 'approve_session', '用户在任务主页允许本会话后续同类操作');
                       },
-                      '已允许本会话内的同类操作',
+                      '已允许本会话内的同类操作（12 小时内有效）',
                     )
                   }
                 >
                   本会话内都允许
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy !== null || !ap.taskId}
+                  title="本任务 7 天内，后续同类动作不再逐次询问；可在设置中撤销"
+                  onClick={() =>
+                    void run(
+                      `ap-${ap.id}`,
+                      async () => {
+                        await api.decideApproval(ap.id, 'approve_task', '用户在任务主页允许本任务后续同类操作');
+                      },
+                      '已允许本任务内的同类操作（7 天内有效）',
+                    )
+                  }
+                >
+                  本任务内都允许
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={busy !== null}
+                  title="本工作区 30 天内，后续同类动作不再逐次询问；可在设置中撤销"
+                  onClick={() =>
+                    void run(
+                      `ap-${ap.id}`,
+                      async () => {
+                        await api.decideApproval(ap.id, 'approve_workspace', '用户在任务主页允许本工作区后续同类操作');
+                      },
+                      '已允许本工作区内的同类操作（30 天内有效）',
+                    )
+                  }
+                >
+                  本工作区都允许
                 </Button>
                 <Button
                   size="sm"

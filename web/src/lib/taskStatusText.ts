@@ -11,6 +11,7 @@ export const PAUSE_KIND_TEXT: Record<PauseKind, { label: string; hint: string }>
   step_failed: { label: '某一步执行失败', hint: '查看失败步骤与原因，补充说明后重试。' },
   plan_failed: { label: '计划生成失败', hint: '主控没有给出可用计划，点击「重试」重新规划。' },
   runtime_error: { label: '运行出错，已安全暂停', hint: '错误信息见下方；重试即可从断点继续。' },
+  rate_limited: { label: '供应商限流，等待后自动继续', hint: '正在等待供应商冷却；无需操作，冷却结束后会从当前步骤自动继续，也可以随时暂停任务。' },
 };
 
 export function pauseKindLabel(kind: PauseKind | null | undefined): string {
@@ -71,6 +72,8 @@ function pausedNextText(kind: PauseKind): string | null {
       return '验证未通过，需要返工；已保留当前改动，可查看验证意见后重试。';
     case 'runtime_error':
       return '自动流程出错并已暂停；已完成的工作都已保留，查看原因后重试或继续。';
+    case 'rate_limited':
+      return '供应商限流；已保留当前进度，冷却结束后会自动继续，无需守着页面。';
     case 'budget':
       return '已达到自动执行上限，流程已暂停；确认后点击继续。';
     case 'manual':

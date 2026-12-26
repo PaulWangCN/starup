@@ -16,6 +16,7 @@ import {
   Sparkles,
   SquareKanban,
   Sun,
+  Webhook,
 } from 'lucide-react';
 import type { RouteName } from '../../router';
 import { navigate } from '../../router';
@@ -49,6 +50,7 @@ const NAV_ITEMS: NavItem[] = [
   { name: 'memory', label: '记忆', hint: '长期记忆库：团队约定、决策与踩坑经验', icon: <Brain size={17} /> },
   { name: 'usage', label: '用量', hint: '模型调用账本、token 消耗与成本估算', icon: <ChartNoAxesColumn size={17} /> },
   { name: 'iteration', label: '自迭代', hint: '绑定源码仓库，让 StarUp 改进自己', icon: <RefreshCw size={17} /> },
+  { name: 'hooks', label: 'Hooks', hint: '工作区生命周期钩子：工具前后与会话起止时执行你显式授权的命令', icon: <Webhook size={17} /> },
 ];
 
 export interface AppShellProps {

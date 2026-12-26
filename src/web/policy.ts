@@ -157,6 +157,8 @@ export const AUTO_TOOLS = new Set([
   'memory_search',
   'memory_save',
   'delegate_task',
+  'code_diagnostics',
+  'code_impact',
 ]);
 const WRITE_TOOLS = new Set(['write_file', 'edit_file']);
 
@@ -304,7 +306,7 @@ export function assessToolCall(
   // 不走 ask/审批，也不受自主权策略放宽。这是「工具集不提供」之外的第二道硬保障，防止模型幻觉调用。
   if (mode === 'delegate') {
     if (DELEGATE_READONLY_TOOL_NAMES.has(toolName) && toolName !== 'delegate_task') {
-      const target = String(args?.path ?? args?.pattern ?? args?.url ?? args?.skillId ?? args?.query ?? '');
+      const target = String(args?.path ?? args?.pattern ?? args?.url ?? args?.skillId ?? args?.query ?? args?.file ?? args?.symbol ?? '');
       return {
         category: 'read',
         effect: 'auto',
@@ -316,7 +318,7 @@ export function assessToolCall(
         risk: 'low',
       };
     }
-    const allowText = 'read_file、list_dir、grep_search、code_search、code_references、code_context、load_skill、memory_search、fetch_url';
+    const allowText = 'read_file、list_dir、grep_search、code_search、code_references、code_context、code_diagnostics、code_impact、load_skill、memory_search、fetch_url';
     return {
       category: 'exec',
       effect: 'deny',
@@ -415,7 +417,9 @@ export function assessToolCall(
     toolName === 'grep_search' ||
     toolName === 'code_search' ||
     toolName === 'code_references' ||
-    toolName === 'code_context'
+    toolName === 'code_context' ||
+    toolName === 'code_diagnostics' ||
+    toolName === 'code_impact'
   ) {
     const target = String(args.path ?? args.pattern ?? args.query ?? args.symbol ?? args.file ?? '');
     return {

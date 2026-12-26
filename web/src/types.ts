@@ -1045,8 +1045,23 @@ export interface NightGuardPolicy {
 /** 单个夜航任务的 ask 兜底：inherit 跟随全局守卫，其余覆盖全局。 */
 export type NightJobAskFallback = 'inherit' | 'deny' | 'allow';
 
-export type ApprovalDecision = 'approve_once' | 'approve_session' | 'deny';
+export type ApprovalDecision = 'approve_once' | 'approve_session' | 'approve_task' | 'approve_workspace' | 'deny';
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'cancelled' | 'expired';
+/** 审批作用域授权：选择“本会话/本任务/本工作区”后，同 actionKey 在有效期内自动允许。 */
+export type ApprovalGrantScope = 'session' | 'task' | 'workspace';
+export interface ApprovalGrant {
+  id: string;
+  scope: ApprovalGrantScope;
+  scopeId: string;
+  actionKey: string;
+  category: string;
+  toolName: string;
+  title: string;
+  approvalId: string | null;
+  createdAt: number;
+  expiresAt: number | null;
+  revokedAt: number | null;
+}
 
 export interface ApprovalRequest {
   id: string;
@@ -1810,4 +1825,100 @@ export interface ReceiptSettings {
   commands: ReceiptCommandInput[] | null;
   timeoutMs: number;
   autoDetected: boolean;
+}
+
+// ---------------------------------------------------------------- Hooks v1（工作区生命周期钩子）
+
+/** 工作区 Hooks 支持的生命周期事件。 */
+export type HookEvent = 'pre_tool_use' | 'post_tool_use' | 'session_start' | 'session_end';
+/** Hook 单次执行的审计状态；skipped 预留给「匹配但未授权/未执行」等场景。 */
+export type HookAuditStatus = 'allowed' | 'blocked' | 'error' | 'timeout' | 'skipped';
+/** 工作区 Hooks 的授权状态。 */
+export type HookTrustState = 'disabled' | 'trusted' | 'stale' | 'invalid' | 'missing';
+
+export interface HookDefinition {
+  id: string;
+  name: string;
+  events: HookEvent[];
+  /** 工具事件匹配器：通配符（* / ?）或正则；会话事件恒为 null。 */
+  matcher: string | null;
+  command: string;
+  timeoutMs: number;
+  description: string;
+}
+
+export interface HookDiagnostic {
+  /** 诊断位置，例如 "hooks[0].command" 或 "hooks[2]"；顶层问题为 "hooks" / "version"。 */
+  path: string;
+  message: string;
+  hookId?: string | null;
+  severity: 'error' | 'warning';
+}
+
+export interface HooksManifestView {
+  exists: boolean;
+  valid: boolean;
+  /** 原始清单文件内容的 sha256；文件不存在时为 null。 */
+  hash: string | null;
+  path: string;
+  relativePath: string;
+  sizeBytes: number;
+  mtimeMs: number | null;
+  /** 通过校验的 Hook 定义（清单非法时为空——非法清单不会执行任何 Hook）。 */
+  hooks: HookDefinition[];
+  diagnostics: HookDiagnostic[];
+  parseError: string | null;
+}
+
+export interface HookTrustInfo {
+  /** 用户是否显式启用了该工作区的 Hooks（持久化意图）。 */
+  enabled: boolean;
+  /** 启用时记录的清单指纹。 */
+  manifestHash: string | null;
+  enabledAt: number | null;
+  updatedAt: number | null;
+  /** 当前实际生效：已启用 + 清单合法 + 指纹与启用时一致。 */
+  effective: boolean;
+}
+
+export interface HookAuditRecord {
+  id: string;
+  workspaceId: string | null;
+  hookId: string;
+  hookName: string;
+  event: HookEvent;
+  sessionId: string | null;
+  taskId: string | null;
+  runId: string | null;
+  toolName: string | null;
+  command: string;
+  status: HookAuditStatus;
+  exitCode: number | null;
+  durationMs: number;
+  outputExcerpt: string;
+  reason: string;
+  createdAt: number;
+}
+
+export interface HookAuditSummary {
+  total: number;
+  allowed: number;
+  blocked: number;
+  error: number;
+  timeout: number;
+  skipped: number;
+}
+
+export interface HooksView {
+  workspaceId: string;
+  workspacePath: string;
+  manifest: HooksManifestView;
+  trust: HookTrustInfo;
+  state: HookTrustState;
+  /** 当前是否允许执行 Hook。 */
+  effective: boolean;
+  /** 可读状态说明：为什么未生效 / 是否需要重新确认。 */
+  stateMessage: string;
+  auditSummary: HookAuditSummary;
+  recentAudit: HookAuditRecord[];
 }

@@ -1,9 +1,12 @@
 {
   "name": "starup",
   "version": "26.12.2",
-  "description": "StarUp — 面向全栈开发工程师的 AI 开发团队桌面控制台（Windows / macOS）",
+  "description": "StarUp — 面向开发人员的本地 Harness Agent：可信交付、可恢复执行、可治理上下文（Windows / macOS）",
   "author": "",
   "main": "dist/desktop/main.js",
+  "bin": {
+    "starup": "dist/cli/starup.js"
+  },
   "engines": {
     "node": ">=24.0.0"
   },
@@ -17,6 +20,7 @@
     "web:build": "vite build",
     "web:dev": "vite",
     "web:start": "node dist/web/cli.js",
+    "verify": "node dist/cli/starup.js verify",
     "test": "jest",
     "desktop:dev": "npm run build && npm run build:desktop && npm run web:build && electron .",
     "pack": "npm run build && npm run build:desktop && npm run web:build && electron-builder --dir --config electron-builder.yml",

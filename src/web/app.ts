@@ -55,6 +55,7 @@ import {
 } from './agents';
 import { listBoards } from './boards';
 import { createSkill, deleteSkill, listSkills, setSkillEnabled, updateSkill } from './skills';
+import { HooksTrustError, getHooksView, setHooksTrust } from './hooks';
 import {
   McpManager,
   buildMcpRow,
@@ -194,6 +195,8 @@ export function createWebApp(
   }
   // 2.6：上一个进程遗留的 pending 审批不会再有人处理，启动时统一标记过期。
   store.expireStaleApprovals();
+  // 清理 30 天前已过期/已撤销的授权记录；有效授权保留，供启动后继续生效。
+  store.pruneApprovalGrants();
   // 4.0：同理，上一个进程遗留的 pending 提问标记取消，收件箱不再显示无法回答的问题。
   store.expireStaleQuestions();
   const memorySvc = new WebMemoryService(store);
@@ -572,6 +575,57 @@ export function createWebApp(
       const row = store.getWorkspaceRow(req.params.id);
       if (!row) throw new NotFoundError('工作区不存在');
       res.json(discoverWorkspaceAgentDocs(row.path));
+    })
+  );
+
+  // ------------------------------------------------------------ 2.3 工作区生命周期 Hooks（.starup/hooks.json）
+  // 读取视图：清单元数据 / sha256 指纹 / 校验诊断 / 信任状态 / 审计摘要与最近审计。只读，不执行任何命令。
+  app.get(
+    '/api/workspaces/:id/hooks',
+    h((req: any, res: any) => {
+      const row = store.getWorkspaceRow(req.params.id);
+      if (!row) throw new NotFoundError('工作区不存在');
+      const auditLimit = typeof req.query.auditLimit === 'string' ? Number(req.query.auditLimit) : undefined;
+      res.json(getHooksView(store, row.id, row.path, { auditLimit }));
+    })
+  );
+
+  // 显式启用 / 停用（信任记录）。启用时核对当前清单指纹：可传 expectedHash 防 TOCTOU，指纹不一致返回 409。
+  // 仓库内文件本身无法声明“已信任”：没有这条 API 的显式写入，任何钩子都不会执行；停用立即生效。
+  app.put(
+    '/api/workspaces/:id/hooks/trust',
+    h((req: any, res: any) => {
+      const row = store.getWorkspaceRow(req.params.id);
+      if (!row) throw new NotFoundError('工作区不存在');
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      if (typeof body.enabled !== 'boolean') throw new BadRequestError('enabled 必须是布尔值');
+      if (body.expectedHash !== undefined && body.expectedHash !== null && typeof body.expectedHash !== 'string') {
+        throw new BadRequestError('expectedHash 必须是字符串');
+      }
+      try {
+        const view = setHooksTrust(store, row.id, row.path, body.enabled, { expectedHash: body.expectedHash ?? null });
+        broadcast('workspaces', row.id);
+        broadcast('hooks', row.id);
+        res.json(view);
+      } catch (e: any) {
+        if (e instanceof HooksTrustError) {
+          if (e.statusCode === 409) throw new ConflictError(e.message);
+          throw new BadRequestError(e.message);
+        }
+        throw e;
+      }
+    })
+  );
+
+  // 审计记录（时间倒序）+ 汇总。limit 1..200，默认 50。
+  app.get(
+    '/api/workspaces/:id/hooks/audit',
+    h((req: any, res: any) => {
+      const row = store.getWorkspaceRow(req.params.id);
+      if (!row) throw new NotFoundError('工作区不存在');
+      const limitRaw = typeof req.query.limit === 'string' ? Number(req.query.limit) : NaN;
+      const limit = Number.isFinite(limitRaw) ? Math.min(200, Math.max(1, Math.trunc(limitRaw))) : 50;
+      res.json({ audit: store.listHookAudit(row.id, limit), summary: store.getHookAuditSummary(row.id) });
     })
   );
 
@@ -1498,6 +1552,22 @@ export function createWebApp(
       if (approval.taskId) broadcast('tasks', approval.taskId);
       broadcast('sessions', approval.sessionId);
       res.json({ approval });
+    })
+  );
+
+  // 审批作用域授权：查看仍有效的授权，或提前撤销（只读审计记录仍保留在 approval_grants 中）。
+  app.get('/api/approval-grants', (req: any, res: any) => {
+    const includeInactive = req.query.all === '1' || req.query.includeInactive === '1';
+    res.json({ grants: store.listApprovalGrants({ includeInactive }) });
+  });
+
+  app.delete(
+    '/api/approval-grants/:id',
+    h(async (req: any, res: any) => {
+      const grant = store.revokeApprovalGrant(req.params.id, Date.now());
+      if (!grant) throw new NotFoundError('授权不存在或已清理');
+      broadcast('approvals', grant.id);
+      res.json({ grant });
     })
   );
 

@@ -4,6 +4,7 @@ import type {
   AgentQuestion,
   AgentRoleTemplate,
   ApprovalDecision,
+  ApprovalGrant,
   ApprovalRequest,
   AutonomyPolicy,
   Board,
@@ -81,6 +82,9 @@ import type {
   ReceiptCommandInput,
   ReceiptSettings,
   ReceiptVerifyResult,
+  HookAuditRecord,
+  HookAuditSummary,
+  HooksView,
 } from './types';
 
 const BASE = '/api';
@@ -441,6 +445,9 @@ export const api = {
   listApprovals: (status = 'pending') => request<{ approvals: ApprovalRequest[] }>('GET', `/approvals?status=${enc(status)}`),
   decideApproval: (id: string, decision: ApprovalDecision, note = '') =>
     request<{ approval: ApprovalRequest }>('POST', `/approvals/${enc(id)}`, { decision, note }),
+  listApprovalGrants: (includeInactive = false) =>
+    request<{ grants: ApprovalGrant[] }>('GET', `/approval-grants${includeInactive ? '?all=1' : ''}`),
+  revokeApprovalGrant: (id: string) => request<{ grant: ApprovalGrant }>('DELETE', `/approval-grants/${enc(id)}`),
   getMetrics: () => request<ProductMetrics>('GET', '/metrics'),
   /** 对话 → 任务：把当前对话升级为可跟踪的开发任务。 */
   startTaskFromChat: (id: string, body: { title?: string; goal?: string; acceptance?: string[]; autoStart?: boolean } = {}) =>
@@ -640,4 +647,24 @@ export const api = {
     commands?: Array<string | ReceiptCommandInput> | null;
     timeoutMs?: number | null;
   }) => request<ReceiptSettings>('PUT', '/receipts/settings', body),
+
+  // ---------- 工作区生命周期 Hooks（.starup/hooks.json） ----------
+  /** 读取工作区 Hooks 视图：清单定义、sha256 指纹、校验诊断、信任状态、审计摘要与最近审计。只读，不执行命令。 */
+  getHooks: (workspaceId: string, auditLimit?: number) =>
+    request<HooksView>(
+      'GET',
+      `/workspaces/${enc(workspaceId)}/hooks${qs({ auditLimit: auditLimit !== undefined ? String(auditLimit) : undefined })}`,
+    ),
+  /**
+   * 显式启用 / 停用工作区 Hooks。启用时带上当前清单指纹 expectedHash 防 TOCTOU，
+   * 若清单已变化（409）会返回 canary 错误，由界面提示重新确认。
+   */
+  setHooksTrust: (workspaceId: string, body: { enabled: boolean; expectedHash?: string | null }) =>
+    request<HooksView>('PUT', `/workspaces/${enc(workspaceId)}/hooks/trust`, body),
+  /** 审计记录（时间倒序）+ 汇总。limit 1..200。 */
+  getHooksAudit: (workspaceId: string, limit?: number) =>
+    request<{ audit: HookAuditRecord[]; summary: HookAuditSummary }>(
+      'GET',
+      `/workspaces/${enc(workspaceId)}/hooks/audit${qs({ limit: limit !== undefined ? String(limit) : undefined })}`,
+    ),
 };

@@ -10,6 +10,7 @@
 import * as fs from 'fs';
 import { randomUUID } from 'crypto';
 import { WebStore } from './store';
+import { describeGrant, isScopedApprovalDecision, resolveGrantForDecision } from './approvalGrants';
 import {
   Agent,
   AgentQuestion,
@@ -110,8 +111,18 @@ import { ChatMediaService } from './chatMedia';
 import { WebMemoryService } from './memory';
 import { UsageService } from './usage';
 import { CodeIndexService, renderReferences, renderSearchResult } from './codeIndex';
+import { renderCodeImpact } from './codeIntelligence';
 import { BUDGET_EXCEEDED_PREFIX, budgetBlockMessage, budgetBlockReason, budgetStatus, normalizeBudgetInput } from './budget';
 import { currentBranch, diffText, getGitInfo, statusShort } from './git';
+import {
+  runPreToolUseHooks,
+  runPostToolUseHooks,
+  runSessionStartHooks,
+  runSessionEndHooks,
+  type PreToolHookOutcome,
+  type PostToolHookOutcome,
+  type HookPayloadContext,
+} from './hooks';
 import {
   cleanupWorktree,
   commitSessionChanges,
@@ -449,8 +460,6 @@ export class WebRunner {
   readonly usageService: UsageService;
   /** 大型项目代码图谱：持久化增量索引 + 符号/引用/上下文（按需工具；仓库地图不再每轮自动注入系统提示）。 */
   readonly codeIndexService: CodeIndexService;
-  /** 用户选择「本会话后续同类操作自动允许」后记住的动作键（按会话）。 */
-  private sessionGrants = new Map<string, Set<string>>();
   /** 正在等待用户决定的工具调用（内存等待者；审批记录已持久化）。 */
   private approvalWaiters = new Map<
     string,
@@ -514,29 +523,39 @@ export class WebRunner {
     if (!approval) throw new NotFoundError('审批请求不存在');
     if (approval.status !== 'pending') throw new ConflictError('该审批请求已处理或已过期');
     const raw = body?.decision;
-    if (raw !== 'approve_once' && raw !== 'approve_session' && raw !== 'deny') {
-      throw new BadRequestError('decision 必须是 approve_once、approve_session 或 deny');
+    if (!isScopedApprovalDecision(raw)) {
+      throw new BadRequestError('decision 必须是 approve_once、approve_session、approve_task、approve_workspace 或 deny');
     }
     const note = typeof body?.note === 'string' ? body.note.trim().slice(0, 500) : '';
     const now = Date.now();
+    const approvalSession = this.store.getSessionRow(approval.sessionId);
+    const resolved = resolveGrantForDecision({
+      decision: raw,
+      approvalId: approval.id,
+      actionKey: approval.actionKey,
+      category: approval.category,
+      toolName: approval.toolName,
+      title: approval.title,
+      sessionId: approval.sessionId,
+      taskId: approval.taskId ?? null,
+      workspaceId: approvalSession?.workspaceId ?? null,
+      now,
+    });
+    if (!resolved.ok) throw new BadRequestError(resolved.error);
+    const granted = resolved.grant;
+    // 先校验作用域并生成授权，再落审批状态；同一事务性顺序保证非法决定不会把审批单改成已处理。
     const updated = this.store.updateApproval(id, {
       status: raw === 'deny' ? 'denied' : 'approved',
       decisionNote: note,
       decidedAt: now,
     }) as ApprovalRequest;
-    if (raw === 'approve_session') {
-      let set = this.sessionGrants.get(approval.sessionId);
-      if (!set) {
-        set = new Set();
-        this.sessionGrants.set(approval.sessionId, set);
-      }
-      set.add(approval.actionKey);
-    }
+    if (granted) this.store.insertApprovalGrant(granted);
     const waiter = this.approvalWaiters.get(id);
     if (waiter) {
       this.approvalWaiters.delete(id);
       waiter.resolve(raw, note);
     }
+    const grantText = granted ? `（${describeGrant(granted, now)}，同类操作自动允许）` : '';
     this.recordTaskEvent(approval.sessionId, {
       type: 'approval_decided',
       phase: 'execute',
@@ -545,13 +564,21 @@ export class WebRunner {
       title:
         raw === 'deny'
           ? `已拒绝：${approval.title}`
-          : raw === 'approve_session'
-            ? `已允许（本会话后续同类操作自动允许）：${approval.title}`
-            : `已允许一次：${approval.title}`,
+          : raw === 'approve_once'
+            ? `已允许一次：${approval.title}`
+            : `已允许${grantText}：${approval.title}`,
       detail: [approval.detail, note ? `备注：${note}` : ''].filter(Boolean).join('\n'),
       status: raw === 'deny' ? 'failed' : 'done',
       runId: approval.runId,
-      payload: { approvalId: id, decision: raw, toolName: approval.toolName, actionKey: approval.actionKey },
+      payload: {
+        approvalId: id,
+        decision: raw,
+        toolName: approval.toolName,
+        actionKey: approval.actionKey,
+        grantId: granted?.id ?? null,
+        grantScope: granted?.scope ?? null,
+        grantExpiresAt: granted?.expiresAt ?? null,
+      },
     });
     this.invalidate('sessions', approval.sessionId);
     if (approval.taskId) this.invalidate('tasks', approval.taskId);
@@ -1567,7 +1594,6 @@ export class WebRunner {
     this.store.deleteSession(id);
     this.logs.delete(id);
     this.live.delete(id);
-    this.sessionGrants.delete(id);
     this.invalidate('sessions', id);
     if (row.kind === 'task') this.invalidate('tasks', id);
     const message = hadWorktree
@@ -2336,6 +2362,33 @@ export class WebRunner {
           return { success: false, error: e?.message || String(e) };
         }
       },
+      ...(this.codeIndexService.getSettings().enabled
+        ? {
+            impact: (args: any): { success: boolean; result?: string; error?: string; metadata?: Record<string, any> } => {
+              try {
+                const impact = this.codeIndexService.impact(row.cwd, {
+                  file: typeof args?.file === 'string' ? args.file : undefined,
+                  symbol: typeof args?.symbol === 'string' ? args.symbol : undefined,
+                  depth: typeof args?.depth === 'number' ? args.depth : undefined,
+                  includeTests: typeof args?.includeTests === 'boolean' ? args.includeTests : undefined,
+                });
+                return {
+                  success: true,
+                  result: renderCodeImpact(impact),
+                  metadata: {
+                    graphSource: impact.graphSource,
+                    graphFiles: impact.graphFiles,
+                    affected: impact.affected.length,
+                    testSuggestions: impact.testSuggestions.length,
+                    truncatedDepth: impact.truncatedDepth,
+                  },
+                };
+              } catch (e: any) {
+                return { success: false, error: e?.message || String(e) };
+              }
+            },
+          }
+        : {}),
     };
     const mcpMap = new Map<string, { serverId: string; toolName: string }>();
     const used = new Set<string>(defs.map((d) => d.function.name));
@@ -2405,13 +2458,13 @@ export class WebRunner {
       roParts.push(
         [
           '## 只读约束（硬性，必须遵守）',
-          '- 你只能调用这些只读检索工具：read_file、list_dir、grep_search、code_search、code_references、code_context' +
+          '- 你只能调用这些只读检索工具：read_file、list_dir、grep_search、code_search、code_references、code_context、code_diagnostics、code_impact' +
             (toolset.skills.length > 0 ? '、load_skill' : '') +
             '、memory_search、fetch_url。',
           '- 不能修改、创建或删除任何文件，不能执行命令，不能写入产物/记忆/浏览器证据，不能调用 MCP、发布或其他任何写入工具；不要声称已经修改了任何内容。',
           '- 禁止再次委派子代理（delegate_task 未提供，调用会被硬拒绝）。',
           '- 不需要也不能请求用户批准或等待用户输入：只读工具会自动执行，其余调用一律被拒绝并记录到任务时间线；被拒绝后不要重试，改为基于已读取的内容作答。',
-          '- 先定位再精读：大型项目优先用 code_search（优先于整库 grep_search）、code_references 评估影响面、code_context 获取带关系的上下文，再用 read_file 读关键片段，避免通读大文件。',
+          '- 先定位再精读：大型项目优先用 code_search（优先于整库 grep_search）、code_references 查引用、code_context 获取带关系的上下文、code_diagnostics 查真实类型错误、code_impact 评估修改影响面，再用 read_file 读关键片段，避免通读大文件。',
         ].join('\n')
       );
       roParts.push(
@@ -2463,7 +2516,7 @@ export class WebRunner {
     parts.push(
         `## 可用工具\n内置工具：${otherTools.join('、') || '无'}\n${
         mcpTools.length ? `已接入的 MCP 工具（前缀 mcp__ 的工具来自用户已启用并分配给本 Agent 的 MCP 服务）：\n${mcpTools.join('\n')}` : '本次没有可用的 MCP 工具。'
-      }\n\n使用建议：\n- 大型项目或跨文件定位优先用代码图谱工具：code_search 搜索符号/文本（优于整库 grep_search，结果带 文件:行号 与相关性排序）、code_references 查定义/调用者/导入与影响面（改导出符号或签名前必查）、code_context 一次取文件大纲+符号实现+调用/依赖关系（严格预算，代替通读多个大文件）。小范围单文件修改再接 read_file / grep_search / list_dir。代码索引不会每轮自动注入仓库地图：需要定位或评估改动影响面时，请按需调用这三个工具下钻；修改前用 read_file 精读需改动的精确行。\n- 读文件/搜索用 read_file、grep_search、list_dir；修改小段内容用 edit_file，整文件覆写用 write_file。\n- exec_command 是非交互的（stdin 已关闭），适合跑构建、测试、git 等命令；请自行设置合理的 timeout_ms，避免启动不会退出的交互程序或常驻服务。\n- 工具参数必须是合法 JSON。工具失败时先读错误信息再调整，不要无限重复同样的失败调用。`
+      }\n\n使用建议：\n- 大型项目或跨文件定位优先用代码图谱工具：code_search 搜索符号/文本（优于整库 grep_search，结果带 文件:行号 与相关性排序）、code_references 查定义/调用者/导入与影响面（改导出符号或签名前必查）、code_context 一次取文件大纲+符号实现+调用/依赖关系（严格预算，代替通读多个大文件）。小范围单文件修改再接 read_file / grep_search / list_dir。代码索引不会每轮自动注入仓库地图：需要定位或评估改动影响面时，请按需调用这三个工具下钻；修改前用 read_file 精读需改动的精确行。\n- 改完代码后先用 code_diagnostics 检查真实 TypeScript 类型/语法错误；不确定改动波及哪些文件或该补跑哪些测试时，用 code_impact（传 file 或 symbol）查看反向依赖闭包与测试建议。诊断与影响面是静态分析，不替代实际构建和测试。\n- 读文件/搜索用 read_file、grep_search、list_dir；修改小段内容用 edit_file，整文件覆写用 write_file。\n- exec_command 是非交互的（stdin 已关闭），适合跑构建、测试、git 等命令；请自行设置合理的 timeout_ms，避免启动不会退出的交互程序或常驻服务。\n- 工具参数必须是合法 JSON。工具失败时先读错误信息再调整，不要无限重复同样的失败调用。`
     );
     return parts.join('\n\n');
   }
@@ -2520,16 +2573,26 @@ export class WebRunner {
     const mode: WorkMode = run?.delegation ? 'delegate' : wf?.mode ?? 'chat';
     const policy = loadPolicy(this.store);
     const assessment = assessToolCall(name, args, mode, policy);
-    const granted = !!this.sessionGrants.get(row.id)?.has(assessment.actionKey);
-    let effect = assessment.effect;
-    if (effect === 'ask' && granted) effect = 'auto';
-
     const rootTaskRow =
       row.kind === 'task'
         ? row
         : row.kind === 'step' && row.parentTaskId
           ? this.store.getSessionRow(row.parentTaskId)
           : null;
+    const rootTaskId = rootTaskRow?.id ?? null;
+    const approvalGrant = this.store.findActiveApprovalGrant(
+      assessment.actionKey,
+      {
+        // 授权由审批单记录，审批单的 sessionId 即当时运行所在会话的 row.id；这里保持一致。
+        sessionId: row.id,
+        taskId: rootTaskId,
+        workspaceId: row.workspaceId || null,
+      },
+      Date.now()
+    );
+    const granted = !!approvalGrant;
+    let effect = assessment.effect;
+    if (effect === 'ask' && granted) effect = 'auto';
     // 2.6 夜航/无人值守守卫：仅当 root task 仍挂在活跃夜航项上时接管基础策略为 ask 的动作；
     // 白天人工续跑、或夜航已终结（completed/failed/cancelled）后回到原有的人工审批。
     const activeNightJob = rootTaskRow ? this.store.getActiveNightJobByTaskId(rootTaskRow.id) : null;
@@ -2565,6 +2628,30 @@ export class WebRunner {
         payload: { tool: name, actionKey: assessment.actionKey, category: assessment.category, ...(extra || {}) },
       });
     };
+    if (approvalGrant && assessment.effect === 'ask') {
+      // 审计：由持久授权自动允许的调用（ask → auto），与策略/夜航放行区分开。
+      this.recordTaskEvent(row.id, {
+        type: 'tool_call',
+        phase: toolPhase(),
+        actorKind: 'system',
+        actorName: '权限策略',
+        title: `按${describeGrant(approvalGrant)}自动允许：${assessment.title}`,
+        detail: [assessment.detail, `授权 ID：${approvalGrant.id}（来自审批 ${approvalGrant.approvalId ?? '—'}）`]
+          .filter(Boolean)
+          .join('\n'),
+        status: 'done',
+        runId: run?.runId ?? null,
+        payload: {
+          tool: name,
+          actionKey: assessment.actionKey,
+          category: assessment.category,
+          grantId: approvalGrant.id,
+          grantScope: approvalGrant.scope,
+          grantExpiresAt: approvalGrant.expiresAt,
+          autoAllowedByGrant: true,
+        },
+      });
+    }
     if (assessment.hardDeny) {
       recordDenied(`已拦截：${assessment.title}`, assessment.hardDeny);
       return { success: false, error: assessment.hardDeny };
@@ -2610,6 +2697,55 @@ export class WebRunner {
         },
       });
     }
+    // 2.5) 工作区 Hooks（pre_tool_use）：只有用户显式启用且清单指纹与信任记录一致时才会执行；
+    // 位于审批之前——被 Hook 阻止的操作不必再弹审批；未启用/指纹变化时这里直接是空操作。
+    // 不修改工具参数（v1），也不扩大工具权限：Hook 只是用户自己启用的命令。Hook 运行走受控执行，不会递归触发 Hook。
+    const hookTaskId = rootTaskRow?.id ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? row.id) ?? null;
+    const hookCwd = row.cwd || row.workspacePath || '.';
+    const hookCtxBase: HookPayloadContext = {
+      workspaceId: row.workspaceId || '',
+      workspacePath: row.workspacePath || hookCwd,
+      cwd: hookCwd,
+      sessionId: row.id,
+      runId: run?.runId ?? null,
+      taskId: hookTaskId,
+      toolName: name,
+      toolUseId: toolCall.id || null,
+      toolInput: args,
+      signal,
+    };
+    let preHook: PreToolHookOutcome | null = null;
+    try {
+      preHook = await runPreToolUseHooks(this.store, hookCtxBase);
+    } catch {
+      preHook = null; // Hook 基础设施异常绝不影响原工具调用
+    }
+    if (preHook?.blocked && preHook.blockedBy) {
+      const by = preHook.blockedBy;
+      const hookError = `Hook "${by.name}" 阻止了该操作：${by.reason}`;
+      this.recordTaskEvent(row.id, {
+        type: 'tool_call',
+        phase: toolPhase(),
+        actorKind: 'system',
+        actorName: `Hook ${by.name}`,
+        title: `Hook 阻止：${assessment.title || name}`,
+        detail: hookError.length > 4000 ? `${hookError.slice(0, 4000)}…` : hookError,
+        status: 'failed',
+        runId: run?.runId ?? null,
+        payload: {
+          tool: name,
+          hookBlocked: true,
+          hookEvent: 'pre_tool_use',
+          hookId: by.id,
+          hookName: by.name,
+          hookAuditId: by.auditId,
+          reason: by.reason,
+          target: assessment.target,
+        },
+      });
+      return { success: false, error: hookError };
+    }
+    if (signal.aborted) return { success: false, error: '已停止生成' };
     if (effect === 'ask') {
       const decided = await this.awaitApproval(row, run, signal, name, assessment);
       if (decided.decision === 'deny') {
@@ -2626,7 +2762,13 @@ export class WebRunner {
     const startedAt = Date.now();
     const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s);
     let delegateMeta: DelegationMeta | null = null;
+    // 工具事件延后到 post_tool_use Hook 之后写入：这样时间线里的工具输出与模型看到的结果一致（含 Hook 追加的上下文）。
+    const pendingToolLog: { result: { success: boolean; result?: string; error?: string }; meta: DelegationMeta | null }[] = [];
     const logTool = (result: { success: boolean; result?: string; error?: string }, meta?: DelegationMeta | null) => {
+      pendingToolLog.length = 0;
+      pendingToolLog.push({ result, meta: meta ?? null });
+    };
+    const recordToolEvent = (result: { success: boolean; result?: string; error?: string }, meta: DelegationMeta | null) => {
       if (['submit_plan', 'report_review', 'save_artifact', 'load_skill', 'start_task'].includes(name)) return;
       if (name !== 'delegate_task' && assessment.category === 'read' && name !== 'fetch_url' && !name.startsWith('mcp__')) return;
       const output = [result.error, result.result].filter(Boolean).join('\n\n');
@@ -2696,129 +2838,159 @@ export class WebRunner {
       });
     };
     try {
-      if (name === 'ask_user') {
-        // 结构化提问：只允许主 Agent 调用，运行在这里挂起直到用户回答/取消。
-        // 问题的创建、计时与回答事件都在 awaitQuestion 内落库；不要再写一条等价的 tool_call 事件。
-        if (run?.delegation) {
-          return { success: false, error: '只读子代理不能向用户提问；请把需要用户决定的事项写进结论，由主 Agent 提问' };
+      const rawResult = await (async () => {
+        if (name === 'ask_user') {
+          // 结构化提问：只允许主 Agent 调用，运行在这里挂起直到用户回答/取消。
+          // 问题的创建、计时与回答事件都在 awaitQuestion 内落库；不要再写一条等价的 tool_call 事件。
+          if (run?.delegation) {
+            return { success: false, error: '只读子代理不能向用户提问；请把需要用户决定的事项写进结论，由主 Agent 提问' };
+          }
+          const parsed = parseAskUserArgs(args);
+          if (!parsed.ok) {
+            const invalid = { success: false, error: parsed.error };
+            logTool(invalid);
+            return invalid;
+          }
+          return await this.awaitQuestion(row, run, signal, parsed.value, toolPhase());
         }
-        const parsed = parseAskUserArgs(args);
-        if (!parsed.ok) {
-          const invalid = { success: false, error: parsed.error };
-          logTool(invalid);
-          return invalid;
-        }
-        return await this.awaitQuestion(row, run, signal, parsed.value, toolPhase());
-      }
-      if (name === 'delegate_task') {
-        // 只读子代理委派：由运行器直接执行（需要会话/模型/用量/取消能力的贯通）。
-        // 仅当本次运行的工具集确实暴露了 delegate_task 且处于主流程 step/review 时才允许，防止幻觉或越权调用。
-        const exposed = toolset.defs.some((d) => d.function.name === 'delegate_task');
-        if (!exposed || run?.delegation || (mode !== 'step' && mode !== 'review')) {
-          const denied = { success: false, error: 'delegate_task 仅在任务工作流的执行/验收步骤中、且由主 Agent 调用时可用' };
-          logTool(denied);
-          return denied;
-        }
-        const delegated = await this.delegateTask(row, args, run, signal);
-        delegateMeta = delegated.meta ?? null;
-        const out = { success: delegated.success, result: delegated.result, error: delegated.error };
-        logTool(out, delegateMeta);
-        return out;
-      }
-      if (name === 'capture_browser_evidence') {
-        // 浏览器验收证据：由运行器直接执行（需要任务上下文、数据目录与落库能力）。
-        // 仅当本次运行的工具集确实暴露了该工具且处于主流程 step/review 时才允许，防止幻觉或越权调用。
-        const exposed = toolset.defs.some((d) => d.function.name === 'capture_browser_evidence');
-        if (!exposed || run?.delegation || (mode !== 'step' && mode !== 'review') || row.kind !== 'step' || !row.parentTaskId) {
-          const denied = { success: false, error: 'capture_browser_evidence 仅在任务工作流的执行/验收步骤中、且由主 Agent 调用时可用' };
-          logTool(denied);
-          return denied;
-        }
-        try {
-          const url = validateEvidenceUrl(args.url);
-          const num = (v: unknown, fallback: number, min: number, max: number): number => {
-            const n = typeof v === 'number' ? v : Number(v);
-            return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.trunc(n))) : fallback;
-          };
-          const evidence = await captureBrowserEvidence(this.store, this.store.dataDir, {
-            taskId: row.parentTaskId,
-            stepId: row.planStepId ?? null,
-            url,
-            waitMs: num(args.waitMs, 1500, 0, 10000),
-            fullPage: args.fullPage === true,
-            timeoutMs: num(args.timeoutMs, 20000, 5000, 60000),
-          });
-          const summary = evidenceSummary(evidence);
-          const out =
-            evidence.status === 'passed'
-              ? { success: true, result: `已保存浏览器验收证据（id: ${evidence.id}，状态：通过）：${summary}。验收单与风险提示会自动包含这项证据。` }
-              : {
-                  success: false,
-                  result: `浏览器验收证据已保存（id: ${evidence.id}，状态：未通过，已写入验收单与风险提示）。`,
-                  error: `${summary}。请根据上面的问题修复后重新采集；如无法在本步骤修复，请在总结中明确说明。`,
-                };
-          this.onInvalidate?.('tasks', row.parentTaskId);
-          logTool(out);
-          return out;
-        } catch (e: any) {
-          const out = { success: false, error: `浏览器验收证据采集失败：${errText(e)}` };
-          logTool(out);
+        if (name === 'delegate_task') {
+          // 只读子代理委派：由运行器直接执行（需要会话/模型/用量/取消能力的贯通）。
+          // 仅当本次运行的工具集确实暴露了 delegate_task 且处于主流程 step/review 时才允许，防止幻觉或越权调用。
+          const exposed = toolset.defs.some((d) => d.function.name === 'delegate_task');
+          if (!exposed || run?.delegation || (mode !== 'step' && mode !== 'review')) {
+            const denied = { success: false, error: 'delegate_task 仅在任务工作流的执行/验收步骤中、且由主 Agent 调用时可用' };
+            logTool(denied);
+            return denied;
+          }
+          const delegated = await this.delegateTask(row, args, run, signal);
+          delegateMeta = delegated.meta ?? null;
+          const out = { success: delegated.success, result: delegated.result, error: delegated.error };
+          logTool(out, delegateMeta);
           return out;
         }
-      }
-      if (isBuiltin) {
-        const result = await executeBuiltinTool(name, args, {
-          cwd: row.cwd,
-          signal,
-          skills: toolset.skills,
-          workflow: toolset.workflow ?? undefined,
-          memory: toolset.memory ?? undefined,
-          codeIndex: toolset.codeIndex ?? undefined,
-          exec: {
-            policy: loadExecPolicy(this.store),
-            onAudit: (event) => {
-              try {
-                this.store.insertExecAudit({
-                  ...event,
-                  workspaceId: (rootTaskRow as any)?.workspaceId ?? (row as any).workspaceId ?? null,
-                  sessionId: row.id,
-                  taskId: rootTaskRow?.id ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? row.id),
-                });
-              } catch {
-                /* 审计写入失败不影响命令结果 */
-              }
-            },
-          },
-        });
-        if (name === 'load_skill' && result.success && typeof args.skillId === 'string') {
-          const skill = toolset.skills.find((s) => s.id === args.skillId);
-          if (skill) {
-            try {
-              this.store.incrementSkillUsage(skill.id);
-              this.onInvalidate?.('skills', skill.id);
-            } catch {
-              // 统计失败不应影响工具结果
-            }
+        if (name === 'capture_browser_evidence') {
+          // 浏览器验收证据：由运行器直接执行（需要任务上下文、数据目录与落库能力）。
+          // 仅当本次运行的工具集确实暴露了该工具且处于主流程 step/review 时才允许，防止幻觉或越权调用。
+          const exposed = toolset.defs.some((d) => d.function.name === 'capture_browser_evidence');
+          if (!exposed || run?.delegation || (mode !== 'step' && mode !== 'review') || row.kind !== 'step' || !row.parentTaskId) {
+            const denied = { success: false, error: 'capture_browser_evidence 仅在任务工作流的执行/验收步骤中、且由主 Agent 调用时可用' };
+            logTool(denied);
+            return denied;
+          }
+          try {
+            const url = validateEvidenceUrl(args.url);
+            const num = (v: unknown, fallback: number, min: number, max: number): number => {
+              const n = typeof v === 'number' ? v : Number(v);
+              return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.trunc(n))) : fallback;
+            };
+            const evidence = await captureBrowserEvidence(this.store, this.store.dataDir, {
+              taskId: row.parentTaskId,
+              stepId: row.planStepId ?? null,
+              url,
+              waitMs: num(args.waitMs, 1500, 0, 10000),
+              fullPage: args.fullPage === true,
+              timeoutMs: num(args.timeoutMs, 20000, 5000, 60000),
+            });
+            const summary = evidenceSummary(evidence);
+            const out =
+              evidence.status === 'passed'
+                ? { success: true, result: `已保存浏览器验收证据（id: ${evidence.id}，状态：通过）：${summary}。验收单与风险提示会自动包含这项证据。` }
+                : {
+                    success: false,
+                    result: `浏览器验收证据已保存（id: ${evidence.id}，状态：未通过，已写入验收单与风险提示）。`,
+                    error: `${summary}。请根据上面的问题修复后重新采集；如无法在本步骤修复，请在总结中明确说明。`,
+                  };
+            this.onInvalidate?.('tasks', row.parentTaskId);
+            logTool(out);
+            return out;
+          } catch (e: any) {
+            const out = { success: false, error: `浏览器验收证据采集失败：${errText(e)}` };
+            logTool(out);
+            return out;
           }
         }
-        if (result.success && run && (name === 'submit_plan' || name === 'report_review')) {
-          run.terminalToolSuccess = true;
+        if (isBuiltin) {
+          const result = await executeBuiltinTool(name, args, {
+            cwd: row.cwd,
+            signal,
+            skills: toolset.skills,
+            workflow: toolset.workflow ?? undefined,
+            memory: toolset.memory ?? undefined,
+            codeIndex: toolset.codeIndex ?? undefined,
+            exec: {
+              policy: loadExecPolicy(this.store),
+              onAudit: (event) => {
+                try {
+                  this.store.insertExecAudit({
+                    ...event,
+                    workspaceId: (rootTaskRow as any)?.workspaceId ?? (row as any).workspaceId ?? null,
+                    sessionId: row.id,
+                    taskId: rootTaskRow?.id ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? row.id),
+                  });
+                } catch {
+                  /* 审计写入失败不影响命令结果 */
+                }
+              },
+            },
+          });
+          if (name === 'load_skill' && result.success && typeof args.skillId === 'string') {
+            const skill = toolset.skills.find((s) => s.id === args.skillId);
+            if (skill) {
+              try {
+                this.store.incrementSkillUsage(skill.id);
+                this.onInvalidate?.('skills', skill.id);
+              } catch {
+                // 统计失败不应影响工具结果
+              }
+            }
+          }
+          if (result.success && run && (name === 'submit_plan' || name === 'report_review')) {
+            run.terminalToolSuccess = true;
+          }
+          logTool(result);
+          return result;
         }
-        logTool(result);
-        return result;
+        if (target) {
+          const res = await raceWithAbort(
+            this.mcp.callTool(target.serverId, target.toolName, args as Record<string, unknown>),
+            signal
+          );
+          const out = res.success
+            ? { success: true, result: res.result ?? '' }
+            : { success: false, result: res.result, error: res.error || 'MCP 工具执行失败' };
+          logTool(out);
+          return out;
+        }
+        return { success: false, error: `未知工具：${name}` };
+      })();
+      // 3.5) 工作区 Hooks（post_tool_use）：工具已执行（不能回滚）；允许的 Hook 输出/诊断以附加文本形式追加到工具结果，
+      // 让模型看到（如格式化结果、lint 诊断）。Hook 失败/超时只审计并以提示追加，不改变原工具成败。
+      // pre_tool_use 的 additionalContext / 错误提示也在这里并入结果，随后才写任务事件并返回给模型。
+      let finalResult = rawResult;
+      try {
+        const extras: string[] = [];
+        if (preHook?.additionalContext) extras.push(preHook.additionalContext);
+        if (preHook?.notices && preHook.notices.length) extras.push(preHook.notices.join('\n'));
+        try {
+          const post = await runPostToolUseHooks(this.store, {
+            ...hookCtxBase,
+            toolSuccess: rawResult.success === true,
+            toolResult: [rawResult.error, rawResult.result].filter(Boolean).join('\n\n') || null,
+          });
+          if (post.appendText) extras.push(post.appendText);
+        } catch {
+          /* post Hook 异常不影响原工具结果 */
+        }
+        if (extras.length) {
+          const extraText = extras.join('\n\n');
+          const merged = [rawResult.result, extraText].filter((s): s is string => typeof s === 'string' && s.trim().length > 0).join('\n\n');
+          finalResult = { ...rawResult, result: merged };
+        }
+      } catch {
+        finalResult = rawResult;
       }
-      if (target) {
-        const res = await raceWithAbort(
-          this.mcp.callTool(target.serverId, target.toolName, args as Record<string, unknown>),
-          signal
-        );
-        const out = res.success
-          ? { success: true, result: res.result ?? '' }
-          : { success: false, result: res.result, error: res.error || 'MCP 工具执行失败' };
-        logTool(out);
-        return out;
-      }
-      return { success: false, error: `未知工具：${name}` };
+      if (pendingToolLog.length) recordToolEvent(finalResult, pendingToolLog[0].meta);
+      return finalResult;
     } catch (e) {
       if (signal.aborted || (e as any)?.name === 'AbortError') return { success: false, error: '已停止生成' };
       return { success: false, error: `工具执行异常：${errText(e)}` };
@@ -2848,9 +3020,21 @@ export class WebRunner {
         /* 预算错误写入失败时仍把错误返回给编排器 */
       }
     };
+    // 工作区 Hooks：session_start / session_end 仅对非委派主 run 执行；记录上下文供 finally 里尽力执行 session_end。
+    let hookSession: HookPayloadContext | null = null;
     try {
       const row = this.store.getSessionRow(sessionId);
       if (!row) throw new Error('会话不存在');
+      if (!run.delegation) {
+        hookSession = {
+          workspaceId: row.workspaceId || '',
+          workspacePath: row.workspacePath || row.cwd || '.',
+          cwd: row.cwd || row.workspacePath || '.',
+          sessionId,
+          runId: run.runId,
+          taskId: run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null),
+        };
+      }
       // 任务级预算护栏：无论由编排器、主会话还是步骤子会话发起，超限后都拒绝继续调用模型。
       const budgetTaskId = run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null);
       // 限流自愈：模型层进入 429 冷却等待时，记录账本（用于预算扣除与重启恢复）并广播给界面；
@@ -3070,12 +3254,27 @@ export class WebRunner {
       } catch {
         profileBlock = '';
       }
+      // 工作区 Hooks（session_start）：仅非委派主 run；钩子输出作为最后的动态块注入，不进入静态前缀（不破坏提示词缓存）。
+      // 只有用户显式信任且清单指纹一致的钩子才会运行；失败/超时只审计并忽略，不影响 run 启动。
+      let hookContextBlock = '';
+      if (hookSession) {
+        try {
+          const startedHooks = await runSessionStartHooks(this.store, {
+            ...hookSession,
+            signal: run.controller.signal,
+          });
+          hookContextBlock = startedHooks.promptBlock || '';
+        } catch {
+          hookContextBlock = '';
+        }
+      }
       // 上下文结构治理：静态系统提示（稳定前缀）在前，动态块（AGENTS.md、个人习惯、记忆）在后；
       // 代码图谱不再每轮自动注入 repoMap——保留为 code_search / code_references / code_context 按需工具。
       const fullSystemPrompt = composeSystemPrompt(systemPrompt, {
         agentDocs: agentDocsBlock,
         profile: profileBlock,
         memory: memoryBlock,
+        ...(hookContextBlock ? { extra: [hookContextBlock] } : {}),
       });
       const overhead = { systemPrompt: fullSystemPrompt, toolDefs: toolset.defs };
       const rebuildMessages = (): any[] => [
@@ -3581,6 +3780,15 @@ export class WebRunner {
         run.resolveOutcome({ status, error: errorText });
       } catch {
         /* ignore */
+      }
+      // 工作区 Hooks（session_end）：run 结束（完成/失败/停止）都尽力执行并审计；总预算有限，任何异常都不影响收尾。
+      // 不传入 run 的停止信号——用户停止的是模型运行，session_end 仍应在预算内完成（如清理临时文件、汇报状态）。
+      if (hookSession) {
+        try {
+          await runSessionEndHooks(this.store, hookSession);
+        } catch {
+          /* session_end Hook 失败不影响 run 收尾 */
+        }
       }
       // 任务运行收尾后按冷却时间自动从近期反馈中学习习惯候选（仅生成 candidate，不自动生效）。
       if (!run.delegation) {

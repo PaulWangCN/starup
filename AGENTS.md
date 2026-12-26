@@ -26,6 +26,9 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 | `src/web/sandbox.ts` | 受控命令执行：环境清洗、`local` / `docker` / `auto` 后端、超时与进程树清理、`probeDocker` |
 | `src/web/secrets.ts` | Provider 密钥静态加密：AES-256-GCM，密文 `enc:v1:<iv>:<tag>:<ciphertext>` |
 | `src/web/receipt.ts` | 交付回执：Git 事实、验证命令探测与执行、`payload_hash` 校验、JSON/JUnit 导出 |
+| `src/web/verify.ts` / `src/cli/starup.ts` | 无头交付回执：`starup verify` 生成、校验、按原命令复验并比对；退出码与 JSON/JUnit 输出；不启动服务、不调用模型 |
+| `src/web/approvalGrants.ts` | 审批作用域授权纯逻辑：决定白名单、作用域 TTL（会话 12h / 任务 7d / 工作区 30d）、匹配与描述。Store 表 `approval_grants`，Runner 在策略评估后查有效授权 |
+| `src/web/hooks.ts` | 工作区 Hooks v1：清单校验与指纹、信任、受控执行、审计。表 `hook_trust` / `hook_audit`，路由 `/api/workspaces/:id/hooks*`，前端 `web/src/pages/HooksPage.tsx` |
 | `src/web/runGuard.ts` | 重复调用守卫：同一工具 + 规范化参数指纹，第 3 次拦截、第 5 次熔断（可配 `loop_guard`） |
 | `src/core/llm/rateLimitGate.ts` | 429 长等待自愈的进程级闸门：`acquireRateLimitSlot`（返回幂等 release）、`noteRateLimit`、`noteRateLimitSuccess`、`getRateLimitGateSnapshot`、`resetRateLimitGates`；`run_waits` 表持久化等待区间 |
 | `src/web/agentDocs.ts` / `promptAssembly.ts` | 工作区 `AGENTS.md` 发现与按需注入；系统提示拼装（静态前缀在前，动态块在后） |
@@ -35,7 +38,8 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 | `src/web/scheduler.ts` / `cron.ts` / `nightShift.ts` | 定时任务与 Cron 校验；夜航排期、早报、无人值守策略 |
 | `src/web/providers.ts` / `providerCatalog.ts` | 模型配置 CRUD、连通性测试、厂商模型目录同步、全局默认 / 辅助模型解析；供应商预设 |
 | `src/web/context.ts` / `memory.ts` / `usage.ts` / `costReport.ts` | 上下文压缩、长期记忆、用量账本、成本归因导出 |
-| `src/web/codeIndex*.ts` | 本地代码索引（TS 编译器 API、worker_threads 后台索引）与 `code_search` 等工具 |
+| `src/web/codeIndex*.ts` | 本地代码索引（TS 编译器 API、worker_threads 后台索引）与 `code_search` 等工具；`CodeIndexService.impact()` 供 `code_impact` 使用 |
+| `src/web/codeIntelligence.ts` | 只读静态分析：`code_diagnostics`（真实 TS 诊断）、`code_impact`（反向 import 闭包 + 测试建议），未注入持久索引时即时构图兜底 |
 | `src/web/mcp.ts` | MCP stdio / Streamable HTTP / SSE 连接与工具桥接；stdio 子进程环境清洗 |
 | `src/web/skills.ts` / `agents.ts` / `workspaces.ts` | Skills 扫描与启停覆盖层、Agent 模板、工作区与 Git worktree |
 | `src/web/selfIteration.ts` | 「源码进化」标签页的后端：源码仓库绑定、就绪检查、建议转任务（与 `evolution.ts` 是两套功能，页面里并存） |
@@ -43,7 +47,7 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 | `src/web/chatMedia.ts` / `speech.ts` / `preflight.ts` / `metrics.ts` / `seed.ts` / `roles.ts` | 图片附件、语音转写、环境预检、产品度量、首次启动种子、内置角色 |
 | `src/core/llm/LLMService.ts` + `requestPolicy.ts` | Web 与 CLI 共用的四协议流式模型调用；重试 / 超时策略 |
 | `src/index.ts` / `src/cli/` / `src/core/` | 交互式 CLI（`npm run chat`）与核心库：会话、记忆、提示词、工具、KAIROS 等。控制台流程不经过这里的 Agent Team 编排 |
-| `web/src/` | 前端：`App.tsx` 路由、`router.ts`、`api.ts`、`pages/`（15 页，懒加载）、`components/`（按域分子目录）、`styles/`、`types/`、`lib/` |
+| `web/src/` | 前端：`App.tsx` 路由、`router.ts`、`api.ts`、`pages/`（16 页，懒加载，含 `HooksPage.tsx`）、`components/`（按域分子目录）、`styles/`、`types/`、`lib/` |
 | `desktop/` | Electron 主进程 `main.ts`、`preload.ts`（`contextBridge` 白名单）、自动更新 `updater/update-manager/update-install.ts` |
 | `src/__tests__/`、`src/web/__tests__/`、`desktop/__tests__/` | Jest 用例；`src/web/__tests__/` 是控制台后端主战场 |
 | `scripts/` | `version.cjs`（版本号计算/校验）与基准等开发脚本 |
@@ -74,10 +78,12 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
        主对话/主任务调用不设累计等待上限，只受单次冷却上限（默认 5 分钟；Retry-After 可突破冷却上限，但封顶 1 小时）与用户停止约束；后台辅助调用可传 rateLimitMaxWaitMs（自动压缩传 60s），超限则放弃该次辅助调用。停机时仍在等待的运行由 recoverRateLimitedSessions 在重启后续跑
   → for each tool_call:
         RunGuard.inspect(工具名 + 规范化参数)        ← 第 3 次拦截并回提示，第 5 次熔断本轮
+        hooks pre_tool_use（真实分派前；blocked 则返回错误并写审计/tool_call 事件，不执行工具）
         executeOneTool → executeBuiltinTool / MCP 工具 / 子代理
         tools.ts：read_file/write_file/edit_file/list_dir/grep_search 限制在会话 cwd 内（防符号链接逃逸）
         exec_command → sandbox.runControlledExec → 写 exec_audit
-        需要审批 → policy.assessToolCall → 审批（ask_user 结构化提问）/ 夜航守卫
+        需要审批 → policy.assessToolCall → approval_grants 持久授权（ask→auto，写审计）→ 夜航守卫 → 审批（ask_user 结构化提问）
+        hooks post_tool_use（追加检查反馈；失败只审计，不影响工具原结果）
         工具结果返回，进入下一轮
   → 无工具调用即结束；按设置触发记忆自动提炼
 ```
@@ -106,6 +112,8 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 ```
 
 - **审批默认值**：交互式新任务风险驱动、默认直接推进（`plan_approval_default=auto`，可显式改为 `always`）；**无人值守（定时任务 / 夜航）默认不自动批准计划**，必须显式打开 `autoApprovePlan`。夜航守卫对需要审批的动作默认 `deny`。
+- **审批作用域授权**：`ApprovalDecision = approve_once | approve_session | approve_task | approve_workspace | deny`；后三种由 `resolveGrantForDecision` 生成 `approval_grants` 行（TTL 12h / 7d / 30d，绑定 `actionKey`、作用域与审批单），Runner 在 `assessToolCall` 后按 会话 > 任务 > 工作区 查有效授权，把 `ask` 降为 `auto` 并写 `autoAllowedByGrant` 审计事件；`hardDeny`、`effect='deny'`、只读隔离不受影响。只有 outcome === 'ask' 的工具才可能被授权；普通对话不能用 `approve_task`。API：`GET /api/approval-grants?all=1`、`DELETE /api/approval-grants/:id`。前端：收件箱/任务页审批按钮（一次性 / 本会话 / 本任务 / 本工作区 / 拒绝）；设置页「已记住的授权」列表 + 撤销。
+- **Hooks v1**：清单固定为 `<workspace>/.starup/hooks.json`（version 1，最多 64 条，≤256KB）；事件 `pre_tool_use` / `post_tool_use` / `session_start` / `session_end`，默认不运行。SQLite `hook_trust` 存 `enabled + manifest_hash`，只有显式启用且当前清单原始字节 hash 一致才执行；清单任意变化即 stale，需重新确认（启用接口带 `expectedHash`，不匹配 409）。执行走 `sandbox.runControlledExec`（JSON 事件经 stdin，附 `STARUP_HOOK_*` env；超时默认 15s、钳制 1–60s）。`pre_tool_use` exit 0 允许（可带 `additionalContext`），exit 2 或 stdout `{"decision":"block","reason":"..."}` 阻止，其他非零/超时/未知输出 fail-open 并审计；`post_tool_use` 只能追加反馈（单 hook 4000、合计 8000 字符），不能回滚；`session_start` 动态块追加在静态提示后（≤12000 字符）；`session_end` 仅非委派主 run，在 `executeRun` 的 `finally` 尽力执行（总预算 15s）。hook 自身调用不递归触发 hook。审计表 `hook_audit`；API `GET /api/workspaces/:id/hooks?auditLimit=`、`PUT /api/workspaces/:id/hooks/trust`、`GET /api/workspaces/:id/hooks/audit?limit=`。
 - **交付回执**（`receipt.ts`）：收集 Git 事实（分支、HEAD、dirty、改动文件、diff stat）；工作树干净时在干净临时 worktree（HEAD）中跑检查，dirty 时在真实工作目录跑并如实标记 `dirty`/`clean`；自动探测 `typecheck` / `type-check` / `build` / `test`（排除常驻脚本）；`payload_hash` 为规范化内容的 sha256，可 `verify` 防篡改；导出 JSON / JUnit XML；落库 `delivery_receipts`。
 - **预算与次数**：成本 / Token / 时长预算（80% 预警、硬拦截）、`maxRuns`、重试上限都在 orchestrator；超限暂停而非静默继续。
 
@@ -128,6 +136,8 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 | 新增模型供应商 / 协议 | 预设：`providerCatalog.ts`；配置解析与默认模型：`providers.ts`；新协议实现：`src/core/llm/LLMService.ts`（四种协议：OpenAI 兼容、Anthropic、Gemini、Ollama）；重试策略在 `src/core/llm/requestPolicy.ts` |
 | 新增设置项 | 读取 `store.getSetting(key)`；写入在 `app.ts` `PUT /api/settings` 做校验并 `broadcast('settings', key)`（不要直接信任 req.body）。若希望 AI 自我迭代能提案修改，还要加入 `evolution.ts` 的 `SETTING_RULES` 与 `EvolutionSettingKey`（现有白名单仅 `autoCompact`、`memoryAutoExtract`、`plan_approval_default`），并为校验补测试。策略类设置由 `policy.ts` 的 `loadPolicy` / `savePolicy` 管理 |
 | 新增 HTTP 路由 | `app.ts` 分节内注册；用 `h()` 包裹异步处理、抛 `BadRequestError` / `NotFoundError`；变更后 `broadcast(scope, id)`；路由必须定义在末尾静态/SPA 回退之前 |
+| 审批 / 授权 | 纯逻辑 `approvalGrants.ts`；表方法在 `store.ts`（`insertApprovalGrant` / `findActiveApprovalGrant` / `listApprovalGrants` / `revokeApprovalGrant` / `pruneApprovalGrants`）；决定入口 `runner.ts` `decideApproval`；执行前匹配在 `executeOneTool`。新增审批按钮要同时覆盖 `InboxPage.tsx` 与 `TaskPage.tsx`，设置页列表在 `SettingsPage.tsx` |
+| Hooks | 清单校验/执行/信任在 `hooks.ts`；Runner 接入点：`executeOneTool` 的真实分派前后、`executeRun` 的 `session_start` 与 `finally` 的 `session_end`；前端 `HooksPage.tsx` + `hooks.css` + 路由/侧栏/`electron-smoke.cjs` ROUTES |
 | 新增前端页面 | `web/src/pages/XxxPage.tsx` + `web/src/router.ts` 与导航入口 + 侧边栏/布局文件；类型同步两处 `types.ts` |
 | 新增命令执行 | 一律走 `sandbox.runControlledExec`（工作目录、超时、输出截断、环境清洗、审计）；不要直接 `child_process.spawn`；MCP stdio 子进程用 `sanitizeHostEnv` |
 | 新增 Agent / Skill | Agent：`agents.ts` + `seed.ts` 内置模板；Skill：`skills.ts` 扫描数据目录 `skills/`，`load_skill` 由模型按需加载 |
@@ -149,6 +159,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 | 独立 Web 控制台（构建后启动，`http://127.0.0.1:3200`） | `npm run web`（或已构建后 `npm run web:start`） |
 | 桌面端开发启动 / 打包 | `npm run desktop:dev`、`npm run pack`、`npm run dist`、`npm run dist:win`、`npm run dist:mac` |
 | 交互式 CLI | `npm run chat` |
+| 无头回执复验 | 先 `npm run build`；`npm run verify -- .`、`npm run verify -- --receipt receipt.json [--rerun] [--json] [--junit junit.xml]`；或 `node dist/cli/starup.js verify …` |
 | 全部测试 / 单文件 | `npm test` / `npm test -- src/web/__tests__/security.test.ts` |
 | 真实 Electron 窗口验收（CDP） | `node scripts/electron-smoke.cjs`（默认先构建）、`node scripts/electron-smoke.cjs --skip-build`；说明见 `docs/testing/electron-smoke.md` |
 | 版本号 | `npm run version:next`、`npm run version:check`、`npm run version:apply` |
@@ -158,6 +169,10 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - `src/web/__tests__/security.test.ts`：环境清洗、Docker 参数与失败关闭、`auto` 回退、`SecretBox`、密钥迁移、MCP 环境、安全路由、审批默认值
 - `src/web/__tests__/receipt.test.ts`：回执纯函数、真实 git 工作树（clean / dirty / 非 git）、哈希防篡改、HTTP 路由与导出
 - `src/web/__tests__/runtime-resilience.test.ts`：LLM 重试/超时/中止/流中断、`runGuard`、`agentDocs`、`promptAssembly`
+- `src/web/__tests__/hooks.test.ts`：Hooks 清单校验、指纹/信任过期、pre 阻止与 fail-open、post 反馈、session_start/end、审计与 API（29 项）
+- `src/web/__tests__/approval-grants.test.ts`：作用域授权纯函数、Store 优先级/撤销/清理、Runner 自动放行+审计+跨重启、HTTP 撤销 API（15 项）
+- `src/web/__tests__/verify-cli.test.ts`：`starup verify` fresh / `--receipt` / 篡改检测 / `--rerun` 比对 / 退出码 / JSON 与 JUnit / 子进程与敏感 env 清洗（40 项）
+- `src/web/__tests__/code-intelligence.test.ts`：TS 诊断、影响面（文件/符号/深度/测试建议/未注入索引兜底）、持久索引 impact 与工具接线（14 项）
 - `src/web/__tests__/rate-limit-resilience.test.ts`：`rateLimitGate` 退避与并发槽、429 端到端等待/恢复/SSE、等待期停机后重启自动续跑、看板任务重启续跑、预算扣除等待、异常 open wait 收口
 - `src/web/__tests__/evolution.test.ts`：习惯档案与候选推导、`buildProfilePromptBlock`、提案白名单、版本化应用 / 试用评估 / 回滚、指标快照、`/api/evolution/*`
 - `src/web/__tests__/workflow.test.ts`、`collaboration.test.ts`、`delegation.test.ts`、`schedules.test.ts`、`unattended-guard.test.ts`、`web-api.test.ts`、`codegraph.test.ts`、`multimodal.test.ts`、`provider-models.test.ts`、`cost-report.test.ts`、`budget.test.ts`、`checkpoints.test.ts`、`context.test.ts`、`workspace-tools.test.ts`、`browser-evidence*.test.ts`、`desktop-server.test.ts`、`utility.test.ts`
@@ -174,6 +189,9 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - **命令执行边界**：`sandbox.ts` 默认 `local` 后端，它是**受控本地执行**（环境清洗 + 超时 + 进程树清理 + 审计），不是 OS 级沙箱；`docker` 后端显式选择但 Docker 不可用时**失败关闭**（不静默降级）；`auto` 探测后回退 `local` 并把实际后端写入结果 metadata 与审计。宿主环境变量默认只保留运行必需项，`exec_env_passthrough` 可加非敏感变量，敏感变量（`*KEY*`、`*TOKEN*`、`*SECRET*`、`*PASSWORD*`、连接串等）永不透传。调整时保持 `security.test.ts` 通过并补用例。
 - **密钥**：Provider API Key 落盘前加密（`secrets.ts`，`enc:v1:` 前缀，AES-256-GCM）；主密钥优先 Electron `safeStorage`（Windows DPAPI / macOS Keychain），否则数据目录 `.secret.key`（0600 尽力）。解密失败返回空串并告警、密文原样保留，不崩服务。API 视图只返回掩码；日志、事件、错误信息里不要出现明文 Key。历史明文在启动时 `migrateProviderSecrets()` 幂等迁移。`.env` 不参与业务配置，StarUp 也不会自动加载 `.env`。
 - **提示词缓存友好**：`composeSystemPrompt` 保证静态提示显著在前、动态块（AGENTS.md、个人习惯、记忆）在后；不要在静态提示里拼当前时间、随机数或用户消息，否则破坏前缀缓存。`AGENTS.md` 根文档进动态块，嵌套文档只在访问对应目录时追加到工具结果，不每轮重发。
+- **审批授权边界**：一条授权只匹配 `actionKey + 作用域`（如 `write:write_file`、`publish:git-push` 各自独立），会话授权绑定审批单当时的 `sessionId`；任务/工作区授权跨会话生效但绝不跨工作区。决定只接受 `approve_once / approve_session / approve_task / approve_workspace / deny`；`approve_task` 必须带任务 ID，`approve_workspace` 必须能解析工作区 ID，否则抛 `BadRequestError` 且不修改审批单。`hardDeny`、`effect='deny'` 与只读委派拒绝在授权判断之后仍然生效；新增策略类别时不要绕过这些闸门。
+- **Hooks 信任与安全**：仓库里的 hooks.json 不是可信来源；只有 `hook_trust.enabled && manifest_hash === sha256(原始字节)` 才执行，禁止用仓库内字段声明信任。启用时 UI 必须展示命令并二次确认；`expectedHash` 不匹配返回 409。hook 输出会作为 `additionalContext` 进入模型上下文（pre/post/session_start）或工具结果，必须做长度限制与截断；pre 的 `block` 语义只在 exit 2 或显式 JSON block 时生效，其他失败 fail-open 并审计。hook 不经过工具审批（显式信任即授权），文档与 UI 必须明确这一点。
+- **`starup verify` 语义**：退出码常量在 `verify.ts`（0 通过 / 1 失败或完整性错误 / 2 inconclusive / 64 用法错 / 70 内部错）；`--rerun` 先校验回执完整性，校验失败不得执行任何命令；fresh 不落库、不调用模型；CLI 只复用 `receipt.ts`/`verify.ts` 纯函数与沙箱受控执行，旁路启动服务或写用户数据目录都算 bug。
 - **LLM 重试语义**：`LLMService` 的 `runWithRateLimit` 循环自己实现重试（`requestPolicy.ts` 提供策略、错误分类、`retryDelayMs`、`parseRetryAfter`、`sleepAbortable`）：常规可重试错误（网络错误、5xx、超时）最多 3 次指数退避，其他 4xx、协议/格式错误不重试；调用方 `AbortSignal` 中止立即停止；**流已输出任何内容后不重试、不重放**。429 不占常规重试：未输出内容时调用 `noteRateLimit` 后 `continue`，下一轮在 `acquireRateLimitSlot` 里等冷却；**等待期间 run 仍是 running，不标 failed、不消耗常规重试、不新增步骤**；`acquireRateLimitSlot` 仅响应调用方 signal（停止运行/新消息/关停）。`rateLimitMaxWaitMs` 是可选的累计等待上限，只给后台辅助调用（自动压缩 60s），达到上限抛 `LLMRequestError`（标记为不自动重试），不回退到界面；主对话与主任务调用不传该上限。
 - **Electron 真实窗口验收**：`scripts/electron-smoke.cjs` 零第三方依赖（内置 `WebSocket` 走 CDP），启动 `electron .` 时通过 `desktop/main.ts` 的 `STARUP_DESKTOP_E2E=1` / `STARUP_DESKTOP_DEBUG_PORT` / 独立 `STARUP_DESKTOP_USER_DATA` 与 `STARUP_DESKTOP_DATA_DIR` 钩子，不触碰真实用户数据；逐路由截图、切换明暗主题、收集 console/网络错误，报告在 `docs/testing/electron-smoke.md`。新增页面或全局样式改动后应把该页加入 smoke 路由清单并重跑；看不到窗口不算通过（必须验证窗口可见、页面 ready 且非空白、console error 为 0）。
 - **重复调用守卫**：指纹 = 工具名 + 规范化参数 JSON（对象键序无关，数组顺序有关）；单次 run 内累计，不受中间其他调用影响；默认第 3 次拦截、第 5 次熔断本轮。阈值来自设置 `loop_guard`，硬限制 `warnAt>=1`、`terminateAt` 2..50。改动 `runGuard.ts` 时保持快照/恢复语义与 `runtime-resilience.test.ts` 一致。

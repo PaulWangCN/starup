@@ -396,12 +396,13 @@ export function dockerMountPath(cwd: string): string {
   return process.platform === 'win32' ? abs.replace(/\\/g, '/') : abs;
 }
 
-/** 组装 docker run 参数（纯函数，便于测试）。 */
-export function buildDockerArgs(opts: { cwd: string; image?: string; command: string }): string[] {
+/** 组装 docker run 参数（纯函数，便于测试）。stdin=true 时加 `-i`，用于需要从管道读取输入的调用方（如 Hooks）。 */
+export function buildDockerArgs(opts: { cwd: string; image?: string; command: string; stdin?: boolean }): string[] {
   const image = opts.image && isValidDockerImage(opts.image) ? opts.image : DEFAULT_DOCKER_IMAGE;
   return [
     'run',
     '--rm',
+    ...(opts.stdin ? ['-i'] : []),
     '--init',
     '--network',
     'none',
@@ -476,6 +477,10 @@ export interface ControlledExecOptions {
   policy?: Partial<ExecPolicy>;
   /** 宿主环境来源（默认 process.env；测试可注入）。 */
   env?: Record<string, string | undefined>;
+  /** 显式追加的环境变量（调用方自带，例如 Hooks 的 STARUP_HOOK_*）；在宿主环境清洗之后叠加。 */
+  extraEnv?: Record<string, string>;
+  /** 写入子进程 stdin 的内容（提供时以管道方式传入并关闭 stdin）。 */
+  input?: string;
   /** 依赖注入：Docker 探测（测试用）。 */
   probeDocker?: () => Promise<DockerProbeResult>;
   dockerBin?: string;
@@ -500,6 +505,10 @@ export interface ControlledExecResult {
   success: boolean;
   result?: string;
   error?: string;
+  /** 单独的 stdout 文本（已去掉首尾空白），便于调用方解析结构化输出；result 仍保留原有的聚合语义。 */
+  stdout?: string;
+  /** 单独的 stderr 文本（已去掉首尾空白）。 */
+  stderr?: string;
   metadata: ControlledExecMetadata;
 }
 
@@ -575,13 +584,22 @@ export async function runControlledExec(opts: ControlledExecOptions): Promise<Co
 
   // 2) 组装启动参数（宿主环境统一清洗；docker 容器本身不继承宿主环境）
   const sanitized = sanitizeHostEnv(opts.env ?? process.env, passthrough);
+  // 显式追加的环境变量来自调用方自身逻辑（不是宿主环境），不受 passthrough 限制。
+  const childEnv: Record<string, string> = { ...sanitized.env };
+  if (opts.extraEnv) {
+    for (const [name, value] of Object.entries(opts.extraEnv)) {
+      if (value === undefined || value === null) continue;
+      if (!ENV_NAME_RE.test(name)) continue;
+      childEnv[name] = String(value);
+    }
+  }
   let file: string;
   let args: string[];
   let shell: boolean;
   let launchFailurePrefix: string;
   if (backend === 'docker') {
     file = opts.dockerBin || process.env.STARUP_DOCKER_BIN || 'docker';
-    args = buildDockerArgs({ cwd: opts.cwd, image, command: opts.command });
+    args = buildDockerArgs({ cwd: opts.cwd, image, command: opts.command, stdin: opts.input !== undefined });
     shell = false;
     launchFailurePrefix = '启动 Docker 失败';
   } else {
@@ -616,9 +634,10 @@ export async function runControlledExec(opts: ControlledExecOptions): Promise<Co
         aborted,
         truncated: outTrunc || errTrunc,
       };
+      const streams = { stdout: stdout.trim(), stderr: stderr.trim() };
       const appended = (text: string, truncated: boolean) => (truncated ? text + '\n…（输出过长，已截断）' : text);
       if (aborted) {
-        resolve({ success: false, error: '已停止生成', result: stdout || undefined, metadata });
+        resolve({ success: false, error: '已停止生成', result: stdout || undefined, ...streams, metadata });
         return;
       }
       if (timedOut) {
@@ -626,6 +645,7 @@ export async function runControlledExec(opts: ControlledExecOptions): Promise<Co
           success: false,
           error: `命令执行超时（${timeoutMs}ms），已终止${stderr ? `\n${appended(stderr.trim(), errTrunc)}` : ''}`,
           result: stdout ? appended(stdout, outTrunc) : undefined,
+          ...streams,
           metadata,
         });
         return;
@@ -634,7 +654,7 @@ export async function runControlledExec(opts: ControlledExecOptions): Promise<Co
         let result = stdout.trim() ? appended(stdout.replace(/\s+$/, ''), outTrunc) : '';
         if (stderr.trim()) result = `${result}${result ? '\n' : ''}[stderr]\n${appended(stderr.trim(), errTrunc)}`;
         if (!result) result = '(命令执行成功，无输出)';
-        resolve({ success: true, result, metadata });
+        resolve({ success: true, result, ...streams, metadata });
         return;
       }
       const detail = [`命令执行失败（退出码 ${code ?? 'null'}${sig ? `，信号 ${sig}` : ''}）`];
@@ -643,6 +663,7 @@ export async function runControlledExec(opts: ControlledExecOptions): Promise<Co
         success: false,
         error: detail.join('\n'),
         result: stdout ? appended(stdout.trimEnd(), outTrunc) : undefined,
+        ...streams,
         metadata,
       });
     };
@@ -651,8 +672,8 @@ export async function runControlledExec(opts: ControlledExecOptions): Promise<Co
         cwd: opts.cwd,
         shell,
         windowsHide: true,
-        env: sanitized.env,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        env: childEnv,
+        stdio: [opts.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
       });
     } catch (e: any) {
@@ -662,6 +683,17 @@ export async function runControlledExec(opts: ControlledExecOptions): Promise<Co
         metadata: { ...metaBase, durationMs: Date.now() - startedAt },
       });
       return;
+    }
+    if (opts.input !== undefined) {
+      // stdin 写入失败（子进程提前退出 / 不使用输入）不应让宿主进程抛未捕获异常。
+      child.stdin?.on('error', () => {
+        /* ignore EPIPE */
+      });
+      try {
+        child.stdin?.end(opts.input, 'utf8');
+      } catch {
+        /* ignore */
+      }
     }
     let stdout = '';
     let stderr = '';
@@ -702,6 +734,8 @@ export async function runControlledExec(opts: ControlledExecOptions): Promise<Co
       resolve({
         success: false,
         error: `${launchFailurePrefix}：${e?.message || e}`,
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
         metadata: { ...metaBase, durationMs: Date.now() - startedAt, aborted, timedOut },
       });
     });

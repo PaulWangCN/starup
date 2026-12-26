@@ -15,7 +15,7 @@ import { DELEGATE_READONLY_TOOL_NAMES, DELEGATE_TASK_TOOL_DEF, isBuiltinToolName
 
 jest.setTimeout(90000);
 
-const WHITELIST = ['read_file', 'list_dir', 'grep_search', 'code_search', 'code_references', 'code_context', 'load_skill', 'memory_search', 'fetch_url'];
+const WHITELIST = ['read_file', 'list_dir', 'grep_search', 'code_search', 'code_references', 'code_context', 'code_diagnostics', 'code_impact', 'load_skill', 'memory_search', 'fetch_url'];
 const NEVER_FOR_CHILD = [
   'delegate_task',
   'write_file',
