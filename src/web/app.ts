@@ -2589,6 +2589,20 @@ export function createWebApp(
     })
   );
 
+  // 可移植 CI 门禁包导出（只读）：GET /api/evals/gate-bundle?workspaceId=&runId=
+  // 直接返回 bundle 对象（不包 {bundle}）；runId 缺省/空串时按 pinned → 最近 completed 解析基线。
+  app.get(
+    '/api/evals/gate-bundle',
+    h((req: any, res: any) => {
+      const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : '';
+      if (!workspaceId.trim()) throw new BadRequestError('workspaceId 不能为空');
+      const runId = typeof req.query.runId === 'string' ? req.query.runId.trim() : '';
+      const bundle = evalService.exportGateBundle(workspaceId.trim(), runId ? { runId } : undefined);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(bundle);
+    })
+  );
+
   app.post(
     '/api/evals/cases',
     h(async (req: any, res: any) => {

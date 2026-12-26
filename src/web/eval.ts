@@ -10,8 +10,6 @@
  * - 回归门判断的是「相对基线的回退」，而不是绝对全绿：既有未修复的失败不阻断，但 passRate 如实显示；
  * - 单条用例异常只影响自己，绝不中断整次运行；运行器级异常把 run 标 failed / inconclusive。
  */
-import * as fs from 'fs';
-import * as path from 'path';
 import { v4 as uuid } from 'uuid';
 import { WebStore, type EvalCaseRecord } from './store';
 import {
@@ -26,8 +24,11 @@ import {
   type EvalCaseCreateInput,
   type EvalCaseSource,
   type EvalCaseUpdateInput,
-  type EvalGateVerdict,
-  type EvalItemDelta,
+  type EvalGateBundle,
+  type EvalGateBundleBaseline,
+  type EvalGateBundleBaselineSource,
+  type EvalGateBundleCase,
+  type EvalGateBundlePayload,
   type EvalItemStatus,
   type EvalOverview,
   type EvalRun,
@@ -47,22 +48,53 @@ import {
   type ControlledExecResult,
   type ExecPolicy,
 } from './sandbox';
+import {
+  DEFAULT_EVAL_RUN_LIMIT,
+  DEFAULT_EVAL_TIMEOUT_MS,
+  MAX_EVAL_BUNDLE_CASES,
+  MAX_EVAL_COMMAND_LENGTH,
+  MAX_EVAL_DESCRIPTION_LENGTH,
+  MAX_EVAL_ERROR_CHARS,
+  MAX_EVAL_RUN_LIMIT,
+  MAX_EVAL_TIMEOUT_MS,
+  MAX_EVAL_TITLE_LENGTH,
+  MIN_EVAL_TIMEOUT_MS,
+  clip,
+  compareStr,
+  computeEvalDelta,
+  errorMessage,
+  evaluateEvalGate,
+  interpretEvalExecResult,
+  resolveEvalCwd,
+  tallyEvalItems,
+  type EvalExecFn,
+} from './evalCore';
+import {
+  EVAL_GATE_BUNDLE_FORMAT,
+  computeEvalGateBundleHash,
+  readHarnessVersion,
+} from './evalGate';
+
+export {
+  DEFAULT_EVAL_RUN_LIMIT,
+  DEFAULT_EVAL_TIMEOUT_MS,
+  MAX_EVAL_BUNDLE_CASES,
+  MAX_EVAL_COMMAND_LENGTH,
+  MAX_EVAL_DESCRIPTION_LENGTH,
+  MAX_EVAL_OUTPUT_CHARS,
+  MAX_EVAL_RUN_LIMIT,
+  MAX_EVAL_TIMEOUT_MS,
+  MAX_EVAL_TITLE_LENGTH,
+  MIN_EVAL_TIMEOUT_MS,
+  computeEvalDelta,
+  evaluateEvalGate,
+  resolveEvalCwd,
+  tallyEvalItems,
+  truncateEvalOutput,
+} from './evalCore';
+export type { EvalExecFn, EvalTally } from './evalCore';
 
 // ---------------------------------------------------------------- 对外常量
-
-/** 单条用例超时下限（毫秒）。 */
-export const MIN_EVAL_TIMEOUT_MS = 5000;
-/** 单条用例超时上限（毫秒）。 */
-export const MAX_EVAL_TIMEOUT_MS = 600000;
-/** 未指定/非法超时的默认值（毫秒）。 */
-export const DEFAULT_EVAL_TIMEOUT_MS = 120000;
-export const MAX_EVAL_COMMAND_LENGTH = 2000;
-export const MAX_EVAL_TITLE_LENGTH = 120;
-export const MAX_EVAL_DESCRIPTION_LENGTH = 2000;
-/** outputExcerpt 的字符上限（含省略号）。 */
-export const MAX_EVAL_OUTPUT_CHARS = 4000;
-export const DEFAULT_EVAL_RUN_LIMIT = 20;
-export const MAX_EVAL_RUN_LIMIT = 50;
 
 /** 交给受控执行器的输出上限：比落库摘录宽，便于定位失败；最终仍由 sandbox 有界截断。 */
 const EVAL_EXEC_MAX_OUTPUT = 16000;
@@ -70,17 +102,6 @@ const EVAL_EXEC_MAX_OUTPUT = 16000;
 const MAX_CANDIDATE_SCAN_TASKS = 60;
 const MAX_EVAL_CANDIDATES = 8;
 const MAX_CANDIDATE_COMMANDS = 6;
-/** error / verdictReason 这类说明文本的软上限。 */
-const MAX_EVAL_ERROR_CHARS = 1000;
-
-/** 受控执行函数签名（默认 runControlledExec；测试可注入等价桩）。 */
-export type EvalExecFn = (opts: {
-  command: string;
-  cwd: string;
-  timeoutMs: number;
-  maxOutput: number;
-  policy: ExecPolicy;
-}) => Promise<ControlledExecResult>;
 
 const FAILURE_KINDS: TraceFailureKind[] = [
   'budget_exceeded',
@@ -100,31 +121,6 @@ const FAILURE_KINDS: TraceFailureKind[] = [
 
 export function isTraceFailureKind(value: unknown): value is TraceFailureKind {
   return typeof value === 'string' && (FAILURE_KINDS as string[]).includes(value);
-}
-
-// ---------------------------------------------------------------- 基础工具
-
-function compareStr(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function clip(text: string, max: number): string {
-  const s = String(text ?? '');
-  if (s.length <= max) return s;
-  return s.slice(0, Math.max(0, max - 1)) + '…';
-}
-
-function errorMessage(err: unknown): string {
-  const raw = err instanceof Error ? err.message || err.name : typeof err === 'string' ? err : String(err);
-  return clip(raw || '未知错误', 500);
-}
-
-/** 截断输出摘录：总长（含省略号）不超过 max。 */
-export function truncateEvalOutput(text: string, max: number = MAX_EVAL_OUTPUT_CHARS): string {
-  const s = typeof text === 'string' ? text : '';
-  if (s.length <= max) return s;
-  if (max <= 0) return '';
-  return s.slice(0, max - 1) + '…';
 }
 
 /** 超时归一：非法/缺省 → 默认 120000；有限数值钳制到 5000..600000（整数）。 */
@@ -149,95 +145,6 @@ function requireWorkspace(store: WebStore, workspaceId: unknown) {
   const workspace = store.getWorkspaceRow(id);
   if (!workspace) throw new NotFoundError('工作区不存在');
   return workspace;
-}
-
-// ---------------------------------------------------------------- cwd 校验（真实路径、必须仍在工作区内）
-
-function stripLongPathPrefix(p: string): string {
-  if (process.platform !== 'win32') return p;
-  if (p.startsWith('\\\\?\\UNC\\')) return '\\\\' + p.slice(8);
-  if (p.startsWith('\\\\?\\')) return p.slice(4);
-  return p;
-}
-
-function isCaseInsensitiveFs(): boolean {
-  return process.platform === 'win32' || process.platform === 'darwin';
-}
-
-function pathKey(p: string): string {
-  const normalized = path.resolve(p);
-  return isCaseInsensitiveFs() ? normalized.toLowerCase() : normalized;
-}
-
-function isInsideRoot(rootKey: string, candidateKey: string): boolean {
-  if (candidateKey === rootKey) return true;
-  const sep = path.sep;
-  const prefix = rootKey.endsWith(sep) ? rootKey : rootKey + sep;
-  return candidateKey.startsWith(prefix);
-}
-
-/**
- * 校验并规范化评测用例的 cwd：
- * - 只接受相对工作区根的路径（默认 '.'）；拒绝 NUL、绝对路径（含盘符/UNC/前导斜杠）与任何 `..` 段；
- * - 工作区根与目标目录都解析真实路径后再比较包含关系（符号链接逃逸会被拒绝）；
- * - 目标必须存在且是目录；
- * - 返回规范化 POSIX 相对路径（根为 '.'）与真实绝对路径。
- */
-export function resolveEvalCwd(workspacePath: string, cwdInput: unknown): { cwd: string; abs: string } {
-  if (cwdInput !== undefined && cwdInput !== null && typeof cwdInput !== 'string') {
-    throw new BadRequestError('cwd 必须是字符串');
-  }
-  const raw = typeof cwdInput === 'string' ? cwdInput.trim() : '';
-  if (raw.includes('\0')) throw new BadRequestError('cwd 不能包含空字符');
-  if (raw) {
-    if (raw.startsWith('/') || raw.startsWith('\\') || /^[A-Za-z]:/.test(raw) || path.isAbsolute(raw)) {
-      throw new BadRequestError('cwd 必须是工作区内的相对路径');
-    }
-  }
-  const segments = raw.split(/[\\/]+/).filter((seg) => seg !== '' && seg !== '.');
-  if (segments.some((seg) => seg === '..')) {
-    throw new BadRequestError('cwd 不能越出工作区（不允许 ..）');
-  }
-
-  const wsInput = typeof workspacePath === 'string' ? workspacePath.trim() : '';
-  if (!wsInput) throw new BadRequestError('工作区目录不存在或不可访问');
-  let wsReal: string;
-  try {
-    wsReal = stripLongPathPrefix(fs.realpathSync.native(wsInput));
-  } catch {
-    throw new BadRequestError('工作区目录不存在或不可访问');
-  }
-  try {
-    if (!fs.statSync(wsReal).isDirectory()) throw new BadRequestError('工作区路径不是目录');
-  } catch (err) {
-    if (err instanceof BadRequestError) throw err;
-    throw new BadRequestError('工作区目录不可访问');
-  }
-
-  const candidate = path.resolve(wsReal, ...segments);
-  let real: string;
-  try {
-    real = stripLongPathPrefix(fs.realpathSync.native(candidate));
-  } catch {
-    throw new BadRequestError(`cwd 不存在：${raw || '.'}`);
-  }
-  let isDir = false;
-  try {
-    isDir = fs.statSync(real).isDirectory();
-  } catch {
-    isDir = false;
-  }
-  if (!isDir) throw new BadRequestError(`cwd 不是目录：${raw || '.'}`);
-
-  const rootKey = pathKey(wsReal);
-  const realKey = pathKey(real);
-  if (!isInsideRoot(rootKey, realKey)) {
-    throw new BadRequestError('cwd 越出工作区（符号链接或路径解析到工作区之外）');
-  }
-
-  const rel = path.relative(path.resolve(wsReal), path.resolve(real));
-  const posixRel = rel === '' ? '.' : rel.split(path.sep).join('/');
-  return { cwd: posixRel, abs: real };
 }
 
 // ---------------------------------------------------------------- 字段校验
@@ -439,68 +346,85 @@ export function clearEvalBaseline(store: WebStore, workspaceId: string): { ok: t
   return { ok: true };
 }
 
-// ---------------------------------------------------------------- 运行判定
+// ---------------------------------------------------------------- 可移植 CI 门禁包（构建端）
 
-function computeEvalDelta(hasBaseline: boolean, baselineStatus: EvalItemStatus | null, current: EvalItemStatus): EvalItemDelta {
-  if (!hasBaseline) return 'unknown';
-  if (baselineStatus === null) return 'new';
-  if (baselineStatus === 'passed') return current === 'passed' ? 'same' : 'regression';
-  return current === 'passed' ? 'fixed' : 'same';
-}
+/**
+ * 把工作区的当前启用用例快照与选定基线打包为可移植 CI 门禁包（只读；不修改既有运行与用例）。
+ * - 传 runId：必须存在、属于该工作区且 completed → baseline.source = 'explicit'；
+ * - 不传 runId：按 pinned → 最近 completed 解析 → source 为 'pinned' | 'previous'；无基线抛 BadRequestError。
+ * - 用例按 createdAt、id 升序（与 startRun 的快照顺序一致）；未启用用例不进入包；超过 200 条拒绝。
+ */
+export function buildEvalGateBundle(
+  store: WebStore,
+  workspaceId: string,
+  opts: { runId?: string; harnessVersion?: string; now?: number } = {}
+): EvalGateBundle {
+  const workspace = requireWorkspace(store, workspaceId);
+  const requestedRunId = typeof opts.runId === 'string' ? opts.runId.trim() : '';
 
-interface EvalTally {
-  total: number;
-  passed: number;
-  failed: number;
-  error: number;
-  skipped: number;
-  regressions: number;
-  fixed: number;
-  same: number;
-  newCases: number;
-}
-
-function tallyEvalItems(items: EvalRunItem[]): EvalTally {
-  const t: EvalTally = { total: items.length, passed: 0, failed: 0, error: 0, skipped: 0, regressions: 0, fixed: 0, same: 0, newCases: 0 };
-  for (const it of items) {
-    if (it.status === 'passed') t.passed += 1;
-    else if (it.status === 'failed') t.failed += 1;
-    else if (it.status === 'error') t.error += 1;
-    else t.skipped += 1;
-    if (it.delta === 'regression') t.regressions += 1;
-    else if (it.delta === 'fixed') t.fixed += 1;
-    else if (it.delta === 'same') t.same += 1;
-    else if (it.delta === 'new') t.newCases += 1;
+  let baselineRun: EvalRunSummary;
+  let source: EvalGateBundleBaselineSource;
+  if (requestedRunId) {
+    const run = store.getEvalRunSummary(requestedRunId);
+    if (!run || run.workspaceId !== workspace.id) throw new NotFoundError('基线运行不存在');
+    if (run.status !== 'completed') throw new BadRequestError('只能将已完成的评测运行导出为 CI 门禁包');
+    baselineRun = run;
+    source = 'explicit';
+  } else {
+    const effective = resolveEffectiveBaseline(store, workspace.id);
+    const run = effective.runId ? store.getEvalRunSummary(effective.runId) : null;
+    if (!effective.runId || effective.source === 'none' || !run || run.workspaceId !== workspace.id || run.status !== 'completed') {
+      throw new BadRequestError('尚无已完成的基线运行，无法生成 CI 门禁包；请先完成一次回归评测');
+    }
+    baselineRun = run;
+    source = effective.source === 'pinned' ? 'pinned' : 'previous';
   }
-  return t;
-}
 
-/** 升级回归门结论：无基线 → inconclusive；有回归 → blocked；否则 pass。 */
-export function evaluateEvalGate(
-  items: EvalRunItem[],
-  baselineRunId: string | null,
-  baselineSource: EvalBaselineSource,
-  tally: EvalTally = tallyEvalItems(items)
-): { verdict: EvalGateVerdict; reason: string } {
-  if (baselineSource === 'none' || !baselineRunId) {
-    return {
-      verdict: 'inconclusive',
-      reason: '尚无基线：本次运行没有可对比的基线，无法判断回归；可先将一次已完成的运行设为基线，再运行升级回归门',
-    };
+  const records = store
+    .listEvalCaseRecords(workspace.id)
+    .filter((c) => c.enabled)
+    .sort((a, b) => a.createdAt - b.createdAt || compareStr(a.id, b.id));
+  if (records.length === 0) throw new BadRequestError('没有启用的评测用例，无法生成 CI 门禁包');
+  if (records.length > MAX_EVAL_BUNDLE_CASES) {
+    throw new BadRequestError(`启用的评测用例超过上限（最多 ${MAX_EVAL_BUNDLE_CASES} 条），无法生成 CI 门禁包`);
   }
-  if (tally.regressions > 0) {
-    const regressed = items.filter((it) => it.delta === 'regression');
-    const titles = regressed.slice(0, 3).map((it) => clip(it.title || it.caseId, 30));
-    const more = regressed.length > titles.length ? ` 等 ${regressed.length} 项` : '';
-    return {
-      verdict: 'blocked',
-      reason: `检测到 ${tally.regressions} 个回归（基线通过、本次未通过）：${titles.join('、')}${more}`,
-    };
-  }
-  return {
-    verdict: 'pass',
-    reason: `无回归：${tally.passed}/${tally.total} 通过，${tally.fixed} 修复，${tally.same} 持平，${tally.newCases} 新用例`,
+
+  const baselineStatusByCase = new Map<string, EvalItemStatus>();
+  for (const item of store.listEvalRunItems(baselineRun.id)) baselineStatusByCase.set(item.caseId, item.status);
+
+  const cases: EvalGateBundleCase[] = records.map((c) => ({
+    caseId: c.id,
+    title: c.title,
+    description: c.description,
+    command: c.command,
+    cwd: c.cwd,
+    timeoutMs: c.timeoutMs,
+    baselineStatus: baselineStatusByCase.get(c.id) ?? null,
+  }));
+
+  const baseline: EvalGateBundleBaseline = {
+    runId: baselineRun.id,
+    source,
+    capturedAt: baselineRun.endedAt ?? baselineRun.startedAt,
+    total: baselineRun.total,
+    passed: baselineRun.passed,
+    failed: baselineRun.failed,
+    error: baselineRun.error,
+    skipped: baselineRun.skipped,
   };
+
+  const exportedAt = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : Date.now();
+  const harnessVersion = opts.harnessVersion ?? readHarnessVersion();
+  const payload: EvalGateBundlePayload = {
+    format: EVAL_GATE_BUNDLE_FORMAT,
+    exportedAt,
+    harnessVersion,
+    workspaceName: workspace.name,
+    baseline,
+    cases,
+  };
+  const payloadHash = computeEvalGateBundleHash(payload);
+  return { ...payload, payloadHash };
 }
 
 // ---------------------------------------------------------------- Overview
@@ -838,6 +762,11 @@ export class EvalService {
     return result;
   }
 
+  /** 导出可移植 CI 门禁包（只读；不修改既有运行与用例）。 */
+  exportGateBundle(workspaceId: string, opts?: { runId?: string }): EvalGateBundle {
+    return buildEvalGateBundle(this.store, workspaceId, { runId: opts?.runId, now: this.now() });
+  }
+
   /** 是否有运行中的评测（可按工作区过滤）；用于健康检查与并发断言。 */
   isRunning(workspaceId?: string): boolean {
     const wsId = typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : null;
@@ -1013,45 +942,17 @@ export class EvalService {
       return errorOutcome(`命令执行异常：${errorMessage(err)}`, { durationMs });
     }
     const finishedAt = this.now();
-
-    const meta: any = result && typeof result === 'object' && result.metadata ? result.metadata : {};
-    const exitCode = typeof meta.exitCode === 'number' && Number.isFinite(meta.exitCode) ? meta.exitCode : null;
-    const durationMs =
-      typeof meta.durationMs === 'number' && Number.isFinite(meta.durationMs)
-        ? Math.max(0, meta.durationMs)
-        : Math.max(0, finishedAt - startedAt);
-    const timedOut = !!meta.timedOut;
-    const success = !!(result && result.success);
-    const stdout = typeof result?.stdout === 'string' ? result.stdout : '';
-    const stderr = typeof result?.stderr === 'string' ? result.stderr : '';
-    const rawError = typeof result?.error === 'string' ? result.error.trim() : '';
-
-    let status: EvalItemStatus;
-    let error: string | null = null;
-    if (timedOut) {
-      status = 'error';
-      error = `命令执行超时（${timeoutMs}ms）`;
-    } else if (success && exitCode === 0) {
-      status = 'passed';
-      error = null;
-    } else if (exitCode !== null && exitCode !== 0) {
-      status = 'failed';
-      error = rawError ? `命令以退出码 ${exitCode} 结束：${rawError}` : `命令以退出码 ${exitCode} 结束`;
-    } else {
-      status = 'error';
-      error = rawError || (success ? '命令执行结果缺少退出码' : '命令执行失败且未返回退出码');
-    }
-
-    const outputExcerpt = truncateEvalOutput([stdout, stderr, rawError].filter((s) => s.length > 0).join('\n'), MAX_EVAL_OUTPUT_CHARS);
+    // 执行结果解释与无头 CI 门禁共用 evalCore.interpretEvalExecResult，保证两套入口判定口径一致。
+    const outcome = interpretEvalExecResult(result, { timeoutMs, startedAt, finishedAt });
 
     // 每次实际调用 exec 后写 exec_audit；审计失败不得影响评测结果。
     try {
       this.store.insertExecAudit({
         command: item.command,
-        backend: typeof meta.backend === 'string' && meta.backend ? meta.backend : 'local',
-        exitCode,
-        durationMs,
-        timedOut,
+        backend: outcome.backend,
+        exitCode: outcome.exitCode,
+        durationMs: outcome.durationMs,
+        timedOut: outcome.timedOut,
         workspaceId: run.workspaceId,
         taskId: null,
       });
@@ -1060,11 +961,11 @@ export class EvalService {
     }
 
     return {
-      status,
-      exitCode,
-      durationMs,
-      outputExcerpt,
-      error: error === null ? null : clip(error, MAX_EVAL_ERROR_CHARS),
+      status: outcome.status,
+      exitCode: outcome.exitCode,
+      durationMs: outcome.durationMs,
+      outputExcerpt: outcome.outputExcerpt,
+      error: outcome.error,
     };
   }
 }

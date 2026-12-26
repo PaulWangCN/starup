@@ -1,14 +1,17 @@
 // 评测：把失败任务的机器证据固化为回归用例，用真实命令对比基线，在升级、换模型或改提示词前发现可靠性回退。
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   CircleHelp,
   CircleSlash,
+  Copy,
   Download,
   Eye,
+  FileDown,
   FlaskConical,
   FolderGit2,
   History,
@@ -22,6 +25,7 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Terminal,
   Timer,
   Trash2,
   XCircle,
@@ -212,6 +216,41 @@ function baselineTone(source: EvalBaselineSource): BadgeVariant {
 
 function safeFileId(id: string): string {
   return id.replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 80) || 'run';
+}
+
+/** 生成可安全跨平台落盘的文件名片段：去掉路径/保留字符，空白转 `-`，压缩连续 `-` 并截断。 */
+function safeFilePart(raw: string): string {
+  return raw
+    .replace(/[\\/:*?"<>|]+/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80)
+    .replace(/^-+|-+$/g, '');
+}
+
+/** CI 门禁包下载文件名：优先安全化工作区名，为空时退回 workspaceId；页面提示与真实下载共用同一规则。 */
+function gateBundleFilename(workspaceName: string | null | undefined, workspaceId: string): string {
+  const base = safeFilePart(workspaceName || '') || safeFilePart(workspaceId || '') || 'workspace';
+  return `starup-eval-gate-${base}.json`;
+}
+
+function gateBundleCommand(filename: string): string {
+  return `starup eval --bundle ${filename} --out eval-report.json --junit junit.xml`;
+}
+
+/** 将对象以 2 空格缩进 JSON 触发浏览器下载；与页面原有「导出 JSON」保持同一实现模式。 */
+function downloadJsonFile(name: string, data: unknown): void {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // ---------- 用例表单种子 ----------
@@ -534,6 +573,56 @@ function GatePanel({
           </div>
         )}
       </aside>
+    </section>
+  );
+}
+
+interface CiGateCardProps {
+  command: string;
+  exported: { filename: string; cases: number } | null;
+  copied: boolean;
+  commandRef: RefObject<HTMLElement | null>;
+  onCopy: () => void;
+}
+
+/**
+ * 可移植 CI 门禁包的复跑提示：门禁包固定基线结果，可在任意干净检出中执行。
+ * 命令与真实导出的文件名保持一致；复制失败时降级为选中文本。
+ */
+function CiGateCard({ command, exported, copied, commandRef, onCopy }: CiGateCardProps) {
+  return (
+    <section className="evals-panel evals-ci" aria-label="在 CI 中复跑">
+      <div className="evals-ci-head">
+        <span className="evals-ci-icon" aria-hidden="true">
+          <Terminal size={14} />
+        </span>
+        <h2 className="evals-ci-title">在 CI 中复跑</h2>
+        <span className="evals-ci-kicker">PORTABLE GATE</span>
+        {exported && (
+          <span className="evals-ci-exported" role="status">
+            <CheckCircle2 size={12} aria-hidden="true" /> 已导出 CI 门禁包 <code>{exported.filename}</code>
+            <span className="evals-ci-exported-meta">· {exported.cases} 条用例</span>
+          </span>
+        )}
+      </div>
+      <p className="evals-ci-desc">
+        门禁包固定了基线结果；在任意干净检出中执行：退出码 <code>0</code> 通过 · <code>1</code> 有回归或完整性失败 ·{' '}
+        <code>2</code> 无法判定。
+      </p>
+      <div className="evals-ci-cmd-row">
+        <code className="evals-ci-cmd" ref={commandRef} data-eval-gate-command>
+          {command}
+        </code>
+        <Button
+          size="sm"
+          variant="secondary"
+          icon={copied ? <Check size={12} /> : <Copy size={12} />}
+          title="复制在 CI 中复跑的完整命令"
+          onClick={onCopy}
+        >
+          {copied ? '已复制' : '复制命令'}
+        </Button>
+      </div>
     </section>
   );
 }
@@ -1320,6 +1409,10 @@ export function EvalsPage() {
   const [deletePending, setDeletePending] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [candidatesOpen, setCandidatesOpen] = useState(true);
+  const [gateExporting, setGateExporting] = useState(false);
+  const [gateExportError, setGateExportError] = useState<{ workspaceId: string; message: string } | null>(null);
+  const [gateExported, setGateExported] = useState<{ workspaceId: string; filename: string; cases: number } | null>(null);
+  const [gateCopied, setGateCopied] = useState(false);
 
   const aliveRef = useRef(true);
   const wsRef = useRef('');
@@ -1336,6 +1429,9 @@ export function EvalsPage() {
   const deletePendingRef = useRef(false);
   const seedRef = useRef(0);
   const lastTriggerRef = useRef<EvalRunTrigger>('gate');
+  const gateExportingRef = useRef(false);
+  const gateCmdRef = useRef<HTMLElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -1344,6 +1440,10 @@ export function EvalsPage() {
       // 卸载后让所有在途响应与轮询回调失效
       ++reqRef.current;
       ++detailReqRef.current;
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -1453,6 +1553,13 @@ export function EvalsPage() {
       setDetailRunId(null);
       setDetailError(null);
       setDetailLoading(false);
+      setGateExportError(null);
+      setGateExported(null);
+      setGateCopied(false);
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
       ++detailReqRef.current;
       try {
         localStorage.setItem(WS_STORAGE_KEY, next);
@@ -1705,16 +1812,7 @@ export function EvalsPage() {
       if (!run) return;
       const name = `eval-run-${safeFileId(run.id)}.json`;
       try {
-        const blob = new Blob([JSON.stringify(run, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = name;
-        link.style.display = 'none';
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        downloadJsonFile(name, run);
         toast.success(`已导出 ${name}`);
       } catch {
         toast.error('导出失败：无法生成 JSON 文件');
@@ -1722,6 +1820,73 @@ export function EvalsPage() {
     },
     [toast],
   );
+
+  // ---------- 导出可移植 CI 门禁包 ----------
+
+  const handleExportGate = useCallback(async () => {
+    const ws = wsRef.current;
+    const current = overviewRef.current;
+    // 门禁包始终按发起时的工作区生成；若期间切换工作区，结果只记录/下载给发起方，不污染当前工作区视图。
+    if (!ws || !workspaceId || workspaceId !== ws || gateExportingRef.current) return;
+    if (!current || current.workspaceId !== ws || current.effectiveBaselineRunId == null) return;
+    gateExportingRef.current = true;
+    setGateExporting(true);
+    setGateExportError(null);
+    setGateCopied(false);
+    if (copyTimerRef.current != null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    try {
+      const bundle = await api.getEvalGateBundle(ws);
+      if (!aliveRef.current) return;
+      const filename = gateBundleFilename(bundle.workspaceName || current.workspaceName, ws);
+      downloadJsonFile(filename, bundle);
+      setGateExported({ workspaceId: ws, filename, cases: bundle.cases.length });
+      toast.success(`已导出 CI 门禁包 ${filename}`);
+    } catch (e) {
+      if (!aliveRef.current) return;
+      const message = errorText(e, '无法生成 CI 门禁包');
+      setGateExportError({ workspaceId: ws, message });
+      toast.error(`导出 CI 门禁包失败：${message}`);
+    } finally {
+      gateExportingRef.current = false;
+      if (aliveRef.current) setGateExporting(false);
+    }
+  }, [toast, workspaceId]);
+
+  const handleCopyGateCommand = useCallback(async () => {
+    const text = gateCmdRef.current?.textContent ?? '';
+    if (!text) return;
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+      if (!aliveRef.current) return;
+      setGateCopied(true);
+      if (copyTimerRef.current != null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (aliveRef.current) setGateCopied(false);
+      }, 2000);
+      toast.success('已复制');
+    } catch {
+      if (!aliveRef.current) return;
+      // 剪贴板不可用（非安全上下文 / 权限被拒）时降级：选中命令文本，用户可手动复制
+      try {
+        const el = gateCmdRef.current;
+        if (el) {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const selection = window.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(range);
+        }
+      } catch {
+        /* 选中失败不影响提示 */
+      }
+      toast.info('剪贴板不可用，已选中命令，请按 Ctrl/⌘+C 手动复制');
+    }
+  }, [toast]);
 
   // ---------- 用例表单 ----------
 
@@ -1799,6 +1964,21 @@ export function EvalsPage() {
         ? '没有启用的回归用例：请先新增或启用至少一条用例'
         : '';
   const refreshAvailable = Boolean(workspaceId) && !loading;
+  // 门禁包只基于当前工作区已加载的数据做可用性判断，防止切换期间的旧 overview 误放行
+  const gateOverview = overview && overview.workspaceId === workspaceId ? overview : null;
+  const hasGateBaseline = gateOverview?.effectiveBaselineRunId != null;
+  const gateExportDisabled = !hasGateBaseline || gateExporting;
+  const gateExportTitle = gateExporting
+    ? '正在生成 CI 门禁包…'
+    : !hasGateBaseline
+      ? '先完成一次评测运行，才能生成 CI 门禁包'
+      : '把固定基线结果与启用用例快照打包为 JSON，可在任意干净检出中用 starup eval --bundle 复跑';
+  const predictedGateFilename = gateBundleFilename(gateOverview?.workspaceName, workspaceId);
+  const exportedGate = gateExported && gateExported.workspaceId === workspaceId ? gateExported : null;
+  // 导出成功后，提示区与复制命令改用与实际下载一致的文件名
+  const gateFilename = exportedGate?.filename ?? predictedGateFilename;
+  const gateCommand = gateBundleCommand(gateFilename);
+  const gateErrorForView = gateExportError && gateExportError.workspaceId === workspaceId ? gateExportError.message : null;
 
   return (
     <div className="page evals-page">
@@ -1874,6 +2054,16 @@ export function EvalsPage() {
           >
             运行回归门
           </Button>
+          <Button
+            variant="secondary"
+            icon={<FileDown size={14} />}
+            loading={gateExporting}
+            disabled={gateExportDisabled}
+            title={gateExportTitle}
+            onClick={() => void handleExportGate()}
+          >
+            导出 CI 门禁包
+          </Button>
         </div>
       </header>
 
@@ -1882,6 +2072,14 @@ export function EvalsPage() {
           className="evals-banner"
           message={`无法启动评测：${runError}`}
           onRetry={() => void handleStartRun(lastTriggerRef.current)}
+          retryLabel="重试"
+        />
+      )}
+      {gateErrorForView && (
+        <ErrorBanner
+          className="evals-banner"
+          message={`导出 CI 门禁包失败：${gateErrorForView}`}
+          onRetry={hasGateBaseline && !gateExporting ? () => void handleExportGate() : undefined}
           retryLabel="重试"
         />
       )}
@@ -1945,6 +2143,16 @@ export function EvalsPage() {
             onOpenDetail={openDetail}
             onAddCase={openCreate}
           />
+
+          {hasGateBaseline && (
+            <CiGateCard
+              command={gateCommand}
+              exported={exportedGate ? { filename: exportedGate.filename, cases: exportedGate.cases } : null}
+              copied={gateCopied}
+              commandRef={gateCmdRef}
+              onCopy={() => void handleCopyGateCommand()}
+            />
+          )}
 
           <section className="evals-kpis" aria-label="评测指标">
             <div className="evals-kpi">

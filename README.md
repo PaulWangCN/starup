@@ -22,7 +22,7 @@
 | 可复验的交付 | 交付回执：Git 事实 + 真实检查的退出码与输出 + 防篡改哈希 + JSON / JUnit 导出 |
 | 可恢复的长程运行 | 看板阶段机、步骤检查点与回滚、重启中断恢复、预算护栏 |
 | 可观测与归因 | 每个任务一条可导出的 Trace：运行、工具、限流等待、审批、回执与失败根因，配可靠性概览 |
-| 可回归的可靠性 | 从失败 Trace 沉淀回归用例，真实受控复跑，对比基线给出阻断 / 通过 / 无法判定 |
+| 可回归的可靠性 | 从失败 Trace 沉淀回归用例，真实受控复跑，对比基线给出阻断 / 通过 / 无法判定，并可打包在任意机器与 CI 无头复跑 |
 | 上下文治理 | `AGENTS.md` 按需注入、长期记忆、滚动压缩、代码索引按需检索、稳定的提示前缀 |
 | 可插拔与互操作 | 63 个供应商预设、四种模型协议、MCP、Skills、Agent、步骤级模型覆盖 |
 | 自我迭代 | 从真实返工与驳回推导偏好，以证据提出提案，版本化应用、试用评估与回滚 |
@@ -72,8 +72,9 @@ Trace 的定位是**最小可信事实层**：只从已持久化的运行、事�
 - **受控执行** — 每次运行对当时启用的用例做快照（运行中改删用例不影响本轮），在用例所属工作区内经 `sandbox.runControlledExec` 逐条执行：环境清洗、超时、进程树清理，并写入 `exec_audit`。每条命令运行前都按真实路径（realpath）复核 cwd，工作区或目录被删、路径逃出工作区时不会执行。单条用例出错或超时只记自身 `error`，不拖垮整轮；同一工作区同时只允许一轮，后台运行期间页面实时显示逐条进度。
 - **基线与回退判定** — 基线可以是你手动「固定」的已完成运行，否则自动取最近一次已完成运行。逐条比较：基线通过而本次未通过为 **regression**，基线未通过而本次通过为 **fixed**，基线里没有的用例为 **new**，其余为 **same**。升级回归门只判断相对基线的回退：**有回退即 blocked**；没有基线或运行器失败为 inconclusive；有基线且零回退为 pass（既有未修复失败不阻断，但通过率如实显示）。因此第一次运行会成为后续运行的基线，而不是自称通过。
 - **可存档的结果** — 每次运行的用例快照、退出码、耗时、输出摘录（≤4000 字符）、错误、对比增量与门禁结论完整落库（`eval_cases` / `eval_runs` / `eval_run_items` / `eval_baselines`）；页面按 20 / 50 / 100 次运行查看历史、打开明细抽屉并导出当前运行 JSON（`eval-run-*.json`）。接口为 `/api/evals/overview`、`/api/evals/cases`、`/api/evals/runs`、`/api/evals/baselines`。
+- **可移植的 CI 回归门** — 有已完成基线后，页面可以导出「CI 门禁包」JSON（`starup-eval-gate-<workspace>.json`，`format: starup.eval-gate/v1`）：它冻结此刻的基线运行摘要、启用用例的命令快照与 `payloadHash`，并给出可直接复制的 `starup eval` 命令。在任意干净检出、CI runner 或另一台机器上，**不需要启动 StarUp 服务，也不需要配置模型**，执行 `starup eval --bundle starup-eval-gate-<workspace>.json --out eval-report.json --junit junit.xml` 即可复跑：先校验 `payloadHash` 与格式（被篡改或损坏时直接失败，**不执行任何命令、不写报告**），再按快照顺序在工作区经受控执行逐条运行真实命令，并用包里冻结的基线状态判定回退——本地修改用例或改绑基线不会影响这次判定。可选 `--min-pass-rate 0..1` 追加质量下限：有基线且零回退但通过率未达标时也判 `blocked`（既有失败仍不会被隐藏）。退出码：`0` 通过、`1` 有回归 / 未达下限 / 完整性失败、`2` 无法判定、`64` 用法或格式错误、`70` 内部错误；`--json` 输出完整报告（`format: starup.eval-gate-report/v1`，含环境、阈值、逐条结果与耗时）。门禁包不冻结依赖与运行环境，也不包含密钥——命令仍在该工作区当前检出的依赖与工具链上执行；包里的命令来自工作区，应当作代码对待，只在自己信任的仓库中运行。
 
-评测 v1 是**可验证的回归门**，不是模型能力排行榜：它衡量同一套真实命令在升级后是否退化。Golden Set 基准任务集、夜间定期评测，以及由评测结果自动起草或阻断任务仍待后续（见定位提案 §7）。
+评测是**可验证的回归门**，不是模型能力排行榜：它衡量同一套真实命令在升级后是否退化，也把同一判定从桌面端带到了任意 CI。Golden Set 基准任务集、夜间定期评测，以及由评测结果自动起草或阻断任务仍待后续（见定位提案 §7）。
 
 ### 上下文治理
 
@@ -206,6 +207,10 @@ npm run verify -- --receipt receipt.json             # 校验回执完整性（p
 npm run verify -- --receipt receipt.json --rerun     # 先校验再按记录的命令重跑并比对
 node dist/cli/starup.js verify . --json --out receipt.json --junit junit.xml
 
+# 无头回归门：校验门禁包并复跑用例（不启动服务、不调用模型；先 npm run build）
+node dist/cli/starup.js eval --bundle starup-eval-gate-app.json --out eval-report.json --junit junit.xml
+node dist/cli/starup.js eval . --bundle gate.json --min-pass-rate 0.9 --json
+
 # 真实 Electron 窗口验收（启动打包后的桌面端，驱动 CDP 检查全部路由、主题与运行时错误）
 node scripts/electron-smoke.cjs            # 默认先构建再启动
 node scripts/electron-smoke.cjs --skip-build
@@ -213,7 +218,9 @@ node scripts/electron-smoke.cjs --skip-build
 
 `starup verify` 的退出码：`0` 已验证通过，`1` 检查失败或回执完整性/复验不一致，`2` 无法判定（`inconclusive`），`64` 用法错误，`70` 内部错误。`--rerun` 会先校验回执完整性，被篡改的回执不会触发任何命令执行。已发布的 npm 包提供 `starup` 命令入口（`bin` 指向 `dist/cli/starup.js`）。
 
-测试使用临时数据目录与临时 Git 仓库，不调用真实大模型。当前套件覆盖安全边界与密钥加密、交付回执与 `starup verify`、运行韧性与 Trace/失败归因/可靠性概览（重试 / 超时 / 循环守卫 / 429 长等待自愈与重启续跑）、回归评测与升级回归门（失败样本提取、受控执行、基线对比、门禁结论与 API）、上下文治理、Hooks 信任与审计、审批作用域授权、AI 自我迭代、工作流与协作、委派、定时任务与夜航、MCP 与 Skills、代码图谱与代码诊断/影响面、用量与成本、多模态、自动更新安装等。改动后请让上述四条命令与 `npm test` 全部通过；桌面端改动还应在真实 Electron 窗口里验收一轮（见 [Electron 真实窗口验收](docs/testing/electron-smoke.md)）。
+`starup eval` 的退出码：`0` 通过（有基线、零回退且满足可选通过率下限），`1` 有回归、未达下限或门禁包完整性失败，`2` 无法判定，`64` 用法 / 格式 / 输出路径冲突，`70` 内部错误。完整性与判定比先于一切执行：任何校验失败都不会执行包内命令。
+
+测试使用临时数据目录与临时 Git 仓库，不调用真实大模型。当前套件覆盖安全边界与密钥加密、交付回执与 `starup verify`、运行韧性与 Trace/失败归因/可靠性概览（重试 / 超时 / 循环守卫 / 429 长等待自愈与重启续跑）、回归评测与升级回归门（失败样本提取、受控执行、基线对比、门禁结论与 API）、可移植门禁包与 `starup eval`（哈希与 schema 校验、篡改零执行、受控复跑、通过率下限、JSON / JUnit 输出与退出码）、上下文治理、Hooks 信任与审计、审批作用域授权、AI 自我迭代、工作流与协作、委派、定时任务与夜航、MCP 与 Skills、代码图谱与代码诊断/影响面、用量与成本、多模态、自动更新安装等。改动后请让上述四条命令与 `npm test` 全部通过；桌面端改动还应在真实 Electron 窗口里验收一轮（见 [Electron 真实窗口验收](docs/testing/electron-smoke.md)）。
 
 架构地图、数据流、扩展点与常见坑都在 [AGENTS.md](AGENTS.md)；设计取舍与市场调研在 [`research/positioning-2026-12/`](research/positioning-2026-12/README.md)。
 

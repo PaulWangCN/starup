@@ -5,7 +5,7 @@
 ## 运行
 
 ```powershell
-# 全新构建 + 启动 + 巡检 + 清理（约 40 秒；Windows 实测 39.3 秒，其中构建 17.0 秒）
+# 全新构建 + 启动 + 巡检 + 清理（约 40 秒；Windows 实测完整运行 39.3 秒，其中构建 17.0 秒）
 node scripts/electron-smoke.cjs
 
 # 复用现有 dist/ 与 web/dist/，跳过构建（约 20 秒）
@@ -83,18 +83,18 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 
 ## 基线结果
 
-2026-12-26，阶段五改动工作区（README `26.12.2`），StarUp `26.12.2`，Electron `43.10.1`（Chromium 150.0.7871.250），Node `v24.22.3`，Windows x64。
+2026-12-27，阶段六改动工作区（README `26.12.2`），StarUp `26.12.2`，Electron `43.10.1`（Chromium 150.0.7871.250），Node `v24.22.3`，Windows x64。
 
 | 项目 | 结果 |
 | --- | --- |
-| 首屏/启动 | 引导页首次出现；CDP 连接 1.27s；reload 188ms；app-shell 2.42s（从启动算） |
+| 首屏/启动 | 引导页首次出现；CDP 连接 1.82s；reload 183ms；app-shell 2.96s（从启动算） |
 | 真实窗口（user32 探测） | 找到 Electron 主窗口 pid，可见 `isVisible=true`、未最小化、响应 `WM_NULL`、前台；1380×880 @ (270,80)，标题「对话 · StarUp」 |
 | 主题 | 默认 light（`#2c5f63`，bg `rgb(251,251,252)`，侧栏 `rgb(242,242,244)`）→ dark（`#8fc4be`，bg `rgb(26,26,30)`）→ light 还原；localStorage 同步 |
 | 样式 | 浅/深首页及 17 路由：计算样式紫色渐变 0、样式表紫色 gradient 规则 0、accent 全部为松石青、`--purple` 为中性石墨 |
-| 路由（readyMs / 正文长度 / 截图） | chat 3ms/184B/61.3KB；inbox 378ms/156/56.5KB；board 345ms/259/68.7KB；night 403ms/454/87.3KB；schedules 356ms/387/98.8KB；agents 445ms/2557/143.4KB；models 345ms/222/59.3KB；codegraph 337ms/1236/176.2KB；skills 354ms/459/79.7KB；mcp 355ms/237/56.5KB；settings 323ms/3077/113.9KB；memory 348ms/423/84.3KB；usage 331ms/297/62.2KB；iteration 369ms/628/101.2KB；hooks 352ms/1290/112.5KB；reliability 337ms/147/49.7KB；evals 340ms/686/111.8KB。全部 `ready=true`、`blank=false` |
+| 路由（readyMs / 正文长度 / 截图） | chat 4ms/184B/61.3KB；inbox 353ms/156/56.5KB；board 362ms/259/68.7KB；night 371ms/454/87.3KB；schedules 353ms/387/98.8KB；agents 336ms/2557/143.4KB；models 358ms/222/59.3KB；codegraph 344ms/1236/176.3KB；skills 330ms/459/79.7KB；mcp 331ms/237/56.5KB；settings 410ms/3077/113.9KB；memory 332ms/423/84.3KB；usage 321ms/297/62.2KB；iteration 360ms/628/101.1KB；hooks 330ms/1290/112.5KB；reliability 339ms/147/49.7KB；evals 337ms/696/113.3KB。全部 `ready=true`、`blank=false` |
 | 错误清单 | 未捕获异常 0、console.error 0、浏览器日志 error 0、API 4xx 0、5xx 0、失败请求 0、外部主机 0；53 个 API 响应均 2xx；主进程日志 2 行无可疑行 |
 | 退出与清理 | Electron 退出码 0、`gracefulExit=true`、未强制结束、残留 Electron 进程 0、临时目录删除成功 |
-| 耗时 | 本轮 `--skip-build` 运行 25.9s；完整运行（含构建）上一基线为 39.3s，其中构建 17.0s，冒烟自身约 21–26s |
+| 耗时 | 本轮 `--skip-build` 运行 26.1s；完整运行（含构建）上一基线为 39.3s，其中构建 17.0s，冒烟自身约 21–26s |
 
 截图（CDP `Page.captureScreenshot`，来自真实 Electron 渲染进程，1364×841）：
 

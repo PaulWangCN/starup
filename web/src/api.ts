@@ -92,6 +92,7 @@ import type {
   EvalCase,
   EvalCaseCreateInput,
   EvalCaseUpdateInput,
+  EvalGateBundle,
   EvalOverview,
   EvalRun,
   EvalRunStartInput,
@@ -717,4 +718,15 @@ export const api = {
   /** 取消当前固定基线，回落为「上次完成运行」。 */
   clearEvalBaseline: (workspaceId: string) =>
     request<{ ok: true }>('DELETE', `/evals/baselines/${enc(workspaceId)}`),
+  /** 导出可移植 CI 门禁包（固定有效基线）；不传 runId 时由后端按 pinned → 最近 completed 解析。 */
+  getEvalGateBundle: (workspaceId: string, runId?: string) => getEvalGateBundle(workspaceId, runId),
 };
+
+/**
+ * 读取可移植 CI 门禁包：基线运行快照 + 启用用例快照 + payloadHash，
+ * 可直接交给 `starup eval --bundle` 在任意干净检出中复跑。
+ * 不传 runId 时由后端按 pinned 基线优先、否则最近一次 completed 运行解析；无基线或无启用用例返回 400。
+ */
+export async function getEvalGateBundle(workspaceId: string, runId?: string): Promise<EvalGateBundle> {
+  return request<EvalGateBundle>('GET', `/evals/gate-bundle${qs({ workspaceId, runId })}`);
+}

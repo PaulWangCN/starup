@@ -2296,3 +2296,108 @@ export interface EvalOverview {
     neverRun: number;
   };
 }
+
+// ---------------------------------------------------------------- 可移植 CI 回归门（门禁包 v1）
+
+/** 门禁包格式标识；CI 端只接受此版本。 */
+export type EvalGateBundleFormat = 'starup.eval-gate/v1';
+
+/** 无头门禁报告格式标识。 */
+export type EvalGateReportFormat = 'starup.eval-gate-report/v1';
+
+/** 门禁包采用的基线来源：pinned = 固定基线；previous = 最近 completed；explicit = 调用方显式指定。 */
+export type EvalGateBundleBaselineSource = 'pinned' | 'previous' | 'explicit';
+
+/** 门禁退出码：0 通过 / 1 阻断或完整性失败 / 2 无法判定 / 64 用法错误 / 70 内部错误。 */
+export type EvalGateExitCode = 0 | 1 | 2 | 64 | 70;
+
+/**
+ * 门禁包中的一条用例快照（导出时点的启用用例）。
+ * baselineStatus 是该用例在上一次基线运行中的结果；null 表示基线中尚无该用例（new）。
+ */
+export interface EvalGateBundleCase {
+  caseId: string;
+  title: string;
+  description: string;
+  command: string;
+  cwd: string;
+  timeoutMs: number;
+  baselineStatus: EvalItemStatus | null;
+}
+
+export interface EvalGateBundleBaseline {
+  runId: string;
+  source: EvalGateBundleBaselineSource;
+  /** 基线运行的结束时间（endedAt，缺失回退 startedAt）。 */
+  capturedAt: number;
+  total: number;
+  passed: number;
+  failed: number;
+  error: number;
+  skipped: number;
+}
+
+/** 参与 payloadHash 的规范化内容（不含 payloadHash 本身）。 */
+export interface EvalGateBundlePayload {
+  format: EvalGateBundleFormat;
+  exportedAt: number;
+  harnessVersion: string;
+  workspaceName: string;
+  baseline: EvalGateBundleBaseline;
+  cases: EvalGateBundleCase[];
+}
+
+/** 可移植门禁包：基线运行快照 + 哈希防误改，可由 starup eval --bundle 在任意干净检出中复跑。 */
+export interface EvalGateBundle extends EvalGateBundlePayload {
+  payloadHash: string;
+}
+
+/** 可选质量下限策略；minPassRate 为 null 表示只判断相对基线是否回退。 */
+export interface EvalGatePolicy {
+  minPassRate: number | null;
+}
+
+/** 门禁报告中的单条用例结果，字段与网页端 EvalRunItem 相同，另带快照超时。 */
+export interface EvalGateItem extends EvalRunItem {
+  timeoutMs: number;
+}
+
+export interface EvalGateReport {
+  format: EvalGateReportFormat;
+  bundleFormat: EvalGateBundleFormat;
+  bundlePayloadHash: string;
+  generatedAt: number;
+  startedAt: number;
+  durationMs: number;
+  /** 生成门禁包时的 StarUp 版本。 */
+  harnessVersion: string;
+  /** 本次无头执行的 CLI 版本。 */
+  cliVersion: string;
+  environment: {
+    platform: string;
+    arch: string;
+    node: string;
+  };
+  baseline: EvalGateBundleBaseline;
+  policy: EvalGatePolicy;
+  /** pass = 无回归且满足策略；blocked = 有回归或未达到最低通过率；inconclusive = 无法判定。 */
+  verdict: EvalGateVerdict;
+  verdictReason: string;
+  exitCode: EvalGateExitCode;
+  /** 运行器级错误说明；单条用例失败记录在 items 中。 */
+  error: string | null;
+  totals: {
+    total: number;
+    passed: number;
+    failed: number;
+    error: number;
+    skipped: number;
+    regressions: number;
+    fixed: number;
+    same: number;
+    newCases: number;
+    passRate: number | null;
+    minPassRateMet: boolean | null;
+  };
+  items: EvalGateItem[];
+}
