@@ -87,6 +87,9 @@ import type {
   HooksView,
   ReliabilityOverview,
   TaskTrace,
+  OtelExporterStatus,
+  OtlpPushResult,
+  OtlpTraceDocument,
   EvalBaseline,
   EvalBaselineSetInput,
   EvalCase,
@@ -689,6 +692,12 @@ export const api = {
     ),
   /** 任务级 Trace：时间线、失败信号、计划与回执摘要、运行统计。 */
   getTaskTrace: (taskId: string) => request<TaskTrace>('GET', `/traces/${enc(taskId)}`),
+  /** OTLP 导出配置状态（只暴露主机名，不含请求头）。 */
+  getOtelExporterStatus: () => request<OtelExporterStatus>('GET', '/otel/status'),
+  /** 任务级 TaskTrace 的 OTLP/HTTP JSON 文档（不含自由文本内容）。 */
+  getTaskOtlp: (taskId: string) => request<OtlpTraceDocument>('GET', `/traces/${enc(taskId)}/otlp`),
+  /** 把任务 Trace 推送到已配置的 OTLP Collector（环境变量）。 */
+  pushTaskOtlp: (taskId: string) => request<OtlpPushResult>('POST', `/traces/${enc(taskId)}/otlp`),
 
   // ---------- 回归评测与升级回归门（v1） ----------
   /** 评测概览：用例、可沉淀失败样本、最近运行（含最新运行明细）、基线与计数汇总。 */

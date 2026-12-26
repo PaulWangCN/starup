@@ -57,6 +57,7 @@ import { listBoards } from './boards';
 import { createSkill, deleteSkill, listSkills, setSkillEnabled, updateSkill } from './skills';
 import { HooksTrustError, getHooksView, setHooksTrust } from './hooks';
 import { buildReliabilityOverview, buildTaskTrace } from './trace';
+import { buildOtlpTrace, getOtelExporterStatus, pushOtlpTrace } from './otel';
 import { EvalService } from './eval';
 import {
   McpManager,
@@ -2558,6 +2559,40 @@ export function createWebApp(
   );
 
   // ------------------------------------------------------------ Trace 与可靠性（v1）
+  // ------------------------------------------------------------ OTLP 可观测性导出（阶段七）
+  // 只读导出 / 单次推送；配置来自 OTEL_* 环境变量，status 绝不暴露请求头值、路径或完整 URL。
+  app.get(
+    '/api/otel/status',
+    h((req: any, res: any) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(getOtelExporterStatus());
+    })
+  );
+
+  // 更具体的 /otlp 路由放在 /api/traces/:taskId 之前（Express 本身也不会把多段路径匹配到单段参数）。
+  app.get(
+    '/api/traces/:taskId/otlp',
+    h((req: any, res: any) => {
+      const trace = buildTaskTrace(store, req.params.taskId);
+      const doc = buildOtlpTrace(trace, { version });
+      const safe = String(req.params.taskId ?? '').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Disposition', `attachment; filename="starup-otlp-${safe}.json"`);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.send(JSON.stringify(doc));
+    })
+  );
+
+  app.post(
+    '/api/traces/:taskId/otlp',
+    h(async (req: any, res: any) => {
+      const trace = buildTaskTrace(store, req.params.taskId);
+      const result = await pushOtlpTrace(trace, { version });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(result);
+    })
+  );
+
   app.get(
     '/api/traces/:taskId',
     h((req: any, res: any) => {

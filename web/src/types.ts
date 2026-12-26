@@ -2114,6 +2114,47 @@ export interface ReliabilityOverview {
   tasks: ReliabilityTaskRow[];
 }
 
+// ---------------------------------------------------------------- OTLP 可观测性导出（v1）
+
+/** Collector 地址来源：traces = OTEL_EXPORTER_OTLP_TRACES_ENDPOINT（完整地址）；base = OTEL_EXPORTER_OTLP_ENDPOINT（自动追加 /v1/traces）。 */
+export type OtelEndpointSource = 'traces' | 'base';
+
+/** OTLP 导出配置快照：只暴露主机名与非敏感开关，绝不返回请求头、令牌或完整 URL。 */
+export interface OtelExporterStatus {
+  configured: boolean;
+  endpointHost: string | null;
+  endpointSource: OtelEndpointSource | null;
+  serviceName: string;
+  timeoutMs: number;
+  headersConfigured: boolean;
+  /** 环境变量非法时的可读原因；不含原始 URL 或请求头。 */
+  error: string | null;
+}
+
+/** 推送到 Collector 的结果：HTTP 2xx 且未被部分拒绝时 ok=true。 */
+export interface OtlpPushResult {
+  ok: boolean;
+  partial: boolean;
+  httpStatus: number;
+  endpointHost: string;
+  traceId: string;
+  spanCount: number;
+  rejectedSpans: number;
+  collectorMessage: string | null;
+  pushedAt: number;
+}
+
+/** OTLP/HTTP JSON（ExportTraceServiceRequest）：由 TaskTrace 确定性映射，不包含标题、详情、命令等自由文本。 */
+export interface OtlpTraceDocument {
+  resourceSpans: Array<{
+    resource: { attributes: Array<{ key: string; value: Record<string, unknown> }> };
+    scopeSpans: Array<{
+      scope: { name: string; version: string };
+      spans: Array<Record<string, unknown>>;
+    }>;
+  }>;
+}
+
 // ---------------------------------------------------------------- 回归评测与升级回归门（v1）
 
 /** 用例来源：trace = 从失败任务/命令沉淀；manual = 用户手写。 */

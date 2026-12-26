@@ -20,11 +20,14 @@ import {
   ShieldCheck,
   SquareKanban,
   Timer,
+  Upload,
   Waypoints,
 } from 'lucide-react';
 import { api } from '../api';
 import type {
   DeliveryReceiptStatus,
+  OtelEndpointSource,
+  OtelExporterStatus,
   ReliabilityOverview,
   ReliabilityTaskRow,
   TaskTrace,
@@ -342,6 +345,26 @@ function traceCacheRate(trace: TaskTrace): number | null {
   return s.cacheHitRate ?? null;
 }
 
+// ---------- OTLP 导出辅助 ----------
+
+/** Collector 地址来自哪个环境变量（只用于文案，不回显完整 URL 或请求头）。 */
+function otelSourceEnv(source: OtelEndpointSource | null | undefined): string {
+  return source === 'traces' ? 'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT' : 'OTEL_EXPORTER_OTLP_ENDPOINT';
+}
+
+/** 当前任务最近一次推送的本地回看信息（仅展示，不持久化）。 */
+interface OtlpPushNotice {
+  taskId: string;
+  tone: 'success' | 'warn' | 'danger';
+  text: string;
+  at: number;
+}
+
+/** HH:mm，用于推送结果的小状态行（完整时间在 title 中）。 */
+function formatHm(ts: number): string {
+  return formatClock(ts).slice(0, 5);
+}
+
 export function ReliabilityPage() {
   const toast = useToast();
   const [limit, setLimit] = useState<number>(50);
@@ -355,11 +378,18 @@ export function ReliabilityPage() {
   const [traceError, setTraceError] = useState<string | null>(null);
   const [showAllFailures, setShowAllFailures] = useState(false);
   const [expandedSpans, setExpandedSpans] = useState<Set<string>>(() => new Set());
+  // OTLP：配置状态只读一次（环境变量，重启才生效）；导出/推送各自独立防重入
+  const [otelStatus, setOtelStatus] = useState<OtelExporterStatus | null>(null);
+  const [otelStatusLoading, setOtelStatusLoading] = useState(true);
+  const [otlpExporting, setOtlpExporting] = useState(false);
+  const [otlpPushing, setOtlpPushing] = useState(false);
+  const [lastPush, setLastPush] = useState<OtlpPushNotice | null>(null);
 
   const timelineRef = useRef<HTMLOListElement | null>(null);
   const overviewReqRef = useRef(0);
   const overviewPendingRef = useRef(false);
   const traceReqRef = useRef(0);
+  const otlpBusyRef = useRef(false);
   const limitRef = useRef(50);
   const selectedIdRef = useRef<string | null>(null);
   const overviewRef = useRef<ReliabilityOverview | null>(null);
@@ -460,6 +490,28 @@ export function ReliabilityPage() {
     void loadOverview(limitRef.current, 'initial');
   }, [loadOverview]);
 
+  // OTel 配置状态：首次挂载读取一次，与概览加载互不阻塞；失败静默降级为未知（仍可导出 OTLP JSON）
+  useEffect(() => {
+    let cancelled = false;
+    setOtelStatusLoading(true);
+    api
+      .getOtelExporterStatus()
+      .then((res) => {
+        if (cancelled) return;
+        setOtelStatus(res);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setOtelStatus(null);
+      })
+      .finally(() => {
+        if (!cancelled) setOtelStatusLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // 任务、会话、审批等事实变化时静默刷新（useInvalidate 内部已防抖，不轮询）
   useInvalidate(['tasks', 'sessions', 'inbox', 'approvals'], () => {
     void loadOverview(limitRef.current, 'silent');
@@ -501,6 +553,84 @@ export function ReliabilityPage() {
     }
   }, [overview, toast, trace]);
 
+  const handleOtlpExport = useCallback(async () => {
+    if (!trace || otlpBusyRef.current) return;
+    const taskId = trace.taskId;
+    otlpBusyRef.current = true;
+    setOtlpExporting(true);
+    try {
+      const doc = await api.getTaskOtlp(taskId);
+      const name = `starup-otlp-${sanitizeFileName(taskId)}.json`;
+      const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = name;
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success(`已导出 OTLP：${name}`);
+    } catch (e) {
+      toast.error(`导出 OTLP 失败：${errorMessage(e)}`);
+    } finally {
+      otlpBusyRef.current = false;
+      setOtlpExporting(false);
+    }
+  }, [toast, trace]);
+
+  const handleOtlpPush = useCallback(async () => {
+    if (!trace || !otelStatus || otelStatus.configured !== true || otelStatus.error || otlpBusyRef.current) return;
+    // 记录发起时的 taskId：晚到的响应只能回填发起任务的状态，不能覆盖已切换的新任务
+    const taskId = trace.taskId;
+    otlpBusyRef.current = true;
+    setOtlpPushing(true);
+    try {
+      const result = await api.pushTaskOtlp(taskId);
+      const at = Number.isFinite(result.pushedAt) && result.pushedAt > 0 ? result.pushedAt : Date.now();
+      const hm = formatHm(at);
+      let notice: OtlpPushNotice;
+      if (result.ok) {
+        toast.success(`已推送 ${result.spanCount} 个 span 到 ${result.endpointHost}`);
+        notice = {
+          taskId,
+          tone: 'success',
+          at,
+          text: `已推送 ${result.spanCount} spans · ${hm} · ${result.endpointHost}`,
+        };
+      } else if (result.partial) {
+        const extra = result.collectorMessage ? `（${result.collectorMessage}）` : '';
+        toast.error(`Collector 部分拒绝：${result.rejectedSpans} 个 span 未接收${extra}`);
+        notice = {
+          taskId,
+          tone: 'warn',
+          at,
+          text: `Collector 部分拒绝：${result.rejectedSpans} 个 span 未接收${extra} · ${hm} · ${result.endpointHost}`,
+        };
+      } else {
+        const reason = result.collectorMessage || `HTTP ${result.httpStatus}`;
+        toast.error(`Collector 未完全接收：${reason}`);
+        notice = {
+          taskId,
+          tone: 'danger',
+          at,
+          text: `上次推送未被 Collector 接收：${reason} · ${hm} · ${result.endpointHost}`,
+        };
+      }
+      if (selectedIdRef.current === taskId) setLastPush(notice);
+    } catch (e) {
+      const message = errorMessage(e);
+      toast.error(message);
+      if (selectedIdRef.current === taskId) {
+        setLastPush({ taskId, tone: 'danger', at: Date.now(), text: `上次推送失败：${message}` });
+      }
+    } finally {
+      otlpBusyRef.current = false;
+      setOtlpPushing(false);
+    }
+  }, [otelStatus, toast, trace]);
+
   const toggleSpan = useCallback((key: string) => {
     setExpandedSpans((prev) => {
       const next = new Set(prev);
@@ -515,6 +645,11 @@ export function ReliabilityPage() {
     setExpandedSpans(new Set());
     if (timelineRef.current) timelineRef.current.scrollTop = 0;
   }, [trace?.taskId]);
+
+  // 切换任务后：清掉上一个任务的推送回看信息，避免张冠李戴
+  useEffect(() => {
+    setLastPush(null);
+  }, [selectedId]);
 
   // ---------- 派生数据 ----------
   const buckets = overview?.failureBuckets ?? [];
@@ -767,6 +902,16 @@ export function ReliabilityPage() {
                       }}
                     />
                   )}
+                  <OtlpToolbar
+                    taskId={trace.taskId}
+                    status={otelStatus}
+                    statusLoading={otelStatusLoading}
+                    exporting={otlpExporting}
+                    pushing={otlpPushing}
+                    lastPush={lastPush && lastPush.taskId === trace.taskId ? lastPush : null}
+                    onExport={handleOtlpExport}
+                    onPush={handleOtlpPush}
+                  />
                   <header className="rel-detail-head">
                     <div className="rel-detail-kicker">
                       <span className="rel-detail-kicker-icon">
@@ -1072,6 +1217,191 @@ export function ReliabilityPage() {
             )}
           </div>
         </>
+      )}
+    </div>
+  );
+}
+
+// ---------- OTLP 工具条（只作用于当前选中的任务） ----------
+
+function OtlpStatusBadge({ status, loading }: { status: OtelExporterStatus | null; loading: boolean }) {
+  if (status?.error) {
+    return (
+      <Badge
+        variant="danger"
+        icon={<AlertTriangle size={11} aria-hidden="true" />}
+        className="rel-otlp-status is-error"
+        title={status.error}
+      >
+        OTLP 配置无效
+      </Badge>
+    );
+  }
+  if (status?.configured) {
+    const host = status.endpointHost || '已配置';
+    const title = [
+      `OTLP 推送已配置（来源：${otelSourceEnv(status.endpointSource)} · ${host}；服务名 ${status.serviceName || '未记录'}；单次推送超时 ${status.timeoutMs}ms）`,
+      '配置来自环境变量，修改后需重启 StarUp',
+      status.headersConfigured ? '已带自定义请求头' : null,
+    ]
+      .filter(Boolean)
+      .join('；');
+    return (
+      <Badge variant="success" dot className="rel-otlp-status is-ok" title={title}>
+        <span className="rel-otlp-prefix">Collector · </span>
+        <span className="rel-otlp-host">{host}</span>
+      </Badge>
+    );
+  }
+  if (status) {
+    return (
+      <Badge
+        variant="neutral"
+        dot
+        className="rel-otlp-status"
+        title="设置 OTEL_EXPORTER_OTLP_ENDPOINT 或 OTEL_EXPORTER_OTLP_TRACES_ENDPOINT 后重启 StarUp；当前仅可导出 OTLP JSON"
+      >
+        Collector 未配置
+      </Badge>
+    );
+  }
+  if (loading) {
+    return (
+      <Badge
+        variant="neutral"
+        icon={<Loader2 size={11} className="spin" aria-hidden="true" />}
+        className="rel-otlp-status"
+        title="正在读取 OTLP 导出配置状态"
+      >
+        OTLP 状态读取中
+      </Badge>
+    );
+  }
+  return (
+    <Badge
+      variant="neutral"
+      className="rel-otlp-status"
+      title="未能读取 OTLP 导出配置状态；仍可导出 OTLP JSON，推送 Collector 暂不可用"
+    >
+      OTLP 状态未知
+    </Badge>
+  );
+}
+
+interface OtlpToolbarProps {
+  taskId: string;
+  status: OtelExporterStatus | null;
+  statusLoading: boolean;
+  exporting: boolean;
+  pushing: boolean;
+  lastPush: OtlpPushNotice | null;
+  onExport: () => void;
+  onPush: () => void;
+}
+
+function OtlpToolbar({
+  taskId,
+  status,
+  statusLoading,
+  exporting,
+  pushing,
+  lastPush,
+  onExport,
+  onPush,
+}: OtlpToolbarProps) {
+  const busy = exporting || pushing;
+  const pushReady = status?.configured === true && !status.error;
+
+  // 徽标之外的可见原因说明：不让用户只能靠悬停 title 才知道为什么禁用
+  let hint: string | null = null;
+  let hintDanger = false;
+  if (status?.error) {
+    hintDanger = true;
+    hint = `配置无效：${status.error}。修改环境变量后需重启 StarUp；当前仍可导出 OTLP JSON。`;
+  } else if (status && !status.configured) {
+    hint =
+      '设置 OTEL_EXPORTER_OTLP_ENDPOINT 或 OTEL_EXPORTER_OTLP_TRACES_ENDPOINT 并重启 StarUp 后可推送；当前仅可导出 OTLP JSON。';
+  } else if (!status && !statusLoading) {
+    hint = '未能读取 OTLP 配置状态；推送暂不可用，仍可导出 OTLP JSON。';
+  }
+
+  let exportTitle: string;
+  if (exporting) exportTitle = '正在生成 OTLP JSON…';
+  else if (pushing) exportTitle = '正在推送到 Collector，请稍候';
+  else exportTitle = '导出当前任务的 OTLP JSON（默认脱敏：不含标题、详情、命令，仅标识、时间、状态与统计）';
+
+  let pushTitle: string;
+  if (pushing) pushTitle = '正在推送到 Collector…';
+  else if (exporting) pushTitle = '正在导出 OTLP JSON，请稍候';
+  else if (statusLoading) pushTitle = '正在读取 OTLP 导出配置…';
+  else if (status?.error) pushTitle = `OTLP 配置无效：${status.error}（修改环境变量后需重启 StarUp）`;
+  else if (!status) pushTitle = '未能读取 OTLP 导出配置，暂无法确认 Collector 已配置';
+  else if (!status.configured) {
+    pushTitle =
+      'Collector 未配置：设置 OTEL_EXPORTER_OTLP_ENDPOINT 或 OTEL_EXPORTER_OTLP_TRACES_ENDPOINT 后重启 StarUp；当前仅可导出 OTLP JSON';
+  } else {
+    pushTitle = `把当前任务 ${taskId} 的 Trace 推送到 Collector · ${status.endpointHost || '已配置'}（不含标题、详情、命令）`;
+  }
+
+  return (
+    <div className="rel-otlp-bar" role="group" aria-label="当前任务的 OTLP 导出与 Collector 推送">
+      <div className="rel-otlp-main">
+        <span className="rel-otlp-label">
+          <Waypoints size={12} aria-hidden="true" />
+          OTLP 导出
+        </span>
+        <span className="rel-otlp-scope" title={`只作用于当前选中的任务 ${taskId}`}>
+          当前任务
+        </span>
+        <OtlpStatusBadge status={status} loading={statusLoading} />
+      </div>
+      <div className="rel-otlp-actions">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={onExport}
+          disabled={busy}
+          loading={exporting}
+          aria-busy={exporting || undefined}
+          ariaLabel={exporting ? undefined : '导出 OTLP'}
+          title={exportTitle}
+          icon={<Download size={13} aria-hidden="true" />}
+        >
+          {exporting ? '导出中…' : '导出 OTLP'}
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={onPush}
+          disabled={!pushReady || busy}
+          loading={pushing}
+          aria-busy={pushing || undefined}
+          ariaLabel={pushing ? undefined : '推送 Collector'}
+          title={pushTitle}
+          icon={<Upload size={13} aria-hidden="true" />}
+        >
+          {pushing ? '推送中…' : '推送 Collector'}
+        </Button>
+      </div>
+      {hint && (
+        <p className={cx('rel-otlp-hint', hintDanger && 'is-danger')}>
+          {hintDanger ? <AlertTriangle size={11} aria-hidden="true" /> : <Info size={11} aria-hidden="true" />}
+          <span>{hint}</span>
+        </p>
+      )}
+      {lastPush && (
+        <p
+          className={cx('rel-otlp-last', `is-${lastPush.tone}`)}
+          role="status"
+          title={`最近一次推送 · ${formatDateTime(lastPush.at)}`}
+        >
+          {lastPush.tone === 'success' ? (
+            <CheckCircle2 size={12} aria-hidden="true" />
+          ) : (
+            <AlertTriangle size={12} aria-hidden="true" />
+          )}
+          <span className="rel-otlp-last-text">{lastPush.text}</span>
+        </p>
       )}
     </div>
   );

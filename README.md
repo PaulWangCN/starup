@@ -61,8 +61,9 @@
 - **失败归因** — 把运行错误、暂停原因、Hook 拦截、循环守卫熔断、回执失败、测试与评审失败归入 12 类根因（外加无法归类的 `unknown`），每类给出可读摘要。归因遵循固定优先级：预算与循环守卫最优先，账户额度高于普通限流，回执失败高于评审结论；已交付的旧任务会保留历史失败记录，但当前根因归零；手动暂停、等待计划确认、等待验收都不算失败。同一任务同一时刻的同源失败会去重，摘要截断到 500 字符。
 - **可靠性概览** — 在最近 20 / 50 / 100 个任务窗口内给出：交付与暂停/失败任务数、运行成功率、限流自愈次数、缓存命中率、待处理与被拒绝的审批数、回执通过/失败/无法判定数、费用汇总，以及按根因排序的失败分布。每个失败任务只计一个根因，因此各桶之和不超过失败任务数。
 - **可复用的导出** — 页面上的「导出」把当前窗口概览或选中任务的 Trace 存成 JSON（`starup-trace-*.json`），便于贴进 issue、存档或做后续回归分析；接口为 `GET /api/reliability/overview?limit=` 与 `GET /api/traces/:taskId`。
+- **OTLP 导出与 Collector 推送** — 选中任务后可把 Trace 导出为 OTLP/HTTP JSON（`starup-otlp-<task>.json`），或在服务端配置了 Collector 时一键推送。**默认脱敏**：离开 StarUp 的只有任务与 span 的标识、类型、时间、状态、统计与失败归因枚举；任务标题与描述、span 标题与详情、工具参数或命令、模型原始输出与错误原文都不会被导出。失败事件只带 `kind/source/run_id`。ID 是确定性的（同一任务重复导出的 traceId/spanId 不变），父子关系为 root → run → 工具/模型/审批/回执等 span。推送由 `POST /api/traces/:taskId/otlp` 单次发出，超时 1–30 秒；Collector 2xx 响应里的 `partialSuccess.rejectedSpans` 会显示为部分拒绝，4xx/5xx 与网络错误如实报错。`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 优先于 `OTEL_EXPORTER_OTLP_ENDPOINT`（后者自动追加 `/v1/traces`）；另支持 `OTEL_SERVICE_NAME`、`OTEL_EXPORTER_OTLP_HEADERS`（逗号分隔 `key=value`，只留在服务端环境、状态接口与错误信息都不回显）与 `OTEL_EXPORTER_OTLP_TIMEOUT`（毫秒）。环境变量修改后需重启生效；`GET /api/otel/status` 只返回端点主机与是否配置了 headers。v1 只支持 OTLP/HTTP JSON，不含 gRPC/protobuf、自动重试或落盘队列；span 仍从本地运行账本实时推导，不引入独立 span 存储表。导出与推送都不调用模型、不发送原始正文。
 
-Trace 的定位是**最小可信事实层**：只从已持久化的运行、事件、用量、等待、审批与回执推导，不重复记账，也不引入独立采集服务。OpenTelemetry span 持久化 / OTLP 导出、Golden Set 与夜间定期评测仍属于后续工作（见定位提案 §7），当前不做没有真实样本支撑的指标承诺。
+Trace 的定位是**最小可信事实层**：只从已持久化的运行、事件、用量、等待、审批与回执推导，不重复记账，也不引入独立采集服务；需要接入外部可观测性平台时，用 OTLP/HTTP JSON 导出或推送到 Collector。独立的 span 持久化引擎、Golden Set 与夜间定期评测仍属于后续工作（见定位提案 §7），当前不做没有真实样本支撑的指标承诺。
 
 ### 回归评测与升级回归门
 
@@ -220,7 +221,7 @@ node scripts/electron-smoke.cjs --skip-build
 
 `starup eval` 的退出码：`0` 通过（有基线、零回退且满足可选通过率下限），`1` 有回归、未达下限或门禁包完整性失败，`2` 无法判定，`64` 用法 / 格式 / 输出路径冲突，`70` 内部错误。完整性与判定比先于一切执行：任何校验失败都不会执行包内命令。
 
-测试使用临时数据目录与临时 Git 仓库，不调用真实大模型。当前套件覆盖安全边界与密钥加密、交付回执与 `starup verify`、运行韧性与 Trace/失败归因/可靠性概览（重试 / 超时 / 循环守卫 / 429 长等待自愈与重启续跑）、回归评测与升级回归门（失败样本提取、受控执行、基线对比、门禁结论与 API）、可移植门禁包与 `starup eval`（哈希与 schema 校验、篡改零执行、受控复跑、通过率下限、JSON / JUnit 输出与退出码）、上下文治理、Hooks 信任与审计、审批作用域授权、AI 自我迭代、工作流与协作、委派、定时任务与夜航、MCP 与 Skills、代码图谱与代码诊断/影响面、用量与成本、多模态、自动更新安装等。改动后请让上述四条命令与 `npm test` 全部通过；桌面端改动还应在真实 Electron 窗口里验收一轮（见 [Electron 真实窗口验收](docs/testing/electron-smoke.md)）。
+测试使用临时数据目录与临时 Git 仓库，不调用真实大模型。当前套件覆盖安全边界与密钥加密、交付回执与 `starup verify`、运行韧性与 Trace/失败归因/可靠性概览（重试 / 超时 / 循环守卫 / 429 长等待自愈与重启续跑）、OTLP 导出与 Collector 推送（ID 确定性、父子树、默认脱敏、环境解析与状态不泄露、mock Collector 的成功 / 部分拒绝 / 错误脱敏、HTTP 路由）、回归评测与升级回归门（失败样本提取、受控执行、基线对比、门禁结论与 API）、可移植门禁包与 `starup eval`（哈希与 schema 校验、篡改零执行、受控复跑、通过率下限、JSON / JUnit 输出与退出码）、上下文治理、Hooks 信任与审计、审批作用域授权、AI 自我迭代、工作流与协作、委派、定时任务与夜航、MCP 与 Skills、代码图谱与代码诊断/影响面、用量与成本、多模态、自动更新安装等。改动后请让上述四条命令与 `npm test` 全部通过；桌面端改动还应在真实 Electron 窗口里验收一轮（见 [Electron 真实窗口验收](docs/testing/electron-smoke.md)）。
 
 架构地图、数据流、扩展点与常见坑都在 [AGENTS.md](AGENTS.md)；设计取舍与市场调研在 [`research/positioning-2026-12/`](research/positioning-2026-12/README.md)。
 
