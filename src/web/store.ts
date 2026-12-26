@@ -67,6 +67,18 @@ import {
   HookAuditRecord,
   HookAuditStatus,
   HookEvent,
+  EvalBaseline,
+  EvalBaselineSource,
+  EvalCase,
+  EvalCaseSource,
+  EvalGateVerdict,
+  EvalItemDelta,
+  EvalItemStatus,
+  EvalRunItem,
+  EvalRunStatus,
+  EvalRunSummary,
+  EvalRunTrigger,
+  TraceFailureKind,
 } from './types';
 import type { BrowserEvidence } from './browserEvidence';
 import {
@@ -164,6 +176,9 @@ export interface HookTrustRecord {
   enabledAt: number | null;
   updatedAt: number | null;
 }
+
+/** 回归评测：落库的用例记录（lastStatus / lastRunId / lastRunAt 由读取时推导，不在此表）。 */
+export type EvalCaseRecord = Omit<EvalCase, 'lastStatus' | 'lastRunId' | 'lastRunAt'>;
 
 export interface HookAuditInput {
   workspaceId?: string | null;
@@ -942,6 +957,71 @@ export class WebStore {
       );
       CREATE INDEX IF NOT EXISTS idx_approval_grants_action ON approval_grants(action_key, scope, scope_id);
       CREATE INDEX IF NOT EXISTS idx_approval_grants_created ON approval_grants(created_at DESC);
+      -- 回归评测与升级回归门 v1：用例、运行、逐条结果快照、钉住的基线。历史只增不改写（用例删除后旧 run items 仍保留）。
+      CREATE TABLE IF NOT EXISTS eval_cases (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        task_id TEXT,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        command TEXT NOT NULL,
+        cwd TEXT NOT NULL DEFAULT '.',
+        timeout_ms INTEGER NOT NULL DEFAULT 120000,
+        source TEXT NOT NULL DEFAULT 'manual',
+        failure_kind TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_eval_cases_ws_updated ON eval_cases(workspace_id, updated_at DESC, id);
+      CREATE TABLE IF NOT EXISTS eval_runs (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        trigger TEXT NOT NULL DEFAULT 'manual',
+        status TEXT NOT NULL DEFAULT 'running',
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        duration_ms INTEGER,
+        total INTEGER NOT NULL DEFAULT 0,
+        passed INTEGER NOT NULL DEFAULT 0,
+        failed INTEGER NOT NULL DEFAULT 0,
+        error INTEGER NOT NULL DEFAULT 0,
+        skipped INTEGER NOT NULL DEFAULT 0,
+        pass_rate REAL,
+        baseline_run_id TEXT,
+        baseline_source TEXT NOT NULL DEFAULT 'none',
+        regressions INTEGER NOT NULL DEFAULT 0,
+        fixed INTEGER NOT NULL DEFAULT 0,
+        same INTEGER NOT NULL DEFAULT 0,
+        new_cases INTEGER NOT NULL DEFAULT 0,
+        verdict TEXT NOT NULL DEFAULT 'inconclusive',
+        verdict_reason TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_eval_runs_ws_started ON eval_runs(workspace_id, started_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_eval_runs_ws_status ON eval_runs(workspace_id, status, started_at DESC);
+      CREATE TABLE IF NOT EXISTS eval_run_items (
+        run_id TEXT NOT NULL,
+        case_id TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        timeout_ms INTEGER NOT NULL DEFAULT 120000,
+        title TEXT NOT NULL DEFAULT '',
+        command TEXT NOT NULL DEFAULT '',
+        cwd TEXT NOT NULL DEFAULT '.',
+        status TEXT NOT NULL DEFAULT 'skipped',
+        exit_code INTEGER,
+        duration_ms INTEGER,
+        output_excerpt TEXT NOT NULL DEFAULT '',
+        error TEXT,
+        baseline_status TEXT,
+        delta TEXT NOT NULL DEFAULT 'unknown',
+        PRIMARY KEY (run_id, case_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_eval_run_items_run ON eval_run_items(run_id, position);
+      CREATE TABLE IF NOT EXISTS eval_baselines (
+        workspace_id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        set_at INTEGER NOT NULL
+      );
     `);
     // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
     const skillColumns = this.stmt('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
@@ -4161,6 +4241,300 @@ export class WebStore {
       'SELECT COALESCE(SUM(MAX(0, COALESCE(ended_at, ?) - started_at)), 0) AS total FROM rate_limit_waits WHERE task_id = ?'
     ).get(now, taskId) as { total: number } | undefined;
     return Math.max(0, Number(row?.total) || 0);
+  }
+
+  // ------------------------------------------------------------------ 回归评测与升级回归门（v1）
+  private evalCaseRow(row: any): EvalCaseRecord {
+    return {
+      id: row.id,
+      workspaceId: row.workspace_id,
+      taskId: row.task_id ?? null,
+      title: row.title ?? '',
+      description: row.description ?? '',
+      command: row.command ?? '',
+      cwd: row.cwd || '.',
+      timeoutMs: Number(row.timeout_ms) || 0,
+      source: (row.source === 'trace' ? 'trace' : 'manual') as EvalCaseSource,
+      failureKind: (row.failure_kind ?? null) as TraceFailureKind | null,
+      enabled: !!Number(row.enabled),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  private evalRunRow(row: any): EvalRunSummary {
+    return {
+      id: row.id,
+      workspaceId: row.workspace_id,
+      trigger: (row.trigger === 'gate' ? 'gate' : 'manual') as EvalRunTrigger,
+      status: row.status as EvalRunStatus,
+      startedAt: Number(row.started_at),
+      endedAt: row.ended_at === null || row.ended_at === undefined ? null : Number(row.ended_at),
+      durationMs: row.duration_ms === null || row.duration_ms === undefined ? null : Number(row.duration_ms),
+      total: Number(row.total) || 0,
+      passed: Number(row.passed) || 0,
+      failed: Number(row.failed) || 0,
+      error: Number(row.error) || 0,
+      skipped: Number(row.skipped) || 0,
+      passRate: row.pass_rate === null || row.pass_rate === undefined ? null : Number(row.pass_rate),
+      baselineRunId: row.baseline_run_id ?? null,
+      baselineSource: row.baseline_source as EvalBaselineSource,
+      regressions: Number(row.regressions) || 0,
+      fixed: Number(row.fixed) || 0,
+      same: Number(row.same) || 0,
+      newCases: Number(row.new_cases) || 0,
+      verdict: row.verdict as EvalGateVerdict,
+      verdictReason: row.verdict_reason ?? '',
+    };
+  }
+
+  private evalRunItemRow(row: any): EvalRunItem {
+    return {
+      caseId: row.case_id,
+      title: row.title ?? '',
+      command: row.command ?? '',
+      cwd: row.cwd || '.',
+      status: row.status as EvalItemStatus,
+      exitCode: row.exit_code === null || row.exit_code === undefined ? null : Number(row.exit_code),
+      durationMs: row.duration_ms === null || row.duration_ms === undefined ? null : Number(row.duration_ms),
+      outputExcerpt: row.output_excerpt ?? '',
+      error: row.error ?? null,
+      baselineStatus: (row.baseline_status ?? null) as EvalItemStatus | null,
+      delta: (row.delta ?? 'unknown') as EvalItemDelta,
+      position: Number(row.position) || 0,
+    };
+  }
+
+  listEvalCaseRecords(workspaceId: string): EvalCaseRecord[] {
+    const rows = this.stmt('SELECT * FROM eval_cases WHERE workspace_id = ? ORDER BY updated_at DESC, id ASC').all(workspaceId) as any[];
+    return rows.map((r) => this.evalCaseRow(r));
+  }
+
+  getEvalCaseRecord(id: string): EvalCaseRecord | null {
+    const row = this.stmt('SELECT * FROM eval_cases WHERE id = ?').get(id);
+    return row ? this.evalCaseRow(row) : null;
+  }
+
+  insertEvalCase(rec: EvalCaseRecord): void {
+    this.stmt(
+      `INSERT INTO eval_cases
+        (id, workspace_id, task_id, title, description, command, cwd, timeout_ms, source, failure_kind, enabled, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      rec.id,
+      rec.workspaceId,
+      rec.taskId ?? null,
+      rec.title,
+      rec.description ?? '',
+      rec.command,
+      rec.cwd || '.',
+      rec.timeoutMs,
+      rec.source,
+      rec.failureKind ?? null,
+      rec.enabled ? 1 : 0,
+      rec.createdAt,
+      rec.updatedAt
+    );
+  }
+
+  /** 更新用例的可编辑字段（不含来源、所属工作区与创建时间）。 */
+  updateEvalCase(rec: EvalCaseRecord): void {
+    this.stmt(
+      `UPDATE eval_cases SET title = ?, description = ?, command = ?, cwd = ?, timeout_ms = ?, enabled = ?, updated_at = ? WHERE id = ?`
+    ).run(rec.title, rec.description ?? '', rec.command, rec.cwd || '.', rec.timeoutMs, rec.enabled ? 1 : 0, rec.updatedAt, rec.id);
+  }
+
+  deleteEvalCase(id: string): boolean {
+    const result = this.stmt('DELETE FROM eval_cases WHERE id = ?').run(id);
+    return Number(result.changes) > 0;
+  }
+
+  /** 插入一次运行及其用例快照（同一事务，避免只写了一半）。 */
+  insertEvalRun(run: EvalRunSummary, items: Array<EvalRunItem & { timeoutMs?: number }>): void {
+    const tx = this.db.transaction(() => {
+      this.stmt(
+        `INSERT INTO eval_runs
+          (id, workspace_id, trigger, status, started_at, ended_at, duration_ms, total, passed, failed, error, skipped, pass_rate,
+           baseline_run_id, baseline_source, regressions, fixed, same, new_cases, verdict, verdict_reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        run.id,
+        run.workspaceId,
+        run.trigger,
+        run.status,
+        run.startedAt,
+        run.endedAt ?? null,
+        run.durationMs ?? null,
+        run.total,
+        run.passed,
+        run.failed,
+        run.error,
+        run.skipped,
+        run.passRate ?? null,
+        run.baselineRunId ?? null,
+        run.baselineSource,
+        run.regressions,
+        run.fixed,
+        run.same,
+        run.newCases,
+        run.verdict,
+        run.verdictReason
+      );
+      for (const item of items) {
+        this.insertEvalRunItemRow(run.id, item);
+      }
+    });
+    tx();
+  }
+
+  private insertEvalRunItemRow(runId: string, item: EvalRunItem & { timeoutMs?: number }): void {
+    this.stmt(
+      `INSERT INTO eval_run_items
+        (run_id, case_id, position, timeout_ms, title, command, cwd, status, exit_code, duration_ms, output_excerpt, error, baseline_status, delta)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      runId,
+      item.caseId,
+      item.position,
+      typeof item.timeoutMs === 'number' && Number.isFinite(item.timeoutMs) ? item.timeoutMs : 120000,
+      item.title,
+      item.command,
+      item.cwd || '.',
+      item.status,
+      item.exitCode ?? null,
+      item.durationMs ?? null,
+      item.outputExcerpt ?? '',
+      item.error ?? null,
+      item.baselineStatus ?? null,
+      item.delta
+    );
+  }
+
+  updateEvalRun(id: string, patch: Partial<EvalRunSummary>): void {
+    const sets: string[] = [];
+    const values: any[] = [];
+    const put = (col: string, value: any): void => {
+      if (value !== undefined) {
+        sets.push(`${col} = ?`);
+        values.push(value);
+      }
+    };
+    put('status', patch.status);
+    put('ended_at', patch.endedAt);
+    put('duration_ms', patch.durationMs);
+    put('total', patch.total);
+    put('passed', patch.passed);
+    put('failed', patch.failed);
+    put('error', patch.error);
+    put('skipped', patch.skipped);
+    put('pass_rate', patch.passRate);
+    put('baseline_run_id', patch.baselineRunId);
+    put('baseline_source', patch.baselineSource);
+    put('regressions', patch.regressions);
+    put('fixed', patch.fixed);
+    put('same', patch.same);
+    put('new_cases', patch.newCases);
+    put('verdict', patch.verdict);
+    put('verdict_reason', patch.verdictReason);
+    if (!sets.length) return;
+    this.stmt(`UPDATE eval_runs SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
+  }
+
+  getEvalRunSummary(id: string): EvalRunSummary | null {
+    const row = this.stmt('SELECT * FROM eval_runs WHERE id = ?').get(id);
+    return row ? this.evalRunRow(row) : null;
+  }
+
+  /** 最近运行摘要（新→旧），不加载 items。 */
+  listEvalRunSummaries(workspaceId: string, limit: number): EvalRunSummary[] {
+    const rows = this.stmt(
+      'SELECT * FROM eval_runs WHERE workspace_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?'
+    ).all(workspaceId, limit) as any[];
+    return rows.map((r) => this.evalRunRow(r));
+  }
+
+  /** 最近一次 completed 运行（按 started_at DESC, rowid DESC）。 */
+  getLatestCompletedEvalRun(workspaceId: string): EvalRunSummary | null {
+    const row = this.stmt(
+      "SELECT * FROM eval_runs WHERE workspace_id = ? AND status = 'completed' ORDER BY started_at DESC, rowid DESC LIMIT 1"
+    ).get(workspaceId);
+    return row ? this.evalRunRow(row) : null;
+  }
+
+  hasRunningEvalRun(workspaceId: string | null = null): boolean {
+    const row = workspaceId
+      ? this.stmt("SELECT 1 AS x FROM eval_runs WHERE workspace_id = ? AND status = 'running' LIMIT 1").get(workspaceId)
+      : this.stmt("SELECT 1 AS x FROM eval_runs WHERE status = 'running' LIMIT 1").get();
+    return !!row;
+  }
+
+  listEvalRunItems(runId: string): EvalRunItem[] {
+    const rows = this.stmt('SELECT * FROM eval_run_items WHERE run_id = ? ORDER BY position ASC, case_id ASC').all(runId) as any[];
+    return rows.map((r) => this.evalRunItemRow(r));
+  }
+
+  /** 运行快照里各用例当时的超时（执行时用快照值，不受运行期间用例编辑影响）。 */
+  getEvalRunItemTimeouts(runId: string): Map<string, number> {
+    const rows = this.stmt('SELECT case_id, timeout_ms FROM eval_run_items WHERE run_id = ?').all(runId) as any[];
+    const out = new Map<string, number>();
+    for (const r of rows) {
+      const ms = Number(r.timeout_ms);
+      out.set(r.case_id, Number.isFinite(ms) && ms > 0 ? ms : 120000);
+    }
+    return out;
+  }
+
+  updateEvalRunItem(runId: string, caseId: string, patch: Partial<EvalRunItem>): void {
+    const sets: string[] = [];
+    const values: any[] = [];
+    const put = (col: string, value: any): void => {
+      if (value !== undefined) {
+        sets.push(`${col} = ?`);
+        values.push(value);
+      }
+    };
+    put('status', patch.status);
+    put('exit_code', patch.exitCode);
+    put('duration_ms', patch.durationMs);
+    put('output_excerpt', patch.outputExcerpt);
+    put('error', patch.error);
+    put('baseline_status', patch.baselineStatus);
+    put('delta', patch.delta);
+    if (!sets.length) return;
+    this.stmt(`UPDATE eval_run_items SET ${sets.join(', ')} WHERE run_id = ? AND case_id = ?`).run(...values, runId, caseId);
+  }
+
+  /** 每个用例在最近一次 completed 运行里的结果（同一次运行内取齐；已删除用例的旧 item 不在返回里）。 */
+  getLatestCompletedEvalItemsByCase(workspaceId: string): Map<string, { status: EvalItemStatus; runId: string; runAt: number }> {
+    const rows = this.stmt(
+      `SELECT i.case_id, i.status, i.run_id, COALESCE(r.ended_at, r.started_at) AS run_at
+       FROM eval_run_items i JOIN eval_runs r ON r.id = i.run_id
+       WHERE r.workspace_id = ? AND r.status = 'completed'
+       ORDER BY r.started_at DESC, r.rowid DESC, i.position ASC`
+    ).all(workspaceId) as any[];
+    const out = new Map<string, { status: EvalItemStatus; runId: string; runAt: number }>();
+    for (const r of rows) {
+      if (out.has(r.case_id)) continue;
+      out.set(r.case_id, { status: r.status as EvalItemStatus, runId: r.run_id, runAt: Number(r.run_at) });
+    }
+    return out;
+  }
+
+  getEvalBaseline(workspaceId: string): EvalBaseline | null {
+    const row = this.stmt('SELECT * FROM eval_baselines WHERE workspace_id = ?').get(workspaceId) as any;
+    if (!row) return null;
+    return { workspaceId: row.workspace_id, runId: row.run_id, setAt: Number(row.set_at) };
+  }
+
+  upsertEvalBaseline(baseline: EvalBaseline): void {
+    this.stmt(
+      `INSERT INTO eval_baselines (workspace_id, run_id, set_at) VALUES (?, ?, ?)
+       ON CONFLICT(workspace_id) DO UPDATE SET run_id = excluded.run_id, set_at = excluded.set_at`
+    ).run(baseline.workspaceId, baseline.runId, baseline.setAt);
+  }
+
+  deleteEvalBaseline(workspaceId: string): void {
+    this.stmt('DELETE FROM eval_baselines WHERE workspace_id = ?').run(workspaceId);
   }
 }
 

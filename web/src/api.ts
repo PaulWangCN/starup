@@ -87,6 +87,15 @@ import type {
   HooksView,
   ReliabilityOverview,
   TaskTrace,
+  EvalBaseline,
+  EvalBaselineSetInput,
+  EvalCase,
+  EvalCaseCreateInput,
+  EvalCaseUpdateInput,
+  EvalOverview,
+  EvalRun,
+  EvalRunStartInput,
+  EvalRunStartResult,
 } from './types';
 
 const BASE = '/api';
@@ -679,4 +688,33 @@ export const api = {
     ),
   /** 任务级 Trace：时间线、失败信号、计划与回执摘要、运行统计。 */
   getTaskTrace: (taskId: string) => request<TaskTrace>('GET', `/traces/${enc(taskId)}`),
+
+  // ---------- 回归评测与升级回归门（v1） ----------
+  /** 评测概览：用例、可沉淀失败样本、最近运行（含最新运行明细）、基线与计数汇总。 */
+  getEvalOverview: (workspaceId: string, runLimit?: number) =>
+    request<EvalOverview>(
+      'GET',
+      `/evals/overview${qs({
+        workspaceId,
+        runLimit: runLimit !== undefined ? String(runLimit) : undefined,
+      })}`,
+    ),
+  /** 新增回归用例（手动或从失败样本沉淀）。 */
+  createEvalCase: (input: EvalCaseCreateInput) =>
+    request<{ case: EvalCase }>('POST', '/evals/cases', input),
+  /** 更新回归用例；enabled 切换启停，其余字段编辑定义。source/taskId 创建后不可改。 */
+  updateEvalCase: (id: string, patch: EvalCaseUpdateInput) =>
+    request<{ case: EvalCase }>('PATCH', `/evals/cases/${enc(id)}`, patch),
+  deleteEvalCase: (id: string) => request<{ ok: true }>('DELETE', `/evals/cases/${enc(id)}`),
+  /** 启动一次运行（manual 普通运行 / gate 升级回归门）。立即返回 running 摘要，实际执行在后台。 */
+  startEvalRun: (input: EvalRunStartInput) =>
+    request<EvalRunStartResult>('POST', '/evals/runs', input),
+  /** 读取一次运行及逐条用例明细。 */
+  getEvalRun: (id: string) => request<{ run: EvalRun }>('GET', `/evals/runs/${enc(id)}`),
+  /** 把某次 completed 运行设为固定基线。 */
+  setEvalBaseline: (input: EvalBaselineSetInput) =>
+    request<{ baseline: EvalBaseline }>('POST', '/evals/baselines', input),
+  /** 取消当前固定基线，回落为「上次完成运行」。 */
+  clearEvalBaseline: (workspaceId: string) =>
+    request<{ ok: true }>('DELETE', `/evals/baselines/${enc(workspaceId)}`),
 };

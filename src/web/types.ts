@@ -2107,3 +2107,192 @@ export interface ReliabilityOverview {
   failureBuckets: TraceFailureBucket[];
   tasks: ReliabilityTaskRow[];
 }
+
+// ---------------------------------------------------------------- 回归评测与升级回归门（v1）
+
+/** 用例来源：trace = 从失败任务/命令沉淀；manual = 用户手写。 */
+export type EvalCaseSource = 'trace' | 'manual';
+
+/** 每次运行的意图：manual = 普通运行；gate = 升级回归门。 */
+export type EvalRunTrigger = 'manual' | 'gate';
+
+/** running = 正在执行；completed = 全部用例都已得出结论；failed = 运行器内部异常中止。 */
+export type EvalRunStatus = 'running' | 'completed' | 'failed';
+
+/** 单条用例的结果：passed = 退出码 0；failed = 非零退出；error = 无法执行/超时；skipped = 未执行。 */
+export type EvalItemStatus = 'passed' | 'failed' | 'error' | 'skipped';
+
+/**
+ * 与基线对比：unknown = 尚无基线；new = 基线中没有这个用例；
+ * same = 与基线同属通过或同属未通过；regression = 基线通过而本次未通过；
+ * fixed = 基线未通过而本次通过。
+ */
+export type EvalItemDelta = 'unknown' | 'new' | 'same' | 'regression' | 'fixed';
+
+/**
+ * 回归门结论：blocked = 至少一个用例由通过变为未通过；
+ * pass = 有基线且无回归；inconclusive = 尚无基线或运行未完成（不能宣称通过）。
+ */
+export type EvalGateVerdict = 'pass' | 'blocked' | 'inconclusive';
+
+/** 基线来源：pinned = 用户显式钉住的基线运行；previous = 上一次 completed 运行；none = 尚无基线。 */
+export type EvalBaselineSource = 'pinned' | 'previous' | 'none';
+
+export interface EvalCase {
+  id: string;
+  workspaceId: string;
+  /** 来源任务（trace 来源时非空）；任务删除后仍保留快照关联。 */
+  taskId: string | null;
+  title: string;
+  description: string;
+  /** 在工作区受控执行的 shell 命令；期望退出码 0。 */
+  command: string;
+  /** 相对工作区根的 cwd（规范化 POSIX 形式，必须仍在工作区内），默认 '.'。 */
+  cwd: string;
+  /** 单条用例超时（毫秒），钳制到 MIN_EVAL_TIMEOUT_MS..MAX_EVAL_TIMEOUT_MS（后端导出常量）。 */
+  timeoutMs: number;
+  source: EvalCaseSource;
+  failureKind: TraceFailureKind | null;
+  enabled: boolean;
+  createdAt: number;
+  updatedAt: number;
+  /** 最近一次 completed 运行中该用例的结果；从未运行/最新运行未包含则为 null。 */
+  lastStatus: EvalItemStatus | null;
+  lastRunId: string | null;
+  lastRunAt: number | null;
+}
+
+export interface EvalCaseCreateInput {
+  workspaceId: string;
+  title: string;
+  description?: string;
+  command: string;
+  cwd?: string;
+  timeoutMs?: number;
+  source?: EvalCaseSource;
+  taskId?: string | null;
+  failureKind?: TraceFailureKind | null;
+}
+
+export interface EvalCaseUpdateInput {
+  title?: string;
+  description?: string;
+  command?: string;
+  cwd?: string;
+  timeoutMs?: number;
+  enabled?: boolean;
+}
+
+export interface EvalRunStartInput {
+  workspaceId: string;
+  trigger?: EvalRunTrigger;
+}
+
+export interface EvalBaselineSetInput {
+  workspaceId: string;
+  runId: string;
+}
+
+export interface EvalRunItem {
+  caseId: string;
+  title: string;
+  command: string;
+  cwd: string;
+  status: EvalItemStatus;
+  exitCode: number | null;
+  durationMs: number | null;
+  /** 执行输出（stdout+stderr+error）的有界摘录，最多 4000 字符。 */
+  outputExcerpt: string;
+  error: string | null;
+  baselineStatus: EvalItemStatus | null;
+  delta: EvalItemDelta;
+  position: number;
+}
+
+export interface EvalRunSummary {
+  id: string;
+  workspaceId: string;
+  trigger: EvalRunTrigger;
+  status: EvalRunStatus;
+  startedAt: number;
+  endedAt: number | null;
+  durationMs: number | null;
+  total: number;
+  passed: number;
+  failed: number;
+  error: number;
+  skipped: number;
+  /** passed / total；total 为 0 时为 null。 */
+  passRate: number | null;
+  baselineRunId: string | null;
+  baselineSource: EvalBaselineSource;
+  regressions: number;
+  fixed: number;
+  same: number;
+  newCases: number;
+  verdict: EvalGateVerdict;
+  verdictReason: string;
+}
+
+export interface EvalRun extends EvalRunSummary {
+  items: EvalRunItem[];
+}
+
+export interface EvalRunStartResult {
+  runId: string;
+  run: EvalRunSummary;
+}
+
+export interface EvalBaseline {
+  workspaceId: string;
+  runId: string;
+  setAt: number;
+}
+
+export interface EvalCandidateCommand {
+  command: string;
+  kind: 'test' | 'command';
+  status: 'failed' | 'done' | 'other';
+  title: string;
+  at: number;
+}
+
+/** 来自失败/暂停任务 Trace 的可沉淀命令（失败测试优先、去重、最多 6 条）。 */
+export interface EvalCandidate {
+  taskId: string;
+  taskTitle: string;
+  failureKind: TraceFailureKind;
+  failureLabel: string;
+  failureSummary: string | null;
+  at: number;
+  commands: EvalCandidateCommand[];
+}
+
+export interface EvalOverview {
+  workspaceId: string;
+  workspaceName: string;
+  workspacePath: string;
+  generatedAt: number;
+  /** 全部用例（含停用），按更新时间倒序。 */
+  cases: EvalCase[];
+  /** 失败/暂停任务及可沉淀命令，最多 8 个任务。 */
+  candidates: EvalCandidate[];
+  /** 最近运行摘要（新→旧），默认 20，最多 50。 */
+  runs: EvalRunSummary[];
+  /** 最近一次运行（含 items 明细）；没有运行过时为 null。 */
+  latestRun: EvalRun | null;
+  /** 用户显式钉住的基线运行；null 表示未钉住。 */
+  pinnedBaselineRunId: string | null;
+  pinnedBaselineSetAt: number | null;
+  /** 下一次运行作为基线对比的运行；解析顺序 pinned → 最近 completed → 无。 */
+  effectiveBaselineRunId: string | null;
+  baselineSource: EvalBaselineSource;
+  totals: {
+    cases: number;
+    enabled: number;
+    passed: number;
+    failed: number;
+    error: number;
+    neverRun: number;
+  };
+}

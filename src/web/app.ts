@@ -57,6 +57,7 @@ import { listBoards } from './boards';
 import { createSkill, deleteSkill, listSkills, setSkillEnabled, updateSkill } from './skills';
 import { HooksTrustError, getHooksView, setHooksTrust } from './hooks';
 import { buildReliabilityOverview, buildTaskTrace } from './trace';
+import { EvalService } from './eval';
 import {
   McpManager,
   buildMcpRow,
@@ -132,6 +133,8 @@ export interface WebAppOptions {
   authToken?: string;
   /** 桌面端模式：启用首次启动引导状态（/api/setup）与桌面端专用行为。 */
   desktop?: boolean;
+  /** 回归评测服务（测试可注入桩 exec；默认走真实受控执行）。 */
+  evalService?: EvalService;
 }
 
 interface GlobalClient {
@@ -210,6 +213,12 @@ export function createWebApp(
   const scheduleSvc = new ScheduleService(store, runner, orchestrator, (entity, id) => broadcast(entity, id));
   // 测试进程不自动轮询；保持与夜航相同的开关约定。
   scheduleSvc.start(!process.env.JEST_WORKER_ID && process.env.STARUP_DISABLE_SCHEDULES !== '1');
+  // 阶段五：回归评测与升级回归门。默认服务走真实受控执行；测试可注入 evalService 桩。
+  // 服务内部的后台运行完成/失败以及用例、基线变更都经同一个 broadcast 通知前端刷新。
+  const evalService: EvalService = opts.evalService ?? new EvalService(store);
+  if (typeof (evalService as any).setChangeListener === 'function') {
+    evalService.setChangeListener((workspaceId: string) => broadcast('evals', workspaceId));
+  }
 
   // ------------------------------------------------------------ 全局 SSE 失效通道
   const clients = new Set<GlobalClient>();
@@ -2564,6 +2573,84 @@ export function createWebApp(
       // 缺省 / 空串 → undefined（默认 50）；非数字 → NaN（默认 50）；数字越界 → 钳制到 1..200。
       const rawLimit = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : undefined;
       res.json(buildReliabilityOverview(store, { limit: rawLimit }));
+    })
+  );
+
+  // ------------------------------------------------------------ 回归评测与升级回归门（v1）
+  // 所有路由都在静态/SPA 回退之前；变更接口经 evalService 写库并通过 broadcast('evals', workspaceId) 刷新前端。
+  app.get(
+    '/api/evals/overview',
+    h((req: any, res: any) => {
+      const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : '';
+      if (!workspaceId.trim()) throw new BadRequestError('缺少 workspaceId');
+      // 缺省/空串 → undefined（默认 20）；非数字 → NaN（默认 20）；数字越界 → 钳制到 1..50。
+      const rawLimit = typeof req.query.runLimit === 'string' && req.query.runLimit.trim() !== '' ? Number(req.query.runLimit) : undefined;
+      res.json(evalService.listOverview(workspaceId, { runLimit: rawLimit }));
+    })
+  );
+
+  app.post(
+    '/api/evals/cases',
+    h(async (req: any, res: any) => {
+      const created = await evalService.createCase(req.body ?? {});
+      res.status(201).json({ case: created });
+    })
+  );
+
+  app.patch(
+    '/api/evals/cases/:id',
+    h(async (req: any, res: any) => {
+      const updated = await evalService.updateCase(req.params.id, req.body ?? {});
+      res.json({ case: updated });
+    })
+  );
+
+  app.delete(
+    '/api/evals/cases/:id',
+    h(async (req: any, res: any) => {
+      const result = await evalService.deleteCase(req.params.id);
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/evals/runs',
+    h(async (req: any, res: any) => {
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : '';
+      // startRun 只写 running 快照并在后台执行，立即返回 202；已完成时服务会另行广播。
+      const result = await evalService.startRun(body);
+      if (workspaceId) broadcast('evals', workspaceId);
+      res.status(202).json(result);
+    })
+  );
+
+  app.get(
+    '/api/evals/runs/:id',
+    h(async (req: any, res: any) => {
+      const run = await evalService.getRun(req.params.id);
+      res.json({ run });
+    })
+  );
+
+  app.post(
+    '/api/evals/baselines',
+    h(async (req: any, res: any) => {
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+      const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : '';
+      if (!workspaceId) throw new BadRequestError('缺少 workspaceId');
+      const baseline = await evalService.setBaseline(workspaceId, typeof body.runId === 'string' ? body.runId : '');
+      res.json({ baseline });
+    })
+  );
+
+  app.delete(
+    '/api/evals/baselines/:workspaceId',
+    h(async (req: any, res: any) => {
+      const workspaceId = typeof req.params.workspaceId === 'string' ? req.params.workspaceId : '';
+      if (!workspaceId.trim()) throw new BadRequestError('缺少 workspaceId');
+      const result = await evalService.clearBaseline(workspaceId);
+      res.json(result);
     })
   );
 
