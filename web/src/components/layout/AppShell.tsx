@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   CalendarClock,
   Inbox,
+  LayoutGrid,
   MessageSquare,
   Moon,
   Settings,
@@ -30,28 +31,32 @@ const NAV_ITEMS: NavItem[] = [
   { name: 'tasks', label: '任务', hint: '任务计划、执行进度与人工验收', icon: <SquareKanban size={17} /> },
   { name: 'inbox', label: '收件箱', hint: '所有需要你决定和验收的事', icon: <Inbox size={17} /> },
   { name: 'schedules', label: '自动化', hint: '定时任务与夜航：让总控助手按你的节奏自动巡检、汇报与开发', icon: <CalendarClock size={17} /> },
-  { name: 'settings', label: '设置', hint: '模型、自动化权限、外观与高级能力', icon: <Settings size={17} /> },
+  { name: 'capabilities', label: '能力', hint: '按需接入扩展与治理工具：Skills、MCP、Hooks、代码图谱、记忆、用量、可靠性与评测', icon: <LayoutGrid size={17} /> },
+  { name: 'settings', label: '设置', hint: '模型、Agent、外观、自主权与工作区', icon: <Settings size={17} /> },
 ];
 
-/** 从主导航收进「设置 → 高级能力」的页面：进入这些路由时仍把设置标为当前分组。 */
-const ADVANCED_ROUTE_NAMES: RouteName[] = [
-  'agents',
-  'models',
-  'codegraph',
+/** 归属「能力」一级入口的页面：技能、扩展连接、代码图谱与治理洞察。 */
+const CAPABILITY_ROUTE_NAMES: RouteName[] = [
   'skills',
   'mcp',
+  'hooks',
+  'codegraph',
   'memory',
   'usage',
   'reliability',
   'evals',
   'iteration',
-  'hooks',
-  'board',
 ];
+
+/** 仍由「设置」承载的管理页（模型与 Agent），以及由「任务」覆盖的看板路由。 */
+const SETTINGS_ROUTE_NAMES: RouteName[] = ['agents', 'models'];
+const TASK_ROUTE_NAMES: RouteName[] = ['board'];
 
 function isNavItemActive(item: NavItem, routeName: RouteName): boolean {
   if (item.name === 'schedules') return routeName === 'schedules' || routeName === 'night';
-  if (item.name === 'settings') return routeName === 'settings' || ADVANCED_ROUTE_NAMES.includes(routeName);
+  if (item.name === 'capabilities') return routeName === 'capabilities' || CAPABILITY_ROUTE_NAMES.includes(routeName);
+  if (item.name === 'tasks') return routeName === 'tasks' || TASK_ROUTE_NAMES.includes(routeName);
+  if (item.name === 'settings') return routeName === 'settings' || SETTINGS_ROUTE_NAMES.includes(routeName);
   return routeName === item.name;
 }
 

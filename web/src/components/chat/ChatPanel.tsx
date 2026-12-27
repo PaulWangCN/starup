@@ -223,7 +223,7 @@ export function ChatPanel({
   const handleSend = async (content: string, images: File[] = []): Promise<boolean> => {
     if (!sessionId || hook.sending) return false;
     if (session && session.model === null) {
-      toast.error('尚未配置可用模型，请先前往「设置 → 高级能力 → 模型」配置');
+      toast.error('尚未配置可用模型，请先前往「设置 → 模型与 Agent → 模型」配置');
       return false;
     }
     autoFollowRef.current = true;
@@ -303,7 +303,7 @@ export function ChatPanel({
     : worktreeCleaned
       ? '该会话的独立 worktree 已清理，目录不存在；请新建对话或看板任务继续'
       : noModel
-        ? '尚未配置可用模型，请先前往「设置 → 高级能力 → 模型」配置'
+        ? '尚未配置可用模型，请先前往「设置 → 模型与 Agent → 模型」配置'
         : '';
 
   return (
@@ -412,7 +412,7 @@ export function ChatPanel({
       {noModel && (
         <div className="chat-banner chat-banner-warn" role="status">
           <AlertTriangle size={14} aria-hidden="true" />
-          <span>尚未配置可用模型，请前往「设置 → 高级能力 → 模型」添加 API Key 并选择默认模型。</span>
+          <span>尚未配置可用模型，请前往「设置 → 模型与 Agent → 模型」添加 API Key 并选择默认模型。</span>
           {onGoModels && (
             <Button size="sm" variant="secondary" onClick={onGoModels}>
               前往模型设置

@@ -317,7 +317,7 @@ export function UsagePage() {
                   })}
                 </div>
                 <div className="ins-usage-note">
-                   未配置价格的模型调用会记为未定价，不计入估算成本；可在「设置 → 高级能力 → 模型」为模型补充参考价格。
+                   未配置价格的模型调用会记为未定价，不计入估算成本；可在「设置 → 模型与 Agent → 模型」为模型补充参考价格。
                 </div>
               </section>
 

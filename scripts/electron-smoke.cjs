@@ -51,6 +51,7 @@ const ROUTES = [
   { name: 'tasks', label: '任务', hash: '#/tasks', title: '任务 · StarUp', required: true },
   { name: 'night', label: '夜航', hash: '#/night', title: '夜航 · StarUp', required: false },
   { name: 'schedules', label: '定时任务', hash: '#/schedules', title: '定时任务 · StarUp', required: false },
+  { name: 'capabilities', label: '能力', hash: '#/capabilities', title: '能力 · StarUp', root: '.capabilities-page', required: false },
   { name: 'agents', label: 'Agent', hash: '#/agents', title: 'Agent · StarUp', required: false },
   { name: 'models', label: '模型', hash: '#/models', title: '模型 · StarUp', required: true },
   { name: 'codegraph', label: '代码图谱', hash: '#/codegraph', title: '代码图谱 · StarUp', required: false },
@@ -71,6 +72,7 @@ const SCREENSHOTS = {
   selfIteration: 'electron-self-iteration.png',
   reliability: 'electron-reliability.png',
   evals: 'electron-evals.png',
+  capabilities: 'electron-capabilities.png',
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1312,6 +1314,7 @@ async function main() {
       let selfIterationSaved = null;
       let reliabilitySaved = null;
       let evalsSaved = null;
+      let capabilitiesSaved = null;
       if (spec.name === 'iteration' && routeShot) {
         selfIterationSaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.selfIteration));
         report.screenshots[SCREENSHOTS.selfIteration] = selfIterationSaved;
@@ -1323,6 +1326,10 @@ async function main() {
       if (spec.name === 'evals' && routeShot) {
         evalsSaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.evals));
         report.screenshots[SCREENSHOTS.evals] = evalsSaved;
+      }
+      if (spec.name === 'capabilities' && routeShot) {
+        capabilitiesSaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.capabilities));
+        report.screenshots[SCREENSHOTS.capabilities] = capabilitiesSaved;
       }
       const routeIssues = evaluateRouteFailures(spec.name, spec.required);
       const readyDiag = ready ? null : await evaluate(pageCdp, `(() => ({ title: document.title, url: location.href, hash: location.hash, loading: Boolean(document.querySelector('.page-loading')), text: ((document.querySelector('main.app-main') || document.body || {}).innerText || '').slice(0, 300) }))()`).catch((e) => ({ error: e.message }));

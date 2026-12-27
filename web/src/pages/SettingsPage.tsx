@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import '../styles/settings.css';
 import '../styles/settings-assistant.css';
+import '../styles/capabilities.css';
 import {
-  Activity,
   AlertTriangle,
   ArrowUpCircle,
   Bot,
-  Brain,
-  ChartNoAxesColumn,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -18,22 +16,16 @@ import {
   ExternalLink,
   FileText,
   FileJson,
-  FlaskConical,
   FolderOpen,
   GitBranch,
   HardDrive,
   Info,
   Moon,
-  Network,
-  Plug,
   RefreshCw,
   Settings,
   ShieldCheck,
-  Sparkles,
-  SquareKanban,
   Sun,
   Trash2,
-  Webhook,
   Zap,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
@@ -72,124 +64,31 @@ function CopyButton({ text, label, onCopied, onFailed }: { text: string; label: 
   );
 }
 
-interface AdvancedLink {
+interface SetupLink {
   href: string;
   icon: ReactNode;
   title: string;
+  tag: string;
   desc: string;
 }
 
-const ADVANCED_LINKS: AdvancedLink[] = [
-  {
-    href: '#/agents',
-    icon: <Bot size={18} aria-hidden="true" />,
-    title: 'Agent',
-    desc: '查看总控助手，以及总控在任务和对话里按需生成的专家。',
-  },
+/** 仍归设置管理的两个配置入口；Skills、MCP、Hooks 等可选能力已归入侧栏一级「能力」。 */
+const SETUP_LINKS: SetupLink[] = [
   {
     href: '#/models',
     icon: <Cpu size={18} aria-hidden="true" />,
     title: '模型',
+    tag: '供应商与默认',
     desc: '配置模型供应商、API Key 与全局默认模型。',
   },
   {
-    href: '#/codegraph',
-    icon: <Network size={18} aria-hidden="true" />,
-    title: '代码图谱',
-    desc: '本地代码索引、依赖关系与符号检索，让 Agent 先看地图再读代码。',
-  },
-  {
-    href: '#/skills',
-    icon: <Sparkles size={18} aria-hidden="true" />,
-    title: 'Skills',
-    desc: '管理可复用的技能包，按需加载给总控与专家。',
-  },
-  {
-    href: '#/mcp',
-    icon: <Plug size={18} aria-hidden="true" />,
-    title: 'MCP',
-    desc: '托管 MCP 服务，把外部工具接入 Agent。',
-  },
-  {
-    href: '#/hooks',
-    icon: <Webhook size={18} aria-hidden="true" />,
-    title: 'Hooks',
-    desc: '在工具调用前后或会话起止时执行你显式授权的命令。',
-  },
-  {
-    href: '#/memory',
-    icon: <Brain size={18} aria-hidden="true" />,
-    title: '记忆',
-    desc: '查看长期记忆库：团队约定、决策与踩坑经验。',
-  },
-  {
-    href: '#/usage',
-    icon: <ChartNoAxesColumn size={18} aria-hidden="true" />,
-    title: '用量与成本',
-    desc: '查看模型调用账本、token 消耗与成本估算。',
-  },
-  {
-    href: '#/reliability',
-    icon: <Activity size={18} aria-hidden="true" />,
-    title: '可靠性',
-    desc: '任务级 Trace、失败归因与运行质量指标。',
-  },
-  {
-    href: '#/evals',
-    icon: <FlaskConical size={18} aria-hidden="true" />,
-    title: '评测与回归门',
-    desc: '沉淀失败样本、复跑回归评测并导出 CI 回归门禁包。',
-  },
-  {
-    href: '#/iteration',
-    icon: <RefreshCw size={18} aria-hidden="true" />,
-    title: '自迭代',
-    desc: '绑定源码仓库、审阅偏好提案，让 StarUp 慢慢更懂你。',
-  },
-  {
-    href: '#/board',
-    icon: <SquareKanban size={18} aria-hidden="true" />,
-    title: '看板',
-    desc: '横跨任务的看板视图：阶段流转、进展与待你处理的事项。',
+    href: '#/agents',
+    icon: <Bot size={18} aria-hidden="true" />,
+    title: 'Agent',
+    tag: '总控与长期',
+    desc: '查看总控助手与按需生成的专家；只有需要长期复用时才自建 Agent。',
   },
 ];
-
-/** 设置 → 高级能力：主导航收敛后，被收起的页面在这里按心智入口聚合。 */
-function AdvancedCapabilities() {
-  return (
-    <div className="settings-stack">
-      <section className="section-card advanced-card-section" aria-labelledby="advanced-capabilities-title">
-        <div className="section-head">
-          <div className="section-head-main">
-            <h2 className="section-title" id="advanced-capabilities-title">
-              <span className="section-icon">
-                <Sparkles size={16} aria-hidden="true" />
-              </span>
-              高级能力
-            </h2>
-            <p className="section-desc">
-              日常使用只需要对话、任务、收件箱和自动化：默认由总控助手完成工作，专家会按任务自动生成。下面这些是可选的深度控制，需要时再进来。
-            </p>
-          </div>
-        </div>
-        <div className="advanced-links">
-          {ADVANCED_LINKS.map((item) => (
-            <a key={item.href} href={item.href} className="advanced-link" title={item.desc}>
-              <span className="advanced-link-icon" aria-hidden="true">
-                {item.icon}
-              </span>
-              <span className="advanced-link-main">
-                <span className="advanced-link-title">{item.title}</span>
-                <span className="advanced-link-desc">{item.desc}</span>
-              </span>
-              <ChevronRight size={15} className="advanced-link-arrow" aria-hidden="true" />
-            </a>
-          ))}
-        </div>
-      </section>
-    </div>
-  );
-}
 
 interface WorktreeCardProps {
   record: WorktreeRecord;
@@ -330,7 +229,6 @@ export function SettingsPage() {
   const update = useUpdate();
   const desktop = isDesktop();
 
-  const [tab, setTab] = useState<'general' | 'advanced'>('general');
   const [settings, setSettings] = useState<SettingsInfo | null>(null);
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [loading, setLoading] = useState(true);
@@ -578,7 +476,7 @@ export function SettingsPage() {
               设置
             </h1>
           </div>
-          <p className="page-desc">模型、外观、自主权与工作区等日常设置；更细的编排与治理能力收在「高级能力」里，按需进入即可。修改即时生效并持久化到本机数据目录。</p>
+          <p className="page-desc">模型、Agent、外观、自主权与工作区等设置。修改即时生效并持久化到本机数据目录；Skills、MCP、Hooks 等可选能力在侧栏「能力」中按需进入。</p>
         </div>
         <div className="page-actions">
           <IconButton label="刷新设置与 Worktree 列表" variant="ghost" onClick={refreshAll} loading={loading || wtLoading}>
@@ -587,32 +485,7 @@ export function SettingsPage() {
         </div>
       </div>
 
-      <div className="segmented settings-tabs" role="tablist" aria-label="设置分类">
-        <button
-          type="button"
-          role="tab"
-          id="settings-tab-general"
-          aria-selected={tab === 'general'}
-          className={cx('segmented-item', tab === 'general' && 'is-active')}
-          onClick={() => setTab('general')}
-        >
-          常规
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="settings-tab-advanced"
-          aria-selected={tab === 'advanced'}
-          className={cx('segmented-item', tab === 'advanced' && 'is-active')}
-          onClick={() => setTab('advanced')}
-        >
-          高级能力
-        </button>
-      </div>
-
-      {tab === 'advanced' ? (
-        <AdvancedCapabilities />
-      ) : error && !settings ? (
+      {error && !settings ? (
         <ErrorBanner message={error} onRetry={() => void loadSettings()} />
       ) : loading && !settings ? (
         <div className="settings-stack" aria-busy="true">
@@ -624,6 +497,40 @@ export function SettingsPage() {
         </div>
       ) : settings ? (
         <div className="settings-stack">
+          {/* ---------- 模型与 Agent（设置侧入口） ---------- */}
+          <section className="section-card" aria-labelledby="settings-setup-title">
+            <div className="section-head">
+              <div className="section-head-main">
+                <h2 className="section-title" id="settings-setup-title">
+                  <span className="section-icon">
+                    <Cpu size={16} aria-hidden="true" />
+                  </span>
+                  模型与 Agent
+                </h2>
+                <p className="section-desc">
+                  配置留在设置里；Skills、MCP、Hooks 等可选能力已归入侧栏「能力」，需要时从那里进入。
+                </p>
+              </div>
+            </div>
+            <div className="settings-entry-grid">
+              {SETUP_LINKS.map((item) => (
+                <a key={item.href} href={item.href} className="cap-card" title={item.desc}>
+                  <span className="cap-card-icon" aria-hidden="true">
+                    {item.icon}
+                  </span>
+                  <span className="cap-card-body">
+                    <span className="cap-card-head">
+                      <span className="cap-card-title">{item.title}</span>
+                      <span className="cap-card-tag">{item.tag}</span>
+                    </span>
+                    <span className="cap-card-desc">{item.desc}</span>
+                  </span>
+                  <ChevronRight size={15} className="cap-card-arrow" aria-hidden="true" />
+                </a>
+              ))}
+            </div>
+          </section>
+
           {/* ---------- 2.1 工作方式与自主权 / 产品度量 ---------- */}
           <AssistantPanel settings={settings} onSettings={setSettings} />
 

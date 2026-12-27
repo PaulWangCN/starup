@@ -457,7 +457,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       }
     }
     if (!agent) {
-      toast.error('还没有可用的 Agent，请到「设置 → 高级能力 → Agent」查看或新建一个长期 Agent');
+      toast.error('还没有可用的 Agent，请到「设置 → 模型与 Agent → Agent」查看或新建一个长期 Agent');
       return;
     }
     setQuickCreatingWs(g.workspaceId);

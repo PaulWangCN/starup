@@ -603,7 +603,7 @@ export function AgentDrawer({
                 <div className="callout callout-warn">
                   <AlertTriangle size={14} aria-hidden="true" />
                   <div>
-                    尚未配置任何模型，无法指定。请先到「设置 → 高级能力 → 模型」添加配置，或切换为「继承全局默认」。
+                    尚未配置任何模型，无法指定。请先到「设置 → 模型与 Agent → 模型」添加配置，或切换为「继承全局默认」。
                     <div style={{ marginTop: 8 }}>
                       <Button variant="secondary" size="sm" onClick={onGoModels}>
                         前往模型设置

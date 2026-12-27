@@ -8,6 +8,7 @@ export type RouteName =
   | 'tasks'
   | 'night'
   | 'schedules'
+  | 'capabilities'
   | 'agents'
   | 'models'
   | 'codegraph'
@@ -27,7 +28,7 @@ export interface Route {
   raw: string;
 }
 
-const ROUTE_NAMES: RouteName[] = ['chat', 'board', 'inbox', 'tasks', 'night', 'schedules', 'agents', 'models', 'codegraph', 'skills', 'mcp', 'memory', 'usage', 'reliability', 'evals', 'iteration', 'hooks', 'settings'];
+const ROUTE_NAMES: RouteName[] = ['chat', 'board', 'inbox', 'tasks', 'night', 'schedules', 'capabilities', 'agents', 'models', 'codegraph', 'skills', 'mcp', 'memory', 'usage', 'reliability', 'evals', 'iteration', 'hooks', 'settings'];
 
 function parseHash(): Route {
   const raw = window.location.hash.replace(/^#\/?/, '');

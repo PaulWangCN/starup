@@ -372,7 +372,7 @@ export function CreateSessionModal({
               <div className="callout callout-warn">
                 <Info size={14} aria-hidden="true" />
                 <div>
-                  还没有可用的 Agent。总控助手通常在首次启动时自动就绪；请到「设置 → 高级能力 → Agent」查看，或新建一个长期 Agent。
+                  还没有可用的 Agent。总控助手通常在首次启动时自动就绪；请到「设置 → 模型与 Agent → Agent」查看，或新建一个长期 Agent。
                   <div style={{ marginTop: 8 }}>
                     <Button variant="secondary" size="sm" onClick={goAgents}>
                       前往 Agent 设置

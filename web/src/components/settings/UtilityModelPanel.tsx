@@ -134,12 +134,12 @@ export function UtilityModelPanel({ settings, onSettings }: Props) {
             <>
               <strong>{resolvedName}</strong>
               <span className="utility-model-current-note">
-                {usingUtility ? '来自下方辅助模型绑定' : '来自全局默认模型（设置 → 高级能力 → 模型）'}
+                {usingUtility ? '来自下方辅助模型绑定' : '来自全局默认模型（设置 → 模型与 Agent → 模型）'}
               </span>
             </>
           ) : (
             <span className="utility-model-current-note">
-              未绑定可用的全局默认模型；任务运行时会回退到当前会话主模型，建议到「设置 → 高级能力 → 模型」添加并设为默认。
+              未绑定可用的全局默认模型；任务运行时会回退到当前会话主模型，建议到「设置 → 模型与 Agent → 模型」添加并设为默认。
             </span>
           )}
         </span>
@@ -225,12 +225,12 @@ export function UtilityModelPanel({ settings, onSettings }: Props) {
           </div>
           {providers.length === 0 && (
             <p className="utility-model-hint">
-               还没有模型配置。先到「设置 → 高级能力 → 模型」添加一个供应商并填写模型；即使暂时没有真实 API Key 也可以先保存。
+               还没有模型配置。先到「设置 → 模型与 Agent → 模型」添加一个供应商并填写模型；即使暂时没有真实 API Key 也可以先保存。
             </p>
           )}
           {configId && selectedConfig && modelOptions.length === 0 && (
             <p className="utility-model-hint">
-               该配置尚未添加模型。请到「设置 → 高级能力 → 模型」编辑此配置并添加可用模型后再绑定。
+               该配置尚未添加模型。请到「设置 → 模型与 Agent → 模型」编辑此配置并添加可用模型后再绑定。
             </p>
           )}
         </div>
