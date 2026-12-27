@@ -159,6 +159,8 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 
 `main.ts` 内嵌 `startWebServer`（随机端口、`authToken`、`masterKey` 由 Electron `safeStorage` 解密或生成，见 `resolveDesktopMasterKey`），加载 `web/dist/index.html`。`preload.ts` 通过 `contextBridge.exposeInMainWorld('starupDesktop', …)` 暴露白名单 API；类型声明在 `web/src/types/desktop.d.ts`。更新走 GitHub Release 资产 `latest.yml` / `latest-mac.yml` 与 SHA-512 校验。安装包下载在 `desktop/updater.ts`：`>=4MB` 的文件走最多 8 连接 Range 分片并行（1–2MB 分片、每片最多重试 2 次、`Accept-Encoding: identity`），按偏移写入预分配的 `.part`，`<part>.json` 原子清单记录已完成分片，暂停/失败后保留清单只补下未完成分片；服务器忽略 Range 返回 200 时自动回退单流；`.part` 大小与进度统一用 `downloadedBytesForAsset` 计算（有有效清单按已完成分片求和，否则回退文件大小）；小文件保持单流。`desktop/update-manager.ts` 负责检查更新、暂停/续传与安装包文件清理。`npm run desktop:dev` 会重新编译前后端再启动 Electron。
 
+**macOS 发布打包**：不要在 CI 里用单次 `electron-builder --mac` 同时打 x64 与 arm64——同一进程内两个 dmgbuild 并行挂载/卸载会偶发 `hdiutil: couldn't eject ... Resource busy`（26.12.6、26.12.8 均因此发布失败，仅给 DMG 卷名加架构后缀不能根治）。`.github/workflows/release.yml` 分两次串行执行 `--mac --x64` 与 `--mac --arm64`，每次把 `release/latest-mac.yml` 存到 `$RUNNER_TEMP`，最后用 `scripts/merge-mac-update-info.cjs` 合并成含两架构 zip+dmg 的完整清单（顺序：zip 先于 dmg，同类型 x64 在前，`path`/`sha512` 指向 x64 zip）；改打包流程时保持这一约束，测试见 `desktop/__tests__/merge-mac-update-info.test.ts`。
+
 ## 常见改动落点
 
 | 要改什么 | 改哪里 |

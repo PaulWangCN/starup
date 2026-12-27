@@ -118,8 +118,22 @@ jobs:
           npm run build:desktop
           npm run web:build
 
-      - name: 打包桌面端
+      - name: 打包桌面端（Windows）
+        if: matrix.platform != 'mac'
         run: npx electron-builder --${{ matrix.platform }} --config electron-builder.yml --publish never
+
+      - name: 打包桌面端（macOS，x64 / arm64 串行）
+        if: matrix.platform == 'mac'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # electron-builder 在单次 --mac 构建里会并行执行 x64 与 arm64 的 dmgbuild，两个 DMG 同时挂载时
+          # 卸载阶段会报 hdiutil: couldn't eject ... Resource busy（26.12.6 / 26.12.8 均因此发布失败）。
+          # 改为分架构串行打包，再用脚本合并 latest-mac.yml，让 electron-updater 仍能同时发现双架构产物。
+          npx electron-builder --mac --x64 --config electron-builder.yml --publish never
+          cp release/latest-mac.yml "$RUNNER_TEMP/latest-mac-x64.yml"
+          npx electron-builder --mac --arm64 --config electron-builder.yml --publish never
+          node scripts/merge-mac-update-info.cjs "$RUNNER_TEMP/latest-mac-x64.yml" release/latest-mac.yml
 
       - name: 上传安装包
         uses: actions/upload-artifact@v4
