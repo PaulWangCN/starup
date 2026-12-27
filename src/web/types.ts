@@ -351,6 +351,8 @@ export interface SessionRow {
   autoFlow: boolean;
   parentTaskId: string | null;
   planStepId: string | null;
+  /** 委派子会话的父会话 id（对话/步骤里的只读子代理；普通会话为 null）。 */
+  parentSessionId?: string | null;
   /** 任务级预算上限；0 表示不限制（仅任务类型使用）。 */
   budgetMaxCostUsd: number;
   budgetMaxTokens: number;
@@ -409,14 +411,20 @@ export interface Agent {
   enabled: boolean;
   skillIds: string[];
   mcpServerIds: string[];
-  /** 系统内置角色（可编辑/停用/重置，不可删除）。 */
+  /** 系统内置 Agent（仅总控助手：可编辑/停用/重置，不可删除）。 */
   builtin: boolean;
   roleKey: string | null;
+  /** 来源：builtin=系统内置总控；user=用户创建；dynamic=主控在任务或对话中按需生成。 */
+  origin?: AgentOrigin;
+  /** 动态 Agent 的归属：任务 id，或 `session:<会话 id>`（对话里临时委派的只读子代理）。 */
+  sourceTaskId?: string | null;
   createdAt: number;
   updatedAt: number;
   sessionCount?: number;
   referenced?: boolean;
 }
+
+export type AgentOrigin = 'builtin' | 'user' | 'dynamic';
 
 export interface ToolInfo {
   name: string;

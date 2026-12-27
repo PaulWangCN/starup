@@ -96,6 +96,10 @@ function sseResponse(chunks: any[]) {
   return chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n';
 }
 
+const INLINE_DB_PROMPT = '你是数据库架构师：负责本任务的数据模型与迁移设计，给出可验证的表结构与迁移步骤，不改动业务代码之外的文件。';
+const INLINE_REVIEWER_PROMPT = '你是独立评审官：只读复核执行者产出与验收标准，逐条核对证据，发现缺口时明确列出修改点。';
+let inlineTeamScenario = false;
+
 function decide(payload: any): string {
   const tools: string[] = (payload.tools || []).map((t: any) => t?.function?.name).filter(Boolean);
   const messages: any[] = payload.messages || [];
@@ -103,6 +107,30 @@ function decide(payload: any): string {
   const lastRole = last?.role;
   if (tools.includes('submit_plan')) {
     if (lastRole === 'tool') return textResponse('计划已提交。');
+    if (inlineTeamScenario) {
+      return toolResponse('submit_plan', {
+        summary: '约定式专家计划：主控按需定义数据库专家与独立评审。',
+        subagents: [
+          {
+            key: 'db-expert',
+            name: '数据库架构师',
+            description: '负责数据模型与迁移设计',
+            systemPrompt: INLINE_DB_PROMPT,
+          },
+        ],
+        reviewer: { name: '独立评审官', description: '只读复核交付证据', systemPrompt: INLINE_REVIEWER_PROMPT },
+        steps: [
+          {
+            title: '输出数据模型说明',
+            description: '按数据库专家视角输出模型说明',
+            instruction: '调用 write_file 创建 INLINE_TEAM_DONE.md，内容为 done。',
+            agentKey: 'db-expert',
+            dependsOn: [],
+            acceptance: ['INLINE_TEAM_DONE.md 存在且内容为 done'],
+          },
+        ],
+      });
+    }
     return toolResponse('submit_plan', {
       summary: '端到端测试计划：生成一个说明文件，再做测试与复查。',
       steps: [
@@ -122,7 +150,7 @@ function decide(payload: any): string {
     return toolResponse('report_review', { passed: true, summary: '已核对文件写入结果，验收通过。', issues: [] });
   }
   if (lastRole === 'tool') return textResponse('步骤完成：已创建 WORKFLOW_DONE.md，并确认内容为 done。');
-  return toolResponse('write_file', { path: 'WORKFLOW_DONE.md', content: 'done\n' });
+  return toolResponse('write_file', { path: inlineTeamScenario ? 'INLINE_TEAM_DONE.md' : 'WORKFLOW_DONE.md', content: 'done\n' });
 }
 
 beforeAll(async () => {
@@ -226,7 +254,7 @@ afterAll(async () => {
   }
 });
 
-test('看板只读总览、内置角色种子与 Agent 模板生效', async () => {
+test('看板只读总览、约定式内置 Agent（仅总控）与 Agent 模板生效', async () => {
   const boardRes = await api('GET', '/boards');
   expect(boardRes.status).toBe(200);
   const boards = boardRes.data.boards;
@@ -236,21 +264,21 @@ test('看板只读总览、内置角色种子与 Agent 模板生效', async () =
     expect.arrayContaining(['discussion', 'planning', 'execution', 'review', 'testing', 'done', 'cancelled'])
   );
   expect(def.coordinatorAgentId).toBe('builtin-assistant');
-  expect(def.agentIds).toEqual(expect.arrayContaining(['builtin-assistant', 'builtin-qa-engineer']));
-  expect(def.agentIds.length).toBeLessThanOrEqual(2);
+  // 约定大于配置：默认看板只保留总控，不再预置 QA 角色；子专家由主控在任务中按需生成。
+  expect(def.agentIds).toEqual(['builtin-assistant']);
   expect(def.autoFlow).toBe(true);
   expect(def.planApproval).toBe('auto');
 
   const agents = await api('GET', '/agents');
   expect(agents.status).toBe(200);
   const list = agents.data.agents;
-  for (const id of ['builtin-assistant', 'builtin-product-manager', 'builtin-architect', 'builtin-frontend-engineer', 'builtin-backend-engineer', 'builtin-qa-engineer', 'builtin-security-engineer']) {
-    expect(list.some((a: any) => a.id === id && a.builtin)).toBe(true);
-  }
+  expect(list.map((a: any) => a.id)).toEqual(['builtin-assistant']);
+  expect(list[0].origin).toBe('builtin');
+  expect(list[0].builtin).toBe(true);
 
   const tpl = await api('GET', '/agent-templates');
   expect(tpl.status).toBe(200);
-  expect(tpl.data.templates.map((t: any) => t.key)).toEqual(expect.arrayContaining(['assistant', 'backend-engineer', 'qa-engineer']));
+  expect(tpl.data.templates.map((t: any) => t.key)).toEqual(['assistant']);
   expect(JSON.stringify(tpl.data)).not.toContain('apiKey');
 
   // 看板配置已收口为只读总览：不允许从 HTTP 侧新建、改名或删除。
@@ -785,4 +813,70 @@ test('步骤级模型覆盖：执行步骤使用指定模型，校验完整并�
   expect(usage.calls).toBeGreaterThan(0);
   expect(usage.totalTokens).toBeGreaterThan(0);
   expect(usage.costUsd).toBeGreaterThan(0);
+});
+
+test('约定式专家：主控在计划里内联定义 subagents/reviewer，任务结束时自动清理', async () => {
+  inlineTeamScenario = true;
+  try {
+    const dir = path.join(tmpBase, `ws-inline-team-${Date.now()}`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'README.md'), '# inline team workspace\n', 'utf8');
+    const wsRes = await api('POST', '/workspaces', { path: dir, name: '约定式专家测试工作区' });
+    expect(wsRes.status).toBe(201);
+    const workspaceId = wsRes.data.workspace.id;
+    const before = requests.length;
+    const created = await api('POST', '/tasks', {
+      title: '约定式专家测试任务',
+      description: '按需生成数据库专家与独立评审，完成任务',
+      agentId: 'builtin-assistant',
+      workspaceId,
+      isolation: false,
+      autoFlow: true,
+    });
+    expect(created.status).toBe(201);
+    const taskId = created.data.task.id;
+
+    const pending = await waitFor(async () => {
+      const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+      return w && w.plan && w.plan.pauseKind === 'plan_review' && w.steps?.length ? w : null;
+    }, 30000);
+
+    // 步骤引用 agentKey → 物化为任务级动态专家（确定性 id、origin='dynamic'、归属本任务）
+    const stepAgentId: string = pending.steps[0].agentId;
+    expect(stepAgentId).toMatch(/^dyn-task-[0-9a-f]{12}$/);
+    const dirAgents = pending.agents.filter((a: any) => a.origin === 'dynamic');
+    expect(dirAgents.map((a: any) => a.name).sort()).toEqual(['数据库架构师', '独立评审官'].sort());
+    expect(dirAgents.every((a: any) => a.sourceTaskId === taskId && a.enabled)).toBe(true);
+    expect(dirAgents.find((a: any) => a.id === stepAgentId)?.systemPrompt).toBe(INLINE_DB_PROMPT);
+    // 常规 Agent 列表不展示动态专家，includeDynamic=1 才可见
+    const plain = (await api('GET', '/agents')).data.agents;
+    expect(plain.some((a: any) => a.name === '数据库架构师')).toBe(false);
+    const withDynamic = (await api('GET', '/agents?includeDynamic=1')).data.agents;
+    expect(withDynamic.some((a: any) => a.name === '数据库架构师' && a.origin === 'dynamic')).toBe(true);
+
+    const approved = await api('POST', `/tasks/${taskId}/plan/approve`);
+    expect(approved.status).toBe(200);
+    const done = await waitFor(async () => {
+      const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+      return w && w.plan && w.plan.status === 'completed' && w.currentStage?.kind === 'done' && !w.running ? w : null;
+    }, 30000);
+    expect(fs.readFileSync(path.join(dir, 'INLINE_TEAM_DONE.md'), 'utf8')).toBe('done\n');
+    expect(done.steps[0].status).toBe('completed');
+
+    // 内联专家提示词真正进入执行/评审系统提示
+    const prompts = requests.slice(before).map((r: any) => String(r.messages?.[0]?.content ?? ''));
+    expect(prompts.some((p: string) => p.includes(INLINE_DB_PROMPT))).toBe(true);
+    expect(prompts.some((p: string) => p.includes(INLINE_REVIEWER_PROMPT))).toBe(true);
+    // 执行步骤会话挂载动态专家
+    const stepRun = done.runs.find((r: any) => r.kind === 'step');
+    expect(stepRun?.agentId).toBe(stepAgentId);
+
+    // 任务删除后动态专家自动清理
+    const del = await api('DELETE', `/sessions/${taskId}`);
+    expect(del.status).toBe(200);
+    const after = (await api('GET', '/agents?includeDynamic=1')).data.agents;
+    expect(after.some((a: any) => a.origin === 'dynamic' && a.sourceTaskId === taskId)).toBe(false);
+  } finally {
+    inlineTeamScenario = false;
+  }
 });

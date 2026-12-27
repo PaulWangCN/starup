@@ -471,6 +471,7 @@ export interface Session {
   autoFlow: boolean;
   parentTaskId: string | null;
   planStepId: string | null;
+  parentSessionId?: string | null;
   /** 归档时间戳；未归档为 null。 */
   archivedAt: number | null;
   modelOverride: { configId: string; model: string } | null;
@@ -499,6 +500,10 @@ export interface Agent {
   mcpServerIds: string[];
   builtin?: boolean;
   roleKey?: string | null;
+  /** 来源：builtin=系统内置总控；user=用户创建；dynamic=主控在任务/对话中按需生成。 */
+  origin?: 'builtin' | 'user' | 'dynamic';
+  /** 动态 Agent 的归属任务 id 或 `session:<会话 id>`。 */
+  sourceTaskId?: string | null;
   createdAt: number;
   updatedAt: number;
   sessionCount?: number;

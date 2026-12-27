@@ -29,8 +29,15 @@ function agentView(store: WebStore, a: Agent): Agent {
   return { ...a, sessionCount, referenced: sessionCount > 0 || boardRef || a.builtin };
 }
 
-export function listAgents(store: WebStore): Agent[] {
-  return store.listAgentRows().map((a) => agentView(store, a));
+/**
+ * 列出 Agent。约定式设计里，主控在任务/对话中动态生成的专家（origin='dynamic'）默认不出现，
+ * 避免把它们和用户自己创建的长期 Agent 混在一起；需要查看时传 `{ includeDynamic: true }`。
+ */
+export function listAgents(store: WebStore, opts: { includeDynamic?: boolean } = {}): Agent[] {
+  return store
+    .listAgentRows()
+    .filter((a) => opts.includeDynamic || a.origin !== 'dynamic')
+    .map((a) => agentView(store, a));
 }
 
 export function getAgent(store: WebStore, id: string): Agent {
@@ -119,6 +126,8 @@ export function buildAgentRow(store: WebStore, body: any, existing?: Agent): Age
     mcpServerIds,
     builtin: existing?.builtin ?? false,
     roleKey: existing?.roleKey ?? null,
+    origin: existing?.origin ?? 'user',
+    sourceTaskId: existing?.sourceTaskId ?? null,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
@@ -134,6 +143,9 @@ export function createAgent(store: WebStore, body: any): Agent {
 export function updateAgent(store: WebStore, id: string, body: any): Agent {
   const existing = store.getAgentRow(id);
   if (!existing) throw new NotFoundError('Agent 不存在');
+  if (existing.origin === 'dynamic') {
+    throw new ConflictError('动态生成的专家由总控按任务自动维护，不支持手动编辑；如不满意可在任务里要求重新规划，或新建一个长期使用的 Agent。');
+  }
   // 只更新传入字段：buildAgentRow 已按 body 缺省回退到 existing
   const row = buildAgentRow(store, body ?? {}, existing);
   store.updateAgent(row);
@@ -143,8 +155,8 @@ export function updateAgent(store: WebStore, id: string, body: any): Agent {
 export function deleteAgent(store: WebStore, id: string): { ok: true } {
   const existing = store.getAgentRow(id);
   if (!existing) throw new NotFoundError('Agent 不存在');
-  if (existing.builtin) {
-    throw new ConflictError('系统内置角色不能删除；可以停用、编辑，或使用「重置为默认」恢复人设。');
+  if (existing.builtin && existing.id === 'builtin-assistant') {
+    throw new ConflictError('总控助手是系统内置的默认 Agent，不能删除；可以编辑，或使用「重置为默认」恢复约定式人设。');
   }
   const count = store.countSessionsByAgent(id);
   if (count > 0) {

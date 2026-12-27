@@ -498,7 +498,9 @@ export const api = {
     request<CleanupResult>('POST', `/worktrees/${enc(id)}/cleanup`, body),
 
   // ---------- Agent ----------
-  listAgents: () => request<{ agents: Agent[] }>('GET', '/agents'),
+  /** 默认只返回长期 Agent（总控 + 用户自建）；includeDynamic 时一并返回总控在任务/对话里按需生成的专家。 */
+  listAgents: (includeDynamic = false) =>
+    request<{ agents: Agent[] }>('GET', includeDynamic ? '/agents?includeDynamic=1' : '/agents'),
   listAgentTemplates: () => request<{ templates: AgentRoleTemplate[] }>('GET', '/agent-templates'),
   createAgent: (body: AgentPayload) => request<{ agent: Agent }>('POST', '/agents', body),
   updateAgent: (id: string, body: AgentPayload) => request<{ agent: Agent }>('PUT', `/agents/${enc(id)}`, body),

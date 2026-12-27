@@ -117,7 +117,9 @@ export function App() {
             <AppShell routeName={route.name}>
               <Suspense fallback={<PageFallback />}>
                 {route.name === 'chat' && <ChatPage sessionId={route.id} />}
+                {/* 主导航「任务」指向 #/tasks（任务总览）；看板路由 #/board 与任务详情 #/tasks/:id 保持可达。 */}
                 {route.name === 'board' && <BoardPage />}
+                {route.name === 'tasks' && !route.id && <BoardPage />}
                 {route.name === 'inbox' && <InboxPage />}
                 {route.name === 'tasks' && route.id && <TaskPage taskId={route.id} />}
                 {route.name === 'night' && <NightShiftPage />}

@@ -14,6 +14,7 @@ import {
   UpdateError,
   assetNameForTarget,
   compareSemver,
+  downloadedBytesForAsset,
   downloadUpdateAsset,
   expectedAssetUrl,
   fetchReleases,
@@ -76,7 +77,7 @@ interface Failure {
 }
 
 const SAFE_ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,180}$/;
-const DOWNLOAD_FILE_PATTERN = /^StarUp-[A-Za-z0-9._-]+\.(?:exe|dmg|zip)(?:\.part)?$/;
+const DOWNLOAD_FILE_PATTERN = /^StarUp-[A-Za-z0-9._-]+\.(?:exe|dmg|zip)(?:\.part(?:\.json(?:\.tmp)?)?)?$/;
 
 function statFileSize(filePath: string): number {
   try {
@@ -288,7 +289,7 @@ export class UpdateManager {
     const finalPath = this.filePathFor(record.asset.name);
     const partPath = `${finalPath}.part`;
     const finalSize = statFileSize(finalPath);
-    const partSize = statFileSize(partPath);
+    const partSize = downloadedBytesForAsset(finalPath, record.asset.size);
     if (finalSize === record.asset.size) {
       this.pending = record;
       const mode = this.computeInstallMode(record.asset);
@@ -336,6 +337,8 @@ export class UpdateManager {
       if (this.pending) {
         keep.add(this.pending.asset.name);
         keep.add(`${this.pending.asset.name}.part`);
+        keep.add(`${this.pending.asset.name}.part.json`);
+        keep.add(`${this.pending.asset.name}.part.json.tmp`);
       }
       const entries = fs.readdirSync(this.updateDir, { withFileTypes: true });
       for (const entry of entries) {
@@ -497,7 +500,7 @@ export class UpdateManager {
         return this.getState();
       }
 
-      const partSize = Math.min(statFileSize(partPath), asset.size);
+      const partSize = downloadedBytesForAsset(finalPath, asset.size);
       const hasPartial = partSize > 0 && partSize < asset.size;
       this.state = {
         ...this.baseState(),
@@ -521,7 +524,7 @@ export class UpdateManager {
         // 保留当前待更新包信息，让失败重试后仍可继续下载/安装。
         const record = this.pending;
         const finalSize = statFileSize(this.filePathFor(record.asset.name));
-        const partSize = statFileSize(`${this.filePathFor(record.asset.name)}.part`);
+        const partSize = downloadedBytesForAsset(this.filePathFor(record.asset.name), record.asset.size);
         const mode = this.computeInstallMode(record.asset);
         if (finalSize === record.asset.size && failure.code !== 'asset' && failure.code !== 'integrity') {
           this.state = {
@@ -609,7 +612,7 @@ export class UpdateManager {
       this.emit();
       return this.getState();
     }
-    const existingPart = Math.min(statFileSize(partPath), asset.size);
+    const existingPart = downloadedBytesForAsset(destPath, asset.size);
     const controller = new AbortController();
     this.downloadAbort = controller;
     this.state = {
@@ -721,7 +724,7 @@ export class UpdateManager {
       return this.getState();
     } catch (err) {
       const failure = this.normalizeError(err);
-      const partSize = Math.min(statFileSize(partPath), asset.size);
+      const partSize = downloadedBytesForAsset(destPath, asset.size);
       if (failure.code === 'aborted' || controller.signal.aborted) {
         this.state = {
           ...this.state,

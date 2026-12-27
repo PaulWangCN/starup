@@ -52,6 +52,7 @@ import {
   Textarea,
   type BadgeVariant,
 } from '../components/ui';
+import { AutomationHeader } from '../components/automation/AutomationHeader';
 import { useToast } from '../components/ToastProvider';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
@@ -1343,42 +1344,31 @@ export function SchedulesPage() {
   }
 
   return (
-    <div className="page sched-page">
+    <div className="page sched-page automation-page">
       <div className="sched-inner">
-        <header className="sched-hero">
-          <div className="sched-hero-decor" aria-hidden="true">
-            <span className="sched-orbit sched-orbit-1" />
-            <span className="sched-orbit sched-orbit-2" />
-            <span className="sched-orbit sched-orbit-3" />
-            <span className="sched-orbit-dot sched-orbit-dot-1" />
-            <span className="sched-orbit-dot sched-orbit-dot-2" />
-          </div>
-          <div className="sched-hero-main">
-            <div className="sched-hero-copy">
-              <div className="sched-eyebrow">
-                <Sparkles size={13} aria-hidden="true" />
-                自动化 · 让 Agent 按你的节奏工作
-              </div>
-              <h1 className="sched-title">定时任务</h1>
-              <p className="sched-desc">
-                到点自动开工：发起对话做巡检汇报，或把需求送进看板走完「计划 → 执行 → 验收」。连续失败 {autoPauseAfter} 次会自动暂停，避免空转。
-              </p>
-              <div className="sched-hero-actions">
-                <Button
-                  variant="ghost"
-                  icon={<RefreshCw size={15} aria-hidden="true" />}
-                  loading={refreshing}
-                  onClick={() => void refresh()}
-                  aria-label="刷新定时任务列表"
-                >
-                  刷新
-                </Button>
-                <Button variant="primary" icon={<Plus size={16} aria-hidden="true" />} onClick={openCreate}>
-                  新建定时任务
-                </Button>
-              </div>
-            </div>
-
+        <AutomationHeader
+          active="schedules"
+          title="定时任务"
+          description={
+            <>到点自动开工：发起对话做巡检汇报，或把需求送进看板走完「计划 → 执行 → 验收」。连续失败 {autoPauseAfter} 次会自动暂停，避免空转。</>
+          }
+          actions={
+            <>
+              <Button
+                variant="ghost"
+                icon={<RefreshCw size={15} aria-hidden="true" />}
+                loading={refreshing}
+                onClick={() => void refresh()}
+                aria-label="刷新定时任务列表"
+              >
+                刷新
+              </Button>
+              <Button variant="primary" icon={<Plus size={16} aria-hidden="true" />} onClick={openCreate}>
+                新建定时任务
+              </Button>
+            </>
+          }
+          aside={
             <div className="sched-stats" role="group" aria-label="定时任务概览">
               <div className="sched-stat is-accent">
                 <span className="sched-stat-icon">
@@ -1423,8 +1413,8 @@ export function SchedulesPage() {
                 </div>
               </div>
             </div>
-          </div>
-        </header>
+          }
+        />
 
         <div className="sched-layout">
           <section className="sched-list" aria-label="定时任务列表">

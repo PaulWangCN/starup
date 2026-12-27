@@ -169,7 +169,7 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
                 未配置可用模型。
                 {onGoModels && (
                   <button type="button" className="link-btn" onClick={onGoModels}>
-                    前往模型页
+                    前往模型设置
                   </button>
                 )}
               </span>

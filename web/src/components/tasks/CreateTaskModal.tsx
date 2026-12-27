@@ -174,7 +174,7 @@ export function CreateTaskModal({
               rows={5}
               value={description}
               data-autofocus
-              placeholder="例如：模型页的模型卡片加一个「测试连接」按钮，能显示耗时和失败原因；不要改动已有配置。"
+              placeholder="例如：为模型设置页的模型卡片加一个「测试连接」按钮，能显示耗时和失败原因；不要改动已有配置。"
               onChange={(e) => {
                 setDescription(e.target.value);
                 if (errors.description) setErrors((prev) => ({ ...prev, description: undefined }));
@@ -236,10 +236,10 @@ export function CreateTaskModal({
             <div className="callout callout-warn">
               <Info size={14} aria-hidden="true" />
               <div>
-                还没有启用中的 Agent，无法创建任务。
+                还没有可用的 Agent，无法创建任务。请到「设置 → 高级能力 → Agent」查看或新建一个长期 Agent。
                 <div style={{ marginTop: 8 }}>
                   <Button variant="secondary" size="sm" onClick={() => { onClose(); onGoAgents(); }}>
-                    去创建 Agent
+                    前往 Agent 设置
                   </Button>
                 </div>
               </div>

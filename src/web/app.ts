@@ -1734,7 +1734,8 @@ export function createWebApp(
 
   // ------------------------------------------------------------ Agent
   app.get('/api/agents', (req: any, res: any) => {
-    res.json({ agents: listAgents(store) });
+    const includeDynamic = req.query?.includeDynamic === '1' || req.query?.includeDynamic === 'true';
+    res.json({ agents: listAgents(store, { includeDynamic }) });
   });
 
   app.post(

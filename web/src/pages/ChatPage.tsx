@@ -33,6 +33,7 @@ import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
 import { relativeTime } from '../lib/format';
 import { DESKTOP_NEW_CHAT_EVENT, consumePendingNewChat, isDesktop } from '../lib/desktop';
+import { isAssistantAgent } from '../lib/sessionDefaults';
 import { navigate } from '../router';
 
 interface SessionGroup {
@@ -444,18 +445,19 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
 
   const quickCreateInWorkspace = async (g: SessionGroup) => {
     if (quickCreatingWs) return;
-    let agent = agents.find((a) => a.enabled);
+    // 约定式默认：由总控助手处理，直接新建对话时不要求用户先选 Agent
+    let agent = agents.find((a) => a.enabled && isAssistantAgent(a)) ?? agents.find((a) => a.enabled);
     if (!agent) {
       try {
         const res = await api.listAgents();
         setAgents(res.agents);
-        agent = res.agents.find((a) => a.enabled);
+        agent = res.agents.find((a) => a.enabled && isAssistantAgent(a)) ?? res.agents.find((a) => a.enabled);
       } catch {
         /* 下方统一提示 */
       }
     }
     if (!agent) {
-      toast.error('还没有启用中的 Agent，请先到 Agent 页创建或启用一个角色');
+      toast.error('还没有可用的 Agent，请到「设置 → 高级能力 → Agent」查看或新建一个长期 Agent');
       return;
     }
     setQuickCreatingWs(g.workspaceId);
@@ -902,15 +904,15 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               </span>
               <h2>开始一段新对话</h2>
               <p>
-                  从左侧选择一个会话继续，或新建对话。发送消息即驱动 Agent 在选定工作区中自主执行，
-                  敏感动作按自主权策略先问你；需要任务化跟踪时，到看板创建任务。
+                   从左侧选择一个会话继续，或新建对话。发送消息即由总控助手在选定工作区中自主执行，
+                   需要时自动生成专家，敏感动作先问你；需要任务化跟踪时，到任务页创建任务。
               </p>
               <div className="chat-empty-actions">
                 <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
                   新建对话
                 </Button>
-                <Button variant="secondary" icon={<SquareKanban size={15} />} onClick={() => navigate('/board')}>
-                  打开看板
+                <Button variant="secondary" icon={<SquareKanban size={15} />} onClick={() => navigate('/tasks')}>
+                  打开任务
                 </Button>
               </div>
               <div className="chat-empty-tips">

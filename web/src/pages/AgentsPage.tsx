@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import '../styles/agents.css';
 import {
+  BadgeCheck,
   Bot,
+  Clock3,
   Cpu,
+  Info,
+  Lock,
+  MessageSquare,
   Pencil,
   Plug,
   Plus,
@@ -11,20 +15,38 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  SquareKanban,
   Trash2,
-  Users,
+  Wrench,
 } from 'lucide-react';
+import type { Agent, McpServer, ProvidersResponse, Session, Skill } from '../types';
 import { api, errMsg, type AgentPayload } from '../api';
-import type { Agent, McpServer, Skill } from '../types';
-import { useProviders } from '../hooks/useProviders';
-import { useInvalidate } from '../lib/events';
-import { relativeTime } from '../lib/format';
 import { navigate } from '../router';
+import { cx } from '../lib/cx';
+import { useInvalidate } from '../lib/events';
+import { useProviders } from '../hooks/useProviders';
 import { useToast } from '../components/ToastProvider';
 import { AgentTile } from '../components/AgentTile';
 import { AgentDrawer } from '../components/agents/AgentDrawer';
-import { Badge, Button, ConfirmDialog, EmptyState, ErrorBanner, IconButton, Spinner } from '../components/ui';
-import { cx } from '../lib/cx';
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  ErrorBanner,
+  IconButton,
+} from '../components/ui';
+import '../styles/agents.css';
+
+/** 总控助手：与后端内置保护一致（不可停用、不可删除，可编辑 / 重置）。 */
+function isAssistantAgent(agent: Agent): boolean {
+  return agent.id === 'builtin-assistant' || (!!agent.builtin && agent.roleKey === 'assistant');
+}
+
+function shortId(raw: string): string {
+  const id = raw.replace(/^session:/, '').replace(/^task-/, '');
+  return (id || raw).slice(0, 8);
+}
 
 function toPayload(agent: Agent, overrides: Partial<AgentPayload> = {}): AgentPayload {
   return {
@@ -33,196 +55,259 @@ function toPayload(agent: Agent, overrides: Partial<AgentPayload> = {}): AgentPa
     icon: agent.icon,
     color: agent.color,
     systemPrompt: agent.systemPrompt,
-    modelConfigId: agent.modelConfigId ?? null,
-    modelId: agent.modelId ?? null,
+    modelConfigId: agent.modelConfigId,
+    modelId: agent.modelId,
     enabled: agent.enabled,
-    skillIds: agent.skillIds ?? [],
-    mcpServerIds: agent.mcpServerIds ?? [],
+    skillIds: agent.skillIds,
+    mcpServerIds: agent.mcpServerIds,
     ...overrides,
   };
+}
+
+function summarize(text: string, max = 280): string {
+  const t = text.replace(/\s+/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max)}…` : t;
+}
+
+function formatDate(ts: number): string {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  const now = new Date();
+  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日`;
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function modelText(agent: Agent, providers: ProvidersResponse | null): string {
+  if (!agent.modelConfigId || !agent.modelId) return '继承全局默认';
+  const cfg = providers?.providers.find((p) => p.id === agent.modelConfigId);
+  return cfg ? `${cfg.name} · ${agent.modelId}` : agent.modelId;
+}
+
+interface DynamicGroup {
+  /** 原始 sourceTaskId（任务 id 或 session:<会话 id>） */
+  key: string;
+  kind: 'task' | 'session' | 'other';
+  label: string;
+  fullLabel: string;
+  experts: Agent[];
+  latest: number;
 }
 
 export function AgentsPage() {
   const toast = useToast();
   const providers = useProviders();
-
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [tasks, setTasks] = useState<Session[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const agentsReq = useRef(0);
+  const tasksReq = useRef(0);
+
   const [skills, setSkills] = useState<Skill[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
-  const [loading, setLoading] = useState(true);
   const [catalogLoading, setCatalogLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<Agent | null>(null);
-  const [togglingId, setTogglingId] = useState<string | null>(null);
-
-  const [deleting, setDeleting] = useState<Agent | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Agent | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const [roleFilter, setRoleFilter] = useState<'all' | 'builtin' | 'custom'>('all');
+  const [togglingId, setTogglingId] = useState<string | null>(null);
 
-  const agentsReqRef = useRef(0);
-  const catalogReqRef = useRef(0);
-
-  const loadAgents = useCallback(async (silent: boolean) => {
-    const reqId = ++agentsReqRef.current;
-    if (!silent) setLoading(true);
+  const loadAgents = useCallback(async () => {
+    const req = ++agentsReq.current;
     try {
-      const res = await api.listAgents();
-      if (reqId !== agentsReqRef.current) return;
+      // 一次性拿到长期 Agent 与总控按任务/对话动态生成的专家；两者在页面上分区展示。
+      const res = await api.listAgents(true);
+      if (req !== agentsReq.current) return;
       setAgents(res.agents);
       setError(null);
     } catch (e) {
-      if (reqId !== agentsReqRef.current) return;
-      setError(errMsg(e, '加载 Agent 列表失败'));
+      if (req !== agentsReq.current) return;
+      setError(errMsg(e, '加载 Agent 失败'));
     } finally {
-      if (reqId === agentsReqRef.current) setLoading(false);
+      if (req === agentsReq.current) setLoading(false);
+    }
+  }, []);
+
+  // 来源标题是锦上添花：拿不到时退回截断 id，不阻断 Agent 列表。
+  const loadTasks = useCallback(async () => {
+    const req = ++tasksReq.current;
+    try {
+      const res = await api.listTasks();
+      if (req !== tasksReq.current) return;
+      setTasks(res.tasks);
+    } catch {
+      /* 来源名称可选 */
     }
   }, []);
 
   const loadCatalog = useCallback(async () => {
-    const reqId = ++catalogReqRef.current;
     setCatalogLoading(true);
-    const [sk, mc] = await Promise.allSettled([api.listSkills(), api.getMcp()]);
-    if (reqId !== catalogReqRef.current) return;
-    if (sk.status === 'fulfilled') setSkills(sk.value.skills);
-    if (mc.status === 'fulfilled') setMcpServers(mc.value.servers);
+    const [skillsRes, mcpRes] = await Promise.allSettled([api.listSkills(), api.getMcp()]);
+    if (skillsRes.status === 'fulfilled') setSkills(skillsRes.value.skills);
+    if (mcpRes.status === 'fulfilled') setMcpServers(mcpRes.value.servers);
     setCatalogLoading(false);
   }, []);
 
   useEffect(() => {
-    void loadAgents(false);
+    void loadAgents();
+    void loadTasks();
     void loadCatalog();
-    return () => {
-      agentsReqRef.current++;
-      catalogReqRef.current++;
-    };
-  }, [loadAgents, loadCatalog]);
+  }, [loadAgents, loadTasks, loadCatalog]);
 
-  useInvalidate(
-    ['agents'],
-    () => {
-      void loadAgents(true);
-    },
-    320,
-  );
-  useInvalidate(
-    ['skills'],
-    () => {
-      void loadCatalog();
-    },
-    320,
-  );
-  useInvalidate(
-    ['mcp'],
-    () => {
-      void loadCatalog();
-    },
-    320,
-  );
-  useInvalidate(
-    ['providers'],
-    () => {
-      providers.reload();
-    },
-    320,
-  );
+  useInvalidate(['agents'], () => {
+    void loadAgents();
+    void loadTasks();
+  });
+  useInvalidate(['tasks'], loadTasks, 600);
+  useInvalidate(['skills', 'mcp'], loadCatalog);
+  useInvalidate(['providers'], () => {
+    void providers.reload();
+  });
 
-  const refreshAll = async () => {
-    if (refreshing) return;
-    setRefreshing(true);
-    await Promise.all([loadAgents(true), loadCatalog(), Promise.resolve(providers.reload())]);
-    setRefreshing(false);
-  };
+  // 长期 Agent：总控助手永远排第一，其余启用优先、最近更新在前，保证列表顺序稳定。
+  const longTerm = useMemo(() => {
+    return agents
+      .filter((a) => a.origin !== 'dynamic')
+      .sort((a, b) => {
+        const aa = isAssistantAgent(a) ? 0 : 1;
+        const bb = isAssistantAgent(b) ? 0 : 1;
+        if (aa !== bb) return aa - bb;
+        if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.name.localeCompare(b.name, 'zh-Hans-CN');
+      });
+  }, [agents]);
 
-  const providerMap = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const p of providers.data?.providers ?? []) m.set(p.id, p.name);
-    return m;
-  }, [providers.data]);
+  const dynamicAgents = useMemo(() => agents.filter((a) => a.origin === 'dynamic'), [agents]);
+
+  const titleByTask = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of tasks) {
+      const title = (t.title || '').trim();
+      if (title) map.set(t.id, title);
+    }
+    return map;
+  }, [tasks]);
+
+  // 按来源分组；组内按生成时间升序（稳定），组间按最近生成时间倒序、同时间按 key 排序。
+  const dynamicGroups = useMemo<DynamicGroup[]>(() => {
+    const groups = new Map<string, DynamicGroup>();
+    const sorted = [...dynamicAgents].sort(
+      (a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id),
+    );
+    for (const expert of sorted) {
+      const raw = expert.sourceTaskId ?? '';
+      const key = raw || '__unknown__';
+      let group = groups.get(key);
+      if (!group) {
+        if (raw.startsWith('session:')) {
+          const sid = raw.slice('session:'.length);
+          const label = `对话 ${shortId(raw)}`;
+          group = {
+            key,
+            kind: 'session',
+            label,
+            fullLabel: `来源对话 ${sid}`,
+            experts: [],
+            latest: 0,
+          };
+        } else if (raw) {
+          const title = titleByTask.get(raw);
+          const label = title ? `任务 · ${title}` : `任务 ${shortId(raw)}`;
+          group = {
+            key,
+            kind: 'task',
+            label,
+            fullLabel: title ? `任务「${title}」· ${raw}` : `来源任务 ${raw}`,
+            experts: [],
+            latest: 0,
+          };
+        } else {
+          group = {
+            key,
+            kind: 'other',
+            label: '未标明来源',
+            fullLabel: '未标明来源的临时专家',
+            experts: [],
+            latest: 0,
+          };
+        }
+        groups.set(key, group);
+      }
+      group.experts.push(expert);
+      group.latest = Math.max(group.latest, expert.updatedAt ?? 0, expert.createdAt ?? 0);
+    }
+    return Array.from(groups.values()).sort(
+      (a, b) => b.latest - a.latest || a.key.localeCompare(b.key),
+    );
+  }, [dynamicAgents, titleByTask]);
 
   const openCreate = () => {
     setEditing(null);
     setDrawerOpen(true);
-    void loadCatalog();
   };
 
   const openEdit = (agent: Agent) => {
     setEditing(agent);
     setDrawerOpen(true);
-    void loadCatalog();
   };
 
   const handleSaved = (saved: Agent, created: boolean) => {
     setAgents((prev) => {
-      if (created) {
-        if (prev.some((a) => a.id === saved.id)) return prev.map((a) => (a.id === saved.id ? saved : a));
-        return [...prev, saved];
-      }
-      return prev.map((a) => (a.id === saved.id ? saved : a));
+      const exists = prev.some((a) => a.id === saved.id);
+      if (exists) return prev.map((a) => (a.id === saved.id ? saved : a));
+      return [...prev, saved];
     });
-    void loadAgents(true);
+    // 新建 / 编辑后拉一次最新列表，确保排序与其他派生字段与后端一致。
+    if (created) void loadAgents();
   };
 
   const toggleAgent = async (agent: Agent) => {
+    if (isAssistantAgent(agent) && agent.enabled) {
+      toast.info('总控助手是默认常驻 Agent，不能停用');
+      return;
+    }
     if (togglingId) return;
     setTogglingId(agent.id);
     try {
       const res = await api.updateAgent(agent.id, toPayload(agent, { enabled: !agent.enabled }));
-      setAgents((prev) => prev.map((a) => (a.id === agent.id ? res.agent : a)));
-      toast.success(res.agent.enabled ? `已启用「${res.agent.name}」` : `已停用「${res.agent.name}」`);
+      setAgents((prev) => prev.map((a) => (a.id === res.agent.id ? res.agent : a)));
+      toast.success(agent.enabled ? `已停用「${agent.name}」` : `已启用「${agent.name}」`);
     } catch (e) {
-      toast.error(errMsg(e, '切换启用状态失败'));
+      toast.error(errMsg(e, agent.enabled ? '停用 Agent 失败' : '启用 Agent 失败'));
     } finally {
       setTogglingId(null);
     }
   };
 
   const requestDelete = (agent: Agent) => {
-    if (agent.builtin) {
-      toast.info(`「${agent.name}」是系统内置角色，不能删除；可停用或使用「重置为默认」恢复人设`);
-      return;
-    }
-    if ((agent.sessionCount ?? 0) > 0) {
-      toast.info(`「${agent.name}」已被 ${agent.sessionCount} 个会话引用，只能停用，无法删除`);
+    if (isAssistantAgent(agent)) {
+      toast.info('总控助手是系统默认 Agent，不能删除；可以编辑或重置为默认人设');
       return;
     }
     setDeleteError(null);
-    setDeleting(agent);
+    setDeleteTarget(agent);
   };
 
   const confirmDelete = async () => {
-    if (!deleting || deleteBusy) return;
+    if (!deleteTarget || deleteBusy) return;
     setDeleteBusy(true);
     setDeleteError(null);
     try {
-      await api.deleteAgent(deleting.id);
-      toast.success(`已删除 Agent「${deleting.name}」`);
-      setAgents((prev) => prev.filter((a) => a.id !== deleting.id));
-      setDeleting(null);
+      await api.deleteAgent(deleteTarget.id);
+      const removed = deleteTarget;
+      setDeleteTarget(null);
+      setAgents((prev) => prev.filter((a) => a.id !== removed.id));
+      toast.success(`已删除「${removed.name}」`);
     } catch (e) {
-      const msg = errMsg(e, '删除 Agent 失败');
-      setDeleteError(msg);
-      toast.error(msg);
+      setDeleteError(errMsg(e, '删除 Agent 失败'));
     } finally {
       setDeleteBusy(false);
     }
   };
 
-  const modelText = (agent: Agent) => {
-    if (!agent.modelConfigId || !agent.modelId) return '继承全局默认';
-    const cfgName = providerMap.get(agent.modelConfigId) ?? agent.modelConfigId;
-    return `${cfgName} · ${agent.modelId}`;
-  };
-
-  const enabledCount = agents.filter((a) => a.enabled).length;
-  const builtinCount = agents.filter((a) => a.builtin).length;
-  const customCount = agents.length - builtinCount;
-  const visibleAgents = agents.filter((a) =>
-    roleFilter === 'all' ? true : roleFilter === 'builtin' ? !!a.builtin : !a.builtin,
-  );
+  const refreshing = loading && agents.length === 0;
 
   return (
     <div className="page agents-page">
@@ -230,260 +315,332 @@ export function AgentsPage() {
         <div className="page-head-main">
           <div className="page-title-row">
             <span className="page-title-icon" aria-hidden="true">
-              <Bot size={20} />
+              <Bot size={17} />
             </span>
             <h1 className="page-title">Agent</h1>
-            {!loading && (
-              <span className="count-chip">
-                共 {agents.length} 个 · 内置 {builtinCount} · 自定义 {customCount} · 已启用 {enabledCount}
+            {!refreshing && (
+              <span className="count-chip" title="长期 Agent 数量（总控 + 用户自建）">
+                长期 {longTerm.length}
               </span>
             )}
           </div>
           <p className="page-desc">
-            内置产品、架构、前端、后端、测试、安全、文档与运维等可编排角色，也可以从模板创建自己的 Agent。每个 Agent 由系统提示词、模型、Skills 与 MCP 服务组合而成；停用后不可用于新会话，已有会话仍可继续。
+            默认只需要总控助手。专家由总控在任务中按需生成、用完自动清理；只有需要长期专用的成员时，才需要新建长期 Agent。
           </p>
         </div>
         <div className="page-head-actions">
           <IconButton
-            label="刷新"
-            icon={refreshing ? <Spinner size={15} /> : <RefreshCw size={15} />}
-            onClick={() => void refreshAll()}
+            label="刷新 Agent 列表"
+            icon={<RefreshCw size={15} />}
+            onClick={() => {
+              void loadAgents();
+              void loadTasks();
+            }}
             disabled={refreshing}
           />
-          <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
-            新建 Agent
+          <Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={openCreate}>
+            新建长期 Agent
           </Button>
         </div>
       </header>
 
-      {error && <ErrorBanner message={error} onRetry={() => void refreshAll()} />}
-
-      {!loading && agents.length > 0 && (
-        <div className="agent-filter-bar">
-          <div className="segmented" role="tablist" aria-label="按来源筛选 Agent">
-            {(
-              [
-                ['all', '全部', agents.length],
-                ['builtin', '内置角色', builtinCount],
-                ['custom', '自定义', customCount],
-              ] as const
-            ).map(([key, label, count]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={roleFilter === key}
-                className={cx('segmented-item', roleFilter === key && 'is-active')}
-                onClick={() => setRoleFilter(key)}
-              >
-                {label}
-                <span className="agent-filter-count">{count}</span>
-              </button>
-            ))}
-          </div>
-          <span className="agent-filter-hint">
-            <ShieldCheck size={13} aria-hidden="true" /> 内置角色不可删除，可编辑、停用或重置为默认人设
-          </span>
+      <div className="agents-convention" role="note">
+        <span className="agents-convention-icon" aria-hidden="true">
+          <Sparkles size={16} />
+        </span>
+        <div className="agents-convention-body">
+          <div className="agents-convention-title">默认由总控助手完成工作，专家按需生成</div>
+          <p className="agents-convention-text">
+            系统不预置多角色团队，也无需逐个配置 Agent。总控会在任务规划或需要独立调研时自动生成专家，任务结束后自动清理；只有需要长期复用的专用成员时，才需要新建长期 Agent。
+          </p>
         </div>
+      </div>
+
+      {error && (
+        <ErrorBanner
+          className="agents-error"
+          message={error}
+          onRetry={() => {
+            void loadAgents();
+            void loadTasks();
+          }}
+        />
       )}
 
-      {loading ? (
-        <div className="agents-grid" aria-busy="true" aria-label="正在加载 Agent">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="agent-card is-skeleton">
-              <div className="agent-card-head">
-                <span className="skeleton skeleton-tile" />
-                <div className="agent-card-head-main">
-                  <span className="skeleton skeleton-line w-40" />
-                  <span className="skeleton skeleton-line w-70" />
+      <section className="agents-section" aria-labelledby="agents-longterm-title">
+        <div className="agents-section-head">
+          <div className="agents-section-head-main">
+            <div className="agents-section-title-row">
+              <h2 className="agents-section-title" id="agents-longterm-title">
+                <ShieldCheck size={15} aria-hidden="true" /> 长期 Agent
+              </h2>
+              {!refreshing && <span className="count-chip">{longTerm.length}</span>}
+              <span className="agents-section-note">总控 + 你创建的专用 Agent</span>
+            </div>
+            <p className="agents-section-desc">
+              总控助手默认常驻，可编辑提示词与模型、或重置为默认人设，但不能停用或删除；用户自建的长期 Agent 可随时启停。
+            </p>
+          </div>
+        </div>
+
+        {refreshing && longTerm.length === 0 ? (
+          <div className="agents-grid" aria-hidden="true">
+            {[0, 1].map((i) => (
+              <div key={i} className="agent-card is-skeleton">
+                <div className="agent-card-head">
+                  <span className="skeleton skeleton-tile" />
+                  <div className="agent-card-head-main">
+                    <span className="skeleton skeleton-line w-40" />
+                    <span className="skeleton skeleton-line w-80" />
+                  </div>
+                </div>
+                <span className="skeleton skeleton-line w-90" />
+                <span className="skeleton skeleton-line w-70" />
+                <div className="agent-card-foot">
+                  <span className="skeleton skeleton-line w-30" />
+                  <span className="skeleton skeleton-line w-25" />
                 </div>
               </div>
-              <span className="skeleton skeleton-line w-90" />
-              <span className="skeleton skeleton-line w-60" />
-              <span className="skeleton skeleton-line w-80" />
-            </div>
-          ))}
-        </div>
-      ) : agents.length === 0 ? (
-        <div className="page-surface">
-          <EmptyState
-            icon={<Bot size={26} />}
-            title="还没有 Agent"
-            description="创建一个 Agent，配置它的提示词、模型与可用工具，然后在对话或任务中使用。"
-            action={
-              <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
-                新建 Agent
-              </Button>
-            }
-          />
-        </div>
-      ) : visibleAgents.length === 0 ? (
-        <div className="page-surface">
-          <EmptyState
-            icon={<Bot size={26} />}
-            title={roleFilter === 'custom' ? '还没有自定义 Agent' : '该分类暂无 Agent'}
-            description={
-              roleFilter === 'custom'
-                ? '点击「新建 Agent」，可以从内置角色模板开始，再按项目需要调整提示词、模型与技能。'
-                : '切换筛选查看其它 Agent。'
-            }
-            action={
-              <Button
-                variant={roleFilter === 'custom' ? 'primary' : 'secondary'}
-                icon={roleFilter === 'custom' ? <Plus size={15} /> : undefined}
-                onClick={() => (roleFilter === 'custom' ? openCreate() : setRoleFilter('all'))}
-              >
-                {roleFilter === 'custom' ? '新建 Agent' : '查看全部'}
-              </Button>
-            }
-          />
-        </div>
-      ) : (
-        <div className="agents-grid">
-          {visibleAgents.map((agent) => {
-            const busy = togglingId === agent.id;
-            const normalSkillsCount = (agent.skillIds ?? []).length;
-            const publicSkillsCount = skills.filter((s) => s.scope === 'public' && s.enabled).length;
-            const skillsCount = normalSkillsCount + publicSkillsCount;
-            const mcpCount = (agent.mcpServerIds ?? []).length;
-            return (
-              <article
-                key={agent.id}
-                className={cx('agent-card', !agent.enabled && 'is-disabled')}
-                aria-label={`Agent ${agent.name}`}
-              >
-                <div className="agent-card-head">
-                  <AgentTile icon={agent.icon} color={agent.color} size="lg" dim={!agent.enabled} />
-                  <div className="agent-card-head-main">
-                    <div className="agent-card-title-row">
-                      <h2 className="agent-card-name">{agent.name}</h2>
-                      {agent.builtin && (
-                        <Badge variant="accent" icon={<ShieldCheck size={11} />} title={`内置角色模板：${agent.roleKey ?? 'builtin'}`}>
-                          内置
-                        </Badge>
-                      )}
-                      <Badge variant={agent.enabled ? 'success' : 'neutral'} dot>
-                        {agent.enabled ? '已启用' : '已停用'}
-                      </Badge>
-                    </div>
-                    <p className={cx('agent-card-desc', !agent.description && 'is-empty')}>
-                      {agent.description || '未填写描述'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="agent-card-prompt" title={agent.systemPrompt || undefined}>
-                  {agent.systemPrompt ? (
-                    agent.systemPrompt.replace(/\s+/g, ' ').trim()
-                  ) : (
-                    <span className="agent-card-muted">未设置系统提示词，使用默认助手行为</span>
+            ))}
+          </div>
+        ) : longTerm.length === 0 ? (
+          !loading && (
+            <EmptyState
+              compact
+              icon={<Bot size={20} />}
+              title="还没有长期 Agent"
+              description="刷新列表，或新建一个需要长期复用的专用 Agent。"
+              action={
+                <Button variant="secondary" size="sm" icon={<Plus size={14} />} onClick={openCreate}>
+                  新建长期 Agent
+                </Button>
+              }
+            />
+          )
+        ) : (
+          <div className="agents-grid">
+            {longTerm.map((agent) => {
+              const assistant = isAssistantAgent(agent);
+              const model = modelText(agent, providers.data);
+              return (
+                <article
+                  key={agent.id}
+                  className={cx(
+                    'agent-card',
+                    !agent.enabled && 'is-disabled',
+                    assistant && 'is-assistant',
                   )}
-                </div>
-
-                <dl className="agent-card-meta">
-                  <div className="agent-meta-row">
-                    <dt>
-                      <Cpu size={13} aria-hidden="true" /> 模型
-                    </dt>
-                    <dd className={cx('mono', !agent.modelId && 'is-muted')}>{modelText(agent)}</dd>
+                  aria-label={`${agent.name}${assistant ? '（总控助手）' : ''}`}
+                >
+                  <div className="agent-card-head">
+                    <AgentTile icon={agent.icon} color={agent.color} size="lg" dim={!agent.enabled} />
+                    <div className="agent-card-head-main">
+                      <div className="agent-card-title-row">
+                        <h3 className="agent-card-name">{agent.name}</h3>
+                        {assistant && (
+                          <Badge variant="accent" dot>
+                            总控
+                          </Badge>
+                        )}
+                        {assistant && (
+                          <Badge variant="outline" icon={<BadgeCheck size={11} />}>
+                            内置
+                          </Badge>
+                        )}
+                        {!agent.enabled && <Badge variant="neutral">已停用</Badge>}
+                      </div>
+                      <p className={cx('agent-card-desc', !agent.description && 'is-empty')}>
+                        {agent.description ||
+                          (assistant
+                            ? '默认总控助手：理解目标、推进任务，并按需生成专家。'
+                            : '暂无描述')}
+                      </p>
+                    </div>
                   </div>
-                  <div className="agent-meta-row">
-                    <dt>
-                      <Sparkles size={13} aria-hidden="true" /> Skills
-                    </dt>
-                    <dd
-                      title={
-                        publicSkillsCount > 0
-                          ? `私有 ${normalSkillsCount} 个 · 公共 ${publicSkillsCount} 个自动下发`
-                          : undefined
-                      }
-                    >
-                      {skillsCount > 0 ? (
-                        <>
-                          {skillsCount} 个
-                          {publicSkillsCount > 0 && (
-                            <span className="agent-skill-public-note"> · 含公共 {publicSkillsCount}</span>
-                          )}
-                        </>
-                      ) : (
-                        <span className="is-muted">未选择</span>
+
+                  <dl className="agent-card-meta">
+                    <div className="agent-meta-row">
+                      <dt>
+                        <Cpu size={12} aria-hidden="true" /> 模型
+                      </dt>
+                      <dd>
+                        <span title={model}>{model}</span>
+                      </dd>
+                    </div>
+                    <div className="agent-meta-row">
+                      <dt>
+                        <Wrench size={12} aria-hidden="true" /> Skills
+                      </dt>
+                      <dd>
+                        {(agent.skillIds?.length ?? 0) > 0 ? (
+                          `已选 ${agent.skillIds.length} 个`
+                        ) : (
+                          <span className="is-muted">未单独绑定</span>
+                        )}
+                      </dd>
+                    </div>
+                    <div className="agent-meta-row">
+                      <dt>
+                        <Plug size={12} aria-hidden="true" /> MCP
+                      </dt>
+                      <dd>
+                        {(agent.mcpServerIds?.length ?? 0) > 0 ? (
+                          `${agent.mcpServerIds.length} 个服务`
+                        ) : (
+                          <span className="is-muted">未单独绑定</span>
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  <div className="agent-card-foot">
+                    <div className="agent-card-stats">
+                      <span className="agent-stat">
+                        会话引用 <strong>{agent.sessionCount ?? 0}</strong>
+                      </span>
+                      <span className="agent-stat" title={new Date(agent.updatedAt).toLocaleString()}>
+                        <Clock3 size={12} aria-hidden="true" /> 更新 {formatDate(agent.updatedAt)}
+                      </span>
+                    </div>
+                    <div className="agent-card-actions">
+                      <IconButton
+                        label={`编辑 ${agent.name}`}
+                        icon={<Pencil size={14} />}
+                        onClick={() => openEdit(agent)}
+                      />
+                      {(!assistant || !agent.enabled) && (
+                        <IconButton
+                          label={
+                            assistant
+                              ? '启用总控助手'
+                              : agent.enabled
+                                ? `停用 ${agent.name}`
+                                : `启用 ${agent.name}`
+                          }
+                          icon={agent.enabled ? <PowerOff size={14} /> : <Power size={14} />}
+                          loading={togglingId === agent.id}
+                          disabled={togglingId !== null}
+                          onClick={() => void toggleAgent(agent)}
+                        />
                       )}
-                    </dd>
+                      {assistant ? (
+                        <IconButton
+                          label="总控助手是系统默认 Agent，不能删除"
+                          icon={<Trash2 size={14} />}
+                          disabled
+                        />
+                      ) : (
+                        <IconButton
+                          label={`删除 ${agent.name}`}
+                          variant="danger-ghost"
+                          icon={<Trash2 size={14} />}
+                          onClick={() => requestDelete(agent)}
+                        />
+                      )}
+                    </div>
                   </div>
-                  <div className="agent-meta-row">
-                    <dt>
-                      <Plug size={13} aria-hidden="true" /> MCP
-                    </dt>
-                    <dd>{mcpCount > 0 ? `${mcpCount} 个服务` : <span className="is-muted">未选择</span>}</dd>
-                  </div>
-                </dl>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
-                <div className="agent-card-foot">
-                  <div className="agent-card-stats">
-                    <span className="agent-stat" title="引用该 Agent 的会话与任务数">
-                      <Users size={13} aria-hidden="true" />
-                      会话 <strong>{agent.sessionCount ?? 0}</strong>
-                    </span>
-                    <span className="agent-stat is-muted" title={new Date(agent.updatedAt).toLocaleString()}>
-                      更新于 {relativeTime(agent.updatedAt)}
-                    </span>
-                  </div>
-                  <div className="agent-card-actions">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      icon={<Pencil size={13} />}
-                      onClick={() => openEdit(agent)}
-                    >
-                      编辑
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      icon={agent.enabled ? <PowerOff size={13} /> : <Power size={13} />}
-                      loading={busy}
-                      onClick={() => void toggleAgent(agent)}
-                    >
-                      {agent.enabled ? '停用' : '启用'}
-                    </Button>
-                    {agent.builtin ? (
-                      <IconButton
-                        label="内置角色不可删除；可在编辑中停用或重置为默认人设"
-                        icon={<ShieldCheck size={15} />}
-                        variant="ghost"
-                        disabled
-                      />
-                    ) : (
-                      <IconButton
-                        label={
-                          (agent.sessionCount ?? 0) > 0 ? '已被会话引用，只能停用' : `删除 Agent ${agent.name}`
-                        }
-                        icon={<Trash2 size={15} />}
-                        variant="danger-ghost"
-                        onClick={() => requestDelete(agent)}
-                      />
-                    )}
-                  </div>
-                </div>
-              </article>
-            );
-          })}
+      <section className="agents-section" aria-labelledby="agents-dynamic-title">
+        <div className="agents-section-head">
+          <div className="agents-section-head-main">
+            <div className="agents-section-title-row">
+              <h2 className="agents-section-title" id="agents-dynamic-title">
+                <Sparkles size={15} aria-hidden="true" /> 本次任务生成
+              </h2>
+              {!loading && <span className="count-chip">{dynamicAgents.length}</span>}
+              <span className="agents-section-note">只读 · 任务结束后自动清理</span>
+            </div>
+            <p className="agents-section-desc">
+              总控在任务规划或对话里按需生成的临时专家。这里仅用于查看，不需要也不会被要求预先配置或管理。
+            </p>
+          </div>
         </div>
-      )}
 
-      {!loading && agents.length > 0 && (
-        <p className="agents-foot-hint">
-          提示：删除 Agent 前需先解除会话与任务引用；被引用的 Agent 可停用（已有会话与任务记录保持可读）。前往{' '}
-          <button type="button" className="link-btn" onClick={() => navigate('/skills')}>
-            Skills
-          </button>{' '}
-          或{' '}
-          <button type="button" className="link-btn" onClick={() => navigate('/mcp')}>
-            MCP
-          </button>{' '}
-          管理可用的工具来源。
-        </p>
-      )}
+        {dynamicGroups.length === 0 ? (
+          <div className="agents-dynamic-empty">
+            <span className="agents-dynamic-empty-icon" aria-hidden="true">
+              <Sparkles size={16} />
+            </span>
+            <p className="agents-dynamic-empty-text">
+              还没有自动生成的专家。总控会在任务规划或需要独立调研时按需生成，任务结束后自动清理。
+            </p>
+          </div>
+        ) : (
+          <div className="agents-dynamic-groups">
+            {dynamicGroups.map((group) => (
+              <div className="dyn-group" key={group.key}>
+                <div className="dyn-group-head">
+                  <span
+                    className={cx(
+                      'dyn-source-icon',
+                      group.kind === 'session' && 'is-session',
+                      group.kind === 'task' && 'is-task',
+                    )}
+                    aria-hidden="true"
+                  >
+                    {group.kind === 'session' ? (
+                      <MessageSquare size={13} />
+                    ) : group.kind === 'task' ? (
+                      <SquareKanban size={13} />
+                    ) : (
+                      <Sparkles size={13} />
+                    )}
+                  </span>
+                  <h3 className="dyn-group-title" title={group.fullLabel}>
+                    {group.label}
+                  </h3>
+                  <span className="dyn-group-count">{group.experts.length} 位专家</span>
+                </div>
+                <div className="agents-grid agents-grid-dynamic">
+                  {group.experts.map((expert) => (
+                    <article className="agent-card agent-card-dynamic" key={expert.id}>
+                      <div className="agent-card-head">
+                        <AgentTile icon={expert.icon} color={expert.color} size="md" />
+                        <div className="agent-card-head-main">
+                          <div className="agent-card-title-row">
+                            <h4 className="agent-card-name">{expert.name}</h4>
+                            <Badge variant="outline" icon={<Lock size={10} />}>
+                              按需生成 · 只读
+                            </Badge>
+                          </div>
+                          <p className="agent-card-desc">
+                            {expert.description || '总控按任务需要生成的临时专家。'}
+                          </p>
+                        </div>
+                      </div>
+                      {expert.systemPrompt?.trim() && (
+                        <div className="agent-card-prompt-wrap">
+                          <span className="agent-card-prompt-label">职责提示词摘要</span>
+                          <p className="agent-card-prompt">{summarize(expert.systemPrompt)}</p>
+                        </div>
+                      )}
+                      <div className="agent-card-foot agent-card-foot-dynamic">
+                        <span className="dyn-card-source" title={group.fullLabel}>
+                          来源：{group.label}
+                        </span>
+                        <span className="dyn-card-readonly">
+                          <Lock size={11} aria-hidden="true" /> 只读 · 自动清理
+                        </span>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <p className="agents-foot-hint">
+        <Info size={13} aria-hidden="true" /> 动态专家由总控自动维护，任务结束后自动清理，无需手动整理；长期
+        Agent 可在新建会话或任务时选用。
+      </p>
 
       <AgentDrawer
         open={drawerOpen}
@@ -501,18 +658,23 @@ export function AgentsPage() {
       />
 
       <ConfirmDialog
-        open={!!deleting}
-        title={deleting ? `删除 Agent「${deleting.name}」？` : '删除 Agent？'}
-        description="删除后不可恢复。若 Agent 仍被会话或任务引用，后端会拒绝删除（请改为停用）。"
+        open={!!deleteTarget}
+        title={`删除 Agent「${deleteTarget?.name ?? ''}」？`}
+        description={
+          deleteTarget && (deleteTarget.sessionCount ?? 0) > 0
+            ? `该 Agent 被 ${deleteTarget.sessionCount} 个会话引用。删除后这些会话会失去 Agent 关联，可重新指定总控或其他 Agent；此操作不可恢复。`
+            : '删除后不可恢复；已有会话若引用它，将回退到总控助手。'
+        }
         confirmLabel="删除 Agent"
         danger
         loading={deleteBusy}
         error={deleteError}
         onConfirm={() => void confirmDelete()}
         onClose={() => {
-          if (deleteBusy) return;
-          setDeleting(null);
-          setDeleteError(null);
+          if (!deleteBusy) {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }
         }}
       />
     </div>

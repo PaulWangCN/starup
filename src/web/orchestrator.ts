@@ -10,6 +10,17 @@
 import { randomUUID } from 'crypto';
 import { WebStore } from './store';
 import {
+  MAX_TASK_SUBAGENTS,
+  REVIEWER_KEY,
+  dynamicAgentId,
+  getTaskDynamicAgent,
+  isAgentAvailableForTask,
+  isTaskDynamicAgent,
+  materializeTaskReviewer,
+  materializeTaskSubagents,
+  parseTaskSubagents,
+} from './dynamicAgents';
+import {
   Agent,
   ArtifactType,
   BadRequestError,
@@ -185,9 +196,14 @@ export class WorkflowOrchestrator {
     const workflowSummary = summarizeWorkflowFromPhase({ plan, steps, phase });
     // 当前是否有步骤/主会话正因供应商限流自动等待：读账本里未收口的等待行。
     const openLimitWait = running ? this.store.getOpenRateLimitWaitsForTask(taskId)[0] : undefined;
-    const agents = (board?.agentIds ?? [])
+    // 工作流视图的 Agent 目录 = 看板长期成员 + 本任务按需生成的动态专家（前端据此显示步骤负责人姓名/颜色）。
+    const boardAgents = (board?.agentIds ?? [])
       .map((id) => this.store.getAgentRow(id))
       .filter((a): a is Agent => !!a);
+    const dynamicAgents = this.store
+      .listAgentRows()
+      .filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId && !boardAgents.some((b) => b.id === a.id));
+    const agents = [...boardAgents, ...dynamicAgents];
     const runs = this.store.listTaskRuns(taskId);
     // 步骤级用量：步骤会话与其只读子代理会话都挂同一个 planStepId，按会话归属汇总每步费用。
     const sessionStep = new Map<string, string>();
@@ -833,15 +849,16 @@ export class WorkflowOrchestrator {
       }
       stepsChanged = true;
       const t = now();
+      const coordinator = this.resolveBoardCoordinator(board);
       nextSteps = body.steps.map((raw: any, i: number) => {
         if (!raw || typeof raw !== 'object') throw new BadRequestError(`第 ${i + 1} 步格式不正确`);
         const title = cleanText(raw.title, 120);
         if (!title) throw new BadRequestError(`第 ${i + 1} 步缺少标题`);
         const description = cleanText(raw.description, 1000);
         const instruction = cleanText(raw.instruction, 4000) || description || title;
-        const agentId = cleanText(raw.agentId, 80) || board.coordinatorAgentId || board.agentIds[0] || '';
-        if (!board.agentIds.includes(agentId)) {
-          throw new BadRequestError(`第 ${i + 1} 步的 Agent 不在看板「${board.name}」的可用列表中`);
+        const agentId = cleanText(raw.agentId, 80) || coordinator?.id || '';
+        if (!agentId || !isAgentAvailableForTask(this.store, board, taskId, agentId)) {
+          throw new BadRequestError(`第 ${i + 1} 步的 Agent 不在看板「${board.name}」的可用列表中，也不是本任务动态生成的专家`);
         }
         const agent = this.store.getAgentRow(agentId);
         if (!agent || !agent.enabled) throw new BadRequestError(`第 ${i + 1} 步的 Agent 不存在或已停用`);
@@ -1238,8 +1255,8 @@ export class WorkflowOrchestrator {
       rt.paused = true;
       return;
     }
-    const coordinator = board.coordinatorAgentId ? this.store.getAgentRow(board.coordinatorAgentId) : null;
-    if (!coordinator || !coordinator.enabled) {
+    const coordinator = this.resolveBoardCoordinator(board);
+    if (!coordinator) {
       this.pauseTask(rt, 'runtime_error', '看板的总控助手不存在或已停用，无法生成计划');
       return;
     }
@@ -1371,6 +1388,20 @@ export class WorkflowOrchestrator {
       return { success: false, error: `步骤数 ${rawSteps.length} 超过看板最大步骤数 ${board.maxSteps}` };
     }
 
+    const parsedSubagents = parseTaskSubagents(args.subagents, args.reviewer);
+    if (parsedSubagents.errors.length > 0) {
+      return { success: false, error: `内联专家定义有误：${parsedSubagents.errors.join('；')}` };
+    }
+    const coordinator = this.resolveBoardCoordinator(board);
+    if (!coordinator) {
+      return { success: false, error: '看板的总控助手不存在或已停用，无法确定步骤执行者' };
+    }
+    const subagentIds = new Map<string, string>(
+      parsedSubagents.subagents.map((d) => [d.key, dynamicAgentId('task', ctx.taskId, d.key)])
+    );
+    const reviewerId = parsedSubagents.reviewer ? dynamicAgentId('task', ctx.taskId, REVIEWER_KEY) : null;
+    const dynamicIds = new Set<string>([...subagentIds.values(), ...(reviewerId ? [reviewerId] : [])]);
+
     const parsed: Array<{
       title: string;
       description: string;
@@ -1387,15 +1418,41 @@ export class WorkflowOrchestrator {
       const title = cleanText(s.title, 120);
       const instruction = cleanText(s.instruction, 4000);
       const description = cleanText(s.description, 1000);
-      const agentId = cleanText(s.agentId, 80);
       if (!title) return { success: false, error: `第 ${i + 1} 步缺少 title` };
       if (!instruction) return { success: false, error: `第 ${i + 1} 步缺少 instruction` };
-      if (!agentId) return { success: false, error: `第 ${i + 1} 步缺少 agentId` };
-      if (!board.agentIds.includes(agentId)) {
-        return { success: false, error: `第 ${i + 1} 步的 Agent「${agentId}」不在看板「${board.name}」的可用 Agent 列表中` };
+      // 约定优先：agentKey 引用内联专家（"main" 表示总控自己）；否则可用 agentId 指定长期 Agent；都不写则默认总控执行。
+      const rawKey = cleanText(s.agentKey, 60).toLowerCase();
+      const rawAgentId = cleanText(s.agentId, 80);
+      let agentId: string;
+      if (rawKey) {
+        if (rawKey === 'main' || rawKey === 'coordinator' || rawKey === 'assistant' || rawKey === 'self') {
+          agentId = coordinator.id;
+        } else if (subagentIds.has(rawKey)) {
+          agentId = subagentIds.get(rawKey)!;
+        } else {
+          return {
+            success: false,
+            error: `第 ${i + 1} 步的 agentKey「${rawKey}」未在 subagents 中定义；由总控自己执行请写 "main"`,
+          };
+        }
+      } else if (rawAgentId) {
+        agentId = rawAgentId;
+      } else {
+        agentId = coordinator.id;
       }
-      const agent = this.store.getAgentRow(agentId);
-      if (!agent || !agent.enabled) return { success: false, error: `第 ${i + 1} 步的 Agent「${agentId}」不存在或已停用` };
+      if (!dynamicIds.has(agentId)) {
+        const allowedInBoard = board.agentIds.includes(agentId) || agentId === coordinator.id;
+        if (!allowedInBoard) {
+          return {
+            success: false,
+            error: `第 ${i + 1} 步的 Agent「${agentId}」不在看板「${board.name}」的可用 Agent 列表中；请改用 "main"、subagents 里定义的 key，或看板/用户自建的 Agent ID`,
+          };
+        }
+        const agent = this.store.getAgentRow(agentId);
+        if (!agent || !agent.enabled) {
+          return { success: false, error: `第 ${i + 1} 步的 Agent「${agentId}」不存在或已停用` };
+        }
+      }
       const rawDeps = Array.isArray(s.dependsOn) ? s.dependsOn : [];
       const dependsIdx: number[] = [];
       for (const dep of rawDeps) {
@@ -1435,6 +1492,10 @@ export class WorkflowOrchestrator {
     for (let i = 0; i < parsed.length; i++) {
       if (!visit(i)) return { success: false, error: '步骤依赖存在循环，请调整 dependsOn 后重新提交' };
     }
+
+    // 校验全部通过后再物化本任务的内联专家，避免无效计划留下残留 Agent。
+    materializeTaskSubagents(this.store, ctx.taskId, parsedSubagents.subagents);
+    if (parsedSubagents.reviewer) materializeTaskReviewer(this.store, ctx.taskId, parsedSubagents.reviewer);
 
     const t = now();
     const previous = this.store.getTaskPlan(ctx.taskId);
@@ -1627,8 +1688,8 @@ export class WorkflowOrchestrator {
         ? `步骤指定的 Agent「${step.agentId}」不存在`
         : !agent.enabled
         ? `步骤指定的 Agent「${agent.name}」已停用`
-        : !board.agentIds.includes(agent.id)
-        ? `步骤指定的 Agent「${agent.name}」不在看板「${board.name}」中`
+        : !isAgentAvailableForTask(this.store, board, taskId, agent.id)
+        ? `步骤指定的 Agent「${agent.name}」不在看板「${board.name}」中，也不是本任务动态生成的专家`
         : '';
       if (agentIssue) {
         this.store.updatePlanStep(stepId, { status: 'failed', error: agentIssue, finishedAt: now() });
@@ -1829,11 +1890,10 @@ export class WorkflowOrchestrator {
     stage: BoardStage
   ): Promise<ReviewDecision | null> {
     const taskId = row.id;
-    const reviewerId = stage.agentId ?? board.coordinatorAgentId;
-    const reviewer = reviewerId ? this.store.getAgentRow(reviewerId) : null;
-    if (!reviewer || !reviewer.enabled) {
+    const reviewer = this.resolveReviewerForTask(board, taskId, stage);
+    if (!reviewer) {
       this.ensurePlan(taskId, 'review');
-      this.pauseTask(rt, 'runtime_error', `阶段「${stage.name}」的验收 Agent 不存在或已停用`);
+      this.pauseTask(rt, 'runtime_error', `阶段「${stage.name}」没有可用的验收 Agent（阶段指定、内联评审专家与总控均不可用）`);
       return null;
     }
     if (this.store.countTaskRuns(taskId) >= board.maxRuns) {
@@ -2008,6 +2068,36 @@ export class WorkflowOrchestrator {
 
   private boardOf(row: SessionRow): Board | null {
     return row.boardId ? this.store.getBoardRow(row.boardId) : null;
+  }
+
+  /**
+   * 约定优先：看板未显式指定总控时使用系统总控助手；指定了但不可用则返回 null（由调用方暂停并提示）。
+   */
+  private resolveBoardCoordinator(board: Board | null | undefined): Agent | null {
+    if (!board) return null;
+    const candidates: string[] = board.coordinatorAgentId
+      ? [board.coordinatorAgentId]
+      : ['builtin-assistant', ...board.agentIds];
+    for (const id of candidates) {
+      const a = this.store.getAgentRow(id);
+      if (a && a.enabled) return a;
+    }
+    return null;
+  }
+
+  /**
+   * 验收者约定：阶段显式指定且可用 > 规划时内联的评审专家 > 看板/系统总控自审。
+   */
+  private resolveReviewerForTask(board: Board, taskId: string, stage: BoardStage): Agent | null {
+    if (stage.agentId) {
+      const explicit = this.store.getAgentRow(stage.agentId);
+      if (explicit && explicit.enabled && (board.agentIds.includes(explicit.id) || isTaskDynamicAgent(explicit, taskId))) {
+        return explicit;
+      }
+    }
+    const dynReviewer = getTaskDynamicAgent(this.store, taskId, REVIEWER_KEY);
+    if (dynReviewer && dynReviewer.enabled) return dynReviewer;
+    return this.resolveBoardCoordinator(board);
   }
 
   /** 记录自动回执事件（verified / failed / inconclusive 都留痕）。 */
@@ -2548,8 +2638,15 @@ export class WorkflowOrchestrator {
       `当前阶段：${stage.name}（${stage.description}）`,
       `任务工作目录：${row.cwd}`,
       history.length ? `任务对话记录（最近 ${history.length} 条）：\n${history.join('\n---\n')}` : '任务对话记录：（暂无）',
-      `看板可用 Agent（步骤只能分配给下列已启用 Agent）：\n${agents.join('\n')}`,
-      `规划要求：\n1. 先使用只读工具了解仓库结构与现状，不要凭空假设文件存在。\n2. 生成 1~${board.maxSteps} 个可执行步骤；每个步骤写明目标、具体执行说明与验收标准，并明确安排给合适的 Agent。\n3. 有先后依赖的步骤必须用 dependsOn 引用（如 "step-1" 或 1），无依赖的步骤可以并行；不允许循环依赖。\n4. 步骤要能被单独验收，避免把所有工作塞进一个步骤。\n5. 使用 submit_plan 工具一次性提交计划；提交成功后本轮会立即结束，不要继续输出。`,
+      `长期可用的 Agent（可选；不是必须分工，也不是团队成员候选池）：\n${agents.join('\n') || '- （无）'}`,
+      [
+        '协作约定（约定大于配置，按需生成专家，不要为了分工而分工）：',
+        '1. 默认由你自己（步骤省略 agentKey/agentId，或写 "main"）完成所有步骤；只有当任务确实需要专门视角、专业产出或独立并行时，才在 submit_plan 的 subagents 里内联定义专家。',
+        `2. subagents 最多 ${MAX_TASK_SUBAGENTS} 个：{key, name, description, systemPrompt}。key 用小写英文短标识（如 "frontend"、"security"）；systemPrompt 要针对本任务写清职责、关注点、约束与输出要求，不要写泛泛的“你是前端工程师”；步骤用 agentKey 引用它。`,
+        '3. 需要独立评审/验收时，用 reviewer: {name, description, systemPrompt} 定义一个只读评审专家；不需要就省略，默认由你自己评审。',
+        '4. 只有用户自建或看板里已有的长期 Agent 确实适合该步骤时，才在步骤里写 agentId；否则不要引用它。',
+        `5. 规划要求：先用只读工具了解仓库现状，不要凭空假设文件存在；生成 1~${board.maxSteps} 个可单独验收的步骤，写明目标、执行说明与验收标准；有依赖的步骤用 dependsOn（"step-1" 或 1），允许并行、禁止环；最后由 submit_plan 一次性提交，提交成功后本轮结束，不要继续输出。`,
+      ].join('\n'),
       `约束：不要修改业务文件，不要提交或推送 Git；这是规划会话，不是执行会话。`,
     ].join('\n\n');
   }

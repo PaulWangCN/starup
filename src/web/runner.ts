@@ -73,6 +73,11 @@ import { AgentDocTracker, agentDocsTargetForToolCall } from './agentDocs';
 import { composeSystemPrompt } from './promptAssembly';
 import { buildProfilePromptBlock, maybeAutoLearn } from './evolution';
 import {
+  DYNAMIC_ROLE_MAX_SYSTEM_PROMPT,
+  DYNAMIC_ROLE_MIN_SYSTEM_PROMPT,
+  materializeSessionDelegationAgent,
+} from './dynamicAgents';
+import {
   TaskBatchContext,
   buildPhaseInfo,
   buildPhaseInfoFromBatch,
@@ -271,7 +276,7 @@ interface Toolset {
   readonly?: boolean;
 }
 
-export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'skills', id?: string) => void;
+export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'skills' | 'agents', id?: string) => void;
 
 const EVENT_BUFFER_LIMIT = 4000;
 /** 单次运行默认最大推理轮数；可在「设置 → 对话与运行」调整（8–500），测试也可直接覆盖设置项。 */
@@ -1045,7 +1050,7 @@ export class WebRunner {
     };
   }
 
-  private invalidate(entity: 'sessions' | 'tasks', id?: string): void {
+  private invalidate(entity: 'sessions' | 'tasks' | 'agents', id?: string): void {
     try {
       this.onInvalidate?.(entity, id);
     } catch {
@@ -1850,8 +1855,8 @@ export class WebRunner {
           error: '只读子代理不能再委派其他子代理（禁止递归委派）。请直接基于已读取到的内容完成结论。',
         };
       }
-      if (parentRow.kind !== 'step') {
-        return { success: false, error: 'delegate_task 仅能在任务工作流的执行/验收运行中使用' };
+      if (parentRow.kind !== 'step' && parentRow.kind !== 'chat' && parentRow.kind !== 'task') {
+        return { success: false, error: 'delegate_task 仅能在任务工作流、普通对话或任务对话中使用' };
       }
       const label = typeof args?.label === 'string' ? args.label.trim() : '';
       if (!label) return { success: false, error: '缺少参数 label：请提供 1-40 字符的简短委派标签' };
@@ -1864,8 +1869,22 @@ export class WebRunner {
         return { success: false, error: `参数 task 过长（${task.length} 字符），最多 ${DELEGATE_TASK_MAX_CHARS} 个字符；请聚焦范围` };
       }
       if (signal.aborted) return { success: false, error: '已停止生成' };
-      if (!parentRow.parentTaskId) {
+      // 工作流步骤会话必须归属任务；普通对话/任务对话没有 parentTaskId，属于正常的会话级委派。
+      if (parentRow.kind === 'step' && !parentRow.parentTaskId) {
         return { success: false, error: '当前步骤会话未关联任务，无法委派只读子代理' };
+      }
+      const requestedSystemPrompt = typeof args?.systemPrompt === 'string' ? args.systemPrompt.trim() : '';
+      if (requestedSystemPrompt && requestedSystemPrompt.length < DYNAMIC_ROLE_MIN_SYSTEM_PROMPT) {
+        return {
+          success: false,
+          error: `参数 systemPrompt 过短：如要现场定义临时专家，请写清职责、关注点与输出要求（至少 ${DYNAMIC_ROLE_MIN_SYSTEM_PROMPT} 字符）；不需要自定义请省略`,
+        };
+      }
+      if (requestedSystemPrompt.length > DYNAMIC_ROLE_MAX_SYSTEM_PROMPT) {
+        return {
+          success: false,
+          error: `参数 systemPrompt 过长（${requestedSystemPrompt.length} 字符），最多 ${DYNAMIC_ROLE_MAX_SYSTEM_PROMPT} 个字符；请聚焦本任务`,
+        };
       }
 
       // 子代理与模型选择：显式 agentId 用该 Agent 绑定的模型（会话覆盖留空）；否则继承当前步骤的 Agent 与会话级模型覆盖。
@@ -1881,6 +1900,17 @@ export class WebRunner {
         }
         modelConfigId = null;
         modelId = null;
+      } else if (requestedSystemPrompt) {
+        // 约定优先：主控现场给提示词，物化为本会话的临时只读专家（用户无需预先配置 Agent）。
+        if (!parentRow.agentId || !this.store.getAgentRow(parentRow.agentId)) {
+          return { success: false, error: '当前会话关联的 Agent 已不存在，无法启动临时专家' };
+        }
+        childAgent = materializeSessionDelegationAgent(this.store, parentRow.id, {
+          label,
+          systemPrompt: requestedSystemPrompt,
+        });
+        modelConfigId = parentRow.modelConfigId;
+        modelId = parentRow.modelId;
       } else {
         childAgent = this.store.getAgentRow(parentRow.agentId);
         if (!childAgent) return { success: false, error: '当前步骤关联的 Agent 已不存在，无法委派只读子代理' };
@@ -1905,6 +1935,9 @@ export class WebRunner {
       this.store.insertSession(child);
       const childModel = resolvedModel.model;
       const prompt = `[只读子代理委派｜标签：${label}]\n请完成以下只读任务，并直接给出带证据（文件路径:行号）的结论：\n\n${task}`;
+      if (requestedSystemPrompt) {
+        this.invalidate('agents');
+      }
       const runId = randomUUID();
       const message = this.store.addMessage(child.id, { role: 'user', content: prompt });
       this.beginRun(child, runId, message.id, undefined, {
@@ -2085,6 +2118,7 @@ export class WebRunner {
       autoFlow: false,
       parentTaskId: parentRow.parentTaskId,
       planStepId: parentRow.planStepId,
+      parentSessionId: parentRow.id,
       budgetMaxCostUsd: 0,
       budgetMaxTokens: 0,
       budgetMaxWallMinutes: 0,
@@ -2335,10 +2369,12 @@ export class WebRunner {
       };
       defs.push(...workflowToolDefs(workflow.mode));
     }
-    // 只读子代理委派：仅工作流执行/验收阶段（step / review）对主 Agent 暴露；只读子代理自身与 plan/chat 均不暴露。
+    // 只读子代理委派：工作流执行/验收阶段（step / review）与普通对话/任务对话对主 Agent 暴露；只读子代理自身与 plan 不暴露。
     if (!readonly && workflow && (workflow.mode === 'step' || workflow.mode === 'review')) {
       defs.push(DELEGATE_TASK_TOOL_DEF);
       defs.push(CAPTURE_BROWSER_EVIDENCE_TOOL_DEF);
+    } else if (!readonly && !workflow && (row.kind === 'chat' || row.kind === 'task')) {
+      defs.push(DELEGATE_TASK_TOOL_DEF);
     }
     const memoryRuntime: MemoryToolRuntime = {
       search: (args) => {
@@ -2620,7 +2656,17 @@ export class WebRunner {
     if (toolset.workflow) {
       const wfTools = toolset.defs.map((d) => d.function.name).filter((n) => ['submit_plan', 'report_review', 'save_artifact'].includes(n));
       parts.push(
-        `## 任务协作工作流\n当前是看板任务的自动流程运行（模式：${toolset.workflow.mode}）。可用编排工具：${wfTools.join('、')}。\n- 你是流程中的一个执行角色：规划阶段由总控助手调用 submit_plan 提交可执行步骤；执行阶段按分配到的单个步骤完成工作；验收阶段由验收 Agent 调用 report_review 给出结论。\n- 调用 submit_plan 或 report_review 成功后本轮会立即结束，不要在这些工具之后继续输出或调用其他工具。\n- save_artifact 用于保存值得留存的正式产物，不用于记录临时进度。\n- 不要提交或推送 Git，除非用户明确要求；文件修改留在当前任务工作目录内。\n- 完成时用简洁中文总结做了什么、验证结果与遗留问题。`
+        `## 任务协作工作流\n当前是看板任务的自动流程运行（模式：${toolset.workflow.mode}）。可用编排工具：${wfTools.join('、')}。\n- 你是流程中的一个执行角色：规划阶段由总控助手调用 submit_plan 提交可执行步骤；执行阶段按分配到的单个步骤完成工作；验收阶段由验收 Agent 调用 report_review 给出结论。\n- 约定优先，按需生成专家：规划时默认所有步骤由总控自己执行；只有当任务确实需要专门视角、专业产出或独立并行时，才在 submit_plan 的 subagents 里内联定义专家（key / name / systemPrompt 要针对本任务写清职责与输出要求），步骤用 agentKey 引用；需要独立评审时可选定义 reviewer，省略则默认总控自审。不要为了分工而分工，也不要要求用户预先配置 Agent。\n- 调用 submit_plan 或 report_review 成功后本轮会立即结束，不要在这些工具之后继续输出或调用其他工具。\n- save_artifact 用于保存值得留存的正式产物，不用于记录临时进度。\n- 不要提交或推送 Git，除非用户明确要求；文件修改留在当前任务工作目录内。\n- 完成时用简洁中文总结做了什么、验证结果与遗留问题。`
+      );
+    }
+    if (toolset.defs.some((d) => d.function.name === 'delegate_task')) {
+      parts.push(
+        [
+          '## 按需生成临时专家（delegate_task）',
+          '- 约定优先：不需要用户预先创建或配置 Agent。遇到需要独立只读调研、跨文件查证、多源资料核对，或希望由另一个专业视角（安全、性能、测试、文档核对等）复核时，直接调用 `delegate_task`（label / task），并可传 `systemPrompt` 现场为这次委派写一位临时只读专家的人设：专长、本次关注点、约束与输出要求。',
+          '- 不要为了用而用：一两步能查清的问题直接自己做；委派时把范围、背景与期望输出写清楚（子代理看不到本次对话消息）。',
+          '- 子代理只读、同步、不能递归；它的结论仅供参考，关键结论与行号必须自行核实后再采用或写入正式产物。',
+        ].join('\n')
       );
     }
     if (toolset.defs.some((d) => d.function.name === 'start_task')) {
@@ -2978,10 +3024,10 @@ export class WebRunner {
         }
         if (name === 'delegate_task') {
           // 只读子代理委派：由运行器直接执行（需要会话/模型/用量/取消能力的贯通）。
-          // 仅当本次运行的工具集确实暴露了 delegate_task 且处于主流程 step/review 时才允许，防止幻觉或越权调用。
+          // 仅当本次运行的工具集确实暴露了 delegate_task 且处于主流程 step/review/chat（对话）时才允许，防止幻觉或越权调用。
           const exposed = toolset.defs.some((d) => d.function.name === 'delegate_task');
-          if (!exposed || run?.delegation || (mode !== 'step' && mode !== 'review')) {
-            const denied = { success: false, error: 'delegate_task 仅在任务工作流的执行/验收步骤中、且由主 Agent 调用时可用' };
+          if (!exposed || run?.delegation || (mode !== 'step' && mode !== 'review' && mode !== 'chat')) {
+            const denied = { success: false, error: 'delegate_task 仅在任务工作流的执行/验收步骤或对话中、且由主 Agent 调用时可用' };
             logTool(denied);
             return denied;
           }

@@ -18,6 +18,7 @@ import {
 import { api, errMsg } from '../api';
 import type { Agent, NightJob, NightJobAskFallback, NightJobInput, NightJobStatus, NightReport, Workspace } from '../types';
 import { Badge, Button, Field, Input, Modal, Select, Switch, Textarea, EmptyState } from '../components/ui';
+import { AutomationHeader } from '../components/automation/AutomationHeader';
 import { useToast } from '../components/ToastProvider';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
@@ -231,22 +232,22 @@ export function NightShiftPage() {
   );
 
   return (
-    <div className="night-page">
-      <header className="night-head">
-        <div>
-          <div className="night-eyebrow"><MoonStar size={13} /> 夜航 · 把不需要你盯着的工作留到晚上</div>
-          <h1>夜航</h1>
-          <p>把想做的改进排进队列。到点后 AI 会按顺序开工、自己确认计划、完成开发与验证；遇到失败会停下并说明原因，绝不乱改。早上打开就是一份可以直接决定和验收的早报。</p>
-        </div>
-        <div className="night-head-actions">
-          <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
-            刷新
-          </Button>
-          <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={() => void openCreate()}>
-            安排夜航任务
-          </Button>
-        </div>
-      </header>
+    <div className="night-page automation-page">
+      <AutomationHeader
+        active="night"
+        title="夜航"
+        description="把想做的改进排进队列。到点后总控会按顺序开工、自己确认计划、完成开发与验证；遇到失败会停下并说明原因，绝不乱改。早上打开就是一份可以直接决定和验收的早报。"
+        actions={
+          <>
+            <Button variant="ghost" icon={<RefreshCw size={15} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
+              刷新
+            </Button>
+            <Button variant="primary" icon={<Plus size={16} />} onClick={() => void openCreate()}>
+              安排夜航任务
+            </Button>
+          </>
+        }
+      />
 
       {error && (
         <div className="ov-error" role="alert">

@@ -52,6 +52,9 @@ export function AgentDrawer({
 }: AgentDrawerProps) {
   const toast = useToast();
   const isEdit = !!agent;
+  // 总控助手：系统默认常驻 Agent。可编辑 / 重置，但不能停用或删除（与后端删除保护一致）。
+  const isAssistant =
+    !!agent && (agent.id === 'builtin-assistant' || (!!agent.builtin && agent.roleKey === 'assistant'));
 
   const [name, setName] = useState('');
   const [iconDraft, setIconDraft] = useState('🤖');
@@ -73,8 +76,6 @@ export function AgentDrawer({
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [templates, setTemplates] = useState<AgentRoleTemplate[]>([]);
-  const [templatesLoading, setTemplatesLoading] = useState(false);
-  const [templatesError, setTemplatesError] = useState<string | null>(null);
   const [appliedTemplate, setAppliedTemplate] = useState<string | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -82,24 +83,25 @@ export function AgentDrawer({
 
   const providersList = providers?.providers ?? [];
   const selectedConfig = providersList.find((p) => p.id === modelConfigId) ?? null;
+  // 约定式 Agent：模板只作为可选的起点；总控助手本身不作为「新建模板」重复提供。
+  const usableTemplates = useMemo(
+    () => templates.filter((tpl) => tpl.key !== 'assistant'),
+    [templates],
+  );
 
-  // 新建时加载内置角色模板（来自后端 /agent-templates）
+  // 新建时加载可用角色模板（来自后端 /agent-templates）；模板是可选项，加载失败不打扰用户。
   useEffect(() => {
     if (!open || agent) return;
     let alive = true;
-    setTemplatesLoading(true);
-    setTemplatesError(null);
     api
       .listAgentTemplates()
       .then((res) => {
         if (!alive) return;
         setTemplates(res.templates);
-        setTemplatesLoading(false);
       })
-      .catch((e) => {
+      .catch(() => {
         if (!alive) return;
-        setTemplatesError(errMsg(e, '加载角色模板失败'));
-        setTemplatesLoading(false);
+        setTemplates([]);
       });
     return () => {
       alive = false;
@@ -302,7 +304,7 @@ export function AgentDrawer({
       systemPrompt,
       modelConfigId: payloadModelConfigId,
       modelId: payloadModelId,
-      enabled,
+      enabled: isAssistant ? true : enabled,
       skillIds: selectedSkillIds.filter((id) => !publicSkillSet.has(id)),
       mcpServerIds: selectedMcpIds,
     };
@@ -328,8 +330,8 @@ export function AgentDrawer({
     <>
       <span className="drawer-foot-note">
         {agent
-          ? `${agent.builtin ? '系统内置角色' : '自定义角色'} · 会话引用 ${agent.sessionCount ?? 0} 个`
-          : '保存后即可在新建对话 / 任务时选择'}
+          ? `${agent.builtin ? '内置总控助手' : '自定义角色'} · 会话引用 ${agent.sessionCount ?? 0} 个`
+          : '不新建也可以：总控会按需自动生成专家'}
       </span>
       {agent?.builtin && (
         <Button
@@ -365,8 +367,10 @@ export function AgentDrawer({
       title={isEdit ? '编辑 Agent' : '新建 Agent'}
       subtitle={
         isEdit
-          ? `创建于 ${new Date(agent.createdAt).toLocaleDateString()} · 停用后不可用于新会话，已有会话可继续`
-          : '配置角色提示词、模型、Skills 与 MCP 工具；按自主权策略自主执行，敏感动作先问你'
+          ? isAssistant
+            ? '总控助手是默认常驻 Agent，不能停用；可编辑提示词、模型与配置，或重置为默认人设'
+            : `创建于 ${new Date(agent.createdAt).toLocaleDateString()} · 停用后不可用于新会话，已有会话可继续`
+          : '只有需要长期复用的专用成员时才需新建 Agent；总控会在任务中按需生成专家，任务结束后自动清理'
       }
       footer={footer}
       ariaLabel={isEdit ? '编辑 Agent' : '新建 Agent'}
@@ -375,23 +379,23 @@ export function AgentDrawer({
         {isEdit && agent?.builtin && (
           <div className="agent-builtin-note" role="note">
             <Badge variant="accent" dot>
-              内置角色{agent.roleKey ? ` · ${agent.roleKey}` : ''}
+              内置 · 总控助手
             </Badge>
             <span>
-              这是系统内置研发角色模板的实例：可编辑、停用或重置，不能删除；看板和自动编排可以直接引用它。
+              总控助手是系统默认常驻的 Agent：可编辑提示词、模型与配置，也可重置为默认人设；不能停用或删除。
             </span>
           </div>
         )}
 
-        {!isEdit && (
-          <div className="agent-template-picker" aria-label="从内置角色模板开始">
+        {!isEdit && usableTemplates.length > 0 && (
+          <div className="agent-template-picker" aria-label="从可选角色模板开始">
             <div className="agent-template-head">
               <div>
                 <div className="agent-template-title">
-                  <Sparkles size={14} aria-hidden="true" /> 从角色模板开始
+                  <Sparkles size={14} aria-hidden="true" /> 从可选模板开始
                 </div>
                 <div className="agent-template-sub">
-                  选择预设角色自动填入名称、图标、颜色、描述与系统提示词；之后仍可自由修改。
+                  模板只是起点，可自动填入名称、图标、颜色、描述与系统提示词；不选也可以直接创建。
                 </div>
               </div>
               {appliedTemplate && (
@@ -400,16 +404,8 @@ export function AgentDrawer({
                 </button>
               )}
             </div>
-            {templatesError ? (
-              <div className="inline-error" role="alert">
-                <AlertTriangle size={13} aria-hidden="true" />
-                <span>{templatesError}</span>
-              </div>
-            ) : templatesLoading && templates.length === 0 ? (
-              <div className="pick-loading">正在加载角色模板…</div>
-            ) : (
-              <div className="agent-template-grid" role="group" aria-label="内置角色模板">
-                {templates.map((tpl) => {
+            <div className="agent-template-grid" role="group" aria-label="可选角色模板">
+                {usableTemplates.map((tpl) => {
                   const active = appliedTemplate === tpl.key;
                   return (
                     <button
@@ -435,8 +431,7 @@ export function AgentDrawer({
                     </button>
                   );
                 })}
-              </div>
-            )}
+            </div>
           </div>
         )}
 
@@ -456,10 +451,26 @@ export function AgentDrawer({
               }}
             />
           </Field>
-          <Field label="启用" htmlFor="ag-enabled" hint={enabled ? '可用于新建会话与任务' : '停用后不出现在新建选择中'}>
+          <Field
+            label="启用"
+            htmlFor="ag-enabled"
+            hint={
+              isAssistant
+                ? '总控助手是默认常驻 Agent，不能停用'
+                : enabled
+                  ? '可用于新建会话与任务'
+                  : '停用后不出现在新建选择中'
+            }
+          >
             <div className="switch-field">
-              <Switch id="ag-enabled" checked={enabled} onChange={setEnabled} label="启用 Agent" />
-              <span className="switch-field-text">{enabled ? '已启用' : '已停用'}</span>
+              <Switch
+                id="ag-enabled"
+                checked={isAssistant ? true : enabled}
+                onChange={isAssistant ? () => {} : setEnabled}
+                disabled={isAssistant}
+                label="启用 Agent"
+              />
+              <span className="switch-field-text">{isAssistant ? '常驻启用' : enabled ? '已启用' : '已停用'}</span>
             </div>
           </Field>
         </div>
@@ -592,10 +603,10 @@ export function AgentDrawer({
                 <div className="callout callout-warn">
                   <AlertTriangle size={14} aria-hidden="true" />
                   <div>
-                    尚未配置任何模型，无法指定。请先到「模型」页添加配置，或切换为「继承全局默认」。
+                    尚未配置任何模型，无法指定。请先到「设置 → 高级能力 → 模型」添加配置，或切换为「继承全局默认」。
                     <div style={{ marginTop: 8 }}>
                       <Button variant="secondary" size="sm" onClick={onGoModels}>
-                        前往模型页
+                        前往模型设置
                       </Button>
                     </div>
                   </div>

@@ -5,10 +5,12 @@ import type { Agent, Session, Workspace } from '../../types';
 import { FsPicker } from '../FsPicker';
 import { useToast } from '../ToastProvider';
 import { Button, Field, Input, Modal, Select } from '../ui';
+import { AgentTile } from '../AgentTile';
 import { cx } from '../../lib/cx';
 import { basename } from '../../lib/format';
 import {
   EMPTY_SESSION_SELECTION,
+  isAssistantAgent,
   resolveSessionSelection,
   type SessionSelection,
 } from '../../lib/sessionDefaults';
@@ -27,7 +29,7 @@ export interface CreateSessionModalProps {
   onGoAgents: () => void;
 }
 
-/** 新建对话：选择工作区与启用中的 Agent；可在无工作区时直接输入绝对路径创建 */
+/** 新建对话：选择工作区，Agent 默认由总控助手处理（可改选其他长期 Agent）；可在无工作区时直接输入绝对路径创建 */
 export function CreateSessionModal({
   open,
   workspaces,
@@ -42,6 +44,12 @@ export function CreateSessionModal({
 }: CreateSessionModalProps) {
   const toast = useToast();
   const enabledAgents = useMemo(() => agents.filter((a) => a.enabled), [agents]);
+  // 下拉里总控助手排在最前，用户自建 Agent 在后
+  const orderedAgents = useMemo(
+    () => [...enabledAgents].sort((a, b) => Number(isAssistantAgent(b)) - Number(isAssistantAgent(a))),
+    [enabledAgents],
+  );
+  const onlyAgent = enabledAgents.length === 1 ? enabledAgents[0] : null;
 
   const [selection, setSelection] = useState<SessionSelection>(EMPTY_SESSION_SELECTION);
   const { workspaceId, agentId } = selection;
@@ -200,7 +208,7 @@ export function CreateSessionModal({
           if (!saving) onClose();
         }}
         title="新建对话"
-          subtitle="消息才会驱动 Agent 执行 · 自主执行，敏感动作按自主权策略先问你"
+        subtitle="默认由总控助手处理，可指定其他长期 Agent · 敏感动作按自主权策略先询问"
         width={560}
         footer={
           <>
@@ -317,13 +325,20 @@ export function CreateSessionModal({
           <Field
             label="Agent"
             htmlFor="cs-agent"
-            required
             error={errors.agent}
-            hint={enabledAgents.length > 0 ? `启用中的 Agent 共 ${enabledAgents.length} 个` : undefined}
+            hint={
+              enabledAgents.length > 1
+                ? '默认由总控助手处理，可指定其他长期 Agent'
+                : onlyAgent
+                  ? isAssistantAgent(onlyAgent)
+                    ? '默认由总控助手处理'
+                    : '当前只有一个启用的 Agent，已自动选中'
+                  : undefined
+            }
           >
             {agentsPending ? (
               <div className="select-empty-hint">正在加载 Agent…</div>
-            ) : enabledAgents.length > 0 ? (
+            ) : enabledAgents.length > 1 ? (
               <Select
                 id="cs-agent"
                 value={agentId}
@@ -333,21 +348,34 @@ export function CreateSessionModal({
                   if (errors.agent) setErrors((prev) => ({ ...prev, agent: undefined }));
                 }}
               >
-                {enabledAgents.map((a) => (
+                {orderedAgents.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.icon || '🤖'} {a.name}
+                    {isAssistantAgent(a) ? '（默认 · 总控）' : ''}
                     {a.description ? ` — ${a.description}` : ''}
                   </option>
                 ))}
               </Select>
+            ) : onlyAgent ? (
+              <div className="cs-agent-fixed">
+                <AgentTile icon={onlyAgent.icon} color={onlyAgent.color} size="sm" />
+                <div className="cs-agent-fixed-main">
+                  <div className="cs-agent-fixed-name">
+                    {onlyAgent.name}
+                    {isAssistantAgent(onlyAgent) && <span className="cs-agent-default-tag">总控 · 默认</span>}
+                  </div>
+                  {onlyAgent.description && <div className="cs-agent-fixed-desc">{onlyAgent.description}</div>}
+                </div>
+                <Check size={15} className="cs-agent-fixed-check" aria-hidden="true" />
+              </div>
             ) : (
               <div className="callout callout-warn">
                 <Info size={14} aria-hidden="true" />
                 <div>
-                  还没有启用中的 Agent。请先到 Agent 页创建或启用一个角色。
+                  还没有可用的 Agent。总控助手通常在首次启动时自动就绪；请到「设置 → 高级能力 → Agent」查看，或新建一个长期 Agent。
                   <div style={{ marginTop: 8 }}>
                     <Button variant="secondary" size="sm" onClick={goAgents}>
-                      去创建 Agent
+                      前往 Agent 设置
                     </Button>
                   </div>
                 </div>

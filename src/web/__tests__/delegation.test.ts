@@ -42,11 +42,12 @@ let base = '';
 let providerId = '';
 let subAgentId = '';
 
-type Scenario = 'delegate' | 'timeout';
+type Scenario = 'delegate' | 'timeout' | 'chat-delegate';
 let scenario: Scenario = 'delegate';
 const calls: any[] = [];
 const delegateResults: string[] = [];
 const childForbiddenRejections: string[] = [];
+const CHAT_EXPERT_PROMPT = '你是代码考古专家：只读核对仓库文档与实现，用证据回答，不修改任何文件，不执行命令。';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -175,6 +176,8 @@ function decide(payload: any): { body: string } | null {
         'delegate_task',
         scenario === 'delegate'
           ? { label: '调研 README', task: '只读阅读 README.md 并给出带证据的结论', agentId: subAgentId }
+          : scenario === 'chat-delegate'
+            ? { label: '代码考古专家', systemPrompt: CHAT_EXPERT_PROMPT, task: '只读阅读 README.md 并给出带证据的结论' }
           : { label: '错误 Agent', task: '只读读取 README.md', agentId: 'agent-does-not-exist' }
       ),
     };
@@ -333,7 +336,7 @@ afterAll(async () => {
   }
 });
 
-test('策略与工具定义：delegate_task 仅 step/review 自动放行；只读白名单不含写入/执行/递归工具', () => {
+test('策略与工具定义：delegate_task 在 step/review/chat 自动放行，plan 硬拒绝；只读白名单不含写入/执行/递归工具', () => {
   // 工具定义与内置工具表
   expect(DELEGATE_TASK_TOOL_DEF.function.name).toBe('delegate_task');
   expect(isBuiltinToolName('delegate_task')).toBe(true);
@@ -344,8 +347,8 @@ test('策略与工具定义：delegate_task 仅 step/review 自动放行；只�
     expect(DELEGATE_READONLY_TOOL_NAMES.has(forbidden)).toBe(false);
   }
 
-  // 执行/验收阶段：自动放行
-  for (const mode of ['step', 'review'] as const) {
+  // 执行/验收/对话阶段：自动放行（约定式：普通对话也能现场生成只读临时专家）
+  for (const mode of ['step', 'review', 'chat'] as const) {
     const a = assessToolCall('delegate_task', { label: '调研', task: '只读查看' }, mode, {
       categories: {},
       tools: { delegate_task: 'auto' },
@@ -353,8 +356,8 @@ test('策略与工具定义：delegate_task 仅 step/review 自动放行；只�
     expect(a.effect).toBe('auto');
     expect(a.hardDeny).toBeUndefined();
   }
-  // 对话/规划阶段：策略层硬拒绝（工具集也不暴露）
-  for (const mode of ['chat', 'plan'] as const) {
+  // 规划阶段与只读子代理：策略层硬拒绝（工具集也不暴露）
+  for (const mode of ['plan', 'delegate'] as const) {
     const a = assessToolCall('delegate_task', { label: '调研', task: '只读查看' }, mode, {
       categories: {},
       tools: { delegate_task: 'auto' },
@@ -530,5 +533,60 @@ test('delegate_task：错误 Agent 与子代理超时均降级为错误文本，
     expect(delegateResults[1]).not.toContain('只读子代理结论（仅供参考');
   } finally {
     DELEGATION_LIMITS.timeoutMs = prevTimeout;
+  }
+});
+
+test('对话中按需生成临时专家：delegate_task 在普通对话可用、动态 Agent 会话级物化并在会话删除后清理', async () => {
+  scenario = 'chat-delegate';
+  calls.length = 0;
+  delegateResults.length = 0;
+  try {
+    const wsDir = path.join(tmpBase, `ws-chat-${Date.now()}`);
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.writeFileSync(path.join(wsDir, 'README.md'), 'CHAT_DELEGATION_README_OK\n', 'utf8');
+    const wsRes = await api('POST', '/workspaces', { path: wsDir, name: '对话委派工作区' });
+    expect(wsRes.status).toBe(201);
+    const wsId = wsRes.data.workspace.id;
+    const created = await api('POST', '/sessions', { title: '对话委派测试', workspaceId: wsId, agentId: 'builtin-assistant', isolation: false });
+    expect(created.status).toBe(201);
+    const sessionId = created.data.session.id;
+    const sent = await api('POST', `/sessions/${sessionId}/messages`, { content: '请只读查看 README.md 并给出带证据的结论' });
+    expect(sent.status).toBe(202);
+    const final = await waitFor(async () => {
+      const view = (await api('GET', `/sessions/${sessionId}/messages`)).data;
+      const done =
+        view.running === false &&
+        view.messages.some((m: any) => m.role === 'assistant' && String(m.content || '').includes('主流程完成'));
+      return done ? view : null;
+    }, 30000);
+    expect(final.session).toBeTruthy();
+    // 主对话的工具列表包含 delegate_task；系统提示带「按需生成临时专家」约定
+    const mainPayloads = calls.filter((p) => !isChildPayload(p));
+    expect(toolNames(mainPayloads[0])).toContain('delegate_task');
+    expect(String(mainPayloads[0].messages?.[0]?.content ?? '')).toContain('按需生成临时专家');
+    // 委派结果回传主对话
+    expect(delegateResults.length).toBe(1);
+    expect(delegateResults[0]).toContain('只读子代理结论');
+    expect(delegateResults[0]).toContain('DELEGATION_README_OK');
+    // 动态专家：includeDynamic 可见、默认列表不可见；来源为 session:<id>
+    const defaultAgents = (await api('GET', '/agents')).data.agents;
+    expect(defaultAgents.some((a: any) => a.name === '代码考古专家')).toBe(false);
+    const allAgents = (await api('GET', '/agents?includeDynamic=1')).data.agents;
+    const dyn = allAgents.find((a: any) => a.name === '代码考古专家');
+    expect(dyn).toBeTruthy();
+    expect(dyn.origin).toBe('dynamic');
+    expect(dyn.sourceTaskId).toBe(`session:${sessionId}`);
+    expect(dyn.systemPrompt).toBe(CHAT_EXPERT_PROMPT);
+    // 子会话挂在对话下（parentSessionId）
+    const child = store.listSessionRows().find((s) => s.parentSessionId === sessionId);
+    expect(child).toBeTruthy();
+    expect(child!.title).toBe('[只读子代理] 代码考古专家');
+    // 会话删除后：临时专家与子会话一并清理
+    const del = await api('DELETE', `/sessions/${sessionId}`);
+    expect(del.status).toBe(200);
+    expect((await api('GET', '/agents?includeDynamic=1')).data.agents.some((a: any) => a.name === '代码考古专家')).toBe(false);
+    expect(store.listSessionRows().some((s) => s.parentSessionId === sessionId)).toBe(false);
+  } finally {
+    scenario = 'delegate';
   }
 });

@@ -312,9 +312,9 @@ export function BoardPage() {
       <header className="ov-head">
         <div>
           <div className="ov-eyebrow">
-            <SquareKanban size={13} /> 团队总览
+            <SquareKanban size={13} /> 任务总览
           </div>
-          <h1>看板</h1>
+          <h1>任务</h1>
           <p>每个任务只回答三件事：现在到哪一步、进展如何、是否在等你。</p>
         </div>
         <div className="ov-head-actions">

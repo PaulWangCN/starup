@@ -13,7 +13,7 @@ export const EMPTY_SESSION_SELECTION: SessionSelection = { workspaceId: '', agen
 export interface SessionSelectionSources {
   workspaces: Workspace[];
   agents: Agent[];
-  /** 入口指定的优先 Agent（例如从 Agent 页发起对话）；未启用或不存在时回退到第一个启用 Agent。 */
+  /** 入口指定的优先 Agent（例如从 Agent 页发起对话）；未启用或不存在时回退到总控助手，其次第一个启用 Agent。 */
   initialAgentId?: string | null;
 }
 
@@ -22,12 +22,17 @@ export function pickDefaultWorkspaceId(workspaces: readonly Workspace[]): string
   return (workspaces.find((w) => w.isDefault) ?? workspaces[0])?.id ?? '';
 }
 
-/** 默认 Agent：initialAgentId（仅启用中）优先，其次第一个启用 Agent；无可用项时返回空串。 */
+/** 总控助手（系统内置默认 Agent）：约定式默认由它处理，用户可在新建对话时改选其他长期 Agent。 */
+export function isAssistantAgent(agent: Pick<Agent, 'id' | 'builtin' | 'roleKey'>): boolean {
+  return agent.id === 'builtin-assistant' || (!!agent.builtin && agent.roleKey === 'assistant');
+}
+
+/** 默认 Agent：initialAgentId（仅启用中）优先，其次总控助手，再次第一个启用 Agent；无可用项时返回空串。 */
 export function pickDefaultAgentId(agents: readonly Agent[], initialAgentId?: string | null): string {
   const enabled = agents.filter((a) => a.enabled);
   if (enabled.length === 0) return '';
   if (initialAgentId && enabled.some((a) => a.id === initialAgentId)) return initialAgentId;
-  return enabled[0].id;
+  return (enabled.find(isAssistantAgent) ?? enabled[0]).id;
 }
 
 /**

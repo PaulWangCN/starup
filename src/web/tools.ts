@@ -817,7 +817,7 @@ export const DELEGATE_TASK_TOOL_DEF: FunctionToolDef = {
   function: {
     name: 'delegate_task',
     description:
-      '把一个自包含的只读调研/代码定位任务委派给独立的只读子代理，并同步等待其文字结论。子代理拥有独立上下文，只能调用 read_file/list_dir/grep_search/code_search/code_references/code_context/code_diagnostics/code_impact/load_skill/memory_search/fetch_url/web_search/web_fetch，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查的只读工作；简单一两个文件就能看完的请自己读。',
+      '把一个自包含的只读调研/代码定位/资料核对任务委派给独立的只读子代理，并同步等待其文字结论。约定优先：不需要用户预先创建 Agent——你可以用 systemPrompt 为这次委派现场定义一位临时专家的职责、关注点与输出要求（例如「资深安全审计员，只检查鉴权边界」）。子代理拥有独立上下文，只能调用 read_file/list_dir/grep_search/code_search/code_references/code_context/code_diagnostics/code_impact/load_skill/memory_search/fetch_url/web_search/web_fetch，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查或独立专家视角的只读工作；简单一两个文件就能看完的请自己读。',
     parameters: {
       type: 'object',
       properties: {
@@ -826,9 +826,14 @@ export const DELEGATE_TASK_TOOL_DEF: FunctionToolDef = {
           type: 'string',
           description: '交给子代理的完整、自包含任务说明（1-4000 字符）：背景、要回答的具体问题、排查范围与期望输出格式',
         },
+        systemPrompt: {
+          type: 'string',
+          description:
+            '可选。主控为这次委派现场写给临时专家的系统提示（20-6000 字符）：身份/专长、本次要关注什么、边界与输出要求。提供时会按需生成一个只读临时专家（不需要用户预先配置 Agent）；省略时沿用当前 Agent',
+        },
         agentId: {
           type: 'string',
-          description: '可选。指定一个已启用的 Agent 执行本次只读委派（使用该 Agent 绑定的模型）；省略时沿用当前步骤的 Agent 与模型设置',
+          description: '可选。指定一个已启用的长期 Agent 执行本次只读委派（使用该 Agent 绑定的模型）；与 systemPrompt 二选一，省略时沿用当前步骤的 Agent 与模型设置',
         },
       },
       required: ['label', 'task'],
@@ -922,11 +927,42 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
       function: {
         name: 'submit_plan',
         description:
-          '提交任务执行计划并立即结束本轮规划。这是规划阶段唯一的结构化交付物：先调研工作区与需求，再把计划拆成有依赖关系的可执行步骤。每个步骤必须指定看板中的负责 Agent；复杂任务请拆成多个有依赖步骤，不要只交一个笼统步骤。提交后由总控驱动各步骤执行。',
+          '提交任务执行计划并立即结束本轮规划。这是规划阶段唯一的结构化交付物：先调研工作区与需求，再把计划拆成有依赖关系的可执行步骤。约定优先：默认所有步骤由总控自己执行（agentKey 省略或 "main"）；只有当任务确实需要专门视角、专业产出或独立并行时，才在 subagents 里按本任务内联定义专家（给 key/name/systemPrompt），步骤用 agentKey 引用；需要独立验收时可选定义 reviewer，省略则由总控自审。只有看板/用户已有的长期 Agent 明显适合时才写 agentId。提交后由编排器驱动各步骤执行。',
         parameters: {
           type: 'object',
           properties: {
             summary: { type: 'string', description: '整体方案、阶段划分、验收思路与风险（中文，Markdown）' },
+            subagents: {
+              type: 'array',
+              maxItems: 4,
+              description: '本任务内联定义的专家（可选，最多 4 个）。仅当需要专门角色/视角/独立并行时定义；不要为了分工而分工。',
+              items: {
+                type: 'object',
+                properties: {
+                  key: { type: 'string', description: '小写英文短标识（如 frontend、security），步骤用 agentKey 引用' },
+                  name: { type: 'string', description: '专家显示名（如「前端实现专家」）' },
+                  description: { type: 'string', description: '这位专家在本任务中的职责与边界（1-2 句）' },
+                  systemPrompt: {
+                    type: 'string',
+                    description: '为主控针对本任务写给该专家的完整系统提示：职责、关注点、约束、输出要求（至少 20 字，不要泛泛的“你是前端工程师”）',
+                  },
+                },
+                required: ['key', 'name', 'systemPrompt'],
+              },
+            },
+            reviewer: {
+              type: 'object',
+              description: '本任务的独立评审/验收专家（可选）。省略时默认由总控自审；只在需要独立视角或高风险交付时定义。只读：不修改文件。',
+              properties: {
+                name: { type: 'string', description: '评审专家显示名（如「安全与回归评审」）' },
+                description: { type: 'string', description: '评审范围与关注点（1-2 句）' },
+                systemPrompt: {
+                  type: 'string',
+                  description: '为主控针对本任务写给评审专家的完整系统提示：核对什么证据、按什么标准判定、输出要求',
+                },
+              },
+              required: ['name', 'systemPrompt'],
+            },
             steps: {
               type: 'array',
               minItems: 1,
@@ -937,7 +973,8 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
                   title: { type: 'string', description: '步骤标题（简短）' },
                   description: { type: 'string', description: '步骤背景与目标' },
                   instruction: { type: 'string', description: '发给负责 Agent 的完整、可独立执行的指令（含要修改的文件/模块、约束、自测方式）' },
-                  agentId: { type: 'string', description: '负责此步骤的 Agent id，必须来自看板可用 Agent 列表' },
+                  agentKey: { type: 'string', description: '负责此步骤的专家 key：省略或 "main" 表示总控自己；其它值必须对应 subagents 里的 key' },
+                  agentId: { type: 'string', description: '可选：长期 Agent 的 id（仅当看板/用户自建 Agent 明显适合时）；与 agentKey 二选一，优先 agentKey' },
                   dependsOn: {
                     type: 'array',
                     items: { type: 'string' },
@@ -945,7 +982,7 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
                   },
                   acceptance: { type: 'array', items: { type: 'string' }, description: '验收要点/完成标准' },
                 },
-                required: ['title', 'instruction', 'agentId'],
+                required: ['title', 'instruction'],
               },
             },
           },

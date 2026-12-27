@@ -358,10 +358,10 @@ export function assessToolCall(
       hardDeny: 'capture_browser_evidence 仅在任务工作流的执行（step）/验收（review）阶段可用；当前模式不提供该工具。',
     };
   }
-  // 只读子代理委派：仅工作流执行/验收阶段可用（delegate_task 已加入 AUTO_TOOLS，这里收紧模式范围并自动放行）。
-  // 规划/对话阶段即便模型幻觉调用也会被策略层硬拒绝，且工具集本身不暴露该工具。
+  // 只读子代理委派：工作流执行/验收阶段与普通对话（含任务对话）可用（delegate_task 已加入 AUTO_TOOLS，这里收紧模式范围并自动放行）。
+  // 规划阶段与只读子代理自身即便模型幻觉调用也会被策略层硬拒绝。
   if (toolName === 'delegate_task') {
-    if (mode === 'step' || mode === 'review') {
+    if (mode === 'step' || mode === 'review' || mode === 'chat') {
       return {
         category: 'read',
         effect: 'auto',
@@ -382,7 +382,7 @@ export function assessToolCall(
       target: '',
       effectText: '',
       risk: 'low',
-      hardDeny: 'delegate_task 仅在任务工作流的执行（step）/验收（review）阶段可用；当前模式不提供该工具。',
+      hardDeny: 'delegate_task 仅在工作流执行（step）/验收（review）或对话模式可用；当前模式不提供该工具。',
     };
   }
   // 结构化提问：只向用户收集决策/信息，不触达工作区或外部系统，所有非委派模式一律自动放行。

@@ -475,6 +475,391 @@ async function drainResponseBody(res: FetchResponseLike): Promise<void> {
   }
 }
 
+// ------------------------------------------------------------ 并行分片下载
+/** 低于该大小的文件走单流（一次请求），避免多次往返；达到阈值的安装包按多连接分片下载。 */
+const SEGMENTED_MIN_FILE_BYTES = 4 * 1024 * 1024;
+const SEGMENTED_MIN_SEGMENT_BYTES = 1024 * 1024;
+const SEGMENTED_MAX_SEGMENT_BYTES = 2 * 1024 * 1024;
+const SEGMENTED_MAX_CONNECTIONS = 8;
+const SEGMENTED_SEGMENT_RETRIES = 2;
+const SEGMENTED_RETRY_DELAY_MS = 500;
+
+interface SegmentedManifest {
+  version: 1;
+  size: number;
+  sha512: string;
+  segmentSize: number;
+  completed: number[];
+}
+
+function fileSizeOrZero(filePath: string): number {
+  try {
+    const stat = fs.statSync(filePath);
+    return stat.isFile() ? stat.size : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function segmentManifestPath(partPath: string): string {
+  return `${partPath}.json`;
+}
+
+function segmentLayout(size: number): { segmentSize: number; totalSegments: number } {
+  const desired = Math.ceil(size / (SEGMENTED_MAX_CONNECTIONS * 3));
+  const segmentSize = Math.max(SEGMENTED_MIN_SEGMENT_BYTES, Math.min(SEGMENTED_MAX_SEGMENT_BYTES, desired));
+  return { segmentSize, totalSegments: Math.max(1, Math.ceil(size / segmentSize)) };
+}
+
+function segmentBounds(index: number, segmentSize: number, size: number): { start: number; end: number; length: number } {
+  const start = index * segmentSize;
+  const end = Math.min(size, start + segmentSize) - 1;
+  return { start, end, length: Math.max(0, end - start + 1) };
+}
+
+function completedSegmentBytes(completed: Iterable<number>, segmentSize: number, size: number): number {
+  let total = 0;
+  for (const index of completed) total += segmentBounds(index, segmentSize, size).length;
+  return total;
+}
+
+function parseContentRange(value: string | null): { start: number; end: number; total: number | null } | null {
+  const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec((value || '').trim());
+  if (!match) return null;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start) return null;
+  return { start, end, total: match[3] === '*' ? null : Number(match[3]) };
+}
+
+/**
+ * 读取并行分片下载的进度清单（`<part>.json`）。清单与 .part 预分配大小不匹配、字段非法或校验和不同则视为无效。
+ * `expectedSha512` 省略时只做结构校验（用于启动/重启时恢复进度展示）。
+ */
+function readSegmentedManifest(partPath: string, expectedSize: number, expectedSha512?: string): SegmentedManifest | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(segmentManifestPath(partPath), 'utf8')) as Partial<SegmentedManifest> | null;
+    if (!parsed || parsed.version !== 1 || parsed.size !== expectedSize) return null;
+    if (typeof parsed.sha512 !== 'string' || !isValidSha512(parsed.sha512)) return null;
+    if (expectedSha512 && parsed.sha512 !== expectedSha512) return null;
+    const layout = segmentLayout(expectedSize);
+    if (parsed.segmentSize !== layout.segmentSize || !Array.isArray(parsed.completed)) return null;
+    if (parsed.completed.length > layout.totalSegments) return null;
+    const completed: number[] = [];
+    for (const value of parsed.completed) {
+      if (!Number.isInteger(value) || value < 0 || value >= layout.totalSegments) return null;
+      if (!completed.includes(value)) completed.push(value);
+    }
+    // 分片引擎总是把 .part 预分配为完整大小；文件缺失或大小不符说明缓存已被清理/替换。
+    if (fileSizeOrZero(partPath) !== expectedSize) return null;
+    return { version: 1, size: expectedSize, sha512: parsed.sha512, segmentSize: layout.segmentSize, completed };
+  } catch {
+    return null;
+  }
+}
+
+/** 已下载字节数：分片下载按清单里的已完成分片统计，单流下载回退为 .part 文件大小。 */
+export function downloadedBytesForAsset(destPath: string, expectedSize: number): number {
+  if (!Number.isFinite(expectedSize) || expectedSize <= 0) return 0;
+  const partPath = `${destPath}.part`;
+  const manifest = readSegmentedManifest(partPath, expectedSize);
+  if (manifest) {
+    return Math.min(expectedSize, completedSegmentBytes(manifest.completed, manifest.segmentSize, expectedSize));
+  }
+  return Math.min(expectedSize, fileSizeOrZero(partPath));
+}
+
+async function openSegmentedPart(partPath: string, expectedSize: number, resume: boolean): Promise<fs.promises.FileHandle> {
+  let handle: fs.promises.FileHandle | null = null;
+  try {
+    handle = await fs.promises.open(partPath, resume ? 'r+' : 'w+');
+    const stat = await handle.stat();
+    if (stat.size !== expectedSize) await handle.truncate(expectedSize);
+    return handle;
+  } catch (err: any) {
+    await handle?.close().catch(() => undefined);
+    if (err instanceof UpdateError) throw err;
+    throw new UpdateError('io', `无法写入安装包：${friendlyNetworkError(err)}`);
+  }
+}
+
+interface SegmentedRunArgs {
+  url: string;
+  destPath: string;
+  partPath: string;
+  expectedSize: number;
+  expectedSha512: string;
+  fetchImpl: FetchLike;
+  signal?: AbortSignal;
+  onProgress?: (downloadedBytes: number, totalBytes: number) => void;
+  onVerifying?: () => void;
+  /** 传入已校验的清单表示续传；null 表示全新分片下载。 */
+  manifest: SegmentedManifest | null;
+}
+
+/**
+ * 多连接 Range 分片下载：所有连接写入同一个预分配的 .part（按分片偏移定位写），分片完成后原子落盘进度清单。
+ * 返回 null 表示服务器忽略 Range（整包 200 返回），调用方应清理缓存后回退单流下载。
+ */
+async function runSegmentedDownload(args: SegmentedRunArgs): Promise<DownloadUpdateResult | null> {
+  const { url, destPath, partPath, expectedSize, expectedSha512, fetchImpl, signal } = args;
+  const manifestPath = segmentManifestPath(partPath);
+  const layout = segmentLayout(expectedSize);
+  const completed = new Set<number>(args.manifest?.completed ?? []);
+  const inFlight = new Map<number, number>();
+  let completedBytes = completedSegmentBytes(completed, layout.segmentSize, expectedSize);
+  let lastReportAt = 0;
+
+  const cleanupFiles = async (): Promise<void> => {
+    await fs.promises.unlink(partPath).catch(() => undefined);
+    await fs.promises.unlink(manifestPath).catch(() => undefined);
+    await fs.promises.unlink(`${manifestPath}.tmp`).catch(() => undefined);
+  };
+
+  const handle = await openSegmentedPart(partPath, expectedSize, !!args.manifest);
+  let handleClosed = false;
+  const closeHandle = async (): Promise<void> => {
+    if (handleClosed) return;
+    handleClosed = true;
+    await handle.close().catch(() => undefined);
+  };
+
+  let manifestChain: Promise<void> = Promise.resolve();
+  const persistManifest = (): Promise<void> => {
+    const manifest: SegmentedManifest = {
+      version: 1,
+      size: expectedSize,
+      sha512: expectedSha512,
+      segmentSize: layout.segmentSize,
+      completed: [...completed].sort((a, b) => a - b),
+    };
+    const payload = JSON.stringify(manifest);
+    manifestChain = manifestChain
+      .then(async () => {
+        const tmpPath = `${manifestPath}.tmp`;
+        await fs.promises.writeFile(tmpPath, payload, 'utf8');
+        try {
+          await fs.promises.rename(tmpPath, manifestPath);
+        } catch {
+          await fs.promises.unlink(manifestPath).catch(() => undefined);
+          await fs.promises.rename(tmpPath, manifestPath);
+        }
+      })
+      .catch(() => undefined);
+    return manifestChain;
+  };
+  await persistManifest();
+
+  const report = (force: boolean): void => {
+    if (!args.onProgress) return;
+    const now = Date.now();
+    if (!force && now - lastReportAt < 100) return;
+    lastReportAt = now;
+    let active = 0;
+    for (const bytes of inFlight.values()) active += bytes;
+    args.onProgress(Math.min(expectedSize, completedBytes + active), expectedSize);
+  };
+
+  const localAbort = new AbortController();
+  const abortFromOuter = (): void => localAbort.abort();
+  if (signal) {
+    if (signal.aborted) localAbort.abort();
+    else signal.addEventListener('abort', abortFromOuter, { once: true });
+  }
+
+  let fallback = false;
+  let fatal: unknown = null;
+  let nextIndex = 0;
+  const takeNextSegment = (): number => {
+    while (nextIndex < layout.totalSegments && completed.has(nextIndex)) nextIndex += 1;
+    return nextIndex < layout.totalSegments ? nextIndex++ : -1;
+  };
+
+  const retryDelay = (attempt: number): Promise<void> =>
+    new Promise<void>((resolve) => {
+      if (localAbort.signal.aborted) {
+        resolve();
+        return;
+      }
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        localAbort.signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, SEGMENTED_RETRY_DELAY_MS * (attempt + 1));
+      localAbort.signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+  const downloadSegment = async (index: number): Promise<void> => {
+    const { start, end, length } = segmentBounds(index, layout.segmentSize, expectedSize);
+    let lastErr: UpdateError | null = null;
+    for (let attempt = 0; attempt <= SEGMENTED_SEGMENT_RETRIES; attempt += 1) {
+      if (localAbort.signal.aborted) throw new UpdateError('aborted', '已暂停下载');
+      inFlight.set(index, 0);
+      let res: FetchResponseLike;
+      try {
+        res = await fetchImpl(url, {
+          headers: {
+            'User-Agent': 'StarUp-Updater',
+            'Accept-Encoding': 'identity',
+            Range: `bytes=${start}-${end}`,
+          },
+          redirect: 'follow',
+          signal: localAbort.signal,
+        });
+      } catch (err: any) {
+        inFlight.delete(index);
+        if (localAbort.signal.aborted) throw new UpdateError('aborted', '已暂停下载');
+        lastErr = new UpdateError('network', `下载连接失败：${friendlyNetworkError(err)}`);
+        if (attempt < SEGMENTED_SEGMENT_RETRIES) {
+          await retryDelay(attempt);
+          continue;
+        }
+        throw lastErr;
+      }
+      if (res.status === 200) {
+        // 服务器忽略 Range、整包返回：无法按分片校验偏移，交给调用方回退单流下载。
+        await drainResponseBody(res);
+        inFlight.delete(index);
+        fallback = true;
+        localAbort.abort();
+        return;
+      }
+      if (res.status === 416) {
+        await drainResponseBody(res);
+        inFlight.delete(index);
+        throw new UpdateError('network', '下载已中断，请重试以重新开始');
+      }
+      if (res.status !== 206) {
+        await drainResponseBody(res);
+        inFlight.delete(index);
+        const retryable = res.status >= 500 || res.status === 408 || res.status === 429;
+        lastErr = new UpdateError('network', `下载更新失败：服务器返回 HTTP ${res.status}`);
+        if (retryable && attempt < SEGMENTED_SEGMENT_RETRIES) {
+          await retryDelay(attempt);
+          continue;
+        }
+        throw lastErr;
+      }
+      const range = parseContentRange(res.headers.get('content-range'));
+      if (!range || range.start !== start || range.end !== end || (range.total !== null && range.total !== expectedSize)) {
+        await drainResponseBody(res);
+        inFlight.delete(index);
+        throw new UpdateError('network', '下载响应范围异常，请重试');
+      }
+      if (!res.body) {
+        inFlight.delete(index);
+        lastErr = new UpdateError('network', '下载响应为空，请重试');
+        if (attempt < SEGMENTED_SEGMENT_RETRIES) {
+          await retryDelay(attempt);
+          continue;
+        }
+        throw lastErr;
+      }
+      let received = 0;
+      let interrupted: UpdateError | null = null;
+      try {
+        for await (const raw of res.body as AsyncIterable<Uint8Array>) {
+          if (localAbort.signal.aborted) throw new UpdateError('aborted', '已暂停下载');
+          const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+          if (!chunk.length) continue;
+          received += chunk.length;
+          if (received > length) throw new UpdateError('asset', '下载内容超出预期大小，已中止');
+          let offset = 0;
+          const chunkStart = start + received - chunk.length;
+          while (offset < chunk.length) {
+            const { bytesWritten } = await handle.write(chunk, offset, chunk.length - offset, chunkStart + offset);
+            if (!bytesWritten) throw new UpdateError('io', '写入安装包失败：磁盘空间不足或目录不可写');
+            offset += bytesWritten;
+          }
+          inFlight.set(index, received);
+          report(false);
+        }
+      } catch (err: any) {
+        inFlight.delete(index);
+        if (err instanceof UpdateError && (err.code === 'asset' || err.code === 'io')) throw err;
+        if (localAbort.signal.aborted) throw new UpdateError('aborted', '已暂停下载');
+        interrupted = err instanceof UpdateError ? err : new UpdateError('network', `下载中断：${friendlyNetworkError(err)}`);
+      }
+      inFlight.delete(index);
+      if (!interrupted && received !== length) {
+        interrupted = new UpdateError('network', `下载中断：分片 ${index + 1} 未收全（${received} / ${length} 字节）`);
+      }
+      if (interrupted) {
+        lastErr = interrupted;
+        if (attempt < SEGMENTED_SEGMENT_RETRIES) {
+          await retryDelay(attempt);
+          continue;
+        }
+        throw interrupted;
+      }
+      completed.add(index);
+      completedBytes += length;
+      await persistManifest();
+      report(true);
+      return;
+    }
+    throw lastErr ?? new UpdateError('network', '下载失败，请重试');
+  };
+
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      if (fallback || fatal) return;
+      const index = takeNextSegment();
+      if (index < 0) return;
+      try {
+        await downloadSegment(index);
+      } catch (err: any) {
+        if (fallback) return;
+        if (!fatal) fatal = err;
+        localAbort.abort();
+        return;
+      }
+    }
+  };
+
+  try {
+    const workerCount = Math.max(1, Math.min(SEGMENTED_MAX_CONNECTIONS, layout.totalSegments - completed.size));
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    if (signal) signal.removeEventListener('abort', abortFromOuter);
+    if (fallback) {
+      await closeHandle();
+      await manifestChain;
+      await cleanupFiles();
+      return null;
+    }
+    if (fatal) throw fatal;
+    await manifestChain;
+    await closeHandle();
+    if (completed.size !== layout.totalSegments) {
+      throw new UpdateError('network', '下载中断，请重试继续下载');
+    }
+    args.onProgress?.(expectedSize, expectedSize);
+    args.onVerifying?.();
+    if (signal?.aborted) throw new UpdateError('aborted', '已暂停下载');
+    const digest = await sha512FileBase64(partPath);
+    if (digest !== expectedSha512) {
+      await cleanupFiles();
+      throw new UpdateError('integrity', '安装包完整性校验失败，已删除损坏文件，请重新下载');
+    }
+    await fs.promises.unlink(manifestPath).catch(() => undefined);
+    await replaceFile(partPath, destPath);
+    return { filePath: destPath, size: expectedSize };
+  } catch (err: any) {
+    if (signal) signal.removeEventListener('abort', abortFromOuter);
+    await closeHandle();
+    await manifestChain;
+    if (fallback) {
+      await cleanupFiles();
+      return null;
+    }
+    if (err instanceof UpdateError) throw err;
+    throw new UpdateError('network', `下载失败：${friendlyNetworkError(err)}`);
+  }
+}
+
 export interface DownloadUpdateOptions {
   url: string;
   destPath: string;
@@ -507,6 +892,7 @@ export async function downloadUpdateAsset(options: DownloadUpdateOptions): Promi
     throw new UpdateError('io', `无法创建更新目录：${friendlyNetworkError(err)}`);
   }
   const partPath = `${destPath}.part`;
+  const manifestPath = segmentManifestPath(partPath);
 
   // 已下载完成的文件：先校验再复用。
   try {
@@ -523,6 +909,27 @@ export async function downloadUpdateAsset(options: DownloadUpdateOptions): Promi
     }
   }
 
+  // 并行分片续传：存在有效进度清单时按已完成分片继续，不必重下整包。
+  const resumeManifest = readSegmentedManifest(partPath, expectedSize, expectedSha512);
+  let parallelAllowed = true;
+  if (resumeManifest) {
+    const resumed = await runSegmentedDownload({
+      url,
+      destPath,
+      partPath,
+      expectedSize,
+      expectedSha512,
+      fetchImpl,
+      signal,
+      onProgress: options.onProgress,
+      onVerifying: options.onVerifying,
+      manifest: resumeManifest,
+    });
+    if (resumed) return resumed;
+    // 服务器不支持 Range：分片引擎已清理 .part 与清单，此后只能回退单流全量下载。
+    parallelAllowed = false;
+  }
+
   let existing = 0;
   try {
     existing = (await fs.promises.stat(partPath)).size;
@@ -533,19 +940,39 @@ export async function downloadUpdateAsset(options: DownloadUpdateOptions): Promi
   }
   if (existing > expectedSize) {
     await fs.promises.unlink(partPath).catch(() => undefined);
+    await fs.promises.unlink(manifestPath).catch(() => undefined);
     existing = 0;
   }
   if (existing === expectedSize) {
     options.onVerifying?.();
     const digest = await sha512FileBase64(partPath);
     if (digest === expectedSha512) {
+      await fs.promises.unlink(manifestPath).catch(() => undefined);
       await replaceFile(partPath, destPath);
       return { filePath: destPath, size: expectedSize };
     }
     await fs.promises.unlink(partPath).catch(() => undefined);
+    await fs.promises.unlink(manifestPath).catch(() => undefined);
     existing = 0;
   }
   if (signal?.aborted) throw new UpdateError('aborted', '已暂停下载');
+
+  // 全新的大文件优先多连接并行分片；服务器忽略 Range 时回退下方的单流下载。
+  if (parallelAllowed && existing === 0 && expectedSize >= SEGMENTED_MIN_FILE_BYTES) {
+    const segmented = await runSegmentedDownload({
+      url,
+      destPath,
+      partPath,
+      expectedSize,
+      expectedSha512,
+      fetchImpl,
+      signal,
+      onProgress: options.onProgress,
+      onVerifying: options.onVerifying,
+      manifest: null,
+    });
+    if (segmented) return segmented;
+  }
 
   const headers: Record<string, string> = {
     'User-Agent': 'StarUp-Updater',
@@ -562,6 +989,7 @@ export async function downloadUpdateAsset(options: DownloadUpdateOptions): Promi
   }
   if (res.status === 416) {
     await fs.promises.unlink(partPath).catch(() => undefined);
+    await fs.promises.unlink(manifestPath).catch(() => undefined);
     throw new UpdateError('network', '下载已中断，请重试以重新开始');
   }
   if (!res.ok) {
@@ -631,8 +1059,10 @@ export async function downloadUpdateAsset(options: DownloadUpdateOptions): Promi
   const digest = await sha512FileBase64(partPath);
   if (digest !== expectedSha512) {
     await fs.promises.unlink(partPath).catch(() => undefined);
+    await fs.promises.unlink(manifestPath).catch(() => undefined);
     throw new UpdateError('integrity', '安装包完整性校验失败，已删除损坏文件，请重新下载');
   }
+  await fs.promises.unlink(manifestPath).catch(() => undefined);
   await replaceFile(partPath, destPath);
   return { filePath: destPath, size: expectedSize };
 }

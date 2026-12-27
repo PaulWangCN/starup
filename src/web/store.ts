@@ -379,6 +379,8 @@ export class WebStore {
         mcp_server_ids TEXT NOT NULL DEFAULT '[]',
         builtin INTEGER NOT NULL DEFAULT 0,
         role_key TEXT,
+        origin TEXT NOT NULL DEFAULT 'user',
+        source_task_id TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -1124,10 +1126,21 @@ export class WebStore {
     }
     this.ensureColumn('agents', 'builtin', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('agents', 'role_key', 'TEXT');
+    // 2.8：Agent 来源（内置总控 / 用户创建 / 主控按需生成的动态专家）。
+    this.ensureColumn('agents', 'origin', "TEXT NOT NULL DEFAULT 'user'");
+    this.ensureColumn('agents', 'source_task_id', 'TEXT');
+    if (!this.getSetting('migration_2_8_agent_origin')) {
+      this.db.exec(`
+        UPDATE agents SET origin = CASE WHEN builtin = 1 THEN 'builtin' ELSE 'user' END;
+      `);
+      this.setSetting('migration_2_8_agent_origin', String(Date.now()));
+    }
     this.ensureColumn('sessions', 'board_id', 'TEXT');
     this.ensureColumn('sessions', 'auto_flow', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('sessions', 'parent_task_id', 'TEXT');
     this.ensureColumn('sessions', 'plan_step_id', 'TEXT');
+    // 2.9：对话/步骤委派出的隐藏只读子会话归属（用于级联清理与来源追踪）。
+    this.ensureColumn('sessions', 'parent_session_id', 'TEXT');
     this.ensureColumn('sessions', 'archived_at', 'INTEGER');
     this.ensureColumn('sessions', 'thinking_effort', "TEXT NOT NULL DEFAULT 'auto'");
     this.ensureColumn('messages', 'finish_reason', 'TEXT');
@@ -1691,6 +1704,12 @@ export class WebStore {
 
   // ------------------------------------------------------------------ agents
   private agentRow(row: any): Agent {
+    const builtin = !!row.builtin;
+    const origin = row.origin === 'dynamic' || row.origin === 'builtin' || row.origin === 'user'
+      ? row.origin
+      : builtin
+        ? 'builtin'
+        : 'user';
     return {
       id: row.id,
       name: row.name,
@@ -1703,8 +1722,10 @@ export class WebStore {
       enabled: !!row.enabled,
       skillIds: parseJson<string[]>(row.skill_ids, []),
       mcpServerIds: parseJson<string[]>(row.mcp_server_ids, []),
-      builtin: !!row.builtin,
+      builtin,
       roleKey: row.role_key ?? null,
+      origin,
+      sourceTaskId: row.source_task_id ?? null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -1721,14 +1742,16 @@ export class WebStore {
 
   insertAgent(a: Agent): void {
     this.stmt(
-        `INSERT INTO agents (id, name, description, icon, color, system_prompt, model_config_id, model_id, enabled, skill_ids, mcp_server_ids, builtin, role_key, created_at, updated_at)
-         VALUES (@id, @name, @description, @icon, @color, @systemPrompt, @modelConfigId, @modelId, @enabled, @skillIds, @mcpServerIds, @builtin, @roleKey, @createdAt, @updatedAt)`
+        `INSERT INTO agents (id, name, description, icon, color, system_prompt, model_config_id, model_id, enabled, skill_ids, mcp_server_ids, builtin, role_key, origin, source_task_id, created_at, updated_at)
+         VALUES (@id, @name, @description, @icon, @color, @systemPrompt, @modelConfigId, @modelId, @enabled, @skillIds, @mcpServerIds, @builtin, @roleKey, @origin, @sourceTaskId, @createdAt, @updatedAt)`
       )
       .run({
         ...a,
         enabled: a.enabled ? 1 : 0,
         builtin: a.builtin ? 1 : 0,
         roleKey: a.roleKey ?? null,
+        origin: a.origin ?? (a.builtin ? 'builtin' : 'user'),
+        sourceTaskId: a.sourceTaskId ?? null,
         skillIds: JSON.stringify(a.skillIds),
         mcpServerIds: JSON.stringify(a.mcpServerIds),
       });
@@ -1738,7 +1761,7 @@ export class WebStore {
     this.stmt(
         `UPDATE agents SET name=@name, description=@description, icon=@icon, color=@color, system_prompt=@systemPrompt,
           model_config_id=@modelConfigId, model_id=@modelId, enabled=@enabled, skill_ids=@skillIds, mcp_server_ids=@mcpServerIds,
-          builtin=@builtin, role_key=@roleKey, updated_at=@updatedAt
+          builtin=@builtin, role_key=@roleKey, origin=@origin, source_task_id=@sourceTaskId, updated_at=@updatedAt
          WHERE id=@id`
       )
       .run({
@@ -1746,6 +1769,8 @@ export class WebStore {
         enabled: a.enabled ? 1 : 0,
         builtin: a.builtin ? 1 : 0,
         roleKey: a.roleKey ?? null,
+        origin: a.origin ?? (a.builtin ? 'builtin' : 'user'),
+        sourceTaskId: a.sourceTaskId ?? null,
         skillIds: JSON.stringify(a.skillIds),
         mcpServerIds: JSON.stringify(a.mcpServerIds),
       });
@@ -1753,6 +1778,51 @@ export class WebStore {
 
   deleteAgent(id: string): void {
     this.stmt('DELETE FROM agents WHERE id = ?').run(id);
+  }
+
+  /**
+   * 彻底清除一批已下线的内置 Agent（如 2.7 及以前的 8 个角色），不留任何悬空引用：
+   * - 会话、计划步骤、任务运行记录改指兜底 Agent（总控助手），会话上的冗余展示字段同步更新；
+   * - 用量归因与记忆归到兜底 Agent（避免成本/记忆页出现「已删除：builtin-xxx」）；
+   * - 定时任务与夜航计划清空 Agent 绑定（执行时回退默认）；
+   * - 计划历史快照里的 agentId 一并改写，回滚旧版本时仍可执行；
+   * - 最后删除 agents 行本身。整个过程在一个事务中完成。
+   */
+  purgeLegacyAgents(
+    legacyIds: string[],
+    fallback: { id: string; name: string; icon: string; color: string }
+  ): void {
+    const ids = [...new Set(legacyIds.filter((id) => !!id && id !== fallback.id))];
+    if (!ids.length) return;
+    const legacy = new Set(ids);
+    const marks = ids.map(() => '?').join(',');
+    const tx = this.db.transaction(() => {
+      this.stmt(
+        `UPDATE sessions SET agent_id = ?, agent_name = ?, agent_icon = ?, agent_color = ? WHERE agent_id IN (${marks})`
+      ).run(fallback.id, fallback.name, fallback.icon, fallback.color, ...ids);
+      this.stmt(`UPDATE plan_steps SET agent_id = ? WHERE agent_id IN (${marks})`).run(fallback.id, ...ids);
+      this.stmt(`UPDATE task_runs SET agent_id = ? WHERE agent_id IN (${marks})`).run(fallback.id, ...ids);
+      this.stmt(`UPDATE model_usage SET agent_id = ? WHERE agent_id IN (${marks})`).run(fallback.id, ...ids);
+      this.stmt(`UPDATE memories SET agent_id = ? WHERE agent_id IN (${marks})`).run(fallback.id, ...ids);
+      this.stmt(`UPDATE schedules SET agent_id = NULL WHERE agent_id IN (${marks})`).run(...ids);
+      this.stmt(`UPDATE night_jobs SET agent_id = NULL WHERE agent_id IN (${marks})`).run(...ids);
+      const revisions = this.stmt('SELECT id, steps FROM plan_revisions').all() as Array<{ id: string; steps: string }>;
+      for (const rev of revisions) {
+        const steps = parseJson<unknown>(rev.steps, []);
+        if (!Array.isArray(steps)) continue;
+        let changed = false;
+        const next = steps.map((step) => {
+          if (!step || typeof step !== 'object') return step;
+          const agentId = (step as { agentId?: unknown }).agentId;
+          if (typeof agentId !== 'string' || !legacy.has(agentId)) return step;
+          changed = true;
+          return { ...(step as Record<string, unknown>), agentId: fallback.id };
+        });
+        if (changed) this.stmt('UPDATE plan_revisions SET steps = ? WHERE id = ?').run(JSON.stringify(next), rev.id);
+      }
+      this.stmt(`DELETE FROM agents WHERE id IN (${marks})`).run(...ids);
+    });
+    tx();
   }
 
   countSessionsByAgent(agentId: string): number {
@@ -2045,6 +2115,7 @@ export class WebStore {
       autoFlow: !!row.auto_flow,
       parentTaskId: row.parent_task_id ?? null,
       planStepId: row.plan_step_id ?? null,
+      parentSessionId: row.parent_session_id ?? null,
       budgetMaxCostUsd: Number(row.budget_max_cost_usd) || 0,
       budgetMaxTokens: Number(row.budget_max_tokens) || 0,
       budgetMaxWallMinutes: Number(row.budget_max_wall_minutes) || 0,
@@ -2058,10 +2129,10 @@ export class WebStore {
   insertSession(s: SessionRow): void {
     this.stmt(
         `INSERT INTO sessions (id, kind, title, description, workspace_id, workspace_path, agent_id, agent_name, agent_icon, agent_color, cwd, isolation, git_mode, branch, base_branch, worktree_id,
-          model_config_id, model_id, thinking_effort, task_status, task_order, status_changed_at, board_id, auto_flow, parent_task_id, plan_step_id,
+          model_config_id, model_id, thinking_effort, task_status, task_order, status_changed_at, board_id, auto_flow, parent_task_id, plan_step_id, parent_session_id,
           budget_max_cost_usd, budget_max_tokens, budget_max_wall_minutes, archived_at, created_at, updated_at, last_message_at)
          VALUES (@id, @kind, @title, @description, @workspaceId, @workspacePath, @agentId, @agentName, @agentIcon, @agentColor, @cwd, @isolation, @gitMode, @branch, @baseBranch, @worktreeId,
-          @modelConfigId, @modelId, @thinkingEffort, @taskStatus, @taskOrder, @statusChangedAt, @boardId, @autoFlow, @parentTaskId, @planStepId,
+          @modelConfigId, @modelId, @thinkingEffort, @taskStatus, @taskOrder, @statusChangedAt, @boardId, @autoFlow, @parentTaskId, @planStepId, @parentSessionId,
           @budgetMaxCostUsd, @budgetMaxTokens, @budgetMaxWallMinutes, @archivedAt, @createdAt, @updatedAt, @lastMessageAt)`
       )
       .run({
@@ -2072,6 +2143,7 @@ export class WebStore {
         autoFlow: s.autoFlow ? 1 : 0,
         parentTaskId: s.parentTaskId ?? null,
         planStepId: s.planStepId ?? null,
+        parentSessionId: s.parentSessionId ?? null,
         budgetMaxCostUsd: s.budgetMaxCostUsd || 0,
         budgetMaxTokens: s.budgetMaxTokens || 0,
         budgetMaxWallMinutes: s.budgetMaxWallMinutes || 0,
@@ -2109,7 +2181,7 @@ export class WebStore {
           branch=@branch, base_branch=@baseBranch, cwd=@cwd, model_config_id=@modelConfigId, model_id=@modelId,
           thinking_effort=@thinkingEffort,
           task_status=@taskStatus, task_order=@taskOrder, status_changed_at=@statusChangedAt, board_id=@boardId, auto_flow=@autoFlow,
-          parent_task_id=@parentTaskId, plan_step_id=@planStepId,
+          parent_task_id=@parentTaskId, plan_step_id=@planStepId, parent_session_id=@parentSessionId,
           budget_max_cost_usd=@budgetMaxCostUsd, budget_max_tokens=@budgetMaxTokens, budget_max_wall_minutes=@budgetMaxWallMinutes,
           archived_at=@archivedAt, updated_at=@updatedAt, last_message_at=@lastMessageAt, isolation=@isolation, git_mode=@gitMode
          WHERE id=@id`
@@ -2122,6 +2194,7 @@ export class WebStore {
         autoFlow: next.autoFlow ? 1 : 0,
         parentTaskId: next.parentTaskId ?? null,
         planStepId: next.planStepId ?? null,
+        parentSessionId: next.parentSessionId ?? null,
         budgetMaxCostUsd: next.budgetMaxCostUsd || 0,
         budgetMaxTokens: next.budgetMaxTokens || 0,
         budgetMaxWallMinutes: next.budgetMaxWallMinutes || 0,
@@ -2149,19 +2222,22 @@ export class WebStore {
     const removedSessionIds: string[] = [id];
     const tx = this.db.transaction(() => {
       const isTask = this.getSessionRow(id)?.kind === 'task';
-      // 任务被删除时，其计划步骤的隐藏执行会话一并清理。
+      // 任务步骤会话、步骤/对话委派出的隐藏只读子会话随父会话一并清理（parent_task_id / parent_session_id）。
+      const children = this.stmt('SELECT id FROM sessions WHERE parent_task_id = ? OR parent_session_id = ?').all(id, id) as Array<{
+        id: string;
+      }>;
+      for (const c of children) {
+        if (removedSessionIds.includes(c.id)) continue;
+        removedSessionIds.push(c.id);
+        this.stmt('DELETE FROM message_attachments WHERE session_id = ?').run(c.id);
+        this.stmt('DELETE FROM messages WHERE session_id = ?').run(c.id);
+        this.stmt('DELETE FROM task_status_history WHERE session_id = ?').run(c.id);
+        this.stmt('DELETE FROM session_contexts WHERE session_id = ?').run(c.id);
+        this.stmt('DELETE FROM compactions WHERE session_id = ?').run(c.id);
+        this.stmt('DELETE FROM model_usage WHERE session_id = ?').run(c.id);
+        this.stmt('DELETE FROM sessions WHERE id = ?').run(c.id);
+      }
       if (isTask) {
-        const children = this.stmt('SELECT id FROM sessions WHERE parent_task_id = ?').all(id) as Array<{ id: string }>;
-        for (const c of children) {
-          removedSessionIds.push(c.id);
-          this.stmt('DELETE FROM message_attachments WHERE session_id = ?').run(c.id);
-          this.stmt('DELETE FROM messages WHERE session_id = ?').run(c.id);
-          this.stmt('DELETE FROM task_status_history WHERE session_id = ?').run(c.id);
-          this.stmt('DELETE FROM session_contexts WHERE session_id = ?').run(c.id);
-          this.stmt('DELETE FROM compactions WHERE session_id = ?').run(c.id);
-          this.stmt('DELETE FROM model_usage WHERE session_id = ?').run(c.id);
-          this.stmt('DELETE FROM sessions WHERE id = ?').run(c.id);
-        }
         this.stmt('DELETE FROM task_plans WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM plan_steps WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM task_runs WHERE task_id = ?').run(id);
@@ -2181,6 +2257,13 @@ export class WebStore {
       this.stmt('DELETE FROM model_usage WHERE session_id = ?').run(id);
       this.stmt("DELETE FROM memories WHERE scope = 'session' AND session_id = ?").run(id);
       this.stmt('DELETE FROM sessions WHERE id = ?').run(id);
+      // 会话/任务删除时，连同主控为其按需生成的动态 Agent 一并清理（不残留孤儿）。
+      for (const sid of removedSessionIds) {
+        this.stmt("DELETE FROM agents WHERE origin = 'dynamic' AND source_task_id = ?").run(`session:${sid}`);
+      }
+      if (isTask) {
+        this.stmt("DELETE FROM agents WHERE origin = 'dynamic' AND source_task_id = ?").run(id);
+      }
     });
     tx();
     for (const sessionId of removedSessionIds) removeSessionAttachmentDir(this.dataDir, sessionId);

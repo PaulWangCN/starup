@@ -391,7 +391,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
     } catch (e) {
       const raw = errMsg(e, '保存模型配置失败');
       const message = createdIdRef.current
-        ? `模型配置已保存，但设为全局默认失败：${raw}。请重试，或稍后在「模型」页手动设为默认。`
+        ? `模型配置已保存，但设为全局默认失败：${raw}。请重试，或稍后在「设置 → 高级能力 → 模型」手动设为默认。`
         : raw;
       setSubmitError(message);
       toast.error(message);
@@ -464,7 +464,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
   let footNote: string;
   if (step === 1) footNote = '约 1 分钟即可完成 · 所有配置只保存在本机';
   else if (step === 2) footNote = 'API Key 仅提交给本机后端，不会写入浏览器存储';
-  else if (!saved && !hasExistingProvider) footNote = '你还没有连接模型，稍后可在「模型」页配置';
+          else if (!saved && !hasExistingProvider) footNote = '你还没有连接模型，稍后可在「设置 → 高级能力 → 模型」配置';
   else footNote = '稍后可在对话页随时切换或添加工作区';
 
   return (
@@ -546,7 +546,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                 欢迎使用 StarUp
               </h1>
               <p className="ob-sub is-center">
-                把需求交给 AI 团队，你只需确认计划、验收结果。花一分钟连接模型并选定工作区，就可以开始了。
+                把需求直接交给总控助手，你只需确认计划、验收结果。花一分钟连接模型并选定工作区，就可以开始了。
               </p>
 
               <ul className="ob-values">
@@ -562,7 +562,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                     <ListChecks size={18} />
                   </span>
                   <h2>提需求，确认计划，验收结果</h2>
-                  <p>把想法告诉 AI 团队，关键计划与动作先由你确认，结果由你验收。</p>
+                  <p>把想法告诉总控助手，需要时它会在任务中自动安排专家，关键计划与动作先由你确认，结果由你验收。</p>
                 </li>
                 <li className="ob-value">
                   <span className="ob-value-icon is-star" aria-hidden="true">
@@ -584,7 +584,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                 连接 AI 模型
               </h1>
               <p className="ob-sub">
-                选择一家模型供应商。暂时没有 API Key 也可以先保存，稍后在「模型」页补填并测试连接。
+                选择一家模型供应商。暂时没有 API Key 也可以先保存，稍后在「设置 → 高级能力 → 模型」补填并测试连接。
               </p>
             </div>
 
@@ -595,7 +595,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                 </span>
                 <div className="ob-banner-text">
                   <strong>检测到已有模型配置</strong>
-                  <span>可以直接沿用现有配置，稍后也能在「模型」页增删或切换全局默认。</span>
+                  <span>可以直接沿用现有配置，稍后也能在「设置 → 高级能力 → 模型」增删或切换全局默认。</span>
                 </div>
                 <Button variant="secondary" size="sm" onClick={() => goTo(3)} disabled={locked}>
                   使用已有配置
@@ -663,7 +663,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                 </span>
                 <div className="ob-error-card-text">
                   <strong>暂无可用的推荐供应商</strong>
-                  <span>可以先跳过这一步，稍后在「模型」页手动添加配置。</span>
+                  <span>可以先跳过这一步，稍后在「设置 → 高级能力 → 模型」手动添加配置。</span>
                 </div>
               </div>
             )}
@@ -804,7 +804,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                           disabled={saving}
                           describedBy="ob-api-key-msg"
                         />
-                        <FieldMessage id="ob-api-key-msg" hint="可先留空保存，稍后在「模型」页补填并测试。" />
+                        <FieldMessage id="ob-api-key-msg" hint="可先留空保存，稍后在「设置 → 高级能力 → 模型」补填并测试。" />
                       </div>
                     )}
                     <div className="ob-field">
@@ -833,7 +833,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                         error={formErrors.model}
                         hint={
                           showKeyField
-                            ? '创建后可在「模型」页随时切换或同步最新模型。'
+                            ? '创建后可在「设置 → 高级能力 → 模型」随时切换或同步最新模型。'
                             : '无需 API Key；请先确认本机的 Ollama 服务已启动。'
                         }
                       />
@@ -860,7 +860,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                 选择工作区
               </h1>
               <p className="ob-sub">
-                工作区是 Agent 读写代码与文件的目录。已经为你准备了默认工作区，也可以换成自己的项目文件夹。
+                工作区是总控助手读写代码与文件的目录。已经为你准备了默认工作区，也可以换成自己的项目文件夹。
               </p>
             </div>
 

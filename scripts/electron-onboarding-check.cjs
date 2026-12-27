@@ -54,17 +54,19 @@ const log = (msg) => process.stderr.write(`[electron-onboarding] ${msg}\n`);
 
 function runNpm(script) {
   return new Promise((resolve) => {
-    const child = spawn(IS_WIN ? `npm run ${script}` : 'npm', IS_WIN ? ['run', script] : ['run', script], {
+    const child = spawn('npm', ['run', script], {
       cwd: ROOT,
       shell: IS_WIN,
-      stdio: ['ignore', 'ignore', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       env: { ...process.env, FORCE_COLOR: '0', NO_COLOR: '1' },
     });
     let tail = '';
-    child.stderr.on('data', (d) => {
+    const collect = (d) => {
       tail = (tail + d.toString('utf8')).slice(-4000);
-    });
+    };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
     child.on('exit', (code) => resolve({ code, tail }));
   });
 }
@@ -356,7 +358,14 @@ async function main() {
           const btn = Array.from(panel.querySelectorAll('button')).find((b) => (b.textContent || '').includes('创建对话'));
           const errors = Array.from(panel.querySelectorAll('.field-error, .inline-error')).map((e) => (e.textContent || '').trim()).filter(Boolean);
           const selects = Array.from(panel.querySelectorAll('select')).map((s) => ({ value: s.value, text: s.options[s.selectedIndex] ? s.options[s.selectedIndex].textContent.trim() : '' }));
-          return { title: panel.querySelector('.modal-title')?.textContent || '', btnText: btn ? btn.textContent.trim() : null, btnDisabled: btn ? Boolean(btn.disabled) : null, errors, selects };
+          // Agent 只有一个启用项时是固定选中卡片（总控助手），多个时才渲染为第二个 select。
+          const agentFixed = panel.querySelector('.cs-agent-fixed');
+          const agent = (selects[1] && selects[1].value)
+            ? selects[1]
+            : agentFixed
+              ? { value: 'fixed', text: (agentFixed.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 80) }
+              : null;
+          return { title: panel.querySelector('.modal-title')?.textContent || '', btnText: btn ? btn.textContent.trim() : null, btnDisabled: btn ? Boolean(btn.disabled) : null, errors, selects, agent, agentSelected: Boolean(agent && agent.value) };
         })()`,
       );
       if (modalStates.length === 0 || JSON.stringify({ ...modalStates[modalStates.length - 1] }) !== JSON.stringify(state)) {
@@ -376,11 +385,11 @@ async function main() {
       return;
     }
     const readyState = modalStates[modalStates.length - 1];
-    if (!readyState.selects || readyState.selects.length < 2 || readyState.selects.some((s) => !s.value)) {
-      fail('DEFAULT_SELECTION_MISSING', '新建对话弹窗未自动选好工作区/Agent', readyState.selects);
+    if (!readyState.selects || readyState.selects.length < 1 || readyState.selects.some((s) => !s.value) || !readyState.agentSelected) {
+      fail('DEFAULT_SELECTION_MISSING', '新建对话弹窗未自动选好工作区/Agent', { selects: readyState.selects, agent: readyState.agent });
       return;
     }
-    step('「创建对话」按钮可用且默认选中项已自动补全', readyState.selects);
+    step('「创建对话」按钮可用且默认选中项已自动补全', { selects: readyState.selects, agent: readyState.agent });
     report.screenshots.createModal = await snapshot(cdp, path.join(opts.screenshotDir, 'onboarding-e2e-create-modal.png'));
 
     // 7. 点击创建对话 → 会话建立

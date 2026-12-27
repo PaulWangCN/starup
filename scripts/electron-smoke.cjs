@@ -48,6 +48,7 @@ const ROUTES = [
   { name: 'chat', label: '对话', hash: '#/chat', title: '对话 · StarUp', root: '.chat-page', required: true },
   { name: 'inbox', label: '收件箱', hash: '#/inbox', title: '收件箱 · StarUp', required: false },
   { name: 'board', label: '看板', hash: '#/board', title: '看板 · StarUp', required: true },
+  { name: 'tasks', label: '任务', hash: '#/tasks', title: '任务 · StarUp', required: true },
   { name: 'night', label: '夜航', hash: '#/night', title: '夜航 · StarUp', required: false },
   { name: 'schedules', label: '定时任务', hash: '#/schedules', title: '定时任务 · StarUp', required: false },
   { name: 'agents', label: 'Agent', hash: '#/agents', title: 'Agent · StarUp', required: false },

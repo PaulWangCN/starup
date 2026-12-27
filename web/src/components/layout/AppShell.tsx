@@ -1,24 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  Activity,
-  Bot,
-  Brain,
   CalendarClock,
-  ChartNoAxesColumn,
-  FlaskConical,
   Inbox,
-  Network,
-  Cpu,
   MessageSquare,
   Moon,
-  MoonStar,
-  Plug,
-  RefreshCw,
   Settings,
-  Sparkles,
   SquareKanban,
   Sun,
-  Webhook,
 } from 'lucide-react';
 import type { RouteName } from '../../router';
 import { navigate } from '../../router';
@@ -38,24 +26,34 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { name: 'chat', label: '对话', hint: '与 Agent 的研发对话，敏感动作先问你', icon: <MessageSquare size={17} /> },
+  { name: 'chat', label: '对话', hint: '与总控助手的研发对话，需要时自动生成专家，敏感动作先问你', icon: <MessageSquare size={17} /> },
+  { name: 'tasks', label: '任务', hint: '任务计划、执行进度与人工验收', icon: <SquareKanban size={17} /> },
   { name: 'inbox', label: '收件箱', hint: '所有需要你决定和验收的事', icon: <Inbox size={17} /> },
-  { name: 'board', label: '看板', hint: '团队任务总览：阶段、进展、是否在等你', icon: <SquareKanban size={17} /> },
-  { name: 'night', label: '夜航', hint: '到点自动开工，早上直接看结果与待办', icon: <MoonStar size={17} /> },
-  { name: 'schedules', label: '定时任务', hint: '让 Agent 按你的节奏自动巡检、汇报与开发', icon: <CalendarClock size={17} /> },
-  { name: 'agents', label: 'Agent', hint: '角色、模型与技能编排', icon: <Bot size={17} /> },
-  { name: 'models', label: '模型', hint: '模型配置与全局默认', icon: <Cpu size={17} /> },
-  { name: 'codegraph', label: '代码图谱', hint: '本地代码索引、依赖图谱与符号检索：让 Agent 先看地图，再读代码', icon: <Network size={17} /> },
-  { name: 'skills', label: 'Skills', hint: '技能目录与全局开关', icon: <Sparkles size={17} /> },
-  { name: 'mcp', label: 'MCP', hint: 'MCP 服务托管与日志', icon: <Plug size={17} /> },
-  { name: 'settings', label: '设置', hint: '自动化权限、外观与高级选项', icon: <Settings size={17} /> },
-  { name: 'memory', label: '记忆', hint: '长期记忆库：团队约定、决策与踩坑经验', icon: <Brain size={17} /> },
-  { name: 'usage', label: '用量', hint: '模型调用账本、token 消耗与成本估算', icon: <ChartNoAxesColumn size={17} /> },
-  { name: 'reliability', label: '可靠性', hint: '任务级 Trace、失败归因与运行质量指标', icon: <Activity size={17} /> },
-  { name: 'evals', label: '评测', hint: '失败样本沉淀、回归评测与升级门禁', icon: <FlaskConical size={17} /> },
-  { name: 'iteration', label: '自迭代', hint: '绑定源码仓库，让 StarUp 改进自己', icon: <RefreshCw size={17} /> },
-  { name: 'hooks', label: 'Hooks', hint: '工作区生命周期钩子：工具前后与会话起止时执行你显式授权的命令', icon: <Webhook size={17} /> },
+  { name: 'schedules', label: '自动化', hint: '定时任务与夜航：让总控助手按你的节奏自动巡检、汇报与开发', icon: <CalendarClock size={17} /> },
+  { name: 'settings', label: '设置', hint: '模型、自动化权限、外观与高级能力', icon: <Settings size={17} /> },
 ];
+
+/** 从主导航收进「设置 → 高级能力」的页面：进入这些路由时仍把设置标为当前分组。 */
+const ADVANCED_ROUTE_NAMES: RouteName[] = [
+  'agents',
+  'models',
+  'codegraph',
+  'skills',
+  'mcp',
+  'memory',
+  'usage',
+  'reliability',
+  'evals',
+  'iteration',
+  'hooks',
+  'board',
+];
+
+function isNavItemActive(item: NavItem, routeName: RouteName): boolean {
+  if (item.name === 'schedules') return routeName === 'schedules' || routeName === 'night';
+  if (item.name === 'settings') return routeName === 'settings' || ADVANCED_ROUTE_NAMES.includes(routeName);
+  return routeName === item.name;
+}
 
 export interface AppShellProps {
   routeName: RouteName;
@@ -155,16 +153,13 @@ export function AppShell({ routeName, children }: AppShellProps) {
 
         <nav className="app-nav" aria-label="页面">
           <div className="nav-section-label">工作台</div>
-          {NAV_ITEMS.slice(0, 5).map((item) => (
-            <NavButton key={item.name} item={item} active={routeName === item.name || (item.name === 'board' && routeName === 'tasks')} badge={item.name === 'inbox' ? inboxCount : 0} />
-          ))}
-          <div className="nav-section-label">编排</div>
-          {NAV_ITEMS.slice(5, 11).map((item) => (
-            <NavButton key={item.name} item={item} active={routeName === item.name} />
-          ))}
-          <div className="nav-section-label">洞察</div>
-          {NAV_ITEMS.slice(11).map((item) => (
-            <NavButton key={item.name} item={item} active={routeName === item.name} />
+          {NAV_ITEMS.map((item) => (
+            <NavButton
+              key={item.name}
+              item={item}
+              active={isNavItemActive(item, routeName)}
+              badge={item.name === 'inbox' ? inboxCount : 0}
+            />
           ))}
         </nav>
 
