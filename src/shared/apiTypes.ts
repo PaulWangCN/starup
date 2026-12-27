@@ -14,6 +14,9 @@
 /** 线协议：OpenAI 兼容（最常见）、Anthropic Messages、Google Gemini、Ollama 原生。 */
 export type ProviderProtocol = 'openai' | 'anthropic' | 'gemini' | 'ollama';
 
+/** 会话级思考强度：auto 跟随供应商默认；off 关闭深度思考；low/medium/high 逐级增强。 */
+export type ThinkingEffort = 'auto' | 'off' | 'low' | 'medium' | 'high';
+
 /** 单个模型的来源：厂商实时接口 / 内置参考快照 / 手动添加。 */
 export type ModelSource = 'vendor-api' | 'preset' | 'manual';
 
@@ -82,6 +85,9 @@ export interface SessionContextView {
   estimatedTokens: number;
   /** 全部原始消息的估算 token 数（未压缩口径）。 */
   rawTokens: number;
+  /** 占上下文窗口的比例（0-999，estimatedTokens / contextWindow）。 */
+  contextPercent?: number;
+  /** 占自动压缩阈值的比例（0-999，estimatedTokens / threshold）；用于压缩进度提示。 */
   usagePercent: number;
   summary: string;
   summaryTokens: number;
@@ -94,6 +100,32 @@ export interface SessionContextView {
   tokensSaved: number;
   history: CompactionRecord[];
   updatedAt: number | null;
+}
+
+/** 会话/单轮运行的 token 与成本汇总。 */
+export interface SessionUsageTotals {
+  calls: number;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  cachedTokens: number;
+  reasoningTokens: number;
+  costUsd: number;
+  pricedCalls: number;
+  unpricedCalls: number;
+}
+
+/**
+ * 会话实时用量快照：随 SSE `usage` 事件推送、也随消息快照返回。
+ * session 为整个会话累计，run 为当前（或最近一次）运行累计，context 为最新上下文占用。
+ */
+export interface SessionUsageView {
+  session: SessionUsageTotals;
+  run: SessionUsageTotals;
+  runId: string | null;
+  lastCall: UsageRecord | null;
+  context: SessionContextView;
+  updatedAt: number;
 }
 
 /** 长期记忆条目（Web 端 SQLite 持久化）。 */
@@ -275,6 +307,8 @@ export interface UiMessage {
   runId?: string | null;
   stopped?: boolean;
   isError?: boolean;
+  /** 模型结束原因（如 length 表示达到输出上限被截断），仅助手消息可能有。 */
+  finishReason?: string | null;
   toolCalls?: UiToolCall[];
   /** 已持久化的用户上传附件（仅元数据；原始文件通过 /api/chat/attachments/:id 读取）。 */
   attachments?: UiAttachment[];
@@ -2035,4 +2069,76 @@ export interface GitFileDiff {
   truncated: boolean;
   binary: boolean;
   untracked: boolean;
+}
+
+// ============================================================ 联网搜索（WebSearch）
+
+/** 搜索模式：auto 自动回退；keyless 仅免费来源；其余为指定引擎。 */
+export type WebSearchProviderId =
+  | 'auto'
+  | 'keyless'
+  | 'bing-rss'
+  | 'duckduckgo'
+  | 'wikipedia'
+  | 'searxng'
+  | 'tavily'
+  | 'brave'
+  | 'exa';
+
+export type WebSearchKeyedProvider = 'tavily' | 'brave' | 'exa';
+export type WebSearchEngineId = 'bing-rss' | 'duckduckgo' | 'wikipedia' | 'searxng' | WebSearchKeyedProvider;
+
+export interface WebSearchKeyStatus {
+  configured: boolean;
+  /** 只含掩码（末尾 4 位），明文永不返回。 */
+  masked: string;
+}
+
+/** GET /api/web-search/config 与 PUT /api/web-search/config 的响应。 */
+export interface WebSearchConfigView {
+  mode: WebSearchProviderId;
+  maxResults: number;
+  fetchPages: number;
+  timeoutMs: number;
+  proxyUrl: string;
+  searxngUrl: string;
+  keys: Record<WebSearchKeyedProvider, WebSearchKeyStatus>;
+  /** 当前模式下实际会尝试的引擎顺序（auto 时只含已配置的付费源与 SearXNG 及无密钥来源）。 */
+  activeChain: WebSearchEngineId[];
+  /** 例如显式选择了 Tavily 但未配置 Key。 */
+  configError: string | null;
+}
+
+/** PUT /api/web-search/config 请求体：apiKeys 中空串表示保持不变；clearApiKeys 显式清除。 */
+export interface WebSearchConfigUpdate {
+  mode?: WebSearchProviderId;
+  maxResults?: number;
+  fetchPages?: number;
+  timeoutMs?: number;
+  proxyUrl?: string;
+  searxngUrl?: string;
+  apiKeys?: Partial<Record<WebSearchKeyedProvider, string>>;
+  clearApiKeys?: WebSearchKeyedProvider[];
+}
+
+export interface WebSearchAttempt {
+  engine: WebSearchEngineId;
+  ok: boolean;
+  durationMs: number;
+  resultCount?: number;
+  error?: string;
+  /** 因连续失败熔断而跳过（未发请求）。 */
+  skipped?: boolean;
+}
+
+/** POST /api/web-search/test 响应（requestedMode/attempts/totalMs 成功时存在）。 */
+export interface WebSearchTestResult {
+  ok: boolean;
+  provider: WebSearchEngineId | null;
+  requestedMode?: WebSearchProviderId;
+  resultCount?: number;
+  sample?: Array<{ title: string; url: string }>;
+  attempts?: WebSearchAttempt[];
+  totalMs?: number;
+  error?: string;
 }

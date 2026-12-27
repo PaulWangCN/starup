@@ -282,12 +282,21 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
     setStep(next);
   }, []);
 
+  /**
+   * 完成引导并把引导里选中的工作区设为默认工作区（之后新建对话会优先选中它）。
+   * 用户没有换掉默认工作区（或选择已失效）时不传参，保持系统现有默认不变。
+   */
+  const completeSetup = useCallback(async () => {
+    const chosen = workspaces.find((w) => w.id === selectedWsId) ?? null;
+    await api.completeSetup(chosen && !chosen.isDefault ? { workspaceId: chosen.id } : undefined);
+  }, [workspaces, selectedWsId]);
+
   const handleSkip = async () => {
     if (finishing || saving || wsBusy) return;
     setFinishing('skip');
     setActionError(null);
     try {
-      await api.completeSetup();
+      await completeSetup();
       onComplete(false);
     } catch (e) {
       const message = errMsg(e, '暂时无法跳过引导，请检查后端服务后重试');
@@ -302,7 +311,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
     setFinishing('finish');
     setActionError(null);
     try {
-      await api.completeSetup();
+      await completeSetup();
       onComplete(true);
     } catch (e) {
       const message = errMsg(e, '完成设置失败，请重试');

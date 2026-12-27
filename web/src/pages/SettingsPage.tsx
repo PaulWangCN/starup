@@ -31,6 +31,7 @@ import { Badge, Button, EmptyState, ErrorBanner, IconButton, Select, Spinner } f
 import { FsPicker } from '../components/FsPicker';
 import { CleanupDialog, type CleanupTarget } from '../components/git/GitDialogs';
 import { AssistantPanel } from '../components/settings/AssistantPanel';
+import { WebSearchPanel } from '../components/settings/WebSearchPanel';
 import { SpeechPanel } from '../components/settings/SpeechPanel';
 import { UtilityModelPanel } from '../components/settings/UtilityModelPanel';
 import { useUpdate } from '../components/update/UpdateProvider';
@@ -468,6 +469,9 @@ export function SettingsPage() {
         <div className="settings-stack">
           {/* ---------- 2.1 工作方式与自主权 / 产品度量 ---------- */}
           <AssistantPanel settings={settings} onSettings={setSettings} />
+
+          {/* ---------- 联网搜索（WebSearch） ---------- */}
+          <WebSearchPanel />
 
           {/* ---------- 2.5 辅助模型 ---------- */}
           <UtilityModelPanel settings={settings} onSettings={setSettings} />

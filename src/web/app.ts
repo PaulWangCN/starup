@@ -61,6 +61,7 @@ import { buildReliabilityOverview, buildTaskTrace } from './trace';
 import { buildOtlpTrace, getOtelExporterStatus, pushOtlpTrace } from './otel';
 import { EvalService, recoverInterruptedEvalRuns } from './eval';
 import { EvalWatchService } from './evalWatch';
+import { WebSearchError } from './webSearch';
 import {
   McpManager,
   buildMcpRow,
@@ -68,7 +69,7 @@ import {
   opencodeConfigPath,
   readOpencodeMcp,
 } from './mcp';
-import { WebRunner } from './runner';
+import { MAX_MAX_ITERATIONS, MIN_MAX_ITERATIONS, WebRunner, resolveMaxIterations } from './runner';
 import { WorkflowOrchestrator } from './orchestrator';
 import { buildInbox } from './inbox';
 import { computeProductMetrics } from './metrics';
@@ -477,11 +478,26 @@ export function createWebApp(
     h((req: any, res: any) => {
       if (opts.desktop) {
         // 完成/跳过引导时确保默认工作区可用，首次进入对话页即可直接创建会话。
+        // 引导里选中了工作区时把它设为默认工作区，之后新建会话默认选中它；
+        // 未知或目录已失效的选择不阻断引导完成，回退到现有默认工作区。
+        const previousDefaultId = store.getSetting('default_workspace_id') ?? '';
+        const chosenId = typeof req.body?.workspaceId === 'string' ? req.body.workspaceId.trim() : '';
+        if (chosenId) {
+          try {
+            setDefaultWorkspace(store, chosenId);
+          } catch {
+            /* 选择已失效：保留现有默认工作区 */
+          }
+        }
         ensureDefaultWorkspace(store);
         const hasProvider = store.listProviderRecords().length > 0;
         store.setSetting('desktop_setup_skipped', hasProvider ? '0' : '1');
         store.setSetting('desktop_setup_completed', String(Date.now()));
         broadcast('setup');
+        if ((store.getSetting('default_workspace_id') ?? '') !== previousDefaultId) {
+          broadcast('workspaces');
+          broadcast('settings', 'defaultWorkspaceId');
+        }
       }
       res.json(setupStatus());
     })
@@ -980,6 +996,16 @@ export function createWebApp(
     '/api/sessions/:id/model',
     h(async (req: any, res: any) => {
       const session = await runner.setSessionModel(req.params.id, req.body || {});
+      broadcast('sessions', session.id);
+      if (session.kind === 'task') broadcast('tasks', session.id);
+      res.json({ session });
+    })
+  );
+
+  app.post(
+    '/api/sessions/:id/thinking',
+    h(async (req: any, res: any) => {
+      const session = await runner.setSessionThinkingEffort(req.params.id, req.body || {});
       broadcast('sessions', session.id);
       if (session.kind === 'task') broadcast('tasks', session.id);
       res.json({ session });
@@ -1939,6 +1965,7 @@ export function createWebApp(
         path.resolve(def).toLowerCase() === path.resolve(root).toLowerCase(),
       // 风险驱动默认：交互式新任务不再一律先审计划；显式设为 always 时仍要求先确认（设置界面会回显 always）。
       planApprovalDefault: store.getSetting('plan_approval_default') === 'always' ? 'always' : 'auto',
+      maxIterations: resolveMaxIterations(store),
       execBackend: execPolicy.backend,
       execDockerImage: execPolicy.dockerImage,
       execEnvPassthrough: execPolicy.envPassthrough,
@@ -1976,6 +2003,15 @@ export function createWebApp(
         }
         store.setSetting('plan_approval_default', req.body.planApprovalDefault);
         broadcast('settings', 'planApprovalDefault');
+      }
+      if (req.body && req.body.maxIterations !== undefined) {
+        const raw = req.body.maxIterations;
+        const n = typeof raw === 'number' ? raw : Number(raw);
+        if (!Number.isFinite(n) || !Number.isInteger(n) || n < MIN_MAX_ITERATIONS || n > MAX_MAX_ITERATIONS) {
+          throw new BadRequestError(`maxIterations 必须是 ${MIN_MAX_ITERATIONS}–${MAX_MAX_ITERATIONS} 之间的整数`);
+        }
+        store.setSetting('max_iterations', String(n));
+        broadcast('settings', 'maxIterations');
       }
       if (req.body && req.body.execBackend !== undefined) {
         const backend = req.body.execBackend;
@@ -2033,6 +2069,39 @@ export function createWebApp(
         broadcast('settings', 'utilityModel');
       }
       res.json(settingsView());
+    })
+  );
+
+  // ------------------------------------------------------------ 联网搜索（WebSearch：配置、测试）
+  // 配置与密钥都不进 /api/settings 大对象；密钥只经 WebSearchService 加密存储，视图只给掩码。
+  const webSearchService = () => runner.webSearchService;
+  app.get(
+    '/api/web-search/config',
+    h((req: any, res: any) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(webSearchService().getConfig());
+    })
+  );
+  app.put(
+    '/api/web-search/config',
+    h((req: any, res: any) => {
+      try {
+        const view = webSearchService().updateConfig(req.body);
+        broadcast('settings', 'webSearch');
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(view);
+      } catch (err) {
+        if (err instanceof WebSearchError) throw new BadRequestError(err.message);
+        throw err;
+      }
+    })
+  );
+  app.post(
+    '/api/web-search/test',
+    h(async (req: any, res: any) => {
+      const result = await webSearchService().testConnection(req.body);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(result);
     })
   );
 

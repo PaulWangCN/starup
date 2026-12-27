@@ -108,6 +108,18 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 
 空数据目录下的可靠性页只有「还没有看板任务」空态，不显示需要选中任务才出现的 OTLP 工具条；OTLP 工具条的三态徽标、导出下载、推送 Collector、部分拒绝与失败提示由 `src/web/__tests__/otel.test.ts` 的离线用例，以及阶段七真实服务 + 本地 mock Collector + 真实浏览器的端到端验证覆盖。评测页本轮已验证渲染出真实的新面板——回归告警安静态、定时回归空态与 KPI；告警确认、自动恢复、Cron 计划新建/编辑/删除与回归注入由阶段八真实服务 + 真实 Chrome 的端到端验证覆盖（`src/web/__tests__/eval-watch.test.ts` 另以 33 项离线用例覆盖调度、告警、错误与恢复边界）。真实 Electron 窗口本轮只验证页面能正常渲染、路由与全局错误无误。
 
+## 首启引导 → 新建对话流程验收（electron-onboarding-check）
+
+`scripts/electron-onboarding-check.cjs` 用**全新临时数据目录**启动真实 Electron 窗口，经 CDP 完整走一遍首次安装用户最容易卡住的路径：引导第 1 步「开始设置」→ 第 2 步「暂不配置模型」→ 第 3 步选工作区 → 「开始使用 StarUp」→ 进入桌面、自动弹出「新建对话」→ 等待数据到达后「创建对话」可用且默认选中工作区 / Agent → 点击创建、弹窗关闭进入会话；过程中任一步出现「请选择一个工作区 / Agent」类误报即失败。
+
+```powershell
+node scripts/electron-onboarding-check.cjs --skip-build --screenshot-dir=.tmp/onboarding-shots
+```
+
+- 退出码：`0` 通过；`1` 失败；`2` 参数错误。stdout 只输出 JSON 报告（`modalStates` 记录弹窗每次状态变化、`failures`、`consoleErrors`、截图路径），日志写 stderr；`--skip-build` 复用现有构建。
+- 与 `electron-smoke.cjs` 一样使用 `STARUP_DESKTOP_E2E=1` 与独立的 `STARUP_DESKTOP_USER_DATA` / `STARUP_DESKTOP_DATA_DIR`（临时目录，结束删除），不触碰真实用户数据。
+- 2026-12-27 实测：9.1 秒通过 8 个步骤；弹窗首次可交互即已选中「默认工作区（当前默认）— D:\starup-workspace」与「总控助手」，创建后无任何「未配置工作区 / Agent」提示，console error 0。修复前 `CreateSessionModal` 只在打开瞬间读取 props，数据未到达时把选择置空且不回填，点击创建即误报。
+
 ## 已知限制
 
 - **不是浏览器自动化替代品**：仅验证真实窗口启动、渲染、路由、主题、样式与全局错误；不点按表单、不驱动聊天流式输出、不验证 MCP/模型真实调用（这些由 Jest 与各自页面测试覆盖）。

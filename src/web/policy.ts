@@ -318,7 +318,7 @@ export function assessToolCall(
         risk: 'low',
       };
     }
-    const allowText = 'read_file、list_dir、grep_search、code_search、code_references、code_context、code_diagnostics、code_impact、load_skill、memory_search、fetch_url';
+    const allowText = 'read_file、list_dir、grep_search、code_search、code_references、code_context、code_diagnostics、code_impact、load_skill、memory_search、fetch_url、web_search、web_fetch';
     return {
       category: 'exec',
       effect: 'deny',
@@ -396,6 +396,34 @@ export function assessToolCall(
       detail: '',
       target: '',
       effectText: '',
+      risk: 'low',
+    };
+  }
+  // 联网搜索/抓取：只读检索外部公开网页，风险低；与 fetch_url 一致按「访问网络」策略控制（默认 auto，无需审批），只读子代理经白名单自动放行。
+  if (toolName === 'web_search') {
+    const query = String(args?.query ?? '').trim();
+    const site = typeof args?.site === 'string' && args.site.trim() ? `（站内：${clip(args.site.trim(), 80)}）` : '';
+    return {
+      category: 'network',
+      effect: policy.network,
+      actionKey: 'network:web-search',
+      title: `联网搜索：${clip(query, 100) || '（未提供 query）'}`,
+      detail: clip(`query=${query}${site}`, 300),
+      target: clip(query, 120),
+      effectText: '会向公开搜索引擎或已配置的搜索 API 发起外部请求，查询词对服务方可见。',
+      risk: 'low',
+    };
+  }
+  if (toolName === 'web_fetch') {
+    const url = String(args?.url ?? '').trim();
+    return {
+      category: 'network',
+      effect: policy.network,
+      actionKey: 'network:web-fetch',
+      title: `访问网页：${clip(url, 100)}`,
+      detail: clip(url, 300),
+      target: clip(url, 120),
+      effectText: '会发起外部网络请求（仅公网 http/https），目标站点可以看到请求来源。',
       risk: 'low',
     };
   }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { WebStore, StoredUsage } from './store';
-import { UsageRecord, UsageSummary } from './types';
+import { SessionUsageTotals, UsageRecord, UsageSummary } from './types';
 import { estimateTextTokens } from './context';
 
 export interface RawUsage {
@@ -86,6 +86,30 @@ export function computeCost(tokens: TokenBreakdown, pricing?: UsageContext['pric
 export function toPublicUsage(row: StoredUsage): UsageRecord {
   const { priced: _priced, ...rest } = row;
   return { ...rest, priced: _priced };
+}
+
+export function emptyUsageTotals(): SessionUsageTotals {
+  return { calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0, reasoningTokens: 0, costUsd: 0, pricedCalls: 0, unpricedCalls: 0 };
+}
+
+/** 把若干条用量记录聚合为会话/单轮汇总（纯函数）。 */
+export function summarizeUsageTotals(
+  rows: Array<Pick<UsageRecord, 'promptTokens' | 'completionTokens' | 'totalTokens' | 'cachedTokens' | 'reasoningTokens' | 'costUsd' | 'priced'>>
+): SessionUsageTotals {
+  const totals = emptyUsageTotals();
+  for (const r of rows) {
+    totals.calls += 1;
+    totals.promptTokens += r.promptTokens || 0;
+    totals.completionTokens += r.completionTokens || 0;
+    totals.totalTokens += r.totalTokens || 0;
+    totals.cachedTokens += r.cachedTokens || 0;
+    totals.reasoningTokens += r.reasoningTokens || 0;
+    totals.costUsd += r.costUsd || 0;
+    if (r.priced) totals.pricedCalls += 1;
+    else totals.unpricedCalls += 1;
+  }
+  totals.costUsd = Math.round(totals.costUsd * 1e8) / 1e8;
+  return totals;
 }
 
 export class UsageService {

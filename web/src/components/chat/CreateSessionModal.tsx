@@ -7,11 +7,18 @@ import { useToast } from '../ToastProvider';
 import { Button, Field, Input, Modal, Select } from '../ui';
 import { cx } from '../../lib/cx';
 import { basename } from '../../lib/format';
+import {
+  EMPTY_SESSION_SELECTION,
+  resolveSessionSelection,
+  type SessionSelection,
+} from '../../lib/sessionDefaults';
 
 export interface CreateSessionModalProps {
   open: boolean;
   workspaces: Workspace[];
   agents: Agent[];
+  /** 工作区列表是否仍在首次加载（加载中不显示「没有工作区」，也不允许提交） */
+  workspacesLoading?: boolean;
   agentsLoading?: boolean;
   initialAgentId?: string | null;
   onClose: () => void;
@@ -25,6 +32,7 @@ export function CreateSessionModal({
   open,
   workspaces,
   agents,
+  workspacesLoading,
   agentsLoading,
   initialAgentId,
   onClose,
@@ -35,16 +43,16 @@ export function CreateSessionModal({
   const toast = useToast();
   const enabledAgents = useMemo(() => agents.filter((a) => a.enabled), [agents]);
 
-  const [workspaceId, setWorkspaceId] = useState('');
-  const [agentId, setAgentId] = useState('');
+  const [selection, setSelection] = useState<SessionSelection>(EMPTY_SESSION_SELECTION);
+  const { workspaceId, agentId } = selection;
   const [title, setTitle] = useState('');
   const [isolation, setIsolation] = useState(true);
   const [errors, setErrors] = useState<{ workspace?: string; agent?: string }>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // 内联添加工作区
-  const [showAdd, setShowAdd] = useState(false);
+  // 内联添加工作区（null = 跟随自动规则：列表加载完成且没有任何工作区时自动展开）
+  const [showAddManual, setShowAddManual] = useState<boolean | null>(null);
   const [wsPath, setWsPath] = useState('');
   const [wsName, setWsName] = useState('');
   const [wsBase, setWsBase] = useState('');
@@ -55,21 +63,23 @@ export function CreateSessionModal({
   const selectedWs = workspaces.find((w) => w.id === workspaceId) ?? null;
   const canWorktree = !!selectedWs && selectedWs.git.canWorktree;
 
+  // 列表尚在首次加载：数量为 0 不代表「未配置」，加载中不误报、不允许提交
+  const workspacesPending = !!workspacesLoading && workspaces.length === 0;
+  const agentsPending = !!agentsLoading && enabledAgents.length === 0;
+  const loading = workspacesPending || agentsPending;
+  const showAdd = showAddManual ?? (!workspacesPending && workspaces.length === 0);
+
+  // 打开弹窗时重置表单，并按此刻已加载的数据初始化选中项；列表晚到时由下面的 effect 补全
   useEffect(() => {
     if (!open) return;
-    const initialWs = workspaces.find((w) => w.isDefault) ?? workspaces[0];
-    setWorkspaceId(initialWs?.id ?? '');
-    setIsolation(!!initialWs?.git.canWorktree);
-    setAgentId(
-      initialAgentId && enabledAgents.some((a) => a.id === initialAgentId)
-        ? initialAgentId
-        : enabledAgents[0]?.id ?? '',
-    );
+    const initial = resolveSessionSelection(EMPTY_SESSION_SELECTION, { workspaces, agents, initialAgentId });
+    setSelection(initial);
+    setIsolation(!!workspaces.find((w) => w.id === initial.workspaceId)?.git.canWorktree);
     setTitle('');
     setErrors({});
     setSubmitError(null);
     setSaving(false);
-    setShowAdd(workspaces.length === 0);
+    setShowAddManual(null);
     setWsPath('');
     setWsName('');
     setWsBase('');
@@ -79,8 +89,36 @@ export function CreateSessionModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  // 工作区 / Agent 列表迟到或刷新：只补空缺或已失效的项，用户手动选择保持不变
+  useEffect(() => {
+    if (!open) return;
+    setSelection((prev) => resolveSessionSelection(prev, { workspaces, agents, initialAgentId }));
+  }, [open, workspaces, agents, initialAgentId]);
+
+  // 选中项被迟到数据补全后，清掉可能残留的「请选择…」校验提示
+  useEffect(() => {
+    if (!open) return;
+    setErrors((prev) => {
+      if (!prev.workspace && !prev.agent) return prev;
+      const workspaceOk = !!workspaceId && workspaces.some((w) => w.id === workspaceId);
+      const agentOk = !!agentId && enabledAgents.some((a) => a.id === agentId);
+      const next = {
+        workspace: prev.workspace && !workspaceOk ? prev.workspace : undefined,
+        agent: prev.agent && !agentOk ? prev.agent : undefined,
+      };
+      return next.workspace === prev.workspace && next.agent === prev.agent ? prev : next;
+    });
+  }, [open, workspaceId, agentId, workspaces, enabledAgents]);
+
+  // 工作区变化（打开、数据补全或手动切换）时同步 worktree 默认勾选；
+  // 只依赖选中项与是否可 worktree，列表刷新不会覆盖用户手动改过的勾选。
+  useEffect(() => {
+    if (!open) return;
+    setIsolation(canWorktree);
+  }, [open, workspaceId, canWorktree]);
+
   const onWorkspaceChange = (nextId: string) => {
-    setWorkspaceId(nextId);
+    setSelection((prev) => ({ ...prev, workspaceId: nextId }));
     const ws = workspaces.find((w) => w.id === nextId) ?? null;
     const can = !!ws && ws.git.canWorktree;
     setIsolation(can);
@@ -104,9 +142,9 @@ export function CreateSessionModal({
       });
       const ws = res.workspace;
       onWorkspaceAdded(ws);
-      setWorkspaceId(ws.id);
+      setSelection((prev) => ({ ...prev, workspaceId: ws.id }));
       setIsolation(ws.git.canWorktree);
-      setShowAdd(false);
+      setShowAddManual(false);
       setWsPath('');
       setWsName('');
       setWsBase('');
@@ -121,7 +159,8 @@ export function CreateSessionModal({
   };
 
   const submit = async () => {
-    if (saving) return;
+    // 列表还在加载时直接忽略：避免在默认项尚未补全的瞬间误报「请选择工作区 / Agent」
+    if (saving || loading) return;
     const next: typeof errors = {};
     if (!workspaceId) next.workspace = '请选择一个工作区（或先添加工作区）';
     if (!agentId) next.agent = '请选择一个可用的 Agent';
@@ -172,10 +211,10 @@ export function CreateSessionModal({
               variant="primary"
               icon={<Plus size={15} />}
               onClick={() => void submit()}
-              loading={saving}
-              disabled={enabledAgents.length === 0 || workspaces.length === 0}
+              loading={saving || loading}
+              disabled={!workspaceId || !agentId || enabledAgents.length === 0 || workspaces.length === 0}
             >
-              创建对话
+              {loading ? '正在加载…' : '创建对话'}
             </Button>
           </>
         }
@@ -193,7 +232,7 @@ export function CreateSessionModal({
             }
             extra={
               workspaces.length > 0 ? (
-                <button type="button" className="link-btn" onClick={() => setShowAdd((v) => !v)}>
+                <button type="button" className="link-btn" onClick={() => setShowAddManual(!showAdd)}>
                   {showAdd ? '收起添加' : (
                     <>
                       <Plus size={12} aria-hidden="true" /> 添加工作区
@@ -212,6 +251,10 @@ export function CreateSessionModal({
                   </option>
                 ))}
               </Select>
+            ) : workspacesPending ? (
+              <div className="select-empty-hint" role="status">
+                正在加载工作区…
+              </div>
             ) : (
               <div className="select-empty-hint">还没有工作区，请在下方直接添加一个目录。</div>
             )}
@@ -278,7 +321,7 @@ export function CreateSessionModal({
             error={errors.agent}
             hint={enabledAgents.length > 0 ? `启用中的 Agent 共 ${enabledAgents.length} 个` : undefined}
           >
-            {agentsLoading && enabledAgents.length === 0 ? (
+            {agentsPending ? (
               <div className="select-empty-hint">正在加载 Agent…</div>
             ) : enabledAgents.length > 0 ? (
               <Select
@@ -286,7 +329,7 @@ export function CreateSessionModal({
                 value={agentId}
                 invalid={!!errors.agent}
                 onChange={(e) => {
-                  setAgentId(e.target.value);
+                  setSelection((prev) => ({ ...prev, agentId: e.target.value }));
                   if (errors.agent) setErrors((prev) => ({ ...prev, agent: undefined }));
                 }}
               >

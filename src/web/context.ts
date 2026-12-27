@@ -304,6 +304,7 @@ export class WebContextService {
       estimatedTokens,
       rawTokens,
       usagePercent: Math.min(999, Math.round((estimatedTokens / Math.max(1, meta.threshold)) * 100)),
+      contextPercent: Math.min(999, Math.round((estimatedTokens / Math.max(1, meta.contextWindow)) * 100)),
       summary,
       summaryTokens,
       summaryUpdatedAt: ctx?.updatedAt || null,

@@ -206,6 +206,58 @@ describe('startWebServer（桌面端嵌入）', () => {
     expect(providers.data.defaultConfigId).toBe(providers.data.providers[0].id);
   });
 
+  test('首次启动引导：引导里选中的工作区完成后成为默认工作区，之后新建会话优先选中它', async () => {
+    const srv = await start(true, true, 'data-setup-default');
+    const listBefore = await call(srv, 'GET', '/api/workspaces');
+    expect(listBefore.status).toBe(200);
+    const initialDefaultId = listBefore.data.workspaces.find((w: any) => w.isDefault).id as string;
+
+    // 用户在引导里选择 / 新建了一个项目目录（不是系统默认工作区）
+    const pickedDir = path.join(tmpBase, 'onboarding-picked-project');
+    fs.mkdirSync(pickedDir, { recursive: true });
+    const created = await call(srv, 'POST', '/api/workspaces', {
+      body: { path: pickedDir, name: '引导选中的项目' },
+    });
+    expect(created.status).toBe(201);
+    const picked = created.data.workspace;
+    expect(picked.isDefault).toBe(false);
+
+    // 不带 workspaceId 完成（未改选 / 跳过）：保持现有默认工作区不变
+    const plain = await call(srv, 'POST', '/api/setup/complete');
+    expect(plain.status).toBe(200);
+    expect(plain.data).toMatchObject({ completed: true, hasWorkspace: true });
+    let list = await call(srv, 'GET', '/api/workspaces');
+    expect(list.data.workspaces.filter((w: any) => w.isDefault).map((w: any) => w.id)).toEqual([initialDefaultId]);
+    let settings = await call(srv, 'GET', '/api/settings');
+    expect(settings.data.defaultWorkspaceId).toBe(initialDefaultId);
+
+    // 带上引导里选中的工作区完成：它成为默认工作区（列表 isDefault 与设置同步）
+    const finished = await call(srv, 'POST', '/api/setup/complete', { body: { workspaceId: picked.id } });
+    expect(finished.status).toBe(200);
+    expect(finished.data).toMatchObject({ completed: true, hasWorkspace: true });
+    list = await call(srv, 'GET', '/api/workspaces');
+    expect(list.data.workspaces.filter((w: any) => w.isDefault).map((w: any) => w.id)).toEqual([picked.id]);
+    settings = await call(srv, 'GET', '/api/settings');
+    expect(settings.data.defaultWorkspaceId).toBe(picked.id);
+
+    // 未知 / 已失效的工作区不阻断引导完成，也不改动默认工作区
+    const unknown = await call(srv, 'POST', '/api/setup/complete', {
+      body: { workspaceId: 'no-such-workspace' },
+    });
+    expect(unknown.status).toBe(200);
+    expect(unknown.data.completed).toBe(true);
+    list = await call(srv, 'GET', '/api/workspaces');
+    expect(list.data.workspaces.filter((w: any) => w.isDefault).map((w: any) => w.id)).toEqual([picked.id]);
+
+    // 之后（包括默认工作区目录被删后再次完成）默认工作区仍是引导里选中的那个，不报错回退
+    fs.rmSync(pickedDir, { recursive: true, force: true });
+    const missingDir = await call(srv, 'POST', '/api/setup/complete', { body: { workspaceId: picked.id } });
+    expect(missingDir.status).toBe(200);
+    expect(missingDir.data.completed).toBe(true);
+    list = await call(srv, 'GET', '/api/workspaces');
+    expect(list.data.workspaces.filter((w: any) => w.isDefault).map((w: any) => w.id)).toEqual([picked.id]);
+  });
+
   test('Web 模式不要求桌面引导：/api/setup 始终返回 completed=true', async () => {
     const srv = await start(false, true, 'data-web');
     const status = await call(srv, 'GET', '/api/setup');

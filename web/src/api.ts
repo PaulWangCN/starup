@@ -48,12 +48,16 @@ import type {
   SendMessageResponse,
   Session,
   SessionContextView,
+  ThinkingEffort,
   SettingsInfo,
   SetupState,
   Skill,
   SkillScope,
   StopResponse,
   UsageSummary,
+  WebSearchConfigUpdate,
+  WebSearchConfigView,
+  WebSearchTestResult,
   WorkflowView,
   WorktreeRecord,
   Workspace,
@@ -288,8 +292,11 @@ export const api = {
 
   // ---------- 桌面端首次启动引导 ----------
   getSetup: () => request<SetupState>('GET', '/setup'),
-  /** 标记引导完成（完成最后一步或“稍后设置”时调用）；是否 skipped 由后端按配置状态判定。 */
-  completeSetup: () => request<SetupState>('POST', '/setup/complete'),
+  /**
+   * 标记引导完成（完成最后一步或“稍后设置”时调用）；是否 skipped 由后端按配置状态判定。
+   * 可选传入引导中选中的工作区：它会成为默认工作区，之后新建对话优先选中它。
+   */
+  completeSetup: (body?: { workspaceId?: string }) => request<SetupState>('POST', '/setup/complete', body),
 
   // ---------- 模型配置 ----------
   getProviders: () => request<ProvidersResponse>('GET', '/providers'),
@@ -356,6 +363,9 @@ export const api = {
   deleteSession: (id: string) => request<DeleteSessionResponse>('DELETE', `/sessions/${enc(id)}`),
   setSessionModel: (id: string, configId: string | null, model: string | null) =>
     request<{ session: Session }>('POST', `/sessions/${enc(id)}/model`, { configId, model }),
+  /** 会话级思考强度：auto 跟随模型默认，off 关闭，low/medium/high 指定档位。 */
+  setSessionThinking: (id: string, effort: ThinkingEffort) =>
+    request<{ session: Session }>('POST', `/sessions/${enc(id)}/thinking`, { effort }),
   getMessages: (id: string) => request<MessagesResponse>('GET', `/sessions/${enc(id)}/messages`),
   sendMessage: (id: string, content: string, attachmentIds?: string[]) =>
     request<SendMessageResponse>('POST', `/sessions/${enc(id)}/messages`, {
@@ -523,6 +533,7 @@ export const api = {
     worktreeRoot?: string;
     defaultWorkspaceId?: string;
     planApprovalDefault?: 'always' | 'auto';
+    maxIterations?: number;
     execBackend?: 'local' | 'docker' | 'auto';
     execDockerImage?: string;
     execEnvPassthrough?: string[];
@@ -532,6 +543,12 @@ export const api = {
     utilityModelId?: string;
   }) =>
     request<SettingsInfo>('PUT', '/settings', body),
+
+  // ---------- 联网搜索（WebSearch） ----------
+  getWebSearchConfig: () => request<WebSearchConfigView>('GET', '/web-search/config'),
+  putWebSearchConfig: (body: WebSearchConfigUpdate) => request<WebSearchConfigView>('PUT', '/web-search/config', body),
+  testWebSearch: (body?: { query?: string }) => request<WebSearchTestResult>('POST', '/web-search/test', body ?? {}),
+
   getWorktrees: () => request<{ worktrees: WorktreeRecord[] }>('GET', '/worktrees'),
 
   // ---------- 语音输入配置 / 转写 ----------

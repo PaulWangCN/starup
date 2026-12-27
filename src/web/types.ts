@@ -31,6 +31,9 @@ import type {
   SelfIterationCheck,
   SelfIterationSettings,
   SelfIterationSuggestion,
+  SessionContextView,
+  SessionUsageTotals,
+  SessionUsageView,
   SpeechProvider,
   StageKind,
   StepStatus,
@@ -40,6 +43,7 @@ import type {
   TaskPhase,
   TaskRun,
   TaskStatus,
+  ThinkingEffort,
   UiAttachment,
   UiMessage,
 } from '../shared/apiTypes';
@@ -192,6 +196,8 @@ export type {
   SelfIterationSettings,
   SelfIterationSuggestion,
   SessionContextView,
+  SessionUsageTotals,
+  SessionUsageView,
   Skill,
   SkillScope,
   SpeechProvider,
@@ -209,6 +215,7 @@ export type {
   TaskRun,
   TaskStatus,
   TaskTrace,
+  ThinkingEffort,
   TraceFailure,
   TraceFailureBucket,
   TraceFailureKind,
@@ -335,6 +342,8 @@ export interface SessionRow {
   worktreeId: string | null;
   modelConfigId: string | null;
   modelId: string | null;
+  /** 会话级思考强度；'auto' 或缺省表示跟随模型默认。 */
+  thinkingEffort?: ThinkingEffort;
   taskStatus: TaskStatus | null;
   taskOrder: number | null;
   statusChangedAt: number | null;
@@ -492,6 +501,7 @@ export type SessionEvent =
       durationMs: number;
     }
   | { seq: number; type: 'assistant_message'; message: UiMessage }
+  | { seq: number; type: 'usage'; runId: string | null; usage: SessionUsageView }
   | { seq: number; type: 'run_end'; runId: string; status: RunEndStatus; error?: string }
   | {
       seq: number;

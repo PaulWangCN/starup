@@ -949,6 +949,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         open={createOpen}
         workspaces={workspaces}
         agents={agents}
+        workspacesLoading={listLoading}
         agentsLoading={agentsLoading}
         onClose={() => setCreateOpen(false)}
         onCreated={handleCreated}

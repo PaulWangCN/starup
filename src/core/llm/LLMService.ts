@@ -21,6 +21,17 @@ import {
   noteRateLimitSuccess,
   RateLimitWaitReason,
 } from './rateLimitGate';
+import type { ThinkingEffort } from '../../shared/apiTypes';
+import {
+  applyAnthropicThinking,
+  applyGeminiThinking,
+  applyOpenAIReasoning,
+  mapAnthropicStopReason,
+  mapGeminiFinishReason,
+  mapOllamaDoneReason,
+  normalizeThinkingEffort,
+  ollamaThinkValue,
+} from './reasoning';
 
 export interface LLMUsage {
   prompt_tokens?: number;
@@ -50,6 +61,8 @@ export interface LLMRequestOptions {
   signal?: AbortSignal;
   /** 仅对支持的模型透传 thinking 参数；默认不发送。 */
   thinking?: boolean;
+  /** 会话级思考强度；'auto' 或缺省表示不发送任何思考参数，跟随供应商默认。 */
+  reasoningEffort?: ThinkingEffort;
   /** 韧性策略覆盖（默认见 requestPolicy.ts；也可用 STARUP_LLM_* 环境变量覆盖）。 */
   maxRetries?: number;
   baseDelayMs?: number;
@@ -91,6 +104,8 @@ export interface LLMResult {
   tool_calls?: any[];
   reasoning_content?: string;
   usage?: LLMUsage;
+  /** 模型结束原因：length 表示达到输出上限被截断；stop / tool_calls 等为正常结束。 */
+  finish_reason?: string;
 }
 
 type CompatMessage = ConversationMessage & { reasoning_content?: string; name?: string };
@@ -348,7 +363,8 @@ function protocolOf(cfg: LLMConfig): LLMProtocol {
 
 /** OpenAI 兼容 Chat Completions 的 JSON 提取（非流式 / 被网关忽略 stream 时共用）。 */
 function parseOpenAIJson(data: any): LLMResult {
-  const msg = data?.choices?.[0]?.message || {};
+  const choice = data?.choices?.[0];
+  const msg = choice?.message || {};
   const reasoning = pickDeltaText(msg.reasoning_content ?? msg.reasoning);
   const content = typeof msg.content === 'string' ? msg.content : pickDeltaText(msg.content);
   return {
@@ -356,6 +372,7 @@ function parseOpenAIJson(data: any): LLMResult {
     tool_calls: msg.tool_calls?.length ? msg.tool_calls : undefined,
     ...(reasoning ? { reasoning_content: reasoning } : {}),
     ...(data?.usage ? { usage: data.usage } : {}),
+    ...(typeof choice?.finish_reason === 'string' && choice.finish_reason ? { finish_reason: choice.finish_reason } : {}),
   };
 }
 
@@ -593,7 +610,11 @@ export class LLMService {
     }
   }
 
-  private buildPayload(messages: ConversationMessage[], tools?: any[], options?: LLMRequestOptions): Record<string, any> {
+  private buildPayload(
+    messages: ConversationMessage[],
+    tools?: any[],
+    options?: LLMRequestOptions
+  ): { payload: Record<string, any>; applied: string[] } {
     const cfg = this.config;
     const payload: Record<string, any> = {
       model: cfg.model,
@@ -616,8 +637,15 @@ export class LLMService {
       max_tokens: options?.maxTokens ?? cfg.maxTokens ?? 4096,
     };
     if (tools && tools.length > 0) payload.tools = tools;
-    if (options?.thinking) payload.thinking = { type: 'enabled' };
-    return payload;
+    let applied: string[] = [];
+    const effort = normalizeThinkingEffort(options?.reasoningEffort);
+    if (effort !== 'auto') {
+      applied = applyOpenAIReasoning(payload, { provider: cfg.provider, model: cfg.model, baseUrl: cfg.baseUrl }, effort);
+    } else if (options?.thinking) {
+      payload.thinking = { type: 'enabled' };
+      applied = ['thinking'];
+    }
+    return { payload, applied };
   }
 
   private async fetchOpenAICompatible(
@@ -630,47 +658,66 @@ export class LLMService {
     const label = providerName(cfg.provider);
     const stream = !!callbacks;
     const url = resolveChatUrl(cfg.provider, cfg.baseUrl);
-    const payload = this.buildPayload(messages, tools, options);
+    const { payload, applied } = this.buildPayload(messages, tools, options);
+    const optionalFields = new Set(applied);
     if (stream) payload.stream = true;
     if (cfg.provider === 'openrouter') payload.usage = { include: true };
+    if (
+      stream &&
+      (cfg.provider === 'openai' ||
+        cfg.provider === 'deepseek' ||
+        /api\.openai\.com|api\.deepseek\.com/i.test(cfg.baseUrl || ''))
+    ) {
+      // OpenAI / DeepSeek 流式默认不带 usage，显式要求在最后一个 chunk 返回真实 token 用量。
+      payload.stream_options = { include_usage: true };
+      optionalFields.add('stream_options');
+    }
     if (cfg.provider === 'openai' && /^o\d|^gpt-5/i.test(cfg.model) && payload.max_tokens) {
       // 新推理模型使用 max_completion_tokens
       payload.max_completion_tokens = payload.max_tokens;
       delete payload.max_tokens;
     }
-    const body = JSON.stringify(payload);
     return this.withRequestPolicy<LLMResult>(label, options, async (ctx) => {
       const outCallbacks = markOutputCallbacks(callbacks, ctx.markOutput);
       let response: Response;
-      try {
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          Accept: stream ? 'text/event-stream' : 'application/json',
-          'User-Agent': 'StarUp/3.0.0',
-        };
-        if (cfg.apiKey) {
-          if (cfg.provider === 'azure' || cfg.provider === 'azure-openai' || cfg.provider === 'azure-ai-foundry') headers['api-key'] = cfg.apiKey;
-          else headers.Authorization = `Bearer ${cfg.apiKey}`;
-        }
-        // OpenCode Go：要求客户端自报身份，并为每个会话发送稳定的路由/缓存头。
-        if (cfg.provider === 'opencode-go') headers['x-opencode-session'] = cfg.sessionId || this.fallbackSessionId;
-        if (cfg.provider === 'openrouter') {
-          headers['HTTP-Referer'] = 'https://starup.local';
-          headers['X-Title'] = 'StarUp';
-        }
-        response = await fetch(url, { method: 'POST', headers, body, signal: ctx.signal });
-      } catch (error: any) {
-        if (ctx.signal.aborted || isAbortLike(error)) throw error;
-        throw new LLMRequestError(`${label} API error: ${extractErrorDetail(error)}`, {
-          retryable: isTransientNetworkError(error),
-          cause: error,
-        });
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: stream ? 'text/event-stream' : 'application/json',
+        'User-Agent': 'StarUp/3.0.0',
+      };
+      if (cfg.apiKey) {
+        if (cfg.provider === 'azure' || cfg.provider === 'azure-openai' || cfg.provider === 'azure-ai-foundry') headers['api-key'] = cfg.apiKey;
+        else headers.Authorization = `Bearer ${cfg.apiKey}`;
       }
-      // 已收到响应头：切换为流空闲超时（读取响应体/流期间每读一次都会重新计时）。
-      ctx.armIdle();
-
-      if (!response.ok) {
+      // OpenCode Go：要求客户端自报身份，并为每个会话发送稳定的路由/缓存头。
+      if (cfg.provider === 'opencode-go') headers['x-opencode-session'] = cfg.sessionId || this.fallbackSessionId;
+      if (cfg.provider === 'openrouter') {
+        headers['HTTP-Referer'] = 'https://starup.local';
+        headers['X-Title'] = 'StarUp';
+      }
+      // 思考强度 / 流式用量属于可选能力：部分严格校验的兼容网关会以 400 拒绝未知字段，
+      // 此时去掉这些可选字段重试一次，保证不因“可选项”让整次对话失败。
+      for (let attempt = 0; ; attempt++) {
+        try {
+          response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: ctx.signal });
+        } catch (error: any) {
+          if (ctx.signal.aborted || isAbortLike(error)) throw error;
+          throw new LLMRequestError(`${label} API error: ${extractErrorDetail(error)}`, {
+            retryable: isTransientNetworkError(error),
+            cause: error,
+          });
+        }
+        // 已收到响应头：切换为流空闲超时（读取响应体/流期间每读一次都会重新计时）。
+        ctx.armIdle();
+        if (response.ok) break;
         const bodyText = await response.text().catch(() => '');
+        if (response.status === 400 && attempt === 0 && optionalFields.size > 0) {
+          const droppable = [...optionalFields].filter((key) => key in payload);
+          if (droppable.length > 0) {
+            for (const key of droppable) delete payload[key];
+            continue;
+          }
+        }
         throw new LLMHttpError(`${label} API error: ${errorFromBody(response.status, bodyText)}`, {
           status: response.status,
           retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
@@ -721,6 +768,7 @@ export class LLMService {
     let content = '';
     let reasoning = '';
     let usage: LLMUsage | undefined;
+    let finishReason = '';
     const toolCalls: any[] = [];
 
     const applyData = (dataText: string): boolean => {
@@ -746,6 +794,7 @@ export class LLMService {
       }
       const choice = data?.choices?.[0];
       const delta = choice?.delta ?? choice?.message;
+      if (choice && typeof choice.finish_reason === 'string' && choice.finish_reason) finishReason = choice.finish_reason;
       if (delta) {
         const piece = pickDeltaText(delta.content);
         if (piece) { content += piece; callbacks.onChunk?.(piece); }
@@ -813,6 +862,7 @@ export class LLMService {
       tool_calls: compactToolCalls(toolCalls.filter(Boolean)),
       ...(reasoning ? { reasoning_content: reasoning } : {}),
       ...(usage ? { usage } : {}),
+      ...(finishReason ? { finish_reason: finishReason } : {}),
     };
   }
 
@@ -880,6 +930,8 @@ export class LLMService {
       }));
     }
     if (stream) payload.stream = true;
+    const effort = normalizeThinkingEffort(options?.reasoningEffort);
+    if (effort !== 'auto') applyAnthropicThinking(payload, effort);
     return payload;
   }
 
@@ -915,11 +967,13 @@ export class LLMService {
             toolCalls.push({ id: block.id, type: 'function', function: { name: block.name, arguments: JSON.stringify(block.input ?? {}) } });
           }
         }
+        const finishReason = mapAnthropicStopReason(data?.stop_reason);
         return {
           content,
           tool_calls: toolCalls.length ? toolCalls : undefined,
           ...(reasoning ? { reasoning_content: reasoning } : {}),
           usage: compactAnthropicUsage(data?.usage, data?.usage),
+          ...(finishReason ? { finish_reason: finishReason } : {}),
         };
       }
       if (!response.body) throw new LLMRequestError(`${label} Stream API error: 响应没有可读的流`, { retryable: false });
@@ -930,6 +984,7 @@ export class LLMService {
       let reasoning = '';
       let inputUsage: any = null;
       let outputUsage: any = null;
+      let stopReason: string | undefined;
       const toolBlocks: Record<number, { id: string; name: string; arguments: string }> = {};
       const applyData = (dataText: string) => {
         const trimmed = dataText.trim();
@@ -965,6 +1020,7 @@ export class LLMService {
           }
         } else if (data.type === 'message_delta') {
           outputUsage = data.usage || outputUsage;
+          if (data.delta?.stop_reason) stopReason = mapAnthropicStopReason(data.delta.stop_reason);
         }
       };
       try {
@@ -1017,6 +1073,7 @@ export class LLMService {
         tool_calls: toolCalls.length ? toolCalls : undefined,
         ...(reasoning ? { reasoning_content: reasoning } : {}),
         ...(usage ? { usage } : {}),
+        ...(stopReason ? { finish_reason: stopReason } : {}),
       };
     });
   }
@@ -1089,6 +1146,8 @@ export class LLMService {
         parameters: t.function.parameters || { type: 'object', properties: {} },
       })) }];
     }
+    const effort = normalizeThinkingEffort(options?.reasoningEffort);
+    if (effort !== 'auto') applyGeminiThinking(payload.generationConfig, effort);
     return payload;
   }
 
@@ -1122,16 +1181,21 @@ export class LLMService {
         const toolCalls: any[] = [];
         let content = '';
         let reasoning = '';
+        let finishReason: string | undefined;
         for (const cand of data?.candidates || []) {
           const parsed = this.parseGeminiParts(cand?.content?.parts || [], toolCalls);
           content += parsed.text;
           reasoning += parsed.thought;
+          const mapped = mapGeminiFinishReason(cand?.finishReason);
+          if (mapped && mapped !== 'stop') finishReason = mapped;
+          else if (mapped && !finishReason) finishReason = mapped;
         }
         return {
           content,
           tool_calls: toolCalls.length ? toolCalls : undefined,
           ...(reasoning ? { reasoning_content: reasoning } : {}),
           usage: compactGeminiUsage(data?.usageMetadata),
+          ...(finishReason ? { finish_reason: finishReason } : {}),
         };
       }
       if (!response.body) throw new LLMRequestError(`${label} Stream API error: 响应没有可读的流`, { retryable: false });
@@ -1141,6 +1205,7 @@ export class LLMService {
       let content = '';
       let reasoning = '';
       let usage: LLMUsage | undefined;
+      let finishReason: string | undefined;
       const toolCalls: any[] = [];
       const applyData = (dataText: string) => {
         const trimmed = dataText.trim();
@@ -1163,6 +1228,9 @@ export class LLMService {
           const parsed = this.parseGeminiParts(cand?.content?.parts || [], toolCalls);
           if (parsed.text) { content += parsed.text; outCallbacks?.onChunk?.(parsed.text); }
           if (parsed.thought) { reasoning += parsed.thought; outCallbacks?.onReasoning?.(parsed.thought); }
+          const mapped = mapGeminiFinishReason(cand?.finishReason);
+          if (mapped && mapped !== 'stop') finishReason = mapped;
+          else if (mapped && !finishReason) finishReason = mapped;
         }
         const u = compactGeminiUsage(data?.usageMetadata);
         if (u) { usage = u; outCallbacks?.onUsage?.(u); }
@@ -1209,6 +1277,7 @@ export class LLMService {
         tool_calls: toolCalls.length ? toolCalls : undefined,
         ...(reasoning ? { reasoning_content: reasoning } : {}),
         ...(usage ? { usage } : {}),
+        ...(finishReason ? { finish_reason: finishReason } : {}),
       };
     });
   }
@@ -1262,17 +1331,21 @@ export class LLMService {
     };
     if (options?.maxTokens) payload.options.num_predict = options.maxTokens;
     if (tools && tools.length > 0) payload.tools = tools;
+    const think = ollamaThinkValue(this.config.model, normalizeThinkingEffort(options?.reasoningEffort));
+    if (think !== undefined) payload.think = think;
     return this.withRequestPolicy<LLMResult>('Ollama', options, async (ctx) => {
       const outCallbacks = markOutputCallbacks(callbacks, ctx.markOutput);
       const response = await this.postLLM(url, { 'Content-Type': 'application/json' }, payload, 'Ollama', ctx);
       if (!stream) {
         const data = await this.readLLMJson(response, 'Ollama', ctx);
         const usage = this.mapOllamaUsage(data);
+        const doneReason = mapOllamaDoneReason(data?.done_reason);
         return {
           content: data?.message?.content || '',
           tool_calls: compactToolCalls(Array.isArray(data?.message?.tool_calls) ? data.message.tool_calls : undefined),
           ...(data?.message?.thinking ? { reasoning_content: data.message.thinking } : {}),
           ...(usage ? { usage } : {}),
+          ...(doneReason ? { finish_reason: doneReason } : {}),
         };
       }
       if (!response.body) throw new LLMRequestError('Ollama Stream API error: 响应没有可读的流', { retryable: false });
@@ -1282,6 +1355,7 @@ export class LLMService {
       let content = '';
       let reasoning = '';
       let usage: LLMUsage | undefined;
+      let finishReason: string | undefined;
       const toolCalls: any[] = [];
       try {
         let finished = false;
@@ -1314,7 +1388,12 @@ export class LLMService {
             }
             const u = this.mapOllamaUsage(data);
             if (u) { usage = u; outCallbacks?.onUsage?.(u); }
-            if (data.done === true) { finished = true; break; }
+            if (data.done === true) {
+              const mapped = mapOllamaDoneReason(data.done_reason);
+              if (mapped) finishReason = mapped;
+              finished = true;
+              break;
+            }
           }
         }
         if (finished) { try { await reader.cancel(); } catch { /* ignore */ } }
@@ -1335,6 +1414,7 @@ export class LLMService {
         tool_calls: compactToolCalls(toolCalls),
         ...(reasoning ? { reasoning_content: reasoning } : {}),
         ...(usage ? { usage } : {}),
+        ...(finishReason ? { finish_reason: finishReason } : {}),
       };
     });
   }

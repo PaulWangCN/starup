@@ -2,6 +2,7 @@ import Database, { type SqliteDatabase, type SqliteStatement } from '../core/per
 import * as fs from 'fs';
 import * as path from 'path';
 import { v4 as uuid } from 'uuid';
+import { normalizeThinkingEffort } from '../core/llm/reasoning';
 import {
   Agent,
   AgentQuestion,
@@ -36,6 +37,7 @@ import {
   TaskHistoryEntry,
   TaskInstruction,
   TaskPlan,
+  ThinkingEffort,
   TaskReviewComment,
   ReviewCommentSide,
   ReviewCommentStatus,
@@ -125,6 +127,8 @@ export interface MessageInput {
   role: 'user' | 'assistant' | 'error';
   content: string;
   reasoning?: string | null;
+  /** 模型结束原因（length 表示输出被长度上限截断）。 */
+  finishReason?: string | null;
   runId?: string | null;
   stopped?: boolean;
   isError?: boolean;
@@ -220,6 +224,7 @@ interface StoredMessageRow {
   role: 'user' | 'assistant' | 'error';
   content: string;
   reasoning: string | null;
+  finish_reason: string | null;
   tool_calls: string | null;
   created_at: number;
   run_id: string | null;
@@ -434,6 +439,7 @@ export class WebStore {
         worktree_id TEXT,
         model_config_id TEXT,
         model_id TEXT,
+        thinking_effort TEXT NOT NULL DEFAULT 'auto',
         task_status TEXT,
         task_order REAL,
         status_changed_at INTEGER,
@@ -462,6 +468,7 @@ export class WebStore {
         run_id TEXT,
         stopped INTEGER NOT NULL DEFAULT 0,
         is_error INTEGER NOT NULL DEFAULT 0,
+        finish_reason TEXT,
         position INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, position);
@@ -1122,6 +1129,8 @@ export class WebStore {
     this.ensureColumn('sessions', 'parent_task_id', 'TEXT');
     this.ensureColumn('sessions', 'plan_step_id', 'TEXT');
     this.ensureColumn('sessions', 'archived_at', 'INTEGER');
+    this.ensureColumn('sessions', 'thinking_effort', "TEXT NOT NULL DEFAULT 'auto'");
+    this.ensureColumn('messages', 'finish_reason', 'TEXT');
     // 任务级护栏：费用（美元）/ Token / 累计执行时长（分钟），0 表示不限制。
     this.ensureColumn('sessions', 'budget_max_cost_usd', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('sessions', 'budget_max_tokens', 'INTEGER NOT NULL DEFAULT 0');
@@ -1219,6 +1228,15 @@ export class WebStore {
       keySource: this.secretBox.keySource,
       ...(this.secretBox.keyWarning ? { keyWarning: this.secretBox.keyWarning } : {}),
     };
+  }
+
+  /** 供其他服务（如 WebSearch）对少量第三方密钥做与 Provider 相同标准的静态加密。 */
+  encryptSecret(plain: string, _context?: string): string {
+    return this.secretBox.encrypt(plain);
+  }
+
+  decryptSecret(stored: string | null | undefined, context?: string): string {
+    return this.secretBox.decrypt(stored, context);
   }
 
   // ------------------------------------------------------------------ settings
@@ -2019,6 +2037,7 @@ export class WebStore {
       worktreeId: row.worktree_id ?? null,
       modelConfigId: row.model_config_id ?? null,
       modelId: row.model_id ?? null,
+      thinkingEffort: normalizeThinkingEffort(row.thinking_effort),
       taskStatus: (row.task_status as TaskStatus) ?? null,
       taskOrder: row.task_order ?? null,
       statusChangedAt: row.status_changed_at ?? null,
@@ -2039,14 +2058,15 @@ export class WebStore {
   insertSession(s: SessionRow): void {
     this.stmt(
         `INSERT INTO sessions (id, kind, title, description, workspace_id, workspace_path, agent_id, agent_name, agent_icon, agent_color, cwd, isolation, git_mode, branch, base_branch, worktree_id,
-          model_config_id, model_id, task_status, task_order, status_changed_at, board_id, auto_flow, parent_task_id, plan_step_id,
+          model_config_id, model_id, thinking_effort, task_status, task_order, status_changed_at, board_id, auto_flow, parent_task_id, plan_step_id,
           budget_max_cost_usd, budget_max_tokens, budget_max_wall_minutes, archived_at, created_at, updated_at, last_message_at)
          VALUES (@id, @kind, @title, @description, @workspaceId, @workspacePath, @agentId, @agentName, @agentIcon, @agentColor, @cwd, @isolation, @gitMode, @branch, @baseBranch, @worktreeId,
-          @modelConfigId, @modelId, @taskStatus, @taskOrder, @statusChangedAt, @boardId, @autoFlow, @parentTaskId, @planStepId,
+          @modelConfigId, @modelId, @thinkingEffort, @taskStatus, @taskOrder, @statusChangedAt, @boardId, @autoFlow, @parentTaskId, @planStepId,
           @budgetMaxCostUsd, @budgetMaxTokens, @budgetMaxWallMinutes, @archivedAt, @createdAt, @updatedAt, @lastMessageAt)`
       )
       .run({
         ...s,
+        thinkingEffort: normalizeThinkingEffort(s.thinkingEffort),
         isolation: s.isolation ? 1 : 0,
         boardId: s.boardId ?? null,
         autoFlow: s.autoFlow ? 1 : 0,
@@ -2087,6 +2107,7 @@ export class WebStore {
     this.stmt(
         `UPDATE sessions SET title=@title, description=@description, agent_name=@agentName, agent_icon=@agentIcon, agent_color=@agentColor,
           branch=@branch, base_branch=@baseBranch, cwd=@cwd, model_config_id=@modelConfigId, model_id=@modelId,
+          thinking_effort=@thinkingEffort,
           task_status=@taskStatus, task_order=@taskOrder, status_changed_at=@statusChangedAt, board_id=@boardId, auto_flow=@autoFlow,
           parent_task_id=@parentTaskId, plan_step_id=@planStepId,
           budget_max_cost_usd=@budgetMaxCostUsd, budget_max_tokens=@budgetMaxTokens, budget_max_wall_minutes=@budgetMaxWallMinutes,
@@ -2095,6 +2116,7 @@ export class WebStore {
       )
       .run({
         ...next,
+        thinkingEffort: normalizeThinkingEffort(next.thinkingEffort),
         isolation: next.isolation ? 1 : 0,
         boardId: next.boardId ?? null,
         autoFlow: next.autoFlow ? 1 : 0,
@@ -2191,6 +2213,7 @@ export class WebStore {
       createdAt: row.created_at,
     };
     if (row.reasoning !== null && row.reasoning !== undefined) msg.reasoning = row.reasoning;
+    if (row.finish_reason) msg.finishReason = row.finish_reason;
     if (row.run_id) msg.runId = row.run_id;
     if (row.stopped) msg.stopped = true;
     if (row.is_error) msg.isError = true;
@@ -2244,8 +2267,8 @@ export class WebStore {
       const row = this.stmt('SELECT COALESCE(MAX(position), 0) AS p FROM messages WHERE session_id = ?')
         .get(sessionId) as { p: number };
       this.stmt(
-          `INSERT INTO messages (id, session_id, role, content, reasoning, tool_calls, created_at, run_id, stopped, is_error, position)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO messages (id, session_id, role, content, reasoning, tool_calls, created_at, run_id, stopped, is_error, finish_reason, position)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           id,
@@ -2258,6 +2281,7 @@ export class WebStore {
           input.runId ?? null,
           input.stopped ? 1 : 0,
           input.isError ? 1 : 0,
+          input.finishReason ?? null,
           row.p + 1
         );
       const attachmentIds = input.attachmentIds || [];
@@ -3332,6 +3356,12 @@ export class WebStore {
   /** 某任务（含其规划、步骤与验收子运行）的全部用量记录，用于任务级成本护栏。 */
   listUsageByTask(taskId: string): StoredUsage[] {
     const rows = this.stmt('SELECT * FROM model_usage WHERE task_id = ? ORDER BY created_at ASC').all(taskId) as any[];
+    return rows.map((r) => this.usageRow(r));
+  }
+
+  /** 某会话的全部用量记录（按时间升序），用于会话级实时 token / 成本统计。 */
+  listUsageBySession(sessionId: string, limit = 5000): StoredUsage[] {
+    const rows = this.stmt('SELECT * FROM model_usage WHERE session_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?').all(sessionId, limit) as any[];
     return rows.map((r) => this.usageRow(r));
   }
 

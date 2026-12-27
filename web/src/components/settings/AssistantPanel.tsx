@@ -24,6 +24,11 @@ const PLAN_OPTIONS: Array<{ value: 'always' | 'auto'; title: string; desc: strin
   { value: 'auto', title: '直接开干（默认）', desc: '风险驱动：计划生成后直接推进执行，发布、读取密钥、删除等高风险动作仍会先问你；验收照旧由你把关。' },
 ];
 
+const MIN_MAX_ITERATIONS = 8;
+const MAX_MAX_ITERATIONS = 500;
+const DEFAULT_MAX_ITERATIONS = 120;
+const ITERATION_PRESETS = [60, 120, 200, 300];
+
 function pct(v: number | null | undefined): string {
   if (v === null || v === undefined) return '—';
   return `${Math.round(v * 100)}%`;
@@ -42,6 +47,7 @@ function MetricCard({ label, value, hint, tone }: { label: string; value: string
 export function AssistantPanel({ settings, onSettings }: { settings: SettingsInfo; onSettings: (next: SettingsInfo) => void }) {
   const toast = useToast();
   const [savingPlan, setSavingPlan] = useState(false);
+  const [savingIter, setSavingIter] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState<PolicyCategory | 'all' | null>(null);
   const [savingGuard, setSavingGuard] = useState(false);
   const [metrics, setMetrics] = useState<ProductMetrics | null>(null);
@@ -50,6 +56,8 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
   const [metricsAt, setMetricsAt] = useState<number>(0);
 
   const planDefault = settings.planApprovalDefault ?? 'auto';
+  const savedIterations = settings.maxIterations ?? DEFAULT_MAX_ITERATIONS;
+  const [iterDraft, setIterDraft] = useState(String(savedIterations));
   const policy = settings.autonomyPolicy;
   const categories = settings.policyCategories ?? [];
   const nightGuard = settings.nightGuardPolicy ?? { onAsk: 'deny' as const };
@@ -74,6 +82,29 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
   useEffect(() => {
     void loadMetrics(false);
   }, [loadMetrics]);
+
+  useEffect(() => {
+    setIterDraft(String(settings.maxIterations ?? DEFAULT_MAX_ITERATIONS));
+  }, [settings.maxIterations]);
+
+  const parsedIterations = Number(iterDraft);
+  const iterationsValid =
+    iterDraft.trim() !== '' && Number.isInteger(parsedIterations) && parsedIterations >= MIN_MAX_ITERATIONS && parsedIterations <= MAX_MAX_ITERATIONS;
+  const iterationsDirty = iterationsValid && parsedIterations !== savedIterations;
+
+  const saveIterations = async () => {
+    if (!iterationsValid || !iterationsDirty || savingIter) return;
+    setSavingIter(true);
+    try {
+      const res = await api.putSettings({ maxIterations: parsedIterations });
+      onSettings(res);
+      toast.success(`单次运行最大推理轮数已设为 ${parsedIterations} 轮`);
+    } catch (e) {
+      toast.error(errMsg(e, '保存最大推理轮数失败'));
+    } finally {
+      setSavingIter(false);
+    }
+  };
 
   const savePlanDefault = async (value: 'always' | 'auto') => {
     if (value === planDefault || savingPlan) return;
@@ -141,6 +172,76 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
               决定新任务是否先确认计划，以及 Agent 在读写文件、执行命令、联网、发布、读取密钥、删除这几类动作上需要多大人为把关。日常开发建议保持默认。
             </p>
           </div>
+        </div>
+
+        <div className="asst-block">
+          <div className="asst-block-head">
+            <h3>单次运行最大推理轮数</h3>
+            <span className="asst-block-hint">
+              一次对话 / 任务运行中，模型最多连续「思考 → 调用工具」多少轮；默认 {DEFAULT_MAX_ITERATIONS}，可设 {MIN_MAX_ITERATIONS}–{MAX_MAX_ITERATIONS}
+            </span>
+          </div>
+          <div className="asst-iter-row">
+            <div className="asst-policy-seg asst-iter-presets" role="radiogroup" aria-label="最大推理轮数快捷值">
+              {ITERATION_PRESETS.map((n) => {
+                const on = iterationsValid && parsedIterations === n;
+                return (
+                  <button
+                    key={n}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    disabled={savingIter}
+                    className={cx('asst-seg-btn', on && 'is-on is-auto')}
+                    onClick={() => setIterDraft(String(n))}
+                  >
+                    {n} 轮
+                  </button>
+                );
+              })}
+            </div>
+            <div className="asst-iter-custom">
+              <label htmlFor="asst-max-iterations">自定义</label>
+              <input
+                id="asst-max-iterations"
+                className={cx('input asst-iter-input', !iterationsValid && 'is-invalid')}
+                type="number"
+                inputMode="numeric"
+                min={MIN_MAX_ITERATIONS}
+                max={MAX_MAX_ITERATIONS}
+                step={1}
+                value={iterDraft}
+                aria-invalid={!iterationsValid}
+                disabled={savingIter}
+                onChange={(e) => setIterDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void saveIterations();
+                  }
+                }}
+              />
+              <span className="asst-iter-unit">轮</span>
+              <button
+                type="button"
+                className="asst-iter-save"
+                disabled={!iterationsDirty || savingIter}
+                onClick={() => void saveIterations()}
+              >
+                {savingIter ? '保存中…' : iterationsDirty ? '保存' : '已保存'}
+              </button>
+            </div>
+          </div>
+          {!iterationsValid ? (
+            <div className="asst-iter-error" role="alert">
+              <AlertTriangle size={12} aria-hidden="true" /> 请输入 {MIN_MAX_ITERATIONS}–{MAX_MAX_ITERATIONS} 之间的整数
+            </div>
+          ) : (
+            <p className="asst-footnote">
+              <Gauge size={12} aria-hidden="true" />
+              调高后长任务（多文件排查、连续工具调用）更不容易中途停下，但更耗时、更费 token；对正在运行的任务，下次运行生效。达到上限后 Agent 会明确提示，可发送「继续」接着处理。
+            </p>
+          )}
         </div>
 
         <div className="asst-block">

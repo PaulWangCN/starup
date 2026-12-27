@@ -16,9 +16,10 @@ interface AssistantBodyProps {
   toolCalls?: AnyToolCall[];
   streaming?: boolean;
   stopped?: boolean;
+  finishReason?: string | null;
 }
 
-function AssistantBody({ content, reasoning, toolCalls, streaming, stopped }: AssistantBodyProps) {
+function AssistantBody({ content, reasoning, toolCalls, streaming, stopped, finishReason }: AssistantBodyProps) {
   const hasReasoning = !!reasoning && reasoning.trim().length > 0;
   const toolList = toolCalls ?? [];
   const hasContent = content.length > 0;
@@ -57,6 +58,13 @@ function AssistantBody({ content, reasoning, toolCalls, streaming, stopped }: As
       {stopped && (
         <div className="msg-foot">
           <Badge variant="neutral">已停止生成</Badge>
+        </div>
+      )}
+      {!streaming && !stopped && finishReason === 'length' && (
+        <div className="msg-foot">
+          <Badge variant="warn" title="已达到模型单次输出上限，自动续写后仍被截断，可发送「继续」让模型接着写">
+            输出达到长度上限，内容可能不完整
+          </Badge>
         </div>
       )}
       {!streaming && !hasContent && !hasReasoning && toolList.length === 0 && <div className="msg-muted">（无内容）</div>}
@@ -127,7 +135,13 @@ export const MessageItem = memo(function MessageItem({ message, canRetry, retryi
         <Sparkles size={14} />
       </div>
       <div className="msg-main">
-        <AssistantBody content={message.content} reasoning={message.reasoning} toolCalls={message.toolCalls} stopped={message.stopped} />
+        <AssistantBody
+          content={message.content}
+          reasoning={message.reasoning}
+          toolCalls={message.toolCalls}
+          stopped={message.stopped}
+          finishReason={message.finishReason}
+        />
       </div>
     </div>
   );

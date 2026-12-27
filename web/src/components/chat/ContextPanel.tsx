@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Brain,
+  Coins,
   Cpu,
   Eraser,
   Folder,
@@ -13,7 +14,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import type { ProvidersResponse, Session, SessionContextView } from '../../types';
+import type { ProvidersResponse, Session, SessionContextView, SessionUsageView } from '../../types';
 import { api, errMsg } from '../../api';
 import { useToast } from '../ToastProvider';
 import { Badge, Button, IconButton } from '../ui';
@@ -28,12 +29,14 @@ const SOURCE_LABEL: Record<string, string> = {
 export interface ContextPanelProps {
   session: Session;
   providers: ProvidersResponse | null;
+  /** 实时用量快照（SSE usage 事件 / 消息快照），用于展示本轮与会话累计 token */
+  usage?: SessionUsageView | null;
   /** Git 操作成功或手动刷新时调用，重新拉取会话与消息快照 */
   onRefresh: () => void;
   onGoModels?: () => void;
 }
 
-export function ContextPanel({ session, providers, onRefresh, onGoModels }: ContextPanelProps) {
+export function ContextPanel({ session, providers, usage = null, onRefresh, onGoModels }: ContextPanelProps) {
   const toast = useToast();
   const [commitOpen, setCommitOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
@@ -101,6 +104,26 @@ export function ContextPanel({ session, providers, onRefresh, onGoModels }: Cont
 
   const model = session.model;
   const modelConfig = model ? providers?.providers.find((p) => p.id === model.configId) : undefined;
+  // 上下文窗口占用百分比（0–100）：展示「当前上下文占模型窗口的比例」，而非占自动压缩阈值的进度。
+  const contextPct = context
+    ? Math.max(
+        0,
+        Math.min(
+          100,
+          typeof context.contextPercent === 'number' && Number.isFinite(context.contextPercent)
+            ? context.contextPercent
+            : context.contextWindow > 0
+              ? (context.estimatedTokens / context.contextWindow) * 100
+              : 0,
+        ),
+      )
+    : 0;
+  const thresholdPct =
+    context && context.contextWindow > 0 ? Math.round((context.threshold / context.contextWindow) * 100) : null;
+  const usageCostText =
+    usage && usage.session.pricedCalls > 0
+      ? `$${usage.session.costUsd.toFixed(4)}${usage.session.unpricedCalls > 0 ? `（另有 ${usage.session.unpricedCalls} 次调用未配参考单价）` : ''}`
+      : '';
 
   const cleanupTarget: CleanupTarget = {
     kind: 'session',
@@ -177,24 +200,31 @@ export function ContextPanel({ session, providers, onRefresh, onGoModels }: Cont
           ) : (
             <div className="ctx-card ctx-brain-card">
               <div className="ctx-brain-top">
-                <span className="ctx-brain-pct">{Math.round(context.usagePercent)}%</span>
+                <span className="ctx-brain-pct" title="当前上下文估算 token 占模型上下文窗口的比例">
+                  {Math.round(contextPct)}%
+                </span>
                 <span className="ctx-hint">
-                  {context.estimatedTokens.toLocaleString()} / {context.contextWindow.toLocaleString()} tokens
+                  占上下文窗口 · {context.estimatedTokens.toLocaleString()} / {context.contextWindow.toLocaleString()} tokens
                 </span>
                 <Badge variant={context.autoCompact ? 'success' : 'neutral'} dot>
                   {context.autoCompact ? '自动压缩' : '仅手动'}
                 </Badge>
               </div>
               <div
-                className={'ctx-brain-bar' + (context.usagePercent >= 95 ? ' is-danger' : context.usagePercent >= 75 ? ' is-warn' : '')}
+                className={'ctx-brain-bar' + (contextPct >= 90 ? ' is-danger' : contextPct >= 75 ? ' is-warn' : '')}
                 role="progressbar"
                 aria-valuemin={0}
                 aria-valuemax={100}
-                aria-valuenow={Math.round(context.usagePercent)}
+                aria-valuenow={Math.round(contextPct)}
+                aria-label="上下文窗口占用比例"
               >
-                <span style={{ width: `${Math.max(2, Math.min(100, context.usagePercent))}%` }} />
+                <span style={{ width: `${Math.max(2, Math.min(100, contextPct))}%` }} />
               </div>
               <div className="ctx-brain-meta">
+                <span>
+                  自动压缩阈值{thresholdPct !== null ? ` ${thresholdPct}%` : ''}（{context.threshold.toLocaleString()} tokens，当前已用阈值进度{' '}
+                  {Math.round(context.usagePercent)}%）
+                </span>
                 <span>已压缩 {context.coveredMessages} / {context.totalMessages} 条</span>
                 <span>摘要 {context.summaryTokens.toLocaleString()} tokens</span>
               </div>
@@ -242,6 +272,57 @@ export function ContextPanel({ session, providers, onRefresh, onGoModels }: Cont
                   </Button>
                 )}
               </div>
+            </div>
+          )}
+        </section>
+
+        <section className="ctx-section ctx-section-usage">
+          <div className="ctx-label">
+            <Coins size={12} aria-hidden="true" /> Token 用量
+          </div>
+          {!usage ? (
+            <div className="ctx-hint">发送消息后，这里会实时显示本轮与会话累计的 token 消耗、缓存命中与估算成本。</div>
+          ) : (
+            <div className="ctx-card ctx-usage-card">
+              <div className="ctx-usage-row">
+                <span>本轮</span>
+                <strong>{usage.run.totalTokens.toLocaleString()} tokens</strong>
+                <em>{usage.run.calls} 次调用</em>
+              </div>
+              <div className="ctx-usage-row">
+                <span>会话累计</span>
+                <strong>{usage.session.totalTokens.toLocaleString()} tokens</strong>
+                <em>{usage.session.calls} 次调用</em>
+              </div>
+              <div className="ctx-usage-split">
+                <span>
+                  输入 <strong>{usage.session.promptTokens.toLocaleString()}</strong>
+                </span>
+                <span>
+                  输出 <strong>{usage.session.completionTokens.toLocaleString()}</strong>
+                </span>
+                {usage.session.cachedTokens > 0 && (
+                  <span>
+                    缓存命中 <strong>{usage.session.cachedTokens.toLocaleString()}</strong>
+                  </span>
+                )}
+                {usage.session.reasoningTokens > 0 && (
+                  <span>
+                    推理 <strong>{usage.session.reasoningTokens.toLocaleString()}</strong>
+                  </span>
+                )}
+              </div>
+              {usage.lastCall && (
+                <div className="ctx-usage-last">
+                  <span>最近调用</span>
+                  <strong title={usage.lastCall.model || undefined}>{usage.lastCall.model || '—'}</strong>
+                  <em>
+                    {usage.lastCall.totalTokens.toLocaleString()} tokens ·{' '}
+                    {new Date(usage.lastCall.createdAt).toLocaleTimeString('zh-CN', { hour12: false })}
+                  </em>
+                </div>
+              )}
+              {usageCostText && <div className="ctx-hint">累计估算成本 {usageCostText}（按模型参考单价估算，实际以账单为准）。</div>}
             </div>
           )}
         </section>

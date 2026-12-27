@@ -418,6 +418,87 @@
   color: var(--text-4);
 }
 
+/* 设置 · 单次运行最大推理轮数 */
+.asst-iter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+}
+.asst-iter-presets {
+  flex-shrink: 0;
+}
+.asst-iter-custom {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.asst-iter-custom label {
+  white-space: nowrap;
+}
+.asst-iter-input {
+  width: 82px;
+  height: 30px;
+  padding: 0 8px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.asst-iter-input.is-invalid,
+.asst-iter-input.is-invalid:focus {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 14%, transparent);
+}
+.asst-iter-unit {
+  color: var(--text-4);
+}
+.asst-iter-save {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  min-width: 62px;
+  padding: 0 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast), opacity var(--t-fast);
+}
+.asst-iter-save:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent);
+}
+.asst-iter-save:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.asst-iter-save:disabled {
+  cursor: default;
+  color: var(--text-3);
+  background: var(--bg-muted);
+  border-color: var(--border);
+}
+.asst-iter-error {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--danger);
+}
+.asst-iter-row + .asst-footnote {
+  margin-top: 9px;
+}
+
 @media (max-width: 860px) {
   .asst-metrics-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

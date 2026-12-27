@@ -28,6 +28,8 @@ import { Composer } from './Composer';
 import { ContextPanel } from './ContextPanel';
 import { LiveMessage, MessageItem } from './MessageItem';
 import { ModelSwitcher } from './ModelSwitcher';
+import { ThinkingSwitcher } from './ThinkingSwitcher';
+import { UsageStrip } from './UsageStrip';
 import { RateLimitBanner } from '../RateLimitBanner';
 
 export interface ChatPanelProps {
@@ -365,6 +367,9 @@ export function ChatPanel({
             {session && providers && (
               <ModelSwitcher session={session} providers={providers} onChanged={handleModelChanged} />
             )}
+            {session && (
+              <ThinkingSwitcher session={session} onChanged={handleModelChanged} running={running} />
+            )}
             {onToggleContext && (
               <IconButton
                 label={contextOpen ? '收起上下文面板' : '展开上下文面板'}
@@ -397,6 +402,9 @@ export function ChatPanel({
           </div>
           {session && providers && (
             <ModelSwitcher session={session} providers={providers} onChanged={handleModelChanged} />
+          )}
+          {session && (
+            <ThinkingSwitcher session={session} onChanged={handleModelChanged} running={running} />
           )}
         </div>
       )}
@@ -543,6 +551,13 @@ export function ChatPanel({
             </div>
           )}
 
+          <UsageStrip
+            usage={hook.usage}
+            running={running}
+            contextOpen={contextOpen}
+            onToggleContext={onToggleContext}
+          />
+
           <Composer
             running={running}
             stopping={hook.stopping}
@@ -559,6 +574,7 @@ export function ChatPanel({
           <ContextPanel
             session={session}
             providers={providers}
+            usage={hook.usage}
             onRefresh={hook.refresh}
             onGoModels={onGoModels}
           />

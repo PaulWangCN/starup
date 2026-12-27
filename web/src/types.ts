@@ -24,6 +24,8 @@ import type {
   SelfIterationCheck,
   SelfIterationSettings,
   SelfIterationSuggestion,
+  SessionContextView,
+  SessionUsageView,
   SpeechProvider,
   StageKind,
   StepStatus,
@@ -33,6 +35,7 @@ import type {
   TaskPhase,
   TaskRun,
   TaskStatus,
+  ThinkingEffort,
   UiMessage,
 } from '../../src/shared/apiTypes';
 export type {
@@ -176,6 +179,8 @@ export type {
   SelfIterationSettings,
   SelfIterationSuggestion,
   SessionContextView,
+  SessionUsageTotals,
+  SessionUsageView,
   Skill,
   SkillScope,
   SpeechProvider,
@@ -193,6 +198,7 @@ export type {
   TaskRun,
   TaskStatus,
   TaskTrace,
+  ThinkingEffort,
   TraceFailure,
   TraceFailureBucket,
   TraceFailureKind,
@@ -208,6 +214,14 @@ export type {
   UiToolCall,
   UsageRecord,
   UsageSummary,
+  WebSearchAttempt,
+  WebSearchConfigUpdate,
+  WebSearchConfigView,
+  WebSearchEngineId,
+  WebSearchKeyStatus,
+  WebSearchKeyedProvider,
+  WebSearchProviderId,
+  WebSearchTestResult,
   WorkflowRunKind,
   Workspace,
   WorkspacePreflight,
@@ -461,6 +475,8 @@ export interface Session {
   archivedAt: number | null;
   modelOverride: { configId: string; model: string } | null;
   model: SessionModelInfo | null;
+  /** 会话级思考强度；'auto' 表示跟随模型默认。 */
+  thinkingEffort?: ThinkingEffort;
   task: SessionTaskInfo | null;
   workflow?: WorkflowSummary | null;
   running: boolean;
@@ -578,6 +594,8 @@ export interface MessagesResponse {
   rateLimit?: RateLimitWaitInfo | null;
   eventSeq: number;
   session: Session;
+  /** 会话/本轮实时用量快照；旧后端可能缺省。 */
+  usage?: SessionUsageView | null;
 }
 
 export interface SendMessageResponse {
@@ -685,6 +703,8 @@ export interface SettingsInfo {
   isDefaultWorktreeRoot: boolean;
   /** 2.1：新任务计划确认的全局默认。默认 'auto'（风险驱动直接推进）；设为 'always' 则所有交互式新任务先审计划。 */
   planApprovalDefault?: 'always' | 'auto';
+  /** 单次运行最大推理轮数（8–500，默认 120）。 */
+  maxIterations?: number;
   /** 安全底座：命令执行后端（local 默认 | docker | auto）、镜像、额外透传的环境变量名。 */
   execBackend?: 'local' | 'docker' | 'auto';
   execDockerImage?: string;
@@ -752,6 +772,9 @@ export interface SessionEvent {
   durationMs?: number;
   message?: UiMessage;
   status?: 'completed' | 'stopped' | 'error';
+  /** usage 事件携带的会话/本轮实时用量与最新上下文占用。 */
+  usage?: SessionUsageView | null;
+  context?: SessionContextView | null;
   /** rate_limit_wait / rate_limit_resumed 事件携带的自动等待信息。 */
   resumeAt?: number;
   waitMs?: number;
