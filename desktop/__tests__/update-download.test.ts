@@ -180,7 +180,21 @@ describe('desktop updater segmented download', () => {
     let abortTriggered = false;
     const slowFetch: FetchLike = async (_url, init) => {
       const range = parseRange(init?.headers?.Range)!;
-      return rangedResponse(binary, range.start, range.end, size);
+      const response = rangedResponse(binary, range.start, range.end, size);
+      if (range.start === 0) return response;
+      // 其余分片阻塞到调用方中止：避免快机器上四个分片先于 abort 回调跑完，导致断言依赖时序。
+      const signal = init?.signal as AbortSignal | undefined;
+      response.body = (async function* () {
+        await new Promise<void>((resolve) => {
+          if (!signal || signal.aborted) {
+            resolve();
+            return;
+          }
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        throw new Error('aborted');
+      })();
+      return response;
     };
     await expect(
       downloadUpdateAsset({
