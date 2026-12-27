@@ -90,7 +90,9 @@ mac:
 dmg:
   sign: false
   artifactName: StarUp-${version}-mac-${arch}.${ext}
-  title: StarUp ${version}
+  # 卷名必须带架构后缀：electron-builder 会并行打包 x64 与 arm64，若两个 DMG 同时挂载同名卷
+  # （StarUp <version>），dmgbuild 在卸载阶段会报 hdiutil: couldn't eject ... Resource busy。
+  title: StarUp ${version}${arch}
   icon: build/icon.icns
   backgroundColor: "#0b0d13"
   iconSize: 96
