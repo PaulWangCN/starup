@@ -1,4 +1,8 @@
 const { mergeMacUpdateInfo } = require('../../scripts/merge-mac-update-info.cjs');
+const { buildSingleArchConfig } = require('../../scripts/build-mac-release.cjs');
+const fs = require('fs');
+const path = require('path');
+const yaml = require('js-yaml');
 
 function info(version: string, arch: 'x64' | 'arm64') {
   const zip = `StarUp-${version}-mac-${arch}.zip`;
@@ -57,5 +61,43 @@ describe('merge-mac-update-info', () => {
 
   it('拒绝空清单', () => {
     expect(() => mergeMacUpdateInfo({ version: '26.12.9', files: [] }, info('26.12.9', 'arm64'))).toThrow(/缺少 files/);
+  });
+});
+
+describe('build-mac-release 单架构配置', () => {
+  const base = yaml.load(fs.readFileSync(path.join(__dirname, '..', '..', 'electron-builder.yml'), 'utf8'));
+
+  it('基础配置保持显式双架构 zip + dmg（防止误改成宿主架构单打）', () => {
+    const targets = base.mac.target as Array<{ target: string; arch: string[] }>;
+    expect(targets.map((t) => t.target).sort()).toEqual(['dmg', 'zip']);
+    for (const target of targets) expect([...target.arch].sort()).toEqual(['arm64', 'x64']);
+  });
+
+  it('x64 单架构配置只含 x64，其余打包配置原样保留且不修改入参', () => {
+    const config = buildSingleArchConfig(base, 'x64');
+    expect(config.mac.target).toEqual([
+      { target: 'dmg', arch: ['x64'] },
+      { target: 'zip', arch: ['x64'] },
+    ]);
+    expect(config.appId).toBe(base.appId);
+    expect(config.mac.artifactName).toBe(base.mac.artifactName);
+    expect(config.dmg.title).toBe(base.dmg.title);
+    expect(config.win).toEqual(base.win);
+    expect(base.mac.target).toEqual([
+      { target: 'dmg', arch: ['x64', 'arm64'] },
+      { target: 'zip', arch: ['x64', 'arm64'] },
+    ]);
+  });
+
+  it('arm64 单架构配置只含 arm64', () => {
+    const config = buildSingleArchConfig(base, 'arm64');
+    expect(config.mac.target).toEqual([
+      { target: 'dmg', arch: ['arm64'] },
+      { target: 'zip', arch: ['arm64'] },
+    ]);
+  });
+
+  it('拒绝未知架构', () => {
+    expect(() => buildSingleArchConfig(base, 'ia32')).toThrow(/不支持的 macOS 架构/);
   });
 });

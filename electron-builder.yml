@@ -91,7 +91,7 @@ dmg:
   sign: false
   artifactName: StarUp-${version}-mac-${arch}.${ext}
   # 卷名带架构后缀，两个架构的 DMG 不会争用同名卷；CI 同时把 x64 / arm64 改为串行打包
-  # （见 .github/workflows/release.yml），彻底避免 dmgbuild 并行挂载时卸载失败。
+  # （见 scripts/build-mac-release.cjs），彻底避免 dmgbuild 并行挂载时卸载失败。
   title: StarUp ${version}${arch}
   icon: build/icon.icns
   backgroundColor: "#0b0d13"
