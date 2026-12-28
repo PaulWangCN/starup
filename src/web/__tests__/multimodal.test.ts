@@ -252,6 +252,58 @@ describe('控制台图片附件与语音 HTTP API', () => {
     expect(store.listMessages(sessionA).find((m) => m.id === msg.id)?.attachments?.map((a) => a.id)).toEqual(expected);
   });
 
+  test('OpenCode Go 的 deepseek-v4.1-flash 只带 tools/reasoning 功能标签时仍按多模态放行', async () => {
+    const dataUrl = `data:image/png;base64,${PNG.toString('base64')}`;
+    const prov = await api('POST', '/providers', {
+      name: 'OpenCode Go 多模态',
+      provider: 'opencode-go',
+      apiKey: 'sk-test-key',
+      defaultModel: 'deepseek-v4.1-flash',
+      models: [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash 1214', capabilities: ['tools', 'reasoning'] }],
+      baseUrl: 'http://127.0.0.1:9/v1',
+    });
+    expect(prov.status).toBe(201);
+    const sess = await api('POST', '/sessions', { workspaceId, agentId, title: '多模态放行 A', isolation: false });
+    expect(sess.status).toBe(201);
+    const sid = sess.data.session.id;
+    const up = await upload(sid, dataUrl, 'vision.png');
+    expect(up.status).toBe(201);
+    const send = await api('POST', `/sessions/${sid}/messages`, {
+      content: '看看这张图',
+      attachmentIds: [up.data.attachment.id],
+    });
+    expect(send.status).toBe(202);
+    await api('POST', `/sessions/${sid}/stop`, {});
+    const removed = await api('DELETE', `/providers/${prov.data.provider.id}`);
+    expect(removed.status).toBe(200);
+  });
+
+  test('能力标签只有功能项、目录也未收录的模型按未知放行（不误报纯文本）', async () => {
+    const dataUrl = `data:image/png;base64,${PNG.toString('base64')}`;
+    const prov = await api('POST', '/providers', {
+      name: '未知能力模型',
+      provider: 'openai',
+      apiKey: 'sk-test-key',
+      defaultModel: 'mystery-model',
+      models: [{ id: 'mystery-model', name: '未收录模型', capabilities: ['tools', 'reasoning'] }],
+      baseUrl: 'http://127.0.0.1:9/v1',
+    });
+    expect(prov.status).toBe(201);
+    const sess = await api('POST', '/sessions', { workspaceId, agentId, title: '多模态放行 B', isolation: false });
+    expect(sess.status).toBe(201);
+    const sid = sess.data.session.id;
+    const up = await upload(sid, dataUrl, 'unknown.png');
+    expect(up.status).toBe(201);
+    const send = await api('POST', `/sessions/${sid}/messages`, {
+      content: '看看这张图',
+      attachmentIds: [up.data.attachment.id],
+    });
+    expect(send.status).toBe(202);
+    await api('POST', `/sessions/${sid}/stop`, {});
+    const removed = await api('DELETE', `/providers/${prov.data.provider.id}`);
+    expect(removed.status).toBe(200);
+  });
+
   test('模型能力三态：明确不支持 vision 时拦截图片消息，不消耗运行也不丢失附件', async () => {
     const prov = await api('POST', '/providers', {
       name: '纯文本模型',

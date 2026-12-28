@@ -165,6 +165,11 @@ function buildProviders(piAiFiles) {
         }
         const model = { id };
         if (typeof raw.name === 'string' && raw.name && raw.name !== id) model.name = raw.name;
+        // pi-ai 的 `input` 声明模型接受的输入模态（text / image）；用于内置多模态能力判断。
+        if (Array.isArray(raw.input)) {
+          const modalities = [...new Set(raw.input.filter((x) => x === 'text' || x === 'image'))];
+          if (modalities.length) model.inputModalities = modalities;
+        }
         if (typeof raw.contextWindow === 'number' && raw.contextWindow > 0) model.contextWindow = raw.contextWindow;
         if (typeof raw.maxTokens === 'number' && raw.maxTokens > 0) model.maxTokens = raw.maxTokens;
         const cost = pickCost(raw.cost);
@@ -408,6 +413,8 @@ function main() {
   lines.push('  name?: string;');
   lines.push('  contextWindow?: number;');
   lines.push('  maxTokens?: number;');
+  lines.push('  /** 声明支持的输入模态（text / image）；来自 pi-ai 模型元数据。 */');
+  lines.push('  inputModalities?: string[];');
   lines.push('  cost?: ModelCatalogCost;');
   lines.push('  pricing?: ModelCatalogPricing;');
   lines.push('}');

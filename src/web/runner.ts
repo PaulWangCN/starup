@@ -118,7 +118,7 @@ import {
   UtilityModel,
 } from './providers';
 import { WebContextService } from './context';
-import { resolveModelWindow } from './modelCatalog';
+import { resolveCatalogInputModalities, resolveModelWindow } from './modelCatalog';
 import { PLAN_SUBMIT_ADVICE, repairToolArguments } from './toolArgsRepair';
 import { ChatMediaService } from './chatMedia';
 import { WebMemoryService } from './memory';
@@ -1186,19 +1186,37 @@ export class WebRunner {
   }
 
   /**
-   * 图片能力三态：有 vision/multimodal/image 标签 → 支持；标签列表非空但无任一 → 明确不支持并拦截；
-   * 未提供能力标签（旧配置/自建网关）→ 放行，由上游实际能力决定（失败走现有错误处理与重试）。
+   * 图片能力三态：
+   * - 支持：能力标签含 vision / multimodal / image，或内置模型目录声明输入模态含 image（如 deepseek-v4.1-flash）；
+   * - 明确不支持：能力标签显式声明纯文本（text-only，或仅 ['text']）→ 拦截；
+   * - 未知：只有 tools / reasoning 等功能标签，或旧配置 / 自建网关没有能力字段 → 放行，由上游实际能力决定。
+   *
+   * 注意：厂商 /models 的 capabilities 往往只列功能特性（OpenCode Go 等对所有模型都返回 tools / reasoning），
+   * 不能用“标签非空但没有 vision”推断不支持，否则多模态模型会被误拦截。
    */
   private assertVisionSupport(model: EffectiveModel): void {
     const ref = (model.record.models || []).find((m) => m.id === model.model);
-    const caps = ref?.capabilities;
-    if (!Array.isArray(caps) || caps.length === 0) return;
-    const supports = caps.some((c) => typeof c === 'string' && /vision|multimodal|image/i.test(c));
-    if (!supports) {
+    const caps = Array.isArray(ref?.capabilities)
+      ? ref.capabilities
+          .filter((c): c is string => typeof c === 'string')
+          .map((c) => c.trim().toLowerCase())
+          .filter(Boolean)
+      : [];
+    if (caps.some((c) => /vision|multimodal|image|visual/.test(c))) return;
+    const explicitlyTextOnly = caps.includes('text-only') || (caps.length > 0 && caps.every((c) => c === 'text'));
+    if (explicitlyTextOnly) {
       throw new BadRequestError(
         `当前模型「${model.model}」未标记图片理解能力（vision）。请切换到支持视觉的模型后再发送图片，或在「模型」页刷新该供应商的模型能力；已输入的草稿和图片不会被清空。`
       );
     }
+    // 内置目录（来自 DSH pi-ai 模型元数据）：已知支持图片的模型直接放行。
+    const catalogInputs = resolveCatalogInputModalities(model.model, {
+      provider: model.record.provider,
+      providerId: model.record.id,
+      baseUrl: model.record.baseUrl,
+    });
+    if (catalogInputs?.includes('image')) return;
+    // 其余为未知：允许尝试，由上游实际能力决定。
   }
 
   private async resolveLiveBranch(row: SessionRow, batch?: SessionListBatch): Promise<string | null> {

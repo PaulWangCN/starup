@@ -191,6 +191,27 @@ export function findCatalogModel(modelId: string | null | undefined, query: Mode
 }
 
 // ---------------------------------------------------------------------------
+// 输入模态（内置已知清单）
+// ---------------------------------------------------------------------------
+
+export type ModelInputModality = 'text' | 'image';
+
+/**
+ * 内置目录声明的输入模态（模型未收录或未声明时返回 null，不推断）。
+ * 只用于“已知支持”的提示；没有收录或未声明图片不代表模型不支持图片。
+ */
+export function resolveCatalogInputModalities(
+  modelId: string | null | undefined,
+  query: ModelCatalogQuery = {}
+): ModelInputModality[] | null {
+  const match = findCatalogModel(modelId, query);
+  const declared = match?.model.inputModalities;
+  if (!Array.isArray(declared) || declared.length === 0) return null;
+  const out = declared.filter((m): m is ModelInputModality => m === 'text' || m === 'image');
+  return out.length ? out : null;
+}
+
+// ---------------------------------------------------------------------------
 // 上下文窗口
 // ---------------------------------------------------------------------------
 
