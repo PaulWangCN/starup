@@ -38,7 +38,7 @@ import { AcceptanceReportModal } from '../components/task/AcceptanceReportModal'
 import { ReceiptPanel } from '../components/receipt/ReceiptPanel';
 import PlanFlowGraph from '../components/task/PlanFlowGraph';
 import StepDetailDrawer from '../components/task/StepDetailDrawer';
-import { computePlanTiming, findStepRun, readPlanExtras, resolveStepAgent, stepTimeLabel } from '../components/task/task-time';
+import { computePlanTiming, findStepRun, readPlanExtras, resolveStepAgent } from '../components/task/task-time';
 import { AgentQuestionCard } from '../components/AgentQuestionCard';
 import { RateLimitBanner } from '../components/RateLimitBanner';
 import { cx } from '../lib/cx';
@@ -50,7 +50,6 @@ import {
   type ApprovalRequest,
   type GitFileDiff,
   type GitStatus,
-  type PlanStep,
   type PlanRevision,
   type ProviderConfig,
   type ReviewCommentSide,
@@ -325,13 +324,6 @@ function phaseTone(phase: TaskPhase | undefined): string {
   }
 }
 
-function stepIcon(status: string) {
-  if (status === 'completed') return <Check size={13} />;
-  if (status === 'running') return <Loader2 size={13} className="spin" />;
-  if (status === 'failed') return <X size={13} />;
-  return <span className="task-step-dot" />;
-}
-
 function statusLabel(status: string): string {
   switch (status) {
     case 'pending':
@@ -415,7 +407,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [deletingComment, setDeletingComment] = useState(false);
   const [deleteCommentError, setDeleteCommentError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
-  /** 正在查看执行详情的步骤 id（流程图节点 / 步骤列表共用；null 表示抽屉关闭）。 */
+  /** 正在查看执行详情的步骤 id（流程图节点 / 详情抽屉共用；null 表示抽屉关闭）。 */
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [providerList, setProviderList] = useState<ProviderConfig[]>([]);
   const [defaultModelRef, setDefaultModelRef] = useState<{ configId: string; modelId: string } | null>(null);
@@ -550,36 +542,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
       window.clearInterval(fast);
     };
   }, [hasRunningStep]);
-
-  const providerModelLabel = useCallback(
-    (configId: string | null | undefined, modelId: string | null | undefined): string => {
-      if (!configId || !modelId) return '';
-      const provider = providerList.find((p) => p.id === configId);
-      return `${provider?.name ?? configId} / ${modelId}`;
-    },
-    [providerList],
-  );
-
-  /** 计划步骤最终会使用的模型：步骤覆盖 > Agent 绑定 > 全局默认。 */
-  const effectiveStepModel = useCallback(
-    (s: PlanStep): { label: string; source: '本步骤指定' | 'Agent 绑定' | '全局默认' } => {
-      if (s.modelConfigId && s.modelId) {
-        return { label: providerModelLabel(s.modelConfigId, s.modelId), source: '本步骤指定' };
-      }
-      const agent = wf?.agents.find((a) => a.id === s.agentId);
-      if (agent?.modelConfigId && agent.modelId) {
-        return { label: providerModelLabel(agent.modelConfigId, agent.modelId), source: 'Agent 绑定' };
-      }
-      if (defaultModelRef) {
-        return {
-          label: providerModelLabel(defaultModelRef.configId, defaultModelRef.modelId),
-          source: '全局默认',
-        };
-      }
-      return { label: '跟随全局默认模型', source: '全局默认' };
-    },
-    [providerList, providerModelLabel, wf?.agents, defaultModelRef],
-  );
 
   // 计划确认中：同步可编辑草稿（用户未改动时跟随最新版本）
   const planKey = plan && plan.pauseKind === 'plan_review' ? `${plan.version ?? 1}-${plan.updatedAt}` : '';
@@ -1508,107 +1470,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 selectedStepId={selectedStepId}
                 onSelectStep={setSelectedStepId}
               />
-              <ol className="task-step-list">
-                {steps.map((s) => {
-                  const stepRun = findStepRun(s, wf?.runs);
-                  const ag = resolveStepAgent(s.agentId, agents, stepRun?.agentId);
-                  const deps = (s.dependsOn ?? [])
-                    .map((depId) => steps.find((x) => x.id === depId))
-                    .filter((d): d is PlanStep => !!d);
-                  return (
-                    <li key={s.id} className={cx('task-step', `is-${s.status}`, s.id === selectedStepId && 'is-selected')}>
-                      <span className="task-step-badge">{stepIcon(s.status)}</span>
-                      <div className="task-step-body">
-                        <button
-                          type="button"
-                          className="task-step-head"
-                          onClick={() => setSelectedStepId(s.id)}
-                          aria-label={`查看步骤 ${s.seq}「${s.title}」的执行详情`}
-                        >
-                          <strong className="task-step-title">{s.title || '（未命名步骤）'}</strong>
-                          {s.attempts > 1 && <span className="task-step-attempt">第 {s.attempts} 次尝试</span>}
-                          <span className="task-step-side">
-                            <span className="task-step-time" title={s.status === 'running' ? '步骤耗时（实时）' : '步骤耗时'}>
-                              <Clock size={11} /> {stepTimeLabel(s, nowTick)}
-                            </span>
-                            <ChevronRight size={15} className="task-step-chevron" />
-                          </span>
-                        </button>
-                        <div className="task-step-meta">
-                          <span>{statusLabel(s.status)}</span>
-                          <span
-                            className="task-step-agent"
-                            title={`${ag.name}${ag.roleLabel && ag.roleLabel !== ag.name ? ` · ${ag.roleLabel}` : ''}${ag.isDynamic ? '（本任务动态专家）' : ''}`}
-                          >
-                            <i className="task-agent-dot" style={{ background: ag.color }} aria-hidden="true" />
-                            {ag.name}
-                          </span>
-                          {(ag.isDynamic || (ag.isBuiltin && ag.name !== '总控')) && (
-                            <span className={cx('task-agent-role', ag.isDynamic && 'is-dynamic')}>{ag.roleLabel}</span>
-                          )}
-                        </div>
-                        {deps.length > 0 && (
-                          <div className="task-step-deps-line">
-                            <span>依赖</span>
-                            {deps.map((dep) => (
-                              <button
-                                key={dep.id}
-                                type="button"
-                                className="task-step-dep-chip"
-                                onClick={() => setSelectedStepId(dep.id)}
-                                title={`查看前置步骤：${dep.title}`}
-                              >
-                                {dep.seq}. {dep.title}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        <div className={cx('task-step-model', s.modelConfigId && s.modelId && 'is-override')}>
-                          <Sparkles size={12} />
-                          <span>
-                            生效模型：<strong>{effectiveStepModel(s).label}</strong>
-                          </span>
-                          <span className="task-step-model-source">{effectiveStepModel(s).source}</span>
-                        </div>
-                        {wf?.stepUsage?.[s.id] && (
-                          <div className="task-step-usage">
-                            <Gauge size={12} />
-                            <span>
-                              本步骤用量：{wf.stepUsage[s.id].calls} 次调用 ·{' '}
-                              {wf.stepUsage[s.id].totalTokens.toLocaleString('zh-CN')} tokens
-                              {wf.stepUsage[s.id].costUsd > 0
-                                ? ` · 估算 $${wf.stepUsage[s.id].costUsd.toFixed(4)}`
-                                : ''}
-                              {wf.stepUsage[s.id].unpricedCalls > 0
-                                ? ` · ${wf.stepUsage[s.id].unpricedCalls} 次未定价`
-                                : ''}
-                            </span>
-                          </div>
-                        )}
-                        {s.description && <p className="task-step-desc">{s.description}</p>}
-                        {s.acceptance && s.acceptance.length > 0 && (
-                          <ul className="task-step-accept">
-                            {s.acceptance.map((a, i) => (
-                              <li key={i}>{a}</li>
-                            ))}
-                          </ul>
-                        )}
-                        {s.error && (
-                          <div className="task-inline-error">
-                            <AlertTriangle size={13} /> {s.error}
-                          </div>
-                        )}
-                        {s.status === 'completed' && s.output && (
-                          <details className="task-step-output">
-                            <summary>查看步骤产出</summary>
-                            <pre>{s.output}</pre>
-                          </details>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ol>
             </>
           )}
           {plan.error && (
@@ -3246,6 +3107,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
           runs={wf?.runs}
           plan={plan}
           usage={wf?.stepUsage?.[selectedStep.id] ?? null}
+          providers={providerList}
+          defaultModel={defaultModelRef}
           now={nowTick}
           onClose={() => setSelectedStepId(null)}
           onSelectStep={setSelectedStepId}

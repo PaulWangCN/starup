@@ -1,4 +1,4 @@
-/* 任务计划：耗时条、执行流程图（DAG）、步骤列表增强、Agent 徽标与审批理由折叠区。
+/* 任务计划：耗时条、执行流程图（DAG）、Agent 徽标与审批理由折叠区。
    依赖 tokens.css 的语义令牌（--bg-…、--border-…、--text-…、--accent、--success、--danger、--warn）。 */
 
 /* ---------- 通用：Agent 色点与角色徽标 ---------- */
@@ -733,164 +733,6 @@
   }
 }
 
-/* ---------- 步骤列表增强（在 task.css 的 .task-step 基础上叠加） ---------- */
-.task-step.is-selected {
-  border-color: var(--accent-border);
-  box-shadow: 0 0 0 2px var(--accent-soft);
-}
-.task-step.is-completed {
-  border-color: var(--success-border);
-}
-.task-step.is-completed .task-step-badge {
-  color: var(--success);
-  background: var(--success-soft);
-  border-color: var(--success-border);
-}
-.task-step.is-completed .task-step-dot {
-  background: var(--success);
-}
-.task-step.is-failed .task-step-dot,
-.task-step.is-blocked .task-step-dot {
-  background: var(--danger);
-}
-.task-step.is-failed .task-step-badge,
-.task-step.is-blocked .task-step-badge {
-  color: var(--danger);
-  background: var(--danger-soft);
-  border-color: var(--danger-border);
-}
-.task-step.is-blocked {
-  border-color: var(--danger-border);
-}
-button.task-step-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  width: 100%;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-button.task-step-head:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-.task-step-title {
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.45;
-  color: var(--text);
-  overflow-wrap: anywhere;
-  transition: color var(--t-fast) ease;
-}
-button.task-step-head:hover .task-step-title {
-  color: var(--accent);
-}
-.task-step-agent {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  color: var(--text-3);
-}
-.task-step-side {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
-  flex-shrink: 0;
-}
-.task-step-time {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 6px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-3);
-  background: var(--bg-muted);
-  border: 1px solid var(--border-subtle);
-  white-space: nowrap;
-}
-.task-step.is-running .task-step-time {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-}
-.task-step-attempt {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 5px;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--warn);
-  background: var(--warn-soft);
-  border: 1px solid var(--warn-border);
-  white-space: nowrap;
-}
-.task-step-chevron {
-  flex-shrink: 0;
-  color: var(--text-4);
-  transition: transform var(--t-fast) ease, color var(--t-fast) ease;
-}
-button.task-step-head:hover .task-step-chevron {
-  color: var(--accent);
-  transform: translateX(1px);
-}
-.task-step-deps-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 6px;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--text-4);
-}
-.task-step-dep-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  max-width: 100%;
-  height: 19px;
-  padding: 0 6px;
-  margin: 0;
-  border-radius: 5px;
-  font-family: inherit;
-  font-size: 10.5px;
-  line-height: 1;
-  color: var(--text-3);
-  background: var(--bg-muted);
-  border: 1px solid var(--border-subtle);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-button.task-step-dep-chip {
-  cursor: pointer;
-  transition: color var(--t-fast) ease, border-color var(--t-fast) ease, background var(--t-fast) ease;
-}
-button.task-step-dep-chip:hover {
-  color: var(--accent);
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-}
-button.task-step-dep-chip:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-
 /* ---------- 审批：为什么这样做 ---------- */
 .task-approval-why {
   margin-top: 2px;
@@ -1019,14 +861,6 @@ button.task-step-dep-chip:focus-visible {
   }
   .task-plan-bar-stats {
     font-size: 10.5px;
-  }
-  .task-step-side {
-    margin-left: 0;
-    width: 100%;
-    justify-content: flex-end;
-  }
-  button.task-step-head {
-    row-gap: 6px;
   }
 }
 

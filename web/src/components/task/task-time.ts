@@ -1,5 +1,5 @@
 // 任务计划（步骤流程）的时间与拓扑辅助：纯函数，无 React 依赖，便于流程图、抽屉与任务页共享。
-import type { Agent, PlanStep, StepStatus, TaskPlan, TaskRun, WorkflowView } from '../../types';
+import type { Agent, PlanStep, ProviderConfig, StepStatus, TaskPlan, TaskRun, WorkflowView } from '../../types';
 
 /** 总控内置 Agent 的固定 id（旧数据步骤可能仍是它）。 */
 export const BUILTIN_AGENT_ID = 'builtin-assistant';
@@ -202,7 +202,7 @@ export function waveParallelLabel(wave: StepWave): { text: string; live: boolean
   return { text: '可并行', live: false };
 }
 
-/** Agent 的展示信息（名称/色点/角色/来源），步骤列表、流程图节点与详情抽屉共用。 */
+/** Agent 的展示信息（名称/色点/角色/来源），流程图节点与详情抽屉共用。 */
 export interface ResolvedAgent {
   id: string;
   name: string;
@@ -302,4 +302,65 @@ export function readPlanExtras(plan: TaskPlan | null | undefined, wf: WorkflowVi
   }
   const degraded = p.degraded === true || w.degraded === true;
   return { autoReworkCount, maxAutoRework, feedback, degraded };
+}
+
+/** 步骤最终会使用的模型来源：步骤覆盖 > Agent 绑定 > 全局默认。 */
+export type EffectiveStepModelSource = '本步骤指定' | 'Agent 绑定' | '全局默认';
+
+export interface EffectiveStepModel {
+  /** 形如 `供应商名 / 模型 id`；无任何默认时为「跟随全局默认模型」。 */
+  label: string;
+  /** 该模型来自哪一级配置。 */
+  source: EffectiveStepModelSource;
+}
+
+/** 全局默认模型引用（ProvidersResponse 的 defaultConfigId / defaultModel）。 */
+export interface DefaultModelRef {
+  configId: string;
+  modelId: string;
+}
+
+/** 模型展示名：`供应商名（缺失时退回配置 id） / 模型 id`；任一项为空返回空串。 */
+export function providerModelLabel(
+  providers: ReadonlyArray<Pick<ProviderConfig, 'id' | 'name'>> | null | undefined,
+  configId: string | null | undefined,
+  modelId: string | null | undefined,
+): string {
+  if (!configId || !modelId) return '';
+  const provider = (providers ?? []).find((p) => p.id === configId);
+  return `${provider?.name ?? configId} / ${modelId}`;
+}
+
+/**
+ * 解析步骤的生效模型（纯函数，只读推导）：
+ * 1. 步骤指定：step.modelConfigId && step.modelId
+ * 2. Agent 绑定：按 step.agentId 在 agents 中查找，要求 modelConfigId && modelId 都存在
+ * 3. 全局默认：defaultModel；无默认时 label 为「跟随全局默认模型」、source 为「全局默认」
+ */
+export function resolveEffectiveStepModel(
+  step: Pick<PlanStep, 'agentId' | 'modelConfigId' | 'modelId'>,
+  agents: ReadonlyArray<Pick<Agent, 'id' | 'modelConfigId' | 'modelId'>> | null | undefined,
+  providers: ReadonlyArray<Pick<ProviderConfig, 'id' | 'name'>> | null | undefined,
+  defaultModel: DefaultModelRef | null | undefined,
+): EffectiveStepModel {
+  if (step.modelConfigId && step.modelId) {
+    return {
+      label: providerModelLabel(providers, step.modelConfigId, step.modelId),
+      source: '本步骤指定',
+    };
+  }
+  const agent = (agents ?? []).find((a) => a.id === step.agentId);
+  if (agent?.modelConfigId && agent.modelId) {
+    return {
+      label: providerModelLabel(providers, agent.modelConfigId, agent.modelId),
+      source: 'Agent 绑定',
+    };
+  }
+  if (defaultModel?.configId && defaultModel.modelId) {
+    return {
+      label: providerModelLabel(providers, defaultModel.configId, defaultModel.modelId),
+      source: '全局默认',
+    };
+  }
+  return { label: '跟随全局默认模型', source: '全局默认' };
 }

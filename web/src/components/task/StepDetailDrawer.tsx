@@ -14,6 +14,7 @@ import {
   Loader2,
   MessageSquareText,
   RotateCcw,
+  Sparkles,
   Wrench,
   X,
 } from 'lucide-react';
@@ -27,6 +28,7 @@ import type {
   LiveToolCall,
   MessagesResponse,
   PlanStep,
+  ProviderConfig,
   StepUsageView,
   TaskPlan,
   TaskRun,
@@ -35,10 +37,12 @@ import type {
 import {
   computeStepWaves,
   findStepRun,
+  resolveEffectiveStepModel,
   resolveStepAgent,
   stepElapsedMs,
   stepStatusLabel,
   stepTimeLabel,
+  type DefaultModelRef,
 } from './task-time';
 import '../../styles/task-drawer.css';
 
@@ -46,6 +50,10 @@ export interface StepDetailDrawerProps {
   step: PlanStep | null;
   steps: PlanStep[];
   agents: Agent[];
+  /** 模型配置列表：把生效模型的 configId 展示为供应商名称。 */
+  providers?: ProviderConfig[];
+  /** 全局默认模型引用；无默认时生效模型显示「跟随全局默认模型」。 */
+  defaultModel?: DefaultModelRef | null;
   runs?: TaskRun[];
   plan?: TaskPlan | null;
   usage?: StepUsageView | null;
@@ -267,6 +275,8 @@ export default function StepDetailDrawer({
   step,
   steps,
   agents,
+  providers,
+  defaultModel,
   runs,
   plan,
   usage,
@@ -333,6 +343,8 @@ export default function StepDetailDrawer({
   const running = step.status === 'running';
   const clockNow = Date.now();
   const agent = resolveStepAgent(step.agentId, agents, findStepRun(step, runs)?.agentId ?? null);
+  const effectiveModel = resolveEffectiveStepModel(step, agents, providers, defaultModel);
+  const modelOverride = effectiveModel.source === '本步骤指定';
   const waveIndex = layout.waveOf.get(step.id);
   const wave = waveIndex != null ? layout.waves[waveIndex] : undefined;
   const depSteps = (layout.depsOf.get(step.id) ?? [])
@@ -456,6 +468,15 @@ export default function StepDetailDrawer({
                   <span className="task-agent-chip-name">{agent.name}</span>
                   <span className={cx('task-agent-role', agent.isDynamic && 'is-dynamic')}>{agent.roleLabel}</span>
                 </span>
+              </dd>
+            </div>
+            <div className={cx('task-drawer-fact is-model', modelOverride && 'is-override')}>
+              <dt>
+                <Sparkles size={12} aria-hidden="true" /> 生效模型
+              </dt>
+              <dd>
+                <span className="task-drawer-model-label">{effectiveModel.label}</span>
+                <span className="task-drawer-model-source">{effectiveModel.source}</span>
               </dd>
             </div>
             <div className="task-drawer-fact">

@@ -356,6 +356,38 @@
   font-weight: 400;
   color: var(--text-4);
 }
+/* 生效模型 fact：跨列展示模型名与来源（步骤指定时强调）。 */
+.task-drawer-fact.is-model {
+  grid-column: 1 / -1;
+}
+.task-drawer-model-label {
+  min-width: 0;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.task-drawer-model-source {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--text-3);
+  background: var(--bg-muted);
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+.task-drawer-fact.is-model.is-override .task-drawer-model-label {
+  color: var(--accent);
+}
+.task-drawer-fact.is-model.is-override .task-drawer-model-source {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
 .task-agent-chip {
   display: inline-flex;
   align-items: center;
