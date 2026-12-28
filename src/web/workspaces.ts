@@ -618,9 +618,10 @@ export async function commitWorkspaceAll(dir: string, message: string): Promise<
   }, { timeoutMs: 300000 });
 }
 
-/** 计算 worktree 展示信息（含占用空间）。 */
-export async function worktreeInfo(rec: WorktreeRecord, withSize: boolean): Promise<WorktreeInfo> {
-  const base: WorktreeInfo = {
+/** 列表摘要只读记录并检查目录，不探测 Git 状态；缺省字段表示未检查。 */
+export function worktreeSummary(rec: WorktreeRecord): WorktreeInfo {
+  const exists = rec.removedAt === null && pathIsDir(rec.path);
+  return {
     id: rec.id,
     repoRoot: rec.repoRoot,
     repoName: rec.repoName,
@@ -628,8 +629,13 @@ export async function worktreeInfo(rec: WorktreeRecord, withSize: boolean): Prom
     branch: rec.branch,
     baseBranch: rec.baseBranch,
     removedAt: rec.removedAt,
-    exists: false,
+    exists,
   };
+}
+
+/** 计算 worktree 展示信息（含改动、合并状态与可选占用空间）；清理和详情需要实时探测。 */
+export async function worktreeInfo(rec: WorktreeRecord, withSize: boolean): Promise<WorktreeInfo> {
+  const base = worktreeSummary(rec);
   if (rec.removedAt !== null) {
     return { ...base, exists: false };
   }

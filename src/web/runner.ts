@@ -147,6 +147,7 @@ import {
   sessionFileDiff,
   sessionGitStatus,
   worktreeInfo,
+  worktreeSummary,
 } from './workspaces';
 
 // ------------------------------------------------------------------ 类型
@@ -1264,18 +1265,32 @@ export class WebRunner {
     };
   }
 
-  /** 组装合同形状的会话视图（含实时 worktree 信息）。 */
+  /** 组装会话视图：单条只读取实时 worktree 状态；列表批次改读轻量摘要。 */
   async sessionDetail(row: SessionRow, batch?: SessionListBatch): Promise<SessionDetail> {
+    return this.buildSessionDetail(row, batch, false);
+  }
+
+  /**
+   * 批次列表在请求内共享查询结果；独立会话详情始终走上面的实时路径，便于在任务/清理操作后复核。
+   * 列表行中的 worktree.dirty/merged 与 liveBranch 是未探测的缺省值，不当作操作证据。
+   */
+  private async buildSessionDetail(row: SessionRow, batch: SessionListBatch | undefined, listView: boolean): Promise<SessionDetail> {
     const ws = batch ? batch.workspaces.get(row.workspaceId) ?? null : this.store.getWorkspaceRow(row.workspaceId);
     let worktree: WorktreeInfo | null = null;
     if (row.worktreeId) {
       const rec = batch ? batch.worktrees.get(row.worktreeId) ?? null : this.store.getWorktreeRecord(row.worktreeId);
-      if (rec) worktree = await worktreeInfo(rec, false);
+      if (rec) {
+        worktree = batch && listView
+          ? worktreeSummary(rec)
+          : await worktreeInfo(rec, false);
+      }
     }
     const model = batch
       ? resolveEffectiveModelBatch(this.store, batch.models, row)
       : resolveEffectiveModel(this.store, row);
-    const branch = row.gitMode === 'worktree' ? worktree?.branch ?? row.branch : await this.resolveLiveBranch(row, batch);
+    const branch = row.gitMode === 'worktree' || (batch && listView)
+      ? worktree?.branch ?? row.branch
+      : await this.resolveLiveBranch(row, batch);
     const prevModel: EffectiveModel | null = model;
     let task: TaskStageInfo | null = null;
     let phase: PhaseInfo | null = null;
@@ -1350,16 +1365,16 @@ export class WebRunner {
     // 隐藏的工作流步骤会话不作为普通对话展示；只有显式指定 kind='step' 时才返回
     const visible = rows.filter((row) => (kind || row.kind !== 'step') && (opts.includeArchived || row.archivedAt === null));
     if (visible.length === 0) return [];
-    const batch = visible.length > 1 ? this.buildSessionListBatch() : undefined;
+    const batch = this.buildSessionListBatch();
     const out = new Array<SessionDetail>(visible.length);
-    // 少量并行：worktree/分支探测是独立 I/O，返回顺序仍按原列表。
+    // 返回顺序仍按原列表；有界并行用于异步模型配置查询，列表本身不执行 Git/文件探测。
     let cursor = 0;
     const workers = Math.min(8, visible.length);
     await Promise.all(
       Array.from({ length: workers }, async () => {
         while (cursor < visible.length) {
           const index = cursor++;
-          out[index] = await this.sessionDetail(visible[index], batch);
+          out[index] = await this.buildSessionDetail(visible[index], batch, true);
         }
       })
     );

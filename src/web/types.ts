@@ -296,7 +296,9 @@ export interface WorktreeInfo {
   baseBranch: string;
   removedAt: number | null;
   exists: boolean;
+  /** 未探测时为 undefined；不能把缺省当成干净或未合并。 */
   dirty?: boolean | null;
+  /** 仅工作树详情与管理列表探测；会话列表返回轻量摘要。 */
   merged?: boolean | null;
   sizeBytes?: number | null;
   error?: string;
