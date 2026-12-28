@@ -1165,7 +1165,7 @@ describe('交付回执 × 编排器（端到端，Mock LLM）', () => {
           {
             title: '写入 DONE.md',
             description: '在任务工作目录写入交付说明文件',
-            instruction: '调用 write_file 写入 DONE.md。',
+            instruction: '调用 write 写入 DONE.md。',
             agentId: 'builtin-assistant',
             dependsOn: [],
             acceptance: ['DONE.md 内容为 OK'],
@@ -1177,13 +1177,13 @@ describe('交付回执 × 编排器（端到端，Mock LLM）', () => {
       if (last?.role === 'tool') return textResponse('验收结论已提交。');
       return toolResponse('report_review', { passed: true, summary: '已核对文件写入结果，验收通过。', grades: [{ criteriaId: 'step-1-c1', passed: true, evidence: 'DONE.md 内容为 OK' }], issues: [] });
     }
-    // 只有真正带 write_file 工具的步骤执行回合才写文件；记忆提炼 / 标题生成等杂项调用一律回文本，
+    // 只有真正带 write 工具（canonical 名）的步骤执行回合才写文件；记忆提炼 / 标题生成等杂项调用一律回文本，
     // 避免把杂项回合误计为「交付写入」。
-    if (tools.includes('write_file')) {
+    if (tools.includes('write')) {
       if (last?.role === 'tool') return textResponse('步骤完成：已写入 DONE.md。');
       writeCalls++;
       // 第一次交付写坏内容（机器验证失败 → 自动返工）；第二次交付写对内容（机器验证通过）。
-      return toolResponse('write_file', { path: 'DONE.md', content: writeCalls >= 2 ? 'OK\n' : 'bad\n' });
+      return toolResponse('write', { file_path: 'DONE.md', content: writeCalls >= 2 ? 'OK\n' : 'bad\n' });
     }
     return textResponse('收到。');
   }

@@ -89,7 +89,8 @@ const SCRIPTS: Record<string, string> = {
     '      testApiKey: process.env.STARUP_TEST_API_KEY || null,',
     '    },',
     '  });',
-    '  if (input.path === "src/protected" || (input.path && String(input.path).startsWith("src/protected/"))) {',
+    '  const target = String(input.file_path || input.path || "");',
+    '  if (target === "src/protected" || target.startsWith("src/protected/")) {',
     '    process.stdout.write(JSON.stringify({ decision: "block", reason: "禁止修改受保护路径 src/protected" }));',
     '    return;',
     '  }',
@@ -1307,21 +1308,21 @@ describe('Hooks — Runner 集成（真实工具分派，不调用模型）', ()
 
   test('禁改路径 hook：pre block 在真实写入前拦截，不执行工具，返回错误并写审计/任务事件', async () => {
     await trustWith([
-      { id: 'guard-protected', name: '守卫-禁改路径', events: ['pre_tool_use'], matcher: 'write_file', command: hookCommand('block-json') },
+      { id: 'guard-protected', name: '守卫-禁改路径', events: ['pre_tool_use'], matcher: 'write', command: hookCommand('block-json') },
     ]);
     // 任务事件只挂在看板任务（kind='task'）上：用任务主会话行，才能验证 hook 阻止/格式化后写入时间线
     const row = sessionRow({ id: 'sess-hooks-task-block', kind: 'task', taskStatus: 'executing' });
     store.createTask(row, Date.now());
     const blockedPath = path.join(work, 'src', 'protected', 'secret.ts');
 
-    const blocked = await callTool(row, 'write_file', { path: 'src/protected/secret.ts', content: 'tampered' }, { callId: 'call-block', run: { runId: 'run-1', workflow: null } });
+    const blocked = await callTool(row, 'write', { file_path: 'src/protected/secret.ts', content: 'tampered' }, { callId: 'call-block', run: { runId: 'run-1', workflow: null } });
     expect(blocked.success).toBe(false);
     expect(blocked.error).toBe('Hook "守卫-禁改路径" 阻止了该操作：禁止修改受保护路径 src/protected');
     // 工具没有执行：文件不存在，也没有 post hook 的日志
     expect(fs.existsSync(blockedPath)).toBe(false);
     const log = readLog(work);
     expect(log).toHaveLength(1);
-    expect(log[0]).toMatchObject({ tag: 'block-json', event: 'pre_tool_use', tool: 'write_file', toolUseId: 'call-block' });
+    expect(log[0]).toMatchObject({ tag: 'block-json', event: 'pre_tool_use', tool: 'write', toolUseId: 'call-block' });
     expect(fs.realpathSync(log[0].cwd)).toBe(fs.realpathSync(work));
 
     // 审计
@@ -1331,7 +1332,7 @@ describe('Hooks — Runner 集成（真实工具分派，不调用模型）', ()
       hookId: 'guard-protected',
       hookName: '守卫-禁改路径',
       event: 'pre_tool_use',
-      toolName: 'write_file',
+      toolName: 'write',
       status: 'blocked',
       exitCode: 0,
       reason: '禁止修改受保护路径 src/protected',
@@ -1347,7 +1348,7 @@ describe('Hooks — Runner 集成（真实工具分派，不调用模型）', ()
     expect(blockedEvents).toHaveLength(1);
     expect(blockedEvents[0]).toMatchObject({ status: 'failed', actorName: 'Hook 守卫-禁改路径' });
     expect((blockedEvents[0].payload as any)).toMatchObject({
-      tool: 'write_file',
+      tool: 'write',
       hookBlocked: true,
       hookEvent: 'pre_tool_use',
       hookId: 'guard-protected',
@@ -1359,12 +1360,12 @@ describe('Hooks — Runner 集成（真实工具分派，不调用模型）', ()
 
   test('pre allow + post 格式化：工具真实执行，pre 附加内容与 post 输出依次追加到工具结果', async () => {
     await trustWith([
-      { id: 'allow-pre', name: '依赖检查', events: ['pre_tool_use'], matcher: 'write_file', command: hookCommand('allow') },
-      { id: 'post-format', name: '格式化', events: ['post_tool_use'], matcher: 'write_file', command: hookCommand('post-format') },
+      { id: 'allow-pre', name: '依赖检查', events: ['pre_tool_use'], matcher: 'write', command: hookCommand('allow') },
+      { id: 'post-format', name: '格式化', events: ['post_tool_use'], matcher: 'write', command: hookCommand('post-format') },
     ]);
     const row = sessionRow({ id: 'sess-hooks-task-ok', kind: 'task', taskStatus: 'executing' });
     store.createTask(row, Date.now());
-    const result = await callTool(row, 'write_file', { path: 'src/app.ts', content: 'const a=1\n' }, { callId: 'call-ok' });
+    const result = await callTool(row, 'write', { file_path: 'src/app.ts', content: 'const a=1\n' }, { callId: 'call-ok' });
     expect(result.success).toBe(true);
     // 工具真的写了文件
     expect(fs.readFileSync(path.join(work, 'src', 'app.ts'), 'utf8')).toBe('const a=1\n');
@@ -1383,11 +1384,11 @@ describe('Hooks — Runner 集成（真实工具分派，不调用模型）', ()
     expect(log.map((l) => l.tag)).toEqual(['allow', 'post-format']);
     expect(log[1]).toMatchObject({
       event: 'post_tool_use',
-      tool: 'write_file',
+      tool: 'write',
       toolSuccess: true,
       toolResult: '已写入 src/app.ts（10 字节，2 行）',
-      toolInput: { path: 'src/app.ts', content: 'const a=1\n' },
-      envTool: 'write_file',
+      toolInput: { file_path: 'src/app.ts', content: 'const a=1\n' },
+      envTool: 'write',
     });
 
     // 审计：pre allowed + post allowed；任务事件 detail 含格式化输出
@@ -1396,19 +1397,49 @@ describe('Hooks — Runner 集成（真实工具分派，不调用模型）', ()
       ['post-format', 'post_tool_use', 'allowed'],
       ['allow-pre', 'pre_tool_use', 'allowed'],
     ]);
-    expect(auditNewestFirst.every((a) => a.toolName === 'write_file' && a.sessionId === row.id && a.taskId === row.id)).toBe(true);
+    expect(auditNewestFirst.every((a) => a.toolName === 'write' && a.sessionId === row.id && a.taskId === row.id)).toBe(true);
 
-    // write_file 的时间线事件类型是 file_changed（工具事件），按 payload.tool 定位本次调用
-    const toolEvents = store.listTaskEvents(row.id).filter((e: any) => e.status === 'done' && e.payload && (e.payload as any).tool === 'write_file');
+    // write 的时间线事件类型是 file_changed（工具事件），按 canonical 名 payload.tool 定位本次调用
+    const toolEvents = store.listTaskEvents(row.id).filter((e: any) => e.status === 'done' && e.payload && (e.payload as any).tool === 'write');
     expect(toolEvents.length).toBeGreaterThanOrEqual(1);
     expect(String(toolEvents[toolEvents.length - 1].detail)).toContain('[hook:格式化]');
     expect(String(toolEvents[toolEvents.length - 1].detail)).toContain('已写入 src/app.ts');
   });
 
+  test('旧名别名与旧参数键：模型调用 write_file + path 仍可执行；Hook 按原名匹配且同时看到 canonical 与旧参数键', async () => {
+    await trustWith([
+      { id: 'legacy-post', name: '旧名兼容-格式化', events: ['post_tool_use'], matcher: 'write_file', command: hookCommand('post-format') },
+    ]);
+    const row = sessionRow({ id: 'sess-hooks-task-legacy', kind: 'task', taskStatus: 'executing' });
+    store.createTask(row, Date.now());
+    const result = await callTool(row, 'write_file', { path: 'src/legacy.ts', content: 'export const legacy = 1;\n' }, { callId: 'call-legacy' });
+    expect(result.success).toBe(true);
+    // 工具真实执行（旧名映射到 canonical write，旧键 path 映射到 file_path）
+    expect(fs.readFileSync(path.join(work, 'src', 'legacy.ts'), 'utf8')).toBe('export const legacy = 1;\n');
+    expect(String(result.result || '')).toContain('已写入 src/legacy.ts');
+
+    // Hook matcher 仍按模型实际调用的旧名匹配；toolInput 同时带 canonical 参数与旧参数键（过渡期兼容既有 Hook 脚本）
+    const log = readLog(work);
+    expect(log).toHaveLength(1);
+    expect(log[0]).toMatchObject({ tag: 'post-format', event: 'post_tool_use', tool: 'write_file', envTool: 'write_file' });
+    expect((log[0] as any).toolInput).toMatchObject({
+      file_path: 'src/legacy.ts',
+      path: 'src/legacy.ts',
+      content: 'export const legacy = 1;\n',
+    });
+
+    // 审计保留原名；任务事件与权限分类统一使用 canonical 名 write（file_changed 事件类型）
+    expect(store.listHookAudit(WS)[0]).toMatchObject({ hookId: 'legacy-post', status: 'allowed', toolName: 'write_file' });
+    const changed = store.listTaskEvents(row.id).filter((e: any) => e.type === 'file_changed');
+    expect(changed.length).toBeGreaterThanOrEqual(1);
+    expect((changed[changed.length - 1].payload as any).tool).toBe('write');
+    expect(store.listTaskEvents(row.id).some((e: any) => e.payload && (e.payload as any).tool === 'write_file')).toBe(false);
+  });
+
   test('pre hook 失败不阻塞：工具照常执行，错误提示附加到工具结果，审计记 error', async () => {
-    await trustWith([{ id: 'pre-fail', name: 'pre-崩溃', events: ['pre_tool_use'], matcher: 'write_file', command: hookCommand('pre-fail') }]);
+    await trustWith([{ id: 'pre-fail', name: 'pre-崩溃', events: ['pre_tool_use'], matcher: 'write', command: hookCommand('pre-fail') }]);
     const row = sessionRow();
-    const result = await callTool(row, 'write_file', { path: 'src/ok.ts', content: 'export const ok = true;\n' }, { callId: 'call-fail' });
+    const result = await callTool(row, 'write', { file_path: 'src/ok.ts', content: 'export const ok = true;\n' }, { callId: 'call-fail' });
     expect(result.success).toBe(true);
     expect(fs.readFileSync(path.join(work, 'src', 'ok.ts'), 'utf8')).toBe('export const ok = true;\n');
     const text = String(result.result || '');
@@ -1418,12 +1449,12 @@ describe('Hooks — Runner 集成（真实工具分派，不调用模型）', ()
     expect(text).toContain('pre 检查脚本崩溃了');
     const audit = store.listHookAudit(WS);
     expect(audit).toHaveLength(1);
-    expect(audit[0]).toMatchObject({ hookId: 'pre-fail', status: 'error', exitCode: 1, toolName: 'write_file', sessionId: row.id });
+    expect(audit[0]).toMatchObject({ hookId: 'pre-fail', status: 'error', exitCode: 1, toolName: 'write', sessionId: row.id });
   });
 
   test('委派子 run 的工具同样受 pre/post hook 约束（payload 带子 runId 与父任务 taskId）', async () => {
     await trustWith([
-      { id: 'guard-protected', name: '守卫-禁改路径', events: ['pre_tool_use'], matcher: 'read_file', command: hookCommand('block-json') },
+      { id: 'guard-protected', name: '守卫-禁改路径', events: ['pre_tool_use'], matcher: 'read', command: hookCommand('block-json') },
     ]);
     const parentRow = sessionRow({ id: 'sess-parent', kind: 'task', taskStatus: 'executing' });
     store.createTask(parentRow, Date.now());
@@ -1439,14 +1470,14 @@ describe('Hooks — Runner 集成（真实工具分派，不调用模型）', ()
     // block-json 只拦截 src/protected 下的路径；对受保护路径的读取同样会被 pre hook 阻止
     fs.mkdirSync(path.join(work, 'src', 'protected'), { recursive: true });
     fs.writeFileSync(path.join(work, 'src', 'protected', 'secret.ts'), 'export const secret = 1;\n', 'utf8');
-    const blocked = await callTool(childRow, 'read_file', { path: 'src/protected/secret.ts' }, { run, callId: 'call-child' });
+    const blocked = await callTool(childRow, 'read', { file_path: 'src/protected/secret.ts' }, { run, callId: 'call-child' });
     expect(blocked.success).toBe(false);
     expect(blocked.error).toContain('Hook "守卫-禁改路径" 阻止了该操作');
     const log = readLog(work);
     expect(log).toHaveLength(1);
-    expect(log[0]).toMatchObject({ tag: 'block-json', event: 'pre_tool_use', tool: 'read_file', runId: 'run-child-1', taskId: parentRow.id, sessionId: childRow.id });
+    expect(log[0]).toMatchObject({ tag: 'block-json', event: 'pre_tool_use', tool: 'read', runId: 'run-child-1', taskId: parentRow.id, sessionId: childRow.id });
     const audit = store.listHookAudit(WS);
-    expect(audit[0]).toMatchObject({ hookId: 'guard-protected', status: 'blocked', runId: 'run-child-1', taskId: parentRow.id, sessionId: childRow.id, toolName: 'read_file' });
+    expect(audit[0]).toMatchObject({ hookId: 'guard-protected', status: 'blocked', runId: 'run-child-1', taskId: parentRow.id, sessionId: childRow.id, toolName: 'read' });
   });
 
   test('executeRun：session_start 注入动态块；run 失败时 session_end 仍在 finally 中尽力执行；委派 run 不触发会话级 hook', async () => {
@@ -1602,13 +1633,13 @@ describe('Hooks — HTTP API', () => {
     expect((await putJson(`/workspaces/${wsId}/hooks/trust`, { enabled: 'yes' })).status).toBe(400);
 
     // 合法清单：待启用
-    writeManifest(work, manifestOf([{ id: 'post-format', name: '格式化', events: ['post_tool_use'], matcher: 'write_file', command: hookCommand('post-format'), description: '写入后格式化' }]));
+    writeManifest(work, manifestOf([{ id: 'post-format', name: '格式化', events: ['post_tool_use'], matcher: 'write', command: hookCommand('post-format'), description: '写入后格式化' }]));
     const disabled = await getJson(`/workspaces/${wsId}/hooks`);
     expect(disabled.status).toBe(200);
     expect(disabled.body).toMatchObject({ state: 'disabled', effective: false });
     expect(disabled.body.workspacePath).toBeTruthy();
     expect(disabled.body.manifest.hooks).toHaveLength(1);
-    expect(disabled.body.manifest.hooks[0]).toMatchObject({ id: 'post-format', name: '格式化', events: ['post_tool_use'], matcher: 'write_file', timeoutMs: 15000, description: '写入后格式化' });
+    expect(disabled.body.manifest.hooks[0]).toMatchObject({ id: 'post-format', name: '格式化', events: ['post_tool_use'], matcher: 'write', timeoutMs: 15000, description: '写入后格式化' });
     const hash = disabled.body.manifest.hash as string;
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
 
@@ -1629,8 +1660,8 @@ describe('Hooks — HTTP API', () => {
     const toolset = { defs: [], mcpMap: new Map(), skills: [], workflow: null, memory: null };
     const execResult = await (runner as any).executeOneTool(
       row,
-      { id: 'call-api-1', name: 'write_file', arguments: '' },
-      JSON.stringify({ path: 'src/api.ts', content: 'export const api = 1;\n' }),
+      { id: 'call-api-1', name: 'write', arguments: '' },
+      JSON.stringify({ file_path: 'src/api.ts', content: 'export const api = 1;\n' }),
       toolset,
       new AbortController().signal
     );
@@ -1648,7 +1679,7 @@ describe('Hooks — HTTP API', () => {
       hookId: 'post-format',
       hookName: '格式化',
       event: 'post_tool_use',
-      toolName: 'write_file',
+      toolName: 'write',
       status: 'allowed',
       exitCode: 0,
       reason: '完成',
@@ -1668,7 +1699,7 @@ describe('Hooks — HTTP API', () => {
     // manifest 变更 → stale，需要重新确认
     fs.writeFileSync(
       hookManifestPath(work),
-      JSON.stringify(manifestOf([{ id: 'post-format', name: '格式化', events: ['post_tool_use'], matcher: 'write_file', command: hookCommand('post-format'), description: '写入后格式化（已更新）' }]), null, 2),
+      JSON.stringify(manifestOf([{ id: 'post-format', name: '格式化', events: ['post_tool_use'], matcher: 'write', command: hookCommand('post-format'), description: '写入后格式化（已更新）' }]), null, 2),
       'utf8'
     );
     const stale = await getJson(`/workspaces/${wsId}/hooks`);

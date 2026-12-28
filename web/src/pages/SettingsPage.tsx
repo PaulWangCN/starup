@@ -661,7 +661,7 @@ export function SettingsPage() {
               </div>
               <p className="grants-hint">
                 审批时选择「本会话 / 本任务 / 本工作区内都允许」后，同类操作会在有效期内自动放行并写入审计。
-                授权只匹配同一个动作键（例如 <code className="mono">write:write_file</code>、<code className="mono">publish:git-push</code>），
+                授权只匹配同一个动作键（例如 <code className="mono">write:write</code>、<code className="mono">publish:git-push</code>），
                 不同动作仍需单独批准；硬性拒绝、策略明确禁止与只读隔离永远不受授权影响。撤销后立即恢复逐次审批。
               </p>
               {grantsError ? (

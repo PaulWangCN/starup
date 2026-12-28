@@ -636,7 +636,7 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
       expect(verdict.risk).toBe('low');
     }
     const permissive: any = { read: 'auto', write: 'auto', exec: 'auto', network: 'auto', publish: 'auto', secrets: 'auto', delete: 'auto' };
-    for (const name of ['write_file', 'edit_file', 'execute_command', 'delegate_task']) {
+    for (const name of ['write', 'edit', 'bash', 'delegate_task', 'write_file', 'edit_file', 'exec_command']) {
       const verdict = assessToolCall(name, { path: 'src/app.ts' }, 'delegate', permissive);
       expect(verdict.effect).toBe('deny');
       expect(verdict.category).toBe('exec');
@@ -646,10 +646,11 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
   test('真实工具集：禁用时不暴露代码工具；只读子代理只拿到白名单工具；运行时查询计入用量', async () => {
     const ts = await (runner as any).buildToolset(row(), agent, null, '', true);
     const names = ts.defs.map((d: any) => d.function.name);
-    for (const n of ['code_search', 'code_references', 'code_context', 'read_file', 'grep_search', 'list_dir']) {
+    for (const n of ['code_search', 'code_references', 'code_context', 'read', 'glob', 'grep']) {
       expect(names).toContain(n);
     }
-    for (const n of ['write_file', 'edit_file', 'execute_command', 'pwsh', 'delegate_task']) {
+    // 只读子代理不暴露写入/执行工具；旧名也不再暴露（list_dir 仅保留为过渡兼容名）
+    for (const n of ['write', 'edit', 'bash', 'write_file', 'edit_file', 'exec_command', 'read_file', 'grep_search', 'list_dir', 'pwsh', 'delegate_task']) {
       expect(names).not.toContain(n);
     }
     expect(ts.readonly).toBe(true);
@@ -690,7 +691,7 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     // 主 Agent 对话工具集：代码工具存在，且默认对话不暴露 delegate_task。
     const chat = await (runner as any).buildToolset(row(), agent, null, '', false);
     const chatNames = chat.defs.map((d: any) => d.function.name);
-    expect(chatNames).toEqual(expect.arrayContaining(['code_search', 'code_references', 'code_context', 'read_file']));
+    expect(chatNames).toEqual(expect.arrayContaining(['code_search', 'code_references', 'code_context', 'read', 'glob', 'grep']));
   });
 });
 

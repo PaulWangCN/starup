@@ -7,7 +7,7 @@ import {
   PolicyEffect,
 } from './types';
 import { Store } from './store';
-import { DELEGATE_READONLY_TOOL_NAMES } from './tools';
+import { DELEGATE_READONLY_TOOL_NAMES, canonicalToolName, normalizeToolArgs } from './tools';
 
 export const AUTONOMY_SETTING_KEY = 'autonomy_policy';
 
@@ -160,11 +160,21 @@ export const AUTO_TOOLS = new Set([
   'code_diagnostics',
   'code_impact',
 ]);
-const WRITE_TOOLS = new Set(['write_file', 'edit_file']);
+/** 写入/编辑类工具（canonical 名）；旧名 write_file/edit_file 经 canonicalToolName 归一后同样命中。 */
+const WRITE_TOOLS = new Set(['write', 'edit']);
 
 function clip(text: string, max = 240): string {
   const t = (text || '').replace(/\s+/g, ' ').trim();
   return t.length > max ? `${t.slice(0, max)}…` : t;
+}
+
+/**
+ * 写/改工具的审批展示文本：canonical 参数 content / new_string / old_string，
+ * 并兼容旧键 newText / oldText（修复此前读取键与实际参数 old_text/new_text 不一致的 bug）。
+ */
+function editDetailText(args: Record<string, any>): string {
+  const v = args?.content ?? args?.new_string ?? args?.old_string ?? args?.newText ?? args?.oldText ?? '';
+  return typeof v === 'string' ? v : JSON.stringify(v) ?? String(v);
 }
 
 export function classifyCommand(command: string): {
@@ -298,42 +308,47 @@ export function classifyCommand(command: string): {
 
 export function assessToolCall(
   toolName: string,
-  args: Record<string, any>,
+  argsRaw: Record<string, any>,
   mode: WorkMode,
   policy: AutonomyPolicy
 ): ToolAssessment {
+  // 工具命名对齐（方案 A）：入口先归一到 canonical 名与 canonical 参数（旧名/旧参数键过渡期兼容），
+  // 之后所有分支只认 canonical 名与归一后的参数，避免新旧名在权限分类/只读白名单/审批展示中漏判。
+  const name = canonicalToolName(toolName);
+  const args = normalizeToolArgs(name, argsRaw ?? {});
   // 只读子代理（delegate）：只能调用只读检索白名单；其他任何工具（含写入、执行、MCP、发布、递归 delegate_task）一律硬拒绝，
   // 不走 ask/审批，也不受自主权策略放宽。这是「工具集不提供」之外的第二道硬保障，防止模型幻觉调用。
   if (mode === 'delegate') {
-    if (DELEGATE_READONLY_TOOL_NAMES.has(toolName) && toolName !== 'delegate_task') {
-      const target = String(args?.path ?? args?.pattern ?? args?.url ?? args?.skillId ?? args?.query ?? args?.file ?? args?.symbol ?? '');
+    if (DELEGATE_READONLY_TOOL_NAMES.has(name) && name !== 'delegate_task') {
+      const target = String(args?.file_path ?? args?.path ?? args?.pattern ?? args?.url ?? args?.skillId ?? args?.query ?? args?.file ?? args?.symbol ?? '');
       return {
         category: 'read',
         effect: 'auto',
-        actionKey: `read:${toolName}`,
+        actionKey: `read:${name}`,
         title: `只读子代理读取：${clip(target, 80) || '工作区'}`,
-        detail: `工具 ${toolName}`,
+        detail: `工具 ${name}`,
         target,
         effectText: '只读子代理只能读取工作区内容。',
         risk: 'low',
       };
     }
-    const allowText = 'read_file、list_dir、grep_search、code_search、code_references、code_context、code_diagnostics、code_impact、load_skill、memory_search、fetch_url、web_search、web_fetch';
+    const allowText =
+      'read、glob、grep、list_dir（过渡兼容）、code_search、code_references、code_context、code_diagnostics、code_impact、load_skill、memory_search、fetch_url、web_search、web_fetch';
     return {
       category: 'exec',
       effect: 'deny',
-      actionKey: `delegate:deny:${toolName}`,
-      title: `只读子代理越权调用：${toolName}`,
+      actionKey: `delegate:deny:${name}`,
+      title: `只读子代理越权调用：${name}`,
       detail: clip(JSON.stringify(args ?? {}), 300),
-      target: toolName,
+      target: name,
       effectText: '',
       risk: 'high',
-      hardDeny: `只读子代理只能调用只读检索工具（${allowText}），禁止调用 ${toolName}。请直接基于已读到的内容作答，不要尝试写入、执行命令或再次委派；需要改动或进一步检查时在结论里写明建议，由主 Agent 处理。`,
+      hardDeny: `只读子代理只能调用只读检索工具（${allowText}），禁止调用 ${name}。请直接基于已读到的内容作答，不要尝试写入、执行命令或再次委派；需要改动或进一步检查时在结论里写明建议，由主 Agent 处理。`,
     };
   }
   const readonlyMode = mode === 'plan' || mode === 'review';
   // 浏览器验收证据：执行/验收阶段可用，只访问 http/https 并被本机浏览器读取；按网络策略授权。
-  if (toolName === 'capture_browser_evidence') {
+  if (name === 'capture_browser_evidence') {
     if (mode === 'step' || mode === 'review') {
       return {
         category: 'network',
@@ -360,7 +375,7 @@ export function assessToolCall(
   }
   // 只读子代理委派：工作流执行/验收阶段与普通对话（含任务对话）可用（delegate_task 已加入 AUTO_TOOLS，这里收紧模式范围并自动放行）。
   // 规划阶段与只读子代理自身即便模型幻觉调用也会被策略层硬拒绝。
-  if (toolName === 'delegate_task') {
+  if (name === 'delegate_task') {
     if (mode === 'step' || mode === 'review' || mode === 'chat') {
       return {
         category: 'read',
@@ -387,7 +402,7 @@ export function assessToolCall(
   }
   // 结构化提问：只向用户收集决策/信息，不触达工作区或外部系统，所有非委派模式一律自动放行。
   // 真正调用前由 runner 先做参数校验；即使参数无效也不会产生副作用。
-  if (toolName === 'ask_user') {
+  if (name === 'ask_user') {
     return {
       category: 'exec',
       effect: 'auto',
@@ -400,7 +415,7 @@ export function assessToolCall(
     };
   }
   // 联网搜索/抓取：只读检索外部公开网页，风险低；与 fetch_url 一致按「访问网络」策略控制（默认 auto，无需审批），只读子代理经白名单自动放行。
-  if (toolName === 'web_search') {
+  if (name === 'web_search') {
     const query = String(args?.query ?? '').trim();
     const site = typeof args?.site === 'string' && args.site.trim() ? `（站内：${clip(args.site.trim(), 80)}）` : '';
     return {
@@ -414,7 +429,7 @@ export function assessToolCall(
       risk: 'low',
     };
   }
-  if (toolName === 'web_fetch') {
+  if (name === 'web_fetch') {
     const url = String(args?.url ?? '').trim();
     return {
       category: 'network',
@@ -427,12 +442,12 @@ export function assessToolCall(
       risk: 'low',
     };
   }
-  if (AUTO_TOOLS.has(toolName)) {
+  if (AUTO_TOOLS.has(name)) {
     return {
       category: 'read',
       effect: 'auto',
-      actionKey: `auto:${toolName}`,
-      title: toolName,
+      actionKey: `auto:${name}`,
+      title: name,
       detail: '',
       target: '',
       effectText: '',
@@ -440,38 +455,39 @@ export function assessToolCall(
     };
   }
   if (
-    toolName === 'read_file' ||
-    toolName === 'list_dir' ||
-    toolName === 'grep_search' ||
-    toolName === 'code_search' ||
-    toolName === 'code_references' ||
-    toolName === 'code_context' ||
-    toolName === 'code_diagnostics' ||
-    toolName === 'code_impact'
+    name === 'read' ||
+    name === 'glob' ||
+    name === 'grep' ||
+    name === 'list_dir' ||
+    name === 'code_search' ||
+    name === 'code_references' ||
+    name === 'code_context' ||
+    name === 'code_diagnostics' ||
+    name === 'code_impact'
   ) {
-    const target = String(args.path ?? args.pattern ?? args.query ?? args.symbol ?? args.file ?? '');
+    const target = String(args.file_path ?? args.path ?? args.pattern ?? args.query ?? args.symbol ?? args.file ?? '');
     return {
       category: 'read',
       effect: policy.read,
-      actionKey: `read:${toolName}`,
+      actionKey: `read:${name}`,
       title: `读取：${clip(target, 80) || '工作区'}`,
-      detail: `工具 ${toolName}`,
+      detail: `工具 ${name}`,
       target,
       effectText: '只读取工作区内容。',
       risk: 'low',
     };
   }
-  if (WRITE_TOOLS.has(toolName)) {
-    const path = String(args.path ?? '');
-    const actionKey = `write:${toolName}`;
+  if (WRITE_TOOLS.has(name)) {
+    const filePath = String(args.file_path ?? args.path ?? '');
+    const actionKey = `write:${name}`;
     if (readonlyMode) {
       return {
         category: 'write',
         effect: 'deny',
         actionKey,
-        title: `修改文件：${path}`,
+        title: `修改文件：${filePath}`,
         detail: `${mode === 'review' ? '验证者' : '规划阶段'}只读，不允许修改工作区文件。`,
-        target: path,
+        target: filePath,
         effectText: '',
         risk: 'medium',
         hardDeny:
@@ -484,14 +500,14 @@ export function assessToolCall(
       category: 'write',
       effect: policy.write,
       actionKey,
-      title: `修改文件：${path}`,
-      detail: clip(args.content ?? args.newText ?? args.oldText ?? '', 200),
-      target: path,
+      title: `修改文件：${filePath}`,
+      detail: clip(editDetailText(args), 200),
+      target: filePath,
       effectText: '会修改当前任务工作区里的文件。',
       risk: 'medium',
     };
   }
-  if (toolName === 'exec_command') {
+  if (name === 'bash') {
     const command = String(args.command ?? '');
     const cls = classifyCommand(command);
     const effect = policy[cls.category];
@@ -511,7 +527,7 @@ export function assessToolCall(
     }
     return a;
   }
-  if (toolName === 'fetch_url') {
+  if (name === 'fetch_url') {
     return {
       category: 'network',
       effect: policy.network,
@@ -527,10 +543,10 @@ export function assessToolCall(
   return {
     category: 'exec',
     effect: policy.exec,
-    actionKey: `exec:tool:${toolName}`,
-    title: `调用工具：${toolName}`,
+    actionKey: `exec:tool:${name}`,
+    title: `调用工具：${name}`,
     detail: clip(JSON.stringify(args ?? {}), 300),
-    target: toolName,
+    target: name,
     effectText: '会调用外部工具或 MCP 服务。',
     risk: 'medium',
   };
