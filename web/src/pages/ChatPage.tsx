@@ -247,7 +247,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       const list = byWs.get(ws.id) ?? [];
       // 有搜索词时只保留命中的目录；无搜索时始终列出全部工作区目录（含空目录）
       if (q && list.length === 0) continue;
-      list.sort((a, b) => (b.lastMessageAt || b.updatedAt) - (a.lastMessageAt || a.updatedAt));
+      // 按创建时间倒序：新创建的在前，回复/更新时间变化不会动态调整顺序
+      list.sort((a, b) => b.createdAt - a.createdAt);
       out.push({
         workspaceId: ws.id,
         name: ws.name,
@@ -260,7 +261,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       byWs.delete(ws.id);
     }
     for (const [wsId, list] of byWs) {
-      list.sort((a, b) => (b.lastMessageAt || b.updatedAt) - (a.lastMessageAt || a.updatedAt));
+      // 按创建时间倒序：新创建的在前，回复/更新时间变化不会动态调整顺序
+      list.sort((a, b) => b.createdAt - a.createdAt);
       const ws = wsMap.get(wsId);
       out.push({
         workspaceId: wsId,
