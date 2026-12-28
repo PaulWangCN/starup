@@ -18,6 +18,7 @@ import {
   discoverProviderModels,
   fetchRemoteModels,
   refreshProviderModels,
+  remoteCapabilities,
 } from '../providers';
 import { getPreset } from '../providerCatalog';
 
@@ -210,6 +211,15 @@ describe('DeepSeek 预设与模型目录发现', () => {
     expect(models[1].inputPrice).toBe(0.55);
     expect(models[1].outputPrice).toBe(2.19);
     store.deleteProvider(created.id);
+  });
+
+  test('能力归一：image 输入模态 / vision 同义标签归为 vision，显式纯文本输入模态归为 text-only', () => {
+    expect(remoteCapabilities({ capabilities: ['tools', 'reasoning'] })).toEqual(['tools', 'reasoning']);
+    expect(remoteCapabilities({ capabilities: ['image-input', 'tools'] })).toEqual(['vision', 'tools']);
+    expect(remoteCapabilities({ input_modalities: ['text', 'image'], supports_tools: true })).toEqual(expect.arrayContaining(['vision', 'tools']));
+    expect(remoteCapabilities({ input_modalities: ['text'], capabilities: ['reasoning'] })).toEqual(expect.arrayContaining(['text-only', 'reasoning']));
+    expect(remoteCapabilities({ input_modalities: ['text', 'image'], capabilities: ['text'] })).toEqual(expect.arrayContaining(['vision']));
+    expect(remoteCapabilities({ input_modalities: ['text', 'image'], capabilities: ['text'] })).not.toContain('text-only');
   });
 
   test('401 会转换成带厂商名称与原因的 502，不会静默返回空列表', async () => {

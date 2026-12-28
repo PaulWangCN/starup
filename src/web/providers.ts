@@ -408,7 +408,7 @@ function pricePerMillion(value: unknown, unit: 'per-token' | 'per-million'): num
   return unit === 'per-token' ? Number((n * 1_000_000).toPrecision(12)) : n;
 }
 
-function remoteCapabilities(raw: any): string[] {
+export function remoteCapabilities(raw: any): string[] {
   const caps = new Set<string>();
   const add = (value: unknown): void => {
     const s = String(value).trim().toLowerCase().replace(/[_\s]+/g, '-');
@@ -418,10 +418,12 @@ function remoteCapabilities(raw: any): string[] {
         ? 'tools'
         : s === 'thinking' || s === 'reasoning'
           ? 'reasoning'
-          : s === 'vision' || s === 'multimodal'
+          : s === 'vision' || s === 'multimodal' || s === 'image' || s === 'images' || s === 'image-input' || s === 'vision-input' || s === 'visual'
             ? 'vision'
-            : s;
-    if (['tools', 'reasoning', 'vision', 'coding', 'structured-outputs', 'json-mode'].includes(alias)) caps.add(alias);
+            : s === 'text' || s === 'text-only' || s === 'textonly'
+              ? 'text-only'
+              : s;
+    if (['tools', 'reasoning', 'vision', 'coding', 'structured-outputs', 'json-mode', 'text-only'].includes(alias)) caps.add(alias);
   };
   const declared = raw?.capabilities;
   if (Array.isArray(declared)) declared.forEach(add);
@@ -441,9 +443,18 @@ function remoteCapabilities(raw: any): string[] {
     if (raw?.[key] === true) add('tools');
   }
   if (raw?.supports_structured_outputs === true || raw?.structured_outputs === true) add('structured-outputs');
-  if (raw?.vision === true) add('vision');
-  const inputMods = Array.isArray(raw?.input_modalities) ? raw.input_modalities : raw?.architecture?.input_modalities;
-  if (Array.isArray(inputMods) && inputMods.some((x: any) => String(x).toLowerCase() === 'image')) add('vision');
+  if (raw?.vision === true || raw?.supports_vision === true || raw?.supports_vision_input === true) add('vision');
+  // 输入模态声明（input_modalities / modalities.input）是“明确支持 / 明确纯文本”的权威来源；
+  // 只有 tools / reasoning 这类功能特性标签时不能推断为纯文本模型。
+  const inputMods = [raw?.input_modalities, raw?.inputModalities, raw?.architecture?.input_modalities, raw?.modalities?.input, raw?.capabilities?.input]
+    .find((value): value is unknown[] => Array.isArray(value));
+  if (inputMods) {
+    const names = inputMods.map((x) => String(x).trim().toLowerCase());
+    if (names.some((x) => x === 'image' || x === 'images' || x === 'vision')) add('vision');
+    else if (names.some((x) => x === 'text')) add('text-only');
+  }
+  // 同时出现 vision 与 text-only 时以支持为准（有些目录会把 text 也列成能力标签）。
+  if (caps.has('vision')) caps.delete('text-only');
   return [...caps].slice(0, 12);
 }
 
