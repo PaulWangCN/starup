@@ -882,3 +882,698 @@
     animation: none;
   }
 }
+
+/* ==========================================================================
+   规划活动（计划卡）：实时规划摘要 + 失败回看 + 规划运行历史
+   ========================================================================== */
+.task-plan-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  min-width: 0;
+}
+
+.task-plan-live {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+}
+.task-plan-live.is-failed {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+}
+.task-plan-live-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: task-plan-breathe 1.6s ease-in-out infinite;
+}
+.task-plan-live-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.task-plan-live-main > svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--danger);
+}
+.task-plan-live-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.task-plan-live-text strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+.task-plan-live.is-failed .task-plan-live-text strong {
+  color: var(--danger);
+}
+.task-plan-live-meta {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.task-plan-live > button {
+  flex-shrink: 0;
+}
+
+.task-plan-runs {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+}
+.task-plan-runs-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+  transition: background 140ms ease;
+}
+.task-plan-runs-summary::-webkit-details-marker {
+  display: none;
+}
+.task-plan-runs-summary:hover {
+  background: var(--bg-hover);
+}
+.task-plan-runs-summary > svg:first-child {
+  flex-shrink: 0;
+  color: var(--text-4);
+}
+.task-plan-runs-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-3);
+}
+.task-plan-runs-chev {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--text-4);
+  transition: transform 160ms ease;
+}
+.task-plan-runs[open] .task-plan-runs-chev {
+  transform: rotate(180deg);
+}
+.task-plan-runs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+.task-plan-run {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.task-plan-run:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+}
+.task-plan-run:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.task-plan-run.is-live {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.task-plan-run-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--bg-muted);
+  color: var(--text-3);
+}
+.task-plan-run-icon .spin {
+  animation: task-flow-spin 0.9s linear infinite;
+}
+.task-plan-run.is-running .task-plan-run-icon {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.task-plan-run.is-completed .task-plan-run-icon {
+  color: var(--success);
+}
+.task-plan-run.is-failed .task-plan-run-icon {
+  color: var(--danger);
+}
+.task-plan-run-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.task-plan-run-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.task-plan-run-status {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.task-plan-run-status.is-running {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.task-plan-run-status.is-completed {
+  color: var(--success);
+  background: var(--success-soft);
+  border-color: var(--success-border);
+}
+.task-plan-run-status.is-failed {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+}
+.task-plan-run-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.task-plan-run-link.is-disabled {
+  color: var(--text-4);
+  font-weight: 500;
+}
+.task-plan-run-meta {
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+/* ==========================================================================
+   多阶段执行计划流程图（PlanFlowGraph phases）
+   ========================================================================== */
+.task-flow.task-flow-phases {
+  gap: 8px;
+}
+.task-flow-phases-bar .task-flow-phases-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.task-flow-phases-current-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.task-phases {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.task-phase {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* 阶段之间的重规划原因连接器 */
+.task-phase-connector {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  min-width: 0;
+  padding: 7px 0 7px 6px;
+}
+.task-phase-connector-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex-shrink: 0;
+  width: 14px;
+  color: var(--accent);
+}
+.task-phase-connector-line {
+  flex: 1;
+  width: 1px;
+  min-height: 10px;
+  background: var(--accent-border);
+}
+.task-phase-connector-arrow {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.task-phase-reason {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 5px 9px;
+  border: 1px dashed var(--accent-border);
+  border-radius: 8px;
+  background: var(--bg-muted);
+}
+.task-phase-reason-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.task-phase-reason-text {
+  flex: 1 1 120px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.task-phase-reason-text.is-empty {
+  color: var(--text-4);
+  font-style: italic;
+}
+
+/* 阶段主体：左侧时间线导轨 + 阶段卡片 */
+.task-phase-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.task-phase-rail {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-self: stretch;
+  flex-shrink: 0;
+  width: 24px;
+  padding-top: 15px;
+}
+.task-phase-rail::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--border-subtle);
+}
+.task-phase:first-child .task-phase-rail::before {
+  top: 26px;
+}
+.task-phase:last-child .task-phase-rail::before {
+  bottom: auto;
+  height: 26px;
+}
+.task-phase-node {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--bg-panel);
+  color: var(--text-3);
+  box-shadow: 0 0 0 3px var(--bg-panel);
+}
+.task-phase-node .spin {
+  animation: task-flow-spin 0.9s linear infinite;
+}
+.task-phase-node.is-current,
+.task-phase-node.is-planning {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.task-phase-node.is-failed {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.task-phase-node.is-archived {
+  color: var(--text-4);
+}
+.task-phase-node-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: task-flow-breathe 1.5s ease-in-out infinite;
+}
+.task-phase.is-archived .task-phase-node-dot {
+  animation: none;
+  background: var(--text-4);
+}
+
+.task-phase-card {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.task-phase.is-current .task-phase-card,
+.task-phase.is-planning .task-phase-card {
+  border-color: var(--accent-border);
+  background: var(--bg-elev);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.task-phase.is-failed .task-phase-card {
+  border-color: var(--danger-border);
+}
+.task-phase.is-archived .task-phase-card {
+  background: var(--bg-muted);
+}
+
+.task-phase-head {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px 12px 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.task-phase-head-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  min-width: 0;
+}
+.task-phase-ver {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.task-phase.is-current .task-phase-ver,
+.task-phase.is-planning .task-phase-ver {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.task-phase.is-archived .task-phase-ver {
+  color: var(--text-3);
+}
+.task-phase-kind {
+  display: inline-flex;
+  align-items: center;
+  max-width: 190px;
+  height: 20px;
+  padding: 0 7px;
+  overflow: hidden;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.task-phase-kind.is-replan {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+}
+.task-phase-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.task-phase-state.is-current,
+.task-phase-state.is-planning {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.task-phase-state.is-failed {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+}
+.task-phase-state .spin {
+  animation: task-flow-spin 0.9s linear infinite;
+}
+.task-phase-state-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: task-flow-breathe 1.5s ease-in-out infinite;
+}
+.task-phase.is-archived .task-phase-state-dot {
+  animation: none;
+  background: var(--text-4);
+}
+.task-phase-count {
+  font-size: 11px;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.task-phase-times {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-4);
+  overflow-wrap: anywhere;
+}
+.task-phase-times-sep {
+  color: var(--text-4);
+}
+.task-phase-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.task-phase-comment {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.task-phase-comment > span {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+  font-size: 10px;
+  color: var(--text-4);
+}
+
+.task-phase-dag {
+  min-width: 0;
+  padding: 10px 12px 12px 14px;
+}
+/* 旧阶段降低饱和度，但节点状态色仍清晰可辨 */
+.task-phase.is-archived .task-phase-dag {
+  opacity: 0.82;
+  filter: saturate(0.6);
+}
+
+.task-phase-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  padding: 14px 12px 14px 14px;
+  color: var(--text-3);
+}
+.task-phase-empty > svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.task-phase-empty > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.task-phase-empty strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.task-phase-empty p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.task-phase-empty.is-planning {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.task-phase-empty.is-planning strong {
+  color: var(--accent);
+}
+.task-phase-empty.is-failed {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.task-phase-empty.is-failed strong {
+  color: var(--danger);
+}
+
+@media (max-width: 640px) {
+  .task-phase-connector {
+    padding-left: 4px;
+    gap: 6px;
+  }
+  .task-phase-body {
+    gap: 6px;
+  }
+  .task-phase-rail {
+    width: 20px;
+  }
+  .task-phase-head {
+    padding: 9px 10px 9px 11px;
+  }
+  .task-phase-dag {
+    padding: 8px 8px 10px 10px;
+  }
+  .task-plan-live > button {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-plan-live-dot,
+  .task-flow-phases-current-dot,
+  .task-phase-connector-arrow,
+  .task-phase-node-dot,
+  .task-phase-state-dot,
+  .task-plan-run-icon .spin,
+  .task-phase-node .spin,
+  .task-phase-state .spin {
+    animation: none;
+  }
+  .task-plan-runs-chev {
+    transition: none;
+  }
+}

@@ -378,16 +378,31 @@ export function createWebApp(
     const header = String(req.headers?.['accept-encoding'] || '');
     return /\bgzip\b/i.test(header) && !/\bgzip\s*;\s*q=0(?:\.0+)?(?:\s*,|\s*$)/i.test(header);
   };
-  type ReadCacheEntry = { version: number; epoch: number; at: number; body: string; gzip: Buffer | null };
+  // gzip 按需在 libuv 线程池异步压缩并回填到缓存项：大响应第一次被 gzip 客户端读取时不再阻塞主进程事件循环
+  // （Electron 桌面端 UI 与 HTTP 服务共用主线程，同步 gzipSync 数百 KB 会在双任务轮询时造成可见卡顿）。
+  type ReadCacheEntry = { version: number; epoch: number; at: number; body: string; size: number; gzip: Buffer | null };
   const readCache = new Map<string, ReadCacheEntry>();
+  const sendGzipBody = (res: any, buf: Buffer): any => {
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Content-Length', buf.length);
+    return res.end(buf);
+  };
   const sendReadBody = (req: any, res: any, entry: ReadCacheEntry): any => {
     res.setHeader('Vary', 'Accept-Encoding');
-    if (entry.gzip && acceptsGzip(req)) {
-      res.setHeader('Content-Encoding', 'gzip');
-      res.setHeader('Content-Length', entry.gzip.length);
-      return res.end(entry.gzip);
+    if (acceptsGzip(req) && entry.size >= READ_GZIP_MIN_BYTES) {
+      if (entry.gzip) return sendGzipBody(res, entry.gzip);
+      zlib.gzip(entry.body, { level: 4 }, (err, buf) => {
+        if (err) {
+          res.setHeader('Content-Length', entry.size);
+          res.end(entry.body);
+          return;
+        }
+        entry.gzip = buf;
+        sendGzipBody(res, buf);
+      });
+      return;
     }
-    res.setHeader('Content-Length', Buffer.byteLength(entry.body));
+    res.setHeader('Content-Length', entry.size);
     return res.end(entry.body);
   };
   app.use((req: any, res: any, next: any) => {
@@ -419,7 +434,8 @@ export function createWebApp(
         epoch: readCacheEpoch,
         at: Date.now(),
         body: text,
-        gzip: Buffer.byteLength(text) >= READ_GZIP_MIN_BYTES ? zlib.gzipSync(text, { level: 4 }) : null,
+        size: Buffer.byteLength(text),
+        gzip: null,
       };
       if (readCache.size >= READ_CACHE_LIMIT) {
         const oldest = readCache.keys().next().value;
@@ -1512,6 +1528,27 @@ export function createWebApp(
       broadcast('tasks', id);
       broadcast('sessions', id);
       res.json({ workflow });
+    })
+  );
+
+  // 验收通过后自动交付（提交 → 合并 base → push）失败时的人工重试；幂等，重复触发返回 409。
+  app.post(
+    '/api/tasks/:id/deliver/retry',
+    h((req: any, res: any) => {
+      const id = req.params.id;
+      const row = store.getSessionRow(id);
+      if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
+      const result = orchestrator.delivery.retry(id);
+      if (!result.started) {
+        throw new ConflictError(result.reason || '当前交付状态无法重试');
+      }
+      broadcast('tasks', id);
+      broadcast('sessions', id);
+      res.status(202).json({
+        started: true,
+        delivery: result.delivery,
+        workflow: orchestrator.getWorkflow(id),
+      });
     })
   );
 

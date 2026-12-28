@@ -116,6 +116,8 @@ import {
   UtilityModel,
 } from './providers';
 import { WebContextService } from './context';
+import { resolveModelWindow } from './modelCatalog';
+import { PLAN_SUBMIT_ADVICE, repairToolArguments } from './toolArgsRepair';
 import { ChatMediaService } from './chatMedia';
 import { WebMemoryService } from './memory';
 import { UsageService, emptyUsageTotals, summarizeUsageTotals, toPublicUsage } from './usage';
@@ -217,7 +219,18 @@ export interface WorkflowHooks {
   submitPlan(ctx: WorkflowHookContext, args: any): { success: boolean; result?: string; error?: string };
   reportReview(ctx: WorkflowHookContext, args: any): { success: boolean; result?: string; error?: string };
   saveArtifact(ctx: WorkflowHookContext, args: any): { success: boolean; result?: string; error?: string };
+  /**
+   * 规划 run 内 submit_plan 的参数解析/截断失败：交给编排器统一计数与落任务事件。
+   * 连续失败达到上限时返回 success:true 让本轮立即结束（编排器已暂停任务）。
+   */
+  notePlanSubmitFailure?(
+    ctx: WorkflowHookContext,
+    info: { kind: PlanSubmitFailureKind; reason: string }
+  ): { success: boolean; result?: string; error?: string };
 }
+
+/** 规划提交失败分类：truncated=输出被截断，parse=参数 JSON 非法，validation=参数/schema/分工校验被拒。 */
+export type PlanSubmitFailureKind = 'truncated' | 'parse' | 'validation';
 
 /** 只读子代理运行标记：带此标记的 run 走 delegate 只读模式（独立子会话、白名单工具、不可递归委派）。 */
 interface DelegationRunInfo {
@@ -242,6 +255,8 @@ interface RunState {
   terminalToolSuccess: boolean;
   /** 当前正在因供应商限流而自动等待（waitId 为账本行，用于恢复/收口）。 */
   rateLimit?: RateLimitWaitInfo & { waitId: number };
+  /** 最近一次模型流式返回的 finish_reason（小写），用于规划参数截断保护。 */
+  lastFinishReason?: string;
 }
 
 /** delegate_task 的可观测元信息：写入 task_events 的 tool_call 事件。 */
@@ -2893,6 +2908,70 @@ export class WebRunner {
     return parts.join('\n\n');
   }
 
+  /**
+   * 规划 run 内 submit_plan 失败收口：通知编排器计数（解析/截断/校验统一计数），
+   * 写一条「计划提交失败」任务事件供前端展示；达到上限时编排器已暂停任务，
+   * 这里返回 success:true 并置 terminalToolSuccess 让本轮立即结束。
+   */
+  private failPlanSubmit(
+    row: SessionRow,
+    run: RunState,
+    wf: WorkflowRunInfo,
+    info: { kind: PlanSubmitFailureKind; reason: string },
+    position?: number,
+    cause?: unknown
+  ): { success: boolean; result?: string; error?: string } {
+    let reason = info.reason;
+    if (cause && info.kind === 'parse') {
+      const legacy = `工具参数不是合法的 JSON：${errText(cause)}`;
+      if (legacy.length > 0 && !reason.includes('工具参数不是合法的 JSON')) reason = legacy;
+    }
+    if (!reason.includes(PLAN_SUBMIT_ADVICE)) reason = `${reason}；${PLAN_SUBMIT_ADVICE}`;
+    let paused = false;
+    let handled = false;
+    try {
+      const hook = this.workflowHooks?.notePlanSubmitFailure?.(
+        { taskId: wf.taskId, runId: run.runId, agentId: row.agentId, stageId: wf.stageId, stepId: wf.stepId },
+        { kind: info.kind, reason }
+      );
+      if (hook) {
+        handled = true;
+        if (hook.success) {
+          // 编排器已暂停任务或给出收口指令：本轮立即结束。
+          paused = true;
+          reason = hook.result || reason;
+        } else if (hook.error) {
+          reason = hook.error;
+        }
+      }
+    } catch {
+      /* 计数钩子异常不阻塞工具错误回传 */
+    }
+    // 编排器接入时由它统一写事件（每次失败一条，含计数）；独立运行/测试桩没有钩子时由 Runner 兜底记录。
+    if (!handled) this.recordTaskEvent(row.id, {
+      type: 'tool_call',
+      phase: 'plan',
+      actorKind: 'tool',
+      actorName: '计划校验',
+      title: paused ? '计划提交连续失败，规划已暂停' : '计划提交失败',
+      detail: reason,
+      status: 'failed',
+      runId: run.runId,
+      payload: {
+        tool: 'submit_plan',
+        planSubmit: true,
+        failureKind: info.kind,
+        truncated: info.kind === 'truncated',
+        ...(position !== undefined && Number.isFinite(position) ? { position } : {}),
+      },
+    });
+    if (paused) {
+      run.terminalToolSuccess = true;
+      return { success: true, result: reason };
+    }
+    return { success: false, error: reason };
+  }
+
   private async executeOneTool(
     row: SessionRow,
     toolCall: { id: string; name: string; arguments: string },
@@ -2909,13 +2988,47 @@ export class WebRunner {
     if (!target && !isBuiltin && !isStartTask) {
       return { success: false, error: `未知工具：${name}（本次会话没有名为该值的工具）` };
     }
+    const rawWf = run?.workflow ?? null;
+    const rawMode: WorkMode = run?.delegation ? 'delegate' : rawWf?.mode ?? 'chat';
+    const planSubmitRun = name === 'submit_plan' && rawMode === 'plan' && !!rawWf && !!run;
     let args: any;
+    let argsRepairNote = '';
     try {
       args = argText && argText.trim() ? JSON.parse(argText) : {};
     } catch (e) {
-      return { success: false, error: `工具参数不是合法的 JSON：${errText(e)}` };
+      // 第一次解析失败：先尝试容错修复（BOM/代码围栏/裸控制字符/尾逗号/截断恢复）。
+      const repaired = repairToolArguments(argText);
+      if (repaired.ok) {
+        args = repaired.value;
+        if (repaired.repaired && repaired.notes.length > 0) {
+          argsRepairNote = `（已自动修复参数：${repaired.notes.join('；')}）`;
+        }
+      } else {
+        const truncNote =
+          repaired.kind === 'truncated' && run?.lastFinishReason === 'length'
+            ? '（模型输出因长度上限被截断 finish_reason=length）'
+            : '';
+        const reason = `${repaired.error}${truncNote}`;
+        if (planSubmitRun && rawWf && run) {
+          return this.failPlanSubmit(
+            row,
+            run,
+            rawWf,
+            { kind: repaired.kind === 'truncated' ? 'truncated' : 'parse', reason },
+            repaired.position,
+            e
+          );
+        }
+        return {
+          success: false,
+          error: repaired.kind === 'truncated' ? reason : `工具参数不是合法的 JSON：${repaired.error}`,
+        };
+      }
     }
     if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+      if (planSubmitRun && rawWf && run) {
+        return this.failPlanSubmit(row, run, rawWf, { kind: 'parse', reason: '工具参数必须是一个 JSON 对象' });
+      }
       return { success: false, error: '工具参数必须是一个 JSON 对象' };
     }
     if (signal.aborted) return { success: false, error: '已停止生成' };
@@ -3288,7 +3401,7 @@ export class WebRunner {
           }
         }
         if (isBuiltin) {
-          const result = await executeBuiltinTool(name, args, {
+          let result = await executeBuiltinTool(name, args, {
             cwd: row.cwd,
             signal,
             skills: toolset.skills,
@@ -3312,6 +3425,12 @@ export class WebRunner {
               },
             },
           });
+          if (argsRepairNote && result) {
+            // 参数经容错修复后执行：把修复说明附在工具结果/错误末尾，便于模型与前端知晓。
+            result = result.success
+              ? { ...result, result: `${result.result ?? ''}${result.result ? '\n' : ''}${argsRepairNote}` }
+              : { ...result, error: `${result.error ?? ''}${result.error ? '；' : ''}${argsRepairNote}` };
+          }
           if (name === 'load_skill' && result.success && typeof args.skillId === 'string') {
             const skill = toolset.skills.find((s) => s.id === args.skillId);
             if (skill) {
@@ -3590,6 +3709,21 @@ export class WebRunner {
             ? { mode: 'step', taskId: row.parentTaskId, stageId: row.taskStatus, stepId: row.planStepId }
             : null);
       const toolset = await this.buildToolset(row, agent, wf, run.runId, !!run.delegation);
+      // 规划 run 的输出包含「思考 + 整份计划 JSON」：留给 provider.maxTokens 缺省时的 4096 会把
+      // submit_plan 参数截断成非法 JSON。这里按模型窗口显式给足输出预算（至少 16384，最多 32768，
+      // 不超过模型自身最大输出；模型上限本身 ≤4096 时保持上限）。
+      let planMaxTokens: number | undefined;
+      if (wf?.mode === 'plan') {
+        const win = resolveModelWindow(resolved.model, modelInfo as any, {
+          provider: provider.provider,
+          providerId: provider.id,
+          baseUrl: provider.baseUrl,
+          fallbackMaxOutputTokens: provider.maxTokens,
+        });
+        const modelMax = Math.max(0, Math.floor(Number(win.maxOutputTokens) || 0)) || 16384;
+        planMaxTokens =
+          modelMax <= 4096 ? modelMax : Math.min(modelMax, Math.max(16384, Math.min(modelMax, 32768)));
+      }
       const systemPrompt = await this.buildSystemPrompt(row, agent, toolset);
       // 重复调用守卫：阈值可由设置项 loop_guard 覆盖（默认第 3 次拦截、第 5 次熔断），每次 run 独立计数。
       const runGuard = new RunGuard(resolveRunGuardConfig(this.store.getSetting(RUN_GUARD_SETTING_KEY)));
@@ -3762,6 +3896,7 @@ export class WebRunner {
               onRateLimitWait: handleRateLimitWait,
               onRateLimitResumed: handleRateLimitResumed,
               ...(activeThinkingEffort !== 'auto' ? { reasoningEffort: activeThinkingEffort } : {}),
+              ...(planMaxTokens ? { maxTokens: planMaxTokens } : {}),
             }
           );
         } catch (e: any) {
@@ -3829,9 +3964,10 @@ export class WebRunner {
           break;
         }
 
+        const finishReason = String((result as any)?.finish_reason || '').trim().toLowerCase();
+        run.lastFinishReason = finishReason;
         if (rawCalls.length === 0) {
           const stoppedNow = checkStopped();
-          const finishReason = String((result as any)?.finish_reason || '').trim().toLowerCase();
           const finalContent = carriedContent + content;
           const finalReasoning = [carriedReasoning, reasoning].filter(Boolean).join('\n\n');
           const onlyReasoning = !finalContent.trim() && !!finalReasoning.trim();

@@ -2,6 +2,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { GitInfo } from './types';
+import { withRepoLock } from './repoLock';
 
 export class GitError extends Error {
   code: number;
@@ -219,10 +220,13 @@ export async function runGitChecked(cwd: string, args: string[]): Promise<string
 
 /** 创建 worktree 并新建分支：等价于 git worktree add -b <branch> <target> <base>。 */
 export async function addWorktree(repoRoot: string, baseBranch: string, branch: string, targetPath: string): Promise<void> {
-  if (!(await refExists(repoRoot, baseBranch))) {
-    throw new GitError(`基线分支不存在：${baseBranch}`, -1);
-  }
-  await execGit(repoRoot, ['worktree', 'add', '-b', branch, targetPath, baseBranch], { timeoutMs: 300000 });
+  // `.git/worktrees/*` 是共享元数据：所有 worktree add/remove/prune 按仓库 common dir 串行。
+  await withRepoLock(repoRoot, async () => {
+    if (!(await refExists(repoRoot, baseBranch))) {
+      throw new GitError(`基线分支不存在：${baseBranch}`, -1);
+    }
+    await execGit(repoRoot, ['worktree', 'add', '-b', branch, targetPath, baseBranch], { timeoutMs: 300000 });
+  }, { timeoutMs: 300000 });
 }
 
 export async function isBranchMerged(repoRoot: string, branch: string, baseBranch: string): Promise<boolean> {
@@ -236,20 +240,48 @@ export async function isBranchMerged(repoRoot: string, branch: string, baseBranc
 }
 
 export async function deleteBranch(repoRoot: string, branch: string): Promise<void> {
-  await execGit(repoRoot, ['branch', '-d', branch], { timeoutMs: 30000 });
+  await withRepoLock(repoRoot, async () => {
+    await execGit(repoRoot, ['branch', '-d', branch], { timeoutMs: 30000 });
+  }, { timeoutMs: 120000 });
 }
 
 export async function commitAll(cwd: string, message: string): Promise<{ commit: string; output: string }> {
   const msg = (message || '').trim();
   if (!msg) throw new GitError('提交信息不能为空', -1);
-  const beforeHead = await gitText(cwd, ['rev-parse', '--verify', 'HEAD'], true).catch(() => '');
-  if (!beforeHead) throw new GitError('当前仓库还没有任何提交（空仓库），无法提交', -1);
-  await execGit(cwd, ['add', '-A'], { timeoutMs: 60000 });
-  const staged = await execGit(cwd, ['diff', '--cached', '--quiet'], { allowFailure: true });
-  if (staged.code === 0) throw new GitError('没有可提交的更改', -1);
-  const out = await runGitChecked(cwd, ['commit', '-m', msg]);
-  const commit = await gitText(cwd, ['rev-parse', '--short', 'HEAD'], true);
-  return { commit: commit || '', output: out };
+  // 同一仓库的不同 worktree 共享 index/refs 锁文件；提交与 add/commit 判定在仓库锁内完成。
+  return withRepoLock(cwd, async () => {
+    const beforeHead = await gitText(cwd, ['rev-parse', '--verify', 'HEAD'], true).catch(() => '');
+    if (!beforeHead) throw new GitError('当前仓库还没有任何提交（空仓库），无法提交', -1);
+    await execGit(cwd, ['add', '-A'], { timeoutMs: 60000 });
+    const staged = await execGit(cwd, ['diff', '--cached', '--quiet'], { allowFailure: true });
+    if (staged.code === 0) throw new GitError('没有可提交的更改', -1);
+    const out = await runGitChecked(cwd, ['commit', '-m', msg]);
+    const commit = await gitText(cwd, ['rev-parse', '--short', 'HEAD'], true);
+    return { commit: commit || '', output: out };
+  }, { timeoutMs: 300000 });
+}
+
+/** 解析完整提交 sha；ref 不存在/输出非法返回 null。 */
+export async function revParse(repoRoot: string, ref: string): Promise<string | null> {
+  const r = String(ref || '').trim();
+  if (!r || r.startsWith('-')) return null;
+  try {
+    const out = await gitText(repoRoot, ['rev-parse', '--verify', '--quiet', `${r}^{commit}`], true);
+    return /^[0-9a-f]{40,64}$/i.test(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+/** ancestor 是否为 descendant 的祖先（含相等）。 */
+export async function isAncestor(repoRoot: string, ancestor: string, descendant: string): Promise<boolean> {
+  if (!ancestor || !descendant || ancestor.startsWith('-') || descendant.startsWith('-')) return false;
+  try {
+    const r = await execGit(repoRoot, ['merge-base', '--is-ancestor', ancestor, descendant], { allowFailure: true, timeoutMs: 20000 });
+    return r.code === 0;
+  } catch {
+    return false;
+  }
 }
 
 /** 目录占用大小（字节），跳过符号链接/联接点，避免循环与越界。 */

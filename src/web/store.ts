@@ -86,8 +86,23 @@ import {
   EvalSchedule,
   EvalScheduleTriggerType,
   TraceFailureKind,
+  DeliveryStatus,
 } from './types';
 import type { BrowserEvidence } from './browserEvidence';
+
+/** 任务验收后自动交付的持久状态（`task_deliveries` 表）。 */
+export interface TaskDeliveryRow {
+  taskId: string;
+  status: DeliveryStatus;
+  /** 合并进 base 的最终提交 sha（worktree 模式为 merge commit；direct 模式为分支 HEAD） */
+  commit: string | null;
+  branch: string | null;
+  baseBranch: string | null;
+  error: string | null;
+  attempts: number;
+  pushedAt: number | null;
+  updatedAt: number;
+}
 import {
   ApprovalGrant,
   ApprovalGrantContext,
@@ -887,6 +902,20 @@ export class WebStore {
         payload_hash TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_delivery_receipts_task ON delivery_receipts(task_id, created_at DESC);
+
+      -- 验收后自动交付（commit → merge → push）的每任务持久状态
+      CREATE TABLE IF NOT EXISTS task_deliveries (
+        task_id TEXT PRIMARY KEY,
+        status TEXT NOT NULL DEFAULT 'pending',
+        commit_sha TEXT,
+        branch TEXT,
+        base_branch TEXT,
+        error TEXT,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        pushed_at INTEGER,
+        updated_at INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_deliveries_status ON task_deliveries(status, updated_at DESC);
 
       -- AI 自我迭代：用户习惯档案（手工 / 系统学习 / 提案激活）
       CREATE TABLE IF NOT EXISTS evolution_preferences (
@@ -2008,6 +2037,50 @@ export class WebStore {
     this.stmt('UPDATE worktrees SET removed_at = ? WHERE id = ?').run(removedAt, id);
   }
 
+  // ------------------------------------------------------------------ task deliveries（验收后自动交付）
+  private taskDeliveryRow(row: any): TaskDeliveryRow {
+    return {
+      taskId: String(row.task_id),
+      status: row.status as DeliveryStatus,
+      commit: row.commit_sha ?? null,
+      branch: row.branch ?? null,
+      baseBranch: row.base_branch ?? null,
+      error: row.error ?? null,
+      attempts: Number(row.attempts) || 0,
+      pushedAt: row.pushed_at == null ? null : Number(row.pushed_at),
+      updatedAt: Number(row.updated_at) || 0,
+    };
+  }
+
+  getTaskDelivery(taskId: string): TaskDeliveryRow | null {
+    const row = this.stmt('SELECT * FROM task_deliveries WHERE task_id = ?').get(taskId);
+    return row ? this.taskDeliveryRow(row) : null;
+  }
+
+  listTaskDeliveries(): TaskDeliveryRow[] {
+    return this.stmt('SELECT * FROM task_deliveries ORDER BY updated_at DESC').all().map((r) => this.taskDeliveryRow(r));
+  }
+
+  upsertTaskDelivery(d: TaskDeliveryRow): void {
+    this.stmt(
+      `INSERT INTO task_deliveries (task_id, status, commit_sha, branch, base_branch, error, attempts, pushed_at, updated_at)
+       VALUES (@taskId, @status, @commit, @branch, @baseBranch, @error, @attempts, @pushedAt, @updatedAt)
+       ON CONFLICT(task_id) DO UPDATE SET
+         status = excluded.status,
+         commit_sha = excluded.commit_sha,
+         branch = excluded.branch,
+         base_branch = excluded.base_branch,
+         error = excluded.error,
+         attempts = excluded.attempts,
+         pushed_at = excluded.pushed_at,
+         updated_at = excluded.updated_at`
+    ).run(d);
+  }
+
+  deleteTaskDelivery(taskId: string): void {
+    this.stmt('DELETE FROM task_deliveries WHERE task_id = ?').run(taskId);
+  }
+
   // ------------------------------------------------------------------ boards
   private boardRow(row: any, context?: { defaultBoardId: string | null; taskCounts: Map<string, number> }): Board {
     const stages = parseJson<BoardStage[]>(row.stages, []);
@@ -2262,6 +2335,7 @@ export class WebStore {
         this.stmt('DELETE FROM task_events WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM plan_revisions WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM task_instructions WHERE task_id = ?').run(id);
+        this.stmt('DELETE FROM task_deliveries WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM approvals WHERE task_id = ? OR session_id = ?').run(id, id);
         this.stmt('DELETE FROM browser_evidence WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM acceptance_reports WHERE task_id = ?').run(id);

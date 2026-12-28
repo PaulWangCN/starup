@@ -5,8 +5,6 @@ import {
   Clock3,
   Cpu,
   Info,
-  Lock,
-  MessageSquare,
   Pencil,
   Plug,
   Plus,
@@ -15,11 +13,10 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
-  SquareKanban,
   Trash2,
   Wrench,
 } from 'lucide-react';
-import type { Agent, McpServer, ProvidersResponse, Session, Skill } from '../types';
+import type { Agent, McpServer, ProvidersResponse, Skill } from '../types';
 import { api, errMsg, type AgentPayload } from '../api';
 import { navigate } from '../router';
 import { cx } from '../lib/cx';
@@ -43,11 +40,6 @@ function isAssistantAgent(agent: Agent): boolean {
   return agent.id === 'builtin-assistant' || (!!agent.builtin && agent.roleKey === 'assistant');
 }
 
-function shortId(raw: string): string {
-  const id = raw.replace(/^session:/, '').replace(/^task-/, '');
-  return (id || raw).slice(0, 8);
-}
-
 function toPayload(agent: Agent, overrides: Partial<AgentPayload> = {}): AgentPayload {
   return {
     name: agent.name,
@@ -64,11 +56,6 @@ function toPayload(agent: Agent, overrides: Partial<AgentPayload> = {}): AgentPa
   };
 }
 
-function summarize(text: string, max = 280): string {
-  const t = text.replace(/\s+/g, ' ').trim();
-  return t.length > max ? `${t.slice(0, max)}…` : t;
-}
-
 function formatDate(ts: number): string {
   if (!ts) return '—';
   const d = new Date(ts);
@@ -83,25 +70,13 @@ function modelText(agent: Agent, providers: ProvidersResponse | null): string {
   return cfg ? `${cfg.name} · ${agent.modelId}` : agent.modelId;
 }
 
-interface DynamicGroup {
-  /** 原始 sourceTaskId（任务 id 或 session:<会话 id>） */
-  key: string;
-  kind: 'task' | 'session' | 'other';
-  label: string;
-  fullLabel: string;
-  experts: Agent[];
-  latest: number;
-}
-
 export function AgentsPage() {
   const toast = useToast();
   const providers = useProviders();
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [tasks, setTasks] = useState<Session[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const agentsReq = useRef(0);
-  const tasksReq = useRef(0);
 
   const [skills, setSkills] = useState<Skill[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
@@ -117,8 +92,8 @@ export function AgentsPage() {
   const loadAgents = useCallback(async () => {
     const req = ++agentsReq.current;
     try {
-      // 一次性拿到长期 Agent 与总控按任务/对话动态生成的专家；两者在页面上分区展示。
-      const res = await api.listAgents(true);
+      // Agent 页只管理长期 Agent（总控 + 用户自建）；临时专家在对应任务详情中按任务查看。
+      const res = await api.listAgents();
       if (req !== agentsReq.current) return;
       setAgents(res.agents);
       setError(null);
@@ -127,18 +102,6 @@ export function AgentsPage() {
       setError(errMsg(e, '加载 Agent 失败'));
     } finally {
       if (req === agentsReq.current) setLoading(false);
-    }
-  }, []);
-
-  // 来源标题是锦上添花：拿不到时退回截断 id，不阻断 Agent 列表。
-  const loadTasks = useCallback(async () => {
-    const req = ++tasksReq.current;
-    try {
-      const res = await api.listTasks();
-      if (req !== tasksReq.current) return;
-      setTasks(res.tasks);
-    } catch {
-      /* 来源名称可选 */
     }
   }, []);
 
@@ -152,15 +115,12 @@ export function AgentsPage() {
 
   useEffect(() => {
     void loadAgents();
-    void loadTasks();
     void loadCatalog();
-  }, [loadAgents, loadTasks, loadCatalog]);
+  }, [loadAgents, loadCatalog]);
 
   useInvalidate(['agents'], () => {
     void loadAgents();
-    void loadTasks();
   });
-  useInvalidate(['tasks'], loadTasks, 600);
   useInvalidate(['skills', 'mcp'], loadCatalog);
   useInvalidate(['providers'], () => {
     void providers.reload();
@@ -178,70 +138,6 @@ export function AgentsPage() {
         return (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.name.localeCompare(b.name, 'zh-Hans-CN');
       });
   }, [agents]);
-
-  const dynamicAgents = useMemo(() => agents.filter((a) => a.origin === 'dynamic'), [agents]);
-
-  const titleByTask = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const t of tasks) {
-      const title = (t.title || '').trim();
-      if (title) map.set(t.id, title);
-    }
-    return map;
-  }, [tasks]);
-
-  // 按来源分组；组内按生成时间升序（稳定），组间按最近生成时间倒序、同时间按 key 排序。
-  const dynamicGroups = useMemo<DynamicGroup[]>(() => {
-    const groups = new Map<string, DynamicGroup>();
-    const sorted = [...dynamicAgents].sort(
-      (a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id),
-    );
-    for (const expert of sorted) {
-      const raw = expert.sourceTaskId ?? '';
-      const key = raw || '__unknown__';
-      let group = groups.get(key);
-      if (!group) {
-        if (raw.startsWith('session:')) {
-          const sid = raw.slice('session:'.length);
-          const label = `对话 ${shortId(raw)}`;
-          group = {
-            key,
-            kind: 'session',
-            label,
-            fullLabel: `来源对话 ${sid}`,
-            experts: [],
-            latest: 0,
-          };
-        } else if (raw) {
-          const title = titleByTask.get(raw);
-          const label = title ? `任务 · ${title}` : `任务 ${shortId(raw)}`;
-          group = {
-            key,
-            kind: 'task',
-            label,
-            fullLabel: title ? `任务「${title}」· ${raw}` : `来源任务 ${raw}`,
-            experts: [],
-            latest: 0,
-          };
-        } else {
-          group = {
-            key,
-            kind: 'other',
-            label: '未标明来源',
-            fullLabel: '未标明来源的临时专家',
-            experts: [],
-            latest: 0,
-          };
-        }
-        groups.set(key, group);
-      }
-      group.experts.push(expert);
-      group.latest = Math.max(group.latest, expert.updatedAt ?? 0, expert.createdAt ?? 0);
-    }
-    return Array.from(groups.values()).sort(
-      (a, b) => b.latest - a.latest || a.key.localeCompare(b.key),
-    );
-  }, [dynamicAgents, titleByTask]);
 
   const openCreate = () => {
     setEditing(null);
@@ -325,7 +221,7 @@ export function AgentsPage() {
             )}
           </div>
           <p className="page-desc">
-            默认只需要总控助手。专家由总控在任务中按需生成、用完自动清理；只有需要长期专用的成员时，才需要新建长期 Agent。
+            默认只需要总控助手。临时专家由总控按任务自动生成，在对应任务详情的「本任务专家」中查看；只有需要长期专用的成员时，才需要新建长期 Agent。
           </p>
         </div>
         <div className="page-head-actions">
@@ -334,7 +230,6 @@ export function AgentsPage() {
             icon={<RefreshCw size={15} />}
             onClick={() => {
               void loadAgents();
-              void loadTasks();
             }}
             disabled={refreshing}
           />
@@ -351,7 +246,7 @@ export function AgentsPage() {
         <div className="agents-convention-body">
           <div className="agents-convention-title">默认由总控助手完成工作，专家按需生成</div>
           <p className="agents-convention-text">
-            系统不预置多角色团队，也无需逐个配置 Agent。总控会在任务规划或需要独立调研时自动生成专家，任务结束后自动清理；只有需要长期复用的专用成员时，才需要新建长期 Agent。
+            系统不预置多角色团队，也无需逐个配置 Agent。总控会在任务规划或需要独立调研时自动生成专家，任务结束后自动清理；临时专家可在对应任务详情的「本任务专家」中查看。只有需要长期复用的专用成员时，才需要新建长期 Agent。
           </p>
         </div>
       </div>
@@ -362,7 +257,6 @@ export function AgentsPage() {
           message={error}
           onRetry={() => {
             void loadAgents();
-            void loadTasks();
           }}
         />
       )}
@@ -546,99 +440,8 @@ export function AgentsPage() {
         )}
       </section>
 
-      <section className="agents-section" aria-labelledby="agents-dynamic-title">
-        <div className="agents-section-head">
-          <div className="agents-section-head-main">
-            <div className="agents-section-title-row">
-              <h2 className="agents-section-title" id="agents-dynamic-title">
-                <Sparkles size={15} aria-hidden="true" /> 本次任务生成
-              </h2>
-              {!loading && <span className="count-chip">{dynamicAgents.length}</span>}
-              <span className="agents-section-note">只读 · 任务结束后自动清理</span>
-            </div>
-            <p className="agents-section-desc">
-              总控在任务规划或对话里按需生成的临时专家。这里仅用于查看，不需要也不会被要求预先配置或管理。
-            </p>
-          </div>
-        </div>
-
-        {dynamicGroups.length === 0 ? (
-          <div className="agents-dynamic-empty">
-            <span className="agents-dynamic-empty-icon" aria-hidden="true">
-              <Sparkles size={16} />
-            </span>
-            <p className="agents-dynamic-empty-text">
-              还没有自动生成的专家。总控会在任务规划或需要独立调研时按需生成，任务结束后自动清理。
-            </p>
-          </div>
-        ) : (
-          <div className="agents-dynamic-groups">
-            {dynamicGroups.map((group) => (
-              <div className="dyn-group" key={group.key}>
-                <div className="dyn-group-head">
-                  <span
-                    className={cx(
-                      'dyn-source-icon',
-                      group.kind === 'session' && 'is-session',
-                      group.kind === 'task' && 'is-task',
-                    )}
-                    aria-hidden="true"
-                  >
-                    {group.kind === 'session' ? (
-                      <MessageSquare size={13} />
-                    ) : group.kind === 'task' ? (
-                      <SquareKanban size={13} />
-                    ) : (
-                      <Sparkles size={13} />
-                    )}
-                  </span>
-                  <h3 className="dyn-group-title" title={group.fullLabel}>
-                    {group.label}
-                  </h3>
-                  <span className="dyn-group-count">{group.experts.length} 位专家</span>
-                </div>
-                <div className="agents-grid agents-grid-dynamic">
-                  {group.experts.map((expert) => (
-                    <article className="agent-card agent-card-dynamic" key={expert.id}>
-                      <div className="agent-card-head">
-                        <AgentTile icon={expert.icon} color={expert.color} size="md" />
-                        <div className="agent-card-head-main">
-                          <div className="agent-card-title-row">
-                            <h4 className="agent-card-name">{expert.name}</h4>
-                            <Badge variant="outline" icon={<Lock size={10} />}>
-                              按需生成 · 只读
-                            </Badge>
-                          </div>
-                          <p className="agent-card-desc">
-                            {expert.description || '总控按任务需要生成的临时专家。'}
-                          </p>
-                        </div>
-                      </div>
-                      {expert.systemPrompt?.trim() && (
-                        <div className="agent-card-prompt-wrap">
-                          <span className="agent-card-prompt-label">职责提示词摘要</span>
-                          <p className="agent-card-prompt">{summarize(expert.systemPrompt)}</p>
-                        </div>
-                      )}
-                      <div className="agent-card-foot agent-card-foot-dynamic">
-                        <span className="dyn-card-source" title={group.fullLabel}>
-                          来源：{group.label}
-                        </span>
-                        <span className="dyn-card-readonly">
-                          <Lock size={11} aria-hidden="true" /> 只读 · 自动清理
-                        </span>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
       <p className="agents-foot-hint">
-        <Info size={13} aria-hidden="true" /> 动态专家由总控自动维护，任务结束后自动清理，无需手动整理；长期
+        <Info size={13} aria-hidden="true" /> 临时专家由总控按任务自动生成，在对应任务详情的「本任务专家」中查看；长期
         Agent 可在新建会话或任务时选用。
       </p>
 

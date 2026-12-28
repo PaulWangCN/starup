@@ -2,6 +2,8 @@
 
 // 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
 import type {
+  PlanPhase,
+  TaskDeliveryView,
   AcceptanceBrowserEvidence,
   BoardStage,
   CheckpointKind,
@@ -67,6 +69,7 @@ export type {
   CostReportTaskRow,
   DeliveryReceipt,
   DeliveryReceiptStatus,
+  DeliveryStatus,
   EvalAlert,
   EvalAlertKind,
   EvalAlertList,
@@ -149,6 +152,8 @@ export type {
   OtlpTraceDocument,
   PauseKind,
   PlanRevision,
+  PlanPhase,
+  PlanRevisionStep,
   PlanStatus,
   PlanStep,
   PolicyCategory,
@@ -191,6 +196,7 @@ export type {
   StepUsageView,
   TaskArtifact,
   TaskCheckpoint,
+  TaskDeliveryView,
   TaskEvent,
   TaskEventPhase,
   TaskEventType,
@@ -406,7 +412,11 @@ export interface WorkflowView {
   stageIndex: number;
   plan: TaskPlan | null;
   steps: PlanStep[];
+  /** 全阶段历史（首次规划 + 每次返工/重写的归档 + 当前阶段）。 */
+  phases?: PlanPhase[];
   runs: TaskRun[];
+  /** 验收通过后的自动交付状态（提交 → 合并主分支 → 推送）。 */
+  delivery?: TaskDeliveryView | null;
   artifacts: TaskArtifact[];
   checkpoints?: TaskCheckpoint[];
   agents: Agent[];

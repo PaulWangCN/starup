@@ -927,11 +927,11 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
       function: {
         name: 'submit_plan',
         description:
-          '提交任务执行计划并立即结束本轮规划。这是规划阶段唯一的结构化交付物：先调研工作区与需求，再把计划拆成有依赖关系（dependsOn）的可执行步骤。约定：总控只做规划、统筹、集成与收尾，实现工作交给动态子 Agent。简单任务（1–2 步）允许总控自己执行（agentKey 省略或 "main"）；复杂任务（≥3 步，或涉及多个模块/文件域）必须在 subagents 里内联定义至少 1 个实现专家（key/name/systemPrompt）并用 agentKey 把实质实现步骤分给它们，不得所有步骤都由总控执行；同时必须定义只读 reviewer 负责独立评审/验收（reviewer 不执行实现步骤），开发步骤与「验证/评审」步骤分开。互不依赖的步骤会并行执行（各自独立 git worktree），有依赖的按序执行，能并行的不要互相依赖。未按要求分工会被拒绝并在同一轮返回修正提示。只有看板/用户已有的长期 Agent 明显适合时才写 agentId。每个步骤必须真实落地；未完成的步骤不得声称完成。',
+          '提交任务执行计划并立即结束本轮规划。这是规划阶段唯一的结构化交付物：先调研工作区与需求，再把计划拆成有依赖关系（dependsOn）的可执行步骤。约定：总控只做规划、统筹、集成与收尾，实现工作交给动态子 Agent。简单任务（1–2 步）允许总控自己执行（agentKey 省略或 "main"）；复杂任务（≥3 步，或涉及多个模块/文件域）必须在 subagents 里内联定义至少 1 个实现专家（key/name/systemPrompt）并用 agentKey 把实质实现步骤分给它们，不得所有步骤都由总控执行；同时必须定义只读 reviewer 负责独立评审/验收（reviewer 不执行实现步骤），开发步骤与「验证/评审」步骤分开。互不依赖的步骤会并行执行（各自独立 git worktree），有依赖的按序执行，能并行的不要互相依赖。未按要求分工会被拒绝并在同一轮返回修正提示。只有看板/用户已有的长期 Agent 明显适合时才写 agentId。每个步骤必须真实落地；未完成的步骤不得声称完成。参数必须一次性输出为严格合法的 JSON（双引号、逗号完整，字符串内换行写 \\n，不要注释/尾逗号）；参数过长会被输出长度上限截断成非法 JSON——请精简：summary ≤ 1500 字、steps ≤ 8、每步 instruction ≤ 600 字、每个 subagent/reviewer 的 systemPrompt ≤ 600 字。',
         parameters: {
           type: 'object',
           properties: {
-            summary: { type: 'string', description: '整体方案、阶段划分、验收思路与风险（中文，Markdown）' },
+            summary: { type: 'string', maxLength: 1500, description: '整体方案、阶段划分、验收思路与风险（中文，Markdown，≤ 1500 字，超出会被截断）' },
             subagents: {
               type: 'array',
               maxItems: 4,
@@ -941,10 +941,11 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
                 properties: {
                   key: { type: 'string', description: '小写英文短标识（如 frontend、security），步骤用 agentKey 引用' },
                   name: { type: 'string', description: '专家显示名（如「前端实现专家」）' },
-                  description: { type: 'string', description: '这位专家在本任务中的职责与边界（1-2 句）' },
+                  description: { type: 'string', maxLength: 200, description: '这位专家在本任务中的职责与边界（1-2 句，≤ 200 字）' },
                   systemPrompt: {
                     type: 'string',
-                    description: '为主控针对本任务写给该专家的完整系统提示：职责、关注点、约束、输出要求（至少 20 字，不要泛泛的“你是前端工程师”）',
+                    maxLength: 600,
+                    description: '为主控针对本任务写给该专家的完整系统提示：职责、关注点、约束、输出要求（至少 20 字、≤ 600 字，不要泛泛的“你是前端工程师”）',
                   },
                 },
                 required: ['key', 'name', 'systemPrompt'],
@@ -955,10 +956,11 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
               description: '本任务的独立评审/验收专家（复杂任务必填）。只读：不修改文件、不执行实现步骤；负责在验证/评审阶段检查改动、运行验证命令并提交 report_review。简单任务可省略（由总控自审）。',
               properties: {
                 name: { type: 'string', description: '评审专家显示名（如「安全与回归评审」）' },
-                description: { type: 'string', description: '评审范围与关注点（1-2 句）' },
+                description: { type: 'string', maxLength: 200, description: '评审范围与关注点（1-2 句，≤ 200 字）' },
                 systemPrompt: {
                   type: 'string',
-                  description: '为主控针对本任务写给评审专家的完整系统提示：核对什么证据、按什么标准判定、输出要求',
+                  maxLength: 600,
+                  description: '为主控针对本任务写给评审专家的完整系统提示：核对什么证据、按什么标准判定、输出要求（≤ 600 字）',
                 },
               },
               required: ['name', 'systemPrompt'],
@@ -966,13 +968,14 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
             steps: {
               type: 'array',
               minItems: 1,
-              description: '按执行顺序排列的步骤；步骤 ID 由系统按顺序生成（step-1、step-2…），dependsOn 可引用前置步骤的 1 起始序号或 step-N ID',
+              maxItems: 8,
+              description: '按执行顺序排列的步骤（建议 ≤ 8 步）；步骤 ID 由系统按顺序生成（step-1、step-2…），dependsOn 可引用前置步骤的 1 起始序号或 step-N ID',
               items: {
                 type: 'object',
                 properties: {
-                  title: { type: 'string', description: '步骤标题（简短）' },
-                  description: { type: 'string', description: '步骤背景与目标' },
-                  instruction: { type: 'string', description: '发给负责 Agent 的完整、可独立执行的指令（含要修改的文件/模块、约束、自测方式）' },
+                  title: { type: 'string', maxLength: 120, description: '步骤标题（简短，≤ 120 字）' },
+                  description: { type: 'string', maxLength: 200, description: '步骤背景与目标（≤ 200 字）' },
+                  instruction: { type: 'string', maxLength: 600, description: '发给负责 Agent 的可独立执行指令（含要修改的文件/模块、约束、自测方式；≤ 600 字，过长会被截断，细节可放到专家 systemPrompt 或步骤 description）' },
                   agentKey: { type: 'string', description: '负责此步骤的专家 key：省略或 "main" 表示总控自己；其它值必须对应 subagents 里的 key' },
                   agentId: { type: 'string', description: '可选：长期 Agent 的 id（仅当看板/用户自建 Agent 明显适合时）；与 agentKey 二选一，优先 agentKey' },
                   dependsOn: {
@@ -980,7 +983,7 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
                     items: { type: 'string' },
                     description: '依赖的前置步骤 ID（step-N）或 1 起始序号；无依赖可省略',
                   },
-                  acceptance: { type: 'array', items: { type: 'string' }, description: '验收要点/完成标准' },
+                  acceptance: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 120 }, description: '验收要点/完成标准（≤ 5 条，每条 ≤ 120 字）' },
                 },
                 required: ['title', 'instruction'],
               },

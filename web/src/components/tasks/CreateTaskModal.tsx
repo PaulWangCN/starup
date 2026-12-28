@@ -55,7 +55,7 @@ export function CreateTaskModal({
   const [agentId, setAgentId] = useState('');
   const [isolation, setIsolation] = useState(true);
   const [advanced, setAdvanced] = useState(false);
-  const [errors, setErrors] = useState<{ description?: string; workspace?: string; agent?: string }>({});
+  const [errors, setErrors] = useState<{ description?: string; workspace?: string }>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [wsModalOpen, setWsModalOpen] = useState(false);
@@ -103,10 +103,9 @@ export function CreateTaskModal({
     const next: typeof errors = {};
     if (!description.trim() && !title.trim()) next.description = '用一两句话说说要做什么';
     if (!workspaceId) next.workspace = '请选择工作区（也可以点「添加工作区」）';
-    if (!agentId) next.agent = '没有可用的主控 Agent';
     setErrors(next);
     if (Object.keys(next).length > 0) {
-      if (next.workspace || next.agent) setAdvanced(true);
+      if (next.workspace) setAdvanced(true);
       return;
     }
     setSubmitError(null);
@@ -261,34 +260,13 @@ export function CreateTaskModal({
           <button type="button" className={cx('ct-advanced-toggle', advanced && 'is-open')} onClick={() => setAdvanced((v) => !v)} aria-expanded={advanced}>
             <ChevronDown size={14} aria-hidden="true" />
             高级选项
-            <span>标题、主控 Agent、独立工作区</span>
+            <span>标题、独立工作区</span>
           </button>
 
           {advanced && (
             <div className="ct-advanced-panel">
               <Field label="标题（可选）" htmlFor="ct-title" hint="留空时自动取需求描述的第一行。">
                 <Input id="ct-title" value={title} maxLength={160} placeholder="默认取需求首行" onChange={(e) => setTitle(e.target.value)} />
-              </Field>
-
-              <Field
-                label="主控 Agent"
-                htmlFor="ct-agent"
-                required
-                error={errors.agent}
-                hint={
-                  selectedBoard?.coordinatorAgentId
-                    ? `默认主控：${agents.find((a) => a.id === selectedBoard.coordinatorAgentId)?.name ?? '—'}`
-                    : '先和你聊需求、再拆计划并推进执行的角色'
-                }
-              >
-                <Select id="ct-agent" value={agentId} invalid={!!errors.agent} disabled={eligibleAgents.length === 0} onChange={(e) => { setAgentId(e.target.value); if (errors.agent) setErrors((prev) => ({ ...prev, agent: undefined })); }}>
-                  {eligibleAgents.length === 0 && <option value="">没有可用 Agent</option>}
-                  {eligibleAgents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.icon || '🤖'} {a.name}
-                    </option>
-                  ))}
-                </Select>
               </Field>
 
               <div className="check-row">

@@ -1332,3 +1332,178 @@
     transition: none;
   }
 }
+
+/* ---------- Agent 定义（步骤详情 / 规划与历史 session 抽屉） ---------- */
+.task-drawer-agent-def {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  background: var(--bg-elev);
+}
+.task-drawer-agent-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  transition: background 140ms ease;
+}
+.task-drawer-agent-summary::-webkit-details-marker {
+  display: none;
+}
+.task-drawer-agent-summary:hover {
+  background: var(--bg-hover);
+}
+.task-drawer-agent-summary:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.task-drawer-agent-summary-main {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+.task-drawer-agent-summary-main > svg {
+  flex-shrink: 0;
+  color: var(--text-4);
+}
+.task-drawer-agent-title {
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--text-2);
+}
+.task-drawer-agent-name {
+  font-weight: 600;
+  color: var(--text-strong);
+  overflow-wrap: anywhere;
+}
+.task-drawer-agent-chev {
+  flex-shrink: 0;
+  color: var(--text-4);
+  transition: transform 160ms ease;
+}
+.task-drawer-agent-def[open] .task-drawer-agent-chev {
+  transform: rotate(180deg);
+}
+.task-drawer-agent-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+  padding: 0 11px 11px;
+}
+.task-drawer-agent-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.task-drawer-agent-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.task-drawer-agent-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-4);
+}
+.task-drawer-agent-prompt-text {
+  margin: 0;
+  padding: 9px 10px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-inset);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.task-drawer-agent-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.task-drawer-agent-meta > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-panel);
+}
+.task-drawer-agent-meta > div:first-child {
+  grid-column: 1 / -1;
+}
+.task-drawer-agent-meta dt {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-4);
+}
+.task-drawer-agent-meta dd {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+/* 会话/规划过程抽屉：刷新按钮 */
+.task-drawer-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-panel);
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
+}
+.task-drawer-refresh:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.task-drawer-refresh:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+@media (max-width: 520px) {
+  .task-drawer-agent-meta {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-drawer-agent-chev,
+  .task-drawer-refresh {
+    transition: none;
+  }
+}

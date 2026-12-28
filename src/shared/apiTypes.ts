@@ -429,6 +429,66 @@ export interface TaskRun {
   finishedAt: number | null;
 }
 
+/** 归档计划步骤：在 PlanRevision 中保留依赖、执行状态与会话，便于重规划后仍能还原历史工作流图。 */
+export interface PlanRevisionStep {
+  id: string;
+  seq: number;
+  title: string;
+  description: string;
+  instruction: string;
+  agentId: string;
+  modelConfigId?: string | null;
+  modelId?: string | null;
+  acceptance: string[];
+  /** 以下为归档快照补充字段；旧数据缺失时按空/未知处理。 */
+  dependsOn?: string[];
+  status?: StepStatus;
+  sessionId?: string | null;
+  attempts?: number;
+  error?: string | null;
+  startedAt?: number | null;
+  finishedAt?: number | null;
+  updatedAt?: number | null;
+}
+
+/**
+ * 任务计划的一个阶段（首次规划 / 每次返工或重写后的计划）。当前阶段 + 历史归档阶段共同组成
+ * 任务的完整工作流图，重规划期间 old phase 仍保留，前端据此连续展示「为何重规划、执行到哪」。
+ */
+export interface PlanPhase {
+  version: number;
+  /** initial=首次或重试后的首个计划；replan=返工/重写产生的后续计划；current=架构推导出的当前占位/活动阶段标记 */
+  kind: 'initial' | 'replan' | 'current';
+  /** 触发原因代码：first | retry | rework | auto_rework | regenerate | edit | unknown */
+  reason: string;
+  /** 可直接展示的中文原因：首次规划 / 重试规划 / 自动返工 / 手动返工 / 手动重写 / 计划调整 */
+  reasonLabel: string;
+  /** 触发该阶段的反馈/说明（重规划原因摘要）。 */
+  comment: string;
+  summary: string;
+  createdAt: number;
+  endedAt: number | null;
+  /** 是否为当前生效/正在推进的阶段。 */
+  active: boolean;
+  steps: PlanStep[];
+  /** 属于该阶段的运行记录（按 stepId 关联或该阶段期间发生的计划运行）。 */
+  runs: TaskRun[];
+}
+
+export type DeliveryStatus = 'pending' | 'committing' | 'merging' | 'pushing' | 'done' | 'failed' | 'skipped';
+
+/** 验收通过后的自动交付（提交 → 合并到主分支 → 推送）状态。 */
+export interface TaskDeliveryView {
+  status: DeliveryStatus;
+  commit: string | null;
+  pushedAt: number | null;
+  error: string | null;
+  attempts: number;
+  branch?: string | null;
+  baseBranch?: string | null;
+  updatedAt?: number | null;
+}
+
 export type ArtifactType = 'plan' | 'step' | 'review' | 'note' | 'doc' | 'test' | 'code';
 
 export interface TaskArtifact {
@@ -517,17 +577,7 @@ export interface PlanRevision {
   version: number;
   kind: 'submitted' | 'edited' | 'approved' | 'feedback';
   summary: string;
-  steps: Array<{
-    id: string;
-    seq: number;
-    title: string;
-    description: string;
-    instruction: string;
-    agentId: string;
-    modelConfigId?: string | null;
-    modelId?: string | null;
-    acceptance: string[];
-  }>;
+  steps: PlanRevisionStep[];
   comment: string;
   createdAt: number;
 }

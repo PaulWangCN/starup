@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
+  Bot,
   Brain,
   Check,
   ChevronDown,
@@ -13,6 +14,7 @@ import {
   ListChecks,
   Loader2,
   MessageSquareText,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Wrench,
@@ -35,6 +37,7 @@ import type {
   UiMessage,
 } from '../../types';
 import {
+  BUILTIN_AGENT_ID,
   computeStepWaves,
   findStepRun,
   resolveEffectiveStepModel,
@@ -43,13 +46,17 @@ import {
   stepStatusLabel,
   stepTimeLabel,
   type DefaultModelRef,
+  type ResolvedAgent,
 } from './task-time';
 import '../../styles/task-drawer.css';
 
 export interface StepDetailDrawerProps {
-  step: PlanStep | null;
-  steps: PlanStep[];
-  agents: Agent[];
+  /** 步骤详情模式：传 step 时展示步骤元信息与执行过程；不传 step 时可作为独立会话抽屉使用。 */
+  step?: PlanStep | null;
+  steps?: PlanStep[];
+  agents?: Agent[];
+  /** 任务 id：用于区分「本任务专家」与其它动态专家。 */
+  taskId?: string;
   /** 模型配置列表：把生效模型的 configId 展示为供应商名称。 */
   providers?: ProviderConfig[];
   /** 全局默认模型引用；无默认时生效模型显示「跟随全局默认模型」。 */
@@ -58,10 +65,20 @@ export interface StepDetailDrawerProps {
   plan?: TaskPlan | null;
   usage?: StepUsageView | null;
   /** 任务页的 1s 时钟（运行中每秒更新；非运行时可传入任意当前时间）。 */
-  now: number;
+  now?: number;
   onClose: () => void;
   /** 点击依赖步骤时切换到该步骤详情。 */
   onSelectStep?: (stepId: string) => void;
+  /** 独立会话模式（如规划会话）：不传 step 时按 sessionId 展示实时思考/正文/工具调用。 */
+  sessionId?: string | null;
+  /** 独立会话模式标题（规划过程等）。 */
+  title?: string;
+  /** 独立会话模式的错误/失败原因（规划失败时展示在抽屉顶部）。 */
+  subtitle?: string | null;
+  /** 独立会话模式是否仍在运行（未拿到 messages.running 前用于保持轮询与实时状态）。 */
+  live?: boolean;
+  /** 独立会话模式用途：plan=规划过程，session=普通会话。 */
+  mode?: 'plan' | 'session';
 }
 
 interface Snapshot {
@@ -271,7 +288,7 @@ function describeActivity(data: MessagesResponse | null, stepRunning: boolean, h
   return data?.running ? '等待 Agent 输出…' : 'Agent 尚未产生新的输出…';
 }
 
-export default function StepDetailDrawer({
+function StepDrawer({
   step,
   steps,
   agents,
@@ -283,7 +300,8 @@ export default function StepDetailDrawer({
   now,
   onClose,
   onSelectStep,
-}: StepDetailDrawerProps) {
+  taskId,
+}: StepDetailDrawerProps & { step: PlanStep; steps: PlanStep[]; agents: Agent[]; now: number }) {
   const open = step !== null;
   const stepId = step?.id ?? '';
   const sessionId = step?.sessionId ?? null;
@@ -343,6 +361,8 @@ export default function StepDetailDrawer({
   const running = step.status === 'running';
   const clockNow = Date.now();
   const agent = resolveStepAgent(step.agentId, agents, findStepRun(step, runs)?.agentId ?? null);
+  const agentRecordId = (step.agentId || findStepRun(step, runs)?.agentId || '').trim();
+  const agentRecord = agentRecordId ? agents.find((a) => a.id === agentRecordId) ?? null : null;
   const effectiveModel = resolveEffectiveStepModel(step, agents, providers, defaultModel);
   const modelOverride = effectiveModel.source === '本步骤指定';
   const waveIndex = layout.waveOf.get(step.id);
@@ -466,7 +486,9 @@ export default function StepDetailDrawer({
                 <span className="task-agent-chip">
                   <span className="task-agent-dot" style={{ background: agent.color }} aria-hidden="true" />
                   <span className="task-agent-chip-name">{agent.name}</span>
-                  <span className={cx('task-agent-role', agent.isDynamic && 'is-dynamic')}>{agent.roleLabel}</span>
+                  <span className={cx('task-agent-role', agent.isDynamic && 'is-dynamic')}>
+                    {agent.isBuiltin ? '总控助手（主控）' : agent.roleLabel}
+                  </span>
                 </span>
               </dd>
             </div>
@@ -522,6 +544,8 @@ export default function StepDetailDrawer({
               </div>
             ) : null}
           </dl>
+
+          <AgentDefinitionSection agent={agent} record={agentRecord} providers={providers} taskId={taskId} />
 
           {description ? (
             <section className="task-drawer-section">
@@ -719,6 +743,463 @@ export default function StepDetailDrawer({
               在对话页查看完整会话
             </button>
           ) : null}
+        </footer>
+      </aside>
+    </div>
+  );
+
+  return createPortal(drawer, document.body);
+}
+
+/** 抽屉入口：有 step 走步骤详情；仅有 sessionId 时走独立会话/规划过程模式。 */
+export default function StepDetailDrawer(props: StepDetailDrawerProps) {
+  if (!props.step) {
+    if (!props.sessionId) return null;
+    return (
+      <SessionActivityDrawer
+        sessionId={props.sessionId}
+        title={props.title || (props.mode === 'session' ? '会话过程' : '规划过程')}
+        subtitle={props.subtitle ?? null}
+        liveHint={!!props.live}
+        mode={props.mode ?? 'plan'}
+        onClose={props.onClose}
+      />
+    );
+  }
+  return (
+    <StepDrawer
+      {...props}
+      step={props.step}
+      steps={props.steps ?? []}
+      agents={props.agents ?? []}
+      now={props.now ?? Date.now()}
+    />
+  );
+}
+
+function agentSourceLabel(agent: ResolvedAgent, record: Agent | null, taskId?: string): string {
+  const isDynamic = record?.origin === 'dynamic' || agent.isDynamic;
+  if (isDynamic) {
+    if (taskId && record?.sourceTaskId === taskId) return '本任务专家';
+    return record?.sourceTaskId ? '任务专家（按需生成）' : '任务专家';
+  }
+  if (agent.isBuiltin || record?.origin === 'builtin' || record?.builtin || agent.id === BUILTIN_AGENT_ID) {
+    return '总控助手（主控）';
+  }
+  return '长期 Agent';
+}
+
+/** 步骤执行 Agent 的完整定义：来源、描述、systemPrompt 全文、绑定模型、Skills/MCP。 */
+function AgentDefinitionSection({
+  agent,
+  record,
+  providers,
+  taskId,
+}: {
+  agent: ResolvedAgent;
+  record: Agent | null;
+  providers?: ProviderConfig[];
+  taskId?: string;
+}) {
+  const sourceLabel = agentSourceLabel(agent, record, taskId);
+  const isCoordinator = agent.isBuiltin || record?.origin === 'builtin' || record?.builtin || agent.id === BUILTIN_AGENT_ID;
+  const description = (record?.description || '').trim();
+  const prompt = (record?.systemPrompt || '').trim();
+  const modelName =
+    record && (record.modelConfigId || record.modelId)
+      ? [
+          record.modelConfigId ? providers?.find((p) => p.id === record.modelConfigId)?.name ?? record.modelConfigId : '',
+          record.modelId || '',
+        ]
+          .filter(Boolean)
+          .join(' / ')
+      : '';
+  const skills = record?.skillIds ?? [];
+  const mcps = record?.mcpServerIds ?? [];
+
+  return (
+    <section className="task-drawer-section task-drawer-agent" aria-label="Agent 定义">
+      <details className="task-drawer-agent-def" open>
+        <summary className="task-drawer-agent-summary">
+          <span className="task-drawer-agent-summary-main">
+            <Bot size={14} aria-hidden="true" />
+            <span className="task-drawer-agent-title">Agent 定义</span>
+            <span className="task-drawer-agent-name">{agent.name}</span>
+            <span className={cx('task-agent-role', agent.isDynamic && 'is-dynamic')}>{sourceLabel}</span>
+          </span>
+          <ChevronDown size={14} className="task-drawer-agent-chev" aria-hidden="true" />
+        </summary>
+        <div className="task-drawer-agent-body">
+          {isCoordinator && !record ? (
+            <p className="task-drawer-muted">
+              总控助手（主控）使用内置系统提示与工作区约定（AGENTS.md），不单独绑定专家定义；它负责任务规划、分派专家与汇总结论。
+            </p>
+          ) : record ? (
+            <>
+              {description ? (
+                <p className="task-drawer-agent-desc">{description}</p>
+              ) : (
+                <p className="task-drawer-muted">未填写描述。</p>
+              )}
+              <div className="task-drawer-agent-prompt">
+                <div className="task-drawer-agent-label">
+                  系统提示词（systemPrompt）{prompt ? ` · ${prompt.length} 字` : ''}
+                </div>
+                {prompt ? (
+                  <pre className="task-drawer-agent-prompt-text">{prompt}</pre>
+                ) : (
+                  <p className="task-drawer-muted">
+                    {isCoordinator
+                      ? '总控助手使用内置系统提示与工作区约定（AGENTS.md）。'
+                      : '该 Agent 未填写 systemPrompt，将使用默认系统提示。'}
+                  </p>
+                )}
+              </div>
+              <dl className="task-drawer-agent-meta">
+                <div>
+                  <dt>绑定模型</dt>
+                  <dd>{modelName || '跟随全局默认模型（未单独绑定）'}</dd>
+                </div>
+                <div>
+                  <dt>Skills</dt>
+                  <dd>{skills.length ? `${skills.length} 个 · ${skills.join('、')}` : '未单独绑定（可用全局 Skills）'}</dd>
+                </div>
+                <div>
+                  <dt>MCP</dt>
+                  <dd>{mcps.length ? `${mcps.length} 个 · ${mcps.join('、')}` : '未单独绑定（可用全局 MCP）'}</dd>
+                </div>
+              </dl>
+            </>
+          ) : (
+            <p className="task-drawer-muted">
+              {agent.isBuiltin
+                ? '总控助手（主控）使用内置系统提示与工作区约定（AGENTS.md），由它规划任务并汇总结果。'
+                : `未在 Agent 列表中找到「${agent.name}」的完整定义（可能已在任务结束后清理，或来自历史记录）。该步骤由它执行。`}
+            </p>
+          )}
+        </div>
+      </details>
+    </section>
+  );
+}
+
+/** 独立会话抽屉：用于查看规划会话（或其它仅有 sessionId 的运行）的实时思考、正文与工具调用。 */
+function SessionActivityDrawer({
+  sessionId,
+  title,
+  subtitle,
+  liveHint,
+  mode,
+  onClose,
+}: {
+  sessionId: string;
+  title: string;
+  subtitle: string | null;
+  liveHint: boolean;
+  mode: 'plan' | 'session';
+  onClose: () => void;
+}) {
+  const panelRef = useRef<HTMLElement>(null);
+  const [data, setData] = useState<MessagesResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [fetchedAt, setFetchedAt] = useState(0);
+  const [clock, setClock] = useState(() => Date.now());
+  const liveHintRef = useRef(liveHint);
+  liveHintRef.current = liveHint;
+  const doneRef = useRef(false);
+  const pollRef = useRef<(manual?: boolean) => void>(() => {});
+
+  useDialogBehavior(true, onClose, panelRef, 'panel');
+
+  useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
+    doneRef.current = false;
+    setData(null);
+    setError(null);
+    setLoading(true);
+    setFetchedAt(0);
+    const poll = async (manual = false) => {
+      if (inFlight) return;
+      inFlight = true;
+      if (manual) setRefreshing(true);
+      try {
+        const res = await api.getMessages(sessionId);
+        if (cancelled) return;
+        setData(res);
+        setError(null);
+        setFetchedAt(Date.now());
+        if (!res.running && !liveHintRef.current) doneRef.current = true;
+      } catch (e) {
+        if (cancelled) return;
+        setError(errMsg(e, mode === 'plan' ? '读取规划会话失败' : '读取会话失败'));
+      } finally {
+        inFlight = false;
+        if (!cancelled) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
+    };
+    pollRef.current = poll;
+    void poll();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      setClock(Date.now());
+      // 已结束的会话只拉一次；仍在运行的规划/会话每秒刷新一次（inFlight 防并发）。
+      if (doneRef.current) return;
+      void poll();
+    }, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      pollRef.current = () => {};
+    };
+  }, [sessionId, mode]);
+
+  const running = !!data?.running;
+  const activityText = describeActivity(data, running, !!data);
+  const stale = running && fetchedAt > 0 && clock - fetchedAt > 15000;
+  const live = data?.live ?? null;
+  const liveHasContent = !!live && !!(live.content.trim() || live.reasoning.trim() || live.toolCalls.length);
+  const liveBlock =
+    live && liveHasContent ? (
+      <div className={cx('task-drawer-live-block', running && 'is-running')}>
+        <div className="task-drawer-live-block-head">
+          <span className={cx('task-drawer-stream-dot', running && 'is-live')} aria-hidden="true" />
+          <span>{running ? '本次运行（实时）' : mode === 'plan' ? '最后一次规划输出' : '最后运行的流式输出'}</span>
+        </div>
+        <ReasoningView text={live.reasoning} streaming={running} />
+        {live.toolCalls.length ? (
+          <div className="task-drawer-tools">
+            {live.toolCalls.map((t) => (
+              <ToolCallView key={t.id} call={t} />
+            ))}
+          </div>
+        ) : null}
+        {live.content.trim() ? (
+          <div className="task-drawer-text">
+            {live.content}
+            {running ? <span className="task-drawer-caret" aria-hidden="true" /> : null}
+          </div>
+        ) : null}
+      </div>
+    ) : null;
+  const messages = data?.messages ?? [];
+  const userMessages = messages.filter((m) => m.role === 'user');
+  const historyMessages = messages.filter((m) => m.role !== 'user');
+
+  const drawer = (
+    <div
+      className="task-drawer-overlay"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <aside
+        ref={panelRef}
+        className="task-drawer-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="task-drawer-title"
+        tabIndex={-1}
+      >
+        <header className={cx('task-drawer-head', running ? 'is-running' : 'is-idle')}>
+          <div className="task-drawer-head-row">
+            <span className="task-drawer-seq">{mode === 'plan' ? '规划过程' : '会话过程'}</span>
+            {running ? (
+              <span className="task-drawer-live">
+                <span className="task-drawer-live-dot" aria-hidden="true" />
+                实时
+              </span>
+            ) : (
+              <span className="task-drawer-wave">已结束</span>
+            )}
+            <button
+              type="button"
+              className="task-drawer-close"
+              onClick={onClose}
+              aria-label={mode === 'plan' ? '关闭规划过程' : '关闭会话过程'}
+              title="关闭（Esc）"
+            >
+              <X size={18} aria-hidden="true" />
+            </button>
+          </div>
+          <h2 id="task-drawer-title" className="task-drawer-title">
+            {title}
+          </h2>
+          {running ? (
+            <div className={cx('task-drawer-head-live', stale && 'is-stale')}>
+              <span className="task-drawer-head-live-dot" aria-hidden="true" />
+              <span className="task-drawer-head-live-text">{activityText}</span>
+              <span className="task-drawer-head-live-meta">
+                最近活动 {fetchedAt ? agoLabel(fetchedAt, clock) : '连接中'}
+              </span>
+            </div>
+          ) : (
+            <div className="task-drawer-head-note">
+              {error
+                ? '读取会话失败，可点击下方刷新重试'
+                : mode === 'plan'
+                  ? '规划会话已结束 · 可回放思考、正文与工具调用'
+                  : '会话已结束 · 可回放思考、正文与工具调用'}
+            </div>
+          )}
+        </header>
+
+        <div className="task-drawer-body">
+          {subtitle ? (
+            <div className="task-drawer-error" role="alert">
+              <div className="task-drawer-error-head">
+                <AlertTriangle size={14} aria-hidden="true" />
+                <span>{mode === 'plan' ? '规划失败原因' : '运行错误'}</span>
+              </div>
+              <pre className="task-drawer-error-text">{subtitle}</pre>
+            </div>
+          ) : null}
+
+          <section className="task-drawer-section task-drawer-live-section">
+            <div className="task-drawer-live-head">
+              <h3 className="task-drawer-section-title">
+                <Brain size={14} aria-hidden="true" />{' '}
+                {mode === 'plan' ? '主控规划过程（思考 / 正文 / 工具调用）' : '会话过程（思考 / 正文 / 工具调用）'}
+              </h3>
+              {running ? (
+                <span className={cx('task-drawer-heartbeat', error && 'is-error')}>
+                  <span className="task-drawer-heartbeat-dot" aria-hidden="true" />
+                  {fetchedAt ? `心跳 ${agoLabel(fetchedAt, clock)}` : '连接中'}
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className="task-drawer-refresh"
+                onClick={() => {
+                  doneRef.current = false;
+                  pollRef.current(true);
+                }}
+                disabled={refreshing || loading}
+                title="重新读取会话"
+              >
+                <RefreshCw size={12} className={refreshing ? 'task-drawer-spin' : undefined} aria-hidden="true" />
+                {refreshing ? '刷新中' : '刷新'}
+              </button>
+            </div>
+
+            {running ? (
+              <div className={cx('task-drawer-now', stale && 'is-stale')}>
+                <div className="task-drawer-now-main">
+                  <span className="task-drawer-live-dot" aria-hidden="true" />
+                  <span className="task-drawer-now-text">{activityText}</span>
+                </div>
+                <div className="task-drawer-now-meta">
+                  <span>最近活动 {fetchedAt ? agoLabel(fetchedAt, clock) : '连接中'}</span>
+                  <span className="task-drawer-now-sep" aria-hidden="true">
+                    ·
+                  </span>
+                  <span>打开时每秒刷新</span>
+                  {data?.rateLimit ? (
+                    <>
+                      <span className="task-drawer-now-sep" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="task-drawer-now-warn">供应商限流，等待自动恢复中</span>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            {error && !data ? (
+              <div className="task-drawer-inline-error" role="alert">
+                <AlertTriangle size={14} aria-hidden="true" />
+                <div>
+                  <strong>{mode === 'plan' ? '读取规划会话失败' : '读取会话失败'}</strong>
+                  <span>
+                    {error}
+                    {liveHint ? '（每秒自动重试）' : '（可点击右上角刷新重试）'}
+                  </span>
+                </div>
+              </div>
+            ) : loading && !data ? (
+              <div className="task-drawer-empty">
+                <Loader2 size={16} className="task-drawer-spin" aria-hidden="true" />
+                <span>{mode === 'plan' ? '正在读取规划会话…' : '正在读取会话…'}</span>
+              </div>
+            ) : data ? (
+              <>
+                {error ? (
+                  <div className="task-drawer-inline-error" role="alert">
+                    <AlertTriangle size={14} aria-hidden="true" />
+                    <div>
+                      <strong>刷新中断，显示的是上一次结果</strong>
+                      <span>
+                        {error}
+                        {liveHint ? '（自动重试中）' : '（可点击刷新重试）'}
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
+                {liveBlock}
+                {historyMessages.length ? (
+                  <div className={cx('task-drawer-history', liveBlock && 'has-live')}>
+                    {liveBlock ? (
+                      <div className="task-drawer-history-head">历史记录 · {historyMessages.length} 条</div>
+                    ) : null}
+                    {historyMessages.map((m) => (
+                      <AssistantMessageView key={m.id} msg={m} />
+                    ))}
+                  </div>
+                ) : null}
+                {!liveBlock && !historyMessages.length ? (
+                  <div className="task-drawer-empty">
+                    <strong>暂无过程记录</strong>
+                    <span>
+                      {running
+                        ? '主控正在启动，输出会在几秒内出现…'
+                        : mode === 'plan'
+                          ? '规划会话中没有助手消息；可查看下方规划指令与失败原因。'
+                          : '该会话中没有助手消息。'}
+                    </span>
+                  </div>
+                ) : null}
+                {userMessages.length ? (
+                  <details className="task-drawer-prompt">
+                    <summary>
+                      {mode === 'plan' ? '规划指令 / 用户消息' : '用户消息'}（{userMessages.length}）
+                    </summary>
+                    <div className="task-drawer-prompt-body">
+                      {userMessages.map((m) => (
+                        <pre key={m.id} className="task-drawer-prompt-msg">
+                          {m.content}
+                        </pre>
+                      ))}
+                    </div>
+                  </details>
+                ) : null}
+              </>
+            ) : null}
+          </section>
+        </div>
+
+        <footer className="task-drawer-foot">
+          <span className="task-drawer-foot-note">
+            {running
+              ? '打开时每秒刷新，关闭后停止轮询'
+              : '会话已结束，已停止自动轮询；可点击刷新重新读取'}
+          </span>
+          <button
+            type="button"
+            className="task-drawer-open-chat"
+            onClick={() => {
+              onClose();
+              navigate(`/chat/${encodeURIComponent(sessionId)}`);
+            }}
+          >
+            <ExternalLink size={13} aria-hidden="true" />
+            在对话页打开该会话
+          </button>
         </footer>
       </aside>
     </div>

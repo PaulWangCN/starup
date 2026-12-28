@@ -130,18 +130,49 @@ export function errMsg(e: unknown, fallback = '操作失败，请稍后重试'):
   return fallback;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+export interface RequestOptions {
+  /** 超时毫秒，默认 30 秒；耗时调用（验收/合并推送等）可传更长 */
+  timeoutMs?: number;
+  /** 调用方取消信号（会与超时合并） */
+  signal?: AbortSignal;
+}
+
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
+async function request<T>(method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timedOut = false;
+  let timer: number | null = null;
+  const onAbort = () => controller.abort();
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort();
+    else options.signal.addEventListener('abort', onAbort, { once: true });
+  }
+  if (timeoutMs > 0) {
+    timer = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
   let res: Response;
+  let text: string;
   try {
     res = await fetch(BASE + path, {
       method,
       headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
     });
+    text = await res.text();
   } catch {
+    if (timedOut) throw new ApiError('请求超时，请稍后重试', 0);
+    if (options.signal?.aborted) throw new ApiError('请求已取消', 0);
     throw new ApiError('无法连接到 StarUp 服务，请确认服务正在运行', 0);
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
   }
-  const text = await res.text();
   let data: unknown = null;
   if (text) {
     try {
@@ -430,7 +461,11 @@ export const api = {
   regeneratePlan: (id: string, feedback?: string) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/plan/regenerate`, { feedback }),
   getPlanRevisions: (id: string) => request<{ revisions: PlanRevision[] }>('GET', `/tasks/${enc(id)}/plan/revisions`),
-  acceptTask: (id: string) => request<{ workflow: WorkflowView; task: Session }>('POST', `/tasks/${enc(id)}/accept`),
+  // 验收会触发自动交付（提交/合并/推送），给更长的请求超时
+  acceptTask: (id: string) =>
+    request<{ workflow: WorkflowView; task: Session }>('POST', `/tasks/${enc(id)}/accept`, undefined, { timeoutMs: 120_000 }),
+  // 验收后自动交付失败时重试（POST /api/tasks/:id/deliver/retry → { workflow }）
+  retryDelivery: (id: string) => request<{ workflow?: WorkflowView }>('POST', `/tasks/${enc(id)}/deliver/retry`),
   reworkTask: (id: string, reason: string) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/rework`, { reason }),
   addInstruction: (id: string, content: string) =>

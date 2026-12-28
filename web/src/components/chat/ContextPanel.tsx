@@ -6,19 +6,14 @@ import {
   Cpu,
   Eraser,
   Folder,
-  GitBranch,
-  GitCommitHorizontal,
-  GitMerge,
   Minimize2,
   RefreshCw,
   ShieldCheck,
-  Trash2,
 } from 'lucide-react';
 import type { ProvidersResponse, Session, SessionContextView, SessionUsageView } from '../../types';
 import { api, errMsg } from '../../api';
 import { useToast } from '../ToastProvider';
 import { Badge, Button, IconButton } from '../ui';
-import { CleanupDialog, CommitDialog, MergeDialog, type CleanupTarget } from '../git/GitDialogs';
 
 const SOURCE_LABEL: Record<string, string> = {
   session: '会话覆盖',
@@ -38,9 +33,6 @@ export interface ContextPanelProps {
 
 export function ContextPanel({ session, providers, usage = null, onRefresh, onGoModels }: ContextPanelProps) {
   const toast = useToast();
-  const [commitOpen, setCommitOpen] = useState(false);
-  const [mergeOpen, setMergeOpen] = useState(false);
-  const [cleanupOpen, setCleanupOpen] = useState(false);
   const [context, setContext] = useState<SessionContextView | null>(null);
   const [contextLoading, setContextLoading] = useState(false);
   const [compacting, setCompacting] = useState(false);
@@ -96,12 +88,6 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
     }
   };
 
-  const wt = session.worktree;
-  const isWorktree = session.gitMode === 'worktree';
-  const removedAt = wt?.removedAt ?? null;
-  const activeWorktree = isWorktree && !!wt && removedAt === null;
-  const canMerge = activeWorktree && !!wt?.branch;
-
   const model = session.model;
   const modelConfig = model ? providers?.providers.find((p) => p.id === model.configId) : undefined;
   // 上下文窗口占用百分比（0–100）：展示「当前上下文占模型窗口的比例」，而非占自动压缩阈值的进度。
@@ -124,21 +110,6 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
     usage && usage.session.pricedCalls > 0
       ? `$${usage.session.costUsd.toFixed(4)}${usage.session.unpricedCalls > 0 ? `（另有 ${usage.session.unpricedCalls} 次调用未配参考单价）` : ''}`
       : '';
-
-  const cleanupTarget: CleanupTarget = {
-    kind: 'session',
-    sessionId: session.id,
-    branch: wt?.branch ?? session.branch,
-    path: wt?.path ?? null,
-    label: session.title,
-  };
-
-  const refresh = () => {
-    setCommitOpen(false);
-    setMergeOpen(false);
-    setCleanupOpen(false);
-    onRefresh();
-  };
 
   return (
     <aside className="ctx-panel" aria-label="会话上下文">
@@ -344,36 +315,6 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
             <Cpu size={14} className="ctx-icon" aria-hidden="true" />
             <div className="ctx-row-main">
               <div className="ctx-mono break">{session.cwd || '—'}</div>
-              {removedAt !== null && <div className="ctx-hint">worktree 已清理，该目录已不存在</div>}
-            </div>
-          </div>
-        </section>
-
-        <section className="ctx-section">
-          <div className="ctx-label">分支</div>
-          <div className="ctx-row">
-            <GitBranch size={14} className="ctx-icon" aria-hidden="true" />
-            <div className="ctx-row-main">
-              {isWorktree && removedAt !== null && wt?.branch ? (
-                <>
-                  <div className="ctx-mono">{wt.branch}</div>
-                  <div className="ctx-hint">worktree 已清理 · 分支保留在仓库中</div>
-                </>
-              ) : isWorktree && wt?.baseBranch && wt?.branch ? (
-                <>
-                  <div className="ctx-branch-line">
-                    <span className="ctx-mono">{wt.baseBranch}</span>
-                    <span className="ctx-arrow">→</span>
-                    <span className="ctx-mono">{wt.branch}</span>
-                  </div>
-                  <div className="ctx-hint">worktree 分支 · 合并回基线目标 {wt.baseBranch}</div>
-                </>
-              ) : (
-                <>
-                  <div className="ctx-mono">{session.branch || '（未在分支上）'}</div>
-                  {session.baseBranch && <div className="ctx-hint">基线分支 {session.baseBranch}</div>}
-                </>
-              )}
             </div>
           </div>
         </section>
@@ -384,99 +325,9 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
             <Badge variant="accent" icon={<ShieldCheck size={11} />}>
             自主执行 · 动作级审批
             </Badge>
-            <Badge variant="neutral">{isWorktree ? '独立 worktree' : '直接模式'}</Badge>
           </div>
         </section>
-
-        {isWorktree && (
-          <section className="ctx-section">
-            <div className="ctx-label">Worktree</div>
-            <div className="ctx-card">
-              <div className="ctx-mono break">{wt?.path || '—'}</div>
-              <div className="ctx-badges" style={{ marginTop: 8 }}>
-                {removedAt !== null ? (
-                  <Badge variant="warn">已清理</Badge>
-                ) : !wt ? (
-                  <Badge variant="neutral">尚未创建</Badge>
-                ) : wt.exists === false ? (
-                  <Badge variant="danger">目录缺失</Badge>
-                ) : (
-                  <Badge variant="success" dot>
-                    目录正常
-                  </Badge>
-                )}
-                {wt?.branch && <Badge variant="neutral" mono>{wt.branch}</Badge>}
-              </div>
-            </div>
-            {activeWorktree ? (
-              <div className="ctx-actions">
-                <Button size="sm" variant="secondary" icon={<GitCommitHorizontal size={13} />} onClick={() => setCommitOpen(true)}>
-                  提交更改
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon={<GitMerge size={13} />}
-                  disabled={!canMerge}
-                  title={canMerge ? '使用 --no-ff 合并回基线分支' : '缺少分支信息，无法合并'}
-                  onClick={() => setMergeOpen(true)}
-                >
-                  合并回基线
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon={<Trash2 size={13} />}
-                  title="清理该会话的独立 worktree"
-                  onClick={() => setCleanupOpen(true)}
-                >
-                  清理
-                </Button>
-              </div>
-            ) : (
-              <div className="ctx-hint">
-                {removedAt !== null
-                  ? '该会话的 worktree 已被清理，磁盘目录已移除，Git 操作已关闭。需要继续执行请新建对话或看板任务；原分支仍保留在仓库中。'
-                  : 'worktree 尚未创建完成，暂时无法执行 Git 操作。'}
-              </div>
-            )}
-          </section>
-        )}
-
-        {!isWorktree && (
-          <section className="ctx-section">
-            <div className="ctx-label">Git 操作</div>
-            <div className="ctx-actions">
-              <Button size="sm" variant="secondary" icon={<GitCommitHorizontal size={13} />} onClick={() => setCommitOpen(true)}>
-                提交更改
-              </Button>
-            </div>
-            <div className="ctx-hint">直接模式不创建独立 worktree，只支持在当前目录提交更改。</div>
-          </section>
-        )}
       </div>
-
-      <CommitDialog
-        open={commitOpen}
-        sessionId={session.id}
-        branch={wt?.branch ?? session.branch}
-        onClose={() => setCommitOpen(false)}
-        onDone={refresh}
-      />
-      <MergeDialog
-        open={mergeOpen}
-        sessionId={session.id}
-        branch={wt?.branch ?? session.branch ?? ''}
-        baseBranch={wt?.baseBranch ?? session.baseBranch ?? 'main'}
-        onClose={() => setMergeOpen(false)}
-        onDone={refresh}
-      />
-      <CleanupDialog
-        open={cleanupOpen}
-        target={cleanupTarget}
-        onClose={() => setCleanupOpen(false)}
-        onDone={() => refresh()}
-      />
     </aside>
   );
 }

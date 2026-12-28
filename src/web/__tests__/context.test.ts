@@ -3,7 +3,13 @@ import * as os from 'os';
 import * as path from 'path';
 import { WebStore } from '../store';
 import type { SessionRow } from '../types';
-import { WebContextService, buildCompactionPrompt, type WebChatMessage } from '../context';
+import {
+  WebContextService,
+  buildCompactionPrompt,
+  estimateChatTokens,
+  estimateTextTokens,
+  type WebChatMessage,
+} from '../context';
 
 function sessionRow(id: string): SessionRow {
   const now = Date.now();
@@ -121,5 +127,45 @@ describe('会话上下文压缩', () => {
     expect(out.view.estimatedTokens).toBeLessThanOrEqual(before.estimatedTokens + 1);
     expect(store.getSessionContext(id)).toBeFalsy();
     expect(store.listCompactions(id)).toHaveLength(0);
+  });
+
+  test('token 估算：补充平面字符（代理对）按一个字符计，口径与逐码点一致', () => {
+    expect(estimateTextTokens('')).toBe(0);
+    expect(estimateTextTokens('abcd')).toBe(1);
+    expect(estimateTextTokens('中文')).toBe(3);
+    // '😀'（U+1F600）旧实现按一个码点计入 cjk（1.05 → ceil = 2），不能按两个代理单元重复计数。
+    expect(estimateTextTokens('😀')).toBe(2);
+    expect(estimateTextTokens('😀😀')).toBe(3);
+  });
+
+  test('build 估算与逐条 estimateChatTokens 完全一致（含工具调用、摘要与保留区切分）', async () => {
+    const id = 'ctx-sess-3';
+    store.insertSession(sessionRow(id));
+    store.addMessage(id, { role: 'user', content: '需求：' + '背景'.repeat(400) });
+    store.addMessage(id, {
+      role: 'assistant',
+      content: '开始实现',
+      reasoning: '先读文件再改'.repeat(60),
+      toolCalls: [
+        { id: 't1', name: 'read_file', arguments: JSON.stringify({ path: 'a.ts' }), result: 'x'.repeat(3000), success: true },
+      ],
+    });
+    // 需要超过默认保留预算（约 24k tokens）才会真正压缩。
+    for (let i = 0; i < 8; i++) {
+      store.addMessage(id, { role: 'user', content: `第${i}轮问题：` + '细节'.repeat(2500) });
+      store.addMessage(id, { role: 'assistant', content: `第${i}轮回答：` + '说明'.repeat(2500) });
+    }
+    const before = ctx.build(id);
+    expect(before.view.estimatedTokens).toBe(estimateChatTokens(before.messages));
+    expect(before.view.rawTokens).toBe(estimateChatTokens(before.rawMessages));
+
+    const out = await ctx.compact(id, async () => ({ content: '## 摘要\n已完成前期沟通，保留关键约束。' }));
+    expect(out.compacted).toBe(true);
+    const after = ctx.build(id);
+    // 压缩后覆盖区不再参与 estimatedTokens，但 rawTokens 仍按原始全量消息计算。
+    expect(after.view.estimatedTokens).toBe(estimateChatTokens(after.messages));
+    expect(after.view.rawTokens).toBe(estimateChatTokens(after.rawMessages));
+    expect(after.view.estimatedTokens).toBeLessThan(before.view.estimatedTokens);
+    expect(after.messages.length).toBeLessThan(before.messages.length + 1);
   });
 });

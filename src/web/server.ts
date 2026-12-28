@@ -5,6 +5,7 @@
 import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
+import { monitorEventLoopDelay } from 'perf_hooks';
 import type { AddressInfo } from 'net';
 import { WebStore } from './store';
 import { McpManager } from './mcp';
@@ -141,10 +142,41 @@ export async function startWebServer(options: StartWebServerOptions): Promise<Ru
   // 后台恢复自动启动的 MCP（不阻塞 HTTP 就绪）
   mcp.init().catch((e) => console.warn('[starup] MCP 自动启动失败：', (e as Error)?.message || e));
 
+  // 主进程事件循环健康观测：桌面端窗口与 HTTP 服务共用 Electron 主线程，周期性的长同步工作
+  // 会让界面转圈/无响应。每 15s 采样一次延迟直方图，p99 ≥ 150ms 或 max ≥ 1s 时限频（30s）打印一条警告，
+  // 便于从日志区分「主线程被阻塞」与「模型/工具本身耗时长」。Jest 环境下不启用，避免干扰测试计时。
+  const loopMonitor = process.env.JEST_WORKER_ID ? null : monitorEventLoopDelay({ resolution: 20 });
+  if (loopMonitor) loopMonitor.enable();
+  let lastLoopWarnAt = 0;
+  const loopTimer = loopMonitor
+    ? setInterval(() => {
+        try {
+          if (Date.now() - lastLoopWarnAt >= 30_000) {
+            const p99Ms = loopMonitor.percentile(99) / 1e6;
+            const maxMs = loopMonitor.max / 1e6;
+            if (p99Ms >= 150 || maxMs >= 1000) {
+              lastLoopWarnAt = Date.now();
+              console.warn(`[starup] 事件循环延迟偏高：p99=${p99Ms.toFixed(0)}ms max=${maxMs.toFixed(0)}ms`);
+            }
+          }
+          loopMonitor.reset();
+        } catch {
+          /* ignore */
+        }
+      }, 15_000)
+    : null;
+  loopTimer?.unref?.();
+
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> => {
     if (closing) return closing;
     closing = (async () => {
+      if (loopTimer) clearInterval(loopTimer);
+      try {
+        loopMonitor?.disable();
+      } catch {
+        /* ignore */
+      }
       try {
         closeSse();
       } catch {

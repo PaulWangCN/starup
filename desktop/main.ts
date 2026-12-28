@@ -688,7 +688,8 @@ function createWindow(): BrowserWindow {
     title: APP_NAME,
     backgroundColor: '#0b0d13',
     icon: iconPath(),
-    autoHideMenuBar: process.platform !== 'darwin',
+    // 菜单常驻显示：不再使用 autoHideMenuBar（Windows/Linux 默认按 Alt 才显示会占用 Alt 键并隐藏菜单）。
+    autoHideMenuBar: false,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 16 } : undefined,
     webPreferences: {

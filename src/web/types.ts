@@ -6,6 +6,10 @@
 
 // 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
 import type {
+  DeliveryStatus,
+  PlanPhase,
+  PlanRevisionStep,
+  TaskDeliveryView,
   AcceptanceBrowserEvidence,
   BoardStage,
   CheckpointKind,
@@ -624,8 +628,12 @@ export interface WorkflowView extends WorkflowSummary {
   stageIndex: number;
   plan: TaskPlan | null;
   steps: PlanStep[];
+  /** 全阶段历史（首次规划 + 每次返工/重写的归档 + 当前阶段），重规划期间仍保留旧阶段。 */
+  phases: PlanPhase[];
   runs: TaskRun[];
   artifacts: TaskArtifact[];
+  /** 验收通过后的自动交付状态（提交 → 合并主分支 → 推送）。 */
+  delivery: TaskDeliveryView | null;
   checkpoints: TaskCheckpoint[];
   agents: Agent[];
   /** 每个步骤（含其只读子代理）累计的模型用量与费用。 */
@@ -958,3 +966,5 @@ export interface EvolutionOverview {
   settings: Record<string, string>;
   samples: { windowTasks: number; windowDays: number; inProgress: number; terminal: number };
 }
+
+export type { PlanPhase, PlanRevisionStep, TaskDeliveryView, DeliveryStatus } from '../shared/apiTypes';

@@ -53,22 +53,38 @@ export function estimateTextTokens(text: string): number {
   if (!text) return 0;
   let cjk = 0;
   let other = 0;
-  for (const ch of text) {
-    const code = ch.codePointAt(0) || 0;
+  // 热路径：每轮上下文组装都会对整段提示词/工具结果/推理文本估算 token。
+  // 用 charCodeAt 循环替代 for..of（避免逐码点分配字符串与迭代器），代理对按一个补充平面字符计入。
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cjk += 1;
+        i += 1;
+        continue;
+      }
+    }
     if (code >= 0x2e80) cjk += 1;
     else other += 1;
   }
   return Math.ceil(cjk * 1.05 + other / 4);
 }
 
+/** 单条消息的基础 token 和（不含末尾整体 1.05 系数），供 estimateChatTokens 与会话视图分摊复用。 */
+function messageTokenSum(m: WebChatMessage): number {
+  let total = 6;
+  total += estimateContentTokens(m.content);
+  if (m.reasoning_content) total += estimateTextTokens(m.reasoning_content);
+  if (m.tool_calls && m.tool_calls.length) total += estimateTextTokens(JSON.stringify(m.tool_calls));
+  if (m.name) total += estimateTextTokens(m.name);
+  return total;
+}
+
 export function estimateChatTokens(messages: WebChatMessage[]): number {
   let total = 0;
   for (const m of messages) {
-    total += 6;
-    total += estimateContentTokens(m.content);
-    if (m.reasoning_content) total += estimateTextTokens(m.reasoning_content);
-    if (m.tool_calls && m.tool_calls.length) total += estimateTextTokens(JSON.stringify(m.tool_calls));
-    if (m.name) total += estimateTextTokens(m.name);
+    total += messageTokenSum(m);
   }
   return Math.ceil(total * 1.05);
 }
@@ -239,6 +255,16 @@ export interface ContextOverhead {
 
 const SUMMARY_HEADER = '[历史会话摘要] 以下是本会话较早内容的压缩记录，仅作为已发生事实的背景；继续以原始消息中的最新用户要求为准。\n\n';
 
+/** expandStoredMessages 会把一条 UiMessage 展开成多少条 WebChatMessage（用于定位保留区起点，无需真的展开）。 */
+function expandedMessageCount(m: UiMessage): number {
+  if (m.role === 'user') return 1;
+  if (m.role !== 'assistant') return 0;
+  return 1 + (m.toolCalls || []).length;
+}
+
+// 工具定义列表在一次运行内是稳定引用，避免每一轮都对整个 toolDefs 做 JSON.stringify + 逐字符估算。
+const toolDefsTokenCache = new WeakMap<object, number>();
+
 export class WebContextService {
   constructor(
     private readonly store: WebStore,
@@ -267,7 +293,14 @@ export class WebContextService {
     if (!overhead) return 0;
     let n = 0;
     if (overhead.systemPrompt) n += estimateTextTokens(overhead.systemPrompt) + 6;
-    if (overhead.toolDefs && overhead.toolDefs.length) n += estimateTextTokens(JSON.stringify(overhead.toolDefs));
+    if (overhead.toolDefs && overhead.toolDefs.length) {
+      let cached = toolDefsTokenCache.get(overhead.toolDefs);
+      if (cached === undefined) {
+        cached = estimateTextTokens(JSON.stringify(overhead.toolDefs));
+        toolDefsTokenCache.set(overhead.toolDefs, cached);
+      }
+      n += cached;
+    }
     return Math.ceil(n * 1.05);
   }
 
@@ -280,16 +313,29 @@ export class WebContextService {
     const ctx = this.store.getSessionContext(sessionId);
     const meta = opts.info || resolveModelContext(this.store, sessionId);
     const start = this.retainedStart(all, ctx);
-    const retained = start > 0 ? all.slice(start) : all;
     const rawMessages = this.expand(all);
-    const expandedAll = this.expand(retained);
+    // 保留区只是 rawMessages 的后缀：之前对 [all] 与 [retained] 各展开一次、再各估算一次，
+    // 在热路径上会把 400–500KB 的 tool_calls 各 JSON.stringify 两遍。这里只展开、估算一次并按偏移切分。
+    let coveredCount = 0;
+    for (let i = 0; i < start && i < all.length; i++) coveredCount += expandedMessageCount(all[i]);
+    const expandedAll = coveredCount > 0 ? rawMessages.slice(coveredCount) : rawMessages;
     const summary = ctx?.summary || '';
-    const messages: WebChatMessage[] = [];
-    if (summary) messages.push({ role: 'user', content: SUMMARY_HEADER + summary, timestamp: ctx?.updatedAt || Date.now() });
-    messages.push(...expandedAll);
+    const summaryMessage: WebChatMessage | null = summary
+      ? { role: 'user', content: SUMMARY_HEADER + summary, timestamp: ctx?.updatedAt || Date.now() }
+      : null;
+    const messages: WebChatMessage[] = summaryMessage ? [summaryMessage, ...expandedAll] : expandedAll.slice();
     const summaryTokens = summary ? estimateTextTokens(summary) : 0;
-    const rawTokens = estimateChatTokens(rawMessages) + this.overheadTokens(opts.overhead);
-    const estimatedTokens = estimateChatTokens(messages) + this.overheadTokens(opts.overhead);
+    let rawSum = 0;
+    let coveredSum = 0;
+    for (let i = 0; i < rawMessages.length; i++) {
+      const part = messageTokenSum(rawMessages[i]);
+      rawSum += part;
+      if (i < coveredCount) coveredSum += part;
+    }
+    const overhead = this.overheadTokens(opts.overhead);
+    const rawTokens = Math.ceil(rawSum * 1.05) + overhead;
+    const estimatedSum = rawSum - coveredSum + (summaryMessage ? messageTokenSum(summaryMessage) : 0);
+    const estimatedTokens = Math.ceil(estimatedSum * 1.05) + overhead;
     const view: SessionContextView = {
       sessionId,
       model: meta.model,
