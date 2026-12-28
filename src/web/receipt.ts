@@ -261,7 +261,8 @@ function isLongRunningScript(value: string): boolean {
 
 /**
  * 自动探测可运行的验证命令：package.json scripts 中的 typecheck / type-check / build / test。
- * 排除 watch / serve / dev 等常驻脚本；jest 场景追加 --runInBand 避免多余 worker。
+ * 排除 watch / serve / dev 等常驻脚本；jest 场景追加 --maxWorkers=50% 做有界并行，
+ * 避免全量套件在单进程串行下超过回执默认 300s 超时。
  */
 export function detectReceiptCommands(cwd: string): ReceiptCommandSpec[] {
   try {
@@ -278,7 +279,7 @@ export function detectReceiptCommands(cwd: string): ReceiptCommandSpec[] {
       const value = raw.trim();
       if (isLongRunningScript(value)) continue;
       let command = `npm run ${name}`;
-      if (name === 'test' && /^jest(\s|$)/.test(value)) command += ' -- --runInBand';
+      if (name === 'test' && /^jest(\s|$)/.test(value)) command += ' -- --maxWorkers=50%';
       out.push({ command, label: `npm run ${name}` });
     }
     return out;

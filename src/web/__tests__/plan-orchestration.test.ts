@@ -567,6 +567,100 @@ describe('A. 复杂任务强制动态专家分工', () => {
     expect(planCalls).toHaveLength(2);
     expect(planCalls[1].prompt).toContain('验收未通过：等待补充测试');
   });
+
+  test('A4 已有任务专家复用：重规划可直接引用已有专家 ID、省略 systemPrompt 按名称复用、复用已有 reviewer，重提计划不新增专家行', async () => {
+    const { cwd, store } = setup('a4', { git: false });
+    const taskId = 'task-a4';
+    createTask(store, taskId, cwd);
+    const implA = dynamicAgentId('task', taskId, 'impl-a');
+    const implB = dynamicAgentId('task', taskId, 'impl-b');
+    const reviewer = dynamicAgentId('task', taskId, 'reviewer');
+    let planTurns = 0;
+    let reviewTurns = 0;
+    const planPrompts: string[] = [];
+    const secondSubmits: Array<{ success: boolean; error?: string }> = [];
+    let runner!: FakeRunner;
+    runner = new FakeRunner(store, (call) => {
+      if (call.wf.mode === 'plan') {
+        planTurns += 1;
+        planPrompts.push(call.prompt);
+        if (planTurns === 1) {
+          const res = runner.workflowHooks!.submitPlan(call.ctx, sequentialComplexPlan());
+          expect(res.success).toBe(true);
+          return { text: '计划已提交。' };
+        }
+        // 第二次规划：步骤直接引用已有专家 ID；subagents 省略 systemPrompt 按名称复用；
+        // 省略 reviewer 复用已有 reviewer；且有步骤未被 subagents 列出（引用已有专家 ID）。
+        const base = sequentialComplexPlan();
+        const reusePlan = {
+          summary: '复用已有专家与已有 reviewer 的复杂计划。',
+          subagents: [{ key: 'impl-a', name: '模块A实现工程师' }],
+          steps: [
+            { ...base.steps[0], agentKey: '', agentId: implA, dependsOn: [] },
+            { ...base.steps[1], agentKey: '', agentId: implB, dependsOn: ['step-1'] },
+            { ...base.steps[2], agentKey: 'main', dependsOn: ['step-1', 'step-2'] },
+          ],
+        };
+        const res = runner.workflowHooks!.submitPlan(call.ctx, reusePlan);
+        secondSubmits.push({ success: res.success, error: res.error });
+        return { text: '复用计划已提交。' };
+      }
+      if (call.wf.mode === 'step') {
+        const step = call.session.planStepId ? store.getPlanStep(call.session.planStepId) : null;
+        if (step && step.seq <= 2) {
+          writeFile(call.session.cwd, `${step.seq}.txt`, String(step.seq));
+          return { text: '已完成实现并写入文件。' };
+        }
+        return { text: '已完成集成与汇总。' };
+      }
+      reviewTurns += 1;
+      if (reviewTurns === 1) {
+        const res = runner.workflowHooks!.reportReview(call.ctx, {
+          passed: false,
+          summary: '验收未通过：需要复跑复用计划',
+          grades: reviewGrades(store, taskId, true),
+          issues: ['请基于已有专家重新规划'],
+        });
+        expect(res.success).toBe(true);
+        return { text: '验收未通过。' };
+      }
+      const res = runner.workflowHooks!.reportReview(call.ctx, {
+        passed: true,
+        summary: '复用计划验收通过。',
+        grades: reviewGrades(store, taskId),
+      });
+      expect(res.success).toBe(true);
+      return { text: '验收通过。' };
+    });
+    const orch = new WorkflowOrchestrator(store, runner);
+    await startAndWait(orch, taskId);
+
+    expect(planTurns).toBe(2);
+    expect(secondSubmits).toHaveLength(1);
+    expect(secondSubmits[0].success).toBe(true);
+    // 规划提示词列出本任务已有动态专家并要求优先复用
+    expect(planPrompts[1]).toContain('本任务已有动态专家');
+    expect(planPrompts[1]).toContain('优先复用');
+    expect(planPrompts[1]).toContain('模块A实现工程师');
+    expect(planPrompts[1]).toContain(implA);
+    expect(planPrompts[1]).toContain('已有 reviewer');
+
+    const wf = orch.getWorkflow(taskId);
+    expect(wf.plan?.status).toBe('completed');
+    expect(wf.currentStage?.kind).toBe('done');
+    expect(wf.autoReworkCount).toBe(1);
+    expect(wf.steps.map((s) => s.status)).toEqual(['completed', 'completed', 'completed']);
+    // 复用已有专家与 reviewer：重提计划后仍是原来的 3 条动态专家行，无重复行
+    const dynamic = store
+      .listAgentRows()
+      .filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId);
+    expect(dynamic.map((a) => a.id).sort()).toEqual([implA, implB, reviewer].sort());
+    expect(wf.steps[0].agentId).toBe(implA);
+    expect(wf.steps[1].agentId).toBe(implB);
+    const reviewCalls = runner.calls.filter((c) => c.wf.mode === 'review');
+    expect(reviewCalls.length).toBeGreaterThanOrEqual(2);
+    expect(reviewCalls.every((c) => c.session.agentId === reviewer)).toBe(true);
+  });
 });
 
 // ------------------------------------------------------------------ B. 步骤完成自检

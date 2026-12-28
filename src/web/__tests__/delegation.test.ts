@@ -46,12 +46,14 @@ let base = '';
 let providerId = '';
 let subAgentId = '';
 
-type Scenario = 'delegate' | 'timeout' | 'chat-delegate';
+type Scenario = 'delegate' | 'timeout' | 'chat-delegate' | 'task-reuse';
 let scenario: Scenario = 'delegate';
 const calls: any[] = [];
 const delegateResults: string[] = [];
 const childForbiddenRejections: string[] = [];
 const CHAT_EXPERT_PROMPT = '你是代码考古专家：只读核对仓库文档与实现，用证据回答，不修改任何文件，不执行命令。';
+const TASK_EXPERT_PROMPT = '你是任务代码考古专家：只读核对仓库文档与实现，用证据回答，不修改任何文件，不执行命令。';
+const TASK_EXPERT_PROMPT_B = '你是任务文档核对专家：只读核对 README.md 与仓库约定，按证据列出结论，不修改任何文件。';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
@@ -167,6 +169,18 @@ function decide(payload: any): { body: string } | null {
     return { body: textResponse('结论：README.md 的内容为 DELEGATION_README_OK（依据：README.md:1）。') };
   }
   if (tools.includes('delegate_task')) {
+    if (scenario === 'task-reuse') {
+      const toolMsgs = messages.filter((m: any) => m.role === 'tool');
+      if (toolMsgs.length >= 3) {
+        for (const m of toolMsgs) delegateResults.push(String(m.content ?? ''));
+        return { body: textResponse('任务步骤完成：已按任务级专家复用完成委派。') };
+      }
+      const args =
+        toolMsgs.length < 2
+          ? { label: '任务考古专家', systemPrompt: TASK_EXPERT_PROMPT, task: '只读阅读 README.md 并给出带证据的结论' }
+          : { label: '任务考古专家', systemPrompt: TASK_EXPERT_PROMPT_B, task: '只读核对 README.md 与仓库约定并给出结论' };
+      return { body: toolResponse('delegate_task', args) };
+    }
     if (lastRole === 'tool') {
       delegateResults.push(lastContent);
       if (scenario === 'timeout' && lastContent.includes('子代理 Agent 不存在')) {
@@ -597,6 +611,55 @@ test('对话中按需生成临时专家：delegate_task 在普通对话可用、
     expect(del.status).toBe(200);
     expect((await api('GET', '/agents?includeDynamic=1')).data.agents.some((a: any) => a.name === '代码考古专家')).toBe(false);
     expect(store.listSessionRows().some((s) => s.parentSessionId === sessionId)).toBe(false);
+  } finally {
+    scenario = 'delegate';
+  }
+});
+
+test('任务步骤内 delegate_task 复用任务级动态专家：同提示词/同标签复用同一专家、无重复行，不同提示词才新建，任务删除清理', async () => {
+  scenario = 'task-reuse';
+  calls.length = 0;
+  delegateResults.length = 0;
+  try {
+    const { taskId } = await createAutoTask('委派测试-任务级专家复用');
+    // 步骤内连续 3 次 delegate_task：前两次同标签同提示词，第三次同标签不同提示词
+    expect(delegateResults.length).toBe(3);
+    for (const r of delegateResults) expect(r).toContain('只读子代理结论');
+
+    // 任务级动态专家：同提示词复用 1 条 + 不同提示词新建 1 条，共 2 条；归属 sourceTaskId=taskId
+    const taskAgents = store
+      .listAgentRows()
+      .filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId);
+    expect(taskAgents).toHaveLength(2);
+    expect(taskAgents.every((a) => a.id.startsWith('dyn-task-'))).toBe(true);
+    expect(taskAgents.filter((a) => a.systemPrompt === TASK_EXPERT_PROMPT)).toHaveLength(1);
+    expect(taskAgents.filter((a) => a.systemPrompt === TASK_EXPERT_PROMPT_B)).toHaveLength(1);
+    const reusedExpert = taskAgents.find((a) => a.systemPrompt === TASK_EXPERT_PROMPT)!;
+    expect(reusedExpert.name).toBe('任务考古专家');
+    expect(reusedExpert.sourceTaskId).toBe(taskId);
+    // 任务内专家没有按会话重复创建（不存在这类 session:<id> 动态专家）
+    expect(
+      store
+        .listAgentRows()
+        .filter(
+          (a) =>
+            a.origin === 'dynamic' &&
+            String(a.sourceTaskId ?? '').startsWith('session:') &&
+            (a.systemPrompt === TASK_EXPERT_PROMPT || a.systemPrompt === TASK_EXPERT_PROMPT_B)
+        )
+    ).toHaveLength(0);
+    // 每个子会话仍独立挂在任务步骤下
+    const children = store.listChildSessions(taskId).filter((s) => s.title.startsWith('[只读子代理]'));
+    expect(children).toHaveLength(3);
+    expect(children.every((c) => c.parentTaskId === taskId)).toBe(true);
+
+    // 普通对话仍为 session:<id> 的会话级专家（由上一条测试覆盖），不受任务级复用影响；
+    // 删除任务后任务级动态专家一并清理
+    const del = await api('DELETE', `/sessions/${taskId}`);
+    expect(del.status).toBe(200);
+    expect(
+      store.listAgentRows().filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId)
+    ).toHaveLength(0);
   } finally {
     scenario = 'delegate';
   }

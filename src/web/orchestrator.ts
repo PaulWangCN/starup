@@ -14,14 +14,16 @@ import * as path from 'path';
 import { WebStore } from './store';
 import {
   MAX_TASK_SUBAGENTS,
-  REVIEWER_KEY,
-  dynamicAgentId,
-  getTaskDynamicAgent,
+  getTaskReviewerDynamicAgent,
   isAgentAvailableForTask,
   isTaskDynamicAgent,
+  isTaskReviewerDynamicAgent,
+  listDynamicAgentsForSource,
   materializeTaskReviewer,
   materializeTaskSubagents,
   parseTaskSubagents,
+  resolveTaskReviewerAgentId,
+  resolveTaskSubagentAgentId,
 } from './dynamicAgents';
 import {
   Agent,
@@ -1670,7 +1672,12 @@ export class WorkflowOrchestrator {
       return this.rejectPlan(rt, ctx, `步骤数 ${rawSteps.length} 超过看板最大步骤数 ${board.maxSteps}`);
     }
 
-    const parsedSubagents = parseTaskSubagents(args.subagents, args.reviewer);
+    // 本任务已有动态专家：供 parseTaskSubagents 复用（省略 systemPrompt 按名称/key）与物化去重。
+    const existingTaskDynamic = listDynamicAgentsForSource(this.store, ctx.taskId);
+    const parsedSubagents = parseTaskSubagents(args.subagents, args.reviewer, {
+      taskId: ctx.taskId,
+      existing: existingTaskDynamic,
+    });
     if (parsedSubagents.errors.length > 0) {
       return this.rejectPlan(rt, ctx, `内联专家定义有误：${parsedSubagents.errors.join('；')}`);
     }
@@ -1679,10 +1686,19 @@ export class WorkflowOrchestrator {
       return { success: false, error: '看板的总控助手不存在或已停用，无法确定步骤执行者' };
     }
     const subagentIds = new Map<string, string>(
-      parsedSubagents.subagents.map((d) => [d.key, dynamicAgentId('task', ctx.taskId, d.key)])
+      parsedSubagents.subagents.map((d) => [d.key, resolveTaskSubagentAgentId(this.store, ctx.taskId, d)])
     );
-    const reviewerId = parsedSubagents.reviewer ? dynamicAgentId('task', ctx.taskId, REVIEWER_KEY) : null;
-    const dynamicIds = new Set<string>([...subagentIds.values(), ...(reviewerId ? [reviewerId] : [])]);
+    const reviewerId = parsedSubagents.reviewer ? resolveTaskReviewerAgentId(this.store, ctx.taskId, parsedSubagents.reviewer) : null;
+    // 复用的已有任务专家（含直接引用已有专家 ID 的步骤）也计入动态专家集合。
+    const reviewerIds = new Set<string>(
+      existingTaskDynamic.filter((a) => isTaskReviewerDynamicAgent(a, ctx.taskId)).map((a) => a.id)
+    );
+    if (reviewerId) reviewerIds.add(reviewerId);
+    const expertIds = new Set<string>([...subagentIds.values()]);
+    for (const a of existingTaskDynamic) {
+      if (a.enabled && !reviewerIds.has(a.id)) expertIds.add(a.id);
+    }
+    const dynamicIds = new Set<string>([...expertIds, ...reviewerIds]);
 
     const parsed: Array<{
       title: string;
@@ -1773,13 +1789,13 @@ export class WorkflowOrchestrator {
       if (!visit(i)) return this.rejectPlan(rt, ctx, '步骤依赖存在循环，请调整 dependsOn 后重新提交');
     }
 
-    // 复杂任务（步骤数 ≥3）强制真正分工：动态专家定义 + 实现步骤交给专家 + 独立 reviewer 验收。
+    // 复杂任务（步骤数 ≥3）强制真正分工：动态专家定义/复用 + 实现步骤交给专家 + 独立 reviewer 验收。
     if (parsed.length >= 3) {
       const issues: string[] = [];
-      if (parsedSubagents.subagents.length === 0) {
-        issues.push('未定义任何动态专家：复杂任务必须在内联 subagents 中定义至少 1 个专家（key/name/systemPrompt），并用步骤的 agentKey 引用');
+      if (expertIds.size === 0) {
+        issues.push('未定义任何动态专家：复杂任务必须在内联 subagents 中定义至少 1 个专家（key/name/systemPrompt），并用步骤的 agentKey 引用，或直接引用本任务已有的动态专家 ID');
       }
-      if (!parsedSubagents.reviewer) {
+      if (!reviewerId) {
         issues.push('未定义独立 reviewer：复杂任务必须提供 reviewer（含 name/systemPrompt），由与执行者不同的评审专家完成验收，不能用总控自审');
       }
       let dynamicStepCount = 0;
@@ -1788,19 +1804,19 @@ export class WorkflowOrchestrator {
         const label = `第 ${i + 1} 步「${p.title}」`;
         const verifyStep = isVerificationStepText(p.title, p.description);
         const integrationStep = isIntegrationStepText(p.title, p.description);
-        if (reviewerId && p.agentId === reviewerId) {
+        if (reviewerIds.has(p.agentId)) {
           if (!verifyStep) {
             issues.push(`${label} 是实现/执行步骤却分配给了 reviewer；reviewer 只做只读验证/评审，请改由开发专家执行`);
           }
           continue;
         }
-        if ([...subagentIds.values()].includes(p.agentId)) dynamicStepCount += 1;
+        if (expertIds.has(p.agentId)) dynamicStepCount += 1;
         if (p.agentId === coordinator.id && !integrationStep && !verifyStep) {
           issues.push(`${label} 是实现类步骤却由总控自己执行；复杂任务中总控只做规划/集成/收尾/验证，请把实现步骤用 agentKey 分配给 subagents 中的专家`);
         }
       }
-      if (parsedSubagents.subagents.length > 0 && dynamicStepCount === 0) {
-        issues.push('没有任何步骤分配给 subagents 中定义的动态专家：请用 agentKey 把实现步骤交给专家执行（不能只在 subagents 里挂名）');
+      if (expertIds.size > 0 && dynamicStepCount === 0) {
+        issues.push('没有任何步骤分配给动态专家：请用 agentKey 把实现步骤交给 subagents 中的专家执行（或直接引用已有专家 ID；不能只在 subagents 里挂名）');
       }
       if (issues.length > 0) {
         rt.lastPlanFailure = cleanText(`计划不符合复杂任务分工要求：${issues.join('；')}`, 900);
@@ -2988,7 +3004,7 @@ export class WorkflowOrchestrator {
         return explicit;
       }
     }
-    const dynReviewer = getTaskDynamicAgent(this.store, taskId, REVIEWER_KEY);
+    const dynReviewer = getTaskReviewerDynamicAgent(this.store, taskId);
     if (dynReviewer && dynReviewer.enabled) return dynReviewer;
     return this.resolveBoardCoordinator(board);
   }
@@ -3849,6 +3865,12 @@ export class WorkflowOrchestrator {
       .map((id) => this.store.getAgentRow(id))
       .filter((a): a is Agent => !!a)
       .map((a) => `- ${a.id}｜${a.name}${a.enabled ? '' : '（已停用，不可分配）'}：${snippet(a.description || '暂无描述', 240)}`);
+    const existingDynamic = listDynamicAgentsForSource(this.store, row.id)
+      .filter((a) => a.enabled)
+      .map((a) => {
+        const role = isTaskReviewerDynamicAgent(a, row.id) ? '已有 reviewer，可复用' : '已有专家';
+        return `- ${a.id}｜${a.name}（${role}）：${snippet(a.description || a.systemPrompt, 200)}`;
+      });
     const history = this.store
       .listMessages(row.id)
       .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim())
@@ -3877,13 +3899,16 @@ export class WorkflowOrchestrator {
       history.length ? `任务对话记录（最近 ${history.length} 条）：\n${history.join('\n---\n')}` : '任务对话记录：（暂无）',
       reworkNote,
       `长期可用的 Agent（可选；不是必须分工，也不是团队成员候选池）：\n${agents.join('\n') || '- （无）'}`,
+      existingDynamic.length
+        ? `本任务已有动态专家（优先复用，不要重复新建；步骤可直接用 agentId 引用下列 ID，或在 subagents 中只写 key/name 或省略 systemPrompt 按名称复用；已有 reviewer 也可省略 reviewer 复用）：\n${existingDynamic.join('\n')}`
+        : '本任务已有动态专家：（暂无；如需分工请在 subagents / reviewer 中内联定义）',
       [
         '协作约定（约定大于配置）：你是总控，只做规划、统筹、集成与收尾；实现工作必须交给动态子 Agent。',
         '1. 简单任务（1–2 步）：允许你（步骤写 agentKey:"main" 或省略）自己完成全部步骤。',
         '2. 复杂任务（≥3 步，或涉及多个模块/文件域）：必须在 submit_plan 的 subagents 里内联定义至少 1 个（最多 ' +
           `${MAX_TASK_SUBAGENTS} 个）实现专家，并把实质实现步骤用 agentKey 分配给它们；不得所有步骤都由总控执行。总控最多承担规划/集成/汇总/收尾类步骤。若未定义专家或实现步骤仍分给总控，submit_plan 会拒绝并返回修改提示。`,
-        '3. subagents 结构：{key, name, description, systemPrompt}。key 用小写英文短标识（如 "frontend"、"backend"、"tests"）；systemPrompt 要针对本任务写清职责、要改的文件范围、约束、验收标准与输出要求，不要写泛泛的“你是前端工程师”；步骤用 agentKey 引用它。',
-        '4. 评审独立：复杂任务必须用 reviewer: {name, description, systemPrompt} 定义一个只读评审/验证专家（由它负责最终验收，且不能承担实现步骤）；开发步骤与验证步骤分开：可选的步骤级验证/评审步骤（标题/描述含"验证/评审/检查"）可交给 reviewer 或 main，只读检查、不改业务源码。',
+        '3. subagents 结构：{key, name, description, systemPrompt}。key 用小写英文短标识（如 "frontend"、"backend"、"tests"）；systemPrompt 要针对本任务写清职责、要改的文件范围、约束、验收标准与输出要求，不要写泛泛的“你是前端工程师”；步骤用 agentKey 引用它。任务内专家优先复用：本任务已有同名/同提示词专家时，可在 subagents 中只写 key/name（省略 systemPrompt）按名称复用，或步骤直接写 agentId 引用“本任务已有动态专家”中的 ID；只有定义不同才新建，不要重复定义相同专家（key 冲突且定义不同时会用确定性后缀新建，不覆盖旧专家）。',
+        '4. 评审独立：复杂任务必须提供一个只读评审/验证专家（由它负责最终验收，且不能承担实现步骤）；本任务已有 reviewer 时可直接复用（reviewer 可省略，或只写 name/省略 systemPrompt 复用已有 reviewer），否则用 reviewer: {name, description, systemPrompt} 定义；开发步骤与验证步骤分开：可选的步骤级验证/评审步骤（标题/描述含"验证/评审/检查"）可交给 reviewer 或 main，只读检查、不改业务源码。',
         '5. 依赖与并行：用 dependsOn（"step-1" 或 1）声明依赖，允许并行、禁止环；互不依赖的步骤会被并行执行（各自独立 git worktree，不共享未提交改动），存在依赖的步骤按顺序执行。能并行的步骤不要互相依赖。',
         '6. 只有用户自建或看板里已有的长期 Agent 确实适合该步骤时，才在步骤里写 agentId；否则不要引用它。',
         `7. 规划要求：先用只读工具了解仓库现状，不要凭空假设文件存在；生成 1~${board.maxSteps} 个可单独验收的步骤，写明目标、执行说明与验收标准；最后由 submit_plan 一次性提交，提交成功后本轮结束，不要继续输出。`,

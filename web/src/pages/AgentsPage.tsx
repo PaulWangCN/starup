@@ -92,7 +92,7 @@ export function AgentsPage() {
   const loadAgents = useCallback(async () => {
     const req = ++agentsReq.current;
     try {
-      // Agent 页只管理长期 Agent（总控 + 用户自建）；临时专家在对应任务详情中按任务查看。
+      // Agent 页只管理长期 Agent（总控 + 用户自建）；临时专家由总控按任务生成并在任务内复用、任务结束后清理。
       const res = await api.listAgents();
       if (req !== agentsReq.current) return;
       setAgents(res.agents);
@@ -221,7 +221,7 @@ export function AgentsPage() {
             )}
           </div>
           <p className="page-desc">
-            默认只需要总控助手。临时专家由总控按任务自动生成，在对应任务详情的「本任务专家」中查看；只有需要长期专用的成员时，才需要新建长期 Agent。
+            默认只需要总控助手。临时专家由总控按任务自动生成，在任务内复用，任务结束后自动清理；只有需要长期专用的成员时，才需要新建长期 Agent。
           </p>
         </div>
         <div className="page-head-actions">
@@ -246,7 +246,7 @@ export function AgentsPage() {
         <div className="agents-convention-body">
           <div className="agents-convention-title">默认由总控助手完成工作，专家按需生成</div>
           <p className="agents-convention-text">
-            系统不预置多角色团队，也无需逐个配置 Agent。总控会在任务规划或需要独立调研时自动生成专家，任务结束后自动清理；临时专家可在对应任务详情的「本任务专家」中查看。只有需要长期复用的专用成员时，才需要新建长期 Agent。
+            系统不预置多角色团队，也无需逐个配置 Agent。总控会在任务规划或需要独立调研时自动生成专家，并在同一任务内优先复用已有专家，任务结束后自动清理。只有需要长期复用的专用成员时，才需要新建长期 Agent。
           </p>
         </div>
       </div>
@@ -441,7 +441,7 @@ export function AgentsPage() {
       </section>
 
       <p className="agents-foot-hint">
-        <Info size={13} aria-hidden="true" /> 临时专家由总控按任务自动生成，在对应任务详情的「本任务专家」中查看；长期
+        <Info size={13} aria-hidden="true" /> 临时专家由总控按任务自动生成，在任务内优先复用、任务结束后清理；长期
         Agent 可在新建会话或任务时选用。
       </p>
 
