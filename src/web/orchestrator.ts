@@ -148,6 +148,24 @@ const MAX_INVALID_PLAN_ATTEMPTS = 3;
 /** 并行调度版本号：submitPlan 写入 2；旧计划缺省 0 仍按串行执行。 */
 const SCHEDULING_VERSION_DAG = 2;
 
+/** 服务重启后自动续跑的默认时间窗：24 小时（取 plan.updatedAt 与最近 run/step 活动最大值）。 */
+export const DEFAULT_RESUME_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** 崩溃循环熔断统计窗口：10 分钟。 */
+export const DEFAULT_CIRCUIT_WINDOW_MS = 10 * 60 * 1000;
+/** 熔断阈值：熔断窗内自动恢复达到 2 次且期间无新用户消息即熔断。 */
+export const DEFAULT_CIRCUIT_THRESHOLD = 2;
+
+export interface RecoverInterruptedOptions {
+  /** 自动续跑时间窗（毫秒），默认 24 小时；窗口外的活跃任务仍按运行时中断暂停。 */
+  resumeWindowMs?: number;
+  /** 熔断统计窗口（毫秒），默认 10 分钟。 */
+  circuitWindowMs?: number;
+  /** 熔断阈值（自动恢复次数），默认 2 次。 */
+  circuitThreshold?: number;
+  /** 当前时间（测试注入用，默认 Date.now()）。 */
+  now?: number;
+}
+
 interface ReviewDecision {
   passed: boolean;
   summary: string;
@@ -3432,8 +3450,20 @@ export class WorkflowOrchestrator {
     this.notify(taskId);
   }
 
-  recoverInterrupted(): void {
-    const resumeAfterRateLimit: string[] = [];
+  /**
+   * 服务启动时收尾上一进程遗留的运行态，并按可靠性策略自动续跑：
+   * - 停机时处于 429 等待的任务保留原路径，重启后自动续跑（不受时间窗/熔断限制）；
+   * - 无 open 429 wait 的活跃任务（计划为 planning/executing/review 或有 running run）在续跑时间窗内自动续跑，
+   *   窗外仍按 runtime_error 暂停等手动处理；
+   * - 熔断窗内已自动恢复达到阈值且期间无新用户消息时熔断为 paused 并说明原因，避免「重启-崩溃」死循环；
+   * - 运行中 run/步骤统一收尾；已完成步骤保持 completed，由 start() 沿用「重跑当前步骤」语义继续。
+   */
+  recoverInterrupted(opts: RecoverInterruptedOptions = {}): void {
+    const t = opts.now ?? now();
+    const resumeWindowMs = Math.max(0, opts.resumeWindowMs ?? DEFAULT_RESUME_WINDOW_MS);
+    const circuitWindowMs = Math.max(0, opts.circuitWindowMs ?? DEFAULT_CIRCUIT_WINDOW_MS);
+    const circuitThreshold = Math.max(1, Math.trunc(opts.circuitThreshold ?? DEFAULT_CIRCUIT_THRESHOLD));
+    const pendingResumes: Array<{ taskId: string; rateLimit: boolean }> = [];
     let boards: Board[] = [];
     try {
       boards = this.store.listBoardRows();
@@ -3450,44 +3480,113 @@ export class WorkflowOrchestrator {
       for (const task of tasks) {
         const plan = this.store.getTaskPlan(task.id);
         const runs = this.store.listTaskRuns(task.id);
+        const steps = this.store.listPlanSteps(task.id);
         // 停机那一刻正因 429 等待的任务：重启后自动续跑，而不是判为失败等用户手动点重试。
         const hadRateLimitWait = this.store.getOpenRateLimitWaitsForTask(task.id).length > 0;
         const danglingRun = runs.some((r) => r.status === 'running');
-        const activePlan = plan && (plan.status === 'planning' || plan.status === 'executing' || plan.status === 'review');
+        const activePlan = !!plan && (plan.status === 'planning' || plan.status === 'executing' || plan.status === 'review');
         if (!activePlan && !danglingRun) continue;
+        // 活动时间必须在收尾前计算：收尾 running 步骤会写入 updatedAt=now，否则超窗任务会被误判成窗内。
+        const lastActivityAt = this.lastTaskActivityAt(plan, runs, steps);
         for (const r of runs) {
           if (r.status === 'running') {
             // 停机期间的时长没有心跳可证，不能算进任务预算；按开始时间收尾，避免重启后误判时长超限。
             this.store.updateTaskRun(r.id, { status: 'failed', error: '服务重启中断', finishedAt: r.startedAt });
           }
         }
-        for (const s of this.store.listPlanSteps(task.id)) {
+        for (const s of steps) {
           if (s.status === 'running') {
             this.store.updatePlanStep(s.id, { status: 'pending', startedAt: null, finishedAt: null });
           }
         }
-        if (plan && activePlan) {
-          if (hadRateLimitWait) {
+        if (hadRateLimitWait) {
+          if (plan && activePlan) {
             // 保留 active 状态，稍后由 start() 从断点继续（已完成的步骤不会重跑）。
-            this.store.upsertTaskPlan({ ...plan, pauseKind: null, pauseReason: null, error: null, updatedAt: now() });
-            resumeAfterRateLimit.push(task.id);
-          } else {
+            this.store.upsertTaskPlan({ ...plan, pauseKind: null, pauseReason: null, error: null, updatedAt: t });
+            pendingResumes.push({ taskId: task.id, rateLimit: true });
+          }
+          for (const w of this.store.getOpenRateLimitWaitsForTask(task.id)) {
+            this.store.endRateLimitWait(w.id, t, 'interrupted');
+          }
+          continue;
+        }
+        if (t - lastActivityAt > resumeWindowMs) {
+          // 超出自动续跑时间窗：仍按运行时中断暂停，等用户手动点重试继续。
+          if (plan && activePlan) {
             this.store.upsertTaskPlan({
               ...plan,
               status: 'paused',
               pauseKind: 'runtime_error',
               pauseReason: '服务重启中断了自动流程，可点击重试继续',
               error: '服务重启中断',
-              updatedAt: now(),
+              updatedAt: t,
             });
           }
+          continue;
         }
-        for (const w of this.store.getOpenRateLimitWaitsForTask(task.id)) {
-          this.store.endRateLimitWait(w.id, now(), 'interrupted');
+        const breaker = this.autoResumeBreakerState(task.id, t, circuitWindowMs, circuitThreshold);
+        if (breaker.tripped) {
+          const windowLabel =
+            circuitWindowMs % 60000 === 0
+              ? `${circuitWindowMs / 60000} 分钟`
+              : `${Math.max(1, Math.round(circuitWindowMs / 1000))} 秒`;
+          const reason = `${windowLabel}内已自动恢复 ${breaker.count} 次且无新用户消息，已熔断，请手动重试`;
+          if (plan) {
+            this.store.upsertTaskPlan({
+              ...plan,
+              status: 'paused',
+              pauseKind: 'runtime_error',
+              pauseReason: reason,
+              error: reason,
+              updatedAt: t,
+            });
+          }
+          this.recordEvent(task.id, {
+            type: 'failure',
+            phase: 'system',
+            actorKind: 'system',
+            actorName: '编排器',
+            title: '已暂停：自动恢复已熔断',
+            detail: reason,
+            status: 'failed',
+            startedAt: t,
+            payload: {
+              pauseKind: 'runtime_error',
+              autoResumeCircuitBroken: true,
+              recentAutoResumes: breaker.count,
+              circuitWindowMs,
+              circuitThreshold,
+            },
+          });
+          this.notify(task.id);
+          continue;
         }
+        if (plan && activePlan) {
+          // 清掉暂停标记并保留 active 状态；start() 会按阶段恢复并只重跑未完成步骤。
+          this.store.upsertTaskPlan({ ...plan, pauseKind: null, pauseReason: null, error: null, updatedAt: t });
+        }
+        this.recordEvent(task.id, {
+          type: 'resumed',
+          phase: 'system',
+          actorKind: 'system',
+          actorName: '编排器',
+          title: '服务重启后自动续跑',
+          detail: '检测到重启前仍在执行的活跃任务，自动从断点续跑（已完成步骤不重跑）',
+          status: 'done',
+          startedAt: t,
+          payload: {
+            auto: true,
+            reason: 'restart',
+            attempt: breaker.attempt,
+            windowMs: resumeWindowMs,
+            lastActivityAt,
+          },
+        });
+        pendingResumes.push({ taskId: task.id, rateLimit: false });
       }
     }
-    for (const taskId of resumeAfterRateLimit) {
+    for (const item of pendingResumes) {
+      const { taskId, rateLimit } = item;
       setImmediate(() => {
         try {
           this.start(taskId);
@@ -3495,7 +3594,7 @@ export class WorkflowOrchestrator {
           try {
             const p = this.store.getTaskPlan(taskId);
             if (p && p.status !== 'paused' && p.status !== 'completed' && p.status !== 'cancelled') {
-              const msg = `重启后自动恢复限流中的任务失败：${e?.message || String(e)}`;
+              const msg = `${rateLimit ? '重启后自动恢复限流中的任务失败' : '重启后自动恢复任务失败'}：${e?.message || String(e)}`;
               this.store.upsertTaskPlan({ ...p, status: 'paused', pauseKind: 'runtime_error', pauseReason: msg, error: msg, updatedAt: now() });
             }
           } catch {
@@ -3505,6 +3604,59 @@ export class WorkflowOrchestrator {
         }
       });
     }
+  }
+
+  /** 任务最近活动时间：取 plan.updatedAt 与最近 run/step 活动（开始/结束/更新时间）的最大值。 */
+  private lastTaskActivityAt(plan: TaskPlan | null, runs: TaskRun[], steps: PlanStep[]): number {
+    let at = plan?.updatedAt ?? 0;
+    for (const r of runs) {
+      at = Math.max(at, Number(r.startedAt) || 0, Number(r.finishedAt) || 0);
+    }
+    for (const s of steps) {
+      at = Math.max(at, Number(s.startedAt) || 0, Number(s.finishedAt) || 0, Number(s.updatedAt) || 0);
+    }
+    return at;
+  }
+
+  /**
+   * 自动恢复熔断状态：统计熔断窗内、且晚于最近一条用户消息的自动恢复事件（resumed + payload.auto）。
+   * 达到阈值说明在没有新用户输入的情况下反复重启续跑，应熔断而非继续启动。
+   */
+  private autoResumeBreakerState(
+    taskId: string,
+    at: number,
+    circuitWindowMs: number,
+    circuitThreshold: number
+  ): { tripped: boolean; count: number; attempt: number } {
+    let events: TaskEvent[] = [];
+    try {
+      events = this.store.listTaskEvents(taskId);
+    } catch {
+      events = [];
+    }
+    const windowStart = at - circuitWindowMs;
+    const recent = events.filter((e) => {
+      const startedAt = Number(e.startedAt) || 0;
+      return (
+        e.type === 'resumed' &&
+        e.payload?.auto === true &&
+        e.payload?.reason === 'restart' &&
+        startedAt >= windowStart &&
+        startedAt <= at
+      );
+    });
+    let latestUserAt = Number.NEGATIVE_INFINITY;
+    try {
+      for (const m of this.store.listMessages(taskId)) {
+        if (m.role === 'user' && Number.isFinite(m.createdAt) && m.createdAt > latestUserAt) latestUserAt = m.createdAt;
+      }
+    } catch {
+      /* 读取消息失败时按「无新用户消息」处理：优先熔断，避免重启-崩溃死循环 */
+    }
+    // 只统计最近一条用户消息之后的自动恢复；新用户消息会把崩溃循环计数清零。
+    const sinceUser = recent.filter((e) => (Number(e.startedAt) || 0) > latestUserAt);
+    const tripped = sinceUser.length >= circuitThreshold;
+    return { tripped, count: sinceUser.length, attempt: sinceUser.length + 1 };
   }
 
   private lastAssistantText(sessionId: string): string {

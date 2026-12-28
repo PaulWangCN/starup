@@ -482,7 +482,7 @@ describe('429 自愈：服务重启恢复', () => {
     expect(received.length).toBeGreaterThanOrEqual(1);
   }, 45000);
 
-  test('看板任务在 429 等待中重启：保留执行态并由编排器续跑；没有等待的任务仍按运行时中断暂停', async () => {
+  test('看板任务在 429 等待中重启：保留执行态并由编排器续跑；窗内活跃任务自动续跑，超窗任务按运行时中断暂停', async () => {
     const srv = await startServer(path.join(tmpBase, 'restart-task-data'));
     const wsPath = path.join(tmpBase, 'restart-task-ws');
     fs.mkdirSync(wsPath, { recursive: true });
@@ -502,25 +502,27 @@ describe('429 自愈：服务重启恢复', () => {
       return created.data.task.id;
     };
     const limitedTask = await mkTask('限流等待中的任务');
-    const normalTask = await mkTask('普通中断的任务');
+    const activeTask = await mkTask('时间窗内活跃的任务');
+    const staleTask = await mkTask('超出自动续跑时间窗的任务');
     const t = Date.now();
-    for (const taskId of [limitedTask, normalTask]) {
-      srv.store.upsertTaskPlan({
-        taskId,
-        summary: '执行中',
-        status: 'executing',
-        pauseReason: null,
-        pauseKind: null,
-        error: null,
-        runCount: 0,
-        createdAt: t,
-        updatedAt: t,
-        version: 1,
-        approvedAt: null,
-        acceptedAt: null,
-        reworkCount: 0,
-      });
+    const planBase = {
+      summary: '执行中',
+      status: 'executing' as const,
+      pauseReason: null,
+      pauseKind: null,
+      error: null,
+      runCount: 0,
+      createdAt: t,
+      version: 1,
+      approvedAt: null,
+      acceptedAt: null,
+      reworkCount: 0,
+    };
+    for (const taskId of [limitedTask, activeTask]) {
+      srv.store.upsertTaskPlan({ ...planBase, taskId, updatedAt: t });
     }
+    // 超过默认 24h 续跑窗的活跃任务：仍按运行时中断暂停，等待手动重试
+    srv.store.upsertTaskPlan({ ...planBase, taskId: staleTask, updatedAt: t - 25 * 60 * 60 * 1000 });
     srv.store.beginRateLimitWait({
       sessionId: limitedTask,
       runId: 'old-task-run',
@@ -535,13 +537,25 @@ describe('429 自愈：服务重启恢复', () => {
     try {
       orchestrator.recoverInterrupted();
       await new Promise((resolve) => setImmediate(resolve));
+      // 429 等待任务保留原路径续跑
       expect(startSpy).toHaveBeenCalledWith(limitedTask);
       const limitedPlan = srv.store.getTaskPlan(limitedTask)!;
       expect(limitedPlan.status).toBe('executing');
       expect(limitedPlan.pauseReason).toBeNull();
-      const normalPlan = srv.store.getTaskPlan(normalTask)!;
-      expect(normalPlan.status).toBe('paused');
-      expect(normalPlan.pauseKind).toBe('runtime_error');
+      // 无 429 等待的窗内活跃任务：自动续跑并标注自动恢复事件
+      expect(startSpy).toHaveBeenCalledWith(activeTask);
+      const activePlan = srv.store.getTaskPlan(activeTask)!;
+      expect(activePlan.status).toBe('executing');
+      expect(activePlan.pauseReason).toBeNull();
+      const resumedEvents = srv.store.listTaskEvents(activeTask).filter((e) => e.type === 'resumed');
+      expect(resumedEvents).toHaveLength(1);
+      expect(resumedEvents[0].payload).toMatchObject({ auto: true, reason: 'restart', attempt: 1 });
+      // 超窗任务不自动续跑
+      expect(startSpy).not.toHaveBeenCalledWith(staleTask);
+      const stalePlan = srv.store.getTaskPlan(staleTask)!;
+      expect(stalePlan.status).toBe('paused');
+      expect(stalePlan.pauseKind).toBe('runtime_error');
+      expect(stalePlan.pauseReason).toContain('服务重启中断了自动流程');
       expect(srv.store.getOpenRateLimitWaits()).toHaveLength(0);
     } finally {
       startSpy.mockRestore();
