@@ -2258,7 +2258,8 @@ export class WebStore {
       params.push(workspaceId);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const rows = this.stmt(`SELECT * FROM sessions ${where} ORDER BY last_message_at DESC, updated_at DESC`).all(...params);
+    // 会话列表按创建时间倒序（新创建的在前），不随回复/更新时间动态重排
+    const rows = this.stmt(`SELECT * FROM sessions ${where} ORDER BY created_at DESC, rowid DESC`).all(...params);
     return rows.map((r) => this.sessionRawToRow(r));
   }
 
