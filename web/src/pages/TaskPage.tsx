@@ -44,6 +44,7 @@ import { RateLimitBanner } from '../components/RateLimitBanner';
 import { cx } from '../lib/cx';
 import { keepIfSame } from '../lib/snapshot';
 import { fmtDuration, fmtTime, nextActionText, pauseKindHint, PHASE_ORDER, readableMultiline } from '../lib/taskStatusText';
+import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
 import {
   TASK_PHASE_LABELS,
   type AgentQuestion,
@@ -213,11 +214,13 @@ const APPROVAL_RISK_LABEL: Record<string, string> = {
 
 /** 把验证结论拆成「结论摘要」与「问题清单」，让验收卡片能直接展示未解决的问题。 */
 function splitReviewContent(content: string): { summary: string; issues: string[] } {
+  // 逐条结果块只供结构化展示；摘要与问题清单只看人类可读正文。
+  const text = splitReviewGrades(content).body;
   const marker = '\n\n**问题清单**：\n';
-  const idx = content.indexOf(marker);
-  if (idx < 0) return { summary: content.trim(), issues: [] };
-  const summary = content.slice(0, idx).trim();
-  const issues = content
+  const idx = text.indexOf(marker);
+  if (idx < 0) return { summary: text.trim(), issues: [] };
+  const summary = text.slice(0, idx).trim();
+  const issues = text
     .slice(idx + marker.length)
     .split(/\r?\n/)
     .map((line) => line.replace(/^\s*\d+[.)、]\s*/, '').trim())
@@ -898,6 +901,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const activeStepId = steps.find((s) => s.status === 'running')?.id ?? null;
   const failedStepCount = steps.filter((s) => s.status === 'failed' || s.status === 'blocked').length;
   const reviewArtifacts = (wf?.artifacts ?? []).filter((a) => a.type === 'review');
+  // 验证区逐条结果：解析评审产物末尾的逐条结果块（正文与 structured grades 分离）。
+  const reviewArtifactViews = reviewArtifacts.map((a) => ({ artifact: a, ...splitReviewGrades(a.content) }));
   const reviewRuns = (wf?.runs ?? []).filter((r) => r.kind === 'review');
   const activeStepSeq = wf?.activeStepSeq ?? steps.find((s) => s.status === 'running')?.seq ?? null;
   const completedSteps = steps.filter((s) => s.status === 'completed').length;
@@ -3183,13 +3188,45 @@ export function TaskPage({ taskId }: { taskId: string }) {
             </div>
           )}
           <div className="task-verify-artifacts">
-            {reviewArtifacts.map((a) => (
+            {reviewArtifactViews.map(({ artifact: a, body, grades }) => (
               <div key={a.id} className="task-verify-item">
                 <div className="task-verify-head">
                   <strong>{a.title}</strong>
                   <span className="task-muted">{fmtTime(a.createdAt)}</span>
                 </div>
-                <pre>{readableMultiline(a.content) || '（无结论文本）'}</pre>
+                {grades.length > 0 && (
+                  <div className="task-verify-grades">
+                    <div className="task-verify-grades-summary">
+                      <ListChecks size={13} />
+                      <span>
+                        逐条验收：{gradeCounts(grades).passed}/{grades.length} 条通过
+                        {gradeCounts(grades).failed > 0 ? `，未通过 ${gradeCounts(grades).failed} 条` : ''}
+                      </span>
+                    </div>
+                    <ul className="task-verify-grade-list">
+                      {grades.map((g) => (
+                        <li key={g.criteriaId} className={cx('task-verify-grade', g.passed ? 'is-pass' : 'is-fail')}>
+                          <div className="task-verify-grade-head">
+                            {g.passed ? <Check size={13} /> : <X size={13} />}
+                            <span className="task-verify-grade-id">{g.criteriaId}</span>
+                            <Badge variant={g.passed ? 'success' : 'danger'}>{g.passed ? '通过' : '未通过'}</Badge>
+                            {g.stepTitle && (
+                              <span className="task-verify-grade-step">
+                                步骤 {g.stepSeq}「{g.stepTitle}」
+                              </span>
+                            )}
+                          </div>
+                          {g.criterion && <div className="task-verify-grade-criterion">{g.criterion}</div>}
+                          <div className="task-verify-grade-evidence">
+                            <span>证据</span>
+                            <p>{g.evidence || '（未提供证据）'}</p>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                <pre>{readableMultiline(body) || '（无结论文本）'}</pre>
               </div>
             ))}
           </div>
@@ -3229,7 +3266,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     </button>
                     {open && (
                       <div className="task-artifact-body">
-                <pre>{readableMultiline(a.content) || '（空）'}</pre>
+                <pre>{readableMultiline(splitReviewGrades(a.content).body) || '（空）'}</pre>
                       </div>
                     )}
                   </li>

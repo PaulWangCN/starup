@@ -16,6 +16,7 @@ import {
 } from './types';
 import { readEvidenceScreenshot } from './browserEvidence';
 import { reviewPassed } from './taskEvents';
+import { stripReviewGradesBlock } from './reviewCriteria';
 import { isFailurePause } from './taskPhase';
 import { sessionGitStatus } from './workspaces';
 import { execGit } from './git';
@@ -154,12 +155,12 @@ export async function buildAcceptanceReport(
     const passed = reviewPassed(a);
     let summary = '';
     try {
-      const parsed = JSON.parse(a.content);
+      const parsed = JSON.parse(stripReviewGradesBlock(a.content));
       summary = typeof parsed?.summary === 'string' ? parsed.summary : typeof parsed?.message === 'string' ? parsed.message : '';
     } catch {
-      summary = excerpt(a.content, 300);
+      summary = excerpt(stripReviewGradesBlock(a.content), 300);
     }
-    if (!summary) summary = excerpt(a.content, 300);
+    if (!summary) summary = excerpt(stripReviewGradesBlock(a.content), 300);
     return { title: a.title, passed, summary, createdAt: a.createdAt };
   });
   const reviewRuns = (wf.runs ?? []).filter((r: any) => r.kind === 'review').length;

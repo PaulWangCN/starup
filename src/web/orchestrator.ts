@@ -61,6 +61,14 @@ import { BUDGET_EXCEEDED_PREFIX, budgetStatus } from './budget';
 import { detectReceiptCommands, maybeGenerateTaskReceipt } from './receipt';
 import { execGit } from './git';
 import { runControlledExec } from './sandbox';
+import {
+  GradedCriterion,
+  buildReviewCriteria,
+  formatFailedCriteria,
+  formatReviewCriteriaForPrompt,
+  serializeReviewGradesBlock,
+  validateReviewGrades,
+} from './reviewCriteria';
 
 /** 编排器只需要 Runner 的这些能力，便于测试时注入伪 Runner。 */
 export interface WorkflowRunnerLike {
@@ -107,7 +115,7 @@ interface Runtime {
   currentRunId?: string;
   currentStepId?: string;
   pendingPlan: { stepCount: number } | null;
-  pendingReview: { passed: boolean; summary: string; issues: string[] } | null;
+  pendingReview: { passed: boolean; summary: string; issues: string[]; grades: GradedCriterion[] } | null;
   /** 所有在途运行（规划/步骤/评审/返工）；并行步骤各自登记，暂停/取消时逐一停止。 */
   active: Map<string, ActiveRun>;
   /** 本轮规划中 submit_plan 因分工校验被拒的次数（防止模型死循环重试）。 */
@@ -144,6 +152,8 @@ interface ReviewDecision {
   passed: boolean;
   summary: string;
   issues: string[];
+  /** 逐条验收结果：与计划步骤的验收标准编号（criteriaId）一一对应。 */
+  grades: GradedCriterion[];
   /** 评审未通过后已自动返工排程，drive 应继续下一轮循环。 */
   continueFlow?: boolean;
 }
@@ -2223,8 +2233,15 @@ export class WorkflowOrchestrator {
       return null;
     }
     const t = now();
+    const grades = decision.grades ?? [];
+    const failedGrades = grades.filter((g) => !g.passed);
+    // 未过条款连同证据进入验证产物文本、事件详情与自动返工反馈。
+    const failedBlock = formatFailedCriteria(grades);
+    const failedText = failedBlock ? `\n\n${failedBlock}` : '';
     const issuesText = decision.issues.length ? `\n\n**问题清单**：\n${decision.issues.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : '';
+    const bodyText = `${decision.summary}${failedText}${issuesText}`;
     const reviewArtifactId = randomUUID();
+    const gradesBlock = serializeReviewGradesBlock(grades);
     this.store.insertTaskArtifact({
       id: reviewArtifactId,
       taskId,
@@ -2232,7 +2249,8 @@ export class WorkflowOrchestrator {
       stageId: row.taskStatus ?? null,
       type: 'review',
       title: `${stage.name} · 验收${decision.passed ? '通过' : '未通过'}`,
-      content: `${decision.summary}${issuesText}`.slice(0, 30000),
+      // 逐条结果块追加在末尾，正文按剩余长度截断，保证结构化结果不被截掉。
+      content: `${bodyText.slice(0, Math.max(0, 30000 - gradesBlock.length))}${gradesBlock}`,
       createdAt: t,
     });
     this.recordEvent(taskId, {
@@ -2241,21 +2259,35 @@ export class WorkflowOrchestrator {
       actorKind: 'agent',
       actorName: reviewer.name,
       title: `${stage.name} · 验收${decision.passed ? '通过' : '未通过'}`,
-      detail: `${decision.summary}${issuesText}`,
+      detail: bodyText,
       status: decision.passed ? 'done' : 'failed',
       runId: run.id,
       artifactId: reviewArtifactId,
+      payload: {
+        passed: decision.passed,
+        totalCriteria: grades.length,
+        passedCriteria: grades.length - failedGrades.length,
+        failedCriteriaIds: failedGrades.map((g) => g.criteriaId),
+        grades: grades.map((g) => ({
+          criteriaId: g.criteriaId,
+          stepSeq: g.stepSeq,
+          stepTitle: g.stepTitle,
+          criterion: g.text,
+          passed: g.passed,
+          evidence: g.evidence,
+        })),
+      },
     });
     if (!decision.passed) {
-      const feedback = `${decision.summary}${decision.issues.length ? `\n\n问题清单：\n${decision.issues.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : ''}`;
+      const feedback = `${decision.summary}${failedText}${decision.issues.length ? `\n\n问题清单：\n${decision.issues.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : ''}`;
       const cont = await this.autoRework(rt, row, board, stage, {
         source: 'review',
         feedback,
         reviewSummary: decision.summary,
       });
-      return { passed: false, summary: decision.summary, issues: decision.issues, continueFlow: cont };
+      return { passed: false, summary: decision.summary, issues: decision.issues, grades, continueFlow: cont };
     }
-    return { passed: true, summary: decision.summary, issues: decision.issues };
+    return { passed: true, summary: decision.summary, issues: decision.issues, grades };
   }
 
   private reportReview(ctx: WorkflowHookContext, args: any): { success: boolean; result?: string; error?: string } {
@@ -2266,6 +2298,10 @@ export class WorkflowOrchestrator {
     if (typeof args.passed !== 'boolean') return { success: false, error: 'passed 必须是 true 或 false' };
     const summary = cleanText(args.summary, 4000);
     if (!summary) return { success: false, error: 'summary 不能为空' };
+    // 结构化验收：逐条对照编号化的验收标准；缺失/重复/多余/非布尔/无证据一律拒绝，总体 passed 由逐条结果重算。
+    const criteria = buildReviewCriteria(this.store.listPlanSteps(ctx.taskId));
+    const verdict = validateReviewGrades(criteria, args.grades, args.passed);
+    if (!verdict.ok) return { success: false, error: verdict.error };
     const rawIssues = Array.isArray(args.issues) ? args.issues : [];
     const issues = rawIssues
       .filter((x: unknown) => typeof x === 'string')
@@ -2273,11 +2309,15 @@ export class WorkflowOrchestrator {
       .filter(Boolean)
       .slice(0, 20)
       .map((x: string) => readableMultiline(x.slice(0, 500)));
-    rt.pendingReview = { passed: args.passed, summary, issues };
+    rt.pendingReview = { passed: verdict.passed, summary, issues, grades: verdict.grades };
     this.notify(ctx.taskId);
+    const failedIds = verdict.grades.filter((g) => !g.passed).map((g) => g.criteriaId);
+    const verdictText = verdict.passed
+      ? `通过，${verdict.grades.length}/${verdict.grades.length} 条验收标准均满足`
+      : `未通过，未达标条款：${failedIds.join('、') || '见 summary'}`;
     return {
       success: true,
-      result: `验收结论已记录（${args.passed ? '通过' : '未通过'}）。请立即结束本轮，不要调用其他工具；编排器将据此流转。`,
+      result: `验收结论已记录（${verdictText}）。请立即结束本轮，不要调用其他工具；编排器将据此流转。`,
     };
   }
 
@@ -3570,6 +3610,8 @@ export class WorkflowOrchestrator {
     const plan = this.store.getTaskPlan(row.id);
     const steps = this.store.listPlanSteps(row.id);
     const artifacts = this.store.listTaskArtifacts(row.id);
+    const criteria = buildReviewCriteria(steps);
+    const criteriaText = formatReviewCriteriaForPrompt(criteria);
     const stepSummary = steps
       .map((s) => {
         const a = this.store.getAgentRow(s.agentId);
@@ -3587,9 +3629,12 @@ export class WorkflowOrchestrator {
       `任务描述：${row.description || '（无）'}`,
       `计划摘要：${plan?.summary || '（无计划）'}`,
       `计划步骤与完成情况：\n${stepSummary || '（无步骤）'}`,
+      criteriaText
+        ? `各步骤验收标准（逐条评审必须原样使用这些稳定编号 criteriaId，如 step-1-c1）：\n${criteriaText}`
+        : '各步骤验收标准：计划没有可逐条评分的验收标准（report_review 的 grades 可为空数组）。',
       artifactSummary ? `最近产物：\n${artifactSummary}` : '',
       `工作目录：${row.cwd}`,
-      `验收要求：\n1. 实际检查当前工作目录中的改动、测试或运行证据（例如 git diff、构建、测试命令），不要只复述执行者的自述。\n2. 不修改业务源码或测试文件；只读取、运行验证命令、给出结论。\n3. 对照任务目标和各步骤验收标准判断是否通过；存在未满足项或关键风险时 passed=false，并在 issues 中列出可执行的修改点。\n4. 必须调用 report_review 工具提交最终结论（passed、summary、issues）；提交成功后本轮会立即结束，不要继续输出。`,
+      `验收要求：\n1. 实际检查当前工作目录中的改动、测试或运行证据（例如 git diff、构建、测试命令），不要只复述执行者的自述。\n2. 不修改业务源码或测试文件；只读取、运行验证命令、给出结论。\n3. 逐条对照上面的验收标准：每条标准都必须在 grades 中恰好出现一次（criteriaId 与上面编号完全一致，不得遗漏、重复或自造编号），passed 为 true/false，evidence 写明实际核对到的证据（文件、命令输出或测试结果，不能为空）。\n4. 总体 passed 必须与逐条结果一致：所有条款都通过才可为 true；只要有一条未满足或存在关键风险，该条款 passed=false、总体 passed=false，并在 issues 中列出可执行的修改点（未过条款与证据会自动进入返工反馈）。\n5. 必须调用 report_review 工具提交最终结论（passed、summary、issues、grades）；提交成功后本轮会立即结束，不要继续输出。`,
     ]
       .filter(Boolean)
       .join('\n\n');
