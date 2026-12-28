@@ -1161,6 +1161,69 @@
   border-radius: 50%;
   background: var(--accent);
 }
+.task-flow-history-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--bg-muted);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s;
+}
+.task-flow-history-toggle:hover,
+.task-flow-history-toggle[aria-expanded="true"] {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.task-flow-history-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* 历史规划：默认折叠，点击后只读展示已归档计划的工作流图 */
+.task-phase-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px dashed var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-muted);
+}
+.task-phase-history-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.task-phase-history-head > svg {
+  flex-shrink: 0;
+  color: var(--text-4);
+}
+.task-phase-history-head strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.task-phase-history-sub {
+  font-size: 11px;
+  color: var(--text-4);
+}
+.task-phase-history .task-phase-card {
+  background: var(--bg-panel);
+}
 
 .task-phases {
   display: flex;
@@ -1555,6 +1618,9 @@
   }
   .task-phase-dag {
     padding: 8px 8px 10px 10px;
+  }
+  .task-phase-history {
+    padding: 8px 6px;
   }
   .task-plan-live > button {
     width: 100%;
