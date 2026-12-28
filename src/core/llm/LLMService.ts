@@ -21,6 +21,11 @@ import {
   noteRateLimitSuccess,
   RateLimitWaitReason,
 } from './rateLimitGate';
+import {
+  StreamDegenerationGuard,
+  classifySseLine,
+  formatToolArgumentDegenerationError,
+} from './streamHealth';
 import type { ThinkingEffort } from '../../shared/apiTypes';
 import {
   applyAnthropicThinking,
@@ -113,7 +118,11 @@ type CompatMessage = ConversationMessage & { reasoning_content?: string; name?: 
 /** 一次请求尝试的上下文：内部超时/调用方中止合并后的 signal，以及流空闲计时器控制。 */
 interface LLMAttemptContext {
   signal: AbortSignal;
-  /** 收到响应头 / 每次读取流数据前调用：把超时切换为“流空闲超时”并重新计时。 */
+  /**
+   * 收到响应头时调用：把超时切换为“流空闲超时”并开始计时；
+   * 之后仅在收到真实 SSE data 且产出有效增量（正文/思考/工具参数/用量/结束原因）时重臂；
+   * keepalive、注释、空行一律不重臂。
+   */
   armIdle: () => void;
   /** 标记已向调用方 callbacks 输出过内容：此后失败不再自动重试。 */
   markOutput: () => void;
@@ -771,13 +780,17 @@ export class LLMService {
     let usage: LLMUsage | undefined;
     let finishReason = '';
     const toolCalls: any[] = [];
+    /** 每个工具调用索引一个重复退化守卫（只保留尾部窗口，按增量检测）。 */
+    const argGuards = new Map<number, StreamDegenerationGuard>();
 
-    const applyData = (dataText: string): boolean => {
+    type SseApplyOutcome = { done: boolean; effective: boolean };
+    const applyData = (dataText: string): SseApplyOutcome => {
+      const none: SseApplyOutcome = { done: false, effective: false };
       const trimmed = dataText.trim();
-      if (!trimmed) return false;
-      if (trimmed === '[DONE]') return true;
+      if (!trimmed) return none;
+      if (trimmed === '[DONE]') return { done: true, effective: false };
       let data: any;
-      try { data = JSON.parse(trimmed); } catch { return false; }
+      try { data = JSON.parse(trimmed); } catch { return none; }
       if (data?.error) {
         const err = data.error;
         const errMessage = typeof err === 'string' ? err : err.message || JSON.stringify(err);
@@ -787,20 +800,26 @@ export class LLMService {
           ...(rateLimitStatus ? { status: rateLimitStatus } : {}),
         });
       }
+      // 只要解析出真实增量（正文/思考/工具参数/用量/结束原因）就返回 effective=true，供空闲计时器重臂。
+      let effective = false;
       // 部分 OpenAI 兼容服务把 usage 放在顶层；也兼容 Responses 风格 response.completed 事件
       const usageObj = data?.usage || data?.response?.usage;
       if (usageObj) {
         usage = usageObj;
         callbacks.onUsage?.(usageObj);
+        effective = true;
       }
       const choice = data?.choices?.[0];
       const delta = choice?.delta ?? choice?.message;
-      if (choice && typeof choice.finish_reason === 'string' && choice.finish_reason) finishReason = choice.finish_reason;
+      if (choice && typeof choice.finish_reason === 'string' && choice.finish_reason) {
+        finishReason = choice.finish_reason;
+        effective = true;
+      }
       if (delta) {
         const piece = pickDeltaText(delta.content);
-        if (piece) { content += piece; callbacks.onChunk?.(piece); }
+        if (piece) { content += piece; callbacks.onChunk?.(piece); effective = true; }
         const reasonPiece = pickDeltaText(delta.reasoning_content ?? delta.reasoning);
-        if (reasonPiece) { reasoning += reasonPiece; callbacks.onReasoning?.(reasonPiece); }
+        if (reasonPiece) { reasoning += reasonPiece; callbacks.onReasoning?.(reasonPiece); effective = true; }
         if (Array.isArray(delta.tool_calls)) {
           for (const part of delta.tool_calls) {
             const index = typeof part.index === 'number' ? part.index : toolCalls.length;
@@ -811,37 +830,57 @@ export class LLMService {
               if (part.function.name) {
                 if (!existing.function.name) existing.function.name = part.function.name;
                 else if (!existing.function.name.endsWith(part.function.name)) existing.function.name += part.function.name;
+                effective = true;
               }
-              if (part.function.arguments) existing.function.arguments += part.function.arguments;
+              if (part.function.arguments) {
+                existing.function.arguments += part.function.arguments;
+                effective = true;
+                // 工具参数重复退化检测：命中即中止（不可重试），避免把退化内容当正常参数执行。
+                let guard = argGuards.get(index);
+                if (!guard) {
+                  guard = new StreamDegenerationGuard();
+                  argGuards.set(index, guard);
+                }
+                const hit = guard.append(part.function.arguments);
+                if (hit) throw new LLMRequestError(formatToolArgumentDegenerationError(label, hit), { retryable: false });
+              }
             }
           }
         }
       }
-      return false;
+      return { done: false, effective };
     };
 
     try {
       let done = false;
       while (!done) {
-        ctx.armIdle();
+        // 不在每次 reader.read() 前重臂：只有真实 data 产出有效增量才重臂，
+        // 避免供应商只发 keepalive / 注释 / 空行时把空闲超时无限续命。
         const { value, done: streamDone } = await reader.read();
         if (streamDone) break;
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() ?? '';
         for (const rawLine of lines) {
-          const line = rawLine.trimEnd();
-          if (!line || line.startsWith(':') || !line.startsWith('data:')) continue;
-          if (applyData(line.slice(5).trimStart())) { done = true; break; }
+          const cls = classifySseLine(rawLine);
+          if (cls.kind !== 'data' || !cls.data) continue;
+          const outcome = applyData(cls.data);
+          if (outcome.effective) ctx.armIdle();
+          if (outcome.done) { done = true; break; }
         }
       }
       if (!done) {
         buffer += decoder.decode();
         for (const rawLine of buffer.split(/\r?\n/)) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data:')) continue;
-          if (applyData(line.slice(5).trimStart())) break;
+          const cls = classifySseLine(rawLine);
+          if (cls.kind !== 'data' || !cls.data) continue;
+          if (applyData(cls.data).done) break;
         }
+      }
+      // 流结束时补检：退化刚好在结束时才攒够窗口时也要报错。
+      for (const guard of argGuards.values()) {
+        const hit = guard.finish();
+        if (hit) throw new LLMRequestError(formatToolArgumentDegenerationError(label, hit), { retryable: false });
       }
       if (done) { try { await reader.cancel(); } catch { /* ignore */ } }
     } catch (error: any) {
@@ -987,11 +1026,13 @@ export class LLMService {
       let outputUsage: any = null;
       let stopReason: string | undefined;
       const toolBlocks: Record<number, { id: string; name: string; arguments: string }> = {};
-      const applyData = (dataText: string) => {
+      /** 每个工具块索引一个重复退化守卫。 */
+      const toolArgGuards: Record<number, StreamDegenerationGuard> = {};
+      const applyData = (dataText: string): boolean => {
         const trimmed = dataText.trim();
-        if (!trimmed) return;
+        if (!trimmed) return false;
         let data: any;
-        try { data = JSON.parse(trimmed); } catch { return; }
+        try { data = JSON.parse(trimmed); } catch { return false; }
         if (data.type === 'error' || data.error) {
           const err = data.error;
           const errType = String(err?.type || '');
@@ -1004,51 +1045,71 @@ export class LLMService {
             }
           );
         }
+        // 仅真实增量 / 用量 / 结束原因返回 true，供空闲计时器重臂（ping 等心跳事件返回 false）。
+        let effective = false;
         if (data.type === 'message_start') {
-          inputUsage = data.message?.usage || inputUsage;
+          if (data.message?.usage) { inputUsage = data.message.usage; effective = true; }
         } else if (data.type === 'content_block_start') {
           const block = data.content_block || {};
-          if (block.type === 'tool_use') toolBlocks[data.index] = { id: block.id || `call_${Date.now()}_${data.index}`, name: block.name || '', arguments: '' };
-          else if (block.type === 'text' && block.text) { content += block.text; outCallbacks?.onChunk?.(block.text); }
-          else if (block.type === 'thinking' && block.thinking) { reasoning += block.thinking; outCallbacks?.onReasoning?.(block.thinking); }
+          if (block.type === 'tool_use') {
+            toolBlocks[data.index] = { id: block.id || `call_${Date.now()}_${data.index}`, name: block.name || '', arguments: '' };
+            effective = true;
+          } else if (block.type === 'text' && block.text) { content += block.text; outCallbacks?.onChunk?.(block.text); effective = true; }
+          else if (block.type === 'thinking' && block.thinking) { reasoning += block.thinking; outCallbacks?.onReasoning?.(block.thinking); effective = true; }
         } else if (data.type === 'content_block_delta') {
           const delta = data.delta || {};
-          if (delta.type === 'text_delta' && delta.text) { content += delta.text; outCallbacks?.onChunk?.(delta.text); }
-          else if (delta.type === 'thinking_delta' && delta.thinking) { reasoning += delta.thinking; outCallbacks?.onReasoning?.(delta.thinking); }
+          if (delta.type === 'text_delta' && delta.text) { content += delta.text; outCallbacks?.onChunk?.(delta.text); effective = true; }
+          else if (delta.type === 'thinking_delta' && delta.thinking) { reasoning += delta.thinking; outCallbacks?.onReasoning?.(delta.thinking); effective = true; }
           else if (delta.type === 'input_json_delta') {
             const tb = toolBlocks[data.index] || (toolBlocks[data.index] = { id: `call_${Date.now()}_${data.index}`, name: '', arguments: '' });
-            tb.arguments += delta.partial_json || '';
+            const piece = delta.partial_json || '';
+            if (piece) {
+              tb.arguments += piece;
+              effective = true;
+              let guard = toolArgGuards[data.index];
+              if (!guard) {
+                guard = new StreamDegenerationGuard();
+                toolArgGuards[data.index] = guard;
+              }
+              const hit = guard.append(piece);
+              if (hit) throw new LLMRequestError(formatToolArgumentDegenerationError(label, hit), { retryable: false });
+            }
           }
         } else if (data.type === 'message_delta') {
-          outputUsage = data.usage || outputUsage;
-          if (data.delta?.stop_reason) stopReason = mapAnthropicStopReason(data.delta.stop_reason);
+          if (data.usage) { outputUsage = data.usage; effective = true; }
+          if (data.delta?.stop_reason) { stopReason = mapAnthropicStopReason(data.delta.stop_reason); effective = true; }
         }
+        return effective;
       };
       try {
         let finished = false;
         while (!finished) {
-          ctx.armIdle();
+          // 仅真实 data 且产出有效增量才重臂（ping 事件 / keepalive 注释不重臂）。
           const { value, done } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split(/\r?\n/);
           buffer = lines.pop() ?? '';
           for (const rawLine of lines) {
-            const line = rawLine.trimEnd();
-            if (!line.startsWith('data:')) continue;
-            const dataText = line.slice(5).trimStart();
-            applyData(dataText);
+            const cls = classifySseLine(rawLine);
+            if (cls.kind !== 'data' || !cls.data) continue;
+            const dataText = cls.data.trimStart();
+            if (applyData(dataText)) ctx.armIdle();
             if (dataText.includes('"message_stop"')) { finished = true; break; }
           }
         }
         if (!finished) {
           buffer += decoder.decode();
           for (const rawLine of buffer.split(/\r?\n/)) {
-            const line = rawLine.trim();
-            if (line.startsWith('data:')) applyData(line.slice(5).trimStart());
+            const cls = classifySseLine(rawLine);
+            if (cls.kind === 'data' && cls.data) applyData(cls.data);
           }
         } else {
           try { await reader.cancel(); } catch { /* ignore */ }
+        }
+        for (const key of Object.keys(toolArgGuards)) {
+          const hit = toolArgGuards[Number(key)].finish();
+          if (hit) throw new LLMRequestError(formatToolArgumentDegenerationError(label, hit), { retryable: false });
         }
       } catch (error: any) {
         try { await reader.cancel(); } catch { /* ignore */ }
@@ -1208,11 +1269,11 @@ export class LLMService {
       let usage: LLMUsage | undefined;
       let finishReason: string | undefined;
       const toolCalls: any[] = [];
-      const applyData = (dataText: string) => {
+      const applyData = (dataText: string): boolean => {
         const trimmed = dataText.trim();
-        if (!trimmed || trimmed === '[DONE]') return;
+        if (!trimmed || trimmed === '[DONE]') return false;
         let data: any;
-        try { data = JSON.parse(trimmed); } catch { return; }
+        try { data = JSON.parse(trimmed); } catch { return false; }
         if (data?.error) {
           const err = data.error;
           const status = String(err?.status || '');
@@ -1225,39 +1286,43 @@ export class LLMService {
             }
           );
         }
+        let effective = false;
         for (const cand of data?.candidates || []) {
+          const toolsBefore = toolCalls.length;
           const parsed = this.parseGeminiParts(cand?.content?.parts || [], toolCalls);
-          if (parsed.text) { content += parsed.text; outCallbacks?.onChunk?.(parsed.text); }
-          if (parsed.thought) { reasoning += parsed.thought; outCallbacks?.onReasoning?.(parsed.thought); }
+          if (toolCalls.length > toolsBefore) effective = true;
+          if (parsed.text) { content += parsed.text; outCallbacks?.onChunk?.(parsed.text); effective = true; }
+          if (parsed.thought) { reasoning += parsed.thought; outCallbacks?.onReasoning?.(parsed.thought); effective = true; }
           const mapped = mapGeminiFinishReason(cand?.finishReason);
-          if (mapped && mapped !== 'stop') finishReason = mapped;
-          else if (mapped && !finishReason) finishReason = mapped;
+          if (mapped && mapped !== 'stop') { finishReason = mapped; effective = true; }
+          else if (mapped && !finishReason) { finishReason = mapped; effective = true; }
         }
         const u = compactGeminiUsage(data?.usageMetadata);
-        if (u) { usage = u; outCallbacks?.onUsage?.(u); }
+        if (u) { usage = u; outCallbacks?.onUsage?.(u); effective = true; }
+        return effective;
       };
       try {
         let done = false;
         while (!done) {
-          ctx.armIdle();
+          // 仅真实 data 且产出有效增量才重臂。
           const { value, done: streamDone } = await reader.read();
           if (streamDone) break;
           buffer += decoder.decode(value, { stream: true });
           const lines = buffer.split(/\r?\n/);
           buffer = lines.pop() ?? '';
           for (const rawLine of lines) {
-            const line = rawLine.trimEnd();
-            if (!line.startsWith('data:')) continue;
-            const dataText = line.slice(5).trimStart();
-            applyData(dataText);
+            const cls = classifySseLine(rawLine);
+            if (cls.kind !== 'data' || !cls.data) continue;
+            const dataText = cls.data.trimStart();
+            if (applyData(dataText)) ctx.armIdle();
             if (dataText.trim() === '[DONE]') { done = true; break; }
           }
         }
         if (!done) {
           buffer += decoder.decode();
           for (const rawLine of buffer.split(/\r?\n/)) {
-            const line = rawLine.trim();
-            if (line.startsWith('data:')) applyData(line.slice(5).trimStart());
+            const cls = classifySseLine(rawLine);
+            if (cls.kind === 'data' && cls.data) applyData(cls.data);
           }
         }
       } catch (error: any) {
@@ -1361,7 +1426,7 @@ export class LLMService {
       try {
         let finished = false;
         while (!finished) {
-          ctx.armIdle();
+          // 仅解析出有效增量（正文/思考/工具调用/用量）的行才重臂；空行与空内容心跳不重臂。
           const { value, done } = await reader.read();
           if (done) break;
           buffer += decoder.decode(value, { stream: true });
@@ -1380,15 +1445,18 @@ export class LLMService {
                 ...(rateLimitStatus ? { status: rateLimitStatus } : {}),
               });
             }
+            let effective = false;
             const piece: string = data.message?.content || '';
-            if (piece) { content += piece; outCallbacks?.onChunk?.(piece); }
+            if (piece) { content += piece; outCallbacks?.onChunk?.(piece); effective = true; }
             const thought: string = data.message?.thinking || '';
-            if (thought) { reasoning += thought; outCallbacks?.onReasoning?.(thought); }
+            if (thought) { reasoning += thought; outCallbacks?.onReasoning?.(thought); effective = true; }
             if (Array.isArray(data.message?.tool_calls)) {
               for (const tc of data.message.tool_calls) toolCalls.push({ id: tc.id || `call_ollama_${toolCalls.length}`, type: 'function', function: { name: tc.function?.name || '', arguments: typeof tc.function?.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function?.arguments ?? {}) } });
+              if (data.message.tool_calls.length > 0) effective = true;
             }
             const u = this.mapOllamaUsage(data);
-            if (u) { usage = u; outCallbacks?.onUsage?.(u); }
+            if (u) { usage = u; outCallbacks?.onUsage?.(u); effective = true; }
+            if (effective) ctx.armIdle();
             if (data.done === true) {
               const mapped = mapOllamaDoneReason(data.done_reason);
               if (mapped) finishReason = mapped;
