@@ -10,6 +10,14 @@ import type {
   ProviderProtocol,
 } from '../../types';
 import { formatSyncTime, providerLabel } from '../../lib/format';
+import {
+  formatContextWindow,
+  formatPriceUsd,
+  pricingSourceLabel,
+  resolveModelPricing,
+  resolveModelWindow,
+  windowSourceLabel,
+} from '../../lib/modelCatalog';
 import { useToast } from '../ToastProvider';
 import { Badge, Button, Field, IconButton, Input, Modal, Select } from '../ui';
 
@@ -228,11 +236,23 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
   };
 
   const defaultModelDraft = models.find((m) => m.id === defaultModel);
-  const updateModelPrice = (field: 'inputPrice' | 'outputPrice' | 'cacheReadPrice', raw: string) => {
+  const updateModelPrice = (field: 'inputPrice' | 'outputPrice' | 'cacheReadPrice' | 'cacheWritePrice', raw: string) => {
     if (!defaultModel) return;
     const value = raw.trim() === '' ? undefined : Number(raw);
     setModels((prev) => prev.map((m) => (m.id === defaultModel ? { ...m, [field]: value } : m)));
   };
+
+  // 内置模型目录解析：用户显式值 > 目录（按 provider id / baseUrl 识别）> 启发式推断。
+  const catalogQuery = {
+    provider: kind,
+    providerId: isEdit ? provider?.id ?? null : null,
+    baseUrl: baseUrl.trim() || null,
+  };
+  const fallbackMaxOutputTokens =
+    maxTokens.trim() !== '' && Number.isFinite(Number(maxTokens)) && Number(maxTokens) > 0 ? Number(maxTokens) : undefined;
+  const priceNow = Date.now();
+  const windowOf = (m: ModelDraft) => resolveModelWindow(m.id, m, { ...catalogQuery, fallbackMaxOutputTokens });
+  const pricingOf = (m: ModelDraft) => resolveModelPricing(kind, m.id, m, priceNow, catalogQuery);
 
   /**
    * 直接向厂商 /models 拉取目录（不依赖先保存配置）。
@@ -371,7 +391,7 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
       bad = true;
     }
     if (models.some((m) =>
-      [m.inputPrice, m.outputPrice, m.cacheReadPrice].some((v) => v !== undefined && (!Number.isFinite(v) || v < 0 || v > 100_000)),
+      [m.inputPrice, m.outputPrice, m.cacheReadPrice, m.cacheWritePrice].some((v) => v !== undefined && (!Number.isFinite(v) || v < 0 || v > 100_000)),
     )) {
       setFormError('参考价格需为 0 ~ 100000 之间的数字（单位：USD / 百万 tokens）');
       bad = true;
@@ -587,7 +607,10 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
             </div>
             {models.length > 0 && (
               <div className="model-chips provider-model-chips">
-                {models.map((m) => (
+                {models.map((m) => {
+                  const win = windowOf(m);
+                  const pr = pricingOf(m);
+                  return (
                   <span key={m.id} className={'model-chip' + (m.id === defaultModel ? ' is-default' : '')}>
                     <button
                       type="button"
@@ -600,9 +623,18 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
                     </button>
                     <span className="model-chip-text mono">{m.id}</span>
                     {m.source === 'manual' && <span className="model-chip-source">手动</span>}
-                    {typeof m.contextWindow === 'number' && (
-                      <span className="model-chip-meta">{Math.round(m.contextWindow / 1000)}K</span>
-                    )}
+                    <span
+                      className="model-chip-meta"
+                      title={`上下文 ${win.contextWindow.toLocaleString()} tokens · 来源：${windowSourceLabel(win.contextSource)}${win.catalogProvider ? `（目录 ${win.catalogProvider}/${win.catalogModel}）` : ''}`}
+                    >
+                      {formatContextWindow(win.contextWindow)}
+                    </span>
+                    <span
+                      className={`model-price-badge is-${pr.source}`}
+                      title={`输入 ${formatPriceUsd(pr.input)} · 输出 ${formatPriceUsd(pr.output)} · 缓存读 ${formatPriceUsd(pr.cacheRead)} · 缓存写 ${formatPriceUsd(pr.cacheWrite)}（USD / 百万 tokens，${pricingSourceLabel(pr.source)}）`}
+                    >
+                      {pricingSourceLabel(pr.source)}
+                    </span>
                     <button
                       type="button"
                       className="model-chip-remove"
@@ -612,7 +644,8 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
                       <X size={11} />
                     </button>
                   </span>
-                ))}
+                  );
+                })}
               </div>
             )}
             <div className="model-add-row">
@@ -679,7 +712,7 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
             </Field>
             {defaultModel && (
               <>
-                <Field label="输入参考价（默认模型）" htmlFor="pm-price-in" hint="USD / 百万 tokens；留空记为未定价">
+                <Field label="输入参考价（默认模型）" htmlFor="pm-price-in" hint="USD / 百万 tokens；留空使用内置模型目录自动价，目录未收录则未定价（不猜价）">
                   <Input
                     id="pm-price-in"
                     type="number"
@@ -691,7 +724,7 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
                     mono
                   />
                 </Field>
-                <Field label="输出参考价（默认模型）" htmlFor="pm-price-out" hint="用于本机估算成本，实际账单以供应商为准">
+                <Field label="输出参考价（默认模型）" htmlFor="pm-price-out" hint="留空使用内置模型目录自动价；实际账单以供应商为准">
                   <Input
                     id="pm-price-out"
                     type="number"
@@ -703,7 +736,7 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
                     mono
                   />
                 </Field>
-                <Field label="缓存读取参考价（默认模型）" htmlFor="pm-price-cache" hint="留空时按输入参考价计算">
+                <Field label="缓存读取参考价（默认模型）" htmlFor="pm-price-cache" hint="留空时采用目录缓存读价，仍缺省则按输入参考价计算">
                   <Input
                     id="pm-price-cache"
                     type="number"
@@ -715,6 +748,46 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
                     mono
                   />
                 </Field>
+                <Field label="缓存写入参考价（默认模型）" htmlFor="pm-price-cache-write" hint="对应 Anthropic cache_creation_input_tokens；留空时采用目录缓存写价，仍缺省则按输入参考价计算">
+                  <Input
+                    id="pm-price-cache-write"
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={defaultModelDraft?.cacheWritePrice ?? ''}
+                    onChange={(e) => updateModelPrice('cacheWritePrice', e.target.value)}
+                    placeholder="例如 0.6"
+                    mono
+                  />
+                </Field>
+                {defaultModelDraft && (() => {
+                  const pr = pricingOf(defaultModelDraft);
+                  return (
+                    <div className={`model-price-effective is-${pr.source}`}>
+                      <div className="model-price-effective-head">
+                        <span className="model-price-effective-title">当前生效参考价</span>
+                        <span className={`model-price-badge is-${pr.source}`}>{pricingSourceLabel(pr.source)}</span>
+                      </div>
+                      {pr.source === 'unknown' ? (
+                        <p className="model-price-effective-text">
+                          未定价：该模型不在内置目录中且未填写输入/输出参考价，本机不会猜测价格，调用将记为「未定价」而非 $0。
+                        </p>
+                      ) : (
+                        <p className="model-price-effective-text mono">
+                          输入 {formatPriceUsd(pr.input)} · 输出 {formatPriceUsd(pr.output)} · 缓存读 {formatPriceUsd(pr.cacheRead)} · 缓存写 {formatPriceUsd(pr.cacheWrite)}
+                          <span className="model-price-effective-unit"> USD / 百万 tokens</span>
+                        </p>
+                      )}
+                      <p className="model-price-effective-hint">
+                        {pr.source === 'explicit'
+                          ? '手动覆盖优先于内置模型目录；清空输入框即恢复目录自动价。'
+                          : pr.source === 'catalog'
+                            ? '来自随包内置模型目录（离线快照）；任意字段均可手动覆盖。'
+                            : '可填写参考价手动覆盖，或从厂商同步模型 / 升级内置快照。'}
+                      </p>
+                    </div>
+                  );
+                })()}
               </>
             )}
           </div>

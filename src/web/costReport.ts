@@ -16,8 +16,10 @@ import type {
   CostReportBudget,
   CostReportDayRow,
   CostReportModelRow,
+  CostReportPricingSourceRow,
   CostReportSourceRow,
   CostReportTaskRow,
+  ModelPricingSource,
 } from '../shared/apiTypes';
 export type {
   CostReport,
@@ -26,6 +28,7 @@ export type {
   CostReportBudget,
   CostReportDayRow,
   CostReportModelRow,
+  CostReportPricingSourceRow,
   CostReportSourceRow,
   CostReportTaskRow,
 } from '../shared/apiTypes';
@@ -35,6 +38,7 @@ interface Agg {
   promptTokens: number;
   completionTokens: number;
   cachedTokens: number;
+  cacheWriteTokens: number;
   totalTokens: number;
   costUsd: number;
   pricedCalls: number;
@@ -42,7 +46,7 @@ interface Agg {
 }
 
 function emptyAgg(): Agg {
-  return { calls: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0, costUsd: 0, pricedCalls: 0, unpricedCalls: 0 };
+  return { calls: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, totalTokens: 0, costUsd: 0, pricedCalls: 0, unpricedCalls: 0 };
 }
 
 function addAgg(a: Agg, r: any): void {
@@ -53,11 +57,20 @@ function addAgg(a: Agg, r: any): void {
   a.promptTokens += Math.max(0, prompt);
   a.completionTokens += Math.max(0, completion);
   a.cachedTokens += Math.max(0, Number(r?.cachedTokens) || 0);
+  a.cacheWriteTokens += Math.max(0, Number(r?.cacheWriteTokens) || 0);
   a.totalTokens += Math.max(0, total);
   const cost = Number(r?.costUsd);
   a.costUsd += Number.isFinite(cost) && cost > 0 ? cost : 0;
   if (r?.priced) a.pricedCalls += 1;
   else a.unpricedCalls += 1;
+}
+
+function pricingSourceOf(r: any): ModelPricingSource {
+  return r?.pricingSource === 'explicit' || r?.pricingSource === 'catalog' || r?.pricingSource === 'unknown'
+    ? r.pricingSource
+    : r?.priced
+      ? 'explicit'
+      : 'unknown';
 }
 
 function roundCost(n: number): number {
@@ -93,8 +106,9 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
   const taskMap = new Map(taskRows.map((t) => [t.id, t]));
 
   const totalsAgg = emptyAgg();
-  const byModelMap = new Map<string, Agg & { provider: string; model: string }>();
+  const byModelMap = new Map<string, Agg & { provider: string; model: string; sources: Set<ModelPricingSource> }>();
   const bySourceMap = new Map<string, Agg>();
+  const byPricingMap = new Map<ModelPricingSource, Agg & { source: ModelPricingSource }>();
   const byAgentMap = new Map<string, Agg & { taskIds: Set<string> }>();
   const byTaskMap = new Map<string, Agg>();
   const byDayMap = new Map<string, { day: string; calls: number; totalTokens: number; costUsd: number }>();
@@ -110,10 +124,19 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
     const mk = `${r.provider || ''}\u0000${r.model || ''}`;
     let m = byModelMap.get(mk);
     if (!m) {
-      m = { ...emptyAgg(), provider: r.provider || '', model: r.model || '' };
+      m = { ...emptyAgg(), provider: r.provider || '', model: r.model || '', sources: new Set<ModelPricingSource>() };
       byModelMap.set(mk, m);
     }
     addAgg(m, r);
+    const ps = pricingSourceOf(r);
+    m.sources.add(ps);
+
+    let p = byPricingMap.get(ps);
+    if (!p) {
+      p = { ...emptyAgg(), source: ps };
+      byPricingMap.set(ps, p);
+    }
+    addAgg(p, r);
 
     const source = r.source || 'chat';
     let s = bySourceMap.get(source);
@@ -271,9 +294,11 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
       completionTokens: m.completionTokens,
       totalTokens: m.totalTokens,
       cachedTokens: m.cachedTokens,
+      cacheWriteTokens: m.cacheWriteTokens,
       costUsd: roundCost(m.costUsd),
       pricedCalls: m.pricedCalls,
       unpricedCalls: m.unpricedCalls,
+      pricingSource: (m.sources.size === 1 ? [...m.sources][0] : 'mixed') as ModelPricingSource | 'mixed',
       cacheRate: cacheRate(m.cachedTokens, m.promptTokens),
       avgCostPer1kTokens: m.totalTokens > 0 ? Math.round((m.costUsd / m.totalTokens) * 1000 * 1e6) / 1e6 : 0,
       costShare: share(m.costUsd, totalsAgg.costUsd),
@@ -291,6 +316,18 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
     }))
     .sort((x, y) => y.costUsd - x.costUsd || y.totalTokens - x.totalTokens || x.source.localeCompare(y.source));
 
+  const pricingOrder: Record<string, number> = { catalog: 0, explicit: 1, unknown: 2 };
+  const byPricingSource: CostReportPricingSourceRow[] = [...byPricingMap.values()]
+    .map((p) => ({
+      source: p.source,
+      calls: p.calls,
+      totalTokens: p.totalTokens,
+      costUsd: roundCost(p.costUsd),
+      unpricedCalls: p.unpricedCalls,
+      costShare: share(p.costUsd, totalsAgg.costUsd),
+    }))
+    .sort((x, y) => (pricingOrder[x.source] ?? 9) - (pricingOrder[y.source] ?? 9));
+
   const byDay: CostReportDayRow[] = [...byDayMap.values()]
     .map((d) => ({ ...d, costUsd: roundCost(d.costUsd) }))
     .sort((a, b) => a.day.localeCompare(b.day));
@@ -301,7 +338,7 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
       kind: 'unpriced',
       taskId: null,
       title: `${totalsAgg.unpricedCalls} 次调用未定价`,
-      detail: '未配置参考价格的调用按 $0 计入估算成本，实际账单可能更高；可在「模型」页补全输入/输出参考价。',
+      detail: '未配置参考价格且内置模型目录未收录的调用按 $0 计入估算成本，实际账单可能更高；可在「模型」页补全输入/输出参考价，或同步厂商目录/升级内置快照。',
     });
   }
   if (totalsAgg.calls - (byTask.reduce((n, t) => n + t.calls, 0)) > 0) {
@@ -328,6 +365,7 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
       completionTokens: totalsAgg.completionTokens,
       totalTokens: totalsAgg.totalTokens,
       cachedTokens: totalsAgg.cachedTokens,
+      cacheWriteTokens: totalsAgg.cacheWriteTokens,
       reasoningTokens,
       costUsd: totalsAgg.costUsd,
       pricedCalls: totalsAgg.pricedCalls,
@@ -349,6 +387,7 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
     byModel,
     bySource,
     byDay,
+    byPricingSource,
     alerts,
   };
 }
@@ -401,6 +440,10 @@ export function renderCostReportMarkdown(report: CostReport): string {
   lines.push(`- 生成时间：${new Date(report.generatedAt).toISOString()}`);
   lines.push(`- 调用 ${t.calls} 次 · 合计 ${t.totalTokens} tokens · 估算成本 ${usd(t.costUsd)}（已定价 ${t.pricedCalls} / 未定价 ${t.unpricedCalls}）`);
   lines.push(`- 缓存命中率 ${(t.cacheRate * 100).toFixed(1)}% · 任务 ${t.taskCount} 个 · Agent ${t.agentCount} 个 · 平均每任务 ${usd(t.avgCostPerTaskUsd)}`);
+  if (report.byPricingSource?.length) {
+    const label = (s: string) => (s === 'catalog' ? '目录自动计价' : s === 'explicit' ? '含手动覆盖' : '未定价');
+    lines.push(`- 计价来源：${report.byPricingSource.map((p) => `${label(p.source)} ${p.calls} 次`).join(' · ')}`);
+  }
   lines.push('');
   if (report.alerts.length) {
     lines.push('## 需要关注');
@@ -419,7 +462,10 @@ export function renderCostReportMarkdown(report: CostReport): string {
   for (const a of report.byAgent.filter((x) => x.calls > 0)) lines.push(`- ${a.name}：${a.calls} 次 · ${a.totalTokens} tokens · ${usd(a.costUsd)}（${(a.costShare * 100).toFixed(1)}%）`);
   lines.push('');
   lines.push('## 按模型');
-  for (const m of report.byModel) lines.push(`- ${m.provider} / ${m.model}：${m.calls} 次 · ${m.totalTokens} tokens · ${usd(m.costUsd)}（${(m.costShare * 100).toFixed(1)}%）`);
+  for (const m of report.byModel) {
+    const tag = m.pricingSource === 'catalog' ? '目录价' : m.pricingSource === 'explicit' ? '手动覆盖价' : m.pricingSource === 'unknown' ? '未定价' : m.pricingSource === 'mixed' ? '混合来源' : '';
+    lines.push(`- ${m.provider} / ${m.model}：${m.calls} 次 · ${m.totalTokens} tokens · ${usd(m.costUsd)}（${(m.costShare * 100).toFixed(1)}%）${tag ? ` · ${tag}` : ''}`);
+  }
   return lines.join('\n');
 }
 

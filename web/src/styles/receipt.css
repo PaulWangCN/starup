@@ -180,6 +180,136 @@
   color: var(--warn);
 }
 
+/* ---------- 未通过 / 无法判定的摘要与建议 ---------- */
+.receipt-failures {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--danger);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+}
+.receipt-failures-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1.5;
+  color: var(--text);
+}
+.receipt-failures-head > svg {
+  flex: none;
+  color: var(--danger);
+}
+.receipt-failures-count {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--danger);
+  white-space: nowrap;
+}
+.receipt-failure {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+.receipt-failure-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.receipt-failure-label {
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.receipt-failure-cmd {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.receipt-failure-output {
+  margin: 0;
+  padding: 7px 9px;
+  max-height: 150px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-raised);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.receipt-failure-no-output {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+.receipt-failure-advice {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.receipt-failure-advice > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--text-3);
+}
+.receipt-failure-next {
+  margin: 0;
+  padding-top: 8px;
+  border-top: 1px dashed var(--hairline);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.receipt-inconclusive-advice {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius-md);
+  background: var(--warn-soft);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text);
+}
+.receipt-inconclusive-advice > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warn);
+}
+.receipt-inconclusive-advice p {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- Git 事实 ---------- */
 .receipt-meta {
   display: grid;
@@ -625,6 +755,9 @@
 }
 
 @media (max-width: 560px) {
+  .receipt-failures-count {
+    margin-left: 0;
+  }
   .receipt-check-head {
     flex-wrap: wrap;
   }

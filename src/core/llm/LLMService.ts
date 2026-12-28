@@ -332,6 +332,7 @@ function compactAnthropicUsage(input: any, output: any): LLMUsage | undefined {
     completion_tokens: completion,
     total_tokens: prompt + completion,
     cache_read_input_tokens: cacheRead,
+    cache_creation_input_tokens: cacheWrite,
     prompt_cache_hit_tokens: cacheRead,
   };
 }

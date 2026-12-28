@@ -15,6 +15,7 @@ import {
   WebProviderKind,
 } from './types';
 import { getPreset, inferProtocol, providerLabel } from './providerCatalog';
+import { resolveModelPricing, resolveModelWindow, type ModelCatalogQuery } from './modelCatalog';
 
 /** 向后兼容的默认地址（仅作兜底；完整目录见 providerCatalog.ts）。 */
 export const PROVIDER_DEFAULTS: Record<string, { label: string; baseUrl: string }> = {
@@ -132,6 +133,8 @@ export function sanitizeModels(raw: unknown): ModelRef[] {
     if (outPrice !== undefined) model.outputPrice = outPrice;
     const cachePrice = optionalNumber(input.cacheReadPrice, 0, 100_000);
     if (cachePrice !== undefined) model.cacheReadPrice = cachePrice;
+    const cacheWritePrice = optionalNumber(input.cacheWritePrice, 0, 100_000);
+    if (cacheWritePrice !== undefined) model.cacheWritePrice = cacheWritePrice;
     if (Array.isArray(input.capabilities)) {
       const caps = [...new Set(input.capabilities.map((c) => String(c).trim()).filter(Boolean))].slice(0, 12);
       if (caps.length) model.capabilities = caps;
@@ -472,9 +475,70 @@ function mapRemoteModel(raw: any): Record<string, unknown> | null {
   return { id, name, contextWindow, maxOutputTokens, inputPrice, outputPrice, capabilities };
 }
 
-function finalizeVendorModels(rawList: any[]): ModelRef[] {
+function catalogQueryFor(rec: Pick<ProviderRecord, 'provider' | 'id' | 'baseUrl'>): ModelCatalogQuery {
+  return { provider: rec.provider, providerId: rec.id, baseUrl: rec.baseUrl };
+}
+
+/** 远程条目没给上下文字段时，用内置模型目录补全（远程 / 显式值优先；目录也没有则保持缺省，由运行时继续推断）。 */
+function withCatalogWindow(model: ModelRef, rec: Pick<ProviderRecord, 'provider' | 'id' | 'baseUrl'>): ModelRef {
+  const resolved = resolveModelWindow(model.id, model, { ...catalogQueryFor(rec) });
+  const out: ModelRef = { ...model };
+  if (out.contextWindow == null && resolved.contextSource === 'catalog') out.contextWindow = resolved.contextWindow;
+  if (out.maxOutputTokens == null && resolved.maxOutputSource === 'catalog') out.maxOutputTokens = resolved.maxOutputTokens;
+  return out;
+}
+
+function finalizeVendorModels(rawList: any[], rec: Pick<ProviderRecord, 'provider' | 'id' | 'baseUrl'>): ModelRef[] {
   const mapped = rawList.map((m) => mapRemoteModel(m)).filter((m): m is Record<string, unknown> => !!m);
-  return sanitizeModels(mapped).map((m) => ({ ...m, source: 'vendor-api' as const }));
+  return sanitizeModels(mapped).map((m) => ({ ...withCatalogWindow(m, rec), source: 'vendor-api' as const }));
+}
+
+const PRICE_FIELDS = ['inputPrice', 'outputPrice', 'cacheReadPrice', 'cacheWritePrice'] as const;
+
+/**
+ * 合并刷新结果与旧记录：厂商返回的字段为准，但旧记录里不是目录回填得出的显式值（上下文 / 价格）视为用户覆盖并保留；
+ * 旧值是目录价/推断值时允许被新的厂商值或目录值刷新。
+ */
+function mergeRefreshedModel(prev: ModelRef | undefined, fresh: ModelRef, query: ModelCatalogQuery): ModelRef {
+  const out: ModelRef = { ...fresh };
+  if (!prev) return out;
+  const window = resolveModelWindow(fresh.id, null, query);
+  const catalogCtx = window.contextSource === 'catalog' ? window.contextWindow : undefined;
+  const catalogMax = window.maxOutputSource === 'catalog' ? window.maxOutputTokens : undefined;
+  if (prev.contextWindow != null && (out.contextWindow == null || (prev.contextWindow !== out.contextWindow && prev.contextWindow !== catalogCtx))) {
+    out.contextWindow = prev.contextWindow;
+  }
+  if (prev.maxOutputTokens != null && (out.maxOutputTokens == null || (prev.maxOutputTokens !== out.maxOutputTokens && prev.maxOutputTokens !== catalogMax))) {
+    out.maxOutputTokens = prev.maxOutputTokens;
+  }
+  const pricing = resolveModelPricing(query.provider, fresh.id, null, Date.now(), query);
+  const catalogPrice = {
+    inputPrice: pricing.input,
+    outputPrice: pricing.output,
+    cacheReadPrice: pricing.cacheRead,
+    cacheWritePrice: pricing.cacheWrite,
+  };
+  for (const key of PRICE_FIELDS) {
+    const old = prev[key];
+    if (old == null) continue;
+    const next = fresh[key];
+    if (next == null) { out[key] = old; continue; }
+    if (old !== next && (catalogPrice[key] == null || old !== catalogPrice[key])) out[key] = old;
+  }
+  return out;
+}
+
+/** 同 id 的手工模型叠加到厂商条目上：用户填写的窗口 / 价格优先。 */
+function overlayManualOverride(base: ModelRef, manual: ModelRef): ModelRef {
+  const out: ModelRef = { ...base };
+  if (manual.name) out.name = manual.name;
+  if (manual.contextWindow != null) out.contextWindow = manual.contextWindow;
+  if (manual.maxOutputTokens != null) out.maxOutputTokens = manual.maxOutputTokens;
+  for (const key of PRICE_FIELDS) {
+    if (manual[key] != null) out[key] = manual[key];
+  }
+  if (manual.capabilities?.length) out.capabilities = manual.capabilities;
+  return out;
 }
 
 /** 调用厂家模型目录（按协议分派）。失败抛出带中文说明的 HttpError。 */
@@ -538,13 +602,13 @@ export async function fetchRemoteModels(rec: ProviderRecord): Promise<ModelRef[]
     const rawList = Array.isArray(data?.models) ? data.models : null;
     if (!rawList) throw new HttpError(502, 'Gemini 返回了无法识别的模型列表（期望 { models: [...] }）');
     const list = rawList.filter((m: any) => !Array.isArray(m?.supportedGenerationMethods) || m.supportedGenerationMethods.includes('generateContent'));
-    const models = finalizeVendorModels(list);
+    const models = finalizeVendorModels(list, rec);
     if (!models.length) throw new HttpError(502, '连接成功，但 Gemini 模型目录中没有可用于对话的模型');
     return models;
   }
   const rawList = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : Array.isArray(data?.models) ? data.models : null;
   if (!rawList) throw new HttpError(502, '模型目录返回了无法识别的格式（期望 { object: "list", data: [...] } 或 Gemini / Ollama 格式）');
-  const models = finalizeVendorModels(rawList);
+  const models = finalizeVendorModels(rawList, rec);
   if (models.length === 0) throw new HttpError(502, '连接成功，但厂商模型目录中没有可用于对话的模型');
   return models;
 }
@@ -616,10 +680,15 @@ export async function refreshProviderModels(store: WebStore, id: string): Promis
   if (!rec) throw new NotFoundError('模型配置不存在');
   const remote = await fetchRemoteModels(rec);
   const now = Date.now();
+  const query = catalogQueryFor(rec);
+  const previous = new Map(rec.models.map((m) => [m.id, m]));
+  // 刷新时保留已有模型上的手工覆盖（上下文 / 价格），不被厂商目录或内置目录回填覆盖。
+  const merged = remote.map((fresh) => mergeRefreshedModel(previous.get(fresh.id), fresh, query));
   const manual = rec.models.filter((m) => m.source === 'manual');
-  const merged = [...remote];
   for (const m of manual) {
-    if (!merged.some((x) => x.id === m.id)) merged.push(m);
+    const idx = merged.findIndex((x) => x.id === m.id);
+    if (idx >= 0) merged[idx] = overlayManualOverride(merged[idx], m);
+    else merged.push(m);
   }
   let defaultModel = rec.defaultModel;
   if (!defaultModel || !merged.some((m) => m.id === defaultModel)) defaultModel = remote[0]?.id || merged[0]?.id || '';

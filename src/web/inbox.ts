@@ -34,6 +34,7 @@ export function buildInbox(store: Store): InboxView {
       taskTitle,
       summary: `${approval.agentName || 'AI'} 请求：${approval.title}`,
       detail: [approval.detail, approval.effect].filter(Boolean).join('\n'),
+      rationale: approval.rationale ?? null,
       createdAt: approval.createdAt,
       approvalId: approval.id,
       actionKey: approval.actionKey,

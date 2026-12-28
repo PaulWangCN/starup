@@ -85,7 +85,20 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 
 ## 基线结果
 
-2026-12-28，「设置页移除旧 1060px 限宽、占满主内容区」改动工作区，StarUp `26.12.8`，Electron `43.10.1`（Chromium 150.0.7871.250），Node `v24.22.3`，Windows x64。本轮为含构建的完整运行（`npm run build` + `build:desktop` + `web:build` 后启动 Electron）。
+2026-12-28，「26.12.11 计划编排可视化 / 自动计费 / 审批理由 / 自迭代页滚动」改动工作区，StarUp `26.12.10`（待发布 `26.12.11`），Electron `43.10.1`（Chromium 150.0.7871.250），Node `v24.22.3`，Windows x64。本轮为含构建的完整运行（`npm run build` + `build:desktop` + `web:build` 后启动 Electron）。
+
+| 项目 | 结果 |
+| --- | --- |
+| 首屏/启动 | 引导页首次出现；CDP 连接 1.39s；reload 194ms；app-shell 2.42s（从启动算） |
+| 真实窗口（user32 探测） | 找到 Electron 主窗口 pid，可见 `isVisible=true`、未最小化、响应 `WM_NULL`、前台；1380×880 @ (270,80)，标题「对话 · StarUp」 |
+| 主题 | 默认 light → dark → light 还原；侧栏/背景/强调色令牌（`#2c5f63` / `#8fc4be`，`rgb(251,251,252)` / `rgb(26,26,30)`） |
+| 样式 | 浅/深首页及 19 路由：计算样式紫色渐变 0、样式表紫色 gradient 规则 0、accent 全部为松石青、`--purple` 为中性石墨 |
+| 路由（readyMs / 截图） | chat 4ms/52.2KB；inbox 369ms/47.0KB；board 369ms/59.4KB；tasks 10ms/59.4KB；night 362ms/79.6KB；schedules 353ms/88.9KB；capabilities 404ms/103.6KB；agents 403ms/97.7KB；models 328ms/49.7KB；codegraph 333ms/169.5KB；skills 343ms/70.3KB；mcp 333ms/46.9KB；settings 323ms/111.2KB；memory 322ms/75.7KB；usage 339ms/56.8KB；iteration 340ms/94.6KB；hooks 335ms/104.2KB；reliability 334ms/40.5KB；evals 325ms/108.9KB。全部 `ready=true`、`blank=false`（iteration 页切到三个 tab 后截图为 `electron-self-iteration.png`） |
+| 错误清单 | 未捕获异常 0、console.error 0、浏览器日志 error 0、API 4xx 0、5xx 0、失败请求 0、外部主机 0；157 个请求中 64 个 API 响应均 2xx；主进程日志 2 行无可疑行（日志显示 `StarUp 26.12.10 本地服务已启动`） |
+| 退出与清理 | Electron 退出码 0、`gracefulExit=true`、未强制结束、残留 Electron 进程 0、临时目录删除成功 |
+| 耗时 | 含构建 + 启动 + 19 路由的完整运行 48.8s（`build` 12.1s、`build:desktop` 1.7s、`web:build` 6.8s） |
+
+**上一轮基线（StarUp `26.12.8`，19 条路由，2026-12-28）**：
 
 | 项目 | 结果 |
 | --- | --- |
@@ -94,23 +107,9 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 | 主题 | 默认 light → dark → light 还原；侧栏/背景/强调色令牌（`#2c5f63` / `#8fc4be`，`rgb(251,251,252)` / `rgb(26,26,30)`） |
 | 样式 | 浅/深首页及 19 路由：计算样式紫色渐变 0、样式表紫色 gradient 规则 0、accent 全部为松石青、`--purple` 为中性石墨 |
 | 路由（readyMs / 正文长度 / 截图） | chat 4ms/185B/50.9KB；inbox 364ms/156/45.8KB；board 331ms/259/58.0KB；tasks 11ms/259/58.0KB；night 369ms/440/77.7KB；schedules 358ms/373/86.8KB；capabilities 400ms/669/101.1KB；agents 355ms/552/95.2KB；models 342ms/222/48.5KB；codegraph 355ms/1236/165.5KB；skills 341ms/459/68.6KB；mcp 341ms/237/45.7KB；settings 330ms/4244/108.5KB；memory 362ms/423/73.8KB；usage 336ms/297/51.3KB；iteration 356ms/628/90.8KB；hooks 335ms/1290/101.7KB；reliability 335ms/147/39.4KB；evals 343ms/914/106.3KB。全部 `ready=true`、`blank=false` |
-| 设置页全宽 | 真实 Electron 1364×841 下设置页截图 108.5KB（上一轮 104.2KB）；另以 1912×1034 浏览器实测：`.settings-page` left=212 / right=1912 / width=1700，`.page` 左右 padding 30 后 section-card 宽 1630（left=242/right=1872），横向溢出 0，浅/深色与 1120 宽窄屏均无横向溢出 |
-| 错误清单 | 未捕获异常 0、console.error 0、浏览器日志 error 0、API 4xx 0、5xx 0、失败请求 0、外部主机 0；153 个请求中 64 个 API 响应均 2xx；主进程日志 2 行无可疑行 |
-| 退出与清理 | Electron 退出码 0、`gracefulExit=true`、未强制结束、残留 Electron 进程 0、临时目录删除成功 |
-| 耗时 | 含构建 + 启动 + 19 路由的完整运行 45.4s（`build` 9.7s、`build:desktop` 1.7s、`web:build` 5.7s） |
-
-**上一轮基线（StarUp `26.12.6`，19 条路由，2026-12-27）**：
-
-| 项目 | 结果 |
-| --- | --- |
-| 首屏/启动 | 引导页首次出现；CDP 连接 1.28s；reload 208ms；app-shell 2.51s（从启动算） |
-| 真实窗口（user32 探测） | 找到 Electron 主窗口 pid，可见 `isVisible=true`、未最小化、响应 `WM_NULL`、前台；1380×880 @ (270,80)，标题「对话 · StarUp」 |
-| 主题 | 默认 light → dark → light 还原；侧栏/背景/强调色令牌（`#2c5f63` / `#8fc4be`，`rgb(251,251,252)` / `rgb(26,26,30)`） |
-| 样式 | 浅/深首页及 19 路由：计算样式紫色渐变 0、样式表紫色 gradient 规则 0、accent 全部为松石青、`--purple` 为中性石墨 |
-| 路由（readyMs / 正文长度 / 截图） | chat 3ms/185B/50.8KB；inbox 340ms/156/45.8KB；board 329ms/259/57.9KB；tasks 11ms/259/57.9KB；night 372ms/440/77.6KB；schedules 363ms/373/86.7KB；capabilities 386ms/669/101.0KB；agents 335ms/552/95.1KB；models 339ms/222/48.4KB；codegraph 343ms/1236/165.4KB；skills 336ms/459/68.5KB；mcp 325ms/237/45.7KB；settings 338ms/4244/104.2KB；memory 342ms/423/73.7KB；usage 347ms/297/51.2KB；iteration 352ms/628/90.9KB；hooks 326ms/1290/101.6KB；reliability 340ms/147/39.4KB；evals 345ms/914/106.2KB。全部 `ready=true`、`blank=false` |
 | 错误清单 | 未捕获异常 0、console.error 0、浏览器日志 error 0、API 4xx 0、5xx 0、失败请求 0、外部主机 0；152 个请求中 63 个 API 响应均 2xx；主进程日志 2 行无可疑行 |
 | 退出与清理 | Electron 退出码 0、`gracefulExit=true`、未强制结束、残留 Electron 进程 0、临时目录删除成功 |
-| 耗时 | 含构建 + 启动 + 19 路由的完整运行 44.4s |
+| 耗时 | 含构建 + 启动 + 19 路由的完整运行 45.4s |
 
 截图（CDP `Page.captureScreenshot`，来自真实 Electron 渲染进程，1364×841）：
 

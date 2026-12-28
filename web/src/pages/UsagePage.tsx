@@ -5,6 +5,7 @@ import { api, errMsg } from '../api';
 import type { CostReport, UsageSummary } from '../types';
 import { Button, EmptyState } from '../components/ui';
 import { cx } from '../lib/cx';
+import { pricingSourceLabel } from '../lib/modelCatalog';
 import { navigate } from '../router';
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -58,6 +59,7 @@ export function UsagePage() {
   const t = data?.totals;
   const maxDay = Math.max(1, ...(data?.byDay.map((d) => d.totalTokens) ?? [0]));
   const cacheRate = t && t.promptTokens > 0 ? Math.round((t.cachedTokens / t.promptTokens) * 100) : 0;
+  const pricingRows = cost?.byPricingSource.filter((p) => p.calls > 0) ?? [];
 
   return (
     <div className="ins-page">
@@ -65,7 +67,7 @@ export function UsagePage() {
         <div>
           <div className="ins-eyebrow"><BarChart3 size={13} /> 模型调用账本 · 本地估算</div>
           <h1>用量与成本</h1>
-          <p>每一次模型调用（对话、规划、执行、验证、压缩、记忆提炼）都会记账。成本按各模型配置的参考价格在本地估算，实际账单以供应商为准。</p>
+          <p>每一次模型调用（对话、规划、执行、验证、压缩、记忆提炼）都会记账。成本优先按随包内置模型目录自动计价，手动填写的参考价优先覆盖；目录未收录且未填价的调用明确记为「未定价」，不猜价。实际账单以供应商为准。</p>
         </div>
         <div className="ins-head-actions">
           <div className="ins-range" role="group" aria-label="统计区间">
@@ -107,6 +109,9 @@ export function UsagePage() {
               <span className="ins-stat-label"><Coins size={12} /> 估算成本</span>
               <strong>{money(t.costUsd)}</strong>
               <span className="ins-stat-sub">{t.pricedCalls} 次已定价{t.unpricedCalls > 0 ? ` · ${t.unpricedCalls} 次未定价` : ''}</span>
+              {pricingRows.length > 0 && (
+                <span className="ins-stat-sub ins-pricing-line">{pricingRows.map((p) => `${pricingSourceLabel(p.source)} ${p.calls} 次`).join(' · ')}</span>
+              )}
             </div>
             <div className="ins-stat">
               <span className="ins-stat-label"><TrendingDown size={12} /> 缓存命中</span>
@@ -125,10 +130,25 @@ export function UsagePage() {
               <div className="ins-card-head">
                 <div>
                   <h2><ShieldAlert size={14} /> 成本归因与预算预警</h2>
-                  <p>近 {cost.days} 天成本按任务、Agent 与模型归因；任务预算为累计口径，未定价调用不计入估算成本，但会单独提示。</p>
+                  <p>近 {cost.days} 天成本按任务、Agent 与模型归因；任务预算为累计口径，未定价调用不计入估算成本，但会单独提示。价格来源：自动目录 / 手动覆盖 / 未定价。</p>
                 </div>
                 <div className="ins-cost-head-actions">
                   <span className="ins-cost-total mono">{money(cost.totals.costUsd)}</span>
+                  {pricingRows.length > 0 && (
+                    <div className="ins-pricing-sources" role="list" aria-label="计价来源分布">
+                      {pricingRows.map((p) => (
+                        <span
+                          key={p.source}
+                          role="listitem"
+                          className={cx('ins-pricing-chip', `is-${p.source}`)}
+                          title={`${p.calls} 次调用 · 估算 ${money(p.costUsd)} · 占成本 ${(p.costShare * 100).toFixed(1)}%${p.unpricedCalls > 0 ? ` · ${p.unpricedCalls} 次未定价` : ''}`}
+                        >
+                          {pricingSourceLabel(p.source)} {p.calls} 次
+                          {p.source !== 'unknown' && p.costUsd > 0 ? ` · ${money(p.costUsd)}` : ''}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="ins-cost-exports">
                     <a
                       className="ins-cost-export"
@@ -243,7 +263,10 @@ export function UsagePage() {
                               <td><span className="mono">{m.model}</span><span className="ins-table-sub">{m.provider}</span></td>
                               <td className="num">{m.calls}{m.unpricedCalls > 0 ? ` · ${m.unpricedCalls} 未定价` : ''}</td>
                               <td className="num">{m.promptTokens > 0 ? `${Math.round(m.cacheRate * 100)}%` : '—'}</td>
-                              <td className="num">{money(m.costUsd)}</td>
+                              <td className="num">
+                                {money(m.costUsd)}
+                                <span className="ins-table-sub">{pricingSourceLabel(m.pricingSource)}</span>
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -257,6 +280,7 @@ export function UsagePage() {
                 {cost.totals.untrackedCalls > 0 && `未归属任务的调用 ${cost.totals.untrackedCalls} 次（${money(cost.totals.costUntrackedUsd)}），仍计入总成本；`}
                 {cost.totals.unpricedCalls > 0 && `未定价调用 ${cost.totals.unpricedCalls} 次，实际成本可能高于当前估算；`}
                 预算统计为任务累计口径，可能包含本周期之前的调用；金额均为本地估算，实际账单以供应商为准。
+                「自动目录」来自随包内置模型目录快照，可在模型配置中手动覆盖；「未定价」表示目录与手填价均缺失，成本不会按 0 猜测。
               </div>
             </section>
           )}
@@ -317,7 +341,7 @@ export function UsagePage() {
                   })}
                 </div>
                 <div className="ins-usage-note">
-                   未配置价格的模型调用会记为未定价，不计入估算成本；可在「设置 → 模型与 Agent → 模型」为模型补充参考价格。
+                   价格优先采用手动填写的参考价，其次采用随包内置模型目录自动价；两者都缺失的调用记为未定价、不计入估算成本，可在「设置 → 模型与 Agent → 模型」补充参考价或从厂商同步模型目录。
                 </div>
               </section>
 
@@ -325,13 +349,13 @@ export function UsagePage() {
                 <div className="ins-card-head">
                   <div>
                     <h2>按模型统计</h2>
-                    <p>近 {data.days} 天各供应商与模型的使用明细。</p>
+                    <p>近 {data.days} 天各供应商与模型的使用明细，含计价来源与缓存写 tokens。</p>
                   </div>
                 </div>
                 <div className="ins-table-wrap">
                   <table className="ins-table">
                     <thead>
-                      <tr><th>供应商 / 模型</th><th className="num">调用</th><th className="num">输入</th><th className="num">输出</th><th className="num">合计</th><th className="num">估算成本</th></tr>
+                      <tr><th>供应商 / 模型</th><th className="num">调用</th><th className="num">输入</th><th className="num">输出</th><th className="num">合计</th><th>计价来源</th><th className="num">估算成本</th></tr>
                     </thead>
                     <tbody>
                       {data.byModel.map((m) => (
@@ -341,6 +365,7 @@ export function UsagePage() {
                           <td className="num">{fmt(m.promptTokens)}</td>
                           <td className="num">{fmt(m.completionTokens)}</td>
                           <td className="num">{fmt(m.totalTokens)}</td>
+                          <td><span className={cx('ins-pricing-chip', `is-${m.pricingSource ?? 'unknown'}`)}>{pricingSourceLabel(m.pricingSource)}</span></td>
                           <td className="num">{money(m.costUsd)}</td>
                         </tr>
                       ))}
@@ -369,8 +394,14 @@ export function UsagePage() {
                           <td>{SOURCE_LABEL[r.source] ?? r.source}</td>
                           <td className="mono ins-table-dim">{r.protocol}</td>
                           <td className="num">{fmt(r.promptTokens)} / {fmt(r.completionTokens)}</td>
-                          <td className="num">{r.cachedTokens ? fmt(r.cachedTokens) : '—'}</td>
-                          <td className="num">{r.priced ? money(r.costUsd) : <span className="ins-table-dim">未定价</span>}</td>
+                          <td className="num">
+                            {r.cachedTokens ? fmt(r.cachedTokens) : '—'}
+                            {r.cacheWriteTokens ? <span className="ins-table-sub">写 {fmt(r.cacheWriteTokens)}</span> : null}
+                          </td>
+                          <td className="num">
+                            {r.priced ? money(r.costUsd) : <span className="ins-table-dim">未定价</span>}
+                            <span className="ins-table-sub">{pricingSourceLabel(r.pricingSource)}</span>
+                          </td>
                         </tr>
                       ))}
                     </tbody>

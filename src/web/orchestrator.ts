@@ -7,7 +7,10 @@
  *   重试与预算上限全部由本模块按规则决定；
  * - 所有模型运行都发生在隐藏的 step 子会话中，任务主会话只保存用户与任务 Agent 的沟通。
  */
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { WebStore } from './store';
 import {
   MAX_TASK_SUBAGENTS,
@@ -55,7 +58,9 @@ import { buildPhaseInfo, computePhase, summarizeWorkflow as summarizeWorkflowFro
 import { TaskEventLog, phaseForStageKind } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 import { BUDGET_EXCEEDED_PREFIX, budgetStatus } from './budget';
-import { maybeGenerateTaskReceipt } from './receipt';
+import { detectReceiptCommands, maybeGenerateTaskReceipt } from './receipt';
+import { execGit } from './git';
+import { runControlledExec } from './sandbox';
 
 /** 编排器只需要 Runner 的这些能力，便于测试时注入伪 Runner。 */
 export interface WorkflowRunnerLike {
@@ -73,6 +78,11 @@ export interface WorkflowRunnerLike {
       planStepId?: string | null;
       modelConfigId?: string | null;
       modelId?: string | null;
+      /** 并行步骤隔离工作树：覆盖会话 cwd / 分支 / worktreeId / gitMode（缺省沿用任务行）。 */
+      cwd?: string;
+      branch?: string | null;
+      worktreeId?: string | null;
+      gitMode?: 'direct' | 'worktree' | null;
     }
   ): Promise<SessionRow>;
   runWorkflowTurn(
@@ -98,12 +108,44 @@ interface Runtime {
   currentStepId?: string;
   pendingPlan: { stepCount: number } | null;
   pendingReview: { passed: boolean; summary: string; issues: string[] } | null;
+  /** 所有在途运行（规划/步骤/评审/返工）；并行步骤各自登记，暂停/取消时逐一停止。 */
+  active: Map<string, ActiveRun>;
+  /** 本轮规划中 submit_plan 因分工校验被拒的次数（防止模型死循环重试）。 */
+  invalidPlanAttempts: number;
 }
+
+interface ActiveRun {
+  sessionId: string;
+  runId: string;
+  stepId?: string;
+}
+
+/** 并行步骤的隔离工作树。 */
+interface StepWorkspace {
+  dir: string;
+  branch: string;
+}
+
+/** 一轮并行波次的隔离信息：基线与各步骤工作树。 */
+interface ParallelWave {
+  baseCommit: string;
+  branches: Map<string, StepWorkspace>;
+  worktreeRoot: string;
+}
+
+/** 自动返工上限：超过后降级为「编译/构建通过」门禁验收。 */
+const MAX_AUTO_REWORK = 3;
+/** 计划连续被分工校验拒绝的最大次数；达到后暂停规划，交由用户处理。 */
+const MAX_INVALID_PLAN_ATTEMPTS = 3;
+/** 并行调度版本号：submitPlan 写入 2；旧计划缺省 0 仍按串行执行。 */
+const SCHEDULING_VERSION_DAG = 2;
 
 interface ReviewDecision {
   passed: boolean;
   summary: string;
   issues: string[];
+  /** 评审未通过后已自动返工排程，drive 应继续下一轮循环。 */
+  continueFlow?: boolean;
 }
 
 const ERROR_KINDS: PauseKind[] = [
@@ -278,6 +320,11 @@ export class WorkflowOrchestrator {
         !!plan.pauseKind &&
         ERROR_KINDS.includes(plan.pauseKind),
       canCancel: !terminal,
+      autoReworkCount: plan?.autoReworkCount ?? 0,
+      maxAutoRework: MAX_AUTO_REWORK,
+      feedback: plan?.feedback ?? null,
+      degraded: plan?.degraded === true,
+      parallelLimit: this.resolveParallelLimit(board),
     };
   }
 
@@ -355,7 +402,7 @@ export class WorkflowOrchestrator {
     rt.paused = true;
     const msg = cleanText(reason, 400) || '已暂停自动流程';
     this.updatePlanPaused(taskId, 'manual', msg);
-    if (rt.currentSessionId) this.runner.stopSession(rt.currentSessionId);
+    this.stopAllRuns(rt);
     this.notify(taskId);
     return this.getWorkflow(taskId);
   }
@@ -408,7 +455,7 @@ export class WorkflowOrchestrator {
     const rt = this.runtimes.get(taskId);
     if (rt) {
       rt.cancelled = true;
-      if (rt.currentSessionId) this.runner.stopSession(rt.currentSessionId);
+      this.stopAllRuns(rt);
     }
     const t = now();
     const plan = this.store.getTaskPlan(taskId);
@@ -850,6 +897,40 @@ export class WorkflowOrchestrator {
       stepsChanged = true;
       const t = now();
       const coordinator = this.resolveBoardCoordinator(board);
+      const nextIds: string[] = body.steps.map((raw: any) => existing.find((s) => s.id === raw?.id)?.id ?? randomUUID());
+      const dependsToIds: string[][] = body.steps.map((raw: any, i: number) => {
+        const deps = Array.isArray(raw?.dependsOn) ? raw.dependsOn : [];
+        const out: string[] = [];
+        for (const d of deps) {
+          if (typeof d !== 'string' && typeof d !== 'number') continue;
+          const ref = String(d).trim();
+          const m = /^step-(\d+)$/i.exec(ref) ?? /^(\d+)$/.exec(ref);
+          let target = -1;
+          if (m) target = Number(m[1]) - 1;
+          else target = nextIds.indexOf(ref);
+          if (!Number.isInteger(target) || target < 0 || target >= nextIds.length) {
+            throw new BadRequestError(`第 ${i + 1} 步的依赖「${ref}」无效`);
+          }
+          if (target === i) throw new BadRequestError(`第 ${i + 1} 步不能依赖自身`);
+          if (!out.includes(nextIds[target])) out.push(nextIds[target]);
+        }
+        return out;
+      });
+      // 依赖环检测
+      const color = new Array<number>(nextIds.length).fill(0);
+      const visit = (i: number): boolean => {
+        if (color[i] === 1) return false;
+        if (color[i] === 2) return true;
+        color[i] = 1;
+        for (const depId of dependsToIds[i]) {
+          if (!visit(nextIds.indexOf(depId))) return false;
+        }
+        color[i] = 2;
+        return true;
+      };
+      for (let i = 0; i < nextIds.length; i++) {
+        if (!visit(i)) throw new BadRequestError('步骤依赖存在循环，请调整 dependsOn');
+      }
       nextSteps = body.steps.map((raw: any, i: number) => {
         if (!raw || typeof raw !== 'object') throw new BadRequestError(`第 ${i + 1} 步格式不正确`);
         const title = cleanText(raw.title, 120);
@@ -877,7 +958,7 @@ export class WorkflowOrchestrator {
           modelId = parsedModel.modelId;
         }
         return {
-          id: prevStep ? prevStep.id : randomUUID(),
+          id: nextIds[i],
           taskId,
           seq: i + 1,
           title,
@@ -886,7 +967,7 @@ export class WorkflowOrchestrator {
           agentId,
           modelConfigId,
           modelId,
-          dependsOn: [],
+          dependsOn: dependsToIds[i],
           acceptance,
           status: 'pending' as StepStatus,
           attempts: 0,
@@ -1087,6 +1168,8 @@ export class WorkflowOrchestrator {
       continueOnly,
       pendingPlan: null,
       pendingReview: null,
+      active: new Map(),
+      invalidPlanAttempts: 0,
     };
     this.busy.add(taskId);
     this.runtimes.set(taskId, rt);
@@ -1193,6 +1276,7 @@ export class WorkflowOrchestrator {
         });
         const outcome = await this.executeSteps(rt, row, board, stage);
         if (rt.paused || rt.cancelled) return;
+        if (outcome === 'rework') continue;
         if (outcome === 'complete') {
           const target = this.nextStage(board, stage);
           if (target) {
@@ -1231,7 +1315,7 @@ export class WorkflowOrchestrator {
           if (receipt) {
             this.recordReceiptEvent(taskId, receipt);
             if (receipt.status === 'failed') {
-              if (this.autoReworkForReceipt(rt, row, board, stage, receipt)) continue;
+              if (await this.autoRework(rt, row, board, stage, { source: 'receipt', receipt })) continue;
               return;
             }
           }
@@ -1243,6 +1327,7 @@ export class WorkflowOrchestrator {
         this.finishPlan(taskId, 'completed');
         return;
       }
+      if (decision?.continueFlow) continue;
       return;
     }
   }
@@ -1281,12 +1366,17 @@ export class WorkflowOrchestrator {
       approvedAt: null,
       acceptedAt: null,
       reworkCount: previous?.reworkCount ?? 0,
+      autoReworkCount: previous?.autoReworkCount ?? 0,
+      feedback: previous?.feedback ?? null,
+      degraded: previous?.degraded ?? false,
+      schedulingVersion: previous?.schedulingVersion ?? 0,
     };
     this.store.upsertTaskPlan(placeholder);
 
     rt.pendingPlan = null;
     rt.pendingReview = null;
     rt.phase = 'planning';
+    rt.invalidPlanAttempts = 0;
 
     let session: SessionRow;
     try {
@@ -1314,14 +1404,18 @@ export class WorkflowOrchestrator {
       finishedAt: null,
     };
     this.store.insertTaskRun(run);
-    rt.currentSessionId = session.id;
-    rt.currentRunId = run.id;
-    rt.currentStepId = undefined;
+    this.trackRun(rt, 'plan', { sessionId: session.id, runId: run.id });
     this.notify(taskId);
 
     let prompt = this.buildPlanPrompt(row, board, stage, coordinator);
     const planSteer = this.drainSteering(taskId);
     if (planSteer) prompt += `\n\n用户补充要求 / 验收反馈（必须体现在新计划中）：\n${planSteer}`;
+    if (previous?.feedback) {
+      prompt += `\n\n上一次自动返工反馈（来自评审/机器验证/步骤失败，必须在本次重规划中逐条修复，并在步骤里写明验证方式）：\n${previous.feedback}`;
+    }
+    if ((previous?.autoReworkCount ?? 0) > 0) {
+      prompt += `\n\n当前已是第 ${previous?.autoReworkCount} 次自动返工；本次仍须严格按分工要求重新规划并真正落地改动。`;
+    }
     let result: WorkflowTurnResult;
     try {
       const started = await this.runner.runWorkflowTurn(session.id, prompt, {
@@ -1334,8 +1428,7 @@ export class WorkflowOrchestrator {
     } catch (e) {
       result = { status: 'error', error: errText(e) };
     }
-    rt.currentSessionId = undefined;
-    rt.currentRunId = undefined;
+    this.untrackRun(rt, 'plan');
     const finished = now();
     const pendingPlan = rt.pendingPlan as { stepCount: number } | null;
     const runStatus: TaskRun['status'] =
@@ -1493,6 +1586,56 @@ export class WorkflowOrchestrator {
       if (!visit(i)) return { success: false, error: '步骤依赖存在循环，请调整 dependsOn 后重新提交' };
     }
 
+    // 复杂任务（步骤数 ≥3）强制真正分工：动态专家定义 + 实现步骤交给专家 + 独立 reviewer 验收。
+    if (parsed.length >= 3) {
+      const issues: string[] = [];
+      if (parsedSubagents.subagents.length === 0) {
+        issues.push('未定义任何动态专家：复杂任务必须在内联 subagents 中定义至少 1 个专家（key/name/systemPrompt），并用步骤的 agentKey 引用');
+      }
+      if (!parsedSubagents.reviewer) {
+        issues.push('未定义独立 reviewer：复杂任务必须提供 reviewer（含 name/systemPrompt），由与执行者不同的评审专家完成验收，不能用总控自审');
+      }
+      let dynamicStepCount = 0;
+      for (let i = 0; i < parsed.length; i++) {
+        const p = parsed[i];
+        const label = `第 ${i + 1} 步「${p.title}」`;
+        const verifyStep = isVerificationStepText(p.title, p.description);
+        const integrationStep = isIntegrationStepText(p.title, p.description);
+        if (reviewerId && p.agentId === reviewerId) {
+          if (!verifyStep) {
+            issues.push(`${label} 是实现/执行步骤却分配给了 reviewer；reviewer 只做只读验证/评审，请改由开发专家执行`);
+          }
+          continue;
+        }
+        if ([...subagentIds.values()].includes(p.agentId)) dynamicStepCount += 1;
+        if (p.agentId === coordinator.id && !integrationStep && !verifyStep) {
+          issues.push(`${label} 是实现类步骤却由总控自己执行；复杂任务中总控只做规划/集成/收尾/验证，请把实现步骤用 agentKey 分配给 subagents 中的专家`);
+        }
+      }
+      if (parsedSubagents.subagents.length > 0 && dynamicStepCount === 0) {
+        issues.push('没有任何步骤分配给 subagents 中定义的动态专家：请用 agentKey 把实现步骤交给专家执行（不能只在 subagents 里挂名）');
+      }
+      if (issues.length > 0) {
+        rt.invalidPlanAttempts += 1;
+        const attempts = rt.invalidPlanAttempts;
+        if (attempts >= MAX_INVALID_PLAN_ATTEMPTS) {
+          const reason = `计划连续 ${attempts} 次不符合复杂任务分工要求：${issues.join('；')}`;
+          this.pauseTask(rt, 'plan_failed', cleanText(reason, 900));
+          return {
+            success: true,
+            result: `计划未通过分工校验，已暂停（${cleanText(reason, 500)}）。请立即结束本轮，等待用户处理。`,
+          };
+        }
+        return {
+          success: false,
+          error:
+            `复杂任务（${parsed.length} 步）计划不符合分工要求，请修正后在同一轮重新调用 submit_plan（剩余 ${MAX_INVALID_PLAN_ATTEMPTS - attempts} 次机会）：\n` +
+            `- ${issues.join('\n- ')}\n` +
+            '要求：在 subagents 中定义实现专家（key/name/systemPrompt）并在实现步骤用 agentKey 引用；定义独立 reviewer；总控只承担规划/集成/收尾步骤；步骤用 dependsOn 标明依赖（可并行的步骤不要互相依赖）。',
+        };
+      }
+    }
+
     // 校验全部通过后再物化本任务的内联专家，避免无效计划留下残留 Agent。
     materializeTaskSubagents(this.store, ctx.taskId, parsedSubagents.subagents);
     if (parsedSubagents.reviewer) materializeTaskReviewer(this.store, ctx.taskId, parsedSubagents.reviewer);
@@ -1515,6 +1658,10 @@ export class WorkflowOrchestrator {
       approvedAt: null,
       acceptedAt: null,
       reworkCount: previous?.reworkCount ?? 0,
+      autoReworkCount: previous?.autoReworkCount ?? 0,
+      feedback: previous?.feedback ?? null,
+      degraded: previous?.degraded ?? false,
+      schedulingVersion: SCHEDULING_VERSION_DAG,
     };
     this.store.upsertTaskPlan(basePlan);
     for (let i = 0; i < parsed.length; i++) {
@@ -1557,7 +1704,12 @@ export class WorkflowOrchestrator {
         agentId: p.agentId,
         acceptance: p.acceptance,
       })),
-      comment: previous && previous.reworkCount ? `主控根据反馈重新规划（第 ${previous.reworkCount} 次打回）` : '主控生成计划',
+      comment:
+        previous && (previous.autoReworkCount ?? 0) > 0
+          ? `主控根据自动返工反馈重新规划（第 ${previous.autoReworkCount} 次自动返工）`
+          : previous && previous.reworkCount
+            ? `主控根据反馈重新规划（第 ${previous.reworkCount} 次打回）`
+            : '主控生成计划',
       createdAt: t,
     });
     const content = [
@@ -1626,7 +1778,12 @@ export class WorkflowOrchestrator {
 
   // ------------------------------------------------------------------ 执行阶段
 
-  private async executeSteps(rt: Runtime, row: SessionRow, board: Board, stage: BoardStage): Promise<'complete' | 'paused'> {
+  private async executeSteps(
+    rt: Runtime,
+    row: SessionRow,
+    board: Board,
+    stage: BoardStage
+  ): Promise<'complete' | 'paused' | 'rework'> {
     const taskId = row.id;
     rt.phase = 'executing';
     this.normalizeSteps(taskId, false);
@@ -1645,21 +1802,60 @@ export class WorkflowOrchestrator {
         })
         .sort((a, b) => a.seq - b.seq);
       if (ready.length === 0) {
+        const failedSteps = steps.filter((s) => s.status === 'failed');
+        if (failedSteps.length > 0) {
+          const feedback = `以下步骤处于失败状态，无法继续推进：\n${failedSteps
+            .map((s) => `- 步骤 ${s.seq}「${s.title}」：${snippet(s.error || '未知错误', 500)}`)
+            .join('\n')}`;
+          const cont = await this.autoRework(rt, row, board, stage, { source: 'step', feedback });
+          return cont ? 'rework' : 'paused';
+        }
         this.pauseTask(rt, 'step_failed', '没有可执行的就绪步骤：可能存在失败的依赖或未知阻塞');
         return 'paused';
       }
-      const step = ready[0];
-      const outcome = await this.runOneStep(rt, row, board, stage, step.id);
-      if (outcome === 'paused' || outcome === 'failed') {
-        if (rt.cancelled || rt.paused) return 'paused';
-        const fresh = this.store.getPlanStep(step.id);
-        this.pauseTask(
-          rt,
-          'step_failed',
-          `步骤「${step.title}」执行失败：${fresh?.error || '未知错误'}`,
-          fresh?.error ?? '步骤执行失败'
-        );
+      const plan = this.store.getTaskPlan(taskId);
+      const dag = plan?.schedulingVersion === SCHEDULING_VERSION_DAG;
+      const limit = dag ? this.resolveParallelLimit(board) : 1;
+      const remainingRuns = board.maxRuns - this.store.countTaskRuns(taskId);
+      if (remainingRuns <= 0) {
+        this.pauseTask(rt, 'budget', `已达到看板的最大运行次数（${board.maxRuns}），流程暂停`);
         return 'paused';
+      }
+      const wave = ready.slice(0, Math.max(1, Math.min(limit, ready.length, remainingRuns)));
+      let isolation: ParallelWave | null = null;
+      if (wave.length > 1) {
+        isolation = await this.prepareParallelWave(rt, row, board, wave);
+      }
+      if (!isolation) {
+        // 串行路径：单步或无法隔离时的安全回退（ready[0]）
+        const step = wave[0];
+        const outcome = await this.runOneStep(rt, row, board, stage, step.id);
+        if (outcome === 'paused') return 'paused';
+        if (rt.paused || rt.cancelled) return 'paused';
+        if (outcome === 'failed') {
+          const fresh = this.store.getPlanStep(step.id);
+          const feedback = `步骤 ${step.seq}「${step.title}」执行失败：${fresh?.error || '未知错误'}`;
+          const cont = await this.autoRework(rt, row, board, stage, { source: 'step', feedback });
+          return cont ? 'rework' : 'paused';
+        }
+        continue;
+      }
+      // 并行波次：每个步骤在独立 git worktree/分支执行，完成后按 seq 串行合并回任务工作树
+      const waveOutcome = await this.runParallelWave(rt, row, board, stage, wave, isolation);
+      if (rt.paused || rt.cancelled) return 'paused';
+      if (waveOutcome === 'paused') return 'paused';
+      if (waveOutcome === 'failed') {
+        const failedSteps = wave
+          .map((s) => this.store.getPlanStep(s.id))
+          .filter((s): s is PlanStep => !!s && s.status === 'failed');
+        const feedback =
+          failedSteps.length > 0
+            ? `并行步骤执行失败：\n${failedSteps
+                .map((s) => `- 步骤 ${s.seq}「${s.title}」：${snippet(s.error || '未知错误', 600)}`)
+                .join('\n')}`
+            : '并行步骤执行失败';
+        const cont = await this.autoRework(rt, row, board, stage, { source: 'step', feedback });
+        return cont ? 'rework' : 'paused';
       }
     }
     return rt.cancelled || rt.paused ? 'paused' : 'complete';
@@ -1670,9 +1866,11 @@ export class WorkflowOrchestrator {
     row: SessionRow,
     board: Board,
     stage: BoardStage,
-    stepId: string
+    stepId: string,
+    opts: { isolation?: StepWorkspace; skipBeforeCheckpoint?: boolean; skipAfterCheckpoint?: boolean } = {}
   ): Promise<'completed' | 'failed' | 'paused'> {
     const taskId = row.id;
+    const stepCwd = opts.isolation?.dir ?? row.cwd;
     for (;;) {
       if (rt.paused || rt.cancelled) return 'paused';
       if (await this.budgetGate(rt, this.store.getSessionRow(taskId) ?? row, stepId)) return 'paused';
@@ -1683,6 +1881,7 @@ export class WorkflowOrchestrator {
         this.pauseTask(rt, 'budget', `已达到看板的最大运行次数（${board.maxRuns}），流程暂停`);
         return 'paused';
       }
+      if (rt.paused || rt.cancelled) return 'paused';
       const agent = this.store.getAgentRow(step.agentId);
       const agentIssue = !agent
         ? `步骤指定的 Agent「${step.agentId}」不存在`
@@ -1695,8 +1894,10 @@ export class WorkflowOrchestrator {
         this.store.updatePlanStep(stepId, { status: 'failed', error: agentIssue, finishedAt: now() });
         return 'failed';
       }
-      // 可恢复执行：每次尝试前先保存一份检查点（失败自动跳过非 Git 工作区）。
-      await this.autoCheckpoint(row, 'before_step', stepId, `步骤 ${step.seq} 执行前`, this.maxCompletedSeq(taskId));
+      // 可恢复执行：每次尝试前先保存一份检查点（失败自动跳过非 Git 工作区）。并行步骤由波次统一处理。
+      if (!opts.skipBeforeCheckpoint) {
+        await this.autoCheckpoint(row, 'before_step', stepId, `步骤 ${step.seq} 执行前`, this.maxCompletedSeq(taskId));
+      }
       if (rt.paused || rt.cancelled) return 'paused';
       const t = now();
       const runningStep = this.store.updatePlanStep(stepId, {
@@ -1713,8 +1914,13 @@ export class WorkflowOrchestrator {
         actorKind: 'system',
         actorName: '编排器',
         title: `开始步骤 ${runningStep.seq}：${runningStep.title}（第 ${runningStep.attempts} 次尝试）`,
-        detail: `负责 Agent：${this.store.getAgentRow(runningStep.agentId)?.name ?? runningStep.agentId}`,
+        detail: `负责 Agent：${this.store.getAgentRow(runningStep.agentId)?.name ?? runningStep.agentId}${
+          opts.isolation ? `\n隔离工作树：${opts.isolation.dir}（分支 ${opts.isolation.branch}）` : ''
+        }`,
         status: 'running',
+        payload: opts.isolation
+          ? { stepId, parallel: true, worktreeDir: opts.isolation.dir, branch: opts.isolation.branch }
+          : { stepId },
       });
 
       let session: SessionRow;
@@ -1726,6 +1932,9 @@ export class WorkflowOrchestrator {
           planStepId: runningStep.id,
           modelConfigId: runningStep.modelConfigId,
           modelId: runningStep.modelId,
+          ...(opts.isolation
+            ? { cwd: opts.isolation.dir, branch: opts.isolation.branch, worktreeId: null, gitMode: 'direct' as const }
+            : {}),
         });
       } catch (e) {
         this.store.updatePlanStep(stepId, { status: 'failed', error: errText(e), finishedAt: now() });
@@ -1748,15 +1957,17 @@ export class WorkflowOrchestrator {
         finishedAt: null,
       };
       this.store.insertTaskRun(run);
-      rt.currentSessionId = session.id;
-      rt.currentRunId = run.id;
-      rt.currentStepId = stepId;
+      this.trackRun(rt, `step:${stepId}`, { sessionId: session.id, runId: run.id, stepId });
       rt.phase = 'executing';
       this.notify(taskId);
 
+      // 步骤完成自检的基线：开始执行前记录任务（或隔离）工作树的 git 指纹
+      const fpBefore = await this.gitFingerprint(stepCwd);
+
       let result: WorkflowTurnResult;
+      const trackKey = `step:${stepId}`;
       try {
-        let stepPrompt = this.buildStepPrompt(row, board, screenStep(runningStep), stage);
+        let stepPrompt = this.buildStepPrompt(row, board, screenStep(runningStep), stage, stepCwd);
         const steer = this.drainSteering(taskId);
         if (steer) {
           stepPrompt += `\n\n用户追加的补充要求（必须遵守，优先级高于原步骤说明）：\n${steer}`;
@@ -1776,19 +1987,41 @@ export class WorkflowOrchestrator {
           stageId: row.taskStatus ?? stage.id,
           stepId,
         });
+        this.trackRun(rt, trackKey, { sessionId: session.id, runId: started.runId, stepId });
         result = await started.result;
       } catch (e) {
         result = { status: 'error', error: errText(e) };
+      } finally {
+        this.untrackRun(rt, trackKey);
       }
-      rt.currentSessionId = undefined;
-      rt.currentRunId = undefined;
-      rt.currentStepId = undefined;
 
-      const output = result.status === 'completed' ? this.lastAssistantText(session.id) : '';
+      let finalStatus: 'completed' | 'failed' | 'stopped' =
+        result.status === 'completed' ? 'completed' : result.status === 'stopped' ? 'stopped' : 'failed';
+      let finalError: string | null =
+        result.status === 'error' || result.status === 'failed' ? result.error ?? '步骤失败' : null;
+      let output = result.status === 'completed' ? this.lastAssistantText(session.id) : '';
+      let selfCheckFailed = false;
+      if (result.status === 'completed') {
+        const totalSteps = this.store.listPlanSteps(taskId).length;
+        const verify = await this.verifyStepCompletion(rt, row, board, stage, runningStep, session, stepCwd, fpBefore, output, totalSteps, opts.isolation);
+        if (verify.paused) {
+          finalStatus = 'stopped';
+          finalError = null;
+          output = '';
+          await this.budgetGate(rt, this.store.getSessionRow(taskId) ?? row, stepId).catch(() => false);
+        } else if (!verify.ok) {
+          selfCheckFailed = true;
+          finalStatus = 'failed';
+          finalError = verify.feedback || '步骤完成自检未通过';
+          output = '';
+        } else {
+          output = verify.output;
+        }
+      }
       this.store.updateTaskRun(run.id, {
-        status: result.status === 'completed' ? 'completed' : result.status === 'stopped' ? 'stopped' : 'failed',
-        error: (result.status === 'error' || result.status === 'failed') ? result.error ?? '步骤失败' : null,
-        summary: result.status === 'completed' ? snippet(output || '（无文本输出）', 500) : null,
+        status: finalStatus,
+        error: finalStatus === 'failed' ? finalError ?? '步骤失败' : null,
+        summary: finalStatus === 'completed' ? snippet(output || '（无文本输出）', 500) : null,
         finishedAt: now(),
       });
       this.notify(taskId);
@@ -1804,11 +2037,25 @@ export class WorkflowOrchestrator {
         this.store.updatePlanStep(stepId, { status: 'pending', finishedAt: null, error: null });
         return 'paused';
       }
+      if (selfCheckFailed) {
+        this.store.updatePlanStep(stepId, { status: 'failed', error: finalError, finishedAt: now() });
+        this.recordEvent(taskId, {
+          type: 'step_finished',
+          phase: 'execute',
+          actorKind: 'system',
+          actorName: '编排器',
+          title: `步骤 ${runningStep.seq} 自检未通过、按未完成处理：${runningStep.title}`,
+          detail: snippet(finalError || '自检未通过', 1200),
+          status: 'failed',
+          runId: run.id,
+        });
+        return 'failed';
+      }
       if ((result.status === 'error' || result.status === 'failed') && result.error?.startsWith(BUDGET_EXCEEDED_PREFIX)) {
         await this.budgetGate(rt, this.store.getSessionRow(taskId) ?? row, stepId);
         return 'paused';
       }
-      if (result.status === 'completed') {
+      if (finalStatus === 'completed') {
         const text = output || '（步骤完成，无文本输出）';
         this.store.updatePlanStep(stepId, {
           status: 'completed',
@@ -1836,16 +2083,18 @@ export class WorkflowOrchestrator {
           status: 'done',
           runId: run.id,
         });
-        await this.autoCheckpoint(
-          row,
-          'after_step',
-          stepId,
-          `步骤 ${runningStep.seq} 完成`,
-          Math.max(runningStep.seq, this.maxCompletedSeq(taskId))
-        );
+        if (!opts.skipAfterCheckpoint) {
+          await this.autoCheckpoint(
+            row,
+            'after_step',
+            stepId,
+            `步骤 ${runningStep.seq} 完成`,
+            Math.max(runningStep.seq, this.maxCompletedSeq(taskId))
+          );
+        }
         return 'completed';
       }
-      if (result.status === 'stopped') {
+      if (finalStatus === 'stopped') {
         this.store.updatePlanStep(stepId, { status: 'failed', error: '步骤运行被停止', finishedAt: now() });
         this.recordEvent(taskId, {
           type: 'step_finished',
@@ -1859,7 +2108,7 @@ export class WorkflowOrchestrator {
         });
         return 'failed';
       }
-      const errMsg = result.error || '步骤运行失败';
+      const errMsg = finalError || '步骤运行失败';
       const fresh = this.store.getPlanStep(stepId);
       const attempts = fresh?.attempts ?? runningStep.attempts;
       if (attempts >= board.maxAttempts) {
@@ -1935,9 +2184,7 @@ export class WorkflowOrchestrator {
       finishedAt: null,
     };
     this.store.insertTaskRun(run);
-    rt.currentSessionId = session.id;
-    rt.currentRunId = run.id;
-    rt.currentStepId = undefined;
+    this.trackRun(rt, 'review', { sessionId: session.id, runId: run.id });
     this.notify(taskId);
 
     let result: WorkflowTurnResult;
@@ -1951,9 +2198,9 @@ export class WorkflowOrchestrator {
       result = await started.result;
     } catch (e) {
       result = { status: 'error', error: errText(e) };
+    } finally {
+      this.untrackRun(rt, 'review');
     }
-    rt.currentSessionId = undefined;
-    rt.currentRunId = undefined;
     const decision = rt.pendingReview as ReviewDecision | null;
     this.store.updateTaskRun(run.id, {
       status: result.status === 'completed' ? 'completed' : result.status === 'stopped' ? 'stopped' : 'failed',
@@ -2000,9 +2247,13 @@ export class WorkflowOrchestrator {
       artifactId: reviewArtifactId,
     });
     if (!decision.passed) {
-      const issues = decision.issues.length ? `；待处理：${decision.issues.slice(0, 3).join('；')}` : '';
-      this.pauseTask(rt, 'review_failed', `验收未通过：${snippet(decision.summary, 800)}${snippet(issues, 500)}`);
-      return { passed: false, summary: decision.summary, issues: decision.issues };
+      const feedback = `${decision.summary}${decision.issues.length ? `\n\n问题清单：\n${decision.issues.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : ''}`;
+      const cont = await this.autoRework(rt, row, board, stage, {
+        source: 'review',
+        feedback,
+        reviewSummary: decision.summary,
+      });
+      return { passed: false, summary: decision.summary, issues: decision.issues, continueFlow: cont };
     }
     return { passed: true, summary: decision.summary, issues: decision.issues };
   }
@@ -2059,6 +2310,433 @@ export class WorkflowOrchestrator {
   }
 
   // ------------------------------------------------------------------ 辅助
+
+  /** 并行上限：看板配置优先，默认 3，钳制到 1..4。 */
+  private resolveParallelLimit(board: Board | null | undefined): number {
+    const clamp = (value: unknown): number | null => {
+      if (value === null || value === undefined || value === '') return null;
+      const n = Number(value);
+      return Number.isFinite(n) && n >= 1 ? Math.max(1, Math.min(4, Math.floor(n))) : null;
+    };
+    // 约定优于配置：看板显式配置 > 全局设置 plan_parallel_limit > 默认 3（钳制在 1..4）
+    const fromBoard = clamp(board?.parallelLimit);
+    if (fromBoard !== null) return fromBoard;
+    let fromSetting: string | null = null;
+    try {
+      fromSetting = this.store.getSetting('plan_parallel_limit');
+    } catch {
+      fromSetting = null;
+    }
+    return clamp(fromSetting) ?? 3;
+  }
+
+  private trackRun(rt: Runtime, key: string, info: ActiveRun): void {
+    rt.active.set(key, info);
+    this.syncCurrentRun(rt);
+  }
+
+  private untrackRun(rt: Runtime, key: string): void {
+    if (rt.active.delete(key)) this.syncCurrentRun(rt);
+  }
+
+  /** 单槽兼容字段（currentSessionId/currentRunId/currentStepId）始终指向最近登记的在途运行。 */
+  private syncCurrentRun(rt: Runtime): void {
+    let last: ActiveRun | undefined;
+    for (const a of rt.active.values()) last = a;
+    rt.currentSessionId = last?.sessionId;
+    rt.currentRunId = last?.runId;
+    rt.currentStepId = last?.stepId;
+  }
+
+  /** 暂停/取消/手动改阶段时停止所有在途步骤会话（含并行步骤）。 */
+  private stopAllRuns(rt: Runtime): void {
+    const ids = new Set<string>();
+    for (const a of rt.active.values()) ids.add(a.sessionId);
+    if (rt.currentSessionId) ids.add(rt.currentSessionId);
+    for (const id of ids) {
+      try {
+        this.runner.stopSession(id);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private git(cwd: string, args: string[], allowFailure = true, timeoutMs = 30000) {
+    return execGit(cwd, args, { allowFailure, timeoutMs });
+  }
+
+  /**
+   * 工作树指纹：HEAD + `status --porcelain -uall` + 未暂存/已暂存 diff + 未跟踪文件内容（或大小/mtime）。
+   * 用于步骤完成自检：声称完成但指纹完全未变 → 判定没有产生任何真实改动。非 Git 目录返回 null（跳过自检）。
+   */
+  private async gitFingerprint(cwd: string | null | undefined): Promise<string | null> {
+    if (!cwd || !fs.existsSync(cwd)) return null;
+    try {
+      const inside = await this.git(cwd, ['rev-parse', '--is-inside-work-tree'], true, 10000);
+      if (inside.code !== 0 || inside.stdout.trim() !== 'true') return null;
+      const head = await this.git(cwd, ['rev-parse', '--verify', 'HEAD'], true, 10000);
+      const status = await this.git(cwd, ['status', '--porcelain=v1', '-uall'], true, 20000);
+      const diff = await this.git(cwd, ['diff', '--binary'], true, 30000);
+      const cached = await this.git(cwd, ['diff', '--cached', '--binary'], true, 30000);
+      const h = createHash('sha1');
+      h.update(head.code === 0 ? head.stdout.trim() : 'no-head');
+      h.update('\0');
+      h.update(status.stdout);
+      h.update('\0');
+      h.update(diff.stdout);
+      h.update('\0');
+      h.update(cached.stdout);
+      // status 只显示未跟踪文件路径；新文件内容变化不会改变 status，需要把内容纳入指纹
+      const untracked = status.stdout
+        .split(/\r?\n/)
+        .filter((l) => l.startsWith('?? '))
+        .map((l) => l.slice(3).trim())
+        .filter(Boolean);
+      const root = path.resolve(cwd);
+      for (const rel of untracked.slice(0, 40)) {
+        try {
+          const abs = path.resolve(root, rel);
+          if (abs !== root && !abs.startsWith(root + path.sep)) continue;
+          const st = fs.statSync(abs);
+          if (st.isFile() && st.size <= 2 * 1024 * 1024) {
+            h.update('\0' + rel + '\0');
+            h.update(fs.readFileSync(abs));
+          } else {
+            h.update('\0' + rel + '\0' + st.size + ':' + st.mtimeMs);
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+      return h.digest('hex');
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 准备并行波次：要求任务工作树是 Git 仓库且有 HEAD；先把任务工作树里未提交改动自动提交快照，
+   * 再为每个步骤从同一 HEAD 创建独立 git worktree + 分支。任何条件不满足返回 null（调用方回退串行）。
+   */
+  private async prepareParallelWave(rt: Runtime, row: SessionRow, board: Board, wave: PlanStep[]): Promise<ParallelWave | null> {
+    const cwd = row.cwd;
+    const fallback = (reason: string): null => {
+      this.recordEvent(row.id, {
+        type: 'info',
+        phase: 'execute',
+        actorKind: 'system',
+        actorName: '编排器',
+        title: '并行步骤回退为串行执行',
+        detail: reason,
+        status: 'info',
+        payload: { parallelFallback: true, reason, stepIds: wave.map((s) => s.id) },
+      });
+      return null;
+    };
+    if (row.isolation === false) return fallback('任务的隔离工作树已关闭，无法为并行步骤创建独立工作树');
+    try {
+      if (!cwd || !fs.existsSync(cwd)) return fallback(`任务工作目录不存在：${cwd || '（空）'}`);
+      const inside = await this.git(cwd, ['rev-parse', '--is-inside-work-tree'], true, 10000);
+      if (inside.code !== 0 || inside.stdout.trim() !== 'true') return fallback('任务工作目录不是 Git 仓库，无法隔离并行步骤');
+      const headCheck = await this.git(cwd, ['rev-parse', '--verify', 'HEAD'], true, 10000);
+      if (headCheck.code !== 0) return fallback('任务工作目录没有可用的 Git 提交，无法隔离并行步骤');
+      // 先自动提交任务工作树中未提交的改动，保证各步骤从同一快照分叉、合并时任务工作树干净
+      const dirty = await this.git(cwd, ['status', '--porcelain=v1', '-uall'], true, 20000);
+      if (dirty.code === 0 && dirty.stdout.trim()) {
+        const add = await this.git(cwd, ['add', '-A'], true, 60000);
+        if (add.code !== 0) return fallback(`快照任务工作树失败：${snippet(add.stderr || add.stdout || '', 300)}`);
+        const commit = await this.git(
+          cwd,
+          ['-c', 'user.name=StarUp', '-c', 'user.email=starup@local', 'commit', '-m', 'StarUp: 并行步骤执行前快照未提交改动'],
+          true,
+          60000
+        );
+        if (commit.code !== 0) return fallback(`自动提交任务工作树改动失败：${snippet(commit.stderr || commit.stdout || '', 300)}`);
+      }
+      const base = await this.git(cwd, ['rev-parse', '--verify', 'HEAD'], true, 10000);
+      if (base.code !== 0) return fallback('无法读取任务工作树 HEAD');
+      const baseCommit = base.stdout.trim();
+      const common = await this.git(cwd, ['rev-parse', '--git-common-dir'], true, 10000);
+      const commonDir = path.resolve(cwd, common.code === 0 ? common.stdout.trim() || '.git' : '.git');
+      const taskShort = row.id.slice(0, 8);
+      const worktreeRoot = path.join(commonDir, 'starup-step-worktrees', taskShort);
+      const branches = new Map<string, StepWorkspace>();
+      for (const step of wave) {
+        const branch = `starup-step-${taskShort}-${step.seq}-${randomUUID().slice(0, 8)}`;
+        const dir = path.join(worktreeRoot, `step-${step.seq}-${randomUUID().slice(0, 6)}`);
+        fs.mkdirSync(worktreeRoot, { recursive: true });
+        const add = await this.git(cwd, ['worktree', 'add', '-b', branch, dir, baseCommit], true, 120000);
+        if (add.code !== 0) {
+          for (const ws of branches.values()) await this.cleanupStepWorkspace(cwd, ws);
+          try {
+            if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+          } catch {
+            /* ignore */
+          }
+          await this.git(cwd, ['worktree', 'prune'], true);
+          return fallback(`创建隔离工作树失败：${snippet(add.stderr || add.stdout || '', 300)}`);
+        }
+        branches.set(step.id, { dir, branch });
+      }
+      this.recordEvent(row.id, {
+        type: 'info',
+        phase: 'execute',
+        actorKind: 'system',
+        actorName: '编排器',
+        title: `并行执行步骤 ${wave.map((s) => s.seq).join('、')}`,
+        detail: `每个步骤使用独立 git worktree 与分支（基于 ${baseCommit.slice(0, 8)}），完成后由编排器串行合并回任务工作树`,
+        status: 'running',
+        payload: { parallel: true, stepIds: wave.map((s) => s.id), baseCommit, worktreeRoot },
+      });
+      return { baseCommit, branches, worktreeRoot };
+    } catch (e) {
+      return fallback(`准备并行工作树异常：${errText(e)}`);
+    }
+  }
+
+  private async cleanupStepWorkspace(cwd: string, ws: StepWorkspace): Promise<void> {
+    await this.git(cwd, ['worktree', 'remove', '--force', ws.dir], true, 60000);
+    try {
+      if (fs.existsSync(ws.dir)) fs.rmSync(ws.dir, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+    await this.git(cwd, ['branch', '-D', ws.branch], true, 30000);
+  }
+
+  /**
+   * 执行一轮并行波次：各步骤并发执行（各自独立 worktree），全部结束后按 seq 顺序把已完成步骤提交并逐个 merge 回任务工作树；
+   * 合并冲突的步骤标为 failed 并把冲突写入 error；finally 清理所有临时 worktree/分支。
+   * 暂停/取消时丢弃尚未合并的隔离改动（不污染任务工作树）。
+   */
+  private async runParallelWave(
+    rt: Runtime,
+    row: SessionRow,
+    board: Board,
+    stage: BoardStage,
+    wave: PlanStep[],
+    isolation: ParallelWave
+  ): Promise<'completed' | 'failed' | 'paused'> {
+    const taskId = row.id;
+    const cwd = row.cwd;
+    let anyFailed = false;
+    try {
+      const results = await Promise.all(
+        wave.map(async (step) => {
+          const outcome = await this.runOneStep(rt, row, board, stage, step.id, {
+            isolation: isolation.branches.get(step.id),
+            skipBeforeCheckpoint: true,
+            skipAfterCheckpoint: true,
+          });
+          return { stepId: step.id, outcome };
+        })
+      );
+      if (rt.cancelled || rt.paused) return 'paused';
+      for (const r of results) {
+        if (r.outcome !== 'completed') {
+          if (r.outcome === 'failed') anyFailed = true;
+          continue;
+        }
+        const ws = isolation.branches.get(r.stepId);
+        const curStep = this.store.getPlanStep(r.stepId);
+        if (!ws || !curStep) {
+          anyFailed = true;
+          continue;
+        }
+        const failMerge = async (message: string) => {
+          await this.git(cwd, ['merge', '--abort'], true);
+          this.store.updatePlanStep(r.stepId, { status: 'failed', error: message, finishedAt: now() });
+          this.recordEvent(taskId, {
+            type: 'step_verification',
+            phase: 'execute',
+            actorKind: 'system',
+            actorName: '编排器',
+            title: `步骤 ${curStep.seq} 合并失败：${curStep.title}`,
+            detail: message,
+            status: 'failed',
+            payload: { stepId: r.stepId, seq: curStep.seq, reason: 'merge_conflict', parallel: true },
+          });
+          anyFailed = true;
+        };
+        // 提交步骤工作树内的全部改动
+        const status = await this.git(ws.dir, ['status', '--porcelain=v1', '-uall'], true, 20000);
+        if (status.code === 0 && status.stdout.trim()) {
+          const add = await this.git(ws.dir, ['add', '-A'], true, 60000);
+          if (add.code !== 0) {
+            await failMerge(`提交步骤改动失败（git add）：${snippet(add.stderr || add.stdout || '', 500)}`);
+            continue;
+          }
+          const commit = await this.git(
+            ws.dir,
+            ['-c', 'user.name=StarUp', '-c', 'user.email=starup@local', 'commit', '-m', `StarUp: 步骤 ${curStep.seq}「${curStep.title}」`],
+            true,
+            60000
+          );
+          if (commit.code !== 0) {
+            await failMerge(`提交步骤改动失败（git commit）：${snippet(commit.stderr || commit.stdout || '', 500)}`);
+            continue;
+          }
+        }
+        const stepHead = await this.git(ws.dir, ['rev-parse', '--verify', 'HEAD'], true, 10000);
+        const changed = stepHead.code === 0 && stepHead.stdout.trim() !== isolation.baseCommit;
+        if (changed) {
+          const merge = await this.git(
+            cwd,
+            [
+              '-c',
+              'user.name=StarUp',
+              '-c',
+              'user.email=starup@local',
+              'merge',
+              '--no-ff',
+              '--no-edit',
+              '-m',
+              `StarUp: 合并步骤 ${curStep.seq}「${curStep.title}」`,
+              ws.branch,
+            ],
+            true,
+            120000
+          );
+          if (merge.code !== 0) {
+            await failMerge(
+              `与其他并行步骤的改动发生冲突，无法合并到任务工作树：${snippet((merge.stderr || merge.stdout || '').trim(), 800) || 'git merge failed'}`
+            );
+            continue;
+          }
+        }
+        await this.autoCheckpoint(row, 'after_step', r.stepId, `步骤 ${curStep.seq} 完成`, Math.max(curStep.seq, this.maxCompletedSeq(taskId)));
+      }
+      const fresh = wave.map((s) => this.store.getPlanStep(s.id)).filter((s): s is PlanStep => !!s);
+      if (anyFailed || fresh.some((s) => s.status === 'failed')) return 'failed';
+      return 'completed';
+    } finally {
+      for (const ws of isolation.branches.values()) await this.cleanupStepWorkspace(cwd, ws);
+      await this.git(cwd, ['worktree', 'prune'], true);
+    }
+  }
+
+  /**
+   * 步骤完成自检（确定性守卫，不依赖 runner 的工具挂起机制）：
+   * - 仅对 ≥3 步的复杂计划里的「实现类步骤」生效（验证/评审/调研/审计等步骤允许无文件改动）；
+   * - 判定：git 指纹相对开始前零改动，或最终总结明确写着仍有未完成内容 → 不通过；
+   * - 不通过时先在同一会话追加一次纠正提示；仍不通过则返回 ok=false 与明确反馈，由调用方标失败并进入自动返工。
+   */
+  private async verifyStepCompletion(
+    rt: Runtime,
+    row: SessionRow,
+    board: Board,
+    stage: BoardStage,
+    step: PlanStep,
+    session: SessionRow,
+    stepCwd: string,
+    fpBefore: string | null,
+    output: string,
+    totalSteps: number,
+    isolation?: StepWorkspace
+  ): Promise<{ ok: boolean; paused?: boolean; output: string; feedback?: string }> {
+    const taskId = row.id;
+    // 零改动守卫只对复杂计划（≥3 步）里必须真实落地的实现类步骤生效；
+    // 「总结明确承认未完成」的措辞检查对所有步骤生效（简单任务与只读步骤也不得把未完成说成完成）。
+    const readOnlyStep =
+      isVerificationStepText(step.title, step.description, step.instruction) ||
+      isIntegrationStepText(step.title, step.description);
+    const guardChanges = totalSteps >= 3 && fpBefore !== null && !readOnlyStep;
+    if (!guardChanges && !claimsIncomplete(output)) return { ok: true, output };
+    const evaluate = async (text: string): Promise<string> => {
+      if (claimsIncomplete(text)) return '完成总结中明确写着仍有未完成内容（如只完成调研/部分改动）';
+      if (!guardChanges) return '';
+      const after = await this.gitFingerprint(stepCwd);
+      if (after === null) return '';
+      if (after === fpBefore) return '声称已完成，但工作目录没有任何文件改动（git 工作树指纹未变化）';
+      return '';
+    };
+    const firstReason = await evaluate(output);
+    if (!firstReason) return { ok: true, output };
+    this.recordEvent(taskId, {
+      type: 'step_verification',
+      phase: 'execute',
+      actorKind: 'system',
+      actorName: '编排器',
+      title: `步骤 ${step.seq} 自检未通过：${firstReason}`,
+      detail: snippet(output || '（无文本输出）', 800),
+      status: 'failed',
+      payload: {
+        stepId: step.id,
+        seq: step.seq,
+        reason: firstReason,
+        attempt: step.attempts,
+        action: 'correction_turn',
+        parallel: !!isolation,
+      },
+    });
+    const correctionPrompt = [
+      `【系统自检未通过】你在上一轮声称步骤已完成，但编排器的确定性自检发现：${firstReason}。`,
+      `本步骤是步骤 ${step.seq}「${step.title}」，属于必须真实落地的执行步骤（当前计划共 ${totalSteps} 步）。`,
+      '请立即在当前会话继续完成，不要重复已经在工作目录里的内容：',
+      '1. 如果还没有写代码/改文件，必须实际使用 write_file / edit_file 等工具把本步骤的实现落到工作目录，并运行必要检查；',
+      '2. 只读调研、只输出文字说明或只完成部分内容都不算完成；没有真实文件改动就不算完成，不要声称完成；',
+      '3. 改完后重新运行相关检查，并在最终回复中只如实总结你本轮实际做了哪些改动。',
+      `原步骤说明：${snippet(step.instruction, 1500)}`,
+    ].join('\n');
+    let corrResult: WorkflowTurnResult;
+    const fixKey = `step-fix:${step.id}`;
+    try {
+      const started = await this.runner.runWorkflowTurn(session.id, correctionPrompt, {
+        mode: 'step',
+        taskId,
+        stageId: row.taskStatus ?? stage.id,
+        stepId: step.id,
+      });
+      this.trackRun(rt, fixKey, { sessionId: session.id, runId: started.runId, stepId: step.id });
+      corrResult = await started.result;
+    } catch (e) {
+      corrResult = { status: 'error', error: errText(e) };
+    } finally {
+      this.untrackRun(rt, fixKey);
+    }
+    if (rt.paused || rt.cancelled) return { ok: false, paused: true, output: '', feedback: '步骤自检期间运行被暂停/取消' };
+    if ((corrResult.status === 'error' || corrResult.status === 'failed') && corrResult.error?.startsWith(BUDGET_EXCEEDED_PREFIX)) {
+      return { ok: false, paused: true, output: '', feedback: corrResult.error };
+    }
+    if (corrResult.status !== 'completed') {
+      return {
+        ok: false,
+        output: '',
+        feedback: `自检未通过（${firstReason}）；同一会话追加纠正未能完成：${corrResult.error || corrResult.status}`,
+      };
+    }
+    const output2 = this.lastAssistantText(session.id);
+    const reason2 = await evaluate(output2);
+    if (!reason2) {
+      this.recordEvent(taskId, {
+        type: 'step_verification',
+        phase: 'execute',
+        actorKind: 'system',
+        actorName: '编排器',
+        title: `步骤 ${step.seq} 自检通过（已检测到真实改动）`,
+        detail: '同一会话追加纠正后检测到工作树改动，继续推进',
+        status: 'done',
+        payload: { stepId: step.id, seq: step.seq, changed: true, attempt: step.attempts, parallel: !!isolation },
+      });
+      return { ok: true, output: output2 };
+    }
+    this.recordEvent(taskId, {
+      type: 'step_verification',
+      phase: 'execute',
+      actorKind: 'system',
+      actorName: '编排器',
+      title: `步骤 ${step.seq} 自检仍未通过：${reason2}`,
+      detail: '同一会话追加纠正后仍无有效产出，标记失败并进入自动返工',
+      status: 'failed',
+      payload: { stepId: step.id, seq: step.seq, reason: reason2, changed: false, final: true, attempt: step.attempts, parallel: !!isolation },
+    });
+    return {
+      ok: false,
+      output: '',
+      feedback: `自检未通过：${reason2}。步骤 ${step.seq}「${step.title}」声称完成，但同一会话追加纠正后仍没有产生有效改动；必须真正落地本步骤的实现（用 write_file/edit_file 等工具修改文件并运行验证）后再标记完成。`,
+    };
+  }
 
   private requireTask(taskId: string): SessionRow {
     const row = this.store.getSessionRow(taskId);
@@ -2145,85 +2823,260 @@ export class WorkflowOrchestrator {
   }
 
   /**
-   * 机器验证未通过：作为评审失败反馈给返工流程。
-   * 与验收打回一致：保存当前计划版本、追加反馈、清空计划回到执行/规划阶段，并带上修复说明；
-   * 自动返工次数达到上限或剩余运行预算不足时暂停，等待人工处理。
-   * 返回 true 表示已重排阶段，调用方应继续 drive 循环。
+   * 失败自动打回（验收未通过 / 回执失败 / 步骤执行或自检失败统一入口）。
+   * - 自动把失败问题持久化为 plan.feedback，归档当前计划并回到开发阶段重新规划/执行/验证，不暂停等用户；
+   * - 只按持久化的 autoReworkCount 计数（上限 3，不与历史回执数挂钩，重启后仍有效）；
+   * - 第 3 次之后再次失败不再返工，转入降级门禁（编译/类型检查/构建通过 + 无异常即可验收）；
+   * - 返回 true 表示已重排阶段（或已推进到下一阶段），调用方应继续 drive 循环。
    */
-  private autoReworkForReceipt(rt: Runtime, row: SessionRow, board: Board, stage: BoardStage, receipt: DeliveryReceipt): boolean {
+  private async autoRework(
+    rt: Runtime,
+    row: SessionRow,
+    board: Board,
+    stage: BoardStage,
+    opts: { source: 'review' | 'receipt' | 'step'; feedback?: string; receipt?: DeliveryReceipt; reviewSummary?: string }
+  ): Promise<boolean> {
     const taskId = row.id;
-    const maxAuto = 3;
-    const failedChecks = receipt.checks.filter((c) => c.status === 'failed');
+    const source = opts.source;
+    const receipt = opts.receipt;
+    const plan = this.store.getTaskPlan(taskId);
+    const failedChecks = receipt ? receipt.checks.filter((c) => c.status === 'failed') : [];
     const failedText = failedChecks
       .map((c) => `${c.label || c.command}${c.timedOut ? '（超时）' : c.exitCode !== null ? `（退出码 ${c.exitCode}）` : ''}`)
       .join('、');
-    let failedCount = 0;
-    try {
-      failedCount = this.store.listDeliveryReceiptsByTask(taskId, 200).filter((r) => r.status === 'failed').length;
-    } catch {
-      failedCount = 1;
+    let primaryFeedback = '';
+    if (source === 'receipt' && receipt) {
+      const noteLines: string[] = [`自动回执 ${receipt.id} 机器验证未通过：${failedText || receipt.summary}`];
+      for (const c of failedChecks.slice(0, 5)) {
+        noteLines.push(`- 命令：${c.command}${c.timedOut ? '（超时）' : c.exitCode !== null ? `（退出码 ${c.exitCode}）` : ''}`);
+        const tail = snippet((c.output || '').trim(), 600);
+        if (tail) noteLines.push(tail);
+      }
+      if (receipt.reason) noteLines.push(`说明：${snippet(receipt.reason, 800)}`);
+      noteLines.push('请优先修复上述失败检查，再重新交付。');
+      primaryFeedback = noteLines.join('\n');
+    } else {
+      primaryFeedback = opts.feedback || '未通过的验收/步骤检查未给出具体原因';
+    }
+    const note = snippet(primaryFeedback, 4000);
+    const autoCount = plan?.autoReworkCount ?? 0;
+    // 已达到自动返工上限（3 次）：不再重新规划，转入降级门禁
+    if (autoCount >= MAX_AUTO_REWORK) {
+      return this.degradedGate(rt, row, board, stage, note, { source, receipt });
+    }
+    const target = board.stages.find((s) => s.kind === 'execution') ?? board.stages.find((s) => s.kind === 'planning');
+    const brief =
+      source === 'receipt'
+        ? `机器验证未通过：${failedText || receipt?.summary || snippet(note, 800)}`
+        : source === 'review'
+          ? `验收未通过：${snippet(opts.reviewSummary || note, 800)}`
+          : `步骤执行失败：${snippet(note, 800)}`;
+    if (!plan || !target) {
+      this.pauseTask(
+        rt,
+        source === 'step' ? 'step_failed' : 'review_failed',
+        `${brief}。${!target ? '看板缺少可执行阶段' : '当前任务没有可返工的计划'}，无法自动返工。`
+      );
+      return false;
     }
     const runsUsed = this.store.countTaskRuns(taskId);
     const remaining = board.maxRuns - runsUsed;
-    if (failedCount > maxAuto || remaining < 2) {
-      const why =
-        failedCount > maxAuto
-          ? `机器验证已连续 ${failedCount} 次未通过，自动返工已达上限（${maxAuto} 次）`
-          : `机器验证未通过，且剩余运行次数（${Math.max(0, remaining)}）不足以自动返工`;
-      this.pauseTask(rt, 'review_failed', `${why}：${failedText || receipt.summary}。请查看交付回执，修复后重试或打回重做。`);
-      return false;
-    }
-    const target = board.stages.find((s) => s.kind === 'execution') ?? board.stages.find((s) => s.kind === 'planning');
-    const plan = this.store.getTaskPlan(taskId);
-    if (!target || !plan) {
+    if (remaining < 2) {
       this.pauseTask(
         rt,
-        'review_failed',
-        `机器验证未通过：${failedText || receipt.summary}。${!target ? '看板缺少可执行阶段' : '当前任务没有可返工的计划'}，无法自动返工。`
+        source === 'step' ? 'step_failed' : 'review_failed',
+        `${brief}，且剩余运行次数（${Math.max(0, remaining)}）不足以自动返工。请提高看板最大运行次数或修复后重试。`
       );
       return false;
     }
+    const nextCount = autoCount + 1;
     const t = now();
-    const noteLines: string[] = [`自动回执 ${receipt.id} 机器验证未通过：${failedText || receipt.summary}`];
-    for (const c of failedChecks.slice(0, 5)) {
-      noteLines.push(`- 命令：${c.command}${c.timedOut ? '（超时）' : c.exitCode !== null ? `（退出码 ${c.exitCode}）` : ''}`);
-      const tail = snippet((c.output || '').trim(), 600);
-      if (tail) noteLines.push(tail);
-    }
-    if (receipt.reason) noteLines.push(`说明：${snippet(receipt.reason, 800)}`);
-    noteLines.push('请优先修复上述失败检查，再重新交付。');
-    const note = snippet(noteLines.join('\n'), 4000);
+    const label = source === 'receipt' ? '机器验证未通过' : source === 'review' ? '验收未通过' : '步骤执行失败';
+    const revisionComment =
+      source === 'receipt'
+        ? `机器验证未通过（自动返工）：${snippet(failedText || receipt?.summary || '', 300)}`
+        : `${source === 'review' ? '验收未通过' : '步骤执行失败'}（自动返工）：${snippet(opts.reviewSummary || note, 300)}`;
+    const actorName = source === 'receipt' ? '交付回执' : source === 'review' ? '验收评审' : '编排器';
     try {
-      this.archivePlanForReplan(
-        taskId,
-        plan,
-        `机器验证未通过（自动返工）：${snippet(failedText || receipt.summary, 300)}`,
-        t
-      );
+      this.archivePlanForReplan(taskId, plan, revisionComment, t);
       this.store.updateTask(taskId, { status: target.id });
-      this.upsertReplanningPlaceholder(taskId, plan, t, { runCount: runsUsed, bumpReworkCount: true });
+      this.upsertReplanningPlaceholder(taskId, plan, t, {
+        runCount: runsUsed,
+        bumpReworkCount: true,
+        autoReworkCount: nextCount,
+        feedback: note,
+      });
       this.recordEvent(taskId, {
         type: 'rework_requested',
-        phase: 'verify',
+        phase: source === 'step' ? 'execute' : 'verify',
         actorKind: 'system',
-        actorName: '交付回执',
-        title: `机器验证未通过，自动返工（第 ${Math.min(failedCount, maxAuto)} 次）`,
+        actorName,
+        title: `${label}，自动返工（第 ${nextCount} 次）`,
         detail: snippet(note, 3000),
         status: 'failed',
-        payload: { receiptId: receipt.id, auto: true, receiptStatus: 'failed', targetStageId: target.id, fromStageId: stage.id },
+        payload: {
+          auto: true,
+          source,
+          autoReworkCount: nextCount,
+          maxAutoRework: MAX_AUTO_REWORK,
+          targetStageId: target.id,
+          fromStageId: stage.id,
+          ...(receipt ? { receiptId: receipt.id, receiptStatus: 'failed' } : {}),
+        },
       });
-      this.addSteering(taskId, `机器验证未通过（交付回执），请优先修复后重新交付：\n${note}`);
+      this.addSteering(
+        taskId,
+        `${source === 'receipt' ? '机器验证未通过（交付回执）' : source === 'review' ? '验收未通过' : '步骤执行失败'}，请优先修复后重新交付：\n${note}`
+      );
       rt.continueOnly = false;
       this.notify(taskId);
       return true;
     } catch (e) {
       this.pauseTask(
         rt,
-        'review_failed',
-        `机器验证未通过：${failedText || receipt.summary}。自动返工重排失败：${e instanceof Error ? e.message : String(e)}`
+        source === 'step' ? 'step_failed' : 'review_failed',
+        `${brief}。自动返工重排失败：${errText(e)}`
       );
       return false;
     }
+  }
+
+  /**
+   * 降级门禁：自动返工已达上限（3 次）后，不再跑测试/评审，只要求编译/类型检查/构建通过 + 系统运行无异常。
+   * 使用 receipt.ts 的命令探测，在任务 cwd 通过受控执行运行（compile 类命令优先；探测不到编译类命令时退回全部已探测命令，
+   * 两者都没有则暂停等人工处理，绝不把未验证的东西交付）。
+   * 通过：plan.degraded=true，记录 degraded_passed，推进到 done 阶段（仍需用户人工验收）；失败：pauseTask('review_failed')。
+   */
+  private async degradedGate(
+    rt: Runtime,
+    row: SessionRow,
+    board: Board,
+    stage: BoardStage,
+    feedback: string,
+    meta: { source: 'review' | 'receipt' | 'step'; receipt?: DeliveryReceipt }
+  ): Promise<boolean> {
+    const taskId = row.id;
+    const plan = this.store.getTaskPlan(taskId);
+    if (!plan) {
+      this.pauseTask(rt, 'review_failed', `自动返工已达上限（${MAX_AUTO_REWORK} 次），降级验收无法执行：当前任务没有可用计划。`);
+      return false;
+    }
+    const failureText = snippet(feedback, 600);
+    const allSpecs = detectReceiptCommands(row.cwd);
+    const compileSpecs = allSpecs.filter((s) => /typecheck|type-check|build/i.test(s.label));
+    const usedSpecs = compileSpecs.length > 0 ? compileSpecs : allSpecs;
+    const mode = compileSpecs.length > 0 ? 'compile' : 'full';
+    if (usedSpecs.length === 0) {
+      const detail = `自动返工已达上限（${MAX_AUTO_REWORK} 次），降级验收失败：在任务目录未探测到可运行的编译/类型检查/构建命令（package.json scripts 中无 typecheck/type-check/build/test），无法确认交付物可用。\n上次反馈：${failureText}`;
+      this.recordEvent(taskId, {
+        type: 'degraded_failed',
+        phase: 'verify',
+        actorKind: 'system',
+        actorName: '编排器',
+        title: '自动返工已达上限，降级验收无法执行（未探测到编译命令）',
+        detail: snippet(detail, 3000),
+        status: 'failed',
+        payload: { degraded: true, autoReworkCount: plan.autoReworkCount ?? 0, commands: [], source: meta.source },
+      });
+      this.pauseTask(rt, 'review_failed', detail);
+      return false;
+    }
+    const checks: Array<{
+      label: string;
+      command: string;
+      ok: boolean;
+      exitCode: number | null;
+      timedOut: boolean;
+      output: string;
+    }> = [];
+    for (const spec of usedSpecs) {
+      let res: Awaited<ReturnType<typeof runControlledExec>>;
+      try {
+        res = await runControlledExec({ command: spec.command, cwd: row.cwd, timeoutMs: 180000, maxOutput: 8000 });
+      } catch (e) {
+        res = {
+          success: false,
+          error: errText(e),
+          metadata: {
+            backend: 'local',
+            backendSetting: 'local',
+            exitCode: null,
+            signal: null,
+            durationMs: 0,
+            timedOut: false,
+            aborted: false,
+            truncated: false,
+          },
+        };
+      }
+      const exitCode = res.metadata?.exitCode ?? null;
+      checks.push({
+        label: spec.label,
+        command: spec.command,
+        ok: res.success === true && exitCode === 0,
+        exitCode,
+        timedOut: res.metadata?.timedOut === true,
+        output: snippet((res.result || res.error || '').trim(), 1200),
+      });
+      if (rt.cancelled) return false;
+    }
+    const allOk = checks.every((c) => c.ok);
+    if (allOk) {
+      const cur = this.store.getTaskPlan(taskId);
+      if (cur) this.store.upsertTaskPlan({ ...cur, degraded: true, updatedAt: now() });
+      const lines = checks
+        .map((c) => `- ${c.label}：${c.ok ? '通过' : '失败'}${c.exitCode !== null ? `（退出码 ${c.exitCode}）` : ''}`)
+        .join('\n');
+      this.recordEvent(taskId, {
+        type: 'degraded_passed',
+        phase: 'verify',
+        actorKind: 'system',
+        actorName: '编排器',
+        title: `自动返工已达上限（${MAX_AUTO_REWORK} 次），降级验收通过：编译/构建检查全部通过`,
+        detail: snippet(
+          `降级门禁模式：${mode === 'compile' ? '仅要求编译/类型检查/构建通过（跳过测试与评审）' : '未探测到编译类命令，退回执行全部已探测检查'}。\n${lines}\n上次未通过原因：${failureText}`,
+          3000
+        ),
+        status: 'done',
+        payload: {
+          degraded: true,
+          mode,
+          autoReworkCount: cur?.autoReworkCount ?? MAX_AUTO_REWORK,
+          source: meta.source,
+          checks: checks.map((c) => ({ label: c.label, command: c.command, ok: c.ok, exitCode: c.exitCode, timedOut: c.timedOut })),
+        },
+      });
+      const doneStage = board.stages.find((s) => s.kind === 'done');
+      if (doneStage) {
+        this.moveStage(rt, row, board, doneStage, false);
+        return !rt.paused;
+      }
+      this.finishPlan(taskId, 'completed');
+      return false;
+    }
+    const failed = checks.filter((c) => !c.ok);
+    const failedLines = failed
+      .map((c) => `- ${c.label}（${c.timedOut ? '超时' : `退出码 ${c.exitCode ?? 'null'}`}）：\n${c.output}`)
+      .join('\n');
+    const detail = `自动返工已达上限（${MAX_AUTO_REWORK} 次），降级验收仍未通过（${failed.map((c) => c.label).join('、')}）。\n${snippet(failedLines, 1600)}\n上次反馈：${failureText}`;
+    this.recordEvent(taskId, {
+      type: 'degraded_failed',
+      phase: 'verify',
+      actorKind: 'system',
+      actorName: '编排器',
+      title: `自动返工已达上限（${MAX_AUTO_REWORK} 次），降级验收未通过`,
+      detail: snippet(detail, 3000),
+      status: 'failed',
+      payload: {
+        degraded: true,
+        mode,
+        source: meta.source,
+        autoReworkCount: plan.autoReworkCount ?? MAX_AUTO_REWORK,
+        checks: checks.map((c) => ({ label: c.label, command: c.command, ok: c.ok, exitCode: c.exitCode, timedOut: c.timedOut })),
+      },
+    });
+    this.pauseTask(rt, 'review_failed', detail);
+    return false;
   }
 
   /** 归档当前计划为 feedback 修订并清空，供重新规划使用。 */
@@ -2256,7 +3109,7 @@ export class WorkflowOrchestrator {
     taskId: string,
     plan: TaskPlan,
     t: number,
-    opts: { runCount?: number; bumpReworkCount?: boolean } = {}
+    opts: { runCount?: number; bumpReworkCount?: boolean; autoReworkCount?: number; feedback?: string | null; degraded?: boolean } = {}
   ): TaskPlan {
     const placeholder: TaskPlan = {
       taskId,
@@ -2272,6 +3125,10 @@ export class WorkflowOrchestrator {
       approvedAt: null,
       acceptedAt: null,
       reworkCount: (plan.reworkCount ?? 0) + (opts.bumpReworkCount ? 1 : 0),
+      autoReworkCount: opts.autoReworkCount ?? plan.autoReworkCount ?? 0,
+      feedback: opts.feedback !== undefined ? opts.feedback : plan.feedback ?? null,
+      degraded: opts.degraded !== undefined ? opts.degraded : plan.degraded ?? false,
+      schedulingVersion: plan.schedulingVersion ?? 0,
     };
     this.store.upsertTaskPlan(placeholder);
     return placeholder;
@@ -2461,6 +3318,8 @@ export class WorkflowOrchestrator {
 
   private pauseTask(rt: Runtime, kind: PauseKind, reason: string, error: string | null = null): void {
     rt.paused = true;
+    // 并行步骤：停止所有在途运行，避免暂停后仍有步骤继续写工作树
+    this.stopAllRuns(rt);
     this.updatePlanPaused(rt.taskId, kind, reason, error);
     this.recordEvent(rt.taskId, {
       type: kind === 'manual' || kind === 'gate' || kind === 'plan_review' ? 'paused' : 'failure',
@@ -2509,7 +3368,7 @@ export class WorkflowOrchestrator {
     if (rt) {
       rt.paused = true;
       rt.cancelled = targetKind === 'done' || targetKind === 'cancelled';
-      if (rt.currentSessionId) this.runner.stopSession(rt.currentSessionId);
+      this.stopAllRuns(rt);
     }
     const t = now();
     const plan = this.store.getTaskPlan(taskId);
@@ -2631,6 +3490,20 @@ export class WorkflowOrchestrator {
       .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim())
       .slice(-8)
       .map((m) => `${m.role === 'user' ? '用户' : '任务 Agent'}：${snippet(m.content, 900)}`);
+    const plan = this.store.getTaskPlan(row.id);
+    const autoCount = plan?.autoReworkCount ?? 0;
+    const feedback = plan?.feedback?.trim() ? snippet(plan.feedback.trim(), 3000) : '';
+    const reworkNote = feedback
+      ? [
+          autoCount > 0
+            ? `【自动返工 · 第 ${Math.min(autoCount, MAX_AUTO_REWORK)} 次 / 上限 ${MAX_AUTO_REWORK} 次】上一轮计划/交付未通过，以下失败反馈必须逐项解决：`
+            : '【上一轮未通过反馈 — 必须逐项解决】',
+          feedback,
+          autoCount >= MAX_AUTO_REWORK
+            ? `注意：自动返工已达上限（${MAX_AUTO_REWORK} 次）。本次交付若仍未通过验证，将不再重新规划，而是降级为「编译/类型检查/构建通过 + 运行无异常」门禁验收，请优先保证编译与关键修复。`
+            : `请先在任务工作目录中检查当前代码现状，再针对上述问题重新规划；新计划的每一步都必须直接推进问题修复。`,
+        ].join('\n')
+      : '';
     return [
       `你是看板「${board.name}」的总控助手「${coordinator.name}」，现在负责为任务生成一份可执行计划。`,
       `任务标题：${row.title}`,
@@ -2638,22 +3511,29 @@ export class WorkflowOrchestrator {
       `当前阶段：${stage.name}（${stage.description}）`,
       `任务工作目录：${row.cwd}`,
       history.length ? `任务对话记录（最近 ${history.length} 条）：\n${history.join('\n---\n')}` : '任务对话记录：（暂无）',
+      reworkNote,
       `长期可用的 Agent（可选；不是必须分工，也不是团队成员候选池）：\n${agents.join('\n') || '- （无）'}`,
       [
-        '协作约定（约定大于配置，按需生成专家，不要为了分工而分工）：',
-        '1. 默认由你自己（步骤省略 agentKey/agentId，或写 "main"）完成所有步骤；只有当任务确实需要专门视角、专业产出或独立并行时，才在 submit_plan 的 subagents 里内联定义专家。',
-        `2. subagents 最多 ${MAX_TASK_SUBAGENTS} 个：{key, name, description, systemPrompt}。key 用小写英文短标识（如 "frontend"、"security"）；systemPrompt 要针对本任务写清职责、关注点、约束与输出要求，不要写泛泛的“你是前端工程师”；步骤用 agentKey 引用它。`,
-        '3. 需要独立评审/验收时，用 reviewer: {name, description, systemPrompt} 定义一个只读评审专家；不需要就省略，默认由你自己评审。',
-        '4. 只有用户自建或看板里已有的长期 Agent 确实适合该步骤时，才在步骤里写 agentId；否则不要引用它。',
-        `5. 规划要求：先用只读工具了解仓库现状，不要凭空假设文件存在；生成 1~${board.maxSteps} 个可单独验收的步骤，写明目标、执行说明与验收标准；有依赖的步骤用 dependsOn（"step-1" 或 1），允许并行、禁止环；最后由 submit_plan 一次性提交，提交成功后本轮结束，不要继续输出。`,
+        '协作约定（约定大于配置）：你是总控，只做规划、统筹、集成与收尾；实现工作必须交给动态子 Agent。',
+        '1. 简单任务（1–2 步）：允许你（步骤写 agentKey:"main" 或省略）自己完成全部步骤。',
+        '2. 复杂任务（≥3 步，或涉及多个模块/文件域）：必须在 submit_plan 的 subagents 里内联定义至少 1 个（最多 ' +
+          `${MAX_TASK_SUBAGENTS} 个）实现专家，并把实质实现步骤用 agentKey 分配给它们；不得所有步骤都由总控执行。总控最多承担规划/集成/汇总/收尾类步骤。若未定义专家或实现步骤仍分给总控，submit_plan 会拒绝并返回修改提示。`,
+        '3. subagents 结构：{key, name, description, systemPrompt}。key 用小写英文短标识（如 "frontend"、"backend"、"tests"）；systemPrompt 要针对本任务写清职责、要改的文件范围、约束、验收标准与输出要求，不要写泛泛的“你是前端工程师”；步骤用 agentKey 引用它。',
+        '4. 评审独立：复杂任务必须用 reviewer: {name, description, systemPrompt} 定义一个只读评审/验证专家（由它负责最终验收，且不能承担实现步骤）；开发步骤与验证步骤分开：可选的步骤级验证/评审步骤（标题/描述含"验证/评审/检查"）可交给 reviewer 或 main，只读检查、不改业务源码。',
+        '5. 依赖与并行：用 dependsOn（"step-1" 或 1）声明依赖，允许并行、禁止环；互不依赖的步骤会被并行执行（各自独立 git worktree，不共享未提交改动），存在依赖的步骤按顺序执行。能并行的步骤不要互相依赖。',
+        '6. 只有用户自建或看板里已有的长期 Agent 确实适合该步骤时，才在步骤里写 agentId；否则不要引用它。',
+        `7. 规划要求：先用只读工具了解仓库现状，不要凭空假设文件存在；生成 1~${board.maxSteps} 个可单独验收的步骤，写明目标、执行说明与验收标准；最后由 submit_plan 一次性提交，提交成功后本轮结束，不要继续输出。`,
+        '8. 硬性要求：每个步骤必须真正落地并在最终回复中只如实总结实际完成情况；未完成/只做了只读调研的实现步骤不得声称完成，编排器会做确定性自检并把未完成的步骤打回返工。',
       ].join('\n'),
       `约束：不要修改业务文件，不要提交或推送 Git；这是规划会话，不是执行会话。`,
     ].join('\n\n');
   }
 
-  private buildStepPrompt(row: SessionRow, board: Board, step: PlanStep, stage: BoardStage): string {
+  private buildStepPrompt(row: SessionRow, board: Board, step: PlanStep, stage: BoardStage, cwdOverride?: string): string {
     const all = this.store.listPlanSteps(row.id);
     const agent = this.store.getAgentRow(step.agentId);
+    const plan = this.store.getTaskPlan(row.id);
+    const feedback = plan?.feedback?.trim() ? snippet(plan.feedback.trim(), 2500) : '';
     const previous = all
       .filter((s) => s.status === 'completed' && s.output)
       .map((s) => `- 步骤 ${s.seq}「${s.title}」：${snippet(s.output ?? '', 700)}`)
@@ -2678,8 +3558,9 @@ export class WorkflowOrchestrator {
       deps ? `前置依赖：${deps}` : '前置依赖：无（可直接开始）',
       depsOutputs ? `前置步骤产出：\n${depsOutputs}` : '',
       previous ? `已完成步骤产出摘要：\n${previous.slice(0, 6000)}` : '',
-      `工作目录：${row.cwd}`,
-      `要求：只完成本步骤的范围，不要偏离任务去改无关文件；完成后用简洁中文总结实际改动、验证结果与遗留风险；不要执行 git commit / git push 或合并分支。`,
+      feedback ? `上一轮未通过的反馈（本次必须优先解决）：\n${feedback}` : '',
+      `工作目录：${cwdOverride ?? row.cwd}`,
+      `要求：只完成本步骤的范围，不要偏离任务去改无关文件；实现类步骤必须用 write_file / edit_file 等工具把改动真实落到工作目录并运行相关检查（只读调研、只写说明或只完成部分内容不算完成，请在最终回复明确说明未完成）；完成后用简洁中文总结实际改动、验证结果与遗留风险；不要执行 git commit / git push 或合并分支。`,
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -2717,4 +3598,26 @@ export class WorkflowOrchestrator {
 
 function screenStep(s: PlanStep): PlanStep {
   return s;
+}
+
+// ------------------------------------------------------------------ 步骤分工 / 完成自检启发式
+
+/** 验证/评审/纯调研类步骤：允许没有文件改动。 */
+const VERIFICATION_STEP_RE = /(验证|评审|复核|审查|调研|审计|检查|验收|测试报告|只读|盘点|评估|方案分析)/;
+/** 总控可以承担的规划/集成/收尾类步骤。 */
+const INTEGRATION_STEP_RE = /(规划|集成|汇总|收尾|总结|整合|合并|联调收尾|统筹)/;
+/** 明确承认仍未完成的措辞（「没有完成的步骤」这类定语不算）。 */
+const INCOMPLETE_CLAIM_RE =
+  /(尚未完成|仍未完成|还未完成|还没完成|没有完成(?!的)|未能完成|只完成了?.{0,12}(调研|部分|只读|分析|类型改动)|仅完成了?.{0,12}(调研|部分|只读|分析|类型改动)|尚未实现|未实现(?!的))/;
+
+function isVerificationStepText(...parts: Array<string | null | undefined>): boolean {
+  return VERIFICATION_STEP_RE.test(parts.filter(Boolean).join('\n'));
+}
+
+function isIntegrationStepText(...parts: Array<string | null | undefined>): boolean {
+  return INTEGRATION_STEP_RE.test(parts.filter(Boolean).join('\n'));
+}
+
+function claimsIncomplete(text: string): boolean {
+  return INCOMPLETE_CLAIM_RE.test(text || '');
 }

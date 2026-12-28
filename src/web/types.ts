@@ -313,6 +313,8 @@ export interface Board {
   autoFlow: boolean;
   /** 计划生成后：always = 等待用户确认（可编辑）；auto = 自动批准并执行。旧看板默认 auto。 */
   planApproval: 'always' | 'auto';
+  /** 并行步骤上限（可选，1..4）；缺省读取设置 plan_parallel_limit，再缺省为 3。1 表示串行。 */
+  parallelLimit?: number;
   maxSteps: number;
   maxAttempts: number;
   maxRuns: number;
@@ -549,6 +551,14 @@ export interface TaskPlan {
   acceptedAt: number | null;
   /** 验收后被用户打回重做的次数。 */
   reworkCount: number;
+  /** 自动返工（评审未通过 / 回执未通过 / 步骤失败自动打回）已发生的次数；用户打回不计。 */
+  autoReworkCount?: number;
+  /** 最近一次返工反馈（持久化；重新规划/步骤提示词会带上，重启后仍有效）。 */
+  feedback?: string | null;
+  /** 自动返工次数用尽后，是否经「仅编译/构建」降级门禁交付。 */
+  degraded?: boolean;
+  /** 调度版本：2 = DAG 并行调度；旧计划缺省 0 时按串行兼容执行。 */
+  schedulingVersion?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -628,6 +638,13 @@ export interface WorkflowView extends WorkflowSummary {
   canPause: boolean;
   canRetry: boolean;
   canCancel: boolean;
+  /** 自动返工次数、上限、最近反馈与降级验收标记（前端任务页展示用）。 */
+  autoReworkCount: number;
+  maxAutoRework: number;
+  feedback: string | null;
+  degraded: boolean;
+  /** 当前看板/设置解析出的并行上限（1..4）。 */
+  parallelLimit: number;
 }
 
 export interface TaskBudgetView {

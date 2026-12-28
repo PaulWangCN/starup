@@ -927,7 +927,7 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
       function: {
         name: 'submit_plan',
         description:
-          '提交任务执行计划并立即结束本轮规划。这是规划阶段唯一的结构化交付物：先调研工作区与需求，再把计划拆成有依赖关系的可执行步骤。约定优先：默认所有步骤由总控自己执行（agentKey 省略或 "main"）；只有当任务确实需要专门视角、专业产出或独立并行时，才在 subagents 里按本任务内联定义专家（给 key/name/systemPrompt），步骤用 agentKey 引用；需要独立验收时可选定义 reviewer，省略则由总控自审。只有看板/用户已有的长期 Agent 明显适合时才写 agentId。提交后由编排器驱动各步骤执行。',
+          '提交任务执行计划并立即结束本轮规划。这是规划阶段唯一的结构化交付物：先调研工作区与需求，再把计划拆成有依赖关系（dependsOn）的可执行步骤。约定：总控只做规划、统筹、集成与收尾，实现工作交给动态子 Agent。简单任务（1–2 步）允许总控自己执行（agentKey 省略或 "main"）；复杂任务（≥3 步，或涉及多个模块/文件域）必须在 subagents 里内联定义至少 1 个实现专家（key/name/systemPrompt）并用 agentKey 把实质实现步骤分给它们，不得所有步骤都由总控执行；同时必须定义只读 reviewer 负责独立评审/验收（reviewer 不执行实现步骤），开发步骤与「验证/评审」步骤分开。互不依赖的步骤会并行执行（各自独立 git worktree），有依赖的按序执行，能并行的不要互相依赖。未按要求分工会被拒绝并在同一轮返回修正提示。只有看板/用户已有的长期 Agent 明显适合时才写 agentId。每个步骤必须真实落地；未完成的步骤不得声称完成。',
         parameters: {
           type: 'object',
           properties: {
@@ -935,7 +935,7 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
             subagents: {
               type: 'array',
               maxItems: 4,
-              description: '本任务内联定义的专家（可选，最多 4 个）。仅当需要专门角色/视角/独立并行时定义；不要为了分工而分工。',
+              description: '本任务内联定义的实现专家（复杂任务必填至少 1 个，最多 4 个）。key 用小写英文短标识；systemPrompt 针对本任务写清职责、要改的文件范围、约束与输出要求。',
               items: {
                 type: 'object',
                 properties: {
@@ -952,7 +952,7 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
             },
             reviewer: {
               type: 'object',
-              description: '本任务的独立评审/验收专家（可选）。省略时默认由总控自审；只在需要独立视角或高风险交付时定义。只读：不修改文件。',
+              description: '本任务的独立评审/验收专家（复杂任务必填）。只读：不修改文件、不执行实现步骤；负责在验证/评审阶段检查改动、运行验证命令并提交 report_review。简单任务可省略（由总控自审）。',
               properties: {
                 name: { type: 'string', description: '评审专家显示名（如「安全与回归评审」）' },
                 description: { type: 'string', description: '评审范围与关注点（1-2 句）' },

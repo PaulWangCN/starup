@@ -295,6 +295,31 @@ export function normalizeMaxIterations(value: unknown): number {
 export function resolveMaxIterations(store: Pick<WebStore, 'getSetting'>): number {
   return normalizeMaxIterations(store.getSetting(MAX_ITERATIONS_SETTING_KEY));
 }
+
+/** 审批说明的展示上限：正文优先（2000 字符），只有思考内容时取结尾（1200 字符）。 */
+export const APPROVAL_RATIONALE_CONTENT_LIMIT = 2000;
+export const APPROVAL_RATIONALE_REASONING_LIMIT = 1200;
+
+/**
+ * 从本轮实时输出提取给用户看的「为什么这样做」说明。
+ * 正文有内容时取正文（超出上限截断并加省略号）；正文为空时取思考内容的结尾（模型通常把结论放在思考末尾）；
+ * 两者都为空返回 null，前端显示温和的空态。只读取本轮已展示/即将展示给用户的文本，不额外采集环境或参数。
+ */
+export function extractApprovalRationale(
+  live: { content?: string | null; reasoning?: string | null } | null | undefined
+): string | null {
+  const content = (live?.content ?? '').trim();
+  if (content) {
+    return content.length <= APPROVAL_RATIONALE_CONTENT_LIMIT
+      ? content
+      : `${content.slice(0, APPROVAL_RATIONALE_CONTENT_LIMIT - 1)}…`;
+  }
+  const reasoning = (live?.reasoning ?? '').trim();
+  if (!reasoning) return null;
+  return reasoning.length <= APPROVAL_RATIONALE_REASONING_LIMIT
+    ? reasoning
+    : `…${reasoning.slice(-(APPROVAL_RATIONALE_REASONING_LIMIT - 1))}`;
+}
 const MAX_MESSAGE_CHARS = 200000;
 const MAX_TITLE_CHARS = 200;
 /** 只读子代理委派的运行限制：模型轮数、墙钟超时、回传结论长度（导出以便测试覆盖）。 */
@@ -859,6 +884,7 @@ export class WebRunner {
       target: assessment.target,
       effect: assessment.effectText,
       risk: assessment.risk,
+      rationale: extractApprovalRationale(this.live?.get(row.id)),
       status: 'pending',
       decisionNote: '',
       createdAt: Date.now(),
@@ -1749,6 +1775,13 @@ export class WebRunner {
       planStepId?: string | null;
       modelConfigId?: string | null;
       modelId?: string | null;
+      /** 并行步骤隔离工作树：覆盖会话 cwd / 分支 / worktreeId / gitMode（缺省沿用任务行）。 */
+      cwd?: string;
+      isolation?: boolean;
+      branch?: string | null;
+      baseBranch?: string | null;
+      worktreeId?: string | null;
+      gitMode?: 'worktree' | 'direct';
     }
   ): Promise<SessionRow> {
     if (taskRow.kind !== 'task') throw new BadRequestError('只有任务会话可以创建流程子会话');
@@ -1774,12 +1807,12 @@ export class WebRunner {
       agentName: agent.name,
       agentIcon: agent.icon,
       agentColor: agent.color,
-      cwd: taskRow.cwd,
-      isolation: taskRow.isolation,
-      gitMode: taskRow.gitMode,
-      branch: taskRow.branch,
-      baseBranch: taskRow.baseBranch,
-      worktreeId: taskRow.worktreeId,
+      cwd: typeof opts.cwd === 'string' && opts.cwd.trim() ? opts.cwd : taskRow.cwd,
+      isolation: typeof opts.isolation === 'boolean' ? opts.isolation : taskRow.isolation,
+      gitMode: opts.gitMode ?? taskRow.gitMode,
+      branch: opts.branch !== undefined ? opts.branch : taskRow.branch,
+      baseBranch: opts.baseBranch !== undefined ? opts.baseBranch : taskRow.baseBranch,
+      worktreeId: opts.worktreeId !== undefined ? opts.worktreeId : taskRow.worktreeId,
       modelConfigId: overrideModelId ? overrideConfigId : null,
       modelId: overrideModelId,
       taskStatus: taskRow.taskStatus,

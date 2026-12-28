@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { ConversationContentPart, ConversationMessage } from '../types';
 import { WebStore, StoredSessionContext } from './store';
 import { resolveEffectiveModel } from './providers';
+import { inferModelContextWindow, resolveModelWindow } from './modelCatalog';
 import { CompactionRecord, ModelRef, SessionContextView, UiAttachment, UiMessage } from './types';
 
 export type WebChatMessage = ConversationMessage & { reasoning_content?: string; name?: string };
@@ -72,21 +73,9 @@ export function estimateChatTokens(messages: WebChatMessage[]): number {
   return Math.ceil(total * 1.05);
 }
 
-/** 根据模型名推断上下文窗口（可在模型配置里显式覆盖）。 */
+/** 根据模型名推断上下文窗口（目录未命中时的兜底；目录与显式覆盖见 modelCatalog.ts）。 */
 export function inferContextWindow(model: string): number {
-  const id = (model || '').toLowerCase();
-  if (!id) return DEFAULT_CONTEXT_WINDOW;
-  if (/gemini/.test(id)) return 1_000_000;
-  if (/claude/.test(id)) return 200_000;
-  if (/deepseek/.test(id)) return /coder/.test(id) ? 65_536 : 128_000;
-  if (/qwen.*long/.test(id)) return 1_000_000;
-  if (/qwen|qwq/.test(id)) return 131_072;
-  if (/kimi|moonshot|glm|zhipu|doubao|seed|ernie|hunyuan|minimax|abab|step-|yi-/.test(id)) return 128_000;
-  if (/gpt-3\.5/.test(id)) return 16_385;
-  if (/gpt-4\.1|gpt-4o|gpt-4-turbo|gpt-5|o1|o3|o4/.test(id)) return 128_000;
-  if (/gpt-4|gpt-3|text-davinci/.test(id)) return 8_192;
-  if (/llama|mistral|mixtral|codestral|command-r|grok/.test(id)) return 128_000;
-  return DEFAULT_CONTEXT_WINDOW;
+  return inferModelContextWindow(model);
 }
 
 export function computeThreshold(window: number, maxOutput: number): number {
@@ -116,8 +105,15 @@ export function resolveModelContext(store: WebStore, sessionId: string): ModelCo
     };
   }
   const modelRef = eff.record.models.find((m) => m.id === eff.model) || null;
-  const contextWindow = modelRef?.contextWindow || inferContextWindow(eff.model);
-  const maxOutputTokens = modelRef?.maxOutputTokens || eff.record.maxTokens || DEFAULT_MAX_OUTPUT;
+  // 优先级：模型显式覆盖 > 内置模型目录（随包快照）> 启发式推断 / 供应商 maxTokens。
+  const resolved = resolveModelWindow(eff.model, modelRef, {
+    provider: eff.record.provider,
+    providerId: eff.record.id,
+    baseUrl: eff.record.baseUrl,
+    fallbackMaxOutputTokens: eff.record.maxTokens,
+  });
+  const contextWindow = resolved.contextWindow;
+  const maxOutputTokens = resolved.maxOutputTokens;
   return {
     model: eff.model,
     provider: eff.record.provider,

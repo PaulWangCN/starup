@@ -23,16 +23,21 @@ export type ModelSource = 'vendor-api' | 'preset' | 'manual';
 /** 整个模型列表的来源；unknown 用于旧版本迁移上来的未标记配置。 */
 export type ModelsSource = ModelSource | 'unknown';
 
+/** 单次调用的价格来源：用户显式填写 / 内置模型目录（随包快照） / 未定价（未知价格不估算）。 */
+export type ModelPricingSource = 'explicit' | 'catalog' | 'unknown';
+
 export interface ModelRef {
   id: string;
   name?: string;
-  /** 上下文窗口（tokens），用于自动压缩阈值与成本估算。 */
+  /** 上下文窗口（tokens），用于自动压缩阈值与成本估算；留空时回退内置模型目录再回退启发式推断。 */
   contextWindow?: number;
   maxOutputTokens?: number;
-  /** 参考价格：美元 / 百万 tokens。仅用于本地用量估算，可留空。 */
+  /** 参考价格：美元 / 百万 tokens。仅用于本地用量估算，可留空（留空时回退内置模型目录，目录也没有则记为未定价）。 */
   inputPrice?: number;
   outputPrice?: number;
   cacheReadPrice?: number;
+  /** 缓存写入价格（美元 / 百万 tokens）；留空时回退目录，再回退输入价。 */
+  cacheWritePrice?: number;
   /** 能力标签，例如 tools / reasoning / vision / coding。 */
   capabilities?: string[];
   source?: ModelSource;
@@ -179,9 +184,13 @@ export interface UsageRecord {
   completionTokens: number;
   totalTokens: number;
   cachedTokens: number;
+  /** 缓存写入（cache creation）token 数；旧记录缺省视为 0。 */
+  cacheWriteTokens?: number;
   reasoningTokens: number;
   costUsd: number;
   priced: boolean;
+  /** 该次调用的计价来源；旧记录缺省按 `priced ? 'explicit' : 'unknown'` 理解。 */
+  pricingSource?: ModelPricingSource;
   source: string;
   createdAt: number;
 }
@@ -201,10 +210,22 @@ export interface UsageSummary {
     unpricedCalls: number;
   };
   today: { calls: number; totalTokens: number; costUsd: number };
-  byModel: Array<{ provider: string; model: string; calls: number; promptTokens: number; completionTokens: number; totalTokens: number; costUsd: number }>;
+  byModel: Array<{
+    provider: string;
+    model: string;
+    calls: number;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    costUsd: number;
+    /** 该模型调用的计价来源；同一模型既有目录价又有手动覆盖时为 'mixed'。 */
+    pricingSource?: ModelPricingSource | 'mixed';
+  }>;
   bySource: Array<{ source: string; calls: number; totalTokens: number; costUsd: number }>;
   byDay: Array<{ day: string; calls: number; totalTokens: number; promptTokens: number; completionTokens: number; costUsd: number }>;
   recent: UsageRecord[];
+  /** 按计价来源的调用数与成本（向后兼容的可选字段，仅新版本返回）。 */
+  byPricingSource?: Array<{ source: ModelPricingSource; calls: number; costUsd: number }>;
   savings: { compactions: number; tokensSaved: number; memories: number; memoryUses: number };
 }
 
@@ -460,6 +481,9 @@ export type TaskEventType =
   | 'failure'
   | 'accepted'
   | 'rework_requested'
+  | 'step_verification'
+  | 'degraded_passed'
+  | 'degraded_failed'
   | 'delivered'
   | 'cancelled'
   | 'checkpoint_created'
@@ -572,6 +596,8 @@ export interface ApprovalRequest {
   target: string;
   effect: string;
   risk: 'low' | 'medium' | 'high';
+  /** 发起审批时 Agent 本轮的执行理由（来自本轮正文或思考内容，可能为空）。 */
+  rationale?: string | null;
   status: ApprovalStatus;
   decisionNote: string;
   createdAt: number;
@@ -632,6 +658,8 @@ export interface InboxItem {
   taskTitle: string;
   summary: string;
   detail: string;
+  /** 审批类条目：Agent 对本次操作给出的执行说明；旧数据或非审批条目可能为 null。 */
+  rationale?: string | null;
   createdAt: number;
   approvalId?: string;
   actionKey?: string;
@@ -1176,6 +1204,8 @@ export interface DeliveryReceipt {
   cwd: string;
   durationMs: number;
   payloadHash: string;
+  /** 自动返工次数用尽后仅经编译/构建门禁验收时标记；正常完整验证不回填。 */
+  degraded?: boolean;
 }
 
 /** 工作区 Hooks 支持的生命周期事件。 */
@@ -1937,9 +1967,12 @@ export interface CostReportModelRow {
   completionTokens: number;
   totalTokens: number;
   cachedTokens: number;
+  cacheWriteTokens: number;
   costUsd: number;
   pricedCalls: number;
   unpricedCalls: number;
+  /** 该模型调用的计价来源；同一模型既有目录价又有手动覆盖时为 'mixed'。 */
+  pricingSource: ModelPricingSource | 'mixed';
   cacheRate: number;
   avgCostPer1kTokens: number;
   costShare: number;
@@ -1961,6 +1994,16 @@ export interface CostReportDayRow {
   costUsd: number;
 }
 
+/** 成本报表按计价来源聚合：自动目录计价 / 含手动覆盖 / 未定价。 */
+export interface CostReportPricingSourceRow {
+  source: ModelPricingSource;
+  calls: number;
+  totalTokens: number;
+  costUsd: number;
+  unpricedCalls: number;
+  costShare: number;
+}
+
 export interface CostReportAlert {
   kind: 'budget_exceeded' | 'budget_near' | 'unpriced' | 'untracked';
   taskId: string | null;
@@ -1978,6 +2021,7 @@ export interface CostReport {
     completionTokens: number;
     totalTokens: number;
     cachedTokens: number;
+    cacheWriteTokens: number;
     reasoningTokens: number;
     costUsd: number;
     pricedCalls: number;
@@ -1999,6 +2043,8 @@ export interface CostReport {
   byModel: CostReportModelRow[];
   bySource: CostReportSourceRow[];
   byDay: CostReportDayRow[];
+  /** 按计价来源拆分（explicit 含手动覆盖价；catalog 为内置模型目录自动价；unknown 为未定价）。 */
+  byPricingSource: CostReportPricingSourceRow[];
   alerts: CostReportAlert[];
 }
 

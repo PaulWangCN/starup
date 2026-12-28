@@ -18,6 +18,14 @@ import type { ProviderConfig } from '../types';
 import { useProviders } from '../hooks/useProviders';
 import { useInvalidate } from '../lib/events';
 import { formatSyncTime, providerLabel } from '../lib/format';
+import {
+  formatContextWindow,
+  formatPriceUsd,
+  pricingSourceLabel,
+  resolveModelPricing,
+  resolveModelWindow,
+  windowSourceLabel,
+} from '../lib/modelCatalog';
 import { useToast } from '../components/ToastProvider';
 import { ProviderModal } from '../components/models/ProviderModal';
 import { Badge, Button, ConfirmDialog, EmptyState, ErrorBanner, IconButton, Spinner } from '../components/ui';
@@ -312,6 +320,8 @@ export function ModelsPage() {
             const busyType = action?.id === p.id ? action.type : null;
             const visibleModels = p.models.slice(0, 8);
             const restCount = p.models.length - visibleModels.length;
+            const priceAt = Date.now();
+            const catalogQuery = { provider: p.provider, providerId: p.id, baseUrl: p.baseUrl || null };
             return (
               <article key={p.id} className={cx('provider-card', isDefault && 'is-default', busyType && 'is-busy')}>
                 <div className="provider-card-head">
@@ -383,18 +393,24 @@ export function ModelsPage() {
                     <span className="provider-models-empty">尚未添加模型，可点击「同步模型」或编辑手动添加</span>
                   ) : (
                     <div className="model-chips">
-                      {visibleModels.map((m) => (
+                      {visibleModels.map((m) => {
+                        const win = resolveModelWindow(m.id, m, { ...catalogQuery, fallbackMaxOutputTokens: p.maxTokens ?? undefined });
+                        const pr = resolveModelPricing(p.provider, m.id, m, priceAt, catalogQuery);
+                        return (
                         <span
                           key={m.id}
                           className={cx('model-chip', 'sm', 'mono', m.id === p.defaultModel && 'is-default')}
-                          title={m.id === p.defaultModel ? `${m.id}（默认模型）` : m.id}
+                          title={`${m.id}${m.id === p.defaultModel ? '（默认模型）' : ''} · 上下文 ${win.contextWindow.toLocaleString()} tokens（${windowSourceLabel(win.contextSource)}）· 价格 ${pricingSourceLabel(pr.source)}：输入 ${formatPriceUsd(pr.input)} / 输出 ${formatPriceUsd(pr.output)} USD 每百万 tokens`}
                         >
                           {m.id === p.defaultModel && (
                             <Star size={10} aria-hidden="true" fill="currentColor" className="star-default-icon" />
                           )}
                           <span className="model-chip-text">{m.id}</span>
+                          <span className="model-chip-meta">{formatContextWindow(win.contextWindow)}</span>
+                          <span className={`model-price-badge is-${pr.source}`}>{pricingSourceLabel(pr.source)}</span>
                         </span>
-                      ))}
+                        );
+                      })}
                       {restCount > 0 && <span className="model-chip sm mono model-chip-more">+{restCount}</span>}
                     </div>
                   )}

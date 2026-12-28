@@ -521,6 +521,10 @@ export class WebStore {
         pause_kind TEXT,
         error TEXT,
         run_count INTEGER NOT NULL DEFAULT 0,
+        auto_rework_count INTEGER NOT NULL DEFAULT 0,
+        feedback TEXT,
+        degraded INTEGER NOT NULL DEFAULT 0,
+        scheduling_version INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -647,6 +651,7 @@ export class WebStore {
         target TEXT NOT NULL DEFAULT '',
         effect TEXT NOT NULL DEFAULT '',
         risk TEXT NOT NULL DEFAULT 'medium',
+        rationale TEXT,
         status TEXT NOT NULL DEFAULT 'pending',
         decision_note TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL,
@@ -694,9 +699,11 @@ export class WebStore {
         completion_tokens INTEGER NOT NULL DEFAULT 0,
         total_tokens INTEGER NOT NULL DEFAULT 0,
         cached_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
         reasoning_tokens INTEGER NOT NULL DEFAULT 0,
         cost_usd REAL NOT NULL DEFAULT 0,
         priced INTEGER NOT NULL DEFAULT 0,
+        pricing_source TEXT NOT NULL DEFAULT '',
         source TEXT NOT NULL DEFAULT 'chat',
         created_at INTEGER NOT NULL
       );
@@ -1157,6 +1164,11 @@ export class WebStore {
     this.ensureColumn('task_plans', 'approved_at', 'INTEGER');
     this.ensureColumn('task_plans', 'accepted_at', 'INTEGER');
     this.ensureColumn('task_plans', 'rework_count', 'INTEGER NOT NULL DEFAULT 0');
+    // 自动返工：次数只计评审/回执/步骤失败触发的自动打回（上限 3）；反馈持久化，降级验收与调度版本同表。
+    this.ensureColumn('task_plans', 'auto_rework_count', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('task_plans', 'feedback', 'TEXT');
+    this.ensureColumn('task_plans', 'degraded', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('task_plans', 'scheduling_version', 'INTEGER NOT NULL DEFAULT 0');
     // 2.6：步骤级模型覆盖（为空时回退 Agent 绑定模型，再回退全局默认）。
     this.ensureColumn('plan_steps', 'model_config_id', 'TEXT');
     this.ensureColumn('plan_steps', 'model_id', 'TEXT');
@@ -1208,6 +1220,11 @@ export class WebStore {
     }
     // 兼容早期开发库：position 用于保持一条消息内图片的发送顺序。
     this.ensureColumn('message_attachments', 'position', 'INTEGER NOT NULL DEFAULT 0');
+    // 2.13：审批附带 Agent 本轮执行理由；旧库补列后旧行默认为 NULL。
+    this.ensureColumn('approvals', 'rationale', 'TEXT');
+    // 2.14：用量账本记录缓存写入 token 与计价来源（explicit / catalog / unknown）；旧行 pricing_source 为空时按 priced 推断。
+    this.ensureColumn('model_usage', 'cache_write_tokens', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('model_usage', 'pricing_source', "TEXT NOT NULL DEFAULT ''");
   }
 
   private ensureColumn(table: string, column: string, ddl: string): void {
@@ -2532,6 +2549,10 @@ export class WebStore {
       approvedAt: row.approved_at ?? null,
       acceptedAt: row.accepted_at ?? null,
       reworkCount: Number(row.rework_count) || 0,
+      autoReworkCount: Number(row.auto_rework_count) || 0,
+      feedback: row.feedback ?? null,
+      degraded: !!row.degraded,
+      schedulingVersion: Number(row.scheduling_version) || 0,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -2550,11 +2571,13 @@ export class WebStore {
 
   upsertTaskPlan(plan: TaskPlan): void {
     this.stmt(
-        `INSERT INTO task_plans (task_id, summary, status, pause_reason, pause_kind, error, run_count, version, approved_at, accepted_at, rework_count, created_at, updated_at)
-         VALUES (@taskId, @summary, @status, @pauseReason, @pauseKind, @error, @runCount, @version, @approvedAt, @acceptedAt, @reworkCount, @createdAt, @updatedAt)
+        `INSERT INTO task_plans (task_id, summary, status, pause_reason, pause_kind, error, run_count, version, approved_at, accepted_at, rework_count, auto_rework_count, feedback, degraded, scheduling_version, created_at, updated_at)
+         VALUES (@taskId, @summary, @status, @pauseReason, @pauseKind, @error, @runCount, @version, @approvedAt, @acceptedAt, @reworkCount, @autoReworkCount, @feedback, @degraded, @schedulingVersion, @createdAt, @updatedAt)
          ON CONFLICT(task_id) DO UPDATE SET summary=excluded.summary, status=excluded.status, pause_reason=excluded.pause_reason,
            pause_kind=excluded.pause_kind, error=excluded.error, run_count=excluded.run_count, version=excluded.version,
-           approved_at=excluded.approved_at, accepted_at=excluded.accepted_at, rework_count=excluded.rework_count, updated_at=excluded.updated_at`
+           approved_at=excluded.approved_at, accepted_at=excluded.accepted_at, rework_count=excluded.rework_count,
+           auto_rework_count=excluded.auto_rework_count, feedback=excluded.feedback, degraded=excluded.degraded,
+           scheduling_version=excluded.scheduling_version, updated_at=excluded.updated_at`
       )
       .run({
         ...plan,
@@ -2562,6 +2585,10 @@ export class WebStore {
         approvedAt: plan.approvedAt ?? null,
         acceptedAt: plan.acceptedAt ?? null,
         reworkCount: plan.reworkCount ?? 0,
+        autoReworkCount: plan.autoReworkCount ?? 0,
+        feedback: plan.feedback ?? null,
+        degraded: plan.degraded ? 1 : 0,
+        schedulingVersion: plan.schedulingVersion ?? 0,
         pauseKind: plan.pauseKind ?? null,
         pauseReason: plan.pauseReason ?? null,
         error: plan.error ?? null,
@@ -2993,6 +3020,7 @@ export class WebStore {
       target: row.target ?? '',
       effect: row.effect ?? '',
       risk: row.risk,
+      rationale: row.rationale ?? null,
       status: row.status,
       decisionNote: row.decision_note ?? '',
       createdAt: Number(row.created_at),
@@ -3005,8 +3033,8 @@ export class WebStore {
 
   insertApproval(approval: ApprovalRequest): void {
     this.stmt(
-        `INSERT INTO approvals (id, task_id, session_id, run_id, agent_name, tool_name, action_key, category, title, detail, target, effect, risk, status, decision_note, created_at, decided_at)
-         VALUES (@id, @taskId, @sessionId, @runId, @agentName, @toolName, @actionKey, @category, @title, @detail, @target, @effect, @risk, @status, @decisionNote, @createdAt, @decidedAt)`
+        `INSERT INTO approvals (id, task_id, session_id, run_id, agent_name, tool_name, action_key, category, title, detail, target, effect, risk, rationale, status, decision_note, created_at, decided_at)
+         VALUES (@id, @taskId, @sessionId, @runId, @agentName, @toolName, @actionKey, @category, @title, @detail, @target, @effect, @risk, @rationale, @status, @decisionNote, @createdAt, @decidedAt)`
       )
       .run({
         ...approval,
@@ -3014,6 +3042,7 @@ export class WebStore {
         runId: approval.runId ?? null,
         decidedAt: approval.decidedAt ?? null,
         decisionNote: approval.decisionNote ?? '',
+        rationale: approval.rationale ?? null,
       });
   }
 
@@ -3394,17 +3423,30 @@ export class WebStore {
   // ------------------------------------------------------------------ 2.2 用量账本
   insertUsage(rec: UsageInsert): void {
     this.stmt(
-        `INSERT INTO model_usage (id, session_id, run_id, task_id, agent_id, config_id, provider, model, protocol, prompt_tokens, completion_tokens, total_tokens, cached_tokens, reasoning_tokens, cost_usd, priced, source, created_at)
-         VALUES (@id, @sessionId, @runId, @taskId, @agentId, @configId, @provider, @model, @protocol, @promptTokens, @completionTokens, @totalTokens, @cachedTokens, @reasoningTokens, @costUsd, @priced, @source, @createdAt)`
+        `INSERT INTO model_usage (id, session_id, run_id, task_id, agent_id, config_id, provider, model, protocol, prompt_tokens, completion_tokens, total_tokens, cached_tokens, cache_write_tokens, reasoning_tokens, cost_usd, priced, pricing_source, source, created_at)
+         VALUES (@id, @sessionId, @runId, @taskId, @agentId, @configId, @provider, @model, @protocol, @promptTokens, @completionTokens, @totalTokens, @cachedTokens, @cacheWriteTokens, @reasoningTokens, @costUsd, @priced, @pricingSource, @source, @createdAt)`
       )
       .run({
-        ...rec,
+        id: rec.id,
         sessionId: rec.sessionId ?? null,
         runId: rec.runId ?? null,
         taskId: rec.taskId ?? null,
         agentId: rec.agentId ?? null,
         configId: rec.configId ?? null,
+        provider: rec.provider,
+        model: rec.model,
+        protocol: rec.protocol,
+        promptTokens: rec.promptTokens,
+        completionTokens: rec.completionTokens,
+        totalTokens: rec.totalTokens,
+        cachedTokens: rec.cachedTokens,
+        cacheWriteTokens: Math.max(0, Math.round(Number(rec.cacheWriteTokens) || 0)),
+        reasoningTokens: rec.reasoningTokens,
+        costUsd: rec.costUsd,
         priced: rec.priced ? 1 : 0,
+        pricingSource: rec.pricingSource ?? (rec.priced ? 'explicit' : 'unknown'),
+        source: rec.source,
+        createdAt: rec.createdAt,
       });
   }
 
@@ -3423,9 +3465,11 @@ export class WebStore {
       completionTokens: Number(row.completion_tokens) || 0,
       totalTokens: Number(row.total_tokens) || 0,
       cachedTokens: Number(row.cached_tokens) || 0,
+      cacheWriteTokens: Number(row.cache_write_tokens) || 0,
       reasoningTokens: Number(row.reasoning_tokens) || 0,
       costUsd: Number(row.cost_usd) || 0,
       priced: !!row.priced,
+      pricingSource: row.pricing_source || (row.priced ? 'explicit' : 'unknown'),
       source: row.source ?? 'chat',
       createdAt: Number(row.created_at) || 0,
     };

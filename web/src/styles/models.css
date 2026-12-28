@@ -591,3 +591,75 @@
 .model-chip-star { display: inline-flex; align-items: center; color: inherit; opacity: .45; background: none; border: 0; padding: 0 2px; cursor: pointer; }
 .model-chip.is-default .model-chip-star, .model-chip-star:hover { opacity: 1; color: var(--star-default); }
 .model-chip-meta { font-size: 10.5px; opacity: .55; }
+
+/* 模型目录解析结果：价格来源徽标与默认模型生效价摘要 */
+.model-price-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  font-size: 9.5px;
+  font-weight: 550;
+  line-height: 1.35;
+  white-space: nowrap;
+  border-radius: 4px;
+  color: var(--text-3);
+  background: var(--bg-hover);
+  border: 1px solid transparent;
+}
+.model-price-badge.is-catalog {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+.model-price-badge.is-explicit {
+  color: var(--star-default);
+  background: var(--star-default-soft);
+  border-color: var(--star-default-border);
+}
+.model-price-badge.is-unknown {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+}
+.model-price-effective {
+  grid-column: 1 / -1;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+}
+.model-price-effective.is-explicit {
+  border-color: var(--star-default-border);
+  background: var(--star-default-soft);
+}
+.model-price-effective.is-unknown {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+}
+.model-price-effective-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.model-price-effective-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-strong, var(--text-1));
+}
+.model-price-effective-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.model-price-effective-unit {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+.model-price-effective-hint {
+  margin: 3px 0 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-3);
+}

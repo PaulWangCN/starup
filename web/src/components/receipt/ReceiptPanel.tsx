@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  Lightbulb,
   ListChecks,
   Loader2,
   RefreshCw,
@@ -13,7 +14,7 @@ import {
   XCircle,
   type LucideIcon,
 } from 'lucide-react';
-import { api, errMsg } from '../../api';
+import { ApiError, api, errMsg } from '../../api';
 import { useToast } from '../ToastProvider';
 import { Button } from '../ui';
 import { cx } from '../../lib/cx';
@@ -45,6 +46,34 @@ function worktreeLabel(receipt: DeliveryReceipt): string {
   if (receipt.clean) return '干净（与 HEAD 一致）';
   if (receipt.dirty) return `有 ${receipt.dirtyFiles.length} 个未提交改动`;
   return '—';
+}
+
+const ANSI_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+
+function stripAnsi(text: string): string {
+  return (text || '').replace(ANSI_RE, '');
+}
+
+/** 失败检查的输出摘要：错误通常出现在输出末尾，取末尾若干字符并清理终端控制序列。 */
+function tailExcerpt(text: string, maxChars = 700): string {
+  const clean = stripAnsi(text).trim();
+  if (clean.length <= maxChars) return clean;
+  return `…${clean.slice(-(maxChars - 1))}`;
+}
+
+function checkAdvice(c: ReceiptCheck): string {
+  if (c.timedOut) return '该检查运行超时：可在「验证设置」调高单条检查超时，或拆分耗时命令后重新生成回执。';
+  if (c.status === 'error') return '该检查未能正常执行：请确认依赖已安装、命令可在当前环境启动后重新生成回执。';
+  return '查看输出末尾的报错并修复后，点击「重新生成回执」复验。';
+}
+
+/** 默认展开未通过的检查项；全部通过时保持折叠，避免长输出淹没回执。 */
+function expandedFor(receipt: DeliveryReceipt | null): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  receipt?.checks.forEach((c, i) => {
+    if (c.status !== 'passed') out[`${i}`] = true;
+  });
+  return out;
 }
 
 export interface ReceiptPanelProps {
@@ -91,16 +120,25 @@ export function ReceiptPanel({ taskId, phase }: ReceiptPanelProps) {
         if (lastReceiptId.current !== nextId) {
           lastReceiptId.current = nextId;
           setVerifyResult(null);
-          setExpanded({});
+          setExpanded(expandedFor(next));
           setShowFiles(false);
         }
         setReceipt(next);
         setLoadError(null);
       } catch (e) {
-        if (seq === reqSeq.current) {
-          setLoadError(errMsg(e, '读取交付回执失败'));
-          if (!silent) toastRef.current.error(errMsg(e, '读取交付回执失败'));
+        if (seq !== reqSeq.current) return;
+        // 尚未生成回执是正常空态（404），不当成读取失败，也不弹错误提示。
+        if (e instanceof ApiError && e.status === 404) {
+          lastReceiptId.current = null;
+          setReceipt(null);
+          setVerifyResult(null);
+          setExpanded({});
+          setShowFiles(false);
+          setLoadError(null);
+          return;
         }
+        setLoadError(errMsg(e, '读取交付回执失败'));
+        if (!silent) toastRef.current.error(errMsg(e, '读取交付回执失败'));
       } finally {
         if (seq === reqSeq.current) {
           setLoading(false);
@@ -151,12 +189,13 @@ export function ReceiptPanel({ taskId, phase }: ReceiptPanelProps) {
       lastReceiptId.current = next.id;
       setReceipt(next);
       setVerifyResult(null);
-      setExpanded({});
+      setExpanded(expandedFor(next));
       setShowFiles(false);
       setLoadError(null);
       setLoaded(true);
       if (next.status === 'verified') toastRef.current.success('交付回执已生成：全部验证检查通过');
-      else if (next.status === 'failed') toastRef.current.error('交付回执已生成：机器验证未通过');
+      else if (next.status === 'failed')
+        toastRef.current.info('回执已生成，但机器验证未通过：请查看标出的失败检查项、退出码与修复建议');
       else toastRef.current.info('交付回执已生成：无法判定，详见回执说明');
     } catch (e) {
       toastRef.current.error(errMsg(e, '生成交付回执失败'));
@@ -231,6 +270,7 @@ export function ReceiptPanel({ taskId, phase }: ReceiptPanelProps) {
   const StatusIcon = statusMeta?.icon;
   const checks = receipt?.checks ?? [];
   const passedCount = checks.filter((c) => c.status === 'passed').length;
+  const nonPassedChecks = checks.filter((c) => c.status !== 'passed');
   const fileList = receipt ? (receipt.dirtyFiles.length > 0 ? receipt.dirtyFiles : receipt.changedFiles) : [];
 
   return (
@@ -382,6 +422,54 @@ export function ReceiptPanel({ taskId, phase }: ReceiptPanelProps) {
           <div className={cx('receipt-summary-row', `is-${STATUS_META[receipt.status].tone}`)}>
             <p className="receipt-summary">{receipt.summary || '—'}</p>
           </div>
+
+          {receipt.status === 'failed' && (
+            <div className="receipt-failures" role="group" aria-label="未通过的检查">
+              <div className="receipt-failures-head">
+                <AlertTriangle size={14} aria-hidden="true" />
+                <span>回执已生成，但机器验证未通过</span>
+                {nonPassedChecks.length > 0 && (
+                  <span className="receipt-failures-count">{nonPassedChecks.length} 项需处理</span>
+                )}
+              </div>
+              {nonPassedChecks.map((c, i) => (
+                <div key={`${i}-${c.command}`} className="receipt-failure">
+                  <div className="receipt-failure-top">
+                    <span className="receipt-failure-label">{c.label || c.command}</span>
+                    <span className={cx('receipt-check-exit', `is-${CHECK_META[c.status].tone}`)}>
+                      {checkExitLabel(c)}
+                    </span>
+                    <span className="receipt-check-time">{fmtDuration(c.durationMs)}</span>
+                  </div>
+                  <code className="receipt-failure-cmd">{c.command}</code>
+                  {c.output ? (
+                    <pre className="receipt-failure-output">{tailExcerpt(c.output)}</pre>
+                  ) : (
+                    <p className="receipt-failure-no-output">
+                      该检查没有产生输出{c.timedOut ? '（运行超时被中止）' : ''}。
+                    </p>
+                  )}
+                  <p className="receipt-failure-advice">
+                    <Lightbulb size={12} aria-hidden="true" />
+                    <span>{checkAdvice(c)}</span>
+                  </p>
+                </div>
+              ))}
+              <p className="receipt-failure-next">
+                建议：按上述提示修复后点击「重新生成回执」复验；在机器验证通过前，这份回执不能作为可验收的交付证据。
+              </p>
+            </div>
+          )}
+
+          {receipt.status === 'inconclusive' && (
+            <div className="receipt-inconclusive-advice">
+              <Lightbulb size={13} aria-hidden="true" />
+              <p>
+                回执已生成，但机器无法判定是否通过。建议：在「验证设置」中补充可执行的验证命令（如
+                typecheck / build / test），或确认工作目录可用后点击「重新生成回执」。
+              </p>
+            </div>
+          )}
 
           <dl className="receipt-meta">
             <div>

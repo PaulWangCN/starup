@@ -255,6 +255,11 @@ function mapEventToSpan(event: TaskEvent): EventSpanMapping | null {
     case 'step_started':
     case 'step_finished':
       return { kind: 'step', name: event.type };
+    case 'step_verification':
+      return { kind: 'step', name: 'step_verification' };
+    case 'degraded_passed':
+    case 'degraded_failed':
+      return { kind: 'milestone', name: event.type };
     case 'accepted':
     case 'delivered':
     case 'rework_requested':

@@ -9,6 +9,7 @@ import {
   ClipboardCheck,
   Clock3,
   Inbox as InboxIcon,
+  Lightbulb,
   Loader2,
   MessageCircleQuestion,
   MessageSquare,
@@ -348,6 +349,7 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
         </div>
         <div className="inbox-card-summary">{item.summary}</div>
         {item.detail && <div className="inbox-card-detail">{item.detail.length > 260 ? `${truncate(item.detail, 260)}` : item.detail}</div>}
+        {groupKey === 'approval' && <ApprovalRationale text={item.rationale} />}
         <div className="inbox-card-actions">
           <span className="inbox-card-kind">{GROUP_ACTION[groupKey]}</span>
           <div className="inbox-card-buttons">
@@ -413,3 +415,44 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
     </article>
   );
 });
+
+const RATIONALE_COLLAPSED_CHARS = 220;
+
+/** 审批卡片里的「为什么这样做」：展示 Agent 本轮输出；没有说明时给出温和空态而不是隐藏或报错。 */
+function ApprovalRationale({ text }: { text?: string | null }) {
+  const [open, setOpen] = useState(false);
+  const full = (text ?? '').trim();
+  if (!full) {
+    return (
+      <div className="inbox-rationale is-empty">
+        <div className="inbox-rationale-head">
+          <Lightbulb size={12} aria-hidden="true" />
+          <span className="inbox-rationale-label">为什么这样做</span>
+        </div>
+        <p className="inbox-rationale-empty">Agent 未附执行说明（本轮可能只发起了工具调用，没有输出文字说明）。</p>
+      </div>
+    );
+  }
+  const collapsible = full.length > RATIONALE_COLLAPSED_CHARS;
+  const shown = collapsible && !open ? truncate(full, RATIONALE_COLLAPSED_CHARS) : full;
+  return (
+    <div className="inbox-rationale">
+      <div className="inbox-rationale-head">
+        <Lightbulb size={12} aria-hidden="true" />
+        <span className="inbox-rationale-label">为什么这样做</span>
+        <span className="inbox-rationale-from">Agent 本轮说明</span>
+      </div>
+      <p className="inbox-rationale-text">{shown}</p>
+      {collapsible && (
+        <button
+          type="button"
+          className="inbox-rationale-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? '收起说明' : '展开完整说明'}
+        </button>
+      )}
+    </div>
+  );
+}
