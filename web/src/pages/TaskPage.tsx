@@ -4,7 +4,6 @@ import '../styles/task-flow.css';
 import {
   AlertTriangle,
   ArrowLeft,
-  Bot,
   Check,
   ChevronDown,
   ChevronRight,
@@ -41,9 +40,8 @@ import PlanFlowGraph from '../components/task/PlanFlowGraph';
 import StepDetailDrawer from '../components/task/StepDetailDrawer';
 import PlanActivity, { PlanClock } from '../components/task/PlanActivity';
 import { LiveElapsed } from '../components/task/LiveElapsed';
-import { findStepRun, resolveStepAgent, stepStatusLabel } from '../components/task/task-time';
+import { findStepRun, resolveStepAgent } from '../components/task/task-time';
 import { DeliveryChip, TaskDeliveryStatus } from '../components/task/DeliveryStatus';
-import { AgentTile } from '../components/AgentTile';
 import { AgentQuestionCard } from '../components/AgentQuestionCard';
 import { RateLimitBanner } from '../components/RateLimitBanner';
 import { cx } from '../lib/cx';
@@ -891,10 +889,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
   }, [wf?.phases, steps]);
   const selectedStep = selectedStepId ? allSteps.find((s) => s.id === selectedStepId) ?? null : null;
   const hasPlanFlow = phases.length > 0 || steps.length > 0;
-  const taskExperts = useMemo(
-    () => agents.filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId),
-    [agents, taskId],
-  );
   const planningActive = plan?.status === 'planning';
   const planFailed = plan?.pauseKind === 'plan_failed';
   const delivery = wf?.delivery ?? null;
@@ -2316,71 +2310,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
             )}
 
             {planCard}
-
-            {taskExperts.length > 0 && (
-              <section className="task-card task-experts-card" aria-label="本任务专家">
-                <details className="task-experts" open>
-                  <summary className="task-experts-summary">
-                    <span className="task-experts-title">
-                      <Bot size={16} /> 本任务专家
-                      <span className="task-experts-count">{taskExperts.length}</span>
-                    </span>
-                    <span className="task-experts-hint">主控按任务需要自动生成；展开可看定义与负责步骤</span>
-                    <ChevronDown size={15} className="task-experts-chev" aria-hidden="true" />
-                  </summary>
-                  <div className="task-experts-list">
-                    {taskExperts.map((a) => {
-                      const ownedSteps = allSteps
-                        .filter((s) => s.agentId === a.id)
-                        .sort((x, y) => x.seq - y.seq);
-                      const prompt = (a.systemPrompt ?? '').trim();
-                      return (
-                        <article key={a.id} className="task-expert">
-                          <header className="task-expert-head">
-                            <AgentTile icon={a.icon} color={a.color} size="md" />
-                            <div className="task-expert-main">
-                              <div className="task-expert-name-row">
-                                <strong>{a.name}</strong>
-                                {!a.enabled && <span className="task-expert-off">已停用</span>}
-                              </div>
-                              <p className="task-expert-desc">{a.description || '主控未填写说明'}</p>
-                            </div>
-                          </header>
-                          <div className="task-expert-steps">
-                            <span className="task-expert-label">负责步骤</span>
-                            {ownedSteps.length > 0 ? (
-                              <ul>
-                                {ownedSteps.map((s) => (
-                                  <li key={s.id}>
-                                    <button
-                                      type="button"
-                                      className="task-link"
-                                      onClick={() => setSelectedStepId(s.id)}
-                                      title="查看步骤详情与 Agent 定义"
-                                    >
-                                      第 {s.seq} 步 · {s.title}
-                                    </button>
-                                    <span className="task-expert-step-status">{stepStatusLabel(s.status)}</span>
-                                  </li>
-                                ))}
-                              </ul>
-                            ) : (
-                              <span className="task-expert-muted">暂无分配到的步骤（可能用于评审或规划阶段）</span>
-                            )}
-                          </div>
-                          <details className="task-expert-prompt">
-                            <summary>
-                              查看定义 · systemPrompt{prompt ? `（${prompt.length} 字）` : ''}
-                            </summary>
-                            {prompt ? <pre>{prompt}</pre> : <p className="task-expert-muted">未填写 systemPrompt</p>}
-                          </details>
-                        </article>
-                      );
-                    })}
-                  </div>
-                </details>
-              </section>
-            )}
 
             {/* 与主控对话 / 补充说明 */}
             <section className="task-card task-chat-card">
