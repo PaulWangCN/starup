@@ -23,7 +23,7 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 | `src/web/runner.ts` | 会话执行循环：组装提示词与工具、流式调用模型、执行工具、事件持久化与广播、审批、委派、上下文压缩、记忆注入 |
 | `src/web/orchestrator.ts` | 看板任务状态机：规划（复杂任务强制动态分工）→ 计划确认 → DAG 并行执行（独立 worktree）→ 步骤完成自检 → 只读验证 → 自动返工（≤3 次）/降级门禁 → 交付回执 → 验收 / 人工打回 |
 | `src/web/store.ts` | `WebStore`：建表、迁移、CRUD、设置项；`delivery_receipts`、`evolution_*`、`exec_audit` 等都在此。`readVersion` / `readThrough(key, build)` 是按数据库写版本整体失效的派生读缓存，只缓存完全由数据库推导的只读结果 |
-| `src/web/tools.ts` | 内置工具定义 `builtinToolDefs` / `workflowToolDefs` / `executeBuiltinTool` 与 `ToolRunContext` |
+| `src/web/tools.ts` | 内置工具定义 `builtinToolDefs` / `workflowToolDefs` / `executeBuiltinTool` 与 `ToolRunContext`；核心工具规范名 `read` / `write` / `edit` / `glob` / `grep` / `bash`（旧名经 `LEGACY_TOOL_NAME_ALIASES` / `canonicalToolName` 过渡映射，旧参数键经 `normalizeToolArgs` 归一）；`read` / `write` / `edit` / `glob` / `grep` 限制在会话 cwd 内并拒绝符号链接逃逸，`bash` 的 `workdir` 必须是 cwd 内已存在子目录且经 `sandbox.runControlledExec` 执行并写 `exec_audit` |
 | `src/web/sandbox.ts` | 受控命令执行：环境清洗、`local` / `docker` / `auto` 后端、超时与进程树清理、`probeDocker` |
 | `src/web/secrets.ts` | Provider 密钥静态加密：AES-256-GCM，密文 `enc:v1:<iv>:<tag>:<ciphertext>` |
 | `src/web/receipt.ts` | 交付回执：Git 事实、验证命令探测与执行、`payload_hash` 校验、JSON/JUnit 导出 |
@@ -89,8 +89,8 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
         RunGuard.inspect(工具名 + 规范化参数)        ← 第 3 次拦截并回提示，第 5 次熔断本轮
         hooks pre_tool_use（真实分派前；blocked 则返回错误并写审计/tool_call 事件，不执行工具）
         executeOneTool → executeBuiltinTool / MCP 工具 / 子代理
-        tools.ts：read_file/write_file/edit_file/list_dir/grep_search 限制在会话 cwd 内（防符号链接逃逸）
-        exec_command → sandbox.runControlledExec → 写 exec_audit
+        tools.ts：read/write/edit/glob/grep 限制在会话 cwd 内（防符号链接逃逸；旧名经 canonicalToolName 归一，list_dir 仅过渡兼容）
+        bash（兼容旧名 exec_command）→ workdir 限定在会话 cwd 内已存在子目录 → sandbox.runControlledExec → 写 exec_audit
         需要审批 → policy.assessToolCall → approval_grants 持久授权（ask→auto，写审计）→ 夜航守卫 → 审批（ask_user 结构化提问）
         hooks post_tool_use（追加检查反馈；失败只审计，不影响工具原结果）
         工具结果返回，进入下一轮
@@ -104,6 +104,25 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - **429 长等待自愈**：限流闸门是按 key 共享的进程内 Map（`rateLimitGate.ts`），Web 主控、只读子代理、辅助调用、并行会话只要传同一个 key 就共享冷却与并发额度；Runner 对主调用与辅助调用都传 `rateLimitKey: provider.id || \`${provider.provider}|${provider.baseUrl || ''}\``，未传时 `LLMService` 退化为按 provider + baseUrl + model 推导。429 时 `noteRateLimit` 记一次连续限流：冷却 = `min(上限, base × 2^(n-1)) × 抖动(0.9–1.1)`，与 `min(Retry-After, retryAfter上限)` 取较大值；同时并发额度 −1（不低于 1）。默认 `STARUP_LLM_RATE_LIMIT_BASE_MS=1000`、`STARUP_LLM_RATE_LIMIT_MAX_COOLDOWN_MS=300000`（5 分钟）、`STARUP_LLM_RATE_LIMIT_MAX_RETRY_AFTER_MS=3600000`（1 小时）、`STARUP_LLM_PROVIDER_CONCURRENCY=3`。冷却结束后的成功请求才累计恢复：连续稳定成功 4 次并发额度 +1，上限为 maxConcurrency；冷却期内到达的旧成功不重置计数。`acquireRateLimitSlot(key, signal, onWait)` 在冷却中分片睡眠、并发满时 120ms 轮询，只在因冷却进入等待时回调一次 `onWait`，返回幂等的 release；获取与释放都在 `LLMService` 的速率循环内，不在 Runner 或工具层。**永久限流**（`isPermanentRateLimitError`：账户额度不足/计费受限）直接报错不等待；已输出内容后出现的 429 不重试。限流闸门只在进程内共享，不跨进程持久化（重启后从零开始，open wait 由账本恢复）。
 - **等待可视化与账本**：`RateLimitWaitEvent`（providerKey/reason/waitMs/resumeAt/attempt）经 `onRateLimitWait` 交给 Runner：`store.beginRateLimitWait` 写 `run_waits`（含 session_id/run_id/task_id/provider_key/started_at/resume_at/ended_at/reason/attempt），`run.rateLimit = { providerKey, startedAt, resumeAt, waitMs, attempt, waitId }`，向前端发 `rate_limit_wait` 事件并写任务事件；`onRateLimitResumed` 关等待行并清 `run.rateLimit`。会话接口的 `rateLimit` 为 `RateLimitWaitInfo | null`，`useChatSession` 合并进 `hook.rateLimit`；看板任务级 `workflow.rateLimit` 经 `tasks` 刷新。`RateLimitBanner` 只是**只读倒计时条**（无唤醒/停止按钮，停止请用现有“停止运行/暂停任务”）；`TaskPage` 在等待时保持“进行中”chip 并隐藏长耗时提示。预算 `budgetStatus` 用 `rateLimitWaitMs` 扣减等待时间（含未收口的等待段，按 `min(now, resumeAt) - startedAt` 计）。`recoverRateLimitedSessions()`：对停机时仍有 open `run_waits` 的普通会话，按最后一条用户消息重新 beginRun（**重跑该轮，不是从断点恢复**，因此已产生的工具副作用可能重放，属于已知边界）；`kind='step'` 或对应任务计划仍处于 planning/executing/review 的，由 `WorkflowOrchestrator.recoverInterrupted()` 启动/续推任务；不存在的会话只收口等待行；其他悬空运行仍按原逻辑标中断。
 - **流式事件**：`GET /api/events` 全局失效通知 + `GET /api/sessions/:id/events` 会话事件流；`broadcast('tasks', id)` 等名目驱动前端刷新。
+
+### 内置工具命名与兼容策略（`tools.ts`）
+
+核心工具向 Claude Code / DSH 对齐：**规范名（canonical）是模型可见的唯一推荐名**，系统提示词与工具 description 只写规范名与新参数。
+
+| 规范名 | 参数 schema（必填加粗） | 行为与边界 |
+| --- | --- | --- |
+| `read` | **`file_path`**、`offset`、`limit` | 读取会话 cwd 内文本文件，返回带行号内容；路径限制在 cwd 内并拒绝符号链接逃逸 |
+| `write` | **`file_path`**、**`content`** | 创建或覆盖文件，自动创建父目录 |
+| `edit` | **`file_path`**、**`old_string`**、**`new_string`**、`replace_all` | 精确替换；`old_string` 必须在文件中唯一出现 |
+| `glob` | **`pattern`**、`path` | 按文件名模式发现文件（支持 `*` / `?` / `**` / `{a,b}`，最多 200 条）；取代 `list_dir` 的推荐位置 |
+| `grep` | **`pattern`**、`path`、`include` | 按正则搜索内容；`include` 为单个 glob（兼容旧参数名 `glob`），保留 `ignore_case` 语义 |
+| `bash` | `description`、**`command`**、`timeoutMs`、`workdir` | 经 `sandbox.runControlledExec` 执行并写 `exec_audit`；`description` 仅用于 UI/事件/审批展示；`workdir` 为相对会话 cwd 的已存在子目录，越界、符号链接逃逸或非目录均拒绝；不声明后台运行 |
+
+- **旧名过渡兼容**（`LEGACY_TOOL_NAME_ALIASES` / `canonicalToolName`）：`read_file→read`、`write_file→write`、`edit_file→edit`、`grep_search→grep`、`exec_command→bash`；`list_dir` 不再出现在工具定义、系统提示与推荐用法中，仅作为过渡兼容名保留分派。内部工具定义、权限分类（`policy.ts`）、只读子代理白名单（`DELEGATE_READONLY_TOOL_NAMES` 使用规范名 `read` / `glob` / `grep`，`list_dir` 仅兼容）、事件提取（`taskEvents.ts`）与审批展示统一使用规范名或经 `canonicalToolName` 归一后再判断，避免新名在权限、白名单、事件或审批中漏判。
+- **旧参数键过渡兼容**（`normalizeToolArgs`）：`path→file_path`（read/write/edit）、`old_text/new_text→old_string/new_string`（edit）、`glob→include`（grep，`ignore_case` 语义保留）、`timeout_ms→timeoutMs`（bash）。对外 schema 与描述以规范参数为准，旧键映射后删除。
+- **兼容期限与移除计划**：旧工具名与旧参数键在 v26.13 系列内过渡保留；**v26.13 系列结束后的下一个版本移除**旧名定义与旧参数映射，届时只接受规范名与规范参数。
+- **`fetch_url` 兼容入口**：保留可用但标记 deprecated（已弃用），新调用优先 `web_fetch`；`web_search` / `web_fetch` 行为不变，`fetch_url` 仍与 `web_fetch` 共用受控抓取与网络策略。
+- **不在对齐范围**：`code_search` / `code_references` / `code_context` / `code_diagnostics` / `code_impact`、`memory_search` / `memory_save`、`load_skill`、`ask_user`、`delegate_task`、`capture_browser_evidence`、`submit_plan` / `report_review` / `save_artifact` 的名称与语义保持不变；不引入 `apply_patch` / `update_plan` / `todo_write` / `view_image` 等工具，也不声明 `run_in_background`。
 
 ### 看板任务（`orchestrator.ts`）
 
@@ -172,7 +191,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 
 | 要改什么 | 改哪里 |
 | --- | --- |
-| 新增内置工具 | `tools.ts`：`builtinToolDefs` 加 schema，`executeBuiltinTool` 加分支，`ToolRunContext` 加所需运行时；`policy.ts` `assessToolCall` 补动作分类；需要审批的类别进 `POLICY_CATEGORIES`；只读委派可用性看 `DELEGATE_READONLY_TOOL_NAMES` |
+| 新增内置工具 | `tools.ts`：`builtinToolDefs` 加 schema，`executeBuiltinTool` 加分支，`ToolRunContext` 加所需运行时；`policy.ts` `assessToolCall` 补动作分类；需要审批的类别进 `POLICY_CATEGORIES`；只读委派可用性看 `DELEGATE_READONLY_TOOL_NAMES`；核心工具命名遵循「内置工具命名与兼容策略」，新增/改名须同步 `LEGACY_TOOL_NAME_ALIASES` / `canonicalToolName` / `normalizeToolArgs` 与提示词中的规范名 |
 | 新增模型供应商 / 协议 | 预设：`providerCatalog.ts`；配置解析与默认模型：`providers.ts`；新协议实现：`src/core/llm/LLMService.ts`（四种协议：OpenAI 兼容、Anthropic、Gemini、Ollama）；重试策略在 `src/core/llm/requestPolicy.ts` |
 | 模型上下文 / 自动计费 | 目录解析与价格峰谷窗口在 `src/web/modelCatalog.ts`，快照 `modelCatalogData.ts` 由 `node scripts/build-model-catalog.cjs` 重新生成（运行时不得读 DSH 目录或联网）；`context.ts` 的 `resolveModelContext` 与 `providers.ts` 的刷新合并（`mergeRefreshedModel` / `withCatalogWindow`）统一走 `resolveModelWindow`（显式覆盖 > 目录 > 启发式）；`usage.ts` 的 `resolveModelPricing` + `computeCost`（cacheRead/cacheWrite）+ `pricingSource`，`costReport.ts` 按来源分组；前端 `web/src/lib/modelCatalog.ts`、`ProviderModal.tsx`、`ModelsPage.tsx`、`UsagePage.tsx`；测试 `model-pricing.test.ts`；说明 `research/model-context-and-pricing-2026-12/README.md` |
 | 新增设置项 | 读取 `store.getSetting(key)`；写入在 `app.ts` `PUT /api/settings` 做校验并 `broadcast('settings', key)`（不要直接信任 req.body）。若希望 AI 自我迭代能提案修改，还要加入 `evolution.ts` 的 `SETTING_RULES` 与 `EvolutionSettingKey`（现有白名单仅 `autoCompact`、`memoryAutoExtract`、`plan_approval_default`），并为校验补测试。策略类设置由 `policy.ts` 的 `loadPolicy` / `savePolicy` 管理 |
@@ -184,7 +203,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 | OTLP 导出 / Collector 推送 | 映射、配置、推送、错误脱敏在 `otel.ts`；路由 `GET /api/otel/status`、`GET|POST /api/traces/:taskId/otlp` 在 `app.ts` 且必须在 `/api/traces/:taskId` 之前；前端 `ReliabilityPage.tsx` 的 `OtlpToolbar` + `reliability.css` + `api.ts` 的 `getOtelExporterStatus` / `getTaskOtlp` / `pushTaskOtlp`；共享类型见 `apiTypes.ts`；新增属性/事件必须过脱敏白名单测试并同步 README |
 | 回归评测 / 升级回归门 | 纯判定内核 `evalCore.ts`；内核 `eval.ts`（`EvalService` / `buildEvalCandidates` / `evaluateEvalGate` / `buildEvalGateBundle`）；可移植门禁 `evalGate.ts`（包 schema、hash、校验、无头执行、JUnit）；CLI 在 `src/cli/starup.ts` 的 `eval` 分支；表与语句缓存方法在 `store.ts`（`eval_cases` / `eval_runs` / `eval_run_items` / `eval_baselines`，item 快照 `timeout_ms`）；路由在 `app.ts` `/api/evals/*`；前端 `EvalsPage.tsx` + `evals.css` + `api.ts` 的 eval 方法 + `router.ts` / `App.tsx` / `AppShell.tsx` + `electron-smoke.cjs` 的 ROUTES / SCREENSHOTS；共享类型见 `apiTypes.ts`。新增判定或事件来源时同步 `eval-gate.test.ts`、`evals.test.ts`、README 与定位提案 §7 |
 | 定时回归 / 告警 | 服务 `evalWatch.ts`（`EvalWatchService`、`createSchedule` / `updateSchedule` / `tick` / `runNow` / `finalize` / `listAlerts` / `ackAlert`）；`EvalService.waitForRun` 供收口等待；表与语句缓存在 `store.ts`（`eval_schedules` / `eval_alerts`，删除收口 `deleteEvalScheduleWithAlertCleanup`）；`app.ts` 创建实例、`start(!JEST && STARUP_DISABLE_EVAL_WATCH!=='1')`、关闭时 `stop()`，路由 `/api/eval-schedules*` 与 `/api/eval-alerts*` 在 SPA 回退前；前端 `EvalsPage.tsx` 的 `EvalAlertsPanel` / `EvalSchedulesPanel` / `EvalScheduleFormModal` / `evalWatchShared`、`api.ts` 的 eval watch 方法、`evals.css`；共享类型见 `apiTypes.ts`。改调度或告警语义同步 `eval-watch.test.ts`、README 与定位提案 §7 |
-| 联网搜索 / 网页抓取 | 搜索链、安全抓取、配置与密钥在 `webSearch.ts`；工具定义与分派在 `tools.ts`（`web_search` / `web_fetch`，`fetch_url` 复用受控抓取），策略分类在 `policy.ts`（`network`，动作键 `network:web-search` / `network:web-fetch`），只读委派白名单与 Runner 提示在 `runner.ts`，路由在 `app.ts`（需在 SPA 回退前），设置界面 `web/src/components/settings/WebSearchPanel.tsx` + `settings-websearch.css`，共享类型 `WebSearch*` 在 `src/shared/apiTypes.ts`。改抓取边界或解析必须同步 `src/web/__tests__/web-search.test.ts`、`web-search-integration.test.ts` 与 `research/websearch-2026-12/README.md` |
+| 联网搜索 / 网页抓取 | 搜索链、安全抓取、配置与密钥在 `webSearch.ts`；工具定义与分派在 `tools.ts`（`web_search` / `web_fetch`，`fetch_url` 为 deprecated 兼容入口、复用受控抓取），策略分类在 `policy.ts`（`network`，动作键 `network:web-search` / `network:web-fetch`），只读委派白名单与 Runner 提示在 `runner.ts`，路由在 `app.ts`（需在 SPA 回退前），设置界面 `web/src/components/settings/WebSearchPanel.tsx` + `settings-websearch.css`，共享类型 `WebSearch*` 在 `src/shared/apiTypes.ts`。改抓取边界或解析必须同步 `src/web/__tests__/web-search.test.ts`、`web-search-integration.test.ts` 与 `research/websearch-2026-12/README.md` |
 | 对话思考强度 / 实时用量 / 推理轮次 | 思考强度映射在 `src/core/llm/reasoning.ts` 与 `LLMService.ts`（四协议捕获 `finish_reason`）；会话列 `thinking_effort` 经 `PATCH /api/sessions/:id` 或 `POST /api/sessions/:id/thinking` 保存，`ReadyRun` 在调用前即时读取；用量 SSE 事件 `usage` 与 `usage.run` 在 `runner.ts` / `usage.ts`，前端 `UsageStrip.tsx`、`ContextPanel.tsx`、`ThinkingSwitcher.tsx`、`useChatSession.ts`；单次运行轮数设置键 `max_iterations`（默认 120，范围 8–500），只思考或长度截断自动续写最多 3 次（`MAX_AUTO_CONTINUATIONS`）。改口径同步 `src/web/__tests__/chat-experience.test.ts` |
 | 新增前端页面 | `web/src/pages/XxxPage.tsx` + `web/src/router.ts` 与导航入口 + 侧边栏/布局文件；类型同步两处 `types.ts` |
 | 新增命令执行 | 一律走 `sandbox.runControlledExec`（工作目录、超时、输出截断、环境清洗、审计）；不要直接 `child_process.spawn`；MCP stdio 子进程用 `sanitizeHostEnv` |
@@ -247,7 +266,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - **命令执行边界**：`sandbox.ts` 默认 `local` 后端，它是**受控本地执行**（环境清洗 + 超时 + 进程树清理 + 审计），不是 OS 级沙箱；`docker` 后端显式选择但 Docker 不可用时**失败关闭**（不静默降级）；`auto` 探测后回退 `local` 并把实际后端写入结果 metadata 与审计。宿主环境变量默认只保留运行必需项，`exec_env_passthrough` 可加非敏感变量，敏感变量（`*KEY*`、`*TOKEN*`、`*SECRET*`、`*PASSWORD*`、连接串等）永不透传。调整时保持 `security.test.ts` 通过并补用例。
 - **密钥**：Provider API Key 落盘前加密（`secrets.ts`，`enc:v1:` 前缀，AES-256-GCM）；主密钥优先 Electron `safeStorage`（Windows DPAPI / macOS Keychain），否则数据目录 `.secret.key`（0600 尽力）。解密失败返回空串并告警、密文原样保留，不崩服务。API 视图只返回掩码；日志、事件、错误信息里不要出现明文 Key。历史明文在启动时 `migrateProviderSecrets()` 幂等迁移。`.env` 不参与业务配置，StarUp 也不会自动加载 `.env`。
 - **提示词缓存友好**：`composeSystemPrompt` 保证静态提示显著在前、动态块（AGENTS.md、个人习惯、记忆）在后；不要在静态提示里拼当前时间、随机数或用户消息，否则破坏前缀缓存。`AGENTS.md` 根文档进动态块，嵌套文档只在访问对应目录时追加到工具结果，不每轮重发。
-- **审批授权边界**：一条授权只匹配 `actionKey + 作用域`（如 `write:write_file`、`publish:git-push` 各自独立），会话授权绑定审批单当时的 `sessionId`；任务/工作区授权跨会话生效但绝不跨工作区。决定只接受 `approve_once / approve_session / approve_task / approve_workspace / deny`；`approve_task` 必须带任务 ID，`approve_workspace` 必须能解析工作区 ID，否则抛 `BadRequestError` 且不修改审批单。`hardDeny`、`effect='deny'` 与只读委派拒绝在授权判断之后仍然生效；新增策略类别时不要绕过这些闸门。
+- **审批授权边界**：一条授权只匹配 `actionKey + 作用域`（如 `write:write`、`write:edit`、`publish:git-push` 各自独立），会话授权绑定审批单当时的 `sessionId`；任务/工作区授权跨会话生效但绝不跨工作区。决定只接受 `approve_once / approve_session / approve_task / approve_workspace / deny`；`approve_task` 必须带任务 ID，`approve_workspace` 必须能解析工作区 ID，否则抛 `BadRequestError` 且不修改审批单。`hardDeny`、`effect='deny'` 与只读委派拒绝在授权判断之后仍然生效；新增策略类别时不要绕过这些闸门。
 - **Hooks 信任与安全**：仓库里的 hooks.json 不是可信来源；只有 `hook_trust.enabled && manifest_hash === sha256(原始字节)` 才执行，禁止用仓库内字段声明信任。启用时 UI 必须展示命令并二次确认；`expectedHash` 不匹配返回 409。hook 输出会作为 `additionalContext` 进入模型上下文（pre/post/session_start）或工具结果，必须做长度限制与截断；pre 的 `block` 语义只在 exit 2 或显式 JSON block 时生效，其他失败 fail-open 并审计。hook 不经过工具审批（显式信任即授权），文档与 UI 必须明确这一点。
 - **`starup verify` 语义**：退出码常量在 `verify.ts`（0 通过 / 1 失败或完整性错误 / 2 inconclusive / 64 用法错 / 70 内部错）；`--rerun` 先校验回执完整性，校验失败不得执行任何命令；fresh 不落库、不调用模型；CLI 只复用 `receipt.ts`/`verify.ts` 纯函数与沙箱受控执行，旁路启动服务或写用户数据目录都算 bug。
 - **`starup eval` 与门禁包安全**：退出码在 `evalGate.ts` 的 `EVAL_GATE_EXIT_CODES`（0 通过 / 1 回退、未达下限或完整性失败 / 2 无法判定 / 64 用法或格式错 / 70 内部错）。顺序不可调换：**先严格 parse、再校验 `payloadHash`、全部通过才允许调用 `runEvalGateBundle` 与写 out/junit**；被篡改或损坏的包不得执行任何命令、不得写出报告（必补 `eval-cli.test.ts` 的篡改用例）。`evalGate.ts` / CLI 不得启动 Web 服务、读写用户数据目录或调用模型；命令执行必须走 `sandbox.runControlledExec`（`local` 受控执行不是 OS 沙箱，门禁包内命令视为不可信代码）。判定必须基于包内冻结的 `baselineStatus` 与 `policy.minPassRate`，不得偷看本地 `eval_baselines`；`inconclusive`、`blocked`、`pass` 不得互相冒充；新增 bundle/report 字段必须同步 `computeEvalGateBundleHash` / `parseEvalGateBundle` 与防篡改测试，并在 README 注明包不冻结依赖与运行环境、不含密钥。CLI 帮助与 README/AGENTS 同步维护。
