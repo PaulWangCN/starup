@@ -281,6 +281,55 @@ export function materializeSessionDelegationAgent(
   });
 }
 
+/**
+ * 任务级临时只读专家：主控在任务对话 / 步骤 / 评审会话里通过 delegate_task.systemPrompt 现场定义。
+ * - 任务内复用：先在本任务已有动态专家（含计划阶段内联定义的专家）里找同提示词，找到即复用（同标签优先）；
+ *   同提示词不会重复创建，也不按会话重复创建；
+ * - 定义不同（提示词不同）才新建：key 由 label + 提示词摘要确定性推导，冲突时追加确定性递增后缀，绝不覆盖旧专家；
+ * - 归属 sourceTaskId === taskId，任务删除时随任务一并清理。
+ * 普通对话（无任务归属）仍走 materializeSessionDelegationAgent 的会话级物化。
+ */
+export function materializeTaskDelegationAgent(
+  store: WebStore,
+  taskId: string,
+  input: { label: string; systemPrompt: string }
+): Agent {
+  const label = clip(input.label, DYNAMIC_ROLE_MAX_NAME) || '临时专家';
+  const systemPrompt = clip(input.systemPrompt, DYNAMIC_ROLE_MAX_SYSTEM_PROMPT);
+  const existing = listDynamicAgentsForSource(store, taskId)
+    .filter((a) => a.origin === 'dynamic')
+    .sort((a, b) => a.createdAt - b.createdAt);
+  // 1) 同提示词优先复用：先找同名/同标签的专家，再退回最早创建的已有专家（含计划定义的专家）。
+  const samePrompt = existing.filter((a) => a.systemPrompt === systemPrompt);
+  if (samePrompt.length > 0) {
+    return samePrompt.find((a) => a.name === label) ?? samePrompt[0];
+  }
+  // 2) 不能复用才新建：按 label + 提示词摘要推导确定性 key；同 key 已被不同定义占用时递增后缀，不覆盖旧专家。
+  const base = (normalizeAgentKey(input.label) || 'expert').slice(0, 20).replace(/-+$/g, '') || 'expert';
+  const suffix = hashOf(label, systemPrompt).slice(0, 8);
+  const baseKey = `delegate-${base}`.slice(0, 30).replace(/-+$/g, '');
+  let attempt = 1;
+  let key = `${baseKey}-${suffix}`.slice(0, 40);
+  for (;;) {
+    const occupied = store.getAgentRow(dynamicAgentId('task', taskId, key));
+    if (!occupied) break;
+    if (occupied.origin === 'dynamic' && occupied.sourceTaskId === taskId && occupied.systemPrompt === systemPrompt) {
+      return occupied;
+    }
+    attempt += 1;
+    key = `${baseKey}-${suffix}-${attempt}`.slice(0, 40);
+  }
+  return materializeDynamicAgent(store, {
+    scope: 'task',
+    sourceId: taskId,
+    key,
+    name: label,
+    description: '主控在任务中按需生成的临时只读专家（只读检索 / 核对证据；同提示词优先复用）',
+    systemPrompt,
+    icon: '✦',
+  });
+}
+
 /** 某个归属下当前存在的动态 Agent（按创建顺序）。 */
 export function listDynamicAgentsForSource(store: WebStore, sourceTaskId: string): Agent[] {
   return store.listAgentRows().filter((a) => a.origin === 'dynamic' && a.sourceTaskId === sourceTaskId);

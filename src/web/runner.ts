@@ -76,6 +76,7 @@ import {
   DYNAMIC_ROLE_MAX_SYSTEM_PROMPT,
   DYNAMIC_ROLE_MIN_SYSTEM_PROMPT,
   materializeSessionDelegationAgent,
+  materializeTaskDelegationAgent,
 } from './dynamicAgents';
 import {
   TaskBatchContext,
@@ -2125,14 +2126,24 @@ export class WebRunner {
         modelConfigId = null;
         modelId = null;
       } else if (requestedSystemPrompt) {
-        // 约定优先：主控现场给提示词，物化为本会话的临时只读专家（用户无需预先配置 Agent）。
+        // 约定优先：主控现场给提示词，物化为临时只读专家（用户无需预先配置 Agent）。
         if (!parentRow.agentId || !this.store.getAgentRow(parentRow.agentId)) {
           return { success: false, error: '当前会话关联的 Agent 已不存在，无法启动临时专家' };
         }
-        childAgent = materializeSessionDelegationAgent(this.store, parentRow.id, {
-          label,
-          systemPrompt: requestedSystemPrompt,
-        });
+        // 按上下文分流：
+        // - 任务上下文（任务对话 kind='task'，或带 parentTaskId 的步骤/评审会话）：任务级复用，优先复用本任务
+        //   已有动态专家（含计划里内联定义的专家），同提示词不重复创建、不按会话重复建；任务删除时一并清理。
+        // - 普通对话（kind='chat' 且无任务归属）：保持会话级临时专家，随会话删除清理。
+        const taskScopeId = parentRow.kind === 'task' ? parentRow.id : parentRow.parentTaskId || null;
+        childAgent = taskScopeId
+          ? materializeTaskDelegationAgent(this.store, taskScopeId, {
+              label,
+              systemPrompt: requestedSystemPrompt,
+            })
+          : materializeSessionDelegationAgent(this.store, parentRow.id, {
+              label,
+              systemPrompt: requestedSystemPrompt,
+            });
         modelConfigId = parentRow.modelConfigId;
         modelId = parentRow.modelId;
       } else {
@@ -2888,6 +2899,8 @@ export class WebRunner {
         [
           '## 按需生成临时专家（delegate_task）',
           '- 约定优先：不需要用户预先创建或配置 Agent。遇到需要独立只读调研、跨文件查证、多源资料核对，或希望由另一个专业视角（安全、性能、测试、文档核对等）复核时，直接调用 `delegate_task`（label / task），并可传 `systemPrompt` 现场为这次委派写一位临时只读专家的人设：专长、本次关注点、约束与输出要求。',
+          '- 任务内优先复用已有专家：在任务对话、步骤或评审会话里传 `systemPrompt` 时，会优先复用本任务已有的动态专家（包括计划里内联定义的专家）；相同提示词不会重复创建专家，定义（提示词）不同才会新建，也不会按会话重复创建。已有专家的 `agentId` 可直接用 `agentId` 指定复用。',
+          '- 普通对话（无任务归属）中的临时专家是会话级的：同提示词复用同一专家，随会话删除一并清理。',
           '- 不要为了用而用：一两步能查清的问题直接自己做；委派时把范围、背景与期望输出写清楚（子代理看不到本次对话消息）。',
           '- 子代理只读、同步、不能递归；它的结论仅供参考，关键结论与行号必须自行核实后再采用或写入正式产物。',
         ].join('\n')
