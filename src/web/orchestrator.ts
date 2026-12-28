@@ -2674,7 +2674,7 @@ export class WorkflowOrchestrator {
       `【系统自检未通过】你在上一轮声称步骤已完成，但编排器的确定性自检发现：${firstReason}。`,
       `本步骤是步骤 ${step.seq}「${step.title}」，属于必须真实落地的执行步骤（当前计划共 ${totalSteps} 步）。`,
       '请立即在当前会话继续完成，不要重复已经在工作目录里的内容：',
-      '1. 如果还没有写代码/改文件，必须实际使用 write_file / edit_file 等工具把本步骤的实现落到工作目录，并运行必要检查；',
+      '1. 如果还没有写代码/改文件，必须实际使用 write / edit 等工具把本步骤的实现落到工作目录，并运行必要检查；',
       '2. 只读调研、只输出文字说明或只完成部分内容都不算完成；没有真实文件改动就不算完成，不要声称完成；',
       '3. 改完后重新运行相关检查，并在最终回复中只如实总结你本轮实际做了哪些改动。',
       `原步骤说明：${snippet(step.instruction, 1500)}`,
@@ -2734,7 +2734,7 @@ export class WorkflowOrchestrator {
     return {
       ok: false,
       output: '',
-      feedback: `自检未通过：${reason2}。步骤 ${step.seq}「${step.title}」声称完成，但同一会话追加纠正后仍没有产生有效改动；必须真正落地本步骤的实现（用 write_file/edit_file 等工具修改文件并运行验证）后再标记完成。`,
+      feedback: `自检未通过：${reason2}。步骤 ${step.seq}「${step.title}」声称完成，但同一会话追加纠正后仍没有产生有效改动；必须真正落地本步骤的实现（用 write/edit 等工具修改文件并运行验证）后再标记完成。`,
     };
   }
 
@@ -3560,7 +3560,7 @@ export class WorkflowOrchestrator {
       previous ? `已完成步骤产出摘要：\n${previous.slice(0, 6000)}` : '',
       feedback ? `上一轮未通过的反馈（本次必须优先解决）：\n${feedback}` : '',
       `工作目录：${cwdOverride ?? row.cwd}`,
-      `要求：只完成本步骤的范围，不要偏离任务去改无关文件；实现类步骤必须用 write_file / edit_file 等工具把改动真实落到工作目录并运行相关检查（只读调研、只写说明或只完成部分内容不算完成，请在最终回复明确说明未完成）；完成后用简洁中文总结实际改动、验证结果与遗留风险；不要执行 git commit / git push 或合并分支。`,
+      `要求：只完成本步骤的范围，不要偏离任务去改无关文件；实现类步骤必须用 write / edit 等工具把改动真实落到工作目录并运行相关检查（只读调研、只写说明或只完成部分内容不算完成，请在最终回复明确说明未完成）；完成后用简洁中文总结实际改动、验证结果与遗留风险；不要执行 git commit / git push 或合并分支。`,
     ]
       .filter(Boolean)
       .join('\n\n');
