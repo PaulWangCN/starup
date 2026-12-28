@@ -31,6 +31,10 @@ export interface StartWebServerOptions {
   masterKey?: string;
   /** 主密钥来源标记：桌面端 safeStorage 解出时传 'safeStorage'（状态接口原样展示）。 */
   masterKeySource?: 'masterKey' | 'safeStorage';
+  /** 来源守卫：追加允许的 Host（数组或逗号分隔字符串；合并 STARUP_ALLOWED_HOSTS）。 */
+  allowedHosts?: readonly string[] | string;
+  /** 来源守卫：追加允许的 Origin（数组或逗号分隔字符串；合并 STARUP_ALLOWED_ORIGINS）。 */
+  allowedOrigins?: readonly string[] | string;
 }
 
 export interface RunningWebServer {
@@ -97,6 +101,8 @@ export async function startWebServer(options: StartWebServerOptions): Promise<Ru
     apiOnly: options.apiOnly,
     authToken: options.authToken,
     desktop: options.desktop,
+    allowedHosts: options.allowedHosts,
+    allowedOrigins: options.allowedOrigins,
   });
   broadcastRef = broadcast;
 

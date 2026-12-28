@@ -2,7 +2,7 @@
 /**
  * StarUp Web 控制台入口：node dist/web/cli.js
  * 运维环境变量：STARUP_WEB_PORT / PORT（默认 3200）、STARUP_WEB_HOST（默认 127.0.0.1）、STARUP_DATA_DIR
- * 命令行：--port <n>、--host <addr>、--data-dir <dir>
+ * 命令行：--port <n>、--host <addr>、--data-dir <dir>、--allowed-hosts / --allowed-origins（逗号分隔的扩展来源白名单）
  * 模型/Agent/看板配置全部保存在 SQLite（<data-dir>/web.db），不读取 .env。
  * 服务的创建与关闭逻辑位于 ./server.ts，命令行入口只负责参数解析、日志与进程信号。
  */
@@ -37,6 +37,9 @@ async function main(): Promise<void> {
     return;
   }
   const host = readArg(argv, 'host') || process.env.STARUP_WEB_HOST || '127.0.0.1';
+  // 来源守卫白名单（除回环外追加允许的外部 Host / Origin），逗号分隔；不传则仅允许本机回环。
+  const allowedHosts = readArg(argv, 'allowed-hosts') || process.env.STARUP_ALLOWED_HOSTS || undefined;
+  const allowedOrigins = readArg(argv, 'allowed-origins') || process.env.STARUP_ALLOWED_ORIGINS || undefined;
   const dataDir = path.resolve(
     readArg(argv, 'data-dir') || process.env.STARUP_DATA_DIR || path.join(cwd, '.starup')
   );
@@ -44,7 +47,7 @@ async function main(): Promise<void> {
 
   let started: RunningWebServer;
   try {
-    started = await startWebServer({ port, host, dataDir, version: readVersion() });
+    started = await startWebServer({ port, host, dataDir, version: readVersion(), allowedHosts, allowedOrigins });
   } catch (err: any) {
     if (err && err.code === 'EADDRINUSE') {
       console.error(`端口 ${port} 已被占用。请先关闭占用该端口的进程，或用 --port 指定其他端口。`);
