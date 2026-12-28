@@ -321,6 +321,11 @@ export function extractApprovalRationale(
     : `…${reasoning.slice(-(APPROVAL_RATIONALE_REASONING_LIMIT - 1))}`;
 }
 const MAX_MESSAGE_CHARS = 200000;
+/** 新建对话/任务的默认占位标题：自动总结标题只在会话标题仍是占位值（或仍等于上一步自动写入的标题）时生效。 */
+const DEFAULT_CHAT_TITLE = '新对话';
+const DEFAULT_TASK_TITLE = '未命名任务';
+/** 自动生成的对话标题目标长度（首条消息兜底与辅助模型总结共用）。 */
+export const AUTO_CHAT_TITLE_MAX_CHARS = 30;
 const MAX_TITLE_CHARS = 200;
 /** 只读子代理委派的运行限制：模型轮数、墙钟超时、回传结论长度（导出以便测试覆盖）。 */
 export const DELEGATION_LIMITS = {
@@ -362,6 +367,54 @@ function chatPhaseFor(row: SessionRow, store: WebStore): TaskEvent['phase'] {
   const board = row.boardId ? store.getBoardRow(row.boardId) : null;
   const kind = board?.stages.find((s) => s.id === row.taskStatus)?.kind;
   return kind === 'discussion' ? 'understand' : 'feedback';
+}
+
+/** 会话标题是否仍是新建时的默认占位标题（自动总结标题只在这种情况下生效，避免覆盖用户手动命名）。 */
+export function isDefaultChatTitle(title: string | null | undefined): boolean {
+  const t = typeof title === 'string' ? title.trim() : '';
+  return !t || t === DEFAULT_CHAT_TITLE;
+}
+
+/** 由首条用户消息生成兜底标题：去 Markdown 标记、压平空白、超长按字数截断。 */
+export function fallbackChatTitleFromMessage(text: string | null | undefined): string {
+  const flat = String(text ?? '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[#>*_`~]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!flat) return '';
+  return flat.length <= AUTO_CHAT_TITLE_MAX_CHARS ? flat : `${flat.slice(0, AUTO_CHAT_TITLE_MAX_CHARS)}…`;
+}
+
+/** 清洗辅助模型返回的标题：去代码块、标题前缀、成对引号与句末标点，取第一行并限制长度；无有效内容返回空串。 */
+export function normalizeAutoChatTitle(raw: string | null | undefined): string {
+  let text = String(raw ?? '').trim();
+  text = text.replace(/^```[a-zA-Z]*\s*/g, '').replace(/```\s*$/g, '').trim();
+  const line = text.split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? '';
+  text = line
+    .replace(/^(?:会话|对话|任务)?(?:标题|title)\s*[:：]\s*/i, '')
+    .replace(/^[「『《【\[(（"'\u201c\u2018`]+/, '')
+    .replace(/[」』》】\]\)）"'\u201d\u2019`]+$/, '')
+    .replace(/[。.!！?？;；:：,，、\s]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  // 句末标点被去掉后可能露出成对引号的收尾，再清一次
+  text = text.replace(/[」』》】\]\)）"'\u201d\u2019`]+$/, '').trim();
+  if (!text) return '';
+  return text.length <= AUTO_CHAT_TITLE_MAX_CHARS ? text : `${text.slice(0, AUTO_CHAT_TITLE_MAX_CHARS)}…`;
+}
+
+/** 汇总对话开头的可读片段（最多 3 条用户/助手消息，每条截断），供自动标题总结使用。 */
+export function buildChatTitleExcerpt(messages: Array<Pick<UiMessage, 'role' | 'content'>>): string {
+  const lines: string[] = [];
+  for (const m of messages) {
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    const text = typeof m.content === 'string' ? m.content.trim() : '';
+    if (!text) continue;
+    lines.push(`${m.role === 'user' ? '用户' : '助手'}：${text.slice(0, 600)}`);
+    if (lines.length >= 3) break;
+  }
+  return lines.join('\n');
 }
 
 function errText(e: any): string {
@@ -508,6 +561,8 @@ export class WebRunner {
   private runs = new Map<string, RunState>();
   private live = new Map<string, LiveState>();
   private logs = new Map<string, EventLog>();
+  /** 正在后台自动总结标题的普通对话（避免同一会话重复触发辅助模型调用）。 */
+  private autoTitleJobs = new Set<string>();
   private events: TaskEventLog;
   readonly contextService: WebContextService;
   readonly memoryService: WebMemoryService;
@@ -950,7 +1005,7 @@ export class WebRunner {
     if (!row) throw new NotFoundError('会话不存在');
     if (row.kind !== 'chat') throw new BadRequestError('只有普通对话可以转成任务');
     let title = typeof input.title === 'string' ? input.title.trim() : '';
-    if (!title) title = row.title && row.title !== '新对话' ? row.title : '新任务';
+    if (!title) title = row.title && !isDefaultChatTitle(row.title) ? row.title : '新任务';
     if (title.length > 60) title = title.slice(0, 60);
     const goal = typeof input.goal === 'string' ? input.goal.trim() : '';
     const acceptanceIn = Array.isArray(input.acceptance) ? input.acceptance : [];
@@ -1326,7 +1381,7 @@ export class WebRunner {
     if (!fs.existsSync(ws.path)) throw new BadRequestError(`工作区目录不存在：${ws.path}`);
     const agent = await this.resolveAgentForNewSession(opts.agentId);
 
-    const defaultTitle = kind === 'chat' ? '新对话' : '未命名任务';
+    const defaultTitle = kind === 'chat' ? DEFAULT_CHAT_TITLE : DEFAULT_TASK_TITLE;
     let title = typeof opts.title === 'string' ? opts.title.trim() : '';
     if (!title) title = defaultTitle;
     if (title.length > MAX_TITLE_CHARS) throw new BadRequestError(`标题过长（最多 ${MAX_TITLE_CHARS} 字符）`);
@@ -1714,6 +1769,125 @@ export class WebRunner {
 
   // ---------------------------------------------------------------- 消息与运行
 
+  // ---------------------------------------------------------------- 新对话自动标题
+
+  /**
+   * 新建普通对话在首轮沟通后自动总结标题（仅在标题仍是默认占位「新对话」时生效）：
+   * 先用首条用户消息生成兜底标题并立即落库，再异步用辅助模型总结一个更简洁的标题覆盖；
+   * 模型不可用或失败时保留兜底标题；用户手动重命名后不再覆盖。整个过程不阻塞运行、失败不影响对话。
+   */
+  private scheduleAutoChatTitle(sessionId: string): void {
+    try {
+      const row = this.store.getSessionRow(sessionId);
+      if (!row || row.kind !== 'chat') return;
+      if (!isDefaultChatTitle(row.title)) return;
+      if (this.autoTitleJobs.has(sessionId)) return;
+      const messages = this.store.listMessages(sessionId);
+      const firstUser = messages.find((m) => m.role === 'user');
+      const fallback =
+        fallbackChatTitleFromMessage(firstUser?.content) || (firstUser?.attachments?.length ? '图片对话' : '');
+      if (!fallback) return;
+      this.autoTitleJobs.add(sessionId);
+      if (!this.applyAutoChatTitle(sessionId, fallback)) {
+        this.autoTitleJobs.delete(sessionId);
+        return;
+      }
+      const excerpt = buildChatTitleExcerpt(messages);
+      setImmediate(() => {
+        void this.summarizeChatTitle(sessionId, row, fallback, excerpt)
+          .catch(() => undefined)
+          .finally(() => this.autoTitleJobs.delete(sessionId));
+      });
+    } catch {
+      /* 自动标题失败不影响对话 */
+    }
+  }
+
+  /**
+   * 写入自动生成的标题：仅当当前标题仍是默认占位，或仍等于上一步自动写入的标题（expectedCurrent）时才覆盖，
+   * 用户已手动命名（或转成任务后的标题）不会被自动标题改写。
+   */
+  private applyAutoChatTitle(sessionId: string, title: string, expectedCurrent?: string): boolean {
+    const next = title.trim().slice(0, MAX_TITLE_CHARS);
+    if (!next) return false;
+    const current = this.store.getSessionRow(sessionId);
+    if (!current || current.kind !== 'chat') return false;
+    const stillAuto = isDefaultChatTitle(current.title) || (!!expectedCurrent && current.title === expectedCurrent);
+    if (!stillAuto || current.title === next) return false;
+    this.store.updateSession(sessionId, { title: next, updatedAt: Date.now() });
+    this.invalidate('sessions', sessionId);
+    return true;
+  }
+
+  /** 用辅助模型（未配置时回退会话模型）把对话开头总结成简洁标题；任何失败都静默保留兜底标题。 */
+  private async summarizeChatTitle(
+    sessionId: string,
+    row: SessionRow,
+    fallbackTitle: string,
+    excerpt: string
+  ): Promise<void> {
+    try {
+      const utility = resolveUtilityModel(this.store);
+      const target = utility ?? resolveEffectiveModel(this.store, row);
+      if (!target) return;
+      const targetModelInfo = ((target.record.models || []) as any[]).find((m) => m.id === target.model);
+      const targetPricing =
+        targetModelInfo && (targetModelInfo.inputPrice !== undefined || targetModelInfo.outputPrice !== undefined)
+          ? {
+              inputPrice: targetModelInfo.inputPrice,
+              outputPrice: targetModelInfo.outputPrice,
+              cacheReadPrice: targetModelInfo.cacheReadPrice,
+            }
+          : null;
+      const llm = new LLMService({
+        provider: target.record.provider,
+        apiKey: target.record.apiKey,
+        model: target.model,
+        baseUrl: target.record.baseUrl,
+        protocol: target.record.protocol || 'openai',
+        temperature: 0.2,
+        maxTokens: 80,
+        sessionId,
+        rateLimitKey: target.record.id || `${target.record.provider}|${target.record.baseUrl || ''}`,
+      });
+      const prompt = [
+        '请根据下面这段对话的开头，为这段新对话总结一个简洁的中文标题。',
+        '要求：直接概括用户要解决的事情或对话主题；不超过 20 个字；只输出标题本身（一行纯文本）；不要引号、书名号、编号、句末标点，也不要「标题：」之类的前缀。',
+        '',
+        excerpt || '（暂无对话文本）',
+      ].join('\n');
+      // 后台自动标题不占用主流程：最多等 20 秒（含 429 限流等待），超时即放弃并保留兜底标题
+      const res = await llm.chat([{ role: 'user', content: prompt }] as any, undefined, {
+        maxTokens: 80,
+        temperature: 0.2,
+        signal: AbortSignal.timeout(20_000),
+      });
+      try {
+        this.usageService.record({
+          sessionId,
+          runId: null,
+          taskId: null,
+          agentId: row.agentId,
+          configId: target.record.id,
+          provider: target.record.provider,
+          model: target.model,
+          protocol: target.record.protocol || 'openai',
+          source: utility ? 'utility' : 'title',
+          pricing: targetPricing,
+          usage: res?.usage ?? null,
+          fallbackText: { promptText: prompt.slice(-20_000), completionText: String(res?.content || '').slice(0, 4000) },
+        });
+      } catch {
+        /* 用量统计失败不影响标题生成 */
+      }
+      const title = normalizeAutoChatTitle(String(res?.content || ''));
+      if (!title || title === fallbackTitle) return;
+      this.applyAutoChatTitle(sessionId, title, fallbackTitle);
+    } catch {
+      /* 辅助模型总结失败时保留兜底标题 */
+    }
+  }
+
   private beginRun(
     row: SessionRow,
     runId: string,
@@ -1744,6 +1918,8 @@ export class WebRunner {
       terminalToolSuccess: false,
     };
     this.runs.set(row.id, run);
+    // 新建对话在首轮沟通后自动总结标题（同步兜底 + 后台用辅助模型总结；不阻塞运行，失败不影响对话）。
+    if (row.kind === 'chat') this.scheduleAutoChatTitle(row.id);
     this.store.updateSession(row.id, { updatedAt: Date.now() });
     this.emit(row.id, { type: 'run_start', runId, startedAt: Date.now(), messageId });
     try {

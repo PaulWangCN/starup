@@ -43,20 +43,24 @@ function releaseIfIdle(): void {
   }
 }
 
-/** 订阅全局失效事件：entity 命中时（经防抖）回调 */
-export function useInvalidate(entities: string[], callback: () => void, debounceMs = 220): void {
+/** 订阅全局失效事件：entity 命中时（经防抖）回调，并传入防抖窗口内最后一次事件 */
+export function useInvalidate(entities: string[], callback: (evt: InvalidateEvent) => void, debounceMs = 220): void {
   const cbRef = useRef(callback);
   cbRef.current = callback;
   const key = entities.join(',');
   useEffect(() => {
     const wanted = new Set(key.split(','));
     let timer: number | null = null;
+    let latest: InvalidateEvent | null = null;
     const listener: Listener = (evt) => {
       if (!wanted.has(evt.entity)) return;
+      latest = evt;
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = null;
-        cbRef.current();
+        const pending = latest;
+        latest = null;
+        if (pending) cbRef.current(pending);
       }, debounceMs);
     };
     listeners.add(listener);

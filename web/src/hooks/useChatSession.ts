@@ -1,6 +1,7 @@
 // 单个会话的对话状态机：GET 快照 + SSE 增量 + 权威重同步
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errMsg } from '../api';
+import { useInvalidate } from '../lib/events';
 import type { LiveState, LiveToolCall, MessagesResponse, RateLimitWaitInfo, Session, SessionEvent, SessionUsageView, UiMessage } from '../types';
 
 export type StreamState = 'idle' | 'connecting' | 'open' | 'reconnecting';
@@ -76,6 +77,33 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
   const [stopping, setStopping] = useState(false);
   const [streamState, setStreamState] = useState<StreamState>('idle');
   const [reloadKey, setReloadKey] = useState(0);
+
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  // 会话元信息可能被服务端直接更新（例如新建对话首轮后自动总结的标题），不会产生会话事件；
+  // 收到全局 sessions 失效事件时轻量拉取会话详情并同步（标题、模型覆盖、归档状态等）。
+  const syncSessionMeta = useCallback(async () => {
+    const id = sessionIdRef.current;
+    if (!id) return;
+    try {
+      const res = await api.getSession(id);
+      if (sessionIdRef.current !== id) return;
+      setSessionState((prev) => {
+        if (prev && prev.id === res.session.id && JSON.stringify(prev) === JSON.stringify(res.session)) return prev;
+        return res.session;
+      });
+    } catch {
+      // 同步会话元信息失败不影响对话（下次失效事件或快照会纠正）
+    }
+  }, []);
+  useInvalidate(
+    ['sessions'],
+    (evt) => {
+      if (evt.id && evt.id !== sessionIdRef.current) return;
+      void syncSessionMeta();
+    },
+    350,
+  );
 
   const esRef = useRef<EventSource | null>(null);
   const seqRef = useRef(0);

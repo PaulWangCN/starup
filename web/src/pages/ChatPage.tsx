@@ -146,6 +146,12 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       const [sessRes, wsRes] = await Promise.all([api.listSessions({ includeArchived: true }), api.getWorkspaces()]);
       if (reqId !== listReqRef.current) return;
       setSessions(sessRes.sessions);
+      // 当前会话也跟随列表刷新（如对话首轮后自动生成的标题），避免头部标题停留在旧值
+      setCurrent((prev) => {
+        if (!prev) return prev;
+        const fresh = sessRes.sessions.find((s) => s.id === prev.id);
+        return fresh && fresh !== prev ? fresh : prev;
+      });
       setWorkspaces(wsRes.workspaces);
       setListError(null);
     } catch (e) {
