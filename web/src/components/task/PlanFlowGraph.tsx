@@ -410,6 +410,8 @@ export default function PlanFlowGraph({
     steps.some((s) => s.status === 'running') ||
     (phases ?? []).some((p) => p.steps.some((s) => s.status === 'running'));
   const [localNow, setLocalNow] = useState(() => Date.now());
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const historyId = useId();
   useEffect(() => {
     if (!live) return;
     const timer = window.setInterval(() => {
@@ -441,28 +443,194 @@ export default function PlanFlowGraph({
     .map((p, i) => ({ p, i }))
     .sort((a, b) => (a.p.version ?? 0) - (b.p.version ?? 0) || a.p.createdAt - b.p.createdAt || a.i - b.i)
     .map(({ p }) => p);
-  const activePhase = [...ordered].reverse().find((p) => p.active) ?? ordered[ordered.length - 1] ?? null;
-  const totalSteps = ordered.reduce((n, p) => n + p.steps.length, 0);
+  const activePhase = [...ordered].reverse().find((p) => p.active) ?? ordered[ordered.length - 1];
+  const activeIndex = ordered.indexOf(activePhase);
+  const historyPhases = ordered.filter((p) => p !== activePhase);
+  const historyStepTotal = historyPhases.reduce((n, p) => n + p.steps.length, 0);
+  const historyExpanded = historyOpen && historyPhases.length > 0;
+
+  const renderPhase = (p: PlanPhase, index: number) => {
+    const st = phaseStatus(p, planning, planError);
+    const duration = phaseDuration(p, viewNow);
+    const done = p.steps.filter((s) => s.status === 'completed').length;
+    const failed = p.steps.filter((s) => s.status === 'failed' || s.status === 'blocked').length;
+    const running = p.steps.filter((s) => s.status === 'running').length;
+    const isReplan = p.kind === 'replan' || p.reason === 'rework' || p.reason === 'auto_rework' || p.reason === 'regenerate' || p.reason === 'edit';
+    const reasonLabel = p.reasonLabel || (p.kind === 'initial' || p.reason === 'first' || p.reason === 'retry' ? '首次规划' : '重新规划');
+    const comment = (p.comment || '').trim();
+    const summary = (p.summary || '').trim();
+    const active = p.active;
+    const isEmptyActive = active && p.steps.length === 0;
+    return (
+      <section
+        key={`${p.version}-${p.kind}-${p.createdAt}-${index}`}
+        className={`task-phase is-${st.key}${active ? ' is-active' : ' is-archived'}`}
+        aria-label={`计划 v${p.version} ${reasonLabel}（${st.label}）`}
+      >
+        {index > 0 ? (
+          <div className="task-phase-connector" aria-label={`重新规划原因：${reasonLabel}${comment ? `：${comment}` : ''}`}>
+            <div className="task-phase-connector-rail" aria-hidden="true">
+              <span className="task-phase-connector-line" />
+              <ChevronDown size={13} className="task-phase-connector-arrow" />
+            </div>
+            <div className="task-phase-reason">
+              <span className="task-phase-reason-tag">
+                <RotateCcw size={11} aria-hidden="true" />
+                {reasonLabel}
+              </span>
+              {comment ? (
+                <span className="task-phase-reason-text" title={comment}>
+                  {comment}
+                </span>
+              ) : (
+                <span className="task-phase-reason-text is-empty">未填写补充说明</span>
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="task-phase-body">
+          <div className="task-phase-rail" aria-hidden="true">
+            <span className={`task-phase-node is-${st.key}`}>
+              {st.key === 'archived' ? (
+                <Archive size={11} />
+              ) : st.key === 'planning' ? (
+                <Loader2 size={11} className="spin" />
+              ) : st.key === 'failed' ? (
+                <AlertTriangle size={11} />
+              ) : (
+                <span className="task-phase-node-dot" />
+              )}
+            </span>
+          </div>
+          <div className="task-phase-card">
+            <header className="task-phase-head">
+              <div className="task-phase-head-main">
+                <span className="task-phase-ver">v{p.version}</span>
+                <span className={`task-phase-kind${isReplan ? ' is-replan' : ''}`}>{reasonLabel}</span>
+                <span className={`task-phase-state is-${st.key}`}>
+                  {st.key === 'planning' ? <Loader2 size={11} className="spin" aria-hidden="true" /> : null}
+                  {st.key === 'failed' ? <AlertTriangle size={11} aria-hidden="true" /> : null}
+                  {st.key === 'archived' ? <Archive size={11} aria-hidden="true" /> : null}
+                  {st.key === 'current' ? <span className="task-phase-state-dot" aria-hidden="true" /> : null}
+                  {st.label}
+                </span>
+                <span className="task-phase-count">
+                  {p.steps.length > 0 ? (
+                    <>
+                      {p.steps.length} 步
+                      {done > 0 ? ` · ${done} 完成` : ''}
+                      {running > 0 ? ` · ${running} 进行中` : ''}
+                      {failed > 0 ? ` · ${failed} 失败` : ''}
+                    </>
+                  ) : (
+                    '暂无步骤'
+                  )}
+                </span>
+              </div>
+              <div className="task-phase-times">
+                <span>{fmtTime(p.createdAt)}</span>
+                {duration ? (
+                  <>
+                    <span className="task-phase-times-sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <span>{p.endedAt ? `耗时 ${duration}` : `已持续 ${duration}`}</span>
+                  </>
+                ) : null}
+              </div>
+              {summary ? <p className="task-phase-summary">{summary}</p> : null}
+              {index === 0 && comment ? (
+                <p className="task-phase-comment">
+                  <span>说明</span>
+                  {comment}
+                </p>
+              ) : null}
+            </header>
+
+            {p.steps.length > 0 ? (
+              <div className="task-phase-dag">
+                <StepDag
+                  steps={p.steps}
+                  agents={agents}
+                  runs={p.runs && p.runs.length > 0 ? p.runs : runs}
+                  now={viewNow}
+                  activeStepId={active ? activeStepId : null}
+                  selectedStepId={selectedStepId}
+                  onSelectStep={onSelectStep}
+                  showLegend={false}
+                />
+              </div>
+            ) : (
+              <div className={`task-phase-empty${isEmptyActive && planning ? ' is-planning' : ''}${isEmptyActive && !planning && planError ? ' is-failed' : ''}`}>
+                {isEmptyActive && planning ? (
+                  <Loader2 size={16} className="task-flow-spin" aria-hidden="true" />
+                ) : isEmptyActive && planError ? (
+                  <AlertTriangle size={16} aria-hidden="true" />
+                ) : (
+                  <CircleDot size={16} aria-hidden="true" />
+                )}
+                <div>
+                  <strong>
+                    {isEmptyActive
+                      ? planning
+                        ? isReplan || p.kind === 'replan'
+                          ? '正在重新规划执行计划…'
+                          : '正在规划执行计划…'
+                        : planError
+                          ? '规划失败，等待重试'
+                          : '尚无步骤'
+                      : '该阶段没有记录步骤'}
+                  </strong>
+                  <p>
+                    {isEmptyActive
+                      ? planning
+                        ? '主控正在理解需求并拆分步骤；可以在计划卡片查看本次规划过程。'
+                        : planError || '可查看规划过程了解失败原因，然后重试规划。'
+                      : '历史阶段仅保留摘要信息。'}
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+    );
+  };
 
   return (
     <div className="task-flow task-flow-phases" aria-label="执行计划多阶段流程图">
       <div className="task-flow-bar task-flow-phases-bar">
         <div className="task-flow-summary">
-          <History size={14} aria-hidden="true" />
-          <span>
-            {ordered.length} 个计划阶段 · 共 {totalSteps} 个步骤
+          <Workflow size={14} aria-hidden="true" />
+          <span>{activePhase.steps.length > 0 ? `${activePhase.steps.length} 个步骤` : '暂无步骤'}</span>
+          <span className="task-flow-phases-current">
+            <span className="task-flow-phases-current-dot" aria-hidden="true" />
+            当前 v{activePhase.version}
           </span>
-          {activePhase ? (
-            <span className="task-flow-phases-current">
-              <span className="task-flow-phases-current-dot" aria-hidden="true" />
-              当前 v{activePhase.version}
-            </span>
-          ) : null}
           {planning ? (
             <span className="task-flow-summary-live">
               <i aria-hidden="true" />
               规划中
             </span>
+          ) : null}
+          {historyPhases.length > 0 ? (
+            <button
+              type="button"
+              className="task-flow-history-toggle"
+              aria-expanded={historyExpanded}
+              aria-controls={historyId}
+              title={historyExpanded ? '收起历史规划工作流图' : `查看 ${historyPhases.length} 个历史规划的工作流图`}
+              onClick={() => setHistoryOpen((v) => !v)}
+            >
+              <History size={12} aria-hidden="true" />
+              历史规划 ({historyPhases.length})
+              {historyExpanded ? (
+                <ChevronDown size={12} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={12} aria-hidden="true" />
+              )}
+            </button>
           ) : null}
         </div>
         <div className="task-flow-legend" aria-hidden="true">
@@ -487,156 +655,20 @@ export default function PlanFlowGraph({
         </div>
       </div>
 
-      <div className="task-phases">
-        {ordered.map((p, index) => {
-          const st = phaseStatus(p, planning, planError);
-          const duration = phaseDuration(p, viewNow);
-          const done = p.steps.filter((s) => s.status === 'completed').length;
-          const failed = p.steps.filter((s) => s.status === 'failed' || s.status === 'blocked').length;
-          const running = p.steps.filter((s) => s.status === 'running').length;
-          const isReplan = p.kind === 'replan' || p.reason === 'rework' || p.reason === 'auto_rework' || p.reason === 'regenerate' || p.reason === 'edit';
-          const reasonLabel = p.reasonLabel || (p.kind === 'initial' || p.reason === 'first' || p.reason === 'retry' ? '首次规划' : '重新规划');
-          const comment = (p.comment || '').trim();
-          const summary = (p.summary || '').trim();
-          const active = p.active;
-          const isEmptyActive = active && p.steps.length === 0;
-          return (
-            <section
-              key={`${p.version}-${p.kind}-${p.createdAt}-${index}`}
-              className={`task-phase is-${st.key}${active ? ' is-active' : ' is-archived'}`}
-              aria-label={`计划 v${p.version} ${reasonLabel}（${st.label}）`}
-            >
-              {index > 0 ? (
-                <div className="task-phase-connector" aria-label={`重新规划原因：${reasonLabel}${comment ? `：${comment}` : ''}`}>
-                  <div className="task-phase-connector-rail" aria-hidden="true">
-                    <span className="task-phase-connector-line" />
-                    <ChevronDown size={13} className="task-phase-connector-arrow" />
-                  </div>
-                  <div className="task-phase-reason">
-                    <span className="task-phase-reason-tag">
-                      <RotateCcw size={11} aria-hidden="true" />
-                      {reasonLabel}
-                    </span>
-                    {comment ? (
-                      <span className="task-phase-reason-text" title={comment}>
-                        {comment}
-                      </span>
-                    ) : (
-                      <span className="task-phase-reason-text is-empty">未填写补充说明</span>
-                    )}
-                  </div>
-                </div>
-              ) : null}
+      <div className="task-phases task-phases-current">{renderPhase(activePhase, activeIndex)}</div>
 
-              <div className="task-phase-body">
-                <div className="task-phase-rail" aria-hidden="true">
-                  <span className={`task-phase-node is-${st.key}`}>
-                    {st.key === 'archived' ? (
-                      <Archive size={11} />
-                    ) : st.key === 'planning' ? (
-                      <Loader2 size={11} className="spin" />
-                    ) : st.key === 'failed' ? (
-                      <AlertTriangle size={11} />
-                    ) : (
-                      <span className="task-phase-node-dot" />
-                    )}
-                  </span>
-                </div>
-                <div className="task-phase-card">
-                  <header className="task-phase-head">
-                    <div className="task-phase-head-main">
-                      <span className="task-phase-ver">v{p.version}</span>
-                      <span className={`task-phase-kind${isReplan ? ' is-replan' : ''}`}>{reasonLabel}</span>
-                      <span className={`task-phase-state is-${st.key}`}>
-                        {st.key === 'planning' ? <Loader2 size={11} className="spin" aria-hidden="true" /> : null}
-                        {st.key === 'failed' ? <AlertTriangle size={11} aria-hidden="true" /> : null}
-                        {st.key === 'archived' ? <Archive size={11} aria-hidden="true" /> : null}
-                        {st.key === 'current' ? <span className="task-phase-state-dot" aria-hidden="true" /> : null}
-                        {st.label}
-                      </span>
-                      <span className="task-phase-count">
-                        {p.steps.length > 0 ? (
-                          <>
-                            {p.steps.length} 步
-                            {done > 0 ? ` · ${done} 完成` : ''}
-                            {running > 0 ? ` · ${running} 进行中` : ''}
-                            {failed > 0 ? ` · ${failed} 失败` : ''}
-                          </>
-                        ) : (
-                          '暂无步骤'
-                        )}
-                      </span>
-                    </div>
-                    <div className="task-phase-times">
-                      <span>{fmtTime(p.createdAt)}</span>
-                      {duration ? (
-                        <>
-                          <span className="task-phase-times-sep" aria-hidden="true">
-                            ·
-                          </span>
-                          <span>{p.endedAt ? `耗时 ${duration}` : `已持续 ${duration}`}</span>
-                        </>
-                      ) : null}
-                    </div>
-                    {summary ? <p className="task-phase-summary">{summary}</p> : null}
-                    {index === 0 && comment ? (
-                      <p className="task-phase-comment">
-                        <span>说明</span>
-                        {comment}
-                      </p>
-                    ) : null}
-                  </header>
-
-                  {p.steps.length > 0 ? (
-                    <div className="task-phase-dag">
-                      <StepDag
-                        steps={p.steps}
-                        agents={agents}
-                        runs={p.runs && p.runs.length > 0 ? p.runs : runs}
-                        now={viewNow}
-                        activeStepId={active ? activeStepId : null}
-                        selectedStepId={selectedStepId}
-                        onSelectStep={onSelectStep}
-                        showLegend={false}
-                      />
-                    </div>
-                  ) : (
-                    <div className={`task-phase-empty${isEmptyActive && planning ? ' is-planning' : ''}${isEmptyActive && !planning && planError ? ' is-failed' : ''}`}>
-                      {isEmptyActive && planning ? (
-                        <Loader2 size={16} className="task-flow-spin" aria-hidden="true" />
-                      ) : isEmptyActive && planError ? (
-                        <AlertTriangle size={16} aria-hidden="true" />
-                      ) : (
-                        <CircleDot size={16} aria-hidden="true" />
-                      )}
-                      <div>
-                        <strong>
-                          {isEmptyActive
-                            ? planning
-                              ? isReplan || p.kind === 'replan'
-                                ? '正在重新规划执行计划…'
-                                : '正在规划执行计划…'
-                              : planError
-                                ? '规划失败，等待重试'
-                                : '尚无步骤'
-                            : '该阶段没有记录步骤'}
-                        </strong>
-                        <p>
-                          {isEmptyActive
-                            ? planning
-                              ? '主控正在理解需求并拆分步骤；可以在计划卡片查看本次规划过程。'
-                              : planError || '可查看规划过程了解失败原因，然后重试规划。'
-                            : '历史阶段仅保留摘要信息。'}
-                        </p>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </section>
-          );
-        })}
-      </div>
+      {historyExpanded ? (
+        <section className="task-phase-history" id={historyId} aria-label={`历史规划（${historyPhases.length} 个）`}>
+          <header className="task-phase-history-head">
+            <History size={13} aria-hidden="true" />
+            <strong>历史规划</strong>
+            <span className="task-phase-history-sub">
+              {historyPhases.length} 个较早计划版本 · 共 {historyStepTotal} 个步骤 · 仅查看
+            </span>
+          </header>
+          <div className="task-phases">{historyPhases.map((p) => renderPhase(p, ordered.indexOf(p)))}</div>
+        </section>
+      ) : null}
     </div>
   );
 }
