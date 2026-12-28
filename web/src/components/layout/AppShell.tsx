@@ -18,6 +18,7 @@ import { useInvalidate } from '../../lib/events';
 import { getDesktopBridge, markPendingNewChat, requestNewChat } from '../../lib/desktop';
 import { UpdatePill } from '../update/UpdatePill';
 import { useUpdate } from '../update/UpdateProvider';
+import { DesktopCompanion } from '../desktop/DesktopCompanion';
 
 interface NavItem {
   name: RouteName;
@@ -145,6 +146,8 @@ export function AppShell({ routeName, children }: AppShellProps) {
 
   return (
     <div className="app-shell">
+      {/* 桌面顺手包：仅在桌面桥可用时上报运行中任务数与收件箱快照（不渲染 UI） */}
+      <DesktopCompanion />
       <aside className="app-sidebar" aria-label="主导航">
         <button type="button" className="brand" onClick={() => navigate('/chat')} title={`StarUp${version ? ` ${version}` : ''}`}>
           <span className="brand-mark" aria-hidden="true">

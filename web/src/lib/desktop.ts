@@ -63,6 +63,86 @@ export async function openDesktopLogsDir(): Promise<boolean> {
   return ok !== false;
 }
 
+/** 桌面顺手包偏好默认值（与主进程 DEFAULT_DESKTOP_PREFERENCES 保持一致）。 */
+export const DEFAULT_STARUP_DESKTOP_PREFERENCES: Readonly<StarUpDesktopPreferences> = Object.freeze({
+  preventSleep: true,
+  inboxNotifications: true,
+  inboxNotificationsSilent: false,
+});
+
+function sanitizeDesktopPreferencePatch(input: unknown): Partial<StarUpDesktopPreferences> {
+  const safe: Partial<StarUpDesktopPreferences> = {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return safe;
+  const record = input as Record<string, unknown>;
+  if (typeof record.preventSleep === 'boolean') safe.preventSleep = record.preventSleep;
+  if (typeof record.inboxNotifications === 'boolean') safe.inboxNotifications = record.inboxNotifications;
+  if (typeof record.inboxNotificationsSilent === 'boolean') {
+    safe.inboxNotificationsSilent = record.inboxNotificationsSilent;
+  }
+  return safe;
+}
+
+function normalizeDesktopPreferences(input: unknown): StarUpDesktopPreferences {
+  return { ...DEFAULT_STARUP_DESKTOP_PREFERENCES, ...sanitizeDesktopPreferencePatch(input) };
+}
+
+function normalizeTaskActivityCount(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return Math.min(1000, Math.max(0, Math.trunc(value)));
+}
+
+/** 上报运行中任务数；非桌面或桥不支持时安全降级返回 false。 */
+export async function setDesktopTaskActivity(runningTaskCount: number): Promise<boolean> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.setTaskActivity !== 'function') return false;
+  try {
+    return (await bridge.setTaskActivity(normalizeTaskActivityCount(runningTaskCount))) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** 推送收件箱快照；非桌面、桥不支持或调用失败时返回 0。 */
+export async function pushDesktopInboxItems(items: StarUpInboxSnapshotItem[]): Promise<number> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.pushInboxItems !== 'function') return 0;
+  try {
+    const safe = Array.isArray(items) ? items.slice(0, 50) : [];
+    const delivered = await bridge.pushInboxItems(safe);
+    return typeof delivered === 'number' && Number.isFinite(delivered) && delivered > 0 ? Math.floor(delivered) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** 读取桌面顺手包偏好；非桌面或桥不支持时返回默认值。 */
+export async function getDesktopPreferences(): Promise<StarUpDesktopPreferences> {
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.getDesktopPreferences !== 'function') {
+    return { ...DEFAULT_STARUP_DESKTOP_PREFERENCES };
+  }
+  try {
+    return normalizeDesktopPreferences(await bridge.getDesktopPreferences());
+  } catch {
+    return { ...DEFAULT_STARUP_DESKTOP_PREFERENCES };
+  }
+}
+
+/** 保存桌面顺手包偏好；非桌面或桥不支持时安全降级为「默认值 + 已裁剪补丁」。 */
+export async function setDesktopPreferences(
+  patch: Partial<StarUpDesktopPreferences>
+): Promise<StarUpDesktopPreferences> {
+  const safePatch = sanitizeDesktopPreferencePatch(patch);
+  const fallback: StarUpDesktopPreferences = { ...DEFAULT_STARUP_DESKTOP_PREFERENCES, ...safePatch };
+  const bridge = getDesktopBridge();
+  if (!bridge || typeof bridge.setDesktopPreferences !== 'function') return fallback;
+  try {
+    return normalizeDesktopPreferences(await bridge.setDesktopPreferences(safePatch));
+  } catch {
+    return fallback;
+  }
+}
+
 function getUpdateBridge(): StarUpDesktopBridge | null {
   const bridge = getDesktopBridge();
   if (!bridge || typeof bridge.getUpdateState !== 'function') return null;

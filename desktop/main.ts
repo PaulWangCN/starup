@@ -12,9 +12,11 @@ import {
   app,
   BrowserWindow,
   Menu,
+  Notification,
   dialog,
   ipcMain,
   nativeImage,
+  powerSaveBlocker,
   safeStorage,
   screen,
   session,
@@ -25,6 +27,15 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as util from 'util';
+import { createInboxNotifier, normalizeInboxItems } from './inbox-notify';
+import { createPresenceController } from './presence';
+import {
+  DEFAULT_DESKTOP_PREFERENCES,
+  loadDesktopPreferences,
+  sanitizeDesktopPreferences,
+  saveDesktopPreferences,
+  type DesktopPreferences,
+} from './preferences';
 import { UpdateManager } from './update-manager';
 import {
   UpdateError,
@@ -105,6 +116,7 @@ const DATA_DIR = process.env.STARUP_DESKTOP_DATA_DIR
 const LOGS_DIR = path.join(USER_DATA_DIR, 'logs');
 const LOG_FILE = path.join(LOGS_DIR, 'main.log');
 const WINDOW_STATE_FILE = path.join(USER_DATA_DIR, 'window-state.json');
+const DESKTOP_PREFERENCES_FILE = path.join(USER_DATA_DIR, 'desktop-preferences.json');
 const UPDATE_DIR = path.join(USER_DATA_DIR, 'updates');
 
 // 调试端口仅用于开发/验收（配合 STARUP_DESKTOP_E2E），正式使用不会打开。
@@ -178,6 +190,101 @@ let serverStarting = false;
 let serverStartError = '';
 let cleanedUp = false;
 let cleaningUp = false;
+
+// ------------------------------------------------------------ 桌面顺手包（防休眠 / 收件箱通知 / 偏好）
+let desktopPreferences: DesktopPreferences = { ...DEFAULT_DESKTOP_PREFERENCES };
+let runningTaskCount = 0;
+const liveNotifications = new Set<Notification>();
+
+const presenceController = createPresenceController({
+  start: (kind) => powerSaveBlocker.start(kind),
+  stop: (id) => {
+    powerSaveBlocker.stop(id);
+  },
+  isSupported: () =>
+    Boolean(powerSaveBlocker) &&
+    typeof powerSaveBlocker.start === 'function' &&
+    typeof powerSaveBlocker.stop === 'function',
+});
+
+function showAndFocusMainWindow(): void {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return;
+  try {
+    if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.show();
+    win.focus();
+  } catch {
+    /* 聚焦失败不影响其它动作 */
+  }
+}
+
+function isMainWindowBackgrounded(): boolean {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return true;
+  try {
+    return !win.isVisible() || !win.isFocused();
+  } catch {
+    return true;
+  }
+}
+
+const inboxNotifier = createInboxNotifier({
+  notify: (item, options) => {
+    try {
+      if (typeof Notification.isSupported === 'function' && !Notification.isSupported()) return false;
+      const notification = new Notification({
+        title: item.title,
+        body: item.body,
+        silent: options.silent === true,
+      });
+      liveNotifications.add(notification);
+      const release = (): void => {
+        liveNotifications.delete(notification);
+      };
+      notification.on('click', () => {
+        release();
+        options.onClick();
+      });
+      notification.on('close', release);
+      notification.on('failed', release);
+      notification.show();
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  showWindow: () => showAndFocusMainWindow(),
+  openInbox: () => sendCommand('open-inbox'),
+});
+
+function applyPresence(): boolean {
+  return presenceController.update({
+    runningTaskCount,
+    enabled: desktopPreferences.preventSleep === true,
+  });
+}
+
+function releasePresence(): void {
+  runningTaskCount = 0;
+  presenceController.dispose();
+}
+
+function savePreferencesPatch(patch: unknown): DesktopPreferences {
+  const safePatch: Partial<DesktopPreferences> = {};
+  if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
+    const record = patch as Record<string, unknown>;
+    if (typeof record.preventSleep === 'boolean') safePatch.preventSleep = record.preventSleep;
+    if (typeof record.inboxNotifications === 'boolean') safePatch.inboxNotifications = record.inboxNotifications;
+    if (typeof record.inboxNotificationsSilent === 'boolean') {
+      safePatch.inboxNotificationsSilent = record.inboxNotificationsSilent;
+    }
+  }
+  const next = sanitizeDesktopPreferences({ ...desktopPreferences, ...safePatch });
+  desktopPreferences = saveDesktopPreferences(DESKTOP_PREFERENCES_FILE, next);
+  applyPresence();
+  return { ...desktopPreferences };
+}
 
 function iconPath(): string | undefined {
   const candidates = IS_DEV
@@ -514,6 +621,38 @@ function registerIpc(): void {
     if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
     return updateManager.checkForUpdates({ manual: !(options && options.silent) });
   });
+
+  ipcMain.handle('desktop:task-activity', async (event, count: unknown) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > 1000) {
+      throw new Error('拒绝无效的任务活动计数');
+    }
+    runningTaskCount = count;
+    return applyPresence();
+  });
+
+  ipcMain.handle('desktop:inbox-snapshot', async (event, items: unknown) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    if (!Array.isArray(items)) return 0;
+    const normalized = normalizeInboxItems(items.slice(0, 50));
+    const delivered = inboxNotifier.handleSnapshot({
+      items: normalized,
+      muted: desktopPreferences.inboxNotifications !== true,
+      silent: desktopPreferences.inboxNotificationsSilent === true,
+      windowBackgrounded: isMainWindowBackgrounded(),
+    });
+    return delivered.length;
+  });
+
+  ipcMain.handle('desktop:preferences-get', async (event) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    return { ...desktopPreferences };
+  });
+
+  ipcMain.handle('desktop:preferences-set', async (event, patch: unknown) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    return savePreferencesPatch(patch);
+  });
 }
 
 function sendCommand(command: string): void {
@@ -713,6 +852,8 @@ function createWindow(): BrowserWindow {
   win.on('close', () => saveWindowState());
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
+    runningTaskCount = 0;
+    applyPresence();
   });
   win.on('unresponsive', () => console.warn('[desktop] 窗口无响应'));
   win.webContents.on('render-process-gone', (_e, details) => {
@@ -823,6 +964,9 @@ function resolveDesktopMasterKey(): { masterKey: string; masterKeySource: 'safeS
 async function boot(): Promise<void> {
   await app.whenReady();
   if (!gotLock) return;
+  desktopPreferences = loadDesktopPreferences(DESKTOP_PREFERENCES_FILE);
+  runningTaskCount = 0;
+  applyPresence();
   if (process.platform === 'darwin') {
     try {
       app.setAboutPanelOptions({
@@ -899,6 +1043,7 @@ async function boot(): Promise<void> {
 async function cleanup(): Promise<void> {
   if (cleanedUp || cleaningUp) return;
   cleaningUp = true;
+  releasePresence();
   const current = server;
   try {
     if (current) {
@@ -920,6 +1065,7 @@ if (gotLock) {
   });
 
   app.on('before-quit', (event) => {
+    releasePresence();
     if (!server || cleanedUp) return;
     event.preventDefault();
     if (cleaningUp) return;

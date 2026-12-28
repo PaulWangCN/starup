@@ -1,0 +1,129 @@
+/* ==========================================================================
+   设置页 · 桌面顺手包区块（仅桌面端渲染）
+   复用 settings.css 的 section-card / about-grid / about-row，仅补充开关与提示样式。
+   ========================================================================== */
+
+.dc-panel .dc-desc {
+  line-height: 1.6;
+}
+
+.dc-grid {
+  margin-bottom: 0;
+}
+
+.dc-row {
+  grid-template-columns: 148px minmax(0, 1fr) auto;
+}
+
+.dc-status {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.dc-status.is-ready {
+  border-color: var(--accent-border, var(--accent));
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.dc-error {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--danger-border, var(--border));
+  border-radius: 10px;
+  background: var(--danger-soft, var(--bg-inset));
+  color: var(--danger, var(--text));
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+/* 开关：按钮实现 role="switch"，键盘可达，随主题 token 自适应 */
+.dc-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--bg-inset);
+  cursor: pointer;
+  transition:
+    background var(--t, 0.16s) var(--ease, ease),
+    border-color var(--t, 0.16s) var(--ease, ease);
+}
+
+.dc-switch:hover:not(:disabled) {
+  border-color: var(--text-3);
+}
+
+.dc-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.dc-switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dc-switch.is-on {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.dc-switch.is-busy {
+  cursor: progress;
+}
+
+.dc-switch-thumb {
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text-3, #888);
+  transform: translateY(-50%);
+  transition:
+    transform var(--t, 0.16s) var(--ease, ease),
+    background var(--t, 0.16s) var(--ease, ease);
+}
+
+.dc-switch.is-on .dc-switch-thumb {
+  background: var(--accent-fg, #fff);
+  transform: translate(16px, -50%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dc-switch,
+  .dc-switch-thumb {
+    transition: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .dc-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 4px;
+  }
+
+  .dc-row .about-key {
+    grid-column: 1 / 2;
+  }
+
+  .dc-row .about-val {
+    grid-column: 1 / -1;
+  }
+}
