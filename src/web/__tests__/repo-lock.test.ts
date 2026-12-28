@@ -97,13 +97,17 @@ describe('repoLockKeyFor / 锁 key 归一', () => {
   test('Windows 下大小写与斜杠差异归一到同一把锁', async () => {
     const a = makeRepo('repo-case');
     const key = await repoLockKeyFor(a.repo);
-    expect(key).toBe(key.toLowerCase());
+    expect(isRepoLockKey(key)).toBe(true);
     expect(key).not.toContain('\\');
     if (process.platform === 'win32') {
+      expect(key).toBe(key.toLowerCase());
       const upper = a.repo.replace(/\//g, '\\').toUpperCase();
       expect(await repoLockKeyFor(upper)).toBe(key);
       const withTrailing = `${a.repo}${path.sep}`;
       expect(await repoLockKeyFor(withTrailing)).toBe(key);
+    } else {
+      // 大小写敏感文件系统：key 保留真实路径大小写（mkdtemp 后缀可能含大写字母），同一路径重复解析保持稳定
+      expect(await repoLockKeyFor(a.repo)).toBe(key);
     }
   });
 
