@@ -8,6 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { WebStore } from '../store';
+import { buildReviewCriteria, DEFAULT_REVIEW_CRITERION, splitReviewGradesBlock } from '../reviewCriteria';
 import { WorkflowOrchestrator, type WorkflowRunnerLike } from '../orchestrator';
 import { dynamicAgentId } from '../dynamicAgents';
 import type { WorkflowHookContext, WorkflowHooks, WorkflowRunInfo, WorkflowTurnResult } from '../runner';
@@ -139,6 +140,15 @@ function createTask(store: WebStore, id: string, cwd: string, overrides: Partial
   };
   store.createTask(row, now);
   return row;
+}
+
+/** 当前计划每条验收标准的逐条结果（测试夹具）：默认全部通过；failed=true 时全部未通过并附未达标证据。 */
+function reviewGrades(store: WebStore, taskId: string, failed = false, evidence?: string) {
+  return buildReviewCriteria(store.listPlanSteps(taskId)).map((c) => ({
+    criteriaId: c.criteriaId,
+    passed: !failed,
+    evidence: evidence ?? (failed ? `未满足该条款：${c.text}` : `已核对 ${c.criteriaId} 对应产物与命令输出`),
+  }));
 }
 
 interface TurnCall {
@@ -433,6 +443,7 @@ describe('A. 复杂任务强制动态专家分工', () => {
         const res = runner.workflowHooks!.reportReview(call.ctx, {
           passed: true,
           summary: '验收通过：a.txt 与 b.txt 均已落地且内容正确。',
+          grades: reviewGrades(store, taskId),
         });
         expect(res.success).toBe(true);
         return { text: '验收通过。' };
@@ -532,7 +543,12 @@ describe('A. 复杂任务强制动态专家分工', () => {
         return { text: step && step.seq <= 2 ? '已完成实现并写入文件。' : '已完成集成与汇总。' };
       }
       // 让验收失败 → 自动返工 → 第 2 次规划时暂停
-      runner.workflowHooks!.reportReview(call.ctx, { passed: false, summary: '验收未通过：等待补充测试', issues: ['缺少单元测试'] });
+      runner.workflowHooks!.reportReview(call.ctx, {
+        passed: false,
+        summary: '验收未通过：等待补充测试',
+        grades: reviewGrades(store, taskId, true),
+        issues: ['缺少单元测试'],
+      });
       return { text: '验收未通过。' };
     });
     const orch = new WorkflowOrchestrator(store, runner);
@@ -576,6 +592,7 @@ describe('B. 步骤完成自检（防「报喜不报忧」）', () => {
         const res = runner.workflowHooks!.reportReview(call.ctx, {
           passed: true,
           summary: '验收通过：实现文件已落地，集成汇总完整。',
+          grades: reviewGrades(store, taskId),
         });
         expect(res.success).toBe(true);
         return { text: '验收通过。' };
@@ -646,7 +663,7 @@ describe('B. 步骤完成自检（防「报喜不报忧」）', () => {
         return { text: '计划已提交。' };
       }
       if (call.wf.mode === 'review') {
-        runner.workflowHooks!.reportReview(call.ctx, { passed: true, summary: '验收通过。' });
+        runner.workflowHooks!.reportReview(call.ctx, { passed: true, summary: '验收通过。', grades: reviewGrades(store, taskId) });
         return { text: '验收通过。' };
       }
       const step = call.session.planStepId ? store.getPlanStep(call.session.planStepId) : null;
@@ -693,7 +710,12 @@ describe('B. 步骤完成自检（防「报喜不报忧」）', () => {
         return { text: '计划已提交。' };
       }
       if (call.wf.mode === 'review') {
-        runner.workflowHooks!.reportReview(call.ctx, { passed: false, summary: '验收未通过：实现未完成', issues: ['步骤未完成'] });
+        runner.workflowHooks!.reportReview(call.ctx, {
+          passed: false,
+          summary: '验收未通过：实现未完成',
+          grades: reviewGrades(store, taskId, true),
+          issues: ['步骤未完成'],
+        });
         return { text: '验收未通过。' };
       }
       const step = call.session.planStepId ? store.getPlanStep(call.session.planStepId) : null;
@@ -769,6 +791,7 @@ describe('C. 验证失败自动返工（上限 3 次）与降级门禁', () => {
       const res = runner1.workflowHooks!.reportReview(call.ctx, {
         passed: false,
         summary: '验收未通过：缺少单元测试',
+        grades: reviewGrades(store, taskId, true),
         issues: ['需要补充针对 work.txt 的单元测试'],
       });
       expect(res.success).toBe(true);
@@ -806,6 +829,7 @@ describe('C. 验证失败自动返工（上限 3 次）与降级门禁', () => {
       const res = runner2.workflowHooks!.reportReview(call.ctx, {
         passed: false,
         summary: '验收未通过：缺少单元测试',
+        grades: reviewGrades(store, taskId, true),
         issues: ['需要补充针对 work.txt 的单元测试'],
       });
       expect(res.success).toBe(true);
@@ -910,6 +934,7 @@ describe('C. 验证失败自动返工（上限 3 次）与降级门禁', () => {
         runner.workflowHooks!.reportReview(call.ctx, {
           passed: false,
           summary: '验收未通过：缺少单元测试',
+          grades: reviewGrades(store, taskId, true),
           issues: ['需要补充单元测试'],
         });
         return { text: '验收未通过。' };
@@ -961,6 +986,7 @@ describe('D. DAG 并行执行与隔离合并', () => {
         const res = runner.workflowHooks!.reportReview(call.ctx, {
           passed: true,
           summary: '验收通过：A、B 已合并，集成步骤确认了双方产物。',
+          grades: reviewGrades(store, taskId),
         });
         expect(res.success).toBe(true);
         return { text: '验收通过。' };
@@ -1055,7 +1081,11 @@ describe('D. DAG 并行执行与隔离合并', () => {
         return { text: '计划已提交。' };
       }
       if (call.wf.mode === 'review') {
-        const res = runner.workflowHooks!.reportReview(call.ctx, { passed: true, summary: '验收通过：冲突已解决，交付物完整。' });
+        const res = runner.workflowHooks!.reportReview(call.ctx, {
+          passed: true,
+          summary: '验收通过：冲突已解决，交付物完整。',
+          grades: reviewGrades(store, taskId),
+        });
         expect(res.success).toBe(true);
         return { text: '验收通过。' };
       }
@@ -1121,7 +1151,11 @@ describe('D. DAG 并行执行与隔离合并', () => {
         return { text: '计划已提交。' };
       }
       if (call.wf.mode === 'review') {
-        const res = runner.workflowHooks!.reportReview(call.ctx, { passed: true, summary: '验收通过：串行落地的产物完整。' });
+        const res = runner.workflowHooks!.reportReview(call.ctx, {
+          passed: true,
+          summary: '验收通过：串行落地的产物完整。',
+          grades: reviewGrades(store, taskId),
+        });
         expect(res.success).toBe(true);
         return { text: '验收通过。' };
       }
@@ -1155,5 +1189,176 @@ describe('D. DAG 并行执行与隔离合并', () => {
     expect(fallback).toBeDefined();
     expect(String((fallback!.payload as any).reason)).toContain('Git');
     expect(wf.autoReworkCount).toBe(0);
+  });
+});
+
+// ------------------------------------------------------------------ E. 结构化验收（逐条 grades）
+
+describe('E. 结构化验收：稳定编号的验收标准与逐条 grades', () => {
+  test('E1 评审 prompt 列出各步骤验收标准编号；非法 grades 被拒；失败条款与证据进入产物、事件与自动返工反馈', async () => {
+    const { cwd, store } = setup('e1', { git: false });
+    const taskId = 'task-e1';
+    createTask(store, taskId, cwd);
+    let planTurns = 0;
+    const reviewPrompts: string[] = [];
+    const rejections: Array<{ success: boolean; error?: string }> = [];
+    let runner!: FakeRunner;
+    runner = new FakeRunner(store, (call) => {
+      if (call.wf.mode === 'plan') {
+        planTurns += 1;
+        if (planTurns > 1) {
+          // 自动返工触发的重规划：直接手动暂停，避免测试无限循环
+          orch.pause(taskId);
+          return { text: '规划中断。' };
+        }
+        const res = runner.workflowHooks!.submitPlan(call.ctx, sequentialComplexPlan());
+        expect(res.success).toBe(true);
+        return { text: '计划已提交。' };
+      }
+      if (call.wf.mode === 'step') {
+        const step = call.session.planStepId ? store.getPlanStep(call.session.planStepId) : null;
+        if (step && step.seq <= 2) writeFile(call.session.cwd, `${step.seq}.txt`, String(step.seq));
+        return { text: step && step.seq <= 2 ? '已完成实现并写入文件。' : '已完成集成与汇总。' };
+      }
+      // review 回合：先提交多种非法 grades，验证全部被拒且不会写入结论
+      reviewPrompts.push(call.prompt);
+      const hook = runner.workflowHooks!;
+      const valid = [
+        { criteriaId: 'step-1-c1', passed: true, evidence: 'a.txt 存在且内容为 A（已读取文件）' },
+        { criteriaId: 'step-2-c1', passed: false, evidence: 'b.txt 不存在：目录中缺少渲染产物' },
+        { criteriaId: 'step-3-c1', passed: true, evidence: '集成汇总说明完整，无遗留项' },
+      ];
+      rejections.push(hook.reportReview(call.ctx, { passed: false, summary: '缺 grades' }));
+      rejections.push(
+        hook.reportReview(call.ctx, { passed: false, summary: '重复', grades: [valid[0], valid[0], valid[1], valid[2]] })
+      );
+      rejections.push(
+        hook.reportReview(call.ctx, {
+          passed: false,
+          summary: '多余',
+          grades: [...valid, { criteriaId: 'step-9-c1', passed: true, evidence: '自造编号' }],
+        })
+      );
+      rejections.push(
+        hook.reportReview(call.ctx, {
+          passed: false,
+          summary: '非布尔',
+          grades: [valid[0], { criteriaId: 'step-2-c1', passed: 'no', evidence: 'b.txt 不存在' }, valid[2]],
+        })
+      );
+      rejections.push(
+        hook.reportReview(call.ctx, {
+          passed: false,
+          summary: '无证据',
+          grades: [valid[0], { criteriaId: 'step-2-c1', passed: false, evidence: '  ' }, valid[2]],
+        })
+      );
+      rejections.push(hook.reportReview(call.ctx, { passed: true, summary: '总体与逐条不一致', grades: valid }));
+      // 非法提交不占用本轮结论：随后提交合规的逐条结果
+      const ok = hook.reportReview(call.ctx, {
+        passed: false,
+        summary: '验收未通过：B 产物缺失',
+        grades: valid,
+        issues: ['补齐 b.txt'],
+      });
+      expect(ok.success).toBe(true);
+      return { text: '验收未通过。' };
+    });
+    const orch = new WorkflowOrchestrator(store, runner);
+    await startAndWait(orch, taskId);
+
+    // 1) 评审 prompt 带稳定编号的验收标准（无验收标准的步骤回退 c1 默认条款）
+    expect(reviewPrompts.length).toBeGreaterThanOrEqual(1);
+    const prompt = reviewPrompts[0];
+    expect(prompt).toContain('各步骤验收标准');
+    expect(prompt).toContain('step-1-c1：a.txt 存在且内容为 A');
+    expect(prompt).toContain('step-2-c1：b.txt 存在且内容为 B');
+    expect(prompt).toContain(`step-3-c1：${DEFAULT_REVIEW_CRITERION}`);
+    expect(prompt).toContain('grades');
+
+    // 2) 缺失/重复/多余/非布尔/无证据/总体不一致全部被拒，并给出可执行提示
+    expect(rejections.every((r) => r.success === false)).toBe(true);
+    expect(rejections[0].error ?? '').toContain('grades 缺失');
+    expect(rejections[1].error ?? '').toContain('重复');
+    expect(rejections[2].error ?? '').toContain('未知或多余');
+    expect(rejections[3].error ?? '').toContain('passed 必须是 true 或 false');
+    expect(rejections[4].error ?? '').toContain('缺少 evidence');
+    expect(rejections[5].error ?? '').toContain('不一致');
+
+    // 3) 未过条款连同证据进入自动返工反馈
+    const wf = orch.getWorkflow(taskId);
+    expect(wf.autoReworkCount).toBe(1);
+    expect(wf.feedback ?? '').toContain('[step-2-c1] b.txt 存在且内容为 B');
+    expect(wf.feedback ?? '').toContain('b.txt 不存在：目录中缺少渲染产物');
+
+    // 4) review_submitted 事件 payload 带逐条结果与未过条款
+    const ev = eventsOf(store, taskId, 'review_submitted')[0];
+    expect(ev.status).toBe('failed');
+    const payload = ev.payload as any;
+    expect(payload.passed).toBe(false);
+    expect(payload.totalCriteria).toBe(3);
+    expect(payload.passedCriteria).toBe(2);
+    expect(payload.failedCriteriaIds).toEqual(['step-2-c1']);
+    expect(payload.grades).toHaveLength(3);
+    expect(payload.grades[1]).toMatchObject({
+      criteriaId: 'step-2-c1',
+      passed: false,
+      evidence: 'b.txt 不存在：目录中缺少渲染产物',
+    });
+    expect(String(ev.detail)).toContain('**未通过条款**');
+    expect(String(ev.detail)).toContain('[step-2-c1]');
+
+    // 5) 验证产物文本带未过条款与证据，且结构化逐条结果可回读
+    const artifact = wf.artifacts.find((a) => a.type === 'review')!;
+    expect(artifact.title).toContain('验收未通过');
+    const parsed = splitReviewGradesBlock(artifact.content);
+    expect(parsed.grades.map((g) => `${g.criteriaId}:${g.passed}`)).toEqual(['step-1-c1:true', 'step-2-c1:false', 'step-3-c1:true']);
+    expect(parsed.grades[1].evidence).toBe('b.txt 不存在：目录中缺少渲染产物');
+    expect(parsed.body).toContain('**未通过条款**');
+    expect(parsed.body).not.toContain('starup-review-grades');
+  });
+});
+
+describe('E. 结构化验收 · 逐条全部通过', () => {
+  test('E2 逐条全部通过且 passed=true：验收通过并保留逐条结果（无未通过条款）', async () => {
+    const { cwd, store } = setup('e2', { git: false });
+    const taskId = 'task-e2';
+    createTask(store, taskId, cwd);
+    let runner!: FakeRunner;
+    runner = new FakeRunner(store, (call) => {
+      if (call.wf.mode === 'plan') {
+        const res = runner.workflowHooks!.submitPlan(call.ctx, simplePlan());
+        expect(res.success).toBe(true);
+        return { text: '计划已提交。' };
+      }
+      if (call.wf.mode === 'review') {
+        // simplePlan 两步都没有写验收标准：逐条条款回退为每步各一条默认条款 c1
+        const res = runner.workflowHooks!.reportReview(call.ctx, {
+          passed: true,
+          summary: '验收通过：实现文件已落地且集成完整。',
+          grades: reviewGrades(store, taskId),
+        });
+        expect(res.success).toBe(true);
+        return { text: '验收通过。' };
+      }
+      const step = call.session.planStepId ? store.getPlanStep(call.session.planStepId) : null;
+      if (step && step.seq === 1) writeFile(call.session.cwd, 'impl.txt', 'impl');
+      return { text: '已完成本步骤。' };
+    });
+    const orch = new WorkflowOrchestrator(store, runner);
+    await startAndWait(orch, taskId);
+
+    const wf = orch.getWorkflow(taskId);
+    expect(wf.plan?.status).toBe('completed');
+    expect(wf.autoReworkCount).toBe(0);
+    const artifact = wf.artifacts.find((a) => a.type === 'review')!;
+    expect(artifact.title).toContain('验收通过');
+    const parsed = splitReviewGradesBlock(artifact.content);
+    expect(parsed.grades.map((g) => g.criteriaId)).toEqual(['step-1-c1', 'step-2-c1']);
+    expect(parsed.grades.every((g) => g.passed)).toBe(true);
+    expect(parsed.body).not.toContain('**未通过条款**');
+    const ev = eventsOf(store, taskId, 'review_submitted')[0];
+    expect((ev.payload as any).failedCriteriaIds).toEqual([]);
+    expect((ev.payload as any).grades).toHaveLength(2);
   });
 });

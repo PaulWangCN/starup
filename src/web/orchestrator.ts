@@ -67,6 +67,14 @@ import { BUDGET_EXCEEDED_PREFIX, budgetStatus } from './budget';
 import { detectReceiptCommands, maybeGenerateTaskReceipt } from './receipt';
 import { execGit } from './git';
 import { runControlledExec } from './sandbox';
+import {
+  GradedCriterion,
+  buildReviewCriteria,
+  formatFailedCriteria,
+  formatReviewCriteriaForPrompt,
+  serializeReviewGradesBlock,
+  validateReviewGrades,
+} from './reviewCriteria';
 
 /** 编排器只需要 Runner 的这些能力，便于测试时注入伪 Runner。 */
 export interface WorkflowRunnerLike {
@@ -113,7 +121,7 @@ interface Runtime {
   currentRunId?: string;
   currentStepId?: string;
   pendingPlan: { stepCount: number } | null;
-  pendingReview: { passed: boolean; summary: string; issues: string[] } | null;
+  pendingReview: { passed: boolean; summary: string; issues: string[]; grades: GradedCriterion[] } | null;
   /** 所有在途运行（规划/步骤/评审/返工）；并行步骤各自登记，暂停/取消时逐一停止。 */
   active: Map<string, ActiveRun>;
   /** 本轮规划中 submit_plan 非法提交（JSON 解析/截断、字段/schema、分工校验、重复提交）的次数（防止模型死循环重试）。 */
@@ -148,10 +156,30 @@ const MAX_INVALID_PLAN_ATTEMPTS = 3;
 /** 并行调度版本号：submitPlan 写入 2；旧计划缺省 0 仍按串行执行。 */
 const SCHEDULING_VERSION_DAG = 2;
 
+/** 服务重启后自动续跑的默认时间窗：24 小时（取 plan.updatedAt 与最近 run/step 活动最大值）。 */
+export const DEFAULT_RESUME_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** 崩溃循环熔断统计窗口：10 分钟。 */
+export const DEFAULT_CIRCUIT_WINDOW_MS = 10 * 60 * 1000;
+/** 熔断阈值：熔断窗内自动恢复达到 2 次且期间无新用户消息即熔断。 */
+export const DEFAULT_CIRCUIT_THRESHOLD = 2;
+
+export interface RecoverInterruptedOptions {
+  /** 自动续跑时间窗（毫秒），默认 24 小时；窗口外的活跃任务仍按运行时中断暂停。 */
+  resumeWindowMs?: number;
+  /** 熔断统计窗口（毫秒），默认 10 分钟。 */
+  circuitWindowMs?: number;
+  /** 熔断阈值（自动恢复次数），默认 2 次。 */
+  circuitThreshold?: number;
+  /** 当前时间（测试注入用，默认 Date.now()）。 */
+  now?: number;
+}
+
 interface ReviewDecision {
   passed: boolean;
   summary: string;
   issues: string[];
+  /** 逐条验收结果：与计划步骤的验收标准编号（criteriaId）一一对应。 */
+  grades: GradedCriterion[];
   /** 评审未通过后已自动返工排程，drive 应继续下一轮循环。 */
   continueFlow?: boolean;
 }
@@ -2379,8 +2407,15 @@ export class WorkflowOrchestrator {
       return null;
     }
     const t = now();
+    const grades = decision.grades ?? [];
+    const failedGrades = grades.filter((g) => !g.passed);
+    // 未过条款连同证据进入验证产物文本、事件详情与自动返工反馈。
+    const failedBlock = formatFailedCriteria(grades);
+    const failedText = failedBlock ? `\n\n${failedBlock}` : '';
     const issuesText = decision.issues.length ? `\n\n**问题清单**：\n${decision.issues.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : '';
+    const bodyText = `${decision.summary}${failedText}${issuesText}`;
     const reviewArtifactId = randomUUID();
+    const gradesBlock = serializeReviewGradesBlock(grades);
     this.store.insertTaskArtifact({
       id: reviewArtifactId,
       taskId,
@@ -2388,7 +2423,8 @@ export class WorkflowOrchestrator {
       stageId: row.taskStatus ?? null,
       type: 'review',
       title: `${stage.name} · 验收${decision.passed ? '通过' : '未通过'}`,
-      content: `${decision.summary}${issuesText}`.slice(0, 30000),
+      // 逐条结果块追加在末尾，正文按剩余长度截断，保证结构化结果不被截掉。
+      content: `${bodyText.slice(0, Math.max(0, 30000 - gradesBlock.length))}${gradesBlock}`,
       createdAt: t,
     });
     this.recordEvent(taskId, {
@@ -2397,21 +2433,35 @@ export class WorkflowOrchestrator {
       actorKind: 'agent',
       actorName: reviewer.name,
       title: `${stage.name} · 验收${decision.passed ? '通过' : '未通过'}`,
-      detail: `${decision.summary}${issuesText}`,
+      detail: bodyText,
       status: decision.passed ? 'done' : 'failed',
       runId: run.id,
       artifactId: reviewArtifactId,
+      payload: {
+        passed: decision.passed,
+        totalCriteria: grades.length,
+        passedCriteria: grades.length - failedGrades.length,
+        failedCriteriaIds: failedGrades.map((g) => g.criteriaId),
+        grades: grades.map((g) => ({
+          criteriaId: g.criteriaId,
+          stepSeq: g.stepSeq,
+          stepTitle: g.stepTitle,
+          criterion: g.text,
+          passed: g.passed,
+          evidence: g.evidence,
+        })),
+      },
     });
     if (!decision.passed) {
-      const feedback = `${decision.summary}${decision.issues.length ? `\n\n问题清单：\n${decision.issues.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : ''}`;
+      const feedback = `${decision.summary}${failedText}${decision.issues.length ? `\n\n问题清单：\n${decision.issues.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : ''}`;
       const cont = await this.autoRework(rt, row, board, stage, {
         source: 'review',
         feedback,
         reviewSummary: decision.summary,
       });
-      return { passed: false, summary: decision.summary, issues: decision.issues, continueFlow: cont };
+      return { passed: false, summary: decision.summary, issues: decision.issues, grades, continueFlow: cont };
     }
-    return { passed: true, summary: decision.summary, issues: decision.issues };
+    return { passed: true, summary: decision.summary, issues: decision.issues, grades };
   }
 
   private reportReview(ctx: WorkflowHookContext, args: any): { success: boolean; result?: string; error?: string } {
@@ -2422,6 +2472,10 @@ export class WorkflowOrchestrator {
     if (typeof args.passed !== 'boolean') return { success: false, error: 'passed 必须是 true 或 false' };
     const summary = cleanText(args.summary, 4000);
     if (!summary) return { success: false, error: 'summary 不能为空' };
+    // 结构化验收：逐条对照编号化的验收标准；缺失/重复/多余/非布尔/无证据一律拒绝，总体 passed 由逐条结果重算。
+    const criteria = buildReviewCriteria(this.store.listPlanSteps(ctx.taskId));
+    const verdict = validateReviewGrades(criteria, args.grades, args.passed);
+    if (!verdict.ok) return { success: false, error: verdict.error };
     const rawIssues = Array.isArray(args.issues) ? args.issues : [];
     const issues = rawIssues
       .filter((x: unknown) => typeof x === 'string')
@@ -2429,11 +2483,15 @@ export class WorkflowOrchestrator {
       .filter(Boolean)
       .slice(0, 20)
       .map((x: string) => readableMultiline(x.slice(0, 500)));
-    rt.pendingReview = { passed: args.passed, summary, issues };
+    rt.pendingReview = { passed: verdict.passed, summary, issues, grades: verdict.grades };
     this.notify(ctx.taskId);
+    const failedIds = verdict.grades.filter((g) => !g.passed).map((g) => g.criteriaId);
+    const verdictText = verdict.passed
+      ? `通过，${verdict.grades.length}/${verdict.grades.length} 条验收标准均满足`
+      : `未通过，未达标条款：${failedIds.join('、') || '见 summary'}`;
     return {
       success: true,
-      result: `验收结论已记录（${args.passed ? '通过' : '未通过'}）。请立即结束本轮，不要调用其他工具；编排器将据此流转。`,
+      result: `验收结论已记录（${verdictText}）。请立即结束本轮，不要调用其他工具；编排器将据此流转。`,
     };
   }
 
@@ -3564,8 +3622,20 @@ export class WorkflowOrchestrator {
     this.notify(taskId);
   }
 
-  recoverInterrupted(): void {
-    const resumeAfterRateLimit: string[] = [];
+  /**
+   * 服务启动时收尾上一进程遗留的运行态，并按可靠性策略自动续跑：
+   * - 停机时处于 429 等待的任务保留原路径，重启后自动续跑（不受时间窗/熔断限制）；
+   * - 无 open 429 wait 的活跃任务（计划为 planning/executing/review 或有 running run）在续跑时间窗内自动续跑，
+   *   窗外仍按 runtime_error 暂停等手动处理；
+   * - 熔断窗内已自动恢复达到阈值且期间无新用户消息时熔断为 paused 并说明原因，避免「重启-崩溃」死循环；
+   * - 运行中 run/步骤统一收尾；已完成步骤保持 completed，由 start() 沿用「重跑当前步骤」语义继续。
+   */
+  recoverInterrupted(opts: RecoverInterruptedOptions = {}): void {
+    const t = opts.now ?? now();
+    const resumeWindowMs = Math.max(0, opts.resumeWindowMs ?? DEFAULT_RESUME_WINDOW_MS);
+    const circuitWindowMs = Math.max(0, opts.circuitWindowMs ?? DEFAULT_CIRCUIT_WINDOW_MS);
+    const circuitThreshold = Math.max(1, Math.trunc(opts.circuitThreshold ?? DEFAULT_CIRCUIT_THRESHOLD));
+    const pendingResumes: Array<{ taskId: string; rateLimit: boolean }> = [];
     let boards: Board[] = [];
     try {
       boards = this.store.listBoardRows();
@@ -3582,44 +3652,113 @@ export class WorkflowOrchestrator {
       for (const task of tasks) {
         const plan = this.store.getTaskPlan(task.id);
         const runs = this.store.listTaskRuns(task.id);
+        const steps = this.store.listPlanSteps(task.id);
         // 停机那一刻正因 429 等待的任务：重启后自动续跑，而不是判为失败等用户手动点重试。
         const hadRateLimitWait = this.store.getOpenRateLimitWaitsForTask(task.id).length > 0;
         const danglingRun = runs.some((r) => r.status === 'running');
-        const activePlan = plan && (plan.status === 'planning' || plan.status === 'executing' || plan.status === 'review');
+        const activePlan = !!plan && (plan.status === 'planning' || plan.status === 'executing' || plan.status === 'review');
         if (!activePlan && !danglingRun) continue;
+        // 活动时间必须在收尾前计算：收尾 running 步骤会写入 updatedAt=now，否则超窗任务会被误判成窗内。
+        const lastActivityAt = this.lastTaskActivityAt(plan, runs, steps);
         for (const r of runs) {
           if (r.status === 'running') {
             // 停机期间的时长没有心跳可证，不能算进任务预算；按开始时间收尾，避免重启后误判时长超限。
             this.store.updateTaskRun(r.id, { status: 'failed', error: '服务重启中断', finishedAt: r.startedAt });
           }
         }
-        for (const s of this.store.listPlanSteps(task.id)) {
+        for (const s of steps) {
           if (s.status === 'running') {
             this.store.updatePlanStep(s.id, { status: 'pending', startedAt: null, finishedAt: null });
           }
         }
-        if (plan && activePlan) {
-          if (hadRateLimitWait) {
+        if (hadRateLimitWait) {
+          if (plan && activePlan) {
             // 保留 active 状态，稍后由 start() 从断点继续（已完成的步骤不会重跑）。
-            this.store.upsertTaskPlan({ ...plan, pauseKind: null, pauseReason: null, error: null, updatedAt: now() });
-            resumeAfterRateLimit.push(task.id);
-          } else {
+            this.store.upsertTaskPlan({ ...plan, pauseKind: null, pauseReason: null, error: null, updatedAt: t });
+            pendingResumes.push({ taskId: task.id, rateLimit: true });
+          }
+          for (const w of this.store.getOpenRateLimitWaitsForTask(task.id)) {
+            this.store.endRateLimitWait(w.id, t, 'interrupted');
+          }
+          continue;
+        }
+        if (t - lastActivityAt > resumeWindowMs) {
+          // 超出自动续跑时间窗：仍按运行时中断暂停，等用户手动点重试继续。
+          if (plan && activePlan) {
             this.store.upsertTaskPlan({
               ...plan,
               status: 'paused',
               pauseKind: 'runtime_error',
               pauseReason: '服务重启中断了自动流程，可点击重试继续',
               error: '服务重启中断',
-              updatedAt: now(),
+              updatedAt: t,
             });
           }
+          continue;
         }
-        for (const w of this.store.getOpenRateLimitWaitsForTask(task.id)) {
-          this.store.endRateLimitWait(w.id, now(), 'interrupted');
+        const breaker = this.autoResumeBreakerState(task.id, t, circuitWindowMs, circuitThreshold);
+        if (breaker.tripped) {
+          const windowLabel =
+            circuitWindowMs % 60000 === 0
+              ? `${circuitWindowMs / 60000} 分钟`
+              : `${Math.max(1, Math.round(circuitWindowMs / 1000))} 秒`;
+          const reason = `${windowLabel}内已自动恢复 ${breaker.count} 次且无新用户消息，已熔断，请手动重试`;
+          if (plan) {
+            this.store.upsertTaskPlan({
+              ...plan,
+              status: 'paused',
+              pauseKind: 'runtime_error',
+              pauseReason: reason,
+              error: reason,
+              updatedAt: t,
+            });
+          }
+          this.recordEvent(task.id, {
+            type: 'failure',
+            phase: 'system',
+            actorKind: 'system',
+            actorName: '编排器',
+            title: '已暂停：自动恢复已熔断',
+            detail: reason,
+            status: 'failed',
+            startedAt: t,
+            payload: {
+              pauseKind: 'runtime_error',
+              autoResumeCircuitBroken: true,
+              recentAutoResumes: breaker.count,
+              circuitWindowMs,
+              circuitThreshold,
+            },
+          });
+          this.notify(task.id);
+          continue;
         }
+        if (plan && activePlan) {
+          // 清掉暂停标记并保留 active 状态；start() 会按阶段恢复并只重跑未完成步骤。
+          this.store.upsertTaskPlan({ ...plan, pauseKind: null, pauseReason: null, error: null, updatedAt: t });
+        }
+        this.recordEvent(task.id, {
+          type: 'resumed',
+          phase: 'system',
+          actorKind: 'system',
+          actorName: '编排器',
+          title: '服务重启后自动续跑',
+          detail: '检测到重启前仍在执行的活跃任务，自动从断点续跑（已完成步骤不重跑）',
+          status: 'done',
+          startedAt: t,
+          payload: {
+            auto: true,
+            reason: 'restart',
+            attempt: breaker.attempt,
+            windowMs: resumeWindowMs,
+            lastActivityAt,
+          },
+        });
+        pendingResumes.push({ taskId: task.id, rateLimit: false });
       }
     }
-    for (const taskId of resumeAfterRateLimit) {
+    for (const item of pendingResumes) {
+      const { taskId, rateLimit } = item;
       setImmediate(() => {
         try {
           this.start(taskId);
@@ -3627,7 +3766,7 @@ export class WorkflowOrchestrator {
           try {
             const p = this.store.getTaskPlan(taskId);
             if (p && p.status !== 'paused' && p.status !== 'completed' && p.status !== 'cancelled') {
-              const msg = `重启后自动恢复限流中的任务失败：${e?.message || String(e)}`;
+              const msg = `${rateLimit ? '重启后自动恢复限流中的任务失败' : '重启后自动恢复任务失败'}：${e?.message || String(e)}`;
               this.store.upsertTaskPlan({ ...p, status: 'paused', pauseKind: 'runtime_error', pauseReason: msg, error: msg, updatedAt: now() });
             }
           } catch {
@@ -3637,6 +3776,59 @@ export class WorkflowOrchestrator {
         }
       });
     }
+  }
+
+  /** 任务最近活动时间：取 plan.updatedAt 与最近 run/step 活动（开始/结束/更新时间）的最大值。 */
+  private lastTaskActivityAt(plan: TaskPlan | null, runs: TaskRun[], steps: PlanStep[]): number {
+    let at = plan?.updatedAt ?? 0;
+    for (const r of runs) {
+      at = Math.max(at, Number(r.startedAt) || 0, Number(r.finishedAt) || 0);
+    }
+    for (const s of steps) {
+      at = Math.max(at, Number(s.startedAt) || 0, Number(s.finishedAt) || 0, Number(s.updatedAt) || 0);
+    }
+    return at;
+  }
+
+  /**
+   * 自动恢复熔断状态：统计熔断窗内、且晚于最近一条用户消息的自动恢复事件（resumed + payload.auto）。
+   * 达到阈值说明在没有新用户输入的情况下反复重启续跑，应熔断而非继续启动。
+   */
+  private autoResumeBreakerState(
+    taskId: string,
+    at: number,
+    circuitWindowMs: number,
+    circuitThreshold: number
+  ): { tripped: boolean; count: number; attempt: number } {
+    let events: TaskEvent[] = [];
+    try {
+      events = this.store.listTaskEvents(taskId);
+    } catch {
+      events = [];
+    }
+    const windowStart = at - circuitWindowMs;
+    const recent = events.filter((e) => {
+      const startedAt = Number(e.startedAt) || 0;
+      return (
+        e.type === 'resumed' &&
+        e.payload?.auto === true &&
+        e.payload?.reason === 'restart' &&
+        startedAt >= windowStart &&
+        startedAt <= at
+      );
+    });
+    let latestUserAt = Number.NEGATIVE_INFINITY;
+    try {
+      for (const m of this.store.listMessages(taskId)) {
+        if (m.role === 'user' && Number.isFinite(m.createdAt) && m.createdAt > latestUserAt) latestUserAt = m.createdAt;
+      }
+    } catch {
+      /* 读取消息失败时按「无新用户消息」处理：优先熔断，避免重启-崩溃死循环 */
+    }
+    // 只统计最近一条用户消息之后的自动恢复；新用户消息会把崩溃循环计数清零。
+    const sinceUser = recent.filter((e) => (Number(e.startedAt) || 0) > latestUserAt);
+    const tripped = sinceUser.length >= circuitThreshold;
+    return { tripped, count: sinceUser.length, attempt: sinceUser.length + 1 };
   }
 
   private lastAssistantText(sessionId: string): string {
@@ -3743,6 +3935,8 @@ export class WorkflowOrchestrator {
     const plan = this.store.getTaskPlan(row.id);
     const steps = this.store.listPlanSteps(row.id);
     const artifacts = this.store.listTaskArtifacts(row.id);
+    const criteria = buildReviewCriteria(steps);
+    const criteriaText = formatReviewCriteriaForPrompt(criteria);
     const stepSummary = steps
       .map((s) => {
         const a = this.store.getAgentRow(s.agentId);
@@ -3760,9 +3954,12 @@ export class WorkflowOrchestrator {
       `任务描述：${row.description || '（无）'}`,
       `计划摘要：${plan?.summary || '（无计划）'}`,
       `计划步骤与完成情况：\n${stepSummary || '（无步骤）'}`,
+      criteriaText
+        ? `各步骤验收标准（逐条评审必须原样使用这些稳定编号 criteriaId，如 step-1-c1）：\n${criteriaText}`
+        : '各步骤验收标准：计划没有可逐条评分的验收标准（report_review 的 grades 可为空数组）。',
       artifactSummary ? `最近产物：\n${artifactSummary}` : '',
       `工作目录：${row.cwd}`,
-      `验收要求：\n1. 实际检查当前工作目录中的改动、测试或运行证据（例如 git diff、构建、测试命令），不要只复述执行者的自述。\n2. 不修改业务源码或测试文件；只读取、运行验证命令、给出结论。\n3. 对照任务目标和各步骤验收标准判断是否通过；存在未满足项或关键风险时 passed=false，并在 issues 中列出可执行的修改点。\n4. 必须调用 report_review 工具提交最终结论（passed、summary、issues）；提交成功后本轮会立即结束，不要继续输出。`,
+      `验收要求：\n1. 实际检查当前工作目录中的改动、测试或运行证据（例如 git diff、构建、测试命令），不要只复述执行者的自述。\n2. 不修改业务源码或测试文件；只读取、运行验证命令、给出结论。\n3. 逐条对照上面的验收标准：每条标准都必须在 grades 中恰好出现一次（criteriaId 与上面编号完全一致，不得遗漏、重复或自造编号），passed 为 true/false，evidence 写明实际核对到的证据（文件、命令输出或测试结果，不能为空）。\n4. 总体 passed 必须与逐条结果一致：所有条款都通过才可为 true；只要有一条未满足或存在关键风险，该条款 passed=false、总体 passed=false，并在 issues 中列出可执行的修改点（未过条款与证据会自动进入返工反馈）。\n5. 必须调用 report_review 工具提交最终结论（passed、summary、issues、grades）；提交成功后本轮会立即结束，不要继续输出。`,
     ]
       .filter(Boolean)
       .join('\n\n');

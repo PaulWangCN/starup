@@ -146,7 +146,7 @@ function decide(payload: any): { body: string } | null {
   }
   if (tools.includes('report_review')) {
     if (lastRole === 'tool') return { body: textResponse('验收结论已提交。') };
-    return { body: toolResponse('report_review', { passed: true, summary: '核对通过。', issues: [] }) };
+    return { body: toolResponse('report_review', { passed: true, summary: '核对通过。', grades: [{ criteriaId: 'step-1-c1', passed: true, evidence: '主流程已完成并给出结论' }], issues: [] }) };
   }
   if (isChildPayload(payload)) {
     if (scenario === 'timeout') return null;

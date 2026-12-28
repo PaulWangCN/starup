@@ -1175,7 +1175,7 @@ describe('交付回执 × 编排器（端到端，Mock LLM）', () => {
     }
     if (tools.includes('report_review')) {
       if (last?.role === 'tool') return textResponse('验收结论已提交。');
-      return toolResponse('report_review', { passed: true, summary: '已核对文件写入结果，验收通过。', issues: [] });
+      return toolResponse('report_review', { passed: true, summary: '已核对文件写入结果，验收通过。', grades: [{ criteriaId: 'step-1-c1', passed: true, evidence: 'DONE.md 内容为 OK' }], issues: [] });
     }
     // 只有真正带 write_file 工具的步骤执行回合才写文件；记忆提炼 / 标题生成等杂项调用一律回文本，
     // 避免把杂项回合误计为「交付写入」。

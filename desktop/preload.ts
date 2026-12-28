@@ -3,11 +3,69 @@
  * 只通过 contextBridge 暴露经过白名单约束的最小桥接 API，不暴露 ipcRenderer / require / fs。
  */
 import { contextBridge, ipcRenderer } from 'electron';
+import type { DesktopPreferences } from './preferences';
 
 interface DesktopInfo {
   platform?: string;
   arch?: string;
   version?: string;
+}
+
+interface DesktopInboxItemInput {
+  id?: string | number;
+  key?: string | number;
+  title?: string;
+  body?: string;
+}
+
+interface SanitizedInboxItem {
+  id: string;
+  key?: string;
+  title?: string;
+  body?: string;
+}
+
+function sanitizeTaskActivityCount(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
+  return Math.min(1000, Math.max(0, Math.trunc(value)));
+}
+
+function boundedString(value: unknown, max: number): string | undefined {
+  if (typeof value === 'string') return value.slice(0, max);
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value).slice(0, max);
+  return undefined;
+}
+
+function sanitizeInboxItems(input: unknown): SanitizedInboxItem[] {
+  if (!Array.isArray(input)) return [];
+  const safe: SanitizedInboxItem[] = [];
+  for (const raw of input.slice(0, 50)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const record = raw as Record<string, unknown>;
+    const id = boundedString(record.id, 200);
+    if (!id || !id.trim()) continue;
+    const item: SanitizedInboxItem = { id };
+    const key = boundedString(record.key, 200);
+    if (key && key.trim()) item.key = key;
+    const title = boundedString(record.title, 500);
+    if (title !== undefined) item.title = title;
+    const body = boundedString(record.body, 2000);
+    if (body !== undefined) item.body = body;
+    safe.push(item);
+  }
+  return safe;
+}
+
+function sanitizePreferencePatch(input: unknown): Partial<DesktopPreferences> {
+  const safe: Partial<DesktopPreferences> = {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return safe;
+  const record = input as Record<string, unknown>;
+  if (typeof record.preventSleep === 'boolean') safe.preventSleep = record.preventSleep;
+  if (typeof record.inboxNotifications === 'boolean') safe.inboxNotifications = record.inboxNotifications;
+  if (typeof record.inboxNotificationsSilent === 'boolean') {
+    safe.inboxNotificationsSilent = record.inboxNotificationsSilent;
+  }
+  return safe;
 }
 
 let info: DesktopInfo = {};
@@ -40,6 +98,24 @@ const bridge = {
 
   /** 用系统文件管理器打开日志目录。 */
   openLogsDir: (): Promise<boolean> => ipcRenderer.invoke('desktop:open-logs-dir'),
+
+  /** 上报当前运行中任务数（裁剪到 0..1000 整数），用于运行期间防止系统休眠。 */
+  setTaskActivity: (runningTaskCount: number): Promise<boolean> =>
+    ipcRenderer.invoke('desktop:task-activity', sanitizeTaskActivityCount(runningTaskCount)),
+
+  /**
+   * 推送收件箱快照（最多 50 条，仅保留 id/key/title/body 字符串）。
+   * 主进程按稳定 key 去重，仅在窗口隐藏/未聚焦时通知；返回实际弹出的通知数。
+   */
+  pushInboxItems: (items: DesktopInboxItemInput[]): Promise<number> =>
+    ipcRenderer.invoke('desktop:inbox-snapshot', sanitizeInboxItems(items)),
+
+  /** 读取桌面顺手包偏好。 */
+  getDesktopPreferences: (): Promise<DesktopPreferences> => ipcRenderer.invoke('desktop:preferences-get'),
+
+  /** 更新桌面顺手包偏好（仅接受已知布尔键），返回保存后的完整偏好。 */
+  setDesktopPreferences: (patch?: Partial<DesktopPreferences>): Promise<DesktopPreferences> =>
+    ipcRenderer.invoke('desktop:preferences-set', sanitizePreferencePatch(patch)),
 
   /** 获取当前更新状态快照（含已下载完成、可安装的更新）。 */
   getUpdateState: (): Promise<any> => ipcRenderer.invoke('desktop:update-state'),

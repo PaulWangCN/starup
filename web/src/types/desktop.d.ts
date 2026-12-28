@@ -77,6 +77,24 @@ interface StarUpUpdateApplyResult {
   error?: string;
 }
 
+/** 桌面顺手包偏好（保存到 USER_DATA_DIR/desktop-preferences.json）。 */
+interface StarUpDesktopPreferences {
+  /** 有运行中任务时阻止系统休眠 */
+  preventSleep: boolean;
+  /** 新收件箱事项触发桌面通知 */
+  inboxNotifications: boolean;
+  /** 桌面通知静音（不播放提示音） */
+  inboxNotificationsSilent: boolean;
+}
+
+/** 收件箱快照条目；仅 id/key/title/body 会跨 IPC，主进程按稳定 key 去重。 */
+interface StarUpInboxSnapshotItem {
+  id: string | number;
+  key?: string | number;
+  title?: string;
+  body?: string;
+}
+
 interface StarUpDesktopBridge {
   platform: 'win32' | 'darwin' | 'linux';
   arch: string;
@@ -87,6 +105,14 @@ interface StarUpDesktopBridge {
   openDataDir(): Promise<boolean>;
   /** 在系统文件管理器中打开日志目录；成功与否以布尔值返回 */
   openLogsDir(): Promise<boolean>;
+  /** 上报当前运行中任务数（主进程裁剪为 0..1000 整数）；返回当前是否持有防休眠 blocker */
+  setTaskActivity(runningTaskCount: number): Promise<boolean>;
+  /** 推送收件箱快照（最多 50 条）；返回本次实际弹出的桌面通知数 */
+  pushInboxItems(items: StarUpInboxSnapshotItem[]): Promise<number>;
+  /** 读取桌面顺手包偏好 */
+  getDesktopPreferences(): Promise<StarUpDesktopPreferences>;
+  /** 更新桌面顺手包偏好（仅已知布尔键生效），返回保存后的完整偏好 */
+  setDesktopPreferences(patch: Partial<StarUpDesktopPreferences>): Promise<StarUpDesktopPreferences>;
   /** 获取当前更新状态快照（含已下载完成、可安装的更新） */
   getUpdateState(): Promise<StarUpUpdateState>;
   /** 检查更新；manual=false 时用于后台静默检查，manual=true 用于用户主动检查 */

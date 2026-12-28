@@ -1564,6 +1564,110 @@
   overflow-wrap: anywhere;
 }
 
+.task-verify-grades {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+
+.task-verify-grades-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--text-2);
+}
+
+.task-verify-grade-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.task-verify-grade {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-subtle);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: var(--bg-elev);
+}
+
+.task-verify-grade.is-pass {
+  border-left-color: var(--success-border);
+}
+
+.task-verify-grade.is-fail {
+  border-left-color: var(--danger-border);
+}
+
+.task-verify-grade-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.task-verify-grade.is-pass .task-verify-grade-head > svg {
+  color: var(--success);
+}
+
+.task-verify-grade.is-fail .task-verify-grade-head > svg {
+  color: var(--danger);
+}
+
+.task-verify-grade-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.task-verify-grade-step {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.task-verify-grade-criterion {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.task-verify-grade-evidence {
+  display: flex;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.task-verify-grade-evidence > span {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--bg-muted);
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.task-verify-grade-evidence > p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .task-artifact-list {
   list-style: none;
   margin: 0;

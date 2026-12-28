@@ -35,6 +35,7 @@ import { Badge, Button, EmptyState, ErrorBanner, IconButton, Select, Spinner } f
 import { FsPicker } from '../components/FsPicker';
 import { CleanupDialog, type CleanupTarget } from '../components/git/GitDialogs';
 import { AssistantPanel } from '../components/settings/AssistantPanel';
+import { DesktopCompanionPanel } from '../components/settings/DesktopCompanionPanel';
 import { WebSearchPanel } from '../components/settings/WebSearchPanel';
 import { SpeechPanel } from '../components/settings/SpeechPanel';
 import { UtilityModelPanel } from '../components/settings/UtilityModelPanel';
@@ -1175,6 +1176,9 @@ export function SettingsPage() {
 
           {/* ---------- 语音输入（浏览器听写 / OpenAI 兼容服务端转写） ---------- */}
           <SpeechPanel />
+
+          {/* ---------- 桌面顺手包（仅桌面端）：运行中防休眠 / 收件箱桌面通知 / 通知静音 ---------- */}
+          {desktop && <DesktopCompanionPanel />}
         </div>
       ) : null}
 

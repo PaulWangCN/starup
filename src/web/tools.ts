@@ -1000,15 +1000,28 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
       function: {
         name: 'report_review',
         description:
-          '提交本阶段的验收结论并立即结束本轮验收。passed=true 仅在证据充分且验收标准全部满足时使用；不通过时在 issues 列明具体问题与修复方向。不要修改业务代码来完成验收。',
+          '提交本阶段的验收结论（逐条评分）并立即结束本轮验收。必须对 prompt 中列出的每条验收标准编号（criteriaId）恰好提交一条 grades（passed + evidence），缺失、重复、多余编号、非布尔 passed 或空 evidence 都会被拒绝；总体 passed 必须与逐条结果重算一致（全部通过才可为 true），不一致会被拒绝并提示修正。不通过时在 issues 列明具体问题与修复方向。不要修改业务代码来完成验收。',
         parameters: {
           type: 'object',
           properties: {
-            passed: { type: 'boolean', description: '是否通过验收' },
+            passed: { type: 'boolean', description: '总体是否通过验收；必须等于逐条 grades 的重算结果（所有条款通过才为 true）' },
             summary: { type: 'string', description: '验收过程、核对证据与总体结论' },
+            grades: {
+              type: 'array',
+              description: '逐条验收结果：对 prompt 中列出的每个 criteriaId（如 step-1-c1）恰好提交一条；不得遗漏、重复或自造编号',
+              items: {
+                type: 'object',
+                properties: {
+                  criteriaId: { type: 'string', description: '验收标准稳定编号（与 prompt 中列出的编号完全一致，如 step-1-c1）' },
+                  passed: { type: 'boolean', description: '该条款是否通过' },
+                  evidence: { type: 'string', description: '核对到的具体证据（文件、命令输出或测试结果），不能为空' },
+                },
+                required: ['criteriaId', 'passed', 'evidence'],
+              },
+            },
             issues: { type: 'array', items: { type: 'string' }, description: '未通过时的具体问题清单（通过时可省略）' },
           },
-          required: ['passed', 'summary'],
+          required: ['passed', 'summary', 'grades'],
         },
       },
     });

@@ -2880,7 +2880,7 @@ export class WebRunner {
     if (toolset.workflow) {
       const wfTools = toolset.defs.map((d) => d.function.name).filter((n) => ['submit_plan', 'report_review', 'save_artifact'].includes(n));
       parts.push(
-        `## 任务协作工作流\n当前是看板任务的自动流程运行（模式：${toolset.workflow.mode}）。可用编排工具：${wfTools.join('、')}。\n- 你是流程中的一个执行角色：规划阶段由总控助手调用 submit_plan 提交可执行步骤；执行阶段按分配到的单个步骤完成工作；验收阶段由验收 Agent 调用 report_review 给出结论。\n- 约定优先，按需生成专家：规划时默认所有步骤由总控自己执行；只有当任务确实需要专门视角、专业产出或独立并行时，才在 submit_plan 的 subagents 里内联定义专家（key / name / systemPrompt 要针对本任务写清职责与输出要求），步骤用 agentKey 引用；需要独立评审时可选定义 reviewer，省略则默认总控自审。不要为了分工而分工，也不要要求用户预先配置 Agent。\n- 调用 submit_plan 或 report_review 成功后本轮会立即结束，不要在这些工具之后继续输出或调用其他工具。\n- save_artifact 用于保存值得留存的正式产物，不用于记录临时进度。\n- 不要提交或推送 Git，除非用户明确要求；文件修改留在当前任务工作目录内。\n- 完成时用简洁中文总结做了什么、验证结果与遗留问题。`
+        `## 任务协作工作流\n当前是看板任务的自动流程运行（模式：${toolset.workflow.mode}）。可用编排工具：${wfTools.join('、')}。\n- 你是流程中的一个执行角色：规划阶段由总控助手调用 submit_plan 提交可执行步骤；执行阶段按分配到的单个步骤完成工作；验收阶段由验收 Agent 逐条对照验收标准的稳定编号调用 report_review 提交 grades 与结论（缺失/重复/多余编号、非布尔 passed 或空 evidence 会被拒绝，总体 passed 由逐条结果重算）。\n- 约定优先，按需生成专家：规划时默认所有步骤由总控自己执行；只有当任务确实需要专门视角、专业产出或独立并行时，才在 submit_plan 的 subagents 里内联定义专家（key / name / systemPrompt 要针对本任务写清职责与输出要求），步骤用 agentKey 引用；需要独立评审时可选定义 reviewer，省略则默认总控自审。不要为了分工而分工，也不要要求用户预先配置 Agent。\n- 调用 submit_plan 或 report_review 成功后本轮会立即结束，不要在这些工具之后继续输出或调用其他工具。\n- save_artifact 用于保存值得留存的正式产物，不用于记录临时进度。\n- 不要提交或推送 Git，除非用户明确要求；文件修改留在当前任务工作目录内。\n- 完成时用简洁中文总结做了什么、验证结果与遗留问题。`
       );
     }
     if (toolset.defs.some((d) => d.function.name === 'delegate_task')) {

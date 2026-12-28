@@ -58,6 +58,7 @@ import { listBoards } from './boards';
 import { createSkill, deleteSkill, listSkills, setSkillEnabled, updateSkill } from './skills';
 import { HooksTrustError, getHooksView, setHooksTrust } from './hooks';
 import { buildReliabilityOverview, buildTaskTrace } from './trace';
+import { createHostOriginGuard } from './hostGuard';
 import { buildOtlpTrace, getOtelExporterStatus, pushOtlpTrace } from './otel';
 import { EvalService, recoverInterruptedEvalRuns } from './eval';
 import { EvalWatchService } from './evalWatch';
@@ -139,6 +140,16 @@ export interface WebAppOptions {
   desktop?: boolean;
   /** 回归评测服务（测试可注入桩 exec；默认走真实受控执行）。 */
   evalService?: EvalService;
+  /**
+   * 来源守卫：追加允许的 Host（默认仅允许回环 127.0.0.1 / localhost / ::1 与实际端口）。
+   * 接受数组或逗号分隔字符串；同时合并环境变量 STARUP_ALLOWED_HOSTS。
+   */
+  allowedHosts?: readonly string[] | string;
+  /**
+   * 来源守卫：追加允许的 Origin（默认仅允许回环来源任意端口）。
+   * 接受数组或逗号分隔字符串；同时合并环境变量 STARUP_ALLOWED_ORIGINS。
+   */
+  allowedOrigins?: readonly string[] | string;
 }
 
 interface GlobalClient {
@@ -291,6 +302,17 @@ export function createWebApp(
     res.setHeader('Referrer-Policy', 'no-referrer');
     next();
   });
+
+  // 来源守卫（Host / Origin / Sec-Fetch-Site）放在最前且先于桌面令牌校验：DNS rebinding（非法 Host）
+  // 与跨站请求直接 403，不会落到 401 或进入任何业务路由。Host 只允许回环名与实际监听端口
+  // （req.socket.localPort）；回环 Origin 任意端口放行，兼容 Vite 开发服务器 http://localhost:5173；
+  // 可通过 allowedHosts / allowedOrigins 选项或 STARUP_ALLOWED_HOSTS / STARUP_ALLOWED_ORIGINS 追加外部来源。
+  app.use(
+    createHostOriginGuard({
+      allowedHosts: opts.allowedHosts,
+      allowedOrigins: opts.allowedOrigins,
+    })
+  );
 
   // 桌面端只监听 127.0.0.1，并额外要求本机令牌；令牌只保存在 Electron 主进程与预加载层，
   // 不进入页面脚本。浏览器首次导航带 ?desktop_token=<一次性入口>，校验后换成 HttpOnly +

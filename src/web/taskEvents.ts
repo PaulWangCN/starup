@@ -1,5 +1,6 @@
 import { v4 as uuid } from 'uuid';
 import { Store } from './store';
+import { splitReviewGradesBlock } from './reviewCriteria';
 import {
   SessionRow,
   TaskArtifact,
@@ -341,16 +342,37 @@ export class TaskEventLog {
     for (const art of artifacts) {
       if (art.type === 'review') {
         const passed = reviewPassed(art);
+        // 逐条验收结果块只用于结构化展示：事件详情保留人类可读正文，逐条结果放入 payload。
+        const parsed = splitReviewGradesBlock(art.content);
+        const failed = parsed.grades.filter((g) => !g.passed);
         push(art.createdAt, {
           type: 'review_submitted',
           phase: 'verify',
           actorKind: 'agent',
           actorName: agentDisplay(agents, runs.find((r) => r.kind === 'review')?.agentId ?? '') || '验证者',
           title: art.title || (passed ? '验证通过' : '验证未通过'),
-          detail: art.content,
+          detail: parsed.body,
           status: passed ? 'done' : 'failed',
           artifactId: art.id,
-          payload: { passed, projected: true },
+          payload: {
+            passed,
+            projected: true,
+            ...(parsed.grades.length
+              ? {
+                  totalCriteria: parsed.grades.length,
+                  passedCriteria: parsed.grades.length - failed.length,
+                  failedCriteriaIds: failed.map((g) => g.criteriaId),
+                  grades: parsed.grades.map((g) => ({
+                    criteriaId: g.criteriaId,
+                    stepSeq: g.stepSeq,
+                    stepTitle: g.stepTitle,
+                    criterion: g.text,
+                    passed: g.passed,
+                    evidence: g.evidence,
+                  })),
+                }
+              : {}),
+          },
         });
       }
     }
