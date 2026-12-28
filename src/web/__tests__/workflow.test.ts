@@ -99,6 +99,9 @@ function sseResponse(chunks: any[]) {
 const INLINE_DB_PROMPT = '你是数据库架构师：负责本任务的数据模型与迁移设计，给出可验证的表结构与迁移步骤，不改动业务代码之外的文件。';
 const INLINE_REVIEWER_PROMPT = '你是独立评审官：只读复核执行者产出与验收标准，逐条核对证据，发现缺口时明确列出修改点。';
 let inlineTeamScenario = false;
+/** 任务内专家复用场景：first 先内联定义专家+reviewer；second 重规划时按名称复用已有专家、省略 reviewer 复用已有 reviewer，并新增不同定义的专家。 */
+let reusePlanPhase: 'first' | 'second' | null = null;
+const INLINE_DB_PROMPT_V2 = '你是数据库架构师（第二版）：只读复核第一版数据模型与迁移步骤，逐条列出缺口并给出可验证的补充清单。';
 
 function decide(payload: any): string {
   const tools: string[] = (payload.tools || []).map((t: any) => t?.function?.name).filter(Boolean);
@@ -107,6 +110,68 @@ function decide(payload: any): string {
   const lastRole = last?.role;
   if (tools.includes('submit_plan')) {
     if (lastRole === 'tool') return textResponse('计划已提交。');
+    if (reusePlanPhase === 'first') {
+      return toolResponse('submit_plan', {
+        summary: '首次计划：内联定义数据库专家与独立评审，供后续重规划复用。',
+        subagents: [
+          {
+            key: 'db-expert',
+            name: '数据库架构师',
+            description: '负责数据模型与迁移设计',
+            systemPrompt: INLINE_DB_PROMPT,
+          },
+        ],
+        reviewer: { name: '独立评审官', description: '只读复核交付证据', systemPrompt: INLINE_REVIEWER_PROMPT },
+        steps: [
+          {
+            title: '输出数据模型说明',
+            description: '按数据库专家视角输出模型说明',
+            instruction: '调用 write_file 创建 INLINE_TEAM_DONE.md，内容为 done。',
+            agentKey: 'db-expert',
+            dependsOn: [],
+            acceptance: ['INLINE_TEAM_DONE.md 存在且内容为 done'],
+          },
+        ],
+      });
+    }
+    if (reusePlanPhase === 'second') {
+      return toolResponse('submit_plan', {
+        summary: '重规划：按名称复用已有数据库专家与已有 reviewer，并为不同定义新建专家。',
+        subagents: [
+          // 同 key 但定义（提示词）不同 → 用确定性后缀新建，不覆盖旧专家
+          { key: 'db-expert', name: '数据库架构师', description: '第二版只读复核专家', systemPrompt: INLINE_DB_PROMPT_V2 },
+          // 省略 systemPrompt → 按名称复用已有任务专家（同名 + 同提示词）
+          { key: 'reuse-expert', name: '数据库架构师' },
+        ],
+        // 省略 reviewer → 复用本任务已有 reviewer
+        steps: [
+          {
+            title: '修复数据模型缺口',
+            description: '按第二版数据库专家视角补充缺口清单',
+            instruction: '只读复核 INLINE_TEAM_DONE.md 并列出缺口。',
+            agentKey: 'db-expert',
+            dependsOn: [],
+            acceptance: ['缺口清单已列出'],
+          },
+          {
+            title: '补充复用专家说明',
+            description: '复用已有数据库架构师补充模型说明',
+            instruction: '复用已有专家补充模型说明。',
+            agentKey: 'reuse-expert',
+            dependsOn: [],
+            acceptance: ['说明已补充'],
+          },
+          {
+            title: '集成汇总',
+            description: '汇总两个专家的产出',
+            instruction: '汇总结果并给出最终说明。',
+            agentKey: 'main',
+            dependsOn: ['step-1', 'step-2'],
+            acceptance: ['已汇总'],
+          },
+        ],
+      });
+    }
     if (inlineTeamScenario) {
       return toolResponse('submit_plan', {
         summary: '约定式专家计划：主控按需定义数据库专家与独立评审。',
@@ -878,5 +943,92 @@ test('约定式专家：主控在计划里内联定义 subagents/reviewer，任�
     expect(after.some((a: any) => a.origin === 'dynamic' && a.sourceTaskId === taskId)).toBe(false);
   } finally {
     inlineTeamScenario = false;
+  }
+});
+
+test('任务内专家复用（API 层）：重规划复用已有专家与 reviewer、不同定义后缀新建、删除任务级联清理', async () => {
+  reusePlanPhase = 'first';
+  try {
+    const dir = path.join(tmpBase, `ws-reuse-${Date.now()}`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'README.md'), '# reuse team workspace\n', 'utf8');
+    const wsRes = await api('POST', '/workspaces', { path: dir, name: '任务内复用测试工作区' });
+    expect(wsRes.status).toBe(201);
+    const workspaceId = wsRes.data.workspace.id;
+    const created = await api('POST', '/tasks', {
+      title: '任务内专家复用测试任务',
+      description: '先定义专家，再重规划复用已有专家与 reviewer',
+      agentId: 'builtin-assistant',
+      workspaceId,
+      isolation: false,
+      autoFlow: true,
+    });
+    expect(created.status).toBe(201);
+    const taskId = created.data.task.id;
+
+    const first = await waitFor(async () => {
+      const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+      return w && w.plan && w.plan.pauseKind === 'plan_review' && w.steps?.length === 1 && !w.running ? w : null;
+    }, 30000);
+    const firstDyn = first.agents.filter((a: any) => a.origin === 'dynamic');
+    expect(firstDyn.map((a: any) => a.name).sort()).toEqual(['数据库架构师', '独立评审官'].sort());
+    const dbExpert = firstDyn.find((a: any) => a.name === '数据库架构师');
+    const reviewer = firstDyn.find((a: any) => a.name === '独立评审官');
+    expect(dbExpert.systemPrompt).toBe(INLINE_DB_PROMPT);
+    expect(reviewer.systemPrompt).toBe(INLINE_REVIEWER_PROMPT);
+    expect(first.steps[0].agentId).toBe(dbExpert.id);
+
+    // 重规划：真实 API 触发主控重写计划
+    const beforeReplan = requests.length;
+    reusePlanPhase = 'second';
+    const regen = await api('POST', `/tasks/${taskId}/plan/regenerate`, { feedback: '复用已有专家与 reviewer，补充不同定义的专家' });
+    expect(regen.status).toBe(200);
+
+    const second = await waitFor(async () => {
+      const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+      return w && w.plan && w.plan.pauseKind === 'plan_review' && w.plan.version > first.plan.version && w.steps?.length === 3 && !w.running ? w : null;
+    }, 30000);
+
+    // 规划提示词列出本任务已有动态专家并要求优先复用
+    const replanPrompts = requests
+      .slice(beforeReplan)
+      .map((r: any) => (r.messages || []).map((m: any) => String(m?.content ?? '')).join('\n'));
+    expect(replanPrompts.some((p: string) => p.includes('本任务已有动态专家') && p.includes('优先复用'))).toBe(true);
+    expect(replanPrompts.some((p: string) => p.includes(dbExpert.id) && p.includes('数据库架构师'))).toBe(true);
+
+    // 现有专家行保留（未被覆盖）＋ 同 key 不同定义用确定性后缀新建 1 条：共 3 条，无重复行
+    const afterDyn = second.agents.filter((a: any) => a.origin === 'dynamic');
+    expect(afterDyn).toHaveLength(3);
+    expect(afterDyn.every((a: any) => a.sourceTaskId === taskId)).toBe(true);
+    const dbAfter = afterDyn.find((a: any) => a.id === dbExpert.id);
+    expect(dbAfter.systemPrompt).toBe(INLINE_DB_PROMPT);
+    const reviewerAfter = afterDyn.find((a: any) => a.id === reviewer.id);
+    expect(reviewerAfter.systemPrompt).toBe(INLINE_REVIEWER_PROMPT);
+    const v2Experts = afterDyn.filter((a: any) => a.systemPrompt === INLINE_DB_PROMPT_V2);
+    expect(v2Experts).toHaveLength(1);
+    expect(v2Experts[0].id).not.toBe(dbExpert.id);
+    expect(v2Experts[0].id).toMatch(/^dyn-task-[0-9a-f]{12}$/);
+    // 同名 + 同提示词的复用专家没有新建重复行（名称仍只有一条系统提示词为 INLINE_DB_PROMPT 的专家）
+    expect(afterDyn.filter((a: any) => a.systemPrompt === INLINE_DB_PROMPT)).toHaveLength(1);
+
+    // 步骤负责人：第 1 步为新定义专家（后缀新建），第 2 步复用已有专家，第 3 步为总控；reviewer 仍是原 reviewer
+    expect(second.steps[0].agentId).toBe(v2Experts[0].id);
+    expect(second.steps[1].agentId).toBe(dbExpert.id);
+    expect(second.steps[2].agentId).toBe('builtin-assistant');
+
+    // 已有 reviewer 被复用：仍是同一 id / 同一提示词，且没有新增 reviewer 行
+    expect(afterDyn.filter((a: any) => a.systemPrompt === INLINE_REVIEWER_PROMPT).map((a: any) => a.id)).toEqual([reviewer.id]);
+
+    // 确认动态专家确实落在同一个任务归属下，随后删除任务级联清理全部任务级动态专家
+    const stored = store.listAgentRows().filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId);
+    expect(stored.map((a) => a.id).sort()).toEqual(afterDyn.map((a: any) => a.id).sort());
+    const del = await api('DELETE', `/sessions/${taskId}`);
+    expect(del.status).toBe(200);
+    const remaining = store.listAgentRows().filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId);
+    expect(remaining).toHaveLength(0);
+    const agentsAfter = (await api('GET', '/agents?includeDynamic=1')).data.agents;
+    expect(agentsAfter.some((a: any) => a.origin === 'dynamic' && a.sourceTaskId === taskId)).toBe(false);
+  } finally {
+    reusePlanPhase = null;
   }
 });

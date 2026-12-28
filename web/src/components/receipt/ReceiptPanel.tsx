@@ -344,7 +344,7 @@ export function ReceiptPanel({ taskId, phase }: ReceiptPanelProps) {
                   spellCheck={false}
                   value={settingsCommands}
                   onChange={(e) => setSettingsCommands(e.target.value)}
-                  placeholder={'留空 = 自动探测 package.json 的 typecheck / type-check / build / test 脚本\n例如：npm run test -- --runInBand'}
+                  placeholder={'留空 = 自动探测 package.json 的 typecheck / type-check / build / test 脚本\n例如：npm run test -- --maxWorkers=50%'}
                 />
               </div>
               <div className="receipt-setting-row">

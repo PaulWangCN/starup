@@ -361,7 +361,7 @@ describe('交付回执纯函数', () => {
       { command: 'npm run typecheck', label: 'npm run typecheck' },
       { command: 'npm run type-check', label: 'npm run type-check' },
       { command: 'npm run build', label: 'npm run build' },
-      { command: 'npm run test -- --runInBand', label: 'npm run test' },
+      { command: 'npm run test -- --maxWorkers=50%', label: 'npm run test' },
     ]);
 
     const dir2 = path.join(tmpBase, 'detect-scripts-2');

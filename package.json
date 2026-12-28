@@ -22,7 +22,7 @@
     "web:start": "node dist/web/cli.js",
     "verify": "node dist/cli/starup.js verify",
     "bench:web": "node scripts/bench-web.cjs",
-    "test": "jest",
+    "test": "node scripts/run-tests.cjs",
     "desktop:dev": "npm run build && npm run build:desktop && npm run web:build && electron .",
     "pack": "npm run build && npm run build:desktop && npm run web:build && electron-builder --dir --config electron-builder.yml",
     "dist": "npm run build && npm run build:desktop && npm run web:build && electron-builder --config electron-builder.yml",

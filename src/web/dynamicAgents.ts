@@ -36,6 +36,13 @@ export interface ParsedTaskSubagents {
   errors: string[];
 }
 
+export interface ParseTaskSubagentsOptions {
+  /** 当前任务 id：用于按 key 匹配已有任务级动态专家与 reviewer。 */
+  taskId?: string;
+  /** 本任务已有动态专家（listDynamicAgentsForSource 的结果）。 */
+  existing?: Agent[];
+}
+
 export interface MaterializeDynamicAgentInput {
   scope: 'task' | 'session';
   /** 归属 id：任务 id，或会话 id（scope='session' 时）。 */
@@ -82,18 +89,85 @@ export function dynamicAgentId(scope: 'task' | 'session', sourceId: string, key:
   return `dyn-${scope}-${hashOf(scope, sourceId, key)}`;
 }
 
+function isTaskDynamicRow(agent: Agent, taskId: string): boolean {
+  return agent.origin === 'dynamic' && agent.sourceTaskId === taskId;
+}
+
+function isReviewerLikely(agent: Agent, taskId?: string): boolean {
+  if (taskId && !isTaskDynamicRow(agent, taskId)) return false;
+  const role = normalizeAgentKey(agent.roleKey);
+  if (role === REVIEWER_KEY || role.startsWith(`${REVIEWER_KEY}-`)) return true;
+  return !!taskId && agent.id === dynamicAgentId('task', taskId, REVIEWER_KEY);
+}
+
+/** 某个任务里承担 reviewer 角色的动态专家（可能带确定性后缀）。 */
+export function isTaskReviewerDynamicAgent(agent: Agent | null | undefined, taskId: string): boolean {
+  return !!agent && isReviewerLikely(agent, taskId);
+}
+
+function existingPool(options: ParseTaskSubagentsOptions): Agent[] {
+  const existing = options.existing ?? [];
+  return options.taskId ? existing.filter((a) => isTaskDynamicRow(a, options.taskId!)) : existing;
+}
+
+function existingKeyMatches(agent: Agent, key: string, taskId?: string): boolean {
+  if (normalizeAgentKey(agent.roleKey) === key) return true;
+  return !!taskId && agent.id === dynamicAgentId('task', taskId, key);
+}
+
+function definitionFromExisting(agent: Agent, key: string): DynamicAgentDefinition {
+  return {
+    key,
+    name: clip(agent.name, DYNAMIC_ROLE_MAX_NAME) || key,
+    description: clip(agent.description, DYNAMIC_ROLE_MAX_DESCRIPTION),
+    systemPrompt: clip(agent.systemPrompt, DYNAMIC_ROLE_MAX_SYSTEM_PROMPT),
+    icon: agent.icon || undefined,
+    color: hexColor(agent.color) ?? undefined,
+  };
+}
+
 function parseDefinition(
   raw: unknown,
   fixedKey: string | null,
   errors: string[],
-  label: string
+  label: string,
+  options: ParseTaskSubagentsOptions & { isReviewer?: boolean } = {}
 ): DynamicAgentDefinition | null {
   if (!raw || typeof raw !== 'object') {
     errors.push(`${label} 必须是对象`);
     return null;
   }
   const obj = raw as Record<string, unknown>;
-  const key = fixedKey ?? normalizeAgentKey(obj.key);
+  const providedKey = normalizeAgentKey(obj.key);
+  const key = fixedKey ?? providedKey;
+  const rawPrompt = typeof obj.systemPrompt === 'string' ? obj.systemPrompt.trim() : '';
+  // 省略 systemPrompt：按 key / name 复用本任务已有专家（含已有 reviewer），不重复新建。
+  if (!rawPrompt) {
+    const pool = existingPool(options);
+    const rawName = clip(obj.name, DYNAMIC_ROLE_MAX_NAME);
+    let match: Agent | undefined;
+    if (key) match = pool.find((a) => existingKeyMatches(a, key, options.taskId));
+    if (!match && rawName) match = pool.find((a) => a.name === rawName);
+    if (!match && options.isReviewer) match = pool.find((a) => isReviewerLikely(a, options.taskId));
+    if (!match) {
+      if (!key) {
+        errors.push(`${label} 缺少合法的 key（小写字母/数字/-/_，1-40 字符）`);
+        return null;
+      }
+      errors.push(`${label}「${key}」缺少 systemPrompt（至少 ${DYNAMIC_ROLE_MIN_SYSTEM_PROMPT} 字符，写清专长、职责与输出要求）`);
+      return null;
+    }
+    const reuseKey =
+      key ||
+      normalizeAgentKey(match.roleKey) ||
+      normalizeAgentKey(match.name) ||
+      `reuse-${match.id.replace(/[^a-z0-9]/g, '').slice(-12)}`.slice(0, 40);
+    if (!fixedKey && isReservedAgentKey(reuseKey) && (providedKey === reuseKey || !providedKey)) {
+      errors.push(`${label} 的 key「${reuseKey}」是保留字；主控自己完成请直接使用 agentKey:"main"`);
+      return null;
+    }
+    return definitionFromExisting(match, reuseKey);
+  }
   if (!key) {
     errors.push(`${label} 缺少合法的 key（小写字母/数字/-/_，1-40 字符）`);
     return null;
@@ -102,7 +176,7 @@ function parseDefinition(
     errors.push(`${label} 的 key「${key}」是保留字；主控自己完成请直接使用 agentKey:"main"`);
     return null;
   }
-  const systemPrompt = clip(obj.systemPrompt, DYNAMIC_ROLE_MAX_SYSTEM_PROMPT);
+  const systemPrompt = clip(rawPrompt, DYNAMIC_ROLE_MAX_SYSTEM_PROMPT);
   if (systemPrompt.length < DYNAMIC_ROLE_MIN_SYSTEM_PROMPT) {
     errors.push(`${label}「${key}」缺少 systemPrompt（至少 ${DYNAMIC_ROLE_MIN_SYSTEM_PROMPT} 字符，写清专长、职责与输出要求）`);
     return null;
@@ -123,7 +197,11 @@ function parseDefinition(
  * 解析 submit_plan 里的内联专家定义。容错：非法条目写入 errors 并跳过，
  * 调用方决定是整单拒绝还是退回主控/给出提示；不会抛异常。
  */
-export function parseTaskSubagents(rawSubagents: unknown, rawReviewer: unknown): ParsedTaskSubagents {
+export function parseTaskSubagents(
+  rawSubagents: unknown,
+  rawReviewer: unknown,
+  options: ParseTaskSubagentsOptions = {}
+): ParsedTaskSubagents {
   const errors: string[] = [];
   const subagents: DynamicAgentDefinition[] = [];
   if (rawSubagents !== undefined && rawSubagents !== null) {
@@ -136,7 +214,7 @@ export function parseTaskSubagents(rawSubagents: unknown, rawReviewer: unknown):
           errors.push(`subagents 最多 ${MAX_TASK_SUBAGENTS} 个，多余的定义已忽略`);
           return;
         }
-        const def = parseDefinition(item, null, errors, `subagents[${index}]`);
+        const def = parseDefinition(item, null, errors, `subagents[${index}]`, options);
         if (!def) return;
         if (seen.has(def.key)) {
           errors.push(`subagents 的 key 重复：${def.key}（已忽略后者）`);
@@ -149,7 +227,14 @@ export function parseTaskSubagents(rawSubagents: unknown, rawReviewer: unknown):
   }
   let reviewer: DynamicAgentDefinition | null = null;
   if (rawReviewer !== undefined && rawReviewer !== null) {
-    reviewer = parseDefinition(rawReviewer, REVIEWER_KEY, errors, 'reviewer');
+    reviewer = parseDefinition(rawReviewer, REVIEWER_KEY, errors, 'reviewer', { ...options, isReviewer: true });
+  } else if (options.existing && options.existing.length > 0) {
+    // 重规划时省略 reviewer：复用本任务已有 reviewer，不强求重复定义。
+    const pool = existingPool(options).filter((a) => isReviewerLikely(a, options.taskId));
+    if (pool.length > 0) {
+      const picked = [...pool].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || (b.createdAt || 0) - (a.createdAt || 0))[0];
+      reviewer = definitionFromExisting(picked, REVIEWER_KEY);
+    }
   }
   return { subagents, reviewer, errors };
 }
@@ -174,7 +259,7 @@ export function materializeDynamicAgent(store: WebStore, input: MaterializeDynam
     skillIds: [],
     mcpServerIds: [],
     builtin: false,
-    roleKey: null,
+    roleKey: key,
     origin: 'dynamic',
     sourceTaskId,
     createdAt: existing?.createdAt ?? Date.now(),
@@ -222,7 +307,66 @@ export function isAgentAvailableForTask(
   return board.agentIds.includes(agentId);
 }
 
-/** 为任务物化 submit_plan 的内联专家，返回 key -> agentId 映射。 */
+/** 同名 + 同 systemPrompt 的已有任务动态专家：优先复用，避免重提计划产生重复行。 */
+function findReusableTaskAgent(store: WebStore, taskId: string, def: DynamicAgentDefinition): Agent | null {
+  const rows = listDynamicAgentsForSource(store, taskId)
+    .filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId)
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  return rows.find((a) => a.name === def.name && a.systemPrompt === def.systemPrompt) ?? null;
+}
+
+function findReusableTaskReviewer(store: WebStore, taskId: string, def: DynamicAgentDefinition): Agent | null {
+  const rows = listDynamicAgentsForSource(store, taskId)
+    .filter((a) => isReviewerLikely(a, taskId))
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  // reviewer 只有一位：同提示词即复用，避免重规划改名产生重复 reviewer。
+  return rows.find((a) => a.systemPrompt === def.systemPrompt) ?? null;
+}
+
+/**
+ * 为任务专家挑一个空闲/可复用的确定性 key：
+ * 基础 key 空闲则直接用；已被不同定义占用时追加确定性后缀（不覆盖旧专家）。
+ */
+function resolveTaskExpertKey(store: WebStore, taskId: string, baseKey: string, def: DynamicAgentDefinition): string {
+  const base = normalizeAgentKey(baseKey) || 'expert';
+  const hash = hashOf(def.name, def.systemPrompt).slice(0, 6);
+  let key = base;
+  for (let attempt = 1; ; attempt += 1) {
+    const row = store.getAgentRow(dynamicAgentId('task', taskId, key));
+    if (!row) return key;
+    if (row.origin === 'dynamic' && row.sourceTaskId === taskId && row.name === def.name && row.systemPrompt === def.systemPrompt) {
+      return key;
+    }
+    const suffix = attempt === 1 ? `-${hash}` : `-${hash}-${attempt}`;
+    key = `${base.slice(0, Math.max(1, 40 - suffix.length))}${suffix}`;
+  }
+}
+
+/** 解析 submit_plan 内联专家最终落到的任务动态专家 id（不写库，供分工校验使用）。 */
+export function resolveTaskSubagentAgentId(store: WebStore, taskId: string, def: DynamicAgentDefinition): string {
+  const reusable = findReusableTaskAgent(store, taskId, def);
+  if (reusable) return reusable.id;
+  const key = resolveTaskExpertKey(store, taskId, def.key, def);
+  return dynamicAgentId('task', taskId, key);
+}
+
+/** 解析 reviewer 最终落到的任务动态专家 id（不写库，供分工校验使用）。 */
+export function resolveTaskReviewerAgentId(store: WebStore, taskId: string, def: DynamicAgentDefinition): string {
+  const reusable = findReusableTaskReviewer(store, taskId, def);
+  if (reusable) return reusable.id;
+  const key = resolveTaskExpertKey(store, taskId, REVIEWER_KEY, def);
+  return dynamicAgentId('task', taskId, key);
+}
+
+/** 当前任务承担 reviewer 角色的动态专家（优先最新的复用/新建结果）。 */
+export function getTaskReviewerDynamicAgent(store: WebStore, taskId: string): Agent | null {
+  const rows = listDynamicAgentsForSource(store, taskId).filter((a) => isReviewerLikely(a, taskId));
+  if (rows.length === 0) return null;
+  rows.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0) || (b.createdAt || 0) - (a.createdAt || 0));
+  return rows[0];
+}
+
+/** 为任务物化 submit_plan 的内联专家，返回 key -> agentId 映射（复用已有专家，不重复建行）。 */
 export function materializeTaskSubagents(
   store: WebStore,
   taskId: string,
@@ -230,10 +374,16 @@ export function materializeTaskSubagents(
 ): Map<string, string> {
   const map = new Map<string, string>();
   for (const def of defs) {
+    const reusable = findReusableTaskAgent(store, taskId, def);
+    if (reusable) {
+      map.set(def.key, reusable.id);
+      continue;
+    }
+    const key = resolveTaskExpertKey(store, taskId, def.key, def);
     const agent = materializeDynamicAgent(store, {
       scope: 'task',
       sourceId: taskId,
-      key: def.key,
+      key,
       name: def.name,
       description: def.description,
       systemPrompt: def.systemPrompt,
@@ -245,12 +395,15 @@ export function materializeTaskSubagents(
   return map;
 }
 
-/** 为任务物化评审专家；返回 agentId。 */
+/** 为任务物化评审专家；返回 agentId（已有同名同提示词 reviewer 则复用）。 */
 export function materializeTaskReviewer(store: WebStore, taskId: string, def: DynamicAgentDefinition): string {
+  const reusable = findReusableTaskReviewer(store, taskId, def);
+  if (reusable) return reusable.id;
+  const key = resolveTaskExpertKey(store, taskId, REVIEWER_KEY, def);
   return materializeDynamicAgent(store, {
     scope: 'task',
     sourceId: taskId,
-    key: REVIEWER_KEY,
+    key,
     name: def.name || '评审专家',
     description: def.description,
     systemPrompt: def.systemPrompt,

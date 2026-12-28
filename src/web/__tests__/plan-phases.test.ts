@@ -10,6 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { WebStore } from '../store';
 import { buildPlanPhases } from '../planPhases';
+import { buildReviewCriteria } from '../reviewCriteria';
 import { WorkflowOrchestrator, type WorkflowRunnerLike } from '../orchestrator';
 import type { WorkflowHookContext, WorkflowHooks, WorkflowRunInfo, WorkflowTurnResult } from '../runner';
 import type { PlanRevisionStep, PlanStep, SessionRow, TaskEvent, TaskPlan, TaskRun } from '../types';
@@ -728,6 +729,15 @@ function oneStepPlan(summary: string, extra: Partial<{ title: string }> = {}): a
   };
 }
 
+/** 当前计划每条验收标准的逐条结果（测试夹具）：默认全部通过；failed=true 时全部未通过并附未达标证据。 */
+function reviewGrades(store: WebStore, taskId: string, failed = false, evidence?: string) {
+  return buildReviewCriteria(store.listPlanSteps(taskId)).map((c) => ({
+    criteriaId: c.criteriaId,
+    passed: !failed,
+    evidence: evidence ?? (failed ? `未满足该条款：${c.text}` : `已核对 ${c.criteriaId} 对应产物与命令输出`),
+  }));
+}
+
 function deferred<T = void>(): { promise: Promise<T>; resolve: (v: T) => void } {
   let resolve!: (v: T) => void;
   const promise = new Promise<T>((r) => (resolve = r));
@@ -783,7 +793,7 @@ test('编排器：自动返工归档完整快照且版本连续，重规划占�
     }
     const rIdx = reviewCalls++;
     const verdict = rIdx === 0 ? { passed: false, summary: '验收未通过：缺少校验说明', issues: ['缺少校验说明'] } : { passed: false, summary: '复核仍未通过：缺少边界用例', issues: ['缺少边界用例'] };
-    const res = runner.workflowHooks!.reportReview(call.ctx, verdict);
+    const res = runner.workflowHooks!.reportReview(call.ctx, { ...verdict, grades: reviewGrades(store, taskId, true) });
     expect(res.success).toBe(true);
     return { text: '已提交验收结论。' };
   });
@@ -911,7 +921,7 @@ test('编排器：规划提交连续失败 3 次暂停并携带最后原因；re
       fs.writeFileSync(path.join(call.session.cwd, 'result.txt'), 'ok', 'utf8');
       return { text: '已完成步骤并验证结果文件存在。' };
     }
-    const r = runner.workflowHooks!.reportReview(call.ctx, { passed: false, summary: '仍未通过', issues: ['缺少测试'] });
+    const r = runner.workflowHooks!.reportReview(call.ctx, { passed: false, summary: '仍未通过', issues: ['缺少测试'], grades: reviewGrades(store, taskId, true) });
     expect(r.success).toBe(true);
     return { text: '已提交验收结论。' };
   });
