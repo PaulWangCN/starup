@@ -25,7 +25,7 @@ function baseInput(overrides: Record<string, any> = {}) {
     approvalId: 'apr-1',
     actionKey: 'exec:git push',
     category: 'publish',
-    toolName: 'exec_command',
+    toolName: 'bash',
     title: '推送代码',
     sessionId: 'sess-1',
     taskId: 'task-1',
@@ -213,9 +213,9 @@ describe('审批作用域授权 — Store 持久化', () => {
       id: `agr-${Math.random().toString(36).slice(2)}`,
       scope: 'session',
       scopeId: 'sess-1',
-      actionKey: 'write:write_file',
+      actionKey: 'write:write',
       category: 'write',
-      toolName: 'write_file',
+      toolName: 'write',
       title: '写入文件',
       approvalId: 'apr-1',
       createdAt: now,
@@ -227,20 +227,20 @@ describe('审批作用域授权 — Store 持久化', () => {
     const taskGrant = store.insertApprovalGrant(mk({ scope: 'task', scopeId: 'task-1', createdAt: now - 2000 }));
     const sessGrant = store.insertApprovalGrant(mk({ createdAt: now - 1000 }));
     // 查找优先级：会话 > 任务 > 工作区
-    expect(store.findActiveApprovalGrant('write:write_file', { sessionId: 'sess-1', taskId: 'task-1', workspaceId: 'ws-1' }, now)?.id).toBe(sessGrant.id);
-    expect(store.findActiveApprovalGrant('write:write_file', { sessionId: 'sess-2', taskId: 'task-1', workspaceId: 'ws-1' }, now)?.id).toBe(taskGrant.id);
-    expect(store.findActiveApprovalGrant('write:write_file', { sessionId: 'sess-2', taskId: 'task-2', workspaceId: 'ws-1' }, now)?.id).toBe(wsGrant.id);
-    expect(store.findActiveApprovalGrant('write:write_file', { sessionId: 'sess-2', taskId: 'task-2', workspaceId: 'ws-2' }, now)).toBeNull();
+    expect(store.findActiveApprovalGrant('write:write', { sessionId: 'sess-1', taskId: 'task-1', workspaceId: 'ws-1' }, now)?.id).toBe(sessGrant.id);
+    expect(store.findActiveApprovalGrant('write:write', { sessionId: 'sess-2', taskId: 'task-1', workspaceId: 'ws-1' }, now)?.id).toBe(taskGrant.id);
+    expect(store.findActiveApprovalGrant('write:write', { sessionId: 'sess-2', taskId: 'task-2', workspaceId: 'ws-1' }, now)?.id).toBe(wsGrant.id);
+    expect(store.findActiveApprovalGrant('write:write', { sessionId: 'sess-2', taskId: 'task-2', workspaceId: 'ws-2' }, now)).toBeNull();
     // 其他动作键不匹配；过期不匹配
     expect(store.findActiveApprovalGrant('publish:git-push', { sessionId: 'sess-1', taskId: 'task-1', workspaceId: 'ws-1' }, now)).toBeNull();
-    expect(store.findActiveApprovalGrant('write:write_file', { sessionId: 'sess-1', taskId: 'task-1', workspaceId: 'ws-1' }, now + 60_000)).toBeNull();
+    expect(store.findActiveApprovalGrant('write:write', { sessionId: 'sess-1', taskId: 'task-1', workspaceId: 'ws-1' }, now + 60_000)).toBeNull();
 
     // 撤销：幂等、立即失效；不存在返回 null
     const revoked = store.revokeApprovalGrant(sessGrant.id, now + 10);
     expect(revoked?.revokedAt).toBe(now + 10);
     expect(store.revokeApprovalGrant(sessGrant.id, now + 20)?.revokedAt).toBe(now + 10);
     expect(store.revokeApprovalGrant('missing', now)).toBeNull();
-    expect(store.findActiveApprovalGrant('write:write_file', { sessionId: 'sess-1', taskId: 'task-1', workspaceId: 'ws-1' }, now + 20)?.id).toBe(taskGrant.id);
+    expect(store.findActiveApprovalGrant('write:write', { sessionId: 'sess-1', taskId: 'task-1', workspaceId: 'ws-1' }, now + 20)?.id).toBe(taskGrant.id);
 
     // 默认列表只有有效未撤销；all 模式返回全部
     expect(store.listApprovalGrants({}, now).map((g) => g.id).sort()).toEqual([taskGrant.id, wsGrant.id].sort());
@@ -303,8 +303,8 @@ describe('审批作用域授权 — Runner 集成与 API', () => {
   function callWrite(row: SessionRow, relPath: string, content = 'grant test'): Promise<{ success: boolean; result?: string; error?: string }> {
     return (runner as any).executeOneTool(
       row,
-      { id: `tc-${Date.now()}-${Math.random()}`, name: 'write_file', arguments: '' },
-      JSON.stringify({ path: relPath, content }),
+      { id: `tc-${Date.now()}-${Math.random()}`, name: 'write', arguments: '' },
+      JSON.stringify({ file_path: relPath, content }),
       toolset(),
       new AbortController().signal
     );
@@ -319,7 +319,7 @@ describe('审批作用域授权 — Runner 集成与 API', () => {
     const a = seedTask('task-grant-a');
     const first = callWrite(a, 'a1.txt');
     const ap = await pendingApproval();
-    expect(ap.actionKey).toBe('write:write_file');
+    expect(ap.actionKey).toBe('write:write');
     const decided = await runner.decideApproval(ap.id, { decision: 'approve_session', note: '这个任务里可以写' });
     expect(decided.status).toBe('approved');
     expect((await first).success).toBe(true);
@@ -338,7 +338,7 @@ describe('审批作用域授权 — Runner 集成与 API', () => {
     expect(audit).toBeTruthy();
     expect(audit!.status).toBe('done');
     expect(audit!.title).toContain('自动允许');
-    expect(audit!.payload).toMatchObject({ tool: 'write_file', grantId: grants[0].id, grantScope: 'session', actionKey: ap.actionKey });
+    expect(audit!.payload).toMatchObject({ tool: 'write', grantId: grants[0].id, grantScope: 'session', actionKey: ap.actionKey });
     // 自动允许的调用不会再产生 approval_requested
     expect(store.listTaskEvents(a.id).filter((e) => e.type === 'approval_requested')).toHaveLength(1);
 
@@ -412,7 +412,7 @@ describe('审批作用域授权 — Runner 集成与 API', () => {
     const other = seedTask('task-ws-other', 'ws-other');
     const otherCall = callWrite(other, 'wo1.txt');
     const otherAp = await pendingApproval();
-    expect(otherAp.actionKey).toBe('write:write_file');
+    expect(otherAp.actionKey).toBe('write:write');
     await runner.decideApproval(otherAp.id, { decision: 'deny' });
     expect((await otherCall).success).toBe(false);
     expect(fs.existsSync(path.join(cwd, 'wo1.txt'))).toBe(false);

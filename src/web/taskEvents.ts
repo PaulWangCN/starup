@@ -1,5 +1,6 @@
 import { v4 as uuid } from 'uuid';
 import { Store } from './store';
+import { canonicalToolName, normalizeToolArgs } from './tools';
 import {
   SessionRow,
   TaskArtifact,
@@ -47,10 +48,13 @@ export function phaseForStageKind(kind: string | undefined): TaskEventPhase {
 
 /** 工具事件分类，供 runner 记录与旧记录投影共用。 */
 export function toolEventType(toolName: string): { type: TaskEventType; phase: TaskEventPhase } {
-  if (toolName === 'write_file' || toolName === 'edit_file' || toolName === 'apply_patch') {
+  // 统一按 canonical 名判断：旧名 write_file/edit_file/apply_patch → file_changed、exec_command → command_run
+  // 经 canonicalToolName 归一后同样命中。
+  const name = canonicalToolName(toolName);
+  if (name === 'write' || name === 'edit' || name === 'apply_patch') {
     return { type: 'file_changed', phase: 'execute' };
   }
-  if (toolName === 'exec_command') return { type: 'command_run', phase: 'execute' };
+  if (name === 'bash') return { type: 'command_run', phase: 'execute' };
   return { type: 'tool_call', phase: 'execute' };
 }
 
@@ -185,11 +189,13 @@ export class TaskEventLog {
           });
         }
         (m.toolCalls ?? []).forEach((call, i) => {
-          const args = parseArgs(call.arguments);
-          const cmd = call.name === 'exec_command' ? String((args as any)?.command ?? '') : '';
+          // 旧记录投影：历史工具调用可能记录旧名（exec_command 等）与旧参数键，先归一到 canonical 名与参数再分类、提取命令。
+          const canonicalName = canonicalToolName(call.name);
+          const args = normalizeToolArgs(canonicalName, parseArgs(call.arguments));
+          const cmd = canonicalName === 'bash' ? String((args as any)?.command ?? '') : '';
           const cls = isTestCommand(cmd)
             ? ({ type: 'test_result', phase: 'verify' } as const)
-            : toolEventType(call.name);
+            : toolEventType(canonicalName);
           push(m.createdAt + i, {
             ...cls,
             actorKind: 'agent',

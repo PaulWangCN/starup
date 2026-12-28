@@ -262,8 +262,8 @@ describe('2.6 夜航无人值守权限守卫 — runner 集成', () => {
   function callWrite(row: SessionRow, relPath: string, content = 'guard test') {
     return (runner as any).executeOneTool(
       row,
-      { id: `tc-${Date.now()}-${Math.random()}`, name: 'write_file', arguments: '' },
-      JSON.stringify({ path: relPath, content }),
+      { id: `tc-${Date.now()}-${Math.random()}`, name: 'write', arguments: '' },
+      JSON.stringify({ file_path: relPath, content }),
       toolset(),
       new AbortController().signal
     ) as Promise<{ success: boolean; result?: string; error?: string }>;
@@ -322,7 +322,7 @@ describe('2.6 夜航无人值守权限守卫 — runner 集成', () => {
     expect(guardEvent!.status).toBe('failed');
     expect(guardEvent!.actorName).toBe('夜航守卫');
     expect(guardEvent!.title).toContain('夜航守卫拒绝');
-    expect(guardEvent!.payload).toMatchObject({ tool: 'write_file', guardEffect: 'deny', guardSource: 'global' });
+    expect(guardEvent!.payload).toMatchObject({ tool: 'write', guardEffect: 'deny', guardSource: 'global' });
     expect(events.some((e) => e.type === 'approval_requested')).toBe(false);
   });
 
@@ -344,9 +344,9 @@ describe('2.6 夜航无人值守权限守卫 — runner 集成', () => {
     expect(audit!.status).toBe('done');
     expect(audit!.actorName).toBe('夜航守卫');
     expect(audit!.title).toContain('夜航守卫放行');
-    expect(audit!.payload).toMatchObject({ tool: 'write_file', guardEffect: 'allow', guardSource: 'global', nightJobId: `nj-${task.id}` });
+    expect(audit!.payload).toMatchObject({ tool: 'write', guardEffect: 'allow', guardSource: 'global', nightJobId: `nj-${task.id}` });
     // 审计事件先于真实执行写入
-    const toolEvent = events.find((e) => e.payload?.tool === 'write_file' && e.payload?.byNightGuard !== true);
+    const toolEvent = events.find((e) => e.payload?.tool === 'write' && e.payload?.byNightGuard !== true);
     expect(toolEvent).toBeTruthy();
     expect(toolEvent!.status).toBe('done');
     expect(audit!.seq).toBeLessThan(toolEvent!.seq);
@@ -497,8 +497,8 @@ describe('2.6 夜航无人值守权限守卫 — 设置 API 与启动清理', ()
       sessionId: 'task-stale',
       runId: null,
       agentName: '总控助手',
-      toolName: 'write_file',
-      actionKey: 'write:write_file',
+      toolName: 'write',
+      actionKey: 'write:write',
       category: 'write',
       title: '修改文件：stale.txt',
       detail: '',

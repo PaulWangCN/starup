@@ -15,9 +15,13 @@ import { DELEGATE_READONLY_TOOL_NAMES, DELEGATE_TASK_TOOL_DEF, isBuiltinToolName
 
 jest.setTimeout(90000);
 
-const WHITELIST = ['read_file', 'list_dir', 'grep_search', 'code_search', 'code_references', 'code_context', 'code_diagnostics', 'code_impact', 'load_skill', 'memory_search', 'fetch_url', 'web_search', 'web_fetch'];
+// 只读白名单（canonical 名）；旧名 read_file/grep_search 经 canonicalToolName 归一后同样命中
+const WHITELIST = ['read', 'glob', 'grep', 'list_dir', 'code_search', 'code_references', 'code_context', 'code_diagnostics', 'code_impact', 'load_skill', 'memory_search', 'fetch_url', 'web_search', 'web_fetch'];
 const NEVER_FOR_CHILD = [
   'delegate_task',
+  'write',
+  'edit',
+  'bash',
   'write_file',
   'edit_file',
   'exec_command',
@@ -399,7 +403,9 @@ test('delegate_task：只读子代理独立运行、模型选择、白名单工�
   // 子代理“幻觉”调用写入工具被策略层硬拒绝；文件没有落盘
   expect(childForbiddenRejections.length).toBe(2);
   expect(childForbiddenRejections[0]).toContain('只读子代理只能调用只读检索工具');
-  expect(childForbiddenRejections[0]).toContain('write_file');
+  // 旧名 write_file 经 canonical 归一后仍被识别并拒绝，文案使用 canonical 名 write
+  expect(childForbiddenRejections[0]).toContain('禁止调用 write');
+  expect(childForbiddenRejections[0]).not.toContain('write_file');
   expect(childForbiddenRejections[1]).toContain('DELEGATION_README_OK');
   expect(fs.existsSync(path.join(wsDir, 'HACKED_BY_CHILD.md'))).toBe(false);
 
@@ -409,7 +415,12 @@ test('delegate_task：只读子代理独立运行、模型选择、白名单工�
   for (const p of childCalls) {
     expect(p.model).toBe('mock-sub');
     const names = toolNames(p);
-    expect(names).toEqual(expect.arrayContaining(['read_file', 'list_dir', 'grep_search', 'memory_search']));
+    // 只读子代理拿到 canonical 工具定义；list_dir 仅保留为过渡兼容名不再暴露给模型
+    expect(names).toEqual(expect.arrayContaining(['read', 'glob', 'grep', 'memory_search']));
+    expect(names).not.toContain('list_dir');
+    for (const legacy of ['read_file', 'write_file', 'edit_file', 'grep_search', 'exec_command']) {
+      expect(names).not.toContain(legacy);
+    }
     for (const n of names) expect(WHITELIST).toContain(n);
     for (const f of NEVER_FOR_CHILD) expect(names).not.toContain(f);
   }

@@ -429,7 +429,7 @@ describe('审批记录携带 Agent 本轮执行说明（全链路）', () => {
     try {
       const rationaleText = '先把结果写入 note.txt，方便你直接查看交付内容。';
       queue = [
-        explainThenToolReply('call_write', 'write_file', { path: 'note.txt', content: 'hello' }, { content: rationaleText }),
+        explainThenToolReply('call_write', 'write', { file_path: 'note.txt', content: 'hello' }, { content: rationaleText }),
         textReply('已完成写入。'),
       ];
       const res = await api(srv, 'POST', `/api/sessions/${sessionId}/messages`, { content: '请把结果写入 note.txt' });
@@ -437,7 +437,7 @@ describe('审批记录携带 Agent 本轮执行说明（全链路）', () => {
       const runId = res.data.runId as string;
 
       const pending = await waitFor('审批进入待处理', () =>
-        srv.store.listApprovals({ status: 'pending', sessionId }).find((a) => a.toolName === 'write_file')
+        srv.store.listApprovals({ status: 'pending', sessionId }).find((a) => a.toolName === 'write')
       );
       expect(pending.rationale).toBe(rationaleText);
 
@@ -475,7 +475,7 @@ describe('审批记录携带 Agent 本轮执行说明（全链路）', () => {
     try {
       const reasoningText = '用户需要交付结果落盘，写入 note.txt 是最直接的记录方式，之后我会汇报结果。';
       queue = [
-        explainThenToolReply('call_write', 'write_file', { path: 'note.txt', content: 'hello' }, { reasoning: reasoningText }),
+        explainThenToolReply('call_write', 'write', { file_path: 'note.txt', content: 'hello' }, { reasoning: reasoningText }),
         textReply('已完成写入。'),
       ];
       const res = await api(srv, 'POST', `/api/sessions/${sessionId}/messages`, { content: '请把结果写入 note.txt' });
@@ -483,7 +483,7 @@ describe('审批记录携带 Agent 本轮执行说明（全链路）', () => {
       const runId = res.data.runId as string;
 
       const pending = await waitFor('审批进入待处理', () =>
-        srv.store.listApprovals({ status: 'pending', sessionId }).find((a) => a.toolName === 'write_file')
+        srv.store.listApprovals({ status: 'pending', sessionId }).find((a) => a.toolName === 'write')
       );
       expect(pending.rationale).toBe(reasoningText);
 

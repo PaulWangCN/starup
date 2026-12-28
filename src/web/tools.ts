@@ -1057,7 +1057,7 @@ export const DELEGATE_TASK_TOOL_DEF: FunctionToolDef = {
   function: {
     name: 'delegate_task',
     description:
-      '把一个自包含的只读调研/代码定位/资料核对任务委派给独立的只读子代理，并同步等待其文字结论。约定优先：不需要用户预先创建 Agent——你可以用 systemPrompt 为这次委派现场定义一位临时专家的职责、关注点与输出要求（例如「资深安全审计员，只检查鉴权边界」）。子代理拥有独立上下文，只能调用 read/glob/grep/list_dir/code_search/code_references/code_context/code_diagnostics/code_impact/load_skill/memory_search/fetch_url/web_search/web_fetch，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查或独立专家视角的只读工作；简单一两个文件就能看完的请自己读。',
+      '把一个自包含的只读调研/代码定位/资料核对任务委派给独立的只读子代理，并同步等待其文字结论。约定优先：不需要用户预先创建 Agent——你可以用 systemPrompt 为这次委派现场定义一位临时专家的职责、关注点与输出要求（例如「资深安全审计员，只检查鉴权边界」）。子代理拥有独立上下文，只能调用 read/glob/grep/code_search/code_references/code_context/code_diagnostics/code_impact/load_skill/memory_search/fetch_url/web_search/web_fetch，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查或独立专家视角的只读工作；简单一两个文件就能看完的请自己读。',
     parameters: {
       type: 'object',
       properties: {
