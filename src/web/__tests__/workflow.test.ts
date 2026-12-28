@@ -147,7 +147,7 @@ function decide(payload: any): string {
   }
   if (tools.includes('report_review')) {
     if (lastRole === 'tool') return textResponse('验收结论已提交。');
-    return toolResponse('report_review', { passed: true, summary: '已核对文件写入结果，验收通过。', issues: [] });
+    return toolResponse('report_review', { passed: true, summary: '已核对文件写入结果，验收通过。', grades: [{ criteriaId: 'step-1-c1', passed: true, evidence: '已核对产物文件存在且内容为 done' }], issues: [] });
   }
   if (lastRole === 'tool') return textResponse('步骤完成：已创建 WORKFLOW_DONE.md，并确认内容为 done。');
   return toolResponse('write_file', { path: inlineTeamScenario ? 'INLINE_TEAM_DONE.md' : 'WORKFLOW_DONE.md', content: 'done\n' });

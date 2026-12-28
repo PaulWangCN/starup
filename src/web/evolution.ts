@@ -12,6 +12,7 @@
 import { randomUUID } from 'crypto';
 import type { StoredUsage, WebStore } from './store';
 import { BadRequestError, NotFoundError } from './types';
+import { stripReviewGradesBlock } from './reviewCriteria';
 import type {
   EvolutionEvaluation,
   EvolutionEvent,
@@ -463,7 +464,7 @@ function buildTaskSample(store: WebStore, row: SessionRow): EvolutionTaskSample 
     .map((e) => ({ text: [e.detail, e.title].filter(Boolean).join(' ').trim(), at: finite(e.startedAt) }));
   if (reviewFailureTexts.length === 0) {
     for (const a of artifacts) {
-      if (a.type === 'review' && /未通过/.test(a.title)) reviewFailureTexts.push({ text: `${a.title} ${a.content}`, at: finite(a.createdAt) });
+      if (a.type === 'review' && /未通过/.test(a.title)) reviewFailureTexts.push({ text: `${a.title} ${stripReviewGradesBlock(a.content)}`, at: finite(a.createdAt) });
     }
   }
   const commentTexts = comments.map((c) => ({ text: [c.body, c.filePath].filter(Boolean).join(' ').trim(), at: finite(c.createdAt) }));
