@@ -84,7 +84,7 @@ python scripts/process.py --input "test data"
 
 ### "Turbo" 模式
 
-对于没有副作用的只读操作（如 read_file, grep_search），可以在工作流中配置自动运行，无需用户逐次确认。在 SKILL.md 对应的步骤前添加标注（具体语法视工具链而定，例如 // turbo）。
+对于没有副作用的只读操作（如 read、grep），可以在工作流中配置自动运行，无需用户逐次确认。在 SKILL.md 对应的步骤前添加标注（具体语法视工具链而定，例如 // turbo）。
 
 ## 6.6.3 调试工具与方法
 

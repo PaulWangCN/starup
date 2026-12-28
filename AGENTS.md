@@ -86,7 +86,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
   → 429（且尚未输出内容、非“账户额度/计费”类永久错误）：noteRateLimit 记录冷却并把该供应商并发额度 −1（不低于 1）→ 下一轮 acquireRateLimitSlot 在冷却窗口内睡眠（可被停止信号中止）→ onRateLimitWait 回调让 Runner 写 run_waits(open)、设置 run.rateLimit、广播事件并记任务事件 → 冷却结束恢复调用后 onRateLimitResumed 收口等待行与状态 → 从同一轮重试（此时尚未向界面输出任何内容）
        主对话/主任务调用不设累计等待上限，只受单次冷却上限（默认 5 分钟；Retry-After 可突破冷却上限，但封顶 1 小时）与用户停止约束；后台辅助调用可传 rateLimitMaxWaitMs（自动压缩传 60s），超限则放弃该次辅助调用。停机时仍在等待的运行由 recoverRateLimitedSessions 在重启后续跑
   → for each tool_call:
-        RunGuard.inspect(工具名 + 规范化参数)        ← 第 3 次拦截并回提示，第 5 次熔断本轮
+        RunGuard.inspect(canonical 工具名 + 规范化参数)        ← 第 3 次拦截并回提示，第 5 次熔断本轮
         hooks pre_tool_use（真实分派前；blocked 则返回错误并写审计/tool_call 事件，不执行工具）
         executeOneTool → executeBuiltinTool / MCP 工具 / 子代理
         tools.ts：read/write/edit/glob/grep 限制在会话 cwd 内（防符号链接逃逸；旧名经 canonicalToolName 归一，list_dir 仅过渡兼容）
@@ -120,6 +120,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 
 - **旧名过渡兼容**（`LEGACY_TOOL_NAME_ALIASES` / `canonicalToolName`）：`read_file→read`、`write_file→write`、`edit_file→edit`、`grep_search→grep`、`exec_command→bash`；`list_dir` 不再出现在工具定义、系统提示与推荐用法中，仅作为过渡兼容名保留分派。内部工具定义、权限分类（`policy.ts`）、只读子代理白名单（`DELEGATE_READONLY_TOOL_NAMES` 使用规范名 `read` / `glob` / `grep`，`list_dir` 仅兼容）、事件提取（`taskEvents.ts`）与审批展示统一使用规范名或经 `canonicalToolName` 归一后再判断，避免新名在权限、白名单、事件或审批中漏判。
 - **旧参数键过渡兼容**（`normalizeToolArgs`）：`path→file_path`（read/write/edit）、`old_text/new_text→old_string/new_string`（edit）、`glob→include`（grep，`ignore_case` 语义保留）、`timeout_ms→timeoutMs`（bash）。对外 schema 与描述以规范参数为准，旧键映射后删除。
+- **运行器（`runner.ts`）**：`executeOneTool` 保留模型原始工具名 `rawName` 仅用于 MCP 查找与 Hook matcher（旧 Hook 清单里的 `write_file` / `exec_command` / `read_file` 等 matcher 继续命中；Hook 的 `toolInput` 为归一后的 canonical 参数，既有 Hook 脚本读取 `toolInput` 时需按 canonical 键如 `file_path` / `old_string` / `include` / `timeoutMs`），随即归一为 canonical 名并用 `normalizeToolArgs` 归一参数；`isBuiltinToolName`、`assessToolCall`、`executeBuiltinTool`、审批、任务事件、重复调用守卫（RunGuard 指纹按 canonical 名）与系统提示（主提示词与只读子代理提示词只推荐 `read` / `glob` / `grep` / `write` / `edit` / `bash` 与 `timeoutMs` / `description` / `workdir`，不再推荐 `list_dir`）全部使用 canonical 名与 canonical 参数。`bash` 事件提取（`command_run` / `test_result`）、`payload.command` 均按 canonical 名 `bash` 判断（旧名 `exec_command` 归一后同样进入），标题在提供 `args.description` 时优先展示 description。
 - **兼容期限与移除计划**：旧工具名与旧参数键在 v26.13 系列内过渡保留；**v26.13 系列结束后的下一个版本移除**旧名定义与旧参数映射，届时只接受规范名与规范参数。
 - **`fetch_url` 兼容入口**：保留可用但标记 deprecated（已弃用），新调用优先 `web_fetch`；`web_search` / `web_fetch` 行为不变，`fetch_url` 仍与 `web_fetch` 共用受控抓取与网络策略。
 - **不在对齐范围**：`code_search` / `code_references` / `code_context` / `code_diagnostics` / `code_impact`、`memory_search` / `memory_save`、`load_skill`、`ask_user`、`delegate_task`、`capture_browser_evidence`、`submit_plan` / `report_review` / `save_artifact` 的名称与语义保持不变；不引入 `apply_patch` / `update_plan` / `todo_write` / `view_image` 等工具，也不声明 `run_in_background`。

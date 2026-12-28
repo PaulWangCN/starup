@@ -1917,7 +1917,7 @@ export class CodeIndexService {
       }
       const remaining = end - actualEnd;
       const fence = '```';
-      const codeBlock = `${fence}${file.language}\n${srcLines.join('\n')}\n${fence}\n${remaining > 0 ? `… 该符号还有 ${remaining} 行未展开（定义到 L${sym.endLine}），可结合 read_file 读取 L${actualEnd + 2}–L${sym.endLine}。\n` : ''}`;
+      const codeBlock = `${fence}${file.language}\n${srcLines.join('\n')}\n${fence}\n${remaining > 0 ? `… 该符号还有 ${remaining} 行未展开（定义到 L${sym.endLine}），可结合 read 读取 L${actualEnd + 2}–L${sym.endLine}。\n` : ''}`;
       if (!push(codeBlock)) {
         // 预算用尽也继续在末尾补提示（由最终截断处理）。
       }
