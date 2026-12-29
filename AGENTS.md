@@ -41,9 +41,9 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 | `src/web/evalWatch.ts` | 持续回归 v1：`EvalWatchService` 管理定时回归计划（间隔 / 5 字段 Cron，本机时区）与回归告警；默认 5 秒轮询到期计划、以 `trigger:'gate'` 调 `EvalService.startRun`、`finalize` 按结论维护告警（blocked → `regression`，失败 → `run_failed`，后续完成自动恢复）；连续 5 次运行失败自动暂停。表 `eval_schedules` / `eval_alerts`；路由 `/api/eval-schedules*`、`/api/eval-alerts*`；前端 `EvalsPage.tsx` 的告警与定时计划面板（`web/src/components/evals/Eval*Panel.tsx`、`EvalScheduleFormModal.tsx`、`evalWatchShared.ts`） |
 | `src/web/agentDocs.ts` / `promptAssembly.ts` | 工作区 `AGENTS.md` 发现与按需注入；系统提示拼装（静态前缀在前，动态块在后） |
 | `src/web/evolution.ts` | AI 自我迭代：偏好档案、证据驱动提案、版本快照与回滚、试用效果对比、事件轨迹。路由为 `/api/evolution/*`；前端 API 封装在 `web/src/evolutionApi.ts` |
-| `src/web/policy.ts` | 动作级自主权策略、工具分类 `assessToolCall`、只读委派白名单、夜航/无人值守 ask 守卫 |
+| `src/web/policy.ts` | 动作级自主权策略、工具分类 `assessToolCall`、只读委派白名单 |
 | `src/web/boards.ts` / `taskPhase.ts` / `taskEvents.ts` / `checkpoints.ts` / `inbox.ts` / `budget.ts` | 看板与阶段、对外阶段信号、任务事件流、步骤检查点与回滚、收件箱、预算 |
-| `src/web/scheduler.ts` / `cron.ts` / `nightShift.ts` | 定时任务与 Cron 校验；夜航排期、早报、无人值守策略 |
+| `src/web/scheduler.ts` / `cron.ts` | 定时任务与 Cron 校验（调度、错过只补一次、连续失败自动暂停） |
 | `src/web/providers.ts` / `providerCatalog.ts` | 模型配置 CRUD、连通性测试、厂商模型目录同步、全局默认 / 辅助模型解析；供应商预设 |
 | `src/web/context.ts` / `memory.ts` / `usage.ts` / `costReport.ts` | 上下文压缩（`resolveModelContext` 走模型目录解析窗口）、长期记忆、用量账本（自动计价 + `pricingSource`）、成本归因导出 |
 | `src/web/modelCatalog.ts` / `modelCatalogData.ts` / `scripts/build-model-catalog.cjs` | 内置模型目录（42 provider / 1746 模型快照，构建期从本机 DSH pi-ai 元数据与 dsh-cost-meter 价格生成，运行时零网络零依赖）：`resolveModelWindow`（上下文/最大输出，显式 > 目录 > 启发式）、`resolveModelPricing`（显式 > 目录峰谷/历史价 > 未定价，含 cacheRead/cacheWrite）；刷新厂商模型时合并目录并保留用户覆盖 |
@@ -54,7 +54,7 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 | `src/web/dynamicAgents.ts` | 约定式团队：`parseTaskSubagents`（主控内联 `subagents` / `reviewer` 的归一与校验；省略 `systemPrompt` 时按已有专家名称/key 复用、已有 reviewer 可复用）、`materializeTaskSubagents` / `materializeTaskReviewer`（任务级动态专家物化，同名+同提示词复用，key 冲突且定义不同用确定性后缀新建不覆盖）、`resolveTaskSubagentAgentId` / `resolveTaskReviewerAgentId`（不写库的 id 解析，供分工校验）、`materializeSessionDelegationAgent`（普通对话临时专家，会话级、同 label+提示词复用）、`materializeTaskDelegationAgent`（任务步骤/评审里的 `delegate_task` 临时专家，任务内按同提示词优先复用、不同提示词才新建）；表 `agents.origin='dynamic'` + `source_task_id`，id 前缀 `dyn-task-` / `dyn-session-`，任务/会话删除时级联清理 |
 | `src/web/selfIteration.ts` | 「源码进化」标签页的后端：源码仓库绑定、就绪检查、建议转任务（与 `evolution.ts` 是两套功能，页面里并存） |
 | `src/web/acceptanceReport.ts` / `browserEvidence.ts` | 验收单只读分享快照；无头 Chrome/Edge 截图与控制台证据 |
-| `src/web/chatMedia.ts` / `speech.ts` / `preflight.ts` / `metrics.ts` / `seed.ts` / `roles.ts` | 图片附件、语音转写、环境预检、产品度量、首次启动种子（只播种总控助手；`purgeLegacyBuiltinAgents` 以幂等埋点 `migration_2_9_purge_legacy_roles` 一次性把旧内置角色从 `agents` 表硬删除，并把看板、会话、计划步骤、任务运行、用量归因、记忆、定时/夜航中的引用改指总控）、内置角色模板（仅总控） |
+| `src/web/chatMedia.ts` / `speech.ts` / `preflight.ts` / `metrics.ts` / `seed.ts` / `roles.ts` | 图片附件、语音转写、环境预检、产品度量、首次启动种子（只播种总控助手；`purgeLegacyBuiltinAgents` 以幂等埋点 `migration_2_9_purge_legacy_roles` 一次性把旧内置角色从 `agents` 表硬删除，并把看板、会话、计划步骤、任务运行、用量归因、记忆、定时任务中的引用改指总控）、内置角色模板（仅总控） |
 | `src/web/webSearch.ts` | 联网搜索与网页抓取：`WebSearchService`（配置校验、Key 加密与掩码、连通测试）、自动回退链（Tavily/Brave/Exa、SearXNG → Bing RSS → DuckDuckGo → 维基百科）与熔断、`safeFetchUrl`（仅公网 http/https、每跳 DNS/重定向校验、防 DNS rebinding、响应大小/类型/超时限制、正文提取）、`web_search` / `web_fetch` 运行时；设置键 `web_search_config`；路由 `/api/web-search/config`、`/api/web-search/test`；前端 `WebSearchPanel.tsx`（设置页）；调研与安全边界见 `research/websearch-2026-12/README.md` |
 | `src/core/llm/LLMService.ts` + `requestPolicy.ts` + `reasoning.ts` | Web 与 CLI 共用的四协议流式模型调用；重试 / 超时策略；`reasoning.ts` 把思考强度（auto/off/low/medium/high）映射为 OpenAI 兼容 `reasoning_effort`、Anthropic 思考预算、Gemini `thinkingConfig`、Ollama `think`，不支持的模型回退为不带该参数的请求 |
 | `src/index.ts` / `src/cli/` / `src/core/` | 交互式 CLI（`npm run chat`）与核心库：会话、记忆、提示词、工具、KAIROS 等。控制台流程不经过这里的 Agent Team 编排 |
@@ -93,7 +93,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
         executeOneTool → executeBuiltinTool / MCP 工具 / 子代理
         tools.ts：read/write/edit/glob/grep 限制在会话 cwd 内（防符号链接逃逸；旧名经 canonicalToolName 归一，list_dir 仅过渡兼容）
         bash（兼容旧名 exec_command）→ workdir 限定在会话 cwd 内已存在子目录 → sandbox.runControlledExec → 写 exec_audit
-        需要审批 → policy.assessToolCall → approval_grants 持久授权（ask→auto，写审计）→ 夜航守卫 → 审批（ask_user 结构化提问）
+        需要审批 → policy.assessToolCall → approval_grants 持久授权（ask→auto，写审计）→ 审批（ask_user 结构化提问）
         hooks post_tool_use（追加检查反馈；失败只审计，不影响工具原结果）
         工具结果返回，进入下一轮
   → 无工具调用即结束；按设置触发记忆自动提炼
@@ -144,7 +144,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
   → 步骤检查点：checkpoints.ts 自动/手动快照与回滚（先备份，仅 Git 工作区）
 ```
 
-- **审批默认值**：交互式新任务风险驱动、默认直接推进（`plan_approval_default=auto`，可显式改为 `always`）；**无人值守（定时任务 / 夜航）默认不自动批准计划**，必须显式打开 `autoApprovePlan`。夜航守卫对需要审批的动作默认 `deny`。
+- **审批默认值**：交互式新任务风险驱动、默认直接推进（`plan_approval_default=auto`，可显式改为 `always`）；**无人值守（定时任务）默认不自动批准计划**，必须显式打开 `autoApprovePlan`。
 - **审批作用域授权**：`ApprovalDecision = approve_once | approve_session | approve_task | approve_workspace | deny`；后三种由 `resolveGrantForDecision` 生成 `approval_grants` 行（TTL 12h / 7d / 30d，绑定 `actionKey`、作用域与审批单），Runner 在 `assessToolCall` 后按 会话 > 任务 > 工作区 查有效授权，把 `ask` 降为 `auto` 并写 `autoAllowedByGrant` 审计事件；`hardDeny`、`effect='deny'`、只读隔离不受影响。只有 outcome === 'ask' 的工具才可能被授权；普通对话不能用 `approve_task`。API：`GET /api/approval-grants?all=1`、`DELETE /api/approval-grants/:id`。前端：收件箱/任务页审批按钮（一次性 / 本会话 / 本任务 / 本工作区 / 拒绝）；设置页「已记住的授权」列表 + 撤销。
 - **Hooks v1**：清单固定为 `<workspace>/.starup/hooks.json`（version 1，最多 64 条，≤256KB）；事件 `pre_tool_use` / `post_tool_use` / `session_start` / `session_end`，默认不运行。SQLite `hook_trust` 存 `enabled + manifest_hash`，只有显式启用且当前清单原始字节 hash 一致才执行；清单任意变化即 stale，需重新确认（启用接口带 `expectedHash`，不匹配 409）。执行走 `sandbox.runControlledExec`（JSON 事件经 stdin，附 `STARUP_HOOK_*` env；超时默认 15s、钳制 1–60s）。`pre_tool_use` exit 0 允许（可带 `additionalContext`），exit 2 或 stdout `{"decision":"block","reason":"..."}` 阻止，其他非零/超时/未知输出 fail-open 并审计；`post_tool_use` 只能追加反馈（单 hook 4000、合计 8000 字符），不能回滚；`session_start` 动态块追加在静态提示后（≤12000 字符）；`session_end` 仅非委派主 run，在 `executeRun` 的 `finally` 尽力执行（总预算 15s）。hook 自身调用不递归触发 hook。审计表 `hook_audit`；API `GET /api/workspaces/:id/hooks?auditLimit=`、`PUT /api/workspaces/:id/hooks/trust`、`GET /api/workspaces/:id/hooks/audit?limit=`。
 - **交付回执**（`receipt.ts`）：收集 Git 事实（分支、HEAD、dirty、改动文件、diff stat）；工作树干净时在干净临时 worktree（HEAD）中跑检查，dirty 时在真实工作目录跑并如实标记 `dirty`/`clean`；自动探测 `typecheck` / `type-check` / `build` / `test`（排除常驻脚本；脚本直接以 `jest` 开头时追加 `--maxWorkers=50%` 做有界并行，避免全量套件高于默认单命令超时 600s）。本仓库 `test` 为 `node scripts/run-tests.cjs`（不匹配 `^jest`），旧版已安装应用的回执探测也只跑 `npm run test`、不会追加 `--runInBand`；包装脚本默认追加 `--maxWorkers=50%`，显式传 `--runInBand` / `--maxWorkers` 时按传入执行；`payload_hash` 为规范化内容的 sha256，可 `verify` 防篡改；导出 JSON / JUnit XML；落库 `delivery_receipts`。
@@ -214,7 +214,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 | 新增命令执行 | 一律走 `sandbox.runControlledExec`（工作目录、超时、输出截断、环境清洗、审计）；不要直接 `child_process.spawn`；MCP stdio 子进程用 `sanitizeHostEnv` |
 | 新增 Agent / Skill | 长期 Agent 管理已删除：`agents.ts` 只提供只读视图（`coordinatorAgentView` / `listAgents` / `getAgent` / `resolveRuntimeAgent` / `displayAgentFor`），写接口与 `/api/agent-templates` 均已下线（404），不要重新加回长期 Agent 管理与选择；`seed.ts`（`ensureSeeded` 每次启动用 `roles.ts` 覆盖总控、清理旧内置角色）；任务/会话临时专家：`dynamicAgents.ts`（`parseTaskSubagents` / `materializeTaskSubagents` / `materializeTaskReviewer` / `materializeSessionDelegationAgent` / `materializeTaskDelegationAgent`，由主控在计划或 `delegate_task` 里给出提示词；任务内优先复用已有专家、不同定义后缀新建，普通对话会话级，不要在后端写死角色模板）；Skill：`skills.ts` 扫描数据目录 `skills/`，`load_skill` 由模型按需加载 |
 | MCP | `mcp.ts` 的 `McpManager`；stdio 默认托管，HTTP/SSE 连接；工具名 `mcp__<服务>__<工具>` |
-| 定时 / 夜航 | `scheduler.ts`（5 秒巡检、错过只补一次、连续失败 5 次自动暂停）、`cron.ts`、`nightShift.ts` |
+| 定时 | `scheduler.ts`（5 秒巡检、错过只补一次、连续失败 5 次自动暂停）、`cron.ts` |
 | 交付回执规则 | `receipt.ts`（命令探测、检查执行、哈希、导出）；设置键 `receipt_enabled`、`receipt_commands`、`receipt_timeout_ms`；流程挂点在 `orchestrator.ts` 评审通过后；测试入口为 `scripts/run-tests.cjs`（默认 `--maxWorkers=50%`，不匹配旧探测的 `^jest` 以免追加 `--runInBand`） |
 | 总控直驱任务 / 任务页 | 编排在 `src/web/orchestrator.ts`（coordinator 启动、子代理生命周期与 worktree 合并、`complete_task`、验收后交付）；提示词 `buildCoordinatorPrompt` / `buildWorkerPrompt`；前端 `web/src/pages/TaskPage.tsx` 直接消费 `getWorkflow` 与任务事件流，不再有独立计划流程图/步骤抽屉；改语义同步 `plan-orchestration.test.ts` |
 | 自我迭代 | `evolution.ts`（纯函数 + store 读写），路由在 `app.ts` `/api/evolution/*`；前端为 `web/src/pages/SelfIterationPage.tsx`（三个标签：我的习惯 / 自动调优 / 源码进化），组件在 `web/src/components/evolution/EvolutionHabits.tsx`、`EvolutionTuning.tsx`、`EvolutionSource.tsx`，请求封装 `web/src/evolutionApi.ts`，样式 `web/src/styles/evolution.css`。事件必须写 `evolution_events`；回归只提示、不自动回滚 |
@@ -288,7 +288,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - **类型单一来源**：共享 API 类型在 `src/shared/apiTypes.ts`（只有类型声明，不 import 运行时模块）；`src/web/types.ts` 与 `web/src/types.ts` 只做 `import type` + `export type` 重导出，导出名与路径不变。新增/修改前后端共用类型时改共享文件，别只改一侧；运行时代码用 `import type`，否则会被编译成对空模块的 `require`。仅内部使用的类型（如 store 行类型、依赖 Node 的类型）留在各自文件。
 - **路由与广播**：`app.ts` 的 `/api/*` 必须在静态/SPA 回退之前；带鉴权的桌面模式由 `server.ts` 传 `authToken` 给 `createWebApp`。新增变更型接口要 `broadcast`，否则前端不会刷新。
 - **前端构建产物**：`web/dist/`、`dist/` 不入库；改完前端必须 `npm run web:build`，改完后端必须 `npm run build`，再验证页面/接口。Vite dev 模式只代理 `/api` 到 3200，SSE 也在 `/api` 下。
-- **默认值与安全姿态**：交互式新任务默认自动批准计划（`plan_approval_default=auto`），高风险动作（推送、发布、删除、访问密钥等）仍走审批；无人值守计划默认不自动批准（`autoApprovePlan` 默认 false）；夜航守卫 `onAsk` 默认 `deny`。改默认值属于产品决策，要同步测试与 README。
+- **默认值与安全姿态**：交互式新任务默认自动批准计划（`plan_approval_default=auto`），高风险动作（推送、发布、删除、访问密钥等）仍走审批；无人值守计划默认不自动批准（`autoApprovePlan` 默认 false）。改默认值属于产品决策，要同步测试与 README。
 - **自我迭代的边界**：`evolution.ts` 只能提案并应用**白名单**内的设置变更、提示词补充与偏好激活；版本快照可回滚；试用对比只给建议，回归不自动回滚；每次学习/应用/回滚/试用评估都写 `evolution_events`。不要绕过白名单直接写任意 setting。`evolution.ts` 与旧的 `selfIteration.ts`（源码绑定/就绪检查/建议转任务）是并存的两套能力，别混用命名。
 - **不做表面功夫**：README 只描述已接线并有测试/代码证据的能力；不要把提案里的路线图写成现状。新增「让模型更强后就没用」的功能前先对照定位原则。
 

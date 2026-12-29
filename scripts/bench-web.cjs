@@ -138,7 +138,7 @@ async function main() {
   const startedAt = process.hrtime.bigint();
   const child = spawn(process.execPath, [path.join(ROOT, 'dist', 'web', 'cli.js'), '--port', String(PORT), '--data-dir', dataDir], {
     cwd: ROOT,
-    env: { ...process.env, STARUP_DISABLE_NIGHT_SHIFT: '1', NODE_ENV: 'production' },
+    env: { ...process.env, STARUP_DISABLE_SCHEDULES: '1', NODE_ENV: 'production' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
