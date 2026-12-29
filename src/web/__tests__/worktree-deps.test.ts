@@ -4,13 +4,13 @@
  * - 清理 worktree（会话清理 / 步骤清理 / 旧数据里手工建的 junction）只解除链接本身，绝不删除主仓依赖；
  * - 仓库未忽略 node_modules 时不建立链接，避免污染工作树状态。
  */
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { WebStore } from '../store';
 import { cleanupStepWorkspace, cleanupWorktree, createStepWorkspace, provisionWorktree } from '../workspaces';
-import { isLinkedWorktreeDeps } from '../worktreeDeps';
+import { ensureWorktreeDepsIgnored, isLinkedWorktreeDeps } from '../worktreeDeps';
 
 jest.setTimeout(90000);
 
@@ -128,5 +128,18 @@ describe('worktree 依赖共享与安全清理', () => {
       await cleanupStepWorkspace(repo, { dir, branch });
     }
     expect(sentinel(repo)).toBe(true);
+  });
+
+  test('非目录的 node_modules 不被目录忽略规则命中时，补写 worktree 本地 exclude 保持状态干净', () => {
+    const repo = makeRepo('ignore-repo');
+    fs.rmSync(path.join(repo, 'node_modules'), { recursive: true, force: true });
+    // 用同名普通文件模拟 POSIX 目录符号链接（Git 视为非目录）：`.gitignore` 的 `node_modules/` 不会命中它。
+    fs.writeFileSync(path.join(repo, 'node_modules'), 'not-a-real-dir\n');
+    expect(git(repo, ['status', '--porcelain'])).toBe('?? node_modules');
+    expect(spawnSync('git', ['check-ignore', '-q', '--', 'node_modules'], { cwd: repo }).status).toBe(1);
+
+    expect(ensureWorktreeDepsIgnored(repo)).toBe(true);
+    expect(spawnSync('git', ['check-ignore', '-q', '--', 'node_modules'], { cwd: repo }).status).toBe(0);
+    expect(git(repo, ['status', '--porcelain'])).toBe('');
   });
 });

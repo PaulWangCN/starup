@@ -45,6 +45,7 @@ const HOUR = 3600_000;
 const DAY = 24 * HOUR;
 const NOW = new Date(2026, 5, 15, 12, 0, 0).getTime();
 const tmpDirs: string[] = [];
+const ORIGINAL_DEFAULT_WORKSPACE_ROOT = process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
 
 function tmpStore(): WebStore {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'starup-evo-'));
@@ -53,6 +54,8 @@ function tmpStore(): WebStore {
 }
 
 afterAll(() => {
+  if (ORIGINAL_DEFAULT_WORKSPACE_ROOT === undefined) delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
+  else process.env.STARUP_DEFAULT_WORKSPACE_ROOT = ORIGINAL_DEFAULT_WORKSPACE_ROOT;
   for (const dir of tmpDirs) {
     try {
       fs.rmSync(dir, { recursive: true, force: true });

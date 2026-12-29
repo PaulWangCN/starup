@@ -76,6 +76,47 @@ function isIgnoredByGit(worktreeDir: string, rel: string): boolean {
 }
 
 /**
+ * 确保 worktree 下的 `node_modules` 链接被 Git 忽略。
+ * POSIX 上目录符号链接在 Git 看来是文件，`.gitignore` 里的目录规则（如 `node_modules/`）不会命中，
+ * `git status` 会把它当未跟踪文件（污染工作树状态，甚至被判脏而阻止合并/交付）。
+ * 链接未被忽略时把 `node_modules` 写入该 worktree 自己的本地 exclude（不影响主仓与其它 worktree）。
+ */
+/** 与 `git status` 完全同口径：路径被忽略时 porcelain 对该路径无输出（覆盖 POSIX 链接被视作非目录的情况）。 */
+function isDepsIgnoredByStatus(worktreeDir: string): boolean {
+  try {
+    const out = execFileSync('git', ['-C', worktreeDir, 'status', '--porcelain', '--', 'node_modules'], {
+      encoding: 'utf8', timeout: 15000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    return out === '';
+  } catch {
+    return false;
+  }
+}
+
+export function ensureWorktreeDepsIgnored(worktreeDir: string): boolean {
+  if (isDepsIgnoredByStatus(worktreeDir)) return true;
+  try {
+    const out = execFileSync(
+      'git',
+      ['-C', worktreeDir, 'rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'],
+      { encoding: 'utf8', timeout: 15000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim();
+    if (!out) return false;
+    const exclude = path.resolve(out);
+    fs.mkdirSync(path.dirname(exclude), { recursive: true });
+    const current = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
+    const lines = current.split(/\r?\n/).map((line) => line.trim());
+    if (!lines.includes('node_modules') && !lines.includes('/node_modules') && !lines.includes('node_modules/')) {
+      const prefix = current && !current.endsWith('\n') ? '\n' : '';
+      fs.appendFileSync(exclude, `${prefix}node_modules\r\n`, 'utf8');
+    }
+    return isDepsIgnoredByStatus(worktreeDir);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 为 worktree 挂接共享 node_modules（幂等）。
  * - 目标位置已有任何形态的 node_modules 时不覆盖；
  * - `requireIgnored` 默认 true：仅当 `node_modules` 被 git 忽略时才创建链接；
@@ -105,6 +146,11 @@ export function linkWorktreeDeps(
     // 目录尚不存在时必须带尾斜杠查询，否则 `node_modules/` 这类仅匹配目录的忽略规则不会命中。
     if (opts.requireIgnored !== false && !isIgnoredByGit(worktreeDir, 'node_modules/')) return false;
     fs.symlinkSync(src, dest, process.platform === 'win32' ? 'junction' : 'dir');
+    if (!ensureWorktreeDepsIgnored(worktreeDir)) {
+      // 无法让 Git 忽略该链接时宁可撤销链接，也不能把 node_modules 暴露成未跟踪文件。
+      unlinkWorktreeDeps(worktreeDir);
+      return false;
+    }
     return true;
   } catch {
     return false;

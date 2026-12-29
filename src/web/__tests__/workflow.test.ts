@@ -30,6 +30,8 @@ let base = '';
 let providerId = '';
 const requests: any[] = [];
 let activeTaskId = '';
+// 模拟 CI 全新 runner：没有全局 Git 身份（提交/合并必须由产品代码兜底身份，或用显式 -c 身份）。
+const ORIGINAL_GIT_ENV: Record<string, string | undefined> = {};
 
 type Scenario = 'worker-git' | 'worker-shared' | 'pause-resume' | 'rework' | 'budget' | 'cancel';
 let scenario: Scenario = 'worker-git';
@@ -242,6 +244,11 @@ beforeAll(async () => {
   fs.mkdirSync(tmpRoot, { recursive: true });
   tmpBase = fs.mkdtempSync(path.join(tmpRoot, 'starup-workflow-'));
   dataDir = path.join(tmpBase, 'data');
+  for (const key of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM']) ORIGINAL_GIT_ENV[key] = process.env[key];
+  const emptyGitConfig = path.join(tmpBase, 'empty-gitconfig');
+  fs.writeFileSync(emptyGitConfig, '');
+  process.env.GIT_CONFIG_GLOBAL = emptyGitConfig;
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
 
   mockServer = http.createServer((req, res) => {
     let raw = '';
@@ -341,6 +348,11 @@ afterAll(async () => {
     store.close();
   } catch {
     /* ignore */
+  }
+  for (const key of Object.keys(ORIGINAL_GIT_ENV)) {
+    const value = ORIGINAL_GIT_ENV[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
   }
   try {
     fs.rmSync(tmpBase, { recursive: true, force: true });

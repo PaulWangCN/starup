@@ -39,7 +39,7 @@ import { buildPhaseInfo, computePhase } from './taskPhase';
 import { TaskEventLog } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 import { budgetStatus } from './budget';
-import { execGit, revParse } from './git';
+import { execGit, fallbackGitIdentityArgs, revParse } from './git';
 
 /** 编排器只需要 Runner 的这些能力，便于测试时注入伪 Runner。 */
 export interface WorkflowRunnerLike {
@@ -1214,9 +1214,10 @@ export class WorkflowOrchestrator {
       const merged = await withRepoLock(
         taskCwd,
         async () => {
+          const identity = await fallbackGitIdentityArgs(taskCwd);
           const merge = await execGit(
             taskCwd,
-            ['merge', '--no-ff', '--no-edit', '-m', `StarUp: 合并子代理「${worker.name}」`, workerBranch],
+            [...identity, 'merge', '--no-ff', '--no-edit', '-m', `StarUp: 合并子代理「${worker.name}」`, workerBranch],
             { allowFailure: true, timeoutMs: 120000 }
           );
           if (merge.code === 0) return { ok: true as const, message: (merge.stdout || merge.stderr).trim() };
