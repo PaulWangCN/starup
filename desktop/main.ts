@@ -24,7 +24,7 @@ import {
   shell,
   Tray,
 } from 'electron';
-import type { IpcMainEvent, IpcMainInvokeEvent, Rectangle } from 'electron';
+import type { IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from 'electron';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -712,7 +712,7 @@ function registerIpc(): void {
     };
   });
 
-  // 顶部标题条的「应用 / 编辑」按钮：在按钮下方弹出原生菜单（Windows / Linux）。
+  // 顶部标题条的「文件 / 帮助」按钮：在按钮下方弹出原生菜单（Windows / Linux）。
   ipcMain.on('desktop:menu-popup', (event: IpcMainEvent, payload: unknown) => {
     if (!isTrustedEvent(event) || !mainWindow || mainWindow.isDestroyed()) return;
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
@@ -916,7 +916,7 @@ function buildMenu(): void {
     Menu.setApplicationMenu(Menu.buildFromTemplate(buildMacMenuTemplate(menuActions())));
     return;
   }
-  // Windows / Linux 不再常驻原生菜单栏：由标题条中的「应用」「编辑」按钮按需弹出。
+  // Windows / Linux 不再常驻原生菜单栏：由标题条中的「文件」「帮助」按钮按需弹出。
   Menu.setApplicationMenu(null);
 }
 

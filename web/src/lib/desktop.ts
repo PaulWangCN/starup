@@ -52,7 +52,7 @@ export function hasDesktopTitleBar(bridge: StarUpDesktopBridge | null = getDeskt
 }
 
 /** 在标题条按钮下方弹出原生菜单；坐标相对窗口内容区。非桌面/桥不完整时静默忽略。 */
-export function showDesktopAppMenu(name: 'application' | 'edit', x: number, y: number): void {
+export function showDesktopAppMenu(name: 'file' | 'help', x: number, y: number): void {
   const bridge = getDesktopBridge();
   if (!hasDesktopTitleBar(bridge)) return;
   try {

@@ -1197,8 +1197,8 @@ async function main() {
       if (!homeSnap.hasDesktopTitlebar || !homeSnap.desktopShellClass) {
         addFailure(report, 'TITLEBAR_MISSING', '桌面端未渲染自绘标题条 .desktop-titlebar');
       }
-      if (JSON.stringify(homeSnap.desktopTitlebarMenus) !== JSON.stringify(['应用', '编辑'])) {
-        addFailure(report, 'TITLEBAR_MENUS', `标题条只应保留「应用」「编辑」两个菜单入口，实际 ${JSON.stringify(homeSnap.desktopTitlebarMenus)}`);
+      if (JSON.stringify(homeSnap.desktopTitlebarMenus) !== JSON.stringify(['文件', '帮助'])) {
+        addFailure(report, 'TITLEBAR_MENUS', `标题条只应保留「文件」「帮助」两个菜单入口，实际 ${JSON.stringify(homeSnap.desktopTitlebarMenus)}`);
       }
       if (homeSnap.desktopTitlebarHeight !== 40 || homeSnap.desktopTitlebarTop !== 0) {
         addFailure(report, 'TITLEBAR_GEOMETRY', `标题条应为顶部 40px，实际 top=${homeSnap.desktopTitlebarTop} height=${homeSnap.desktopTitlebarHeight}`);

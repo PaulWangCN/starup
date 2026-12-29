@@ -39,7 +39,7 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 2. **准备隔离目录与端口**：创建临时 `userData` 与 `data`；用 `net.Server.listen(0)` 取随机空闲调试端口（不与固定 3200 冲突）。
 3. **启动真实 Electron**：`spawn(electron.exe, ['.'])`，轮询 `http://127.0.0.1:<debugPort>/json/list` 等到本地页面 target；用 Node 24 内置 `WebSocket` 实现最小 CDP 客户端（无第三方依赖），启用 `Runtime`/`Log`/`Page`/`Network`（禁用缓存）并在 reload 前持续采集。
 4. **首启引导**：全新数据目录会先出现桌面首次引导（`.onboarding`）。脚本通过 `POST /api/setup/complete` 完成引导（与「跳过」按钮同一 API），随后 `Page.reload` 进入正常 `app-shell`，并要求首次加载为 `对话 · StarUp`。同时校验一次性 `desktop_token` 已被 302 移除、最终地址栏是 `http://127.0.0.1:<port>/#/chat`；报告中的 URL 一律将 `desktop_token` 值替换为 `<redacted>`（不落盘明文）。
-5. **首页与主题**：采样首屏（地址/标题/侧栏/强调色/背景/主区文案），截图浅色首页 → 点击 `.theme-toggle` 切深色（校验 `data-theme`、`localStorage['starup.theme']`、背景变化、按钮文案）→ 截图深色首页 → 再点一次切回浅色并校验还原。默认必须是 `light`。同时采样桌面标题条：Windows/Linux 必须渲染 40px 自绘标题条、`-webkit-app-region` 拖拽区、仅「应用」「编辑」两个菜单入口、侧栏旧品牌隐藏且主区从标题条下方开始；macOS 使用系统标题栏（不渲染自绘标题条）。
+5. **首页与主题**：采样首屏（地址/标题/侧栏/强调色/背景/主区文案），截图浅色首页 → 点击 `.theme-toggle` 切深色（校验 `data-theme`、`localStorage['starup.theme']`、背景变化、按钮文案）→ 截图深色首页 → 再点一次切回浅色并校验还原。默认必须是 `light`。同时采样桌面标题条：Windows/Linux 必须渲染 40px 自绘标题条、`-webkit-app-region` 拖拽区、仅「文件」「帮助」两个菜单入口、侧栏旧品牌隐藏且主区从标题条下方开始；macOS 使用系统标题栏（不渲染自绘标题条）。
 6. **紫色渐变与强调色扫描**：对每个页面同时扫描 (a) 所有可见元素的计算样式 `backgroundImage`，判断渐变中是否出现紫色区间（HSL：色相 235°–325°、饱和度 ≥ 0.30、亮度 0.12–0.90、alpha > 0.05）；(b) 页面可访问的样式表规则中 gradient 函数里的 `--purple` 引用或紫色字面量；(c) 实际 `--accent` 色值须为青/松石青（色相 150°–205°、饱和度 ≥ 0.15），`--purple` 令牌须为低饱和中性石墨而非紫色。浅色/深色首页与 16 条路由全部执行（Agent 管理页、Skills 页与夜航页等已移除页面不再巡检，ROUTES 为 16 条）。
 7. **路由巡检**：经 `location.hash` 依次进入全部 16 个页面（直接触发懒加载与接口请求），等待 `document.title` 匹配、`.app-shell` 存在、无 `.page-loading`、`main.app-main` 有可见文本且页面根节点存在；静默网络后逐路由截图，其中 `capabilities` 保存为 `docs/screenshots/electron-capabilities.png`、`iteration` 保存为 `docs/screenshots/electron-self-iteration.png`、`reliability` 保存为 `docs/screenshots/electron-reliability.png`、`evals` 保存为 `docs/screenshots/electron-evals.png`（均为路由截图，首页另有浅/深两张），并采样计算样式与路由内的 console/网络异常。
 
@@ -75,7 +75,7 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 ## 断言范围
 
 - 真实 Electron 43.10.1 / Chromium 150 进程（`electron.exe .`）创建的窗口存在且标题为 `StarUp`，加载 `http://127.0.0.1:<随机端口>/?desktop_token=...`，随后 302 到 `#/chat` 且地址栏不再含令牌；UA 含 `StarUp/<版本号>` 与 `Electron/43.10.1`；`window.starupDesktop` 桥存在（侧栏显示 `v<版本号> · DESKTOP`）。
-- 桌面标题条：非 macOS 平台必须存在 `.desktop-titlebar`（高 40px、位于顶部），菜单只有「应用」「编辑」，`.has-desktop-titlebar` 生效、侧栏旧品牌隐藏、主区顶部位于标题条之下；只有菜单模板、IPC 白名单与窗口控制行为由 `desktop/__tests__/menu.test.ts` 单测覆盖。
+- 桌面标题条：非 macOS 平台必须存在 `.desktop-titlebar`（高 40px、位于顶部），菜单只有「文件」「帮助」，`.has-desktop-titlebar` 生效、侧栏旧品牌隐藏、主区顶部位于标题条之下；只有菜单模板、IPC 白名单与窗口控制行为由 `desktop/__tests__/menu.test.ts` 单测覆盖。
 - 全新数据目录首屏出现首次引导；经 `/api/setup/complete` 后 reload 直接进入应用。
 - 首页与 16 条路由（含 `#/evals` 评测页、`#/tasks` 任务页与 `#/capabilities` 能力页）：标题、h1/正文可见文本（非空白、无加载占位）、根节点存在、浅/深色下背景无紫色渐变、强调色为松石青、单路由截图 > 12 KB 且为合法 PNG（宽高与视口一致）。
 - 主题：默认 `light`；切换后 `data-theme=dark`、localStorage 持久化、`body` 背景由 `rgb(251,251,252)` 变 `rgb(26,26,30)`；切回浅色完全还原；深色强调色 `#8fc4be`。
