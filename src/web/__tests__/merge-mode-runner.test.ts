@@ -311,4 +311,61 @@ describe('merge 运行模式 — runConflictResolveTurn', () => {
       delete srv.runner.resolveTaskRunMode;
     }
   });
+
+  test('已验收交付任务发送消息：重开任务、清除 acceptedAt 与旧交付，并让总控按反馈继续', async () => {
+    const taskId = await newTask('验收后反馈');
+    llmRequests = [];
+    settledCalls = [];
+    const at = Date.now();
+    srv.store.upsertTaskPlan({
+      taskId,
+      status: 'completed',
+      summary: '初版交付',
+      version: 1,
+      runCount: 0,
+      acceptedAt: at,
+      approvedAt: at,
+      createdAt: at,
+      updatedAt: at,
+      pauseKind: null,
+      pauseReason: null,
+      error: null,
+      reworkCount: 0,
+      autoReworkCount: 0,
+      feedback: null,
+      degraded: false,
+      schedulingVersion: 0,
+    } as any);
+    srv.store.updateTask(taskId, { status: 'done' });
+    srv.store.upsertTaskDelivery({
+      taskId,
+      status: 'done',
+      commit: 'deadbeef',
+      branch: 'master',
+      baseBranch: 'master',
+      error: null,
+      attempts: 1,
+      pushedAt: null,
+      updatedAt: at,
+    });
+
+    const sent = await srv.runner.sendMessage(taskId, '语气不对，请更温柔一点');
+    expect(sent.ok).toBe(true);
+    expect(sent.message.content).toContain('【验收后反馈】');
+    expect(sent.message.content).toContain('语气不对');
+    expect(srv.store.getTaskPlan(taskId)?.acceptedAt).toBeNull();
+    expect(srv.store.getTaskDelivery(taskId)).toBeNull();
+    expect(srv.store.getSessionRow(taskId)?.taskStatus).toBe('in_progress');
+
+    await waitFor(() => !srv.runner.isSessionRunning(taskId));
+    const req = llmRequests.find((r) =>
+      (r?.messages || []).some(
+        (m: any) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('语气不对')
+      )
+    );
+    expect(req).toBeTruthy();
+    const events = srv.store.listTaskEvents(taskId).filter((e) => e.type === 'rework_requested');
+    expect(events).toHaveLength(1);
+    expect(events[0].detail).toContain('语气不对');
+  });
 });

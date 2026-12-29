@@ -2272,7 +2272,7 @@ export class WebStore {
     const next: SessionRow = { ...current, ...patch };
     this.stmt(
         `UPDATE sessions SET title=@title, description=@description, agent_name=@agentName, agent_icon=@agentIcon, agent_color=@agentColor,
-          branch=@branch, base_branch=@baseBranch, cwd=@cwd, model_config_id=@modelConfigId, model_id=@modelId,
+          branch=@branch, base_branch=@baseBranch, cwd=@cwd, worktree_id=@worktreeId, model_config_id=@modelConfigId, model_id=@modelId,
           thinking_effort=@thinkingEffort,
           task_status=@taskStatus, task_order=@taskOrder, status_changed_at=@statusChangedAt, board_id=@boardId, auto_flow=@autoFlow,
           parent_task_id=@parentTaskId, plan_step_id=@planStepId, parent_session_id=@parentSessionId,
@@ -2282,6 +2282,7 @@ export class WebStore {
       )
       .run({
         ...next,
+        worktreeId: next.worktreeId ?? null,
         thinkingEffort: normalizeThinkingEffort(next.thinkingEffort),
         isolation: next.isolation ? 1 : 0,
         boardId: next.boardId ?? null,

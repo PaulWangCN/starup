@@ -383,6 +383,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [nowTick, setNowTick] = useState(() => Date.now());
   const aliveRef = useRef(true);
   const diffRef = useRef<HTMLDivElement | null>(null);
+  const chatComposerRef = useRef<HTMLTextAreaElement | null>(null);
   const questionsReqRef = useRef(0);
   const commentsReqRef = useRef(0);
   const loadSeqRef = useRef(0);
@@ -1681,7 +1682,21 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                       void retryDelivery();
                     }}
                   />
+                  <p className="task-muted">
+                    已交付后仍可继续反馈：在下方「与总控对话」里说明哪里不符合预期，任务会重新进入「执行中」，总控按你的反馈在同一任务中继续修改并再次提交验收。
+                  </p>
                   <div className="task-delivered-actions">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      icon={<MessageSquare size={13} />}
+                      onClick={() => {
+                        chatComposerRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                        chatComposerRef.current?.focus();
+                      }}
+                    >
+                      继续反馈 / 提出修改
+                    </Button>
                     <Button variant="secondary" size="sm" icon={<FileText size={13} />} onClick={() => setReportOpen(true)}>
                       查看验收单 / 分享
                     </Button>
@@ -1855,10 +1870,15 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
               </div>
               <div className="task-composer">
                 <textarea
+                  ref={chatComposerRef}
                   className="task-textarea"
                   rows={2}
                   value={chatText}
-                  placeholder="继续和总控沟通，或补充要求…（Enter 发送，Shift+Enter 换行）"
+                  placeholder={
+                    deliveredState
+                      ? '对交付有反馈？直接说，任务会重新进入「执行中」，总控按你的反馈继续修改…（Enter 发送，Shift+Enter 换行）'
+                      : '继续和总控沟通，或补充要求…（Enter 发送，Shift+Enter 换行）'
+                  }
                   onChange={(e) => setChatText(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
