@@ -52,6 +52,7 @@ import type {
   SettingsInfo,
   SetupState,
   StopResponse,
+  SteerSessionResponse,
   UsageSummary,
   WebSearchConfigUpdate,
   WebSearchConfigView,
@@ -373,6 +374,15 @@ export const api = {
   getMessages: (id: string) => request<MessagesResponse>('GET', `/sessions/${enc(id)}/messages`),
   sendMessage: (id: string, content: string, attachmentIds?: string[]) =>
     request<SendMessageResponse>('POST', `/sessions/${enc(id)}/messages`, {
+      content,
+      ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
+    }),
+  /**
+   * 运行中插话：POST /sessions/:id/steer。
+   * 返回 mode='steered'（已注入当前运行）或 mode='sent'（当时未在运行、按普通发送启动新一轮）。
+   */
+  steerSession: (id: string, content: string, attachmentIds?: string[]) =>
+    request<SteerSessionResponse>('POST', `/sessions/${enc(id)}/steer`, {
       content,
       ...(attachmentIds && attachmentIds.length > 0 ? { attachmentIds } : {}),
     }),

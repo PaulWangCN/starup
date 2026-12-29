@@ -27,6 +27,8 @@ export interface ChatSessionApi {
   refresh: () => void;
   applySession: (session: Session) => void;
   send: (content: string, attachmentIds?: string[]) => Promise<void>;
+  /** 运行中插话：立即把内容注入当前运行；若当时未在运行（mode='sent'）则按普通发送启动新一轮。 */
+  steer: (content: string, attachmentIds?: string[]) => Promise<void>;
   stop: () => Promise<void>;
   retry: (errorMessageId?: string, runId?: string | null) => Promise<void>;
 }
@@ -383,6 +385,14 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
           setLive(null);
           break;
         }
+        case 'user_message': {
+          // 运行中插话（steer）产生的用户消息：与 send/快照的返回消息按 id 去重合并。
+          if (evt.message) {
+            const msg = evt.message;
+            setMessages((prev) => upsertMessage(prev, msg));
+          }
+          break;
+        }
         case 'rate_limit_wait': {
           setRunning(true);
           runningRef.current = true;
@@ -521,6 +531,25 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
     [sessionId],
   );
 
+  const steer = useCallback(
+    async (content: string, attachmentIds?: string[]) => {
+      if (!sessionId) return;
+      const res = await api.steerSession(sessionId, content, attachmentIds);
+      if (res.message) setMessages((prev) => upsertMessage(prev, res.message));
+      if (res.mode === 'sent') {
+        // 当时未在运行：后端已按普通发送启动新一轮，前端按 send 的方式接管运行态与事件流。
+        setRunning(true);
+        runningRef.current = true;
+        setStopping(false);
+        const src = esRef.current;
+        if (!src || src.readyState !== EventSource.OPEN) {
+          resyncRef.current?.();
+        }
+      }
+    },
+    [sessionId],
+  );
+
   const stop = useCallback(async () => {
     if (!sessionId) return;
     const res = await api.stopSession(sessionId);
@@ -563,6 +592,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
     refresh,
     applySession,
     send,
+    steer,
     stop,
     retry,
   };
