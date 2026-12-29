@@ -550,7 +550,13 @@ describe('子代理（worker）：派发、隔离工作树、汇报与合并', (
     expect(titles).toContain('子代理「实现 A」完成并汇报');
     expect(titles).toContain('已合并子代理「实现 A」');
     const mergedEvent = store.listTaskEvents(taskId).find((e) => e.payload?.kind === 'worker_merged');
-    expect(mergedEvent?.payload).toMatchObject({ workerId: w.id, branch: w.branch });
+    expect(mergedEvent?.payload).toMatchObject({
+      kind: 'worker_merged',
+      workerId: w.id,
+      branch: w.branch,
+      interaction: 'merge',
+      direction: 'worker_to_controller',
+    });
 
     // 补上总控自身改动后完成任务 → 待用户验收
     writeFile(cwd, 'coordinator.txt', 'coordinator summary\n');
@@ -637,7 +643,13 @@ describe('子代理（worker）：派发、隔离工作树、汇报与合并', (
     const conflictEvent = store.listTaskEvents(taskId).find((e) => e.payload?.kind === 'worker_merge_conflict');
     expect(conflictEvent).toBeTruthy();
     expect(conflictEvent!.title).toBe('合并子代理「实现 B」失败');
-    expect(conflictEvent!.payload).toMatchObject({ workerId: w.id, conflictFiles: ['README.md'] });
+    expect(conflictEvent!.payload).toMatchObject({
+      kind: 'worker_merge_conflict',
+      workerId: w.id,
+      conflictFiles: ['README.md'],
+      interaction: 'merge_conflict',
+      direction: 'worker_to_controller',
+    });
 
     // 仍不能完成任务
     const blocked = await h.completeTask!(hookCtx(taskId), { summary: '试图跳过冲突' });
@@ -807,6 +819,184 @@ describe('子代理（worker）：派发、隔离工作树、汇报与合并', (
     const empty = await h.messageWorker!(hookCtx(taskId), { worker_id: w.id, message: '  ' });
     expect(empty.success).toBe(false);
     expect(empty.error).toContain('message 不能为空');
+  });
+
+  test('总控↔子代理交互事件：派发、排队消息、立即消息、汇报、合并均携带 kind/interaction/direction 契约并保留原字段', async () => {
+    const { store, cwd } = setup('worker-signals');
+    const taskId = 'task-signals';
+    createTask(store, taskId, cwd);
+    const gates: Array<ReturnType<typeof deferred<TurnReply>>> = [];
+    let workerTurns = 0;
+    const runner = new FakeRunner(store, async (call) => {
+      if (call.wf.mode === 'worker') {
+        workerTurns += 1;
+        if (workerTurns <= 2) {
+          const gate = deferred<TurnReply>();
+          gates.push(gate);
+          return gate.promise;
+        }
+        return { text: '第三轮完成并汇报' };
+      }
+      return {};
+    });
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+    const events = () => store.listTaskEvents(taskId);
+
+    const dispatched = await h.dispatchWorker!(hookCtx(taskId), {
+      name: '信号子代理',
+      role: '验证子代理',
+      task: '检查总控与子代理交互事件信号',
+    });
+    expect(dispatched.success).toBe(true);
+    const w = orch.getWorkflow(taskId).workers[0];
+    const dispatchEvent = events().find((e) => e.payload?.kind === 'worker_dispatch');
+    expect(dispatchEvent).toBeTruthy();
+    expect(dispatchEvent!.title).toBe('派发子代理「信号子代理」');
+    expect(dispatchEvent!.payload).toMatchObject({
+      kind: 'worker_dispatch',
+      workerId: w.id,
+      name: '信号子代理',
+      role: '验证子代理',
+      sessionId: null,
+      branch: w.branch,
+      worktreePath: w.worktreePath,
+      cwd: w.cwd,
+      interaction: 'dispatch',
+      direction: 'controller_to_worker',
+    });
+
+    // 运行中发消息：进入队列，记录 waiting 事件
+    await waitFor(() => gates.length === 1, 5000, '第一轮开始');
+    const queuedMsg = '补充要求：记录交互事件';
+    const queued = await h.messageWorker!(hookCtx(taskId), { worker_id: w.id, message: queuedMsg });
+    expect(queued.success).toBe(true);
+    const queuedEvent = events().find((e) => e.payload?.kind === 'worker_message' && e.payload?.queued === true);
+    expect(queuedEvent).toBeTruthy();
+    expect(queuedEvent!).toMatchObject({
+      type: 'info',
+      phase: 'execute',
+      actorKind: 'agent',
+      actorName: '总控',
+      status: 'waiting',
+      title: '向子代理「信号子代理」发送消息（排队）',
+    });
+    expect(queuedEvent!.detail).toContain(queuedMsg);
+    expect(queuedEvent!.payload).toMatchObject({
+      kind: 'worker_message',
+      workerId: w.id,
+      workerName: '信号子代理',
+      interaction: 'message',
+      direction: 'controller_to_worker',
+      queued: true,
+      message: queuedMsg,
+    });
+
+    gates[0].resolve({ text: '第一轮完成' });
+    await waitFor(() => workerTurns === 2 && gates.length === 2, 5000, '第二轮开始');
+    gates[1].resolve({ text: '第二轮完成并汇报' });
+    const reported = await waitWorker(orch, taskId, w.id, ['reported']);
+    expect(reported.report).toBe('第二轮完成并汇报');
+    const reportEvent = events().find(
+      (e) =>
+        e.payload?.kind === 'worker_event' &&
+        e.title === '子代理「信号子代理」完成并汇报' &&
+        e.payload?.report === '第二轮完成并汇报'
+    );
+    expect(reportEvent).toBeTruthy();
+    expect(reportEvent!.payload).toMatchObject({
+      kind: 'worker_event',
+      workerId: w.id,
+      workerName: '信号子代理',
+      workerStatus: 'reported',
+      sessionId: w.sessionId,
+      interaction: 'report',
+      direction: 'worker_to_controller',
+    });
+    expect(reportEvent!.payload.report).toContain('第二轮完成并汇报');
+
+    // 已汇报（非运行中）发消息：立即开始新一轮，记录 running 事件
+    const immediateMsg = '最后再确认一次';
+    const immediate = await h.messageWorker!(hookCtx(taskId), { worker_id: w.id, message: immediateMsg });
+    expect(immediate.success).toBe(true);
+    await waitFor(() => orch.getWorkflow(taskId).workers[0].report === '第三轮完成并汇报', 5000, '第三轮汇报');
+    const immediateEvent = events().find((e) => e.payload?.kind === 'worker_message' && e.payload?.queued === false);
+    expect(immediateEvent).toBeTruthy();
+    expect(immediateEvent!).toMatchObject({
+      type: 'info',
+      phase: 'execute',
+      actorKind: 'agent',
+      actorName: '总控',
+      status: 'running',
+      title: '向子代理「信号子代理」发送消息',
+    });
+    expect(immediateEvent!.detail).toContain(immediateMsg);
+    expect(immediateEvent!.payload).toMatchObject({
+      kind: 'worker_message',
+      workerId: w.id,
+      workerName: '信号子代理',
+      interaction: 'message',
+      direction: 'controller_to_worker',
+      queued: false,
+      message: immediateMsg,
+    });
+
+    // 合并成功：成果回传（worker_to_controller），worker_merged 与合并通知事件都带交互元数据
+    const merged = await h.mergeWorker!(hookCtx(taskId), { worker_id: w.id });
+    expect(merged.success).toBe(true);
+    const mergedEvent = events().find((e) => e.payload?.kind === 'worker_merged');
+    expect(mergedEvent?.payload).toMatchObject({
+      kind: 'worker_merged',
+      workerId: w.id,
+      branch: w.branch,
+      interaction: 'merge',
+      direction: 'worker_to_controller',
+    });
+    const mergedNotify = events().find(
+      (e) => e.payload?.kind === 'worker_event' && e.title === '子代理「信号子代理」已合并回任务工作目录'
+    );
+    expect(mergedNotify?.payload).toMatchObject({
+      kind: 'worker_event',
+      workerId: w.id,
+      workerStatus: 'merged',
+      sessionId: w.sessionId,
+      interaction: 'merge',
+      direction: 'worker_to_controller',
+    });
+
+    // 失败路径（空消息、已合并子代理）不产生额外的 worker_message 事件
+    const messageEventsBeforeFailures = events().filter((e) => e.payload?.kind === 'worker_message').length;
+    const empty = await h.messageWorker!(hookCtx(taskId), { worker_id: w.id, message: '  ' });
+    expect(empty.success).toBe(false);
+    const afterMerged = await h.messageWorker!(hookCtx(taskId), { worker_id: w.id, message: '还能继续吗' });
+    expect(afterMerged.success).toBe(false);
+    expect(afterMerged.error).toContain('已经合并');
+    expect(events().filter((e) => e.payload?.kind === 'worker_message')).toHaveLength(messageEventsBeforeFailures);
+  });
+
+  test('worker_start_failed 事件保留 workerId 并携带 interaction/direction 元数据', async () => {
+    const { store, cwd } = setup('worker-start-failed');
+    const taskId = 'task-start-failed';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, async () => ({}));
+    runner.createWorkflowSession = async () => {
+      throw new Error('模拟子代理启动失败');
+    };
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+
+    const res = await h.dispatchWorker!(hookCtx(taskId), { name: '启动失败子代理', task: '任务无法启动' });
+    expect(res.success).toBe(false);
+    expect(res.error).toContain('子代理启动失败');
+    const failEvent = store.listTaskEvents(taskId).find((e) => e.payload?.kind === 'worker_start_failed');
+    expect(failEvent).toBeTruthy();
+    expect(failEvent!.payload).toMatchObject({
+      kind: 'worker_start_failed',
+      workerId: orch.getWorkflow(taskId).workers[0].id,
+      workerName: '启动失败子代理',
+      interaction: 'start_failed',
+      direction: 'worker_to_controller',
+    });
   });
 
   test('wait_worker：等待运行中的子代理完成并返回状态与汇报；超时返回可再次等待；list_workers 展示全部子代理', async () => {
