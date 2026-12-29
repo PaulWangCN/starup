@@ -80,7 +80,7 @@ describe('联网搜索：工具注册、策略、只读委派与 Runner 接线',
   });
 
   test('内置工具定义：web_search / web_fetch 有完整参数 schema，fetch_url 保留为兼容入口', () => {
-    const defs = builtinToolDefs([]);
+    const defs = builtinToolDefs();
     const byName = new Map(defs.map((d) => [d.function.name, d.function]));
     const search = byName.get('web_search') as any;
     const fetch = byName.get('web_fetch') as any;
@@ -194,7 +194,7 @@ describe('联网搜索：工具注册、策略、只读委派与 Runner 接线',
       agentId: null,
       gitMode: 'direct',
     } as any;
-    const agent = { name: '测试助手', systemPrompt: '', skillIds: [] } as any;
+    const agent = { name: '测试助手', systemPrompt: '' } as any;
 
     const chat = await (runner as any).buildToolset(row, agent, null, '', false);
     const chatNames = chat.defs.map((d: any) => d.function.name);

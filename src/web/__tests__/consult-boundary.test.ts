@@ -313,7 +313,7 @@ describe('普通咨询的只读边界与独立开发任务', () => {
       .defs.map((def: { function: { name: string } }) => def.function.name).filter((name: string) => DELEGATE_READONLY_TOOL_NAMES.has(name));
     expect(visibleReadOnly).toContain('read');
     expect(tools(main)).toEqual(expect.arrayContaining(visibleReadOnly));
-    expect(tools(main)).not.toEqual(expect.arrayContaining(['load_skill', 'memory_save', 'save_artifact', 'save_browser_evidence', 'report_review']));
+    expect(tools(main)).not.toEqual(expect.arrayContaining(['memory_save', 'save_artifact', 'save_browser_evidence', 'report_review']));
 
     // 即使不依赖过滤，伪造隐藏工具调用仍不能执行写盘。
     rawAttempt = true;

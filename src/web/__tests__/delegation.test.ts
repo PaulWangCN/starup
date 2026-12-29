@@ -16,7 +16,7 @@ import { DELEGATE_READONLY_TOOL_NAMES, DELEGATE_TASK_TOOL_DEF, isBuiltinToolName
 jest.setTimeout(90000);
 
 // 只读白名单（canonical 名）；旧名 read_file/grep_search 经 canonicalToolName 归一后同样命中
-const WHITELIST = ['read', 'glob', 'grep', 'list_dir', 'code_search', 'code_references', 'code_context', 'code_diagnostics', 'code_impact', 'load_skill', 'memory_search', 'fetch_url', 'web_search', 'web_fetch'];
+const WHITELIST = ['read', 'glob', 'grep', 'list_dir', 'code_search', 'code_references', 'code_context', 'code_diagnostics', 'code_impact', 'memory_search', 'fetch_url', 'web_search', 'web_fetch'];
 const NEVER_FOR_CHILD = [
   'delegate_task',
   'write',

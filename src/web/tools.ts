@@ -1,6 +1,5 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { Skill } from './types';
 import { loadExecPolicy, runControlledExec, type ExecAuditEvent, type ExecPolicy } from './sandbox';
 import {
   buildWorkspaceGraphFresh,
@@ -14,8 +13,6 @@ import type { WebSearchRuntime } from './webSearch';
 export interface ToolRunContext {
   cwd: string;
   signal?: AbortSignal;
-  /** 当前 Agent 实际可用的 skills（全局启用 ∩ agent 已分配）。 */
-  skills?: Skill[];
   /** 任务编排运行时的回调；仅由 WorkflowOrchestrator 注入，普通对话/步骤调用不暴露编排工具。 */
   workflow?: WorkflowToolRuntime;
   /** 长期记忆工具回调（跨会话记忆的检索与保存）。 */
@@ -727,20 +724,7 @@ function doGrep(args: any, ctx: ToolRunContext): ToolExecutionResult {
   return { success: true, result: out };
 }
 
-function doLoadSkill(args: any, ctx: ToolRunContext): ToolExecutionResult {
-  const id = requireString(args, 'skillId');
-  const skills = ctx.skills ?? [];
-  const found = skills.find((s) => s.id === id);
-  if (!found) {
-    const ids = skills.map((s) => s.id).join('、') || '（当前没有可用 skills）';
-    return { success: false, error: `未找到当前可用的 Skill：${id}。可用：${ids}` };
-  }
-  const limit = 40000;
-  const content = found.content.length > limit ? found.content.slice(0, limit) + '\n\n…（内容过长，已截断）' : found.content;
-  return { success: true, result: `Skill: ${found.name}（id: ${found.id}）\n位置: ${found.path}\n\n${content}` };
-}
-
-export function builtinToolDefs(skills: Skill[]): FunctionToolDef[] {
+export function builtinToolDefs(): FunctionToolDef[] {
   const defs: FunctionToolDef[] = [
     {
       type: 'function',
@@ -1018,20 +1002,6 @@ export function builtinToolDefs(skills: Skill[]): FunctionToolDef[] {
     },
   ];
   defs.push(ASK_USER_TOOL_DEF);
-  if (skills.length > 0) {
-    defs.push({
-      type: 'function',
-      function: {
-        name: 'load_skill',
-        description: '读取一个已分配给当前会话 Agent 且全局启用的 Skill 的完整说明。系统提示词里只有技能目录摘要，开始使用某个技能前先调用本工具读取它的正文。',
-        parameters: {
-          type: 'object',
-          properties: { skillId: { type: 'string', description: '系统提示词技能目录中列出的 skill id' } },
-          required: ['skillId'],
-        },
-      },
-    });
-  }
   return defs;
 }
 
@@ -1053,7 +1023,6 @@ export const DELEGATE_READONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   'code_context',
   'code_diagnostics',
   'code_impact',
-  'load_skill',
   'memory_search',
   'fetch_url',
   'web_search',
@@ -1066,7 +1035,7 @@ export const DELEGATE_TASK_TOOL_DEF: FunctionToolDef = {
   function: {
     name: 'delegate_task',
     description:
-      '把一个自包含的只读调研/代码定位/资料核对任务委派给独立的只读子代理，并同步等待其文字结论。约定优先：不需要用户预先创建 Agent——你可以用 systemPrompt 为这次委派现场定义一位临时专家的职责、关注点与输出要求（例如「资深安全审计员，只检查鉴权边界」）。子代理拥有独立上下文，只能调用 read/glob/grep/code_search/code_references/code_context/code_diagnostics/code_impact/load_skill/memory_search/fetch_url/web_search/web_fetch，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查或独立专家视角的只读工作；简单一两个文件就能看完的请自己读。',
+      '把一个自包含的只读调研/代码定位/资料核对任务委派给独立的只读子代理，并同步等待其文字结论。约定优先：不需要用户预先创建 Agent——你可以用 systemPrompt 为这次委派现场定义一位临时专家的职责、关注点与输出要求（例如「资深安全审计员，只检查鉴权边界」）。子代理拥有独立上下文，只能调用 read/glob/grep/code_search/code_references/code_context/code_diagnostics/code_impact/memory_search/fetch_url/web_search/web_fetch，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查或独立专家视角的只读工作；简单一两个文件就能看完的请自己读。',
     parameters: {
       type: 'object',
       properties: {
@@ -1161,7 +1130,6 @@ const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   'fetch_url',
   'web_search',
   'web_fetch',
-  'load_skill',
   'memory_search',
   'memory_save',
   'submit_plan',
@@ -1600,8 +1568,6 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
       case 'web_fetch':
         if (!ctx.webSearch) return { success: false, error: '当前运行未启用联网抓取（web_fetch 不可用）' };
         return ctx.webSearch.fetchTool(args, ctx.signal);
-      case 'load_skill':
-        return doLoadSkill(args, ctx);
       case 'memory_search':
         if (!ctx.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
         return ctx.memory.search(args);

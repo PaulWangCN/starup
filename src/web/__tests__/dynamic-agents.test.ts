@@ -68,7 +68,6 @@ function legacyAgent(id: string, roleKey: string, name: string): Agent {
     modelConfigId: null,
     modelId: null,
     enabled: true,
-    skillIds: [],
     mcpServerIds: [],
     builtin: true,
     roleKey,

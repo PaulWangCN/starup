@@ -297,7 +297,7 @@ describe('审批作用域授权 — Runner 集成与 API', () => {
   }
 
   function toolset(): any {
-    return { defs: [], mcpMap: new Map(), skills: [], workflow: null, memory: null };
+    return { defs: [], mcpMap: new Map(), workflow: null, memory: null };
   }
 
   function callWrite(row: SessionRow, relPath: string, content = 'grant test'): Promise<{ success: boolean; result?: string; error?: string }> {
