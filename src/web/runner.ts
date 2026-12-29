@@ -258,6 +258,8 @@ export interface WorkflowHooks {
   stopWorker?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   submitReport?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   completeTask?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
+  /** 总控（coordinator）在任务会话里开始新一轮运行（新回合开始即退出等待回复态）。 */
+  coordinatorTurnStarted?(ctx: WorkflowHookContext): void;
 }
 
 /** 规划提交失败分类：truncated=输出被截断，parse=参数 JSON 非法，validation=参数/schema/分工校验被拒。 */
@@ -676,7 +678,7 @@ export class WebRunner {
   /** 启用了 autoFlow 的任务创建完成后触发（异步启动规划，不阻塞创建接口）。 */
   onAutoFlowTask?: (taskId: string) => void;
   /** 任务主会话的任意一轮运行结束（含计划确认后的执行、对话中的继续修改）后触发，由编排器决定是否继续自动流转。 */
-  onTaskRunSettled?: (taskId: string) => void;
+  onTaskRunSettled?: (taskId: string, result?: WorkflowTurnResult) => void;
   /** 任务自动流程运行中时，对话消息需要等待/暂停，避免两个 Agent 同时改同一工作目录。 */
   isTaskBusy?: (taskId: string) => boolean;
   /**
@@ -2108,6 +2110,19 @@ export class WebRunner {
       terminalToolSuccess: false,
     };
     this.runs.set(row.id, run);
+    if (workflow?.mode === 'coordinator' && row.kind === 'task') {
+      try {
+        this.workflowHooks?.coordinatorTurnStarted?.({
+          taskId: row.id,
+          runId,
+          agentId: row.agentId,
+          stageId: workflow.stageId,
+          stepId: workflow.stepId,
+        });
+      } catch {
+        /* 新回合开始的钩子失败不影响运行 */
+      }
+    }
     // 新建对话在首轮沟通后自动总结标题（同步兜底 + 后台用辅助模型总结；不阻塞运行，失败不影响对话）。
     if (row.kind === 'chat') this.scheduleAutoChatTitle(row.id);
     this.store.updateSession(row.id, { updatedAt: Date.now() });
@@ -3223,9 +3238,11 @@ export class WebRunner {
           '- 典型节奏：判断 → 派发（可并行多个互不依赖的 worker）→ `wait_worker` 等待 → 阅读报告并用 `list_workers` / 检查文件或运行验证来核实 → 有后续需求用 `message_worker` 让 worker 继续，或 `merge_worker` 把成果合并回任务分支（冲突时工具会返回冲突文件并保持工作目录不变，可让 worker 或自行解决）→ 确认完成。',
           '- 你可以自己直接使用 read / write / edit / bash 等工具做小改动、核实事实与最终验证，不必事事派发；但不要把可独立并行完成的大块工作都揽在自己串行做。',
           '- `submit_report` 由你主动决定是否给用户收件箱发一条汇报（重要结论、风险/取舍、需要用户知晓的进展）；不要每步都发，也不要把 worker 原始汇报原样转发。用户仍可在对话中直接与你沟通。',
-          '- 只有确实验证目标已全部完成时，才调用 `complete_task`（附真实完成摘要）；未完成、被阻塞或需要用户决定时不要调用，在回复中说明现状或调用 `ask_user`。',
+          '- 方案清晰时自行决策并直接推进执行与验证，不要只输出方案后等待用户确认。',
+          '- 只有确实验证目标已全部完成时，才调用 `complete_task`（附真实完成摘要）；未完成时不要调用，继续推进（派发/等待/核实/修复）。',
+          '- 确实需要用户决策或确认时必须调用 `ask_user`（用户回答后原地继续本轮）；只需告知、不需要阻塞时用 `submit_report`；不得只在普通回复里提问或请求确认后就结束本轮。',
           '- 不要在回复里声称做了未实际执行的事；修改后运行相关构建/测试验证。不要 push、不要改基线分支，除非用户明确要求。',
-          '- 本轮以无工具调用的回复结束时，会话回到空闲，等待用户下一条消息；后台 worker 未合并的改动不会自动进入任务分支。',
+          '- 结束本轮前，要么已调用 `complete_task`，要么已用 `ask_user` 向用户提问；否则必须继续推进，不能只输出文本就静默结束本轮。后台 worker 未合并的改动不会自动进入任务分支。',
         ].join('\n')
       );
     } else if (toolset.workflow?.mode === 'worker') {
@@ -4755,7 +4772,7 @@ export class WebRunner {
         ) {
           setImmediate(() => {
             try {
-              this.onTaskRunSettled?.(sessionId);
+              this.onTaskRunSettled?.(sessionId, { status, error: errorText });
             } catch {
               /* ignore */
             }

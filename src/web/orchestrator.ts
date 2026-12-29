@@ -47,7 +47,7 @@ export interface WorkflowRunnerLike {
   onAutoFlowTask?: (taskId: string) => void;
   onTaskStageChanged?: (taskId: string, from: string | null, to: string, row: SessionRow) => void;
   isTaskBusy?: (taskId: string) => boolean;
-  onTaskRunSettled?: (taskId: string) => void;
+  onTaskRunSettled?: (taskId: string, result?: WorkflowTurnResult) => void;
   runConflictResolveTurn?: (
     taskId: string,
     info: MergeConflictInfo
@@ -201,6 +201,7 @@ export class WorkflowOrchestrator {
         error: '当前任务工作流已不再使用独立评审阶段；请自行验证并把结论写入汇报或直接完成任务。',
       }),
       saveArtifact: (ctx, args) => this.saveArtifact(ctx, args),
+      coordinatorTurnStarted: (ctx) => this.handleCoordinatorTurnStarted(ctx),
       dispatchWorker: (ctx, args) => this.dispatchWorker(ctx, args),
       messageWorker: (ctx, args) => this.messageWorker(ctx, args),
       waitWorkers: (ctx, args) => this.waitWorkers(ctx, args),
@@ -223,9 +224,13 @@ export class WorkflowOrchestrator {
       this.handleManualStageChanged(taskId, from, to, row);
     };
     runner.isTaskBusy = (taskId) => this.busy.has(taskId) || this.mergeAssisting.has(taskId);
-    runner.onTaskRunSettled = (taskId) => {
+    runner.onTaskRunSettled = (taskId, result) => {
       try {
-        if (this.pendingMergeConflicts.has(taskId)) void this.settleMergeConflictTurn(taskId);
+        if (this.pendingMergeConflicts.has(taskId)) {
+          void this.settleMergeConflictTurn(taskId);
+          return;
+        }
+        if (result?.status === 'completed') this.markAwaitingUserIfYielded(taskId);
       } catch {
         /* 自动入口不向 HTTP 层抛错 */
       }
@@ -1438,6 +1443,73 @@ export class WorkflowOrchestrator {
     return { success: true, result: `产物「${title}」已保存并可在任务工作流中查看` };
   }
 
+  /** 总控新回合开始：若上一轮结束后处于「等你回复」等待态，进入新回合即退出等待态。 */
+  private handleCoordinatorTurnStarted(ctx: WorkflowHookContext): void {
+    try {
+      const plan = this.store.getTaskPlan(ctx.taskId);
+      if (plan && plan.pauseKind === 'awaiting_user') {
+        this.savePlan(plan, { pauseKind: null, pauseReason: null });
+        this.notify(ctx.taskId);
+      }
+    } catch {
+      /* 钩子异常不影响新回合运行 */
+    }
+  }
+
+  /**
+   * 总控本轮正常结束（纯文本收尾、未调用 complete_task 也未提问）时，把任务标记为「等你回复」，
+   * 避免任务停在 executing 却无人等待、用户也不知道总控正在等自己回复。
+   */
+  private markAwaitingUserIfYielded(taskId: string): void {
+    try {
+      const row = this.store.getSessionRow(taskId);
+      if (!row || row.kind !== 'task') return;
+      if (this.busy.has(taskId) || this.mergeAssisting.has(taskId)) return;
+      const plan = this.store.getTaskPlan(taskId);
+      if (!plan || plan.acceptedAt != null) return;
+      if (plan.status === 'completed' || plan.status === 'cancelled') return;
+      if (plan.pauseKind) return;
+      const board = this.boardOf(row);
+      const stageKind = board?.stages.find((s) => s.id === row.taskStatus)?.kind;
+      if (stageKind === 'done' || stageKind === 'cancelled') return;
+      if (this.safeWorkers(taskId).some((w) => w.status === 'running' || w.status === 'queued')) return;
+      // 有 pending 提问时 ask_user 会原地等待回答，不算静默结束。
+      if (this.store.listQuestions({ status: 'pending', taskId, limit: 1 }).length > 0) return;
+      const summary =
+        this.lastAssistantSummaryOf(taskId) || '总控已结束本轮输出，正在等你回复；到任务对话中回复后会继续推进。';
+      this.savePlan(plan, { pauseKind: 'awaiting_user', pauseReason: summary, error: null });
+      this.recordEvent(taskId, {
+        type: 'info',
+        phase: 'execute',
+        actorKind: 'system',
+        actorName: '编排器',
+        title: '总控在等你回复',
+        detail: summary,
+        status: 'waiting',
+        payload: { pauseKind: 'awaiting_user' },
+      });
+      this.notify(taskId);
+    } catch {
+      /* 自动入口不向 HTTP 层抛错 */
+    }
+  }
+
+  /** 最后一条非空 assistant 消息的摘要，用于「等你回复」的原因展示。 */
+  private lastAssistantSummaryOf(taskId: string): string {
+    try {
+      const messages = this.store.listMessages(taskId);
+      for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const m = messages[i];
+        if (m.role !== 'assistant') continue;
+        const text = (m.content ?? '').replace(/\s+/g, ' ').trim();
+        if (text) return snippet(text, 200);
+      }
+    } catch {
+      /* ignore */
+    }
+    return '';
+  }
+
   // ------------------------------------------------------------------ 阶段/运行事件
 
   private handleManualStageChanged(taskId: string, _from: string | null, _to: string, row: SessionRow): void {
@@ -1497,7 +1569,12 @@ export class WorkflowOrchestrator {
         }
       }
       const plan = this.store.getTaskPlan(task.id);
-      if (plan && !plan.acceptedAt && (plan.status === 'planning' || plan.status === 'executing' || plan.status === 'review')) {
+      if (
+        plan &&
+        !plan.acceptedAt &&
+        plan.pauseKind !== 'awaiting_user' &&
+        (plan.status === 'planning' || plan.status === 'executing' || plan.status === 'review')
+      ) {
         this.savePlan(plan, {
           status: 'paused',
           pauseKind: 'runtime_error',

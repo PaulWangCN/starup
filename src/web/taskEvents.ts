@@ -257,7 +257,7 @@ export class TaskEventLog {
           });
         }
       }
-      if (plan.pauseKind && plan.pauseKind !== 'plan_review' && plan.pauseKind !== 'manual') {
+      if (plan.pauseKind && plan.pauseKind !== 'plan_review' && plan.pauseKind !== 'manual' && plan.pauseKind !== 'awaiting_user') {
         push(Math.max(plan.updatedAt, plan.createdAt + 1), {
           type: 'paused',
           phase: plan.pauseKind === 'plan_failed' ? 'plan' : plan.pauseKind === 'review_error' || plan.pauseKind === 'review_failed' ? 'verify' : 'execute',

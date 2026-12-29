@@ -363,7 +363,8 @@ export type PauseKind =
   | 'step_failed'
   | 'plan_failed'
   | 'rate_limited'
-  | 'runtime_error';
+  | 'runtime_error'
+  | 'awaiting_user';
 
 export type StepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'blocked' | 'skipped' | 'cancelled';
 
@@ -664,7 +665,7 @@ export interface TaskReviewComment {
 
 export interface InboxItem {
   id: string;
-  group: 'approval' | 'plan' | 'failure' | 'acceptance' | 'gate' | 'report';
+  group: 'approval' | 'plan' | 'failure' | 'acceptance' | 'gate' | 'report' | 'waiting';
   taskId: string;
   taskTitle: string;
   summary: string;
@@ -679,7 +680,7 @@ export interface InboxItem {
 }
 
 export interface InboxGroup {
-  key: 'approval' | 'plan' | 'failure' | 'acceptance' | 'report';
+  key: 'approval' | 'plan' | 'failure' | 'acceptance' | 'report' | 'waiting';
   label: string;
   description: string;
   count: number;
