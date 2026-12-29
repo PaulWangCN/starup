@@ -4,7 +4,7 @@
  * 2) SecretBox（AES-256-GCM）与 Provider 密钥静态加密：落盘 enc:v1:、透明解密、历史明文迁移、换密钥容错；
  * 3) 执行审计与 /api/security/* 路由、设置项校验；
  * 4) MCP stdio 子进程环境清洗；
- * 5) 审批默认值：交互式风险驱动直接推进，无人值守（定时任务/夜航）默认不自动批准计划。
+ * 5) 审批默认值：交互式风险驱动直接推进，无人值守（定时任务）默认不自动批准计划。
  */
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -28,7 +28,6 @@ import { ENCRYPTED_PREFIX, KEY_FILE_NAME, SecretBox, createSecretBox } from '../
 import { createProvider, maskApiKey, toPublicProvider, updateProvider } from '../providers';
 import { createDefaultBoard } from '../boards';
 import { ScheduleService } from '../scheduler';
-import { NightShiftService } from '../nightShift';
 import { executeBuiltinTool } from '../tools';
 
 jest.setTimeout(90000);
@@ -699,7 +698,7 @@ describe('安全路由、执行审计与审批默认值', () => {
     expect(back.data.planApprovalDefault).toBe('auto');
   });
 
-  it('审批默认值：无人值守（定时任务 / 夜航）默认不自动批准计划，必须显式开启 autoApprovePlan', async () => {
+  it('审批默认值：无人值守（定时任务）默认不自动批准计划，必须显式开启 autoApprovePlan', async () => {
     const scheduleSvc = new ScheduleService(store, {} as any, {} as any);
     const runAt = Date.now() + 3600_000;
     const sDefault = await scheduleSvc.createSchedule({ name: '定时默认', prompt: '检查依赖更新', triggerType: 'once', runAt, target: 'chat' });
@@ -708,11 +707,5 @@ describe('安全路由、执行审计与审批默认值', () => {
     expect(sExplicit.autoApprovePlan).toBe(true);
     // 未显式开启时，即使全局/看板默认是 auto 也不自动批准
     expect(sDefault.target).toBe('chat');
-
-    const nightSvc = new NightShiftService(store, {} as any, {} as any);
-    const jDefault = nightSvc.createJob({ prompt: '夜间巡检仓库' });
-    expect(jDefault.autoApprovePlan).toBe(false);
-    const jExplicit = nightSvc.createJob({ prompt: '夜间巡检仓库', autoApprovePlan: true });
-    expect(jExplicit.autoApprovePlan).toBe(true);
   });
 });

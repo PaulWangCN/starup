@@ -154,14 +154,6 @@ export type {
   ModelRef,
   ModelSource,
   ModelsSource,
-  NightGuardAction,
-  NightGuardPolicy,
-  NightJob,
-  NightJobAskFallback,
-  NightJobInput,
-  NightJobStatus,
-  NightReport,
-  NightReportGroup,
   OtelEndpointSource,
   OtelExporterStatus,
   OtlpPushResult,
@@ -727,7 +719,7 @@ export interface ManagedWorktree extends WorktreeInfo {
   error?: string;
 }
 
-// ------------------------------------------------------------------ 2.4 夜航 / 预检 / 验收单 / 自迭代
+// ------------------------------------------------------------------ 2.4 预检 / 验收单 / 自迭代
 
 export interface AcceptanceReport {
   taskId: string;

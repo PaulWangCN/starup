@@ -618,16 +618,6 @@ export type PolicyEffect = 'auto' | 'ask' | 'deny';
 
 export type PolicyCategory = 'read' | 'write' | 'exec' | 'network' | 'publish' | 'secrets' | 'delete';
 
-/** 夜航/无人值守守卫：基础策略为 ask 且未获会话授权时，自动拒绝还是自动放行。 */
-export type NightGuardAction = 'deny' | 'allow';
-
-export interface NightGuardPolicy {
-  onAsk: NightGuardAction;
-}
-
-/** 单个夜航任务的 ask 兜底：inherit 跟随全局守卫，其余覆盖全局。 */
-export type NightJobAskFallback = 'inherit' | 'deny' | 'allow';
-
 export type ApprovalDecision = 'approve_once' | 'approve_session' | 'approve_task' | 'approve_workspace' | 'deny';
 
 export type ApprovalStatus = 'pending' | 'approved' | 'denied' | 'cancelled' | 'expired';
@@ -791,77 +781,6 @@ export interface StepUsageView {
   totalTokens: number;
   costUsd: number;
   unpricedCalls: number;
-}
-
-export type NightJobStatus =
-  | 'queued'
-  | 'running'
-  | 'awaiting_plan'
-  | 'awaiting_acceptance'
-  | 'completed'
-  | 'failed'
-  | 'cancelled';
-
-/** 夜航队列中的一项任务：到点自动开工、自动确认计划，按顺序逐个执行。 */
-export interface NightJob {
-  id: string;
-  title: string;
-  prompt: string;
-  workspaceId: string | null;
-  workspaceName: string | null;
-  agentId: string | null;
-  scheduledFor: number;
-  status: NightJobStatus;
-  taskId: string | null;
-  taskTitle: string | null;
-  taskPhase: string | null;
-  taskPhaseLabel: string | null;
-  autoApprovePlan: boolean;
-  askFallback: NightJobAskFallback;
-  error: string;
-  createdAt: number;
-  startedAt: number | null;
-  finishedAt: number | null;
-}
-
-export interface NightJobInput {
-  title?: string;
-  prompt: string;
-  workspaceId?: string | null;
-  agentId?: string | null;
-  scheduledFor?: number | string;
-  autoApprovePlan?: boolean;
-  askFallback?: NightJobAskFallback;
-}
-
-export interface NightReportGroup {
-  key: 'completed' | 'awaitingAcceptance' | 'awaitingPlan' | 'failed' | 'active' | 'cancelled';
-  label: string;
-  description: string;
-  jobs: NightJob[];
-}
-
-export interface NightReport {
-  generatedAt: number;
-  since: number;
-  until: number;
-  title: string;
-  counts: {
-    total: number;
-    completed: number;
-    awaitingAcceptance: number;
-    awaitingPlan: number;
-    failed: number;
-    active: number;
-    cancelled: number;
-  };
-  groups: NightReportGroup[];
-  highlights: string[];
-  recommendations: Array<{ id: string; title: string; detail: string; taskId?: string }>;
-  inboxTotal: number;
-  pendingApprovals: number;
-  pendingPlans: number;
-  awaitingAcceptance: number;
 }
 
 export type PreflightStatus = 'pass' | 'warn' | 'fail';

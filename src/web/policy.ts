@@ -1,8 +1,5 @@
 import {
   AutonomyPolicy,
-  NightGuardAction,
-  NightGuardPolicy,
-  NightJobAskFallback,
   PolicyCategory,
   PolicyEffect,
 } from './types';
@@ -58,78 +55,6 @@ export function savePolicy(store: Store, patch: unknown): AutonomyPolicy {
   const merged = normalizePolicy({ ...current, ...(patch && typeof patch === 'object' ? patch : {}) });
   store.setSetting(AUTONOMY_SETTING_KEY, JSON.stringify(merged));
   return merged;
-}
-
-// ------------------------------------------------------------------ 夜航 / 无人值守权限守卫
-
-export const NIGHT_GUARD_SETTING_KEY = 'night_guard_policy';
-
-/** 默认最安全：无人值守时基础策略为 ask 的动作一律拒绝，绝不静默放行。 */
-export const DEFAULT_NIGHT_GUARD_POLICY: NightGuardPolicy = { onAsk: 'deny' };
-
-export const NIGHT_JOB_ASK_FALLBACKS: NightJobAskFallback[] = ['inherit', 'deny', 'allow'];
-
-export function normalizeNightGuardPolicy(raw: unknown): NightGuardPolicy {
-  const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  return { onAsk: input.onAsk === 'allow' ? 'allow' : 'deny' };
-}
-
-export function loadNightGuardPolicy(store: Store): NightGuardPolicy {
-  const raw = store.getSetting(NIGHT_GUARD_SETTING_KEY);
-  if (!raw) return { ...DEFAULT_NIGHT_GUARD_POLICY };
-  try {
-    return normalizeNightGuardPolicy(JSON.parse(raw));
-  } catch {
-    return { ...DEFAULT_NIGHT_GUARD_POLICY };
-  }
-}
-
-export function saveNightGuardPolicy(store: Store, patch: unknown): NightGuardPolicy {
-  const current = loadNightGuardPolicy(store);
-  const merged = normalizeNightGuardPolicy({ ...current, ...(patch && typeof patch === 'object' ? patch : {}) });
-  store.setSetting(NIGHT_GUARD_SETTING_KEY, JSON.stringify(merged));
-  return merged;
-}
-
-/** 每任务 askFallback 的归一化；非法/缺省返回 null，由调用方决定报错还是 inherit。 */
-export function normalizeAskFallback(raw: unknown): NightJobAskFallback | null {
-  return raw === 'inherit' || raw === 'deny' || raw === 'allow' ? raw : null;
-}
-
-export interface UnattendedAskInput {
-  /** 基础策略/只读硬约束判定后的效果。 */
-  effect: PolicyEffect;
-  /** 本任务内用户是否已「本会话始终允许」该动作。 */
-  granted: boolean;
-  /** 当前步骤是否属于进行中的夜航任务。 */
-  unattended: boolean;
-  /** 所属夜航任务的 askFallback；缺省视为 inherit。 */
-  jobFallback?: NightJobAskFallback | null;
-  guard: NightGuardPolicy;
-}
-
-export type UnattendedAskResolution =
-  | { apply: false }
-  | { apply: true; effect: 'auto' | 'deny'; source: 'job' | 'global'; configured: NightGuardAction };
-
-/**
- * 无人值守守卫的唯一判定函数：
- * 只接管「基础策略为 ask 且未被会话授权」的动作；auto/deny/hardDeny 永不改写。
- * 夜航任务的 askFallback 优先于全局 onAsk，两者都为 allow 才放行，其余一律拒绝。
- */
-export function resolveUnattendedAsk(input: UnattendedAskInput): UnattendedAskResolution {
-  if (!input.unattended || input.granted || input.effect !== 'ask') return { apply: false };
-  const jobFallback = normalizeAskFallback(input.jobFallback);
-  const hasJobPolicy = jobFallback === 'deny' || jobFallback === 'allow';
-  const configured: NightGuardAction = hasJobPolicy
-    ? (jobFallback as NightGuardAction)
-    : normalizeNightGuardPolicy(input.guard).onAsk;
-  return {
-    apply: true,
-    effect: configured === 'allow' ? 'auto' : 'deny',
-    source: hasJobPolicy ? 'job' : 'global',
-    configured,
-  };
 }
 
 /**
