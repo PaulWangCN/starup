@@ -48,7 +48,7 @@
 | R1 调研与方案 | 阅读 Aider、SCIP、Cursor、Serena、LocAgent、RepoGraph 等资料，确定本机无外部服务的架构 | 已完成（本文） |
 | R2 解析与存储 | TS/JS/TSX/Vue/Svelte 用 TypeScript 编译器 API 语法级抽取；其余支持语言用逐行词法启发式；SQLite 按工作区持久化，mtime/size 增量同步、原子更新 | 已完成 |
 | R3 图与地图 | 本地导入解析、别名 / 默认导出 / 再导出、调用边、PageRank 核心度、按 Token 预算渲染仓库地图 | 已完成 |
-| R4 Agent 工具 | `code_search`、`code_references`、`code_context`；自动注入仓库地图；对话 / 任务 / 只读子代理可用，禁用时完全不暴露 | 已完成 |
+| R4 Agent 工具 | `code_search`、`code_references`、`code_context`、`code_impact`；按需检索（仓库地图不再自动注入）；对话 / 任务 / 只读子代理可用，禁用时完全不暴露 | 已完成 |
 | R5 API 与前端 | 6 个 `/api/code-index*` 接口；「编排 → 代码图谱」页面（依赖星图/全局图、聚焦、搜索、健康度、设置） | 已完成 |
 | R6 验证与交付 | 后端单测 / 集成 / HTTP 测试、TypeScript 检查、前后端构建、Chrome 真实页面验收、README 与调研文档 | 已完成（命令与验收记录见最终交付说明） |
 | R7 后台构建与写入性能 | 重建 / 同步迁入 `worker_threads`，接口立即返回任务快照；词项写入改为 TEMP 暂存表 + 全局排序合并；任务失败可在页面重试 | 已完成 |
@@ -75,11 +75,11 @@
 
 ### 5.3 运行时与 Agent 集成
 
-- `CodeIndexService`（`src/web/codeIndex.ts`）封装设置、索引生命周期、同步、重建、状态/使用统计、`repoMapForPrompt`、`repoMap`、`graph`、`search`、`references`、`codeContext`；同步提供 `renderSearchResult` / `renderReferences` 的紧凑文本输出。
-- `src/web/tools.ts` 声明三个工具：`code_search`（auto / symbol / text / regex，可按路径过滤，最多 50 条）、`code_references`（定义、引用、调用者、导入、再导出，含置信度，最多 100 条）、`code_context`（文件大纲、聚焦符号片段、邻接依赖与调用者，受上下文预算裁剪）。三者均为只读，不需要写权限或执行权限，代码分类为 search/read 类。
-- `src/web/policy.ts` 将三工具加入 `AUTO_TOOLS`，并加入只读委托工具集 `DELEGATE_READONLY_TOOL_NAMES`；`src/web/runner.ts` 在工具集构建时按全局「代码图谱启用」开关决定是否暴露三工具，并在系统提示词注入行为提示；运行时把当前工作目录交给 `CodeIndexService`，以 TTL 轻量同步后执行查询；每次工具调用与每次仓库地图注入记录到用量统计（次数、输出字符、按整文件读取估算的节省字符与 Token）。
-- 上下文注入：`runner` 在每轮系统提示词后附加 `repoMapForPrompt` 的结果，但仅在启用且 autoInject 开启、且该轮工具集确实提供代码图谱工具时；地图本身计入模型输入，因此默认预算保守。地图明确引导 Agent「先地图 → 再 code_search / code_references / code_context → 必要时 read_file 精读」。
-- 只读子代理：白名单加入三工具后，子代理可在自身独立上下文中做代码定位，但依然不能写文件、执行命令或继续委派；对话、流程主控与验证会话按各自模式正常使用。
+- `CodeIndexService`（`src/web/codeIndex.ts`）封装设置（仅 `enabled` 开关）、索引生命周期、同步、重建、状态/使用统计、`graph`、`search`、`references`、`codeContext`、`impact`；同步提供 `renderSearchResult` / `renderReferences` 的紧凑文本输出。仓库地图自动注入已移除，相关预算设置与统计字段不再保留。
+- `src/web/tools.ts` 声明四个工具：`code_search`（auto / symbol / text / regex，可按路径过滤，最多 50 条；多词查询全词无命中时按相关性回退）、`code_references`（定义、引用、调用者、导入、再导出，含置信度，最多 100 条）、`code_context`（文件大纲、聚焦符号片段、邻接依赖与调用者，受上下文预算裁剪）、`code_impact`（反向依赖闭包与测试建议）。均为只读，不需要写权限或执行权限，代码分类为 search/read 类。
+- `src/web/policy.ts` 将工具加入 `AUTO_TOOLS`，并加入只读委托工具集 `DELEGATE_READONLY_TOOL_NAMES`；`src/web/runner.ts` 在工具集构建时按全局「代码图谱启用」开关决定是否暴露代码工具，并在系统提示词注入行为提示；运行时把当前工作目录交给 `CodeIndexService`，以 TTL 轻量同步后执行查询；对话 / 任务 / 只读子代理中的每次 Agent 工具调用都记录到所属工作区的用量统计（次数、输出字符、按整文件读取估算的节省字符与 Token），UI 的 HTTP 搜索不冒算 Agent 用量。
+- 统计归属与 worktree 复用：用量与活动按 `usageRoot` 写入所属工作区索引库，隔离 worktree 会话的调用会汇总到工作区页面；首次为 worktree 建索引时从工作区现有索引库播种，并用文件内容哈希跳过内容未变化的文件，只重解析真正变化的文件。
+- 只读子代理：白名单加入代码工具后，子代理可在自身独立上下文中做代码定位，但依然不能写文件、执行命令或继续委派；对话、流程主控与验证会话按各自模式正常使用。
 
 ### 5.4 API 与页面
 

@@ -113,7 +113,7 @@ const USAGE_CELLS: { key: keyof CodeGraphStatus['usage']; label: string; hint: s
   { key: 'searches', label: '检索', hint: 'Agent 调用代码检索的次数' },
   { key: 'references', label: '引用', hint: '符号引用查询次数' },
   { key: 'contexts', label: '上下文', hint: '按符号取上下文片段的次数' },
-  { key: 'repoMaps', label: '地图读取', hint: '仓库地图被读取的次数（旧版自动注入已停用）' },
+  { key: 'impacts', label: '影响面', hint: '修改影响面（code_impact）查询次数' },
   { key: 'toolCalls', label: '工具调用', hint: '代码索引工具累计调用次数' },
 ];
 
@@ -733,7 +733,7 @@ export function CodeGraphPage() {
                 <em>再让 Agent 按需去读代码。</em>
               </h2>
               <p className="cg-hero-lead">
-                代码图谱在本机解析工作区，为每个文件建立符号、导入、引用与调用索引。Agent 不再每轮预先读取仓库地图；需要时由它自己调用 <code>code_search</code>、<code>code_references</code>、<code>code_context</code> 按符号精确取用片段 —— 不必把整个文件、整个目录一遍遍塞进上下文。
+                代码图谱在本机解析工作区，为每个文件建立符号、导入、引用与调用索引；依赖图与符号索引用于页面可视化、修改影响面分析与按需检索。需要时由 Agent 自己调用 <code>code_search</code>、<code>code_references</code>、<code>code_impact</code>、<code>code_context</code> 按符号精确取用片段 —— 不必把整个文件、整个目录一遍遍塞进上下文。
               </p>
               <ul className="cg-hero-points">
                 <li>
@@ -812,8 +812,8 @@ export function CodeGraphPage() {
                 <li>
                   <span className="cg-step-no mono">02</span>
                   <div>
-                    <strong>维护仓库地图</strong>
-                    <p>按目录与依赖核心度挑选关键文件，压进 token 预算，供你了解仓库结构；不再自动注入提示词。</p>
+                    <strong>构建依赖图谱</strong>
+                    <p>按目录与依赖核心度组织文件节点，用于页面可视化与修改影响面分析；不会自动注入提示词。</p>
                   </div>
                 </li>
                 <li>
@@ -1168,9 +1168,6 @@ export function CodeGraphPage() {
                   已节省约 <strong>{fmtBig(status.usage.savedTokensEstimate)}</strong> tokens
                   <em>（按避免整文件读取估算，少读 {fmtBig(status.usage.savedChars)} 字符）</em>
                 </span>
-              </p>
-              <p className="cg-usage-foot">
-                仓库地图累计读取 {fmtInt(status.usage.repoMapTokens)} tokens · 预算 {fmtInt(status.settings.maxMapTokens)} tokens
               </p>
             </section>
 

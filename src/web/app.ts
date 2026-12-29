@@ -2412,19 +2412,10 @@ export function createWebApp(
     h(async (req: any, res: any) => {
       const body = req.body || {};
       const ws = await codeWorkspace(body.workspaceId);
-      const patch: { enabled?: boolean; autoInject?: boolean; maxMapTokens?: number } = {};
+      const patch: { enabled?: boolean } = {};
       if (body.enabled !== undefined) {
         if (typeof body.enabled !== 'boolean') throw new BadRequestError('enabled 必须是布尔值');
         patch.enabled = body.enabled;
-      }
-      if (body.autoInject !== undefined) {
-        if (typeof body.autoInject !== 'boolean') throw new BadRequestError('autoInject 必须是布尔值');
-        patch.autoInject = body.autoInject;
-      }
-      if (body.maxMapTokens !== undefined) {
-        const n = Number(body.maxMapTokens);
-        if (!Number.isFinite(n)) throw new BadRequestError('maxMapTokens 必须是数字');
-        patch.maxMapTokens = Math.max(200, Math.min(4000, Math.trunc(n)));
       }
       try {
         codeSvc.updateSettings(patch);
