@@ -754,24 +754,26 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                                   <span className="session-time">
                                     {relativeTime(s.lastMessageAt || s.updatedAt)}
                                   </span>
-                                  {taskStatus && taskMeta && (
-                                    <span
-                                      className="session-task-status"
-                                      style={{ color: taskMeta.color }}
-                                      title={`看板状态：${taskMeta.label}`}
-                                    >
-                                      <span
-                                        className="session-task-dot"
-                                        style={{ background: taskMeta.color }}
-                                        aria-hidden="true"
-                                      />
-                                      {taskMeta.label}
-                                    </span>
-                                  )}
-                                  {s.running && (
+                                  {s.running ? (
                                     <span className="session-running">
                                       <span className="pulse-dot" aria-hidden="true" /> 执行中
                                     </span>
+                                  ) : (
+                                    taskStatus &&
+                                    taskMeta && (
+                                      <span
+                                        className="session-task-status"
+                                        style={{ color: taskMeta.color }}
+                                        title={`看板状态：${taskMeta.label}`}
+                                      >
+                                        <span
+                                          className="session-task-dot"
+                                          style={{ background: taskMeta.color }}
+                                          aria-hidden="true"
+                                        />
+                                        {taskMeta.label}
+                                      </span>
+                                    )
                                   )}
                                 </span>
                               </button>

@@ -341,15 +341,21 @@ export function ChatPanel({
               </div>
             )}
             <div className="chat-head-badges">
-              {isTask && taskMeta && (
-                <Badge variant="purple" dot dotColor={taskMeta.color}>
-                  来自看板 · {taskMeta.label}
+              {running && isTask ? (
+                <Badge variant="accent" dot>
+                  来自看板 · 执行中
                 </Badge>
-              )}
-              {running && (
+              ) : running ? (
                 <Badge variant="accent" dot>
                   执行中
                 </Badge>
+              ) : (
+                isTask &&
+                taskMeta && (
+                  <Badge variant="purple" dot dotColor={taskMeta.color}>
+                    来自看板 · {taskMeta.label}
+                  </Badge>
+                )
               )}
               {hook.streamState === 'reconnecting' && (
                 <Badge variant="warn" dot>
