@@ -242,12 +242,8 @@ export interface TaskColumnMeta {
 }
 
 export const TASK_COLUMNS: TaskColumnMeta[] = [
-  { key: 'discussion', label: '讨论中', color: '#8b9bb4', hint: '需求讨论与方案梳理' },
-  { key: 'todo', label: '待执行', color: '#6c8cff', hint: '已排期，等待开始' },
-  { key: 'in_progress', label: '执行中', color: '#f0a94a', hint: '正在推进的任务' },
-  { key: 'to_test', label: '待测试', color: '#b18cff', hint: '等待测试验收' },
-  { key: 'testing', label: '测试中', color: '#4fc3d9', hint: '测试验证进行中' },
-  { key: 'done', label: '已完成', color: '#56b980', hint: '已完成的任务' },
+  { key: 'in_progress', label: '执行中', color: '#f0a94a', hint: '总控正在推进任务' },
+  { key: 'done', label: '已完成', color: '#56b980', hint: '总控已完成，等待你验收' },
   { key: 'cancelled', label: '已取消', color: '#b07171', hint: '已取消的任务' },
 ];
 
@@ -845,10 +841,8 @@ export interface SessionEvent {
 // ------------------------------------------------------------------ 任务协作 2.1（前端视图类型）
 
 export const TASK_PHASE_LABELS: Record<TaskPhase, string> = {
-  clarifying: '需求澄清',
-  plan_review: '执行中',
+  clarifying: '对话',
   developing: '执行中',
-  verifying: '验证中',
   awaiting_acceptance: '待你验收',
   delivered: '已交付',
   cancelled: '已取消',

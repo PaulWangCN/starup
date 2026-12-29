@@ -123,16 +123,8 @@ export function firstLine(text: string): string {
 
 export function statusLabel(status: TaskStatus): string {
   switch (status) {
-    case 'discussion':
-      return '讨论中';
-    case 'todo':
-      return '待执行';
     case 'in_progress':
       return '执行中';
-    case 'to_test':
-      return '待测试';
-    case 'testing':
-      return '测试中';
     case 'done':
       return '已完成';
     case 'cancelled':

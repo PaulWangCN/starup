@@ -706,12 +706,12 @@ test('会话隔离：非 Git 只能直连；Worktree 创建、写文件、提交
   expect(missingReveal.status).toBe(404);
 });
 
-test('看板任务：创建在讨论中、状态历史、排序与 worktree 清理', async () => {
+test('看板任务：创建即执行中、状态历史、排序与 worktree 清理', async () => {
   const empty = await api('POST', '/tasks', { title: '仅建卡任务', agentId, workspaceId: gitWorkspaceId, description: '   ' });
   expect(empty.status).toBe(201);
   expect(empty.data.runId).toBeNull();
   const task = empty.data.task;
-  expect(task.task.status).toBe('discussion');
+  expect(task.task.status).toBe('in_progress');
   expect(task.kind).toBe('task');
   expect(task.gitMode).toBe('worktree');
   expect(fs.existsSync(task.cwd)).toBe(true);
@@ -736,9 +736,9 @@ test('看板任务：创建在讨论中、状态历史、排序与 worktree 清�
   expect(legacyAgentTask.data.task.agentName).toBe('总控助手');
   expect((await api('DELETE', `/tasks/${legacyAgentTask.data.task.id}`)).status).toBe(200);
 
-  const moved = await api('PATCH', `/tasks/${taskId}`, { status: 'todo' });
+  const moved = await api('PATCH', `/tasks/${taskId}`, { status: 'done' });
   expect(moved.status).toBe(200);
-  expect(moved.data.task.task.status).toBe('todo');
+  expect(moved.data.task.task.status).toBe('done');
   const ordered = await api('PATCH', `/tasks/${taskId}`, { order: 42 });
   expect(ordered.status).toBe(200);
   expect(ordered.data.task.task.order).toBe(42);
@@ -747,13 +747,13 @@ test('看板任务：创建在讨论中、状态历史、排序与 worktree 清�
 
   const history = await api('GET', `/tasks/${taskId}/history`);
   expect(history.status).toBe(200);
-  expect(history.data.history.map((h: any) => h.toStatus)).toEqual(['discussion', 'todo']);
+  expect(history.data.history.map((h: any) => h.toStatus)).toEqual(['in_progress', 'done']);
   expect(history.data.history[0].fromStatus).toBeNull();
 
   const board = await api('GET', '/tasks');
   expect(board.status).toBe(200);
   const inBoard = board.data.tasks.find((x: any) => x.id === taskId);
-  expect(inBoard.task.status).toBe('todo');
+  expect(inBoard.task.status).toBe('done');
   expect(inBoard.task.order).toBe(42);
 
   // 清理 worktree（保留会话），再删除任务

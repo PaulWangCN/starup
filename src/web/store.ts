@@ -2556,7 +2556,7 @@ export class WebStore {
   createTask(session: SessionRow, now: number): void {
     const tx = this.db.transaction(() => {
       this.insertSession(session);
-      const initialStatus = session.taskStatus || 'discussion';
+      const initialStatus = session.taskStatus || 'in_progress';
       this.stmt('INSERT INTO task_status_history (session_id, from_status, to_status, changed_at) VALUES (?, NULL, ?, ?)')
         .run(session.id, initialStatus, now);
     });

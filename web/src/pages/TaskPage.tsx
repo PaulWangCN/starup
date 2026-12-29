@@ -309,14 +309,10 @@ function controllerStatusTone(status: string | null | undefined): StatusTone {
 }
 
 function phaseTone(phase: TaskPhase | string | undefined): string {
-  const normalized = normalizePhase(phase ?? 'clarifying');
+  const normalized = normalizePhase(phase ?? 'developing');
   switch (normalized) {
-    case 'clarifying':
-      return 'is-clarify';
     case 'developing':
       return 'is-dev';
-    case 'verifying':
-      return 'is-verify';
     case 'awaiting_acceptance':
       return 'is-accept';
     case 'delivered':
@@ -324,7 +320,7 @@ function phaseTone(phase: TaskPhase | string | undefined): string {
     case 'cancelled':
       return 'is-cancel';
     default:
-      return 'is-clarify';
+      return 'is-dev';
   }
 }
 
@@ -462,7 +458,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     return () => window.clearInterval(timer);
   }, [load]);
 
-  const phase: TaskPhase = wf?.phase ?? session?.task?.phase ?? 'clarifying';
+  const phase: TaskPhase = wf?.phase ?? session?.task?.phase ?? 'developing';
 
   // 改动 tab、待验收与已交付阶段读取 git 状态（验收摘要需要改动文件数）
   useEffect(() => {
@@ -671,12 +667,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const elapsed = startTime ? Math.max(0, (ended ? wf?.acceptedAt ?? session?.updatedAt ?? nowTick : nowTick) - startTime.created) : null;
 const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
   const isPaused = !!plan?.pauseKind || pausedState;
-  // 头部当前阶段：总控派发/协调子代理 / 汇总验证 / 推进中（避免用户只看到一个转圈）。
+  // 头部当前阶段：总控派发/协调子代理 / 汇总验证（历史评审运行中）/ 推进中（避免用户只看到一个转圈）。
   const runningStage = !running
     ? null
     : activeWorkers > 0
       ? `总控正在协调 ${activeWorkers} 个子代理执行`
-      : phase === 'verifying' || reviewRuns.some((r) => r.status === 'running')
+      : reviewRuns.some((r) => r.status === 'running')
         ? '总控正在汇总验证'
         : '总控正在推进任务';
   const attention = session?.task?.attention ?? null;
@@ -966,7 +962,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
   }
 
   const normalizedPhase = normalizePhase(phase);
-  const stageIndex = PHASE_ORDER.indexOf(phase === 'cancelled' ? 'clarifying' : normalizedPhase);
+  const stageIndex = phase === 'cancelled' ? 0 : PHASE_ORDER.indexOf(normalizedPhase);
 
   return (
     <div className="task-page">
@@ -1674,7 +1670,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 </div>
               )}
 
-              {phase !== 'clarifying' && <ReceiptPanel taskId={taskId} phase={phase} />}
+              <ReceiptPanel taskId={taskId} phase={phase} />
             </section>
 
             {/* 执行进度 / 团队：总控状态 + 子代理列表 */}
@@ -1790,7 +1786,6 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 <div className="task-card-title">
                   <MessageSquare size={16} />
                   <h2>与总控对话</h2>
-                  {phase === 'clarifying' && <Badge variant="accent">需求澄清</Badge>}
                 </div>
                 <span className="task-muted">总控会直接开始工作、派发子代理并汇报进展</span>
               </div>
@@ -1846,11 +1841,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                   className="task-textarea"
                   rows={2}
                   value={chatText}
-                  placeholder={
-                    phase === 'clarifying'
-                      ? '描述需求，或回答总控的澄清问题…（Enter 发送，Shift+Enter 换行）'
-                      : '继续和总控沟通，或补充要求…'
-                  }
+                  placeholder="继续和总控沟通，或补充要求…（Enter 发送，Shift+Enter 换行）"
                   onChange={(e) => setChatText(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {

@@ -44,6 +44,11 @@ export interface PhaseInput {
   pendingApprovals: number;
 }
 
+/**
+ * 任务阶段只有一条主链路：执行中 → 待你验收 → 已交付（已取消单独一支）。
+ * 需求澄清在对话里完成，不再有独立的需求澄清/计划确认/验证中阶段；旧看板阶段（discussion/planning/review/testing）
+ * 一律按执行中处理，旧计划的暂停与失败信号仍通过 attention 呈现。
+ */
 export function computePhase(input: PhaseInput): PhaseInfo {
   const { stage, plan, steps, pendingApprovals } = input;
   const stageKind = stage?.kind ?? null;
@@ -58,16 +63,8 @@ export function computePhase(input: PhaseInput): PhaseInfo {
     phase = 'delivered';
   } else if (plan?.status === 'completed' || stageKind === 'done') {
     phase = 'awaiting_acceptance';
-  } else if (stageKind === 'planning') {
-    phase = plan && plan.approvedAt ? 'developing' : 'plan_review';
-  } else if (stageKind === 'execution') {
-    phase = 'developing';
-  } else if (stageKind === 'review' || stageKind === 'testing') {
-    phase = 'verifying';
-  } else if (stageKind === 'discussion') {
-    phase = plan && plan.pauseKind === 'plan_review' ? 'plan_review' : 'clarifying';
   } else {
-    phase = 'clarifying';
+    phase = 'developing';
   }
 
   const phaseLabel = TASK_PHASE_LABELS[phase];
@@ -94,11 +91,11 @@ export function computePhase(input: PhaseInput): PhaseInfo {
     waitingOnYou = true;
     statusText = '等你批准操作';
     hint = '批准后 AI 会继续执行；拒绝会告知 AI 并让它换一种方式。';
-  } else if (plan?.status === 'completed' || stageKind === 'done') {
+  } else if (phase === 'awaiting_acceptance') {
     attention = {
       kind: 'acceptance',
       title: '开发完成，等你验收',
-      detail: plan ? `共 ${steps.length} 步，已完成 ${completed} 步` : '流程已到达完成阶段',
+      detail: total > 0 ? `共 ${total} 步，已完成 ${completed} 步` : '总控已完成任务，请查看改动与验证结果。',
     };
     waitingOnYou = true;
     statusText = '开发完成，等你验收';
@@ -138,18 +135,15 @@ export function computePhase(input: PhaseInput): PhaseInfo {
     };
     statusText = '已暂停';
     hint = '点击继续后从暂停处恢复。';
-  } else if (phase === 'plan_review') {
-    statusText = '主控正在梳理计划';
-    hint = '计划生成后会请你确认；此时可以在对话里补充需求。';
-  } else if (phase === 'clarifying') {
-    statusText = total > 0 || plan ? '需求澄清中' : '等待开始';
-    hint = '在对话里和主控说清楚目标与验收标准，准备好后点击「开始开发」。';
-  } else if (phase === 'verifying') {
-    statusText = activeStep ? `验证中：${activeStep.title}` : `验证中 · ${stage?.name ?? '评审'}`;
-    hint = '验证者正在只读检查改动并运行测试。';
   } else {
-    statusText = activeStep ? `正在执行：${activeStep.title}` : '准备执行计划';
-    hint = total > 0 ? `已完成 ${completed}/${total} 步` : '主控正在准备下一步。';
+    const running = plan?.status === 'executing' || plan?.status === 'planning' || plan?.status === 'review';
+    statusText = activeStep ? `正在执行：${activeStep.title}` : running ? '总控执行中' : '等待开始';
+    hint =
+      total > 0
+        ? `已完成 ${completed}/${total} 步`
+        : running
+          ? '总控正在推进任务；你可以在对话中查看进展或补充要求。'
+          : '总控尚未开始推进；可在任务对话中补充要求或点击「开始执行」。';
   }
 
   return { phase, phaseLabel, statusText, hint, waitingOnYou, attention };

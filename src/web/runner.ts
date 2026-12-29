@@ -67,7 +67,7 @@ import {
   loadPolicy,
   resolveUnattendedAsk,
 } from './policy';
-import { ensureDefaultBoard } from './boards';
+import { ensureDefaultBoard, pickInitialTaskStage } from './boards';
 import { RunGuard, RUN_GUARD_SETTING_KEY, resolveRunGuardConfig } from './runGuard';
 import { AgentDocTracker, agentDocsTargetForToolCall } from './agentDocs';
 import { composeSystemPrompt } from './promptAssembly';
@@ -1112,7 +1112,7 @@ export class WebRunner {
       .filter(Boolean)
       .slice(0, 8);
     const board = ensureDefaultBoard(this.store);
-    const firstStage = board.stages[0];
+    const firstStage = pickInitialTaskStage(board) ?? board.stages[0];
     if (!firstStage) throw new BadRequestError('默认看板没有可用阶段');
     // 任务固定由内置总控承担；看板里历史遗留的 coordinatorAgentId 不再生效。
     const coordinator = coordinatorAgentView(this.store);
@@ -1174,7 +1174,7 @@ export class WebRunner {
       }
     }
     const view = await this.sessionDetail(this.store.getSessionRow(chatId) as SessionRow);
-    return { task: view, boardId: board.id, message: `已把对话转为任务「${title}」并进入「${firstStage.name}」阶段，主控正在准备计划。` };
+    return { task: view, boardId: board.id, message: `已把对话转为任务「${title}」并进入「${firstStage.name}」阶段，主控已开始推进。` };
   }
 
   // ---------------------------------------------------------------- 事件缓冲
@@ -1597,7 +1597,7 @@ export class WebRunner {
       if (agent.id !== COORDINATOR_AGENT_ID && !board.agentIds.includes(agent.id)) {
         throw new BadRequestError(`所选 Agent「${agent.name}」不在看板「${board.name}」的可用 Agent 列表中`);
       }
-      initialTaskStatus = board.stages[0].id;
+      initialTaskStatus = (pickInitialTaskStage(board) ?? board.stages[0]).id;
       autoFlow = opts.autoFlow === undefined || opts.autoFlow === null ? !!board.autoFlow : !!opts.autoFlow;
     }
 

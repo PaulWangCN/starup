@@ -173,7 +173,7 @@ function makeSessionRow(
     worktreeId: null,
     modelConfigId: null,
     modelId: null,
-    taskStatus: kind === 'task' ? 'discussion' : null,
+    taskStatus: kind === 'task' ? 'in_progress' : null,
     taskOrder: null,
     statusChangedAt: null,
     boardId: null,

@@ -12,6 +12,7 @@ import { WorkflowOrchestrator, type WorkflowRunnerLike } from '../orchestrator';
 import type { WorkflowHookContext, WorkflowHooks, WorkflowRunInfo, WorkflowTurnResult } from '../runner';
 import type { PlanRevision, PlanStep, SessionRow, TaskEvent, TaskPlan, WorkflowWorker } from '../types';
 import { COORDINATOR_AGENT_ID } from '../roles';
+import { ensureDefaultBoard } from '../boards';
 
 // 用例在临时仓库里真实跑 git worktree / 提交 / 合并，全量并行跑时放宽等待与用例超时。
 jest.setTimeout(120000);
@@ -557,6 +558,7 @@ describe('子代理（worker）：派发、隔离工作树、汇报与合并', (
     expect(wf.plan?.status).toBe('completed');
     expect(wf.plan?.summary).toContain('已完成模块实现');
     expect(wf.phase).toBe('awaiting_acceptance');
+    expect(store.getSessionRow(taskId)?.taskStatus).toBe('done');
     const completedEvent = store.listTaskEvents(taskId).find((e) => e.payload?.kind === 'task_completed');
     expect(completedEvent?.phase).toBe('accept');
     expect(completedEvent?.title).toBe('总控确认任务完成，等待用户验收');
@@ -1312,10 +1314,10 @@ describe('暂停、恢复、重试、取消与中断恢复', () => {
     const orch = new WorkflowOrchestrator(store, runner);
     const h = runner.workflowHooks!;
 
-    // 进行中 → 手动拖到 review：暂停计划并记录 gate 原因
-    createTask(store, 'task-stage-review', cwd, { taskStatus: 'to_test' });
+    // 已完成 → 手动拖回执行中：未验收时暂停计划并记录 gate 原因
+    createTask(store, 'task-stage-pause', cwd, { taskStatus: 'in_progress' });
     store.upsertTaskPlan({
-      taskId: 'task-stage-review',
+      taskId: 'task-stage-pause',
       status: 'executing',
       summary: '',
       version: 1,
@@ -1324,11 +1326,11 @@ describe('暂停、恢复、重试、取消与中断恢复', () => {
       createdAt: T0,
       updatedAt: T0,
     } as TaskPlan);
-    runner.onTaskStageChanged!('task-stage-review', 'in_progress', 'to_test', store.getSessionRow('task-stage-review')!);
-    const reviewPlan = store.getTaskPlan('task-stage-review')!;
-    expect(reviewPlan.status).toBe('paused');
-    expect(reviewPlan.pauseKind).toBe('gate');
-    expect(reviewPlan.pauseReason).toContain('已手动调整到');
+    runner.onTaskStageChanged!('task-stage-pause', 'done', 'in_progress', store.getSessionRow('task-stage-pause')!);
+    const pausedPlan = store.getTaskPlan('task-stage-pause')!;
+    expect(pausedPlan.status).toBe('paused');
+    expect(pausedPlan.pauseKind).toBe('gate');
+    expect(pausedPlan.pauseReason).toContain('已手动调整到');
 
     // 进行中 → 手动拖到 done：计划置 completed 进入待验收
     createTask(store, 'task-stage-done', cwd, { taskStatus: 'done' });
@@ -1424,5 +1426,61 @@ describe('暂停、恢复、重试、取消与中断恢复', () => {
     expect(backup!.id).not.toBe(cp0.id);
     await orch.rollbackCheckpoint(taskId, backup!.id);
     expect(readFile(cwd, 'notes.txt')).toBe('v2\n');
+  });
+
+  test('任务阶段模型：默认看板只有 执行中/已完成/已取消；旧阶段任务按计划状态迁移；阶段不再产出验证中/需求澄清', async () => {
+    const { store, cwd } = setup('stage-migration');
+    const def = store.getBoardRow('board-default')!;
+    expect(def.stages.map((s) => s.id)).toEqual(['in_progress', 'done', 'cancelled']);
+    expect(def.stages.map((s) => s.kind)).toEqual(['execution', 'done', 'cancelled']);
+
+    // 模拟旧版默认看板：含 需求澄清/计划待确认/执行中/验证中/交付检查/已完成/已取消
+    const legacyStages = [
+      { id: 'discussion', name: '需求澄清', color: '#6c8cff', kind: 'discussion' as const, description: '', agentId: null, autoAdvance: false },
+      { id: 'todo', name: '计划待确认', color: '#e0a84f', kind: 'planning' as const, description: '', agentId: null, autoAdvance: true },
+      { id: 'in_progress', name: '执行中', color: '#4fb8d8', kind: 'execution' as const, description: '', agentId: null, autoAdvance: true },
+      { id: 'to_test', name: '验证中', color: '#d47df0', kind: 'review' as const, description: '', agentId: null, autoAdvance: true },
+      { id: 'testing', name: '交付检查', color: '#f08a5d', kind: 'testing' as const, description: '', agentId: null, autoAdvance: true },
+      { id: 'done', name: '已完成', color: '#58c08a', kind: 'done' as const, description: '', agentId: null, autoAdvance: false },
+      { id: 'cancelled', name: '已取消', color: '#7a8296', kind: 'cancelled' as const, description: '', agentId: null, autoAdvance: false },
+    ];
+    store.updateBoard({ ...def, stages: legacyStages });
+    createTask(store, 'task-old-discussion', cwd, { taskStatus: 'discussion' });
+    createTask(store, 'task-old-todo', cwd, { taskStatus: 'todo' });
+    createTask(store, 'task-old-review', cwd, { taskStatus: 'to_test' });
+    createTask(store, 'task-old-testing', cwd, { taskStatus: 'testing' });
+    createTask(store, 'task-old-completed', cwd, { taskStatus: 'discussion' });
+    store.upsertTaskPlan({
+      taskId: 'task-old-completed', status: 'completed', summary: '', version: 1, runCount: 0, acceptedAt: null,
+      approvedAt: T0, createdAt: T0, updatedAt: T0,
+    } as TaskPlan);
+    createTask(store, 'task-old-cancelled', cwd, { taskStatus: 'to_test' });
+    store.upsertTaskPlan({
+      taskId: 'task-old-cancelled', status: 'cancelled', summary: '', version: 1, runCount: 0, acceptedAt: null,
+      approvedAt: T0, createdAt: T0, updatedAt: T0,
+    } as TaskPlan);
+    createTask(store, 'task-old-accepted', cwd, { taskStatus: 'done' });
+    store.upsertTaskPlan({
+      taskId: 'task-old-accepted', status: 'completed', summary: '', version: 1, runCount: 0, acceptedAt: T0 + 5,
+      approvedAt: T0, createdAt: T0, updatedAt: T0,
+    } as TaskPlan);
+
+    ensureDefaultBoard(store);
+    const upgraded = store.getBoardRow('board-default')!;
+    expect(upgraded.stages.map((s) => s.id)).toEqual(['in_progress', 'done', 'cancelled']);
+    expect(store.getSessionRow('task-old-discussion')?.taskStatus).toBe('in_progress');
+    expect(store.getSessionRow('task-old-todo')?.taskStatus).toBe('in_progress');
+    expect(store.getSessionRow('task-old-review')?.taskStatus).toBe('in_progress');
+    expect(store.getSessionRow('task-old-testing')?.taskStatus).toBe('in_progress');
+    expect(store.getSessionRow('task-old-completed')?.taskStatus).toBe('done');
+    expect(store.getSessionRow('task-old-cancelled')?.taskStatus).toBe('cancelled');
+    expect(store.getSessionRow('task-old-accepted')?.taskStatus).toBe('done');
+
+    const orch = new WorkflowOrchestrator(store, new FakeRunner(store, () => ({})));
+    expect(orch.getWorkflow('task-old-discussion').phase).toBe('developing');
+    expect(orch.getWorkflow('task-old-review').phase).toBe('developing');
+    expect(orch.getWorkflow('task-old-completed').phase).toBe('awaiting_acceptance');
+    expect(orch.getWorkflow('task-old-cancelled').phase).toBe('cancelled');
+    expect(orch.getWorkflow('task-old-accepted').phase).toBe('delivered');
   });
 });
