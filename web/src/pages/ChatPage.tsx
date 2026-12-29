@@ -894,7 +894,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               </div>
               <div className="chat-empty-tips">
                 <span>
-                  <Sparkles size={12} aria-hidden="true" /> 只读咨询 · 改动另开任务
+                  <Sparkles size={12} aria-hidden="true" /> 只读咨询 · 聊清后主控自动建任务
                 </span>
                 <span>Enter 发送 · Shift+Enter 换行</span>
               </div>
