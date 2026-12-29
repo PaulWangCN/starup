@@ -16,6 +16,7 @@ import {
   dialog,
   ipcMain,
   nativeImage,
+  net,
   powerSaveBlocker,
   safeStorage,
   screen,
@@ -37,6 +38,7 @@ import {
   type DesktopPreferences,
 } from './preferences';
 import { UpdateManager } from './update-manager';
+import { createUpdateFetch } from './update-fetch';
 import {
   UpdateError,
   compareSemver,
@@ -429,7 +431,13 @@ const updateManager = new UpdateManager({
   releasesUrl: RELEASES_URL,
   downloadBase: UPDATE_DOWNLOAD_BASE,
   updateDir: UPDATE_DIR,
-  fetchImpl: (url, init) => fetch(url, init as any),
+  // 按系统代理选择传输栈：有代理时走 Electron net.fetch（Chromium 网络栈，遵循系统代理与系统证书），
+  // 否则回退 Node 全局 fetch。session.defaultSession 与 net.fetch 保持惰性求值（updateManager 在模块顶层创建）。
+  fetchImpl: createUpdateFetch({
+    netFetch: (url, init) => net.fetch(url, init),
+    resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+    nodeFetch: (url, init) => fetch(url, init as any),
+  }),
   autoDownload: UPDATE_AUTO_DOWNLOAD,
   canAutoReplaceMac: canAutoReplaceCurrentMacApp,
   onState: (state) => {
