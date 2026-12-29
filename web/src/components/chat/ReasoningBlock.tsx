@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Brain, ChevronDown } from 'lucide-react';
 import { cx } from '../../lib/cx';
 
 export function ReasoningBlock({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const [open, setOpen] = useState(false);
-  const chars = text.replace(/\s+/g, '').length;
+  // 思考文本在整个流式期间每个 flush 都会重渲染，但只有文本变化时才需要重算字数（整段正则扫描不便宜）。
+  const chars = useMemo(() => text.replace(/\s+/g, '').length, [text]);
 
   return (
     <div className={cx('reasoning', open && 'is-open', streaming && 'is-streaming')}>

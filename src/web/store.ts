@@ -271,6 +271,13 @@ export class WebStore {
   private readonly secretBox: SecretBox;
   private modelCacheVersion = -1;
   private modelCache = new Map<string, unknown>();
+  /**
+   * 会话级消息版本：仅在某个会话的消息被增删（addMessage/deleteMessage/deleteSession）时递增，
+   * 供上下文组装等派生缓存精确失效。不能用整体 readVersion —— 运行中写入用量/事件等任何表都会让它变化，
+   * 那会让消息缓存频繁落空，失去意义。
+   */
+  private messageVersions = new Map<string, number>();
+  private messageVersionSeq = 0;
 
   constructor(dataDir: string, options: WebStoreOptions = {}) {
     this.dataDir = path.resolve(dataDir);
@@ -325,6 +332,16 @@ export class WebStore {
     const value = build();
     this.modelCache.set(key, value);
     return value;
+  }
+
+  /** 某个会话的消息版本号：消息集合变化（新增/删除/整会话删除）时递增；未变化时保持稳定。 */
+  messageVersion(sessionId: string): number {
+    return this.messageVersions.get(sessionId) ?? 0;
+  }
+
+  private noteMessageChange(sessionId: string): void {
+    this.messageVersionSeq += 1;
+    this.messageVersions.set(sessionId, this.messageVersionSeq);
   }
 
   /**
@@ -2346,7 +2363,10 @@ export class WebStore {
       }
     });
     tx();
-    for (const sessionId of removedSessionIds) removeSessionAttachmentDir(this.dataDir, sessionId);
+    for (const sessionId of removedSessionIds) {
+      this.noteMessageChange(sessionId);
+      removeSessionAttachmentDir(this.dataDir, sessionId);
+    }
   }
 
   // ------------------------------------------------------------------ messages
@@ -2456,6 +2476,7 @@ export class WebStore {
       this.stmt('UPDATE sessions SET last_message_at = ?, updated_at = ? WHERE id = ?').run(now, now, sessionId);
     });
     tx();
+    this.noteMessageChange(sessionId);
     return this.getMessage(id) as UiMessage;
   }
 
@@ -2488,6 +2509,7 @@ export class WebStore {
     const atts = this.stmt('SELECT file_name FROM message_attachments WHERE message_id = ?').all(messageId) as Array<{ file_name: string }>;
     this.stmt('DELETE FROM message_attachments WHERE message_id = ?').run(messageId);
     this.stmt('DELETE FROM messages WHERE session_id = ? AND id = ?').run(sessionId, messageId);
+    this.noteMessageChange(sessionId);
     if (atts.length) {
       const root = path.resolve(this.dataDir, 'chat-attachments');
       for (const a of atts) {

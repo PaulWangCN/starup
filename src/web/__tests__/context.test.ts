@@ -168,4 +168,86 @@ describe('会话上下文压缩', () => {
     expect(after.view.estimatedTokens).toBeLessThan(before.view.estimatedTokens);
     expect(after.messages.length).toBeLessThan(before.messages.length + 1);
   });
+
+  test('上下文缓存：同一消息版本内重复 build 不重复扫描消息表，返回数组与缓存隔离', () => {
+    const id = 'ctx-cache-1';
+    store.insertSession(sessionRow(id));
+    const m1 = store.addMessage(id, { role: 'user', content: '第一问：' + '背景'.repeat(200) });
+    store.addMessage(id, { role: 'assistant', content: '第一答：' + '说明'.repeat(200) });
+    const spy = jest.spyOn(store, 'listMessages');
+    try {
+      const a = ctx.build(id);
+      const b = ctx.build(id);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(b.view.estimatedTokens).toBe(a.view.estimatedTokens);
+      expect(b.messages).toEqual(a.messages);
+
+      // 调用方（runner）会往 messages 里追加工具结果、对 rawMessages 切片：不能污染缓存
+      a.messages.push({ role: 'user', content: '注入的临时消息', timestamp: Date.now() });
+      a.rawMessages.pop();
+      const c = ctx.build(id);
+      expect(c.messages).toHaveLength(b.messages.length);
+      expect(c.rawMessages).toHaveLength(b.rawMessages.length);
+      expect(c.messages).toEqual(b.messages);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      // 新增消息：消息版本变化，重新读取并纳入新消息；结果与无缓存的新实例完全一致
+      store.addMessage(id, { role: 'user', content: '第二问' });
+      const d = ctx.build(id);
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(d.view.totalMessages).toBe(3);
+      const fresh = new WebContextService(store).build(id);
+      expect(spy).toHaveBeenCalledTimes(3);
+      expect(d.messages).toEqual(fresh.messages);
+      expect(d.view.estimatedTokens).toBe(fresh.view.estimatedTokens);
+
+      // 删除消息：版本再次变化，缓存立即失效
+      store.deleteMessage(id, m1.id);
+      const e = ctx.build(id);
+      expect(spy).toHaveBeenCalledTimes(4);
+      expect(e.view.totalMessages).toBe(2);
+      expect(e.messages.some((m) => String(m.content).startsWith('第一问'))).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('上下文缓存：摘要/保留区变化在不改消息的情况下立即生效', async () => {
+    const id = 'ctx-cache-2';
+    store.insertSession(sessionRow(id));
+    for (let i = 0; i < 10; i++) {
+      store.addMessage(id, { role: 'user', content: `第${i}轮需求：` + '细节'.repeat(1400) });
+      store.addMessage(id, { role: 'assistant', content: `第${i}轮答复：` + '说明'.repeat(1400) });
+    }
+    const before = ctx.build(id);
+    const out = await ctx.compact(id, async () => ({ content: '## 摘要\n前半程已压缩。' }));
+    expect(out.compacted).toBe(true);
+    const spy = jest.spyOn(store, 'listMessages');
+    try {
+      // 压缩只改 session_contexts，不改消息集合：随后的 build 仍命中消息缓存，但必须反映新的摘要与保留区。
+      const after = ctx.build(id);
+      expect(spy).toHaveBeenCalledTimes(0);
+      expect(String(after.messages[0].content)).toContain('前半程已压缩');
+      expect(after.view.coveredMessages).toBeGreaterThan(0);
+      expect(after.view.estimatedTokens).toBeLessThan(before.view.estimatedTokens);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test('上下文缓存：不同会话互不串用', () => {
+    const idA = 'ctx-cache-a';
+    const idB = 'ctx-cache-b';
+    store.insertSession(sessionRow(idA));
+    store.insertSession(sessionRow(idB));
+    store.addMessage(idA, { role: 'user', content: '会话 A 的消息' });
+    store.addMessage(idB, { role: 'user', content: '会话 B 的消息' });
+    const a = ctx.build(idA);
+    const b = ctx.build(idB);
+    expect(String(a.messages[0].content)).toContain('会话 A');
+    expect(String(b.messages[0].content)).toContain('会话 B');
+    const a2 = ctx.build(idA);
+    expect(a2.messages).toEqual(a.messages);
+    expect(String(a2.messages[0].content)).not.toContain('会话 B');
+  });
 });
