@@ -1290,7 +1290,7 @@ describe('Hooks — Runner 集成（真实工具分派，不调用模型）', ()
     opts: { run?: any; callId?: string; signal?: AbortSignal } = {}
   ): Promise<{ success: boolean; result?: string; error?: string }> {
     callSeq += 1;
-    const toolset = { defs: [], mcpMap: new Map(), skills: [], workflow: null, memory: null };
+    const toolset = { defs: [], mcpMap: new Map(), workflow: null, memory: null };
     return (runner as any).executeOneTool(
       row,
       { id: opts.callId ?? `call-hook-${callSeq}`, name, arguments: '' },
@@ -1657,7 +1657,7 @@ describe('Hooks — HTTP API', () => {
 
     // 真实工具调用 → post hook 执行并审计
     const row = sessionRowForApi(work, wsId);
-    const toolset = { defs: [], mcpMap: new Map(), skills: [], workflow: null, memory: null };
+    const toolset = { defs: [], mcpMap: new Map(), workflow: null, memory: null };
     const execResult = await (runner as any).executeOneTool(
       row,
       { id: 'call-api-1', name: 'write', arguments: '' },

@@ -49,7 +49,6 @@ import {
 } from './workspaces';
 import { detachMcpFromAgents, listAgents } from './agents';
 import { listBoards } from './boards';
-import { createSkill, deleteSkill, listSkills, setSkillEnabled, updateSkill } from './skills';
 import { HooksTrustError, getHooksView, setHooksTrust } from './hooks';
 import { buildReliabilityOverview, buildTaskTrace } from './trace';
 import { createHostOriginGuard } from './hostGuard';
@@ -1815,57 +1814,6 @@ export function createWebApp(
     res.json({ boards: listBoards(store) });
   });
 
-  // ------------------------------------------------------------ Skills
-  app.get('/api/skills', (req: any, res: any) => {
-    const skills = listSkills(store, store.dataDir).sort((a, b) =>
-      a.name.localeCompare(b.name, 'zh-CN')
-    );
-    res.json({ skills });
-  });
-
-  app.post(
-    '/api/skills',
-    h((req: any, res: any) => {
-      const skill = createSkill(store, store.dataDir, req.body || {});
-      broadcast('skills', skill.id);
-      broadcast('agents');
-      res.status(201).json({ skill });
-    })
-  );
-
-  app.put(
-    '/api/skills/:id',
-    h((req: any, res: any) => {
-      const skill = updateSkill(store, store.dataDir, req.params.id, req.body || {});
-      broadcast('skills', skill.id);
-      broadcast('agents');
-      res.json({ skill });
-    })
-  );
-
-  app.put(
-    '/api/skills/:id/toggle',
-    h((req: any, res: any) => {
-      if (typeof req.body?.enabled !== 'boolean') {
-        throw new BadRequestError('enabled 必须是布尔值');
-      }
-      const skill = setSkillEnabled(store, store.dataDir, req.params.id, req.body.enabled);
-      broadcast('skills', skill.id);
-      broadcast('agents');
-      res.json({ skill });
-    })
-  );
-
-  app.delete(
-    '/api/skills/:id',
-    h((req: any, res: any) => {
-      const result = deleteSkill(store, store.dataDir, req.params.id);
-      broadcast('skills', result.id);
-      broadcast('agents');
-      res.json(result);
-    })
-  );
-
   // ------------------------------------------------------------ MCP
   app.get('/api/mcp', (req: any, res: any) => {
     res.json({ servers: mcp.listServers() });
@@ -1989,7 +1937,6 @@ export function createWebApp(
       defaultWorkspaceAutoRoot: defaultWorkspaceRoot(store.dataDir),
       dataDir: store.dataDir,
       version,
-      skillsDir: path.join(store.dataDir, 'skills'),
       opencodeConfigPath: cfgPath,
       opencodeConfigAvailable: fs.existsSync(cfgPath),
       isDefaultWorktreeRoot:

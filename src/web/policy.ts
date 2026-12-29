@@ -156,7 +156,6 @@ export const AUTO_TOOLS = new Set([
   'submit_plan',
   'report_review',
   'save_artifact',
-  'load_skill',
   'memory_search',
   'memory_save',
   'delegate_task',
@@ -331,7 +330,7 @@ export function assessToolCall(
   // 不走 ask/审批，也不受自主权策略放宽。这是「工具集不提供」之外的第二道硬保障，防止模型幻觉调用。
   if (mode === 'delegate') {
     if (DELEGATE_READONLY_TOOL_NAMES.has(name) && name !== 'delegate_task') {
-      const target = String(args?.file_path ?? args?.path ?? args?.pattern ?? args?.url ?? args?.skillId ?? args?.query ?? args?.file ?? args?.symbol ?? '');
+      const target = String(args?.file_path ?? args?.path ?? args?.pattern ?? args?.url ?? args?.query ?? args?.file ?? args?.symbol ?? '');
       return {
         category: 'read',
         effect: 'auto',
@@ -344,7 +343,7 @@ export function assessToolCall(
       };
     }
     const allowText =
-      'read、glob、grep、list_dir（过渡兼容）、code_search、code_references、code_context、code_diagnostics、code_impact、load_skill、memory_search、fetch_url、web_search、web_fetch';
+      'read、glob、grep、list_dir（过渡兼容）、code_search、code_references、code_context、code_diagnostics、code_impact、memory_search、fetch_url、web_search、web_fetch';
     return {
       category: 'exec',
       effect: 'deny',

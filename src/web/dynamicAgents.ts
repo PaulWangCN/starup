@@ -256,7 +256,6 @@ export function materializeDynamicAgent(store: WebStore, input: MaterializeDynam
     modelConfigId: null,
     modelId: null,
     enabled: true,
-    skillIds: [],
     mcpServerIds: [],
     builtin: false,
     roleKey: key,
