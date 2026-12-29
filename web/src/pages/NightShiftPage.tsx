@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import '../styles/ops.css';
 import {
-  CheckCircle2,
   CircleAlert,
   Clock,
   ListTodo,
@@ -17,7 +16,7 @@ import {
 } from 'lucide-react';
 import { api, errMsg } from '../api';
 import type { NightJob, NightJobAskFallback, NightJobInput, NightJobStatus, NightReport, Workspace } from '../types';
-import { Badge, Button, Field, Input, Modal, Select, Switch, Textarea, EmptyState } from '../components/ui';
+import { Badge, Button, Field, Input, Modal, Select, Textarea, EmptyState } from '../components/ui';
 import { AutomationHeader } from '../components/automation/AutomationHeader';
 import { useToast } from '../components/ToastProvider';
 import { useInvalidate } from '../lib/events';
@@ -28,7 +27,7 @@ import { navigate } from '../router';
 const STATUS_LABEL: Record<NightJobStatus, string> = {
   queued: '已排期',
   running: '执行中',
-  awaiting_plan: '待确认计划',
+  awaiting_plan: '待处理',
   awaiting_acceptance: '待你验收',
   completed: '已完成',
   failed: '失败',
@@ -84,7 +83,6 @@ export function NightShiftPage() {
   const [title, setTitle] = useState('');
   const [workspaceId, setWorkspaceId] = useState('');
   const [scheduled, setScheduled] = useState(() => toLocalInput(tonightAt(23, 0)));
-  const [autoApprovePlan, setAutoApprovePlan] = useState(false);
   const [askFallback, setAskFallback] = useState<NightJobAskFallback>('inherit');
 
   const load = useCallback(async (silent = false) => {
@@ -123,7 +121,6 @@ export function NightShiftPage() {
     setTitle('');
     setWorkspaceId('');
     setScheduled(toLocalInput(tonightAt(23, 0)));
-    setAutoApprovePlan(false);
     setAskFallback('inherit');
     setFormError(null);
     setModalOpen(true);
@@ -142,7 +139,6 @@ export function NightShiftPage() {
     setTitle(job.title);
     setWorkspaceId(job.workspaceId || '');
     setScheduled(toLocalInput(job.scheduledFor));
-    setAutoApprovePlan(job.autoApprovePlan);
     setAskFallback(job.askFallback ?? 'inherit');
     setFormError(null);
     setModalOpen(true);
@@ -170,7 +166,6 @@ export function NightShiftPage() {
       workspaceId: workspaceId || null,
       agentId: ASSISTANT_AGENT_ID,
       scheduledFor: ts,
-      autoApprovePlan,
       askFallback,
     };
     setSaving(true);
@@ -181,7 +176,7 @@ export function NightShiftPage() {
         toast.success('夜航任务已更新');
       } else {
         await api.createNightJob(body);
-        toast.success(autoApprovePlan ? '已加入夜航：到点自动开工并确认计划' : '已加入夜航：到点开工，计划等你确认');
+        toast.success('已加入夜航：到点自动开工并运行');
       }
       setModalOpen(false);
       await load(true);
@@ -192,7 +187,7 @@ export function NightShiftPage() {
     }
   };
 
-  const runAction = async (job: NightJob, action: 'run' | 'approve' | 'cancel' | 'delete') => {
+  const runAction = async (job: NightJob, action: 'run' | 'cancel' | 'delete') => {
     if (action === 'cancel' && !window.confirm(`取消夜航任务「${job.title}」吗？已产生的改动会保留在任务工作区。`)) return;
     if (action === 'delete' && !window.confirm(`从夜航队列移除「${job.title}」吗？不会删除已创建的任务。`)) return;
     setBusyId(job.id);
@@ -200,9 +195,6 @@ export function NightShiftPage() {
       if (action === 'run') {
         await api.runNightJob(job.id);
         toast.success('已请求立即开始，队列会按顺序执行');
-      } else if (action === 'approve') {
-        await api.approveNightJob(job.id);
-        toast.success('计划已确认，AI 继续执行');
       } else if (action === 'cancel') {
         await api.cancelNightJob(job.id);
         toast.success('夜航任务已取消');
@@ -233,7 +225,7 @@ export function NightShiftPage() {
       <AutomationHeader
         active="night"
         title="夜航"
-        description="把想做的改进排进队列。到点后总控会按顺序开工、自己确认计划、完成开发与验证；遇到失败会停下并说明原因，绝不乱改。早上打开就是一份可以直接决定和验收的早报。"
+        description="把想做的改进排进队列。到点后总控会按顺序开工、自动派发子代理完成开发与验证；遇到失败会停下并说明原因，绝不乱改。早上打开就是一份可以直接决定和验收的早报。"
         actions={
           <>
             <Button variant="ghost" icon={<RefreshCw size={15} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
@@ -256,7 +248,6 @@ export function NightShiftPage() {
       <section className="night-stats" aria-label="夜航概览">
         <div className="night-stat"><span>排队中</span><strong>{jobs.filter((j) => j.status === 'queued').length}</strong><em>到点自动开工</em></div>
         <div className="night-stat"><span>执行中</span><strong>{counts?.active ?? 0}</strong><em>同一时间只跑一件</em></div>
-        <div className="night-stat is-warn"><span>待你确认计划</span><strong>{counts?.awaitingPlan ?? 0}</strong><em>关掉自动确认时出现</em></div>
         <div className="night-stat is-accent"><span>待你验收</span><strong>{counts?.awaitingAcceptance ?? 0}</strong><em>早报里优先看</em></div>
         <div className="night-stat is-ok"><span>已完成</span><strong>{counts?.completed ?? 0}</strong><em>可接受交付</em></div>
         <div className="night-stat is-danger"><span>失败</span><strong>{counts?.failed ?? 0}</strong><em>不会自动重试</em></div>
@@ -322,7 +313,6 @@ export function NightShiftPage() {
                 <button type="button" onClick={() => navigate('/inbox')}>
                   <strong>{report.awaitingAcceptance}</strong><span>等你验收</span>
                 </button>
-                <span className="night-report-count"><strong>{report.pendingPlans}</strong><span>待确认计划</span></span>
                 <span className="night-report-count"><strong>{report.pendingApprovals}</strong><span>待批敏感动作</span></span>
               </div>
               {report.groups.filter((g) => g.jobs.length > 0).map((group) => (
@@ -408,13 +398,6 @@ export function NightShiftPage() {
             <button type="button" onClick={() => setScheduled(toLocalInput(tonightAt(23, 0)))}>今晚 23:00</button>
             <button type="button" onClick={() => setScheduled(toLocalInput(tonightAt(8, 0)))}>明早 08:00</button>
           </div>
-          <label className="night-switch-row">
-            <Switch checked={autoApprovePlan} onChange={setAutoApprovePlan} label="自动确认执行计划" />
-            <div>
-              <strong>自动确认执行计划</strong>
-              <span>无人值守默认关闭：计划会停下等你确认；开启后 AI 生成计划就直接开始开发（高风险动作仍按下方守卫策略处理）。</span>
-            </div>
-          </label>
           <Field
             label="无人值守时遇到「先问我」的动作"
             hint="只影响夜航自动运行期间需要你批准的动作（如推送、读密钥、删除）；白天交互审批不变。默认跟随全局夜航守卫，全局默认是直接拒绝。"
@@ -444,7 +427,7 @@ function NightJobCard({
 }: {
   job: NightJob;
   busy: boolean;
-  onAction: (job: NightJob, action: 'run' | 'approve' | 'cancel' | 'delete') => Promise<void>;
+  onAction: (job: NightJob, action: 'run' | 'cancel' | 'delete') => Promise<void>;
   onEdit: (job: NightJob) => void;
 }) {
   return (
@@ -453,7 +436,6 @@ function NightJobCard({
         <div className="night-card-top">
           <Badge variant={STATUS_VARIANT[job.status]} dot>{STATUS_LABEL[job.status]}</Badge>
           {job.taskPhaseLabel && <Badge variant="outline">{job.taskPhaseLabel}</Badge>}
-          {job.autoApprovePlan && <Badge variant="neutral">自动确认计划</Badge>}
           {job.askFallback === 'deny' && <Badge variant="neutral">守卫：拒绝需批准动作</Badge>}
           {job.askFallback === 'allow' && <Badge variant="warn">守卫：自动放行</Badge>}
           <span className="night-card-time" title={`排期 ${formatDate(job.scheduledFor)}`}><Clock size={12} /> {job.status === 'queued' ? formatDate(job.scheduledFor) : relativeTime(job.startedAt ?? job.createdAt)}</span>
@@ -480,11 +462,6 @@ function NightJobCard({
         {job.status === 'queued' && (
           <Button size="sm" variant="ghost" icon={<Pencil size={13} />} disabled={busy} onClick={() => onEdit(job)}>
             编辑
-          </Button>
-        )}
-        {job.status === 'awaiting_plan' && (
-          <Button size="sm" variant="primary" icon={<CheckCircle2 size={13} />} loading={busy} onClick={() => void onAction(job, 'approve')}>
-            确认计划
           </Button>
         )}
         {job.status === 'awaiting_acceptance' && job.taskId && (

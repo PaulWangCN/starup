@@ -851,7 +851,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               <h2>开始一段新对话</h2>
               <p>
                    从左侧选择一个会话继续，或新建咨询对话。先和总控助手查资料、讨论方案，不修改文件；
-                   把需求聊清楚后主控会自动创建任务并生成计划，计划仍需你确认后才会改代码。
+                   需要落地为开发任务时，到「任务」创建任务，由总控直接派发子代理执行并汇报。
               </p>
               <div className="chat-empty-actions">
                 <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
@@ -863,7 +863,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               </div>
               <div className="chat-empty-tips">
                 <span>
-                  <Sparkles size={12} aria-hidden="true" /> 只读咨询 · 聊清后主控自动建任务
+                  <Sparkles size={12} aria-hidden="true" /> 只读咨询 · 不直接修改文件
                 </span>
                 <span>Enter 发送 · Shift+Enter 换行</span>
               </div>

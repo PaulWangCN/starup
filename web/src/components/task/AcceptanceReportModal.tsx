@@ -182,9 +182,11 @@ export function AcceptanceReportModal({
 
             <div className="accept-report-metrics">
               <div>
-                <span>执行计划</span>
+                <span>执行进展</span>
                 <strong>
-                  {report.plan ? `${report.plan.stepsCompleted}/${report.plan.stepsTotal} 步完成` : '未生成计划'}
+                  {report.plan && report.plan.stepsTotal > 0
+                    ? `${report.plan.stepsCompleted}/${report.plan.stepsTotal} 步完成`
+                    : '总控与子代理已汇总交付'}
                 </strong>
                 <em>{report.plan ? `已返工 ${report.plan.reworkCount} 次` : '—'}</em>
               </div>

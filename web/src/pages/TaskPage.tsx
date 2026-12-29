@@ -17,6 +17,7 @@ import {
   Loader2,
   MessageSquare,
   MessageCircleQuestion,
+  Megaphone,
   Network,
   Pause,
   Play,
@@ -28,6 +29,7 @@ import {
   Sparkles,
   SquareKanban,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import { api, errMsg, type WorkflowAction } from '../api';
@@ -36,32 +38,32 @@ import { useToast } from '../components/ToastProvider';
 import { Button, Badge, ConfirmDialog } from '../components/ui';
 import { AcceptanceReportModal } from '../components/task/AcceptanceReportModal';
 import { ReceiptPanel } from '../components/receipt/ReceiptPanel';
-import PlanFlowGraph from '../components/task/PlanFlowGraph';
-import StepDetailDrawer from '../components/task/StepDetailDrawer';
-import PlanActivity, { PlanClock } from '../components/task/PlanActivity';
 import { LiveElapsed } from '../components/task/LiveElapsed';
-import { findStepRun, resolveStepAgent } from '../components/task/task-time';
 import { DeliveryChip, TaskDeliveryStatus } from '../components/task/DeliveryStatus';
 import { AgentQuestionCard } from '../components/AgentQuestionCard';
 import { RateLimitBanner } from '../components/RateLimitBanner';
 import { cx } from '../lib/cx';
 import { keepIfSame } from '../lib/snapshot';
-import { fmtDuration, fmtTime, nextActionText, pauseKindHint, PHASE_ORDER, readableMultiline } from '../lib/taskStatusText';
+import {
+  fmtDuration,
+  fmtTime,
+  nextActionText,
+  normalizePhase,
+  pauseKindHint,
+  phaseDisplayLabel,
+  PHASE_ORDER,
+  readableMultiline,
+} from '../lib/taskStatusText';
 import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
 import {
-  TASK_PHASE_LABELS,
   type AgentQuestion,
   type ApprovalRequest,
   type GitFileDiff,
   type GitStatus,
-  type PlanRevision,
-  type PlanStep,
-  type ProviderConfig,
   type ReviewCommentSide,
   type Session,
   type TaskEvent,
   type TaskEventPhase,
-  type TaskRun,
   type TaskPhase,
   type TaskReviewComment,
   type UiMessage,
@@ -236,87 +238,82 @@ function reviewPassed(artifact: { title: string }): boolean {
   return /验收通过/.test(artifact.title);
 }
 
-interface RevisionChange {
-  kind: 'initial' | 'add' | 'remove' | 'change' | 'order';
-  text: string;
+type StatusTone = 'neutral' | 'accent' | 'success' | 'danger' | 'warn';
+
+const WORKER_STATUS_LABEL: Record<string, string> = {
+  queued: '排队中',
+  running: '执行中',
+  idle: '空闲',
+  reported: '已汇报',
+  merged: '已合并',
+  stopped: '已停止',
+  failed: '失败',
+};
+
+function workerStatusLabel(status: string): string {
+  return WORKER_STATUS_LABEL[status] ?? status;
 }
 
-/** 计算相邻两版计划的文字差异：新增/删除步骤、改标题/说明/执行者/验收标准、顺序调整。 */
-function diffRevisions(prev: PlanRevision | null, curr: PlanRevision): RevisionChange[] {
-  if (!prev) return [{ kind: 'initial', text: '首个版本，尚无上一版可对比' }];
-  const changes: RevisionChange[] = [];
-  const prevSteps = prev.steps ?? [];
-  const currSteps = curr.steps ?? [];
-  const prevById = new Map(prevSteps.map((s, i) => [s.id || `#${i}`, s]));
-  const currById = new Map(currSteps.map((s, i) => [s.id || `#${i}`, s]));
-  if (prev.summary !== curr.summary) changes.push({ kind: 'change', text: '计划摘要已更新' });
-  currSteps.forEach((s, i) => {
-    const key = s.id || `#${i}`;
-    const old = prevById.get(key);
-    if (!old) {
-      changes.push({ kind: 'add', text: `新增步骤 ${i + 1}：${s.title}` });
-      return;
-    }
-    if (old.title !== s.title) changes.push({ kind: 'change', text: `步骤 ${i + 1} 标题：「${old.title}」→「${s.title}」` });
-    if (old.description !== s.description) changes.push({ kind: 'change', text: `步骤 ${i + 1} 描述已修改` });
-    if (old.instruction !== s.instruction) changes.push({ kind: 'change', text: `步骤 ${i + 1} 执行说明已修改` });
-    if (old.agentId !== s.agentId) changes.push({ kind: 'change', text: `步骤 ${i + 1} 执行者已更换` });
-    if ((old.modelConfigId ?? null) !== (s.modelConfigId ?? null) || (old.modelId ?? null) !== (s.modelId ?? null)) {
-      changes.push({ kind: 'change', text: `步骤 ${i + 1} 模型绑定已修改` });
-    }
-    if (JSON.stringify(old.acceptance ?? []) !== JSON.stringify(s.acceptance ?? [])) {
-      changes.push({ kind: 'change', text: `步骤 ${i + 1} 验收标准已修改` });
-    }
-  });
-  prevSteps.forEach((s, i) => {
-    const key = s.id || `#${i}`;
-    if (!currById.has(key)) changes.push({ kind: 'remove', text: `删除步骤：${s.title}` });
-  });
-  const prevOrder = prevSteps.map((s, i) => s.id || `#${i}`).filter((k) => currById.has(k));
-  const currOrder = currSteps.map((s, i) => s.id || `#${i}`).filter((k) => prevById.has(k));
-  if (prevOrder.length === currOrder.length && prevOrder.some((k, i) => k !== currOrder[i])) {
-    changes.push({ kind: 'order', text: '步骤顺序已调整' });
+function workerStatusTone(status: string): StatusTone {
+  switch (status) {
+    case 'running':
+      return 'accent';
+    case 'reported':
+    case 'merged':
+      return 'success';
+    case 'stopped':
+      return 'warn';
+    case 'failed':
+      return 'danger';
+    default:
+      return 'neutral';
   }
-  if (changes.length === 0) changes.push({ kind: 'change', text: '与上一版本一致' });
-  return changes;
 }
 
-interface DraftStep {
-  id?: string;
-  title: string;
-  description: string;
-  instruction: string;
-  agentId: string;
-  modelConfigId: string | null;
-  modelId: string | null;
-  acceptanceText: string;
+/** 总控状态：plan.status 映射为中文；planning/executing 都视作执行中。 */
+function controllerStatusLabel(status: string | null | undefined): string {
+  switch (status) {
+    case 'executing':
+    case 'planning':
+    case 'review':
+      return '执行中';
+    case 'paused':
+      return '已暂停';
+    case 'completed':
+      return '已完成';
+    case 'cancelled':
+      return '已取消';
+    case 'failed':
+      return '执行失败';
+    default:
+      return '待启动';
+  }
 }
 
-interface PlanDraft {
-  summary: string;
-  steps: DraftStep[];
+function controllerStatusTone(status: string | null | undefined): StatusTone {
+  switch (status) {
+    case 'executing':
+    case 'planning':
+    case 'review':
+      return 'accent';
+    case 'completed':
+      return 'success';
+    case 'paused':
+      return 'warn';
+    case 'failed':
+      return 'danger';
+    case 'cancelled':
+      return 'neutral';
+    default:
+      return 'neutral';
+  }
 }
 
-/** 步骤级模型覆盖的选项值：用分隔符把配置 id 与模型 id 编成单个 select 值。 */
-function stepModelValue(configId: string | null | undefined, modelId: string | null | undefined): string {
-  return configId && modelId ? `${configId}\u0000${modelId}` : '';
-}
-
-function parseStepModelValue(value: string): { modelConfigId: string | null; modelId: string | null } {
-  const idx = value.indexOf('\u0000');
-  if (idx < 0) return { modelConfigId: null, modelId: null };
-  return { modelConfigId: value.slice(0, idx), modelId: value.slice(idx + 1) };
-}
-
-function providerModels(p: ProviderConfig): Array<{ id: string; name?: string }> {
-  if (p.models && p.models.length > 0) return p.models;
-  return p.defaultModel ? [{ id: p.defaultModel }] : [];
-}
-
-function phaseTone(phase: TaskPhase | undefined): string {
-  switch (phase) {
-    case 'plan_review':
-      return 'is-plan';
+function phaseTone(phase: TaskPhase | string | undefined): string {
+  const normalized = normalizePhase(phase ?? 'clarifying');
+  switch (normalized) {
+    case 'clarifying':
+      return 'is-clarify';
     case 'developing':
       return 'is-dev';
     case 'verifying':
@@ -329,27 +326,6 @@ function phaseTone(phase: TaskPhase | undefined): string {
       return 'is-cancel';
     default:
       return 'is-clarify';
-  }
-}
-
-function statusLabel(status: string): string {
-  switch (status) {
-    case 'pending':
-      return '待执行';
-    case 'running':
-      return '执行中';
-    case 'completed':
-      return '已完成';
-    case 'failed':
-      return '失败';
-    case 'blocked':
-      return '阻塞';
-    case 'skipped':
-      return '已跳过';
-    case 'cancelled':
-      return '已取消';
-    default:
-      return status;
   }
 }
 
@@ -366,20 +342,16 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [wf, setWf] = useState<WorkflowView | null>(null);
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [events, setEvents] = useState<TaskEvent[]>([]);
-  const [revisions, setRevisions] = useState<PlanRevision[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [git, setGit] = useState<GitStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [draft, setDraft] = useState<PlanDraft | null>(null);
-  const [draftDirty, setDraftDirty] = useState(false);
   const [chatText, setChatText] = useState('');
-  const [replyMode, setReplyMode] = useState<null | 'rewrite' | 'rework' | 'continue'>(null);
+  const [replyMode, setReplyMode] = useState<null | 'rework'>(null);
   const [note, setNote] = useState('');
   const [openEvents, setOpenEvents] = useState<Record<string, boolean>>({});
   const [openArtifacts, setOpenArtifacts] = useState<Record<string, boolean>>({});
-  const [showRevisions, setShowRevisions] = useState(false);
   const [eventPhase, setEventPhase] = useState<'all' | TaskEventPhase>('all');
   const [showRelations, setShowRelations] = useState(false);
   const [showCheckpoints, setShowCheckpoints] = useState(false);
@@ -415,18 +387,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [deletingComment, setDeletingComment] = useState(false);
   const [deleteCommentError, setDeleteCommentError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
-  /** 正在查看执行详情的步骤 id（流程图节点 / 详情抽屉共用；null 表示抽屉关闭）。 */
-  const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
-  /** 正在查看规划过程的规划运行（承载隐藏规划会话的 sessionId）。 */
-  const [planRunOpen, setPlanRunOpen] = useState<TaskRun | null>(null);
-  const [providerList, setProviderList] = useState<ProviderConfig[]>([]);
-  const [defaultModelRef, setDefaultModelRef] = useState<{ configId: string; modelId: string } | null>(null);
   const aliveRef = useRef(true);
   const diffRef = useRef<HTMLDivElement | null>(null);
   const questionsReqRef = useRef(0);
   const commentsReqRef = useRef(0);
-  const draftDirtyRef = useRef(false);
-  draftDirtyRef.current = draftDirty;
   const loadSeqRef = useRef(0);
   const loadInFlightRef = useRef(0);
 
@@ -437,47 +401,27 @@ export function TaskPage({ taskId }: { taskId: string }) {
     };
   }, []);
 
-  // 计划里的步骤级模型覆盖需要列出已保存的模型配置与模型；拉取一次，失败不阻塞任务页。
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .getProviders()
-      .then((res) => {
-        if (cancelled) return;
-        setProviderList(res.providers ?? []);
-        setDefaultModelRef(
-          res.defaultConfigId && res.defaultModel ? { configId: res.defaultConfigId, modelId: res.defaultModel } : null,
-        );
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   const load = useCallback(
     async (silent = false) => {
-      // 上一轮 6 个接口还没回来时忽略本轮轮询，避免慢请求叠加堆积。
+      // 上一轮 5 个接口还没回来时忽略本轮轮询，避免慢请求叠加堆积。
       if (loadInFlightRef.current !== 0) return;
       const seq = ++loadSeqRef.current;
       loadInFlightRef.current = seq;
       try {
-        const [s, w, m, e, r, a] = await Promise.all([
+        const [s, w, m, e, a] = await Promise.all([
           api.getSession(taskId),
           api.getTaskWorkflow(taskId),
           api.getMessages(taskId),
           api.getTaskEvents(taskId),
-          api.getPlanRevisions(taskId),
           api.listApprovals('pending'),
         ]);
         if (!aliveRef.current || seq !== loadSeqRef.current) return;
         const nextApprovals = (a.approvals ?? []).filter((x) => x.taskId === taskId || x.sessionId === taskId);
-        // 2.5s 轮询常见情况下 6 个接口内容完全没变：保持旧引用以跳过整套任务页重渲染。
+        // 2.5s 轮询常见情况下 5 个接口内容完全没变：保持旧引用以跳过整套任务页重渲染。
         setSession((prev) => keepIfSame(prev, s.session));
         setWf((prev) => keepIfSame(prev, w.workflow));
         setMessages((prev) => keepIfSame(prev, m.messages ?? []));
         setEvents((prev) => keepIfSame(prev, e.events ?? []));
-        setRevisions((prev) => keepIfSame(prev, r.revisions ?? []));
         setApprovals((prev) => keepIfSame(prev, nextApprovals));
         setError(null);
       } catch (err) {
@@ -505,8 +449,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setDiffFile(null);
     setFileDiff(null);
     setDiffError(null);
-    setSelectedStepId(null);
-    setPlanRunOpen(null);
     setSession(null);
     setWf(null);
     void load(false);
@@ -542,45 +484,15 @@ export function TaskPage({ taskId }: { taskId: string }) {
   }, [tab, phase, taskId, events.length]);
 
   const plan = wf?.plan ?? null;
-  const steps = wf?.steps ?? [];
   const running = !!wf?.running;
-  /** 只有「计划已提交并暂停等待确认」才是真的等你批准；生成中的 plan 行不算。 */
-  const planAwaiting = phase === 'plan_review' && plan?.pauseKind === 'plan_review';
   // 本地时钟：只做 15 秒一次的粗粒度刷新（供「长时间没有新动态」提示等）。
-  // 秒级计时（规划耗时、步骤耗时、流程图、头部已等待时长）都下沉到各自小组件内部计时，
+  // 秒级计时（头部已等待时长等）下沉到各自小组件内部计时，
   // 不再让整个任务页每秒重渲染。
   useEffect(() => {
     setNowTick(Date.now());
     const base = window.setInterval(() => setNowTick(Date.now()), 15000);
     return () => window.clearInterval(base);
   }, []);
-
-  // 计划确认中：同步可编辑草稿（用户未改动时跟随最新版本）
-  const planKey = plan && plan.pauseKind === 'plan_review' ? `${plan.version ?? 1}-${plan.updatedAt}` : '';
-  useEffect(() => {
-    if (!plan || plan.pauseKind !== 'plan_review') {
-      setDraft(null);
-      setDraftDirty(false);
-      return;
-    }
-    if (draftDirtyRef.current) return;
-    setDraft({
-      summary: plan.summary || '',
-      steps: steps.map((s) => ({
-        id: s.id,
-        title: s.title,
-        description: s.description,
-        instruction: s.instruction,
-        agentId: s.agentId || 'builtin-assistant',
-        modelConfigId: s.modelConfigId ?? null,
-        modelId: s.modelId ?? null,
-        acceptanceText: (s.acceptance ?? []).join('\n'),
-      })),
-    });
-    setDraftDirty(false);
-    // 仅在计划版本变化时重建草稿，避免轮询覆盖正在编辑的内容
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [planKey]);
 
   const startTime = useMemo(() => {
     const created = session?.createdAt ?? events[0]?.startedAt ?? null;
@@ -676,68 +588,16 @@ export function TaskPage({ taskId }: { taskId: string }) {
 
   const rollbackCheckpoint = async (checkpointId: string, label: string) => {
     const ok = window.confirm(
-      `回滚到检查点「${label}」？\n\n工作区会恢复到当时的状态，该检查点之后的步骤回到待执行、之后的产出物移除；回滚前会先自动备份当前状态，不会丢失。`,
+      `回滚到检查点「${label}」？\n\n工作区会恢复到当时的状态，之后的改动与产出物会被移除；回滚前会先自动备份当前状态，不会丢失。`,
     );
     if (!ok) return;
-    await run('rollback-' + checkpointId, () => api.rollbackCheckpoint(taskId, checkpointId), '已回滚，确认工作区后可点击继续执行');
+    await run('rollback-' + checkpointId, () => api.rollbackCheckpoint(taskId, checkpointId), '已回滚，确认工作区后可在对话中继续');
   };
-
-  const savePlanEdits = useCallback(
-    async (silent = false): Promise<boolean> => {
-      if (!draft) return true;
-      if (!draftDirty) return true;
-      const stepsPayload = draft.steps.map((s) => ({
-        ...(s.id ? { id: s.id } : {}),
-        title: s.title.trim(),
-        description: s.description.trim(),
-        instruction: (s.instruction || s.description).trim(),
-        agentId: s.agentId,
-        modelConfigId: s.modelConfigId,
-        modelId: s.modelId,
-        acceptance: s.acceptanceText
-          .split('\n')
-          .map((x) => x.trim())
-          .filter(Boolean),
-      }));
-      if (stepsPayload.some((s) => !s.title || !s.instruction)) {
-        toast.error('每个步骤都需要标题和执行说明');
-        return false;
-      }
-      try {
-        await api.editPlan(taskId, {
-          summary: draft.summary.trim() || plan?.summary || '',
-          comment: '在任务主页修改了计划',
-          steps: stepsPayload,
-        });
-        setDraftDirty(false);
-        if (!silent) toast.success('计划已保存，版本已更新');
-        await load(true);
-        return true;
-      } catch (err) {
-        toast.error(errMsg(err));
-        return false;
-      }
-    },
-    [draft, draftDirty, plan?.summary, taskId, toast, load],
-  );
-
-  const approve = () =>
-    run(
-      'approve',
-      async () => {
-        if (draftDirty) {
-          const saved = await savePlanEdits(true);
-          if (!saved) throw new Error('计划修改未保存成功，请检查后重试');
-        }
-        await api.approvePlan(taskId);
-      },
-      '计划已批准，主控开始执行',
-    );
 
   const submitReply = () => {
     const text = note.trim();
     if (!text) {
-      toast.error(replyMode === 'rewrite' ? '请写清你希望怎么改（留空则让主控按对话重写）' : '请填写需要修改的内容');
+      toast.error('请填写需要修改的内容');
       return;
     }
     if (replyMode === 'rework') {
@@ -749,28 +609,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
           setNote('');
           setTab('overview');
         },
-        '已打回重做，主控将重新规划',
-      );
-    } else if (replyMode === 'continue') {
-      void run(
-        'continue',
-        async () => {
-          await api.regeneratePlan(taskId, text);
-          setReplyMode(null);
-          setNote('');
-          setTab('overview');
-        },
-        '已提交修改要求，主控将重新规划',
-      );
-    } else if (replyMode === 'rewrite') {
-      void run(
-        'rewrite',
-        async () => {
-          await api.regeneratePlan(taskId, text || undefined);
-          setReplyMode(null);
-          setNote('');
-        },
-        '已请主控重写计划',
+        '已打回重做，总控会根据你的意见继续修改',
       );
     }
   };
@@ -795,19 +634,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
       '已重新开始交付',
     );
 
-  const useInstruction = !!plan?.approvedAt && plan?.status !== 'completed' && plan?.status !== 'cancelled';
-
   const sendChat = async () => {
     const text = chatText.trim();
     if (!text) return;
     setBusy('send');
     try {
-      if (useInstruction) {
-        await api.addInstruction(taskId, text);
-        toast.success('已记录补充说明，下一步开始前生效');
-      } else {
-        await api.sendMessage(taskId, text);
-      }
+      await api.sendMessage(taskId, text);
       setChatText('');
       await load(true);
     } catch (err) {
@@ -817,120 +649,39 @@ export function TaskPage({ taskId }: { taskId: string }) {
     }
   };
 
-  const updateDraftStep = (idx: number, patch: Partial<DraftStep>) => {
-    setDraft((d) => {
-      if (!d) return d;
-      const next = [...d.steps];
-      next[idx] = { ...next[idx], ...patch };
-      return { ...d, steps: next };
-    });
-    setDraftDirty(true);
-  };
-
-  const moveStep = (idx: number, dir: -1 | 1) => {
-    setDraft((d) => {
-      if (!d) return d;
-      const j = idx + dir;
-      if (j < 0 || j >= d.steps.length) return d;
-      const next = [...d.steps];
-      [next[idx], next[j]] = [next[j], next[idx]];
-      return { ...d, steps: next };
-    });
-    setDraftDirty(true);
-  };
-
-  const addStep = () => {
-    setDraft((d) => {
-      if (!d) return d;
-      const agentId = 'builtin-assistant';
-      return {
-        ...d,
-        steps: [
-          ...d.steps,
-          {
-            title: '',
-            description: '',
-            instruction: '',
-            agentId,
-            modelConfigId: null,
-            modelId: null,
-            acceptanceText: '',
-          },
-        ],
-      };
-    });
-    setDraftDirty(true);
-  };
-
-  const removeStep = (idx: number) => {
-    setDraft((d) => {
-      if (!d || d.steps.length <= 1) return d;
-      return { ...d, steps: d.steps.filter((_, i) => i !== idx) };
-    });
-    setDraftDirty(true);
-  };
-
   const agents = wf?.agents ?? [];
-  const agentName = (id: string | null | undefined) => resolveStepAgent(id, agents).name;
-  const phases = wf?.phases ?? [];
-  // 当前阶段 + 历史阶段合并（当前阶段优先）：历史步骤不在当前 steps 里时也能打开步骤详情。
-  const allSteps = useMemo(() => {
-    const map = new Map<string, PlanStep>();
-    for (const p of wf?.phases ?? []) {
-      for (const s of p.steps ?? []) if (!map.has(s.id)) map.set(s.id, s);
-    }
-    for (const s of steps) map.set(s.id, s);
-    return [...map.values()];
-  }, [wf?.phases, steps]);
-  const selectedStep = selectedStepId ? allSteps.find((s) => s.id === selectedStepId) ?? null : null;
-  const hasPlanFlow = phases.length > 0 || steps.length > 0;
-  const planningActive = plan?.status === 'planning';
-  const planFailed = plan?.pauseKind === 'plan_failed';
+  const agentName = (id: string | null | undefined) => {
+    if (!id) return '总控';
+    return agents.find((a) => a.id === id)?.name || '总控';
+  };
+  const workers = wf?.workers ?? [];
+  const reports = useMemo(
+    () => [...(wf?.reports ?? [])].sort((a, b) => b.createdAt - a.createdAt),
+    [wf?.reports],
+  );
+  const activeWorkers = workers.filter((w) => w.status === 'running').length;
+  const finishedWorkers = workers.filter((w) => w.status === 'reported' || w.status === 'merged').length;
+  const activeController = plan?.status === 'executing' || plan?.status === 'planning' || plan?.status === 'review';
   const delivery = wf?.delivery ?? null;
   const acceptedAt = wf?.acceptedAt ?? null;
-  const planRunsAsc = useMemo(
-    () => (wf?.runs ?? []).filter((r) => r.kind === 'plan').sort((a, b) => a.startedAt - b.startedAt),
-    [wf?.runs],
-  );
-  const planRunOpenTitle = planRunOpen
-    ? (() => {
-        const idx = planRunsAsc.findIndex((r) => r.id === planRunOpen.id);
-        return idx >= 0 ? `规划过程 · 第 ${idx + 1} 次规划` : '规划过程';
-      })()
-    : '';
-  const activeStepId = steps.find((s) => s.status === 'running')?.id ?? null;
-  const failedStepCount = steps.filter((s) => s.status === 'failed' || s.status === 'blocked').length;
   const reviewArtifacts = (wf?.artifacts ?? []).filter((a) => a.type === 'review');
   // 验证区逐条结果：解析评审产物末尾的逐条结果块（正文与 structured grades 分离）。
   const reviewArtifactViews = reviewArtifacts.map((a) => ({ artifact: a, ...splitReviewGrades(a.content) }));
   const reviewRuns = (wf?.runs ?? []).filter((r) => r.kind === 'review');
-  const activeStepSeq = wf?.activeStepSeq ?? steps.find((s) => s.status === 'running')?.seq ?? null;
-  const completedSteps = steps.filter((s) => s.status === 'completed').length;
-  const ended = phase === 'delivered' || phase === 'cancelled';
+  const ended = phase === 'delivered' || (phase as string) === 'done' || (phase as string) === 'completed' || phase === 'cancelled';
   const elapsed = startTime ? Math.max(0, (ended ? wf?.acceptedAt ?? session?.updatedAt ?? nowTick : nowTick) - startTime.created) : null;
-  const runningStep = steps.find((s) => s.status === 'running') ?? null;
-  // 头部当前阶段：规划中 / 执行第 N 步 / 验证中 / 推进中（避免用户只看到一个转圈）。
-  const runningStage =
-    !running && !planningActive
-      ? null
-      : planningActive
-        ? '主控正在规划执行计划'
-        : runningStep
-          ? `正在执行第 ${runningStep.seq} 步 · ${runningStep.title}`
-          : phase === 'verifying' || reviewRuns.some((r) => r.status === 'running')
-            ? '正在独立验证'
-            : '正在推进任务';
+const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
+  const isPaused = !!plan?.pauseKind || pausedState;
+  // 头部当前阶段：总控派发/协调子代理 / 汇总验证 / 推进中（避免用户只看到一个转圈）。
+  const runningStage = !running
+    ? null
+    : activeWorkers > 0
+      ? `总控正在协调 ${activeWorkers} 个子代理执行`
+      : phase === 'verifying' || reviewRuns.some((r) => r.status === 'running')
+        ? '总控正在汇总验证'
+        : '总控正在推进任务';
   const attention = session?.task?.attention ?? null;
-  const showCancel = !!wf?.canCancel && phase !== 'cancelled' && phase !== 'delivered';
-
-  const sortedRevisions = useMemo(
-    () => [...revisions].sort((a, b) => (a.version ?? 0) - (b.version ?? 0) || a.createdAt - b.createdAt),
-    [revisions],
-  );
-  const revisionViews = useMemo(
-    () => sortedRevisions.map((r, i) => ({ revision: r, changes: diffRevisions(i > 0 ? sortedRevisions[i - 1] : null, r) })),
-    [sortedRevisions],
-  );
+  const showCancel = !!wf?.canCancel && phase !== 'cancelled' && !ended;
 
   const latestReview = reviewArtifacts.length > 0 ? [...reviewArtifacts].sort((a, b) => b.createdAt - a.createdAt)[0] : null;
   const latestReviewPassed = latestReview ? reviewPassed(latestReview) : null;
@@ -1215,310 +966,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
     );
   }
 
-  const stageIndex = PHASE_ORDER.indexOf(phase === 'cancelled' ? 'clarifying' : phase);
-
-  const planCard = (
-    <div className="task-card task-plan-card">
-      <div className="task-card-head">
-        <div className="task-card-title">
-          <ListChecks size={16} />
-          <h2>执行计划</h2>
-          {plan && <span className="task-plan-ver">v{plan.version ?? 1}</span>}
-          {plan && plan.pauseKind === 'plan_review' && <Badge variant="warn">待你确认</Badge>}
-          {plan && running && plan.status === 'planning' && !plan.pauseKind && (
-            <Badge variant="accent">
-              <Loader2 size={11} className="spin" /> 生成中
-            </Badge>
-          )}
-          {plan && plan.approvedAt && plan.pauseKind !== 'plan_review' && (
-            <Badge variant="success">
-              <Check size={11} /> 已批准
-            </Badge>
-          )}
-        </div>
-        {revisions.length > 0 && (
-          <button type="button" className="task-link" onClick={() => setShowRevisions((v) => !v)}>
-            {showRevisions ? '收起版本历史' : `版本历史 (${revisions.length})`}
-          </button>
-        )}
-      </div>
-
-      {!plan && (
-        <div className="task-placeholder">
-          <Sparkles size={16} />
-          <div>
-            <strong>还没有执行计划</strong>
-            <p>先把需求聊清楚，然后点击「开始开发」。主控会把需求拆成可检查的步骤；计划生成后会先停下来等你确认，不会直接改代码。</p>
-          </div>
-        </div>
-      )}
-
-      {plan && plan.pauseKind === 'plan_review' && draft && (
-        <div className="task-plan-editor">
-          <p className="task-plan-note">
-            <ShieldCheck size={14} /> 计划还没有执行。你可以直接批准、修改步骤，或让主控重写；批准前不会写任何代码。
-          </p>
-          <label className="task-field">
-            <span>计划摘要</span>
-            <textarea
-              className="task-textarea"
-              rows={2}
-              value={draft.summary}
-              onChange={(e) => {
-                setDraft({ ...draft, summary: e.target.value });
-                setDraftDirty(true);
-              }}
-            />
-          </label>
-          <div className="task-draft-steps">
-            {draft.steps.map((s, i) => (
-              <div className="task-draft-step" key={s.id ?? `new-${i}`}>
-                <div className="task-draft-step-head">
-                  <span className="task-step-no">{i + 1}</span>
-                  <span className="task-draft-step-title">步骤 {i + 1}</span>
-                  <div className="task-draft-step-tools">
-                    <button type="button" className="task-icon-btn" title="上移" disabled={i === 0} onClick={() => moveStep(i, -1)}>
-                      <ChevronDown size={14} style={{ transform: 'rotate(180deg)' }} />
-                    </button>
-                    <button
-                      type="button"
-                      className="task-icon-btn"
-                      title="下移"
-                      disabled={i === draft.steps.length - 1}
-                      onClick={() => moveStep(i, 1)}
-                    >
-                      <ChevronDown size={14} />
-                    </button>
-                    <button
-                      type="button"
-                      className="task-icon-btn danger"
-                      title="删除步骤"
-                      disabled={draft.steps.length <= 1}
-                      onClick={() => removeStep(i)}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                </div>
-                <input
-                  className="task-input"
-                  value={s.title}
-                  aria-label={`步骤 ${i + 1} 标题`}
-                  placeholder="步骤标题"
-                  onChange={(e) => updateDraftStep(i, { title: e.target.value })}
-                />
-                <div className="task-draft-grid">
-                  <label className="task-field">
-                    <span>为了什么 / 改什么（说明）</span>
-                    <textarea
-                      className="task-textarea"
-                      rows={2}
-                      value={s.description}
-                      placeholder="给用户和评审看的变更说明"
-                      onChange={(e) => updateDraftStep(i, { description: e.target.value })}
-                    />
-                  </label>
-                  <label className="task-field">
-                    <span>执行说明（主控照此执行）</span>
-                    <textarea
-                      className="task-textarea"
-                      rows={3}
-                      value={s.instruction}
-                      placeholder="具体要做什么、做到什么程度"
-                      onChange={(e) => updateDraftStep(i, { instruction: e.target.value })}
-                    />
-                  </label>
-                </div>
-                <div className="task-draft-grid">
-                  <label className="task-field">
-                    <span>验收标准（每行一条）</span>
-                    <textarea
-                      className="task-textarea"
-                      rows={2}
-                      value={s.acceptanceText}
-                      placeholder={'例如：页面可打开\n现有测试全部通过'}
-                      onChange={(e) => updateDraftStep(i, { acceptanceText: e.target.value })}
-                    />
-                  </label>
-                  <label className="task-field task-field-full">
-                    <span>本步骤模型（可选）</span>
-                    <select
-                      className="task-input"
-                      aria-label={`步骤 ${i + 1} 使用的模型`}
-                      value={stepModelValue(s.modelConfigId, s.modelId)}
-                      onChange={(e) => updateDraftStep(i, parseStepModelValue(e.target.value))}
-                    >
-                      <option value="">继承：使用该步骤 Agent 的绑定模型（未绑定则全局默认）</option>
-                      {s.modelConfigId &&
-                        s.modelId &&
-                        !providerList.some(
-                          (p) =>
-                            p.id === s.modelConfigId &&
-                            providerModels(p).some((m) => m.id === s.modelId),
-                        ) && (
-                          <option value={stepModelValue(s.modelConfigId, s.modelId)}>
-                            {s.modelConfigId} / {s.modelId}（当前设置）
-                          </option>
-                        )}
-                      {providerList.map((p) => {
-                        const models = providerModels(p);
-                        if (models.length === 0) return null;
-                        return (
-                          <optgroup
-                            key={p.id}
-                            label={`${p.name}${p.requiresApiKey && !p.hasApiKey ? '（未配置 API Key）' : ''}`}
-                          >
-                            {models.map((m) => (
-                              <option key={m.id} value={stepModelValue(p.id, m.id)}>
-                                {m.name && m.name !== m.id ? `${m.name} · ${m.id}` : m.id}
-                              </option>
-                            ))}
-                          </optgroup>
-                        );
-                      })}
-                    </select>
-                    <small className="task-field-hint">
-                      只影响本步骤及其只读委派；不选则回退到 Agent 绑定模型，再回退到全局默认模型。不同难度和成本的步骤可以混用不同模型。
-                    </small>
-                  </label>
-                </div>
-              </div>
-            ))}
-          </div>
-          <div className="task-plan-actions">
-            <Button variant="ghost" size="sm" icon={<Plus size={13} />} onClick={addStep}>
-              添加步骤
-            </Button>
-            <span className="task-grow" />
-            <Button variant="secondary" size="sm" disabled={!draftDirty || busy !== null} onClick={() => void savePlanEdits(false)}>
-              保存修改
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<RefreshCw size={13} />}
-              disabled={busy !== null}
-              onClick={() => {
-                setReplyMode('rewrite');
-                setNote('');
-              }}
-            >
-              让主控重写
-            </Button>
-            <Button variant="primary" size="sm" icon={<Play size={13} />} disabled={busy !== null} onClick={() => void approve()}>
-              批准并开始执行
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {plan && plan.pauseKind !== 'plan_review' && (
-        <div className="task-plan-readonly">
-          {plan.status === 'planning' && steps.length === 0 && !plan.error && phases.length === 0 ? (
-            <div className="task-placeholder">
-              <Loader2 size={16} className="spin" />
-              <div>
-                <strong>主控正在编写执行计划…</strong>
-                <p>写好之后会停下来请你确认；这期间可以继续在下方补充需求。</p>
-              </div>
-            </div>
-          ) : (
-            (plan.summary || steps.length > 0) && <p className="task-plan-summary">{plan.summary || '（暂无摘要）'}</p>
-          )}
-          <PlanActivity
-            runs={wf?.runs ?? []}
-            planning={planningActive}
-            planFailed={planFailed}
-            planError={plan.error ?? null}
-            now={nowTick}
-            onOpenRun={setPlanRunOpen}
-          />
-          {steps.length > 0 && (
-            <PlanClock
-              wf={wf}
-              plan={plan}
-              steps={steps}
-              fallbackNow={nowTick}
-              completedSteps={completedSteps}
-              failedStepCount={failedStepCount}
-            />
-          )}
-          {hasPlanFlow && (
-            <PlanFlowGraph
-              steps={steps}
-              phases={wf?.phases}
-              agents={agents}
-              runs={wf?.runs}
-              now={nowTick}
-              activeStepId={activeStepId}
-              selectedStepId={selectedStepId}
-              onSelectStep={setSelectedStepId}
-            />
-          )}
-          {plan.error && (
-            <div className="task-inline-error">
-              <AlertTriangle size={13} /> {plan.error}
-            </div>
-          )}
-        </div>
-      )}
-
-      {showRevisions && revisions.length > 0 && (
-        <div className="task-revisions">
-          <h3>计划版本历史</h3>
-          {[...revisionViews].reverse().map(({ revision: r, changes }) => (
-            <details key={r.id} className="task-revision">
-              <summary>
-                <span className="task-rev-ver">v{r.version}</span>
-                <span className="task-rev-kind">
-                  {r.kind === 'submitted'
-                    ? '主控提交'
-                    : r.kind === 'edited'
-                      ? '你修改'
-                      : r.kind === 'approved'
-                        ? '已批准'
-                        : '反馈快照'}
-                </span>
-                <span className="task-rev-time">{fmtTime(r.createdAt)}</span>
-                <span className="task-rev-comment">{r.comment}</span>
-              </summary>
-              <div className="task-revision-body">
-                <div className="task-rev-diff">
-                  <strong>与上一版本相比</strong>
-                  <ul>
-                    {changes.map((c, i) => (
-                      <li key={i} className={`task-rev-change is-${c.kind}`}>
-                        {c.text}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-                <p className="task-revision-summary">{r.summary}</p>
-                {r.steps.map((s, i) => (
-                  <div key={i} className="task-revision-step">
-                    <strong>
-                      {i + 1}. {s.title}
-                    </strong>
-                    <p>{s.instruction}</p>
-                    {s.acceptance.length > 0 && (
-                      <div className="task-revision-accept">
-                        <span>验收标准</span>
-                        <ul>
-                          {s.acceptance.map((a, j) => (
-                            <li key={j}>{a}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </details>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  const normalizedPhase = normalizePhase(phase);
+  const stageIndex = PHASE_ORDER.indexOf(phase === 'cancelled' ? 'clarifying' : normalizedPhase);
 
   return (
     <div className="task-page">
@@ -1565,11 +1014,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
           <div className="task-head-main">
             <div className="task-title-row">
               <h1>{session?.title ?? (loading ? '加载中…' : '任务')}</h1>
-              <span className={cx('task-phase-pill', phaseTone(phase))}>{TASK_PHASE_LABELS[phase]}</span>
+              <span className={cx('task-phase-pill', phaseTone(phase))}>{phaseDisplayLabel(phase)}</span>
             </div>
             <div className="task-meta">
               <span>
-                <Sparkles size={12} /> 主控 {session?.agentName || agentName(wf?.runs.find((r) => r.kind === 'plan')?.agentId)}
+                <Sparkles size={12} /> 总控 {session?.agentName || '总控'}
               </span>
               <span title={session?.workspacePath}>
                 <GitBranch size={12} /> {session?.branch ?? session?.workspaceName ?? '—'}
@@ -1603,35 +1052,25 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 暂停
               </Button>
             )}
-            {phase === 'clarifying' && (
+{!running && !ended && phase !== 'awaiting_acceptance' && !wf?.canRetry && wf?.canStart && (
               <Button
                 variant="primary"
                 size="sm"
-                icon={running ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
-                disabled={busy !== null || running}
+                icon={<Play size={13} />}
+                disabled={busy !== null}
                 onClick={() => void act('start')}
               >
-                开始开发
+                {isPaused ? '继续执行' : '开始执行'}
               </Button>
             )}
-            {planAwaiting && (
-              <Button variant="primary" size="sm" icon={<Play size={13} />} disabled={busy !== null} onClick={() => void approve()}>
-                批准并开始执行
-              </Button>
-            )}
-            {phase === 'awaiting_acceptance' && (
+            {phase === 'awaiting_acceptance' && !ended && (
               <Button variant="primary" size="sm" icon={<Check size={14} />} disabled={busy !== null} onClick={() => void accept()}>
                 接受交付
               </Button>
             )}
-            {!running && (phase === 'developing' || phase === 'verifying') && wf?.canRetry && (
+{!running && !ended && wf?.canRetry && (
               <Button variant="primary" size="sm" icon={<RotateCcw size={13} />} disabled={busy !== null} onClick={() => void act('retry')}>
                 重试
-              </Button>
-            )}
-            {!running && (phase === 'developing' || phase === 'verifying') && !wf?.canRetry && wf?.canStart && (
-              <Button variant="primary" size="sm" icon={<Play size={13} />} disabled={busy !== null} onClick={() => void act('start')}>
-                继续执行
               </Button>
             )}
           </div>
@@ -1643,7 +1082,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             return (
               <div key={p} className={cx('task-phasebar-seg', `is-${state}`)}>
                 <span className="task-phasebar-dot">{state === 'done' ? <Check size={11} /> : i + 1}</span>
-                <span className="task-phasebar-label">{TASK_PHASE_LABELS[p]}</span>
+                <span className="task-phasebar-label">{phaseDisplayLabel(p)}</span>
               </div>
             );
           })}
@@ -1675,7 +1114,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <div className="task-card-title">
               <Network size={16} />
               <h2>任务关系</h2>
-              <span className="task-card-sub">工作区 → 任务 → 计划步骤 → 执行与评审，点击节点可跳转</span>
+              <span className="task-card-sub">工作区 → 任务 → 总控与子代理 → 执行与汇报，点击节点可跳转</span>
             </div>
             <button type="button" className="task-icon-btn" title="收起关系图" onClick={() => setShowRelations(false)}>
               <X size={15} />
@@ -1695,37 +1134,37 @@ export function TaskPage({ taskId }: { taskId: string }) {
               <button type="button" className="task-rel-node is-current" onClick={() => setTab('overview')}>
                 <span>{session?.title ?? '当前任务'}</span>
                 <small>
-                  {TASK_PHASE_LABELS[phase]} · 主控 {session?.agentName || '总控'}
+                  {phaseDisplayLabel(phase)} · 总控 {session?.agentName || '总控'}
                 </small>
               </button>
             </div>
             <div className="task-rel-col">
               <div className="task-rel-label">
-                计划 v{plan?.version ?? 1} · {steps.length} 个步骤
+                总控 · {controllerStatusLabel(plan?.status)} · {workers.length} 个子代理
               </div>
-              {steps.length === 0 && <div className="task-rel-empty">还没有计划步骤，先和主控把需求聊清楚。</div>}
-              {steps.map((s) => {
-                const relAgent = resolveStepAgent(s.agentId, agents, findStepRun(s, wf?.runs)?.agentId);
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className={cx('task-rel-node', `is-${s.status}`)}
-                    onClick={() => setTab('overview')}
-                    title="回到概览查看该步骤"
-                  >
-                    <span>
-                      {s.seq}. {s.title}
-                    </span>
-                    <small>
-                      {statusLabel(s.status)} · {relAgent.name}
-                    </small>
-                  </button>
-                );
-              })}
+              {workers.length === 0 && (
+                <div className="task-rel-empty">
+                  {running ? '总控正在理解任务，尚未派发子代理。' : '还没有派发子代理，总控开始执行后会按需自动派发。'}
+                </div>
+              )}
+              {workers.map((w) => (
+                <button
+                  key={w.id}
+                  type="button"
+                  className={cx('task-rel-node', `is-${w.status}`)}
+                  onClick={() => setTab('overview')}
+                  title="回到概览查看团队进度"
+                >
+                  <span>{w.name}</span>
+                  <small>
+                    {w.role || '子代理'} · {workerStatusLabel(w.status)}
+                    {w.branch ? ` · ${w.branch}` : ''}
+                  </small>
+                </button>
+              ))}
             </div>
             <div className="task-rel-col">
-              <div className="task-rel-label">执行与独立评审 · {(wf?.runs ?? []).length} 次运行</div>
+              <div className="task-rel-label">执行与汇报 · {(wf?.runs ?? []).length} 次运行</div>
               {(!wf?.runs || wf.runs.length === 0) && <div className="task-rel-empty">还没有运行记录。</div>}
               {[...(wf?.runs ?? [])]
                 .sort((a, b) => b.startedAt - a.startedAt)
@@ -1739,8 +1178,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     title={r.kind === 'review' ? '查看验证记录' : '查看执行过程'}
                   >
                     <span>
-                      {r.kind === 'plan' ? '规划' : r.kind === 'review' ? '独立评审' : '执行'} ·{' '}
-                      {agentName(r.agentId)}
+                      {r.kind === 'plan' ? '总控' : r.kind === 'review' ? '独立评审' : '执行'} · {agentName(r.agentId)}
                     </span>
                     <small>
                       {r.status === 'running'
@@ -1768,7 +1206,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <div className="task-card-title">
               <History size={16} />
               <h2>检查点与回滚</h2>
-              <span className="task-card-sub">执行每一步前/后自动留档；也可以手动保存当前工作区，随时一键恢复到那一刻</span>
+              <span className="task-card-sub">关键节点自动留档；也可以手动保存当前工作区，随时一键恢复到那一刻</span>
             </div>
             <button type="button" className="task-icon-btn" title="收起检查点" onClick={() => setShowCheckpoints(false)}>
               <X size={15} />
@@ -1796,7 +1234,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               保存此刻为检查点
             </Button>
           </div>
-          {running && <div className="task-ckpt-hint">AI 正在执行时不能手动保存或回滚；步骤前后的检查点会自动保存。</div>}
+          {running && <div className="task-ckpt-hint">总控/子代理正在执行时不能手动保存或回滚；自动检查点仍会按节点保存。</div>}
           <div className="task-ckpt-list">
             {[...(wf?.checkpoints ?? [])]
               .sort((a, b) => b.createdAt - a.createdAt)
@@ -1810,9 +1248,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     </div>
                     <div className="task-ckpt-meta">
                       <span>{fmtTime(cp.createdAt)}</span>
-                      <span>
-                        覆盖到第 {cp.completedThrough} 步
-                      </span>
+                      <span>检查点 #{cp.completedThrough}</span>
                       <span title={cp.files.slice(0, 30).join('\n')}>
                         {cp.fileCount} 个文件变化（+{cp.insertions} / -{cp.deletions}）
                       </span>
@@ -1824,9 +1260,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     size="sm"
                     variant="ghost"
                     icon={busy === 'rollback-' + cp.id ? <Loader2 size={13} className="spin" /> : <RotateCcw size={13} />}
-                    disabled={busy !== null || running || !wf?.steps?.length}
+                    disabled={busy !== null || running}
                     onClick={() => void rollbackCheckpoint(cp.id, cp.label)}
-                    title="把工作区恢复到这个检查点，之后的步骤回到待执行"
+                    title="把工作区恢复到这个检查点"
                   >
                     回滚到此
                   </Button>
@@ -1834,7 +1270,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               ))}
             {(wf?.checkpoints?.length ?? 0) === 0 && (
               <div className="task-ckpt-empty">
-                还没有检查点。开始执行后每一步前后都会自动留档；也可以在 AI 空闲时手动保存当前工作区。
+                还没有检查点。开始执行后关键节点会自动留档；也可以在总控空闲时手动保存当前工作区。
               </div>
             )}
           </div>
@@ -2027,7 +1463,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               <div className="task-now-head">
                 <div>
                   <div className="task-eyebrow">此刻</div>
-                  <h2 className="task-now-title">{nextActionText(phase, { planAwaiting, running, pauseKind: plan?.pauseKind })}</h2>
+                  <h2 className="task-now-title">{nextActionText(phase, { running, pauseKind: plan?.pauseKind })}</h2>
                 </div>
                 {running && waitingLong && !wf?.rateLimit && (
                   <span
@@ -2057,22 +1493,26 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   </div>
                 </div>
               )}
-              {plan && phase !== 'cancelled' && (steps.length > 0 || (plan.pauseReason && plan.status === 'paused' && plan.pauseKind !== 'plan_review')) && (
+              {phase !== 'cancelled' && (workers.length > 0 || (!!plan?.pauseReason && isPaused)) && (
                 <div className="task-progress">
-                  {steps.length > 0 && (
+                  {workers.length > 0 && (
                     <>
                       <div className="task-progress-label">
-                        <span>{activeStepSeq ? `正在执行步骤 ${activeStepSeq}/${steps.length}` : `已完成 ${completedSteps}/${steps.length} 步`}</span>
-                        <span>{steps.length ? Math.round((completedSteps / steps.length) * 100) : 0}%</span>
+                        <span>
+                          {activeWorkers > 0
+                            ? `总控正在协调 ${activeWorkers}/${workers.length} 个子代理执行`
+                            : `子代理已汇报 ${finishedWorkers}/${workers.length}`}
+                        </span>
+                        <span>{Math.round((finishedWorkers / workers.length) * 100)}%</span>
                       </div>
                       <div className="task-progress-track">
-                        <div className="task-progress-fill" style={{ width: `${steps.length ? (completedSteps / steps.length) * 100 : 0}%` }} />
+                        <div className="task-progress-fill" style={{ width: `${(finishedWorkers / workers.length) * 100}%` }} />
                       </div>
                     </>
                   )}
-                  {plan.pauseReason && plan.status === 'paused' && plan.pauseKind !== 'plan_review' && (
+                  {plan?.pauseReason && isPaused && (
                     <div className={cx('task-pause-reason', (plan.pauseKind === 'review_failed' || plan.pauseKind === 'review_error' || plan.pauseKind === 'step_failed' || plan.pauseKind === 'plan_failed' || plan.pauseKind === 'runtime_error' || plan.pauseKind === 'budget') && 'is-danger')}>
-                      <strong>{pauseKindHint(plan.pauseKind)}</strong>
+                      <strong>{pauseKindHint(plan.pauseKind) || '任务已暂停'}</strong>
                       <p>{plan.pauseReason}</p>
                       <div className="task-pause-actions">
                         {wf?.canRetry && (
@@ -2091,7 +1531,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 </div>
               )}
 
-              {phase === 'awaiting_acceptance' && plan && (
+              {phase === 'awaiting_acceptance' && (
                 <div className={cx('task-accept-card', latestReview && !latestReviewPassed && 'is-warning')}>
                   <div className="task-accept-main">
                     <div className="task-accept-title">
@@ -2099,13 +1539,13 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     </div>
                     <div className="task-accept-stats">
                       <div>
-                        <span>步骤</span>
+                        <span>子代理</span>
                         <strong>
-                          {completedSteps}/{steps.length} 已完成
+                          {workers.length} 个 · {finishedWorkers} 已汇报
                         </strong>
                       </div>
                       <div>
-                        <span>独立验证</span>
+                        <span>验证结论</span>
                         <strong
                           className={
                             latestReviewPassed === true
@@ -2156,11 +1596,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
                       </div>
                     ) : (
                       <div className="task-accept-verdict is-warn">
-                        <strong>未验证 · 没有独立评审记录</strong>
+                      <strong>未验证 · 没有留下验证结论</strong>
                         <p>这次交付前没有留下验证结论，请重点查看「改动」和「产出物」后再决定是否接受。</p>
                       </div>
                     )}
-                    <p>接受交付后会标记为「已交付」；不接受可以继续修改或打回重做。</p>
+                    <p>接受交付后会标记为「已交付」；不接受可以打回重做，或在下方对话里补充要求。</p>
                     <p className="task-accept-note">
                       验收通过后系统会自动提交、合并到主分支并推送（当前任务分支：{session?.branch ?? '当前分支'}）。
                     </p>
@@ -2170,16 +1610,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
                       </Button>
                       <Button variant="secondary" icon={<FileText size={14} />} onClick={() => setReportOpen(true)}>
                         查看验收单
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        disabled={busy !== null}
-                        onClick={() => {
-                          setReplyMode('continue');
-                          setNote('');
-                        }}
-                      >
-                        继续修改
                       </Button>
                       <Button
                         variant="ghost"
@@ -2192,23 +1622,19 @@ export function TaskPage({ taskId }: { taskId: string }) {
                         打回重做
                       </Button>
                     </div>
-                    {replyMode && (replyMode === 'continue' || replyMode === 'rework') && phase === 'awaiting_acceptance' && (
+                    {replyMode === 'rework' && phase === 'awaiting_acceptance' && (
                       <div className="task-reply-box">
                         <textarea
                           className="task-textarea"
                           rows={3}
                           autoFocus
                           value={note}
-                          placeholder={
-                            replyMode === 'continue'
-                              ? '还想继续改什么？主控会保留当前改动，重新规划并给出新计划等你确认。'
-                              : '为什么不接受？写清问题，主控会带着反馈重新规划。'
-                          }
+                          placeholder="为什么不接受？写清问题，总控会带着反馈继续修改。"
                           onChange={(e) => setNote(e.target.value)}
                         />
                         <div className="task-reply-actions">
                           <Button variant="primary" size="sm" disabled={busy !== null} onClick={() => void submitReply()}>
-                            {replyMode === 'continue' ? '提交并重新规划' : '打回重做'}
+                            打回重做
                           </Button>
                           <Button
                             variant="ghost"
@@ -2227,7 +1653,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 </div>
               )}
 
-              {phase === 'delivered' && (
+              {(phase === 'delivered' || ended) && phase !== 'cancelled' && (
                 <div className="task-delivered-card">
                   <div className="task-delivered-title">
                     <Check size={16} /> 已验收交付
@@ -2250,64 +1676,129 @@ export function TaskPage({ taskId }: { taskId: string }) {
               )}
 
               {phase !== 'clarifying' && <ReceiptPanel taskId={taskId} phase={phase} />}
+            </section>
 
-              {phase === 'clarifying' && replyMode === null && (
-                <div className="task-clarify-hint">
-                  <MessageSquare size={15} />
+            {/* 执行进度 / 团队：总控状态 + 子代理列表 */}
+            <section className="task-card task-team-card">
+              <div className="task-card-head">
+                <div className="task-card-title">
+                  <Users size={16} />
+                  <h2>执行进度 / 团队</h2>
+                  <Badge variant={controllerStatusTone(plan?.status)} dot>
+                    {controllerStatusLabel(plan?.status)}
+                  </Badge>
+                </div>
+                <span className="task-muted">
+                  总控 {workers.length} 个子代理{activeController && activeWorkers > 0 ? ` · ${activeWorkers} 个执行中` : ''}
+                </span>
+              </div>
+              {plan?.summary && <p className="task-plan-summary">{readableMultiline(plan.summary)}</p>}
+              {plan?.error && (
+                <div className="task-inline-error">
+                  <AlertTriangle size={13} /> {plan.error}
+                </div>
+              )}
+              {workers.length === 0 ? (
+                <div className="task-placeholder">
+                  {running ? <Loader2 size={16} className="spin" /> : <Users size={16} />}
                   <div>
-                    <strong>先聊清需求，再开始开发</strong>
-                    <p>在下方和主控确认目标、范围与验收标准；准备好后点击右上角「开始开发」，主控才会拆计划。你也可以直接点「开始开发」，让主控根据当前对话整理需求与计划。</p>
+                    <strong>{running ? '总控正在分析任务…' : '还没有派发子代理'}</strong>
+                    <p>
+                      {running
+                        ? '需要并行处理时，总控会在任务对话中直接派发子代理；你也可以在下方补充要求。'
+                        : '总控开始执行后会按需要自动派发子代理，不需要手动配置。'}
+                    </p>
                   </div>
                 </div>
+              ) : (
+                <ul className="task-worker-list">
+                  {workers.map((w) => (
+                    <li key={w.id} className={cx('task-worker-row', `is-${w.status}`)}>
+                      <div className="task-worker-main">
+                        <div className="task-worker-head">
+                          <strong>{w.name}</strong>
+                          {w.role && <span className="task-worker-role">{w.role}</span>}
+                          <Badge variant={workerStatusTone(w.status)} dot>
+                            {workerStatusLabel(w.status)}
+                          </Badge>
+                        </div>
+                        <div className="task-worker-meta">
+                          {w.branch && (
+                            <span title={w.branch}>
+                              <GitBranch size={11} /> {w.branch}
+                            </span>
+                          )}
+                          {w.cwd && (
+                            <span className="task-worker-cwd" title={w.cwd}>
+                              {w.cwd}
+                            </span>
+                          )}
+                          <span>
+                            <Clock size={11} /> {fmtTime(w.updatedAt || w.createdAt)}
+                          </span>
+                        </div>
+                        {w.error && (
+                          <div className="task-worker-error">
+                            <AlertTriangle size={12} /> {w.error}
+                          </div>
+                        )}
+                        {w.report && (
+                          <details className="task-worker-report">
+                            <summary>查看报告摘要</summary>
+                            <p>{readableMultiline(w.report)}</p>
+                          </details>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
               )}
             </section>
 
-            {/* 计划待确认时的重写输入 */}
-            {replyMode === 'rewrite' && planAwaiting && (
-              <section className="task-card">
+            {reports.length > 0 && (
+              <section className="task-card task-reports-card">
                 <div className="task-card-head">
                   <div className="task-card-title">
-                    <RotateCcw size={15} />
-                    <h2>让主控重写计划</h2>
+                    <Megaphone size={16} />
+                    <h2>总控汇报</h2>
+                    <Badge variant="neutral">{reports.length}</Badge>
                   </div>
+                  <span className="task-muted">总控在关键节点提交的进展与结论</span>
                 </div>
-                <p className="task-plan-note">当前计划会保留在版本历史中。可以写清你希望怎么改，留空则由主控按对话重新判断。</p>
-                <textarea
-                  className="task-textarea"
-                  rows={3}
-                  autoFocus
-                  value={note}
-                  placeholder="例如：不要新增依赖；先写测试；步骤拆细一点……"
-                  onChange={(e) => setNote(e.target.value)}
-                />
-                <div className="task-plan-actions">
-                  <span className="task-grow" />
-                  <Button variant="ghost" size="sm" onClick={() => setReplyMode(null)}>
-                    取消
-                  </Button>
-                  <Button variant="primary" size="sm" icon={<RefreshCw size={13} />} disabled={busy !== null} onClick={() => void submitReply()}>
-                    重写计划
-                  </Button>
-                </div>
+                <ul className="task-report-list">
+                  {reports.map((r) => (
+                    <li key={r.id} className="task-report-item">
+                      <div className="task-report-head">
+                        <strong>{r.title}</strong>
+                        <span>{fmtTime(r.createdAt)}</span>
+                      </div>
+                      {r.summary && <p className="task-report-summary">{readableMultiline(r.summary)}</p>}
+                      {r.body && (
+                        <details className="task-worker-report">
+                          <summary>查看完整汇报</summary>
+                          <p>{readableMultiline(r.body)}</p>
+                        </details>
+                      )}
+                    </li>
+                  ))}
+                </ul>
               </section>
             )}
 
-            {planCard}
-
-            {/* 与主控对话 / 补充说明 */}
+            {/* 与总控对话 / 补充说明 */}
             <section className="task-card task-chat-card">
               <div className="task-card-head">
                 <div className="task-card-title">
                   <MessageSquare size={16} />
-                  <h2>与主控沟通</h2>
+                  <h2>与总控对话</h2>
                   {phase === 'clarifying' && <Badge variant="accent">需求澄清</Badge>}
                 </div>
-                <span className="task-muted">{useInstruction ? '补充说明会在下一步开始前生效' : '对话会保留在本任务中'}</span>
+                <span className="task-muted">总控会直接开始工作、派发子代理并汇报进展</span>
               </div>
               <div className="task-chat-log">
                 {messages.length === 0 && (
                   <div className="task-chat-empty">
-                    <Sparkles size={15} /> 还没有对话。描述你想做的东西，主控会先和你确认需求。
+                    <Sparkles size={15} /> 还没有对话。描述你想做的东西，总控会直接开始执行、派发子代理并在完成后请你验收。
                   </div>
                 )}
                 {messages.map((m) => {
@@ -2357,11 +1848,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   rows={2}
                   value={chatText}
                   placeholder={
-                    useInstruction
-                      ? '补充一条要求（例如：不要改某个文件、优先修复某问题），主控下一步开始前会看到…'
-                      : phase === 'clarifying'
-                        ? '描述需求，或回答主控的澄清问题…（Enter 发送，Shift+Enter 换行）'
-                        : '继续和主控沟通…'
+                    phase === 'clarifying'
+                      ? '描述需求，或回答总控的澄清问题…（Enter 发送，Shift+Enter 换行）'
+                      : '继续和总控沟通，或补充要求…'
                   }
                   onChange={(e) => setChatText(e.target.value)}
                   onKeyDown={(e) => {
@@ -2372,7 +1861,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   }}
                 />
                 <Button variant="primary" size="sm" icon={<Send size={13} />} disabled={busy !== null || !chatText.trim()} onClick={() => void sendChat()}>
-                  {useInstruction ? '添加补充说明' : '发送'}
+                  发送
                 </Button>
               </div>
             </section>
@@ -2385,11 +1874,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 <div>
                   <dt>当前阶段</dt>
                   <dd>
-                    <span className={cx('task-phase-pill is-small', phaseTone(phase))}>{TASK_PHASE_LABELS[phase]}</span>
+                    <span className={cx('task-phase-pill is-small', phaseTone(phase))}>{phaseDisplayLabel(phase)}</span>
                   </dd>
                 </div>
                 <div>
-                  <dt>主控 Agent</dt>
+                  <dt>总控</dt>
                   <dd>{session?.agentName || '总控'}</dd>
                 </div>
                 <div>
@@ -2409,8 +1898,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   <dd>{fmtTime(session?.lastMessageAt ?? events[events.length - 1]?.startedAt ?? null)}</dd>
                 </div>
                 <div>
-                  <dt>计划版本</dt>
-                  <dd>{plan ? `v${plan.version ?? 1}` : '—'}</dd>
+                  <dt>子代理</dt>
+                  <dd>
+                    {workers.length} 个 · {finishedWorkers} 已汇报
+                  </dd>
                 </div>
               </dl>
               <div className="task-side-links">
@@ -2560,7 +2051,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                       <div>
                         {plan?.pauseKind === 'budget'
                           ? '预算已用尽，任务已自动暂停。请调高预算后点击「继续」或「重试」；预算仍不足时会被拒绝。'
-                          : '预算已用尽。请调高预算后再开始下一步。'}
+                          : '预算已用尽。请调高预算后再让总控继续执行。'}
                       </div>
                     </div>
                   )}
@@ -2618,7 +2109,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <div className="task-card-title">
               <ListChecks size={16} />
               <h2>任务过程</h2>
-              <span className="task-muted">共 {events.length} 条事件：从需求、计划、执行到验证与你的一举一动</span>
+              <span className="task-muted">共 {events.length} 条事件：从需求、总控派发、子代理执行到验证与验收</span>
             </div>
             {running && (
               <Badge variant="accent" dot>
@@ -2626,7 +2117,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               </Badge>
             )}
           </div>
-          {events.length === 0 && <div className="task-placeholder">还没有过程记录。开始开发后，每一步都会留痕。</div>}
+          {events.length === 0 && <div className="task-placeholder">还没有过程记录。总控开始执行后，每次派发、汇报与验证都会留痕。</div>}
           {events.length > 0 && (
             <div className="task-event-filters" role="group" aria-label="按阶段筛选过程">
               <button
@@ -2949,7 +2440,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   </Button>
                 </div>
                 <p className="task-comments-tip">
-                  任务执行中或等待确认计划时，批注作为补充说明交给 Agent；待验收或已交付时触发返工。发送失败或被拒绝时批注会保留。
+  任务执行中时，批注作为补充说明交给总控；待验收或已交付时触发返工。发送失败或被拒绝时批注会保留。
                   {sentCommentCount > 0 && <> 已发送 {sentCommentCount} 条，不再显示在待发送列表中。</>}
                 </p>
                 {sendCommentsError && (
@@ -3026,14 +2517,14 @@ export function TaskPage({ taskId }: { taskId: string }) {
               <ShieldCheck size={16} />
               <h2>验证</h2>
             </div>
-            <span className="task-muted">验证者为只读评审：检查改动、运行测试并给出结论</span>
+            <span className="task-muted">总控与验证子代理的检查记录：核对改动、运行测试并给出结论</span>
           </div>
           {reviewRuns.length === 0 && reviewArtifacts.length === 0 && (
             <div className="task-placeholder">
               <ShieldCheck size={16} />
               <div>
                 <strong>还没有验证记录</strong>
-                <p>主控完成计划步骤后，验证者会自动开始只读检查并给出通过/退回结论。</p>
+                <p>总控汇总子代理结果后，会留下验证结论与逐条验收记录。</p>
               </div>
             </div>
           )}
@@ -3100,7 +2591,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <div className="task-card-title">
               <FileText size={16} />
               <h2>产出物</h2>
-              <span className="task-muted">共 {wf?.artifacts.length ?? 0} 项：计划、步骤产出与验证结论</span>
+              <span className="task-muted">共 {wf?.artifacts.length ?? 0} 项：总控汇总、执行产出与验证结论</span>
             </div>
           </div>
           {(wf?.artifacts.length ?? 0) === 0 && (
@@ -3108,7 +2599,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               <FileText size={16} />
               <div>
                 <strong>还没有产出物</strong>
-                <p>计划、每个步骤的执行结果与验证结论都会收集在这里。</p>
+                <p>总控汇总、子代理的执行结果与验证结论都会收集在这里。</p>
               </div>
             </div>
           )}
@@ -3135,32 +2626,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
               })}
           </ul>
         </section>
-      )}
-      {selectedStep && (
-        <StepDetailDrawer
-          step={selectedStep}
-          steps={allSteps}
-          agents={agents}
-          runs={wf?.runs}
-          plan={plan}
-          usage={wf?.stepUsage?.[selectedStep.id] ?? null}
-          providers={providerList}
-          defaultModel={defaultModelRef}
-          now={nowTick}
-          taskId={taskId}
-          onClose={() => setSelectedStepId(null)}
-          onSelectStep={setSelectedStepId}
-        />
-      )}
-      {planRunOpen?.sessionId && (
-        <StepDetailDrawer
-          sessionId={planRunOpen.sessionId}
-          title={planRunOpenTitle}
-          subtitle={planRunOpen.error ? `规划失败：${planRunOpen.error}` : undefined}
-          live={planRunOpen.status === 'running'}
-          mode="plan"
-          onClose={() => setPlanRunOpen(null)}
-        />
       )}
       <AcceptanceReportModal taskId={taskId} open={reportOpen} onClose={() => setReportOpen(false)} />
       <ConfirmDialog

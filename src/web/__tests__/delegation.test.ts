@@ -208,7 +208,7 @@ function decide(payload: any): { body: string } | null {
   return { body: textResponse('无需操作，直接完成。') };
 }
 
-async function createAutoTask(title: string): Promise<{ taskId: string; wsDir: string }> {
+async function createAutoTask(title: string): Promise<{ taskId: string; wsDir: string; stepId: string }> {
   // 每个任务使用独立工作区目录（同一路径不能重复注册工作区）
   const wsDir = path.join(tmpBase, `ws-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
   fs.mkdirSync(wsDir, { recursive: true });
@@ -218,27 +218,33 @@ async function createAutoTask(title: string): Promise<{ taskId: string; wsDir: s
   const wsId = wsRes.data.workspace.id;
   const body: any = {
     title,
-    description: '只读子代理委派测试',
     agentId: 'builtin-assistant',
     workspaceId: wsId,
     boardId: 'board-default',
     isolation: false,
-    autoFlow: true,
+    autoFlow: false,
   };
   const created = await api('POST', '/tasks', body);
   expect(created.status).toBe(201);
   const taskId = created.data.task.id;
+  // 总控+worker 新架构下任务不再走计划/步骤门禁；delegate_task 仍保留在任务内「工作流步骤会话」
+  // （隐藏 step 会话）这条兼容链路上：创建一个任务级 step 会话并发起主流程运行，由它调用 delegate_task。
+  const taskRow = store.getSessionRow(taskId)!;
+  const stepRow = await runner.createWorkflowSession(taskRow, {
+    agentId: 'builtin-assistant',
+    title: '调研步骤',
+    description: '只读子代理委派兼容用例的父步骤',
+  });
+  const sent = await api('POST', `/sessions/${stepRow.id}/messages`, {
+    content: '按需调用 delegate_task 获取只读调研结论，然后给出最终答复。',
+  });
+  expect(sent.status).toBe(202);
   await waitFor(async () => {
-    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
-    return w && w.plan && w.plan.pauseKind === 'plan_review' ? w : null;
+    if (runner.isSessionRunning(stepRow.id)) return false;
+    const msgs = store.listMessages(stepRow.id);
+    return msgs.some((m) => m.role === 'assistant' && String(m.content || '').trim().length > 0);
   }, 30000);
-  const approved = await api('POST', `/tasks/${taskId}/plan/approve`);
-  expect(approved.status).toBe(200);
-  await waitFor(async () => {
-    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
-    return w && w.plan && w.plan.status === 'completed' && w.currentStage?.kind === 'done' ? w : null;
-  }, 30000);
-  return { taskId, wsDir };
+  return { taskId, wsDir, stepId: stepRow.id };
 }
 
 beforeAll(async () => {
@@ -401,7 +407,7 @@ test('delegate_task：只读子代理独立运行、动态专家物化、白名�
   calls.length = 0;
   delegateResults.length = 0;
   childForbiddenRejections.length = 0;
-  const { taskId, wsDir } = await createAutoTask('委派测试-只读子代理');
+  const { taskId, wsDir, stepId } = await createAutoTask('委派测试-只读子代理');
 
   // 主流程拿到回传结论：明确标记仅供参考，并包含子代理读到的证据
   expect(delegateResults.length).toBe(1);
@@ -421,7 +427,7 @@ test('delegate_task：只读子代理独立运行、动态专家物化、白名�
   expect(childForbiddenRejections[1]).toContain('DELEGATION_README_OK');
   expect(fs.existsSync(path.join(wsDir, 'HACKED_BY_CHILD.md'))).toBe(false);
 
-  // 请求侧证据：主流程 step 暴露 delegate_task；计划/验收/子代理不暴露；子代理工具集仅白名单
+  // 请求侧证据：主流程 step 暴露 delegate_task；子代理不暴露且其工具集仅白名单
   const childCalls = calls.filter(isChildPayload);
   expect(childCalls.length).toBeGreaterThanOrEqual(3);
   for (const p of childCalls) {
@@ -435,16 +441,19 @@ test('delegate_task：只读子代理独立运行、动态专家物化、白名�
     }
     for (const n of names) expect(WHITELIST).toContain(n);
     for (const f of NEVER_FOR_CHILD) expect(names).not.toContain(f);
+    // 子代理绝不递归获得委派能力
+    expect(names).not.toContain('delegate_task');
   }
   const parentStepCall = calls.find((p) => !isChildPayload(p) && toolNames(p).includes('delegate_task'));
   expect(parentStepCall).toBeTruthy();
   expect(parentStepCall.model).toBe('mock-chat');
-  const planCall = calls.find((p) => toolNames(p).includes('submit_plan'));
-  expect(planCall).toBeTruthy();
-  expect(toolNames(planCall)).not.toContain('delegate_task');
-  const reviewCalls = calls.filter((p) => toolNames(p).includes('report_review'));
-  expect(reviewCalls.length).toBeGreaterThan(0);
-  for (const p of reviewCalls) expect(toolNames(p)).toContain('delegate_task');
+  // 只有父步骤主流程能发起委派；只读子代理/被委派出的会话工具集里没有 delegate_task 之外的编排工具
+  const parentStepCalls = calls.filter((p) => !isChildPayload(p));
+  for (const p of parentStepCalls) {
+    const names = toolNames(p);
+    expect(names).not.toContain('submit_plan');
+    expect(names).not.toContain('report_review');
+  }
 
   // 隐藏子会话：kind='step'，标题带前缀，挂在父任务/父步骤下，且不进入计划步骤列表
   const children = store.listChildSessions(taskId).filter((s) => s.title.startsWith('[只读子代理]'));
@@ -453,7 +462,11 @@ test('delegate_task：只读子代理独立运行、动态专家物化、白名�
   expect(child.kind).toBe('step');
   expect(child.title).toBe('[只读子代理] 调研 README');
   expect(child.parentTaskId).toBe(taskId);
-  expect(child.planStepId).toBeTruthy();
+  const parentStepRow = store.getSessionRow(stepId)!;
+  expect(parentStepRow.kind).toBe('step');
+  expect(parentStepRow.parentTaskId).toBe(taskId);
+  // 新架构下任务不再生成计划步骤：子会话仍挂在任务/父步骤下但不进入计划步骤列表
+  expect(child.planStepId ?? null).toBe(parentStepRow.planStepId ?? null);
   // 动态专家：按 delegate_task.systemPrompt 物化为任务级动态专家（origin='dynamic'、归属本任务），
   // 默认 Agent 列表不暴露它，includeDynamic=1 才可见；总控仍是唯一常驻成员。
   expect(child.agentId).toMatch(/^dyn-task-[0-9a-f]{12}$/);
@@ -467,9 +480,8 @@ test('delegate_task：只读子代理独立运行、动态专家物化、白名�
   ).toBe(true);
   expect(child.cwd).toBe(wsDir);
   const steps = store.listPlanSteps(taskId);
-  expect(steps.length).toBe(1);
+  expect(steps.length).toBe(0);
   expect(steps.some((s: any) => String(s.title).includes('只读子代理'))).toBe(false);
-  expect(child.planStepId).toBe(steps[0].id);
   // 子会话消息与主会话隔离：主步骤里看不到子代理的过程消息，子会话保存了带证据的最终结论
   const childMsgs = store.listMessages(child.id);
   expect(childMsgs.some((m) => m.role === 'assistant' && String(m.content).includes('DELEGATION_README_OK'))).toBe(true);
@@ -480,10 +492,10 @@ test('delegate_task：只读子代理独立运行、动态专家物化、白名�
   expect(parentStep.id).not.toBe(child.id);
   expect(store.listMessages(parentStep.id).some((m) => String(m.content).includes('结论：README.md 的内容为 DELEGATION_README_OK'))).toBe(false);
   // 主流程结束后无残留运行（父子都已收尾）
-  await waitFor(async () => {
-    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
-    return w && w.currentStage?.kind === 'done' ? w : null;
-  }, 15000);
+  await waitFor(async () => !runner.isSessionRunning(stepId), 15000);
+  expect(
+    store.listMessages(stepId).some((m) => m.role === 'assistant' && String(m.content || '').includes('主流程完成'))
+  ).toBe(true);
   expect((runner as any).runs.has(child.id)).toBe(false);
 
   // 用量：子调用以子会话记录并归到当前 taskId，source='delegation'
@@ -530,16 +542,18 @@ test('delegate_task：参数非法与子代理超时均降级为错误文本，�
     scenario = 'timeout';
     calls.length = 0;
     delegateResults.length = 0;
-    const { taskId } = await createAutoTask('委派测试-错误与超时');
+    const { taskId, stepId } = await createAutoTask('委派测试-错误与超时');
 
     // 两次委派都失败，但主流程继续并最终完成
     expect(delegateResults.length).toBe(2);
     expect(delegateResults[0]).toContain('参数 systemPrompt 过短');
     expect(delegateResults[0]).not.toContain('只读子代理结论');
     expect(delegateResults[1]).toContain('只读子代理「慢速只读调研」执行超时');
-    const done = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
-    expect(done.plan.status).toBe('completed');
-    expect(done.currentStage.kind).toBe('done');
+    // 主流程在两次委派失败后仍正常收尾，不残留运行
+    expect(runner.isSessionRunning(stepId)).toBe(false);
+    expect(
+      store.listMessages(stepId).some((m) => m.role === 'assistant' && String(m.content || '').includes('主流程完成'))
+    ).toBe(true);
 
     // 参数非法的委派不会建出子会话
     const children = store.listChildSessions(taskId).filter((s) => s.title.startsWith('[只读子代理]'));
@@ -628,8 +642,10 @@ test('对话中按需生成临时专家：delegate_task 在普通对话可用、
     expect(final.session).toBeTruthy();
     // 主对话的工具列表包含 delegate_task；系统提示带「按需生成临时专家」约定
     const mainPayloads = calls.filter((p) => !isChildPayload(p));
-    expect(toolNames(mainPayloads[0])).toContain('delegate_task');
-    expect(String(mainPayloads[0].messages?.[0]?.content ?? '')).toContain('按需生成临时专家');
+    // 首个主请求可能是无工具的辅助请求（如记忆提炼），这里定位真正带工具的主对话请求
+    const mainWithTools = mainPayloads.find((p) => toolNames(p).includes('delegate_task'));
+    expect(mainWithTools).toBeTruthy();
+    expect(String(mainWithTools?.messages?.[0]?.content ?? '')).toContain('按需生成临时专家');
     // 委派结果回传主对话
     expect(delegateResults.length).toBe(1);
     expect(delegateResults[0]).toContain('只读子代理结论');

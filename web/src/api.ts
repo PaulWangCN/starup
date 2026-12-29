@@ -26,7 +26,6 @@ import type {
   McpTransport,
   MergeResult,
   ProductMetrics,
-  PlanRevision,
   TaskEvent,
   TaskInstruction,
   TaskReviewComment,
@@ -433,19 +432,7 @@ export const api = {
   getTaskWorkflow: (id: string) => request<{ workflow: WorkflowView }>('GET', `/tasks/${enc(id)}/workflow`),
   workflowAction: (id: string, action: WorkflowAction) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/workflow/${action}`),
-  // ---------- 2.1 任务协作：计划确认、验收、补充说明、事件流 ----------
-  approvePlan: (id: string) => request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/plan/approve`),
-  editPlan: (
-    id: string,
-    body: {
-      summary?: string;
-      comment?: string;
-      steps: Array<{ id?: string; title: string; description?: string; instruction?: string; agentId?: string; acceptance?: string[] }>;
-    },
-  ) => request<{ workflow: WorkflowView }>('PUT', `/tasks/${enc(id)}/plan`, body),
-  regeneratePlan: (id: string, feedback?: string) =>
-    request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/plan/regenerate`, { feedback }),
-  getPlanRevisions: (id: string) => request<{ revisions: PlanRevision[] }>('GET', `/tasks/${enc(id)}/plan/revisions`),
+  // ---------- 2.1 任务协作：验收、补充说明、事件流（总控模式下计划由总控直接派发，不再有计划编辑/确认接口） ----------
   // 验收会触发自动交付（提交/合并/推送），给更长的请求超时
   acceptTask: (id: string) =>
     request<{ workflow: WorkflowView; task: Session }>('POST', `/tasks/${enc(id)}/accept`, undefined, { timeoutMs: 120_000 }),

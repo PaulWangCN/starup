@@ -29,9 +29,9 @@ describe('普通咨询的只读边界与独立开发任务', () => {
   let denyWrite: (() => void) | null = null;
   let promotionRejected = false;
   let childWriteRejection: { resolve: (detail: string) => void } | null = null;
-  // 规划闸门：把规划首轮（返回 submit_plan 工具调用）的回复挂起到测试显式放行，确保断言执行时自动规划仍在进行（避免与本地 mock 的完成竞态）。
-  let holdPlanSubmit: Promise<void> | null = null;
-  let releasePlanSubmit: (() => void) | null = null;
+  // 总控闸门：把总控首轮回复挂起到测试显式放行，确保断言执行时自动流程仍在进行（避免与本地 mock 的完成竞态）。
+  let holdCoordinatorReply: Promise<void> | null = null;
+  let releaseCoordinatorReply: (() => void) | null = null;
   // 对话轮内 start_task 回归：轮内放行、自动流程延后、并发/外部直调仍冲突。
   let startTaskFlow = false;
   let startTaskProbed = false;
@@ -133,7 +133,7 @@ describe('普通咨询的只读边界与独立开发任务', () => {
               acceptance: ['规划进入任务流程'],
             });
           if (last?.role === 'tool') {
-            res.end(text('任务已建立，等待确认计划。'));
+            res.end(text('任务已建立，总控已开始推进。'));
             return;
           }
           if (startTaskProbed) {
@@ -169,17 +169,17 @@ describe('普通咨询的只读边界与独立开发任务', () => {
           })();
           return;
         }
-        // 独立开发任务用于验证真正进入任务模式，规划提交后的咨询分支不再拦截它。
-        if (names.includes('submit_plan')) {
+        // 独立开发任务用于验证真正进入任务模式：转任务后的总控运行使用协调工具集，咨询边界不再拦截它。
+        if (names.includes('dispatch_worker') && names.includes('complete_task')) {
           if (last?.role === 'tool') {
-            res.end(text('计划已提交。'));
+            res.end(text('总控已推进。'));
           } else {
-            // 规划首轮回复可用闸门挂起：保持任务处于「自动规划进行中」，直到测试放行后才会提交计划结束规划。
+            // 总控首轮回复可用闸门挂起：保持任务处于「总控运行中」，直到测试放行后才会结束本轮。
             const reply = () => {
               if (res.writableEnded) return;
-              res.end(call('submit_plan', { summary: '只读讨论后的简单任务', steps: [{ title: '核对讨论结论', instruction: '核对输入并给出结论' }] }));
+              res.end(text('总控已开始推进。'));
             };
-            const gate = holdPlanSubmit;
+            const gate = holdCoordinatorReply;
             if (gate) void gate.then(reply);
             else reply();
           }
@@ -260,9 +260,9 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     wrongRunRejected = false;
     concurrentPromoted = false;
     httpConcurrentStatus = null;
-    releasePlanSubmit?.();
-    releasePlanSubmit = null;
-    holdPlanSubmit = null;
+    releaseCoordinatorReply?.();
+    releaseCoordinatorReply = null;
+    holdCoordinatorReply = null;
   });
 
   afterAll(async () => {
@@ -330,12 +330,12 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     await mcp.stop(serverId);
   });
 
-  it('用户明确确认落地：先建立结构化任务并清掉只读标记，独立任务页可见任务', async () => {
+  it('用户明确确认落地：先建立结构化任务并清掉只读标记，独立任务页可见任务并进入总控模式', async () => {
     const sid = await createConsult();
-    // 挂住规划首轮回复，保证“规划未结束”的断言稳定落在自动规划进行期间，而不是依赖本地 mock 的响应快慢。
-    let releasePlan: () => void = () => undefined;
-    holdPlanSubmit = new Promise<void>((resolve) => { releasePlan = resolve; });
-    releasePlanSubmit = releasePlan;
+    // 挂住总控首轮回复，保证“自动流程进行中”的断言稳定落在总控运行期间，而不是依赖本地 mock 的响应快慢。
+    let releaseCoordinator: () => void = () => undefined;
+    holdCoordinatorReply = new Promise<void>((resolve) => { releaseCoordinator = resolve; });
+    releaseCoordinatorReply = releaseCoordinator;
     let taskId = '';
     try {
       const r = await apiResponse('POST', `/sessions/${sid}/start-task`, {
@@ -346,29 +346,33 @@ describe('普通咨询的只读边界与独立开发任务', () => {
       taskId = r.data.task.id;
       const taskList = await api('GET', '/tasks');
       expect(JSON.stringify(taskList)).toContain(taskId);
-      // 等自动规划真正接管任务后再断言入口占用，避免「转任务 → 自动启动」异步间隙造成竞态。
+      // 等总控自动流程真正接管任务后再断言入口占用，避免「转任务 → 自动启动」异步间隙造成竞态。
       await waitFor(async () => orchestrator.getWorkflow(taskId).running);
       // 规划未结束时消息入口已被占用（返回 409）；不要通过 restart 或 session 发送绕开。
       const busyMessage = await apiResponse('POST', `/sessions/${taskId}/messages`, { content: '请规划步骤' });
       expect(busyMessage.status).toBe(409);
-      // 咨询刚转任务、仍在自动规划时，重试上一条消息也不能抢过任务的控制边界。
+      // 咨询刚转任务、总控仍在运行时，重试上一条消息也不能抢过任务的控制边界。
       expect((await apiResponse('POST', `/sessions/${taskId}/retry`)).status).toBe(409);
     } finally {
-      releasePlan();
-      holdPlanSubmit = null;
-      releasePlanSubmit = null;
+      releaseCoordinator();
+      holdCoordinatorReply = null;
+      releaseCoordinatorReply = null;
     }
     const taskPayload = await waitFor(async () => {
-      const p = received.find((payload) => tools(payload).includes('submit_plan'));
+      const p = received.find((payload) => tools(payload).includes('dispatch_worker') && tools(payload).includes('complete_task'));
       if (p) return p;
       return null;
     }, 15_000);
     expect(taskPayload).toBeDefined();
     expect(taskPayload.messages[0].content).not.toContain('本轮固定只读');
+    expect(taskPayload.messages[0].content).toContain('总控工作模式');
     expect(tools(taskPayload)).toContain('write');
     expect(tools(taskPayload)).toContain('bash');
+    expect(tools(taskPayload)).toContain('dispatch_worker');
+    expect(tools(taskPayload)).toContain('complete_task');
     expect(tools(taskPayload)).not.toContain('start_task');
-    // 放行后规划应正常收尾（提交计划并停在待确认），再结束本用例，避免把运行中的编排器留给后续用例。
+    expect(tools(taskPayload)).not.toContain('submit_plan');
+    // 放行后总控本轮应正常收尾，再结束本用例，避免把运行中的编排器留给后续用例。
     await waitFor(async () => !orchestrator.getWorkflow(taskId).running);
     await runner.stopSession(taskId);
     await waitIdle(taskId);
@@ -418,15 +422,18 @@ describe('普通咨询的只读边界与独立开发任务', () => {
         const lastMsg = payload.messages?.at(-1);
         return lastMsg?.role === 'tool' && String(lastMsg.content).includes('任务 ID：');
       })).toBe(true);
-      // 随后由自动流程进入规划：出现 submit_plan，且任务侧工具集不再包含 start_task
+      // 随后由自动流程进入总控模式：出现协调工具，且任务侧工具集不再包含 start_task
       const taskPayload = await waitFor(async () => {
-        const p = received.find((payload) => tools(payload).includes('submit_plan'));
+        const p = received.find((payload) => tools(payload).includes('dispatch_worker') && tools(payload).includes('complete_task'));
         return p ?? null;
       }, 15_000);
       expect(tools(taskPayload)).not.toContain('start_task');
+      expect(tools(taskPayload)).not.toContain('submit_plan');
       expect(tools(taskPayload)).toContain('write');
       expect(tools(taskPayload)).toContain('bash');
+      expect(tools(taskPayload)).toContain('dispatch_worker');
       expect(taskPayload.messages[0].content).not.toContain('本轮固定只读');
+      expect(taskPayload.messages[0].content).toContain('总控工作模式');
       await runner.stopSession(sid);
       await waitIdle(sid);
     } finally {

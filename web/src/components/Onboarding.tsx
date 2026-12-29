@@ -546,7 +546,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                 欢迎使用 StarUp
               </h1>
               <p className="ob-sub is-center">
-                把需求直接交给总控助手，你只需确认计划、验收结果。花一分钟连接模型并选定工作区，就可以开始了。
+                把需求直接交给总控助手，它会在任务中自动派发子代理推进，结果由你验收。花一分钟连接模型并选定工作区，就可以开始了。
               </p>
 
               <ul className="ob-values">
@@ -561,8 +561,8 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                   <span className="ob-value-icon is-purple" aria-hidden="true">
                     <ListChecks size={18} />
                   </span>
-                  <h2>提需求，确认计划，验收结果</h2>
-                  <p>把想法告诉总控助手，需要时它会在任务中自动安排专家，关键计划与动作先由你确认，结果由你验收。</p>
+                  <h2>提需求，子代理自动执行，验收结果</h2>
+                  <p>把想法告诉总控助手，需要时它会在任务中自动安排专家并行推进，重要动作按策略征求你同意，结果由你验收。</p>
                 </li>
                 <li className="ob-value">
                   <span className="ob-value-icon is-star" aria-hidden="true">

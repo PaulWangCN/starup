@@ -703,7 +703,7 @@ export interface TaskReviewComment {
 
 export interface InboxItem {
   id: string;
-  group: 'approval' | 'plan' | 'failure' | 'acceptance' | 'gate';
+  group: 'approval' | 'plan' | 'failure' | 'acceptance' | 'gate' | 'report';
   taskId: string;
   taskTitle: string;
   summary: string;
@@ -713,10 +713,12 @@ export interface InboxItem {
   createdAt: number;
   approvalId?: string;
   actionKey?: string;
+  /** 总控主动汇报（group='report'）对应的汇报记录 id。 */
+  reportId?: string;
 }
 
 export interface InboxGroup {
-  key: 'approval' | 'plan' | 'failure' | 'acceptance';
+  key: 'approval' | 'plan' | 'failure' | 'acceptance' | 'report';
   label: string;
   description: string;
   count: number;
@@ -734,6 +736,8 @@ export interface HandledItem {
 
 export interface InboxView {
   total: number;
+  /** 所有分组条目的扁平合并列表（审批 + 总控汇报）。 */
+  items?: InboxItem[];
   groups: InboxGroup[];
   handled: HandledItem[];
 }

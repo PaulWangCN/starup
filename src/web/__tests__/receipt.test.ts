@@ -1117,7 +1117,7 @@ describe('交付回执 HTTP API', () => {
 
 // ------------------------------------------------------------------ 编排器端到端（Mock LLM）
 
-describe('交付回执 × 编排器（端到端，Mock LLM）', () => {
+describe('交付回执 × 总控直驱任务（端到端，Mock LLM）', () => {
   let mockServer: http.Server;
   let workspaceDir = '';
   let taskId = '';
@@ -1156,34 +1156,35 @@ describe('交付回执 × 编排器（端到端，Mock LLM）', () => {
   function decide(payload: any): string {
     const tools: string[] = (payload.tools || []).map((t: any) => t?.function?.name).filter(Boolean);
     const messages: any[] = payload.messages || [];
-    const last = messages[messages.length - 1];
-    if (tools.includes('submit_plan')) {
-      if (last?.role === 'tool') return textResponse('计划已提交。');
-      return toolResponse('submit_plan', {
-        summary: '回执自动返工测试计划：写入 DONE.md 供机器验证。',
-        steps: [
-          {
-            title: '写入 DONE.md',
-            description: '在任务工作目录写入交付说明文件',
-            instruction: '调用 write 写入 DONE.md。',
-            agentId: 'builtin-assistant',
-            dependsOn: [],
-            acceptance: ['DONE.md 内容为 OK'],
-          },
-        ],
-      });
-    }
-    if (tools.includes('report_review')) {
-      if (last?.role === 'tool') return textResponse('验收结论已提交。');
-      return toolResponse('report_review', { passed: true, summary: '已核对文件写入结果，验收通过。', grades: [{ criteriaId: 'step-1-c1', passed: true, evidence: 'DONE.md 内容为 OK' }], issues: [] });
-    }
-    // 只有真正带 write 工具（canonical 名）的步骤执行回合才写文件；记忆提炼 / 标题生成等杂项调用一律回文本，
+    // 总控直驱：只有带 complete_task 的总控回合才推进交付；标题生成 / 记忆提炼等杂项调用一律回文本，
     // 避免把杂项回合误计为「交付写入」。
-    if (tools.includes('write')) {
-      if (last?.role === 'tool') return textResponse('步骤完成：已写入 DONE.md。');
-      writeCalls++;
-      // 第一次交付写坏内容（机器验证失败 → 自动返工）；第二次交付写对内容（机器验证通过）。
-      return toolResponse('write', { file_path: 'DONE.md', content: writeCalls >= 2 ? 'OK\n' : 'bad\n' });
+    if (tools.includes('complete_task')) {
+      // 只统计最后一条 user 消息（开始任务 / 打回重做）之后本轮的调用，历次运行的对话历史不影响判断。
+      let lastUserIndex = -1;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i]?.role === 'user') {
+          lastUserIndex = i;
+          break;
+        }
+      }
+      const called = new Set<string>();
+      for (const m of messages.slice(lastUserIndex + 1)) {
+        if (m?.role === 'assistant' && Array.isArray(m.tool_calls)) {
+          for (const tc of m.tool_calls) {
+            const name = tc?.function?.name;
+            if (name) called.add(name);
+          }
+        }
+      }
+      if (!called.has('write')) {
+        writeCalls++;
+        // 第一次交付写坏内容（机器验证失败）；打回后写对内容（机器验证通过）。
+        return toolResponse('write', { file_path: 'DONE.md', content: writeCalls >= 2 ? 'OK\n' : 'bad\n' });
+      }
+      if (!called.has('complete_task')) {
+        return toolResponse('complete_task', { summary: '已写入 DONE.md 并完成自检，等待用户验收。' });
+      }
+      return textResponse('任务已完成，等待验收。');
     }
     return textResponse('收到。');
   }
@@ -1251,7 +1252,7 @@ describe('交付回执 × 编排器（端到端，Mock LLM）', () => {
     const workspaceId = ws.data?.id ?? ws.data?.workspace?.id;
     expect(workspaceId).toBeTruthy();
     const created = await api('POST', '/tasks', {
-      title: '回执自动返工端到端任务',
+      title: '回执与总控直驱端到端任务',
       description: '写入 DONE.md 并通过机器验证',
       agentId: 'builtin-assistant',
       workspaceId,
@@ -1279,26 +1280,92 @@ describe('交付回执 × 编排器（端到端，Mock LLM）', () => {
     });
   });
 
-  test('评审通过后自动生成回执；failed 阻断验收并自动返工，修复后回执 verified 才进入 awaiting_acceptance', async () => {
+  test('总控写入交付物并 complete_task 后进入待验收；回执按需生成，failed 不改写流程，打回修复后重新生成 verified', async () => {
     const w = await waitFor(async () => {
       const wf = (await api('GET', `/tasks/${taskId}/workflow`)).data?.workflow;
-      return wf && wf.plan && wf.plan.status === 'completed' && wf.currentStage?.kind === 'done' ? wf : null;
+      return wf && wf.plan && wf.plan.status === 'completed' && wf.phase === 'awaiting_acceptance' && !wf.running ? wf : null;
     }, 90000);
     expect(w.phase).toBe('awaiting_acceptance');
     expect(w.acceptedAt).toBeNull();
+    expect(w.plan.reworkCount).toBe(0);
+    expect(w.steps).toEqual([]);
+    expect(w.phases).toEqual([]);
+    expect(writeCalls).toBe(1);
+    expect(fs.readFileSync(path.join(workspaceDir, 'DONE.md'), 'utf8').trim()).toBe('bad');
 
-    // 自动返工恰好发生一次：两次规划、两步执行、两轮双阶段评审
-    expect(w.plan.reworkCount).toBe(1);
-    expect(w.runs.filter((r: any) => r.kind === 'plan' && r.status === 'completed').length).toBe(2);
-    expect(w.runs.filter((r: any) => r.kind === 'step' && r.status === 'completed').length).toBe(2);
-    expect(w.runs.filter((r: any) => r.kind === 'review' && r.status === 'completed').length).toBe(4);
+    // 第一次按需生成回执：工作树 dirty（DONE.md 尚未提交），在真实工作目录执行检查并失败
+    const first = await api('POST', `/tasks/${taskId}/receipt`, {});
+    expect(first.status).toBe(201);
+    const failed = first.data;
+    expect(failed.status).toBe('failed');
+    expect(failed.dirty).toBe(true);
+    expect(failed.mode).toBe('cwd');
+    expect(failed.noRepo).toBe(false);
+    expect(failed.checks).toHaveLength(1);
+    expect(failed.checks[0].label).toBe(CHECK_LABEL);
+    expect(failed.checks[0].command).toBe(CHECK_COMMAND);
+    expect(failed.checks[0].status).toBe('failed');
+    expect(failed.checks[0].exitCode).toBe(1);
+    expect(failed.summary).toContain('1/1');
+    expect(verifyDeliveryReceipt(failed).valid).toBe(true);
+
+    // 回执失败不改写新架构的任务流程：仍停留在待验收，不会自动返工
+    const afterFailed = (await api('GET', `/tasks/${taskId}/workflow`)).data?.workflow;
+    expect(afterFailed.phase).toBe('awaiting_acceptance');
+    expect(afterFailed.plan.status).toBe('completed');
+    expect(afterFailed.plan.reworkCount).toBe(0);
+    const latestFailed = await api('GET', `/tasks/${taskId}/receipt`);
+    expect(latestFailed.status).toBe(200);
+    expect(latestFailed.data.id).toBe(failed.id);
+    expect(latestFailed.data.status).toBe('failed');
+    const failedDetail = await api('GET', `/receipts/${failed.id}`);
+    expect(failedDetail.status).toBe(200);
+    expect(failedDetail.data.status).toBe('failed');
+
+    // 用户打回：把机器验证未通过的原因交给总控，由总控修正交付物并重新 complete_task
+    const reworked = await api('POST', `/tasks/${taskId}/rework`, {
+      reason: '机器验证未通过：DONE.md 内容应为 OK',
+    });
+    expect(reworked.status).toBe(200);
+    expect(reworked.data.workflow.plan.reworkCount).toBe(1);
+    const w2 = await waitFor(async () => {
+      const wf = (await api('GET', `/tasks/${taskId}/workflow`)).data?.workflow;
+      return wf &&
+        writeCalls >= 2 &&
+        wf.plan &&
+        wf.plan.status === 'completed' &&
+        wf.phase === 'awaiting_acceptance' &&
+        !wf.running &&
+        fs.readFileSync(path.join(workspaceDir, 'DONE.md'), 'utf8').trim() === 'OK'
+        ? wf
+        : null;
+    }, 90000);
+    expect(w2.plan.reworkCount).toBe(1);
+    expect(w2.acceptedAt).toBeNull();
     expect(writeCalls).toBe(2);
     expect(fs.readFileSync(path.join(workspaceDir, 'DONE.md'), 'utf8').trim()).toBe('OK');
+
+    // 提交修复后再生成回执：工作树干净，在临时 worktree（HEAD）中验证通过
+    commitAll(workspaceDir, 'fix: DONE.md 内容改为 OK');
+    const second = await api('POST', `/tasks/${taskId}/receipt`, {});
+    expect(second.status).toBe(201);
+    const verified = second.data;
+    expect(verified.status).toBe('verified');
+    expect(verified.clean).toBe(true);
+    expect(verified.dirty).toBe(false);
+    expect(verified.mode).toBe('worktree');
+    expect(verified.noRepo).toBe(false);
+    expect(verified.checks).toHaveLength(1);
+    expect(verified.checks[0].label).toBe(CHECK_LABEL);
+    expect(verified.checks[0].command).toBe(CHECK_COMMAND);
+    expect(verified.checks[0].status).toBe('passed');
+    expect(verified.checks[0].exitCode).toBe(0);
+    expect(verified.commit).toBe(git(workspaceDir, 'rev-parse', 'HEAD'));
+    expect(verifyDeliveryReceipt(verified).valid).toBe(true);
 
     // 回执历史：最新为 verified，之前是一次 failed（共 2 条，没有 inconclusive）
     const history = store.listDeliveryReceiptsByTask(taskId, 50);
     expect(history.map((r) => r.status)).toEqual(['verified', 'failed']);
-    const [verified, failed] = history;
     for (const r of history) {
       expect(r.taskId).toBe(taskId);
       expect(r.checks).toHaveLength(1);
@@ -1308,12 +1375,6 @@ describe('交付回执 × 编排器（端到端，Mock LLM）', () => {
       expect(r.noRepo).toBe(false);
       expect(verifyDeliveryReceipt(r).valid).toBe(true);
     }
-    expect(failed.checks[0].status).toBe('failed');
-    expect(failed.checks[0].exitCode).toBe(1);
-    expect(failed.summary).toContain('1/1');
-    expect(verified.checks[0].status).toBe('passed');
-    expect(verified.checks[0].exitCode).toBe(0);
-    expect(verified.commit).toBeTruthy();
 
     // API：最新回执为 verified，且哈希可校验
     const latest = await api('GET', `/tasks/${taskId}/receipt`);
@@ -1322,31 +1383,17 @@ describe('交付回执 × 编排器（端到端，Mock LLM）', () => {
     expect(latest.data.status).toBe('verified');
     const check = await api('POST', `/receipts/${verified.id}/verify`, {});
     expect(check.data.valid).toBe(true);
-    // 失败的那条回执也仍可单独查询
-    const failedDetail = await api('GET', `/receipts/${failed.id}`);
-    expect(failedDetail.status).toBe(200);
-    expect(failedDetail.data.status).toBe('failed');
 
-    // 统一事件流：两条回执事件 + 一条自动返工事件
+    // 统一事件流：总控两次确认完成 + 用户打回一次；回执失败不会伪造自动返工事件
     const evs = await api('GET', `/tasks/${taskId}/events`);
     expect(evs.status).toBe(200);
-    const receiptEvents = evs.data.events.filter((e: any) => e.type === 'test_result' && e.payload?.receiptId);
-    expect(receiptEvents.map((e: any) => e.payload.receiptStatus).sort()).toEqual(['failed', 'verified']);
-    const failEvent = receiptEvents.find((e: any) => e.payload.receiptStatus === 'failed');
-    expect(failEvent.status).toBe('failed');
-    expect(failEvent.actorName).toBe('交付回执');
-    expect(failEvent.detail).toContain(CHECK_LABEL);
-    const reworks = evs.data.events.filter((e: any) => e.type === 'rework_requested' && e.payload?.auto === true);
+    const completedEvents = evs.data.events.filter((e: any) => e.type === 'info' && e.payload?.kind === 'task_completed');
+    expect(completedEvents).toHaveLength(2);
+    const reworks = evs.data.events.filter((e: any) => e.type === 'rework_requested');
     expect(reworks).toHaveLength(1);
-    expect(reworks[0].payload.receiptId).toBe(failed.id);
-    expect(reworks[0].title).toContain('自动返工');
-    expect(reworks[0].detail).toContain(CHECK_LABEL);
-
-    // 自动返工与「验收打回」一致：保存计划修订快照（含 feedback）
-    const revs = await api('GET', `/tasks/${taskId}/plan/revisions`);
-    expect(revs.status).toBe(200);
-    expect(revs.data.revisions.filter((r: any) => r.kind === 'feedback').length).toBeGreaterThanOrEqual(1);
-    expect(revs.data.revisions.some((r: any) => r.kind === 'feedback' && String(r.comment).includes('机器验证未通过'))).toBe(true);
+    expect(reworks[0].actorName).toBe('你');
+    expect(reworks[0].detail).toContain('机器验证未通过');
+    expect(evs.data.events.filter((e: any) => e.type === 'rework_requested' && e.payload?.auto === true)).toHaveLength(0);
 
     // 工作区没有被回执验证破坏：临时工作树已清理，DONE.md 是最终提交内容
     expect(worktreeCount(workspaceDir)).toBe(1);

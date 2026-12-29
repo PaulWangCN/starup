@@ -234,25 +234,28 @@ export class TaskEventLog {
     });
 
     if (plan) {
-      push(plan.createdAt, {
-        type: 'plan_submitted',
-        phase: 'plan',
-        actorKind: 'agent',
-        actorName: agentDisplay(agents, (board?.coordinatorAgentId || steps[0]?.agentId || row.agentId) ?? '') || '主控',
-        title: `提交执行计划（${steps.length} 步）`,
-        detail: plan.summary,
-        status: 'done',
-        payload: { version: plan.version ?? 1, projected: true },
-      });
-      if (plan.approvedAt) {
-        push(plan.approvedAt, {
-          type: 'plan_approved',
+      // 新架构由总控直驱，不再提交分步计划；无步骤的旧行不再投影出「0 步计划」的伪事件。
+      if (steps.length > 0) {
+        push(plan.createdAt, {
+          type: 'plan_submitted',
           phase: 'plan',
-          actorKind: 'user',
-          actorName: '你',
-          title: '批准执行计划',
+          actorKind: 'agent',
+          actorName: agentDisplay(agents, (board?.coordinatorAgentId || steps[0]?.agentId || row.agentId) ?? '') || '主控',
+          title: `提交执行计划（${steps.length} 步）`,
+          detail: plan.summary,
           status: 'done',
+          payload: { version: plan.version ?? 1, projected: true },
         });
+        if (plan.approvedAt) {
+          push(plan.approvedAt, {
+            type: 'plan_approved',
+            phase: 'plan',
+            actorKind: 'user',
+            actorName: '你',
+            title: '批准执行计划',
+            status: 'done',
+          });
+        }
       }
       if (plan.pauseKind && plan.pauseKind !== 'plan_review' && plan.pauseKind !== 'manual') {
         push(Math.max(plan.updatedAt, plan.createdAt + 1), {

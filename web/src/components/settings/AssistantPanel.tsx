@@ -19,11 +19,6 @@ import { formatDuration, relativeTime } from '../../lib/format';
 const EFFECT_LABEL: Record<PolicyEffect, string> = { auto: '自动允许', ask: '先问我', deny: '禁止' };
 const EFFECT_ORDER: PolicyEffect[] = ['auto', 'ask', 'deny'];
 
-const PLAN_OPTIONS: Array<{ value: 'always' | 'auto'; title: string; desc: string }> = [
-  { value: 'always', title: '计划先给我确认', desc: '主控生成计划后暂停，等你批准或修改才开始写代码（最高把关强度）。' },
-  { value: 'auto', title: '直接开干（默认）', desc: '风险驱动：计划生成后直接推进执行，发布、读取密钥、删除等高风险动作仍会先问你；验收照旧由你把关。' },
-];
-
 const MIN_MAX_ITERATIONS = 8;
 const MAX_MAX_ITERATIONS = 500;
 const DEFAULT_MAX_ITERATIONS = 120;
@@ -46,7 +41,6 @@ function MetricCard({ label, value, hint, tone }: { label: string; value: string
 
 export function AssistantPanel({ settings, onSettings }: { settings: SettingsInfo; onSettings: (next: SettingsInfo) => void }) {
   const toast = useToast();
-  const [savingPlan, setSavingPlan] = useState(false);
   const [savingIter, setSavingIter] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState<PolicyCategory | 'all' | null>(null);
   const [savingGuard, setSavingGuard] = useState(false);
@@ -55,7 +49,6 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
   const [metricsError, setMetricsError] = useState<string | null>(null);
   const [metricsAt, setMetricsAt] = useState<number>(0);
 
-  const planDefault = settings.planApprovalDefault ?? 'auto';
   const savedIterations = settings.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   const [iterDraft, setIterDraft] = useState(String(savedIterations));
   const policy = settings.autonomyPolicy;
@@ -103,20 +96,6 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
       toast.error(errMsg(e, '保存最大推理轮数失败'));
     } finally {
       setSavingIter(false);
-    }
-  };
-
-  const savePlanDefault = async (value: 'always' | 'auto') => {
-    if (value === planDefault || savingPlan) return;
-    setSavingPlan(true);
-    try {
-      const res = await api.putSettings({ planApprovalDefault: value });
-      onSettings(res);
-      toast.success(value === 'always' ? '新任务默认先确认计划' : '新任务默认直接开干');
-    } catch (e) {
-      toast.error(errMsg(e, '保存计划确认默认值失败'));
-    } finally {
-      setSavingPlan(false);
     }
   };
 
@@ -169,7 +148,7 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
               工作方式与自主权
             </h2>
             <p className="section-desc">
-              决定新任务是否先确认计划，以及 Agent 在读写文件、执行命令、联网、发布、读取密钥、删除这几类动作上需要多大人为把关。日常开发建议保持默认。
+              决定 Agent 在读写文件、执行命令、联网、发布、读取密钥、删除这几类动作上需要多大人为把关。日常开发建议保持默认。
             </p>
           </div>
         </div>
@@ -242,35 +221,6 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
               调高后长任务（多文件排查、连续工具调用）更不容易中途停下，但更耗时、更费 token；对正在运行的任务，下次运行生效。达到上限后 Agent 会明确提示，可发送「继续」接着处理。
             </p>
           )}
-        </div>
-
-        <div className="asst-block">
-          <div className="asst-block-head">
-            <h3>新任务的计划确认</h3>
-            <span className="asst-block-hint">设为「计划先给我确认」后，所有交互式新任务的计划都会先停下等你批准</span>
-          </div>
-          <div className="asst-plan-options" role="radiogroup" aria-label="新任务计划确认默认值">
-            {PLAN_OPTIONS.map((opt) => {
-              const on = planDefault === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  disabled={savingPlan}
-                  className={cx('asst-plan-option', on && 'is-on')}
-                  onClick={() => void savePlanDefault(opt.value)}
-                >
-                  <span className="asst-radio" aria-hidden="true">{on && <span className="asst-radio-dot" />}</span>
-                  <span className="asst-plan-text">
-                    <span className="asst-plan-title">{opt.title}</span>
-                    <span className="asst-plan-desc">{opt.desc}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
         </div>
 
         <div className="asst-block">
@@ -408,7 +358,7 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
               <MetricCard
                 label="平均人工介入"
                 value={e.avgHumanInterventionsPerTask === null ? '—' : `${e.avgHumanInterventionsPerTask.toFixed(1)} 次`}
-                hint={`计划审批、权限审批与打回等，共 ${e.totalHumanInterventions} 次`}
+              hint={`权限审批与打回等，共 ${e.totalHumanInterventions} 次`}
               />
               <MetricCard
                 label="平均任务周期"

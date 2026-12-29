@@ -226,7 +226,7 @@ export function EvolutionSource({ toast, refreshKey, onChanged }: Props) {
 
             <div className="evo-subhead">
               <h3>改进建议</h3>
-              <span>{suggestionCount} 条 · 转成任务后仍需你确认计划并验收</span>
+              <span>{suggestionCount} 条 · 转成任务后由总控自动推进并等你验收</span>
             </div>
             {!status.settings.autoSuggest ? (
               <div className="evo-empty evo-empty-sm">

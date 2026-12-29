@@ -1,24 +1,20 @@
 /**
- * 重启自动续跑 + 10 分钟崩溃循环熔断（不访问外网、不调用真实模型）：
- * - 真实 WorkflowOrchestrator + 临时 WebStore，spy start；
- * - 窗内活跃任务自动续跑并记录 resumed 事件（payload.auto / attempt / windowMs）；
- * - 超窗任务仍 paused/runtime_error；最近 run/step 活动可把任务拉回窗内；
- * - 10 分钟内自动恢复 >=2 次且无新用户消息 → 熔断为 paused 并说明原因；新用户消息后恢复；
- * - 已完成步骤不重跑：真实 start() 只执行当前（原 running）步骤。
+ * 服务重启恢复（不访问外网、不调用真实模型）：
+ * 新架构去掉了自动续跑 / 超窗裁决 / 10 分钟崩溃熔断。重启后的契约是：
+ * - 清理上一进程遗留的运行态：running/queued 的 worker 置 failed，running 的 task_run 置 failed；
+ * - 仍活跃的计划暂停为 paused/runtime_error，并写明原因与「点击重试继续」，不自动启动任何运行；
+ * - 已完成 / 待验收 / 已验收 / 已取消 / 用户手动暂停的计划保持原样；
+ * - 用户显式点重试时由总控（coordinator）重新开始一轮，历史失败 worker 不自动重放也不删除。
  */
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { WebStore } from '../store';
-import {
-  DEFAULT_CIRCUIT_THRESHOLD,
-  DEFAULT_CIRCUIT_WINDOW_MS,
-  DEFAULT_RESUME_WINDOW_MS,
-  WorkflowOrchestrator,
-  type WorkflowRunnerLike,
-} from '../orchestrator';
+import { McpManager } from '../mcp';
+import { WorkflowOrchestrator, type WorkflowRunnerLike } from '../orchestrator';
+import { WebRunner } from '../runner';
 import type { WorkflowTurnResult } from '../runner';
-import type { PlanStep, SessionRow, TaskPlan, TaskRun } from '../types';
+import type { SessionRow, TaskPlan, TaskRun, WorkflowWorker } from '../types';
 
 jest.setTimeout(30000);
 
@@ -63,7 +59,7 @@ afterEach(() => {
   }
 });
 
-function createTask(store: WebStore, id: string, cwd: string): SessionRow {
+function createTask(store: WebStore, id: string, cwd: string, patch: Partial<SessionRow> = {}): SessionRow {
   const at = Date.now();
   const row: SessionRow = {
     id,
@@ -99,6 +95,7 @@ function createTask(store: WebStore, id: string, cwd: string): SessionRow {
     createdAt: at,
     updatedAt: at,
     lastMessageAt: at,
+    ...patch,
   };
   store.createTask(row, at);
   return row;
@@ -126,34 +123,6 @@ function putPlan(store: WebStore, taskId: string, patch: Partial<TaskPlan> = {})
   return plan;
 }
 
-function putStep(store: WebStore, taskId: string, id: string, seqNo: number, patch: Partial<PlanStep> = {}): PlanStep {
-  const at = Date.now();
-  const step: PlanStep = {
-    id,
-    taskId,
-    seq: seqNo,
-    title: `步骤 ${seqNo} 实现`,
-    description: `步骤 ${seqNo} 实现`,
-    instruction: `完成步骤 ${seqNo}`,
-    agentId: 'builtin-assistant',
-    modelConfigId: null,
-    modelId: null,
-    dependsOn: [],
-    acceptance: [`步骤 ${seqNo} 验收`],
-    status: 'pending',
-    attempts: 0,
-    output: null,
-    error: null,
-    sessionId: null,
-    startedAt: null,
-    finishedAt: null,
-    updatedAt: at,
-    ...patch,
-  };
-  store.insertPlanStep(step);
-  return step;
-}
-
 function putRun(store: WebStore, patch: Partial<TaskRun> & { id: string; taskId: string }): TaskRun {
   const at = Date.now();
   const run: TaskRun = {
@@ -174,14 +143,36 @@ function putRun(store: WebStore, patch: Partial<TaskRun> & { id: string; taskId:
   return run;
 }
 
-/** 最小 Runner 桩：只负责创建伪会话与返回完成结果，不调用任何模型。 */
+function putWorker(store: WebStore, patch: Partial<WorkflowWorker> & { id: string; taskId: string }): WorkflowWorker {
+  const at = Date.now();
+  const worker: WorkflowWorker = {
+    id: patch.id,
+    taskId: patch.taskId,
+    name: patch.name ?? `子代理 ${patch.id}`,
+    role: patch.role ?? '实现',
+    status: patch.status ?? 'running',
+    sessionId: patch.sessionId ?? null,
+    cwd: patch.cwd ?? '',
+    branch: patch.branch ?? null,
+    worktreePath: patch.worktreePath ?? null,
+    report: patch.report ?? null,
+    error: patch.error ?? null,
+    createdAt: patch.createdAt ?? at,
+    updatedAt: patch.updatedAt ?? at,
+    mergedAt: patch.mergedAt ?? null,
+  };
+  store.insertWorker(worker);
+  return worker;
+}
+
+/** 最小 Runner 桩：记录总控调用并立即返回完成结果，不创建子代理、不调用模型。 */
 class StubRunner implements WorkflowRunnerLike {
   workflowHooks: any = null;
   calls: Array<{ sessionId: string; mode: string; stepId: string | null; content: string }> = [];
+  notifications: Array<{ entity: string; id?: string }> = [];
 
   async createWorkflowSession(taskRow: SessionRow, opts: any): Promise<SessionRow> {
     const at = Date.now();
-    const agent = this.store.getAgentRow(String(opts.agentId ?? ''));
     const id = `stub-session-${++seq}`;
     const row: SessionRow = {
       ...taskRow,
@@ -189,13 +180,13 @@ class StubRunner implements WorkflowRunnerLike {
       kind: 'step',
       title: String(opts.title ?? id),
       description: String(opts.description ?? ''),
-      agentId: String(opts.agentId ?? ''),
-      agentName: agent?.name ?? String(opts.agentId ?? ''),
+      agentId: String(opts.agentId ?? 'builtin-assistant'),
       taskStatus: null,
       taskOrder: null,
       statusChangedAt: null,
       parentTaskId: taskRow.id,
       planStepId: opts.planStepId ?? null,
+      cwd: String(opts.cwd ?? taskRow.cwd),
       autoFlow: false,
       createdAt: at,
       updatedAt: at,
@@ -211,9 +202,6 @@ class StubRunner implements WorkflowRunnerLike {
     wf: { mode: string; stepId?: string | null }
   ): Promise<{ runId: string; result: Promise<WorkflowTurnResult> }> {
     this.calls.push({ sessionId, mode: wf.mode, stepId: wf.stepId ?? null, content });
-    if (wf.mode === 'step') {
-      this.store.addMessage(sessionId, { role: 'assistant', content: '步骤已实现并核对完成，相关文件已更新。' });
-    }
     const result: WorkflowTurnResult = { status: 'completed' };
     return { runId: `stub-run-${++seq}`, result: Promise.resolve(result) };
   }
@@ -222,298 +210,222 @@ class StubRunner implements WorkflowRunnerLike {
     return { ok: true, stopping: true };
   }
 
-  notify(): void {
-    /* no-op */
+  notify(entity = 'tasks', id?: string): void {
+    this.notifications.push({ entity, id });
   }
 
   constructor(private readonly store: WebStore) {}
 }
 
-describe('recoverInterrupted：重启自动续跑', () => {
-  test('窗内活跃任务自动续跑：收尾 running run/步骤，resumed 事件标注 auto/attempt/windowMs，setImmediate 调 start', async () => {
-    const { store, cwd } = setup('resume');
-    const taskId = 'task-resume';
+describe('recoverInterrupted：重启收尾，不自动续跑', () => {
+  test('运行中/排队 worker 与 running run 统一标中断，活跃计划暂停 runtime_error，不自动 start/resume/retry', async () => {
+    const { store, cwd } = setup('interrupt');
+    const taskId = 'task-interrupted';
     createTask(store, taskId, cwd);
     const nowMs = Date.now();
     putPlan(store, taskId, { status: 'executing', updatedAt: nowMs - 5000 });
-    putStep(store, taskId, 's1', 1, { status: 'completed', attempts: 1, output: '步骤一已完成', startedAt: nowMs - 9000, finishedAt: nowMs - 8000, updatedAt: nowMs - 8000 });
-    putStep(store, taskId, 's2', 2, { status: 'running', attempts: 1, startedAt: nowMs - 4000, updatedAt: nowMs - 4000, dependsOn: ['s1'] });
-    putRun(store, { id: 'run-1', taskId, stepId: 's2', status: 'running', startedAt: nowMs - 4000 });
+    putWorker(store, { id: 'wrk-running', taskId, status: 'running', sessionId: 'worker-session-1', updatedAt: nowMs - 4000 });
+    putWorker(store, { id: 'wrk-queued', taskId, status: 'queued', updatedAt: nowMs - 4000 });
+    putWorker(store, { id: 'wrk-reported', taskId, status: 'reported', report: '已汇报，等待合并', updatedAt: nowMs - 3000 });
+    putRun(store, { id: 'run-running', taskId, status: 'running', startedAt: nowMs - 4000 });
+    putRun(store, { id: 'run-completed', taskId, status: 'completed', startedAt: nowMs - 9000, finishedAt: nowMs - 8000 });
 
-    const orch = new WorkflowOrchestrator(store, new StubRunner(store) as any);
-    const startSpy = jest.spyOn(orch, 'start').mockImplementation(() => ({}) as any);
+    const stub = new StubRunner(store);
+    const orch = new WorkflowOrchestrator(store, stub as any);
+    const startSpy = jest.spyOn(orch, 'start');
+    const resumeSpy = jest.spyOn(orch, 'resume');
+    const retrySpy = jest.spyOn(orch, 'retry');
     try {
-      orch.recoverInterrupted();
-      expect(startSpy).not.toHaveBeenCalled();
+      orch.recoverInterrupted({ now: nowMs });
       await immediate();
-      expect(startSpy).toHaveBeenCalledTimes(1);
-      expect(startSpy).toHaveBeenCalledWith(taskId);
+      await sleep(10);
+      expect(startSpy).not.toHaveBeenCalled();
+      expect(resumeSpy).not.toHaveBeenCalled();
+      expect(retrySpy).not.toHaveBeenCalled();
+      expect(stub.calls).toHaveLength(0);
 
-      const plan = store.getTaskPlan(taskId)!;
-      expect(plan.status).toBe('executing');
-      expect(plan.pauseKind).toBeNull();
-      expect(plan.pauseReason).toBeNull();
-      expect(plan.error).toBeNull();
+      const running = store.getWorker('wrk-running')!;
+      expect(running.status).toBe('failed');
+      expect(running.error).toBe('服务重启中断');
+      expect(running.updatedAt).toBeGreaterThanOrEqual(nowMs);
+      const queued = store.getWorker('wrk-queued')!;
+      expect(queued.status).toBe('failed');
+      expect(queued.error).toBe('服务重启中断');
+      const reported = store.getWorker('wrk-reported')!;
+      expect(reported.status).toBe('reported');
+      expect(reported.error).toBeNull();
 
-      const run = store.getTaskRun('run-1')!;
+      const run = store.getTaskRun('run-running')!;
       expect(run.status).toBe('failed');
       expect(run.error).toBe('服务重启中断');
       expect(run.finishedAt).toBe(run.startedAt);
+      const completedRun = store.getTaskRun('run-completed')!;
+      expect(completedRun.status).toBe('completed');
+      expect(completedRun.error).toBeNull();
 
-      const steps = store.listPlanSteps(taskId);
-      expect(steps.find((s) => s.id === 's1')!.status).toBe('completed');
-      const s2 = steps.find((s) => s.id === 's2')!;
-      expect(s2.status).toBe('pending');
-      expect(s2.startedAt).toBeNull();
-      expect(s2.finishedAt).toBeNull();
+      const plan = store.getTaskPlan(taskId)!;
+      expect(plan.status).toBe('paused');
+      expect(plan.pauseKind).toBe('runtime_error');
+      expect(plan.pauseReason).toBe('服务重启中断了自动流程，可点击重试继续');
+      expect(plan.error).toBe('服务重启中断');
+      expect(plan.updatedAt).toBeGreaterThanOrEqual(nowMs);
 
-      const resumed = store.listTaskEvents(taskId).filter((e) => e.type === 'resumed');
-      expect(resumed).toHaveLength(1);
-      expect(resumed[0].phase).toBe('system');
-      expect(resumed[0].actorKind).toBe('system');
-      expect(resumed[0].payload).toMatchObject({
-        auto: true,
-        reason: 'restart',
-        attempt: 1,
-        windowMs: DEFAULT_RESUME_WINDOW_MS,
-      });
-      expect(DEFAULT_RESUME_WINDOW_MS).toBe(24 * 60 * 60 * 1000);
-      expect(DEFAULT_CIRCUIT_WINDOW_MS).toBe(10 * 60 * 1000);
-      expect(DEFAULT_CIRCUIT_THRESHOLD).toBe(2);
-    } finally {
-      startSpy.mockRestore();
-    }
-  });
-
-  test('超窗不续跑：仍 paused/runtime_error；最近 run 活动可把任务拉回窗内；窗口可注入', async () => {
-    const { store, cwd } = setup('window');
-    const nowMs = Date.now();
-    const day = 24 * 60 * 60 * 1000;
-
-    createTask(store, 'task-stale', cwd);
-    putPlan(store, 'task-stale', { status: 'executing', updatedAt: nowMs - day - 60 * 1000 });
-
-    createTask(store, 'task-custom-window', cwd);
-    putPlan(store, 'task-custom-window', { status: 'executing', updatedAt: nowMs - 2 * 60 * 60 * 1000 });
-
-    const orch = new WorkflowOrchestrator(store, new StubRunner(store) as any);
-    const startSpy = jest.spyOn(orch, 'start').mockImplementation(() => ({}) as any);
-    try {
-      // 注入 1h 续跑窗：25h 前与 2h 前的活跃任务都在窗外 → 不续跑，暂停为 runtime_error
-      orch.recoverInterrupted({ now: nowMs, resumeWindowMs: 60 * 60 * 1000 });
-      await immediate();
-      expect(startSpy).not.toHaveBeenCalled();
-      const stale = store.getTaskPlan('task-stale')!;
-      expect(stale.status).toBe('paused');
-      expect(stale.pauseKind).toBe('runtime_error');
-      expect(stale.pauseReason).toContain('服务重启中断了自动流程');
-      expect(store.listTaskEvents('task-stale').some((e) => e.type === 'resumed')).toBe(false);
-      const custom = store.getTaskPlan('task-custom-window')!;
-      expect(custom.status).toBe('paused');
-      expect(custom.pauseKind).toBe('runtime_error');
-
-      // 默认 24h 窗口：plan 很旧但最近 run 活动在 2h 前 → 仍在窗内，自动续跑
-      createTask(store, 'task-recent-run', cwd);
-      putPlan(store, 'task-recent-run', { status: 'executing', updatedAt: nowMs - day - 60 * 1000 });
-      putRun(store, {
-        id: 'run-recent',
-        taskId: 'task-recent-run',
-        status: 'completed',
-        startedAt: nowMs - 2 * 60 * 60 * 1000,
-        finishedAt: nowMs - 2 * 60 * 60 * 1000 + 1000,
-      });
-      orch.recoverInterrupted({ now: nowMs });
-      await immediate();
-      expect(startSpy).toHaveBeenCalledTimes(1);
-      expect(startSpy).toHaveBeenCalledWith('task-recent-run');
-      const recent = store.getTaskPlan('task-recent-run')!;
-      expect(recent.status).toBe('executing');
-      expect(recent.pauseReason).toBeNull();
-      expect(store.listTaskEvents('task-recent-run').find((e) => e.type === 'resumed')!.payload.windowMs).toBe(DEFAULT_RESUME_WINDOW_MS);
-      // 已暂停的 task-stale / task-custom-window 不是活跃任务，不会被再次拉起
-      expect(startSpy).not.toHaveBeenCalledWith('task-stale');
-      expect(startSpy).not.toHaveBeenCalledWith('task-custom-window');
-    } finally {
-      startSpy.mockRestore();
-    }
-  });
-});
-
-describe('recoverInterrupted：10 分钟崩溃循环熔断', () => {
-  test('10 分钟内自动恢复 2 次后第三次熔断为 paused，pauseReason 明确；新用户消息后恢复', async () => {
-    const { store, cwd } = setup('breaker');
-    const taskId = 'task-loop';
-    createTask(store, taskId, cwd);
-    putPlan(store, taskId, { status: 'executing', updatedAt: Date.now() });
-    const orch = new WorkflowOrchestrator(store, new StubRunner(store) as any);
-    const startSpy = jest.spyOn(orch, 'start').mockImplementation(() => ({}) as any);
-    try {
-      orch.recoverInterrupted();
-      await immediate();
-      expect(startSpy).toHaveBeenCalledTimes(1);
-
-      await sleep(3);
-      orch.recoverInterrupted();
-      await immediate();
-      expect(startSpy).toHaveBeenCalledTimes(2);
-      let resumed = store.listTaskEvents(taskId).filter((e) => e.type === 'resumed');
-      expect(resumed).toHaveLength(2);
-      expect(resumed.map((e) => e.payload.attempt)).toEqual([1, 2]);
-      expect(store.getTaskPlan(taskId)!.status).toBe('executing');
-
-      await sleep(3);
-      orch.recoverInterrupted();
-      await immediate();
-      // 第三次不调用 start，熔断为 paused/runtime_error
-      expect(startSpy).toHaveBeenCalledTimes(2);
-      const paused = store.getTaskPlan(taskId)!;
-      expect(paused.status).toBe('paused');
-      expect(paused.pauseKind).toBe('runtime_error');
-      expect(paused.pauseReason).toBe('10 分钟内已自动恢复 2 次且无新用户消息，已熔断，请手动重试');
-      expect(paused.error).toBe(paused.pauseReason);
       const events = store.listTaskEvents(taskId);
-      expect(events.filter((e) => e.type === 'resumed')).toHaveLength(2);
-      const breakerEvent = events.find((e) => e.payload?.autoResumeCircuitBroken === true);
-      expect(breakerEvent).toBeTruthy();
-      expect(breakerEvent!.type).toBe('failure');
-      expect(breakerEvent!.payload.recentAutoResumes).toBe(2);
-      expect(breakerEvent!.payload.circuitThreshold).toBe(DEFAULT_CIRCUIT_THRESHOLD);
-
-      // 熔断后用户发新消息（模拟用户点击重试，任务再次活跃并又遇重启）→ 计数清零并自动续跑
-      await sleep(5);
-      store.addMessage(taskId, { role: 'user', content: '请继续重试' });
-      const active = store.getTaskPlan(taskId)!;
-      store.upsertTaskPlan({ ...active, status: 'executing', pauseKind: null, pauseReason: null, error: null, updatedAt: Date.now() });
-      orch.recoverInterrupted();
-      await immediate();
-      expect(startSpy).toHaveBeenCalledTimes(3);
-      resumed = store.listTaskEvents(taskId).filter((e) => e.type === 'resumed');
-      expect(resumed).toHaveLength(3);
-      expect(resumed[2].payload.attempt).toBe(1);
-      const recovered = store.getTaskPlan(taskId)!;
-      expect(recovered.status).toBe('executing');
-      expect(recovered.pauseKind).toBeNull();
+      expect(events.some((e) => e.type === 'resumed')).toBe(false);
+      const interrupted = events.filter((e) => e.type === 'failure' && e.payload?.pauseKind === 'runtime_error');
+      expect(interrupted).toHaveLength(1);
+      expect(interrupted[0].title).toContain('服务重启中断');
+      expect(interrupted[0].payload).toMatchObject({ autoResume: false });
+      const workerFailures = events.filter((e) => e.type === 'failure' && e.payload?.kind === 'worker_event');
+      expect(workerFailures.map((e) => e.payload?.workerId).sort()).toEqual(['wrk-queued', 'wrk-running']);
+      expect(workerFailures.every((e) => e.payload?.workerStatus === 'failed')).toBe(true);
     } finally {
       startSpy.mockRestore();
+      resumeSpy.mockRestore();
+      retrySpy.mockRestore();
     }
   });
 
-  test('熔断窗口与阈值可注入：窗外事件不计入，阈值 1 时已有 1 次即熔断', async () => {
-    const { store, cwd } = setup('breaker-opts');
-    const at = Date.now();
-    const insertAutoResume = (taskId: string, startedAt: number, attempt: number): void => {
-      store.insertTaskEvent({
-        id: `evt-${taskId}-${attempt}`,
-        taskId,
-        type: 'resumed',
-        phase: 'system',
-        actorKind: 'system',
-        actorName: '编排器',
-        title: '服务重启后自动续跑',
-        detail: '',
-        status: 'done',
-        parentId: null,
-        runId: null,
-        startedAt,
-        endedAt: null,
-        artifactId: null,
-        payload: { auto: true, reason: 'restart', attempt, windowMs: DEFAULT_RESUME_WINDOW_MS },
-      });
-    };
+  test('待验收/已验收/已取消/手动暂停的计划保持原样，无残留运行态时不触碰任何任务', async () => {
+    const { store, cwd } = setup('idle');
+    const nowMs = Date.now();
+    createTask(store, 'task-awaiting', cwd);
+    putPlan(store, 'task-awaiting', { status: 'completed', summary: '等待验收', updatedAt: nowMs - 1000 });
+    createTask(store, 'task-accepted', cwd);
+    putPlan(store, 'task-accepted', { status: 'completed', summary: '已验收', acceptedAt: nowMs - 1000, updatedAt: nowMs - 1000 });
+    putWorker(store, { id: 'wrk-accepted', taskId: 'task-accepted', status: 'merged' });
+    createTask(store, 'task-cancelled', cwd);
+    putPlan(store, 'task-cancelled', { status: 'cancelled', updatedAt: nowMs - 1000 });
+    createTask(store, 'task-manual-pause', cwd);
+    putPlan(store, 'task-manual-pause', {
+      status: 'paused',
+      pauseKind: 'manual',
+      pauseReason: '用户手动暂停',
+      error: null,
+      updatedAt: nowMs - 1000,
+    });
 
-    createTask(store, 'task-old-events', cwd);
-    putPlan(store, 'task-old-events', { status: 'executing', updatedAt: at });
-    insertAutoResume('task-old-events', at - 20 * 60 * 1000, 1);
-    insertAutoResume('task-old-events', at - 19 * 60 * 1000, 2);
+    const stub = new StubRunner(store);
+    const orch = new WorkflowOrchestrator(store, stub as any);
+    orch.recoverInterrupted({ now: nowMs });
+    await immediate();
 
-    const orch = new WorkflowOrchestrator(store, new StubRunner(store) as any);
-    const startSpy = jest.spyOn(orch, 'start').mockImplementation(() => ({}) as any);
-    try {
-      // 默认 10 分钟窗口：20/19 分钟前的事件不计入 → task-old-events 自动续跑（新事件 attempt=1）
-      orch.recoverInterrupted({ now: at });
-      await immediate();
-      expect(startSpy).toHaveBeenCalledWith('task-old-events');
-      expect(store.listTaskEvents('task-old-events').filter((e) => e.type === 'resumed').map((e) => e.payload.attempt)).toEqual([1, 2, 1]);
-
-      // 注入 30 分钟窗口：task-old-events 的 2 条旧事件 + 本次事件都在窗内 → 熔断
-      orch.recoverInterrupted({ now: at + 1000, circuitWindowMs: 30 * 60 * 1000 });
-      await immediate();
-      const paused = store.getTaskPlan('task-old-events')!;
-      expect(paused.status).toBe('paused');
-      expect(paused.pauseReason).toBe('30 分钟内已自动恢复 3 次且无新用户消息，已熔断，请手动重试');
-
-      // 注入阈值 1：窗内已有 1 次自动恢复且无新用户消息 → 首次检查即熔断
-      createTask(store, 'task-threshold', cwd);
-      putPlan(store, 'task-threshold', { status: 'executing', updatedAt: at });
-      insertAutoResume('task-threshold', at - 1000, 1);
-      orch.recoverInterrupted({ now: at + 1000, circuitThreshold: 1 });
-      await immediate();
-      const paused2 = store.getTaskPlan('task-threshold')!;
-      expect(paused2.status).toBe('paused');
-      expect(paused2.pauseKind).toBe('runtime_error');
-      expect(paused2.pauseReason).toBe('10 分钟内已自动恢复 1 次且无新用户消息，已熔断，请手动重试');
-    } finally {
-      startSpy.mockRestore();
+    expect(store.getTaskPlan('task-awaiting')).toMatchObject({ status: 'completed', pauseKind: null, error: null, summary: '等待验收' });
+    expect(store.getTaskPlan('task-accepted')).toMatchObject({ status: 'completed', acceptedAt: nowMs - 1000, error: null });
+    expect(store.getWorker('wrk-accepted')?.status).toBe('merged');
+    expect(store.getTaskPlan('task-cancelled')).toMatchObject({ status: 'cancelled', error: null });
+    expect(store.getTaskPlan('task-manual-pause')).toMatchObject({
+      status: 'paused',
+      pauseKind: 'manual',
+      pauseReason: '用户手动暂停',
+      error: null,
+      updatedAt: nowMs - 1000,
+    });
+    for (const id of ['task-awaiting', 'task-accepted', 'task-cancelled', 'task-manual-pause']) {
+      expect(store.listTaskEvents(id)).toHaveLength(0);
     }
+    expect(stub.notifications).toHaveLength(0);
+    expect(stub.calls).toHaveLength(0);
   });
-});
 
-describe('recoverInterrupted：续跑语义', () => {
-  test('已完成步骤不重跑：真实 start() 只重跑原 running 的当前步骤', async () => {
-    const { store, cwd } = setup('steps');
-    const taskId = 'task-steps';
+  test('中断后用户显式重试：清空暂停与错误并只启动一轮 coordinator，历史失败 worker 保留且不自动重放', async () => {
+    const { store, cwd } = setup('retry');
+    const taskId = 'task-retry';
     createTask(store, taskId, cwd);
-    const at = Date.now();
-    putPlan(store, taskId, { status: 'executing', approvedAt: at - 10000, updatedAt: at - 2000 });
-    const s1Finished = at - 8000;
-    putStep(store, taskId, 's1', 1, {
-      status: 'completed',
-      attempts: 1,
-      output: '步骤一已完成',
-      startedAt: at - 9000,
-      finishedAt: s1Finished,
-      updatedAt: s1Finished,
-      sessionId: 'orig-s1-session',
+    putPlan(store, taskId, {
+      status: 'paused',
+      pauseKind: 'runtime_error',
+      pauseReason: '服务重启中断了自动流程，可点击重试继续',
+      error: '服务重启中断',
     });
-    putStep(store, taskId, 's2', 2, {
-      status: 'running',
-      attempts: 1,
-      startedAt: at - 1500,
-      updatedAt: at - 1500,
-      dependsOn: ['s1'],
+    putWorker(store, { id: 'wrk-old', taskId, status: 'failed', error: '服务重启中断', report: null });
+
+    const stub = new StubRunner(store);
+    const orch = new WorkflowOrchestrator(store, stub as any);
+    const view = orch.retry(taskId);
+    await immediate();
+    await sleep(10);
+
+    expect(view.plan?.status).toBe('executing');
+    expect(view.plan?.pauseKind).toBeNull();
+    expect(view.plan?.pauseReason).toBeNull();
+    expect(view.plan?.error).toBeNull();
+    expect(stub.calls).toHaveLength(1);
+    expect(stub.calls[0]).toMatchObject({ sessionId: taskId, mode: 'coordinator', stepId: null });
+    expect(stub.calls[0].content).toContain('【重试任务】');
+
+    const workers = store.listWorkers(taskId);
+    expect(workers).toHaveLength(1);
+    expect(workers[0]).toMatchObject({ id: 'wrk-old', status: 'failed', error: '服务重启中断' });
+    const after = orch.getWorkflow(taskId);
+    expect(after.running).toBe(false);
+    expect(after.plan?.status).toBe('executing');
+    expect(after.plan?.pauseKind).toBeNull();
+  });
+
+  test('限流等待恢复：停机遗留的任务/步骤会话 open wait 只收口为 interrupted，绝不直接 beginRun 绕过状态机', async () => {
+    const { store, cwd } = setup('rate-limit-wait');
+    const taskId = 'task-wait';
+    const task = createTask(store, taskId, cwd);
+    // 步骤/子代理会话（kind='step'，归属于任务）同样不能被当作普通对话直接续跑。
+    store.insertSession({ ...task, id: 'step-wait', kind: 'step', title: '步骤会话', parentTaskId: taskId, planStepId: null });
+    putPlan(store, taskId, { status: 'executing' });
+
+    const startedAt = Date.now() - 5000;
+    const resumeAt = startedAt + 60000;
+    const taskWaitId = store.beginRateLimitWait({
+      sessionId: taskId,
+      runId: 'run-task-wait',
+      taskId,
+      providerKey: 'mock-provider',
+      sessionKind: 'task',
+      attempt: 1,
+      startedAt,
+      resumeAt,
     });
-    putRun(store, { id: 'run-s2', taskId, stepId: 's2', status: 'running', startedAt: at - 1500 });
+    const stepWaitId = store.beginRateLimitWait({
+      sessionId: 'step-wait',
+      runId: 'run-step-wait',
+      taskId,
+      providerKey: 'mock-provider',
+      sessionKind: 'step',
+      attempt: 1,
+      startedAt,
+      resumeAt,
+    });
+    const orphanWaitId = store.beginRateLimitWait({
+      sessionId: 'ghost-session',
+      runId: 'run-ghost',
+      providerKey: 'mock-provider',
+      startedAt,
+      resumeAt,
+    });
 
-    const runner = new StubRunner(store);
-    const orch = new WorkflowOrchestrator(store, runner as any);
-    orch.recoverInterrupted();
-
-    // 等当前步骤完成并等编排器空闲（后续验收阶段因桩未提交结论会暂停，不影响步骤断言）
-    const deadline = Date.now() + 10000;
-    while (Date.now() < deadline && store.getPlanStep('s2')!.status !== 'completed') {
-      await sleep(20);
+    const mcp = new McpManager(store, () => undefined);
+    const runner = new WebRunner(store, mcp, () => undefined);
+    const beginSpy = jest.spyOn(runner as any, 'beginRun');
+    try {
+      const resumed = runner.recoverRateLimitedSessions();
+      await immediate();
+      // 任务会话、步骤会话与不存在的会话都只收口等待行，绝不直接 beginRun 绕过状态机。
+      expect(resumed).toEqual([]);
+      expect(beginSpy).not.toHaveBeenCalled();
+    } finally {
+      beginSpy.mockRestore();
+      await runner.shutdown().catch(() => undefined);
+      await mcp.shutdown().catch(() => undefined);
     }
-    while (Date.now() < deadline && orch.getWorkflow(taskId).running) {
-      await sleep(20);
-    }
 
-    const s2 = store.getPlanStep('s2')!;
-    expect(s2.status).toBe('completed');
-    expect(s2.attempts).toBe(2);
-    expect(s2.output).toContain('相关文件已更新');
-    const s1 = store.getPlanStep('s1')!;
-    expect(s1.status).toBe('completed');
-    expect(s1.attempts).toBe(1);
-    expect(s1.output).toBe('步骤一已完成');
-    expect(s1.finishedAt).toBe(s1Finished);
-    expect(s1.sessionId).toBe('orig-s1-session');
+    expect(store.getOpenRateLimitWaits()).toEqual([]);
+    const waits = store.listRateLimitWaitsForTask(taskId);
+    expect(waits.map((w) => w.id).sort()).toEqual([taskWaitId, stepWaitId].sort());
+    expect(waits.every((w) => w.ended_at != null && w.outcome === 'interrupted')).toBe(true);
+    const ghost = store.getOpenRateLimitWaits().find((w) => w.id === orphanWaitId);
+    expect(ghost).toBeUndefined();
 
-    const stepCalls = runner.calls.filter((c) => c.mode === 'step');
-    expect(stepCalls).toHaveLength(1);
-    expect(stepCalls[0].stepId).toBe('s2');
-    expect(runner.calls.some((c) => c.stepId === 's1')).toBe(false);
-    const resumed = store.listTaskEvents(taskId).filter((e) => e.type === 'resumed');
-    expect(resumed).toHaveLength(1);
-    expect(resumed[0].payload).toMatchObject({ auto: true, reason: 'restart', attempt: 1 });
+    // 计划状态未被 runner 擅自改动；任务由 orchestrator.recoverInterrupted 统一处理。
+    expect(store.getTaskPlan(taskId)).toMatchObject({ status: 'executing', pauseKind: null, error: null });
+    expect(store.listTaskEvents(taskId).filter((e) => e.type === 'resumed')).toEqual([]);
+    expect(store.listWorkers(taskId)).toEqual([]);
   });
 });

@@ -4,7 +4,7 @@
  * - 真实 HTTP 链路：供应商返回 429 后对话不结束，自动等待并继续输出
  * - 等待期间 GET /messages 暴露 rateLimit、SSE 推送 rate_limit_wait / rate_limit_resumed
  * - 预算时长扣除限流等待
- * - 服务重启后自动续跑等待中的会话；看板任务在等待中重启不判失败
+ * - 服务重启后自动续跑等待中的普通对话；看板任务的活跃计划统一暂停为运行时中断并收口等待记录，待用户手动继续
  */
 import * as fs from 'fs';
 import * as http from 'http';
@@ -489,10 +489,23 @@ describe('429 自愈：服务重启恢复', () => {
     expect(received.length).toBeGreaterThanOrEqual(1);
   }, 45000);
 
-  test('看板任务在 429 等待中重启：保留执行态并由编排器续跑；窗内活跃任务自动续跑，超窗任务按运行时中断暂停', async () => {
+  test('看板任务在 429 等待中重启：活跃计划统一按运行时中断暂停并收口等待记录，不自动续跑，待用户手动继续', async () => {
     const srv = await startServer(path.join(tmpBase, 'restart-task-data'));
     const wsPath = path.join(tmpBase, 'restart-task-ws');
     fs.mkdirSync(wsPath, { recursive: true });
+    // 预先配置可用模型：若恢复逻辑误把暂停的任务当普通会话直接续跑，会真实发起模型请求，测试即可捕获
+    const provider = await api(srv, 'POST', '/api/providers', {
+      name: '重启恢复模拟供应商',
+      provider: 'openai',
+      baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+      apiKey: 'sk-mock-restart-task',
+      defaultModel: 'mock-model',
+      models: [{ id: 'mock-model', source: 'manual' }],
+      maxTokens: 512,
+    });
+    expect(provider.status).toBe(201);
+    const activated = await api(srv, 'POST', `/api/providers/${provider.data.provider.id}/activate`, { model: 'mock-model' });
+    expect(activated.status).toBe(200);
     const ws = await api(srv, 'POST', '/api/workspaces', { path: wsPath });
     expect(ws.status).toBe(201);
     const workspaceId = ws.data.workspace.id;
@@ -509,8 +522,8 @@ describe('429 自愈：服务重启恢复', () => {
       return created.data.task.id;
     };
     const limitedTask = await mkTask('限流等待中的任务');
-    const activeTask = await mkTask('时间窗内活跃的任务');
-    const staleTask = await mkTask('超出自动续跑时间窗的任务');
+    const activeTask = await mkTask('执行中的任务');
+    const awaitingTask = await mkTask('已完成等待验收的任务');
     const t = Date.now();
     const planBase = {
       summary: '执行中',
@@ -527,9 +540,17 @@ describe('429 自愈：服务重启恢复', () => {
     };
     for (const taskId of [limitedTask, activeTask]) {
       srv.store.upsertTaskPlan({ ...planBase, taskId, updatedAt: t });
+      // 真实看板任务的总控会话里留有用户消息；恢复逻辑不得拿它直接 beginRun
+      srv.store.addMessage(taskId, { role: 'user', content: '【开始任务】请现在开始推进这个任务。' });
     }
-    // 超过默认 24h 续跑窗的活跃任务：仍按运行时中断暂停，等待手动重试
-    srv.store.upsertTaskPlan({ ...planBase, taskId: staleTask, updatedAt: t - 25 * 60 * 60 * 1000 });
+    // 已完成的任务停在待验收：重启恢复不应改写它
+    srv.store.upsertTaskPlan({
+      ...planBase,
+      taskId: awaitingTask,
+      status: 'completed',
+      summary: '已写入交付物并完成自检',
+      updatedAt: t,
+    });
     srv.store.beginRateLimitWait({
       sessionId: limitedTask,
       runId: 'old-task-run',
@@ -542,28 +563,43 @@ describe('429 自愈：服务重启恢复', () => {
     const orchestrator = new WorkflowOrchestrator(srv.store, srv.runner as any);
     const startSpy = jest.spyOn(orchestrator, 'start').mockImplementation(() => ({} as any));
     try {
+      // 与 startWebServer 相同的启动顺序：先收尾编排器运行态，再收口限流等待
       orchestrator.recoverInterrupted();
       await new Promise((resolve) => setImmediate(resolve));
-      // 429 等待任务保留原路径续跑
-      expect(startSpy).toHaveBeenCalledWith(limitedTask);
-      const limitedPlan = srv.store.getTaskPlan(limitedTask)!;
-      expect(limitedPlan.status).toBe('executing');
-      expect(limitedPlan.pauseReason).toBeNull();
-      // 无 429 等待的窗内活跃任务：自动续跑并标注自动恢复事件
-      expect(startSpy).toHaveBeenCalledWith(activeTask);
-      const activePlan = srv.store.getTaskPlan(activeTask)!;
-      expect(activePlan.status).toBe('executing');
-      expect(activePlan.pauseReason).toBeNull();
-      const resumedEvents = srv.store.listTaskEvents(activeTask).filter((e) => e.type === 'resumed');
-      expect(resumedEvents).toHaveLength(1);
-      expect(resumedEvents[0].payload).toMatchObject({ auto: true, reason: 'restart', attempt: 1 });
-      // 超窗任务不自动续跑
-      expect(startSpy).not.toHaveBeenCalledWith(staleTask);
-      const stalePlan = srv.store.getTaskPlan(staleTask)!;
-      expect(stalePlan.status).toBe('paused');
-      expect(stalePlan.pauseKind).toBe('runtime_error');
-      expect(stalePlan.pauseReason).toContain('服务重启中断了自动流程');
+      // 新架构下重启不自动续跑任何任务：限流等待中 / 执行中都统一暂停为运行时中断，等待用户手动继续
+      expect(startSpy).not.toHaveBeenCalled();
+      for (const taskId of [limitedTask, activeTask]) {
+        const plan = srv.store.getTaskPlan(taskId)!;
+        expect(plan.status).toBe('paused');
+        expect(plan.pauseKind).toBe('runtime_error');
+        expect(plan.pauseReason).toContain('服务重启中断了自动流程');
+        expect(plan.error).toBe('服务重启中断');
+        const failureEvents = srv.store
+          .listTaskEvents(taskId)
+          .filter((e) => e.type === 'failure' && e.payload?.pauseKind === 'runtime_error');
+        expect(failureEvents).toHaveLength(1);
+        expect(failureEvents[0].payload).toMatchObject({ autoResume: false });
+        expect(srv.store.listTaskEvents(taskId).filter((e) => e.type === 'resumed')).toHaveLength(0);
+      }
+      // 待验收的已完成任务不受重启恢复影响
+      const awaitingPlan = srv.store.getTaskPlan(awaitingTask)!;
+      expect(awaitingPlan.status).toBe('completed');
+      expect(awaitingPlan.pauseKind).toBeNull();
+      expect(srv.store.listTaskEvents(awaitingTask).filter((e) => e.type === 'failure')).toHaveLength(0);
+
+      // 收口停机时遗留的限流等待记录；不得把已暂停的任务当普通会话直接 beginRun（绕过状态机）
+      const requestsBefore = received.length;
+      const resumed = srv.runner.recoverRateLimitedSessions();
+      expect(resumed).not.toContain(limitedTask);
       expect(srv.store.getOpenRateLimitWaits()).toHaveLength(0);
+      await sleep(500);
+      const limitedPlan = srv.store.getTaskPlan(limitedTask)!;
+      expect(limitedPlan.status).toBe('paused');
+      expect(limitedPlan.pauseKind).toBe('runtime_error');
+      expect(startSpy).not.toHaveBeenCalled();
+      expect(srv.store.listTaskEvents(limitedTask).filter((e) => e.type === 'rate_limit')).toHaveLength(0);
+      expect(srv.store.listMessages(limitedTask).filter((m) => m.role === 'assistant')).toHaveLength(0);
+      expect(received.length).toBe(requestsBefore);
     } finally {
       startSpy.mockRestore();
     }

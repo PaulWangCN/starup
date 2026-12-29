@@ -372,11 +372,14 @@ test('tip 未变：回合结束不自动重试，仅记录事件且不误触发�
   expect(mEvents.some((e) => e.payload?.retried === true)).toBe(false);
   // 待处理冲突仍保留：用户下一条消息以 merge 模式运行，且不会走正常自动续跑（没有 run_plan/step 事件）
   expect(ctx.runner.resolveTaskRunMode?.(task.id)).toBe('merge');
-  // 显式再触发一次 onTaskRunSettled：存在待处理冲突时不调用 launch（不误触发正常自动续跑）
-  const launchSpy = jest.spyOn(ctx.orch as any, 'launch');
+  // 显式再触发一次 onTaskRunSettled：存在待处理冲突时只做冲突判定，不触发总控正常续跑
+  const launchSpy = jest.spyOn(ctx.orch as any, 'launchCoordinator');
   ctx.runner.onTaskRunSettled?.(task.id);
   await sleep(100);
   expect(launchSpy).not.toHaveBeenCalled();
+  expect(ctx.orch.delivery.getDelivery(task.id)!.status).toBe('failed');
+  expect(ctx.orch.delivery.getDelivery(task.id)!.attempts).toBe(1);
+  expect(ctx.runner.conflictTurns).toHaveLength(1);
   launchSpy.mockRestore();
 });
 
@@ -392,7 +395,10 @@ test(`自动通知上限 ${MAX_MERGE_AI_ROUNDS} 轮：占满后停手并提示�
 
   ctx.orch.delivery.start(task.id);
   await waitFor(
-    () => userMessages(ctx.store, task.id).some((m) => m.content.includes('【自动通知 · 合并冲突需人工处理】')),
+    () =>
+      userMessages(ctx.store, task.id).some((m) =>
+        m.content.includes('【自动通知 · 合并冲突需在对话中与总控一起处理】')
+      ),
     30000,
     '人工处理提示'
   );
@@ -416,9 +422,15 @@ test(`自动通知上限 ${MAX_MERGE_AI_ROUNDS} 轮：占满后停手并提示�
   expect(over[0].detail || '').toContain('shared.txt');
 
   // 面向用户的人工处理提示已追加到任务会话，且交付保持 failed（不自动重试）
-  const manual = userMessages(ctx.store, task.id).find((m) => m.content.includes('请人工解决冲突后重试交付'));
+  const manual = userMessages(ctx.store, task.id).find((m) =>
+    m.content.includes('【自动通知 · 合并冲突需在对话中与总控一起处理】')
+  );
   expect(manual).toBeTruthy();
+  expect(manual!.content).toContain('自动处理已停止：自动通知已达 3 轮上限');
   expect(manual!.content).toContain('shared.txt');
+  expect(manual!.content).toContain('master');
+  expect(manual!.content).toContain('请在下方任务对话中与总控沟通冲突点与取舍');
+  expect(manual!.content).toContain('再重试交付');
 });
 
 test('回调不抛错：runConflictResolveTurn 抛错时降级记录事件并提示用户，不产生未处理拒绝', async () => {
@@ -450,7 +462,13 @@ test('回调不抛错：runConflictResolveTurn 抛错时降级记录事件并提
     expect(degraded.type).toBe('failure');
     expect(degraded.detail || '').toContain('模拟总控自动处理故障');
     // 降级提示用户人工处理
-    expect(userMessages(ctx.store, task.id).some((m) => m.content.includes('请人工解决冲突后重试交付'))).toBe(true);
+    const manual = userMessages(ctx.store, task.id).find((m) =>
+      m.content.includes('【自动通知 · 合并冲突需在对话中与总控一起处理】')
+    );
+    expect(manual).toBeTruthy();
+    expect(manual!.content).toContain('自动处理已停止：自动处理失败：模拟总控自动处理故障');
+    expect(manual!.content).toContain('请在下方任务对话中与总控沟通冲突点与取舍');
+    expect(manual!.content).toContain('再重试交付');
     // 无未处理拒绝
     expect(unhandled).toEqual([]);
   } finally {

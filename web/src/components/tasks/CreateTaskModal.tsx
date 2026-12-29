@@ -22,7 +22,7 @@ const LAST_WORKSPACE_KEY = 'starup.lastWorkspaceId';
 
 /**
  * 新建任务（2.1）：必填只有「要做什么」，其余全部有合理默认并折叠进「高级选项」。
- * 归属的研发流程由系统内定。创建后自动开始规划，但不会改代码，直到你确认计划。
+ * 归属的研发流程由系统内定。创建后总控立即开始，按需派发子代理执行并汇报。
  */
 export function CreateTaskModal({
   open,
@@ -114,7 +114,7 @@ export function CreateTaskModal({
       } catch {
         /* ignore */
       }
-      toast.success(res.runId ? '任务已创建，主控开始生成计划' : '任务已创建');
+      toast.success(res.runId ? '任务已创建，总控开始执行' : '任务已创建');
       onCreated(res.task, res.runId);
       onClose();
     } catch (e) {
@@ -138,7 +138,7 @@ export function CreateTaskModal({
           if (!saving) onClose();
         }}
         title="新建任务"
-        subtitle="说清要做什么就行，其余交给主控。聊清后先出计划，你确认了才会动手。"
+        subtitle="说清要做什么就行，其余交给总控。总控会直接开始、按需派发子代理并汇总汇报，结果由你验收。"
         width={620}
         footer={
           <>
@@ -146,7 +146,7 @@ export function CreateTaskModal({
               取消
             </Button>
             <Button variant="primary" icon={<Sparkles size={15} />} onClick={() => void submit()} loading={saving} disabled={submitDisabled}>
-              创建并开始梳理需求
+              创建并开始执行
             </Button>
           </>
         }
@@ -164,7 +164,7 @@ export function CreateTaskModal({
                 if (errors.description) setErrors((prev) => ({ ...prev, description: undefined }));
               }}
             />
-            <div className="ct-mini-hint">不用写技术方案。说清目标、边界和怎样算完成就够了，主控会追问缺失的信息。</div>
+            <div className="ct-mini-hint">不用写技术方案。说清目标、边界和怎样算完成就够了，需要时总控会追问或直接派发子代理。</div>
           </Field>
 
           <div className="ct-primary-row">

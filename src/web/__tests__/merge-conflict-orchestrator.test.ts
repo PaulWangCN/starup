@@ -488,7 +488,10 @@ test(`连续冲突达到 ${MAX_MERGE_AI_ROUNDS} 次上限后停手：追加人�
 
   ctx.orch.delivery.start(task.id);
   await waitFor(
-    () => userMessages(ctx.store, task.id).some((m) => m.content.includes('【自动通知 · 合并冲突需人工处理】')),
+    () =>
+      userMessages(ctx.store, task.id).some((m) =>
+        m.content.includes('【自动通知 · 合并冲突需在对话中与总控一起处理】')
+      ),
     120000,
     '人工处理提示消息'
   );
@@ -517,9 +520,13 @@ test(`连续冲突达到 ${MAX_MERGE_AI_ROUNDS} 次上限后停手：追加人�
   expect(capped[0].detail || '').toContain('shared.txt');
 
   // 会话中恰好追加一条人工处理提示，不再产生第 4 条自动通知
-  const manual = userMessages(ctx.store, task.id).filter((m) => m.content.includes('合并冲突需人工处理'));
+  const manual = userMessages(ctx.store, task.id).filter((m) =>
+    m.content.includes('【自动通知 · 合并冲突需在对话中与总控一起处理】')
+  );
   expect(manual).toHaveLength(1);
-  expect(manual[0].content).toContain('请人工解决冲突后重试交付');
+  expect(manual[0].content).toContain('自动处理已停止：自动通知已达 3 轮上限');
+  expect(manual[0].content).toContain('请在下方任务对话中与总控沟通冲突点与取舍');
+  expect(manual[0].content).toContain('再重试交付');
   expect(manual[0].content).toContain('shared.txt');
   expect(manual[0].content).toContain('master');
   expect(
