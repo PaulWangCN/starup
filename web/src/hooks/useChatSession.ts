@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errMsg } from '../api';
 import { useInvalidate } from '../lib/events';
+import { reconcileMessages } from '../lib/messageReconcile';
 import type { LiveState, LiveToolCall, MessagesResponse, RateLimitWaitInfo, Session, SessionEvent, SessionUsageView, UiMessage } from '../types';
 
 export type StreamState = 'idle' | 'connecting' | 'open' | 'reconnecting';
@@ -208,7 +209,8 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
       loaded = true;
       dropPendingDeltas();
       setSessionState(snap.session);
-      setMessages(snap.messages ?? []);
+      // 内容未变的历史消息复用旧对象引用，保持 MessageItem 的 memo 命中，避免快照后整列重渲染。
+      setMessages((prev) => reconcileMessages(prev, snap.messages ?? []));
       setLive(snap.live ?? null);
       const active = !!snap.running;
       setRunning(active);
@@ -408,7 +410,8 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
           runningRef.current = false;
           setStopping(false);
           setLive(null);
-          syncAuthoritative();
+          // 收尾只做一次权威快照同步：原先「立即 + 450ms 后」两次会把整份消息重复拉取、重复替换，
+          // 每次快照都会走一遍前端消息比对/重渲染。保留一次稍延迟的同步，等收尾写入落定。
           if (followUpTimer !== null) window.clearTimeout(followUpTimer);
           followUpTimer = window.setTimeout(() => {
             if (!disposed) syncAuthoritative();

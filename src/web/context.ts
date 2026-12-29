@@ -289,7 +289,31 @@ function expandedMessageCount(m: UiMessage): number {
 // 工具定义列表在一次运行内是稳定引用，避免每一轮都对整个 toolDefs 做 JSON.stringify + 逐字符估算。
 const toolDefsTokenCache = new WeakMap<object, number>();
 
+/** 单条原始消息的展开结果与逐条 token 和（消息行写入后不再修改，可按 id 复用）。 */
+interface CachedMessageExpansion {
+  expandedCount: number;
+  raw: WebChatMessage[];
+  tokenSums: number[];
+}
+
+interface SessionMessageBundle {
+  version: number;
+  all: UiMessage[];
+  rawMessages: WebChatMessage[];
+  /** 与 all 一一对应：每条原始消息展开后的条数。 */
+  expandedCounts: number[];
+  /** 与 rawMessages 一一对应：每条展开后消息的 messageTokenSum。 */
+  tokenSums: number[];
+  perMessage: Map<string, CachedMessageExpansion>;
+}
+
+/** 上下文消息缓存保留的会话数：同一实例服务多个会话（对话/任务步骤/并行子代理）时够用，又不会无界增长。 */
+const CONTEXT_CACHE_SESSIONS = 8;
+
 export class WebContextService {
+  /** 按会话消息版本缓存的展开结果与逐条 token 估算；见 WebStore.messageVersion。 */
+  private sessionCache = new Map<string, SessionMessageBundle>();
+
   constructor(
     private readonly store: WebStore,
     private readonly compactionModel = 'cm',
@@ -303,6 +327,52 @@ export class WebContextService {
 
   private messages(sessionId: string): UiMessage[] {
     return this.store.listMessages(sessionId);
+  }
+
+  /**
+   * 取某会话的消息展开结果与逐条 token 和。同一消息版本内直接复用，避免每次 build 都全量
+   * listMessages + 展开 + 逐字符估算 token；消息新增/删除导致版本变化时，只对未缓存的 id 重新展开与估算，
+   * 历史消息复用已有条目（消息行一经写入不再修改）。
+   */
+  private sessionMessages(sessionId: string): SessionMessageBundle {
+    const version = this.store.messageVersion(sessionId);
+    const cached = this.sessionCache.get(sessionId);
+    if (cached && cached.version === version) {
+      // 刷新 LRU 顺序
+      this.sessionCache.delete(sessionId);
+      this.sessionCache.set(sessionId, cached);
+      return cached;
+    }
+    const all = this.messages(sessionId);
+    const prev = cached?.perMessage;
+    const perMessage = new Map<string, CachedMessageExpansion>();
+    const rawMessages: WebChatMessage[] = [];
+    const expandedCounts: number[] = [];
+    const tokenSums: number[] = [];
+    for (const m of all) {
+      let entry = prev?.get(m.id);
+      if (!entry) {
+        const raw = this.expand([m]);
+        entry = {
+          expandedCount: expandedMessageCount(m),
+          raw,
+          tokenSums: raw.map((rm) => messageTokenSum(rm)),
+        };
+      }
+      perMessage.set(m.id, entry);
+      expandedCounts.push(entry.expandedCount);
+      for (const rm of entry.raw) rawMessages.push(rm);
+      for (const sum of entry.tokenSums) tokenSums.push(sum);
+    }
+    const bundle: SessionMessageBundle = { version, all, rawMessages, expandedCounts, tokenSums, perMessage };
+    this.sessionCache.delete(sessionId);
+    this.sessionCache.set(sessionId, bundle);
+    while (this.sessionCache.size > CONTEXT_CACHE_SESSIONS) {
+      const oldest = this.sessionCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.sessionCache.delete(oldest);
+    }
+    return bundle;
   }
 
   private retainedStart(messages: UiMessage[], ctx: StoredSessionContext | null): number {
@@ -334,16 +404,17 @@ export class WebContextService {
     sessionId: string,
     opts: { overhead?: ContextOverhead; info?: ModelContextInfo; historyLimit?: number } = {}
   ): { messages: WebChatMessage[]; rawMessages: WebChatMessage[]; meta: ModelContextInfo; view: SessionContextView } {
-    const all = this.messages(sessionId);
+    // 消息读取、展开与逐条 token 估算按会话消息版本缓存：同一版本内重复 build（一次发送会触发多次）不再全量重算。
+    const bundle = this.sessionMessages(sessionId);
+    const all = bundle.all;
     const ctx = this.store.getSessionContext(sessionId);
     const meta = opts.info || resolveModelContext(this.store, sessionId);
     const start = this.retainedStart(all, ctx);
-    const rawMessages = this.expand(all);
-    // 保留区只是 rawMessages 的后缀：之前对 [all] 与 [retained] 各展开一次、再各估算一次，
-    // 在热路径上会把 400–500KB 的 tool_calls 各 JSON.stringify 两遍。这里只展开、估算一次并按偏移切分。
+    // 保留区只是 rawMessages 的后缀：按每条原始消息的展开条数累计偏移切分。
     let coveredCount = 0;
-    for (let i = 0; i < start && i < all.length; i++) coveredCount += expandedMessageCount(all[i]);
-    const expandedAll = coveredCount > 0 ? rawMessages.slice(coveredCount) : rawMessages;
+    for (let i = 0; i < start && i < all.length; i++) coveredCount += bundle.expandedCounts[i];
+    // 返回给调用方的都是新数组：runner 会往 messages 里追加工具结果，不能污染缓存。
+    const expandedAll = coveredCount > 0 ? bundle.rawMessages.slice(coveredCount) : bundle.rawMessages.slice();
     const summary = ctx?.summary || '';
     const summaryMessage: WebChatMessage | null = summary
       ? { role: 'user', content: SUMMARY_HEADER + summary, timestamp: ctx?.updatedAt || Date.now() }
@@ -352,8 +423,8 @@ export class WebContextService {
     const summaryTokens = summary ? estimateTextTokens(summary) : 0;
     let rawSum = 0;
     let coveredSum = 0;
-    for (let i = 0; i < rawMessages.length; i++) {
-      const part = messageTokenSum(rawMessages[i]);
+    for (let i = 0; i < bundle.tokenSums.length; i++) {
+      const part = bundle.tokenSums[i];
       rawSum += part;
       if (i < coveredCount) coveredSum += part;
     }
@@ -383,7 +454,7 @@ export class WebContextService {
       history: this.store.listCompactions(sessionId, opts.historyLimit || 20).map(({ summary: _s, ...rest }) => rest),
       updatedAt: ctx?.updatedAt || null,
     };
-    return { messages, rawMessages, meta, view };
+    return { messages, rawMessages: bundle.rawMessages.slice(), meta, view };
   }
 
   status(sessionId: string, opts: { overhead?: ContextOverhead; info?: ModelContextInfo } = {}): SessionContextView {

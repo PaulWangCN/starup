@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -282,18 +282,27 @@ export function ChatPanel({
     [hook.retry, toast],
   );
 
-  const handleModelChanged = (next: Session) => {
-    hook.applySession(next);
-    onSessionUpdated?.(next);
-  };
+  const applySession = hook.applySession;
+  const handleModelChanged = useCallback(
+    (next: Session) => {
+      applySession(next);
+      onSessionUpdated?.(next);
+    },
+    [applySession, onSessionUpdated],
+  );
 
-  // 模型与思考强度切换器：放在输入框底栏发送按钮左侧（不再占据对话头部右上角）
-  const composerSwitchers = session ? (
-    <div className="composer-switchers">
-      {providers && <ModelSwitcher session={session} providers={providers} onChanged={handleModelChanged} />}
-      <ThinkingSwitcher session={session} onChanged={handleModelChanged} running={running} />
-    </div>
-  ) : null;
+  // 模型与思考强度切换器：放在输入框底栏发送按钮左侧（不再占据对话头部右上角）。
+  // 流式期间 ChatPanel 每 64ms 重渲染一次；缓存元素引用让这两个子组件跳过无意义的重复渲染。
+  const composerSwitchers = useMemo(
+    () =>
+      session ? (
+        <div className="composer-switchers">
+          {providers && <ModelSwitcher session={session} providers={providers} onChanged={handleModelChanged} />}
+          <ThinkingSwitcher session={session} onChanged={handleModelChanged} running={running} />
+        </div>
+      ) : null,
+    [session, providers, handleModelChanged, running],
+  );
 
   // ---------------- 渲染 ----------------
   const isTask = session?.kind === 'task';

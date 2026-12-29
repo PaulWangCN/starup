@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { api, errMsg } from '../../api';
 import { providerLabel } from '../../lib/format';
@@ -17,6 +17,26 @@ interface ModelOptionGroup {
   items: { value: string; label: string }[];
 }
 
+/**
+ * 模型选项列表单独 memo：providers 不变时不重建（单个供应商可能有数百个模型，
+ * 流式期间父级高频重渲染时重建整份 <option> 代价很大）。
+ */
+const ModelOptions = memo(function ModelOptions({ groups }: { groups: ModelOptionGroup[] }) {
+  return (
+    <>
+      {groups.map((g) => (
+        <optgroup key={g.label} label={g.label}>
+          {g.items.map((it) => (
+            <option key={it.value} value={it.value}>
+              {it.label}
+            </option>
+          ))}
+        </optgroup>
+      ))}
+    </>
+  );
+});
+
 export interface ModelSwitcherProps {
   session: Session;
   providers: ProvidersResponse | null;
@@ -28,6 +48,9 @@ export function ModelSwitcher({ session, providers, onChanged }: ModelSwitcherPr
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const override = session.modelOverride;
+  // 快照每次都会给出新的 modelOverride 对象；按值做依赖，避免对象引用变化导致 option 列表重算。
+  const overrideConfigId = override?.configId ?? null;
+  const overrideModel = override?.model ?? null;
 
   const groups = useMemo<ModelOptionGroup[]>(() => {
     const list: ModelOptionGroup[] = (providers?.providers ?? []).map((p) => ({
@@ -49,7 +72,8 @@ export function ModelSwitcher({ session, providers, onChanged }: ModelSwitcherPr
       }
     }
     return list;
-  }, [providers, override]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只依赖 modelOverride 的值；对象引用变化不重算
+  }, [providers, overrideConfigId, overrideModel]);
 
   const selectedValue = override ? `${override.configId}::${override.model}` : '';
   const effective = session.model;
@@ -95,15 +119,7 @@ export function ModelSwitcher({ session, providers, onChanged }: ModelSwitcherPr
         }
       >
         <option value="">{followLabel}</option>
-        {groups.map((g) => (
-          <optgroup key={g.label} label={g.label}>
-            {g.items.map((it) => (
-              <option key={it.value} value={it.value}>
-                {it.label}
-              </option>
-            ))}
-          </optgroup>
-        ))}
+        <ModelOptions groups={groups} />
       </Select>
       {busy && <Loader2 size={13} className="spin model-switch-busy" aria-hidden="true" />}
       {effective && (

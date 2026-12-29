@@ -122,7 +122,7 @@ import { resolveCatalogInputModalities, resolveModelWindow } from './modelCatalo
 import { PLAN_SUBMIT_ADVICE, repairToolArguments } from './toolArgsRepair';
 import { ChatMediaService } from './chatMedia';
 import { WebMemoryService } from './memory';
-import { UsageService, emptyUsageTotals, summarizeUsageTotals, toPublicUsage } from './usage';
+import { UsageService, emptyUsageTotals, summarizeUsageTotals, toPublicUsage, type UsageContext } from './usage';
 import { CodeIndexService, renderReferences, renderSearchResult } from './codeIndex';
 import { WebSearchService, type WebSearchRuntime } from './webSearch';
 import { renderCodeImpact } from './codeIntelligence';
@@ -638,6 +638,16 @@ function buildHookToolInput(canonicalName: string, rawArgs: any, normalized: Rec
     if (out[legacy] === undefined && rawArgs[legacy] !== undefined) out[legacy] = out[canonical] ?? rawArgs[legacy];
   }
   return out;
+}
+
+/** 供应商返回的 usage 是否已同时给出输入与输出 token（缺失时用量记录才退回文本估算）。 */
+function usageHasTokens(raw: any): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const positive = (v: any): boolean => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0;
+  };
+  return positive(raw.prompt_tokens ?? raw.input_tokens) && positive(raw.completion_tokens ?? raw.output_tokens);
 }
 
 export class WebRunner {
@@ -4174,8 +4184,10 @@ export class WebRunner {
         { role: 'system', content: fullSystemPrompt },
         ...this.contextService.build(sessionId, { overhead }).messages,
       ];
-      let messages: any[] = rebuildMessages();
-      let view = this.contextService.build(sessionId, { overhead }).view;
+      // 开场只构建一次上下文：messages 与 view 取自同一份结果，避免紧接着重复全量扫描。
+      const initialContext = this.contextService.build(sessionId, { overhead });
+      let messages: any[] = [{ role: 'system', content: fullSystemPrompt }, ...initialContext.messages];
+      let view = initialContext.view;
       if (!messages.some((m) => m.role === 'user')) throw new Error('会话中没有用户消息，无法执行');
       let compactSkippedForCount = -1;
 
@@ -4201,7 +4213,8 @@ export class WebRunner {
         }
         // 上下文自动压缩：达到阈值且开启时，在调用模型前把较早消息压缩为滚动摘要
         try {
-          view = this.contextService.build(sessionId, { overhead }).view;
+          // 首轮迭代直接复用开场构建的上下文视图（同一消息版本内命中缓存）；后续轮次进入时再重新计算。
+          if (iteration > 1) view = this.contextService.build(sessionId, { overhead }).view;
           if (view.autoCompact && view.estimatedTokens >= view.threshold && compactSkippedForCount !== view.totalMessages) {
             compactSkippedForCount = view.totalMessages;
             const compacted = await this.contextService.compact(
@@ -4302,7 +4315,15 @@ export class WebRunner {
         const rawCalls: any[] = result && Array.isArray(result.tool_calls) ? result.tool_calls : [];
         // 记录本模型调用的 token 与成本（供应商未返回 usage 时按文本估算）
         try {
-          this.usageService.record({
+          const rawUsage = capturedUsage || (result as any)?.usage || null;
+          // 估算文本包含整份上下文的 JSON.stringify，只有供应商没给全 usage 时才计算。
+          const fallbackText = usageHasTokens(rawUsage)
+            ? undefined
+            : {
+                promptText: JSON.stringify(messages).slice(-60000),
+                completionText: `${content}\n${reasoning}\n${JSON.stringify(rawCalls)}`.slice(0, 60000),
+              };
+          const usageRecord: UsageContext = {
             sessionId,
             runId: run.runId,
             taskId: usageTaskId,
@@ -4313,23 +4334,16 @@ export class WebRunner {
             protocol: provider.protocol || 'openai',
             source: run.delegation ? 'delegation' : row.kind === 'step' ? 'workflow' : row.kind === 'task' ? 'task' : 'chat',
             pricing: usagePricing,
-            usage: capturedUsage || (result as any)?.usage || null,
-            fallbackText: {
-              promptText: JSON.stringify(messages).slice(-60000),
-              completionText: `${content}\n${reasoning}\n${JSON.stringify(rawCalls)}`.slice(0, 60000),
-            },
-          });
+            usage: rawUsage,
+          };
+          if (fallbackText) usageRecord.fallbackText = fallbackText;
+          this.usageService.record(usageRecord);
         } catch {
           /* 用量统计失败不影响对话 */
         }
         try {
-          let ctxView = view;
-          try {
-            ctxView = this.contextService.build(sessionId, { overhead }).view;
-          } catch {
-            /* 沿用上一份上下文视图 */
-          }
-          const usage = this.usageSnapshot(sessionId, run.runId, ctxView);
+          // 模型刚返回时消息尚未落库（助手消息在下方写入），本轮进入时的 view 仍是当前上下文状态。
+          const usage = this.usageSnapshot(sessionId, run.runId, view);
           if (usage) this.emit(sessionId, { type: 'usage', runId: run.runId, usage } as any);
         } catch {
           /* 实时用量广播失败不影响对话 */
