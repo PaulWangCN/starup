@@ -16,7 +16,6 @@ const TaskPage = lazy(() => import('./pages/TaskPage').then((m) => ({ default: m
 const InboxPage = lazy(() => import('./pages/InboxPage').then((m) => ({ default: m.InboxPage })));
 
 const ModelsPage = lazy(() => import('./pages/ModelsPage').then((m) => ({ default: m.ModelsPage })));
-const SkillsPage = lazy(() => import('./pages/SkillsPage').then((m) => ({ default: m.SkillsPage })));
 const McpPage = lazy(() => import('./pages/McpPage').then((m) => ({ default: m.McpPage })));
 const MemoryPage = lazy(() => import('./pages/MemoryPage').then((m) => ({ default: m.MemoryPage })));
 const UsagePage = lazy(() => import('./pages/UsagePage').then((m) => ({ default: m.UsagePage })));
@@ -41,7 +40,6 @@ const PAGE_TITLES: Record<RouteName, string> = {
 
   models: '模型',
   codegraph: '代码图谱',
-  skills: 'Skills',
   mcp: 'MCP',
   memory: '记忆',
   usage: '用量',
@@ -130,7 +128,6 @@ export function App() {
 
                 {route.name === 'models' && <ModelsPage />}
                 {route.name === 'codegraph' && <CodeGraphPage />}
-                {route.name === 'skills' && <SkillsPage />}
                 {route.name === 'mcp' && <McpPage />}
                 {route.name === 'memory' && <MemoryPage />}
                 {route.name === 'usage' && <UsagePage />}

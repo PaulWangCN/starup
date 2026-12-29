@@ -187,8 +187,6 @@ export type {
   SessionContextView,
   SessionUsageTotals,
   SessionUsageView,
-  Skill,
-  SkillScope,
   SpeechProvider,
   StageKind,
   StepStatus,
@@ -550,7 +548,6 @@ export interface Agent {
   modelConfigId: string | null;
   modelId: string | null;
   enabled: boolean;
-  skillIds: string[];
   mcpServerIds: string[];
   builtin?: boolean;
   roleKey?: string | null;
@@ -756,7 +753,6 @@ export interface SettingsInfo {
   defaultWorkspaceAutoRoot: string;
   dataDir: string;
   version: string;
-  skillsDir: string;
   opencodeConfigPath: string;
   opencodeConfigAvailable: boolean;
   isDefaultWorktreeRoot: boolean;
@@ -805,7 +801,6 @@ export interface InvalidateEvent {
     | 'tasks'
     | 'agents'
     | 'providers'
-    | 'skills'
     | 'mcp'
     | 'workspaces'
     | 'settings'
