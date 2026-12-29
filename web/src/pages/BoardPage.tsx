@@ -20,8 +20,9 @@ import {
   type Board,
   type InboxView,
   type Session,
-  type TaskSummary,
   type TaskPhase,
+  type TaskProgress,
+  type TaskSummary,
   type Workspace,
 } from '../types';
 import { CreateTaskModal } from '../components/tasks/CreateTaskModal';
@@ -53,7 +54,12 @@ const PHASE_HINT: Record<string, string> = {
 interface CardSignal {
   progressText: string;
   progressDetail: string;
+  /** 确定进度百分比（0-100）；不确定或无进度条时为 null。 */
   percent: number | null;
+  /** 是否渲染进度条轨道（可见即渲染，0% 也显示空轨道）。 */
+  showBar: boolean;
+  /** 运行中但暂无可量化工作单元：不确定动画条，不显示百分比。 */
+  indeterminate: boolean;
   waiting: boolean;
   waitingLabel: string | null;
   tone: 'wait' | 'run' | 'done' | 'idle' | 'danger';
@@ -68,6 +74,32 @@ const ATTENTION_WAIT_LABEL: Record<string, string> = {
   gate: '等你确认',
   paused: '已暂停',
 };
+
+/** 把百分比收敛到 0-100 的整数；缺失或非法值返回 null。 */
+function clampPercent(value: number | null | undefined): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+/**
+ * 把后端 TaskProgress 归一成卡片进度条展示字段：
+ * visible → 始终渲染轨道；有确定百分比按宽度展示，否则用不确定动画条（不显示百分比）。
+ * 旧后端没有 progress 时退回 fallbackPercent（无则按原逻辑不显示进度条）。
+ */
+function progressBarOf(
+  progress: TaskProgress | null | undefined,
+  fallbackPercent: number | null,
+): Pick<CardSignal, 'percent' | 'showBar' | 'indeterminate'> {
+  if (progress?.visible) {
+    const percent = clampPercent(progress.percent);
+    const indeterminate = !!progress.indeterminate || percent === null;
+    if (indeterminate) return { percent: null, showBar: true, indeterminate: true };
+    return { percent, showBar: true, indeterminate: false };
+  }
+  const percent = clampPercent(fallbackPercent);
+  if (percent === null) return { percent: null, showBar: false, indeterminate: false };
+  return { percent, showBar: true, indeterminate: false };
+}
 
 function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
   const wf = t.workflow;
@@ -85,6 +117,9 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
       !waiting &&
       !t.workflow.pauseKind);
   const base = { waiting, waitingLabel: null as string | null };
+  // progress 在旧后端可能缺失；统一走 progressBarOf 的运行时兜底。
+  const progress = t.progress ?? null;
+  const progressLabel = progress?.label?.trim() || null;
 
   // 进行中（developing）只要后端给出了 attention（等你回复/回答/确认、待审批、失败等），就展示等待卡片；
   // 待验收阶段仍沿用原来的失败/审批例外。已交付/已取消任务不显示等待。
@@ -98,7 +133,7 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
       ...base,
       progressText: attention.title,
       progressDetail: attention.detail,
-      percent: total ? Math.round((done / total) * 100) : null,
+      ...progressBarOf(progress, total ? (done / total) * 100 : null),
       waiting: true,
       waitingLabel: ATTENTION_WAIT_LABEL[attention.kind] ?? '等你处理',
       tone: attention.kind === 'failure' ? 'danger' : 'wait',
@@ -110,8 +145,9 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
       return {
         ...base,
         progressText: '总控正在推进',
-        progressDetail: running ? '总控正在派发子代理并汇总进展' : '流程已暂停，可继续',
-        percent: null,
+        // 后端给出可读进度（如「子代理 2/4 已完成」）时优先展示，否则沿用原文案。
+        progressDetail: progressLabel ?? (running ? '总控正在派发子代理并汇总进展' : '流程已暂停，可继续'),
+        ...progressBarOf(progress, null),
         tone: running ? 'run' : 'idle',
       };
     }
@@ -120,15 +156,30 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
         ...base,
         progressText: total > 0 ? '子代理工作已汇总 · 等待验收' : 'AI 已完成并自检通过',
         progressDetail: '请查看改动与验证结论后验收',
-        percent: 100,
+        ...progressBarOf(null, 100),
         waiting: true,
         waitingLabel: '待你验收',
         tone: 'wait',
       };
     case 'delivered':
-      return { ...base, progressText: '已验收交付', progressDetail: '改动保留在任务工作区', percent: 100, tone: 'done' };
+      return {
+        ...base,
+        progressText: '已验收交付',
+        progressDetail: '改动保留在任务工作区',
+        ...progressBarOf(null, 100),
+        tone: 'done',
+      };
     default:
-      return { ...base, progressText: '已取消', progressDetail: '历史记录仍可查看', percent: null, tone: 'idle' };
+      // 已取消：不显示进度条（即使后端 progress 异常为 visible）。
+      return {
+        ...base,
+        progressText: '已取消',
+        progressDetail: '历史记录仍可查看',
+        percent: null,
+        showBar: false,
+        indeterminate: false,
+        tone: 'idle',
+      };
   }
 }
 
@@ -191,11 +242,24 @@ const BoardCard = memo(function BoardCard({ task }: { task: TaskSummary }) {
           {active && <Loader2 size={12} className="spin" />}
           {sig.tone === 'done' && <Check size={12} />}
           <span>{sig.progressText}</span>
-          {sig.percent !== null && <span className="ov-card-percent">{sig.percent}%</span>}
+          {sig.showBar && !sig.indeterminate && sig.percent !== null && (
+            <span className="ov-card-percent">{sig.percent}%</span>
+          )}
         </div>
-        {sig.percent !== null && (
-          <div className="ov-card-track">
-            <div className="ov-card-fill" style={{ width: `${sig.percent}%` }} />
+        {sig.showBar && (
+          <div
+            className={cx('ov-card-track', sig.indeterminate && 'is-indeterminate')}
+            role="progressbar"
+            aria-label={`${sig.progressText} 进度`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={sig.indeterminate ? undefined : (sig.percent ?? 0)}
+            aria-valuetext={sig.indeterminate ? '进行中' : undefined}
+          >
+            <div
+              className="ov-card-fill"
+              style={sig.indeterminate ? undefined : { width: `${sig.percent ?? 0}%` }}
+            />
           </div>
         )}
         {sig.progressDetail && <div className="ov-card-detail">{sig.progressDetail}</div>}
