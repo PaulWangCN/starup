@@ -159,13 +159,53 @@ export async function refExists(repoRoot: string, ref: string): Promise<boolean>
   }
 }
 
+interface GitStateProbe {
+  repoRoot: string | null;
+  hasCommits: boolean;
+  currentBranch: string | null;
+}
+
+/**
+ * 单次 git 进程同时探测 repoRoot / hasCommits / currentBranch。
+ * `rev-parse --show-toplevel --abbrev-ref HEAD` 在正常仓库输出「根路径 + 分支名」并退出 0；
+ * 空仓库（尚无提交）输出「根路径 + HEAD」但退出 128；非仓库无 stdout。相比
+ * getRepoRoot + hasCommits + currentBranch 三次 spawn，省掉两次 Windows 进程启动（单次约 10–60ms）。
+ */
+async function probeGitState(dir: string): Promise<GitStateProbe> {
+  const none: GitStateProbe = { repoRoot: null, hasCommits: false, currentBranch: null };
+  try {
+    const st = fs.statSync(dir);
+    if (!st.isDirectory()) return none;
+  } catch {
+    return none;
+  }
+  let r: GitExecResult;
+  try {
+    r = await execGit(dir, ['rev-parse', '--show-toplevel', '--abbrev-ref', 'HEAD'], { allowFailure: true, timeoutMs: 15000 });
+  } catch {
+    return none;
+  }
+  const lines = r.stdout
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0 || !lines[0] || lines[0] === 'HEAD') return none;
+  const repoRoot = normalizeFsPath(path.resolve(lines[0]));
+  if (r.code === 0) {
+    const branch = lines[1] && lines[1] !== 'HEAD' ? lines[1] : null;
+    return { repoRoot, hasCommits: true, currentBranch: branch };
+  }
+  // 空仓库：rev-parse --abbrev-ref 只给出占位 HEAD；回退到 symbolic-ref 保留“空仓库也返回分支名”的旧语义。
+  return { repoRoot, hasCommits: false, currentBranch: await currentBranch(repoRoot) };
+}
+
 export async function getGitInfo(dir: string, configuredBase?: string | null): Promise<GitInfo> {
-  const repoRoot = await getRepoRoot(dir);
-  if (!repoRoot) {
+  const state = await probeGitState(dir);
+  if (!state.repoRoot) {
     return { isRepo: false, hasCommits: false, repoRoot: null, currentBranch: null, effectiveBaseBranch: null, canWorktree: false };
   }
-  const commits = await hasCommits(repoRoot);
-  const branch = await currentBranch(repoRoot);
+  const { repoRoot, hasCommits: commits, currentBranch: branch } = state;
   const effective = (configuredBase && (await refExists(repoRoot, configuredBase)) ? configuredBase : null) || branch || null;
   return {
     isRepo: true,

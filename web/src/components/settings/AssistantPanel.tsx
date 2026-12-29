@@ -39,7 +39,7 @@ function MetricCard({ label, value, hint, tone }: { label: string; value: string
   );
 }
 
-export type AssistantPanelSection = 'all' | 'workstyle' | 'metrics';
+type AssistantPanelSection = 'all' | 'workstyle' | 'metrics';
 
 export function AssistantPanel({
   settings,

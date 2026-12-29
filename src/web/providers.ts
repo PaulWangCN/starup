@@ -165,7 +165,7 @@ function stampModelSources(models: ModelRef[], source: ModelsSource): ModelRef[]
   return models.map((m) => (m.source ? m : { ...m, source }));
 }
 
-export function normalizeBaseForStore(provider: WebProviderKind, baseUrl: string | undefined | null, protocol?: ProviderProtocol): string {
+export function normalizeBaseForStore(provider: WebProviderKind, baseUrl: string | undefined | null, _protocol?: ProviderProtocol): string {
   const trimmed = (baseUrl || '').trim();
   if (!trimmed) return defaultBaseUrl(provider);
   return trimmed.replace(/\/+$/, '');

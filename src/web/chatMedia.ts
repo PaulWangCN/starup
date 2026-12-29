@@ -7,8 +7,6 @@ import { MAX_ATTACHMENTS_PER_MESSAGE, MAX_TEXT_ATTACHMENT_BYTES } from '../share
 
 /** 单张图片字节上限（与前端的即时校验一致）。 */
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-/** 单条消息附件总数上限（图片 + 文本文件共用；保留旧导出名向后兼容）。 */
-export const MAX_IMAGES_PER_MESSAGE = MAX_ATTACHMENTS_PER_MESSAGE;
 const MAX_ORPHAN_AGE_MS = 24 * 60 * 60 * 1000;
 const DATA_URL_CACHE_BYTES = 32 * 1024 * 1024;
 const DEFAULT_TEXT_ATTACHMENT_NAME = '粘贴文本.txt';

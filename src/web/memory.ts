@@ -63,22 +63,6 @@ const SCOPES: MemoryScope[] = ['user', 'project', 'reference', 'session'];
 const CATEGORIES: MemoryCategory[] = ['preference', 'convention', 'decision', 'pitfall', 'fact', 'reference'];
 const SOURCES: Array<'manual' | 'auto' | 'tool'> = ['manual', 'auto', 'tool'];
 
-export const MEMORY_SCOPE_LABELS: Record<MemoryScope, string> = {
-  user: '全局（跨项目）',
-  project: '项目（本工作区）',
-  reference: '参考资料',
-  session: '会话记忆',
-};
-
-export const MEMORY_CATEGORY_LABELS: Record<MemoryCategory, string> = {
-  preference: '偏好',
-  convention: '约定',
-  decision: '决策',
-  pitfall: '踩坑经验',
-  fact: '事实',
-  reference: '参考',
-};
-
 export { MEMORY_READONLY_ACTIONS };
 
 export interface MemoryInput {
@@ -115,8 +99,6 @@ export interface CandidateDecisionResult {
   memory: MemoryRecord | null;
   message: string;
 }
-
-const SESSION_SRC_RE = /^session:/;
 
 function parseTags(raw: unknown): string[] {
   let list: unknown[] = [];

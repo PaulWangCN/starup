@@ -175,15 +175,17 @@ export function InboxPage() {
 
   return (
     <div className="inbox-page">
-      <header className="inbox-head">
-        <div>
-          <div className="ov-eyebrow">
-            <InboxIcon size={13} /> 只放需要你出手的事
+      <header className="page-head">
+        <div className="page-head-main">
+          <div className="page-title-row">
+            <span className="page-title-icon" aria-hidden="true">
+              <InboxIcon size={18} />
+            </span>
+            <h1 className="page-title">收件箱</h1>
           </div>
-          <h1>收件箱</h1>
-          <p>只收敛三类需要你关注的事：待你审批的操作、等你回复的问题，以及总控提交的汇报；其余进度去任务主页或看板看。</p>
+          <p className="page-desc">只收敛三类需要你关注的事：待你审批的操作、等你回复的问题，以及总控提交的汇报；其余进度去任务主页或看板看。</p>
         </div>
-        <div className="ov-head-actions">
+        <div className="page-head-actions">
           <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
             刷新
           </Button>

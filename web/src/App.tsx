@@ -3,11 +3,13 @@ import { ThemeProvider } from './hooks/useTheme';
 import { ToastProvider } from './components/ToastProvider';
 import { UpdateProvider } from './components/update/UpdateProvider';
 import { AppShell } from './components/layout/AppShell';
-import { DesktopBootSplash, Onboarding } from './components/Onboarding';
+import { DesktopBootSplash } from './components/DesktopBootSplash';
 import { api } from './api';
 import { isDesktop, markPendingNewChat } from './lib/desktop';
 import type { SetupState } from './types';
 import { navigate, useHashRoute, type RouteName } from './router';
+
+const Onboarding = lazy(() => import('./components/Onboarding').then((m) => ({ default: m.Onboarding })));
 
 // 按路由懒加载页面：首屏只下载当前页面代码，Markdown 渲染与代码高亮等重依赖留在对话页 chunk。
 const ChatPage = lazy(() => import('./pages/ChatPage').then((m) => ({ default: m.ChatPage })));
@@ -110,7 +112,9 @@ export function App() {
           {setupState.phase === 'checking' ? (
             <DesktopBootSplash />
           ) : showOnboarding ? (
-            <Onboarding initialSetup={setup} onComplete={handleOnboardingDone} />
+            <Suspense fallback={<DesktopBootSplash />}>
+              <Onboarding initialSetup={setup} onComplete={handleOnboardingDone} />
+            </Suspense>
           ) : (
             <AppShell routeName={route.name}>
               <Suspense fallback={<PageFallback />}>

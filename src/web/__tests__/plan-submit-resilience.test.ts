@@ -9,7 +9,6 @@
  *   merge_worker → submit_report → complete_task 的完整链路
  * - submit_report 参数含裸控制字符时自动修复并成功保存汇报；随后 complete_task 完成并进入待验收
  * - complete_task 参数截断/非法 JSON 不执行工具、不把任务误标完成
- * - 旧 submit_plan / report_review 被编排器拒绝并回传结构化错误；不产生计划/评审/步骤/阶段
  */
 import * as fs from 'fs';
 import * as http from 'http';
@@ -448,61 +447,4 @@ test('complete_task 参数被截断或为非法 JSON 时不执行工具、不把
   expect(wf.plan?.status).toBe('executing');
   expect(store.listTaskEvents(taskId).some((e) => e.payload?.kind === 'task_completed')).toBe(false);
   expect(coordinatorPayloads().slice(0, 1)[0]).toBeTruthy();
-});
-
-test('旧 submit_plan / report_review 被编排器拒绝：回传结构化错误，不产生计划步骤、阶段或评审事件', async () => {
-  requests.length = 0;
-  let coordCalls = 0;
-
-  onRequest = (payload, tools) => {
-    if (!tools.includes('dispatch_worker')) return textResponse('结束。');
-    coordCalls += 1;
-    if (coordCalls === 1) {
-      return toolResponse('submit_plan', {
-        summary: '旧规划入口应被拒绝',
-        steps: [
-          {
-            title: '不应存在的步骤',
-            description: '旧计划残留',
-            instruction: '写文件',
-            agentId: 'builtin-assistant',
-            dependsOn: [],
-            acceptance: [],
-          },
-        ],
-      });
-    }
-    if (coordCalls === 2) {
-      const seen = JSON.stringify(payload.messages || []);
-      expect(seen).toContain('不再使用计划审批');
-      expect(seen).toContain('派发子代理');
-      return toolResponse('report_review', { passed: true, summary: '旧评审入口应被拒绝' });
-    }
-    if (coordCalls === 3) {
-      const seen = JSON.stringify(payload.messages || []);
-      expect(seen).toContain('不再使用独立评审阶段');
-      return textResponse('旧工具不可用，本轮结束。');
-    }
-    return textResponse('结束。');
-  };
-
-  const taskId = await createAutoTask('旧工具拒绝');
-  const wf = await waitWorkflow(taskId, (w) => w.plan?.status === 'executing');
-  await waitFor(async () => coordCalls >= 3, 30000);
-  const idle = await waitIdle(taskId);
-
-  expect(idle.plan?.status).toBe('executing');
-  expect(idle.steps).toEqual([]);
-  expect(idle.phases).toEqual([]);
-  expect(idle.stepsTotal).toBe(0);
-  expect(idle.workers).toEqual([]);
-  expect(idle.reports).toEqual([]);
-  expect(store.listPlanSteps(taskId)).toEqual([]);
-  expect(store.listPlanRevisions(taskId)).toEqual([]);
-  const events = store.listTaskEvents(taskId);
-  expect(events.filter((e) => (['plan_submitted', 'review_submitted'] as string[]).includes(e.type as string))).toHaveLength(0);
-  expect(events.filter((e) => (['plan', 'review'] as string[]).includes(e.phase as string))).toHaveLength(0);
-  expect(events.some((e) => e.payload?.kind === 'task_completed')).toBe(false);
-  // 旧工具从未进入总控工具集
-  expect(coordinatorPayloads().every((p) => !toolNames(p).includes('submit_plan') && !toolNames(p).includes('report_review'))).toBe(true);
 });

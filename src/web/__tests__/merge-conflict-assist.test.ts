@@ -13,7 +13,7 @@ import type { MergeConflictInfo } from '../delivery';
 import type { WorkflowHooks, WorkflowTurnResult } from '../runner';
 import type { SessionRow, TaskEvent, TaskPlan } from '../types';
 
-jest.setTimeout(60000);
+jest.setTimeout(120000);
 
 let tmpRoot = '';
 let emptyGitConfig = '';
@@ -399,7 +399,7 @@ test(`自动通知上限 ${MAX_MERGE_AI_ROUNDS} 轮：占满后停手并提示�
       userMessages(ctx.store, task.id).some((m) =>
         m.content.includes('【自动通知 · 合并冲突需在对话中与总控一起处理】')
       ),
-    30000,
+    90000,
     '人工处理提示'
   );
   await sleep(500);

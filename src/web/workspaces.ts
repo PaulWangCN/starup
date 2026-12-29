@@ -698,10 +698,15 @@ export async function listManagedWorktrees(
   opts: { probe?: boolean } = {}
 ): Promise<ManagedWorktree[]> {
   const records = store.listWorktreeRecords();
-  const sessions = new Map(store.listSessionRows().map((s) => [s.id, s]));
+  if (records.length === 0) return [];
+  // 只按记录实际引用的会话逐个读取，避免为了几条 worktree 记录把全部会话/任务行读出来。
+  const sessions = new Map<string, ReturnType<WebStore['getSessionRow']>>();
+  for (const rec of records) {
+    if (rec.sessionId && !sessions.has(rec.sessionId)) sessions.set(rec.sessionId, store.getSessionRow(rec.sessionId));
+  }
   const out: ManagedWorktree[] = [];
   for (const rec of records) {
-    const base = managedWorktreeSummary(rec, rec.sessionId ? sessions.get(rec.sessionId) : undefined);
+    const base = managedWorktreeSummary(rec, rec.sessionId ? sessions.get(rec.sessionId) ?? undefined : undefined);
     out.push(opts.probe === true ? await probeManagedWorktree(base, rec) : base);
   }
   return out;
@@ -1020,9 +1025,12 @@ export async function sessionGitStatus(store: WebStore, session: SessionRow): Pr
   let head: string | null = null;
   let changedFiles: Array<{ path: string; status: string }> = [];
   if (repoRoot) {
-    branch = await currentBranch(session.cwd);
-    head = await shortHead(session.cwd);
-    changedFiles = await parseChangedFiles(session.cwd);
+    // 分支、HEAD 与工作区状态是三条互不依赖的只读 git 命令：并行执行，避免 Windows 上串行起 3 个进程的累计延迟。
+    [branch, head, changedFiles] = await Promise.all([
+      currentBranch(session.cwd),
+      shortHead(session.cwd),
+      parseChangedFiles(session.cwd),
+    ]);
   }
   const worktreeExists = rec ? pathIsDir(rec.path) : false;
   let merged: boolean | null = null;

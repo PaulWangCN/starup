@@ -1,11 +1,6 @@
 import { WebStore } from './store';
-import { Agent, AgentRoleTemplate, NotFoundError } from './types';
-import {
-  BUILTIN_ROLE_TEMPLATES,
-  COORDINATOR_AGENT_ID,
-  COORDINATOR_ROLE_KEY,
-  coordinatorTemplate,
-} from './roles';
+import { Agent } from './types';
+import { COORDINATOR_AGENT_ID, COORDINATOR_ROLE_KEY, coordinatorTemplate } from './roles';
 
 /**
  * Agent 只读视图（约定式，删除 Agent 管理后）：
@@ -83,16 +78,6 @@ export function listAgents(store: WebStore, opts: { includeDynamic?: boolean } =
   return [coordinator, ...dynamic];
 }
 
-/** 只读获取：总控、动态专家可读；历史静态 Agent 的 id 回退总控；其余视为不存在。 */
-export function getAgent(store: WebStore, id: string): Agent {
-  const key = typeof id === 'string' ? id.trim() : '';
-  if (key === COORDINATOR_AGENT_ID) return coordinatorAgentView(store);
-  const row = key ? store.getAgentRow(key) : null;
-  if (!row) throw new NotFoundError('Agent 不存在');
-  if (row.origin === 'dynamic') return agentView(store, row);
-  return coordinatorAgentView(store);
-}
-
 /**
  * 运行时解析执行 Agent：
  * - 仍是有效的动态专家（origin='dynamic' 且启用）→ 保留该专家；
@@ -108,22 +93,9 @@ export function resolveRuntimeAgent(store: WebStore, agentId: string | null | un
   return coordinatorIdentity();
 }
 
-/** 该 id 是否指向仍有效的动态专家（历史旧 agentId 判断展示时回退总控）。 */
-export function isRuntimeDynamicAgent(store: WebStore, agentId: string | null | undefined): boolean {
-  const id = typeof agentId === 'string' ? agentId.trim() : '';
-  if (!id) return false;
-  const row = store.getAgentRow(id);
-  return !!row && row.origin === 'dynamic' && row.enabled;
-}
-
 /** 展示用 Agent 解析：动态专家保留原身份，其余统一显示为总控助手。 */
 export function displayAgentFor(store: WebStore, agentId: string | null | undefined): Agent {
   return resolveRuntimeAgent(store, agentId);
-}
-
-/** 只读模板（保留导出供只读工具/文档使用；不再提供可写的模板路由）。 */
-export function listAgentTemplates(): AgentRoleTemplate[] {
-  return BUILTIN_ROLE_TEMPLATES.map((t) => ({ ...t }));
 }
 
 /** MCP 被删除时，把各 agent 的 mcpServerIds 中的引用摘掉，避免悬空 ID。 */

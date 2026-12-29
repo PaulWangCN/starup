@@ -243,7 +243,6 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     expect(created.status).toBe(201);
     providerId = created.data.provider.id;
     expect((await apiResponse('POST', `/providers/${providerId}/activate`, { model: 'mock-chat' })).status).toBe(200);
-    expect((await apiResponse('PUT', '/settings', { planApprovalDefault: 'always' })).status).toBe(200);
     const workspace = await apiResponse('POST', '/workspaces', { path: cwd, name: '咨询边界工作区' });
     expect({ status: workspace.status, workspace: workspace.data }).toMatchObject({ status: 201, workspace: { workspace: { id: expect.any(String) } } });
     workspaceId = workspace.data.workspace.id;

@@ -130,6 +130,32 @@ async function timeRequest(url, iterations) {
   return { url, iterations, meanMs: +mean.toFixed(2), p50Ms: +samples[Math.floor(samples.length / 2)].toFixed(2), minMs: +samples[0].toFixed(2), maxMs: +samples[samples.length - 1].toFixed(2), rps: +(1000 / mean).toFixed(2), avgBytes: Math.round(bytes / samples.length) };
 }
 
+// 条件请求（ETag / If-None-Match）基准：轮询端拿上次响应的 ETag 复验，无变化时服务端回 304 空体。
+async function timeConditional(url, iterations) {
+  let etag = '';
+  for (let i = 0; i < 2; i++) {
+    const r = await fetch(BASE + url);
+    await r.arrayBuffer();
+    etag = r.headers.get('etag') || etag;
+  }
+  if (!etag) return { url, error: 'no ETag header' };
+  const samples = [];
+  let status = 0;
+  let bytes = 0;
+  for (let i = 0; i < iterations; i++) {
+    const t0 = process.hrtime.bigint();
+    const res = await fetch(BASE + url, { headers: { 'If-None-Match': etag } });
+    const buf = await res.arrayBuffer();
+    const t1 = process.hrtime.bigint();
+    status = res.status;
+    samples.push(Number(t1 - t0) / 1e6);
+    bytes += buf.byteLength;
+  }
+  samples.sort((a, b) => a - b);
+  const mean = samples.reduce((a, b) => a + b, 0) / samples.length;
+  return { url, iterations, status, meanMs: +mean.toFixed(2), p50Ms: +samples[Math.floor(samples.length / 2)].toFixed(2), minMs: +samples[0].toFixed(2), maxMs: +samples[samples.length - 1].toFixed(2), rps: +(1000 / mean).toFixed(2), avgBytes: Math.round(bytes / samples.length) };
+}
+
 async function main() {
   if (!fs.existsSync(path.join(dataDir, 'web.db'))) {
     console.log(`[bench] seeding ${TASKS} tasks -> ${dataDir}`);
@@ -157,6 +183,18 @@ async function main() {
     const results = [];
     for (const url of endpoints) results.push(await timeRequest(url, iterations));
     const suiteMs = results.reduce((s, r) => s + r.meanMs, 0);
+    let conditional = null;
+    if (process.argv.includes('--conditional')) {
+      const conditionalResults = [];
+      for (const url of ['/api/tasks', '/api/sessions']) conditionalResults.push(await timeConditional(url, iterations));
+      const ok = conditionalResults.filter((r) => !r.error);
+      conditional = {
+        endpoints: ok.length,
+        sumMeanMs: +ok.reduce((s, r) => s + r.meanMs, 0).toFixed(2),
+        allNotModified: ok.length === 2 && ok.every((r) => r.status === 304 && r.avgBytes === 0),
+        results: conditionalResults,
+      };
+    }
     const report = {
       label: arg('--label', 'run'),
       measuredAt: new Date().toISOString(),
@@ -166,6 +204,7 @@ async function main() {
       health,
       suite: { endpoints: results.length, sumMeanMs: +suiteMs.toFixed(2), requestsPerSecond: +(1000 / suiteMs).toFixed(2) },
       endpoints: results,
+      ...(conditional ? { conditional } : {}),
     };
     if (outFile) { fs.mkdirSync(path.dirname(path.resolve(outFile)), { recursive: true }); fs.writeFileSync(path.resolve(outFile), JSON.stringify(report, null, 2)); }
     console.log(JSON.stringify(report, null, 2));

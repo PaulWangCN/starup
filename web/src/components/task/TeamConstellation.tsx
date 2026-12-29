@@ -9,7 +9,7 @@ import {
 import { TeamWorkerDetail } from './TeamWorkerDetail';
 import '../../styles/teamConstellation.css';
 
-export interface TeamConstellationProps {
+interface TeamConstellationProps {
   workers: WorkflowWorker[];
   events: TaskEvent[];
   running: boolean;

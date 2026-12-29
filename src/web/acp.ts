@@ -23,16 +23,6 @@ export function acpBlockId(seq: number): string {
   return `b${seq}`;
 }
 
-/** 解析 m00012 / 12。非法返回 null。 */
-export function parseAcpRef(raw: unknown): number | null {
-  if (typeof raw === 'number') return Number.isInteger(raw) && raw > 0 ? raw : null;
-  if (typeof raw !== 'string') return null;
-  const m = raw.trim().match(/^m?(\d{1,9})$/i);
-  if (!m) return null;
-  const n = Number(m[1]);
-  return Number.isInteger(n) && n > 0 ? n : null;
-}
-
 /** 解析 b3 / 3。非法返回 null。 */
 export function parseAcpBlockId(raw: unknown): number | null {
   if (typeof raw === 'number') return Number.isInteger(raw) && raw > 0 ? raw : null;
@@ -188,10 +178,6 @@ export class AcpService {
       createdAt: block.createdAt,
       restoredAt: block.restoredAt,
     };
-  }
-
-  listBlocks(sessionId: string): StoredAcpBlock[] {
-    return this.store.listAcpBlocks(sessionId);
   }
 
   view(sessionId: string): SessionAcpView {

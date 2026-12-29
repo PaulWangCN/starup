@@ -9,7 +9,6 @@ import {
   CodeSymbol,
   FileIndexData,
   ImportBinding,
-  estimateTokens,
 } from './codeIndexParser';
 
 export interface ResolvedImport {
@@ -263,13 +262,6 @@ function buildIndexes(files: Map<string, FileIndexData>): InternalGraph {
   const importIn = new Map<string, Set<string>>();
   const callOut = new Map<string, Set<string>>();
   const externalByFile = new Map<string, string[]>();
-  const fileSet = new Set(files.keys());
-  const pathConfigs = new Map<string, PathConfig>();
-  const getCfg = (root: string): PathConfig => {
-    let c = pathConfigs.get(root);
-    if (!c) pathConfigs.set(root, (c = loadPathConfig(root)));
-    return c;
-  };
   return {
     files, byName, byLowerName, localImports, importers, importOut, importIn, callOut,
     callEdges: [], edges: [], scores: new Map(), ranking: new Map(), references: 0, externalByFile,
@@ -583,67 +575,4 @@ export function topSymbols(file: FileIndexData, limit = 8): CodeSymbol[] {
   const picked = arr.slice(0, limit);
   picked.sort((a, b) => a.line - b.line);
   return picked;
-}
-
-/**
- * 在 token 预算内渲染仓库地图。预算用 estimateTokens 保守估算；超预算的行不会追加。
- * 返回空字符串表示索引为空或预算不足以容纳标题。
- */
-export function renderRepoMap(graph: CompiledGraph, maxTokens: number, generatedAt?: string | null): string {
-  if (!graph.files.size) return '';
-  const budget = Math.max(160, Math.floor(maxTokens));
-  const lines: string[] = [];
-  const header = [
-    '## 代码图谱（仓库地图 · 本地增量索引自动生成）',
-    `索引规模：${graph.files.size} 个源码文件 · ${graph.byName.size ? [...graph.byName.values()].reduce((n, a) => n + a.length, 0) : 0} 个符号 · ${graph.edges.length} 条关系${generatedAt ? ` · 更新于 ${generatedAt}` : ''}。`,
-    '使用方式：先按下方地图定位文件/符号，再用 code_search 搜索、code_references 查引用与影响面、code_context 取符号上下文；避免整库 grep 和整文件读取。地图只列核心符号，其余声明在索引中可按需查询。',
-  ];
-  if (estimateTokens(header.join('\n')) > budget) {
-    // 极紧预算：只保留最短提示，确保不超过上限。
-    const tiny = '## 代码图谱\n仓库已建立代码索引；用 code_search / code_references / code_context 定位代码，避免整库读取。';
-    return estimateTokens(tiny) <= budget ? tiny : '';
-  }
-  let used = estimateTokens(header.join('\n') + '\n');
-  const fits = (line: string): boolean => {
-    const add = estimateTokens(line + '\n');
-    if (used + add > budget) return false;
-    lines.push(line);
-    used += add;
-    return true;
-  };
-  const ranked = [...graph.files.keys()].sort((a, b) => (graph.ranking.get(b) || 0) - (graph.ranking.get(a) || 0));
-  let listed = 0;
-  let omitted = 0;
-  for (const file of ranked) {
-    const data = graph.files.get(file);
-    if (!data || data.parseError) continue;
-    const inCount = graph.importIn.get(file)?.size || 0;
-    const outCount = graph.importOut.get(file)?.size || 0;
-    const head = `- ${file} · L${data.lines} · 入${inCount}/出${outCount}`;
-    if (!fits(head)) {
-      omitted++;
-      // 首行都放不下时继续尝试更短的文件路径也可能失败，直接停止。
-      break;
-    }
-    listed++;
-    const picked = topSymbols(data, 7).filter((s) => s.kind !== 'variable' || s.exported);
-    for (const sym of picked) {
-      const exp = sym.exported ? '导出 ' : '';
-      const parent = sym.parent ? `${sym.parent}.` : '';
-      const name = sym.name.startsWith(parent) || !parent ? sym.name : `${parent}${sym.name}`;
-      let sig = sym.signature || name;
-      // 简单签名中若未出现名字则补在行首，便于模型准确引用符号名。
-      if (!sig.includes(sym.name)) sig = `${sym.name} ${sig}`;
-      sig = sig.replace(/\s+/g, ' ').slice(0, 110);
-      const line = `  L${sym.line} ${exp}${sym.kind} ${sig}`;
-      if (!fits(line)) break;
-    }
-  }
-  if (omitted > 0) {
-    fits(`…其余 ${omitted + Math.max(0, ranked.length - listed - omitted)} 个文件未展开，请用 code_search 定位。`);
-  } else if (listed < ranked.length) {
-    fits(`…其余 ${ranked.length - listed} 个文件因预算未展开，请用 code_search 定位。`);
-  }
-  if (listed === 0) return '';
-  return [...header, ...lines].join('\n');
 }

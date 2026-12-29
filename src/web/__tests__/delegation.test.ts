@@ -1,6 +1,6 @@
 /**
  * 只读子代理委派（delegate_task）测试：真实 WebRunner + WorkflowOrchestrator + SQLite + 本地 OpenAI 兼容 SSE Mock。
- * 覆盖：策略/白名单、工作流 step/review 暴露范围、子会话隔离与动态专家物化、子会话模型用量归因、超时与错误降级。
+ * 覆盖：策略/白名单与只读边界、子会话隔离与动态专家物化、子会话模型用量归因、超时与错误降级。
  */
 import * as fs from 'fs';
 import * as http from 'http';
@@ -132,28 +132,6 @@ function decide(payload: any): { body: string } | null {
   const lastRole = last?.role;
   const lastContent = typeof last?.content === 'string' ? last.content : '';
 
-  if (tools.includes('submit_plan')) {
-    if (lastRole === 'tool') return { body: textResponse('计划已提交。') };
-    return {
-      body: toolResponse('submit_plan', {
-        summary: '只读子代理委派测试计划：一个调研步骤',
-        steps: [
-          {
-            title: '调研步骤（主流程）',
-            description: '由主 Agent 自行决定是否委派只读子代理',
-            instruction: '按需调用 delegate_task，然后给出结论。',
-            agentId: 'builtin-assistant',
-            dependsOn: [],
-            acceptance: ['主流程完成'],
-          },
-        ],
-      }),
-    };
-  }
-  if (tools.includes('report_review')) {
-    if (lastRole === 'tool') return { body: textResponse('验收结论已提交。') };
-    return { body: toolResponse('report_review', { passed: true, summary: '核对通过。', grades: [{ criteriaId: 'step-1-c1', passed: true, evidence: '主流程已完成并给出结论' }], issues: [] }) };
-  }
   if (isChildPayload(payload)) {
     if (scenario === 'timeout') return null;
     const toolMsgs = messages.filter((m: any) => m.role === 'tool');
@@ -302,9 +280,6 @@ beforeAll(async () => {
     models: [{ id: 'mock-chat', name: 'Mock Chat' }],
     defaultModel: 'mock-chat',
   });
-  // 本文件用例通过「停在 plan_review → 手动批准」驱动委派流程：显式切到先审计划模式，保持原有语义。
-  const strictPlan = await api('PUT', '/settings', { planApprovalDefault: 'always' });
-  expect(strictPlan.status).toBe(200);
   expect(created.status).toBe(201);
   providerId = created.data.provider.id;
   const activated = await api('POST', `/providers/${providerId}/activate`, { model: 'mock-chat' });

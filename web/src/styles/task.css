@@ -621,8 +621,10 @@
 
 .task-accept-main {
   display: flex;
-  align-items: flex-start;
-  gap: 9px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  min-width: 0;
 }
 .task-accept-main > svg {
   flex-shrink: 0;
@@ -631,6 +633,9 @@
 }
 
 .task-accept-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   font-size: 13.5px;
   font-weight: 660;
   color: var(--text);

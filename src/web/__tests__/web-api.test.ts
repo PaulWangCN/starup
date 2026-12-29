@@ -13,7 +13,7 @@ import { WebStore } from '../store';
 import { McpManager } from '../mcp';
 import { WebRunner } from '../runner';
 import { createWebApp } from '../app';
-import { getAgent } from '../agents';
+import { resolveRuntimeAgent } from '../agents';
 import type { SessionRow } from '../types';
 
 jest.setTimeout(90000);
@@ -352,36 +352,6 @@ test('系统设置、目录浏览、工作区校验', async () => {
   expect(nonAbs.status).toBe(400);
 });
 
-test('Agent 只读目录：写接口全部下线，GET /api/agents 仅返回内置总控助手', async () => {
-  // Agent 管理已删除：长期 Agent 的写接口全部下线（404），只读模板路由一并移除
-  expect((await api('POST', '/agents', { name: '主助手', description: '负责联调' })).status).toBe(404);
-  expect((await api('PUT', `/agents/${agentId}`, { builtin: true })).status).toBe(404);
-  expect((await api('PATCH', `/agents/${agentId}`, { enabled: false })).status).toBe(404);
-  expect((await api('DELETE', `/agents/${agentId}`)).status).toBe(404);
-  expect((await api('POST', `/agents/${agentId}/reset`)).status).toBe(404);
-  expect((await api('GET', '/agent-templates')).status).toBe(404);
-
-  // GET /api/agents 只读：只有内置总控助手
-  const agentsRes = await api('GET', '/agents');
-  expect(agentsRes.status).toBe(200);
-  expect(agentsRes.data.agents.map((a: any) => a.id)).toEqual([agentId]);
-  const coordinator = agentsRes.data.agents[0];
-  expect(coordinator).toMatchObject({
-    id: 'builtin-assistant',
-    name: '总控助手',
-    builtin: true,
-    origin: 'builtin',
-    enabled: true,
-    modelConfigId: null,
-    modelId: null,
-  });
-  expect(coordinator.icon).toBeTruthy();
-
-  // 历史遗留的长期 Agent 行不出现在只读目录里
-  store.insertAgent(legacyUserAgentRow('agent-legacy-hidden'));
-  expect((await api('GET', '/agents')).data.agents.map((a: any) => a.id)).toEqual(['builtin-assistant']);
-});
-
 test('会话隔离：非 Git 只能直连；Worktree 创建、写文件、提交、合并、自动清理', async () => {
   // 非 Git 工作区使用隔离模式应拒绝
   const reject = await api('POST', '/sessions', { workspaceId: nonGitWorkspaceId, agentId, title: '隔离失败', isolation: true });
@@ -669,7 +639,7 @@ test('MCP：OpenCode 导入、stdio 启停、工具发现/调用、注入与解�
   expect(consult.status).toBe(201);
   const consultRow = store.getSessionRow(consult.data.session.id);
   if (!consultRow) throw new Error('missing consult session');
-  const consultTools = await (runner as any).buildToolset(consultRow, getAgent(store, 'builtin-assistant'), undefined, '', false);
+  const consultTools = await (runner as any).buildToolset(consultRow, resolveRuntimeAgent(store, 'builtin-assistant'), undefined, '', false);
   expect(consultTools.defs.map((d: any) => d.function.name)).not.toContain(`mcp__${srv.slug}__echo`);
   const createdTask = await api('POST', '/tasks', {
     title: 'MCP 执行', workspaceId: gitWorkspaceId, description: '', autoFlow: false,
@@ -681,7 +651,7 @@ test('MCP：OpenCode 导入、stdio 启停、工具发现/调用、注入与解�
   const taskRow = store.getSessionRow(taskId);
   if (!taskRow) throw new Error('missing execution task');
   const taskTools = async () => {
-    const toolset = await (runner as any).buildToolset(taskRow, getAgent(store, taskRow.agentId), { mode: 'plan' }, '', false);
+    const toolset = await (runner as any).buildToolset(taskRow, resolveRuntimeAgent(store, taskRow.agentId), { mode: 'coordinator', taskId, stageId: null, stepId: null }, '', false);
     return toolset.defs.map((d: any) => d.function.name as string);
   };
   expect(await taskTools()).toContain(`mcp__${srv.slug}__echo`);

@@ -851,7 +851,7 @@ export interface SessionEndHookOutcome {
   audit: HookAuditRecord[];
 }
 
-function sessionContextText(hook: HookDefinition, out: HookExecOutcome): { text: string; ignoredDecision: boolean } {
+function sessionContextText(out: HookExecOutcome): { text: string; ignoredDecision: boolean } {
   if (out.json) {
     const decision = out.json.decision;
     if (decision === 'block' || decision === 'deny') {
@@ -1120,7 +1120,7 @@ export async function runSessionStartHooks(store: WebStore, ctx: HookPayloadCont
     let text = '';
     if (out.kind === 'ok') {
       status = 'allowed';
-      const extracted = sessionContextText(hook, out);
+      const extracted = sessionContextText(out);
       text = extracted.text;
       if (extracted.ignoredDecision) reason = 'session_start 钩子不能阻止会话启动，已忽略 block 决策';
       if (out.json && typeof out.json.reason === 'string' && out.json.reason.trim()) reason = out.json.reason.trim().slice(0, 1000);

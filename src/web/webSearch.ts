@@ -20,7 +20,6 @@ import { domainToASCII } from 'node:url';
 import { BadRequestError } from './types';
 import type {
   WebSearchAttempt,
-  WebSearchConfigUpdate,
   WebSearchConfigView,
   WebSearchEngineId,
   WebSearchKeyedProvider,
@@ -524,10 +523,6 @@ export function classifyIp(raw: string): IpClass {
     return parsed ? classifyIpv6(parsed) : 'invalid';
   }
   return 'invalid';
-}
-
-export function isPublicIp(raw: string): boolean {
-  return classifyIp(raw) === 'public';
 }
 
 const BLOCKED_HOSTNAMES = new Set([
@@ -1385,8 +1380,6 @@ const STRIP_BLOCK_TAGS = [
   'button', 'select', 'textarea', 'nav', 'footer', 'aside',
 ];
 const BLOCK_OPEN_TAGS = 'p|div|section|article|main|header|h[1-6]|ul|ol|dl|dt|dd|blockquote|pre|figure|figcaption|table|thead|tbody|tfoot|tr';
-const BLOCK_CLOSE_TAGS = 'p|div|section|article|main|header|h[1-6]|ul|ol|dl|dt|dd|blockquote|pre|figure|figcaption|table|thead|tbody|tfoot|tr';
-
 /**
  * 把 HTML 转成可读纯文本：提取 title/meta description，移除脚本、样式、导航、页脚等噪声，
  * 块级元素转行、列表项加 "- "，解码实体并逐行折叠空白（不保留空行，紧凑输出）。
@@ -2653,10 +2646,6 @@ export class WebSearchService implements WebSearchRuntime {
     const next = applyWebSearchConfigUpdate(current, patch);
     this.saveRuntimeConfig(next);
     return toWebSearchConfigView(next);
-  }
-
-  resetBreaker(): void {
-    this.breaker.reset();
   }
 
   private loadRuntimeConfig(): WebSearchRuntimeConfig {

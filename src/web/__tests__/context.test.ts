@@ -5,7 +5,6 @@ import { WebStore } from '../store';
 import type { SessionRow } from '../types';
 import {
   WebContextService,
-  buildCompactionPrompt,
   estimateChatTokens,
   estimateTextTokens,
   type WebChatMessage,
@@ -63,21 +62,6 @@ describe('会话上下文压缩', () => {
   afterAll(() => {
     try { store.close(); } catch { /* ignore */ }
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
-  });
-
-  test('压缩提示包含可读对话文本而非对象字符串', () => {
-    const transcript: WebChatMessage[] = [
-      { role: 'user', content: '实现登录接口', timestamp: 1 },
-      { role: 'assistant', content: '已完成初步实现', timestamp: 2, tool_calls: [{ id: 't1', type: 'function', function: { name: 'write_file', arguments: '{}' } }] },
-      { role: 'tool', tool_call_id: 't1', content: 'ok', timestamp: 3 },
-    ];
-    const prompt = buildCompactionPrompt('', transcript);
-    expect(prompt).toHaveLength(2);
-    expect(prompt[0].role).toBe('system');
-    expect(prompt[1].content).toContain('【用户】实现登录接口');
-    expect(prompt[1].content).toContain('调用了工具：write_file');
-    expect(prompt[1].content).toContain('[工具结果] ok');
-    expect(prompt[1].content).not.toContain('[object Object]');
   });
 
   test('压缩早期长对话会保存摘要并真实减少 token 估算', async () => {

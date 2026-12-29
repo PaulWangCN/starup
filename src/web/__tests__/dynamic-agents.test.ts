@@ -2,8 +2,7 @@
  * 约定式 Agent 单元测试：
  * - 只播种总控助手，默认看板不再预置 QA；
  * - 旧版内置角色一次性彻底删除（会话/计划/记录改指总控、定时清空绑定），用户自建 Agent 保留；
- * - submit_plan 内联专家的解析校验、任务级物化、幂等与删除清理；
- * - 对话委派临时专家的会话级物化与清理。
+ * - delegate_task 临时专家的会话级/任务级物化、复用、隔离与删除清理。
  * 不调用真实大模型、不访问网络。
  */
 import * as fs from 'fs';
@@ -11,31 +10,20 @@ import * as os from 'os';
 import * as path from 'path';
 import { WebStore } from '../store';
 import { ensureSeeded } from '../seed';
-import { getAgent, isRuntimeDynamicAgent, listAgents, listAgentTemplates, resolveRuntimeAgent } from '../agents';
+import { listAgents, resolveRuntimeAgent } from '../agents';
 import { BUILTIN_ROLE_TEMPLATES } from '../roles';
 import {
-  MAX_TASK_SUBAGENTS,
-  REVIEWER_KEY,
-  normalizeAgentKey,
-  parseTaskSubagents,
-  materializeTaskSubagents,
-  materializeTaskReviewer,
   materializeSessionDelegationAgent,
   materializeTaskDelegationAgent,
-  resolveTaskSubagentAgentId,
-  resolveTaskReviewerAgentId,
-  getTaskReviewerDynamicAgent,
-  isTaskReviewerDynamicAgent,
-  getTaskDynamicAgent,
-  getSessionDynamicAgent,
-  isAgentAvailableForTask,
-  listDynamicAgentsForSource,
-  type DynamicAgentDefinition,
 } from '../dynamicAgents';
 import type { Agent, SessionRow } from '../types';
 
 let tmpBase = '';
 let store: WebStore;
+
+function dynamicAgentsFor(sourceTaskId: string): Agent[] {
+  return store.listAgentRows().filter((a) => a.origin === 'dynamic' && a.sourceTaskId === sourceTaskId);
+}
 
 beforeAll(() => {
   const tmpRoot = process.env.STARUP_TEST_TMP || os.tmpdir();
@@ -123,7 +111,6 @@ const VALID_PROMPT_B = '你是安全审计专家：只读检查本次改动的�
 
 test('约定大于配置：只播种总控助手，默认看板与模板都不再预置多角色', () => {
   expect(BUILTIN_ROLE_TEMPLATES.map((t) => t.key)).toEqual(['assistant']);
-  expect(listAgentTemplates().map((t) => t.key)).toEqual(['assistant']);
   const rows = listAgents(store);
   expect(rows.map((a) => a.id)).toEqual(['builtin-assistant']);
   expect(rows[0].origin).toBe('builtin');
@@ -131,8 +118,6 @@ test('约定大于配置：只播种总控助手，默认看板与模板都不�
   const board = store.getBoardRow('board-default')!;
   expect(board.agentIds).toEqual(['builtin-assistant']);
   expect(board.coordinatorAgentId).toBe('builtin-assistant');
-  // 模板数据不含密钥/内部字段泄漏
-  expect(JSON.stringify(listAgentTemplates())).not.toContain('apiKey');
 });
 
 test('旧版升级：旧内置角色彻底删除，会话/步骤/运行/用量/记忆/快照改指总控、定时清空绑定，用户 Agent 保留', () => {
@@ -303,11 +288,9 @@ test('旧版升级：旧内置角色彻底删除，会话/步骤/运行/用量/�
   expect(store.getAgentRow(userCreated.id)?.enabled).toBe(true);
   // Agent 管理已删除：历史长期 Agent 行保留在库中但只读目录不暴露；旧 agentId 在运行时与展示统一回退总控
   expect(listAgents(store).map((a) => a.id)).toEqual(['builtin-assistant']);
-  expect(getAgent(store, userCreated.id).id).toBe('builtin-assistant');
   expect(resolveRuntimeAgent(store, userCreated.id).id).toBe('builtin-assistant');
   expect(resolveRuntimeAgent(store, 'builtin-qa-engineer').id).toBe('builtin-assistant');
   expect(resolveRuntimeAgent(store, null).id).toBe('builtin-assistant');
-  expect(isRuntimeDynamicAgent(store, userCreated.id)).toBe(false);
   // 会话与计划改指总控，历史页签不丢名称、回滚旧计划仍可执行
   const session = store.getSessionRow('legacy-session-1')!;
   expect(session.agentId).toBe('builtin-assistant');
@@ -327,131 +310,6 @@ test('旧版升级：旧内置角色彻底删除，会话/步骤/运行/用量/�
   expect(store.getAgentRow('builtin-qa-engineer')).toBeNull();
 });
 
-test('parseTaskSubagents：合法定义解析与 name 回退，非法/保留字/过短/重复/超限均产出可读错误', () => {
-  const ok = parseTaskSubagents(
-    [
-      { key: ' db-expert ', name: '数据库架构师', description: ' 模型设计 ', systemPrompt: VALID_PROMPT_A, color: '#AABBCC' },
-      { key: 'security', systemPrompt: VALID_PROMPT_B },
-    ],
-    { name: '独立评审官', systemPrompt: VALID_PROMPT_B }
-  );
-  expect(ok.errors).toEqual([]);
-  expect(ok.subagents).toHaveLength(2);
-  expect(ok.subagents[0]).toMatchObject({
-    key: 'db-expert',
-    name: '数据库架构师',
-    description: '模型设计',
-    color: '#aabbcc',
-  });
-  // name 缺省回退 key；非法颜色忽略
-  expect(ok.subagents[1]).toMatchObject({ key: 'security', name: 'security' });
-  expect(ok.subagents[1].color).toBeUndefined();
-  // reviewer 固定 key，name 缺省回退
-  expect(ok.reviewer).toMatchObject({ key: REVIEWER_KEY, name: '独立评审官' });
-  const reviewerDefault = parseTaskSubagents(undefined, { systemPrompt: VALID_PROMPT_A });
-  expect(reviewerDefault.errors).toEqual([]);
-  expect(reviewerDefault.reviewer?.key).toBe(REVIEWER_KEY);
-
-  // 非数组
-  const notArray = parseTaskSubagents('db-expert', null);
-  expect(notArray.subagents).toEqual([]);
-  expect(notArray.errors.join('\n')).toContain('subagents 必须是数组');
-
-  // 保留 key、非法 key、过短提示词、非对象、重复 key
-  const bad = parseTaskSubagents(
-    [
-      'not-an-object',
-      { key: 'reviewer', systemPrompt: VALID_PROMPT_A },
-      { key: '中文', systemPrompt: VALID_PROMPT_A },
-      { key: 'short', systemPrompt: '太短' },
-      { key: 'dup', systemPrompt: VALID_PROMPT_A },
-      { key: 'dup', systemPrompt: VALID_PROMPT_B },
-    ],
-    { systemPrompt: 'short' }
-  );
-  expect(bad.subagents.map((s) => s.key)).toEqual(['dup']);
-  expect(bad.reviewer).toBeNull();
-  const joined = bad.errors.join('\n');
-  const reserved = parseTaskSubagents([{ key: 'main', systemPrompt: VALID_PROMPT_A }], null);
-  expect(reserved.subagents).toEqual([]);
-  expect(reserved.errors.join('\n')).toContain('保留字');
-  expect(joined).toContain('缺少合法的 key');
-  expect(joined).toContain('至少 20 字符');
-  expect(joined).toContain('必须是对象');
-  expect(joined).toContain('key 重复：dup');
-  expect(joined).toContain('reviewer「reviewer」缺少 systemPrompt');
-
-  // 超过上限：最多 4 个，多余忽略并报错
-  const many = Array.from({ length: MAX_TASK_SUBAGENTS + 2 }, (_, i) => ({
-    key: `expert-${i}`,
-    systemPrompt: VALID_PROMPT_A,
-  }));
-  const limited = parseTaskSubagents(many, null);
-  expect(limited.subagents).toHaveLength(MAX_TASK_SUBAGENTS);
-  expect(limited.errors.join('\n')).toContain(`subagents 最多 ${MAX_TASK_SUBAGENTS} 个`);
-});
-
-test('normalizeAgentKey：归一化小写/空格/符号并截断，非法返回空串', () => {
-  expect(normalizeAgentKey(' DB Expert! ')).toBe('db-expert');
-  expect(normalizeAgentKey('--API_Reviewer--')).toBe('api_reviewer');
-  expect(normalizeAgentKey('中文专家')).toBe('');
-  expect(normalizeAgentKey(123)).toBe('');
-  expect(normalizeAgentKey('a'.repeat(60))).toHaveLength(40);
-});
-
-test('任务级动态专家：确定性 id、幂等物化、仅在任务内可用、删除任务后自动清理', () => {
-  const taskId = 'task-dyn-1';
-  store.insertSession(sessionRow(taskId, 'task', 'builtin-assistant', { taskStatus: 'in_progress' }));
-  const defs: DynamicAgentDefinition[] = [
-    { key: 'db-expert', name: '数据库架构师', description: '模型设计', systemPrompt: VALID_PROMPT_A },
-    { key: 'security', name: '安全审计专家', description: '只读审计', systemPrompt: VALID_PROMPT_B },
-  ];
-  const map1 = materializeTaskSubagents(store, taskId, defs);
-  expect(map1.size).toBe(2);
-  const dbId = map1.get('db-expert')!;
-  expect(dbId).toMatch(/^dyn-task-[0-9a-f]{12}$/);
-  // 同一归属 + key 永远得到同一个 id
-  const map2 = materializeTaskSubagents(store, taskId, defs);
-  expect(map2.get('db-expert')).toBe(dbId);
-  expect(listDynamicAgentsForSource(store, taskId)).toHaveLength(2);
-  const reviewerId = materializeTaskReviewer(store, taskId, { key: REVIEWER_KEY, name: '独立评审官', description: '', systemPrompt: VALID_PROMPT_B });
-  expect(reviewerId).toBe(materializeTaskReviewer(store, taskId, { key: REVIEWER_KEY, name: '独立评审官', description: '', systemPrompt: VALID_PROMPT_B }));
-  expect(listDynamicAgentsForSource(store, taskId)).toHaveLength(3);
-
-  const db = getTaskDynamicAgent(store, taskId, 'db-expert')!;
-  expect(db).toMatchObject({
-    id: dbId,
-    name: '数据库架构师',
-    origin: 'dynamic',
-    sourceTaskId: taskId,
-    enabled: true,
-    builtin: false,
-    modelConfigId: null,
-    modelId: null,
-  });
-  expect(db.systemPrompt).toBe(VALID_PROMPT_A);
-  // 其它任务查不到本任务的专家
-  expect(getTaskDynamicAgent(store, 'task-other', 'db-expert')).toBeNull();
-  // 常规列表不展示动态专家；includeDynamic 才展示
-  expect(listAgents(store).some((a) => a.id === dbId)).toBe(false);
-  expect(listAgents(store, { includeDynamic: true }).some((a) => a.id === dbId)).toBe(true);
-  // 运行时解析：仍有效的动态专家保留原身份；历史长期 Agent（升级用例留下的 agent-user-custom）回退总控
-  expect(resolveRuntimeAgent(store, dbId).id).toBe(dbId);
-  expect(isRuntimeDynamicAgent(store, dbId)).toBe(true);
-  expect(resolveRuntimeAgent(store, 'agent-user-custom').id).toBe('builtin-assistant');
-  // 任务可用性：本任务的动态专家与看板成员可用，其它任务的动态专家不可用
-  const board = store.getBoardRow('board-default')!;
-  expect(isAgentAvailableForTask(store, board, taskId, dbId)).toBe(true);
-  expect(isAgentAvailableForTask(store, board, 'task-other', dbId)).toBe(false);
-  expect(isAgentAvailableForTask(store, board, taskId, 'builtin-assistant')).toBe(true);
-  expect(isAgentAvailableForTask(store, board, taskId, 'missing-agent')).toBe(false);
-
-  // 删除任务会话 → 任务级动态专家一并清理（用户自建/总控不受影响）
-  store.deleteSession(taskId);
-  expect(listDynamicAgentsForSource(store, taskId)).toEqual([]);
-  expect(store.getAgentRow('builtin-assistant')).toBeTruthy();
-});
-
 test('会话级临时专家：同 label+提示词复用 id、不同提示词互不覆盖，删除会话后清理', () => {
   const sessionId = 'session-dyn-1';
   store.insertSession(sessionRow(sessionId, 'chat', 'builtin-assistant'));
@@ -465,94 +323,17 @@ test('会话级临时专家：同 label+提示词复用 id、不同提示词互�
   expect(a1.icon).toBe('✦');
   const other = materializeSessionDelegationAgent(store, sessionId, { label: '代码考古专家', systemPrompt: VALID_PROMPT_B });
   expect(other.id).not.toBe(a1.id);
-  expect(listDynamicAgentsForSource(store, `session:${sessionId}`)).toHaveLength(2);
-  expect(getSessionDynamicAgent(store, sessionId, 'missing')).toBeNull();
+  expect(dynamicAgentsFor(`session:${sessionId}`)).toHaveLength(2);
   // 另一个会话的同名专家互不影响
   store.insertSession(sessionRow('session-dyn-2', 'chat', 'builtin-assistant'));
   const b = materializeSessionDelegationAgent(store, 'session-dyn-2', { label: '代码考古专家', systemPrompt: VALID_PROMPT_A });
   expect(b.id).not.toBe(a1.id);
 
   store.deleteSession(sessionId);
-  expect(listDynamicAgentsForSource(store, `session:${sessionId}`)).toEqual([]);
-  expect(listDynamicAgentsForSource(store, 'session:session-dyn-2')).toHaveLength(1);
+  expect(dynamicAgentsFor(`session:${sessionId}`)).toEqual([]);
+  expect(dynamicAgentsFor('session:session-dyn-2')).toHaveLength(1);
   store.deleteSession('session-dyn-2');
-  expect(listDynamicAgentsForSource(store, 'session:session-dyn-2')).toEqual([]);
-});
-
-test('任务内专家复用解析与物化：省略 systemPrompt 按名称/key 复用、已有 reviewer 复用、key 冲突不同定义后缀新建不覆盖', () => {
-  const taskId = 'task-reuse-1';
-  store.insertSession(sessionRow(taskId, 'task', 'builtin-assistant', { taskStatus: 'in_progress' }));
-  const first = materializeTaskSubagents(store, taskId, [
-    { key: 'db-expert', name: '数据库架构师', description: '模型设计', systemPrompt: VALID_PROMPT_A },
-  ]);
-  const firstId = first.get('db-expert')!;
-  const reviewerId = materializeTaskReviewer(store, taskId, {
-    key: REVIEWER_KEY,
-    name: '独立评审官',
-    description: '只读验收',
-    systemPrompt: VALID_PROMPT_B,
-  });
-  expect(getTaskReviewerDynamicAgent(store, taskId)?.id).toBe(reviewerId);
-  expect(isTaskReviewerDynamicAgent(store.getAgentRow(reviewerId), taskId)).toBe(true);
-  expect(resolveTaskReviewerAgentId(store, taskId, {
-    key: REVIEWER_KEY,
-    name: '独立评审官',
-    description: '',
-    systemPrompt: VALID_PROMPT_B,
-  })).toBe(reviewerId);
-
-  // 省略 systemPrompt：按 key/name 复用已有专家；reviewer 省略时复用已有 reviewer
-  const existing = listDynamicAgentsForSource(store, taskId);
-  const parsed = parseTaskSubagents([{ key: 'db-expert', name: '数据库架构师' }], null, { taskId, existing });
-  expect(parsed.errors).toEqual([]);
-  expect(parsed.subagents).toHaveLength(1);
-  expect(parsed.subagents[0]).toMatchObject({
-    key: 'db-expert',
-    name: '数据库架构师',
-    systemPrompt: VALID_PROMPT_A,
-  });
-  expect(parsed.reviewer).toMatchObject({
-    key: REVIEWER_KEY,
-    name: '独立评审官',
-    systemPrompt: VALID_PROMPT_B,
-  });
-  // 只写 name 省略 key 与 systemPrompt 也能按名称复用并还原 key
-  const byName = parseTaskSubagents([{ name: '数据库架构师' }], null, { taskId, existing });
-  expect(byName.errors).toEqual([]);
-  expect(byName.subagents[0].key).toBe('db-expert');
-  // 省略 systemPrompt 但没有同名/同 key 专家时仍报错，不会凭空创建空提示词专家
-  const missing = parseTaskSubagents([{ key: 'new-one', name: '不存在的专家' }], null, { taskId, existing });
-  expect(missing.subagents).toEqual([]);
-  expect(missing.errors.join('\n')).toContain('缺少 systemPrompt');
-  // 已有上下文缺失时（不传 existing）仍按原规则报错
-  const noContext = parseTaskSubagents([{ key: 'db-expert', name: '数据库架构师' }], null);
-  expect(noContext.subagents).toEqual([]);
-  expect(noContext.errors.join('\n')).toContain('缺少 systemPrompt');
-
-  // 物化复用：同名+同提示词不新增行，id 保持不变
-  const map2 = materializeTaskSubagents(store, taskId, parsed.subagents);
-  expect(map2.get('db-expert')).toBe(firstId);
-  expect(listDynamicAgentsForSource(store, taskId)).toHaveLength(2);
-  expect(materializeTaskReviewer(store, taskId, parsed.reviewer!)).toBe(reviewerId);
-  expect(listDynamicAgentsForSource(store, taskId)).toHaveLength(2);
-
-  // key 冲突且定义不同：确定性后缀新建，不覆盖旧专家
-  const changed = { key: 'db-expert', name: '数据库架构师', description: '新模型设计', systemPrompt: VALID_PROMPT_B };
-  const newId = resolveTaskSubagentAgentId(store, taskId, changed);
-  expect(newId).not.toBe(firstId);
-  expect(newId).toBe(resolveTaskSubagentAgentId(store, taskId, changed));
-  const map3 = materializeTaskSubagents(store, taskId, [changed]);
-  expect(map3.get('db-expert')).toBe(newId);
-  expect(store.getAgentRow(firstId)!.systemPrompt).toBe(VALID_PROMPT_A);
-  expect(store.getAgentRow(newId)!.systemPrompt).toBe(VALID_PROMPT_B);
-  expect(listDynamicAgentsForSource(store, taskId)).toHaveLength(3);
-  // 重复物化相同新定义：复用后缀专家，不再增加行
-  expect(materializeTaskSubagents(store, taskId, [changed]).get('db-expert')).toBe(newId);
-  expect(listDynamicAgentsForSource(store, taskId)).toHaveLength(3);
-
-  // 任务删除级联清理任务内专家
-  store.deleteSession(taskId);
-  expect(listDynamicAgentsForSource(store, taskId)).toEqual([]);
+  expect(dynamicAgentsFor('session:session-dyn-2')).toEqual([]);
 });
 
 test('任务级 delegate_task 临时专家：同提示词复用同一任务专家、不同提示词新建、跨任务隔离并随任务删除清理', () => {
@@ -570,13 +351,13 @@ test('任务级 delegate_task 临时专家：同提示词复用同一任务专�
   // 同提示词换标签也复用同一任务专家（不按会话/标签重复建行）
   const samePromptOtherLabel = materializeTaskDelegationAgent(store, taskId, { label: '换一个标签', systemPrompt: VALID_PROMPT_A });
   expect(samePromptOtherLabel.id).toBe(first.id);
-  expect(listDynamicAgentsForSource(store, taskId)).toHaveLength(1);
+  expect(dynamicAgentsFor(taskId)).toHaveLength(1);
 
   // 不同提示词：新建任务级专家，不覆盖已有专家
   const another = materializeTaskDelegationAgent(store, taskId, { label: '任务考古专家', systemPrompt: VALID_PROMPT_B });
   expect(another.id).not.toBe(first.id);
   expect(another.sourceTaskId).toBe(taskId);
-  expect(listDynamicAgentsForSource(store, taskId)).toHaveLength(2);
+  expect(dynamicAgentsFor(taskId)).toHaveLength(2);
   expect(store.getAgentRow(first.id)!.systemPrompt).toBe(VALID_PROMPT_A);
   expect(another.id).toMatch(/^dyn-task-[0-9a-f]{12}$/);
 
@@ -584,14 +365,14 @@ test('任务级 delegate_task 临时专家：同提示词复用同一任务专�
   const other = materializeTaskDelegationAgent(store, otherTaskId, { label: '任务考古专家', systemPrompt: VALID_PROMPT_A });
   expect(other.id).not.toBe(first.id);
   expect(other.sourceTaskId).toBe(otherTaskId);
-  expect(listDynamicAgentsForSource(store, taskId)).toHaveLength(2);
-  expect(listDynamicAgentsForSource(store, otherTaskId)).toHaveLength(1);
+  expect(dynamicAgentsFor(taskId)).toHaveLength(2);
+  expect(dynamicAgentsFor(otherTaskId)).toHaveLength(1);
   // 常规 Agent 列表不展示任务级临时专家
   expect(listAgents(store).some((a) => a.id === first.id)).toBe(false);
 
   store.deleteSession(taskId);
-  expect(listDynamicAgentsForSource(store, taskId)).toEqual([]);
-  expect(listDynamicAgentsForSource(store, otherTaskId)).toHaveLength(1);
+  expect(dynamicAgentsFor(taskId)).toEqual([]);
+  expect(dynamicAgentsFor(otherTaskId)).toHaveLength(1);
   store.deleteSession(otherTaskId);
-  expect(listDynamicAgentsForSource(store, otherTaskId)).toEqual([]);
+  expect(dynamicAgentsFor(otherTaskId)).toEqual([]);
 });

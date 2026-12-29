@@ -13,7 +13,6 @@ import { getDefaultState } from './providers';
 import {
   BadRequestError,
   NotFoundError,
-  PreflightStatus,
   SelfIterationCheck,
   SelfIterationSettings,
   SelfIterationStatus,
@@ -234,7 +233,6 @@ export async function collectSelfIterationStatus(
   const modelReady = !!defRec && !!def.defaultModel && (!defRec.requiresApiKey || !!defRec.apiKey);
   const sourcePkg = source.path && source.exists ? readPkg(source.path) : null;
   const hasTestScript = !!sourcePkg?.scripts?.test;
-  const sourcePkgScripts = !!sourcePkg?.scripts && Object.keys(sourcePkg.scripts).length > 0;
   // branch + dirtyFiles 只在源码目录是带提交的 Git 仓库时才会同时读出。
   const gitReady = !!source.branch && source.dirtyFiles !== null;
   const sourceOk = !!(source.workspaceId && source.exists && source.isStarUpRepo);

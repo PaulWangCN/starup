@@ -55,8 +55,6 @@ export interface WorkflowToolRuntime {
   stageId: string | null;
   stepId: string | null;
   mode: WorkflowToolMode;
-  submitPlan?: (args: any) => ToolExecutionResult;
-  reportReview?: (args: any) => ToolExecutionResult;
   saveArtifact?: (args: any) => ToolExecutionResult;
   // 总控模式工具：派发/沟通/等待/合并子代理、主动汇报、完成任务。
   dispatchWorker?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
@@ -1207,7 +1205,7 @@ export function builtinToolDefs(): FunctionToolDef[] {
  * 只读子代理可用的检索工具白名单（canonical 规范名）。
  * 工具集层面只对这些工具生成定义；策略层（policy.ts 的 delegate 模式）再硬拒绝白名单之外的任何调用。
  * 注意：delegate_task 本身、write/edit、bash、memory_save、save_artifact、save_browser_evidence、
- * submit_plan/report_review、所有 MCP 工具均不在其中，从根上杜绝写入、发布与递归委派。
+ * 所有 MCP 工具均不在其中，从根上杜绝写入、发布与递归委派。
  * 过渡期内旧名（read_file/grep_search）由调用方先经 canonicalToolName 归一后再查本白名单；
  * list_dir 仅作为过渡兼容名保留，不再向模型推荐。
  */
@@ -1227,7 +1225,7 @@ export const DELEGATE_READONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   'web_fetch',
 ]);
 
-/** 只读子代理委派工具：仅在任务工作流的 step / review 模式对主 Agent 暴露（只读子代理自身不再暴露）。 */
+/** 只读子代理委派工具：仅对可委派的主 Agent（对话/验证/总控/worker）暴露，只读子代理自身不再暴露。 */
 export const DELEGATE_TASK_TOOL_DEF: FunctionToolDef = {
   type: 'function',
   function: {
@@ -1335,8 +1333,6 @@ const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   'decompress',
   'search_context',
   'acp_status',
-  'submit_plan',
-  'report_review',
   'save_artifact',
   'delegate_task',
   'capture_browser_evidence',
@@ -1350,7 +1346,7 @@ export function isBuiltinToolName(name: string): boolean {
 /** 任务编排工具：由运行模式决定暴露哪些；普通对话会话不调用此函数。 */
 export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
   // merge 是「合并冲突自动处理」运行模式：直接使用内置读写/执行工具与 ask_user，
-  // 不暴露任何编排工具（submit_plan / report_review / save_artifact 等）。
+  // 不暴露任何编排工具（save_artifact 等）。
   if (mode === 'merge') return [];
   const defs: FunctionToolDef[] = [];
   if (mode === 'coordinator') {
@@ -1477,111 +1473,6 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
   if (mode === 'worker') {
     // worker 只用内置读写/执行/检索工具，不暴露任何编排或再派发工具。
   }
-  if (mode === 'plan') {
-    defs.push({
-      type: 'function',
-      function: {
-        name: 'submit_plan',
-        description:
-          '提交任务执行计划并立即结束本轮规划。这是规划阶段唯一的结构化交付物：先调研工作区与需求，再把计划拆成有依赖关系（dependsOn）的可执行步骤。约定：总控只做规划、统筹、集成与收尾，实现工作交给动态子 Agent。简单任务（1–2 步）允许总控自己执行（agentKey 省略或 "main"）；复杂任务（≥3 步，或涉及多个模块/文件域）必须在 subagents 里内联定义至少 1 个实现专家（key/name/systemPrompt）并用 agentKey 把实质实现步骤分给它们，不得所有步骤都由总控执行；同时必须定义只读 reviewer 负责独立评审/验收（reviewer 不执行实现步骤），开发步骤与「验证/评审」步骤分开。互不依赖的步骤会并行执行（各自独立 git worktree），有依赖的按序执行，能并行的不要互相依赖。未按要求分工会被拒绝并在同一轮返回修正提示。只有看板/用户已有的长期 Agent 明显适合时才写 agentId。每个步骤必须真实落地；未完成的步骤不得声称完成。参数必须一次性输出为严格合法的 JSON（双引号、逗号完整，字符串内换行写 \\n，不要注释/尾逗号）；参数过长会被输出长度上限截断成非法 JSON——请精简：summary ≤ 1500 字、steps ≤ 8、每步 instruction ≤ 600 字、每个 subagent/reviewer 的 systemPrompt ≤ 600 字。',
-        parameters: {
-          type: 'object',
-          properties: {
-            summary: { type: 'string', maxLength: 1500, description: '整体方案、阶段划分、验收思路与风险（中文，Markdown，≤ 1500 字，超出会被截断）' },
-            subagents: {
-              type: 'array',
-              maxItems: 4,
-              description: '本任务内联定义的实现专家（复杂任务必填至少 1 个，最多 4 个）。key 用小写英文短标识；systemPrompt 针对本任务写清职责、要改的文件范围、约束与输出要求。',
-              items: {
-                type: 'object',
-                properties: {
-                  key: { type: 'string', description: '小写英文短标识（如 frontend、security），步骤用 agentKey 引用' },
-                  name: { type: 'string', description: '专家显示名（如「前端实现专家」）' },
-                  description: { type: 'string', maxLength: 200, description: '这位专家在本任务中的职责与边界（1-2 句，≤ 200 字）' },
-                  systemPrompt: {
-                    type: 'string',
-                    maxLength: 600,
-                    description: '为主控针对本任务写给该专家的完整系统提示：职责、关注点、约束、输出要求（至少 20 字、≤ 600 字，不要泛泛的“你是前端工程师”）',
-                  },
-                },
-                required: ['key', 'name', 'systemPrompt'],
-              },
-            },
-            reviewer: {
-              type: 'object',
-              description: '本任务的独立评审/验收专家（复杂任务必填）。只读：不修改文件、不执行实现步骤；负责在验证/评审阶段检查改动、运行验证命令并提交 report_review。简单任务可省略（由总控自审）。',
-              properties: {
-                name: { type: 'string', description: '评审专家显示名（如「安全与回归评审」）' },
-                description: { type: 'string', maxLength: 200, description: '评审范围与关注点（1-2 句，≤ 200 字）' },
-                systemPrompt: {
-                  type: 'string',
-                  maxLength: 600,
-                  description: '为主控针对本任务写给评审专家的完整系统提示：核对什么证据、按什么标准判定、输出要求（≤ 600 字）',
-                },
-              },
-              required: ['name', 'systemPrompt'],
-            },
-            steps: {
-              type: 'array',
-              minItems: 1,
-              maxItems: 8,
-              description: '按执行顺序排列的步骤（建议 ≤ 8 步）；步骤 ID 由系统按顺序生成（step-1、step-2…），dependsOn 可引用前置步骤的 1 起始序号或 step-N ID',
-              items: {
-                type: 'object',
-                properties: {
-                  title: { type: 'string', maxLength: 120, description: '步骤标题（简短，≤ 120 字）' },
-                  description: { type: 'string', maxLength: 200, description: '步骤背景与目标（≤ 200 字）' },
-                  instruction: { type: 'string', maxLength: 600, description: '发给负责 Agent 的可独立执行指令（含要修改的文件/模块、约束、自测方式；≤ 600 字，过长会被截断，细节可放到专家 systemPrompt 或步骤 description）' },
-                  agentKey: { type: 'string', description: '负责此步骤的专家 key：省略或 "main" 表示总控自己；其它值必须对应 subagents 里的 key' },
-                  agentId: { type: 'string', description: '可选：长期 Agent 的 id（仅当看板/用户自建 Agent 明显适合时）；与 agentKey 二选一，优先 agentKey' },
-                  dependsOn: {
-                    type: 'array',
-                    items: { type: 'string' },
-                    description: '依赖的前置步骤 ID（step-N）或 1 起始序号；无依赖可省略',
-                  },
-                  acceptance: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 120 }, description: '验收要点/完成标准（≤ 5 条，每条 ≤ 120 字）' },
-                },
-                required: ['title', 'instruction'],
-              },
-            },
-          },
-          required: ['summary', 'steps'],
-        },
-      },
-    });
-  }
-  if (mode === 'review') {
-    defs.push({
-      type: 'function',
-      function: {
-        name: 'report_review',
-        description:
-          '提交本阶段的验收结论（逐条评分）并立即结束本轮验收。必须对 prompt 中列出的每条验收标准编号（criteriaId）恰好提交一条 grades（passed + evidence），缺失、重复、多余编号、非布尔 passed 或空 evidence 都会被拒绝；总体 passed 必须与逐条结果重算一致（全部通过才可为 true），不一致会被拒绝并提示修正。不通过时在 issues 列明具体问题与修复方向。不要修改业务代码来完成验收。',
-        parameters: {
-          type: 'object',
-          properties: {
-            passed: { type: 'boolean', description: '总体是否通过验收；必须等于逐条 grades 的重算结果（所有条款通过才为 true）' },
-            summary: { type: 'string', description: '验收过程、核对证据与总体结论' },
-            grades: {
-              type: 'array',
-              description: '逐条验收结果：对 prompt 中列出的每个 criteriaId（如 step-1-c1）恰好提交一条；不得遗漏、重复或自造编号',
-              items: {
-                type: 'object',
-                properties: {
-                  criteriaId: { type: 'string', description: '验收标准稳定编号（与 prompt 中列出的编号完全一致，如 step-1-c1）' },
-                  passed: { type: 'boolean', description: '该条款是否通过' },
-                  evidence: { type: 'string', description: '核对到的具体证据（文件、命令输出或测试结果），不能为空' },
-                },
-                required: ['criteriaId', 'passed', 'evidence'],
-              },
-            },
-            issues: { type: 'array', items: { type: 'string' }, description: '未通过时的具体问题清单（通过时可省略）' },
-          },
-          required: ['passed', 'summary', 'grades'],
-        },
-      },
-    });
-  }
   if (mode === 'chat' || mode === 'plan' || mode === 'step' || mode === 'review' || mode === 'coordinator') {
     defs.push({
       type: 'function',
@@ -1610,14 +1501,6 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
     // 统一入口：旧工具名映射为 canonical 名，旧参数键映射为 canonical 参数，再进入分派。
     name = canonicalToolName(name);
     args = normalizeToolArgs(name, args);
-    if (name === 'submit_plan') {
-      if (!ctx.workflow?.submitPlan) return { success: false, error: '当前运行不支持 submit_plan（仅任务规划阶段可用）' };
-      return ctx.workflow.submitPlan(args);
-    }
-    if (name === 'report_review') {
-      if (!ctx.workflow?.reportReview) return { success: false, error: '当前运行不支持 report_review（仅任务验收阶段可用）' };
-      return ctx.workflow.reportReview(args);
-    }
     if (name === 'save_artifact') {
       if (!ctx.workflow?.saveArtifact) return { success: false, error: '当前运行不支持 save_artifact（仅任务流程可用）' };
       return ctx.workflow.saveArtifact(args);

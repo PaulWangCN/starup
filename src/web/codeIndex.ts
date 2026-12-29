@@ -27,7 +27,6 @@ import {
 import {
   CallEdge,
   CompiledGraph,
-  GraphEdge,
   compileGraph,
   isTestPath,
   topSymbols,
@@ -51,7 +50,6 @@ const POSTINGS_LIMIT = 12_000;
 const MAX_TEXT_MATCHES = 2_000;
 const MAX_CONTEXT_CHARS = 8_200;
 const MAX_REF_LIMIT = 100;
-const MAX_REFS_CANDIDATES = 12_000;
 const ACTIVITY_LIMIT = 20;
 
 export interface CodeGraphActivity {
@@ -1305,7 +1303,7 @@ export class CodeIndexService {
   }
 
   private indexedTextSearch(
-    h: Handle, g: CompiledGraph, q: string, fileFilter: string, wantKind: boolean, lineCache: Map<string, string[] | null>,
+    h: Handle, g: CompiledGraph, q: string, fileFilter: string, lineCache: Map<string, string[] | null>,
   ): { items: CodeSearchItem[]; truncated: boolean; capHit: boolean; matchedFiles: Set<string> } {
     const unquoted = q.replace(/^["'`]+|["'`]+$/g, '').trim();
     const needles = this.queryNeedles(q);
@@ -1485,7 +1483,7 @@ export class CodeIndexService {
       truncated = res.total > merged.length;
       for (const it of merged) matchedFiles.add(it.file);
     } else if (rawMode === 'text') {
-      const res = this.indexedTextSearch(h, g, q, fileFilter, true, lineCache);
+      const res = this.indexedTextSearch(h, g, q, fileFilter, lineCache);
       merged = res.items;
       truncated = res.truncated;
       for (const f of res.matchedFiles) matchedFiles.add(f);
@@ -1501,7 +1499,7 @@ export class CodeIndexService {
     } else {
       // auto：符号 + 文本 + 路径匹配，融合排序并按文件:行去重（符号优先）。
       const symRes = this.searchSymbols(g, q, fileFilter, 1000);
-      const textRes = this.indexedTextSearch(h, g, q, fileFilter, true, lineCache);
+      const textRes = this.indexedTextSearch(h, g, q, fileFilter, lineCache);
       truncated = symRes.total > symRes.items.length || textRes.truncated;
       const byLoc = new Map<string, CodeSearchItem>();
       for (const it of textRes.items) {
@@ -1962,7 +1960,6 @@ export class CodeIndexService {
     // 1. 文件头
     push(`## 代码上下文：${resolved}\n语言 ${file.language} · ${file.lines} 行 · ${file.bytes} 字节${file.summary ? ` · 摘要：${file.summary}` : ''}\n`, 120);
 
-    let focusSymbols: CodeSymbol[] = [];
     let focusLabel: CodeSymbol | null = null;
     if (opts.symbol) {
       const symName = String(opts.symbol).trim();
@@ -1980,7 +1977,6 @@ export class CodeIndexService {
       }
       matches = matches.sort((a, b) => Number(b.exported) - Number(a.exported) || a.line - b.line);
       focusLabel = matches[0];
-      focusSymbols = [focusLabel];
       const sym = focusLabel!;
       const parentPrefix = sym.parent ? `${sym.parent}.` : '';
       push(`### 聚焦符号：${parentPrefix}${sym.name}（${sym.kind}${sym.exported ? ' · 导出' : ''}）· L${sym.line}–L${sym.endLine}\n签名：\`${clipLine(sym.signature, 220)}\`\n`);
@@ -1990,11 +1986,10 @@ export class CodeIndexService {
       const sliceEnd = Math.min(end, start + maxSourceLines - 1);
       const srcLines: string[] = [];
       let srcChars = 0;
-      let cutByChars = false;
       let actualEnd = start - 1;
       for (let i = start; i <= sliceEnd; i++) {
         const numbered = `${String(i + 1).padStart(4)}| ${lines[i] ?? ''}`;
-        if (srcChars + numbered.length + 1 > 4300) { cutByChars = true; break; }
+        if (srcChars + numbered.length + 1 > 4300) break;
         srcLines.push(numbered);
         srcChars += numbered.length + 1;
         actualEnd = i;
@@ -2005,8 +2000,6 @@ export class CodeIndexService {
       if (!push(codeBlock)) {
         // 预算用尽也继续在末尾补提示（由最终截断处理）。
       }
-    } else {
-      focusSymbols = file.symbols;
     }
 
     // 2. 文件大纲（始终给出，聚焦时先于关系；若预算紧张会被截断）

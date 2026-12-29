@@ -17,6 +17,7 @@ import {
   type ReliabilityOverview,
   type ReliabilityTaskRow,
   type ReliabilityTotals,
+  type SessionRow,
   type TaskEvent,
   type TaskPlan,
   type TaskRun,
@@ -770,25 +771,26 @@ function summarizeSpans(
 
 // ---------------------------------------------------------------- Trace 主入口
 
-function buildTaskTraceWithContext(
-  store: WebStore,
-  taskId: string,
+/** 一个 Trace 所需的全部持久事实；批量聚合时由调用方一次查询后按 taskId 传入。 */
+type TraceData = {
+  plan: TaskPlan | null;
+  runs: TaskRun[];
+  events: TaskEvent[];
+  usage: StoredUsage[];
+  waits: RateLimitWaitRow[];
+  approvals: ApprovalRequest[];
+  receipts: DeliveryReceipt[];
+};
+
+function buildTaskTraceFromData(
+  row: SessionRow,
+  data: TraceData,
   opts: { now?: number; maxSpans?: number } = {}
 ): TaskTrace {
-  if (typeof taskId !== 'string' || !taskId.trim()) throw new NotFoundError('任务不存在');
-  const row = store.getSessionRow(taskId);
-  if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
-
+  const taskId = row.id;
   const now = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : Date.now();
   const maxSpans = normalizeMaxSpans(opts.maxSpans);
-
-  const plan = store.getTaskPlan(taskId);
-  const runs = store.listTaskRuns(taskId);
-  const events = store.listTaskEvents(taskId);
-  const usage = store.listUsageByTask(taskId);
-  const waits = store.listRateLimitWaitsForTask(taskId);
-  const approvals = store.listApprovals({ taskId, limit: APPROVAL_FETCH_LIMIT });
-  const receipts = store.listDeliveryReceiptsByTask(taskId, RECEIPT_FETCH_LIMIT);
+  const { plan, runs, events, usage, waits, approvals, receipts } = data;
   const latestReceipt = pickLatestReceipt(receipts);
 
   const ctx: TraceContext = {
@@ -960,6 +962,26 @@ function buildTaskTraceWithContext(
   };
 }
 
+function buildTaskTraceWithContext(
+  store: WebStore,
+  taskId: string,
+  opts: { now?: number; maxSpans?: number } = {}
+): TaskTrace {
+  if (typeof taskId !== 'string' || !taskId.trim()) throw new NotFoundError('任务不存在');
+  const row = store.getSessionRow(taskId);
+  if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
+  const data: TraceData = {
+    plan: store.getTaskPlan(taskId),
+    runs: store.listTaskRuns(taskId),
+    events: store.listTaskEvents(taskId),
+    usage: store.listUsageByTask(taskId),
+    waits: store.listRateLimitWaitsForTask(taskId),
+    approvals: store.listApprovals({ taskId, limit: APPROVAL_FETCH_LIMIT }),
+    receipts: store.listDeliveryReceiptsByTask(taskId, RECEIPT_FETCH_LIMIT),
+  };
+  return buildTaskTraceFromData(row, data, opts);
+}
+
 /** 构建单个任务的 Trace（只读推导，任务不存在或不是看板任务时抛 NotFoundError）。 */
 export function buildTaskTrace(
   store: WebStore,
@@ -1022,8 +1044,30 @@ export function buildReliabilityOverview(
   const tasks: ReliabilityTaskRow[] = [];
   const buckets = new Map<TraceFailureKind, number>();
 
+  // 窗口内任务的所有派生事实按批读取（每类一条 IN 查询），替代逐任务 7 次查询的 N+1。
+  const windowIds = windowRows.map((r) => r.id);
+  const plansById = new Map(store.listTaskPlans().map((p) => [p.taskId, p]));
+  const runsByTask = store.listTaskRunsForTasks(windowIds);
+  const eventsByTask = store.listTaskEventsForTasks(windowIds);
+  const usageByTask = store.listUsageByTasks(windowIds);
+  const waitsByTask = store.listRateLimitWaitsForTasks(windowIds);
+  const approvalsByTask = store.listApprovalsForTasks(windowIds, APPROVAL_FETCH_LIMIT);
+  const receiptsByTask = store.listDeliveryReceiptsByTasks(windowIds, RECEIPT_FETCH_LIMIT);
+
   for (const row of windowRows) {
-    const trace = buildTaskTrace(store, row.id, { now });
+    const trace = buildTaskTraceFromData(
+      row,
+      {
+        plan: plansById.get(row.id) ?? null,
+        runs: runsByTask.get(row.id) ?? [],
+        events: eventsByTask.get(row.id) ?? [],
+        usage: usageByTask.get(row.id) ?? [],
+        waits: waitsByTask.get(row.id) ?? [],
+        approvals: approvalsByTask.get(row.id) ?? [],
+        receipts: receiptsByTask.get(row.id) ?? [],
+      },
+      { now }
+    );
     const s = trace.stats;
     const receiptStatus = trace.receipt?.status ?? null;
     tasks.push({

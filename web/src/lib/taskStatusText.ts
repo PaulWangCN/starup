@@ -2,7 +2,7 @@
 import type { PauseKind, TaskPhase } from '../types';
 
 /** 前端先于共享类型认识「等你回复」暂停类型：本地放宽键集合，后端类型合并后自然收敛。 */
-export type UiPauseKind = PauseKind | 'awaiting_user';
+type UiPauseKind = PauseKind | 'awaiting_user';
 
 export const PAUSE_KIND_TEXT: Record<UiPauseKind, { label: string; hint: string }> = {
   manual: { label: '已按你的要求暂停', hint: '点击「继续」恢复总控与子代理执行。' },

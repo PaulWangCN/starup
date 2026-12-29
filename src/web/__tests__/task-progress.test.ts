@@ -1,6 +1,6 @@
 /**
  * 任务进度（TaskProgress）统一契约回归：
- * - computeTaskProgress 纯函数：旧 steps 优先 / workers 次之 / 无工作单元时 active→动画条、否则 0%；
+ * - computeTaskProgress 纯函数：workers 进度优先 / 无工作单元时 active→动画条、否则 0%；
  *   待验收与已交付 100%；已取消隐藏；暂停或等待用户不显示 indeterminate；百分比封顶 99。
  * - 真实 WebStore + WebRunner：listTaskSummaries 批量推导顶层 progress 与 workflow.progress（无计划的任务也有进度）。
  * - 真实 WebStore + WorkflowOrchestrator：getWorkflow 返回 progress。
@@ -12,7 +12,7 @@ import { WebStore } from '../store';
 import { WebRunner, type WorkflowHooks, type WorkflowTurnResult } from '../runner';
 import { WorkflowOrchestrator, type WorkflowRunnerLike } from '../orchestrator';
 import { computeTaskProgress, type TaskProgressInput } from '../taskProgress';
-import type { PlanStep, SessionRow, TaskPlan, WorkerStatus, WorkflowWorker } from '../types';
+import type { SessionRow, TaskPlan, WorkerStatus, WorkflowWorker } from '../types';
 
 function workers(...statuses: WorkerStatus[]): Array<{ status: WorkerStatus }> {
   return statuses.map((status) => ({ status }));
@@ -29,27 +29,6 @@ function input(over: Partial<TaskProgressInput> = {}): TaskProgressInput {
 }
 
 describe('computeTaskProgress：纯函数规则', () => {
-  test('旧计划步骤优先：developing 用 steps 的完成比与标签', () => {
-    const progress = computeTaskProgress(
-      input({
-        stepsTotal: 5,
-        stepsCompleted: 3,
-        // 有 steps 时忽略 workers
-        workers: workers('reported', 'running'),
-        planStatus: 'executing',
-      })
-    );
-    expect(progress).toEqual({
-      percent: 60,
-      visible: true,
-      indeterminate: false,
-      completed: 3,
-      total: 5,
-      source: 'steps',
-      label: '步骤 3/5 已完成',
-    });
-  });
-
   test('workers 进度：reported/merged 计完成，进行中 worker 不显示 indeterminate', () => {
     const running = computeTaskProgress(
       input({ workers: workers('reported', 'running'), planStatus: 'executing' })
@@ -144,21 +123,7 @@ describe('computeTaskProgress：纯函数规则', () => {
     }
   });
 
-  test('待验收 / 已交付：100%，优先 steps，其次 workers，最后 phase', () => {
-    expect(
-      computeTaskProgress(
-        input({ phase: 'awaiting_acceptance', stepsTotal: 2, stepsCompleted: 1, workers: workers('reported') })
-      )
-    ).toEqual({
-      percent: 100,
-      visible: true,
-      indeterminate: false,
-      completed: 1,
-      total: 2,
-      source: 'steps',
-      label: '步骤 1/2 已完成',
-    });
-
+  test('待验收 / 已交付：100%，优先 workers，其次 phase', () => {
     expect(
       computeTaskProgress(
         input({ phase: 'awaiting_acceptance', workers: workers('reported', 'merged', 'running') })
@@ -196,13 +161,11 @@ describe('computeTaskProgress：纯函数规则', () => {
     });
   });
 
-  test('已取消：隐藏进度条（即使有 steps / workers）', () => {
+  test('已取消：隐藏进度条（即使有 workers）', () => {
     expect(
       computeTaskProgress(
         input({
           phase: 'cancelled',
-          stepsTotal: 3,
-          stepsCompleted: 2,
           workers: workers('running', 'reported'),
           planStatus: 'executing',
           runsActive: true,
@@ -220,11 +183,6 @@ describe('computeTaskProgress：纯函数规则', () => {
   });
 
   test('进行中 total / percent 封顶 99（四舍五入取整）', () => {
-    // steps 全部完成但阶段仍是 developing：不能提前显示 100%
-    expect(
-      computeTaskProgress(input({ stepsTotal: 3, stepsCompleted: 3, planStatus: 'executing' }))
-    ).toMatchObject({ percent: 99, completed: 3, total: 3, source: 'steps', indeterminate: false, visible: true });
-
     // workers 全部 reported/merged 但任务尚未进入待验收
     expect(
       computeTaskProgress(input({ workers: workers('reported', 'merged'), planStatus: 'executing' }))
@@ -328,31 +286,6 @@ function addWorker(id: string, taskId: string, status: WorkerStatus): void {
   store.insertWorker(worker);
 }
 
-function addStep(id: string, taskId: string, seq: number, status: PlanStep['status']): void {
-  const at = Date.now();
-  store.insertPlanStep({
-    id,
-    taskId,
-    seq,
-    title: `步骤 ${seq}`,
-    description: '',
-    instruction: '实现',
-    agentId: 'builtin-assistant',
-    modelConfigId: null,
-    modelId: null,
-    dependsOn: [],
-    acceptance: [],
-    status,
-    attempts: 0,
-    output: null,
-    error: null,
-    sessionId: null,
-    startedAt: null,
-    finishedAt: null,
-    updatedAt: at,
-  });
-}
-
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(process.env.STARUP_TEST_TMP || os.tmpdir(), 'starup-task-progress-'));
   store = new WebStore(path.join(tmpDir, 'data'));
@@ -373,12 +306,7 @@ afterEach(() => {
 });
 
 describe('listTaskSummaries：批量推导顶层 progress', () => {
-  test('步骤 / 子代理 / 无计划 / 待验收 / 已交付 / 取消 / 暂停 的进度与 workflow.progress', async () => {
-    createTask('t-steps');
-    setPlan('t-steps', { status: 'executing' });
-    addStep('s-1', 't-steps', 1, 'completed');
-    addStep('s-2', 't-steps', 2, 'pending');
-
+  test('子代理 / 无计划 / 待验收 / 已交付 / 取消 / 暂停 的进度与 workflow.progress', async () => {
     createTask('t-workers');
     setPlan('t-workers', { status: 'executing' });
     addWorker('w-1', 't-workers', 'reported');
@@ -403,20 +331,6 @@ describe('listTaskSummaries：批量推导顶层 progress', () => {
 
     const summaries = await runner.listTaskSummaries();
     const byId = new Map(summaries.map((s) => [s.id, s]));
-
-    const steps = byId.get('t-steps')!;
-    expect(steps.progress).toEqual({
-      percent: 50,
-      visible: true,
-      indeterminate: false,
-      completed: 1,
-      total: 2,
-      source: 'steps',
-      label: '步骤 1/2 已完成',
-    });
-    expect(steps.workflow?.progress).toEqual(steps.progress);
-    expect(steps.workflow?.stepsTotal).toBe(2);
-    expect(steps.workflow?.stepsCompleted).toBe(1);
 
     const workerTask = byId.get('t-workers')!;
     expect(workerTask.progress).toEqual({

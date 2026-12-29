@@ -289,6 +289,19 @@ function parseJson<T>(raw: unknown, fallback: T): T {
 }
 
 /**
+ * 事件流的轻量摘要（不带 payload）。供只需要少量事件类型的派生聚合（如进化样本）使用，
+ * 避免把整张 task_events 表的全部列与 payload 都反序列化到 JS。
+ */
+export interface TaskEventBrief {
+  taskId: string;
+  type: TaskEvent['type'];
+  status: TaskEvent['status'];
+  detail: string;
+  title: string;
+  startedAt: number;
+}
+
+/**
  * Web 控制台独立存储：<dataDir>/web.db
  * 与旧的 .starup/starup.db（CLI 会话）物理隔离，不污染历史数据。
  */
@@ -393,6 +406,20 @@ export class WebStore {
     }
     this.stmtCache.set(sql, prepared);
     return prepared;
+  }
+
+  /** 批量读取的 IN 查询分片：把任意长度的 id 列表切成安全参数个数的块，避免单条 SQL 变量过多。 */
+  private idChunks(ids: string[], size = 400): string[][] {
+    const unique: string[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (typeof id !== 'string' || !id || seen.has(id)) continue;
+      seen.add(id);
+      unique.push(id);
+    }
+    const out: string[][] = [];
+    for (let i = 0; i < unique.length; i += size) out.push(unique.slice(i, i + size));
+    return out;
   }
 
   private migrate(): void {
@@ -2345,20 +2372,27 @@ export class WebStore {
   }
 
   listSessionRows(kind?: SessionKind, workspaceId?: string): SessionRow[] {
-    const clauses: string[] = [];
-    const params: any[] = [];
-    if (kind) {
-      clauses.push('kind = ?');
-      params.push(kind);
-    }
-    if (workspaceId) {
-      clauses.push('workspace_id = ?');
-      params.push(workspaceId);
-    }
-    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    // 会话列表按创建时间倒序（新创建的在前），不随回复/更新时间动态重排
-    const rows = this.stmt(`SELECT * FROM sessions ${where} ORDER BY created_at DESC, rowid DESC`).all(...params);
-    return rows.map((r) => this.sessionRawToRow(r));
+    // 列表派生结果按 db 写版本缓存：一次刷新周期里 /api/tasks、/api/sessions、/api/metrics 等
+    // 会各自扫一遍 sessions 并逐行映射（400 行 ≈ 10ms/次）。按写版本失效保证写入后立即可见。
+    const cacheKey = `sessionRows|${kind ?? ''}|${workspaceId ?? ''}`;
+    const cached = this.readThrough<SessionRow[]>(cacheKey, () => {
+      const clauses: string[] = [];
+      const params: any[] = [];
+      if (kind) {
+        clauses.push('kind = ?');
+        params.push(kind);
+      }
+      if (workspaceId) {
+        clauses.push('workspace_id = ?');
+        params.push(workspaceId);
+      }
+      const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+      // 会话列表按创建时间倒序（新创建的在前），不随回复/更新时间动态重排
+      const rows = this.stmt(`SELECT * FROM sessions ${where} ORDER BY created_at DESC, rowid DESC`).all(...params);
+      return rows.map((r) => this.sessionRawToRow(r));
+    });
+    // 返回浅拷贝：调用方可能原地补字段/排序，不能让同版本内的其他调用读到被改过的行。
+    return cached.map((row) => ({ ...row }));
   }
 
   updateSession(id: string, patch: Partial<SessionRow>): void {
@@ -2894,6 +2928,21 @@ export class WebStore {
     return rows.map((r) => this.taskRunRow(r));
   }
 
+  /** 一次查询读取多个任务的运行记录，按 task_id 分组（每组保持 started_at 升序）；用于可靠性/自我迭代聚合。 */
+  listTaskRunsForTasks(taskIds: string[]): Map<string, TaskRun[]> {
+    const out = new Map<string, TaskRun[]>();
+    for (const chunk of this.idChunks(taskIds)) {
+      const marks = chunk.map(() => '?').join(',');
+      const rows = this.stmt(`SELECT * FROM task_runs WHERE task_id IN (${marks}) ORDER BY task_id ASC, started_at ASC`).all(...chunk) as any[];
+      for (const row of rows) {
+        const list = out.get(row.task_id) ?? [];
+        list.push(this.taskRunRow(row));
+        out.set(row.task_id, list);
+      }
+    }
+    return out;
+  }
+
   getTaskRun(id: string): TaskRun | null {
     const row = this.stmt('SELECT * FROM task_runs WHERE id = ?').get(id);
     return row ? this.taskRunRow(row) : null;
@@ -2946,6 +2995,21 @@ export class WebStore {
   listTaskArtifacts(taskId: string): TaskArtifact[] {
     const rows = this.stmt('SELECT * FROM task_artifacts WHERE task_id = ? ORDER BY created_at ASC').all(taskId) as any[];
     return rows.map((r) => this.taskArtifactRow(r));
+  }
+
+  /** 批量读取多个任务的产物（每组 created_at 升序）。 */
+  listTaskArtifactsForTasks(taskIds: string[]): Map<string, TaskArtifact[]> {
+    const out = new Map<string, TaskArtifact[]>();
+    for (const chunk of this.idChunks(taskIds)) {
+      const marks = chunk.map(() => '?').join(',');
+      const rows = this.stmt(`SELECT * FROM task_artifacts WHERE task_id IN (${marks}) ORDER BY task_id ASC, created_at ASC`).all(...chunk) as any[];
+      for (const row of rows) {
+        const list = out.get(row.task_id) ?? [];
+        list.push(this.taskArtifactRow(row));
+        out.set(row.task_id, list);
+      }
+    }
+    return out;
   }
 
   /** 只取验证结论类产物的标题与内容（验收摘要、度量判定复用，避免拉全量产物）。 */
@@ -3205,6 +3269,65 @@ export class WebStore {
     return rows.map((r) => this.taskEventRow(r));
   }
 
+  /** 批量读取多个任务的事件流（每组 seq 升序），替代按任务循环查询的 N+1。 */
+  listTaskEventsForTasks(taskIds: string[]): Map<string, TaskEvent[]> {
+    const out = new Map<string, TaskEvent[]>();
+    for (const chunk of this.idChunks(taskIds)) {
+      const marks = chunk.map(() => '?').join(',');
+      const rows = this.stmt(`SELECT * FROM task_events WHERE task_id IN (${marks}) ORDER BY task_id ASC, seq ASC`).all(...chunk) as any[];
+      for (const row of rows) {
+        const list = out.get(row.task_id) ?? [];
+        list.push(this.taskEventRow(row));
+        out.set(row.task_id, list);
+      }
+    }
+    return out;
+  }
+
+  /** 仅取指定类型的事件摘要字段（不解析 payload），每组 seq 升序；供只要少量事件类型的派生读使用。 */
+  listTaskEventBriefsForTasks(taskIds: string[], types: string[]): Map<string, TaskEventBrief[]> {
+    const out = new Map<string, TaskEventBrief[]>();
+    if (taskIds.length === 0 || types.length === 0) return out;
+    for (const chunk of this.idChunks(taskIds)) {
+      const idMarks = chunk.map(() => '?').join(',');
+      const typeMarks = types.map(() => '?').join(',');
+      const rows = this.stmt(
+        `SELECT task_id, type, status, detail, title, started_at FROM task_events WHERE task_id IN (${idMarks}) AND type IN (${typeMarks}) ORDER BY task_id ASC, seq ASC`
+      ).all(...chunk, ...types) as any[];
+      for (const row of rows) {
+        const list = out.get(row.task_id) ?? [];
+        list.push({
+          taskId: row.task_id,
+          type: row.type as TaskEvent['type'],
+          status: (row.status ?? 'info') as TaskEvent['status'],
+          detail: row.detail ?? '',
+          title: row.title ?? '',
+          startedAt: Number(row.started_at),
+        });
+        out.set(row.task_id, list);
+      }
+    }
+    return out;
+  }
+
+  /** 每个任务最后一条事件的 started_at（一次 GROUP BY 聚合），供派生读计算完成时间，无需加载全部事件行。 */
+  getTaskEventLastAtForTasks(taskIds: string[]): Map<string, number> {
+    const out = new Map<string, number>();
+    if (taskIds.length === 0) return out;
+    for (const chunk of this.idChunks(taskIds)) {
+      const marks = chunk.map(() => '?').join(',');
+      const rows = this.stmt(
+        `SELECT task_id, MAX(started_at) AS last_at FROM task_events WHERE task_id IN (${marks}) GROUP BY task_id`
+      ).all(...chunk) as Array<{ task_id: string; last_at: number | null }>;
+      for (const row of rows) {
+        if (row.last_at !== null && row.last_at !== undefined && Number.isFinite(Number(row.last_at))) {
+          out.set(row.task_id, Number(row.last_at));
+        }
+      }
+    }
+    return out;
+  }
+
   listRecentTaskEvents(types: string[], limit = 30): Array<TaskEvent & { taskTitle: string }> {
     if (types.length === 0) return [];
     // 按 type 各取最近 limit 条再归并：命中 (type, started_at DESC) 索引，避免对全部事件做过滤排序。
@@ -3300,6 +3423,21 @@ export class WebStore {
     const rows = this.stmt('SELECT * FROM task_instructions WHERE task_id = ? ORDER BY created_at ASC, rowid ASC')
       .all(taskId) as any[];
     return rows.map((r) => this.instructionRow(r));
+  }
+
+  /** 批量读取多个任务的追加指令（每组 created_at, rowid 升序）。 */
+  listInstructionsForTasks(taskIds: string[]): Map<string, TaskInstruction[]> {
+    const out = new Map<string, TaskInstruction[]>();
+    for (const chunk of this.idChunks(taskIds)) {
+      const marks = chunk.map(() => '?').join(',');
+      const rows = this.stmt(`SELECT * FROM task_instructions WHERE task_id IN (${marks}) ORDER BY task_id ASC, created_at ASC, rowid ASC`).all(...chunk) as any[];
+      for (const row of rows) {
+        const list = out.get(row.task_id) ?? [];
+        list.push(this.instructionRow(row));
+        out.set(row.task_id, list);
+      }
+    }
+    return out;
   }
 
   pendingInstructions(taskId: string): TaskInstruction[] {
@@ -3398,6 +3536,26 @@ export class WebStore {
     const row = this.stmt("SELECT COUNT(*) AS c FROM approvals WHERE status = 'pending' AND task_id = ?")
       .get(taskId) as { c: number };
     return Number(row.c) || 0;
+  }
+
+  /** 批量按任务读取审批（每任务按 created_at DESC, rowid DESC 取前 limit 条），替代可靠性总览里的 N+1。 */
+  listApprovalsForTasks(taskIds: string[], limitPerTask = 200): Map<string, ApprovalRequest[]> {
+    const out = new Map<string, ApprovalRequest[]>();
+    const capped = Math.max(1, Math.min(500, Math.trunc(limitPerTask) || 200));
+    for (const chunk of this.idChunks(taskIds)) {
+      const marks = chunk.map(() => '?').join(',');
+      const rows = this.stmt(
+        `SELECT a.*, s.title AS session_title, t.title AS task_title FROM approvals a
+         LEFT JOIN sessions s ON s.id = a.session_id LEFT JOIN sessions t ON t.id = a.task_id
+         WHERE a.task_id IN (${marks}) ORDER BY a.task_id ASC, a.created_at DESC, a.rowid DESC`
+      ).all(...chunk) as any[];
+      for (const row of rows) {
+        const list = out.get(row.task_id) ?? [];
+        if (list.length < capped) list.push(this.approvalRow(row));
+        out.set(row.task_id, list);
+      }
+    }
+    return out;
   }
 
   /** 一次统计所有任务的待审批数量（任务列表、收件箱与计划状态判定共用）。 */
@@ -3595,6 +3753,21 @@ export class WebStore {
     return rows.map((r) => this.reviewCommentRow(r));
   }
 
+  /** 批量读取多个任务的批注（每组 created_at, rowid 降序）。 */
+  listReviewCommentsForTasks(taskIds: string[]): Map<string, TaskReviewComment[]> {
+    const out = new Map<string, TaskReviewComment[]>();
+    for (const chunk of this.idChunks(taskIds)) {
+      const marks = chunk.map(() => '?').join(',');
+      const rows = this.stmt(`SELECT * FROM task_review_comments WHERE task_id IN (${marks}) ORDER BY task_id ASC, created_at DESC, rowid DESC`).all(...chunk) as any[];
+      for (const row of rows) {
+        const list = out.get(row.task_id) ?? [];
+        list.push(this.reviewCommentRow(row));
+        out.set(row.task_id, list);
+      }
+    }
+    return out;
+  }
+
   /** 只允许删除尚未发送的批注，已发送的保留为历史。 */
   deleteReviewComment(taskId: string, id: string): boolean {
     const info = this.stmt("DELETE FROM task_review_comments WHERE id = ? AND task_id = ? AND status = 'open'")
@@ -3731,6 +3904,17 @@ export class WebStore {
       durationMs: Number(row.duration_ms) || 0,
       createdAt: Number(row.created_at) || 0,
     }));
+  }
+
+  /** 批量统计多个会话的压缩次数（每会话上限与 listCompactions(sessionId, 500) 对齐）。 */
+  countCompactionsBySessions(sessionIds: string[]): Map<string, number> {
+    const out = new Map<string, number>();
+    for (const chunk of this.idChunks(sessionIds)) {
+      const marks = chunk.map(() => '?').join(',');
+      const rows = this.stmt(`SELECT session_id, COUNT(*) AS c FROM compactions WHERE session_id IN (${marks}) GROUP BY session_id`).all(...chunk) as Array<{ session_id: string; c: number }>;
+      for (const row of rows) out.set(row.session_id, Math.min(500, Number(row.c) || 0));
+    }
+    return out;
   }
 
   // ------------------------------------------------------------------ 2.2 ACP 模型主动压缩（billion-context 兼容语义）
@@ -3998,6 +4182,21 @@ export class WebStore {
   listUsageByTask(taskId: string): StoredUsage[] {
     const rows = this.stmt('SELECT * FROM model_usage WHERE task_id = ? ORDER BY created_at ASC').all(taskId) as any[];
     return rows.map((r) => this.usageRow(r));
+  }
+
+  /** 批量读取多个任务的用量（每组 created_at 升序），用于自我迭代样本与可靠性聚合。 */
+  listUsageByTasks(taskIds: string[]): Map<string, StoredUsage[]> {
+    const out = new Map<string, StoredUsage[]>();
+    for (const chunk of this.idChunks(taskIds)) {
+      const marks = chunk.map(() => '?').join(',');
+      const rows = this.stmt(`SELECT * FROM model_usage WHERE task_id IN (${marks}) ORDER BY task_id ASC, created_at ASC`).all(...chunk) as any[];
+      for (const row of rows) {
+        const list = out.get(row.task_id) ?? [];
+        list.push(this.usageRow(row));
+        out.set(row.task_id, list);
+      }
+    }
+    return out;
   }
 
   /** 某会话的全部用量记录（按时间升序），用于会话级实时 token / 成本统计。 */
@@ -4428,6 +4627,24 @@ export class WebStore {
       'SELECT * FROM delivery_receipts WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?'
     ).all(taskId, capped) as any[];
     return rows.map((r) => this.deliveryReceiptRow(r));
+  }
+
+  /** 批量按任务读取回执（每任务按 created_at DESC, rowid DESC 取前 limit 条）。 */
+  listDeliveryReceiptsByTasks(taskIds: string[], limit = 50): Map<string, DeliveryReceipt[]> {
+    const out = new Map<string, DeliveryReceipt[]>();
+    const capped = Math.max(1, Math.min(200, Math.trunc(limit) || 50));
+    for (const chunk of this.idChunks(taskIds)) {
+      const marks = chunk.map(() => '?').join(',');
+      const rows = this.stmt(
+        `SELECT * FROM delivery_receipts WHERE task_id IN (${marks}) ORDER BY task_id ASC, created_at DESC, rowid DESC`
+      ).all(...chunk) as any[];
+      for (const row of rows) {
+        const list = out.get(row.task_id) ?? [];
+        if (list.length < capped) list.push(this.deliveryReceiptRow(row));
+        out.set(row.task_id, list);
+      }
+    }
+    return out;
   }
 
   deleteDeliveryReceipts(taskId: string): void {
@@ -4983,6 +5200,22 @@ export class WebStore {
   /** 任务的全部等待区间（含未收口的，end 用 now 兜底），用于扣除预算里的执行时长。 */
   listRateLimitWaitsForTask(taskId: string): RateLimitWaitRow[] {
     return this.stmt('SELECT * FROM rate_limit_waits WHERE task_id = ? ORDER BY started_at ASC').all(taskId) as RateLimitWaitRow[];
+  }
+
+  /** 批量读取多个任务的限流等待区间（每组 started_at 升序）。 */
+  listRateLimitWaitsForTasks(taskIds: string[]): Map<string, RateLimitWaitRow[]> {
+    const out = new Map<string, RateLimitWaitRow[]>();
+    for (const chunk of this.idChunks(taskIds)) {
+      const marks = chunk.map(() => '?').join(',');
+      const rows = this.stmt(`SELECT * FROM rate_limit_waits WHERE task_id IN (${marks}) ORDER BY task_id ASC, started_at ASC`).all(...chunk) as RateLimitWaitRow[];
+      for (const row of rows) {
+        if (!row.task_id) continue;
+        const list = out.get(row.task_id) ?? [];
+        list.push(row);
+        out.set(row.task_id, list);
+      }
+    }
+    return out;
   }
 
   // ------------------------------------------------------------------ 回归评测与升级回归门（v1）

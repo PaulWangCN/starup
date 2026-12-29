@@ -109,6 +109,21 @@ pre {
   background: var(--selection);
 }
 
+@keyframes page-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.page-head {
+  animation: page-rise 220ms var(--ease) both;
+}
+
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -190,15 +205,6 @@ select:focus-visible {
   }
 }
 
-@keyframes pulse-ring {
-  0% {
-    box-shadow: 0 0 0 0 var(--accent-border);
-  }
-  100% {
-    box-shadow: 0 0 0 7px transparent;
-  }
-}
-
 .link-btn {
   display: inline-flex;
   align-items: center;
@@ -261,14 +267,8 @@ select:focus-visible {
   flex-shrink: 0;
 }
 
-.skeleton-line.w-30 {
-  width: 30%;
-}
 .skeleton-line.w-40 {
   width: 40%;
-}
-.skeleton-line.w-50 {
-  width: 50%;
 }
 .skeleton-line.w-60 {
   width: 60%;

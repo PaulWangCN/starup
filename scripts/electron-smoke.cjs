@@ -72,6 +72,32 @@ const SCREENSHOTS = {
   capabilities: 'electron-capabilities.png',
 };
 
+/** 路由巡检（浅色）阶段额外留存的关键页面截图，不改动既有截图文件名。 */
+const ROUTE_LIGHT_SCREENSHOTS = {
+  board: 'electron-board-light.png',
+  tasks: 'electron-tasks-light.png',
+  inbox: 'electron-inbox-light.png',
+  schedules: 'electron-schedules-light.png',
+  models: 'electron-models-light.png',
+  settings: 'electron-settings-light.png',
+  memory: 'electron-memory-light.png',
+  usage: 'electron-usage-light.png',
+};
+
+/** 深色主题下额外留存的关键页面截图（首页深色已有 electron-home-dark.png）。 */
+const DARK_ROUTE_SCREENSHOTS = [
+  { name: 'board', hash: '#/board', title: '看板 · StarUp', file: 'electron-board-dark.png' },
+  { name: 'tasks', hash: '#/tasks', title: '任务 · StarUp', file: 'electron-tasks-dark.png' },
+  { name: 'inbox', hash: '#/inbox', title: '收件箱 · StarUp', file: 'electron-inbox-dark.png' },
+  { name: 'schedules', hash: '#/schedules', title: '定时任务 · StarUp', file: 'electron-schedules-dark.png' },
+  { name: 'models', hash: '#/models', title: '模型 · StarUp', file: 'electron-models-dark.png' },
+  { name: 'settings', hash: '#/settings', title: '设置 · StarUp', file: 'electron-settings-dark.png' },
+  { name: 'capabilities', hash: '#/capabilities', title: '能力 · StarUp', root: '.capabilities-page', file: 'electron-capabilities-dark.png' },
+  { name: 'evals', hash: '#/evals', title: '评测 · StarUp', root: '.evals-page', file: 'electron-evals-dark.png' },
+  { name: 'reliability', hash: '#/reliability', title: '可靠性 · StarUp', root: '.reliability-page', file: 'electron-reliability-dark.png' },
+  { name: 'iteration', hash: '#/iteration', title: '自迭代 · StarUp', file: 'electron-self-iteration-dark.png' },
+];
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function log(message) {
@@ -1364,6 +1390,11 @@ async function main() {
         capabilitiesSaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.capabilities));
         report.screenshots[SCREENSHOTS.capabilities] = capabilitiesSaved;
       }
+      const extraLightFile = ROUTE_LIGHT_SCREENSHOTS[spec.name];
+      if (extraLightFile && routeShot) {
+        savedShots[extraLightFile] = await saveShot(routeShot, path.join(shotDir, extraLightFile));
+        report.screenshots[extraLightFile] = savedShots[extraLightFile];
+      }
       const routeIssues = evaluateRouteFailures(spec.name, spec.required);
       const readyDiag = ready ? null : await evaluate(pageCdp, `(() => ({ title: document.title, url: location.href, hash: location.hash, loading: Boolean(document.querySelector('.page-loading')), text: ((document.querySelector('main.app-main') || document.body || {}).innerText || '').slice(0, 300) }))()`).catch((e) => ({ error: e.message }));
       const blank = !ready || !snap || snap.error || !snap.hasShell || snap.pageLoading || snap.mainTextLength === 0;
@@ -1397,6 +1428,48 @@ async function main() {
         if (!scan.accent.accentIsTeal) addFailure(report, 'ACCENT_NOT_TEAL_ROUTE', `路由 ${spec.name} 强调色不是松石青：${scan.accent.accent}`);
       }
       log(`路由 ${spec.name.padEnd(10)} ready=${ready} ${readyMs}ms ${entry.blank ? 'BLANK' : `text=${entry.mainTextLength}`} h1=[${entry.h1.join(' / ')}]`);
+    }
+
+    // ---------- 10b. 深色主题关键页面截图（验证深浅两套令牌在主要页面的实际呈现）
+    if (report.theme.toggledTheme === 'dark') {
+      const toggleTheme = `(() => { const b = document.querySelector('.theme-toggle'); if (!b) return false; b.click(); return true; })()`;
+      const clickedBackDark = await evaluate(pageCdp, toggleTheme);
+      if (!clickedBackDark) {
+        addWarning(report, 'DARK_SCREENSHOT_SKIPPED', '找不到主题切换按钮，跳过深色关键页面截图');
+      } else {
+        try {
+          await waitFor(pageCdp, () => document.documentElement.dataset.theme === 'dark', { timeoutMs: 5000, label: '深色截图切换主题' });
+          await sleep(250);
+          for (const spec of DARK_ROUTE_SCREENSHOTS) {
+            setRoute(spec.name);
+            try {
+              await evaluate(pageCdp, `(() => { if (location.hash === ${JSON.stringify(spec.hash)}) { window.dispatchEvent(new HashChangeEvent('hashchange')); } else { location.hash = ${JSON.stringify(spec.hash)}; } return true; })()`);
+              const rootExpr = spec.root ? `Boolean(document.querySelector(${JSON.stringify(spec.root)}))` : 'true';
+              const readyExpr = `(() => {
+                const shell = document.querySelector('.app-shell');
+                const loading = Boolean(document.querySelector('.page-loading'));
+                const main = document.querySelector('main.app-main');
+                const text = ((main && main.innerText) || '').trim();
+                return Boolean(shell) && !loading && document.title === ${JSON.stringify(spec.title)} && text.length > 0 && (${rootExpr});
+              })()`;
+              await waitFor(pageCdp, readyExpr, { timeoutMs: 15000, intervalMs: 100, label: `${spec.name} 深色路由就绪` });
+              await settle({ minMs: 200, quietMs: 400, maxMs: 3000 });
+              const snap = await evaluate(pageCdp, `(${pageSnapshotFn.toString()})()`);
+              const shot = await screenshot(snap.viewport);
+              savedShots[spec.file] = await saveShot(shot, path.join(shotDir, spec.file));
+              report.screenshots[spec.file] = savedShots[spec.file];
+              if (shot.bytes <= 12000) addFailure(report, 'DARK_SCREENSHOT_BLANK', `深色截图 ${spec.file} 仅 ${shot.bytes} B，疑似空白`);
+              log(`深色截图 ${spec.name.padEnd(12)} ${shot.bytes} B`);
+            } catch (err) {
+              addWarning(report, 'DARK_SCREENSHOT_FAILED', `深色截图 ${spec.name} 失败：${err.message}`);
+            }
+          }
+        } finally {
+          await evaluate(pageCdp, toggleTheme);
+          await waitFor(pageCdp, () => document.documentElement.dataset.theme === 'light', { timeoutMs: 5000, label: '深色截图后恢复浅色' }).catch((err) => addWarning(report, 'DARK_SCREENSHOT_RESTORE', err.message));
+          await sleep(150);
+        }
+      }
     }
 
     // self-iteration 截图断言

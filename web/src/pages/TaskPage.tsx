@@ -2226,7 +2226,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                           <div className="task-placeholder">二进制文件不显示文本差异。</div>
                         ) : fileDiff.diff ? (
                           <div className="task-diff" ref={diffRef} role="region" aria-label={`${fileDiff.path} 的差异与行内批注`}>
-                            {diffLines.map((row, i) => {
+                            {diffLines.map((row) => {
                               const toneClass =
                                 row.tone === 'add' ? 'is-add' : row.tone === 'del' ? 'is-del' : row.tone === 'meta' ? 'is-meta' : '';
                               if (row.side === null || row.lineNo === null || !diffFile) {

@@ -232,10 +232,10 @@ export function McpPage() {
       <div className="page-head">
         <div className="page-head-main">
           <div className="page-title-row">
-            <h1 className="page-title">
-              <Plug size={20} aria-hidden="true" />
-              MCP 服务
-            </h1>
+            <span className="page-title-icon" aria-hidden="true">
+              <Plug size={18} />
+            </span>
+            <h1 className="page-title">MCP 服务</h1>
             <Badge variant="neutral" mono>
               共 {list.length} 个 · 运行中 {runningCount}
             </Badge>

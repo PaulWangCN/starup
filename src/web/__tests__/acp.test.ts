@@ -4,7 +4,7 @@ import * as path from 'path';
 import { WebStore } from '../store';
 import type { SessionRow } from '../types';
 import { WebContextService } from '../context';
-import { AcpService, formatAcpTokens, parseAcpCompressContent, parseAcpBlockId, parseAcpRef } from '../acp';
+import { AcpService, formatAcpTokens, parseAcpCompressContent, parseAcpBlockId } from '../acp';
 import { builtinToolDefs } from '../tools';
 import { AUTO_TOOLS, DEFAULT_AUTONOMY_POLICY, assessToolCall } from '../policy';
 import type { WebChatMessage } from '../context';
@@ -92,9 +92,6 @@ describe('ACP 主动上下文压缩', () => {
   }
 
   test('解析器：引用/块 id 与多区间 compress content', () => {
-    expect(parseAcpRef('m00012')).toBe(12);
-    expect(parseAcpRef('12')).toBe(12);
-    expect(parseAcpRef('m0')).toBeNull();
     expect(parseAcpBlockId('b3')).toBe(3);
     expect(parseAcpBlockId('x')).toBeNull();
     const parsed = parseAcpCompressContent('m00001–m00004 前期讨论\n用户目标与决定。\n\nm00006-m00008 工具结果\n测试通过。');

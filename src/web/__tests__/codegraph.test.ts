@@ -687,7 +687,7 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     const consult = await (runner as any).buildToolset(row(), agent, undefined, '', false);
     const consultNames = consult.defs.map((d: any) => d.function.name);
     const readTools = ['code_search', 'code_references', 'code_context', 'code_impact', 'read', 'glob', 'grep'];
-    const writeTools = ['write', 'edit', 'bash', 'submit_plan'];
+    const writeTools = ['write', 'edit', 'bash', 'dispatch_worker'];
     expect(consultNames).toEqual(expect.arrayContaining(readTools));
     expect(consultNames).not.toEqual(expect.arrayContaining(writeTools));
   });

@@ -289,7 +289,7 @@ export function EvoEvaluation({
           </div>
           {onRollback && (
             <button type="button" className="evo-btn evo-btn-danger" disabled={rollbackBusy} onClick={onRollback}>
-              <RotateCcw size={13} strokeWidth={1.7} aria-hidden /> {rollbackBusy ? '回滚中…' : '一键回滚'}
+              <RotateCcw size={13} strokeWidth={1.7} aria-hidden /> {rollbackBusy ? '回滚中…' : rollbackLabel}
             </button>
           )}
         </div>

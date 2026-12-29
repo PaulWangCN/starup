@@ -13,6 +13,7 @@ import type { ReactNode } from 'react';
 import { cx } from '../../lib/cx';
 import { useUpdate } from './UpdateProvider';
 import { clampPercent } from './updateFormat';
+import '../../styles/update-pill.css';
 
 /** 只有这些阶段（且存在 latestVersion）才在侧栏出现更新入口。 */
 const VISIBLE_PHASES: ReadonlySet<StarUpUpdatePhase> = new Set([

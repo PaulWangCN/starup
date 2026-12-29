@@ -409,10 +409,10 @@ export function SettingsPage() {
       <div className="page-head">
         <div className="page-head-main">
           <div className="page-title-row">
-            <h1 className="page-title">
-              <Settings size={20} aria-hidden="true" />
-              设置
-            </h1>
+            <span className="page-title-icon" aria-hidden="true">
+              <Settings size={18} />
+            </span>
+            <h1 className="page-title">设置</h1>
           </div>
           <p className="page-desc">模型、外观、自主权与工作区等设置。修改即时生效并持久化到本机数据目录；MCP、Hooks 等可选能力在侧栏「能力」中按需进入。</p>
         </div>

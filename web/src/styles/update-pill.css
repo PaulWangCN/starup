@@ -1,0 +1,364 @@
+/* ==========================================================================
+   StarUp · 桌面端更新体验
+   - UpdatePill  侧栏非侵入更新入口（.update-pill）
+   - UpdateCenter 更新中心弹窗（.update-overlay / .update-dialog ...）
+   仅使用语义 token 与 color-mix 自动适配深色 / 浅色主题。
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   1. 侧栏入口 UpdatePill
+   -------------------------------------------------------------------------- */
+
+.update-pill {
+  --pill-tone: var(--accent);
+  --pill-tone-2: var(--purple);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 8px 9px 9px;
+  border: 1px solid color-mix(in srgb, var(--pill-tone) 22%, var(--border));
+  border-radius: 13px;
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--pill-tone) 9%, var(--bg-elev)) 0%,
+      color-mix(in srgb, var(--bg-panel) 92%, var(--pill-tone-2)) 100%
+    );
+  color: var(--text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  isolation: isolate;
+  -webkit-appearance: none;
+  appearance: none;
+  box-shadow:
+    0 1px 0 color-mix(in srgb, #fff 5%, transparent) inset,
+    0 6px 16px -12px rgba(0, 0, 0, 0.5);
+  transition:
+    border-color var(--t-fast) ease,
+    transform var(--t-fast) ease,
+    box-shadow var(--t) ease,
+    filter var(--t-fast) ease;
+  animation: update-pill-in 380ms var(--ease-out) both;
+}
+
+.update-pill:hover {
+  border-color: color-mix(in srgb, var(--pill-tone) 46%, var(--border));
+  transform: translateY(-1px);
+  box-shadow:
+    0 1px 0 color-mix(in srgb, #fff 7%, transparent) inset,
+    0 10px 22px -14px color-mix(in srgb, var(--pill-tone) 65%, transparent);
+}
+
+.update-pill:active {
+  transform: translateY(0) scale(0.99);
+}
+
+.update-pill:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--bg-sidebar, var(--bg)),
+    0 0 0 3.5px color-mix(in srgb, var(--accent) 72%, transparent);
+}
+
+.update-pill.is-paused,
+.update-pill.is-error {
+  --pill-tone: var(--warn);
+  --pill-tone-2: color-mix(in srgb, var(--warn) 55%, var(--purple));
+}
+
+.update-pill.is-available {
+  --pill-tone: var(--accent);
+  --pill-tone-2: var(--purple);
+}
+
+.update-pill-medallion {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  color: color-mix(in srgb, var(--pill-tone) 82%, var(--text));
+  background: color-mix(in srgb, var(--pill-tone) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pill-tone) 20%, transparent);
+  transition:
+    background var(--t-fast) ease,
+    color var(--t-fast) ease;
+}
+
+.update-pill.is-downloading .update-pill-medallion {
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 30%, transparent);
+  animation: update-pill-breathe 2.4s ease-in-out infinite;
+}
+
+.update-pill-body {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.update-pill-title {
+  font-size: 12.5px;
+  font-weight: 640;
+  line-height: 1.32;
+  letter-spacing: 0.005em;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.update-pill-sub {
+  font-size: 10.5px;
+  font-weight: 450;
+  line-height: 1.4;
+  letter-spacing: 0.005em;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-pill-side {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+}
+
+.update-pill-arrow {
+  color: var(--text-3);
+  transition:
+    transform var(--t-fast) ease,
+    color var(--t-fast) ease;
+}
+
+.update-pill:hover .update-pill-arrow {
+  color: var(--text-2);
+  transform: translateX(2px);
+}
+
+.update-pill-pct {
+  padding-right: 1px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: color-mix(in srgb, var(--accent) 78%, var(--text));
+  font-variant-numeric: tabular-nums;
+}
+
+.update-pill-spinner {
+  color: color-mix(in srgb, var(--accent) 70%, var(--text-3));
+}
+
+.update-pill-play {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: color-mix(in srgb, var(--pill-tone) 84%, var(--text));
+  background: color-mix(in srgb, var(--pill-tone) 14%, transparent);
+  transition:
+    background var(--t-fast) ease,
+    transform var(--t-fast) ease;
+}
+
+.update-pill-play svg {
+  margin-left: 1px;
+}
+
+.update-pill:hover .update-pill-play {
+  background: color-mix(in srgb, var(--pill-tone) 24%, transparent);
+  transform: scale(1.06);
+}
+
+/* 进行中：极细进度条（装饰性，百分比已通过 aria-label 播报） */
+.update-pill-bar {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 4px;
+  z-index: 1;
+  height: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.update-pill-bar-fill {
+  position: relative;
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  overflow: hidden;
+  transition: width 520ms var(--ease-out);
+}
+
+.update-pill-bar-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 15%, rgba(255, 255, 255, 0.62) 50%, transparent 85%);
+  transform: translateX(-120%) skewX(-16deg);
+  animation: update-bar-sheen 1.9s linear infinite;
+}
+
+.update-pill.is-verifying .update-pill-bar-fill,
+.update-pill.is-installing .update-pill-bar-fill {
+  width: 36%;
+  animation: update-indeterminate 1.5s var(--ease) infinite;
+}
+
+.update-pill.is-verifying .update-pill-bar-fill::after,
+.update-pill.is-installing .update-pill-bar-fill::after {
+  animation: none;
+}
+
+/* ready：蓝紫渐提高亮，成为侧栏 foot 的视觉锚点 */
+.update-pill.is-ready {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+  background:
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--accent) 88%, #111114) 0%,
+      color-mix(in srgb, var(--purple) 70%, #1b1b1f) 100%
+    );
+  color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 12px 26px -14px color-mix(in srgb, var(--accent) 88%, transparent),
+    0 2px 6px -2px rgba(0, 0, 0, 0.3);
+}
+
+.update-pill.is-ready:hover {
+  border-color: rgba(255, 255, 255, 0.34);
+  filter: brightness(1.06) saturate(1.04);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    0 16px 30px -14px color-mix(in srgb, var(--accent) 92%, transparent),
+    0 2px 6px -2px rgba(0, 0, 0, 0.3);
+}
+
+.update-pill.is-ready:focus-visible {
+  box-shadow:
+    0 0 0 2px var(--bg-sidebar, var(--bg)),
+    0 0 0 3.5px color-mix(in srgb, var(--accent) 78%, transparent),
+    0 12px 26px -14px color-mix(in srgb, var(--accent) 88%, transparent);
+}
+
+.update-pill.is-ready::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  width: 46%;
+  background: linear-gradient(100deg, transparent 0%, rgba(255, 255, 255, 0.2) 50%, transparent 100%);
+  transform: translateX(-140%) skewX(-18deg);
+  animation: update-pill-sheen 5.6s ease-in-out 1.1s infinite;
+  pointer-events: none;
+}
+
+.update-pill.is-ready .update-pill-medallion {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.26);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.update-pill.is-ready .update-pill-title {
+  color: #fff;
+  font-weight: 660;
+}
+
+.update-pill.is-ready .update-pill-sub {
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.update-pill.is-ready .update-pill-arrow {
+  color: #fff;
+}
+
+.update-pill.is-ready:hover .update-pill-arrow {
+  color: #fff;
+  transform: translateX(3px);
+}
+
+.update-pill.is-downloading .update-pill-title,
+.update-pill.is-available .update-pill-title {
+  color: var(--text);
+}
+
+.update-pill.is-error .update-pill-medallion {
+  color: color-mix(in srgb, var(--warn) 82%, var(--text));
+}
+
+.update-pill.is-installing .update-pill-medallion,
+.update-pill.is-installing .update-pill-spinner {
+  color: color-mix(in srgb, var(--accent) 72%, var(--text-3));
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+
+[data-theme='light'] .update-pill {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
+    0 6px 16px -12px rgba(15, 23, 42, 0.22);
+}
+
+[data-theme='light'] .update-pill:hover {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 10px 22px -14px color-mix(in srgb, var(--pill-tone) 55%, transparent);
+}
+
+[data-theme='light'] .update-pill.is-ready {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    0 12px 24px -14px color-mix(in srgb, var(--accent) 76%, transparent),
+    0 2px 6px -2px rgba(15, 23, 42, 0.16);
+}
+
+/* 侧栏折叠为图标栏时（窗口极窄）仅保留图标 */
+@media (max-width: 900px) {
+  .update-pill {
+    justify-content: center;
+    padding: 8px 0 9px;
+    gap: 0;
+  }
+
+  .update-pill-body,
+  .update-pill-side {
+    display: none;
+  }
+
+  .update-pill.is-ready::after {
+    display: none;
+  }
+
+  .update-pill:not(.is-downloading):not(.is-verifying) .update-pill-bar {
+    display: none;
+  }
+}

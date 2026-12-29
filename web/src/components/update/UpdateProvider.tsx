@@ -1,5 +1,7 @@
 import {
   createContext,
+  lazy,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -19,7 +21,7 @@ import {
   startDesktopUpdateDownload,
 } from '../../lib/desktop';
 import { useToast } from '../ToastProvider';
-import { UpdateCenter } from './UpdateCenter';
+const UpdateCenter = lazy(() => import('./UpdateCenter').then((m) => ({ default: m.UpdateCenter })));
 
 /**
  * 桌面更新中心对外暴露的上下文能力。
@@ -252,7 +254,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
   return (
     <UpdateContext.Provider value={value}>
       {children}
-      {panelOpen && state ? <UpdateCenter /> : null}
+      <Suspense fallback={null}>{panelOpen && state ? <UpdateCenter /> : null}</Suspense>
     </UpdateContext.Provider>
   );
 }

@@ -8,7 +8,6 @@ import {
   TaskEvent,
   TaskEventPhase,
   TaskEventType,
-  TaskPlan,
 } from './types';
 
 export interface TaskEventInput {

@@ -121,12 +121,16 @@
   font-weight: 450;
   letter-spacing: -0.003em;
   text-align: left;
-  transition: background var(--t-fast) ease, color var(--t-fast) ease;
+  transition: background var(--t-fast) ease, color var(--t-fast) ease, transform var(--t-fast) ease;
 }
 
 .nav-item:hover {
   background: var(--bg-hover);
   color: var(--text);
+}
+
+.nav-item:active {
+  transform: scale(0.985);
 }
 
 .nav-item.is-active {
@@ -151,7 +155,7 @@
 }
 
 .nav-item.is-active .nav-icon {
-  color: var(--text-strong);
+  color: var(--accent);
 }
 
 .nav-label {
@@ -163,7 +167,27 @@
 }
 
 .nav-active-bar {
-  display: none;
+  position: absolute;
+  left: -10px;
+  top: 50%;
+  width: 3px;
+  height: 18px;
+  margin-top: -9px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+  animation: nav-bar-in 180ms var(--ease) both;
+  transform-origin: left center;
+}
+
+@keyframes nav-bar-in {
+  from {
+    opacity: 0;
+    transform: scaleY(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
 }
 
 .app-sidebar-foot {

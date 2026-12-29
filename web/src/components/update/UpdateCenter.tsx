@@ -33,6 +33,7 @@ import { cx } from '../../lib/cx';
 import { Button } from '../ui/Button';
 import { useDialogBehavior } from '../ui/dialog';
 import { useUpdate } from './UpdateProvider';
+import '../../styles/update.css';
 import {
   clampPercent,
   formatBytes,

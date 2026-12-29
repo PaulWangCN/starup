@@ -359,10 +359,10 @@ export function HooksPage() {
       <div className="page-head">
         <div className="page-head-main">
           <div className="page-title-row">
-            <h1 className="page-title">
-              <Webhook size={20} aria-hidden="true" />
-              生命周期 Hooks
-            </h1>
+            <span className="page-title-icon" aria-hidden="true">
+              <Webhook size={18} />
+            </span>
+            <h1 className="page-title">生命周期 Hooks</h1>
             {view && (
               <Badge variant={STATE_META[state].variant} dot>
                 {STATE_META[state].label}

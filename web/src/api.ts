@@ -130,7 +130,7 @@ export interface RequestOptions {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
-async function request<T>(method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
+async function rawRequest<T>(method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const controller = new AbortController();
   let timedOut = false;
@@ -183,6 +183,32 @@ async function request<T>(method: string, path: string, body?: unknown, options:
     throw new ApiError(message, res.status);
   }
   return data as T;
+}
+
+// 同一 GET 并发共享一个请求：外壳与页面同时拉取收件箱/设置时只发一次；
+// 写请求前后推进 epoch，避免复用变更前发出的旧响应。带调用方 signal 的请求不合并。
+const inflightGets = new Map<string, Promise<unknown>>();
+let getEpoch = 0;
+
+function request<T>(method: string, path: string, body?: unknown, options: RequestOptions = {}): Promise<T> {
+  if (method !== 'GET') {
+    getEpoch++;
+    const task = rawRequest<T>(method, path, body, options);
+    void task.finally(() => {
+      getEpoch++;
+    }).catch(() => undefined);
+    return task;
+  }
+  if (options.signal) return rawRequest<T>(method, path, body, options);
+  const key = `${getEpoch}:${path}`;
+  const cached = inflightGets.get(key);
+  if (cached) return cached as Promise<T>;
+  const task = rawRequest<T>(method, path, body, options);
+  inflightGets.set(key, task);
+  void task.finally(() => {
+    if (inflightGets.get(key) === task) inflightGets.delete(key);
+  }).catch(() => undefined);
+  return task;
 }
 
 const enc = encodeURIComponent;

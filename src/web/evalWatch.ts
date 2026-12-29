@@ -23,7 +23,6 @@ import type {
   EvalRunSummary,
   EvalSchedule,
   EvalScheduleCreateInput,
-  EvalScheduleList,
   EvalScheduleTriggerType,
   EvalScheduleUpdateInput,
 } from './types';

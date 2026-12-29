@@ -26,133 +26,6 @@
 
 /* ------------------------------------------------------------ Hero */
 
-.sched-hero {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  padding: 24px 26px 24px;
-  border-radius: 18px;
-  border: 1px solid var(--border);
-  background: var(--bg-panel);
-  box-shadow: none;
-}
-
-.sched-hero::before { display: none; }
-
-.sched-hero::after { display: none; }
-
-.sched-hero-decor {
-  position: absolute;
-  top: -132px;
-  right: -72px;
-  width: 392px;
-  height: 392px;
-  z-index: -1;
-  pointer-events: none;
-  opacity: 0.9;
-}
-
-.sched-orbit {
-  position: absolute;
-  border-radius: 50%;
-  border: 1px solid var(--accent-border);
-}
-
-.sched-orbit-1 {
-  inset: 0;
-  border-style: dashed;
-  opacity: 0.5;
-  animation: sched-spin 70s linear infinite;
-}
-
-.sched-orbit-2 {
-  inset: 52px;
-  opacity: 0.42;
-}
-
-.sched-orbit-3 {
-  inset: 108px;
-  border-color: var(--purple-border);
-  opacity: 0.5;
-}
-
-.sched-orbit-dot {
-  position: absolute;
-  border-radius: 50%;
-}
-
-.sched-orbit-dot-1 {
-  top: 198px;
-  left: -3px;
-  width: 8px;
-  height: 8px;
-  background: var(--accent);
-}
-
-.sched-orbit-dot-2 {
-  top: 74px;
-  right: 44px;
-  width: 6px;
-  height: 6px;
-  background: var(--purple);
-}
-
-.sched-hero-main {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px 32px;
-  flex-wrap: wrap;
-}
-
-.sched-hero-copy {
-  flex: 1 1 420px;
-  min-width: 0;
-  max-width: 760px;
-}
-
-.sched-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px 4px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  line-height: 1.5;
-}
-
-.sched-title {
-  margin: 11px 0 6px;
-  font-size: 28px;
-  font-weight: 750;
-  letter-spacing: -0.02em;
-  line-height: 1.2;
-  color: var(--text);
-}
-
-.sched-desc {
-  margin: 0;
-  max-width: 640px;
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--text-2);
-}
-
-.sched-hero-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 16px;
-}
-
 /* ------------------------------------------------------------ 概览统计 */
 
 .sched-stats {
@@ -2117,9 +1990,6 @@
 /* ------------------------------------------------------------ 响应式 */
 
 @media (max-width: 1240px) {
-  .sched-hero-decor {
-    opacity: 0.55;
-  }
 
   .sched-stats {
     flex-basis: 372px;
@@ -2149,18 +2019,6 @@
     padding: 18px 18px 48px;
   }
 
-  .sched-hero {
-    padding: 20px 20px 20px;
-  }
-
-  .sched-hero-decor {
-    display: none;
-  }
-
-  .sched-title {
-    font-size: 25px;
-  }
-
   .sched-stats {
     flex-basis: 100%;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -2176,24 +2034,6 @@
 @media (max-width: 640px) {
   .sched-page {
     padding: 14px 12px 40px;
-  }
-
-  .sched-hero {
-    padding: 17px 15px 16px;
-    border-radius: 15px;
-  }
-
-  .sched-title {
-    font-size: 23px;
-  }
-
-  .sched-desc {
-    font-size: 12.5px;
-  }
-
-  .sched-hero-actions {
-    gap: 6px;
-    margin-top: 13px;
   }
 
   .sched-layout {
@@ -2290,7 +2130,6 @@
 /* ------------------------------------------------------------ 减少动态效果 */
 
 @media (prefers-reduced-motion: reduce) {
-  .sched-orbit-1,
   .sched-empty-ring-1,
   .sched-pulse,
   .sched-status.is-active .badge-dot,
@@ -2320,6 +2159,3 @@
 }
 
 /* Alma 收敛：隐藏装饰性轨道环，只留内容本身 */
-.sched-orbit {
-  display: none;
-}

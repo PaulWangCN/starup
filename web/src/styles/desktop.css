@@ -1218,21 +1218,6 @@
   }
 }
 
-@keyframes ob-orbit {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes ob-shimmer {
-  0% {
-    background-position: 100% 0;
-  }
-  100% {
-    background-position: 0 0;
-  }
-}
-
 /* ---------- 原生目录选择器过渡提示（FsPicker 桌面模式） ---------- */
 .desktop-native-layer {
   position: fixed;

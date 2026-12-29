@@ -1,7 +1,7 @@
 import { Store } from './store';
 import { buildPhaseInfoFromBatch, loadTaskBatchContext } from './taskPhase';
 import { reviewPassed, TaskEventLog } from './taskEvents';
-import { ProductMetrics, SessionRow } from './types';
+import { ProductMetrics } from './types';
 
 function median(values: number[]): number | null {
   if (values.length === 0) return null;
@@ -34,7 +34,6 @@ export function computeProductMetrics(store: Store, now = Date.now()): ProductMe
     if (list) list.push(art);
     else reviewArtifacts.set(art.taskId, [art]);
   }
-  const byId = new Map<string, SessionRow>(tasks.map((t) => [t.id, t]));
   const boardById = batch.boards;
 
   let awaitingAcceptance = 0;

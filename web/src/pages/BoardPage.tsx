@@ -418,15 +418,17 @@ export function BoardPage() {
 
   return (
     <div className="ov-page">
-      <header className="ov-head">
-        <div>
-          <div className="ov-eyebrow">
-            <SquareKanban size={13} /> 任务总览
+      <header className="page-head">
+        <div className="page-head-main">
+          <div className="page-title-row">
+            <span className="page-title-icon" aria-hidden="true">
+              <SquareKanban size={18} />
+            </span>
+            <h1 className="page-title">任务</h1>
           </div>
-          <h1>任务</h1>
-          <p>每个任务只回答三件事：现在到哪一步、进展如何、是否在等你。</p>
+          <p className="page-desc">每个任务只回答三件事：现在到哪一步、进展如何、是否在等你。</p>
         </div>
-        <div className="ov-head-actions">
+        <div className="page-head-actions">
           {inbox && inboxTotal > 0 && (
             <button type="button" className="ov-inbox-cta" onClick={() => navigate('/inbox')}>
               <InboxIcon size={15} />

@@ -19,9 +19,6 @@ export const AGENT_DOCS_BUDGET_CHARS = 12_000;
 export const AGENT_DOCS_MAX_FILE_CHARS = 6_000;
 export const AGENT_DOCS_FILENAME = 'AGENTS.md';
 export const AGENT_DOCS_FALLBACK_FILENAME = 'CLAUDE.md';
-/** 永不读取的本地覆盖文件（保留常量以便测试断言与文档化）。 */
-export const AGENT_DOCS_LOCAL_FILENAME = 'AGENTS.local.md';
-
 /** 单个文档文件读取上限：避免把超大生成文件读进内存；超出视为不存在。 */
 const AGENT_DOCS_MAX_BYTES = 1_000_000;
 const DOC_CACHE_LIMIT = 256;

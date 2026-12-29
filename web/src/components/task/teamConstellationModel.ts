@@ -1,9 +1,9 @@
 import type { TaskEvent, WorkflowWorker } from '../../types';
 
-export type InteractionKind = 'dispatch' | 'message' | 'report' | 'merge' | 'failure' | 'stop';
-export type InteractionDirection = 'to_worker' | 'to_controller';
+type InteractionKind = 'dispatch' | 'message' | 'report' | 'merge' | 'failure' | 'stop';
+type InteractionDirection = 'to_worker' | 'to_controller';
 
-export interface Point {
+interface Point {
   x: number;
   y: number;
 }
@@ -25,7 +25,7 @@ export interface InteractionSignal {
   at: number;
 }
 
-export interface ConstellationLayout {
+interface ConstellationLayout {
   width: number;
   height: number;
   narrow: boolean;
@@ -37,12 +37,12 @@ export interface ConstellationLayout {
   orbit: { cx: number; cy: number; rx: number; ry: number } | null;
 }
 
-export interface StatusMeta {
+interface StatusMeta {
   label: string;
   tone: 'running' | 'queued' | 'idle' | 'reported' | 'merged' | 'stopped' | 'failed';
 }
 
-export const WIDE_MIN = 680;
+const WIDE_MIN = 680;
 export const BEAM_LIFETIME_MS = 1780;
 export const RECENT_REPLAY_MS = 8000;
 
@@ -88,7 +88,7 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-export interface StarSpec {
+interface StarSpec {
   x: number;
   y: number;
   size: number;

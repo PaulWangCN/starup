@@ -10,7 +10,7 @@
  * 所有变更都写入 evolution_events，形成可追溯的成长轨迹。
  */
 import { randomUUID } from 'crypto';
-import type { StoredUsage, WebStore } from './store';
+import type { StoredUsage, TaskEventBrief, WebStore } from './store';
 import { BadRequestError, NotFoundError } from './types';
 import { stripReviewGradesBlock } from './reviewCriteria';
 import type {
@@ -43,7 +43,11 @@ import type {
   EvolutionVersionRow,
   EvolutionWhitelistSettingInfo,
   SessionRow,
+  TaskArtifact,
+  TaskEvent,
+  TaskInstruction,
   TaskPlan,
+  TaskReviewComment,
   TaskRun,
 } from './types';
 
@@ -384,6 +388,8 @@ function setEvolutionSettingDirect(store: WebStore, key: EvolutionSettingKey, va
 // ---------------------------------------------------------------------------
 
 const FAILURE_PAUSE_KINDS = new Set(['plan_failed', 'step_failed', 'review_failed', 'review_error', 'runtime_error', 'budget']);
+/** 样本构建实际消费的事件类型；其余事件只用于计算最后事件时间（SQL GROUP BY 聚合）。 */
+const EVOLUTION_SAMPLE_EVENT_TYPES = ['rework_requested', 'accepted', 'review_submitted'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface EvolutionTaskSample {
@@ -418,14 +424,31 @@ function finite(value: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function buildTaskSample(store: WebStore, row: SessionRow): EvolutionTaskSample {
-  const events = store.listTaskEvents(row.id);
-  const plan: TaskPlan | null = store.getTaskPlan(row.id) ?? null;
-  const runs: TaskRun[] = store.listTaskRuns(row.id);
-  const instructions = store.listInstructions(row.id).filter((i) => i.status !== 'dismissed');
-  const comments = store.listReviewComments(row.id);
-  const artifacts = store.listTaskArtifacts(row.id);
-  const usage: StoredUsage[] = store.listUsageByTask(row.id);
+type EvolutionTaskFacts = {
+  /**
+   * 只承载样本真正用到的事件子集：rework_requested / accepted / review_submitted（见 EVOLUTION_SAMPLE_EVENT_TYPES）。
+   * 其余事件只参与 lastEventAt，由 facts.lastEventAt 直接给出，不再加载整表的全部事件行。
+   */
+  events: Array<TaskEvent | TaskEventBrief>;
+  /** 该任务全部事件的最后 started_at（无事件为 0）；缺省时由 events 推得（仅非批量路径）。 */
+  lastEventAt?: number;
+  plan: TaskPlan | null;
+  runs: TaskRun[];
+  instructions: TaskInstruction[];
+  comments: TaskReviewComment[];
+  artifacts: TaskArtifact[];
+  usage: StoredUsage[];
+  compactions: Map<string, number>;
+};
+
+function buildTaskSample(store: WebStore, row: SessionRow, facts?: EvolutionTaskFacts): EvolutionTaskSample {
+  const events = facts ? facts.events : store.listTaskEvents(row.id);
+  const plan: TaskPlan | null = facts ? facts.plan : store.getTaskPlan(row.id) ?? null;
+  const runs: TaskRun[] = facts ? facts.runs : store.listTaskRuns(row.id);
+  const instructions = (facts ? facts.instructions : store.listInstructions(row.id)).filter((i) => i.status !== 'dismissed');
+  const comments = facts ? facts.comments : store.listReviewComments(row.id);
+  const artifacts = facts ? facts.artifacts : store.listTaskArtifacts(row.id);
+  const usage: StoredUsage[] = facts ? facts.usage : store.listUsageByTask(row.id);
 
   const reworkEvents = events.filter((e) => e.type === 'rework_requested');
   const acceptedEvents = events.filter((e) => e.type === 'accepted');
@@ -446,7 +469,12 @@ function buildTaskSample(store: WebStore, row: SessionRow): EvolutionTaskSample 
   else if (!plan && row.taskStatus === 'failed') outcome = 'failed';
 
   const finishedRuns = runs.length ? Math.max(...runs.map((r) => finite(r.finishedAt ?? r.startedAt))) : 0;
-  const lastEventAt = events.length ? Math.max(...events.map((e) => finite(e.startedAt))) : 0;
+  const lastEventAt =
+    facts && facts.lastEventAt !== undefined
+      ? finite(facts.lastEventAt)
+      : events.length
+        ? Math.max(...events.map((e) => finite(e.startedAt)))
+        : 0;
   let completedAt: number;
   if (outcome === 'accepted') completedAt = acceptedAt as number;
   else if (outcome === 'failed') completedAt = Math.max(finite(plan?.updatedAt), finishedRuns, row.updatedAt);
@@ -482,12 +510,24 @@ function buildTaskSample(store: WebStore, row: SessionRow): EvolutionTaskSample 
     tokens += finite(u.totalTokens);
   }
 
-  let compactions = store.listCompactions(row.id, 500).length;
-  const seenSessions = new Set<string>([row.id]);
-  for (const r of runs) {
-    if (r.sessionId && !seenSessions.has(r.sessionId)) {
-      seenSessions.add(r.sessionId);
-      compactions += store.listCompactions(r.sessionId, 500).length;
+  let compactions: number;
+  if (facts) {
+    compactions = facts.compactions.get(row.id) ?? 0;
+    const seenSessions = new Set<string>([row.id]);
+    for (const r of runs) {
+      if (r.sessionId && !seenSessions.has(r.sessionId)) {
+        seenSessions.add(r.sessionId);
+        compactions += facts.compactions.get(r.sessionId) ?? 0;
+      }
+    }
+  } else {
+    compactions = store.listCompactions(row.id, 500).length;
+    const seenSessions = new Set<string>([row.id]);
+    for (const r of runs) {
+      if (r.sessionId && !seenSessions.has(r.sessionId)) {
+        seenSessions.add(r.sessionId);
+        compactions += store.listCompactions(r.sessionId, 500).length;
+      }
     }
   }
 
@@ -526,7 +566,37 @@ function buildTaskSample(store: WebStore, row: SessionRow): EvolutionTaskSample 
 export function buildEvolutionTaskSamples(store: WebStore, opts: { maxTasks?: number } = {}): EvolutionTaskSample[] {
   const maxTasks = Math.max(1, Math.min(500, opts.maxTasks ?? 200));
   const rows = store.listTaskSessionRows().slice(0, maxTasks);
-  return rows.map((row) => buildTaskSample(store, row));
+  if (rows.length === 0) return [];
+  // 批量读取全部样本任务的事实（每类一条 IN 查询），避免逐任务十余次查询的 N+1。
+  const ids = rows.map((r) => r.id);
+  // 样本只消费三类事件（返工、验收、评审提交）；其余事件仅贡献“最后事件时间”，由 SQL 聚合给出。
+  // 避免在这里加载全部任务的全部事件行（16 列行构造 + payload JSON.parse 是演化总览冷路径的最大开销）。
+  const eventsByTask = store.listTaskEventBriefsForTasks(ids, EVOLUTION_SAMPLE_EVENT_TYPES);
+  const lastEventAtByTask = store.getTaskEventLastAtForTasks(ids);
+  const plansById = new Map(store.listTaskPlans().map((p) => [p.taskId, p]));
+  const runsByTask = store.listTaskRunsForTasks(ids);
+  const instructionsByTask = store.listInstructionsForTasks(ids);
+  const commentsByTask = store.listReviewCommentsForTasks(ids);
+  const artifactsByTask = store.listTaskArtifactsForTasks(ids);
+  const usageByTask = store.listUsageByTasks(ids);
+  const sessionIds = new Set<string>(ids);
+  for (const list of runsByTask.values()) {
+    for (const r of list) if (r.sessionId) sessionIds.add(r.sessionId);
+  }
+  const compactions = store.countCompactionsBySessions([...sessionIds]);
+  return rows.map((row) =>
+    buildTaskSample(store, row, {
+      events: eventsByTask.get(row.id) ?? [],
+      lastEventAt: lastEventAtByTask.get(row.id) ?? 0,
+      plan: plansById.get(row.id) ?? null,
+      runs: runsByTask.get(row.id) ?? [],
+      instructions: instructionsByTask.get(row.id) ?? [],
+      comments: commentsByTask.get(row.id) ?? [],
+      artifacts: artifactsByTask.get(row.id) ?? [],
+      usage: usageByTask.get(row.id) ?? [],
+      compactions,
+    })
+  );
 }
 
 export function emptyEvolutionMetrics(): EvolutionMetrics {
@@ -638,7 +708,6 @@ interface RawPattern {
 }
 
 const VERIFY_NEG = /(没有|没|未|不|缺少|缺乏|无)\s*(实际)?\s*(运行|执行|跑)?\s*(任何)?\s*(测试|验证|校验)|(测试|验证|校验)[^。；;\n]{0,10}(没有|未|并未|不曾|不充分|缺失|缺少|不足)|缺少[^。；;\n]{0,8}(测试|验证|校验|证据)|no\s+(tests?|verification)|untested|without\s+(running\s+)?tests?|not\s+(been\s+)?(tested|verified)|did\s+not\s+(run|verify)/i;
-const VERIFY_COMMAND_LINE = /(^|\n)\s*([>$]|\/)?\s*(npm|pnpm|yarn|bun|pytest|vitest|jest|go|cargo|mvn|gradle|dotnet|make|tsc|mocha|playwright|cypress)\b[^\n]*(\b(test|tests|build|lint|typecheck|check|run|verify|e2e)\b|--)/i;
 const VERIFY_NEG_CMD = /(未|没有|没|尚未|忘记|忘了|漏|不|No|no|not|never|without|skipped)\s*(实际)?\s*(运行|执行|跑|run|ran|running)?\s*(了)?\s*(npm|pnpm|yarn|bun|pytest|vitest|jest|go|cargo|mvn|gradle|dotnet|make|tsc|mocha|playwright|cypress|测试|验证|校验)/;
 
 function looksLikeVerificationFailure(text: string): boolean {
@@ -777,7 +846,7 @@ export function isProposalSignalWindow(sample: EvolutionTaskSample, now: number,
   return sample.completedAt >= now - days * DAY_MS;
 }
 
-function deriveDraftsFromHits(samples: EvolutionTaskSample[], now: number, windowTasks: number): LearningDraft[] {
+function deriveDraftsFromHits(samples: EvolutionTaskSample[], windowTasks: number): LearningDraft[] {
   const drafts: LearningDraft[] = [];
   for (const pattern of RAW_PATTERNS) {
     const groups = collectPatternHits(samples, pattern.extract);
@@ -814,7 +883,7 @@ function deriveDraftsFromHits(samples: EvolutionTaskSample[], now: number, windo
  */
 export function derivePreferenceCandidates(samples: EvolutionTaskSample[], now: number = Date.now()): LearningDraft[] {
   const recent = samples.filter((s) => s.completedAt <= now && isProposalSignalWindow(s, now));
-  return deriveDraftsFromHits(recent, now, recent.length);
+  return deriveDraftsFromHits(recent, recent.length);
 }
 
 // ---------------------------------------------------------------------------
@@ -1038,7 +1107,7 @@ export interface EvolutionOverviewOptions {
   skipAutoLearn?: boolean;
 }
 
-function buildInsights(samples: EvolutionTaskSample[], terminalDesc: EvolutionTaskSample[], now: number, windowTerminal: EvolutionTaskSample[]): EvolutionInsight[] {
+function buildInsights(terminalDesc: EvolutionTaskSample[], now: number, windowTerminal: EvolutionTaskSample[]): EvolutionInsight[] {
   const insights: EvolutionInsight[] = [];
   const overall = computeEvolutionMetrics(terminalDesc.slice(0, 50));
   const windowMetrics = computeEvolutionMetrics(windowTerminal);
@@ -1108,11 +1177,13 @@ const FAILURE_PAUSE_LABELS: Record<string, string> = {
 export function buildEvolutionOverview(store: WebStore, opts: EvolutionOverviewOptions = {}): EvolutionOverview {
   const now = opts.now ?? Date.now();
   const autoLearn = isAutoLearnEnabled(store);
+  // 先构建一次样本，自动学习复用其前缀（PROPOSAL_SAMPLE_SCAN）；此前同一次请求会把样本构建两遍。
+  // maybeAutoLearn 只写设置 / evolution_* 表，不改任务事实，因此样本不会因此过期。
+  const samples = buildEvolutionTaskSamples(store, { maxTasks: 200 });
   if (!opts.skipAutoLearn && autoLearn) {
-    maybeAutoLearn(store, now);
+    maybeAutoLearn(store, now, { samples: samples.slice(0, PROPOSAL_SAMPLE_SCAN) });
   }
 
-  const samples = buildEvolutionTaskSamples(store, { maxTasks: 200 });
   const terminalAsc = samples.filter((s) => s.outcome !== 'open').sort((a, b) => a.completedAt - b.completedAt);
   const overallMetrics = computeEvolutionMetrics(terminalAsc.slice(-PROPOSAL_WINDOW_TASKS));
 
@@ -1185,7 +1256,7 @@ export function buildEvolutionOverview(store: WebStore, opts: EvolutionOverviewO
   const windowSamples = samples.filter((s) => s.completedAt <= now && isProposalSignalWindow(s, now));
   const windowTerminal = windowSamples.filter((s) => s.outcome !== 'open');
 
-  const insights = buildInsights(samples, terminalAsc.slice().reverse(), now, windowTerminal);
+  const insights = buildInsights(terminalAsc.slice().reverse(), now, windowTerminal);
 
   const events = store.listEvolutionEvents(80).map(toEvent);
   const lastLearnedRaw = store.getSetting(EVOLUTION_SETTING_LAST_LEARNED);
@@ -1297,14 +1368,18 @@ export function learnEvolutionPreferences(store: WebStore, opts: { now?: number;
 }
 
 /** 自动学习：仅在 auto_learn 开启、有足够样本且距上次自动学习超过冷却时间时运行；任务完成后调用。 */
-export function maybeAutoLearn(store: WebStore, now: number = Date.now(), opts: { minIntervalMs?: number } = {}): boolean {
+export function maybeAutoLearn(
+  store: WebStore,
+  now: number = Date.now(),
+  opts: { minIntervalMs?: number; samples?: EvolutionTaskSample[] } = {}
+): boolean {
   if (!isAutoLearnEnabled(store)) return false;
   const minInterval = opts.minIntervalMs ?? 2 * 60 * 1000;
   const lastRaw = store.getSetting(EVOLUTION_SETTING_LAST_LEARNED);
   const last = lastRaw ? Number(lastRaw) : NaN;
   if (Number.isFinite(last) && last <= now && now - last < minInterval) return false;
   // 自动学习只生成习惯候选；提案仍由用户点击「重新分析」或显式调用生成接口产生。
-  const samples = buildEvolutionTaskSamples(store, { maxTasks: PROPOSAL_SAMPLE_SCAN });
+  const samples = opts.samples ?? buildEvolutionTaskSamples(store, { maxTasks: PROPOSAL_SAMPLE_SCAN });
   const drafts = derivePreferenceCandidates(samples, now);
   let created = 0;
   for (const draft of drafts) {
@@ -1346,12 +1421,10 @@ const CONTEXT_OVERFLOW_RE = /(上下文|context)[^。；;\n]{0,12}(超限|超过
  */
 export function generateEvolutionProposals(store: WebStore, opts: { now?: number; forceLearn?: boolean } = {}): EvolutionGenerateResult {
   const now = opts.now ?? Date.now();
-  const autoLearn = isAutoLearnEnabled(store);
   const samples = buildEvolutionTaskSamples(store, { maxTasks: PROPOSAL_SAMPLE_SCAN });
   const recent = samples.filter((s) => s.completedAt <= now && isProposalSignalWindow(s, now));
   const windowTerminal = recent.filter((s) => s.outcome !== 'open');
   const overallMetrics = computeEvolutionMetrics(windowTerminal);
-  const terminalDesc = samples.filter((s) => s.outcome !== 'open' && s.completedAt <= now).sort((a, b) => b.completedAt - a.completedAt);
 
   const drafts = derivePreferenceCandidates(samples, now);
   const createdPrefs: EvolutionPreferenceRow[] = [];

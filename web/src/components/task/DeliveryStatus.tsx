@@ -98,7 +98,7 @@ export function DeliveryChip({ delivery, acceptedAt }: DeliveryChipProps) {
   );
 }
 
-export interface DeliveryStatusBadgeProps {
+interface DeliveryStatusBadgeProps {
   delivery: TaskDeliveryView | null | undefined;
   acceptedAt?: number | null;
 }

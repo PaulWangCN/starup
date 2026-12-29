@@ -603,11 +603,6 @@ export class ScheduleService {
     };
   }
 
-  private resolveChatAgentId(): string {
-    // 定时对话固定使用内置只读总控。
-    return COORDINATOR_AGENT_ID;
-  }
-
   /**
    * 真正执行一次运行：创建任务/对话并写入 ScheduleRun 与任务状态。
    * 返回 null 表示该 schedule 正在运行（仅定时触发会走到这里）。

@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { ConversationContentPart, ConversationMessage } from '../types';
 import { WebStore, StoredSessionContext } from './store';
 import { resolveEffectiveModel } from './providers';
-import { inferModelContextWindow, resolveModelWindow } from './modelCatalog';
+import { resolveModelWindow } from './modelCatalog';
 import { CompactionRecord, ModelRef, SessionContextView, UiAttachment, UiMessage } from './types';
 import { formatTextAttachmentBlock, missingTextAttachmentBlock } from '../shared/pastedText';
 import {
@@ -94,11 +94,6 @@ export function estimateChatTokens(messages: WebChatMessage[]): number {
     total += messageTokenSum(m);
   }
   return Math.ceil(total * 1.05);
-}
-
-/** 根据模型名推断上下文窗口（目录未命中时的兜底；目录与显式覆盖见 modelCatalog.ts）。 */
-export function inferContextWindow(model: string): number {
-  return inferModelContextWindow(model);
 }
 
 export function computeThreshold(window: number, maxOutput: number): number {
@@ -242,7 +237,7 @@ function transcriptLine(m: WebChatMessage): string {
   return `【${who}】${parts.join(' ')}`;
 }
 
-export function buildCompactionPrompt(previousSummary: string, transcript: WebChatMessage[]): WebChatMessage[] {
+function buildCompactionPrompt(previousSummary: string, transcript: WebChatMessage[]): WebChatMessage[] {
   const system = [
     '你是 StarUp 的会话压缩器。你的唯一任务是把较早的对话压缩成一份可长期沿用的中文工作摘要，供后续继续开发时参考。',
     '要求：',

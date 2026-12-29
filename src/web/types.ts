@@ -6,9 +6,7 @@
 
 // 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
 import type {
-  DeliveryStatus,
   PlanPhase,
-  PlanRevisionStep,
   TaskDeliveryView,
   AcceptanceBrowserEvidence,
   BoardStage,
@@ -35,8 +33,6 @@ import type {
   SelfIterationCheck,
   SelfIterationSettings,
   SelfIterationSuggestion,
-  SessionContextView,
-  SessionUsageTotals,
   SessionUsageView,
   SpeechProvider,
   StageKind,
@@ -369,13 +365,6 @@ export interface SessionRow {
   lastMessageAt: number;
 }
 
-export interface ResolvedModel {
-  configId: string;
-  configName: string;
-  model: string;
-  source: 'session' | 'agent' | 'global';
-}
-
 export interface TaskStageInfo {
   status: TaskStatus;
   order: number;
@@ -391,18 +380,6 @@ export interface TaskStageInfo {
   attention: { kind: 'plan' | 'approval' | 'acceptance' | 'failure' | 'paused' | 'gate' | 'question' | 'reply'; title: string; detail: string } | null;
 }
 
-export interface SessionView extends Omit<SessionRow, 'taskStatus' | 'taskOrder' | 'statusChangedAt'> {
-  workspaceName: string;
-  agentName: string;
-  agentIcon: string;
-  agentColor: string;
-  worktree: WorktreeInfo | null;
-  modelOverride: { configId: string; model: string } | null;
-  model: ResolvedModel | null;
-  task: TaskStageInfo | null;
-  workflow: WorkflowSummary | null;
-  running: boolean;
-}
 
 export interface Agent {
   id: string;

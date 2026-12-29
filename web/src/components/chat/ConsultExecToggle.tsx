@@ -4,7 +4,7 @@ import { api, errMsg } from '../../api';
 import type { Session } from '../../types';
 import { useToast } from '../ToastProvider';
 
-export interface ConsultExecToggleProps {
+interface ConsultExecToggleProps {
   session: Session;
   onChanged: (session: Session) => void;
   running?: boolean;

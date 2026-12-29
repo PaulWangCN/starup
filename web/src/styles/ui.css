@@ -62,13 +62,21 @@
   background: var(--accent);
   border-color: transparent;
   color: var(--accent-fg);
-  box-shadow: none;
+  box-shadow: 0 1px 2px rgba(20, 20, 24, 0.12);
 }
 .btn-primary:hover:not(:disabled) {
   background: var(--accent-hover);
+  box-shadow: 0 2px 6px rgba(44, 95, 99, 0.22);
 }
 .btn-primary:active:not(:disabled) {
   background: var(--accent-press);
+  box-shadow: 0 1px 1px rgba(20, 20, 24, 0.1);
+}
+
+.btn:focus-visible,
+.icon-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 
 .btn-secondary {
@@ -357,16 +365,6 @@
   line-height: 1.5;
 }
 
-.field-extra-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.field-extra-sep {
-  color: var(--text-4);
-}
-
 .field-hint {
   font-size: 12px;
   color: var(--text-3);
@@ -406,8 +404,7 @@
   gap: 10px;
 }
 
-.form-grid-2,
-.field-row-2 {
+.form-grid-2 {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
@@ -424,18 +421,6 @@
 .input-with-btn .input {
   flex: 1;
   min-width: 0;
-}
-
-.switch-field {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.switch-field-text {
-  font-size: 12.5px;
-  color: var(--text-2);
 }
 
 /* toggle switch */
@@ -610,39 +595,6 @@ button.checkbox:hover {
   display: flex;
   gap: 8px;
   justify-content: flex-end;
-}
-
-.segmented {
-  display: inline-flex;
-  padding: 3px;
-  gap: 2px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: var(--bg-input);
-}
-
-.segmented-item {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 28px;
-  padding: 0 12px;
-  border-radius: 6px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-3);
-  white-space: nowrap;
-  transition: background-color var(--t-fast) ease, color var(--t-fast) ease;
-}
-
-.segmented-item:hover {
-  color: var(--text);
-}
-
-.segmented-item.is-active {
-  background: var(--bg-elev-2);
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
 }
 
 /* ============ badges ============ */
@@ -1255,8 +1207,7 @@ button.checkbox:hover {
 }
 
 @media (max-width: 560px) {
-  .form-grid-2,
-  .field-row-2 {
+  .form-grid-2 {
     grid-template-columns: minmax(0, 1fr);
   }
 }

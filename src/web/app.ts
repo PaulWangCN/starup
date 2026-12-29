@@ -5,7 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as zlib from 'zlib';
-import { randomUUID, timingSafeEqual } from 'crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 import { WebStore } from './store';
 import {
   generateDeliveryReceipt,
@@ -376,11 +376,22 @@ export function createWebApp(
     '/api/agents',
     '/api/settings',
     '/api/providers',
+    '/api/worktrees',
   ]);
   const READ_CACHE_PATTERNS = [
     /^\/api\/tasks\/[^/]+\/workflow$/,
     /^\/api\/tasks\/[^/]+\/events$/,
     /^\/api\/sessions\/[^/]+$/,
+    // 只读聚合视图：全部由数据库推导（或仅带短 TTL 的 git/文件探测），写版本 + 广播纪元失效，
+    // 避免看板/可靠性/自我迭代/评测页轮询时反复全表读取与运行 git 子进程。
+    /^\/api\/traces\/[^/]+$/,
+    /^\/api\/reliability\/overview$/,
+    /^\/api\/usage$/,
+    /^\/api\/self-iteration$/,
+    /^\/api\/evolution\/overview$/,
+    /^\/api\/evolution\/versions$/,
+    /^\/api\/evolution\/preferences$/,
+    /^\/api\/evals\/overview$/,
   ];
   const isCacheableRead = (reqPath: string): boolean =>
     READ_CACHE_PATHS.has(reqPath) || READ_CACHE_PATTERNS.some((re) => re.test(reqPath));
@@ -390,8 +401,26 @@ export function createWebApp(
   };
   // gzip 按需在 libuv 线程池异步压缩并回填到缓存项：大响应第一次被 gzip 客户端读取时不再阻塞主进程事件循环
   // （Electron 桌面端 UI 与 HTTP 服务共用主线程，同步 gzipSync 数百 KB 会在双任务轮询时造成可见卡顿）。
-  type ReadCacheEntry = { version: number; epoch: number; at: number; body: string; size: number; gzip: Buffer | null };
+  type ReadCacheEntry = { version: number; epoch: number; at: number; body: string; size: number; gzip: Buffer | null; etag: string };
   const readCache = new Map<string, ReadCacheEntry>();
+  const etagOf = (text: string): string => `"${createHash('sha1').update(text).digest('base64url')}"`;
+  const etagMatches = (req: any, etag: string): boolean => {
+    const raw = req.headers?.['if-none-match'];
+    if (!raw) return false;
+    const header = Array.isArray(raw) ? raw.join(',') : String(raw);
+    if (header.trim() === '*') return true;
+    return header.split(',').some((part) => {
+      const candidate = part.trim().replace(/^W\//, '');
+      return candidate.length > 0 && candidate === etag;
+    });
+  };
+  const sendNotModified = (res: any): any => {
+    res.statusCode = 304;
+    res.removeHeader('Content-Type');
+    res.removeHeader('Content-Length');
+    res.removeHeader('Content-Encoding');
+    return res.end();
+  };
   const sendGzipBody = (res: any, buf: Buffer): any => {
     res.setHeader('Content-Encoding', 'gzip');
     res.setHeader('Content-Length', buf.length);
@@ -426,6 +455,9 @@ export function createWebApp(
       Date.now() - hit.at < READ_CACHE_TTL_MS
     ) {
       res.setHeader('X-StarUp-Cache', 'hit');
+      res.setHeader('ETag', hit.etag);
+      res.setHeader('Cache-Control', 'no-cache');
+      if (etagMatches(req, hit.etag)) return sendNotModified(res);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       return sendReadBody(req, res, hit);
     }
@@ -446,6 +478,7 @@ export function createWebApp(
         body: text,
         size: Buffer.byteLength(text),
         gzip: null,
+        etag: etagOf(text),
       };
       if (readCache.size >= READ_CACHE_LIMIT) {
         const oldest = readCache.keys().next().value;
@@ -454,6 +487,10 @@ export function createWebApp(
       readCache.delete(key);
       readCache.set(key, entry);
       res.setHeader('X-StarUp-Cache', 'miss');
+      res.setHeader('ETag', entry.etag);
+      res.setHeader('Cache-Control', 'no-cache');
+      // 版本变化后内容可能与客户端已有副本完全一致（例如别的实体广播触发失效）：此时仍回 304。
+      if (etagMatches(req, entry.etag)) return sendNotModified(res);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       sendReadBody(req, res, entry);
       return res;
@@ -2155,6 +2192,35 @@ export function createWebApp(
   );
 
   // ------------------------------------------------------------ 2.4 分享验收单
+  // 验收单 GET 会探测工作区 Git 状态、diff 统计、运行与事件流；同一写版本内（5s TTL）复用结果。
+  // 证据采集、手动分享等主动刷新路径传 fresh 重新计算并回填缓存；任何写库/广播都会改变版本或纪元。
+  const acceptanceReportCache = new Map<
+    string,
+    { version: number; epoch: number; at: number; report: Awaited<ReturnType<typeof buildAcceptanceReport>> }
+  >();
+  const acceptanceReportFor = async (
+    taskId: string,
+    opts: { fresh?: boolean } = {}
+  ): Promise<Awaited<ReturnType<typeof buildAcceptanceReport>>> => {
+    const hit = acceptanceReportCache.get(taskId);
+    if (
+      !opts.fresh &&
+      hit &&
+      hit.version === store.readVersion &&
+      hit.epoch === readCacheEpoch &&
+      Date.now() - hit.at < READ_CACHE_TTL_MS
+    ) {
+      return hit.report;
+    }
+    const report = await buildAcceptanceReport(store, orchestrator, taskId);
+    if (acceptanceReportCache.size >= 64) {
+      const oldest = acceptanceReportCache.keys().next().value;
+      if (oldest !== undefined) acceptanceReportCache.delete(oldest);
+    }
+    acceptanceReportCache.delete(taskId);
+    acceptanceReportCache.set(taskId, { version: store.readVersion, epoch: readCacheEpoch, at: Date.now(), report });
+    return report;
+  };
   // 2.6 浏览器验收证据：本机只读截图接口（仅返回落库证据自己的 PNG），不暴露数据目录。
   app.get(
     '/api/evidence/:id/screenshot',
@@ -2199,7 +2265,7 @@ export function createWebApp(
         timeoutMs: typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs) ? body.timeoutMs : undefined,
       });
       broadcast('tasks', taskId);
-      const report = await buildAcceptanceReport(store, orchestrator, taskId);
+      const report = await acceptanceReportFor(taskId, { fresh: true });
       const evidence = report.browserEvidence.find((e) => e.id === captured.id) ?? report.browserEvidence[report.browserEvidence.length - 1];
       res.status(201).json({ evidence, report });
     })
@@ -2208,14 +2274,14 @@ export function createWebApp(
   app.get(
     '/api/tasks/:id/acceptance-report',
     h(async (req: any, res: any) => {
-      res.json(await buildAcceptanceReport(store, orchestrator, req.params.id));
+      res.json(await acceptanceReportFor(req.params.id));
     })
   );
 
   app.post(
     '/api/tasks/:id/acceptance-report/share',
     h(async (req: any, res: any) => {
-      const report = await buildAcceptanceReport(store, orchestrator, req.params.id);
+      const report = await acceptanceReportFor(req.params.id, { fresh: true });
       const supplied = typeof req.body?.baseUrl === 'string' ? req.body.baseUrl.trim().replace(/\/+$/, '') : '';
       const baseUrl = supplied || `${req.protocol}://${req.get('host')}`;
       const share = createAcceptanceReportShare(store, report, baseUrl);

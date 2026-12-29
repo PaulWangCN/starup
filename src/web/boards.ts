@@ -10,10 +10,6 @@ function now(): number {
   return Date.now();
 }
 
-function text(value: unknown, max: number): string {
-  return typeof value === 'string' ? value.trim().slice(0, max) : '';
-}
-
 /**
  * 默认看板阶段：需求澄清发生在对话里，任务创建后直接进入「执行中」；
  * 验证由总控在执行过程中完成并沉淀为交付回执，不再有独立的「验证中」阶段。
@@ -193,15 +189,6 @@ export function ensureDefaultBoard(store: WebStore): Board {
   }
   store.adoptOrphanTasks(def.id);
   return store.getBoardRow(def.id) as Board;
-}
-
-/** 新建自定义 Agent 后默认把它加入内置默认看板，便于直接被任务/总控使用。 */
-export function attachAgentToDefaultBoard(store: WebStore, agentId: string): void {
-  const def = store.getBoardRow(DEFAULT_BOARD_ID);
-  if (!def || def.agentIds.includes(agentId)) return;
-  const exists = store.getAgentRow(agentId);
-  if (!exists) return;
-  store.updateBoard({ ...def, agentIds: [...def.agentIds, agentId], updatedAt: now() });
 }
 
 /**

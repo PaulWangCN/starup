@@ -1142,59 +1142,16 @@ describe('子代理（worker）：派发、隔离工作树、汇报与合并', (
   });
 });
 
-// ------------------------------------------------------------------ 旧工作流入口被拒绝
+// ------------------------------------------------------------------ 旧工作流能力已移除
 
-describe('旧工作流能力已移除：submit_plan / report_review / 固定步骤 / 自动返工 / 降级门禁', () => {
-  test('submit_plan 与 report_review 返回结构化拒绝且不落任何步骤/评审/计划事件；save_artifact 仍可用', async () => {
-    const { store, cwd } = setup('legacy-hooks');
-    const taskId = 'task-legacy-hooks';
-    createTask(store, taskId, cwd);
-    const runner = new FakeRunner(store, () => ({}));
-    const orch = new WorkflowOrchestrator(store, runner);
-    const h = runner.workflowHooks!;
-
-    const planRes = await h.submitPlan(hookCtx(taskId), {
-      summary: '固定步骤计划',
-      steps: [{ title: '步骤一', instruction: '做点事', agentKey: 'main', acceptance: ['完成'] }],
-      subagents: [{ key: 'impl-a', name: '实现专家', systemPrompt: '你是实现专家' }],
-    });
-    expect(planRes.success).toBe(false);
-    expect(planRes.error).toContain('不再使用计划审批');
-    expect(planRes.error).toContain('派发子代理');
-
-    const reviewRes = await h.reportReview(hookCtx(taskId), {
-      passed: true,
-      summary: '评审通过',
-      grades: [{ criteriaId: 'c1', passed: true, evidence: 'ok' }],
-    });
-    expect(reviewRes.success).toBe(false);
-    expect(reviewRes.error).toContain('不再使用独立评审阶段');
-
-    // 不产生步骤、动态专家、计划或评审事件
-    expect(store.listPlanSteps(taskId)).toEqual([]);
-    const events = store.listTaskEvents(taskId);
-    expect(events.filter((e) => e.title.includes('计划') || e.title.includes('评审'))).toHaveLength(0);
-    // 被拒绝的提交不会创建/改动任务计划
-    expect(store.getTaskPlan(taskId)).toBeNull();
-    expect(orch.getWorkflow(taskId).steps).toEqual([]);
-    expect(orch.getWorkflow(taskId).phases).toEqual([]);
-
-    // save_artifact 保留
-    const saved = await h.saveArtifact!(hookCtx(taskId), { type: 'note', title: '验证记录', content: '测试全部通过' });
-    expect(saved.success).toBe(true);
-    expect(saved.result).toContain('产物「验证记录」已保存');
-    const badType = await h.saveArtifact!(hookCtx(taskId), { type: 'unknown', title: 'x', content: 'y' });
-    expect(badType.success).toBe(false);
-    expect(badType.error).toContain('type 必须是');
-    expect(store.listTaskArtifacts(taskId).map((a) => a.title)).toEqual(['验证记录']);
-  });
-
-  test('旧执行入口（规划/固定步骤/DAG/评审/返工/降级门禁）在编排器上已不存在；仅有总控直驱入口', () => {
+describe('旧工作流能力已移除：仅保留总控直驱入口', () => {
+  test('旧执行入口不存在；start 只驱动 coordinator，不写 plan step 会话', async () => {
     const { store, cwd } = setup('legacy-methods');
     const taskId = 'task-legacy-methods';
     createTask(store, taskId, cwd);
-    const runner = new FakeRunner(store, () => ({}));
-    const orch = new WorkflowOrchestrator(store, runner) as unknown as Record<string, unknown>;
+    const runner = new FakeRunner(store, () => ({ text: '总控自行完成' }));
+    const orch = new WorkflowOrchestrator(store, runner);
+    const legacy = orch as unknown as Record<string, unknown>;
     for (const name of [
       'planFlow',
       'executeSteps',
@@ -1207,36 +1164,39 @@ describe('旧工作流能力已移除：submit_plan / report_review / 固定步�
       'verifyStepCompletion',
       'planSteps',
     ]) {
-      expect(orch[name]).toBeUndefined();
+      expect(legacy[name]).toBeUndefined();
     }
-    for (const name of ['start', 'pause', 'resume', 'retry', 'cancel', 'accept', 'rework', 'addInstruction']) {
-      expect(typeof orch[name]).toBe('function');
+    for (const name of ['submitPlan', 'reportReview']) {
+      expect((runner.workflowHooks as unknown as Record<string, unknown>)[name]).toBeUndefined();
     }
-    // 旧 retry/regeneratePlan 语义：retry 以总控重试提示启动；regeneratePlan 等同补充要求
-    const runner2 = new FakeRunner(store, () => ({}));
-    const orch2 = new WorkflowOrchestrator(store, runner2);
-    orch2.retry(taskId);
-    expect(runner2.calls[0].wf.mode).toBe('coordinator');
-    expect(runner2.calls[0].prompt).toContain('【重试任务】');
-    expect(runner2.calls[0].prompt).not.toContain('submit_plan');
-    expect(runner2.calls[0].prompt).not.toContain('report_review');
-  });
-
-  test('旧任务运行不会被调度：start 只调用 runWorkflowTurn（coordinator），不写 plan step 会话', async () => {
-    const { store, cwd } = setup('legacy-step');
-    const taskId = 'task-legacy-step';
-    createTask(store, taskId, cwd);
-    const runner = new FakeRunner(store, () => ({ text: '总控自行完成' }));
-    const orch = new WorkflowOrchestrator(store, runner);
     orch.start(taskId);
     await waitIdle(orch, taskId);
     expect(runner.calls).toHaveLength(1);
     expect(runner.calls[0].wf.mode).toBe('coordinator');
     expect(runner.calls[0].sessionId).toBe(taskId);
+    expect(runner.calls[0].prompt).not.toContain('submit_plan');
+    expect(runner.calls[0].prompt).not.toContain('report_review');
     expect(store.listPlanSteps(taskId)).toEqual([]);
-    expect(store.listTaskRuns(taskId).length).toBeGreaterThanOrEqual(0);
     expect(orch.getWorkflow(taskId).steps).toEqual([]);
     expect(orch.getWorkflow(taskId).phases).toEqual([]);
+  });
+
+  test('save_artifact 仍可用并校验类型', async () => {
+    const { store, cwd } = setup('legacy-save-artifact');
+    const taskId = 'task-legacy-save-artifact';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, () => ({}));
+    new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+    const saved = await h.saveArtifact!(hookCtx(taskId), { type: 'note', title: '验证记录', content: '测试全部通过' });
+    expect(saved.success).toBe(true);
+    expect(saved.result).toContain('产物「验证记录」已保存');
+    const badType = await h.saveArtifact!(hookCtx(taskId), { type: 'unknown', title: 'x', content: 'y' });
+    expect(badType.success).toBe(false);
+    expect(badType.error).toContain('type 必须是');
+    expect(store.listTaskArtifacts(taskId).map((a) => a.title)).toEqual(['验证记录']);
+    expect(store.listPlanSteps(taskId)).toEqual([]);
+    expect(store.getTaskPlan(taskId)).toBeNull();
   });
 });
 

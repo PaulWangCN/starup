@@ -16,7 +16,6 @@ import {
   ArtifactType,
   BadRequestError,
   Board,
-  BoardStage,
   CheckpointKind,
   ConflictError,
   NotFoundError,
@@ -36,7 +35,7 @@ import { resolveEffectiveModel, resolveSubagentModel } from './providers';
 import { DeliveryManager, toDeliveryView, type MergeConflictInfo } from './delivery';
 import { withRepoLock } from './repoLock';
 import { cleanupStepWorkspace, cleanupWorktree, createStepWorkspace, provisionWorktree } from './workspaces';
-import { buildPhaseInfo, computePhase } from './taskPhase';
+import { buildPhaseInfo } from './taskPhase';
 import { computeTaskProgress } from './taskProgress';
 import { TaskEventLog } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
@@ -97,10 +96,6 @@ export interface WorkflowRunnerLike {
 /** 历史常量：保留导出兼容旧调用方 / 测试。 */
 export const MAX_AUTO_REWORK = 3;
 export const MAX_MERGE_AI_ROUNDS = 3;
-export const MAX_MERGE_CONFLICT_AUTO = MAX_MERGE_AI_ROUNDS;
-export const DEFAULT_RESUME_WINDOW_MS = 24 * 60 * 60 * 1000;
-export const DEFAULT_CIRCUIT_WINDOW_MS = 10 * 60 * 1000;
-export const DEFAULT_CIRCUIT_THRESHOLD = 2;
 
 export interface RecoverInterruptedOptions {
   resumeWindowMs?: number;
@@ -113,13 +108,6 @@ const WORKER_MAX_ACTIVE = 8;
 const WAIT_WORKERS_DEFAULT_SECONDS = 60;
 const WORKER_REPORT_MAX_RETURN = 2500;
 
-/**
- * 总控 ↔ 子代理交互事件的方向与交互类型（写入事件 payload.interaction / payload.direction，
- * 供任务星图判断光束方向；与既有 payload.kind / workerId 等字段并存、向下兼容）。
- * - controller_to_worker：总控 → 子代理（派发、发送消息）
- * - worker_to_controller：子代理 → 总控（完成汇报、停止、失败、成果合并/合并失败、启动失败）
- */
-export type WorkerInteractionDirection = 'controller_to_worker' | 'worker_to_controller';
 export type WorkerInteraction =
   | 'dispatch'
   | 'message'
@@ -145,15 +133,6 @@ function cleanText(value: unknown, max: number): string {
 function snippet(value: string, max: number): string {
   const t = (value || '').trim();
   return t.length > max ? `${t.slice(0, max)}…（已截断）` : t;
-}
-
-/**
- * 有些模型会把多行 Markdown 的换行转义成字面量 "\n" 塞进单行 JSON 字符串（而非真正的换行）。
- * 展示前在「整段没有真实换行」的前提下还原常见转义，避免报告变成一行带 \n 的乱码。
- */
-export function readableMultiline(value: string): string {
-  if (!value || /[\r\n]/.test(value) || !/\\[nrt]/.test(value)) return value;
-  return value.replace(/\\r\\n|\\n/g, '\n').replace(/\\r/g, '\n').replace(/\\t/g, '\t');
 }
 
 function delay(ms: number): Promise<void> {
@@ -226,14 +205,6 @@ export class WorkflowOrchestrator {
       },
     });
     runner.workflowHooks = {
-      submitPlan: () => ({
-        success: false,
-        error: '当前任务工作流已不再使用计划审批；请直接使用工具推进任务、派发子代理并完成任务。',
-      }),
-      reportReview: () => ({
-        success: false,
-        error: '当前任务工作流已不再使用独立评审阶段；请自行验证并把结论写入汇报或直接完成任务。',
-      }),
       saveArtifact: (ctx, args) => this.saveArtifact(ctx, args),
       coordinatorTurnStarted: (ctx) => this.handleCoordinatorTurnStarted(ctx),
       dispatchWorker: (ctx, args) => this.dispatchWorker(ctx, args),
@@ -814,12 +785,8 @@ export class WorkflowOrchestrator {
     const plan = this.store.getTaskPlan(taskId);
     const awaitingAcceptance = !busy && !!plan && (stage?.kind === 'done' || plan.status === 'completed');
     const mode: 'rework' | 'instruction' = awaitingAcceptance ? 'rework' : 'instruction';
-    let workflow: WorkflowView;
-    if (mode === 'rework') {
-      workflow = this.rework(taskId, instruction);
-    } else {
-      workflow = this.addInstruction(taskId, instruction, 8000);
-    }
+    if (mode === 'rework') this.rework(taskId, instruction);
+    else this.addInstruction(taskId, instruction, 8000);
     const ids = sorted.map((c) => c.id);
     this.store.markReviewCommentsSent(ids);
     this.recordEvent(taskId, {
@@ -875,7 +842,6 @@ export class WorkflowOrchestrator {
     } catch (e) {
       throw new BadRequestError(`回滚失败：${errText(e)}`);
     }
-    const t = now();
     this.store.deleteTaskArtifactsAfter(taskId, target.createdAt);
     const plan = this.store.getTaskPlan(taskId);
     if (plan) {

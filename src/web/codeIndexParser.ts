@@ -783,7 +783,6 @@ function parsePython(file: string, source: string, bytes: number, mtime: number)
   while (i < rawLines.length) {
     const line = codeLines[i] || '';
     const trimmed = line.trim();
-    const rawTrim = (rawLines[i] || '').trim();
     const indent = line.replace(/\t/g, '    ').search(/\S/);
     const ws = indent < 0 ? 0 : indent;
 
