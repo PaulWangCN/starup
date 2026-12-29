@@ -1,7 +1,10 @@
 // 面向用户的状态文案：把内部 paused/pause_kind/阶段键翻译成「发生了什么、你需要做什么」。
 import type { PauseKind, TaskPhase } from '../types';
 
-export const PAUSE_KIND_TEXT: Record<PauseKind, { label: string; hint: string }> = {
+/** 前端先于共享类型认识「等你回复」暂停类型：本地放宽键集合，后端类型合并后自然收敛。 */
+export type UiPauseKind = PauseKind | 'awaiting_user';
+
+export const PAUSE_KIND_TEXT: Record<UiPauseKind, { label: string; hint: string }> = {
   manual: { label: '已按你的要求暂停', hint: '点击「继续」恢复总控与子代理执行。' },
   gate: { label: '等你确认下一步', hint: '检查当前产出后点击「继续」。' },
   plan_review: { label: '任务已暂停', hint: '点击「继续」恢复总控与子代理执行。' },
@@ -12,13 +15,14 @@ export const PAUSE_KIND_TEXT: Record<PauseKind, { label: string; hint: string }>
   plan_failed: { label: '执行失败', hint: '查看错误原因，点击「重试」重新开始。' },
   runtime_error: { label: '运行出错，已安全暂停', hint: '错误信息见下方；重试即可继续，已有进度会保留。' },
   rate_limited: { label: '供应商限流，等待后自动继续', hint: '正在等待供应商冷却；无需操作，冷却结束后会自动继续，也可以随时暂停任务。' },
+  awaiting_user: { label: '等你回复后继续', hint: '总控在任务对话里等你回复；查看对话中的方案或说明并回复，或点击「继续执行」。' },
 };
 
-export function pauseKindLabel(kind: PauseKind | null | undefined): string {
+export function pauseKindLabel(kind: UiPauseKind | null | undefined): string {
   return kind ? PAUSE_KIND_TEXT[kind]?.label ?? '已暂停' : '已暂停';
 }
 
-export function pauseKindHint(kind: PauseKind | null | undefined): string {
+export function pauseKindHint(kind: UiPauseKind | null | undefined): string {
   return kind ? PAUSE_KIND_TEXT[kind]?.hint ?? '' : '';
 }
 
@@ -82,7 +86,7 @@ export function phaseDisplayLabel(phase: string | null | undefined): string {
 /** 一句话告诉用户现在该做什么（任务主页顶部与看板卡片共用）。 */
 export function nextActionText(
   phase: TaskPhase | string,
-  ctx?: { running?: boolean; pauseKind?: PauseKind | null }
+  ctx?: { running?: boolean; pauseKind?: UiPauseKind | null }
 ): string {
   const raw = phase || '';
   if (raw === 'cancelled' || raw === 'delivered' || raw === 'done' || raw === 'completed') {
@@ -109,7 +113,7 @@ export function nextActionText(
 }
 
 /** 暂停/失败时「此刻」该告诉用户下一步做什么：保留了什么、怎么恢复。 */
-function pausedNextText(kind: PauseKind): string | null {
+function pausedNextText(kind: UiPauseKind): string | null {
   switch (kind) {
     case 'review_error':
       return '验证过程出错；已完成的改动都已保留，点击重试只重跑验证。';
@@ -129,6 +133,8 @@ function pausedNextText(kind: PauseKind): string | null {
       return '任务已暂停；点击「继续」恢复总控与子代理执行。';
     case 'gate':
       return '流程到达人工确认点；确认后点击继续进入下一阶段。';
+    case 'awaiting_user':
+      return '总控在等你回复；查看任务对话中的方案/说明并回复，或点击继续执行。';
     default:
       return null;
   }

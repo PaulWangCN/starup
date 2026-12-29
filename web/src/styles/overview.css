@@ -1371,3 +1371,19 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* ---------- 收件箱：等你回复 ---------- */
+.inbox-card.is-waiting {
+  border-color: var(--warn-border);
+}
+.inbox-card.is-waiting .inbox-card-rail {
+  background: var(--warn);
+}
+.inbox-group.is-waiting .inbox-group-icon {
+  color: var(--warn);
+}
+.inbox-chip.is-waiting {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+}

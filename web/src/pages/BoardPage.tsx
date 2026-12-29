@@ -59,6 +59,16 @@ interface CardSignal {
   tone: 'wait' | 'run' | 'done' | 'idle' | 'danger';
 }
 
+const ATTENTION_WAIT_LABEL: Record<string, string> = {
+  approval: '待你审批',
+  failure: '需要你处理',
+  question: '等你回答',
+  reply: '等你回复',
+  plan: '待你确认',
+  gate: '等你确认',
+  paused: '已暂停',
+};
+
 function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
   const wf = t.workflow;
   // 看板只拿到工作流摘要（不含子代理明细）；有子代理时任务页会展示具体进度。
@@ -76,31 +86,27 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
       !t.workflow.pauseKind);
   const base = { waiting, waitingLabel: null as string | null };
 
-  if (attention && (attention.kind === 'failure' || attention.kind === 'approval') && phase !== 'delivered' && phase !== 'cancelled') {
+  // 进行中（developing）只要后端给出了 attention（等你回复/回答/确认、待审批、失败等），就展示等待卡片；
+  // 待验收阶段仍沿用原来的失败/审批例外。已交付/已取消任务不显示等待。
+  if (
+    attention &&
+    phase !== 'delivered' &&
+    phase !== 'cancelled' &&
+    (phase === 'developing' || attention.kind === 'failure' || attention.kind === 'approval')
+  ) {
     return {
       ...base,
       progressText: attention.title,
       progressDetail: attention.detail,
       percent: total ? Math.round((done / total) * 100) : null,
       waiting: true,
-      waitingLabel: attention.kind === 'approval' ? '待你审批' : '需要你处理',
-      tone: attention.kind === 'approval' ? 'wait' : 'danger',
+      waitingLabel: ATTENTION_WAIT_LABEL[attention.kind] ?? '等你处理',
+      tone: attention.kind === 'failure' ? 'danger' : 'wait',
     };
   }
 
   switch (phase) {
     case 'developing': {
-      if (attention?.kind === 'failure' || attention?.kind === 'approval') {
-        return {
-          ...base,
-          progressText: attention.title,
-          progressDetail: attention.detail,
-          percent: total ? Math.round((done / total) * 100) : null,
-          waiting: true,
-          waitingLabel: attention.kind === 'approval' ? '待你审批' : '需要你处理',
-          tone: attention.kind === 'approval' ? 'wait' : 'danger',
-        };
-      }
       return {
         ...base,
         progressText: '总控正在推进',
