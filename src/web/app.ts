@@ -1430,7 +1430,8 @@ export function createWebApp(
   app.get(
     '/api/tasks',
     h(async (req: any, res: any) => {
-      res.json({ tasks: await runner.listTasks() });
+      const summary = req.query.summary === '1' || req.query.summary === 'true';
+      res.json({ tasks: summary ? await runner.listTaskSummaries() : await runner.listTasks() });
     })
   );
 

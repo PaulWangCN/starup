@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import '../styles/overview.css';
 import {
   AlertTriangle,
@@ -8,8 +8,10 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  Search,
   Sparkles,
   SquareKanban,
+  X,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
 import {
@@ -17,6 +19,7 @@ import {
   type Board,
   type InboxView,
   type Session,
+  type TaskSummary,
   type TaskPhase,
   type Workspace,
 } from '../types';
@@ -58,7 +61,7 @@ interface CardSignal {
   tone: 'wait' | 'run' | 'done' | 'idle' | 'danger';
 }
 
-function signalOf(t: Session, phase: TaskPhase): CardSignal {
+function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
   const wf = t.workflow;
   // 看板只拿到工作流摘要（不含子代理明细）；有子代理时任务页会展示具体进度。
   const total = wf?.stepsTotal ?? 0;
@@ -141,15 +144,17 @@ function signalOf(t: Session, phase: TaskPhase): CardSignal {
   }
 }
 
-function taskPhase(t: Session): TaskPhase {
+function taskPhase(t: TaskSummary): TaskPhase {
   const p = t.task?.phase ?? 'developing';
   // 旧计划审批阶段已不存在；历史数据残留时归入执行中，避免任务从看板消失。
   return p === 'plan_review' ? 'developing' : p;
 }
 
-const EMPTY_TASKS: Session[] = [];
+const EMPTY_TASKS: TaskSummary[] = [];
+/** 每列首屏最多渲染的卡片数；其余按需展开，避免几百个任务一次挂载。 */
+const COLUMN_PAGE_SIZE = 12;
 
-const BoardCard = memo(function BoardCard({ task }: { task: Session }) {
+const BoardCard = memo(function BoardCard({ task }: { task: TaskSummary }) {
   const phaseOfTask = taskPhase(task);
   const sig = signalOf(task, phaseOfTask);
   const active = sig.tone === 'run';
@@ -189,7 +194,19 @@ const BoardCard = memo(function BoardCard({ task }: { task: Session }) {
   );
 });
 
-const BoardColumn = memo(function BoardColumn({ phase, tasks }: { phase: TaskPhase; tasks: Session[] }) {
+const BoardColumn = memo(function BoardColumn({
+  phase,
+  tasks,
+  visibleCount,
+  onShowMore,
+}: {
+  phase: TaskPhase;
+  tasks: TaskSummary[];
+  visibleCount: number;
+  onShowMore: () => void;
+}) {
+  const shown = tasks.slice(0, visibleCount);
+  const hidden = tasks.length - shown.length;
   return (
     <section className={cx('ov-col', `is-${phase}`)} aria-label={TASK_PHASE_LABELS[phase]}>
       <header className="ov-col-head">
@@ -199,17 +216,22 @@ const BoardColumn = memo(function BoardColumn({ phase, tasks }: { phase: TaskPha
       </header>
       <p className="ov-col-hint">{PHASE_HINT[phase]}</p>
       <div className="ov-col-body" role="list">
-        {tasks.map((t) => (
+        {shown.map((t) => (
           <BoardCard key={t.id} task={t} />
         ))}
         {tasks.length === 0 && <div className="ov-col-empty">暂无</div>}
+        {hidden > 0 && (
+          <button type="button" className="ov-col-more" onClick={onShowMore}>
+            显示更多 <span>还有 {hidden} 个</span>
+          </button>
+        )}
       </div>
     </section>
   );
 });
 
 export function BoardPage() {
-  const [tasks, setTasks] = useState<Session[]>([]);
+  const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [boards, setBoards] = useState<Board[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [inbox, setInbox] = useState<InboxView | null>(null);
@@ -218,12 +240,16 @@ export function BoardPage() {
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [showCancelled, setShowCancelled] = useState(false);
+  const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
+  const [visibleCounts, setVisibleCounts] = useState<Record<string, number>>({});
+  const [cancelledVisible, setCancelledVisible] = useState(COLUMN_PAGE_SIZE);
 
   const load = useCallback(async (silent = false) => {
     try {
       if (!silent) setLoading(true);
       const [t, b, w, i] = await Promise.all([
-        api.listTasks(),
+        api.listTasks({ summary: true }),
         api.listBoards(),
         api.getWorkspaces(),
         api.getInbox().catch(() => null),
@@ -254,6 +280,12 @@ export function BoardPage() {
 
   useInvalidate(['tasks', 'workflow', 'sessions', 'boards', 'inbox'], () => void load(true));
 
+  // 搜索条件变化后回到首屏批量，避免上一次展开的几百张卡片立即重新挂载。
+  useEffect(() => {
+    setVisibleCounts({});
+    setCancelledVisible(COLUMN_PAGE_SIZE);
+  }, [deferredQuery]);
+
   const refresh = async () => {
     setRefreshing(true);
     await load(true);
@@ -263,17 +295,36 @@ export function BoardPage() {
   // 看板是统一的进度总览：不区分、不切换、不配置看板，所有任务按当前阶段自动归档。
   const boardTasks = useMemo(() => [...tasks].sort((a, b) => b.updatedAt - a.updatedAt), [tasks]);
 
+  const filteredTasks = useMemo(() => {
+    const q = deferredQuery.trim().toLowerCase();
+    if (!q) return boardTasks;
+    return boardTasks.filter((t) => {
+      const phase = taskPhase(t);
+      const sig = signalOf(t, phase);
+      return [t.title, t.workspaceName, t.agentName, TASK_PHASE_LABELS[phase], sig.progressText, sig.waitingLabel ?? '']
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [boardTasks, deferredQuery]);
+
   const grouped = useMemo(() => {
-    const map = new Map<TaskPhase, Session[]>();
+    const map = new Map<TaskPhase, TaskSummary[]>();
     for (const p of OVERVIEW_PHASES) map.set(p, []);
-    const cancelled: Session[] = [];
-    for (const t of boardTasks) {
+    const cancelled: TaskSummary[] = [];
+    for (const t of filteredTasks) {
       const p = taskPhase(t);
       if (p === 'cancelled') cancelled.push(t);
       else (map.get(p) ?? map.get('developing'))!.push(t);
     }
     return { map, cancelled };
-  }, [boardTasks]);
+  }, [filteredTasks]);
+
+  const showMore = useCallback((phase: TaskPhase) => {
+    setVisibleCounts((prev) => ({ ...prev, [phase]: (prev[phase] ?? COLUMN_PAGE_SIZE) + COLUMN_PAGE_SIZE * 2 }));
+  }, []);
+  const searching = deferredQuery.trim().length > 0;
+  const visibleCancelled = grouped.cancelled.slice(0, cancelledVisible);
 
   const inboxTotal = inbox?.total ?? 0;
   const myTasks = useMemo(() => new Set(boardTasks.map((t) => t.id)), [boardTasks]);
@@ -320,7 +371,24 @@ export function BoardPage() {
           <Sparkles size={13} /> 统一进度总览
         </span>
         <span className="ov-board-desc">所有任务按阶段自动归档，无需配置流水线</span>
-        <span className="ov-board-meta">{boardTasks.length} 个任务</span>
+        <label className="ov-search">
+          <Search size={13} aria-hidden="true" />
+          <input
+            value={query}
+            placeholder="搜索任务、工作区或状态…"
+            aria-label="搜索任务"
+            spellCheck={false}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {query && (
+            <button type="button" aria-label="清空搜索" title="清空搜索" onClick={() => setQuery('')}>
+              <X size={12} />
+            </button>
+          )}
+        </label>
+        <span className="ov-board-meta">
+          {searching ? `匹配 ${filteredTasks.length} / ${boardTasks.length}` : `${boardTasks.length} 个任务`}
+        </span>
         {boardInboxCount > 0 && <span className="ov-board-tag is-wait">本看板 {boardInboxCount} 件待办</span>}
       </div>
 
@@ -341,9 +409,30 @@ export function BoardPage() {
         <>
           <div className="ov-board" role="list" aria-label="任务阶段总览">
             {OVERVIEW_PHASES.map((phase) => (
-              <BoardColumn key={phase} phase={phase} tasks={grouped.map.get(phase) ?? EMPTY_TASKS} />
+              <BoardColumn
+                key={phase}
+                phase={phase}
+                tasks={grouped.map.get(phase) ?? EMPTY_TASKS}
+                visibleCount={visibleCounts[phase] ?? COLUMN_PAGE_SIZE}
+                onShowMore={() => showMore(phase)}
+              />
             ))}
           </div>
+
+          {searching && filteredTasks.length === 0 && (
+            <div className="ov-empty">
+              <div className="ov-empty-icon">
+                <Search size={20} />
+              </div>
+              <h3>没有匹配「{deferredQuery.trim()}」的任务</h3>
+              <p>可以按任务标题、工作区、阶段或当前状态搜索。</p>
+              <div className="ov-empty-actions">
+                <Button variant="ghost" icon={<X size={14} />} onClick={() => setQuery('')}>
+                  清空搜索
+                </Button>
+              </div>
+            </div>
+          )}
 
           {grouped.cancelled.length > 0 && (
             <div className="ov-cancelled">
@@ -354,7 +443,7 @@ export function BoardPage() {
               </button>
               {showCancelled && (
                 <div className="ov-cancelled-list">
-                  {grouped.cancelled.map((t) => (
+                  {visibleCancelled.map((t) => (
                     <button
                       key={t.id}
                       type="button"
@@ -368,6 +457,15 @@ export function BoardPage() {
                       </div>
                     </button>
                   ))}
+                  {grouped.cancelled.length > visibleCancelled.length && (
+                    <button
+                      type="button"
+                      className="ov-col-more"
+                      onClick={() => setCancelledVisible((v) => v + COLUMN_PAGE_SIZE * 2)}
+                    >
+                      显示更多 <span>还有 {grouped.cancelled.length - visibleCancelled.length} 个</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>

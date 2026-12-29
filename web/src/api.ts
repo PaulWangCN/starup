@@ -29,6 +29,7 @@ import type {
   TaskEvent,
   TaskInstruction,
   TaskReviewComment,
+  TaskSummary,
   MessagesResponse,
   OpencodePreview,
   ProviderConfig,
@@ -299,6 +300,14 @@ export interface McpPayload {
   autoStart?: boolean;
 }
 
+function listTasks(): Promise<{ tasks: Session[] }>;
+function listTasks(params: { summary?: false }): Promise<{ tasks: Session[] }>;
+function listTasks(params: { summary: true }): Promise<{ tasks: TaskSummary[] }>;
+async function listTasks(params: { summary?: boolean } = {}): Promise<{ tasks: Session[] } | { tasks: TaskSummary[] }> {
+  if (params.summary) return request<{ tasks: TaskSummary[] }>('GET', '/tasks?summary=1');
+  return request<{ tasks: Session[] }>('GET', '/tasks');
+}
+
 export const api = {
   // ---------- 系统 ----------
   health: () => request<HealthInfo>('GET', '/health'),
@@ -425,7 +434,7 @@ export const api = {
 
   // ---------- 看板（只读总览）与任务 ----------
   listBoards: () => request<{ boards: Board[] }>('GET', '/boards'),
-  listTasks: () => request<{ tasks: Session[] }>('GET', '/tasks'),
+  listTasks,
   createTask: (body: TaskCreatePayload) => request<CreateTaskResponse>('POST', '/tasks', body),
   updateTaskBudget: (id: string, body: TaskBudgetPayload) =>
     request<{ task: Session }>('PATCH', `/tasks/${enc(id)}`, body),
