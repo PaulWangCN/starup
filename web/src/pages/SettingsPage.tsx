@@ -161,6 +161,7 @@ export function SettingsPage() {
   const update = useUpdate();
   const desktop = isDesktop();
   const [section, setSection] = useState<SettingsSectionId>('models');
+  const pageRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
   const navItemRefs = useRef<Partial<Record<SettingsSectionId, HTMLButtonElement | null>>>({});
@@ -249,11 +250,18 @@ export function SettingsPage() {
   });
 
   // 切换二级菜单后，右侧内容区滚动回顶部。
+  // 宽屏滚动容器是 .settings-content；窄屏（<=900px）页面整体滚动，需要同时复位 .settings-page。
   useEffect(() => {
     const el = contentRef.current;
-    if (!el) return;
-    if (typeof el.scrollTo === 'function') el.scrollTo({ top: 0 });
-    else el.scrollTop = 0;
+    if (el) {
+      if (typeof el.scrollTo === 'function') el.scrollTo({ top: 0 });
+      else el.scrollTop = 0;
+    }
+    const pageEl = pageRef.current;
+    if (pageEl) {
+      if (typeof pageEl.scrollTo === 'function') pageEl.scrollTo({ top: 0 });
+      else pageEl.scrollTop = 0;
+    }
   }, [section]);
 
   // 窄屏横向二级菜单：把选中项滚入可视区域。
@@ -393,7 +401,7 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="page settings-page">
+    <div className="page settings-page" ref={pageRef}>
       <div className="page-head">
         <div className="page-head-main">
           <div className="page-title-row">

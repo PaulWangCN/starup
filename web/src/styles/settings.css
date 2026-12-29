@@ -1234,6 +1234,7 @@
   min-height: 0;
   display: grid;
   grid-template-columns: 208px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 20px;
   align-items: stretch;
 }
