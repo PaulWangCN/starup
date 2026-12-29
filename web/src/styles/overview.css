@@ -473,6 +473,21 @@
 .ov-card.is-waiting .ov-card-fill {
   background: var(--warn);
 }
+/* 不确定进度：运行中但暂无可量化工作单元 → 35% 宽滑块水平循环，不显示百分比。 */
+.ov-card-track.is-indeterminate .ov-card-fill {
+  width: 35%;
+  min-width: 20px;
+  transition: none;
+  animation: ov-card-indeterminate 1.4s ease-in-out infinite;
+}
+@keyframes ov-card-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(286%);
+  }
+}
 
 .ov-card-detail {
   font-size: 10.5px;
@@ -1300,6 +1315,10 @@
   }
   .ov-card-wait-dot {
     animation: none;
+  }
+  .ov-card-track.is-indeterminate .ov-card-fill {
+    animation: none;
+    transform: none;
   }
 }
 

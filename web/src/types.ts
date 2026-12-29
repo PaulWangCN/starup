@@ -360,6 +360,21 @@ export interface TaskPlan {
   reworkCount?: number;
 }
 
+/** 看板卡片进度：由后端根据步骤 / 子代理 / 阶段推导，前端只负责展示。 */
+export interface TaskProgress {
+  /** 0-100 确定进度；null = 无法量化。 */
+  percent: number | null;
+  /** 是否渲染进度条；已取消为 false。 */
+  visible: boolean;
+  /** 运行中但暂无可量化工作单元 → 不确定进度条，不显示百分比。 */
+  indeterminate: boolean;
+  completed: number;
+  total: number;
+  source: 'steps' | 'workers' | 'phase' | 'none';
+  /** 如「子代理 2/4 已完成」「步骤 3/5 已完成」。 */
+  label: string | null;
+}
+
 export interface WorkflowSummary {
   status: PlanStatus | 'idle';
   pauseReason: string | null;
@@ -377,6 +392,7 @@ export interface WorkflowSummary {
   version?: number;
   approvedAt?: number | null;
   acceptedAt?: number | null;
+  progress?: TaskProgress;
 }
 
 export interface WorkflowView {
@@ -521,7 +537,9 @@ export interface TaskSummary {
   workspaceName: string;
   agentName: string;
   task: Pick<SessionTaskInfo, 'status' | 'name' | 'color' | 'phase' | 'waitingOnYou' | 'attention'> | null;
-  workflow: Pick<WorkflowSummary, 'status' | 'stepsTotal' | 'stepsCompleted' | 'pauseKind'> | null;
+  workflow: Pick<WorkflowSummary, 'status' | 'stepsTotal' | 'stepsCompleted' | 'pauseKind' | 'progress'> | null;
+  /** 卡片进度条数据；旧后端可能缺失，前端按运行时兜底处理。 */
+  progress: TaskProgress;
   running: boolean;
   /** 任务创建时刻；卡片「总时长」的起点。 */
   createdAt: number;
