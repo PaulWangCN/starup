@@ -2652,45 +2652,6 @@
 }
 .ctx-brain-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 
-/* ---------- 对话页「开始开发」提示条 ---------- */
-.chat-promote-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  flex-wrap: wrap;
-  padding: 8px 14px;
-  margin: 10px 14px 0;
-  border-radius: 11px;
-  border: 1px solid var(--border);
-  background: var(--bg-panel);
-  flex-shrink: 0;
-}
-.chat-promote-text {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--text-2);
-  min-width: 0;
-  flex: 1 1 300px;
-}
-.chat-promote-text svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--accent);
-}
-.chat-promote-text strong {
-  color: var(--text);
-  font-weight: 650;
-  margin-right: 4px;
-}
-.chat-promote-bar .btn,
-.chat-promote-bar button {
-  flex-shrink: 0;
-}
-
 /* ---------- 工作区环境预检弹窗 ---------- */
 .preflight-dialog { display: flex; flex-direction: column; gap: 13px; min-width: 0; }
 .preflight-target { display: flex; align-items: flex-start; gap: 9px; padding: 10px 12px; border-radius: 10px; background: var(--bg-muted); border: 1px solid var(--border-subtle); color: var(--accent); }
