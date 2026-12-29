@@ -128,7 +128,6 @@ export class Renderer {
     console.log(`  ${chalk.cyan('/exit')}     - 退出程序`);
     console.log(`  ${chalk.cyan('/quit')}     - 退出程序`);
     console.log(`  ${chalk.cyan('/tools')}    - 列出可用工具`);
-    console.log(`  ${chalk.cyan('/skills')}   - 列出已加载的 Skills`);
     console.log(`  ${chalk.cyan('/status')}   - 显示系统状态`);
     console.log(`  ${chalk.cyan('/clear')}    - 清空屏幕`);
     console.log(`  ${chalk.cyan('/history')}  - 显示对话历史`);
@@ -156,39 +155,17 @@ export class Renderer {
   }
 
   /**
-   * 显示 Skill 列表
-   */
-  showSkills(skills: { name: string; description: string }[]): void {
-    console.log();
-    console.log(chalk.bold('已加载 Skills:'));
-    if (skills.length === 0) {
-      console.log(chalk.gray('  (无)'));
-    } else {
-      for (const skill of skills) {
-        const shortDesc = skill.description.length > 50 
-          ? skill.description.substring(0, 50) + '...' 
-          : skill.description;
-        console.log(`  ${chalk.green('•')} ${chalk.cyan(skill.name)}`);
-        console.log(`    ${chalk.gray(shortDesc)}`);
-      }
-    }
-    console.log();
-  }
-
-  /**
    * 显示状态
    */
   showStatus(status: {
     initialized: boolean;
     sessions: number;
-    skills: number;
     tools: number;
   }): void {
     console.log();
     console.log(chalk.bold('系统状态:'));
     console.log(`  初始化: ${status.initialized ? chalk.green('✓') : chalk.red('✗')}`);
     console.log(`  会话数: ${chalk.cyan(status.sessions)}`);
-    console.log(`  Skills: ${chalk.cyan(status.skills)}`);
     console.log(`  工具数: ${chalk.cyan(status.tools)}`);
     console.log();
   }

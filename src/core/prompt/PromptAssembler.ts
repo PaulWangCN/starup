@@ -1,12 +1,11 @@
 /**
  * StarUp AI 六层Prompt组装引擎（简化版）
- * L5 层直接读取 skills_index.md
  */
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import { ToolDefinition, Skill, ToolParameter } from '../../types';
+import { ToolDefinition, ToolParameter } from '../../types';
 import { logger } from '../../utils/Logger';
 
 // ==================== 类型定义 ====================
@@ -46,39 +45,29 @@ export interface ToolRegistryInterface {
   getToolDescriptions(): any[];
 }
 
-export interface SkillRegistryInterface {
-  getAll(): Skill[];
-  getSkillDescriptions(): { name: string; description: string }[];
-  getBuiltinSkillsDescription(): string;
-}
-
 // ==================== PromptAssembler 类 ====================
 
 export class PromptAssembler {
   private config: PromptLayerConfig;
   private toolRegistry: ToolRegistryInterface;
-  private skillRegistry: SkillRegistryInterface;
   private cache: Map<string, { content: string; timestamp: number }> = new Map();
 
   constructor(
     config: PromptLayerConfig,
-    toolRegistry: ToolRegistryInterface,
-    skillRegistry: SkillRegistryInterface
+    toolRegistry: ToolRegistryInterface
   ) {
     this.config = config;
     this.toolRegistry = toolRegistry;
-    this.skillRegistry = skillRegistry;
   }
 
   /**
-   * 组装完整的七层Prompt
+   * 组装完整的六层Prompt
    * L0: AGENTS.md - 工作区指南（含记忆系统说明）
    * L1: SOUL.md - 灵魂/人格
    * L2: IDENTITY.md - 身份标识
    * L3: USER.md - 用户画像
    * L4: TOOLS - 可用工具
-   * L5: SKILLS - 技能能力
-   * L6: RUNTIME_CONTEXT - 运行时上下文
+   * L5: RUNTIME_CONTEXT - 运行时上下文
    */
   async assemble(agentId: string, runtimeContext: RuntimeContext): Promise<AssembledPrompt> {
     const agentPath = this.getAgentPath(agentId);
@@ -91,8 +80,7 @@ export class PromptAssembler {
     ]);
 
     const layer4 = this.generateLayer4(this.toolRegistry.getAll());
-    const layer5 = await this.loadLayer5();
-    const layer6 = this.generateLayer6(runtimeContext);
+    const layer5 = this.generateLayer5(runtimeContext);
 
     const content = this.combineLayers([
       { name: 'L0_AGENTS', content: layer0, required: true },
@@ -100,8 +88,7 @@ export class PromptAssembler {
       { name: 'L2_IDENTITY', content: layer2, required: true },
       { name: 'L3_USER_PROFILE', content: layer3, required: false },
       { name: 'L4_TOOLS', content: layer4, required: true },
-      { name: 'L5_SKILLS', content: layer5, required: true },
-      { name: 'L6_RUNTIME', content: layer6, required: true },
+      { name: 'L5_RUNTIME', content: layer5, required: true },
     ]);
 
     let assembled: AssembledPrompt = {
@@ -114,8 +101,7 @@ export class PromptAssembler {
         L2_IDENTITY: !!layer2,
         L3_USER_PROFILE: !!layer3,
         L4_TOOLS: !!layer4,
-        L5_SKILLS: !!layer5,
-        L6_RUNTIME: !!layer6,
+        L5_RUNTIME: !!layer5,
       },
     };
 
@@ -234,29 +220,7 @@ export class PromptAssembler {
     return this.wrapLayer('TOOLS', content);
   }
 
-  /**
-   * L5: Skills 层
-   * 从 skills_index.md 读取已安装 skills 的精简索引
-   */
-  private async loadLayer5(): Promise<string> {
-    const indexPath = path.join(process.cwd(), '.starup', 'skills_index.md');
-    let content: string;
-    
-    try {
-      content = await fs.readFile(indexPath, 'utf-8');
-      // 防止过长导致上下文膨胀
-      const maxChars = 4000;
-      if (content.length > maxChars) {
-        content = content.substring(0, maxChars) + '\n\n_...（更多 skill 请使用 /skills 查看）_';
-      }
-    } catch {
-      content = '_当前没有安装的 skills。需要时可用 clawhub skill 搜索安装。_';
-    }
-
-    return this.wrapLayer('SKILLS', '# Skills 能力层\n\n' + content);
-  }
-
-  private generateLayer6(context: RuntimeContext): string {
+  private generateLayer5(context: RuntimeContext): string {
     const date = new Date(context.timestamp);
     const content = [
       '# 运行时上下文',
@@ -351,7 +315,7 @@ export class PromptAssembler {
       const layerContent = match[0];
       let priority = 1;
       if (name === 'L1_SOUL' || name === 'L2_IDENTITY') priority = 3;
-      else if (name === 'L6_RUNTIME') priority = 2;
+      else if (name === 'L5_RUNTIME') priority = 2;
       layers.push({ name, content: layerContent, priority });
     }
     layers.sort((a, b) => b.priority - a.priority);

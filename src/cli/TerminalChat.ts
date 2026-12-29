@@ -33,8 +33,7 @@ export class TerminalChat {
     const promptConfig = createDefaultConfig();
     this.promptAssembler = new PromptAssembler(
       promptConfig,
-      this.core.toolRegistry,
-      this.core.skillRegistry
+      this.core.toolRegistry
     );
   }
 
@@ -70,7 +69,7 @@ export class TerminalChat {
     // 显示欢迎界面
     this.renderer.showWelcome();
     const status = this.core.getStatus();
-    this.renderer.system(`已加载 ${status.skills} 个 Skills, ${status.tools} 个工具`);
+    this.renderer.system(`已加载 ${status.tools} 个工具`);
     this.renderer.system(`会话: ${mainSession.id.substring(0, 8)}... 已初始化`);
     this.renderer.separator();
 
@@ -366,10 +365,6 @@ export class TerminalChat {
         this.showStatus();
         return true;
 
-      case 'skills':
-        console.log('ℹ️ Skills are loaded from ./.starup/skills/');
-        return true;
-
       case 'tools':
         this.showTools();
         return true;
@@ -614,7 +609,6 @@ export class TerminalChat {
   /exit, /quit    退出程序
   /help           显示帮助
   /status         显示系统状态
-  /skills         列出已加载的 Skills
   /tools          列出可用工具
   /tasks          列出定时任务
   /clear          清空屏幕
@@ -646,7 +640,6 @@ export class TerminalChat {
 
     console.log(`
 系统状态:
-  Skills: ${status.skills}
   工具: ${status.tools}
   会话: ${stats.total} (活跃: ${stats.active}, 子代理: ${stats.subAgents})
 `);
@@ -693,7 +686,7 @@ export class TerminalChat {
     console.clear();
     this.renderer.showWelcome();
     const status = this.core.getStatus();
-    this.renderer.system(`已加载 ${status.skills} 个 Skills, ${status.tools} 个工具`);
+    this.renderer.system(`已加载 ${status.tools} 个工具`);
     this.renderer.system(`会话: ${this.mainSessionId?.substring(0, 8)}... 已初始化`);
     this.renderer.separator();
   }
@@ -938,29 +931,6 @@ export class TerminalChat {
       });
     }
     
-    // Skill 统计
-    const skillStats = metricService.getSkillStats(days);
-    console.log(chalk.cyan('\n\n🎯 Skill 执行统计'));
-    console.log(`   总计: ${skillStats.total} 次执行`);
-    console.log(`   成功: ${chalk.green(skillStats.success)} (${((skillStats.success/skillStats.total)*100).toFixed(1)}%)`);
-    console.log(`   失败: ${chalk.red(skillStats.failed)} (${((skillStats.failed/skillStats.total)*100).toFixed(1)}%)`);
-    
-    if (skillStats.byRole.length > 0) {
-      console.log(chalk.gray('\n   Subagent 角色效率:'));
-      console.log(chalk.gray('   ' + '─'.repeat(55)));
-      console.log(chalk.gray(`   ${'角色'.padEnd(15)} ${'执行次数'.padEnd(10)} ${'平均步数'.padEnd(10)} ${'平均工具'.padEnd(10)} ${'成功率'.padEnd(10)}`));
-      console.log(chalk.gray('   ' + '─'.repeat(55)));
-      
-      skillStats.byRole.forEach((role) => {
-        const successRate = role.success_rate >= 80 
-          ? chalk.green(`${role.success_rate}%`)
-          : role.success_rate >= 50 
-            ? chalk.yellow(`${role.success_rate}%`)
-            : chalk.red(`${role.success_rate}%`);
-        console.log(`   ${role.subagent_role.padEnd(15)} ${String(role.total_executions).padEnd(10)} ${String(role.avg_steps).padEnd(10)} ${String(role.avg_tool_calls).padEnd(10)} ${successRate.padEnd(10)}`);
-      });
-    }
-    
     console.log();
     console.log(chalk.gray('提示: 使用 /metrics <天数> 查看指定周期的统计'));
     console.log(chalk.gray('─'.repeat(60)));
@@ -968,11 +938,11 @@ export class TerminalChat {
   }
 
   /**
-   * 显示当前系统提示词（完整七层 Prompt）
+   * 显示当前系统提示词（完整六层 Prompt）
    */
   private async showSystemPrompt(): Promise<void> {
     console.log();
-    console.log(chalk.bold('📝 当前系统提示词（完整七层 Prompt）'));
+    console.log(chalk.bold('📝 当前系统提示词（完整六层 Prompt）'));
     console.log(chalk.gray('═'.repeat(70)));
 
     try {
@@ -1004,7 +974,7 @@ export class TerminalChat {
       console.log(chalk.gray('─'.repeat(70)));
       console.log(assembled.content);
       console.log(chalk.gray('─'.repeat(70)));
-      console.log(chalk.gray(`\n💡 提示: 此提示词包含 ${Object.values(assembled.layers).filter(Boolean).length} 层上下文（L0-L6）`));
+      console.log(chalk.gray(`\n💡 提示: 此提示词包含 ${Object.values(assembled.layers).filter(Boolean).length} 层上下文（L0-L5）`));
       console.log();
     } catch (error) {
       this.renderer.error(`获取系统提示词失败: ${error}`);
@@ -1039,7 +1009,7 @@ export class TerminalChat {
   }
 
   private completer(line: string): [string[], string] {
-    const completions = ['/exit', '/quit', '/help', '/status', '/skills', '/tools', '/tasks', '/clear', '/history', '/agents', '/team', '/analyze', '/m', '/multi', '/metrics', '/prompt', '/system', '/new'];
+    const completions = ['/exit', '/quit', '/help', '/status', '/tools', '/tasks', '/clear', '/history', '/agents', '/team', '/analyze', '/m', '/multi', '/metrics', '/prompt', '/system', '/new'];
     const hits = completions.filter((c) => c.startsWith(line));
     return [hits.length ? hits : completions, line];
   }

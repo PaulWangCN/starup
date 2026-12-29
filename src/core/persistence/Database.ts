@@ -55,21 +55,6 @@ export interface ToolCallMetrics {
   timestamp: number;
 }
 
-export interface SkillExecutionMetrics {
-  id: string;
-  skill_id: string;
-  session_id: string;
-  mission_id?: string;
-  subagent_role?: string;
-  steps_count: number;
-  tool_calls_count: number;
-  llm_calls_count: number;
-  duration_ms: number;
-  success: boolean;
-  completed: boolean;
-  timestamp: number;
-}
-
 export class StarUpDatabase {
   private db: SqliteDatabase | null = null;
   private dbPath: string;
@@ -191,27 +176,8 @@ export class StarUpDatabase {
       CREATE INDEX IF NOT EXISTS idx_tool_success ON tool_call_metrics(success);
     `);
 
-    // Skill 执行监控表
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS skill_execution_metrics (
-        id TEXT PRIMARY KEY,
-        skill_id TEXT NOT NULL,
-        session_id TEXT NOT NULL,
-        mission_id TEXT,
-        subagent_role TEXT,
-        steps_count INTEGER NOT NULL DEFAULT 0,
-        tool_calls_count INTEGER NOT NULL DEFAULT 0,
-        llm_calls_count INTEGER NOT NULL DEFAULT 0,
-        duration_ms INTEGER NOT NULL,
-        success INTEGER NOT NULL DEFAULT 1,
-        completed INTEGER NOT NULL DEFAULT 1,
-        timestamp INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_skill_id ON skill_execution_metrics(skill_id);
-      CREATE INDEX IF NOT EXISTS idx_skill_session ON skill_execution_metrics(session_id);
-      CREATE INDEX IF NOT EXISTS idx_skill_timestamp ON skill_execution_metrics(timestamp);
-      CREATE INDEX IF NOT EXISTS idx_skill_success ON skill_execution_metrics(success);
-    `);
+    // 清理已废弃的旧表（幂等）
+    this.db.exec(`DROP TABLE IF EXISTS skill_execution_metrics;`);
 
     logger.debug('Database', 'Tables created successfully');
   }
@@ -667,135 +633,6 @@ export class StarUpDatabase {
     return stmt.all(...params) as any[];
   }
 
-  // ==================== Skill 执行监控 ====================
-
-  /**
-   * 记录 Skill 执行指标
-   */
-  recordSkillExecutionMetrics(metrics: Omit<SkillExecutionMetrics, 'id'>): string {
-    if (!this.db) throw new Error('Database not initialized');
-
-    const id = `skill-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-
-    const stmt = this.db.prepare(`
-      INSERT INTO skill_execution_metrics 
-      (id, skill_id, session_id, mission_id, subagent_role, steps_count, tool_calls_count, 
-       llm_calls_count, duration_ms, success, completed, timestamp)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    stmt.run(
-      id,
-      metrics.skill_id,
-      metrics.session_id,
-      metrics.mission_id || null,
-      metrics.subagent_role || null,
-      metrics.steps_count,
-      metrics.tool_calls_count,
-      metrics.llm_calls_count,
-      metrics.duration_ms,
-      metrics.success ? 1 : 0,
-      metrics.completed ? 1 : 0,
-      metrics.timestamp
-    );
-
-    return id;
-  }
-
-  /**
-   * 获取 Skill 执行统计
-   */
-  getSkillExecutionStats(options: {
-    since?: number;
-    skillId?: string;
-    limit?: number;
-  } = {}): Array<{
-    skill_id: string;
-    total_executions: number;
-    success_count: number;
-    fail_count: number;
-    avg_steps: number;
-    avg_tool_calls: number;
-    avg_duration_ms: number;
-    completion_rate: number;
-  }> {
-    if (!this.db) return [];
-
-    let sql = `
-      SELECT 
-        skill_id,
-        COUNT(*) as total_executions,
-        SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END) as success_count,
-        SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END) as fail_count,
-        ROUND(AVG(steps_count), 2) as avg_steps,
-        ROUND(AVG(tool_calls_count), 2) as avg_tool_calls,
-        ROUND(AVG(duration_ms), 2) as avg_duration_ms,
-        ROUND(100.0 * SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END) / COUNT(*), 2) as completion_rate
-      FROM skill_execution_metrics
-      WHERE 1=1
-    `;
-    const params: any[] = [];
-
-    if (options.since) {
-      sql += ' AND timestamp >= ?';
-      params.push(options.since);
-    }
-
-    if (options.skillId) {
-      sql += ' AND skill_id = ?';
-      params.push(options.skillId);
-    }
-
-    sql += ' GROUP BY skill_id ORDER BY total_executions DESC';
-
-    if (options.limit) {
-      sql += ' LIMIT ?';
-      params.push(options.limit);
-    }
-
-    const stmt = this.db.prepare(sql);
-    return stmt.all(...params) as any[];
-  }
-
-  /**
-   * 获取 Subagent 角色效率统计
-   */
-  getSubagentRoleStats(options: {
-    since?: number;
-  } = {}): Array<{
-    subagent_role: string;
-    total_executions: number;
-    avg_steps: number;
-    avg_tool_calls: number;
-    avg_duration_ms: number;
-    success_rate: number;
-  }> {
-    if (!this.db) return [];
-
-    let sql = `
-      SELECT 
-        COALESCE(subagent_role, 'unknown') as subagent_role,
-        COUNT(*) as total_executions,
-        ROUND(AVG(steps_count), 2) as avg_steps,
-        ROUND(AVG(tool_calls_count), 2) as avg_tool_calls,
-        ROUND(AVG(duration_ms), 2) as avg_duration_ms,
-        ROUND(100.0 * SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END) / COUNT(*), 2) as success_rate
-      FROM skill_execution_metrics
-      WHERE 1=1
-    `;
-    const params: any[] = [];
-
-    if (options.since) {
-      sql += ' AND timestamp >= ?';
-      params.push(options.since);
-    }
-
-    sql += ' GROUP BY subagent_role ORDER BY total_executions DESC';
-
-    const stmt = this.db.prepare(sql);
-    return stmt.all(...params) as any[];
-  }
-
   /**
    * 清理旧的监控数据
    */
@@ -807,10 +644,7 @@ export class StarUpDatabase {
     const toolStmt = this.db.prepare('DELETE FROM tool_call_metrics WHERE timestamp < ?');
     const toolResult = toolStmt.run(cutoff);
     
-    const skillStmt = this.db.prepare('DELETE FROM skill_execution_metrics WHERE timestamp < ?');
-    const skillResult = skillStmt.run(cutoff);
-    
-    logger.debug('Database', `Cleaned up ${toolResult.changes} tool metrics and ${skillResult.changes} skill metrics`);
+    logger.debug('Database', `Cleaned up ${toolResult.changes} tool metrics`);
   }
 
   // ==================== 工具方法 ====================

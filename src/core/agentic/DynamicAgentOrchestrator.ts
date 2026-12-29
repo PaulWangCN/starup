@@ -797,7 +797,7 @@ Agent ID：${agent.id}
     const capabilities: Record<DynamicAgentRole, AgentCapabilities> = {
       planner: { canPlan: true, canCode: false, canReview: false, canTest: false, canWrite: true, tools: ['read', 'fetch', 'web_fetch'] },
       researcher: { canPlan: false, canCode: false, canReview: false, canTest: false, canWrite: true, tools: ['read', 'fetch', 'web_fetch', 'grep'] },
-      architect: { canPlan: true, canCode: true, canReview: true, canTest: false, canWrite: true, tools: ['read', 'write', 'edit', 'listSkills'] },
+      architect: { canPlan: true, canCode: true, canReview: true, canTest: false, canWrite: true, tools: ['read', 'write', 'edit'] },
       coder: { canPlan: false, canCode: true, canReview: false, canTest: false, canWrite: false, tools: ['read', 'write', 'edit', 'exec', 'grep'] },
       reviewer: { canPlan: false, canCode: true, canReview: true, canTest: false, canWrite: true, tools: ['read', 'grep', 'write'] },
       tester: { canPlan: false, canCode: true, canReview: false, canTest: true, canWrite: false, tools: ['read', 'write', 'edit', 'exec'] },
