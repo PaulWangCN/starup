@@ -2912,3 +2912,262 @@
   flex-shrink: 0;
   color: var(--accent);
 }
+
+/* ── 文本附件：Composer 文件 chip、消息文件卡片与预览对话框 ───────── */
+
+.composer-attachment-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  max-width: min(240px, 100%);
+  height: 46px;
+  padding: 0 30px 0 10px;
+}
+
+.composer-attachment-text > svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.composer-attachment-text-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.composer-attachment-text-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 560;
+}
+
+.composer-attachment-text-size {
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.composer-attachment-text .composer-attachment-remove {
+  top: 50%;
+  right: 5px;
+  margin-top: -9.5px;
+}
+
+/* 消息气泡内文本附件：图片网格在上，文本卡片在下 */
+.msg-user-bubble.attachments-files {
+  width: min(340px, 84%);
+}
+
+.msg-attachments + .msg-file-attachments {
+  margin-top: 6px;
+}
+
+.msg-file-attachments {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.msg-file-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elev);
+  color: var(--text);
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+  transition: border-color var(--t-fast) ease, background var(--t-fast) ease;
+}
+
+.msg-file-card:hover {
+  border-color: var(--accent-border);
+  background: var(--bg-muted);
+}
+
+.msg-file-card:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.msg-file-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.msg-file-card-meta {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.msg-file-card-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 560;
+  line-height: 1.45;
+}
+
+.msg-file-card-sub {
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+/* 文本附件预览对话框（沿用 attachment-lightbox 遮罩与面板骨架） */
+.attachment-file-panel {
+  width: min(820px, 100%);
+}
+
+.attachment-file-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px;
+  background: #111114;
+}
+
+.attachment-file-content {
+  margin: 0;
+  min-width: 0;
+  color: #e6e6ea;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  tab-size: 2;
+}
+
+.attachment-file-content:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+  border-radius: 4px;
+}
+
+.attachment-file-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 160px;
+  color: rgba(233, 233, 236, 0.68);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.attachment-file-retry {
+  padding: 4px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e9e9ec;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background var(--t-fast) ease;
+}
+
+.attachment-file-retry:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.attachment-file-retry:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.65);
+}
+
+.attachment-file-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  padding: 9px 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.attachment-file-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e9e9ec;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.5;
+  text-decoration: none;
+  transition: background var(--t-fast) ease;
+}
+
+.attachment-file-download:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.attachment-file-download:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.65);
+}
+
+@media (max-width: 560px) {
+  .msg-user-bubble.attachments-files {
+    width: 100%;
+    max-width: min(100%, 340px);
+  }
+
+  .composer-attachment-text {
+    max-width: min(200px, 100%);
+  }
+
+  .attachment-file-panel {
+    width: 100%;
+  }
+
+  .attachment-file-body {
+    padding: 10px 12px;
+  }
+
+  .attachment-file-content {
+    font-size: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg-file-card,
+  .attachment-file-retry,
+  .attachment-file-download {
+    transition: none !important;
+  }
+}

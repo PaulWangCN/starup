@@ -381,6 +381,13 @@ export const api = {
       ...(name ? { name } : {}),
     }),
   attachmentUrl: (id: string) => `${BASE}/chat/attachments/${enc(id)}`,
+  /** 上传一段粘贴文本为文本文件附件，返回可随消息提交的附件元数据。 */
+  uploadTextAttachment: (sessionId: string, text: string, name?: string) =>
+    request<{ ok: true; attachment: UiAttachment }>('POST', `/sessions/${enc(sessionId)}/attachments`, {
+      kind: 'text',
+      text,
+      ...(name ? { name } : {}),
+    }),
   retrySession: (id: string, runId?: string | null) =>
     request<RetryResponse>('POST', `/sessions/${enc(id)}/retry`, runId ? { runId } : {}),
   stopSession: (id: string) => request<StopResponse>('POST', `/sessions/${enc(id)}/stop`),
