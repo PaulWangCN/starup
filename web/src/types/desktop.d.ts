@@ -127,6 +127,14 @@ interface StarUpDesktopBridge {
   onUpdateState(handler: (state: StarUpUpdateState) => void): () => void;
   /** 订阅主进程命令，返回取消订阅函数 */
   onCommand(handler: (command: StarUpDesktopCommand) => void): () => void;
+  /** 弹出顶部标题条「应用 / 编辑」菜单（x/y 为相对内容区的 CSS 像素） */
+  showAppMenu(name: 'application' | 'edit', x: number, y: number): void;
+  /** 同步 Windows 标题栏覆盖层颜色；其他平台返回 false */
+  setTitleBarTheme(theme: 'dark' | 'light'): Promise<boolean>;
+  /** 自绘窗口按钮（Linux）：最小化 / 最大化切换 / 关闭 */
+  windowControl(action: 'minimize' | 'maximize' | 'close'): Promise<{ maximized: boolean }>;
+  /** 订阅窗口最大化状态变化，返回取消订阅函数 */
+  onWindowState(handler: (state: { maximized: boolean }) => void): () => void;
 }
 
 interface Window {

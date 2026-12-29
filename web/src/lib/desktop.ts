@@ -37,6 +37,68 @@ export function isDesktop(): boolean {
 }
 
 /**
+ * 是否启用自绘标题条：桌面端 Windows / Linux 且 preload 暴露了对应桥能力。
+ * macOS 使用原生标题栏与原生应用菜单，Web 控制台保持原有侧栏品牌头。
+ */
+export function hasDesktopTitleBar(bridge: StarUpDesktopBridge | null = getDesktopBridge()): bridge is StarUpDesktopBridge {
+  if (!bridge) return false;
+  if (bridge.platform !== 'win32' && bridge.platform !== 'linux') return false;
+  return (
+    typeof bridge.showAppMenu === 'function' &&
+    typeof bridge.setTitleBarTheme === 'function' &&
+    typeof bridge.windowControl === 'function' &&
+    typeof bridge.onWindowState === 'function'
+  );
+}
+
+/** 在标题条按钮下方弹出原生菜单；坐标相对窗口内容区。非桌面/桥不完整时静默忽略。 */
+export function showDesktopAppMenu(name: 'application' | 'edit', x: number, y: number): void {
+  const bridge = getDesktopBridge();
+  if (!hasDesktopTitleBar(bridge)) return;
+  try {
+    bridge.showAppMenu(name, x, y);
+  } catch {
+    /* 菜单弹出失败不影响页面 */
+  }
+}
+
+/** 同步界面主题到主进程（Windows 标题栏覆盖层）；非桌面返回 false。 */
+export async function syncDesktopTitleBarTheme(theme: 'dark' | 'light'): Promise<boolean> {
+  const bridge = getDesktopBridge();
+  if (!hasDesktopTitleBar(bridge)) return false;
+  try {
+    return (await bridge.setTitleBarTheme(theme)) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** 自绘窗口按钮控制（Linux）；非桌面或失败时返回 null。 */
+export async function controlDesktopWindow(
+  action: 'minimize' | 'maximize' | 'close'
+): Promise<{ maximized: boolean } | null> {
+  const bridge = getDesktopBridge();
+  if (!hasDesktopTitleBar(bridge)) return null;
+  try {
+    return await bridge.windowControl(action);
+  } catch {
+    return null;
+  }
+}
+
+/** 订阅窗口最大化状态变化；非桌面返回空取消函数。 */
+export function onDesktopWindowState(handler: (state: { maximized: boolean }) => void): () => void {
+  const bridge = getDesktopBridge();
+  if (!hasDesktopTitleBar(bridge)) return () => undefined;
+  try {
+    const unsubscribe = bridge.onWindowState(handler);
+    return typeof unsubscribe === 'function' ? unsubscribe : () => undefined;
+  } catch {
+    return () => undefined;
+  }
+}
+
+/**
  * 调用原生目录选择器。非桌面环境返回 null；桌面端用户取消也返回 null。
  * 桥调用失败（IPC 异常）会向上抛出，由调用方展示错误。
  */

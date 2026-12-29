@@ -467,6 +467,10 @@ function pageSnapshotFn() {
     .filter(Boolean);
   const themeBtn = document.querySelector('.theme-toggle');
   const sidebar = document.querySelector('.app-sidebar');
+  const shell = document.querySelector('.app-shell');
+  const titlebar = document.querySelector('.desktop-titlebar');
+  const sidebarBrand = document.querySelector('.app-sidebar .brand');
+  const mainRect = main ? main.getBoundingClientRect() : null;
   const bodyStyle = getComputedStyle(document.body);
   const sidebarStyle = sidebar ? getComputedStyle(sidebar) : null;
   return {
@@ -507,6 +511,17 @@ function pageSnapshotFn() {
       return sub ? (sub.textContent || '').trim() : null;
     })(),
     desktopBridge: Boolean(window.starupDesktop),
+    hasDesktopTitlebar: Boolean(titlebar),
+    desktopTitlebarMenus: titlebar
+      ? Array.from(titlebar.querySelectorAll('.desktop-titlebar-menu-button'))
+          .map((el) => (el.textContent || '').trim())
+          .filter(Boolean)
+      : [],
+    desktopTitlebarHeight: titlebar ? Math.round(titlebar.getBoundingClientRect().height) : null,
+    desktopTitlebarTop: titlebar ? Math.round(titlebar.getBoundingClientRect().top) : null,
+    desktopShellClass: Boolean(shell && shell.classList.contains('has-desktop-titlebar')),
+    sidebarBrandDisplay: sidebarBrand ? getComputedStyle(sidebarBrand).display : null,
+    mainTop: mainRect ? Math.round(mainRect.top) : null,
     viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio || 1 },
   };
 }
@@ -1176,6 +1191,27 @@ async function main() {
       screenshot: { bytes: shotHomeLight.bytes, width: shotHomeLight.width, height: shotHomeLight.height, png: shotHomeLight.png, savedTo: savedShots[SCREENSHOTS.homeLight].file },
     };
     report.gradientScan.lightHome = homeScanLight;
+
+    // 桌面自绘标题条（Windows / Linux）与精简菜单入口校验
+    if (process.platform !== 'darwin') {
+      if (!homeSnap.hasDesktopTitlebar || !homeSnap.desktopShellClass) {
+        addFailure(report, 'TITLEBAR_MISSING', '桌面端未渲染自绘标题条 .desktop-titlebar');
+      }
+      if (JSON.stringify(homeSnap.desktopTitlebarMenus) !== JSON.stringify(['应用', '编辑'])) {
+        addFailure(report, 'TITLEBAR_MENUS', `标题条只应保留「应用」「编辑」两个菜单入口，实际 ${JSON.stringify(homeSnap.desktopTitlebarMenus)}`);
+      }
+      if (homeSnap.desktopTitlebarHeight !== 40 || homeSnap.desktopTitlebarTop !== 0) {
+        addFailure(report, 'TITLEBAR_GEOMETRY', `标题条应为顶部 40px，实际 top=${homeSnap.desktopTitlebarTop} height=${homeSnap.desktopTitlebarHeight}`);
+      }
+      if (homeSnap.sidebarBrandDisplay !== 'none') {
+        addFailure(report, 'TITLEBAR_BRAND_DUP', `自绘标题条启用后侧栏原品牌区应隐藏，实际 display=${homeSnap.sidebarBrandDisplay}`);
+      }
+      if (homeSnap.mainTop !== 40) {
+        addFailure(report, 'TITLEBAR_OFFSET', `主内容区应从 40px 开始，实际 mainTop=${homeSnap.mainTop}`);
+      }
+    } else if (homeSnap.hasDesktopTitlebar) {
+      addFailure(report, 'TITLEBAR_MACOS', 'macOS 应使用原生标题栏与原生应用菜单，不应渲染自绘标题条');
+    }
 
     // ---------- 8. 主题校验（默认浅色 -> 深色 -> 还原浅色）
     report.theme.light = {
