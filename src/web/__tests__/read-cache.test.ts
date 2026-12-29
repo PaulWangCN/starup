@@ -58,7 +58,7 @@ function mkTask(id: string, over: Partial<SessionRow> = {}): SessionRow {
     worktreeId: null,
     modelConfigId: null,
     modelId: null,
-    taskStatus: 'todo',
+    taskStatus: 'in_progress',
     taskOrder: seq++,
     statusChangedAt: now,
     boardId,

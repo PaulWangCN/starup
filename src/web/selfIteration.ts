@@ -359,7 +359,7 @@ export async function collectSelfIterationStatus(
       title: '降低首次验收返工率',
       category: 'quality',
       priority: 'high',
-      detail: '首次交付常需要返工，说明计划阶段的需求澄清或验收标准还不够具体；改进计划生成比事后修 bug 更省成本。',
+      detail: '首次交付常需要返工，说明任务目标或验收标准还不够具体；在对话里说清目标与验收标准比事后修 bug 更省成本。',
       evidence: `首次验收通过率 ${Math.round(metrics.quality.firstPassAcceptanceRate * 100)}%（${metrics.quality.firstPassAccepted}/${metrics.quality.accepted}），返工 ${metrics.quality.reworked} 次`,
       proposedChange: '在计划生成时强制列出可验证的验收标准，并让验证者逐条对照测试与产物输出结论；把常见返工原因沉淀为团队记忆。',
       acceptance: '连续 5 个已完成任务的首次验收通过率提升，返工原因在任务事件流中可追踪。',

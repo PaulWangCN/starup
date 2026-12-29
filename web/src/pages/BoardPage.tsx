@@ -32,22 +32,18 @@ import { keepIfSame } from '../lib/snapshot';
 import { navigate } from '../router';
 
 /** 看板总览按「用户看得见的阶段」分列；已取消的任务收在底部折叠区。 */
-const OVERVIEW_PHASES: TaskPhase[] = ['clarifying', 'developing', 'verifying', 'awaiting_acceptance', 'delivered'];
+const OVERVIEW_PHASES: TaskPhase[] = ['developing', 'awaiting_acceptance', 'delivered'];
 
 const PHASE_DOT: Record<string, string> = {
-  clarifying: '#98a2ae',
   developing: '#5b86a8',
-  verifying: '#a0785a',
   awaiting_acceptance: '#3fa890',
   delivered: '#5aa877',
   cancelled: '#8a8f9c',
 };
 
 const PHASE_HINT: Record<string, string> = {
-  clarifying: '等待补充需求',
-  developing: '总控派发子代理并汇总进展',
-  verifying: '总控正在检查改动与测试',
-  awaiting_acceptance: '开发完成，等你验收',
+  developing: '需求在对话中澄清，总控直接执行并派发子代理',
+  awaiting_acceptance: '总控已完成，等你验收',
   delivered: '你已验收的交付',
   cancelled: '已取消，历史仍保留',
 };
@@ -91,14 +87,6 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
   }
 
   switch (phase) {
-    case 'clarifying':
-      return {
-        ...base,
-        progressText: running ? '总控正在梳理需求…' : '等待你描述需求',
-        progressDetail: running ? '' : '和总控聊清目标与验收标准',
-        percent: null,
-        tone: running ? 'run' : 'idle',
-      };
     case 'developing': {
       if (attention?.kind === 'failure' || attention?.kind === 'approval') {
         return {
@@ -119,14 +107,6 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
         tone: running ? 'run' : 'idle',
       };
     }
-    case 'verifying':
-      return {
-        ...base,
-        progressText: '总控正在汇总验证',
-        progressDetail: running ? '总控正在检查改动、运行测试…' : '流程暂停或等待继续',
-        percent: null,
-        tone: running ? 'run' : 'idle',
-      };
     case 'awaiting_acceptance':
       return {
         ...base,
@@ -145,9 +125,10 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
 }
 
 function taskPhase(t: TaskSummary): TaskPhase {
-  const p = t.task?.phase ?? 'developing';
-  // 旧计划审批阶段已不存在；历史数据残留时归入执行中，避免任务从看板消失。
-  return p === 'plan_review' ? 'developing' : p;
+  const p = (t.task?.phase ?? 'developing') as string;
+  // 旧数据里的需求澄清/计划确认/验证中阶段都已并入执行中，避免任务从看板消失。
+  if (p === 'clarifying' || p === 'plan_review' || p === 'verifying') return 'developing';
+  return p as TaskPhase;
 }
 
 const EMPTY_TASKS: TaskSummary[] = [];

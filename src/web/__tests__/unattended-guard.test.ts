@@ -47,7 +47,7 @@ function sessionRow(id: string, kind: SessionRow['kind'], cwd: string, parentTas
     worktreeId: null,
     modelConfigId: null,
     modelId: null,
-    taskStatus: kind === 'task' ? 'discussion' : null,
+    taskStatus: kind === 'task' ? 'in_progress' : null,
     taskOrder: null,
     statusChangedAt: null,
     boardId: null,

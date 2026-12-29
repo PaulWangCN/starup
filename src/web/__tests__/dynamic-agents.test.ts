@@ -423,7 +423,7 @@ test('normalizeAgentKey：归一化小写/空格/符号并截断，非法返回�
 
 test('任务级动态专家：确定性 id、幂等物化、仅在任务内可用、删除任务后自动清理', () => {
   const taskId = 'task-dyn-1';
-  store.insertSession(sessionRow(taskId, 'task', 'builtin-assistant', { taskStatus: 'todo' }));
+  store.insertSession(sessionRow(taskId, 'task', 'builtin-assistant', { taskStatus: 'in_progress' }));
   const defs: DynamicAgentDefinition[] = [
     { key: 'db-expert', name: '数据库架构师', description: '模型设计', systemPrompt: VALID_PROMPT_A },
     { key: 'security', name: '安全审计专家', description: '只读审计', systemPrompt: VALID_PROMPT_B },
@@ -503,7 +503,7 @@ test('会话级临时专家：同 label+提示词复用 id、不同提示词互�
 
 test('任务内专家复用解析与物化：省略 systemPrompt 按名称/key 复用、已有 reviewer 复用、key 冲突不同定义后缀新建不覆盖', () => {
   const taskId = 'task-reuse-1';
-  store.insertSession(sessionRow(taskId, 'task', 'builtin-assistant', { taskStatus: 'todo' }));
+  store.insertSession(sessionRow(taskId, 'task', 'builtin-assistant', { taskStatus: 'in_progress' }));
   const first = materializeTaskSubagents(store, taskId, [
     { key: 'db-expert', name: '数据库架构师', description: '模型设计', systemPrompt: VALID_PROMPT_A },
   ]);

@@ -29,7 +29,7 @@ function taskSession(title: string, now: number): SessionRow {
     worktreeId: null,
     modelConfigId: null,
     modelId: null,
-    taskStatus: 'discussion',
+    taskStatus: 'in_progress',
     taskOrder: 1,
     statusChangedAt: now,
     boardId: null,

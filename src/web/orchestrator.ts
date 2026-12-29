@@ -755,10 +755,10 @@ export class WorkflowOrchestrator {
     const board = this.boardOf(row);
     const stage = board?.stages.find((s) => s.id === row.taskStatus);
     if (!board || !stage) throw new BadRequestError('任务未绑定有效的看板阶段');
-    if (stage.kind === 'done') throw new BadRequestError('任务已完成，不能再次启动自动流程');
-    if (stage.kind === 'cancelled') throw new BadRequestError('任务已取消；请先手动拖到其他阶段再启动');
     let plan = this.store.getTaskPlan(taskId);
     if (plan?.acceptedAt) throw new BadRequestError('任务已验收交付，无需再次启动');
+    if (stage.kind === 'done') throw new BadRequestError('任务已完成，不能再次启动自动流程');
+    if (stage.kind === 'cancelled') throw new BadRequestError('任务已取消；请先手动拖到其他阶段再启动');
     if (!plan) plan = this.ensurePlan(taskId, { status: this.planStatusForStage(stage.kind) });
     if (plan.status === 'completed') {
       this.savePlan(plan, { status: this.planStatusForStage(stage.kind) });
@@ -1385,6 +1385,12 @@ export class WorkflowOrchestrator {
         error: null,
         summary: summary.slice(0, 2000),
       });
+      // 任务阶段与计划状态保持一致：完成即离开「执行中」，落到看板的「已完成（待你验收）」阶段。
+      const board = this.boardOf(row);
+      const doneStage = board?.stages.find((s) => s.kind === 'done') ?? null;
+      if (doneStage && row.taskStatus !== doneStage.id) {
+        this.store.updateTask(ctx.taskId, { status: doneStage.id });
+      }
       this.recordEvent(ctx.taskId, {
         type: 'info',
         phase: 'accept',

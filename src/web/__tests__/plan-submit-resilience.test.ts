@@ -420,7 +420,7 @@ test('complete_task 参数被截断或为非法 JSON 时不执行工具、不把
   };
 
   const taskId = await createAutoTask('完成参数截断');
-  // 真实新建任务初始阶段是 discussion（phase=clarifying）；总控直驱时 plan.status 直接进入 executing
+  // 真实新建任务初始阶段即执行中（phase=developing）；总控直驱时 plan.status 直接进入 executing
   await waitWorkflow(taskId, (w) => w.plan?.status === 'executing');
   // 让总控 run 完整跑完三轮
   await waitFor(async () => {

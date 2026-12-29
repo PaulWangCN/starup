@@ -194,6 +194,7 @@ test('对话转任务：会话显式选择的模型覆盖被保留为任务模�
   expect(started.task.id).toBe(chat.id);
   const row = store.getSessionRow(chat.id)!;
   expect(row.kind).toBe('task');
+  expect(row.taskStatus).toBe('in_progress');
   expect(row.modelConfigId).toBe(p2.id);
   expect(row.modelId).toBe('model-b');
   expect(resolveEffectiveModel(store, row)?.model).toBe('model-b');

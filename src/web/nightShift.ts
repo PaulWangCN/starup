@@ -320,10 +320,10 @@ export class NightShiftService {
       if (!plan?.approvedAt && job.status !== 'awaiting_plan') patch = { status: 'awaiting_plan' };
     } else if (job.status === 'awaiting_plan' && (wf.running || plan?.approvedAt)) {
       patch = { status: 'running', error: '' };
-    } else if (!wf.running && wf.phase === 'clarifying') {
+    } else if (!wf.running && wf.phase === 'developing') {
       // 任务起始阶段可能有一个极短的异步空隙；若一直没有 run，才判定为需要人工
       if (job.status === 'running' && job.startedAt && Date.now() - job.startedAt > 30000) {
-        patch = { status: 'failed', error: '任务创建后没有进入计划阶段，请到任务页查看', finishedAt: Date.now() };
+        patch = { status: 'failed', error: '任务创建后没有开始执行，请到任务页查看', finishedAt: Date.now() };
       }
     }
     if (!patch) return job;
@@ -344,7 +344,7 @@ export class NightShiftService {
     if (!job.taskId) return true;
     try {
       const wf = this.orchestrator.getWorkflow(job.taskId);
-      return !!wf.running || wf.phase === 'developing' || wf.phase === 'verifying';
+      return !!wf.running || wf.phase === 'developing';
     } catch {
       return false;
     }

@@ -502,15 +502,8 @@ export interface TaskArtifact {
   createdAt: number;
 }
 
-/** 用户可见阶段：需求澄清 → 计划待确认 → 开发中 → 验证中 → 待你验收 → 已交付；已取消单独一支。 */
-export type TaskPhase =
-  | 'clarifying'
-  | 'plan_review'
-  | 'developing'
-  | 'verifying'
-  | 'awaiting_acceptance'
-  | 'delivered'
-  | 'cancelled';
+/** 用户可见阶段：执行中 → 待你验收 → 已交付；已取消单独一支。clarifying 仅用于非任务会话的对话展示。 */
+export type TaskPhase = 'clarifying' | 'developing' | 'awaiting_acceptance' | 'delivered' | 'cancelled';
 
 export type TaskEventType =
   | 'task_created'
