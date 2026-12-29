@@ -603,10 +603,10 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
       workspaceId: 'ws-cg',
     };
   }
-  const agent: any = { id: 'agent-cg', skillIds: [] };
+  const agent: any = { id: 'agent-cg' };
 
   test('工具声明与只读子代理白名单一致，未注入运行时返回明确错误', async () => {
-    const defs = builtinToolDefs([]);
+    const defs = builtinToolDefs();
     for (const name of ['code_search', 'code_references', 'code_context']) {
       expect(defs.some((d) => d.function.name === name)).toBe(true);
       expect(DELEGATE_READONLY_TOOL_NAMES.has(name)).toBe(true);

@@ -256,7 +256,7 @@ describe('2.6 夜航无人值守权限守卫 — runner 集成', () => {
   afterEach(() => cleanup(tmp, store));
 
   function toolset(): any {
-    return { defs: [], mcpMap: new Map(), skills: [], workflow: null, memory: null };
+    return { defs: [], mcpMap: new Map(), workflow: null, memory: null };
   }
 
   function callWrite(row: SessionRow, relPath: string, content = 'guard test') {

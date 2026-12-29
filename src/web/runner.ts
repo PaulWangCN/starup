@@ -35,7 +35,6 @@ import {
   SessionContextView,
   SessionRow,
   SessionUsageView,
-  Skill,
   TaskArtifact,
   TaskEvent,
   TaskEventType,
@@ -90,7 +89,6 @@ import {
 import { McpManager } from './mcp';
 import { LLMService, RateLimitResumeEvent, RateLimitWaitEvent } from '../core/llm/LLMService';
 import { THINKING_EFFORTS, normalizeThinkingEffort } from '../core/llm/reasoning';
-import { listSkills, assignedEffectiveSkills, formatSkillDirectory } from './skills';
 import { COORDINATOR_AGENT_ID } from './roles';
 import { coordinatorAgentView, displayAgentFor, resolveRuntimeAgent } from './agents';
 import {
@@ -310,7 +308,6 @@ interface EventLog {
 interface Toolset {
   defs: FunctionToolDef[];
   mcpMap: Map<string, { serverId: string; toolName: string }>;
-  skills: Skill[];
   workflow: WorkflowToolRuntime | null;
   memory: MemoryToolRuntime | null;
   codeIndex?: CodeIndexToolRuntime | null;
@@ -322,7 +319,7 @@ interface Toolset {
   consult?: boolean;
 }
 
-export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'skills' | 'agents', id?: string) => void;
+export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'agents', id?: string) => void;
 
 /** 咨询只开放只读工具、澄清问题及显式记忆/任务入口；网页、抓取结果和记忆内容均不是升级权限的指令。 */
 const CONSULT_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -2808,13 +2805,7 @@ export class WebRunner {
     workflowRun = false,
     nestedAutomaticRun = false
   ): Promise<Toolset> {
-    const all = listSkills(this.store);
-    // 总控助手（含回退到总控的旧 Agent）使用全局启用的全部 Skills；动态专家沿用自身勾选。
-    const effectiveSkillIds = agent.origin === 'dynamic'
-      ? agent.skillIds || []
-      : all.filter((sk) => sk.enabled && sk.effective).map((sk) => sk.id);
-    const skills = assignedEffectiveSkills(this.store, row.cwd, all, effectiveSkillIds);
-    let defs: FunctionToolDef[] = builtinToolDefs(skills);
+    let defs: FunctionToolDef[] = builtinToolDefs();
     if (!this.codeIndexService.getSettings().enabled) {
       const codeTools = new Set(['code_search', 'code_references', 'code_context']);
       defs = defs.filter((d) => !codeTools.has(d.function.name));
@@ -3062,7 +3053,6 @@ export class WebRunner {
       return {
         defs,
         mcpMap: new Map(),
-        skills,
         workflow: null,
         memory: memoryRuntime,
         codeIndex: codeIndexRuntime,
@@ -3078,7 +3068,6 @@ export class WebRunner {
       return {
         defs: defs.filter((d) => CONSULT_TOOL_NAMES.has(d.function.name)),
         mcpMap: new Map(),
-        skills,
         workflow: workflowRuntime,
         memory: memoryRuntime,
         codeIndex: codeIndexRuntime,
@@ -3089,7 +3078,6 @@ export class WebRunner {
     return {
       defs,
       mcpMap,
-      skills,
       workflow: workflowRuntime,
       memory: memoryRuntime,
       codeIndex: codeIndexRuntime,
@@ -3123,9 +3111,7 @@ export class WebRunner {
       roParts.push(
         [
           '## 只读约束（硬性，必须遵守）',
-          '- 你只能调用这些只读检索工具：read、glob、grep、code_search、code_references、code_context、code_diagnostics、code_impact' +
-            (toolset.skills.length > 0 ? '、load_skill' : '') +
-            '、memory_search、web_search、web_fetch（fetch_url 仅为 deprecated 兼容入口，新调用请用 web_fetch）。',
+          '- 你只能调用这些只读检索工具：read、glob、grep、code_search、code_references、code_context、code_diagnostics、code_impact、memory_search、web_search、web_fetch（fetch_url 仅为 deprecated 兼容入口，新调用请用 web_fetch）。',
           '- 不能修改、创建或删除任何文件，不能执行命令，不能写入产物/记忆/浏览器证据，不能调用 MCP、发布或其他任何写入工具；不要声称已经修改了任何内容。',
           '- 禁止再次委派子代理（delegate_task 未提供，调用会被硬拒绝）。',
           '- 不需要也不能请求用户批准或等待用户输入：只读工具会自动执行，其余调用一律被拒绝并记录到任务时间线；被拒绝后不要重试，改为基于已读取的内容作答。',
@@ -3142,11 +3128,6 @@ export class WebRunner {
         ].join('\n')
       );
       roParts.push(`## 运行环境\n${envLines.join('\n')}`);
-      if (toolset.skills.length > 0) {
-        roParts.push(
-          `## 可用 Skills\n以下 Skills 与主 Agent 共享（已启用且分配给当前 Agent）。开始相关任务前先调用 load_skill 读取正文；不要凭名称猜测内容。\n${formatSkillDirectory(toolset.skills)}`
-        );
-      }
       return roParts.join('\n\n');
     }
     const parts: string[] = [];
@@ -3168,13 +3149,6 @@ export class WebRunner {
     const sp = (agent.systemPrompt || '').trim();
     if (sp) parts.push(`## Agent 系统提示词\n${sp}`);
     parts.push(`## 运行环境\n${envLines.join('\n')}`);
-    if (toolset.skills.length > 0) {
-      parts.push(
-        `## 可用 Skills\n以下 Skills 是预先写好的专业工作说明。在开始相关任务前，请先调用 load_skill 工具读取对应 skillId 的完整说明并遵循它；不要凭名称猜测内容。\n${formatSkillDirectory(toolset.skills)}`
-      );
-    } else {
-      parts.push('## 可用 Skills\n当前没有分配可用的 Skills。若用户提到某个 skill 而这里未列出，说明它未启用或未分配给当前 Agent，请如实告知用户。');
-    }
     if (toolset.defs.some((d) => d.function.name === 'web_search') || toolset.defs.some((d) => d.function.name === 'web_fetch')) {
       parts.push(
         [
@@ -3333,7 +3307,6 @@ export class WebRunner {
     const rawName = String(toolCall.name || '');
     const target = toolset.mcpMap.get(rawName);
     const name = target ? rawName : canonicalToolName(rawName);
-    // 避免每次工具调用都重建整套内置工具定义；load_skill 仅在当前会话有可用 Skill 时暴露。
     // 当前工作流模式实际注入的编排工具（总控 dispatch_worker/complete_task 等）同样走内置工具执行分派；
     // 只按 toolset.workflow 放行本模式真正提供的工具，避免未注入的工具被调用。
     const isWorkflowTool =
@@ -3342,12 +3315,12 @@ export class WebRunner {
       workflowToolDefs(toolset.workflow.mode).some((d) => d.function.name === name);
     const isBuiltin =
       !target &&
-      ((isBuiltinToolName(name) && (name !== 'load_skill' || toolset.skills.length > 0)) || isWorkflowTool);
+      (isBuiltinToolName(name) || isWorkflowTool);
     const isStartTask = name === 'start_task';
     if (!target && !isBuiltin && !isStartTask) {
       return { success: false, error: `未知工具：${rawName}（本次会话没有名为该值的工具）` };
     }
-    if (toolset.consult && (target || !CONSULT_TOOL_NAMES.has(name) || (name === 'load_skill' && toolset.skills.length === 0))) {
+    if (toolset.consult && (target || !CONSULT_TOOL_NAMES.has(name))) {
       const denied = { success: false, error: `该工具在本轮普通咨询中不可用：${rawName}。本轮固定只读，审批不会解锁写入或执行；请用文字给出建议，并告知用户如需落地须单独确认改动任务。` };
       if (['write', 'edit', 'bash', 'delete', 'submit_plan', 'report_review', 'save_artifact'].includes(name)) {
         this.recordTaskEvent(row.id, {
@@ -3636,7 +3609,7 @@ export class WebRunner {
       pendingToolLog.push({ result, meta: meta ?? null });
     };
     const recordToolEvent = (result: { success: boolean; result?: string; error?: string }, meta: DelegationMeta | null) => {
-      if (['submit_plan', 'report_review', 'save_artifact', 'load_skill', 'start_task'].includes(name)) return;
+      if (['submit_plan', 'report_review', 'save_artifact', 'start_task'].includes(name)) return;
       if (
         name !== 'delegate_task' &&
         assessment.category === 'read' &&
@@ -3789,7 +3762,6 @@ export class WebRunner {
           let result = await executeBuiltinTool(name, args, {
             cwd: row.cwd,
             signal,
-            skills: toolset.skills,
             workflow: toolset.workflow ?? undefined,
             memory: toolset.memory ?? undefined,
             codeIndex: toolset.codeIndex ?? undefined,
@@ -3815,17 +3787,6 @@ export class WebRunner {
             result = result.success
               ? { ...result, result: `${result.result ?? ''}${result.result ? '\n' : ''}${argsRepairNote}` }
               : { ...result, error: `${result.error ?? ''}${result.error ? '；' : ''}${argsRepairNote}` };
-          }
-          if (name === 'load_skill' && result.success && typeof args.skillId === 'string') {
-            const skill = toolset.skills.find((s) => s.id === args.skillId);
-            if (skill) {
-              try {
-                this.store.incrementSkillUsage(skill.id);
-                this.onInvalidate?.('skills', skill.id);
-              } catch {
-                // 统计失败不应影响工具结果
-              }
-            }
           }
           if (result.success && run && (name === 'submit_plan' || name === 'report_review')) {
             run.terminalToolSuccess = true;

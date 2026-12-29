@@ -63,7 +63,7 @@ afterAll(() => {
 });
 
 describe('canonical 工具定义与参数 schema', () => {
-  const defs = builtinToolDefs([]);
+  const defs = builtinToolDefs();
   const byName = new Map(defs.map((d) => [d.function.name, d.function]));
   const props = (name: string) => Object.keys(byName.get(name)!.parameters.properties);
   const required = (name: string) => byName.get(name)!.parameters.required ?? [];
