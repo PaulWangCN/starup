@@ -1997,18 +1997,6 @@ export interface CostReportTaskRow {
   budget: CostReportBudget | null;
 }
 
-export interface CostReportAgentRow {
-  agentId: string | null;
-  name: string;
-  enabled: boolean;
-  calls: number;
-  totalTokens: number;
-  costUsd: number;
-  unpricedCalls: number;
-  taskCount: number;
-  costShare: number;
-}
-
 export interface CostReportModelRow {
   provider: string;
   model: string;
@@ -2078,7 +2066,6 @@ export interface CostReport {
     unpricedCalls: number;
     cacheRate: number;
     taskCount: number;
-    agentCount: number;
     trackedCalls: number;
     untrackedCalls: number;
     costTrackedUsd: number;
@@ -2089,7 +2076,6 @@ export interface CostReport {
     budgetNearCount: number;
   };
   byTask: CostReportTaskRow[];
-  byAgent: CostReportAgentRow[];
   byModel: CostReportModelRow[];
   bySource: CostReportSourceRow[];
   byDay: CostReportDayRow[];
