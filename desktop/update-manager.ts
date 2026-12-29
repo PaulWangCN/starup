@@ -23,6 +23,7 @@ import {
   resolveUpdateCandidate,
   selectLatestRelease,
   sha512FileBase64,
+  type DownloadRetryOptions,
   type FetchLike,
   type UpdateAsset,
   type UpdateErrorCode,
@@ -51,6 +52,10 @@ export interface UpdateManagerOptions {
   autoDownload?: boolean;
   now?: () => number;
   timeoutMs?: number;
+  /** 透传给 downloadUpdateAsset 的重试参数（留空用下载内核默认值；测试可调小）。 */
+  downloadRetry?: DownloadRetryOptions;
+  /** 网络错误后状态机层自动重连的退避毫秒数；默认 [1500, 3000, 6000]，传 [] 关闭。 */
+  networkRetryDelaysMs?: number[];
   /** macOS：当前应用是否位于可写的「应用程序」目录，可执行自替换更新。 */
   canAutoReplaceMac?: () => boolean;
   /** 每次状态变化时通知（主进程转发给渲染层）。 */
@@ -78,6 +83,27 @@ interface Failure {
 
 const SAFE_ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,180}$/;
 const DOWNLOAD_FILE_PATTERN = /^StarUp-[A-Za-z0-9._-]+\.(?:exe|dmg|zip)(?:\.part(?:\.json(?:\.tmp)?)?)?$/;
+/** 下载因网络错误彻底失败后，状态机层自动重连的默认退避（毫秒）。 */
+const DEFAULT_NETWORK_RETRY_DELAYS_MS = [1500, 3000, 6000];
+
+/** 可被中止的等待：返回 false 表示等待期间被中止。 */
+function abortableDelay(ms: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    if (signal.aborted) {
+      resolve(false);
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, Math.max(0, ms));
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 function statFileSize(filePath: string): number {
   try {
@@ -625,6 +651,7 @@ export class UpdateManager {
       etaSeconds: undefined,
       error: undefined,
       errorCode: undefined,
+      notice: undefined,
       readyAt: undefined,
       canInstall: false,
       canPause: true,
@@ -643,6 +670,12 @@ export class UpdateManager {
     }
   }
 
+  private resolveNetworkRetryDelays(): number[] {
+    const raw = this.opts.networkRetryDelaysMs;
+    if (!Array.isArray(raw)) return DEFAULT_NETWORK_RETRY_DELAYS_MS;
+    return raw.filter((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0);
+  }
+
   private async runDownload(
     record: PendingRecord,
     asset: UpdateAsset,
@@ -653,51 +686,92 @@ export class UpdateManager {
     const startedAt = this.now();
     const speedSample = { lastAt: startedAt, lastBytes: initialBytes, bps: undefined as number | undefined };
     const partPath = `${destPath}.part`;
+    const retryDelays = this.resolveNetworkRetryDelays();
+    let retriesUsed = 0;
     try {
-      await downloadUpdateAsset({
-        url: asset.url,
-        destPath,
-        expectedSize: asset.size,
-        expectedSha512: asset.sha512,
-        fetchImpl: this.opts.fetchImpl,
-        signal: controller.signal,
-        onProgress: (downloadedBytes, totalBytes) => {
-          const now = this.now();
-          const elapsed = (now - speedSample.lastAt) / 1000;
-          if (elapsed >= 0.4) {
-            const delta = downloadedBytes - speedSample.lastBytes;
-            if (delta > 0 && elapsed > 0) {
-              const instant = delta / elapsed;
-              speedSample.bps = speedSample.bps ? speedSample.bps * 0.55 + instant * 0.45 : instant;
-            }
-            speedSample.lastAt = now;
-            speedSample.lastBytes = downloadedBytes;
-          }
-          const bps = speedSample.bps && speedSample.bps > 0 ? Math.round(speedSample.bps) : undefined;
-          const etaSeconds = bps ? Math.max(0, Math.round((totalBytes - downloadedBytes) / bps)) : undefined;
+      for (;;) {
+        try {
+          await downloadUpdateAsset({
+            url: asset.url,
+            destPath,
+            expectedSize: asset.size,
+            expectedSha512: asset.sha512,
+            fetchImpl: this.opts.fetchImpl,
+            signal: controller.signal,
+            retry: this.opts.downloadRetry,
+            onProgress: (downloadedBytes, totalBytes) => {
+              const now = this.now();
+              const elapsed = (now - speedSample.lastAt) / 1000;
+              if (elapsed >= 0.4) {
+                const delta = downloadedBytes - speedSample.lastBytes;
+                if (delta > 0 && elapsed > 0) {
+                  const instant = delta / elapsed;
+                  speedSample.bps = speedSample.bps ? speedSample.bps * 0.55 + instant * 0.45 : instant;
+                }
+                speedSample.lastAt = now;
+                speedSample.lastBytes = downloadedBytes;
+              }
+              const bps = speedSample.bps && speedSample.bps > 0 ? Math.round(speedSample.bps) : undefined;
+              const etaSeconds = bps ? Math.max(0, Math.round((totalBytes - downloadedBytes) / bps)) : undefined;
+              this.state = {
+                ...this.state,
+                downloadedBytes,
+                percent: percentOf(downloadedBytes, totalBytes),
+                bytesPerSecond: bps,
+                etaSeconds,
+                notice: undefined,
+              };
+              this.emit();
+            },
+            onVerifying: () => {
+              this.state = {
+                ...this.state,
+                phase: 'verifying',
+                downloadedBytes: asset.size,
+                percent: 100,
+                bytesPerSecond: undefined,
+                etaSeconds: undefined,
+                notice: undefined,
+                canPause: false,
+                canResume: false,
+              };
+              this.emit();
+            },
+          });
+          break;
+        } catch (err) {
+          const failure = this.normalizeError(err);
+          const canRetry =
+            failure.code === 'network' && !controller.signal.aborted && retriesUsed < retryDelays.length;
+          if (!canRetry) throw err;
+          const delay = retryDelays[retriesUsed];
+          retriesUsed += 1;
+          const resumedBytes = downloadedBytesForAsset(destPath, asset.size);
+          // 保持 downloading 状态，用 notice 告知自动重连进度，并保留用户随时暂停的能力。
           this.state = {
             ...this.state,
-            downloadedBytes,
-            percent: percentOf(downloadedBytes, totalBytes),
-            bytesPerSecond: bps,
-            etaSeconds,
-          };
-          this.emit();
-        },
-        onVerifying: () => {
-          this.state = {
-            ...this.state,
-            phase: 'verifying',
-            downloadedBytes: asset.size,
-            percent: 100,
+            phase: 'downloading',
+            downloadedBytes: resumedBytes,
+            percent: percentOf(resumedBytes, asset.size),
             bytesPerSecond: undefined,
             etaSeconds: undefined,
-            canPause: false,
+            error: undefined,
+            errorCode: undefined,
+            notice: `网络连接中断，正在自动重连（${retriesUsed}/${retryDelays.length}）…`,
+            canInstall: false,
+            canPause: true,
             canResume: false,
           };
           this.emit();
-        },
-      });
+          const waited = await abortableDelay(delay, controller.signal);
+          if (!waited && controller.signal.aborted) throw new UpdateError('aborted', '已暂停下载');
+          // 重连开始：重置速度基线，避免把断线等待时间算进下载速度。
+          speedSample.lastAt = this.now();
+          speedSample.lastBytes = downloadedBytesForAsset(destPath, asset.size);
+          speedSample.bps = undefined;
+        }
+      }
+
       const readyAt = this.now();
       const completed: PendingRecord = { ...record, readyAt };
       this.pending = completed;
@@ -714,6 +788,7 @@ export class UpdateManager {
         etaSeconds: undefined,
         error: undefined,
         errorCode: undefined,
+        notice: undefined,
         installMode: mode,
         canInstall: mode !== 'none' && this.supportsInstallOnHost(),
         canPause: false,
@@ -735,6 +810,7 @@ export class UpdateManager {
           etaSeconds: undefined,
           error: undefined,
           errorCode: undefined,
+          notice: undefined,
           canInstall: false,
           canPause: false,
           canResume: partSize > 0 && partSize < asset.size,
@@ -749,6 +825,7 @@ export class UpdateManager {
           etaSeconds: undefined,
           error: failure.message,
           errorCode: mapErrorCode(failure.code),
+          notice: undefined,
           canInstall: false,
           canPause: false,
           canResume: failure.code !== 'integrity' && partSize > 0 && partSize < asset.size,
