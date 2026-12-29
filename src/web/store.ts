@@ -45,6 +45,8 @@ import {
   ReviewCommentStatus,
   PlanRevision,
   CompactionRecord,
+  MemoryArchiveEntry,
+  MemoryCandidate,
   MemoryCategory,
   MemoryRecord,
   MemoryScope,
@@ -1169,7 +1171,40 @@ export class WebStore {
       );
       CREATE INDEX IF NOT EXISTS idx_eval_alerts_ws_status_updated ON eval_alerts(workspace_id, status, updated_at);
       CREATE INDEX IF NOT EXISTS idx_eval_alerts_schedule_status_kind ON eval_alerts(schedule_id, status, kind);
+      -- 长期记忆（对齐 icex-dsh-memory 语义）：候选队列、归档与每会话一次的注入摘要快照。
+      CREATE TABLE IF NOT EXISTS memory_candidates (
+        id TEXT PRIMARY KEY,
+        text TEXT NOT NULL,
+        src TEXT NOT NULL DEFAULT '',
+        scope TEXT NOT NULL DEFAULT 'global',
+        workspace_id TEXT,
+        created_at INTEGER NOT NULL,
+        decision TEXT,
+        decision_reason TEXT NOT NULL DEFAULT '',
+        decision_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_candidates_ws ON memory_candidates(workspace_id, created_at);
+      CREATE TABLE IF NOT EXISTS memory_archive (
+        id TEXT PRIMARY KEY,
+        content TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'fact',
+        scope TEXT NOT NULL DEFAULT 'user',
+        workspace_id TEXT,
+        source TEXT NOT NULL DEFAULT 'manual',
+        source_ref TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        archived_at INTEGER NOT NULL,
+        reason TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_archive_ws ON memory_archive(workspace_id, archived_at);
+      CREATE TABLE IF NOT EXISTS memory_digests (
+        session_id TEXT PRIMARY KEY,
+        block TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `);
+    this.ensureColumn('memories', 'source_ref', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('agents', 'builtin', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('agents', 'role_key', 'TEXT');
     // 2.8：Agent 来源（内置总控 / 用户创建 / 主控按需生成的动态专家）。
@@ -2354,6 +2389,7 @@ export class WebStore {
       this.stmt('DELETE FROM compactions WHERE session_id = ?').run(id);
       this.stmt('DELETE FROM model_usage WHERE session_id = ?').run(id);
       this.stmt("DELETE FROM memories WHERE scope = 'session' AND session_id = ?").run(id);
+      this.stmt('DELETE FROM memory_digests WHERE session_id = ?').run(id);
       this.stmt('DELETE FROM sessions WHERE id = ?').run(id);
       // 会话/任务删除时，连同主控为其按需生成的动态 Agent 一并清理（不残留孤儿）。
       for (const sid of removedSessionIds) {
@@ -3714,6 +3750,7 @@ export class WebStore {
       pinned: !!row.pinned,
       enabled: !!row.enabled,
       source: row.source || 'manual',
+      sourceRef: row.source_ref || '',
       confidence: Number(row.confidence ?? 1),
       sessionId: row.session_id ?? null,
       workspaceId: row.workspace_id ?? null,
@@ -3772,14 +3809,15 @@ export class WebStore {
 
   insertMemory(rec: MemoryRecord): void {
     this.stmt(
-        `INSERT INTO memories (id, title, content, scope, category, tags, pinned, enabled, source, confidence, session_id, workspace_id, agent_id, created_at, updated_at, last_used_at, use_count)
-         VALUES (@id, @title, @content, @scope, @category, @tags, @pinned, @enabled, @source, @confidence, @sessionId, @workspaceId, @agentId, @createdAt, @updatedAt, @lastUsedAt, @useCount)`
+        `INSERT INTO memories (id, title, content, scope, category, tags, pinned, enabled, source, source_ref, confidence, session_id, workspace_id, agent_id, created_at, updated_at, last_used_at, use_count)
+         VALUES (@id, @title, @content, @scope, @category, @tags, @pinned, @enabled, @source, @sourceRef, @confidence, @sessionId, @workspaceId, @agentId, @createdAt, @updatedAt, @lastUsedAt, @useCount)`
       )
       .run({
         ...rec,
         tags: JSON.stringify(rec.tags ?? []),
         pinned: rec.pinned ? 1 : 0,
         enabled: rec.enabled ? 1 : 0,
+        sourceRef: rec.sourceRef ?? '',
         sessionId: rec.sessionId ?? null,
         workspaceId: rec.workspaceId ?? null,
         agentId: rec.agentId ?? null,
@@ -3789,7 +3827,7 @@ export class WebStore {
 
   updateMemory(
     id: string,
-    patch: Partial<Pick<MemoryRecord, 'title' | 'content' | 'scope' | 'category' | 'tags' | 'pinned' | 'enabled' | 'confidence' | 'sessionId' | 'workspaceId' | 'agentId' | 'lastUsedAt' | 'useCount'>> & { updatedAt?: number }
+    patch: Partial<Pick<MemoryRecord, 'title' | 'content' | 'scope' | 'category' | 'tags' | 'pinned' | 'enabled' | 'source' | 'sourceRef' | 'confidence' | 'sessionId' | 'workspaceId' | 'agentId' | 'lastUsedAt' | 'useCount'>> & { updatedAt?: number }
   ): MemoryRecord | null {
     const cur = this.getMemory(id);
     if (!cur) return null;
@@ -3801,7 +3839,7 @@ export class WebStore {
     };
     this.stmt(
         `UPDATE memories SET title=@title, content=@content, scope=@scope, category=@category, tags=@tags, pinned=@pinned, enabled=@enabled,
-           confidence=@confidence, session_id=@sessionId, workspace_id=@workspaceId, agent_id=@agentId, updated_at=@updatedAt, last_used_at=@lastUsedAt, use_count=@useCount WHERE id=@id`
+           source=@source, source_ref=@sourceRef, confidence=@confidence, session_id=@sessionId, workspace_id=@workspaceId, agent_id=@agentId, updated_at=@updatedAt, last_used_at=@lastUsedAt, use_count=@useCount WHERE id=@id`
       )
       .run({
         id,
@@ -3812,6 +3850,8 @@ export class WebStore {
         tags: JSON.stringify(next.tags ?? []),
         pinned: next.pinned ? 1 : 0,
         enabled: next.enabled ? 1 : 0,
+        source: next.source,
+        sourceRef: next.sourceRef ?? '',
         confidence: next.confidence,
         sessionId: next.sessionId ?? null,
         workspaceId: next.workspaceId ?? null,
@@ -3834,6 +3874,170 @@ export class WebStore {
       for (const id of ids) stmt.run(now, id);
     });
     tx();
+  }
+
+  // ------------------------------------------------------------------ 2.2a 记忆候选 / 归档 / 会话摘要
+  private memoryCandidateRow(row: any): MemoryCandidate {
+    return {
+      id: row.id,
+      text: row.text,
+      src: row.src || '',
+      scope: row.scope === 'project' ? 'project' : 'global',
+      workspaceId: row.workspace_id ?? null,
+      createdAt: Number(row.created_at) || 0,
+      decision: row.decision === 'promote' || row.decision === 'dismiss' ? row.decision : null,
+      decisionReason: row.decision_reason || '',
+      decisionAt: row.decision_at == null ? null : Number(row.decision_at),
+    };
+  }
+
+  listMemoryCandidates(
+    filter: { workspaceId?: string | null; includeDecided?: boolean; limit?: number } = {}
+  ): MemoryCandidate[] {
+    const where: string[] = [];
+    const params: any[] = [];
+    if (filter.workspaceId === null) {
+      where.push('workspace_id IS NULL');
+    } else if (typeof filter.workspaceId === 'string') {
+      where.push('(workspace_id = ? OR workspace_id IS NULL)');
+      params.push(filter.workspaceId);
+    }
+    if (!filter.includeDecided) where.push('decision IS NULL');
+    const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
+    const rows = this.stmt(
+      `SELECT * FROM memory_candidates ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, rowid DESC LIMIT ?`
+    ).all(...params, limit) as any[];
+    return rows.map((r) => this.memoryCandidateRow(r));
+  }
+
+  getMemoryCandidate(id: string): MemoryCandidate | null {
+    const row = this.stmt('SELECT * FROM memory_candidates WHERE id = ?').get(id) as any;
+    return row ? this.memoryCandidateRow(row) : null;
+  }
+
+  insertMemoryCandidate(c: MemoryCandidate): void {
+    this.stmt(
+      `INSERT INTO memory_candidates (id, text, src, scope, workspace_id, created_at, decision, decision_reason, decision_at)
+       VALUES (@id, @text, @src, @scope, @workspaceId, @createdAt, @decision, @decisionReason, @decisionAt)`
+    ).run({
+      id: c.id,
+      text: c.text,
+      src: c.src ?? '',
+      scope: c.scope === 'project' ? 'project' : 'global',
+      workspaceId: c.workspaceId ?? null,
+      createdAt: c.createdAt,
+      decision: c.decision ?? null,
+      decisionReason: c.decisionReason ?? '',
+      decisionAt: c.decisionAt ?? null,
+    });
+  }
+
+  updateMemoryCandidate(
+    id: string,
+    patch: Partial<Pick<MemoryCandidate, 'decision' | 'decisionReason' | 'decisionAt'>>
+  ): MemoryCandidate | null {
+    const cur = this.getMemoryCandidate(id);
+    if (!cur) return null;
+    this.stmt(
+      'UPDATE memory_candidates SET decision = ?, decision_reason = ?, decision_at = ? WHERE id = ?'
+    ).run(
+      patch.decision !== undefined ? patch.decision : cur.decision,
+      patch.decisionReason !== undefined ? patch.decisionReason : cur.decisionReason,
+      patch.decisionAt !== undefined ? patch.decisionAt : cur.decisionAt,
+      id
+    );
+    return this.getMemoryCandidate(id);
+  }
+
+  deleteMemoryCandidate(id: string): void {
+    this.stmt('DELETE FROM memory_candidates WHERE id = ?').run(id);
+  }
+
+  deleteMemoryCandidatesOlderThan(cutoff: number): number {
+    const res = this.stmt('DELETE FROM memory_candidates WHERE decision IS NULL AND created_at < ?').run(cutoff) as any;
+    return Number(res?.changes) || 0;
+  }
+
+  private memoryArchiveRow(row: any): MemoryArchiveEntry {
+    return {
+      id: row.id,
+      content: row.content,
+      category: (row.category || 'fact') as MemoryCategory,
+      scope: (row.scope || 'user') as MemoryScope,
+      workspaceId: row.workspace_id ?? null,
+      source: (row.source || 'manual') as MemoryArchiveEntry['source'],
+      sourceRef: row.source_ref || '',
+      createdAt: Number(row.created_at) || 0,
+      updatedAt: Number(row.updated_at) || 0,
+      archivedAt: Number(row.archived_at) || 0,
+      reason: row.reason || '',
+    };
+  }
+
+  insertMemoryArchive(entry: MemoryArchiveEntry): void {
+    this.stmt(
+      `INSERT OR REPLACE INTO memory_archive (id, content, category, scope, workspace_id, source, source_ref, created_at, updated_at, archived_at, reason)
+       VALUES (@id, @content, @category, @scope, @workspaceId, @source, @sourceRef, @createdAt, @updatedAt, @archivedAt, @reason)`
+    ).run({
+      id: entry.id,
+      content: entry.content,
+      category: entry.category,
+      scope: entry.scope,
+      workspaceId: entry.workspaceId ?? null,
+      source: entry.source,
+      sourceRef: entry.sourceRef ?? '',
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+      archivedAt: entry.archivedAt,
+      reason: entry.reason ?? '',
+    });
+  }
+
+  listMemoryArchive(filter: { workspaceId?: string | null; limit?: number } = {}): MemoryArchiveEntry[] {
+    const where: string[] = [];
+    const params: any[] = [];
+    if (typeof filter.workspaceId === 'string') {
+      where.push("(scope IN ('user') OR (workspace_id IS NULL AND scope = 'reference') OR workspace_id = ?)");
+      params.push(filter.workspaceId);
+    } else if (filter.workspaceId === null) {
+      where.push("(scope = 'user' OR (scope = 'reference' AND workspace_id IS NULL))");
+    }
+    const limit = Math.min(Math.max(filter.limit ?? 50, 1), 500);
+    const rows = this.stmt(
+      `SELECT * FROM memory_archive ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY archived_at DESC, rowid DESC LIMIT ?`
+    ).all(...params, limit) as any[];
+    return rows.map((r) => this.memoryArchiveRow(r));
+  }
+
+  getMemoryArchive(id: string): MemoryArchiveEntry | null {
+    const row = this.stmt('SELECT * FROM memory_archive WHERE id = ?').get(id) as any;
+    return row ? this.memoryArchiveRow(row) : null;
+  }
+
+  deleteMemoryArchive(id: string): void {
+    this.stmt('DELETE FROM memory_archive WHERE id = ?').run(id);
+  }
+
+  countMemoryArchive(): number {
+    const row = this.stmt('SELECT COUNT(*) AS n FROM memory_archive').get() as any;
+    return Number(row?.n) || 0;
+  }
+
+  getMemoryDigest(sessionId: string): { block: string; createdAt: number } | null {
+    const row = this.stmt('SELECT block, created_at FROM memory_digests WHERE session_id = ?').get(sessionId) as any;
+    if (!row) return null;
+    return { block: row.block || '', createdAt: Number(row.created_at) || 0 };
+  }
+
+  saveMemoryDigest(sessionId: string, block: string, createdAt = Date.now()): void {
+    this.stmt(
+      `INSERT INTO memory_digests (session_id, block, created_at) VALUES (?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET block = excluded.block, created_at = excluded.created_at`
+    ).run(sessionId, block, createdAt);
+  }
+
+  deleteMemoryDigest(sessionId: string): void {
+    this.stmt('DELETE FROM memory_digests WHERE session_id = ?').run(sessionId);
   }
 
   // ------------------------------------------------------------------ 2.4 可分享验收单

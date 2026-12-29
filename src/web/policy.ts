@@ -83,6 +83,7 @@ export const AUTO_TOOLS = new Set([
   'save_artifact',
   'memory_search',
   'memory_save',
+  'memory',
   'delegate_task',
   'code_diagnostics',
   'code_impact',

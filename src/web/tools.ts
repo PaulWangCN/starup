@@ -64,6 +64,8 @@ export interface ToolExecutionResult {
 export interface MemoryToolRuntime {
   search: (args: any) => ToolExecutionResult;
   save: (args: any) => ToolExecutionResult;
+  /** 插件同构的单工具多 action 入口（memory：add/replace/forget/search/list/consolidate/candidates/dismiss/decide）。 */
+  memory?: (args: any) => ToolExecutionResult;
 }
 
 /** 代码图谱（大型项目索引）运行时：由 WebRunner 注入，数据存储与增量同步在 CodeIndexService 内。 */
@@ -985,18 +987,36 @@ export function builtinToolDefs(): FunctionToolDef[] {
     {
       type: 'function',
       function: {
-        name: 'memory_save',
-        description: '把值得跨会话长期保留的用户偏好、项目约定、已确认决策、踩坑经验或重要事实写入长期记忆。仅在确有长期价值时保存，不要记录一次性任务细节、临时文件内容或密钥/令牌。',
+        name: 'memory',
+        description:
+          'Read and write durable cross-session facts: user preferences, project conventions, pitfalls, and decisions. ' +
+          'Facts are injected automatically at the start of later sessions (global facts everywhere, project facts for this working directory only). ' +
+          'Use search before adding, so facts are updated rather than duplicated. One fact per entry, at most 200 characters, understandable without this conversation.',
         parameters: {
           type: 'object',
           properties: {
-            title: { type: 'string', description: '简短标题，脱离本对话也能看懂' },
-            content: { type: 'string', description: '自包含的记忆正文，不超过 180 字为宜' },
-            scope: { type: 'string', enum: ['user', 'project', 'reference'], description: 'user=用户长期偏好（跨项目）；project=本工作区项目约定；reference=参考资料。默认 user' },
-            category: { type: 'string', enum: ['preference', 'convention', 'decision', 'pitfall', 'fact', 'reference'], description: '记忆类别' },
-            tags: { type: 'array', items: { type: 'string' }, description: '可选标签' },
+            action: {
+              type: 'string',
+              enum: ['add', 'replace', 'forget', 'search', 'list', 'consolidate', 'candidates', 'dismiss', 'decide'],
+              description: 'add, replace, forget, search, list, consolidate, candidates, dismiss, or decide (model verdict on a candidate).',
+            },
+            scope: {
+              type: 'string',
+              enum: ['global', 'project'],
+              description: 'global facts apply everywhere; project facts apply to this working directory only. Default global.',
+            },
+            kind: {
+              type: 'string',
+              enum: ['pref', 'project', 'pitfall', 'decision', 'tool'],
+              description: 'Fact category: pref, project, pitfall, decision, or tool.',
+            },
+            text: { type: 'string', description: 'The fact, at most 200 characters, understandable without this conversation.' },
+            id: { type: 'string', description: 'Entry id, required for replace, forget, dismiss and decide.' },
+            query: { type: 'string', description: 'Search words; omit to list the newest entries.' },
+            decision: { type: 'string', enum: ['promote', 'dismiss'], description: 'For action=decide: keep the candidate as a fact, or drop it.' },
+            reason: { type: 'string', description: 'For action=decide: one line the user will see next to the verdict.' },
           },
-          required: ['title', 'content'],
+          required: ['action'],
         },
       },
     },
@@ -1132,6 +1152,7 @@ const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   'web_fetch',
   'memory_search',
   'memory_save',
+  'memory',
   'submit_plan',
   'report_review',
   'save_artifact',
@@ -1574,6 +1595,9 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
       case 'memory_save':
         if (!ctx.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
         return ctx.memory.save(args);
+      case 'memory':
+        if (!ctx.memory?.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
+        return ctx.memory.memory(args);
       default:
         return { success: false, error: `未知工具：${name}` };
     }

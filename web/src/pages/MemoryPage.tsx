@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import '../styles/insights.css';
 import {
+  Archive,
   Brain,
   Check,
   Eraser,
@@ -8,11 +9,14 @@ import {
   Pin,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
 } from 'lucide-react';
 import { api, errMsg, type MemoryPayload } from '../api';
 import type {
+  MemoryArchiveEntry,
+  MemoryCandidate,
   MemoryCategory,
   MemoryRecord,
   MemoryScope,
@@ -55,6 +59,10 @@ export function MemoryPage() {
   const [memories, setMemories] = useState<MemoryRecord[]>([]);
   const [settings, setSettings] = useState<MemorySettings | null>(null);
   const [stats, setStats] = useState<MemoryStats | null>(null);
+  const [candidates, setCandidates] = useState<MemoryCandidate[]>([]);
+  const [archive, setArchive] = useState<MemoryArchiveEntry[]>([]);
+  const [consolidating, setConsolidating] = useState(false);
+  const [busyCandId, setBusyCandId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -89,6 +97,13 @@ export function MemoryPage() {
       setMaxInjected(String(res.settings.maxInjected));
       setMaxChars(String(res.settings.maxChars));
       setError(null);
+      try {
+        const [candRes, archRes] = await Promise.all([api.getMemoryCandidates(), api.getMemoryArchive()]);
+        setCandidates(candRes.candidates);
+        setArchive(archRes.archive);
+      } catch {
+        /* 候选/归档面板加载失败不影响主列表 */
+      }
     } catch (e) {
       if (!silent) setError(errMsg(e, '加载长期记忆失败'));
     } finally {
@@ -120,8 +135,8 @@ export function MemoryPage() {
   const saveLimitSettings = async () => {
     const n = Number(maxInjected);
     const c = Number(maxChars);
-    if (!Number.isInteger(n) || n < 1 || n > 30) {
-      toast.error('每次注入条数需为 1 ~ 30 的整数');
+    if (!Number.isInteger(n) || n < 1 || n > 60) {
+      toast.error('每次注入条数需为 1 ~ 60 的整数');
       return;
     }
     if (!Number.isInteger(c) || c < 400 || c > 24000) {
@@ -161,12 +176,12 @@ export function MemoryPage() {
   };
 
   const submit = async () => {
-    if (!draft.title.trim()) {
-      setFormError('请填写记忆标题');
-      return;
-    }
     if (!draft.content.trim()) {
       setFormError('请填写记忆内容');
+      return;
+    }
+    if (draft.content.trim().length > 200) {
+      setFormError('单条记忆不能超过 200 字，请拆成多条事实分别保存');
       return;
     }
     const payload: MemoryPayload = {
@@ -235,15 +250,71 @@ export function MemoryPage() {
     }
   };
 
+  const decideCandidate = async (c: MemoryCandidate, decision: 'promote' | 'dismiss') => {
+    setBusyCandId(c.id);
+    try {
+      const res = await api.decideMemoryCandidate(c.id, decision, decision === 'promote' ? '用户手动采纳' : '用户手动忽略');
+      toast.success(res.message || '候选已处理');
+      await load(true);
+    } catch (e) {
+      toast.error(errMsg(e, '处理候选记忆失败'));
+    } finally {
+      setBusyCandId(null);
+    }
+  };
+
+  const consolidate = async () => {
+    setConsolidating(true);
+    try {
+      const res = await api.consolidateMemory();
+      toast.success(`整理完成：合并重复 ${res.result.merged} 条，归档 ${res.result.archived} 条`);
+      await load(true);
+    } catch (e) {
+      toast.error(errMsg(e, '整理记忆失败'));
+    } finally {
+      setConsolidating(false);
+    }
+  };
+
+  const restoreArchive = async (a: MemoryArchiveEntry) => {
+    setBusyCandId(a.id);
+    try {
+      await api.restoreMemoryArchive(a.id);
+      toast.success('已恢复到正式记忆');
+      await load(true);
+    } catch (e) {
+      toast.error(errMsg(e, '恢复归档失败'));
+    } finally {
+      setBusyCandId(null);
+    }
+  };
+
+  const deleteArchive = async (a: MemoryArchiveEntry) => {
+    if (!window.confirm('确定永久删除这条归档记忆吗？')) return;
+    setBusyCandId(a.id);
+    try {
+      await api.deleteMemoryArchive(a.id);
+      toast.success('归档记忆已删除');
+      await load(true);
+    } catch (e) {
+      toast.error(errMsg(e, '删除归档失败'));
+    } finally {
+      setBusyCandId(null);
+    }
+  };
+
   return (
     <div className="ins-page">
       <header className="ins-head">
         <div>
           <div className="ins-eyebrow"><Brain size={13} /> 团队长期记忆 · 跨会话复用</div>
           <h1>记忆</h1>
-          <p>把项目约定、关键决策、偏好和踩坑经验记下来。每次对话会把相关记忆注入系统提示，AI 也会在合适时机自动提炼值得长期保留的事实。</p>
+          <p>把项目约定、关键决策、偏好和踩坑经验记下来（一条一件事，200 字以内）。新会话首次生成一份固定记忆摘要注入系统提示；对话中出现「记住 / 以后 / 不要 / 必须」等信号词时，相关事实先进入候选，由 AI 裁决、24 小时内你可覆盖，超时未被覆盖才正式生效。</p>
         </div>
         <div className="ins-head-actions">
+          <Button variant="ghost" size="sm" icon={<Archive size={13} />} loading={consolidating} onClick={() => void consolidate()}>
+            整理记忆
+          </Button>
           <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
             刷新
           </Button>
@@ -262,8 +333,8 @@ export function MemoryPage() {
 
       <section className="ins-stats" aria-label="记忆概览">
         <div className="ins-stat"><span className="ins-stat-label">全部记忆</span><strong>{stats?.total ?? '—'}</strong><span className="ins-stat-sub">已启用 {stats?.enabled ?? 0}</span></div>
-        <div className="ins-stat"><span className="ins-stat-label">置顶</span><strong>{stats?.pinned ?? '—'}</strong><span className="ins-stat-sub">始终优先注入</span></div>
-        <div className="ins-stat"><span className="ins-stat-label">AI 自动提炼</span><strong>{stats?.autoCount ?? '—'}</strong><span className="ins-stat-sub">共 {stats?.total ?? 0} 条</span></div>
+        <div className="ins-stat"><span className="ins-stat-label">待处理候选</span><strong>{stats?.candidates ?? '—'}</strong><span className="ins-stat-sub">来自对话信号词</span></div>
+        <div className="ins-stat"><span className="ins-stat-label">已归档</span><strong>{stats?.archived ?? '—'}</strong><span className="ins-stat-sub">合并/超限的旧事实</span></div>
         <div className="ins-stat"><span className="ins-stat-label">被引用次数</span><strong>{stats?.totalUses ?? '—'}</strong><span className="ins-stat-sub">累计注入对话</span></div>
       </section>
 
@@ -272,20 +343,20 @@ export function MemoryPage() {
           <div className="ins-card-head">
             <div>
               <h2>注入与提炼设置</h2>
-              <p>关闭「自动注入」后记忆只保留在库中，不再进入模型上下文；关闭「自动提炼」后仅保留你手动添加或工具写入的记忆。</p>
+              <p>关闭「自动注入」后记忆只保留在库中，不再进入模型上下文；关闭「自动捕获候选」后仅保留你手动添加或 AI 通过 memory 工具写入的记忆。</p>
             </div>
           </div>
           <div className="ins-settings-grid">
             <label className="ins-switch-row">
               <Switch checked={settings.injectionEnabled} onChange={(v) => void patchSettings({ injectionEnabled: v })} label="自动注入记忆" />
-              <div><strong>自动注入记忆</strong><span>对话开始时按相关性挑选已启用记忆，注入系统提示</span></div>
+              <div><strong>自动注入记忆</strong><span>每个新会话首次生成固定摘要（全局 + 当前项目，新条目优先、预算内展示），同会话内保持不变</span></div>
             </label>
             <label className="ins-switch-row">
-              <Switch checked={settings.autoExtract} onChange={(v) => void patchSettings({ autoExtract: v })} label="自动提炼记忆" />
-              <div><strong>自动提炼记忆</strong><span>对话达到一定轮次后，让模型总结值得长期保留的约定与决策</span></div>
+              <Switch checked={settings.autoExtract} onChange={(v) => void patchSettings({ autoExtract: v })} label="自动捕获候选记忆" />
+              <div><strong>自动捕获候选记忆</strong><span>用户消息命中触发词时只记录候选（不额外调用模型），由 AI 用 memory 工具裁决，24 小时后未被覆盖才生效</span></div>
             </label>
             <div className="ins-limit-row">
-              <Field label="每次最多注入" hint="1 ~ 30 条，置顶优先">
+              <Field label="每次最多注入" hint="1 ~ 60 条（每组取最新，全局最多 16、项目最多 12）">
                 <Input value={maxInjected} onChange={(e) => setMaxInjected(e.target.value)} mono inputMode="numeric" />
               </Field>
               <Field label="注入字符预算" hint="400 ~ 24000 字符">
@@ -316,6 +387,48 @@ export function MemoryPage() {
           <input type="checkbox" checked={enabledOnly} onChange={(e) => setEnabledOnly(e.target.checked)} /> 只看已启用
         </label>
       </section>
+
+      {candidates.length > 0 && (
+        <section className="ins-card" aria-label="候选记忆">
+          <div className="ins-card-head">
+            <div>
+              <h2>候选记忆</h2>
+              <p>来自对话信号词的待定事实。点击「采纳」立即写入正式记忆，点击「忽略」丢弃；不处理时由 AI 在下次对话裁决，24 小时内你可以覆盖。</p>
+            </div>
+          </div>
+          <div className="form-stack">
+            {candidates.map((c) => (
+              <div key={c.id} className="ins-switch-row" style={{ alignItems: 'center' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 }}>
+                    <Badge variant="outline">{c.scope === 'project' ? '项目' : '全局'}</Badge>
+                    {c.decision ? (
+                      <Badge variant={c.decision === 'promote' ? 'warn' : 'neutral'}>
+                        AI 建议：{c.decision === 'promote' ? '采纳' : '忽略'}
+                      </Badge>
+                    ) : (
+                      <Badge variant="neutral">等待 AI 裁决</Badge>
+                    )}
+                    <span className="ins-mem-meta">来源 {c.src} · {relativeTime(c.createdAt)}</span>
+                  </div>
+                  <div>{c.text}</div>
+                  {c.decision && c.decisionReason && <div className="ins-mem-meta">理由：{c.decisionReason}</div>}
+                </div>
+                {!c.decision && (
+                  <div className="ins-mem-actions">
+                    <button type="button" title="采纳为正式记忆" onClick={() => void decideCandidate(c, 'promote')} disabled={busyCandId === c.id}>
+                      <Check size={13} />
+                    </button>
+                    <button type="button" title="忽略该候选" className="is-danger" onClick={() => void decideCandidate(c, 'dismiss')} disabled={busyCandId === c.id}>
+                      <Eraser size={13} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {loading && !memories.length && !stats ? (
         <div className="ov-loading">正在加载记忆…</div>
@@ -367,11 +480,40 @@ export function MemoryPage() {
         </div>
       )}
 
+      {archive.length > 0 && (
+        <details className="ins-card" aria-label="归档记忆">
+          <summary style={{ cursor: 'pointer' }}>
+            <strong>归档记忆（{archive.length}）</strong>
+            <span className="ins-mem-meta"> · 整理时被合并或超出单组上限（60 条）的旧事实，不再注入也不参与检索；可恢复或永久删除</span>
+          </summary>
+          <div className="form-stack" style={{ marginTop: 12 }}>
+            {archive.map((a) => (
+              <div key={a.id} className="ins-switch-row" style={{ alignItems: 'center' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="ins-mem-meta">
+                    {CATEGORY_LABEL[a.category] ?? a.category} · {a.reason} · 归档于 {relativeTime(a.archivedAt)}
+                  </div>
+                  <div>{a.content}</div>
+                </div>
+                <div className="ins-mem-actions">
+                  <button type="button" title="恢复为正式记忆" onClick={() => void restoreArchive(a)} disabled={busyCandId === a.id}>
+                    <RotateCcw size={13} />
+                  </button>
+                  <button type="button" title="永久删除" className="is-danger" onClick={() => void deleteArchive(a)} disabled={busyCandId === a.id}>
+                    <Eraser size={13} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         title={editing ? '编辑记忆' : '添加长期记忆'}
-        subtitle="一条记忆只写一件事：场景 + 结论 + 原因。写得越具体，AI 下次越容易正确复用。"
+        subtitle="一条记忆只写一件事：场景 + 结论 + 原因，200 字以内。写得越具体，AI 下次越容易正确复用。"
         width={620}
         footer={
           <>
@@ -383,11 +525,11 @@ export function MemoryPage() {
         }
       >
         <div className="form-stack">
-          <Field label="标题" htmlFor="mem-title" required>
+          <Field label="标题" htmlFor="mem-title" hint="可留空，默认取内容开头">
             <Input id="mem-title" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} placeholder="例如：接口错误统一返回 { error } 字段" maxLength={120} />
           </Field>
-          <Field label="内容" htmlFor="mem-content" required hint="写下事实本身、适用范围和原因，避免只写「按约定执行」这类模糊描述。">
-            <Textarea id="mem-content" rows={6} value={draft.content} onChange={(e) => setDraft({ ...draft, content: e.target.value })} placeholder="具体约定 / 决策 / 踩坑经验与原因…" maxLength={4000} />
+          <Field label="内容" htmlFor="mem-content" required hint={`写下事实本身、适用范围和原因，最多 200 字（当前 ${draft.content.trim().length} 字）。`}>
+            <Textarea id="mem-content" rows={6} value={draft.content} onChange={(e) => setDraft({ ...draft, content: e.target.value })} placeholder="具体约定 / 决策 / 踩坑经验与原因…" maxLength={200} />
           </Field>
           <div className="form-grid-2">
             <Field label="范围">
