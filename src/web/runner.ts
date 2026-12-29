@@ -91,6 +91,8 @@ import { McpManager } from './mcp';
 import { LLMService, RateLimitResumeEvent, RateLimitWaitEvent } from '../core/llm/LLMService';
 import { THINKING_EFFORTS, normalizeThinkingEffort } from '../core/llm/reasoning';
 import { listSkills, assignedEffectiveSkills, formatSkillDirectory } from './skills';
+import { COORDINATOR_AGENT_ID } from './roles';
+import { coordinatorAgentView, displayAgentFor, resolveRuntimeAgent } from './agents';
 import {
   builtinToolDefs,
   canonicalToolName,
@@ -1063,15 +1065,8 @@ export class WebRunner {
     const board = ensureDefaultBoard(this.store);
     const firstStage = board.stages[0];
     if (!firstStage) throw new BadRequestError('默认看板没有可用阶段');
-    const teamAgents = board.agentIds.length ? board.agentIds : [row.agentId];
-    const coordinatorId =
-      board.coordinatorAgentId && teamAgents.includes(board.coordinatorAgentId)
-        ? board.coordinatorAgentId
-        : teamAgents.includes('builtin-assistant')
-          ? 'builtin-assistant'
-          : teamAgents[0];
-    const coordinator = this.store.getAgentRow(coordinatorId);
-    if (!coordinator) throw new BadRequestError('默认看板的主控 Agent 不存在');
+    // 任务固定由内置总控承担；看板里历史遗留的 coordinatorAgentId 不再生效。
+    const coordinator = coordinatorAgentView(this.store);
     const description = [
       goal || row.description || '',
       acceptance.length ? `\n验收标准：\n${acceptance.map((a, i) => `${i + 1}. ${a}`).join('\n')}` : '',
@@ -1321,6 +1316,8 @@ export class WebRunner {
       }
       workflow = row.kind === 'task' ? summarizeWorkflow(this.store, row.id) : null;
     }
+    // 展示回退：历史旧 agentId 一律显示为总控助手；有效动态专家保留自己的名称/图标/配色。
+    const displayAgent = displayAgentFor(this.store, row.agentId);
     return {
       id: row.id,
       kind: row.kind,
@@ -1329,10 +1326,10 @@ export class WebRunner {
       workspaceId: row.workspaceId,
       workspaceName: ws?.name ?? row.workspacePath,
       workspacePath: row.workspacePath,
-      agentId: row.agentId,
-      agentName: row.agentName,
-      agentIcon: row.agentIcon,
-      agentColor: row.agentColor,
+      agentId: displayAgent.id,
+      agentName: displayAgent.name,
+      agentIcon: displayAgent.icon,
+      agentColor: displayAgent.color,
       cwd: row.cwd,
       isolation: row.isolation,
       gitMode: row.gitMode,
@@ -1428,13 +1425,13 @@ export class WebRunner {
 
   // ---------------------------------------------------------------- 会话创建
 
+  /**
+   * 解析会话/步骤可用的 Agent：
+   * - 仅仍有效的动态专家（origin='dynamic' 且启用）可以被步骤/委派显式使用；
+   * - 其余任何传入选择（总控、已下线的旧 Agent、空值）都统一回退内置总控助手。
+   */
   private async resolveAgentForNewSession(agentId: unknown): Promise<Agent> {
-    const id = typeof agentId === 'string' ? agentId.trim() : '';
-    if (!id) throw new BadRequestError('请选择一个 Agent');
-    const agent = this.store.getAgentRow(id);
-    if (!agent) throw new BadRequestError('所选 Agent 不存在');
-    if (!agent.enabled) throw new BadRequestError('该 Agent 已停用，不能用于创建新会话；请先启用它或选择其他 Agent');
-    return agent;
+    return resolveRuntimeAgent(this.store, typeof agentId === 'string' ? agentId : '');
   }
 
   private async createSessionRow(
@@ -1481,7 +1478,8 @@ export class WebRunner {
         board = boards.find((b) => b.isDefault) ?? boards[0];
       }
       if (!board.stages || board.stages.length === 0) throw new BadRequestError(`看板「${board.name}」尚未配置阶段`);
-      if (!board.agentIds.includes(agent.id)) {
+      // 新任务固定使用内置总控；历史旧 Agent 不再要求仍在看板成员池中。
+      if (agent.id !== COORDINATOR_AGENT_ID && !board.agentIds.includes(agent.id)) {
         throw new BadRequestError(`所选 Agent「${agent.name}」不在看板「${board.name}」的可用 Agent 列表中`);
       }
       initialTaskStatus = board.stages[0].id;
@@ -1582,7 +1580,8 @@ export class WebRunner {
   async createChatSession(body: any): Promise<SessionDetail> {
     const row = await this.createSessionRow('chat', {
       workspaceId: body?.workspaceId,
-      agentId: body?.agentId,
+      // 新会话固定使用内置总控，忽略请求传入的 agentId。
+      agentId: COORDINATOR_AGENT_ID,
       title: body?.title,
       isolation: body?.isolation,
     });
@@ -1601,28 +1600,19 @@ export class WebRunner {
     if (!title) throw new BadRequestError('请填写任务标题或描述');
     if (title.length > MAX_TITLE_CHARS) throw new BadRequestError(`标题过长（最多 ${MAX_TITLE_CHARS} 字符）`);
     const description = descriptionRaw;
-    // 2.1 极简入口：只要求「做什么 + 工作区」，Agent 默认取看板主控（未指定看板时取默认看板）。
-    let agentId = typeof body?.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : '';
-    if (!agentId) {
-      const boards = this.store.listBoardRows();
-      const board = body?.boardId ? this.store.getBoardRow(String(body.boardId)) : boards.find((b) => b.isDefault) ?? boards[0];
-      agentId =
-        board?.coordinatorAgentId && board.agentIds.includes(board.coordinatorAgentId)
-          ? board.coordinatorAgentId
-          : board?.agentIds[0] ?? 'builtin-assistant';
-    }
+    // Agent 管理已删除：新任务固定由内置总控助手承担，忽略请求传入的 agentId。
+    const agentId = COORDINATOR_AGENT_ID;
     body = { ...(body || {}), agentId };
     if (description.trim()) {
-      // 尽早校验模型，避免创建出无法执行的任务
-      const agent = await this.resolveAgentForNewSession(body?.agentId);
-      if (!resolveEffectiveModel(this.store, { modelConfigId: null, modelId: null, agentId: agent.id })) {
+      // 尽早校验模型，避免创建出无法执行的任务（总控忽略库内模型绑定，按全局默认校验）
+      if (!resolveEffectiveModel(this.store, { modelConfigId: null, modelId: null, agentId })) {
         throw new BadRequestError('尚未配置可用的模型：请先前往「模型」页添加并激活一个模型配置');
       }
     }
     const budget = parseBudgetFields(body, false);
     const row = await this.createSessionRow('task', {
       workspaceId: body?.workspaceId,
-      agentId: body?.agentId,
+      agentId,
       title,
       description,
       isolation: body?.isolation,
@@ -2181,18 +2171,12 @@ export class WebRunner {
       let modelConfigId: string | null;
       let modelId: string | null;
       if (requestedAgentId) {
-        childAgent = this.store.getAgentRow(requestedAgentId);
-        if (!childAgent) return { success: false, error: `指定的子代理 Agent 不存在：${requestedAgentId}` };
-        if (!childAgent.enabled) {
-          return { success: false, error: `指定的子代理 Agent「${childAgent.name}」已停用，无法委派；请改用其他已启用的 Agent 或省略 agentId` };
-        }
+        // 旧/不可用 agentId 统一回退总控；仍有效的动态专家保留原身份。
+        childAgent = resolveRuntimeAgent(this.store, requestedAgentId);
         modelConfigId = null;
         modelId = null;
       } else if (requestedSystemPrompt) {
         // 约定优先：主控现场给提示词，物化为临时只读专家（用户无需预先配置 Agent）。
-        if (!parentRow.agentId || !this.store.getAgentRow(parentRow.agentId)) {
-          return { success: false, error: '当前会话关联的 Agent 已不存在，无法启动临时专家' };
-        }
         // 按上下文分流：
         // - 任务上下文（任务对话 kind='task'，或带 parentTaskId 的步骤/评审会话）：任务级复用，优先复用本任务
         //   已有动态专家（含计划里内联定义的专家），同提示词不重复创建、不按会话重复建；任务删除时一并清理。
@@ -2210,8 +2194,7 @@ export class WebRunner {
         modelConfigId = parentRow.modelConfigId;
         modelId = parentRow.modelId;
       } else {
-        childAgent = this.store.getAgentRow(parentRow.agentId);
-        if (!childAgent) return { success: false, error: '当前步骤关联的 Agent 已不存在，无法委派只读子代理' };
+        childAgent = resolveRuntimeAgent(this.store, parentRow.agentId);
         modelConfigId = parentRow.modelConfigId;
         modelId = parentRow.modelId;
       }
@@ -2431,9 +2414,9 @@ export class WebRunner {
     if (!row.cwd || !fs.existsSync(row.cwd)) {
       throw new BadRequestError(`会话工作目录不存在：${row.cwd}。请检查工作区或 worktree 目录是否被移动、删除`);
     }
-    const agent = this.store.getAgentRow(row.agentId);
-    if (!agent) throw new BadRequestError('该会话关联的 Agent 已不存在，无法继续执行');
-    if (!agent.enabled) throw new BadRequestError('该 Agent 已停用，无法继续执行；请先在「Agent」页重新启用它');
+    // 历史会话的旧 agentId 在运行前统一回退总控；有效动态专家保留原身份。
+    const agent = resolveRuntimeAgent(this.store, row.agentId);
+    if (!agent || !agent.enabled) throw new BadRequestError('该会话关联的 Agent 不可用，无法继续执行');
     return this.resolveModelOrThrow(row);
   }
 
@@ -2644,7 +2627,11 @@ export class WebRunner {
     nestedAutomaticRun = false
   ): Promise<Toolset> {
     const all = listSkills(this.store);
-    const skills = assignedEffectiveSkills(this.store, row.cwd, all, agent.skillIds || []);
+    // 总控助手（含回退到总控的旧 Agent）使用全局启用的全部 Skills；动态专家沿用自身勾选。
+    const effectiveSkillIds = agent.origin === 'dynamic'
+      ? agent.skillIds || []
+      : all.filter((sk) => sk.enabled && sk.effective).map((sk) => sk.id);
+    const skills = assignedEffectiveSkills(this.store, row.cwd, all, effectiveSkillIds);
     let defs: FunctionToolDef[] = builtinToolDefs(skills);
     if (!this.codeIndexService.getSettings().enabled) {
       const codeTools = new Set(['code_search', 'code_references', 'code_context']);
@@ -2819,7 +2806,8 @@ export class WebRunner {
     const runtimes = consult ? [] : this.mcp.getEnabledRuntimeTools();
     for (const rt of runtimes) {
       if (!rt.enabled) continue;
-      if (!(agent.mcpServerIds || []).includes(rt.serverId)) continue;
+      // 总控助手使用全局启用的 MCP 服务；动态专家仍按其绑定列表（动态专家默认不绑定）。
+      if (agent.origin === 'dynamic' && !(agent.mcpServerIds || []).includes(rt.serverId)) continue;
       if (!this.mcp.isRunning(rt.serverId)) continue;
       for (const t of rt.tools as ToolInfo[]) {
         const safeTool = String(t.name || '')
@@ -3750,10 +3738,8 @@ export class WebRunner {
         stopForBudget(blockedAtStart);
         return;
       }
-      const agentRow = this.store.getAgentRow(row.agentId);
-      if (!agentRow) throw new Error('该会话关联的 Agent 已不存在');
-      if (!agentRow.enabled) throw new Error('该 Agent 已停用，无法继续执行');
-      const agent: Agent = agentRow;
+      // 历史会话里的旧 agentId 在这里统一回退总控；有效动态专家保留原身份与人设。
+      const agent: Agent = resolveRuntimeAgent(this.store, row.agentId);
       mainTaskRun = row.kind === 'task' && !run.workflow;
       const resolved = this.resolveModelOrThrow(row);
       const provider = resolved.record;

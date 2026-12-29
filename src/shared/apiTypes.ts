@@ -397,7 +397,7 @@ export interface PlanStep {
   description: string;
   instruction: string;
   agentId: string;
-  /** 步骤级模型覆盖；两项都为空时回退到该步骤 Agent 的绑定模型，再回退全局默认。 */
+  /** 步骤级模型覆盖；两项都为空时回退到该步骤动态专家的绑定模型，再回退全局默认（总控助手忽略库内模型绑定）。 */
   modelConfigId: string | null;
   modelId: string | null;
   dependsOn: string[];
