@@ -22,7 +22,6 @@ const UsagePage = lazy(() => import('./pages/UsagePage').then((m) => ({ default:
 const ReliabilityPage = lazy(() => import('./pages/ReliabilityPage').then((m) => ({ default: m.ReliabilityPage })));
 const EvalsPage = lazy(() => import('./pages/EvalsPage').then((m) => ({ default: m.EvalsPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
-const NightShiftPage = lazy(() => import('./pages/NightShiftPage').then((m) => ({ default: m.NightShiftPage })));
 const SchedulesPage = lazy(() => import('./pages/SchedulesPage').then((m) => ({ default: m.SchedulesPage })));
 const CapabilitiesPage = lazy(() => import('./pages/CapabilitiesPage').then((m) => ({ default: m.CapabilitiesPage })));
 const SelfIterationPage = lazy(() => import('./pages/SelfIterationPage').then((m) => ({ default: m.SelfIterationPage })));
@@ -34,7 +33,6 @@ const PAGE_TITLES: Record<RouteName, string> = {
   board: '看板',
   inbox: '收件箱',
   tasks: '任务',
-  night: '夜航',
   schedules: '定时任务',
   capabilities: '能力',
 
@@ -122,7 +120,6 @@ export function App() {
                 {route.name === 'tasks' && !route.id && <BoardPage />}
                 {route.name === 'inbox' && <InboxPage />}
                 {route.name === 'tasks' && route.id && <TaskPage taskId={route.id} />}
-                {route.name === 'night' && <NightShiftPage />}
                 {route.name === 'schedules' && <SchedulesPage />}
                 {route.name === 'capabilities' && <CapabilitiesPage />}
 

@@ -31,7 +31,7 @@ import { nextCronAfter, normalizeIntervalMinutes, parseCron, validateCron } from
 
 // ---------------------------------------------------------------- 常量
 
-/** 连续基础设施失败达到该次数后自动暂停计划（与定时任务/夜航口径一致）。 */
+/** 连续基础设施失败达到该次数后自动暂停计划（与定时任务口径一致）。 */
 export const EVAL_SCHEDULE_AUTO_PAUSE_AFTER = 5;
 /** 巡检间隔默认 5 秒（与定时任务一致）。 */
 export const EVAL_WATCH_DEFAULT_TICK_MS = 5000;

@@ -1018,22 +1018,22 @@ test('会话上下文状态、手动压缩入口与用量汇总', async () => {
   expect((await api('DELETE', `/sessions/${sid}`)).status).toBe(200);
 });
 
-test('2.4 工作区环境预检与夜航队列 API', async () => {
-  const nightWsDir = path.join(tmpBase, 'night-ws');
-  fs.mkdirSync(nightWsDir, { recursive: true });
-  git(nightWsDir, 'init', '-b', 'main');
-  git(nightWsDir, 'config', 'user.name', 'StarUp Tester');
-  git(nightWsDir, 'config', 'user.email', 'tester@starup.local');
-  fs.writeFileSync(path.join(nightWsDir, 'package.json'), JSON.stringify({ name: 'night-demo', scripts: { test: 'jest' } }), 'utf8');
-  git(nightWsDir, 'add', '-A');
-  git(nightWsDir, 'commit', '-m', 'init night demo');
-  const nightWs = await api('POST', '/workspaces', { path: nightWsDir, name: '夜航测试工作区' });
-  expect(nightWs.status).toBe(201);
-  const nightWorkspaceId = nightWs.data.workspace.id as string;
+test('2.4 工作区环境预检 API', async () => {
+  const preflightWsDir = path.join(tmpBase, 'preflight-ws');
+  fs.mkdirSync(preflightWsDir, { recursive: true });
+  git(preflightWsDir, 'init', '-b', 'main');
+  git(preflightWsDir, 'config', 'user.name', 'StarUp Tester');
+  git(preflightWsDir, 'config', 'user.email', 'tester@starup.local');
+  fs.writeFileSync(path.join(preflightWsDir, 'package.json'), JSON.stringify({ name: 'preflight-demo', scripts: { test: 'jest' } }), 'utf8');
+  git(preflightWsDir, 'add', '-A');
+  git(preflightWsDir, 'commit', '-m', 'init preflight demo');
+  const preflightWs = await api('POST', '/workspaces', { path: preflightWsDir, name: '预检测试工作区' });
+  expect(preflightWs.status).toBe(201);
+  const preflightWorkspaceId = preflightWs.data.workspace.id as string;
 
-  const preflight = await api('GET', `/workspaces/${nightWorkspaceId}/preflight`);
+  const preflight = await api('GET', `/workspaces/${preflightWorkspaceId}/preflight`);
   expect(preflight.status).toBe(200);
-  expect(preflight.data.workspaceId).toBe(nightWorkspaceId);
+  expect(preflight.data.workspaceId).toBe(preflightWorkspaceId);
   expect(Array.isArray(preflight.data.checks)).toBe(true);
   expect(preflight.data.checks.map((c: any) => c.id)).toEqual(
     expect.arrayContaining(['path', 'git', 'node', 'package', 'dependencies', 'scripts'])
@@ -1042,55 +1042,7 @@ test('2.4 工作区环境预检与夜航队列 API', async () => {
 
   const missing = await api('GET', '/workspaces/no-such-workspace/preflight');
   expect(missing.status).toBe(404);
-  expect((await api('GET', '/night-shift')).status).toBe(200);
-  expect((await api('POST', '/night-shift/jobs', { prompt: '   ' })).status).toBe(400);
-
-  const future = Date.now() + 60 * 60 * 1000;
-  const created = await api('POST', '/night-shift/jobs', {
-    prompt: '早上前整理一份 README 待办清单，但不修改文件',
-    scheduledFor: future,
-    autoApprovePlan: false,
-    workspaceId: nightWorkspaceId,
-  });
-  expect(created.status).toBe(201);
-  const jobId = created.data.job.id as string;
-  expect(created.data.job.status).toBe('queued');
-  expect(created.data.job.title).toContain('早上前整理');
-  expect(created.data.job.autoApprovePlan).toBe(false);
-
-  const patched = await api('PATCH', `/night-shift/jobs/${jobId}`, { title: '夜航：只读整理待办', autoApprovePlan: true });
-  expect(patched.status).toBe(200);
-  expect(patched.data.job.title).toBe('夜航：只读整理待办');
-  expect(patched.data.job.autoApprovePlan).toBe(true);
-
-  const list = await api('GET', '/night-shift');
-  expect(list.status).toBe(200);
-  expect(list.data.jobs.map((j: any) => j.id)).toContain(jobId);
-  const afterFuture = Date.now() + 2 * 60 * 60 * 1000;
-  const report = await api('GET', `/night-shift/report?since=0&until=${afterFuture}`);
-  expect(report.status).toBe(200);
-  expect(report.data.title).toBe('夜航早报');
-  expect(report.data.counts.active).toBeGreaterThanOrEqual(1);
-  expect(report.data.groups.map((g: any) => g.key)).toEqual([
-    'completed',
-    'awaitingAcceptance',
-    'awaitingPlan',
-    'failed',
-    'active',
-    'cancelled',
-  ]);
-  // 未到点且手动巡检不应消耗模型
-  const tick = await api('POST', '/night-shift/tick');
-  expect(tick.status).toBe(200);
-  expect(tick.data.jobs.find((j: any) => j.id === jobId).status).toBe('queued');
-
-  const cancelled = await api('POST', `/night-shift/jobs/${jobId}/cancel`);
-  expect(cancelled.status).toBe(200);
-  expect(cancelled.data.job.status).toBe('cancelled');
-  expect((await api('POST', `/night-shift/jobs/${jobId}/cancel`)).status).toBe(400);
-  expect((await api('DELETE', `/night-shift/jobs/${jobId}`)).status).toBe(200);
-  expect((await api('GET', '/night-shift')).data.jobs.map((j: any) => j.id)).not.toContain(jobId);
-  expect((await api('DELETE', `/workspaces/${nightWorkspaceId}`)).status).toBe(200);
+  expect((await api('DELETE', `/workspaces/${preflightWorkspaceId}`)).status).toBe(200);
 });
 
 test('2.4 自迭代中心：绑定源码仓库、就绪状态与建议', async () => {

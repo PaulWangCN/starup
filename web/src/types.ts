@@ -15,7 +15,6 @@ import type {
   McpTransport,
   ModelRef,
   ModelsSource,
-  NightGuardPolicy,
   PauseKind,
   PlanStatus,
   PlanStep,
@@ -137,14 +136,6 @@ export type {
   ModelRef,
   ModelSource,
   ModelsSource,
-  NightGuardAction,
-  NightGuardPolicy,
-  NightJob,
-  NightJobAskFallback,
-  NightJobInput,
-  NightJobStatus,
-  NightReport,
-  NightReportGroup,
   OtelEndpointSource,
   OtelExporterStatus,
   OtlpPushResult,
@@ -769,8 +760,6 @@ export interface SettingsInfo {
     /** 2.1：动作级自主权限策略。 */
     autonomyPolicy?: AutonomyPolicy;
     policyCategories?: Array<{ key: PolicyCategory; label: string; description: string }>;
-    /** 2.6：夜航/无人值守权限守卫。 */
-    nightGuardPolicy?: NightGuardPolicy;
     /** 2.5：辅助模型（上下文压缩、记忆提炼、提交信息草稿）；未设置回退全局默认。 */
     utilityModelConfigId?: string;
     utilityModelId?: string;
@@ -851,7 +840,7 @@ export const TASK_PHASE_LABELS: Record<TaskPhase, string> = {
 
 export type AutonomyPolicy = Record<PolicyCategory, PolicyEffect>;
 
-// ------------------------------------------------------------------ 2.4 夜航 / 预检 / 验收单 / 自迭代
+// ------------------------------------------------------------------ 2.4 预检 / 验收单 / 自迭代
 
 export interface AcceptanceReport {
   taskId: string;

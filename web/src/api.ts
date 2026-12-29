@@ -59,10 +59,6 @@ import type {
   Workspace,
   WorkspaceArchiveResult,
   WorkspaceDeleteResult,
-  NightJob,
-  NightJobInput,
-  NightGuardPolicy,
-  NightReport,
   WorkspacePreflight,
   PrepareResult,
   AcceptanceReport,
@@ -523,7 +519,6 @@ export const api = {
     execDockerImage?: string;
     execEnvPassthrough?: string[];
     autonomyPolicy?: Partial<AutonomyPolicy>;
-    nightGuardPolicy?: NightGuardPolicy;
     utilityModelConfigId?: string;
     utilityModelId?: string;
   }) =>
@@ -555,16 +550,6 @@ export const api = {
     request<WorkspacePreflight>('GET', `/workspaces/${enc(id)}/preflight`),
   prepareWorkspace: (id: string) =>
     request<PrepareResult>('POST', `/workspaces/${enc(id)}/prepare`, {}),
-
-  // ---------- 2.4 夜航队列 / 早报 ----------
-  getNightShift: () => request<{ jobs: NightJob[]; report: NightReport }>('GET', '/night-shift'),
-  createNightJob: (body: NightJobInput) => request<{ job: NightJob }>('POST', '/night-shift/jobs', body),
-  updateNightJob: (id: string, body: Partial<NightJobInput>) =>
-    request<{ job: NightJob }>('PATCH', `/night-shift/jobs/${enc(id)}`, body),
-  runNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/run`, {}),
-  approveNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/approve`, {}),
-  cancelNightJob: (id: string) => request<{ job: NightJob }>('POST', `/night-shift/jobs/${enc(id)}/cancel`, {}),
-  deleteNightJob: (id: string) => request<{ ok: boolean }>('DELETE', `/night-shift/jobs/${enc(id)}`),
 
   // ---------- 5.0 定时任务 ----------
   getSchedules: () => request<{ schedules: Schedule[]; meta: ScheduleMeta }>('GET', '/schedules'),

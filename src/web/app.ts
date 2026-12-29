@@ -67,7 +67,7 @@ import { MAX_MAX_ITERATIONS, MIN_MAX_ITERATIONS, WebRunner, resolveMaxIterations
 import { WorkflowOrchestrator } from './orchestrator';
 import { buildInbox } from './inbox';
 import { computeProductMetrics } from './metrics';
-import { POLICY_CATEGORIES, loadNightGuardPolicy, loadPolicy, saveNightGuardPolicy, savePolicy } from './policy';
+import { POLICY_CATEGORIES, loadPolicy, savePolicy } from './policy';
 import { listTaskEventsWithProjection } from './taskEvents';
 import { catalogView } from './providerCatalog';
 import { WebMemoryService } from './memory';
@@ -77,7 +77,6 @@ import { buildCostReport, redactCostReport, renderCostReportCsv, renderCostRepor
 import { LLMService } from '../core/llm/LLMService';
 import { resolveEffectiveModel, resolveUtilityModel } from './providers';
 import { budgetBlockReason } from './budget';
-import { NightShiftService } from './nightShift';
 import { ScheduleService } from './scheduler';
 import { preflightWorkspace, prepareWorkspaceDependencies } from './preflight';
 import { discoverWorkspaceAgentDocs } from './agentDocs';
@@ -215,11 +214,8 @@ export function createWebApp(
   const usageSvc = new UsageService(store);
   const speechSvc = new SpeechService(store);
   const contextSvc = runner.contextService;
-  const nightSvc = new NightShiftService(store, runner, orchestrator, (entity, id) => broadcast(entity, id));
-  // 测试进程不自动轮询；其余环境启动后自动巡夜。
-  nightSvc.start(!process.env.JEST_WORKER_ID && process.env.STARUP_DISABLE_NIGHT_SHIFT !== '1');
   const scheduleSvc = new ScheduleService(store, runner, orchestrator, (entity, id) => broadcast(entity, id));
-  // 测试进程不自动轮询；保持与夜航相同的开关约定。
+  // 测试进程不自动轮询；其余环境启动后自动轮询。
   scheduleSvc.start(!process.env.JEST_WORKER_ID && process.env.STARUP_DISABLE_SCHEDULES !== '1');
   // 阶段五：回归评测与升级回归门。默认服务走真实受控执行；测试可注入 evalService 桩。
   // 服务内部的后台运行完成/失败以及用例、基线变更都经同一个 broadcast 通知前端刷新。
@@ -262,7 +258,6 @@ export function createWebApp(
   }
 
   function closeSse(): void {
-    nightSvc.stop();
     scheduleSvc.stop();
     evalWatch.stop();
     for (const c of [...clients]) {
@@ -810,86 +805,6 @@ export function createWebApp(
       broadcast('workspaces', req.params.id);
       broadcast('preflight');
       res.json(result);
-    })
-  );
-
-  // ------------------------------------------------------------ 2.4 夜航队列 / 早报
-  app.get('/api/night-shift', (req: any, res: any) => {
-    res.json({ jobs: nightSvc.listJobs(), report: nightSvc.report() });
-  });
-
-  app.get('/api/night-shift/report', (req: any, res: any) => {
-    const sinceRaw = typeof req.query.since === 'string' ? Number(req.query.since) : undefined;
-    const untilRaw = typeof req.query.until === 'string' ? Number(req.query.until) : undefined;
-    const window: { since?: number; until?: number } = {};
-    if (sinceRaw !== undefined && Number.isFinite(sinceRaw)) window.since = sinceRaw;
-    if (untilRaw !== undefined && Number.isFinite(untilRaw)) window.until = untilRaw;
-    res.json(nightSvc.report(Date.now(), window));
-  });
-
-  app.post(
-    '/api/night-shift/jobs',
-    h((req: any, res: any) => {
-      const job = nightSvc.createJob(req.body || {});
-      broadcast('night', job.id);
-      res.status(201).json({ job });
-    })
-  );
-
-  app.patch(
-    '/api/night-shift/jobs/:id',
-    h((req: any, res: any) => {
-      const job = nightSvc.updateJob(req.params.id, req.body || {});
-      broadcast('night', job.id);
-      res.json({ job });
-    })
-  );
-
-  app.post(
-    '/api/night-shift/jobs/:id/run',
-    h(async (req: any, res: any) => {
-      const job = await nightSvc.runNow(req.params.id);
-      broadcast('night', job.id);
-      broadcast('tasks');
-      res.json({ job });
-    })
-  );
-
-  app.post(
-    '/api/night-shift/jobs/:id/approve',
-    h((req: any, res: any) => {
-      const job = nightSvc.approveJob(req.params.id);
-      broadcast('night', job.id);
-      res.json({ job });
-    })
-  );
-
-  app.post(
-    '/api/night-shift/jobs/:id/cancel',
-    h(async (req: any, res: any) => {
-      const job = await nightSvc.cancelJob(req.params.id);
-      broadcast('night', job.id);
-      broadcast('tasks');
-      res.json({ job });
-    })
-  );
-
-  app.delete(
-    '/api/night-shift/jobs/:id',
-    h((req: any, res: any) => {
-      nightSvc.removeJob(req.params.id);
-      broadcast('night', req.params.id);
-      res.json({ ok: true });
-    })
-  );
-
-  app.post(
-    '/api/night-shift/tick',
-    h(async (req: any, res: any) => {
-      await nightSvc.tick();
-      broadcast('night');
-      broadcast('tasks');
-      res.json({ jobs: nightSvc.listJobs(), report: nightSvc.report() });
     })
   );
 
@@ -1951,7 +1866,6 @@ export function createWebApp(
       execEnvPassthrough: execPolicy.envPassthrough,
       autonomyPolicy: loadPolicy(store),
       policyCategories: POLICY_CATEGORIES,
-      nightGuardPolicy: loadNightGuardPolicy(store),
       utilityModelConfigId: store.getSetting('utility_model_config_id') || '',
       utilityModelId: store.getSetting('utility_model_id') || '',
       utilityModelResolved: (() => {
@@ -2022,14 +1936,6 @@ export function createWebApp(
       if (req.body && req.body.autonomyPolicy !== undefined) {
         savePolicy(store, req.body.autonomyPolicy);
         broadcast('settings', 'autonomyPolicy');
-      }
-      if (req.body && req.body.nightGuardPolicy !== undefined) {
-        const input = req.body.nightGuardPolicy;
-        if (!input || typeof input !== 'object' || (input.onAsk !== 'deny' && input.onAsk !== 'allow')) {
-          throw new BadRequestError('nightGuardPolicy.onAsk 只能是 deny 或 allow');
-        }
-        saveNightGuardPolicy(store, input);
-        broadcast('settings', 'nightGuardPolicy');
       }
       if (req.body && (req.body.utilityModelConfigId !== undefined || req.body.utilityModelId !== undefined)) {
         const cfgId = String(req.body.utilityModelConfigId ?? '').trim();
@@ -2210,7 +2116,6 @@ export function createWebApp(
     '/api/self-iteration/suggestions/:id/task',
     h(async (req: any, res: any) => {
       const result = await createTaskFromSuggestion(store, runner, req.params.id, { version });
-      broadcast('night');
       broadcast('tasks');
       broadcast('sessions');
       broadcast('worktrees');

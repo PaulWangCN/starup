@@ -1,7 +1,7 @@
 /**
  * 约定式 Agent 单元测试：
  * - 只播种总控助手，默认看板不再预置 QA；
- * - 旧版内置角色一次性彻底删除（会话/计划/记录改指总控、定时与夜航清空绑定），用户自建 Agent 保留；
+ * - 旧版内置角色一次性彻底删除（会话/计划/记录改指总控、定时清空绑定），用户自建 Agent 保留；
  * - submit_plan 内联专家的解析校验、任务级物化、幂等与删除清理；
  * - 对话委派临时专家的会话级物化与清理。
  * 不调用真实大模型、不访问网络。
@@ -135,7 +135,7 @@ test('约定大于配置：只播种总控助手，默认看板与模板都不�
   expect(JSON.stringify(listAgentTemplates())).not.toContain('apiKey');
 });
 
-test('旧版升级：旧内置角色彻底删除，会话/步骤/运行/用量/记忆/快照改指总控、定时与夜航清空绑定，用户 Agent 保留', () => {
+test('旧版升级：旧内置角色彻底删除，会话/步骤/运行/用量/记忆/快照改指总控、定时清空绑定，用户 Agent 保留', () => {
   // 模拟升级前的库：清掉迁移标记，放入旧内置角色 + 各表对它们的引用
   store.setSetting('migration_2_8_dynamic_roles', null);
   store.setSetting('migration_2_9_purge_legacy_roles', null);
@@ -262,26 +262,6 @@ test('旧版升级：旧内置角色彻底删除，会话/步骤/运行/用量/�
     lastUsedAt: null,
     useCount: 0,
   });
-  store.insertNightJob({
-    id: 'job-legacy',
-    title: '旧夜航',
-    prompt: '做',
-    workspaceId: null,
-    workspaceName: null,
-    agentId: 'builtin-qa-engineer',
-    scheduledFor: now,
-    status: 'queued',
-    taskId: null,
-    taskTitle: null,
-    taskPhase: null,
-    taskPhaseLabel: null,
-    autoApprovePlan: false,
-    askFallback: 'inherit',
-    error: '',
-    createdAt: now,
-    startedAt: null,
-    finishedAt: null,
-  });
   store.insertSchedule({
     id: 'sched-legacy',
     name: '旧定时',
@@ -337,9 +317,8 @@ test('旧版升级：旧内置角色彻底删除，会话/步骤/运行/用量/�
   expect(store.listPlanRevisions('task-legacy')[0].steps[0].agentId).toBe('builtin-assistant');
   expect(store.listUsageBySession('legacy-session-1')[0].agentId).toBe('builtin-assistant');
   expect(store.getMemory('mem-legacy')!.agentId).toBe('builtin-assistant');
-  // 定时与夜航清空绑定（执行时回退默认总控）
+  // 定时任务清空绑定（执行时回退默认总控）
   expect(store.getScheduleRow('sched-legacy')!.agentId).toBeNull();
-  expect(store.getNightJob('job-legacy')!.agentId).toBeNull();
   // 迁移标记落库，重复执行幂等
   expect(store.getSetting('migration_2_9_purge_legacy_roles')).toBeTruthy();
   const before = JSON.stringify([store.listBoardRows(), store.listAgentRows()]);
