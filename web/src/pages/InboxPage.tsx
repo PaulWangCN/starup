@@ -10,6 +10,7 @@ import {
   Inbox as InboxIcon,
   Lightbulb,
   Loader2,
+  MessageCircleQuestion,
   Megaphone,
   RefreshCw,
   ShieldCheck,
@@ -26,36 +27,44 @@ import { relativeTime, truncate } from '../lib/format';
 import { keepIfSame } from '../lib/snapshot';
 import { navigate } from '../router';
 
-/** 收件箱只保留两类：操作审批（approvals）与总控汇报（TaskReport）。旧的计划/失败/验收自动通知一律过滤。 */
-type InboxKey = 'approval' | 'report';
+/** 收件箱收敛三类需要你关注的事：待审批（approvals）、等你回复/回答（waiting）与总控汇报（TaskReport）。旧的计划/失败/验收自动通知一律过滤。 */
+type InboxKey = 'approval' | 'report' | 'waiting';
 
-const ALLOWED_GROUPS: InboxKey[] = ['approval', 'report'];
+/** 收件箱分组视图：waiting 分组由后端新增，共享类型合并前先用本地宽松键承接。 */
+type InboxGroupView = Omit<InboxGroup, 'key' | 'items'> & { key: InboxKey; items: InboxItem[] };
 
-const isInboxKey = (key: string): key is InboxKey => key === 'approval' || key === 'report';
+const ALLOWED_GROUPS: InboxKey[] = ['approval', 'waiting', 'report'];
+
+const isInboxKey = (key: string): key is InboxKey => key === 'approval' || key === 'report' || key === 'waiting';
 
 const GROUP_ICON: Record<InboxKey, React.ReactNode> = {
   approval: <ShieldCheck size={16} />,
   report: <Megaphone size={16} />,
+  waiting: <MessageCircleQuestion size={16} />,
 };
 
 const GROUP_TONE: Record<InboxKey, string> = {
   approval: 'is-approval',
   report: 'is-report',
+  waiting: 'is-waiting',
 };
 
 const GROUP_ACTION: Record<InboxKey, string> = {
   approval: '待你审批',
   report: '总控汇报',
+  waiting: '等你回复',
 };
 
 const GROUP_FALLBACK_LABEL: Record<InboxKey, string> = {
   approval: '待你审批',
   report: '总控汇报',
+  waiting: '等你回复',
 };
 
 const GROUP_FALLBACK_DESC: Record<InboxKey, string> = {
   approval: '总控或子代理请求执行需要你确认的操作。',
   report: '总控在关键节点提交的进展、结论与需要你了解的事项。',
+  waiting: '总控在任务对话里等你回复，或有问题需要你回答。',
 };
 
 function taskLink(taskId: string) {
@@ -122,7 +131,7 @@ export function InboxPage() {
    * 兼容两种响应形态：groups 分组，或只有扁平 items。
    * 同时兜底过滤旧后端可能仍返回的 plan/failure/acceptance 自动通知。
    */
-  const groups = useMemo<InboxGroup[]>(() => {
+  const groups = useMemo<InboxGroupView[]>(() => {
     const raw: InboxGroup[] = view?.groups?.length
       ? view.groups
       : (() => {
@@ -140,7 +149,8 @@ export function InboxPage() {
       .map((g) => {
         const key = g.key as InboxKey;
         const items = (g.items ?? []).filter((it) => {
-          if (it.group) return it.group === key;
+          if (it.group) return (it.group as string) === key;
+          if (key === 'waiting') return !it.approvalId && !it.reportId;
           return key === 'approval' ? !!it.approvalId : !!it.reportId;
         });
         return {
@@ -171,7 +181,7 @@ export function InboxPage() {
             <InboxIcon size={13} /> 只放需要你出手的事
           </div>
           <h1>收件箱</h1>
-          <p>只收敛两类需要你关注的事：待你审批的操作，以及总控提交的汇报；其余进度去任务主页或看板看。</p>
+          <p>只收敛三类需要你关注的事：待你审批的操作、等你回复的问题，以及总控提交的汇报；其余进度去任务主页或看板看。</p>
         </div>
         <div className="ov-head-actions">
           <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
@@ -306,13 +316,15 @@ interface InboxCardProps {
 const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onDecide }: InboxCardProps) {
   const approvalId = item.approvalId ?? '';
   const isReport = groupKey === 'report';
+  const isWaiting = groupKey === 'waiting';
+  const isSummaryTitle = isReport || isWaiting;
   return (
-    <article className={cx('inbox-card', GROUP_TONE[groupKey], isReport && 'is-report')}>
+    <article className={cx('inbox-card', GROUP_TONE[groupKey])}>
       <div className="inbox-card-rail" aria-hidden="true" />
       <div className="inbox-card-body">
         <div className="inbox-card-top">
-          {isReport ? (
-            <span className="inbox-card-title is-static">{item.summary || '总控汇报'}</span>
+          {isSummaryTitle ? (
+            <span className="inbox-card-title is-static">{item.summary || (isWaiting ? '总控在等你回复' : '总控汇报')}</span>
           ) : (
             <button type="button" className="inbox-card-title" onClick={() => onOpen(item.taskId)}>
               {item.taskTitle || '未命名任务'}
@@ -322,18 +334,18 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
             <Clock3 size={11} /> {relativeTime(item.createdAt)}
           </span>
         </div>
-        {isReport && (
+        {isSummaryTitle && (
           <button type="button" className="inbox-report-task" onClick={() => onOpen(item.taskId)} title="打开所属任务对话">
             <SquareKanban size={12} />
             <span>{item.taskTitle || '未命名任务'}</span>
             <ArrowRight size={12} />
           </button>
         )}
-        <div className="inbox-card-summary">{isReport ? item.detail || '' : item.summary}</div>
+        <div className="inbox-card-summary">{isSummaryTitle ? item.detail || '' : item.summary}</div>
         {isReport ? (
           <ReportBody text={item.rationale} />
         ) : (
-          item.detail && <div className="inbox-card-detail">{item.detail.length > 260 ? `${truncate(item.detail, 260)}` : item.detail}</div>
+          !isWaiting && item.detail && <div className="inbox-card-detail">{item.detail.length > 260 ? `${truncate(item.detail, 260)}` : item.detail}</div>
         )}
         {groupKey === 'approval' && <ApprovalRationale text={item.rationale} />}
         <div className="inbox-card-actions">
@@ -391,7 +403,7 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
               </>
             ) : (
               <Button variant="primary" size="sm" icon={<ArrowRight size={13} />} onClick={() => onOpen(item.taskId)}>
-                {isReport ? '进入任务对话查看' : '查看并处理'}
+                {isReport ? '进入任务对话查看' : isWaiting ? '去任务里回复' : '查看并处理'}
               </Button>
             )}
             {groupKey === 'approval' && pending && <Loader2 size={14} className="spin" />}

@@ -1,0 +1,332 @@
+/**
+ * 「总控输出方案/文本后静默结束 → 任务不得静默等待」可见性回归：
+ * - plan.pauseKind='awaiting_user' 与 pending ask_user 问题在任务阶段与收件箱中显式呈现；
+ * - orchestrator.onTaskRunSettled(completed) 在总控纯文本收尾时标记 awaiting_user；
+ * - 新总控回合开始与重启恢复对 awaiting_user 的处理。
+ */
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { WebStore } from '../store';
+import { buildInbox } from '../inbox';
+import { buildPhaseInfo, computePhase } from '../taskPhase';
+import { WorkflowOrchestrator, type WorkflowRunnerLike } from '../orchestrator';
+import type { WorkflowHooks, WorkflowTurnResult } from '../runner';
+import type { SessionRow, TaskPlan, WorkflowWorker } from '../types';
+
+let tmpDir = '';
+let store: WebStore;
+
+function createTask(id: string, title: string, taskStatus = 'in_progress'): SessionRow {
+  const at = Date.now();
+  const row: SessionRow = {
+    id,
+    kind: 'task',
+    title,
+    description: '',
+    workspaceId: 'ws-test',
+    workspacePath: tmpDir,
+    agentId: 'builtin-assistant',
+    agentName: '总控助手',
+    agentIcon: 'assistant',
+    agentColor: '#2c5f63',
+    cwd: tmpDir,
+    isolation: false,
+    gitMode: 'direct',
+    branch: null,
+    baseBranch: null,
+    worktreeId: null,
+    modelConfigId: null,
+    modelId: null,
+    taskStatus,
+    taskOrder: null,
+    statusChangedAt: null,
+    boardId: 'board-default',
+    autoFlow: false,
+    parentTaskId: null,
+    planStepId: null,
+    parentSessionId: null,
+    budgetMaxCostUsd: 0,
+    budgetMaxTokens: 0,
+    budgetMaxWallMinutes: 0,
+    archivedAt: null,
+    createdAt: at,
+    updatedAt: at,
+    lastMessageAt: at,
+  };
+  store.createTask(row, at);
+  return row;
+}
+
+function setPlan(taskId: string, patch: Partial<TaskPlan>): void {
+  const at = Date.now();
+  store.upsertTaskPlan({
+    taskId,
+    summary: '',
+    status: 'executing',
+    pauseReason: null,
+    pauseKind: null,
+    error: null,
+    runCount: 0,
+    version: 1,
+    approvedAt: at,
+    acceptedAt: null,
+    reworkCount: 0,
+    autoReworkCount: 0,
+    feedback: null,
+    degraded: false,
+    schedulingVersion: 0,
+    createdAt: at,
+    updatedAt: at,
+    ...patch,
+  });
+}
+
+function insertQuestion(id: string, taskId: string, title: string, detail = '', options: string[] = []): void {
+  const at = Date.now();
+  store.insertQuestion({
+    id,
+    taskId,
+    sessionId: taskId,
+    runId: null,
+    agentName: '总控',
+    title,
+    detail,
+    options,
+    allowMultiple: false,
+    allowFreeText: true,
+    status: 'pending',
+    selected: [],
+    answerText: '',
+    createdAt: at,
+    answeredAt: null,
+  });
+}
+
+function insertWorker(id: string, taskId: string, status: WorkflowWorker['status']): void {
+  const at = Date.now();
+  store.insertWorker({
+    id,
+    taskId,
+    name: `子代理 ${id}`,
+    role: '实现',
+    status,
+    sessionId: null,
+    cwd: tmpDir,
+    branch: null,
+    worktreePath: null,
+    report: null,
+    error: null,
+    createdAt: at,
+    updatedAt: at,
+    mergedAt: null,
+  });
+}
+
+class StubRunner implements WorkflowRunnerLike {
+  workflowHooks: WorkflowHooks | null = null;
+  onTaskRunSettled?: (taskId: string, result?: WorkflowTurnResult) => void;
+  notifications: Array<{ entity: string; id?: string }> = [];
+
+  async createWorkflowSession(): Promise<SessionRow> {
+    throw new Error('测试不使用 createWorkflowSession');
+  }
+
+  async runWorkflowTurn(): Promise<{ runId: string; result: Promise<WorkflowTurnResult> }> {
+    return { runId: 'stub-run', result: Promise.resolve({ status: 'completed' }) };
+  }
+
+  stopSession(): { ok: true; stopping: boolean } {
+    return { ok: true, stopping: false };
+  }
+
+  notify(entity: 'sessions' | 'tasks', id?: string): void {
+    this.notifications.push({ entity, id });
+  }
+}
+
+beforeEach(() => {
+  tmpDir = fs.mkdtempSync(path.join(process.env.STARUP_TEST_TMP || os.tmpdir(), 'starup-awaiting-user-'));
+  store = new WebStore(path.join(tmpDir, 'data'));
+});
+
+afterEach(() => {
+  try {
+    store.close();
+  } catch {
+    /* ignore */
+  }
+  try {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+});
+
+describe('任务阶段：等待回复/等待回答可见', () => {
+  test('plan.pauseKind=awaiting_user → computePhase attention kind=reply、waitingOnYou=true、状态含等你回复', () => {
+    createTask('t-reply', '等回复任务');
+    setPlan('t-reply', { status: 'executing', pauseKind: 'awaiting_user', pauseReason: '方案 A/B 请确认用哪个' });
+    const row = store.getSessionRow('t-reply')!;
+    const info = computePhase({
+      row,
+      stage: null,
+      plan: store.getTaskPlan('t-reply'),
+      steps: [],
+      pendingApprovals: 0,
+    });
+    expect(info.phase).toBe('developing');
+    expect(info.waitingOnYou).toBe(true);
+    expect(info.attention?.kind).toBe('reply');
+    expect(info.attention?.title).toBe('总控在等你回复');
+    expect(info.attention?.detail).toContain('方案 A/B');
+    expect(info.statusText).toContain('等你回复');
+    expect(info.hint).toContain('回复');
+  });
+
+  test('pending ask_user 问题 → attention kind=question、waitingOnYou=true、状态含等你回答', () => {
+    createTask('t-q', '等回答任务');
+    setPlan('t-q', { status: 'executing' });
+    insertQuestion('q-1', 't-q', '选哪个方案？', '背景说明', ['A', 'B']);
+    const info = buildPhaseInfo(store, store.getSessionRow('t-q')!);
+    expect(info.phase).toBe('developing');
+    expect(info.waitingOnYou).toBe(true);
+    expect(info.attention?.kind).toBe('question');
+    expect(info.attention?.title).toBe('总控在等你回答');
+    expect(info.attention?.detail).toContain('1 个问题');
+    expect(info.statusText).toContain('等你回答');
+    expect(info.hint).toContain('回答');
+  });
+
+  test('无 awaiting_user 标记的 executing 计划保持原语义：无 attention、不等待你', () => {
+    createTask('t-normal', '正常任务');
+    setPlan('t-normal', { status: 'executing' });
+    const info = buildPhaseInfo(store, store.getSessionRow('t-normal')!);
+    expect(info.attention).toBeNull();
+    expect(info.waitingOnYou).toBe(false);
+    expect(info.statusText).toBe('总控执行中');
+  });
+});
+
+describe('收件箱「等你回复」分组', () => {
+  test('包含 awaiting_user 任务与 pending 问题；已交付/已取消跳过；清空后消失；同任务不重复', () => {
+    createTask('t-wait', '等待回复任务');
+    setPlan('t-wait', { status: 'executing', pauseKind: 'awaiting_user', pauseReason: '请确认是否按方案 A 实施', updatedAt: 30_000 });
+
+    createTask('t-question', '等待回答任务');
+    setPlan('t-question', { status: 'executing' });
+    insertQuestion('q-inbox', 't-question', '采用哪种迁移方案？', '影响面不同', ['停机', '双写']);
+
+    createTask('t-both', '同任务不重复');
+    setPlan('t-both', { status: 'executing', pauseKind: 'awaiting_user', pauseReason: '等你' });
+    insertQuestion('q-both', 't-both', '确认吗？');
+
+    createTask('t-delivered', '已交付', 'done');
+    setPlan('t-delivered', { status: 'completed', acceptedAt: 40_000, pauseKind: 'awaiting_user', pauseReason: '历史' });
+    insertQuestion('q-delivered', 't-delivered', '已交付遗留问题');
+
+    createTask('t-cancelled', '已取消', 'cancelled');
+    setPlan('t-cancelled', { status: 'cancelled', pauseKind: 'awaiting_user', pauseReason: '历史' });
+
+    const view = buildInbox(store);
+    const waiting = view.groups.find((g) => g.key === 'waiting')!;
+    expect(waiting.label).toBe('等你回复');
+    expect(waiting.items.map((i) => i.id).sort()).toEqual(['question:q-both', 'question:q-inbox', 'waiting:t-wait']);
+    expect(waiting.count).toBe(3);
+    expect(view.total).toBeGreaterThanOrEqual(3);
+
+    const qItem = waiting.items.find((i) => i.id === 'question:q-inbox')!;
+    expect(qItem.taskTitle).toBe('等待回答任务');
+    expect(qItem.summary).toContain('总控在等你回答');
+    expect(qItem.detail).toContain('影响面不同');
+    expect(qItem.detail).toContain('停机');
+    const wItem = waiting.items.find((i) => i.id === 'waiting:t-wait')!;
+    expect(wItem.summary).toBe('总控在等你回复');
+    expect(wItem.detail).toContain('方案 A');
+
+    // 清空 pauseKind 后条目消失
+    const plan = store.getTaskPlan('t-wait')!;
+    store.upsertTaskPlan({ ...plan, pauseKind: null, pauseReason: null, updatedAt: Date.now() });
+    const after = buildInbox(store).groups.find((g) => g.key === 'waiting')!;
+    expect(after.items.some((i) => i.taskId === 't-wait')).toBe(false);
+  });
+});
+
+describe('编排器：总控纯文本结束标记等你回复', () => {
+  function setupOrch() {
+    const runner = new StubRunner();
+    const orch = new WorkflowOrchestrator(store, runner);
+    return { runner, orch };
+  }
+
+  test('onTaskRunSettled(completed) 标记 awaiting_user 并记录摘要与事件', () => {
+    createTask('t-yield', '纯文本收尾');
+    setPlan('t-yield', { status: 'executing' });
+    store.addMessage('t-yield', { role: 'assistant', content: '方案如下：先改 A 再改 B。请确认是否按此执行。' });
+    const { runner } = setupOrch();
+    runner.onTaskRunSettled!('t-yield', { status: 'completed' });
+    const plan = store.getTaskPlan('t-yield')!;
+    expect(plan.pauseKind).toBe('awaiting_user');
+    expect(plan.status).toBe('executing');
+    expect(plan.pauseReason).toContain('方案如下');
+    expect(plan.error).toBeNull();
+    const events = store.listTaskEvents('t-yield').filter((e) => e.type === 'info' && e.status === 'waiting');
+    expect(events.some((e) => e.title === '总控在等你回复')).toBe(true);
+  });
+
+  test('plan completed / 有 active worker / 有 pending 提问 / 非 completed 结果都不设置', () => {
+    const { runner } = setupOrch();
+
+    createTask('t-done', '已完成');
+    setPlan('t-done', { status: 'completed' });
+    runner.onTaskRunSettled!('t-done', { status: 'completed' });
+    expect(store.getTaskPlan('t-done')!.pauseKind).toBeNull();
+
+    createTask('t-worker', '有子代理');
+    setPlan('t-worker', { status: 'executing' });
+    insertWorker('wrk-active', 't-worker', 'running');
+    runner.onTaskRunSettled!('t-worker', { status: 'completed' });
+    expect(store.getTaskPlan('t-worker')!.pauseKind).toBeNull();
+
+    createTask('t-ask', '有提问');
+    setPlan('t-ask', { status: 'executing' });
+    insertQuestion('q-ask', 't-ask', '确认？');
+    runner.onTaskRunSettled!('t-ask', { status: 'completed' });
+    expect(store.getTaskPlan('t-ask')!.pauseKind).toBeNull();
+
+    createTask('t-failed', '出错结束');
+    setPlan('t-failed', { status: 'executing' });
+    runner.onTaskRunSettled!('t-failed', { status: 'error', error: 'boom' });
+    expect(store.getTaskPlan('t-failed')!.pauseKind).toBeNull();
+  });
+
+  test('coordinatorTurnStarted 清除 awaiting_user 等待态', () => {
+    createTask('t-turn', '新回合');
+    setPlan('t-turn', { status: 'executing', pauseKind: 'awaiting_user', pauseReason: '等你确认' });
+    const { runner } = setupOrch();
+    runner.workflowHooks!.coordinatorTurnStarted!({
+      taskId: 't-turn',
+      runId: 'r-1',
+      agentId: 'builtin-assistant',
+      stageId: 'in_progress',
+      stepId: null,
+    });
+    const plan = store.getTaskPlan('t-turn')!;
+    expect(plan.pauseKind).toBeNull();
+    expect(plan.pauseReason).toBeNull();
+  });
+
+  test('recoverInterrupted 保留 awaiting_user 等待态，不覆盖为 runtime_error', () => {
+    createTask('t-restart', '重启保持');
+    setPlan('t-restart', { status: 'executing', pauseKind: 'awaiting_user', pauseReason: '等你确认方案' });
+    const { orch } = setupOrch();
+    orch.recoverInterrupted({ now: Date.now() });
+    const plan = store.getTaskPlan('t-restart')!;
+    expect(plan.pauseKind).toBe('awaiting_user');
+    expect(plan.pauseReason).toBe('等你确认方案');
+    expect(plan.status).toBe('executing');
+    const runtimeEvents = store.listTaskEvents('t-restart').filter((e) => e.payload?.pauseKind === 'runtime_error');
+    expect(runtimeEvents).toHaveLength(0);
+  });
+});
+
