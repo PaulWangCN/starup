@@ -3,6 +3,7 @@ import type { ClipboardEvent, DragEvent, KeyboardEvent, ReactNode } from 'react'
 import {
   AlertCircle,
   Check,
+  FileText,
   ImagePlus,
   Loader2,
   Mic,
@@ -18,8 +19,13 @@ import { navigate } from '../../router';
 import { cx } from '../../lib/cx';
 import { Button } from '../ui';
 import { useToast } from '../ToastProvider';
+import {
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_TEXT_ATTACHMENT_BYTES,
+  makePastedTextFileName,
+  shouldConvertPastedTextToFile,
+} from '../../../../src/shared/pastedText';
 
-const MAX_IMAGES = 6;
 const MAX_IMAGE_SIZE = 8 * 1024 * 1024;
 const ACCEPTED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
 const ACCEPTED_IMAGE_ATTR = ACCEPTED_IMAGE_TYPES.join(',');
@@ -39,6 +45,13 @@ interface PendingImage {
   previewUrl: string;
 }
 
+interface PendingTextFile {
+  id: string;
+  file: File;
+  name: string;
+  size: number;
+}
+
 export interface ComposerProps {
   running: boolean;
   stopping: boolean;
@@ -49,7 +62,8 @@ export interface ComposerProps {
   streamState: 'idle' | 'connecting' | 'open' | 'reconnecting';
   /** 发送按钮左侧的附加控件（会话模型与思考强度切换器） */
   beforeSend?: ReactNode;
-  onSend: (text: string, images: File[]) => Promise<boolean> | boolean | void;
+  /** 待发送附件：图片在前、粘贴生成的文本文件在后（由接收方按 file.type 区分） */
+  onSend: (text: string, attachments: File[]) => Promise<boolean> | boolean | void;
   onStop: () => void;
 }
 
@@ -63,6 +77,18 @@ function isAcceptedImage(file: File): boolean {
 
 function describeImage(file: File): string {
   return file.name || '未命名图片';
+}
+
+function formatAttachmentSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** 文本附件上限按 UTF-8 编码后的字节数计算，与后端契约一致。 */
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
 }
 
 /** 把语音文本接到已有草稿后：中文直接相接，英文/数字相邻时补一个空格。 */
@@ -87,6 +113,7 @@ export function Composer({
   const toast = useToast();
   const [value, setValue] = useState('');
   const [images, setImages] = useState<PendingImage[]>([]);
+  const [textFiles, setTextFiles] = useState<PendingTextFile[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
@@ -103,6 +130,7 @@ export function Composer({
   const voiceWrapRef = useRef<HTMLDivElement>(null);
   const voiceErrorRef = useRef<HTMLSpanElement>(null);
   const imagesRef = useRef<PendingImage[]>([]);
+  const textFilesRef = useRef<PendingTextFile[]>([]);
   const submittingRef = useRef(false);
   const draftRef = useRef('');
   const baselineRef = useRef('');
@@ -137,8 +165,9 @@ export function Composer({
   const { provider: speechProvider, configured: speechConfigured } = voiceConfig;
   const locked = sending || submitting;
   const reconnecting = streamState === 'reconnecting' && running;
+  const attachmentCount = images.length + textFiles.length;
   const canSend =
-    (value.trim().length > 0 || images.length > 0) && !locked && !running && !sendDisabled;
+    (value.trim().length > 0 || attachmentCount > 0) && !locked && !running && !sendDisabled;
 
   // 同步父组件可见的草稿引用。
   useEffect(() => {
@@ -153,6 +182,7 @@ export function Composer({
       speechRequestRef.current += 1;
       imagesRef.current.forEach((image) => URL.revokeObjectURL(image.previewUrl));
       imagesRef.current = [];
+      textFilesRef.current = [];
     };
   }, []);
 
@@ -184,7 +214,7 @@ export function Composer({
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }, [value, images.length, focusKey, attachmentError]);
+  }, [value, images.length, textFiles.length, focusKey, attachmentError]);
 
   // 点击语音快速设置外部或按 Esc 关闭。
   useEffect(() => {
@@ -232,13 +262,38 @@ export function Composer({
     [sending, submitting],
   );
 
+  const removeTextFile = useCallback(
+    (id: string) => {
+      if (sending || submitting || submittingRef.current) return;
+      const next = textFilesRef.current.filter((item) => item.id !== id);
+      if (next.length === textFilesRef.current.length) return;
+      textFilesRef.current = next;
+      setTextFiles(next);
+      setAttachmentError(null);
+      setFocusKey((key) => key + 1);
+    },
+    [sending, submitting],
+  );
+
+  const addPastedTextFile = useCallback((text: string, name: string) => {
+    idCounterRef.current += 1;
+    const file = new File([text], name, { type: 'text/plain' });
+    const next: PendingTextFile[] = [
+      ...textFilesRef.current,
+      { id: `txt-${Date.now()}-${idCounterRef.current}`, file, name, size: utf8ByteLength(text) },
+    ];
+    textFilesRef.current = next;
+    setTextFiles(next);
+  }, []);
+
   const addImages = useCallback(
     (files: File[]) => {
       if (sending || submitting || submittingRef.current || files.length === 0) return;
       const rejected: string[] = [];
       const existing = imagesRef.current;
       const accepted: PendingImage[] = [];
-      let count = existing.length;
+      // 图片与文本附件共用总上限。
+      let count = existing.length + textFilesRef.current.length;
       for (const file of files) {
         if (!isAcceptedImage(file)) {
           rejected.push(`${describeImage(file)} 不是受支持的图片格式`);
@@ -248,8 +303,8 @@ export function Composer({
           rejected.push(`${describeImage(file)} 超过 8MB 上限`);
           continue;
         }
-        if (count >= MAX_IMAGES) {
-          rejected.push(`最多添加 ${MAX_IMAGES} 张图片`);
+        if (count >= MAX_ATTACHMENTS_PER_MESSAGE) {
+          rejected.push(`最多添加 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`);
           continue;
         }
         idCounterRef.current += 1;
@@ -278,13 +333,43 @@ export function Composer({
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (sending || submitting || submittingRef.current) return;
-    const pasted = Array.from(event.clipboardData?.items ?? [])
+    const clipboard = event.clipboardData;
+    // 剪贴板含图片项时完全沿用原有图片粘贴流程。
+    const pastedImages = Array.from(clipboard?.items ?? [])
       .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
       .map((item) => item.getAsFile())
       .filter((file): file is File => file !== null);
-    if (pasted.length === 0) return;
+    if (pastedImages.length > 0) {
+      event.preventDefault();
+      addImages(pastedImages);
+      return;
+    }
+    const text = clipboard?.getData('text/plain') ?? '';
+    if (!shouldConvertPastedTextToFile(text)) return;
+    const total = imagesRef.current.length + textFilesRef.current.length;
+    if (total >= MAX_ATTACHMENTS_PER_MESSAGE) {
+      // 不拦截：让文字照常粘贴进输入框，只提示已达附件上限。
+      const message = `最多添加 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件，无法把长文本转为附件`;
+      setAttachmentError(message);
+      toast.error(message);
+      return;
+    }
+    if (utf8ByteLength(text) > MAX_TEXT_ATTACHMENT_BYTES) {
+      const message = `粘贴文本超过 ${MAX_TEXT_ATTACHMENT_BYTES / 1024}KB 文本附件上限，已按普通文本粘贴`;
+      setAttachmentError(message);
+      toast.error(message);
+      return;
+    }
     event.preventDefault();
-    addImages(pasted);
+    const existingNames = [
+      ...imagesRef.current.map((image) => describeImage(image.file)),
+      ...textFilesRef.current.map((item) => item.name),
+    ];
+    const name = makePastedTextFileName(new Date(), existingNames);
+    addPastedTextFile(text, name);
+    setAttachmentError(null);
+    setFocusKey((key) => key + 1);
+    toast.info(`长文本已转为文本附件：${name}`);
   };
 
   const dragHasFiles = (event: DragEvent<HTMLDivElement>): boolean =>
@@ -394,12 +479,18 @@ export function Composer({
     setSubmitting(true);
     setError(null);
     try {
-      const files = imagesRef.current.map((image) => image.file);
+      // 图片在前、文本文件在后；接收方按 file.type 分流上传。
+      const files = [
+        ...imagesRef.current.map((image) => image.file),
+        ...textFilesRef.current.map((item) => item.file),
+      ];
       const ok = await onSend(draftRef.current, files);
       if (!ok) return;
       imagesRef.current.forEach((image) => URL.revokeObjectURL(image.previewUrl));
       imagesRef.current = [];
       setImages([]);
+      textFilesRef.current = [];
+      setTextFiles([]);
       setAttachmentError(null);
       setVoiceError(null);
       baselineRef.current = '';
@@ -455,7 +546,7 @@ export function Composer({
           : '服务端转写尚未配置完整：请前往「设置 → 语音输入」填写端点、模型与密钥（本地端点可免密钥）。';
 
   const placeholder = submitting
-    ? '正在上传图片…'
+    ? '正在上传附件…'
     : sending
       ? '正在发送…'
       : sendDisabled
@@ -498,8 +589,8 @@ export function Composer({
           aria-busy={submitting || undefined}
         />
 
-        {images.length > 0 && (
-          <div className={cx('composer-attachments', locked && 'is-locked')} aria-label="待发送图片">
+        {attachmentCount > 0 && (
+          <div className={cx('composer-attachments', locked && 'is-locked')} aria-label="待发送附件">
             {images.map((image) => (
               <div key={image.id} className="composer-attachment">
                 <img
@@ -519,8 +610,30 @@ export function Composer({
                 </button>
               </div>
             ))}
+            {textFiles.map((item) => {
+              const sizeText = formatAttachmentSize(item.size);
+              return (
+                <div key={item.id} className="composer-attachment composer-attachment-text" title={item.name}>
+                  <FileText size={16} aria-hidden="true" />
+                  <span className="composer-attachment-text-meta">
+                    <span className="composer-attachment-text-name">{item.name}</span>
+                    <span className="composer-attachment-text-size">{sizeText || '文本文件'}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="composer-attachment-remove"
+                    onClick={() => removeTextFile(item.id)}
+                    disabled={locked}
+                    aria-label={`移除文本附件 ${item.name}`}
+                    title="移除文本附件"
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })}
             <span className="composer-attachments-count" aria-live="polite">
-              {submitting ? '正在上传…' : locked ? '正在发送…' : `${images.length}/${MAX_IMAGES}`}
+              {submitting ? '正在上传…' : locked ? '正在发送…' : `${attachmentCount}/${MAX_ATTACHMENTS_PER_MESSAGE}`}
             </span>
           </div>
         )}
@@ -537,7 +650,7 @@ export function Composer({
               type="button"
               className="composer-notice-close"
               onClick={() => setAttachmentError(null)}
-              aria-label="关闭图片提示"
+              aria-label="关闭附件提示"
             >
               <X size={12} aria-hidden="true" />
             </button>
@@ -581,7 +694,7 @@ export function Composer({
               onClick={() => fileInputRef.current?.click()}
               disabled={locked}
               aria-label="添加图片"
-              title={`添加图片（最多 ${MAX_IMAGES} 张，单张不超过 8MB，支持 PNG / JPEG / WebP / GIF）`}
+              title={`添加图片（单张不超过 8MB，支持 PNG / JPEG / WebP / GIF；图片与文本附件合计最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个）`}
             >
               <ImagePlus size={17} aria-hidden="true" />
             </button>
@@ -713,7 +826,7 @@ export function Composer({
               (reconnecting ? (
                 <span className="composer-hint-warn">实时连接中断，正在重连…</span>
               ) : (
-                'Enter 发送 · Shift+Enter 换行 · 可粘贴或拖入图片'
+                'Enter 发送 · Shift+Enter 换行 · 可粘贴或拖入图片，粘贴长文本自动转为文本附件'
               ))}
           </span>
 
@@ -749,7 +862,7 @@ export function Composer({
             <ImagePlus size={22} />
             <span>松开鼠标添加图片</span>
             <small>
-              支持 PNG / JPEG / WebP / GIF，单张 ≤ 8MB，最多 {MAX_IMAGES} 张
+              支持 PNG / JPEG / WebP / GIF，单张 ≤ 8MB；附件合计最多 {MAX_ATTACHMENTS_PER_MESSAGE} 个
             </small>
           </div>
         )}

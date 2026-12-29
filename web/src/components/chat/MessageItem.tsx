@@ -88,11 +88,23 @@ export const MessageItem = memo(function MessageItem({ message, canRetry, retryi
     const attachments = message.attachments ?? [];
     const hasText = message.content.length > 0;
     const hasAttachments = attachments.length > 0;
+    // 图片布局宽度只按图片附件数量计算；纯文本附件使用自适应的卡片布局。
+    const imageCount = attachments.filter((a) => a.kind !== 'text').length;
+    const textFileCount = attachments.length - imageCount;
     const attachmentLayout =
-      attachments.length === 1 ? 'attachments-single' : attachments.length === 2 ? 'attachments-duo' : hasAttachments ? 'attachments-grid' : null;
+      imageCount === 1 ? 'attachments-single' : imageCount === 2 ? 'attachments-duo' : imageCount > 2 ? 'attachments-grid' : null;
+    const fileOnly = imageCount === 0 && textFileCount > 0;
     return (
       <div className="msg msg-user">
-        <div className={cx('msg-user-bubble', hasAttachments && 'has-attachments', attachmentLayout, !hasText && 'is-media-only')}>
+        <div
+          className={cx(
+            'msg-user-bubble',
+            hasAttachments && 'has-attachments',
+            fileOnly && 'attachments-files',
+            attachmentLayout,
+            !hasText && 'is-media-only',
+          )}
+        >
           {hasText && <div className="msg-user-text">{message.content}</div>}
           {hasAttachments && <MessageAttachments attachments={attachments} />}
         </div>
