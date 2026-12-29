@@ -750,7 +750,7 @@ describe('generateDeliveryReceipt（真实 git 仓库）', () => {
     expect(emptySet.reason).toContain('receipt_commands 为空数组');
 
     // 默认超时常量在合理范围
-    expect(DEFAULT_RECEIPT_TIMEOUT_MS).toBe(300000);
+    expect(DEFAULT_RECEIPT_TIMEOUT_MS).toBe(600000);
   });
 
   test('settings 非法 JSON 时回退自动探测（真实运行 npm scripts）', async () => {
@@ -1066,7 +1066,7 @@ describe('交付回执 HTTP API', () => {
   test('回执设置：GET 默认值 / PUT 保存并规范化 / 校验失败 400 且不半保存 / 清空恢复自动探测', async () => {
     const def = await api('GET', '/receipts/settings');
     expect(def.status).toBe(200);
-    expect(def.data).toMatchObject({ enabled: true, commands: null, timeoutMs: 300000, autoDetected: true });
+    expect(def.data).toMatchObject({ enabled: true, commands: null, timeoutMs: 600000, autoDetected: true });
 
     const saved = await api('PUT', '/receipts/settings', {
       enabled: true,
@@ -1111,7 +1111,7 @@ describe('交付回执 HTTP API', () => {
     // 清空命令与超时 → 恢复自动探测与默认超时
     const reset = await api('PUT', '/receipts/settings', { enabled: true, commands: null, timeoutMs: null });
     expect(reset.status).toBe(200);
-    expect(reset.data).toMatchObject({ enabled: true, commands: null, timeoutMs: 300000, autoDetected: true });
+    expect(reset.data).toMatchObject({ enabled: true, commands: null, timeoutMs: 600000, autoDetected: true });
   });
 });
 

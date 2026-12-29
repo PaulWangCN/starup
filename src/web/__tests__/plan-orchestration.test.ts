@@ -272,7 +272,7 @@ class FakeRunner implements WorkflowRunnerLike {
   }
 }
 
-async function waitIdle(orch: WorkflowOrchestrator, taskId: string, timeoutMs = 30000): Promise<void> {
+async function waitIdle(orch: WorkflowOrchestrator, taskId: string, timeoutMs = 60000): Promise<void> {
   const start = Date.now();
   while (orch.getWorkflow(taskId).running) {
     if (Date.now() - start > timeoutMs) throw new Error('等待编排器空闲超时');

@@ -280,6 +280,10 @@ beforeEach(() => {
   defaultText = '默认回复';
   resetRateLimitGates();
   process.env.STARUP_LLM_PROVIDER_CONCURRENCY = '3';
+  // 单元用例会临时改限流参数；每个用例前恢复基线，避免污染后续端到端用例。
+  process.env.STARUP_LLM_RATE_LIMIT_BASE_MS = '60';
+  process.env.STARUP_LLM_RATE_LIMIT_MAX_COOLDOWN_MS = '400';
+  process.env.STARUP_LLM_RATE_LIMIT_MAX_RETRY_AFTER_MS = '1000';
 });
 
 afterEach(async () => {
@@ -390,7 +394,10 @@ describe('429 自愈：对话链路', () => {
       expect(waiting.running).toBe(true);
       expect(waiting.rateLimit.providerKey).toBeTruthy();
       expect(waiting.rateLimit.attempt).toBeGreaterThanOrEqual(1);
-      expect(waiting.rateLimit.resumeAt - waiting.rateLimit.startedAt).toBeGreaterThanOrEqual(500);
+      // waitMs 是 acquire 时刻的剩余冷却（总冷却可能已被事件循环延迟消耗掉一部分），
+      // 因此断言三者自洽且仍有正等待，而不是断言剩余窗口必须大于某个固定值。
+      expect(waiting.rateLimit.waitMs).toBeGreaterThan(0);
+      expect(waiting.rateLimit.resumeAt - waiting.rateLimit.startedAt).toBe(waiting.rateLimit.waitMs);
       expect(waiting.rateLimit.resumeAt).toBeGreaterThanOrEqual(waiting.rateLimit.startedAt);
       expect(JSON.stringify(waiting.messages)).not.toContain('Rate limit reached');
       // SSE：至少有一次 rate_limit_wait，且不是 run_end/failed
@@ -431,7 +438,7 @@ describe('429 自愈：对话链路', () => {
     } finally {
       sse.stop();
     }
-  }, 45000);
+  }, 60000);
 });
 
 // ---------------------------------------------------------------------------

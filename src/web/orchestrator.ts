@@ -62,6 +62,7 @@ import { buildPlanPhases } from './planPhases';
 import { DeliveryManager, toDeliveryView } from './delivery';
 import { withRepoLock } from './repoLock';
 import { cleanupStepWorkspace, createStepWorkspace, pruneWorktrees } from './workspaces';
+import { isLinkedWorktreeDeps, unlinkWorktreeDeps } from './worktreeDeps';
 import { buildPhaseInfo, computePhase, summarizeWorkflow as summarizeWorkflowFromPhase } from './taskPhase';
 import { TaskEventLog, phaseForStageKind } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
@@ -2706,7 +2707,8 @@ export class WorkflowOrchestrator {
         } catch (e) {
           for (const ws of branches.values()) await cleanupStepWorkspace(cwd, ws);
           try {
-            if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+            unlinkWorktreeDeps(dir);
+            if (!isLinkedWorktreeDeps(dir) && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
           } catch {
             /* ignore */
           }

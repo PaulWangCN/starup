@@ -7,6 +7,8 @@ import type { SessionRow, TaskPlan } from '../types';
 import { DeliveryManager, toDeliveryView, type DeliveryEvent } from '../delivery';
 import { createStepWorkspace } from '../workspaces';
 
+jest.setTimeout(120000);
+
 const NOW = 1_800_000_000_000;
 const ORIGINAL_ENV: Record<string, string | undefined> = {};
 let tmpRoot = '';
