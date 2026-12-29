@@ -87,7 +87,7 @@ export function DesktopCompanionPanel() {
     {
       key: 'preventSleep',
       label: '运行中防休眠',
-      desc: '有运行中的任务时阻止系统休眠；任务归零、关闭窗口或退出应用时自动释放。',
+      desc: '有运行中的任务时阻止系统休眠；任务归零或彻底退出应用时自动释放。点击关闭按钮只隐藏到系统托盘，后台任务与本地服务继续运行。',
       icon: <Monitor size={14} aria-hidden="true" />,
     },
     {
