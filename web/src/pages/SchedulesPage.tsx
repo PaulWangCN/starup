@@ -59,7 +59,6 @@ import { cx } from '../lib/cx';
 import { firstLine, formatDate, formatDateTime, relativeTime } from '../lib/format';
 import { navigate } from '../router';
 import type {
-  Agent,
   Schedule,
   ScheduleInput,
   ScheduleMeta,
@@ -70,6 +69,9 @@ import type {
   Workspace,
 } from '../types';
 import '../styles/schedules.css';
+
+/** 总控助手是唯一固定的内置 Agent，新建/编辑定时任务固定使用它。 */
+const ASSISTANT_AGENT_ID = 'builtin-assistant';
 
 // ------------------------------------------------------------------ 常量与纯函数
 
@@ -607,10 +609,8 @@ function ScheduleCard({
             </span>
             <span className="sched-fact">
               <Bot size={13} aria-hidden="true" />
-              <span className="sched-fact-k">Agent</span>
-              <span className="sched-fact-v" title={schedule.agentName ?? undefined}>
-                {schedule.agentName || '主控 Agent'}
-              </span>
+              <span className="sched-fact-k">主控</span>
+              <span className="sched-fact-v">总控</span>
             </span>
             {schedule.target === 'task' && (
               <span className="sched-fact">
@@ -834,7 +834,6 @@ export function SchedulesPage() {
 
   // 下拉选项
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [agents, setAgents] = useState<Agent[]>([]);
   const [optionsLoading, setOptionsLoading] = useState(false);
 
   // 新建 / 编辑表单
@@ -857,7 +856,6 @@ export function SchedulesPage() {
   const [isolation, setIsolation] = useState(false);
   const [autoApprove, setAutoApprove] = useState(false);
   const [workspaceId, setWorkspaceId] = useState('');
-  const [agentId, setAgentId] = useState('');
 
   const autoPauseAfter = meta?.autoPauseAfter || 5;
   const timezone = meta?.timezone || LOCAL_TZ;
@@ -1072,9 +1070,8 @@ export function SchedulesPage() {
   const loadOptions = useCallback(async () => {
     setOptionsLoading(true);
     try {
-      const [wsRes, agentRes] = await Promise.all([api.getWorkspaces(), api.listAgents()]);
+      const wsRes = await api.getWorkspaces();
       setWorkspaces(Array.isArray(wsRes.workspaces) ? wsRes.workspaces : []);
-      setAgents(Array.isArray(agentRes.agents) ? agentRes.agents : []);
     } catch {
       /* 选项加载失败不阻塞表单：保留已有选项，仍可使用默认值保存 */
     } finally {
@@ -1104,7 +1101,6 @@ export function SchedulesPage() {
     setIsolation(false);
     setAutoApprove(false);
     setWorkspaceId('');
-    setAgentId('');
     setModalOpen(true);
     void loadOptions();
   };
@@ -1118,7 +1114,6 @@ export function SchedulesPage() {
     setIsolation(schedule.target === 'task' ? schedule.isolation : false);
     setAutoApprove(schedule.target === 'task' ? schedule.autoApprovePlan : true);
     setWorkspaceId(schedule.workspaceId ?? '');
-    setAgentId(schedule.agentId ?? '');
 
     // 先填默认值，再按实际触发方式回填
     setTime('09:00');
@@ -1241,7 +1236,7 @@ export function SchedulesPage() {
       intervalMinutes: triggerType === 'interval' ? nextInterval : null,
       runAt: triggerType === 'once' ? nextRunAt : null,
       workspaceId: workspaceId || null,
-      agentId: agentId || null,
+      agentId: ASSISTANT_AGENT_ID,
       target,
       isolation: target === 'task' ? isolation : false,
       autoApprovePlan: target === 'task' ? autoApprove : false,
@@ -2023,30 +2018,6 @@ export function SchedulesPage() {
                 {workspaces.map((w) => (
                   <option key={w.id} value={w.id}>
                     {w.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field
-              label="Agent"
-              htmlFor="sched-agent"
-              hint={optionsLoading ? '正在加载 Agent…' : '留空则使用主控 Agent。'}
-            >
-              <Select
-                id="sched-agent"
-                value={agentId}
-                disabled={optionsLoading && agents.length === 0}
-                onChange={(e) => setAgentId(e.target.value)}
-              >
-                <option value="">主控 Agent</option>
-                {agentId && !agents.some((a) => a.id === agentId) && (
-                  <option value={agentId}>
-                    {editing && editing.agentId === agentId ? editing.agentName || agentId : agentId}
-                  </option>
-                )}
-                {agents.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
                   </option>
                 ))}
               </Select>

@@ -226,7 +226,7 @@ export function shortId(id: string): string {
  * 解析步骤执行人：
  * - 优先在 wf.agents（含本任务动态专家）里按 id 查找，拿到真实 name / color / icon；
  * - step.agentId 为空时回退关联 run 的 agentId；
- * - 查不到时用 id 判别：builtin-assistant（或空）→ 总控；dyn-* → 专家 <短 id>；其余 → 截短 id；
+ * - 查不到时用 id 判别：builtin-assistant（或空）→ 总控；dyn-* → 专家 <短 id>；其余失效引用 → 总控；
  * - 任何情况都返回可展示名称，绝不返回「—」。
  */
 export function resolveStepAgent(
@@ -259,7 +259,8 @@ export function resolveStepAgent(
   if (/^dyn-/.test(id)) {
     return { id, name: `专家 ${shortId(id)}`, color: 'var(--accent)', icon: 'agent', origin: 'dynamic', isBuiltin: false, isDynamic: true, roleLabel: '专家' };
   }
-  return { id, name: `Agent ${shortId(id)}`, color: 'var(--accent)', icon: 'agent', origin: 'unknown', isBuiltin: false, isDynamic: false, roleLabel: 'Agent' };
+  // 已移除的长期 Agent 或其他失效引用：统一回退显示为总控（执行同样由总控兜底）。
+  return { id, name: '总控', color: 'var(--accent)', icon: 'agent', origin: 'builtin', isBuiltin: true, isDynamic: false, roleLabel: '总控' };
 }
 
 /** 找到步骤关联的执行 run（用于 agentId 兜底）。 */

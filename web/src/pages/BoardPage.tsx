@@ -14,7 +14,6 @@ import {
 import { api, errMsg } from '../api';
 import {
   TASK_PHASE_LABELS,
-  type Agent,
   type Board,
   type InboxView,
   type Session,
@@ -200,7 +199,7 @@ const BoardCard = memo(function BoardCard({ task }: { task: Session }) {
         {sig.progressDetail && <div className="ov-card-detail">{sig.progressDetail}</div>}
       </div>
       <div className="ov-card-foot">
-        <span>{task.agentName || '主控'}</span>
+        <span>{task.agentName || '总控'}</span>
         <span>{relativeTime(task.updatedAt)}</span>
       </div>
     </button>
@@ -230,7 +229,6 @@ export function BoardPage() {
   const [tasks, setTasks] = useState<Session[]>([]);
   const [boards, setBoards] = useState<Board[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [agents, setAgents] = useState<Agent[]>([]);
   const [inbox, setInbox] = useState<InboxView | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -241,17 +239,15 @@ export function BoardPage() {
   const load = useCallback(async (silent = false) => {
     try {
       if (!silent) setLoading(true);
-      const [t, b, w, a, i] = await Promise.all([
+      const [t, b, w, i] = await Promise.all([
         api.listTasks(),
         api.listBoards(),
         api.getWorkspaces(),
-        api.listAgents(),
         api.getInbox().catch(() => null),
       ]);
       setTasks((prev) => keepIfSame(prev, t.tasks));
       setBoards((prev) => keepIfSame(prev, b.boards));
       setWorkspaces((prev) => keepIfSame(prev, w.workspaces));
-      setAgents((prev) => keepIfSame(prev, a.agents));
       setInbox((prev) => keepIfSame(prev, i));
       setError(null);
     } catch (err) {
@@ -384,7 +380,7 @@ export function BoardPage() {
                     >
                       <div className="ov-card-title">{t.title || '未命名任务'}</div>
                       <div className="ov-card-foot">
-                        <span>{t.agentName || '主控'}</span>
+                        <span>{t.agentName || '总控'}</span>
                         <span>{relativeTime(t.updatedAt)}</span>
                       </div>
                     </button>
@@ -417,11 +413,9 @@ export function BoardPage() {
       <CreateTaskModal
         open={createOpen}
         workspaces={workspaces}
-        agents={agents}
         boards={boards}
         onClose={() => setCreateOpen(false)}
         onCreated={handleCreated}
-        onGoAgents={() => navigate('/agents')}
       />
     </div>
   );

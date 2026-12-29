@@ -16,7 +16,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
-import type { Agent, NightJob, NightJobAskFallback, NightJobInput, NightJobStatus, NightReport, Workspace } from '../types';
+import type { NightJob, NightJobAskFallback, NightJobInput, NightJobStatus, NightReport, Workspace } from '../types';
 import { Badge, Button, Field, Input, Modal, Select, Switch, Textarea, EmptyState } from '../components/ui';
 import { AutomationHeader } from '../components/automation/AutomationHeader';
 import { useToast } from '../components/ToastProvider';
@@ -45,6 +45,9 @@ const STATUS_VARIANT: Record<NightJobStatus, 'neutral' | 'accent' | 'success' | 
   cancelled: 'neutral',
 };
 
+/** 总控助手是唯一固定的内置 Agent，新建/编辑夜航任务固定使用它。 */
+const ASSISTANT_AGENT_ID = 'builtin-assistant';
+
 const ASK_FALLBACK_OPTIONS: Array<{ value: NightJobAskFallback; label: string }> = [
   { value: 'inherit', label: '跟随全局夜航守卫' },
   { value: 'deny', label: '直接拒绝（推荐）' },
@@ -69,7 +72,6 @@ export function NightShiftPage() {
   const [jobs, setJobs] = useState<NightJob[]>([]);
   const [report, setReport] = useState<NightReport | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [agents, setAgents] = useState<Agent[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +83,6 @@ export function NightShiftPage() {
   const [prompt, setPrompt] = useState('');
   const [title, setTitle] = useState('');
   const [workspaceId, setWorkspaceId] = useState('');
-  const [agentId, setAgentId] = useState('');
   const [scheduled, setScheduled] = useState(() => toLocalInput(tonightAt(23, 0)));
   const [autoApprovePlan, setAutoApprovePlan] = useState(false);
   const [askFallback, setAskFallback] = useState<NightJobAskFallback>('inherit');
@@ -121,18 +122,16 @@ export function NightShiftPage() {
     setPrompt('');
     setTitle('');
     setWorkspaceId('');
-    setAgentId('');
     setScheduled(toLocalInput(tonightAt(23, 0)));
     setAutoApprovePlan(false);
     setAskFallback('inherit');
     setFormError(null);
     setModalOpen(true);
     try {
-      const [w, a] = await Promise.all([api.getWorkspaces(), api.listAgents()]);
+      const w = await api.getWorkspaces();
       setWorkspaces(w.workspaces || []);
-      setAgents(a.agents || []);
     } catch {
-      /* 工作区与 Agent 为可选信息，加载失败仍可创建任务 */
+      /* 工作区为可选信息，加载失败仍可创建任务 */
     }
   };
 
@@ -142,18 +141,16 @@ export function NightShiftPage() {
     setPrompt(job.prompt);
     setTitle(job.title);
     setWorkspaceId(job.workspaceId || '');
-    setAgentId(job.agentId || '');
     setScheduled(toLocalInput(job.scheduledFor));
     setAutoApprovePlan(job.autoApprovePlan);
     setAskFallback(job.askFallback ?? 'inherit');
     setFormError(null);
     setModalOpen(true);
     try {
-      const [w, a] = await Promise.all([api.getWorkspaces(), api.listAgents()]);
+      const w = await api.getWorkspaces();
       setWorkspaces(w.workspaces || []);
-      setAgents(a.agents || []);
     } catch {
-      /* 工作区与 Agent 为可选信息，加载失败仍可编辑任务 */
+      /* 工作区为可选信息，加载失败仍可编辑任务 */
     }
   };
 
@@ -171,7 +168,7 @@ export function NightShiftPage() {
       prompt: prompt.trim(),
       title: title.trim() || undefined,
       workspaceId: workspaceId || null,
-      agentId: agentId || null,
+      agentId: ASSISTANT_AGENT_ID,
       scheduledFor: ts,
       autoApprovePlan,
       askFallback,
@@ -399,12 +396,6 @@ export function NightShiftPage() {
               <Select value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)}>
                 <option value="">使用默认工作区</option>
                 {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-              </Select>
-            </Field>
-            <Field label="主控 Agent（可选）">
-              <Select value={agentId} onChange={(e) => setAgentId(e.target.value)}>
-                <option value="">使用默认主控</option>
-                {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
               </Select>
             </Field>
           </div>

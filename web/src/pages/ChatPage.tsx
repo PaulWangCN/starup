@@ -21,19 +21,18 @@ import {
   X,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
-import { TASK_STATUS_MAP, type Agent, type Session, type Workspace } from '../types';
+import { TASK_STATUS_MAP, type Session, type Workspace } from '../types';
 import { ChatPanel } from '../components/chat/ChatPanel';
 import { CreateSessionModal } from '../components/chat/CreateSessionModal';
 import { WorkspaceModal } from '../components/workspaces/WorkspaceModal';
 import { WorkspacePreflightModal, type PreflightTarget } from '../components/workspaces/WorkspacePreflightModal';
 import { useToast } from '../components/ToastProvider';
-import { Button, ConfirmDialog, ErrorBanner, IconButton, Input, Menu, Modal, Spinner } from '../components/ui';
+import { Button, ConfirmDialog, ErrorBanner, IconButton, Input, Menu, Modal } from '../components/ui';
 import { useProviders } from '../hooks/useProviders';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
 import { relativeTime } from '../lib/format';
 import { DESKTOP_NEW_CHAT_EVENT, consumePendingNewChat, isDesktop } from '../lib/desktop';
-import { isAssistantAgent } from '../lib/sessionDefaults';
 import { navigate } from '../router';
 
 interface SessionGroup {
@@ -53,8 +52,6 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
 
   const [sessions, setSessions] = useState<Session[]>([]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [agents, setAgents] = useState<Agent[]>([]);
-  const [agentsLoading, setAgentsLoading] = useState(true);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
 
@@ -162,21 +159,9 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     }
   }, []);
 
-  const refreshAgents = useCallback(async () => {
-    try {
-      const res = await api.listAgents();
-      setAgents(res.agents);
-    } catch {
-      // Agent 列表仅用于新建对话；失败时保持旧值，新建弹窗内有校验兜底
-    } finally {
-      setAgentsLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
     void refreshSessions();
-    void refreshAgents();
-  }, [refreshSessions, refreshAgents]);
+  }, [refreshSessions]);
 
   useInvalidate(
     ['sessions', 'workspaces'],
@@ -192,7 +177,6 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     },
     300,
   );
-  useInvalidate(['agents'], () => void refreshAgents(), 400);
 
   // 路由切换时同步当前会话（可能列表尚未刷新，先拉取会话详情兜底）
   useEffect(() => {
@@ -294,9 +278,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   };
 
   const openCreate = useCallback(() => {
-    void refreshAgents();
     setCreateOpen(true);
-  }, [refreshAgents]);
+  }, []);
 
   // 桌面端外部“新建对话”入口（首启引导结束、原生菜单命令）：
   // 挂载时消费会话级标记；同页命令通过 window 事件到达（hash 未变化不会重新挂载）。
@@ -453,26 +436,12 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
 
   const quickCreateInWorkspace = async (g: SessionGroup) => {
     if (quickCreatingWs) return;
-    // 约定式默认：由总控助手处理，直接新建对话时不要求用户先选 Agent
-    let agent = agents.find((a) => a.enabled && isAssistantAgent(a)) ?? agents.find((a) => a.enabled);
-    if (!agent) {
-      try {
-        const res = await api.listAgents();
-        setAgents(res.agents);
-        agent = res.agents.find((a) => a.enabled && isAssistantAgent(a)) ?? res.agents.find((a) => a.enabled);
-      } catch {
-        /* 下方统一提示 */
-      }
-    }
-    if (!agent) {
-      toast.error('还没有可用的 Agent，请到「设置 → 模型与 Agent → Agent」查看或新建一个长期 Agent');
-      return;
-    }
+    // 总控助手是唯一固定的内置 Agent，新建对话固定使用它
     setQuickCreatingWs(g.workspaceId);
     try {
       const res = await api.createSession({
         workspaceId: g.workspaceId,
-        agentId: agent.id,
+        agentId: 'builtin-assistant',
         isolation: g.canWorktree,
       });
       setCollapsed((prev) => {
@@ -946,11 +915,6 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                 <ErrorBanner message={listError} onRetry={() => void refreshSessions()} />
               </div>
             )}
-            {agentsLoading && (
-              <div className="chat-empty-loading">
-                <Spinner size={14} /> 正在读取 Agent 列表…
-              </div>
-            )}
           </div>
         )}
       </section>
@@ -958,13 +922,10 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       <CreateSessionModal
         open={createOpen}
         workspaces={workspaces}
-        agents={agents}
         workspacesLoading={listLoading}
-        agentsLoading={agentsLoading}
         onClose={() => setCreateOpen(false)}
         onCreated={handleCreated}
         onWorkspaceAdded={handleWorkspaceAdded}
-        onGoAgents={() => navigate('/agents')}
       />
 
       <WorkspaceModal
