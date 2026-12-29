@@ -511,6 +511,7 @@ export type SessionEvent =
       durationMs: number;
     }
   | { seq: number; type: 'assistant_message'; message: UiMessage }
+  | { seq: number; type: 'user_message'; message: UiMessage }
   | { seq: number; type: 'usage'; runId: string | null; usage: SessionUsageView }
   | { seq: number; type: 'run_end'; runId: string; status: RunEndStatus; error?: string }
   | {
