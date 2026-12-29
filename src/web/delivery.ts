@@ -18,6 +18,7 @@ import type { DeliveryStatus, SessionRow, TaskDeliveryView, WorktreeRecord } fro
 import { currentBranch, execGit, getRepoRoot, gitText, isAncestor, isDirty, revParse } from './git';
 import { withRepoLock } from './repoLock';
 import { cleanupStepWorkspace, cleanupWorktree, commitWorkspaceAll, removeWorktreeMetadata } from './workspaces';
+import { isLinkedWorktreeDeps, unlinkWorktreeDeps } from './worktreeDeps';
 
 /** 事件类型与 TaskEventLog / tasks 路由约定的子集一致；收到后 lead 可记录为 task_events 并广播。 */
 export interface DeliveryEvent {
@@ -190,6 +191,8 @@ async function listWorktreeEntries(repoRoot: string): Promise<WorktreeEntry[]> {
 /** 移除 integration 临时 worktree（force + 目录 rmSync + 精确元数据清理，幂等）。 */
 async function removeIntegrationWorktree(repoRoot: string, intDir: string): Promise<void> {
   if (!intDir) return;
+  // 防御：任何 worktree 删除前先解除 node_modules 链接，绝不让 git/rmSync 跟随链接清空主仓依赖。
+  if (!unlinkWorktreeDeps(intDir) || isLinkedWorktreeDeps(intDir)) return;
   try {
     await execGit(repoRoot, ['worktree', 'remove', '--force', '--force', intDir], { allowFailure: true, timeoutMs: 60000 }).catch(() => undefined);
   } catch {

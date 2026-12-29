@@ -376,8 +376,8 @@ describe('参数解析、帮助、版本与退出码映射', () => {
     expect(clampVerifyTimeoutMs(50)).toBe(1000);
     expect(clampVerifyTimeoutMs(1200.4)).toBe(1200);
     expect(clampVerifyTimeoutMs(9_999_999)).toBe(3_600_000);
-    expect(clampVerifyTimeoutMs(Number.NaN)).toBe(300_000);
-    expect(clampVerifyTimeoutMs(Number.POSITIVE_INFINITY)).toBe(300_000);
+    expect(clampVerifyTimeoutMs(Number.NaN)).toBe(600_000);
+    expect(clampVerifyTimeoutMs(Number.POSITIVE_INFINITY)).toBe(600_000);
   });
 
   it('解析回执 JSON：结构非法时给出清晰错误', () => {
@@ -505,7 +505,7 @@ describe('参数解析、帮助、版本与退出码映射', () => {
     expect(report.checks[0]).toMatchObject({ recordedPassed: true, rerunPassed: false, matched: false, rerunStatus: 'error' });
     expect(report.summary).toContain('未能正常执行');
 
-    // 默认超时：不传 timeoutMs 时使用 300000。
+    // 默认超时：不传 timeoutMs 时使用 DEFAULT_RECEIPT_TIMEOUT_MS（600000）。
     const defaulted: number[] = [];
     const second = await rerunReceipt({
       receipt: synthetic,
@@ -517,8 +517,8 @@ describe('参数解析、帮助、版本与退出码映射', () => {
         return { exitCode: 0, durationMs: 1, timedOut: false, output: 'synthetic-output' };
       },
     });
-    expect(defaulted).toEqual([300_000]);
-    expect(second).toMatchObject({ status: 'verified', exitCode: 0, timeoutMs: 300_000, timeoutSource: 'default' });
+    expect(defaulted).toEqual([600_000]);
+    expect(second).toMatchObject({ status: 'verified', exitCode: 0, timeoutMs: 600_000, timeoutSource: 'default' });
   });
 });
 
@@ -1075,7 +1075,7 @@ describe('--rerun：在当前工作区重跑回执记录的检查并逐项对比
       receiptStatus: 'verified',
       mismatches: 0,
       timeoutSource: 'default',
-      timeoutMs: 300_000,
+      timeoutMs: 600_000,
     });
     expect(report.checks).toHaveLength(1);
     expect(report.checks[0]).toMatchObject({

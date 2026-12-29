@@ -516,7 +516,9 @@ test('delegate_task：只读子代理独立运行、模型选择、白名单工�
 
 test('delegate_task：错误 Agent 与子代理超时均降级为错误文本，主流程不崩溃且不残留 run；未指定 agentId 时继承当前模型', async () => {
   const prevTimeout = DELEGATION_LIMITS.timeoutMs;
-  DELEGATION_LIMITS.timeoutMs = 350;
+  // 子代理超时不能设得太短：并行负载下 350ms 可能还来不及发出首个模型请求，
+  // 会导致“超时子会话已收到请求”的断言偶发失败。这里给足启动时间，超时仍由不响应的 mock 触发。
+  DELEGATION_LIMITS.timeoutMs = 3000;
   try {
     scenario = 'timeout';
     calls.length = 0;

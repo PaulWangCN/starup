@@ -15,8 +15,15 @@ import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { spawn, spawnSync, execFile, type ChildProcess } from 'child_process';
 import type { DeliveryReceipt, DeliveryReceiptStatus, ReceiptCheck, ReceiptCheckStatus } from './types';
+import {
+  isLinkedWorktreeDeps,
+  linkWorktreeDeps,
+  removeWorktreeMetadata,
+  unlinkWorktreeDeps,
+} from './worktreeDeps';
 
-export const DEFAULT_RECEIPT_TIMEOUT_MS = 300_000;
+// 全量套件在并行负载下可能明显超过 5 分钟；单命令超时放宽到 10 分钟，避免把慢误判成失败而触发返工。
+export const DEFAULT_RECEIPT_TIMEOUT_MS = 600_000;
 export const MIN_RECEIPT_TIMEOUT_MS = 1_000;
 export const MAX_RECEIPT_TIMEOUT_MS = 3_600_000;
 /** 每项检查保存的输出尾部上限（字符）。 */
@@ -262,7 +269,7 @@ function isLongRunningScript(value: string): boolean {
 /**
  * 自动探测可运行的验证命令：package.json scripts 中的 typecheck / type-check / build / test。
  * 排除 watch / serve / dev 等常驻脚本；jest 场景追加 --maxWorkers=50% 做有界并行，
- * 避免全量套件在单进程串行下超过回执默认 300s 超时。
+ * 避免全量套件在单进程串行下超过回执超时。
  */
 export function detectReceiptCommands(cwd: string): ReceiptCommandSpec[] {
   try {
@@ -592,48 +599,37 @@ async function createCleanWorktree(
 }
 
 function linkNodeModules(repoCwd: string, worktreeDir: string, notes: string[]): boolean {
-  try {
-    const src = path.join(repoCwd, 'node_modules');
-    const dest = path.join(worktreeDir, 'node_modules');
-    if (!fs.existsSync(src) || fs.existsSync(dest)) return false;
-    if (!fs.statSync(src).isDirectory()) return false;
-    fs.symlinkSync(src, dest, process.platform === 'win32' ? 'junction' : 'dir');
-    return true;
-  } catch (e) {
-    notes.push(`临时工作树未能链接 node_modules（${e instanceof Error ? e.message : String(e)}），依赖缺失可能导致检查无法执行`);
+  if (!fs.existsSync(path.join(repoCwd, 'node_modules'))) return false;
+  const ok = linkWorktreeDeps(worktreeDir, { repoCwd, requireIgnored: false });
+  if (!ok && !fs.existsSync(path.join(worktreeDir, 'node_modules'))) {
+    notes.push('临时工作树未能链接 node_modules，依赖缺失可能导致检查无法执行');
     return false;
   }
+  return ok;
 }
 
 async function removeCleanWorktree(
   repoCwd: string,
   dir: string,
-  linkedNodeModules: boolean,
+  _linkedNodeModules: boolean,
   env: NodeJS.ProcessEnv
 ): Promise<void> {
   // 先解除 junction/symlink 本身，绝不递归删除链接指向的真实 node_modules。
-  if (linkedNodeModules) {
-    const nm = path.join(dir, 'node_modules');
-    try {
-      fs.unlinkSync(nm);
-    } catch {
-      try {
-        fs.rmdirSync(nm);
-      } catch {
-        /* ignore */
-      }
-    }
-  }
+  // 解除失败时不调用 git worktree remove / rmSync：它们可能跟随链接清空主仓依赖。
+  if (!unlinkWorktreeDeps(dir) || isLinkedWorktreeDeps(dir)) return;
   const res = await gitExec(['worktree', 'remove', '--force', dir], repoCwd, env, 30_000);
   if (!res.ok) {
     try {
+      unlinkWorktreeDeps(dir);
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 2 });
     } catch {
       /* ignore */
     }
-    await gitExec(['worktree', 'prune'], repoCwd, env, 15_000);
+    // 只精确清理本临时 worktree 的元数据，不用全局 prune（并发场景可能误删其它任务刚建的元数据）。
+    await removeWorktreeMetadata(repoCwd, dir).catch(() => false);
   }
   try {
+    unlinkWorktreeDeps(dir);
     if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 2 });
   } catch {
     /* ignore */

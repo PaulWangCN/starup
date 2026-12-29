@@ -34,9 +34,11 @@ import {
   slugifyBranch,
 } from './git';
 import { withRepoLock } from './repoLock';
+import { isLinkedWorktreeDeps, linkWorktreeDeps, removeWorktreeMetadata, unlinkWorktreeDeps } from './worktreeDeps';
 // 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
 import type { GitFileDiff } from '../shared/apiTypes';
 export type { GitFileDiff } from '../shared/apiTypes';
+export { removeWorktreeMetadata } from './worktreeDeps';
 
 export type WorkspaceRow = Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>;
 
@@ -434,6 +436,8 @@ export async function provisionWorktree(
     try {
       fs.mkdirSync(path.dirname(targetPath), { recursive: true });
       await addWorktree(opts.repoRoot, opts.baseBranch, branch, targetPath);
+      // 新 worktree 没有 node_modules：按需挂接主仓依赖，避免 build/test 因找不到 tsc/jest 失败。
+      linkWorktreeDeps(targetPath, { repoCwd: opts.repoRoot, requireIgnored: true });
     } catch (e: any) {
       // 失败时尽量不留半成品目录（genuine worktree 若已创建由 git 管理，不贸然删除）
       throw new BadRequestError(`创建 worktree 失败：${e?.message || e}`);
@@ -460,47 +464,6 @@ function pathIsDir(p: string): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * 只清理与指定 worktree 路径匹配的 `.git/worktrees/<name>` 元数据。
- * 不使用全局 `git worktree prune`：并发场景下别人的 worktree 可能刚建好目录、元数据尚未落全，
- * 全局 prune 可能误删其元数据。匹配依据是各元数据目录 `gitdir` 文件里的 `<worktree>/.git` 路径。
- */
-export async function removeWorktreeMetadata(repoDir: string, worktreePath: string): Promise<boolean> {
-  if (!pathIsDir(repoDir)) return false;
-  const common = await gitText(repoDir, ['rev-parse', '--path-format=absolute', '--git-common-dir'], true).catch(() => '');
-  if (!common) return false;
-  const commonDir = path.isAbsolute(common) ? common : path.resolve(repoDir, common);
-  const adminRoot = path.join(commonDir, 'worktrees');
-  let entries: fs.Dirent[];
-  try {
-    entries = fs.readdirSync(adminRoot, { withFileTypes: true });
-  } catch {
-    return false;
-  }
-  const wanted = path.resolve(worktreePath, '.git').toLowerCase();
-  let removed = false;
-  for (const ent of entries) {
-    if (!ent.isDirectory()) continue;
-    const adminDir = path.join(adminRoot, ent.name);
-    let gitdir = '';
-    try {
-      gitdir = fs.readFileSync(path.join(adminDir, 'gitdir'), 'utf8').trim();
-    } catch {
-      continue;
-    }
-    if (!gitdir) continue;
-    const resolved = path.resolve(adminDir, gitdir).toLowerCase();
-    if (resolved !== wanted) continue;
-    try {
-      fs.rmSync(adminDir, { recursive: true, force: true });
-      removed = true;
-    } catch {
-      /* 元数据目录被占用则留给后续清理 */
-    }
-  }
-  return removed;
 }
 
 /**
@@ -535,6 +498,7 @@ export async function createStepWorkspace(
   await withRepoLock(repoDir, async () => {
     fs.mkdirSync(path.dirname(spec.dir), { recursive: true });
     await execGit(repoDir, ['worktree', 'add', '-b', spec.branch, spec.dir, spec.baseCommit], { timeoutMs: 120000 });
+    linkWorktreeDeps(spec.dir, { repoCwd: repoDir, requireIgnored: true });
   }, { timeoutMs: 300000 });
 }
 
@@ -553,6 +517,8 @@ export async function cleanupStepWorkspace(
   const rmDir = (): void => {
     if (!dir) return;
     try {
+      // 先解除 node_modules 链接，避免 rmSync 递归进入链接指向的主仓依赖目录。
+      if (!unlinkWorktreeDeps(dir)) return;
       if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
     } catch {
       /* ignore */
@@ -565,6 +531,11 @@ export async function cleanupStepWorkspace(
   try {
     await withRepoLock(repoDir, async () => {
       if (dir) {
+        // junction/symlink 必须先解除；解除失败则跳过删除，宁可不清理也不能波及共享依赖。
+        if (!unlinkWorktreeDeps(dir)) {
+          if (opts.throwOnError) throw new ConflictError('无法解除 worktree 的 node_modules 链接，已中止清理以保护依赖目录');
+          return;
+        }
         await execGit(repoDir, ['worktree', 'remove', '--force', dir], { allowFailure: true, timeoutMs: 60000 }).catch(() => undefined);
         rmDir();
         await removeWorktreeMetadata(repoDir, dir).catch(() => false);
@@ -757,12 +728,18 @@ export async function cleanupWorktree(
       if (!merged && !force) {
         throw new ConflictError('该 worktree 的分支尚未合并到基线，清理可能丢失已提交的工作。请先合并，或确认后使用「强制清理」。');
       }
+      // junction/symlink 必须先解除：git worktree remove 可能跟随链接清空主仓 node_modules。
+      if (!unlinkWorktreeDeps(fresh.path) || isLinkedWorktreeDeps(fresh.path)) {
+        throw new ConflictError('无法解除 worktree 的 node_modules 链接，已中止清理以保护依赖目录');
+      }
       try {
         const args = ['worktree', 'remove'];
         if (force) args.push('--force', '--force');
         args.push(fresh.path);
         await execGit(fresh.repoRoot, args, { timeoutMs: 180000 });
       } catch (e: any) {
+        // 删除失败时恢复依赖链接，避免一个仍然存在的 worktree 失去 node_modules。
+        if (pathIsDir(fresh.path)) linkWorktreeDeps(fresh.path, { repoCwd: fresh.repoRoot, requireIgnored: true });
         throw new ConflictError(`git worktree remove 失败：${e?.message || e}`);
       }
     } else {
