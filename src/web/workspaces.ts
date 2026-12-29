@@ -23,6 +23,7 @@ import {
   currentBranch,
   dirSizeBytes,
   execGit,
+  fallbackGitIdentityArgs,
   getGitInfo,
   getRepoRoot,
   gitText,
@@ -938,9 +939,10 @@ export async function mergeSessionWorktree(store: WebStore, session: SessionRow)
     let mergeCommit: string | undefined;
     if (!alreadyMerged) {
       try {
+        const identity = await fallbackGitIdentityArgs(fresh.repoRoot);
         await execGit(
           fresh.repoRoot,
-          ['merge', '--no-ff', '--no-edit', '-m', `合并分支 ${fresh.branch} 到 ${fresh.baseBranch}`, fresh.branch],
+          [...identity, 'merge', '--no-ff', '--no-edit', '-m', `合并分支 ${fresh.branch} 到 ${fresh.baseBranch}`, fresh.branch],
           { timeoutMs: 300000 }
         );
       } catch (e: any) {

@@ -245,6 +245,25 @@ export async function deleteBranch(repoRoot: string, branch: string): Promise<vo
   }, { timeoutMs: 120000 });
 }
 
+/** 自动化提交/合并的兜底身份：全新 CI runner 或未配置 Git 身份的机器上也能生成提交。 */
+const FALLBACK_IDENTITY_ARGS = ['-c', 'user.name=StarUp', '-c', 'user.email=starup@local'];
+
+/**
+ * 生成提交/合并所需的身份兜底参数：
+ * - 仓库/全局/环境已配置 Git 身份（user.name + user.email）时返回空数组，保留用户身份；
+ * - 完全缺失身份时返回 StarUp 兜底 `-c` 参数，避免 `git commit` / `git merge --no-ff` 因
+ *   "Author/Committer identity unknown" 失败（例如未配置全局身份的 GitHub Actions ubuntu runner）。
+ */
+export async function fallbackGitIdentityArgs(cwd: string): Promise<string[]> {
+  const checks = await Promise.all(
+    ['GIT_COMMITTER_IDENT', 'GIT_AUTHOR_IDENT'].map((kind) =>
+      execGit(cwd, ['var', kind], { allowFailure: true, timeoutMs: 10000 }).catch(() => null)
+    )
+  );
+  const ok = checks.every((r) => r && r.code === 0 && r.stdout.trim().length > 0);
+  return ok ? [] : [...FALLBACK_IDENTITY_ARGS];
+}
+
 export async function commitAll(cwd: string, message: string): Promise<{ commit: string; output: string }> {
   const msg = (message || '').trim();
   if (!msg) throw new GitError('提交信息不能为空', -1);
@@ -255,7 +274,8 @@ export async function commitAll(cwd: string, message: string): Promise<{ commit:
     await execGit(cwd, ['add', '-A'], { timeoutMs: 60000 });
     const staged = await execGit(cwd, ['diff', '--cached', '--quiet'], { allowFailure: true });
     if (staged.code === 0) throw new GitError('没有可提交的更改', -1);
-    const out = await runGitChecked(cwd, ['commit', '-m', msg]);
+    const identity = await fallbackGitIdentityArgs(cwd);
+    const out = await runGitChecked(cwd, [...identity, 'commit', '-m', msg]);
     const commit = await gitText(cwd, ['rev-parse', '--short', 'HEAD'], true);
     return { commit: commit || '', output: out };
   }, { timeoutMs: 300000 });

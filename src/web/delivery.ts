@@ -15,7 +15,7 @@ import * as path from 'path';
 import { v4 as uuid } from 'uuid';
 import { WebStore, type TaskDeliveryRow } from './store';
 import type { DeliveryStatus, SessionRow, TaskDeliveryView, WorktreeRecord } from './types';
-import { currentBranch, execGit, getRepoRoot, gitText, isAncestor, isDirty, revParse } from './git';
+import { currentBranch, execGit, fallbackGitIdentityArgs, getRepoRoot, gitText, isAncestor, isDirty, revParse } from './git';
 import { withRepoLock } from './repoLock';
 import { cleanupStepWorkspace, cleanupWorktree, commitWorkspaceAll, removeWorktreeMetadata } from './workspaces';
 import { isLinkedWorktreeDeps, unlinkWorktreeDeps } from './worktreeDeps';
@@ -765,7 +765,8 @@ export class DeliveryManager {
                 return;
               }
               const mergeMsg = `chore(task): 合并交付 ${taskId.slice(0, 8)}（${target.branch} → ${target.baseBranch}）`;
-              const merged = await execGit(intDir, ['merge', '--no-ff', '--no-edit', '-m', mergeMsg, taskTip as string], {
+              const identity = await fallbackGitIdentityArgs(intDir);
+              const merged = await execGit(intDir, [...identity, 'merge', '--no-ff', '--no-edit', '-m', mergeMsg, taskTip as string], {
                 allowFailure: true,
                 timeoutMs: 180000,
                 env: NO_PROMPT_ENV,
