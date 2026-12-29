@@ -49,8 +49,6 @@ import {
   MemoryCategory,
   MemoryRecord,
   MemoryScope,
-  NightJob,
-  NightJobStatus,
   ProviderProtocol,
   Schedule,
   ScheduleRun,
@@ -776,23 +774,6 @@ export class WebStore {
       CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope, enabled, updated_at);
       CREATE INDEX IF NOT EXISTS idx_memories_session ON memories(session_id);
       CREATE INDEX IF NOT EXISTS idx_memories_workspace ON memories(workspace_id);
-      CREATE TABLE IF NOT EXISTS night_jobs (
-        id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        prompt TEXT NOT NULL,
-        workspace_id TEXT,
-        agent_id TEXT,
-        scheduled_for INTEGER NOT NULL,
-        status TEXT NOT NULL DEFAULT 'queued',
-        task_id TEXT,
-        auto_approve_plan INTEGER NOT NULL DEFAULT 0,
-        ask_fallback TEXT NOT NULL DEFAULT 'inherit',
-        error TEXT NOT NULL DEFAULT '',
-        created_at INTEGER NOT NULL,
-        started_at INTEGER,
-        finished_at INTEGER
-      );
-      CREATE INDEX IF NOT EXISTS idx_night_jobs_status ON night_jobs(status, scheduled_for);
       CREATE TABLE IF NOT EXISTS acceptance_reports (
         id TEXT PRIMARY KEY,
         token TEXT NOT NULL UNIQUE,
@@ -1214,9 +1195,6 @@ export class WebStore {
     this.ensureColumn('sessions', 'budget_max_cost_usd', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('sessions', 'budget_max_tokens', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('sessions', 'budget_max_wall_minutes', 'REAL NOT NULL DEFAULT 0');
-    // 2.6：夜航/无人值守权限守卫，每个夜航任务可单独选择 ask 的兜底动作。
-    this.ensureColumn('night_jobs', 'ask_fallback', "TEXT NOT NULL DEFAULT 'inherit'");
-    this.db.exec('CREATE INDEX IF NOT EXISTS idx_night_jobs_task ON night_jobs(task_id)');
     // 2.1：计划确认模式（旧看板默认 auto，保持原有自动执行行为）、验收与版本、计划评审与事件流表。
     this.ensureColumn('boards', 'plan_approval', "TEXT NOT NULL DEFAULT 'auto'");
     this.ensureColumn('task_plans', 'version', 'INTEGER NOT NULL DEFAULT 1');
@@ -1284,6 +1262,13 @@ export class WebStore {
     // 2.14：用量账本记录缓存写入 token 与计价来源（explicit / catalog / unknown）；旧行 pricing_source 为空时按 priced 推断。
     this.ensureColumn('model_usage', 'cache_write_tokens', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('model_usage', 'pricing_source', "TEXT NOT NULL DEFAULT ''");
+    // 夜航已移除：旧库启动时幂等清理遗留的夜航任务表与守卫设置（新建库与重复启动均安全）。
+    try {
+      this.db.exec('DROP TABLE IF EXISTS night_jobs;');
+      this.setSetting('night_guard_policy', null);
+    } catch (err) {
+      console.error('[web] 清理夜航遗留数据失败:', err);
+    }
   }
 
   private ensureColumn(table: string, column: string, ddl: string): void {
@@ -1860,7 +1845,7 @@ export class WebStore {
    * 彻底清除一批已下线的内置 Agent（如 2.7 及以前的 8 个角色），不留任何悬空引用：
    * - 会话、计划步骤、任务运行记录改指兜底 Agent（总控助手），会话上的冗余展示字段同步更新；
    * - 用量归因与记忆归到兜底 Agent（避免成本/记忆页出现「已删除：builtin-xxx」）；
-   * - 定时任务与夜航计划清空 Agent 绑定（执行时回退默认）；
+   * - 定时任务清空 Agent 绑定（执行时回退默认）；
    * - 计划历史快照里的 agentId 一并改写，回滚旧版本时仍可执行；
    * - 最后删除 agents 行本身。整个过程在一个事务中完成。
    */
@@ -1881,7 +1866,6 @@ export class WebStore {
       this.stmt(`UPDATE model_usage SET agent_id = ? WHERE agent_id IN (${marks})`).run(fallback.id, ...ids);
       this.stmt(`UPDATE memories SET agent_id = ? WHERE agent_id IN (${marks})`).run(fallback.id, ...ids);
       this.stmt(`UPDATE schedules SET agent_id = NULL WHERE agent_id IN (${marks})`).run(...ids);
-      this.stmt(`UPDATE night_jobs SET agent_id = NULL WHERE agent_id IN (${marks})`).run(...ids);
       const revisions = this.stmt('SELECT id, steps FROM plan_revisions').all() as Array<{ id: string; steps: string }>;
       for (const rev of revisions) {
         const steps = parseJson<unknown>(rev.steps, []);
@@ -3846,103 +3830,6 @@ export class WebStore {
       for (const id of ids) stmt.run(now, id);
     });
     tx();
-  }
-
-  // ------------------------------------------------------------------ 2.4 夜航队列
-  private nightJobRow(row: any): NightJob {
-    return {
-      id: row.id,
-      title: row.title,
-      prompt: row.prompt,
-      workspaceId: row.workspace_id ?? null,
-      workspaceName: null,
-      agentId: row.agent_id ?? null,
-      scheduledFor: row.scheduled_for,
-      status: row.status as NightJobStatus,
-      taskId: row.task_id ?? null,
-      taskTitle: null,
-      taskPhase: null,
-      taskPhaseLabel: null,
-      autoApprovePlan: !!row.auto_approve_plan,
-      askFallback: row.ask_fallback === 'deny' || row.ask_fallback === 'allow' ? row.ask_fallback : 'inherit',
-      error: row.error ?? '',
-      createdAt: row.created_at,
-      startedAt: row.started_at ?? null,
-      finishedAt: row.finished_at ?? null,
-    };
-  }
-
-  listNightJobs(): NightJob[] {
-    const rows = this.stmt('SELECT * FROM night_jobs ORDER BY scheduled_for ASC, created_at ASC').all() as any[];
-    return rows.map((r) => this.nightJobRow(r));
-  }
-
-  getNightJob(id: string): NightJob | null {
-    const row = this.stmt('SELECT * FROM night_jobs WHERE id = ?').get(id) as any;
-    return row ? this.nightJobRow(row) : null;
-  }
-
-  /** 按任务查仍在进行中的夜航项（已终结的 completed/failed/cancelled 不算）。 */
-  getActiveNightJobByTaskId(taskId: string): NightJob | null {
-    const row = this.stmt(
-        "SELECT * FROM night_jobs WHERE task_id = ? AND status IN ('running', 'awaiting_plan', 'awaiting_acceptance') ORDER BY created_at DESC LIMIT 1"
-      )
-      .get(taskId) as any;
-    return row ? this.nightJobRow(row) : null;
-  }
-
-  insertNightJob(job: NightJob): void {
-    this.stmt(
-        `INSERT INTO night_jobs (id, title, prompt, workspace_id, agent_id, scheduled_for, status, task_id, auto_approve_plan, ask_fallback, error, created_at, started_at, finished_at)
-         VALUES (@id, @title, @prompt, @workspaceId, @agentId, @scheduledFor, @status, @taskId, @autoApprovePlan, @askFallback, @error, @createdAt, @startedAt, @finishedAt)`
-      )
-      .run({
-        id: job.id,
-        title: job.title,
-        prompt: job.prompt,
-        workspaceId: job.workspaceId ?? null,
-        agentId: job.agentId ?? null,
-        scheduledFor: job.scheduledFor,
-        status: job.status,
-        taskId: job.taskId ?? null,
-        autoApprovePlan: job.autoApprovePlan ? 1 : 0,
-        askFallback: job.askFallback ?? 'inherit',
-        error: job.error ?? '',
-        createdAt: job.createdAt,
-        startedAt: job.startedAt ?? null,
-        finishedAt: job.finishedAt ?? null,
-      });
-  }
-
-  updateNightJob(
-    id: string,
-    patch: Partial<Pick<NightJob, 'status' | 'taskId' | 'scheduledFor' | 'error' | 'startedAt' | 'finishedAt' | 'autoApprovePlan' | 'askFallback' | 'title' | 'prompt'>>
-  ): NightJob | null {
-    const cur = this.getNightJob(id);
-    if (!cur) return null;
-    const next = { ...cur, ...patch };
-    this.stmt(
-        `UPDATE night_jobs SET status=@status, task_id=@taskId, scheduled_for=@scheduledFor, error=@error,
-           started_at=@startedAt, finished_at=@finishedAt, auto_approve_plan=@autoApprovePlan, ask_fallback=@askFallback, title=@title, prompt=@prompt WHERE id=@id`
-      )
-      .run({
-        id,
-        status: next.status,
-        taskId: next.taskId ?? null,
-        scheduledFor: next.scheduledFor,
-        error: next.error ?? '',
-        startedAt: next.startedAt ?? null,
-        finishedAt: next.finishedAt ?? null,
-        autoApprovePlan: next.autoApprovePlan ? 1 : 0,
-        askFallback: next.askFallback ?? 'inherit',
-        title: next.title,
-        prompt: next.prompt,
-      });
-    return this.getNightJob(id);
-  }
-
-  deleteNightJob(id: string): void {
-    this.stmt('DELETE FROM night_jobs WHERE id = ?').run(id);
   }
 
   // ------------------------------------------------------------------ 2.4 可分享验收单

@@ -73,7 +73,7 @@ export function seedBuiltinAgents(store: WebStore): void {
  * 一次性升级（2.9 彻底删除旧内置角色）：
  * - 旧版预置的 8 个内置角色（产品/架构/前端/后端/测试/安全/文档/运维）以及任何非总控的内置 Agent 全部删除；
  * - 从所有看板的成员池、阶段默认人选、总控里摘除这些旧内置角色（用户自建 Agent 保留）；
- * - 会话、计划步骤、任务运行、用量归因、记忆、定时/夜航计划里的引用改指总控助手或清空，不留悬空引用；
+ * - 会话、计划步骤、任务运行、用量归因、记忆、定时计划里的引用改指总控助手或清空，不留悬空引用；
  * - 计划历史快照里的 agentId 一并改写，回滚旧版本仍可执行。
  */
 export function purgeLegacyBuiltinAgents(store: WebStore): void {

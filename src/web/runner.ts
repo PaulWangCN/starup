@@ -63,9 +63,7 @@ import {
   ToolAssessment,
   WorkMode,
   assessToolCall,
-  loadNightGuardPolicy,
   loadPolicy,
-  resolveUnattendedAsk,
 } from './policy';
 import { ensureDefaultBoard } from './boards';
 import { RunGuard, RUN_GUARD_SETTING_KEY, resolveRunGuardConfig } from './runGuard';
@@ -3491,18 +3489,6 @@ export class WebRunner {
     const granted = !!approvalGrant;
     let effect = assessment.effect;
     if (effect === 'ask' && granted) effect = 'auto';
-    // 2.6 夜航/无人值守守卫：仅当 root task 仍挂在活跃夜航项上时接管基础策略为 ask 的动作；
-    // 白天人工续跑、或夜航已终结（completed/failed/cancelled）后回到原有的人工审批。
-    const activeNightJob = rootTaskRow ? this.store.getActiveNightJobByTaskId(rootTaskRow.id) : null;
-    const guardDecision = assessment.hardDeny
-      ? ({ apply: false } as const)
-      : resolveUnattendedAsk({
-          effect: assessment.effect,
-          granted,
-          unattended: !!activeNightJob,
-          jobFallback: activeNightJob?.askFallback ?? 'inherit',
-          guard: loadNightGuardPolicy(this.store),
-        });
     const stageKind = rootTaskRow?.boardId
       ? this.store.getBoardRow(rootTaskRow.boardId)?.stages.find((s) => s.id === rootTaskRow.taskStatus)?.kind
       : undefined;
@@ -3527,7 +3513,7 @@ export class WebRunner {
       });
     };
     if (approvalGrant && assessment.effect === 'ask') {
-      // 审计：由持久授权自动允许的调用（ask → auto），与策略/夜航放行区分开。
+      // 审计：由持久授权自动允许的调用（ask → auto），与策略放行区分开。
       this.recordTaskEvent(row.id, {
         type: 'tool_call',
         phase: toolPhase(),
@@ -3558,42 +3544,6 @@ export class WebRunner {
       const msg = `该操作被自动化策略禁止：${assessment.title}。如确需执行，请让用户在「设置 → 自主权限」中调整策略。`;
       recordDenied(`策略禁止：${assessment.title}`, assessment.effectText || msg);
       return { success: false, error: msg };
-    }
-    if (guardDecision.apply && guardDecision.effect === 'deny') {
-      // 无人值守且守卫为 deny：不创建 pending 审批、不挂起，直接把拒绝结果交还给模型。
-      const sourceText = guardDecision.source === 'job' ? '该夜航任务' : '夜航权限守卫';
-      const msg = `夜航守卫已拒绝：无人值守时不会自动放行需要用户批准的操作「${assessment.title}」（${sourceText}当前设为拒绝）。不要重试或绕过这项操作；继续完成不依赖它的部分，并在最终结果或报告里写明这项操作需要用户白天手动处理。`;
-      recordDenied(`夜航守卫拒绝：${assessment.title}`, msg, {
-        byNightGuard: true,
-        guardEffect: 'deny',
-        guardSource: guardDecision.source,
-      }, '夜航守卫');
-      return { success: false, error: msg };
-    }
-    if (guardDecision.apply && guardDecision.effect === 'auto') {
-      // 无人值守且守卫为 allow：先落一条审计事件，再按自动允许继续执行。
-      effect = 'auto';
-      const sourceText = guardDecision.source === 'job' ? '该夜航任务' : '全局夜航守卫';
-      const audit = `无人值守期间按${sourceText}的放行设置自动允许：${assessment.title}`;
-      this.recordTaskEvent(row.id, {
-        type: 'tool_call',
-        phase: toolPhase(),
-        actorKind: 'system',
-        actorName: '夜航守卫',
-        title: `夜航守卫放行：${assessment.title}`,
-        detail: assessment.detail ? `${audit}\n${assessment.detail}` : audit,
-        status: 'done',
-        runId: run?.runId ?? null,
-        payload: {
-          tool: name,
-          actionKey: assessment.actionKey,
-          category: assessment.category,
-          byNightGuard: true,
-          guardEffect: 'allow',
-          guardSource: guardDecision.source,
-          nightJobId: activeNightJob?.id ?? null,
-        },
-      });
     }
     // 2.5) 工作区 Hooks（pre_tool_use）：只有用户显式启用且清单指纹与信任记录一致时才会执行；
     // 位于审批之前——被 Hook 阻止的操作不必再弹审批；未启用/指纹变化时这里直接是空操作。
