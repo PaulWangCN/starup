@@ -482,9 +482,6 @@ export function ChatPanel({
                 还没有消息。描述你想完成的事情，Agent 会在当前目录中自主执行，敏感动作按自主权策略先问你。
                     </p>
                     <div className="conv-empty-meta">
-                      <Badge variant="neutral">
-                        {session.agentIcon || '🤖'} {session.agentName || '总控'}
-                      </Badge>
                       <Badge variant="neutral">{session.workspaceName || '工作区'}</Badge>
                       <Badge variant="neutral">{session.gitMode === 'worktree' ? '独立 worktree' : '直接模式'}</Badge>
                       <Badge variant="accent" icon={<ShieldCheck size={11} />}>
