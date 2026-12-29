@@ -1043,7 +1043,6 @@ export function buildReliabilityOverview(
 
   const tasks: ReliabilityTaskRow[] = [];
   const buckets = new Map<TraceFailureKind, number>();
-
   // 窗口内任务的所有派生事实按批读取（每类一条 IN 查询），替代逐任务 7 次查询的 N+1。
   const windowIds = windowRows.map((r) => r.id);
   const plansById = new Map(store.listTaskPlans().map((p) => [p.taskId, p]));

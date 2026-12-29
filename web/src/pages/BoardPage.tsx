@@ -34,22 +34,39 @@ import { fmtDuration, taskElapsedMs } from '../lib/taskStatusText';
 import { keepIfSame } from '../lib/snapshot';
 import { navigate } from '../router';
 
-/** 看板总览按「用户看得见的阶段」分列；已取消的任务收在底部折叠区。 */
-const OVERVIEW_PHASES: TaskPhase[] = ['developing', 'awaiting_acceptance', 'delivered'];
+/** 看板总览按「用户看得见的阶段」分列；等你处理的先单独成列，已取消的收在底部折叠区。 */
+const OVERVIEW_PHASES = ['attention', 'developing', 'awaiting_acceptance', 'delivered'] as const;
+type BoardLane = (typeof OVERVIEW_PHASES)[number] | 'cancelled';
 
-const PHASE_DOT: Record<string, string> = {
+const LANE_LABELS: Record<BoardLane, string> = {
+  attention: '待你处理',
+  developing: '执行中',
+  awaiting_acceptance: '待你验收',
+  delivered: '已交付',
+  cancelled: '已取消',
+};
+
+const PHASE_DOT: Record<BoardLane, string> = {
+  attention: '#e0a84f',
   developing: '#5b86a8',
   awaiting_acceptance: '#3fa890',
   delivered: '#5aa877',
   cancelled: '#8a8f9c',
 };
 
-const PHASE_HINT: Record<string, string> = {
+const PHASE_HINT: Record<BoardLane, string> = {
+  attention: '处理审批、回答或确认，任务才能继续',
   developing: '需求在对话中澄清，总控直接执行并派发子代理',
   awaiting_acceptance: '总控已完成，等你验收',
   delivered: '你已验收的交付',
   cancelled: '已取消，历史仍保留',
 };
+
+/** 任务实际所处列：进行中但需要你决定/回复的任务归入「待你处理」。 */
+function laneOf(t: TaskSummary): BoardLane {
+  const p = taskPhase(t);
+  return p === 'developing' && t.task?.attention ? 'attention' : p;
+}
 
 interface CardSignal {
   progressText: string;
@@ -274,12 +291,12 @@ const BoardCard = memo(function BoardCard({ task }: { task: TaskSummary }) {
 });
 
 const BoardColumn = memo(function BoardColumn({
-  phase,
+  lane,
   tasks,
   visibleCount,
   onShowMore,
 }: {
-  phase: TaskPhase;
+  lane: BoardLane;
   tasks: TaskSummary[];
   visibleCount: number;
   onShowMore: () => void;
@@ -287,13 +304,13 @@ const BoardColumn = memo(function BoardColumn({
   const shown = tasks.slice(0, visibleCount);
   const hidden = tasks.length - shown.length;
   return (
-    <section className={cx('ov-col', `is-${phase}`)} aria-label={TASK_PHASE_LABELS[phase]}>
+    <section className={cx('ov-col', `is-${lane}`)} aria-label={LANE_LABELS[lane]}>
       <header className="ov-col-head">
-        <span className="ov-col-dot" style={{ background: PHASE_DOT[phase] }} />
-        <h2>{TASK_PHASE_LABELS[phase]}</h2>
+        <span className="ov-col-dot" style={{ background: PHASE_DOT[lane] }} />
+        <h2>{LANE_LABELS[lane]}</h2>
         <span className="ov-col-count">{tasks.length}</span>
       </header>
-      <p className="ov-col-hint">{PHASE_HINT[phase]}</p>
+      <p className="ov-col-hint">{PHASE_HINT[lane]}</p>
       <div className="ov-col-body" role="list">
         {shown.map((t) => (
           <BoardCard key={t.id} task={t} />
@@ -380,7 +397,7 @@ export function BoardPage() {
     return boardTasks.filter((t) => {
       const phase = taskPhase(t);
       const sig = signalOf(t, phase);
-      return [t.title, t.workspaceName, t.agentName, TASK_PHASE_LABELS[phase], sig.progressText, sig.waitingLabel ?? '']
+      return [t.title, t.workspaceName, t.agentName, TASK_PHASE_LABELS[phase], LANE_LABELS[laneOf(t)], sig.progressText, sig.waitingLabel ?? '']
         .join(' ')
         .toLowerCase()
         .includes(q);
@@ -388,19 +405,19 @@ export function BoardPage() {
   }, [boardTasks, deferredQuery]);
 
   const grouped = useMemo(() => {
-    const map = new Map<TaskPhase, TaskSummary[]>();
+    const map = new Map<BoardLane, TaskSummary[]>();
     for (const p of OVERVIEW_PHASES) map.set(p, []);
     const cancelled: TaskSummary[] = [];
     for (const t of filteredTasks) {
-      const p = taskPhase(t);
+      const p = laneOf(t);
       if (p === 'cancelled') cancelled.push(t);
       else (map.get(p) ?? map.get('developing'))!.push(t);
     }
     return { map, cancelled };
   }, [filteredTasks]);
 
-  const showMore = useCallback((phase: TaskPhase) => {
-    setVisibleCounts((prev) => ({ ...prev, [phase]: (prev[phase] ?? COLUMN_PAGE_SIZE) + COLUMN_PAGE_SIZE * 2 }));
+  const showMore = useCallback((lane: BoardLane) => {
+    setVisibleCounts((prev) => ({ ...prev, [lane]: (prev[lane] ?? COLUMN_PAGE_SIZE) + COLUMN_PAGE_SIZE * 2 }));
   }, []);
   const searching = deferredQuery.trim().length > 0;
   const visibleCancelled = grouped.cancelled.slice(0, cancelledVisible);
@@ -489,13 +506,13 @@ export function BoardPage() {
       ) : (
         <>
           <div className="ov-board" role="list" aria-label="任务阶段总览">
-            {OVERVIEW_PHASES.map((phase) => (
+            {OVERVIEW_PHASES.map((lane) => (
               <BoardColumn
-                key={phase}
-                phase={phase}
-                tasks={grouped.map.get(phase) ?? EMPTY_TASKS}
-                visibleCount={visibleCounts[phase] ?? COLUMN_PAGE_SIZE}
-                onShowMore={() => showMore(phase)}
+                key={lane}
+                lane={lane}
+                tasks={grouped.map.get(lane) ?? EMPTY_TASKS}
+                visibleCount={visibleCounts[lane] ?? COLUMN_PAGE_SIZE}
+                onShowMore={() => showMore(lane)}
               />
             ))}
           </div>

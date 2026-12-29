@@ -365,7 +365,7 @@ export function createWebApp(
   // 任务页 2.5 秒的轮询节奏对齐：没有新事件时轮询直接命中，有写入/广播时立即失效。
   // 只缓存明确列入白名单的只读视图，不缓存 SSE、文件/进程诊断、技能目录等外部扫描。
   const READ_CACHE_TTL_MS = 5000;
-  const READ_CACHE_LIMIT = 48;
+  const READ_CACHE_LIMIT = 256;
   const READ_GZIP_MIN_BYTES = 32 * 1024;
   const READ_CACHE_PATHS = new Set([
     '/api/tasks',
@@ -376,14 +376,45 @@ export function createWebApp(
     '/api/agents',
     '/api/settings',
     '/api/providers',
+    '/api/usage',
+    '/api/cost-report',
+    '/api/memory',
+    '/api/memory/candidates',
+    '/api/memory/archive',
+    '/api/questions',
+    '/api/approvals',
+    '/api/approval-grants',
+    '/api/schedules',
+    '/api/schedules/runs',
+    '/api/receipts/settings',
+    '/api/evals/overview',
+    '/api/eval-schedules',
+    '/api/eval-alerts',
+    '/api/reliability/overview',
+    '/api/evolution/overview',
+    '/api/evolution/versions',
+    '/api/evolution/preferences',
+    '/api/self-iteration',
+    '/api/code-index',
     '/api/worktrees',
+    '/api/worktrees/sizes',
+    '/api/security/status',
+    '/api/security/audit',
+    '/api/web-search/config',
   ]);
   const READ_CACHE_PATTERNS = [
-    /^\/api\/tasks\/[^/]+\/workflow$/,
-    /^\/api\/tasks\/[^/]+\/events$/,
-    /^\/api\/sessions\/[^/]+$/,
     // 只读聚合视图：全部由数据库推导（或仅带短 TTL 的 git/文件探测），写版本 + 广播纪元失效，
     // 避免看板/可靠性/自我迭代/评测页轮询时反复全表读取与运行 git 子进程。
+    /^\/api\/tasks\/[^/]+\/workflow$/,
+    /^\/api\/tasks\/[^/]+\/events$/,
+    /^\/api\/tasks\/[^/]+\/acceptance-report$/,
+    /^\/api\/tasks\/[^/]+\/history$/,
+    /^\/api\/tasks\/[^/]+\/plan\/revisions$/,
+    /^\/api\/tasks\/[^/]+\/review-comments$/,
+    /^\/api\/tasks\/[^/]+\/receipt$/,
+    /^\/api\/sessions\/[^/]+$/,
+    /^\/api\/sessions\/[^/]+\/messages$/,
+    /^\/api\/sessions\/[^/]+\/context$/,
     /^\/api\/traces\/[^/]+$/,
     /^\/api\/reliability\/overview$/,
     /^\/api\/usage$/,
@@ -392,6 +423,13 @@ export function createWebApp(
     /^\/api\/evolution\/versions$/,
     /^\/api\/evolution\/preferences$/,
     /^\/api\/evals\/overview$/,
+    /^\/api\/evals\/runs\/[^/]+$/,
+    /^\/api\/schedules\/[^/]+$/,
+    /^\/api\/schedules\/[^/]+\/runs$/,
+    /^\/api\/code-index\/graph$/,
+    /^\/api\/mcp\/[^/]+\/logs$/,
+    /^\/api\/receipts\/[^/]+$/,
+    /^\/api\/worktrees\/[^/]+$/,
   ];
   const isCacheableRead = (reqPath: string): boolean =>
     READ_CACHE_PATHS.has(reqPath) || READ_CACHE_PATTERNS.some((re) => re.test(reqPath));
@@ -401,7 +439,7 @@ export function createWebApp(
   };
   // gzip 按需在 libuv 线程池异步压缩并回填到缓存项：大响应第一次被 gzip 客户端读取时不再阻塞主进程事件循环
   // （Electron 桌面端 UI 与 HTTP 服务共用主线程，同步 gzipSync 数百 KB 会在双任务轮询时造成可见卡顿）。
-  type ReadCacheEntry = { version: number; epoch: number; at: number; body: string; size: number; gzip: Buffer | null; etag: string };
+  type ReadCacheEntry = { version: number; epoch: number; at: number; body: string; size: number; gzip: Buffer | null; etag: string; cacheControl: string | null };
   const readCache = new Map<string, ReadCacheEntry>();
   const etagOf = (text: string): string => `"${createHash('sha1').update(text).digest('base64url')}"`;
   const etagMatches = (req: any, etag: string): boolean => {
@@ -428,6 +466,7 @@ export function createWebApp(
   };
   const sendReadBody = (req: any, res: any, entry: ReadCacheEntry): any => {
     res.setHeader('Vary', 'Accept-Encoding');
+    res.setHeader('Cache-Control', entry.cacheControl ?? 'no-cache');
     if (acceptsGzip(req) && entry.size >= READ_GZIP_MIN_BYTES) {
       if (entry.gzip) return sendGzipBody(res, entry.gzip);
       zlib.gzip(entry.body, { level: 4 }, (err, buf) => {
@@ -456,7 +495,7 @@ export function createWebApp(
     ) {
       res.setHeader('X-StarUp-Cache', 'hit');
       res.setHeader('ETag', hit.etag);
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', hit.cacheControl ?? 'no-cache');
       if (etagMatches(req, hit.etag)) return sendNotModified(res);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       return sendReadBody(req, res, hit);
@@ -471,6 +510,7 @@ export function createWebApp(
         return originalJson(body);
       }
       if (typeof text !== 'string') return originalJson(body);
+      const cacheControlHeader = res.getHeader('cache-control');
       const entry: ReadCacheEntry = {
         version: store.readVersion,
         epoch: readCacheEpoch,
@@ -479,6 +519,7 @@ export function createWebApp(
         size: Buffer.byteLength(text),
         gzip: null,
         etag: etagOf(text),
+        cacheControl: typeof cacheControlHeader === 'string' ? cacheControlHeader : null,
       };
       if (readCache.size >= READ_CACHE_LIMIT) {
         const oldest = readCache.keys().next().value;
@@ -488,7 +529,7 @@ export function createWebApp(
       readCache.set(key, entry);
       res.setHeader('X-StarUp-Cache', 'miss');
       res.setHeader('ETag', entry.etag);
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', entry.cacheControl ?? 'no-cache');
       // 版本变化后内容可能与客户端已有副本完全一致（例如别的实体广播触发失效）：此时仍回 304。
       if (etagMatches(req, entry.etag)) return sendNotModified(res);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');

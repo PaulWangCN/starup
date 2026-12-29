@@ -1144,8 +1144,27 @@ describe('子代理（worker）：派发、隔离工作树、汇报与合并', (
 
 // ------------------------------------------------------------------ 旧工作流能力已移除
 
-describe('旧工作流能力已移除：仅保留总控直驱入口', () => {
-  test('旧执行入口不存在；start 只驱动 coordinator，不写 plan step 会话', async () => {
+describe('旧工作流能力已移除：submit_plan / report_review / 固定步骤 / 自动返工 / 降级门禁', () => {
+  test('save_artifact 仍可用并校验类型与落库', async () => {
+    const { store, cwd } = setup('artifact-hook');
+    const taskId = 'task-artifact-hook';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, () => ({}));
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+    expect(orch).toBeTruthy();
+    // 被拒绝的提交不会创建/改动任务计划
+    expect(store.getTaskPlan(taskId)).toBeNull();
+    const saved = await h.saveArtifact!(hookCtx(taskId), { type: 'note', title: '验证记录', content: '测试全部通过' });
+    expect(saved.success).toBe(true);
+    expect(saved.result).toContain('产物「验证记录」已保存');
+    const badType = await h.saveArtifact!(hookCtx(taskId), { type: 'unknown', title: 'x', content: 'y' });
+    expect(badType.success).toBe(false);
+    expect(badType.error).toContain('type 必须是');
+    expect(store.listTaskArtifacts(taskId).map((a) => a.title)).toEqual(['验证记录']);
+  });
+
+  test('旧执行入口（规划/固定步骤/DAG/评审/返工/降级门禁）在编排器上已不存在；仅有总控直驱入口', async () => {
     const { store, cwd } = setup('legacy-methods');
     const taskId = 'task-legacy-methods';
     createTask(store, taskId, cwd);

@@ -18,9 +18,9 @@
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 16px 10px 12px;
+  padding: 18px 12px 14px;
   background: var(--bg-sidebar);
-  border-right: 0;
+  border-right: 1px solid var(--border-subtle);
   user-select: none;
   transition: background-color 220ms var(--ease), border-color 220ms var(--ease);
 }
@@ -28,9 +28,9 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   width: 100%;
-  padding: 4px 8px 16px;
+  padding: 4px 8px 18px;
   border-radius: var(--radius);
   color: var(--text);
   text-align: left;
@@ -38,21 +38,20 @@
 }
 
 .brand:hover {
-  background: transparent;
-  opacity: 0.78;
+  opacity: 0.82;
 }
 
 .brand-mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   flex-shrink: 0;
-  border-radius: 8px;
-  color: var(--ink-fg);
-  background: var(--ink);
-  box-shadow: none;
+  border-radius: 9px;
+  color: var(--accent-fg);
+  background: linear-gradient(145deg, var(--accent-hover), var(--accent-press));
+  box-shadow: 0 4px 14px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.22);
   font-family: Georgia, 'Times New Roman', 'Songti SC', serif;
   font-size: 17px;
   font-weight: 600;
@@ -80,7 +79,7 @@
   font-family: var(--font-mono);
   font-size: 9px;
   font-weight: 500;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.13em;
   color: var(--text-3);
   white-space: nowrap;
 }
@@ -88,24 +87,23 @@
 .app-nav {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding-top: 0;
 }
 
 .nav-section-label {
-  padding: 16px 10px 6px;
-  font-family: var(--font-sans);
-  font-size: 11px;
+  padding: 14px 10px 7px;
+  font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  color: var(--text-3);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-4);
 }
 
 .nav-section-label:first-child {
-  padding-top: 6px;
+  padding-top: 8px;
 }
 
 .nav-item {
@@ -113,9 +111,9 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 34px;
-  padding: 0 10px;
-  border-radius: 8px;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: var(--radius);
   color: var(--text-2);
   font-size: 13.5px;
   font-weight: 450;
@@ -136,7 +134,7 @@
 .nav-item.is-active {
   background: var(--sidebar-active);
   color: var(--text-strong);
-  font-weight: 550;
+  font-weight: 600;
 }
 
 .nav-icon {
@@ -150,8 +148,9 @@
   transition: color var(--t-fast) ease;
 }
 
-.nav-item:hover .nav-icon {
-  color: var(--text-2);
+.nav-item:hover .nav-icon,
+.nav-item.is-active .nav-icon {
+  color: var(--text-strong);
 }
 
 .nav-item.is-active .nav-icon {
@@ -166,28 +165,30 @@
   white-space: nowrap;
 }
 
-.nav-active-bar {
-  position: absolute;
-  left: -10px;
-  top: 50%;
-  width: 3px;
-  height: 18px;
-  margin-top: -9px;
-  border-radius: 0 3px 3px 0;
-  background: var(--accent);
-  animation: nav-bar-in 180ms var(--ease) both;
-  transform-origin: left center;
+.nav-badge {
+  min-width: 19px;
+  height: 19px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
 }
 
-@keyframes nav-bar-in {
-  from {
-    opacity: 0;
-    transform: scaleY(0.35);
-  }
-  to {
-    opacity: 1;
-    transform: scaleY(1);
-  }
+.nav-active-bar {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 2.5px;
+  height: 15px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transform: translateY(-50%);
 }
 
 .app-sidebar-foot {
@@ -206,18 +207,17 @@
   width: 100%;
   height: 34px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: var(--radius);
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-2);
   font-size: 12.5px;
   font-weight: 450;
-  transition: background var(--t-fast) ease, border-color var(--t-fast) ease, color var(--t-fast) ease;
+  transition: background var(--t-fast) ease, color var(--t-fast) ease;
 }
 
 .theme-toggle:hover {
   background: var(--bg-hover);
-  border-color: transparent;
   color: var(--text);
 }
 
@@ -237,7 +237,7 @@
   font-family: var(--font-mono);
   font-size: 9px;
   font-weight: 500;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.13em;
   color: var(--text-4);
 }
 
@@ -256,7 +256,6 @@
   height: 5px;
   border-radius: 50%;
   background: var(--success);
-  box-shadow: none;
   flex-shrink: 0;
 }
 
@@ -273,7 +272,9 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--bg);
+  background:
+    radial-gradient(900px 480px at 88% -12%, var(--accent-soft), transparent 62%),
+    var(--bg);
   transition: background-color 220ms var(--ease);
 }
 
@@ -298,7 +299,8 @@
   .nav-section-label,
   .theme-toggle-label,
   .theme-toggle-state,
-  .app-sidebar-meta {
+  .app-sidebar-meta,
+  .nav-badge {
     display: none;
   }
 
@@ -321,6 +323,7 @@
     align-items: stretch;
   }
 }
+
 .page-loading {
   display: flex;
   align-items: center;

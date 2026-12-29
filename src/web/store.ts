@@ -4199,6 +4199,14 @@ export class WebStore {
     return out;
   }
 
+  /** 某任务的用量记录 + 未归属任务但属于该任务的会话级用量，用于验收单汇总（避免全表扫描后内存过滤）。 */
+  listUsageByTaskOrSession(taskId: string): StoredUsage[] {
+    const rows = this.stmt(
+      "SELECT * FROM model_usage WHERE task_id = ? OR (session_id = ? AND (task_id IS NULL OR task_id = '')) ORDER BY created_at ASC, rowid ASC"
+    ).all(taskId, taskId) as any[];
+    return rows.map((r) => this.usageRow(r));
+  }
+
   /** 某会话的全部用量记录（按时间升序），用于会话级实时 token / 成本统计。 */
   listUsageBySession(sessionId: string, limit = 5000): StoredUsage[] {
     const rows = this.stmt('SELECT * FROM model_usage WHERE session_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?').all(sessionId, limit) as any[];
