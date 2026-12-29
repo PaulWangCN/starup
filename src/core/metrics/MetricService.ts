@@ -1,10 +1,9 @@
 /**
- * MetricService - 工具和 Skill 监控服务
+ * MetricService - 工具调用监控服务
  * 
  * 功能：
  * 1. 记录工具调用指标（成功/失败、耗时、错误类型）
- * 2. 记录 Skill 执行指标（步数、工具调用数、LLM调用数）
- * 3. 提供统计查询和报告生成功能
+ * 2. 提供统计查询和报告生成功能
  */
 
 import { starupDB } from '../persistence/Database';
@@ -175,49 +174,6 @@ export class MetricService {
       failed,
       byTool: stats,
       errors,
-    };
-  }
-
-  /**
-   * 获取 Skill 执行统计概览
-   */
-  getSkillStats(days: number = 7): {
-    total: number;
-    success: number;
-    failed: number;
-    bySkill: Array<{
-      skill_id: string;
-      total_executions: number;
-      success_count: number;
-      fail_count: number;
-      avg_steps: number;
-      avg_tool_calls: number;
-      avg_duration_ms: number;
-      completion_rate: number;
-    }>;
-    byRole: Array<{
-      subagent_role: string;
-      total_executions: number;
-      avg_steps: number;
-      avg_tool_calls: number;
-      avg_duration_ms: number;
-      success_rate: number;
-    }>;
-  } {
-    const since = Date.now() - days * 24 * 60 * 60 * 1000;
-    const bySkill = this.db.getSkillExecutionStats({ since });
-    const byRole = this.db.getSubagentRoleStats({ since });
-
-    const total = bySkill.reduce((sum, s) => sum + s.total_executions, 0);
-    const success = bySkill.reduce((sum, s) => sum + s.success_count, 0);
-    const failed = bySkill.reduce((sum, s) => sum + s.fail_count, 0);
-
-    return {
-      total,
-      success,
-      failed,
-      bySkill,
-      byRole,
     };
   }
 

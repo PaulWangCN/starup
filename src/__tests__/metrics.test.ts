@@ -90,39 +90,6 @@ describe('MetricService 监控', () => {
     });
   });
 
-  describe('Skill 执行监控', () => {
-    it('应该能够记录和查询 Skill 执行指标', async () => {
-      db.recordSkillExecutionMetrics({
-        skill_id: 'coding-task',
-        session_id: 'test-session',
-        subagent_role: 'coder',
-        steps_count: 5,
-        tool_calls_count: 10,
-        llm_calls_count: 6,
-        duration_ms: 30000,
-        success: true,
-        completed: true,
-        timestamp: Date.now(),
-      });
-
-      const stats = db.getSkillExecutionStats();
-      
-      expect(stats.length).toBeGreaterThanOrEqual(1);
-      const codingStat = stats.find(s => s.skill_id === 'coding-task');
-      if (codingStat) {
-        expect(codingStat.avg_steps).toBeGreaterThanOrEqual(5);
-        expect(codingStat.success_count).toBeGreaterThanOrEqual(1);
-      }
-    });
-
-    it('应该能按角色统计效率', async () => {
-      const roleStats = db.getSubagentRoleStats();
-      
-      // 即使没有数据，也应该返回空数组而不是报错
-      expect(Array.isArray(roleStats)).toBe(true);
-    });
-  });
-
   describe('监控数据清理', () => {
     it('应该能清理旧的监控数据', async () => {
       // 记录一条旧数据（30天前）

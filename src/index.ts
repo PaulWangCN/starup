@@ -17,7 +17,6 @@ import { SessionManager, sessionManager } from './core/session/SessionManager';
 import { MemoryManager, memoryManager } from './core/memory/MemoryManager';
 import { AutoDream, autoDream, AutoDreamPersistence, ConversationObserver } from './core/memory';
 import { ToolRegistry, toolRegistry } from './core/tools/ToolRegistry';
-import { skillRegistry } from './core/skills/SkillRegistry';
 import { LLMService } from './core/llm/LLMService';
 import { TaskScheduler, taskScheduler } from './core/scheduler/TaskScheduler';
 import { sessionSnapshotManager } from './core/session/SessionSnapshot';
@@ -51,7 +50,6 @@ export class StarUpCore {
   sessionManager: SessionManager;
   memoryManager: MemoryManager;
   toolRegistry: ToolRegistry;
-  skillRegistry: typeof skillRegistry;
   llmService: LLMService | null = null;
   scheduler: TaskScheduler;
   agentOrchestrator: DynamicAgentOrchestrator | null = null;
@@ -68,7 +66,6 @@ export class StarUpCore {
     this.sessionManager = sessionManager;
     this.memoryManager = memoryManager;
     this.toolRegistry = toolRegistry;
-    this.skillRegistry = skillRegistry;
     this.scheduler = taskScheduler;
 
     // 模型配置的唯一事实来源是 SQLite（Web 控制台「模型」页维护的默认配置与默认模型）；
@@ -159,10 +156,6 @@ export class StarUpCore {
       this.memoryManager.setLLMService(this.llmService);
       logger.info('StarUpCore', 'MemoryManager AI recall enabled');
     }
-    
-    // 加载 skills
-    logger.info('StarUpCore', 'Loading skills...');
-    await this.skillRegistry.initialize();
     
     // 初始化项目理解引擎（可通过环境变量禁用）
     if (this.llmService && process.env.DISABLE_PROJECT_ANALYSIS !== 'true') {
@@ -349,10 +342,8 @@ export class StarUpCore {
   /**
    * 获取系统状态
    */
-  getStatus(): { skills: number; tools: number } {
-    const { user, packages } = this.skillRegistry.list();
+  getStatus(): { tools: number } {
     return {
-      skills: user.length + packages.length,
       tools: this.toolRegistry.getAll().length,
     };
   }
@@ -376,7 +367,7 @@ export class StarUpCore {
 
     // system_cmd 快速检测（无需 LLM）
     const lower = message.trim().toLowerCase();
-    const systemCommands = ['/reset', '/help', '/status', '/skills', '/tools', '/tasks', '/clear', '/history'];
+    const systemCommands = ['/reset', '/help', '/status', '/tools', '/tasks', '/clear', '/history'];
     const isExactSystemCmd = systemCommands.some((cmd) => lower === cmd || lower.startsWith(cmd + ' '));
     if (isExactSystemCmd) {
       const reply = this.handleSystemCmd(message);
@@ -702,11 +693,11 @@ export class StarUpCore {
       return '会话已重置（请在 UI 中执行实际重置操作）。';
     }
     if (lower === '/help' || lower.includes('帮助')) {
-      return '可用命令: /reset 重置会话, /status 查看状态, /skills 查看 skills, /tools 查看工具。';
+      return '可用命令: /reset 重置会话, /status 查看状态, /tools 查看工具。';
     }
     if (lower === '/status' || lower.includes('状态')) {
       const status = this.getStatus();
-      return `系统状态: ${status.skills} 个 skills, ${status.tools} 个工具。`;
+      return `系统状态: ${status.tools} 个工具。`;
     }
     return '未知系统命令。';
   }
