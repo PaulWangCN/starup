@@ -798,7 +798,7 @@ export interface UtilityModel {
 }
 
 /**
- * 轻量辅助调用（上下文压缩、记忆提炼、提交信息起草）使用的模型。
+ * AI 辅助功能（会话标题生成、上下文压缩、记忆提炼、提交信息起草）使用的模型。
  * 优先取系统设置中指定的「辅助模型」，未指定或配置失效时退回全局默认模型。
  */
 export function resolveUtilityModel(store: WebStore): UtilityModel | null {
@@ -816,4 +816,26 @@ export function resolveUtilityModel(store: WebStore): UtilityModel | null {
   const record = store.getProviderRecord(def.defaultConfigId);
   if (!record || (record.requiresApiKey && !record.apiKey)) return null;
   return { record, configId: def.defaultConfigId, model: def.defaultModel, source: 'default' };
+}
+
+export interface SubagentModel {
+  record: ProviderRecord;
+  configId: string;
+  model: string;
+  source: 'subagent';
+}
+
+/**
+ * 子代理模型：系统设置中单独指定的「子代理模型」，用于 dispatch_worker 派发的 worker 会话
+ * 与 delegate_task 只读子代理。只有配置存在、模型仍在配置模型列表中且（需要 Key 时）已配置 Key 时生效；
+ * 未绑定或绑定失效时返回 null，由调用方回退继承任务/父会话模型。
+ */
+export function resolveSubagentModel(store: WebStore): SubagentModel | null {
+  const cfgId = store.getSetting('subagent_model_config_id');
+  const model = store.getSetting('subagent_model_id');
+  if (!cfgId || !model) return null;
+  const record = store.getProviderRecord(cfgId);
+  const modelStillExists = !!record && Array.isArray(record.models) && record.models.some((m: any) => m && m.id === model);
+  if (!record || !modelStillExists || (record.requiresApiKey && !record.apiKey)) return null;
+  return { record, configId: cfgId, model, source: 'subagent' };
 }

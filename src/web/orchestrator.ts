@@ -32,7 +32,7 @@ import { WorkflowHookContext, WorkflowHooks, WorkflowRunInfo, WorkflowTurnResult
 import type { ToolExecutionResult } from './tools';
 import { COORDINATOR_AGENT_ID } from './roles';
 import { coordinatorAgentView } from './agents';
-import { resolveEffectiveModel } from './providers';
+import { resolveEffectiveModel, resolveSubagentModel } from './providers';
 import { DeliveryManager, toDeliveryView, type MergeConflictInfo } from './delivery';
 import { withRepoLock } from './repoLock';
 import { cleanupStepWorkspace, cleanupWorktree, createStepWorkspace, provisionWorktree } from './workspaces';
@@ -1084,15 +1084,17 @@ export class WorkflowOrchestrator {
         payload: { workerId: id, name, role, sessionId: null, branch: workspace.branch, worktreePath: workspace.worktreePath, cwd: workspace.cwd },
       });
       try {
-        // 子代理继承任务会话的模型：优先任务行固化的模型覆盖，历史任务未固化时取任务此刻的有效模型。
-        const taskModel = resolveEffectiveModel(this.store, taskRow);
+        // 子代理模型：系统设置绑定且有效的「子代理模型」优先；
+        // 否则维持继承约定——用任务行固化的模型覆盖，历史任务未固化时取任务此刻的有效模型。
+        const subagentModel = resolveSubagentModel(this.store);
+        const taskModel = subagentModel ? null : resolveEffectiveModel(this.store, taskRow);
         const session = await this.runner.createWorkflowSession(taskRow, {
           agentId: COORDINATOR_AGENT_ID,
           title: `子代理 · ${name}`,
           description: role,
           planStepId: id,
-          modelConfigId: taskModel?.record.id ?? null,
-          modelId: taskModel?.model ?? null,
+          modelConfigId: subagentModel?.configId ?? taskModel?.record.id ?? null,
+          modelId: subagentModel?.model ?? taskModel?.model ?? null,
           cwd: workspace.cwd,
           branch: workspace.branch ?? taskRow.branch ?? null,
           gitMode: workspace.branch ? 'worktree' : 'direct',
