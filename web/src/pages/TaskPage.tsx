@@ -564,11 +564,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
       return;
     }
     if (draftDirtyRef.current) return;
-    const fallbackAgent =
-      wf?.agents.find((a) => a.id === steps[0]?.agentId)?.id ??
-      wf?.agents.find((a) => a.enabled)?.id ??
-      steps[0]?.agentId ??
-      'builtin-assistant';
     setDraft({
       summary: plan.summary || '',
       steps: steps.map((s) => ({
@@ -576,7 +571,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         title: s.title,
         description: s.description,
         instruction: s.instruction,
-        agentId: s.agentId || fallbackAgent,
+        agentId: s.agentId || 'builtin-assistant',
         modelConfigId: s.modelConfigId ?? null,
         modelId: s.modelId ?? null,
         acceptanceText: (s.acceptance ?? []).join('\n'),
@@ -847,7 +842,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const addStep = () => {
     setDraft((d) => {
       if (!d) return d;
-      const agentId = d.steps[d.steps.length - 1]?.agentId ?? wf?.agents.find((a) => a.enabled)?.id ?? 'builtin-assistant';
+      const agentId = 'builtin-assistant';
       return {
         ...d,
         steps: [
@@ -876,7 +871,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   };
 
   const agents = wf?.agents ?? [];
-  const agentName = (id: string | null | undefined) => agents.find((a) => a.id === id)?.name ?? id ?? '—';
+  const agentName = (id: string | null | undefined) => resolveStepAgent(id, agents).name;
   const phases = wf?.phases ?? [];
   // 当前阶段 + 历史阶段合并（当前阶段优先）：历史步骤不在当前 steps 里时也能打开步骤详情。
   const allSteps = useMemo(() => {
@@ -1336,18 +1331,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 </div>
                 <div className="task-draft-grid">
                   <label className="task-field">
-                    <span>负责 Agent</span>
-                    <select className="task-input" value={s.agentId} onChange={(e) => updateDraftStep(i, { agentId: e.target.value })}>
-                      {!agents.some((a) => a.id === s.agentId) && <option value={s.agentId}>{s.agentId}</option>}
-                      {agents.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.name}
-                          {a.enabled === false ? '（未启用）' : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="task-field">
                     <span>验收标准（每行一条）</span>
                     <textarea
                       className="task-textarea"
@@ -1586,7 +1569,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             </div>
             <div className="task-meta">
               <span>
-                <Sparkles size={12} /> 主控 {session?.agentName ?? agentName(wf?.runs.find((r) => r.kind === 'plan')?.agentId) ?? '—'}
+                <Sparkles size={12} /> 主控 {session?.agentName || agentName(wf?.runs.find((r) => r.kind === 'plan')?.agentId)}
               </span>
               <span title={session?.workspacePath}>
                 <GitBranch size={12} /> {session?.branch ?? session?.workspaceName ?? '—'}
@@ -1712,7 +1695,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               <button type="button" className="task-rel-node is-current" onClick={() => setTab('overview')}>
                 <span>{session?.title ?? '当前任务'}</span>
                 <small>
-                  {TASK_PHASE_LABELS[phase]} · 主控 {session?.agentName ?? '—'}
+                  {TASK_PHASE_LABELS[phase]} · 主控 {session?.agentName || '总控'}
                 </small>
               </button>
             </div>
@@ -2337,7 +2320,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   }
                   return (
                     <div key={m.id} className={cx('task-msg', m.role === 'user' ? 'is-user' : 'is-agent')}>
-                      <div className="task-msg-role">{m.role === 'user' ? '你' : session?.agentName ?? '主控'}</div>
+                      <div className="task-msg-role">{m.role === 'user' ? '你' : session?.agentName || '总控'}</div>
                       <div className="task-msg-body">
                         {m.content ? <div className="task-msg-text">{m.content}</div> : null}
                         {m.toolCalls && m.toolCalls.length > 0 && (
@@ -2357,7 +2340,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 })}
                 {session?.running && (
                   <div className="task-msg is-agent is-pending">
-                    <div className="task-msg-role">{session.agentName || '主控'}</div>
+                    <div className="task-msg-role">{session.agentName || '总控'}</div>
                     <div className="task-msg-body">
                       <span className="task-typing">
                         <Loader2 size={13} className="spin" /> 正在处理…
@@ -2405,7 +2388,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 </div>
                 <div>
                   <dt>主控 Agent</dt>
-                  <dd>{session?.agentName ?? '—'}</dd>
+                  <dd>{session?.agentName || '总控'}</dd>
                 </div>
                 <div>
                   <dt>工作区</dt>

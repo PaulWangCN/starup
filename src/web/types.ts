@@ -419,10 +419,10 @@ export interface Agent {
   enabled: boolean;
   skillIds: string[];
   mcpServerIds: string[];
-  /** 系统内置 Agent（仅总控助手：可编辑/停用/重置，不可删除）。 */
+  /** 系统内置 Agent（仅总控助手：内置只读，不能编辑/停用/删除/重置；人设以 roles.ts 为准）。 */
   builtin: boolean;
   roleKey: string | null;
-  /** 来源：builtin=系统内置总控；user=用户创建；dynamic=主控在任务或对话中按需生成。 */
+  /** 来源：builtin=系统内置只读总控；user=历史遗留的用户自建 Agent（已不可再创建/编辑，保留库中行）；dynamic=主控在任务或对话中按需生成。 */
   origin?: AgentOrigin;
   /** 动态 Agent 的归属：任务 id，或 `session:<会话 id>`（对话里临时委派的只读子代理）。 */
   sourceTaskId?: string | null;

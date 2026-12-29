@@ -327,10 +327,10 @@ describe('5.0 定时任务 — 创建/编辑/启停校验', () => {
     expect(s.enabled).toBe(true);
     expect(s.autoPaused).toBe(false);
     expect(s.target).toBe('task');
-    expect(s.agentId).toBeNull();
+    expect(s.agentId).toBe('builtin-assistant');
     expect(s.workspaceId).toBeNull();
     expect(s.workspaceName).toBe('默认工作区');
-    expect(s.agentName).toBeNull();
+    expect(s.agentName).toBe('总控助手');
     expect(s.isolation).toBe(false);
     // 无人值守默认不自动批准计划（失败关闭），必须显式开启
     expect(s.autoApprovePlan).toBe(false);
@@ -345,7 +345,7 @@ describe('5.0 定时任务 — 创建/编辑/启停校验', () => {
     expect(svc.meta().timezone.length).toBeGreaterThan(0);
   });
 
-  test('创建校验：prompt、name、触发字段、目标、Agent、工作区、隔离', async () => {
+  test('创建校验：prompt、name、触发字段、目标、工作区、隔离（固定总控）', async () => {
     await expect(svc.createSchedule({ prompt: '', triggerType: 'interval', intervalMinutes: 5 } as any)).rejects.toThrow(/任务内容/);
     await expect(svc.createSchedule({ prompt: 'x'.repeat(20001), triggerType: 'interval', intervalMinutes: 5 })).rejects.toThrow(/过长/);
     await expect(svc.createSchedule({ prompt: 'x'.repeat(121), name: 'x'.repeat(121), triggerType: 'interval', intervalMinutes: 5 })).rejects.toThrow(/名称过长/);
@@ -358,14 +358,14 @@ describe('5.0 定时任务 — 创建/编辑/启停校验', () => {
     await expect(svc.createSchedule({ prompt: 'x', triggerType: 'once', runAt: 'not-a-date' as any })).rejects.toThrow(/不是合法时间/);
     await expect(svc.createSchedule({ prompt: 'x', triggerType: 'interval', intervalMinutes: 5, target: 'nope' as any })).rejects.toThrow(/运行目标/);
     await expect(svc.createSchedule({ prompt: 'x', triggerType: 'interval', intervalMinutes: 5, workspaceId: 'missing' })).rejects.toThrow(/工作区不存在/);
-    await expect(svc.createSchedule({ prompt: 'x', triggerType: 'interval', intervalMinutes: 5, agentId: 'missing' })).rejects.toThrow(/Agent 不存在/);
     await expect(svc.createSchedule({ prompt: 'x', triggerType: 'interval', intervalMinutes: 5, isolation: true })).rejects.toThrow(/不能开启隔离工作树/);
     await expect(svc.createSchedule({ prompt: 'x', triggerType: 'interval', intervalMinutes: 5, autoApprovePlan: 'yes' as any })).rejects.toThrow(/autoApprovePlan 必须是布尔值/);
 
-    const agent = store.listAgentRows().find((a) => a.enabled && a.id === 'builtin-assistant') ?? store.listAgentRows().find((a) => a.enabled)!;
-    const disabled = { ...agent, enabled: false };
-    store.updateAgent(disabled);
-    await expect(svc.createSchedule({ prompt: 'x', triggerType: 'interval', intervalMinutes: 5, agentId: agent.id })).rejects.toThrow(/已停用/);
+    // Agent 管理已删除：定时任务固定使用内置总控，请求传入的历史/未知 agentId 被忽略而不是报错
+    const legacyAgent = await svc.createSchedule({ prompt: '旧 agentId 回退总控', triggerType: 'interval', intervalMinutes: 5, agentId: 'missing' });
+    expect(legacyAgent.agentId).toBe('builtin-assistant');
+    expect(legacyAgent.agentName).toBe('总控助手');
+    svc.removeSchedule(legacyAgent.id);
 
     // 失败请求不应留下任何任务
     expect(svc.listSchedules()).toHaveLength(0);
@@ -539,7 +539,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
     expect(runner.taskCalls[0]).toMatchObject({
       description: '发布前检查',
       workspaceId: undefined,
-      agentId: undefined,
+      agentId: 'builtin-assistant',
       isolation: false,
       autoFlow: true,
     });
@@ -596,7 +596,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
     expect(runner.taskCalls).toHaveLength(1);
   });
 
-  test('chat 目标：新建对话并发送 prompt；未指定 Agent 时自动选启用的内置助手', async () => {
+  test('chat 目标：新建对话并发送 prompt；固定由内置总控执行', async () => {
     const s = await svc.createSchedule({ prompt: '总结今天的收件箱', triggerType: 'interval', intervalMinutes: 60, target: 'chat' });
     const due = s.nextRunAt!;
     const runs = await svc.tick(due);
@@ -606,7 +606,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
     expect(run.summary).toBe('已发起对话');
     expect(runner.chatCalls).toHaveLength(1);
     expect(runner.chatCalls[0]).toMatchObject({ title: expect.stringContaining(s.name), workspaceId: undefined, isolation: false });
-    expect(runner.chatCalls[0].agentId).toBeTruthy();
+    expect(runner.chatCalls[0].agentId).toBe('builtin-assistant');
     expect(runner.taskCalls).toHaveLength(0);
     expect(runner.sent).toEqual([{ id: 'chat-1', content: '总结今天的收件箱' }]);
     expect(runner.deleted).toEqual([]);
@@ -723,7 +723,9 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
     const resumedBefore = svc.getSchedule(s.id);
     const run = await svc.runNow(s.id);
     expect(run).toMatchObject({ trigger: 'manual', status: 'started', target: 'task', taskId: 'task-1' });
-    expect(run.scheduledFor).toBe(run.startedAt);
+    // scheduledFor 为手动触发的时刻；execute 内会再取一次 startedAt，两次 Date.now() 可能差 1ms
+    expect(run.scheduledFor).toBeLessThanOrEqual(run.startedAt);
+    expect(run.startedAt - run.scheduledFor).toBeLessThan(1000);
     let cur = svc.getSchedule(s.id);
     expect(cur.nextRunAt).toBe(resumedBefore.nextRunAt);
     expect(cur.enabled).toBe(true);
@@ -978,7 +980,9 @@ describe('5.0 定时任务 — HTTP API 读写', () => {
     });
     expect(res.status).toBe(201);
     expect(res.data.schedule).toMatchObject({ target: 'chat', isolation: false, autoApprovePlan: false, enabled: true, autoPaused: false });
-    expect(res.data.schedule.agentId).toBeNull();
+    // Agent 管理已删除：定时对话固定由内置总控承担
+    expect(res.data.schedule.agentId).toBe('builtin-assistant');
+    expect(res.data.schedule.agentName).toBe('总控助手');
     expect((await api('DELETE', `/schedules/${res.data.schedule.id}`)).status).toBe(200);
   });
 });

@@ -427,7 +427,7 @@ export function AssistantPanel({ settings, onSettings }: { settings: SettingsInf
                 任务 {t.total} 个 · 进行中 {t.active} · 待验收 {t.awaitingAcceptance} · 已交付 {t.delivered} · 已取消 {t.cancelled}
               </span>
               <span>
-                平均模型运行 {e.avgRunsPerTask === null ? '—' : e.avgRunsPerTask.toFixed(1)} 次/任务 · 计划被人工修改 {a.tasksWithPlanEdits} 次 · 高级配置使用率 {pct(a.advancedConfigUsageRate)}（自定义看板 {a.boardsCustom}/{a.boardsTotal}，自定义 Agent {a.agentsCustom}/{a.agentsTotal}）
+                平均模型运行 {e.avgRunsPerTask === null ? '—' : e.avgRunsPerTask.toFixed(1)} 次/任务 · 计划被人工修改 {a.tasksWithPlanEdits} 次 · 高级配置使用率 {pct(a.advancedConfigUsageRate)}（自定义看板 {a.boardsCustom}/{a.boardsTotal}）
               </span>
             </div>
 

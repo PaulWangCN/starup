@@ -7,7 +7,8 @@ import type { SessionRow, TaskPlan } from '../types';
 import { DeliveryManager, toDeliveryView, type DeliveryEvent } from '../delivery';
 import { createStepWorkspace } from '../workspaces';
 
-jest.setTimeout(120000);
+// 交付用例在临时仓库里真实跑 git（commit / merge / push 冲突与并发），全量并行跑时单例可能超过 30s。
+jest.setTimeout(120_000);
 
 const NOW = 1_800_000_000_000;
 const ORIGINAL_ENV: Record<string, string | undefined> = {};

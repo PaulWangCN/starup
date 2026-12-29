@@ -1,6 +1,6 @@
 /**
  * 只读子代理委派（delegate_task）测试：真实 WebRunner + WorkflowOrchestrator + SQLite + 本地 OpenAI 兼容 SSE Mock。
- * 覆盖：策略/白名单、工作流 step/review 暴露范围、子会话隔离与模型选择、子会话模型用量归因、超时与错误降级。
+ * 覆盖：策略/白名单、工作流 step/review 暴露范围、子会话隔离与动态专家物化、子会话模型用量归因、超时与错误降级。
  */
 import * as fs from 'fs';
 import * as http from 'http';
@@ -44,13 +44,13 @@ let server: http.Server;
 let mockServer: http.Server;
 let base = '';
 let providerId = '';
-let subAgentId = '';
 
-type Scenario = 'delegate' | 'timeout' | 'chat-delegate' | 'task-reuse';
+type Scenario = 'delegate' | 'timeout' | 'chat-delegate' | 'legacy-agent' | 'task-reuse';
 let scenario: Scenario = 'delegate';
 const calls: any[] = [];
 const delegateResults: string[] = [];
 const childForbiddenRejections: string[] = [];
+const DELEGATION_EXPERT_PROMPT = '你是只读调研子代理：只读阅读 README.md 并给出带证据的结论，不修改任何文件，不执行命令，结论需注明依据行号。';
 const CHAT_EXPERT_PROMPT = '你是代码考古专家：只读核对仓库文档与实现，用证据回答，不修改任何文件，不执行命令。';
 const TASK_EXPERT_PROMPT = '你是任务代码考古专家：只读核对仓库文档与实现，用证据回答，不修改任何文件，不执行命令。';
 const TASK_EXPERT_PROMPT_B = '你是任务文档核对专家：只读核对 README.md 与仓库约定，按证据列出结论，不修改任何文件。';
@@ -183,20 +183,24 @@ function decide(payload: any): { body: string } | null {
     }
     if (lastRole === 'tool') {
       delegateResults.push(lastContent);
-      if (scenario === 'timeout' && lastContent.includes('子代理 Agent 不存在')) {
-        // 第一次委派：错误 Agent → 清晰错误文本；第二次：无 agentId 继承当前模型，子运行挂起触发超时
+      if (scenario === 'timeout' && lastContent.includes('systemPrompt 过短')) {
+        // 第一次委派：参数非法 → 明确错误文本且不建子会话；第二次：无 agentId 继承当前模型，子运行挂起触发超时
         return { body: toolResponse('delegate_task', { label: '慢速只读调研', task: '只读读取 README.md 并总结' }) };
       }
       return { body: textResponse('主流程完成：已收到委派结果。') };
+    }
+    if (scenario === 'legacy-agent') {
+      // Agent 管理已删除：显式传入的历史/未知 agentId 统一下线回退总控（不再报「Agent 不存在」）
+      return { body: toolResponse('delegate_task', { label: '旧 Agent 回退', task: '只读读取 README.md', agentId: 'agent-does-not-exist' }) };
     }
     return {
       body: toolResponse(
         'delegate_task',
         scenario === 'delegate'
-          ? { label: '调研 README', task: '只读阅读 README.md 并给出带证据的结论', agentId: subAgentId }
+          ? { label: '调研 README', task: '只读阅读 README.md 并给出带证据的结论', systemPrompt: DELEGATION_EXPERT_PROMPT }
           : scenario === 'chat-delegate'
             ? { label: '代码考古专家', systemPrompt: CHAT_EXPERT_PROMPT, task: '只读阅读 README.md 并给出带证据的结论' }
-          : { label: '错误 Agent', task: '只读读取 README.md', agentId: 'agent-does-not-exist' }
+          : { label: '错误参数', task: '只读读取 README.md', systemPrompt: '太短' }
       ),
     };
   }
@@ -289,10 +293,7 @@ beforeAll(async () => {
     provider: 'deepseek',
     baseUrl: `http://127.0.0.1:${mockPort}/v1`,
     apiKey: 'sk-mock-delegation-test',
-    models: [
-      { id: 'mock-chat', name: 'Mock Chat' },
-      { id: 'mock-sub', name: 'Mock Sub' },
-    ],
+    models: [{ id: 'mock-chat', name: 'Mock Chat' }],
     defaultModel: 'mock-chat',
   });
   // 本文件用例通过「停在 plan_review → 手动批准」驱动委派流程：显式切到先审计划模式，保持原有语义。
@@ -303,15 +304,11 @@ beforeAll(async () => {
   const activated = await api('POST', `/providers/${providerId}/activate`, { model: 'mock-chat' });
   expect(activated.status).toBe(200);
 
-  // 绑定独立模型 mock-sub 的只读调研 Agent
-  const subAgent = await api('POST', '/agents', {
-    name: '只读调研子代理',
-    description: '只读检索与代码定位',
-    modelConfigId: providerId,
-    modelId: 'mock-sub',
-  });
-  expect(subAgent.status).toBe(201);
-  subAgentId = subAgent.data.agent.id;
+  // Agent 管理已删除：长期 Agent 写接口返回 404，只读子代理由主控用 delegate_task.systemPrompt 现场定义动态专家
+  expect((await api('POST', '/agents', { name: '只读调研子代理' })).status).toBe(404);
+  const agents = await api('GET', '/agents');
+  expect(agents.status).toBe(200);
+  expect(agents.data.agents.map((a: any) => a.id)).toEqual(['builtin-assistant']);
 });
 
 afterAll(async () => {
@@ -399,7 +396,7 @@ test('策略与工具定义：delegate_task 在 step/review/chat 自动放行，
   }
 });
 
-test('delegate_task：只读子代理独立运行、模型选择、白名单工具、用量归因与事件可观测', async () => {
+test('delegate_task：只读子代理独立运行、动态专家物化、白名单工具、用量归因与事件可观测', async () => {
   scenario = 'delegate';
   calls.length = 0;
   delegateResults.length = 0;
@@ -411,8 +408,9 @@ test('delegate_task：只读子代理独立运行、模型选择、白名单工�
   const got = delegateResults[0];
   expect(got).toContain('只读子代理结论（仅供参考，主 Agent 需自行核实）');
   expect(got).toContain('DELEGATION_README_OK');
-  expect(got).toContain('只读调研子代理');
-  expect(got).toContain('mock-sub');
+  // 动态专家：由 delegate_task.systemPrompt 现场定义，名称取 label；模型继承父步骤（全局默认）
+  expect(got).toContain('子代理: 调研 README');
+  expect(got).toContain('模型: mock-chat');
 
   // 子代理“幻觉”调用写入工具被策略层硬拒绝；文件没有落盘
   expect(childForbiddenRejections.length).toBe(2);
@@ -427,7 +425,7 @@ test('delegate_task：只读子代理独立运行、模型选择、白名单工�
   const childCalls = calls.filter(isChildPayload);
   expect(childCalls.length).toBeGreaterThanOrEqual(3);
   for (const p of childCalls) {
-    expect(p.model).toBe('mock-sub');
+    expect(p.model).toBe('mock-chat');
     const names = toolNames(p);
     // 只读子代理拿到 canonical 工具定义；list_dir 仅保留为过渡兼容名不再暴露给模型
     expect(names).toEqual(expect.arrayContaining(['read', 'glob', 'grep', 'memory_search']));
@@ -456,8 +454,17 @@ test('delegate_task：只读子代理独立运行、模型选择、白名单工�
   expect(child.title).toBe('[只读子代理] 调研 README');
   expect(child.parentTaskId).toBe(taskId);
   expect(child.planStepId).toBeTruthy();
-  expect(child.agentId).toBe(subAgentId);
-  expect(child.agentName).toBe('只读调研子代理');
+  // 动态专家：按 delegate_task.systemPrompt 物化为任务级动态专家（origin='dynamic'、归属本任务），
+  // 默认 Agent 列表不暴露它，includeDynamic=1 才可见；总控仍是唯一常驻成员。
+  expect(child.agentId).toMatch(/^dyn-task-[0-9a-f]{12}$/);
+  const dynExperts = store.listAgentRows().filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId);
+  expect(dynExperts.map((a) => a.id)).toEqual([child.agentId]);
+  expect(dynExperts[0].systemPrompt).toBe(DELEGATION_EXPERT_PROMPT);
+  expect(child.agentName).toBe('调研 README');
+  expect((await api('GET', '/agents')).data.agents.map((a: any) => a.id)).toEqual(['builtin-assistant']);
+  expect(
+    (await api('GET', '/agents?includeDynamic=1')).data.agents.some((a: any) => a.id === child.agentId && a.origin === 'dynamic')
+  ).toBe(true);
   expect(child.cwd).toBe(wsDir);
   const steps = store.listPlanSteps(taskId);
   expect(steps.length).toBe(1);
@@ -486,7 +493,7 @@ test('delegate_task：只读子代理独立运行、模型选择、白名单工�
   for (const u of delegated) {
     expect(u.sessionId).toBe(child.id);
     expect(u.taskId).toBe(taskId);
-    expect(u.model).toBe('mock-sub');
+    expect(u.model).toBe('mock-chat');
     expect(u.totalTokens).toBeGreaterThan(0);
   }
   expect(usage.some((u) => u.source !== 'delegation' && u.sessionId === child.id)).toBe(false);
@@ -504,9 +511,9 @@ test('delegate_task：只读子代理独立运行、模型选择、白名单工�
   expect(pl.label).toBe('调研 README');
   expect(pl.parentSessionId).toBe(parentStep.id);
   expect(pl.childSessionId).toBe(child.id);
-  expect(pl.childAgentId).toBe(subAgentId);
-  expect(pl.childAgentName).toBe('只读调研子代理');
-  expect(pl.childModel).toBe('mock-sub');
+  expect(pl.childAgentId).toBe(child.agentId);
+  expect(pl.childAgentName).toBe('调研 README');
+  expect(pl.childModel).toBe('mock-chat');
   expect(pl.turns).toBe(3);
   expect(typeof pl.durationMs).toBe('number');
   expect(pl.durationMs).toBeGreaterThanOrEqual(0);
@@ -514,7 +521,7 @@ test('delegate_task：只读子代理独立运行、模型选择、白名单工�
   expect(ev.endedAt).toBeGreaterThanOrEqual(ev.startedAt);
 });
 
-test('delegate_task：错误 Agent 与子代理超时均降级为错误文本，主流程不崩溃且不残留 run；未指定 agentId 时继承当前模型', async () => {
+test('delegate_task：参数非法与子代理超时均降级为错误文本，主流程不崩溃且不残留 run；未指定 agentId 时继承当前模型', async () => {
   const prevTimeout = DELEGATION_LIMITS.timeoutMs;
   // 子代理超时不能设得太短：并行负载下 350ms 可能还来不及发出首个模型请求，
   // 会导致“超时子会话已收到请求”的断言偶发失败。这里给足启动时间，超时仍由不响应的 mock 触发。
@@ -527,19 +534,20 @@ test('delegate_task：错误 Agent 与子代理超时均降级为错误文本，
 
     // 两次委派都失败，但主流程继续并最终完成
     expect(delegateResults.length).toBe(2);
-    expect(delegateResults[0]).toContain('指定的子代理 Agent 不存在');
-    expect(delegateResults[0]).toContain('agent-does-not-exist');
+    expect(delegateResults[0]).toContain('参数 systemPrompt 过短');
+    expect(delegateResults[0]).not.toContain('只读子代理结论');
     expect(delegateResults[1]).toContain('只读子代理「慢速只读调研」执行超时');
     const done = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
     expect(done.plan.status).toBe('completed');
     expect(done.currentStage.kind).toBe('done');
 
-    // 不存在的 Agent 不会建出子会话
+    // 参数非法的委派不会建出子会话
     const children = store.listChildSessions(taskId).filter((s) => s.title.startsWith('[只读子代理]'));
     expect(children.length).toBe(1);
     expect(children[0].title).toBe('[只读子代理] 慢速只读调研');
-    // 未指定 agentId：继承父步骤/会话模型，而不是子 Agent 的绑定模型
+    // 未指定 agentId：继承父步骤/会话模型（总控身份 + 全局默认模型），而不是子 Agent 的绑定模型
     expect(children[0].agentId).toBe('builtin-assistant');
+    expect(children[0].agentName).toBe('总控助手');
     const childCalls = calls.filter(isChildPayload);
     expect(childCalls.length).toBeGreaterThanOrEqual(1);
     for (const p of childCalls) {
@@ -560,6 +568,37 @@ test('delegate_task：错误 Agent 与子代理超时均降级为错误文本，
     expect(delegateResults[1]).not.toContain('只读子代理结论（仅供参考');
   } finally {
     DELEGATION_LIMITS.timeoutMs = prevTimeout;
+  }
+});
+
+test('delegate_task：显式旧 agentId 统一下线回退总控（不再报 Agent 不存在），不物化动态专家', async () => {
+  scenario = 'legacy-agent';
+  calls.length = 0;
+  delegateResults.length = 0;
+  try {
+    const { taskId } = await createAutoTask('委派测试-旧 Agent 回退总控');
+    expect(delegateResults.length).toBe(1);
+    const got = delegateResults[0];
+    expect(got).toContain('只读子代理结论（仅供参考，主 Agent 需自行核实）');
+    expect(got).toContain('DELEGATION_README_OK');
+    expect(got).toContain('子代理: 总控助手');
+    expect(got).toContain('模型: mock-chat');
+    expect(got).not.toContain('不存在');
+
+    const children = store.listChildSessions(taskId).filter((s) => s.title.startsWith('[只读子代理]'));
+    expect(children.length).toBe(1);
+    expect(children[0].agentId).toBe('builtin-assistant');
+    expect(children[0].agentName).toBe('总控助手');
+    // 旧 agentId 不会被物化成动态专家
+    expect(store.listAgentRows().filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId)).toEqual([]);
+    // 仍写入时间线事件（可观测）与用量归因
+    const events = store.listTaskEvents(taskId).filter((e) => e.type === 'tool_call' && (e.payload as any)?.tool === 'delegate_task');
+    expect(events.length).toBe(1);
+    expect((events[0].payload as any).childAgentId).toBe('builtin-assistant');
+    expect((events[0].payload as any).childAgentName).toBe('总控助手');
+    expect(store.listUsageByTask(taskId).some((u) => u.source === 'delegation' && u.model === 'mock-chat')).toBe(true);
+  } finally {
+    scenario = 'delegate';
   }
 });
 

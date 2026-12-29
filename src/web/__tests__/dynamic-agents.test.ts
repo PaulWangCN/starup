@@ -11,7 +11,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { WebStore } from '../store';
 import { ensureSeeded } from '../seed';
-import { listAgents, listAgentTemplates } from '../agents';
+import { getAgent, isRuntimeDynamicAgent, listAgents, listAgentTemplates, resolveRuntimeAgent } from '../agents';
 import { BUILTIN_ROLE_TEMPLATES } from '../roles';
 import {
   MAX_TASK_SUBAGENTS,
@@ -322,6 +322,13 @@ test('旧版升级：旧内置角色彻底删除，会话/步骤/运行/用量/�
   expect(store.listAgentRows().map((a) => a.id).sort()).toEqual(['agent-user-custom', 'builtin-assistant']);
   // 用户自建 Agent 不受影响
   expect(store.getAgentRow(userCreated.id)?.enabled).toBe(true);
+  // Agent 管理已删除：历史长期 Agent 行保留在库中但只读目录不暴露；旧 agentId 在运行时与展示统一回退总控
+  expect(listAgents(store).map((a) => a.id)).toEqual(['builtin-assistant']);
+  expect(getAgent(store, userCreated.id).id).toBe('builtin-assistant');
+  expect(resolveRuntimeAgent(store, userCreated.id).id).toBe('builtin-assistant');
+  expect(resolveRuntimeAgent(store, 'builtin-qa-engineer').id).toBe('builtin-assistant');
+  expect(resolveRuntimeAgent(store, null).id).toBe('builtin-assistant');
+  expect(isRuntimeDynamicAgent(store, userCreated.id)).toBe(false);
   // 会话与计划改指总控，历史页签不丢名称、回滚旧计划仍可执行
   const session = store.getSessionRow('legacy-session-1')!;
   expect(session.agentId).toBe('builtin-assistant');
@@ -450,6 +457,10 @@ test('任务级动态专家：确定性 id、幂等物化、仅在任务内可�
   // 常规列表不展示动态专家；includeDynamic 才展示
   expect(listAgents(store).some((a) => a.id === dbId)).toBe(false);
   expect(listAgents(store, { includeDynamic: true }).some((a) => a.id === dbId)).toBe(true);
+  // 运行时解析：仍有效的动态专家保留原身份；历史长期 Agent（升级用例留下的 agent-user-custom）回退总控
+  expect(resolveRuntimeAgent(store, dbId).id).toBe(dbId);
+  expect(isRuntimeDynamicAgent(store, dbId)).toBe(true);
+  expect(resolveRuntimeAgent(store, 'agent-user-custom').id).toBe('builtin-assistant');
   // 任务可用性：本任务的动态专家与看板成员可用，其它任务的动态专家不可用
   const board = store.getBoardRow('board-default')!;
   expect(isAgentAvailableForTask(store, board, taskId, dbId)).toBe(true);

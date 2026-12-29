@@ -319,7 +319,7 @@ afterAll(async () => {
   }
 });
 
-test('看板只读总览、约定式内置 Agent（仅总控）与 Agent 模板生效', async () => {
+test('看板只读总览、只读内置总控 Agent 与长期 Agent 写接口下线', async () => {
   const boardRes = await api('GET', '/boards');
   expect(boardRes.status).toBe(200);
   const boards = boardRes.data.boards;
@@ -341,10 +341,13 @@ test('看板只读总览、约定式内置 Agent（仅总控）与 Agent 模板�
   expect(list[0].origin).toBe('builtin');
   expect(list[0].builtin).toBe(true);
 
-  const tpl = await api('GET', '/agent-templates');
-  expect(tpl.status).toBe(200);
-  expect(tpl.data.templates.map((t: any) => t.key)).toEqual(['assistant']);
-  expect(JSON.stringify(tpl.data)).not.toContain('apiKey');
+  // Agent 管理已删除：长期 Agent 写接口与只读模板路由全部下线（404），总控不可改名/停用/删除/重置
+  expect((await api('POST', '/agents', { name: '测试助手' })).status).toBe(404);
+  expect((await api('PUT', '/agents/builtin-assistant', { name: '总控改名' })).status).toBe(404);
+  expect((await api('PATCH', '/agents/builtin-assistant', { enabled: false })).status).toBe(404);
+  expect((await api('DELETE', '/agents/builtin-assistant')).status).toBe(404);
+  expect((await api('POST', '/agents/builtin-assistant/reset')).status).toBe(404);
+  expect((await api('GET', '/agent-templates')).status).toBe(404);
 
   // 看板配置已收口为只读总览：不允许从 HTTP 侧新建、改名或删除。
   expect((await api('POST', '/boards', { name: '测试看板' })).status).toBe(404);

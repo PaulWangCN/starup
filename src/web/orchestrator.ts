@@ -15,7 +15,6 @@ import { WebStore } from './store';
 import {
   MAX_TASK_SUBAGENTS,
   getTaskReviewerDynamicAgent,
-  isAgentAvailableForTask,
   isTaskDynamicAgent,
   isTaskReviewerDynamicAgent,
   listDynamicAgentsForSource,
@@ -59,6 +58,8 @@ import {
   WorkflowTurnResult,
 } from './runner';
 import { buildPlanPhases } from './planPhases';
+import { COORDINATOR_AGENT_ID } from './roles';
+import { coordinatorAgentView, resolveRuntimeAgent } from './agents';
 import { DeliveryManager, toDeliveryView } from './delivery';
 import { withRepoLock } from './repoLock';
 import { cleanupStepWorkspace, createStepWorkspace, pruneWorktrees } from './workspaces';
@@ -318,14 +319,15 @@ export class WorkflowOrchestrator {
     const workflowSummary = summarizeWorkflowFromPhase({ plan, steps, phase });
     // 当前是否有步骤/主会话正因供应商限流自动等待：读账本里未收口的等待行。
     const openLimitWait = running ? this.store.getOpenRateLimitWaitsForTask(taskId)[0] : undefined;
-    // 工作流视图的 Agent 目录 = 看板长期成员 + 本任务按需生成的动态专家（前端据此显示步骤负责人姓名/颜色）。
-    const boardAgents = (board?.agentIds ?? [])
-      .map((id) => this.store.getAgentRow(id))
-      .filter((a): a is Agent => !!a);
+    // 工作流视图的 Agent 目录 = 内置只读总控 + 本任务按需生成的动态专家（前端据此显示步骤负责人姓名/颜色）。
+    // 看板里的历史旧 Agent 不再暴露；旧 agentId 在展示上统一回退总控。
     const dynamicAgents = this.store
       .listAgentRows()
-      .filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId && !boardAgents.some((b) => b.id === a.id));
-    const agents = [...boardAgents, ...dynamicAgents];
+      .filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId);
+    const dynamicIds = new Set(dynamicAgents.map((a) => a.id));
+    const agents = [coordinatorAgentView(this.store), ...dynamicAgents];
+    const displayStep = (s: PlanStep): PlanStep => (dynamicIds.has(s.agentId) ? s : { ...s, agentId: COORDINATOR_AGENT_ID });
+    const displayRun = (r: TaskRun): TaskRun => (dynamicIds.has(r.agentId) ? r : { ...r, agentId: COORDINATOR_AGENT_ID });
     const runs = this.store.listTaskRuns(taskId);
     // 步骤级用量：步骤会话与其只读子代理会话都挂同一个 planStepId，按会话归属汇总每步费用。
     const sessionStep = new Map<string, string>();
@@ -356,9 +358,13 @@ export class WorkflowOrchestrator {
       currentStage,
       stageIndex,
       plan,
-      steps,
-      runs,
-      phases: buildPlanPhases(this.store, taskId),
+      steps: steps.map(displayStep),
+      runs: runs.map(displayRun),
+      phases: buildPlanPhases(this.store, taskId).map((p) => ({
+        ...p,
+        steps: p.steps.map(displayStep),
+        runs: p.runs.map(displayRun),
+      })),
       artifacts: this.store.listTaskArtifacts(taskId),
       delivery: toDeliveryView(this.store.getTaskDelivery(taskId)),
       checkpoints: this.store.listTaskCheckpoints(taskId),
@@ -1021,12 +1027,14 @@ export class WorkflowOrchestrator {
         if (!title) throw new BadRequestError(`第 ${i + 1} 步缺少标题`);
         const description = cleanText(raw.description, 1000);
         const instruction = cleanText(raw.instruction, 4000) || description || title;
-        const agentId = cleanText(raw.agentId, 80) || coordinator?.id || '';
-        if (!agentId || !isAgentAvailableForTask(this.store, board, taskId, agentId)) {
-          throw new BadRequestError(`第 ${i + 1} 步的 Agent 不在看板「${board.name}」的可用列表中，也不是本任务动态生成的专家`);
-        }
-        const agent = this.store.getAgentRow(agentId);
-        if (!agent || !agent.enabled) throw new BadRequestError(`第 ${i + 1} 步的 Agent 不存在或已停用`);
+        const rawAgentId = cleanText(raw.agentId, 80);
+        // 只允许本任务动态专家；总控与历史旧 agentId 在手动改计划时也统一回退总控。
+        const requested = rawAgentId ? this.store.getAgentRow(rawAgentId) : null;
+        const agentId = rawAgentId && isTaskDynamicAgent(requested, taskId) && requested?.enabled
+          ? rawAgentId
+          : coordinator?.id ?? COORDINATOR_AGENT_ID;
+        const agent = resolveRuntimeAgent(this.store, agentId);
+        if (!agent.enabled) throw new BadRequestError(`第 ${i + 1} 步的 Agent 不可用`);
         const accRaw = Array.isArray(raw.acceptance) ? raw.acceptance : [];
         const acceptance = accRaw
           .map((x: unknown) => (typeof x === 'string' ? x.trim() : ''))
@@ -1719,7 +1727,7 @@ export class WorkflowOrchestrator {
       const description = cleanText(s.description, 1000);
       if (!title) return this.rejectPlan(rt, ctx, `第 ${i + 1} 步缺少 title`);
       if (!instruction) return this.rejectPlan(rt, ctx, `第 ${i + 1} 步缺少 instruction`);
-      // 约定优先：agentKey 引用内联专家（"main" 表示总控自己）；否则可用 agentId 指定长期 Agent；都不写则默认总控执行。
+      // 约定优先：agentKey 引用内联专家（"main" 表示总控自己）；agentId 只接受本任务动态专家，其余一律回退总控。
       const rawKey = cleanText(s.agentKey, 60).toLowerCase();
       const rawAgentId = cleanText(s.agentId, 80);
       let agentId: string;
@@ -1732,23 +1740,10 @@ export class WorkflowOrchestrator {
           return this.rejectPlan(rt, ctx, `第 ${i + 1} 步的 agentKey「${rawKey}」未在 subagents 中定义；由总控自己执行请写 "main"`);
         }
       } else if (rawAgentId) {
-        agentId = rawAgentId;
+        // 只有本任务动态专家与总控可执行；历史旧 agentId / 未知 id 统一回退总控。
+        agentId = dynamicIds.has(rawAgentId) || rawAgentId === coordinator.id ? rawAgentId : coordinator.id;
       } else {
         agentId = coordinator.id;
-      }
-      if (!dynamicIds.has(agentId)) {
-        const allowedInBoard = board.agentIds.includes(agentId) || agentId === coordinator.id;
-        if (!allowedInBoard) {
-          return this.rejectPlan(
-            rt,
-            ctx,
-            `第 ${i + 1} 步的 Agent「${agentId}」不在看板「${board.name}」的可用 Agent 列表中；请改用 "main"、subagents 里定义的 key，或看板/用户自建的 Agent ID`
-          );
-        }
-        const agent = this.store.getAgentRow(agentId);
-        if (!agent || !agent.enabled) {
-          return this.rejectPlan(rt, ctx, `第 ${i + 1} 步的 Agent「${agentId}」不存在或已停用`);
-        }
       }
       const rawDeps = Array.isArray(s.dependsOn) ? s.dependsOn : [];
       const dependsIdx: number[] = [];
@@ -1917,7 +1912,7 @@ export class WorkflowOrchestrator {
       `**计划摘要**：${summary}`,
       '',
       ...parsed.map((p, i) => {
-        const agent = this.store.getAgentRow(p.agentId);
+        const agent = resolveRuntimeAgent(this.store, p.agentId);
         const deps = p.dependsIdx.length ? p.dependsIdx.map((d) => `步骤 ${d + 1}`).join('、') : '无';
         return `${i + 1}. **${p.title}**（负责：${agent?.name ?? p.agentId}；依赖：${deps}）\n   - 执行说明：${p.instruction}`;
       }),
@@ -1940,7 +1935,7 @@ export class WorkflowOrchestrator {
         type: 'plan_submitted',
         phase: 'plan',
         actorKind: 'agent',
-        actorName: this.store.getAgentRow(ctx.agentId)?.name ?? '总控助手',
+        actorName: resolveRuntimeAgent(this.store, ctx.agentId).name,
         title: `已生成执行计划（${parsed.length} 步，v${basePlan.version}）`,
         detail: summary,
         status: 'done',
@@ -1964,7 +1959,7 @@ export class WorkflowOrchestrator {
       type: 'plan_submitted',
       phase: 'plan',
       actorKind: 'agent',
-      actorName: this.store.getAgentRow(ctx.agentId)?.name ?? '总控助手',
+      actorName: resolveRuntimeAgent(this.store, ctx.agentId).name,
       title: `已生成执行计划（${parsed.length} 步，v${basePlan.version}），等待你确认`,
       detail: summary,
       status: 'waiting',
@@ -2083,18 +2078,11 @@ export class WorkflowOrchestrator {
         return 'paused';
       }
       if (rt.paused || rt.cancelled) return 'paused';
-      const agent = this.store.getAgentRow(step.agentId);
-      const agentIssue = !agent
-        ? `步骤指定的 Agent「${step.agentId}」不存在`
-        : !agent.enabled
-        ? `步骤指定的 Agent「${agent.name}」已停用`
-        : !isAgentAvailableForTask(this.store, board, taskId, agent.id)
-        ? `步骤指定的 Agent「${agent.name}」不在看板「${board.name}」中，也不是本任务动态生成的专家`
-        : '';
-      if (agentIssue) {
-        this.store.updatePlanStep(stepId, { status: 'failed', error: agentIssue, finishedAt: now() });
-        return 'failed';
-      }
+      // 运行时回退：本任务仍有效的动态专家保留原身份；历史旧 agentId / 总控统一回退内置总控。
+      const requestedStepAgent = this.store.getAgentRow(step.agentId);
+      const agent = isTaskDynamicAgent(requestedStepAgent, taskId) && requestedStepAgent?.enabled
+        ? requestedStepAgent
+        : coordinatorAgentView(this.store);
       // 可恢复执行：每次尝试前先保存一份检查点（失败自动跳过非 Git 工作区）。并行步骤由波次统一处理。
       if (!opts.skipBeforeCheckpoint) {
         await this.autoCheckpoint(row, 'before_step', stepId, `步骤 ${step.seq} 执行前`, this.maxCompletedSeq(taskId));
@@ -2115,7 +2103,7 @@ export class WorkflowOrchestrator {
         actorKind: 'system',
         actorName: '编排器',
         title: `开始步骤 ${runningStep.seq}：${runningStep.title}（第 ${runningStep.attempts} 次尝试）`,
-        detail: `负责 Agent：${this.store.getAgentRow(runningStep.agentId)?.name ?? runningStep.agentId}${
+        detail: `负责 Agent：${agent.name}${
           opts.isolation ? `\n隔离工作树：${opts.isolation.dir}（分支 ${opts.isolation.branch}）` : ''
         }`,
         status: 'running',
@@ -2127,7 +2115,7 @@ export class WorkflowOrchestrator {
       let session: SessionRow;
       try {
         session = await this.runner.createWorkflowSession(row, {
-          agentId: runningStep.agentId,
+          agentId: agent.id,
           title: `步骤 ${runningStep.seq} · ${runningStep.title}`,
           description: runningStep.description,
           planStepId: runningStep.id,
@@ -2148,7 +2136,7 @@ export class WorkflowOrchestrator {
         taskId,
         stepId,
         stageId: row.taskStatus ?? stage.id,
-        agentId: runningStep.agentId,
+        agentId: agent.id,
         kind: 'step',
         status: 'running',
         sessionId: session.id,
@@ -2278,7 +2266,7 @@ export class WorkflowOrchestrator {
           type: 'step_finished',
           phase: 'execute',
           actorKind: 'agent',
-          actorName: this.store.getAgentRow(runningStep.agentId)?.name ?? 'Agent',
+          actorName: agent.name,
           title: `步骤 ${runningStep.seq} 完成：${runningStep.title}`,
           detail: snippet(text, 1200),
           status: 'done',
@@ -2301,7 +2289,7 @@ export class WorkflowOrchestrator {
           type: 'step_finished',
           phase: 'execute',
           actorKind: 'agent',
-          actorName: this.store.getAgentRow(runningStep.agentId)?.name ?? 'Agent',
+          actorName: agent.name,
           title: `步骤 ${runningStep.seq} 被停止：${runningStep.title}`,
           detail: '运行被停止，已完成的修改保留在工作区',
           status: 'stopped',
@@ -2318,7 +2306,7 @@ export class WorkflowOrchestrator {
           type: 'step_finished',
           phase: 'execute',
           actorKind: 'agent',
-          actorName: this.store.getAgentRow(runningStep.agentId)?.name ?? 'Agent',
+          actorName: agent.name,
           title: `步骤 ${runningStep.seq} 失败：${runningStep.title}`,
           detail: errMsg,
           status: 'failed',
@@ -2984,16 +2972,9 @@ export class WorkflowOrchestrator {
   /**
    * 约定优先：看板未显式指定总控时使用系统总控助手；指定了但不可用则返回 null（由调用方暂停并提示）。
    */
-  private resolveBoardCoordinator(board: Board | null | undefined): Agent | null {
-    if (!board) return null;
-    const candidates: string[] = board.coordinatorAgentId
-      ? [board.coordinatorAgentId]
-      : ['builtin-assistant', ...board.agentIds];
-    for (const id of candidates) {
-      const a = this.store.getAgentRow(id);
-      if (a && a.enabled) return a;
-    }
-    return null;
+  private resolveBoardCoordinator(_board: Board | null | undefined): Agent | null {
+    // 总控助手是系统内置只读成员：无论看板里历史 coordinatorAgentId 指向谁，都固定使用总控。
+    return coordinatorAgentView(this.store);
   }
 
   /**
@@ -3002,7 +2983,8 @@ export class WorkflowOrchestrator {
   private resolveReviewerForTask(board: Board, taskId: string, stage: BoardStage): Agent | null {
     if (stage.agentId) {
       const explicit = this.store.getAgentRow(stage.agentId);
-      if (explicit && explicit.enabled && (board.agentIds.includes(explicit.id) || isTaskDynamicAgent(explicit, taskId))) {
+      // 只有本任务内联 reviewer（动态专家）可作为阶段显式验收者；历史旧 agentId 回退总控/内联 reviewer。
+      if (explicit && explicit.enabled && isTaskDynamicAgent(explicit, taskId)) {
         return explicit;
       }
     }
@@ -3863,10 +3845,10 @@ export class WorkflowOrchestrator {
   }
 
   private buildPlanPrompt(row: SessionRow, board: Board, stage: BoardStage, coordinator: Agent): string {
-    const agents = board.agentIds
-      .map((id) => this.store.getAgentRow(id))
-      .filter((a): a is Agent => !!a)
-      .map((a) => `- ${a.id}｜${a.name}${a.enabled ? '' : '（已停用，不可分配）'}：${snippet(a.description || '暂无描述', 240)}`);
+    const coordinatorAgent = resolveRuntimeAgent(this.store, coordinator.id);
+    const agents = [
+      `- ${coordinatorAgent.id}｜${coordinatorAgent.name}（内置只读总控；步骤写 agentKey:"main" 或省略即由它执行）：${snippet(coordinatorAgent.description || '暂无描述', 240)}`,
+    ];
     const existingDynamic = listDynamicAgentsForSource(this.store, row.id)
       .filter((a) => a.enabled)
       .map((a) => {
@@ -3900,7 +3882,7 @@ export class WorkflowOrchestrator {
       `任务工作目录：${row.cwd}`,
       history.length ? `任务对话记录（最近 ${history.length} 条）：\n${history.join('\n---\n')}` : '任务对话记录：（暂无）',
       reworkNote,
-      `长期可用的 Agent（可选；不是必须分工，也不是团队成员候选池）：\n${agents.join('\n') || '- （无）'}`,
+      `默认可用的常驻成员（只有内置总控，不能编辑/删除；其余执行者请在 subagents / reviewer 中内联定义）：\n${agents.join('\n') || '- （无）'}`,
       existingDynamic.length
         ? `本任务已有动态专家（优先复用，不要重复新建；步骤可直接用 agentId 引用下列 ID，或在 subagents 中只写 key/name 或省略 systemPrompt 按名称复用；已有 reviewer 也可省略 reviewer 复用）：\n${existingDynamic.join('\n')}`
         : '本任务已有动态专家：（暂无；如需分工请在 subagents / reviewer 中内联定义）',
@@ -3912,7 +3894,7 @@ export class WorkflowOrchestrator {
         '3. subagents 结构：{key, name, description, systemPrompt}。key 用小写英文短标识（如 "frontend"、"backend"、"tests"）；systemPrompt 要针对本任务写清职责、要改的文件范围、约束、验收标准与输出要求，不要写泛泛的“你是前端工程师”；步骤用 agentKey 引用它。任务内专家优先复用：本任务已有同名/同提示词专家时，可在 subagents 中只写 key/name（省略 systemPrompt）按名称复用，或步骤直接写 agentId 引用“本任务已有动态专家”中的 ID；只有定义不同才新建，不要重复定义相同专家（key 冲突且定义不同时会用确定性后缀新建，不覆盖旧专家）。',
         '4. 评审独立：复杂任务必须提供一个只读评审/验证专家（由它负责最终验收，且不能承担实现步骤）；本任务已有 reviewer 时可直接复用（reviewer 可省略，或只写 name/省略 systemPrompt 复用已有 reviewer），否则用 reviewer: {name, description, systemPrompt} 定义；开发步骤与验证步骤分开：可选的步骤级验证/评审步骤（标题/描述含"验证/评审/检查"）可交给 reviewer 或 main，只读检查、不改业务源码。',
         '5. 依赖与并行：用 dependsOn（"step-1" 或 1）声明依赖，允许并行、禁止环；互不依赖的步骤会被并行执行（各自独立 git worktree，不共享未提交改动），存在依赖的步骤按顺序执行。能并行的步骤不要互相依赖。',
-        '6. 只有用户自建或看板里已有的长期 Agent 确实适合该步骤时，才在步骤里写 agentId；否则不要引用它。',
+        '6. 步骤只能交给总控（agentKey:"main" 或省略）或本次任务内联定义的动态专家 / reviewer；不要引用其他 agentId，历史旧 ID 会回退总控。',
         `7. 规划要求：先用只读工具了解仓库现状，不要凭空假设文件存在；生成 1~${board.maxSteps} 个可单独验收的步骤，写明目标、执行说明与验收标准；最后由 submit_plan 一次性提交，提交成功后本轮结束，不要继续输出。`,
         '8. 硬性要求：每个步骤必须真正落地并在最终回复中只如实总结实际完成情况；未完成/只做了只读调研的实现步骤不得声称完成，编排器会做确定性自检并把未完成的步骤打回返工。',
         '9. 精简与合法 JSON（submit_plan 参数过长会被输出长度上限截断成非法 JSON）：调用 submit_plan 时必须一次性输出严格合法的 JSON——字段名与字符串都用双引号、逗号完整、不要注释或尾逗号，字符串内的换行写成 \\n。为留足输出预算：summary ≤ 1500 字；steps ≤ 8；每一步 instruction ≤ 600 字、description ≤ 200 字；每个 subagent 与 reviewer 的 systemPrompt ≤ 600 字；acceptance 每步 ≤ 5 条、每条 ≤ 80 字。先想清楚再提交一次；若工具返回参数非法/被截断，立刻按提示精简计划后重发，不要原样重复提交或反复试探。',
@@ -3923,7 +3905,7 @@ export class WorkflowOrchestrator {
 
   private buildStepPrompt(row: SessionRow, board: Board, step: PlanStep, stage: BoardStage, cwdOverride?: string): string {
     const all = this.store.listPlanSteps(row.id);
-    const agent = this.store.getAgentRow(step.agentId);
+    const agent = resolveRuntimeAgent(this.store, step.agentId);
     const plan = this.store.getTaskPlan(row.id);
     const feedback = plan?.feedback?.trim() ? snippet(plan.feedback.trim(), 2500) : '';
     const previous = all
@@ -3966,7 +3948,7 @@ export class WorkflowOrchestrator {
     const criteriaText = formatReviewCriteriaForPrompt(criteria);
     const stepSummary = steps
       .map((s) => {
-        const a = this.store.getAgentRow(s.agentId);
+        const a = resolveRuntimeAgent(this.store, s.agentId);
         return `- 步骤 ${s.seq}「${s.title}」｜执行：${a?.name ?? s.agentId}｜状态：${s.status}${s.output ? `｜产出摘要：${snippet(s.output, 500)}` : ''}`;
       })
       .join('\n');

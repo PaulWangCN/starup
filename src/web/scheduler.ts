@@ -25,6 +25,8 @@ import {
 import { nextCronAfter, normalizeIntervalMinutes, validateCron } from './cron';
 import { ensureDefaultWorkspace } from './workspaces';
 import { getGitInfo } from './git';
+import { COORDINATOR_AGENT_ID } from './roles';
+import { coordinatorAgentView } from './agents';
 
 export interface ScheduleRunnerLike {
   createTask(body: any): Promise<{ task: { id: string; title?: string }; runId?: string | null }>;
@@ -185,8 +187,9 @@ export class ScheduleService {
         workspaceName = null;
       }
     }
-    const agentName = row.agentId ? this.store.getAgentRow(row.agentId)?.name ?? null : null;
-    return { ...row, workspaceName, agentName };
+    // 定时任务固定由内置只读总控执行：历史旧 agentId 的展示统一回退总控。
+    const coordinator = coordinatorAgentView(this.store);
+    return { ...row, agentId: COORDINATOR_AGENT_ID, workspaceName, agentName: coordinator.name };
   }
 
   listSchedules(): Schedule[] {
@@ -230,16 +233,6 @@ export class ScheduleService {
     }
   }
 
-  private validateAgent(agentId: unknown): string | null {
-    if (agentId === undefined || agentId === null || agentId === '') return null;
-    if (typeof agentId !== 'string') throw new BadRequestError('agentId 必须是字符串');
-    const id = agentId.trim();
-    if (!id) return null;
-    const agent = this.store.getAgentRow(id);
-    if (!agent) throw new BadRequestError('指定的 Agent 不存在');
-    if (!agent.enabled) throw new BadRequestError('该 Agent 已停用，不能用于定时任务；请先启用它或选择其他 Agent');
-    return id;
-  }
 
   /** 根据触发类型与字段计算下一次触发时间（严格晚于 now）。 */
   private async computeTrigger(
@@ -284,7 +277,8 @@ export class ScheduleService {
       throw new BadRequestError('workspaceId 必须是字符串');
     }
     const ws = this.resolveWorkspace(workspaceId);
-    const agentId = this.validateAgent(body.agentId);
+    // Agent 管理已删除：定时任务固定由内置总控执行，忽略请求传入的 agentId。
+    const agentId = COORDINATOR_AGENT_ID;
     // 无人值守失败关闭：定时任务默认不自动批准计划，必须由用户显式开启 autoApprovePlan。
     const autoApprovePlan = optionalBool(body.autoApprovePlan, 'autoApprovePlan') ?? false;
 
@@ -356,14 +350,8 @@ export class ScheduleService {
     const ws = this.resolveWorkspace(patch.workspaceId !== undefined ? patch.workspaceId : cur.workspaceId);
     if (patch.workspaceId !== undefined) patch.workspaceId = ws.id;
 
-    if (body.agentId !== undefined) {
-      if (body.agentId !== null && body.agentId !== '') {
-        if (typeof body.agentId !== 'string') throw new BadRequestError('agentId 必须是字符串');
-        patch.agentId = this.validateAgent(body.agentId);
-      } else {
-        patch.agentId = null;
-      }
-    }
+    // 定时任务固定使用内置总控，忽略请求传入的 agentId；历史旧绑定在展示与运行时回退总控。
+    patch.agentId = COORDINATOR_AGENT_ID;
 
     const autoApprove = optionalBool(body.autoApprovePlan, 'autoApprovePlan');
     if (autoApprove !== undefined) patch.autoApprovePlan = autoApprove;
@@ -615,10 +603,9 @@ export class ScheduleService {
     };
   }
 
-  private resolveChatAgentId(): string | null {
-    const agents = this.store.listAgentRows();
-    const preferred = agents.find((a) => a.id === 'builtin-assistant' && a.enabled) ?? agents.find((a) => a.enabled);
-    return preferred?.id ?? null;
+  private resolveChatAgentId(): string {
+    // 定时对话固定使用内置只读总控。
+    return COORDINATOR_AGENT_ID;
   }
 
   /**
@@ -640,7 +627,7 @@ export class ScheduleService {
           title,
           description: s.prompt,
           workspaceId: s.workspaceId || undefined,
-          agentId: s.agentId || undefined,
+          agentId: COORDINATOR_AGENT_ID,
           isolation: s.isolation,
           autoFlow: true,
         });
@@ -648,15 +635,10 @@ export class ScheduleService {
         if (!taskId) throw new Error('创建任务后未返回任务 ID');
         summary = `已创建任务「${result.task.title || title}」`;
       } else {
-        let agentId = s.agentId;
-        if (!agentId) {
-          agentId = this.resolveChatAgentId();
-          if (!agentId) throw new BadRequestError('没有已启用的 Agent，无法发起定时对话');
-        }
         const chat = await this.runner.createChatSession({
           title,
           workspaceId: s.workspaceId || undefined,
-          agentId,
+          agentId: COORDINATOR_AGENT_ID,
           isolation: false,
         });
         sessionId = chat?.id ?? null;

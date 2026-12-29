@@ -129,12 +129,15 @@ describe('控制台图片附件与语音 HTTP API', () => {
     base = `http://127.0.0.1:${(server.address() as any).port}/api`;
     const ws = await api('GET', '/workspaces');
     workspaceId = (ws.data.workspaces.find((w: any) => w.isDefault) || ws.data.workspaces[0]).id;
-    const agent = await api('POST', '/agents', { name: '多模态测试助手' });
-    agentId = agent.data.agent.id;
+    // Agent 管理已删除：长期 Agent 写接口返回 404；新会话固定由内置总控承担
+    expect((await api('POST', '/agents', { name: '多模态测试助手' })).status).toBe(404);
+    agentId = 'builtin-assistant';
     const a = await api('POST', '/sessions', { workspaceId, agentId, title: '图片会话 A', isolation: false });
     const b = await api('POST', '/sessions', { workspaceId, agentId, title: '图片会话 B', isolation: false });
     expect(a.status).toBe(201);
     expect(b.status).toBe(201);
+    expect(a.data.session.agentId).toBe('builtin-assistant');
+    expect(b.data.session.agentName).toBe('总控助手');
     sessionA = a.data.session.id;
     sessionB = b.data.session.id;
   });

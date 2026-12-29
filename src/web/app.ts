@@ -45,15 +45,7 @@ import {
   updateWorkspace,
   cleanupWorktree,
 } from './workspaces';
-import {
-  createAgent,
-  deleteAgent,
-  detachMcpFromAgents,
-  listAgents,
-  listAgentTemplates,
-  resetBuiltinAgent,
-  updateAgent,
-} from './agents';
+import { detachMcpFromAgents, listAgents } from './agents';
 import { listBoards } from './boards';
 import { createSkill, deleteSkill, listSkills, setSkillEnabled, updateSkill } from './skills';
 import { HooksTrustError, getHooksView, setHooksTrust } from './hooks';
@@ -1791,53 +1783,13 @@ export function createWebApp(
     })
   );
 
-  // ------------------------------------------------------------ Agent
+  // ------------------------------------------------------------ Agent（只读总控 + 动态专家）
+  // Agent 管理已删除：总控助手 builtin-assistant 为系统内置只读成员，不能创建/编辑/删除/重置；
+  // 动态专家由主控在任务/会话中按需生成，只在 includeDynamic=1 时附带返回。
   app.get('/api/agents', (req: any, res: any) => {
     const includeDynamic = req.query?.includeDynamic === '1' || req.query?.includeDynamic === 'true';
     res.json({ agents: listAgents(store, { includeDynamic }) });
   });
-
-  app.post(
-    '/api/agents',
-    h((req: any, res: any) => {
-      const agent = createAgent(store, req.body || {});
-      broadcast('agents');
-      res.status(201).json({ agent });
-    })
-  );
-
-  const patchAgent = h((req: any, res: any) => {
-    const agent = updateAgent(store, req.params.id, req.body || {});
-    broadcast('agents');
-    broadcast('sessions');
-    broadcast('tasks');
-    res.json({ agent });
-  });
-  app.put('/api/agents/:id', patchAgent);
-  app.patch('/api/agents/:id', patchAgent);
-
-  app.delete(
-    '/api/agents/:id',
-    h((req: any, res: any) => {
-      const result = deleteAgent(store, req.params.id);
-      broadcast('agents');
-      res.json(result);
-    })
-  );
-
-  app.get('/api/agent-templates', (req: any, res: any) => {
-    res.json({ templates: listAgentTemplates() });
-  });
-
-  app.post(
-    '/api/agents/:id/reset',
-    h((req: any, res: any) => {
-      const agent = resetBuiltinAgent(store, req.params.id);
-      broadcast('agents');
-      broadcast('sessions');
-      res.json({ agent });
-    })
-  );
 
   // ------------------------------------------------------------ 看板（只读总览）
   app.get('/api/boards', (req: any, res: any) => {
