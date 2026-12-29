@@ -130,7 +130,7 @@ export function UsagePage() {
               <div className="ins-card-head">
                 <div>
                   <h2><ShieldAlert size={14} /> 成本归因与预算预警</h2>
-                  <p>近 {cost.days} 天成本按任务、Agent 与模型归因；任务预算为累计口径，未定价调用不计入估算成本，但会单独提示。价格来源：自动目录 / 手动覆盖 / 未定价。</p>
+                  <p>近 {cost.days} 天成本按任务与模型归因；任务预算为累计口径，未定价调用不计入估算成本，但会单独提示。价格来源：自动目录 / 手动覆盖 / 未定价。</p>
                 </div>
                 <div className="ins-cost-head-actions">
                   <span className="ins-cost-total mono">{money(cost.totals.costUsd)}</span>

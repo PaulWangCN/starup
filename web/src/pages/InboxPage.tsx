@@ -6,23 +6,19 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
-  ClipboardCheck,
   Clock3,
   Inbox as InboxIcon,
   Lightbulb,
   Loader2,
-  MessageCircleQuestion,
-  MessageSquare,
-  PackageCheck,
+  Megaphone,
   RefreshCw,
   ShieldCheck,
   SquareKanban,
   X,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
-import type { AgentQuestion, ApprovalDecision, InboxGroup, InboxItem, InboxView } from '../types';
+import type { ApprovalDecision, InboxGroup, InboxItem, InboxView } from '../types';
 import { Button } from '../components/ui';
-import { AgentQuestionCard } from '../components/AgentQuestionCard';
 import { useToast } from '../components/ToastProvider';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
@@ -30,25 +26,36 @@ import { relativeTime, truncate } from '../lib/format';
 import { keepIfSame } from '../lib/snapshot';
 import { navigate } from '../router';
 
-const GROUP_ICON: Record<InboxGroup['key'], React.ReactNode> = {
+/** 收件箱只保留两类：操作审批（approvals）与总控汇报（TaskReport）。旧的计划/失败/验收自动通知一律过滤。 */
+type InboxKey = 'approval' | 'report';
+
+const ALLOWED_GROUPS: InboxKey[] = ['approval', 'report'];
+
+const isInboxKey = (key: string): key is InboxKey => key === 'approval' || key === 'report';
+
+const GROUP_ICON: Record<InboxKey, React.ReactNode> = {
   approval: <ShieldCheck size={16} />,
-  plan: <ClipboardCheck size={16} />,
-  failure: <AlertTriangle size={16} />,
-  acceptance: <PackageCheck size={16} />,
+  report: <Megaphone size={16} />,
 };
 
-const GROUP_TONE: Record<InboxGroup['key'], string> = {
+const GROUP_TONE: Record<InboxKey, string> = {
   approval: 'is-approval',
-  plan: 'is-plan',
-  failure: 'is-failure',
-  acceptance: 'is-accept',
+  report: 'is-report',
 };
 
-const GROUP_ACTION: Record<InboxGroup['key'], string> = {
+const GROUP_ACTION: Record<InboxKey, string> = {
   approval: '待你审批',
-  plan: '待你确认计划',
-  failure: '需要你处理',
-  acceptance: '待你验收',
+  report: '总控汇报',
+};
+
+const GROUP_FALLBACK_LABEL: Record<InboxKey, string> = {
+  approval: '待你审批',
+  report: '总控汇报',
+};
+
+const GROUP_FALLBACK_DESC: Record<InboxKey, string> = {
+  approval: '总控或子代理请求执行需要你确认的操作。',
+  report: '总控在关键节点提交的进展、结论与需要你了解的事项。',
 };
 
 function taskLink(taskId: string) {
@@ -61,29 +68,17 @@ export function InboxPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [questions, setQuestions] = useState<AgentQuestion[]>([]);
-  const [questionsError, setQuestionsError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [showHandled, setShowHandled] = useState(false);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
-    const [inboxRes, questionsRes] = await Promise.allSettled([
-      api.getInbox(),
-      api.getQuestions({ status: 'pending' }),
-    ]);
+    const [inboxRes] = await Promise.allSettled([api.getInbox()]);
     if (inboxRes.status === 'fulfilled') {
       setView((prev) => keepIfSame(prev, inboxRes.value));
       setError(null);
     } else if (!silent) {
       setError(errMsg(inboxRes.reason, '加载收件箱失败'));
-    }
-    if (questionsRes.status === 'fulfilled') {
-      const next = questionsRes.value.questions ?? [];
-      setQuestions((prev) => keepIfSame(prev, next));
-      setQuestionsError(null);
-    } else if (!silent) {
-      setQuestionsError(errMsg(questionsRes.reason, '加载待回答问题失败'));
     }
     if (!silent) setLoading(false);
   }, []);
@@ -123,15 +118,50 @@ export function InboxPage() {
     [load, toast],
   );
 
-  const total = view?.total ?? 0;
-  const pendingQuestionCount = questions.length;
-  const pendingTotal = total + pendingQuestionCount;
-  const handled = useMemo(() => [...(view?.handled ?? [])].sort((a, b) => b.at - a.at), [view?.handled]);
-  const groups = view?.groups ?? [];
-  const openQuestionTarget = (q: AgentQuestion) => {
-    if (q.taskId) taskLink(q.taskId);
-    else navigate(`/chat/${encodeURIComponent(q.sessionId)}`);
-  };
+  /**
+   * 兼容两种响应形态：groups 分组，或只有扁平 items。
+   * 同时兜底过滤旧后端可能仍返回的 plan/failure/acceptance 自动通知。
+   */
+  const groups = useMemo<InboxGroup[]>(() => {
+    const raw: InboxGroup[] = view?.groups?.length
+      ? view.groups
+      : (() => {
+          const items = view?.items ?? [];
+          return ALLOWED_GROUPS.map((key) => ({
+            key,
+            label: GROUP_FALLBACK_LABEL[key],
+            description: GROUP_FALLBACK_DESC[key],
+            count: items.filter((it) => it.group === key).length,
+            items: items.filter((it) => it.group === key),
+          })) as InboxGroup[];
+        })();
+    return raw
+      .filter((g) => isInboxKey(g.key))
+      .map((g) => {
+        const key = g.key as InboxKey;
+        const items = (g.items ?? []).filter((it) => {
+          if (it.group) return it.group === key;
+          return key === 'approval' ? !!it.approvalId : !!it.reportId;
+        });
+        return {
+          ...g,
+          key,
+          label: g.label || GROUP_FALLBACK_LABEL[key],
+          description: g.description || GROUP_FALLBACK_DESC[key],
+          count: items.length,
+          items,
+        };
+      })
+      .filter((g) => g.items.length > 0);
+  }, [view?.groups, view?.items]);
+  const pendingTotal = groups.reduce((sum, g) => sum + g.items.length, 0);
+  const handled = useMemo(
+    () =>
+      [...(view?.handled ?? [])]
+        .filter((h) => !/计划|规划|验收|失败/.test(h.action ?? ''))
+        .sort((a, b) => b.at - a.at),
+    [view?.handled],
+  );
 
   return (
     <div className="inbox-page">
@@ -141,7 +171,7 @@ export function InboxPage() {
             <InboxIcon size={13} /> 只放需要你出手的事
           </div>
           <h1>收件箱</h1>
-          <p>待你回答的问题、计划待确认、操作审批、失败处理和待验收交付，全部收敛到这里；其余进度去任务主页或看板看。</p>
+          <p>只收敛两类需要你关注的事：待你审批的操作，以及总控提交的汇报；其余进度去任务主页或看板看。</p>
         </div>
         <div className="ov-head-actions">
           <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
@@ -160,16 +190,11 @@ export function InboxPage() {
             <span>件待你处理</span>
           </div>
           <div className="inbox-summary-chips">
-            {pendingQuestionCount > 0 && (
-              <span className={cx('inbox-chip', 'is-question')}>
-                <MessageCircleQuestion size={13} /> 待你回答 {pendingQuestionCount}
-              </span>
-            )}
             {groups
               .filter((g) => g.count > 0)
               .map((g) => (
-                <span key={g.key} className={cx('inbox-chip', GROUP_TONE[g.key])}>
-                  {GROUP_ICON[g.key]} {g.label} {g.count}
+                  <span key={g.key} className={cx('inbox-chip', GROUP_TONE[g.key as InboxKey])}>
+                    {GROUP_ICON[g.key as InboxKey]} {g.label} {g.count}
                 </span>
               ))}
           </div>
@@ -179,15 +204,6 @@ export function InboxPage() {
       {error && (
         <div className="ov-error" role="alert">
           <AlertTriangle size={15} /> {error}
-          <button type="button" onClick={() => void load(false)}>
-            重试
-          </button>
-        </div>
-      )}
-
-      {questionsError && (
-        <div className="ov-error" role="alert">
-          <AlertTriangle size={15} /> {questionsError}
           <button type="button" onClick={() => void load(false)}>
             重试
           </button>
@@ -204,7 +220,7 @@ export function InboxPage() {
             <CheckCircle2 size={26} />
           </div>
           <h2>收件箱清空了</h2>
-          <p>没有等你回答的问题、待批准的计划、待审批操作、失败任务或待验收的交付。主控和验证者会继续在后台推进，有新事项时会自动出现并计数。</p>
+          <p>没有等你回答的问题、待审批的操作，也没有总控提交的新汇报。总控和子代理会继续在后台推进任务，有新事项时会自动出现并计数。</p>
           <div className="ov-empty-actions">
             <Button variant="primary" icon={<ArrowRight size={14} />} onClick={() => navigate('/board')}>
               看看团队进度
@@ -216,59 +232,12 @@ export function InboxPage() {
         </div>
       ) : (
         <div className="inbox-groups">
-          {questions.length > 0 && (
-            <section className="inbox-group is-question" aria-label="待你回答">
-              <header className="inbox-group-head">
-                <span className="inbox-group-icon is-question">
-                  <MessageCircleQuestion size={16} />
-                </span>
-                <div className="inbox-group-title">
-                  <h2>
-                    待你回答 <span className="inbox-group-count">{questions.length}</span>
-                  </h2>
-                  <p>Agent 在运行中向你提问，选择或填写答案后会自动继续；拿不准时也可以先打开所属任务或对话查看上下文。</p>
-                </div>
-              </header>
-              <div className="inbox-questions">
-                {questions.map((q) => (
-                  <article key={q.id} className="inbox-question-card">
-                    <div className="inbox-question-meta">
-                      <button
-                        type="button"
-                        className="inbox-question-link"
-                        onClick={() => openQuestionTarget(q)}
-                        title={q.taskId ? '打开所属任务' : '打开所属对话'}
-                      >
-                        {q.taskId ? <SquareKanban size={12} /> : <MessageSquare size={12} />}
-                        <span className="inbox-question-owner">
-                          {q.taskId ? q.taskTitle || '查看任务' : q.sessionTitle || '查看对话'}
-                        </span>
-                        <span className="inbox-question-kind">{q.taskId ? '任务' : '对话'}</span>
-                        <ArrowRight size={12} />
-                      </button>
-                      <span className="inbox-question-time">
-                        <Clock3 size={11} /> {relativeTime(q.createdAt)}
-                      </span>
-                    </div>
-                    <AgentQuestionCard
-                      question={q}
-                      compact
-                      onResolved={(resolved) => {
-                        setQuestions((prev) => prev.filter((item) => item.id !== resolved.id));
-                        void load(true);
-                      }}
-                    />
-                  </article>
-                ))}
-              </div>
-            </section>
-          )}
-          {groups
-            .filter((g) => g.items.length > 0)
-            .map((g) => (
-              <section key={g.key} className={cx('inbox-group', GROUP_TONE[g.key])} aria-label={g.label}>
+          {groups.map((g) => {
+            const key = g.key as InboxKey;
+            return (
+              <section key={g.key} className={cx('inbox-group', GROUP_TONE[key])} aria-label={g.label}>
                 <header className="inbox-group-head">
-                  <span className={cx('inbox-group-icon', GROUP_TONE[g.key])}>{GROUP_ICON[g.key]}</span>
+                  <span className={cx('inbox-group-icon', GROUP_TONE[key])}>{GROUP_ICON[key]}</span>
                   <div className="inbox-group-title">
                     <h2>
                       {g.label} <span className="inbox-group-count">{g.count}</span>
@@ -281,7 +250,7 @@ export function InboxPage() {
                     <InboxCard
                       key={item.id}
                       item={item}
-                      groupKey={g.key}
+                      groupKey={key}
                       pending={!!item.approvalId && busy === item.approvalId}
                       onOpen={taskLink}
                       onDecide={decide}
@@ -289,7 +258,8 @@ export function InboxPage() {
                   ))}
                 </div>
               </section>
-            ))}
+            );
+          })}
         </div>
       )}
 
@@ -299,14 +269,14 @@ export function InboxPage() {
             <ChevronDown size={14} className={cx('inbox-handled-caret', showHandled && 'is-open')} />
             已处理记录
             <span className="inbox-handled-count">{handled.length}</span>
-            <span className="inbox-handled-hint">计划批准、审批决定与验收都会留痕</span>
+            <span className="inbox-handled-hint">审批决定与打回记录都会留痕</span>
           </button>
           {showHandled && (
             <ul className="inbox-handled-list">
               {handled.map((h) => (
                 <li key={h.id}>
                   <button type="button" className="inbox-handled-row" disabled={!h.taskId} onClick={() => h.taskId && taskLink(h.taskId)}>
-                    <span className={cx('inbox-handled-action', h.action === '计划批准' ? 'is-plan' : h.action.includes('拒绝') || h.action.includes('打回') ? 'is-deny' : 'is-ok')}>
+                    <span className={cx('inbox-handled-action', h.action.includes('拒绝') || h.action.includes('打回') ? 'is-deny' : 'is-ok')}>
                       {h.action}
                     </span>
                     <span className="inbox-handled-main">
@@ -327,7 +297,7 @@ export function InboxPage() {
 
 interface InboxCardProps {
   item: InboxItem;
-  groupKey: InboxGroup['key'];
+  groupKey: InboxKey;
   pending: boolean;
   onOpen: (taskId: string) => void;
   onDecide: (approvalId: string, decision: ApprovalDecision, label: string) => void;
@@ -335,20 +305,36 @@ interface InboxCardProps {
 
 const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onDecide }: InboxCardProps) {
   const approvalId = item.approvalId ?? '';
+  const isReport = groupKey === 'report';
   return (
-    <article className={cx('inbox-card', GROUP_TONE[groupKey])}>
+    <article className={cx('inbox-card', GROUP_TONE[groupKey], isReport && 'is-report')}>
       <div className="inbox-card-rail" aria-hidden="true" />
       <div className="inbox-card-body">
         <div className="inbox-card-top">
-          <button type="button" className="inbox-card-title" onClick={() => onOpen(item.taskId)}>
-            {item.taskTitle || '未命名任务'}
-          </button>
+          {isReport ? (
+            <span className="inbox-card-title is-static">{item.summary || '总控汇报'}</span>
+          ) : (
+            <button type="button" className="inbox-card-title" onClick={() => onOpen(item.taskId)}>
+              {item.taskTitle || '未命名任务'}
+            </button>
+          )}
           <span className="inbox-card-time">
             <Clock3 size={11} /> {relativeTime(item.createdAt)}
           </span>
         </div>
-        <div className="inbox-card-summary">{item.summary}</div>
-        {item.detail && <div className="inbox-card-detail">{item.detail.length > 260 ? `${truncate(item.detail, 260)}` : item.detail}</div>}
+        {isReport && (
+          <button type="button" className="inbox-report-task" onClick={() => onOpen(item.taskId)} title="打开所属任务对话">
+            <SquareKanban size={12} />
+            <span>{item.taskTitle || '未命名任务'}</span>
+            <ArrowRight size={12} />
+          </button>
+        )}
+        <div className="inbox-card-summary">{isReport ? item.detail || '' : item.summary}</div>
+        {isReport ? (
+          <ReportBody text={item.rationale} />
+        ) : (
+          item.detail && <div className="inbox-card-detail">{item.detail.length > 260 ? `${truncate(item.detail, 260)}` : item.detail}</div>
+        )}
         {groupKey === 'approval' && <ApprovalRationale text={item.rationale} />}
         <div className="inbox-card-actions">
           <span className="inbox-card-kind">{GROUP_ACTION[groupKey]}</span>
@@ -405,7 +391,7 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
               </>
             ) : (
               <Button variant="primary" size="sm" icon={<ArrowRight size={13} />} onClick={() => onOpen(item.taskId)}>
-                {groupKey === 'plan' ? '查看并确认计划' : groupKey === 'acceptance' ? '查看改动并验收' : '查看并处理'}
+                {isReport ? '进入任务对话查看' : '查看并处理'}
               </Button>
             )}
             {groupKey === 'approval' && pending && <Loader2 size={14} className="spin" />}
@@ -415,6 +401,27 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
     </article>
   );
 });
+
+const REPORT_BODY_COLLAPSED_CHARS = 260;
+
+/** 总控汇报正文：可折叠展开，纯文本保留换行。 */
+function ReportBody({ text }: { text?: string | null }) {
+  const [open, setOpen] = useState(false);
+  const full = (text ?? '').trim();
+  if (!full) return null;
+  const collapsible = full.length > REPORT_BODY_COLLAPSED_CHARS;
+  const shown = collapsible && !open ? `${truncate(full, REPORT_BODY_COLLAPSED_CHARS)}` : full;
+  return (
+    <div className="inbox-report-body">
+      <p>{shown}</p>
+      {collapsible && (
+        <button type="button" className="inbox-rationale-toggle" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+          {open ? '收起正文' : '展开完整汇报'}
+        </button>
+      )}
+    </div>
+  );
+}
 
 const RATIONALE_COLLAPSED_CHARS = 220;
 

@@ -24,16 +24,15 @@ import { CreateTaskModal } from '../components/tasks/CreateTaskModal';
 import { Button } from '../components/ui';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
-import { firstLine, relativeTime, truncate } from '../lib/format';
+import { relativeTime } from '../lib/format';
 import { keepIfSame } from '../lib/snapshot';
 import { navigate } from '../router';
 
 /** 看板总览按「用户看得见的阶段」分列；已取消的任务收在底部折叠区。 */
-const OVERVIEW_PHASES: TaskPhase[] = ['clarifying', 'plan_review', 'developing', 'verifying', 'awaiting_acceptance', 'delivered'];
+const OVERVIEW_PHASES: TaskPhase[] = ['clarifying', 'developing', 'verifying', 'awaiting_acceptance', 'delivered'];
 
 const PHASE_DOT: Record<string, string> = {
   clarifying: '#98a2ae',
-  plan_review: '#c99a3f',
   developing: '#5b86a8',
   verifying: '#a0785a',
   awaiting_acceptance: '#3fa890',
@@ -42,10 +41,9 @@ const PHASE_DOT: Record<string, string> = {
 };
 
 const PHASE_HINT: Record<string, string> = {
-  clarifying: '先把需求聊清楚',
-  plan_review: '计划确认后才会开始开发',
-  developing: '主控按计划逐步推进',
-  verifying: '验证者只读检查并跑测试',
+  clarifying: '等待补充需求',
+  developing: '总控派发子代理并汇总进展',
+  verifying: '总控正在检查改动与测试',
   awaiting_acceptance: '开发完成，等你验收',
   delivered: '你已验收的交付',
   cancelled: '已取消，历史仍保留',
@@ -62,6 +60,7 @@ interface CardSignal {
 
 function signalOf(t: Session, phase: TaskPhase): CardSignal {
   const wf = t.workflow;
+  // 看板只拿到工作流摘要（不含子代理明细）；有子代理时任务页会展示具体进度。
   const total = wf?.stepsTotal ?? 0;
   const done = wf?.stepsCompleted ?? 0;
   const attention = t.task?.attention ?? null;
@@ -92,30 +91,12 @@ function signalOf(t: Session, phase: TaskPhase): CardSignal {
     case 'clarifying':
       return {
         ...base,
-        progressText: running ? '主控正在梳理需求…' : '等待你描述需求',
-        progressDetail: running ? '' : '和主控聊清目标与验收标准',
+        progressText: running ? '总控正在梳理需求…' : '等待你描述需求',
+        progressDetail: running ? '' : '和总控聊清目标与验收标准',
         percent: null,
         tone: running ? 'run' : 'idle',
       };
-    case 'plan_review': {
-      if (waiting) {
-        return {
-          ...base,
-          progressText: '计划已生成',
-          progressDetail: `共 ${total} 步 · 确认后才会开始开发`,
-          percent: null,
-          waiting: true,
-          waitingLabel: '待你批准计划',
-          tone: 'wait',
-        };
-      }
-      if (running) {
-        return { ...base, progressText: '主控正在编写执行计划…', progressDetail: '写好后会请你确认', percent: null, tone: 'run' };
-      }
-      return { ...base, progressText: '等待主控梳理计划', progressDetail: '尚未开始或已暂停', percent: null, tone: 'idle' };
-    }
     case 'developing': {
-      const active = wf?.activeStepTitle ? firstLine(wf.activeStepTitle) : '';
       if (attention?.kind === 'failure' || attention?.kind === 'approval') {
         return {
           ...base,
@@ -129,24 +110,24 @@ function signalOf(t: Session, phase: TaskPhase): CardSignal {
       }
       return {
         ...base,
-        progressText: total > 0 ? `已完成 ${done}/${total} 步` : '正在拆解计划…',
-        progressDetail: running ? (active ? `正在执行：${truncate(active, 34)}` : '主控正在推进') : total > 0 ? '自动流程已暂停，可继续' : '等待主控开始',
-        percent: total ? Math.round((done / total) * 100) : null,
+        progressText: '总控正在推进',
+        progressDetail: running ? '总控正在派发子代理并汇总进展' : '流程已暂停，可继续',
+        percent: null,
         tone: running ? 'run' : 'idle',
       };
     }
     case 'verifying':
       return {
         ...base,
-        progressText: total > 0 ? `已完成 ${done}/${total} 步` : '执行完成',
-        progressDetail: running ? '验证者正在只读检查、运行测试…' : '验证暂停或等待继续',
-        percent: total ? 100 : null,
+        progressText: '总控正在汇总验证',
+        progressDetail: running ? '总控正在检查改动、运行测试…' : '流程暂停或等待继续',
+        percent: null,
         tone: running ? 'run' : 'idle',
       };
     case 'awaiting_acceptance':
       return {
         ...base,
-        progressText: total > 0 ? `${total}/${total} 步完成 · 验证通过` : 'AI 已完成并自检通过',
+        progressText: total > 0 ? '子代理工作已汇总 · 等待验收' : 'AI 已完成并自检通过',
         progressDetail: '请查看改动与验证结论后验收',
         percent: 100,
         waiting: true,
@@ -161,7 +142,9 @@ function signalOf(t: Session, phase: TaskPhase): CardSignal {
 }
 
 function taskPhase(t: Session): TaskPhase {
-  return t.task?.phase ?? 'clarifying';
+  const p = t.task?.phase ?? 'developing';
+  // 旧计划审批阶段已不存在；历史数据残留时归入执行中，避免任务从看板消失。
+  return p === 'plan_review' ? 'developing' : p;
 }
 
 const EMPTY_TASKS: Session[] = [];
@@ -287,7 +270,7 @@ export function BoardPage() {
     for (const t of boardTasks) {
       const p = taskPhase(t);
       if (p === 'cancelled') cancelled.push(t);
-      else (map.get(p) ?? map.get('clarifying'))!.push(t);
+      else (map.get(p) ?? map.get('developing'))!.push(t);
     }
     return { map, cancelled };
   }, [boardTasks]);
@@ -299,7 +282,7 @@ export function BoardPage() {
     : 0;
 
   const handleCreated = (task: Session) => {
-    // 新建后直接进入任务主页完成需求澄清与启动，不在看板里做任何看板配置。
+    // 新建后直接进入任务主页，总控会在任务对话里立即开始推进。
     navigate(`/tasks/${encodeURIComponent(task.id)}`);
   };
 
@@ -396,7 +379,7 @@ export function BoardPage() {
                 <Sparkles size={20} />
               </div>
               <h3>还没有任务</h3>
-              <p>点「新建任务」，用一句话说清要做什么。聊清需求后主控会先给出计划，再按计划推进开发。</p>
+              <p>点「新建任务」，用一句话说清要做什么。总控会立即开始，自动派发子代理执行并汇报，结果由你验收。</p>
               <div className="ov-empty-actions">
                 <Button variant="primary" icon={<Plus size={14} />} onClick={() => setCreateOpen(true)}>
                   新建第一个任务

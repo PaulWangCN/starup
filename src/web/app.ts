@@ -1477,7 +1477,7 @@ export function createWebApp(
       const action = req.params.action;
       let workflow;
       if (action === 'start') workflow = orchestrator.start(id);
-      else if (action === 'pause') workflow = orchestrator.pause(id);
+      else if (action === 'pause') workflow = orchestrator.pause(id, req.body?.reason);
       else if (action === 'resume') workflow = orchestrator.resume(id);
       else if (action === 'retry') workflow = orchestrator.retry(id);
       else if (action === 'cancel') workflow = orchestrator.cancel(id);

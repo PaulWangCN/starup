@@ -1,13 +1,15 @@
 /**
- * 计划提交稳健性端到端测试：真实 WebRunner + WorkflowOrchestrator + SQLite，
+ * 总控直驱 + 按需子代理的端到端测试：真实 WebRunner + WorkflowOrchestrator + SQLite，
  * 只把大模型替换成本地 OpenAI 兼容 SSE Mock，不访问外网。
  *
  * 覆盖：
- * - 规划 run 的 maxTokens 预算（大输出窗口模型放大到 32768；小窗口模型保持上限 4096）
- * - submit_plan 参数含裸控制字符/换行时自动修复并成功提交
- * - 截断在 steps 尾部时恢复出完整步骤
- * - 截断无法恢复且连续失败 3 次时暂停规划，pause 原因含最后错误，且每次失败都有任务事件
- * - 字段/schema 校验失败（summary 为空、steps 为空）同样计数，累计 3 次暂停并带最后原因
+ * - 任务创建（autoFlow）后自动启动总控 run：工具集包含 dispatch_worker / wait_worker / merge_worker /
+ *   submit_report / complete_task 等，且不再提供 submit_plan / report_review
+ * - 总控 dispatch_worker → 子代理在独立 run 中完成工作并汇报 → wait_worker → list_workers →
+ *   merge_worker → submit_report → complete_task 的完整链路
+ * - submit_report 参数含裸控制字符时自动修复并成功保存汇报；随后 complete_task 完成并进入待验收
+ * - complete_task 参数截断/非法 JSON 不执行工具、不把任务误标完成
+ * - 旧 submit_plan / report_review 被编排器拒绝并回传结构化错误；不产生计划/评审/步骤/阶段
  */
 import * as fs from 'fs';
 import * as http from 'http';
@@ -32,7 +34,6 @@ let mockServer: http.Server;
 let base = '';
 let mockBase = '';
 let providerA = '';
-let providerB = '';
 const requests: any[] = [];
 
 function sleep(ms: number): Promise<void> {
@@ -96,63 +97,25 @@ function rawToolResponse(name: string, rawArgs: string, finishReason = 'tool_cal
   ]);
 }
 
-type PlanStep = { raw: string | null; finishReason?: string };
-
-/** 当前规划场景的响应队列：每次规划请求（tools 含 submit_plan）取一条；队列耗尽后回文本结束本轮。 */
-let planQueue: Array<PlanStep | 'text'> = [];
-/** 当前场景中是否在队列耗尽后继续返回文本（默认 true）。 */
-let planQueueAll: Array<PlanStep> = [];
-let planQueueAllMode = false;
-
-function planningStep(raw: string, finishReason = 'tool_calls'): PlanStep {
-  return { raw, finishReason };
+function toolResponse(name: string, args: any, finishReason = 'tool_calls'): string {
+  return rawToolResponse(name, JSON.stringify(args), finishReason);
 }
 
-function decide(payload: any): string {
-  const tools: string[] = (payload.tools || []).map((t: any) => t?.function?.name).filter(Boolean);
-  if (tools.includes('submit_plan')) {
-    if (planQueueAllMode) {
-      const idx = planCallsSeen;
-      planCallsSeen += 1;
-      const step = planQueueAll[Math.min(idx, planQueueAll.length - 1)];
-      return rawToolResponse('submit_plan', step.raw as string, step.finishReason || 'tool_calls');
-    }
-    const next = planQueue.shift() ?? 'text';
-    if (next === 'text') return textResponse('计划已提交，本轮结束。');
-    return rawToolResponse('submit_plan', next.raw as string, next.finishReason || 'tool_calls');
-  }
-  if (tools.includes('report_review')) {
-    return textResponse('验收结束。');
-  }
-  return textResponse('结束。');
+function toolNames(payload: any): string[] {
+  return (payload.tools || []).map((t: any) => t?.function?.name).filter(Boolean) as string[];
 }
 
-let planCallsSeen = 0;
+/** 每个场景可替换的 Mock 响应函数。 */
+let onRequest: (payload: any, tools: string[]) => string = () => textResponse('结束。');
 
-function validPlanArgs(marker: string): any {
-  return {
-    summary: `规划提交测试计划：写入 ${marker}`,
-    steps: [
-      {
-        title: `创建 ${marker}`,
-        description: '在任务工作目录写入标记文件',
-        instruction: `调用 write_file 创建 ${marker}，内容为 done。`,
-        agentId: 'builtin-assistant',
-        dependsOn: [],
-        acceptance: [`${marker} 存在且内容为 done`],
-      },
-    ],
-  };
+function coordinatorPayloads(): any[] {
+  return requests.filter((p) => toolNames(p).includes('dispatch_worker'));
 }
 
-function planningPayloads(): any[] {
-  return requests.filter((p) => (p.tools || []).some((t: any) => t?.function?.name === 'submit_plan'));
-}
-
-async function createTaskForPlan(title: string): Promise<string> {
+async function createAutoTask(title: string): Promise<string> {
   const created = await api('POST', '/tasks', {
     title,
-    description: `端到端规划提交测试：${title}`,
+    description: `端到端总控直驱测试：${title}`,
     agentId: 'builtin-assistant',
     workspaceId,
     boardId: 'board-default',
@@ -171,14 +134,18 @@ async function waitWorkflow(taskId: string, pred: (w: any) => boolean, timeoutMs
   }, timeoutMs);
 }
 
+async function waitIdle(taskId: string, timeoutMs = 30000): Promise<any> {
+  return waitWorkflow(taskId, (w) => !w.running, timeoutMs);
+}
+
 beforeAll(async () => {
   const tmpRoot = process.env.STARUP_TEST_TMP || os.tmpdir();
   fs.mkdirSync(tmpRoot, { recursive: true });
-  tmpBase = fs.mkdtempSync(path.join(tmpRoot, 'starup-plan-submit-'));
+  tmpBase = fs.mkdtempSync(path.join(tmpRoot, 'starup-coordinator-'));
   dataDir = path.join(tmpBase, 'data');
   workspaceDir = path.join(tmpBase, 'workspace');
   fs.mkdirSync(workspaceDir, { recursive: true });
-  fs.writeFileSync(path.join(workspaceDir, 'README.md'), '# plan submit test\n', 'utf8');
+  fs.writeFileSync(path.join(workspaceDir, 'README.md'), '# coordinator execution test\n', 'utf8');
 
   mockServer = http.createServer((req, res) => {
     let raw = '';
@@ -196,8 +163,15 @@ beforeAll(async () => {
         /* ignore */
       }
       requests.push(payload);
+      const tools = toolNames(payload);
+      let body: string;
+      try {
+        body = onRequest(payload, tools);
+      } catch (e) {
+        body = textResponse(`mock error: ${e instanceof Error ? e.message : String(e)}`);
+      }
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
-      res.end(decide(payload));
+      res.end(body);
     });
   });
   await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', () => resolve()));
@@ -213,12 +187,11 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   base = `http://127.0.0.1:${(server.address() as any).port}/api`;
 
-  // 大输出窗口模型：maxOutputTokens=64000 → 规划预算应为 32768。
   const createdA = await api('POST', '/providers', {
-    name: 'Mock Plan 64K',
+    name: 'Mock Coordinator 64K',
     provider: 'deepseek',
     baseUrl: mockBase,
-    apiKey: 'sk-mock-plan-submit-test-a',
+    apiKey: 'sk-mock-coordinator-test-a',
     models: [{ id: 'mock-chat', name: 'Mock Chat 64K', maxOutputTokens: 64000 }],
     defaultModel: 'mock-chat',
   });
@@ -226,33 +199,13 @@ beforeAll(async () => {
   providerA = createdA.data.provider.id;
   expect((await api('POST', `/providers/${providerA}/activate`, { model: 'mock-chat' })).status).toBe(200);
 
-  // 小输出窗口模型：maxOutputTokens=4096 → 规划预算保持上限 4096（不会超过模型能力）。
-  const createdB = await api('POST', '/providers', {
-    name: 'Mock Plan 4K',
-    provider: 'deepseek',
-    baseUrl: mockBase,
-    apiKey: 'sk-mock-plan-submit-test-b',
-    models: [{ id: 'mock-small', name: 'Mock Small 4K', maxOutputTokens: 4096 }],
-    defaultModel: 'mock-small',
-  });
-  expect(createdB.status).toBe(201);
-  providerB = createdB.data.provider.id;
-
-  // 计划需要人工确认：便于在 plan_review 停留并观察提交结果。
-  const strictPlan = await api('PUT', '/settings', { planApprovalDefault: 'always' });
-  expect(strictPlan.status).toBe(200);
-  await api('POST', '/providers/' + providerA + '/activate', { model: 'mock-chat' });
-
-  const wsRes = await api('POST', '/workspaces', { path: workspaceDir, name: '规划提交测试工作区' });
+  const wsRes = await api('POST', '/workspaces', { path: workspaceDir, name: '总控直驱测试工作区' });
   expect(wsRes.status).toBe(201);
   workspaceId = wsRes.data.workspace.id;
 });
 
 afterEach(() => {
-  planQueue = [];
-  planQueueAll = [];
-  planQueueAllMode = false;
-  planCallsSeen = 0;
+  onRequest = () => textResponse('结束。');
 });
 
 afterAll(async () => {
@@ -294,154 +247,229 @@ afterAll(async () => {
   }
 });
 
-test('规划 run 显式放大 maxTokens 预算（64000 窗口 → 32768）并正常提交计划', async () => {
+test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报 → wait/list → merge → submit_report → complete_task 全链路', async () => {
   requests.length = 0;
-  planQueue = [planningStep(JSON.stringify(validPlanArgs('PLAN_BUDGET_OK.md')))];
-  const taskId = await createTaskForPlan('规划预算放大测试');
-  const w = await waitWorkflow(taskId, (x) => x.plan && x.plan.pauseKind === 'plan_review' && x.steps.length === 1);
-  expect(w.steps[0].title).toBe('创建 PLAN_BUDGET_OK.md');
-  expect(w.plan.summary).toContain('规划提交测试计划');
-  const plans = planningPayloads();
-  expect(plans.length).toBeGreaterThanOrEqual(1);
-  expect(plans[0].max_tokens).toBe(32768);
-  // 成功路径 plan_submitted 事件行为不变
-  const evs = await api('GET', `/tasks/${taskId}/events`);
-  const submitted = (evs.data.events || []).filter((e: any) => e.type === 'plan_submitted');
-  expect(submitted.length).toBe(1);
-  // 成功后编排器随 run 结束自动进入 phases
-  const wf = await api('GET', `/tasks/${taskId}/workflow`);
-  expect(Array.isArray(wf.data.workflow.phases)).toBe(true);
-  expect(wf.data.workflow.phases.length).toBeGreaterThanOrEqual(1);
-});
+  const coordTools: string[][] = [];
+  const workerTools: string[][] = [];
+  let coordCalls = 0;
+  let workerCalls = 0;
 
-test('submit_plan 参数含裸换行/制表符控制字符时自动修复并成功提交', async () => {
-  requests.length = 0;
-  // 故意在 JSON 字符串字面量中放裸换行与裸制表符（非法 JSON）
-  const raw =
-    '{"summary":"控制字符修复测试：' +
-    '第一行\n第二行\t含制表符",' +
-    '"steps":[{"title":"控制字符步骤","description":"描述含\n换行","instruction":"调用 write_file 创建 CONTROL_CHAR_OK.md，内容为 done。","agentId":"builtin-assistant","dependsOn":[],"acceptance":["CONTROL_CHAR_OK.md 存在"]}]}';
-  planQueue = [planningStep(raw)];
-  const taskId = await createTaskForPlan('控制字符参数自动修复测试');
-  const w = await waitWorkflow(taskId, (x) => x.plan && x.plan.pauseKind === 'plan_review' && x.steps.length === 1);
-  expect(w.plan.status).toBe('paused');
-  expect(w.plan.pauseKind).toBe('plan_review');
-  expect(w.steps[0].title).toBe('控制字符步骤');
-  expect(w.plan.summary).toContain('控制字符修复测试');
-  expect(w.plan.summary).toContain('第一行');
-  expect(w.plan.summary).toContain('第二行');
-  expect(w.plan.summary).toContain('含制表符');
-  expect(w.steps[0].description).toContain('换行');
-  // 参数被自动修复后照样留下 plan_submitted 事件，且没有「计划提交失败」事件
-  const evs = await api('GET', `/tasks/${taskId}/events`);
-  expect((evs.data.events || []).some((e: any) => e.type === 'plan_submitted')).toBe(true);
-  expect((evs.data.events || []).filter((e: any) => e.type === 'tool_call' && e.payload?.planSubmit === true)).toHaveLength(0);
-});
+  onRequest = (payload, tools) => {
+    if (tools.includes('dispatch_worker')) {
+      coordTools.push(tools);
+      coordCalls += 1;
+      if (coordCalls === 1) {
+        return toolResponse('dispatch_worker', { name: '实现文件', role: '编码子代理', task: '在任务工作目录创建 hello.txt，内容为 hello from worker。完成后汇报。' });
+      }
+      if (coordCalls === 2) return toolResponse('wait_worker', { timeout_seconds: 20 });
+      if (coordCalls === 3) return toolResponse('list_workers', {});
+      if (coordCalls === 4) {
+        const m = JSON.stringify(payload.messages || []).match(/wrk-[0-9a-f]{8}/);
+        expect(m).toBeTruthy();
+        return toolResponse('merge_worker', { worker_id: m![0] });
+      }
+      if (coordCalls === 5) return toolResponse('submit_report', { title: '完成实现', summary: '已创建 hello.txt 并验证内容' });
+      if (coordCalls === 6) return toolResponse('complete_task', { summary: '创建 hello.txt 并验证通过' });
+      return textResponse('任务已完成，等待你验收。');
+    }
+    if (tools.includes('write') && tools.includes('edit') && tools.includes('bash')) {
+      workerTools.push(tools);
+      workerCalls += 1;
+      if (workerCalls === 1) return toolResponse('write', { file_path: 'hello.txt', content: 'hello from worker\n' });
+      return textResponse('已写入 hello.txt，内容为 hello from worker。');
+    }
+    return textResponse('结束。');
+  };
 
-test('submit_plan 输出在 steps 数组中间被截断时可恢复：丢弃半截步骤并提交完整步骤', async () => {
-  requests.length = 0;
-  const raw =
-    '{"summary":"截断恢复测试：保留完整步骤",' +
-    '"steps":[' +
-    '{"title":"步骤一","description":"完整的一步","instruction":"调用 write_file 创建 TRUNC_OK.md，内容为 done。","agentId":"builtin-assistant","dependsOn":[],"acceptance":["TRUNC_OK.md 存在"]},' +
-    '{"title":"步骤二","description":"这一步在输出中被截断';
-  planQueue = [planningStep(raw, 'length')];
-  const taskId = await createTaskForPlan('截断恢复测试');
-  const w = await waitWorkflow(taskId, (x) => x.plan && x.plan.pauseKind === 'plan_review' && x.steps.length === 1);
-  expect(w.steps.length).toBe(1);
-  expect(w.steps[0].title).toBe('步骤一');
-  expect(w.plan.summary).toBe('截断恢复测试：保留完整步骤');
-  expect(w.plan.pauseKind).toBe('plan_review');
-  // 提交的修订快照含完整字段（被丢弃的半截步骤没有进入计划）
-  const revs = await api('GET', `/tasks/${taskId}/plan/revisions`);
-  const submitted = (revs.data.revisions || []).filter((r: any) => r.kind === 'submitted');
-  expect(submitted.length).toBe(1);
-  expect(submitted[0].steps).toHaveLength(1);
-  expect(submitted[0].steps[0].title).toBe('步骤一');
-  expect(submitted[0].steps[0].status).toBe('pending');
-  expect(Array.isArray(submitted[0].steps[0].dependsOn)).toBe(true);
-});
+  const taskId = await createAutoTask('总控直驱全链路');
+  const wf = await waitWorkflow(
+    taskId,
+    (w) => w.plan?.status === 'completed' && w.workers.length === 1 && w.workers[0].status === 'merged' && w.reports.length === 1
+  );
 
-test('截断不可恢复且连续失败 3 次：规划暂停，pause 原因含最后错误，每次失败都有任务事件', async () => {
-  requests.length = 0;
-  // 被截断在 summary 中间（没有可保留的 steps），每次参数不同以绕过 RunGuard 重复调用拦截。
-  planQueueAllMode = true;
-  planQueueAll = [
-    planningStep('{"summary":"被截断的摘要A', 'length'),
-    planningStep('{"summary":"被截断的摘要BB', 'length'),
-    planningStep('{"summary":"被截断的摘要CCC', 'length'),
-  ];
-  const taskId = await createTaskForPlan('截断不可恢复测试');
-  const w = await waitWorkflow(taskId, (x) => x.plan && x.plan.status === 'paused' && x.plan.pauseKind === 'plan_failed', 30000);
-  expect(w.plan.error).toContain('工具参数在输出中被截断');
-  expect(w.plan.pauseReason).toContain('计划提交连续失败');
-  expect(w.plan.pauseReason).toContain('工具参数在输出中被截断');
-  expect(w.plan.pauseReason).toContain('finish_reason=length');
-  // 3 次失败后立刻结束本轮（不会继续空转）
-  const plans = planningPayloads();
-  expect(plans.length).toBe(3);
-  // 第 3 次失败后任务继续推进（paused）而不是保持 running
-  const runs = w.runs.filter((r: any) => r.kind === 'plan');
-  expect(runs.length).toBe(1);
-  // 暂停时编排器会中止在途运行，因此状态可能是 stopped
-  expect(['completed', 'failed', 'stopped']).toContain(runs[0].status);
-  // 任务事件：每次失败一条，前两次「计划提交失败」，第三次「计划提交连续失败，规划已暂停」
-  const evs = await api('GET', `/tasks/${taskId}/events`);
-  const failures = (evs.data.events || []).filter((e: any) => e.type === 'tool_call' && e.payload?.planSubmit === true);
-  expect(failures.length).toBe(3);
-  expect(failures.map((e: any) => e.payload.attempt)).toEqual([1, 2, 3]);
-  expect(failures.every((e: any) => e.payload.failureKind === 'truncated')).toBe(true);
-  expect(failures.every((e: any) => e.phase === 'plan' && e.status === 'failed' && e.actorKind === 'tool')).toBe(true);
-  expect(failures[0].title).toBe('计划提交失败');
-  expect(failures[1].title).toBe('计划提交失败');
-  expect(failures[2].title).toBe('计划提交连续失败，规划已暂停');
-  expect(String(failures[2].detail || '')).toContain('工具参数在输出中被截断');
-  // 图不归零：失败占位阶段 phases 可见
-  expect(Array.isArray(w.phases)).toBe(true);
-  expect(w.phases.length).toBeGreaterThanOrEqual(1);
-});
-
-test('字段/schema 校验失败同样计入失败预算：3 次后暂停并带最后具体原因', async () => {
-  requests.length = 0;
-  planQueueAllMode = true;
-  const step = validPlanArgs('VALIDATION_NEVER_OK.md').steps[0];
-  planQueueAll = [
-    planningStep(JSON.stringify({ summary: '', steps: [step] })),
-    planningStep(JSON.stringify({ summary: '有摘要但缺步骤', steps: [] })),
-    planningStep(JSON.stringify({ summary: '   ', steps: [{ ...step, title: '另一个步骤' }] })),
-  ];
-  const taskId = await createTaskForPlan('字段校验失败计数测试');
-  const w = await waitWorkflow(taskId, (x) => x.plan && x.plan.status === 'paused' && x.plan.pauseKind === 'plan_failed', 30000);
-  expect(w.plan.pauseReason).toContain('计划提交连续失败');
-  expect(w.plan.pauseReason).toContain('summary 不能为空');
-  expect(w.plan.error).toContain('summary 不能为空');
-  const plans = planningPayloads();
-  expect(plans.length).toBe(3);
-  const evs = await api('GET', `/tasks/${taskId}/events`);
-  const failures = (evs.data.events || []).filter((e: any) => e.type === 'tool_call' && e.payload?.planSubmit === true);
-  expect(failures.length).toBe(3);
-  expect(failures.map((e: any) => e.payload.attempt)).toEqual([1, 2, 3]);
-  expect(failures.every((e: any) => e.payload.failureKind === 'validation')).toBe(true);
-  expect(failures[0].detail).toContain('summary 不能为空');
-  expect(failures[1].detail).toContain('steps 至少需要 1 个可执行步骤');
-  expect(failures[2].title).toBe('计划提交连续失败，规划已暂停');
-  expect(String(failures[2].detail)).toContain('summary 不能为空');
-  expect(w.plan.status).toBe('paused');
-  expect(w.plan.pauseKind).toBe('plan_failed');
-});
-
-test('小输出窗口模型（4096）的规划预算保持模型上限 4096', async () => {
-  expect((await api('POST', `/providers/${providerB}/activate`, { model: 'mock-small' })).status).toBe(200);
-  try {
-    requests.length = 0;
-    planQueue = [planningStep(JSON.stringify(validPlanArgs('PLAN_SMALL_OK.md')))];
-    const taskId = await createTaskForPlan('规划预算小窗口测试');
-    const w = await waitWorkflow(taskId, (x) => x.plan && x.plan.pauseKind === 'plan_review' && x.steps.length === 1);
-    expect(w.steps[0].title).toBe('创建 PLAN_SMALL_OK.md');
-    const plans = planningPayloads();
-    expect(plans.length).toBeGreaterThanOrEqual(1);
-    expect(plans[0].max_tokens).toBe(4096);
-  } finally {
-    await api('POST', `/providers/${providerA}/activate`, { model: 'mock-chat' });
+  // 总控工具集：直驱工具齐全，不再暴露旧工作流工具
+  expect(coordTools.length).toBeGreaterThanOrEqual(7);
+  expect(coordTools[0]).toEqual(
+    expect.arrayContaining([
+      'read', 'write', 'edit', 'bash',
+      'dispatch_worker', 'message_worker', 'wait_worker', 'list_workers', 'merge_worker', 'stop_worker',
+      'submit_report', 'complete_task', 'save_artifact',
+    ])
+  );
+  expect(coordTools[0]).not.toContain('submit_plan');
+  expect(coordTools[0]).not.toContain('report_review');
+  expect(coordinatorPayloads().some((p) => toolNames(p).includes('submit_plan'))).toBe(false);
+  // 子代理 run 只拿基础工具，不暴露总控编排工具
+  expect(workerTools.length).toBeGreaterThanOrEqual(2);
+  expect(workerTools[0]).toEqual(expect.arrayContaining(['read', 'write', 'edit', 'bash']));
+  for (const forbidden of ['dispatch_worker', 'merge_worker', 'complete_task', 'submit_report', 'submit_plan', 'report_review']) {
+    expect(workerTools[0]).not.toContain(forbidden);
   }
+
+  // 工作流视图：steps/phases 恒空，子代理与汇报落库
+  expect(wf.phase).toBe('awaiting_acceptance');
+  expect(wf.steps).toEqual([]);
+  expect(wf.phases).toEqual([]);
+  expect(wf.stepsTotal).toBe(0);
+  expect(wf.stepsCompleted).toBe(0);
+  expect(wf.activeStepTitle).toBeNull();
+  const worker = wf.workers[0];
+  expect(worker.name).toBe('实现文件');
+  expect(worker.role).toBe('编码子代理');
+  expect(worker.report).toContain('已写入 hello.txt');
+  expect(worker.branch).toBeFalsy();
+  expect(wf.reports[0].title).toBe('完成实现');
+  expect(wf.reports[0].summary).toContain('hello.txt');
+  expect(fs.readFileSync(path.join(workspaceDir, 'hello.txt'), 'utf8')).toBe('hello from worker\n');
+
+  // 任务事件：派发 / 子代理完成汇报 / 合并 / 汇报 / 完成，且没有旧规划、评审事件
+  const events = store.listTaskEvents(taskId);
+  expect(events.some((e) => e.title.includes('派发子代理「实现文件」'))).toBe(true);
+  expect(events.some((e) => e.title.includes('子代理「实现文件」完成并汇报'))).toBe(true);
+  // 共享工作目录路径直接标记 merged，不产生 worker_merged 事件；子代理运行事件与汇报事件仍应落库
+  expect(events.some((e) => e.payload?.kind === 'worker_event')).toBe(true);
+  expect(events.some((e) => e.payload?.kind === 'report')).toBe(true);
+  expect(events.some((e) => e.payload?.kind === 'task_completed')).toBe(true);
+  expect(events.filter((e) => (['plan_submitted', 'review_submitted'] as string[]).includes(e.type as string))).toHaveLength(0);
+  expect(store.listPlanSteps(taskId)).toEqual([]);
+  expect(store.listPlanRevisions(taskId)).toEqual([]);
+
+  // 现有接口读取一致
+  const res = await api('GET', `/tasks/${taskId}/workflow`);
+  expect(res.status).toBe(200);
+  expect(res.data.workflow.workers).toHaveLength(1);
+  expect(res.data.workflow.workers[0].status).toBe('merged');
+});
+
+test('submit_report 参数含裸控制字符自动修复并保存汇报；complete_task 正常收口，验收接口可用', async () => {
+  requests.length = 0;
+  let coordCalls = 0;
+  const rawReportArgs = '{"title":"完成\t汇报","summary":"第一行\n第二行","body":"细节\t说明\n第二行"}';
+
+  onRequest = (payload, tools) => {
+    if (!tools.includes('dispatch_worker')) return textResponse('结束。');
+    coordCalls += 1;
+    if (coordCalls === 1) return rawToolResponse('submit_report', rawReportArgs);
+    if (coordCalls === 2) {
+      // 上一轮工具结果里应带有自动修复说明，且汇报工具确实成功执行
+      const seen = JSON.stringify(payload.messages || []);
+      expect(seen).toContain('已自动修复参数');
+      expect(seen).toContain('已向用户收件箱提交汇报');
+      return toolResponse('complete_task', { summary: '汇报完成并确认交付' });
+    }
+    return textResponse('已完成并汇报。');
+  };
+
+  const taskId = await createAutoTask('汇报参数容错');
+  const wf = await waitWorkflow(taskId, (w) => w.plan?.status === 'completed' && w.reports.length === 1);
+  expect(wf.phase).toBe('awaiting_acceptance');
+  expect(wf.reports[0].title).toContain('完成');
+  expect(wf.reports[0].title).toContain('汇报');
+  expect(wf.reports[0].summary).toContain('第一行');
+  expect(wf.reports[0].summary).toContain('第二行');
+  expect(wf.reports[0].body).toContain('细节');
+  expect(wf.reports[0].body).toContain('说明');
+  expect(wf.plan?.summary).toBe('汇报完成并确认交付');
+  const completed = store.listTaskEvents(taskId).find((e) => e.payload?.kind === 'task_completed');
+  expect(completed).toBeTruthy();
+  expect(completed!.title).toBe('总控确认任务完成，等待用户验收');
+
+  // 待验收阶段可正常验收；验收后进入已交付
+  const accepted = await api('POST', `/tasks/${taskId}/workflow/accept`, {});
+  expect(accepted.status).toBe(200);
+  expect(accepted.data.workflow.plan.acceptedAt).toBeTruthy();
+  expect(accepted.data.workflow.phase).toBe('delivered');
+});
+
+test('complete_task 参数被截断或为非法 JSON 时不执行工具、不把任务误标为完成', async () => {
+  requests.length = 0;
+  let coordCalls = 0;
+
+  onRequest = (payload, tools) => {
+    if (!tools.includes('dispatch_worker')) return textResponse('结束。');
+    coordCalls += 1;
+    if (coordCalls === 1) return rawToolResponse('complete_task', '{"summary": "还没写完', 'length');
+    if (coordCalls === 2) {
+      // 第一次非法参数不能把任务标完成
+      expect(store.getTaskPlan(taskId)?.status).toBe('executing');
+      return rawToolResponse('complete_task', '{"summary":', 'tool_calls');
+    }
+    if (coordCalls === 3) {
+      const seen = JSON.stringify(payload.messages || []);
+      expect(seen).toMatch(/工具参数在输出中被截断|工具参数不是合法的 JSON/);
+      expect(store.getTaskPlan(taskId)?.status).toBe('executing');
+      return textResponse('参数不完整，暂不完成任务。');
+    }
+    return textResponse('结束。');
+  };
+
+  const taskId = await createAutoTask('完成参数截断');
+  // 真实新建任务初始阶段是 discussion（phase=clarifying）；总控直驱时 plan.status 直接进入 executing
+  await waitWorkflow(taskId, (w) => w.plan?.status === 'executing');
+  // 让总控 run 完整跑完三轮
+  await waitFor(async () => {
+    const w = (await api('GET', `/tasks/${taskId}/workflow`)).data.workflow;
+    return !w.running && coordCalls >= 3;
+  });
+  const wf = await waitIdle(taskId);
+  expect(wf.plan?.status).toBe('executing');
+  expect(store.listTaskEvents(taskId).some((e) => e.payload?.kind === 'task_completed')).toBe(false);
+  expect(coordinatorPayloads().slice(0, 1)[0]).toBeTruthy();
+});
+
+test('旧 submit_plan / report_review 被编排器拒绝：回传结构化错误，不产生计划步骤、阶段或评审事件', async () => {
+  requests.length = 0;
+  let coordCalls = 0;
+
+  onRequest = (payload, tools) => {
+    if (!tools.includes('dispatch_worker')) return textResponse('结束。');
+    coordCalls += 1;
+    if (coordCalls === 1) {
+      return toolResponse('submit_plan', {
+        summary: '旧规划入口应被拒绝',
+        steps: [
+          {
+            title: '不应存在的步骤',
+            description: '旧计划残留',
+            instruction: '写文件',
+            agentId: 'builtin-assistant',
+            dependsOn: [],
+            acceptance: [],
+          },
+        ],
+      });
+    }
+    if (coordCalls === 2) {
+      const seen = JSON.stringify(payload.messages || []);
+      expect(seen).toContain('不再使用计划审批');
+      expect(seen).toContain('派发子代理');
+      return toolResponse('report_review', { passed: true, summary: '旧评审入口应被拒绝' });
+    }
+    if (coordCalls === 3) {
+      const seen = JSON.stringify(payload.messages || []);
+      expect(seen).toContain('不再使用独立评审阶段');
+      return textResponse('旧工具不可用，本轮结束。');
+    }
+    return textResponse('结束。');
+  };
+
+  const taskId = await createAutoTask('旧工具拒绝');
+  const wf = await waitWorkflow(taskId, (w) => w.plan?.status === 'executing');
+  await waitFor(async () => coordCalls >= 3, 30000);
+  const idle = await waitIdle(taskId);
+
+  expect(idle.plan?.status).toBe('executing');
+  expect(idle.steps).toEqual([]);
+  expect(idle.phases).toEqual([]);
+  expect(idle.stepsTotal).toBe(0);
+  expect(idle.workers).toEqual([]);
+  expect(idle.reports).toEqual([]);
+  expect(store.listPlanSteps(taskId)).toEqual([]);
+  expect(store.listPlanRevisions(taskId)).toEqual([]);
+  const events = store.listTaskEvents(taskId);
+  expect(events.filter((e) => (['plan_submitted', 'review_submitted'] as string[]).includes(e.type as string))).toHaveLength(0);
+  expect(events.filter((e) => (['plan', 'review'] as string[]).includes(e.phase as string))).toHaveLength(0);
+  expect(events.some((e) => e.payload?.kind === 'task_completed')).toBe(false);
+  // 旧工具从未进入总控工具集
+  expect(coordinatorPayloads().every((p) => !toolNames(p).includes('submit_plan') && !toolNames(p).includes('report_review'))).toBe(true);
 });

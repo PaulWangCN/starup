@@ -965,9 +965,9 @@ export function ReliabilityPage() {
                   <div className="rel-facts" aria-label="Trace 摘要">
                     <span
                       className="rel-fact"
-                      title={tracePlan ? firstLine(tracePlan.summary) || '执行计划暂无摘要' : '尚未生成执行计划'}
+                      title={tracePlan ? firstLine(tracePlan.summary) || '总控暂无摘要' : '总控尚无摘要'}
                     >
-                      <span className="rel-fact-k">计划</span>
+                      <span className="rel-fact-k">总控</span>
                       <b>{planStatusLabel(tracePlan?.status)}</b>
                     </span>
                     <span

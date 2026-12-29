@@ -31,7 +31,6 @@ import {
   RefreshCw,
   Repeat,
   RotateCcw,
-  ShieldCheck,
   Sparkles,
   Trash2,
   Zap,
@@ -119,7 +118,7 @@ const TARGET_OPTIONS: { value: ScheduleTarget; label: string; tag: string; desc:
     value: 'task',
     label: '创建任务',
     tag: '进入看板',
-    desc: '每次触发创建一个看板任务，走完「计划 → 执行 → 验收」，可自动确认计划并隔离 worktree。',
+    desc: '每次触发创建一个看板任务，由总控派发子代理推进并等待你验收，可隔离 worktree。',
     icon: ListTodo,
   },
   {
@@ -612,13 +611,6 @@ function ScheduleCard({
               <span className="sched-fact-k">主控</span>
               <span className="sched-fact-v">总控</span>
             </span>
-            {schedule.target === 'task' && (
-              <span className="sched-fact">
-                <ShieldCheck size={13} aria-hidden="true" />
-                <span className="sched-fact-k">计划</span>
-                <span className="sched-fact-v">{schedule.autoApprovePlan ? '自动确认计划并执行' : '需人工确认计划'}</span>
-              </span>
-            )}
           </div>
         </div>
 
@@ -854,7 +846,6 @@ export function SchedulesPage() {
   const [onceAt, setOnceAt] = useState('');
   const [target, setTarget] = useState<ScheduleTarget>('task');
   const [isolation, setIsolation] = useState(false);
-  const [autoApprove, setAutoApprove] = useState(false);
   const [workspaceId, setWorkspaceId] = useState('');
 
   const autoPauseAfter = meta?.autoPauseAfter || 5;
@@ -1099,7 +1090,6 @@ export function SchedulesPage() {
     setOnceAt(toLocalInput(roundUpToFiveMinutes(Date.now() + 10 * 60000)));
     setTarget('task');
     setIsolation(false);
-    setAutoApprove(false);
     setWorkspaceId('');
     setModalOpen(true);
     void loadOptions();
@@ -1112,7 +1102,6 @@ export function SchedulesPage() {
     setPrompt(schedule.prompt);
     setTarget(schedule.target);
     setIsolation(schedule.target === 'task' ? schedule.isolation : false);
-    setAutoApprove(schedule.target === 'task' ? schedule.autoApprovePlan : true);
     setWorkspaceId(schedule.workspaceId ?? '');
 
     // 先填默认值，再按实际触发方式回填
@@ -1239,7 +1228,6 @@ export function SchedulesPage() {
       agentId: ASSISTANT_AGENT_ID,
       target,
       isolation: target === 'task' ? isolation : false,
-      autoApprovePlan: target === 'task' ? autoApprove : false,
     };
 
     setSaving(true);
@@ -1970,15 +1958,6 @@ export function SchedulesPage() {
 
             {target === 'task' ? (
               <div className="sched-switches">
-                <div className="sched-switch-row">
-                  <div className="sched-switch-copy">
-                    <button type="button" className="sched-switch-title" onClick={() => setAutoApprove((v) => !v)}>
-                      自动确认计划并执行
-                    </button>
-                    <span className="sched-switch-hint">默认关闭：每次运行创建任务并停在计划确认，等你处理；开启后计划生成即自动确认并开始执行。</span>
-                  </div>
-                  <Switch checked={autoApprove} onChange={setAutoApprove} label="自动确认计划并执行" />
-                </div>
                 <div className="sched-switch-row">
                   <div className="sched-switch-copy">
                     <button type="button" className="sched-switch-title" onClick={() => setIsolation((v) => !v)}>

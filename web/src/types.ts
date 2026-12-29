@@ -410,7 +410,12 @@ export interface WorkflowView {
   currentStage: BoardStage | null;
   stageIndex: number;
   plan: TaskPlan | null;
+  /** 兼容旧字段：新总控模式下恒为空数组，前端不再依赖步骤计划。 */
   steps: PlanStep[];
+  /** 总控在任务对话中派生的子代理（workers）。 */
+  workers?: WorkflowWorker[];
+  /** 总控主动提交到收件箱/任务页的汇报。 */
+  reports?: TaskReport[];
   /** 全阶段历史（首次规划 + 每次返工/重写的归档 + 当前阶段）。 */
   phases?: PlanPhase[];
   runs: TaskRun[];
@@ -429,6 +434,32 @@ export interface WorkflowView {
   canPause: boolean;
   canRetry: boolean;
   canCancel: boolean;
+}
+
+export interface WorkflowWorker {
+  id: string;
+  taskId: string;
+  name: string;
+  role: string;
+  status: 'queued' | 'running' | 'idle' | 'reported' | 'merged' | 'stopped' | 'failed';
+  sessionId: string | null;
+  cwd: string;
+  branch: string | null;
+  report: string | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+  mergedAt: number | null;
+}
+
+export interface TaskReport {
+  id: string;
+  taskId: string;
+  title: string;
+  summary: string;
+  body: string | null;
+  createdAt: number;
+  readAt: number | null;
 }
 
 export interface TaskBudgetView {
@@ -803,8 +834,8 @@ export interface SessionEvent {
 
 export const TASK_PHASE_LABELS: Record<TaskPhase, string> = {
   clarifying: '需求澄清',
-  plan_review: '计划待确认',
-  developing: '开发中',
+  plan_review: '执行中',
+  developing: '执行中',
   verifying: '验证中',
   awaiting_acceptance: '待你验收',
   delivered: '已交付',

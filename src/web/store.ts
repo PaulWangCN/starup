@@ -37,6 +37,9 @@ import {
   TaskHistoryEntry,
   TaskInstruction,
   TaskPlan,
+  TaskReport,
+  WorkflowWorker,
+  WorkerStatus,
   ThinkingEffort,
   TaskReviewComment,
   ReviewCommentSide,
@@ -634,6 +637,33 @@ export class WebStore {
         applied_at INTEGER
       );
       CREATE INDEX IF NOT EXISTS idx_task_instructions_task ON task_instructions(task_id, created_at);
+      CREATE TABLE IF NOT EXISTS workflow_workers (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'queued',
+        session_id TEXT,
+        cwd TEXT NOT NULL DEFAULT '',
+        branch TEXT,
+        worktree_path TEXT,
+        report TEXT,
+        error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        merged_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_workflow_workers_task ON workflow_workers(task_id, created_at);
+      CREATE TABLE IF NOT EXISTS task_reports (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        body TEXT,
+        created_at INTEGER NOT NULL,
+        read_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_task_reports_task ON task_reports(task_id, created_at);
       CREATE TABLE IF NOT EXISTS task_checkpoints (
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL,
@@ -2331,6 +2361,8 @@ export class WebStore {
       if (isTask) {
         this.stmt('DELETE FROM task_plans WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM plan_steps WHERE task_id = ?').run(id);
+        this.stmt('DELETE FROM workflow_workers WHERE task_id = ?').run(id);
+        this.stmt('DELETE FROM task_reports WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM task_runs WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM task_artifacts WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM task_events WHERE task_id = ?').run(id);
@@ -2850,6 +2882,116 @@ export class WebStore {
          VALUES (@id, @taskId, @stepId, @stageId, @type, @title, @content, @createdAt)`
       )
       .run({ ...artifact, stepId: artifact.stepId ?? null, stageId: artifact.stageId ?? null });
+  }
+
+  // ------------------------------------------------------------------ 总控工作流：子代理（workers）与主动汇报
+
+  private workerRow(row: any): WorkflowWorker {
+    return {
+      id: row.id,
+      taskId: row.task_id,
+      name: row.name,
+      role: row.role ?? '',
+      status: row.status as WorkerStatus,
+      sessionId: row.session_id ?? null,
+      cwd: row.cwd ?? '',
+      branch: row.branch ?? null,
+      worktreePath: row.worktree_path ?? null,
+      report: row.report ?? null,
+      error: row.error ?? null,
+      createdAt: Number(row.created_at) || 0,
+      updatedAt: Number(row.updated_at) || 0,
+      mergedAt: row.merged_at == null ? null : Number(row.merged_at),
+    };
+  }
+
+  listWorkers(taskId: string): WorkflowWorker[] {
+    const rows = this.stmt('SELECT * FROM workflow_workers WHERE task_id = ? ORDER BY created_at ASC, id ASC').all(taskId) as any[];
+    return rows.map((r) => this.workerRow(r));
+  }
+
+  getWorker(id: string): WorkflowWorker | null {
+    const row = this.stmt('SELECT * FROM workflow_workers WHERE id = ?').get(id);
+    return row ? this.workerRow(row) : null;
+  }
+
+  insertWorker(worker: WorkflowWorker): void {
+    this.stmt(
+      `INSERT INTO workflow_workers (id, task_id, name, role, status, session_id, cwd, branch, worktree_path, report, error, created_at, updated_at, merged_at)
+       VALUES (@id, @taskId, @name, @role, @status, @sessionId, @cwd, @branch, @worktreePath, @report, @error, @createdAt, @updatedAt, @mergedAt)`
+    ).run({
+      ...worker,
+      role: worker.role ?? '',
+      sessionId: worker.sessionId ?? null,
+      branch: worker.branch ?? null,
+      worktreePath: worker.worktreePath ?? null,
+      report: worker.report ?? null,
+      error: worker.error ?? null,
+      mergedAt: worker.mergedAt ?? null,
+    });
+  }
+
+  updateWorker(id: string, patch: Partial<WorkflowWorker>): WorkflowWorker | null {
+    const cur = this.getWorker(id);
+    if (!cur) return null;
+    const next: WorkflowWorker = { ...cur, ...patch, id: cur.id, taskId: cur.taskId, updatedAt: Date.now() };
+    this.stmt(
+      `UPDATE workflow_workers SET name=@name, role=@role, status=@status, session_id=@sessionId, cwd=@cwd, branch=@branch,
+        worktree_path=@worktreePath, report=@report, error=@error, updated_at=@updatedAt, merged_at=@mergedAt WHERE id=@id`
+    ).run({
+      id: next.id,
+      name: next.name,
+      role: next.role,
+      status: next.status,
+      sessionId: next.sessionId,
+      cwd: next.cwd,
+      branch: next.branch,
+      worktreePath: next.worktreePath,
+      report: next.report,
+      error: next.error,
+      updatedAt: next.updatedAt,
+      mergedAt: next.mergedAt,
+    });
+    return next;
+  }
+
+  private reportRow(row: any): TaskReport {
+    return {
+      id: row.id,
+      taskId: row.task_id,
+      title: row.title,
+      summary: row.summary ?? '',
+      body: row.body ?? null,
+      createdAt: Number(row.created_at) || 0,
+      readAt: row.read_at == null ? null : Number(row.read_at),
+    };
+  }
+
+  listReports(taskId?: string): TaskReport[] {
+    const rows = (
+      taskId
+        ? this.stmt('SELECT * FROM task_reports WHERE task_id = ? ORDER BY created_at DESC').all(taskId)
+        : this.stmt('SELECT * FROM task_reports ORDER BY created_at DESC').all()
+    ) as any[];
+    return rows.map((r) => this.reportRow(r));
+  }
+
+  insertReport(report: TaskReport): void {
+    this.stmt(
+      `INSERT INTO task_reports (id, task_id, title, summary, body, created_at, read_at)
+       VALUES (@id, @taskId, @title, @summary, @body, @createdAt, @readAt)`
+    ).run({
+      ...report,
+      summary: report.summary ?? '',
+      body: report.body ?? null,
+      readAt: report.readAt ?? null,
+    });
+  }
+
+  markReportRead(id: string): TaskReport | null {
+    this.stmt('UPDATE task_reports SET read_at = ? WHERE id = ? AND read_at IS NULL').run(Date.now(), id);
+    const row = this.stmt('SELECT * FROM task_reports WHERE id = ?').get(id);
+    return row ? this.reportRow(row) : null;
   }
 
   /** 删除某时刻之后产生的任务产物（回滚后旧结论不再作为当前交付证据）。 */

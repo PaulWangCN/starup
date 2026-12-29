@@ -595,23 +595,38 @@ test('task_events 的 rework_requested / plan_regenerated 用于推断当前占�
   expect(retry[1].reasonLabel).toBe('重试规划');
 });
 
-// ================================================================ 真实编排器 + FakeRunner
+// ================================================================ 新编排器：总控直驱，不再产生计划阶段
+//
+// 旧工作流（固定步骤 / 计划归档重规划 / 自动返工 / 降级门禁）已移除：
+// - 仍保留 buildPlanPhases 只读推导历史 plan_revisions（上面第一组用例），供历史数据接口使用；
+// - 但 getWorkflow().steps / phases 在新编排器下恒为空数组，新流程全程不写 plan_steps / plan_revisions，
+//   也不再把旧 submit_plan / report_review 当作规划/评审入口。
 
 interface TurnCall {
   session: SessionRow;
+  sessionId: string;
   prompt: string;
   wf: WorkflowRunInfo;
   ctx: WorkflowHookContext;
   runId: string;
 }
 
-type OnTurn = (call: TurnCall) => Promise<{ text?: string; status?: WorkflowTurnResult['status']; error?: string } | void> | { text?: string; status?: WorkflowTurnResult['status']; error?: string } | void;
+type TurnReply = { text?: string; status?: WorkflowTurnResult['status']; error?: string };
+type OnTurn = (call: TurnCall) => Promise<TurnReply | void> | TurnReply | void;
 
 let fakeSeq = 0;
 
+/** 伪 Runner：只做会话落库、回合回调与最终回复，模型输出全部由 onTurn 决定。 */
 class FakeRunner implements WorkflowRunnerLike {
   workflowHooks: WorkflowHooks | null = null;
   calls: TurnCall[] = [];
+  stoppedSessions: string[] = [];
+  onAutoFlowTask?: (taskId: string) => void;
+  onTaskStageChanged?: (taskId: string, from: string | null, to: string, row: SessionRow) => void;
+  isTaskBusy?: (taskId: string) => boolean;
+  onTaskRunSettled?: (taskId: string) => void;
+  runConflictResolveTurn?: WorkflowRunnerLike['runConflictResolveTurn'];
+  resolveTaskRunMode?: WorkflowRunnerLike['resolveTaskRunMode'];
   constructor(
     private readonly store: WebStore,
     public onTurn: OnTurn
@@ -625,11 +640,12 @@ class FakeRunner implements WorkflowRunnerLike {
     const agent = this.store.getAgentRow(agentId);
     const now = Date.now();
     const seq = ++fakeSeq;
+    const id = `ph-fake-session-${seq}`;
     const row: SessionRow = {
       ...taskRow,
-      id: `fake-ph-session-${seq}`,
+      id,
       kind: 'step',
-      title: typeof opts.title === 'string' ? opts.title : `步骤会话 ${seq}`,
+      title: typeof opts.title === 'string' ? opts.title : `子代理会话 ${seq}`,
       description: typeof opts.description === 'string' ? opts.description : '',
       agentId,
       agentName: agent?.name ?? agentId,
@@ -663,7 +679,7 @@ class FakeRunner implements WorkflowRunnerLike {
   ): Promise<{ runId: string; result: Promise<WorkflowTurnResult> }> {
     const session = this.store.getSessionRow(sessionId);
     if (!session) throw new Error(`workflow session missing: ${sessionId}`);
-    const runId = `fake-ph-run-${++fakeSeq}`;
+    const runId = `ph-fake-run-${++fakeSeq}`;
     const ctx: WorkflowHookContext = {
       taskId: wf.taskId,
       runId,
@@ -671,10 +687,17 @@ class FakeRunner implements WorkflowRunnerLike {
       stageId: wf.stageId,
       stepId: wf.stepId,
     };
-    const call: TurnCall = { session, prompt: content, wf, ctx, runId };
+    const call: TurnCall = { sessionId, session, prompt: content, wf, runId, ctx };
     this.calls.push(call);
-    const reply = (await this.onTurn(call)) ?? {};
-    if (reply.text !== undefined) this.store.addMessage(sessionId, { role: 'assistant', content: reply.text });
+    let reply: TurnReply = {};
+    try {
+      reply = (await this.onTurn(call)) ?? {};
+    } catch (e) {
+      reply = { status: 'failed', error: e instanceof Error ? e.message : String(e) };
+    }
+    if (reply.text !== undefined) {
+      this.store.addMessage(sessionId, { role: 'assistant', content: reply.text });
+    }
     const result: WorkflowTurnResult = {
       status: reply.status ?? 'completed',
       ...(reply.error ? { error: reply.error } : {}),
@@ -682,8 +705,8 @@ class FakeRunner implements WorkflowRunnerLike {
     return { runId, result: Promise.resolve(result) };
   }
 
-  stopSession(_sessionId: string): { ok: true; stopping: boolean } {
-    void _sessionId;
+  stopSession(sessionId: string): { ok: true; stopping: boolean } {
+    this.stoppedSessions.push(sessionId);
     return { ok: true, stopping: true };
   }
 
@@ -692,7 +715,7 @@ class FakeRunner implements WorkflowRunnerLike {
   }
 }
 
-async function waitIdle(orch: WorkflowOrchestrator, taskId: string, timeoutMs = 60000): Promise<void> {
+async function waitIdle(orch: WorkflowOrchestrator, taskId: string, timeoutMs = 15000): Promise<void> {
   const start = Date.now();
   while (orch.getWorkflow(taskId).running) {
     if (Date.now() - start > timeoutMs) throw new Error('等待编排器空闲超时');
@@ -700,314 +723,219 @@ async function waitIdle(orch: WorkflowOrchestrator, taskId: string, timeoutMs = 
   }
 }
 
-async function waitFor<T>(fn: () => T | null | undefined | false, timeoutMs = 20000): Promise<T> {
-  const start = Date.now();
-  while (true) {
-    const out = fn();
-    if (out) return out;
-    if (Date.now() - start > timeoutMs) throw new Error('waitFor 超时');
-    await sleep(10);
-  }
+function hookCtxFor(taskId: string, stageId = 'in_progress'): WorkflowHookContext {
+  return { taskId, runId: 'ph-fake-run-ctx', agentId: 'builtin-assistant', stageId, stepId: null };
 }
 
-function submit(runner: FakeRunner, ctx: WorkflowHookContext, plan: any): { success: boolean; result?: string; error?: string } {
-  return runner.workflowHooks!.submitPlan(ctx, plan);
+function taskEventTitles(store: WebStore, taskId: string): string[] {
+  return store.listTaskEvents(taskId).map((e) => e.title);
 }
 
-function oneStepPlan(summary: string, extra: Partial<{ title: string }> = {}): any {
-  return {
-    summary,
-    steps: [
-      {
-        title: extra.title ?? '写入文件并验证',
-        description: '新增成果文件',
-        instruction: '在仓库根目录新增 result.txt，内容为 ok，完成后汇报。',
-        agentKey: 'main',
-        acceptance: ['result.txt 存在且内容为 ok'],
-      },
-    ],
-  };
-}
+describe('新编排器：steps / phases 恒空，旧计划历史不再进入工作流视图', () => {
+  test('库中已有旧 plan_steps 与 plan_revisions 时，getWorkflow 仍返回空 steps / 空 phases，旧数据保持原样', async () => {
+    const { store, cwd } = setup('legacy-hidden');
+    const taskId = 'task-legacy-hidden';
+    makeTaskRow(store, taskId, cwd);
+    putPlan(store, taskId, { version: 2, status: 'executing', summary: '旧计划 v2', autoReworkCount: 2, degraded: true, createdAt: T0 });
+    const s1 = putStep(store, taskId, 1, { id: 'hidden-s1', status: 'failed', title: '旧步骤一' });
+    putStep(store, taskId, 2, { id: 'hidden-s2', status: 'pending', dependsOn: [s1.id], title: '旧步骤二' });
+    putRev(store, taskId, 1, 'submitted', T0 + 10, {
+      summary: '旧计划 v1',
+      steps: [revStep('hidden-r1', 1), revStep('hidden-r2', 2, { dependsOn: ['hidden-r1'] })],
+    });
+    putRev(store, taskId, 1, 'feedback', T0 + 500, { comment: '自动返工：历史原因', steps: [revStep('hidden-r1', 1)] });
+    putRev(store, taskId, 2, 'submitted', T0 + 900, { summary: '旧计划 v2', steps: [revStep('hidden-s1', 1), revStep('hidden-s2', 2)] });
+    // 历史遗留的失败类事件与旧规划运行也不应让新视图“复活”阶段
+    putEvent(store, taskId, 'rework_requested', T0 + 800, { auto: true, autoReworkCount: 2 });
 
-/** 当前计划每条验收标准的逐条结果（测试夹具）：默认全部通过；failed=true 时全部未通过并附未达标证据。 */
-function reviewGrades(store: WebStore, taskId: string, failed = false, evidence?: string) {
-  return buildReviewCriteria(store.listPlanSteps(taskId)).map((c) => ({
-    criteriaId: c.criteriaId,
-    passed: !failed,
-    evidence: evidence ?? (failed ? `未满足该条款：${c.text}` : `已核对 ${c.criteriaId} 对应产物与命令输出`),
-  }));
-}
+    const runner = new FakeRunner(store, () => ({ text: '收到，开始处理。' }));
+    const orch = new WorkflowOrchestrator(store, runner);
+    orch.start(taskId);
+    await waitIdle(orch, taskId);
 
-function deferred<T = void>(): { promise: Promise<T>; resolve: (v: T) => void } {
-  let resolve!: (v: T) => void;
-  const promise = new Promise<T>((r) => (resolve = r));
-  return { promise, resolve };
-}
-
-test('编排器：自动返工归档完整快照且版本连续，重规划占位期间 phases 保留旧图', async () => {
-  const { store, cwd } = setup('orch-replan');
-  const taskId = 'task-orch-replan';
-  makeTaskRow(store, taskId, cwd);
-
-  let planCalls = 0;
-  let reviewCalls = 0;
-  const planGate = deferred();
-  const runner: FakeRunner = new FakeRunner(store, async (call) => {
-    if (call.wf.mode === 'plan') {
-      const idx = planCalls++;
-      if (idx === 0) {
-        const r = submit(runner, call.ctx, {
-          summary: '首次计划：创建两个文件并汇总',
-          steps: [
-            { title: '创建文件 A', description: '写入 a.txt', instruction: '在仓库根目录新增 a.txt，内容为 a。', agentKey: 'main', acceptance: ['a.txt 存在'] },
-            {
-              title: '创建文件 B',
-              description: '写入 b.txt',
-              instruction: '在仓库根目录新增 b.txt，内容为 b。',
-              agentKey: 'main',
-              dependsOn: ['step-1'],
-              acceptance: ['b.txt 存在'],
-            },
-          ],
-        });
-        expect(r.success).toBe(true);
-        return { text: '计划已提交。' };
-      }
-      if (idx === 1) {
-        await planGate.promise;
-        const r = submit(runner, call.ctx, {
-          summary: '第二次计划：补全校验后重新落地',
-          steps: [
-            { title: '补全校验并写入', description: '写入 c.txt', instruction: '在仓库根目录新增 c.txt，内容为 c。', agentKey: 'main', acceptance: ['c.txt 存在'] },
-          ],
-        });
-        expect(r.success).toBe(true);
-        return { text: '新计划已提交。' };
-      }
-      return { text: '本轮不再提交计划。' };
-    }
-    if (call.wf.mode === 'step') {
-      const step = call.session.planStepId ? store.getPlanStep(call.session.planStepId) : null;
-      fs.writeFileSync(path.join(call.session.cwd, `step-${step?.seq ?? 'x'}.txt`), 'ok', 'utf8');
-      return { text: '已完成步骤并写入成果文件，已运行验证确认文件存在。' };
-    }
-    const rIdx = reviewCalls++;
-    const verdict = rIdx === 0 ? { passed: false, summary: '验收未通过：缺少校验说明', issues: ['缺少校验说明'] } : { passed: false, summary: '复核仍未通过：缺少边界用例', issues: ['缺少边界用例'] };
-    const res = runner.workflowHooks!.reportReview(call.ctx, { ...verdict, grades: reviewGrades(store, taskId, true) });
-    expect(res.success).toBe(true);
-    return { text: '已提交验收结论。' };
-  });
-  const orch = new WorkflowOrchestrator(store, runner);
-  orch.start(taskId);
-
-  // 等待第二次规划 run 开始（此时 v1 已归档、v2 占位已建立）
-  await waitFor(() => planCalls >= 2);
-  await waitFor(() => {
     const wf = orch.getWorkflow(taskId);
-    return wf.plan && wf.plan.version === 2 && wf.plan.status === 'planning';
+    expect(wf.steps).toEqual([]);
+    expect(wf.phases).toEqual([]);
+    expect(wf.stepsTotal).toBe(0);
+    expect(wf.stepsCompleted).toBe(0);
+    expect(wf.stepsFailed).toBe(0);
+    expect(wf.activeStepTitle).toBeNull();
+    expect(wf.activeStepSeq).toBeNull();
+    expect(wf.autoReworkCount).toBe(0);
+    expect(wf.degraded).toBe(false);
+    expect(wf.workers).toEqual([]);
+    expect(wf.reports).toEqual([]);
+    // 计划记录本身不被重建/升级：仍为原来的 v2 与 2 条历史步骤
+    expect(wf.plan?.version).toBe(2);
+    expect(wf.plan?.status).toBe('executing');
+    expect(store.listPlanSteps(taskId)).toHaveLength(2);
+    expect(store.listPlanRevisions(taskId)).toHaveLength(3);
+    // 旧的只读推导函数仍可用于历史数据展示（不依赖 getWorkflow）
+    expect(buildPlanPhases(store, taskId).length).toBeGreaterThanOrEqual(1);
   });
-  const mid = orch.getWorkflow(taskId);
-  expect(mid.phases).toHaveLength(2);
-  expect(mid.phases[0]).toMatchObject({
-    version: 1,
-    active: false,
-    reason: 'auto_rework',
-    reasonLabel: '自动返工',
-    summary: '首次计划：创建两个文件并汇总',
-  });
-  expect(mid.phases[0].comment).toContain('自动返工');
-  expect(mid.phases[0].endedAt).toBe(mid.phases[1].createdAt);
-  expect(mid.phases[0].steps).toHaveLength(2);
-  expect(mid.phases[0].steps[0].status).toBe('completed');
-  expect(mid.phases[0].steps[1].status).toBe('completed');
-  expect(mid.phases[0].steps[1].dependsOn).toEqual([mid.phases[0].steps[0].id]);
-  expect(mid.phases[0].steps[0].sessionId).toBeTruthy();
-  expect(mid.phases[0].steps[0].attempts).toBeGreaterThanOrEqual(1);
-  expect(typeof mid.phases[0].steps[0].startedAt).toBe('number');
-  expect(typeof mid.phases[0].steps[0].finishedAt).toBe('number');
-  expect(typeof mid.phases[0].steps[0].updatedAt).toBe('number');
-  // 占位阶段：当前步骤为空，但旧图仍在 phases 中
-  expect(mid.phases[1]).toMatchObject({ version: 2, active: true, endedAt: null, reason: 'auto_rework' });
-  expect(mid.phases[1].steps).toEqual([]);
-  expect(mid.steps).toEqual([]);
 
-  planGate.resolve();
-  await waitIdle(orch, taskId);
-
-  // 第二次计划 v2 也被归档（v2 feedback），第三次占位 v3 未提交计划 → plan_failed 暂停
-  const finalWf = orch.getWorkflow(taskId);
-  expect(finalWf.plan?.pauseKind).toBe('plan_failed');
-  expect(finalWf.phases.map((p) => p.version)).toEqual([1, 2, 3]);
-  expect(finalWf.phases.map((p) => p.active)).toEqual([false, false, true]);
-  expect(finalWf.phases[1].active).toBe(false);
-  expect(finalWf.phases[1].steps).toHaveLength(1);
-  expect(finalWf.phases[1].steps[0].status).toBe('completed');
-  expect(finalWf.phases[1].summary).toBe('第二次计划：补全校验后重新落地');
-  expect(finalWf.phases[2].active).toBe(true);
-  expect(finalWf.phases[2].steps).toEqual([]);
-  expect(finalWf.phases[2].version).toBe(3);
-
-  // plan_revisions 完整快照：版本 [1,1,2,2]，无重复提交版本；归档步骤带执行字段
-  const revs = store.listPlanRevisions(taskId);
-  expect(revs.map((r) => `${r.version}:${r.kind}`)).toEqual(['1:submitted', '1:feedback', '2:submitted', '2:feedback']);
-  const archivedV1 = revs.find((r) => r.version === 1 && r.kind === 'feedback')!;
-  expect(archivedV1.comment).toContain('自动返工');
-  expect(archivedV1.steps).toHaveLength(2);
-  for (const s of archivedV1.steps) {
-    expect(Array.isArray(s.acceptance)).toBe(true);
-    expect(s.status).toBe('completed');
-    expect(typeof s.sessionId).toBe('string');
-    expect(s.attempts).toBeGreaterThanOrEqual(1);
-    expect(typeof s.startedAt).toBe('number');
-    expect(typeof s.finishedAt).toBe('number');
-    expect(typeof s.updatedAt).toBe('number');
-    expect(s.error).toBeNull();
-  }
-  expect(archivedV1.steps[1].dependsOn).toEqual([archivedV1.steps[0].id]);
-  const archivedV2 = revs.find((r) => r.version === 2 && r.kind === 'feedback')!;
-  expect(archivedV2.steps).toHaveLength(1);
-  expect(archivedV2.steps[0].status).toBe('completed');
-
-  // 运行归属完整且不重复：所有 task_runs 恰好出现在一个 phase
-  const allPhaseRuns = finalWf.phases.flatMap((p) => p.runs.map((r) => r.id));
-  const storedRuns = store.listTaskRuns(taskId);
-  expect(allPhaseRuns.length).toBe(new Set(allPhaseRuns).size);
-  expect(allPhaseRuns.sort()).toEqual(storedRuns.map((r) => r.id).sort());
-  // 每个阶段的 step 运行按 stepId 归到对应阶段
-  for (const phase of finalWf.phases) {
-    const ids = new Set(phase.steps.map((s) => s.id));
-    for (const r of phase.runs) if (r.kind === 'step' && r.stepId) expect(ids.has(r.stepId)).toBe(true);
-  }
-
-  // plan_submitted 事件版本与此一致
-  const submittedEvents = store
-    .listTaskEvents(taskId)
-    .filter((e) => e.type === 'plan_submitted' && e.title.startsWith('已生成执行计划'));
-  expect(submittedEvents.map((e) => e.title)).toEqual([expect.stringContaining('v1'), expect.stringContaining('v2')]);
-});
-
-test('编排器：规划提交连续失败 3 次暂停并携带最后原因；retry 后版本基于历史最大修订递增', async () => {
-  const { store, cwd } = setup('orch-retry');
-  const taskId = 'task-orch-retry';
-  makeTaskRow(store, taskId, cwd);
-
-  let planCalls = 0;
-  const runner: FakeRunner = new FakeRunner(store, async (call) => {
-    if (call.wf.mode === 'plan') {
-      const idx = planCalls++;
-      if (idx === 0) {
-        // 模拟 runner 在解析/截断失败时通知编排器（与真实 runner 的 failPlanSubmit 路径一致）
-        const reasons = [
-          '工具参数在输出中被截断：缺少闭合括号',
-          '缺少闭合引号（第 1925 个字符附近）',
-          '工具参数在输出中被截断：steps 数组中途结束',
-        ];
-        const results = reasons.map((reason) => runner.workflowHooks!.notePlanSubmitFailure!(call.ctx, { kind: 'truncated', reason }));
-        expect(results[0].success).toBe(false);
-        expect(results[0].error).toContain('剩余 2 次机会');
-        expect(results[1].success).toBe(false);
-        expect(results[1].error).toContain('剩余 1 次机会');
-        expect(results[2].success).toBe(true);
-        return { text: '已暂停。' };
+  test('总控直驱全流程（start → pause → retry → complete_task → accept → 人工打回 → 再完成）不产生任何计划版本、步骤或自动返工', async () => {
+    const { store, cwd } = setup('no-phases-flow');
+    const taskId = 'task-no-phases-flow';
+    makeTaskRow(store, taskId, cwd, { taskStatus: 'in_progress' });
+    let h: WorkflowHooks;
+    let turn = 0;
+    const runner = new FakeRunner(store, async (call) => {
+      turn += 1;
+      if (turn === 1) return { text: '先做一轮检查，暂不确认完成。' };
+      if (call.prompt.includes('【重新处理】') || call.prompt.includes('打回重做')) {
+        await h.submitReport!(call.ctx, { title: '重新处理完成', summary: '已按打回意见修改' });
       }
-      if (idx === 1) {
-        const r = submit(runner, call.ctx, oneStepPlan('重试后的计划 v4：写入 result.txt'));
-        expect(r.success).toBe(true);
-        return { text: '计划已提交。' };
-      }
-      return { text: '本轮不再提交计划。' };
+      const done = await h.completeTask!(call.ctx, { summary: turn === 2 ? '重试回合完成任务' : '打回后重新完成任务' });
+      expect(done.success).toBe(true);
+      return { text: '任务完成。' };
+    });
+    const orch = new WorkflowOrchestrator(store, runner);
+    h = runner.workflowHooks!;
+
+    // 1) 启动：coordinator 模式，执行中，无版本、无步骤、无阶段
+    orch.start(taskId);
+    await waitIdle(orch, taskId);
+    expect(runner.calls).toHaveLength(1);
+    expect(runner.calls[0].wf.mode).toBe('coordinator');
+    expect(runner.calls[0].prompt).toContain('【开始任务】');
+    let wf = orch.getWorkflow(taskId);
+    expect(wf.plan?.version).toBe(1);
+    expect(wf.plan?.status).toBe('executing');
+    expect(wf.phase).toBe('developing');
+    expect(wf.steps).toEqual([]);
+    expect(wf.phases).toEqual([]);
+    expect(wf.autoReworkCount).toBe(0);
+    expect(wf.degraded).toBe(false);
+
+    // 2) 暂停：不改版本、不归档、不生成阶段
+    orch.pause(taskId, '先停一下');
+    wf = orch.getWorkflow(taskId);
+    expect(wf.plan?.status).toBe('paused');
+    expect(wf.plan?.pauseKind).toBe('manual');
+    expect(wf.steps).toEqual([]);
+    expect(wf.phases).toEqual([]);
+    expect(store.listPlanRevisions(taskId)).toEqual([]);
+
+    // 3) 重试：以 coordinator 模式续推，不重新规划
+    orch.retry(taskId);
+    await waitIdle(orch, taskId);
+    expect(runner.calls).toHaveLength(2);
+    expect(runner.calls[1].wf.mode).toBe('coordinator');
+    expect(runner.calls[1].prompt).toContain('【重试任务】');
+    wf = orch.getWorkflow(taskId);
+    expect(wf.plan?.status).toBe('completed');
+    expect(wf.plan?.version).toBe(1);
+    expect(wf.phase).toBe('awaiting_acceptance');
+    expect(wf.steps).toEqual([]);
+    expect(wf.phases).toEqual([]);
+    expect(store.listPlanRevisions(taskId)).toEqual([]);
+    expect(store.listPlanSteps(taskId)).toEqual([]);
+
+    // 4) 验收：不归档、不生成新阶段
+    wf = orch.accept(taskId);
+    expect(wf.phase).toBe('delivered');
+    expect(wf.plan?.acceptedAt).toBeTruthy();
+    expect(wf.plan?.version).toBe(1);
+    expect(wf.steps).toEqual([]);
+    expect(wf.phases).toEqual([]);
+    expect(store.listPlanRevisions(taskId)).toEqual([]);
+
+    // 5) 人工打回：只递增 reworkCount 并重新驱动总控，不进入自动返工/降级门禁/版本递增
+    orch.rework(taskId, '请补充 README 说明');
+    await waitIdle(orch, taskId);
+    expect(runner.calls).toHaveLength(3);
+    expect(runner.calls[2].wf.mode).toBe('coordinator');
+    expect(runner.calls[2].prompt).toContain('【打回重做】');
+    expect(runner.calls[2].prompt).toContain('请补充 README 说明');
+    wf = orch.getWorkflow(taskId);
+    expect(wf.plan?.status).toBe('completed');
+    expect(wf.plan?.version).toBe(1);
+    expect(wf.plan?.reworkCount).toBe(1);
+    expect(wf.plan?.autoReworkCount ?? 0).toBe(0);
+    expect(wf.plan?.degraded ?? false).toBe(false);
+    expect(wf.autoReworkCount).toBe(0);
+    expect(wf.degraded).toBe(false);
+    expect(wf.phases).toEqual([]);
+    expect(wf.steps).toEqual([]);
+    expect(store.listPlanRevisions(taskId)).toEqual([]);
+    expect(store.listPlanSteps(taskId)).toEqual([]);
+    expect(wf.reports.map((r) => r.title)).toEqual(['重新处理完成']);
+
+    // 事件中只有人工打回，没有自动返工/计划提交/评审/阶段推进
+    const types = store.listTaskEvents(taskId).map((e) => e.type as string);
+    expect(types).toContain('rework_requested');
+    expect(types.filter((t) => t === 'rework_requested')).toHaveLength(1);
+    // 旧步进/评审/自动返工/降级事件一个都不能出现
+    for (const legacy of [
+      'review_submitted',
+      'plan_regenerated',
+      'plan_edited',
+      'step_started',
+      'step_finished',
+      'step_verification',
+      'degraded_passed',
+      'degraded_failed',
+    ]) {
+      expect(types).not.toContain(legacy);
     }
-    if (call.wf.mode === 'step') {
-      fs.writeFileSync(path.join(call.session.cwd, 'result.txt'), 'ok', 'utf8');
-      return { text: '已完成步骤并验证结果文件存在。' };
+    // 新架构不再投影“提交执行计划（0 步）”之类不存在的规划回合
+    const planSubmitted = store.listTaskEvents(taskId).filter((e) => e.type === 'plan_submitted');
+    expect(planSubmitted).toHaveLength(0);
+    expect(types).not.toContain('plan_approved');
+  });
+
+  test('旧 submit_plan / report_review 钩子被拒绝：不写 plan_revisions / steps，不进入 plan_failed 暂停，不产生评审事件', async () => {
+    const { store, cwd } = setup('reject-old');
+    const taskId = 'task-reject-old';
+    makeTaskRow(store, taskId, cwd, { taskStatus: 'in_progress' });
+    const runner = new FakeRunner(store, () => ({ text: '本轮结束。' }));
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+    orch.start(taskId);
+    await waitIdle(orch, taskId);
+    const before = orch.getWorkflow(taskId);
+    expect(before.plan?.status).toBe('executing');
+    expect(before.plan?.version).toBe(1);
+
+    const ctx = hookCtxFor(taskId);
+    // 连续 4 次旧 submit_plan（超过旧 MAX_INVALID_PLAN_ATTEMPTS=3）：仍只是被拒绝，不暂停、不累计 plan_failed
+    for (let i = 0; i < 4; i += 1) {
+      const res = await h.submitPlan!(ctx, {
+        summary: `旧计划 ${i + 1}`,
+        steps: [
+          {
+            title: '不应存在的步骤',
+            description: '旧工作流残留',
+            instruction: '创建文件',
+            agentId: 'builtin-assistant',
+            dependsOn: [],
+            acceptance: [],
+          },
+        ],
+      });
+      expect(res.success).toBe(false);
+      expect(res.error).toMatch(/不再使用计划审批/);
+      expect(res.error).toContain('派发子代理');
     }
-    const r = runner.workflowHooks!.reportReview(call.ctx, { passed: false, summary: '仍未通过', issues: ['缺少测试'], grades: reviewGrades(store, taskId, true) });
-    expect(r.success).toBe(true);
-    return { text: '已提交验收结论。' };
+    const review = await h.reportReview!(ctx, { passed: false, summary: '旧评审入口' });
+    expect(review.success).toBe(false);
+    expect(review.error).toMatch(/不再使用独立评审阶段/);
+
+    const after = orch.getWorkflow(taskId);
+    expect(after.plan?.status).toBe('executing');
+    expect(after.plan?.pauseKind ?? null).toBeNull();
+    expect(after.plan?.version).toBe(1);
+    expect(after.plan?.autoReworkCount ?? 0).toBe(0);
+    expect(after.steps).toEqual([]);
+    expect(after.phases).toEqual([]);
+    expect(after.phase).toBe('developing');
+    expect(store.listPlanRevisions(taskId)).toEqual([]);
+    expect(store.listPlanSteps(taskId)).toEqual([]);
+    const events = store.listTaskEvents(taskId);
+    expect(events.filter((e) => (e.type as string) === 'plan_submit_failed')).toHaveLength(0);
+    expect(events.filter((e) => (e.type as string) === 'review_submitted')).toHaveLength(0);
+    expect(events.filter((e) => e.type === 'rework_requested')).toHaveLength(0);
+    expect(events.filter((e) => (e.phase as string) === 'plan' || (e.phase as string) === 'review')).toHaveLength(0);
   });
-  const orch = new WorkflowOrchestrator(store, runner);
-  orch.start(taskId);
-  await waitIdle(orch, taskId);
-
-  const paused = orch.getWorkflow(taskId);
-  expect(paused.plan).toMatchObject({ status: 'paused', pauseKind: 'plan_failed', version: 1 });
-  expect(paused.plan?.pauseReason).toContain('计划提交连续失败');
-  expect(paused.plan?.pauseReason).toContain('steps 数组中途结束');
-  expect(paused.plan?.error ?? '').toContain('工具参数在输出中被截断');
-  expect(paused.steps).toEqual([]);
-  expect(paused.phases).toHaveLength(1);
-  expect(paused.phases[0]).toMatchObject({ version: 1, active: true, steps: [] });
-  const failEvents = store.listTaskEvents(taskId).filter((e) => e.type === 'tool_call' && e.payload?.planSubmit === true);
-  expect(failEvents).toHaveLength(3);
-  expect(failEvents.map((e) => e.title)).toEqual([
-    '计划提交失败',
-    '计划提交失败',
-    '计划提交连续失败，规划已暂停',
-  ]);
-  expect(failEvents.every((e) => e.status === 'failed' && e.phase === 'plan' && e.actorKind === 'tool')).toBe(true);
-  expect(failEvents.map((e) => e.payload.attempt)).toEqual([1, 2, 3]);
-  expect(failEvents.every((e) => e.payload.failureKind === 'truncated')).toBe(true);
-
-  // 旧数据：任务已有历史修订 v3（例如旧版实现遗留），但当前 plan v1 无步骤且暂停 plan_failed
-  putRev(store, taskId, 3, 'submitted', Date.now() - 5000, {
-    summary: '历史遗留计划 v3',
-    steps: [revStep('legacy-3-s1', 1)],
-  });
-  const beforeRetry = orch.getWorkflow(taskId);
-  expect(beforeRetry.phases.map((p) => p.version)).toEqual([1]);
-  expect(beforeRetry.phases[0].steps).toEqual([]);
-
-  // retry：清掉旧 plan 后重新规划，占位版本不得回退到 1/2，必须是历史最大修订 + 1 = 4
-  orch.retry(taskId);
-  await waitIdle(orch, taskId);
-
-  const after = orch.getWorkflow(taskId);
-  const revs = store.listPlanRevisions(taskId);
-  expect(revs.map((r) => `${r.version}:${r.kind}`)).toEqual(['3:submitted', '4:submitted', '4:feedback']);
-  expect(revs.find((r) => r.version === 4 && r.kind === 'submitted')?.summary).toBe('重试后的计划 v4：写入 result.txt');
-  expect(revs.find((r) => r.version === 4 && r.kind === 'submitted')?.steps).toHaveLength(1);
-  const submittedTitles = store
-    .listTaskEvents(taskId)
-    .filter((e) => e.type === 'plan_submitted' && e.title.startsWith('已生成执行计划'))
-    .map((e) => e.title);
-  expect(submittedTitles).toEqual([expect.stringContaining('v4')]);
-  // 当前占位 v5（v4 归档后），历史 v3/v4 均保留；最终因未提交计划暂停
-  expect(after.plan?.pauseKind).toBe('plan_failed');
-  expect(after.plan?.version).toBe(5);
-  expect(after.phases.map((p) => p.version)).toEqual([3, 4, 5]);
-  expect(after.phases[0].steps.map((s) => s.id)).toEqual(['legacy-3-s1']);
-  expect(after.phases[1].steps).toHaveLength(1);
-  expect(after.phases[1].steps[0].status).toBe('completed');
-  expect(after.phases[2].active).toBe(true);
-  expect(after.phases[2].steps).toEqual([]);
-  // 版本严格递增且 plan_steps 已清空（暂停占位）
-  const revVersions = revs.map((r) => r.version);
-  expect(revVersions).toEqual([...revVersions].sort((a, b) => a - b));
-  expect(store.listPlanSteps(taskId)).toEqual([]);
 });
-
-test('编排器：重规划占位期间若历史同版本修订带步骤，重启恢复/规划失败时旧步骤仍保留在 phases', async () => {
-  const { store, cwd } = setup('orch-legacy');
-  const taskId = 'task-orch-legacy';
-  makeTaskRow(store, taskId, cwd);
-  // 旧数据现场：plan v1 是空占位（旧版重规划重置版本），revision v1 feedback 带完整步骤
-  putPlan(store, taskId, { version: 1, summary: '', status: 'planning', approvedAt: null, createdAt: T0 + 3000 });
-  putRev(store, taskId, 1, 'submitted', T0 + 10, { summary: '旧计划', steps: [revStep('l-s1', 1), revStep('l-s2', 2)] });
-  putRev(store, taskId, 1, 'feedback', T0 + 2000, {
-    summary: '旧计划',
-    comment: '自动返工：步骤失败',
-    steps: [revStep('l-s1', 1, { status: 'completed', attempts: 1 }), revStep('l-s2', 2, { status: 'failed', attempts: 1, dependsOn: ['l-s1'], error: '失败' })],
-  });
-  const phases = orchPhases(store, taskId);
-  // 同版本冲突且当前 steps 为空：旧修订步骤直接作为活动阶段展示，图不归零
-  expect(phases).toHaveLength(1);
-  expect(phases[0].active).toBe(true);
-  expect(phases[0].steps.map((s) => s.id)).toEqual(['l-s1', 'l-s2']);
-  expect(phases[0].steps[0].status).toBe('completed');
-  expect(phases[0].steps[1].status).toBe('failed');
-  expect(phases[0].steps[1].dependsOn).toEqual(['l-s1']);
-});
-
-function orchPhases(store: WebStore, taskId: string) {
-  return new WorkflowOrchestrator(store, new FakeRunner(store, () => ({}))).getWorkflow(taskId).phases;
-}

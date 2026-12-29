@@ -33,7 +33,7 @@ export interface ExecToolRuntime {
   onAudit?: (event: ExecAuditEvent) => void;
 }
 
-export type WorkflowToolMode = 'chat' | 'plan' | 'step' | 'review' | 'merge';
+export type WorkflowToolMode = 'chat' | 'plan' | 'step' | 'review' | 'merge' | 'coordinator' | 'worker';
 
 export interface WorkflowToolRuntime {
   taskId: string;
@@ -45,6 +45,15 @@ export interface WorkflowToolRuntime {
   submitPlan?: (args: any) => ToolExecutionResult;
   reportReview?: (args: any) => ToolExecutionResult;
   saveArtifact?: (args: any) => ToolExecutionResult;
+  // 总控模式工具：派发/沟通/等待/合并子代理、主动汇报、完成任务。
+  dispatchWorker?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  messageWorker?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  waitWorkers?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  listWorkers?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  mergeWorker?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  stopWorker?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  submitReport?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  completeTask?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
 }
 
 export interface ToolExecutionResult {
@@ -1173,6 +1182,130 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
   // 不暴露任何编排工具（submit_plan / report_review / save_artifact 等）。
   if (mode === 'merge') return [];
   const defs: FunctionToolDef[] = [];
+  if (mode === 'coordinator') {
+    defs.push(
+      {
+        type: 'function',
+        function: {
+          name: 'dispatch_worker',
+          description:
+            '派生一个可独立工作的子代理（worker）去完成一项具体任务。worker 拥有完整的工作区读写与命令执行权限，在独立分支/工作树中工作（非 Git 仓库则共享工作目录），完成后把报告交给你。可在同一轮或并行派发多个互不依赖的 worker。你是总控：负责判断、拆解、派发、汇总与最终验证，不要事必躬亲。',
+          parameters: {
+            type: 'object',
+            properties: {
+              task: { type: 'string', description: '交给 worker 的完整任务说明：目标、范围、约束、验收标准与需要返回的内容' },
+              name: { type: 'string', description: '可选：worker 的简短名称（如「前端实现」）' },
+              role: { type: 'string', description: '可选：worker 的角色定位（如 实现 / 调研 / 测试）' },
+            },
+            required: ['task'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'message_worker',
+          description:
+            '向已有 worker 发送后续消息（追问、补充要求、要求修正）。worker 正在运行时消息会排队、本轮结束后自动送达；已报告但尚未合并、已停止或失败的 worker 会立即唤醒继续工作；已经合并的 worker 隔离工作树已清理，不能再发消息，请按需派发新的 worker。',
+          parameters: {
+            type: 'object',
+            properties: {
+              worker_id: { type: 'string', description: 'worker 的 id（可从 dispatch_worker / list_workers 获得）' },
+              message: { type: 'string', description: '发给 worker 的消息内容' },
+            },
+            required: ['worker_id', 'message'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'wait_worker',
+          description: '等待一个或多个正在工作的 worker 结束当前轮次（进入 reported/failed/stopped/merged），返回它们的状态与最新报告摘要。不传 worker_ids 时等待当前所有运行中的 worker；超时后先返回当前状态，稍后可再次调用。',
+          parameters: {
+            type: 'object',
+            properties: {
+              worker_ids: { type: 'array', items: { type: 'string' }, description: '要等待的 worker id 列表；省略则等待全部运行中的 worker' },
+              timeout_seconds: { type: 'number', description: '最长等待秒数（1–120，默认 60）' },
+            },
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'list_workers',
+          description: '列出本任务全部 worker 的状态、分支、最近报告与错误信息。',
+          parameters: { type: 'object', properties: {} },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'merge_worker',
+          description:
+            '把 worker 的成果合并回当前任务工作目录：先提交 worker 工作树的改动，再把其分支合并进任务分支；成功后清理隔离工作树与分支，该 worker 不能再接收消息。若发生合并冲突会中止合并且不修改工作目录，并返回冲突文件清单；此时隔离工作树会保留，请根据报告与冲突内容决定是让 worker 处理（message_worker）还是自己在任务工作目录解决后重试。非 Git 仓库/共享目录的 worker 无需合并，直接成功。',
+          parameters: {
+            type: 'object',
+            properties: {
+              worker_id: { type: 'string', description: '要合并的 worker id' },
+            },
+            required: ['worker_id'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'stop_worker',
+          description: '停止一个正在运行的 worker（可附原因）。已停止的 worker 之后仍可用 message_worker 重新唤醒。',
+          parameters: {
+            type: 'object',
+            properties: {
+              worker_id: { type: 'string', description: 'worker id' },
+              reason: { type: 'string', description: '可选：停止原因' },
+            },
+            required: ['worker_id'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'submit_report',
+          description:
+            '由你（总控）主动向用户的收件箱提交一条汇报。只在确实有必要让用户知晓（阶段性结论、需要用户知晓的风险/取舍、完成摘要等）时使用；不要每个步骤都发，也不要把子代理原始汇报直接转发了事。',
+          parameters: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: '汇报标题（简短）' },
+              summary: { type: 'string', description: '一两句话的摘要' },
+              body: { type: 'string', description: '可选：详细内容（Markdown）' },
+            },
+            required: ['title', 'summary'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'complete_task',
+          description:
+            '任务目标已全部完成并经过你核验后，调用本工具结束任务并进入「待验收」状态。必须如实填写完成摘要（做了什么、验证结果、遗留问题）；未完成时不要调用。要求没有运行中的 worker，且已汇报并带独立分支的 worker 成果已合并（不需要的也应在摘要中说明）。',
+          parameters: {
+            type: 'object',
+            properties: {
+              summary: { type: 'string', description: '完成摘要：交付内容、验证结果与遗留问题（Markdown）' },
+            },
+            required: ['summary'],
+          },
+        },
+      },
+    );
+  }
+  if (mode === 'worker') {
+    // worker 只用内置读写/执行/检索工具，不暴露任何编排或再派发工具。
+  }
   if (mode === 'plan') {
     defs.push({
       type: 'function',
@@ -1278,7 +1411,7 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
       },
     });
   }
-  if (mode === 'chat' || mode === 'plan' || mode === 'step' || mode === 'review') {
+  if (mode === 'chat' || mode === 'plan' || mode === 'step' || mode === 'review' || mode === 'coordinator') {
     defs.push({
       type: 'function',
       function: {
@@ -1317,6 +1450,38 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
     if (name === 'save_artifact') {
       if (!ctx.workflow?.saveArtifact) return { success: false, error: '当前运行不支持 save_artifact（仅任务流程可用）' };
       return ctx.workflow.saveArtifact(args);
+    }
+    if (name === 'dispatch_worker') {
+      if (!ctx.workflow?.dispatchWorker) return { success: false, error: 'dispatch_worker 仅任务总控模式可用' };
+      return await ctx.workflow.dispatchWorker(args);
+    }
+    if (name === 'message_worker') {
+      if (!ctx.workflow?.messageWorker) return { success: false, error: 'message_worker 仅任务总控模式可用' };
+      return await ctx.workflow.messageWorker(args);
+    }
+    if (name === 'wait_worker') {
+      if (!ctx.workflow?.waitWorkers) return { success: false, error: 'wait_worker 仅任务总控模式可用' };
+      return await ctx.workflow.waitWorkers(args);
+    }
+    if (name === 'list_workers') {
+      if (!ctx.workflow?.listWorkers) return { success: false, error: 'list_workers 仅任务总控模式可用' };
+      return await ctx.workflow.listWorkers(args);
+    }
+    if (name === 'merge_worker') {
+      if (!ctx.workflow?.mergeWorker) return { success: false, error: 'merge_worker 仅任务总控模式可用' };
+      return await ctx.workflow.mergeWorker(args);
+    }
+    if (name === 'stop_worker') {
+      if (!ctx.workflow?.stopWorker) return { success: false, error: 'stop_worker 仅任务总控模式可用' };
+      return await ctx.workflow.stopWorker(args);
+    }
+    if (name === 'submit_report') {
+      if (!ctx.workflow?.submitReport) return { success: false, error: 'submit_report 仅任务总控模式可用' };
+      return await ctx.workflow.submitReport(args);
+    }
+    if (name === 'complete_task') {
+      if (!ctx.workflow?.completeTask) return { success: false, error: 'complete_task 仅任务总控模式可用' };
+      return await ctx.workflow.completeTask(args);
     }
     if (name === 'delegate_task') {
       // 委派由运行器在主流程中特殊处理（需要访问会话/模型/用量）；这里只做兜底拒绝，绝不静默成功。

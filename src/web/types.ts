@@ -655,6 +655,44 @@ export interface WorkflowView extends WorkflowSummary {
   degraded: boolean;
   /** 当前看板/设置解析出的并行上限（1..4）。 */
   parallelLimit: number;
+  /** 总控派生的子代理（worker）列表；新工作流下 steps 恒为空。 */
+  workers: WorkflowWorker[];
+  /** 总控主动提交给收件箱的汇报。 */
+  reports: TaskReport[];
+}
+
+export type WorkerStatus = 'queued' | 'running' | 'idle' | 'reported' | 'merged' | 'stopped' | 'failed';
+
+/** 总控派生的子代理。每个 worker 拥有独立会话与（Git 仓库内）独立工作树，完成后由总控合并。 */
+export interface WorkflowWorker {
+  id: string;
+  taskId: string;
+  name: string;
+  role: string;
+  status: WorkerStatus;
+  sessionId: string | null;
+  /** worker 的工作目录（隔离工作树路径或任务工作目录）。 */
+  cwd: string;
+  /** worker 的独立分支；仅有工作树时非空。 */
+  branch: string | null;
+  worktreePath: string | null;
+  /** worker 最近一次完成本轮工作后的报告文本。 */
+  report: string | null;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+  mergedAt: number | null;
+}
+
+/** 总控主动汇报（收件箱条目）。 */
+export interface TaskReport {
+  id: string;
+  taskId: string;
+  title: string;
+  summary: string;
+  body: string | null;
+  createdAt: number;
+  readAt: number | null;
 }
 
 export interface TaskBudgetView {

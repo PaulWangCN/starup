@@ -136,7 +136,7 @@ export function resolveUnattendedAsk(input: UnattendedAskInput): UnattendedAskRe
  * delegate：只读子代理运行模式（只允许只读检索工具，其余一律硬拒绝）。
  * merge：任务对话里的「合并冲突自动处理」运行模式（非 consult、非只读；不提供编排工具）。
  */
-export type WorkMode = 'chat' | 'plan' | 'step' | 'review' | 'merge' | 'delegate';
+export type WorkMode = 'chat' | 'plan' | 'step' | 'review' | 'merge' | 'delegate' | 'coordinator' | 'worker';
 
 export interface ToolAssessment {
   category: PolicyCategory;
@@ -162,6 +162,14 @@ export const AUTO_TOOLS = new Set([
   'delegate_task',
   'code_diagnostics',
   'code_impact',
+  'dispatch_worker',
+  'message_worker',
+  'wait_worker',
+  'list_workers',
+  'merge_worker',
+  'stop_worker',
+  'submit_report',
+  'complete_task',
 ]);
 /** 写入/编辑类工具（canonical 名）；旧名 write_file/edit_file 经 canonicalToolName 归一后同样命中。 */
 const WRITE_TOOLS = new Set(['write', 'edit']);
