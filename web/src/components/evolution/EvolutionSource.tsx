@@ -5,7 +5,6 @@ import {
   CircleAlert,
   CircleDot,
   Copy,
-  ExternalLink,
   GitBranch,
   Lightbulb,
   RefreshCw,
@@ -413,9 +412,6 @@ export function EvolutionSource({ toast, refreshKey, onChanged }: Props) {
                 正在运行的实例如果一边执行任务一边改自己的代码与数据，很容易把错误带进下一次启动。所以这里采用更稳的方式：
                 <strong>建议 → 普通任务 → 计划确认 → 独立验证 → 你验收 → 检查点/回滚 → 你决定发布</strong>。
               </p>
-              <button type="button" className="evo-link-btn" onClick={() => navigate('/night')}>
-                想把自迭代任务放到晚上跑？去夜航 <ExternalLink size={12} strokeWidth={1.7} aria-hidden />
-              </button>
             </div>
           </aside>
         </div>

@@ -1,4 +1,4 @@
-/* 自动化模块（定时任务 / 夜航）共享头部与二级切换。
+/* 自动化模块（定时任务）页头。
    颜色全部走 tokens.css 变量，深浅色主题共用一套结构；不引入光晕或渐变。 */
 
 .auto-hero {
@@ -12,54 +12,11 @@
 .auto-hero-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 10px 16px;
   flex-wrap: wrap;
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border-subtle);
-}
-
-.auto-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 11px;
-  border: 1px solid var(--border);
-  background: var(--bg-elev-2);
-}
-
-.auto-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: 8px;
-  color: var(--text-2);
-  font-size: 12.5px;
-  font-weight: 550;
-  line-height: 1.4;
-  text-decoration: none;
-  white-space: nowrap;
-  transition:
-    background-color 0.15s ease,
-    color 0.15s ease,
-    box-shadow 0.15s ease;
-}
-
-.auto-tab:hover {
-  color: var(--text);
-}
-
-.auto-tab.is-active {
-  background: var(--bg-panel);
-  color: var(--accent);
-  box-shadow: var(--shadow-sm);
-}
-
-.auto-tab:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
 }
 
 .auto-hero-actions {
@@ -75,6 +32,9 @@
   justify-content: space-between;
   gap: 18px 32px;
   flex-wrap: wrap;
+}
+
+.auto-hero-top + .auto-hero-body {
   padding-top: 16px;
 }
 
@@ -113,12 +73,6 @@
   min-width: 0;
 }
 
-/* 夜航沿用自身页面容器，只统一页面留白，和定时任务同一节奏 */
-.night-page.automation-page {
-  padding: 22px 28px 56px;
-  gap: 18px;
-}
-
 @media (max-width: 1240px) {
   .auto-hero-aside {
     flex-basis: 372px;
@@ -138,10 +92,6 @@
     flex-basis: 100%;
     min-width: 0;
   }
-
-  .night-page.automation-page {
-    padding: 18px 18px 48px;
-  }
 }
 
 @media (max-width: 640px) {
@@ -160,13 +110,5 @@
 
   .auto-desc {
     font-size: 12.5px;
-  }
-
-  .auto-tab {
-    padding: 6px 10px;
-  }
-
-  .night-page.automation-page {
-    padding: 14px 12px 40px;
   }
 }
