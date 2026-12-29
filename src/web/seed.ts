@@ -1,5 +1,11 @@
 import type { WebStore } from './store';
-import { builtinAgentId, BUILTIN_ROLE_TEMPLATES, LEGACY_BUILTIN_AGENT_IDS } from './roles';
+import {
+  COORDINATOR_AGENT_ID,
+  COORDINATOR_ROLE_KEY,
+  builtinAgentId,
+  BUILTIN_ROLE_TEMPLATES,
+  LEGACY_BUILTIN_AGENT_IDS,
+} from './roles';
 import { ensureDefaultBoard } from './boards';
 import { ensureDefaultWorkspace } from './workspaces';
 import type { Agent } from './types';
@@ -7,15 +13,41 @@ import type { Agent } from './types';
 /** 2.9：旧内置角色不再“停用保留”，而是彻底删除并把所有引用改指总控助手。 */
 const LEGACY_PURGE_KEY = 'migration_2_9_purge_legacy_roles';
 
-/** 确保系统内置 Agent（仅总控助手）存在；已有内置 Agent 不会被覆盖（保留用户的编辑）。 */
+/**
+ * 确保系统内置 Agent（仅总控助手）存在，并且每次启动都用 roles.ts 的人设覆盖库中记录：
+ * 总控是只读的内置成员，库里历史遗留的编辑（名称/描述/图标/提示词）、模型绑定、私有技能/MCP 勾选都不再生效。
+ * 技能与 MCP 在运行时直接取全局启用项，因此这里把旧勾选清空。
+ */
 export function seedBuiltinAgents(store: WebStore): void {
-  const existing = new Map(store.listAgentRows().map((a) => [a.id, a]));
   const now = Date.now();
   BUILTIN_ROLE_TEMPLATES.forEach((tpl, index) => {
     const id = builtinAgentId(tpl.key);
-    if (existing.has(id)) return;
-    const agent: Agent = {
-      id,
+    const existing = store.getAgentRow(id);
+    if (!existing) {
+      const agent: Agent = {
+        id,
+        name: tpl.name,
+        description: tpl.description,
+        icon: tpl.icon,
+        color: tpl.color,
+        systemPrompt: tpl.systemPrompt,
+        modelConfigId: null,
+        modelId: null,
+        enabled: true,
+        skillIds: [],
+        mcpServerIds: [],
+        builtin: true,
+        roleKey: tpl.key,
+        origin: 'builtin',
+        sourceTaskId: null,
+        createdAt: now + index,
+        updatedAt: now + index,
+      };
+      store.insertAgent(agent);
+      return;
+    }
+    const normalized: Agent = {
+      ...existing,
       name: tpl.name,
       description: tpl.description,
       icon: tpl.icon,
@@ -30,10 +62,10 @@ export function seedBuiltinAgents(store: WebStore): void {
       roleKey: tpl.key,
       origin: 'builtin',
       sourceTaskId: null,
-      createdAt: now + index,
-      updatedAt: now + index,
     };
-    store.insertAgent(agent);
+    if (JSON.stringify(normalized) !== JSON.stringify(existing)) {
+      store.updateAgent({ ...normalized, updatedAt: now + index });
+    }
   });
 }
 
@@ -48,7 +80,7 @@ export function purgeLegacyBuiltinAgents(store: WebStore): void {
   if (store.getSetting(LEGACY_PURGE_KEY)) return;
   const legacy = new Set(LEGACY_BUILTIN_AGENT_IDS);
   for (const agent of store.listAgentRows()) {
-    if (agent.builtin && agent.id !== 'builtin-assistant') legacy.add(agent.id);
+    if (agent.builtin && agent.id !== COORDINATOR_AGENT_ID) legacy.add(agent.id);
   }
   for (const board of store.listBoardRows()) {
     const touchesTeam = board.agentIds.some((id) => legacy.has(id));
@@ -59,14 +91,14 @@ export function purgeLegacyBuiltinAgents(store: WebStore): void {
     const stages = board.stages.map((s) => (s.agentId && legacy.has(s.agentId) ? { ...s, agentId: null } : s));
     let coordinatorAgentId = board.coordinatorAgentId;
     if (coordinatorAgentId && legacy.has(coordinatorAgentId)) {
-      coordinatorAgentId = agentIds.includes('builtin-assistant') ? 'builtin-assistant' : agentIds[0] ?? null;
+      coordinatorAgentId = agentIds.includes(COORDINATOR_AGENT_ID) ? COORDINATOR_AGENT_ID : agentIds[0] ?? null;
     }
     store.updateBoard({ ...board, agentIds, stages, coordinatorAgentId, updatedAt: Date.now() });
   }
-  const assistant = store.getAgentRow('builtin-assistant');
-  const tpl = BUILTIN_ROLE_TEMPLATES.find((t) => t.key === 'assistant');
+  const assistant = store.getAgentRow(COORDINATOR_AGENT_ID);
+  const tpl = BUILTIN_ROLE_TEMPLATES.find((t) => t.key === COORDINATOR_ROLE_KEY);
   store.purgeLegacyAgents([...legacy], {
-    id: 'builtin-assistant',
+    id: COORDINATOR_AGENT_ID,
     name: assistant?.name ?? tpl?.name ?? '总控助手',
     icon: assistant?.icon ?? tpl?.icon ?? '🧭',
     color: assistant?.color ?? tpl?.color ?? '#2c5f63',
