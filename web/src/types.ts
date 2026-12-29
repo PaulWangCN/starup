@@ -65,7 +65,6 @@ export type {
   CostReportPricingSourceRow,
   CostReportSourceRow,
   CostReportTaskRow,
-  DeliveryReceipt,
   DeliveryReceiptStatus,
   DeliveryStatus,
   EvalAlert,
@@ -157,8 +156,6 @@ export type {
   ProviderPreset,
   ProviderProtocol,
   RateLimitWaitInfo,
-  ReceiptCheck,
-  ReceiptCheckStatus,
   ReliabilityOverview,
   ReliabilityTaskRow,
   ReliabilityTotals,
@@ -1014,25 +1011,4 @@ export interface SetupState {
   hasProvider: boolean;
   hasWorkspace: boolean;
   skipped: boolean;
-}
-
-// ------------------------------------------------------------------ 交付回执（Delivery Receipt）
-
-export interface ReceiptCommandInput {
-  command: string;
-  label?: string;
-}
-
-export interface ReceiptVerifyResult {
-  valid: boolean;
-  expected: string;
-  actual: string;
-}
-
-/** 回执设置：commands 为 null 表示未显式配置（自动探测 package.json 脚本）；[] 表示显式不运行任何检查。 */
-export interface ReceiptSettings {
-  enabled: boolean;
-  commands: ReceiptCommandInput[] | null;
-  timeoutMs: number;
-  autoDetected: boolean;
 }

@@ -22,7 +22,7 @@ export function pauseKindHint(kind: PauseKind | null | undefined): string {
   return kind ? PAUSE_KIND_TEXT[kind]?.hint ?? '' : '';
 }
 
-/** 新总控模式下的阶段顺序：需求澄清在对话中完成，验证随执行与交付回执呈现。 */
+/** 新总控模式下的阶段顺序：需求澄清在对话中完成，验证随执行与验收单呈现。 */
 export const PHASE_ORDER: TaskPhase[] = ['developing', 'awaiting_acceptance', 'delivered'];
 
 /** 把后端可能下发的旧/新阶段字符串归一为当前 TaskPhase 集合，便于高亮与文案分发。 */

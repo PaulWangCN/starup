@@ -36,7 +36,6 @@ import { navigate } from '../router';
 import { useToast } from '../components/ToastProvider';
 import { Button, Badge, ConfirmDialog } from '../components/ui';
 import { AcceptanceReportModal } from '../components/task/AcceptanceReportModal';
-import { ReceiptPanel } from '../components/receipt/ReceiptPanel';
 import { LiveElapsed } from '../components/task/LiveElapsed';
 import { DeliveryChip, TaskDeliveryStatus } from '../components/task/DeliveryStatus';
 import { AgentQuestionCard } from '../components/AgentQuestionCard';
@@ -1682,8 +1681,6 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                   </div>
                 </div>
               )}
-
-              <ReceiptPanel taskId={taskId} phase={phase} />
             </section>
 
             {/* 执行进度 / 团队：总控状态 + 子代理列表 */}
