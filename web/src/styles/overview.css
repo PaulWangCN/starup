@@ -499,6 +499,19 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.ov-card-foot .ov-card-duration {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  overflow: visible;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.ov-card-foot .ov-card-duration svg {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
 
 .ov-cancelled {
   margin-top: 14px;

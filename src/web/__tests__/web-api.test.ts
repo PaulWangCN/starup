@@ -554,6 +554,14 @@ test('看板任务：创建即执行中、状态历史、排序与 worktree 清�
   expect(inBoard.task.status).toBe('done');
   expect(inBoard.task.order).toBe(42);
 
+  // 看板卡片摘要携带总时长所需的时间字段
+  const summaries = await api('GET', '/tasks?summary=1');
+  expect(summaries.status).toBe(200);
+  const card = summaries.data.tasks.find((x: any) => x.id === taskId);
+  expect(card.createdAt).toBe(task.createdAt);
+  expect(card.acceptedAt).toBeNull();
+  expect(typeof card.statusChangedAt).toBe('number');
+
   // 清理 worktree（保留会话），再删除任务
   const cleanup = await api('POST', `/sessions/${taskId}/worktree/cleanup`, { deleteBranch: true });
   expect(cleanup.status).toBe(200);

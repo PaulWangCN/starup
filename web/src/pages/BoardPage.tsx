@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Check,
+  Clock,
   Inbox as InboxIcon,
   Loader2,
   Plus,
@@ -27,7 +28,8 @@ import { CreateTaskModal } from '../components/tasks/CreateTaskModal';
 import { Button } from '../components/ui';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
-import { relativeTime } from '../lib/format';
+import { formatDateTime, relativeTime } from '../lib/format';
+import { fmtDuration, taskElapsedMs } from '../lib/taskStatusText';
 import { keepIfSame } from '../lib/snapshot';
 import { navigate } from '../router';
 
@@ -135,6 +137,31 @@ const EMPTY_TASKS: TaskSummary[] = [];
 /** 每列首屏最多渲染的卡片数；其余按需展开，避免几百个任务一次挂载。 */
 const COLUMN_PAGE_SIZE = 12;
 
+/** 卡片上的任务总时长：创建 → 验收/取消；进行中与待验收每秒刷新（只有这段文本重渲染）。 */
+const TaskElapsed = memo(function TaskElapsed({ task, phase }: { task: TaskSummary; phase: TaskPhase }) {
+  const live = phase === 'developing' || phase === 'awaiting_acceptance';
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!live) return;
+    const timer = window.setInterval(() => setTick((n) => n + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [live]);
+  const ms = taskElapsedMs(task, phase);
+  if (ms === null) return null;
+  const tip =
+    phase === 'delivered'
+      ? `任务总时长：创建于 ${formatDateTime(task.createdAt)}，验收于 ${formatDateTime(task.acceptedAt ?? task.updatedAt)}`
+      : phase === 'cancelled'
+        ? `任务总时长：创建于 ${formatDateTime(task.createdAt)}，已取消`
+        : `任务总时长：创建于 ${formatDateTime(task.createdAt)}，仍在计时`;
+  return (
+    <span className="ov-card-duration" title={tip}>
+      <Clock size={11} aria-hidden="true" />
+      用时 {fmtDuration(ms)}
+    </span>
+  );
+});
+
 const BoardCard = memo(function BoardCard({ task }: { task: TaskSummary }) {
   const phaseOfTask = taskPhase(task);
   const sig = signalOf(task, phaseOfTask);
@@ -169,6 +196,7 @@ const BoardCard = memo(function BoardCard({ task }: { task: TaskSummary }) {
       </div>
       <div className="ov-card-foot">
         <span>{task.agentName || '总控'}</span>
+        <TaskElapsed task={task} phase={phaseOfTask} />
         <span>{relativeTime(task.updatedAt)}</span>
       </div>
     </button>
@@ -434,6 +462,7 @@ export function BoardPage() {
                       <div className="ov-card-title">{t.title || '未命名任务'}</div>
                       <div className="ov-card-foot">
                         <span>{t.agentName || '总控'}</span>
+                        <TaskElapsed task={t} phase="cancelled" />
                         <span>{relativeTime(t.updatedAt)}</span>
                       </div>
                     </button>

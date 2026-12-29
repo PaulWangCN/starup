@@ -141,6 +141,19 @@ export function readableMultiline(value: string | null | undefined): string {
   return s.replace(/\\r\\n|\\n/g, '\n').replace(/\\r/g, '\n').replace(/\\t/g, '\t');
 }
 
+/** 卡片显示的任务总时长（毫秒）：创建 → 验收/取消；进行中与待验收算到当前时刻，与任务页「用时」同口径。 */
+export function taskElapsedMs(
+  task: { createdAt: number; acceptedAt: number | null; statusChangedAt: number | null; updatedAt: number },
+  phase: TaskPhase,
+  now = Date.now(),
+): number | null {
+  if (!task.createdAt || !Number.isFinite(task.createdAt)) return null;
+  const ended = phase === 'delivered' || phase === 'cancelled';
+  const end = ended ? task.acceptedAt ?? task.statusChangedAt ?? task.updatedAt : now;
+  if (!end || !Number.isFinite(end)) return null;
+  return Math.max(0, end - task.createdAt);
+}
+
 export function fmtDuration(ms: number): string {
   if (ms < 0 || !Number.isFinite(ms)) return '—';
   const s = Math.round(ms / 1000);

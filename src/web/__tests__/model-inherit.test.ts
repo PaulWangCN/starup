@@ -333,7 +333,6 @@ test('delegate_task：显式传 agentId 的动态专家仍使用其绑定模型�
     modelConfigId: p1.id,
     modelId: 'model-a',
     enabled: true,
-    skillIds: [],
     mcpServerIds: [],
     builtin: false,
     roleKey: 'dyn-bound-expert',

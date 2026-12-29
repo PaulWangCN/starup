@@ -200,6 +200,12 @@ export interface TaskSummary {
   task: Pick<TaskStageInfo, 'status' | 'name' | 'color' | 'phase' | 'waitingOnYou' | 'attention'> | null;
   workflow: Pick<WorkflowSummary, 'status' | 'stepsTotal' | 'stepsCompleted' | 'pauseKind'> | null;
   running: boolean;
+  /** 任务创建时刻；卡片「总时长」的起点。 */
+  createdAt: number;
+  /** 用户验收通过（已交付）的时刻；未交付为 null。 */
+  acceptedAt: number | null;
+  /** 最近一次阶段变更（含取消）的时刻；旧数据可能为 null。 */
+  statusChangedAt: number | null;
   updatedAt: number;
 }
 
@@ -1496,6 +1502,9 @@ export class WebRunner {
             }
           : null,
         running: this.runs.has(row.id),
+        createdAt: row.createdAt,
+        acceptedAt: workflow?.acceptedAt ?? null,
+        statusChangedAt: row.statusChangedAt ?? null,
         updatedAt: row.updatedAt,
       };
     });
