@@ -37,6 +37,7 @@ import { DeliveryManager, toDeliveryView, type MergeConflictInfo } from './deliv
 import { withRepoLock } from './repoLock';
 import { cleanupStepWorkspace, cleanupWorktree, createStepWorkspace, provisionWorktree } from './workspaces';
 import { buildPhaseInfo, computePhase } from './taskPhase';
+import { computeTaskProgress } from './taskProgress';
 import { TaskEventLog } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 import { budgetStatus } from './budget';
@@ -297,6 +298,16 @@ export class WorkflowOrchestrator {
       };
     }
     const openLimitWait = this.store.getOpenRateLimitWaitsForTask(taskId)[0] ?? null;
+    const progress = computeTaskProgress({
+      phase: phaseInfo.phase,
+      stepsTotal: 0,
+      stepsCompleted: 0,
+      workers,
+      planStatus: plan?.status ?? 'idle',
+      pauseKind: plan?.pauseKind ?? null,
+      waitingOnYou: phaseInfo.waitingOnYou,
+      runsActive: running,
+    });
     const acceptedAt = plan?.acceptedAt ?? null;
     const effectiveStatus = (plan?.status ?? 'idle') as WorkflowView['status'];
     return {
@@ -354,6 +365,7 @@ export class WorkflowOrchestrator {
       parallelLimit: 3,
       workers,
       reports,
+      progress,
     };
   }
 

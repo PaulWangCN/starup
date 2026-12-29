@@ -45,6 +45,7 @@ import type {
   TaskArtifact,
   TaskCheckpoint,
   TaskPhase,
+  TaskProgress,
   TaskRun,
   TaskStatus,
   ThinkingEffort,
@@ -205,6 +206,7 @@ export type {
   TaskEventType,
   TaskInstruction,
   TaskPhase,
+  TaskProgress,
   TaskReviewComment,
   TaskRun,
   TaskStatus,
@@ -575,6 +577,8 @@ export interface WorkflowSummary {
   version: number;
   approvedAt: number | null;
   acceptedAt: number | null;
+  /** 统一进度推导（看板卡片 / 任务页进度条）；旧调用方可能未提供。 */
+  progress?: TaskProgress;
 }
 
 // ------------------------------------------------------------------ 面向用户的任务状态与协作（2.1）
