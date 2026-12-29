@@ -79,6 +79,34 @@ export interface CompactionRecord {
   createdAt: number;
 }
 
+/** ACP（模型主动压缩上下文）单个压缩块。 */
+export interface AcpBlockView {
+  id: string;
+  topic: string;
+  summary: string;
+  tier: number;
+  active: boolean;
+  startRef: string;
+  endRef: string;
+  startRefNo: number;
+  endRefNo: number;
+  refCount: number;
+  tokensBefore: number;
+  tokensAfter: number;
+  createdAt: number;
+  restoredAt: number | null;
+}
+
+export interface SessionAcpView {
+  refCount: number;
+  activeBlocks: number;
+  totalBlocks: number;
+  coveredRefs: number;
+  summaryTokens: number;
+  savedTokens: number;
+  blocks: AcpBlockView[];
+}
+
 export interface SessionContextView {
   sessionId: string;
   model: string;
@@ -105,6 +133,8 @@ export interface SessionContextView {
   tokensSaved: number;
   history: CompactionRecord[];
   updatedAt: number | null;
+  /** 模型主动压缩（ACP）状态；旧会话无压缩块时也可能出现（已分配 ref 数）。 */
+  acp?: SessionAcpView;
 }
 
 /** 会话/单轮运行的 token 与成本汇总。 */

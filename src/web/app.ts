@@ -1129,6 +1129,22 @@ export function createWebApp(
     })
   );
 
+  // ACP 主动上下文压缩（对齐 billion-context）：手动展开单个压缩块（下一轮或下次读取时恢复原文）。
+  app.post(
+    '/api/sessions/:id/context/acp/decompress',
+    h((req: any, res: any) => {
+      const row = store.getSessionRow(req.params.id);
+      if (!row) throw new NotFoundError('会话不存在');
+      if (runner.isSessionRunning(req.params.id)) throw new ConflictError('当前会话正在执行，暂不能恢复压缩块');
+      const blockId = typeof req.body?.blockId === 'string' ? req.body.blockId.trim() : req.body?.blockId;
+      if (!blockId) throw new BadRequestError('缺少 blockId（例如 "b3"）');
+      const out = contextSvc.acpService.decompress(req.params.id, blockId, {});
+      if (!out.ok) throw new BadRequestError(out.error || '恢复压缩块失败');
+      broadcast('sessions', req.params.id);
+      res.json({ ok: true, result: out.text, context: contextSvc.status(req.params.id) });
+    })
+  );
+
   app.get(
     '/api/memory',
     h((req: any, res: any) => {

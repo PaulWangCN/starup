@@ -5,6 +5,12 @@ import { resolveEffectiveModel } from './providers';
 import { inferModelContextWindow, resolveModelWindow } from './modelCatalog';
 import { CompactionRecord, ModelRef, SessionContextView, UiAttachment, UiMessage } from './types';
 import { formatTextAttachmentBlock, missingTextAttachmentBlock } from '../shared/pastedText';
+import {
+  AcpService,
+  acpRefId,
+  formatAcpBlockSummary,
+  formatAcpTokens,
+} from './acp';
 
 export type WebChatMessage = ConversationMessage & { reasoning_content?: string; name?: string };
 
@@ -304,6 +310,8 @@ interface SessionMessageBundle {
   expandedCounts: number[];
   /** 与 rawMessages 一一对应：每条展开后消息的 messageTokenSum。 */
   tokenSums: number[];
+  /** 与 rawMessages 一一对应：稳定分配的 ACP 引用编号（mNNNNN）。 */
+  refNos: number[];
   perMessage: Map<string, CachedMessageExpansion>;
 }
 
@@ -313,13 +321,16 @@ const CONTEXT_CACHE_SESSIONS = 8;
 export class WebContextService {
   /** 按会话消息版本缓存的展开结果与逐条 token 估算；见 WebStore.messageVersion。 */
   private sessionCache = new Map<string, SessionMessageBundle>();
+  readonly acpService: AcpService;
 
   constructor(
     private readonly store: WebStore,
     private readonly compactionModel = 'cm',
     private readonly imageResolver?: ImageResolver,
     private readonly textResolver?: TextResolver
-  ) {}
+  ) {
+    this.acpService = new AcpService(store);
+  }
 
   private expand(messages: UiMessage[]): WebChatMessage[] {
     return expandStoredMessages(messages, this.imageResolver, this.textResolver);
@@ -349,6 +360,7 @@ export class WebContextService {
     const rawMessages: WebChatMessage[] = [];
     const expandedCounts: number[] = [];
     const tokenSums: number[] = [];
+    const refParts: Array<{ messageId: string; partIndex: number; partCount: number; tokens: number }> = [];
     for (const m of all) {
       let entry = prev?.get(m.id);
       if (!entry) {
@@ -361,10 +373,15 @@ export class WebContextService {
       }
       perMessage.set(m.id, entry);
       expandedCounts.push(entry.expandedCount);
-      for (const rm of entry.raw) rawMessages.push(rm);
-      for (const sum of entry.tokenSums) tokenSums.push(sum);
+      for (let partIndex = 0; partIndex < entry.raw.length; partIndex++) {
+        rawMessages.push(entry.raw[partIndex]);
+        const tokens = entry.tokenSums[partIndex] ?? 0;
+        tokenSums.push(tokens);
+        refParts.push({ messageId: m.id, partIndex, partCount: entry.raw.length, tokens });
+      }
     }
-    const bundle: SessionMessageBundle = { version, all, rawMessages, expandedCounts, tokenSums, perMessage };
+    const refNos = this.store.ensureAcpMessageRefs(sessionId, refParts);
+    const bundle: SessionMessageBundle = { version, all, rawMessages, expandedCounts, tokenSums, refNos, perMessage };
     this.sessionCache.delete(sessionId);
     this.sessionCache.set(sessionId, bundle);
     while (this.sessionCache.size > CONTEXT_CACHE_SESSIONS) {
@@ -413,25 +430,64 @@ export class WebContextService {
     // 保留区只是 rawMessages 的后缀：按每条原始消息的展开条数累计偏移切分。
     let coveredCount = 0;
     for (let i = 0; i < start && i < all.length; i++) coveredCount += bundle.expandedCounts[i];
-    // 返回给调用方的都是新数组：runner 会往 messages 里追加工具结果，不能污染缓存。
-    const expandedAll = coveredCount > 0 ? bundle.rawMessages.slice(coveredCount) : bundle.rawMessages.slice();
     const summary = ctx?.summary || '';
     const summaryMessage: WebChatMessage | null = summary
       ? { role: 'user', content: SUMMARY_HEADER + summary, timestamp: ctx?.updatedAt || Date.now() }
       : null;
-    const messages: WebChatMessage[] = summaryMessage ? [summaryMessage, ...expandedAll] : expandedAll.slice();
     const summaryTokens = summary ? estimateTextTokens(summary) : 0;
-    let rawSum = 0;
-    let coveredSum = 0;
-    for (let i = 0; i < bundle.tokenSums.length; i++) {
-      const part = bundle.tokenSums[i];
-      rawSum += part;
-      if (i < coveredCount) coveredSum += part;
-    }
     const overhead = this.overheadTokens(opts.overhead);
-    const rawTokens = Math.ceil(rawSum * 1.05) + overhead;
-    const estimatedSum = rawSum - coveredSum + (summaryMessage ? messageTokenSum(summaryMessage) : 0);
-    const estimatedTokens = Math.ceil(estimatedSum * 1.05) + overhead;
+
+    // ACP 投影：活跃压缩块覆盖的消息片段由摘要消息替代；其余每条消息片段带稳定 mNNNNN 标签。
+    // 原始消息始终保留在 messages 表中，解压/压缩只改变这里的投影结果。
+    const activeBlocks = this.store.listAcpBlocks(sessionId).filter((b) => b.active);
+    const blockAnchors = new Map<number, (typeof activeBlocks)[number]>();
+    const coveredIndexes = new Set<number>();
+    for (const block of activeBlocks) {
+      let anchor = -1;
+      for (let i = coveredCount; i < bundle.rawMessages.length; i++) {
+        const ref = bundle.refNos[i];
+        if (ref >= block.startRef && ref <= block.endRef) {
+          if (anchor < 0) anchor = i;
+          coveredIndexes.add(i);
+        }
+      }
+      if (anchor >= 0 && !blockAnchors.has(anchor)) blockAnchors.set(anchor, block);
+    }
+    const toolNames = new Map<string, string>();
+    for (const raw of bundle.rawMessages) {
+      if (raw.role === 'assistant' && raw.tool_calls) {
+        for (const tc of raw.tool_calls) {
+          if (tc.id) toolNames.set(tc.id, tc.function?.name || 'tool');
+        }
+      }
+    }
+    const messages: WebChatMessage[] = [];
+    if (summaryMessage) messages.push(summaryMessage);
+    for (let i = coveredCount; i < bundle.rawMessages.length; i++) {
+      const anchorBlock = blockAnchors.get(i);
+      if (anchorBlock) {
+        messages.push({ role: 'user', content: formatAcpBlockSummary(anchorBlock), timestamp: anchorBlock.createdAt });
+      }
+      if (coveredIndexes.has(i)) continue;
+      const raw = bundle.rawMessages[i];
+      const refNo = bundle.refNos[i] || 0;
+      if (!refNo) {
+        messages.push(raw);
+        continue;
+      }
+      const tokens = bundle.tokenSums[i] || 0;
+      const rawType = raw.role === 'tool' ? `tool:${toolNames.get(raw.tool_call_id || '') || 'result'}` : raw.role;
+      const safeType = rawType.replace(/[^A-Za-z0-9_.:-]/g, '_');
+      const tag = `<acp tokens="${formatAcpTokens(tokens)}" type="${safeType}">${acpRefId(refNo)}</acp>`;
+      const content = Array.isArray(raw.content)
+        ? [{ type: 'text' as const, text: tag }, ...raw.content]
+        : `${tag}\n${raw.content || ''}`;
+      const copy: WebChatMessage = { ...raw, content };
+      if (Array.isArray(raw.content)) copy.content = content as any;
+      messages.push(copy);
+    }
+    const rawTokens = estimateChatTokens(bundle.rawMessages) + overhead;
+    const estimatedTokens = estimateChatTokens(messages) + overhead;
     const view: SessionContextView = {
       sessionId,
       model: meta.model,
@@ -453,12 +509,50 @@ export class WebContextService {
       tokensSaved: ctx?.tokensSaved || 0,
       history: this.store.listCompactions(sessionId, opts.historyLimit || 20).map(({ summary: _s, ...rest }) => rest),
       updatedAt: ctx?.updatedAt || null,
+      acp: this.acpService.view(sessionId),
     };
     return { messages, rawMessages: bundle.rawMessages.slice(), meta, view };
   }
 
   status(sessionId: string, opts: { overhead?: ContextOverhead; info?: ModelContextInfo } = {}): SessionContextView {
     return this.build(sessionId, opts).view;
+  }
+
+  /**
+   * 还原一段引用区间内的原始消息为可读文本（decompress full / toFile 使用）。
+   * 只读取消息与引用表，不改变任何状态、不调用模型。
+   */
+  renderRefRange(sessionId: string, startRef: number, endRef: number): string {
+    const bundle = this.sessionMessages(sessionId);
+    const toolNames = new Map<string, string>();
+    for (const raw of bundle.rawMessages) {
+      if (raw.role === 'assistant' && raw.tool_calls) {
+        for (const tc of raw.tool_calls) {
+          if (tc.id) toolNames.set(tc.id, tc.function?.name || 'tool');
+        }
+      }
+    }
+    const blocks: string[] = [];
+    for (let i = 0; i < bundle.rawMessages.length; i++) {
+      const ref = bundle.refNos[i];
+      if (!(ref >= startRef && ref <= endRef)) continue;
+      const m = bundle.rawMessages[i];
+      const roleLabel =
+        m.role === 'tool' ? `tool:${toolNames.get(m.tool_call_id || '') || 'result'}` : m.role === 'assistant' ? 'assistant' : 'user';
+      const lines: string[] = [`### ${acpRefId(ref)} · ${roleLabel}`];
+      const body = contentText(m.content).trim();
+      if (body) lines.push(body);
+      if (m.reasoning_content) lines.push(`（推理）\n${m.reasoning_content}`);
+      if (m.tool_calls && m.tool_calls.length) {
+        for (const tc of m.tool_calls) {
+          const fn = tc.function?.name || tc.id || 'tool';
+          lines.push(`（工具调用 ${tc.id || ''}）${fn}(${tc.function?.arguments || ''})`);
+        }
+      }
+      if (!body && !m.tool_calls?.length) lines.push('（空）');
+      blocks.push(lines.join('\n'));
+    }
+    return blocks.join('\n\n');
   }
 
   /**
@@ -477,6 +571,14 @@ export class WebContextService {
     const start = this.retainedStart(all, ctx);
     const viewBefore = this.build(sessionId, { overhead: opts.overhead, info: meta }).view;
     if (!all.length) return { compacted: false, reason: '会话还没有消息', view: viewBefore };
+    // 活跃 ACP 压缩块与旧版滚动摘要互斥：旧版摘要会整段替换消息，叠加 ACP 投影会让摘要与原文重复。
+    if (viewBefore.acp?.activeBlocks) {
+      return {
+        compacted: false,
+        reason: '当前已有活跃的 ACP 压缩块；请先展开全部原文（或让模型继续用 compress 管理），再使用旧版滚动总结',
+        view: viewBefore,
+      };
+    }
 
     // 选择保留的尾部：至少保留最后 2 条消息；预算约为窗口的 20%，最多 24000 tokens，并且不超过阈值的一半。
     const keepBudget = Math.max(1024, Math.min(24_000, Math.floor(meta.contextWindow * 0.2)));
@@ -569,6 +671,7 @@ export class WebContextService {
 
   /** 清空会话摘要（原始消息仍在，仅恢复完整上下文）。 */
   reset(sessionId: string): void {
+    this.acpService.restoreAll(sessionId);
     this.store.deleteSessionContext(sessionId);
   }
 }

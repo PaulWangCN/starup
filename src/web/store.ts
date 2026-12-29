@@ -132,6 +132,34 @@ export interface StoredCompaction extends CompactionRecord {
   summary: string;
 }
 
+/** ACP 消息片段引用：给每条实际发给模型的消息片段分配稳定、递增的 mNNNNN 标签。 */
+export interface StoredAcpRef {
+  sessionId: string;
+  messageId: string;
+  partIndex: number;
+  partCount: number;
+  refNo: number;
+  tokens: number;
+  createdAt: number;
+}
+
+/** ACP 压缩块：模型主动压缩一段消息引用后的摘要，原文仍保留在 messages 表中可恢复。 */
+export interface StoredAcpBlock {
+  sessionId: string;
+  seq: number;
+  topic: string;
+  summary: string;
+  tier: number;
+  active: boolean;
+  startRef: number;
+  endRef: number;
+  tokensBefore: number;
+  tokensAfter: number;
+  createdAt: number;
+  updatedAt: number;
+  restoredAt: number | null;
+}
+
 export interface StoredUsage extends UsageRecord {
   priced: boolean;
 }
@@ -734,6 +762,34 @@ export class WebStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_compactions_session ON compactions(session_id, created_at);
+      CREATE TABLE IF NOT EXISTS acp_message_refs (
+        session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        part_index INTEGER NOT NULL DEFAULT 0,
+        part_count INTEGER NOT NULL DEFAULT 1,
+        ref_no INTEGER NOT NULL,
+        tokens INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, message_id, part_index),
+        UNIQUE (session_id, ref_no)
+      );
+      CREATE TABLE IF NOT EXISTS acp_blocks (
+        session_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        topic TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL,
+        tier INTEGER NOT NULL DEFAULT 1,
+        active INTEGER NOT NULL DEFAULT 1,
+        start_ref INTEGER NOT NULL,
+        end_ref INTEGER NOT NULL,
+        tokens_before INTEGER NOT NULL DEFAULT 0,
+        tokens_after INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        restored_at INTEGER,
+        PRIMARY KEY (session_id, seq)
+      );
+      CREATE INDEX IF NOT EXISTS idx_acp_blocks_session ON acp_blocks(session_id, seq);
       CREATE TABLE IF NOT EXISTS model_usage (
         id TEXT PRIMARY KEY,
         session_id TEXT,
@@ -2364,6 +2420,8 @@ export class WebStore {
         this.stmt('DELETE FROM task_status_history WHERE session_id = ?').run(c.id);
         this.stmt('DELETE FROM session_contexts WHERE session_id = ?').run(c.id);
         this.stmt('DELETE FROM compactions WHERE session_id = ?').run(c.id);
+        this.stmt('DELETE FROM acp_message_refs WHERE session_id = ?').run(c.id);
+        this.stmt('DELETE FROM acp_blocks WHERE session_id = ?').run(c.id);
         this.stmt('DELETE FROM model_usage WHERE session_id = ?').run(c.id);
         this.stmt('DELETE FROM sessions WHERE id = ?').run(c.id);
       }
@@ -2387,6 +2445,8 @@ export class WebStore {
       this.stmt('DELETE FROM task_status_history WHERE session_id = ?').run(id);
       this.stmt('DELETE FROM session_contexts WHERE session_id = ?').run(id);
       this.stmt('DELETE FROM compactions WHERE session_id = ?').run(id);
+      this.stmt('DELETE FROM acp_message_refs WHERE session_id = ?').run(id);
+      this.stmt('DELETE FROM acp_blocks WHERE session_id = ?').run(id);
       this.stmt('DELETE FROM model_usage WHERE session_id = ?').run(id);
       this.stmt("DELETE FROM memories WHERE scope = 'session' AND session_id = ?").run(id);
       this.stmt('DELETE FROM memory_digests WHERE session_id = ?').run(id);
@@ -2546,6 +2606,7 @@ export class WebStore {
     const atts = this.stmt('SELECT file_name FROM message_attachments WHERE message_id = ?').all(messageId) as Array<{ file_name: string }>;
     this.stmt('DELETE FROM message_attachments WHERE message_id = ?').run(messageId);
     this.stmt('DELETE FROM messages WHERE session_id = ? AND id = ?').run(sessionId, messageId);
+    this.stmt('DELETE FROM acp_message_refs WHERE session_id = ? AND message_id = ?').run(sessionId, messageId);
     this.noteMessageChange(sessionId);
     if (atts.length) {
       const root = path.resolve(this.dataDir, 'chat-attachments');
@@ -3659,6 +3720,207 @@ export class WebStore {
       durationMs: Number(row.duration_ms) || 0,
       createdAt: Number(row.created_at) || 0,
     }));
+  }
+
+  // ------------------------------------------------------------------ 2.2 ACP 模型主动压缩（billion-context 兼容语义）
+
+  /**
+   * 为会话内每个实际发给模型的消息片段分配稳定的 mNNNNN 引用标签。
+   * parts 按消息顺序传入；已分配过的片段复用原 ref_no，新片段在会话内递增编号。
+   * 返回与入参等长的 ref_no 数组。
+   */
+  ensureAcpMessageRefs(
+    sessionId: string,
+    parts: Array<{ messageId: string; partIndex: number; partCount: number; tokens: number }>,
+    now = Date.now()
+  ): number[] {
+    if (!parts.length) return [];
+    const existingRows = this.listAcpRefs(sessionId);
+    const byKey = new Map<string, StoredAcpRef>();
+    for (const r of existingRows) byKey.set(`${r.messageId}:${r.partIndex}`, r);
+    let maxRef = 0;
+    for (const r of existingRows) if (r.refNo > maxRef) maxRef = r.refNo;
+    const out: number[] = [];
+    const inserted = new Set<string>();
+    const tx = this.db.transaction(() => {
+      for (const p of parts) {
+        const key = `${p.messageId}:${p.partIndex}`;
+        const existing = byKey.get(key);
+        if (existing) {
+          out.push(existing.refNo);
+          // 片段总数/估算 token 可能随消息补全而变化，但 ref_no 必须保持稳定。
+          if (existing.partCount !== p.partCount || existing.tokens !== p.tokens) {
+            this.stmt('UPDATE acp_message_refs SET part_count = ?, tokens = ? WHERE session_id = ? AND message_id = ? AND part_index = ?')
+              .run(p.partCount, p.tokens, sessionId, p.messageId, p.partIndex);
+          }
+          continue;
+        }
+        if (inserted.has(key)) {
+          // 同一片段在一次调用中重复出现时复用刚分配的编号。
+          out.push(maxRef);
+          continue;
+        }
+        maxRef += 1;
+        inserted.add(key);
+        this.stmt(
+            'INSERT INTO acp_message_refs (session_id, message_id, part_index, part_count, ref_no, tokens, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+          )
+          .run(sessionId, p.messageId, p.partIndex, p.partCount, maxRef, p.tokens, now);
+        out.push(maxRef);
+      }
+    });
+    tx();
+    return out;
+  }
+
+  listAcpRefs(sessionId: string): StoredAcpRef[] {
+    const rows = this.stmt('SELECT * FROM acp_message_refs WHERE session_id = ? ORDER BY ref_no ASC').all(sessionId) as any[];
+    return rows.map((row) => ({
+      sessionId: row.session_id,
+      messageId: row.message_id,
+      partIndex: Number(row.part_index) || 0,
+      partCount: Number(row.part_count) || 1,
+      refNo: Number(row.ref_no) || 0,
+      tokens: Number(row.tokens) || 0,
+      createdAt: Number(row.created_at) || 0,
+    }));
+  }
+
+  deleteAcpRefForMessage(sessionId: string, messageId: string): void {
+    this.stmt('DELETE FROM acp_message_refs WHERE session_id = ? AND message_id = ?').run(sessionId, messageId);
+  }
+
+  private acpBlockRow(row: any): StoredAcpBlock {
+    return {
+      sessionId: row.session_id,
+      seq: Number(row.seq) || 0,
+      topic: row.topic ?? '',
+      summary: row.summary ?? '',
+      tier: Number(row.tier) || 1,
+      active: Number(row.active) !== 0,
+      startRef: Number(row.start_ref) || 0,
+      endRef: Number(row.end_ref) || 0,
+      tokensBefore: Number(row.tokens_before) || 0,
+      tokensAfter: Number(row.tokens_after) || 0,
+      createdAt: Number(row.created_at) || 0,
+      updatedAt: Number(row.updated_at) || 0,
+      restoredAt: row.restored_at == null ? null : Number(row.restored_at) || 0,
+    };
+  }
+
+  listAcpBlocks(sessionId: string): StoredAcpBlock[] {
+    const rows = this.stmt('SELECT * FROM acp_blocks WHERE session_id = ? ORDER BY seq ASC').all(sessionId) as any[];
+    return rows.map((row) => this.acpBlockRow(row));
+  }
+
+  getAcpBlock(sessionId: string, seq: number): StoredAcpBlock | null {
+    const row = this.stmt('SELECT * FROM acp_blocks WHERE session_id = ? AND seq = ?').get(sessionId, seq) as any;
+    return row ? this.acpBlockRow(row) : null;
+  }
+
+  insertAcpBlocks(
+    sessionId: string,
+    inputs: Array<{
+      topic: string;
+      summary: string;
+      tier?: number;
+      active?: boolean;
+      startRef: number;
+      endRef: number;
+      tokensBefore: number;
+      tokensAfter: number;
+    }>,
+    now = Date.now()
+  ): StoredAcpBlock[] {
+    const created: StoredAcpBlock[] = [];
+    const tx = this.db.transaction(() => {
+      const row = this.stmt('SELECT COALESCE(MAX(seq), 0) AS m FROM acp_blocks WHERE session_id = ?').get(sessionId) as { m: number };
+      let nextSeq = Number(row?.m) || 0;
+      for (const input of inputs) {
+        nextSeq += 1;
+        const block: StoredAcpBlock = {
+          sessionId,
+          seq: nextSeq,
+          topic: input.topic,
+          summary: input.summary,
+          tier: input.tier ?? 1,
+          active: input.active ?? true,
+          startRef: input.startRef,
+          endRef: input.endRef,
+          tokensBefore: input.tokensBefore,
+          tokensAfter: input.tokensAfter,
+          createdAt: now,
+          updatedAt: now,
+          restoredAt: null,
+        };
+        this.stmt(
+            `INSERT INTO acp_blocks (session_id, seq, topic, summary, tier, active, start_ref, end_ref, tokens_before, tokens_after, created_at, updated_at, restored_at)
+             VALUES (@sessionId, @seq, @topic, @summary, @tier, @active, @startRef, @endRef, @tokensBefore, @tokensAfter, @createdAt, @updatedAt, @restoredAt)`
+          )
+          .run({
+            sessionId,
+            seq: block.seq,
+            topic: block.topic,
+            summary: block.summary,
+            tier: block.tier,
+            active: block.active ? 1 : 0,
+            startRef: block.startRef,
+            endRef: block.endRef,
+            tokensBefore: block.tokensBefore,
+            tokensAfter: block.tokensAfter,
+            createdAt: block.createdAt,
+            updatedAt: block.updatedAt,
+            restoredAt: null,
+          });
+        created.push(block);
+      }
+    });
+    tx();
+    return created;
+  }
+
+  updateAcpBlock(
+    sessionId: string,
+    seq: number,
+    patch: Partial<Pick<StoredAcpBlock, 'topic' | 'summary' | 'tier' | 'active' | 'tokensAfter' | 'restoredAt'>>,
+    now = Date.now()
+  ): StoredAcpBlock | null {
+    const cur = this.getAcpBlock(sessionId, seq);
+    if (!cur) return null;
+    const next: StoredAcpBlock = {
+      ...cur,
+      topic: patch.topic ?? cur.topic,
+      summary: patch.summary ?? cur.summary,
+      tier: patch.tier ?? cur.tier,
+      active: patch.active !== undefined ? patch.active : cur.active,
+      tokensAfter: patch.tokensAfter ?? cur.tokensAfter,
+      restoredAt: patch.restoredAt !== undefined ? patch.restoredAt : cur.restoredAt,
+      updatedAt: now,
+    };
+    this.stmt(
+        `UPDATE acp_blocks SET topic = @topic, summary = @summary, tier = @tier, active = @active,
+           tokens_after = @tokensAfter, restored_at = @restoredAt, updated_at = @updatedAt
+         WHERE session_id = @sessionId AND seq = @seq`
+      )
+      .run({
+        sessionId,
+        seq,
+        topic: next.topic,
+        summary: next.summary,
+        tier: next.tier,
+        active: next.active ? 1 : 0,
+        tokensAfter: next.tokensAfter,
+        restoredAt: next.restoredAt,
+        updatedAt: next.updatedAt,
+      });
+    return next;
+  }
+
+  /** 恢复全部活跃块（摘要重置入口）；返回被恢复的块数。 */
+  deactivateAllAcpBlocks(sessionId: string, now = Date.now()): number {
+    const info = this.stmt('UPDATE acp_blocks SET active = 0, restored_at = ?, updated_at = ? WHERE session_id = ? AND active = 1')
+      .run(now, now, sessionId);
+    return Number(info.changes) || 0;
   }
 
   // ------------------------------------------------------------------ 2.2 用量账本

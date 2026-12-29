@@ -224,7 +224,10 @@ describe('merge 运行模式 — runConflictResolveTurn', () => {
     }
     expect(
       (mergeReq!.messages || []).some(
-        (m: any) => m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('【自动通知 · 合并冲突】')
+        (m: any) =>
+          m.role === 'user' &&
+          typeof m.content === 'string' &&
+          m.content.replace(/^<acp[^>]*>m\d+<\/acp>\n/, '').startsWith('【自动通知 · 合并冲突】')
       )
     ).toBe(true);
   });

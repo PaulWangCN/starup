@@ -397,6 +397,12 @@ export const api = {
   compactSession: (id: string) =>
     request<{ compacted: boolean; reason?: string; context: SessionContextView }>('POST', `/sessions/${enc(id)}/compact`, {}),
   resetSessionSummary: (id: string) => request<{ ok: boolean; context: SessionContextView }>('DELETE', `/sessions/${enc(id)}/context/summary`),
+  decompressAcpBlock: (id: string, blockId: string) =>
+    request<{ ok: boolean; result?: string; context: SessionContextView }>(
+      'POST',
+      `/sessions/${enc(id)}/context/acp/decompress`,
+      { blockId },
+    ),
 
   // ---------- 长期记忆 / 用量 ----------
   getMemory: (params?: { query?: string; scope?: string; category?: string; enabled?: boolean }) =>

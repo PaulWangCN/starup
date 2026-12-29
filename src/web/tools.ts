@@ -17,6 +17,8 @@ export interface ToolRunContext {
   workflow?: WorkflowToolRuntime;
   /** 长期记忆工具回调（跨会话记忆的检索与保存）。 */
   memory?: MemoryToolRuntime;
+  /** ACP 模型主动上下文压缩工具回调（compress / decompress / search_context / acp_status）。 */
+  acp?: AcpToolRuntime;
   /** 代码图谱工具回调；未注入时（旧测试或独立调用）工具返回明确错误。 */
   codeIndex?: CodeIndexToolRuntime;
   /** 受控命令执行的策略与审计回调（由 WebRunner 注入；未注入时按默认 local 策略执行）。 */
@@ -66,6 +68,14 @@ export interface MemoryToolRuntime {
   save: (args: any) => ToolExecutionResult;
   /** 插件同构的单工具多 action 入口（memory：add/replace/forget/search/list/consolidate/candidates/dismiss/decide）。 */
   memory?: (args: any) => ToolExecutionResult;
+}
+
+/** ACP 模型主动压缩上下文运行时；由 WebRunner 注入并绑定当前会话。 */
+export interface AcpToolRuntime {
+  compress: (args: any) => ToolExecutionResult;
+  decompress: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  search: (args: any) => ToolExecutionResult;
+  status: (args: any) => ToolExecutionResult;
 }
 
 /** 代码图谱（大型项目索引）运行时：由 WebRunner 注入，数据存储与增量同步在 CodeIndexService 内。 */
@@ -199,7 +209,7 @@ function lexicalInside(root: string, target: string): boolean {
 }
 
 /** 解析会话工作目录内的路径，并拒绝通过符号链接逃逸出 cwd。 */
-function resolveInside(cwd: string, raw: string, mustExist = false): { abs: string; realRoot: string } {
+export function resolveInside(cwd: string, raw: string, mustExist = false): { abs: string; realRoot: string } {
   const root = path.resolve(cwd);
   let realRoot: string;
   try {
@@ -1020,6 +1030,69 @@ export function builtinToolDefs(): FunctionToolDef[] {
         },
       },
     },
+    {
+      type: 'function',
+      function: {
+        name: 'compress',
+        description:
+          '主动压缩上下文中较旧的消息片段为摘要块（ACP）。每条历史消息都带 <acp tokens="…" type="…">mNNNNN</acp> 引用标签；把要压缩的连续区间写进 content，原始消息会保留并可随时恢复。上下文变长、完成阶段性子任务后，或需要腾出空间时使用；不要压缩当前任务仍要逐字引用的最新消息。',
+        parameters: {
+          type: 'object',
+          properties: {
+            content: {
+              type: 'string',
+              description:
+                '一个或多个区间，格式为「m00001–m00010 主题」换行后跟摘要正文；多个区间之间用空行分隔。区间必须从一条消息的首个标签开始、到一条消息的最后一个标签结束，至少覆盖 2 条消息片段，且不能与仍活跃的压缩块重叠。摘要要保留：用户目标与约束、已确认决定及理由、关键文件路径/标识符/命令/报错、未解决问题。',
+            },
+          },
+          required: ['content'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'decompress',
+        description:
+          '恢复一个已压缩块（bN）：默认把原始消息重新放回下一轮上下文并移除摘要；full=true 可在本轮直接返回原文（过长会截断）；toFile 可把完整原文写入会话工作区内文件。',
+        parameters: {
+          type: 'object',
+          properties: {
+            blockId: { type: 'string', description: '压缩块 id，例如 "b3"（来自 compress 返回或 acp_status）' },
+            full: { type: 'boolean', description: '是否在本轮工具结果中直接返回原始消息全文（默认 false）' },
+            toFile: { type: 'string', description: '可选：把完整原文写入会话工作区内的相对文件路径（如 ".starup/acp/b3.md"）' },
+          },
+          required: ['blockId'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'search_context',
+        description:
+          '按关键词检索本会话已压缩的历史块摘要（active 与已恢复块都检索），返回最相关块的块 id、覆盖区间、主题和摘要片段；不解压原文。需要更多细节时再对具体块调用 decompress。',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: '关键词或自然语言查询' },
+            limit: { type: 'integer', description: '最多返回几个块，默认 5，范围 1-20' },
+          },
+          required: ['query'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'acp_status',
+        description: '查看当前会话的 ACP 上下文压缩状态：已分配消息引用、活跃/已恢复压缩块、各块覆盖区间与估算节省 token。',
+        parameters: {
+          type: 'object',
+          properties: {},
+        },
+      },
+    },
   ];
   defs.push(ASK_USER_TOOL_DEF);
   return defs;
@@ -1153,6 +1226,10 @@ const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   'memory_search',
   'memory_save',
   'memory',
+  'compress',
+  'decompress',
+  'search_context',
+  'acp_status',
   'submit_plan',
   'report_review',
   'save_artifact',
@@ -1598,6 +1675,18 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
       case 'memory':
         if (!ctx.memory?.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
         return ctx.memory.memory(args);
+      case 'compress':
+        if (!ctx.acp) return { success: false, error: '当前运行未启用 ACP 上下文压缩工具' };
+        return ctx.acp.compress(args);
+      case 'decompress':
+        if (!ctx.acp) return { success: false, error: '当前运行未启用 ACP 上下文压缩工具' };
+        return await ctx.acp.decompress(args);
+      case 'search_context':
+        if (!ctx.acp) return { success: false, error: '当前运行未启用 ACP 上下文压缩工具' };
+        return ctx.acp.search(args);
+      case 'acp_status':
+        if (!ctx.acp) return { success: false, error: '当前运行未启用 ACP 上下文压缩工具' };
+        return ctx.acp.status(args);
       default:
         return { success: false, error: `未知工具：${name}` };
     }
