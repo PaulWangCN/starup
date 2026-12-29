@@ -64,7 +64,7 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 
    「必测」路由失败记为 failure；附加路由同样执行断言，失败也计入（便于发现新页面回归）。
 8. **真实窗口可见性探测**（Windows）：调用 `user32` 的 `EnumWindows`/`IsWindowVisible`/`IsIconic`/`GetWindowTextW`/`GetWindowRect`/`GetForegroundWindow`/`SendMessageTimeout(WM_NULL)`，按 Electron 主进程 PID 找到顶层窗口，报告标题、矩形、是否可见/最小化/响应/前台。窗口不可见、无响应、尺寸异常记为 failure。非 Windows 记为 warning 并跳过。
-9. **主进程日志与退出**：读取临时 `logs/main.log`，出现 `uncaughtException|unhandledRejection|渲染进程退出|启动失败|启动异常|本地服务启动失败|窗口无响应|创建窗口失败` 任一字样记为 failure；要求 Electron 退出码 `0` 且非强制结束。清理顺序：先发 CDP `Browser.close`（Electron 触发 `before-quit` 并正常关闭本地服务；不等待回包，连接断开即视为送达）→ 等待退出最多 12 秒 → 仍未退出则 `taskkill /PID <pid> /T /F` 兜底（记 warning）→ 用 PowerShell `Win32_Process` 枚举残留 `electron.exe` 并清理 → 重试删除临时目录。任何 exit≠0 或进程残留都会体现在 `failures`。
+9. **主进程日志与退出**：读取临时 `logs/main.log`，出现 `uncaughtException|unhandledRejection|渲染进程退出|启动失败|启动异常|本地服务启动失败|窗口无响应|创建窗口失败` 任一字样记为 failure；要求 Electron 退出码 `0` 且非强制结束。清理顺序：先发 CDP `Browser.close`（Electron 触发 `before-quit` 并正常关闭本地服务；不等待回包，连接断开即视为送达；注意桌面端点击窗口关闭按钮只隐藏到系统托盘，真正退出走 `app.quit()` / `before-quit`，因此脚本通过 CDP 退出仍会优雅结束进程）→ 等待退出最多 12 秒 → 仍未退出则 `taskkill /PID <pid> /T /F` 兜底（记 warning）→ 用 PowerShell `Win32_Process` 枚举残留 `electron.exe` 并清理 → 重试删除临时目录。任何 exit≠0 或进程残留都会体现在 `failures`。
 
 ## 报告字段（JSON）
 

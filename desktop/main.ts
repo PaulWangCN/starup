@@ -22,6 +22,7 @@ import {
   screen,
   session,
   shell,
+  Tray,
 } from 'electron';
 import type { IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from 'electron';
 import * as crypto from 'crypto';
@@ -52,6 +53,20 @@ import {
   launchWindowsInstaller,
   prepareMacAutoReplace,
 } from './update-install';
+import {
+  TRAY_FALLBACK_ICON_PNG_BASE64,
+  TRAY_TOOLTIP,
+  buildBackgroundHint,
+  buildTrayMenuTemplate,
+  createTrayHintTracker,
+  decideWindowCloseAction,
+  pickFirstExistingPath,
+  resolveTrayHintMarkerPath,
+  shouldResizeTrayIcon,
+  trayIconCandidates,
+  trayIconSize,
+  type TrayHintTracker,
+} from './tray';
 // 运行期从已编译的 dist/web/server.js 加载（与 Web 控制台共用同一份服务实现）；
 // 桌面独立 tsconfig 的 rootDir 为 desktop，因此这里用局部接口描述所需契约，避免把后端整棵依赖树纳入编译。
 interface StartWebServerOptions {
@@ -192,6 +207,12 @@ let serverStarting = false;
 let serverStartError = '';
 let cleanedUp = false;
 let cleaningUp = false;
+// 托盘与关闭到后台：isQuitting 为 true 时表示真正退出，close 事件放行；
+// mainWindowHidden 记录用户已把窗口隐藏到后台（避免 ready-to-show / 启动流程把窗口又显示出来）。
+let tray: Tray | null = null;
+let isQuitting = false;
+let mainWindowHidden = false;
+let trayHintTracker: TrayHintTracker | null = null;
 
 // ------------------------------------------------------------ 桌面顺手包（防休眠 / 收件箱通知 / 偏好）
 let desktopPreferences: DesktopPreferences = { ...DEFAULT_DESKTOP_PREFERENCES };
@@ -210,6 +231,7 @@ const presenceController = createPresenceController({
 });
 
 function showAndFocusMainWindow(): void {
+  mainWindowHidden = false;
   const win = mainWindow;
   if (!win || win.isDestroyed()) return;
   try {
@@ -300,6 +322,142 @@ function iconPath(): string | undefined {
     }
   }
   return undefined;
+}
+
+// ------------------------------------------------------------ 系统托盘（关闭到后台）
+function loadTrayImage(): Electron.NativeImage | null {
+  try {
+    const candidates = trayIconCandidates({
+      platform: process.platform,
+      isDev: IS_DEV,
+      appPath: app.getAppPath(),
+      resourcesPath: process.resourcesPath,
+    });
+    const file = pickFirstExistingPath(candidates);
+    if (file) {
+      let image = nativeImage.createFromPath(file);
+      if (!image.isEmpty()) {
+        if (shouldResizeTrayIcon(process.platform, file)) {
+          const size = trayIconSize(process.platform);
+          image = image.resize({ width: size, height: size });
+        }
+        if (!image.isEmpty()) return image;
+      }
+    }
+  } catch (err) {
+    console.warn('[desktop] 加载托盘图标失败：', err);
+  }
+  try {
+    const fallback = nativeImage.createFromBuffer(Buffer.from(TRAY_FALLBACK_ICON_PNG_BASE64, 'base64'));
+    if (!fallback.isEmpty()) return fallback;
+  } catch (err) {
+    console.warn('[desktop] 托盘兜底图标不可用：', err);
+  }
+  return null;
+}
+
+function isTrayReady(): boolean {
+  return tray !== null && !tray.isDestroyed();
+}
+
+function destroyTray(): void {
+  const current = tray;
+  tray = null;
+  if (!current) return;
+  try {
+    if (!current.isDestroyed()) current.destroy();
+  } catch {
+    /* 托盘销毁失败不影响退出 */
+  }
+}
+
+function buildTrayContextMenu(): Menu {
+  const template: MenuItemConstructorOptions[] = buildTrayMenuTemplate().map((entry) => {
+    if (entry.type === 'separator') return { type: 'separator' as const };
+    if (entry.id === 'show') {
+      return { label: entry.label, click: () => showAndFocusMainWindow() };
+    }
+    if (entry.id === 'check-updates') {
+      return {
+        label: entry.label,
+        click: () => {
+          showAndFocusMainWindow();
+          sendCommand('check-updates');
+        },
+      };
+    }
+    return {
+      label: entry.label,
+      click: () => {
+        // 托盘「退出 StarUp」才是彻底退出的入口：置退出标志后走 app.quit → before-quit 优雅清理。
+        isQuitting = true;
+        app.quit();
+      },
+    };
+  });
+  return Menu.buildFromTemplate(template);
+}
+
+function createTray(): void {
+  if (isTrayReady()) return;
+  const image = loadTrayImage();
+  if (!image) {
+    console.warn('[desktop] 无法加载托盘图标，关闭窗口将退回为直接退出');
+    return;
+  }
+  try {
+    const created = new Tray(image);
+    created.setToolTip(TRAY_TOOLTIP);
+    created.setContextMenu(buildTrayContextMenu());
+    if (process.platform !== 'darwin') {
+      // Windows/Linux：左键单击或双击托盘图标恢复主窗口；右键弹出菜单（含「退出 StarUp」）。
+      created.on('click', () => showAndFocusMainWindow());
+      created.on('double-click', () => showAndFocusMainWindow());
+    }
+    created.on('balloon-click', () => showAndFocusMainWindow());
+    tray = created;
+    console.log('[desktop] 系统托盘已就绪：关闭窗口将隐藏到后台，右键托盘菜单可退出');
+  } catch (err) {
+    tray = null;
+    console.warn('[desktop] 创建托盘图标失败，关闭窗口将退回为直接退出：', err);
+  }
+}
+
+/** 首次隐藏到后台时提示一次如何彻底退出；通知不可用时静默跳过，不影响主流程。 */
+function showBackgroundHintOnce(): void {
+  try {
+    if (!trayHintTracker) trayHintTracker = createTrayHintTracker(resolveTrayHintMarkerPath(USER_DATA_DIR));
+    if (!trayHintTracker.claim()) return;
+    const { title, body } = buildBackgroundHint(process.platform);
+    try {
+      if (typeof Notification.isSupported === 'function' && Notification.isSupported()) {
+        const notification = new Notification({ title, body });
+        liveNotifications.add(notification);
+        const release = (): void => {
+          liveNotifications.delete(notification);
+        };
+        notification.on('click', () => {
+          release();
+          showAndFocusMainWindow();
+        });
+        notification.on('close', release);
+        notification.on('failed', release);
+        notification.show();
+        return;
+      }
+    } catch {
+      /* 系统通知不可用时回退托盘气泡 */
+    }
+    try {
+      if (process.platform === 'win32' && isTrayReady()) {
+        tray!.displayBalloon({ iconType: 'info', title, content: body });
+      }
+    } catch {
+      /* 气泡提示失败不影响关闭到后台 */
+    }
+  } catch {
+    /* 提示失败不影响关闭到后台 */
+  }
 }
 
 // ------------------------------------------------------------ 窗口状态
@@ -825,6 +983,7 @@ function configureSession(): void {
 // ------------------------------------------------------------ 主窗口
 function createWindow(): BrowserWindow {
   const state = loadWindowState();
+  mainWindowHidden = false;
   const win = new BrowserWindow({
     width: state.width,
     height: state.height,
@@ -848,19 +1007,42 @@ function createWindow(): BrowserWindow {
       allowRunningInsecureContent: false,
       spellcheck: false,
       webviewTag: false,
+      // 关闭到后台后窗口隐藏，禁止 Chromium 节流渲染层定时器，保证 SSE/轮询与任务状态上报继续工作。
+      backgroundThrottling: false,
       devTools: IS_DEV || process.env.STARUP_DESKTOP_E2E === '1',
     },
   });
   mainWindow = win;
   win.once('ready-to-show', () => {
-    if (!win.isDestroyed()) {
+    if (!win.isDestroyed() && !mainWindowHidden) {
       win.show();
       if (state.isMaximized) win.maximize();
     }
   });
-  win.on('close', () => saveWindowState());
+  win.on('close', (event) => {
+    saveWindowState();
+    const action = decideWindowCloseAction({ isQuitting, trayAvailable: isTrayReady() });
+    if (action === 'close') {
+      mainWindowHidden = false;
+      return;
+    }
+    // 关闭按钮只隐藏窗口：应用、本地服务与运行中的任务继续在后台运行，托盘菜单「退出 StarUp」才真正退出。
+    event.preventDefault();
+    mainWindowHidden = true;
+    try {
+      if (win.isMinimized()) win.restore();
+      win.hide();
+    } catch (err) {
+      console.warn('[desktop] 隐藏主窗口失败：', err);
+    }
+    console.log('[desktop] 主窗口已隐藏到后台；可通过托盘右键菜单「退出 StarUp」彻底退出');
+    showBackgroundHintOnce();
+  });
   win.on('closed', () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow === win) {
+      mainWindow = null;
+      mainWindowHidden = false;
+    }
     runningTaskCount = 0;
     applyPresence();
   });
@@ -974,6 +1156,7 @@ async function boot(): Promise<void> {
   await app.whenReady();
   if (!gotLock) return;
   desktopPreferences = loadDesktopPreferences(DESKTOP_PREFERENCES_FILE);
+  trayHintTracker = createTrayHintTracker(resolveTrayHintMarkerPath(USER_DATA_DIR));
   runningTaskCount = 0;
   applyPresence();
   if (process.platform === 'darwin') {
@@ -1001,12 +1184,13 @@ async function boot(): Promise<void> {
   registerIpc();
   configureSession();
   buildMenu();
+  createTray();
   try {
     await win.loadURL(loadingPage());
   } catch {
     /* 加载页失败不阻断启动 */
   }
-  if (!win.isVisible()) win.show();
+  if (!win.isVisible() && !mainWindowHidden) win.show();
 
   serverStarting = true;
   try {
@@ -1067,13 +1251,13 @@ async function cleanup(): Promise<void> {
 
 if (gotLock) {
   app.on('second-instance', () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    if (!mainWindow.isVisible()) mainWindow.show();
-    mainWindow.focus();
+    showAndFocusMainWindow();
   });
 
   app.on('before-quit', (event) => {
+    // 进入真实退出流程：放行窗口关闭并移除托盘，再等待异步清理完成后真正退出。
+    isQuitting = true;
+    destroyTray();
     releasePresence();
     if (!server || cleanedUp) return;
     event.preventDefault();
@@ -1089,7 +1273,12 @@ if (gotLock) {
   });
 
   app.on('activate', () => {
-    if (server && (!mainWindow || mainWindow.isDestroyed())) {
+    // macOS：点击 Dock 图标时恢复已隐藏的主窗口；窗口确实不存在时才重建。
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      showAndFocusMainWindow();
+      return;
+    }
+    if (server) {
       const win = createWindow();
       void win.loadURL(`${server.url}/`);
     }
