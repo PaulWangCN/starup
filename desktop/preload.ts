@@ -170,6 +170,45 @@ const bridge = {
       ipcRenderer.removeListener('desktop:command', listener);
     };
   },
+
+  /** 弹出顶部标题条的「应用 / 编辑」菜单（坐标相对内容区 CSS 像素）。 */
+  showAppMenu: (name: 'application' | 'edit', x: number, y: number): void => {
+    if (name !== 'application' && name !== 'edit') return;
+    const safeX = typeof x === 'number' && Number.isFinite(x) ? Math.min(100000, Math.max(0, x)) : 0;
+    const safeY = typeof y === 'number' && Number.isFinite(y) ? Math.min(100000, Math.max(0, y)) : 0;
+    ipcRenderer.send('desktop:menu-popup', { name, x: safeX, y: safeY });
+  },
+
+  /** 通知主进程当前界面主题，用于同步 Windows 标题栏覆盖层颜色。 */
+  setTitleBarTheme: (theme: 'dark' | 'light'): Promise<boolean> => {
+    if (theme !== 'dark' && theme !== 'light') return Promise.resolve(false);
+    return ipcRenderer.invoke('desktop:titlebar-theme', theme);
+  },
+
+  /** Linux 自绘窗口按钮：最小化 / 最大化切换 / 关闭，返回当前最大化状态。 */
+  windowControl: (action: 'minimize' | 'maximize' | 'close'): Promise<{ maximized: boolean }> => {
+    if (action !== 'minimize' && action !== 'maximize' && action !== 'close') {
+      return Promise.resolve({ maximized: false });
+    }
+    return ipcRenderer.invoke('desktop:window-control', action);
+  },
+
+  /** 订阅窗口最大化状态变化，返回取消订阅函数。 */
+  onWindowState: (handler: (state: { maximized: boolean }) => void): (() => void) => {
+    if (typeof handler !== 'function') return () => undefined;
+    const listener = (_event: unknown, state: unknown) => {
+      if (!state || typeof state !== 'object') return;
+      try {
+        handler({ maximized: Boolean((state as { maximized?: unknown }).maximized) });
+      } catch {
+        /* 页面回调异常不影响主进程 */
+      }
+    };
+    ipcRenderer.on('desktop:window-state', listener);
+    return () => {
+      ipcRenderer.removeListener('desktop:window-state', listener);
+    };
+  },
 };
 
 try {

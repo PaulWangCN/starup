@@ -15,10 +15,11 @@ import { useTheme } from '../../hooks/useTheme';
 import { cx } from '../../lib/cx';
 import { api } from '../../api';
 import { useInvalidate } from '../../lib/events';
-import { getDesktopBridge, markPendingNewChat, requestNewChat } from '../../lib/desktop';
+import { getDesktopBridge, hasDesktopTitleBar, markPendingNewChat, requestNewChat } from '../../lib/desktop';
 import { UpdatePill } from '../update/UpdatePill';
 import { useUpdate } from '../update/UpdateProvider';
 import { DesktopCompanion } from '../desktop/DesktopCompanion';
+import { DesktopTitleBar } from './DesktopTitleBar';
 
 interface NavItem {
   name: RouteName;
@@ -73,7 +74,9 @@ export function AppShell({ routeName, children }: AppShellProps) {
   updateRef.current = update;
   const [inboxCount, setInboxCount] = useState(0);
   const [version, setVersion] = useState('');
-  const desktop = getDesktopBridge() !== null;
+  const bridge = getDesktopBridge();
+  const desktop = bridge !== null;
+  const customTitleBar = hasDesktopTitleBar(bridge);
   const routeRef = useRef(routeName);
   routeRef.current = routeName;
 
@@ -143,7 +146,14 @@ export function AppShell({ routeName, children }: AppShellProps) {
   }, []);
 
   return (
-    <div className="app-shell">
+    <div
+      className={cx(
+        'app-shell',
+        customTitleBar && 'has-desktop-titlebar',
+        customTitleBar && bridge ? `desktop-platform-${bridge.platform}` : null
+      )}
+    >
+      {customTitleBar && bridge && <DesktopTitleBar version={version} />}
       {/* 桌面顺手包：仅在桌面桥可用时上报运行中任务数与收件箱快照（不渲染 UI） */}
       <DesktopCompanion />
       <aside className="app-sidebar" aria-label="主导航">
