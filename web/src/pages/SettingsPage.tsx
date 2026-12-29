@@ -38,6 +38,7 @@ import { DesktopCompanionPanel } from '../components/settings/DesktopCompanionPa
 import { WebSearchPanel } from '../components/settings/WebSearchPanel';
 import { SpeechPanel } from '../components/settings/SpeechPanel';
 import { UtilityModelPanel } from '../components/settings/UtilityModelPanel';
+import { SubagentModelPanel } from '../components/settings/SubagentModelPanel';
 import { useUpdate } from '../components/update/UpdateProvider';
 import { useTheme } from '../hooks/useTheme';
 import { copyText } from '../lib/clipboard';
@@ -588,8 +589,11 @@ export function SettingsPage() {
           {/* ---------- 联网搜索（WebSearch） ---------- */}
           <WebSearchPanel />
 
-          {/* ---------- 2.5 辅助模型 ---------- */}
+          {/* ---------- 2.5 AI 辅助功能模型 ---------- */}
           <UtilityModelPanel settings={settings} onSettings={setSettings} />
+
+          {/* ---------- 2.6 子代理模型 ---------- */}
+          <SubagentModelPanel settings={settings} onSettings={setSettings} />
 
           {/* ---------- 工作区与 Worktree ---------- */}
           <section className="section-card" aria-labelledby="settings-worktree-title">
