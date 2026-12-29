@@ -644,31 +644,47 @@
   color: var(--text-2);
 }
 
-.task-delivered-card {
-  margin-top: 13px;
-  padding: 13px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--success-border);
-  background: var(--success-soft);
+/* ---------- 已验收交付（概览「此刻」卡片里的交付结果） ---------- */
+.task-delivered-module {
   display: flex;
-  align-items: flex-start;
-  gap: 9px;
+  flex-direction: column;
+  gap: 11px;
+  margin-top: 13px;
+  padding-top: 13px;
+  border-top: 1px solid var(--border-subtle);
+  min-width: 0;
 }
-.task-delivered-card > svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--success);
-}
-.task-delivered-title {
-  font-size: 13.5px;
-  font-weight: 660;
-  color: var(--text);
-}
-.task-delivered-card p {
-  margin: 3px 0 0;
-  font-size: 12px;
+
+.task-delivered-accepted {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 12.5px;
   line-height: 1.6;
   color: var(--text-2);
+  min-width: 0;
+}
+
+.task-delivered-seal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--success-border);
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.task-delivered-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
 }
 
 .task-reply-box {
@@ -2872,7 +2888,6 @@
 }
 
 /* ---------- 验收单预览与分享 ---------- */
-.task-delivered-actions { margin-top: 11px; }
 .accept-report-dialog { display: flex; flex-direction: column; gap: 13px; min-width: 0; }
 .accept-report-loading { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 42px 0; color: var(--text-3); font-size: 13px; }
 .accept-report-dialog .task-error-banner { padding: 9px 11px; border-radius: 9px; font-size: 12px; line-height: 1.6; }
@@ -3037,124 +3052,235 @@
   }
 }
 
-/* ---------- 验收区：自动交付状态卡 ---------- */
+/* ---------- 已验收交付：自动交付进度 ---------- */
 .task-delivery {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  margin-top: 10px;
-  padding: 12px 13px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-elev);
+  gap: 10px;
   min-width: 0;
 }
-.task-delivery.is-done {
-  border-color: var(--success-border);
-  background: var(--success-soft);
-}
-.task-delivery.is-failed {
-  border-color: var(--danger-border);
-  background: var(--danger-soft);
-}
-.task-delivery.is-skipped {
+
+.task-delivery-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
   background: var(--bg-muted);
 }
 
-.task-delivery-head {
+.task-delivery-eyebrow {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--text-3);
+}
+
+.task-delivery-steps {
+  display: flex;
+  align-items: flex-start;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.task-delivery-step {
+  position: relative;
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  text-align: center;
+}
+
+.task-delivery-step:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  left: calc(50% + 13px);
+  right: calc(-50% + 13px);
+  height: 1px;
+  background: var(--border);
+}
+
+.task-delivery-step.is-done:not(:last-child)::after {
+  background: var(--success-border);
+}
+
+.task-delivery-step-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-4);
+  flex: none;
+}
+
+.task-delivery-step.is-done .task-delivery-step-mark {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.task-delivery-step.is-active .task-delivery-step-mark {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.task-delivery-step.is-skipped .task-delivery-step-mark {
+  border-style: dashed;
+  color: var(--text-3);
+}
+
+.task-delivery-step-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--text-4);
+}
+
+.task-delivery-step-label {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-2);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.task-delivery-step.is-active .task-delivery-step-label {
+  color: var(--text-strong);
+}
+
+.task-delivery-step.is-done .task-delivery-step-label {
+  color: var(--text);
+}
+
+.task-delivery-step-caption {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--text-3);
+}
+
+.task-delivery-step.is-done .task-delivery-step-caption {
+  color: var(--success);
+}
+
+.task-delivery-step.is-active .task-delivery-step-caption {
+  color: var(--accent);
+}
+
+/* 交付事实：分支路径、commit、推送时间等可核查信息 */
+.task-delivery-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.task-delivery-fact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.task-delivery-facts dt {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+
+.task-delivery-facts dd {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.task-delivery-facts dd.is-mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+/* 等待第一轮自动交付记录落库 */
+.task-delivery-pending {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 11px 13px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-muted);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+/* 无改动，无需交付 */
+.task-delivery-skip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.task-delivery-skip > svg {
+  flex: none;
+  color: var(--text-3);
+}
+
+/* 自动交付失败：错误详情 + 重试 */
+.task-delivery-failure {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 12px;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+  min-width: 0;
+}
+
+.task-delivery-failure-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 6px 12px;
+  gap: 8px 12px;
   min-width: 0;
 }
-.task-delivery-title {
+
+.task-delivery-failure-title {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   font-size: 12.5px;
   font-weight: 700;
-  color: var(--text-strong);
-  white-space: nowrap;
-}
-.task-delivery.is-done .task-delivery-title {
-  color: var(--success);
-}
-.task-delivery.is-failed .task-delivery-title {
   color: var(--danger);
-}
-.task-delivery-meta {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--text-3);
-  overflow-wrap: anywhere;
-}
-
-.task-delivery-body {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;
-}
-.task-delivery-main {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--text-2);
-  overflow-wrap: anywhere;
-}
-.task-delivery.is-done .task-delivery-main {
-  color: var(--text-strong);
-  font-weight: 600;
-}
-.task-delivery-code {
-  display: inline-block;
-  max-width: 100%;
-  padding: 1px 5px;
-  border-radius: 4px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-inset);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-2);
-  overflow-wrap: anywhere;
-  vertical-align: baseline;
-}
-.task-delivery-sub {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 9px;
-  margin: 0;
-  min-width: 0;
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--text-3);
-  overflow-wrap: anywhere;
-}
-.task-delivery-sub > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-.task-delivery-commit-full {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--text-4);
-  overflow-wrap: anywhere;
 }
 
 .task-delivery-error {
   margin: 0;
   padding: 9px 10px;
-  max-height: 150px;
+  max-height: 160px;
   overflow: auto;
   border: 1px solid var(--danger-border);
   border-radius: 7px;
@@ -3165,38 +3291,6 @@
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.task-delivery-failed-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  min-width: 0;
-}
-.task-delivery-retry {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: 7px;
-  border: 1px solid var(--danger-border);
-  background: var(--bg-panel);
-  color: var(--danger);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease;
-}
-.task-delivery-retry:hover:not(:disabled) {
-  background: var(--danger-soft);
-}
-.task-delivery-retry:disabled {
-  opacity: 0.55;
-  cursor: default;
 }
 
 /* ---------- 执行进度 / 团队（总控 + 子代理） ---------- */
@@ -3424,10 +3518,23 @@
 }
 
 @media (max-width: 600px) {
-  .task-delivery-failed-row {
+  .task-delivered-actions {
     align-items: stretch;
   }
-  .task-delivery-retry {
+  .task-delivered-actions .btn {
+    flex: 1 1 auto;
     justify-content: center;
+  }
+  .task-delivery-flow {
+    padding: 11px 12px 10px;
+  }
+  .task-delivery-facts {
+    grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  }
+  .task-delivery-failure-head {
+    align-items: stretch;
+  }
+  .task-delivery-failure-head .btn {
+    width: 100%;
   }
 }

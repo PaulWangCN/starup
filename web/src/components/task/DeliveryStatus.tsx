@@ -1,5 +1,6 @@
-import { AlertTriangle, CheckCircle2, GitBranch, Loader2, RefreshCw, Upload } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Loader2, Minus, RefreshCw } from 'lucide-react';
 import type { TaskDeliveryView } from '../../types';
+import { Badge, Button } from '../ui';
 import { cx } from '../../lib/cx';
 
 /** 验收通过后的自动交付阶段文案。 */
@@ -39,15 +40,12 @@ function shortHash(commit: string | null | undefined): string {
   return commit ? commit.slice(0, 8) : '';
 }
 
-function isActiveDelivery(d: TaskDeliveryView | null | undefined): boolean {
-  return !!d && (d.status === 'pending' || d.status === 'committing' || d.status === 'merging' || d.status === 'pushing');
-}
-
-/** 路由信息：任务分支 → 主分支。 */
-function branchLine(d: TaskDeliveryView): string {
-  const base = d.baseBranch || '主分支';
-  const branch = d.branch || '任务分支';
-  return `${branch} → ${base}`;
+/** 交付路线：任务分支 → 主分支；同分支交付（直接在任务分支上提交）只显示一次。 */
+function routeText(d: TaskDeliveryView): string {
+  const base = d.baseBranch || '';
+  const branch = d.branch || '';
+  if (branch && base && branch !== base) return `${branch} → ${base}`;
+  return branch || base || '';
 }
 
 export interface DeliveryChipProps {
@@ -67,8 +65,11 @@ export function DeliveryChip({ delivery, acceptedAt }: DeliveryChipProps) {
     );
   }
   if (delivery.status === 'done') {
+    const title = delivery.pushedAt
+      ? `已自动提交、合并到 ${delivery.baseBranch || '主分支'} 并推送${delivery.commit ? ` ${delivery.commit}` : ''}`
+      : `未配置远端 origin，提交已保存在本地${delivery.branch ? `分支 ${delivery.branch}` : ''}${delivery.commit ? ` ${delivery.commit}` : ''}`;
     return (
-      <span className="task-delivery-chip is-done" title={`已自动提交、合并到 ${delivery.baseBranch || '主分支'} 并推送${delivery.commit ? ` ${delivery.commit}` : ''}`}>
+      <span className="task-delivery-chip is-done" title={title}>
         <CheckCircle2 size={11} aria-hidden="true" />
         <span>已交付{delivery.commit ? ` ${shortHash(delivery.commit)}` : ''}</span>
       </span>
@@ -97,6 +98,154 @@ export function DeliveryChip({ delivery, acceptedAt }: DeliveryChipProps) {
   );
 }
 
+export interface DeliveryStatusBadgeProps {
+  delivery: TaskDeliveryView | null | undefined;
+  acceptedAt?: number | null;
+}
+
+/** 已验收交付模块右上角的状态徽章：一眼看出交付是完成、进行中、失败还是无需交付。 */
+export function DeliveryStatusBadge({ delivery, acceptedAt }: DeliveryStatusBadgeProps) {
+  if (!delivery) {
+    if (!acceptedAt) return null;
+    return (
+      <Badge variant="accent" icon={<Loader2 size={11} className="task-delivery-spin" aria-hidden="true" />}>
+        等待自动交付
+      </Badge>
+    );
+  }
+  switch (delivery.status) {
+    case 'done':
+      return delivery.pushedAt ? (
+        <Badge variant="success" icon={<CheckCircle2 size={11} aria-hidden="true" />}>
+          已推送到远端
+        </Badge>
+      ) : (
+        <Badge
+          variant="success"
+          icon={<CheckCircle2 size={11} aria-hidden="true" />}
+          title="未配置远端 origin，提交已保存在本地分支"
+        >
+          已保存在本地
+        </Badge>
+      );
+    case 'failed':
+      return (
+        <Badge variant="danger" icon={<AlertTriangle size={11} aria-hidden="true" />}>
+          交付失败
+        </Badge>
+      );
+    case 'skipped':
+      return (
+        <Badge variant="neutral" icon={<Minus size={11} aria-hidden="true" />}>
+          无需交付
+        </Badge>
+      );
+    case 'committing':
+      return (
+        <Badge variant="accent" icon={<Loader2 size={11} className="task-delivery-spin" aria-hidden="true" />}>
+          正在提交
+        </Badge>
+      );
+    case 'merging':
+      return (
+        <Badge variant="accent" icon={<Loader2 size={11} className="task-delivery-spin" aria-hidden="true" />}>
+          正在合并
+        </Badge>
+      );
+    case 'pushing':
+      return (
+        <Badge variant="accent" icon={<Loader2 size={11} className="task-delivery-spin" aria-hidden="true" />}>
+          正在推送
+        </Badge>
+      );
+    default:
+      return (
+        <Badge variant="accent" icon={<Loader2 size={11} className="task-delivery-spin" aria-hidden="true" />}>
+          等待自动交付
+        </Badge>
+      );
+  }
+}
+
+type StepState = 'done' | 'active' | 'todo' | 'skipped';
+
+interface DeliveryStepView {
+  key: string;
+  label: string;
+  state: StepState;
+  caption: string;
+}
+
+/** 把交付状态映射成「提交 →（合并）→ 推送」三段进度；失败/跳过不画进度条。 */
+function buildDeliverySteps(d: TaskDeliveryView | null | undefined): DeliveryStepView[] {
+  if (!d) return [];
+  const status = d.status;
+  if (status === 'failed' || status === 'skipped') return [];
+  // 直接在任务所在分支交付（direct 模式）时没有单独的合并步骤。
+  const direct = !!d.branch && !!d.baseBranch && d.branch === d.baseBranch && status !== 'merging';
+  const committed = status === 'merging' || status === 'pushing' || status === 'done';
+  const merged = status === 'pushing' || status === 'done';
+  const commitState: StepState = committed ? 'done' : status === 'committing' ? 'active' : 'todo';
+  const mergeState: StepState = merged ? 'done' : status === 'merging' ? 'active' : 'todo';
+  const pushState: StepState =
+    status === 'pushing' ? 'active' : status === 'done' ? (d.pushedAt ? 'done' : 'skipped') : 'todo';
+  const caption = (state: StepState, key: string): string => {
+    switch (state) {
+      case 'done':
+        return '已完成';
+      case 'active':
+        return '进行中';
+      case 'skipped':
+        return key === 'push' ? '未推送' : '已跳过';
+      default:
+        return '等待';
+    }
+  };
+  const raw: Array<{ key: string; label: string; state: StepState }> = [
+    { key: 'commit', label: '提交', state: commitState },
+  ];
+  if (!direct) raw.push({ key: 'merge', label: '合并', state: mergeState });
+  raw.push({ key: 'push', label: '推送', state: pushState });
+  return raw.map((s) => ({ ...s, caption: caption(s.state, s.key) }));
+}
+
+/** 可核查的交付事实：分支路径、短 commit、推送/更新时间、尝试次数。 */
+function DeliveryFacts({ delivery }: { delivery: TaskDeliveryView | null | undefined }) {
+  if (!delivery) return null;
+  const status = delivery.status;
+  const route = routeText(delivery);
+  const items: Array<{ key: string; label: string; value: string; mono?: boolean; title?: string }> = [];
+  if (route) items.push({ key: 'route', label: '分支', value: route, mono: true, title: route });
+  if (delivery.commit) {
+    items.push({ key: 'commit', label: '提交', value: shortHash(delivery.commit), mono: true, title: delivery.commit });
+  }
+  if (status === 'done') {
+    items.push({
+      key: 'push',
+      label: '推送',
+      value: delivery.pushedAt ? fmtDeliveryTime(delivery.pushedAt) : '未配置远端',
+    });
+  }
+  if (delivery.updatedAt) {
+    const label = status === 'skipped' ? '检查于' : status === 'failed' ? '最近尝试' : '更新于';
+    items.push({ key: 'updated', label, value: fmtDeliveryTime(delivery.updatedAt) });
+  }
+  if (delivery.attempts > 1) items.push({ key: 'attempts', label: '尝试', value: `第 ${delivery.attempts} 次` });
+  if (items.length === 0) return null;
+  return (
+    <dl className="task-delivery-facts">
+      {items.map((it) => (
+        <div key={it.key} className="task-delivery-fact">
+          <dt>{it.label}</dt>
+          <dd className={cx(it.mono && 'is-mono')} title={it.title}>
+            {it.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export interface TaskDeliveryStatusProps {
   delivery: TaskDeliveryView | null | undefined;
   acceptedAt?: number | null;
@@ -105,110 +254,81 @@ export interface TaskDeliveryStatusProps {
 }
 
 /**
- * 验收区域的自动交付状态卡：
- * - done：已自动提交、合并到主分支并推送 + 提交短哈希 / 推送时间；
- * - 进行中：阶段文案 + spinner；
- * - failed：红色错误摘要 + 「重试交付」；
+ * 已验收交付模块里的自动交付区域：
+ * - 进行中 / 完成：提交 → 合并 → 推送 三段进度 + 交付事实；
+ * - failed：错误详情 + 「重试交付」；
  * - skipped：无改动，无需交付；
- * - null 且已验收：占位「验收通过，正在自动交付…」。
+ * - 交付记录尚未落库：准备自动交付占位。
  */
 export function TaskDeliveryStatus({ delivery, acceptedAt, busy, onRetry }: TaskDeliveryStatusProps) {
   if (!delivery && !acceptedAt) return null;
-
-  const active = delivery ? isActiveDelivery(delivery) : true;
   const status = delivery?.status ?? 'pending';
-  const base = delivery?.baseBranch || '主分支';
-  const hash = shortHash(delivery?.commit);
-
+  const steps = buildDeliverySteps(delivery);
   return (
-    <div
-      className={cx(
-        'task-delivery',
-        `is-${status}`,
-        delivery && delivery.status === 'done' && 'is-done',
-        delivery && delivery.status === 'failed' && 'is-failed',
+    <div className={cx('task-delivery', `is-${status}`)} aria-live="polite">
+      {!delivery && (
+        <div className="task-delivery-pending">
+          <Loader2 size={13} className="task-delivery-spin" aria-hidden="true" />
+          <span>已接受交付，正在准备自动交付…</span>
+        </div>
       )}
-      aria-live="polite"
-    >
-      <div className="task-delivery-head">
-        <span className="task-delivery-title">
-          {status === 'done' ? (
-            <CheckCircle2 size={14} aria-hidden="true" />
-          ) : status === 'failed' ? (
-            <AlertTriangle size={14} aria-hidden="true" />
-          ) : active ? (
-            <Loader2 size={14} className="task-delivery-spin" aria-hidden="true" />
-          ) : (
-            <GitBranch size={14} aria-hidden="true" />
-          )}
-          <span>自动交付</span>
-        </span>
-        {delivery && (delivery.attempts > 1 || delivery.branch || delivery.baseBranch) ? (
-          <span className="task-delivery-meta">
-            {delivery.branch || delivery.baseBranch ? <span>{branchLine(delivery)}</span> : null}
-            {delivery.attempts > 1 ? <span>第 {delivery.attempts} 次尝试</span> : null}
-          </span>
-        ) : null}
-      </div>
 
-      {status === 'done' ? (
-        <div className="task-delivery-body is-done">
-          <p className="task-delivery-main">
-            已自动提交、合并到 <code className="task-delivery-code">{base}</code> 并推送
-            {hash ? (
-              <>
-                {' '}
-                <code className="task-delivery-code" title={delivery?.commit || ''}>{hash}</code>
-              </>
-            ) : null}
-          </p>
-          <p className="task-delivery-sub">
-            <Upload size={11} aria-hidden="true" />
-            {delivery?.pushedAt ? <span>推送于 {fmtDeliveryTime(delivery.pushedAt)}</span> : <span>已推送到远端</span>}
-            {delivery?.commit ? <span className="task-delivery-commit-full" title={delivery.commit}>{delivery.commit}</span> : null}
-          </p>
-        </div>
-      ) : status === 'failed' ? (
-        <div className="task-delivery-body is-failed">
-          <pre className="task-delivery-error" role="alert">{delivery?.error?.trim() || '自动交付失败，未返回错误详情。'}</pre>
-          <div className="task-delivery-failed-row">
-            <span className="task-delivery-sub">
-              {delivery?.branch || delivery?.baseBranch ? <span>{branchLine(delivery)}</span> : null}
-              {delivery?.attempts ? <span>已尝试 {delivery.attempts} 次</span> : null}
-              {delivery?.commit ? <code className="task-delivery-code" title={delivery.commit}>{shortHash(delivery.commit)}</code> : null}
-            </span>
-            <button
-              type="button"
-              className="task-delivery-retry"
-              onClick={onRetry}
-              disabled={!!busy}
-              title="重新执行 提交 → 合并 → 推送"
-            >
-              <RefreshCw size={12} className={busy ? 'task-delivery-spin' : undefined} aria-hidden="true" />
-              <span>重试交付</span>
-            </button>
-          </div>
-        </div>
-      ) : status === 'skipped' ? (
-        <div className="task-delivery-body is-skipped">
-          <p className="task-delivery-main">无改动，无需交付</p>
-          <p className="task-delivery-sub">
-            {delivery?.branch || delivery?.baseBranch ? <span>{branchLine(delivery)}</span> : null}
-            {delivery?.updatedAt ? <span>检查于 {fmtDeliveryTime(delivery.updatedAt)}</span> : null}
-          </p>
-        </div>
-      ) : (
-        <div className="task-delivery-body is-active">
-          <p className="task-delivery-main">
-            {delivery ? stageText(delivery) : '验收通过，正在自动交付…'}
-          </p>
-          <p className="task-delivery-sub">
-            <span>提交 → 合并到 {base} → 推送</span>
-            {delivery?.branch ? <span>任务分支 {delivery.branch}</span> : null}
-            {delivery?.updatedAt ? <span>{fmtDeliveryTime(delivery.updatedAt)}</span> : null}
-          </p>
+      {steps.length > 0 && (
+        <div className="task-delivery-flow">
+          <span className="task-delivery-eyebrow">自动交付</span>
+          <ol className="task-delivery-steps" aria-label="自动交付进度">
+            {steps.map((s) => (
+              <li
+                key={s.key}
+                className={cx('task-delivery-step', `is-${s.state}`)}
+                aria-current={s.state === 'active' ? 'step' : undefined}
+              >
+                <span className="task-delivery-step-mark" aria-hidden="true">
+                  {s.state === 'done' ? (
+                    <Check size={11} strokeWidth={3} />
+                  ) : s.state === 'active' ? (
+                    <Loader2 size={12} className="task-delivery-spin" />
+                  ) : s.state === 'skipped' ? (
+                    <Minus size={11} />
+                  ) : (
+                    <span className="task-delivery-step-dot" />
+                  )}
+                </span>
+                <span className="task-delivery-step-label">{s.label}</span>
+                <span className="task-delivery-step-caption">{s.caption}</span>
+              </li>
+            ))}
+          </ol>
         </div>
       )}
+
+      {delivery && status === 'failed' && (
+        <div className="task-delivery-failure" role="alert">
+          <div className="task-delivery-failure-head">
+            <span className="task-delivery-failure-title">
+              <AlertTriangle size={14} aria-hidden="true" /> 自动交付失败
+            </span>
+            <Button
+              variant="danger"
+              size="sm"
+              icon={<RefreshCw size={12} className={busy ? 'task-delivery-spin' : undefined} aria-hidden="true" />}
+              disabled={!!busy}
+              onClick={onRetry}
+            >
+              重试交付
+            </Button>
+          </div>
+          <pre className="task-delivery-error">{delivery.error?.trim() || '自动交付失败，未返回错误详情。'}</pre>
+        </div>
+      )}
+
+      {delivery && status === 'skipped' && (
+        <p className="task-delivery-skip">
+          <Minus size={13} aria-hidden="true" /> 无改动，无需交付
+        </p>
+      )}
+
+      <DeliveryFacts delivery={delivery} />
     </div>
   );
 }
