@@ -46,6 +46,8 @@ export interface ComposerProps {
   /** 会话没有可用模型/工作区不可用时禁用发送（仍可编辑草稿、添加图片与语音输入） */
   sendDisabled?: boolean;
   sendDisabledReason?: string;
+  /** 可发送时的输入框占位提示（例如已交付任务提示可以继续反馈）。 */
+  placeholderText?: string;
   streamState: 'idle' | 'connecting' | 'open' | 'reconnecting';
   /** 发送按钮左侧的附加控件（会话模型与思考强度切换器） */
   beforeSend?: ReactNode;
@@ -79,6 +81,7 @@ export function Composer({
   sending,
   sendDisabled = false,
   sendDisabledReason,
+  placeholderText,
   streamState,
   beforeSend,
   onSend,
@@ -464,7 +467,7 @@ export function Composer({
           ? '正在听写，请开始说话…'
           : voiceState === 'recording'
             ? '正在录音，可继续输入文字…'
-            : '输入消息，描述你想完成的事情…';
+            : placeholderText || '输入消息，描述你想完成的事情…';
 
   return (
     <div className="composer-wrap">

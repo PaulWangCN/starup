@@ -24,6 +24,7 @@ import {
   SessionRow,
   TaskCheckpoint,
   TaskPlan,
+  UiMessage,
   WorkflowView,
   WorkflowWorker,
 } from './types';
@@ -34,12 +35,12 @@ import { coordinatorAgentView } from './agents';
 import { resolveEffectiveModel } from './providers';
 import { DeliveryManager, toDeliveryView, type MergeConflictInfo } from './delivery';
 import { withRepoLock } from './repoLock';
-import { cleanupStepWorkspace, createStepWorkspace } from './workspaces';
+import { cleanupStepWorkspace, cleanupWorktree, createStepWorkspace, provisionWorktree } from './workspaces';
 import { buildPhaseInfo, computePhase } from './taskPhase';
 import { TaskEventLog } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 import { budgetStatus } from './budget';
-import { execGit, fallbackGitIdentityArgs, revParse } from './git';
+import { execGit, fallbackGitIdentityArgs, getGitInfo, revParse } from './git';
 
 /** 编排器只需要 Runner 的这些能力，便于测试时注入伪 Runner。 */
 export interface WorkflowRunnerLike {
@@ -71,8 +72,23 @@ export interface WorkflowRunnerLike {
   runWorkflowTurn(
     sessionId: string,
     content: string,
-    wf: WorkflowRunInfo
-  ): Promise<{ runId: string; result: Promise<WorkflowTurnResult> }>;
+    wf: WorkflowRunInfo,
+    opts?: { attachmentIds?: string[] }
+  ): Promise<{
+    runId: string;
+    result: Promise<WorkflowTurnResult>;
+    message?: UiMessage;
+    eventSeq?: number;
+  }>;
+  /**
+   * 已验收交付任务收到用户反馈消息时由 Runner 调用；由编排器负责重开任务并启动总控。
+   * 返回处理结果（已写入的消息与 run），未设置时 Runner 走普通对话路径。
+   */
+  onDeliveredTaskMessage?: (
+    taskId: string,
+    content: string,
+    opts?: { attachmentIds?: string[] }
+  ) => Promise<{ runId: string; message: UiMessage; eventSeq: number }>;
   stopSession(sessionId: string): { ok: true; stopping: boolean };
   notify(entity: 'sessions' | 'tasks', id?: string): void;
 }
@@ -239,6 +255,8 @@ export class WorkflowOrchestrator {
         return undefined;
       }
     };
+    runner.onDeliveredTaskMessage = (taskId, content, opts) =>
+      this.continueAfterAcceptance(taskId, content, opts);
   }
 
   // ------------------------------------------------------------------ 公共操作（HTTP / 调度兼容）
@@ -492,6 +510,14 @@ export class WorkflowOrchestrator {
     if (!plan) throw new BadRequestError('当前任务还没有可打回的交付物');
     const note = cleanText(reason, 8000);
     if (!note) throw new BadRequestError('请填写打回原因或需要修改的内容');
+    const wasAccepted = plan.acceptedAt != null;
+    if (wasAccepted) {
+      if (this.delivery.isRunning(taskId)) {
+        throw new ConflictError('自动交付正在进行中，请等待交付完成后再提交修改要求');
+      }
+      this.clearMergeConflictState(taskId);
+      this.store.deleteTaskDelivery(taskId);
+    }
     const target = board.stages.find((s) => s.kind === 'execution') ?? board.stages.find((s) => s.kind === 'planning');
     if (target && row.taskStatus !== target.id) this.store.updateTask(taskId, { status: target.id });
     this.savePlan(plan, {
@@ -508,19 +534,171 @@ export class WorkflowOrchestrator {
       phase: 'accept',
       actorKind: 'user',
       actorName: '你',
-      title: '验收未通过，打回重做',
+      title: wasAccepted ? '验收后提出反馈，任务重新进入执行' : '验收未通过，打回重做',
       detail: note,
-      status: 'failed',
+      status: wasAccepted ? 'info' : 'failed',
     });
     this.notify(taskId);
-    const content = [
-      '【打回重做】用户没有通过当前交付，提出了以下修改要求，请据此调整并重新完成验证：',
-      note,
-      '',
-      '处理要求：保留已经正确的部分；按需派发子代理并行修改、合并并运行验证；完成后向用户汇报并调用 complete_task。',
-    ].join('\n');
+    const content = wasAccepted
+      ? [
+          '【验收后反馈】用户此前已经验收当前交付，但实际查看效果后提出了以下反馈。请在保留已交付成果的基础上，在本任务中继续修改：',
+          note,
+          '',
+          '处理要求：先确认当前工作区与基线（上次交付的改动已合并）；按需派发子代理并行修改、合并并运行验证；完成后向用户汇报并调用 complete_task 重新提交验收。',
+        ].join('\n')
+      : [
+          '【打回重做】用户没有通过当前交付，提出了以下修改要求，请据此调整并重新完成验证：',
+          note,
+          '',
+          '处理要求：保留已经正确的部分；按需派发子代理并行修改、合并并运行验证；完成后向用户汇报并调用 complete_task。',
+        ].join('\n');
     this.launchCoordinator(taskId, content);
     return this.getWorkflow(taskId);
+  }
+
+  /**
+   * 验收交付后用户继续在任务里反馈：重新打开任务（回到执行中、清空 acceptedAt、复位旧交付记录），
+   * 必要时重建已清理的隔离 worktree，再把反馈交给总控在同一任务上下文中继续修改。
+   */
+  async continueAfterAcceptance(
+    taskId: string,
+    content: unknown,
+    opts: { attachmentIds?: string[] } = {}
+  ): Promise<{ runId: string; message: UiMessage; eventSeq: number }> {
+    const row = this.requireTask(taskId);
+    if (row.archivedAt !== null) throw new BadRequestError('任务已归档，请先恢复后再继续反馈');
+    if (this.busy.has(taskId) || this.mergeAssisting.has(taskId)) {
+      throw new ConflictError('任务正在运行中，请等待当前轮次结束再继续反馈');
+    }
+    if (this.safeWorkers(taskId).some((w) => w.status === 'running' || w.status === 'queued')) {
+      throw new ConflictError('仍有子代理在运行，请先等待或暂停任务');
+    }
+    const board = this.boardOf(row);
+    if (!board) throw new BadRequestError('任务未绑定有效的看板');
+    const stage = board.stages.find((s) => s.id === row.taskStatus);
+    if (!stage || stage.kind === 'cancelled') {
+      throw new BadRequestError(stage?.kind === 'cancelled' ? '任务已取消，无法继续反馈' : '任务未绑定有效的看板阶段');
+    }
+    const plan = this.store.getTaskPlan(taskId);
+    if (!plan) throw new BadRequestError('任务还没有可继续修改的交付物');
+    if (plan.acceptedAt == null) throw new BadRequestError('任务尚未验收交付，不能按已交付反馈重新打开');
+    if (this.delivery.isRunning(taskId)) {
+      throw new ConflictError('自动交付正在进行中，请稍候几秒再发送反馈');
+    }
+    const note = cleanText(content, 8000);
+    if (!note) throw new BadRequestError('请填写反馈内容');
+    const target = board.stages.find((s) => s.kind === 'execution') ?? board.stages.find((s) => s.kind === 'planning');
+    if (!target) throw new BadRequestError('看板没有可用的执行阶段，无法重新打开任务');
+
+    // 先准备好可用工作区，失败时不破坏已交付状态
+    await this.ensureTaskWorkspaceForCoordinator(taskId);
+
+    this.clearMergeConflictState(taskId);
+    this.store.deleteTaskDelivery(taskId);
+    if (row.taskStatus !== target.id) this.store.updateTask(taskId, { status: target.id });
+    this.savePlan(plan, {
+      status: this.planStatusForStage(target.kind),
+      pauseKind: null,
+      pauseReason: null,
+      error: null,
+      acceptedAt: null,
+      reworkCount: (plan.reworkCount ?? 0) + 1,
+      updatedAt: now(),
+    });
+    this.recordEvent(taskId, {
+      type: 'rework_requested',
+      phase: 'accept',
+      actorKind: 'user',
+      actorName: '你',
+      title: '验收后提出反馈，任务重新进入执行',
+      detail: note,
+      status: 'info',
+    });
+    this.notify(taskId);
+
+    const prompt = [
+      '【验收后反馈】用户此前已经验收当前交付，但实际查看效果后提出了以下反馈。请在保留已交付成果的基础上，在本任务中继续修改：',
+      note,
+      '',
+      '处理要求：先确认当前工作区与基线（上次交付的改动已合并）；按需派发子代理并行修改、合并并运行验证；完成后向用户汇报并调用 complete_task 重新提交验收。',
+    ].join('\n');
+    return this.beginCoordinatorRun(taskId, prompt, opts);
+  }
+
+  /**
+   * 检查任务是否已有可用执行目录：
+   * - direct 模式要求目录存在，否则抛错；
+   * - worktree 模式可用时顺带校正会话绑定并返回 true；已清理/目录丢失返回 false（调用方再异步重建）。
+   */
+  private isTaskWorkspaceReady(taskId: string): boolean {
+    const row = this.store.getSessionRow(taskId);
+    if (!row || row.kind !== 'task') return true;
+    if (row.gitMode !== 'worktree') {
+      if (!row.cwd || !fs.existsSync(row.cwd)) {
+        throw new BadRequestError(`任务工作目录不存在：${row.cwd || '(空)'}，无法继续执行`);
+      }
+      return true;
+    }
+    const rec = row.worktreeId ? this.store.getWorktreeRecord(row.worktreeId) : null;
+    if (rec && rec.removedAt === null && fs.existsSync(rec.path)) {
+      if (row.cwd !== rec.path || row.branch !== rec.branch || row.worktreeId !== rec.id) {
+        this.store.updateSession(taskId, {
+          cwd: rec.path,
+          branch: rec.branch,
+          baseBranch: rec.baseBranch,
+          worktreeId: rec.id,
+          gitMode: 'worktree',
+          isolation: true,
+        });
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /** worktree 已被交付清理或目录丢失时，按原 repoRoot/baseBranch 为同一任务重建并绑回会话。 */
+  private async rebuildTaskWorkspace(taskId: string): Promise<void> {
+    const row = this.store.getSessionRow(taskId);
+    if (!row || row.kind !== 'task') return;
+    const rec = row.worktreeId ? this.store.getWorktreeRecord(row.worktreeId) : null;
+    if (rec && rec.removedAt === null) {
+      try {
+        await cleanupWorktree(this.store, rec.id, { force: true, deleteBranch: true });
+      } catch {
+        /* 目录已丢失时尽力清理旧记录 */
+      }
+    }
+    let repoRoot = rec?.repoRoot ?? '';
+    let baseBranch = rec?.baseBranch ?? row.baseBranch ?? '';
+    if (!repoRoot || !baseBranch) {
+      const git = await getGitInfo(row.workspacePath, row.baseBranch ?? null);
+      if (!git.isRepo || !git.repoRoot || !git.hasCommits || !git.effectiveBaseBranch) {
+        throw new BadRequestError('任务工作区不是可用的 Git 仓库，无法为任务重建隔离 worktree');
+      }
+      repoRoot = repoRoot || (git.repoRoot as string);
+      baseBranch = baseBranch || (git.effectiveBaseBranch as string);
+    }
+    if (!fs.existsSync(repoRoot)) throw new BadRequestError(`主仓库目录不存在：${repoRoot}，无法重建任务工作区`);
+    const fresh = await provisionWorktree(this.store, {
+      sessionId: taskId,
+      workspaceId: row.workspaceId,
+      repoRoot,
+      baseBranch,
+      title: row.title,
+    });
+    this.store.updateSession(taskId, {
+      cwd: fresh.path,
+      branch: fresh.branch,
+      baseBranch: fresh.baseBranch,
+      worktreeId: fresh.id,
+      gitMode: 'worktree',
+      isolation: true,
+    });
+  }
+
+  /** 确保任务有可用的执行目录（必要时重建已清理的隔离 worktree）。 */
+  private async ensureTaskWorkspaceForCoordinator(taskId: string): Promise<void> {
+    if (!this.isTaskWorkspaceReady(taskId)) await this.rebuildTaskWorkspace(taskId);
   }
 
   /** 向任务追加补充说明：空闲时直接作为总控的一轮输入，运行中记录为待生效指令。 */
@@ -776,48 +954,79 @@ export class WorkflowOrchestrator {
 
   private launchCoordinator(taskId: string, content: string): void {
     if (this.busy.has(taskId)) return;
+    void this.beginCoordinatorRun(taskId, content).catch(() => undefined);
+  }
+
+  /** 启动总控一轮并返回已写入的消息与 run（消息/事件由 Runner 落库）；此时 busy 已占位，直到本轮结束才释放。 */
+  private async beginCoordinatorRun(
+    taskId: string,
+    content: string,
+    opts: { attachmentIds?: string[] } = {}
+  ): Promise<{ runId: string; message: UiMessage; eventSeq: number }> {
+    if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请先等待或暂停');
     this.busy.add(taskId);
     this.notify(taskId);
-    void (async () => {
-      try {
-        const row = this.store.getSessionRow(taskId);
-        if (!row) throw new Error('任务不存在');
-        const board = this.boardOf(row);
-        const stage = board?.stages.find((s) => s.id === row.taskStatus);
-        const wf: WorkflowRunInfo = {
-          mode: 'coordinator',
-          taskId,
-          stageId: stage?.id ?? row.taskStatus,
-          stepId: null,
-        };
-        const run = await this.runner.runWorkflowTurn(taskId, content, wf);
-        const out = await run.result;
-        if (out && out.status !== 'completed') {
+    try {
+      if (!this.isTaskWorkspaceReady(taskId)) await this.rebuildTaskWorkspace(taskId);
+      const row = this.store.getSessionRow(taskId);
+      if (!row) throw new Error('任务不存在');
+      const board = this.boardOf(row);
+      const stage = board?.stages.find((s) => s.id === row.taskStatus);
+      const wf: WorkflowRunInfo = {
+        mode: 'coordinator',
+        taskId,
+        stageId: stage?.id ?? row.taskStatus,
+        stepId: null,
+      };
+      const run = await this.runner.runWorkflowTurn(taskId, content, wf, opts);
+      const message =
+        run.message ?? [...this.store.listMessages(taskId)].reverse().find((m) => m.role === 'user');
+      if (!message) throw new Error('未能创建反馈消息');
+      const info = { runId: run.runId, message, eventSeq: run.eventSeq ?? 0 };
+      void (async () => {
+        try {
+          const out = await run.result;
+          if (out && out.status !== 'completed') {
+            this.recordEvent(taskId, {
+              type: 'info',
+              phase: 'execute',
+              actorKind: 'system',
+              actorName: '编排器',
+              title: out.status === 'stopped' ? '总控运行已停止' : '总控运行未正常完成',
+              detail: out.error ? snippet(out.error, 500) : '',
+              status: out.status === 'failed' ? 'failed' : 'info',
+            });
+          }
+        } catch (e) {
           this.recordEvent(taskId, {
-            type: 'info',
+            type: 'failure',
             phase: 'execute',
             actorKind: 'system',
             actorName: '编排器',
-            title: out.status === 'stopped' ? '总控运行已停止' : '总控运行未正常完成',
-            detail: out.error ? snippet(out.error, 500) : '',
-            status: out.status === 'failed' ? 'failed' : 'info',
+            title: '总控运行启动失败',
+            detail: snippet(errText(e), 500),
+            status: 'failed',
           });
+        } finally {
+          this.busy.delete(taskId);
+          this.notify(taskId);
         }
-      } catch (e) {
-        this.recordEvent(taskId, {
-          type: 'failure',
-          phase: 'execute',
-          actorKind: 'system',
-          actorName: '编排器',
-          title: '总控运行启动失败',
-          detail: snippet(errText(e), 500),
-          status: 'failed',
-        });
-      } finally {
-        this.busy.delete(taskId);
-        this.notify(taskId);
-      }
-    })();
+      })();
+      return info;
+    } catch (e) {
+      this.busy.delete(taskId);
+      this.notify(taskId);
+      this.recordEvent(taskId, {
+        type: 'failure',
+        phase: 'execute',
+        actorKind: 'system',
+        actorName: '编排器',
+        title: '总控运行启动失败',
+        detail: snippet(errText(e), 500),
+        status: 'failed',
+      });
+      throw e;
+    }
   }
 
   // ------------------------------------------------------------------ 总控工作流工具

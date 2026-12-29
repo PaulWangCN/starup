@@ -684,6 +684,15 @@ export class WebRunner {
    * sendMessage 在其返回 'merge' 时以 merge 工作流启动本轮；未设置或返回 undefined 时走普通任务对话。
    */
   resolveTaskRunMode?: (taskId: string) => 'merge' | undefined;
+  /**
+   * 已验收交付任务收到用户消息时由编排器处理：重开任务并启动总控继续修改。
+   * 返回已写入的消息与 run 信息；未设置或未处理时走普通对话路径。
+   */
+  onDeliveredTaskMessage?: (
+    taskId: string,
+    content: string,
+    opts?: { attachmentIds?: string[] }
+  ) => Promise<{ runId: string; message: UiMessage; eventSeq: number }>;
   /** 对话图片附件的校验、存储与给模型读取 data URL 的服务。 */
   readonly mediaService: ChatMediaService;
 
@@ -2213,8 +2222,9 @@ export class WebRunner {
   async runWorkflowTurn(
     sessionId: string,
     content: string,
-    wf: WorkflowRunInfo
-  ): Promise<{ runId: string; result: Promise<WorkflowTurnResult> }> {
+    wf: WorkflowRunInfo,
+    opts: { attachmentIds?: string[] } = {}
+  ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message: UiMessage; eventSeq: number }> {
     const row = this.store.getSessionRow(sessionId);
     if (!row) throw new NotFoundError('流程会话不存在');
     if (row.kind !== 'step' && !(row.kind === 'task' && wf.mode === 'coordinator')) {
@@ -2226,11 +2236,11 @@ export class WebRunner {
     if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError('流程消息过长');
     this.precheckRunnable(row);
     const runId = randomUUID();
-    const message = this.store.addMessage(sessionId, { role: 'user', content: text });
-    this.beginRun(row, runId, message.id, wf);
+    const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds: opts.attachmentIds });
+    const eventSeq = this.beginRun(row, runId, message.id, wf);
     const run = this.runs.get(sessionId);
     if (!run) throw new HttpError(500, '启动流程运行失败');
-    return { runId, result: run.outcome };
+    return { runId, result: run.outcome, message, eventSeq };
   }
 
   /**
@@ -2635,6 +2645,15 @@ export class WebRunner {
     const attachmentIds = this.mediaService.validateForMessage(sessionId, options?.attachmentIds);
     if (!text && attachmentIds.length === 0) throw new BadRequestError('消息内容不能为空');
     if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError(`消息内容过长（最多 ${MAX_MESSAGE_CHARS} 字符）`);
+    if (row.kind === 'task' && this.onDeliveredTaskMessage) {
+      const plan = this.store.getTaskPlan(row.id);
+      if (plan?.acceptedAt != null) {
+        const handled = await this.onDeliveredTaskMessage(row.id, text, { attachmentIds });
+        if (handled) {
+          return { ok: true, runId: handled.runId, message: handled.message, eventSeq: handled.eventSeq };
+        }
+      }
+    }
     const resolvedModel = this.precheckRunnable(row);
     if (attachmentIds.length > 0) this.assertVisionSupport(resolvedModel);
     if (row.archivedAt !== null) await this.restoreSession(row.id);

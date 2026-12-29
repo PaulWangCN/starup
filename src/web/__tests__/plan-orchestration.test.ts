@@ -10,9 +10,10 @@ import { execFileSync } from 'child_process';
 import { WebStore } from '../store';
 import { WorkflowOrchestrator, type WorkflowRunnerLike } from '../orchestrator';
 import type { WorkflowHookContext, WorkflowHooks, WorkflowRunInfo, WorkflowTurnResult } from '../runner';
-import type { PlanRevision, PlanStep, SessionRow, TaskEvent, TaskPlan, WorkflowWorker } from '../types';
+import type { PlanRevision, PlanStep, SessionRow, TaskEvent, TaskPlan, UiMessage, WorkflowWorker } from '../types';
 import { COORDINATOR_AGENT_ID } from '../roles';
 import { ensureDefaultBoard } from '../boards';
+import { provisionWorktree } from '../workspaces';
 
 // 用例在临时仓库里真实跑 git worktree / 提交 / 合并，全量并行跑时放宽等待与用例超时。
 jest.setTimeout(120000);
@@ -193,6 +194,7 @@ class FakeRunner implements WorkflowRunnerLike {
   onTaskRunSettled?: (taskId: string) => void;
   runConflictResolveTurn?: WorkflowRunnerLike['runConflictResolveTurn'];
   resolveTaskRunMode?: WorkflowRunnerLike['resolveTaskRunMode'];
+  onDeliveredTaskMessage?: WorkflowRunnerLike['onDeliveredTaskMessage'];
   /** 同一时刻在跑的子代理回合数峰值（用于证明并行）。 */
   activeWorkers = 0;
   maxConcurrentWorkers = 0;
@@ -245,10 +247,11 @@ class FakeRunner implements WorkflowRunnerLike {
     sessionId: string,
     content: string,
     wf: WorkflowRunInfo
-  ): Promise<{ runId: string; result: Promise<WorkflowTurnResult> }> {
+  ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message?: UiMessage; eventSeq?: number }> {
     const session = this.store.getSessionRow(sessionId);
     if (!session) throw new Error(`workflow session missing: ${sessionId}`);
     const runId = `fake-run-${++fakeIdSeq}`;
+    const userMessage = this.store.addMessage(sessionId, { role: 'user', content });
     const ctx: WorkflowHookContext = {
       taskId: wf.taskId,
       runId,
@@ -276,7 +279,7 @@ class FakeRunner implements WorkflowRunnerLike {
       status: reply.status ?? 'completed',
       ...(reply.error ? { error: reply.error } : {}),
     };
-    return { runId, result: Promise.resolve(result) };
+    return { runId, result: Promise.resolve(result), message: userMessage, eventSeq: 0 };
   }
 
   stopSession(sessionId: string): { ok: true; stopping: boolean } {
@@ -1482,5 +1485,120 @@ describe('暂停、恢复、重试、取消与中断恢复', () => {
     expect(orch.getWorkflow('task-old-completed').phase).toBe('awaiting_acceptance');
     expect(orch.getWorkflow('task-old-cancelled').phase).toBe('cancelled');
     expect(orch.getWorkflow('task-old-accepted').phase).toBe('delivered');
+  });
+});
+
+// ------------------------------------------------------------------ 验收后继续反馈
+
+describe('验收后继续反馈：回执后仍可在原任务中继续修改', () => {
+  test('已交付任务收到反馈即重开：清理旧交付、重建已清理的 worktree、总控继续修改并再次验收交付', async () => {
+    const { dir, cwd, store } = setup('feedback-worktree');
+    store.setSetting('worktree_root', path.join(dir, 'wts'));
+    const taskId = 'task-feedback';
+    const initialRec = await provisionWorktree(store, {
+      sessionId: taskId,
+      workspaceId: 'ws-test',
+      repoRoot: cwd,
+      baseBranch: 'main',
+      title: '验收后反馈任务',
+    });
+    createTask(store, taskId, initialRec.path, {
+      gitMode: 'worktree',
+      workspacePath: cwd,
+      branch: initialRec.branch,
+      baseBranch: initialRec.baseBranch,
+      worktreeId: initialRec.id,
+      isolation: true,
+    });
+    const runner = new FakeRunner(store, async (call) => {
+      if (call.sessionId === taskId && call.wf.mode === 'coordinator' && call.prompt.includes('【验收后反馈】')) {
+        writeFile(call.session.cwd, 'tone.txt', 'tone v2\n');
+      }
+      return { text: '总控已处理' };
+    });
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+
+    writeFile(initialRec.path, 'tone.txt', 'tone v1\n');
+    const done1 = await h.completeTask!(hookCtx(taskId), { summary: '第一版已完成' });
+    expect(done1.success).toBe(true);
+    const accepted1 = orch.accept(taskId);
+    expect(accepted1.phase).toBe('delivered');
+    await waitFor(
+      () => {
+        const d = store.getTaskDelivery(taskId);
+        return !!d && d.status === 'done' && !orch.delivery.isRunning(taskId) && !fs.existsSync(initialRec.path);
+      },
+      20000,
+      '首次自动交付完成'
+    );
+    expect(store.getWorktreeRecord(initialRec.id)?.removedAt).toBeTruthy();
+
+    expect(runner.onDeliveredTaskMessage).toBeTruthy();
+    const handled = await runner.onDeliveredTaskMessage!(taskId, '语气不对，请更简洁一点');
+    expect(handled.message.content).toContain('【验收后反馈】');
+    expect(handled.message.content).toContain('语气不对，请更简洁一点');
+    await waitIdle(orch, taskId);
+
+    const wf = orch.getWorkflow(taskId);
+    expect(wf.phase).toBe('developing');
+    expect(wf.plan?.acceptedAt).toBeNull();
+    expect(wf.plan?.reworkCount).toBe(1);
+    expect(store.getTaskDelivery(taskId)).toBeNull();
+    const reopened = store.getSessionRow(taskId)!;
+    expect(reopened.taskStatus).toBe('in_progress');
+    expect(reopened.worktreeId).not.toBe(initialRec.id);
+    const fresh = store.getWorktreeRecord(reopened.worktreeId!)!;
+    expect(fresh).toBeTruthy();
+    expect(fresh.removedAt).toBeNull();
+    expect(reopened.cwd).toBe(fresh.path);
+    expect(fs.existsSync(fresh.path)).toBe(true);
+    expect(git(cwd, ['show', 'main:tone.txt'])).toContain('tone v1');
+    expect(readFile(fresh.path, 'tone.txt')).toBe('tone v2\n');
+    const feedbackEvents = eventsOf(store, taskId, 'rework_requested');
+    expect(feedbackEvents).toHaveLength(1);
+    expect(feedbackEvents[0].detail).toContain('语气不对');
+
+    const done2 = await h.completeTask!(hookCtx(taskId), { summary: '已按反馈调整语气' });
+    expect(done2.success).toBe(true);
+    expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
+    const accepted2 = orch.accept(taskId);
+    expect(accepted2.plan?.acceptedAt).toBeGreaterThan(0);
+    await waitFor(
+      () => {
+        const d = store.getTaskDelivery(taskId);
+        return !!d && d.status === 'done' && !orch.delivery.isRunning(taskId) && !fs.existsSync(fresh.path);
+      },
+      20000,
+      '二次自动交付完成'
+    );
+    expect(store.getTaskDelivery(taskId)?.attempts).toBe(1);
+    expect(git(cwd, ['show', 'main:tone.txt'])).toContain('tone v2');
+  });
+
+  test('自动交付进行中、已归档、已取消任务拒绝验收后反馈，且不破坏已有状态', async () => {
+    const { store, cwd } = setup('feedback-guard');
+    const taskId = 'task-feedback-guard';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, () => ({ text: 'ok' }));
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+    const done = await h.completeTask!(hookCtx(taskId), { summary: '完成' });
+    expect(done.success).toBe(true);
+    orch.accept(taskId);
+
+    const spy = jest.spyOn(orch.delivery, 'isRunning').mockReturnValue(true);
+    await expect(orch.continueAfterAcceptance(taskId, '反馈')).rejects.toThrow(/自动交付正在进行中/);
+    expect(store.getTaskPlan(taskId)?.acceptedAt).not.toBeNull();
+    spy.mockRestore();
+    await orch.delivery.waitForIdle(taskId);
+
+    store.updateSession(taskId, { archivedAt: Date.now() });
+    await expect(orch.continueAfterAcceptance(taskId, '反馈')).rejects.toThrow(/已归档/);
+    store.updateSession(taskId, { archivedAt: null });
+
+    store.updateTask(taskId, { status: 'cancelled' });
+    await expect(orch.continueAfterAcceptance(taskId, '反馈')).rejects.toThrow(/任务已取消/);
+    expect(store.getTaskPlan(taskId)?.acceptedAt).not.toBeNull();
   });
 });

@@ -81,7 +81,7 @@ export function computePhase(input: PhaseInput): PhaseInfo {
     hint = '任务不会再执行；历史记录与产出仍可查看。';
   } else if (phase === 'delivered') {
     statusText = '已验收交付';
-    hint = '你已验收通过，任务完成。';
+    hint = '你已验收通过；如果结果不符合预期，直接在任务对话里发反馈，总控会在本任务中继续修改。';
   } else if (pendingApprovals > 0) {
     attention = {
       kind: 'approval',

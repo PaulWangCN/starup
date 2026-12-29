@@ -289,6 +289,7 @@ export function ChatPanel({
 
   // ---------------- 渲染 ----------------
   const isTask = session?.kind === 'task';
+  const deliveredTask = isTask && session?.task?.phase === 'delivered';
   const effTaskStatus: TaskStatus | null = isTask ? taskStatus ?? session?.task?.status ?? null : null;
   const taskStage =
     isTask && effTaskStatus && session?.task && session.task.status === effTaskStatus ? session.task : null;
@@ -305,10 +306,12 @@ export function ChatPanel({
     !!session && !hook.loading && !hook.loadError && !hasMessages && !(running && !hook.live);
   const showPending = running && !hook.live;
   const worktreeCleaned = !!session?.worktree?.removedAt;
-  const sendDisabled = !session || noModel || worktreeCleaned;
+  // 已验收交付的任务即使 worktree 已清理也允许继续反馈：后端会为同一任务重建工作区并重开任务。
+  const worktreeBlocked = worktreeCleaned && !deliveredTask;
+  const sendDisabled = !session || noModel || worktreeBlocked;
   const sendDisabledReason = !session
     ? '正在加载会话…'
-    : worktreeCleaned
+    : worktreeBlocked
       ? '该会话的独立 worktree 已清理，目录不存在；请新建对话或看板任务继续'
       : noModel
         ? '尚未配置可用模型，请先前往「设置 → 模型」配置'
@@ -563,6 +566,11 @@ export function ChatPanel({
             sending={hook.sending}
             sendDisabled={sendDisabled}
             sendDisabledReason={sendDisabledReason}
+            placeholderText={
+              deliveredTask
+                ? '对交付有反馈？直接说，发送后任务会重新进入执行中，总控按反馈继续修改…'
+                : undefined
+            }
             streamState={hook.streamState}
             beforeSend={composerSwitchers}
             onSend={handleSend}
