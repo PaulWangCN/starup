@@ -60,7 +60,7 @@ import {
 import { buildPlanPhases } from './planPhases';
 import { COORDINATOR_AGENT_ID } from './roles';
 import { coordinatorAgentView, resolveRuntimeAgent } from './agents';
-import { DeliveryManager, toDeliveryView } from './delivery';
+import { DeliveryManager, toDeliveryView, type MergeConflictInfo } from './delivery';
 import { withRepoLock } from './repoLock';
 import { cleanupStepWorkspace, createStepWorkspace, pruneWorktrees } from './workspaces';
 import { isLinkedWorktreeDeps, unlinkWorktreeDeps } from './worktreeDeps';
@@ -69,7 +69,7 @@ import { TaskEventLog, phaseForStageKind } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 import { BUDGET_EXCEEDED_PREFIX, budgetStatus } from './budget';
 import { detectReceiptCommands, maybeGenerateTaskReceipt } from './receipt';
-import { execGit } from './git';
+import { execGit, revParse } from './git';
 import { runControlledExec } from './sandbox';
 import {
   GradedCriterion,
@@ -87,6 +87,16 @@ export interface WorkflowRunnerLike {
   onTaskStageChanged?: (taskId: string, from: string | null, to: string, row: SessionRow) => void;
   isTaskBusy?: (taskId: string) => boolean;
   onTaskRunSettled?: (taskId: string) => void;
+  /**
+   * 可选：合并冲突自动处理回合（任务对话中以 merge 模式运行总控）。
+   * 既有 FakeRunner 可不实现；缺失时编排器降级为记录事件 + 提示用户人工处理。
+   */
+  runConflictResolveTurn?: (
+    taskId: string,
+    info: MergeConflictInfo
+  ) => Promise<{ runId: string; messageId?: string; result: Promise<WorkflowTurnResult> }>;
+  /** 可选：用户发消息时决定本轮运行模式；存在待处理合并冲突且交付仍 failed 时返回 'merge'。 */
+  resolveTaskRunMode?: (taskId: string) => 'merge' | undefined;
   createWorkflowSession(
     taskRow: SessionRow,
     opts: {
@@ -159,6 +169,10 @@ const MAX_AUTO_REWORK = 3;
 const MAX_INVALID_PLAN_ATTEMPTS = 3;
 /** 并行调度版本号：submitPlan 写入 2；旧计划缺省 0 仍按串行执行。 */
 const SCHEDULING_VERSION_DAG = 2;
+/** 合并冲突自动通知总控处理的轮次上限：达到后停手，提示用户人工解决冲突后重试交付。 */
+export const MAX_MERGE_AI_ROUNDS = 3;
+/** 步骤约定命名（等价于 MAX_MERGE_AI_ROUNDS）。 */
+export const MAX_MERGE_CONFLICT_AUTO = MAX_MERGE_AI_ROUNDS;
 
 /** 服务重启后自动续跑的默认时间窗：24 小时（取 plan.updatedAt 与最近 run/step 活动最大值）。 */
 export const DEFAULT_RESUME_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -258,6 +272,16 @@ export class WorkflowOrchestrator {
   private steering = new Map<string, string[]>();
   /** 已发出过的预算预警签名，避免每轮重复提示同一条预警。 */
   private budgetWarned = new Map<string, string>();
+  /** 待处理的合并冲突（任务 → 最近一次冲突上下文）：用户手动 merge 回合与自动判定复用。 */
+  private pendingMergeConflicts = new Map<string, MergeConflictInfo>();
+  /** 正在由编排器自动协助解决冲突（merge 回合在跑）的任务。 */
+  private mergeAssisting = new Set<string>();
+  /** 每个任务已自动通知总控处理合并冲突的轮次（交付成功或重新验收时清零）。 */
+  private mergeConflictRounds = new Map<string, number>();
+  /** 正在做「回合结束后判定」的任务，避免自动回合与 onTaskRunSettled 并发判定重复重试。 */
+  private mergeSettling = new Set<string>();
+  /** 最近一次已判定过的合并冲突回合签名（冲突上下文 + 交付尝试次数 + 轮次），避免同一回合被重复判定。 */
+  private mergeLastSettled = new Map<string, string>();
 
   constructor(store: WebStore, runner: WorkflowRunnerLike) {
     this.store = store;
@@ -266,17 +290,45 @@ export class WorkflowOrchestrator {
     this.delivery = new DeliveryManager({
       store,
       emitEvent: (taskId, e) => {
-        this.recordEvent(taskId, {
-          type: e.type,
-          phase: 'accept',
-          actorKind: 'system',
-          actorName: '自动交付',
-          title: e.title,
-          detail: e.detail ?? '',
-          status: e.status ?? 'running',
-        });
+        try {
+          // 交付成功：同步清理合并冲突的待处理状态与自动通知轮次。
+          if (e.type === 'delivered') this.clearMergeConflictState(taskId);
+          this.recordEvent(taskId, {
+            type: e.type,
+            phase: 'accept',
+            actorKind: 'system',
+            actorName: '自动交付',
+            title: e.title,
+            detail: e.detail ?? '',
+            status: e.status ?? 'running',
+          });
+        } catch {
+          /* 事件回调异常不得影响交付 */
+        }
       },
-      onChange: (taskId) => this.notify(taskId),
+      onChange: (taskId) => {
+        try {
+          const d = this.store.getTaskDelivery(taskId);
+          if (d && (d.status === 'done' || d.status === 'skipped')) this.clearMergeConflictState(taskId);
+        } catch {
+          /* ignore */
+        }
+        this.notify(taskId);
+      },
+      // 合并冲突回调：交付已 fail 落盘后调用；setImmediate 异步处置，回调内不阻塞不抛错。
+      onMergeConflict: (taskId, info) => {
+        try {
+          const snapshot: MergeConflictInfo = {
+            ...info,
+            conflictFiles: Array.isArray(info?.conflictFiles) ? [...info.conflictFiles] : [],
+          };
+          setImmediate(() => {
+            void this.handleMergeConflict(taskId, snapshot);
+          });
+        } catch {
+          /* 回调异常不得影响交付状态与事件 */
+        }
+      },
     });
     runner.workflowHooks = {
       submitPlan: (ctx, args) => this.submitPlan(ctx, args),
@@ -296,9 +348,23 @@ export class WorkflowOrchestrator {
     runner.onTaskStageChanged = (taskId, from, to, row) => {
       this.handleManualStageChanged(taskId, from, to, row);
     };
-    runner.isTaskBusy = (taskId) => this.busy.has(taskId);
+    runner.isTaskBusy = (taskId) => this.busy.has(taskId) || this.mergeAssisting.has(taskId);
     runner.onTaskRunSettled = (sessionId) => {
-      this.kickoffFromRunSettled(sessionId);
+      try {
+        this.kickoffFromRunSettled(sessionId);
+      } catch {
+        /* 自动入口不向 HTTP 层抛错 */
+      }
+    };
+    // 用户发消息时：存在待处理合并冲突且交付仍 failed → 以 merge 模式运行本轮（解决冲突后自动重试交付）。
+    runner.resolveTaskRunMode = (taskId) => {
+      try {
+        if (!this.pendingMergeConflicts.has(taskId)) return undefined;
+        const d = this.store.getTaskDelivery(taskId);
+        return d && d.status === 'failed' ? 'merge' : undefined;
+      } catch {
+        return undefined;
+      }
     };
   }
 
@@ -634,6 +700,8 @@ export class WorkflowOrchestrator {
       throw new BadRequestError('任务尚未完成交付，暂时不能验收');
     }
     if (plan.acceptedAt) return this.getWorkflow(taskId);
+    // 验收通过：清理旧的合并冲突待处理状态与自动通知轮次，避免影响新一轮交付。
+    this.clearMergeConflictState(taskId);
     const t = now();
     this.store.upsertTaskPlan({ ...plan, acceptedAt: t, updatedAt: t });
     this.recordEvent(taskId, {
@@ -1227,6 +1295,14 @@ export class WorkflowOrchestrator {
   private kickoffFromRunSettled(sessionId: string): void {
     const taskId = sessionId;
     if (this.busy.has(taskId)) return;
+    // 自动协助冲突的 merge 回合由 handleMergeConflict 在回合结束后自行收尾判定，这里不重复处理。
+    if (this.mergeAssisting.has(taskId)) return;
+    // 存在待处理合并冲突（用户手动 merge 回合或残留冲突态）：复用同一判定并跳过正常自动续跑，
+    // 避免交付仍为 failed 时误触发执行/验收流程。
+    if (this.pendingMergeConflicts.has(taskId)) {
+      void this.settleMergeConflictTurn(taskId);
+      return;
+    }
     const row = this.store.getSessionRow(taskId);
     if (!row || row.kind !== 'task') return;
     const board = this.boardOf(row);
@@ -1237,6 +1313,223 @@ export class WorkflowOrchestrator {
     if (this.store.listPlanSteps(taskId).length === 0) return;
     if (plan.status !== 'planning' && plan.status !== 'executing') return;
     this.launch(taskId, true);
+  }
+
+  /** 清理某任务的合并冲突待处理状态与自动通知轮次（验收通过、交付成功、重新验收时调用）。 */
+  private clearMergeConflictState(taskId: string): void {
+    this.pendingMergeConflicts.delete(taskId);
+    this.mergeConflictRounds.delete(taskId);
+    this.mergeLastSettled.delete(taskId);
+    this.mergeAssisting.delete(taskId);
+  }
+
+  /**
+   * 合并冲突自动处置入口（由 DeliveryManager 在冲突交付 failed 落盘后经 setImmediate 调用）：
+   * 1. 校验任务存在/已验收/交付仍 failed/不在运行且不在自动协助中；
+   * 2. 记录任务事件（含冲突文件与是否自动通知）；轮次未超限时以 merge 模式自动通知总控；
+   * 3. 回合结束后先移出协助态，再按「交付仍 failed 且任务分支 tip 已前进」自动重试交付。
+   * 任何异常都在内部消化，不向交付或 HTTP 层抛出。
+   */
+  private async handleMergeConflict(taskId: string, info: MergeConflictInfo): Promise<void> {
+    let assisting = false;
+    try {
+      const row = this.store.getSessionRow(taskId);
+      if (!row || row.kind !== 'task') return;
+      const plan = this.store.getTaskPlan(taskId);
+      if (!plan || plan.acceptedAt == null) return;
+      const deliveryRow = this.store.getTaskDelivery(taskId);
+      if (!deliveryRow || deliveryRow.status !== 'failed') return;
+      if (this.busy.has(taskId) || this.mergeAssisting.has(taskId)) return;
+      // 记录待处理冲突上下文：用户手动 merge 回合与回合结束判定复用同一份信息。
+      this.pendingMergeConflicts.set(taskId, info);
+      const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
+      const rounds = this.mergeConflictRounds.get(taskId) ?? 0;
+      if (rounds >= MAX_MERGE_AI_ROUNDS) {
+        this.recordMergeConflictEvent(taskId, info, false, `已达自动通知上限 ${MAX_MERGE_AI_ROUNDS} 轮`, rounds);
+        this.notifyMergeConflictManual(taskId, info, `自动通知已达 ${MAX_MERGE_AI_ROUNDS} 轮上限`);
+        return;
+      }
+      const runTurn = this.runner.runConflictResolveTurn;
+      if (typeof runTurn !== 'function') {
+        this.recordMergeConflictEvent(taskId, info, false, '当前 Runner 不支持自动处理合并冲突', rounds);
+        this.notifyMergeConflictManual(taskId, info, '当前 Runner 不支持自动处理合并冲突');
+        return;
+      }
+      const nextRound = rounds + 1;
+      this.mergeConflictRounds.set(taskId, nextRound);
+      this.mergeAssisting.add(taskId);
+      assisting = true;
+      this.recordMergeConflictEvent(taskId, info, true, `第 ${nextRound}/${MAX_MERGE_AI_ROUNDS} 轮`, nextRound);
+      try {
+        const turn = await runTurn.call(this.runner, taskId, info);
+        if (turn && turn.result) await turn.result;
+      } catch (e) {
+        this.recordEvent(taskId, {
+          type: 'failure',
+          phase: 'accept',
+          actorKind: 'system',
+          actorName: '自动交付',
+          title: '合并冲突自动处理失败，已降级为人工处理',
+          detail: `自动通知总控处理合并冲突失败：${snippet(errText(e), 300)}。请人工解决冲突后重试交付。`,
+          status: 'failed',
+          payload: { kind: 'merge_conflict', conflictFiles: files, round: nextRound, degraded: true },
+        });
+        this.notifyMergeConflictManual(taskId, info, `自动处理失败：${snippet(errText(e), 120)}`);
+      }
+    } catch {
+      /* 自动处置入口不向交付或 HTTP 层抛错 */
+    } finally {
+      if (assisting) {
+        // 回合结束：先清理协助态再判定，避免 isTaskBusy 残留或判定被自身阻塞。
+        this.mergeAssisting.delete(taskId);
+        try {
+          await this.settleMergeConflictTurn(taskId);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  /**
+   * 合并冲突回合结束后的统一判定（自动协助回合与用户手动 merge 回合复用）：
+   * 交付仍为 failed 且任务分支 tip 已前进（与冲突记录不同）→ 自动 delivery.retry；
+   * tip 未变或无法读取仅记录事件；retry 被拒（started:false）时记录原因并提示用户人工处理，不再循环。
+   */
+  private async settleMergeConflictTurn(taskId: string): Promise<void> {
+    if (this.mergeSettling.has(taskId)) return;
+    const info = this.pendingMergeConflicts.get(taskId);
+    if (!info) return;
+    this.mergeSettling.add(taskId);
+    try {
+      if (this.busy.has(taskId)) return;
+      const deliveryRow = this.store.getTaskDelivery(taskId);
+      if (!deliveryRow || deliveryRow.status !== 'failed') return;
+      const round = this.mergeConflictRounds.get(taskId) ?? 0;
+      const files = (Array.isArray(info.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
+      const listText = files.join('、') || '（未列出冲突文件）';
+      const tip = await revParse(info.repoRoot, `refs/heads/${info.taskBranch}`).catch(() => null);
+      // 同一回合（冲突上下文 + 交付尝试次数 + 轮次 + 当前任务分支 tip）只判定一次，避免自动回合与 onTaskRunSettled 重复处理；
+      // 用户手动提交后 tip 变化，签名随之变化，可复用同一判定。
+      const sig = `${info.baseTip}|${info.taskTip}|${deliveryRow.attempts}|${round}|${tip ?? ''}`;
+      if (this.mergeLastSettled.get(taskId) === sig) return;
+      this.mergeLastSettled.set(taskId, sig);
+      if (!tip) {
+        this.recordEvent(taskId, {
+          type: 'info',
+          phase: 'accept',
+          actorKind: 'system',
+          actorName: '自动交付',
+          title: '合并冲突回合结束：无法读取任务分支，未自动重试交付',
+          detail: `无法读取任务分支 ${info.taskBranch}（${info.repoRoot}）的最新提交，请在任务工作目录确认并手动重试交付。`,
+          status: 'info',
+          payload: { kind: 'merge_conflict', conflictFiles: files, retried: false, reason: 'rev_parse_failed' },
+        });
+        return;
+      }
+      if (tip === info.taskTip) {
+        this.recordEvent(taskId, {
+          type: 'info',
+          phase: 'accept',
+          actorKind: 'system',
+          actorName: '自动交付',
+          title: '合并冲突回合结束：任务分支未更新，未自动重试交付',
+          detail: `任务分支 ${info.taskBranch} 仍停留在冲突时的提交（${info.taskTip.slice(0, 10)}），冲突文件：${listText}。解决冲突并提交到任务分支后重试。`,
+          status: 'info',
+          payload: { kind: 'merge_conflict', conflictFiles: files, retried: false, reason: 'tip_unchanged' },
+        });
+        return;
+      }
+      // 任务分支已前进：更新待处理 tip 供后续判定，再自动重试交付。
+      this.pendingMergeConflicts.set(taskId, { ...info, taskTip: tip });
+      const retry = this.delivery.retry(taskId);
+      if (!retry.started) {
+        this.recordEvent(taskId, {
+          type: 'failure',
+          phase: 'accept',
+          actorKind: 'system',
+          actorName: '自动交付',
+          title: '合并冲突已解决，但自动重试交付未启动',
+          detail: `任务分支 ${info.taskBranch} 已更新到 ${tip.slice(0, 10)}，但自动重试交付被拒绝：${retry.reason ?? '未知原因'}。请人工解决冲突后重试交付。`,
+          status: 'failed',
+          payload: {
+            kind: 'merge_conflict',
+            conflictFiles: files,
+            retried: false,
+            reason: retry.reason ?? 'retry_rejected',
+            taskTip: tip,
+          },
+        });
+        this.notifyMergeConflictManual(taskId, info, `自动重试交付被拒绝：${retry.reason ?? '未知原因'}`);
+        return;
+      }
+      this.recordEvent(taskId, {
+        type: 'info',
+        phase: 'accept',
+        actorKind: 'system',
+        actorName: '自动交付',
+        title: '合并冲突已解决，自动重试交付',
+        detail: `任务分支 ${info.taskBranch} 已从 ${info.taskTip.slice(0, 10)} 前进到 ${tip.slice(0, 10)}，已自动重试交付。`,
+        status: 'info',
+        payload: { kind: 'merge_conflict', conflictFiles: files, retried: true, taskTip: tip },
+      });
+    } catch {
+      /* 判定失败不影响交付状态与后续操作 */
+    } finally {
+      this.mergeSettling.delete(taskId);
+    }
+  }
+
+  /** 记录合并冲突相关任务事件（type 'info'，payload 含冲突文件与是否自动通知）。 */
+  private recordMergeConflictEvent(
+    taskId: string,
+    info: MergeConflictInfo,
+    autoNotified: boolean,
+    summary: string,
+    round: number
+  ): void {
+    const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
+    const listText = files.join('、') || '（未列出冲突文件）';
+    this.recordEvent(taskId, {
+      type: 'info',
+      phase: 'accept',
+      actorKind: 'system',
+      actorName: '自动交付',
+      title: autoNotified ? '检测到合并冲突，已自动通知总控处理' : '检测到合并冲突，未自动通知总控',
+      detail: `合并到 ${info.baseBranch} 发生冲突：${listText}；${autoNotified ? `已自动通知总控在任务对话中处理（${summary}）` : `未自动通知总控（${summary}）`}。`,
+      status: 'info',
+      payload: {
+        kind: 'merge_conflict',
+        autoNotified,
+        conflictFiles: files,
+        baseBranch: info.baseBranch,
+        baseTip: info.baseTip,
+        taskBranch: info.taskBranch,
+        taskTip: info.taskTip,
+        workDir: info.workDir,
+        repoRoot: info.repoRoot,
+        round,
+      },
+    });
+  }
+
+  /** 向任务对话追加面向用户的人工处理提示（不触发运行；前端以「系统通知」样式展示）。 */
+  private notifyMergeConflictManual(taskId: string, info: MergeConflictInfo, reason: string): void {
+    try {
+      const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
+      const listText = files.join('、') || '（未列出冲突文件）';
+      const content = [
+        '【自动通知 · 合并冲突需人工处理】',
+        `交付时把任务分支合并到 ${info.baseBranch} 发生冲突，自动处理已停止：${reason}。请人工解决冲突后重试交付。`,
+        `- 冲突文件：${listText}`,
+        `- 任务分支：${info.taskBranch}（工作目录：${info.workDir}）`,
+        '处理方式：在任务工作目录解决冲突并把改动提交到任务分支，然后点击「重试交付」；也可以直接在任务对话中发消息继续处理，本轮结束后系统会自动重试交付。',
+      ].join('\n');
+      this.store.addMessage(taskId, { role: 'user', content });
+      this.notify(taskId);
+    } catch {
+      /* 提示失败不影响编排器与交付 */
+    }
   }
 
   // ------------------------------------------------------------------ 驱动循环

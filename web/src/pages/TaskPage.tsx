@@ -2319,8 +2319,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     );
                   }
                   return (
-                    <div key={m.id} className={cx('task-msg', m.role === 'user' ? 'is-user' : 'is-agent')}>
-                      <div className="task-msg-role">{m.role === 'user' ? '你' : session?.agentName || '总控'}</div>
+                    <div key={m.id} className={cx('task-msg', m.role === 'user' ? (m.content.startsWith('【自动通知') ? 'is-system' : 'is-user') : 'is-agent')}>
+                      <div className="task-msg-role">
+                        {m.role === 'user' ? (m.content.startsWith('【自动通知') ? '系统通知' : '你') : session?.agentName || '总控'}
+                      </div>
                       <div className="task-msg-body">
                         {m.content ? <div className="task-msg-text">{m.content}</div> : null}
                         {m.toolCalls && m.toolCalls.length > 0 && (

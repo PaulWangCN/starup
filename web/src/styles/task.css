@@ -1033,6 +1033,15 @@
   border-color: var(--accent-border);
   border-bottom-right-radius: 4px;
 }
+.task-msg.is-system {
+  align-self: flex-start;
+  background: var(--bg-muted);
+  border-color: var(--border-subtle);
+  border-bottom-left-radius: 4px;
+}
+.task-msg.is-system .task-msg-role {
+  color: var(--warn);
+}
 .task-msg.is-agent {
   align-self: flex-start;
   border-bottom-left-radius: 4px;

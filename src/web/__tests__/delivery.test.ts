@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { WebStore } from '../store';
 import type { SessionRow, TaskPlan } from '../types';
-import { DeliveryManager, toDeliveryView, type DeliveryEvent } from '../delivery';
+import { DeliveryManager, toDeliveryView, type DeliveryEvent, type MergeConflictInfo } from '../delivery';
 import { createStepWorkspace } from '../workspaces';
 
 // 交付用例在临时仓库里真实跑 git（commit / merge / push 冲突与并发），全量并行跑时单例可能超过 30s。
@@ -55,7 +55,10 @@ function commitIn(dir: string, message: string): void {
   git(dir, ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message]);
 }
 
-function setup(name: string, opts: { remote?: boolean } = {}): Ctx {
+function setup(
+  name: string,
+  opts: { remote?: boolean; onMergeConflict?: (taskId: string, info: MergeConflictInfo) => void } = {}
+): Ctx {
   const dir = fs.mkdtempSync(path.join(tmpRoot, `${name}-`));
   const repo = path.join(dir, 'repo');
   const originDir = path.join(dir, 'origin.git');
@@ -90,6 +93,7 @@ function setup(name: string, opts: { remote?: boolean } = {}): Ctx {
     onChange: (taskId) => {
       changes.push(taskId);
     },
+    onMergeConflict: opts.onMergeConflict,
   });
   const ctx: Ctx = { name, dir, originDir, repo, store, delivery, events, changes };
   contexts.push(ctx);
@@ -222,6 +226,29 @@ function integrationEntries(ctx: Ctx): string[] {
 
 function eventsFor(ctx: Ctx, taskId: string): DeliveryEvent[] {
   return ctx.events.filter((x) => x.taskId === taskId).map((x) => x.e);
+}
+
+/** 构造必然冲突的交付场景：任务分支与主仓 master 改同一行，且都已提交（master 已推送）。 */
+function seedMergeConflict(
+  ctx: Ctx,
+  taskId: string
+): { task: SessionRow; wtDir: string; branch: string; taskTip: string; masterBefore: string; originBefore: string } {
+  writeRel(ctx.repo, 'shared.txt', 'line1\n');
+  commitIn(ctx.repo, 'add shared');
+  git(ctx.repo, ['push', '-q', 'origin', 'master']);
+
+  const { task, wtDir, branch } = createWorktreeTask(ctx, taskId);
+  writeRel(wtDir, 'shared.txt', 'task change\n');
+  commitIn(wtDir, 'task edit shared');
+  const taskTip = git(wtDir, ['rev-parse', 'HEAD']);
+
+  // 另一任务已先把同一行改成别的内容并推送到 origin
+  writeRel(ctx.repo, 'shared.txt', 'other task change\n');
+  commitIn(ctx.repo, 'other task edit shared');
+  git(ctx.repo, ['push', '-q', 'origin', 'master']);
+  const masterBefore = git(ctx.repo, ['rev-parse', 'master']);
+  const originBefore = git(ctx.originDir, ['rev-parse', 'master']);
+  return { task, wtDir, branch, taskTip, masterBefore, originBefore };
 }
 
 beforeAll(() => {
@@ -382,8 +409,10 @@ describe('验收后自动交付（worktree 模式）', () => {
     let view = ctx.delivery.getDelivery(task.id)!;
     expect(view.status).toBe('failed');
     expect(view.error).toContain('shared.txt');
-    expect(view.error).toContain('需人工解决冲突后重试');
+    expect(view.error).toContain('合并到 master 发生冲突：shared.txt');
+    expect(view.error).toContain('已通知总控在任务对话中自动处理');
     expect(view.error).toContain('未被改动');
+    expect(view.error).not.toContain('需人工解决冲突后重试');
     expect(view.attempts).toBe(1);
     expect(view.pushedAt).toBeNull();
     expect(view.commit).toBeNull();
@@ -415,6 +444,8 @@ describe('验收后自动交付（worktree 模式）', () => {
     expect(view.status).toBe('failed');
     expect(view.attempts).toBe(2);
     expect(view.error).toContain('shared.txt');
+    expect(view.error).toContain('已通知总控在任务对话中自动处理');
+    expect(view.error).not.toContain('需人工解决冲突后重试');
 
     // 人工在任务 worktree 内合并 master 解决冲突
     const mergeTry = gitTry(wtDir, ['-c', 'commit.gpgsign=false', 'merge', '--no-edit', 'master']);
@@ -447,6 +478,163 @@ describe('验收后自动交付（worktree 模式）', () => {
     // 不存在的任务
     expect(ctx.delivery.retry('no-such-task').started).toBe(false);
     expect(ctx.delivery.getDelivery('no-such-task')).toBeNull();
+  });
+
+  describe('冲突回调 onMergeConflict', () => {
+    test('回调收到完整 MergeConflictInfo，回调时交付已 failed，主仓/base/任务分支未被改动', async () => {
+      const calls: Array<{
+        taskId: string;
+        info: MergeConflictInfo;
+        statusAtCall: string | null;
+        failuresAtCall: number;
+        deliveredAtCall: number;
+        integrationAtCall: string[];
+        mergeHeadAtCall: boolean;
+      }> = [];
+      const ctx = setup('conflict-cb', {
+        onMergeConflict: (taskId, info) => {
+          calls.push({
+            taskId,
+            info: { ...info, conflictFiles: [...info.conflictFiles] },
+            statusAtCall: ctx.delivery.getDelivery(taskId)?.status ?? null,
+            failuresAtCall: eventsFor(ctx, taskId).filter((e) => e.type === 'failure').length,
+            deliveredAtCall: eventsFor(ctx, taskId).filter((e) => e.type === 'delivered').length,
+            integrationAtCall: integrationEntries(ctx),
+            mergeHeadAtCall: fs.existsSync(path.join(ctx.repo, '.git', 'MERGE_HEAD')),
+          });
+        },
+      });
+      const { task, wtDir, branch, taskTip, masterBefore, originBefore } = seedMergeConflict(ctx, 'task-conflict-cb1');
+
+      ctx.delivery.start(task.id);
+      await ctx.delivery.waitForIdle(task.id);
+
+      // 回调只触发一次，且 info 完整
+      expect(calls).toHaveLength(1);
+      const call = calls[0];
+      expect(call.taskId).toBe(task.id);
+      expect(call.info).toEqual({
+        taskId: task.id,
+        baseBranch: 'master',
+        baseTip: masterBefore,
+        taskBranch: branch,
+        workDir: wtDir,
+        taskTip,
+        repoRoot: ctx.repo,
+        conflictFiles: ['shared.txt'],
+      });
+      // 先 fail 再回调：回调发生时状态已落盘、失败事件已发出、没有 delivered、集成 worktree 已移除
+      expect(call.statusAtCall).toBe('failed');
+      expect(call.failuresAtCall).toBe(1);
+      expect(call.deliveredAtCall).toBe(0);
+      expect(call.integrationAtCall).toEqual([]);
+      expect(call.mergeHeadAtCall).toBe(false);
+
+      // 交付终态仍为 failed，文案为新文案
+      const view = ctx.delivery.getDelivery(task.id)!;
+      expect(view.status).toBe('failed');
+      expect(view.attempts).toBe(1);
+      expect(view.commit).toBeNull();
+      expect(view.pushedAt).toBeNull();
+      expect(view.error).toContain('合并到 master 发生冲突：shared.txt');
+      expect(view.error).toContain('已通知总控在任务对话中自动处理');
+      expect(view.error).not.toContain('需人工解决冲突后重试');
+
+      // 主仓工作树、base、origin/base、任务分支 tip 均未被改动
+      expect(git(ctx.repo, ['rev-parse', 'master'])).toBe(masterBefore);
+      expect(git(ctx.originDir, ['rev-parse', 'master'])).toBe(originBefore);
+      expect(git(ctx.repo, ['status', '--porcelain'])).toBe('');
+      expect(git(ctx.repo, ['symbolic-ref', '--short', 'HEAD'])).toBe('master');
+      expect(readRel(ctx.repo, 'shared.txt')).toBe('other task change\n');
+      expect(git(ctx.repo, ['rev-parse', `refs/heads/${branch}`])).toBe(taskTip);
+      expect(git(wtDir, ['rev-parse', 'HEAD'])).toBe(taskTip);
+      expect(readRel(wtDir, 'shared.txt')).toBe('task change\n');
+      expect(fs.existsSync(wtDir)).toBe(true);
+      expect(git(wtDir, ['status', '--porcelain'])).toBe('');
+      expect(fs.existsSync(path.join(wtDir, '.git', 'MERGE_HEAD'))).toBe(false);
+      expect(worktreeCount(ctx)).toBe(2); // 主仓 + 任务 worktree；集成临时 worktree 已移除
+      expect(integrationEntries(ctx)).toEqual([]);
+
+      // 事件仍完整：恰好一条 failure，无 delivered
+      const evs = eventsFor(ctx, task.id);
+      expect(evs.filter((e) => e.type === 'failure')).toHaveLength(1);
+      expect(evs.some((e) => e.type === 'delivered')).toBe(false);
+    });
+
+    test('回调抛错：交付仍为 failed、事件与仓库隔离不受影响，retry 再次冲突仍会通知', async () => {
+      const seen: string[] = [];
+      const ctx = setup('conflict-cb-throw', {
+        onMergeConflict: (taskId) => {
+          seen.push(taskId);
+          throw new Error('总控回调炸了');
+        },
+      });
+      const { task, wtDir, branch, taskTip, masterBefore, originBefore } = seedMergeConflict(ctx, 'task-conflict-cb2');
+
+      ctx.delivery.start(task.id);
+      await ctx.delivery.waitForIdle(task.id);
+
+      expect(seen).toEqual([task.id]);
+      let view = ctx.delivery.getDelivery(task.id)!;
+      expect(view.status).toBe('failed');
+      expect(view.attempts).toBe(1);
+      expect(view.commit).toBeNull();
+      expect(view.pushedAt).toBeNull();
+      expect(view.error).toContain('合并到 master 发生冲突：shared.txt');
+      expect(view.error).toContain('已通知总控在任务对话中自动处理');
+      expect(view.error).not.toContain('需人工解决冲突后重试');
+      expect(view.error).not.toContain('自动交付异常');
+      expect(view.error).not.toContain('总控回调炸了');
+
+      // 回调异常没有污染事件流：仍恰好一条正常的 failure 事件
+      const evs = eventsFor(ctx, task.id);
+      expect(evs.filter((e) => e.type === 'failure')).toHaveLength(1);
+      expect(evs.some((e) => e.type === 'delivered')).toBe(false);
+      expect(evs.some((e) => (e.detail || '').includes('总控回调炸了'))).toBe(false);
+
+      // 仓库隔离仍然成立
+      expect(git(ctx.repo, ['rev-parse', 'master'])).toBe(masterBefore);
+      expect(git(ctx.originDir, ['rev-parse', 'master'])).toBe(originBefore);
+      expect(git(ctx.repo, ['status', '--porcelain'])).toBe('');
+      expect(git(ctx.repo, ['rev-parse', `refs/heads/${branch}`])).toBe(taskTip);
+      expect(fs.existsSync(wtDir)).toBe(true);
+      expect(git(wtDir, ['status', '--porcelain'])).toBe('');
+      expect(worktreeCount(ctx)).toBe(2);
+      expect(integrationEntries(ctx)).toEqual([]);
+
+      // 回调异常不阻塞后续重试：再次冲突仍是 failed 并再次通知
+      const retry = ctx.delivery.retry(task.id);
+      expect(retry.started).toBe(true);
+      await ctx.delivery.waitForIdle(task.id);
+      view = ctx.delivery.getDelivery(task.id)!;
+      expect(view.status).toBe('failed');
+      expect(view.attempts).toBe(2);
+      expect(view.error).toContain('合并到 master 发生冲突：shared.txt');
+      expect(seen).toEqual([task.id, task.id]);
+    });
+
+    test('仅在合并冲突时触发：成功交付与非冲突失败都不调用回调', async () => {
+      const calls: string[] = [];
+      const ctx = setup('conflict-cb-none', {
+        onMergeConflict: (taskId) => {
+          calls.push(taskId);
+        },
+      });
+      const ok = createWorktreeTask(ctx, 'task-nocb-0001');
+      writeRel(ok.wtDir, 'ok.txt', 'no conflict\n');
+      commitIn(ok.wtDir, 'ok change');
+      ctx.delivery.start(ok.task.id);
+      await ctx.delivery.waitForIdle(ok.task.id);
+      expect(ctx.delivery.getDelivery(ok.task.id)!.status).toBe('done');
+      expect(calls).toEqual([]);
+
+      // 非冲突失败（未验收）同样不触发
+      const unacc = createWorktreeTask(ctx, 'task-nocb-0002', { acceptedAt: null });
+      ctx.delivery.start(unacc.task.id);
+      await ctx.delivery.waitForIdle(unacc.task.id);
+      expect(ctx.delivery.getDelivery(unacc.task.id)!.status).toBe('failed');
+      expect(calls).toEqual([]);
+    });
   });
 
   test('主仓不在 base 分支或有未提交改动：不破坏用户工作树，用 update-ref 推进 base', async () => {
