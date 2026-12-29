@@ -8,7 +8,6 @@ import {
   Folder,
   Minimize2,
   RefreshCw,
-  ShieldCheck,
 } from 'lucide-react';
 import type { ProvidersResponse, Session, SessionContextView, SessionUsageView } from '../../types';
 import { api, errMsg } from '../../api';
@@ -300,15 +299,6 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
             <div className="ctx-row-main">
               <div className="ctx-mono break">{session.cwd || '—'}</div>
             </div>
-          </div>
-        </section>
-
-        <section className="ctx-section">
-          <div className="ctx-label">执行模式</div>
-          <div className="ctx-badges">
-            <Badge variant="accent" icon={<ShieldCheck size={11} />}>
-            自主执行 · 动作级审批
-            </Badge>
           </div>
         </section>
       </div>
