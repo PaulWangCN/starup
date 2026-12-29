@@ -485,6 +485,20 @@ function abortError(): Error {
   return e;
 }
 
+/**
+ * 把会话「当前有效模型」（会话级覆盖 > 动态专家绑定 > 全局默认）固化为显式模型覆盖。
+ * 用于：任务创建时固化开启任务的会话所用模型、worker / 只读子代理继承父会话模型，
+ * 保证任务与全部子代理的模型始终与开启任务的会话一致，且不随后续全局默认切换而漂移。
+ * 无可用模型时返回 null。
+ */
+function effectiveModelSnapshot(
+  store: WebStore,
+  row: Pick<SessionRow, 'modelConfigId' | 'modelId' | 'agentId'>
+): { modelConfigId: string; modelId: string } | null {
+  const eff = resolveEffectiveModel(store, row);
+  return eff ? { modelConfigId: eff.record.id, modelId: eff.model } : null;
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -1108,6 +1122,8 @@ export class WebRunner {
     ]
       .join('')
       .trim();
+    // 开启任务的会话此刻使用的模型：会话显式覆盖优先，否则为当时的全局默认。
+    const modelSnapshot = effectiveModelSnapshot(this.store, row);
     const now = Date.now();
     const promoted = this.store.promoteChatToTask(chatId, {
       boardId: board.id,
@@ -1122,6 +1138,15 @@ export class WebRunner {
       statusChangedAt: now,
     });
     if (!promoted) throw new ConflictError('对话状态已变化，无法转成任务');
+    // 会话没有显式模型覆盖（当时走全局默认）时，把当时的有效模型固化到任务行，
+    // 保证任务与后续派生的子代理始终与「开启任务的会话」使用的模型一致。
+    if (!(promoted.modelConfigId && promoted.modelId) && modelSnapshot) {
+      this.store.updateSession(chatId, {
+        modelConfigId: modelSnapshot.modelConfigId,
+        modelId: modelSnapshot.modelId,
+        updatedAt: now,
+      });
+    }
     this.invalidate('sessions', chatId);
     this.invalidate('tasks', chatId);
     this.events.record(chatId, {
@@ -1534,6 +1559,9 @@ export class WebRunner {
       budgetMaxCostUsd?: unknown;
       budgetMaxTokens?: unknown;
       budgetMaxWallMinutes?: unknown;
+      /** 任务创建时固化的有效模型（开启任务的会话所用模型）。 */
+      modelConfigId?: string | null;
+      modelId?: string | null;
     }
   ): Promise<SessionRow> {
     let workspaceId = typeof opts.workspaceId === 'string' ? opts.workspaceId.trim() : '';
@@ -1620,8 +1648,8 @@ export class WebRunner {
       branch,
       baseBranch,
       worktreeId,
-      modelConfigId: null,
-      modelId: null,
+      modelConfigId: typeof opts.modelConfigId === 'string' && opts.modelConfigId.trim() ? opts.modelConfigId.trim() : null,
+      modelId: typeof opts.modelId === 'string' && opts.modelId.trim() ? opts.modelId.trim() : null,
       taskStatus: null,
       taskOrder: null,
       statusChangedAt: null,
@@ -1690,11 +1718,11 @@ export class WebRunner {
     // Agent 管理已删除：新任务固定由内置总控助手承担，忽略请求传入的 agentId。
     const agentId = COORDINATOR_AGENT_ID;
     body = { ...(body || {}), agentId };
-    if (description.trim()) {
-      // 尽早校验模型，避免创建出无法执行的任务（总控忽略库内模型绑定，按全局默认校验）
-      if (!resolveEffectiveModel(this.store, { modelConfigId: null, modelId: null, agentId })) {
-        throw new BadRequestError('尚未配置可用的模型：请先前往「模型」页添加并激活一个模型配置');
-      }
+    // 创建任务时把此刻的有效模型（全局默认）固化到任务行：任务会话与全部子代理都以它为模型，
+    // 之后切换全局默认不再让已创建任务的模型漂移。
+    const modelSnapshot = effectiveModelSnapshot(this.store, { modelConfigId: null, modelId: null, agentId });
+    if (description.trim() && !modelSnapshot) {
+      throw new BadRequestError('尚未配置可用的模型：请先前往「模型」页添加并激活一个模型配置');
     }
     const budget = parseBudgetFields(body, false);
     const row = await this.createSessionRow('task', {
@@ -1705,6 +1733,8 @@ export class WebRunner {
       isolation: body?.isolation,
       boardId: body?.boardId,
       autoFlow: body?.autoFlow,
+      modelConfigId: modelSnapshot?.modelConfigId ?? null,
+      modelId: modelSnapshot?.modelId ?? null,
       ...budget,
     });
     this.invalidate('tasks', row.id);
@@ -2323,7 +2353,10 @@ export class WebRunner {
         };
       }
 
-      // 子代理与模型选择：显式 agentId 用该 Agent 绑定的模型（会话覆盖留空）；否则继承当前步骤的 Agent 与会话级模型覆盖。
+      // 子代理与模型选择：显式 agentId 用该 Agent 绑定的模型（会话覆盖留空）；
+      // 否则继承父会话模型（父会话显式覆盖优先，未覆盖时固化父会话此刻的有效模型），
+      // 让「任务 → worker → 只读子代理」整条链与开启任务的会话保持一致。
+      const inheritedModel = effectiveModelSnapshot(this.store, parentRow);
       const requestedAgentId = typeof args?.agentId === 'string' ? args.agentId.trim() : '';
       let childAgent: Agent | null;
       let modelConfigId: string | null;
@@ -2349,12 +2382,12 @@ export class WebRunner {
               label,
               systemPrompt: requestedSystemPrompt,
             });
-        modelConfigId = parentRow.modelConfigId;
-        modelId = parentRow.modelId;
+        modelConfigId = inheritedModel?.modelConfigId ?? null;
+        modelId = inheritedModel?.modelId ?? null;
       } else {
         childAgent = resolveRuntimeAgent(this.store, parentRow.agentId);
-        modelConfigId = parentRow.modelConfigId;
-        modelId = parentRow.modelId;
+        modelConfigId = inheritedModel?.modelConfigId ?? null;
+        modelId = inheritedModel?.modelId ?? null;
       }
 
       // 创建独立的隐藏只读子会话（kind='step'，标题带「[只读子代理]」前缀，不进入计划步骤列表）。

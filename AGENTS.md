@@ -79,7 +79,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 ### 会话执行（`runner.ts` `executeRun`）
 
 ```text
-用户消息 → 解析执行者与模型（新会话/任务固定内置只读总控 `builtin-assistant`，仍有效的动态专家保留原身份，其余旧 `agentId` 回退总控；模型：会话/步骤覆盖 > 全局默认，历史 Agent 绑定不再生效）
+用户消息 → 解析执行者与模型（新会话/任务固定内置只读总控 `builtin-assistant`，仍有效的动态专家保留原身份，其余旧 `agentId` 回退总控；模型：会话/步骤覆盖 > 全局默认，历史 Agent 绑定不再生效；任务创建 / 对话转任务时把开启任务会话的有效模型固化到任务行，`dispatch_worker` 的任务子代理与 `delegate_task` 只读子代理继承任务/父会话模型，显式 `agentId` 的动态专家保留自身绑定作为例外）
   → buildToolset → buildSystemPrompt
   → composeSystemPrompt(静态提示, { agentDocs, profile, memory })   ← 静态前缀在前，动态块在后（profile 来自 evolution.ts）
   → ContextService.build（估算 token、按阈值滚动压缩）
