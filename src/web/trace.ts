@@ -17,6 +17,7 @@ import {
   type ReliabilityOverview,
   type ReliabilityTaskRow,
   type ReliabilityTotals,
+  type SessionRow,
   type TaskEvent,
   type TaskPlan,
   type TaskRun,
@@ -770,25 +771,37 @@ function summarizeSpans(
 
 // ---------------------------------------------------------------- Trace 主入口
 
+interface TraceInputs {
+  plan: TaskPlan | null;
+  runs: TaskRun[];
+  events: TaskEvent[];
+  usage: StoredUsage[];
+  waits: RateLimitWaitRow[];
+  approvals: ApprovalRequest[];
+  receipts: DeliveryReceipt[];
+}
+
 function buildTaskTraceWithContext(
   store: WebStore,
   taskId: string,
-  opts: { now?: number; maxSpans?: number } = {}
+  opts: { now?: number; maxSpans?: number } = {},
+  preloaded?: { row?: SessionRow; inputs?: TraceInputs }
 ): TaskTrace {
   if (typeof taskId !== 'string' || !taskId.trim()) throw new NotFoundError('任务不存在');
-  const row = store.getSessionRow(taskId);
+  const row = preloaded?.row ?? store.getSessionRow(taskId);
   if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
 
   const now = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : Date.now();
   const maxSpans = normalizeMaxSpans(opts.maxSpans);
 
-  const plan = store.getTaskPlan(taskId);
-  const runs = store.listTaskRuns(taskId);
-  const events = store.listTaskEvents(taskId);
-  const usage = store.listUsageByTask(taskId);
-  const waits = store.listRateLimitWaitsForTask(taskId);
-  const approvals = store.listApprovals({ taskId, limit: APPROVAL_FETCH_LIMIT });
-  const receipts = store.listDeliveryReceiptsByTask(taskId, RECEIPT_FETCH_LIMIT);
+  const inputs = preloaded?.inputs;
+  const plan = inputs ? inputs.plan : store.getTaskPlan(taskId);
+  const runs = inputs ? inputs.runs : store.listTaskRuns(taskId);
+  const events = inputs ? inputs.events : store.listTaskEvents(taskId);
+  const usage = inputs ? inputs.usage : store.listUsageByTask(taskId);
+  const waits = inputs ? inputs.waits : store.listRateLimitWaitsForTask(taskId);
+  const approvals = inputs ? inputs.approvals : store.listApprovals({ taskId, limit: APPROVAL_FETCH_LIMIT });
+  const receipts = inputs ? inputs.receipts : store.listDeliveryReceiptsByTask(taskId, RECEIPT_FETCH_LIMIT);
   const latestReceipt = pickLatestReceipt(receipts);
 
   const ctx: TraceContext = {
@@ -1021,9 +1034,14 @@ export function buildReliabilityOverview(
 
   const tasks: ReliabilityTaskRow[] = [];
   const buckets = new Map<TraceFailureKind, number>();
+  // 批量读取窗口内全部任务的 Trace 输入（7 张表各一次查询），避免 200 个任务 × 7 次查询阻塞事件循环。
+  const inputsByTask = store.listTaskTraceInputs(windowRows.map((r) => r.id));
 
   for (const row of windowRows) {
-    const trace = buildTaskTrace(store, row.id, { now });
+    const inputs = inputsByTask.get(row.id);
+    const trace = inputs
+      ? buildTaskTraceWithContext(store, row.id, { now }, { row, inputs })
+      : buildTaskTrace(store, row.id, { now });
     const s = trace.stats;
     const receiptStatus = trace.receipt?.status ?? null;
     tasks.push({

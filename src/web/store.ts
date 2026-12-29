@@ -4000,6 +4000,14 @@ export class WebStore {
     return rows.map((r) => this.usageRow(r));
   }
 
+  /** 某任务的用量记录 + 未归属任务但属于该任务的会话级用量，用于验收单汇总（避免全表扫描后内存过滤）。 */
+  listUsageByTaskOrSession(taskId: string): StoredUsage[] {
+    const rows = this.stmt(
+      "SELECT * FROM model_usage WHERE task_id = ? OR (session_id = ? AND (task_id IS NULL OR task_id = '')) ORDER BY created_at ASC, rowid ASC"
+    ).all(taskId, taskId) as any[];
+    return rows.map((r) => this.usageRow(r));
+  }
+
   /** 某会话的全部用量记录（按时间升序），用于会话级实时 token / 成本统计。 */
   listUsageBySession(sessionId: string, limit = 5000): StoredUsage[] {
     const rows = this.stmt('SELECT * FROM model_usage WHERE session_id = ? ORDER BY created_at ASC, rowid ASC LIMIT ?').all(sessionId, limit) as any[];
@@ -4983,6 +4991,77 @@ export class WebStore {
   /** 任务的全部等待区间（含未收口的，end 用 now 兜底），用于扣除预算里的执行时长。 */
   listRateLimitWaitsForTask(taskId: string): RateLimitWaitRow[] {
     return this.stmt('SELECT * FROM rate_limit_waits WHERE task_id = ? ORDER BY started_at ASC').all(taskId) as RateLimitWaitRow[];
+  }
+
+  /**
+   * 可靠性总览等批量推导用：一次按表读取多个任务的全部 Trace 输入，避免「每个任务 7 次查询」的 N+1。
+   * 每个任务内的排序、审批/回执上限与单任务读取接口（listTaskRuns / listTaskEvents / listUsageByTask /
+   * listRateLimitWaitsForTask / listApprovals(200) / listDeliveryReceiptsByTask(200)）保持一致。
+   */
+  listTaskTraceInputs(taskIds: string[]): Map<
+    string,
+    {
+      plan: TaskPlan | null;
+      runs: TaskRun[];
+      events: TaskEvent[];
+      usage: StoredUsage[];
+      waits: RateLimitWaitRow[];
+      approvals: ApprovalRequest[];
+      receipts: DeliveryReceipt[];
+    }
+  > {
+    const out = new Map<
+      string,
+      {
+        plan: TaskPlan | null;
+        runs: TaskRun[];
+        events: TaskEvent[];
+        usage: StoredUsage[];
+        waits: RateLimitWaitRow[];
+        approvals: ApprovalRequest[];
+        receipts: DeliveryReceipt[];
+      }
+    >();
+    for (const id of taskIds) {
+      if (typeof id === 'string' && id) out.set(id, { plan: null, runs: [], events: [], usage: [], waits: [], approvals: [], receipts: [] });
+    }
+    const ids = [...out.keys()];
+    const CHUNK = 400;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const batch = ids.slice(i, i + CHUNK);
+      const marks = batch.map(() => '?').join(',');
+      for (const r of this.stmt(`SELECT * FROM task_plans WHERE task_id IN (${marks})`).all(...batch) as any[]) {
+        const entry = out.get(r.task_id);
+        if (entry) entry.plan = this.planRow(r);
+      }
+      for (const r of this.stmt(`SELECT * FROM task_runs WHERE task_id IN (${marks}) ORDER BY started_at ASC`).all(...batch) as any[]) {
+        out.get(r.task_id)?.runs.push(this.taskRunRow(r));
+      }
+      for (const r of this.stmt(`SELECT * FROM task_events WHERE task_id IN (${marks}) ORDER BY seq ASC`).all(...batch) as any[]) {
+        out.get(r.task_id)?.events.push(this.taskEventRow(r));
+      }
+      for (const r of this.stmt(`SELECT * FROM model_usage WHERE task_id IN (${marks}) ORDER BY created_at ASC`).all(...batch) as any[]) {
+        out.get(r.task_id)?.usage.push(this.usageRow(r));
+      }
+      for (const r of this.stmt(`SELECT * FROM rate_limit_waits WHERE task_id IN (${marks}) ORDER BY started_at ASC`).all(...batch) as any[]) {
+        out.get(r.task_id)?.waits.push(r as RateLimitWaitRow);
+      }
+      for (const r of this.stmt(
+        `SELECT a.*, s.title AS session_title, t.title AS task_title FROM approvals a
+         LEFT JOIN sessions s ON s.id = a.session_id LEFT JOIN sessions t ON t.id = a.task_id
+         WHERE a.task_id IN (${marks}) ORDER BY a.created_at DESC, a.rowid DESC`
+      ).all(...batch) as any[]) {
+        const entry = out.get(r.task_id);
+        if (entry && entry.approvals.length < 200) entry.approvals.push(this.approvalRow(r));
+      }
+      for (const r of this.stmt(
+        `SELECT * FROM delivery_receipts WHERE task_id IN (${marks}) ORDER BY created_at DESC, rowid DESC`
+      ).all(...batch) as any[]) {
+        const entry = out.get(r.task_id);
+        if (entry && entry.receipts.length < 200) entry.receipts.push(this.deliveryReceiptRow(r));
+      }
+    }
+    return out;
   }
 
   // ------------------------------------------------------------------ 回归评测与升级回归门（v1）

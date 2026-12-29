@@ -1020,9 +1020,11 @@ export async function sessionGitStatus(store: WebStore, session: SessionRow): Pr
   let head: string | null = null;
   let changedFiles: Array<{ path: string; status: string }> = [];
   if (repoRoot) {
-    branch = await currentBranch(session.cwd);
-    head = await shortHead(session.cwd);
-    changedFiles = await parseChangedFiles(session.cwd);
+    [branch, head, changedFiles] = await Promise.all([
+      currentBranch(session.cwd),
+      shortHead(session.cwd),
+      parseChangedFiles(session.cwd),
+    ]);
   }
   const worktreeExists = rec ? pathIsDir(rec.path) : false;
   let merged: boolean | null = null;

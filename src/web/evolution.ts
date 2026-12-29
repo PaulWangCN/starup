@@ -525,8 +525,11 @@ function buildTaskSample(store: WebStore, row: SessionRow): EvolutionTaskSample 
 /** 读取最近的任务样本（默认最多 200 个），每个样本聚合验收、返工、评论、失败、用量。 */
 export function buildEvolutionTaskSamples(store: WebStore, opts: { maxTasks?: number } = {}): EvolutionTaskSample[] {
   const maxTasks = Math.max(1, Math.min(500, opts.maxTasks ?? 200));
-  const rows = store.listTaskSessionRows().slice(0, maxTasks);
-  return rows.map((row) => buildTaskSample(store, row));
+  // 纯数据库推导结果：按写入版本整体缓存，重复调用（overview 内部多次、轮询）不再逐任务重查 10 余张表。
+  return store.readThrough(`evolution:samples:${maxTasks}`, () => {
+    const rows = store.listTaskSessionRows().slice(0, maxTasks);
+    return rows.map((row) => buildTaskSample(store, row));
+  });
 }
 
 export function emptyEvolutionMetrics(): EvolutionMetrics {
@@ -1108,11 +1111,12 @@ const FAILURE_PAUSE_LABELS: Record<string, string> = {
 export function buildEvolutionOverview(store: WebStore, opts: EvolutionOverviewOptions = {}): EvolutionOverview {
   const now = opts.now ?? Date.now();
   const autoLearn = isAutoLearnEnabled(store);
+  const samples = buildEvolutionTaskSamples(store, { maxTasks: 200 });
   if (!opts.skipAutoLearn && autoLearn) {
-    maybeAutoLearn(store, now);
+    // 复用本轮已聚合的样本前缀（列表顺序一致），省掉一次 120 个任务的完整重算。
+    maybeAutoLearn(store, now, { samples: samples.slice(0, PROPOSAL_SAMPLE_SCAN) });
   }
 
-  const samples = buildEvolutionTaskSamples(store, { maxTasks: 200 });
   const terminalAsc = samples.filter((s) => s.outcome !== 'open').sort((a, b) => a.completedAt - b.completedAt);
   const overallMetrics = computeEvolutionMetrics(terminalAsc.slice(-PROPOSAL_WINDOW_TASKS));
 
@@ -1297,14 +1301,18 @@ export function learnEvolutionPreferences(store: WebStore, opts: { now?: number;
 }
 
 /** 自动学习：仅在 auto_learn 开启、有足够样本且距上次自动学习超过冷却时间时运行；任务完成后调用。 */
-export function maybeAutoLearn(store: WebStore, now: number = Date.now(), opts: { minIntervalMs?: number } = {}): boolean {
+export function maybeAutoLearn(
+  store: WebStore,
+  now: number = Date.now(),
+  opts: { minIntervalMs?: number; samples?: EvolutionTaskSample[] } = {}
+): boolean {
   if (!isAutoLearnEnabled(store)) return false;
   const minInterval = opts.minIntervalMs ?? 2 * 60 * 1000;
   const lastRaw = store.getSetting(EVOLUTION_SETTING_LAST_LEARNED);
   const last = lastRaw ? Number(lastRaw) : NaN;
   if (Number.isFinite(last) && last <= now && now - last < minInterval) return false;
   // 自动学习只生成习惯候选；提案仍由用户点击「重新分析」或显式调用生成接口产生。
-  const samples = buildEvolutionTaskSamples(store, { maxTasks: PROPOSAL_SAMPLE_SCAN });
+  const samples = opts.samples ?? buildEvolutionTaskSamples(store, { maxTasks: PROPOSAL_SAMPLE_SCAN });
   const drafts = derivePreferenceCandidates(samples, now);
   let created = 0;
   for (const draft of drafts) {

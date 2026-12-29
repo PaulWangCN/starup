@@ -219,9 +219,9 @@ describe('对话发送链路的重复计算收敛', () => {
       const snap2 = await api(srv, 'GET', `/api/sessions/${sid}/messages`);
       expect(snap2.status).toBe(200);
 
-      // 每次请求各触发一次 status→build（均命中缓存）；listMessages 只在 GET 消息快照时读取一次响应体，
-      // 消息版本未变时上下文构建不再重复扫表（旧实现每次 GET 都会额外多扫 1 次）。
-      expect(buildSpy.mock.calls.length - buildBefore).toBe(3);
+      // GET 消息与 GET 上下文各触发一次 status→build（均命中缓存）；第二次 GET 消息命中路由级
+      // 消息缓存，直接复用状态与构建结果（旧实现每次 GET 都会额外多构建一次）。
+      expect(buildSpy.mock.calls.length - buildBefore).toBe(2);
       expect(listSpy.mock.calls.length - listBefore).toBeLessThanOrEqual(2);
     } finally {
       buildSpy.mockRestore();

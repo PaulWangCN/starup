@@ -1020,6 +1020,14 @@ export class CodeIndexService {
     const g = compileGraph(h.root, this.loadFiles(h));
     h.graph = g;
     h.graphRevision = h.revision;
+    // 把图谱统计随索引版本落盘：状态接口/重启后的首次状态查询无需重新编译整张图（数百毫秒）。
+    try {
+      let symbols = 0;
+      for (const list of g.byName.values()) symbols += list.length;
+      this.setMeta(h, 'graphStats', JSON.stringify({ revision: h.revision, symbols, edges: g.edges.length, references: g.references }));
+    } catch {
+      // 统计落盘失败不影响图谱读取。
+    }
     return g;
   }
 
@@ -1094,10 +1102,22 @@ export class CodeIndexService {
     let edges = 0;
     let references = 0;
     if (indexed && counts.files > 0) {
-      const graph = this.getGraph(h);
-      for (const list of graph.byName.values()) symbols += list.length;
-      edges = graph.edges.length;
-      references = graph.references;
+      const cached = parseJson<{ revision?: number; symbols?: number; edges?: number; references?: number }>(meta('graphStats'), {});
+      if (
+        Number(cached.revision) === h.revision &&
+        typeof cached.symbols === 'number' &&
+        typeof cached.edges === 'number' &&
+        typeof cached.references === 'number'
+      ) {
+        symbols = cached.symbols;
+        edges = cached.edges;
+        references = cached.references;
+      } else {
+        const graph = this.getGraph(h);
+        for (const list of graph.byName.values()) symbols += list.length;
+        edges = graph.edges.length;
+        references = graph.references;
+      }
     }
     return {
       workspaceId: info.workspaceId || '',

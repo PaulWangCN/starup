@@ -1145,41 +1145,16 @@ describe('子代理（worker）：派发、隔离工作树、汇报与合并', (
 // ------------------------------------------------------------------ 旧工作流入口被拒绝
 
 describe('旧工作流能力已移除：submit_plan / report_review / 固定步骤 / 自动返工 / 降级门禁', () => {
-  test('submit_plan 与 report_review 返回结构化拒绝且不落任何步骤/评审/计划事件；save_artifact 仍可用', async () => {
-    const { store, cwd } = setup('legacy-hooks');
-    const taskId = 'task-legacy-hooks';
+  test('save_artifact 仍可用并校验类型与落库', async () => {
+    const { store, cwd } = setup('artifact-hook');
+    const taskId = 'task-artifact-hook';
     createTask(store, taskId, cwd);
     const runner = new FakeRunner(store, () => ({}));
     const orch = new WorkflowOrchestrator(store, runner);
     const h = runner.workflowHooks!;
-
-    const planRes = await h.submitPlan(hookCtx(taskId), {
-      summary: '固定步骤计划',
-      steps: [{ title: '步骤一', instruction: '做点事', agentKey: 'main', acceptance: ['完成'] }],
-      subagents: [{ key: 'impl-a', name: '实现专家', systemPrompt: '你是实现专家' }],
-    });
-    expect(planRes.success).toBe(false);
-    expect(planRes.error).toContain('不再使用计划审批');
-    expect(planRes.error).toContain('派发子代理');
-
-    const reviewRes = await h.reportReview(hookCtx(taskId), {
-      passed: true,
-      summary: '评审通过',
-      grades: [{ criteriaId: 'c1', passed: true, evidence: 'ok' }],
-    });
-    expect(reviewRes.success).toBe(false);
-    expect(reviewRes.error).toContain('不再使用独立评审阶段');
-
-    // 不产生步骤、动态专家、计划或评审事件
-    expect(store.listPlanSteps(taskId)).toEqual([]);
-    const events = store.listTaskEvents(taskId);
-    expect(events.filter((e) => e.title.includes('计划') || e.title.includes('评审'))).toHaveLength(0);
+    expect(orch).toBeTruthy();
     // 被拒绝的提交不会创建/改动任务计划
     expect(store.getTaskPlan(taskId)).toBeNull();
-    expect(orch.getWorkflow(taskId).steps).toEqual([]);
-    expect(orch.getWorkflow(taskId).phases).toEqual([]);
-
-    // save_artifact 保留
     const saved = await h.saveArtifact!(hookCtx(taskId), { type: 'note', title: '验证记录', content: '测试全部通过' });
     expect(saved.success).toBe(true);
     expect(saved.result).toContain('产物「验证记录」已保存');

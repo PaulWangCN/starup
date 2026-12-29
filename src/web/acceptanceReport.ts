@@ -63,7 +63,11 @@ async function worktreeDiffStats(cwd: string): Promise<{ insertions: number; del
   let insertions = 0;
   let deletions = 0;
   try {
-    const r = await execGit(cwd, ['diff', '--numstat', 'HEAD'], { timeoutMs: 15000, allowFailure: true });
+    // 两个只读 git 探测并行，省掉一次子进程往返（Windows 上约 100ms）。
+    const [r, untracked] = await Promise.all([
+      execGit(cwd, ['diff', '--numstat', 'HEAD'], { timeoutMs: 15000, allowFailure: true }),
+      execGit(cwd, ['ls-files', '--others', '--exclude-standard'], { timeoutMs: 15000, allowFailure: true }),
+    ]);
     if (r.code === 0) {
       for (const line of r.stdout.split(/\r?\n/)) {
         const parts = line.split('\t');
@@ -74,7 +78,6 @@ async function worktreeDiffStats(cwd: string): Promise<{ insertions: number; del
       }
     }
     // 未跟踪文本文件不在 git diff 中，至少把行数并入新增量，便于验收时判断规模。
-    const untracked = await execGit(cwd, ['ls-files', '--others', '--exclude-standard'], { timeoutMs: 15000, allowFailure: true });
     if (untracked.code === 0) {
       for (const rel of untracked.stdout.split(/\r?\n/).filter((x) => x.trim()).slice(0, 80)) {
         try {
@@ -130,9 +133,12 @@ export async function buildAcceptanceReport(
     note: '工作区目录不存在或无法读取 Git 状态',
   };
   try {
-    const status = await sessionGitStatus(store, row);
+    const cwdReady = !!row.cwd && fs.existsSync(row.cwd);
+    const [status, stats] = await Promise.all([
+      sessionGitStatus(store, row),
+      cwdReady ? worktreeDiffStats(row.cwd) : Promise.resolve({ insertions: 0, deletions: 0 }),
+    ]);
     const dirtyFiles = status.isRepo ? status.changedFiles : [];
-    const stats = status.isRepo && row.cwd && fs.existsSync(row.cwd) ? await worktreeDiffStats(row.cwd) : { insertions: 0, deletions: 0 };
     changes = {
       available: status.isRepo,
       branch: status.currentBranch ?? row.branch ?? null,
@@ -167,9 +173,7 @@ export async function buildAcceptanceReport(
   const testEvents = events.filter((e) => e.type === 'test_result');
   const lastTest = testEvents.slice().sort((a, b) => (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt))[0];
 
-  const usageRows = store
-    .listUsageSince(0, 100000)
-    .filter((u: any) => u.taskId === taskId || (!u.taskId && u.sessionId === taskId));
+  const usageRows = store.listUsageByTaskOrSession(taskId);
   const usage = usageRows.length
     ? {
         calls: usageRows.length,

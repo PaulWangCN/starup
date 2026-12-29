@@ -226,14 +226,6 @@ export class WorkflowOrchestrator {
       },
     });
     runner.workflowHooks = {
-      submitPlan: () => ({
-        success: false,
-        error: '当前任务工作流已不再使用计划审批；请直接使用工具推进任务、派发子代理并完成任务。',
-      }),
-      reportReview: () => ({
-        success: false,
-        error: '当前任务工作流已不再使用独立评审阶段；请自行验证并把结论写入汇报或直接完成任务。',
-      }),
       saveArtifact: (ctx, args) => this.saveArtifact(ctx, args),
       coordinatorTurnStarted: (ctx) => this.handleCoordinatorTurnStarted(ctx),
       dispatchWorker: (ctx, args) => this.dispatchWorker(ctx, args),

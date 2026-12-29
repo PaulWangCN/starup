@@ -248,17 +248,7 @@ export interface WorkflowHookContext {
 }
 
 export interface WorkflowHooks {
-  submitPlan(ctx: WorkflowHookContext, args: any): { success: boolean; result?: string; error?: string };
-  reportReview(ctx: WorkflowHookContext, args: any): { success: boolean; result?: string; error?: string };
   saveArtifact(ctx: WorkflowHookContext, args: any): { success: boolean; result?: string; error?: string };
-  /**
-   * 规划 run 内 submit_plan 的参数解析/截断失败：交给编排器统一计数与落任务事件。
-   * 连续失败达到上限时返回 success:true 让本轮立即结束（编排器已暂停任务）。
-   */
-  notePlanSubmitFailure?(
-    ctx: WorkflowHookContext,
-    info: { kind: PlanSubmitFailureKind; reason: string }
-  ): { success: boolean; result?: string; error?: string };
   /** 总控工作流工具（coordinator 模式）。 */
   dispatchWorker?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   messageWorker?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
@@ -271,9 +261,6 @@ export interface WorkflowHooks {
   /** 总控（coordinator）在任务会话里开始新一轮运行（新回合开始即退出等待回复态）。 */
   coordinatorTurnStarted?(ctx: WorkflowHookContext): void;
 }
-
-/** 规划提交失败分类：truncated=输出被截断，parse=参数 JSON 非法，validation=参数/schema/分工校验被拒。 */
-export type PlanSubmitFailureKind = 'truncated' | 'parse' | 'validation';
 
 /** 只读子代理运行标记：带此标记的 run 走 delegate 只读模式（独立子会话、白名单工具、不可递归委派）。 */
 interface DelegationRunInfo {
@@ -3063,8 +3050,6 @@ export class WebRunner {
         workflowRuntime = {
           ...base,
           mode: workflow.mode,
-          submitPlan: (args) => hooks.submitPlan(base, args),
-          reportReview: (args) => hooks.reportReview(base, args),
           saveArtifact: (args) => hooks.saveArtifact(base, args),
           dispatchWorker: (args) =>
             hooks.dispatchWorker ? Promise.resolve(hooks.dispatchWorker(base, args)) : unavailable('dispatch_worker'),
@@ -3479,7 +3464,7 @@ export class WebRunner {
         [
           '## 合并冲突自动处理',
           '- 当前是任务对话中的「合并冲突自动处理」运行（模式：merge）：交付流程把任务分支合并到基线分支时发生冲突，系统已自动把冲突通知发到本会话；请直接在当前任务工作目录中解决冲突，完成后本轮自动收尾，系统会自动重试交付。',
-          '- 本轮可用 read / write / edit / glob / grep / bash 等读写与执行工具，以及 ask_user；不提供 submit_plan / report_review / delegate_task / capture_browser_evidence 等编排或委派工具。',
+          '- 本轮可用 read / write / edit / glob / grep / bash 等读写与执行工具，以及 ask_user；不提供 delegate_task / capture_browser_evidence 等编排或委派工具。',
           '- 智能合并原则：逐个阅读冲突文件的双方改动与上下文；没有实质矛盾时保留双方的有效改动（必要时合并逻辑），并运行相关验证（类型检查、相关测试）确认合并结果可用。',
           '- 功能矛盾：若双方改动在功能上相互矛盾、无法同时成立，必须调用 ask_user 让用户选择后再继续；不要在普通回复里提问后就结束本轮，也不要在没有用户选择时自行取舍。',
           '- 只能提交到当前任务分支（任务分支与冲突文件见冲突通知）：不要修改或合并基线分支（base），不要 push 到远端，不要手动触发合并或交付。',
@@ -3512,11 +3497,6 @@ export class WebRunner {
           '- 完成后在最终回复中给出结构化报告：做了什么、改了哪些文件、验证命令与结果、遗留问题/风险。你的最终回复会作为报告交给总控，由它决定后续与合并；不要自行 push 或合并到其它分支。',
         ].join('\n')
       );
-    } else if (toolset.workflow && toolset.workflow.mode !== 'merge') {
-      const wfTools = toolset.defs.map((d) => d.function.name).filter((n) => ['submit_plan', 'report_review', 'save_artifact'].includes(n));
-      parts.push(
-        `## 任务协作工作流\n当前是看板任务的自动流程运行（模式：${toolset.workflow.mode}）。可用编排工具：${wfTools.join('、')}。\n- 你是流程中的一个执行角色：规划阶段由总控助手调用 submit_plan 提交可执行步骤；执行阶段按分配到的单个步骤完成工作；验收阶段由验收 Agent 逐条对照验收标准的稳定编号调用 report_review 提交 grades 与结论（缺失/重复/多余编号、非布尔 passed 或空 evidence 会被拒绝，总体 passed 由逐条结果重算）。\n- 约定优先，按需生成专家：规划时默认所有步骤由总控自己执行；只有当任务确实需要专门视角、专业产出或独立并行时，才在 submit_plan 的 subagents 里内联定义专家（key / name / systemPrompt 要针对本任务写清职责与输出要求），步骤用 agentKey 引用；需要独立评审时可选定义 reviewer，省略则默认总控自审。不要为了分工而分工，也不要要求用户预先配置 Agent。\n- 调用 submit_plan 或 report_review 成功后本轮会立即结束，不要在这些工具之后继续输出或调用其他工具。\n- save_artifact 用于保存值得留存的正式产物，不用于记录临时进度。\n- 不要提交或推送 Git，除非用户明确要求；文件修改留在当前任务工作目录内。\n- 完成时用简洁中文总结做了什么、验证结果与遗留问题。`
-      );
     }
     if (toolset.defs.some((d) => d.function.name === 'delegate_task')) {
       parts.push(
@@ -3543,70 +3523,6 @@ export class WebRunner {
       }\n\n使用建议：\n- 大型项目或跨文件定位优先用代码图谱工具：code_search 搜索符号/文本（优于整库 grep，结果带 文件:行号 与相关性排序）、code_references 查定义/调用者/导入与影响面（改导出符号或签名前必查）、code_context 一次取文件大纲+符号实现+调用/依赖关系（严格预算，代替通读多个大文件）。小范围单文件修改再接 read / glob / grep。代码索引不会每轮自动注入仓库地图：需要定位或评估改动影响面时，请按需调用这三个工具下钻；修改前用 read 精读需改动的精确行。\n- 改完代码后先用 code_diagnostics 检查真实 TypeScript 类型/语法错误；不确定改动波及哪些文件或该补跑哪些测试时，用 code_impact（传 file 或 symbol）查看反向依赖闭包与测试建议。诊断与影响面是静态分析，不替代实际构建和测试。\n- 读文件用 read、按文件名查找用 glob、按内容搜索用 grep；修改小段内容用 edit，整文件覆写用 write。\n- bash 是非交互的（stdin 已关闭），适合跑构建、测试、git 等命令；请自行设置合理的 timeoutMs，用 description 简述命令用途（用于界面、事件与审批展示），用 workdir 指定会话工作目录内的子目录；避免启动不会退出的交互程序或常驻服务。\n- 工具参数必须是合法 JSON。工具失败时先读错误信息再调整，不要无限重复同样的失败调用。`
     );
     return parts.join('\n\n');
-  }
-
-  /**
-   * 规划 run 内 submit_plan 失败收口：通知编排器计数（解析/截断/校验统一计数），
-   * 写一条「计划提交失败」任务事件供前端展示；达到上限时编排器已暂停任务，
-   * 这里返回 success:true 并置 terminalToolSuccess 让本轮立即结束。
-   */
-  private failPlanSubmit(
-    row: SessionRow,
-    run: RunState,
-    wf: WorkflowRunInfo,
-    info: { kind: PlanSubmitFailureKind; reason: string },
-    position?: number,
-    cause?: unknown
-  ): { success: boolean; result?: string; error?: string } {
-    let reason = info.reason;
-    if (cause && info.kind === 'parse') {
-      const legacy = `工具参数不是合法的 JSON：${errText(cause)}`;
-      if (legacy.length > 0 && !reason.includes('工具参数不是合法的 JSON')) reason = legacy;
-    }
-    if (!reason.includes(PLAN_SUBMIT_ADVICE)) reason = `${reason}；${PLAN_SUBMIT_ADVICE}`;
-    let paused = false;
-    let handled = false;
-    try {
-      const hook = this.workflowHooks?.notePlanSubmitFailure?.(
-        { taskId: wf.taskId, runId: run.runId, agentId: row.agentId, stageId: wf.stageId, stepId: wf.stepId },
-        { kind: info.kind, reason }
-      );
-      if (hook) {
-        handled = true;
-        if (hook.success) {
-          // 编排器已暂停任务或给出收口指令：本轮立即结束。
-          paused = true;
-          reason = hook.result || reason;
-        } else if (hook.error) {
-          reason = hook.error;
-        }
-      }
-    } catch {
-      /* 计数钩子异常不阻塞工具错误回传 */
-    }
-    // 编排器接入时由它统一写事件（每次失败一条，含计数）；独立运行/测试桩没有钩子时由 Runner 兜底记录。
-    if (!handled) this.recordTaskEvent(row.id, {
-      type: 'tool_call',
-      phase: 'plan',
-      actorKind: 'tool',
-      actorName: '计划校验',
-      title: paused ? '计划提交连续失败，规划已暂停' : '计划提交失败',
-      detail: reason,
-      status: 'failed',
-      runId: run.runId,
-      payload: {
-        tool: 'submit_plan',
-        planSubmit: true,
-        failureKind: info.kind,
-        truncated: info.kind === 'truncated',
-        ...(position !== undefined && Number.isFinite(position) ? { position } : {}),
-      },
-    });
-    if (paused) {
-      run.terminalToolSuccess = true;
-      return { success: true, result: reason };
-    }
-    return { success: false, error: reason };
   }
 
   private async executeOneTool(
@@ -3643,7 +3559,7 @@ export class WebRunner {
           ? `该工具在本轮普通咨询中不可用：${rawName}。咨询轮仍不能写入或编辑文件、使用 MCP；如需改动项目请先调用 start_task 创建任务。`
           : `该工具在本轮普通咨询中不可用：${rawName}。本轮固定只读，审批不会解锁写入或执行；请用文字给出建议，并告知用户如需落地须单独确认改动任务。`,
       };
-      if (['write', 'edit', 'bash', 'delete', 'submit_plan', 'report_review', 'save_artifact'].includes(name)) {
+      if (['write', 'edit', 'bash', 'delete', 'save_artifact'].includes(name)) {
         this.recordTaskEvent(row.id, {
           type: 'tool_call', phase: row.kind === 'task' ? chatPhaseFor(row, this.store) : 'feedback',
           actorKind: 'system', actorName: '对话只读边界',
@@ -3653,9 +3569,7 @@ export class WebRunner {
       }
       return denied;
     }
-    const rawWf = run?.workflow ?? null;
-    const rawMode: WorkMode = run?.delegation ? 'delegate' : rawWf?.mode ?? 'chat';
-    const planSubmitRun = name === 'submit_plan' && rawMode === 'plan' && !!rawWf && !!run;
+
     let args: any;
     let argsRepairNote = '';
     try {
@@ -3674,16 +3588,6 @@ export class WebRunner {
             ? '（模型输出因长度上限被截断 finish_reason=length）'
             : '';
         const reason = `${repaired.error}${truncNote}`;
-        if (planSubmitRun && rawWf && run) {
-          return this.failPlanSubmit(
-            row,
-            run,
-            rawWf,
-            { kind: repaired.kind === 'truncated' ? 'truncated' : 'parse', reason },
-            repaired.position,
-            e
-          );
-        }
         return {
           success: false,
           error: repaired.kind === 'truncated' ? reason : `工具参数不是合法的 JSON：${repaired.error}`,
@@ -3691,9 +3595,6 @@ export class WebRunner {
       }
     }
     if (args === null || typeof args !== 'object' || Array.isArray(args)) {
-      if (planSubmitRun && rawWf && run) {
-        return this.failPlanSubmit(row, run, rawWf, { kind: 'parse', reason: '工具参数必须是一个 JSON 对象' });
-      }
       return { success: false, error: '工具参数必须是一个 JSON 对象' };
     }
     // 内置工具统一归一参数键（path→file_path、old_text→old_string、new_text→new_string、glob→include、
@@ -3756,8 +3657,6 @@ export class WebRunner {
       ? this.store.getBoardRow(rootTaskRow.boardId)?.stages.find((s) => s.id === rootTaskRow.taskStatus)?.kind
       : undefined;
     const toolPhase = (): TaskEvent['phase'] => {
-      if (wf?.mode === 'plan') return 'plan';
-      if (wf?.mode === 'review') return 'verify';
       if (wf?.mode === 'step' || wf?.mode === 'coordinator' || wf?.mode === 'worker') return 'execute';
       const p = phaseForStageKind(stageKind);
       return p === 'system' ? 'feedback' : p;
@@ -3882,7 +3781,7 @@ export class WebRunner {
       pendingToolLog.push({ result, meta: meta ?? null });
     };
     const recordToolEvent = (result: { success: boolean; result?: string; error?: string }, meta: DelegationMeta | null) => {
-      if (['submit_plan', 'report_review', 'save_artifact', 'start_task'].includes(name)) return;
+      if (['save_artifact', 'start_task'].includes(name)) return;
       if (
         name !== 'delegate_task' &&
         assessment.category === 'read' &&
@@ -4061,9 +3960,6 @@ export class WebRunner {
             result = result.success
               ? { ...result, result: `${result.result ?? ''}${result.result ? '\n' : ''}${argsRepairNote}` }
               : { ...result, error: `${result.error ?? ''}${result.error ? '；' : ''}${argsRepairNote}` };
-          }
-          if (result.success && run && (name === 'submit_plan' || name === 'report_review')) {
-            run.terminalToolSuccess = true;
           }
           logTool(result);
           return result;
@@ -4332,21 +4228,7 @@ export class WebRunner {
         row.kind === 'chat' || (row.kind === 'task' && !workflowRun),
         workflowRun, row.kind === 'step'
       );
-      // 规划 run 的输出包含「思考 + 整份计划 JSON」：留给 provider.maxTokens 缺省时的 4096 会把
-      // submit_plan 参数截断成非法 JSON。这里按模型窗口显式给足输出预算（至少 16384，最多 32768，
-      // 不超过模型自身最大输出；模型上限本身 ≤4096 时保持上限）。
-      let planMaxTokens: number | undefined;
-      if (wf?.mode === 'plan') {
-        const win = resolveModelWindow(resolved.model, modelInfo as any, {
-          provider: provider.provider,
-          providerId: provider.id,
-          baseUrl: provider.baseUrl,
-          fallbackMaxOutputTokens: provider.maxTokens,
-        });
-        const modelMax = Math.max(0, Math.floor(Number(win.maxOutputTokens) || 0)) || 16384;
-        planMaxTokens =
-          modelMax <= 4096 ? modelMax : Math.min(modelMax, Math.max(16384, Math.min(modelMax, 32768)));
-      }
+
       const systemPrompt = await this.buildSystemPrompt(row, agent, toolset);
       // 重复调用守卫：阈值可由设置项 loop_guard 覆盖（默认第 3 次拦截、第 5 次熔断），每次 run 独立计数。
       const runGuard = new RunGuard(resolveRunGuardConfig(this.store.getSetting(RUN_GUARD_SETTING_KEY)));
@@ -4541,8 +4423,7 @@ export class WebRunner {
               onRateLimitWait: handleRateLimitWait,
               onRateLimitResumed: handleRateLimitResumed,
               ...(activeThinkingEffort !== 'auto' ? { reasoningEffort: activeThinkingEffort } : {}),
-              ...(planMaxTokens ? { maxTokens: planMaxTokens } : {}),
-            }
+                  }
           );
         } catch (e: any) {
           if (checkStopped() || e?.name === 'AbortError' || e?.name === 'CanceledError' || e?.code === 'ERR_CANCELED') {
