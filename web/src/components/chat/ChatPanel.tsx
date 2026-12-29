@@ -279,6 +279,14 @@ export function ChatPanel({
     onSessionUpdated?.(next);
   };
 
+  // 模型与思考强度切换器：放在输入框底栏发送按钮左侧（不再占据对话头部右上角）
+  const composerSwitchers = session ? (
+    <div className="composer-switchers">
+      {providers && <ModelSwitcher session={session} providers={providers} onChanged={handleModelChanged} />}
+      <ThinkingSwitcher session={session} onChanged={handleModelChanged} running={running} />
+    </div>
+  ) : null;
+
   // ---------------- 渲染 ----------------
   const isTask = session?.kind === 'task';
   const effTaskStatus: TaskStatus | null = isTask ? taskStatus ?? session?.task?.status ?? null : null;
@@ -370,12 +378,6 @@ export function ChatPanel({
                 打开看板
               </Button>
             )}
-            {session && providers && (
-              <ModelSwitcher session={session} providers={providers} onChanged={handleModelChanged} />
-            )}
-            {session && (
-              <ThinkingSwitcher session={session} onChanged={handleModelChanged} running={running} />
-            )}
             {onToggleContext && (
               <IconButton
                 label={contextOpen ? '收起上下文面板' : '展开上下文面板'}
@@ -406,12 +408,6 @@ export function ChatPanel({
               <ShieldCheck size={12} aria-hidden="true" /> 自主执行 · 敏感动作先问你
             </span>
           </div>
-          {session && providers && (
-            <ModelSwitcher session={session} providers={providers} onChanged={handleModelChanged} />
-          )}
-          {session && (
-            <ThinkingSwitcher session={session} onChanged={handleModelChanged} running={running} />
-          )}
         </div>
       )}
 
@@ -568,6 +564,7 @@ export function ChatPanel({
             sendDisabled={sendDisabled}
             sendDisabledReason={sendDisabledReason}
             streamState={hook.streamState}
+            beforeSend={composerSwitchers}
             onSend={handleSend}
             onStop={() => void handleStop()}
           />

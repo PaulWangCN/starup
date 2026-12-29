@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ClipboardEvent, DragEvent, KeyboardEvent } from 'react';
+import type { ClipboardEvent, DragEvent, KeyboardEvent, ReactNode } from 'react';
 import {
   AlertCircle,
   Check,
@@ -47,6 +47,8 @@ export interface ComposerProps {
   sendDisabled?: boolean;
   sendDisabledReason?: string;
   streamState: 'idle' | 'connecting' | 'open' | 'reconnecting';
+  /** 发送按钮左侧的附加控件（会话模型与思考强度切换器） */
+  beforeSend?: ReactNode;
   onSend: (text: string, images: File[]) => Promise<boolean> | boolean | void;
   onStop: () => void;
 }
@@ -78,6 +80,7 @@ export function Composer({
   sendDisabled = false,
   sendDisabledReason,
   streamState,
+  beforeSend,
   onSend,
   onStop,
 }: ComposerProps) {
@@ -715,6 +718,7 @@ export function Composer({
           </span>
 
           <div className="composer-actions">
+            {beforeSend}
             {running ? (
               <Button
                 variant="danger"
