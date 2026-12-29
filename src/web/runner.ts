@@ -298,7 +298,17 @@ interface RunState {
   rateLimit?: RateLimitWaitInfo & { waitId: number };
   /** 最近一次模型流式返回的 finish_reason（小写），用于规划参数截断保护。 */
   lastFinishReason?: string;
+  /**
+   * 运行中用户插话队列（steerMessage 写入，已同步落库并广播 user_message）。
+   * 不打断正在进行的模型流或工具调用；执行循环在下一轮模型调用前排空队列并基于最新消息重建上下文。
+   */
+  steerQueue: UiMessage[];
 }
+
+/** steerMessage 返回值：sent=当前无活跃运行，回退为普通发送；steered=已排入当前运行的插话队列。 */
+export type SteerMessageResult =
+  | { ok: true; mode: 'sent'; runId: string; message: UiMessage; eventSeq: number }
+  | { ok: true; mode: 'steered'; message: UiMessage };
 
 /** delegate_task 的可观测元信息：写入 task_events 的 tool_call 事件。 */
 interface DelegationMeta {
@@ -2157,6 +2167,7 @@ export class WebRunner {
       delegation: opts?.delegation,
       maxIterations: opts?.maxIterations ?? resolveMaxIterations(this.store),
       terminalToolSuccess: false,
+      steerQueue: [],
     };
     this.runs.set(row.id, run);
     if (workflow?.mode === 'coordinator' && row.kind === 'task') {
@@ -2760,6 +2771,65 @@ export class WebRunner {
         : undefined;
     const eventSeq = this.beginRun(row, runId, message.id, workflow);
     return { ok: true, runId, message, eventSeq };
+  }
+
+  /**
+   * 运行中插话（steer）：会话正在执行时把用户消息同步落库并排入当前 run 的插话队列，
+   * 由执行循环在下一轮模型调用前排空并重建上下文（不中止正在进行的模型流或工具调用）。
+   * 当前没有活跃运行时回退为普通 sendMessage，返回 mode:'sent'。
+   * 参数校验与 sendMessage 对齐：字符串/trim/非空/长度上限/附件归属/图片附件需要视觉模型。
+   */
+  async steerMessage(
+    sessionId: string,
+    content: unknown,
+    options: { attachmentIds?: unknown } = {}
+  ): Promise<SteerMessageResult> {
+    const row = this.store.getSessionRow(sessionId);
+    if (!row) throw new NotFoundError('会话不存在');
+    const run = this.runs.get(sessionId);
+    if (!run) {
+      // 当前无活跃运行：退化为普通发送（含任务 busy 校验、预检、beginRun 等全部 sendMessage 行为）。
+      const sent = await this.sendMessage(sessionId, content, options);
+      return { ...sent, mode: 'sent' };
+    }
+    if (content !== undefined && content !== null && typeof content !== 'string') {
+      throw new BadRequestError('消息内容必须是字符串');
+    }
+    const text = typeof content === 'string' ? content.trim() : '';
+    const attachmentIds = this.mediaService.validateForMessage(sessionId, options?.attachmentIds);
+    if (!text && attachmentIds.length === 0) throw new BadRequestError('消息内容不能为空');
+    if (text.length > MAX_MESSAGE_CHARS) {
+      throw new BadRequestError('消息内容过长（最多 ' + MAX_MESSAGE_CHARS + ' 字符）');
+    }
+    // 只有图片附件要求模型具备视觉能力；文本文件附件走普通文本上下文，不限制模型能力（对齐 sendMessage）。
+    if (attachmentIds.some((id) => this.mediaService.kindForAttachment(id) === 'image')) {
+      this.assertVisionSupport(this.resolveModelOrThrow(row));
+    }
+    // 运行中插话不 beginRun：消息与当前 run 共享同一条执行流，由循环在下一轮排空队列后重建上下文。
+    const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds });
+    // 长期记忆候选捕获与 sendMessage 对齐（失败不影响插话主流程）。
+    try {
+      this.memoryService.captureCandidate(sessionId, row.workspaceId || null, text);
+    } catch {
+      /* 候选捕获失败不影响主流程 */
+    }
+    if (row.kind === 'task') {
+      this.recordTaskEvent(sessionId, {
+        type: 'user_message',
+        phase: chatPhaseFor(row, this.store),
+        actorKind: 'user',
+        actorName: '你',
+        title: '你发送了消息（运行中插话）',
+        detail: text || '已发送 ' + attachmentIds.length + ' 个附件',
+        status: 'done',
+        runId: run.runId,
+        payload: { messageId: message.id, steer: true },
+      });
+    }
+    run.steerQueue.push(message);
+    // SSE 广播：前端用 user_message 事件立即渲染用户气泡（消息已同步落库）。
+    this.emit(sessionId, { type: 'user_message', message });
+    return { ok: true, mode: 'steered', message };
   }
 
   async retryLast(sessionId: string): Promise<{ ok: true; runId: string; eventSeq: number }> {
@@ -4334,7 +4404,8 @@ export class WebRunner {
       const signal = run.controller.signal;
       const checkStopped = () => run.stopRequested || signal.aborted;
 
-      const maxIterations = run.maxIterations;
+      // 插话需要额外推理轮次时允许在循环内上调上限（maxIterations = iteration + 1）。
+      let maxIterations = run.maxIterations;
       // 自动续写：部分推理模型会在思考阶段耗尽输出上限，只返回 reasoning 而 content 为空；
       // 或正文被 finish_reason=length 截断。这种半截结果不能当作最终答复，先累积已生成文本，
       // 在同一次 run 内追加提示让模型继续写完（最多 MAX_AUTO_CONTINUATIONS 次），最后只落一条完整消息。
@@ -4350,6 +4421,23 @@ export class WebRunner {
         if (blockedBeforeCall) {
           stopForBudget(blockedBeforeCall);
           break;
+        }
+        // 运行中用户插话（steer）：本轮模型调用前排空插话队列，基于数据库最新消息重建上下文（保留系统提示与工具定义），
+        // 让插话内容在下一次推理中生效；不打断正在进行的模型流或工具调用。停止请求已在上面优先处理。
+        if (run.steerQueue.length > 0) {
+          try {
+            const steered = this.contextService.build(sessionId, { overhead });
+            run.steerQueue.length = 0;
+            view = steered.view;
+            messages = [{ role: 'system', content: fullSystemPrompt }, ...steered.messages];
+            // 插话是新的用户回合：丢弃上一轮的自动续写累积，并允许额外 +1 轮让模型回应插话。
+            carriedContent = '';
+            carriedReasoning = '';
+            autoContinueCount = 0;
+            if (iteration >= maxIterations) maxIterations = iteration + 1;
+          } catch {
+            /* 上下文重建失败时保留当前消息继续推理，不阻塞主流程 */
+          }
         }
         // 上下文治理（对齐 billion-context ACP）：不再用辅助模型自动总结整段历史，而是由模型通过
         // compress / decompress / search_context / acp_status 主动压缩；达到阈值时仅追加一条临时提醒。
@@ -4492,9 +4580,13 @@ export class WebRunner {
           const finalReasoning = [carriedReasoning, reasoning].filter(Boolean).join('\n\n');
           const onlyReasoning = !finalContent.trim() && !!finalReasoning.trim();
           const lengthCut = finishReason === 'length';
+          // 本轮输出期间到达的插话（已落库并广播 user_message）：本次回复仍按正常方式落库，但不标记完成，
+          // 下一轮基于最新上下文（含插话）继续推理让插话得到回应；停止请求优先（stoppedNow 时不处理插话）。
+          const steerPending = !stoppedNow && run.steerQueue.length > 0;
           // 模型只输出思考（思考耗尽 max_tokens）或正文被长度截断：自动续写，不把半截结果当最终答复。
           if (
             !stoppedNow &&
+            !steerPending &&
             (onlyReasoning || (lengthCut && !!finalContent.trim())) &&
             autoContinueCount < MAX_AUTO_CONTINUATIONS &&
             iteration < maxIterations
@@ -4524,7 +4616,7 @@ export class WebRunner {
           });
           this.live.delete(sessionId);
           this.emit(sessionId, { type: 'assistant_message', message: assistantMsg });
-          if (onlyReasoning && !stoppedNow) {
+          if (onlyReasoning && !stoppedNow && !steerPending) {
             // 自动续写次数耗尽仍只有思考：明确报错而不是静默留一个空回复。
             const msg = `模型只输出了思考过程，没有给出最终答复（已自动续写 ${autoContinueCount} 次仍为空）。可以发送「继续」再试，或在对话页把思考强度调低后重试。`;
             status = 'error';
@@ -4549,6 +4641,14 @@ export class WebRunner {
               runId: run.runId,
               payload: { messageId: assistantMsg.id },
             });
+          }
+          if (steerPending) {
+            // 有未处理的用户插话：不设置完成状态，重置续写累积后进入下一轮（轮首会排空插话队列并重建上下文）。
+            carriedContent = '';
+            carriedReasoning = '';
+            autoContinueCount = 0;
+            if (iteration >= maxIterations) maxIterations = iteration + 1;
+            continue;
           }
           status = stoppedNow ? 'stopped' : 'completed';
           finalEmitted = true;
@@ -4778,7 +4878,12 @@ export class WebRunner {
           finalEmitted = true;
           break;
         }
-        if (iteration === maxIterations) {
+        if (iteration >= maxIterations) {
+          if (run.steerQueue.length > 0 && !checkStopped()) {
+            // 有未处理的用户插话：允许额外 +1 轮，下一轮轮首会排空插话队列并重建上下文。
+            maxIterations = iteration + 1;
+            continue;
+          }
           const msg = run.delegation
             ? `只读子代理已达到最大推理轮数（${maxIterations} 轮），本次委派已结束。请缩小任务范围或拆分后重试。`
             : `已达到单次执行的最大推理轮数（${maxIterations} 轮），本次执行已自动停止。你可以发送「继续」或重新描述剩余工作来接着处理。`;
