@@ -337,7 +337,11 @@ export interface SessionTaskInfo {
   phase?: TaskPhase;
   phaseLabel?: string;
   waitingOnYou?: boolean;
-  attention?: { kind: 'plan' | 'approval' | 'acceptance' | 'failure' | 'paused' | 'gate'; title: string; detail: string } | null;
+  attention?: {
+    kind: 'plan' | 'approval' | 'acceptance' | 'failure' | 'paused' | 'gate' | 'question' | 'reply';
+    title: string;
+    detail: string;
+  } | null;
 }
 
 export interface TaskPlan {
