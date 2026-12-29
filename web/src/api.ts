@@ -558,6 +558,8 @@ export const api = {
   testWebSearch: (body?: { query?: string }) => request<WebSearchTestResult>('POST', '/web-search/test', body ?? {}),
 
   getWorktrees: () => request<{ worktrees: WorktreeRecord[] }>('GET', '/worktrees'),
+  getWorktreeSizes: () => request<{ sizes: Record<string, number> }>('GET', '/worktrees/sizes'),
+  getWorktree: (id: string) => request<{ worktree: WorktreeRecord }>('GET', `/worktrees/${enc(id)}`),
 
   // ---------- 语音输入配置 / 转写 ----------
   getSpeechConfig: async (): Promise<SpeechConfig> => {
