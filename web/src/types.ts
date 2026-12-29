@@ -59,7 +59,6 @@ export type {
   CodeGraphUsage,
   CompactionRecord,
   CostReport,
-  CostReportAgentRow,
   CostReportAlert,
   CostReportBudget,
   CostReportDayRow,

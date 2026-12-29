@@ -14,7 +14,7 @@ const ChatPage = lazy(() => import('./pages/ChatPage').then((m) => ({ default: m
 const BoardPage = lazy(() => import('./pages/BoardPage').then((m) => ({ default: m.BoardPage })));
 const TaskPage = lazy(() => import('./pages/TaskPage').then((m) => ({ default: m.TaskPage })));
 const InboxPage = lazy(() => import('./pages/InboxPage').then((m) => ({ default: m.InboxPage })));
-const AgentsPage = lazy(() => import('./pages/AgentsPage').then((m) => ({ default: m.AgentsPage })));
+
 const ModelsPage = lazy(() => import('./pages/ModelsPage').then((m) => ({ default: m.ModelsPage })));
 const SkillsPage = lazy(() => import('./pages/SkillsPage').then((m) => ({ default: m.SkillsPage })));
 const McpPage = lazy(() => import('./pages/McpPage').then((m) => ({ default: m.McpPage })));
@@ -38,7 +38,7 @@ const PAGE_TITLES: Record<RouteName, string> = {
   night: '夜航',
   schedules: '定时任务',
   capabilities: '能力',
-  agents: 'Agent',
+
   models: '模型',
   codegraph: '代码图谱',
   skills: 'Skills',
@@ -127,7 +127,7 @@ export function App() {
                 {route.name === 'night' && <NightShiftPage />}
                 {route.name === 'schedules' && <SchedulesPage />}
                 {route.name === 'capabilities' && <CapabilitiesPage />}
-                {route.name === 'agents' && <AgentsPage />}
+
                 {route.name === 'models' && <ModelsPage />}
                 {route.name === 'codegraph' && <CodeGraphPage />}
                 {route.name === 'skills' && <SkillsPage />}

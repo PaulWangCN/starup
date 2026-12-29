@@ -33,7 +33,7 @@ export interface ExecToolRuntime {
   onAudit?: (event: ExecAuditEvent) => void;
 }
 
-export type WorkflowToolMode = 'chat' | 'plan' | 'step' | 'review';
+export type WorkflowToolMode = 'chat' | 'plan' | 'step' | 'review' | 'merge';
 
 export interface WorkflowToolRuntime {
   taskId: string;
@@ -1169,6 +1169,9 @@ export function isBuiltinToolName(name: string): boolean {
 
 /** 任务编排工具：由运行模式决定暴露哪些；普通对话会话不调用此函数。 */
 export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
+  // merge 是「合并冲突自动处理」运行模式：直接使用内置读写/执行工具与 ask_user，
+  // 不暴露任何编排工具（submit_plan / report_review / save_artifact 等）。
+  if (mode === 'merge') return [];
   const defs: FunctionToolDef[] = [];
   if (mode === 'plan') {
     defs.push({

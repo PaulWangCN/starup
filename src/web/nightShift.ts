@@ -18,6 +18,7 @@ import {
 import { buildInbox } from './inbox';
 import { isFailurePause } from './taskPhase';
 import { normalizeAskFallback } from './policy';
+import { COORDINATOR_AGENT_ID } from './roles';
 
 /** 夜航任务级 ask 兜底：缺省 inherit；非法取值直接 400，避免静默放宽。 */
 function parseAskFallback(input: Record<string, any>, fallback: NightJobAskFallback): NightJobAskFallback {
@@ -120,7 +121,8 @@ export class NightShiftService {
         /* 任务或工作流已不存在时仍保留队列记录 */
       }
     }
-    return { ...job, workspaceName: ws?.name ?? null, taskTitle, taskPhase, taskPhaseLabel };
+    // 夜航任务固定由内置总控执行：历史旧 agentId 的展示统一回退总控。
+    return { ...job, agentId: COORDINATOR_AGENT_ID, workspaceName: ws?.name ?? null, taskTitle, taskPhase, taskPhaseLabel };
   }
 
   listJobs(): NightJob[] {
@@ -141,8 +143,9 @@ export class NightShiftService {
     if (workspaceId) {
       if (!this.store.getWorkspaceRow(workspaceId)) throw new BadRequestError('指定的工作区不存在');
     }
-    let agentId = typeof input.agentId === 'string' && input.agentId.trim() ? input.agentId.trim() : null;
-    if (agentId && !this.store.getAgentRow(agentId)) throw new BadRequestError('指定的 Agent 不存在');
+    // Agent 管理已删除：夜航任务固定由内置总控执行，忽略请求传入的 agentId。
+    const agentId = COORDINATOR_AGENT_ID;
+    // 历史旧 agentId 不再校验：运行时与展示统一回退内置总控。
     let title = typeof input.title === 'string' ? input.title.trim() : '';
     if (!title) {
       const first = prompt.split(/\r?\n/)[0].trim();
@@ -366,7 +369,7 @@ export class NightShiftService {
         title: job.title,
         description: job.prompt,
         ...(job.workspaceId ? { workspaceId: job.workspaceId } : {}),
-        ...(job.agentId ? { agentId: job.agentId } : {}),
+        agentId: COORDINATOR_AGENT_ID,
         autoFlow: true,
       });
       this.store.updateNightJob(job.id, { taskId: result.task.id, status: 'running' });

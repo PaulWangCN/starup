@@ -14,7 +14,8 @@ import { dynamicAgentId } from '../dynamicAgents';
 import type { WorkflowHookContext, WorkflowHooks, WorkflowRunInfo, WorkflowTurnResult } from '../runner';
 import type { SessionRow, TaskEvent, TaskPlan } from '../types';
 
-jest.setTimeout(60000);
+// D 组用例在临时仓库里真实跑 git worktree / 合并，全量并行跑时单例可达 60s 以上，放宽等待与用例超时。
+jest.setTimeout(180000);
 
 let tmpRoot = '';
 const savedDefaultWs = process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
@@ -272,7 +273,7 @@ class FakeRunner implements WorkflowRunnerLike {
   }
 }
 
-async function waitIdle(orch: WorkflowOrchestrator, taskId: string, timeoutMs = 60000): Promise<void> {
+async function waitIdle(orch: WorkflowOrchestrator, taskId: string, timeoutMs = 120000): Promise<void> {
   const start = Date.now();
   while (orch.getWorkflow(taskId).running) {
     if (Date.now() - start > timeoutMs) throw new Error('等待编排器空闲超时');

@@ -15,7 +15,6 @@ import { WebStore } from './store';
 import {
   MAX_TASK_SUBAGENTS,
   getTaskReviewerDynamicAgent,
-  isAgentAvailableForTask,
   isTaskDynamicAgent,
   isTaskReviewerDynamicAgent,
   listDynamicAgentsForSource,
@@ -59,7 +58,9 @@ import {
   WorkflowTurnResult,
 } from './runner';
 import { buildPlanPhases } from './planPhases';
-import { DeliveryManager, toDeliveryView } from './delivery';
+import { COORDINATOR_AGENT_ID } from './roles';
+import { coordinatorAgentView, resolveRuntimeAgent } from './agents';
+import { DeliveryManager, toDeliveryView, type MergeConflictInfo } from './delivery';
 import { withRepoLock } from './repoLock';
 import { cleanupStepWorkspace, createStepWorkspace, pruneWorktrees } from './workspaces';
 import { isLinkedWorktreeDeps, unlinkWorktreeDeps } from './worktreeDeps';
@@ -68,7 +69,7 @@ import { TaskEventLog, phaseForStageKind } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 import { BUDGET_EXCEEDED_PREFIX, budgetStatus } from './budget';
 import { detectReceiptCommands, maybeGenerateTaskReceipt } from './receipt';
-import { execGit } from './git';
+import { execGit, revParse } from './git';
 import { runControlledExec } from './sandbox';
 import {
   GradedCriterion,
@@ -86,6 +87,16 @@ export interface WorkflowRunnerLike {
   onTaskStageChanged?: (taskId: string, from: string | null, to: string, row: SessionRow) => void;
   isTaskBusy?: (taskId: string) => boolean;
   onTaskRunSettled?: (taskId: string) => void;
+  /**
+   * 可选：合并冲突自动处理回合（任务对话中以 merge 模式运行总控）。
+   * 既有 FakeRunner 可不实现；缺失时编排器降级为记录事件 + 提示用户人工处理。
+   */
+  runConflictResolveTurn?: (
+    taskId: string,
+    info: MergeConflictInfo
+  ) => Promise<{ runId: string; messageId?: string; result: Promise<WorkflowTurnResult> }>;
+  /** 可选：用户发消息时决定本轮运行模式；存在待处理合并冲突且交付仍 failed 时返回 'merge'。 */
+  resolveTaskRunMode?: (taskId: string) => 'merge' | undefined;
   createWorkflowSession(
     taskRow: SessionRow,
     opts: {
@@ -158,6 +169,10 @@ const MAX_AUTO_REWORK = 3;
 const MAX_INVALID_PLAN_ATTEMPTS = 3;
 /** 并行调度版本号：submitPlan 写入 2；旧计划缺省 0 仍按串行执行。 */
 const SCHEDULING_VERSION_DAG = 2;
+/** 合并冲突自动通知总控处理的轮次上限：达到后停手，提示用户人工解决冲突后重试交付。 */
+export const MAX_MERGE_AI_ROUNDS = 3;
+/** 步骤约定命名（等价于 MAX_MERGE_AI_ROUNDS）。 */
+export const MAX_MERGE_CONFLICT_AUTO = MAX_MERGE_AI_ROUNDS;
 
 /** 服务重启后自动续跑的默认时间窗：24 小时（取 plan.updatedAt 与最近 run/step 活动最大值）。 */
 export const DEFAULT_RESUME_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -257,6 +272,16 @@ export class WorkflowOrchestrator {
   private steering = new Map<string, string[]>();
   /** 已发出过的预算预警签名，避免每轮重复提示同一条预警。 */
   private budgetWarned = new Map<string, string>();
+  /** 待处理的合并冲突（任务 → 最近一次冲突上下文）：用户手动 merge 回合与自动判定复用。 */
+  private pendingMergeConflicts = new Map<string, MergeConflictInfo>();
+  /** 正在由编排器自动协助解决冲突（merge 回合在跑）的任务。 */
+  private mergeAssisting = new Set<string>();
+  /** 每个任务已自动通知总控处理合并冲突的轮次（交付成功或重新验收时清零）。 */
+  private mergeConflictRounds = new Map<string, number>();
+  /** 正在做「回合结束后判定」的任务，避免自动回合与 onTaskRunSettled 并发判定重复重试。 */
+  private mergeSettling = new Set<string>();
+  /** 最近一次已判定过的合并冲突回合签名（冲突上下文 + 交付尝试次数 + 轮次），避免同一回合被重复判定。 */
+  private mergeLastSettled = new Map<string, string>();
 
   constructor(store: WebStore, runner: WorkflowRunnerLike) {
     this.store = store;
@@ -265,17 +290,45 @@ export class WorkflowOrchestrator {
     this.delivery = new DeliveryManager({
       store,
       emitEvent: (taskId, e) => {
-        this.recordEvent(taskId, {
-          type: e.type,
-          phase: 'accept',
-          actorKind: 'system',
-          actorName: '自动交付',
-          title: e.title,
-          detail: e.detail ?? '',
-          status: e.status ?? 'running',
-        });
+        try {
+          // 交付成功：同步清理合并冲突的待处理状态与自动通知轮次。
+          if (e.type === 'delivered') this.clearMergeConflictState(taskId);
+          this.recordEvent(taskId, {
+            type: e.type,
+            phase: 'accept',
+            actorKind: 'system',
+            actorName: '自动交付',
+            title: e.title,
+            detail: e.detail ?? '',
+            status: e.status ?? 'running',
+          });
+        } catch {
+          /* 事件回调异常不得影响交付 */
+        }
       },
-      onChange: (taskId) => this.notify(taskId),
+      onChange: (taskId) => {
+        try {
+          const d = this.store.getTaskDelivery(taskId);
+          if (d && (d.status === 'done' || d.status === 'skipped')) this.clearMergeConflictState(taskId);
+        } catch {
+          /* ignore */
+        }
+        this.notify(taskId);
+      },
+      // 合并冲突回调：交付已 fail 落盘后调用；setImmediate 异步处置，回调内不阻塞不抛错。
+      onMergeConflict: (taskId, info) => {
+        try {
+          const snapshot: MergeConflictInfo = {
+            ...info,
+            conflictFiles: Array.isArray(info?.conflictFiles) ? [...info.conflictFiles] : [],
+          };
+          setImmediate(() => {
+            void this.handleMergeConflict(taskId, snapshot);
+          });
+        } catch {
+          /* 回调异常不得影响交付状态与事件 */
+        }
+      },
     });
     runner.workflowHooks = {
       submitPlan: (ctx, args) => this.submitPlan(ctx, args),
@@ -295,9 +348,23 @@ export class WorkflowOrchestrator {
     runner.onTaskStageChanged = (taskId, from, to, row) => {
       this.handleManualStageChanged(taskId, from, to, row);
     };
-    runner.isTaskBusy = (taskId) => this.busy.has(taskId);
+    runner.isTaskBusy = (taskId) => this.busy.has(taskId) || this.mergeAssisting.has(taskId);
     runner.onTaskRunSettled = (sessionId) => {
-      this.kickoffFromRunSettled(sessionId);
+      try {
+        this.kickoffFromRunSettled(sessionId);
+      } catch {
+        /* 自动入口不向 HTTP 层抛错 */
+      }
+    };
+    // 用户发消息时：存在待处理合并冲突且交付仍 failed → 以 merge 模式运行本轮（解决冲突后自动重试交付）。
+    runner.resolveTaskRunMode = (taskId) => {
+      try {
+        if (!this.pendingMergeConflicts.has(taskId)) return undefined;
+        const d = this.store.getTaskDelivery(taskId);
+        return d && d.status === 'failed' ? 'merge' : undefined;
+      } catch {
+        return undefined;
+      }
     };
   }
 
@@ -318,14 +385,15 @@ export class WorkflowOrchestrator {
     const workflowSummary = summarizeWorkflowFromPhase({ plan, steps, phase });
     // 当前是否有步骤/主会话正因供应商限流自动等待：读账本里未收口的等待行。
     const openLimitWait = running ? this.store.getOpenRateLimitWaitsForTask(taskId)[0] : undefined;
-    // 工作流视图的 Agent 目录 = 看板长期成员 + 本任务按需生成的动态专家（前端据此显示步骤负责人姓名/颜色）。
-    const boardAgents = (board?.agentIds ?? [])
-      .map((id) => this.store.getAgentRow(id))
-      .filter((a): a is Agent => !!a);
+    // 工作流视图的 Agent 目录 = 内置只读总控 + 本任务按需生成的动态专家（前端据此显示步骤负责人姓名/颜色）。
+    // 看板里的历史旧 Agent 不再暴露；旧 agentId 在展示上统一回退总控。
     const dynamicAgents = this.store
       .listAgentRows()
-      .filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId && !boardAgents.some((b) => b.id === a.id));
-    const agents = [...boardAgents, ...dynamicAgents];
+      .filter((a) => a.origin === 'dynamic' && a.sourceTaskId === taskId);
+    const dynamicIds = new Set(dynamicAgents.map((a) => a.id));
+    const agents = [coordinatorAgentView(this.store), ...dynamicAgents];
+    const displayStep = (s: PlanStep): PlanStep => (dynamicIds.has(s.agentId) ? s : { ...s, agentId: COORDINATOR_AGENT_ID });
+    const displayRun = (r: TaskRun): TaskRun => (dynamicIds.has(r.agentId) ? r : { ...r, agentId: COORDINATOR_AGENT_ID });
     const runs = this.store.listTaskRuns(taskId);
     // 步骤级用量：步骤会话与其只读子代理会话都挂同一个 planStepId，按会话归属汇总每步费用。
     const sessionStep = new Map<string, string>();
@@ -356,9 +424,13 @@ export class WorkflowOrchestrator {
       currentStage,
       stageIndex,
       plan,
-      steps,
-      runs,
-      phases: buildPlanPhases(this.store, taskId),
+      steps: steps.map(displayStep),
+      runs: runs.map(displayRun),
+      phases: buildPlanPhases(this.store, taskId).map((p) => ({
+        ...p,
+        steps: p.steps.map(displayStep),
+        runs: p.runs.map(displayRun),
+      })),
       artifacts: this.store.listTaskArtifacts(taskId),
       delivery: toDeliveryView(this.store.getTaskDelivery(taskId)),
       checkpoints: this.store.listTaskCheckpoints(taskId),
@@ -628,6 +700,8 @@ export class WorkflowOrchestrator {
       throw new BadRequestError('任务尚未完成交付，暂时不能验收');
     }
     if (plan.acceptedAt) return this.getWorkflow(taskId);
+    // 验收通过：清理旧的合并冲突待处理状态与自动通知轮次，避免影响新一轮交付。
+    this.clearMergeConflictState(taskId);
     const t = now();
     this.store.upsertTaskPlan({ ...plan, acceptedAt: t, updatedAt: t });
     this.recordEvent(taskId, {
@@ -1021,12 +1095,14 @@ export class WorkflowOrchestrator {
         if (!title) throw new BadRequestError(`第 ${i + 1} 步缺少标题`);
         const description = cleanText(raw.description, 1000);
         const instruction = cleanText(raw.instruction, 4000) || description || title;
-        const agentId = cleanText(raw.agentId, 80) || coordinator?.id || '';
-        if (!agentId || !isAgentAvailableForTask(this.store, board, taskId, agentId)) {
-          throw new BadRequestError(`第 ${i + 1} 步的 Agent 不在看板「${board.name}」的可用列表中，也不是本任务动态生成的专家`);
-        }
-        const agent = this.store.getAgentRow(agentId);
-        if (!agent || !agent.enabled) throw new BadRequestError(`第 ${i + 1} 步的 Agent 不存在或已停用`);
+        const rawAgentId = cleanText(raw.agentId, 80);
+        // 只允许本任务动态专家；总控与历史旧 agentId 在手动改计划时也统一回退总控。
+        const requested = rawAgentId ? this.store.getAgentRow(rawAgentId) : null;
+        const agentId = rawAgentId && isTaskDynamicAgent(requested, taskId) && requested?.enabled
+          ? rawAgentId
+          : coordinator?.id ?? COORDINATOR_AGENT_ID;
+        const agent = resolveRuntimeAgent(this.store, agentId);
+        if (!agent.enabled) throw new BadRequestError(`第 ${i + 1} 步的 Agent 不可用`);
         const accRaw = Array.isArray(raw.acceptance) ? raw.acceptance : [];
         const acceptance = accRaw
           .map((x: unknown) => (typeof x === 'string' ? x.trim() : ''))
@@ -1219,6 +1295,14 @@ export class WorkflowOrchestrator {
   private kickoffFromRunSettled(sessionId: string): void {
     const taskId = sessionId;
     if (this.busy.has(taskId)) return;
+    // 自动协助冲突的 merge 回合由 handleMergeConflict 在回合结束后自行收尾判定，这里不重复处理。
+    if (this.mergeAssisting.has(taskId)) return;
+    // 存在待处理合并冲突（用户手动 merge 回合或残留冲突态）：复用同一判定并跳过正常自动续跑，
+    // 避免交付仍为 failed 时误触发执行/验收流程。
+    if (this.pendingMergeConflicts.has(taskId)) {
+      void this.settleMergeConflictTurn(taskId);
+      return;
+    }
     const row = this.store.getSessionRow(taskId);
     if (!row || row.kind !== 'task') return;
     const board = this.boardOf(row);
@@ -1229,6 +1313,223 @@ export class WorkflowOrchestrator {
     if (this.store.listPlanSteps(taskId).length === 0) return;
     if (plan.status !== 'planning' && plan.status !== 'executing') return;
     this.launch(taskId, true);
+  }
+
+  /** 清理某任务的合并冲突待处理状态与自动通知轮次（验收通过、交付成功、重新验收时调用）。 */
+  private clearMergeConflictState(taskId: string): void {
+    this.pendingMergeConflicts.delete(taskId);
+    this.mergeConflictRounds.delete(taskId);
+    this.mergeLastSettled.delete(taskId);
+    this.mergeAssisting.delete(taskId);
+  }
+
+  /**
+   * 合并冲突自动处置入口（由 DeliveryManager 在冲突交付 failed 落盘后经 setImmediate 调用）：
+   * 1. 校验任务存在/已验收/交付仍 failed/不在运行且不在自动协助中；
+   * 2. 记录任务事件（含冲突文件与是否自动通知）；轮次未超限时以 merge 模式自动通知总控；
+   * 3. 回合结束后先移出协助态，再按「交付仍 failed 且任务分支 tip 已前进」自动重试交付。
+   * 任何异常都在内部消化，不向交付或 HTTP 层抛出。
+   */
+  private async handleMergeConflict(taskId: string, info: MergeConflictInfo): Promise<void> {
+    let assisting = false;
+    try {
+      const row = this.store.getSessionRow(taskId);
+      if (!row || row.kind !== 'task') return;
+      const plan = this.store.getTaskPlan(taskId);
+      if (!plan || plan.acceptedAt == null) return;
+      const deliveryRow = this.store.getTaskDelivery(taskId);
+      if (!deliveryRow || deliveryRow.status !== 'failed') return;
+      if (this.busy.has(taskId) || this.mergeAssisting.has(taskId)) return;
+      // 记录待处理冲突上下文：用户手动 merge 回合与回合结束判定复用同一份信息。
+      this.pendingMergeConflicts.set(taskId, info);
+      const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
+      const rounds = this.mergeConflictRounds.get(taskId) ?? 0;
+      if (rounds >= MAX_MERGE_AI_ROUNDS) {
+        this.recordMergeConflictEvent(taskId, info, false, `已达自动通知上限 ${MAX_MERGE_AI_ROUNDS} 轮`, rounds);
+        this.notifyMergeConflictManual(taskId, info, `自动通知已达 ${MAX_MERGE_AI_ROUNDS} 轮上限`);
+        return;
+      }
+      const runTurn = this.runner.runConflictResolveTurn;
+      if (typeof runTurn !== 'function') {
+        this.recordMergeConflictEvent(taskId, info, false, '当前 Runner 不支持自动处理合并冲突', rounds);
+        this.notifyMergeConflictManual(taskId, info, '当前 Runner 不支持自动处理合并冲突');
+        return;
+      }
+      const nextRound = rounds + 1;
+      this.mergeConflictRounds.set(taskId, nextRound);
+      this.mergeAssisting.add(taskId);
+      assisting = true;
+      this.recordMergeConflictEvent(taskId, info, true, `第 ${nextRound}/${MAX_MERGE_AI_ROUNDS} 轮`, nextRound);
+      try {
+        const turn = await runTurn.call(this.runner, taskId, info);
+        if (turn && turn.result) await turn.result;
+      } catch (e) {
+        this.recordEvent(taskId, {
+          type: 'failure',
+          phase: 'accept',
+          actorKind: 'system',
+          actorName: '自动交付',
+          title: '合并冲突自动处理失败，已降级为人工处理',
+          detail: `自动通知总控处理合并冲突失败：${snippet(errText(e), 300)}。请人工解决冲突后重试交付。`,
+          status: 'failed',
+          payload: { kind: 'merge_conflict', conflictFiles: files, round: nextRound, degraded: true },
+        });
+        this.notifyMergeConflictManual(taskId, info, `自动处理失败：${snippet(errText(e), 120)}`);
+      }
+    } catch {
+      /* 自动处置入口不向交付或 HTTP 层抛错 */
+    } finally {
+      if (assisting) {
+        // 回合结束：先清理协助态再判定，避免 isTaskBusy 残留或判定被自身阻塞。
+        this.mergeAssisting.delete(taskId);
+        try {
+          await this.settleMergeConflictTurn(taskId);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  /**
+   * 合并冲突回合结束后的统一判定（自动协助回合与用户手动 merge 回合复用）：
+   * 交付仍为 failed 且任务分支 tip 已前进（与冲突记录不同）→ 自动 delivery.retry；
+   * tip 未变或无法读取仅记录事件；retry 被拒（started:false）时记录原因并提示用户人工处理，不再循环。
+   */
+  private async settleMergeConflictTurn(taskId: string): Promise<void> {
+    if (this.mergeSettling.has(taskId)) return;
+    const info = this.pendingMergeConflicts.get(taskId);
+    if (!info) return;
+    this.mergeSettling.add(taskId);
+    try {
+      if (this.busy.has(taskId)) return;
+      const deliveryRow = this.store.getTaskDelivery(taskId);
+      if (!deliveryRow || deliveryRow.status !== 'failed') return;
+      const round = this.mergeConflictRounds.get(taskId) ?? 0;
+      const files = (Array.isArray(info.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
+      const listText = files.join('、') || '（未列出冲突文件）';
+      const tip = await revParse(info.repoRoot, `refs/heads/${info.taskBranch}`).catch(() => null);
+      // 同一回合（冲突上下文 + 交付尝试次数 + 轮次 + 当前任务分支 tip）只判定一次，避免自动回合与 onTaskRunSettled 重复处理；
+      // 用户手动提交后 tip 变化，签名随之变化，可复用同一判定。
+      const sig = `${info.baseTip}|${info.taskTip}|${deliveryRow.attempts}|${round}|${tip ?? ''}`;
+      if (this.mergeLastSettled.get(taskId) === sig) return;
+      this.mergeLastSettled.set(taskId, sig);
+      if (!tip) {
+        this.recordEvent(taskId, {
+          type: 'info',
+          phase: 'accept',
+          actorKind: 'system',
+          actorName: '自动交付',
+          title: '合并冲突回合结束：无法读取任务分支，未自动重试交付',
+          detail: `无法读取任务分支 ${info.taskBranch}（${info.repoRoot}）的最新提交，请在任务工作目录确认并手动重试交付。`,
+          status: 'info',
+          payload: { kind: 'merge_conflict', conflictFiles: files, retried: false, reason: 'rev_parse_failed' },
+        });
+        return;
+      }
+      if (tip === info.taskTip) {
+        this.recordEvent(taskId, {
+          type: 'info',
+          phase: 'accept',
+          actorKind: 'system',
+          actorName: '自动交付',
+          title: '合并冲突回合结束：任务分支未更新，未自动重试交付',
+          detail: `任务分支 ${info.taskBranch} 仍停留在冲突时的提交（${info.taskTip.slice(0, 10)}），冲突文件：${listText}。解决冲突并提交到任务分支后重试。`,
+          status: 'info',
+          payload: { kind: 'merge_conflict', conflictFiles: files, retried: false, reason: 'tip_unchanged' },
+        });
+        return;
+      }
+      // 任务分支已前进：更新待处理 tip 供后续判定，再自动重试交付。
+      this.pendingMergeConflicts.set(taskId, { ...info, taskTip: tip });
+      const retry = this.delivery.retry(taskId);
+      if (!retry.started) {
+        this.recordEvent(taskId, {
+          type: 'failure',
+          phase: 'accept',
+          actorKind: 'system',
+          actorName: '自动交付',
+          title: '合并冲突已解决，但自动重试交付未启动',
+          detail: `任务分支 ${info.taskBranch} 已更新到 ${tip.slice(0, 10)}，但自动重试交付被拒绝：${retry.reason ?? '未知原因'}。请人工解决冲突后重试交付。`,
+          status: 'failed',
+          payload: {
+            kind: 'merge_conflict',
+            conflictFiles: files,
+            retried: false,
+            reason: retry.reason ?? 'retry_rejected',
+            taskTip: tip,
+          },
+        });
+        this.notifyMergeConflictManual(taskId, info, `自动重试交付被拒绝：${retry.reason ?? '未知原因'}`);
+        return;
+      }
+      this.recordEvent(taskId, {
+        type: 'info',
+        phase: 'accept',
+        actorKind: 'system',
+        actorName: '自动交付',
+        title: '合并冲突已解决，自动重试交付',
+        detail: `任务分支 ${info.taskBranch} 已从 ${info.taskTip.slice(0, 10)} 前进到 ${tip.slice(0, 10)}，已自动重试交付。`,
+        status: 'info',
+        payload: { kind: 'merge_conflict', conflictFiles: files, retried: true, taskTip: tip },
+      });
+    } catch {
+      /* 判定失败不影响交付状态与后续操作 */
+    } finally {
+      this.mergeSettling.delete(taskId);
+    }
+  }
+
+  /** 记录合并冲突相关任务事件（type 'info'，payload 含冲突文件与是否自动通知）。 */
+  private recordMergeConflictEvent(
+    taskId: string,
+    info: MergeConflictInfo,
+    autoNotified: boolean,
+    summary: string,
+    round: number
+  ): void {
+    const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
+    const listText = files.join('、') || '（未列出冲突文件）';
+    this.recordEvent(taskId, {
+      type: 'info',
+      phase: 'accept',
+      actorKind: 'system',
+      actorName: '自动交付',
+      title: autoNotified ? '检测到合并冲突，已自动通知总控处理' : '检测到合并冲突，未自动通知总控',
+      detail: `合并到 ${info.baseBranch} 发生冲突：${listText}；${autoNotified ? `已自动通知总控在任务对话中处理（${summary}）` : `未自动通知总控（${summary}）`}。`,
+      status: 'info',
+      payload: {
+        kind: 'merge_conflict',
+        autoNotified,
+        conflictFiles: files,
+        baseBranch: info.baseBranch,
+        baseTip: info.baseTip,
+        taskBranch: info.taskBranch,
+        taskTip: info.taskTip,
+        workDir: info.workDir,
+        repoRoot: info.repoRoot,
+        round,
+      },
+    });
+  }
+
+  /** 向任务对话追加面向用户的人工处理提示（不触发运行；前端以「系统通知」样式展示）。 */
+  private notifyMergeConflictManual(taskId: string, info: MergeConflictInfo, reason: string): void {
+    try {
+      const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
+      const listText = files.join('、') || '（未列出冲突文件）';
+      const content = [
+        '【自动通知 · 合并冲突需人工处理】',
+        `交付时把任务分支合并到 ${info.baseBranch} 发生冲突，自动处理已停止：${reason}。请人工解决冲突后重试交付。`,
+        `- 冲突文件：${listText}`,
+        `- 任务分支：${info.taskBranch}（工作目录：${info.workDir}）`,
+        '处理方式：在任务工作目录解决冲突并把改动提交到任务分支，然后点击「重试交付」；也可以直接在任务对话中发消息继续处理，本轮结束后系统会自动重试交付。',
+      ].join('\n');
+      this.store.addMessage(taskId, { role: 'user', content });
+      this.notify(taskId);
+    } catch {
+      /* 提示失败不影响编排器与交付 */
+    }
   }
 
   // ------------------------------------------------------------------ 驱动循环
@@ -1719,7 +2020,7 @@ export class WorkflowOrchestrator {
       const description = cleanText(s.description, 1000);
       if (!title) return this.rejectPlan(rt, ctx, `第 ${i + 1} 步缺少 title`);
       if (!instruction) return this.rejectPlan(rt, ctx, `第 ${i + 1} 步缺少 instruction`);
-      // 约定优先：agentKey 引用内联专家（"main" 表示总控自己）；否则可用 agentId 指定长期 Agent；都不写则默认总控执行。
+      // 约定优先：agentKey 引用内联专家（"main" 表示总控自己）；agentId 只接受本任务动态专家，其余一律回退总控。
       const rawKey = cleanText(s.agentKey, 60).toLowerCase();
       const rawAgentId = cleanText(s.agentId, 80);
       let agentId: string;
@@ -1732,23 +2033,10 @@ export class WorkflowOrchestrator {
           return this.rejectPlan(rt, ctx, `第 ${i + 1} 步的 agentKey「${rawKey}」未在 subagents 中定义；由总控自己执行请写 "main"`);
         }
       } else if (rawAgentId) {
-        agentId = rawAgentId;
+        // 只有本任务动态专家与总控可执行；历史旧 agentId / 未知 id 统一回退总控。
+        agentId = dynamicIds.has(rawAgentId) || rawAgentId === coordinator.id ? rawAgentId : coordinator.id;
       } else {
         agentId = coordinator.id;
-      }
-      if (!dynamicIds.has(agentId)) {
-        const allowedInBoard = board.agentIds.includes(agentId) || agentId === coordinator.id;
-        if (!allowedInBoard) {
-          return this.rejectPlan(
-            rt,
-            ctx,
-            `第 ${i + 1} 步的 Agent「${agentId}」不在看板「${board.name}」的可用 Agent 列表中；请改用 "main"、subagents 里定义的 key，或看板/用户自建的 Agent ID`
-          );
-        }
-        const agent = this.store.getAgentRow(agentId);
-        if (!agent || !agent.enabled) {
-          return this.rejectPlan(rt, ctx, `第 ${i + 1} 步的 Agent「${agentId}」不存在或已停用`);
-        }
       }
       const rawDeps = Array.isArray(s.dependsOn) ? s.dependsOn : [];
       const dependsIdx: number[] = [];
@@ -1917,7 +2205,7 @@ export class WorkflowOrchestrator {
       `**计划摘要**：${summary}`,
       '',
       ...parsed.map((p, i) => {
-        const agent = this.store.getAgentRow(p.agentId);
+        const agent = resolveRuntimeAgent(this.store, p.agentId);
         const deps = p.dependsIdx.length ? p.dependsIdx.map((d) => `步骤 ${d + 1}`).join('、') : '无';
         return `${i + 1}. **${p.title}**（负责：${agent?.name ?? p.agentId}；依赖：${deps}）\n   - 执行说明：${p.instruction}`;
       }),
@@ -1940,7 +2228,7 @@ export class WorkflowOrchestrator {
         type: 'plan_submitted',
         phase: 'plan',
         actorKind: 'agent',
-        actorName: this.store.getAgentRow(ctx.agentId)?.name ?? '总控助手',
+        actorName: resolveRuntimeAgent(this.store, ctx.agentId).name,
         title: `已生成执行计划（${parsed.length} 步，v${basePlan.version}）`,
         detail: summary,
         status: 'done',
@@ -1964,7 +2252,7 @@ export class WorkflowOrchestrator {
       type: 'plan_submitted',
       phase: 'plan',
       actorKind: 'agent',
-      actorName: this.store.getAgentRow(ctx.agentId)?.name ?? '总控助手',
+      actorName: resolveRuntimeAgent(this.store, ctx.agentId).name,
       title: `已生成执行计划（${parsed.length} 步，v${basePlan.version}），等待你确认`,
       detail: summary,
       status: 'waiting',
@@ -2083,18 +2371,11 @@ export class WorkflowOrchestrator {
         return 'paused';
       }
       if (rt.paused || rt.cancelled) return 'paused';
-      const agent = this.store.getAgentRow(step.agentId);
-      const agentIssue = !agent
-        ? `步骤指定的 Agent「${step.agentId}」不存在`
-        : !agent.enabled
-        ? `步骤指定的 Agent「${agent.name}」已停用`
-        : !isAgentAvailableForTask(this.store, board, taskId, agent.id)
-        ? `步骤指定的 Agent「${agent.name}」不在看板「${board.name}」中，也不是本任务动态生成的专家`
-        : '';
-      if (agentIssue) {
-        this.store.updatePlanStep(stepId, { status: 'failed', error: agentIssue, finishedAt: now() });
-        return 'failed';
-      }
+      // 运行时回退：本任务仍有效的动态专家保留原身份；历史旧 agentId / 总控统一回退内置总控。
+      const requestedStepAgent = this.store.getAgentRow(step.agentId);
+      const agent = isTaskDynamicAgent(requestedStepAgent, taskId) && requestedStepAgent?.enabled
+        ? requestedStepAgent
+        : coordinatorAgentView(this.store);
       // 可恢复执行：每次尝试前先保存一份检查点（失败自动跳过非 Git 工作区）。并行步骤由波次统一处理。
       if (!opts.skipBeforeCheckpoint) {
         await this.autoCheckpoint(row, 'before_step', stepId, `步骤 ${step.seq} 执行前`, this.maxCompletedSeq(taskId));
@@ -2115,7 +2396,7 @@ export class WorkflowOrchestrator {
         actorKind: 'system',
         actorName: '编排器',
         title: `开始步骤 ${runningStep.seq}：${runningStep.title}（第 ${runningStep.attempts} 次尝试）`,
-        detail: `负责 Agent：${this.store.getAgentRow(runningStep.agentId)?.name ?? runningStep.agentId}${
+        detail: `负责 Agent：${agent.name}${
           opts.isolation ? `\n隔离工作树：${opts.isolation.dir}（分支 ${opts.isolation.branch}）` : ''
         }`,
         status: 'running',
@@ -2127,7 +2408,7 @@ export class WorkflowOrchestrator {
       let session: SessionRow;
       try {
         session = await this.runner.createWorkflowSession(row, {
-          agentId: runningStep.agentId,
+          agentId: agent.id,
           title: `步骤 ${runningStep.seq} · ${runningStep.title}`,
           description: runningStep.description,
           planStepId: runningStep.id,
@@ -2148,7 +2429,7 @@ export class WorkflowOrchestrator {
         taskId,
         stepId,
         stageId: row.taskStatus ?? stage.id,
-        agentId: runningStep.agentId,
+        agentId: agent.id,
         kind: 'step',
         status: 'running',
         sessionId: session.id,
@@ -2278,7 +2559,7 @@ export class WorkflowOrchestrator {
           type: 'step_finished',
           phase: 'execute',
           actorKind: 'agent',
-          actorName: this.store.getAgentRow(runningStep.agentId)?.name ?? 'Agent',
+          actorName: agent.name,
           title: `步骤 ${runningStep.seq} 完成：${runningStep.title}`,
           detail: snippet(text, 1200),
           status: 'done',
@@ -2301,7 +2582,7 @@ export class WorkflowOrchestrator {
           type: 'step_finished',
           phase: 'execute',
           actorKind: 'agent',
-          actorName: this.store.getAgentRow(runningStep.agentId)?.name ?? 'Agent',
+          actorName: agent.name,
           title: `步骤 ${runningStep.seq} 被停止：${runningStep.title}`,
           detail: '运行被停止，已完成的修改保留在工作区',
           status: 'stopped',
@@ -2318,7 +2599,7 @@ export class WorkflowOrchestrator {
           type: 'step_finished',
           phase: 'execute',
           actorKind: 'agent',
-          actorName: this.store.getAgentRow(runningStep.agentId)?.name ?? 'Agent',
+          actorName: agent.name,
           title: `步骤 ${runningStep.seq} 失败：${runningStep.title}`,
           detail: errMsg,
           status: 'failed',
@@ -2984,16 +3265,9 @@ export class WorkflowOrchestrator {
   /**
    * 约定优先：看板未显式指定总控时使用系统总控助手；指定了但不可用则返回 null（由调用方暂停并提示）。
    */
-  private resolveBoardCoordinator(board: Board | null | undefined): Agent | null {
-    if (!board) return null;
-    const candidates: string[] = board.coordinatorAgentId
-      ? [board.coordinatorAgentId]
-      : ['builtin-assistant', ...board.agentIds];
-    for (const id of candidates) {
-      const a = this.store.getAgentRow(id);
-      if (a && a.enabled) return a;
-    }
-    return null;
+  private resolveBoardCoordinator(_board: Board | null | undefined): Agent | null {
+    // 总控助手是系统内置只读成员：无论看板里历史 coordinatorAgentId 指向谁，都固定使用总控。
+    return coordinatorAgentView(this.store);
   }
 
   /**
@@ -3002,7 +3276,8 @@ export class WorkflowOrchestrator {
   private resolveReviewerForTask(board: Board, taskId: string, stage: BoardStage): Agent | null {
     if (stage.agentId) {
       const explicit = this.store.getAgentRow(stage.agentId);
-      if (explicit && explicit.enabled && (board.agentIds.includes(explicit.id) || isTaskDynamicAgent(explicit, taskId))) {
+      // 只有本任务内联 reviewer（动态专家）可作为阶段显式验收者；历史旧 agentId 回退总控/内联 reviewer。
+      if (explicit && explicit.enabled && isTaskDynamicAgent(explicit, taskId)) {
         return explicit;
       }
     }
@@ -3863,10 +4138,10 @@ export class WorkflowOrchestrator {
   }
 
   private buildPlanPrompt(row: SessionRow, board: Board, stage: BoardStage, coordinator: Agent): string {
-    const agents = board.agentIds
-      .map((id) => this.store.getAgentRow(id))
-      .filter((a): a is Agent => !!a)
-      .map((a) => `- ${a.id}｜${a.name}${a.enabled ? '' : '（已停用，不可分配）'}：${snippet(a.description || '暂无描述', 240)}`);
+    const coordinatorAgent = resolveRuntimeAgent(this.store, coordinator.id);
+    const agents = [
+      `- ${coordinatorAgent.id}｜${coordinatorAgent.name}（内置只读总控；步骤写 agentKey:"main" 或省略即由它执行）：${snippet(coordinatorAgent.description || '暂无描述', 240)}`,
+    ];
     const existingDynamic = listDynamicAgentsForSource(this.store, row.id)
       .filter((a) => a.enabled)
       .map((a) => {
@@ -3900,7 +4175,7 @@ export class WorkflowOrchestrator {
       `任务工作目录：${row.cwd}`,
       history.length ? `任务对话记录（最近 ${history.length} 条）：\n${history.join('\n---\n')}` : '任务对话记录：（暂无）',
       reworkNote,
-      `长期可用的 Agent（可选；不是必须分工，也不是团队成员候选池）：\n${agents.join('\n') || '- （无）'}`,
+      `默认可用的常驻成员（只有内置总控，不能编辑/删除；其余执行者请在 subagents / reviewer 中内联定义）：\n${agents.join('\n') || '- （无）'}`,
       existingDynamic.length
         ? `本任务已有动态专家（优先复用，不要重复新建；步骤可直接用 agentId 引用下列 ID，或在 subagents 中只写 key/name 或省略 systemPrompt 按名称复用；已有 reviewer 也可省略 reviewer 复用）：\n${existingDynamic.join('\n')}`
         : '本任务已有动态专家：（暂无；如需分工请在 subagents / reviewer 中内联定义）',
@@ -3912,7 +4187,7 @@ export class WorkflowOrchestrator {
         '3. subagents 结构：{key, name, description, systemPrompt}。key 用小写英文短标识（如 "frontend"、"backend"、"tests"）；systemPrompt 要针对本任务写清职责、要改的文件范围、约束、验收标准与输出要求，不要写泛泛的“你是前端工程师”；步骤用 agentKey 引用它。任务内专家优先复用：本任务已有同名/同提示词专家时，可在 subagents 中只写 key/name（省略 systemPrompt）按名称复用，或步骤直接写 agentId 引用“本任务已有动态专家”中的 ID；只有定义不同才新建，不要重复定义相同专家（key 冲突且定义不同时会用确定性后缀新建，不覆盖旧专家）。',
         '4. 评审独立：复杂任务必须提供一个只读评审/验证专家（由它负责最终验收，且不能承担实现步骤）；本任务已有 reviewer 时可直接复用（reviewer 可省略，或只写 name/省略 systemPrompt 复用已有 reviewer），否则用 reviewer: {name, description, systemPrompt} 定义；开发步骤与验证步骤分开：可选的步骤级验证/评审步骤（标题/描述含"验证/评审/检查"）可交给 reviewer 或 main，只读检查、不改业务源码。',
         '5. 依赖与并行：用 dependsOn（"step-1" 或 1）声明依赖，允许并行、禁止环；互不依赖的步骤会被并行执行（各自独立 git worktree，不共享未提交改动），存在依赖的步骤按顺序执行。能并行的步骤不要互相依赖。',
-        '6. 只有用户自建或看板里已有的长期 Agent 确实适合该步骤时，才在步骤里写 agentId；否则不要引用它。',
+        '6. 步骤只能交给总控（agentKey:"main" 或省略）或本次任务内联定义的动态专家 / reviewer；不要引用其他 agentId，历史旧 ID 会回退总控。',
         `7. 规划要求：先用只读工具了解仓库现状，不要凭空假设文件存在；生成 1~${board.maxSteps} 个可单独验收的步骤，写明目标、执行说明与验收标准；最后由 submit_plan 一次性提交，提交成功后本轮结束，不要继续输出。`,
         '8. 硬性要求：每个步骤必须真正落地并在最终回复中只如实总结实际完成情况；未完成/只做了只读调研的实现步骤不得声称完成，编排器会做确定性自检并把未完成的步骤打回返工。',
         '9. 精简与合法 JSON（submit_plan 参数过长会被输出长度上限截断成非法 JSON）：调用 submit_plan 时必须一次性输出严格合法的 JSON——字段名与字符串都用双引号、逗号完整、不要注释或尾逗号，字符串内的换行写成 \\n。为留足输出预算：summary ≤ 1500 字；steps ≤ 8；每一步 instruction ≤ 600 字、description ≤ 200 字；每个 subagent 与 reviewer 的 systemPrompt ≤ 600 字；acceptance 每步 ≤ 5 条、每条 ≤ 80 字。先想清楚再提交一次；若工具返回参数非法/被截断，立刻按提示精简计划后重发，不要原样重复提交或反复试探。',
@@ -3923,7 +4198,7 @@ export class WorkflowOrchestrator {
 
   private buildStepPrompt(row: SessionRow, board: Board, step: PlanStep, stage: BoardStage, cwdOverride?: string): string {
     const all = this.store.listPlanSteps(row.id);
-    const agent = this.store.getAgentRow(step.agentId);
+    const agent = resolveRuntimeAgent(this.store, step.agentId);
     const plan = this.store.getTaskPlan(row.id);
     const feedback = plan?.feedback?.trim() ? snippet(plan.feedback.trim(), 2500) : '';
     const previous = all
@@ -3966,7 +4241,7 @@ export class WorkflowOrchestrator {
     const criteriaText = formatReviewCriteriaForPrompt(criteria);
     const stepSummary = steps
       .map((s) => {
-        const a = this.store.getAgentRow(s.agentId);
+        const a = resolveRuntimeAgent(this.store, s.agentId);
         return `- 步骤 ${s.seq}「${s.title}」｜执行：${a?.name ?? s.agentId}｜状态：${s.status}${s.output ? `｜产出摘要：${snippet(s.output, 500)}` : ''}`;
       })
       .join('\n');

@@ -28,12 +28,40 @@ export interface DeliveryEvent {
   status?: 'running' | 'done' | 'failed' | 'info';
 }
 
+/**
+ * 合并冲突上下文：仅在 worktree 模式把任务分支合并到 base 因冲突失败、且能列出冲突文件时产生，
+ * 供上层（总控）在任务对话中自动处理；此时主仓工作树、base 分支与任务分支均未被改动。
+ */
+export interface MergeConflictInfo {
+  /** 发生冲突的看板任务 id。 */
+  taskId: string;
+  /** 合并目标分支（登记基线）。 */
+  baseBranch: string;
+  /** 实际尝试合并的基线提交（临时集成 worktree 的起点）。 */
+  baseTip: string;
+  /** 任务分支名（被合并方）。 */
+  taskBranch: string;
+  /** 任务 worktree 目录。 */
+  workDir: string;
+  /** 冲突时任务分支 tip。 */
+  taskTip: string;
+  /** 主仓根目录。 */
+  repoRoot: string;
+  /** 冲突文件相对路径（非空）。 */
+  conflictFiles: string[];
+}
+
 export interface DeliveryDeps {
   store: WebStore;
   /** 进度/结果事件回调（可选）：每个状态变化与完成/失败/跳过/清理 warning 都会调用。 */
   emitEvent?: (taskId: string, e: DeliveryEvent) => void;
   /** 状态变更通知（可选）：用于让前端刷新任务视图/广播 `tasks`。 */
   onChange?: (taskId: string) => void;
+  /**
+   * 合并冲突回调（可选）：仅在 worktree 合并因冲突失败、且冲突文件非空时调用；
+   * 调用发生在交付已落盘为 failed 之后，回调抛出的异常会被吞掉，不影响交付状态与事件。
+   */
+  onMergeConflict?: (taskId: string, info: MergeConflictInfo) => void;
   /** 时间源（测试可注入）。 */
   now?: () => number;
 }
@@ -240,6 +268,7 @@ export class DeliveryManager {
   private readonly store: WebStore;
   private readonly emit?: (taskId: string, e: DeliveryEvent) => void;
   private readonly onChange?: (taskId: string) => void;
+  private readonly onMergeConflict?: (taskId: string, info: MergeConflictInfo) => void;
   private readonly now: () => number;
   private readonly running = new Map<string, Promise<void>>();
 
@@ -248,6 +277,7 @@ export class DeliveryManager {
     this.store = deps.store;
     this.emit = deps.emitEvent;
     this.onChange = deps.onChange;
+    this.onMergeConflict = deps.onMergeConflict;
     this.now = deps.now ?? (() => Date.now());
     this.recoverInterrupted();
   }
@@ -289,6 +319,15 @@ export class DeliveryManager {
       this.onChange?.(taskId);
     } catch {
       /* ignore */
+    }
+  }
+
+  /** 合并冲突回调：在 failed 已落盘后调用，异常吞掉，不影响交付状态与事件。 */
+  private safeMergeConflict(taskId: string, info: MergeConflictInfo): void {
+    try {
+      this.onMergeConflict?.(taskId, info);
+    } catch {
+      /* 回调失败不影响交付 */
     }
   }
 
@@ -737,7 +776,18 @@ export class DeliveryManager {
                 await removeIntegrationWorktree(target.repoRoot, intDir);
                 intDir = '';
                 if (conflictFiles.length > 0) {
-                  fail(`合并到 ${target.baseBranch} 发生冲突：${conflictFiles.join('、')}。需人工解决冲突后重试（主仓与 ${target.baseBranch} 未被改动）`);
+                  fail(`合并到 ${target.baseBranch} 发生冲突：${conflictFiles.join('、')}。已通知总控在任务对话中自动处理（主仓与 ${target.baseBranch} 未被改动）`);
+                  // 先 fail 落盘再通知总控：回调异常不得影响交付状态与事件
+                  this.safeMergeConflict(taskId, {
+                    taskId,
+                    baseBranch: target.baseBranch,
+                    baseTip,
+                    taskBranch: target.branch,
+                    workDir: target.workDir,
+                    taskTip: taskTip as string,
+                    repoRoot: target.repoRoot,
+                    conflictFiles: [...conflictFiles],
+                  });
                 } else {
                   const brief = summarizeGitOutput(merged.stderr, merged.stdout) || `git merge 退出码 ${merged.code}`;
                   fail(`合并到 ${target.baseBranch} 失败：${brief}。需处理后重试（主仓与 ${target.baseBranch} 未被改动）`);

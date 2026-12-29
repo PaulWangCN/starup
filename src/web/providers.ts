@@ -757,14 +757,15 @@ export function resolveEffectiveModelBatch(
     if (s) return s;
     const agent = agentOverride !== undefined ? agentOverride : cache.agents.get(session.agentId) ?? null;
     const a = pick(agent?.modelConfigId, agent?.modelId, 'agent');
-    if (a) return a;
+    // 总控助手与历史旧 Agent 忽略库中模型绑定，只按「会话覆盖 > 全局默认」解析；只有动态专家保留绑定能力。
+    if (a && agent && agent.origin === 'dynamic') return a;
   }
   if (!cache.def) cache.def = getDefaultState(store);
   if (!cache.def.defaultConfigId || !cache.def.defaultModel) return null;
   return pick(cache.def.defaultConfigId, cache.def.defaultModel, 'global');
 }
 
-/** 会话覆盖 > Agent 指定 > 全局默认；需要 Key 的配置缺 Key 时跳过，本地/无鉴权网关允许空 Key。 */
+/** 会话覆盖 > 动态专家指定 > 全局默认；总控/旧 Agent 的库内模型绑定被忽略。需要 Key 的配置缺 Key 时跳过，本地/无鉴权网关允许空 Key。 */
 export function resolveEffectiveModel(
   store: WebStore,
   session: Pick<SessionRow, 'modelConfigId' | 'modelId' | 'agentId'> | null,
@@ -781,7 +782,8 @@ export function resolveEffectiveModel(
     if (s) return s;
     const agent = agentOverride !== undefined ? agentOverride : store.getAgentRow(session.agentId);
     const a = pick(agent?.modelConfigId, agent?.modelId, 'agent');
-    if (a) return a;
+    // 总控助手与历史旧 Agent 忽略库中模型绑定，只按「会话覆盖 > 全局默认」解析；只有动态专家保留绑定能力。
+    if (a && agent && agent.origin === 'dynamic') return a;
   }
   const def = getDefaultState(store);
   if (!def.defaultConfigId || !def.defaultModel) return null;

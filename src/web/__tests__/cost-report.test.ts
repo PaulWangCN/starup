@@ -1,5 +1,5 @@
 /**
- * 成本归因报表纯逻辑测试：任务/Agent/模型/来源聚合、未定价与未归属告警、预算触发任务兜底、Markdown 摘要。
+ * 成本归因报表纯逻辑测试：任务/模型/来源聚合、未定价与未归属告警、预算触发任务兜底、Markdown 摘要。
  */
 import { WebStore } from '../store';
 import { SessionRow } from '../types';
@@ -75,21 +75,15 @@ interface FakeStoreOpts {
   period?: any[];
   allByTask?: Record<string, any[]>;
   tasks?: SessionRow[];
-  agents?: Array<{ id: string; name: string; enabled: boolean }>;
 }
 
 function fakeStore(opts: FakeStoreOpts): WebStore {
   const tasks = opts.tasks ?? [taskRow()];
-  const agents = opts.agents ?? [
-    { id: 'agent-a', name: '主控工程师', enabled: true },
-    { id: 'agent-b', name: '测试工程师', enabled: true },
-  ];
   return {
     listUsageSince: () => opts.period ?? [],
     listSessionRows: (kind?: string) => (kind === 'task' ? tasks : []),
     listUsageByTask: (taskId: string) => opts.allByTask?.[taskId] ?? (opts.period ?? []).filter((u: any) => u.taskId === taskId),
     listTaskRuns: () => [],
-    listAgentRows: () => agents.map((a) => ({ ...a, builtin: false })),
     countSessionsByAgent: () => 0,
     listBoardRows: () => [],
     getBoardRow: () => null,
@@ -101,7 +95,7 @@ function fakeStore(opts: FakeStoreOpts): WebStore {
 
 describe('成本归因报表：聚合', () => {
   test('空数据返回零值且无告警', () => {
-    const r = buildCostReport(fakeStore({ period: [], agents: [] }), 7, NOW);
+    const r = buildCostReport(fakeStore({ period: [] }), 7, NOW);
     expect(r.days).toBe(7);
     expect(r.totals.calls).toBe(0);
     expect(r.totals.costUsd).toBe(0);
@@ -109,7 +103,7 @@ describe('成本归因报表：聚合', () => {
     expect(r.alerts).toEqual([]);
   });
 
-  test('按任务/Agent/模型/来源/日聚合，未定价与未归属调用不丢账', () => {
+  test('按任务/模型/来源/日聚合，未定价与未归属调用不丢账', () => {
     const rows = [
       usage({ taskId: 'task-1', agentId: 'agent-a', costUsd: 0.02, promptTokens: 1000, completionTokens: 500, totalTokens: 1500, cachedTokens: 400 }),
       usage({ taskId: 'task-1', agentId: 'agent-a', model: 'deepseek-reasoner', provider: 'deepseek', costUsd: 0, priced: false, source: 'workflow', promptTokens: 2000, completionTokens: 1000, totalTokens: 3000, createdAt: NOW - 2 * 3600_000 }),
@@ -131,8 +125,6 @@ describe('成本归因报表：聚合', () => {
     // cachedTokens: 行1 400 + 行2 0 + 行3 默认 400 + 行4 0 = 1200；prompt 合计 3500
     expect(r.totals.cacheRate).toBeCloseTo(1200 / 3500, 4);
     expect(r.totals.taskCount).toBe(2);
-    // agent-a、agent-b 以及未归属 Agent 综合行
-    expect(r.totals.agentCount).toBe(3);
     expect(r.totals.costTrackedUsd).toBeCloseTo(0.06, 8);
     expect(r.totals.costUntrackedUsd).toBeCloseTo(0.03, 8);
 
@@ -143,18 +135,6 @@ describe('成本归因报表：聚合', () => {
     expect(task1.unpricedCalls).toBe(1);
     // 按成本排序：task-2(0.04) 在 task-1(0.02) 之前
     expect(r.byTask[0].taskId).toBe('task-2');
-
-    const a = r.byAgent.find((x) => x.agentId === 'agent-a')!;
-    expect(a.name).toBe('主控工程师');
-    expect(a.calls).toBe(2);
-    expect(a.costUsd).toBeCloseTo(0.02, 8);
-    expect(a.taskCount).toBe(1);
-    const b = r.byAgent.find((x) => x.agentId === 'agent-b')!;
-    expect(b.calls).toBe(1);
-    expect(b.costUsd).toBeCloseTo(0.03, 8);
-    const unassigned = r.byAgent.find((x) => x.agentId === null)!;
-    expect(unassigned.name).toBe('未归属 Agent');
-    expect(unassigned.calls).toBe(1);
 
     const model = r.byModel.find((m) => m.model === 'deepseek-chat')!;
     expect(model.calls).toBe(3);
@@ -216,7 +196,7 @@ describe('成本归因报表：预算与告警', () => {
     expect(md).toContain('成本报表任务');
   });
 
-  test('脱敏副本隐藏任务标题、任务 ID 与 Agent 名称，同时保留数字与告警结构', () => {
+  test('脱敏副本隐藏任务标题与任务 ID，同时保留数字与告警结构', () => {
     const tasks = [
       taskRow({ id: 'task-secret-a', title: '机密收购计划 Alpha', budgetMaxCostUsd: 0.05 }),
       taskRow({ id: 'task-secret-b', title: '=SUM(A1:A2) 报表' }),
@@ -231,8 +211,6 @@ describe('成本归因报表：预算与告警', () => {
     expect(markdown).toContain('任务 #1');
     expect(markdown).not.toContain('机密收购计划');
     expect(markdown).not.toContain('task-secret');
-    expect(markdown).not.toContain('主控工程师');
-    expect(markdown).not.toContain('agent-a');
     expect(redacted.totals.costUsd).toBeCloseTo(original.totals.costUsd, 8);
     expect(redacted.byTask.map((t) => t.calls)).toEqual(original.byTask.map((t) => t.calls));
     const alert = redacted.alerts.find((a) => a.kind === 'budget_exceeded')!;

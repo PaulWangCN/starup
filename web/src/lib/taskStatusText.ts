@@ -40,7 +40,7 @@ export function nextActionText(
   if (paused && phase !== 'cancelled' && phase !== 'delivered') return paused;
   switch (phase) {
     case 'clarifying':
-      return '先和主控把需求聊清楚，准备好后点击「开始开发」。';
+      return '先和主控把需求聊清楚，主控会自动创建任务并生成计划；计划仍需你确认后才会改代码。';
     case 'plan_review':
       if (ctx?.planAwaiting) return '主控已给出执行计划：确认、修改或让它重写；确认后才会开始改代码。';
       if (ctx?.running) return '主控正在梳理需求并编写执行计划，写好后会请你确认。';

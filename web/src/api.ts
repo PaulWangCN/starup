@@ -1,8 +1,6 @@
 // StarUp 2.1 Web 控制台 — 统一 API 层（全部接口前缀 /api，错误统一抛出 ApiError）
 import type {
-  Agent,
   AgentQuestion,
-  AgentRoleTemplate,
   ApprovalDecision,
   ApprovalGrant,
   ApprovalRequest,
@@ -275,19 +273,6 @@ export interface WorkspaceUpdatePayload {
   color?: string;
 }
 
-export interface AgentPayload {
-  name: string;
-  description?: string;
-  icon?: string;
-  color?: string;
-  systemPrompt?: string;
-  modelConfigId?: string | null;
-  modelId?: string | null;
-  enabled?: boolean;
-  skillIds?: string[];
-  mcpServerIds?: string[];
-}
-
 export type WorkflowAction = 'start' | 'pause' | 'resume' | 'retry' | 'cancel';
 
 export interface SkillPayload {
@@ -531,16 +516,6 @@ export const api = {
     request<CleanupResult>('POST', `/sessions/${enc(sessionId)}/worktree/cleanup`, body),
   cleanupWorktree: (id: string, body: { force?: boolean; deleteBranch?: boolean }) =>
     request<CleanupResult>('POST', `/worktrees/${enc(id)}/cleanup`, body),
-
-  // ---------- Agent ----------
-  /** 默认只返回长期 Agent（总控 + 用户自建）；includeDynamic 时一并返回总控在任务/对话里按需生成的专家。 */
-  listAgents: (includeDynamic = false) =>
-    request<{ agents: Agent[] }>('GET', includeDynamic ? '/agents?includeDynamic=1' : '/agents'),
-  listAgentTemplates: () => request<{ templates: AgentRoleTemplate[] }>('GET', '/agent-templates'),
-  createAgent: (body: AgentPayload) => request<{ agent: Agent }>('POST', '/agents', body),
-  updateAgent: (id: string, body: AgentPayload) => request<{ agent: Agent }>('PUT', `/agents/${enc(id)}`, body),
-  deleteAgent: (id: string) => request<{ ok: boolean }>('DELETE', `/agents/${enc(id)}`),
-  resetAgent: (id: string) => request<{ agent: Agent }>('POST', `/agents/${enc(id)}/reset`),
 
   // ---------- Skills ----------
   listSkills: () => request<{ skills: Skill[] }>('GET', '/skills'),

@@ -1690,21 +1690,6 @@
   margin-left: 4px;
 }
 
-/* agent mini tile (shared with agents page) */
-.agent-mini-tile {
-  flex-shrink: 0;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 15px;
-  line-height: 1;
-  background: color-mix(in srgb, var(--agent-color, var(--accent)) 16%, transparent);
-  border: 1px solid color-mix(in srgb, var(--agent-color, var(--accent)) 34%, transparent);
-}
-
 /* ── Responsive ──────────────────────────────────────────────── */
 
 @media (max-width: 1180px) {
@@ -2651,45 +2636,6 @@
   flex: 1;
 }
 .ctx-brain-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-
-/* ---------- 对话页「开始开发」提示条 ---------- */
-.chat-promote-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 16px;
-  flex-wrap: wrap;
-  padding: 8px 14px;
-  margin: 10px 14px 0;
-  border-radius: 11px;
-  border: 1px solid var(--border);
-  background: var(--bg-panel);
-  flex-shrink: 0;
-}
-.chat-promote-text {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--text-2);
-  min-width: 0;
-  flex: 1 1 300px;
-}
-.chat-promote-text svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--accent);
-}
-.chat-promote-text strong {
-  color: var(--text);
-  font-weight: 650;
-  margin-right: 4px;
-}
-.chat-promote-bar .btn,
-.chat-promote-bar button {
-  flex-shrink: 0;
-}
 
 /* ---------- 工作区环境预检弹窗 ---------- */
 .preflight-dialog { display: flex; flex-direction: column; gap: 13px; min-width: 0; }

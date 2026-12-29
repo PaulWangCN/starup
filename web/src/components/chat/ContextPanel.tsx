@@ -148,22 +148,6 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
           )}
         </section>
 
-        <section className="ctx-section">
-          <div className="ctx-label">Agent</div>
-          <div className="ctx-row">
-            <span
-              className="agent-mini-tile"
-              style={{ ['--agent-color' as string]: session.agentColor }}
-              aria-hidden="true"
-            >
-              {session.agentIcon || '🤖'}
-            </span>
-            <div className="ctx-row-main">
-              <div className="ctx-row-title">{session.agentName || '未知 Agent'}</div>
-            </div>
-          </div>
-        </section>
-
         <section className="ctx-section ctx-section-brain">
           <div className="ctx-label"><Brain size={12} aria-hidden="true" /> 会话记忆与压缩</div>
           {!context ? (

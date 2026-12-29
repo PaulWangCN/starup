@@ -1,21 +1,21 @@
-import { v4 as uuid } from 'uuid';
 import { WebStore } from './store';
-import { BadRequestError, ConflictError, Agent, AgentRoleTemplate, NotFoundError } from './types';
+import { Agent, AgentRoleTemplate, NotFoundError } from './types';
 import { listSkills } from './skills';
-import { attachAgentToDefaultBoard } from './boards';
-import { BUILTIN_ROLE_TEMPLATES, builtinAgentId, templateById } from './roles';
+import {
+  BUILTIN_ROLE_TEMPLATES,
+  COORDINATOR_AGENT_ID,
+  COORDINATOR_ROLE_KEY,
+  coordinatorTemplate,
+} from './roles';
 
-function stringList(v: unknown, field: string): string[] {
-  if (!Array.isArray(v)) throw new BadRequestError(`${field} 必须是字符串数组`);
-  const out: string[] = [];
-  for (const item of v) {
-    if (typeof item !== 'string') throw new BadRequestError(`${field} 必须是字符串数组`);
-    const s = item.trim();
-    if (s && !out.includes(s)) out.push(s);
-  }
-  return out;
-}
-
+/**
+ * Agent 只读视图（约定式，删除 Agent 管理后）：
+ * - 系统唯一常驻成员是内置只读的总控助手 builtin-assistant：名称/描述/图标/提示词永远来自 roles.ts，
+ *   忽略库中的旧编辑与模型绑定；技能与 MCP 直接取全局启用项。
+ * - 其余 Agent 只由总控按任务/会话动态生成（origin='dynamic'），默认不出现在列表里，
+ *   需要时传 `{ includeDynamic: true }`。
+ * - 历史遗留的用户自建 Agent 行保留在库中不物理删除，但不再对外暴露；旧 agentId 在运行时与展示统一回退总控。
+ */
 function agentView(store: WebStore, a: Agent): Agent {
   const sessionCount = store.countSessionsByAgent(a.id);
   const boardRef = store
@@ -29,183 +29,107 @@ function agentView(store: WebStore, a: Agent): Agent {
   return { ...a, sessionCount, referenced: sessionCount > 0 || boardRef || a.builtin };
 }
 
-/**
- * 列出 Agent。约定式设计里，主控在任务/对话中动态生成的专家（origin='dynamic'）默认不出现，
- * 避免把它们和用户自己创建的长期 Agent 混在一起；需要查看时传 `{ includeDynamic: true }`。
- */
-export function listAgents(store: WebStore, opts: { includeDynamic?: boolean } = {}): Agent[] {
-  return store
-    .listAgentRows()
-    .filter((a) => opts.includeDynamic || a.origin !== 'dynamic')
-    .map((a) => agentView(store, a));
-}
-
-export function getAgent(store: WebStore, id: string): Agent {
-  const a = store.getAgentRow(id);
-  if (!a) throw new NotFoundError('Agent 不存在');
-  return agentView(store, a);
-}
-
-export function buildAgentRow(store: WebStore, body: any, existing?: Agent): Agent {
-  const name = typeof body?.name === 'string' ? body.name.trim() : existing?.name ?? '';
-  if (!name) throw new BadRequestError('请填写 Agent 名称');
-  if (name.length > 60) throw new BadRequestError('Agent 名称最多 60 字符');
-  const description = body?.description !== undefined ? String(body.description ?? '').trim() : existing?.description ?? '';
-  const icon = body?.icon !== undefined ? String(body.icon ?? '').trim() || '🤖' : existing?.icon ?? '🤖';
-  const color = body?.color !== undefined ? String(body.color ?? '').trim() || '#6366f1' : existing?.color || '#6366f1';
-  const systemPrompt = body?.systemPrompt !== undefined ? String(body.systemPrompt ?? '') : existing?.systemPrompt ?? '';
-  const enabled = typeof body?.enabled === 'boolean' ? body.enabled : existing?.enabled ?? true;
-
-  let modelConfigId: string | null = existing?.modelConfigId ?? null;
-  let modelId: string | null = existing?.modelId ?? null;
-  if (body?.modelConfigId !== undefined) {
-    modelConfigId = body.modelConfigId === null || body.modelConfigId === '' ? null : String(body.modelConfigId);
-    if (modelConfigId === null) {
-      modelId = null;
-    } else if (body?.modelId !== undefined) {
-      modelId = body.modelId === null || body.modelId === '' ? null : String(body.modelId).trim();
-    } else if (existing?.modelConfigId !== modelConfigId) {
-      modelId = null;
-    }
-  }
-  if (body?.modelId !== undefined && modelConfigId !== null) {
-    modelId = body.modelId === null || body.modelId === '' ? null : String(body.modelId).trim();
-  }
-  if (modelConfigId !== null) {
-    const provider = store.getProviderRecord(modelConfigId);
-    if (!provider) throw new BadRequestError('指定的模型配置不存在');
-    if (!modelId) throw new BadRequestError('指定模型配置时，必须同时填写模型 ID');
-  } else {
-    modelId = null;
-  }
-
-  // Agent.skillIds 只保存“私有 Skill”的勾选；公共 Skill 由生效逻辑动态下发，不落库到 Agent。
-  const allSkills = listSkills(store);
-  const currentSkills = new Set(allSkills.map((s) => s.id));
-  const publicSkillIds = new Set(allSkills.filter((s) => s.scope === 'public').map((s) => s.id));
-  const normalSkillIds = new Set(allSkills.filter((s) => s.scope !== 'public').map((s) => s.id));
-  let skillIds: string[];
-  if (body?.skillIds !== undefined) {
-    skillIds = stringList(body.skillIds, 'skillIds');
-    const unknown = skillIds.filter((id) => !currentSkills.has(id));
-    if (unknown.length > 0) throw new BadRequestError(`skill 不存在：${unknown.join('、')}`);
-    const publicPicked = skillIds.filter((id) => publicSkillIds.has(id));
-    if (publicPicked.length > 0) {
-      throw new BadRequestError(`公共 Skill 会自动下发到所有 Agent，无需勾选：${publicPicked.join('、')}`);
-    }
-  } else if (existing) {
-    // 清理历史遗留或已删除/已转为公共的引用
-    skillIds = existing.skillIds.filter((id) => normalSkillIds.has(id));
-  } else {
-    // 新建 agent 默认勾选全局已启用的私有 skills；公共 skills 会自动下发
-    skillIds = allSkills.filter((s) => s.enabled && s.scope !== 'public').map((s) => s.id);
-  }
-
-  const currentMcps = new Set(store.listMcpRows().map((m) => m.id));
-  let mcpServerIds: string[];
-  if (body?.mcpServerIds !== undefined) {
-    mcpServerIds = stringList(body.mcpServerIds, 'mcpServerIds');
-    const unknown = mcpServerIds.filter((id) => !currentMcps.has(id));
-    if (unknown.length > 0) throw new BadRequestError(`MCP 服务不存在：${unknown.join('、')}`);
-  } else {
-    mcpServerIds = existing?.mcpServerIds ?? [];
-  }
-
-  const now = Date.now();
+/** 总控的基础身份（只读模板，不触碰数据库/技能扫描）；模型留空，技能与 MCP 由调用方按全局启用项补齐或运行时直接取用。 */
+function coordinatorIdentity(): Agent {
+  const tpl = coordinatorTemplate();
   return {
-    id: existing?.id ?? uuid(),
-    name,
-    description,
-    icon,
-    color,
-    systemPrompt,
-    modelConfigId,
-    modelId,
-    enabled,
-    skillIds,
-    mcpServerIds,
-    builtin: existing?.builtin ?? false,
-    roleKey: existing?.roleKey ?? null,
-    origin: existing?.origin ?? 'user',
-    sourceTaskId: existing?.sourceTaskId ?? null,
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: now,
-  };
-}
-
-export function createAgent(store: WebStore, body: any): Agent {
-  const row = buildAgentRow(store, body);
-  store.insertAgent(row);
-  attachAgentToDefaultBoard(store, row.id);
-  return getAgent(store, row.id);
-}
-
-export function updateAgent(store: WebStore, id: string, body: any): Agent {
-  const existing = store.getAgentRow(id);
-  if (!existing) throw new NotFoundError('Agent 不存在');
-  if (existing.origin === 'dynamic') {
-    throw new ConflictError('动态生成的专家由总控按任务自动维护，不支持手动编辑；如不满意可在任务里要求重新规划，或新建一个长期使用的 Agent。');
-  }
-  // 只更新传入字段：buildAgentRow 已按 body 缺省回退到 existing
-  const row = buildAgentRow(store, body ?? {}, existing);
-  store.updateAgent(row);
-  return getAgent(store, id);
-}
-
-export function deleteAgent(store: WebStore, id: string): { ok: true } {
-  const existing = store.getAgentRow(id);
-  if (!existing) throw new NotFoundError('Agent 不存在');
-  if (existing.builtin && existing.id === 'builtin-assistant') {
-    throw new ConflictError('总控助手是系统内置的默认 Agent，不能删除；可以编辑，或使用「重置为默认」恢复约定式人设。');
-  }
-  const count = store.countSessionsByAgent(id);
-  if (count > 0) {
-    throw new ConflictError(`该 Agent 正被 ${count} 个会话引用，不能删除；可以改为停用，或先删除相关会话/任务。`);
-  }
-  const boards = store
-    .listBoardRows()
-    .filter((b) => b.agentIds.includes(id) || b.coordinatorAgentId === id || b.stages.some((s) => s.agentId === id));
-  const asCoordinator = boards.filter((b) => b.coordinatorAgentId === id);
-  if (asCoordinator.length > 0) {
-    throw new ConflictError(
-      `该 Agent 正担任研发流程的总控助手，不能删除；可以改为停用。`
-    );
-  }
-  // 自定义 Agent 自动进入看板池/阶段默认人选属于弱引用：删除时一并摘除，不要求用户先手动编辑看板。
-  for (const b of boards) {
-    store.updateBoard({
-      ...b,
-      agentIds: b.agentIds.filter((x) => x !== id),
-      stages: b.stages.map((s) => (s.agentId === id ? { ...s, agentId: null } : s)),
-      updatedAt: Date.now(),
-    });
-  }
-  store.deleteAgent(id);
-  return { ok: true };
-}
-
-export function listAgentTemplates(): AgentRoleTemplate[] {
-  return BUILTIN_ROLE_TEMPLATES.map((t) => ({ ...t, suggestedSkillIds: [...(t.suggestedSkillIds ?? [])] }));
-}
-
-/** 把内置角色恢复为默认人设；保留用户的模型、技能与 MCP 选择。 */
-export function resetBuiltinAgent(store: WebStore, id: string): Agent {
-  const existing = store.getAgentRow(id);
-  if (!existing) throw new NotFoundError('Agent 不存在');
-  if (!existing.builtin || !existing.roleKey) throw new BadRequestError('只有内置角色支持重置为默认');
-  const tpl = templateById(existing.roleKey);
-  if (!tpl) throw new NotFoundError('找不到该内置角色的默认模板');
-  store.updateAgent({
-    ...existing,
+    id: COORDINATOR_AGENT_ID,
     name: tpl.name,
     description: tpl.description,
     icon: tpl.icon,
     color: tpl.color,
     systemPrompt: tpl.systemPrompt,
+    modelConfigId: null,
+    modelId: null,
     enabled: true,
-    updatedAt: Date.now(),
-  });
-  return getAgent(store, id);
+    skillIds: [],
+    mcpServerIds: [],
+    builtin: true,
+    roleKey: COORDINATOR_ROLE_KEY,
+    origin: 'builtin',
+    sourceTaskId: null,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+}
+
+/**
+ * 总控助手的只读视图：人设永远以 roles.ts 为准，模型留空（走会话覆盖 > 全局默认），
+ * skillIds / mcpServerIds 返回当前全局启用项（供只读 API 展示）。
+ */
+export function coordinatorAgentView(store: WebStore): Agent {
+  const base = coordinatorIdentity();
+  const row = store.getAgentRow(COORDINATOR_AGENT_ID);
+  const skillIds = listSkills(store)
+    .filter((s) => s.enabled && s.effective)
+    .map((s) => s.id);
+  const mcpServerIds = store
+    .listMcpRows()
+    .filter((m) => m.enabled)
+    .map((m) => m.id);
+  return {
+    ...base,
+    skillIds,
+    mcpServerIds,
+    createdAt: row?.createdAt ?? 0,
+    updatedAt: row?.updatedAt ?? 0,
+    sessionCount: store.countSessionsByAgent(COORDINATOR_AGENT_ID),
+    referenced: true,
+  };
+}
+
+/** 只读列表：总控助手 +（可选）动态专家。历史遗留 Agent 行不再返回，也不会被物理删除。 */
+export function listAgents(store: WebStore, opts: { includeDynamic?: boolean } = {}): Agent[] {
+  const coordinator = coordinatorAgentView(store);
+  if (!opts.includeDynamic) return [coordinator];
+  const dynamic = store
+    .listAgentRows()
+    .filter((a) => a.origin === 'dynamic')
+    .map((a) => agentView(store, a));
+  return [coordinator, ...dynamic];
+}
+
+/** 只读获取：总控、动态专家可读；历史静态 Agent 的 id 回退总控；其余视为不存在。 */
+export function getAgent(store: WebStore, id: string): Agent {
+  const key = typeof id === 'string' ? id.trim() : '';
+  if (key === COORDINATOR_AGENT_ID) return coordinatorAgentView(store);
+  const row = key ? store.getAgentRow(key) : null;
+  if (!row) throw new NotFoundError('Agent 不存在');
+  if (row.origin === 'dynamic') return agentView(store, row);
+  return coordinatorAgentView(store);
+}
+
+/**
+ * 运行时解析执行 Agent：
+ * - 仍是有效的动态专家（origin='dynamic' 且启用）→ 保留该专家；
+ * - 其余任何 id（总控自身、旧内置角色、已下线的用户自建 Agent、空值）→ 统一回退总控助手。
+ * 返回的总控身份是只读模板：模型由会话覆盖 > 全局默认解析，技能/MCP 由工具集按全局启用项注入。
+ */
+export function resolveRuntimeAgent(store: WebStore, agentId: string | null | undefined): Agent {
+  const id = typeof agentId === 'string' ? agentId.trim() : '';
+  if (id && id !== COORDINATOR_AGENT_ID) {
+    const row = store.getAgentRow(id);
+    if (row && row.origin === 'dynamic' && row.enabled) return row;
+  }
+  return coordinatorIdentity();
+}
+
+/** 该 id 是否指向仍有效的动态专家（历史旧 agentId 判断展示时回退总控）。 */
+export function isRuntimeDynamicAgent(store: WebStore, agentId: string | null | undefined): boolean {
+  const id = typeof agentId === 'string' ? agentId.trim() : '';
+  if (!id) return false;
+  const row = store.getAgentRow(id);
+  return !!row && row.origin === 'dynamic' && row.enabled;
+}
+
+/** 展示用 Agent 解析：动态专家保留原身份，其余统一显示为总控助手。 */
+export function displayAgentFor(store: WebStore, agentId: string | null | undefined): Agent {
+  return resolveRuntimeAgent(store, agentId);
+}
+
+/** 只读模板（保留导出供只读工具/文档使用；不再提供可写的模板路由）。 */
+export function listAgentTemplates(): AgentRoleTemplate[] {
+  return BUILTIN_ROLE_TEMPLATES.map((t) => ({ ...t, suggestedSkillIds: [...(t.suggestedSkillIds ?? [])] }));
 }
 
 /** MCP 被删除时，把各 agent 的 mcpServerIds 中的引用摘掉，避免悬空 ID。 */

@@ -1,6 +1,7 @@
 /**
  * Web 控制台后端集成测试（不访问外网、不调用真实大模型）。
- * 覆盖：模型配置脱敏/激活、工作区与目录浏览、Skills 覆盖层/删除、Agent 分配、
+ * 覆盖：模型配置脱敏/激活、工作区与目录浏览、Skills 覆盖层/删除、
+ *       Agent 只读总控（写接口 404、固定 builtin-assistant、历史 agentId 回退）、
  *       Worktree 创建/提交/合并/清理、看板任务、MCP stdio 启停与工具发现/调用、SSE 握手。
  */
 import * as fs from 'fs';
@@ -14,6 +15,7 @@ import { WebRunner } from '../runner';
 import { createWebApp } from '../app';
 import { getAgent } from '../agents';
 import { assignedEffectiveSkills, listSkills } from '../skills';
+import type { SessionRow } from '../types';
 
 jest.setTimeout(90000);
 
@@ -30,7 +32,7 @@ let base = '';
 let providerId = '';
 let gitWorkspaceId = '';
 let nonGitWorkspaceId = '';
-let agentId = '';
+const agentId = 'builtin-assistant';
 let chatSessionId = '';
 let worktreeRoot = '';
 const revealedDirs: string[] = [];
@@ -84,6 +86,76 @@ function firstSseChunk(urlPath: string, timeoutMs = 4000): Promise<{ contentType
     }, timeoutMs);
     req.on('close', () => clearTimeout(timer));
   });
+}
+
+/** 直接落库一条历史会话/任务行（模拟 Agent 管理删除前创建的、agentId 指向旧长期 Agent 的记录）。 */
+function legacySessionRow(
+  id: string,
+  kind: 'chat' | 'task',
+  legacyAgentId: string,
+  extra: Partial<SessionRow> = {}
+): SessionRow {
+  const now = Date.now();
+  return {
+    id,
+    kind,
+    title: `历史${kind === 'task' ? '任务' : '会话'} ${id}`,
+    description: '',
+    workspaceId: '',
+    workspacePath: '',
+    agentId: legacyAgentId,
+    agentName: '旧版自建助手',
+    agentIcon: '◆',
+    agentColor: '#888888',
+    cwd: '',
+    isolation: false,
+    gitMode: 'direct',
+    branch: null,
+    baseBranch: null,
+    worktreeId: null,
+    modelConfigId: null,
+    modelId: null,
+    taskStatus: null,
+    taskOrder: null,
+    statusChangedAt: null,
+    boardId: null,
+    autoFlow: false,
+    parentTaskId: null,
+    planStepId: null,
+    parentSessionId: null,
+    budgetMaxCostUsd: 0,
+    budgetMaxTokens: 0,
+    budgetMaxWallMinutes: 0,
+    archivedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    lastMessageAt: now,
+    ...extra,
+  };
+}
+
+/** 历史遗留的长期 Agent 行（Agent 管理删除后不再可写，保留在库中不物理删除）。 */
+function legacyUserAgentRow(id: string, skillIds: string[] = []): any {
+  const now = Date.now();
+  return {
+    id,
+    name: '旧版自建助手',
+    description: 'Agent 管理删除前创建的长期 Agent（仅保留库中行，不再对外暴露）',
+    icon: '◆',
+    color: '#888888',
+    systemPrompt: '旧版长期 Agent 的提示词',
+    modelConfigId: null,
+    modelId: null,
+    enabled: true,
+    skillIds,
+    mcpServerIds: [],
+    builtin: false,
+    roleKey: null,
+    origin: 'user',
+    sourceTaskId: null,
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
 beforeAll(async () => {
@@ -295,7 +367,7 @@ test('系统设置、目录浏览、工作区校验', async () => {
   expect(nonAbs.status).toBe(400);
 });
 
-test('Skills 扫描/启停覆盖层与 Agent 分配', async () => {
+test('Skills 扫描/启停覆盖层与总控只读技能视图', async () => {
   const list = await api('GET', '/skills');
   expect(list.status).toBe(200);
   const skills = list.data.skills;
@@ -320,38 +392,38 @@ test('Skills 扫描/启停覆盖层与 Agent 分配', async () => {
   const missing = await api('PUT', '/skills/no-such/toggle', { enabled: false });
   expect(missing.status).toBe(404);
 
-  // 新建 Agent：省略 skillIds 时只默认选全局已启用的 skills
-  const a1 = await api('POST', '/agents', { name: '主助手', description: '负责联调' });
-  expect(a1.status).toBe(201);
-  agentId = a1.data.agent.id;
-  expect(a1.data.agent.skillIds).toEqual(['other-skill']);
-  expect(a1.data.agent.icon).toBeTruthy();
-  expect(a1.data.agent.enabled).toBe(true);
-  expect(a1.data.agent.modelConfigId).toBeNull();
+  // Agent 管理已删除：长期 Agent 的写接口全部下线（404），只读模板路由一并移除
+  expect((await api('POST', '/agents', { name: '主助手', description: '负责联调' })).status).toBe(404);
+  expect((await api('PUT', `/agents/${agentId}`, { skillIds: ['demo-skill'] })).status).toBe(404);
+  expect((await api('PATCH', `/agents/${agentId}`, { enabled: false })).status).toBe(404);
+  expect((await api('DELETE', `/agents/${agentId}`)).status).toBe(404);
+  expect((await api('POST', `/agents/${agentId}/reset`)).status).toBe(404);
+  expect((await api('GET', '/agent-templates')).status).toBe(404);
 
-  // 显式选择全局已停用的 skill 允许保留；但 effective 交集为空
-  const patch = await api('PATCH', `/agents/${agentId}`, { skillIds: ['demo-skill'] });
-  expect(patch.status).toBe(200);
-  expect(patch.data.agent.skillIds).toEqual(['demo-skill']);
-  const effective = assignedEffectiveSkills(store, repoDir, listSkills(store), patch.data.agent.skillIds);
-  expect(effective).toEqual([]);
+  // GET /api/agents 只读：只有内置总控助手；技能直接取全局启用项（demo-skill 当前已停用，不在其中）
+  const agentsRes = await api('GET', '/agents');
+  expect(agentsRes.status).toBe(200);
+  expect(agentsRes.data.agents.map((a: any) => a.id)).toEqual([agentId]);
+  const coordinator = agentsRes.data.agents[0];
+  expect(coordinator).toMatchObject({
+    id: 'builtin-assistant',
+    name: '总控助手',
+    builtin: true,
+    origin: 'builtin',
+    enabled: true,
+    modelConfigId: null,
+    modelId: null,
+    skillIds: ['other-skill'],
+  });
+  expect(coordinator.icon).toBeTruthy();
 
+  // 全局重新启用后，总控可用技能跟随全局启用项
   const back = await api('PUT', '/skills/demo-skill/toggle', { enabled: true });
   expect(back.data.skill.enabled).toBe(true);
-  const effective2 = assignedEffectiveSkills(store, repoDir, listSkills(store), patch.data.agent.skillIds);
-  expect(effective2.map((s: any) => s.id)).toEqual(['demo-skill']);
-
-  const a2 = await api('POST', '/agents', { name: '二号助手', modelConfigId: providerId, modelId: 'deepseek-chat' });
-  expect(a2.status).toBe(201);
-  expect(a2.data.agent.skillIds.sort()).toEqual(['demo-skill', 'other-skill']);
-  expect(a2.data.agent.modelConfigId).toBe(providerId);
-  const del2 = await api('DELETE', `/agents/${a2.data.agent.id}`);
-  expect(del2.status).toBe(200);
-
-  const badModel = await api('POST', '/agents', { name: '坏模型', modelConfigId: providerId, modelId: '' });
-  expect(badModel.status).toBe(400);
-  const badSkill = await api('POST', '/agents', { name: '坏技能', skillIds: ['nope'] });
-  expect(badSkill.status).toBe(400);
+  const afterEnable = (await api('GET', '/agents')).data.agents[0];
+  expect([...afterEnable.skillIds].sort()).toEqual(['demo-skill', 'other-skill']);
+  const effective = assignedEffectiveSkills(store, repoDir, listSkills(store), afterEnable.skillIds);
+  expect(effective.map((s: any) => s.id).sort()).toEqual(['demo-skill', 'other-skill']);
 });
 
 test('Skills 删除：移除目录、清理启停覆盖层与 Agent 引用，且不越界', async () => {
@@ -367,20 +439,22 @@ test('Skills 删除：移除目录、清理启停覆盖层与 Agent 引用，且
   fs.mkdirSync(outsideDir, { recursive: true });
   fs.writeFileSync(path.join(outsideDir, 'keep.txt'), '不能删', 'utf8');
 
-  // 先停用并分配给当前 Agent，删除时应同时清理覆盖层与引用
+  // 先停用，并写入一条历史遗留的长期 Agent 行（仍带 skillIds 引用），删除时应同时清理覆盖层与引用
   const off = await api('PUT', '/skills/delete-me/toggle', { enabled: false });
   expect(off.status).toBe(200);
-  const assigned = await api('PATCH', `/agents/${agentId}`, { skillIds: ['delete-me', 'demo-skill'] });
-  expect(assigned.status).toBe(200);
-  expect(assigned.data.agent.skillIds).toEqual(['delete-me', 'demo-skill']);
   expect(store.getSkillSettings().get('delete-me')).toBe(false);
+  expect([...getAgent(store, agentId).skillIds].sort()).toEqual(['demo-skill', 'other-skill']);
+  expect(store.getAgentRow('agent-legacy-skills')).toBeNull();
+  store.insertAgent(legacyUserAgentRow('agent-legacy-skills', ['delete-me', 'demo-skill']));
 
   const del = await api('DELETE', '/skills/delete-me');
   expect(del.status).toBe(200);
   expect(del.data).toEqual({ ok: true, id: 'delete-me', name: '待删除技能' });
   expect(fs.existsSync(victimDir)).toBe(false);
   expect(store.getSkillSettings().has('delete-me')).toBe(false);
-  expect(getAgent(store, agentId).skillIds).toEqual(['demo-skill']);
+  expect(store.getAgentRow('agent-legacy-skills')!.skillIds).toEqual(['demo-skill']);
+  // 历史遗留 Agent 行不出现在只读目录里
+  expect((await api('GET', '/agents')).data.agents.map((a: any) => a.id)).toEqual(['builtin-assistant']);
   const list = await api('GET', '/skills');
   const ids = list.data.skills.map((s: any) => s.id);
   expect(ids).not.toContain('delete-me');
@@ -393,7 +467,7 @@ test('Skills 删除：移除目录、清理启停覆盖层与 Agent 引用，且
   expect(fs.existsSync(path.join(outsideDir, 'keep.txt'))).toBe(true);
 });
 
-test('Skills 创建、手动编辑与公共 / 私有分类下发', async () => {
+test('Skills 创建、手动编辑与公共 / 私有分类', async () => {
   // 参数校验：缺少 ID 或非法 ID 不落盘
   expect((await api('POST', '/skills', { name: '缺 ID', description: 'd', body: 'b' })).status).toBe(400);
   expect((await api('POST', '/skills', { id: '../escape', name: '坏', description: 'd', body: 'b' })).status).toBe(400);
@@ -452,48 +526,30 @@ test('Skills 创建、手动编辑与公共 / 私有分类下发', async () => {
   expect((await api('PUT', '/skills/created-skill', { name: '' })).status).toBe(400);
   expect(fs.readFileSync(csFile, 'utf8')).toContain('新建技能（修订）');
 
-  // 公共 Skill：无需写入 Agent.skillIds 即生效；显式勾选被拒绝
-  const agent = await api('POST', '/agents', { name: '公共技能测试助手' });
-  expect(agent.status).toBe(201);
-  const aid = agent.data.agent.id;
-  expect([...agent.data.agent.skillIds].sort()).toEqual(['demo-skill', 'other-skill']);
-  let effective = assignedEffectiveSkills(store, dataDir, listSkills(store), agent.data.agent.skillIds);
+  // Agent 管理已删除：不再有按 Agent 的技能勾选（写接口 404）；总控助手直接使用全局启用的全部 Skills
+  expect((await api('PATCH', `/agents/${agentId}`, { skillIds: ['demo-skill'] })).status).toBe(404);
+  const coordinatorSkills = (await api('GET', '/agents')).data.agents[0].skillIds;
+  expect([...coordinatorSkills].sort()).toEqual(['created-skill', 'demo-skill', 'other-skill']);
+  let effective = assignedEffectiveSkills(store, dataDir, listSkills(store), coordinatorSkills);
   expect(effective.map((s: any) => s.id).sort()).toEqual(['created-skill', 'demo-skill', 'other-skill']);
-  const rejectPub = await api('PATCH', `/agents/${aid}`, { skillIds: ['created-skill'] });
-  expect(rejectPub.status).toBe(400);
-  expect(String(rejectPub.data.error)).toContain('公共 Skill');
-  const assigned = await api('PATCH', `/agents/${aid}`, { skillIds: ['demo-skill'] });
-  expect(assigned.status).toBe(200);
-  expect(assigned.data.agent.skillIds).toEqual(['demo-skill']);
 
-  // 全局停用公共 Skill：所有 Agent 不可见，且仍不可显式勾选
+  // 全局停用公共 Skill：总控不再可见；重新启用后恢复
   const off = await api('PUT', '/skills/created-skill/toggle', { enabled: false });
   expect(off.data.skill.effective).toBe(false);
-  effective = assignedEffectiveSkills(store, dataDir, listSkills(store), getAgent(store, aid).skillIds);
-  expect(effective.map((s: any) => s.id)).toEqual(['demo-skill']);
-  const rejectOff = await api('PATCH', `/agents/${aid}`, { skillIds: ['created-skill'] });
-  expect(rejectOff.status).toBe(400);
+  expect((await api('GET', '/agents')).data.agents[0].skillIds).not.toContain('created-skill');
+  effective = assignedEffectiveSkills(store, dataDir, listSkills(store), (await api('GET', '/agents')).data.agents[0].skillIds);
+  expect(effective.map((s: any) => s.id).sort()).toEqual(['demo-skill', 'other-skill']);
   await api('PUT', '/skills/created-skill/toggle', { enabled: true });
 
-  // 公共 → 私有：不再自动下发，需要到 Agent 中勾选；重新勾选后恢复
+  // 公共 → 私有 → 公共：分类（scope）仍可保存，但总控始终取全局启用项，与分类无关
   const toNormal = await api('PUT', '/skills/created-skill', { scope: 'normal' });
   expect(toNormal.status).toBe(200);
   expect(toNormal.data.skill.scope).toBe('normal');
-  expect(getAgent(store, aid).skillIds).not.toContain('created-skill');
-  effective = assignedEffectiveSkills(store, dataDir, listSkills(store), getAgent(store, aid).skillIds);
-  expect(effective.map((s: any) => s.id)).not.toContain('created-skill');
-  const assignNormal = await api('PATCH', `/agents/${aid}`, { skillIds: ['created-skill'] });
-  expect(assignNormal.status).toBe(200);
-  expect(assignNormal.data.agent.skillIds).toEqual(['created-skill']);
-  effective = assignedEffectiveSkills(store, dataDir, listSkills(store), getAgent(store, aid).skillIds);
-  expect(effective.map((s: any) => s.id)).toEqual(['created-skill']);
-
-  // 私有 → 公共：摘掉各 Agent 的显式勾选，并改为统一自动下发
+  expect(getAgent(store, agentId).skillIds).toContain('created-skill');
   const toPublic = await api('PUT', '/skills/created-skill', { scope: 'public' });
   expect(toPublic.status).toBe(200);
-  expect(getAgent(store, aid).skillIds).toEqual([]);
-  effective = assignedEffectiveSkills(store, dataDir, listSkills(store), getAgent(store, aid).skillIds);
-  expect(effective.map((s: any) => s.id)).toEqual(['created-skill']);
+  expect(toPublic.data.skill.scope).toBe('public');
+  expect(getAgent(store, agentId).skillIds).toContain('created-skill');
 
   // 调用统计：Agent 成功通过 load_skill 读取一次正文累计一次；失败不计数
   const callLoadSkill = (skillId: string) =>
@@ -521,7 +577,6 @@ test('Skills 创建、手动编辑与公共 / 私有分类下发', async () => {
   expect((await readSkill()).content).toContain('缓存失效校验');
 
   // 清理，避免影响后续测试
-  expect((await api('DELETE', `/agents/${aid}`)).status).toBe(200);
   const del = await api('DELETE', '/skills/created-skill');
   expect(del.status).toBe(200);
   expect(fs.existsSync(path.dirname(csFile))).toBe(false);
@@ -669,8 +724,17 @@ test('看板任务：创建在讨论中、状态历史、排序与 worktree 清�
 
   const badTitle = await api('POST', '/tasks', { title: '', agentId, workspaceId: gitWorkspaceId });
   expect(badTitle.status).toBe(400);
-  const badAgent = await api('POST', '/tasks', { title: '缺失 agent', agentId: 'nope', workspaceId: gitWorkspaceId });
-  expect(badAgent.status).toBe(400);
+  // Agent 管理已删除：新任务固定由内置总控承担，请求里的旧/未知 agentId 不再报错也不再生效
+  const legacyAgentTask = await api('POST', '/tasks', {
+    title: '旧 agentId 回退总控',
+    agentId: 'legacy-user-agent',
+    workspaceId: gitWorkspaceId,
+    autoFlow: false,
+  });
+  expect(legacyAgentTask.status).toBe(201);
+  expect(legacyAgentTask.data.task.agentId).toBe('builtin-assistant');
+  expect(legacyAgentTask.data.task.agentName).toBe('总控助手');
+  expect((await api('DELETE', `/tasks/${legacyAgentTask.data.task.id}`)).status).toBe(200);
 
   const moved = await api('PATCH', `/tasks/${taskId}`, { status: 'todo' });
   expect(moved.status).toBe(200);
@@ -784,14 +848,12 @@ test('MCP：OpenCode 导入、stdio 启停、工具发现/调用、注入与解�
   const missingTool = await mcp.callTool(mcpId, 'no_such_tool', {});
   expect(missingTool.success).toBe(false);
 
+  // Agent 管理已删除：总控助手直接使用全局启用的 MCP（不再有按 Agent 的绑定写接口）
   const coordinator = (await api('GET', '/agents')).data.agents.find((a: any) => a.id === 'builtin-assistant');
   expect(coordinator).toBeTruthy();
-  const boundMcpIds = [...(coordinator.mcpServerIds || []), mcpId];
-  const agent3 = await api('POST', '/agents', { name: 'MCP 助手', mcpServerIds: boundMcpIds });
-  expect(agent3.status).toBe(201);
-  expect(agent3.data.agent.mcpServerIds).toEqual(boundMcpIds);
-  const agent3Id = agent3.data.agent.id;
-  expect((await api('PUT', '/agents/builtin-assistant', { mcpServerIds: boundMcpIds })).status).toBe(200);
+  expect(coordinator.mcpServerIds).toContain(mcpId);
+  expect((await api('PUT', '/agents/builtin-assistant', { mcpServerIds: [mcpId] })).status).toBe(404);
+  expect((await api('POST', '/agents', { name: 'MCP 助手', mcpServerIds: [mcpId] })).status).toBe(404);
 
   // 常规会话只读边界不注入 MCP；编排器真实任务工具集必须能看到绑定的 MCP。
   const consult = await api('POST', '/sessions', {
@@ -852,29 +914,32 @@ test('MCP：OpenCode 导入、stdio 启停、工具发现/调用、注入与解�
     expect(fs.existsSync(cwd)).toBe(false);
     expect((await api('DELETE', `/tasks/${executionTaskId}`)).status).toBe(200);
   }
+  // 服务被停用/删除后，总控的只读视图与运行时工具集都不再注入它
   const agentsAfter = await api('GET', '/agents');
-  const agentAfter = agentsAfter.data.agents.find((a: any) => a.id === agent3Id);
-  expect(agentAfter.mcpServerIds).toEqual([]);
-  const delAgent = await api('DELETE', `/agents/${agent3Id}`);
-  expect(delAgent.status).toBe(200);
+  const coordinatorAfter = agentsAfter.data.agents.find((a: any) => a.id === 'builtin-assistant');
+  expect(coordinatorAfter.mcpServerIds).not.toContain(mcpId);
 });
 
-test('引用保护与资源删除', async () => {
-  // 仍有会话引用 agent：不能硬删，只能停用
-  const blocked = await api('DELETE', `/agents/${agentId}`);
-  expect(blocked.status).toBe(409);
-  const disabled = await api('PATCH', `/agents/${agentId}`, { enabled: false });
-  expect(disabled.status).toBe(200);
-  expect(disabled.data.agent.enabled).toBe(false);
-  const disabledCreate = await api('POST', '/sessions', { workspaceId: gitWorkspaceId, agentId, title: '停用后再建' });
-  expect(disabledCreate.status).toBe(400);
+test('资源删除：会话与工作区清理，内置总控不可删除/停用', async () => {
+  // 总控是内置只读成员：删除/停用/重置一律 404（不再有“引用保护/停用”分支）
+  expect((await api('DELETE', `/agents/${agentId}`)).status).toBe(404);
+  expect((await api('PATCH', `/agents/${agentId}`, { enabled: false })).status).toBe(404);
+  expect((await api('POST', `/agents/${agentId}/reset`)).status).toBe(404);
+  // 请求里传旧 agentId 也不会失败：新会话固定由内置总控承担
+  const stillCreated = await api('POST', '/sessions', {
+    workspaceId: gitWorkspaceId,
+    agentId: 'legacy-user-agent',
+    title: '新会话固定总控',
+    isolation: false,
+  });
+  expect(stillCreated.status).toBe(201);
+  expect(stillCreated.data.session.agentId).toBe('builtin-assistant');
+  expect(stillCreated.data.session.agentName).toBe('总控助手');
+  expect((await api('DELETE', `/sessions/${stillCreated.data.session.id}`)).status).toBe(200);
 
   const delSession = await api('DELETE', `/sessions/${chatSessionId}`);
   expect(delSession.status).toBe(200);
   expect(delSession.data.ok).toBe(true);
-
-  const delAgent = await api('DELETE', `/agents/${agentId}`);
-  expect(delAgent.status).toBe(200);
 
   const delWs = await api('DELETE', `/workspaces/${gitWorkspaceId}`);
   expect(delWs.status).toBe(200);
@@ -905,9 +970,8 @@ test('默认工作区：设置切换、归档/恢复与删除迁移', async () =
   const wsB = await api('POST', '/workspaces', { path: plainB, name: 'B 工作区' });
   expect(wsB.status).toBe(201);
 
-  const createdAgent = await api('POST', '/agents', { name: '默认工作区测试助手' });
-  expect(createdAgent.status).toBe(201);
-  const testAgentId = createdAgent.data.agent.id as string;
+  // Agent 管理已删除：下面创建的会话与任务固定使用内置总控
+  const testAgentId = 'builtin-assistant';
 
   // 未指定工作区的新会话自动归入默认工作区
   const fallbackSession = await api('POST', '/sessions', {
@@ -1035,12 +1099,11 @@ test('默认工作区：设置切换、归档/恢复与删除迁移', async () =
   const missingArchive = await api('POST', '/workspaces/no-such-workspace/archive');
   expect(missingArchive.status).toBe(404);
 
-  // 清理本测试创建的会话与 Agent，避免影响后续
+  // 清理本测试创建的会话，避免影响后续
   for (const id of [fallbackSession.data.session.id, chatAId]) {
     expect((await api('DELETE', `/sessions/${id}`)).status).toBe(200);
   }
   expect((await api('DELETE', `/tasks/${taskAId}`)).status).toBe(200);
-  expect((await api('DELETE', `/agents/${testAgentId}`)).status).toBe(200);
 });
 
 test('模型供应商目录：内置预设、协议与分类可见', async () => {
@@ -1110,11 +1173,11 @@ test('长期记忆：CRUD、筛选、注入设置与统计', async () => {
 });
 
 test('会话上下文状态、手动压缩入口与用量汇总', async () => {
-  const testAgent = await api('POST', '/agents', { name: '上下文压缩测试助手' });
-  expect(testAgent.status).toBe(201);
-  const tempAgentId = testAgent.data.agent.id as string;
-  const created = await api('POST', '/sessions', { agentId: tempAgentId, title: '上下文压缩测试', isolation: false });
+  // Agent 管理已删除：新会话固定使用内置总控，无需再创建一个临时长期 Agent
+  const created = await api('POST', '/sessions', { title: '上下文压缩测试', isolation: false });
   expect(created.status).toBe(201);
+  expect(created.data.session.agentId).toBe('builtin-assistant');
+  expect(created.data.session.agentName).toBe('总控助手');
   const sid = created.data.session.id as string;
 
   const ctx = await api('GET', `/sessions/${sid}/context`);
@@ -1147,7 +1210,6 @@ test('会话上下文状态、手动压缩入口与用量汇总', async () => {
   expect(missing.status).toBe(404);
 
   expect((await api('DELETE', `/sessions/${sid}`)).status).toBe(200);
-  expect((await api('DELETE', `/agents/${tempAgentId}`)).status).toBe(200);
 });
 
 test('2.4 工作区环境预检与夜航队列 API', async () => {
@@ -1293,7 +1355,9 @@ test('2.4 验收单汇总与可分享只读链接', async () => {
   const acceptWorkspaceId = acceptWs.data.workspace.id as string;
   const agents = await api('GET', '/agents');
   const agentsList = agents.data.agents || [];
-  const pickedAgent = agentsList.find((a: any) => a.id === 'builtin-assistant') || agentsList[0];
+  // 只读目录仅有内置总控，任务固定由它承担
+  expect(agentsList.map((a: any) => a.id)).toEqual(['builtin-assistant']);
+  const pickedAgent = agentsList[0];
   const agentId = pickedAgent.id as string;
   const created = await api('POST', '/tasks', {
     title: '验收单分享测试 <script>alert(1)</script>',
@@ -1332,4 +1396,117 @@ test('2.4 验收单汇总与可分享只读链接', async () => {
   expect((await api('GET', '/tasks/no-such-task/acceptance-report')).status).toBe(404);
   expect((await api('DELETE', `/tasks/${taskId}`)).status).toBe(200);
   await api('DELETE', `/workspaces/${acceptWorkspaceId}`);
+});
+
+test('Agent 管理已删除：只读总控、写接口 404、固定 builtin-assistant 与历史 agentId 回退', async () => {
+  // 1) 只读目录：默认只有内置总控；人设来自 roles.ts，模型留空（走会话覆盖 > 全局默认）
+  const list = await api('GET', '/agents');
+  expect(list.status).toBe(200);
+  expect(list.data.agents.map((a: any) => a.id)).toEqual(['builtin-assistant']);
+  const coordinator = list.data.agents[0];
+  expect(coordinator).toMatchObject({ builtin: true, origin: 'builtin', enabled: true, name: '总控助手' });
+  expect(coordinator.modelConfigId).toBeNull();
+  expect(coordinator.modelId).toBeNull();
+
+  // 2) 长期 Agent 写接口全部下线（404），只读模板路由一并移除
+  expect((await api('POST', '/agents', { name: '新长期助手' })).status).toBe(404);
+  expect((await api('PUT', '/agents/builtin-assistant', { name: '改名' })).status).toBe(404);
+  expect((await api('PATCH', '/agents/builtin-assistant', { systemPrompt: '改写提示词' })).status).toBe(404);
+  expect((await api('DELETE', '/agents/builtin-assistant')).status).toBe(404);
+  expect((await api('POST', '/agents/builtin-assistant/reset')).status).toBe(404);
+  expect((await api('GET', '/agent-templates')).status).toBe(404);
+
+  // 3) 历史遗留的长期 Agent 行仍在库中，但列表不暴露；旧 agentId 的新会话/新任务固定回退到内置总控
+  if (!store.getAgentRow('agent-legacy-chat')) store.insertAgent(legacyUserAgentRow('agent-legacy-chat'));
+  expect((await api('GET', '/agents')).data.agents.map((a: any) => a.id)).toEqual(['builtin-assistant']);
+  const legacyChat = await api('POST', '/sessions', {
+    agentId: 'agent-legacy-chat',
+    title: '旧 agentId 新会话',
+    isolation: false,
+  });
+  expect(legacyChat.status).toBe(201);
+  expect(legacyChat.data.session.agentId).toBe('builtin-assistant');
+  expect(legacyChat.data.session.agentName).toBe('总控助手');
+  const legacyTask = await api('POST', '/tasks', {
+    title: '旧 agentId 新任务',
+    agentId: 'agent-legacy-chat',
+    description: '',
+    isolation: false,
+    autoFlow: false,
+  });
+  expect(legacyTask.status).toBe(201);
+  expect(legacyTask.data.task.agentId).toBe('builtin-assistant');
+  expect(legacyTask.data.task.agentName).toBe('总控助手');
+
+  // 4) 历史任务/会话（库中 agentId 仍指向旧长期 Agent）可正常打开，并统一回退显示为总控
+  const defaultWs = (await api('GET', '/workspaces')).data.workspaces.find((w: any) => w.isDefault);
+  const defaultWsDir = defaultWs.path as string;
+  const now = Date.now();
+  store.insertSession(
+    legacySessionRow('legacy-chat-row', 'chat', 'agent-legacy-chat', {
+      title: '历史会话',
+      workspaceId: defaultWs.id,
+      workspacePath: defaultWsDir,
+      cwd: defaultWsDir,
+    })
+  );
+  store.insertSession(
+    legacySessionRow('legacy-task-row', 'task', 'agent-legacy-chat', {
+      title: '历史任务',
+      workspaceId: defaultWs.id,
+      workspacePath: defaultWsDir,
+      cwd: defaultWsDir,
+      boardId: 'board-default',
+      taskStatus: 'todo',
+      taskOrder: 1,
+      statusChangedAt: now,
+    })
+  );
+  const openedChat = await api('GET', '/sessions/legacy-chat-row');
+  expect(openedChat.status).toBe(200);
+  expect(openedChat.data.session.agentId).toBe('builtin-assistant');
+  expect(openedChat.data.session.agentName).toBe('总控助手');
+  const openedTask = await api('GET', '/sessions/legacy-task-row');
+  expect(openedTask.status).toBe(200);
+  expect(openedTask.data.session.kind).toBe('task');
+  expect(openedTask.data.session.agentId).toBe('builtin-assistant');
+  expect(openedTask.data.session.agentName).toBe('总控助手');
+  const listed = await api('GET', '/sessions');
+  const listedLegacy = listed.data.sessions.find((s: any) => s.id === 'legacy-chat-row');
+  expect(listedLegacy.agentId).toBe('builtin-assistant');
+  expect(listedLegacy.agentName).toBe('总控助手');
+
+  // 5) GET /api/agents?includeDynamic=1 仍返回动态专家（默认只读列表不暴露）
+  store.insertAgent({
+    id: 'dyn-task-legacy00000001',
+    name: '数据库架构师',
+    description: '主控在任务中按需生成的动态专家',
+    icon: '✦',
+    color: '#2c5f63',
+    systemPrompt: '你是数据库架构师：负责本任务的数据模型设计，给出可验证的迁移步骤与回滚方案。',
+    modelConfigId: null,
+    modelId: null,
+    enabled: true,
+    skillIds: [],
+    mcpServerIds: [],
+    builtin: false,
+    roleKey: 'db-expert',
+    origin: 'dynamic',
+    sourceTaskId: 'legacy-task-row',
+    createdAt: now,
+    updatedAt: now,
+  });
+  expect((await api('GET', '/agents')).data.agents.map((a: any) => a.id)).toEqual(['builtin-assistant']);
+  const withDynamic = (await api('GET', '/agents?includeDynamic=1')).data.agents;
+  expect(withDynamic.filter((a: any) => a.origin === 'builtin').map((a: any) => a.id)).toEqual(['builtin-assistant']);
+  const dyn = withDynamic.find((a: any) => a.id === 'dyn-task-legacy00000001');
+  expect(dyn).toMatchObject({ origin: 'dynamic', name: '数据库架构师', sourceTaskId: 'legacy-task-row', enabled: true });
+
+  // 6) 清理：删除会话/任务时动态专家级联清理
+  expect((await api('DELETE', '/sessions/legacy-chat-row')).status).toBe(200);
+  expect((await api('DELETE', '/sessions/legacy-task-row')).status).toBe(200);
+  expect((await api('DELETE', `/sessions/${legacyChat.data.session.id}`)).status).toBe(200);
+  expect((await api('DELETE', `/tasks/${legacyTask.data.task.id}`)).status).toBe(200);
+  const afterCleanup = (await api('GET', '/agents?includeDynamic=1')).data.agents;
+  expect(afterCleanup.some((a: any) => a.id === 'dyn-task-legacy00000001')).toBe(false);
 });

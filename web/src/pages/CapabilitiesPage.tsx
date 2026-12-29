@@ -157,8 +157,8 @@ export function CapabilitiesPage() {
           </p>
         </div>
         <div className="cap-defaults-links">
-          <a className="cap-defaults-link" href="#/settings" title="在设置中管理模型与 Agent">
-            模型与 Agent
+          <a className="cap-defaults-link" href="#/settings" title="在设置中管理模型">
+            模型
             <ArrowUpRight size={13} aria-hidden="true" />
           </a>
         </div>

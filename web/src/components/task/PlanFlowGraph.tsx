@@ -458,7 +458,6 @@ export default function PlanFlowGraph({
     const isReplan = p.kind === 'replan' || p.reason === 'rework' || p.reason === 'auto_rework' || p.reason === 'regenerate' || p.reason === 'edit';
     const reasonLabel = p.reasonLabel || (p.kind === 'initial' || p.reason === 'first' || p.reason === 'retry' ? '首次规划' : '重新规划');
     const comment = (p.comment || '').trim();
-    const summary = (p.summary || '').trim();
     const active = p.active;
     const isEmptyActive = active && p.steps.length === 0;
     return (
@@ -539,7 +538,6 @@ export default function PlanFlowGraph({
                   </>
                 ) : null}
               </div>
-              {summary ? <p className="task-phase-summary">{summary}</p> : null}
               {index === 0 && comment ? (
                 <p className="task-phase-comment">
                   <span>说明</span>

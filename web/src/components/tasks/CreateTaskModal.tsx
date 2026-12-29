@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, GitBranch, Info, Plus, Sparkles } from 'lucide-react';
 import { api, errMsg } from '../../api';
-import type { Agent, Board, Session, Workspace } from '../../types';
+import type { Board, Session, Workspace } from '../../types';
 import { WorkspaceModal } from '../workspaces/WorkspaceModal';
 import { useToast } from '../ToastProvider';
 import { Button, Field, Input, Modal, Select, Textarea } from '../ui';
@@ -10,13 +10,13 @@ import { cx } from '../../lib/cx';
 export interface CreateTaskModalProps {
   open: boolean;
   workspaces: Workspace[];
-  agents: Agent[];
-  agentsLoading?: boolean;
   boards: Board[];
   onClose: () => void;
   onCreated: (task: Session, runId: string | null) => void;
-  onGoAgents: () => void;
 }
+
+/** 总控助手是唯一固定的内置 Agent，新任务固定使用它。 */
+const ASSISTANT_AGENT_ID = 'builtin-assistant';
 
 const LAST_WORKSPACE_KEY = 'starup.lastWorkspaceId';
 
@@ -27,15 +27,11 @@ const LAST_WORKSPACE_KEY = 'starup.lastWorkspaceId';
 export function CreateTaskModal({
   open,
   workspaces,
-  agents,
-  agentsLoading,
   boards,
   onClose,
   onCreated,
-  onGoAgents,
 }: CreateTaskModalProps) {
   const toast = useToast();
-  const enabledAgents = useMemo(() => agents.filter((a) => a.enabled), [agents]);
 
   const [extraWorkspaces, setExtraWorkspaces] = useState<Workspace[]>([]);
   const allWorkspaces = useMemo(() => {
@@ -52,7 +48,6 @@ export function CreateTaskModal({
   const [budgetTokens, setBudgetTokens] = useState('');
   const [budgetMinutes, setBudgetMinutes] = useState('');
   const [workspaceId, setWorkspaceId] = useState('');
-  const [agentId, setAgentId] = useState('');
   const [isolation, setIsolation] = useState(true);
   const [advanced, setAdvanced] = useState(false);
   const [errors, setErrors] = useState<{ description?: string; workspace?: string }>({});
@@ -64,10 +59,6 @@ export function CreateTaskModal({
   const canWorktree = !!selectedWs && selectedWs.git.canWorktree;
   // 看板不再交给用户选择或配置：任务统一归属默认开发流程。
   const selectedBoard = useMemo(() => boards.find((b) => b.isDefault) ?? boards[0] ?? null, [boards]);
-  const eligibleAgents = useMemo(
-    () => enabledAgents.filter((a) => !selectedBoard || selectedBoard.agentIds.includes(a.id)),
-    [enabledAgents, selectedBoard],
-  );
 
   useEffect(() => {
     if (!open) return;
@@ -85,11 +76,6 @@ export function CreateTaskModal({
     const ws = allWorkspaces.find((w) => w.id === last) ?? allWorkspaces[0] ?? null;
     setWorkspaceId(ws?.id ?? '');
     setIsolation(!!ws && ws.git.canWorktree);
-    const coord =
-      enabledAgents.find((a) => a.id === selectedBoard?.coordinatorAgentId) ??
-      enabledAgents.find((a) => !selectedBoard || selectedBoard.agentIds.includes(a.id)) ??
-      null;
-    setAgentId(coord?.id ?? '');
     setAdvanced(false);
     setErrors({});
     setSubmitError(null);
@@ -115,7 +101,7 @@ export function CreateTaskModal({
       const res = await api.createTask({
         title: title.trim() || undefined,
         description: desc || undefined,
-        agentId,
+        agentId: ASSISTANT_AGENT_ID,
         workspaceId,
         isolation: canWorktree ? isolation : false,
         boardId: selectedBoard?.id,
@@ -141,9 +127,8 @@ export function CreateTaskModal({
   };
 
   const noBoard = boards.length === 0;
-  const noAgents = enabledAgents.length === 0;
   const noWorkspace = allWorkspaces.length === 0;
-  const submitDisabled = noAgents || noWorkspace || noBoard || eligibleAgents.length === 0;
+  const submitDisabled = noWorkspace || noBoard;
 
   return (
     <>
@@ -231,29 +216,10 @@ export function CreateTaskModal({
               </div>
             </div>
           )}
-          {noAgents && !agentsLoading && (
-            <div className="callout callout-warn">
-              <Info size={14} aria-hidden="true" />
-              <div>
-                还没有可用的 Agent，无法创建任务。请到「设置 → 模型与 Agent → Agent」查看或新建一个长期 Agent。
-                <div style={{ marginTop: 8 }}>
-                  <Button variant="secondary" size="sm" onClick={() => { onClose(); onGoAgents(); }}>
-                    前往 Agent 设置
-                  </Button>
-                </div>
-              </div>
-            </div>
-          )}
           {noBoard && (
             <div className="callout callout-warn">
               <Info size={14} aria-hidden="true" />
               <div>默认开发流程尚未初始化，请刷新页面或重启 StarUp 后重试。</div>
-            </div>
-          )}
-          {!noAgents && !noBoard && eligibleAgents.length === 0 && (
-            <div className="callout callout-warn">
-              <Info size={14} aria-hidden="true" />
-              <div>没有可用于该流程的主控 Agent，请前往「Agent」启用主控助手。</div>
             </div>
           )}
 

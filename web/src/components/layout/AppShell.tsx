@@ -33,7 +33,7 @@ const NAV_ITEMS: NavItem[] = [
   { name: 'inbox', label: '收件箱', hint: '所有需要你决定和验收的事', icon: <Inbox size={17} /> },
   { name: 'schedules', label: '自动化', hint: '定时任务与夜航：让总控助手按你的节奏自动巡检、汇报与开发', icon: <CalendarClock size={17} /> },
   { name: 'capabilities', label: '能力', hint: '按需接入扩展与治理工具：Skills、MCP、Hooks、代码图谱、记忆、用量、可靠性与评测', icon: <LayoutGrid size={17} /> },
-  { name: 'settings', label: '设置', hint: '模型、Agent、外观、自主权与工作区', icon: <Settings size={17} /> },
+  { name: 'settings', label: '设置', hint: '模型、外观、自主权与工作区', icon: <Settings size={17} /> },
 ];
 
 /** 归属「能力」一级入口的页面：技能、扩展连接、代码图谱与治理洞察。 */
@@ -49,8 +49,8 @@ const CAPABILITY_ROUTE_NAMES: RouteName[] = [
   'iteration',
 ];
 
-/** 仍由「设置」承载的管理页（模型与 Agent），以及由「任务」覆盖的看板路由。 */
-const SETTINGS_ROUTE_NAMES: RouteName[] = ['agents', 'models'];
+/** 仍由「设置」承载的管理页（模型），以及由「任务」覆盖的看板路由。 */
+const SETTINGS_ROUTE_NAMES: RouteName[] = ['models'];
 const TASK_ROUTE_NAMES: RouteName[] = ['board'];
 
 function isNavItemActive(item: NavItem, routeName: RouteName): boolean {

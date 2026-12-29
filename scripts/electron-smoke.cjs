@@ -52,7 +52,6 @@ const ROUTES = [
   { name: 'night', label: '夜航', hash: '#/night', title: '夜航 · StarUp', required: false },
   { name: 'schedules', label: '定时任务', hash: '#/schedules', title: '定时任务 · StarUp', required: false },
   { name: 'capabilities', label: '能力', hash: '#/capabilities', title: '能力 · StarUp', root: '.capabilities-page', required: false },
-  { name: 'agents', label: 'Agent', hash: '#/agents', title: 'Agent · StarUp', required: false },
   { name: 'models', label: '模型', hash: '#/models', title: '模型 · StarUp', required: true },
   { name: 'codegraph', label: '代码图谱', hash: '#/codegraph', title: '代码图谱 · StarUp', required: false },
   { name: 'skills', label: 'Skills', hash: '#/skills', title: 'Skills · StarUp', required: false },

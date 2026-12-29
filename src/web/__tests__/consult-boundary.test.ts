@@ -29,6 +29,17 @@ describe('普通咨询的只读边界与独立开发任务', () => {
   let denyWrite: (() => void) | null = null;
   let promotionRejected = false;
   let childWriteRejection: { resolve: (detail: string) => void } | null = null;
+  // 规划闸门：把规划首轮（返回 submit_plan 工具调用）的回复挂起到测试显式放行，确保断言执行时自动规划仍在进行（避免与本地 mock 的完成竞态）。
+  let holdPlanSubmit: Promise<void> | null = null;
+  let releasePlanSubmit: (() => void) | null = null;
+  // 对话轮内 start_task 回归：轮内放行、自动流程延后、并发/外部直调仍冲突。
+  let startTaskFlow = false;
+  let startTaskProbed = false;
+  let concurrentRejected = false;
+  let wrongRunRejected = false;
+  let concurrentPromoted = false;
+  // 对话轮内并发走 HTTP 路由 POST /sessions/:id/start-task 时应得 409（与直接调用抛 ConflictError 等价）。
+  let httpConcurrentStatus: number | null = null;
   function sse(chunks: any[]): string {
     return chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n';
   }
@@ -112,11 +123,66 @@ describe('普通咨询的只读边界与独立开发任务', () => {
           res.end(call('write', { file_path: 'escaped.txt', content: 'must not write' }));
           return;
         }
+        // 对话轮内主控直接调用 start_task：先在会话仍为 chat 且 run 进行中时探测外部并发直调（应 ConflictError），
+        // 再让主控发起转任务并简短收尾（本轮工具集仍是只读）。
+        if (startTaskFlow && names.includes('start_task')) {
+          const startTaskCall = () =>
+            call('start_task', {
+              title: '对话内建任务',
+              goal: '把当前对话转成任务并进入规划',
+              acceptance: ['规划进入任务流程'],
+            });
+          if (last?.role === 'tool') {
+            res.end(text('任务已建立，等待确认计划。'));
+            return;
+          }
+          if (startTaskProbed) {
+            res.end(startTaskCall());
+            return;
+          }
+          // 首次探测：本轮仍在运行时，外部直调 / 过期 fromRunId / HTTP 路由三种并发入口都应被拒绝（ConflictError / 409），
+          // 且不会转换会话；探测在响应发出前 await 完成，避免与随后的 start_task 放行产生时序竞争。
+          startTaskProbed = true;
+          void (async () => {
+            try {
+              await runner.startTaskFromChat(activeSessionId, { autoStart: false }).then(
+                () => { concurrentPromoted = true; },
+                (error) => { concurrentRejected = error instanceof ConflictError; }
+              );
+              await runner
+                .startTaskFromChat(activeSessionId, { autoStart: false }, { fromRunId: 'stale-run-id' })
+                .then(
+                  () => { concurrentPromoted = true; },
+                  (error) => { wrongRunRejected = error instanceof ConflictError; }
+                );
+              const viaHttp = await apiResponse('POST', `/sessions/${activeSessionId}/start-task`, {
+                title: '并发抢建任务',
+                goal: '咨询轮次内不应被外部提升为任务',
+                autoStart: false,
+              });
+              httpConcurrentStatus = viaHttp.status;
+              if (viaHttp.status === 201) concurrentPromoted = true;
+            } catch {
+              httpConcurrentStatus = -1;
+            }
+            if (!res.writableEnded) res.end(startTaskCall());
+          })();
+          return;
+        }
         // 独立开发任务用于验证真正进入任务模式，规划提交后的咨询分支不再拦截它。
         if (names.includes('submit_plan')) {
-          res.end(last?.role === 'tool'
-            ? text('计划已提交。')
-            : call('submit_plan', { summary: '只读讨论后的简单任务', steps: [{ title: '核对讨论结论', instruction: '核对输入并给出结论' }] }));
+          if (last?.role === 'tool') {
+            res.end(text('计划已提交。'));
+          } else {
+            // 规划首轮回复可用闸门挂起：保持任务处于「自动规划进行中」，直到测试放行后才会提交计划结束规划。
+            const reply = () => {
+              if (res.writableEnded) return;
+              res.end(call('submit_plan', { summary: '只读讨论后的简单任务', steps: [{ title: '核对讨论结论', instruction: '核对输入并给出结论' }] }));
+            };
+            const gate = holdPlanSubmit;
+            if (gate) void gate.then(reply);
+            else reply();
+          }
           return;
         }
         // 隐藏写工具必须在只读策略处被拒；将拒绝结果回给模型以验证它不执行。
@@ -173,10 +239,11 @@ describe('普通咨询的只读边界与独立开发任务', () => {
   });
 
   async function createConsult(): Promise<string> {
-    const agent = await api('POST', '/agents', { name: `咨询助手-${Date.now()}`, modelConfigId: providerId, modelId: 'mock-chat' });
-    expect(agent.agent?.id).toBeTruthy();
-    const created = await apiResponse('POST', '/sessions', { workspaceId, agentId: agent.agent.id, title: '咨询边界', isolation: false });
+    // Agent 管理已删除：长期 Agent 写接口返回 404；咨询会话固定使用内置总控（模型走全局默认 mock-chat）
+    expect((await apiResponse('POST', '/agents', { name: `咨询助手-${Date.now()}` })).status).toBe(404);
+    const created = await apiResponse('POST', '/sessions', { workspaceId, agentId: 'builtin-assistant', title: '咨询边界', isolation: false });
     expect({ status: created.status, body: created.data }).toMatchObject({ status: 201, body: { session: { id: expect.any(String) } } });
+    expect(created.data.session.agentId).toBe('builtin-assistant');
     return created.data.session.id;
   }
 
@@ -187,6 +254,15 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     activeSessionId = '';
     denyWrite = null;
     promotionRejected = false;
+    startTaskFlow = false;
+    startTaskProbed = false;
+    concurrentRejected = false;
+    wrongRunRejected = false;
+    concurrentPromoted = false;
+    httpConcurrentStatus = null;
+    releasePlanSubmit?.();
+    releasePlanSubmit = null;
+    holdPlanSubmit = null;
   });
 
   afterAll(async () => {
@@ -256,19 +332,32 @@ describe('普通咨询的只读边界与独立开发任务', () => {
 
   it('用户明确确认落地：先建立结构化任务并清掉只读标记，独立任务页可见任务', async () => {
     const sid = await createConsult();
-    const r = await apiResponse('POST', `/sessions/${sid}/start-task`, {
-      title: '有边界的独立任务', goal: '实现功能并通过验收', acceptance: ['修改落盘', '验证通过'], autoStart: true,
-    });
-    expect(r.status).toBe(201);
-    expect(r.data.task.kind).toBe('task');
-    const taskId = r.data.task.id;
-    const taskList = await api('GET', '/tasks');
-    expect(JSON.stringify(taskList)).toContain(taskId);
-    // 规划未结束时消息入口已被占用（返回 409）；不要通过 restart 或 session 发送绕开。
-    const busyMessage = await apiResponse('POST', `/sessions/${taskId}/messages`, { content: '请规划步骤' });
-    expect(busyMessage.status).toBe(409);
-    // 咨询刚转任务、仍在自动规划时，重试上一条消息也不能抢过任务的控制边界。
-    expect((await apiResponse('POST', `/sessions/${taskId}/retry`)).status).toBe(409);
+    // 挂住规划首轮回复，保证“规划未结束”的断言稳定落在自动规划进行期间，而不是依赖本地 mock 的响应快慢。
+    let releasePlan: () => void = () => undefined;
+    holdPlanSubmit = new Promise<void>((resolve) => { releasePlan = resolve; });
+    releasePlanSubmit = releasePlan;
+    let taskId = '';
+    try {
+      const r = await apiResponse('POST', `/sessions/${sid}/start-task`, {
+        title: '有边界的独立任务', goal: '实现功能并通过验收', acceptance: ['修改落盘', '验证通过'], autoStart: true,
+      });
+      expect(r.status).toBe(201);
+      expect(r.data.task.kind).toBe('task');
+      taskId = r.data.task.id;
+      const taskList = await api('GET', '/tasks');
+      expect(JSON.stringify(taskList)).toContain(taskId);
+      // 等自动规划真正接管任务后再断言入口占用，避免「转任务 → 自动启动」异步间隙造成竞态。
+      await waitFor(async () => orchestrator.getWorkflow(taskId).running);
+      // 规划未结束时消息入口已被占用（返回 409）；不要通过 restart 或 session 发送绕开。
+      const busyMessage = await apiResponse('POST', `/sessions/${taskId}/messages`, { content: '请规划步骤' });
+      expect(busyMessage.status).toBe(409);
+      // 咨询刚转任务、仍在自动规划时，重试上一条消息也不能抢过任务的控制边界。
+      expect((await apiResponse('POST', `/sessions/${taskId}/retry`)).status).toBe(409);
+    } finally {
+      releasePlan();
+      holdPlanSubmit = null;
+      releasePlanSubmit = null;
+    }
     const taskPayload = await waitFor(async () => {
       const p = received.find((payload) => tools(payload).includes('submit_plan'));
       if (p) return p;
@@ -279,8 +368,70 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     expect(tools(taskPayload)).toContain('write');
     expect(tools(taskPayload)).toContain('bash');
     expect(tools(taskPayload)).not.toContain('start_task');
+    // 放行后规划应正常收尾（提交计划并停在待确认），再结束本用例，避免把运行中的编排器留给后续用例。
+    await waitFor(async () => !orchestrator.getWorkflow(taskId).running);
     await runner.stopSession(taskId);
     await waitIdle(taskId);
+  });
+
+  it('对话轮内主控调用 start_task：同轮放行转任务，自动流程等本轮收尾后触发，外部并发仍 ConflictError', async () => {
+    const sid = await createConsult();
+    activeSessionId = sid;
+    startTaskFlow = true;
+    const original = runner.onAutoFlowTask;
+    let triggered = 0;
+    let sawRunningAtTrigger: boolean | null = null;
+    runner.onAutoFlowTask = (taskId) => {
+      if (taskId === sid) {
+        triggered += 1;
+        sawRunningAtTrigger = runner.isSessionRunning(sid);
+      }
+      original?.(taskId);
+    };
+    try {
+      await send(sid, '需求已确认，请开始开发');
+      expect(store.getSessionRow(sid)?.kind).toBe('task');
+      await waitFor(async () => concurrentRejected && wrongRunRejected && httpConcurrentStatus !== null);
+      expect(startTaskProbed).toBe(true);
+      // 外部并发经 HTTP 路由发起的转任务同样被 409 拒绝
+      expect(httpConcurrentStatus).toBe(409);
+      // 外部并发直调与携带过期 fromRunId 的调用都不会把会话转成任务
+      expect(concurrentPromoted).toBe(false);
+      // 自动流程只在旧对话 run 收尾（runs.delete + run_end）之后触发
+      await waitFor(async () => triggered > 0);
+      expect(triggered).toBe(1);
+      expect(sawRunningAtTrigger).toBe(false);
+      // start_task 成功后本轮不置 terminalToolSuccess：同一轮继续拿到工具结果并给用户简短回复，
+      // 且该轮工具集仍只有只读工具（没有 write / bash / submit_plan）。
+      const toolResultPayload = await waitFor(async () => {
+        const p = received.find((payload) =>
+          payload.messages?.some((m: any) => m.role === 'tool' && String(m.content).includes('任务 ID：'))
+        );
+        return p ?? null;
+      });
+      expect(tools(toolResultPayload)).not.toContain('write');
+      expect(tools(toolResultPayload)).not.toContain('bash');
+      expect(tools(toolResultPayload)).not.toContain('submit_plan');
+      expect(tools(toolResultPayload)).toContain('start_task');
+      expect(toolResultPayload.messages[0].content).toContain('本轮固定只读');
+      expect(received.some((payload) => {
+        const lastMsg = payload.messages?.at(-1);
+        return lastMsg?.role === 'tool' && String(lastMsg.content).includes('任务 ID：');
+      })).toBe(true);
+      // 随后由自动流程进入规划：出现 submit_plan，且任务侧工具集不再包含 start_task
+      const taskPayload = await waitFor(async () => {
+        const p = received.find((payload) => tools(payload).includes('submit_plan'));
+        return p ?? null;
+      }, 15_000);
+      expect(tools(taskPayload)).not.toContain('start_task');
+      expect(tools(taskPayload)).toContain('write');
+      expect(tools(taskPayload)).toContain('bash');
+      expect(taskPayload.messages[0].content).not.toContain('本轮固定只读');
+      await runner.stopSession(sid);
+      await waitIdle(sid);
+    } finally {
+      runner.onAutoFlowTask = original;
+    }
   });
 
   it('咨询运行中尝试转换或转发写请求不越界；结束后通过显式落地入口进入任务', async () => {
@@ -297,9 +448,25 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     expect(fs.existsSync(path.join(cwd, 'escaped.txt'))).toBe(false);
     expect(store.listApprovals({ status: 'pending' })).toHaveLength(0);
     expect(attemptWriteTurn.runId).toBeTruthy();
-    const sameSession = await runner.startTaskFromChat(sid, { autoStart: false });
-    expect(store.getSessionRow(sid)?.kind).toBe('task');
-    expect(sameSession.task.id).toBe(sid);
+    // autoStart=false：会话转成 task，但即便默认看板 autoFlow=true 也不得触发自动流程。
+    const originalAutoFlow = runner.onAutoFlowTask;
+    let autoFlowTriggered = 0;
+    runner.onAutoFlowTask = (taskId) => {
+      if (taskId === sid) autoFlowTriggered += 1;
+      originalAutoFlow?.(taskId);
+    };
+    try {
+      const sameSession = await runner.startTaskFromChat(sid, { autoStart: false });
+      expect(store.getSessionRow(sid)?.kind).toBe('task');
+      expect(sameSession.task.id).toBe(sid);
+      const board = store.getBoardRow(sameSession.boardId)!;
+      expect(board.autoFlow).toBe(true);
+      // 自动流程通过 setImmediate 触发；这里排空事件循环（不使用固定 sleep）后断言未触发。
+      for (let i = 0; i < 8; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(autoFlowTriggered).toBe(0);
+    } finally {
+      runner.onAutoFlowTask = originalAutoFlow;
+    }
   });
 
   it('咨询内委派只读子代理：写入请求被拒绝且不会绕过审计落盘', async () => {
