@@ -1,6 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import '../styles/task.css';
-import '../styles/task-flow.css';
 import {
   AlertTriangle,
   ArrowLeft,

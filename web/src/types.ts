@@ -528,6 +528,18 @@ export interface Session {
   lastMessageAt: number;
 }
 
+/** `/api/tasks?summary=1` 的看板卡片摘要：仅含渲染必需字段。 */
+export interface TaskSummary {
+  id: string;
+  title: string;
+  workspaceName: string;
+  agentName: string;
+  task: Pick<SessionTaskInfo, 'status' | 'name' | 'color' | 'phase' | 'waitingOnYou' | 'attention'> | null;
+  workflow: Pick<WorkflowSummary, 'status' | 'stepsTotal' | 'stepsCompleted' | 'pauseKind'> | null;
+  running: boolean;
+  updatedAt: number;
+}
+
 export interface Agent {
   id: string;
   name: string;

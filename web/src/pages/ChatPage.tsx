@@ -20,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
-import { TASK_STATUS_MAP, type Session, type Workspace } from '../types';
+import type { Session, Workspace } from '../types';
 import { ChatPanel } from '../components/chat/ChatPanel';
 import { CreateSessionModal } from '../components/chat/CreateSessionModal';
 import { WorkspaceModal } from '../components/workspaces/WorkspaceModal';
@@ -121,8 +121,11 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const refreshSessions = useCallback(async () => {
     const reqId = ++listReqRef.current;
     try {
-      // 一次取回含归档的全部会话（普通对话 + 看板任务），由前端区分「活跃 / 已归档」
-      const [sessRes, wsRes] = await Promise.all([api.listSessions({ includeArchived: true }), api.getWorkspaces()]);
+      // 侧栏只承载咨询对话；看板任务在「任务」页查看，避免几百个任务淹没对话列表与首屏渲染。
+      const [sessRes, wsRes] = await Promise.all([
+        api.listSessions({ kind: 'chat', includeArchived: true }),
+        api.getWorkspaces(),
+      ]);
       if (reqId !== listReqRef.current) return;
       setSessions(sessRes.sessions);
       // 当前会话也跟随列表刷新（如对话首轮后自动生成的标题），避免头部标题停留在旧值
@@ -187,6 +190,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const handleSessionUpdated = useCallback((s: Session) => {
     setCurrent(s);
     setSessions((prev) => {
+      if (s.kind === 'task') return prev;
       const exists = prev.some((x) => x.id === s.id);
       return exists ? prev.map((x) => (x.id === s.id ? s : x)) : [s, ...prev];
     });
@@ -199,7 +203,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
 
   const groups = useMemo<SessionGroup[]>(() => {
     const q = search.trim().toLowerCase();
-    const activeSessions = sessions.filter((s) => s.archivedAt === null);
+    const activeSessions = sessions.filter((s) => s.kind !== 'task' && s.archivedAt === null);
     const filtered = q ? activeSessions.filter((s) => s.title.toLowerCase().includes(q)) : activeSessions;
     const byWs = new Map<string, Session[]>();
     for (const s of filtered) {
@@ -246,7 +250,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const archivedSessions = useMemo(() => {
     const q = search.trim().toLowerCase();
     return sessions
-      .filter((s) => s.archivedAt !== null && (!q || s.title.toLowerCase().includes(q)))
+      .filter((s) => s.kind !== 'task' && s.archivedAt !== null && (!q || s.title.toLowerCase().includes(q)))
       .sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0));
   }, [sessions, search]);
 
@@ -572,8 +576,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               ) : (
                 <>
                   <MessageSquare size={20} aria-hidden="true" />
-                  <p>还没有工作区或会话</p>
-                  <span>先添加工作区，再点击上方「新建对话」；看板任务也会出现在这里。</span>
+                  <p>还没有对话</p>
+                  <span>先添加工作区，再点击上方「新建对话」；看板任务请到「任务」页查看。</span>
                 </>
               )}
             </div>
@@ -667,76 +671,38 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                       ) : (
                         g.sessions.map((s) => {
                           const active = sessionId === s.id;
-                          const isTask = s.kind === 'task';
-                          const taskStatus = isTask && s.task ? s.task.status : null;
-                          const taskMeta =
-                            taskStatus && s.task
-                              ? {
-                                  label: s.task.name || TASK_STATUS_MAP[taskStatus]?.label || taskStatus,
-                                  color: s.task.color || TASK_STATUS_MAP[taskStatus]?.color || 'var(--text-3)',
-                                }
-                              : null;
-                          const noun = isTask ? '任务' : '对话';
                           return (
                             <div key={s.id} className={cx('session-row', active && 'is-active')}>
                               <button
                                 type="button"
                                 className="session-main"
                                 aria-current={active ? 'page' : undefined}
-                                title={
-                                  isTask && taskMeta
-                                    ? `${s.title}（看板任务 · ${taskMeta.label}）`
-                                    : s.title
-                                }
+                                title={s.title}
                                 onClick={() => navigate(`/chat/${encodeURIComponent(s.id)}`)}
                               >
                                 <span className="session-title-line">
-                                  {isTask && (
-                                    <span className="session-kind" title="来自看板的任务会话">
-                                      <SquareKanban size={11} aria-hidden="true" />
-                                      任务
-                                    </span>
-                                  )}
-                                  <span className="session-title">
-                                    {s.title || (isTask ? '未命名任务' : '未命名对话')}
-                                  </span>
+                                  <span className="session-title">{s.title || '未命名对话'}</span>
                                 </span>
                                 <span className="session-meta">
                                   <span className="session-time">
                                     {relativeTime(s.lastMessageAt || s.updatedAt)}
                                   </span>
-                                  {s.running ? (
+                                  {s.running && (
                                     <span className="session-running">
                                       <span className="pulse-dot" aria-hidden="true" /> 执行中
                                     </span>
-                                  ) : (
-                                    taskStatus &&
-                                    taskMeta && (
-                                      <span
-                                        className="session-task-status"
-                                        style={{ color: taskMeta.color }}
-                                        title={`看板状态：${taskMeta.label}`}
-                                      >
-                                        <span
-                                          className="session-task-dot"
-                                          style={{ background: taskMeta.color }}
-                                          aria-hidden="true"
-                                        />
-                                        {taskMeta.label}
-                                      </span>
-                                    )
                                   )}
                                 </span>
                               </button>
                               <div className="session-row-actions">
                                 <IconButton
-                                  label={`重命名${noun}`}
+                                  label="重命名对话"
                                   size="sm"
                                   icon={<Pencil size={13} />}
                                   onClick={() => openRename(s)}
                                 />
                                 <IconButton
-                                  label={`删除${noun}`}
+                                  label="删除对话"
                                   size="sm"
                                   variant="danger-ghost"
                                   icon={<Trash2 size={13} />}
@@ -774,7 +740,6 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                 <div className="archived-items">
                   {archivedSessions.map((s) => {
                     const active = sessionId === s.id;
-                    const noun = s.kind === 'task' ? '任务' : '对话';
                     return (
                       <div key={s.id} className={cx('session-row', 'archived-row', active && 'is-active')}>
                         <button
@@ -785,9 +750,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                           onClick={() => navigate(`/chat/${encodeURIComponent(s.id)}`)}
                         >
                           <span className="session-title-line">
-                            <span className="session-title">
-                              {s.title || (s.kind === 'task' ? '未命名任务' : '未命名对话')}
-                            </span>
+                            <span className="session-title">{s.title || '未命名对话'}</span>
                           </span>
                           <span className="session-meta">
                             <span className="session-archived-tag">已归档</span>
@@ -796,14 +759,14 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                         </button>
                         <div className="session-row-actions">
                           <IconButton
-                            label={`恢复${noun}`}
+                            label="恢复对话"
                             title="恢复会话"
                             size="sm"
                             icon={<ArchiveRestore size={13} />}
                             onClick={() => void restoreArchived(s)}
                           />
                           <IconButton
-                            label={`删除${noun}`}
+                            label="删除对话"
                             title="删除"
                             size="sm"
                             variant="danger-ghost"

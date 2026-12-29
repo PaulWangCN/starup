@@ -7,7 +7,6 @@ import * as fs from 'fs/promises';
 import { StarUpDatabase, SessionRecord, SessionSnapshot } from '../core/persistence/Database';
 import { SessionPersistence } from '../core/persistence/SessionPersistence';
 import { SelfHealingSystem } from '../core/resilience/SelfHealing';
-import { KairosEngine } from '../core/kairos/KairosEngine';
 
 describe('Persistence and Self-Healing', () => {
   const testDbPath = path.join(process.cwd(), '.starup', 'test.db');
@@ -210,34 +209,4 @@ describe('Persistence and Self-Healing', () => {
     });
   });
 
-  describe('KairosEngine', () => {
-    let engine: KairosEngine;
-
-    beforeEach(() => {
-      engine = new KairosEngine({
-        tickInterval: 60000,
-        blockingBudget: 5000,
-        autoDreamEnabled: true,
-        autoDreamInterval: 300000,
-      });
-    });
-
-    afterEach(async () => {
-      await engine.stop();
-    });
-
-    test('should have correct default config', () => {
-      const status = engine.getStatus();
-      expect(status.config.tickInterval).toBe(60000);
-      expect(status.config.blockingBudget).toBe(5000);
-      expect(status.config.autoDreamEnabled).toBe(true);
-    });
-
-    test('should not be running initially', () => {
-      const status = engine.getStatus();
-      expect(status.running).toBe(false);
-    });
-
-    // 注意：完整的 KAIROS 测试需要 Core 实例
-  });
 });

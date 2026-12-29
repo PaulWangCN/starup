@@ -193,6 +193,18 @@ export interface SessionDetail {
   lastMessageAt: number;
 }
 
+/** 看板总览使用的轻量任务摘要：只含卡片渲染必需字段，不携带路径/模型/分支/完整工作流。 */
+export interface TaskSummary {
+  id: string;
+  title: string;
+  workspaceName: string;
+  agentName: string;
+  task: Pick<TaskStageInfo, 'status' | 'name' | 'color' | 'phase' | 'waitingOnYou' | 'attention'> | null;
+  workflow: Pick<WorkflowSummary, 'status' | 'stepsTotal' | 'stepsCompleted' | 'pauseKind'> | null;
+  running: boolean;
+  updatedAt: number;
+}
+
 /** 单次列表请求内共享的只读查询结果；请求结束即丢弃，不产生跨请求旧数据。 */
 interface SessionListBatch {
   workspaces: Map<string, ReturnType<WebStore['listWorkspaceRows']>[number]>;
@@ -1418,6 +1430,53 @@ export class WebRunner {
   async listTasks(): Promise<SessionDetail[]> {
     // 看板是任务的主视图：归档只影响对话侧栏，任务仍应留在看板上
     return this.listSessions('task', undefined, { includeArchived: true });
+  }
+
+  /**
+   * 看板总览专用：一次请求内批量推导阶段/状态摘要，不解析模型、分支与 worktree 详情。
+   * 输出体积与 400+ 任务时的序列化开销都远低于完整 SessionDetail 列表。
+   */
+  async listTaskSummaries(): Promise<TaskSummary[]> {
+    const rows = this.store.listSessionRows('task');
+    if (rows.length === 0) return [];
+    const batch = this.buildSessionListBatch();
+    return rows.map((row) => {
+      const ws = batch.workspaces.get(row.workspaceId) ?? null;
+      const phase = buildPhaseInfoFromBatch(batch.task, row);
+      const workflow = summarizeWorkflowFromBatch(batch.task, row, phase);
+      let task: TaskStageInfo | null = null;
+      if (row.taskStatus) {
+        const board = row.boardId ? batch.task.boards.get(row.boardId) ?? null : null;
+        task = buildTaskStageInfo(row, board, phase);
+      }
+      const displayAgent = displayAgentFor(this.store, row.agentId);
+      return {
+        id: row.id,
+        title: row.title,
+        workspaceName: ws?.name ?? row.workspacePath,
+        agentName: displayAgent.name,
+        task: task
+          ? {
+              status: task.status,
+              name: task.name,
+              color: task.color,
+              phase: task.phase,
+              waitingOnYou: task.waitingOnYou,
+              attention: task.attention,
+            }
+          : null,
+        workflow: workflow
+          ? {
+              status: workflow.status,
+              stepsTotal: workflow.stepsTotal,
+              stepsCompleted: workflow.stepsCompleted,
+              pauseKind: workflow.pauseKind,
+            }
+          : null,
+        running: this.runs.has(row.id),
+        updatedAt: row.updatedAt,
+      };
+    });
   }
 
   async archiveSession(id: string): Promise<SessionDetail> {
