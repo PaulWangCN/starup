@@ -761,10 +761,18 @@ export interface SettingsInfo {
     /** 2.1：动作级自主权限策略。 */
     autonomyPolicy?: AutonomyPolicy;
     policyCategories?: Array<{ key: PolicyCategory; label: string; description: string }>;
-    /** 2.5：辅助模型（上下文压缩、记忆提炼、提交信息草稿）；未设置回退全局默认。 */
+    /** 2.5：AI 辅助功能模型（会话标题生成、上下文压缩、记忆提炼、提交信息草稿）；未设置回退全局默认。 */
     utilityModelConfigId?: string;
     utilityModelId?: string;
     utilityModelResolved?: { configId: string; model: string; source: 'utility' | 'default' } | null;
+    /**
+     * 2.6：子代理模型（dispatch_worker 派发的工作子代理与 delegate_task 只读子代理使用）；
+     * 未绑定或绑定失效时 subagentModelResolved 为 null，子代理继承总控/任务会话的有效模型。
+     */
+    subagentModelConfigId?: string;
+    subagentModelId?: string;
+    /** 当前生效的子代理模型解析结果；未绑定或绑定失效时为 null。 */
+    subagentModelResolved?: { configId: string; model: string; source: 'subagent' } | null;
   }
 
 export interface OpencodeCandidate {
