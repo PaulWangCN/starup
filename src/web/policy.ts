@@ -117,6 +117,33 @@ function editDetailText(args: Record<string, any>): string {
   return typeof v === 'string' ? v : JSON.stringify(v) ?? String(v);
 }
 
+const REDIRECT_IGNORED_TARGET = /^(\/dev\/(null|stdout|stderr)|\$null|nul)$/i;
+
+/** 命令位置（行首或 ; & | 之后）是否出现指定动词之一。 */
+function hasCommandVerb(command: string, verbs: string): boolean {
+  return new RegExp(`(?:^|[;&|])\\s*(?:${verbs})\\b`, 'i').test(command || '');
+}
+
+/**
+ * 命令是否包含会写入文件的输出重定向（> / >>）。
+ * 忽略 fd 复制（2>&1、>&2）、黑洞目标（/dev/null、$null、NUL）以及比较/箭头运算符（>=、=>）。
+ */
+export function hasWriteRedirect(command: string): boolean {
+  const cleaned = (command || '').replace(/\d*>&\d+/g, ' ');
+  const re = /(^|[^<>=&\-])(>>?)\s*([^\s&|;<>]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(cleaned))) {
+    const rawTarget = m[3] || '';
+    const target = rawTarget.replace(/^['"]|['"]$/g, '');
+    if (!target) continue;
+    if (rawTarget.startsWith('=')) continue;
+    if (REDIRECT_IGNORED_TARGET.test(target)) continue;
+    if (/^&?\d+$/.test(target)) continue;
+    return true;
+  }
+  return false;
+}
+
 export function classifyCommand(command: string): {
   category: PolicyCategory;
   actionKey: string;
@@ -215,6 +242,7 @@ export function classifyCommand(command: string): {
   if (
     /(^|[\s"'=])(\.env(\.[a-z0-9_-]+)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|credentials(\.json)?|id_rsa|id_ed25519|secrets?\.(json|ya?ml|txt))([\s"']|$)/i.test(cmd) ||
     /\b(printenv|env)\b\s*($|\|)|\$env:[a-z_]*key|\bprocess\.env\b|\bget-childitem\s+env:|\baws\s+configure\s+get\b/.test(lower)
+    || /\bgit\s+credential\b|\bgh\s+auth\s+token\b/.test(lower)
   ) {
     return {
       category: 'secrets',
@@ -227,7 +255,7 @@ export function classifyCommand(command: string): {
   if (
     /\b(curl|wget|invoke-webrequest|invoke-restmethod|ssh|scp|sftp|ftp|nc|ncat|telnet)\b/.test(lower) ||
     /\bgit\s+(clone|fetch|pull|ls-remote)\b/.test(lower) ||
-    /\b(npm|pnpm|yarn|bun)\s+(install|add|update)\b|\bpip3?\s+install\b|\bcargo\s+add\b|\bgo\s+get\b/.test(lower)
+    /\b(npm|pnpm|yarn|bun)\s+(install|add|update|ci|i|uninstall|remove|link)\b|\bpip3?\s+install\b|\bcargo\s+add\b|\bgo\s+get\b/.test(lower)
   ) {
     return {
       category: 'network',
@@ -236,6 +264,61 @@ export function classifyCommand(command: string): {
       risk: 'medium',
       effectText: '命令会访问外部网络，可能下载并执行第三方代码或同步远端改动。',
     };
+  }
+  // ---- 删除类补充：非递归删除；git rm ----
+  if (/\bgit\s+rm\b/.test(lower)) {
+    return {
+      category: 'delete',
+      actionKey: 'delete:git-rm',
+      label: '删除 Git 跟踪的文件',
+      risk: 'high',
+      effectText: 'git rm 会删除工作区文件并暂存删除记录。',
+    };
+  }
+  if (hasCommandVerb(cmd, 'rm|del|erase|remove-item|rmdir|rd')) {
+    return {
+      category: 'delete',
+      actionKey: 'delete:file',
+      label: '删除文件或目录',
+      risk: 'high',
+      effectText: '会删除工作区内的文件或目录，可能不可恢复。',
+    };
+  }
+  // ---- 写入类：重定向/写入命令，会改动工作区文件或 Git 元数据 ----
+  if (hasWriteRedirect(cmd)) {
+    return {
+      category: 'write',
+      actionKey: 'write:shell-redirect',
+      label: '重定向写入文件',
+      risk: 'high',
+      effectText: '会用 > 或 >> 把输出写入文件，覆盖或追加现有内容。',
+    };
+  }
+  if (hasCommandVerb(cmd, 'tee')) {
+    return { category: 'write', actionKey: 'write:tee', label: '写入文件（tee）', risk: 'high', effectText: 'tee 会把内容写入文件。' };
+  }
+  if (/\b(sed|perl)\b[^\n\r]*\s-i(\s|\.|$)/.test(cmd)) {
+    return { category: 'write', actionKey: 'write:in-place-edit', label: '原地编辑文件', risk: 'high', effectText: 'sed/perl -i 会原地改写文件内容。' };
+  }
+  if (hasCommandVerb(cmd, 'set-content|out-file|add-content|new-item|copy-item|move-item|rename-item|clear-content|set-item|export-csv|copy|move|ren|rename|xcopy|robocopy')) {
+    return { category: 'write', actionKey: 'write:file-op', label: '创建或改写文件', risk: 'high', effectText: '该命令会创建、复制、移动或改写文件。' };
+  }
+  if (hasCommandVerb(cmd, 'touch|mkdir|cp|mv|ln|chmod|chown|dd|patch|truncate|rsync')) {
+    return { category: 'write', actionKey: 'write:file-op', label: '创建或改写文件', risk: 'high', effectText: '该命令会创建、复制、移动或改写文件，或改动文件属性。' };
+  }
+  if (/\b(prettier|eslint|stylelint|ruff|biome)\b[^\n\r]*\s--(write|fix)\b/.test(lower) || /\b(cargo\s+fmt|go\s+fmt|gofmt|rustfmt)\b/.test(lower)) {
+    return { category: 'write', actionKey: 'write:formatter', label: '格式化改写源码', risk: 'medium', effectText: '格式化/自动修复会改写工作区源码文件。' };
+  }
+  if (/\bgit\s+(?:-\S+\s+\S+\s+)?(add|commit|checkout|switch|stash|merge|rebase|cherry-pick|revert|restore|mv|apply|am|init|worktree|reset)\b/.test(lower)) {
+    return { category: 'write', actionKey: 'write:git-mutate', label: '修改 Git 工作区或提交历史', risk: 'medium', effectText: '该 Git 子命令会改动工作区文件、索引或提交历史。' };
+  }
+  if (/\b(node|deno|bun)\b[^\n\r]*\s(-e|--eval|-p|--print)\b/.test(lower) || /\bpython3?\b[^\n\r]*\s-c\b/.test(lower)) {
+    if (/(writefilesync|writefile|appendfile|createwritestream|unlink|rmsync|renamesync|mkdirsync|copyfile|open\s*\([^)]*['"][wax])/.test(lower)) {
+      return { category: 'write', actionKey: 'write:inline-script', label: '内联脚本写入文件', risk: 'high', effectText: '内联脚本包含写文件/删除文件调用。' };
+    }
+  }
+  if (/\b((powershell|pwsh)(\.exe)?\b[^\n\r]*\s-(c|command)\b|cmd(\.exe)?\s+\/c\b)/.test(lower)) {
+    return { category: 'write', actionKey: 'write:shell-wrapper', label: '内联 Shell 包装命令', risk: 'high', effectText: '包装执行的 Shell 命令无法保证只读，按会改动工作区处理。' };
   }
   return {
     category: 'exec',
@@ -250,7 +333,8 @@ export function assessToolCall(
   toolName: string,
   argsRaw: Record<string, any>,
   mode: WorkMode,
-  policy: AutonomyPolicy
+  policy: AutonomyPolicy,
+  opts: { consultExec?: boolean } = {}
 ): ToolAssessment {
   // 工具命名对齐（方案 A）：入口先归一到 canonical 名与 canonical 参数（旧名/旧参数键过渡期兼容），
   // 之后所有分支只认 canonical 名与归一后的参数，避免新旧名在权限分类/只读白名单/审批展示中漏判。
@@ -465,6 +549,38 @@ export function assessToolCall(
   if (name === 'bash') {
     const command = String(args.command ?? '');
     const cls = classifyCommand(command);
+    // 咨询轮受控命令（会话开关开启）：变更/凭据/网络类命令硬拒绝并引导建任务；观察类命令强制逐条审批。
+    if (opts.consultExec) {
+      const blocking =
+        cls.category === 'write' ||
+        cls.category === 'delete' ||
+        cls.category === 'publish' ||
+        cls.category === 'secrets' ||
+        cls.category === 'network';
+      if (blocking) {
+        return {
+          category: cls.category,
+          effect: 'deny',
+          actionKey: cls.actionKey,
+          title: `${cls.label}：${clip(command, 100)}`,
+          detail: `$ ${clip(command, 600)}`,
+          target: clip(command, 120),
+          effectText: cls.effectText,
+          risk: cls.risk,
+          hardDeny: `咨询轮不能执行会改动工作区或远端、删除或读取凭据的命令（${cls.label}）。如确需执行，请先调用 start_task 创建任务（或让用户点「开始开发」），由任务工作区执行。`,
+        };
+      }
+      return {
+        category: cls.category,
+        effect: policy.exec === 'deny' ? 'deny' : 'ask',
+        actionKey: cls.actionKey,
+        title: `${cls.label}：${clip(command, 100)}`,
+        detail: `$ ${clip(command, 600)}`,
+        target: clip(command, 120),
+        effectText: '在会话隔离工作区内执行只读/查询类命令；咨询轮每条命令需你逐条批准，结果会写入会话时间线与执行审计。',
+        risk: 'low',
+      };
+    }
     const effect = policy[cls.category];
     const a: ToolAssessment = {
       category: cls.category,

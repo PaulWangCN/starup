@@ -958,6 +958,15 @@ export function createWebApp(
     })
   );
 
+  app.post(
+    '/api/sessions/:id/consult-exec',
+    h(async (req: any, res: any) => {
+      const session = await runner.setSessionConsultExec(req.params.id, req.body || {});
+      broadcast('sessions', session.id);
+      res.json({ session });
+    })
+  );
+
   app.get(
     '/api/sessions/:id/messages',
     h(async (req: any, res: any) => {

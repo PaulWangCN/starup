@@ -347,6 +347,8 @@ export interface SessionRow {
   modelId: string | null;
   /** 会话级思考强度；'auto' 或缺省表示跟随模型默认。 */
   thinkingEffort?: ThinkingEffort;
+  /** 是否允许普通咨询轮执行受控只读命令（仅 kind === 'chat' 可设置；缺省/false 为固定只读）。 */
+  allowConsultExec?: boolean;
   taskStatus: TaskStatus | null;
   taskOrder: number | null;
   statusChangedAt: number | null;

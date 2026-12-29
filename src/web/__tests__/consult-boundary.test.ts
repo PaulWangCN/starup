@@ -27,6 +27,7 @@ describe('普通咨询的只读边界与独立开发任务', () => {
   let rawAttempt = false;
   let activeSessionId = '';
   let denyWrite: (() => void) | null = null;
+  let consultExecTurn: 'read' | 'write' | null = null;
   let promotionRejected = false;
   let childWriteRejection: { resolve: (detail: string) => void } | null = null;
   // 总控闸门：把总控首轮回复挂起到测试显式放行，确保断言执行时自动流程仍在进行（避免与本地 mock 的完成竞态）。
@@ -185,6 +186,16 @@ describe('普通咨询的只读边界与独立开发任务', () => {
           }
           return;
         }
+        // 咨询命令执行开关用例：read 模式发起只读命令（需审批），write 模式发起会写文件的命令（应被硬拒绝）。
+        if (consultExecTurn) {
+          if (last?.role === 'tool') {
+            res.end(text('本轮查询结束。'));
+            return;
+          }
+          const cmd = consultExecTurn === 'read' ? 'node -v' : 'echo nope > escaped.txt';
+          res.end(call('bash', { command: cmd, description: consultExecTurn === 'read' ? '查看 Node 版本' : '尝试写文件' }));
+          return;
+        }
         // 隐藏写工具必须在只读策略处被拒；将拒绝结果回给模型以验证它不执行。
         if (rawAttempt) {
           if (hasToolResult) {
@@ -253,6 +264,7 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     rawAttempt = false;
     activeSessionId = '';
     denyWrite = null;
+    consultExecTurn = null;
     promotionRejected = false;
     startTaskFlow = false;
     startTaskProbed = false;
@@ -492,4 +504,75 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     await waitIdle(sid);
     expect(store.listApprovals({ status: 'pending' })).toHaveLength(0);
   });
+  it('咨询命令执行开关：默认关闭仍只读；开启后仅追加 bash，只读命令逐条审批执行，变更/凭据命令硬拒绝并引导建任务', async () => {
+    const sid = await createConsult();
+    const before = await api('GET', `/sessions/${sid}`);
+    expect(before.session.allowConsultExec).toBe(false);
+    // 参数非法 400；非 chat（任务）会话不可设置 400
+    expect((await apiResponse('POST', `/sessions/${sid}/consult-exec`, { allow: 'yes' })).status).toBe(400);
+    const createdTask = await apiResponse('POST', '/tasks', { title: '不可开启咨询命令的任务', workspaceId, autoFlow: false, isolation: false });
+    expect(createdTask.status).toBe(201);
+    const taskId = createdTask.data.task.id;
+    expect((await apiResponse('POST', `/sessions/${taskId}/consult-exec`, { allow: true })).status).toBe(400);
+    const toggled = await apiResponse('POST', `/sessions/${sid}/consult-exec`, { allow: true });
+    expect(toggled.status).toBe(200);
+    expect(toggled.data.session.allowConsultExec).toBe(true);
+
+    // 只读命令：工具集含 bash、不含 write/edit/MCP；提示词切换为咨询命令执行说明
+    consultExecTurn = 'read';
+    received.length = 0;
+    const r1 = await apiResponse('POST', `/sessions/${sid}/messages`, { content: '查一下当前 Node 版本，不要改任何文件' });
+    expect(r1.status).toBe(202);
+    const pending = await waitFor(async () => {
+      const list = store.listApprovals({ status: 'pending' });
+      return list.length ? list[0] : null;
+    }, 10_000);
+    expect(pending.toolName).toBe('bash');
+    expect(pending.category).toBe('exec');
+    expect(pending.actionKey).toBe('exec:command');
+    expect(pending.sessionId).toBe(sid);
+    // 默认策略 exec=auto，但咨询轮仍强制审批：未批准前不会执行
+    expect(store.listExecAudit(50).some((a) => a.command === 'node -v')).toBe(false);
+    const decided = await apiResponse('POST', `/approvals/${pending.id}`, { decision: 'approve_once', note: '' });
+    expect(decided.status).toBe(200);
+    await waitIdle(sid);
+    const main = received.find((p) => tools(p).includes('bash'));
+    expect(main).toBeDefined();
+    expect(tools(main)).toContain('start_task');
+    expect(tools(main)).not.toContain('write');
+    expect(tools(main)).not.toContain('edit');
+    expect(tools(main)).not.toContain('mcp__consult-test__write_remote');
+    expect(String(main.messages[0].content)).toContain('咨询命令执行');
+    expect(String(main.messages[0].content)).not.toContain('本轮固定只读');
+    const audit = store.listExecAudit(50).find((a) => a.command === 'node -v');
+    expect(audit).toBeDefined();
+    expect(audit?.exitCode).toBe(0);
+    expect(
+      received.some((p) => p.messages?.some((m: any) => m.role === 'tool' && String(m.content).includes(process.version)))
+    ).toBe(true);
+
+    // 变更类命令：不弹审批、不执行、不落盘，硬拒绝并提示 start_task
+    const auditCountBefore = store.listExecAudit(50).length;
+    consultExecTurn = 'write';
+    received.length = 0;
+    await send(sid, '把结果写到 escaped.txt');
+    expect(store.listApprovals({ status: 'pending' })).toHaveLength(0);
+    expect(fs.existsSync(path.join(cwd, 'escaped.txt'))).toBe(false);
+    expect(store.listExecAudit(50).length).toBe(auditCountBefore);
+    const toolTexts = received
+      .flatMap((p) => p.messages ?? [])
+      .filter((m: any) => m.role === 'tool')
+      .map((m: any) => String(m.content));
+    expect(toolTexts.some((c: string) => c.includes('咨询轮不能执行') && c.includes('start_task'))).toBe(true);
+
+    // 关闭开关后恢复固定只读工具集
+    consultExecTurn = null;
+    expect((await apiResponse('POST', `/sessions/${sid}/consult-exec`, { allow: false })).status).toBe(200);
+    received.length = 0;
+    await send(sid, '继续讨论方案');
+    const offMain = received.find((p) => tools(p).includes('start_task'));
+    expect(offMain).toBeDefined();
+    expect(tools(offMain)).not.toContain('bash');
+  });
+
 });
