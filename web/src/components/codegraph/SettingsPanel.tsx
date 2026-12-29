@@ -1,15 +1,11 @@
-import { useMemo, useState } from 'react';
-import { Braces, Link2, Loader2, Map as MapIcon, ShieldCheck, SlidersHorizontal, Sparkles, Waypoints } from 'lucide-react';
+import { useState } from 'react';
+import { Braces, Link2, ShieldCheck, SlidersHorizontal, Sparkles, Waypoints } from 'lucide-react';
 import type { CodeGraphStatus } from '../../types';
 import { Switch } from '../ui';
 import { cx } from '../../lib/cx';
 
-const TOKEN_PRESETS = [400, 800, 1200, 2000];
-
 export interface CodeGraphConfigPatch {
   enabled?: boolean;
-  autoInject?: boolean;
-  maxMapTokens?: number;
 }
 
 export interface SettingsPanelProps {
@@ -18,16 +14,10 @@ export interface SettingsPanelProps {
   onUpdate: (patch: CodeGraphConfigPatch, successMessage: string) => Promise<boolean>;
 }
 
-/** Agent 接入设置：全局开关、按需读取说明、仓库地图 token 预算。 */
+/** Agent 接入设置：全局开关与按需检索说明。 */
 export function SettingsPanel({ status, onUpdate }: SettingsPanelProps) {
   const { settings } = status;
   const [pending, setPending] = useState<string | null>(null);
-
-  const budgetOptions = useMemo(() => {
-    const current = settings.maxMapTokens;
-    if (!Number.isFinite(current) || current <= 0) return TOKEN_PRESETS;
-    return TOKEN_PRESETS.includes(current) ? TOKEN_PRESETS : [...TOKEN_PRESETS, current].sort((a, b) => a - b);
-  }, [settings.maxMapTokens]);
 
   const apply = async (key: string, patch: CodeGraphConfigPatch, message: string) => {
     if (pending) return;
@@ -43,11 +33,6 @@ export function SettingsPanel({ status, onUpdate }: SettingsPanelProps) {
     void apply('enabled', { enabled: next }, next ? '代码图谱已启用：Agent 将按需使用代码检索工具' : '代码图谱已停用：不再提供代码索引与检索工具');
   };
 
-  const pickBudget = (tokens: number) => {
-    if (tokens === settings.maxMapTokens) return;
-    void apply(`tokens-${tokens}`, { maxMapTokens: tokens }, `仓库地图预算已设为 ${tokens} tokens`);
-  };
-
   const busy = pending !== null;
 
   return (
@@ -58,7 +43,7 @@ export function SettingsPanel({ status, onUpdate }: SettingsPanelProps) {
             <SlidersHorizontal size={15} />
             Agent 接入
           </h2>
-          <p>控制代码图谱是否对 Agent 开放，以及仓库地图的 token 预算。设置对所有工作区生效。</p>
+          <p>控制代码图谱是否对 Agent 开放；设置对所有工作区生效。</p>
         </div>
       </div>
 
@@ -84,42 +69,13 @@ export function SettingsPanel({ status, onUpdate }: SettingsPanelProps) {
           <div className="cg-set-text">
             <strong>
               按需检索
-              <span className="cg-set-state is-quiet">不再自动注入</span>
+              <span className="cg-set-state is-quiet">按符号取用</span>
             </strong>
             <span>
-              Agent 需要时自己调用 <code>code_search</code>、<code>code_references</code>、<code>code_context</code>，不再每轮预先读取仓库地图；旧版「提示词自动注入」开关已停用。
+              依赖图与符号索引用于页面可视化、修改影响面分析与按需检索；Agent 需要时自己调用 <code>code_search</code>、<code>code_references</code>、<code>code_impact</code>、<code>code_context</code> 定位代码。
             </span>
           </div>
           <Waypoints size={15} className="cg-set-glyph" aria-hidden="true" />
-        </div>
-
-        <div className={cx('cg-set-block', !settings.enabled && 'is-disabled')}>
-          <div className="cg-set-block-head">
-            <strong>仓库地图 token 预算</strong>
-            <span>
-              当前 <span className="mono">{settings.maxMapTokens}</span> tokens
-              {pending?.startsWith('tokens-') && <Loader2 size={11} className="spin cg-set-spin" aria-hidden="true" />}
-            </span>
-          </div>
-          <div className="cg-tokens" role="group" aria-label="仓库地图 token 预算">
-            {budgetOptions.map((tokens) => {
-              const active = tokens === settings.maxMapTokens;
-              return (
-                <button
-                  key={tokens}
-                  type="button"
-                  className={cx('cg-token-btn', active && 'is-active')}
-                  aria-pressed={active}
-                  disabled={!settings.enabled || busy}
-                  onClick={() => pickBudget(tokens)}
-                >
-                  {pending === `tokens-${tokens}` ? <Loader2 size={12} className="spin" aria-hidden="true" /> : null}
-                  {tokens}
-                </button>
-              );
-            })}
-          </div>
-          <span className="cg-set-foot">预算越大，仓库地图能覆盖越多关键符号；预算越小，越省 token。地图只用于本地预览，不再进入提示词。</span>
         </div>
       </div>
 
@@ -132,13 +88,13 @@ export function SettingsPanel({ status, onUpdate }: SettingsPanelProps) {
           <li>
             <Waypoints size={12} aria-hidden="true" />
             <span>
-              <strong>按需检索</strong>不再每轮预先读取仓库地图；需要了解哪段代码，就让工具去找哪段。
+              <strong>按需检索</strong>需要了解哪段代码，就让工具按符号去找哪段；依赖图与符号索引用于可视化、影响面分析与按需检索。
             </span>
           </li>
           <li>
             <Link2 size={12} aria-hidden="true" />
             <span>
-              用 <code>code_search</code>、<code>code_references</code>、<code>code_context</code> 按符号定位、追踪引用与取用上下文片段。
+              用 <code>code_search</code>、<code>code_references</code>、<code>code_impact</code>、<code>code_context</code> 按符号定位、追踪引用、评估修改影响面与取用上下文片段。
             </span>
           </li>
           <li>
@@ -152,16 +108,8 @@ export function SettingsPanel({ status, onUpdate }: SettingsPanelProps) {
           <span>
             <Braces size={11} aria-hidden="true" /> 索引、解析与检索全部在本机完成
           </span>
-          <span>
-            <MapIcon size={11} aria-hidden="true" /> 仓库地图 {fmtTokens(settings.maxMapTokens)} tokens 预算上限
-          </span>
         </div>
       </div>
     </section>
   );
-}
-
-function fmtTokens(n: number): string {
-  if (!Number.isFinite(n)) return '—';
-  return Math.max(0, Math.round(n)).toLocaleString('zh-CN');
 }

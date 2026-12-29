@@ -64,14 +64,14 @@ const GROUPS: CapGroup[] = [
     index: '02',
     eyebrow: 'CODE & MEMORY',
     title: '代码与记忆',
-    desc: '让总控先看仓库地图再动手，并把项目约定跨会话沉淀下来。',
+    desc: '让总控按符号索引按需检索代码、评估修改影响面，并把项目约定跨会话沉淀下来。',
     links: [
       {
         href: '#/codegraph',
         icon: <Network size={18} aria-hidden="true" />,
         title: '代码图谱',
         tag: '本地索引',
-        desc: '本地代码索引、依赖关系与符号检索，让 Agent 先看地图再读代码。',
+        desc: '本地代码索引、依赖图与符号检索，支持修改影响面分析与按需取用代码。',
       },
       {
         href: '#/memory',
