@@ -34,6 +34,8 @@ let mockServer: http.Server;
 let base = '';
 let mockBase = '';
 let providerA = '';
+/** 本文件各用例创建的任务，用于 afterEach 收口残留运行。 */
+const createdTaskIds: string[] = [];
 const requests: any[] = [];
 
 function sleep(ms: number): Promise<void> {
@@ -123,6 +125,7 @@ async function createAutoTask(title: string): Promise<string> {
     autoFlow: true,
   });
   expect(created.status).toBe(201);
+  createdTaskIds.push(created.data.task.id);
   return created.data.task.id;
 }
 
@@ -204,8 +207,21 @@ beforeAll(async () => {
   workspaceId = wsRes.data.workspace.id;
 });
 
-afterEach(() => {
+afterEach(async () => {
   onRequest = () => textResponse('结束。');
+  // 收口本用例创建但仍在运行的任务：避免残留总控 run 继续打 mock、污染后续用例计数与超时。
+  for (const id of createdTaskIds) {
+    try {
+      if (runner.isSessionRunning(id)) runner.stopSession(id);
+    } catch {
+      /* ignore */
+    }
+  }
+  for (const id of createdTaskIds) {
+    const started = Date.now();
+    while (runner.isSessionRunning(id) && Date.now() - started < 5000) await sleep(50);
+  }
+  createdTaskIds.length = 0;
 });
 
 afterAll(async () => {
@@ -284,7 +300,8 @@ test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报
   const taskId = await createAutoTask('总控直驱全链路');
   const wf = await waitWorkflow(
     taskId,
-    (w) => w.plan?.status === 'completed' && w.workers.length === 1 && w.workers[0].status === 'merged' && w.reports.length === 1
+    // 等 run 真正结束：complete_task 之后总控还会再发一轮总结，不能只看落库谓词。
+    (w) => !w.running && w.plan?.status === 'completed' && w.workers.length === 1 && w.workers[0].status === 'merged' && w.reports.length === 1
   );
 
   // 总控工具集：直驱工具齐全，不再暴露旧工作流工具
@@ -361,7 +378,7 @@ test('submit_report 参数含裸控制字符自动修复并保存汇报；comple
   };
 
   const taskId = await createAutoTask('汇报参数容错');
-  const wf = await waitWorkflow(taskId, (w) => w.plan?.status === 'completed' && w.reports.length === 1);
+  const wf = await waitWorkflow(taskId, (w) => !w.running && w.plan?.status === 'completed' && w.reports.length === 1);
   expect(wf.phase).toBe('awaiting_acceptance');
   expect(wf.reports[0].title).toContain('完成');
   expect(wf.reports[0].title).toContain('汇报');

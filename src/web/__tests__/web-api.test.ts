@@ -505,7 +505,8 @@ test('会话隔离：非 Git 只能直连；Worktree 创建、写文件、提交
 });
 
 test('看板任务：创建即执行中、状态历史、排序与 worktree 清理', async () => {
-  const empty = await api('POST', '/tasks', { title: '仅建卡任务', agentId, workspaceId: gitWorkspaceId, description: '   ' });
+  // 显式关闭自动流转：本用例只验证建卡与清理，避免后台总控 run 与 worktree 清理竞态。
+  const empty = await api('POST', '/tasks', { title: '仅建卡任务', agentId, workspaceId: gitWorkspaceId, description: '   ', autoFlow: false });
   expect(empty.status).toBe(201);
   expect(empty.data.runId).toBeNull();
   const task = empty.data.task;
@@ -516,7 +517,7 @@ test('看板任务：创建即执行中、状态历史、排序与 worktree 清�
   const taskId = task.id;
   const taskWorktreeId = task.worktree.id;
 
-  const extra = await api('POST', '/tasks', { title: '临时任务', agentId, workspaceId: gitWorkspaceId, description: '' });
+  const extra = await api('POST', '/tasks', { title: '临时任务', agentId, workspaceId: gitWorkspaceId, description: '', autoFlow: false });
   expect(extra.status).toBe(201);
   await api('DELETE', `/tasks/${extra.data.task.id}`);
 
@@ -671,7 +672,7 @@ test('MCP：OpenCode 导入、stdio 启停、工具发现/调用、注入与解�
   const consultTools = await (runner as any).buildToolset(consultRow, getAgent(store, 'builtin-assistant'), undefined, '', false);
   expect(consultTools.defs.map((d: any) => d.function.name)).not.toContain(`mcp__${srv.slug}__echo`);
   const createdTask = await api('POST', '/tasks', {
-    title: 'MCP 执行', workspaceId: gitWorkspaceId, description: '',
+    title: 'MCP 执行', workspaceId: gitWorkspaceId, description: '', autoFlow: false,
   });
   expect(createdTask.status).toBe(201);
   expect(createdTask.data.task.agentId).toBe('builtin-assistant');
@@ -1119,6 +1120,7 @@ test('2.4 验收单汇总与可分享只读链接', async () => {
   const agentId = pickedAgent.id as string;
   const created = await api('POST', '/tasks', {
     title: '验收单分享测试 <script>alert(1)</script>',
+    autoFlow: false,
     description: '',
     agentId,
     workspaceId: acceptWorkspaceId,
