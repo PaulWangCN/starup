@@ -41,15 +41,8 @@ const GROUPS: CapGroup[] = [
     index: '01',
     eyebrow: 'EXTEND',
     title: '扩展',
-    desc: '给总控接入外部工具、可复用技能与自动化钩子，按需生效。',
+    desc: '给总控接入外部工具与自动化钩子，按需生效。',
     links: [
-      {
-        href: '#/skills',
-        icon: <Sparkles size={18} aria-hidden="true" />,
-        title: 'Skills',
-        tag: '按需加载',
-        desc: '管理可复用的技能包：查看内容、启停与删除，模型按需加载。',
-      },
       {
         href: '#/mcp',
         icon: <Plug size={18} aria-hidden="true" />,
@@ -203,7 +196,7 @@ export function CapabilitiesPage() {
       </div>
 
       <p className="cap-footnote">
-        这些能力都是可选的，不配置也不影响对话与任务。原来的地址（如 <code>#/skills</code>、<code>#/mcp</code>
+        这些能力都是可选的，不配置也不影响对话与任务。原来的地址（如 <code>#/mcp</code>
         ）保持可用，可直接收藏。
       </p>
     </div>
