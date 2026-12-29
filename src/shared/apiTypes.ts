@@ -552,6 +552,27 @@ export interface TaskArtifact {
 /** 用户可见阶段：执行中 → 待你验收 → 已交付；已取消单独一支。clarifying 仅用于非任务会话的对话展示。 */
 export type TaskPhase = 'clarifying' | 'developing' | 'awaiting_acceptance' | 'delivered' | 'cancelled';
 
+/**
+ * 任务进度统一契约（前后端一致）：看板卡片 / 任务页的进度条与动画条只读这一份推导结果。
+ * 由后端 computeTaskProgress 计算；前端只负责渲染，不在前端重复推导。
+ */
+export interface TaskProgress {
+  /** 0-100 确定进度；null=无法量化。 */
+  percent: number | null;
+  /** 是否渲染进度条；已取消为 false。 */
+  visible: boolean;
+  /** 运行中但暂无可量化工作单元 → 前端动画条，不显示百分比。 */
+  indeterminate: boolean;
+  /** 已完成工作单元数。 */
+  completed: number;
+  /** 工作单元总数；0=暂无。 */
+  total: number;
+  /** 进度来源：旧计划步骤 / 子代理 workers / 阶段 / 无。 */
+  source: 'steps' | 'workers' | 'phase' | 'none';
+  /** 如「子代理 2/4 已完成」「步骤 3/5 已完成」；无工作单元时为 null。 */
+  label: string | null;
+}
+
 export type TaskEventType =
   | 'task_created'
   | 'user_message'

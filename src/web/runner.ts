@@ -41,6 +41,7 @@ import {
   TaskEventType,
   TaskHistoryEntry,
   TaskPlan,
+  TaskProgress,
   TaskRun,
   TaskStageInfo,
   TaskStatus,
@@ -81,6 +82,7 @@ import {
   buildPhaseInfo,
   buildPhaseInfoFromBatch,
   buildTaskStageInfo,
+  computeProgressFromBatch,
   loadTaskBatchContext,
   summarizeWorkflow as summarizeWorkflowFromPhase,
   summarizeWorkflowFromBatch,
@@ -200,7 +202,9 @@ export interface TaskSummary {
   workspaceName: string;
   agentName: string;
   task: Pick<TaskStageInfo, 'status' | 'name' | 'color' | 'phase' | 'waitingOnYou' | 'attention'> | null;
-  workflow: Pick<WorkflowSummary, 'status' | 'stepsTotal' | 'stepsCompleted' | 'pauseKind'> | null;
+  workflow: Pick<WorkflowSummary, 'status' | 'stepsTotal' | 'stepsCompleted' | 'pauseKind' | 'progress'> | null;
+  /** 统一进度推导（卡片进度条 / 动画条）；即使任务尚无计划也有值。 */
+  progress: TaskProgress;
   running: boolean;
   /** 任务创建时刻；卡片「总时长」的起点。 */
   createdAt: number;
@@ -568,7 +572,8 @@ export function summarizeWorkflow(store: WebStore, taskId: string): WorkflowSumm
   if (!plan) return null;
   const steps = store.listPlanSteps(taskId);
   const phase = buildPhaseInfo(store, row);
-  return summarizeWorkflowFromPhase({ plan, steps, phase });
+  const workers = store.listWorkers(taskId).map((w) => ({ status: w.status }));
+  return summarizeWorkflowFromPhase({ plan, steps, phase, workers });
 }
 
 // ------------------------------------------------------------------ Runner
@@ -1405,7 +1410,7 @@ export class WebRunner {
     if (batch) {
       phase = buildPhaseInfoFromBatch(batch.task, row);
       if (row.kind === 'task') {
-        workflow = summarizeWorkflowFromBatch(batch.task, row, phase);
+        workflow = summarizeWorkflowFromBatch(batch.task, row, phase, this.runs.has(row.id));
         if (row.taskStatus) {
           const board = row.boardId ? batch.task.boards.get(row.boardId) ?? null : null;
           task = buildTaskStageInfo(row, board, phase);
@@ -1506,7 +1511,9 @@ export class WebRunner {
     return rows.map((row) => {
       const ws = batch.workspaces.get(row.workspaceId) ?? null;
       const phase = buildPhaseInfoFromBatch(batch.task, row);
-      const workflow = summarizeWorkflowFromBatch(batch.task, row, phase);
+      const runsActive = this.runs.has(row.id);
+      const workflow = summarizeWorkflowFromBatch(batch.task, row, phase, runsActive);
+      const progress = computeProgressFromBatch(batch.task, row, phase, runsActive);
       let task: TaskStageInfo | null = null;
       if (row.taskStatus) {
         const board = row.boardId ? batch.task.boards.get(row.boardId) ?? null : null;
@@ -1534,9 +1541,11 @@ export class WebRunner {
               stepsTotal: workflow.stepsTotal,
               stepsCompleted: workflow.stepsCompleted,
               pauseKind: workflow.pauseKind,
+              progress: workflow.progress,
             }
           : null,
-        running: this.runs.has(row.id),
+        progress,
+        running: runsActive,
         createdAt: row.createdAt,
         acceptedAt: workflow?.acceptedAt ?? null,
         statusChangedAt: row.statusChangedAt ?? null,
