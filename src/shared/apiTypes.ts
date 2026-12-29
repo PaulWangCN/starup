@@ -315,7 +315,8 @@ export interface UiMessage {
 
 export interface UiAttachment {
   id: string;
-  kind: 'image';
+  /** image=用户上传/粘贴的位图；text=粘贴长文本转成的文本文件（.txt）。 */
+  kind: 'image' | 'text';
   mime: string;
   name: string;
   size: number;
