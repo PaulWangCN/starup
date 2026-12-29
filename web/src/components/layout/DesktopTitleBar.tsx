@@ -17,7 +17,7 @@ interface DesktopTitleBarProps {
 /**
  * 桌面端自绘标题条（Windows / Linux）。
  * Windows 右侧留给系统标题栏按钮覆盖层；Linux 渲染自绘的最小化 / 最大化 / 关闭按钮。
- * 顶部只保留「应用」「编辑」两个菜单入口，点击弹出原生菜单。
+ * 顶部只保留「文件」「帮助」两个菜单入口，点击弹出原生菜单。
  */
 export function DesktopTitleBar({ version }: DesktopTitleBarProps) {
   const { theme } = useTheme();
@@ -30,7 +30,7 @@ export function DesktopTitleBar({ version }: DesktopTitleBarProps) {
 
   useEffect(() => onDesktopWindowState((state) => setMaximized(state.maximized)), []);
 
-  const openMenu = (event: MouseEvent<HTMLButtonElement>, name: 'application' | 'edit') => {
+  const openMenu = (event: MouseEvent<HTMLButtonElement>, name: 'file' | 'help') => {
     const rect = event.currentTarget.getBoundingClientRect();
     showDesktopAppMenu(name, rect.left, rect.bottom + 2);
   };
@@ -61,22 +61,22 @@ export function DesktopTitleBar({ version }: DesktopTitleBarProps) {
 
       <span className="desktop-titlebar-divider" aria-hidden="true" />
 
-      <nav className="desktop-titlebar-menus" aria-label="应用菜单">
+      <nav className="desktop-titlebar-menus" aria-label="主菜单">
         <button
           type="button"
           className="desktop-titlebar-menu-button"
-          onClick={(event) => openMenu(event, 'application')}
+          onClick={(event) => openMenu(event, 'file')}
           aria-haspopup="menu"
         >
-          应用
+          文件
         </button>
         <button
           type="button"
           className="desktop-titlebar-menu-button"
-          onClick={(event) => openMenu(event, 'edit')}
+          onClick={(event) => openMenu(event, 'help')}
           aria-haspopup="menu"
         >
-          编辑
+          帮助
         </button>
       </nav>
 

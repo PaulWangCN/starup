@@ -171,9 +171,9 @@ const bridge = {
     };
   },
 
-  /** 弹出顶部标题条的「应用 / 编辑」菜单（坐标相对内容区 CSS 像素）。 */
-  showAppMenu: (name: 'application' | 'edit', x: number, y: number): void => {
-    if (name !== 'application' && name !== 'edit') return;
+  /** 弹出顶部标题条的「文件 / 帮助」菜单（坐标相对内容区 CSS 像素）。 */
+  showAppMenu: (name: 'file' | 'help', x: number, y: number): void => {
+    if (name !== 'file' && name !== 'help') return;
     const safeX = typeof x === 'number' && Number.isFinite(x) ? Math.min(100000, Math.max(0, x)) : 0;
     const safeY = typeof y === 'number' && Number.isFinite(y) ? Math.min(100000, Math.max(0, y)) : 0;
     ipcRenderer.send('desktop:menu-popup', { name, x: safeX, y: safeY });
