@@ -1977,7 +1977,7 @@ export class WebRunner {
     this.invalidate('sessions', id);
     if (row.kind === 'task') this.invalidate('tasks', id);
     const message = hadWorktree
-      ? '会话已从 StarUp 删除。磁盘目录、worktree 与分支均未改动；可在「设置 → 受管 Worktree」中查看并清理。'
+      ? '会话已从 StarUp 删除。磁盘目录、worktree 与分支均未改动。'
       : '会话已从 StarUp 删除。磁盘文件未做任何改动。';
     return { ok: true, worktreeKept: hadWorktree, message };
   }
