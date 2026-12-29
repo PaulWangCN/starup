@@ -29,6 +29,12 @@ describe('普通咨询的只读边界与独立开发任务', () => {
   let denyWrite: (() => void) | null = null;
   let promotionRejected = false;
   let childWriteRejection: { resolve: (detail: string) => void } | null = null;
+  // 对话轮内 start_task 回归：轮内放行、自动流程延后、并发/外部直调仍冲突。
+  let startTaskFlow = false;
+  let startTaskProbed = false;
+  let concurrentRejected = false;
+  let wrongRunRejected = false;
+  let concurrentPromoted = false;
   function sse(chunks: any[]): string {
     return chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n';
   }
@@ -112,6 +118,33 @@ describe('普通咨询的只读边界与独立开发任务', () => {
           res.end(call('write', { file_path: 'escaped.txt', content: 'must not write' }));
           return;
         }
+        // 对话轮内主控直接调用 start_task：先在会话仍为 chat 且 run 进行中时探测外部并发直调（应 ConflictError），
+        // 再让主控发起转任务并简短收尾（本轮工具集仍是只读）。
+        if (startTaskFlow && names.includes('start_task')) {
+          if (!startTaskProbed) {
+            startTaskProbed = true;
+            void runner.startTaskFromChat(activeSessionId, { autoStart: false }).then(
+              () => { concurrentPromoted = true; },
+              (error) => { concurrentRejected = error instanceof ConflictError; }
+            );
+            void runner
+              .startTaskFromChat(activeSessionId, { autoStart: false }, { fromRunId: 'stale-run-id' })
+              .then(
+                () => { concurrentPromoted = true; },
+                (error) => { wrongRunRejected = error instanceof ConflictError; }
+              );
+          }
+          res.end(
+            last?.role === 'tool'
+              ? text('任务已建立，等待确认计划。')
+              : call('start_task', {
+                  title: '对话内建任务',
+                  goal: '把当前对话转成任务并进入规划',
+                  acceptance: ['规划进入任务流程'],
+                })
+          );
+          return;
+        }
         // 独立开发任务用于验证真正进入任务模式，规划提交后的咨询分支不再拦截它。
         if (names.includes('submit_plan')) {
           res.end(last?.role === 'tool'
@@ -187,6 +220,11 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     activeSessionId = '';
     denyWrite = null;
     promotionRejected = false;
+    startTaskFlow = false;
+    startTaskProbed = false;
+    concurrentRejected = false;
+    wrongRunRejected = false;
+    concurrentPromoted = false;
   });
 
   afterAll(async () => {
@@ -281,6 +319,47 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     expect(tools(taskPayload)).not.toContain('start_task');
     await runner.stopSession(taskId);
     await waitIdle(taskId);
+  });
+
+  it('对话轮内主控调用 start_task：同轮放行转任务，自动流程等本轮收尾后触发，外部并发仍 ConflictError', async () => {
+    const sid = await createConsult();
+    activeSessionId = sid;
+    startTaskFlow = true;
+    const original = runner.onAutoFlowTask;
+    let triggered = 0;
+    let sawRunningAtTrigger: boolean | null = null;
+    runner.onAutoFlowTask = (taskId) => {
+      if (taskId === sid) {
+        triggered += 1;
+        sawRunningAtTrigger = runner.isSessionRunning(sid);
+      }
+      original?.(taskId);
+    };
+    try {
+      await send(sid, '需求已确认，请开始开发');
+      expect(store.getSessionRow(sid)?.kind).toBe('task');
+      await waitFor(async () => concurrentRejected && wrongRunRejected);
+      expect(startTaskProbed).toBe(true);
+      // 外部并发直调与携带过期 fromRunId 的调用都不会把会话转成任务
+      expect(concurrentPromoted).toBe(false);
+      // 自动流程只在旧对话 run 收尾（runs.delete + run_end）之后触发
+      await waitFor(async () => triggered > 0);
+      expect(triggered).toBe(1);
+      expect(sawRunningAtTrigger).toBe(false);
+      // 随后由自动流程进入规划：出现 submit_plan，且任务侧工具集不再包含 start_task
+      const taskPayload = await waitFor(async () => {
+        const p = received.find((payload) => tools(payload).includes('submit_plan'));
+        return p ?? null;
+      }, 15_000);
+      expect(tools(taskPayload)).not.toContain('start_task');
+      expect(tools(taskPayload)).toContain('write');
+      expect(tools(taskPayload)).toContain('bash');
+      expect(taskPayload.messages[0].content).not.toContain('本轮固定只读');
+      await runner.stopSession(sid);
+      await waitIdle(sid);
+    } finally {
+      runner.onAutoFlowTask = original;
+    }
   });
 
   it('咨询运行中尝试转换或转发写请求不越界；结束后通过显式落地入口进入任务', async () => {
