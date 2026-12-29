@@ -1280,6 +1280,7 @@ export class WebStore {
     this.ensureColumn('sessions', 'parent_session_id', 'TEXT');
     this.ensureColumn('sessions', 'archived_at', 'INTEGER');
     this.ensureColumn('sessions', 'thinking_effort', "TEXT NOT NULL DEFAULT 'auto'");
+    this.ensureColumn('sessions', 'allow_consult_exec', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('messages', 'finish_reason', 'TEXT');
     // 任务级护栏：费用（美元）/ Token / 累计执行时长（分钟），0 表示不限制。
     this.ensureColumn('sessions', 'budget_max_cost_usd', 'REAL NOT NULL DEFAULT 0');
