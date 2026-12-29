@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import '../styles/settings.css';
 import '../styles/settings-assistant.css';
 import '../styles/capabilities.css';
@@ -7,16 +7,13 @@ import {
   ArrowUpCircle,
   Check,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
   Copy,
   Cpu,
   Database,
-  ExternalLink,
   FileText,
   FileJson,
   FolderOpen,
-  GitBranch,
   HardDrive,
   Info,
   Moon,
@@ -28,11 +25,10 @@ import {
   Zap,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
-import type { ApprovalGrant, HealthInfo, SettingsInfo, Workspace, WorktreeRecord } from '../types';
+import type { ApprovalGrant, HealthInfo, SettingsInfo, Workspace } from '../types';
 import { useToast } from '../components/ToastProvider';
 import { Badge, Button, EmptyState, ErrorBanner, IconButton, Select, Spinner } from '../components/ui';
 import { FsPicker } from '../components/FsPicker';
-import { CleanupDialog, type CleanupTarget } from '../components/git/GitDialogs';
 import { AssistantPanel } from '../components/settings/AssistantPanel';
 import { DesktopCompanionPanel } from '../components/settings/DesktopCompanionPanel';
 import { WebSearchPanel } from '../components/settings/WebSearchPanel';
@@ -42,7 +38,7 @@ import { useUpdate } from '../components/update/UpdateProvider';
 import { useTheme } from '../hooks/useTheme';
 import { copyText } from '../lib/clipboard';
 import { cx } from '../lib/cx';
-import { basename, formatBytes, formatDateTime, formatDuration, relativeTime } from '../lib/format';
+import { formatDateTime, relativeTime } from '../lib/format';
 import { useInvalidate } from '../lib/events';
 import { isDesktop, openDesktopDataDir, openDesktopLogsDir } from '../lib/desktop';
 
@@ -83,150 +79,6 @@ const SETUP_LINKS: SetupLink[] = [
   },
 ];
 
-interface WorktreeCardProps {
-  record: WorktreeRecord;
-  busy?: boolean;
-  sizePending?: boolean;
-  onCleanup: (record: WorktreeRecord) => void;
-  onCopied: (label: string) => void;
-  onCopyFailed: () => void;
-}
-
-function WorktreeCard({ record, busy, sizePending, onCleanup, onCopied, onCopyFailed }: WorktreeCardProps) {
-  const missing = record.status === 'missing';
-  const dirName = basename(record.path);
-  const dirty = record.dirty === true;
-  const unmerged = record.merged === false;
-  const hasIssue = dirty || unmerged || missing;
-  const probing = record.status === 'active' && record.dirty == null && record.merged == null && !record.error;
-
-  return (
-    <article className={cx('wt-card', missing && 'is-missing', hasIssue && 'is-warn')}>
-      <div className="wt-card-main">
-        <div className="wt-card-title-row">
-          <span className="wt-branch mono" title="Worktree 分支">
-            <GitBranch size={14} aria-hidden="true" />
-            {record.branch || '（未知分支）'}
-          </span>
-          {dirName && <span className="wt-dirname mono">{dirName}</span>}
-          <span className="wt-badges">
-            {missing ? (
-              <Badge variant="danger" dot>
-                目录缺失
-              </Badge>
-            ) : (
-              <Badge variant="success" dot>
-                目录正常
-              </Badge>
-            )}
-            {probing && (
-              <Badge variant="neutral" dot>
-                检测中
-              </Badge>
-            )}
-            {record.dirty === false && (
-              <Badge variant="neutral" dot>
-                干净
-              </Badge>
-            )}
-            {dirty && (
-              <Badge variant="danger" dot>
-                有未提交改动
-              </Badge>
-            )}
-            {record.merged === true && (
-              <Badge variant="accent" dot>
-                已合并
-              </Badge>
-            )}
-            {unmerged && (
-              <Badge variant="danger" dot>
-                未合并
-              </Badge>
-            )}
-          </span>
-        </div>
-
-        <div className="wt-meta">
-          <div className="wt-meta-item">
-            <span className="wt-meta-label">仓库</span>
-            <span className="wt-meta-value">
-              <span className="wt-repo-name">{record.repoName}</span>
-              {record.repoRoot && (
-                <span className="wt-repo-root mono" title={record.repoRoot}>
-                  {record.repoRoot}
-                </span>
-              )}
-            </span>
-          </div>
-          <div className="wt-meta-item">
-            <span className="wt-meta-label">所属会话</span>
-            <span className="wt-meta-value wt-session-value">
-              {record.sessionExists && record.sessionId ? (
-                <>
-                  <a className="wt-session-link" href={`#/chat/${encodeURIComponent(record.sessionId)}`} title="在对话中打开">
-                    {record.sessionTitle || '未命名会话'}
-                    <ExternalLink size={12} aria-hidden="true" />
-                  </a>
-                </>
-              ) : (
-                <>
-                  <Badge variant="warn">任务已删除</Badge>
-                  {record.sessionTitle && <span className="wt-meta-muted">{record.sessionTitle}</span>}
-                  {!record.sessionId && <span className="wt-meta-muted">orphan worktree</span>}
-                </>
-              )}
-            </span>
-          </div>
-          <div className="wt-meta-item">
-            <span className="wt-meta-label">路径</span>
-            <span className="wt-meta-value wt-path-value">
-              <code className="wt-path mono" title={record.path}>
-                {record.path}
-              </code>
-              <CopyButton text={record.path} label="路径" onCopied={onCopied} onFailed={onCopyFailed} />
-            </span>
-          </div>
-          <div className="wt-meta-item">
-            <span className="wt-meta-label">占用</span>
-            <span className="wt-meta-value">
-              <span className="mono">
-                {record.sizeBytes == null
-                  ? (missing || record.error || !sizePending ? '—' : '统计中…')
-                  : formatBytes(record.sizeBytes)}
-              </span>
-              <span className="wt-meta-muted">
-                基线 {record.baseBranch || '—'} · 创建于 {relativeTime(record.createdAt)}
-              </span>
-            </span>
-          </div>
-          {record.error && (
-            <div className="wt-meta-item">
-              <span className="wt-meta-label">说明</span>
-              <span className="wt-meta-value">
-                <span className="wt-meta-muted">{record.error}</span>
-              </span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="wt-card-side">
-        <Button
-          variant="secondary"
-          size="sm"
-          icon={<Trash2 size={13} />}
-          loading={busy}
-          title={missing ? '从受管记录中销账（目录已不存在）' : '清理该 worktree 目录'}
-          onClick={() => onCleanup(record)}
-        >
-          清理
-        </Button>
-      </div>
-    </article>
-  );
-}
-
 export function SettingsPage() {
   const toast = useToast();
   const { theme, setTheme } = useTheme();
@@ -238,16 +90,8 @@ export function SettingsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [worktrees, setWorktrees] = useState<WorktreeRecord[] | null>(null);
-  const [wtLoading, setWtLoading] = useState(true);
-  const [wtHydrating, setWtHydrating] = useState(false);
-  const [wtSizing, setWtSizing] = useState(false);
-  const [wtError, setWtError] = useState<string | null>(null);
-  const [showRemoved, setShowRemoved] = useState(false);
-
   const [fsOpen, setFsOpen] = useState(false);
   const [savingRoot, setSavingRoot] = useState(false);
-  const [cleanupTarget, setCleanupTarget] = useState<CleanupTarget | null>(null);
   const [openingDir, setOpeningDir] = useState<'data' | 'logs' | null>(null);
 
   // 审批时“记住”的作用域授权
@@ -264,7 +108,6 @@ export function SettingsPage() {
   const [savingDefaultWs, setSavingDefaultWs] = useState(false);
 
   const settingsReqRef = useRef(0);
-  const wtReqRef = useRef(0);
 
   const loadSettings = useCallback(async (silent = false) => {
     const reqId = ++settingsReqRef.current;
@@ -282,65 +125,6 @@ export function SettingsPage() {
     }
     if (hRes.status === 'fulfilled') setHealth(hRes.value);
     if (!silent) setLoading(false);
-  }, []);
-
-  const loadWorktrees = useCallback(async () => {
-    const reqId = ++wtReqRef.current;
-    setWtLoading(true);
-    setWtHydrating(false);
-    setWtSizing(false);
-    setWtError(null);
-    try {
-      const res = await api.getWorktrees();
-      if (reqId !== wtReqRef.current) return;
-      setWorktrees(res.worktrees);
-      setWtLoading(false);
-      const queue = res.worktrees.filter((w) => w.status !== 'removed').map((w) => w.id);
-      if (queue.length === 0) return;
-      setWtHydrating(true);
-      const activeCount = res.worktrees.filter((w) => w.status === 'active').length;
-      if (activeCount > 0) setWtSizing(true);
-      const sizesPromise = activeCount > 0
-        ? api.getWorktreeSizes()
-            .then(({ sizes }) => {
-              if (reqId !== wtReqRef.current) return;
-              setWorktrees((prev) => prev ? prev.map((w) => (
-                w.status === 'active' && typeof sizes[w.id] === 'number' ? { ...w, sizeBytes: sizes[w.id] } : w
-              )) : prev);
-            })
-            .catch(() => {})
-            .finally(() => {
-              if (reqId === wtReqRef.current) setWtSizing(false);
-            })
-        : Promise.resolve();
-      let cursor = 0;
-      const worker = async () => {
-        while (cursor < queue.length) {
-          if (reqId !== wtReqRef.current) return;
-          const id = queue[cursor++];
-          try {
-            const detail = await api.getWorktree(id);
-            if (reqId !== wtReqRef.current) return;
-            setWorktrees((prev) => prev ? prev.map((w) => (w.id === id ? { ...w, ...detail.worktree } : w)) : prev);
-          } catch {
-            /* 单条探测失败保留摘要，下一次刷新会重试。 */
-          }
-        }
-      };
-      await Promise.all([
-        Promise.all(Array.from({ length: Math.min(4, queue.length) }, () => worker())),
-        sizesPromise,
-      ]);
-    } catch (e) {
-      if (reqId !== wtReqRef.current) return;
-      setWtError(errMsg(e, '加载受管 Worktree 列表失败'));
-    } finally {
-      if (reqId === wtReqRef.current) {
-        setWtLoading(false);
-        setWtHydrating(false);
-        setWtSizing(false);
-      }
-    }
   }, []);
 
   const loadWorkspaces = useCallback(async () => {
@@ -368,19 +152,15 @@ export function SettingsPage() {
 
   useEffect(() => {
     void loadSettings();
-    void loadWorktrees();
     void loadWorkspaces();
     void loadGrants();
-  }, [loadSettings, loadWorktrees, loadWorkspaces, loadGrants]);
-
-  useEffect(() => () => { wtReqRef.current++; }, []);
+  }, [loadSettings, loadWorkspaces, loadGrants]);
 
   useEffect(() => {
     if (settings?.defaultWorkspaceId) setDefaultWsChoice(settings.defaultWorkspaceId);
   }, [settings?.defaultWorkspaceId]);
 
-  useInvalidate(['worktrees', 'workspaces'], () => {
-    void loadWorktrees();
+  useInvalidate(['workspaces'], () => {
     void loadWorkspaces();
   });
 
@@ -503,17 +283,8 @@ export function SettingsPage() {
     }
   };
 
-  const active = useMemo(() => (worktrees ?? []).filter((w) => w.status !== 'removed'), [worktrees]);
-  const removed = useMemo(
-    () => (worktrees ?? []).filter((w) => w.status === 'removed').sort((a, b) => (b.removedAt ?? 0) - (a.removedAt ?? 0)),
-    [worktrees],
-  );
-  const dirtyCount = active.filter((w) => w.dirty === true).length;
-  const missingCount = active.filter((w) => w.status === 'missing').length;
-
   const refreshAll = () => {
     void loadSettings(settings !== null);
-    void loadWorktrees();
     void loadWorkspaces();
   };
 
@@ -530,7 +301,7 @@ export function SettingsPage() {
           <p className="page-desc">模型、外观、自主权与工作区等设置。修改即时生效并持久化到本机数据目录；MCP、Hooks 等可选能力在侧栏「能力」中按需进入。</p>
         </div>
         <div className="page-actions">
-          <IconButton label="刷新设置与 Worktree 列表" variant="ghost" onClick={refreshAll} loading={loading || wtLoading}>
+          <IconButton label="刷新设置" variant="ghost" onClick={refreshAll} loading={loading}>
             <RefreshCw size={15} />
           </IconButton>
         </div>
@@ -832,114 +603,6 @@ export function SettingsPage() {
                 </Button>
               </div>
             </div>
-
-            <div className="wt-list-head">
-              <div className="wt-list-title-row">
-                <h3 className="wt-list-title">受管 Worktree</h3>
-                {worktrees !== null && (
-                  <span className="wt-list-count">
-                    共 {active.length} 个
-                    {dirtyCount > 0 && <span className="wt-count-warn"> · 有未提交改动 {dirtyCount}</span>}
-                    {missingCount > 0 && <span className="wt-count-warn"> · 目录缺失 {missingCount}</span>}
-                  </span>
-                )}
-                {(wtLoading || wtHydrating) && (
-                  <span className="wt-list-loading">
-                    <Spinner size={13} />
-                    {wtLoading ? '正在加载受管 Worktree…' : '正在检测 Git 状态与占用…'}
-                  </span>
-                )}
-              </div>
-              <Button
-                variant="ghost"
-                size="sm"
-                icon={<RefreshCw size={13} className={wtLoading ? 'spin' : undefined} />}
-                onClick={() => void loadWorktrees()}
-                disabled={wtLoading}
-              >
-                刷新
-              </Button>
-            </div>
-
-            {wtError ? (
-              <ErrorBanner message={wtError} onRetry={() => void loadWorktrees()} />
-            ) : worktrees === null ? (
-              <div className="wt-skeletons" aria-busy="true">
-                {[0, 1].map((i) => (
-                  <div key={i} className="wt-card wt-card-skeleton">
-                    <div className="skeleton skeleton-line" style={{ width: '38%', height: 16 }} />
-                    <div className="skeleton skeleton-line" style={{ width: '72%' }} />
-                    <div className="skeleton skeleton-line" style={{ width: '55%' }} />
-                  </div>
-                ))}
-              </div>
-            ) : active.length === 0 ? (
-              <div className="wt-empty">
-                <EmptyState
-                  compact
-                  icon={<GitBranch size={26} />}
-                  title="还没有受管的 Worktree"
-                  description="新建会话或任务时开启「独立 worktree」，系统会在上面的根目录下自动创建并在此列出。清理后目录会从磁盘移除，分支可按需保留。"
-                />
-              </div>
-            ) : (
-              <div className="wt-list">
-                {active.map((w) => (
-                  <WorktreeCard
-                    key={w.id}
-                    record={w}
-                    sizePending={wtSizing}
-                    onCleanup={(r) =>
-                      setCleanupTarget({ kind: 'worktree', id: r.id, branch: r.branch, path: r.path, label: r.branch || r.repoName })
-                    }
-                    onCopied={onCopied}
-                    onCopyFailed={onCopyFailed}
-                  />
-                ))}
-              </div>
-            )}
-
-            {removed.length > 0 && (
-              <div className={cx('wt-history', showRemoved && 'is-open')}>
-                <button
-                  type="button"
-                  className="wt-history-toggle"
-                  aria-expanded={showRemoved}
-                  onClick={() => setShowRemoved((v) => !v)}
-                >
-                  <ChevronDown size={14} className="wt-history-chevron" aria-hidden="true" />
-                  已清理记录
-                  <span className="wt-history-count">{removed.length}</span>
-                  <span className="wt-history-hint">{showRemoved ? '收起' : '展开查看'}</span>
-                </button>
-                {showRemoved && (
-                  <div className="wt-history-list">
-                    {removed.map((w) => (
-                      <div key={w.id} className="wt-history-row">
-                        <div className="wt-history-main">
-                          <code className="wt-history-branch mono">{w.branch || '（未知分支）'}</code>
-                          <Badge variant="neutral" dot>
-                            已清理
-                          </Badge>
-                          {w.merged === true && <Badge variant="outline">已合并</Badge>}
-                          {w.merged === false && <Badge variant="outline">未合并</Badge>}
-                          {!w.sessionExists && <Badge variant="warn">任务已删除</Badge>}
-                        </div>
-                        <div className="wt-history-sub">
-                          <span className="mono wt-history-path" title={w.path}>
-                            {w.path}
-                          </span>
-                          <span>
-                            {w.repoName} · {w.sizeBytes == null ? '大小未知' : formatBytes(w.sizeBytes)} · 清理于{' '}
-                            {w.removedAt ? `${formatDateTime(w.removedAt)}（${formatDuration(Date.now() - w.removedAt)}前）` : '—'}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
           </section>
 
           {/* ---------- 外观 ---------- */}
@@ -1227,15 +890,6 @@ export function SettingsPage() {
         onSelect={(path) => {
           setFsOpen(false);
           if (path && path !== settings?.worktreeRoot) void saveRoot(path);
-        }}
-      />
-
-      <CleanupDialog
-        open={!!cleanupTarget}
-        target={cleanupTarget}
-        onClose={() => setCleanupTarget(null)}
-        onDone={() => {
-          void loadWorktrees();
         }}
       />
     </div>
