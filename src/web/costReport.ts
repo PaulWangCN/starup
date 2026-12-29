@@ -1,17 +1,15 @@
 /**
- * StarUp 2.6 成本归因报表：把模型用量账本按「任务 / Agent / 模型 / 来源」聚合，
+ * StarUp 2.6 成本归因报表：把模型用量账本按「任务 / 模型 / 来源」聚合，
  * 结合任务预算与未定价/未归属调用，帮助判断钱花在哪里、哪些任务接近超支、哪些成本仍不可见。
  *
  * 纯只读汇总：不写库、不改任务状态，周期口径按调用时间过滤；任务预算为任务累计口径（由 budgetStatus 计算）。
  */
 import { WebStore } from './store';
 import { budgetStatus } from './budget';
-import { listAgents } from './agents';
 import { buildPhaseInfo } from './taskPhase';
 // 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
 import type {
   CostReport,
-  CostReportAgentRow,
   CostReportAlert,
   CostReportBudget,
   CostReportDayRow,
@@ -23,7 +21,6 @@ import type {
 } from '../shared/apiTypes';
 export type {
   CostReport,
-  CostReportAgentRow,
   CostReportAlert,
   CostReportBudget,
   CostReportDayRow,
@@ -94,14 +91,6 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
   const since = now - safeDays * 86_400_000;
   const rows = store.listUsageSince(since, 200000) || [];
 
-  let agents: Array<{ id: string; name: string; enabled: boolean }> = [];
-  try {
-    agents = (listAgents(store) || []).map((a) => ({ id: a.id, name: a.name, enabled: a.enabled }));
-  } catch {
-    agents = [];
-  }
-  const agentMap = new Map(agents.map((a) => [a.id, a]));
-
   const taskRows = store.listSessionRows('task') || [];
   const taskMap = new Map(taskRows.map((t) => [t.id, t]));
 
@@ -109,7 +98,6 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
   const byModelMap = new Map<string, Agg & { provider: string; model: string; sources: Set<ModelPricingSource> }>();
   const bySourceMap = new Map<string, Agg>();
   const byPricingMap = new Map<ModelPricingSource, Agg & { source: ModelPricingSource }>();
-  const byAgentMap = new Map<string, Agg & { taskIds: Set<string> }>();
   const byTaskMap = new Map<string, Agg>();
   const byDayMap = new Map<string, { day: string; calls: number; totalTokens: number; costUsd: number }>();
   let reasoningTokens = 0;
@@ -145,15 +133,6 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
       bySourceMap.set(source, s);
     }
     addAgg(s, r);
-
-    const agentKey = r.agentId || '__unassigned__';
-    let a = byAgentMap.get(agentKey);
-    if (!a) {
-      a = { ...emptyAgg(), taskIds: new Set<string>() };
-      byAgentMap.set(agentKey, a);
-    }
-    addAgg(a, r);
-    if (r.taskId) a.taskIds.add(String(r.taskId));
 
     if (r.taskId) {
       costTrackedUsd += cost;
@@ -261,29 +240,6 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
     }
   }
 
-  // ---- 按 Agent ----
-  const byAgent: CostReportAgentRow[] = [];
-  for (const [key, agg] of byAgentMap) {
-    const id = key === '__unassigned__' ? null : key;
-    const info = id ? agentMap.get(id) : undefined;
-    byAgent.push({
-      agentId: id,
-      name: id ? info?.name || `（已删除：${id}）` : '未归属 Agent',
-      enabled: info?.enabled ?? false,
-      calls: agg.calls,
-      totalTokens: agg.totalTokens,
-      costUsd: roundCost(agg.costUsd),
-      unpricedCalls: agg.unpricedCalls,
-      taskCount: agg.taskIds.size,
-      costShare: share(agg.costUsd, totalsAgg.costUsd),
-    });
-  }
-  for (const a of agents) {
-    if (byAgentMap.has(a.id)) continue;
-    byAgent.push({ agentId: a.id, name: a.name, enabled: a.enabled, calls: 0, totalTokens: 0, costUsd: 0, unpricedCalls: 0, taskCount: 0, costShare: 0 });
-  }
-  byAgent.sort((x, y) => y.costUsd - x.costUsd || y.totalTokens - x.totalTokens || y.calls - x.calls || x.name.localeCompare(y.name));
-
   // ---- 按模型 / 来源 / 日 ----
   const byModel: CostReportModelRow[] = [...byModelMap.values()]
     .map((m) => ({
@@ -347,13 +303,12 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
       kind: 'untracked',
       taskId: null,
       title: `${untracked} 次调用未归属任务`,
-      detail: '普通对话、标题生成或连通测试等调用没有任务 ID，只能按 Agent/模型归因；如需按任务核算，请从看板发起任务。',
+      detail: '普通对话、标题生成或连通测试等调用没有任务 ID，只能按模型归因；如需按任务核算，请从看板发起任务。',
     });
   }
 
   const trackedCalls = rows.filter((r) => !!r.taskId).length;
   const activeTaskCount = byTask.filter((t) => t.calls > 0).length;
-  const activeAgentCount = byAgent.filter((a) => a.calls > 0).length;
 
   return {
     days: safeDays,
@@ -372,7 +327,6 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
       unpricedCalls: totalsAgg.unpricedCalls,
       cacheRate: cacheRate(totalsAgg.cachedTokens, totalsAgg.promptTokens),
       taskCount: activeTaskCount,
-      agentCount: activeAgentCount,
       trackedCalls,
       untrackedCalls: totalsAgg.calls - trackedCalls,
       costTrackedUsd,
@@ -383,7 +337,6 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
       budgetNearCount,
     },
     byTask,
-    byAgent,
     byModel,
     bySource,
     byDay,
@@ -393,7 +346,7 @@ export function buildCostReport(store: WebStore, days = 30, now = Date.now()): C
 }
 
 /**
- * 生成脱敏副本：隐藏任务标题/任务 ID 与 Agent 名称/ID，改用不带语义的序号；
+ * 生成脱敏副本：隐藏任务标题与任务 ID，改用不带语义的序号；
  * 金额、用量、模型、阶段与告警结构保持不变，适合对外分享或贴到工单中。
  */
 export function redactCostReport(report: CostReport): CostReport {
@@ -407,14 +360,7 @@ export function redactCostReport(report: CostReport): CostReport {
     taskLabels.set(task.taskId, label);
     return { ...task, taskId: maskedId, title: label };
   });
-  copy.byAgent = copy.byAgent.map((agent, i) => {
-    const unassigned = !agent.agentId && agent.name === '未归属 Agent';
-    return {
-      ...agent,
-      agentId: agent.agentId ? `redacted-agent-${i + 1}` : null,
-      name: unassigned ? '未归属 Agent' : `Agent #${i + 1}`,
-    };
-  });
+
   copy.alerts = copy.alerts.map((alert) => {
     if (!alert.taskId) return alert;
     const label = taskLabels.get(alert.taskId);
@@ -439,7 +385,7 @@ export function renderCostReportMarkdown(report: CostReport): string {
   lines.push('');
   lines.push(`- 生成时间：${new Date(report.generatedAt).toISOString()}`);
   lines.push(`- 调用 ${t.calls} 次 · 合计 ${t.totalTokens} tokens · 估算成本 ${usd(t.costUsd)}（已定价 ${t.pricedCalls} / 未定价 ${t.unpricedCalls}）`);
-  lines.push(`- 缓存命中率 ${(t.cacheRate * 100).toFixed(1)}% · 任务 ${t.taskCount} 个 · Agent ${t.agentCount} 个 · 平均每任务 ${usd(t.avgCostPerTaskUsd)}`);
+  lines.push(`- 缓存命中率 ${(t.cacheRate * 100).toFixed(1)}% · 任务 ${t.taskCount} 个 · 平均每任务 ${usd(t.avgCostPerTaskUsd)}`);
   if (report.byPricingSource?.length) {
     const label = (s: string) => (s === 'catalog' ? '目录自动计价' : s === 'explicit' ? '含手动覆盖' : '未定价');
     lines.push(`- 计价来源：${report.byPricingSource.map((p) => `${label(p.source)} ${p.calls} 次`).join(' · ')}`);
@@ -457,9 +403,6 @@ export function renderCostReportMarkdown(report: CostReport): string {
     const budget = task.budget ? (task.budget.exceeded ? '已触发' : task.budget.near ? '接近上限' : '正常') : '未设置';
     lines.push(`| ${task.title.replace(/\|/g, '\\|')} | ${task.phaseLabel} | ${task.calls} | ${task.totalTokens} | ${usd(task.costUsd)} | ${budget} |`);
   }
-  lines.push('');
-  lines.push('## 按 Agent');
-  for (const a of report.byAgent.filter((x) => x.calls > 0)) lines.push(`- ${a.name}：${a.calls} 次 · ${a.totalTokens} tokens · ${usd(a.costUsd)}（${(a.costShare * 100).toFixed(1)}%）`);
   lines.push('');
   lines.push('## 按模型');
   for (const m of report.byModel) {
