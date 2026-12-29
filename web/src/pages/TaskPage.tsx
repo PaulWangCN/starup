@@ -1047,6 +1047,19 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 暂停
               </Button>
             )}
+            {showCancel && (
+              <Button
+                variant="danger-ghost"
+                size="sm"
+                icon={<X size={13} />}
+                disabled={busy !== null}
+                onClick={() => {
+                  if (window.confirm('取消这个任务？已完成的改动与历史记录会保留，但自动流程会停止。')) void act('cancel');
+                }}
+              >
+                取消任务
+              </Button>
+            )}
 {!running && !ended && phase !== 'awaiting_acceptance' && !wf?.canRetry && wf?.canStart && (
               <Button
                 variant="primary"
@@ -2075,20 +2088,6 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
               </ul>
             </section>
 
-            {showCancel && (
-              <div className="task-danger-zone">
-                <button
-                  type="button"
-                  className="task-cancel-link"
-                  disabled={busy !== null}
-                  onClick={() => {
-                    if (window.confirm('取消这个任务？已完成的改动与历史记录会保留，但自动流程会停止。')) void act('cancel');
-                  }}
-                >
-                  取消任务
-                </button>
-              </div>
-            )}
           </aside>
         </div>
       )}

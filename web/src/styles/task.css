@@ -1273,27 +1273,6 @@
   gap: 4px 8px;
 }
 
-.task-danger-zone {
-  margin-top: 12px;
-  padding-top: 11px;
-  border-top: 1px dashed var(--border);
-}
-
-.task-cancel-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 0;
-  background: transparent;
-  border: none;
-  font-size: 11.5px;
-  color: var(--text-3);
-  cursor: pointer;
-}
-.task-cancel-link:hover {
-  color: var(--danger);
-}
-
 /* ---------- 过程时间线 ---------- */
 .task-events-card {
   padding: 14px 16px;
