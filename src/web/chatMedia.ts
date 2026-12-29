@@ -3,15 +3,23 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { BadRequestError, NotFoundError, StoredAttachment, UiAttachment } from './types';
 import type { WebStore } from './store';
+import { MAX_ATTACHMENTS_PER_MESSAGE, MAX_TEXT_ATTACHMENT_BYTES } from '../shared/pastedText';
 
-/** 单张图片与单条消息图片数量上限（与前端的即时校验一致）。 */
+/** 单张图片字节上限（与前端的即时校验一致）。 */
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-export const MAX_IMAGES_PER_MESSAGE = 6;
+/** 单条消息附件总数上限（图片 + 文本文件共用；保留旧导出名向后兼容）。 */
+export const MAX_IMAGES_PER_MESSAGE = MAX_ATTACHMENTS_PER_MESSAGE;
 const MAX_ORPHAN_AGE_MS = 24 * 60 * 60 * 1000;
 const DATA_URL_CACHE_BYTES = 32 * 1024 * 1024;
+const DEFAULT_TEXT_ATTACHMENT_NAME = '粘贴文本.txt';
 
 export interface ImageUploadInput {
   dataUrl?: unknown;
+  name?: unknown;
+}
+
+export interface TextUploadInput {
+  text?: unknown;
   name?: unknown;
 }
 
@@ -48,6 +56,14 @@ function sanitizeName(raw: unknown, fallback: string): string {
   return name;
 }
 
+/** 文本附件名：无扩展名（或以点结尾）补 `.txt`；已有扩展名（如 `.md`）保留原样。 */
+function textAttachmentName(baseName: string): string {
+  const ext = path.extname(baseName);
+  if (ext.length > 1) return baseName;
+  const stem = baseName.replace(/\.+$/, '').trim() || '粘贴文本';
+  return `${stem}.txt`;
+}
+
 function sessionDirName(sessionId: string): string {
   // 用哈希当目录名，避免任何会话 id 字符影响磁盘路径；原 session_id 仍由数据库校验归属。
   return createHash('sha256').update(sessionId).digest('hex').slice(0, 32);
@@ -67,7 +83,7 @@ export function removeSessionAttachmentDir(dataDir: string, sessionId: string): 
 function toUiAttachment(row: StoredAttachment): UiAttachment {
   return {
     id: row.id,
-    kind: 'image',
+    kind: row.kind === 'text' ? 'text' : 'image',
     mime: row.mime,
     name: row.name,
     size: row.size,
@@ -76,8 +92,8 @@ function toUiAttachment(row: StoredAttachment): UiAttachment {
 }
 
 /**
- * 对话图片附件的磁盘读写与校验。
- * 数据库只存元数据与相对文件名，不保存 base64；模型调用前才从磁盘读成 data URL。
+ * 对话附件（image 图片 / text 文本文件）的磁盘读写与校验。
+ * 数据库只存元数据与相对文件名，不保存 base64；模型调用前才从磁盘读成 data URL 或文本。
  */
 export class ChatMediaService {
   private readonly root: string;
@@ -170,6 +186,46 @@ export class ChatMediaService {
     }
   }
 
+  /** 保存一段文本为文本文件附件（UTF-8 落盘）。返回给前端的元数据不含磁盘路径。 */
+  saveText(sessionId: string, input: TextUploadInput): UiAttachment {
+    if (!this.store.getSessionRow(sessionId)) throw new NotFoundError('会话不存在');
+    const raw = input?.text;
+    if (typeof raw !== 'string') throw new BadRequestError('缺少文本内容（text 必须为字符串）');
+    if (!raw.trim()) throw new BadRequestError('文本内容不能为空');
+    if (raw.includes('\u0000')) throw new BadRequestError('文本内容包含非法字符（NUL）');
+    const buf = Buffer.from(raw, 'utf8');
+    if (buf.byteLength > MAX_TEXT_ATTACHMENT_BYTES) {
+      throw new BadRequestError(`文本附件过大：单个文本文件最多 ${MAX_TEXT_ATTACHMENT_BYTES / 1024}KB`);
+    }
+    const id = randomUUID();
+    const dirName = sessionDirName(sessionId);
+    const dir = path.resolve(this.root, dirName);
+    if (!dir.startsWith(this.root + path.sep)) throw new BadRequestError('非法的会话附件目录');
+    const relName = `${dirName}/${id}.txt`;
+    const absPath = path.resolve(this.root, relName);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(absPath, buf, { flag: 'wx' });
+    const name = textAttachmentName(sanitizeName(input.name, DEFAULT_TEXT_ATTACHMENT_NAME));
+    try {
+      return toUiAttachment(
+        this.store.insertAttachment({
+          id,
+          sessionId,
+          messageId: null,
+          kind: 'text',
+          mime: 'text/plain',
+          name,
+          size: buf.byteLength,
+          fileName: relName,
+          createdAt: this.now(),
+        })
+      );
+    } catch (err) {
+      this.safeUnlink(relName);
+      throw err;
+    }
+  }
+
   /** 读取附件记录与原始字节（供 GET /api/chat/attachments/:id）。 */
   readAttachment(id: string): { attachment: StoredAttachment; buffer: Buffer } {
     const attachment = this.store.getAttachmentRecord(id);
@@ -216,7 +272,27 @@ export class ChatMediaService {
     }
   }
 
-  /** 校验一组附件可用于当前消息（归属会话、尚未绑定、数量上限）。 */
+  /** 读取文本附件内容（UTF-8）；附件不存在、不是文本附件或磁盘文件丢失时返回 null。 */
+  textForAttachment(id: string): string | null {
+    const record = this.store.getAttachmentRecord(id);
+    if (!record || record.kind !== 'text') return null;
+    const abs = this.resolveFile(record.fileName);
+    if (!abs || !fs.existsSync(abs)) return null;
+    try {
+      return fs.readFileSync(abs, 'utf8');
+    } catch {
+      return null;
+    }
+  }
+
+  /** 查询附件类型；附件记录不存在时返回 null。 */
+  kindForAttachment(id: string): 'image' | 'text' | null {
+    const record = this.store.getAttachmentRecord(id);
+    if (!record) return null;
+    return record.kind === 'text' ? 'text' : 'image';
+  }
+
+  /** 校验一组附件可用于当前消息（归属会话、尚未绑定、数量上限；图片与文本附件共用上限）。 */
   validateForMessage(sessionId: string, attachmentIds: unknown): string[] {
     if (attachmentIds === undefined || attachmentIds === null) return [];
     if (!Array.isArray(attachmentIds) || attachmentIds.some((id) => typeof id !== 'string')) {
@@ -227,8 +303,8 @@ export class ChatMediaService {
       // 允许重复？重复 id 无意义；直接拒绝比静默截断更便于调用方排查。
       if (attachmentIds.length > ids.length) throw new BadRequestError('attachmentIds 不能包含重复或空 id');
     }
-    if (ids.length > MAX_IMAGES_PER_MESSAGE) {
-      throw new BadRequestError(`单条消息最多附带 ${MAX_IMAGES_PER_MESSAGE} 张图片`);
+    if (ids.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+      throw new BadRequestError(`单条消息最多附带 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件（图片或文本文件）`);
     }
     for (const id of ids) {
       const rec = this.store.getAttachmentRecord(id);

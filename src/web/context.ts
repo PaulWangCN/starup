@@ -4,6 +4,7 @@ import { WebStore, StoredSessionContext } from './store';
 import { resolveEffectiveModel } from './providers';
 import { inferModelContextWindow, resolveModelWindow } from './modelCatalog';
 import { CompactionRecord, ModelRef, SessionContextView, UiAttachment, UiMessage } from './types';
+import { formatTextAttachmentBlock, missingTextAttachmentBlock } from '../shared/pastedText';
 
 export type WebChatMessage = ConversationMessage & { reasoning_content?: string; name?: string };
 
@@ -142,25 +143,48 @@ export function resolveModelContext(store: WebStore, sessionId: string): ModelCo
 }
 
 export type ImageResolver = (attachment: UiAttachment) => string | null;
+export type TextResolver = (attachment: UiAttachment) => string | null;
 
 /**
  * 把数据库里保存的消息展开成模型请求格式（assistant.toolCalls → tool_calls + tool 结果）。
- * 带图片的用户消息在此时才读取附件 data URL 并组装协议无关内容块；摘要/占位路径不读取二进制。
+ * 带图片的用户消息在此时才读取附件 data URL 并组装协议无关内容块；文本附件在此时读成文本块（超长截断）；
+ * 摘要/占位路径不读取二进制。
  */
-export function expandStoredMessages(messages: UiMessage[], resolveImage?: ImageResolver): WebChatMessage[] {
+export function expandStoredMessages(
+  messages: UiMessage[],
+  resolveImage?: ImageResolver,
+  resolveText?: TextResolver
+): WebChatMessage[] {
   const out: WebChatMessage[] = [];
   for (const m of messages) {
     if (m.role === 'user') {
-      const attachments = (m.attachments || []).filter((a) => a.kind === 'image');
-      if (attachments.length) {
+      const allAttachments = m.attachments || [];
+      const images = allAttachments.filter((a) => a.kind === 'image');
+      const textAttachments = allAttachments.filter((a) => a.kind === 'text');
+      const textBlocks = textAttachments.map((a) => {
+        const content = resolveText ? resolveText(a) : null;
+        return typeof content === 'string'
+          ? formatTextAttachmentBlock(a.name, content)
+          : missingTextAttachmentBlock(a.name);
+      });
+      if (images.length) {
         const parts: ConversationContentPart[] = [];
-        for (const a of attachments) {
+        for (const a of images) {
           const url = resolveImage ? resolveImage(a) : null;
           if (url) parts.push({ type: 'image_url', image_url: { url } });
         }
+        for (const block of textBlocks) parts.push({ type: 'text', text: block });
         if (m.content) parts.push({ type: 'text', text: m.content });
         if (!parts.length) parts.push({ type: 'text', text: '（用户发送了图片，但附件文件当前不可用）' });
         out.push({ role: 'user', content: parts, timestamp: m.createdAt });
+      } else if (textBlocks.length) {
+        // 仅文本附件（无图片）：用户消息 content 直接是字符串 = 文本附件块 + 可选正文，纯文本协议与摘要路径都能直接复用。
+        const content = textBlocks.join('\n\n');
+        out.push({
+          role: 'user',
+          content: m.content ? `${content}\n\n${m.content}` : content,
+          timestamp: m.createdAt,
+        });
       } else {
         out.push({ role: 'user', content: m.content, timestamp: m.createdAt });
       }
@@ -269,11 +293,12 @@ export class WebContextService {
   constructor(
     private readonly store: WebStore,
     private readonly compactionModel = 'cm',
-    private readonly imageResolver?: ImageResolver
+    private readonly imageResolver?: ImageResolver,
+    private readonly textResolver?: TextResolver
   ) {}
 
   private expand(messages: UiMessage[]): WebChatMessage[] {
-    return expandStoredMessages(messages, this.imageResolver);
+    return expandStoredMessages(messages, this.imageResolver, this.textResolver);
   }
 
   private messages(sessionId: string): UiMessage[] {

@@ -220,7 +220,7 @@ export function ChatPanel({
   };
 
   // ---------------- 发送 / 停止 / 重试 ----------------
-  const handleSend = async (content: string, images: File[] = []): Promise<boolean> => {
+  const handleSend = async (content: string, attachments: File[] = []): Promise<boolean> => {
     if (!sessionId || hook.sending) return false;
     if (session && session.model === null) {
       toast.error('尚未配置可用模型，请先前往「设置 → 模型」配置');
@@ -230,16 +230,24 @@ export function ChatPanel({
     setShowJump(false);
     try {
       const attachmentIds: string[] = [];
-      for (const file of images) {
-        const dataUrl = await readImageAsDataUrl(file);
-        const res = await api.uploadAttachment(sessionId, dataUrl, file.name || undefined);
-        if (!res.attachment?.id) throw new Error('服务端未返回附件 ID');
-        attachmentIds.push(res.attachment.id);
+      for (const file of attachments) {
+        if (file.type.startsWith('image/')) {
+          const dataUrl = await readImageAsDataUrl(file);
+          const res = await api.uploadAttachment(sessionId, dataUrl, file.name || undefined);
+          if (!res.attachment?.id) throw new Error('服务端未返回附件 ID');
+          attachmentIds.push(res.attachment.id);
+        } else {
+          // 非图片文件（输入框粘贴长文本生成的 .txt）按文本附件上传。
+          const text = await file.text();
+          const res = await api.uploadTextAttachment(sessionId, text, file.name || undefined);
+          if (!res.attachment?.id) throw new Error('服务端未返回附件 ID');
+          attachmentIds.push(res.attachment.id);
+        }
       }
       await hook.send(content, attachmentIds.length > 0 ? attachmentIds : undefined);
       return true;
     } catch (e) {
-      toast.error(errMsg(e, images.length > 0 ? '图片上传或发送失败，请重试' : '发送失败'));
+      toast.error(errMsg(e, attachments.length > 0 ? '附件上传或发送失败，请重试' : '发送失败'));
       return false;
     }
   };
