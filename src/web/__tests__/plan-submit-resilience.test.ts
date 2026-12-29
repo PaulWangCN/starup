@@ -375,10 +375,26 @@ test('submit_report 参数含裸控制字符自动修复并保存汇报；comple
   expect(completed!.title).toBe('总控确认任务完成，等待用户验收');
 
   // 待验收阶段可正常验收；验收后进入已交付
+  const inboxBefore = await api('GET', '/inbox');
+  expect(inboxBefore.status).toBe(200);
+  const inboxReports = (view: any) =>
+    (view?.groups || [])
+      .flatMap((g: any) => g.items || [])
+      .filter((it: any) => it.group === 'report' && it.taskId === taskId);
+  expect(inboxReports(inboxBefore.data)).toHaveLength(1);
+
   const accepted = await api('POST', `/tasks/${taskId}/workflow/accept`, {});
   expect(accepted.status).toBe(200);
   expect(accepted.data.workflow.plan.acceptedAt).toBeTruthy();
   expect(accepted.data.workflow.phase).toBe('delivered');
+
+  // 验收通过后该任务的总控汇报标记已读并从收件箱消失（任务页的 reports 仍保留）
+  expect(store.listReports(taskId)).toHaveLength(1);
+  expect(store.listReports(taskId)[0].readAt).toBeTruthy();
+  const inboxAfter = await api('GET', '/inbox');
+  expect(inboxAfter.status).toBe(200);
+  expect(inboxReports(inboxAfter.data)).toHaveLength(0);
+  expect(accepted.data.workflow.reports).toHaveLength(1);
 });
 
 test('complete_task 参数被截断或为非法 JSON 时不执行工具、不把任务误标为完成', async () => {

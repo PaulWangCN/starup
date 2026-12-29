@@ -2994,6 +2994,15 @@ export class WebStore {
     return row ? this.reportRow(row) : null;
   }
 
+  /** 把某任务的全部未读汇报标记为已读（验收通过后收件箱自动消项）；返回本次更新的条数。 */
+  markReportsReadByTask(taskId: string): number {
+    const info = this.stmt('UPDATE task_reports SET read_at = ? WHERE task_id = ? AND read_at IS NULL').run(
+      Date.now(),
+      taskId
+    );
+    return Number(info.changes) || 0;
+  }
+
   /** 删除某时刻之后产生的任务产物（回滚后旧结论不再作为当前交付证据）。 */
   deleteTaskArtifactsAfter(taskId: string, createdAt: number): number {
     const info = this.stmt('DELETE FROM task_artifacts WHERE task_id = ? AND created_at > ?')

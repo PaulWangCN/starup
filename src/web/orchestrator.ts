@@ -458,6 +458,8 @@ export class WorkflowOrchestrator {
     this.clearMergeConflictState(taskId);
     const t = now();
     this.savePlan(plan, { acceptedAt: t });
+    // 验收通过即视为用户已处理该任务的汇报：标记已读，收件箱自动消项（任务页的汇报记录仍保留）。
+    this.store.markReportsReadByTask(taskId);
     this.recordEvent(taskId, {
       type: 'accepted',
       phase: 'accept',
