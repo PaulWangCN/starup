@@ -1506,6 +1506,7 @@ export function createWebApp(
       else throw new NotFoundError(`不支持的工作流动作：${action}`);
       broadcast('tasks', id);
       broadcast('sessions', id);
+      if (action === 'accept') broadcast('inbox');
       res.json({ workflow });
     })
   );
@@ -1560,6 +1561,7 @@ export function createWebApp(
       const workflow = orchestrator.accept(id);
       broadcast('tasks', id);
       broadcast('sessions', id);
+      broadcast('inbox');
       res.json({ workflow });
     })
   );
