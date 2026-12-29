@@ -2355,7 +2355,7 @@ export class WebStore {
       id: row.id,
       sessionId: row.session_id,
       messageId: row.message_id ?? null,
-      kind: row.kind === 'image' ? 'image' : 'image',
+      kind: row.kind === 'text' ? 'text' : 'image',
       mime: row.mime,
       name: row.name,
       size: Number(row.size),

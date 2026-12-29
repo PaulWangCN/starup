@@ -976,11 +976,16 @@ export function createWebApp(
     })
   );
 
-  // ------------------------------------------------------------ 多模态：图片附件与语音输入
+  // ------------------------------------------------------------ 多模态：图片/文本附件与语音输入
   app.post(
     '/api/sessions/:id/attachments',
     h((req: any, res: any) => {
-      const attachment = runner.mediaService.saveImage(req.params.id, req.body || {});
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      // 文本附件：显式声明 kind='text'，或携带 text 字符串且未提供 dataUrl；其余保持旧的图片契约 { dataUrl, name }。
+      const isText = body.kind === 'text' || (typeof body.text === 'string' && !body.dataUrl);
+      const attachment = isText
+        ? runner.mediaService.saveText(req.params.id, body)
+        : runner.mediaService.saveImage(req.params.id, body);
       res.status(201).json({ ok: true, attachment });
     })
   );
@@ -989,8 +994,15 @@ export function createWebApp(
     '/api/chat/attachments/:id',
     h((req: any, res: any) => {
       const { attachment, buffer } = runner.mediaService.readAttachment(req.params.id);
-      res.setHeader('Content-Type', attachment.mime);
+      const isText = attachment.kind === 'text';
+      res.setHeader('Content-Type', isText ? 'text/plain; charset=utf-8' : attachment.mime);
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (isText) {
+        // RFC 5987：剔除引号/控制字符后再做 UTF-8 百分号编码，避免响应头注入。
+        const safeName = attachment.name.replace(/[\u0000-\u001f\u007f"]/g, '_') || 'attachment.txt';
+        const encoded = encodeURIComponent(safeName).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+        res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encoded}`);
+      }
       res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
       res.setHeader('Content-Length', String(buffer.length));
       res.end(buffer);
