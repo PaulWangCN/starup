@@ -113,6 +113,23 @@ const WORKER_MAX_ACTIVE = 8;
 const WAIT_WORKERS_DEFAULT_SECONDS = 60;
 const WORKER_REPORT_MAX_RETURN = 2500;
 
+/**
+ * 总控 ↔ 子代理交互事件的方向与交互类型（写入事件 payload.interaction / payload.direction，
+ * 供任务星图判断光束方向；与既有 payload.kind / workerId 等字段并存、向下兼容）。
+ * - controller_to_worker：总控 → 子代理（派发、发送消息）
+ * - worker_to_controller：子代理 → 总控（完成汇报、停止、失败、成果合并/合并失败、启动失败）
+ */
+export type WorkerInteractionDirection = 'controller_to_worker' | 'worker_to_controller';
+export type WorkerInteraction =
+  | 'dispatch'
+  | 'message'
+  | 'report'
+  | 'stop'
+  | 'failure'
+  | 'merge'
+  | 'merge_conflict'
+  | 'start_failed';
+
 function now(): number {
   return Date.now();
 }
@@ -1093,7 +1110,18 @@ export class WorkflowOrchestrator {
         title: `派发子代理「${name}」`,
         detail: `${role}${workspace.branch ? ` · 分支 ${workspace.branch}` : ' · 共享任务工作目录'}：${snippet(taskText, 500)}${workspace.warning ? `（${workspace.warning}）` : ''}`,
         status: 'running',
-        payload: { workerId: id, name, role, sessionId: null, branch: workspace.branch, worktreePath: workspace.worktreePath, cwd: workspace.cwd },
+        payload: {
+          kind: 'worker_dispatch',
+          workerId: id,
+          name,
+          role,
+          sessionId: null,
+          branch: workspace.branch,
+          worktreePath: workspace.worktreePath,
+          cwd: workspace.cwd,
+          interaction: 'dispatch',
+          direction: 'controller_to_worker',
+        },
       });
       try {
         // 子代理模型：系统设置绑定且有效的「子代理模型」优先；
@@ -1136,7 +1164,13 @@ export class WorkflowOrchestrator {
           title: `子代理「${name}」启动失败`,
           detail: snippet(errText(e), 500),
           status: 'failed',
-          payload: { workerId: id, kind: 'worker_start_failed' },
+          payload: {
+            kind: 'worker_start_failed',
+            workerId: id,
+            workerName: name,
+            interaction: 'start_failed',
+            direction: 'worker_to_controller',
+          },
         });
         this.notify(ctx.taskId);
         return { success: false, error: `子代理启动失败：${snippet(errText(e), 300)}` };
@@ -1297,13 +1331,52 @@ export class WorkflowOrchestrator {
       }
       const message = cleanText(args?.message, 20000);
       if (!message) return { success: false, error: 'message 不能为空' };
+      const messageSnippet = snippet(message, 500);
       if (worker.status === 'running' || worker.status === 'queued') {
         const q = this.workerQueues.get(worker.id) ?? [];
         q.push(message);
         this.workerQueues.set(worker.id, q);
         this.store.updateWorker(worker.id, { updatedAt: now() });
+        this.recordEvent(ctx.taskId, {
+          type: 'info',
+          phase: 'execute',
+          actorKind: 'agent',
+          actorName: '总控',
+          title: `向子代理「${worker.name}」发送消息（排队）`,
+          detail: messageSnippet,
+          status: 'waiting',
+          payload: {
+            kind: 'worker_message',
+            workerId: worker.id,
+            workerName: worker.name,
+            interaction: 'message',
+            direction: 'controller_to_worker',
+            queued: true,
+            message: messageSnippet,
+          },
+        });
+        this.notify(ctx.taskId);
         return { success: true, result: `已把消息加入子代理「${worker.name}」的队列，将在当前回合结束后送达。` };
       }
+      this.recordEvent(ctx.taskId, {
+        type: 'info',
+        phase: 'execute',
+        actorKind: 'agent',
+        actorName: '总控',
+        title: `向子代理「${worker.name}」发送消息`,
+        detail: messageSnippet,
+        status: 'running',
+        payload: {
+          kind: 'worker_message',
+          workerId: worker.id,
+          workerName: worker.name,
+          interaction: 'message',
+          direction: 'controller_to_worker',
+          queued: false,
+          message: messageSnippet,
+        },
+      });
+      this.notify(ctx.taskId);
       void this.startWorkerTurn(worker.id, message);
       return { success: true, result: `已向子代理「${worker.name}」发送新消息并开始新一轮工作；请用 wait_worker 等待其完成。` };
     } catch (e) {
@@ -1399,7 +1472,7 @@ export class WorkflowOrchestrator {
       if (!worker.branch || !worker.worktreePath) {
         const mergedAt = now();
         this.store.updateWorker(worker.id, { status: 'merged', mergedAt, updatedAt: mergedAt });
-        this.notifyWorkerEvent(worker.id, 'info', `子代理「${worker.name}」已完成`, '与任务共享工作目录，成果已直接体现在任务工作区中，无需合并。', 'done');
+        this.notifyWorkerEvent(worker.id, 'info', `子代理「${worker.name}」已完成`, '与任务共享工作目录，成果已直接体现在任务工作区中，无需合并。', 'done', undefined, 'merge');
         this.recordEvent(ctx.taskId, {
           type: 'info',
           phase: 'execute',
@@ -1408,7 +1481,13 @@ export class WorkflowOrchestrator {
           title: `已合并子代理「${worker.name}」`,
           detail: '该子代理与任务共享工作目录，成果已直接体现在任务工作区中。',
           status: 'done',
-          payload: { kind: 'worker_merged', workerId: worker.id, sharedCwd: true },
+          payload: {
+            kind: 'worker_merged',
+            workerId: worker.id,
+            sharedCwd: true,
+            interaction: 'merge',
+            direction: 'worker_to_controller',
+          },
         });
         this.notify(ctx.taskId);
         return { success: true, result: `子代理「${worker.name}」与任务共享工作目录，不需要合并；成果已直接体现在任务工作区中。` };
@@ -1468,7 +1547,7 @@ export class WorkflowOrchestrator {
         const detail = fileList
           ? `合并子代理「${worker.name}」发生冲突：${fileList}。`
           : `合并子代理「${worker.name}」失败：${snippet(merged.message, 300)}。`;
-        this.notifyWorkerEvent(worker.id, 'failure', `合并子代理「${worker.name}」失败`, detail + ' 已中止合并，任务工作目录未被改动。', 'failed');
+        this.notifyWorkerEvent(worker.id, 'failure', `合并子代理「${worker.name}」失败`, detail + ' 已中止合并，任务工作目录未被改动。', 'failed', undefined, 'merge_conflict');
         this.recordEvent(ctx.taskId, {
           type: 'failure',
           phase: 'execute',
@@ -1477,7 +1556,13 @@ export class WorkflowOrchestrator {
           title: `合并子代理「${worker.name}」失败`,
           detail: detail + ' 已中止合并，任务工作目录未被改动。',
           status: 'failed',
-          payload: { kind: 'worker_merge_conflict', workerId: worker.id, conflictFiles: merged.files },
+          payload: {
+            kind: 'worker_merge_conflict',
+            workerId: worker.id,
+            conflictFiles: merged.files,
+            interaction: 'merge_conflict',
+            direction: 'worker_to_controller',
+          },
         });
         this.notify(ctx.taskId);
         return {
@@ -1495,7 +1580,7 @@ export class WorkflowOrchestrator {
         { dir: workerWorktree, branch: workerBranch },
         { throwOnError: false }
       );
-      this.notifyWorkerEvent(worker.id, 'info', `子代理「${worker.name}」已合并回任务工作目录`, snippet(merged.message, 600), 'done');
+      this.notifyWorkerEvent(worker.id, 'info', `子代理「${worker.name}」已合并回任务工作目录`, snippet(merged.message, 600), 'done', undefined, 'merge');
       this.recordEvent(ctx.taskId, {
         type: 'info',
         phase: 'execute',
@@ -1504,7 +1589,13 @@ export class WorkflowOrchestrator {
         title: `已合并子代理「${worker.name}」`,
         detail: `分支 ${worker.branch} 已合并回任务工作目录（${snippet(merged.message, 300)}）。`,
         status: 'done',
-        payload: { kind: 'worker_merged', workerId: worker.id, branch: worker.branch },
+        payload: {
+          kind: 'worker_merged',
+          workerId: worker.id,
+          branch: worker.branch,
+          interaction: 'merge',
+          direction: 'worker_to_controller',
+        },
       });
       this.notify(ctx.taskId);
       return { success: true, result: `已把子代理「${worker.name}」的成果合并回任务工作目录：${snippet(merged.message, 400)}` };
@@ -2128,10 +2219,14 @@ export class WorkflowOrchestrator {
     title: string,
     detail: string,
     status: 'running' | 'done' | 'failed' | 'stopped' | 'waiting' | 'info',
-    extra?: Record<string, unknown>
+    extra?: Record<string, unknown>,
+    interaction?: WorkerInteraction
   ): void {
     const w = this.store.getWorker(workerId);
     if (!w) return;
+    // 子代理 → 总控的事件；未显式指定时按状态归类交互类型（完成汇报 / 停止 / 失败）。
+    const resolvedInteraction: WorkerInteraction =
+      interaction ?? (status === 'failed' ? 'failure' : status === 'stopped' ? 'stop' : 'report');
     this.recordEvent(w.taskId, {
       type,
       phase: 'execute',
@@ -2140,7 +2235,16 @@ export class WorkflowOrchestrator {
       title,
       detail: snippet(detail || '', 4000),
       status,
-      payload: { kind: 'worker_event', workerId: w.id, workerStatus: w.status, sessionId: w.sessionId, ...(extra ?? {}) },
+      payload: {
+        kind: 'worker_event',
+        workerId: w.id,
+        workerName: w.name,
+        workerStatus: w.status,
+        sessionId: w.sessionId,
+        direction: 'worker_to_controller',
+        interaction: resolvedInteraction,
+        ...(extra ?? {}),
+      },
     });
     if (w.sessionId && (status === 'done' || status === 'failed' || status === 'stopped')) {
       try {

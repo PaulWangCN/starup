@@ -37,6 +37,7 @@ import { useToast } from '../components/ToastProvider';
 import { Button, Badge, ConfirmDialog } from '../components/ui';
 import { AcceptanceReportModal } from '../components/task/AcceptanceReportModal';
 import { LiveElapsed } from '../components/task/LiveElapsed';
+import { TeamConstellation } from '../components/task/TeamConstellation';
 import { DeliveryChip, DeliveryStatusBadge, TaskDeliveryStatus } from '../components/task/DeliveryStatus';
 import { AgentQuestionCard } from '../components/AgentQuestionCard';
 import { RateLimitBanner } from '../components/RateLimitBanner';
@@ -250,22 +251,6 @@ const WORKER_STATUS_LABEL: Record<string, string> = {
 
 function workerStatusLabel(status: string): string {
   return WORKER_STATUS_LABEL[status] ?? status;
-}
-
-function workerStatusTone(status: string): StatusTone {
-  switch (status) {
-    case 'running':
-      return 'accent';
-    case 'reported':
-    case 'merged':
-      return 'success';
-    case 'stopped':
-      return 'warn';
-    case 'failed':
-      return 'danger';
-    default:
-      return 'neutral';
-  }
 }
 
 /** 总控状态：plan.status 映射为中文；planning/executing 都视作执行中。 */
@@ -1725,61 +1710,15 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                   <AlertTriangle size={13} /> {plan.error}
                 </div>
               )}
-              {workers.length === 0 ? (
-                <div className="task-placeholder">
-                  {running ? <Loader2 size={16} className="spin" /> : <Users size={16} />}
-                  <div>
-                    <strong>{running ? '总控正在分析任务…' : '还没有派发子代理'}</strong>
-                    <p>
-                      {running
-                        ? '需要并行处理时，总控会在任务对话中直接派发子代理；你也可以在下方补充要求。'
-                        : '总控开始执行后会按需要自动派发子代理，不需要手动配置。'}
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <ul className="task-worker-list">
-                  {workers.map((w) => (
-                    <li key={w.id} className={cx('task-worker-row', `is-${w.status}`)}>
-                      <div className="task-worker-main">
-                        <div className="task-worker-head">
-                          <strong>{w.name}</strong>
-                          {w.role && <span className="task-worker-role">{w.role}</span>}
-                          <Badge variant={workerStatusTone(w.status)} dot>
-                            {workerStatusLabel(w.status)}
-                          </Badge>
-                        </div>
-                        <div className="task-worker-meta">
-                          {w.branch && (
-                            <span title={w.branch}>
-                              <GitBranch size={11} /> {w.branch}
-                            </span>
-                          )}
-                          {w.cwd && (
-                            <span className="task-worker-cwd" title={w.cwd}>
-                              {w.cwd}
-                            </span>
-                          )}
-                          <span>
-                            <Clock size={11} /> {fmtTime(w.updatedAt || w.createdAt)}
-                          </span>
-                        </div>
-                        {w.error && (
-                          <div className="task-worker-error">
-                            <AlertTriangle size={12} /> {w.error}
-                          </div>
-                        )}
-                        {w.report && (
-                          <details className="task-worker-report">
-                            <summary>查看报告摘要</summary>
-                            <p>{readableMultiline(w.report)}</p>
-                          </details>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <TeamConstellation
+                key={taskId}
+                workers={workers}
+                events={events}
+                running={running}
+                activeController={activeController}
+                controllerName={session?.agentName || '总控'}
+                controllerStatusLabel={controllerStatusLabel(plan?.status)}
+              />
             </section>
 
             {reports.length > 0 && (
