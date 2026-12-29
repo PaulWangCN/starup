@@ -1678,12 +1678,6 @@
   color: var(--text-4);
 }
 
-.ctx-badges {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
 
 .ctx-actions {
   display: flex;
