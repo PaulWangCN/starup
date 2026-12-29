@@ -459,4 +459,133 @@ describe('desktop updater asset download', () => {
     expect(fs.existsSync(dest2)).toBe(false);
     expect(fs.statSync(`${dest2}.part`).size).toBe(1024);
   });
+
+  test('单流下载中断后自动重试并从已接收偏移续传', async () => {
+    const binary = createBinary(150 * 1024);
+    const digest = sha512(binary);
+    const dest = path.join(tmp, 'installer.exe');
+    const firstCut = 50_000;
+    let calls = 0;
+    const ranges: Array<string | undefined> = [];
+    const fetchImpl: FetchLike = async (_url, init) => {
+      calls += 1;
+      ranges.push(init?.headers?.Range);
+      if (calls === 1) {
+        const body = (async function* () {
+          yield binary.subarray(0, firstCut);
+          throw new Error('socket hang up');
+        })();
+        return new TestResponse(200, '', body, { 'content-length': String(binary.length) });
+      }
+      return streamResponse([binary.subarray(firstCut, 100_000), binary.subarray(100_000)], 206, {
+        'content-range': `bytes ${firstCut}-${binary.length - 1}/${binary.length}`,
+      });
+    };
+    const result = await downloadUpdateAsset({
+      url: 'https://downloads.github.test/installer.exe',
+      destPath: dest,
+      expectedSize: binary.length,
+      expectedSha512: digest,
+      fetchImpl,
+      retry: { baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+    });
+    expect(result.size).toBe(binary.length);
+    expect(ranges).toEqual([undefined, `bytes=${firstCut}-`]);
+    expect(fs.readFileSync(dest).equals(binary)).toBe(true);
+    expect(fs.existsSync(`${dest}.part`)).toBe(false);
+  });
+
+  test('单流下载连接失败多次后自动重试成功', async () => {
+    const binary = createBinary(90 * 1024);
+    const digest = sha512(binary);
+    const dest = path.join(tmp, 'installer.exe');
+    let failures = 2;
+    let calls = 0;
+    const fetchImpl: FetchLike = async () => {
+      calls += 1;
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error('connect ETIMEDOUT');
+      }
+      return streamResponse([binary], 200, { 'content-length': String(binary.length) });
+    };
+    const result = await downloadUpdateAsset({
+      url: 'https://downloads.github.test/installer.exe',
+      destPath: dest,
+      expectedSize: binary.length,
+      expectedSha512: digest,
+      fetchImpl,
+      retry: { baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+    });
+    expect(calls).toBe(3);
+    expect(result.size).toBe(binary.length);
+    expect(fs.readFileSync(dest).equals(binary)).toBe(true);
+  });
+
+  test('单流下载超出重试预算后失败并保留 .part 以便续传', async () => {
+    const binary = createBinary(90 * 1024);
+    const digest = sha512(binary);
+    const dest = path.join(tmp, 'installer.exe');
+    let calls = 0;
+    const fetchImpl: FetchLike = async () => {
+      calls += 1;
+      if (calls === 1) {
+        const body = (async function* () {
+          yield binary.subarray(0, 20_000);
+          throw new Error('socket hang up');
+        })();
+        return new TestResponse(200, '', body, { 'content-length': String(binary.length) });
+      }
+      throw new Error('connect ECONNREFUSED');
+    };
+    await expect(
+      downloadUpdateAsset({
+        url: 'https://downloads.github.test/installer.exe',
+        destPath: dest,
+        expectedSize: binary.length,
+        expectedSha512: digest,
+        fetchImpl,
+        retry: { streamAttempts: 3, baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+      })
+    ).rejects.toMatchObject({ code: 'network' });
+    expect(calls).toBe(3);
+    expect(fs.existsSync(dest)).toBe(false);
+    expect(fs.existsSync(`${dest}.part`)).toBe(true);
+    expect(fs.statSync(`${dest}.part`).size).toBe(20_000);
+  });
+
+  test('响应头长时间未返回时按超时中止并自动重试成功', async () => {
+    const binary = createBinary(60 * 1024);
+    const digest = sha512(binary);
+    const dest = path.join(tmp, 'installer.exe');
+    let hungOnce = false;
+    const fetchImpl: FetchLike = async (_url, init) => {
+      if (!hungOnce) {
+        hungOnce = true;
+        const signal = init?.signal;
+        return await new Promise<FetchResponseLike>((_resolve, reject) => {
+          if (!signal) return;
+          if (signal.aborted) {
+            reject(new Error('The operation was aborted'));
+            return;
+          }
+          signal.addEventListener('abort', () => reject(new Error('The operation was aborted')), { once: true });
+        });
+      }
+      return streamResponse([binary], 200, { 'content-length': String(binary.length) });
+    };
+    const result = await downloadUpdateAsset({
+      url: 'https://downloads.github.test/installer.exe',
+      destPath: dest,
+      expectedSize: binary.length,
+      expectedSha512: digest,
+      fetchImpl,
+      headersTimeoutMs: 40,
+      retry: { baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+    });
+    expect(hungOnce).toBe(true);
+    expect(result.size).toBe(binary.length);
+    expect(fs.readFileSync(dest).equals(binary)).toBe(true);
+  });
+
 });

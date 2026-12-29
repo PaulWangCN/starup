@@ -41,3 +41,15 @@
 - 原有 `updater.test.ts` / `update-manager.test.ts` 的单流、整包回退、暂停与清理行为保持不变。
 - 分片并行只能利用多份连接带宽，不绕过 CDN 对账号/地区的整体限速；如果所有连接都被同一上限压制，总速度仍会受限。下载仍只信任官方 Release 资产地址与存储的 SHA-512，不引入第三方镜像或关闭校验。
 - 该机制是 Node 主进程层的 HTTP 下载能力，不依赖 Electron API，因此也适用于 macOS 的 zip/dmg 更新包。
+
+## 2026-12 补充：网络容错与系统代理
+
+针对「下载容易因网络连接失败而失败」与「起速 1MB/s 后数秒回落到 100–200KB/s」的反馈，在分片下载基础上追加以下改动：
+
+- **遵循系统代理**：主进程更新请求改用 `desktop/update-fetch.ts` 的 `createUpdateFetch`。它按 origin 缓存 `session.defaultSession.resolveProxy(url)` 的判定：代理规则（PROXY / HTTPS / SOCKS）在 `DIRECT` 之前出现时走 Electron `net.fetch`（Chromium 网络栈，遵循系统代理与系统证书），否则保留 Node 全局 `fetch` 的 HTTP/1.1 多连接并行。`net.fetch` 的响应体用惰性 getter 适配为可 `for await` 且带 `cancel()` 的流，避免提前 `getReader()` 锁定流而破坏 `text()/json()`。此前 Node `fetch` 不读系统代理，使用系统代理访问 GitHub 的用户实际是直连，是下载失败与速度回落的主要来源之一。
+- **分片内断点续传**：分片中途断流后，下一次请求 `Range: bytes=${分片起点 + 已写入字节}-${分片终点}`，并按新的起点校验 `Content-Range`；重试不再丢弃已收字节，进度只增不减（此前重试会把进度归零并重下整片，净速率被浪费的字节拉低，进度回退也会污染速度采样）。
+- **重试与退避**：单分片默认最多 5 次尝试，指数退避（500ms 起、8s 上限）+ 0–300ms 抖动，等待可被暂停立即打断；单流路径默认最多 4 次尝试，每次重试前重新读取 `.part` 大小并以 `Range` 续传。可重试网络错误包括连接失败/重置、流中断或未收全、5xx/408/429、空响应与分片 `Content-Range` 异常；`asset`/`io`/`integrity`/`aborted`、4xx（除 408/429）、416 与单流 `Content-Range` 起点不匹配立即失败、不重试。参数通过 `DownloadRetryOptions`（`segmentAttempts` / `streamAttempts` / `baseDelayMs` / `maxDelayMs` / `jitterMs`）覆盖，默认值面向生产。
+- **请求超时**：新增响应头超时（默认 30s）与空闲超时（默认 20s，每收到一块数据重置），通过 `DownloadUpdateOptions.idleTimeoutMs` / `headersTimeoutMs` 覆盖。超时只中止本次请求并按网络错误重试，不会误判为用户暂停；此前连接静默挂住只能等底层默认超时。
+- **状态机自动重连**：`UpdateManager.runDownload` 对 `errorCode === 'network'` 的失败自动重连（默认退避 [1500, 3000, 6000]ms，可用 `networkRetryDelaysMs` 配置，传 `[]` 关闭；`downloadRetry` 透传给下载内核）。重连等待期间保持 `downloading`、`canPause: true`，用 `notice` 提示「网络连接中断，正在自动重连（n/N）…」；收到新进度后清除提示，重试耗尽才进入 `error` 并保留 `.part`/清单可续传。`integrity` 等非网络错误不重试。
+- **测试**：`update-download.test.ts` 新增 5 项（分片断流后按偏移续传且进度单调、连接失败多次后恢复、空闲超时中止并重试、重试耗尽保留清单且只续传未完成分片、`Content-Range` 异常可重试）；`updater.test.ts` 新增 4 项（单流中断续传、连接失败恢复、超出重试预算保留 `.part`、响应头超时不挂死）；`update-manager.test.ts` 新增 4 项（网络失败自动重连并清提示、持续失败耗尽后退回 `error` 可重新下载、退避等待中暂停立即生效、完整性失败不重连）；`update-fetch.test.ts` 19 项覆盖代理判定与响应体适配。
+- **边界**：分片内未完成字节只在本次运行内跨 attempt 保留，进程重启后仍以清单中的已完成分片为准（最多重下当前未完成的一个分片）。吞吐仍受本机到 CDN/代理线路的整体带宽与限速约束，代理传输路径（Chromium 网络栈，可能使用 HTTP/2 多路复用）需在真实网络下实测确认；不存在可绕过链路上限的代码手段。

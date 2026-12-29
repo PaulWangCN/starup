@@ -80,6 +80,8 @@ class UpdateFixture {
 
   omitManifestEntry = false;
   failApi = false;
+  /** 额外模拟前 N 次下载请求建立连接失败（用于测试自动重连）。 */
+  failDownloadTimes = 0;
   downloadMode: DownloadMode = 'normal';
   chunkDelayMs = 30;
   readonly calls: Array<{ url: string; range?: string }> = [];
@@ -148,6 +150,10 @@ class UpdateFixture {
 
   private downloadResponse(init?: { headers?: Record<string, string>; signal?: AbortSignal }): FetchResponseLike {
     if (this.downloadMode === 'fail') throw new Error('socket hang up');
+    if (this.failDownloadTimes > 0) {
+      this.failDownloadTimes -= 1;
+      throw new Error('socket hang up');
+    }
     const range = init?.headers?.Range;
     let start = 0;
     if (range) {
@@ -537,4 +543,97 @@ describe('desktop update manager', () => {
     expect(fs.existsSync(path.join(updateDir, 'pending.json'))).toBe(false);
     expect(fs.existsSync(info.filePath)).toBe(false);
   });
+
+  test('网络错误后自动重连成功，重连期间给出提示并在进度恢复后清除', async () => {
+    const fx = new UpdateFixture();
+    const updateDir = makeUpdateDir();
+    const { manager, states } = buildManager(fx, updateDir, {
+      downloadRetry: { streamAttempts: 1, baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+      networkRetryDelaysMs: [2, 2, 2],
+    });
+    await manager.checkForUpdates({ manual: true });
+    fx.failDownloadTimes = 1;
+    const ready = await manager.startDownload();
+    expect(ready.phase).toBe('ready');
+    expect(ready.notice).toBeUndefined();
+    expect(fs.readFileSync(manager.getPendingInfo()!.filePath).equals(fx.binary)).toBe(true);
+    expect(fx.failDownloadTimes).toBe(0);
+    const reconnect = states.find(
+      (state) => state.phase === 'downloading' && typeof state.notice === 'string' && state.notice.includes('自动重连')
+    );
+    expect(reconnect).toBeTruthy();
+    expect(reconnect!.canPause).toBe(true);
+    expect(reconnect!.error).toBeUndefined();
+    expect(states.some((state) => state.phase === 'error')).toBe(false);
+    const finalState = manager.getState();
+    expect(finalState.notice).toBeUndefined();
+  });
+
+  test('网络持续不可用时按退避自动重连，耗尽后进入 error 且之后可重新下载', async () => {
+    const fx = new UpdateFixture();
+    const updateDir = makeUpdateDir();
+    const { manager, states } = buildManager(fx, updateDir, {
+      downloadRetry: { streamAttempts: 1, baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+      networkRetryDelaysMs: [2, 2, 2],
+    });
+    await manager.checkForUpdates({ manual: true });
+    fx.failDownloadTimes = 10;
+    const failed = await manager.startDownload();
+    expect(failed.phase).toBe('error');
+    expect(failed.errorCode).toBe('network');
+    expect(failed.canResume).toBe(false);
+    expect(failed.notice).toBeUndefined();
+    // 首次下载 + 3 次自动重连，共 4 次下载尝试。
+    expect(fx.failDownloadTimes).toBe(6);
+    const notices = states.filter(
+      (state) => state.phase === 'downloading' && typeof state.notice === 'string' && state.notice.includes('自动重连')
+    );
+    expect(notices.length).toBe(3);
+
+    fx.failDownloadTimes = 0;
+    const ready = await manager.startDownload();
+    expect(ready.phase).toBe('ready');
+    expect(fs.readFileSync(manager.getPendingInfo()!.filePath).equals(fx.binary)).toBe(true);
+  });
+
+  test('自动重连退避等待中暂停会立即结束并进入 paused', async () => {
+    const fx = new UpdateFixture();
+    const updateDir = makeUpdateDir();
+    const { manager, states } = buildManager(fx, updateDir, {
+      downloadRetry: { streamAttempts: 1, baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+      networkRetryDelaysMs: [10000],
+    });
+    await manager.checkForUpdates({ manual: true });
+    fx.failDownloadTimes = 5;
+    const startedAt = Date.now();
+    const running = manager.startDownload();
+    await waitFor(() => {
+      const state = manager.getState();
+      return state.phase === 'downloading' && typeof state.notice === 'string' && state.notice.includes('自动重连');
+    });
+    const paused = await manager.pauseDownload();
+    const result = await running;
+    expect(Date.now() - startedAt).toBeLessThan(3000);
+    expect(paused.phase).toBe('paused');
+    expect(result.phase).toBe('paused');
+    expect(paused.notice).toBeUndefined();
+    expect(states.some((state) => state.phase === 'error')).toBe(false);
+  });
+
+  test('完整性校验失败不会触发自动重连', async () => {
+    const fx = new UpdateFixture();
+    fx.downloadMode = 'corrupt';
+    const { manager, states } = buildManager(fx, makeUpdateDir(), {
+      downloadRetry: { streamAttempts: 1, baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+      networkRetryDelaysMs: [2, 2, 2],
+    });
+    await manager.checkForUpdates({ manual: true });
+    const failed = await manager.startDownload();
+    expect(failed.phase).toBe('error');
+    expect(failed.errorCode).toBe('integrity');
+    const assetCalls = fx.calls.filter((call) => call.url === expectedAssetUrl(DOWNLOAD_BASE, fx.tag, fx.assetName));
+    expect(assetCalls).toHaveLength(1);
+    expect(states.some((state) => typeof state.notice === 'string' && state.notice.includes('自动重连'))).toBe(false);
+  });
+
 });

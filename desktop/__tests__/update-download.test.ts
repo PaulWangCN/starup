@@ -298,4 +298,212 @@ describe('desktop updater segmented download', () => {
     expect(requests).toEqual([undefined]);
     expect(fs.readFileSync(dest).equals(binary)).toBe(true);
   });
+
+  test('分片中途断流后从已写入偏移继续请求，且进度不回退', async () => {
+    const size = 5 * SEGMENT;
+    const binary = createBinary(size);
+    const digest = sha512(binary);
+    const dest = path.join(tmp, 'StarUp-26.12.4-win-x64.exe');
+    const ranges: Array<{ start: number; end: number }> = [];
+    let interruptedOnce = false;
+    const fetchImpl: FetchLike = async (_url, init) => {
+      const range = parseRange(init?.headers?.Range)!;
+      ranges.push(range);
+      if (range.start === 0 && !interruptedOnce) {
+        interruptedOnce = true;
+        const body = (async function* () {
+          yield binary.subarray(0, 300_000);
+          throw new Error('socket hang up');
+        })();
+        return {
+          ok: true,
+          status: 206,
+          headers: headersOf({ 'content-range': `bytes 0-${SEGMENT - 1}/${size}` }),
+          body,
+          text: async () => '',
+          json: async () => ({}),
+        };
+      }
+      return rangedResponse(binary, range.start, range.end, size);
+    };
+    const progress: number[] = [];
+    const result = await downloadUpdateAsset({
+      url: URL,
+      destPath: dest,
+      expectedSize: size,
+      expectedSha512: digest,
+      fetchImpl,
+      retry: { baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+      onProgress: (done) => progress.push(done),
+    });
+    expect(result.size).toBe(size);
+    expect(fs.readFileSync(dest).equals(binary)).toBe(true);
+    expect(ranges).toContainEqual({ start: 300_000, end: SEGMENT - 1 });
+    expect(ranges.filter((range) => range.start === 0)).toHaveLength(1);
+    for (let i = 1; i < progress.length; i += 1) {
+      expect(progress[i]).toBeGreaterThanOrEqual(progress[i - 1]);
+    }
+  });
+
+  test('分片连接连续失败后在重试预算内恢复', async () => {
+    const size = 5 * SEGMENT;
+    const binary = createBinary(size);
+    const digest = sha512(binary);
+    const dest = path.join(tmp, 'StarUp-26.12.4-win-x64.exe');
+    let failuresLeft = 2;
+    const fetchImpl: FetchLike = async (_url, init) => {
+      const range = parseRange(init?.headers?.Range)!;
+      if (range.start === SEGMENT && failuresLeft > 0) {
+        failuresLeft -= 1;
+        throw new Error('read ECONNRESET');
+      }
+      return rangedResponse(binary, range.start, range.end, size);
+    };
+    const result = await downloadUpdateAsset({
+      url: URL,
+      destPath: dest,
+      expectedSize: size,
+      expectedSha512: digest,
+      fetchImpl,
+      retry: { baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+    });
+    expect(failuresLeft).toBe(0);
+    expect(result.size).toBe(size);
+    expect(fs.readFileSync(dest).equals(binary)).toBe(true);
+  });
+
+  test('分片响应停滞时按空闲超时中止本次请求并自动重试', async () => {
+    const size = 5 * SEGMENT;
+    const binary = createBinary(size);
+    const digest = sha512(binary);
+    const dest = path.join(tmp, 'StarUp-26.12.4-win-x64.exe');
+    let stalled = false;
+    const fetchImpl: FetchLike = async (_url, init) => {
+      const range = parseRange(init?.headers?.Range)!;
+      if (range.start === 0 && !stalled) {
+        stalled = true;
+        const signal = init?.signal;
+        const body = (async function* () {
+          await new Promise<void>((resolve) => {
+            if (!signal || signal.aborted) {
+              resolve();
+              return;
+            }
+            signal.addEventListener('abort', () => resolve(), { once: true });
+          });
+          throw new Error('request aborted by idle timeout');
+        })();
+        return {
+          ok: true,
+          status: 206,
+          headers: headersOf({ 'content-range': `bytes 0-${SEGMENT - 1}/${size}` }),
+          body,
+          text: async () => '',
+          json: async () => ({}),
+        };
+      }
+      return rangedResponse(binary, range.start, range.end, size);
+    };
+    const result = await downloadUpdateAsset({
+      url: URL,
+      destPath: dest,
+      expectedSize: size,
+      expectedSha512: digest,
+      fetchImpl,
+      idleTimeoutMs: 40,
+      headersTimeoutMs: 2000,
+      retry: { baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+    });
+    expect(stalled).toBe(true);
+    expect(result.size).toBe(size);
+    expect(fs.readFileSync(dest).equals(binary)).toBe(true);
+  });
+
+  test('分片重试耗尽后保留 .part 与清单，之后只续传未完成分片', async () => {
+    const size = 5 * SEGMENT;
+    const binary = createBinary(size);
+    const digest = sha512(binary);
+    const dest = path.join(tmp, 'StarUp-26.12.4-win-x64.exe');
+    let failTarget = true;
+    const fetchImpl: FetchLike = async (_url, init) => {
+      const range = parseRange(init?.headers?.Range)!;
+      if (failTarget && range.start === 2 * SEGMENT) {
+        // 稍晚于其他分片失败，确保其余分片先完成，结果不依赖调度时序。
+        await new Promise((resolve) => setTimeout(resolve, 900));
+        throw new Error('connection refused');
+      }
+      return rangedResponse(binary, range.start, range.end, size);
+    };
+    await expect(
+      downloadUpdateAsset({
+        url: URL,
+        destPath: dest,
+        expectedSize: size,
+        expectedSha512: digest,
+        fetchImpl,
+        retry: { segmentAttempts: 2, baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+      })
+    ).rejects.toMatchObject({ code: 'network' });
+    expect(fs.existsSync(`${dest}.part`)).toBe(true);
+    expect(fs.existsSync(`${dest}.part.json`)).toBe(true);
+    expect(downloadedBytesForAsset(dest, size)).toBe(4 * SEGMENT);
+
+    failTarget = false;
+    const resumedRanges: Array<{ start: number; end: number }> = [];
+    const resumeFetch: FetchLike = async (_url, init) => {
+      const range = parseRange(init?.headers?.Range)!;
+      resumedRanges.push(range);
+      return rangedResponse(binary, range.start, range.end, size);
+    };
+    const result = await downloadUpdateAsset({
+      url: URL,
+      destPath: dest,
+      expectedSize: size,
+      expectedSha512: digest,
+      fetchImpl: resumeFetch,
+      retry: { baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+    });
+    expect(result.size).toBe(size);
+    expect(resumedRanges).toEqual([{ start: 2 * SEGMENT, end: 3 * SEGMENT - 1 }]);
+    expect(fs.readFileSync(dest).equals(binary)).toBe(true);
+  });
+
+  test('分片 Content-Range 异常按可重试处理，下一次成功后完成下载', async () => {
+    const size = 5 * SEGMENT;
+    const binary = createBinary(size);
+    const digest = sha512(binary);
+    const dest = path.join(tmp, 'StarUp-26.12.4-win-x64.exe');
+    let badOnce = false;
+    const ranges: Array<{ start: number; end: number }> = [];
+    const fetchImpl: FetchLike = async (_url, init) => {
+      const range = parseRange(init?.headers?.Range)!;
+      ranges.push(range);
+      if (range.start === 0 && !badOnce) {
+        badOnce = true;
+        return {
+          ok: true,
+          status: 206,
+          headers: headersOf({ 'content-range': `bytes 0-${SEGMENT - 64}/${size}` }),
+          body: (async function* () {
+            yield binary.subarray(0, 64);
+          })(),
+          text: async () => '',
+          json: async () => ({}),
+        };
+      }
+      return rangedResponse(binary, range.start, range.end, size);
+    };
+    const result = await downloadUpdateAsset({
+      url: URL,
+      destPath: dest,
+      expectedSize: size,
+      expectedSha512: digest,
+      fetchImpl,
+      retry: { baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+    });
+    expect(result.size).toBe(size);
+    expect(ranges.filter((range) => range.start === 0)).toHaveLength(2);
+    expect(fs.readFileSync(dest).equals(binary)).toBe(true);
+  });
+
 });
