@@ -37,7 +37,7 @@ import { useToast } from '../components/ToastProvider';
 import { Button, Badge, ConfirmDialog } from '../components/ui';
 import { AcceptanceReportModal } from '../components/task/AcceptanceReportModal';
 import { LiveElapsed } from '../components/task/LiveElapsed';
-import { DeliveryChip, TaskDeliveryStatus } from '../components/task/DeliveryStatus';
+import { DeliveryChip, DeliveryStatusBadge, TaskDeliveryStatus } from '../components/task/DeliveryStatus';
 import { AgentQuestionCard } from '../components/AgentQuestionCard';
 import { RateLimitBanner } from '../components/RateLimitBanner';
 import { cx } from '../lib/cx';
@@ -663,6 +663,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const reviewArtifactViews = reviewArtifacts.map((a) => ({ artifact: a, ...splitReviewGrades(a.content) }));
   const reviewRuns = (wf?.runs ?? []).filter((r) => r.kind === 'review');
   const ended = phase === 'delivered' || (phase as string) === 'done' || (phase as string) === 'completed' || phase === 'cancelled';
+  // 已验收交付：任务结束且未取消。概览「此刻」卡片在此时展示交付结果模块。
+  const deliveredState = ended && phase !== 'cancelled';
   const elapsed = startTime ? Math.max(0, (ended ? wf?.acceptedAt ?? session?.updatedAt ?? nowTick : nowTick) - startTime.created) : null;
 const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
   const isPaused = !!plan?.pauseKind || pausedState;
@@ -1470,7 +1472,9 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
               <div className="task-now-head">
                 <div>
                   <div className="task-eyebrow">此刻</div>
-                  <h2 className="task-now-title">{nextActionText(phase, { running, pauseKind: plan?.pauseKind })}</h2>
+                  <h2 className="task-now-title">
+                    {deliveredState ? '已验收交付' : nextActionText(phase, { running, pauseKind: plan?.pauseKind })}
+                  </h2>
                 </div>
                 {running && waitingLong && !wf?.rateLimit && (
                   <span
@@ -1485,6 +1489,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                     <Loader2 size={13} className="spin" /> 进行中
                   </span>
                 )}
+                {deliveredState && <DeliveryStatusBadge delivery={delivery} acceptedAt={acceptedAt} />}
               </div>
               {running && waitingLong && !wf?.rateLimit && (
                 <p className="task-now-hint">
@@ -1660,12 +1665,14 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 </div>
               )}
 
-              {(phase === 'delivered' || ended) && phase !== 'cancelled' && (
-                <div className="task-delivered-card">
-                  <div className="task-delivered-title">
-                    <Check size={16} /> 已验收交付
-                  </div>
-                  <p>你在 {fmtTime(wf?.acceptedAt ?? acceptedAt ?? null)} 接受了这次交付。</p>
+              {deliveredState && (
+                <div className="task-delivered-module" aria-label="已验收交付">
+                  <p className="task-delivered-accepted">
+                    <span className="task-delivered-seal" aria-hidden="true">
+                      <Check size={12} strokeWidth={3} />
+                    </span>
+                    {acceptedAt ? `你在 ${fmtTime(acceptedAt)} 接受了这次交付` : '这次交付已被接受'}
+                  </p>
                   <TaskDeliveryStatus
                     delivery={delivery}
                     acceptedAt={acceptedAt}
