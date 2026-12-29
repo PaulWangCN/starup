@@ -138,6 +138,7 @@ import {
   type PostToolHookOutcome,
   type HookPayloadContext,
 } from './hooks';
+import type { MergeConflictInfo } from './delivery';
 import {
   cleanupWorktree,
   commitSessionChanges,
@@ -637,6 +638,11 @@ export class WebRunner {
   onTaskRunSettled?: (taskId: string) => void;
   /** 任务自动流程运行中时，对话消息需要等待/暂停，避免两个 Agent 同时改同一工作目录。 */
   isTaskBusy?: (taskId: string) => boolean;
+  /**
+   * 可选：任务对话在用户发消息时决定本轮运行模式（目前仅 'merge'）。
+   * sendMessage 在其返回 'merge' 时以 merge 工作流启动本轮；未设置或返回 undefined 时走普通任务对话。
+   */
+  resolveTaskRunMode?: (taskId: string) => 'merge' | undefined;
   /** 对话图片附件的校验、存储与给模型读取 data URL 的服务。 */
   readonly mediaService: ChatMediaService;
 
@@ -2121,6 +2127,75 @@ export class WebRunner {
   }
 
   /**
+   * 合并冲突自动处理：向任务会话投递一条系统自动通知，并以 merge 模式启动总控运行。
+   * 校验：任务会话存在、当前未运行、precheckRunnable 通过；通知写入会话后记录 system 任务事件，
+   * 本轮结束由 executeRun 收尾（run_finished + onTaskRunSettled），交付侧可据结果自动重试。
+   */
+  async runConflictResolveTurn(
+    taskId: string,
+    info: MergeConflictInfo
+  ): Promise<{ runId: string; messageId: string; result: Promise<WorkflowTurnResult> }> {
+    const row = this.store.getSessionRow(taskId);
+    if (!row) throw new NotFoundError('任务会话不存在');
+    if (row.kind !== 'task') throw new BadRequestError('只有任务会话可以处理合并冲突');
+    if (this.runs.has(taskId)) throw new ConflictError('当前任务正在执行，无法同时处理合并冲突');
+    this.precheckRunnable(row);
+    const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
+    const listText = files.length ? files.join('、') : '（未提供）';
+    const text = [
+      '【自动通知 · 合并冲突】',
+      '交付时把任务分支合并到基线分支发生冲突，需要你在当前任务工作目录中解决后提交。本轮结束后系统会自动重试交付。',
+      '',
+      '## 冲突信息',
+      `- 冲突文件：${listText}`,
+      `- baseBranch（目标基线分支）：${info.baseBranch}`,
+      `- baseTip（本次尝试合并的基线提交）：${info.baseTip}`,
+      `- taskBranch（任务分支）：${info.taskBranch}`,
+      `- 工作目录：${info.workDir}`,
+      `- taskTip（冲突时任务分支提交）：${info.taskTip}`,
+      `- 主仓根目录：${info.repoRoot}`,
+      '',
+      '## 处理规则',
+      '- 智能合并原则：逐个阅读冲突文件双方（任务分支与基线分支）的改动与上下文；没有实质矛盾时保留双方的有效改动（必要时合并逻辑），并运行相关验证（类型检查、相关测试）确认合并结果可用。',
+      '- 功能矛盾：若双方改动在功能上相互矛盾、无法同时成立，必须调用 ask_user 让用户选择后再继续；不要在普通回复里提问后就结束本轮，也不要在没有用户选择时自行取舍。',
+      `- 只能提交到当前任务分支（${info.taskBranch}）：解决冲突并验证后，把改动提交到当前任务分支；不要修改或合并基线分支（${info.baseBranch}），不要 push 到远端。`,
+      '- 本轮结束后系统会自动重试交付；不要自行 push、不要改动基线分支、不要手动触发合并。',
+    ].join('\n');
+    if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError('合并冲突通知消息过长');
+    const runId = randomUUID();
+    const message = this.store.addMessage(taskId, { role: 'user', content: text });
+    this.recordTaskEvent(taskId, {
+      type: 'info',
+      phase: 'system',
+      actorKind: 'system',
+      actorName: '自动交付',
+      title: '合并冲突已通知总控自动处理',
+      detail: `合并到 ${info.baseBranch} 发生冲突：${listText}。已通知总控在任务对话中解决（仅提交到任务分支 ${info.taskBranch}，不改基线、不 push），本轮结束后自动重试交付。`,
+      status: 'info',
+      payload: {
+        kind: 'merge_conflict',
+        messageId: message.id,
+        conflictFiles: files,
+        baseBranch: info.baseBranch,
+        baseTip: info.baseTip,
+        taskBranch: info.taskBranch,
+        taskTip: info.taskTip,
+        workDir: info.workDir,
+        repoRoot: info.repoRoot,
+      },
+    });
+    this.beginRun(row, runId, message.id, {
+      mode: 'merge',
+      taskId: row.id,
+      stageId: row.taskStatus,
+      stepId: null,
+    });
+    const run = this.runs.get(taskId);
+    if (!run) throw new HttpError(500, '启动合并冲突处理运行失败');
+    return { runId, messageId: message.id, result: run.outcome };
+  }
+
+  /**
    * delegate_task：把只读调研委派给独立的只读子代理（隐藏 kind='step' 子会话），同步等待其文字结论。
    * - 工具集：仅 DELEGATE_READONLY_TOOL_NAMES 白名单；策略层 delegate 模式对其余工具硬拒绝。
    * - 模型：agentId 指定时用该 Agent 绑定模型；否则继承当前步骤/会话的模型设置与 Agent。
@@ -2475,7 +2550,19 @@ export class WebRunner {
         payload: { messageId: message.id },
       });
     }
-    const eventSeq = this.beginRun(row, runId, message.id);
+    let taskRunMode: 'merge' | undefined;
+    if (row.kind === 'task') {
+      try {
+        taskRunMode = this.resolveTaskRunMode?.(row.id);
+      } catch {
+        taskRunMode = undefined;
+      }
+    }
+    const workflow: WorkflowRunInfo | undefined =
+      taskRunMode === 'merge'
+        ? { mode: 'merge', taskId: row.id, stageId: row.taskStatus, stepId: null }
+        : undefined;
+    const eventSeq = this.beginRun(row, runId, message.id, workflow);
     return { ok: true, runId, message, eventSeq };
   }
 
@@ -2655,23 +2742,35 @@ export class WebRunner {
       defs.push(START_TASK_TOOL_DEF);
     }
     let workflowRuntime: WorkflowToolRuntime | null = null;
-    if (!readonly && workflow && this.workflowHooks && (!consult || workflowRun || nestedAutomaticRun)) {
-      const hooks = this.workflowHooks;
-      const base: WorkflowHookContext = {
-        taskId: workflow.taskId,
-        runId,
-        agentId: row.agentId,
-        stageId: workflow.stageId,
-        stepId: workflow.stepId,
-      };
-      workflowRuntime = {
-        ...base,
-        mode: workflow.mode,
-        submitPlan: (args) => hooks.submitPlan(base, args),
-        reportReview: (args) => hooks.reportReview(base, args),
-        saveArtifact: (args) => hooks.saveArtifact(base, args),
-      };
-      defs.push(...workflowToolDefs(workflow.mode));
+    if (!readonly && workflow && (!consult || workflowRun || nestedAutomaticRun)) {
+      if (workflow.mode === 'merge') {
+        // 合并冲突自动处理：保留 workflow 标记（系统提示词与策略模式），但不注入任何编排工具回调。
+        workflowRuntime = {
+          taskId: workflow.taskId,
+          runId,
+          agentId: row.agentId,
+          stageId: workflow.stageId,
+          stepId: workflow.stepId,
+          mode: 'merge',
+        };
+      } else if (this.workflowHooks) {
+        const hooks = this.workflowHooks;
+        const base: WorkflowHookContext = {
+          taskId: workflow.taskId,
+          runId,
+          agentId: row.agentId,
+          stageId: workflow.stageId,
+          stepId: workflow.stepId,
+        };
+        workflowRuntime = {
+          ...base,
+          mode: workflow.mode,
+          submitPlan: (args) => hooks.submitPlan(base, args),
+          reportReview: (args) => hooks.reportReview(base, args),
+          saveArtifact: (args) => hooks.saveArtifact(base, args),
+        };
+        defs.push(...workflowToolDefs(workflow.mode));
+      }
     }
     if (!readonly && workflow && nestedAutomaticRun && (workflow.mode === 'step' || workflow.mode === 'review')) {
       defs.push(DELEGATE_TASK_TOOL_DEF);
@@ -2980,7 +3079,20 @@ export class WebRunner {
         ].join('\n')
       );
     }
-    if (toolset.workflow) {
+    if (toolset.workflow?.mode === 'merge') {
+      parts.push(
+        [
+          '## 合并冲突自动处理',
+          '- 当前是任务对话中的「合并冲突自动处理」运行（模式：merge）：交付流程把任务分支合并到基线分支时发生冲突，系统已自动把冲突通知发到本会话；请直接在当前任务工作目录中解决冲突，完成后本轮自动收尾，系统会自动重试交付。',
+          '- 本轮可用 read / write / edit / glob / grep / bash 等读写与执行工具，以及 ask_user；不提供 submit_plan / report_review / delegate_task / capture_browser_evidence 等编排或委派工具。',
+          '- 智能合并原则：逐个阅读冲突文件的双方改动与上下文；没有实质矛盾时保留双方的有效改动（必要时合并逻辑），并运行相关验证（类型检查、相关测试）确认合并结果可用。',
+          '- 功能矛盾：若双方改动在功能上相互矛盾、无法同时成立，必须调用 ask_user 让用户选择后再继续；不要在普通回复里提问后就结束本轮，也不要在没有用户选择时自行取舍。',
+          '- 只能提交到当前任务分支（任务分支与冲突文件见冲突通知）：不要修改或合并基线分支（base），不要 push 到远端，不要手动触发合并或交付。',
+          '- 完成后用简洁中文总结冲突如何解决、运行了哪些验证；本轮结束后系统会自动重试交付。',
+        ].join('\n')
+      );
+    }
+    if (toolset.workflow && toolset.workflow.mode !== 'merge') {
       const wfTools = toolset.defs.map((d) => d.function.name).filter((n) => ['submit_plan', 'report_review', 'save_artifact'].includes(n));
       parts.push(
         `## 任务协作工作流\n当前是看板任务的自动流程运行（模式：${toolset.workflow.mode}）。可用编排工具：${wfTools.join('、')}。\n- 你是流程中的一个执行角色：规划阶段由总控助手调用 submit_plan 提交可执行步骤；执行阶段按分配到的单个步骤完成工作；验收阶段由验收 Agent 逐条对照验收标准的稳定编号调用 report_review 提交 grades 与结论（缺失/重复/多余编号、非布尔 passed 或空 evidence 会被拒绝，总体 passed 由逐条结果重算）。\n- 约定优先，按需生成专家：规划时默认所有步骤由总控自己执行；只有当任务确实需要专门视角、专业产出或独立并行时，才在 submit_plan 的 subagents 里内联定义专家（key / name / systemPrompt 要针对本任务写清职责与输出要求），步骤用 agentKey 引用；需要独立评审时可选定义 reviewer，省略则默认总控自审。不要为了分工而分工，也不要要求用户预先配置 Agent。\n- 调用 submit_plan 或 report_review 成功后本轮会立即结束，不要在这些工具之后继续输出或调用其他工具。\n- save_artifact 用于保存值得留存的正式产物，不用于记录临时进度。\n- 不要提交或推送 Git，除非用户明确要求；文件修改留在当前任务工作目录内。\n- 完成时用简洁中文总结做了什么、验证结果与遗留问题。`
@@ -4521,7 +4633,7 @@ export class WebRunner {
       }
       try {
         const current = this.store.getSessionRow(sessionId);
-        if (current?.kind === 'task' && !run.workflow) {
+        if (current?.kind === 'task' && (!run.workflow || run.workflow.mode === 'merge')) {
           this.recordTaskEvent(sessionId, {
             type: 'run_finished',
             phase: settlePhase,
@@ -4539,7 +4651,7 @@ export class WebRunner {
       run.resolveDone();
       try {
         const current = this.store.getSessionRow(sessionId);
-        if (current?.kind === 'task' && !run.workflow) {
+        if (current?.kind === 'task' && (!run.workflow || run.workflow.mode === 'merge')) {
           setImmediate(() => {
             try {
               this.onTaskRunSettled?.(sessionId);

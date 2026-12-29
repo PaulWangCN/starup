@@ -132,8 +132,11 @@ export function resolveUnattendedAsk(input: UnattendedAskInput): UnattendedAskRe
   };
 }
 
-/** delegate：只读子代理运行模式（只允许只读检索工具，其余一律硬拒绝）。 */
-export type WorkMode = 'chat' | 'plan' | 'step' | 'review' | 'delegate';
+/**
+ * delegate：只读子代理运行模式（只允许只读检索工具，其余一律硬拒绝）。
+ * merge：任务对话里的「合并冲突自动处理」运行模式（非 consult、非只读；不提供编排工具）。
+ */
+export type WorkMode = 'chat' | 'plan' | 'step' | 'review' | 'merge' | 'delegate';
 
 export interface ToolAssessment {
   category: PolicyCategory;
@@ -440,6 +443,21 @@ export function assessToolCall(
       target: clip(url, 120),
       effectText: '会发起外部网络请求（仅公网 http/https），目标站点可以看到请求来源。',
       risk: 'low',
+    };
+  }
+  // 合并冲突自动处理（merge）：不是规划/验收阶段，不提供 submit_plan / report_review。
+  // 模型幻觉调用时直接拒绝，避免在冲突处理回合误触发计划提交或验收。
+  if (mode === 'merge' && (name === 'submit_plan' || name === 'report_review')) {
+    return {
+      category: 'exec',
+      effect: 'deny',
+      actionKey: `merge:unavailable:${name}`,
+      title: `合并冲突处理不可调用：${name}`,
+      detail: '',
+      target: '',
+      effectText: '',
+      risk: 'low',
+      hardDeny: `${name} 在「合并冲突自动处理」模式不提供：请直接解决冲突（无实质矛盾时保留双方有效改动并验证），功能矛盾时调用 ask_user 让用户选择，并在本轮结束前完成处理。`,
     };
   }
   if (AUTO_TOOLS.has(name)) {
