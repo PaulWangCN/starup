@@ -663,6 +663,13 @@ export interface SendMessageResponse {
   eventSeq: number;
 }
 
+/** 运行中插话：mode='steered' 注入当前运行；mode='sent' 表示当时未在运行、已按普通发送启动新一轮。 */
+export interface SteerSessionResponse {
+  ok: boolean;
+  mode: 'steered' | 'sent';
+  message: UiMessage;
+}
+
 export interface RetryResponse {
   ok: boolean;
   runId: string;
