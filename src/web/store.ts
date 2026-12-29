@@ -2889,6 +2889,12 @@ export class WebStore {
     return rows.map((r) => this.workerRow(r));
   }
 
+  /** 全部任务的 worker 轻量状态（看板批量推导进度用，一次查询，不读报告等大字段）。 */
+  listWorkerStatuses(): Array<{ taskId: string; status: WorkerStatus }> {
+    const rows = this.stmt('SELECT task_id, status FROM workflow_workers').all() as any[];
+    return rows.map((r) => ({ taskId: r.task_id as string, status: r.status as WorkerStatus }));
+  }
+
   getWorker(id: string): WorkflowWorker | null {
     const row = this.stmt('SELECT * FROM workflow_workers WHERE id = ?').get(id);
     return row ? this.workerRow(row) : null;
