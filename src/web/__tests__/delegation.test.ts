@@ -117,7 +117,7 @@ function textResponse(text: string) {
 
 function isChildPayload(payload: any): boolean {
   const sys = payload?.messages?.[0]?.content;
-  return typeof sys === 'string' && sys.includes('[只读子代理]');
+  return typeof sys === 'string' && sys.includes('通过 delegate_task 委派的只读子代理');
 }
 
 function toolNames(payload: any): string[] {

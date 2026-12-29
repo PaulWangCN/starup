@@ -784,24 +784,44 @@ test('MCP：OpenCode 导入、stdio 启停、工具发现/调用、注入与解�
   const missingTool = await mcp.callTool(mcpId, 'no_such_tool', {});
   expect(missingTool.success).toBe(false);
 
-  const agent3 = await api('POST', '/agents', { name: 'MCP 助手', mcpServerIds: [mcpId] });
+  const coordinator = (await api('GET', '/agents')).data.agents.find((a: any) => a.id === 'builtin-assistant');
+  expect(coordinator).toBeTruthy();
+  const boundMcpIds = [...(coordinator.mcpServerIds || []), mcpId];
+  const agent3 = await api('POST', '/agents', { name: 'MCP 助手', mcpServerIds: boundMcpIds });
   expect(agent3.status).toBe(201);
-  expect(agent3.data.agent.mcpServerIds).toEqual([mcpId]);
+  expect(agent3.data.agent.mcpServerIds).toEqual(boundMcpIds);
   const agent3Id = agent3.data.agent.id;
+  expect((await api('PUT', '/agents/builtin-assistant', { mcpServerIds: boundMcpIds })).status).toBe(200);
 
-  const toolNames = async (): Promise<string[]> => {
-    const row = store.getSessionRow(chatSessionId);
-    const agent = getAgent(store, agent3Id);
-    const toolset = await (runner as any).buildToolset(row, agent);
+  // 常规会话只读边界不注入 MCP；编排器真实任务工具集必须能看到绑定的 MCP。
+  const consult = await api('POST', '/sessions', {
+    workspaceId: gitWorkspaceId, agentId: 'builtin-assistant', title: 'MCP 咨询', isolation: false,
+  });
+  expect(consult.status).toBe(201);
+  const consultRow = store.getSessionRow(consult.data.session.id);
+  if (!consultRow) throw new Error('missing consult session');
+  const consultTools = await (runner as any).buildToolset(consultRow, getAgent(store, 'builtin-assistant'), undefined, '', false);
+  expect(consultTools.defs.map((d: any) => d.function.name)).not.toContain(`mcp__${srv.slug}__echo`);
+  const createdTask = await api('POST', '/tasks', {
+    title: 'MCP 执行', workspaceId: gitWorkspaceId, description: '',
+  });
+  expect(createdTask.status).toBe(201);
+  expect(createdTask.data.task.agentId).toBe('builtin-assistant');
+  const taskId = createdTask.data.task.id as string;
+  const executionTaskId = taskId;
+  const taskRow = store.getSessionRow(taskId);
+  if (!taskRow) throw new Error('missing execution task');
+  const taskTools = async () => {
+    const toolset = await (runner as any).buildToolset(taskRow, getAgent(store, taskRow.agentId), { mode: 'plan' }, '', false);
     return toolset.defs.map((d: any) => d.function.name as string);
   };
-  expect(await toolNames()).toContain(`mcp__${srv.slug}__echo`);
+  expect(await taskTools()).toContain(`mcp__${srv.slug}__echo`);
 
   // 停止后不再注入
   const stopped = await api('POST', `/mcp/${mcpId}/stop`);
   expect(stopped.status).toBe(200);
   expect(stopped.data.server.runtime.status).toBe('stopped');
-  expect(await toolNames()).not.toContain(`mcp__${srv.slug}__echo`);
+  expect(await taskTools()).not.toContain(`mcp__${srv.slug}__echo`);
   const callStopped = await mcp.callTool(mcpId, 'echo', { text: 'x' });
   expect(callStopped.success).toBe(false);
 
@@ -809,14 +829,14 @@ test('MCP：OpenCode 导入、stdio 启停、工具发现/调用、注入与解�
   const restarted = await api('POST', `/mcp/${mcpId}/restart`);
   expect(restarted.status).toBe(200);
   expect(restarted.data.server.runtime.status).toBe('running');
-  expect(await toolNames()).toContain(`mcp__${srv.slug}__echo`);
+  expect(await taskTools()).toContain(`mcp__${srv.slug}__echo`);
 
   // 停用服务 → 停止且不可注入
   const disabled = await api('PUT', `/mcp/${mcpId}`, { enabled: false });
   expect(disabled.status).toBe(200);
   expect(disabled.data.server.enabled).toBe(false);
   expect(disabled.data.server.runtime.status).toBe('stopped');
-  expect(await toolNames()).not.toContain(`mcp__${srv.slug}__echo`);
+  expect(await taskTools()).not.toContain(`mcp__${srv.slug}__echo`);
 
   const logs = await api('GET', `/mcp/${mcpId}/logs`);
   expect(logs.status).toBe(200);
@@ -824,6 +844,14 @@ test('MCP：OpenCode 导入、stdio 启停、工具发现/调用、注入与解�
 
   const removed = await api('DELETE', `/mcp/${mcpId}`);
   expect(removed.status).toBe(200);
+  if (executionTaskId) {
+    const cwd = store.getSessionRow(executionTaskId)?.cwd || '';
+    const cleanup = await api('POST', `/sessions/${executionTaskId}/worktree/cleanup`, { deleteBranch: true });
+    expect(cleanup.status).toBe(200);
+    expect(cleanup.data.removed).toBe(true);
+    expect(fs.existsSync(cwd)).toBe(false);
+    expect((await api('DELETE', `/tasks/${executionTaskId}`)).status).toBe(200);
+  }
   const agentsAfter = await api('GET', '/agents');
   const agentAfter = agentsAfter.data.agents.find((a: any) => a.id === agent3Id);
   expect(agentAfter.mcpServerIds).toEqual([]);

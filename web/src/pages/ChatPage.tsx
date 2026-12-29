@@ -883,7 +883,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                 <div className="chat-promote-text">
                   <Rocket size={14} aria-hidden="true" />
                   <span>
-                    <strong>需求聊清楚了？</strong> 开始开发后会自动生成计划并逐步推进；需要你确认时，确认后才开始改代码，可在任务主页跟踪。
+                    <strong>咨询对话，只读查资料、讨论方案。</strong> 把想法聊清楚后点「开始开发」，转换到独立的任务流程来改代码、跑测试。
                   </span>
                 </div>
                 <Button variant="primary" size="sm" icon={<Rocket size={13} />} loading={promoting} onClick={() => void promoteToTask()}>
@@ -912,8 +912,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               </span>
               <h2>开始一段新对话</h2>
               <p>
-                   从左侧选择一个会话继续，或新建对话。发送消息即由总控助手在选定工作区中自主执行，
-                   需要时自动生成专家，敏感动作先问你；需要任务化跟踪时，到任务页创建任务。
+                   从左侧选择一个会话继续，或新建咨询对话。先和总控助手查资料、讨论方案，不修改文件；
+                   需要落地时点「开始开发」或在任务页创建任务，确认计划后再执行。
               </p>
               <div className="chat-empty-actions">
                 <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
@@ -925,7 +925,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               </div>
               <div className="chat-empty-tips">
                 <span>
-                  <Sparkles size={12} aria-hidden="true" /> 自主执行 · 敏感动作先问你
+                  <Sparkles size={12} aria-hidden="true" /> 只读咨询 · 改动另开任务
                 </span>
                 <span>Enter 发送 · Shift+Enter 换行</span>
               </div>

@@ -196,15 +196,17 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(pathHit.results.some((x) => x.file === 'src/legacy.js')).toBe(true);
 
     expect(() => service.search(root, '   ')).toThrow(/query|查询/i);
-    // 用法统计：工具调用（record 默认 true）才计入，UI 搜索传 record:false 不计。
+    // 用法统计：不传 record 时按工具调用计入，UI 搜索传 record:false 不计。
+    const beforeUsage = service.status(root).usage;
+    const shown = service.search(root, 'Calculator', { record: undefined, limit: 3 });
     const st = service.status(root);
-    expect(st.usage.searches).toBeGreaterThanOrEqual(1);
-    expect(st.usage.toolCalls).toBeGreaterThanOrEqual(1);
-    expect(st.usage.savedChars).toBeGreaterThan(0);
+    expect(st.usage.searches).toBe(beforeUsage.searches + 1);
+    expect(st.usage.toolCalls).toBe(beforeUsage.toolCalls + 1);
+    expect(st.usage.savedChars).toBeGreaterThanOrEqual(beforeUsage.savedChars);
     expect(st.usage.savedTokensEstimate).toBe(Math.ceil(st.usage.savedChars / 4));
     const afterUi = service.search(root, 'Calculator', { record: false });
     expect(service.status(root).usage.searches).toBe(st.usage.searches);
-    expect(afterUi.total).toBeGreaterThan(0);
+    expect(afterUi.results).toEqual(shown.results);
 
     const rendered = require('../codeIndex').renderSearchResult(sym) as string;
     expect(rendered).toContain('src/math.ts');
@@ -643,7 +645,7 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     }
   });
 
-  test('真实工具集：禁用时不暴露代码工具；只读子代理只拿到白名单工具；运行时查询计入用量', async () => {
+  test('真实工具集：禁用时不暴露代码工具；只读子代理只拿到白名单工具；查询可用且不虚报节省用量', async () => {
     const ts = await (runner as any).buildToolset(row(), agent, null, '', true);
     const names = ts.defs.map((d: any) => d.function.name);
     for (const n of ['code_search', 'code_references', 'code_context', 'read', 'glob', 'grep']) {
@@ -671,11 +673,12 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
 
     const status = runner.codeIndexService.status(workspaceDir, { workspaceId: 'ws-cg' });
     expect(status.indexed).toBe(true);
-    expect(status.usage.searches).toBe(1);
-    expect(status.usage.references).toBe(1);
-    expect(status.usage.contexts).toBe(1);
-    expect(status.usage.toolCalls).toBe(3);
-    expect(status.usage.savedChars).toBeGreaterThan(0);
+    // 只读检索不写入用量账本，也不虚报「节省 token」。
+    expect(status.usage.searches).toBe(0);
+    expect(status.usage.references).toBe(0);
+    expect(status.usage.contexts).toBe(0);
+    expect(status.usage.toolCalls).toBe(0);
+    expect(status.usage.savedChars).toBe(0);
 
     runner.codeIndexService.updateSettings({ enabled: false });
     const off = await (runner as any).buildToolset(row(), agent, null, '', true);
@@ -688,10 +691,13 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     expect(blocked.error).toContain('已关闭');
     runner.codeIndexService.updateSettings({ enabled: true });
 
-    // 主 Agent 对话工具集：代码工具存在，且默认对话不暴露 delegate_task。
-    const chat = await (runner as any).buildToolset(row(), agent, null, '', false);
-    const chatNames = chat.defs.map((d: any) => d.function.name);
-    expect(chatNames).toEqual(expect.arrayContaining(['code_search', 'code_references', 'code_context', 'read', 'glob', 'grep']));
+    // 只读咨询保留完整代码检索，不附带写入和编排入口。
+    const consult = await (runner as any).buildToolset(row(), agent, undefined, '', false);
+    const consultNames = consult.defs.map((d: any) => d.function.name);
+    const readTools = ['code_search', 'code_references', 'code_context', 'read', 'glob', 'grep'];
+    const writeTools = ['write', 'edit', 'bash', 'submit_plan'];
+    expect(consultNames).toEqual(expect.arrayContaining(readTools));
+    expect(consultNames).not.toEqual(expect.arrayContaining(writeTools));
   });
 });
 

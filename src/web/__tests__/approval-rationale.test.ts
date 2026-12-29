@@ -223,7 +223,23 @@ async function bootstrapChat(srv: RunningWebServer, root: string): Promise<{ wor
     isolation: false,
   });
   if (session.status !== 201) throw new Error(`创建会话失败：${session.status} ${JSON.stringify(session.data)}`);
-  return { workspaceId: ws.data.workspace.id, sessionId: session.data.session.id };
+  // 此用例覆盖写入审批链路；普通咨询只读，未规划的对话任务也不授予写工具。
+  const taskSessionId = session.data.session.id;
+  const promoted = await api(srv, 'POST', `/api/sessions/${taskSessionId}/start-task`, {
+    title: '审批说明链路', goal: '验证审批说明', acceptance: ['审批通过并写入'], autoStart: false,
+  });
+  if (promoted.status !== 201) throw new Error(`创建审批任务失败：${promoted.status} ${JSON.stringify(promoted.data)}`);
+  // 这条用例只验证审批生命周期；在真实 chat 任务会话里模拟规划后的 step 工具集。
+  const row = srv.store.getSessionRow(taskSessionId)!;
+  const original = (srv.runner as any).buildToolset.bind(srv.runner) as (...args: unknown[]) => unknown;
+  (srv.runner as any).buildToolset = (
+    _r: unknown, agent: any, _wf: any, runId: string, readonly: boolean,
+  ) => original(
+    { ...row, kind: 'step', parentTaskId: taskSessionId }, agent,
+    { mode: 'step', taskId: taskSessionId, stageId: row.taskStatus!, stepId: 'approval-rationale' },
+    runId, readonly, false, false, true,
+  );
+  return { workspaceId: ws.data.workspace.id, sessionId: taskSessionId };
 }
 
 const ORIGINAL_ENV: Record<string, string | undefined> = {};

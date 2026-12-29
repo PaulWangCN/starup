@@ -977,7 +977,7 @@ export class CodeIndexService {
       }
       if (saved > 0) {
         u.savedChars += saved;
-        u.savedTokensEstimate += usageTokens(saved);
+        u.savedTokensEstimate = usageTokens(u.savedChars);
       }
       this.setMeta(h, 'usage', JSON.stringify(u));
       this.recordActivityInternal(h, kind, data.text);
@@ -1462,7 +1462,7 @@ export class CodeIndexService {
       results: sliced,
       truncated,
     };
-    if (opts.record) {
+    if (opts.record !== false) {
       const rendered = renderSearchResult(result);
       let baselineBytes = 0;
       for (const f of matchedFiles) baselineBytes += g.files.get(f)?.bytes || 0;
@@ -1784,7 +1784,7 @@ export class CodeIndexService {
     };
     const rendered = renderReferences(result);
     result.savedChars = Math.max(0, baselineBytes - rendered.length);
-    if (opts.record) {
+    if (opts.record !== false) {
       this.recordUsage(root, 'references', {
         savedChars: result.savedChars,
         text: `引用与影响面「${clipLine(sym, 48)}」· ${result.definitionTotal} 个定义 · ${result.totalHits} 处引用 · 估算省约 ${usageTokens(result.savedChars)} tokens`,
@@ -2007,7 +2007,7 @@ export class CodeIndexService {
     } else {
       text += '\n\n> 以上由本地代码图谱生成；文件:行号可直接用于引用，高置信关系基于同文件/本地 import 词法解析，动态调用可能未覆盖。';
     }
-    if (opts.record) {
+    if (opts.record !== false) {
       let baselineBytes = 0;
       for (const f of consultedFiles) baselineBytes += g.files.get(f)?.bytes || 0;
       const savedChars = Math.max(0, baselineBytes - text.length);
