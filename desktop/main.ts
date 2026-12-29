@@ -25,6 +25,7 @@ import {
   Tray,
 } from 'electron';
 import type { IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from 'electron';
+import { execFile } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -67,6 +68,14 @@ import {
   trayIconSize,
   type TrayHintTracker,
 } from './tray';
+import {
+  DISABLED_SHORTCUT_SUFFIX,
+  STARUP_AUMID,
+  buildShortcutScriptArgs,
+  buildShortcutScriptEnv,
+  planNotifyIdentityRepair,
+  type NotifyIdentityPlan,
+} from './notify-identity';
 // 运行期从已编译的 dist/web/server.js 加载（与 Web 控制台共用同一份服务实现）；
 // 桌面独立 tsconfig 的 rootDir 为 desktop，因此这里用局部接口描述所需契约，避免把后端整棵依赖树纳入编译。
 interface StartWebServerOptions {
@@ -254,30 +263,13 @@ function isMainWindowBackgrounded(): boolean {
 }
 
 const inboxNotifier = createInboxNotifier({
-  notify: (item, options) => {
-    try {
-      if (typeof Notification.isSupported === 'function' && !Notification.isSupported()) return false;
-      const notification = new Notification({
-        title: item.title,
-        body: item.body,
-        silent: options.silent === true,
-      });
-      liveNotifications.add(notification);
-      const release = (): void => {
-        liveNotifications.delete(notification);
-      };
-      notification.on('click', () => {
-        release();
-        options.onClick();
-      });
-      notification.on('close', release);
-      notification.on('failed', release);
-      notification.show();
-      return true;
-    } catch {
-      return false;
-    }
-  },
+  notify: (item, options) =>
+    presentNotification({
+      title: item.title,
+      body: item.body,
+      silent: options.silent === true,
+      onClick: () => options.onClick(),
+    }),
   showWindow: () => showAndFocusMainWindow(),
   openInbox: () => sendCommand('open-inbox'),
 });
@@ -322,6 +314,68 @@ function iconPath(): string | undefined {
     }
   }
   return undefined;
+}
+
+/** 通知使用的应用图标：Windows 优先 .ico，其余平台优先 .png；都没有时回退窗口图标解析结果。 */
+function resolveNotificationIcon(): string | undefined {
+  try {
+    const candidates = trayIconCandidates({
+      platform: process.platform,
+      isDev: IS_DEV,
+      appPath: app.getAppPath(),
+      resourcesPath: process.resourcesPath,
+    });
+    const file = pickFirstExistingPath(candidates);
+    if (file) return file;
+  } catch {
+    /* 候选解析失败时回退窗口图标 */
+  }
+  return iconPath();
+}
+
+interface DesktopNotificationOptions {
+  title: string;
+  body: string;
+  silent?: boolean;
+  onClick?: () => void;
+}
+
+/**
+ * 统一的系统通知入口：带上 StarUp 图标（Windows 顶栏名称/图标另由 AUMID 快捷方式决定，见 ensureWindowsNotifyIdentity），
+ * 点击后执行回调；不支持或失败时返回 false，由调用方决定降级方式。
+ */
+function presentNotification(options: DesktopNotificationOptions): boolean {
+  try {
+    if (typeof Notification.isSupported === 'function' && !Notification.isSupported()) return false;
+    const icon = resolveNotificationIcon();
+    const notification = new Notification({
+      title: options.title,
+      body: options.body,
+      silent: options.silent === true,
+      ...(icon ? { icon } : {}),
+    });
+    liveNotifications.add(notification);
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      liveNotifications.delete(notification);
+    };
+    notification.on('click', () => {
+      release();
+      try {
+        if (typeof options.onClick === 'function') options.onClick();
+      } catch {
+        /* 点击回调异常不影响主进程 */
+      }
+    });
+    notification.on('close', release);
+    notification.on('failed', release);
+    notification.show();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ------------------------------------------------------------ 系统托盘（关闭到后台）
@@ -423,30 +477,20 @@ function createTray(): void {
   }
 }
 
-/** 首次隐藏到后台时提示一次如何彻底退出；通知不可用时静默跳过，不影响主流程。 */
+/** 首次隐藏到后台时提示一次如何彻底退出；通知不可用时回退托盘气泡（仅 Windows），失败不影响主流程。 */
 function showBackgroundHintOnce(): void {
   try {
     if (!trayHintTracker) trayHintTracker = createTrayHintTracker(resolveTrayHintMarkerPath(USER_DATA_DIR));
     if (!trayHintTracker.claim()) return;
     const { title, body } = buildBackgroundHint(process.platform);
-    try {
-      if (typeof Notification.isSupported === 'function' && Notification.isSupported()) {
-        const notification = new Notification({ title, body });
-        liveNotifications.add(notification);
-        const release = (): void => {
-          liveNotifications.delete(notification);
-        };
-        notification.on('click', () => {
-          release();
-          showAndFocusMainWindow();
-        });
-        notification.on('close', release);
-        notification.on('failed', release);
-        notification.show();
-        return;
-      }
-    } catch {
-      /* 系统通知不可用时回退托盘气泡 */
+    if (
+      presentNotification({
+        title,
+        body,
+        onClick: () => showAndFocusMainWindow(),
+      })
+    ) {
+      return;
     }
     try {
       if (process.platform === 'win32' && isTrayReady()) {
@@ -1151,10 +1195,117 @@ function resolveDesktopMasterKey(): { masterKey: string; masterKeySource: 'safeS
   }
 }
 
+// ------------------------------------------------------------ Windows 通知身份（AUMID 快捷方式）
+function listStartMenuShortcuts(dir: string): string[] {
+  const out: string[] = [];
+  const walk = (current: string, depth: number): void => {
+    if (depth > 3) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) walk(full, depth + 1);
+      else if (entry.isFile() && /\.lnk$/i.test(entry.name)) out.push(full);
+    }
+  };
+  walk(dir, 0);
+  return out;
+}
+
+function readShortcutBytes(file: string): Buffer | null {
+  try {
+    return fs.readFileSync(file);
+  } catch {
+    return null;
+  }
+}
+
+let notifyIdentityChecked = false;
+
+/**
+ * Windows 通知身份自愈（best-effort，不阻断启动）：
+ * toast 顶栏的应用名称与图标来自「AUMID 相同的开始菜单快捷方式」。若别的快捷方式（例如指向 dev electron.exe 的
+ * Electron.lnk）也声明了 com.starup.desktop，Windows 会把通知归到它名下；开始菜单缺少带 AUMID 的 StarUp 快捷方式时
+ * 也会回退到进程 exe 的元数据（显示 Electron）。这里把用户级开始菜单里这类冲突快捷方式重命名为 .disabled（可逆），
+ * 并在没有任何带 AUMID 的 StarUp 快捷方式时补建一条。非 Windows / E2E / 任一步失败都只写日志并跳过。
+ */
+function ensureWindowsNotifyIdentity(): void {
+  if (notifyIdentityChecked) return;
+  notifyIdentityChecked = true;
+  if (process.platform !== 'win32' || IS_E2E || !gotLock) return;
+  let plan: NotifyIdentityPlan | null = null;
+  try {
+    plan = planNotifyIdentityRepair({
+      platform: process.platform,
+      isE2E: IS_E2E,
+      isPackaged: app.isPackaged,
+      execPath: process.execPath,
+      appPath: app.getAppPath(),
+      iconFile: resolveNotificationIcon(),
+      env: process.env,
+      listShortcuts: listStartMenuShortcuts,
+      readFile: readShortcutBytes,
+    });
+  } catch (err) {
+    console.warn('[desktop] 检查 Windows 通知身份失败：', err);
+    return;
+  }
+  if (!plan) return;
+
+  for (const file of plan.disable) {
+    try {
+      const disabledPath = `${file}${DISABLED_SHORTCUT_SUFFIX}`;
+      try {
+        if (fs.existsSync(disabledPath)) fs.rmSync(disabledPath, { force: true });
+      } catch {
+        /* 旧备份清理失败不阻断重命名 */
+      }
+      fs.renameSync(file, disabledPath);
+      console.log(`[desktop] 已停用抢占通知身份的快捷方式：${file} → ${path.basename(disabledPath)}`);
+    } catch (err) {
+      console.warn(`[desktop] 停用冲突快捷方式失败：${file}`, err);
+    }
+  }
+  if (plan.unmanaged.length > 0) {
+    console.warn(
+      `[desktop] 系统级开始菜单存在占用 ${STARUP_AUMID} 的快捷方式（无写权限，未处理）：${plan.unmanaged.join('；')}`
+    );
+  }
+  const createPlan = plan.create;
+  if (!createPlan) return;
+  try {
+    execFile(
+      'powershell.exe',
+      buildShortcutScriptArgs(),
+      {
+        env: { ...process.env, ...buildShortcutScriptEnv(createPlan) },
+        timeout: 30000,
+        windowsHide: true,
+        maxBuffer: 1024 * 1024,
+      },
+      (error, _stdout, stderr) => {
+        if (error) {
+          const detail = stderr ? `（${String(stderr).trim().slice(0, 300)}）` : '';
+          console.warn(`[desktop] 补建通知身份快捷方式失败：${error.message || error}${detail}`);
+          return;
+        }
+        console.log(`[desktop] 已注册 StarUp 通知身份快捷方式：${createPlan.lnkPath}`);
+      }
+    );
+  } catch (err) {
+    console.warn('[desktop] 启动通知身份注册脚本失败：', err);
+  }
+}
+
 // ------------------------------------------------------------ 启动与退出
 async function boot(): Promise<void> {
   await app.whenReady();
   if (!gotLock) return;
+  ensureWindowsNotifyIdentity();
   desktopPreferences = loadDesktopPreferences(DESKTOP_PREFERENCES_FILE);
   trayHintTracker = createTrayHintTracker(resolveTrayHintMarkerPath(USER_DATA_DIR));
   runningTaskCount = 0;
