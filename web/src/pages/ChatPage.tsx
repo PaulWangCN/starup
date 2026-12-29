@@ -916,8 +916,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         description={
           deleteTarget
             ? deleteTarget.kind === 'task'
-              ? `将删除任务「${deleteTarget.title}」及其全部消息记录，并从看板移除该任务。若有独立 worktree，磁盘上的 worktree 目录与分支会保留，可在设置页清理。此操作不可撤销。`
-              : `将删除对话「${deleteTarget.title}」及其全部消息记录。若有独立 worktree，磁盘上的 worktree 目录与分支会保留，可在设置页清理。此操作不可撤销。`
+              ? `将删除任务「${deleteTarget.title}」及其全部消息记录，并从看板移除该任务。若有独立 worktree，磁盘上的 worktree 目录与分支会保留。此操作不可撤销。`
+              : `将删除对话「${deleteTarget.title}」及其全部消息记录。若有独立 worktree，磁盘上的 worktree 目录与分支会保留。此操作不可撤销。`
             : undefined
         }
         confirmLabel={deleteTarget?.kind === 'task' ? '删除任务' : '删除对话'}
