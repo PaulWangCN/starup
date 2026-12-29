@@ -222,14 +222,17 @@ describe('控制台图片附件与语音 HTTP API', () => {
     const built = svc.build(sessionB);
     const last = built.messages[built.messages.length - 1];
     expect(Array.isArray(last.content)).toBe(true);
-    expect((last.content as ConversationContentPart[])[0]).toEqual({
+    const parts = last.content as ConversationContentPart[];
+    // ACP 主动上下文压缩会为每条消息前置稳定引用标签，原多模态内容保持其后。
+    expect(parts[0]).toMatchObject({ type: 'text', text: expect.stringMatching(/^<acp tokens="\d+" type="user">m\d+<\/acp>$/) });
+    expect(parts[1]).toEqual({
       type: 'image_url',
       image_url: { url: dataUrl },
     });
     const userMsg: UiMessage = store.listMessages(sessionB).find((m) => m.id === msg.id)!;
     expect(userMsg.content).toBe('');
     expect(userMsg.attachments?.[0].id).toBe(up.data.attachment.id);
-    expect(estimateContentTokens(last.content)).toBe(800);
+    expect(estimateContentTokens(last.content)).toBe(estimateContentTokens([parts[0]]) + 800);
 
     // 附件不可用时不泄漏 base64，仅给文字占位；保存的消息仍保留文本。
     const fallback = expandStoredMessages([userMsg], () => null);

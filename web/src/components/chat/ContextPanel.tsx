@@ -36,6 +36,7 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
   const [contextLoading, setContextLoading] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [restoringBlock, setRestoringBlock] = useState<string | null>(null);
 
   const loadContext = useCallback(async () => {
     setContextLoading(true);
@@ -73,17 +74,31 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
   };
 
   const resetSummary = async () => {
-    if (!context?.summary) return;
+    if (!context?.summary && !(context?.acp?.activeBlocks || 0)) return;
     setResetting(true);
     try {
       const res = await api.resetSessionSummary(session.id);
       setContext(res.context);
-      toast.success('已清除摘要，全部原始消息重新进入上下文');
+      toast.success('已恢复全部原文，压缩块与旧摘要均已展开');
       onRefresh();
     } catch (e) {
-      toast.error(errMsg(e, '清除摘要失败'));
+      toast.error(errMsg(e, '恢复原文失败'));
     } finally {
       setResetting(false);
+    }
+  };
+
+  const restoreBlock = async (blockId: string) => {
+    setRestoringBlock(blockId);
+    try {
+      const res = await api.decompressAcpBlock(session.id, blockId);
+      setContext(res.context);
+      toast.success(`已展开压缩块 ${blockId}，原始消息重新进入上下文`);
+      onRefresh();
+    } catch (e) {
+      toast.error(errMsg(e, '展开压缩块失败'));
+    } finally {
+      setRestoringBlock(null);
     }
   };
 
@@ -161,7 +176,7 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
                   占上下文窗口 · {context.estimatedTokens.toLocaleString()} / {context.contextWindow.toLocaleString()} tokens
                 </span>
                 <Badge variant={context.autoCompact ? 'success' : 'neutral'} dot>
-                  {context.autoCompact ? '自动压缩' : '仅手动'}
+                  {context.autoCompact ? 'ACP 主动压缩' : '仅手动'}
                 </Badge>
               </div>
               <div
@@ -176,12 +191,60 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
               </div>
               <div className="ctx-brain-meta">
                 <span>
-                  自动压缩阈值{thresholdPct !== null ? ` ${thresholdPct}%` : ''}（{context.threshold.toLocaleString()} tokens，当前已用阈值进度{' '}
+                  压缩提醒阈值{thresholdPct !== null ? ` ${thresholdPct}%` : ''}（{context.threshold.toLocaleString()} tokens，当前已用阈值进度{' '}
                   {Math.round(context.usagePercent)}%）
                 </span>
-                <span>已压缩 {context.coveredMessages} / {context.totalMessages} 条</span>
-                <span>摘要 {context.summaryTokens.toLocaleString()} tokens</span>
+                {context.acp ? (
+                  <>
+                    <span>
+                      ACP 压缩块 {context.acp.activeBlocks} 活跃 / {context.acp.totalBlocks} 个 · 覆盖 {context.acp.coveredRefs} 条引用
+                    </span>
+                    <span>
+                      已分配 {context.acp.refCount} 条消息引用 {context.acp.savedTokens > 0 ? `· 节省约 ${context.acp.savedTokens.toLocaleString()} tokens` : ''}
+                    </span>
+                  </>
+                ) : (
+                  <span>已压缩 {context.coveredMessages} / {context.totalMessages} 条 · 摘要 {context.summaryTokens.toLocaleString()} tokens</span>
+                )}
               </div>
+              {context.acp && context.acp.blocks.length > 0 && (
+                <div className="ctx-acp-blocks">
+                  <div className="ctx-brain-savings">
+                    ACP 压缩块（消息带 mNNNNN 引用标签，由模型通过 compress 创建；原始消息始终保留）
+                  </div>
+                  {context.acp.blocks
+                    .slice()
+                    .reverse()
+                    .map((b) => (
+                      <div key={b.id} className="ctx-acp-block">
+                        <div className="ctx-acp-block-head">
+                          <span className="ctx-acp-block-id mono">{b.id}</span>
+                          <Badge variant={b.active ? 'success' : 'neutral'} dot>
+                            {b.active ? '已压缩' : '已展开'}
+                          </Badge>
+                          <span className="ctx-acp-block-topic">{b.topic || '未命名主题'}</span>
+                        </div>
+                        <div className="ctx-hint">
+                          {b.startRef}–{b.endRef} · 第 {b.tier} 层 · {b.refCount} 条片段 ·{' '}
+                          {b.tokensBefore.toLocaleString()} → {b.tokensAfter.toLocaleString()} tokens
+                        </div>
+                        <div className="ctx-acp-block-summary">{b.summary}</div>
+                        {b.active && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            loading={restoringBlock === b.id}
+                            disabled={restoringBlock !== null || resetting || compacting}
+                            onClick={() => void restoreBlock(b.id)}
+                            title="恢复该块覆盖的原始消息到上下文，并移除对应摘要"
+                          >
+                            展开原文
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                </div>
+              )}
               {context.summary ? (
                 <details className="ctx-brain-summary" open>
                   <summary>
@@ -193,7 +256,9 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
                   <div className="ctx-brain-summary-text">{context.summary}</div>
                 </details>
               ) : (
-                <div className="ctx-hint">还没有摘要。对话较长或接近阈值时，系统会自动把早期对话压缩成摘要以节省 token。</div>
+                <div className="ctx-hint">
+                  还没有旧版滚动摘要。上下文治理由模型主动完成：对话变长或接近阈值时，模型会收到提醒并用 compress 把较早的 mNNNNN 区间压缩成摘要块，原始消息始终保留，可随时展开还原。
+                </div>
               )}
               {(context.compactions > 0 || context.tokensSaved > 0) && (
                 <div className="ctx-brain-savings">
@@ -206,13 +271,17 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
                   variant="secondary"
                   icon={<Minimize2 size={12} />}
                   loading={compacting}
-                  disabled={context.totalMessages === 0 || resetting}
+                  disabled={context.totalMessages === 0 || resetting || restoringBlock !== null || (context.acp?.activeBlocks || 0) > 0}
                   onClick={() => void compactNow()}
-                  title="把较早的对话整理成摘要，保留摘要与最近消息"
+                  title={
+                    (context.acp?.activeBlocks || 0) > 0
+                      ? '已有活跃的 ACP 压缩块；请先展开全部原文再使用旧版滚动摘要'
+                      : '调用辅助模型把较早的对话整理为旧版滚动摘要（ACP 未覆盖时的后备）；日常压缩由模型用 compress 主动完成'
+                  }
                 >
-                  立即压缩
+                  旧版总结
                 </Button>
-                {context.summary && (
+                {(context.summary || (context.acp?.activeBlocks || 0) > 0) && (
                   <Button
                     size="sm"
                     variant="danger-ghost"
@@ -220,9 +289,9 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
                     loading={resetting}
                     disabled={compacting}
                     onClick={() => void resetSummary()}
-                    title="删除摘要，恢复使用全部原始消息"
+                    title="展开全部 ACP 压缩块并删除旧版滚动摘要，恢复使用全部原始消息"
                   >
-                    清除摘要
+                    恢复全部原文
                   </Button>
                 )}
               </div>

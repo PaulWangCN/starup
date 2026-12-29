@@ -302,7 +302,9 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     expect(tools(main)).not.toEqual(expect.arrayContaining(['write']));
     expect(tools(main)).not.toEqual(expect.arrayContaining(['edit', 'bash', 'submit_plan', 'mcp__consult-test__write_remote']));
     expect(main.tools).not.toHaveLength(0);
-    expect(main.tools.length).toBeLessThanOrEqual(15);
+    // 4 个 ACP 上下文管理工具（compress/decompress/search_context/acp_status）仅在内存/会话内生效，属于只读咨询边界内
+    expect(main.tools.length).toBeLessThanOrEqual(19);
+    expect(tools(main)).toEqual(expect.arrayContaining(['compress', 'decompress', 'search_context', 'acp_status']));
     expect(main.messages[0].content).toContain('本轮固定只读');
     expect(mcpTool).not.toHaveBeenCalled();
     expect(tools(main)).toContain('start_task');
