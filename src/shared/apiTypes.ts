@@ -1982,19 +1982,16 @@ export interface CostReport {
 
 export interface CodeGraphSettings {
   enabled: boolean;
-  autoInject: boolean;
-  maxMapTokens: number;
 }
 
 export interface CodeGraphUsage {
   searches: number;
   references: number;
   contexts: number;
-  repoMaps: number;
+  impacts: number;
   toolCalls: number;
   savedChars: number;
   savedTokensEstimate: number;
-  repoMapTokens: number;
 }
 
 export interface CodeGraphNode {

@@ -19,7 +19,6 @@ import {
   SKIPPED_DIRS,
   SUPPORTED_EXTENSIONS,
   codeTerms,
-  estimateTokens,
   fileTerms,
   isIndexableFile,
   languageOf,
@@ -31,7 +30,6 @@ import {
   GraphEdge,
   compileGraph,
   isTestPath,
-  renderRepoMap,
   topSymbols,
 } from './codeIndexGraph';
 import { computeCodeImpact, type CodeImpactOptions, type CodeImpactResult } from './codeIntelligence';
@@ -167,7 +165,15 @@ export interface CodeReferencesResult {
   savedChars: number;
 }
 
-export interface CodeSearchOptions {
+/** 所有代码检索/分析查询共享的归属与复用选项。 */
+export interface CodeIndexQueryOptions {
+  /** 用量与活动记录写入的索引根目录；隔离 worktree 会话应指向所属工作区根目录，页面才能看到统计。 */
+  usageRoot?: string;
+  /** 当前根目录还没有索引库时，可从该根目录的现有索引库播种（复用解析结果，避免每个 worktree 冷建整库）。 */
+  seedRoot?: string;
+}
+
+export interface CodeSearchOptions extends CodeIndexQueryOptions {
   workspaceId?: string;
   mode?: SearchMode;
   limit?: number;
@@ -175,16 +181,20 @@ export interface CodeSearchOptions {
   record?: boolean;
 }
 
-export interface CodeReferenceOptions {
+export interface CodeReferenceOptions extends CodeIndexQueryOptions {
   workspaceId?: string;
   file?: string;
   limit?: number;
   record?: boolean;
 }
 
-export interface CodeContextOptions {
+export interface CodeContextOptions extends CodeIndexQueryOptions {
   symbol?: string;
   depth?: number;
+  record?: boolean;
+}
+
+export interface CodeImpactServiceOptions extends CodeImpactOptions, CodeIndexQueryOptions {
   record?: boolean;
 }
 
@@ -243,11 +253,11 @@ function clipLine(text: string, max = 240): string {
 }
 
 function defaultUsage(): CodeGraphUsage {
-  return { searches: 0, references: 0, contexts: 0, repoMaps: 0, toolCalls: 0, savedChars: 0, savedTokensEstimate: 0, repoMapTokens: 0 };
+  return { searches: 0, references: 0, contexts: 0, impacts: 0, toolCalls: 0, savedChars: 0, savedTokensEstimate: 0 };
 }
 
 function defaultSettings(): CodeGraphSettings {
-  return { enabled: true, autoInject: true, maxMapTokens: 800 };
+  return { enabled: true };
 }
 
 function usageTokens(savedChars: number): number {
@@ -299,8 +309,6 @@ export class CodeIndexService {
     }
     const s = defaultSettings();
     if (typeof parsed.enabled === 'boolean') s.enabled = parsed.enabled;
-    if (typeof parsed.autoInject === 'boolean') s.autoInject = parsed.autoInject;
-    if (typeof parsed.maxMapTokens === 'number' && Number.isFinite(parsed.maxMapTokens)) s.maxMapTokens = clamp(parsed.maxMapTokens, 200, 4000);
     this.settingsCache = s;
     return { ...s };
   }
@@ -309,8 +317,6 @@ export class CodeIndexService {
     const cur = this.getSettings();
     const next: CodeGraphSettings = { ...cur };
     if (typeof patch?.enabled === 'boolean') next.enabled = patch.enabled;
-    if (typeof patch?.autoInject === 'boolean') next.autoInject = patch.autoInject;
-    if (typeof patch?.maxMapTokens === 'number' && Number.isFinite(patch.maxMapTokens)) next.maxMapTokens = clamp(patch.maxMapTokens, 200, 4000);
     try {
       fs.mkdirSync(this.indexDir, { recursive: true });
       const tmp = `${this.settingsPath}.${process.pid}.tmp`;
@@ -580,6 +586,7 @@ export class CodeIndexService {
           bytes INTEGER NOT NULL,
           lines INTEGER NOT NULL,
           mtime REAL NOT NULL,
+          hash TEXT NOT NULL DEFAULT '',
           summary TEXT NOT NULL DEFAULT '',
           symbols TEXT NOT NULL,
           imports TEXT NOT NULL,
@@ -601,6 +608,11 @@ export class CodeIndexService {
           line INTEGER NOT NULL
         );
       `);
+      // 旧索引库没有 hash 列：补列后首次同步会为已存在文件回填内容哈希（不重新解析）。
+      const cols = db.prepare('PRAGMA table_info(files)').all() as Array<{ name?: string }>;
+      if (!cols.some((c) => c?.name === 'hash')) {
+        db.exec("ALTER TABLE files ADD COLUMN hash TEXT NOT NULL DEFAULT ''");
+      }
       const getMeta = db.prepare('SELECT value FROM meta WHERE key = ?');
       const setMeta = db.prepare('INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
       if (!getMeta.get('schema')) setMeta.run('schema', SCHEMA_VERSION);
@@ -706,12 +718,61 @@ export class CodeIndexService {
     return { files, skipped, truncated };
   }
 
-  private openOrCreate(root: string): Handle {
+  private openOrCreate(root: string, seedRoot?: string): Handle {
     const canonical = this.canonical(root);
     this.assertRootDirectory(canonical);
+    this.seedIndexIfMissing(canonical, seedRoot);
     const h = this.openHandle(canonical, true);
     if (!h) throw new Error(`无法打开代码索引存储：${canonical}`);
     return h;
+  }
+
+  /**
+   * 首次为 worktree 等衍生目录建索引时，从所属工作区的现有索引库播种：
+   * 复制已解析的文件记录与倒排词项，随后 doSync 只按内容哈希校验变化文件（mtime 不同但内容相同不重解析）。
+   * 种子库不可用时静默退回普通冷建。
+   */
+  private seedIndexIfMissing(canonical: string, seedRoot?: string): void {
+    if (!seedRoot) return;
+    let seedCanonical: string;
+    try {
+      seedCanonical = this.canonical(seedRoot);
+    } catch {
+      return;
+    }
+    if (seedCanonical.toLowerCase() === canonical.toLowerCase()) return;
+    const target = this.dbPath(canonical);
+    if (fs.existsSync(target)) return;
+    if (!fs.existsSync(this.dbPath(seedCanonical))) return;
+    const seedHandle = this.openHandle(seedCanonical, false);
+    if (!seedHandle) return;
+    try {
+      // 先把种子库补齐到最新（含内容哈希），复制出的快照才能直接复用。
+      if (!this.activeJobs.has(seedHandle.key)) {
+        try {
+          this.doSync(seedHandle, { force: false });
+        } catch {
+          /* 种子同步失败仍可复制现有快照 */
+        }
+      }
+      fs.mkdirSync(this.indexDir, { recursive: true });
+      const escaped = target.replace(/'/g, "''");
+      seedHandle.db.exec(`VACUUM INTO '${escaped}'`);
+      const h = this.openHandle(canonical, true);
+      if (!h) throw new Error('seed open failed');
+      // 用量与活动属于所属工作区，不随索引复制到衍生目录；同步时间清零以强制首轮按哈希校验文件。
+      h.db.prepare("DELETE FROM meta WHERE key IN ('usage', 'activity', 'lastSyncMs', 'lastSyncAt')").run();
+      h.lastSyncAt = 0;
+    } catch {
+      this.closeHandle(this.keyOf(canonical));
+      for (const f of [target, `${target}-wal`, `${target}-shm`]) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
   }
 
   private doSync(h: Handle, opts: { force?: boolean } = {}): { changed: number; deleted: number; rebuilt: boolean } {
@@ -721,7 +782,7 @@ export class CodeIndexService {
       return { changed: 0, deleted: 0, rebuilt: false };
     }
     const scan = this.scanRoot(h.root);
-    const existingRows = h.db.prepare('SELECT path, mtime, bytes FROM files').all() as { path: string; mtime: number; bytes: number }[];
+    const existingRows = h.db.prepare('SELECT path, mtime, bytes, hash FROM files').all() as { path: string; mtime: number; bytes: number; hash: string }[];
     const existing = new Map(existingRows.map((r) => [r.path, r]));
     const scanned = new Map(scan.files.map((f) => [f.rel, f]));
     const changed: ScanFile[] = [];
@@ -729,16 +790,19 @@ export class CodeIndexService {
       const old = existing.get(f.rel);
       if (!old || Math.abs(Number(old.mtime) - f.mtime) > 0.5 || Number(old.bytes) !== f.size) changed.push(f);
     }
+    const changedPaths = new Set(changed.map((f) => f.rel));
+    // 升级前的旧索引行没有内容哈希：首次同步一次性回填（只读文件算哈希，不重新解析）。
+    const hashBackfill = existingRows.filter((r) => !r.hash && scanned.has(r.path) && !changedPaths.has(r.path));
     const deleted = existingRows.filter((r) => !scanned.has(r.path)).map((r) => r.path);
     const isFirstBuild = !this.meta(h, 'builtAt');
     const iso = new Date(now).toISOString();
     let parseFailures = 0;
 
-    if (changed.length || deleted.length) {
+    if (changed.length || deleted.length || hashBackfill.length) {
       const delFile = h.db.prepare('DELETE FROM files WHERE path = ?');
       const delTerms = h.db.prepare('DELETE FROM terms WHERE path = ?');
       const insFile = h.db.prepare(
-        'INSERT INTO files(path, language, bytes, lines, mtime, summary, symbols, imports, external, refs, calls, parse_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO files(path, language, bytes, lines, mtime, hash, summary, symbols, imports, external, refs, calls, parse_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       );
       // 每文件词项倒排可能上千行：先批量写入无索引的临时暂存表，变更结束后按主键
       // (term, path, line) 全局排序一次性并入 WITHOUT ROWID 主表。
@@ -763,34 +827,64 @@ export class CodeIndexService {
         }
         stmt.run(...params);
       };
+      const updateStamp = h.db.prepare('UPDATE files SET mtime = ?, bytes = ?, hash = ? WHERE path = ?');
       const apply = h.db.transaction(() => {
         h.db.exec('DELETE FROM temp.code_index_term_stage');
         for (const p of deleted) {
           delFile.run(p);
           delTerms.run(p);
         }
+        for (const r of hashBackfill) {
+          try {
+            const abs = path.join(h.root, r.path);
+            const source = fs.readFileSync(abs, 'utf8');
+            const hash = crypto.createHash('sha1').update(source).digest('hex');
+            updateStamp.run(r.mtime, r.bytes, hash, r.path);
+          } catch {
+            /* 读取失败的旧行留给下次变更再处理 */
+          }
+        }
         for (const f of changed) {
-          delFile.run(f.rel);
-          delTerms.run(f.rel);
           const abs = path.join(h.root, f.rel);
           let source = '';
-          let data: FileIndexData;
-          const lang = languageOf(f.rel) || 'text';
+          let readError: string | null = null;
           try {
-            const st = fs.statSync(abs);
             source = fs.readFileSync(abs, 'utf8');
-            data = parseSourceFile(f.rel, lang, source, st.size, st.mtimeMs);
           } catch (e: any) {
+            readError = String(e?.message || e).slice(0, 240);
+          }
+          const hash = source ? crypto.createHash('sha1').update(source).digest('hex') : '';
+          const old = existing.get(f.rel);
+          if (!readError && old && old.hash && old.hash === hash) {
+            updateStamp.run(f.mtime, f.size, hash, f.rel);
+            continue;
+          }
+          delFile.run(f.rel);
+          delTerms.run(f.rel);
+          const lang = languageOf(f.rel) || 'text';
+          let data: FileIndexData;
+          if (readError) {
             data = {
               path: f.rel, language: lang, bytes: f.size, lines: 0, mtime: f.mtime, summary: '',
               symbols: [], imports: [], external: [], refs: {}, calls: {},
-              parseError: String(e?.message || e).slice(0, 240),
+              parseError: readError,
             };
-            source = '';
             parseFailures++;
+          } else {
+            try {
+              data = parseSourceFile(f.rel, lang, source, f.size, f.mtime);
+            } catch (e: any) {
+              data = {
+                path: f.rel, language: lang, bytes: f.size, lines: 0, mtime: f.mtime, summary: '',
+                symbols: [], imports: [], external: [], refs: {}, calls: {},
+                parseError: String(e?.message || e).slice(0, 240),
+              };
+              source = '';
+              parseFailures++;
+            }
           }
           insFile.run(
-            data.path, data.language, data.bytes, data.lines, data.mtime, data.summary,
+            data.path, data.language, data.bytes, data.lines, data.mtime, hash, data.summary,
             JSON.stringify(data.symbols), JSON.stringify(data.imports), JSON.stringify(data.external),
             JSON.stringify(data.refs), JSON.stringify(data.calls), data.parseError || null,
           );
@@ -843,9 +937,9 @@ export class CodeIndexService {
   }
 
   /** 供工具与 API 使用：按 TTL 轻量同步（一次 mtime/size 扫描，只重解析变更文件）。 */
-  ensure(root: string, maxAgeMs: number = DEFAULT_SYNC_TTL_MS): Handle {
+  ensure(root: string, maxAgeMs: number = DEFAULT_SYNC_TTL_MS, seedRoot?: string): Handle {
     this.guardActiveJob(root);
-    const h = this.openOrCreate(root);
+    const h = this.openOrCreate(root, seedRoot);
     if (Date.now() - h.lastSyncAt >= maxAgeMs) {
       this.doSync(h, { force: false });
     }
@@ -955,10 +1049,9 @@ export class CodeIndexService {
     }
   }
 
-  private recordUsage(root: string, kind: 'search' | 'references' | 'context' | 'repoMap', data: { savedChars?: number; repoMapTokens?: number; text: string; baselineFiles?: number }): void {
-    let h: Handle | null = null;
+  private recordUsage(usageRoot: string, kind: 'search' | 'references' | 'context' | 'impact', data: { savedChars?: number; baselineFiles?: number; text: string }): void {
     try {
-      h = this.openHandle(root, false);
+      const h = this.openHandle(usageRoot, true);
       if (!h) return;
       const u = this.readUsage(h);
       const saved = Math.max(0, Math.round(data.savedChars || 0));
@@ -972,8 +1065,8 @@ export class CodeIndexService {
         u.contexts++;
         u.toolCalls++;
       } else {
-        u.repoMaps++;
-        u.repoMapTokens += Math.max(0, Math.round(data.repoMapTokens || 0));
+        u.impacts++;
+        u.toolCalls++;
       }
       if (saved > 0) {
         u.savedChars += saved;
@@ -1073,36 +1166,6 @@ export class CodeIndexService {
     } catch {
       return empty;
     }
-  }
-
-  // ───────────────────────────── 仓库地图 ─────────────────────────────
-
-  /** 兼容旧自动注入入口（runner 已不再调用）：受 enabled + autoInject 控制，返回预算内地图文本。 */
-  repoMapForPrompt(root: string, maxTokensOverride?: number): string {
-    const settings = this.getSettings();
-    if (!settings.enabled || !settings.autoInject) return '';
-    try {
-      const h = this.ensure(root);
-      if (!this.meta(h, 'builtAt')) return '';
-      const tokens = clamp(maxTokensOverride ?? settings.maxMapTokens, 200, 4000);
-      return this.buildRepoMap(h, tokens, true);
-    } catch {
-      return '';
-    }
-  }
-
-  private buildRepoMap(h: Handle, tokens: number, record: boolean): string {
-    const g = this.getGraph(h);
-    const text = renderRepoMap(g, tokens, this.meta(h, 'updatedAt') || null);
-    if (!text) return '';
-    if (record) {
-      const est = estimateTokens(text);
-      this.recordUsage(h.root, 'repoMap', {
-        repoMapTokens: est,
-        text: `生成仓库地图预览（约 ${est} tokens，${g.files.size} 个文件）`,
-      });
-    }
-    return text;
   }
 
   // ───────────────────────────── 图谱数据 ─────────────────────────────
@@ -1266,21 +1329,20 @@ export class CodeIndexService {
     const stmt = h.db.prepare('SELECT path, line FROM terms WHERE term >= ? AND term < ? LIMIT ?');
     const upper = (prefix: string) => prefix + '\uffff';
     if (terms.length) {
-      let cand: Set<string> | null = null;
+      const termSets: Set<string>[] = [];
       for (const term of terms) {
         const rows = stmt.all(term, upper(term), POSTINGS_LIMIT) as { path: string; line: number }[];
         if (rows.length >= POSTINGS_LIMIT) truncated = true;
         const set = new Set<string>();
         for (const r of rows) set.add(`${r.path}\u0000${r.line}`);
-        if (cand === null) cand = set;
-        else {
-          const next = new Set<string>();
-          for (const k of cand) if (set.has(k)) next.add(k);
-          cand = next;
-        }
-        if (!cand.size) break;
+        termSets.push(set);
       }
-      if (cand && cand.size) {
+      const strict = new Set<string>(termSets[0]);
+      for (let i = 1; i < termSets.length; i++) {
+        for (const k of [...strict]) if (!termSets[i].has(k)) strict.delete(k);
+        if (!strict.size) break;
+      }
+      const collect = (cand: Set<string>, requireAll: boolean, hits: Map<string, number> | null) => {
         const byPath = new Map<string, number[]>();
         for (const key of cand) {
           const idx = key.indexOf('\u0000');
@@ -1300,8 +1362,9 @@ export class CodeIndexService {
             const raw = lines[ln - 1];
             if (raw === undefined) continue;
             const lower = raw.toLowerCase();
-            if (!needles.every((n) => lower.includes(n))) continue;
-            const base = 24 + (g.scores.get(p) || 0) * 0.14 + (raw.toLowerCase().includes(unquoted.toLowerCase()) ? 2 : 0);
+            if (requireAll ? !needles.every((n) => lower.includes(n)) : !needles.some((n) => lower.includes(n))) continue;
+            const hit = hits ? hits.get(`${p}\u0000${ln}`) || 1 : 1;
+            const base = 24 + (g.scores.get(p) || 0) * 0.14 + (lower.includes(unquoted.toLowerCase()) ? 2 : 0) + (hit - 1) * 14;
             pushLine(p, ln, raw, base);
             if (items.length >= MAX_TEXT_MATCHES + 1) {
               truncated = true;
@@ -1310,6 +1373,16 @@ export class CodeIndexService {
             }
           }
         }
+      };
+      if (strict.size) {
+        collect(strict, true, null);
+      }
+      if (!items.length && termSets.length > 1) {
+        // 自然语言多词查询：全词 AND 无命中时按命中词数相关性回退（OR），避免直接 0 命中。
+        const hits = new Map<string, number>();
+        for (const set of termSets) for (const k of set) hits.set(k, (hits.get(k) || 0) + 1);
+        const ranked = [...hits.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, MAX_TEXT_MATCHES * 2);
+        collect(new Set(ranked.map(([k]) => k)), false, hits);
       }
     } else {
       // 单字符/纯标点等无法进入词项索引：退化为按核心度扫描源码文件（仍在语料范围内，不离开工作区）。
@@ -1399,7 +1472,7 @@ export class CodeIndexService {
     if (!['auto', 'symbol', 'text', 'regex'].includes(rawMode)) throw new Error(`不支持的搜索模式：${rawMode}`);
     const limit = clamp(opts.limit ?? DEFAULT_LIMIT, 1, MAX_LIMIT);
     const fileFilter = normalizeFilter(opts.file);
-    const h = this.ensure(root);
+    const h = this.ensure(root, DEFAULT_SYNC_TTL_MS, opts.seedRoot);
     const g = this.getGraph(h);
     const lineCache = new Map<string, string[] | null>();
     let truncated = false;
@@ -1467,7 +1540,7 @@ export class CodeIndexService {
       let baselineBytes = 0;
       for (const f of matchedFiles) baselineBytes += g.files.get(f)?.bytes || 0;
       const savedChars = Math.max(0, baselineBytes - rendered.length);
-      this.recordUsage(root, 'search', {
+      this.recordUsage(opts.usageRoot || root, 'search', {
         savedChars,
         text: `代码搜索「${clipLine(q, 48)}」· ${total} 条命中（展示 ${sliced.length}）· 估算省约 ${usageTokens(savedChars)} tokens`,
         baselineFiles: matchedFiles.size,
@@ -1750,7 +1823,7 @@ export class CodeIndexService {
     if (sym.length > 160) throw new Error('symbol 过长（最多 160 字符）');
     const limit = clamp(opts.limit ?? 40, 1, MAX_REF_LIMIT);
     const fileFilter = normalizeFilter(opts.file);
-    const h = this.ensure(root);
+    const h = this.ensure(root, DEFAULT_SYNC_TTL_MS, opts.seedRoot);
     const g = this.getGraph(h);
     const lineCache = new Map<string, string[] | null>();
     let targets = this.lookupSymbols(g, sym);
@@ -1785,7 +1858,7 @@ export class CodeIndexService {
     const rendered = renderReferences(result);
     result.savedChars = Math.max(0, baselineBytes - rendered.length);
     if (opts.record !== false) {
-      this.recordUsage(root, 'references', {
+      this.recordUsage(opts.usageRoot || root, 'references', {
         savedChars: result.savedChars,
         text: `引用与影响面「${clipLine(sym, 48)}」· ${result.definitionTotal} 个定义 · ${result.totalHits} 处引用 · 估算省约 ${usageTokens(result.savedChars)} tokens`,
         baselineFiles: result.baselineFiles,
@@ -1800,12 +1873,23 @@ export class CodeIndexService {
    * 修改影响面：基于当前持久化代码图谱（先按 TTL ensure 增量同步）计算反向 import 闭包与测试建议。
    * 纯只读分析，不调用模型、不写工作区文件；由 tools.ts 的 code_impact 工具或 API 调用。
    */
-  impact(root: string, opts: CodeImpactOptions = {}): CodeImpactResult {
+  impact(root: string, opts: CodeImpactServiceOptions = {}): CodeImpactResult {
     const t0 = Date.now();
-    const h = this.ensure(root);
+    const h = this.ensure(root, DEFAULT_SYNC_TTL_MS, opts.seedRoot);
     const g = this.getGraph(h);
     const result = computeCodeImpact(g, h.root, opts, { source: 'index' });
     result.tookMs = Math.max(0, Date.now() - t0);
+    if (opts.record !== false) {
+      const touched = new Set<string>();
+      for (const d of result.definitions) touched.add(d.file);
+      for (const a of result.affected) touched.add(a.file);
+      let baselineBytes = 0;
+      for (const p of touched) baselineBytes += g.files.get(p)?.bytes || 0;
+      const targetLabel = result.targetKind === 'symbol' ? result.symbol || '' : result.targetFile || '';
+      const summary = `影响面 ${targetLabel} · ${result.affected.length} 个受影响文件 · ${result.testSuggestions.length} 条测试建议`;
+      const savedChars = Math.max(0, baselineBytes - summary.length * 2);
+      this.recordUsage(opts.usageRoot || root, 'impact', { savedChars, baselineFiles: touched.size, text: summary });
+    }
     return result;
   }
 
@@ -1844,7 +1928,7 @@ export class CodeIndexService {
   }
 
   codeContext(root: string, fileArg: string, opts: CodeContextOptions = {}): string {
-    const h = this.ensure(root);
+    const h = this.ensure(root, DEFAULT_SYNC_TTL_MS, opts.seedRoot);
     const g = this.getGraph(h);
     const resolved = this.resolveFileArg(h.root, g, fileArg);
     if (!resolved) {
@@ -2011,7 +2095,7 @@ export class CodeIndexService {
       let baselineBytes = 0;
       for (const f of consultedFiles) baselineBytes += g.files.get(f)?.bytes || 0;
       const savedChars = Math.max(0, baselineBytes - text.length);
-      this.recordUsage(root, 'context', {
+      this.recordUsage(opts.usageRoot || root, 'context', {
         savedChars,
         text: `代码上下文 ${resolved}${focusLabel ? ` · ${focusLabel.name}` : ''} · 参考 ${consultedFiles.size} 个文件 · 估算省约 ${usageTokens(savedChars)} tokens`,
         baselineFiles: consultedFiles.size,

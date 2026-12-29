@@ -103,7 +103,7 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(before.files).toBe(0);
     expect(before.workspaceId).toBe('ws-1');
     expect(before.workspaceName).toBe('演示仓库');
-    expect(before.settings).toEqual({ enabled: true, autoInject: true, maxMapTokens: 800 });
+    expect(before.settings).toEqual({ enabled: true });
 
     const st = service.rebuild(root, { workspaceId: 'ws-1', workspaceName: '演示仓库' });
     expect(st.indexed).toBe(true);
@@ -330,31 +330,17 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(() => service.codeContext(root, '')).toThrow();
   });
 
-  test('仓库地图受 enabled/autoInject 与预算影响，禁用时工具不可用且地图为空', () => {
+  test('设置只保留 enabled 开关；关闭后状态仍保留索引与用量，重新启用恢复', () => {
     service.rebuild(root, { workspaceId: 'ws-1' });
-    const map = service.repoMapForPrompt(root);
-    expect(map).toContain('代码图谱');
-    expect(map).toContain('src/math.ts');
-    expect(map).toContain('add');
-    expect(service.status(root).usage.repoMaps).toBeGreaterThanOrEqual(1);
-    expect(service.status(root).usage.repoMapTokens).toBeGreaterThan(0);
-
-    service.updateSettings({ maxMapTokens: 240 });
-    const small = service.repoMapForPrompt(root);
-    expect(small.length).toBeGreaterThan(0);
-    expect(small.length).toBeLessThanOrEqual(map.length + 200);
-
-    service.updateSettings({ autoInject: false });
-    expect(service.repoMapForPrompt(root)).toBe('');
-    service.updateSettings({ enabled: false, autoInject: true });
-    expect(service.repoMapForPrompt(root)).toBe('');
+    service.updateSettings({ enabled: false });
     const st = service.status(root);
     expect(st.settings.enabled).toBe(false);
     expect(st.indexed).toBe(true);
+    expect(st.files).toBe(3);
 
     service.updateSettings({ enabled: true });
-    expect(service.status(root).settings).toMatchObject({ enabled: true, autoInject: true });
-    expect(service.repoMapForPrompt(root).length).toBeGreaterThan(0);
+    expect(service.status(root).settings).toEqual({ enabled: true });
+    expect(service.updateSettings({ enabled: true })).toEqual({ enabled: true });
   });
 
   test('图谱按核心度输出节点与依赖边，可按文件聚焦并自动建立缺失索引', () => {
@@ -390,13 +376,12 @@ describe('CodeIndexService 本地代码索引', () => {
 
   test('设置可跨实例持久化且校验边界；索引库损坏时可重建恢复', () => {
     const dataDir = path.join(tmp, 'data');
-    service.updateSettings({ maxMapTokens: 1234, autoInject: false });
-    service.updateSettings({ maxMapTokens: 999999 });
+    service.updateSettings({ enabled: false });
     service.close();
     service = new CodeIndexService(dataDir);
-    expect(service.getSettings()).toEqual({ enabled: true, autoInject: false, maxMapTokens: 4000 });
-    service.updateSettings({ maxMapTokens: 10 });
-    expect(service.getSettings().maxMapTokens).toBe(200);
+    expect(service.getSettings()).toEqual({ enabled: false });
+    service.updateSettings({ enabled: true });
+    expect(service.getSettings()).toEqual({ enabled: true });
 
     service.rebuild(root, { workspaceId: 'ws-1' });
     expect(service.status(root).indexed).toBe(true);
@@ -645,7 +630,7 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     }
   });
 
-  test('真实工具集：禁用时不暴露代码工具；只读子代理只拿到白名单工具；查询可用且不虚报节省用量', async () => {
+  test('真实工具集：禁用时不暴露代码工具；查询可用并计入所属工作区用量', async () => {
     const ts = await (runner as any).buildToolset(row(), agent, null, '', true);
     const names = ts.defs.map((d: any) => d.function.name);
     for (const n of ['code_search', 'code_references', 'code_context', 'read', 'glob', 'grep']) {
@@ -670,15 +655,18 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     expect(ts.codeIndex.search({ query: '  ' }).success).toBe(false);
     expect(ts.codeIndex.references({}).success).toBe(false);
     expect(ts.codeIndex.context({}).success).toBe(false);
+    const impact = ts.codeIndex.impact({ file: 'src/app.ts' });
+    expect(impact.success).toBe(true);
 
     const status = runner.codeIndexService.status(workspaceDir, { workspaceId: 'ws-cg' });
     expect(status.indexed).toBe(true);
-    // 只读检索不写入用量账本，也不虚报「节省 token」。
-    expect(status.usage.searches).toBe(0);
-    expect(status.usage.references).toBe(0);
-    expect(status.usage.contexts).toBe(0);
-    expect(status.usage.toolCalls).toBe(0);
-    expect(status.usage.savedChars).toBe(0);
+    // 普通对话/只读子代理里的 Agent 工具调用也要计入所属工作区用量，统计才真实。
+    expect(status.usage.searches).toBe(1);
+    expect(status.usage.references).toBe(1);
+    expect(status.usage.contexts).toBe(1);
+    expect(status.usage.impacts).toBe(1);
+    expect(status.usage.toolCalls).toBe(4);
+    expect(status.usage.savedChars).toBeGreaterThanOrEqual(0);
 
     runner.codeIndexService.updateSettings({ enabled: false });
     const off = await (runner as any).buildToolset(row(), agent, null, '', true);
@@ -686,18 +674,41 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     expect(offNames).not.toContain('code_search');
     expect(offNames).not.toContain('code_references');
     expect(offNames).not.toContain('code_context');
+    expect(offNames).not.toContain('code_impact');
     const blocked = off.codeIndex.search({ query: 'add' });
     expect(blocked.success).toBe(false);
     expect(blocked.error).toContain('已关闭');
+    const blockedImpact = off.codeIndex.impact({ file: 'src/app.ts' });
+    expect(blockedImpact.success).toBe(false);
+    expect(blockedImpact.error).toContain('已关闭');
     runner.codeIndexService.updateSettings({ enabled: true });
 
     // 只读咨询保留完整代码检索，不附带写入和编排入口。
     const consult = await (runner as any).buildToolset(row(), agent, undefined, '', false);
     const consultNames = consult.defs.map((d: any) => d.function.name);
-    const readTools = ['code_search', 'code_references', 'code_context', 'read', 'glob', 'grep'];
+    const readTools = ['code_search', 'code_references', 'code_context', 'code_impact', 'read', 'glob', 'grep'];
     const writeTools = ['write', 'edit', 'bash', 'submit_plan'];
     expect(consultNames).toEqual(expect.arrayContaining(readTools));
     expect(consultNames).not.toEqual(expect.arrayContaining(writeTools));
+  });
+
+  test('隔离 worktree 会话的代码工具调用计入所属工作区统计，并从工作区索引播种', async () => {
+    runner.codeIndexService.rebuild(workspaceDir, { workspaceId: 'ws-cg' });
+    const wsBuiltAt = runner.codeIndexService.status(workspaceDir).builtAt;
+    const wtDir = path.join(tmp, 'worktree');
+    fs.cpSync(workspaceDir, wtDir, { recursive: true });
+    const wtRow = { ...row(), cwd: wtDir };
+    const ts = await (runner as any).buildToolset(wtRow, agent, null, '', false);
+    const res = ts.codeIndex.search({ query: 'add', limit: 5 });
+    expect(res.success).toBe(true);
+
+    const wsStatus = runner.codeIndexService.status(workspaceDir);
+    expect(wsStatus.usage.searches).toBe(1);
+    expect(wsStatus.usage.toolCalls).toBe(1);
+    const wtStatus = runner.codeIndexService.status(wtDir);
+    expect(wtStatus.indexed).toBe(true);
+    expect(wtStatus.usage.toolCalls).toBe(0);
+    expect(wtStatus.builtAt).toBe(wsBuiltAt);
   });
 });
 
@@ -780,7 +791,7 @@ describe('代码图谱 HTTP API', () => {
     expect(initial.data.indexed).toBe(false);
     expect(initial.data.workspaceId).toBe(workspaceId);
     expect(initial.data.workspaceName).toBeTruthy();
-    expect(initial.data.settings).toEqual({ enabled: true, autoInject: true, maxMapTokens: 800 });
+    expect(initial.data.settings).toEqual({ enabled: true });
     expect((await api('GET', '/code-index?workspaceId=no-such-ws')).status).toBe(404);
 
     const rebuilt = await api('POST', '/code-index/rebuild', { workspaceId });
@@ -823,17 +834,17 @@ describe('代码图谱 HTTP API', () => {
     expect((await api('GET', `/code-index/search?workspaceId=${encodeURIComponent(workspaceId)}&q=`)).status).toBe(400);
     expect((await api('GET', `/code-index/search?workspaceId=${encodeURIComponent(workspaceId)}&q=add&mode=bogus`)).status).toBe(400);
 
-    const config = await api('POST', '/code-index/config', { workspaceId, enabled: true, autoInject: false, maxMapTokens: 900 });
+    const config = await api('POST', '/code-index/config', { workspaceId, enabled: false });
     expect(config.status).toBe(200);
-    expect(config.data.settings).toEqual({ enabled: true, autoInject: false, maxMapTokens: 900 });
+    expect(config.data.settings).toEqual({ enabled: false });
     expect(config.data.workspaceId).toBe(workspaceId);
     expect((await api('POST', '/code-index/config', { workspaceId, enabled: 'yes' })).status).toBe(400);
-    expect((await api('POST', '/code-index/config', { workspaceId, autoInject: 1 })).status).toBe(400);
-    expect((await api('POST', '/code-index/config', { workspaceId, maxMapTokens: 'abc' })).status).toBe(400);
-    const clamped = await api('POST', '/code-index/config', { workspaceId, maxMapTokens: 50 });
-    expect(clamped.data.settings.maxMapTokens).toBe(200);
+    // 旧客户端可能仍带已移除的仓库地图字段：忽略而不报错，也不会写回设置。
+    const legacyConfig = await api('POST', '/code-index/config', { workspaceId, enabled: true, autoInject: false, maxMapTokens: 900 });
+    expect(legacyConfig.status).toBe(200);
+    expect(legacyConfig.data.settings).toEqual({ enabled: true });
     const saved = await api('GET', `/code-index?workspaceId=${encodeURIComponent(workspaceId)}`);
-    expect(saved.data.settings).toEqual({ enabled: true, autoInject: false, maxMapTokens: 200 });
+    expect(saved.data.settings).toEqual({ enabled: true });
 
     write(workspaceDir, 'src/api-added.ts', 'export function fromApi(): number { return 42; }\n');
     const synced = await api('POST', '/code-index/sync', { workspaceId });

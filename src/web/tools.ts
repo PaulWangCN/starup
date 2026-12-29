@@ -888,11 +888,11 @@ export function builtinToolDefs(): FunctionToolDef[] {
       function: {
         name: 'code_search',
         description:
-          '在大型代码库中检索代码：基于持久化代码索引，自动增量同步，返回最相关的 文件:行号 + 符号/签名/匹配行，而不是整段文件。mode=auto（默认，融合符号、文本、路径）、symbol（只找函数/类/类型/接口等定义）、text（索引文本）、regex（逐文件正则，含行号）。优先用它代替大范围 grep 或盲目列目录；需要看某个符号的调用者/影响面时用 code_references，需要理解文件上下文时用 code_context。',
+          '在大型代码库中检索代码：基于持久化代码索引，自动增量同步，返回最相关的 文件:行号 + 符号/签名/匹配行，而不是整段文件。mode=auto（默认，融合符号、文本、路径）、symbol（只找函数/类/类型/接口等定义）、text（索引文本）、regex（逐文件正则，含行号）。优先用它代替大范围 grep 或盲目列目录；需要看某个符号的调用者/影响面时用 code_references，需要理解文件上下文时用 code_context。query 建议用简短关键词或符号名（如 parseConfig、CodeIndexService、错误提示文本）；多词自然语言查询在全词匹配无结果时会自动按相关性回退。',
         parameters: {
           type: 'object',
           properties: {
-            query: { type: 'string', description: '搜索关键词、符号名或正则；支持 TypeScript/JavaScript/Python/Go/Rust 等主流语言及 Vue/Svelte' },
+            query: { type: 'string', description: '搜索关键词、符号名或正则；建议单词/符号名，多词查询自动按相关性回退；支持 TypeScript/JavaScript/Python/Go/Rust 等主流语言及 Vue/Svelte' },
             mode: { type: 'string', enum: ['auto', 'symbol', 'text', 'regex'], description: '检索模式，默认 auto' },
             file: { type: 'string', description: '可选，限定文件路径或目录片段（如 src/web 或 runner.ts）' },
             limit: { type: 'integer', description: '最多返回条数，默认 12，范围 1-50' },

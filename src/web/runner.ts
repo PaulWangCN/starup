@@ -2847,7 +2847,7 @@ export class WebRunner {
   ): Promise<Toolset> {
     let defs: FunctionToolDef[] = builtinToolDefs();
     if (!this.codeIndexService.getSettings().enabled) {
-      const codeTools = new Set(['code_search', 'code_references', 'code_context']);
+      const codeTools = new Set(['code_search', 'code_references', 'code_context', 'code_impact']);
       defs = defs.filter((d) => !codeTools.has(d.function.name));
     }
     if (consult && !readonly && !workflow && row.kind === 'chat') {
@@ -2976,6 +2976,11 @@ export class WebRunner {
         }
       },
     };
+    // 隔离 worktree 会话在 row.cwd 建自己的索引库，但用量与活动必须归属到工作区根目录，页面才能看到统计；
+    // 首次为新 worktree 建索引时从工作区现有索引播种，按内容哈希复用未变化文件的解析结果。
+    const codeUsageRoot = String(row.workspacePath || '').trim() || row.cwd;
+    const normalizeRoot = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const codeSeedRoot = codeUsageRoot && normalizeRoot(codeUsageRoot) !== normalizeRoot(row.cwd) ? codeUsageRoot : undefined;
     const codeIndexRuntime: CodeIndexToolRuntime = {
       search: (args) => {
         try {
@@ -2986,7 +2991,9 @@ export class WebRunner {
             mode: args?.mode,
             file: typeof args?.file === 'string' ? args.file : undefined,
             limit: args?.limit,
-            record: !consult,
+            record: true,
+            usageRoot: codeUsageRoot,
+            seedRoot: codeSeedRoot,
           });
           return { success: true, result: renderSearchResult(res) };
         } catch (e: any) {
@@ -3001,7 +3008,9 @@ export class WebRunner {
           const res = this.codeIndexService.references(row.cwd, symbol, {
             file: typeof args?.file === 'string' ? args.file : undefined,
             limit: args?.limit,
-            record: !consult,
+            record: true,
+            usageRoot: codeUsageRoot,
+            seedRoot: codeSeedRoot,
           });
           return { success: true, result: renderReferences(res) };
         } catch (e: any) {
@@ -3016,40 +3025,42 @@ export class WebRunner {
           const out = this.codeIndexService.codeContext(row.cwd, file, {
             symbol: typeof args?.symbol === 'string' ? args.symbol : undefined,
             depth: args?.depth,
-            record: !consult,
+            record: true,
+            usageRoot: codeUsageRoot,
+            seedRoot: codeSeedRoot,
           });
           return { success: true, result: out };
         } catch (e: any) {
           return { success: false, error: e?.message || String(e) };
         }
       },
-      ...(this.codeIndexService.getSettings().enabled
-        ? {
-            impact: (args: any): { success: boolean; result?: string; error?: string; metadata?: Record<string, any> } => {
-              try {
-                const impact = this.codeIndexService.impact(row.cwd, {
-                  file: typeof args?.file === 'string' ? args.file : undefined,
-                  symbol: typeof args?.symbol === 'string' ? args.symbol : undefined,
-                  depth: typeof args?.depth === 'number' ? args.depth : undefined,
-                  includeTests: typeof args?.includeTests === 'boolean' ? args.includeTests : undefined,
-                });
-                return {
-                  success: true,
-                  result: renderCodeImpact(impact),
-                  metadata: {
-                    graphSource: impact.graphSource,
-                    graphFiles: impact.graphFiles,
-                    affected: impact.affected.length,
-                    testSuggestions: impact.testSuggestions.length,
-                    truncatedDepth: impact.truncatedDepth,
-                  },
-                };
-              } catch (e: any) {
-                return { success: false, error: e?.message || String(e) };
-              }
+      impact: (args: any): { success: boolean; result?: string; error?: string; metadata?: Record<string, any> } => {
+        try {
+          if (!this.codeIndexService.getSettings().enabled) return { success: false, error: '代码图谱索引已关闭，可在「代码图谱」页面或设置中开启' };
+          const impact = this.codeIndexService.impact(row.cwd, {
+            file: typeof args?.file === 'string' ? args.file : undefined,
+            symbol: typeof args?.symbol === 'string' ? args.symbol : undefined,
+            depth: typeof args?.depth === 'number' ? args.depth : undefined,
+            includeTests: typeof args?.includeTests === 'boolean' ? args.includeTests : undefined,
+            record: true,
+            usageRoot: codeUsageRoot,
+            seedRoot: codeSeedRoot,
+          });
+          return {
+            success: true,
+            result: renderCodeImpact(impact),
+            metadata: {
+              graphSource: impact.graphSource,
+              graphFiles: impact.graphFiles,
+              affected: impact.affected.length,
+              testSuggestions: impact.testSuggestions.length,
+              truncatedDepth: impact.truncatedDepth,
             },
-          }
-        : {}),
+          };
+        } catch (e: any) {
+          return { success: false, error: e?.message || String(e) };
+        }
+      },
     };
     const mcpMap = new Map<string, { serverId: string; toolName: string }>();
     const used = new Set<string>(defs.map((d) => d.function.name));
