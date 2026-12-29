@@ -159,7 +159,7 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
               {session.agentIcon || '🤖'}
             </span>
             <div className="ctx-row-main">
-              <div className="ctx-row-title">{session.agentName || '未知 Agent'}</div>
+              <div className="ctx-row-title">{session.agentName || '总控'}</div>
             </div>
           </div>
         </section>

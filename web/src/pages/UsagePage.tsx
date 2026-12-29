@@ -160,7 +160,7 @@ export function UsagePage() {
                     <a
                       className="ins-cost-export"
                       href={api.costReportExportUrl(cost.days, 'markdown', true)}
-                      title="隐藏任务与 Agent 名称，只保留用量与成本"
+                      title="隐藏任务名称，只保留用量与成本"
                     >
                       <Shield size={12} /> 脱敏摘要
                     </a>
@@ -217,55 +217,6 @@ export function UsagePage() {
                                 ) : (
                                   <span className="ins-cost-pill is-none">未设预算</span>
                                 )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-
-                <div className="ins-cost-block">
-                  <h3>按 Agent</h3>
-                  {cost.byAgent.filter((a) => a.calls > 0).length === 0 ? (
-                    <div className="ins-hint">本周期没有 Agent 调用。</div>
-                  ) : (
-                    <div className="ins-table-wrap">
-                      <table className="ins-table">
-                        <thead><tr><th>Agent</th><th className="num">调用</th><th className="num">成本</th><th className="num">占比</th></tr></thead>
-                        <tbody>
-                          {cost.byAgent.filter((a) => a.calls > 0).slice(0, 6).map((a) => (
-                            <tr key={a.agentId ?? 'unassigned'}>
-                              <td>{a.name}{a.calls > 0 && !a.enabled && a.agentId ? <span className="ins-table-sub">已停用</span> : null}</td>
-                              <td className="num">{a.calls}{a.unpricedCalls > 0 ? ` · ${a.unpricedCalls} 未定价` : ''}</td>
-                              <td className="num">{money(a.costUsd)}</td>
-                              <td className="num">{Math.round(a.costShare * 100)}%</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-
-                <div className="ins-cost-block">
-                  <h3>按模型</h3>
-                  {cost.byModel.length === 0 ? (
-                    <div className="ins-hint">本周期没有模型调用。</div>
-                  ) : (
-                    <div className="ins-table-wrap">
-                      <table className="ins-table">
-                        <thead><tr><th>模型</th><th className="num">调用</th><th className="num">缓存命中</th><th className="num">成本</th></tr></thead>
-                        <tbody>
-                          {cost.byModel.slice(0, 6).map((m) => (
-                            <tr key={`${m.provider}-${m.model}`}>
-                              <td><span className="mono">{m.model}</span><span className="ins-table-sub">{m.provider}</span></td>
-                              <td className="num">{m.calls}{m.unpricedCalls > 0 ? ` · ${m.unpricedCalls} 未定价` : ''}</td>
-                              <td className="num">{m.promptTokens > 0 ? `${Math.round(m.cacheRate * 100)}%` : '—'}</td>
-                              <td className="num">
-                                {money(m.costUsd)}
-                                <span className="ins-table-sub">{pricingSourceLabel(m.pricingSource)}</span>
                               </td>
                             </tr>
                           ))}
@@ -341,7 +292,7 @@ export function UsagePage() {
                   })}
                 </div>
                 <div className="ins-usage-note">
-                   价格优先采用手动填写的参考价，其次采用随包内置模型目录自动价；两者都缺失的调用记为未定价、不计入估算成本，可在「设置 → 模型与 Agent → 模型」补充参考价或从厂商同步模型目录。
+                   价格优先采用手动填写的参考价，其次采用随包内置模型目录自动价；两者都缺失的调用记为未定价、不计入估算成本，可在「设置 → 模型」补充参考价或从厂商同步模型目录。
                 </div>
               </section>
 
