@@ -384,9 +384,8 @@ test('看板只读总览、只读内置总控 Agent 与长期 Agent 写接口下
   const boards = boardRes.data.boards;
   expect(boards.length).toBeGreaterThanOrEqual(1);
   const def = boards.find((b: any) => b.isDefault) ?? boards[0];
-  expect(def.stages.map((s: any) => s.kind)).toEqual(
-    expect.arrayContaining(['discussion', 'planning', 'execution', 'review', 'testing', 'done', 'cancelled'])
-  );
+  expect(def.stages.map((s: any) => s.id)).toEqual(['in_progress', 'done', 'cancelled']);
+  expect(def.stages.map((s: any) => s.kind)).toEqual(['execution', 'done', 'cancelled']);
   expect(def.coordinatorAgentId).toBe('builtin-assistant');
   // 约定大于配置：默认看板只保留总控，不再预置 QA 角色；子专家由主控在任务中按需派发/生成。
   expect(def.agentIds).toEqual(['builtin-assistant']);
@@ -430,6 +429,7 @@ test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 c
     (v) =>
       v.plan?.status === 'completed' &&
       v.phase === 'awaiting_acceptance' &&
+      v.currentStage?.id === 'done' &&
       !v.running &&
       v.workers?.length === 1 &&
       v.workers[0].status === 'merged',

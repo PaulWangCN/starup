@@ -3,7 +3,6 @@
  */
 
 // 核心工具
-export { listSkillsTool } from './listSkills';
 export { webFetchTool } from './webFetch';
 
 // 文件操作工具

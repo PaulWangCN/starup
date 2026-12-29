@@ -194,6 +194,7 @@ test('对话转任务：会话显式选择的模型覆盖被保留为任务模�
   expect(started.task.id).toBe(chat.id);
   const row = store.getSessionRow(chat.id)!;
   expect(row.kind).toBe('task');
+  expect(row.taskStatus).toBe('in_progress');
   expect(row.modelConfigId).toBe(p2.id);
   expect(row.modelId).toBe('model-b');
   expect(resolveEffectiveModel(store, row)?.model).toBe('model-b');
@@ -332,7 +333,6 @@ test('delegate_task：显式传 agentId 的动态专家仍使用其绑定模型�
     modelConfigId: p1.id,
     modelId: 'model-a',
     enabled: true,
-    skillIds: [],
     mcpServerIds: [],
     builtin: false,
     roleKey: 'dyn-bound-expert',

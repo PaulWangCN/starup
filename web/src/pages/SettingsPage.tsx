@@ -72,7 +72,7 @@ interface SetupLink {
   desc: string;
 }
 
-/** 仍归设置管理的两个配置入口；Skills、MCP、Hooks 等可选能力已归入侧栏一级「能力」。 */
+/** 仍归设置管理的两个配置入口；MCP、Hooks 等可选能力已归入侧栏一级「能力」。 */
 const SETUP_LINKS: SetupLink[] = [
   {
     href: '#/models',
@@ -527,7 +527,7 @@ export function SettingsPage() {
               设置
             </h1>
           </div>
-          <p className="page-desc">模型、外观、自主权与工作区等设置。修改即时生效并持久化到本机数据目录；Skills、MCP、Hooks 等可选能力在侧栏「能力」中按需进入。</p>
+          <p className="page-desc">模型、外观、自主权与工作区等设置。修改即时生效并持久化到本机数据目录；MCP、Hooks 等可选能力在侧栏「能力」中按需进入。</p>
         </div>
         <div className="page-actions">
           <IconButton label="刷新设置与 Worktree 列表" variant="ghost" onClick={refreshAll} loading={loading || wtLoading}>
@@ -559,7 +559,7 @@ export function SettingsPage() {
                   模型
                 </h2>
                 <p className="section-desc">
-                  配置留在设置里；Skills、MCP、Hooks 等可选能力已归入侧栏「能力」，需要时从那里进入。
+                  配置留在设置里；MCP、Hooks 等可选能力已归入侧栏「能力」，需要时从那里进入。
                 </p>
               </div>
             </div>
@@ -1161,20 +1161,6 @@ export function SettingsPage() {
                 </span>
                 <span className="about-action">
                   <CopyButton text={health?.webDbPath ?? ''} label="Web 数据库路径" onCopied={onCopied} onFailed={onCopyFailed} />
-                </span>
-              </div>
-              <div className="about-row">
-                <span className="about-key">
-                  <FolderOpen size={14} aria-hidden="true" />
-                  Skills 目录
-                </span>
-                <span className="about-val">
-                  <code className="about-code mono" title={settings.skillsDir}>
-                    {settings.skillsDir}
-                  </code>
-                </span>
-                <span className="about-action">
-                  <CopyButton text={settings.skillsDir} label="Skills 目录" onCopied={onCopied} onFailed={onCopyFailed} />
                 </span>
               </div>
               <div className="about-row">

@@ -278,28 +278,6 @@ export interface AgentRoleTemplate {
   icon: string;
   color: string;
   systemPrompt: string;
-  suggestedSkillIds?: string[];
-}
-
-/** 公共 Skill：全局启用时自动下发到全部 Agent；私有 Skill：在 Agent 中勾选后生效。 */
-export type SkillScope = 'public' | 'normal';
-
-export interface Skill {
-  id: string;
-  name: string;
-  description: string;
-  version?: string;
-  path: string;
-  content: string;
-  /** 去掉 YAML frontmatter 的 Markdown 正文，编辑弹窗直接使用。 */
-  body: string;
-  scope: SkillScope;
-  enabled: boolean;
-  effective: boolean;
-  /** 模型通过 load_skill 成功读取该 Skill 正文的累计次数。 */
-  callCount: number;
-  /** 最近一次调用时间（毫秒时间戳）；从未调用为 null。 */
-  lastUsedAt: number | null;
 }
 
 export interface McpLog {
@@ -502,15 +480,8 @@ export interface TaskArtifact {
   createdAt: number;
 }
 
-/** 用户可见阶段：需求澄清 → 计划待确认 → 开发中 → 验证中 → 待你验收 → 已交付；已取消单独一支。 */
-export type TaskPhase =
-  | 'clarifying'
-  | 'plan_review'
-  | 'developing'
-  | 'verifying'
-  | 'awaiting_acceptance'
-  | 'delivered'
-  | 'cancelled';
+/** 用户可见阶段：执行中 → 待你验收 → 已交付；已取消单独一支。clarifying 仅用于非任务会话的对话展示。 */
+export type TaskPhase = 'clarifying' | 'developing' | 'awaiting_acceptance' | 'delivered' | 'cancelled';
 
 export type TaskEventType =
   | 'task_created'

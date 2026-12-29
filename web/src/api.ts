@@ -49,8 +49,6 @@ import type {
   ThinkingEffort,
   SettingsInfo,
   SetupState,
-  Skill,
-  SkillScope,
   StopResponse,
   UsageSummary,
   WebSearchConfigUpdate,
@@ -270,18 +268,6 @@ export interface WorkspaceUpdatePayload {
 }
 
 export type WorkflowAction = 'start' | 'pause' | 'resume' | 'retry' | 'cancel';
-
-export interface SkillPayload {
-  name: string;
-  description: string;
-  version?: string;
-  body: string;
-  scope?: SkillScope;
-}
-
-export interface SkillCreatePayload extends SkillPayload {
-  id: string;
-}
 
 export interface McpPayload {
   name?: string;
@@ -508,15 +494,6 @@ export const api = {
     request<CleanupResult>('POST', `/sessions/${enc(sessionId)}/worktree/cleanup`, body),
   cleanupWorktree: (id: string, body: { force?: boolean; deleteBranch?: boolean }) =>
     request<CleanupResult>('POST', `/worktrees/${enc(id)}/cleanup`, body),
-
-  // ---------- Skills ----------
-  listSkills: () => request<{ skills: Skill[] }>('GET', '/skills'),
-  createSkill: (body: SkillCreatePayload) => request<{ skill: Skill }>('POST', '/skills', body),
-  updateSkill: (id: string, body: SkillPayload) =>
-    request<{ skill: Skill }>('PUT', `/skills/${enc(id)}`, body),
-  toggleSkill: (id: string, enabled: boolean) =>
-    request<{ skill: Skill }>('PUT', `/skills/${enc(id)}/toggle`, { enabled }),
-  deleteSkill: (id: string) => request<{ ok: boolean; id: string; name: string }>('DELETE', `/skills/${enc(id)}`),
 
   // ---------- MCP ----------
   getMcp: () => request<{ servers: McpServer[] }>('GET', '/mcp'),

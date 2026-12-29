@@ -1,4 +1,5 @@
 import { Store } from './store';
+import { buildPhaseInfoFromBatch, loadTaskBatchContext } from './taskPhase';
 import {
   HandledItem,
   InboxGroup,
@@ -18,8 +19,15 @@ const GROUP_DEFS: Array<{ key: InboxGroup['key']; label: string; description: st
 export function buildInbox(store: Store): InboxView {
   const items: InboxItem[] = [];
   const tasks = store.listTaskSessionRows();
+  const batch = loadTaskBatchContext(store);
   const titleOf = new Map<string, string>();
-  for (const t of tasks) titleOf.set(t.id, t.title);
+  // 已交付 / 已取消的任务不需要再在收件箱里提醒：其遗留汇报一并视为已处理。
+  const closedTaskIds = new Set<string>();
+  for (const t of tasks) {
+    titleOf.set(t.id, t.title);
+    const phase = buildPhaseInfoFromBatch(batch, t).phase;
+    if (phase === 'delivered' || phase === 'cancelled') closedTaskIds.add(t.id);
+  }
 
   for (const approval of store.listApprovals({ status: 'pending', limit: 200 })) {
     const taskTitle = approval.taskTitle || approval.sessionTitle || '对话';
@@ -37,7 +45,12 @@ export function buildInbox(store: Store): InboxView {
     });
   }
 
-  for (const report of store.listReports().slice(0, 100)) {
+  let reportCount = 0;
+  for (const report of store.listReports()) {
+    if (reportCount >= 100) break;
+    // 已读汇报（例如任务验收通过后批量标记）与终态任务的遗留汇报都不再占用收件箱。
+    if (report.readAt != null || closedTaskIds.has(report.taskId)) continue;
+    reportCount += 1;
     const taskTitle = titleOf.get(report.taskId) || '任务';
     items.push({
       id: report.id,

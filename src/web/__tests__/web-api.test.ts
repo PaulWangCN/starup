@@ -1,6 +1,6 @@
 /**
  * Web 控制台后端集成测试（不访问外网、不调用真实大模型）。
- * 覆盖：模型配置脱敏/激活、工作区与目录浏览、Skills 覆盖层/删除、
+ * 覆盖：模型配置脱敏/激活、工作区与目录浏览、
  *       Agent 只读总控（写接口 404、固定 builtin-assistant、历史 agentId 回退）、
  *       Worktree 创建/提交/合并/清理、看板任务、MCP stdio 启停与工具发现/调用、SSE 握手。
  */
@@ -14,7 +14,6 @@ import { McpManager } from '../mcp';
 import { WebRunner } from '../runner';
 import { createWebApp } from '../app';
 import { getAgent } from '../agents';
-import { assignedEffectiveSkills, listSkills } from '../skills';
 import type { SessionRow } from '../types';
 
 jest.setTimeout(90000);
@@ -135,7 +134,7 @@ function legacySessionRow(
 }
 
 /** 历史遗留的长期 Agent 行（Agent 管理删除后不再可写，保留在库中不物理删除）。 */
-function legacyUserAgentRow(id: string, skillIds: string[] = []): any {
+function legacyUserAgentRow(id: string): any {
   const now = Date.now();
   return {
     id,
@@ -147,7 +146,6 @@ function legacyUserAgentRow(id: string, skillIds: string[] = []): any {
     modelConfigId: null,
     modelId: null,
     enabled: true,
-    skillIds,
     mcpServerIds: [],
     builtin: false,
     roleKey: null,
@@ -165,19 +163,6 @@ beforeAll(async () => {
   dataDir = path.join(tmpBase, 'data');
   // 隔离默认工作区的自动创建位置，避免测试在真实磁盘（如 C:\starup-workspace）留下目录
   process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmpBase, 'default-workspace-root');
-  fs.mkdirSync(path.join(dataDir, 'skills', 'demo-skill'), { recursive: true });
-  fs.mkdirSync(path.join(dataDir, 'skills', 'other-skill'), { recursive: true });
-  fs.writeFileSync(
-    path.join(dataDir, 'skills', 'demo-skill', 'SKILL.md'),
-    '---\nname: 演示技能\ndescription: 用于集成测试的演示技能\nversion: 1.2.0\n---\n\n# 演示技能\n\n这是完整正文，模型按需通过 load_skill 读取。\n',
-    'utf8'
-  );
-  fs.writeFileSync(
-    path.join(dataDir, 'skills', 'other-skill', 'SKILL.md'),
-    '---\nname: 另一项技能\ndescription: 另一项可启停技能\n---\n\n另一项正文。\n',
-    'utf8'
-  );
-
   repoDir = path.join(tmpBase, 'repo');
   nonGitDir = path.join(tmpBase, 'plain-dir');
   fs.mkdirSync(nonGitDir, { recursive: true });
@@ -367,40 +352,16 @@ test('系统设置、目录浏览、工作区校验', async () => {
   expect(nonAbs.status).toBe(400);
 });
 
-test('Skills 扫描/启停覆盖层与总控只读技能视图', async () => {
-  const list = await api('GET', '/skills');
-  expect(list.status).toBe(200);
-  const skills = list.data.skills;
-  expect(skills.map((s: any) => s.id).sort()).toEqual(['demo-skill', 'other-skill']);
-  const demo = skills.find((s: any) => s.id === 'demo-skill');
-  expect(demo.name).toBe('演示技能');
-  expect(demo.enabled).toBe(true);
-  expect(demo.effective).toBe(true);
-  expect(demo.version).toBe('1.2.0');
-  expect(demo.path).toBe(path.join(dataDir, 'skills', 'demo-skill'));
-  expect(demo.content).toContain('这是完整正文');
-  expect(demo.content).toContain('name: 演示技能');
-
-  const off = await api('PUT', '/skills/demo-skill/toggle', { enabled: false });
-  expect(off.status).toBe(200);
-  expect(off.data.skill.enabled).toBe(false);
-  expect(off.data.skill.effective).toBe(false);
-  expect(off.data.skill.content).toContain('这是完整正文');
-  // 只写 DB 覆盖层，不改 SKILL.md 原文
-  expect(fs.readFileSync(path.join(dataDir, 'skills', 'demo-skill', 'SKILL.md'), 'utf8')).toContain('这是完整正文');
-
-  const missing = await api('PUT', '/skills/no-such/toggle', { enabled: false });
-  expect(missing.status).toBe(404);
-
+test('Agent 只读目录：写接口全部下线，GET /api/agents 仅返回内置总控助手', async () => {
   // Agent 管理已删除：长期 Agent 的写接口全部下线（404），只读模板路由一并移除
   expect((await api('POST', '/agents', { name: '主助手', description: '负责联调' })).status).toBe(404);
-  expect((await api('PUT', `/agents/${agentId}`, { skillIds: ['demo-skill'] })).status).toBe(404);
+  expect((await api('PUT', `/agents/${agentId}`, { builtin: true })).status).toBe(404);
   expect((await api('PATCH', `/agents/${agentId}`, { enabled: false })).status).toBe(404);
   expect((await api('DELETE', `/agents/${agentId}`)).status).toBe(404);
   expect((await api('POST', `/agents/${agentId}/reset`)).status).toBe(404);
   expect((await api('GET', '/agent-templates')).status).toBe(404);
 
-  // GET /api/agents 只读：只有内置总控助手；技能直接取全局启用项（demo-skill 当前已停用，不在其中）
+  // GET /api/agents 只读：只有内置总控助手
   const agentsRes = await api('GET', '/agents');
   expect(agentsRes.status).toBe(200);
   expect(agentsRes.data.agents.map((a: any) => a.id)).toEqual([agentId]);
@@ -413,175 +374,12 @@ test('Skills 扫描/启停覆盖层与总控只读技能视图', async () => {
     enabled: true,
     modelConfigId: null,
     modelId: null,
-    skillIds: ['other-skill'],
   });
   expect(coordinator.icon).toBeTruthy();
 
-  // 全局重新启用后，总控可用技能跟随全局启用项
-  const back = await api('PUT', '/skills/demo-skill/toggle', { enabled: true });
-  expect(back.data.skill.enabled).toBe(true);
-  const afterEnable = (await api('GET', '/agents')).data.agents[0];
-  expect([...afterEnable.skillIds].sort()).toEqual(['demo-skill', 'other-skill']);
-  const effective = assignedEffectiveSkills(store, repoDir, listSkills(store), afterEnable.skillIds);
-  expect(effective.map((s: any) => s.id).sort()).toEqual(['demo-skill', 'other-skill']);
-});
-
-test('Skills 删除：移除目录、清理启停覆盖层与 Agent 引用，且不越界', async () => {
-  const victimDir = path.join(dataDir, 'skills', 'delete-me');
-  fs.mkdirSync(victimDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(victimDir, 'SKILL.md'),
-    '---\nname: 待删除技能\ndescription: 用于删除测试\n---\n\n待删除正文。\n',
-    'utf8'
-  );
-  fs.writeFileSync(path.join(victimDir, 'notes.txt'), '随目录一起删除', 'utf8');
-  const outsideDir = path.join(tmpBase, 'outside-skill');
-  fs.mkdirSync(outsideDir, { recursive: true });
-  fs.writeFileSync(path.join(outsideDir, 'keep.txt'), '不能删', 'utf8');
-
-  // 先停用，并写入一条历史遗留的长期 Agent 行（仍带 skillIds 引用），删除时应同时清理覆盖层与引用
-  const off = await api('PUT', '/skills/delete-me/toggle', { enabled: false });
-  expect(off.status).toBe(200);
-  expect(store.getSkillSettings().get('delete-me')).toBe(false);
-  expect([...getAgent(store, agentId).skillIds].sort()).toEqual(['demo-skill', 'other-skill']);
-  expect(store.getAgentRow('agent-legacy-skills')).toBeNull();
-  store.insertAgent(legacyUserAgentRow('agent-legacy-skills', ['delete-me', 'demo-skill']));
-
-  const del = await api('DELETE', '/skills/delete-me');
-  expect(del.status).toBe(200);
-  expect(del.data).toEqual({ ok: true, id: 'delete-me', name: '待删除技能' });
-  expect(fs.existsSync(victimDir)).toBe(false);
-  expect(store.getSkillSettings().has('delete-me')).toBe(false);
-  expect(store.getAgentRow('agent-legacy-skills')!.skillIds).toEqual(['demo-skill']);
-  // 历史遗留 Agent 行不出现在只读目录里
+  // 历史遗留的长期 Agent 行不出现在只读目录里
+  store.insertAgent(legacyUserAgentRow('agent-legacy-hidden'));
   expect((await api('GET', '/agents')).data.agents.map((a: any) => a.id)).toEqual(['builtin-assistant']);
-  const list = await api('GET', '/skills');
-  const ids = list.data.skills.map((s: any) => s.id);
-  expect(ids).not.toContain('delete-me');
-  expect(ids).toContain('demo-skill');
-
-  // 再次删除返回 404；路径穿越不能删除受管目录之外的内容
-  expect((await api('DELETE', '/skills/delete-me')).status).toBe(404);
-  expect((await api('DELETE', `/skills/${encodeURIComponent('../outside-skill')}`)).status).toBe(404);
-  expect((await api('DELETE', `/skills/${encodeURIComponent('..\\outside-skill')}`)).status).toBe(404);
-  expect(fs.existsSync(path.join(outsideDir, 'keep.txt'))).toBe(true);
-});
-
-test('Skills 创建、手动编辑与公共 / 私有分类', async () => {
-  // 参数校验：缺少 ID 或非法 ID 不落盘
-  expect((await api('POST', '/skills', { name: '缺 ID', description: 'd', body: 'b' })).status).toBe(400);
-  expect((await api('POST', '/skills', { id: '../escape', name: '坏', description: 'd', body: 'b' })).status).toBe(400);
-
-  const created = await api('POST', '/skills', {
-    id: 'created-skill',
-    name: '新建技能',
-    description: '创建测试技能',
-    version: '0.1.0',
-    scope: 'normal',
-    body: '# 第一版\n\n请按步骤执行。',
-  });
-  expect(created.status).toBe(201);
-  expect(created.data.skill).toMatchObject({
-    id: 'created-skill',
-    name: '新建技能',
-    description: '创建测试技能',
-    version: '0.1.0',
-    scope: 'normal',
-    enabled: true,
-    effective: true,
-    callCount: 0,
-    lastUsedAt: null,
-  });
-  expect(created.data.skill.body).toContain('请按步骤执行');
-  const csFile = path.join(dataDir, 'skills', 'created-skill', 'SKILL.md');
-  expect(fs.existsSync(csFile)).toBe(true);
-  const raw1 = fs.readFileSync(csFile, 'utf8');
-  expect(raw1).toContain('name: 新建技能');
-  expect(raw1).toContain('请按步骤执行');
-  expect((await api('POST', '/skills', { id: 'created-skill', name: '重复', description: 'd', body: 'b' })).status).toBe(409);
-
-  // 模拟手工在磁盘上补充扩展字段，编辑后未知 frontmatter 必须保留
-  fs.writeFileSync(csFile, raw1.replace('version: 0.1.0\n', 'version: 0.1.0\nlicense: MIT\n'), 'utf8');
-  const edited = await api('PUT', '/skills/created-skill', {
-    name: '新建技能（修订）',
-    description: '创建测试技能',
-    version: '0.2.0',
-    scope: 'public',
-    body: '# 第二版\n\n公共正文。',
-  });
-  expect(edited.status).toBe(200);
-  expect(edited.data.skill).toMatchObject({
-    name: '新建技能（修订）',
-    version: '0.2.0',
-    scope: 'public',
-    enabled: true,
-    effective: true,
-  });
-  expect(edited.data.skill.body).toContain('公共正文');
-  const raw2 = fs.readFileSync(csFile, 'utf8');
-  expect(raw2).toContain('license: MIT');
-  expect(raw2).toContain('公共正文');
-  expect(raw2).not.toContain('请按步骤执行');
-  expect((await api('PUT', '/skills/no-such-skill', { name: 'x' })).status).toBe(404);
-  expect((await api('PUT', '/skills/created-skill', { name: '' })).status).toBe(400);
-  expect(fs.readFileSync(csFile, 'utf8')).toContain('新建技能（修订）');
-
-  // Agent 管理已删除：不再有按 Agent 的技能勾选（写接口 404）；总控助手直接使用全局启用的全部 Skills
-  expect((await api('PATCH', `/agents/${agentId}`, { skillIds: ['demo-skill'] })).status).toBe(404);
-  const coordinatorSkills = (await api('GET', '/agents')).data.agents[0].skillIds;
-  expect([...coordinatorSkills].sort()).toEqual(['created-skill', 'demo-skill', 'other-skill']);
-  let effective = assignedEffectiveSkills(store, dataDir, listSkills(store), coordinatorSkills);
-  expect(effective.map((s: any) => s.id).sort()).toEqual(['created-skill', 'demo-skill', 'other-skill']);
-
-  // 全局停用公共 Skill：总控不再可见；重新启用后恢复
-  const off = await api('PUT', '/skills/created-skill/toggle', { enabled: false });
-  expect(off.data.skill.effective).toBe(false);
-  expect((await api('GET', '/agents')).data.agents[0].skillIds).not.toContain('created-skill');
-  effective = assignedEffectiveSkills(store, dataDir, listSkills(store), (await api('GET', '/agents')).data.agents[0].skillIds);
-  expect(effective.map((s: any) => s.id).sort()).toEqual(['demo-skill', 'other-skill']);
-  await api('PUT', '/skills/created-skill/toggle', { enabled: true });
-
-  // 公共 → 私有 → 公共：分类（scope）仍可保存，但总控始终取全局启用项，与分类无关
-  const toNormal = await api('PUT', '/skills/created-skill', { scope: 'normal' });
-  expect(toNormal.status).toBe(200);
-  expect(toNormal.data.skill.scope).toBe('normal');
-  expect(getAgent(store, agentId).skillIds).toContain('created-skill');
-  const toPublic = await api('PUT', '/skills/created-skill', { scope: 'public' });
-  expect(toPublic.status).toBe(200);
-  expect(toPublic.data.skill.scope).toBe('public');
-  expect(getAgent(store, agentId).skillIds).toContain('created-skill');
-
-  // 调用统计：Agent 成功通过 load_skill 读取一次正文累计一次；失败不计数
-  const callLoadSkill = (skillId: string) =>
-    (runner as any).executeOneTool(
-      { cwd: dataDir },
-      { id: 'usage-test', name: 'load_skill', arguments: '' },
-      JSON.stringify({ skillId }),
-      { defs: [], mcpMap: new Map(), skills: listSkills(store) },
-      new AbortController().signal
-    );
-  const readSkill = async () =>
-    (await api('GET', '/skills')).data.skills.find((s: any) => s.id === 'created-skill');
-  const firstRead = await callLoadSkill('created-skill');
-  expect(firstRead.success).toBe(true);
-  const afterFirstRead = await readSkill();
-  expect(afterFirstRead.callCount).toBe(1);
-  expect(typeof afterFirstRead.lastUsedAt).toBe('number');
-  const missingRead = await callLoadSkill('no-such-skill');
-  expect(missingRead.success).toBe(false);
-  expect((await readSkill()).callCount).toBe(1);
-  await callLoadSkill('created-skill');
-  expect((await readSkill()).callCount).toBe(2);
-  // 目录扫描缓存：手工在磁盘修改正文后列表必须读到新内容，而不是旧缓存
-  fs.writeFileSync(csFile, fs.readFileSync(csFile, 'utf8').replace('公共正文', '公共正文（缓存失效校验）'), 'utf8');
-  expect((await readSkill()).content).toContain('缓存失效校验');
-
-  // 清理，避免影响后续测试
-  const del = await api('DELETE', '/skills/created-skill');
-  expect(del.status).toBe(200);
-  expect(fs.existsSync(path.dirname(csFile))).toBe(false);
-  expect(store.getSkillScopes().has('created-skill')).toBe(false);
-  expect(store.getSkillUsage().has('created-skill')).toBe(false);
 });
 
 test('会话隔离：非 Git 只能直连；Worktree 创建、写文件、提交、合并、自动清理', async () => {
@@ -706,12 +504,12 @@ test('会话隔离：非 Git 只能直连；Worktree 创建、写文件、提交
   expect(missingReveal.status).toBe(404);
 });
 
-test('看板任务：创建在讨论中、状态历史、排序与 worktree 清理', async () => {
+test('看板任务：创建即执行中、状态历史、排序与 worktree 清理', async () => {
   const empty = await api('POST', '/tasks', { title: '仅建卡任务', agentId, workspaceId: gitWorkspaceId, description: '   ' });
   expect(empty.status).toBe(201);
   expect(empty.data.runId).toBeNull();
   const task = empty.data.task;
-  expect(task.task.status).toBe('discussion');
+  expect(task.task.status).toBe('in_progress');
   expect(task.kind).toBe('task');
   expect(task.gitMode).toBe('worktree');
   expect(fs.existsSync(task.cwd)).toBe(true);
@@ -736,9 +534,9 @@ test('看板任务：创建在讨论中、状态历史、排序与 worktree 清�
   expect(legacyAgentTask.data.task.agentName).toBe('总控助手');
   expect((await api('DELETE', `/tasks/${legacyAgentTask.data.task.id}`)).status).toBe(200);
 
-  const moved = await api('PATCH', `/tasks/${taskId}`, { status: 'todo' });
+  const moved = await api('PATCH', `/tasks/${taskId}`, { status: 'done' });
   expect(moved.status).toBe(200);
-  expect(moved.data.task.task.status).toBe('todo');
+  expect(moved.data.task.task.status).toBe('done');
   const ordered = await api('PATCH', `/tasks/${taskId}`, { order: 42 });
   expect(ordered.status).toBe(200);
   expect(ordered.data.task.task.order).toBe(42);
@@ -747,13 +545,13 @@ test('看板任务：创建在讨论中、状态历史、排序与 worktree 清�
 
   const history = await api('GET', `/tasks/${taskId}/history`);
   expect(history.status).toBe(200);
-  expect(history.data.history.map((h: any) => h.toStatus)).toEqual(['discussion', 'todo']);
+  expect(history.data.history.map((h: any) => h.toStatus)).toEqual(['in_progress', 'done']);
   expect(history.data.history[0].fromStatus).toBeNull();
 
   const board = await api('GET', '/tasks');
   expect(board.status).toBe(200);
   const inBoard = board.data.tasks.find((x: any) => x.id === taskId);
-  expect(inBoard.task.status).toBe('todo');
+  expect(inBoard.task.status).toBe('done');
   expect(inBoard.task.order).toBe(42);
 
   // 清理 worktree（保留会话），再删除任务
@@ -1439,7 +1237,6 @@ test('Agent 管理已删除：只读总控、写接口 404、固定 builtin-assi
     modelConfigId: null,
     modelId: null,
     enabled: true,
-    skillIds: [],
     mcpServerIds: [],
     builtin: false,
     roleKey: 'db-expert',

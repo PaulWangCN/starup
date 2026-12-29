@@ -154,126 +154,6 @@ export interface ToolResult {
   error?: string;
 }
 
-// ==================== Skill v1.1 类型（兼容） ====================
-
-export interface SkillMetadata {
-  name: string;
-  description: string;
-  version?: string;
-  license?: string;
-  tools?: string[];
-  parameters?: SkillParameter[];
-}
-
-export interface SkillParameter {
-  name: string;
-  type: string;
-  required: boolean;
-  description?: string;
-}
-
-export interface Skill {
-  id: string;
-  metadata: SkillMetadata;
-  content: string;             // SKILL.md 内容
-  path: string;                // Skill 目录路径
-  scripts?: Map<string, string>;
-  resources?: Map<string, string>;
-}
-
-// ==================== Skill v1.2 新类型 ====================
-
-// Skill 运行时类型
-export type SkillRuntimeType = 'javascript' | 'python' | 'wasm';
-
-// Skill 状态
-export type SkillStatus = 'installed' | 'active' | 'disabled' | 'unloaded' | 'error' | 'upgrading';
-
-// 权限范围
-export interface NetworkPermissionScope {
-  allow: string[];
-  deny: string[];
-}
-
-export interface MemoryPermissionScope {
-  scope: string[];
-  retention?: string;          // 如 "7d", "24h"
-  limit?: number;
-}
-
-// 权限声明
-export interface Permission {
-  id: string;
-  scope: string[] | NetworkPermissionScope | MemoryPermissionScope;
-}
-
-// 依赖声明
-export interface Dependency {
-  id: string;
-  version: string;             // semver 范围
-  optional?: boolean;
-  registry?: string;           // 私有源
-}
-
-// 运行时配置
-export interface RuntimeConfig {
-  type: SkillRuntimeType;
-  entry: string;
-  compatible_with?: string[];  // 如 ["node18", "bun1.0"]
-}
-
-// 集成配置
-export interface IntentIntegration {
-  model: 'light' | 'standard' | 'heavy';
-  examples: string[];
-}
-
-export interface ContextIntegration {
-  retention_turns: number;
-}
-
-export interface IntegrationsConfig {
-  intent_recognition?: IntentIntegration;
-  context?: ContextIntegration;
-}
-
-// 资源限制
-export interface ResourceLimits {
-  max_memory?: string;         // 如 "128mb"
-  timeout_ms?: number;
-  max_cpu_percent?: number;
-}
-
-// manifest.yaml 结构
-export interface SkillManifest {
-  id: string;                  // 反向域名格式
-  name: string;
-  version: string;             // semver
-  api_version: string;         // 如 "1.2"
-  author: string;
-  license: string;
-  description: string;
-  homepage?: string;
-  
-  runtime: RuntimeConfig;
-  permissions: Permission[];
-  dependencies?: Dependency[];
-  integrations?: IntegrationsConfig;
-  resources?: ResourceLimits;
-}
-
-// Skill 包（v1.2）
-export interface SkillPackage {
-  manifest: SkillManifest;
-  path: string;                // 安装路径
-  content?: string;            // SKILL.md/PROMPT.md 内容
-  assets?: Map<string, string>;
-  schemas?: Map<string, any>;
-  status: SkillStatus;
-  installedAt: number;
-  updatedAt: number;
-}
-
 // ==================== Channel 类型 ====================
 
 export interface ChannelConfig {
@@ -303,7 +183,7 @@ export interface TaskExecutor {
 export interface CronJob {
   id: string;
   schedule: string;            // crontab 格式
-  action: 'skill' | 'message' | 'spawn';
+  action: 'message' | 'spawn';
   target: string;
   parameters?: any;
   enabled: boolean;

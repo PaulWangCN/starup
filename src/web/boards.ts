@@ -1,4 +1,4 @@
-import { Board, BoardStage, NotFoundError } from './types';
+import { Board, BoardStage, NotFoundError, SessionRow } from './types';
 import { WebStore } from './store';
 import { LEGACY_BUILTIN_AGENT_IDS } from './roles';
 
@@ -14,50 +14,18 @@ function text(value: unknown, max: number): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
 }
 
+/**
+ * 默认看板阶段：需求澄清发生在对话里，任务创建后直接进入「执行中」；
+ * 验证由总控在执行过程中完成并沉淀为交付回执，不再有独立的「验证中」阶段。
+ */
 export function defaultBoardStages(): BoardStage[] {
   return [
-    {
-      id: 'discussion',
-      name: '需求澄清',
-      color: '#6c8cff',
-      kind: 'discussion',
-      description: '需求澄清阶段：和主控确认目标、范围与验收标准。准备好后由你点击「开始开发」，主控才会拆计划。',
-      agentId: null,
-      autoAdvance: false,
-    },
-    {
-      id: 'todo',
-      name: '计划待确认',
-      color: '#e0a84f',
-      kind: 'planning',
-      description: '主控把需求拆成可检查的步骤并生成计划；计划生成后会停下来等你确认或修改，不会直接改代码。',
-      agentId: null,
-      autoAdvance: true,
-    },
     {
       id: 'in_progress',
       name: '执行中',
       color: '#4fb8d8',
       kind: 'execution',
-      description: '主控按计划单线程依次执行步骤，每步完成后记录产出、测试与变更证据；验证者只读检查。',
-      agentId: null,
-      autoAdvance: true,
-    },
-    {
-      id: 'to_test',
-      name: '验证中',
-      color: '#d47df0',
-      kind: 'review',
-      description: '评审者只读检查改动并运行测试，给出通过/退回结论；默认由主控自审，规划时定义了评审专家则由该专家评审。',
-      agentId: null,
-      autoAdvance: true,
-    },
-    {
-      id: 'testing',
-      name: '交付检查',
-      color: '#f08a5d',
-      kind: 'testing',
-      description: '评审者做最终交付复查；通过后自动进入已完成（待你验收）。需要更深入的安全/文档复查时，可在规划里定义评审专家，或指派你自建的 Agent。',
+      description: '总控直接开始推进任务：阅读相关代码、按需派发子代理并行执行、合并成果并运行验证。',
       agentId: null,
       autoAdvance: true,
     },
@@ -66,7 +34,7 @@ export function defaultBoardStages(): BoardStage[] {
       name: '已完成',
       color: '#58c08a',
       kind: 'done',
-      description: '流程已完成，但还不等于交付：需要你在任务主页验收（接受交付 / 打回重做 / 继续修改）。',
+      description: '总控已确认完成，等待你验收（接受交付 / 打回重做）；验收后自动提交、合并并推送。',
       agentId: null,
       autoAdvance: false,
     },
@@ -80,6 +48,65 @@ export function defaultBoardStages(): BoardStage[] {
       autoAdvance: false,
     },
   ];
+}
+
+/** 新任务进入的初始阶段：优先「执行中」，自定义看板没有时回退第一个非终态阶段。 */
+export function pickInitialTaskStage(board: Board): BoardStage | null {
+  const stages = board.stages ?? [];
+  return (
+    stages.find((s) => s.kind === 'execution') ??
+    stages.find((s) => s.kind !== 'done' && s.kind !== 'cancelled') ??
+    stages[0] ??
+    null
+  );
+}
+
+function defaultStagesMatch(stages: BoardStage[]): boolean {
+  const target = defaultBoardStages();
+  if (stages.length !== target.length) return false;
+  return target.every((t, i) => {
+    const s = stages[i];
+    return s.id === t.id && s.kind === t.kind && s.name === t.name && s.description === t.description && s.autoAdvance === t.autoAdvance;
+  });
+}
+
+/**
+ * 默认看板升级后，把仍停在已删除阶段（需求澄清/计划待确认/验证中/交付检查）的历史任务迁到新阶段：
+ * 已验收或已完成 → 已完成；已取消 → 已取消；其余 → 执行中。
+ */
+function migrateDefaultBoardTaskStages(store: WebStore, board: Board): void {
+  const valid = new Set(board.stages.map((s) => s.id));
+  const execution = pickInitialTaskStage(board);
+  const done = board.stages.find((s) => s.kind === 'done') ?? null;
+  const cancelled = board.stages.find((s) => s.kind === 'cancelled') ?? null;
+  let tasks: SessionRow[];
+  try {
+    tasks = store.listTaskSessionRows(board.id);
+  } catch {
+    return;
+  }
+  for (const task of tasks) {
+    if (task.taskStatus && valid.has(task.taskStatus)) continue;
+    let plan = null;
+    try {
+      plan = store.getTaskPlan(task.id);
+    } catch {
+      plan = null;
+    }
+    let target = execution;
+    if (plan?.acceptedAt != null || plan?.status === 'completed' || task.taskStatus === 'done') {
+      target = done ?? execution;
+    } else if (plan?.status === 'cancelled' || task.taskStatus === 'cancelled') {
+      target = cancelled ?? execution;
+    }
+    if (target && task.taskStatus !== target.id) {
+      try {
+        store.updateTask(task.id, { status: target.id });
+      } catch {
+        /* 单个任务迁移失败不影响默认看板升级与其他任务 */
+      }
+    }
+  }
 }
 
 /** 新看板默认只带总控：约定大于配置，需要专家时由主控在任务里按需生成。 */
@@ -96,7 +123,7 @@ export function createDefaultBoard(agentIds: string[], at = now()): Board {
   return {
     id: DEFAULT_BOARD_ID,
     name: '研发流水线',
-    description: '内置默认看板：需求澄清 → 计划待确认 → 主控执行（需要时动态生成专家）→ 评审 → 待你验收。团队默认只有总控，高级配置按需展开。',
+    description: '内置默认看板：执行中 → 已完成（待你验收）→ 已取消。需求澄清在对话中完成，总控直接开始执行并按需派发子代理，验证结果随交付呈现。团队默认只有总控，高级配置按需展开。',
     icon: '🚀',
     color: '#6c8cff',
     stages: defaultBoardStages(),
@@ -136,11 +163,17 @@ export function ensureDefaultBoard(store: WebStore): Board {
     def = rows.find((b) => b.builtin) || rows[0];
     store.setSetting(DEFAULT_BOARD_SETTING, def.id);
   }
-  // 内置默认看板的说明文案随版本升级，老库里的旧文案在这里顺带刷新（不改用户自建看板）。
+  // 内置默认看板的说明文案/阶段随版本升级，老库里的旧文案与死阶段在这里顺带刷新（不改用户自建看板）。
   if (def.builtin) {
     const latest = createDefaultBoard(store.listAgentRows().map((a) => a.id));
-    if (def.description !== latest.description) {
-      store.updateBoard({ ...def, description: latest.description, updatedAt: now() });
+    const stagesOutdated = !defaultStagesMatch(def.stages ?? []);
+    if (def.description !== latest.description || stagesOutdated) {
+      store.updateBoard({
+        ...def,
+        description: latest.description,
+        ...(stagesOutdated ? { stages: latest.stages } : {}),
+        updatedAt: now(),
+      });
       def = store.getBoardRow(def.id) as Board;
     }
     // 2.8 约定式升级：老的内置默认看板里残留的旧内置角色/验证阶段固定角色自动收敛为「只有总控」，
@@ -155,6 +188,8 @@ export function ensureDefaultBoard(store: WebStore): Board {
       applyRecommendedPreset(store, def.id);
       def = store.getBoardRow(def.id) as Board;
     }
+    // 旧阶段任务（需求澄清/计划待确认/验证中/交付检查）迁到新的三段阶段，避免任务卡在已删除的列。
+    migrateDefaultBoardTaskStages(store, def);
   }
   store.adoptOrphanTasks(def.id);
   return store.getBoardRow(def.id) as Board;

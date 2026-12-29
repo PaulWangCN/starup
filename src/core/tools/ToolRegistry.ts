@@ -3,7 +3,6 @@ import * as path from 'path';
 import { logger } from '../../utils/Logger';
 import { metricService } from '../metrics/MetricService';
 import {
-  listSkillsTool,
   fetchTool,
   webFetchTool,
   createReadTool,
@@ -170,7 +169,6 @@ export class ToolRegistry {
 
   private registerCoreTools(): void {
     // 基础工具（不需要 workingDir）
-    this.register(listSkillsTool, 'core');
     this.register(fetchTool, 'core');
     this.register(webFetchTool, 'core');
 

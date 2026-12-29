@@ -194,8 +194,6 @@ export type {
   SessionContextView,
   SessionUsageTotals,
   SessionUsageView,
-  Skill,
-  SkillScope,
   SpeechProvider,
   StageKind,
   StepStatus,
@@ -409,7 +407,6 @@ export interface Agent {
   modelConfigId: string | null;
   modelId: string | null;
   enabled: boolean;
-  skillIds: string[];
   mcpServerIds: string[];
   /** 系统内置 Agent（仅总控助手：内置只读，不能编辑/停用/删除/重置；人设以 roles.ts 为准）。 */
   builtin: boolean;
@@ -583,10 +580,8 @@ export interface WorkflowSummary {
 // ------------------------------------------------------------------ 面向用户的任务状态与协作（2.1）
 
 export const TASK_PHASE_LABELS: Record<TaskPhase, string> = {
-  clarifying: '需求澄清',
-  plan_review: '计划待确认',
-  developing: '开发中',
-  verifying: '验证中',
+  clarifying: '对话',
+  developing: '执行中',
   awaiting_acceptance: '待你验收',
   delivered: '已交付',
   cancelled: '已取消',

@@ -22,30 +22,22 @@ export function pauseKindHint(kind: PauseKind | null | undefined): string {
   return kind ? PAUSE_KIND_TEXT[kind]?.hint ?? '' : '';
 }
 
-/** 新总控模式下的阶段顺序（不再有独立的计划确认阶段）。 */
-export const PHASE_ORDER: TaskPhase[] = [
-  'clarifying',
-  'developing',
-  'verifying',
-  'awaiting_acceptance',
-  'delivered',
-];
+/** 新总控模式下的阶段顺序：需求澄清在对话中完成，验证随执行与交付回执呈现。 */
+export const PHASE_ORDER: TaskPhase[] = ['developing', 'awaiting_acceptance', 'delivered'];
 
 /** 把后端可能下发的旧/新阶段字符串归一为当前 TaskPhase 集合，便于高亮与文案分发。 */
 export function normalizePhase(phase: string | null | undefined): TaskPhase {
   switch (phase) {
-    case 'clarifying':
-      return 'clarifying';
     case 'developing':
     case 'planning':
     case 'executing':
     case 'paused':
     case 'plan_review':
-      return 'developing';
+    case 'clarifying':
     case 'verifying':
     case 'review':
     case 'reporting':
-      return 'verifying';
+      return 'developing';
     case 'awaiting_acceptance':
       return 'awaiting_acceptance';
     case 'delivered':
@@ -66,9 +58,6 @@ const EXTRA_PHASE_LABELS: Record<string, string> = {
   completed: '已完成',
   done: '已完成',
   failed: '执行失败',
-  review: '汇总验证中',
-  reporting: '汇总验证中',
-  plan_review: '执行中',
 };
 
 /** 阶段展示名：兼容新旧阶段取值，不再出现「计划待确认」之类的审批文案。 */
@@ -77,12 +66,8 @@ export function phaseDisplayLabel(phase: string | null | undefined): string {
   if (EXTRA_PHASE_LABELS[phase]) return EXTRA_PHASE_LABELS[phase];
   const normalized = normalizePhase(phase);
   switch (normalized) {
-    case 'clarifying':
-      return '准备中';
     case 'developing':
       return '执行中';
-    case 'verifying':
-      return '汇总验证中';
     case 'awaiting_acceptance':
       return '待你验收';
     case 'delivered':
@@ -108,16 +93,10 @@ export function nextActionText(
   if (paused) return paused;
   if (raw === 'paused') return '任务已暂停；点击「继续」恢复总控与子代理执行。';
   switch (normalizePhase(raw)) {
-    case 'clarifying':
-      return ctx?.running
-        ? '总控正在理解任务并准备执行，会直接在对话里派发子代理与汇报进展。'
-        : '描述你想做的东西，总控会直接开始执行、派发子代理，并在完成后向你汇报。';
     case 'developing':
       return ctx?.running
         ? '总控正在推进任务：派发子代理并行执行、汇总进展；你可以随时在下方补充要求。'
         : '任务已就绪；点击「开始执行」让总控派发子代理。';
-    case 'verifying':
-      return '总控正在汇总子代理结果并验证改动，完成后会给出汇报并请你验收。';
     case 'awaiting_acceptance':
       return '总控认为任务已完成。请验收：接受交付，或打回重做并说明问题。';
     case 'delivered':

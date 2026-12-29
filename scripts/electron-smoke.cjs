@@ -53,7 +53,6 @@ const ROUTES = [
   { name: 'capabilities', label: '能力', hash: '#/capabilities', title: '能力 · StarUp', root: '.capabilities-page', required: false },
   { name: 'models', label: '模型', hash: '#/models', title: '模型 · StarUp', required: true },
   { name: 'codegraph', label: '代码图谱', hash: '#/codegraph', title: '代码图谱 · StarUp', required: false },
-  { name: 'skills', label: 'Skills', hash: '#/skills', title: 'Skills · StarUp', required: false },
   { name: 'mcp', label: 'MCP', hash: '#/mcp', title: 'MCP · StarUp', required: false },
   { name: 'settings', label: '设置', hash: '#/settings', title: '设置 · StarUp', required: true },
   { name: 'memory', label: '记忆', hash: '#/memory', title: '记忆 · StarUp', required: false },

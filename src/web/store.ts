@@ -23,7 +23,6 @@ import {
   SessionKind,
   SessionRow,
   StoredAttachment,
-  SkillScope,
   StepStatus,
   TaskArtifact,
   DeliveryReceipt,
@@ -391,7 +390,6 @@ export class WebStore {
         model_config_id TEXT,
         model_id TEXT,
         enabled INTEGER NOT NULL DEFAULT 1,
-        skill_ids TEXT NOT NULL DEFAULT '[]',
         mcp_server_ids TEXT NOT NULL DEFAULT '[]',
         builtin INTEGER NOT NULL DEFAULT 0,
         role_key TEXT,
@@ -399,17 +397,6 @@ export class WebStore {
         source_task_id TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS skill_settings (
-        skill_id TEXT PRIMARY KEY,
-        enabled INTEGER NOT NULL DEFAULT 1,
-        scope TEXT NOT NULL DEFAULT 'normal',
-        updated_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS skill_usage (
-        skill_id TEXT PRIMARY KEY,
-        call_count INTEGER NOT NULL DEFAULT 0,
-        last_used_at INTEGER
       );
       CREATE TABLE IF NOT EXISTS mcp_servers (
         id TEXT PRIMARY KEY,
@@ -1166,11 +1153,6 @@ export class WebStore {
       CREATE INDEX IF NOT EXISTS idx_eval_alerts_ws_status_updated ON eval_alerts(workspace_id, status, updated_at);
       CREATE INDEX IF NOT EXISTS idx_eval_alerts_schedule_status_kind ON eval_alerts(schedule_id, status, kind);
     `);
-    // 旧库升级：skill_settings.scope（public = 自动下发全部 Agent；normal = Agent 按需勾选）
-    const skillColumns = this.stmt('PRAGMA table_info(skill_settings)').all() as Array<{ name: string }>;
-    if (!skillColumns.some((c) => c.name === 'scope')) {
-      this.db.exec("ALTER TABLE skill_settings ADD COLUMN scope TEXT NOT NULL DEFAULT 'normal'");
-    }
     this.ensureColumn('agents', 'builtin', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('agents', 'role_key', 'TEXT');
     // 2.8：Agent 来源（内置总控 / 用户创建 / 主控按需生成的动态专家）。
@@ -1268,6 +1250,61 @@ export class WebStore {
       this.setSetting('night_guard_policy', null);
     } catch (err) {
       console.error('[web] 清理夜航遗留数据失败:', err);
+    }
+    // Skills 体系已整体下线：一次性清理存量（不可恢复），由 setting 标记保证只执行一次。
+    if (!this.getSetting('migration_skills_removed')) {
+      this.migrateSkillsRemoval();
+    }
+  }
+
+  /**
+   * 一次性清理已下线的 Skills 体系（不可恢复）：
+   * - DROP TABLE skill_settings / skill_usage；
+   * - 清空 agents.skill_ids 引用后尽量移除该列（旧版 SQLite 不支持 DROP COLUMN 时保留清空后的列）；
+   * - 递归删除 <dataDir>/skills 目录（路径严格限定在 dataDir 内）。
+   * 每一步独立 try/catch，失败只记录日志、不阻断启动；失败时不写标记，下次启动重试（各步本身幂等）。
+   */
+  private migrateSkillsRemoval(): void {
+    let ok = true;
+    try {
+      this.db.exec('DROP TABLE IF EXISTS skill_settings; DROP TABLE IF EXISTS skill_usage;');
+    } catch (err) {
+      ok = false;
+      console.error('[web] Skills 清理迁移：删除 skill_settings / skill_usage 表失败:', err);
+    }
+    try {
+      const cols = this.stmt('PRAGMA table_info(agents)').all() as Array<{ name: string }>;
+      if (cols.some((c) => c.name === 'skill_ids')) {
+        // 先清空存量引用，再尝试删列；删列失败属于可接受降级（值已清空）。
+        this.db.exec("UPDATE agents SET skill_ids = '[]'");
+        try {
+          this.db.exec('ALTER TABLE agents DROP COLUMN skill_ids');
+        } catch (err) {
+          console.error('[web] Skills 清理迁移：agents.skill_ids 删列失败，已回退为清空取值:', err);
+        }
+      }
+    } catch (err) {
+      ok = false;
+      console.error('[web] Skills 清理迁移：清理 agents.skill_ids 失败:', err);
+    }
+    try {
+      const root = path.resolve(this.dataDir);
+      const target = path.resolve(root, 'skills');
+      const rel = path.relative(root, target);
+      const inside = !!rel && !rel.startsWith('..') && !path.isAbsolute(rel) && target !== root;
+      if (inside) {
+        fs.rmSync(target, { recursive: true, force: true });
+      }
+    } catch (err) {
+      ok = false;
+      console.error('[web] Skills 清理迁移：删除 skills 目录失败:', err);
+    }
+    if (ok) {
+      try {
+        this.setSetting('migration_skills_removed', String(Date.now()));
+      } catch (err) {
+        console.error('[web] Skills 清理迁移：写入迁移标记失败:', err);
+      }
     }
   }
 
@@ -1781,7 +1818,6 @@ export class WebStore {
       modelConfigId: row.model_config_id ?? null,
       modelId: row.model_id ?? null,
       enabled: !!row.enabled,
-      skillIds: parseJson<string[]>(row.skill_ids, []),
       mcpServerIds: parseJson<string[]>(row.mcp_server_ids, []),
       builtin,
       roleKey: row.role_key ?? null,
@@ -1803,8 +1839,8 @@ export class WebStore {
 
   insertAgent(a: Agent): void {
     this.stmt(
-        `INSERT INTO agents (id, name, description, icon, color, system_prompt, model_config_id, model_id, enabled, skill_ids, mcp_server_ids, builtin, role_key, origin, source_task_id, created_at, updated_at)
-         VALUES (@id, @name, @description, @icon, @color, @systemPrompt, @modelConfigId, @modelId, @enabled, @skillIds, @mcpServerIds, @builtin, @roleKey, @origin, @sourceTaskId, @createdAt, @updatedAt)`
+        `INSERT INTO agents (id, name, description, icon, color, system_prompt, model_config_id, model_id, enabled, mcp_server_ids, builtin, role_key, origin, source_task_id, created_at, updated_at)
+         VALUES (@id, @name, @description, @icon, @color, @systemPrompt, @modelConfigId, @modelId, @enabled, @mcpServerIds, @builtin, @roleKey, @origin, @sourceTaskId, @createdAt, @updatedAt)`
       )
       .run({
         ...a,
@@ -1813,7 +1849,6 @@ export class WebStore {
         roleKey: a.roleKey ?? null,
         origin: a.origin ?? (a.builtin ? 'builtin' : 'user'),
         sourceTaskId: a.sourceTaskId ?? null,
-        skillIds: JSON.stringify(a.skillIds),
         mcpServerIds: JSON.stringify(a.mcpServerIds),
       });
   }
@@ -1821,7 +1856,7 @@ export class WebStore {
   updateAgent(a: Agent): void {
     this.stmt(
         `UPDATE agents SET name=@name, description=@description, icon=@icon, color=@color, system_prompt=@systemPrompt,
-          model_config_id=@modelConfigId, model_id=@modelId, enabled=@enabled, skill_ids=@skillIds, mcp_server_ids=@mcpServerIds,
+          model_config_id=@modelConfigId, model_id=@modelId, enabled=@enabled, mcp_server_ids=@mcpServerIds,
           builtin=@builtin, role_key=@roleKey, origin=@origin, source_task_id=@sourceTaskId, updated_at=@updatedAt
          WHERE id=@id`
       )
@@ -1832,7 +1867,6 @@ export class WebStore {
         roleKey: a.roleKey ?? null,
         origin: a.origin ?? (a.builtin ? 'builtin' : 'user'),
         sourceTaskId: a.sourceTaskId ?? null,
-        skillIds: JSON.stringify(a.skillIds),
         mcpServerIds: JSON.stringify(a.mcpServerIds),
       });
   }
@@ -1888,68 +1922,6 @@ export class WebStore {
   countSessionsByAgent(agentId: string): number {
     const row = this.stmt('SELECT COUNT(*) AS c FROM sessions WHERE agent_id = ?').get(agentId) as { c: number };
     return row.c;
-  }
-
-  // ------------------------------------------------------------------ skills overrides
-  getSkillSettings(): Map<string, boolean> {
-    const rows = this.stmt('SELECT skill_id, enabled FROM skill_settings').all() as Array<{
-      skill_id: string;
-      enabled: number;
-    }>;
-    const map = new Map<string, boolean>();
-    for (const r of rows) map.set(r.skill_id, !!r.enabled);
-    return map;
-  }
-
-  setSkillEnabled(skillId: string, enabled: boolean): void {
-    this.stmt(
-        'INSERT INTO skill_settings (skill_id, enabled, updated_at) VALUES (?, ?, ?) ON CONFLICT(skill_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at'
-      )
-      .run(skillId, enabled ? 1 : 0, Date.now());
-  }
-
-  getSkillScopes(): Map<string, SkillScope> {
-    const rows = this.stmt('SELECT skill_id, scope FROM skill_settings').all() as Array<{
-      skill_id: string;
-      scope: string;
-    }>;
-    const map = new Map<string, SkillScope>();
-    for (const r of rows) map.set(r.skill_id, r.scope === 'public' ? 'public' : 'normal');
-    return map;
-  }
-
-  setSkillScope(skillId: string, scope: SkillScope): void {
-    this.stmt(
-        "INSERT INTO skill_settings (skill_id, enabled, scope, updated_at) VALUES (?, 1, ?, ?) ON CONFLICT(skill_id) DO UPDATE SET scope = excluded.scope, updated_at = excluded.updated_at"
-      )
-      .run(skillId, scope === 'public' ? 'public' : 'normal', Date.now());
-  }
-
-  deleteSkillOverride(skillId: string): void {
-    this.stmt('DELETE FROM skill_settings WHERE skill_id = ?').run(skillId);
-  }
-
-  /** Skill 调用统计：load_skill 成功读取一次正文即累计一次。 */
-  getSkillUsage(): Map<string, { callCount: number; lastUsedAt: number | null }> {
-    const rows = this.stmt('SELECT skill_id, call_count, last_used_at FROM skill_usage').all() as Array<{
-      skill_id: string;
-      call_count: number;
-      last_used_at: number | null;
-    }>;
-    const map = new Map<string, { callCount: number; lastUsedAt: number | null }>();
-    for (const r of rows) map.set(r.skill_id, { callCount: r.call_count, lastUsedAt: r.last_used_at });
-    return map;
-  }
-
-  incrementSkillUsage(skillId: string): void {
-    this.stmt(
-        'INSERT INTO skill_usage (skill_id, call_count, last_used_at) VALUES (?, 1, ?) ON CONFLICT(skill_id) DO UPDATE SET call_count = skill_usage.call_count + 1, last_used_at = excluded.last_used_at'
-      )
-      .run(skillId, Date.now());
-  }
-
-  deleteSkillUsage(skillId: string): void {
-    this.stmt('DELETE FROM skill_usage WHERE skill_id = ?').run(skillId);
   }
 
   // ------------------------------------------------------------------ mcp
@@ -2540,7 +2512,7 @@ export class WebStore {
   createTask(session: SessionRow, now: number): void {
     const tx = this.db.transaction(() => {
       this.insertSession(session);
-      const initialStatus = session.taskStatus || 'discussion';
+      const initialStatus = session.taskStatus || 'in_progress';
       this.stmt('INSERT INTO task_status_history (session_id, from_status, to_status, changed_at) VALUES (?, NULL, ?, ?)')
         .run(session.id, initialStatus, now);
     });
@@ -2976,6 +2948,15 @@ export class WebStore {
     this.stmt('UPDATE task_reports SET read_at = ? WHERE id = ? AND read_at IS NULL').run(Date.now(), id);
     const row = this.stmt('SELECT * FROM task_reports WHERE id = ?').get(id);
     return row ? this.reportRow(row) : null;
+  }
+
+  /** 把某任务的全部未读汇报标记为已读（验收通过后收件箱自动消项）；返回本次更新的条数。 */
+  markReportsReadByTask(taskId: string): number {
+    const info = this.stmt('UPDATE task_reports SET read_at = ? WHERE task_id = ? AND read_at IS NULL').run(
+      Date.now(),
+      taskId
+    );
+    return Number(info.changes) || 0;
   }
 
   /** 删除某时刻之后产生的任务产物（回滚后旧结论不再作为当前交付证据）。 */

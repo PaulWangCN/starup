@@ -589,7 +589,7 @@ describe('code_impact：反向依赖闭包、测试建议与符号入口', () =>
 
 describe('工具接线与策略', () => {
   test('builtinToolDefs / 白名单 / AUTO_TOOLS / isBuiltinToolName / assessToolCall', () => {
-    const defs = builtinToolDefs([]);
+    const defs = builtinToolDefs();
     const diagDef = defs.find((d) => d.function.name === 'code_diagnostics');
     const impactDef = defs.find((d) => d.function.name === 'code_impact');
     expect(diagDef).toBeDefined();
