@@ -8,6 +8,7 @@ import {
 } from './types';
 
 const GROUP_DEFS: Array<{ key: InboxGroup['key']; label: string; description: string }> = [
+  { key: 'waiting', label: '等你回复', description: '总控在等你的回复或确认；处理后会从这里消失' },
   { key: 'approval', label: '待批准动作', description: 'AI 想执行受控操作，等你决定是否允许' },
   { key: 'report', label: '总控汇报', description: '总控认为有必要让你知道的任务进展与结论' },
 ];
@@ -27,6 +28,40 @@ export function buildInbox(store: Store): InboxView {
     titleOf.set(t.id, t.title);
     const phase = buildPhaseInfoFromBatch(batch, t).phase;
     if (phase === 'delivered' || phase === 'cancelled') closedTaskIds.add(t.id);
+  }
+
+  // 「等你回复」：总控结束本轮后等你回复（awaiting_user），以及尚未回答的 ask_user 提问。
+  // 同一任务有 pending 提问时只展示提问条目，不再重复加 awaiting_user 条目。
+  const pendingQuestions = store.listQuestions({ status: 'pending', limit: 200 });
+  const tasksWithQuestions = new Set<string>();
+  for (const q of pendingQuestions) {
+    if (!q.taskId || closedTaskIds.has(q.taskId) || !titleOf.has(q.taskId)) continue;
+    tasksWithQuestions.add(q.taskId);
+    const detailParts = [q.detail || ''];
+    if (q.options.length > 0) detailParts.push(`选项：${q.options.join(' / ')}`);
+    items.push({
+      id: `question:${q.id}`,
+      group: 'waiting',
+      taskId: q.taskId,
+      taskTitle: titleOf.get(q.taskId) || q.taskTitle || '任务',
+      summary: `总控在等你回答：${q.title}`,
+      detail: detailParts.filter(Boolean).join('\n'),
+      createdAt: q.createdAt,
+    });
+  }
+  for (const t of tasks) {
+    if (closedTaskIds.has(t.id) || tasksWithQuestions.has(t.id)) continue;
+    const plan = batch.plans.get(t.id);
+    if (!plan || plan.pauseKind !== 'awaiting_user') continue;
+    items.push({
+      id: `waiting:${t.id}`,
+      group: 'waiting',
+      taskId: t.id,
+      taskTitle: t.title,
+      summary: '总控在等你回复',
+      detail: plan.pauseReason || '总控已结束本轮输出，正在等你回复；在任务对话中回复后会继续推进。',
+      createdAt: plan.updatedAt,
+    });
   }
 
   for (const approval of store.listApprovals({ status: 'pending', limit: 200 })) {

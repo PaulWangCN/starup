@@ -381,7 +381,7 @@ export interface TaskStageInfo {
   phaseLabel: string;
   waitingOnYou: boolean;
   /** 需要用户注意的提示（等待确认 / 需要处理 / 已停止等）；正常进行中为 null。 */
-  attention: { kind: 'plan' | 'approval' | 'acceptance' | 'failure' | 'paused' | 'gate'; title: string; detail: string } | null;
+  attention: { kind: 'plan' | 'approval' | 'acceptance' | 'failure' | 'paused' | 'gate' | 'question' | 'reply'; title: string; detail: string } | null;
 }
 
 export interface SessionView extends Omit<SessionRow, 'taskStatus' | 'taskOrder' | 'statusChangedAt'> {

@@ -42,6 +42,8 @@ export interface PhaseInput {
   plan: TaskPlan | null;
   steps: Array<Pick<PlanStep, 'status' | 'title' | 'seq'>>;
   pendingApprovals: number;
+  /** 该任务待用户回答的结构化提问数（ask_user）。 */
+  pendingQuestions?: number;
 }
 
 /**
@@ -51,6 +53,7 @@ export interface PhaseInput {
  */
 export function computePhase(input: PhaseInput): PhaseInfo {
   const { stage, plan, steps, pendingApprovals } = input;
+  const pendingQuestions = input.pendingQuestions ?? 0;
   const stageKind = stage?.kind ?? null;
   const activeStep = steps.find((s) => s.status === 'running') ?? null;
   const total = steps.length;
@@ -100,6 +103,24 @@ export function computePhase(input: PhaseInput): PhaseInfo {
     waitingOnYou = true;
     statusText = '开发完成，等你验收';
     hint = '查看改动与验证结果后，接受交付或打回重做。';
+  } else if (pendingQuestions > 0) {
+    attention = {
+      kind: 'question',
+      title: '总控在等你回答',
+      detail: `共 ${pendingQuestions} 个问题需要你回答；在任务对话中回答后会继续执行。`,
+    };
+    waitingOnYou = true;
+    statusText = '总控在等你回答';
+    hint = '在任务对话中回答后，总控会继续执行。';
+  } else if (pauseKind === 'awaiting_user') {
+    attention = {
+      kind: 'reply',
+      title: '总控在等你回复',
+      detail: pauseDetail || '总控已结束本轮输出并在等你回复；到任务对话中回复或点击继续执行。',
+    };
+    waitingOnYou = true;
+    statusText = '总控在等你回复';
+    hint = '查看任务对话中总控的消息并回复，或点击「继续执行」。';
   } else if (pauseKind === 'plan_review') {
     attention = {
       kind: 'plan',
@@ -186,7 +207,8 @@ export function buildPhaseInfo(store: Store, row: Pick<SessionRow, 'id' | 'title
   const plan = store.getTaskPlan(row.id);
   const steps = store.listPlanSteps(row.id);
   const pendingApprovals = store.countPendingApprovals(row.id);
-  return computePhase({ row, stage, plan, steps, pendingApprovals });
+  const pendingQuestions = store.listQuestions({ status: 'pending', taskId: row.id, limit: 100 }).length;
+  return computePhase({ row, stage, plan, steps, pendingApprovals, pendingQuestions });
 }
 
 /** 一批任务共享的阶段计算输入（一次查库，列表/收件箱/看板渲染不再逐行做同类查询）。 */
@@ -195,6 +217,17 @@ export interface TaskBatchContext {
   plans: Map<string, TaskPlan>;
   steps: Map<string, Array<Pick<PlanStep, 'taskId' | 'seq' | 'title' | 'status'>>>;
   pendingApprovals: Map<string, number>;
+  pendingQuestions: Map<string, number>;
+}
+
+/** 按任务统计待回答的结构化提问数（普通对话的提问 taskId 为空，不计入）。 */
+function countPendingQuestionsByTask(store: Store): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const q of store.listQuestions({ status: 'pending', limit: 500 })) {
+    if (!q.taskId) continue;
+    counts.set(q.taskId, (counts.get(q.taskId) ?? 0) + 1);
+  }
+  return counts;
 }
 
 export function loadTaskBatchContext(store: Store): TaskBatchContext {
@@ -212,6 +245,7 @@ export function loadTaskBatchContext(store: Store): TaskBatchContext {
       plans: new Map(store.listTaskPlans().map((p) => [p.taskId, p])),
       steps,
       pendingApprovals: store.countPendingApprovalsByTask(),
+      pendingQuestions: countPendingQuestionsByTask(store),
     };
   });
 }
@@ -235,7 +269,8 @@ export function buildPhaseInfoFromBatch(
   const plan = batch.plans.get(row.id) ?? null;
   const steps = batch.steps.get(row.id) ?? [];
   const pendingApprovals = batch.pendingApprovals.get(row.id) ?? 0;
-  return computePhase({ row, stage, plan, steps, pendingApprovals });
+  const pendingQuestions = batch.pendingQuestions.get(row.id) ?? 0;
+  return computePhase({ row, stage, plan, steps, pendingApprovals, pendingQuestions });
 }
 
 export function summarizeWorkflowFromBatch(batch: TaskBatchContext, row: Pick<SessionRow, 'id' | 'kind'>, phase: PhaseInfo): WorkflowSummary | null {
