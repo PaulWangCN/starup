@@ -35,7 +35,7 @@ export interface ThinkingSwitcherProps {
 }
 
 /**
- * 对话页头部/工具条的思考强度切换器：按会话保存（不影响其他会话与全局默认）。
+ * 对话页输入框底栏（发送按钮左侧）的思考强度切换器：按会话保存（不影响其他会话与全局默认）。
  * 当前运行启动时已锁定强度，运行中切换仅对下一次请求生效。
  */
 export function ThinkingSwitcher({ session, onChanged, running = false }: ThinkingSwitcherProps) {

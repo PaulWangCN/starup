@@ -1401,10 +1401,24 @@
 }
 
 .composer-actions {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.composer-actions > .btn {
+  flex-shrink: 0;
+}
+
+/* 发送按钮左侧的会话模型 / 思考强度切换器 */
+.composer-switchers {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .composer-actions .btn {
@@ -1429,6 +1443,14 @@
 .chat-panel.is-compact .composer-foot {
   justify-content: flex-end;
   padding-top: 0;
+}
+
+.chat-panel.is-compact .composer-actions .model-source {
+  display: none;
+}
+
+.chat-panel.is-compact .composer-actions .model-switch-wrap {
+  width: 132px;
 }
 
 /* ── Model switcher ──────────────────────────────────────────── */
@@ -1498,8 +1520,20 @@
   border-color: var(--border);
 }
 
-.chat-toolbar .model-switch-select {
-  max-width: 200px;
+.composer-actions .model-switch {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.composer-actions .model-switch-wrap {
+  flex: 0 1 auto;
+  width: 190px;
+  max-width: 100%;
+  min-width: 56px;
+}
+
+.composer-actions .model-switch-select {
+  max-width: 100%;
 }
 
 /* ── Context panel ───────────────────────────────────────────── */
@@ -2693,7 +2727,7 @@
 .chat-banner.chat-banner-rate-limit { align-items: stretch; padding: 0; background: transparent; border: none; }
 .chat-banner-rate-limit .rl-banner { flex: 1; min-width: 0; }
 
-/* ── 思考强度切换器（对话页头部 / 紧凑工具条） ─────────────────── */
+/* ── 思考强度切换器（对话页输入框底栏，发送按钮左侧） ───────────── */
 .think-switch { position: relative; display: inline-flex; align-items: center; flex-shrink: 0; }
 .think-switch-btn {
   display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 8px 0 9px;
@@ -2713,12 +2747,12 @@
 .think-switch-btn.is-open .think-switch-caret { transform: rotate(180deg); opacity: .9; }
 
 .think-menu {
-  position: absolute; top: calc(100% + 6px); right: 0; z-index: 70; width: 296px; max-width: min(296px, calc(100vw - 24px));
+  position: absolute; bottom: calc(100% + 8px); top: auto; right: 0; z-index: 70; width: 296px; max-width: min(296px, calc(100vw - 24px));
   display: flex; flex-direction: column; gap: 2px; padding: 6px; border: 1px solid var(--border);
   border-radius: 12px; background: var(--bg-elev); box-shadow: var(--shadow-md, 0 12px 32px rgba(0, 0, 0, .16));
   animation: think-menu-in .12s ease-out;
 }
-@keyframes think-menu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes think-menu-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 .think-menu-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 6px;
   font-size: 11px; font-weight: 600; color: var(--text-3); letter-spacing: .02em;
@@ -2812,7 +2846,10 @@
   .usage-chip em { display: none; }
   .usage-context em { display: none; }
   .think-switch-label { font-size: 11px; }
-  .think-menu { right: auto; left: 0; }
+  .composer-switchers { gap: 4px; }
+  .composer-actions .model-source { display: none; }
+  .composer-actions .model-switch-wrap { width: 128px; }
+  .think-menu { right: 0; left: auto; width: min(256px, calc(100vw - 24px)); }
 }
 
 @media (prefers-reduced-motion: reduce) {
