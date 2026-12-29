@@ -14,7 +14,7 @@ import { WebStore } from '../store';
 import { McpManager } from '../mcp';
 import { WebRunner } from '../runner';
 import { WorkflowOrchestrator } from '../orchestrator';
-import { activateProvider, createProvider, resolveEffectiveModel } from '../providers';
+import { activateProvider, createProvider, deleteProvider, resolveEffectiveModel, updateProvider } from '../providers';
 
 jest.setTimeout(60000);
 
@@ -357,4 +357,152 @@ test('delegate_task：显式传 agentId 的动态专家仍使用其绑定模型�
   expect(child.modelId).toBeNull();
   expect(llmRequests.length).toBeGreaterThanOrEqual(1);
   for (const payload of llmRequests) expect(payload.model).toBe('model-a');
+});
+
+test('子代理模型：绑定后 delegate_task 只读子代理（不传 agentId）用绑定模型，任务本身模型不变', async () => {
+  const { store, runner, workspaceId, p1, p2 } = setup('delegate-subagent');
+  activateProvider(store, p1.id, 'model-a');
+  const created = await runner.createTask({
+    workspaceId,
+    title: '委派使用子代理模型',
+    // 不传 description：避免创建任务时触发父会话运行，干扰模型请求断言
+    description: '',
+    isolation: false,
+    autoFlow: false,
+  });
+  const taskId = created.task.id;
+  await runner.setSessionModel(taskId, { configId: p2.id, model: 'model-b' });
+  // 子代理模型绑定到 p1/model-a（与任务模型 p2/model-b 不同）
+  store.setSetting('subagent_model_config_id', p1.id);
+  store.setSetting('subagent_model_id', 'model-a');
+  const parentRow = store.getSessionRow(taskId)!;
+
+  // requestedSystemPrompt 分支
+  llmRequests.length = 0;
+  const res = await (runner as any).delegateTask(
+    parentRow,
+    { label: '只读核对', task: '只读核对 README.md 并给出结论', systemPrompt: EXPERT_PROMPT },
+    undefined,
+    new AbortController().signal
+  );
+  expect(res.success).toBe(true);
+  expect(res.meta?.childModel).toBe('model-a');
+  const child = store.getSessionRow(res.meta.childSessionId)!;
+  expect(child.modelConfigId).toBe(p1.id);
+  expect(child.modelId).toBe('model-a');
+  expect(resolveEffectiveModel(store, child)?.model).toBe('model-a');
+  expect(llmRequests.length).toBeGreaterThanOrEqual(1);
+  for (const payload of llmRequests) expect(payload.model).toBe('model-a');
+
+  // 默认分支（不传 agentId 也不传 systemPrompt）
+  llmRequests.length = 0;
+  const res2 = await (runner as any).delegateTask(
+    parentRow,
+    { label: '默认分支核对', task: '只读核对 README.md 并给出结论' },
+    undefined,
+    new AbortController().signal
+  );
+  expect(res2.success).toBe(true);
+  expect(res2.meta?.childModel).toBe('model-a');
+  const child2 = store.getSessionRow(res2.meta.childSessionId)!;
+  expect(child2.modelConfigId).toBe(p1.id);
+  expect(child2.modelId).toBe('model-a');
+  expect(llmRequests.length).toBeGreaterThanOrEqual(1);
+  for (const payload of llmRequests) expect(payload.model).toBe('model-a');
+
+  // 任务本身模型不变
+  const taskRow = store.getSessionRow(taskId)!;
+  expect(taskRow.modelConfigId).toBe(p2.id);
+  expect(taskRow.modelId).toBe('model-b');
+});
+
+test('子代理模型：绑定后 dispatch_worker 创建的 worker 会话用绑定模型', async () => {
+  const { store, runner, workspaceId, p1, p2 } = setup('worker-subagent');
+  activateProvider(store, p1.id, 'model-a');
+  const created = await runner.createTask({
+    workspaceId,
+    title: 'worker 使用子代理模型',
+    // 不传 description：避免创建任务时触发父会话运行，干扰模型请求断言
+    description: '',
+    isolation: false,
+    autoFlow: false,
+  });
+  const taskId = created.task.id;
+  // 子代理模型绑定到 p2/model-b（与任务模型 p1/model-a 不同）
+  store.setSetting('subagent_model_config_id', p2.id);
+  store.setSetting('subagent_model_id', 'model-b');
+  const orch = new WorkflowOrchestrator(store, runner);
+  (runner as any).runWorkflowTurn = async () => ({
+    runId: 'run-stub',
+    result: Promise.resolve({ status: 'completed' as const }),
+  });
+  const hooks = runner.workflowHooks!;
+  const taskRow = store.getSessionRow(taskId)!;
+  const dispatched = await hooks.dispatchWorker!(
+    { taskId, runId: 'run-1', agentId: 'builtin-assistant', stageId: taskRow.taskStatus, stepId: null },
+    { name: '实现', role: '实现子代理', task: '做一个示例改动' }
+  );
+  expect(dispatched.success).toBe(true);
+  const workers = orch.getWorkflow(taskId).workers;
+  expect(workers).toHaveLength(1);
+  const workerRow = store.getSessionRow(workers[0].sessionId!)!;
+  expect(workerRow.kind).toBe('step');
+  expect(workerRow.modelConfigId).toBe(p2.id);
+  expect(workerRow.modelId).toBe('model-b');
+  expect(resolveEffectiveModel(store, workerRow)?.model).toBe('model-b');
+  // 任务本身模型不变
+  const afterTask = store.getSessionRow(taskId)!;
+  expect(afterTask.modelConfigId).toBe(p1.id);
+  expect(afterTask.modelId).toBe('model-a');
+});
+
+test('子代理模型：绑定失效（模型被移除或配置被删除）时 delegate_task 回退继承任务模型', async () => {
+  const { store, runner, workspaceId, p1, p2 } = setup('delegate-subagent-fallback');
+  activateProvider(store, p2.id, 'model-b');
+  const created = await runner.createTask({
+    workspaceId,
+    title: '委派回退继承',
+    // 不传 description：避免创建任务时触发父会话运行，干扰模型请求断言
+    description: '',
+    isolation: false,
+    autoFlow: false,
+  });
+  const taskId = created.task.id;
+  store.setSetting('subagent_model_config_id', p1.id);
+  store.setSetting('subagent_model_id', 'model-a');
+  const parentRow = store.getSessionRow(taskId)!;
+  const delegateOnce = async (label: string) => {
+    llmRequests.length = 0;
+    const res = await (runner as any).delegateTask(
+      parentRow,
+      { label, task: '只读核对 README.md 并给出结论', systemPrompt: EXPERT_PROMPT },
+      undefined,
+      new AbortController().signal
+    );
+    expect(res.success).toBe(true);
+    return { res, child: store.getSessionRow(res.meta.childSessionId)! };
+  };
+
+  // 绑定有效：用绑定模型 model-a
+  const bound = await delegateOnce('绑定有效');
+  expect(bound.res.meta?.childModel).toBe('model-a');
+  expect(bound.child.modelConfigId).toBe(p1.id);
+  expect(bound.child.modelId).toBe('model-a');
+  for (const payload of llmRequests) expect(payload.model).toBe('model-a');
+
+  // 模型被移除：回退继承任务模型 model-b
+  updateProvider(store, p1.id, { models: [{ id: 'model-other', name: 'Other' }], defaultModel: 'model-other' });
+  const removed = await delegateOnce('模型被移除');
+  expect(removed.res.meta?.childModel).toBe('model-b');
+  expect(removed.child.modelConfigId).toBe(p2.id);
+  expect(removed.child.modelId).toBe('model-b');
+  for (const payload of llmRequests) expect(payload.model).toBe('model-b');
+
+  // 配置被删除：同样回退继承任务模型 model-b
+  deleteProvider(store, p1.id);
+  const deleted = await delegateOnce('配置被删除');
+  expect(deleted.res.meta?.childModel).toBe('model-b');
+  expect(deleted.child.modelConfigId).toBe(p2.id);
+  expect(deleted.child.modelId).toBe('model-b');
+  for (const payload of llmRequests) expect(payload.model).toBe('model-b');
 });
