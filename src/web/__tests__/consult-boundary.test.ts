@@ -35,6 +35,9 @@ describe('普通咨询的只读边界与独立开发任务', () => {
   let concurrentRejected = false;
   let wrongRunRejected = false;
   let concurrentPromoted = false;
+  // 规划响应门闩：让自动规划保持运行中，确定性地探测「仍在自动规划时」的控制边界（避免并行负载下规划先暂停导致时序竞争）。
+  let holdPlanSubmit: Promise<void> | null = null;
+  let releasePlanSubmit: (() => void) | null = null;
   function sse(chunks: any[]): string {
     return chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n';
   }
@@ -147,9 +150,13 @@ describe('普通咨询的只读边界与独立开发任务', () => {
         }
         // 独立开发任务用于验证真正进入任务模式，规划提交后的咨询分支不再拦截它。
         if (names.includes('submit_plan')) {
-          res.end(last?.role === 'tool'
-            ? text('计划已提交。')
-            : call('submit_plan', { summary: '只读讨论后的简单任务', steps: [{ title: '核对讨论结论', instruction: '核对输入并给出结论' }] }));
+          const respond = () =>
+            res.end(last?.role === 'tool'
+              ? text('计划已提交。')
+              : call('submit_plan', { summary: '只读讨论后的简单任务', steps: [{ title: '核对讨论结论', instruction: '核对输入并给出结论' }] }));
+          const gate = holdPlanSubmit;
+          if (gate) void gate.then(() => { if (!res.writableEnded) respond(); });
+          else respond();
           return;
         }
         // 隐藏写工具必须在只读策略处被拒；将拒绝结果回给模型以验证它不执行。
@@ -225,6 +232,9 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     concurrentRejected = false;
     wrongRunRejected = false;
     concurrentPromoted = false;
+    releasePlanSubmit?.();
+    releasePlanSubmit = null;
+    holdPlanSubmit = null;
   });
 
   afterAll(async () => {
@@ -294,6 +304,8 @@ describe('普通咨询的只读边界与独立开发任务', () => {
 
   it('用户明确确认落地：先建立结构化任务并清掉只读标记，独立任务页可见任务', async () => {
     const sid = await createConsult();
+    // 挂起规划响应：自动规划在探测期间保持运行中，避免并行负载下规划先暂停造成时序竞争。
+    holdPlanSubmit = new Promise<void>((resolve) => { releasePlanSubmit = resolve; });
     const r = await apiResponse('POST', `/sessions/${sid}/start-task`, {
       title: '有边界的独立任务', goal: '实现功能并通过验收', acceptance: ['修改落盘', '验证通过'], autoStart: true,
     });
@@ -302,11 +314,16 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     const taskId = r.data.task.id;
     const taskList = await api('GET', '/tasks');
     expect(JSON.stringify(taskList)).toContain(taskId);
+    await waitFor(async () => orchestrator.getWorkflow(taskId).running);
     // 规划未结束时消息入口已被占用（返回 409）；不要通过 restart 或 session 发送绕开。
     const busyMessage = await apiResponse('POST', `/sessions/${taskId}/messages`, { content: '请规划步骤' });
     expect(busyMessage.status).toBe(409);
     // 咨询刚转任务、仍在自动规划时，重试上一条消息也不能抢过任务的控制边界。
     expect((await apiResponse('POST', `/sessions/${taskId}/retry`)).status).toBe(409);
+    // 放行规划响应，让自动流程继续提交计划。
+    releasePlanSubmit?.();
+    releasePlanSubmit = null;
+    holdPlanSubmit = null;
     const taskPayload = await waitFor(async () => {
       const p = received.find((payload) => tools(payload).includes('submit_plan'));
       if (p) return p;
