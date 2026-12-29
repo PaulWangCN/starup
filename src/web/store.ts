@@ -492,6 +492,7 @@ export class WebStore {
         model_config_id TEXT,
         model_id TEXT,
         thinking_effort TEXT NOT NULL DEFAULT 'auto',
+        allow_consult_exec INTEGER NOT NULL DEFAULT 0,
         task_status TEXT,
         task_order REAL,
         status_changed_at INTEGER,
@@ -1280,6 +1281,7 @@ export class WebStore {
     this.ensureColumn('sessions', 'parent_session_id', 'TEXT');
     this.ensureColumn('sessions', 'archived_at', 'INTEGER');
     this.ensureColumn('sessions', 'thinking_effort', "TEXT NOT NULL DEFAULT 'auto'");
+    this.ensureColumn('sessions', 'allow_consult_exec', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('messages', 'finish_reason', 'TEXT');
     // 任务级护栏：费用（美元）/ Token / 累计执行时长（分钟），0 表示不限制。
     this.ensureColumn('sessions', 'budget_max_cost_usd', 'REAL NOT NULL DEFAULT 0');
@@ -2292,6 +2294,7 @@ export class WebStore {
       modelConfigId: row.model_config_id ?? null,
       modelId: row.model_id ?? null,
       thinkingEffort: normalizeThinkingEffort(row.thinking_effort),
+      allowConsultExec: !!row.allow_consult_exec,
       taskStatus: (row.task_status as TaskStatus) ?? null,
       taskOrder: row.task_order ?? null,
       statusChangedAt: row.status_changed_at ?? null,
@@ -2313,15 +2316,16 @@ export class WebStore {
   insertSession(s: SessionRow): void {
     this.stmt(
         `INSERT INTO sessions (id, kind, title, description, workspace_id, workspace_path, agent_id, agent_name, agent_icon, agent_color, cwd, isolation, git_mode, branch, base_branch, worktree_id,
-          model_config_id, model_id, thinking_effort, task_status, task_order, status_changed_at, board_id, auto_flow, parent_task_id, plan_step_id, parent_session_id,
+          model_config_id, model_id, thinking_effort, allow_consult_exec, task_status, task_order, status_changed_at, board_id, auto_flow, parent_task_id, plan_step_id, parent_session_id,
           budget_max_cost_usd, budget_max_tokens, budget_max_wall_minutes, archived_at, created_at, updated_at, last_message_at)
          VALUES (@id, @kind, @title, @description, @workspaceId, @workspacePath, @agentId, @agentName, @agentIcon, @agentColor, @cwd, @isolation, @gitMode, @branch, @baseBranch, @worktreeId,
-          @modelConfigId, @modelId, @thinkingEffort, @taskStatus, @taskOrder, @statusChangedAt, @boardId, @autoFlow, @parentTaskId, @planStepId, @parentSessionId,
+          @modelConfigId, @modelId, @thinkingEffort, @allowConsultExec, @taskStatus, @taskOrder, @statusChangedAt, @boardId, @autoFlow, @parentTaskId, @planStepId, @parentSessionId,
           @budgetMaxCostUsd, @budgetMaxTokens, @budgetMaxWallMinutes, @archivedAt, @createdAt, @updatedAt, @lastMessageAt)`
       )
       .run({
         ...s,
         thinkingEffort: normalizeThinkingEffort(s.thinkingEffort),
+        allowConsultExec: s.allowConsultExec ? 1 : 0,
         isolation: s.isolation ? 1 : 0,
         boardId: s.boardId ?? null,
         autoFlow: s.autoFlow ? 1 : 0,
@@ -2364,7 +2368,7 @@ export class WebStore {
     this.stmt(
         `UPDATE sessions SET title=@title, description=@description, agent_name=@agentName, agent_icon=@agentIcon, agent_color=@agentColor,
           branch=@branch, base_branch=@baseBranch, cwd=@cwd, worktree_id=@worktreeId, model_config_id=@modelConfigId, model_id=@modelId,
-          thinking_effort=@thinkingEffort,
+          thinking_effort=@thinkingEffort, allow_consult_exec=@allowConsultExec,
           task_status=@taskStatus, task_order=@taskOrder, status_changed_at=@statusChangedAt, board_id=@boardId, auto_flow=@autoFlow,
           parent_task_id=@parentTaskId, plan_step_id=@planStepId, parent_session_id=@parentSessionId,
           budget_max_cost_usd=@budgetMaxCostUsd, budget_max_tokens=@budgetMaxTokens, budget_max_wall_minutes=@budgetMaxWallMinutes,
@@ -2375,6 +2379,7 @@ export class WebStore {
         ...next,
         worktreeId: next.worktreeId ?? null,
         thinkingEffort: normalizeThinkingEffort(next.thinkingEffort),
+        allowConsultExec: next.allowConsultExec ? 1 : 0,
         isolation: next.isolation ? 1 : 0,
         boardId: next.boardId ?? null,
         autoFlow: next.autoFlow ? 1 : 0,
