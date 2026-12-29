@@ -45,7 +45,7 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 | `src/web/boards.ts` / `taskPhase.ts` / `taskEvents.ts` / `checkpoints.ts` / `inbox.ts` / `budget.ts` | 看板与阶段、对外阶段信号、任务事件流、步骤检查点与回滚、收件箱、预算 |
 | `src/web/scheduler.ts` / `cron.ts` | 定时任务与 Cron 校验（调度、错过只补一次、连续失败自动暂停） |
 | `src/web/providers.ts` / `providerCatalog.ts` | 模型配置 CRUD、连通性测试、厂商模型目录同步、全局默认 / 辅助模型解析；供应商预设 |
-| `src/web/context.ts` / `memory.ts` / `usage.ts` / `costReport.ts` | 上下文压缩（`resolveModelContext` 走模型目录解析窗口）、长期记忆、用量账本（自动计价 + `pricingSource`）、成本归因导出 |
+| `src/web/context.ts` / `memory.ts` / `memoryCore.ts` / `usage.ts` / `costReport.ts` | 上下文压缩（`resolveModelContext` 走模型目录解析窗口）、长期记忆（对齐 DSH `icex-dsh-memory`：纯逻辑分词/相似度/排序/校验/候选捕获在 `memoryCore.ts`，`memory.ts` 的 `WebMemoryService` 做编排与持久化，表 `memories` / `memory_candidates` / `memory_archive` / `memory_digests`）、用量账本（自动计价 + `pricingSource`）、成本归因导出 |
 | `src/web/modelCatalog.ts` / `modelCatalogData.ts` / `scripts/build-model-catalog.cjs` | 内置模型目录（42 provider / 1746 模型快照，构建期从本机 DSH pi-ai 元数据与 dsh-cost-meter 价格生成，运行时零网络零依赖）：`resolveModelWindow`（上下文/最大输出，显式 > 目录 > 启发式）、`resolveModelPricing`（显式 > 目录峰谷/历史价 > 未定价，含 cacheRead/cacheWrite）；刷新厂商模型时合并目录并保留用户覆盖 |
 | `src/web/codeIndex*.ts` | 本地代码索引（TS 编译器 API、worker_threads 后台索引）与 `code_search` 等工具；`CodeIndexService.impact()` 供 `code_impact` 使用 |
 | `src/web/codeIntelligence.ts` | 只读静态分析：`code_diagnostics`（真实 TS 诊断）、`code_impact`（反向 import 闭包 + 测试建议），未注入持久索引时即时构图兜底 |
@@ -96,10 +96,11 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
         需要审批 → policy.assessToolCall → approval_grants 持久授权（ask→auto，写审计）→ 审批（ask_user 结构化提问）
         hooks post_tool_use（追加检查反馈；失败只审计，不影响工具原结果）
         工具结果返回，进入下一轮
-  → 无工具调用即结束；按设置触发记忆自动提炼
+  → 无工具调用即结束；若设置了 memoryAutoExtract，用户消息在轮次开始时只做候选捕获（命中「记住/以后/不要/必须」等信号词，不调用模型）
 ```
 
 - **系统提示分块**：静态提示只以稳定前缀出现，`AGENTS.md`、个人习惯（`profile`）与长期记忆作为动态块追加；**代码图谱不再每轮自动注入仓库地图**，需要时由模型调用 `code_search` / `code_references` / `code_context`。
+- **长期记忆**（`memory.ts` / `memoryCore.ts`，对齐 DSH `icex-dsh-memory`）：正式记忆分 `user`（global 偏好/约定，始终注入）与 `project`（绑定工作区，未绑定工作区的手动项目记忆对所有工作区生效）；`reference` / `session` 只在记忆页与工具里可见，不进摘要。单条 ≤ 200 字、拒绝疑似密钥、Jaccard 相似度 ≥ 0.85 查重。每个会话首次注入时按当前正式记忆 + 候选生成一份摘要落 `memory_digests`，同一会话后续轮次复用同一文本（保持提示词前缀稳定，不随新记忆变化）；摘要取每组最新条目（全局最多 16、项目最多 12，新→旧），按 1400 / 1200 字符总预算（按 `memoryMaxChars` 比例缩放）截断，被省略时附 `…N more, use the memory tool to search`；无正式记忆时不注入。用户消息命中信号词时只落 `memory_candidates`（不调用模型、同文本去重、上限 50、14 天过期），摘要中最多列 3 条近期候选；候选由模型调用 `memory` 工具 `action=decide` 记录 `promote/dismiss` 裁决，24 小时内用户可在记忆页覆盖，超时未被覆盖才自动生效（`promote` 写入正式记忆，`dismiss` 删除）；记忆页可立即采纳/忽略。`action=consolidate` 或每 7 天首次注入时自动整理：相似度 ≥ 0.85 的旧条目归档、每组超 60 条的最旧未置顶条目归档，归档可在记忆页恢复或永久删除。`memory` 工具（`action`: add / replace / forget / search / list / consolidate / candidates / dismiss / decide）写操作不进入只读子代理；`memory_search` 保留为只读子代理的检索工具；旧 `memory_save` 已移除。
 - **自我迭代注入**：每个 run 开始时由 `buildProfilePromptBlock(store)` 读取生效的偏好规则与提示词补充，作为 `profile` 动态块拼进系统提示。每个非委派 run 结束时调用 `maybeAutoLearn(store)`：默认 2 分钟冷却，只从近期任务推导并写入习惯候选与 `learning` 事件，不会生成提案、改设置或写提示词（提案只能由用户点「重新分析 / 学习」或显式调用 API 生成）。应用 / 回滚版本后 `profile` 块才会变化。
 - **工作区 `AGENTS.md`**：根文档先注入；工具访问子目录时把嵌套 `AGENTS.md` 按「根 → 子目录」追加到该次工具结果。没有 `AGENTS.md` 时回退 `CLAUDE.md`；永不读取 `AGENTS.local.md`、工作区外路径。总预算 12000 字符、单文件 6000 字符。
 - **委派与按需专家**：`delegate_task` 创建只读子代理（工具集白名单 `DELEGATE_READONLY_TOOL_NAMES` + 策略层双重限制），不是操作系统沙箱。普通对话允许主控传 `label` + `systemPrompt` + `task` 即时生成会话级临时专家（`materializeSessionDelegationAgent`，`source_task_id='session:<sessionId>'`、`origin='dynamic'`，同会话同 label+提示词复用），会话删除时清理；任务上下文（任务对话/步骤/评审会话）优先复用任务级专家（`materializeTaskDelegationAgent`，同提示词优先复用并优先同标签，不同提示词才新建，`source_task_id=taskId`，不按会话重复创建）。`delegate_task` 归入 `delegate` 策略类别，聊天/计划/评审/执行自动允许，超出委派深度硬拒绝。看板任务由主控在 `submit_plan` 内联 `subagents` / `reviewer`（或复用已有专家/reviewer），`materializeTaskSubagents` / `materializeTaskReviewer` 物化任务级专家（优先同名+同提示词复用；key 冲突且定义不同时用确定性后缀新建，不覆盖旧专家；`source_task_id=taskId`），`getWorkflow().agents` 把任务级动态专家并入步骤负责人目录（不进入默认 `GET /api/agents` 列表，`?includeDynamic=1` 才附带动态专家；Agent 管理页与长期 Agent 写接口已删除），删除任务或任务会话时一并清理。系统提示的「按需生成临时专家」段只对允许委派的工具集出现（看板步骤/评审/translator/无工具/只读委派子代理不出现）。
@@ -125,7 +126,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - **运行器（`runner.ts`）**：`executeOneTool` 保留模型原始工具名 `rawName` 仅用于 MCP 查找与 Hook matcher（旧 Hook 清单里的 `write_file` / `exec_command` / `read_file` 等 matcher 继续命中；Hook 的 `toolInput` 以归一后的 canonical 参数为主，仅在模型实际传入旧键时同时保留对应旧键；既有 Hook 脚本建议改读 canonical 键如 `file_path` / `old_string` / `include` / `timeoutMs`），随即归一为 canonical 名并用 `normalizeToolArgs` 归一参数；`isBuiltinToolName`、`assessToolCall`、`executeBuiltinTool`、审批、任务事件、重复调用守卫（RunGuard 指纹按 canonical 名）与系统提示（主提示词与只读子代理提示词只推荐 `read` / `glob` / `grep` / `write` / `edit` / `bash` 与 `timeoutMs` / `description` / `workdir`，不再推荐 `list_dir`）全部使用 canonical 名与 canonical 参数。`bash` 事件提取（`command_run` / `test_result`）、`payload.command` 均按 canonical 名 `bash` 判断（旧名 `exec_command` 归一后同样进入），标题在提供 `args.description` 时优先展示 description。
 - **兼容期限与移除计划**：旧工具名与旧参数键在 v26.13 系列内过渡保留；**v26.13 系列结束后的下一个版本移除**旧名定义与旧参数映射，届时只接受规范名与规范参数。
 - **`fetch_url` 兼容入口**：保留可用但标记 deprecated（已弃用），新调用优先 `web_fetch`；`web_search` / `web_fetch` 行为不变，`fetch_url` 仍与 `web_fetch` 共用受控抓取与网络策略。
-- **不在对齐范围**：`code_search` / `code_references` / `code_context` / `code_diagnostics` / `code_impact`、`memory_search` / `memory_save`、`ask_user`、`delegate_task`、`capture_browser_evidence`、`submit_plan` / `report_review` / `save_artifact` 的名称与语义保持不变；不引入 `apply_patch` / `update_plan` / `todo_write` / `view_image` 等工具，也不声明 `run_in_background`。
+- **不在对齐范围**：`code_search` / `code_references` / `code_context` / `code_diagnostics` / `code_impact`、`memory`（对齐 `icex-dsh-memory` 的新工具，取代旧 `memory_save`）/ `memory_search`、`ask_user`、`delegate_task`、`capture_browser_evidence`、`submit_plan` / `report_review` / `save_artifact` 的名称与语义保持不变；不引入 `apply_patch` / `update_plan` / `todo_write` / `view_image` 等工具，也不声明 `run_in_background`。
 
 ### 看板任务（`orchestrator.ts`）
 

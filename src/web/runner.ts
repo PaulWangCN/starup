@@ -329,7 +329,7 @@ export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'agents', id?: 
 
 /** 咨询只开放只读工具、澄清问题及显式记忆/任务入口；网页、抓取结果和记忆内容均不是升级权限的指令。 */
 const CONSULT_TOOL_NAMES: ReadonlySet<string> = new Set([
-  ...DELEGATE_READONLY_TOOL_NAMES, 'delegate_task', 'ask_user', 'start_task',
+  ...DELEGATE_READONLY_TOOL_NAMES, 'memory', 'delegate_task', 'ask_user', 'start_task',
 ]);
 
 const EVENT_BUFFER_LIMIT = 4000;
@@ -2676,6 +2676,13 @@ export class WebRunner {
     if (row.archivedAt !== null) await this.restoreSession(row.id);
     const runId = randomUUID();
     const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds });
+    // 长期记忆候选捕获（对齐 icex-dsh-memory）：用户消息命中「记住/以后/不要/必须/约定/偏好」等信号词时
+    // 只进入候选队列，不调用模型、不直接写正式记忆；下次会话摘要里列出，由模型 decide、用户可否决。
+    try {
+      this.memoryService.captureCandidate(sessionId, row.workspaceId || null, text);
+    } catch {
+      /* 候选捕获失败不影响主流程 */
+    }
     if (row.kind === 'task') {
       this.events.record(sessionId, {
         type: 'user_message',
@@ -2883,6 +2890,11 @@ export class WebRunner {
     nestedAutomaticRun = false
   ): Promise<Toolset> {
     let defs: FunctionToolDef[] = builtinToolDefs();
+    if (!readonly) {
+      // 主工具集只暴露插件同构的 `memory` 单工具；`memory_search` 仅供只读子代理/consult 旧分组复用，
+      // `memory_save` 仅保留执行层兼容（旧会话或历史习惯调用的隐藏别名），都不再出现在主提示词工具列表里。
+      defs = defs.filter((d) => d.function.name !== 'memory_search' && d.function.name !== 'memory_save');
+    }
     if (!this.codeIndexService.getSettings().enabled) {
       const codeTools = new Set(['code_search', 'code_references', 'code_context']);
       defs = defs.filter((d) => !codeTools.has(d.function.name));
@@ -2951,63 +2963,54 @@ export class WebRunner {
       defs.push(DELEGATE_TASK_TOOL_DEF);
       defs.push(CAPTURE_BROWSER_EVIDENCE_TOOL_DEF);
     }
+    const memoryContext = {
+      sessionId: row.id,
+      workspaceId: row.workspaceId || null,
+      agentId: row.agentId || null,
+    };
     const memoryRuntime: MemoryToolRuntime = {
+      // 兼容只读子代理的 memory_search：跨全局/项目检索，只读。
       search: (args) => {
         try {
-          const query = String(args?.query ?? '').trim();
-          const limitRaw = Number(args?.limit);
-          const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(20, Math.trunc(limitRaw))) : 8;
-          if (!query) return { success: false, error: '缺少参数 query' };
-          const all = this.memoryService.list({ enabled: true, limit: 2000 });
-          const qLower = query.toLowerCase();
-          const terms = qLower.split(/\s+/).filter(Boolean);
-          const scored = all
-            .map((m) => {
-              const hay = `${m.title} ${m.content} ${m.tags.join(' ')}`.toLowerCase();
-              let score = hay.includes(qLower) ? 5 : 0;
-              for (const t of terms) if (hay.includes(t)) score += 2;
-              if (m.pinned) score += 0.5;
-              return { m, score };
-            })
-            .filter((x) => x.score > 0)
-            .sort((a, b) => b.score - a.score || b.m.updatedAt - a.m.updatedAt)
-            .slice(0, limit);
-          if (!scored.length) return { success: true, result: '（没有找到相关的长期记忆）' };
-          const out = scored
-            .map(({ m }) => `- ${m.title}（id: ${m.id}｜${m.scope}/${m.category}${m.pinned ? '｜置顶' : ''}）\n  ${m.content}`)
-            .join('\n');
-          return { success: true, result: out };
+          return {
+            success: true,
+            result: this.memoryService.runTool(
+              { action: 'search', query: args?.query ?? '', limit: args?.limit ?? 8 },
+              memoryContext,
+              { readonly: true, legacy: true }
+            ),
+          };
         } catch (e: any) {
           return { success: false, error: e?.message || String(e) };
         }
       },
+      // 兼容旧 memory_save 名称（模型历史习惯/旧会话），内部映射为 memory action=add。
       save: (args) => {
         try {
-          const content = String(args?.content ?? '').trim();
-          if (!content) return { success: false, error: '缺少参数 content（记忆正文不能为空）' };
-          if (/(sk-[a-z0-9]{8,}|gh[pousr]_[a-z0-9]{8,}|api[_-]?key\s*[:=]|密码\s*[:=]|password\s*[:=]|secret\s*[:=])/i.test(content)) {
-            return { success: false, error: '内容疑似包含密钥/密码等敏感信息，拒绝写入长期记忆。' };
-          }
-          const scopeRaw = args?.scope;
-          const scope = scopeRaw === 'project' || scopeRaw === 'reference' ? scopeRaw : 'user';
-          const category = ['preference', 'convention', 'decision', 'pitfall', 'fact', 'reference'].includes(args?.category)
-            ? args.category
-            : 'fact';
-          const rec = this.memoryService.create(
-            {
-              title: String(args?.title ?? '').trim(),
-              content,
-              scope,
-              category,
-              tags: args?.tags,
-              confidence: 1,
-              workspaceId: row.workspaceId || undefined,
-              agentId: row.agentId || undefined,
-            },
-            'tool'
-          );
-          this.onInvalidate?.('sessions', row.id);
-          return { success: true, result: `已保存长期记忆：${rec.title}（id: ${rec.id}，范围 ${rec.scope}/${rec.category}），后续会话会自动检索。` };
+          return {
+            success: true,
+            result: this.memoryService.runTool(
+              {
+                action: 'add',
+                scope: args?.scope === 'project' || args?.scope === 'reference' ? 'project' : 'global',
+                kind: args?.kind ?? args?.category,
+                text: args?.content ?? args?.text,
+              },
+              memoryContext,
+              { readonly: false }
+            ),
+          };
+        } catch (e: any) {
+          return { success: false, error: e?.message || String(e) };
+        }
+      },
+      // 插件同构的单工具多 action 入口。
+      memory: (args) => {
+        try {
+          return {
+            success: true,
+            result: this.memoryService.runTool(args, memoryContext, { readonly }),
+          };
         } catch (e: any) {
           return { success: false, error: e?.message || String(e) };
         }
@@ -4137,7 +4140,12 @@ export class WebRunner {
             ? '[文本附件]'
             : '';
         lastUserText = lastUser?.content?.trim() || lastUserFallback;
-        memoryBlock = this.memoryService.buildInjection(sessionId, lastUserText, { touch: !run.delegation }).block;
+        // 与 icex-dsh-memory 对齐：每个会话首次生成一份固定摘要（global + project 段 + ≤3 条候选），
+        // 同会话后续轮次复用同一份文本，保持 system prompt 前缀/缓存稳定。
+        memoryBlock = this.memoryService.getSessionDigest(sessionId, row.workspaceId || null, {
+          touch: !run.delegation,
+          workspacePath: row.cwd || row.workspacePath || null,
+        }).block;
       } catch {
         memoryBlock = '';
       }
@@ -4422,51 +4430,6 @@ export class WebRunner {
           }
           status = stoppedNow ? 'stopped' : 'completed';
           finalEmitted = true;
-          if (status === 'completed' && finalContent.trim() && lastUserText.trim() && !run.delegation) {
-            const userTextForMemory = lastUserText;
-            const assistantTextForMemory = finalContent;
-            const extractMemory = async () => {
-              try {
-                const created = await this.memoryService.extractFromExchange(
-                  sessionId,
-                  userTextForMemory,
-                  assistantTextForMemory,
-                  async (msgs) => {
-                    if (budgetTaskId) {
-                      const blocked = budgetBlockMessage(this.store, budgetTaskId);
-                      if (blocked) throw new Error(blocked);
-                    }
-                    const res = await auxLlm.chat(msgs as any, undefined, {
-                      maxTokens: 500,
-                      temperature: 0.1,
-                      // 记忆提炼失败不影响主流程：限流时最多等 60 秒即跳过。
-                      rateLimitMaxWaitMs: 60_000,
-                    });
-                    recordAuxUsage(res);
-                    return { content: String(res?.content || '') };
-                  }
-                );
-                if (created.length > 0) this.invalidate('sessions', sessionId);
-              } catch {
-                /* 记忆提炼失败不影响主流程 */
-              }
-            };
-            // 有任务预算时把提炼纳入本轮收尾：调用前检查、完成后复检，避免异步调用在任务完成后越线而无人暂停。
-            const memoryTaskRow = budgetTaskId ? this.store.getSessionRow(budgetTaskId) : null;
-            const memoryBudgetConfigured = !!memoryTaskRow && budgetStatus(this.store, memoryTaskRow).configured;
-            if (memoryBudgetConfigured) {
-              await extractMemory();
-              const blockedAfterMemory = budgetTaskId ? budgetBlockMessage(this.store, budgetTaskId) : null;
-              if (blockedAfterMemory) {
-                stopForBudget(blockedAfterMemory);
-                break;
-              }
-            } else {
-              setImmediate(() => {
-                void extractMemory();
-              });
-            }
-          }
           break;
         }
 
