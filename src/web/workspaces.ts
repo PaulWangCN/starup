@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { spawn } from 'child_process';
+import { Worker } from 'worker_threads';
 import { v4 as uuid } from 'uuid';
 import { WebStore } from './store';
 import {
@@ -630,57 +631,184 @@ export async function worktreeInfo(rec: WorktreeRecord, withSize: boolean): Prom
   }
 }
 
-export async function listManagedWorktrees(store: WebStore): Promise<ManagedWorktree[]> {
+function managedWorktreeSummary(rec: WorktreeRecord, session?: SessionRow): ManagedWorktree {
+  const base = {
+    id: rec.id,
+    sessionId: rec.sessionId ?? null,
+    sessionTitle: session ? session.title : null,
+    sessionExists: !!session,
+    repoRoot: rec.repoRoot,
+    repoName: rec.repoName,
+    path: rec.path,
+    branch: rec.branch,
+    baseBranch: rec.baseBranch,
+    createdAt: rec.createdAt,
+    removedAt: rec.removedAt,
+    dirty: null,
+    merged: null,
+    sizeBytes: null,
+  };
+  if (rec.removedAt !== null) return { ...base, exists: false, status: 'removed' };
+  if (!pathIsDir(rec.path)) {
+    return { ...base, exists: false, status: 'missing', error: 'worktree 目录不存在' };
+  }
+  return { ...base, exists: true, status: 'active' };
+}
+
+/** 实时探测 Git 状态与目录占用；只用于单条详情，默认列表不调用。 */
+async function probeManagedWorktree(
+  base: ManagedWorktree,
+  rec: WorktreeRecord,
+  includeSize = true
+): Promise<ManagedWorktree> {
+  if (base.status === 'removed') return base;
+  if (base.status === 'missing') {
+    let merged: boolean | null = null;
+    try {
+      merged = await isBranchMerged(rec.repoRoot, rec.branch, rec.baseBranch);
+    } catch {
+      merged = null;
+    }
+    return { ...base, merged };
+  }
+  try {
+    const [dirty, merged] = await Promise.all([
+      isDirty(rec.path),
+      isBranchMerged(rec.repoRoot, rec.branch, rec.baseBranch),
+    ]);
+    const probed: ManagedWorktree = { ...base, dirty, merged };
+    if (!includeSize) {
+      delete probed.sizeBytes;
+      return probed;
+    }
+    probed.sizeBytes = dirSizeBytes(rec.path);
+    return probed;
+  } catch (e: any) {
+    return { ...base, error: e?.message || String(e) };
+  }
+}
+
+/**
+ * 受管 worktree 列表默认只读数据库并检查目录是否存在，不执行 git 或递归统计体积。
+ * 调用方需要完整状态时可传 `{ probe: true }`，或对单条使用 `getManagedWorktree`。
+ */
+export async function listManagedWorktrees(
+  store: WebStore,
+  opts: { probe?: boolean } = {}
+): Promise<ManagedWorktree[]> {
   const records = store.listWorktreeRecords();
   const sessions = new Map(store.listSessionRows().map((s) => [s.id, s]));
   const out: ManagedWorktree[] = [];
   for (const rec of records) {
-    const session = rec.sessionId ? sessions.get(rec.sessionId) : undefined;
-    const sessionTitle = session ? session.title : null;
-    const sessionExists = !!session;
-    const base = {
-      id: rec.id,
-      sessionId: session ? rec.sessionId : rec.sessionId ?? null,
-      sessionTitle,
-      sessionExists,
-      repoRoot: rec.repoRoot,
-      repoName: rec.repoName,
-      path: rec.path,
-      branch: rec.branch,
-      baseBranch: rec.baseBranch,
-      createdAt: rec.createdAt,
-      removedAt: rec.removedAt,
-    };
-    if (rec.removedAt !== null) {
-      out.push({ ...base, exists: false, dirty: null, merged: null, sizeBytes: null, status: 'removed' });
-      continue;
-    }
-    const exists = pathIsDir(rec.path);
-    if (!exists) {
-      let merged: boolean | null = null;
-      try {
-        merged = await isBranchMerged(rec.repoRoot, rec.branch, rec.baseBranch);
-      } catch {
-        merged = null;
-      }
-      out.push({ ...base, exists: false, dirty: null, merged, sizeBytes: null, status: 'missing', error: 'worktree 目录不存在' });
-      continue;
-    }
-    let dirty: boolean | null = null;
-    let merged: boolean | null = null;
-    let sizeBytes: number | null = null;
-    let error: string | undefined;
-    try {
-      dirty = await isDirty(rec.path);
-      merged = await isBranchMerged(rec.repoRoot, rec.branch, rec.baseBranch);
-      sizeBytes = dirSizeBytes(rec.path);
-      out.push({ ...base, exists: true, dirty, merged, sizeBytes, status: 'active' });
-    } catch (e: any) {
-      error = e?.message || String(e);
-      out.push({ ...base, exists: true, dirty, merged, sizeBytes, status: 'active', error });
-    }
+    const base = managedWorktreeSummary(rec, rec.sessionId ? sessions.get(rec.sessionId) : undefined);
+    out.push(opts.probe === true ? await probeManagedWorktree(base, rec) : base);
   }
   return out;
+}
+
+export async function getManagedWorktree(
+  store: WebStore,
+  worktreeId: string,
+  opts: { probe?: boolean; includeSize?: boolean } = { probe: true }
+): Promise<ManagedWorktree> {
+  const rec = store.getWorktreeRecord(worktreeId);
+  if (!rec) throw new NotFoundError('worktree 记录不存在');
+  const base = managedWorktreeSummary(rec, rec.sessionId ? store.getSessionRow(rec.sessionId) ?? undefined : undefined);
+  return opts.probe === false ? base : probeManagedWorktree(base, rec, opts.includeSize !== false);
+}
+
+const DIR_SIZE_WORKER_SOURCE = `
+const { parentPort, workerData } = require('worker_threads');
+const fs = require('fs');
+const path = require('path');
+function sizeOf(dir) {
+  let total = 0;
+  const stack = [dir];
+  let guard = 0;
+  while (stack.length > 0 && guard < 500000) {
+    guard++;
+    const cur = stack.pop();
+    let entries;
+    try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch { continue; }
+    for (const ent of entries) {
+      const full = path.join(cur, ent.name);
+      try {
+        if (ent.isSymbolicLink()) continue;
+        if (ent.isDirectory()) stack.push(full);
+        else if (ent.isFile()) total += fs.statSync(full).size;
+      } catch {}
+    }
+  }
+  return total;
+}
+const out = {};
+for (const target of workerData) out[target.id] = sizeOf(target.path);
+parentPort.postMessage(out);
+`;
+
+function scanWorktreeSizes(targets: Array<{ id: string; path: string }>): Promise<Record<string, number>> {
+  return new Promise<Record<string, number>>((resolve) => {
+    let settled = false;
+    let worker: Worker | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (value: Record<string, number>) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        if (worker) void worker.terminate().catch(() => {});
+      } catch { /* worker 已退出 */ }
+      resolve(value);
+    };
+    try {
+      worker = new Worker(DIR_SIZE_WORKER_SOURCE, { eval: true, workerData: targets });
+    } catch {
+      resolve({});
+      return;
+    }
+    timer = setTimeout(() => finish({}), 60000);
+    timer.unref?.();
+    worker.once('message', (out) => finish(out && typeof out === 'object' ? out : {}));
+    worker.once('error', () => finish({}));
+    worker.once('exit', () => finish({}));
+  });
+}
+
+interface SizeScan {
+  key: string;
+  startedAt: number;
+  done: boolean;
+  promise: Promise<Record<string, number>>;
+}
+
+const sizeScans = new WeakMap<WebStore, SizeScan>();
+const SIZE_SCAN_TTL_MS = 10000;
+
+/**
+ * 在独立工作线程中顺序统计全部活动 worktree 的目录占用。
+ * 大 worktree 的递归 stat 可达数秒，放到工作线程避免阻塞主事件循环；失败时返回空表。
+ * 同一组目标的并发/紧随刷新复用同一次扫描（10s 展示缓存），避免连点刷新堆积多个扫描线程；
+ * 目录占用只用于展示，清理判定始终实时执行，不使用这里的缓存。
+ */
+export async function measureWorktreeSizes(store: WebStore): Promise<Record<string, number>> {
+  const targets = store.listWorktreeRecords()
+    .filter((rec) => rec.removedAt === null)
+    .map((rec) => ({ id: rec.id, path: rec.path }))
+    .filter((t) => pathIsDir(t.path));
+  if (targets.length === 0) return {};
+  const key = targets.map((t) => `${t.id}\0${t.path}`).join('\n');
+  const cached = sizeScans.get(store);
+  if (cached && cached.key === key && (!cached.done || Date.now() - cached.startedAt < SIZE_SCAN_TTL_MS)) {
+    return cached.promise;
+  }
+  const entry: SizeScan = { key, startedAt: Date.now(), done: false, promise: Promise.resolve({}) };
+  entry.promise = scanWorktreeSizes(targets).then((sizes) => {
+    entry.done = true;
+    if (Object.keys(sizes).length === 0) sizeScans.delete(store);
+    return sizes;
+  });
+  sizeScans.set(store, entry);
+  return entry.promise;
 }
 
 export interface CleanupResult {

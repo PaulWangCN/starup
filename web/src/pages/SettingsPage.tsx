@@ -86,17 +86,19 @@ const SETUP_LINKS: SetupLink[] = [
 interface WorktreeCardProps {
   record: WorktreeRecord;
   busy?: boolean;
+  sizePending?: boolean;
   onCleanup: (record: WorktreeRecord) => void;
   onCopied: (label: string) => void;
   onCopyFailed: () => void;
 }
 
-function WorktreeCard({ record, busy, onCleanup, onCopied, onCopyFailed }: WorktreeCardProps) {
+function WorktreeCard({ record, busy, sizePending, onCleanup, onCopied, onCopyFailed }: WorktreeCardProps) {
   const missing = record.status === 'missing';
   const dirName = basename(record.path);
   const dirty = record.dirty === true;
   const unmerged = record.merged === false;
   const hasIssue = dirty || unmerged || missing;
+  const probing = record.status === 'active' && record.dirty == null && record.merged == null && !record.error;
 
   return (
     <article className={cx('wt-card', missing && 'is-missing', hasIssue && 'is-warn')}>
@@ -115,6 +117,11 @@ function WorktreeCard({ record, busy, onCleanup, onCopied, onCopyFailed }: Workt
             ) : (
               <Badge variant="success" dot>
                 目录正常
+              </Badge>
+            )}
+            {probing && (
+              <Badge variant="neutral" dot>
+                检测中
               </Badge>
             )}
             {record.dirty === false && (
@@ -183,7 +190,11 @@ function WorktreeCard({ record, busy, onCleanup, onCopied, onCopyFailed }: Workt
           <div className="wt-meta-item">
             <span className="wt-meta-label">占用</span>
             <span className="wt-meta-value">
-              <span className="mono">{record.sizeBytes == null ? (missing ? '—' : '统计中…') : formatBytes(record.sizeBytes)}</span>
+              <span className="mono">
+                {record.sizeBytes == null
+                  ? (missing || record.error || !sizePending ? '—' : '统计中…')
+                  : formatBytes(record.sizeBytes)}
+              </span>
               <span className="wt-meta-muted">
                 基线 {record.baseBranch || '—'} · 创建于 {relativeTime(record.createdAt)}
               </span>
@@ -229,6 +240,8 @@ export function SettingsPage() {
 
   const [worktrees, setWorktrees] = useState<WorktreeRecord[] | null>(null);
   const [wtLoading, setWtLoading] = useState(true);
+  const [wtHydrating, setWtHydrating] = useState(false);
+  const [wtSizing, setWtSizing] = useState(false);
   const [wtError, setWtError] = useState<string | null>(null);
   const [showRemoved, setShowRemoved] = useState(false);
 
@@ -274,16 +287,59 @@ export function SettingsPage() {
   const loadWorktrees = useCallback(async () => {
     const reqId = ++wtReqRef.current;
     setWtLoading(true);
+    setWtHydrating(false);
+    setWtSizing(false);
     setWtError(null);
     try {
       const res = await api.getWorktrees();
       if (reqId !== wtReqRef.current) return;
       setWorktrees(res.worktrees);
+      setWtLoading(false);
+      const queue = res.worktrees.filter((w) => w.status !== 'removed').map((w) => w.id);
+      if (queue.length === 0) return;
+      setWtHydrating(true);
+      const activeCount = res.worktrees.filter((w) => w.status === 'active').length;
+      if (activeCount > 0) setWtSizing(true);
+      const sizesPromise = activeCount > 0
+        ? api.getWorktreeSizes()
+            .then(({ sizes }) => {
+              if (reqId !== wtReqRef.current) return;
+              setWorktrees((prev) => prev ? prev.map((w) => (
+                w.status === 'active' && typeof sizes[w.id] === 'number' ? { ...w, sizeBytes: sizes[w.id] } : w
+              )) : prev);
+            })
+            .catch(() => {})
+            .finally(() => {
+              if (reqId === wtReqRef.current) setWtSizing(false);
+            })
+        : Promise.resolve();
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < queue.length) {
+          if (reqId !== wtReqRef.current) return;
+          const id = queue[cursor++];
+          try {
+            const detail = await api.getWorktree(id);
+            if (reqId !== wtReqRef.current) return;
+            setWorktrees((prev) => prev ? prev.map((w) => (w.id === id ? { ...w, ...detail.worktree } : w)) : prev);
+          } catch {
+            /* 单条探测失败保留摘要，下一次刷新会重试。 */
+          }
+        }
+      };
+      await Promise.all([
+        Promise.all(Array.from({ length: Math.min(4, queue.length) }, () => worker())),
+        sizesPromise,
+      ]);
     } catch (e) {
       if (reqId !== wtReqRef.current) return;
       setWtError(errMsg(e, '加载受管 Worktree 列表失败'));
     } finally {
-      if (reqId === wtReqRef.current) setWtLoading(false);
+      if (reqId === wtReqRef.current) {
+        setWtLoading(false);
+        setWtHydrating(false);
+        setWtSizing(false);
+      }
     }
   }, []);
 
@@ -316,6 +372,8 @@ export function SettingsPage() {
     void loadWorkspaces();
     void loadGrants();
   }, [loadSettings, loadWorktrees, loadWorkspaces, loadGrants]);
+
+  useEffect(() => () => { wtReqRef.current++; }, []);
 
   useEffect(() => {
     if (settings?.defaultWorkspaceId) setDefaultWsChoice(settings.defaultWorkspaceId);
@@ -785,10 +843,10 @@ export function SettingsPage() {
                     {missingCount > 0 && <span className="wt-count-warn"> · 目录缺失 {missingCount}</span>}
                   </span>
                 )}
-                {wtLoading && (
+                {(wtLoading || wtHydrating) && (
                   <span className="wt-list-loading">
                     <Spinner size={13} />
-                    正在统计目录占用…
+                    {wtLoading ? '正在加载受管 Worktree…' : '正在检测 Git 状态与占用…'}
                   </span>
                 )}
               </div>
@@ -830,6 +888,7 @@ export function SettingsPage() {
                   <WorktreeCard
                     key={w.id}
                     record={w}
+                    sizePending={wtSizing}
                     onCleanup={(r) =>
                       setCleanupTarget({ kind: 'worktree', id: r.id, branch: r.branch, path: r.path, label: r.branch || r.repoName })
                     }

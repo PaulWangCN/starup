@@ -5,7 +5,7 @@ import * as path from 'path';
 import { WebStore } from '../store';
 import { WebRunner } from '../runner';
 import {
-  cleanupWorktree, listManagedWorktrees, worktreeInfo, worktreeSummary,
+  cleanupWorktree, getManagedWorktree, listManagedWorktrees, measureWorktreeSizes, worktreeInfo, worktreeSummary,
 } from '../workspaces';
 import type { Board, SessionRow, WorktreeRecord } from '../types';
 
@@ -167,5 +167,29 @@ describe('会话列表的工作树摘要不替代实时状态', () => {
     await expect(cleanupWorktree(store, a.rec.id)).rejects.toThrow(/尚未合并/);
     expect((await cleanupWorktree(store, a.rec.id, { force: true })).removed).toBe(true);
     expect(spawnSync('git', ['-C', a.repo, 'rev-parse', '--verify', `refs/heads/${a.branch}`]).status).toBe(0);
+  });
+
+  test('受管列表默认零 git/磁盘探测，详情与显式 probe 才返回实时状态', async () => {
+    const a = makeTask('fast');
+    fs.writeFileSync(path.join(a.worktreeDir, 'pending.txt'), 'pending\n');
+
+    const quick = await listManagedWorktrees(store);
+    expect(quick.find(w => w.id === a.rec.id)).toMatchObject({
+      status: 'active', exists: true, dirty: null, merged: null, sizeBytes: null, sessionTitle: 'fast', sessionExists: true,
+    });
+
+    const detail = await getManagedWorktree(store, a.rec.id);
+    expect(detail).toMatchObject({ status: 'active', exists: true, dirty: true, merged: true, sessionTitle: 'fast' });
+    expect(detail.sizeBytes).toBeGreaterThan(0);
+    const lean = await getManagedWorktree(store, a.rec.id, { includeSize: false });
+    expect(lean).toMatchObject({ status: 'active', dirty: true, merged: true });
+    expect(lean).not.toHaveProperty('sizeBytes');
+    expect((await measureWorktreeSizes(store))[a.rec.id]).toBeGreaterThan(0);
+
+    const probed = await listManagedWorktrees(store, { probe: true });
+    expect(probed.find(w => w.id === a.rec.id)).toMatchObject({ dirty: true, merged: true });
+    expect(probed.find(w => w.id === a.rec.id)?.sizeBytes).toBeGreaterThan(0);
+
+    await expect(getManagedWorktree(store, 'missing-id')).rejects.toThrow(/记录不存在/);
   });
 });

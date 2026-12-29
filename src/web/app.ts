@@ -36,9 +36,11 @@ import {
   deleteWorkspace,
   ensureDefaultWorkspace,
   FolderOpener,
+  getManagedWorktree,
   getWorktreeRoot,
   listManagedWorktrees,
   listWorkspaces,
+  measureWorktreeSizes,
   revealWorkspace,
   setDefaultWorkspace,
   setWorktreeRoot,
@@ -1422,7 +1424,23 @@ export function createWebApp(
   app.get(
     '/api/worktrees',
     h(async (req: any, res: any) => {
-      res.json({ worktrees: await listManagedWorktrees(store) });
+      const probe = req.query.probe === '1' || req.query.probe === 'true';
+      res.json({ worktrees: await listManagedWorktrees(store, { probe }) });
+    })
+  );
+
+  app.get(
+    '/api/worktrees/sizes',
+    h(async (_req: any, res: any) => {
+      res.json({ sizes: await measureWorktreeSizes(store) });
+    })
+  );
+
+  app.get(
+    '/api/worktrees/:id',
+    h(async (req: any, res: any) => {
+      const includeSize = req.query.size === '1' || req.query.size === 'true';
+      res.json({ worktree: await getManagedWorktree(store, req.params.id, { includeSize }) });
     })
   );
 
