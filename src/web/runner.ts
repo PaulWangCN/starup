@@ -693,8 +693,11 @@ export class WebRunner {
     this.onInvalidate = onInvalidate;
     this.events = new TaskEventLog(store);
     this.mediaService = new ChatMediaService(store);
-    this.contextService = new WebContextService(store, 'cm', (attachment) =>
-      this.mediaService.dataUrlForAttachment(attachment.id)
+    this.contextService = new WebContextService(
+      store,
+      'cm',
+      (attachment) => this.mediaService.dataUrlForAttachment(attachment.id),
+      (attachment) => this.mediaService.textForAttachment(attachment.id)
     );
     this.memoryService = new WebMemoryService(store);
     this.usageService = new UsageService(store);
@@ -1974,8 +1977,13 @@ export class WebRunner {
       if (this.autoTitleJobs.has(sessionId)) return;
       const messages = this.store.listMessages(sessionId);
       const firstUser = messages.find((m) => m.role === 'user');
-      const fallback =
-        fallbackChatTitleFromMessage(firstUser?.content) || (firstUser?.attachments?.length ? '图片对话' : '');
+      const firstAttachments = firstUser?.attachments || [];
+      const attachmentTitle = firstAttachments.some((a) => a.kind === 'image')
+        ? '图片对话'
+        : firstAttachments.length
+          ? '文本附件对话'
+          : '';
+      const fallback = fallbackChatTitleFromMessage(firstUser?.content) || attachmentTitle;
       if (!fallback) return;
       this.autoTitleJobs.add(sessionId);
       if (!this.applyAutoChatTitle(sessionId, fallback)) {
@@ -2636,7 +2644,10 @@ export class WebRunner {
     if (!text && attachmentIds.length === 0) throw new BadRequestError('消息内容不能为空');
     if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError(`消息内容过长（最多 ${MAX_MESSAGE_CHARS} 字符）`);
     const resolvedModel = this.precheckRunnable(row);
-    if (attachmentIds.length > 0) this.assertVisionSupport(resolvedModel);
+    // 只有图片附件要求模型具备视觉能力；文本文件附件走普通文本上下文，不限制模型能力。
+    if (attachmentIds.some((id) => this.mediaService.kindForAttachment(id) === 'image')) {
+      this.assertVisionSupport(resolvedModel);
+    }
     if (row.archivedAt !== null) await this.restoreSession(row.id);
     const runId = randomUUID();
     const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds });
@@ -2647,7 +2658,7 @@ export class WebRunner {
         actorKind: 'user',
         actorName: '你',
         title: '你发送了消息',
-        detail: text || `已发送 ${attachmentIds.length} 张图片`,
+        detail: text || `已发送 ${attachmentIds.length} 个附件`,
         status: 'done',
         runId,
         payload: { messageId: message.id },
@@ -2696,7 +2707,8 @@ export class WebRunner {
     }
     if (!lastUser) throw new BadRequestError('没有可重试的用户消息');
     const resolvedModel = this.precheckRunnable(row);
-    if (lastUser.attachments && lastUser.attachments.length > 0) this.assertVisionSupport(resolvedModel);
+    // 仅图片附件需要视觉能力；仅文本附件（或文本附件 + 正文）重试不要求视觉模型。
+    if ((lastUser.attachments || []).some((a) => a.kind === 'image')) this.assertVisionSupport(resolvedModel);
     if (row.archivedAt !== null) await this.restoreSession(row.id);
     // 删除末尾的错误气泡（只删 role='error'，不重复插入 user 消息）
     let changed = true;
@@ -4091,7 +4103,13 @@ export class WebRunner {
       try {
         const recentMessages = this.store.listMessages(sessionId);
         const lastUser = [...recentMessages].reverse().find((m) => m.role === 'user');
-        lastUserText = lastUser?.content?.trim() || (lastUser?.attachments?.length ? '[图片]' : '');
+        const lastUserAttachments = lastUser?.attachments || [];
+        const lastUserFallback = lastUserAttachments.some((a) => a.kind === 'image')
+          ? '[图片]'
+          : lastUserAttachments.length
+            ? '[文本附件]'
+            : '';
+        lastUserText = lastUser?.content?.trim() || lastUserFallback;
         memoryBlock = this.memoryService.buildInjection(sessionId, lastUserText, { touch: !run.delegation }).block;
       } catch {
         memoryBlock = '';
