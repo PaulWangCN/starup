@@ -588,8 +588,10 @@ async function createCleanWorktree(
   dir: string,
   env: NodeJS.ProcessEnv
 ): Promise<{ ok: boolean; error?: string }> {
+  // 复用同名的残留目录时也必须先解除 node_modules 链接，避免 rmSync 递归进入主仓依赖。
+  unlinkWorktreeDeps(dir);
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    if (!isLinkedWorktreeDeps(dir)) fs.rmSync(dir, { recursive: true, force: true });
   } catch {
     /* ignore */
   }
