@@ -370,6 +370,9 @@ export const api = {
   /** 会话级思考强度：auto 跟随模型默认，off 关闭，low/medium/high 指定档位。 */
   setSessionThinking: (id: string, effort: ThinkingEffort) =>
     request<{ session: Session }>('POST', `/sessions/${enc(id)}/thinking`, { effort }),
+  /** 会话级咨询命令开关：仅 chat 会话可设置；开启后咨询轮可执行只读/查询类命令且逐条审批。 */
+  setSessionConsultExec: (id: string, allow: boolean) =>
+    request<{ session: Session }>('POST', `/sessions/${enc(id)}/consult-exec`, { allow }),
   getMessages: (id: string) => request<MessagesResponse>('GET', `/sessions/${enc(id)}/messages`),
   sendMessage: (id: string, content: string, attachmentIds?: string[]) =>
     request<SendMessageResponse>('POST', `/sessions/${enc(id)}/messages`, {
