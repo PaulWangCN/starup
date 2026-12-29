@@ -17,7 +17,6 @@ import {
   SquareKanban,
   SquarePen,
   Trash2,
-  Rocket,
   X,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
@@ -85,24 +84,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const [wsDeleteError, setWsDeleteError] = useState<string | null>(null);
 
   const [current, setCurrent] = useState<Session | null>(null);
-  const [promoting, setPromoting] = useState(false);
   const listReqRef = useRef(0);
-
-  /** 需求聊清楚后，把当前对话升级为可跟踪的开发任务，并直接生成计划。 */
-  const promoteToTask = async () => {
-    if (!sessionId || promoting) return;
-    setPromoting(true);
-    try {
-      const res = await api.startTaskFromChat(sessionId, { autoStart: true });
-      toast.success('已转为开发任务，主控正在生成计划');
-      void refreshSessions();
-      navigate(`/tasks/${encodeURIComponent(res.task.id)}`);
-    } catch (e) {
-      toast.error(errMsg(e, '开始开发失败'));
-    } finally {
-      setPromoting(false);
-    }
-  };
 
   // 上下文面板：宽屏默认展开，窄屏默认收起；用户手动切换后记住偏好
   const [contextOpen, setContextOpen] = useState<boolean>(() => {
@@ -848,21 +830,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
 
       <section className="chat-main" aria-label="对话主区">
         {sessionId ? (
-          <>
-            {current?.id === sessionId && current.kind === 'chat' && (
-              <div className="chat-promote-bar">
-                <div className="chat-promote-text">
-                  <Rocket size={14} aria-hidden="true" />
-                  <span>
-                    <strong>咨询对话，只读查资料、讨论方案。</strong> 把想法聊清楚后点「开始开发」，转换到独立的任务流程来改代码、跑测试。
-                  </span>
-                </div>
-                <Button variant="primary" size="sm" icon={<Rocket size={13} />} loading={promoting} onClick={() => void promoteToTask()}>
-                  开始开发
-                </Button>
-              </div>
-            )}
-            <ChatPanel
+          <ChatPanel
             key={sessionId}
             sessionId={sessionId}
             providers={providers.data}
@@ -873,8 +841,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
             onSessionUpdated={handleSessionUpdated}
             onGoBoard={() => navigate('/board')}
             onGoModels={() => navigate('/models')}
-            />
-          </>
+          />
         ) : (
           <div className="chat-empty">
             <div className="chat-empty-card">
@@ -884,7 +851,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               <h2>开始一段新对话</h2>
               <p>
                    从左侧选择一个会话继续，或新建咨询对话。先和总控助手查资料、讨论方案，不修改文件；
-                   需要落地时点「开始开发」或在任务页创建任务，确认计划后再执行。
+                   把需求聊清楚后主控会自动创建任务并生成计划，计划仍需你确认后才会改代码。
               </p>
               <div className="chat-empty-actions">
                 <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
@@ -896,7 +863,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               </div>
               <div className="chat-empty-tips">
                 <span>
-                  <Sparkles size={12} aria-hidden="true" /> 只读咨询 · 改动另开任务
+                  <Sparkles size={12} aria-hidden="true" /> 只读咨询 · 聊清后主控自动建任务
                 </span>
                 <span>Enter 发送 · Shift+Enter 换行</span>
               </div>
