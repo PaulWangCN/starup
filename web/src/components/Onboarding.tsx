@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
+  CalendarClock,
   Check,
   CheckCircle2,
   Eye,
@@ -11,7 +12,6 @@ import {
   Info,
   ListChecks,
   Loader2,
-  MoonStar,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -566,10 +566,10 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                 </li>
                 <li className="ob-value">
                   <span className="ob-value-icon is-star" aria-hidden="true">
-                    <MoonStar size={18} />
+                    <CalendarClock size={18} />
                   </span>
-                  <h2>夜航与定时任务后台自动干</h2>
-                  <p>到点自动开工或巡检，第二天早上直接看结果与待办。</p>
+                  <h2>定时任务后台自动干</h2>
+                  <p>到点自动开工或巡检，结果直接看任务与汇报。</p>
                 </li>
               </ul>
             </div>

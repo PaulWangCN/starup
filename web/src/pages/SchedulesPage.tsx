@@ -1330,7 +1330,6 @@ export function SchedulesPage() {
     <div className="page sched-page automation-page">
       <div className="sched-inner">
         <AutomationHeader
-          active="schedules"
           title="定时任务"
           description={
             <>到点自动开工：发起对话做巡检汇报，或把需求送进看板走完「计划 → 执行 → 验收」。连续失败 {autoPauseAfter} 次会自动暂停，避免空转。</>
