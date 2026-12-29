@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
+  Clock,
+  CornerDownRight,
   Loader2,
   MessageCircleQuestion,
   PanelRight,
@@ -9,9 +11,11 @@ import {
   ShieldCheck,
   Sparkles,
   SquareKanban,
+  X,
 } from 'lucide-react';
 import { api, errMsg } from '../../api';
 import { useChatSession } from '../../hooks/useChatSession';
+import { cx } from '../../lib/cx';
 import { sameSnapshot } from '../../lib/snapshot';
 import {
   TASK_STATUS_MAP,
@@ -60,6 +64,15 @@ function readImageAsDataUrl(file: File): Promise<string> {
     reader.onabort = () => reject(new Error('图片读取已取消'));
     reader.readAsDataURL(file);
   });
+}
+
+/** 运行中发送的排队消息：当前运行结束后自动发送，也可点击立即插话。 */
+interface QueuedMessage {
+  id: string;
+  text: string;
+  /** 入队时的图片 / 文本附件；自动发送或插话时再上传换取附件 ID。 */
+  attachments: File[];
+  createdAt: number;
 }
 
 export function ChatPanel({
@@ -219,16 +232,52 @@ export function ChatPanel({
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   };
 
-  // ---------------- 发送 / 停止 / 重试 ----------------
-  const handleSend = async (content: string, attachments: File[] = []): Promise<boolean> => {
-    if (!sessionId || hook.sending) return false;
-    if (session && session.model === null) {
-      toast.error('尚未配置可用模型，请先前往「设置 → 模型」配置');
-      return false;
-    }
-    autoFollowRef.current = true;
-    setShowJump(false);
-    try {
+  // ---------------- 运行中排队 / 插话 ----------------
+  const [queued, setQueued] = useState<QueuedMessage[]>([]);
+  const queueRef = useRef<QueuedMessage[]>([]);
+  const queueIdRef = useRef(0);
+  const [steeringId, setSteeringId] = useState<string | null>(null);
+  const steeringRef = useRef<string | null>(null);
+  const [autoSendingId, setAutoSendingId] = useState<string | null>(null);
+  const autoBusyRef = useRef(false);
+  // 自动发送失败的排队项：本轮跳过不再重试，直到用户再次交互或下一次运行结束。
+  const autoFailedRef = useRef<Set<string>>(new Set());
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const sendNow = hook.send;
+  const steerNow = hook.steer;
+
+  const updateQueue = useCallback((updater: (prev: QueuedMessage[]) => QueuedMessage[]) => {
+    const next = updater(queueRef.current);
+    queueRef.current = next;
+    setQueued(next);
+  }, []);
+
+  // 切换会话：清空本地队列与所有在途标记，避免上一会话的排队内容发到新会话。
+  useEffect(() => {
+    queueRef.current = [];
+    setQueued([]);
+    steeringRef.current = null;
+    setSteeringId(null);
+    autoBusyRef.current = false;
+    setAutoSendingId(null);
+    autoFailedRef.current = new Set();
+  }, [sessionId]);
+
+  // 运行状态切换：一次运行结束（含手动停止）后允许重试此前失败的排队项；
+  // 运行开始时确保自动发送锁在成功路径上被释放（成功发送后会把锁交还给下一轮运行结束）。
+  const prevRunningRef = useRef(running);
+  useEffect(() => {
+    if (prevRunningRef.current && !running) autoFailedRef.current.clear();
+    if (running) autoBusyRef.current = false;
+    prevRunningRef.current = running;
+  }, [running]);
+
+  /** 统一附件上传：图片走图片上传、粘贴长文本生成的 .txt 走文本附件上传。 */
+  const uploadAttachments = useCallback(
+    async (attachments: File[]): Promise<string[]> => {
       const attachmentIds: string[] = [];
       for (const file of attachments) {
         if (file.type.startsWith('image/')) {
@@ -244,7 +293,128 @@ export function ChatPanel({
           attachmentIds.push(res.attachment.id);
         }
       }
-      await hook.send(content, attachmentIds.length > 0 ? attachmentIds : undefined);
+      return attachmentIds;
+    },
+    [sessionId],
+  );
+
+  /** 当前运行结束且队列非空时，按 FIFO 自动发送队首（运行中不调用 messages 接口）。 */
+  const autoSendHead = useCallback(
+    async (item: QueuedMessage) => {
+      if (!sessionId || autoBusyRef.current || steeringRef.current) return;
+      if (sessionRef.current && sessionRef.current.model === null) {
+        autoFailedRef.current.add(item.id);
+        toast.error('尚未配置可用模型，请先前往「设置 → 模型」配置');
+        return;
+      }
+      const activeSessionId = sessionId;
+      autoBusyRef.current = true;
+      setAutoSendingId(item.id);
+      autoFollowRef.current = true;
+      setShowJump(false);
+      let sent = false;
+      try {
+        const attachmentIds = await uploadAttachments(item.attachments);
+        if (sessionIdRef.current !== activeSessionId) return;
+        await sendNow(item.text, attachmentIds.length > 0 ? attachmentIds : undefined);
+        if (sessionIdRef.current !== activeSessionId) return;
+        updateQueue((prev) => prev.filter((q) => q.id !== item.id));
+        autoFailedRef.current.delete(item.id);
+        sent = true;
+      } catch (e) {
+        autoFailedRef.current.add(item.id);
+        if (sessionIdRef.current === activeSessionId) {
+          toast.error(
+            errMsg(
+              e,
+              item.attachments.length > 0
+                ? '排队消息附件上传或发送失败，已保留在队列'
+                : '排队消息发送失败，已保留在队列',
+            ),
+          );
+        }
+      } finally {
+        // 成功时保留锁，等 running 变为 true 后由运行状态 effect 释放，避免连续两次自动发送并发。
+        if (!sent) autoBusyRef.current = false;
+        setAutoSendingId((cur) => (cur === item.id ? null : cur));
+      }
+    },
+    [sessionId, sendNow, toast, updateQueue, uploadAttachments],
+  );
+
+  useEffect(() => {
+    if (running || hook.sending) return;
+    if (autoBusyRef.current || steeringRef.current) return;
+    const head = queueRef.current[0];
+    if (!head) return;
+    if (autoFailedRef.current.has(head.id)) return;
+    void autoSendHead(head);
+  }, [running, hook.sending, queued, autoSendHead]);
+
+  /** 点击排队项「立即插话」：上传附件后调用 steer，成功即移出队列，失败保留。 */
+  const handleSteerQueued = async (id: string) => {
+    if (!sessionId || steeringRef.current || autoBusyRef.current) return;
+    const item = queueRef.current.find((q) => q.id === id);
+    if (!item) return;
+    if (sessionRef.current && sessionRef.current.model === null) {
+      toast.error('尚未配置可用模型，请先前往「设置 → 模型」配置');
+      return;
+    }
+    const activeSessionId = sessionId;
+    steeringRef.current = id;
+    setSteeringId(id);
+    autoFailedRef.current.delete(id);
+    autoFollowRef.current = true;
+    setShowJump(false);
+    try {
+      const attachmentIds = await uploadAttachments(item.attachments);
+      if (sessionIdRef.current !== activeSessionId) return;
+      await steerNow(item.text, attachmentIds.length > 0 ? attachmentIds : undefined);
+      if (sessionIdRef.current !== activeSessionId) return;
+      updateQueue((prev) => prev.filter((q) => q.id !== id));
+    } catch (e) {
+      if (sessionIdRef.current === activeSessionId) {
+        toast.error(
+          errMsg(e, item.attachments.length > 0 ? '插话附件上传或发送失败，请重试' : '插话失败，请重试'),
+        );
+      }
+    } finally {
+      steeringRef.current = null;
+      setSteeringId((cur) => (cur === id ? null : cur));
+    }
+  };
+
+  const removeQueued = (id: string) => {
+    if (steeringRef.current === id || autoSendingId === id) return;
+    updateQueue((prev) => prev.filter((q) => q.id !== id));
+    autoFailedRef.current.delete(id);
+  };
+
+  // ---------------- 发送 / 停止 / 重试 ----------------
+  const handleSend = async (content: string, attachments: File[] = []): Promise<boolean> => {
+    if (!sessionId || hook.sending) return false;
+    if (session && session.model === null) {
+      toast.error('尚未配置可用模型，请先前往「设置 → 模型」配置');
+      return false;
+    }
+    autoFollowRef.current = true;
+    setShowJump(false);
+    // 运行中发送默认排队：此时 messages 接口会报冲突，入队后由队列在当前运行结束后自动发送。
+    if (running) {
+      queueIdRef.current += 1;
+      const item: QueuedMessage = {
+        id: `queue-${Date.now()}-${queueIdRef.current}`,
+        text: content,
+        attachments,
+        createdAt: Date.now(),
+      };
+      updateQueue((prev) => [...prev, item]);
+      autoFailedRef.current.delete(item.id);
+      return true;
+    }
+    try {
+      const attachmentIds = await uploadAttachments(attachments);
+      await sendNow(content, attachmentIds.length > 0 ? attachmentIds : undefined);
       return true;
     } catch (e) {
       toast.error(errMsg(e, attachments.length > 0 ? '附件上传或发送失败，请重试' : '发送失败'));
@@ -576,6 +746,67 @@ export function ChatPanel({
             contextOpen={contextOpen}
             onToggleContext={onToggleContext}
           />
+
+          {queued.length > 0 && (
+            <div className="chat-queue" role="region" aria-label="排队待发送消息">
+              <div className="chat-queue-head">
+                <Clock size={12} aria-hidden="true" />
+                <span className="chat-queue-title">排队消息（{queued.length}）</span>
+                <span className="chat-queue-sub">
+                  当前运行结束后按顺序自动发送；点击排队项可立即插话
+                </span>
+              </div>
+              <ul className="chat-queue-list">
+                {queued.map((item) => {
+                  const busy = steeringId === item.id || autoSendingId === item.id;
+                  const blocked = steeringId !== null || autoSendingId !== null;
+                  const failed = autoFailedRef.current.has(item.id) && !busy;
+                  const summary = item.text.replace(/\s+/g, ' ').trim();
+                  return (
+                    <li
+                      key={item.id}
+                      className={cx('chat-queue-item', busy && 'is-busy', failed && 'is-failed')}
+                    >
+                      <button
+                        type="button"
+                        className="chat-queue-main"
+                        onClick={() => void handleSteerQueued(item.id)}
+                        disabled={busy || blocked}
+                        title="立即发送给正在运行的总控，不等待本轮结束"
+                        aria-label={`立即插话：${summary || '（仅附件）'}`}
+                      >
+                        <CornerDownRight size={13} aria-hidden="true" className="chat-queue-steer-icon" />
+                        <span className="chat-queue-text">{summary || '（仅附件）'}</span>
+                        {item.attachments.length > 0 && (
+                          <span className="chat-queue-attachments">附件 {item.attachments.length}</span>
+                        )}
+                        <span className="chat-queue-action">
+                          {busy && <Loader2 size={12} className="spin" aria-hidden="true" />}
+                          {steeringId === item.id
+                            ? '插话中…'
+                            : autoSendingId === item.id
+                              ? '发送中…'
+                              : failed
+                                ? '重试插话'
+                                : '点击插话'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-queue-remove"
+                        onClick={() => removeQueued(item.id)}
+                        disabled={busy}
+                        title="移除这条排队消息"
+                        aria-label="移除排队消息"
+                      >
+                        <X size={13} aria-hidden="true" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
 
           <Composer
             running={running}

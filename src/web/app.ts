@@ -976,6 +976,18 @@ export function createWebApp(
     })
   );
 
+  // 运行中插话（steer）：有活跃 run 时消息落库并排入插话队列（mode:'steered'），
+  // 在下一轮模型调用前注入；无活跃 run 时回退为普通发送（mode:'sent'，含 runId/eventSeq）。
+  app.post(
+    '/api/sessions/:id/steer',
+    h(async (req: any, res: any) => {
+      const result = await runner.steerMessage(req.params.id, req.body?.content, {
+        attachmentIds: req.body?.attachmentIds,
+      });
+      res.status(202).json(result);
+    })
+  );
+
   // ------------------------------------------------------------ 多模态：图片/文本附件与语音输入
   app.post(
     '/api/sessions/:id/attachments',

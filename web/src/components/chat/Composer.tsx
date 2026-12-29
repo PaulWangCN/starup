@@ -169,8 +169,10 @@ export function Composer({
   const locked = sending || submitting;
   const reconnecting = streamState === 'reconnecting' && running;
   const attachmentCount = images.length + textFiles.length;
-  const canSend =
-    (value.trim().length > 0 || attachmentCount > 0) && !locked && !running && !sendDisabled;
+  // 输入区是否「有内容」：文字或图片/文本附件任一即可。运行中有内容允许发送（由 ChatPanel 排队），
+  // 无内容时才把主按钮让给「停止生成」。
+  const hasContent = value.trim().length > 0 || attachmentCount > 0;
+  const canSend = hasContent && !locked && !sendDisabled;
 
   // 同步父组件可见的草稿引用。
   useEffect(() => {
@@ -474,7 +476,7 @@ export function Composer({
   };
 
   const handleSend = async () => {
-    if (sending || submitting || submittingRef.current || running || sendDisabled) return;
+    if (sending || submitting || submittingRef.current || sendDisabled) return;
     if (!canSend) return;
     submittingRef.current = true;
     dragDepthRef.current = 0;
@@ -558,7 +560,9 @@ export function Composer({
           ? '正在听写，请开始说话…'
           : voiceState === 'recording'
             ? '正在录音，可继续输入文字…'
-            : placeholderText || '输入消息，描述你想完成的事情…';
+            : running
+              ? '运行中：输入内容后发送将排队，待本轮结束后自动发送…'
+              : placeholderText || '输入消息，描述你想完成的事情…';
 
   return (
     <div className="composer-wrap">
@@ -828,6 +832,10 @@ export function Composer({
             {voiceHint ??
               (reconnecting ? (
                 <span className="composer-hint-warn">实时连接中断，正在重连…</span>
+              ) : running && hasContent ? (
+                <span className="composer-hint-queue">
+                  Enter 发送后排队，待当前运行结束后自动发送；清空输入可点「停止生成」
+                </span>
               ) : (
                 'Enter 发送 · Shift+Enter 换行 · 可粘贴或拖入图片，粘贴长文本自动转为文本附件'
               ))}
@@ -835,7 +843,7 @@ export function Composer({
 
           <div className="composer-actions">
             {beforeSend}
-            {running ? (
+            {running && !hasContent ? (
               <Button
                 variant="danger"
                 size="sm"
@@ -852,6 +860,7 @@ export function Composer({
                 icon={<Send size={13} />}
                 loading={sending || submitting}
                 disabled={!canSend}
+                title={running ? '发送后排队，待当前运行结束后自动发送' : undefined}
                 onClick={() => void handleSend()}
               >
                 {sending ? '发送中…' : submitting ? '上传中…' : '发送'}
