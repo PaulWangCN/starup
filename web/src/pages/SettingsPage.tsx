@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   AudioLines,
+  Bot,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -39,6 +40,7 @@ import { DesktopCompanionPanel } from '../components/settings/DesktopCompanionPa
 import { WebSearchPanel } from '../components/settings/WebSearchPanel';
 import { SpeechPanel } from '../components/settings/SpeechPanel';
 import { UtilityModelPanel } from '../components/settings/UtilityModelPanel';
+import { SubagentModelPanel } from '../components/settings/SubagentModelPanel';
 import { useUpdate } from '../components/update/UpdateProvider';
 import { useTheme } from '../hooks/useTheme';
 import { copyText } from '../lib/clipboard';
@@ -87,6 +89,7 @@ const SETUP_LINKS: SetupLink[] = [
 type SettingsSectionId =
   | 'models'
   | 'utility'
+  | 'subagent'
   | 'websearch'
   | 'workstyle'
   | 'metrics'
@@ -118,7 +121,8 @@ const SETTINGS_SECTION_GROUPS: SettingsSectionGroup[] = [
     label: '模型与能力',
     items: [
       { id: 'models', label: '模型入口', hint: '供应商与全局默认模型入口', icon: <Cpu size={15} aria-hidden="true" /> },
-      { id: 'utility', label: '辅助模型', hint: '标题、摘要等辅助任务使用的模型', icon: <Sparkles size={15} aria-hidden="true" /> },
+      { id: 'utility', label: 'AI 辅助功能模型', hint: '会话标题生成、上下文压缩、记忆提炼等 AI 辅助功能使用的模型', icon: <Sparkles size={15} aria-hidden="true" /> },
+      { id: 'subagent', label: '子代理模型', hint: '工作子代理与只读子代理使用的模型', icon: <Bot size={15} aria-hidden="true" /> },
       { id: 'websearch', label: '联网搜索', hint: '搜索服务与联网工具配置', icon: <Globe size={15} aria-hidden="true" /> },
     ],
   },
@@ -501,6 +505,9 @@ export function SettingsPage() {
               </div>
               <div className="settings-panel" hidden={section !== 'utility'}>
                 <UtilityModelPanel settings={settings} onSettings={setSettings} />
+              </div>
+              <div className="settings-panel" hidden={section !== 'subagent'}>
+                <SubagentModelPanel settings={settings} onSettings={setSettings} />
               </div>
               <div className="settings-panel" hidden={section !== 'websearch'}>
                 <WebSearchPanel />

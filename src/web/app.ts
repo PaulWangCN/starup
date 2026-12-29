@@ -75,7 +75,7 @@ import { SpeechService } from './speech';
 import { UsageService } from './usage';
 import { buildCostReport, redactCostReport, renderCostReportCsv, renderCostReportMarkdown } from './costReport';
 import { LLMService } from '../core/llm/LLMService';
-import { resolveEffectiveModel, resolveUtilityModel } from './providers';
+import { resolveEffectiveModel, resolveSubagentModel, resolveUtilityModel } from './providers';
 import { budgetBlockReason } from './budget';
 import { ScheduleService } from './scheduler';
 import { preflightWorkspace, prepareWorkspaceDependencies } from './preflight';
@@ -1884,6 +1884,12 @@ export function createWebApp(
         const u = resolveUtilityModel(store);
         return u ? { configId: u.configId, model: u.model, source: u.source } : null;
       })(),
+      subagentModelConfigId: store.getSetting('subagent_model_config_id') || '',
+      subagentModelId: store.getSetting('subagent_model_id') || '',
+      subagentModelResolved: (() => {
+        const s = resolveSubagentModel(store);
+        return s ? { configId: s.configId, model: s.model, source: s.source } : null;
+      })(),
     };
   };
 
@@ -1965,6 +1971,23 @@ export function createWebApp(
           store.setSetting('utility_model_id', modelId);
         }
         broadcast('settings', 'utilityModel');
+      }
+      if (req.body && (req.body.subagentModelConfigId !== undefined || req.body.subagentModelId !== undefined)) {
+        const cfgId = String(req.body.subagentModelConfigId ?? '').trim();
+        const modelId = String(req.body.subagentModelId ?? '').trim();
+        if (!cfgId || !modelId) {
+          store.setSetting('subagent_model_config_id', '');
+          store.setSetting('subagent_model_id', '');
+        } else {
+          const rec = store.getProviderRecord(cfgId);
+          if (!rec) throw new BadRequestError('子代理模型配置不存在，请重新选择');
+          if (!Array.isArray(rec.models) || !rec.models.some((m) => m && m.id === modelId)) {
+            throw new BadRequestError('子代理模型不在所选配置的模型列表中，请重新选择');
+          }
+          store.setSetting('subagent_model_config_id', cfgId);
+          store.setSetting('subagent_model_id', modelId);
+        }
+        broadcast('settings', 'subagentModel');
       }
       res.json(settingsView());
     })

@@ -1,8 +1,9 @@
 /**
  * 辅助模型解析：绑定优先，缺失/无效配置或无 Key 时回退全局默认；都没有则返回 null。
+ * 子代理模型解析：仅有效绑定才返回，未绑定/失效返回 null（由调用方回退继承逻辑）。
  */
 import { WebStore } from '../store';
-import { resolveUtilityModel } from '../providers';
+import { resolveSubagentModel, resolveUtilityModel } from '../providers';
 
 function provider(id: string, overrides: Record<string, any> = {}): any {
   return {
@@ -141,5 +142,64 @@ describe('辅助模型解析', () => {
     const resolved = resolveUtilityModel(store);
     expect(resolved?.source).toBe('utility');
     expect(resolved?.configId).toBe('local-cfg');
+  });
+});
+
+describe('子代理模型解析', () => {
+  test('未绑定子代理模型时返回 null', () => {
+    const store = fakeStore([provider('default-cfg')], { default_config_id: 'default-cfg', default_model: 'chat' });
+    expect(resolveSubagentModel(store)).toBeNull();
+  });
+
+  test('仅填了配置或仅填了模型时返回 null', () => {
+    expect(resolveSubagentModel(fakeStore([provider('default-cfg')], { subagent_model_config_id: 'default-cfg' }))).toBeNull();
+    expect(resolveSubagentModel(fakeStore([provider('default-cfg')], { subagent_model_id: 'chat' }))).toBeNull();
+  });
+
+  test('绑定有效时返回 source=subagent 与 configId/model', () => {
+    const store = fakeStore([provider('sub-cfg')], {
+      subagent_model_config_id: 'sub-cfg',
+      subagent_model_id: 'chat',
+    });
+    const resolved = resolveSubagentModel(store);
+    expect(resolved?.source).toBe('subagent');
+    expect(resolved?.configId).toBe('sub-cfg');
+    expect(resolved?.model).toBe('chat');
+    expect(resolved?.record.id).toBe('sub-cfg');
+  });
+
+  test('绑定的配置不存在时返回 null', () => {
+    const store = fakeStore([provider('default-cfg')], {
+      subagent_model_config_id: 'gone-cfg',
+      subagent_model_id: 'chat',
+    });
+    expect(resolveSubagentModel(store)).toBeNull();
+  });
+
+  test('绑定配置里的模型被移除后返回 null', () => {
+    const store = fakeStore([provider('sub-cfg', { models: [{ id: 'new-model', name: 'New' }], defaultModel: 'new-model' })], {
+      subagent_model_config_id: 'sub-cfg',
+      subagent_model_id: 'removed-model',
+    });
+    expect(resolveSubagentModel(store)).toBeNull();
+  });
+
+  test('绑定配置需要 Key 但没有 Key 时返回 null', () => {
+    const store = fakeStore([provider('sub-cfg', { apiKey: '' })], {
+      subagent_model_config_id: 'sub-cfg',
+      subagent_model_id: 'chat',
+    });
+    expect(resolveSubagentModel(store)).toBeNull();
+  });
+
+  test('本地无需 Key 的配置可绑定为子代理模型', () => {
+    const store = fakeStore([provider('local-cfg', { requiresApiKey: false, apiKey: '' })], {
+      subagent_model_config_id: 'local-cfg',
+      subagent_model_id: 'chat',
+    });
+    const resolved = resolveSubagentModel(store);
+    expect(resolved?.source).toBe('subagent');
+    expect(resolved?.configId).toBe('local-cfg');
+    expect(resolved?.model).toBe('chat');
   });
 });

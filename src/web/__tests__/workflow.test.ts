@@ -754,6 +754,85 @@ test('辅助模型设置：可绑定独立模型、缺省回退全局默认、�
   expect(cleared.data.utilityModelResolved.source).toBe('default');
 });
 
+test('子代理模型设置：可绑定独立模型、缺省无解析、未知配置/模型被拒绝、仅传一半清空', async () => {
+  // 创建第二个模型配置作为子代理模型
+  const created = await api('POST', '/providers', {
+    name: 'Mock Subagent',
+    provider: 'deepseek',
+    baseUrl: 'http://127.0.0.1:9/v1',
+    apiKey: '',
+    requiresApiKey: false,
+    models: [{ id: 'mock-subagent', name: 'Mock Subagent' }],
+    defaultModel: 'mock-subagent',
+  });
+  expect(created.status).toBe(201);
+  const subagentProviderId = created.data.provider.id;
+
+  // 默认：未绑定子代理模型，解析为 null
+  const before = await api('GET', '/settings');
+  expect(before.status).toBe(200);
+  expect(before.data.subagentModelConfigId).toBe('');
+  expect(before.data.subagentModelId).toBe('');
+  expect(before.data.subagentModelResolved).toBeNull();
+
+  // 绑定后立即解析为独立子代理模型，并持久化
+  const bound = await api('PUT', '/settings', {
+    subagentModelConfigId: subagentProviderId,
+    subagentModelId: 'mock-subagent',
+  });
+  expect(bound.status).toBe(200);
+  expect(bound.data.subagentModelConfigId).toBe(subagentProviderId);
+  expect(bound.data.subagentModelId).toBe('mock-subagent');
+  expect(bound.data.subagentModelResolved).toEqual({
+    configId: subagentProviderId,
+    model: 'mock-subagent',
+    source: 'subagent',
+  });
+  const persisted = await api('GET', '/settings');
+  expect(persisted.data.subagentModelConfigId).toBe(subagentProviderId);
+  expect(persisted.data.subagentModelId).toBe('mock-subagent');
+  expect(persisted.data.subagentModelResolved.source).toBe('subagent');
+
+  // 未知配置 400，已有绑定不被破坏
+  const unknown = await api('PUT', '/settings', {
+    subagentModelConfigId: 'ghost-provider',
+    subagentModelId: 'ghost-model',
+  });
+  expect(unknown.status).toBe(400);
+  expect(String(unknown.data.error || unknown.data.message)).toContain('子代理模型配置不存在');
+  const afterUnknown = await api('GET', '/settings');
+  expect(afterUnknown.data.subagentModelConfigId).toBe(subagentProviderId);
+
+  // 未知模型 400，已有绑定不被破坏
+  const unknownModel = await api('PUT', '/settings', {
+    subagentModelConfigId: subagentProviderId,
+    subagentModelId: 'ghost-model',
+  });
+  expect(unknownModel.status).toBe(400);
+  expect(String(unknownModel.data.error || unknownModel.data.message)).toContain('子代理模型不在所选配置');
+  const afterUnknownModel = await api('GET', '/settings');
+  expect(afterUnknownModel.data.subagentModelConfigId).toBe(subagentProviderId);
+
+  // 仅传一半视为清空
+  const half = await api('PUT', '/settings', { subagentModelConfigId: subagentProviderId, subagentModelId: '' });
+  expect(half.status).toBe(200);
+  expect(half.data.subagentModelConfigId).toBe('');
+  expect(half.data.subagentModelId).toBe('');
+  expect(half.data.subagentModelResolved).toBeNull();
+
+  // 重新绑定后显式清空
+  const rebound = await api('PUT', '/settings', {
+    subagentModelConfigId: subagentProviderId,
+    subagentModelId: 'mock-subagent',
+  });
+  expect(rebound.status).toBe(200);
+  const cleared = await api('PUT', '/settings', { subagentModelConfigId: '', subagentModelId: '' });
+  expect(cleared.status).toBe(200);
+  expect(cleared.data.subagentModelConfigId).toBe('');
+  expect(cleared.data.subagentModelId).toBe('');
+  expect(cleared.data.subagentModelResolved).toBeNull();
+});
+
 test('无效配置不产生脏任务：未知工作区、空标题；传入的旧 Agent 字段被按总控处理而非报错', async () => {
   const wsList = await api('GET', '/workspaces');
   const ws = wsList.data.workspaces[0];

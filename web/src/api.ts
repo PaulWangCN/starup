@@ -524,6 +524,9 @@ export const api = {
     autonomyPolicy?: Partial<AutonomyPolicy>;
     utilityModelConfigId?: string;
     utilityModelId?: string;
+    /** 2.6：子代理模型绑定；configId / modelId 任一为空即解绑（子代理继承总控/任务会话模型）。 */
+    subagentModelConfigId?: string;
+    subagentModelId?: string;
   }) =>
     request<SettingsInfo>('PUT', '/settings', body),
 

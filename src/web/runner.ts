@@ -114,6 +114,7 @@ import {
   createModelLookupCache,
   resolveEffectiveModel,
   resolveEffectiveModelBatch,
+  resolveSubagentModel,
   resolveUtilityModel,
   UtilityModel,
 } from './providers';
@@ -2401,9 +2402,13 @@ export class WebRunner {
       }
 
       // 子代理与模型选择：显式 agentId 用该 Agent 绑定的模型（会话覆盖留空）；
-      // 否则继承父会话模型（父会话显式覆盖优先，未覆盖时固化父会话此刻的有效模型），
+      // 否则优先使用系统设置绑定的「子代理模型」，未绑定/失效时继承父会话模型
+      // （父会话显式覆盖优先，未覆盖时固化父会话此刻的有效模型），
       // 让「任务 → worker → 只读子代理」整条链与开启任务的会话保持一致。
-      const inheritedModel = effectiveModelSnapshot(this.store, parentRow);
+      const subagentModel = resolveSubagentModel(this.store);
+      const inheritedModel = subagentModel
+        ? { modelConfigId: subagentModel.configId, modelId: subagentModel.model }
+        : effectiveModelSnapshot(this.store, parentRow);
       const requestedAgentId = typeof args?.agentId === 'string' ? args.agentId.trim() : '';
       let childAgent: Agent | null;
       let modelConfigId: string | null;

@@ -11,7 +11,7 @@ interface Props {
 }
 
 /**
- * 2.5 辅助模型：上下文压缩、记忆提炼、提交信息草稿走这里选定的模型；
+ * 2.5 AI 辅助功能模型：会话标题生成、上下文压缩、记忆提炼、提交信息草稿等 AI 辅助功能走这里选定的模型；
  * 未设置时自动回退到全局默认模型。
  */
 export function UtilityModelPanel({ settings, onSettings }: Props) {
@@ -72,7 +72,7 @@ export function UtilityModelPanel({ settings, onSettings }: Props) {
       setModelId('');
       return;
     }
-    // 优先沿用当前辅助模型（若属于该配置），否则选配置默认模型 / 第一个模型。
+    // 优先沿用当前 AI 辅助功能模型（若属于该配置），否则选配置默认模型 / 第一个模型。
     const keep = modelId && p.models.some((m) => m.id === modelId);
     setModelId(keep ? modelId : p.defaultModel || p.models[0]?.id || '');
   };
@@ -91,9 +91,9 @@ export function UtilityModelPanel({ settings, onSettings }: Props) {
           : { utilityModelConfigId: configId, utilityModelId: modelId },
       );
       onSettings(res);
-      toast.success(clear ? '已恢复使用全局默认模型' : '辅助模型已更新，新的辅助调用立即生效');
+      toast.success(clear ? '已恢复使用全局默认模型' : 'AI 辅助功能模型已更新，新的辅助调用立即生效');
     } catch (e) {
-      toast.error(errMsg(e, '保存辅助模型失败'));
+      toast.error(errMsg(e, '保存 AI 辅助功能模型失败'));
     } finally {
       setSaving(false);
     }
@@ -113,16 +113,16 @@ export function UtilityModelPanel({ settings, onSettings }: Props) {
             <span className="section-icon">
               <Sparkles size={16} aria-hidden="true" />
             </span>
-            辅助模型
+            AI 辅助功能模型
           </h2>
           <p className="section-desc">
-            用于上下文压缩、记忆提炼、提交信息草稿这类轻量辅助调用。可以选一个便宜、快的小模型来控制成本；不设置时自动回退到全局默认模型，
-            全局默认也不可用时再回退当前会话主模型。各 Agent 的主模型绑定不受这里影响。
+            用于会话标题生成、上下文压缩、记忆提炼、提交信息草稿等 AI 辅助功能。可以选一个便宜、快的小模型来控制成本；不设置时自动回退到全局默认模型，
+            全局默认也不可用时再回退当前会话主模型。各 Agent 的主模型绑定与子代理模型不受这里影响。
           </p>
         </div>
         <div className="section-head-side">
           <Badge variant={resolved ? (usingUtility ? 'accent' : 'neutral') : 'warn'} dot>
-            {resolved ? (usingUtility ? '独立辅助模型' : '回退全局默认') : '回退会话主模型'}
+            {resolved ? (usingUtility ? '独立 AI 辅助功能模型' : '回退全局默认') : '回退会话主模型'}
           </Badge>
         </div>
       </div>
@@ -134,7 +134,7 @@ export function UtilityModelPanel({ settings, onSettings }: Props) {
             <>
               <strong>{resolvedName}</strong>
               <span className="utility-model-current-note">
-                {usingUtility ? '来自下方辅助模型绑定' : '来自全局默认模型（设置 → 模型）'}
+                {usingUtility ? '来自下方 AI 辅助功能模型绑定' : '来自全局默认模型（设置 → 模型）'}
               </span>
             </>
           ) : (
@@ -162,12 +162,12 @@ export function UtilityModelPanel({ settings, onSettings }: Props) {
           <label className="utility-model-field">
             <span>模型配置</span>
             <Select
-              aria-label="选择辅助模型配置"
+              aria-label="选择 AI 辅助功能模型配置"
               value={configId}
               disabled={saving || providers.length === 0}
               onChange={(e) => onConfigChange(e.target.value)}
             >
-              <option value="">{providers.length === 0 ? '尚无模型配置' : '未绑定（使用全局默认）'}</option>
+              <option value="">{providers.length === 0 ? '尚无模型配置' : '未绑定（回退全局默认模型）'}</option>
               {providers.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -179,7 +179,7 @@ export function UtilityModelPanel({ settings, onSettings }: Props) {
           <label className="utility-model-field">
             <span>模型</span>
             <Select
-              aria-label="选择辅助模型"
+              aria-label="选择 AI 辅助功能模型"
               value={modelId}
               disabled={saving || !selectedConfig || modelOptions.length === 0}
               onChange={(e) => setModelId(e.target.value)}
@@ -211,7 +211,7 @@ export function UtilityModelPanel({ settings, onSettings }: Props) {
               disabled={saving || (!settings.utilityModelConfigId && !settings.utilityModelId)}
               onClick={() => void save(true)}
             >
-              恢复默认
+              恢复默认模型
             </Button>
             <Button
               variant="primary"
@@ -220,7 +220,7 @@ export function UtilityModelPanel({ settings, onSettings }: Props) {
               loading={saving}
               onClick={() => void save(false)}
             >
-              保存辅助模型
+              保存 AI 辅助功能模型
             </Button>
           </div>
           {providers.length === 0 && (

@@ -44,7 +44,7 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 | `src/web/policy.ts` | 动作级自主权策略、工具分类 `assessToolCall`、只读委派白名单 |
 | `src/web/boards.ts` / `taskPhase.ts` / `taskEvents.ts` / `checkpoints.ts` / `inbox.ts` / `budget.ts` | 看板与阶段、对外阶段信号、任务事件流、步骤检查点与回滚、收件箱、预算 |
 | `src/web/scheduler.ts` / `cron.ts` | 定时任务与 Cron 校验（调度、错过只补一次、连续失败自动暂停） |
-| `src/web/providers.ts` / `providerCatalog.ts` | 模型配置 CRUD、连通性测试、厂商模型目录同步、全局默认 / 辅助模型解析；供应商预设 |
+| `src/web/providers.ts` / `providerCatalog.ts` | 模型配置 CRUD、连通性测试、厂商模型目录同步、全局默认 / AI 辅助功能模型（`resolveUtilityModel`：会话标题生成、上下文压缩、记忆提炼、提交信息草稿，未绑定回退全局默认）/ 子代理模型（`resolveSubagentModel`：未绑定或失效返回 null，由调用方继承总控/任务模型）解析；供应商预设 |
 | `src/web/context.ts` / `memory.ts` / `usage.ts` / `costReport.ts` | 上下文压缩（`resolveModelContext` 走模型目录解析窗口）、长期记忆、用量账本（自动计价 + `pricingSource`）、成本归因导出 |
 | `src/web/modelCatalog.ts` / `modelCatalogData.ts` / `scripts/build-model-catalog.cjs` | 内置模型目录（42 provider / 1746 模型快照，构建期从本机 DSH pi-ai 元数据与 dsh-cost-meter 价格生成，运行时零网络零依赖）：`resolveModelWindow`（上下文/最大输出，显式 > 目录 > 启发式）、`resolveModelPricing`（显式 > 目录峰谷/历史价 > 未定价，含 cacheRead/cacheWrite）；刷新厂商模型时合并目录并保留用户覆盖 |
 | `src/web/codeIndex*.ts` | 本地代码索引（TS 编译器 API、worker_threads 后台索引）与 `code_search` 等工具；`CodeIndexService.impact()` 供 `code_impact` 使用 |
@@ -79,7 +79,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 ### 会话执行（`runner.ts` `executeRun`）
 
 ```text
-用户消息 → 解析执行者与模型（新会话/任务固定内置只读总控 `builtin-assistant`，仍有效的动态专家保留原身份，其余旧 `agentId` 回退总控；模型：会话/步骤覆盖 > 全局默认，历史 Agent 绑定不再生效；任务创建 / 对话转任务时把开启任务会话的有效模型固化到任务行，`dispatch_worker` 的任务子代理与 `delegate_task` 只读子代理继承任务/父会话模型，显式 `agentId` 的动态专家保留自身绑定作为例外）
+用户消息 → 解析执行者与模型（新会话/任务固定内置只读总控 `builtin-assistant`，仍有效的动态专家保留原身份，其余旧 `agentId` 回退总控；模型：会话/步骤覆盖 > 全局默认，历史 Agent 绑定不再生效；任务创建 / 对话转任务时把开启任务会话的有效模型固化到任务行；`dispatch_worker` 的任务子代理与 `delegate_task` 只读子代理优先用设置中绑定的「子代理模型」，未绑定或绑定失效时继承任务/父会话模型，显式 `agentId` 的动态专家保留自身绑定作为例外；AI 辅助调用（会话标题生成、上下文压缩、记忆提炼、提交信息草稿）优先用设置绑定的「AI 辅助功能模型」，未绑定或失效时回退全局默认模型）
   → buildToolset → buildSystemPrompt
   → composeSystemPrompt(静态提示, { agentDocs, profile, memory })   ← 静态前缀在前，动态块在后（profile 来自 evolution.ts）
   → ContextService.build（估算 token、按阈值滚动压缩）
