@@ -79,6 +79,34 @@ export interface CompactionRecord {
   createdAt: number;
 }
 
+/** ACP（模型主动压缩上下文）单个压缩块。 */
+export interface AcpBlockView {
+  id: string;
+  topic: string;
+  summary: string;
+  tier: number;
+  active: boolean;
+  startRef: string;
+  endRef: string;
+  startRefNo: number;
+  endRefNo: number;
+  refCount: number;
+  tokensBefore: number;
+  tokensAfter: number;
+  createdAt: number;
+  restoredAt: number | null;
+}
+
+export interface SessionAcpView {
+  refCount: number;
+  activeBlocks: number;
+  totalBlocks: number;
+  coveredRefs: number;
+  summaryTokens: number;
+  savedTokens: number;
+  blocks: AcpBlockView[];
+}
+
 export interface SessionContextView {
   sessionId: string;
   model: string;
@@ -105,6 +133,8 @@ export interface SessionContextView {
   tokensSaved: number;
   history: CompactionRecord[];
   updatedAt: number | null;
+  /** 模型主动压缩（ACP）状态；旧会话无压缩块时也可能出现（已分配 ref 数）。 */
+  acp?: SessionAcpView;
 }
 
 /** 会话/单轮运行的 token 与成本汇总。 */
@@ -148,6 +178,8 @@ export interface MemoryRecord {
   pinned: boolean;
   enabled: boolean;
   source: 'manual' | 'auto' | 'tool';
+  /** 来源标记（会话短 id / manual / candidate），注入摘要时展示为 `src=`。 */
+  sourceRef?: string;
   confidence: number;
   sessionId: string | null;
   workspaceId: string | null;
@@ -166,7 +198,42 @@ export interface MemoryStats {
   byCategory: Record<string, number>;
   autoCount: number;
   totalUses: number;
+  /** 待处理 / 等待自动生效的候选记忆条数。 */
+  candidates: number;
+  /** 已归档（去重或超出上限后不再注入）的条数。 */
+  archived: number;
   recent: MemoryRecord[];
+}
+
+/** 长期记忆候选：来自用户消息触发词捕获，等待模型/用户裁决。 */
+export type MemoryCandidateDecision = 'promote' | 'dismiss';
+
+export interface MemoryCandidate {
+  id: string;
+  text: string;
+  /** 来源会话短 id。 */
+  src: string;
+  scope: 'global' | 'project';
+  workspaceId: string | null;
+  createdAt: number;
+  decision: MemoryCandidateDecision | null;
+  decisionReason: string;
+  decisionAt: number | null;
+}
+
+/** 归档记忆：整理时被去重或挤出上限的旧事实，保留可追溯/可恢复。 */
+export interface MemoryArchiveEntry {
+  id: string;
+  content: string;
+  category: MemoryCategory;
+  scope: MemoryScope;
+  workspaceId: string | null;
+  source: 'manual' | 'auto' | 'tool';
+  sourceRef: string;
+  createdAt: number;
+  updatedAt: number;
+  archivedAt: number;
+  reason: string;
 }
 
 /** 每次模型调用的用量账本。 */
@@ -484,6 +551,27 @@ export interface TaskArtifact {
 
 /** 用户可见阶段：执行中 → 待你验收 → 已交付；已取消单独一支。clarifying 仅用于非任务会话的对话展示。 */
 export type TaskPhase = 'clarifying' | 'developing' | 'awaiting_acceptance' | 'delivered' | 'cancelled';
+
+/**
+ * 任务进度统一契约（前后端一致）：看板卡片 / 任务页的进度条与动画条只读这一份推导结果。
+ * 由后端 computeTaskProgress 计算；前端只负责渲染，不在前端重复推导。
+ */
+export interface TaskProgress {
+  /** 0-100 确定进度；null=无法量化。 */
+  percent: number | null;
+  /** 是否渲染进度条；已取消为 false。 */
+  visible: boolean;
+  /** 运行中但暂无可量化工作单元 → 前端动画条，不显示百分比。 */
+  indeterminate: boolean;
+  /** 已完成工作单元数。 */
+  completed: number;
+  /** 工作单元总数；0=暂无。 */
+  total: number;
+  /** 进度来源：旧计划步骤 / 子代理 workers / 阶段 / 无。 */
+  source: 'steps' | 'workers' | 'phase' | 'none';
+  /** 如「子代理 2/4 已完成」「步骤 3/5 已完成」；无工作单元时为 null。 */
+  label: string | null;
+}
 
 export type TaskEventType =
   | 'task_created'

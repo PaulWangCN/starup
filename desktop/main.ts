@@ -42,6 +42,12 @@ import {
 import { UpdateManager } from './update-manager';
 import { createUpdateFetch } from './update-fetch';
 import {
+  buildMacMenuTemplate,
+  buildPopupMenuTemplate,
+  isDesktopMenuName,
+  type DesktopMenuActions,
+} from './menu';
+import {
   UpdateError,
   compareSemver,
   parseSemver,
@@ -102,6 +108,11 @@ const { startWebServer } = require('../web/server') as {
 };
 
 const APP_NAME = 'StarUp';
+const TITLE_BAR_HEIGHT = 40;
+const TITLE_BAR_COLORS = {
+  dark: { color: '#151518', symbolColor: '#f1f1f3' },
+  light: { color: '#f2f2f4', symbolColor: '#17171b' },
+} as const;
 const APP_ID = 'com.starup.desktop';
 const APP_VERSION: string = (() => {
   try {
@@ -745,6 +756,53 @@ function registerIpc(): void {
     };
   });
 
+  // 顶部标题条的「文件 / 帮助」按钮：在按钮下方弹出原生菜单（Windows / Linux）。
+  ipcMain.on('desktop:menu-popup', (event: IpcMainEvent, payload: unknown) => {
+    if (!isTrustedEvent(event) || !mainWindow || mainWindow.isDestroyed()) return;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
+    const record = payload as Record<string, unknown>;
+    if (!isDesktopMenuName(record.name)) return;
+    const rawX = typeof record.x === 'number' && Number.isFinite(record.x) ? record.x : 0;
+    const rawY = typeof record.y === 'number' && Number.isFinite(record.y) ? record.y : 0;
+    const zoom = mainWindow.webContents.getZoomFactor() || 1;
+    const clamp = (value: number) => Math.min(100000, Math.max(0, Math.round(value)));
+    const x = clamp(rawX * zoom);
+    const y = clamp(rawY * zoom);
+    const template = buildPopupMenuTemplate(record.name, menuActions());
+    Menu.buildFromTemplate(template).popup({ window: mainWindow, x, y });
+  });
+
+  // 渲染层主题变化时同步 Windows 标题栏覆盖层颜色。
+  ipcMain.handle('desktop:titlebar-theme', async (event, theme: unknown) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    if (theme !== 'dark' && theme !== 'light') return false;
+    if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed()) return false;
+    mainWindow.setTitleBarOverlay(titleBarOverlay(theme));
+    return true;
+  });
+
+  // Linux 自绘窗口按钮（Windows 使用系统覆盖层，macOS 使用原生红绿灯）。
+  ipcMain.handle('desktop:window-control', async (event, action: unknown) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    if (!mainWindow || mainWindow.isDestroyed()) return { maximized: false };
+    if (action === 'minimize') {
+      mainWindow.minimize();
+      return { maximized: mainWindow.isMaximized() };
+    }
+    if (action === 'maximize') {
+      if (mainWindow.isMaximized()) mainWindow.unmaximize();
+      else mainWindow.maximize();
+      const maximized = mainWindow.isMaximized();
+      notifyWindowState();
+      return { maximized };
+    }
+    if (action === 'close') {
+      mainWindow.close();
+      return { maximized: false };
+    }
+    return { maximized: mainWindow.isMaximized() };
+  });
+
   ipcMain.handle('desktop:pick-directory', async (event, options: any) => {
     if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
     if (!mainWindow || mainWindow.isDestroyed()) return null;
@@ -871,81 +929,39 @@ function sendCommand(command: string): void {
 }
 
 // ------------------------------------------------------------ 应用菜单
+function menuActions(): DesktopMenuActions {
+  return {
+    newChat: () => sendCommand('new-chat'),
+    openSettings: () => sendCommand('open-settings'),
+    checkUpdates: () => sendCommand('check-updates'),
+    openDataDir: () => {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      void shell.openPath(DATA_DIR);
+    },
+    openLogsDir: () => {
+      fs.mkdirSync(LOGS_DIR, { recursive: true });
+      void shell.openPath(LOGS_DIR);
+    },
+    showAbout: () => void showAbout(),
+  };
+}
+
+function titleBarOverlay(theme: 'dark' | 'light') {
+  return { ...TITLE_BAR_COLORS[theme], height: TITLE_BAR_HEIGHT };
+}
+
+function notifyWindowState(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('desktop:window-state', { maximized: mainWindow.isMaximized() });
+}
+
 function buildMenu(): void {
-  const isMac = process.platform === 'darwin';
-  const template: MenuItemConstructorOptions[] = [];
-  if (isMac) {
-    template.push({
-      label: APP_NAME,
-      submenu: [
-        { label: `关于 ${APP_NAME}`, click: () => void showAbout() },
-        { label: '检查更新…', click: () => sendCommand('check-updates') },
-        { type: 'separator' },
-        { label: '设置…', accelerator: 'CmdOrCtrl+,', click: () => sendCommand('open-settings') },
-        { type: 'separator' },
-        { role: 'services', label: '服务' },
-        { type: 'separator' },
-        { role: 'hide', label: `隐藏 ${APP_NAME}` },
-        { role: 'hideOthers', label: '隐藏其他' },
-        { role: 'unhide', label: '全部显示' },
-        { type: 'separator' },
-        { role: 'quit', label: `退出 ${APP_NAME}` },
-      ],
-    });
+  if (process.platform === 'darwin') {
+    Menu.setApplicationMenu(Menu.buildFromTemplate(buildMacMenuTemplate(menuActions())));
+    return;
   }
-  template.push({
-    label: '文件',
-    submenu: [
-      { label: '新建对话', accelerator: 'CmdOrCtrl+N', click: () => sendCommand('new-chat') },
-      { label: '设置…', accelerator: isMac ? undefined : 'CmdOrCtrl+,', click: () => sendCommand('open-settings') },
-      { type: 'separator' },
-      ...(isMac
-        ? ([{ role: 'close', label: '关闭窗口' }] as MenuItemConstructorOptions[])
-        : ([{ role: 'quit', label: '退出 StarUp' }] as MenuItemConstructorOptions[])),
-    ],
-  });
-  template.push({
-    label: '编辑',
-    submenu: [
-      { role: 'undo', label: '撤销' },
-      { role: 'redo', label: '重做' },
-      { type: 'separator' },
-      { role: 'cut', label: '剪切' },
-      { role: 'copy', label: '复制' },
-      { role: 'paste', label: '粘贴' },
-      { role: 'selectAll', label: '全选' },
-    ],
-  });
-  const viewItems: MenuItemConstructorOptions[] = [
-    { role: 'reload', label: '重新载入' },
-    ...(IS_DEV ? ([{ role: 'toggleDevTools', label: '开发者工具' }] as MenuItemConstructorOptions[]) : []),
-    { type: 'separator' },
-    { role: 'resetZoom', label: '实际大小' },
-    { role: 'zoomIn', label: '放大' },
-    { role: 'zoomOut', label: '缩小' },
-    { type: 'separator' },
-    { role: 'togglefullscreen', label: '全屏' },
-  ];
-  template.push({ label: '视图', submenu: viewItems });
-  template.push({
-    label: '窗口',
-    submenu: [
-      { role: 'minimize', label: '最小化' },
-      ...(isMac ? ([{ role: 'zoom', label: '缩放' }, { role: 'front', label: '前置全部窗口' }] as MenuItemConstructorOptions[]) : []),
-    ],
-  });
-  template.push({
-    label: '帮助',
-    submenu: [
-      { label: '检查更新…', click: () => sendCommand('check-updates') },
-      { label: '打开数据目录', click: () => void (fs.mkdirSync(DATA_DIR, { recursive: true }), shell.openPath(DATA_DIR)) },
-      { label: '打开日志目录', click: () => void (fs.mkdirSync(LOGS_DIR, { recursive: true }), shell.openPath(LOGS_DIR)) },
-      { type: 'separator' },
-      { label: '项目主页', click: () => void openExternal(`https://github.com/${UPDATE_REPO}`) },
-      ...(!isMac ? ([{ type: 'separator' }, { label: `关于 ${APP_NAME}`, click: () => void showAbout() }] as MenuItemConstructorOptions[]) : []),
-    ],
-  });
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  // Windows / Linux 不再常驻原生菜单栏：由标题条中的「文件」「帮助」按钮按需弹出。
+  Menu.setApplicationMenu(null);
 }
 
 // ------------------------------------------------------------ 加载页（服务启动期间）
@@ -1028,6 +1044,8 @@ function configureSession(): void {
 function createWindow(): BrowserWindow {
   const state = loadWindowState();
   mainWindowHidden = false;
+  const isMac = process.platform === 'darwin';
+  const isWindows = process.platform === 'win32';
   const win = new BrowserWindow({
     width: state.width,
     height: state.height,
@@ -1038,10 +1056,14 @@ function createWindow(): BrowserWindow {
     title: APP_NAME,
     backgroundColor: '#0b0d13',
     icon: iconPath(),
-    // 菜单常驻显示：不再使用 autoHideMenuBar（Windows/Linux 默认按 Alt 才显示会占用 Alt 键并隐藏菜单）。
-    autoHideMenuBar: false,
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 16 } : undefined,
+    // Windows / Linux 使用自绘标题条：隐藏原生菜单栏，Windows 用原生窗口按钮覆盖层，
+    // Linux 无边框并由渲染层提供最小化/最大化/关闭按钮；macOS 保留原生红绿灯。
+    autoHideMenuBar: true,
+    ...(isMac
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 16, y: 16 } }
+      : isWindows
+        ? { titleBarStyle: 'hidden' as const, titleBarOverlay: titleBarOverlay('dark') }
+        : { frame: false }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -1057,6 +1079,8 @@ function createWindow(): BrowserWindow {
     },
   });
   mainWindow = win;
+  win.on('maximize', notifyWindowState);
+  win.on('unmaximize', notifyWindowState);
   win.once('ready-to-show', () => {
     if (!win.isDestroyed() && !mainWindowHidden) {
       win.show();
@@ -1123,16 +1147,30 @@ function createWindow(): BrowserWindow {
     if (/^https?:\/\//i.test(url) || url.startsWith('mailto:')) void openExternal(url);
     return { action: 'deny' };
   });
-  if (!IS_DEV && process.env.STARUP_DESKTOP_E2E !== '1') {
-    win.webContents.on('before-input-event', (event, input) => {
-      const key = (input.key || '').toLowerCase();
+  win.webContents.on('before-input-event', (event, input) => {
+    const key = (input.key || '').toLowerCase();
+    const modifier = input.control || input.meta;
+    // Windows / Linux 没有常驻原生菜单，快捷键在这里补齐；macOS 由应用菜单的 accelerator 处理。
+    if (!isMac && input.type === 'keyDown' && modifier && !input.alt && !input.shift) {
+      if (key === 'n') {
+        event.preventDefault();
+        sendCommand('new-chat');
+        return;
+      }
+      if (key === ',') {
+        event.preventDefault();
+        sendCommand('open-settings');
+        return;
+      }
+    }
+    if (!IS_DEV && process.env.STARUP_DESKTOP_E2E !== '1') {
       const block =
         key === 'f12' ||
-        ((input.control || input.meta) && input.shift && (key === 'i' || key === 'j' || key === 'c')) ||
+        (modifier && input.shift && (key === 'i' || key === 'j' || key === 'c')) ||
         (input.control && key === 'u');
       if (block) event.preventDefault();
-    });
-  }
+    }
+  });
   return win;
 }
 

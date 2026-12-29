@@ -34,6 +34,7 @@ import type {
   TaskArtifact,
   TaskCheckpoint,
   TaskPhase,
+  TaskProgress,
   TaskRun,
   TaskStatus,
   ThinkingEffort,
@@ -127,6 +128,9 @@ export type {
   LiveToolCall,
   McpLog,
   McpTransport,
+  MemoryArchiveEntry,
+  MemoryCandidate,
+  MemoryCandidateDecision,
   MemoryCategory,
   MemoryRecord,
   MemoryScope,
@@ -187,6 +191,7 @@ export type {
   TaskEventType,
   TaskInstruction,
   TaskPhase,
+  TaskProgress,
   TaskReviewComment,
   TaskRun,
   TaskStatus,
@@ -377,6 +382,7 @@ export interface WorkflowSummary {
   version?: number;
   approvedAt?: number | null;
   acceptedAt?: number | null;
+  progress?: TaskProgress;
 }
 
 export interface WorkflowView {
@@ -521,7 +527,9 @@ export interface TaskSummary {
   workspaceName: string;
   agentName: string;
   task: Pick<SessionTaskInfo, 'status' | 'name' | 'color' | 'phase' | 'waitingOnYou' | 'attention'> | null;
-  workflow: Pick<WorkflowSummary, 'status' | 'stepsTotal' | 'stepsCompleted' | 'pauseKind'> | null;
+  workflow: Pick<WorkflowSummary, 'status' | 'stepsTotal' | 'stepsCompleted' | 'pauseKind' | 'progress'> | null;
+  /** 卡片进度条数据；旧后端可能缺失，前端按运行时兜底处理。 */
+  progress: TaskProgress;
   running: boolean;
   /** 任务创建时刻；卡片「总时长」的起点。 */
   createdAt: number;

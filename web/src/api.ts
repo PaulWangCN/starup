@@ -12,6 +12,8 @@ import type {
   DeleteSessionResponse,
   FsListResponse,
   InboxView,
+  MemoryArchiveEntry,
+  MemoryCandidate,
   MemoryCategory,
   MemoryRecord,
   MemoryScope,
@@ -395,6 +397,12 @@ export const api = {
   compactSession: (id: string) =>
     request<{ compacted: boolean; reason?: string; context: SessionContextView }>('POST', `/sessions/${enc(id)}/compact`, {}),
   resetSessionSummary: (id: string) => request<{ ok: boolean; context: SessionContextView }>('DELETE', `/sessions/${enc(id)}/context/summary`),
+  decompressAcpBlock: (id: string, blockId: string) =>
+    request<{ ok: boolean; result?: string; context: SessionContextView }>(
+      'POST',
+      `/sessions/${enc(id)}/context/acp/decompress`,
+      { blockId },
+    ),
 
   // ---------- 长期记忆 / 用量 ----------
   getMemory: (params?: { query?: string; scope?: string; category?: string; enabled?: boolean }) =>
@@ -412,6 +420,25 @@ export const api = {
   deleteMemory: (id: string) => request<{ ok: boolean }>('DELETE', `/memory/${enc(id)}`),
   updateMemorySettings: (body: Partial<MemorySettings>) =>
     request<{ settings: MemorySettings }>('PUT', '/memory/settings', body),
+  getMemoryCandidates: () =>
+    request<{ candidates: MemoryCandidate[]; stats: MemoryStats }>('GET', '/memory/candidates?includeDecided=1'),
+  decideMemoryCandidate: (id: string, decision: 'promote' | 'dismiss', reason = '') =>
+    request<{ applied: boolean; message: string; memory: MemoryRecord | null }>(
+      'POST',
+      `/memory/candidates/${enc(id)}/decide`,
+      { decision, reason },
+    ),
+  consolidateMemory: () =>
+    request<{ result: { merged: number; archived: number; message: string }; stats: MemoryStats }>(
+      'POST',
+      '/memory/consolidate',
+      {},
+    ),
+  getMemoryArchive: () => request<{ archive: MemoryArchiveEntry[] }>('GET', '/memory/archive'),
+  restoreMemoryArchive: (id: string) =>
+    request<{ memory: MemoryRecord }>('POST', `/memory/archive/${enc(id)}/restore`, {}),
+  deleteMemoryArchive: (id: string) =>
+    request<{ ok: boolean }>('DELETE', `/memory/archive/${enc(id)}`),
   getUsage: (days = 30) => request<UsageSummary>('GET', `/usage?days=${days}`),
   getCostReport: (days = 30) => request<CostReport>('GET', `/cost-report?days=${days}`),
   costReportExportUrl: (days = 30, format: 'markdown' | 'csv' = 'markdown', redact = false) =>

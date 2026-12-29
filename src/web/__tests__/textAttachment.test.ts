@@ -352,13 +352,14 @@ describe('文本文件附件：HTTP API 与上下文展开', () => {
     expect(up.status).toBe(201);
     store.addMessage(sessionC, { role: 'user', content: '', attachmentIds: [up.data.attachment.id] });
     const viaRunner = runner.contextService.build(sessionC);
-    expect(viaRunner.messages[viaRunner.messages.length - 1].content).toBe(
-      formatTextAttachmentBlock('ctx.txt', '上下文注入的文本')
+    const expectedBlock = `\n${formatTextAttachmentBlock('ctx.txt', '上下文注入的文本')}`;
+    expect(viaRunner.messages[viaRunner.messages.length - 1].content).toMatch(
+      new RegExp(`^<acp tokens="\\d+" type="user">m\\d+</acp>${expectedBlock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
     );
     const svc = new WebContextService(store, 'cm', resolveImage, resolveText);
     const viaService = svc.build(sessionC);
-    expect(viaService.messages[viaService.messages.length - 1].content).toBe(
-      formatTextAttachmentBlock('ctx.txt', '上下文注入的文本')
+    expect(viaService.messages[viaService.messages.length - 1].content).toMatch(
+      new RegExp(`^<acp tokens="\\d+" type="user">m\\d+</acp>${expectedBlock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
     );
   });
 

@@ -7,11 +7,14 @@ import {
   TASK_PHASE_LABELS,
   TaskPhase,
   TaskPlan,
+  TaskProgress,
   TaskStageInfo,
   PhaseInfo,
+  WorkerStatus,
   WorkflowSummary,
 } from './types';
 import type { Store } from './store';
+import { computeTaskProgress } from './taskProgress';
 
 /** 这些暂停原因意味着"出错了/需要你决定"，收件箱与任务页都会给出失败卡片。 */
 export const FAILURE_PAUSE_KINDS: PauseKind[] = [
@@ -216,6 +219,8 @@ export interface TaskBatchContext {
   boards: Map<string, Board>;
   plans: Map<string, TaskPlan>;
   steps: Map<string, Array<Pick<PlanStep, 'taskId' | 'seq' | 'title' | 'status'>>>;
+  /** 每个任务的子代理状态（按创建顺序）；总控模式下 progress 的工作单元来源。 */
+  workers: Map<string, WorkerStatus[]>;
   pendingApprovals: Map<string, number>;
   pendingQuestions: Map<string, number>;
 }
@@ -240,10 +245,17 @@ export function loadTaskBatchContext(store: Store): TaskBatchContext {
       if (list) list.push(step);
       else steps.set(step.taskId, [step]);
     }
+    const workers = new Map<string, WorkerStatus[]>();
+    for (const worker of store.listWorkerStatuses()) {
+      const list = workers.get(worker.taskId);
+      if (list) list.push(worker.status);
+      else workers.set(worker.taskId, [worker.status]);
+    }
     return {
       boards: new Map(store.listBoardRows().map((b) => [b.id, b])),
       plans: new Map(store.listTaskPlans().map((p) => [p.taskId, p])),
       steps,
+      workers,
       pendingApprovals: store.countPendingApprovalsByTask(),
       pendingQuestions: countPendingQuestionsByTask(store),
     };
@@ -273,36 +285,92 @@ export function buildPhaseInfoFromBatch(
   return computePhase({ row, stage, plan, steps, pendingApprovals, pendingQuestions });
 }
 
-export function summarizeWorkflowFromBatch(batch: TaskBatchContext, row: Pick<SessionRow, 'id' | 'kind'>, phase: PhaseInfo): WorkflowSummary | null {
+/** 旧计划步骤的「已完成」口径：completed 与 skipped 都算完成。 */
+function countCompletedSteps(steps: ReadonlyArray<{ status: PlanStep['status'] }>): number {
+  return steps.filter((s) => s.status === 'completed' || s.status === 'skipped').length;
+}
+
+/**
+ * 从批次上下文推导任务进度（列表/看板复用；不需要构造 WorkflowSummary）。
+ * runsActive 是进程内运行态，批次缓存里没有，由调用方传入。
+ */
+export function computeProgressFromBatch(
+  batch: TaskBatchContext,
+  row: Pick<SessionRow, 'id' | 'kind'>,
+  phase: PhaseInfo,
+  runsActive?: boolean
+): TaskProgress {
+  const plan = batch.plans.get(row.id) ?? null;
+  const steps = batch.steps.get(row.id) ?? [];
+  return computeTaskProgress({
+    phase: phase.phase,
+    stepsTotal: steps.length,
+    stepsCompleted: countCompletedSteps(steps),
+    workers: (batch.workers.get(row.id) ?? []).map((status) => ({ status })),
+    planStatus: plan?.status ?? 'idle',
+    pauseKind: plan?.pauseKind ?? null,
+    waitingOnYou: phase.waitingOnYou,
+    runsActive,
+  });
+}
+
+export function summarizeWorkflowFromBatch(
+  batch: TaskBatchContext,
+  row: Pick<SessionRow, 'id' | 'kind'>,
+  phase: PhaseInfo,
+  active?: boolean
+): WorkflowSummary | null {
   if (row.kind !== 'task') return null;
   const plan = batch.plans.get(row.id) ?? null;
-  return summarizeWorkflow({ plan, steps: batch.steps.get(row.id) ?? [], phase });
+  return summarizeWorkflow({
+    plan,
+    steps: batch.steps.get(row.id) ?? [],
+    phase,
+    workers: (batch.workers.get(row.id) ?? []).map((status) => ({ status })),
+    active,
+  });
 }
 
 export function summarizeWorkflow(input: {
   plan: TaskPlan | null;
   steps: Array<Pick<PlanStep, 'seq' | 'title' | 'status'>>;
   phase: PhaseInfo;
+  /** 子代理状态（总控模式的工作单元）；缺省视为无子代理。 */
+  workers?: ReadonlyArray<{ status: WorkerStatus }>;
+  /** 该任务当前是否有运行中的 run；无工作单元时用于判断是否显示进行中动画。 */
+  active?: boolean;
 }): WorkflowSummary | null {
-  const { plan, steps, phase } = input;
+  const { plan, steps, phase, workers = [], active } = input;
   if (!plan) return null;
-  const active = steps.find((s) => s.status === 'running') ?? null;
+  const activeStep = steps.find((s) => s.status === 'running') ?? null;
+  const stepsCompleted = countCompletedSteps(steps);
+  const progress = computeTaskProgress({
+    phase: phase.phase,
+    stepsTotal: steps.length,
+    stepsCompleted,
+    workers,
+    planStatus: plan.status,
+    pauseKind: plan.pauseKind,
+    waitingOnYou: phase.waitingOnYou,
+    runsActive: active,
+  });
   return {
     status: plan.status,
     pauseReason: plan.pauseReason,
     pauseKind: plan.pauseKind,
     error: plan.error,
     stepsTotal: steps.length,
-    stepsCompleted: steps.filter((s) => s.status === 'completed' || s.status === 'skipped').length,
+    stepsCompleted,
     stepsFailed: steps.filter((s) => s.status === 'failed' || s.status === 'blocked').length,
-    activeStepTitle: active?.title ?? null,
+    activeStepTitle: activeStep?.title ?? null,
     runCount: plan.runCount,
     phase: phase.phase,
     phaseLabel: phase.phaseLabel,
     waitingOnYou: phase.waitingOnYou,
-    activeStepSeq: active?.seq ?? null,
+    activeStepSeq: activeStep?.seq ?? null,
     version: plan.version ?? 1,
     approvedAt: plan.approvedAt ?? null,
     acceptedAt: plan.acceptedAt ?? null,
+    progress,
   };
 }

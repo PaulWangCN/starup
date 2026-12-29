@@ -45,6 +45,8 @@ import {
   ReviewCommentStatus,
   PlanRevision,
   CompactionRecord,
+  MemoryArchiveEntry,
+  MemoryCandidate,
   MemoryCategory,
   MemoryRecord,
   MemoryScope,
@@ -128,6 +130,34 @@ export interface StoredSessionContext {
 
 export interface StoredCompaction extends CompactionRecord {
   summary: string;
+}
+
+/** ACP 消息片段引用：给每条实际发给模型的消息片段分配稳定、递增的 mNNNNN 标签。 */
+export interface StoredAcpRef {
+  sessionId: string;
+  messageId: string;
+  partIndex: number;
+  partCount: number;
+  refNo: number;
+  tokens: number;
+  createdAt: number;
+}
+
+/** ACP 压缩块：模型主动压缩一段消息引用后的摘要，原文仍保留在 messages 表中可恢复。 */
+export interface StoredAcpBlock {
+  sessionId: string;
+  seq: number;
+  topic: string;
+  summary: string;
+  tier: number;
+  active: boolean;
+  startRef: number;
+  endRef: number;
+  tokensBefore: number;
+  tokensAfter: number;
+  createdAt: number;
+  updatedAt: number;
+  restoredAt: number | null;
 }
 
 export interface StoredUsage extends UsageRecord {
@@ -732,6 +762,34 @@ export class WebStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_compactions_session ON compactions(session_id, created_at);
+      CREATE TABLE IF NOT EXISTS acp_message_refs (
+        session_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        part_index INTEGER NOT NULL DEFAULT 0,
+        part_count INTEGER NOT NULL DEFAULT 1,
+        ref_no INTEGER NOT NULL,
+        tokens INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, message_id, part_index),
+        UNIQUE (session_id, ref_no)
+      );
+      CREATE TABLE IF NOT EXISTS acp_blocks (
+        session_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        topic TEXT NOT NULL DEFAULT '',
+        summary TEXT NOT NULL,
+        tier INTEGER NOT NULL DEFAULT 1,
+        active INTEGER NOT NULL DEFAULT 1,
+        start_ref INTEGER NOT NULL,
+        end_ref INTEGER NOT NULL,
+        tokens_before INTEGER NOT NULL DEFAULT 0,
+        tokens_after INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        restored_at INTEGER,
+        PRIMARY KEY (session_id, seq)
+      );
+      CREATE INDEX IF NOT EXISTS idx_acp_blocks_session ON acp_blocks(session_id, seq);
       CREATE TABLE IF NOT EXISTS model_usage (
         id TEXT PRIMARY KEY,
         session_id TEXT,
@@ -1169,7 +1227,40 @@ export class WebStore {
       );
       CREATE INDEX IF NOT EXISTS idx_eval_alerts_ws_status_updated ON eval_alerts(workspace_id, status, updated_at);
       CREATE INDEX IF NOT EXISTS idx_eval_alerts_schedule_status_kind ON eval_alerts(schedule_id, status, kind);
+      -- 长期记忆（对齐 icex-dsh-memory 语义）：候选队列、归档与每会话一次的注入摘要快照。
+      CREATE TABLE IF NOT EXISTS memory_candidates (
+        id TEXT PRIMARY KEY,
+        text TEXT NOT NULL,
+        src TEXT NOT NULL DEFAULT '',
+        scope TEXT NOT NULL DEFAULT 'global',
+        workspace_id TEXT,
+        created_at INTEGER NOT NULL,
+        decision TEXT,
+        decision_reason TEXT NOT NULL DEFAULT '',
+        decision_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_candidates_ws ON memory_candidates(workspace_id, created_at);
+      CREATE TABLE IF NOT EXISTS memory_archive (
+        id TEXT PRIMARY KEY,
+        content TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'fact',
+        scope TEXT NOT NULL DEFAULT 'user',
+        workspace_id TEXT,
+        source TEXT NOT NULL DEFAULT 'manual',
+        source_ref TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        archived_at INTEGER NOT NULL,
+        reason TEXT NOT NULL DEFAULT ''
+      );
+      CREATE INDEX IF NOT EXISTS idx_memory_archive_ws ON memory_archive(workspace_id, archived_at);
+      CREATE TABLE IF NOT EXISTS memory_digests (
+        session_id TEXT PRIMARY KEY,
+        block TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `);
+    this.ensureColumn('memories', 'source_ref', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('agents', 'builtin', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('agents', 'role_key', 'TEXT');
     // 2.8：Agent 来源（内置总控 / 用户创建 / 主控按需生成的动态专家）。
@@ -2329,6 +2420,8 @@ export class WebStore {
         this.stmt('DELETE FROM task_status_history WHERE session_id = ?').run(c.id);
         this.stmt('DELETE FROM session_contexts WHERE session_id = ?').run(c.id);
         this.stmt('DELETE FROM compactions WHERE session_id = ?').run(c.id);
+        this.stmt('DELETE FROM acp_message_refs WHERE session_id = ?').run(c.id);
+        this.stmt('DELETE FROM acp_blocks WHERE session_id = ?').run(c.id);
         this.stmt('DELETE FROM model_usage WHERE session_id = ?').run(c.id);
         this.stmt('DELETE FROM sessions WHERE id = ?').run(c.id);
       }
@@ -2352,8 +2445,11 @@ export class WebStore {
       this.stmt('DELETE FROM task_status_history WHERE session_id = ?').run(id);
       this.stmt('DELETE FROM session_contexts WHERE session_id = ?').run(id);
       this.stmt('DELETE FROM compactions WHERE session_id = ?').run(id);
+      this.stmt('DELETE FROM acp_message_refs WHERE session_id = ?').run(id);
+      this.stmt('DELETE FROM acp_blocks WHERE session_id = ?').run(id);
       this.stmt('DELETE FROM model_usage WHERE session_id = ?').run(id);
       this.stmt("DELETE FROM memories WHERE scope = 'session' AND session_id = ?").run(id);
+      this.stmt('DELETE FROM memory_digests WHERE session_id = ?').run(id);
       this.stmt('DELETE FROM sessions WHERE id = ?').run(id);
       // 会话/任务删除时，连同主控为其按需生成的动态 Agent 一并清理（不残留孤儿）。
       for (const sid of removedSessionIds) {
@@ -2510,6 +2606,7 @@ export class WebStore {
     const atts = this.stmt('SELECT file_name FROM message_attachments WHERE message_id = ?').all(messageId) as Array<{ file_name: string }>;
     this.stmt('DELETE FROM message_attachments WHERE message_id = ?').run(messageId);
     this.stmt('DELETE FROM messages WHERE session_id = ? AND id = ?').run(sessionId, messageId);
+    this.stmt('DELETE FROM acp_message_refs WHERE session_id = ? AND message_id = ?').run(sessionId, messageId);
     this.noteMessageChange(sessionId);
     if (atts.length) {
       const root = path.resolve(this.dataDir, 'chat-attachments');
@@ -2887,6 +2984,12 @@ export class WebStore {
   listWorkers(taskId: string): WorkflowWorker[] {
     const rows = this.stmt('SELECT * FROM workflow_workers WHERE task_id = ? ORDER BY created_at ASC, id ASC').all(taskId) as any[];
     return rows.map((r) => this.workerRow(r));
+  }
+
+  /** 全部任务的 worker 轻量状态（看板批量推导进度用，一次查询，不读报告等大字段）。 */
+  listWorkerStatuses(): Array<{ taskId: string; status: WorkerStatus }> {
+    const rows = this.stmt('SELECT task_id, status FROM workflow_workers').all() as any[];
+    return rows.map((r) => ({ taskId: r.task_id as string, status: r.status as WorkerStatus }));
   }
 
   getWorker(id: string): WorkflowWorker | null {
@@ -3625,6 +3728,207 @@ export class WebStore {
     }));
   }
 
+  // ------------------------------------------------------------------ 2.2 ACP 模型主动压缩（billion-context 兼容语义）
+
+  /**
+   * 为会话内每个实际发给模型的消息片段分配稳定的 mNNNNN 引用标签。
+   * parts 按消息顺序传入；已分配过的片段复用原 ref_no，新片段在会话内递增编号。
+   * 返回与入参等长的 ref_no 数组。
+   */
+  ensureAcpMessageRefs(
+    sessionId: string,
+    parts: Array<{ messageId: string; partIndex: number; partCount: number; tokens: number }>,
+    now = Date.now()
+  ): number[] {
+    if (!parts.length) return [];
+    const existingRows = this.listAcpRefs(sessionId);
+    const byKey = new Map<string, StoredAcpRef>();
+    for (const r of existingRows) byKey.set(`${r.messageId}:${r.partIndex}`, r);
+    let maxRef = 0;
+    for (const r of existingRows) if (r.refNo > maxRef) maxRef = r.refNo;
+    const out: number[] = [];
+    const inserted = new Set<string>();
+    const tx = this.db.transaction(() => {
+      for (const p of parts) {
+        const key = `${p.messageId}:${p.partIndex}`;
+        const existing = byKey.get(key);
+        if (existing) {
+          out.push(existing.refNo);
+          // 片段总数/估算 token 可能随消息补全而变化，但 ref_no 必须保持稳定。
+          if (existing.partCount !== p.partCount || existing.tokens !== p.tokens) {
+            this.stmt('UPDATE acp_message_refs SET part_count = ?, tokens = ? WHERE session_id = ? AND message_id = ? AND part_index = ?')
+              .run(p.partCount, p.tokens, sessionId, p.messageId, p.partIndex);
+          }
+          continue;
+        }
+        if (inserted.has(key)) {
+          // 同一片段在一次调用中重复出现时复用刚分配的编号。
+          out.push(maxRef);
+          continue;
+        }
+        maxRef += 1;
+        inserted.add(key);
+        this.stmt(
+            'INSERT INTO acp_message_refs (session_id, message_id, part_index, part_count, ref_no, tokens, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+          )
+          .run(sessionId, p.messageId, p.partIndex, p.partCount, maxRef, p.tokens, now);
+        out.push(maxRef);
+      }
+    });
+    tx();
+    return out;
+  }
+
+  listAcpRefs(sessionId: string): StoredAcpRef[] {
+    const rows = this.stmt('SELECT * FROM acp_message_refs WHERE session_id = ? ORDER BY ref_no ASC').all(sessionId) as any[];
+    return rows.map((row) => ({
+      sessionId: row.session_id,
+      messageId: row.message_id,
+      partIndex: Number(row.part_index) || 0,
+      partCount: Number(row.part_count) || 1,
+      refNo: Number(row.ref_no) || 0,
+      tokens: Number(row.tokens) || 0,
+      createdAt: Number(row.created_at) || 0,
+    }));
+  }
+
+  deleteAcpRefForMessage(sessionId: string, messageId: string): void {
+    this.stmt('DELETE FROM acp_message_refs WHERE session_id = ? AND message_id = ?').run(sessionId, messageId);
+  }
+
+  private acpBlockRow(row: any): StoredAcpBlock {
+    return {
+      sessionId: row.session_id,
+      seq: Number(row.seq) || 0,
+      topic: row.topic ?? '',
+      summary: row.summary ?? '',
+      tier: Number(row.tier) || 1,
+      active: Number(row.active) !== 0,
+      startRef: Number(row.start_ref) || 0,
+      endRef: Number(row.end_ref) || 0,
+      tokensBefore: Number(row.tokens_before) || 0,
+      tokensAfter: Number(row.tokens_after) || 0,
+      createdAt: Number(row.created_at) || 0,
+      updatedAt: Number(row.updated_at) || 0,
+      restoredAt: row.restored_at == null ? null : Number(row.restored_at) || 0,
+    };
+  }
+
+  listAcpBlocks(sessionId: string): StoredAcpBlock[] {
+    const rows = this.stmt('SELECT * FROM acp_blocks WHERE session_id = ? ORDER BY seq ASC').all(sessionId) as any[];
+    return rows.map((row) => this.acpBlockRow(row));
+  }
+
+  getAcpBlock(sessionId: string, seq: number): StoredAcpBlock | null {
+    const row = this.stmt('SELECT * FROM acp_blocks WHERE session_id = ? AND seq = ?').get(sessionId, seq) as any;
+    return row ? this.acpBlockRow(row) : null;
+  }
+
+  insertAcpBlocks(
+    sessionId: string,
+    inputs: Array<{
+      topic: string;
+      summary: string;
+      tier?: number;
+      active?: boolean;
+      startRef: number;
+      endRef: number;
+      tokensBefore: number;
+      tokensAfter: number;
+    }>,
+    now = Date.now()
+  ): StoredAcpBlock[] {
+    const created: StoredAcpBlock[] = [];
+    const tx = this.db.transaction(() => {
+      const row = this.stmt('SELECT COALESCE(MAX(seq), 0) AS m FROM acp_blocks WHERE session_id = ?').get(sessionId) as { m: number };
+      let nextSeq = Number(row?.m) || 0;
+      for (const input of inputs) {
+        nextSeq += 1;
+        const block: StoredAcpBlock = {
+          sessionId,
+          seq: nextSeq,
+          topic: input.topic,
+          summary: input.summary,
+          tier: input.tier ?? 1,
+          active: input.active ?? true,
+          startRef: input.startRef,
+          endRef: input.endRef,
+          tokensBefore: input.tokensBefore,
+          tokensAfter: input.tokensAfter,
+          createdAt: now,
+          updatedAt: now,
+          restoredAt: null,
+        };
+        this.stmt(
+            `INSERT INTO acp_blocks (session_id, seq, topic, summary, tier, active, start_ref, end_ref, tokens_before, tokens_after, created_at, updated_at, restored_at)
+             VALUES (@sessionId, @seq, @topic, @summary, @tier, @active, @startRef, @endRef, @tokensBefore, @tokensAfter, @createdAt, @updatedAt, @restoredAt)`
+          )
+          .run({
+            sessionId,
+            seq: block.seq,
+            topic: block.topic,
+            summary: block.summary,
+            tier: block.tier,
+            active: block.active ? 1 : 0,
+            startRef: block.startRef,
+            endRef: block.endRef,
+            tokensBefore: block.tokensBefore,
+            tokensAfter: block.tokensAfter,
+            createdAt: block.createdAt,
+            updatedAt: block.updatedAt,
+            restoredAt: null,
+          });
+        created.push(block);
+      }
+    });
+    tx();
+    return created;
+  }
+
+  updateAcpBlock(
+    sessionId: string,
+    seq: number,
+    patch: Partial<Pick<StoredAcpBlock, 'topic' | 'summary' | 'tier' | 'active' | 'tokensAfter' | 'restoredAt'>>,
+    now = Date.now()
+  ): StoredAcpBlock | null {
+    const cur = this.getAcpBlock(sessionId, seq);
+    if (!cur) return null;
+    const next: StoredAcpBlock = {
+      ...cur,
+      topic: patch.topic ?? cur.topic,
+      summary: patch.summary ?? cur.summary,
+      tier: patch.tier ?? cur.tier,
+      active: patch.active !== undefined ? patch.active : cur.active,
+      tokensAfter: patch.tokensAfter ?? cur.tokensAfter,
+      restoredAt: patch.restoredAt !== undefined ? patch.restoredAt : cur.restoredAt,
+      updatedAt: now,
+    };
+    this.stmt(
+        `UPDATE acp_blocks SET topic = @topic, summary = @summary, tier = @tier, active = @active,
+           tokens_after = @tokensAfter, restored_at = @restoredAt, updated_at = @updatedAt
+         WHERE session_id = @sessionId AND seq = @seq`
+      )
+      .run({
+        sessionId,
+        seq,
+        topic: next.topic,
+        summary: next.summary,
+        tier: next.tier,
+        active: next.active ? 1 : 0,
+        tokensAfter: next.tokensAfter,
+        restoredAt: next.restoredAt,
+        updatedAt: next.updatedAt,
+      });
+    return next;
+  }
+
+  /** 恢复全部活跃块（摘要重置入口）；返回被恢复的块数。 */
+  deactivateAllAcpBlocks(sessionId: string, now = Date.now()): number {
+    const info = this.stmt('UPDATE acp_blocks SET active = 0, restored_at = ?, updated_at = ? WHERE session_id = ? AND active = 1')
+      .run(now, now, sessionId);
+    return Number(info.changes) || 0;
+  }
+
   // ------------------------------------------------------------------ 2.2 用量账本
   insertUsage(rec: UsageInsert): void {
     this.stmt(
@@ -3714,6 +4018,7 @@ export class WebStore {
       pinned: !!row.pinned,
       enabled: !!row.enabled,
       source: row.source || 'manual',
+      sourceRef: row.source_ref || '',
       confidence: Number(row.confidence ?? 1),
       sessionId: row.session_id ?? null,
       workspaceId: row.workspace_id ?? null,
@@ -3772,14 +4077,15 @@ export class WebStore {
 
   insertMemory(rec: MemoryRecord): void {
     this.stmt(
-        `INSERT INTO memories (id, title, content, scope, category, tags, pinned, enabled, source, confidence, session_id, workspace_id, agent_id, created_at, updated_at, last_used_at, use_count)
-         VALUES (@id, @title, @content, @scope, @category, @tags, @pinned, @enabled, @source, @confidence, @sessionId, @workspaceId, @agentId, @createdAt, @updatedAt, @lastUsedAt, @useCount)`
+        `INSERT INTO memories (id, title, content, scope, category, tags, pinned, enabled, source, source_ref, confidence, session_id, workspace_id, agent_id, created_at, updated_at, last_used_at, use_count)
+         VALUES (@id, @title, @content, @scope, @category, @tags, @pinned, @enabled, @source, @sourceRef, @confidence, @sessionId, @workspaceId, @agentId, @createdAt, @updatedAt, @lastUsedAt, @useCount)`
       )
       .run({
         ...rec,
         tags: JSON.stringify(rec.tags ?? []),
         pinned: rec.pinned ? 1 : 0,
         enabled: rec.enabled ? 1 : 0,
+        sourceRef: rec.sourceRef ?? '',
         sessionId: rec.sessionId ?? null,
         workspaceId: rec.workspaceId ?? null,
         agentId: rec.agentId ?? null,
@@ -3789,7 +4095,7 @@ export class WebStore {
 
   updateMemory(
     id: string,
-    patch: Partial<Pick<MemoryRecord, 'title' | 'content' | 'scope' | 'category' | 'tags' | 'pinned' | 'enabled' | 'confidence' | 'sessionId' | 'workspaceId' | 'agentId' | 'lastUsedAt' | 'useCount'>> & { updatedAt?: number }
+    patch: Partial<Pick<MemoryRecord, 'title' | 'content' | 'scope' | 'category' | 'tags' | 'pinned' | 'enabled' | 'source' | 'sourceRef' | 'confidence' | 'sessionId' | 'workspaceId' | 'agentId' | 'lastUsedAt' | 'useCount'>> & { updatedAt?: number }
   ): MemoryRecord | null {
     const cur = this.getMemory(id);
     if (!cur) return null;
@@ -3801,7 +4107,7 @@ export class WebStore {
     };
     this.stmt(
         `UPDATE memories SET title=@title, content=@content, scope=@scope, category=@category, tags=@tags, pinned=@pinned, enabled=@enabled,
-           confidence=@confidence, session_id=@sessionId, workspace_id=@workspaceId, agent_id=@agentId, updated_at=@updatedAt, last_used_at=@lastUsedAt, use_count=@useCount WHERE id=@id`
+           source=@source, source_ref=@sourceRef, confidence=@confidence, session_id=@sessionId, workspace_id=@workspaceId, agent_id=@agentId, updated_at=@updatedAt, last_used_at=@lastUsedAt, use_count=@useCount WHERE id=@id`
       )
       .run({
         id,
@@ -3812,6 +4118,8 @@ export class WebStore {
         tags: JSON.stringify(next.tags ?? []),
         pinned: next.pinned ? 1 : 0,
         enabled: next.enabled ? 1 : 0,
+        source: next.source,
+        sourceRef: next.sourceRef ?? '',
         confidence: next.confidence,
         sessionId: next.sessionId ?? null,
         workspaceId: next.workspaceId ?? null,
@@ -3834,6 +4142,170 @@ export class WebStore {
       for (const id of ids) stmt.run(now, id);
     });
     tx();
+  }
+
+  // ------------------------------------------------------------------ 2.2a 记忆候选 / 归档 / 会话摘要
+  private memoryCandidateRow(row: any): MemoryCandidate {
+    return {
+      id: row.id,
+      text: row.text,
+      src: row.src || '',
+      scope: row.scope === 'project' ? 'project' : 'global',
+      workspaceId: row.workspace_id ?? null,
+      createdAt: Number(row.created_at) || 0,
+      decision: row.decision === 'promote' || row.decision === 'dismiss' ? row.decision : null,
+      decisionReason: row.decision_reason || '',
+      decisionAt: row.decision_at == null ? null : Number(row.decision_at),
+    };
+  }
+
+  listMemoryCandidates(
+    filter: { workspaceId?: string | null; includeDecided?: boolean; limit?: number } = {}
+  ): MemoryCandidate[] {
+    const where: string[] = [];
+    const params: any[] = [];
+    if (filter.workspaceId === null) {
+      where.push('workspace_id IS NULL');
+    } else if (typeof filter.workspaceId === 'string') {
+      where.push('(workspace_id = ? OR workspace_id IS NULL)');
+      params.push(filter.workspaceId);
+    }
+    if (!filter.includeDecided) where.push('decision IS NULL');
+    const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
+    const rows = this.stmt(
+      `SELECT * FROM memory_candidates ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, rowid DESC LIMIT ?`
+    ).all(...params, limit) as any[];
+    return rows.map((r) => this.memoryCandidateRow(r));
+  }
+
+  getMemoryCandidate(id: string): MemoryCandidate | null {
+    const row = this.stmt('SELECT * FROM memory_candidates WHERE id = ?').get(id) as any;
+    return row ? this.memoryCandidateRow(row) : null;
+  }
+
+  insertMemoryCandidate(c: MemoryCandidate): void {
+    this.stmt(
+      `INSERT INTO memory_candidates (id, text, src, scope, workspace_id, created_at, decision, decision_reason, decision_at)
+       VALUES (@id, @text, @src, @scope, @workspaceId, @createdAt, @decision, @decisionReason, @decisionAt)`
+    ).run({
+      id: c.id,
+      text: c.text,
+      src: c.src ?? '',
+      scope: c.scope === 'project' ? 'project' : 'global',
+      workspaceId: c.workspaceId ?? null,
+      createdAt: c.createdAt,
+      decision: c.decision ?? null,
+      decisionReason: c.decisionReason ?? '',
+      decisionAt: c.decisionAt ?? null,
+    });
+  }
+
+  updateMemoryCandidate(
+    id: string,
+    patch: Partial<Pick<MemoryCandidate, 'decision' | 'decisionReason' | 'decisionAt'>>
+  ): MemoryCandidate | null {
+    const cur = this.getMemoryCandidate(id);
+    if (!cur) return null;
+    this.stmt(
+      'UPDATE memory_candidates SET decision = ?, decision_reason = ?, decision_at = ? WHERE id = ?'
+    ).run(
+      patch.decision !== undefined ? patch.decision : cur.decision,
+      patch.decisionReason !== undefined ? patch.decisionReason : cur.decisionReason,
+      patch.decisionAt !== undefined ? patch.decisionAt : cur.decisionAt,
+      id
+    );
+    return this.getMemoryCandidate(id);
+  }
+
+  deleteMemoryCandidate(id: string): void {
+    this.stmt('DELETE FROM memory_candidates WHERE id = ?').run(id);
+  }
+
+  deleteMemoryCandidatesOlderThan(cutoff: number): number {
+    const res = this.stmt('DELETE FROM memory_candidates WHERE decision IS NULL AND created_at < ?').run(cutoff) as any;
+    return Number(res?.changes) || 0;
+  }
+
+  private memoryArchiveRow(row: any): MemoryArchiveEntry {
+    return {
+      id: row.id,
+      content: row.content,
+      category: (row.category || 'fact') as MemoryCategory,
+      scope: (row.scope || 'user') as MemoryScope,
+      workspaceId: row.workspace_id ?? null,
+      source: (row.source || 'manual') as MemoryArchiveEntry['source'],
+      sourceRef: row.source_ref || '',
+      createdAt: Number(row.created_at) || 0,
+      updatedAt: Number(row.updated_at) || 0,
+      archivedAt: Number(row.archived_at) || 0,
+      reason: row.reason || '',
+    };
+  }
+
+  insertMemoryArchive(entry: MemoryArchiveEntry): void {
+    this.stmt(
+      `INSERT OR REPLACE INTO memory_archive (id, content, category, scope, workspace_id, source, source_ref, created_at, updated_at, archived_at, reason)
+       VALUES (@id, @content, @category, @scope, @workspaceId, @source, @sourceRef, @createdAt, @updatedAt, @archivedAt, @reason)`
+    ).run({
+      id: entry.id,
+      content: entry.content,
+      category: entry.category,
+      scope: entry.scope,
+      workspaceId: entry.workspaceId ?? null,
+      source: entry.source,
+      sourceRef: entry.sourceRef ?? '',
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+      archivedAt: entry.archivedAt,
+      reason: entry.reason ?? '',
+    });
+  }
+
+  listMemoryArchive(filter: { workspaceId?: string | null; limit?: number } = {}): MemoryArchiveEntry[] {
+    const where: string[] = [];
+    const params: any[] = [];
+    if (typeof filter.workspaceId === 'string') {
+      where.push("(scope IN ('user') OR (workspace_id IS NULL AND scope = 'reference') OR workspace_id = ?)");
+      params.push(filter.workspaceId);
+    } else if (filter.workspaceId === null) {
+      where.push("(scope = 'user' OR (scope = 'reference' AND workspace_id IS NULL))");
+    }
+    const limit = Math.min(Math.max(filter.limit ?? 50, 1), 500);
+    const rows = this.stmt(
+      `SELECT * FROM memory_archive ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY archived_at DESC, rowid DESC LIMIT ?`
+    ).all(...params, limit) as any[];
+    return rows.map((r) => this.memoryArchiveRow(r));
+  }
+
+  getMemoryArchive(id: string): MemoryArchiveEntry | null {
+    const row = this.stmt('SELECT * FROM memory_archive WHERE id = ?').get(id) as any;
+    return row ? this.memoryArchiveRow(row) : null;
+  }
+
+  deleteMemoryArchive(id: string): void {
+    this.stmt('DELETE FROM memory_archive WHERE id = ?').run(id);
+  }
+
+  countMemoryArchive(): number {
+    const row = this.stmt('SELECT COUNT(*) AS n FROM memory_archive').get() as any;
+    return Number(row?.n) || 0;
+  }
+
+  getMemoryDigest(sessionId: string): { block: string; createdAt: number } | null {
+    const row = this.stmt('SELECT block, created_at FROM memory_digests WHERE session_id = ?').get(sessionId) as any;
+    if (!row) return null;
+    return { block: row.block || '', createdAt: Number(row.created_at) || 0 };
+  }
+
+  saveMemoryDigest(sessionId: string, block: string, createdAt = Date.now()): void {
+    this.stmt(
+      `INSERT INTO memory_digests (session_id, block, created_at) VALUES (?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET block = excluded.block, created_at = excluded.created_at`
+    ).run(sessionId, block, createdAt);
+  }
+
+  deleteMemoryDigest(sessionId: string): void {
+    this.stmt('DELETE FROM memory_digests WHERE session_id = ?').run(sessionId);
   }
 
   // ------------------------------------------------------------------ 2.4 可分享验收单

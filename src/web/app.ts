@@ -1129,6 +1129,22 @@ export function createWebApp(
     })
   );
 
+  // ACP 主动上下文压缩（对齐 billion-context）：手动展开单个压缩块（下一轮或下次读取时恢复原文）。
+  app.post(
+    '/api/sessions/:id/context/acp/decompress',
+    h((req: any, res: any) => {
+      const row = store.getSessionRow(req.params.id);
+      if (!row) throw new NotFoundError('会话不存在');
+      if (runner.isSessionRunning(req.params.id)) throw new ConflictError('当前会话正在执行，暂不能恢复压缩块');
+      const blockId = typeof req.body?.blockId === 'string' ? req.body.blockId.trim() : req.body?.blockId;
+      if (!blockId) throw new BadRequestError('缺少 blockId（例如 "b3"）');
+      const out = contextSvc.acpService.decompress(req.params.id, blockId, {});
+      if (!out.ok) throw new BadRequestError(out.error || '恢复压缩块失败');
+      broadcast('sessions', req.params.id);
+      res.json({ ok: true, result: out.text, context: contextSvc.status(req.params.id) });
+    })
+  );
+
   app.get(
     '/api/memory',
     h((req: any, res: any) => {
@@ -1179,6 +1195,74 @@ export function createWebApp(
     '/api/memory/:id',
     h((req: any, res: any) => {
       memorySvc.remove(req.params.id);
+      broadcast('memory');
+      res.json({ ok: true });
+    })
+  );
+
+  // 候选记忆（自动捕获）：查看、模型/用户裁决（用户裁决立即生效，是最终决定）。
+  app.get(
+    '/api/memory/candidates',
+    h((req: any, res: any) => {
+      const workspaceId = typeof req.query?.workspaceId === 'string' && req.query.workspaceId ? req.query.workspaceId : null;
+      const includeDecided = req.query?.includeDecided === '1' || req.query?.includeDecided === 'true';
+      const limit = Number(req.query?.limit) || 50;
+      const candidates = memorySvc.listCandidates({
+        workspaceId,
+        includeDecided,
+        limit: Math.max(1, Math.min(200, Math.floor(limit))),
+      });
+      res.json({ candidates, stats: memorySvc.stats() });
+    })
+  );
+
+  app.post(
+    '/api/memory/candidates/:id/decide',
+    h((req: any, res: any) => {
+      const b = req.body || {};
+      const decision = b.decision === 'promote' || b.decision === 'dismiss' ? b.decision : '';
+      if (!decision) throw new BadRequestError('decision 只能是 promote 或 dismiss');
+      const result = memorySvc.decideCandidate(req.params.id, decision, typeof b.reason === 'string' ? b.reason : '', {
+        applyNow: true,
+      });
+      broadcast('memory');
+      res.json(result);
+    })
+  );
+
+  // 立即整理：合并近似重复（旧条进归档）+ 超限最旧条目归档。
+  app.post(
+    '/api/memory/consolidate',
+    h((_req: any, res: any) => {
+      const result = memorySvc.consolidate();
+      broadcast('memory');
+      res.json({ result, stats: memorySvc.stats() });
+    })
+  );
+
+  // 归档（整理移出的旧事实，可恢复或永久删除）。
+  app.get(
+    '/api/memory/archive',
+    h((req: any, res: any) => {
+      const workspaceId = typeof req.query?.workspaceId === 'string' && req.query.workspaceId ? req.query.workspaceId : undefined;
+      const limit = Number(req.query?.limit) || 100;
+      res.json({ archive: memorySvc.listArchive(workspaceId ?? null, Math.max(1, Math.min(500, Math.floor(limit)))) });
+    })
+  );
+
+  app.post(
+    '/api/memory/archive/:id/restore',
+    h((req: any, res: any) => {
+      const memory = memorySvc.restoreArchive(req.params.id);
+      broadcast('memory');
+      res.json({ memory });
+    })
+  );
+
+  app.delete(
+    '/api/memory/archive/:id',
+    h((req: any, res: any) => {
+      memorySvc.deleteArchive(req.params.id);
       broadcast('memory');
       res.json({ ok: true });
     })

@@ -9,6 +9,20 @@ import {
   renderCodeImpact,
 } from './codeIntelligence';
 import type { WebSearchRuntime } from './webSearch';
+import {
+  DEFAULT_EOL,
+  UTF8_BOM,
+  applyEol,
+  describeEol,
+  detectEol,
+  eolLabel,
+  hasTrailingNewline,
+  hasUtf8Bom,
+  normalizeToLf,
+  resolveDefaultEol,
+  stripBom,
+  type EolStyle,
+} from './textFormat';
 
 export interface ToolRunContext {
   cwd: string;
@@ -17,6 +31,8 @@ export interface ToolRunContext {
   workflow?: WorkflowToolRuntime;
   /** 长期记忆工具回调（跨会话记忆的检索与保存）。 */
   memory?: MemoryToolRuntime;
+  /** ACP 模型主动上下文压缩工具回调（compress / decompress / search_context / acp_status）。 */
+  acp?: AcpToolRuntime;
   /** 代码图谱工具回调；未注入时（旧测试或独立调用）工具返回明确错误。 */
   codeIndex?: CodeIndexToolRuntime;
   /** 受控命令执行的策略与审计回调（由 WebRunner 注入；未注入时按默认 local 策略执行）。 */
@@ -64,6 +80,16 @@ export interface ToolExecutionResult {
 export interface MemoryToolRuntime {
   search: (args: any) => ToolExecutionResult;
   save: (args: any) => ToolExecutionResult;
+  /** 插件同构的单工具多 action 入口（memory：add/replace/forget/search/list/consolidate/candidates/dismiss/decide）。 */
+  memory?: (args: any) => ToolExecutionResult;
+}
+
+/** ACP 模型主动压缩上下文运行时；由 WebRunner 注入并绑定当前会话。 */
+export interface AcpToolRuntime {
+  compress: (args: any) => ToolExecutionResult;
+  decompress: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  search: (args: any) => ToolExecutionResult;
+  status: (args: any) => ToolExecutionResult;
 }
 
 /** 代码图谱（大型项目索引）运行时：由 WebRunner 注入，数据存储与增量同步在 CodeIndexService 内。 */
@@ -197,7 +223,7 @@ function lexicalInside(root: string, target: string): boolean {
 }
 
 /** 解析会话工作目录内的路径，并拒绝通过符号链接逃逸出 cwd。 */
-function resolveInside(cwd: string, raw: string, mustExist = false): { abs: string; realRoot: string } {
+export function resolveInside(cwd: string, raw: string, mustExist = false): { abs: string; realRoot: string } {
   const root = path.resolve(cwd);
   let realRoot: string;
   try {
@@ -439,7 +465,12 @@ function doRead(args: any, ctx: ToolRunContext): ToolExecutionResult {
     return { success: false, error: `读取失败：${e?.message || e}` };
   }
   if (text.includes('\u0000')) return { success: false, error: '不支持读取二进制文件' };
-  const lines = text.split(/\r?\n/);
+  // 剥离 BOM（避免首行隐藏字符导致模型构造的 old_string 无法匹配），并把换行统一成 LF 后按行展示。
+  const bom = hasUtf8Bom(text);
+  const plain = bom ? stripBom(text) : text;
+  const eolDet = detectEol(plain);
+  const trailingNewline = hasTrailingNewline(plain);
+  const lines = normalizeToLf(plain).split('\n');
   const total = lines.length;
   const offset = clampInt(args.offset, 1, 1, Math.max(1, total));
   const limit = clampInt(args.limit, 400, 1, 800);
@@ -447,8 +478,9 @@ function doRead(args: any, ctx: ToolRunContext): ToolExecutionResult {
   const width = String(offset + slice.length - 1).length;
   const body = slice.map((line, i) => `${String(offset + i).padStart(width, ' ')}: ${line}`).join('\n');
   const end = offset + slice.length - 1;
-  const footer = `\n\n（文件 ${relDisplay(ctx.cwd, abs)} 共 ${total} 行，已显示第 ${offset}-${Math.max(offset, end)} 行${end < total ? '，可增大 offset 继续读取' : ''}）`;
-  return { success: true, result: body + footer };
+  const formatNote = `换行 ${describeEol(eolDet)}，${bom ? '有 BOM' : '无 BOM'}，${trailingNewline ? '末尾有换行' : '末尾无换行'}`;
+  const footer = `\n\n（文件 ${relDisplay(ctx.cwd, abs)} 共 ${total} 行，已显示第 ${offset}-${Math.max(offset, end)} 行${end < total ? '，可增大 offset 继续读取' : ''}；${formatNote}）`;
+  return { success: true, result: body + footer, metadata: { eol: eolDet.eol, mixedEol: eolDet.mixed, bom, trailingNewline } };
 }
 
 function doWrite(args: any, ctx: ToolRunContext): ToolExecutionResult {
@@ -460,8 +492,53 @@ function doWrite(args: any, ctx: ToolRunContext): ToolExecutionResult {
     // 创建目录后再解析一次，防止父目录中的符号链接越界
     resolveInside(ctx.cwd, path.relative(path.resolve(ctx.cwd), abs) || '.', false);
     if (fs.existsSync(abs) && fs.statSync(abs).isDirectory()) return { success: false, error: `目标是一个目录：${raw}` };
-    fs.writeFileSync(abs, content, 'utf8');
-    return { success: true, result: `已写入 ${relDisplay(ctx.cwd, abs)}（${Buffer.byteLength(content, 'utf8')} 字节，${content.split(/\r?\n/).length} 行）` };
+
+    // 覆盖已有文本文件时读取旧内容，用来沿用它的换行风格、BOM 与末尾换行惯例。
+    let existingBody: string | null = null;
+    let existingBom = false;
+    if (fs.existsSync(abs)) {
+      try {
+        const st = fs.statSync(abs);
+        if (st.isFile() && st.size <= 5 * 1024 * 1024) {
+          const buf = fs.readFileSync(abs);
+          if (!buf.includes(0)) {
+            const oldText = buf.toString('utf8');
+            existingBom = hasUtf8Bom(oldText);
+            existingBody = existingBom ? stripBom(oldText) : oldText;
+          }
+        }
+      } catch {
+        existingBody = null;
+      }
+    }
+
+    const contentBom = hasUtf8Bom(content);
+    const contentBody = contentBom ? stripBom(content) : content;
+    const existingDet = existingBody !== null ? detectEol(existingBody) : null;
+    // 已有文件沿用自身 EOL；否则按 .editorconfig → 同目录多数风格 → 原内容多数风格 → LF 决策。
+    const targetEol: EolStyle =
+      existingDet?.eol ?? resolveDefaultEol(path.dirname(abs), abs, detectEol(contentBody).eol ?? DEFAULT_EOL);
+
+    let body = contentBody;
+    // 已有文件原本以换行结尾而新内容没有结尾换行时补上，避免“末尾换行丢失”的无谓差异；
+    // 反向（原文件无末尾换行）不强制追加，保留写入内容原意。
+    if (
+      existingBody !== null &&
+      existingBody.length > 0 &&
+      hasTrailingNewline(existingBody) &&
+      body.length > 0 &&
+      !hasTrailingNewline(body)
+    ) {
+      body += '\n';
+    }
+    const withBom = contentBom || (existingBom && body.length > 0);
+    const out = (withBom ? UTF8_BOM : '') + applyEol(body, targetEol);
+    fs.writeFileSync(abs, out, 'utf8');
+    return {
+      success: true,
+      result: `已写入 ${relDisplay(ctx.cwd, abs)}（${Buffer.byteLength(out, 'utf8')} 字节，${normalizeToLf(body).split('\n').length} 行）`,
+      metadata: { eol: targetEol, bom: withBom, trailingNewline: hasTrailingNewline(body) },
+    };
   } catch (e: any) {
     return { success: false, error: `写入失败：${e?.message || e}` };
   }
@@ -469,29 +546,69 @@ function doWrite(args: any, ctx: ToolRunContext): ToolExecutionResult {
 
 function doEdit(args: any, ctx: ToolRunContext): ToolExecutionResult {
   const raw = requireArgString(args, ['file_path', 'path']);
-  const oldText = requireArgString(args, ['old_string', 'old_text']);
-  const newText = requireArgString(args, ['new_string', 'new_text'], true);
+  const oldTextRaw = requireArgString(args, ['old_string', 'old_text']);
+  const newTextRaw = requireArgString(args, ['new_string', 'new_text'], true);
   const replaceAll = args?.replace_all === true;
   const { abs } = resolveInside(ctx.cwd, raw, true);
-  let text: string;
+  let rawFile: string;
   try {
-    text = fs.readFileSync(abs, 'utf8');
+    rawFile = fs.readFileSync(abs, 'utf8');
   } catch (e: any) {
     return { success: false, error: `读取失败：${e?.message || e}` };
   }
-  const parts = text.split(oldText);
-  const count = parts.length - 1;
-  if (count === 0) return { success: false, error: '未找到 old_string 指定的原文，请先 read 核对（注意空白与换行需完全一致）' };
-  if (count > 1 && !replaceAll) {
-    return { success: false, error: `old_string 在文件中出现了 ${count} 次，请提供更长的上下文使其唯一，或设置 replace_all: true` };
+  // 剥离 BOM（匹配以无 BOM 文本为准，写回时恢复），并记录原文件格式。
+  const fileBom = hasUtf8Bom(rawFile);
+  const text = fileBom ? stripBom(rawFile) : rawFile;
+  const fileDet = detectEol(text);
+  const fileTrailing = hasTrailingNewline(text);
+  const fileEol: EolStyle = fileDet.eol ?? resolveDefaultEol(path.dirname(abs), abs, DEFAULT_EOL);
+  const oldText = hasUtf8Bom(oldTextRaw) ? stripBom(oldTextRaw) : oldTextRaw;
+  const newText = hasUtf8Bom(newTextRaw) ? stripBom(newTextRaw) : newTextRaw;
+  // 插入的新内容统一使用目标文件的 EOL，避免在 CRLF 文件里混入 LF 行。
+  const newForFile = applyEol(newText, fileEol);
+
+  const describeFile = `当前文件：换行 ${describeEol(fileDet)}，${fileBom ? '有 BOM' : '无 BOM'}，${fileTrailing ? '末尾有换行' : '末尾无换行'}`;
+  const duplicateError = (n: number): ToolExecutionResult => ({
+    success: false,
+    error: `old_string 在文件中出现了 ${n} 次，请提供更长的上下文使其唯一，或设置 replace_all: true`,
+  });
+  let count: number;
+  let next: string;
+  let matchedBy: 'exact' | 'normalized' = 'exact';
+
+  // 第一轮：按原始文本精确匹配（单行替换或模型给出的换行与原文件一致时，完全不触碰其余部分）。
+  const exactParts = text.split(oldText);
+  count = exactParts.length - 1;
+  if (count > 0) {
+    if (count > 1 && !replaceAll) return duplicateError(count);
+    next = exactParts.join(newForFile);
+  } else {
+    // 第二轮：把文件与 old_string 都归一为 LF 后匹配（兼容模型输出 LF 而文件是 CRLF，或反过来）。
+    const lfParts = normalizeToLf(text).split(normalizeToLf(oldText));
+    count = lfParts.length - 1;
+    if (count === 0) {
+      return {
+        success: false,
+        error: `未找到 old_string 指定的原文（已尝试按 LF/CRLF 归一匹配）。${describeFile}。请先 read 核对空白与换行；old_string 需为文件中连续的一段文本。`,
+      };
+    }
+    if (count > 1 && !replaceAll) return duplicateError(count);
+    next = applyEol(lfParts.join(normalizeToLf(newText)), fileEol);
+    matchedBy = 'normalized';
   }
-  const next = replaceAll ? parts.join(newText) : parts.join(newText);
+
+  const out = (fileBom ? UTF8_BOM : '') + next;
   try {
-    fs.writeFileSync(abs, next, 'utf8');
+    fs.writeFileSync(abs, out, 'utf8');
   } catch (e: any) {
     return { success: false, error: `写入失败：${e?.message || e}` };
   }
-  return { success: true, result: `已编辑 ${relDisplay(ctx.cwd, abs)}（替换 ${replaceAll ? count : 1} 处）` };
+  const note = matchedBy === 'normalized' ? `；已按 LF/CRLF 归一匹配，保持原文件换行 ${eolLabel(fileEol)}` : '';
+  return {
+    success: true,
+    result: `已编辑 ${relDisplay(ctx.cwd, abs)}（替换 ${replaceAll ? count : 1} 处${note}）`,
+    metadata: { eol: fileEol, matchedBy, bom: fileBom, trailingNewline: hasTrailingNewline(next) },
+  };
 }
 
 function doListDir(args: any, ctx: ToolRunContext): ToolExecutionResult {
@@ -731,7 +848,7 @@ export function builtinToolDefs(): FunctionToolDef[] {
       function: {
         name: 'read',
         description:
-          '读取会话工作目录内的文本文件，返回带行号的内容。适合精读已知文件；按文件名定位用 glob，按内容查找用 grep，理解代码结构用 code_context。',
+          '读取会话工作目录内的文本文件，返回带行号的内容（换行统一显示为 LF，页脚标注原文件换行格式、BOM 与末尾换行）。适合精读已知文件；按文件名定位用 glob，按内容查找用 grep，理解代码结构用 code_context。',
         parameters: {
           type: 'object',
           properties: {
@@ -747,7 +864,7 @@ export function builtinToolDefs(): FunctionToolDef[] {
       type: 'function',
       function: {
         name: 'write',
-        description: '在会话工作目录内创建或覆盖文本文件，自动创建父目录。覆盖已有文件前先用 read 查看原内容；局部修改用 edit。',
+        description: '在会话工作目录内创建或覆盖文本文件，自动创建父目录。写回时保留已有文件的换行风格（CRLF/LF）、BOM 与末尾换行；新文件按 .editorconfig、同目录多数风格或默认 LF 统一换行。覆盖已有文件前先用 read 查看原内容；局部修改用 edit。',
         parameters: {
           type: 'object',
           properties: {
@@ -762,7 +879,7 @@ export function builtinToolDefs(): FunctionToolDef[] {
       type: 'function',
       function: {
         name: 'edit',
-        description: '对文件做精确字符串替换。old_string 必须与文件内容完全一致且在文件中唯一出现，否则报错；替换前先用 read 确认原文；大范围重写用 write。',
+        description: '对文件做字符串替换。old_string 需在文件中唯一出现，否则报错（可设 replace_all）。匹配时自动兼容 CRLF/LF 换行风格（old_string 用 LF 书写即可），写回时保留原文件的换行风格、BOM 与末尾换行；替换前先用 read 确认原文；大范围重写用 write。',
         parameters: {
           type: 'object',
           properties: {
@@ -985,18 +1102,99 @@ export function builtinToolDefs(): FunctionToolDef[] {
     {
       type: 'function',
       function: {
-        name: 'memory_save',
-        description: '把值得跨会话长期保留的用户偏好、项目约定、已确认决策、踩坑经验或重要事实写入长期记忆。仅在确有长期价值时保存，不要记录一次性任务细节、临时文件内容或密钥/令牌。',
+        name: 'memory',
+        description:
+          'Read and write durable cross-session facts: user preferences, project conventions, pitfalls, and decisions. ' +
+          'Facts are injected automatically at the start of later sessions (global facts everywhere, project facts for this working directory only). ' +
+          'Use search before adding, so facts are updated rather than duplicated. One fact per entry, at most 200 characters, understandable without this conversation.',
         parameters: {
           type: 'object',
           properties: {
-            title: { type: 'string', description: '简短标题，脱离本对话也能看懂' },
-            content: { type: 'string', description: '自包含的记忆正文，不超过 180 字为宜' },
-            scope: { type: 'string', enum: ['user', 'project', 'reference'], description: 'user=用户长期偏好（跨项目）；project=本工作区项目约定；reference=参考资料。默认 user' },
-            category: { type: 'string', enum: ['preference', 'convention', 'decision', 'pitfall', 'fact', 'reference'], description: '记忆类别' },
-            tags: { type: 'array', items: { type: 'string' }, description: '可选标签' },
+            action: {
+              type: 'string',
+              enum: ['add', 'replace', 'forget', 'search', 'list', 'consolidate', 'candidates', 'dismiss', 'decide'],
+              description: 'add, replace, forget, search, list, consolidate, candidates, dismiss, or decide (model verdict on a candidate).',
+            },
+            scope: {
+              type: 'string',
+              enum: ['global', 'project'],
+              description: 'global facts apply everywhere; project facts apply to this working directory only. Default global.',
+            },
+            kind: {
+              type: 'string',
+              enum: ['pref', 'project', 'pitfall', 'decision', 'tool'],
+              description: 'Fact category: pref, project, pitfall, decision, or tool.',
+            },
+            text: { type: 'string', description: 'The fact, at most 200 characters, understandable without this conversation.' },
+            id: { type: 'string', description: 'Entry id, required for replace, forget, dismiss and decide.' },
+            query: { type: 'string', description: 'Search words; omit to list the newest entries.' },
+            decision: { type: 'string', enum: ['promote', 'dismiss'], description: 'For action=decide: keep the candidate as a fact, or drop it.' },
+            reason: { type: 'string', description: 'For action=decide: one line the user will see next to the verdict.' },
           },
-          required: ['title', 'content'],
+          required: ['action'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'compress',
+        description:
+          '主动压缩上下文中较旧的消息片段为摘要块（ACP）。每条历史消息都带 <acp tokens="…" type="…">mNNNNN</acp> 引用标签；把要压缩的连续区间写进 content，原始消息会保留并可随时恢复。上下文变长、完成阶段性子任务后，或需要腾出空间时使用；不要压缩当前任务仍要逐字引用的最新消息。',
+        parameters: {
+          type: 'object',
+          properties: {
+            content: {
+              type: 'string',
+              description:
+                '一个或多个区间，格式为「m00001–m00010 主题」换行后跟摘要正文；多个区间之间用空行分隔。区间必须从一条消息的首个标签开始、到一条消息的最后一个标签结束，至少覆盖 2 条消息片段，且不能与仍活跃的压缩块重叠。摘要要保留：用户目标与约束、已确认决定及理由、关键文件路径/标识符/命令/报错、未解决问题。',
+            },
+          },
+          required: ['content'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'decompress',
+        description:
+          '恢复一个已压缩块（bN）：默认把原始消息重新放回下一轮上下文并移除摘要；full=true 可在本轮直接返回原文（过长会截断）；toFile 可把完整原文写入会话工作区内文件。',
+        parameters: {
+          type: 'object',
+          properties: {
+            blockId: { type: 'string', description: '压缩块 id，例如 "b3"（来自 compress 返回或 acp_status）' },
+            full: { type: 'boolean', description: '是否在本轮工具结果中直接返回原始消息全文（默认 false）' },
+            toFile: { type: 'string', description: '可选：把完整原文写入会话工作区内的相对文件路径（如 ".starup/acp/b3.md"）' },
+          },
+          required: ['blockId'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'search_context',
+        description:
+          '按关键词检索本会话已压缩的历史块摘要（active 与已恢复块都检索），返回最相关块的块 id、覆盖区间、主题和摘要片段；不解压原文。需要更多细节时再对具体块调用 decompress。',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: '关键词或自然语言查询' },
+            limit: { type: 'integer', description: '最多返回几个块，默认 5，范围 1-20' },
+          },
+          required: ['query'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'acp_status',
+        description: '查看当前会话的 ACP 上下文压缩状态：已分配消息引用、活跃/已恢复压缩块、各块覆盖区间与估算节省 token。',
+        parameters: {
+          type: 'object',
+          properties: {},
         },
       },
     },
@@ -1132,6 +1330,11 @@ const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   'web_fetch',
   'memory_search',
   'memory_save',
+  'memory',
+  'compress',
+  'decompress',
+  'search_context',
+  'acp_status',
   'submit_plan',
   'report_review',
   'save_artifact',
@@ -1574,6 +1777,21 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
       case 'memory_save':
         if (!ctx.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
         return ctx.memory.save(args);
+      case 'memory':
+        if (!ctx.memory?.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
+        return ctx.memory.memory(args);
+      case 'compress':
+        if (!ctx.acp) return { success: false, error: '当前运行未启用 ACP 上下文压缩工具' };
+        return ctx.acp.compress(args);
+      case 'decompress':
+        if (!ctx.acp) return { success: false, error: '当前运行未启用 ACP 上下文压缩工具' };
+        return await ctx.acp.decompress(args);
+      case 'search_context':
+        if (!ctx.acp) return { success: false, error: '当前运行未启用 ACP 上下文压缩工具' };
+        return ctx.acp.search(args);
+      case 'acp_status':
+        if (!ctx.acp) return { success: false, error: '当前运行未启用 ACP 上下文压缩工具' };
+        return ctx.acp.status(args);
       default:
         return { success: false, error: `未知工具：${name}` };
     }
