@@ -114,7 +114,8 @@ import {
   resolveSubagentModel,
   resolveUtilityModel,
 } from './providers';
-import { WebContextService } from './context';
+import { buildAcpAutoSummaryPrompt, parseAcpAutoSummary, WebContextService } from './context';
+import { acpBlockId, acpRefId } from './acp';
 import { resolveCatalogInputModalities } from './modelCatalog';
 import { repairToolArguments } from './toolArgsRepair';
 import { ChatMediaService } from './chatMedia';
@@ -124,7 +125,7 @@ import { CodeIndexService, renderReferences, renderSearchResult } from './codeIn
 import { WebSearchService, type WebSearchRuntime } from './webSearch';
 import { renderCodeImpact } from './codeIntelligence';
 import { BUDGET_EXCEEDED_PREFIX, budgetBlockMessage, budgetBlockReason, normalizeBudgetInput } from './budget';
-import { currentBranch, diffText, getGitInfo, statusShort } from './git';
+import { currentBranch, diffText, execGit, statusShort } from './git';
 import {
   runPreToolUseHooks,
   runPostToolUseHooks,
@@ -134,6 +135,7 @@ import {
   type HookPayloadContext,
 } from './hooks';
 import type { MergeConflictInfo } from './delivery';
+import { buildConflictResolveMessage } from './conflictPrompt';
 import {
   cleanupWorktree,
   commitSessionChanges,
@@ -144,6 +146,7 @@ import {
   sessionGitStatus,
   worktreeInfo,
   worktreeSummary,
+  workspaceGitInfo,
 } from './workspaces';
 
 // ------------------------------------------------------------------ 类型
@@ -659,6 +662,12 @@ function usageHasTokens(raw: any): boolean {
   return positive(raw.prompt_tokens ?? raw.input_tokens) && positive(raw.completion_tokens ?? raw.output_tokens);
 }
 
+/**
+ * 新建 worktree 的新鲜期上限：期间会话详情直接用已知状态、不触发首次 git 全量校验。
+ * 预热（异步 git status）一般数秒内完成并提前解除；超时上限只兜底预热失败/卡住的情况。
+ */
+const FRESH_WORKTREE_TTL_MS = 15_000;
+
 export class WebRunner {
   private store: WebStore;
   private mcp: McpManager;
@@ -669,6 +678,12 @@ export class WebRunner {
   private pendingAutoFlow = new Map<string, string>();
   private live = new Map<string, LiveState>();
   private logs = new Map<string, EventLog>();
+  /**
+   * 刚创建的 worktree → 新鲜期截止时间。
+   * 新 worktree 的首次 `git status` 会因 racy-git 对全部签出文件做内容校验（Windows 冷读上百个文件可达数秒）；
+   * 新鲜期内会话详情直接用已知状态（刚建完即干净、分支自基线新建），后台异步预热索引，完成后立即解除。
+   */
+  private freshWorktrees = new Map<string, number>();
   /** 正在后台自动总结标题的普通对话（避免同一会话重复触发辅助模型调用）。 */
   private autoTitleJobs = new Set<string>();
   private events: TaskEventLog;
@@ -734,7 +749,6 @@ export class WebRunner {
     this.mediaService = new ChatMediaService(store);
     this.contextService = new WebContextService(
       store,
-      'cm',
       (attachment) => this.mediaService.dataUrlForAttachment(attachment.id),
       (attachment) => this.mediaService.textForAttachment(attachment.id)
     );
@@ -1385,6 +1399,33 @@ export class WebRunner {
     };
   }
 
+  /**
+   * 登记新创建的 worktree 为“新鲜”，并异步预热 git 索引（不阻塞创建响应）。
+   * 背景：刚签出的 worktree 首次 `git status` 会因 racy-git 对全部跟踪文件做内容校验，
+   * 在冷读慢的机器上可达数秒。新鲜期内用已知状态构造详情；预热成功后索引已刷新，
+   * 立即解除新鲜期，后续详情恢复实时探测（此时 status 只需几十毫秒）。
+   */
+  private noteFreshWorktree(rec: { id: string; path: string }): void {
+    const expiresAt = Date.now() + FRESH_WORKTREE_TTL_MS;
+    this.freshWorktrees.set(rec.id, expiresAt);
+    void execGit(rec.path, ['status', '--porcelain'], { allowFailure: true, timeoutMs: 120000 })
+      .then((r) => {
+        if (r.code === 0 && this.freshWorktrees.get(rec.id) === expiresAt) this.freshWorktrees.delete(rec.id);
+      })
+      .catch(() => undefined);
+  }
+
+  /** worktree 是否仍在新建后的新鲜期（超时则顺手清理条目）。 */
+  private isFreshWorktree(worktreeId: string): boolean {
+    const expiresAt = this.freshWorktrees.get(worktreeId);
+    if (expiresAt === undefined) return false;
+    if (Date.now() >= expiresAt) {
+      this.freshWorktrees.delete(worktreeId);
+      return false;
+    }
+    return true;
+  }
+
   /** 组装会话视图：单条只读取实时 worktree 状态；列表批次改读轻量摘要。 */
   async sessionDetail(row: SessionRow, batch?: SessionListBatch): Promise<SessionDetail> {
     return this.buildSessionDetail(row, batch, false);
@@ -1400,9 +1441,14 @@ export class WebRunner {
     if (row.worktreeId) {
       const rec = batch ? batch.worktrees.get(row.worktreeId) ?? null : this.store.getWorktreeRecord(row.worktreeId);
       if (rec) {
-        worktree = batch && listView
-          ? worktreeSummary(rec)
-          : await worktreeInfo(rec, false);
+        if (batch && listView) {
+          worktree = worktreeSummary(rec);
+        } else if (!batch && rec.removedAt === null && this.isFreshWorktree(rec.id)) {
+          // 刚创建的 worktree：返回已知状态（刚签出即干净，分支与基线同一提交），不跑会触发全树内容校验的 git 探测。
+          worktree = { ...worktreeSummary(rec), dirty: false, merged: true };
+        } else {
+          worktree = await worktreeInfo(rec, false);
+        }
       }
     }
     const model = batch
@@ -1661,7 +1707,8 @@ export class WebRunner {
     }
 
     const wantIsolation = opts.isolation === undefined || opts.isolation === null ? true : !!opts.isolation;
-    const git = await getGitInfo(ws.path, ws.baseBranch || null);
+    // 复用工作区列表的 10 秒 git 探测缓存（前端打开新建弹窗前刚拉过 /api/workspaces），避免重复 spawn。
+    const git = await workspaceGitInfo(ws);
     const canWorktree = git.isRepo && git.hasCommits && !!git.effectiveBaseBranch && !!git.repoRoot;
     if (wantIsolation && !canWorktree) {
       throw new BadRequestError('该工作区不是 Git 仓库或尚无提交，只能直接运行');
@@ -1674,6 +1721,8 @@ export class WebRunner {
     let branch: string | null = git.currentBranch ?? null;
     let baseBranch: string | null = git.effectiveBaseBranch ?? null;
     let worktreeId: string | null = null;
+    // 开工同步提示（远端领先 / fetch 失败降级 / 分叉）；任务落库后写入时间线。
+    let baseSyncNote: string | null = null;
 
     if (wantIsolation && canWorktree) {
       const rec = await provisionWorktree(this.store, {
@@ -1688,6 +1737,7 @@ export class WebRunner {
       branch = rec.branch;
       baseBranch = rec.baseBranch;
       worktreeId = rec.id;
+      baseSyncNote = rec.baseSync?.note ?? null;
     }
 
     const row: SessionRow = {
@@ -1744,6 +1794,22 @@ export class WebRunner {
         }
       }
       throw e;
+    }
+    if (worktreeId) {
+      const rec = this.store.getWorktreeRecord(worktreeId);
+      if (rec) this.noteFreshWorktree(rec);
+    }
+    if (baseSyncNote) {
+      // 开工同步提示进入任务时间线（普通对话由 recordTaskEvent 自动忽略）。
+      this.recordTaskEvent(id, {
+        type: 'info',
+        phase: 'system',
+        actorKind: 'system',
+        actorName: '开工同步',
+        title: '开工同步提示',
+        detail: baseSyncNote,
+        status: 'info',
+      });
     }
     const saved = this.store.getSessionRow(id);
     if (!saved) throw new HttpError(500, '创建会话后读取失败');
@@ -2013,6 +2079,7 @@ export class WebRunner {
     }
     const worktreeRec = row.worktreeId ? this.store.getWorktreeRecord(row.worktreeId) : null;
     const hadWorktree = !!worktreeRec;
+    if (row.worktreeId) this.freshWorktrees.delete(row.worktreeId);
     this.store.deleteSession(id);
     this.logs.delete(id);
     this.live.delete(id);
@@ -2079,6 +2146,99 @@ export class WebRunner {
     this.store.updateSession(sessionId, { title: next, updatedAt: Date.now() });
     this.invalidate('sessions', sessionId);
     return true;
+  }
+
+  /**
+   * 系统级 ACP 兜底自动压缩：上下文达到自动压缩阈值时，由系统选取较早的引用区间，
+   * 调用 AI 辅助模型（未绑定则回退会话模型）生成主题与摘要，写入一个 ACP 压缩块
+   * （原始消息保留，可 decompress / search_context）。失败、无可用区间或压缩后未减少占用时
+   * 返回 compacted=false，由调用方退回 [ACP 上下文提醒] 让模型自行压缩。
+   */
+  private async autoCompactAcp(
+    sessionId: string,
+    row: SessionRow,
+    opts: {
+      overhead: { systemPrompt?: string; toolDefs?: unknown[] };
+      view: SessionContextView;
+      signal: AbortSignal;
+      usageTaskId: string | null;
+    }
+  ): Promise<{ compacted: boolean; reason?: string; view: SessionContextView }> {
+    const plan = this.contextService.planAutoAcpRange(sessionId, { contextWindow: opts.view.contextWindow });
+    if (!plan) return { compacted: false, reason: '当前没有可压缩的早期区间', view: opts.view };
+    const utility = resolveUtilityModel(this.store);
+    const target = utility ?? resolveEffectiveModel(this.store, row);
+    if (!target) return { compacted: false, reason: '尚未配置可用的模型，无法生成自动压缩摘要', view: opts.view };
+    const targetModelInfo = ((target.record.models || []) as any[]).find((m) => m.id === target.model);
+    const targetPricing =
+      targetModelInfo && (targetModelInfo.inputPrice !== undefined || targetModelInfo.outputPrice !== undefined)
+        ? {
+            inputPrice: targetModelInfo.inputPrice,
+            outputPrice: targetModelInfo.outputPrice,
+            cacheReadPrice: targetModelInfo.cacheReadPrice,
+          }
+        : null;
+    const transcript = this.contextService.renderRefRange(sessionId, plan.startRef, plan.endRef);
+    if (!transcript.trim()) return { compacted: false, reason: '可压缩区间的原文为空', view: opts.view };
+    const prompt = buildAcpAutoSummaryPrompt(transcript);
+    const llm = new LLMService({
+      provider: target.record.provider,
+      apiKey: target.record.apiKey,
+      model: target.model,
+      baseUrl: target.record.baseUrl,
+      protocol: target.record.protocol || 'openai',
+      temperature: 0.2,
+      maxTokens: 1800,
+      sessionId,
+      rateLimitKey: target.record.id || `${target.record.provider}|${target.record.baseUrl || ''}`,
+    });
+    const timeout = AbortSignal.timeout(60_000);
+    const summarySignal =
+      typeof (AbortSignal as any).any === 'function' ? (AbortSignal as any).any([opts.signal, timeout]) : timeout;
+    let res: any;
+    try {
+      res = await llm.chat(prompt as any, undefined, { maxTokens: 1800, temperature: 0.2, signal: summarySignal });
+    } catch (e: any) {
+      return { compacted: false, reason: `摘要生成失败：${e?.message || String(e)}`, view: opts.view };
+    }
+    try {
+      this.usageService.record({
+        sessionId,
+        runId: null,
+        taskId: opts.usageTaskId,
+        agentId: row.agentId,
+        configId: target.record.id,
+        provider: target.record.provider,
+        model: target.model,
+        protocol: target.record.protocol || 'openai',
+        source: utility ? 'utility' : 'compact',
+        pricing: targetPricing,
+        usage: res?.usage ?? null,
+        fallbackText: { promptText: transcript.slice(-20_000), completionText: String(res?.content || '').slice(0, 20_000) },
+      });
+    } catch {
+      /* 用量统计失败不影响自动压缩 */
+    }
+    const parsed = parseAcpAutoSummary(String(res?.content || ''));
+    if (!parsed) return { compacted: false, reason: '模型返回了空摘要', view: opts.view };
+    const content = `${acpRefId(plan.startRef)}–${acpRefId(plan.endRef)} ${parsed.topic}\n${parsed.summary}`;
+    const out = this.contextService.acpService.compress(sessionId, content);
+    if (!out.ok || !out.blocks?.length) {
+      return { compacted: false, reason: out.error || '写入 ACP 压缩块失败', view: opts.view };
+    }
+    const after = this.contextService.build(sessionId, { overhead: opts.overhead }).view;
+    if (after.estimatedTokens >= opts.view.estimatedTokens) {
+      // 压缩块没有减少占用：撤销本次块，避免越压越长或后续反复触发。
+      const blockId = acpBlockId(out.blocks[out.blocks.length - 1].seq);
+      this.contextService.acpService.decompress(sessionId, blockId, {});
+      return {
+        compacted: false,
+        reason: `自动压缩未减少上下文占用（${opts.view.estimatedTokens} → ${after.estimatedTokens} tokens）`,
+        view: opts.view,
+      };
+    }
+    this.onInvalidate?.('sessions', sessionId);
+    return { compacted: true, view: after };
   }
 
   /** 用辅助模型（未配置时回退会话模型）把对话开头总结成简洁标题；任何失败都静默保留兜底标题。 */
@@ -2334,27 +2494,9 @@ export class WebRunner {
     if (row.kind !== 'task') throw new BadRequestError('只有任务会话可以处理合并冲突');
     if (this.runs.has(taskId)) throw new ConflictError('当前任务正在执行，无法同时处理合并冲突');
     this.precheckRunnable(row);
-    const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
+    // 冲突信息 + 基线新增提交摘要（纯函数构造，便于单测；旧调用方不传 baseCommits 时不追加该节）。
+    const { text, files, baseCommits, baseCommitCount } = buildConflictResolveMessage(info);
     const listText = files.length ? files.join('、') : '（未提供）';
-    const text = [
-      '【自动通知 · 合并冲突】',
-      '交付时把任务分支合并到基线分支发生冲突，需要你在当前任务工作目录中解决后提交。本轮结束后系统会自动重试交付。',
-      '',
-      '## 冲突信息',
-      `- 冲突文件：${listText}`,
-      `- baseBranch（目标基线分支）：${info.baseBranch}`,
-      `- baseTip（本次尝试合并的基线提交）：${info.baseTip}`,
-      `- taskBranch（任务分支）：${info.taskBranch}`,
-      `- 工作目录：${info.workDir}`,
-      `- taskTip（冲突时任务分支提交）：${info.taskTip}`,
-      `- 主仓根目录：${info.repoRoot}`,
-      '',
-      '## 处理规则',
-      '- 智能合并原则：逐个阅读冲突文件双方（任务分支与基线分支）的改动与上下文；没有实质矛盾时保留双方的有效改动（必要时合并逻辑），并运行相关验证（类型检查、相关测试）确认合并结果可用。',
-      '- 功能矛盾：若双方改动在功能上相互矛盾、无法同时成立，必须调用 ask_user 让用户选择后再继续；不要在普通回复里提问后就结束本轮，也不要在没有用户选择时自行取舍。',
-      `- 只能提交到当前任务分支（${info.taskBranch}）：解决冲突并验证后，把改动提交到当前任务分支；不要修改或合并基线分支（${info.baseBranch}），不要 push 到远端。`,
-      '- 本轮结束后系统会自动重试交付；不要自行 push、不要改动基线分支、不要手动触发合并。',
-    ].join('\n');
     if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError('合并冲突通知消息过长');
     const runId = randomUUID();
     const message = this.store.addMessage(taskId, { role: 'user', content: text });
@@ -2376,6 +2518,8 @@ export class WebRunner {
         taskTip: info.taskTip,
         workDir: info.workDir,
         repoRoot: info.repoRoot,
+        baseCommits,
+        baseCommitCount,
       },
     });
     this.beginRun(row, runId, message.id, {
@@ -3512,10 +3656,10 @@ export class WebRunner {
           '- 你是这个任务的**总控（主代理）**：负责理解目标、判断该做什么、拆分并派发工作给子代理（worker）、汇总与核验结果、与用户沟通，并在目标完成后结束任务。没有固定流程和计划审批：由你直接推进。',
           '- worker 由 `dispatch_worker` 按需派生，是可独立工作的子代理：拥有完整的工作区读写与执行权限，在独立分支/工作树中工作（非 Git 仓库共享工作目录），完成后把报告交给你。子代理的报告只交给你，由你判断真伪与取舍，不会进入用户收件箱；只在任务对话中可见。',
           '- 典型节奏：判断 → 派发（可并行多个互不依赖的 worker）→ `wait_worker` 等待 → 阅读报告并用 `list_workers` / 检查文件或运行验证来核实 → 有后续需求用 `message_worker` 让 worker 继续，或 `merge_worker` 把成果合并回任务分支（冲突时工具会返回冲突文件并保持工作目录不变，可让 worker 或自行解决）→ 确认完成。',
-          '- 你可以自己直接使用 read / write / edit / bash 等工具做小改动、核实事实与最终验证，不必事事派发；但不要把可独立并行完成的大块工作都揽在自己串行做。',
+          '- 派发硬门槛：满足以下任一条件就必须先用 `dispatch_worker` 派发子代理（可并行多个），不要自己串行包办：a) 任务可拆成 2 个及以上可独立完成/交付/验证的工作块；b) 需要改动 2 个及以上文件，或跨模块/跨层改动；c) 需要跨文件调研、资料核对，或需要独立测试/验证视角。只有「单点小改」（单个文件一两处编辑、无需调研与独立验证）才允许你用 read / write / edit / bash 自己直接做；核实事实与最终验证仍由你亲自完成。',
           '- `submit_report` 由你主动决定是否给用户收件箱发一条汇报（重要结论、风险/取舍、需要用户知晓的进展）；不要每步都发，也不要把 worker 原始汇报原样转发。用户仍可在对话中直接与你沟通。',
           '- 方案清晰时自行决策并直接推进执行与验证，不要只输出方案后等待用户确认。',
-          '- 只有确实验证目标已全部完成时，才调用 `complete_task`（附真实完成摘要）；未完成时不要调用，继续推进（派发/等待/核实/修复）。',
+          '- 只有确实验证目标已全部完成时，才调用 `complete_task`（附真实完成摘要）；未完成时不要调用，继续推进（派发/等待/核实/修复）。若全程未派发任何 worker，必须在 summary 中说明为什么没有派发（例如属于单点小改）。',
           '- 调用 `complete_task` 时如果当前改动还没有验证记录，系统会自动拉起一个全新上下文的只读验证子代理复核改动与验证命令：验证通过才会进入待验收；验证未通过会把 important findings 返回给你，请逐条修复后再次调用 `complete_task` 复验（连续 3 轮未通过会暂停并交用户决策）。不要试图跳过验证或伪造验证结论。',
           '- 确实需要用户决策或确认时必须调用 `ask_user`（用户回答后原地继续本轮）；只需告知、不需要阻塞时用 `submit_report`；不得只在普通回复里提问或请求确认后就结束本轮。',
           '- 不要在回复里声称做了未实际执行的事；修改后运行相关构建/测试验证。不要 push、不要改基线分支，除非用户明确要求。',
@@ -4293,6 +4437,7 @@ export class WebRunner {
       let view = initialContext.view;
       if (!messages.some((m) => m.role === 'user')) throw new Error('会话中没有用户消息，无法执行');
       let acpReminderKey = '';
+      let autoCompactFailureKey = '';
 
       const signal = run.controller.signal;
       const checkStopped = () => run.stopRequested || signal.aborted;
@@ -4332,32 +4477,61 @@ export class WebRunner {
             /* 上下文重建失败时保留当前消息继续推理，不阻塞主流程 */
           }
         }
-        // 上下文治理（对齐 billion-context ACP）：不再用辅助模型自动总结整段历史，而是由模型通过
-        // compress / decompress / search_context / acp_status 主动压缩；达到阈值时仅追加一条临时提醒。
+        // 上下文治理（ACP）：模型通过 compress / decompress / search_context / acp_status 主动压缩；
+        // 达到自动压缩阈值（窗口 75%，受输出安全余量约束）且模型未主动压缩时，由系统兜底：
+        // 调用辅助模型把较早区间生成 ACP 压缩块（原始消息保留、可展开）；兜底失败再退回临时提醒。
         try {
           // 首轮迭代直接复用开场构建的上下文视图（同一消息版本内命中缓存）；后续轮次进入时再重新计算。
           if (iteration > 1) view = this.contextService.build(sessionId, { overhead }).view;
-          const nudgeKey = `${view.totalMessages}|${view.acp?.activeBlocks ?? 0}|${view.acp?.coveredRefs ?? 0}|${view.acp?.summaryTokens ?? 0}`;
           if (
             view.autoCompact &&
             view.acp &&
             typeof view.estimatedTokens === 'number' &&
-            view.estimatedTokens >= view.threshold &&
-            acpReminderKey !== nudgeKey
+            view.estimatedTokens >= view.threshold
           ) {
-            acpReminderKey = nudgeKey;
-            messages = rebuildMessages();
-            const pct = Math.round((view.estimatedTokens / Math.max(1, view.threshold)) * 100);
-            messages.push({
-              role: 'user',
-              content:
-                `[ACP 上下文提醒] 当前上下文约 ${view.estimatedTokens} tokens，已达自动压缩阈值（${view.threshold}，约 ${pct}%；窗口 ${view.contextWindow}）。` +
-                `请检查历史消息的 mNNNNN 引用标签，调用 compress 把较早且后续只需摘要的区间压缩成摘要块（原始消息会保留，可用 search_context / decompress 找回）；不要压缩仍需逐字引用的最新消息。` +
-                `当前活跃压缩块 ${view.acp.activeBlocks} 个。这条提醒只是上下文管理建议，不是新的用户需求。`,
-            });
+            const contextKey = `${view.totalMessages}|${view.acp.activeBlocks}|${view.acp.coveredRefs}|${view.acp.summaryTokens}`;
+            if (autoCompactFailureKey !== contextKey) {
+              let compactedAny = false;
+              let failedReason = '';
+              // 单次迭代最多兜底两次：压缩后仍超阈值（溢出较多）时继续压缩下一段。
+              for (let attempt = 0; attempt < 2; attempt++) {
+                if (checkStopped()) break;
+                const out = await this.autoCompactAcp(sessionId, row, { overhead, view, signal, usageTaskId });
+                if (out.compacted) {
+                  compactedAny = true;
+                  view = out.view;
+                } else {
+                  failedReason = out.reason || '';
+                  break;
+                }
+                if (view.estimatedTokens < view.threshold) break;
+              }
+              if (compactedAny) {
+                messages = rebuildMessages();
+                acpReminderKey = '';
+              } else if (failedReason) {
+                // 同样上下文形态下不再反复尝试辅助模型，避免每轮都花一次失败调用。
+                autoCompactFailureKey = contextKey;
+              }
+            }
+            if (view.estimatedTokens >= view.threshold) {
+              const nudgeKey = `${view.totalMessages}|${view.acp?.activeBlocks ?? 0}|${view.acp?.coveredRefs ?? 0}|${view.acp?.summaryTokens ?? 0}`;
+              if (acpReminderKey !== nudgeKey) {
+                acpReminderKey = nudgeKey;
+                messages = rebuildMessages();
+                const pct = Math.round((view.estimatedTokens / Math.max(1, view.threshold)) * 100);
+                messages.push({
+                  role: 'user',
+                  content:
+                    `[ACP 上下文提醒] 当前上下文约 ${view.estimatedTokens} tokens，已达自动压缩阈值（${view.threshold}，约 ${pct}%；窗口 ${view.contextWindow}）。` +
+                    `系统已尝试自动压缩；若仍超出，请检查历史消息的 mNNNNN 引用标签，调用 compress 把较早且后续只需摘要的区间压缩成摘要块（原始消息会保留，可用 search_context / decompress 找回）；不要压缩仍需逐字引用的最新消息。` +
+                    `当前活跃压缩块 ${view.acp?.activeBlocks ?? 0} 个。这条提醒只是上下文管理建议，不是新的用户需求。`,
+                });
+              }
+            }
           }
         } catch {
-          /* 上下文提醒失败不阻塞主流程，完整上下文仍会继续使用 */
+          /* 自动压缩/提醒失败不阻塞主流程，完整上下文仍会继续使用 */
         }
         const liveState: LiveState = { runId: run.runId, iteration, content: carriedContent, reasoning: carriedReasoning, toolCalls: [] };
         this.live.set(sessionId, liveState);
@@ -4719,7 +4893,7 @@ export class WebRunner {
                 : '（执行成功，无输出）',
           });
         }
-        // 每轮工具执行后刷新上下文体积视图，下一轮开始前若达到阈值会追加 ACP 压缩提醒
+        // 每轮工具执行后刷新上下文体积视图，下一轮开始前若达到阈值会执行系统兜底 ACP 自动压缩（或退回提醒）
         try {
           const latest = this.contextService.build(sessionId, { overhead });
           view = latest.view;
@@ -5062,6 +5236,7 @@ export class WebRunner {
       force: !!body?.force,
       deleteBranch: !!body?.deleteBranch,
     });
+    this.freshWorktrees.delete(row.worktreeId);
     this.invalidate('sessions', sessionId);
     if (row.kind === 'task') this.invalidate('tasks', sessionId);
     return res;

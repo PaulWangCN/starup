@@ -6,7 +6,6 @@ import {
   Cpu,
   Eraser,
   Folder,
-  Minimize2,
   RefreshCw,
 } from 'lucide-react';
 import type { ProvidersResponse, Session, SessionContextView, SessionUsageView } from '../../types';
@@ -34,7 +33,6 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
   const toast = useToast();
   const [context, setContext] = useState<SessionContextView | null>(null);
   const [contextLoading, setContextLoading] = useState(false);
-  const [compacting, setCompacting] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [restoringBlock, setRestoringBlock] = useState<string | null>(null);
 
@@ -54,24 +52,6 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
     setContext(null);
     void loadContext();
   }, [session.id, session.updatedAt, loadContext]);
-
-  const compactNow = async () => {
-    setCompacting(true);
-    try {
-      const res = await api.compactSession(session.id);
-      setContext(res.context);
-      if (res.compacted) {
-        toast.success('已将较早的对话压缩为摘要，最近的消息保持原样');
-        onRefresh();
-      } else {
-        toast.info(res.reason || '当前上下文无需压缩');
-      }
-    } catch (e) {
-      toast.error(errMsg(e, '压缩上下文失败'));
-    } finally {
-      setCompacting(false);
-    }
-  };
 
   const resetSummary = async () => {
     if (!context?.summary && !(context?.acp?.activeBlocks || 0)) return;
@@ -176,7 +156,7 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
                   占上下文窗口 · {context.estimatedTokens.toLocaleString()} / {context.contextWindow.toLocaleString()} tokens
                 </span>
                 <Badge variant={context.autoCompact ? 'success' : 'neutral'} dot>
-                  {context.autoCompact ? 'ACP 主动压缩' : '仅手动'}
+                  {context.autoCompact ? 'ACP 自动压缩' : '仅模型主动'}
                 </Badge>
               </div>
               <div
@@ -191,7 +171,7 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
               </div>
               <div className="ctx-brain-meta">
                 <span>
-                  压缩提醒阈值{thresholdPct !== null ? ` ${thresholdPct}%` : ''}（{context.threshold.toLocaleString()} tokens，当前已用阈值进度{' '}
+                  自动压缩阈值{thresholdPct !== null ? ` ${thresholdPct}%` : ''}（{context.threshold.toLocaleString()} tokens，当前已用阈值进度{' '}
                   {Math.round(context.usagePercent)}%）
                 </span>
                 {context.acp ? (
@@ -210,7 +190,7 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
               {context.acp && context.acp.blocks.length > 0 && (
                 <div className="ctx-acp-blocks">
                   <div className="ctx-brain-savings">
-                    ACP 压缩块（消息带 mNNNNN 引用标签，由模型通过 compress 创建；原始消息始终保留）
+                    ACP 压缩块（消息带 mNNNNN 引用标签，由模型 compress 或达到阈值时系统自动兜底创建；原始消息始终保留）
                   </div>
                   {context.acp.blocks
                     .slice()
@@ -234,7 +214,7 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
                             size="sm"
                             variant="ghost"
                             loading={restoringBlock === b.id}
-                            disabled={restoringBlock !== null || resetting || compacting}
+                            disabled={restoringBlock !== null || resetting}
                             onClick={() => void restoreBlock(b.id)}
                             title="恢复该块覆盖的原始消息到上下文，并移除对应摘要"
                           >
@@ -245,7 +225,7 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
                     ))}
                 </div>
               )}
-              {context.summary ? (
+              {context.summary && (
                 <details className="ctx-brain-summary" open>
                   <summary>
                     会话摘要
@@ -255,10 +235,6 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
                   </summary>
                   <div className="ctx-brain-summary-text">{context.summary}</div>
                 </details>
-              ) : (
-                <div className="ctx-hint">
-                  还没有旧版滚动摘要。上下文治理由模型主动完成：对话变长或接近阈值时，模型会收到提醒并用 compress 把较早的 mNNNNN 区间压缩成摘要块，原始消息始终保留，可随时展开还原。
-                </div>
               )}
               {(context.compactions > 0 || context.tokensSaved > 0) && (
                 <div className="ctx-brain-savings">
@@ -266,30 +242,14 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
                 </div>
               )}
               <div className="ctx-brain-actions">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon={<Minimize2 size={12} />}
-                  loading={compacting}
-                  disabled={context.totalMessages === 0 || resetting || restoringBlock !== null || (context.acp?.activeBlocks || 0) > 0}
-                  onClick={() => void compactNow()}
-                  title={
-                    (context.acp?.activeBlocks || 0) > 0
-                      ? '已有活跃的 ACP 压缩块；请先展开全部原文再使用旧版滚动摘要'
-                      : '调用辅助模型把较早的对话整理为旧版滚动摘要（ACP 未覆盖时的后备）；日常压缩由模型用 compress 主动完成'
-                  }
-                >
-                  旧版总结
-                </Button>
                 {(context.summary || (context.acp?.activeBlocks || 0) > 0) && (
                   <Button
                     size="sm"
                     variant="danger-ghost"
                     icon={<Eraser size={12} />}
                     loading={resetting}
-                    disabled={compacting}
                     onClick={() => void resetSummary()}
-                    title="展开全部 ACP 压缩块并删除旧版滚动摘要，恢复使用全部原始消息"
+                    title="展开全部 ACP 压缩块并清除旧版摘要，恢复使用全部原始消息"
                   >
                     恢复全部原文
                   </Button>

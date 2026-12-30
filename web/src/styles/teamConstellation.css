@@ -678,8 +678,38 @@
   font-size: 12px;
   line-height: 1.68;
   color: var(--text-2);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* 汇报摘要与执行记录是模型输出的 Markdown：继承卡片内的紧凑字号与配色。 */
+.tc-detail-report .markdown,
+.tc-msg-text .markdown {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+.tc-detail-report .markdown p,
+.tc-msg-text .markdown p {
+  margin: 0 0 6px;
+}
+.tc-detail-report .markdown h1,
+.tc-detail-report .markdown h2,
+.tc-detail-report .markdown h3,
+.tc-detail-report .markdown h4,
+.tc-msg-text .markdown h1,
+.tc-msg-text .markdown h2,
+.tc-msg-text .markdown h3,
+.tc-msg-text .markdown h4 {
+  margin: 10px 0 5px;
+}
+.tc-detail-report .markdown ul,
+.tc-detail-report .markdown ol,
+.tc-msg-text .markdown ul,
+.tc-msg-text .markdown ol {
+  margin: 0 0 6px;
+}
+.tc-detail-report .markdown .code-block,
+.tc-msg-text .markdown .code-block {
+  margin: 8px 0;
 }
 .tc-detail-placeholder {
   margin: 0;
@@ -789,7 +819,6 @@
   font-size: 12px;
   line-height: 1.65;
   color: var(--text-2);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 280px;
   overflow: auto;

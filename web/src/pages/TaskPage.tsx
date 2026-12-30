@@ -41,6 +41,7 @@ import { TeamConstellation } from '../components/task/TeamConstellation';
 import { DeliveryChip, DeliveryStatusBadge, TaskDeliveryStatus } from '../components/task/DeliveryStatus';
 import { AgentQuestionCard } from '../components/AgentQuestionCard';
 import { AcpRefText } from '../components/chat/AcpRefTag';
+import { Markdown } from '../components/Markdown';
 import { RateLimitBanner } from '../components/RateLimitBanner';
 import { cx } from '../lib/cx';
 import { keepIfSame } from '../lib/snapshot';
@@ -1732,7 +1733,11 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                   总控 {workers.length} 个子代理{activeController && activeWorkers > 0 ? ` · ${activeWorkers} 个执行中` : ''}
                 </span>
               </div>
-              {plan?.summary && <p className="task-plan-summary">{readableMultiline(plan.summary)}</p>}
+              {plan?.summary && (
+                <div className="task-plan-summary">
+                  <Markdown content={plan.summary} />
+                </div>
+              )}
               {plan?.error && (
                 <div className="task-inline-error">
                   <AlertTriangle size={13} /> {plan.error}

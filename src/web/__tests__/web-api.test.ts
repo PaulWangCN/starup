@@ -949,7 +949,7 @@ test('长期记忆：CRUD、筛选、注入设置与统计', async () => {
   expect(delMissing.status).toBe(404);
 });
 
-test('会话上下文状态、手动压缩入口与用量汇总', async () => {
+test('会话上下文状态、旧版压缩入口已移除与用量汇总', async () => {
   // Agent 管理已删除：新会话固定使用内置总控，无需再创建一个临时长期 Agent
   const created = await api('POST', '/sessions', { title: '上下文压缩测试', isolation: false });
   expect(created.status).toBe(201);
@@ -965,11 +965,9 @@ test('会话上下文状态、手动压缩入口与用量汇总', async () => {
   expect(ctx.data.context.estimatedTokens).toBeGreaterThanOrEqual(0);
   expect(ctx.data.context.contextWindow).toBeGreaterThan(0);
 
+  // 旧版辅助模型滚动摘要入口已删除，只保留 ACP 主动压缩与达到阈值时的系统自动兜底。
   const compact = await api('POST', `/sessions/${sid}/compact`, {});
-  expect(compact.status).toBe(200);
-  expect(compact.data.compacted).toBe(false);
-  expect(String(compact.data.reason)).toContain('还没有消息');
-  expect(compact.data.context.totalMessages).toBe(0);
+  expect(compact.status).toBe(404);
 
   const reset = await api('DELETE', `/sessions/${sid}/context/summary`);
   expect(reset.status).toBe(200);

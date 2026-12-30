@@ -270,8 +270,10 @@ export async function addWorktree(repoRoot: string, baseBranch: string, branch: 
 }
 
 export async function isBranchMerged(repoRoot: string, branch: string, baseBranch: string): Promise<boolean> {
+  // 单次 `merge-base --is-ancestor` 即可：任一 ref 不存在时 git 以非 0 退出，与先 refExists 再判断等价，
+  // 但省掉两次子进程启动（旧实现 3 次 spawn ≈ 200ms，现在 1 次 ≈ 60ms）。
+  if (!branch || !baseBranch || branch.startsWith('-') || baseBranch.startsWith('-')) return false;
   try {
-    if (!(await refExists(repoRoot, branch)) || !(await refExists(repoRoot, baseBranch))) return false;
     const r = await execGit(repoRoot, ['merge-base', '--is-ancestor', branch, baseBranch], { allowFailure: true, timeoutMs: 20000 });
     return r.code === 0;
   } catch {
@@ -341,6 +343,118 @@ export async function isAncestor(repoRoot: string, ancestor: string, descendant:
     return r.code === 0;
   } catch {
     return false;
+  }
+}
+
+/** 开工同步（fetch 远端基线）的结果；供调用方决定 worktree 基座与提示文案。 */
+export interface BaseSyncResult {
+  /** 实际用作 worktree 基座的提交 sha；null 表示沿用原 baseBranch */
+  baseCommit: string | null;
+  /** 是否成功从 origin fetch 到基线分支 */
+  fetched: boolean;
+  /** 是否采用了远端更新的 base（远端快进领先本地） */
+  usedRemote: boolean;
+  /** 给用户/任务时间线的提示文案；null 表示无需提示（如无 origin 或远端与本地一致） */
+  note: string | null;
+}
+
+/** 开工同步 fetch 超时（网络操作，不阻断开工）。 */
+const BASE_SYNC_FETCH_TIMEOUT_MS = 20000;
+
+/** 开工同步用的非交互环境：禁止 git / 凭据管理器弹出终端或浏览器提示（与交付侧 NO_PROMPT_ENV 等价）。 */
+const BASE_SYNC_NO_PROMPT_ENV: NodeJS.ProcessEnv = {
+  GIT_TERMINAL_PROMPT: '0',
+  GCM_INTERACTIVE: 'never',
+  GIT_ASKPASS: '',
+  SSH_ASKPASS: '',
+};
+
+/** 仓库是否配置了名为 origin 的 remote（没有则不必 spawn fetch）。 */
+async function hasOriginRemote(repoRoot: string): Promise<boolean> {
+  try {
+    const r = await execGit(repoRoot, ['remote'], { allowFailure: true, timeoutMs: 15000 });
+    if (r.code !== 0) return false;
+    return r.stdout
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .includes('origin');
+  } catch {
+    return false;
+  }
+}
+
+/** 把 git 异常压成一行简短原因，用于提示文案。 */
+function briefGitError(e: unknown): string {
+  const anyE = e as { stderr?: unknown; message?: unknown; stdout?: unknown };
+  // execGit 的 message 已是 (stderr || stdout) 的摘要；优先 stderr 原文，其次 message。
+  const raw = [anyE?.stderr, anyE?.message, anyE?.stdout].map((v) => String(v ?? '').trim()).find((s) => s.length > 0) || '';
+  const text = raw.replace(/\r?\n/g, ' ').replace(/[ \t]+/g, ' ').trim();
+  if (!text) return '未知错误';
+  return text.length > 120 ? `${text.slice(0, 119)}…` : text;
+}
+
+/**
+ * 开工前同步远端基线：从 origin fetch 基线分支，远端快进领先本地时返回远端 tip 作为 worktree 基座。
+ * - 只在仓库有 origin remote 时才执行 fetch；fetch 在仓库锁外（网络操作，不持锁）。
+ * - 任何失败都降级为「本地基线 + note 提示」，绝不抛错阻断 worktree 创建。
+ * - 不移动本地 baseBranch ref，也不做 merge/rebase：仅提供更强的起点提交。
+ */
+export async function syncBaseForWorktree(repoRoot: string, baseBranch: string): Promise<BaseSyncResult> {
+  const noop: BaseSyncResult = { baseCommit: null, fetched: false, usedRemote: false, note: null };
+  const branch = String(baseBranch || '').trim();
+  if (!branch || branch.startsWith('-')) return noop;
+  let fetched = false;
+  try {
+    if (!(await hasOriginRemote(repoRoot))) return noop;
+    try {
+      await execGit(repoRoot, ['fetch', '--no-tags', 'origin', branch], {
+        timeoutMs: BASE_SYNC_FETCH_TIMEOUT_MS,
+        env: BASE_SYNC_NO_PROMPT_ENV,
+      });
+    } catch (e) {
+      // 网络 / 凭据 / 远端无此分支 / 超时：降级按本地基线开工，并把原因写进提示。
+      return {
+        baseCommit: null,
+        fetched: false,
+        usedRemote: false,
+        note: `未能从 origin 获取最新 ${branch}（${briefGitError(e)}），本次按本地基线开工，可能落后于远端`,
+      };
+    }
+    fetched = true;
+    const localBase = await revParse(repoRoot, `refs/heads/${branch}`);
+    const remoteTip = await revParse(repoRoot, `refs/remotes/origin/${branch}`);
+    // 远端分支不存在（或本地 ref 缺失）与本地一致时均无需提示，沿用本地基线。
+    if (!localBase || !remoteTip || localBase === remoteTip) {
+      return { baseCommit: null, fetched, usedRemote: false, note: null };
+    }
+    if (await isAncestor(repoRoot, localBase, remoteTip)) {
+      // 远端快进领先本地：用远端 tip 作基座（本地 base 分支 ref 保持不动）。
+      return {
+        baseCommit: remoteTip,
+        fetched,
+        usedRemote: true,
+        note: `已同步远端 origin/${branch} 的新提交，任务基于远端最新提交 ${remoteTip.slice(0, 8)} 开工`,
+      };
+    }
+    if (await isAncestor(repoRoot, remoteTip, localBase)) {
+      // 本地领先远端：沿用本地基线，不制造提示噪声。
+      return { baseCommit: null, fetched, usedRemote: false, note: null };
+    }
+    // 分叉：互不为祖先，无法自动决定该用哪一侧，按本地基线开工并提示交付时可能需处理冲突。
+    return {
+      baseCommit: null,
+      fetched,
+      usedRemote: false,
+      note: `本地 ${branch} 与 origin/${branch} 已分叉，本次按本地基线开工，交付时可能需要处理冲突`,
+    };
+  } catch (e) {
+    // 兜底：任何异常（探测/解析失败）都降级为本地基线，不阻断创建。
+    return {
+      baseCommit: null,
+      fetched,
+      usedRemote: false,
+      note: `未能同步远端 origin/${branch}（${briefGitError(e)}），本次按本地基线开工，可能落后于远端`,
+    };
   }
 }
 

@@ -264,14 +264,13 @@ describe('ACP 主动上下文压缩', () => {
     expect(ctx.build(id2).view.acp!.activeBlocks).toBe(0);
   });
 
-  test('活跃 ACP 块存在时拒绝旧版滚动摘要 compact；恢复全部后旧版可正常工作', async () => {
-    const id = 'acp-legacy-compat';
+  test('reset 同时展开全部 ACP 块并清空旧版摘要残留', () => {
+    const id = 'acp-reset-legacy';
     seed(id);
     expect(acp.compress(id, 'm00001–m00003 背景\n摘要正文').ok).toBe(true);
-    const blocked = await ctx.compact(id, async () => ({ content: '旧版摘要' }));
-    expect(blocked.compacted).toBe(false);
-    expect(blocked.reason).toContain('ACP 压缩块');
-    // reset 会同时展开 ACP 块并删除旧摘要
+    store.upsertSessionContext(id, { summary: '旧版滚动摘要', summaryTokens: 6, updatedAt: Date.now() });
+    expect(ctx.status(id).summary).toBe('旧版滚动摘要');
+    // reset 会同时展开 ACP 块并删除旧版摘要
     ctx.reset(id);
     const view = ctx.status(id);
     expect(view.acp!.activeBlocks).toBe(0);

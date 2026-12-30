@@ -126,6 +126,8 @@ export interface RequestOptions {
   timeoutMs?: number;
   /** 调用方取消信号（会与超时合并） */
   signal?: AbortSignal;
+  /** 页面卸载/切后台时仍允许请求继续完成（fetch keepalive，请求体需小于浏览器 64KB 限制） */
+  keepalive?: boolean;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -154,6 +156,7 @@ async function rawRequest<T>(method: string, path: string, body?: unknown, optio
       headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal: controller.signal,
+      keepalive: options.keepalive === true,
     });
     text = await res.text();
   } catch {
@@ -392,6 +395,12 @@ export const api = {
   updateSession: (id: string, body: { title?: string; archived?: boolean }) =>
     request<{ session: Session }>('PATCH', `/sessions/${enc(id)}`, body),
   deleteSession: (id: string) => request<DeleteSessionResponse>('DELETE', `/sessions/${enc(id)}`),
+  /** 读取会话输入框草稿（文字 + 待发送附件元数据；服务端持久化：重启应用、换端打开同一数据目录都能恢复）。 */
+  getSessionDraft: (id: string) =>
+    request<{ draft: string; attachments: UiAttachment[] }>('GET', `/sessions/${enc(id)}/draft`),
+  /** 保存会话输入框草稿；text 为空字符串表示清除该会话草稿。 */
+  saveSessionDraft: (id: string, text: string, options?: RequestOptions) =>
+    request<{ ok: true }>('PUT', `/sessions/${enc(id)}/draft`, { text }, options),
   setSessionModel: (id: string, configId: string | null, model: string | null) =>
     request<{ session: Session }>('POST', `/sessions/${enc(id)}/model`, { configId, model }),
   /** 会话级思考强度：auto 跟随模型默认，off 关闭，low/medium/high 指定档位。 */
@@ -429,12 +438,31 @@ export const api = {
       text,
       ...(name ? { name } : {}),
     }),
+  /** 把一张图片保存为会话草稿附件（输入框待发送附件，随草稿恢复）。 */
+  addDraftImageAttachment: (sessionId: string, dataUrl: string, name?: string) =>
+    request<{ ok: true; attachment: UiAttachment }>('POST', `/sessions/${enc(sessionId)}/draft/attachments`, {
+      dataUrl,
+      ...(name ? { name } : {}),
+    }),
+  /** 把一段文本保存为会话草稿文本附件（输入框待发送附件，随草稿恢复）。 */
+  addDraftTextAttachment: (sessionId: string, text: string, name?: string) =>
+    request<{ ok: true; attachment: UiAttachment }>('POST', `/sessions/${enc(sessionId)}/draft/attachments`, {
+      kind: 'text',
+      text,
+      ...(name ? { name } : {}),
+    }),
+  /** 移除单个草稿附件（同时删除服务端文件）。 */
+  deleteDraftAttachment: (sessionId: string, attachmentId: string) =>
+    request<{ ok: true }>('DELETE', `/sessions/${enc(sessionId)}/draft/attachments/${enc(attachmentId)}`),
+  /** 清空会话的全部草稿附件（发送成功后调用）。 */
+  clearDraftAttachments: (sessionId: string) =>
+    request<{ ok: true; removed: number }>('DELETE', `/sessions/${enc(sessionId)}/draft/attachments`),
+  /** 草稿附件内容地址（恢复草稿时取回图片/文本字节）。 */
+  draftAttachmentUrl: (attachmentId: string) => `${BASE}/draft-attachments/${enc(attachmentId)}`,
   retrySession: (id: string, runId?: string | null) =>
     request<RetryResponse>('POST', `/sessions/${enc(id)}/retry`, runId ? { runId } : {}),
   stopSession: (id: string) => request<StopResponse>('POST', `/sessions/${enc(id)}/stop`),
   getSessionContext: (id: string) => request<{ context: SessionContextView }>('GET', `/sessions/${enc(id)}/context`),
-  compactSession: (id: string) =>
-    request<{ compacted: boolean; reason?: string; context: SessionContextView }>('POST', `/sessions/${enc(id)}/compact`, {}),
   resetSessionSummary: (id: string) => request<{ ok: boolean; context: SessionContextView }>('DELETE', `/sessions/${enc(id)}/context/summary`),
   decompressAcpBlock: (id: string, blockId: string) =>
     request<{ ok: boolean; result?: string; context: SessionContextView }>(

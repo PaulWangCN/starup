@@ -356,7 +356,7 @@ describe('文本文件附件：HTTP API 与上下文展开', () => {
     expect(viaRunner.messages[viaRunner.messages.length - 1].content).toMatch(
       new RegExp(`^<acp tokens="\\d+" type="user">m\\d+</acp>${expectedBlock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
     );
-    const svc = new WebContextService(store, 'cm', resolveImage, resolveText);
+    const svc = new WebContextService(store, resolveImage, resolveText);
     const viaService = svc.build(sessionC);
     expect(viaService.messages[viaService.messages.length - 1].content).toMatch(
       new RegExp(`^<acp tokens="\\d+" type="user">m\\d+</acp>${expectedBlock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
