@@ -81,6 +81,7 @@ import { budgetBlockReason } from './budget';
 import { ScheduleService } from './scheduler';
 import { preflightWorkspace, prepareWorkspaceDependencies } from './preflight';
 import { discoverWorkspaceAgentDocs } from './agentDocs';
+import { resolveGitHabit } from './gitHabit';
 import { buildAcceptanceReport, createAcceptanceReportShare } from './acceptanceReport';
 import { captureBrowserEvidence, readEvidenceScreenshot } from './browserEvidence';
 import {
@@ -815,6 +816,32 @@ export function createWebApp(
       const row = store.getWorkspaceRow(req.params.id);
       if (!row) throw new NotFoundError('工作区不存在');
       res.json(discoverWorkspaceAgentDocs(row.path));
+    })
+  );
+
+  // 工作区 git 交付习惯（工作区设置 > AGENTS.md / CLAUDE.md 的 git 小节 > 无约定）。
+  app.get(
+    '/api/workspaces/:id/git-habit',
+    h(async (req: any, res: any) => {
+      const row = store.getWorkspaceRow(req.params.id);
+      if (!row) throw new NotFoundError('工作区不存在');
+      const habit = await resolveGitHabit(store, row.id, row.path);
+      res.json({ habit });
+    })
+  );
+
+  app.put(
+    '/api/workspaces/:id/git-habit',
+    h(async (req: any, res: any) => {
+      const row = store.getWorkspaceRow(req.params.id);
+      if (!row) throw new NotFoundError('工作区不存在');
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      if (typeof body.text !== 'string') throw new BadRequestError('text 必须是字符串');
+      await updateWorkspace(store, row.id, { gitHabit: body.text });
+      const fresh = store.getWorkspaceRow(row.id);
+      const habit = await resolveGitHabit(store, row.id, fresh?.path ?? row.path);
+      broadcast('workspaces', row.id);
+      res.json({ habit });
     })
   );
 
@@ -1693,24 +1720,43 @@ export function createWebApp(
     })
   );
 
-  // 验收通过后自动交付（提交 → 合并 base → push）失败时的人工重试；幂等，重复触发返回 409。
+  // 成果事实包：代码当前位置、改动概况、最近验证结论、git 习惯与交付状态（只读）。
+  app.get(
+    '/api/tasks/:id/outcome',
+    h(async (req: any, res: any) => {
+      res.json({ outcome: await orchestrator.getOutcome(req.params.id) });
+    })
+  );
+
+  // 按需 git 交付动作（commit / merge / push）：完成后返回最新交付状态与成果事实包；无法启动时返回 409。
   app.post(
-    '/api/tasks/:id/deliver/retry',
-    h((req: any, res: any) => {
+    '/api/tasks/:id/deliver/:action',
+    h(async (req: any, res: any) => {
       const id = req.params.id;
+      const action = String(req.params.action || '');
+      if (action !== 'commit' && action !== 'merge' && action !== 'push') {
+        throw new BadRequestError(`不支持的交付动作：${action}`);
+      }
       const row = store.getSessionRow(id);
       if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
-      const result = orchestrator.delivery.retry(id);
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const commitMessage =
+        typeof body.commit_message === 'string'
+          ? body.commit_message
+          : typeof body.commitMessage === 'string'
+            ? body.commitMessage
+            : undefined;
+      const result = await orchestrator.delivery.startAction(id, action, {
+        confirmed: body.confirmed === true,
+        commitMessage,
+      });
       if (!result.started) {
-        throw new ConflictError(result.reason || '当前交付状态无法重试');
+        throw new ConflictError(result.reason || '交付动作无法启动');
       }
+      await orchestrator.delivery.waitForIdle(id);
       broadcast('tasks', id);
       broadcast('sessions', id);
-      res.status(202).json({
-        started: true,
-        delivery: result.delivery,
-        workflow: orchestrator.getWorkflow(id),
-      });
+      res.json({ delivery: orchestrator.delivery.getDelivery(id), outcome: await orchestrator.getOutcome(id) });
     })
   );
 

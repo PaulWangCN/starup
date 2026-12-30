@@ -46,6 +46,9 @@ export { removeWorktreeMetadata } from './worktreeDeps';
 
 export type WorkspaceRow = Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>;
 
+/** 工作区 git 习惯文本上限（字符）。 */
+export const MAX_GIT_HABIT_CHARS = 4000;
+
 /** 默认 worktree 根目录：数据目录所在盘的 `<盘符>:\starup-worktrees`；非 Windows 放在用户主目录。 */
 export function defaultWorktreeRoot(dataDir: string): string {
   if (process.platform === 'win32') {
@@ -279,7 +282,8 @@ export async function createWorkspace(store: WebStore, body: any): Promise<Works
   const now = Date.now();
   const name = (typeof body?.name === 'string' && body.name.trim()) || path.basename(canonical) || canonical;
   const color = typeof body?.color === 'string' && body.color.trim() ? body.color.trim() : null;
-  const row: WorkspaceRow = { id: uuid(), name, path: canonical, baseBranch, color, createdAt: now, updatedAt: now };
+  const gitHabit = typeof body?.gitHabit === 'string' ? body.gitHabit.trim().slice(0, MAX_GIT_HABIT_CHARS) : '';
+  const row: WorkspaceRow = { id: uuid(), name, path: canonical, baseBranch, color, gitHabit, createdAt: now, updatedAt: now };
   store.insertWorkspace(row);
   invalidateWorkspaceGitCache();
   return workspaceView(store, row);
@@ -309,6 +313,10 @@ export async function updateWorkspace(store: WebStore, id: string, body: any): P
   }
   if (body?.color !== undefined) {
     next.color = body.color === null ? null : typeof body.color === 'string' && body.color.trim() ? body.color.trim() : null;
+  }
+  if (body?.gitHabit !== undefined) {
+    // 非字符串忽略（保持原值）；字符串 trim 后最长 4000 字符。
+    if (typeof body.gitHabit === 'string') next.gitHabit = body.gitHabit.trim().slice(0, MAX_GIT_HABIT_CHARS);
   }
   next.updatedAt = Date.now();
   store.updateWorkspace(next);
