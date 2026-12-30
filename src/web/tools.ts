@@ -9,6 +9,7 @@ import {
   renderCodeImpact,
 } from './codeIntelligence';
 import type { WebSearchRuntime } from './webSearch';
+import type { SubagentToolMeta } from '../shared/apiTypes';
 import {
   DEFAULT_EOL,
   UTF8_BOM,
@@ -75,6 +76,8 @@ export interface ToolExecutionResult {
   error?: string;
   /** 结构化执行元数据（如命令执行的实际 backend、退出码、耗时）。 */
   metadata?: Record<string, any>;
+  /** delegate_task / dispatch_worker 的结构化子代理关联元数据（供聊天/任务界面关联子代理记录）。 */
+  subagentMeta?: SubagentToolMeta;
 }
 
 export interface MemoryToolRuntime {
