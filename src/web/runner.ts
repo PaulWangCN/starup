@@ -1299,15 +1299,22 @@ export class WebRunner {
 
   /**
    * 图片能力三态：
-   * - 支持：能力标签含 vision / multimodal / image，或内置模型目录声明输入模态含 image（如 deepseek-v4.1-flash）；
-   * - 明确不支持：能力标签显式声明纯文本（text-only，或仅 ['text']）→ 拦截；
+   * - 支持：用户手动覆盖 visionOverride=true；或能力标签含 vision / multimodal / image；或内置模型目录声明输入模态含 image（如 deepseek-v4.1-flash）；
+   * - 明确不支持：用户手动覆盖 visionOverride=false；或没有支持证据时能力标签显式声明纯文本（text-only，或仅 ['text']）→ 拦截；
    * - 未知：只有 tools / reasoning 等功能标签，或旧配置 / 自建网关没有能力字段 → 放行，由上游实际能力决定。
    *
    * 注意：厂商 /models 的 capabilities 往往只列功能特性（OpenCode Go 等对所有模型都返回 tools / reasoning），
-   * 不能用“标签非空但没有 vision”推断不支持，否则多模态模型会被误拦截。
+   * 有些兼容网关还会给出不完整的 input_modalities:["text"]；不能用它覆盖已知支持证据，
+   * 否则多模态模型会在同步模型后被误拦截。用户的手动覆盖优先级最高。
    */
   private assertVisionSupport(model: EffectiveModel): void {
     const ref = (model.record.models || []).find((m) => m.id === model.model);
+    if (ref?.visionOverride === true) return;
+    if (ref?.visionOverride === false) {
+      throw new BadRequestError(
+        `当前模型「${model.model}」已被手动标记为不支持图片输入。请在「模型」页编辑该模型，把图片能力改为「支持」或「自动」，或切换到支持视觉的模型后再发送图片；已输入的草稿和图片不会被清空。`
+      );
+    }
     const caps = Array.isArray(ref?.capabilities)
       ? ref.capabilities
           .filter((c): c is string => typeof c === 'string')
@@ -1315,19 +1322,20 @@ export class WebRunner {
           .filter(Boolean)
       : [];
     if (caps.some((c) => /vision|multimodal|image|visual/.test(c))) return;
-    const explicitlyTextOnly = caps.includes('text-only') || (caps.length > 0 && caps.every((c) => c === 'text'));
-    if (explicitlyTextOnly) {
-      throw new BadRequestError(
-        `当前模型「${model.model}」未标记图片理解能力（vision）。请切换到支持视觉的模型后再发送图片，或在「模型」页刷新该供应商的模型能力；已输入的草稿和图片不会被清空。`
-      );
-    }
     // 内置目录（来自 DSH pi-ai 模型元数据）：已知支持图片的模型直接放行。
+    // 支持证据优先于厂商 /models 的纯文本声明，避免同步后被不完整的能力标签误拦。
     const catalogInputs = resolveCatalogInputModalities(model.model, {
       provider: model.record.provider,
       providerId: model.record.id,
       baseUrl: model.record.baseUrl,
     });
     if (catalogInputs?.includes('image')) return;
+    const explicitlyTextOnly = caps.includes('text-only') || (caps.length > 0 && caps.every((c) => c === 'text'));
+    if (explicitlyTextOnly) {
+      throw new BadRequestError(
+        `当前模型「${model.model}」未标记图片理解能力（vision）。请切换到支持视觉的模型后再发送图片，或在「模型」页编辑该模型、把图片能力设为「支持」（手动覆盖），或在「模型」页刷新该供应商的模型能力；已输入的草稿和图片不会被清空。`
+      );
+    }
     // 其余为未知：允许尝试，由上游实际能力决定。
   }
 

@@ -49,7 +49,7 @@ function modelsSourceLabel(source: ProviderConfig['modelsSource']): string {
   return '旧数据 · 待同步';
 }
 
-export function ModelsPage() {
+export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const toast = useToast();
   const { data, loading, error, reload } = useProviders();
 
@@ -212,34 +212,57 @@ export function ModelsPage() {
   };
 
   const showSkeleton = loading && !data;
+  const headActions = (
+    <>
+      <IconButton
+        label="刷新模型配置"
+        icon={refreshing ? <Spinner size={15} /> : <RefreshCw size={15} />}
+        onClick={() => void refresh()}
+        disabled={refreshing}
+      />
+      <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
+        添加模型配置
+      </Button>
+    </>
+  );
 
   return (
-    <div className="page models-page">
-      <header className="page-head">
-        <div className="page-head-main">
-          <div className="page-title-row">
-            <span className="page-title-icon" aria-hidden="true">
-              <Cpu size={20} />
-            </span>
-            <h1 className="page-title">模型</h1>
-            {data && <span className="count-chip">共 {providers.length} 个配置</span>}
+    <div className={cx(!embedded && 'page', 'models-page', embedded && 'is-embedded')}>
+      {embedded ? (
+        <div className="models-embedded-head">
+          <div className="section-head">
+            <div className="section-head-main">
+              <h2 className="section-title">
+                <span className="section-icon">
+                  <Cpu size={16} aria-hidden="true" />
+                </span>
+                模型
+                {data && <span className="count-chip">共 {providers.length} 个配置</span>}
+              </h2>
+              <p className="section-desc">
+                管理模型厂家与 API Key，可用模型会通过厂商接口自动同步最新列表；编辑模型时可为每个模型手动指定是否支持图片输入（多模态）。会话可选择模型：会话覆盖 ＞ Agent 指定 ＞ 全局默认。
+              </p>
+            </div>
+            <div className="section-head-side">{headActions}</div>
           </div>
-          <p className="page-desc">
-            管理模型厂家与 API Key，可用模型会通过厂商接口自动同步最新列表。会话可选择模型：会话覆盖 ＞ Agent 指定 ＞ 全局默认。
-          </p>
         </div>
-        <div className="page-head-actions">
-          <IconButton
-            label="刷新模型配置"
-            icon={refreshing ? <Spinner size={15} /> : <RefreshCw size={15} />}
-            onClick={() => void refresh()}
-            disabled={refreshing}
-          />
-          <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
-            添加模型配置
-          </Button>
-        </div>
-      </header>
+      ) : (
+        <header className="page-head">
+          <div className="page-head-main">
+            <div className="page-title-row">
+              <span className="page-title-icon" aria-hidden="true">
+                <Cpu size={20} />
+              </span>
+              <h1 className="page-title">模型</h1>
+              {data && <span className="count-chip">共 {providers.length} 个配置</span>}
+            </div>
+            <p className="page-desc">
+              管理模型厂家与 API Key，可用模型会通过厂商接口自动同步最新列表；编辑模型时可为每个模型手动指定是否支持图片输入（多模态）。会话可选择模型：会话覆盖 ＞ Agent 指定 ＞ 全局默认。
+            </p>
+          </div>
+          <div className="page-head-actions">{headActions}</div>
+        </header>
+      )}
 
       {error && <ErrorBanner message={error} onRetry={() => void reload()} />}
 
@@ -406,6 +429,16 @@ export function ModelsPage() {
                             <Star size={10} aria-hidden="true" fill="currentColor" className="star-default-icon" />
                           )}
                           <span className="model-chip-text">{m.id}</span>
+                          {m.visionOverride === true && (
+                            <span className="model-chip-vision-tag is-yes" title="已手动标记：支持图片输入（多模态）">
+                              图片
+                            </span>
+                          )}
+                          {m.visionOverride === false && (
+                            <span className="model-chip-vision-tag is-no" title="已手动标记：不支持图片输入">
+                              无图
+                            </span>
+                          )}
                           <span className="model-chip-meta">{formatContextWindow(win.contextWindow)}</span>
                           <span className={`model-price-badge is-${pr.source}`}>{pricingSourceLabel(pr.source)}</span>
                         </span>

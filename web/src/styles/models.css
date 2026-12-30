@@ -592,6 +592,78 @@
 .model-chip.is-default .model-chip-star, .model-chip-star:hover { opacity: 1; color: var(--star-default); }
 .model-chip-meta { font-size: 10.5px; opacity: .55; }
 
+/* 模型图片（多模态）能力手动覆盖 ---------------------------------------------- */
+.model-chip-vision {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--text-3);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.model-chip-vision.is-yes { color: var(--accent); }
+.model-chip-vision.is-no { color: var(--danger); }
+.model-chip-vision-select {
+  height: 18px;
+  max-width: 52px;
+  padding: 0 1px;
+  font: inherit;
+  font-size: 10px;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.model-chip-vision:hover .model-chip-vision-select,
+.model-chip-vision-select:focus-visible {
+  border-color: var(--border);
+  background: var(--bg-hover);
+}
+.model-chip-vision-tag {
+  flex-shrink: 0;
+  padding: 1px 4px;
+  font-size: 9.5px;
+  font-weight: 550;
+  line-height: 1.3;
+  border-radius: 4px;
+}
+.model-chip-vision-tag.is-yes {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.model-chip-vision-tag.is-no {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+/* 设置页内嵌的模型列表（点击设置二级菜单「模型」直接展示，无多余入口卡片） ------- */
+.models-page.is-embedded {
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.models-page.is-embedded .models-embedded-head .section-head {
+  margin-bottom: 0;
+}
+.models-page.is-embedded .global-default-bar {
+  margin-bottom: 0;
+}
+.models-page.is-embedded .providers-grid {
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+}
+.models-page.is-embedded .models-foot-hint {
+  margin-top: 0;
+}
+.models-page.is-embedded .page-surface {
+  padding: 0;
+}
+
 /* 模型目录解析结果：价格来源徽标与默认模型生效价摘要 */
 .model-price-badge {
   display: inline-flex;

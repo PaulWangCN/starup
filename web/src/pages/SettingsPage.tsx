@@ -10,7 +10,6 @@ import {
   Bot,
   Check,
   CheckCircle2,
-  ChevronRight,
   Copy,
   Cpu,
   Database,
@@ -41,6 +40,7 @@ import { WebSearchPanel } from '../components/settings/WebSearchPanel';
 import { SpeechPanel } from '../components/settings/SpeechPanel';
 import { UtilityModelPanel } from '../components/settings/UtilityModelPanel';
 import { SubagentModelPanel } from '../components/settings/SubagentModelPanel';
+import { ModelsPage } from './ModelsPage';
 import { useUpdate } from '../components/update/UpdateProvider';
 import { useTheme } from '../hooks/useTheme';
 import { copyText } from '../lib/clipboard';
@@ -66,25 +66,6 @@ function CopyButton({ text, label, onCopied, onFailed }: { text: string; label: 
     </IconButton>
   );
 }
-
-interface SetupLink {
-  href: string;
-  icon: ReactNode;
-  title: string;
-  tag: string;
-  desc: string;
-}
-
-/** 仍归设置管理的两个配置入口；MCP、Hooks 等可选能力已归入侧栏一级「能力」。 */
-const SETUP_LINKS: SetupLink[] = [
-  {
-    href: '#/models',
-    icon: <Cpu size={18} aria-hidden="true" />,
-    title: '模型',
-    tag: '供应商与默认',
-    desc: '配置模型供应商、API Key 与全局默认模型。',
-  },
-];
 
 type SettingsSectionId =
   | 'models'
@@ -120,7 +101,7 @@ const SETTINGS_SECTION_GROUPS: SettingsSectionGroup[] = [
     id: 'models-capabilities',
     label: '模型与能力',
     items: [
-      { id: 'models', label: '模型入口', hint: '供应商与全局默认模型入口', icon: <Cpu size={15} aria-hidden="true" /> },
+      { id: 'models', label: '模型', hint: '模型供应商、API Key 与全局默认模型', icon: <Cpu size={15} aria-hidden="true" /> },
       { id: 'utility', label: 'AI 辅助功能模型', hint: '会话标题生成、上下文压缩、记忆提炼等 AI 辅助功能使用的模型', icon: <Sparkles size={15} aria-hidden="true" /> },
       { id: 'subagent', label: '子代理模型', hint: '工作子代理与只读子代理使用的模型', icon: <Bot size={15} aria-hidden="true" /> },
       { id: 'websearch', label: '联网搜索', hint: '搜索服务与联网工具配置', icon: <Globe size={15} aria-hidden="true" /> },
@@ -469,39 +450,8 @@ export function SettingsPage() {
           ) : settings ? (
             <>
               <div className="settings-panel" hidden={section !== 'models'}>
-                {/* ---------- 模型（设置侧入口） ---------- */}
-                <section className="section-card" aria-labelledby="settings-setup-title">
-                  <div className="section-head">
-                    <div className="section-head-main">
-                      <h2 className="section-title" id="settings-setup-title">
-                        <span className="section-icon">
-                          <Cpu size={16} aria-hidden="true" />
-                        </span>
-                        模型
-                      </h2>
-                      <p className="section-desc">
-                        配置留在设置里；MCP、Hooks 等可选能力已归入侧栏「能力」，需要时从那里进入。
-                      </p>
-                    </div>
-                  </div>
-                  <div className="settings-entry-grid">
-                    {SETUP_LINKS.map((item) => (
-                      <a key={item.href} href={item.href} className="cap-card" title={item.desc}>
-                        <span className="cap-card-icon" aria-hidden="true">
-                          {item.icon}
-                        </span>
-                        <span className="cap-card-body">
-                          <span className="cap-card-head">
-                            <span className="cap-card-title">{item.title}</span>
-                            <span className="cap-card-tag">{item.tag}</span>
-                          </span>
-                          <span className="cap-card-desc">{item.desc}</span>
-                        </span>
-                        <ChevronRight size={15} className="cap-card-arrow" aria-hidden="true" />
-                      </a>
-                    ))}
-                  </div>
-                </section>
+                {/* ---------- 模型：直接展示供应商与模型列表，不再经过中间入口卡片 ---------- */}
+                <ModelsPage embedded />
               </div>
               <div className="settings-panel" hidden={section !== 'utility'}>
                 <UtilityModelPanel settings={settings} onSettings={setSettings} />
