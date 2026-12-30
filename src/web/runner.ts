@@ -2478,6 +2478,22 @@ export class WebRunner {
     this.precheckRunnable(row);
     const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
     const listText = files.length ? files.join('、') : '（未提供）';
+    // 基线相对任务分支新增的提交（旧调用方不传时为空，不为消息追加该节）
+    const baseCommits = (Array.isArray(info?.baseCommits) ? info.baseCommits : [])
+      .map((c) => ({
+        sha: String(c?.sha ?? '').trim(),
+        author: String(c?.author ?? '').replace(/\s+/g, ' ').trim(),
+        subject: String(c?.subject ?? '').replace(/\s+/g, ' ').trim(),
+      }))
+      .filter((c) => c.sha)
+      .slice(0, 8);
+    const baseCommitCount =
+      typeof info?.baseCommitCount === 'number' && Number.isFinite(info.baseCommitCount) && info.baseCommitCount >= 0
+        ? Math.floor(info.baseCommitCount)
+        : baseCommits.length;
+    const baseSection: string[] = baseCommits.length
+      ? ['', '## 基线新增的提交（供判断冲突上下文）', ...baseCommits.map((c) => `- ${c.sha} ${c.author}: ${c.subject}`)]
+      : [];
     const text = [
       '【自动通知 · 合并冲突】',
       '交付时把任务分支合并到基线分支发生冲突，需要你在当前任务工作目录中解决后提交。本轮结束后系统会自动重试交付。',
@@ -2490,6 +2506,7 @@ export class WebRunner {
       `- 工作目录：${info.workDir}`,
       `- taskTip（冲突时任务分支提交）：${info.taskTip}`,
       `- 主仓根目录：${info.repoRoot}`,
+      ...baseSection,
       '',
       '## 处理规则',
       '- 智能合并原则：逐个阅读冲突文件双方（任务分支与基线分支）的改动与上下文；没有实质矛盾时保留双方的有效改动（必要时合并逻辑），并运行相关验证（类型检查、相关测试）确认合并结果可用。',
@@ -2518,6 +2535,8 @@ export class WebRunner {
         taskTip: info.taskTip,
         workDir: info.workDir,
         repoRoot: info.repoRoot,
+        baseCommits,
+        baseCommitCount,
       },
     });
     this.beginRun(row, runId, message.id, {

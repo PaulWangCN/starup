@@ -331,6 +331,15 @@ test('冲突后自动通知总控：merge 回合消息进入任务对话，tip �
     taskTip,
     repoRoot: ctx.repo,
     conflictFiles: ['shared.txt'],
+    // 基线相对任务分支多出的提交摘要（冲突上下文）
+    baseCommits: [
+      {
+        sha: git(ctx.repo, ['log', '-1', '--format=%h', masterBefore]),
+        author: 'Starup Tester',
+        subject: 'other task edit shared',
+      },
+    ],
+    baseCommitCount: 1,
   });
 
   // 自动通知消息（merge 提示）已进入任务对话

@@ -522,6 +522,15 @@ describe('验收后自动交付（worktree 模式）', () => {
         taskTip,
         repoRoot: ctx.repo,
         conflictFiles: ['shared.txt'],
+        // 基线相对任务分支多出的提交：另一个任务对 master 的提交（冲突上下文摘要）
+        baseCommits: [
+          {
+            sha: git(ctx.repo, ['log', '-1', '--format=%h', masterBefore]),
+            author: 'Starup Tester',
+            subject: 'other task edit shared',
+          },
+        ],
+        baseCommitCount: 1,
       });
       // 先 fail 再回调：回调发生时状态已落盘、失败事件已发出、没有 delivered、集成 worktree 已移除
       expect(call.statusAtCall).toBe('failed');
