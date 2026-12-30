@@ -1840,6 +1840,21 @@
   color: var(--text);
 }
 
+/* 未解决项勾选框（验收卡片「处理未解决」多选） */
+.task-verify-finding-check {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.task-verify-finding-check:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
 .task-verify-finding-title {
   font-weight: 620;
   overflow-wrap: anywhere;
@@ -2748,7 +2763,11 @@
 
 .task-accept-issues ul {
   margin: 4px 0 0;
-  padding-left: 18px;
+  padding-left: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
 
 .task-accept-issues li {
@@ -2757,11 +2776,25 @@
   overflow-wrap: anywhere;
 }
 
-.task-accept-issues small {
-  display: block;
-  margin-top: 3px;
-  font-size: 11px;
-  color: var(--text-3);
+/* 旧格式 issues 的勾选框（「处理未解决」多选） */
+.task-accept-issue-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.task-accept-issue-check > input {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.task-accept-issue-check > span {
+  min-width: 0;
 }
 
 /* 结构化验证记录嵌入验收卡片（结构解析出的结论，列宽更紧凑） */
