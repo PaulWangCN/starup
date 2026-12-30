@@ -779,6 +779,18 @@ export class WorkflowOrchestrator {
       gitMode: 'worktree',
       isolation: true,
     });
+    if (fresh.baseSync?.note) {
+      // 重建工作区时同样把开工同步提示（远端领先 / fetch 降级 / 分叉）记入任务时间线。
+      this.recordEvent(taskId, {
+        type: 'info',
+        phase: 'execute',
+        actorKind: 'system',
+        actorName: '开工同步',
+        title: '开工同步提示',
+        detail: fresh.baseSync.note,
+        status: 'info',
+      });
+    }
   }
 
   /** 确保任务有可用的执行目录（必要时重建已清理的隔离 worktree）。 */
