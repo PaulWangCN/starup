@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Brain, ChevronDown } from 'lucide-react';
 import { cx } from '../../lib/cx';
+import { AcpRefText } from './AcpRefTag';
 
 export function ReasoningBlock({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -26,7 +27,11 @@ export function ReasoningBlock({ text, streaming = false }: { text: string; stre
         <span className="reasoning-count">{chars} 字</span>
         <ChevronDown size={14} className="reasoning-chev" aria-hidden="true" />
       </button>
-      {open && <div className="reasoning-body">{text}</div>}
+      {open && (
+        <div className="reasoning-body">
+          <AcpRefText text={text} />
+        </div>
+      )}
     </div>
   );
 }

@@ -40,6 +40,7 @@ import { LiveElapsed } from '../components/task/LiveElapsed';
 import { TeamConstellation } from '../components/task/TeamConstellation';
 import { DeliveryChip, DeliveryStatusBadge, TaskDeliveryStatus } from '../components/task/DeliveryStatus';
 import { AgentQuestionCard } from '../components/AgentQuestionCard';
+import { AcpRefText } from '../components/chat/AcpRefTag';
 import { RateLimitBanner } from '../components/RateLimitBanner';
 import { cx } from '../lib/cx';
 import { keepIfSame } from '../lib/snapshot';
@@ -1780,7 +1781,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                         {m.role === 'user' ? (m.content.startsWith('【自动通知') ? '系统通知' : '你') : session?.agentName || '总控'}
                       </div>
                       <div className="task-msg-body">
-                        {m.content ? <div className="task-msg-text">{m.content}</div> : null}
+                        {m.content ? <div className="task-msg-text"><AcpRefText text={m.content} /></div> : null}
                         {m.toolCalls && m.toolCalls.length > 0 && (
                           <div className="task-msg-tools">
                             {m.toolCalls.map((tc) => (

@@ -1,8 +1,9 @@
-import { Suspense, lazy, memo } from 'react';
-import { AlertCircle, Loader2, RotateCcw, Sparkles } from 'lucide-react';
+import { Suspense, lazy, memo, useState } from 'react';
+import { AlertCircle, CornerDownRight, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import type { LiveState, UiMessage } from '../../types';
 import { Badge, Button } from '../ui';
 import { cx } from '../../lib/cx';
+import { AcpRefText } from './AcpRefTag';
 import { MessageAttachments } from './MessageAttachments';
 import { ReasoningBlock } from './ReasoningBlock';
 import { ToolCallCard, type AnyToolCall } from './ToolCallCard';
@@ -19,15 +20,60 @@ interface AssistantBodyProps {
   finishReason?: string | null;
 }
 
+/**
+ * 带工具调用的助手消息里，正文通常只是调用工具前的一句过渡语（例如 “Next I will read …”）。
+ * 这类短文本不按正常正文段落渲染，而是压成贴着工具卡片组的弱化「过程说明」：小字号、次要色、单行截断、可展开。
+ * 含代码块/标题/列表/多段的较长正文视为正式内容，仍走 msg-content。
+ */
+export function isToolPreamble(text: string): boolean {
+  const t = text.trim();
+  if (!t || t.length > 320) return false;
+  if (t.includes('```')) return false;
+  if (/\n\s*\n/.test(t)) return false;
+  if (/(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|>)/.test(t)) return false;
+  return true;
+}
+
+/** 过渡语按纯文本展示，去掉会被裸露出来的常见行内 Markdown 记号（反引号、加粗、链接地址）。 */
+function plainPreamble(text: string): string {
+  return text
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/\[([^\]\n]+)\]\((?:https?:)?\/\/[^)\s]+\)/g, '$1');
+}
+
+function ToolPreamble({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const trimmed = plainPreamble(text.trim());
+  const expandable = trimmed.length > 72 || trimmed.includes('\n');
+  return (
+    <div className={cx('tool-preamble', open && 'is-open')}>
+      <CornerDownRight size={13} className="tool-preamble-icon" aria-hidden="true" />
+      <span className={cx('tool-preamble-text', !open && 'is-clamped')} title={open ? undefined : trimmed}>
+        <AcpRefText text={trimmed} />
+      </span>
+      {expandable && (
+        <button type="button" className="tool-preamble-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          {open ? '收起' : '展开'}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function AssistantBody({ content, reasoning, toolCalls, streaming, stopped, finishReason }: AssistantBodyProps) {
   const hasReasoning = !!reasoning && reasoning.trim().length > 0;
   const toolList = toolCalls ?? [];
   const hasContent = content.length > 0;
+  const preamble = toolList.length > 0 && hasContent && isToolPreamble(content);
+  const showBody = hasContent && !preamble;
   const isEmpty = !hasContent && !hasReasoning && toolList.length === 0;
 
   return (
     <>
       {hasReasoning && <ReasoningBlock text={reasoning as string} streaming={streaming} />}
+      {preamble && <ToolPreamble text={content} />}
       {toolList.length > 0 && (
         <div className="tool-list">
           {toolList.map((t) => (
@@ -35,14 +81,22 @@ function AssistantBody({ content, reasoning, toolCalls, streaming, stopped, fini
           ))}
         </div>
       )}
-      {hasContent && (
+      {showBody && (
         <div className="msg-content">
           {streaming ? (
             // 流式阶段只渲染纯文本（增量已由 useChatSession 合批），避免每个增量都重跑 Markdown 解析与语法高亮；
             // 本轮结束后由落库消息走下面的完整 Markdown 渲染。
-            <div className="md-lazy-fallback">{content}</div>
+            <div className="md-lazy-fallback">
+              <AcpRefText text={content} />
+            </div>
           ) : (
-            <Suspense fallback={<div className="md-lazy-fallback">{content}</div>}>
+            <Suspense
+              fallback={
+                <div className="md-lazy-fallback">
+                  <AcpRefText text={content} />
+                </div>
+              }
+            >
               <Markdown content={content} />
             </Suspense>
           )}
