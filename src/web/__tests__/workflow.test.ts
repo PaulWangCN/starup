@@ -199,11 +199,12 @@ function coordinatorTurn(turn: { calls: Array<{ name: string; args: any }>; last
     return { sse: textResponse('任务完成：共享目录中的子代理成果已就绪。'), delayMs: 0 };
   }
   if (scenario === 'rework') {
-    if (turn.lastUser.includes('【打回重做】')) {
+    if (turn.lastUser.includes('【打回重做】') || turn.lastUser.includes('【验收阶段反馈】')) {
       if (names.length === 0) return { sse: toolResponse('complete_task', { summary: '已按打回意见补充边界检查并复验。' }), delayMs: 0 };
       return { sse: textResponse('已按打回意见完成修改与复验。'), delayMs: 0 };
     }
-    if (names.length === 0) return { sse: toolResponse('complete_task', { summary: '初版工作总结已提交，等待验收。' }), delayMs: 0 };
+    if (names.length === 0) return { sse: toolResponse('submit_report', { title: '初版汇报', summary: '初版完成，请验收' }), delayMs: 0 };
+    if (names.length === 1) return { sse: toolResponse('complete_task', { summary: '初版工作总结已提交，等待验收。' }), delayMs: 0 };
     return { sse: textResponse('初版完成。'), delayMs: 0 };
   }
   if (scenario === 'pause-resume') {
@@ -593,6 +594,11 @@ test('打回重做：人工打回清空验收状态、计数递增，并把打�
     '等待初版完成'
   );
   expect(store.getTaskPlan(taskId)?.summary).toContain('初版');
+  const inboxReports = (view: any) =>
+    (view?.groups || [])
+      .flatMap((g: any) => g.items || [])
+      .filter((it: any) => it.group === 'report' && it.taskId === taskId);
+  expect(inboxReports((await api('GET', '/inbox')).data)).toHaveLength(1);
 
   const reworkStart = requests.length;
   const reworked = await api('POST', `/tasks/${taskId}/workflow/rework`, { reason: '补充边界检查并复验' });
@@ -600,6 +606,9 @@ test('打回重做：人工打回清空验收状态、计数递增，并把打�
   expect(reworked.data.workflow.plan?.reworkCount).toBe(1);
   expect(reworked.data.workflow.plan?.acceptedAt).toBeNull();
   expect(reworked.data.workflow.plan?.status).toBe('executing');
+  // 打回即视为用户已处理上一条总控汇报：汇报标记已读、收件箱消项
+  expect(store.listReports(taskId)[0].readAt).toBeTruthy();
+  expect(inboxReports((await api('GET', '/inbox')).data)).toHaveLength(0);
 
   const done = await waitWorkflow(
     taskId,
@@ -621,6 +630,63 @@ test('打回重做：人工打回清空验收状态、计数递增，并把打�
           m.role === 'user' &&
           String(m.content ?? '').includes('【打回重做】') &&
           String(m.content ?? '').includes('补充边界检查并复验')
+      )
+    )
+  ).toBe(true);
+});
+
+test('待验收阶段在概览对话发消息：任务切回执行中、收件箱汇报消失，总控按反馈继续并重新提交验收', async () => {
+  scenario = 'rework';
+  const ws = await createWorkspace('awaiting-chat', false);
+  const taskId = await createTask(ws.id, {
+    title: '待验收对话反馈',
+    description: '初版完成后在概览对话里提出修改，任务应回到执行中并重新提交验收。',
+  });
+  await waitWorkflow(
+    taskId,
+    (v) => v.plan?.status === 'completed' && v.phase === 'awaiting_acceptance' && !v.running,
+    30000,
+    '等待初版完成'
+  );
+  const inboxReports = (view: any) =>
+    (view?.groups || [])
+      .flatMap((g: any) => g.items || [])
+      .filter((it: any) => it.group === 'report' && it.taskId === taskId);
+  expect(inboxReports((await api('GET', '/inbox')).data)).toHaveLength(1);
+
+  const sendStart = requests.length;
+  const sent = await api('POST', `/sessions/${taskId}/messages`, { content: '请把语气改得更简洁一点' });
+  expect(sent.status).toBe(202);
+  // 发送反馈后任务立即离开待验收：回到执行中并清空待验收状态
+  const afterSend = await api('GET', `/tasks/${taskId}/workflow`);
+  expect(afterSend.data.workflow.phase).toBe('developing');
+  expect(afterSend.data.workflow.plan.status).toBe('executing');
+  expect(afterSend.data.workflow.plan.acceptedAt).toBeNull();
+  expect(afterSend.data.workflow.currentStage?.kind).toBe('execution');
+  expect(afterSend.data.workflow.plan.reworkCount).toBe(1);
+  // 用户在对话里回应后，上一条待验收的汇报标记已读并从收件箱消失
+  expect(store.listReports(taskId)[0].readAt).toBeTruthy();
+  expect(inboxReports((await api('GET', '/inbox')).data)).toHaveLength(0);
+
+  const done = await waitWorkflow(
+    taskId,
+    (v) =>
+      v.plan?.status === 'completed' &&
+      v.phase === 'awaiting_acceptance' &&
+      !v.running &&
+      v.plan?.reworkCount === 1,
+    30000,
+    '等待验收阶段反馈后的总控完成'
+  );
+  expect(done.plan.summary).toContain('已按打回意见');
+  const feedbackReqs = requests.slice(sendStart);
+  expect(
+    feedbackReqs.some((p: any) =>
+      (p.messages || []).some(
+        (m: any) =>
+          m.role === 'user' &&
+          String(m.content ?? '').includes('【验收阶段反馈】') &&
+          String(m.content ?? '').includes('请把语气改得更简洁一点')
       )
     )
   ).toBe(true);
