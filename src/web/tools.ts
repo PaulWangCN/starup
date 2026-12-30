@@ -1493,7 +1493,7 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
         function: {
           name: 'submit_report',
           description:
-            '由你（总控）主动向用户的收件箱提交一条汇报。只在确实有必要让用户知晓（阶段性结论、需要用户知晓的风险/取舍、完成摘要等）时使用；不要每个步骤都发，也不要把子代理原始汇报直接转发了事。',
+            '由你（总控）主动向用户的收件箱提交一条汇报，会立即进入用户收件箱并触发桌面通知。只用于过程中确实有必要让用户知晓的进展、风险或取舍；不要每个步骤都发，也不要把子代理原始汇报直接转发了事。不要用它宣布任务完成或等待验收——任务通过只读验证、进入待验收后，系统会自动向用户收件箱发送完成通知。',
           parameters: {
             type: 'object',
             properties: {
@@ -1510,7 +1510,7 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
         function: {
           name: 'complete_task',
           description:
-            '任务目标已全部完成并经过你核验后，调用本工具结束任务并进入「待验收」状态。必须如实填写完成摘要（做了什么、验证结果、遗留问题）；未完成时不要调用。要求没有运行中的 worker，且已汇报并带独立分支的 worker 成果已合并（不需要的也应在摘要中说明）。若全程未派发 worker，必须在 summary 中说明为什么不需要派发（例如属于单点小改）。',
+            '任务目标已全部完成并经过你核验后，调用本工具结束任务并进入「待验收」状态。必须如实填写完成摘要（做了什么、验证结果、遗留问题）；未完成时不要调用。要求没有运行中的 worker，且已汇报并带独立分支的 worker 成果已合并（不需要的也应在摘要中说明）。若全程未派发 worker，必须在 summary 中说明为什么不需要派发（例如属于单点小改）。验证通过、任务进入待验收后，系统会自动向用户收件箱发送「任务完成，等你验收」通知，无需事先用 submit_report 汇报完成。',
           parameters: {
             type: 'object',
             properties: {
