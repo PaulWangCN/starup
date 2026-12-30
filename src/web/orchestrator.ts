@@ -29,6 +29,8 @@ import {
   VerificationRecord,
   WorkflowView,
   WorkflowWorker,
+  DeliveryAction,
+  TaskOutcomeView,
 } from './types';
 import {
   MAX_VERIFICATION_ROUNDS,
@@ -44,6 +46,7 @@ import { COORDINATOR_AGENT_ID } from './roles';
 import { coordinatorAgentView } from './agents';
 import { resolveEffectiveModel, resolveSubagentModel } from './providers';
 import { DeliveryManager, toDeliveryView, type MergeConflictInfo } from './delivery';
+import { buildTaskOutcome } from './outcome';
 import { withRepoLock } from './repoLock';
 import { cleanupStepWorkspace, cleanupWorktree, createStepWorkspace, provisionWorktree } from './workspaces';
 import { buildPhaseInfo } from './taskPhase';
@@ -60,6 +63,7 @@ export interface WorkflowRunnerLike {
   onTaskStageChanged?: (taskId: string, from: string | null, to: string, row: SessionRow) => void;
   isTaskBusy?: (taskId: string) => boolean;
   onTaskRunSettled?: (taskId: string, result?: WorkflowTurnResult) => void;
+  /** 兼容保留：合并冲突自动处理已下线，编排器不再接线（旧测试/伪 Runner 仍可声明）。 */
   runConflictResolveTurn?: (
     taskId: string,
     info: MergeConflictInfo
@@ -193,35 +197,6 @@ export function looksLikeAwaitingUserReply(text: string): boolean {
   return false;
 }
 
-/** 合并冲突上下文中「基线新增提交」摘要（最多 8 条），旧调用方不传时按空处理。 */
-interface MergeBaseCommitBrief {
-  sha: string;
-  author: string;
-  subject: string;
-}
-
-function normalizeBaseCommits(input: unknown): MergeBaseCommitBrief[] {
-  if (!Array.isArray(input)) return [];
-  const out: MergeBaseCommitBrief[] = [];
-  for (const item of input) {
-    const raw = (item ?? {}) as { sha?: unknown; author?: unknown; subject?: unknown };
-    const sha = cleanText(raw.sha, 64).replace(/\s+/g, ' ');
-    if (!sha) continue;
-    out.push({
-      sha,
-      author: cleanText(raw.author, 120).replace(/\s+/g, ' '),
-      subject: cleanText(raw.subject, 200).replace(/\s+/g, ' '),
-    });
-    if (out.length >= 8) break;
-  }
-  return out;
-}
-
-function normalizeBaseCommitCount(input: unknown, fallback: number): number {
-  const n = typeof input === 'number' ? input : Number.NaN;
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
-}
-
 export class WorkflowOrchestrator {
   private store: WebStore;
   private runner: WorkflowRunnerLike;
@@ -237,12 +212,8 @@ export class WorkflowOrchestrator {
   private workerQueues = new Map<string, string[]>();
   private workerTurnTokens = new Map<string, number>();
   private stoppingWorkers = new Set<string>();
-  /** 待处理的合并冲突（任务 → 最近一次冲突上下文）。 */
-  private pendingMergeConflicts = new Map<string, MergeConflictInfo>();
+  /** 保留给 isTaskBusy 等既有判断（自动合并冲突处理已下线，此集合恒为空）。 */
   private mergeAssisting = new Set<string>();
-  private mergeConflictRounds = new Map<string, number>();
-  private mergeSettling = new Set<string>();
-  private mergeLastSettled = new Map<string, string>();
   /** 正在运行的验证轮次（按任务 id），期间拒绝并发启动/完成。 */
   private verifying = new Set<string>();
   /** 进行中的只读验证上下文（按验证子代理会话 id 索引，供 record_verification 回调使用）。 */
@@ -267,12 +238,11 @@ export class WorkflowOrchestrator {
       store,
       emitEvent: (taskId, e) => {
         try {
-          if (e.type === 'delivered') this.clearMergeConflictState(taskId);
           this.recordEvent(taskId, {
             type: e.type,
             phase: 'accept',
             actorKind: 'system',
-            actorName: '自动交付',
+            actorName: 'git 交付',
             title: e.title,
             detail: e.detail ?? '',
             status: e.status ?? 'running',
@@ -282,26 +252,7 @@ export class WorkflowOrchestrator {
         }
       },
       onChange: (taskId) => {
-        try {
-          const d = this.store.getTaskDelivery(taskId);
-          if (d && (d.status === 'done' || d.status === 'skipped')) this.clearMergeConflictState(taskId);
-        } catch {
-          /* ignore */
-        }
         this.notify(taskId);
-      },
-      onMergeConflict: (taskId, info) => {
-        try {
-          const snapshot: MergeConflictInfo = {
-            ...info,
-            conflictFiles: Array.isArray(info?.conflictFiles) ? [...info.conflictFiles] : [],
-          };
-          setImmediate(() => {
-            void this.handleMergeConflict(taskId, snapshot);
-          });
-        } catch {
-          /* 回调异常不得影响交付状态与事件 */
-        }
       },
     });
     runner.workflowHooks = {
@@ -316,6 +267,7 @@ export class WorkflowOrchestrator {
       submitReport: (ctx, args) => this.submitReport(ctx, args),
       completeTask: (ctx, args) => this.completeTask(ctx, args),
       recordVerification: (ctx, args) => this.recordVerification(ctx, args),
+      gitDeliver: (ctx, args) => this.gitDeliver(ctx, args),
     };
     runner.onAutoFlowTask = (taskId) => {
       setImmediate(() => {
@@ -332,22 +284,9 @@ export class WorkflowOrchestrator {
     runner.isTaskBusy = (taskId) => this.busy.has(taskId) || this.mergeAssisting.has(taskId) || this.verifying.has(taskId);
     runner.onTaskRunSettled = (taskId, result) => {
       try {
-        if (this.pendingMergeConflicts.has(taskId)) {
-          void this.settleMergeConflictTurn(taskId);
-          return;
-        }
         if (result?.status === 'completed') this.markAwaitingUserIfYielded(taskId);
       } catch {
         /* 自动入口不向 HTTP 层抛错 */
-      }
-    };
-    runner.resolveTaskRunMode = (taskId) => {
-      try {
-        if (!this.pendingMergeConflicts.has(taskId)) return undefined;
-        const d = this.store.getTaskDelivery(taskId);
-        return d && d.status === 'failed' ? 'merge' : undefined;
-      } catch {
-        return undefined;
       }
     };
     runner.onDeliveredTaskMessage = (taskId, content, opts) =>
@@ -570,7 +509,11 @@ export class WorkflowOrchestrator {
     return this.getWorkflow(taskId);
   }
 
-  /** 交付物验收：接受当前交付并触发自动交付（commit → 合并回基线 → push）。 */
+  /**
+   * 交付物验收：只改状态（写 acceptedAt、标记汇报已读、记录 accepted 事件并通知）。
+   * 不执行任何 git 写入、不写入 task_deliveries、不清理 worktree / 任务分支；
+   * 后续 git 交付由用户或总控按需触发 commit / merge / push 动作。
+   */
   accept(taskId: string): WorkflowView {
     const row = this.requireTask(taskId);
     const board = this.boardOf(row);
@@ -585,23 +528,80 @@ export class WorkflowOrchestrator {
       throw new BadRequestError('任务尚未完成交付，暂时不能验收');
     }
     if (plan.acceptedAt) return this.getWorkflow(taskId);
-    this.clearMergeConflictState(taskId);
     const t = now();
     this.savePlan(plan, { acceptedAt: t });
     // 验收通过即视为用户已处理该任务的汇报：标记已读，收件箱自动消项（任务页的汇报记录仍保留）。
     this.store.markReportsReadByTask(taskId);
+    const summary = String(plan.summary ?? '').trim();
     this.recordEvent(taskId, {
       type: 'accepted',
       phase: 'accept',
       actorKind: 'user',
       actorName: '你',
       title: '已验收交付物',
-      detail: plan.summary ?? '',
+      detail: [summary, '验收只标记状态，不执行 git 操作；代码保留在任务分支/工作树'].filter(Boolean).join('\n'),
       status: 'done',
     });
     this.notify(taskId);
-    this.delivery.start(taskId);
     return this.getWorkflow(taskId);
+  }
+
+  /** 成果事实包：代码当前位置、改动概况、最近验证结论、git 习惯与交付状态（只读）。 */
+  async getOutcome(taskId: string): Promise<TaskOutcomeView> {
+    this.requireTask(taskId);
+    return buildTaskOutcome(this.store, taskId);
+  }
+
+  /** git_deliver 工具：按需触发 commit / merge / push 交付动作，等待完成后返回结果。 */
+  private async gitDeliver(ctx: WorkflowHookContext, args: any): Promise<ToolExecutionResult> {
+    const taskId = ctx.taskId;
+    const action = typeof args?.action === 'string' ? args.action.trim() : '';
+    if (action !== 'commit' && action !== 'merge' && action !== 'push') {
+      return { success: false, error: `git_deliver 的 action 必须是 commit / merge / push，收到：${action || '(空)'}` };
+    }
+    const confirmed = args?.confirmed === true;
+    const commitMessage =
+      typeof args?.commit_message === 'string'
+        ? args.commit_message
+        : typeof args?.commitMessage === 'string'
+          ? args.commitMessage
+          : undefined;
+    try {
+      const res = await this.delivery.startAction(taskId, action as DeliveryAction, { confirmed, commitMessage });
+      if (!res.started) {
+        if (res.needsConfirmation) {
+          return {
+            success: false,
+            error: `${res.reason ?? '该 git 交付动作需要用户确认'}。请先调用 ask_user 征得用户同意，再带 confirmed: true 重新调用 git_deliver。`,
+          };
+        }
+        return { success: false, error: res.reason ?? '交付动作未能启动' };
+      }
+      await this.delivery.waitForIdle(taskId);
+      const delivery = this.delivery.getDelivery(taskId);
+      if (delivery && delivery.status === 'failed') {
+        return {
+          success: false,
+          error: delivery.error ?? `${action} 失败`,
+          result: `交付动作 ${action} 失败：${delivery.error ?? '未知错误'}`,
+          metadata: { action, delivery },
+        };
+      }
+      const outcome = await buildTaskOutcome(this.store, taskId).catch(() => null);
+      const lines = [`交付动作 ${action} 完成（状态：${delivery?.status ?? '未知'}）。`];
+      if (delivery?.commit) lines.push(`任务分支提交：${delivery.commit}`);
+      if (delivery?.mergeCommit) lines.push(`基线合并提交：${delivery.mergeCommit}`);
+      if (delivery?.pushedAt) lines.push(`推送时间：${new Date(delivery.pushedAt).toISOString()}`);
+      if (outcome?.git) {
+        lines.push(
+          `当前分支：${outcome.git.branch}（基线 ${outcome.git.baseBranch}），工作区：${outcome.git.workDir}${outcome.git.dirty ? '（有未提交改动）' : '（干净）'}，领先基线 ${outcome.git.commitsAhead} 个提交`
+        );
+      }
+      this.notify(taskId);
+      return { success: true, result: lines.join('\n'), metadata: { action, delivery, outcome } };
+    } catch (e) {
+      return { success: false, error: errText(e) };
+    }
   }
 
   /** 验收打回 / 用户要求继续修改：把反馈发给总控并继续推进任务。 */
@@ -624,9 +624,8 @@ export class WorkflowOrchestrator {
     const wasAccepted = plan.acceptedAt != null;
     if (wasAccepted) {
       if (this.delivery.isRunning(taskId)) {
-        throw new ConflictError('自动交付正在进行中，请等待交付完成后再提交修改要求');
+        throw new ConflictError('git 交付动作正在进行中，请等待完成后再提交修改要求');
       }
-      this.clearMergeConflictState(taskId);
       this.store.deleteTaskDelivery(taskId);
     }
     const target = board.stages.find((s) => s.kind === 'execution') ?? board.stages.find((s) => s.kind === 'planning');
@@ -658,7 +657,7 @@ export class WorkflowOrchestrator {
           '【验收后反馈】用户此前已经验收当前交付，但实际查看效果后提出了以下反馈。请在保留已交付成果的基础上，在本任务中继续修改：',
           note,
           '',
-          '处理要求：先确认当前工作区与基线（上次交付的改动已合并）；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
+          '处理要求：先确认当前工作区与基线（验收不会自动提交或合并：用户可能已自行提交/合并，也可能改动仍留在任务分支，请先用 git 状态核对）；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
         ].join('\n')
       : [
           '【打回重做】用户没有通过当前交付，提出了以下修改要求，请据此调整并重新完成验证：',
@@ -697,7 +696,7 @@ export class WorkflowOrchestrator {
     if (!plan) throw new BadRequestError('任务还没有可继续修改的交付物');
     if (plan.acceptedAt == null) throw new BadRequestError('任务尚未验收交付，不能按已交付反馈重新打开');
     if (this.delivery.isRunning(taskId)) {
-      throw new ConflictError('自动交付正在进行中，请稍候几秒再发送反馈');
+      throw new ConflictError('git 交付动作正在进行中，请稍候几秒再发送反馈');
     }
     const note = cleanText(content, 8000);
     if (!note) throw new BadRequestError('请填写反馈内容');
@@ -707,7 +706,6 @@ export class WorkflowOrchestrator {
     // 先准备好可用工作区，失败时不破坏已交付状态
     await this.ensureTaskWorkspaceForCoordinator(taskId);
 
-    this.clearMergeConflictState(taskId);
     this.store.deleteTaskDelivery(taskId);
     if (row.taskStatus !== target.id) this.store.updateTask(taskId, { status: target.id });
     this.savePlan(plan, {
@@ -735,7 +733,7 @@ export class WorkflowOrchestrator {
       '【验收后反馈】用户此前已经验收当前交付，但实际查看效果后提出了以下反馈。请在保留已交付成果的基础上，在本任务中继续修改：',
       note,
       '',
-      '处理要求：先确认当前工作区与基线（上次交付的改动已合并）；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
+      '处理要求：先确认当前工作区与基线（验收不会自动提交或合并：用户可能已自行提交/合并，也可能改动仍留在任务分支，请先用 git 状态核对）；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
     ].join('\n');
     return this.beginCoordinatorRun(taskId, prompt, opts);
   }
@@ -1347,6 +1345,18 @@ export class WorkflowOrchestrator {
         return {
           success: true,
           result: `已派发子代理「${name}」（id: ${id}${workspace.branch ? `，独立分支 ${workspace.branch}` : '，与任务共享工作目录'}）。它会异步执行；请用 wait_worker 等待其完成（或继续做其他独立工作），完成后用 merge_worker 把成果合并回任务工作目录。`,
+          // 结构化子代理元数据：供运行器写入 UiToolCall / LiveToolCall / SSE tool_call_end，前端无需解析文本。
+          subagentMeta: {
+            kind: 'worker',
+            label: name,
+            role,
+            agentName: name,
+            model: subagentModel?.model ?? taskModel?.model ?? null,
+            sessionId: session.id,
+            workerId: id,
+            turns: null,
+            durationMs: null,
+          },
         };
       } catch (e) {
         this.store.updateWorker(id, { status: 'failed', error: snippet(errText(e), 500), updatedAt: now() });
@@ -2676,222 +2686,6 @@ export class WorkflowOrchestrator {
         touched = true;
       }
       if (touched) this.notify(task.id);
-    }
-  }
-
-  // ------------------------------------------------------------------ 合并冲突自动处理（交付）
-
-  private clearMergeConflictState(taskId: string): void {
-    this.pendingMergeConflicts.delete(taskId);
-    this.mergeConflictRounds.delete(taskId);
-    this.mergeLastSettled.delete(taskId);
-    this.mergeAssisting.delete(taskId);
-  }
-
-  private async handleMergeConflict(taskId: string, info: MergeConflictInfo): Promise<void> {
-    let assisting = false;
-    try {
-      const row = this.store.getSessionRow(taskId);
-      if (!row || row.kind !== 'task') return;
-      const plan = this.store.getTaskPlan(taskId);
-      if (!plan || plan.acceptedAt == null) return;
-      const deliveryRow = this.store.getTaskDelivery(taskId);
-      if (!deliveryRow || deliveryRow.status !== 'failed') return;
-      if (this.busy.has(taskId) || this.mergeAssisting.has(taskId)) return;
-      this.pendingMergeConflicts.set(taskId, info);
-      const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
-      const rounds = this.mergeConflictRounds.get(taskId) ?? 0;
-      if (rounds >= MAX_MERGE_AI_ROUNDS) {
-        this.recordMergeConflictEvent(taskId, info, false, `已达自动通知上限 ${MAX_MERGE_AI_ROUNDS} 轮`, rounds);
-        this.notifyMergeConflictManual(taskId, info, `自动通知已达 ${MAX_MERGE_AI_ROUNDS} 轮上限`);
-        return;
-      }
-      const runTurn = this.runner.runConflictResolveTurn;
-      if (typeof runTurn !== 'function') {
-        this.recordMergeConflictEvent(taskId, info, false, '当前 Runner 不支持自动处理合并冲突', rounds);
-        this.notifyMergeConflictManual(taskId, info, '当前 Runner 不支持自动处理合并冲突');
-        return;
-      }
-      const nextRound = rounds + 1;
-      this.mergeConflictRounds.set(taskId, nextRound);
-      this.mergeAssisting.add(taskId);
-      assisting = true;
-      this.recordMergeConflictEvent(taskId, info, true, `第 ${nextRound}/${MAX_MERGE_AI_ROUNDS} 轮`, nextRound);
-      try {
-        const turn = await runTurn.call(this.runner, taskId, info);
-        if (turn && turn.result) await turn.result;
-      } catch (e) {
-        this.recordEvent(taskId, {
-          type: 'failure',
-          phase: 'accept',
-          actorKind: 'system',
-          actorName: '自动交付',
-          title: '合并冲突自动处理失败，已转为人工协助',
-          detail: `自动通知总控处理合并冲突失败：${snippet(errText(e), 300)}。请与总控在任务对话中沟通解决冲突。`,
-          status: 'failed',
-          payload: { kind: 'merge_conflict', conflictFiles: files, round: nextRound, degraded: true },
-        });
-        this.notifyMergeConflictManual(taskId, info, `自动处理失败：${snippet(errText(e), 120)}`);
-      }
-    } catch {
-      /* 自动处置入口不向交付或 HTTP 层抛错 */
-    } finally {
-      if (assisting) {
-        this.mergeAssisting.delete(taskId);
-        try {
-          await this.settleMergeConflictTurn(taskId);
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-  }
-
-  private async settleMergeConflictTurn(taskId: string): Promise<void> {
-    if (this.mergeSettling.has(taskId)) return;
-    const info = this.pendingMergeConflicts.get(taskId);
-    if (!info) return;
-    this.mergeSettling.add(taskId);
-    try {
-      if (this.busy.has(taskId)) return;
-      const deliveryRow = this.store.getTaskDelivery(taskId);
-      if (!deliveryRow || deliveryRow.status !== 'failed') return;
-      const round = this.mergeConflictRounds.get(taskId) ?? 0;
-      const files = (Array.isArray(info.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
-      const listText = files.join('、') || '（未列出冲突文件）';
-      const tip = await revParse(info.repoRoot, `refs/heads/${info.taskBranch}`).catch(() => null);
-      const sig = `${info.baseTip}|${info.taskTip}|${deliveryRow.attempts}|${round}|${tip ?? ''}`;
-      if (this.mergeLastSettled.get(taskId) === sig) return;
-      this.mergeLastSettled.set(taskId, sig);
-      if (!tip) {
-        this.recordEvent(taskId, {
-          type: 'info',
-          phase: 'accept',
-          actorKind: 'system',
-          actorName: '自动交付',
-          title: '合并冲突回合结束：无法读取任务分支，未自动重试交付',
-          detail: `无法读取任务分支 ${info.taskBranch}（${info.repoRoot}）的最新提交，请在任务对话中与总控确认后重试交付。`,
-          status: 'info',
-          payload: { kind: 'merge_conflict', conflictFiles: files, retried: false, reason: 'rev_parse_failed' },
-        });
-        return;
-      }
-      if (tip === info.taskTip) {
-        this.recordEvent(taskId, {
-          type: 'info',
-          phase: 'accept',
-          actorKind: 'system',
-          actorName: '自动交付',
-          title: '合并冲突回合结束：任务分支未更新，未自动重试交付',
-          detail: `任务分支 ${info.taskBranch} 仍停留在冲突时的提交（${info.taskTip.slice(0, 10)}），冲突文件：${listText}。需要在任务对话中继续与总控确认如何解决。`,
-          status: 'info',
-          payload: { kind: 'merge_conflict', conflictFiles: files, retried: false, reason: 'tip_unchanged' },
-        });
-        return;
-      }
-      this.pendingMergeConflicts.set(taskId, { ...info, taskTip: tip });
-      const retry = this.delivery.retry(taskId);
-      if (!retry.started) {
-        this.recordEvent(taskId, {
-          type: 'failure',
-          phase: 'accept',
-          actorKind: 'system',
-          actorName: '自动交付',
-          title: '合并冲突已解决，但自动重试交付未启动',
-          detail: `任务分支 ${info.taskBranch} 已更新到 ${tip.slice(0, 10)}，但自动重试交付被拒绝：${retry.reason ?? '未知原因'}。请与总控在任务对话中确认后重试交付。`,
-          status: 'failed',
-          payload: {
-            kind: 'merge_conflict',
-            conflictFiles: files,
-            retried: false,
-            reason: retry.reason ?? 'retry_rejected',
-            taskTip: tip,
-          },
-        });
-        this.notifyMergeConflictManual(taskId, info, `自动重试交付被拒绝：${retry.reason ?? '未知原因'}`);
-        return;
-      }
-      this.recordEvent(taskId, {
-        type: 'info',
-        phase: 'accept',
-        actorKind: 'system',
-        actorName: '自动交付',
-        title: '合并冲突已解决，自动重试交付',
-        detail: `任务分支 ${info.taskBranch} 已从 ${info.taskTip.slice(0, 10)} 前进到 ${tip.slice(0, 10)}，已自动重试交付。`,
-        status: 'info',
-        payload: { kind: 'merge_conflict', conflictFiles: files, retried: true, taskTip: tip },
-      });
-    } catch {
-      /* 判定失败不影响交付状态与后续操作 */
-    } finally {
-      this.mergeSettling.delete(taskId);
-    }
-  }
-
-  private recordMergeConflictEvent(
-    taskId: string,
-    info: MergeConflictInfo,
-    autoNotified: boolean,
-    summary: string,
-    round: number
-  ): void {
-    const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
-    const listText = files.join('、') || '（未列出冲突文件）';
-    const baseCommits = normalizeBaseCommits(info?.baseCommits);
-    const baseCommitCount = normalizeBaseCommitCount(info?.baseCommitCount, baseCommits.length);
-    this.recordEvent(taskId, {
-      type: 'info',
-      phase: 'accept',
-      actorKind: 'system',
-      actorName: '自动交付',
-      title: autoNotified ? '检测到合并冲突，已自动通知总控处理' : '检测到合并冲突，未自动通知总控',
-      detail: `合并到 ${info.baseBranch} 发生冲突：${listText}；${autoNotified ? `已自动通知总控在任务对话中处理（${summary}）` : `未自动通知总控（${summary}）`}。`,
-      status: 'info',
-      payload: {
-        kind: 'merge_conflict',
-        autoNotified,
-        conflictFiles: files,
-        baseBranch: info.baseBranch,
-        baseTip: info.baseTip,
-        taskBranch: info.taskBranch,
-        taskTip: info.taskTip,
-        workDir: info.workDir,
-        repoRoot: info.repoRoot,
-        baseCommits,
-        baseCommitCount,
-        round,
-      },
-    });
-  }
-
-  /** 向任务对话追加面向用户的协作提示（不触发运行；用于自动处理停止时的兜底沟通）。 */
-  private notifyMergeConflictManual(taskId: string, info: MergeConflictInfo, reason: string): void {
-    try {
-      const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
-      const listText = files.join('、') || '（未列出冲突文件）';
-      // 基线相对任务分支新增的提交（最多列 8 条，超出用「等 N 个」），帮助用户判断冲突上下文
-      const baseCommits = normalizeBaseCommits(info?.baseCommits);
-      const baseCommitCount = normalizeBaseCommitCount(info?.baseCommitCount, baseCommits.length);
-      const baseLines: string[] = [];
-      if (baseCommits.length > 0) {
-        baseLines.push('基线更新的提交：');
-        for (const c of baseCommits.slice(0, 8)) baseLines.push(`- ${c.sha} ${c.author}: ${c.subject}`);
-        if (baseCommitCount > baseCommits.slice(0, 8).length) {
-          baseLines.push(`- 等 ${baseCommitCount} 个提交（仅列出前 ${baseCommits.slice(0, 8).length} 个）`);
-        }
-      }
-      const content = [
-        '【自动通知 · 合并冲突需在对话中与总控一起处理】',
-        `交付时把任务分支合并到 ${info.baseBranch} 发生冲突，自动处理已停止：${reason}。`,
-        `- 冲突文件：${listText}`,
-        `- 任务分支：${info.taskBranch}（工作目录：${info.workDir}）`,
-        ...baseLines,
-        '请在下方任务对话中与总控沟通冲突点与取舍；解决后由总控提交到任务分支，再重试交付。',
-      ].join('\n');
-      this.store.addMessage(taskId, { role: 'user', content });
-      this.notify(taskId);
-    } catch {
-      /* 提示失败不影响编排器与交付 */
     }
   }
 

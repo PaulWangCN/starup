@@ -186,7 +186,7 @@ describe('普通咨询的只读边界与独立开发任务', () => {
           }
           return;
         }
-        // 咨询命令执行开关用例：read 模式发起只读命令（需审批），write 模式发起会写文件的命令（应被硬拒绝）。
+        // 咨询命令执行用例（默认开启）：read 模式发起只读命令（需审批），write 模式发起会写文件的命令（应被硬拒绝）。
         if (consultExecTurn) {
           if (last?.role === 'tool') {
             res.end(text('本轮查询结束。'));
@@ -292,7 +292,7 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('普通咨询真实请求只携带只读工具，不含 MCP/终端/写入；隐藏工具即使被模型调用，也在审批前拦截', async () => {
+  it('普通咨询真实请求默认携带只读工具与受控 bash，不含 MCP/写入；隐藏工具即使被模型调用，也在审批前拦截', async () => {
     const sid = await createConsult();
     const mcpTool = jest.spyOn(mcp, 'callTool');
     const mcpRow = await apiResponse('POST', '/mcp', {
@@ -311,12 +311,15 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     const main = received.find((p) => tools(p).includes('start_task'));
     expect(main).toBeDefined();
     expect(tools(main)).not.toEqual(expect.arrayContaining(['write']));
-    expect(tools(main)).not.toEqual(expect.arrayContaining(['edit', 'bash', 'submit_plan', 'mcp__consult-test__write_remote']));
+    expect(tools(main)).not.toEqual(expect.arrayContaining(['edit', 'submit_plan', 'mcp__consult-test__write_remote']));
     expect(main.tools).not.toHaveLength(0);
     // 4 个 ACP 上下文管理工具（compress/decompress/search_context/acp_status）仅在内存/会话内生效，属于只读咨询边界内
-    expect(main.tools.length).toBeLessThanOrEqual(19);
+    expect(main.tools.length).toBeLessThanOrEqual(20);
     expect(tools(main)).toEqual(expect.arrayContaining(['compress', 'decompress', 'search_context', 'acp_status']));
-    expect(main.messages[0].content).toContain('本轮固定只读');
+    // 普通咨询会话无需任何开关即默认携带受控 bash（逐条审批），提示词为默认咨询命令执行说明而非固定只读
+    expect(tools(main)).toContain('bash');
+    expect(main.messages[0].content).toContain('默认可执行只读/查询类命令');
+    expect(main.messages[0].content).not.toContain('本轮固定只读');
     expect(mcpTool).not.toHaveBeenCalled();
     expect(tools(main)).toContain('start_task');
     expect(tools(main)).toContain('ask_user');
@@ -336,7 +339,7 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     expect(first).toBeDefined();
     rawAttempt = false;
     await send(sid2, '实现细节先讨论一下');
-    expect(received.some((p) => p.messages.some((m: any) => m.role === 'tool' && String(m.content).includes('本轮固定只读')))).toBe(true);
+    expect(received.some((p) => p.messages.some((m: any) => m.role === 'tool' && String(m.content).includes('本轮普通咨询中不可用')))).toBe(true);
     expect(fs.existsSync(path.join(cwd, 'must-not-write.txt'))).toBe(false);
     expect(store.listApprovals({ status: 'pending' })).toHaveLength(0);
     expect(mcpTool).not.toHaveBeenCalled();
@@ -419,7 +422,7 @@ describe('普通咨询的只读边界与独立开发任务', () => {
       expect(triggered).toBe(1);
       expect(sawRunningAtTrigger).toBe(false);
       // start_task 成功后本轮不置 terminalToolSuccess：同一轮继续拿到工具结果并给用户简短回复，
-      // 且该轮工具集仍只有只读工具（没有 write / bash / submit_plan）。
+      // 且该轮工具集仍是咨询边界（只读检索 + 受控 bash，没有 write / submit_plan）。
       const toolResultPayload = await waitFor(async () => {
         const p = received.find((payload) =>
           payload.messages?.some((m: any) => m.role === 'tool' && String(m.content).includes('任务 ID：'))
@@ -427,10 +430,11 @@ describe('普通咨询的只读边界与独立开发任务', () => {
         return p ?? null;
       });
       expect(tools(toolResultPayload)).not.toContain('write');
-      expect(tools(toolResultPayload)).not.toContain('bash');
       expect(tools(toolResultPayload)).not.toContain('submit_plan');
+      expect(tools(toolResultPayload)).toContain('bash');
       expect(tools(toolResultPayload)).toContain('start_task');
-      expect(toolResultPayload.messages[0].content).toContain('本轮固定只读');
+      expect(toolResultPayload.messages[0].content).toContain('默认可执行只读/查询类命令');
+      expect(toolResultPayload.messages[0].content).not.toContain('本轮固定只读');
       expect(received.some((payload) => {
         const lastMsg = payload.messages?.at(-1);
         return lastMsg?.role === 'tool' && String(lastMsg.content).includes('任务 ID：');
@@ -503,21 +507,14 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     await waitIdle(sid);
     expect(store.listApprovals({ status: 'pending' })).toHaveLength(0);
   });
-  it('咨询命令执行开关：默认关闭仍只读；开启后仅追加 bash，只读命令逐条审批执行，变更/凭据命令硬拒绝并引导建任务', async () => {
+  it('普通咨询默认可执行受控命令：无需开关即带 bash，只读命令逐条审批执行，变更命令硬拒绝并引导建任务，判定不依赖历史开关字段', async () => {
     const sid = await createConsult();
+    // 会话开关已移除：对外不再暴露 allowConsultExec 字段，旧路由已下线
     const before = await api('GET', `/sessions/${sid}`);
-    expect(before.session.allowConsultExec).toBe(false);
-    // 参数非法 400；非 chat（任务）会话不可设置 400
-    expect((await apiResponse('POST', `/sessions/${sid}/consult-exec`, { allow: 'yes' })).status).toBe(400);
-    const createdTask = await apiResponse('POST', '/tasks', { title: '不可开启咨询命令的任务', workspaceId, autoFlow: false, isolation: false });
-    expect(createdTask.status).toBe(201);
-    const taskId = createdTask.data.task.id;
-    expect((await apiResponse('POST', `/sessions/${taskId}/consult-exec`, { allow: true })).status).toBe(400);
-    const toggled = await apiResponse('POST', `/sessions/${sid}/consult-exec`, { allow: true });
-    expect(toggled.status).toBe(200);
-    expect(toggled.data.session.allowConsultExec).toBe(true);
+    expect(before.session.allowConsultExec).toBeUndefined();
+    expect((await apiResponse('POST', `/sessions/${sid}/consult-exec`, { allow: true })).status).toBe(404);
 
-    // 只读命令：工具集含 bash、不含 write/edit/MCP；提示词切换为咨询命令执行说明
+    // 只读命令：无需任何开关，工具集默认含 bash、不含 write/edit/MCP；提示词为默认咨询命令执行说明
     consultExecTurn = 'read';
     received.length = 0;
     const r1 = await apiResponse('POST', `/sessions/${sid}/messages`, { content: '查一下当前 Node 版本，不要改任何文件' });
@@ -541,8 +538,13 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     expect(tools(main)).not.toContain('write');
     expect(tools(main)).not.toContain('edit');
     expect(tools(main)).not.toContain('mcp__consult-test__write_remote');
-    expect(String(main.messages[0].content)).toContain('咨询命令执行');
-    expect(String(main.messages[0].content)).not.toContain('本轮固定只读');
+    const mainPrompt = String(main.messages[0].content);
+    expect(mainPrompt).toContain('默认可执行只读/查询类命令');
+    expect(mainPrompt).toContain('每条命令都需要用户批准');
+    expect(mainPrompt).toContain('会被硬拒绝');
+    expect(mainPrompt).toContain('start_task');
+    expect(mainPrompt).not.toContain('本轮固定只读');
+    expect(mainPrompt).not.toContain('已开启');
     const audit = store.listExecAudit(50).find((a) => a.command === 'node -v');
     expect(audit).toBeDefined();
     expect(audit?.exitCode).toBe(0);
@@ -564,14 +566,31 @@ describe('普通咨询的只读边界与独立开发任务', () => {
       .map((m: any) => String(m.content));
     expect(toolTexts.some((c: string) => c.includes('咨询轮不能执行') && c.includes('start_task'))).toBe(true);
 
-    // 关闭开关后恢复固定只读工具集
-    consultExecTurn = null;
-    expect((await apiResponse('POST', `/sessions/${sid}/consult-exec`, { allow: false })).status).toBe(200);
+    // 存量旧会话：把 allow_consult_exec 置 0（旧数据），咨询会话仍默认带 bash 能力（判定不依赖该字段）
+    const legacyAuditBefore = store.listExecAudit(50).length;
+    store.updateSession(sid, { allowConsultExec: false, updatedAt: Date.now() });
+    expect(store.getSessionRow(sid)?.allowConsultExec).toBe(false);
+    consultExecTurn = 'read';
     received.length = 0;
-    await send(sid, '继续讨论方案');
-    const offMain = received.find((p) => tools(p).includes('start_task'));
-    expect(offMain).toBeDefined();
-    expect(tools(offMain)).not.toContain('bash');
+    const legacyRun = await apiResponse('POST', `/sessions/${sid}/messages`, { content: '再查一次 Node 版本' });
+    expect(legacyRun.status).toBe(202);
+    const legacyPending = await waitFor(async () => {
+      const list = store.listApprovals({ status: 'pending' });
+      return list.length ? list[0] : null;
+    }, 10_000);
+    expect(legacyPending.toolName).toBe('bash');
+    expect(legacyPending.category).toBe('exec');
+    const legacyApproved = await apiResponse('POST', `/approvals/${legacyPending.id}`, { decision: 'approve_once', note: '' });
+    expect(legacyApproved.status).toBe(200);
+    await waitIdle(sid);
+    const legacyMain = received.find((p) => tools(p).includes('bash'));
+    expect(legacyMain).toBeDefined();
+    expect(tools(legacyMain)).toContain('start_task');
+    expect(tools(legacyMain)).not.toContain('write');
+    expect(tools(legacyMain)).not.toContain('edit');
+    expect(String(legacyMain.messages[0].content)).toContain('默认可执行只读/查询类命令');
+    expect(String(legacyMain.messages[0].content)).not.toContain('本轮固定只读');
+    expect(store.listExecAudit(50).length).toBeGreaterThan(legacyAuditBefore);
   });
 
 });

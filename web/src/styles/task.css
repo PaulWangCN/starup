@@ -120,6 +120,12 @@
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
+/* 待你处理：执行中但总控在等你回答/回复/确认，或待审批/失败待处理（与看板「待你处理」列同义）。 */
+.task-phase-pill.is-attention {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+}
 .task-phase-pill.is-verify {
   color: var(--purple);
   background: var(--purple-soft);
@@ -3316,7 +3322,7 @@
 /* 供应商 429 自动等待横幅（任务页）：位于视图标签上方，独立成行 */
 .task-rate-limit-banner { margin: 0 0 14px; }
 
-/* ---------- 头部实时阶段 + 自动交付徽标 ---------- */
+/* ---------- 头部实时阶段 + 交付状态徽标 ---------- */
 .task-meta-live {
   flex: 0 1 auto;
   max-width: 100%;
@@ -3360,6 +3366,16 @@
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
+.task-delivery-chip.is-idle {
+  color: var(--text-2);
+  background: var(--bg-muted);
+  border-color: var(--border-subtle);
+}
+.task-delivery-chip.is-skipped {
+  color: var(--text-3);
+  background: var(--bg-muted);
+  border-color: var(--border-subtle);
+}
 
 .task-delivery-spin {
   animation: task-delivery-rotate 0.9s linear infinite;
@@ -3370,177 +3386,34 @@
   }
 }
 
-/* ---------- 已验收交付：自动交付进度 ---------- */
-.task-delivery {
+/* ---------- 成果与交付面板（验收只标记状态，git 动作按需触发） ---------- */
+.task-outcome {
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
 }
 
-.task-delivery-flow {
+.task-outcome-head {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   min-width: 0;
-  padding: 12px 14px 11px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-muted);
 }
 
-.task-delivery-eyebrow {
+.task-outcome-eyebrow {
   font-size: 10.5px;
   font-weight: 700;
   letter-spacing: 0.08em;
   color: var(--text-3);
 }
 
-.task-delivery-steps {
-  display: flex;
-  align-items: flex-start;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  min-width: 0;
-}
-
-.task-delivery-step {
-  position: relative;
-  flex: 1 1 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  min-width: 0;
-  text-align: center;
-}
-
-.task-delivery-step:not(:last-child)::after {
-  content: '';
-  position: absolute;
-  top: 8px;
-  left: calc(50% + 13px);
-  right: calc(-50% + 13px);
-  height: 1px;
-  background: var(--border);
-}
-
-.task-delivery-step.is-done:not(:last-child)::after {
-  background: var(--success-border);
-}
-
-.task-delivery-step-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 17px;
-  height: 17px;
-  border-radius: 50%;
-  border: 1px solid var(--border);
-  background: var(--bg-panel);
-  color: var(--text-4);
-  flex: none;
-}
-
-.task-delivery-step.is-done .task-delivery-step-mark {
-  border-color: var(--success-border);
-  background: var(--success-soft);
-  color: var(--success);
-}
-
-.task-delivery-step.is-active .task-delivery-step-mark {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.task-delivery-step.is-skipped .task-delivery-step-mark {
-  border-style: dashed;
-  color: var(--text-3);
-}
-
-.task-delivery-step-dot {
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--text-4);
-}
-
-.task-delivery-step-label {
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.4;
-  color: var(--text-2);
-  max-width: 100%;
-  overflow-wrap: anywhere;
-}
-
-.task-delivery-step.is-active .task-delivery-step-label {
-  color: var(--text-strong);
-}
-
-.task-delivery-step.is-done .task-delivery-step-label {
-  color: var(--text);
-}
-
-.task-delivery-step-caption {
-  font-size: 10.5px;
-  line-height: 1.3;
-  color: var(--text-3);
-}
-
-.task-delivery-step.is-done .task-delivery-step-caption {
-  color: var(--success);
-}
-
-.task-delivery-step.is-active .task-delivery-step-caption {
-  color: var(--accent);
-}
-
-/* 交付事实：分支路径、commit、推送时间等可核查信息 */
-.task-delivery-facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
-  gap: 8px 14px;
-  margin: 0;
-  padding: 0;
-  min-width: 0;
-}
-
-.task-delivery-fact {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.task-delivery-facts dt {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--text-3);
-}
-
-.task-delivery-facts dd {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text);
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.task-delivery-facts dd.is-mono {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-}
-
-/* 等待第一轮自动交付记录落库 */
-.task-delivery-pending {
+.task-outcome-pending {
   display: flex;
   align-items: center;
   gap: 7px;
+  margin: 0;
   padding: 11px 13px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
@@ -3549,52 +3422,230 @@
   color: var(--text-2);
 }
 
-/* 无改动，无需交付 */
-.task-delivery-skip {
+.task-outcome-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 13px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-muted);
+  min-width: 0;
+}
+
+.task-outcome-block-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.6;
+  font-size: 12px;
+  font-weight: 700;
   color: var(--text-2);
+  min-width: 0;
 }
-
-.task-delivery-skip > svg {
+.task-outcome-block-head > svg {
   flex: none;
   color: var(--text-3);
 }
 
-/* 自动交付失败：错误详情 + 重试 */
-.task-delivery-failure {
+.task-outcome-verdict,
+.task-outcome-habit-source {
+  margin-left: auto;
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.task-outcome-verdict.is-pass {
+  color: var(--success);
+  background: var(--success-soft);
+  border-color: var(--success-border);
+}
+.task-outcome-verdict.is-fail {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+}
+
+.task-outcome-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.task-outcome-fact {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding: 11px 12px;
-  border: 1px solid var(--danger-border);
-  border-radius: var(--radius-md);
-  background: var(--danger-soft);
+  gap: 2px;
   min-width: 0;
 }
+.task-outcome-facts dt {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+.task-outcome-facts dd {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.task-outcome-facts dd.is-mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.task-outcome-facts dd.is-ok {
+  color: var(--success);
+}
+.task-outcome-facts dd.is-warn {
+  color: var(--danger);
+}
+.task-outcome-facts dd.is-muted {
+  color: var(--text-3);
+}
 
-.task-delivery-failure-head {
+.task-outcome-diffstat {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px 12px;
-  min-width: 0;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.task-outcome-diffstat strong {
+  color: var(--text);
+}
+.task-outcome-diffstat .is-add {
+  color: var(--success);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.task-outcome-diffstat .is-del {
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
 }
 
-.task-delivery-failure-title {
-  display: inline-flex;
-  align-items: center;
+.task-outcome-note {
+  display: flex;
+  align-items: flex-start;
   gap: 6px;
-  font-size: 12.5px;
-  font-weight: 700;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+  min-width: 0;
+}
+.task-outcome-note > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--text-3);
+}
+.task-outcome-note.is-warn,
+.task-outcome-note.is-warn > svg {
   color: var(--danger);
 }
 
+.task-outcome-meta {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+.task-outcome-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-outcome-commands {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.task-outcome-commands > li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-panel);
+}
+.task-outcome-commands code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-outcome-exit {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.task-outcome-exit.is-ok {
+  color: var(--success);
+}
+.task-outcome-exit.is-fail {
+  color: var(--danger);
+}
+
+.task-outcome-habit-text {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-panel);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-outcome-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.task-outcome-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+
+/* 交付动作失败：错误详情 */
 .task-delivery-error {
   margin: 0;
   padding: 9px 10px;
@@ -3843,16 +3894,17 @@
     flex: 1 1 auto;
     justify-content: center;
   }
-  .task-delivery-flow {
-    padding: 11px 12px 10px;
+  .task-outcome-block {
+    padding: 10px 11px;
   }
-  .task-delivery-facts {
+  .task-outcome-facts {
     grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
   }
-  .task-delivery-failure-head {
+  .task-outcome-actions {
     align-items: stretch;
   }
-  .task-delivery-failure-head .btn {
-    width: 100%;
+  .task-outcome-actions .btn {
+    flex: 1 1 auto;
+    justify-content: center;
   }
 }

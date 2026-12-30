@@ -31,6 +31,7 @@ import type {
   StageKind,
   StepStatus,
   StepUsageView,
+  SubagentToolMeta,
   TaskArtifact,
   TaskCheckpoint,
   TaskPhase,
@@ -68,6 +69,7 @@ export type {
   CostReportPricingSourceRow,
   CostReportSourceRow,
   CostReportTaskRow,
+  DeliveryAction,
   DeliveryReceiptStatus,
   DeliveryStatus,
   EvalAlert,
@@ -111,6 +113,7 @@ export type {
   EvalScheduleTriggerType,
   EvalScheduleUpdateInput,
   GitFileDiff,
+  GitHabit,
   GitInfo,
   HandledItem,
   HookAuditRecord,
@@ -185,6 +188,7 @@ export type {
   StageKind,
   StepStatus,
   StepUsageView,
+  SubagentToolMeta,
   TaskArtifact,
   TaskCheckpoint,
   TaskDeliveryView,
@@ -192,6 +196,7 @@ export type {
   TaskEventPhase,
   TaskEventType,
   TaskInstruction,
+  TaskOutcomeView,
   TaskPhase,
   TaskProgress,
   TaskReviewComment,
@@ -418,7 +423,7 @@ export interface WorkflowView {
   /** 全阶段历史（首次规划 + 每次返工/重写的归档 + 当前阶段）。 */
   phases?: PlanPhase[];
   runs: TaskRun[];
-  /** 验收通过后的自动交付状态（提交 → 合并主分支 → 推送）。 */
+  /** 最近一次按需触发的交付动作状态（提交 / 合并到基线 / 推送到远端）；验收本身不产生交付记录。 */
   delivery?: TaskDeliveryView | null;
   artifacts: TaskArtifact[];
   checkpoints?: TaskCheckpoint[];
@@ -519,8 +524,6 @@ export interface Session {
   model: SessionModelInfo | null;
   /** 会话级思考强度；'auto' 表示跟随模型默认。 */
   thinkingEffort?: ThinkingEffort;
-  /** 是否允许普通咨询轮执行受控只读命令（仅 kind === 'chat' 可设置）；缺省/旧数据为 false。 */
-  allowConsultExec?: boolean;
   task: SessionTaskInfo | null;
   workflow?: WorkflowSummary | null;
   running: boolean;
@@ -848,6 +851,8 @@ export interface SessionEvent {
   result?: string;
   error?: string;
   durationMs?: number;
+  /** tool_call_end 事件携带的子代理结构化元数据（delegate_task / dispatch_worker）。 */
+  subagent?: SubagentToolMeta | null;
   message?: UiMessage;
   status?: 'completed' | 'stopped' | 'error';
   /** usage 事件携带的会话/本轮实时用量与最新上下文占用。 */

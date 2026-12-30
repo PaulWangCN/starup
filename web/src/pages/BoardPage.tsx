@@ -426,8 +426,17 @@ export function BoardPage() {
 
   const inboxTotal = inbox?.total ?? 0;
   const myTasks = useMemo(() => new Set(boardTasks.map((t) => t.id)), [boardTasks]);
+  // 只统计归属看板任务（myTasks）的收件箱条目；对话类提问（targetKind='chat'）不属于任何看板任务，不参与计数。
   const boardInboxCount = inbox
-    ? inbox.groups.reduce((n, g) => n + g.items.filter((it) => myTasks.has(it.taskId)).length, 0)
+    ? inbox.groups.reduce(
+        (n, g) =>
+          n +
+          g.items.filter(
+            (it) =>
+              (it.targetKind ?? 'task') !== 'chat' && myTasks.has(it.taskId),
+          ).length,
+        0,
+      )
     : 0;
 
   const handleCreated = (task: Session) => {
