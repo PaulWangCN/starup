@@ -223,6 +223,20 @@ test('任务提问保持原有行为，已交付/已取消任务的提问不展�
 
   createTask('task-delivered', '已交付任务', 'done');
   setPlan('task-delivered', { status: 'completed', acceptedAt: 40_000 });
+  store.upsertTaskDelivery({
+    taskId: 'task-delivered',
+    status: 'done',
+    lastAction: 'commit',
+    commit: 'abc123',
+    mergeCommit: null,
+    mergedAt: null,
+    branch: null,
+    baseBranch: null,
+    error: null,
+    attempts: 1,
+    pushedAt: null,
+    updatedAt: 40_000,
+  });
   insertQuestion({ id: 'q-delivered', taskId: 'task-delivered', sessionId: 'task-delivered', title: '遗留问题' });
 
   createTask('task-cancelled', '已取消任务', 'cancelled');

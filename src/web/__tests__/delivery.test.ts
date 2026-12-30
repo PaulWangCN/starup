@@ -649,6 +649,8 @@ describe('direct 模式交付动作与 task_deliveries 存储', () => {
       pushedAt: null,
       error: null,
       attempts: 2,
+      conflictAttempts: 0,
+      conflictFiles: [],
       branch: 'starup/x',
       baseBranch: 'master',
       updatedAt: 111,

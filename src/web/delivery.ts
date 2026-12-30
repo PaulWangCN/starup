@@ -51,6 +51,13 @@ export interface DeliveryDeps {
   emitEvent?: (taskId: string, e: DeliveryEvent) => void;
   /** 状态变更通知（可选）：用于让前端刷新任务视图/广播 `tasks`。 */
   onChange?: (taskId: string) => void;
+  /**
+   * 合并冲突自动处理回调（可选）：runMerge 检测到冲突且仍有额度时调用。
+   * 返回 resolved=true 表示冲突已解决，交付会重试合并；不传时保持原有直接失败行为。
+   */
+  onMergeConflict?: (info: MergeConflictInfo) => Promise<{ resolved: boolean; error?: string }>;
+  /** 合并冲突自动处理次数上限（默认 1 次）。 */
+  maxConflictAttempts?: number;
   /** 时间源（测试可注入）。 */
   now?: () => number;
 }
@@ -94,6 +101,8 @@ export function toDeliveryView(row: TaskDeliveryRow | null | undefined): TaskDel
     pushedAt: row.pushedAt,
     error: row.error,
     attempts: row.attempts,
+    conflictAttempts: row.conflictAttempts ?? 0,
+    conflictFiles: Array.isArray(row.conflictFiles) ? row.conflictFiles : [],
     branch: row.branch,
     baseBranch: row.baseBranch,
     updatedAt: row.updatedAt,
@@ -307,6 +316,8 @@ export class DeliveryManager {
   private readonly store: WebStore;
   private readonly emit?: (taskId: string, e: DeliveryEvent) => void;
   private readonly onChange?: (taskId: string) => void;
+  private readonly onMergeConflict?: (info: MergeConflictInfo) => Promise<{ resolved: boolean; error?: string }>;
+  private readonly maxConflictAttempts: number;
   private readonly now: () => number;
   private readonly running = new Map<string, Promise<void>>();
 
@@ -315,6 +326,10 @@ export class DeliveryManager {
     this.store = deps.store;
     this.emit = deps.emitEvent;
     this.onChange = deps.onChange;
+    this.onMergeConflict = deps.onMergeConflict;
+    const rawMax = deps.maxConflictAttempts;
+    this.maxConflictAttempts =
+      typeof rawMax === 'number' && Number.isFinite(rawMax) && rawMax >= 0 ? Math.floor(rawMax) : 1;
     this.now = deps.now ?? (() => Date.now());
     this.recoverInterrupted();
   }
@@ -328,7 +343,13 @@ export class DeliveryManager {
       return;
     }
     for (const row of rows) {
-      if (row.status === 'pending' || row.status === 'committing' || row.status === 'merging' || row.status === 'pushing') {
+      if (
+        row.status === 'pending' ||
+        row.status === 'committing' ||
+        row.status === 'merging' ||
+        row.status === 'pushing' ||
+        row.status === 'resolving'
+      ) {
         try {
           this.store.upsertTaskDelivery({
             ...row,
@@ -454,12 +475,64 @@ export class DeliveryManager {
       baseBranch: existing?.baseBranch ?? null,
       error: null,
       attempts: (existing?.attempts ?? 0) + 1,
+      conflictAttempts: 0,
+      conflictFiles: [],
       pushedAt: existing?.pushedAt ?? null,
       updatedAt: this.now(),
     };
     this.store.upsertTaskDelivery(initial);
     this.safeChange(taskId);
     return initial;
+  }
+
+  /**
+   * 验收后自动交付：不阻塞调用方、不抛错。
+   * 流水线：commit → 工作区 git 习惯 allowsMerge 时自动 merge（confirmed:false，不绕过授权）；不自动 push。
+   * 与 startAction 共用同任务单飞槽位（同步占位），避免并发触发。
+   */
+  autoDeliverAfterAccept(taskId: string): void {
+    const id = String(taskId || '').trim();
+    if (!id || this.running.has(id)) return;
+    const entry: { promise: Promise<void> } = { promise: Promise.resolve() };
+    const run = this.executeAutoDeliver(id).catch((e) => {
+      try {
+        const msg = clipError(`自动交付异常：${errText(e)}`);
+        const cur = this.store.getTaskDelivery(id);
+        if (cur) {
+          this.store.upsertTaskDelivery({ ...cur, status: 'failed', error: msg, updatedAt: this.now() });
+          this.safeChange(id);
+        }
+        this.safeEmit(id, { type: 'failure', title: '自动交付失败', detail: msg, status: 'failed' });
+      } catch {
+        /* ignore */
+      }
+    });
+    entry.promise = run.finally(() => {
+      if (this.running.get(id) === entry.promise) this.running.delete(id);
+    });
+    this.running.set(id, entry.promise);
+  }
+
+  private async executeAutoDeliver(taskId: string): Promise<void> {
+    const task = this.store.getSessionRow(taskId);
+    if (!task || task.kind !== 'task') return;
+    const commitInitial = this.begin(taskId, 'commit', this.store.getTaskDelivery(taskId));
+    await this.executeAction(taskId, 'commit', {}, commitInitial);
+    const afterCommit = this.store.getTaskDelivery(taskId);
+    if (!afterCommit || afterCommit.status === 'failed') return;
+    // 提交期间任务可能被重新打开/取消：只对仍处于已验收的任务继续自动合并。
+    const plan = this.store.getTaskPlan(taskId);
+    if (!plan || plan.acceptedAt == null) return;
+    let allowsMerge = false;
+    try {
+      const habit = await resolveGitHabit(this.store, task.workspaceId, task.workspacePath || task.cwd || null);
+      allowsMerge = habit.allowsMerge === true;
+    } catch {
+      allowsMerge = false;
+    }
+    if (!allowsMerge) return;
+    const mergeInitial = this.begin(taskId, 'merge', this.store.getTaskDelivery(taskId));
+    await this.executeAction(taskId, 'merge', { confirmed: false }, mergeInitial);
   }
 
   private launch(taskId: string, action: DeliveryAction, opts: { confirmed?: boolean; commitMessage?: string }, initial: TaskDeliveryRow): void {
@@ -726,12 +799,111 @@ export class DeliveryManager {
     } else {
       this.safeEmit(taskId, { type: 'info', title: '交付提示', detail: '任务 worktree 目录已不存在，跳过未提交改动提交，直接使用已有分支提交', status: 'info' });
     }
-    const taskTip = await revParse(target.repoRoot, `refs/heads/${target.branch}`);
+    let taskTip = await revParse(target.repoRoot, `refs/heads/${target.branch}`);
     if (!taskTip) {
       fail(`任务分支 ${target.branch} 不存在，无法合并`);
       return;
     }
     const lockWarnings: string[] = [];
+    for (;;) {
+      const outcome = await this.mergeWorktreeAttempt(taskId, target, taskTip, persist, fail, lockWarnings);
+      if (outcome.kind !== 'conflict') break;
+      const current = this.store.getTaskDelivery(taskId);
+      const attempt = (current?.conflictAttempts ?? 0) + 1;
+      const conflictFiles = outcome.conflictFiles;
+      const head = `合并到 ${target.baseBranch} 发生冲突：${conflictFiles.join('、')}。${outcome.baseNote}`;
+      const canAutoResolve = !!this.onMergeConflict && attempt <= this.maxConflictAttempts;
+      if (!canAutoResolve) {
+        const msg = !this.onMergeConflict
+          ? `${head}合并已中止（主仓与 ${target.baseBranch} 未被改动）；请在任务分支解决冲突后重试合并`
+          : `${head}已达到自动处理冲突次数上限（${this.maxConflictAttempts} 次）；合并已中止（主仓与 ${target.baseBranch} 未被改动）。请在任务分支解决冲突后重试合并`;
+        const clipped = clipError(msg);
+        persist(
+          {
+            status: 'failed',
+            lastAction: 'merge',
+            commit: taskTip,
+            conflictFiles,
+            conflictAttempts: attempt,
+            error: clipped,
+          },
+          { type: 'failure', title: '合并冲突自动处理失败', detail: clipped, status: 'failed' }
+        );
+        break;
+      }
+      const resolvingMsg = clipError(`${head}正在自动解决冲突（第 ${attempt} 次）。`);
+      persist(
+        {
+          status: 'resolving',
+          lastAction: 'merge',
+          commit: taskTip,
+          conflictFiles,
+          conflictAttempts: attempt,
+          error: resolvingMsg,
+        },
+        { type: 'info', title: '合并冲突，正在自动解决', detail: resolvingMsg, status: 'running' }
+      );
+      let res: { resolved: boolean; error?: string };
+      try {
+        res = await this.onMergeConflict!(outcome.info);
+      } catch (err) {
+        res = { resolved: false, error: errText(err) };
+      }
+      if (!res || !res.resolved) {
+        const reason = res?.error ? `：${String(res.error).slice(0, 300)}` : '';
+        const msg = clipError(
+          `${head}自动处理冲突失败${reason}；合并已中止（主仓与 ${target.baseBranch} 未被改动）。请在任务分支解决冲突后重试合并`
+        );
+        persist(
+          {
+            status: 'failed',
+            lastAction: 'merge',
+            commit: taskTip,
+            conflictFiles,
+            conflictAttempts: attempt,
+            error: msg,
+          },
+          { type: 'failure', title: '合并冲突自动处理失败', detail: msg, status: 'failed' }
+        );
+        break;
+      }
+      this.safeEmit(taskId, {
+        type: 'info',
+        title: '冲突已自动处理，重试合并',
+        detail: `冲突文件：${conflictFiles.join('、')}`,
+        status: 'info',
+      });
+      const nextTip = await revParse(target.repoRoot, `refs/heads/${target.branch}`);
+      if (!nextTip) {
+        fail(`任务分支 ${target.branch} 不存在，无法合并`);
+        break;
+      }
+      taskTip = nextTip;
+    }
+    for (const w of lockWarnings) {
+      this.safeEmit(taskId, { type: 'info', title: 'git 交付提示', detail: w, status: 'info' });
+    }
+  }
+
+  /** 在仓库锁内做一次 worktree 合并尝试：done / failed（已持久化失败）/ conflict（返回冲突上下文供上层自动处理）。 */
+  private async mergeWorktreeAttempt(
+    taskId: string,
+    target: DeliveryTarget,
+    taskTip: string,
+    persist: PersistFn,
+    fail: FailFn,
+    lockWarnings: string[]
+  ): Promise<
+    | { kind: 'done' }
+    | { kind: 'failed' }
+    | { kind: 'conflict'; conflictFiles: string[]; baseNote: string; info: MergeConflictInfo }
+  > {
+    let outcome:
+      | { kind: 'done' }
+      | { kind: 'failed' }
+      | { kind: 'conflict'; conflictFiles: string[]; baseNote: string; info: MergeConflictInfo } = {
+      kind: 'failed',
+    };
     try {
       await withRepoLock(
         target.repoRoot,
@@ -743,6 +915,7 @@ export class DeliveryManager {
           const localBase = await revParse(target.repoRoot, localBaseRef);
           if (!localBase) {
             fail(`基线分支 ${target.baseBranch} 不存在，无法合并`);
+            outcome = { kind: 'failed' };
             return;
           }
           if (hasOrigin) {
@@ -776,6 +949,7 @@ export class DeliveryManager {
               },
               { type: 'delivered', title: '合并完成', detail: `任务分支 ${target.branch} 已包含在 ${target.baseBranch} 中（${baseTip.slice(0, 8)}），无需重复合并`, status: 'done' }
             );
+            outcome = { kind: 'done' };
             return;
           }
 
@@ -795,6 +969,7 @@ export class DeliveryManager {
               fs.mkdirSync(intRoot, { recursive: true });
             } catch (e) {
               fail(`创建临时集成目录失败：${errText(e)}`);
+              outcome = { kind: 'failed' };
               return;
             }
             let added = false;
@@ -815,6 +990,7 @@ export class DeliveryManager {
             }
             if (!added) {
               fail(`创建临时集成工作树失败（base ${target.baseBranch}）：${addDetail}`);
+              outcome = { kind: 'failed' };
               return;
             }
             const mergeMsg = `chore(task): 合并交付 ${taskId.slice(0, 8)}（${target.branch} → ${target.baseBranch}）`;
@@ -839,16 +1015,34 @@ export class DeliveryManager {
                   baseAhead.count > 0
                     ? `基线新增 ${baseAhead.count} 个提交${briefList ? `：${briefList}${baseAhead.count > 3 ? ' 等' : ''}` : ''}。`
                     : '';
-                fail(`合并到 ${target.baseBranch} 发生冲突：${conflictFiles.join('、')}。${baseNote}合并已中止（主仓与 ${target.baseBranch} 未被改动）；请在任务分支解决冲突后重试合并`);
+                outcome = {
+                  kind: 'conflict',
+                  conflictFiles,
+                  baseNote,
+                  info: {
+                    taskId,
+                    baseBranch: target.baseBranch,
+                    baseTip,
+                    taskBranch: target.branch,
+                    workDir: target.workDir,
+                    taskTip,
+                    repoRoot: target.repoRoot,
+                    conflictFiles,
+                    baseCommits: baseAhead.commits,
+                    baseCommitCount: baseAhead.count,
+                  },
+                };
               } else {
                 const brief = summarizeGitOutput(merged.stderr, merged.stdout) || `git merge 退出码 ${merged.code}`;
                 fail(`合并到 ${target.baseBranch} 失败：${brief}。合并已中止（主仓与 ${target.baseBranch} 未被改动）`);
+                outcome = { kind: 'failed' };
               }
               return;
             }
             const mergeSha = await revParse(intDir, 'HEAD');
             if (!mergeSha) {
               fail('合并完成但无法读取合并提交，已中止');
+              outcome = { kind: 'failed' };
               return;
             }
             // 更新本地 base 分支（主仓干净且在 base 时 ff-only，否则 update-ref CAS 推进）
@@ -898,6 +1092,7 @@ export class DeliveryManager {
               }
               if (!updated) {
                 fail(`更新基线分支 ${target.baseBranch} 失败：${lastReason || '基线在合并期间被并发修改'}；尚未推送，请重试合并`);
+                outcome = { kind: 'failed' };
                 return;
               }
             }
@@ -919,6 +1114,7 @@ export class DeliveryManager {
                 status: 'done',
               }
             );
+            outcome = { kind: 'done' };
           } finally {
             if (intDir) await removeIntegrationWorktree(target.repoRoot, intDir);
           }
@@ -927,10 +1123,9 @@ export class DeliveryManager {
       );
     } catch (e) {
       fail(`合并到 ${target.baseBranch} 失败：${errText(e)}`);
+      outcome = { kind: 'failed' };
     }
-    for (const w of lockWarnings) {
-      this.safeEmit(taskId, { type: 'info', title: 'git 交付提示', detail: w, status: 'info' });
-    }
+    return outcome;
   }
 
   /** 推送到 origin：任务分支已合并进基线则推送基线分支，否则推送任务分支。 */
