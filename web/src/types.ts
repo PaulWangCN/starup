@@ -434,6 +434,16 @@ export interface WorkflowView {
   budget: TaskBudgetView;
   /** 当前是否有会话正处于供应商限流自动等待中（用于展示倒计时与“不会失败”的提示）。 */
   rateLimit?: RateLimitWaitInfo | null;
+  /** 只读验证连续多轮未通过时的暂停决策信息；非该暂停态为 null。 */
+  verificationDecision?: {
+    rounds: number;
+    max: number;
+    unresolvedCount: number;
+    summary: string;
+  } | null;
+  autoReworkCount?: number;
+  maxAutoRework?: number;
+  degraded?: boolean;
   canStart: boolean;
   canPause: boolean;
   canRetry: boolean;

@@ -1629,7 +1629,7 @@ export function createWebApp(
 
   app.post(
     '/api/tasks/:id/workflow/:action',
-    h((req: any, res: any) => {
+    h(async (req: any, res: any) => {
       const id = req.params.id;
       const action = req.params.action;
       let workflow;
@@ -1641,10 +1641,14 @@ export function createWebApp(
       else if (action === 'approve') workflow = orchestrator.approvePlan(id);
       else if (action === 'accept') workflow = orchestrator.accept(id);
       else if (action === 'rework') workflow = orchestrator.rework(id, req.body?.reason);
+      else if (action === 'verification-continue') workflow = await orchestrator.continueAfterVerificationCap(id);
+      else if (action === 'verification-rework')
+        workflow = await orchestrator.reworkAfterVerificationCap(id, req.body?.reason);
+      else if (action === 'verification-accept') workflow = await orchestrator.acceptCurrentDelivery(id);
       else throw new NotFoundError(`不支持的工作流动作：${action}`);
       broadcast('tasks', id);
       broadcast('sessions', id);
-      if (action === 'accept') broadcast('inbox');
+      if (action === 'accept' || action === 'verification-accept') broadcast('inbox');
       res.json({ workflow });
     })
   );

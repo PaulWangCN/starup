@@ -25,6 +25,7 @@ import {
   TaskCheckpoint,
   TaskPlan,
   UiMessage,
+  VerificationDecisionView,
   VerificationFinding,
   VerificationRecord,
   WorkflowView,
@@ -114,6 +115,8 @@ export interface WorkflowRunnerLike {
     opts?: { attachmentIds?: string[] }
   ) => Promise<{ runId: string; message: UiMessage; eventSeq: number }>;
   stopSession(sessionId: string): { ok: true; stopping: boolean };
+  /** 取消该会话上仍 pending 的 ask_user 提问并释放挂起的等待者（用户改在任务页做决策时调用）。 */
+  cancelPendingQuestionsForSession?: (sessionId: string, reason?: string) => number;
   notify(entity: 'sessions' | 'tasks', id?: string): void;
 }
 
@@ -137,6 +140,14 @@ export const COMPLETION_REPORT_TITLE = '任务完成，等你验收';
 
 /** 总控仅输出未完成信号文本（未调用 complete_task / ask_user）时，编排器自动续推的次数上限。 */
 export const MAX_YIELD_AUTO_CONTINUES = 2;
+
+/** 验证门禁后的用户决策：停止挂起的总控运行后，等待 busy / verifying 释放的最长时间。 */
+const VERIFICATION_DECISION_IDLE_WAIT_MS = 8000;
+
+/** 只读验证连续达上限后返回给模型的系统门禁文案（不交给模型 ask_user，由任务页用户决策）。 */
+function verificationCapGateMessage(): string {
+  return `验证已连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，任务已暂停并在任务页等待用户选择（继续修复/打回重做/验收当前交付）；这是系统门禁，用户口头确认不会解除；请立即结束本轮，不要调用 ask_user、不要重复调用 complete_task、不要用 submit_report 宣布完成。`;
+}
 /**
  * 「本轮没做完、之后再做」的未完成信号：只匹配明确表示还要继续的说法；
  * 不得匹配「方案如下…请确认是否按此执行」这类正常纯文本收尾文案。
@@ -389,10 +400,12 @@ export class WorkflowOrchestrator {
       canPause: running,
       canRetry: false,
       canCancel: !terminal,
-      autoReworkCount: 0,
+      autoReworkCount: plan?.autoReworkCount ?? 0,
       maxAutoRework: MAX_AUTO_REWORK,
       feedback: null,
-      degraded: false,
+      // 与计划保持一致：degraded 现在表示「用户选择验收当前交付、豁免验证门禁」（或历史降级交付）。
+      degraded: !!plan?.degraded,
+      verificationDecision: this.verificationDecisionView(plan),
       parallelLimit: 3,
       workers,
       reports,
@@ -546,6 +559,279 @@ export class WorkflowOrchestrator {
     return this.getWorkflow(taskId);
   }
 
+  // ------------------------------------------------------------------ 只读验证连续未通过后的用户决策（继续修复 / 打回重做 / 验收当前交付）
+
+  /** 是否处于「只读验证连续达上限、等用户在任务页三选一」的决策态。 */
+  private inVerificationDecision(plan: TaskPlan | null | undefined): plan is TaskPlan {
+    return (
+      !!plan &&
+      plan.status === 'paused' &&
+      plan.pauseKind === 'review_failed' &&
+      (plan.autoReworkCount ?? 0) >= MAX_VERIFICATION_ROUNDS &&
+      !plan.acceptedAt
+    );
+  }
+
+  /** 已由用户「验收当前交付（豁免验证门禁）」进入 completed（degraded=true，尚未正式验收）。 */
+  private isVerificationOverrideCompleted(plan: TaskPlan | null | undefined): boolean {
+    return !!plan && plan.status === 'completed' && plan.degraded === true && !plan.acceptedAt;
+  }
+
+  /** 任务页展示的决策数据：仅决策态返回，否则 null。 */
+  private verificationDecisionView(plan: TaskPlan | null | undefined): VerificationDecisionView | null {
+    if (!plan || !this.inVerificationDecision(plan)) return null;
+    const record = this.latestVerification(plan.taskId)?.record ?? null;
+    const unresolved = record ? unresolvedImportant(record.findings) : [];
+    return {
+      rounds: plan.autoReworkCount ?? MAX_VERIFICATION_ROUNDS,
+      max: MAX_VERIFICATION_ROUNDS,
+      unresolvedCount: unresolved.length,
+      summary: record?.summary ?? plan.error ?? plan.pauseReason ?? '',
+    };
+  }
+
+  /** 决策态校验：不满足时抛 BadRequestError（三个决策动作共用）。 */
+  private requireVerificationDecision(taskId: string): {
+    row: SessionRow;
+    plan: TaskPlan;
+    record: VerificationRecord | null;
+    unresolved: VerificationFinding[];
+    rounds: number;
+  } {
+    const row = this.requireTask(taskId);
+    const plan = this.store.getTaskPlan(taskId);
+    if (!plan || !this.inVerificationDecision(plan)) {
+      throw new BadRequestError('任务当前不在「只读验证连续未通过、等待你选择」的状态，无法执行该决策');
+    }
+    const record = this.latestVerification(taskId)?.record ?? null;
+    const unresolved = record ? unresolvedImportant(record.findings) : [];
+    return { row, plan, record, unresolved, rounds: plan.autoReworkCount ?? MAX_VERIFICATION_ROUNDS };
+  }
+
+  /**
+   * 用户已在任务页做决定：停止仍在运行的总控（典型为挂起在 ask_user）并取消该任务的 pending 问题，
+   * 等 busy / verifying / mergeAssisting 释放后再推进；等待超时不抛 ConflictError（尽力继续）。
+   */
+  private async stopPendingRunForDecision(taskId: string): Promise<void> {
+    try {
+      this.runner.stopSession(taskId);
+    } catch {
+      /* ignore */
+    }
+    try {
+      this.runner.cancelPendingQuestionsForSession?.(taskId, '用户已在任务页做出验证决策，这次提问已取消');
+    } catch {
+      /* ignore */
+    }
+    const deadline = Date.now() + VERIFICATION_DECISION_IDLE_WAIT_MS;
+    while (
+      (this.busy.has(taskId) || this.verifying.has(taskId) || this.mergeAssisting.has(taskId)) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+
+  /** 决策复位：清 pause/error、验证轮次归零、任务回到执行中阶段。 */
+  private reopenForVerificationDecision(state: { row: SessionRow; plan: TaskPlan }): TaskPlan {
+    const board = this.boardOf(state.row);
+    const target = board?.stages.find((s) => s.kind === 'execution') ?? board?.stages.find((s) => s.kind === 'planning');
+    if (target && state.row.taskStatus !== target.id) this.store.updateTask(state.row.id, { status: target.id });
+    this.yieldAutoContinues.delete(state.row.id);
+    return this.savePlan(state.plan, {
+      status: this.planStatusForStage(target?.kind ?? 'execution'),
+      pauseKind: null,
+      pauseReason: null,
+      error: null,
+      autoReworkCount: 0,
+      degraded: false,
+    });
+  }
+
+  /** 把最新一轮未解决的 important findings 格式化为提示词/汇报用的清单。 */
+  private formatUnresolvedFindingsForText(unresolved: VerificationFinding[], limit = 20): string {
+    if (unresolved.length === 0) {
+      return '（最新一轮验证记录没有列出具体的未解决 important 问题；请查看验证产物与验证摘要中的问题并修复。）';
+    }
+    const lines = unresolved
+      .slice(0, limit)
+      .map(
+        (f) =>
+          `- [${f.id}] ${f.file}:${f.line} — ${f.title}（证据：${snippet(f.evidence, 300)}）${
+            f.suggestion ? ` 建议：${snippet(f.suggestion, 200)}` : ''
+          }`
+      );
+    if (unresolved.length > limit) lines.push(`- 其余 ${unresolved.length - limit} 项见验证产物或「验证」页签。`);
+    return lines.join('\n');
+  }
+
+  /**
+   * 验证连续达上限后的用户决策（任务页）：继续修复。
+   * 复位轮次与暂停态、回到执行中，并把最新未解决 important findings 交给总控逐条修复后重新 complete_task 复验。
+   */
+  async continueAfterVerificationCap(taskId: string): Promise<WorkflowView> {
+    this.requireVerificationDecision(taskId);
+    await this.stopPendingRunForDecision(taskId);
+    const state = this.requireVerificationDecision(taskId);
+    this.reopenForVerificationDecision(state);
+    const findingsText = this.formatUnresolvedFindingsForText(state.unresolved);
+    this.recordEvent(taskId, {
+      type: 'resumed',
+      phase: 'verify',
+      actorKind: 'user',
+      actorName: '你',
+      title: '你决定继续修复未解决的验证问题',
+      detail: `只读验证已连续 ${state.rounds} 轮未通过（${state.unresolved.length} 项未解决的重要问题）；已重置验证轮次并要求总控继续修复后重新提交验证。`,
+      status: 'done',
+      payload: {
+        kind: 'verification_decision',
+        decision: 'continue',
+        rounds: state.rounds,
+        unresolvedImportant: state.unresolved.length,
+      },
+    });
+    this.notify(taskId);
+    const content = [
+      `【继续修复】只读验证已连续 ${state.rounds} 轮未通过，用户在任务页选择「继续修复」：系统已重置验证轮次、任务回到执行中，请继续完成修复。`,
+      `最新一轮验证未解决的重要 findings（共 ${state.unresolved.length} 项，请逐条修复，同类问题一并修复，不要只改一处）：`,
+      findingsText,
+      '',
+      '处理要求：按需派发子代理并行修改并合并成果；修复完成后调用 complete_task 提交，系统会自动拉起新一轮只读验证复验。不要跳过验证或伪造验证结论，也不要提前用 submit_report 宣布完成。',
+    ].join('\n');
+    this.launchCoordinator(taskId, content);
+    return this.getWorkflow(taskId);
+  }
+
+  /**
+   * 验证连续达上限后的用户决策（任务页）：打回重做。
+   * 与「继续修复」同样的复位，按【打回重做】语义携带用户修改要求（为空用默认文案）+ 未解决 findings 交给总控。
+   */
+  async reworkAfterVerificationCap(taskId: string, reason?: string): Promise<WorkflowView> {
+    this.requireVerificationDecision(taskId);
+    await this.stopPendingRunForDecision(taskId);
+    const state = this.requireVerificationDecision(taskId);
+    const note =
+      cleanText(reason, 8000) ||
+      `当前交付未通过只读验证（连续 ${state.rounds} 轮未通过），请按未解决的问题重新修改后再提交验收。`;
+    this.reopenForVerificationDecision(state);
+    const findingsText = this.formatUnresolvedFindingsForText(state.unresolved);
+    this.recordEvent(taskId, {
+      type: 'rework_requested',
+      phase: 'accept',
+      actorKind: 'user',
+      actorName: '你',
+      title: '你决定打回重做（验证连续未通过）',
+      detail: note,
+      status: 'failed',
+      payload: {
+        kind: 'verification_decision',
+        decision: 'rework',
+        rounds: state.rounds,
+        unresolvedImportant: state.unresolved.length,
+      },
+    });
+    this.notify(taskId);
+    const content = [
+      `【打回重做】用户没有接受当前交付（此前只读验证已连续 ${state.rounds} 轮未通过），决定打回重做，要求如下：`,
+      note,
+      '',
+      `最新一轮验证未解决的重要 findings（共 ${state.unresolved.length} 项）：`,
+      findingsText,
+      '',
+      '处理要求：保留已经正确的部分；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task（系统会自动拉起新一轮只读验证；任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
+    ].join('\n');
+    this.launchCoordinator(taskId, content);
+    return this.getWorkflow(taskId);
+  }
+
+  /**
+   * 验证连续达上限后的用户决策（任务页）：验收当前交付（豁免验证门禁）。
+   * 不跑验证、不改代码：计划置 completed（清 pause/error、autoReworkCount=0、degraded=true）、移到 done 阶段；
+   * 插入完成汇报（明确写「本次交付未通过只读验证」，绝不写成验证通过），写 task_completed 与用户决策审计事件。
+   * 之后走既有 accept()（验收只标记状态，不自动 commit / merge / push；此时 phase=awaiting_acceptance）。
+   */
+  async acceptCurrentDelivery(taskId: string): Promise<WorkflowView> {
+    this.requireVerificationDecision(taskId);
+    await this.stopPendingRunForDecision(taskId);
+    const state = this.requireVerificationDecision(taskId);
+    const { row, plan, record, unresolved, rounds } = state;
+    const board = this.boardOf(row);
+    const doneStage = board?.stages.find((s) => s.kind === 'done') ?? null;
+    this.yieldAutoContinues.delete(taskId);
+    this.savePlan(plan, {
+      status: 'completed',
+      pauseKind: null,
+      pauseReason: null,
+      error: null,
+      autoReworkCount: 0,
+      degraded: true,
+    });
+    if (doneStage && row.taskStatus !== doneStage.id) this.store.updateTask(taskId, { status: doneStage.id });
+    const unresolvedText = this.formatUnresolvedFindingsForText(unresolved);
+    const verificationSummary = record?.summary ? snippet(record.summary, 600) : '无结构化验证记录';
+    const reportId = `rep-${randomUUID().slice(0, 8)}`;
+    const reportSummary = `只读验证连续 ${rounds} 轮未通过（${unresolved.length} 项未解决），你决定验收当前交付：本次交付未通过只读验证，已按你的选择豁免验证门禁进入待验收。`;
+    const reportBody = [
+      `只读验证连续 ${rounds} 轮未通过（${unresolved.length} 项未解决的重要问题），用户决定验收当前交付，本次交付未通过只读验证。`,
+      `最新一轮验证摘要（第 ${record?.round ?? rounds} 轮，未通过）：${verificationSummary}`,
+      '未解决的问题：',
+      unresolvedText,
+      '',
+      '说明：本次验收由用户在任务页主动选择「验收当前交付（豁免验证门禁）」，系统未再运行只读验证、未修改代码；请查看改动与验证结论后再决定是否正式验收。',
+    ].join('\n');
+    this.store.insertReport({
+      id: reportId,
+      taskId,
+      title: COMPLETION_REPORT_TITLE,
+      summary: reportSummary,
+      body: reportBody,
+      createdAt: now(),
+      readAt: null,
+    });
+    this.recordEvent(taskId, {
+      type: 'info',
+      phase: 'accept',
+      actorKind: 'agent',
+      actorName: '系统',
+      title: `任务完成通知：${COMPLETION_REPORT_TITLE}`,
+      detail: reportSummary,
+      status: 'info',
+      payload: { kind: 'report', reportId },
+    });
+    this.recordEvent(taskId, {
+      type: 'info',
+      phase: 'accept',
+      actorKind: 'user',
+      actorName: '你',
+      title: '你决定验收当前交付（豁免验证门禁）',
+      detail: `只读验证连续 ${rounds} 轮未通过（${unresolved.length} 项未解决的重要问题），用户选择验收当前交付；本次交付未通过只读验证。`,
+      status: 'done',
+      payload: {
+        kind: 'verification_override',
+        rounds,
+        unresolvedImportant: unresolved.length,
+      },
+    });
+    this.recordEvent(taskId, {
+      type: 'info',
+      phase: 'accept',
+      actorKind: 'agent',
+      actorName: '系统',
+      title: '用户决定验收当前交付，任务进入待用户验收',
+      detail: reportSummary,
+      status: 'done',
+      payload: {
+        kind: 'task_completed',
+        reportId,
+        verificationOverride: true,
+        rounds,
+        unresolvedImportant: unresolved.length,
+      },
+    });
+    this.notify(taskId);
+    return this.getWorkflow(taskId);
+  }
+
   /** 成果事实包：代码当前位置、改动概况、最近验证结论、git 习惯与交付状态（只读）。 */
   async getOutcome(taskId: string): Promise<TaskOutcomeView> {
     this.requireTask(taskId);
@@ -638,6 +924,8 @@ export class WorkflowOrchestrator {
       acceptedAt: null,
       reworkCount: (plan.reworkCount ?? 0) + 1,
       autoReworkCount: 0,
+      // 重新进入执行：清掉此前「验收当前交付（豁免验证门禁）」的标记，后续完成仍要走完整验证门禁。
+      degraded: false,
       updatedAt: now(),
     });
     // 用户已对当前交付提出反馈，该任务未读的总控汇报视为已处理：收件箱自动消项（任务页仍保留汇报记录）。
@@ -716,6 +1004,8 @@ export class WorkflowOrchestrator {
       acceptedAt: null,
       reworkCount: (plan.reworkCount ?? 0) + 1,
       autoReworkCount: 0,
+      // 重新进入执行：清掉此前「验收当前交付（豁免验证门禁）」的标记，后续完成仍要走完整验证门禁。
+      degraded: false,
       updatedAt: now(),
     });
     this.recordEvent(taskId, {
@@ -782,6 +1072,8 @@ export class WorkflowOrchestrator {
       acceptedAt: null,
       reworkCount: (plan.reworkCount ?? 0) + 1,
       autoReworkCount: 0,
+      // 重新进入执行：清掉此前「验收当前交付（豁免验证门禁）」的标记，后续完成仍要走完整验证门禁。
+      degraded: false,
       updatedAt: now(),
     });
     // 用户已在对话中回应，上一条待验收的汇报视为已处理：收件箱自动消项（任务页的汇报记录仍保留）。
@@ -919,6 +1211,7 @@ export class WorkflowOrchestrator {
       acceptedAt: null,
       reworkCount: (plan?.reworkCount ?? 0) + 1,
       autoReworkCount: 0,
+      degraded: false,
       updatedAt: now(),
     });
     this.store.markReportsReadByTask(taskId);
@@ -1180,6 +1473,7 @@ export class WorkflowOrchestrator {
       error: null,
       approvedAt: plan.approvedAt ?? now(),
       autoReworkCount: 0,
+      degraded: false,
     });
     this.launchCoordinator(taskId, content);
     return this.getWorkflow(taskId);
@@ -1912,11 +2206,16 @@ export class WorkflowOrchestrator {
       let plan = this.store.getTaskPlan(ctx.taskId) ?? this.ensurePlan(ctx.taskId);
       if (plan.status === 'cancelled') return { success: false, error: '任务已取消，不能标记完成' };
       if (plan.acceptedAt) return { success: false, error: '任务已经验收交付，无需再次完成' };
-      if (plan.pauseKind === 'review_failed' && (plan.autoReworkCount ?? 0) >= MAX_VERIFICATION_ROUNDS) {
+      // 用户已在任务页选择「验收当前交付（豁免验证门禁）」：任务已是 completed，不再重跑验证、也不重复发完成通知。
+      if (this.isVerificationOverrideCompleted(plan)) {
         return {
-          success: false,
-          error: `验证已连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，任务已暂停等待用户决策。请调用 ask_user 询问用户：继续让总控修复（用户回复后重新推进）、打回重做，还是接受当前交付；不要自行跳过验证。`,
+          success: true,
+          result:
+            '用户已在任务页决定验收当前交付（豁免只读验证门禁），任务已进入待验收并已发送完成汇报，不会重复发送完成通知。请用简洁的最终回复向用户总结当前交付的成果与仍未解决的验证问题；本轮结束后会立即结束。',
         };
+      }
+      if (plan.pauseKind === 'review_failed' && (plan.autoReworkCount ?? 0) >= MAX_VERIFICATION_ROUNDS) {
+        return { success: false, error: verificationCapGateMessage() };
       }
       // 重复调用 complete_task 时（计划已是 completed 且未被验收）不重复发送完成通知。
       const alreadyCompleted = plan.status === 'completed';
@@ -1946,6 +2245,7 @@ export class WorkflowOrchestrator {
         pauseReason: null,
         error: null,
         autoReworkCount: 0,
+        degraded: false,
         summary: summary.slice(0, 2000),
       });
       this.yieldAutoContinues.delete(ctx.taskId);
@@ -2192,7 +2492,7 @@ export class WorkflowOrchestrator {
         return {
           record: null,
           paused: true,
-          error: `验证已连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，任务已暂停等待用户决策。请调用 ask_user 询问用户：继续让总控修复、打回重做，还是接受当前交付；不要自行跳过验证。`,
+          error: verificationCapGateMessage(),
         };
       }
       const reviews = this.store.listTaskArtifacts(taskId).filter((a) => a.type === 'review');
@@ -2423,9 +2723,9 @@ export class WorkflowOrchestrator {
     const latest = this.latestVerification(taskId);
     const current = this.store.getTaskPlan(taskId) ?? plan;
     const unresolved = latest?.record ? unresolvedImportant(latest.record.findings) : [];
-    const reason = `只读验证连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，已暂停等待你决策${
+    const reason = `只读验证连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，已暂停并在任务页等待你选择${
       unresolved.length ? `（仍有 ${unresolved.length} 项未解决的重要问题）` : ''
-    }。查看验证结论后，可在任务对话中回复或点击「继续」让总控修复，也可以取消任务。`;
+    }。请查看验证结论后在任务页三选一：继续修复（重置验证轮次并把未解决的问题交给总控修复）、打回重做（附修改要求）、验收当前交付（豁免验证门禁）；也可以在任务页取消任务。`;
     this.savePlan(current, {
       status: 'paused',
       pauseKind: 'review_failed',

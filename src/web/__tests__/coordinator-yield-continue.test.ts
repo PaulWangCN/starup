@@ -471,6 +471,70 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     expect(coordinatorRequests()).toHaveLength(2);
   });
 
+  test('验证连续 3 轮未通过已暂停、等待任务页用户决策时：纯文本收尾不再自动续推', async () => {
+    const srv = await startServer('verification-cap-no-continue');
+    const { workspaceId } = await setupWorkspaceAndProvider(srv);
+    const created = await api(srv, 'POST', '/api/tasks', {
+      workspaceId,
+      title: '验证达上限等待用户决策',
+      description: '',
+      autoFlow: false,
+      isolation: false,
+    });
+    expect(created.status).toBe(201);
+    const taskId = created.data.task.id as string;
+    // 计划置为「只读验证连续 3 轮未通过、暂停等待任务页三选一」的决策态
+    const at = Date.now();
+    srv.store.upsertTaskPlan({
+      taskId,
+      summary: '',
+      status: 'paused',
+      pauseReason: '只读验证连续 3 轮未通过，已暂停并在任务页等待你选择',
+      pauseKind: 'review_failed',
+      error: '验证未通过',
+      runCount: 0,
+      version: 1,
+      approvedAt: at,
+      acceptedAt: null,
+      reworkCount: 0,
+      autoReworkCount: 3,
+      feedback: null,
+      degraded: false,
+      schedulingVersion: 0,
+      createdAt: at,
+      updatedAt: at,
+    });
+    queue = [
+      textReply('验证连续 3 轮未通过，已按门禁结束本轮，等待你在任务页选择：继续修复、打回重做或验收当前交付。'),
+    ];
+    const turn = await srv.runner.runWorkflowTurn(taskId, '【继续修复】按提示修复未解决问题后重新验证。', {
+      mode: 'coordinator',
+      taskId,
+      stageId: 'in_progress',
+      stepId: null,
+    });
+    const out = await turn.result;
+    expect(out.status).toBe('completed');
+    await sleep(150);
+    // 门禁决策态下不注入 [自动续推]、不再逼模型调用 complete_task / ask_user
+    const coordReqs = coordinatorRequests();
+    expect(coordReqs).toHaveLength(1);
+    expect(hintCount(coordReqs[0])).toBe(0);
+    const yieldEvents = srv.store
+      .listTaskEvents(taskId)
+      .filter((e: any) => e.payload?.kind === 'coordinator_yield_auto_continue');
+    expect(yieldEvents).toHaveLength(0);
+    const msgs = srv.store.listMessages(taskId);
+    const assistants = msgs.filter((m: any) => m.role === 'assistant' && !m.toolCalls);
+    expect(assistants).toHaveLength(1);
+    expect(String(assistants[0].content)).toContain('等待你在任务页选择');
+    // 计划保持等待决策的暂停态（不会落到 awaiting_user / executing）
+    const wf = await workflowOf(srv, taskId);
+    expect(wf.plan?.status).toBe('paused');
+    expect(wf.plan?.pauseKind).toBe('review_failed');
+    expect(wf.verificationDecision).toMatchObject({ rounds: 3, max: 3 });
+  });
+
   test('对照组：非 coordinator 的普通对话返回纯文本不会触发续推（请求次数为 1）', async () => {
     const srv = await startServer('chat-control');
     const wsPath = path.join(tmpBase, `ws-chat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
