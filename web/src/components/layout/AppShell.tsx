@@ -168,7 +168,6 @@ export function AppShell({ routeName, children }: AppShellProps) {
         </button>
 
         <nav className="app-nav" aria-label="页面">
-          <div className="nav-section-label">工作台</div>
           {NAV_ITEMS.map((item) => (
             <NavButton
               key={item.name}
