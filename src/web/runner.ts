@@ -135,6 +135,7 @@ import {
   type HookPayloadContext,
 } from './hooks';
 import type { MergeConflictInfo } from './delivery';
+import { buildConflictResolveMessage } from './conflictPrompt';
 import {
   cleanupWorktree,
   commitSessionChanges,
@@ -2491,44 +2492,9 @@ export class WebRunner {
     if (row.kind !== 'task') throw new BadRequestError('只有任务会话可以处理合并冲突');
     if (this.runs.has(taskId)) throw new ConflictError('当前任务正在执行，无法同时处理合并冲突');
     this.precheckRunnable(row);
-    const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
+    // 冲突信息 + 基线新增提交摘要（纯函数构造，便于单测；旧调用方不传 baseCommits 时不追加该节）。
+    const { text, files, baseCommits, baseCommitCount } = buildConflictResolveMessage(info);
     const listText = files.length ? files.join('、') : '（未提供）';
-    // 基线相对任务分支新增的提交（旧调用方不传时为空，不为消息追加该节）
-    const baseCommits = (Array.isArray(info?.baseCommits) ? info.baseCommits : [])
-      .map((c) => ({
-        sha: String(c?.sha ?? '').trim(),
-        author: String(c?.author ?? '').replace(/\s+/g, ' ').trim(),
-        subject: String(c?.subject ?? '').replace(/\s+/g, ' ').trim(),
-      }))
-      .filter((c) => c.sha)
-      .slice(0, 8);
-    const baseCommitCount =
-      typeof info?.baseCommitCount === 'number' && Number.isFinite(info.baseCommitCount) && info.baseCommitCount >= 0
-        ? Math.floor(info.baseCommitCount)
-        : baseCommits.length;
-    const baseSection: string[] = baseCommits.length
-      ? ['', '## 基线新增的提交（供判断冲突上下文）', ...baseCommits.map((c) => `- ${c.sha} ${c.author}: ${c.subject}`)]
-      : [];
-    const text = [
-      '【自动通知 · 合并冲突】',
-      '交付时把任务分支合并到基线分支发生冲突，需要你在当前任务工作目录中解决后提交。本轮结束后系统会自动重试交付。',
-      '',
-      '## 冲突信息',
-      `- 冲突文件：${listText}`,
-      `- baseBranch（目标基线分支）：${info.baseBranch}`,
-      `- baseTip（本次尝试合并的基线提交）：${info.baseTip}`,
-      `- taskBranch（任务分支）：${info.taskBranch}`,
-      `- 工作目录：${info.workDir}`,
-      `- taskTip（冲突时任务分支提交）：${info.taskTip}`,
-      `- 主仓根目录：${info.repoRoot}`,
-      ...baseSection,
-      '',
-      '## 处理规则',
-      '- 智能合并原则：逐个阅读冲突文件双方（任务分支与基线分支）的改动与上下文；没有实质矛盾时保留双方的有效改动（必要时合并逻辑），并运行相关验证（类型检查、相关测试）确认合并结果可用。',
-      '- 功能矛盾：若双方改动在功能上相互矛盾、无法同时成立，必须调用 ask_user 让用户选择后再继续；不要在普通回复里提问后就结束本轮，也不要在没有用户选择时自行取舍。',
-      `- 只能提交到当前任务分支（${info.taskBranch}）：解决冲突并验证后，把改动提交到当前任务分支；不要修改或合并基线分支（${info.baseBranch}），不要 push 到远端。`,
-      '- 本轮结束后系统会自动重试交付；不要自行 push、不要改动基线分支、不要手动触发合并。',
-    ].join('\n');
     if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError('合并冲突通知消息过长');
     const runId = randomUUID();
     const message = this.store.addMessage(taskId, { role: 'user', content: text });
