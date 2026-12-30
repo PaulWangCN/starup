@@ -805,6 +805,13 @@ export interface InboxItem {
   actionKey?: string;
   /** 总控主动汇报（group='report'）对应的汇报记录 id。 */
   reportId?: string;
+  /**
+   * 条目归属目标：'chat' 表示普通对话页会话的提问，前端跳 `#/chat/:sessionId`；
+   * 缺省或 'task' 按任务处理，前端跳 `#/tasks/:taskId`（旧数据/旧消费方向后兼容）。
+   */
+  targetKind?: 'task' | 'chat';
+  /** targetKind === 'chat' 时的对话会话 id。 */
+  sessionId?: string;
 }
 
 export interface InboxGroup {
