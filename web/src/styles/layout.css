@@ -93,19 +93,6 @@
   overflow-y: auto;
 }
 
-.nav-section-label {
-  padding: 14px 10px 7px;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  color: var(--text-4);
-}
-
-.nav-section-label:first-child {
-  padding-top: 8px;
-}
-
 .nav-item {
   position: relative;
   display: flex;
@@ -296,7 +283,6 @@
 
   .brand-text,
   .nav-label,
-  .nav-section-label,
   .theme-toggle-label,
   .theme-toggle-state,
   .app-sidebar-meta,
