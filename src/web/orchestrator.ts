@@ -372,7 +372,7 @@ export class WorkflowOrchestrator {
   start(taskId: string): WorkflowView {
     return this.beginCoordinatorFlow(
       taskId,
-      '【开始任务】请现在开始推进这个任务：先阅读任务信息与已有改动，按需用 dispatch_worker 派发子代理并行完成工作，合并子代理成果并验证，然后向用户汇报（submit_report）并调用 complete_task 确认完成。'
+      '【开始任务】请现在开始推进这个任务：先阅读任务信息与已有改动；按派发硬门槛判断——满足以下任一条件就必须先用 dispatch_worker 派发子代理（可并行多个）完成，不要自己串行包办：a) 任务可拆成 2 个及以上可独立完成/交付/验证的工作块；b) 需要改动 2 个及以上文件，或跨模块/跨层改动；c) 需要跨文件调研、资料核对，或需要独立测试/验证视角。只有「单点小改」（单个文件一两处编辑、无需调研与独立验证）才可自己做。之后 wait_worker → 阅读报告并核实 → merge_worker → 运行验证 → submit_report → complete_task；若全程未派发子代理，必须在 complete_task 的 summary 中说明原因。'
     );
   }
 
@@ -1797,12 +1797,17 @@ export class WorkflowOrchestrator {
         title: '总控确认任务完成，等待用户验收',
         detail: summary,
         status: 'done',
-        payload: { kind: 'task_completed' },
+        payload: { kind: 'task_completed', workerCount: workers.length, workerless: workers.length === 0 },
       });
       this.notify(ctx.taskId);
+      const baseResult = '任务已标记为完成并进入待用户验收。请用简洁的最终回复向用户总结成果、验证结果与任何遗留风险；本轮结束后会立即结束。';
       return {
         success: true,
-        result: '任务已标记为完成并进入待用户验收。请用简洁的最终回复向用户总结成果、验证结果与任何遗留风险；本轮结束后会立即结束。',
+        // 可观测但不改变成功语义：全程未派发 worker 时在返回文案末尾追加提醒，绝不因此拒绝完成。
+        result:
+          workers.length === 0
+            ? `${baseResult}注意：本任务全程未派发子代理（workerCount=0）。如属单点小改，请在 summary 中说明未派发原因。`
+            : baseResult,
       };
     } catch (e) {
       return { success: false, error: `标记任务完成失败：${snippet(errText(e), 300)}` };

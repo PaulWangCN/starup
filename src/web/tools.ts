@@ -1458,7 +1458,7 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
         function: {
           name: 'complete_task',
           description:
-            '任务目标已全部完成并经过你核验后，调用本工具结束任务并进入「待验收」状态。必须如实填写完成摘要（做了什么、验证结果、遗留问题）；未完成时不要调用。要求没有运行中的 worker，且已汇报并带独立分支的 worker 成果已合并（不需要的也应在摘要中说明）。',
+            '任务目标已全部完成并经过你核验后，调用本工具结束任务并进入「待验收」状态。必须如实填写完成摘要（做了什么、验证结果、遗留问题）；未完成时不要调用。要求没有运行中的 worker，且已汇报并带独立分支的 worker 成果已合并（不需要的也应在摘要中说明）。若全程未派发 worker，必须在 summary 中说明为什么不需要派发（例如属于单点小改）。',
           parameters: {
             type: 'object',
             properties: {
