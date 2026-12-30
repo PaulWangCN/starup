@@ -405,12 +405,6 @@
 .tc-legend-dot.is-running {
   background: var(--accent);
 }
-.tc-legend-dot.is-beam {
-  width: 16px;
-  height: 3px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--accent), var(--success));
-}
 .tc-ticker {
   display: inline-flex;
   align-items: center;
@@ -886,9 +880,6 @@
 @media (max-width: 430px) {
   .tc-legend {
     gap: 4px 10px;
-  }
-  .tc-legend > span:last-child {
-    display: none;
   }
   .tc-node-name { font-size: 12px; }
   .tc-detail-head { gap: 10px; }
