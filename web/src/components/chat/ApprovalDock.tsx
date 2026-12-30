@@ -127,6 +127,21 @@ function ApprovalDockCard({ approval: ap, onDecided }: ApprovalDockCardProps) {
           </span>
           <span>类别：{CATEGORY_LABEL[ap.category] ?? ap.category}</span>
         </p>
+        {/* 默认折叠也要能看清「要批准的是什么」：工具名与目标常驻一行，过长省略并可用 title 看全文 */}
+        <p className="chat-approval-target-row">
+          <span className="chat-approval-target-item">
+            <span className="chat-approval-target-label">工具</span>
+            <code className="chat-approval-tool" title={ap.toolName || undefined}>
+              {ap.toolName || '—'}
+            </code>
+          </span>
+          <span className="chat-approval-target-item">
+            <span className="chat-approval-target-label">目标</span>
+            <span className="chat-approval-target" title={ap.target || undefined}>
+              {ap.target || '—'}
+            </span>
+          </span>
+        </p>
 
         <details className="chat-approval-why">
           <summary className="chat-approval-summary">

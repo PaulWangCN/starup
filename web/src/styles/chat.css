@@ -1156,6 +1156,11 @@
   border-color: var(--danger-border);
 }
 
+/* 审批挂起中的工具调用：与「执行中」区分开，提示卡在等待用户批准 */
+.tool-card.is-waiting {
+  border-color: var(--warn-border);
+}
+
 .tool-card-head {
   display: flex;
   align-items: center;
@@ -1196,6 +1201,10 @@
   color: var(--danger);
 }
 
+.tool-card.is-waiting .tool-status {
+  color: var(--warn);
+}
+
 .tool-name {
   font-family: var(--font-mono);
   font-size: 12px;
@@ -1215,6 +1224,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.tool-card.is-waiting .tool-state-text {
+  color: var(--warn);
+  font-weight: 600;
 }
 
 .tool-duration {
