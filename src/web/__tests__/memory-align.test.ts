@@ -101,9 +101,18 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
   });
 
   test('候选记忆：触发词捕获 → 会话摘要列出 → 裁决 24h 生效', () => {
-    // 既无正式记忆也无候选：不注入（空块，且不落库，后续有候选时同一 session 仍可生成）
+    // 既无正式记忆也无候选（冷启动死锁修复）：仍注入最小记忆指引块并落库缓存，让模型知道何时/如何用 memory 工具
     const emptyDigest = svc.getSessionDigest('s-empty', 'ws-1', { workspacePath: 'D:\\proj' });
-    expect(emptyDigest.block).toBe('');
+    expect(emptyDigest.block).toContain('<memory-context>');
+    expect(emptyDigest.block).toContain('</memory-context>');
+    expect(emptyDigest.block).toContain('Use the memory tool');
+    expect(emptyDigest.block).toContain('action=add');
+    expect(emptyDigest.block).toContain('action=decide');
+    expect(emptyDigest.block).not.toContain('\n[global]');
+    expect(emptyDigest.block).not.toContain('[candidates]');
+    expect(emptyDigest.tokens).toBe(Math.ceil(emptyDigest.block.length / 4));
+    // 冷启动指引同样按会话缓存（复用同一份文本）
+    expect(svc.getSessionDigest('s-empty', 'ws-1', { workspacePath: 'D:\\proj' }).block).toBe(emptyDigest.block);
 
     // 仅有候选、没有任何正式记忆：仍注入候选段与 memory 工具使用指引
     svc.captureCandidate('session-abcdef123456', 'ws-1', '以后回复请记住用简体中文');
@@ -134,9 +143,11 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
     expect(digest.block).toContain(cand.src);
     expect(digest.block).toContain('model has not judged it yet');
 
-    // 同一会话摘要固定不变（后续新增正式记忆不改变已生成的块）
+    // 写入正式记忆后摘要缓存失效：同一会话下一轮重新生成并包含新记忆
     svc.create({ content: '提交信息使用中文', scope: 'user', category: 'convention' });
-    expect(svc.getSessionDigest('s-1', 'ws-1').block).toBe(digest.block);
+    const regenerated = svc.getSessionDigest('s-1', 'ws-1').block;
+    expect(regenerated).not.toBe(digest.block);
+    expect(regenerated).toContain('提交信息使用中文');
 
     // 模型裁决：24h 内不生效，用户可覆盖
     const verdict = svc.decideCandidate(cand.id, 'promote', '用户明确要求长期记住');

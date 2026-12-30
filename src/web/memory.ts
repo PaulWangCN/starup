@@ -3,7 +3,7 @@
  *
  * 与旧实现（按关键词模糊打分注入、每次回复后额外调用一次模型提炼、无候选/归档）的区别：
  * - 用户消息命中触发词只落「候选」，不直接写正式记忆，也不额外调用模型；
- * - 注入阶段按会话固定一份摘要（memory_digests），一旦生成本会话不再变化，保持提示词稳定；
+ * - 注入阶段按会话生成并缓存一份摘要（memory_digests）；会改变摘要内容的写操作（记忆增删改、候选捕获/裁决/自动生效、整理、设置变化）会失效缓存，使后续轮次重新生成；空库时仍注入最小记忆指引块（冷启动）；
  * - 摘要只做「词面 token + 字面命中」排序，预算内展示，无向量库、无 embedding；
  * - 候选由模型在 memory 工具里 decide（24 小时后未被用户覆盖才生效），或由用户在记忆页直接裁决；
  * - 单条事实 ≤ 200 字、按 Jaccard 相似度去重、单组上限 60 条，超出或合并的旧事实进「归档」而非物理删除。
@@ -38,6 +38,7 @@ import {
   MEMORY_TAKE_GLOBAL,
   MEMORY_TAKE_PROJECT,
   captureCandidateText,
+  captureCandidateTexts,
   checkMemoryText,
   memoryDate,
   memorySimilarity,
@@ -231,6 +232,8 @@ export class WebMemoryService {
       if (!Number.isFinite(n) || n < 400 || n > 24000) throw new BadRequestError('注入字数上限需在 400–24000 之间');
       this.store.setSetting('memoryMaxChars', String(Math.floor(n)));
     }
+    // 注入设置变化会改变摘要文本，清空全部会话的摘要缓存。
+    this.invalidateDigests();
     return this.settings();
   }
 
@@ -265,6 +268,25 @@ export class WebMemoryService {
       if (memorySimilarity(c.text, text) >= MEMORY_CANDIDATE_DROP_SIMILARITY) {
         this.store.deleteMemoryCandidate(c.id);
       }
+    }
+  }
+
+  /**
+   * 摘要缓存失效：会改变摘要内容的写操作后让后续摘要重新生成。
+   * 有会话上下文时只失效这些会话的摘要；无会话上下文（全局/项目记忆变化、设置变化等）则清空全部摘要。
+   */
+  private invalidateDigests(sessionIds: Array<string | null | undefined> = []): void {
+    const ids = Array.from(
+      new Set(sessionIds.map((s) => (typeof s === 'string' ? s.trim() : '')).filter((s) => s !== '' && s !== 'unknown'))
+    );
+    try {
+      if (ids.length === 0) {
+        this.store.deleteAllMemoryDigests();
+        return;
+      }
+      for (const sid of ids) this.store.deleteMemoryDigest(sid);
+    } catch {
+      /* 摘要失效失败不影响写操作本身 */
     }
   }
 
@@ -323,6 +345,8 @@ export class WebMemoryService {
     this.store.insertMemory(rec);
     this.dropSimilarCandidates(content);
     this.enforceBucketCap(scope, workspaceId);
+    // 只有会话记忆有明确的会话上下文；全局/项目记忆影响所有会话，清空全部摘要缓存。
+    this.invalidateDigests(scope === 'session' && sessionId ? [sessionId] : []);
     return this.get(rec.id);
   }
 
@@ -378,18 +402,22 @@ export class WebMemoryService {
     const saved = this.store.updateMemory(id, next);
     if (!saved) throw new NotFoundError('记忆不存在');
     if (rawContent !== undefined) this.dropSimilarCandidates(content);
+    const sessionOnly = cur.scope === 'session' && nextScope === 'session' && cur.sessionId === saved.sessionId;
+    this.invalidateDigests(sessionOnly && cur.sessionId ? [cur.sessionId] : []);
     return saved;
   }
 
   remove(id: string): void {
-    this.get(id);
+    const rec = this.get(id);
     this.store.deleteMemory(id);
+    this.invalidateDigests(rec.scope === 'session' && rec.sessionId ? [rec.sessionId] : []);
   }
 
   /** 遗忘：与参考插件 forgetEntry 一致，直接删除该条正式记忆（归档只来自整理合并/超限）。 */
   forget(id: string): void {
-    this.get(id);
+    const rec = this.get(id);
     this.store.deleteMemory(id);
+    this.invalidateDigests(rec.scope === 'session' && rec.sessionId ? [rec.sessionId] : []);
   }
 
   // ------------------------------------------------------------------ 归档
@@ -428,12 +456,14 @@ export class WebMemoryService {
     this.store.insertMemory(rec);
     this.store.deleteMemoryArchive(id);
     this.enforceBucketCap(scope, workspaceId);
+    this.invalidateDigests();
     return this.get(rec.id);
   }
 
   deleteArchive(id: string): void {
     if (!this.store.getMemoryArchive(id)) throw new NotFoundError('归档记忆不存在');
     this.store.deleteMemoryArchive(id);
+    this.invalidateDigests();
   }
 
   // ------------------------------------------------------------------ 整理
@@ -515,6 +545,8 @@ export class WebMemoryService {
       archived += this.enforceBucketCap(rec.scope, rec.workspaceId ?? null);
     }
     this.pruneCandidates();
+    // 整理可能归档/合并条目并清理候选，所有会话的摘要都可能变化。
+    this.invalidateDigests();
     return { merged, archived, message: `merged ${merged}, archived ${archived}` };
   }
 
@@ -531,34 +563,72 @@ export class WebMemoryService {
   }
 
   /**
-   * 从一条用户消息捕获候选记忆（仅命中触发词、≤400 字、非系统上下文、非敏感信息）。
-   * 不调用模型、不写正式记忆；与已有正式记忆或候选过于相似时直接丢弃。
+   * 从一条用户消息捕获候选记忆（仅命中触发词、≤400 字、非系统上下文；整条消息只判一次，长消息直接返回 null）。
+   * 不调用模型、不写正式记忆；同文本候选只入队一次。新候选插入后失效摘要缓存。
+   * 长消息/多句场景请用 captureCandidates 按句拆分。
    */
   captureCandidate(sessionId: string | null | undefined, workspaceId: string | null | undefined, userText: string): MemoryCandidate | null {
     if (!this.settings().autoExtract) return null;
     const captured = captureCandidateText(userText);
     if (!captured.text) return null;
-    const text = captured.text;
+    const created = this.insertCandidates(sessionId, workspaceId, [captured.text]);
+    return created[0] ?? null;
+  }
+
+  /**
+   * 从一条用户消息/任务描述按句拆分并逐条捕获候选记忆（长文本不再整段丢弃）。
+   * 规则与 captureCandidate 一致：autoExtract 开关、prune、与已有候选精确文本去重、scope 按 workspaceId 决定。
+   * 只要有新候选插入，就失效该会话的摘要缓存，使同会话下一轮摘要重新生成并列出候选。
+   */
+  captureCandidates(
+    sessionId: string | null | undefined,
+    workspaceId: string | null | undefined,
+    userText: string
+  ): MemoryCandidate[] {
+    if (!this.settings().autoExtract) return [];
+    const texts = captureCandidateTexts(userText);
+    if (!texts.length) return [];
+    return this.insertCandidates(sessionId, workspaceId, texts);
+  }
+
+  /** captureCandidate / captureCandidates 共用落库：逐条精确文本去重后插入，并失效该会话摘要。 */
+  private insertCandidates(
+    sessionId: string | null | undefined,
+    workspaceId: string | null | undefined,
+    texts: string[]
+  ): MemoryCandidate[] {
     this.pruneCandidates();
     // 与参考插件 captureCandidate 一致：同一句原话只入队一次（精确文本去重，不做相似度/正式记忆查重）。
     const all = this.store.listMemoryCandidates({ includeDecided: true, limit: 500 });
-    if (all.some((c) => c.text === text)) return null;
+    const existing = new Set(all.map((c) => c.text));
     const now = this.now();
     const ws = workspaceId || null;
-    const candidate: MemoryCandidate = {
-      id: newCandidateId(),
-      text,
-      src: sessionId || 'unknown',
-      scope: ws ? 'project' : 'global',
-      workspaceId: ws,
-      createdAt: now,
-      decision: null,
-      decisionReason: '',
-      decisionAt: null,
-    };
-    this.store.insertMemoryCandidate(candidate);
-    this.pruneCandidates();
-    return this.store.getMemoryCandidate(candidate.id);
+    const created: MemoryCandidate[] = [];
+    for (const text of texts) {
+      if (!text || existing.has(text)) continue;
+      existing.add(text);
+      const candidate: MemoryCandidate = {
+        id: newCandidateId(),
+        text,
+        src: sessionId || 'unknown',
+        scope: ws ? 'project' : 'global',
+        workspaceId: ws,
+        createdAt: now,
+        decision: null,
+        decisionReason: '',
+        decisionAt: null,
+      };
+      this.store.insertMemoryCandidate(candidate);
+      const saved = this.store.getMemoryCandidate(candidate.id);
+      if (saved) created.push(saved);
+    }
+    if (created.length) {
+      this.pruneCandidates();
+      // 新候选会出现在摘要的 [candidates] 段里（按工作区/全局共享），所有会话的缓存摘要都可能过期：
+      // 统一清空摘要缓存，保证同会话及其它会话下一轮重新生成并列出候选。
+      this.invalidateDigests();
+    }
+    return created;
   }
 
   /**
@@ -578,6 +648,8 @@ export class WebMemoryService {
     const cleanReason = normalizeMemoryText(reason).slice(0, 160);
     const now = this.now();
     this.store.updateMemoryCandidate(id, { decision, decisionReason: cleanReason, decisionAt: now });
+    // 候选裁决状态会改变摘要 [candidates] 段的文案：失效候选来源会话（无来源时清空全部）的摘要。
+    this.invalidateDigests([cur.src]);
     if (!opts.applyNow) {
       return {
         candidate: this.store.getMemoryCandidate(id),
@@ -612,6 +684,7 @@ export class WebMemoryService {
     if (!c.decision) return { candidate: c, applied: false, memory: null, message: '候选尚未裁决' };
     if (c.decision === 'dismiss') {
       this.store.deleteMemoryCandidate(id);
+      this.invalidateDigests([c.src]);
       return { candidate: null, applied: true, memory: null, message: `已忽略候选「${c.text}」` };
     }
     const scope: MemoryScope = c.scope === 'project' ? 'project' : 'user';
@@ -628,11 +701,13 @@ export class WebMemoryService {
         'auto'
       );
       this.store.deleteMemoryCandidate(id);
+      this.invalidateDigests([c.src]);
       return { candidate: null, applied: true, memory, message: `已采纳候选为正式记忆 ${memory.id}` };
     } catch (err) {
       if (err instanceof ConflictError) {
         // 已存在相似记忆：候选视为重复并丢弃（不算错误）。
         this.store.deleteMemoryCandidate(id);
+        this.invalidateDigests([c.src]);
         return { candidate: null, applied: true, memory: null, message: `候选与已有记忆重复，已丢弃：${c.text}` };
       }
       throw err;
@@ -641,8 +716,10 @@ export class WebMemoryService {
 
   // ------------------------------------------------------------------ 注入摘要（每会话固定一份）
   /**
-   * 取本会话的记忆摘要块。首次调用时按当前正式记忆 + 候选生成并落库，之后同一会话复用同一份文本
-   * （不随轮次变化，保持提示词前缀稳定）。opts.touch=true 时刷新被注入记忆的 lastUsedAt/useCount。
+   * 取本会话的记忆摘要块。首次调用时按当前正式记忆 + 候选生成并落库，之后同一会话复用同一份文本；
+   * 相关写操作（记忆增删改、候选捕获/裁决/自动生效、整理、设置变化）会删除缓存，使下一轮重新生成。
+   * 无正式记忆也无候选时返回最小记忆指引块（冷启动），不再返回空串。
+   * opts.touch=true 时刷新被注入记忆的 lastUsedAt/useCount。
    */
   getSessionDigest(
     sessionId: string | null | undefined,
@@ -729,8 +806,18 @@ export class WebMemoryService {
       }
     }
 
-    // 既无正式记忆段也无候选段：不注入（最小化提示词开销），也不落库摘要（之后有内容时仍可生成）。
-    if (!sections.length && !candidateLines) return { block: '', memories: [], tokens: 0 };
+    // 既无正式记忆段也无候选段（冷启动）：仍注入一份最小记忆指引块并落库缓存，
+    // 避免模型在空库时完全看不到 memory 工具的用法而永不产生记忆；写入/裁决后摘要会按失效规则重建。
+    if (!sections.length && !candidateLines) {
+      const guidance = renderDigestSections([], [
+        'Long-term memory: no durable facts are saved for this session yet (empty store or nothing to inject).',
+        'Use the memory tool when needed: action=search to look up durable facts (search before adding), action=list to browse the current scope.',
+        'Before finishing a turn, if the user stated a durable preference, made a decision, or paid for a pitfall, record it with the memory tool (action=add, one self-contained fact per entry, at most 200 characters). Mention it only when the user would want to change it.',
+        'When pending candidate facts are listed in later sessions, judge each with memory action=decide (promote or dismiss plus a one-line reason); the user can override, and an unopposed verdict applies after 24 hours.',
+      ]);
+      this.store.saveMemoryDigest(sid, guidance, this.now());
+      return { block: guidance, memories: [], tokens: Math.ceil(guidance.length / 4) };
+    }
 
     const extra: string[] = [];
     if (candidateLines) {
@@ -894,6 +981,7 @@ export class WebMemoryService {
             },
             'tool'
           );
+          this.invalidateDigests([ctx.sessionId]);
           return this.jsonResult(true, 'add', [this.toolView(created)]);
         }
         case 'replace': {
@@ -906,6 +994,7 @@ export class WebMemoryService {
           const patch: MemoryInput = { content: checked.text };
           if (a.kind !== undefined || a.category !== undefined) patch.category = parseCategory(a.kind ?? a.category, cur.category);
           const saved = this.update(id, patch);
+          this.invalidateDigests([ctx.sessionId]);
           return this.jsonResult(true, 'replace', [this.toolView(saved)]);
         }
         case 'forget': {
@@ -914,11 +1003,13 @@ export class WebMemoryService {
           const cur = this.store.getMemory(id);
           if (!cur) return this.jsonResult(false, 'forget', []);
           this.forget(id);
+          this.invalidateDigests([ctx.sessionId]);
           return this.jsonResult(true, 'forget', []);
         }
         case 'consolidate': {
           const res = this.consolidate();
           this.store.setSetting('memoryLastConsolidatedAt', String(this.now()));
+          this.invalidateDigests([ctx.sessionId]);
           return this.jsonResult(true, 'consolidate', [], { reason: res.message });
         }
         case 'candidates': {
@@ -947,6 +1038,7 @@ export class WebMemoryService {
           const cur = this.store.getMemoryCandidate(id);
           if (!cur) return this.jsonResult(false, 'dismiss', []);
           this.store.deleteMemoryCandidate(id);
+          this.invalidateDigests([ctx.sessionId, cur.src]);
           return this.jsonResult(true, 'dismiss', []);
         }
         case 'decide': {
@@ -959,6 +1051,7 @@ export class WebMemoryService {
           const cur = this.store.getMemoryCandidate(id);
           if (!cur) return this.jsonResult(false, 'decide', []);
           this.decideCandidate(id, decision, typeof a.reason === 'string' ? a.reason : '', { applyNow: false });
+          this.invalidateDigests([ctx.sessionId, cur.src]);
           return this.jsonResult(true, 'decide', []);
         }
         default:
