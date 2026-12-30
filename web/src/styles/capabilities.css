@@ -1,333 +1,207 @@
-/* 能力中心（#/capabilities）：主导航一级入口「能力」背后的分组卡片页。
-   纸面/石墨中性色 + 松石青强调，沿用既有页面头与令牌，不引入新的视觉语言。 */
+/* 能力中心（#/capabilities）：主导航一级入口「能力」背后的二级菜单页。
+   左侧分组菜单 + 右侧独立滚动内容区，布局与交互与设置页二级菜单一致
+   （见 settings.css 的 .settings-layout 一节），纸面/石墨中性色 + 松石青强调，
+   沿用既有页面头与令牌，不引入新的视觉语言。 */
 
 .capabilities-page {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  min-height: 0;
+  overflow: hidden;
 }
 
-/* 顶部默认约定横幅 */
-.cap-defaults {
-  display: flex;
-  align-items: flex-start;
-  gap: 13px;
-  padding: 15px 16px;
-  border: 1px solid var(--accent-border);
-  border-radius: 14px;
-  background: var(--accent-soft);
+.capabilities-page > .page-head {
+  flex-shrink: 0;
 }
 
-.cap-defaults-icon {
-  flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--accent);
-  background: var(--bg-panel);
-  border: 1px solid var(--accent-border);
-}
-
-.cap-defaults-main {
+.cap-layout {
   flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+.cap-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  padding: 2px 4px 4px 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.cap-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
 }
 
-.cap-defaults-title {
-  margin: 1px 0 0;
-  font-size: 13.5px;
-  font-weight: 660;
-  letter-spacing: 0.01em;
+.cap-nav-group-label {
+  padding: 0 10px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+
+.cap-nav-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cap-nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--t-fast) ease, color var(--t-fast) ease, border-color var(--t-fast) ease;
+}
+
+.cap-nav-item:hover {
+  background: var(--bg-hover);
   color: var(--text);
 }
 
-.cap-defaults-desc {
-  margin: 5px 0 0;
-  max-width: 880px;
-  font-size: 12.5px;
-  line-height: 1.65;
+.cap-nav-item:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.cap-nav-item.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.cap-nav-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  color: var(--text-3);
+  transition: color var(--t-fast) ease;
+}
+
+.cap-nav-item:hover .cap-nav-icon {
   color: var(--text-2);
 }
 
-.cap-defaults-links {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  padding-top: 4px;
-}
-
-.cap-defaults-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 5px 9px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-panel);
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 560;
-  text-decoration: none;
-  transition: border-color 0.15s ease, color 0.15s ease;
-}
-
-.cap-defaults-link:hover {
-  border-color: var(--accent-border);
+.cap-nav-item.is-active .cap-nav-icon {
   color: var(--accent);
 }
 
-.cap-defaults-link:focus-visible,
-.cap-card:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+.cap-nav-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-/* 分组 */
-.cap-groups {
+.cap-content {
   display: flex;
   flex-direction: column;
-  gap: 26px;
+  gap: 20px;
+  min-width: 0;
+  min-height: 0;
+  padding: 2px 6px 0 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
-.cap-group {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.cap-group-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 0 2px;
-}
-
-.cap-group-index {
-  flex: none;
-  padding-top: 1px;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  color: var(--accent);
-}
-
-.cap-group-heading {
+.cap-panel {
   min-width: 0;
 }
 
-.cap-group-title-row {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 8px;
+/* 内容区内的按需加载占位：比整页加载矮一些，避免切换菜单时高度大幅跳动 */
+.cap-content .cap-loading {
+  min-height: 220px;
 }
 
-.cap-group-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 680;
-  letter-spacing: 0.01em;
-  color: var(--text);
-}
-
-.cap-group-eyebrow {
-  font-size: 10px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: var(--text-3);
-}
-
-.cap-group-desc {
-  margin: 3px 0 0;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--text-3);
-}
-
-/* 卡片网格：每组按卡片数量定列数，避免 auto-fill 留下空洞 */
-.cap-grid {
-  display: grid;
-  gap: 10px;
-}
-
-.cap-group[data-id='extend'] .cap-grid {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.cap-group[data-id='code'] .cap-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.cap-group[data-id='insight'] .cap-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-
-/* 卡片 */
-.cap-card {
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  min-width: 0;
-  padding: 13px 12px 13px 13px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: var(--bg-panel);
-  color: inherit;
-  text-decoration: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.cap-card:hover {
-  border-color: var(--accent-border);
-  box-shadow: var(--shadow-sm);
-}
-
-.cap-card-icon {
-  flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--accent);
-  background: var(--bg-elev-2);
-  border: 1px solid var(--border);
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.cap-card:hover .cap-card-icon {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-}
-
-.cap-card-body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.cap-card-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-
-.cap-card-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  font-weight: 660;
-  letter-spacing: 0.005em;
-  color: var(--text);
-}
-
-.cap-card-tag {
-  flex: none;
-  padding: 3px 6px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg-elev-2);
-  color: var(--text-3);
-  font-size: 10px;
-  line-height: 1;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-
-.cap-card-desc {
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--text-3);
-}
-
-.cap-card-arrow {
-  flex: none;
-  margin-top: 2px;
-  color: var(--text-3);
-  opacity: 0.55;
-  transition: color 0.15s ease, opacity 0.15s ease, transform 0.15s ease;
-}
-
-.cap-card:hover .cap-card-arrow {
-  color: var(--accent);
-  opacity: 1;
-  transform: translate(1px, -1px);
-}
-
-.cap-footnote {
-  margin: 2px 2px 0;
-  font-size: 11.5px;
-  line-height: 1.6;
-  color: var(--text-3);
-}
-
-/* 设置页「模型与 Agent」入口：复用能力卡片的外观 */
-.settings-entry-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.settings-entry-grid .cap-card-arrow {
-  transition: color 0.15s ease, transform 0.15s ease;
-}
-
-.settings-entry-grid .cap-card:hover .cap-card-arrow {
-  transform: translateX(2px);
-}
-
-.cap-footnote code {
-  padding: 1px 4px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--bg-elev-2);
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
-
-@media (max-width: 1320px) {
-  .cap-group[data-id='insight'] .cap-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 1200px) {
-  .cap-group[data-id='extend'] .cap-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 820px) {
-  .settings-entry-grid {
-    grid-template-columns: minmax(0, 1fr);
+/* 窄屏：二级菜单转为顶部横向可滚动条，页面恢复整体滚动 ------------------------ */
+@media (max-width: 900px) {
+  .capabilities-page {
+    display: block;
+    overflow-y: auto;
+    overflow-x: hidden;
   }
 
-  .cap-defaults {
-    flex-wrap: wrap;
+  .cap-layout {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
   }
 
-  .cap-defaults-links {
-    width: 100%;
-    justify-content: flex-start;
-    padding-left: 47px;
-    padding-top: 0;
+  .cap-nav {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 2px 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border-subtle);
+    scrollbar-width: thin;
   }
 
-  .cap-group[data-id='extend'] .cap-grid,
-  .cap-group[data-id='code'] .cap-grid,
-  .cap-group[data-id='insight'] .cap-grid {
-    grid-template-columns: minmax(0, 1fr);
+  .cap-nav-group,
+  .cap-nav-items {
+    display: contents;
+  }
+
+  .cap-nav-group-label {
+    display: none;
+  }
+
+  .cap-nav-item {
+    flex: 0 0 auto;
+    width: auto;
+    min-height: 32px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    border-color: var(--border-subtle);
+    background: var(--bg-inset);
+    white-space: nowrap;
+  }
+
+  .cap-nav-item:hover {
+    background: var(--bg-hover);
+  }
+
+  .cap-nav-item.is-active {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+  }
+
+  .cap-nav-label {
+    overflow-wrap: normal;
+  }
+
+  .cap-content {
+    gap: 16px;
+    padding: 0 0 24px;
+    overflow: visible;
   }
 }

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import '../styles/settings.css';
 import '../styles/settings-assistant.css';
-import '../styles/capabilities.css';
 import {
   Activity,
   AlertTriangle,
