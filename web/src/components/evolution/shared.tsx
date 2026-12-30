@@ -26,7 +26,7 @@ export const CATEGORY_ORDER: EvolutionPreferenceCategory[] = [
 export const SOURCE_LABELS: Record<EvolutionPreferenceSource, string> = {
   user: '你亲自设定',
   learned: '运行学习',
-  proposal: '调优提案',
+  proposal: '历史提案启用',
 };
 export const PREF_STATUS_LABELS: Record<EvolutionPreferenceStatus, string> = {
   active: '生效中',
