@@ -1295,6 +1295,160 @@
   color: var(--danger);
 }
 
+/* ── 工具调用前的过渡语（弱化过程说明，贴着工具卡片组） ─────────── */
+
+.tool-preamble {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+.tool-preamble-icon {
+  flex-shrink: 0;
+  color: var(--text-4);
+}
+
+.tool-preamble-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.tool-preamble-text.is-clamped {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: break-word;
+}
+
+.tool-preamble-text.is-clamped .acp-ref {
+  vertical-align: -2px;
+}
+
+.tool-preamble-toggle {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+
+.tool-preamble-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-2);
+}
+
+/* ── ACP 上下文引用标签（`<acp tokens type>mNNNNN</acp>`）：与思考过程 / 工具卡片同款折叠小卡片 ── */
+
+.acp-ref {
+  display: inline-flex;
+  flex-direction: column;
+  max-width: 100%;
+  vertical-align: middle;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: transparent;
+  overflow: hidden;
+  min-width: 0;
+  transition: border-color 140ms ease;
+}
+
+.acp-ref.is-open {
+  border-color: var(--border-strong);
+}
+
+.acp-ref-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 8px;
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+  background: transparent;
+  cursor: pointer;
+  transition: background var(--t-fast);
+}
+
+.acp-ref-head:hover {
+  background: var(--bg-hover);
+}
+
+.acp-ref-icon {
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.acp-ref-label {
+  font-weight: 550;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.acp-ref-id {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.acp-ref-meta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.acp-ref-chev {
+  flex-shrink: 0;
+  color: var(--text-4);
+  transition: transform 160ms var(--ease);
+}
+
+.acp-ref.is-open .acp-ref-chev {
+  transform: rotate(180deg);
+}
+
+.acp-ref-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px 8px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-3);
+  white-space: normal;
+  max-width: 520px;
+}
+
+.acp-ref-raw {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.acp-ref-hint {
+  color: var(--text-4);
+}
+
 /* ── Composer ────────────────────────────────────────────────── */
 
 .composer-wrap {
