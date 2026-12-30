@@ -3,8 +3,17 @@ import { Brain, ChevronDown } from 'lucide-react';
 import { cx } from '../../lib/cx';
 import { AcpRefText } from './AcpRefTag';
 
-export function ReasoningBlock({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  const [open, setOpen] = useState(false);
+export function ReasoningBlock({
+  text,
+  streaming = false,
+  defaultOpen = false,
+}: {
+  text: string;
+  streaming?: boolean;
+  /** 默认展开（例如在已展开的「执行过程」折叠体内，用户点一次就该看到思考原文） */
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
   // 思考文本在整个流式期间每个 flush 都会重渲染，但只有文本变化时才需要重算字数（整段正则扫描不便宜）。
   const chars = useMemo(() => text.replace(/\s+/g, '').length, [text]);
 

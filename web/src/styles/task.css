@@ -614,6 +614,50 @@
   margin-top: 11px;
 }
 
+/* 只读验证连续多轮未通过：暂停卡片改为纵向的决策区（继续修复 / 打回重做 / 验收当前交付）。 */
+.task-pause-reason.has-decision {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.task-pause-reason.has-decision > p {
+  margin: 0;
+}
+.task-verification-decision {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.task-verification-decision-summary,
+.task-verification-decision-summary-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+.task-verification-decision-summary strong {
+  color: var(--text);
+}
+.task-verification-decision-summary-text {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-subtle);
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow: auto;
+}
+.task-verification-rework {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+}
+.task-verification-rework .task-pause-actions {
+  margin-top: 8px;
+}
+
 .task-accept-card {
   margin-top: 13px;
   padding: 14px;
@@ -1742,7 +1786,7 @@
   overflow-wrap: anywhere;
 }
 
-/* 结构化验证记录（review 产物）：findings 分组、验证命令与状态徽标 */
+/* 结构化验证记录（review 产物）：findings 分组与状态徽标 */
 .task-verify-record {
   display: flex;
   flex-direction: column;
@@ -1812,8 +1856,7 @@
   border-left-color: var(--warn);
 }
 
-.task-verify-finding-list,
-.task-verify-command-list {
+.task-verify-finding-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -1844,6 +1887,21 @@
   gap: 6px;
   font-size: 12px;
   color: var(--text);
+}
+
+/* 未解决项勾选框（验收卡片「处理未解决」多选） */
+.task-verify-finding-check {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.task-verify-finding-check:disabled {
+  cursor: wait;
+  opacity: 0.6;
 }
 
 .task-verify-finding-title {
@@ -1879,8 +1937,7 @@
 
 .task-verify-finding-evidence,
 .task-verify-finding-suggestion,
-.task-verify-finding-note,
-.task-verify-command-evidence {
+.task-verify-finding-note {
   display: flex;
   gap: 6px;
   margin: 0;
@@ -1904,38 +1961,7 @@
   line-height: 1.7;
 }
 
-.task-verify-commands {
-  padding: 8px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: var(--bg-muted);
-}
-
-.task-verify-command {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 6px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 7px;
-  background: var(--bg-elev);
-}
-
-.task-verify-command-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.task-verify-command-head code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
-
-/* 状态徽标：严重度 / 处置状态 / 命令退出码 */
+/* 状态徽标：严重度 / 处置状态 */
 .task-verify-badge {
   display: inline-flex;
   align-items: center;
@@ -1951,16 +1977,14 @@
 }
 
 .task-verify-badge.sev-important,
-.task-verify-badge.disp-open,
-.task-verify-badge.exit-fail {
+.task-verify-badge.disp-open {
   color: var(--danger);
   border-color: var(--danger-border);
   background: color-mix(in srgb, var(--danger) 9%, transparent);
 }
 
 .task-verify-badge.sev-nit,
-.task-verify-badge.disp-disputed,
-.task-verify-badge.exit-unknown {
+.task-verify-badge.disp-disputed {
   color: var(--warn);
   border-color: var(--warn-border);
   background: color-mix(in srgb, var(--warn) 9%, transparent);
@@ -1970,8 +1994,7 @@
   color: var(--text-3);
 }
 
-.task-verify-badge.disp-fixed,
-.task-verify-badge.exit-ok {
+.task-verify-badge.disp-fixed {
   color: var(--success);
   border-color: var(--success-border);
   background: color-mix(in srgb, var(--success) 9%, transparent);
@@ -2754,7 +2777,11 @@
 
 .task-accept-issues ul {
   margin: 4px 0 0;
-  padding-left: 18px;
+  padding-left: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
 
 .task-accept-issues li {
@@ -2763,11 +2790,25 @@
   overflow-wrap: anywhere;
 }
 
-.task-accept-issues small {
-  display: block;
-  margin-top: 3px;
-  font-size: 11px;
-  color: var(--text-3);
+/* 旧格式 issues 的勾选框（「处理未解决」多选） */
+.task-accept-issue-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.task-accept-issue-check > input {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.task-accept-issue-check > span {
+  min-width: 0;
 }
 
 /* 结构化验证记录嵌入验收卡片（结构解析出的结论，列宽更紧凑） */

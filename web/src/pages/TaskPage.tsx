@@ -32,6 +32,7 @@ import {
   SquareKanban,
   Trash2,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import { api, errMsg, type WorkflowAction } from '../api';
@@ -63,6 +64,7 @@ import {
   taskChatRunning,
   taskComposerAvailability,
   taskComposerPlaceholder,
+  taskModelMissing,
 } from '../lib/taskChatComposer';
 import {
   appendQueuedMessage,
@@ -93,6 +95,17 @@ import {
 } from '../lib/taskStatusText';
 import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
 import { parseVerificationRecord, stripVerificationBlock } from '../lib/verification';
+import {
+  allSelected,
+  buildFindingsInstruction,
+  buildLegacyIssuesInstruction,
+  legacyIssueKey,
+  legacyIssueKeys,
+  selectableFindings,
+  selectedFindings,
+  selectedLegacyIssues,
+  toggleSelection,
+} from '../lib/acceptanceUnresolved';
 import { VerificationRecordView } from '../components/task/VerificationRecordView';
 import {
   type AgentQuestion,
@@ -392,6 +405,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [stoppingChat, setStoppingChat] = useState(false);
   const [replyMode, setReplyMode] = useState<null | 'rework'>(null);
   const [note, setNote] = useState('');
+  // 只读验证连续多轮未通过暂停态：内联「打回重做」原因输入
+  const [decisionReworkOpen, setDecisionReworkOpen] = useState(false);
+  const [decisionReworkReason, setDecisionReworkReason] = useState('');
   const [openEvents, setOpenEvents] = useState<Record<string, boolean>>({});
   const [openArtifacts, setOpenArtifacts] = useState<Record<string, boolean>>({});
   const [eventPhase, setEventPhase] = useState<'all' | TaskEventPhase>('all');
@@ -429,6 +445,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [deletingComment, setDeletingComment] = useState(false);
   const [deleteCommentError, setDeleteCommentError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  // ---------- 验收卡片「未解决项」多选：key 由 acceptanceUnresolved 统一生成 ----------
+  const [acceptSelection, setAcceptSelection] = useState<Set<string>>(() => new Set());
+  /** 当前勾选对应的验证记录签名；签名变化（出现新的验证记录）时重置为全选。 */
+  const acceptSelectionSigRef = useRef('');
+  const acceptKeysRef = useRef<string[]>([]);
   // ---------- 成果事实包与交付动作（验收只标记状态；提交/合并/推送由用户按需触发） ----------
   const [outcome, setOutcome] = useState<TaskOutcomeView | null>(null);
   const [outcomeLoading, setOutcomeLoading] = useState(false);
@@ -546,8 +567,13 @@ export function TaskPage({ taskId }: { taskId: string }) {
     autoBusyRef.current = false;
     setAutoSendingId(null);
     autoFailedRef.current = new Set();
+    // 切换任务：清空验收卡片勾选，等新任务的验证记录到位后由重置 effect 全选。
+    acceptSelectionSigRef.current = '';
+    setAcceptSelection(new Set());
     setSendingChat(false);
     setStoppingChat(false);
+    setDecisionReworkOpen(false);
+    setDecisionReworkReason('');
     void load(false);
   }, [taskId, load]);
 
@@ -599,6 +625,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   }, [outcomeVisible, wf?.acceptedAt, taskId, events.length, loadOutcome]);
 
   const plan = wf?.plan ?? null;
+  const verificationDecision = wf?.verificationDecision ?? null;
   const running = !!wf?.running;
   // 对话区的「运行中」信号：任务工作流运行（wf.running）或任务会话自身有活跃 run（session.running——
   // 用户在对话里直接发起的 run 通常只体现在 session.running 上，此时 wf.running 仍为 false）。
@@ -746,6 +773,39 @@ export function TaskPage({ taskId }: { taskId: string }) {
       '已接受交付；代码仍保留在任务分支 / 工作树，可在「成果与交付」按需提交、合并或推送',
     );
 
+  // ---------- 只读验证连续多轮未通过：三选一决策 ----------
+  const continueVerification = () =>
+    run(
+      'verification-continue',
+      () => api.verificationContinue(taskId),
+      '已让总控继续修复',
+    );
+
+  const submitVerificationRework = () => {
+    const reason = decisionReworkReason.trim();
+    void run(
+      'verification-rework',
+      async () => {
+        await api.verificationRework(taskId, reason || undefined);
+        setDecisionReworkOpen(false);
+        setDecisionReworkReason('');
+      },
+      '已打回重做，总控会按你的要求重新完成当前交付',
+    );
+  };
+
+  const acceptVerificationDelivery = () => {
+    const ok = window.confirm(
+      '验收当前交付？\n\n这会跳过验证门禁：当前交付并未通过只读验证。\n确认后任务会进入「待验收」，你仍需要在待验收卡片上点击「接受交付」才会正式验收；验收只标记状态，代码保留在任务分支 / 工作树，可在「成果与交付」按需提交、合并或推送。',
+    );
+    if (!ok) return;
+    void run(
+      'verification-accept',
+      () => api.verificationAccept(taskId),
+      '已跳过验证门禁进入待验收，请确认后点击「接受交付」',
+    );
+  };
+
   // 交付动作：commit（可逆）/ merge / push，均由用户点击触发；未获工作区约定授权时面板先弹确认。
   const deliver = async (action: DeliveryAction, confirmed: boolean) => {
     if (deliveryAction) return;
@@ -830,6 +890,53 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
       : reviewPassed(latestReview)
     : null;
   const latestReviewParts = latestReview ? splitReviewContent(latestReview.content) : null;
+  // ---------- 验收卡片「未解决项」可勾选项：结构化记录取所有 disposition === 'open' 的 finding；
+  // 旧格式（无结构化记录）回退到 latestReviewParts.issues 文本列表 ----------
+  const acceptFindings = latestReviewRecord ? selectableFindings(latestReviewRecord) : [];
+  const legacyAcceptIssues = !latestReviewRecord && latestReviewParts ? latestReviewParts.issues : [];
+  const acceptKeys = latestReviewRecord
+    ? acceptFindings.map((o) => o.key)
+    : legacyIssueKeys(legacyAcceptIssues);
+  // 签名只随最新验证记录变化（产物 id / createdAt / 轮次 / 可勾选 key 列表），2.5s 轮询刷新不会重置用户勾选。
+  const acceptSelectionSource = latestReview
+    ? latestReviewRecord
+      ? `record:${latestReview.id}:${latestReview.createdAt}:${latestReviewRecord.round}:${acceptKeys.join('|')}`
+      : `legacy:${latestReview.id}:${latestReview.createdAt}:${acceptKeys.join('|')}`
+    : '';
+  acceptKeysRef.current = acceptKeys;
+  // 新验证记录到位前（effect 尚未同步）也按全选计算，避免闪现未勾选状态。
+  const acceptSelectionSynced = acceptSelectionSigRef.current === acceptSelectionSource;
+  const acceptSelected: ReadonlySet<string> = acceptSelectionSynced ? acceptSelection : allSelected(acceptKeys);
+  const acceptSelectedCount = acceptKeys.reduce((n, k) => n + (acceptSelected.has(k) ? 1 : 0), 0);
+  useEffect(() => {
+    if (acceptSelectionSigRef.current === acceptSelectionSource) return;
+    acceptSelectionSigRef.current = acceptSelectionSource;
+    setAcceptSelection(allSelected(acceptKeysRef.current));
+  }, [acceptSelectionSource]);
+  const toggleAcceptKey = (key: string) => setAcceptSelection(toggleSelection(acceptSelected, key));
+  /** 「处理未解决」：把勾选项拼成一条用户指令，经对话消息接口下发（后端回到执行中并作为验收反馈交给总控）。 */
+  const handleUnresolved = () => {
+    // 无可用模型时先拦住：否则后端会先把任务改回执行中、再因无模型启动失败，造成「半重开」。
+    if (taskModelMissing(sessionRef.current)) {
+      toast.error(TASK_NO_MODEL_MESSAGE);
+      return;
+    }
+    const text = latestReviewRecord
+      ? buildFindingsInstruction(selectedFindings(latestReviewRecord, acceptSelected))
+      : buildLegacyIssuesInstruction(selectedLegacyIssues(legacyAcceptIssues, acceptSelected));
+    if (!text) {
+      toast.error('请至少勾选一条未解决的问题');
+      return;
+    }
+    void run(
+      'handle-unresolved',
+      async () => {
+        await api.sendMessage(taskId, text);
+        setReplyMode(null);
+      },
+      '已下发处理指令，任务回到执行中',
+    );
+  };
   const lastActivityAt = useMemo(() => {
     let latest = session?.updatedAt ?? 0;
     for (const ev of events) latest = Math.max(latest, ev.endedAt ?? ev.startedAt ?? 0);
@@ -876,7 +983,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
 
   /** Composer 发送：运行中入本地排队队列，空闲时上传附件并直接发送（成功后刷新消息）。 */
   const handleComposerSend = async (text: string, attachments: File[] = []): Promise<boolean> => {
-    if (sessionRef.current && sessionRef.current.model === null) {
+    if (taskModelMissing(sessionRef.current)) {
       toast.error(TASK_NO_MODEL_MESSAGE);
       return false;
     }
@@ -913,7 +1020,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
   const autoSendHead = useCallback(
     async (item: TaskQueuedMessage<File>) => {
       if (!taskId || autoBusyRef.current || steeringRef.current) return;
-      if (sessionRef.current && sessionRef.current.model === null) {
+      if (taskModelMissing(sessionRef.current)) {
         autoFailedRef.current.add(item.id);
         toast.error(TASK_NO_MODEL_MESSAGE);
         return;
@@ -970,7 +1077,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
     if (steeringRef.current || autoBusyRef.current) return;
     const item = queueRef.current.find((q) => q.id === id);
     if (!item) return;
-    if (sessionRef.current && sessionRef.current.model === null) {
+    if (taskModelMissing(sessionRef.current)) {
       toast.error(TASK_NO_MODEL_MESSAGE);
       return;
     }
@@ -1423,7 +1530,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 取消任务
               </Button>
             )}
-{!running && !ended && phase !== 'awaiting_acceptance' && !wf?.canRetry && wf?.canStart && (
+{!running && !ended && phase !== 'awaiting_acceptance' && !verificationDecision && !wf?.canRetry && wf?.canStart && (
               <Button
                 variant="primary"
                 size="sm"
@@ -1839,7 +1946,14 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                   <h2 className="task-now-title">
                     {deliveredState
                       ? '已验收交付'
-                      : taskStatusNextText(phase, { running, pauseKind: plan?.pauseKind, attention })}
+                      : verificationDecision
+                        ? `验证连续 ${verificationDecision.rounds} 轮未通过，等你决定：继续修复、打回重做或验收当前交付`
+                        : taskStatusNextText(phase, {
+                            running,
+                            pauseKind: plan?.pauseKind,
+                            attention,
+                            verificationCap: !!verificationDecision,
+                          })}
                   </h2>
                 </div>
                 {attentionWaiting ? (
@@ -1878,7 +1992,8 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                   </div>
                 </div>
               )}
-              {phase !== 'cancelled' && (workers.length > 0 || (!!plan?.pauseReason && isPaused)) && (
+              {phase !== 'cancelled' &&
+                (workers.length > 0 || (isPaused && (!!plan?.pauseReason || !!verificationDecision))) && (
                 <div className="task-progress">
                   {workers.length > 0 && (
                     <>
@@ -1895,22 +2010,102 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                       </div>
                     </>
                   )}
-                  {plan?.pauseReason && isPaused && (
-                    <div className={cx('task-pause-reason', (plan.pauseKind === 'review_failed' || plan.pauseKind === 'review_error' || plan.pauseKind === 'step_failed' || plan.pauseKind === 'plan_failed' || plan.pauseKind === 'runtime_error' || plan.pauseKind === 'budget') && 'is-danger')}>
-                      <strong>{pauseKindHint(plan.pauseKind) || '任务已暂停'}</strong>
-                      <p>{plan.pauseReason}</p>
-                      <div className="task-pause-actions">
-                        {wf?.canRetry && (
-                          <Button size="sm" variant="secondary" icon={<RotateCcw size={13} />} disabled={busy !== null} onClick={() => void act('retry')}>
-                            重试
-                          </Button>
-                        )}
-                        {wf?.canStart && !wf?.canRetry && (
-                          <Button size="sm" variant="secondary" icon={<Play size={13} />} disabled={busy !== null} onClick={() => void act('start')}>
-                            继续
-                          </Button>
-                        )}
-                      </div>
+                  {isPaused && (plan?.pauseReason || verificationDecision) && (
+                    <div className={cx('task-pause-reason', (plan?.pauseKind === 'review_failed' || plan?.pauseKind === 'review_error' || plan?.pauseKind === 'step_failed' || plan?.pauseKind === 'plan_failed' || plan?.pauseKind === 'runtime_error' || plan?.pauseKind === 'budget') && 'is-danger', verificationDecision && 'has-decision')}>
+                      <strong>
+                        {verificationDecision
+                          ? `只读验证连续 ${verificationDecision.rounds}/${verificationDecision.max} 轮未通过`
+                          : pauseKindHint(plan?.pauseKind) || '任务已暂停'}
+                      </strong>
+                      {plan?.pauseReason && <p>{plan.pauseReason}</p>}
+                      {verificationDecision ? (
+                        <div className="task-verification-decision">
+                          <p className="task-verification-decision-summary">
+                            已连续 {verificationDecision.rounds} 轮（上限 {verificationDecision.max} 轮）只读验证未通过，仍有{' '}
+                            <strong>{verificationDecision.unresolvedCount}</strong> 项未解决。
+                          </p>
+                          {verificationDecision.summary && (
+                            <p className="task-verification-decision-summary-text">
+                              {readableMultiline(verificationDecision.summary)}
+                            </p>
+                          )}
+                          <div className="task-pause-actions">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={<RotateCcw size={13} />}
+                              disabled={busy !== null}
+                              onClick={() => void continueVerification()}
+                            >
+                              继续修复
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={<MessageSquare size={13} />}
+                              disabled={busy !== null}
+                              onClick={() => setDecisionReworkOpen((v) => !v)}
+                            >
+                              打回重做
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              icon={<ShieldCheck size={13} />}
+                              disabled={busy !== null}
+                              onClick={() => acceptVerificationDelivery()}
+                            >
+                              验收当前交付
+                            </Button>
+                          </div>
+                          {decisionReworkOpen && (
+                            <div className="task-verification-rework">
+                              <textarea
+                                className="task-textarea"
+                                rows={3}
+                                autoFocus
+                                value={decisionReworkReason}
+                                placeholder="为什么打回重做？写清问题，总控会按你的要求重新完成当前交付（可留空，系统会给出默认说明）。"
+                                onChange={(e) => setDecisionReworkReason(e.target.value)}
+                              />
+                              <div className="task-pause-actions">
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  disabled={busy !== null}
+                                  onClick={() => submitVerificationRework()}
+                                >
+                                  确认打回重做
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={busy !== null}
+                                  onClick={() => {
+                                    setDecisionReworkOpen(false);
+                                    setDecisionReworkReason('');
+                                  }}
+                                >
+                                  取消
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="task-pause-actions">
+                          {wf?.canRetry && (
+                            <Button size="sm" variant="secondary" icon={<RotateCcw size={13} />} disabled={busy !== null} onClick={() => void act('retry')}>
+                              重试
+                            </Button>
+                          )}
+                          {wf?.canStart && !wf?.canRetry && (
+                            <Button size="sm" variant="secondary" icon={<Play size={13} />} disabled={busy !== null} onClick={() => void act('start')}>
+                              继续
+                            </Button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1969,6 +2164,11 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                             record={latestReviewRecord}
                             createdAt={latestReview.createdAt}
                             variant="compact"
+                            selection={{
+                              selected: acceptSelected,
+                              onToggle: toggleAcceptKey,
+                              disabled: busy !== null,
+                            }}
                           />
                         </div>
                       ) : (
@@ -1981,13 +2181,24 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                             <div className="task-accept-issues">
                               <span>{latestReviewPassed ? '验证者留下的提示' : '未解决的问题'}</span>
                               <ul>
-                                {latestReviewParts.issues.slice(0, 5).map((issue, i) => (
-                                  <li key={i}>{issue}</li>
-                                ))}
+                                {/* 旧格式每条问题都给复选框（key = legacy:<i>），与「处理未解决」的勾选集合一致 */}
+                                {latestReviewParts.issues.map((issue, i) => {
+                                  const key = legacyIssueKey(i);
+                                  return (
+                                    <li key={key}>
+                                      <label className="task-accept-issue-check">
+                                        <input
+                                          type="checkbox"
+                                          checked={acceptSelected.has(key)}
+                                          disabled={busy !== null}
+                                          onChange={() => toggleAcceptKey(key)}
+                                        />
+                                        <span>{issue}</span>
+                                      </label>
+                                    </li>
+                                  );
+                                })}
                               </ul>
-                              {latestReviewParts.issues.length > 5 && (
-                                <small>还有 {latestReviewParts.issues.length - 5} 条，见「验证」页完整结论。</small>
-                              )}
                             </div>
                           )}
                           {latestReviewPassed && latestReviewParts?.issues.length === 0 && (
@@ -2013,6 +2224,21 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                       <Button variant="secondary" icon={<FileText size={14} />} onClick={() => setReportOpen(true)}>
                         查看验收单
                       </Button>
+                      {acceptKeys.length > 0 && (
+                        <Button
+                          variant="secondary"
+                          icon={<Wrench size={14} />}
+                          disabled={busy !== null || acceptSelectedCount === 0}
+                          title={
+                            acceptSelectedCount === 0
+                              ? '请至少勾选一条未解决的问题'
+                              : '把勾选的未解决问题作为反馈发给总控，任务回到执行中继续处理'
+                          }
+                          onClick={() => void handleUnresolved()}
+                        >
+                          处理未解决（已选 {acceptSelectedCount}/{acceptKeys.length}）
+                        </Button>
+                      )}
                       <Button
                         variant="ghost"
                         disabled={busy !== null}
@@ -2952,7 +3178,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
               <ShieldCheck size={16} />
               <div>
                 <strong>还没有验证记录</strong>
-                <p>只读验证子代理会在提交验收前自动复核改动并留下逐轮验证结论：结论摘要、问题清单与实际运行过的验证命令。</p>
+                <p>只读验证子代理会在提交验收前自动复核改动并留下逐轮验证结论：结论摘要与问题清单。</p>
               </div>
             </div>
           )}

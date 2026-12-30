@@ -141,6 +141,10 @@ let fakeSeq = 0;
 class FakeRunner implements WorkflowRunnerLike {
   workflowHooks: WorkflowHooks | null = null;
   reviewCalls: ReviewCall[] = [];
+  /** 总控 / 合并等非 review 回合记录（用于断言交给总控的提示词）。 */
+  coordinatorCalls: Array<{ content: string; wf: WorkflowRunInfo; sessionId: string }> = [];
+  /** stopSession 调用记录。 */
+  stopped: string[] = [];
   constructor(
     private readonly store: WebStore,
     public onReview: (call: ReviewCall) => ReviewArgs | Promise<ReviewArgs>
@@ -190,11 +194,16 @@ class FakeRunner implements WorkflowRunnerLike {
         const res = await this.workflowHooks.recordVerification(ctx, args);
         if (!res.success) result.status = 'completed';
       }
+      return { runId, result: Promise.resolve(result), message: undefined, eventSeq: 0 };
     }
-    return { runId, result: Promise.resolve(result), message: undefined, eventSeq: 0 };
+    // 总控 / 合并等非 review 回合：落库用户消息（真实 Runner 同款语义）并记录提示词。
+    this.coordinatorCalls.push({ content, wf, sessionId });
+    const message = this.store.addMessage(sessionId, { role: 'user', content });
+    return { runId, result: Promise.resolve({ status: 'completed' } as WorkflowTurnResult), message, eventSeq: 0 };
   }
 
-  stopSession(): { ok: true; stopping: boolean } {
+  stopSession(sessionId: string): { ok: true; stopping: boolean } {
+    this.stopped.push(sessionId);
     return { ok: true, stopping: true };
   }
   notify(): void {
@@ -602,7 +611,12 @@ describe('complete_task 验证门禁与自动返工', () => {
     writeFile(cwd, 'src/change-4.ts', 'export const v = 4;\n');
     const r4 = await h.completeTask!(hookCtx(taskId), { summary: '第 4 次提交' });
     expect(r4.success).toBe(false);
-    expect(r4.error).toContain('ask_user');
+    // 新门禁文案：不再让模型 ask_user 询问，而是指向任务页三选一（系统门禁）
+    expect(r4.error).not.toContain('调用 ask_user 询问');
+    expect(r4.error).toContain('不要调用 ask_user');
+    expect(r4.error).toContain('任务页');
+    expect(r4.error).toContain('继续修复/打回重做/验收当前交付');
+    expect(r4.error).toContain('用户口头确认不会解除');
     expect(runner.reviewCalls).toHaveLength(3);
   });
 
