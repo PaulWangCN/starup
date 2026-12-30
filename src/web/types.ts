@@ -6,8 +6,11 @@
 
 // 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
 import type {
+  DeliveryAction,
+  GitHabit,
   PlanPhase,
   TaskDeliveryView,
+  TaskOutcomeView,
   AcceptanceBrowserEvidence,
   BoardStage,
   CheckpointKind,
@@ -995,4 +998,12 @@ export interface EvolutionOverview {
   samples: { windowTasks: number; windowDays: number; inProgress: number; terminal: number };
 }
 
-export type { PlanPhase, PlanRevisionStep, TaskDeliveryView, DeliveryStatus } from '../shared/apiTypes';
+export type {
+  DeliveryAction,
+  DeliveryStatus,
+  GitHabit,
+  PlanPhase,
+  PlanRevisionStep,
+  TaskDeliveryView,
+  TaskOutcomeView,
+} from '../shared/apiTypes';

@@ -316,6 +316,8 @@ export interface Workspace {
   path: string;
   baseBranch: string | null;
   color: string | null;
+  /** 工作区级 git 交付习惯（自由文本约定，空 = 未约定）。 */
+  gitHabit?: string;
   createdAt: number;
   updatedAt: number;
   git: GitInfo;
@@ -529,16 +531,60 @@ export interface PlanPhase {
 
 export type DeliveryStatus = 'pending' | 'committing' | 'merging' | 'pushing' | 'done' | 'failed' | 'skipped';
 
-/** 验收通过后的自动交付（提交 → 合并到主分支 → 推送）状态。 */
+/** 验收后按需触发的 git 交付动作：提交保留分支 / 合并到基线 / 推送到远端。 */
+export type DeliveryAction = 'commit' | 'merge' | 'push';
+
+/** 任务最近一次交付动作的持久状态（验收本身不执行任何 git 操作）。 */
 export interface TaskDeliveryView {
   status: DeliveryStatus;
+  /** 最近一次执行的交付动作。 */
+  action?: DeliveryAction | null;
   commit: string | null;
+  /** 合并到基线分支后的提交 sha。 */
+  mergeCommit?: string | null;
+  mergedAt?: number | null;
   pushedAt: number | null;
   error: string | null;
   attempts: number;
   branch?: string | null;
   baseBranch?: string | null;
   updatedAt?: number | null;
+}
+
+/** 工作区 git 交付习惯：来源 + 约定文本 + 是否授权自动合并/推送。 */
+export interface GitHabit {
+  source: 'workspace' | 'agents_md' | 'none';
+  text: string;
+  allowsMerge: boolean;
+  allowsPush: boolean;
+}
+
+/** 成果事实包：验收后任务代码当前所在位置、改动概况、验证证据与 git 习惯（只读，不做任何写入）。 */
+export interface TaskOutcomeView {
+  taskId: string;
+  acceptedAt: number | null;
+  git: {
+    branch: string;
+    baseBranch: string;
+    worktreePath: string | null;
+    workDir: string;
+    workDirExists: boolean;
+    dirty: boolean;
+    filesChanged: number;
+    insertions: number;
+    deletions: number;
+    commitsAhead: number;
+    hasOrigin: boolean;
+  } | null;
+  verification: {
+    passed: boolean;
+    round: number;
+    summary: string;
+    verifiedAt: number | null;
+    commands: Array<{ command: string; exitCode: number | null }>;
+  } | null;
+  habit: GitHabit;
+  delivery: TaskDeliveryView | null;
 }
 
 export type ArtifactType = 'plan' | 'step' | 'review' | 'note' | 'doc' | 'test' | 'code';
