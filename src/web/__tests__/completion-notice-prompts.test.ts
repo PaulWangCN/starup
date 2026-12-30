@@ -1,0 +1,279 @@
+/**
+ * 完成通知文案与提示词回归：
+ * - 工具描述 / 总控人设 / 启动与反馈指令 / Runner 总控工作模式系统提示都要求：
+ *   `submit_report` 只用于过程中的进展/风险/取舍，不用它提前宣布任务完成；
+ *   完成通知由系统在只读验证通过、进入待验收后自动发送；
+ * - 旧的「submit_report → complete_task」序列不再出现在启动指令中；
+ * - 手动 submit_report 的返回文案也提示上述语义。
+ */
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { WebStore } from '../store';
+import { McpManager } from '../mcp';
+import { WebRunner } from '../runner';
+import { WorkflowOrchestrator, type WorkflowRunnerLike } from '../orchestrator';
+import { workflowToolDefs } from '../tools';
+import { BUILTIN_ROLE_TEMPLATES, COORDINATOR_AGENT_ID } from '../roles';
+import type { SessionRow } from '../types';
+import type { WorkflowHookContext, WorkflowRunInfo, WorkflowTurnResult } from '../runner';
+
+jest.setTimeout(30000);
+
+let tmpRoot = '';
+const cleanups: Array<() => void> = [];
+
+beforeAll(() => {
+  tmpRoot = fs.mkdtempSync(path.join(process.env.STARUP_TEST_TMP || os.tmpdir(), 'starup-completion-notice-'));
+});
+
+afterEach(() => {
+  while (cleanups.length) {
+    try {
+      cleanups.pop()!();
+    } catch {
+      /* ignore */
+    }
+  }
+});
+
+afterAll(() => {
+  try {
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch {
+    /* ignore */
+  }
+});
+
+function createTask(store: WebStore, id: string, cwd: string): SessionRow {
+  const at = Date.now();
+  const row: SessionRow = {
+    id,
+    kind: 'task',
+    title: `完成通知提示词任务 ${id}`,
+    description: '确认完成通知文案与提示词语义',
+    workspaceId: 'ws-test',
+    workspacePath: cwd,
+    agentId: 'builtin-assistant',
+    agentName: '总控助手',
+    agentIcon: 'assistant',
+    agentColor: '#2c5f63',
+    cwd,
+    isolation: false,
+    gitMode: 'direct',
+    branch: null,
+    baseBranch: null,
+    worktreeId: null,
+    modelConfigId: null,
+    modelId: null,
+    taskStatus: 'in_progress',
+    taskOrder: null,
+    statusChangedAt: null,
+    boardId: 'board-default',
+    autoFlow: false,
+    parentTaskId: null,
+    planStepId: null,
+    parentSessionId: null,
+    budgetMaxCostUsd: 0,
+    budgetMaxTokens: 0,
+    budgetMaxWallMinutes: 0,
+    archivedAt: null,
+    createdAt: at,
+    updatedAt: at,
+    lastMessageAt: at,
+  };
+  store.createTask(row, at);
+  return row;
+}
+
+function hookCtx(taskId: string): WorkflowHookContext {
+  return { taskId, runId: 'fake-run-coordinator', agentId: COORDINATOR_AGENT_ID, stageId: 'stage-in_progress', stepId: null };
+}
+
+let promptSeq = 0;
+
+/** 极简伪 Runner：记录总控收到的每轮输入并把用户消息落库，回合立即完成。 */
+class PromptRunner implements WorkflowRunnerLike {
+  workflowHooks: WorkflowRunnerLike['workflowHooks'] = null;
+  coordinatorPrompts: string[] = [];
+  constructor(private readonly store: WebStore) {}
+  async createWorkflowSession(): Promise<SessionRow> {
+    throw new Error('本用例不创建子会话');
+  }
+  async runWorkflowTurn(
+    _sessionId: string,
+    content: string,
+    wf: WorkflowRunInfo
+  ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; eventSeq: number }> {
+    const runId = `fake-run-${++promptSeq}`;
+    if (wf.mode === 'coordinator') {
+      this.coordinatorPrompts.push(content);
+      this.store.addMessage(wf.taskId, { role: 'user', content });
+    }
+    return { runId, result: Promise.resolve({ status: 'completed' }), eventSeq: 0 };
+  }
+  stopSession(): { ok: true; stopping: boolean } {
+    return { ok: true, stopping: false };
+  }
+  notify(): void {
+    /* no-op */
+  }
+}
+
+async function waitIdle(orch: WorkflowOrchestrator, taskId: string): Promise<void> {
+  const started = Date.now();
+  while (orch.getWorkflow(taskId).running) {
+    if (Date.now() - started > 10000) throw new Error('等待总控回合结束超时');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+describe('完成通知：工具描述与提示词', () => {
+  test('workflowToolDefs(coordinator)：submit_report 只用于过程汇报，complete_task 说明系统自动发完成通知', () => {
+    const defs = workflowToolDefs('coordinator');
+    const byName = new Map(defs.map((d) => [d.function.name, d.function]));
+    const submit = byName.get('submit_report') as any;
+    expect(submit).toBeTruthy();
+    expect(submit.description).toContain('不要用它宣布任务完成或等待验收');
+    expect(submit.description).toContain('系统会自动向用户收件箱发送完成通知');
+    expect(submit.description).not.toContain('完成摘要');
+    const complete = byName.get('complete_task') as any;
+    expect(complete).toBeTruthy();
+    expect(complete.description).toContain('任务完成，等你验收');
+    expect(complete.description).toContain('无需事先用 submit_report 汇报完成');
+  });
+
+  test('内置总控人设：submit_report 仅用于过程进展/风险，完成通知由系统在待验收时自动发', () => {
+    const prompt = BUILTIN_ROLE_TEMPLATES[0].systemPrompt;
+    expect(prompt).toContain('`submit_report` 仅用于过程中需要用户知晓的进展/风险');
+    expect(prompt).toContain('验证通过进入待验收后系统自动发完成通知');
+    expect(prompt).not.toContain('`submit_report` 向用户汇报，`complete_task` 收口');
+  });
+
+  test('start() 启动指令不再含「submit_report → complete_task」序列；submit_report 返回文案与打回/反馈指令都要求不要用 submit_report 宣布完成', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpRoot, 'orch-'));
+    const cwd = path.join(dir, 'repo');
+    fs.mkdirSync(cwd, { recursive: true });
+    const store = new WebStore(path.join(dir, 'data'));
+    const runner = new PromptRunner(store);
+    const orch = new WorkflowOrchestrator(store, runner);
+    cleanups.push(() => {
+      try {
+        store.close();
+      } catch {
+        /* ignore */
+      }
+      try {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {
+        /* ignore */
+      }
+    });
+    const taskId = 'task-completion-prompts';
+    createTask(store, taskId, cwd);
+
+    orch.start(taskId);
+    const started = Date.now();
+    while (runner.coordinatorPrompts.length < 1) {
+      if (Date.now() - started > 10000) throw new Error('等待启动指令超时');
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const startPrompt = runner.coordinatorPrompts[0];
+    expect(startPrompt.startsWith('【开始任务】')).toBe(true);
+    expect(startPrompt).toContain('wait_worker → 阅读报告并核实 → merge_worker → 运行验证 → complete_task');
+    expect(startPrompt).not.toContain('submit_report → complete_task');
+    expect(startPrompt).not.toContain('运行验证 → submit_report');
+    expect(startPrompt).toContain('不要用 submit_report 提前宣布任务完成');
+    await waitIdle(orch, taskId);
+
+    // 手动 submit_report 仍可用，但返回文案提醒不要用它宣布任务完成
+    const hooks = runner.workflowHooks!;
+    const rep = await hooks.submitReport!(hookCtx(taskId), { title: '进度同步', summary: '正在运行相关测试' });
+    expect(rep.success).toBe(true);
+    expect(rep.result).toContain('不要用 submit_report 宣布任务完成或等待验收');
+    expect(rep.result).toContain('任务完成通知由系统在 complete_task 只读验证通过、进入待验收后自动发送');
+    const reports = store.listReports(taskId);
+    expect(reports).toHaveLength(1);
+    expect(reports[0].title).toBe('进度同步');
+
+    // 打回重做指令
+    orch.rework(taskId, '请补充边界测试');
+    const t1 = Date.now();
+    while (runner.coordinatorPrompts.length < 2) {
+      if (Date.now() - t1 > 10000) throw new Error('等待打回指令超时');
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const reworkPrompt = runner.coordinatorPrompts[1];
+    expect(reworkPrompt).toContain('【打回重做】');
+    expect(reworkPrompt).toContain('不要用 submit_report 提前宣布完成');
+    expect(reworkPrompt).not.toContain('向用户汇报并调用 complete_task');
+    await waitIdle(orch, taskId);
+
+    // 待验收阶段反馈指令
+    await orch.continueFromAwaitingAcceptance(taskId, '请补充边界测试的断言');
+    const t2 = Date.now();
+    while (runner.coordinatorPrompts.length < 3) {
+      if (Date.now() - t2 > 10000) throw new Error('等待待验收反馈指令超时');
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const feedbackPrompt = runner.coordinatorPrompts[2];
+    expect(feedbackPrompt).toContain('【验收阶段反馈】');
+    expect(feedbackPrompt).toContain('不要用 submit_report 提前宣布完成');
+    expect(feedbackPrompt).not.toContain('向用户汇报并调用 complete_task');
+    await waitIdle(orch, taskId);
+  });
+
+  test('Runner 总控工作模式系统提示：submit_report 不用于宣布完成，说明系统自动发送完成通知', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpRoot, 'runner-'));
+    const store = new WebStore(path.join(dir, 'data'));
+    const mcp = new McpManager(store, () => undefined);
+    const runner = new WebRunner(store, mcp, () => undefined);
+    cleanups.push(() => {
+      try {
+        void mcp.shutdown();
+      } catch {
+        /* ignore */
+      }
+      try {
+        runner.codeIndexService.close();
+      } catch {
+        /* ignore */
+      }
+      try {
+        store.close();
+      } catch {
+        /* ignore */
+      }
+      try {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {
+        /* ignore */
+      }
+    });
+    const row = {
+      id: 'ses-task-prompt',
+      title: '总控提示词测试',
+      kind: 'task',
+      cwd: dir,
+      workspacePath: dir,
+      workspaceId: 'ws-test',
+      agentId: 'builtin-assistant',
+      gitMode: 'direct',
+      taskStatus: 'in_progress',
+      boardId: 'board-default',
+    } as any;
+    const agent = { name: '测试总控', systemPrompt: '' } as any;
+    runner.workflowHooks = { saveArtifact: () => ({ success: true }) } as any;
+    const wf: WorkflowRunInfo = { mode: 'coordinator', taskId: row.id, stageId: 'in_progress', stepId: null };
+    const toolset = await (runner as any).buildToolset(row, agent, wf, 'run-prompt', false, false);
+    const names = toolset.defs.map((d: any) => d.function.name);
+    expect(names).toEqual(expect.arrayContaining(['submit_report', 'complete_task']));
+    const sys = await (runner as any).buildSystemPrompt(row, agent, toolset);
+    expect(sys).toContain('## 总控工作模式');
+    expect(sys).toContain('更不要用它宣布任务完成或等待验收');
+    expect(sys).toContain('任务完成通知由系统在只读验证通过、任务进入待验收后自动发到用户收件箱');
+    expect(sys).toContain('不要在 `complete_task` 之前用 `submit_report` 发送完成/待验收汇报');
+    expect(sys).toContain('（仅限过程中的进展/风险/取舍，不用于宣布任务完成）');
+    expect(sys).not.toContain('重要结论、风险/取舍、需要用户知晓的进展');
+  });
+});
