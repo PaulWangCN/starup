@@ -558,7 +558,7 @@ export interface PlanPhase {
   runs: TaskRun[];
 }
 
-export type DeliveryStatus = 'pending' | 'committing' | 'merging' | 'pushing' | 'done' | 'failed' | 'skipped';
+export type DeliveryStatus = 'pending' | 'committing' | 'merging' | 'pushing' | 'resolving' | 'done' | 'failed' | 'skipped';
 
 /** 验收后按需触发的 git 交付动作：提交保留分支 / 合并到基线 / 推送到远端。 */
 export type DeliveryAction = 'commit' | 'merge' | 'push';
@@ -575,6 +575,10 @@ export interface TaskDeliveryView {
   pushedAt: number | null;
   error: string | null;
   attempts: number;
+  /** 合并冲突自动处理已尝试的次数（上限由交付配置决定，超过后转待你处理）。 */
+  conflictAttempts?: number;
+  /** 合并冲突涉及的文件（用于看板/任务页展示）。 */
+  conflictFiles?: string[];
   branch?: string | null;
   baseBranch?: string | null;
   updatedAt?: number | null;
@@ -586,6 +590,8 @@ export interface GitHabit {
   text: string;
   allowsMerge: boolean;
   allowsPush: boolean;
+  /** 约定明确要求交付后推送（如「合并后必须推送」）：自动交付会执行 push，且交付闭环需推送完成。 */
+  requiresPush: boolean;
 }
 
 /** 成果事实包：验收后任务代码当前所在位置、改动概况、验证证据与 git 习惯（只读，不做任何写入）。 */
@@ -664,7 +670,7 @@ export interface VerificationRecord {
 }
 
 /** 用户可见阶段：执行中 → 待你验收 → 已交付；已取消单独一支。clarifying 仅用于非任务会话的对话展示。 */
-export type TaskPhase = 'clarifying' | 'developing' | 'awaiting_acceptance' | 'delivered' | 'cancelled';
+export type TaskPhase = 'clarifying' | 'developing' | 'awaiting_acceptance' | 'delivering' | 'delivered' | 'cancelled';
 
 /**
  * 任务进度统一契约（前后端一致）：看板卡片 / 任务页的进度条与动画条只读这一份推导结果。

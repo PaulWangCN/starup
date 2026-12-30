@@ -25,6 +25,8 @@ const CONDITIONAL_RE = /((推送|合并|推|合入|并入|push|merge)\s*(?:之)?
 const AUTH_RE = /(可以|允许|可直接|直接|自动|务必|记得|然后|随后|必须|大胆|放心|一并|\b(ok|okay|allowed|yes|auto(?:matically)?|may|should|must)\b)/i;
 /** 时间性授权词：只对「推送」授予（「合并后推送」表示合并已发生、允许随后推送，不代表授权执行合并）。 */
 const AFTER_AUTH_RE = /(完成后|验收后|提交后|合并后)/;
+/** 强制词：与推送同句出现时表示「约定要求推送」，交付闭环需要推送完成。 */
+const REQUIRED_PUSH_RE = /(必须|务必|记得|一定要|要求|需要)/;
 
 /** 授权词命中且出现在动作词之前（同一句内、顺序敏感）。 */
 function authorizedBefore(clause: string, actionIndex: number, allowAfter: boolean): boolean {
@@ -55,10 +57,11 @@ function splitClauses(text: string): string[] {
  */
 export function parseGitHabit(text: string, source: GitHabit['source']): GitHabit {
   const raw = String(text ?? '').trim().slice(0, MAX_GIT_HABIT_CHARS);
-  if (!raw) return { source: 'none', text: '', allowsMerge: false, allowsPush: false };
+  if (!raw) return { source: 'none', text: '', allowsMerge: false, allowsPush: false, requiresPush: false };
   let pushPos = false;
   let pushNeg = false;
   let pushBlocked = false;
+  let pushRequired = false;
   let mergePos = false;
   let mergeNeg = false;
   let mergeBlocked = false;
@@ -77,7 +80,10 @@ export function parseGitHabit(text: string, source: GitHabit['source']): GitHabi
     if (pushM) {
       if (neg) pushNeg = true;
       else if (conditional) pushBlocked = true;
-      else if (authorizedBefore(clause, pushM.index, true)) pushPos = true;
+      else if (authorizedBefore(clause, pushM.index, true)) {
+        pushPos = true;
+        if (REQUIRED_PUSH_RE.test(clause)) pushRequired = true;
+      }
     }
     if (mergeM) {
       if (neg) mergeNeg = true;
@@ -85,17 +91,19 @@ export function parseGitHabit(text: string, source: GitHabit['source']): GitHabi
       else if (authorizedBefore(clause, mergeM.index, false)) mergePos = true;
     }
   }
+  const allowsPush = pushPos && !pushNeg && !pushBlocked;
   return {
     source,
     text: raw,
     allowsMerge: mergePos && !mergeNeg && !mergeBlocked,
-    allowsPush: pushPos && !pushNeg && !pushBlocked,
+    allowsPush,
+    requiresPush: allowsPush && pushRequired && !pushNeg && !pushBlocked,
   };
 }
 
 /** 约定文本互不干扰：解析出的是整段文本，但判定只看文本内容。 */
 export function noneGitHabit(): GitHabit {
-  return { source: 'none', text: '', allowsMerge: false, allowsPush: false };
+  return { source: 'none', text: '', allowsMerge: false, allowsPush: false, requiresPush: false };
 }
 
 const GIT_SECTION_HEADING_RE = /(git|提交|合并|推送|交付|分支|commit|push|merge)/i;
@@ -147,11 +155,11 @@ function readWorkspaceHabitDoc(workspacePath: string | null | undefined): string
  * 解析工作区 git 习惯：工作区设置（非空）→ 根 AGENTS.md / CLAUDE.md 的 git 小节 → none。
  * 任何读取失败都降级为 none，不抛错。
  */
-export async function resolveGitHabit(
+export function resolveGitHabitSync(
   store: WebStore,
   workspaceId: string | null | undefined,
   workspacePath: string | null | undefined
-): Promise<GitHabit> {
+): GitHabit {
   let rootPath = String(workspacePath ?? '').trim();
   try {
     const id = String(workspaceId ?? '').trim();
@@ -173,4 +181,13 @@ export async function resolveGitHabit(
     /* 读取约定文档失败按无约定处理 */
   }
   return noneGitHabit();
+}
+
+/** 异步兼容入口（同步实现本身不执行 IO 等待）；保留原导出供既有调用方使用。 */
+export async function resolveGitHabit(
+  store: WebStore,
+  workspaceId: string | null | undefined,
+  workspacePath: string | null | undefined
+): Promise<GitHabit> {
+  return resolveGitHabitSync(store, workspaceId, workspacePath);
 }

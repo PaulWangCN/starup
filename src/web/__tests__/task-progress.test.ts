@@ -321,6 +321,20 @@ describe('listTaskSummaries：批量推导顶层 progress', () => {
 
     createTask('t-delivered');
     setPlan('t-delivered', { status: 'completed', acceptedAt: Date.now() });
+    store.upsertTaskDelivery({
+      taskId: 't-delivered',
+      status: 'done',
+      lastAction: 'commit',
+      commit: 'abc123',
+      mergeCommit: null,
+      mergedAt: null,
+      branch: null,
+      baseBranch: null,
+      error: null,
+      attempts: 1,
+      pushedAt: null,
+      updatedAt: Date.now(),
+    });
 
     createTask('t-cancelled');
     setPlan('t-cancelled', { status: 'cancelled' });
@@ -402,6 +416,36 @@ describe('listTaskSummaries：批量推导顶层 progress', () => {
       source: 'none',
       label: null,
     });
+  });
+
+  test('交付中/自动解决冲突：摘要下发 statusText、hint 与 delivery（看板卡片可显示第 N 次冲突处理）', async () => {
+    createTask('t-resolving');
+    setPlan('t-resolving', { status: 'completed', acceptedAt: Date.now() });
+    store.upsertTaskDelivery({
+      taskId: 't-resolving',
+      status: 'resolving',
+      lastAction: 'merge',
+      commit: 'abc123',
+      mergeCommit: null,
+      mergedAt: null,
+      branch: 'starup/task-t-resolving',
+      baseBranch: 'main',
+      error: '合并到 main 发生冲突：README.md',
+      attempts: 2,
+      conflictAttempts: 2,
+      conflictFiles: ['README.md'],
+      pushedAt: null,
+      updatedAt: Date.now(),
+    });
+
+    const summaries = await runner.listTaskSummaries();
+    const s = summaries.find((x) => x.id === 't-resolving')!;
+    expect(s.task?.phase).toBe('delivering');
+    expect(s.statusText).toContain('正在解决合并冲突（第 2 次）');
+    expect(s.hint).toContain('自动解决');
+    expect(s.delivery?.status).toBe('resolving');
+    expect(s.delivery?.conflictAttempts).toBe(2);
+    expect(s.delivery?.conflictFiles).toEqual(['README.md']);
   });
 });
 

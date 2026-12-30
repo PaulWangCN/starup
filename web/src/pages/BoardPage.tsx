@@ -35,12 +35,13 @@ import { keepIfSame } from '../lib/snapshot';
 import { navigate } from '../router';
 
 /** 看板总览按「用户看得见的阶段」分列；等你处理的先单独成列，已取消的收在底部折叠区。 */
-const OVERVIEW_PHASES = ['attention', 'developing', 'awaiting_acceptance', 'delivered'] as const;
+const OVERVIEW_PHASES = ['attention', 'developing', 'delivering', 'awaiting_acceptance', 'delivered'] as const;
 type BoardLane = (typeof OVERVIEW_PHASES)[number] | 'cancelled';
 
 const LANE_LABELS: Record<BoardLane, string> = {
   attention: '待你处理',
   developing: '执行中',
+  delivering: '交付中',
   awaiting_acceptance: '待你验收',
   delivered: '已交付',
   cancelled: '已取消',
@@ -49,6 +50,7 @@ const LANE_LABELS: Record<BoardLane, string> = {
 const PHASE_DOT: Record<BoardLane, string> = {
   attention: '#e0a84f',
   developing: '#5b86a8',
+  delivering: '#7d8bd6',
   awaiting_acceptance: '#3fa890',
   delivered: '#5aa877',
   cancelled: '#8a8f9c',
@@ -57,17 +59,22 @@ const PHASE_DOT: Record<BoardLane, string> = {
 const PHASE_HINT: Record<BoardLane, string> = {
   attention: '处理审批、回答或确认，任务才能继续',
   developing: '需求在对话中澄清，总控直接执行并派发子代理',
+  delivering: '已验收，正在提交 / 合并到基线（冲突自动处理中）',
   awaiting_acceptance: '总控已完成，等你验收',
-  delivered: '你已验收的交付',
+  delivered: '你已验收并完成交付闭环',
   cancelled: '已取消，历史仍保留',
 };
 
-/** 任务实际所处列：进行中但需要你决定/回复的任务归入「待你处理」。 */
+/** 任务实际所处列：进行中/交付中但需要你决定或处理的任务归入「待你处理」。 */
 function laneOf(t: TaskSummary): BoardLane {
   const p = taskPhase(t);
   // taskPhase 已把历史 clarifying 并入 developing；这里再兜底一次，保证返回类型落在看板列内。
   if (p === 'clarifying') return 'developing';
-  return p === 'developing' && t.task?.attention ? 'attention' : p;
+  if (p === 'developing' || p === 'delivering') {
+    // delivering 带 attention（kind='delivery'，交付失败 / 合并冲突）表示需要你处理。
+    return t.task?.attention ? 'attention' : p;
+  }
+  return p;
 }
 
 interface CardSignal {
@@ -92,7 +99,16 @@ const ATTENTION_WAIT_LABEL: Record<string, string> = {
   plan: '待你确认',
   gate: '等你确认',
   paused: '已暂停',
+  delivery: '交付待处理',
 };
+
+/** 合并冲突文件列表的紧凑文案：最多列前 4 个，其余折成「等 N 个」。 */
+function conflictFilesText(files: string[] | null | undefined): string {
+  const list = (files ?? []).map((f) => f.trim()).filter(Boolean);
+  if (list.length === 0) return '';
+  const head = list.slice(0, 4).join('、');
+  return list.length > 4 ? `${head} 等 ${list.length} 个文件` : head;
+}
 
 /** 把百分比收敛到 0-100 的整数；缺失或非法值返回 null。 */
 function clampPercent(value: number | null | undefined): number | null {
@@ -140,22 +156,35 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
   const progress = t.progress ?? null;
   const progressLabel = progress?.label?.trim() || null;
 
-  // 进行中（developing）只要后端给出了 attention（等你回复/回答/确认、待审批、失败等），就展示等待卡片；
-  // 待验收阶段仍沿用原来的失败/审批例外。已交付/已取消任务不显示等待。
+  // 进行中（developing）与交付中（delivering）只要后端给出了 attention（等你回复/回答/确认、待审批、失败、
+  // 交付失败/合并冲突等），就展示等待卡片；待验收阶段仍沿用原来的失败/审批例外。已交付/已取消任务不显示等待。
   if (
     attention &&
     phase !== 'delivered' &&
     phase !== 'cancelled' &&
-    (phase === 'developing' || attention.kind === 'failure' || attention.kind === 'approval')
+    (phase === 'developing' ||
+      phase === 'delivering' ||
+      attention.kind === 'failure' ||
+      attention.kind === 'approval' ||
+      attention.kind === 'delivery')
   ) {
+    // 交付失败/合并冲突：卡片详情补上冲突文件（若后端 detail 尚未包含）。
+    const conflictFiles =
+      phase === 'delivering' || attention.kind === 'delivery' ? (t.delivery?.conflictFiles ?? []) : [];
+    const conflictText = conflictFilesText(conflictFiles);
+    const detail = attention.detail ?? '';
+    const progressDetail =
+      conflictText && !conflictFiles.some((f) => detail.includes(f))
+        ? [detail, `冲突文件：${conflictText}`].filter(Boolean).join(' · ')
+        : detail;
     return {
       ...base,
       progressText: attention.title,
-      progressDetail: attention.detail,
+      progressDetail,
       ...progressBarOf(progress, total ? (done / total) * 100 : null),
       waiting: true,
       waitingLabel: ATTENTION_WAIT_LABEL[attention.kind] ?? '等你处理',
-      tone: attention.kind === 'failure' ? 'danger' : 'wait',
+      tone: attention.kind === 'failure' || attention.kind === 'delivery' ? 'danger' : 'wait',
     };
   }
 
@@ -168,6 +197,33 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
         progressDetail: progressLabel ?? (running ? '总控正在派发子代理并汇总进展' : '流程已暂停，可继续'),
         ...progressBarOf(progress, null),
         tone: running ? 'run' : 'idle',
+      };
+    }
+    case 'delivering': {
+      // 已验收、交付进行中/待交付：优先展示后端给出的 statusText / hint（如「正在解决合并冲突（第 N 次）」）。
+      const delivery = t.delivery ?? null;
+      const statusText = (t.statusText ?? '').trim();
+      const hint = (t.hint ?? '').trim();
+      const resolving = delivery?.status === 'resolving';
+      const conflictText = conflictFilesText(delivery?.conflictFiles);
+      if (resolving) {
+        const attempts = delivery?.conflictAttempts;
+        const fallback =
+          typeof attempts === 'number' && attempts > 0 ? `正在解决合并冲突（第 ${attempts} 次）` : '正在解决合并冲突';
+        return {
+          ...base,
+          progressText: statusText || fallback,
+          progressDetail: hint || (conflictText ? `冲突文件：${conflictText}` : '大模型正在自动解决合并冲突，完成后继续合并'),
+          ...progressBarOf(progress, null),
+          tone: 'run',
+        };
+      }
+      return {
+        ...base,
+        progressText: statusText || '交付中',
+        progressDetail: hint || '已验收，正在提交 / 合并到基线',
+        ...progressBarOf(progress, null),
+        tone: 'run',
       };
     }
     case 'awaiting_acceptance':
@@ -183,8 +239,8 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
     case 'delivered':
       return {
         ...base,
-        progressText: '已验收交付',
-        progressDetail: '改动保留在任务工作区',
+        progressText: '已交付',
+        progressDetail: '验收通过，交付闭环完成',
         ...progressBarOf(null, 100),
         tone: 'done',
       };
@@ -225,7 +281,7 @@ const TaskElapsed = memo(function TaskElapsed({ task, phase }: { task: TaskSumma
   const ms = taskElapsedMs(task, phase);
   if (ms === null) return null;
   const tip =
-    phase === 'delivered'
+    phase === 'delivered' || phase === 'delivering'
       ? `任务总时长：创建于 ${formatDateTime(task.createdAt)}，验收于 ${formatDateTime(task.acceptedAt ?? task.updatedAt)}`
       : phase === 'cancelled'
         ? `任务总时长：创建于 ${formatDateTime(task.createdAt)}，已取消`

@@ -375,7 +375,7 @@ export interface TaskStageInfo {
   phaseLabel: string;
   waitingOnYou: boolean;
   /** 需要用户注意的提示（等待确认 / 需要处理 / 已停止等）；正常进行中为 null。 */
-  attention: { kind: 'plan' | 'approval' | 'acceptance' | 'failure' | 'paused' | 'gate' | 'question' | 'reply'; title: string; detail: string } | null;
+  attention: { kind: 'plan' | 'approval' | 'acceptance' | 'failure' | 'paused' | 'gate' | 'question' | 'reply' | 'delivery'; title: string; detail: string } | null;
 }
 
 
@@ -570,6 +570,7 @@ export const TASK_PHASE_LABELS: Record<TaskPhase, string> = {
   clarifying: '对话',
   developing: '执行中',
   awaiting_acceptance: '待你验收',
+  delivering: '交付中',
   delivered: '已交付',
   cancelled: '已取消',
 };

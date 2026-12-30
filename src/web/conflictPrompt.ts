@@ -41,7 +41,7 @@ export function buildConflictResolveMessage(info: MergeConflictInfo): ConflictRe
     : [];
   const text = [
     '【自动通知 · 合并冲突】',
-    '交付时把任务分支合并到基线分支发生冲突，需要你在当前任务工作目录中解决后提交。本轮结束后系统会自动重试交付。',
+    '交付时把任务分支合并到基线分支发生冲突，需要你在当前任务工作目录中把基线合入任务分支并解决冲突后提交。本轮结束后系统会自动重试交付。',
     '',
     '## 冲突信息',
     `- 冲突文件：${listText}`,
@@ -54,9 +54,10 @@ export function buildConflictResolveMessage(info: MergeConflictInfo): ConflictRe
     ...baseSection,
     '',
     '## 处理规则',
+    `- 先把基线提交合入任务分支：在任务工作目录（${info.workDir}）执行 git merge ${info.baseTip}（若 git 提示需要提交身份，用 -c user.name/-c user.email 兜底）；合并会再次报冲突，然后逐个解决。只有在任务分支上包含基线新增提交，重试合并到基线时才不会再次冲突。`,
     '- 智能合并原则：逐个阅读冲突文件双方（任务分支与基线分支）的改动与上下文；没有实质矛盾时保留双方的有效改动（必要时合并逻辑），并运行相关验证（类型检查、相关测试）确认合并结果可用。',
     '- 功能矛盾：若双方改动在功能上相互矛盾、无法同时成立，必须调用 ask_user 让用户选择后再继续；不要在普通回复里提问后就结束本轮，也不要在没有用户选择时自行取舍。',
-    `- 只能提交到当前任务分支（${info.taskBranch}）：解决冲突并验证后，把改动提交到当前任务分支；不要修改或合并基线分支（${info.baseBranch}），不要 push 到远端。`,
+    `- 只能提交到当前任务分支（${info.taskBranch}）：解决冲突并验证后，把合并结果提交到当前任务分支（完成 git merge 产生的提交）；不要切换/修改基线分支（${info.baseBranch}），不要 push 到远端。`,
     '- 本轮结束后系统会自动重试交付；不要自行 push、不要改动基线分支、不要手动触发合并。',
   ].join('\n');
   return { text, files, baseCommits, baseCommitCount };

@@ -274,7 +274,9 @@ export async function buildAcceptanceReport(
     const roundLabel = latestUnresolvedReview.round ? `第 ${latestUnresolvedReview.round} 轮` : '最近一轮';
     risks.push(`${roundLabel}验证仍有 ${unresolvedCount} 项未解决的重要问题。`);
   }
-  if (reviewArts.length === 0 && (wf.phase === 'awaiting_acceptance' || wf.phase === 'delivered')) {
+  // 已验收但交付尚未闭环（delivering：提交/合并/冲突自动处理/交付失败待处理）。
+  const acceptedInDelivery = wf.phase === 'delivering' && plan?.acceptedAt != null;
+  if (reviewArts.length === 0 && (wf.phase === 'awaiting_acceptance' || wf.phase === 'delivered' || acceptedInDelivery)) {
     risks.push('没有找到验证评审记录：本次交付未经过独立验证者检查，请自行运行测试并核对改动。');
   }
   if (failedSteps.length > 0) risks.push(`${failedSteps.length} 个步骤处于失败/阻塞状态：${failedSteps.map((s) => `#${s.seq} ${s.title}`).join('、')}。`);
@@ -282,7 +284,7 @@ export async function buildAcceptanceReport(
   if (plan && (isFailurePause(plan.pauseKind) || plan.status === 'failed')) {
     risks.push(`任务执行中断：${String(plan.error || plan.pauseReason || '请查看失败步骤与事件记录')}`);
   }
-  if (wf.phase !== 'delivered' && wf.phase !== 'awaiting_acceptance' && wf.phase !== 'cancelled') {
+  if (!acceptedInDelivery && wf.phase !== 'delivered' && wf.phase !== 'awaiting_acceptance' && wf.phase !== 'cancelled') {
     risks.push(`任务当前仍在「${wf.phaseLabel || wf.phase}」，尚未形成可验收交付。`);
   }
   if (changes.available && changes.fileCount === 0 && reviewArts.length === 0) {
@@ -303,6 +305,11 @@ export async function buildAcceptanceReport(
         : reviewArts.length > 0
           ? '已验收交付：计划步骤、改动与验证结论均已归档，可用于验收与复盘。'
           : '已标记交付，但缺少验证评审记录；建议补充人工核对。';
+  } else if (acceptedInDelivery) {
+    conclusion =
+      wf.delivery?.status === 'failed'
+        ? '已验收，但交付未完成（提交/合并失败或合并冲突未解决）；请在任务中处理交付，交付闭环后才算完成。'
+        : '已验收，交付进行中（提交/合并到基线或自动解决合并冲突中）；交付闭环后才算完成。';
   } else if (wf.phase === 'awaiting_acceptance') {
     conclusion =
       failedCount > 0

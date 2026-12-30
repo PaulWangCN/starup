@@ -223,6 +223,20 @@ describe('收件箱「等你回复」分组', () => {
 
     createTask('t-delivered', '已交付', 'done');
     setPlan('t-delivered', { status: 'completed', acceptedAt: 40_000, pauseKind: 'awaiting_user', pauseReason: '历史' });
+    store.upsertTaskDelivery({
+      taskId: 't-delivered',
+      status: 'done',
+      lastAction: 'commit',
+      commit: 'abc123',
+      mergeCommit: null,
+      mergedAt: null,
+      branch: null,
+      baseBranch: null,
+      error: null,
+      attempts: 1,
+      pushedAt: null,
+      updatedAt: 40_000,
+    });
     insertQuestion('q-delivered', 't-delivered', '已交付遗留问题');
 
     createTask('t-cancelled', '已取消', 'cancelled');
