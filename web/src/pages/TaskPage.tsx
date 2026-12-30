@@ -64,6 +64,7 @@ import {
   taskChatRunning,
   taskComposerAvailability,
   taskComposerPlaceholder,
+  taskModelMissing,
 } from '../lib/taskChatComposer';
 import {
   appendQueuedMessage,
@@ -792,6 +793,11 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
   const toggleAcceptKey = (key: string) => setAcceptSelection(toggleSelection(acceptSelected, key));
   /** 「处理未解决」：把勾选项拼成一条用户指令，经对话消息接口下发（后端回到执行中并作为验收反馈交给总控）。 */
   const handleUnresolved = () => {
+    // 无可用模型时先拦住：否则后端会先把任务改回执行中、再因无模型启动失败，造成「半重开」。
+    if (taskModelMissing(sessionRef.current)) {
+      toast.error(TASK_NO_MODEL_MESSAGE);
+      return;
+    }
     const text = latestReviewRecord
       ? buildFindingsInstruction(selectedFindings(latestReviewRecord, acceptSelected))
       : buildLegacyIssuesInstruction(selectedLegacyIssues(legacyAcceptIssues, acceptSelected));
@@ -854,7 +860,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
 
   /** Composer 发送：运行中入本地排队队列，空闲时上传附件并直接发送（成功后刷新消息）。 */
   const handleComposerSend = async (text: string, attachments: File[] = []): Promise<boolean> => {
-    if (sessionRef.current && sessionRef.current.model === null) {
+    if (taskModelMissing(sessionRef.current)) {
       toast.error(TASK_NO_MODEL_MESSAGE);
       return false;
     }
@@ -891,7 +897,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
   const autoSendHead = useCallback(
     async (item: TaskQueuedMessage<File>) => {
       if (!taskId || autoBusyRef.current || steeringRef.current) return;
-      if (sessionRef.current && sessionRef.current.model === null) {
+      if (taskModelMissing(sessionRef.current)) {
         autoFailedRef.current.add(item.id);
         toast.error(TASK_NO_MODEL_MESSAGE);
         return;
@@ -948,7 +954,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
     if (steeringRef.current || autoBusyRef.current) return;
     const item = queueRef.current.find((q) => q.id === id);
     if (!item) return;
-    if (sessionRef.current && sessionRef.current.model === null) {
+    if (taskModelMissing(sessionRef.current)) {
       toast.error(TASK_NO_MODEL_MESSAGE);
       return;
     }

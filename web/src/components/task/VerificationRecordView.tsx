@@ -28,7 +28,10 @@ interface VerificationRecordViewProps {
   selection?: FindingSelection;
 }
 
-/** 紧凑模式下每组最多展示的条数。 */
+/**
+ * 紧凑模式下每组最多展示的条数（仅用于不带 selection 的只读 compact 展示）。
+ * 传给验收卡片（带 selection）时不启用：可勾选项必须全部可见，否则被隐藏的第 6 项起仍默认勾选、用户无法取消。
+ */
 const COMPACT_LIMIT = 5;
 
 function FindingItem({
@@ -150,7 +153,9 @@ export function VerificationRecordView({ record, createdAt, variant = 'full', se
   const groups = groupVerificationFindings(record.findings);
   const when = record.reviewedAt ?? createdAt ?? null;
   const verdict = record.passed ? '验证通过' : '验证未通过';
-  const findingsLimit = compact ? COMPACT_LIMIT : Number.POSITIVE_INFINITY;
+  // 传了 selection（验收卡片可勾选）时展示全部 findings：勾选集合默认全选所有 open 项，
+  // 隐藏任何一项都会让用户看不到 / 取消不了被下发的内容。不传 selection 的 compact 与 full 模式行为不变。
+  const findingsLimit = compact && !selection ? COMPACT_LIMIT : Number.POSITIVE_INFINITY;
   // key 由 acceptanceUnresolved 统一生成，与 TaskPage 拼接「处理未解决」指令时使用的 key 一致。
   const keys = findingKeys(record.findings);
   const keyByFinding = new Map<VerificationFinding, string>();
