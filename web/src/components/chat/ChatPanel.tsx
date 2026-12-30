@@ -734,7 +734,14 @@ export function ChatPanel({
 
                 {renderItems.map((item) =>
                   item.kind === 'process' ? (
-                    <ProcessTurn key={item.key} process={item.process} final={item.final} stats={item.stats} />
+                    <ProcessTurn
+                      key={item.key}
+                      process={item.process}
+                      final={item.final}
+                      stats={item.stats}
+                      sessionId={sessionId}
+                      sessionKind={session?.kind}
+                    />
                   ) : (
                     <MessageItem
                       key={item.key}
@@ -742,12 +749,20 @@ export function ChatPanel({
                       canRetry={item.message.role === 'error' && item.message.id === lastMessage?.id && !running}
                       retrying={retryingId === item.message.id}
                       onRetry={handleRetry}
+                      sessionId={sessionId}
+                      sessionKind={session?.kind}
                     />
                   ),
                 )}
 
                 {hook.live && (
-                  <LiveMessage live={hook.live} stopping={hook.stopping} awaitingApproval={awaitingApproval} />
+                  <LiveMessage
+                    live={hook.live}
+                    stopping={hook.stopping}
+                    awaitingApproval={awaitingApproval}
+                    sessionId={sessionId}
+                    sessionKind={session?.kind}
+                  />
                 )}
 
                 {showPending && (

@@ -4,6 +4,8 @@ import { Badge } from '../ui';
 import { cx } from '../../lib/cx';
 import { AcpRefText } from './AcpRefTag';
 import { ReasoningBlock } from './ReasoningBlock';
+import { SubagentCard } from './SubagentCard';
+import { isSubagentTool } from '../../../../src/shared/subagentMeta';
 import { ToolCallCard, type AnyToolCall } from './ToolCallCard';
 
 // 对话页先渲染消息骨架，Markdown 解析与语法高亮在消息实际出现时再按需下载。
@@ -20,6 +22,10 @@ export interface AssistantBodyProps {
   awaitingApproval?: boolean;
   /** 思考块默认展开（仅用于已展开的「执行过程」折叠体内部） */
   reasoningDefaultOpen?: boolean;
+  /** 当前会话 id：子代理卡片据此回查工作子代理状态与执行记录 */
+  sessionId?: string;
+  /** 当前会话 kind（task 时可从任务工作流查 worker） */
+  sessionKind?: string;
 }
 
 /**
@@ -78,6 +84,8 @@ export function AssistantBody({
   finishReason,
   awaitingApproval = false,
   reasoningDefaultOpen = false,
+  sessionId,
+  sessionKind,
 }: AssistantBodyProps) {
   const hasReasoning = !!reasoning && reasoning.trim().length > 0;
   const toolList = toolCalls ?? [];
@@ -94,9 +102,13 @@ export function AssistantBody({
       {preamble && <ToolPreamble text={content} />}
       {toolList.length > 0 && (
         <div className="tool-list">
-          {toolList.map((t) => (
-            <ToolCallCard key={t.id} call={t} awaitingApproval={awaitingApproval} />
-          ))}
+          {toolList.map((t) =>
+            isSubagentTool(t.name) ? (
+              <SubagentCard key={t.id} call={t} sessionId={sessionId} sessionKind={sessionKind} />
+            ) : (
+              <ToolCallCard key={t.id} call={t} awaitingApproval={awaitingApproval} />
+            ),
+          )}
         </div>
       )}
       {showBody && (

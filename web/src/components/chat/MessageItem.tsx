@@ -17,13 +17,24 @@ export interface MessageItemProps {
   canRetry?: boolean;
   retrying?: boolean;
   onRetry?: (message: UiMessage) => void | Promise<void>;
+  /** 当前会话 id：子代理卡片据此回查工作子代理状态与执行记录 */
+  sessionId?: string;
+  /** 当前会话 kind（task 时可从任务工作流查 worker） */
+  sessionKind?: string;
 }
 
 /**
  * 已落库消息的纯展示组件。流式增量只会更新 LiveMessage，父级重渲染时
  * 未变化的旧消息通过 memo 直接跳过（回调需保持稳定引用）。
  */
-export const MessageItem = memo(function MessageItem({ message, canRetry, retrying, onRetry }: MessageItemProps) {
+export const MessageItem = memo(function MessageItem({
+  message,
+  canRetry,
+  retrying,
+  onRetry,
+  sessionId,
+  sessionKind,
+}: MessageItemProps) {
   if (message.role === 'user') {
     const attachments = message.attachments ?? [];
     const hasText = message.content.length > 0;
@@ -93,6 +104,8 @@ export const MessageItem = memo(function MessageItem({ message, canRetry, retryi
           toolCalls={message.toolCalls}
           stopped={message.stopped}
           finishReason={message.finishReason}
+          sessionId={sessionId}
+          sessionKind={sessionKind}
         />
       </div>
     </div>
@@ -105,6 +118,9 @@ export interface ProcessTurnProps {
   /** 最终回答消息：正文留在这里显示，其 reasoning 进入折叠体 */
   final: UiMessage;
   stats: ProcessFoldStats;
+  /** 当前会话 id：折叠体里的子代理卡片据此回查工作子代理状态与执行记录 */
+  sessionId?: string;
+  sessionKind?: string;
 }
 
 /**
@@ -112,15 +128,27 @@ export interface ProcessTurnProps {
  * 最终回答不再渲染自身 reasoning（它在折叠体内，由 ProcessFold 负责），
  * 整体结构与普通助手消息一致：只有一个头像（.msg-avatar）与一个 .msg-main。
  */
-export const ProcessTurn = memo(function ProcessTurn({ process, final, stats }: ProcessTurnProps) {
+export const ProcessTurn = memo(function ProcessTurn({
+  process,
+  final,
+  stats,
+  sessionId,
+  sessionKind,
+}: ProcessTurnProps) {
   return (
     <div className="msg msg-assistant">
       <div className="msg-avatar" aria-hidden="true">
         <Sparkles size={14} />
       </div>
       <div className="msg-main">
-        <ProcessFold process={process} final={final} stats={stats} />
-        <AssistantBody content={final.content} stopped={final.stopped} finishReason={final.finishReason} />
+        <ProcessFold process={process} final={final} stats={stats} sessionId={sessionId} sessionKind={sessionKind} />
+        <AssistantBody
+          content={final.content}
+          stopped={final.stopped}
+          finishReason={final.finishReason}
+          sessionId={sessionId}
+          sessionKind={sessionKind}
+        />
       </div>
     </div>
   );
@@ -130,10 +158,14 @@ export function LiveMessage({
   live,
   stopping,
   awaitingApproval = false,
+  sessionId,
+  sessionKind,
 }: {
   live: LiveState;
   stopping?: boolean;
   awaitingApproval?: boolean;
+  sessionId?: string;
+  sessionKind?: string;
 }) {
   return (
     <div className="msg msg-assistant msg-live" aria-live="polite" aria-busy="true">
@@ -147,6 +179,8 @@ export function LiveMessage({
           toolCalls={live.toolCalls}
           streaming
           awaitingApproval={awaitingApproval}
+          sessionId={sessionId}
+          sessionKind={sessionKind}
         />
         {stopping && (
           <div className="msg-foot">

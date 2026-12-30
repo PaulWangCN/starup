@@ -1345,6 +1345,18 @@ export class WorkflowOrchestrator {
         return {
           success: true,
           result: `已派发子代理「${name}」（id: ${id}${workspace.branch ? `，独立分支 ${workspace.branch}` : '，与任务共享工作目录'}）。它会异步执行；请用 wait_worker 等待其完成（或继续做其他独立工作），完成后用 merge_worker 把成果合并回任务工作目录。`,
+          // 结构化子代理元数据：供运行器写入 UiToolCall / LiveToolCall / SSE tool_call_end，前端无需解析文本。
+          subagentMeta: {
+            kind: 'worker',
+            label: name,
+            role,
+            agentName: name,
+            model: subagentModel?.model ?? taskModel?.model ?? null,
+            sessionId: session.id,
+            workerId: id,
+            turns: null,
+            durationMs: null,
+          },
         };
       } catch (e) {
         this.store.updateWorker(id, { status: 'failed', error: snippet(errText(e), 500), updatedAt: now() });

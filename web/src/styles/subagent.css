@@ -1,0 +1,425 @@
+/* ── 子代理卡片（delegate_task / dispatch_worker）与详情弹层 ────────────── */
+
+.subagent-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: transparent;
+  overflow: hidden;
+  min-width: 0;
+  transition: border-color 140ms ease;
+}
+
+.subagent-card.is-running {
+  border-color: var(--accent-border);
+}
+
+.subagent-card.is-failed {
+  border-color: var(--danger-border);
+}
+
+.subagent-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  text-align: left;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  background: transparent;
+  transition: background var(--t-fast);
+}
+
+.subagent-card-head:hover {
+  background: var(--bg-hover);
+}
+
+.subagent-status {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-4);
+}
+
+.subagent-card.is-running .subagent-status,
+.subagent-detail.is-running .subagent-status {
+  color: var(--accent);
+}
+
+.subagent-card.is-done .subagent-status,
+.subagent-detail.is-done .subagent-status {
+  color: var(--success);
+}
+
+.subagent-card.is-failed .subagent-status,
+.subagent-detail.is-failed .subagent-status {
+  color: var(--danger);
+}
+
+.subagent-card.is-stopped .subagent-status,
+.subagent-detail.is-stopped .subagent-status {
+  color: var(--warn);
+}
+
+.subagent-kind {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.subagent-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.subagent-state {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.subagent-meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-4);
+  white-space: nowrap;
+}
+
+.subagent-model {
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 140px;
+}
+
+.subagent-chev {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--text-4);
+}
+
+/* ── 详情弹层 ───────────────────────────────────────────────────────────── */
+
+.subagent-modal-body {
+  padding-top: 4px;
+}
+
+.subagent-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.subagent-status-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.subagent-status-line .subagent-status {
+  width: 16px;
+  height: 16px;
+}
+
+.subagent-status-text {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.subagent-sep {
+  color: var(--text-4);
+}
+
+.subagent-mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.subagent-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.subagent-detail-meta span {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+}
+
+.subagent-error {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--danger-border);
+  background: var(--bg-muted);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.subagent-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.subagent-section-title {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-4);
+}
+
+.subagent-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+
+.subagent-section-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.subagent-section-chev {
+  color: var(--text-4);
+  transition: transform 160ms var(--ease);
+}
+
+.subagent-section-chev.is-open {
+  transform: rotate(180deg);
+}
+
+.subagent-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.subagent-prompt-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.subagent-block-label {
+  font-size: 11px;
+  color: var(--text-4);
+}
+
+.subagent-pre {
+  margin: 0;
+  padding: 8px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-code);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.6;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.subagent-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-4);
+}
+
+.subagent-placeholder.is-error {
+  color: var(--danger);
+}
+
+.subagent-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.subagent-retry:hover {
+  background: var(--bg-hover);
+}
+
+.subagent-result {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+/* ── 执行记录 ───────────────────────────────────────────────────────────── */
+
+.subagent-transcript {
+  position: relative;
+  min-width: 0;
+}
+
+.subagent-transcript-note {
+  font-size: 11px;
+  color: var(--text-4);
+  margin-bottom: 4px;
+}
+
+.subagent-transcript-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+}
+
+.subagent-tm {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.subagent-tm-role {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--text-4);
+}
+
+.subagent-tm.is-user .subagent-tm-body {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.subagent-tm.is-error .subagent-tm-body {
+  color: var(--danger);
+}
+
+.subagent-tm-plain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.subagent-tm-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.subagent-tm-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.subagent-tm-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+  color: var(--text-3);
+  font-size: 11px;
+  max-width: 100%;
+}
+
+.subagent-tm-tool.is-done {
+  color: var(--success);
+}
+
+.subagent-tm-tool.is-error {
+  color: var(--danger);
+}
+
+.subagent-tm-tool.is-running {
+  color: var(--accent);
+}
+
+.subagent-tm-tool-name {
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-tm-tool-meta {
+  color: var(--text-4);
+  font-size: 10.5px;
+}
+
+.subagent-follow-btn {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel, var(--bg-muted));
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+}
+
+.subagent-follow-btn:hover {
+  background: var(--bg-hover);
+}

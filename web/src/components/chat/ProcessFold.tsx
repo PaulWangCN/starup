@@ -13,6 +13,10 @@ export interface ProcessFoldProps {
   /** 最终回答消息：只有它的 reasoning 属于过程内容，正文在折叠条外显示 */
   final: UiMessage;
   stats: ProcessFoldStats;
+  /** 当前会话 id：折叠体里的子代理卡片据此回查工作子代理状态与执行记录 */
+  sessionId?: string;
+  /** 当前会话 kind（task 时可从任务工作流查 worker） */
+  sessionKind?: string;
 }
 
 /**
@@ -20,7 +24,13 @@ export interface ProcessFoldProps {
  * 默认收起；展开后按原顺序渲染每一步的过程内容，末尾补上最终回答自身的 reasoning。
  * 展开状态是组件本地状态：父级用 `process:${runId}` 作为 key，快照刷新时只要该轮还在列表里就不会重置。
  */
-export const ProcessFold = memo(function ProcessFold({ process, final, stats }: ProcessFoldProps) {
+export const ProcessFold = memo(function ProcessFold({
+  process,
+  final,
+  stats,
+  sessionId,
+  sessionKind,
+}: ProcessFoldProps) {
   const [open, setOpen] = useState(false);
   const duration = typeof stats.durationMs === 'number' && stats.durationMs > 0 ? formatDuration(stats.durationMs) : '';
   const finalReasoning =
@@ -57,6 +67,8 @@ export const ProcessFold = memo(function ProcessFold({ process, final, stats }: 
                 stopped={m.stopped}
                 finishReason={m.finishReason}
                 reasoningDefaultOpen
+                sessionId={sessionId}
+                sessionKind={sessionKind}
               />
             </div>
           ))}
