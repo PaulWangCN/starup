@@ -1565,10 +1565,6 @@
   padding-top: 0;
 }
 
-.chat-panel.is-compact .composer-actions .model-source {
-  display: none;
-}
-
 .chat-panel.is-compact .composer-actions .model-switch-wrap {
   width: 132px;
 }
@@ -1607,37 +1603,6 @@
 .model-switch-busy {
   color: var(--accent);
   flex-shrink: 0;
-}
-
-.model-source {
-  display: inline-flex;
-  align-items: center;
-  height: 19px;
-  padding: 0 6px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 500;
-  white-space: nowrap;
-  border: 1px solid transparent;
-  flex-shrink: 0;
-}
-
-.model-source.source-session {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-}
-
-.model-source.source-agent {
-  color: var(--purple);
-  background: var(--purple-soft);
-  border-color: var(--purple-border);
-}
-
-.model-source.source-global {
-  color: var(--text-3);
-  background: var(--bg-muted);
-  border-color: var(--border);
 }
 
 .composer-actions .model-switch {
@@ -2995,7 +2960,6 @@
   .usage-context em { display: none; }
   .think-switch-label { font-size: 11px; }
   .composer-switchers { gap: 4px; }
-  .composer-actions .model-source { display: none; }
   .composer-actions .model-switch-wrap { width: 128px; }
   .think-menu { right: 0; left: auto; width: min(256px, calc(100vw - 24px)); }
   .consult-switch-label { font-size: 11px; }
