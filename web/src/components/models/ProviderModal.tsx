@@ -241,6 +241,19 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
     const value = raw.trim() === '' ? undefined : Number(raw);
     setModels((prev) => prev.map((m) => (m.id === defaultModel ? { ...m, [field]: value } : m)));
   };
+  /** 图片（多模态）能力手动覆盖：auto=跟随厂商能力标签与内置目录，yes=支持，no=不支持。同步模型时保留。 */
+  const setModelVision = (id: string, raw: string) => {
+    const value = raw === 'yes' ? true : raw === 'no' ? false : undefined;
+    setModels((prev) =>
+      prev.map((m) => {
+        if (m.id !== id) return m;
+        const next = { ...m };
+        if (value === undefined) delete next.visionOverride;
+        else next.visionOverride = value;
+        return next;
+      }),
+    );
+  };
 
   // 内置模型目录解析：用户显式值 > 目录（按 provider id / baseUrl 识别）> 启发式推断。
   const catalogQuery = {
@@ -274,7 +287,13 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
       });
       if (seq !== syncSeqRef.current) return;
       const manual = baseModels.filter((m) => m.source === 'manual');
-      const next: ModelDraft[] = res.models.map((m) => ({ ...m, source: 'vendor-api' as const }));
+      // 手动指定的图片能力覆盖不随厂商同步丢失（厂商 /models 的能力标签可能不完整或未包含多模态）。
+      const next: ModelDraft[] = res.models.map((m) => {
+        const prev = baseModels.find((x) => x.id === m.id);
+        return prev?.visionOverride !== undefined
+          ? { ...m, source: 'vendor-api' as const, visionOverride: prev.visionOverride }
+          : { ...m, source: 'vendor-api' as const };
+      });
       for (const m of manual) {
         if (!next.some((x) => x.id === m.id)) next.push(m);
       }
@@ -567,7 +586,7 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
 
         <Field
           label={`可用模型（${models.length}）`}
-          hint="默认从厂商模型接口自动获取最新列表；点击星标可设为默认，手动添加的模型会在同步时保留。"
+          hint="默认从厂商模型接口自动获取最新列表；点击星标可设为默认，手动添加的模型会在同步时保留。图片能力可逐个模型设为「自动 / 支持 / 不支持」，手动选择后即使同步模型也不会被覆盖。"
         >
           <div className="model-editor">
             <div className="model-sync-row">
@@ -623,6 +642,25 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
                     </button>
                     <span className="model-chip-text mono">{m.id}</span>
                     {m.source === 'manual' && <span className="model-chip-source">手动</span>}
+                    <label
+                      className={
+                        'model-chip-vision' +
+                        (m.visionOverride === true ? ' is-yes' : m.visionOverride === false ? ' is-no' : '')
+                      }
+                      title="图片（多模态）输入能力：自动=按厂商能力标签与内置模型目录判断；支持 / 不支持=手动覆盖，同步模型后仍保留"
+                    >
+                      <span>图片</span>
+                      <select
+                        className="model-chip-vision-select"
+                        aria-label={`${m.id} 的图片（多模态）输入能力`}
+                        value={m.visionOverride === true ? 'yes' : m.visionOverride === false ? 'no' : 'auto'}
+                        onChange={(e) => setModelVision(m.id, e.target.value)}
+                      >
+                        <option value="auto">自动</option>
+                        <option value="yes">支持</option>
+                        <option value="no">不支持</option>
+                      </select>
+                    </label>
                     <span
                       className="model-chip-meta"
                       title={`上下文 ${win.contextWindow.toLocaleString()} tokens · 来源：${windowSourceLabel(win.contextSource)}${win.catalogProvider ? `（目录 ${win.catalogProvider}/${win.catalogModel}）` : ''}`}

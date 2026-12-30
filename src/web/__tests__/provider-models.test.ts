@@ -335,4 +335,28 @@ describe('DeepSeek 预设与模型目录发现', () => {
     ]);
     await api('DELETE', `/providers/${id}`);
   });
+
+  test('refresh-models 保留用户手动指定的图片能力覆盖（visionOverride）', async () => {
+    const created = await api('POST', '/providers', {
+      name: '保留图片能力覆盖',
+      provider: 'opencode-go',
+      baseUrl: mockBase,
+      apiKey: 'sk-vision',
+      models: [
+        { id: 'deepseek-v4.1-flash', source: 'manual', visionOverride: true },
+        { id: 'deepseek-v4-pro', source: 'manual', visionOverride: false },
+      ],
+      defaultModel: 'deepseek-v4.1-flash',
+      modelsSource: 'manual',
+    });
+    expect(created.status).toBe(201);
+    const id = created.data.provider.id;
+    const refreshed = await api('POST', `/providers/${id}/refresh-models`);
+    expect(refreshed.status).toBe(200);
+    const flash = refreshed.data.provider.models.find((m: any) => m.id === 'deepseek-v4.1-flash');
+    const pro = refreshed.data.provider.models.find((m: any) => m.id === 'deepseek-v4-pro');
+    expect(flash).toMatchObject({ source: 'vendor-api', visionOverride: true });
+    expect(pro).toMatchObject({ source: 'vendor-api', visionOverride: false });
+    await api('DELETE', `/providers/${id}`);
+  });
 });

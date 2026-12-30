@@ -139,6 +139,7 @@ export function sanitizeModels(raw: unknown): ModelRef[] {
       const caps = [...new Set(input.capabilities.map((c) => String(c).trim()).filter(Boolean))].slice(0, 12);
       if (caps.length) model.capabilities = caps;
     }
+    if (typeof input.visionOverride === 'boolean') model.visionOverride = input.visionOverride;
     if (MODEL_SOURCES.includes(input.source as ModelSource)) model.source = input.source as ModelSource;
     out.push(model);
   }
@@ -513,6 +514,8 @@ const PRICE_FIELDS = ['inputPrice', 'outputPrice', 'cacheReadPrice', 'cacheWrite
 function mergeRefreshedModel(prev: ModelRef | undefined, fresh: ModelRef, query: ModelCatalogQuery): ModelRef {
   const out: ModelRef = { ...fresh };
   if (!prev) return out;
+  // 用户手动指定的图片能力覆盖属于显式选择：厂商 /models 只给能力标签，不能覆盖它。
+  if (prev.visionOverride !== undefined) out.visionOverride = prev.visionOverride;
   const window = resolveModelWindow(fresh.id, null, query);
   const catalogCtx = window.contextSource === 'catalog' ? window.contextWindow : undefined;
   const catalogMax = window.maxOutputSource === 'catalog' ? window.maxOutputTokens : undefined;
@@ -549,6 +552,7 @@ function overlayManualOverride(base: ModelRef, manual: ModelRef): ModelRef {
     if (manual[key] != null) out[key] = manual[key];
   }
   if (manual.capabilities?.length) out.capabilities = manual.capabilities;
+  if (manual.visionOverride !== undefined) out.visionOverride = manual.visionOverride;
   return out;
 }
 

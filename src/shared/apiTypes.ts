@@ -40,6 +40,11 @@ export interface ModelRef {
   cacheWritePrice?: number;
   /** 能力标签，例如 tools / reasoning / vision / coding。 */
   capabilities?: string[];
+  /**
+   * 图片输入（多模态）能力的手动覆盖：true=支持图片，false=不支持，留空=自动（按能力标签与内置模型目录判断）。
+   * 由用户在模型配置里显式指定；同步厂商模型时保留，不被 /models 返回值覆盖。
+   */
+  visionOverride?: boolean;
   source?: ModelSource;
 }
 
