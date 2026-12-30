@@ -218,7 +218,7 @@ describe('控制台图片附件与语音 HTTP API', () => {
       content: '',
       attachmentIds: [up.data.attachment.id],
     });
-    const svc = new WebContextService(store, 'cm', (att) => runner.mediaService.dataUrlForAttachment(att.id));
+    const svc = new WebContextService(store, (att) => runner.mediaService.dataUrlForAttachment(att.id));
     const built = svc.build(sessionB);
     const last = built.messages[built.messages.length - 1];
     expect(Array.isArray(last.content)).toBe(true);
