@@ -2,7 +2,7 @@
 import type { PauseKind, TaskPhase } from '../types';
 
 /** 前端先于共享类型认识「等你回复」暂停类型：本地放宽键集合，后端类型合并后自然收敛。 */
-type UiPauseKind = PauseKind | 'awaiting_user';
+export type UiPauseKind = PauseKind | 'awaiting_user';
 
 export const PAUSE_KIND_TEXT: Record<UiPauseKind, { label: string; hint: string }> = {
   manual: { label: '已按你的要求暂停', hint: '点击「继续」恢复总控与子代理执行。' },
@@ -110,6 +110,54 @@ export function nextActionText(
     default:
       return '准备中';
   }
+}
+
+/** 后端推导的「等你处理」提示：标题 + 细节，任一可缺省。 */
+export interface TaskAttentionLike {
+  kind?: string;
+  title?: string;
+  detail?: string;
+}
+
+/**
+ * 任务是否处于「待你处理」：执行中（developing）且后端给出了 attention（等你回答/回复/确认、待审批、失败等）。
+ * 与看板总览 `laneOf` 同口径；待验收/已交付/已取消即使带 attention 也不算。
+ */
+export function isAttentionWaiting(
+  phase: string | null | undefined,
+  attention: { kind?: string } | null | undefined,
+): boolean {
+  return normalizePhase(phase) === 'developing' && !!attention;
+}
+
+/** 状态药丸文案：待你处理时统一显示「待你处理」，其余沿用阶段展示名。 */
+export function taskStatusDisplayLabel(
+  phase: string | null | undefined,
+  attention: { kind?: string } | null | undefined,
+): string {
+  return isAttentionWaiting(phase, attention) ? '待你处理' : phaseDisplayLabel(phase);
+}
+
+/** 「此刻」标题：待你处理时展示后端 attention 的标题，其余沿用 nextActionText。 */
+export function taskStatusNextText(
+  phase: string | null | undefined,
+  ctx: {
+    running?: boolean;
+    pauseKind?: UiPauseKind | null;
+    attention?: TaskAttentionLike | null;
+  } = {}
+): string {
+  if (isAttentionWaiting(phase, ctx.attention)) {
+    const title = (ctx.attention?.title ?? '').trim();
+    if (title) return title;
+    return taskAttentionHint(ctx.attention) || '待你处理';
+  }
+  return nextActionText(phase ?? '', { running: ctx.running, pauseKind: ctx.pauseKind });
+}
+
+/** attention 的细节说明（等待卡片标题下的一行提示）；无内容返回空串。 */
+export function taskAttentionHint(attention: TaskAttentionLike | null | undefined): string {
+  return (attention?.detail ?? '').trim();
 }
 
 /** 暂停/失败时「此刻」该告诉用户下一步做什么：保留了什么、怎么恢复。 */

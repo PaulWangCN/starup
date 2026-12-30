@@ -120,6 +120,12 @@
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
+/* 待你处理：执行中但总控在等你回答/回复/确认，或待审批/失败待处理（与看板「待你处理」列同义）。 */
+.task-phase-pill.is-attention {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+}
 .task-phase-pill.is-verify {
   color: var(--purple);
   background: var(--purple-soft);
