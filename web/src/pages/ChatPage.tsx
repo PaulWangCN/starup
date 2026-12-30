@@ -30,6 +30,7 @@ import { Button, ConfirmDialog, ErrorBanner, IconButton, Input, Menu, Modal } fr
 import { useProviders } from '../hooks/useProviders';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
+import { clearSessionDraft } from '../lib/chatDraft';
 import { relativeTime } from '../lib/format';
 import { DESKTOP_NEW_CHAT_EVENT, consumePendingNewChat, isDesktop } from '../lib/desktop';
 import { navigate } from '../router';
@@ -494,6 +495,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     setDeleteError(null);
     try {
       const res = await api.deleteSession(deleteTarget.id);
+      clearSessionDraft(deleteTarget.id);
       toast.success(res.message || (deleteTarget.kind === 'task' ? '已删除任务' : '已删除对话'));
       const wasCurrent = current?.id === deleteTarget.id || sessionId === deleteTarget.id;
       setSessions((prev) => prev.filter((s) => s.id !== deleteTarget.id));

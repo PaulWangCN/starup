@@ -135,6 +135,7 @@ import {
   type HookPayloadContext,
 } from './hooks';
 import type { MergeConflictInfo } from './delivery';
+import { buildConflictResolveMessage } from './conflictPrompt';
 import {
   cleanupWorktree,
   commitSessionChanges,
@@ -1720,6 +1721,8 @@ export class WebRunner {
     let branch: string | null = git.currentBranch ?? null;
     let baseBranch: string | null = git.effectiveBaseBranch ?? null;
     let worktreeId: string | null = null;
+    // 开工同步提示（远端领先 / fetch 失败降级 / 分叉）；任务落库后写入时间线。
+    let baseSyncNote: string | null = null;
 
     if (wantIsolation && canWorktree) {
       const rec = await provisionWorktree(this.store, {
@@ -1734,6 +1737,7 @@ export class WebRunner {
       branch = rec.branch;
       baseBranch = rec.baseBranch;
       worktreeId = rec.id;
+      baseSyncNote = rec.baseSync?.note ?? null;
     }
 
     const row: SessionRow = {
@@ -1794,6 +1798,18 @@ export class WebRunner {
     if (worktreeId) {
       const rec = this.store.getWorktreeRecord(worktreeId);
       if (rec) this.noteFreshWorktree(rec);
+    }
+    if (baseSyncNote) {
+      // 开工同步提示进入任务时间线（普通对话由 recordTaskEvent 自动忽略）。
+      this.recordTaskEvent(id, {
+        type: 'info',
+        phase: 'system',
+        actorKind: 'system',
+        actorName: '开工同步',
+        title: '开工同步提示',
+        detail: baseSyncNote,
+        status: 'info',
+      });
     }
     const saved = this.store.getSessionRow(id);
     if (!saved) throw new HttpError(500, '创建会话后读取失败');
@@ -2478,27 +2494,9 @@ export class WebRunner {
     if (row.kind !== 'task') throw new BadRequestError('只有任务会话可以处理合并冲突');
     if (this.runs.has(taskId)) throw new ConflictError('当前任务正在执行，无法同时处理合并冲突');
     this.precheckRunnable(row);
-    const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
+    // 冲突信息 + 基线新增提交摘要（纯函数构造，便于单测；旧调用方不传 baseCommits 时不追加该节）。
+    const { text, files, baseCommits, baseCommitCount } = buildConflictResolveMessage(info);
     const listText = files.length ? files.join('、') : '（未提供）';
-    const text = [
-      '【自动通知 · 合并冲突】',
-      '交付时把任务分支合并到基线分支发生冲突，需要你在当前任务工作目录中解决后提交。本轮结束后系统会自动重试交付。',
-      '',
-      '## 冲突信息',
-      `- 冲突文件：${listText}`,
-      `- baseBranch（目标基线分支）：${info.baseBranch}`,
-      `- baseTip（本次尝试合并的基线提交）：${info.baseTip}`,
-      `- taskBranch（任务分支）：${info.taskBranch}`,
-      `- 工作目录：${info.workDir}`,
-      `- taskTip（冲突时任务分支提交）：${info.taskTip}`,
-      `- 主仓根目录：${info.repoRoot}`,
-      '',
-      '## 处理规则',
-      '- 智能合并原则：逐个阅读冲突文件双方（任务分支与基线分支）的改动与上下文；没有实质矛盾时保留双方的有效改动（必要时合并逻辑），并运行相关验证（类型检查、相关测试）确认合并结果可用。',
-      '- 功能矛盾：若双方改动在功能上相互矛盾、无法同时成立，必须调用 ask_user 让用户选择后再继续；不要在普通回复里提问后就结束本轮，也不要在没有用户选择时自行取舍。',
-      `- 只能提交到当前任务分支（${info.taskBranch}）：解决冲突并验证后，把改动提交到当前任务分支；不要修改或合并基线分支（${info.baseBranch}），不要 push 到远端。`,
-      '- 本轮结束后系统会自动重试交付；不要自行 push、不要改动基线分支、不要手动触发合并。',
-    ].join('\n');
     if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError('合并冲突通知消息过长');
     const runId = randomUUID();
     const message = this.store.addMessage(taskId, { role: 'user', content: text });
@@ -2520,6 +2518,8 @@ export class WebRunner {
         taskTip: info.taskTip,
         workDir: info.workDir,
         repoRoot: info.repoRoot,
+        baseCommits,
+        baseCommitCount,
       },
     });
     this.beginRun(row, runId, message.id, {
@@ -3641,10 +3641,10 @@ export class WebRunner {
           '- 你是这个任务的**总控（主代理）**：负责理解目标、判断该做什么、拆分并派发工作给子代理（worker）、汇总与核验结果、与用户沟通，并在目标完成后结束任务。没有固定流程和计划审批：由你直接推进。',
           '- worker 由 `dispatch_worker` 按需派生，是可独立工作的子代理：拥有完整的工作区读写与执行权限，在独立分支/工作树中工作（非 Git 仓库共享工作目录），完成后把报告交给你。子代理的报告只交给你，由你判断真伪与取舍，不会进入用户收件箱；只在任务对话中可见。',
           '- 典型节奏：判断 → 派发（可并行多个互不依赖的 worker）→ `wait_worker` 等待 → 阅读报告并用 `list_workers` / 检查文件或运行验证来核实 → 有后续需求用 `message_worker` 让 worker 继续，或 `merge_worker` 把成果合并回任务分支（冲突时工具会返回冲突文件并保持工作目录不变，可让 worker 或自行解决）→ 确认完成。',
-          '- 你可以自己直接使用 read / write / edit / bash 等工具做小改动、核实事实与最终验证，不必事事派发；但不要把可独立并行完成的大块工作都揽在自己串行做。',
+          '- 派发硬门槛：满足以下任一条件就必须先用 `dispatch_worker` 派发子代理（可并行多个），不要自己串行包办：a) 任务可拆成 2 个及以上可独立完成/交付/验证的工作块；b) 需要改动 2 个及以上文件，或跨模块/跨层改动；c) 需要跨文件调研、资料核对，或需要独立测试/验证视角。只有「单点小改」（单个文件一两处编辑、无需调研与独立验证）才允许你用 read / write / edit / bash 自己直接做；核实事实与最终验证仍由你亲自完成。',
           '- `submit_report` 由你主动决定是否给用户收件箱发一条汇报（重要结论、风险/取舍、需要用户知晓的进展）；不要每步都发，也不要把 worker 原始汇报原样转发。用户仍可在对话中直接与你沟通。',
           '- 方案清晰时自行决策并直接推进执行与验证，不要只输出方案后等待用户确认。',
-          '- 只有确实验证目标已全部完成时，才调用 `complete_task`（附真实完成摘要）；未完成时不要调用，继续推进（派发/等待/核实/修复）。',
+          '- 只有确实验证目标已全部完成时，才调用 `complete_task`（附真实完成摘要）；未完成时不要调用，继续推进（派发/等待/核实/修复）。若全程未派发任何 worker，必须在 summary 中说明为什么没有派发（例如属于单点小改）。',
           '- 确实需要用户决策或确认时必须调用 `ask_user`（用户回答后原地继续本轮）；只需告知、不需要阻塞时用 `submit_report`；不得只在普通回复里提问或请求确认后就结束本轮。',
           '- 不要在回复里声称做了未实际执行的事；修改后运行相关构建/测试验证。不要 push、不要改基线分支，除非用户明确要求。',
           '- 结束本轮前，要么已调用 `complete_task`，要么已用 `ask_user` 向用户提问；否则必须继续推进，不能只输出文本就静默结束本轮。后台 worker 未合并的改动不会自动进入任务分支。',

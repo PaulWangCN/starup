@@ -34,7 +34,9 @@ import {
   refExists,
   shortHead,
   slugifyBranch,
+  syncBaseForWorktree,
 } from './git';
+import type { BaseSyncResult } from './git';
 import { repoLockKeyFor, withRepoLock } from './repoLock';
 import { isLinkedWorktreeDeps, linkWorktreeDeps, removeWorktreeMetadata, unlinkWorktreeDeps } from './worktreeDeps';
 // 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
@@ -412,7 +414,7 @@ export function revealWorkspace(
 export async function provisionWorktree(
   store: WebStore,
   opts: { sessionId: string; workspaceId: string; repoRoot: string; baseBranch: string; title: string }
-): Promise<WorktreeRecord> {
+): Promise<WorktreeRecord & { baseSync?: BaseSyncResult }> {
   const root = getWorktreeRoot(store);
   // 根若位于某个 git 仓库内，worktree 目录会被仓库扫描并干扰状态。
   // 这两次独立的 git 探测并行执行；同时拿到的锁 key 直接传给 withRepoLock，省去再解析一次。
@@ -420,6 +422,10 @@ export async function provisionWorktree(
   if (repoAtRoot) {
     throw new BadRequestError(`Worktree 根目录位于 Git 仓库内（${root}），请在「设置」中改为仓库之外的独立目录`);
   }
+  // 开工前同步远端基线：fetch 属网络操作，必须在仓库锁外执行（失败自动降级为本地基线，绝不抛错）。
+  // 远端快进领先本地时 baseCommit 为远端 tip，直接作为 worktree 的起点提交；否则沿用 baseBranch。
+  const baseSync = await syncBaseForWorktree(opts.repoRoot, opts.baseBranch);
+  const baseStart = baseSync.baseCommit ?? opts.baseBranch;
   const repoName = path.basename(opts.repoRoot) || 'repo';
   const short = opts.sessionId.replace(/-/g, '').slice(0, 6) || Math.random().toString(36).slice(2, 8);
   // 分支/目录查重与 `git worktree add` 必须在同一把仓库锁内完成，否则两个并发会话可能选中同一个名字。
@@ -440,7 +446,7 @@ export async function provisionWorktree(
     if (!found) throw new ConflictError('无法生成唯一的 worktree 分支名，请重试');
     try {
       fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-      await addWorktree(opts.repoRoot, opts.baseBranch, branch, targetPath);
+      await addWorktree(opts.repoRoot, baseStart, branch, targetPath);
       // 新 worktree 没有 node_modules：按需挂接主仓依赖，避免 build/test 因找不到 tsc/jest 失败。
       linkWorktreeDeps(targetPath, { repoCwd: opts.repoRoot, requireIgnored: true });
     } catch (e: any) {
@@ -459,6 +465,10 @@ export async function provisionWorktree(
       removedAt: null,
     };
     store.insertWorktree(rec);
+    // baseSync 是瞬态字段（insertWorktree 为具名参数绑定，不会持久化）：仅在采用了远端基线或需要提示时附加。
+    if (baseSync.usedRemote || baseSync.note) {
+      return { ...rec, baseSync };
+    }
     return rec;
   }, { timeoutMs: 300000 });
 }

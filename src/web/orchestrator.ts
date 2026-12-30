@@ -179,6 +179,35 @@ export function looksLikeAwaitingUserReply(text: string): boolean {
   return false;
 }
 
+/** 合并冲突上下文中「基线新增提交」摘要（最多 8 条），旧调用方不传时按空处理。 */
+interface MergeBaseCommitBrief {
+  sha: string;
+  author: string;
+  subject: string;
+}
+
+function normalizeBaseCommits(input: unknown): MergeBaseCommitBrief[] {
+  if (!Array.isArray(input)) return [];
+  const out: MergeBaseCommitBrief[] = [];
+  for (const item of input) {
+    const raw = (item ?? {}) as { sha?: unknown; author?: unknown; subject?: unknown };
+    const sha = cleanText(raw.sha, 64).replace(/\s+/g, ' ');
+    if (!sha) continue;
+    out.push({
+      sha,
+      author: cleanText(raw.author, 120).replace(/\s+/g, ' '),
+      subject: cleanText(raw.subject, 200).replace(/\s+/g, ' '),
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+function normalizeBaseCommitCount(input: unknown, fallback: number): number {
+  const n = typeof input === 'number' ? input : Number.NaN;
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
 export class WorkflowOrchestrator {
   private store: WebStore;
   private runner: WorkflowRunnerLike;
@@ -405,7 +434,7 @@ export class WorkflowOrchestrator {
   start(taskId: string): WorkflowView {
     return this.beginCoordinatorFlow(
       taskId,
-      '【开始任务】请现在开始推进这个任务：先阅读任务信息与已有改动，按需用 dispatch_worker 派发子代理并行完成工作，合并子代理成果并验证，然后向用户汇报（submit_report）并调用 complete_task 确认完成。'
+      '【开始任务】请现在开始推进这个任务：先阅读任务信息与已有改动；按派发硬门槛判断——满足以下任一条件就必须先用 dispatch_worker 派发子代理（可并行多个）完成，不要自己串行包办：a) 任务可拆成 2 个及以上可独立完成/交付/验证的工作块；b) 需要改动 2 个及以上文件，或跨模块/跨层改动；c) 需要跨文件调研、资料核对，或需要独立测试/验证视角。只有「单点小改」（单个文件一两处编辑、无需调研与独立验证）才可自己做。之后 wait_worker → 阅读报告并核实 → merge_worker → 运行验证 → submit_report → complete_task；若全程未派发子代理，必须在 complete_task 的 summary 中说明原因。'
     );
   }
 
@@ -814,6 +843,18 @@ export class WorkflowOrchestrator {
       gitMode: 'worktree',
       isolation: true,
     });
+    if (fresh.baseSync?.note) {
+      // 重建工作区时同样把开工同步提示（远端领先 / fetch 降级 / 分叉）记入任务时间线。
+      this.recordEvent(taskId, {
+        type: 'info',
+        phase: 'execute',
+        actorKind: 'system',
+        actorName: '开工同步',
+        title: '开工同步提示',
+        detail: fresh.baseSync.note,
+        status: 'info',
+      });
+    }
   }
 
   /** 确保任务有可用的执行目录（必要时重建已清理的隔离 worktree）。 */
@@ -1842,12 +1883,17 @@ export class WorkflowOrchestrator {
         title: '总控确认任务完成，等待用户验收',
         detail: summary,
         status: 'done',
-        payload: { kind: 'task_completed' },
+        payload: { kind: 'task_completed', workerCount: workers.length, workerless: workers.length === 0 },
       });
       this.notify(ctx.taskId);
+      const baseResult = '任务已标记为完成并进入待用户验收。请用简洁的最终回复向用户总结成果、验证结果与任何遗留风险；本轮结束后会立即结束。';
       return {
         success: true,
-        result: '任务已标记为完成并进入待用户验收。请用简洁的最终回复向用户总结成果、验证结果与任何遗留风险；本轮结束后会立即结束。',
+        // 可观测但不改变成功语义：全程未派发 worker 时在返回文案末尾追加提醒，绝不因此拒绝完成。
+        result:
+          workers.length === 0
+            ? `${baseResult}注意：本任务全程未派发子代理（workerCount=0）。如属单点小改，请在 summary 中说明未派发原因。`
+            : baseResult,
       };
     } catch (e) {
       return { success: false, error: `标记任务完成失败：${snippet(errText(e), 300)}` };
@@ -2250,6 +2296,8 @@ export class WorkflowOrchestrator {
   ): void {
     const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
     const listText = files.join('、') || '（未列出冲突文件）';
+    const baseCommits = normalizeBaseCommits(info?.baseCommits);
+    const baseCommitCount = normalizeBaseCommitCount(info?.baseCommitCount, baseCommits.length);
     this.recordEvent(taskId, {
       type: 'info',
       phase: 'accept',
@@ -2268,6 +2316,8 @@ export class WorkflowOrchestrator {
         taskTip: info.taskTip,
         workDir: info.workDir,
         repoRoot: info.repoRoot,
+        baseCommits,
+        baseCommitCount,
         round,
       },
     });
@@ -2278,11 +2328,23 @@ export class WorkflowOrchestrator {
     try {
       const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
       const listText = files.join('、') || '（未列出冲突文件）';
+      // 基线相对任务分支新增的提交（最多列 8 条，超出用「等 N 个」），帮助用户判断冲突上下文
+      const baseCommits = normalizeBaseCommits(info?.baseCommits);
+      const baseCommitCount = normalizeBaseCommitCount(info?.baseCommitCount, baseCommits.length);
+      const baseLines: string[] = [];
+      if (baseCommits.length > 0) {
+        baseLines.push('基线更新的提交：');
+        for (const c of baseCommits.slice(0, 8)) baseLines.push(`- ${c.sha} ${c.author}: ${c.subject}`);
+        if (baseCommitCount > baseCommits.slice(0, 8).length) {
+          baseLines.push(`- 等 ${baseCommitCount} 个提交（仅列出前 ${baseCommits.slice(0, 8).length} 个）`);
+        }
+      }
       const content = [
         '【自动通知 · 合并冲突需在对话中与总控一起处理】',
         `交付时把任务分支合并到 ${info.baseBranch} 发生冲突，自动处理已停止：${reason}。`,
         `- 冲突文件：${listText}`,
         `- 任务分支：${info.taskBranch}（工作目录：${info.workDir}）`,
+        ...baseLines,
         '请在下方任务对话中与总控沟通冲突点与取舍；解决后由总控提交到任务分支，再重试交付。',
       ].join('\n');
       this.store.addMessage(taskId, { role: 'user', content });

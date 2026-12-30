@@ -124,9 +124,8 @@ export class ChatMediaService {
     }
   }
 
-  /** 解析并保存一张图片（data URL）。返回给前端的元数据不含磁盘路径。 */
-  saveImage(sessionId: string, input: ImageUploadInput): UiAttachment {
-    if (!this.store.getSessionRow(sessionId)) throw new NotFoundError('会话不存在');
+  /** 解析并校验图片上传（data URL）：返回原始字节、按魔数嗅探的类型与规范化文件名。 */
+  private normalizeImageUpload(input: ImageUploadInput): { buf: Buffer; kind: ImageKind; name: string } {
     const raw = typeof input?.dataUrl === 'string' ? input.dataUrl.trim() : '';
     if (!raw) throw new BadRequestError('缺少图片数据（dataUrl）');
     const match = /^data:([^;,]*);base64,([\s\S]+)$/i.exec(raw);
@@ -153,17 +152,44 @@ export class ChatMediaService {
     if (declared && !declared.startsWith('image/') && declared !== 'application/octet-stream') {
       throw new BadRequestError('上传内容不是图片');
     }
-    // 以魔数判定为准，不信任扩展名/客户端 MIME，存储文件名也来自随机 UUID。
-    const id = randomUUID();
+    const baseName = sanitizeName(input.name, `image.${kind.ext}`);
+    const name = path.extname(baseName) ? baseName : `${baseName}.${kind.ext}`;
+    return { buf, kind, name };
+  }
+
+  /** 解析并校验文本附件上传：返回 UTF-8 字节与规范化文件名。 */
+  private normalizeTextUpload(input: TextUploadInput): { buf: Buffer; name: string } {
+    const raw = input?.text;
+    if (typeof raw !== 'string') throw new BadRequestError('缺少文本内容（text 必须为字符串）');
+    if (!raw.trim()) throw new BadRequestError('文本内容不能为空');
+    if (raw.includes('\u0000')) throw new BadRequestError('文本内容包含非法字符（NUL）');
+    const buf = Buffer.from(raw, 'utf8');
+    if (buf.byteLength > MAX_TEXT_ATTACHMENT_BYTES) {
+      throw new BadRequestError(`文本附件过大：单个文本文件最多 ${MAX_TEXT_ATTACHMENT_BYTES / 1024}KB`);
+    }
+    const name = textAttachmentName(sanitizeName(input.name, DEFAULT_TEXT_ATTACHMENT_NAME));
+    return { buf, name };
+  }
+
+  /** 在会话附件目录内写入一个附件文件（sessionId 经哈希映射为目录名），返回相对文件名。 */
+  private writeAttachmentFile(sessionId: string, fileName: string, buf: Buffer): string {
     const dirName = sessionDirName(sessionId);
     const dir = path.resolve(this.root, dirName);
     if (!dir.startsWith(this.root + path.sep)) throw new BadRequestError('非法的会话附件目录');
-    const relName = `${dirName}/${id}.${kind.ext}`;
+    const relName = `${dirName}/${fileName}`;
     const absPath = path.resolve(this.root, relName);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(absPath, buf, { flag: 'wx' });
-    const baseName = sanitizeName(input.name, `image.${kind.ext}`);
-    const name = path.extname(baseName) ? baseName : `${baseName}.${kind.ext}`;
+    return relName;
+  }
+
+  /** 解析并保存一张图片（data URL）。返回给前端的元数据不含磁盘路径。 */
+  saveImage(sessionId: string, input: ImageUploadInput): UiAttachment {
+    if (!this.store.getSessionRow(sessionId)) throw new NotFoundError('会话不存在');
+    const { buf, kind, name } = this.normalizeImageUpload(input);
+    // 以魔数判定为准，不信任扩展名/客户端 MIME，存储文件名也来自随机 UUID。
+    const id = randomUUID();
+    const relName = this.writeAttachmentFile(sessionId, `${id}.${kind.ext}`, buf);
     try {
       return toUiAttachment(
         this.store.insertAttachment({
@@ -187,23 +213,9 @@ export class ChatMediaService {
   /** 保存一段文本为文本文件附件（UTF-8 落盘）。返回给前端的元数据不含磁盘路径。 */
   saveText(sessionId: string, input: TextUploadInput): UiAttachment {
     if (!this.store.getSessionRow(sessionId)) throw new NotFoundError('会话不存在');
-    const raw = input?.text;
-    if (typeof raw !== 'string') throw new BadRequestError('缺少文本内容（text 必须为字符串）');
-    if (!raw.trim()) throw new BadRequestError('文本内容不能为空');
-    if (raw.includes('\u0000')) throw new BadRequestError('文本内容包含非法字符（NUL）');
-    const buf = Buffer.from(raw, 'utf8');
-    if (buf.byteLength > MAX_TEXT_ATTACHMENT_BYTES) {
-      throw new BadRequestError(`文本附件过大：单个文本文件最多 ${MAX_TEXT_ATTACHMENT_BYTES / 1024}KB`);
-    }
+    const { buf, name } = this.normalizeTextUpload(input);
     const id = randomUUID();
-    const dirName = sessionDirName(sessionId);
-    const dir = path.resolve(this.root, dirName);
-    if (!dir.startsWith(this.root + path.sep)) throw new BadRequestError('非法的会话附件目录');
-    const relName = `${dirName}/${id}.txt`;
-    const absPath = path.resolve(this.root, relName);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(absPath, buf, { flag: 'wx' });
-    const name = textAttachmentName(sanitizeName(input.name, DEFAULT_TEXT_ATTACHMENT_NAME));
+    const relName = this.writeAttachmentFile(sessionId, `${id}.txt`, buf);
     try {
       return toUiAttachment(
         this.store.insertAttachment({
@@ -222,6 +234,91 @@ export class ChatMediaService {
       this.safeUnlink(relName);
       throw err;
     }
+  }
+
+  // ------------------------------------------------------------------ 草稿附件（输入框里尚未发送的附件）
+
+  private assertDraftAttachmentRoom(sessionId: string): void {
+    if (this.store.listDraftAttachments(sessionId).length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+      throw new BadRequestError(`草稿附件最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个（图片或文本文件）`);
+    }
+  }
+
+  private insertDraftAttachment(
+    sessionId: string,
+    kind: 'image' | 'text',
+    mime: string,
+    name: string,
+    buf: Buffer,
+    ext: string
+  ): UiAttachment {
+    const id = randomUUID();
+    // 与消息附件共用会话附件目录，文件名加 draft- 前缀与消息附件区分；目录名经哈希避免路径注入。
+    const relName = this.writeAttachmentFile(sessionId, `draft-${id}.${ext}`, buf);
+    try {
+      return toUiAttachment(
+        this.store.insertDraftAttachment({
+          id,
+          sessionId,
+          messageId: null,
+          kind,
+          mime,
+          name,
+          size: buf.length,
+          fileName: relName,
+          createdAt: this.now(),
+        })
+      );
+    } catch (err) {
+      this.safeUnlink(relName);
+      throw err;
+    }
+  }
+
+  /** 保存一张草稿图片附件（与消息图片附件同一套校验：格式/大小/字节上限）。 */
+  saveDraftImage(sessionId: string, input: ImageUploadInput): UiAttachment {
+    if (!this.store.getSessionRow(sessionId)) throw new NotFoundError('会话不存在');
+    this.assertDraftAttachmentRoom(sessionId);
+    const { buf, kind, name } = this.normalizeImageUpload(input);
+    return this.insertDraftAttachment(sessionId, 'image', kind.mime, name, buf, kind.ext);
+  }
+
+  /** 保存一个草稿文本附件（与消息文本附件同一套校验：非空、无 NUL、字节上限）。 */
+  saveDraftText(sessionId: string, input: TextUploadInput): UiAttachment {
+    if (!this.store.getSessionRow(sessionId)) throw new NotFoundError('会话不存在');
+    this.assertDraftAttachmentRoom(sessionId);
+    const { buf, name } = this.normalizeTextUpload(input);
+    return this.insertDraftAttachment(sessionId, 'text', 'text/plain', name, buf, 'txt');
+  }
+
+  /** 列出会话的草稿附件元数据（按添加顺序）。 */
+  listDraftAttachments(sessionId: string): UiAttachment[] {
+    return this.store.listDraftAttachments(sessionId).map((r) => toUiAttachment(r));
+  }
+
+  /** 读取草稿附件记录与原始字节（供 GET /api/draft-attachments/:id）。 */
+  readDraftAttachment(id: string): { attachment: StoredAttachment; buffer: Buffer } {
+    const attachment = this.store.getDraftAttachment(id);
+    if (!attachment) throw new NotFoundError('草稿附件不存在');
+    const abs = this.resolveFile(attachment.fileName);
+    if (!abs || !fs.existsSync(abs)) throw new NotFoundError('草稿附件文件已丢失');
+    return { attachment, buffer: fs.readFileSync(abs) };
+  }
+
+  /** 删除单个草稿附件（校验归属会话）；不存在或不属于该会话返回 false。 */
+  deleteDraftAttachment(sessionId: string, id: string): boolean {
+    const row = this.store.getDraftAttachment(id);
+    if (!row || row.sessionId !== sessionId) return false;
+    this.store.deleteDraftAttachment(id);
+    this.safeUnlink(row.fileName);
+    return true;
+  }
+
+  /** 清空会话的全部草稿附件，返回删除数量。 */
+  clearDraftAttachments(sessionId: string): number {
+    const rows = this.store.deleteDraftAttachmentsBySession(sessionId);
+    for (const row of rows) this.safeUnlink(row.fileName);
+    return rows.length;
   }
 
   /** 读取附件记录与原始字节（供 GET /api/chat/attachments/:id）。 */
