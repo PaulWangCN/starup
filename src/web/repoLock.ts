@@ -105,6 +105,16 @@ function probeGitCommonDir(dir: string, args: string[]): Promise<string> {
 }
 
 /**
+ * 目录 → 已解析锁 key 的短期缓存（只缓存 `git:` 结果）。
+ * 同一仓库的连续操作（创建会话时 lock → addWorktree 内层 lock → cleanup 等）会反复调用
+ * `repoLockKeyFor`，每次都 spawn 一次 `rev-parse --git-common-dir`；缓存后同一目录在 TTL 内只解析一次。
+ * 非 Git 目录不缓存：它可能在之后被 `git init` 成仓库，退化的 `dir:` key 不能沿用。
+ */
+const KEY_CACHE_TTL_MS = 30_000;
+const KEY_CACHE_MAX = 256;
+const keyCache = new Map<string, { key: string; expiresAt: number }>();
+
+/**
  * 解析锁 key：传入目录时用 `git rev-parse --git-common-dir` 取仓库 git common dir
  * 的 realpath（同一仓库的任意 worktree、子目录得到同一把锁）；非 Git 目录退化为
  * 目录 realpath。已解析的 key（`git:` / `dir:` 前缀）原样返回。
@@ -113,6 +123,10 @@ export async function repoLockKeyFor(dirOrKey: string): Promise<string> {
   const raw = String(dirOrKey || '').trim();
   if (isRepoLockKey(raw)) return raw;
   const abs = path.resolve(raw || '.');
+  const cacheKey = normalizeLockPath(abs);
+  const now = Date.now();
+  const hit = keyCache.get(cacheKey);
+  if (hit && hit.expiresAt > now) return hit.key;
   let common = await probeGitCommonDir(abs, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
   if (!common) {
     // 旧版 git 不认 --path-format：回退相对路径，相对 dir 解析。
@@ -120,7 +134,18 @@ export async function repoLockKeyFor(dirOrKey: string): Promise<string> {
     if (rel) common = path.isAbsolute(rel) ? rel : path.resolve(abs, rel);
   }
   if (common) {
-    return `git:${normalizeLockPath(safeRealpath(path.resolve(common)))}`;
+    const key = `git:${normalizeLockPath(safeRealpath(path.resolve(common)))}`;
+    if (keyCache.size >= KEY_CACHE_MAX) {
+      for (const [k, v] of keyCache) {
+        if (v.expiresAt <= now) keyCache.delete(k);
+      }
+      if (keyCache.size >= KEY_CACHE_MAX) {
+        const oldest = keyCache.keys().next().value;
+        if (oldest !== undefined) keyCache.delete(oldest);
+      }
+    }
+    keyCache.set(cacheKey, { key, expiresAt: now + KEY_CACHE_TTL_MS });
+    return key;
   }
   return `dir:${normalizeLockPath(safeRealpath(abs))}`;
 }

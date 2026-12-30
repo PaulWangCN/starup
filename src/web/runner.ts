@@ -125,7 +125,7 @@ import { CodeIndexService, renderReferences, renderSearchResult } from './codeIn
 import { WebSearchService, type WebSearchRuntime } from './webSearch';
 import { renderCodeImpact } from './codeIntelligence';
 import { BUDGET_EXCEEDED_PREFIX, budgetBlockMessage, budgetBlockReason, normalizeBudgetInput } from './budget';
-import { currentBranch, diffText, getGitInfo, statusShort } from './git';
+import { currentBranch, diffText, execGit, statusShort } from './git';
 import {
   runPreToolUseHooks,
   runPostToolUseHooks,
@@ -145,6 +145,7 @@ import {
   sessionGitStatus,
   worktreeInfo,
   worktreeSummary,
+  workspaceGitInfo,
 } from './workspaces';
 
 // ------------------------------------------------------------------ 类型
@@ -658,6 +659,12 @@ function usageHasTokens(raw: any): boolean {
   return positive(raw.prompt_tokens ?? raw.input_tokens) && positive(raw.completion_tokens ?? raw.output_tokens);
 }
 
+/**
+ * 新建 worktree 的新鲜期上限：期间会话详情直接用已知状态、不触发首次 git 全量校验。
+ * 预热（异步 git status）一般数秒内完成并提前解除；超时上限只兜底预热失败/卡住的情况。
+ */
+const FRESH_WORKTREE_TTL_MS = 15_000;
+
 export class WebRunner {
   private store: WebStore;
   private mcp: McpManager;
@@ -668,6 +675,12 @@ export class WebRunner {
   private pendingAutoFlow = new Map<string, string>();
   private live = new Map<string, LiveState>();
   private logs = new Map<string, EventLog>();
+  /**
+   * 刚创建的 worktree → 新鲜期截止时间。
+   * 新 worktree 的首次 `git status` 会因 racy-git 对全部签出文件做内容校验（Windows 冷读上百个文件可达数秒）；
+   * 新鲜期内会话详情直接用已知状态（刚建完即干净、分支自基线新建），后台异步预热索引，完成后立即解除。
+   */
+  private freshWorktrees = new Map<string, number>();
   /** 正在后台自动总结标题的普通对话（避免同一会话重复触发辅助模型调用）。 */
   private autoTitleJobs = new Set<string>();
   private events: TaskEventLog;
@@ -1383,6 +1396,33 @@ export class WebRunner {
     };
   }
 
+  /**
+   * 登记新创建的 worktree 为“新鲜”，并异步预热 git 索引（不阻塞创建响应）。
+   * 背景：刚签出的 worktree 首次 `git status` 会因 racy-git 对全部跟踪文件做内容校验，
+   * 在冷读慢的机器上可达数秒。新鲜期内用已知状态构造详情；预热成功后索引已刷新，
+   * 立即解除新鲜期，后续详情恢复实时探测（此时 status 只需几十毫秒）。
+   */
+  private noteFreshWorktree(rec: { id: string; path: string }): void {
+    const expiresAt = Date.now() + FRESH_WORKTREE_TTL_MS;
+    this.freshWorktrees.set(rec.id, expiresAt);
+    void execGit(rec.path, ['status', '--porcelain'], { allowFailure: true, timeoutMs: 120000 })
+      .then((r) => {
+        if (r.code === 0 && this.freshWorktrees.get(rec.id) === expiresAt) this.freshWorktrees.delete(rec.id);
+      })
+      .catch(() => undefined);
+  }
+
+  /** worktree 是否仍在新建后的新鲜期（超时则顺手清理条目）。 */
+  private isFreshWorktree(worktreeId: string): boolean {
+    const expiresAt = this.freshWorktrees.get(worktreeId);
+    if (expiresAt === undefined) return false;
+    if (Date.now() >= expiresAt) {
+      this.freshWorktrees.delete(worktreeId);
+      return false;
+    }
+    return true;
+  }
+
   /** 组装会话视图：单条只读取实时 worktree 状态；列表批次改读轻量摘要。 */
   async sessionDetail(row: SessionRow, batch?: SessionListBatch): Promise<SessionDetail> {
     return this.buildSessionDetail(row, batch, false);
@@ -1398,9 +1438,14 @@ export class WebRunner {
     if (row.worktreeId) {
       const rec = batch ? batch.worktrees.get(row.worktreeId) ?? null : this.store.getWorktreeRecord(row.worktreeId);
       if (rec) {
-        worktree = batch && listView
-          ? worktreeSummary(rec)
-          : await worktreeInfo(rec, false);
+        if (batch && listView) {
+          worktree = worktreeSummary(rec);
+        } else if (!batch && rec.removedAt === null && this.isFreshWorktree(rec.id)) {
+          // 刚创建的 worktree：返回已知状态（刚签出即干净，分支与基线同一提交），不跑会触发全树内容校验的 git 探测。
+          worktree = { ...worktreeSummary(rec), dirty: false, merged: true };
+        } else {
+          worktree = await worktreeInfo(rec, false);
+        }
       }
     }
     const model = batch
@@ -1659,7 +1704,8 @@ export class WebRunner {
     }
 
     const wantIsolation = opts.isolation === undefined || opts.isolation === null ? true : !!opts.isolation;
-    const git = await getGitInfo(ws.path, ws.baseBranch || null);
+    // 复用工作区列表的 10 秒 git 探测缓存（前端打开新建弹窗前刚拉过 /api/workspaces），避免重复 spawn。
+    const git = await workspaceGitInfo(ws);
     const canWorktree = git.isRepo && git.hasCommits && !!git.effectiveBaseBranch && !!git.repoRoot;
     if (wantIsolation && !canWorktree) {
       throw new BadRequestError('该工作区不是 Git 仓库或尚无提交，只能直接运行');
@@ -1742,6 +1788,10 @@ export class WebRunner {
         }
       }
       throw e;
+    }
+    if (worktreeId) {
+      const rec = this.store.getWorktreeRecord(worktreeId);
+      if (rec) this.noteFreshWorktree(rec);
     }
     const saved = this.store.getSessionRow(id);
     if (!saved) throw new HttpError(500, '创建会话后读取失败');
@@ -2011,6 +2061,7 @@ export class WebRunner {
     }
     const worktreeRec = row.worktreeId ? this.store.getWorktreeRecord(row.worktreeId) : null;
     const hadWorktree = !!worktreeRec;
+    if (row.worktreeId) this.freshWorktrees.delete(row.worktreeId);
     this.store.deleteSession(id);
     this.logs.delete(id);
     this.live.delete(id);
@@ -5167,6 +5218,7 @@ export class WebRunner {
       force: !!body?.force,
       deleteBranch: !!body?.deleteBranch,
     });
+    this.freshWorktrees.delete(row.worktreeId);
     this.invalidate('sessions', sessionId);
     if (row.kind === 'task') this.invalidate('tasks', sessionId);
     return res;
