@@ -87,7 +87,7 @@ describe('buildChatRenderItems：对话过程折叠分组', () => {
     expect(items).toHaveLength(1);
     const item = items[0];
     if (item.kind !== 'process') throw new Error('should be process');
-    expect(item.key).toBe('process:r1');
+    expect(item.key).toBe('process:r1:m3');
     expect(item.runId).toBe('r1');
     expect(item.process).toEqual([m1, m2]);
     expect(item.process.map((m) => m.id)).toEqual(['m1', 'm2']);
@@ -113,7 +113,7 @@ describe('buildChatRenderItems：对话过程折叠分组', () => {
     expect(items).toHaveLength(1);
     const item = items[0];
     if (item.kind !== 'process') throw new Error('should be process');
-    expect(item.key).toBe('process:r1');
+    expect(item.key).toBe('process:r1:m1');
     expect(item.process).toEqual([]);
     expect(item.final).toBe(m);
     expect(item.stats).toEqual({ steps: 1, toolCount: 0, failedToolCount: 0, durationMs: 0 });
@@ -184,7 +184,7 @@ describe('buildChatRenderItems：对话过程折叠分组', () => {
     const b1 = msg('b1', '', { runId: 'r2', createdAt: 2000, toolCalls: [call('t2')] });
     const b2 = msg('b2', '第二轮回答', { runId: 'r2', createdAt: 2300, reasoning: '想法' });
     const items = buildChatRenderItems([a1, a2, b1, b2]);
-    expect(ids(items)).toEqual(['process:r1', 'process:r2']);
+    expect(ids(items)).toEqual(['process:r1:a2', 'process:r2:b2']);
     const first = items[0];
     const second = items[1];
     if (first.kind !== 'process' || second.kind !== 'process') throw new Error('should be process');
@@ -234,7 +234,7 @@ describe('buildChatRenderItems：对话过程折叠分组', () => {
     ];
     const items = buildChatRenderItems(list);
     expect(items.map((i) => i.kind)).toEqual(['message', 'process', 'message', 'process']);
-    expect(ids(items)).toEqual(['u1', 'process:r1', 'u2', 'process:r2']);
+    expect(ids(items)).toEqual(['u1', 'process:r1:a2', 'u2', 'process:r2:b3']);
     const p2 = items[3];
     if (p2.kind !== 'process') throw new Error('should be process');
     expect(p2.stats).toEqual({ steps: 3, toolCount: 3, failedToolCount: 1, durationMs: 400 });
@@ -259,10 +259,31 @@ describe('buildChatRenderItems：对话过程折叠分组', () => {
     expect(flat.map((m) => m.id)).toEqual(list.map((m) => m.id));
     for (const item of items) {
       if (item.kind === 'message') expect(item.key).toBe(item.message.id);
-      else expect(item.key).toBe(`process:${item.runId}`);
+      else expect(item.key).toBe(`process:${item.runId}:${item.final.id}`);
     }
     // 折叠与未折叠消息都不共享同一项
     const processItems = items.filter((i) => i.kind === 'process');
     expect(processItems).toHaveLength(1);
+  });
+
+  test('⑪ 同一 runId 被运行中插话（user 消息）切成两段：各自折叠且 key 不重复', () => {
+    const list: UiMessageLike[] = [
+      msg('u1', '第一问', { role: 'user', createdAt: 1000 }),
+      msg('a1', '', { runId: 'r1', createdAt: 1100, toolCalls: [call('t1')] }),
+      msg('a2', '插话前的答复', { runId: 'r1', createdAt: 1200, reasoning: '想法1' }),
+      msg('u2', '先别继续，换个方向', { role: 'user', createdAt: 1300 }),
+      msg('a3', '', { runId: 'r1', createdAt: 1400, toolCalls: [call('t2')] }),
+      msg('a4', '插话后的最终答复', { runId: 'r1', createdAt: 1500, reasoning: '想法2' }),
+    ];
+    const items = buildChatRenderItems(list);
+    expect(items.map((i) => i.kind)).toEqual(['message', 'process', 'message', 'process']);
+    expect(ids(items)).toEqual(['u1', 'process:r1:a2', 'u2', 'process:r1:a4']);
+    // 两个折叠项的 key 必须互不相同（React key 唯一）
+    expect(new Set(ids(items)).size).toBe(items.length);
+    const second = items[3];
+    if (second.kind !== 'process') throw new Error('should be process');
+    expect(second.process.map((m) => m.id)).toEqual(['a3']);
+    expect(second.final.id).toBe('a4');
+    expect(dumpAll(items).map((m) => m.id)).toEqual(list.map((m) => m.id));
   });
 });

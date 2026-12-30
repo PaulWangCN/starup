@@ -109,7 +109,9 @@ export function buildChatRenderItems(messages: UiMessage[]): ChatRenderItem[] {
     if (foldable) {
       items.push({
         kind: 'process',
-        key: `process:${runId}`,
+        // 带上最终回答的消息 id：同一个 runId 被运行中插话（user 消息）切成两段时，
+        // 两段的最终回答 id 不同，key 仍然唯一（仅用 runId 会撞 key，导致 React 复用错折叠状态）。
+        key: `process:${runId}:${last.id}`,
         runId,
         process: group.slice(0, -1),
         final: last,
