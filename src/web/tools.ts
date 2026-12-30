@@ -65,6 +65,8 @@ export interface WorkflowToolRuntime {
   stopWorker?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
   submitReport?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
   completeTask?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  /** 按需 git 交付动作（commit / merge / push）。 */
+  gitDeliver?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
   /** 只读验证子代理（review 模式）提交本轮结构化验证结论。 */
   recordVerification?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
 }
@@ -1520,6 +1522,23 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
           },
         },
       },
+      {
+        type: 'function',
+        function: {
+          name: 'git_deliver',
+          description:
+            '按需执行 git 交付动作（验收本身不执行任何 git 操作）。action=commit：把任务工作区改动提交到任务分支，保留 worktree 与分支（可逆，无需确认）；action=merge：把任务分支合并到基线分支（仅本地，不推送；有未提交改动会先自动提交；不清理 worktree）；action=push：推送到 origin（已合并则推基线分支，否则推任务分支）。merge / push 在未获工作区 git 交付约定授权时必须先调用 ask_user 征得用户同意，再带 confirmed: true 调用；无约定时默认只报告、不动手。',
+          parameters: {
+            type: 'object',
+            properties: {
+              action: { type: 'string', enum: ['commit', 'merge', 'push'], description: '交付动作：commit / merge / push' },
+              confirmed: { type: 'boolean', description: '用户已明确确认本次 merge / push（经 ask_user 同意后传 true）' },
+              commit_message: { type: 'string', description: '可选：commit / merge 前自动提交使用的提交信息' },
+            },
+            required: ['action'],
+          },
+        },
+      },
     );
   }
   if (mode === 'worker') {
@@ -1588,6 +1607,10 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
     if (name === 'complete_task') {
       if (!ctx.workflow?.completeTask) return { success: false, error: 'complete_task 仅任务总控模式可用' };
       return await ctx.workflow.completeTask(args);
+    }
+    if (name === 'git_deliver') {
+      if (!ctx.workflow?.gitDeliver) return { success: false, error: 'git_deliver 仅任务总控模式可用' };
+      return await ctx.workflow.gitDeliver(args);
     }
     if (name === 'record_verification') {
       if (!ctx.workflow?.recordVerification) return { success: false, error: 'record_verification 仅只读验证子代理可用' };
