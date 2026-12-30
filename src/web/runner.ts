@@ -36,6 +36,7 @@ import {
   TaskEvent,
   TaskEventType,
   TaskHistoryEntry,
+  TaskDeliveryView,
   TaskProgress,
   TaskStageInfo,
   TaskStatus,
@@ -208,6 +209,12 @@ export interface TaskSummary {
   /** 最近一次阶段变更（含取消）的时刻；旧数据可能为 null。 */
   statusChangedAt: number | null;
   updatedAt: number;
+  /** 后端给出的用户可见状态文案（如「正在解决合并冲突（第 2 次）」「已验收，待交付」）。 */
+  statusText?: string;
+  /** 后端给出的补充说明。 */
+  hint?: string;
+  /** 最近一次 git 交付状态（交付中 / 冲突自动处理 / 失败诊断用）。 */
+  delivery?: TaskDeliveryView | null;
 }
 
 /** 单次列表请求内共享的只读查询结果；请求结束即丢弃，不产生跨请求旧数据。 */
@@ -1603,6 +1610,9 @@ export class WebRunner {
             }
           : null,
         progress,
+        statusText: phase.statusText,
+        hint: phase.hint,
+        delivery: batch.task.deliveries.get(row.id) ?? null,
         running: runsActive,
         createdAt: row.createdAt,
         acceptedAt: workflow?.acceptedAt ?? null,

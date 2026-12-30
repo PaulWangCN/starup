@@ -2010,7 +2010,7 @@ describe('验收只改状态与按需 git 交付动作（git_deliver 工具）',
     });
     expect(outcome.git?.filesChanged).toBeGreaterThan(0);
     expect(outcome.verification?.passed).toBe(true);
-    expect(outcome.habit).toEqual({ source: 'none', text: '', allowsMerge: false, allowsPush: false });
+    expect(outcome.habit).toEqual({ source: 'none', text: '', allowsMerge: false, allowsPush: false, requiresPush: false });
   });
 
   test('git_deliver：无 git 习惯约定时 merge / push 被拒并提示先 ask_user；confirmed 后成功', async () => {

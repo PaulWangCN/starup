@@ -590,6 +590,8 @@ export interface GitHabit {
   text: string;
   allowsMerge: boolean;
   allowsPush: boolean;
+  /** 约定明确要求交付后推送（如「合并后必须推送」）：自动交付会执行 push，且交付闭环需推送完成。 */
+  requiresPush: boolean;
 }
 
 /** 成果事实包：验收后任务代码当前所在位置、改动概况、验证证据与 git 习惯（只读，不做任何写入）。 */

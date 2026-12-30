@@ -993,7 +993,7 @@ test('git 交付习惯与按需交付路由：GET/PUT git-habit、GET outcome、
   // 默认无约定：来源 none、均未授权
   const h0 = await api('GET', `/workspaces/${ws.id}/git-habit`);
   expect(h0.status).toBe(200);
-  expect(h0.data.habit).toEqual({ source: 'none', text: '', allowsMerge: false, allowsPush: false });
+  expect(h0.data.habit).toEqual({ source: 'none', text: '', allowsMerge: false, allowsPush: false, requiresPush: false });
 
   // 工作区根 AGENTS.md 的 git 小节自动成为约定
   fs.writeFileSync(path.join(ws.dir, 'AGENTS.md'), '# 约定\n\n## 提交与合并\n- 可以合并到基线\n- 不要推送\n', 'utf8');

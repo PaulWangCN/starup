@@ -121,6 +121,14 @@ export interface WorkflowRunnerLike {
 export const MAX_AUTO_REWORK = 3;
 export const MAX_MERGE_AI_ROUNDS = 3;
 
+/** 合并冲突自动解决回合的默认超时（15 分钟）；可用环境变量 STARUP_CONFLICT_RESOLVE_TIMEOUT_MS 覆盖（50ms–60min）。 */
+export const DEFAULT_CONFLICT_RESOLVE_TIMEOUT_MS = 15 * 60_000;
+export function conflictResolveTimeoutMs(): number {
+  const raw = Number(process.env.STARUP_CONFLICT_RESOLVE_TIMEOUT_MS);
+  if (Number.isFinite(raw) && raw >= 50) return Math.min(Math.floor(raw), 60 * 60_000);
+  return DEFAULT_CONFLICT_RESOLVE_TIMEOUT_MS;
+}
+
 export interface RecoverInterruptedOptions {
   resumeWindowMs?: number;
   circuitWindowMs?: number;
@@ -589,20 +597,47 @@ export class WorkflowOrchestrator {
     });
     this.notify(taskId);
     let result: { resolved: boolean; error?: string };
+    const timeoutMs = conflictResolveTimeoutMs();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const turn = await this.runner.runConflictResolveTurn(taskId, info);
-      const settled = await turn.result;
-      if (settled && settled.status === 'completed') {
-        result = { resolved: true };
-      } else {
-        const status = settled?.status ?? 'unknown';
+      const settledPromise: Promise<{ status: string; error?: string }> = Promise.resolve(turn.result).catch((e) => ({
+        status: 'failed',
+        error: errText(e),
+      }));
+      const raced = await Promise.race([
+        settledPromise.then((settled) => ({ kind: 'settled' as const, settled })),
+        new Promise<{ kind: 'timeout' }>((resolve) => {
+          timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs);
+        }),
+      ]);
+      if (raced.kind === 'timeout') {
+        // 回合挂起时不能永久停在「交付中」：停止本轮并把交付置为失败，进入待你处理。
+        try {
+          this.runner.stopSession(taskId);
+        } catch {
+          /* 停止失败不掩盖超时结论 */
+        }
         result = {
           resolved: false,
-          error: `自动解决冲突回合未完成（${status}${settled?.error ? `：${settled.error}` : ''}）`,
+          error: `自动解决合并冲突超时（超过 ${Math.max(1, Math.round(timeoutMs / 60000))} 分钟），已停止本轮；可手动解决后重试合并`,
         };
+      } else {
+        const settled = raced.settled;
+        if (settled && settled.status === 'completed') {
+          result = { resolved: true };
+        } else {
+          const status = settled?.status ?? 'unknown';
+          result = {
+            resolved: false,
+            error: `自动解决冲突回合未完成（${status}${settled?.error ? `：${settled.error}` : ''}）`,
+          };
+        }
       }
     } catch (e) {
       result = { resolved: false, error: errText(e) };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
     this.mergeAssisting.delete(taskId);
     this.recordEvent(taskId, {

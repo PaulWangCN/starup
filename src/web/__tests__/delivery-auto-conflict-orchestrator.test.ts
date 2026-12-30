@@ -58,16 +58,28 @@ function basePlan(taskId: string): TaskPlan {
 interface Ctx {
   dir: string;
   repo: string;
+  origin: string | null;
   store: WebStore;
   orch: WorkflowOrchestrator;
   taskId: string;
   wtDir: string;
   branch: string;
+  stopped: string[];
+}
+
+interface SetupOpts {
+  /** 是否制造 main 侧冲突改动（默认 true）。 */
+  conflict?: boolean;
+  /** 写入仓库根的 AGENTS.md git 小节文本。 */
+  gitHabit?: string;
+  /** 是否配置 origin 远端（用于自动 push 场景）。 */
+  origin?: boolean;
 }
 
 function setup(
   name: string,
-  impl: (info: MergeConflictInfo) => Promise<{ runId: string; messageId: string; result: Promise<{ status: string; error?: string }> }>
+  impl: (info: MergeConflictInfo) => Promise<{ runId: string; messageId: string; result: Promise<{ status: string; error?: string }> }>,
+  opts: SetupOpts = {}
 ): Ctx {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), `starup-auto-conflict-${name}-`));
   const repo = path.join(dir, 'repo');
@@ -78,9 +90,17 @@ function setup(
   git(repo, ['config', 'core.autocrlf', 'false']);
   writeRel(repo, 'README.md', 'base\n');
   writeRel(repo, 'shared.txt', 'base shared\n');
-  // 工作区 git 习惯：允许自动合并到基线（自动交付无需询问）
-  writeRel(repo, 'AGENTS.md', '## Git 交付\n可以直接合并到基线分支。\n');
+  // 工作区 git 习惯：默认允许自动合并到基线（自动交付无需询问）；可按用例覆盖
+  writeRel(repo, 'AGENTS.md', opts.gitHabit ?? '## Git 交付\n可以直接合并到基线分支。\n');
   commitAll(repo, 'init fixture');
+
+  let origin: string | null = null;
+  if (opts.origin) {
+    origin = path.join(dir, 'origin.git');
+    git(dir, ['init', '-q', '--bare', '-b', 'main', origin]);
+    git(repo, ['remote', 'add', 'origin', origin]);
+    git(repo, ['push', '-q', '-u', 'origin', 'main']);
+  }
 
   const taskId = `task-${name}`;
   const branch = `starup/task-${name}`;
@@ -89,9 +109,11 @@ function setup(
   // 任务分支改动 shared.txt 并提交
   writeRel(wtDir, 'shared.txt', 'task side\n');
   commitAll(wtDir, 'task side change');
-  // 基线同期改动 shared.txt（制造冲突）
-  writeRel(repo, 'shared.txt', 'main side\n');
-  commitAll(repo, 'main side change');
+  if (opts.conflict !== false) {
+    // 基线同期改动 shared.txt（制造冲突）
+    writeRel(repo, 'shared.txt', 'main side\n');
+    commitAll(repo, 'main side change');
+  }
 
   const store = new WebStore(path.join(dir, 'data'));
   contexts.push({ dir, store });
@@ -145,12 +167,17 @@ function setup(
   store.createTask(task, at);
   store.upsertTaskPlan(basePlan(taskId));
 
+  const stopped: string[] = [];
   const runner: any = {
     notify: () => undefined,
+    stopSession: (id: string) => {
+      stopped.push(id);
+      return { ok: true, stopping: true };
+    },
     runConflictResolveTurn: async (_taskId: string, info: MergeConflictInfo) => impl(info),
   };
   const orch = new WorkflowOrchestrator(store, runner);
-  return { dir, repo, store, orch, taskId, wtDir, branch };
+  return { dir, repo, origin, store, orch, taskId, wtDir, branch, stopped };
 }
 
 async function waitUntil(fn: () => boolean, timeoutMs = 30000, label = '条件'): Promise<void> {
@@ -261,5 +288,66 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
     expect(item).toBeTruthy();
     expect(item!.summary).toContain('交付失败');
     expect(item!.detail).toContain('shared.txt');
+  });
+
+  test('冲突自动解决回合挂起超时：停止本轮并转交付失败（待你处理），不会永久停在交付中', async () => {
+    const saved = process.env.STARUP_CONFLICT_RESOLVE_TIMEOUT_MS;
+    process.env.STARUP_CONFLICT_RESOLVE_TIMEOUT_MS = '80';
+    try {
+      const ctx = setup('timeout', async () => ({
+        runId: 'r-timeout',
+        messageId: 'm-timeout',
+        // 永不结束的回合
+        result: new Promise<{ status: string; error?: string }>(() => undefined),
+      }));
+      ctx.orch.accept(ctx.taskId);
+      await waitUntil(() => {
+        const d = ctx.store.getTaskDelivery(ctx.taskId);
+        return !!d && d.status === 'failed';
+      }, 10000, '冲突处理超时转失败');
+
+      const delivery = ctx.store.getTaskDelivery(ctx.taskId)!;
+      expect(delivery.error).toContain('超时');
+      expect(delivery.conflictFiles).toEqual(['shared.txt']);
+      expect(ctx.stopped).toContain(ctx.taskId);
+      const phaseInfo = buildPhaseInfo(ctx.store, ctx.store.getSessionRow(ctx.taskId)!);
+      expect(phaseInfo.phase).toBe('delivering');
+      expect(phaseInfo.waitingOnYou).toBe(true);
+      expect(phaseInfo.attention?.kind).toBe('delivery');
+      const waiting = buildInbox(ctx.store).groups.find((g) => g.key === 'waiting')?.items ?? [];
+      expect(waiting.some((it) => it.id === `delivery:${ctx.taskId}`)).toBe(true);
+    } finally {
+      if (saved === undefined) delete process.env.STARUP_CONFLICT_RESOLVE_TIMEOUT_MS;
+      else process.env.STARUP_CONFLICT_RESOLVE_TIMEOUT_MS = saved;
+    }
+  });
+
+  test('约定明确要求推送：自动交付在合并完成后自动 push，推送成功才进入 delivered', async () => {
+    const ctx = setup(
+      'push-required',
+      async () => {
+        throw new Error('本用例不应发生冲突');
+      },
+      {
+        conflict: false,
+        origin: true,
+        gitHabit: '## Git 交付\n可以直接合并到基线分支，合并后必须推送。\n',
+      }
+    );
+    ctx.orch.accept(ctx.taskId);
+    await waitUntil(() => {
+      const d = ctx.store.getTaskDelivery(ctx.taskId);
+      return !!d && (d.status === 'failed' || (d.status === 'done' && d.lastAction === 'push'));
+    }, 30000, '自动交付（含推送）完成');
+
+    const delivery = ctx.store.getTaskDelivery(ctx.taskId)!;
+    expect(delivery.status).toBe('done');
+    expect(delivery.pushedAt).toBeGreaterThan(0);
+    expect(delivery.lastAction).toBe('push');
+    expect(ctx.orch.getWorkflow(ctx.taskId).phase).toBe('delivered');
+    const mainSha = git(ctx.repo, ['rev-parse', 'main']);
+    const originSha = git(ctx.origin!, ['rev-parse', 'main']);
+    expect(originSha).toBe(mainSha);
+    expect(git(ctx.origin!, ['show', 'main:shared.txt'])).toBe('task side');
   });
 });

@@ -161,7 +161,7 @@ describe('buildTaskOutcome', () => {
     expect(out.git).toBeNull();
     expect(out.verification).toBeNull();
     expect(out.delivery).toBeNull();
-    expect(out.habit).toEqual({ source: 'none', text: '', allowsMerge: false, allowsPush: false });
+    expect(out.habit).toEqual({ source: 'none', text: '', allowsMerge: false, allowsPush: false, requiresPush: false });
   });
 
   test('direct 仓库：改动统计、dirty、hasOrigin、验证结论、习惯与交付状态', async () => {

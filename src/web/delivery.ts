@@ -520,19 +520,38 @@ export class DeliveryManager {
     await this.executeAction(taskId, 'commit', {}, commitInitial);
     const afterCommit = this.store.getTaskDelivery(taskId);
     if (!afterCommit || afterCommit.status === 'failed') return;
-    // 提交期间任务可能被重新打开/取消：只对仍处于已验收的任务继续自动合并。
+    // 提交期间任务可能被重新打开/取消：只对仍处于已验收的任务继续自动合并/推送。
     const plan = this.store.getTaskPlan(taskId);
     if (!plan || plan.acceptedAt == null) return;
     let allowsMerge = false;
+    let allowsPush = false;
+    let requiresPush = false;
     try {
       const habit = await resolveGitHabit(this.store, task.workspaceId, task.workspacePath || task.cwd || null);
       allowsMerge = habit.allowsMerge === true;
+      allowsPush = habit.allowsPush === true;
+      requiresPush = habit.requiresPush === true;
     } catch {
       allowsMerge = false;
+      allowsPush = false;
+      requiresPush = false;
     }
-    if (!allowsMerge) return;
-    const mergeInitial = this.begin(taskId, 'merge', this.store.getTaskDelivery(taskId));
-    await this.executeAction(taskId, 'merge', { confirmed: false }, mergeInitial);
+    if (allowsMerge) {
+      const mergeInitial = this.begin(taskId, 'merge', this.store.getTaskDelivery(taskId));
+      await this.executeAction(taskId, 'merge', { confirmed: false }, mergeInitial);
+    }
+    // 约定明确要求推送：合并（或 direct 模式提交）成功后自动 push；未授权推送或无远端时失败会进入待处理。
+    if (requiresPush && allowsPush) {
+      const planAfter = this.store.getTaskPlan(taskId);
+      if (!planAfter || planAfter.acceptedAt == null) return;
+      const cur = this.store.getTaskDelivery(taskId);
+      const isDirect = task.gitMode !== 'worktree';
+      const closedLocally =
+        !!cur && cur.status === 'done' && (isDirect || cur.mergedAt != null || !!cur.mergeCommit);
+      if (!closedLocally) return;
+      const pushInitial = this.begin(taskId, 'push', cur);
+      await this.executeAction(taskId, 'push', { confirmed: false }, pushInitial);
+    }
   }
 
   private launch(taskId: string, action: DeliveryAction, opts: { confirmed?: boolean; commitMessage?: string }, initial: TaskDeliveryRow): void {

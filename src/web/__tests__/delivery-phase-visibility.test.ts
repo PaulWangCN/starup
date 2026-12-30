@@ -123,6 +123,65 @@ describe('computePhase：验收后按真实交付事实派生阶段', () => {
     expect(p.attention?.detail).toContain('README.md');
   });
 
+  test('冲突自动处理中模型发起 ask_user / 审批：进入「待你处理」，不被 delivering 状态吞掉', () => {
+    const base = {
+      row: row('worktree'),
+      stage: null,
+      plan: plan(),
+      steps: [],
+      delivery: delivery({ status: 'resolving', action: 'merge', conflictAttempts: 1, conflictFiles: ['README.md'] }),
+    };
+    const q = computePhase({ ...base, pendingApprovals: 0, pendingQuestions: 1 });
+    expect(q.phase).toBe('delivering');
+    expect(q.waitingOnYou).toBe(true);
+    expect(q.attention?.kind).toBe('question');
+    const ap = computePhase({ ...base, pendingApprovals: 2, pendingQuestions: 0 });
+    expect(ap.waitingOnYou).toBe(true);
+    expect(ap.attention?.kind).toBe('approval');
+  });
+
+  test('约定要求推送（requirePush）：merge 完成但未推送仍为 delivering，推送后才 delivered', () => {
+    const merged = delivery({
+      status: 'done',
+      action: 'merge',
+      mergedAt: T0 + 1,
+      mergeCommit: 'b'.repeat(40),
+      pushedAt: null,
+    });
+    const p1 = computePhase({
+      row: row('worktree'),
+      stage: null,
+      plan: plan(),
+      steps: [],
+      pendingApprovals: 0,
+      delivery: merged,
+      requirePush: true,
+    });
+    expect(p1.phase).toBe('delivering');
+    expect(p1.waitingOnYou).toBe(false);
+    const p2 = computePhase({
+      row: row('worktree'),
+      stage: null,
+      plan: plan(),
+      steps: [],
+      pendingApprovals: 0,
+      delivery: { ...merged, pushedAt: T0 + 2, action: 'push' },
+      requirePush: true,
+    });
+    expect(p2.phase).toBe('delivered');
+    // 未要求推送时维持原判定
+    const p3 = computePhase({
+      row: row('worktree'),
+      stage: null,
+      plan: plan(),
+      steps: [],
+      pendingApprovals: 0,
+      delivery: merged,
+      requirePush: false,
+    });
+    expect(p3.phase).toBe('delivered');
+  });
+
   test('未验收任务保持原阶段（不受交付字段影响）', () => {
     const p = computePhase({
       row: row('worktree'),

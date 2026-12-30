@@ -124,12 +124,30 @@ describe('parseGitHabit', () => {
   test('禁止合并 / 中文与英文表述', () => {
     expect(parseGitHabit('禁止合并到基线', 'workspace').allowsMerge).toBe(false);
     expect(parseGitHabit('do not push, merge is ok', 'workspace').allowsPush).toBe(false);
-    expect(parseGitHabit('可以直接 merge 并 push', 'workspace')).toMatchObject({ allowsMerge: true, allowsPush: true });
+    expect(parseGitHabit('可以直接 merge 并 push', 'workspace')).toMatchObject({
+      allowsMerge: true,
+      allowsPush: true,
+      requiresPush: false,
+    });
+  });
+
+  test('约定明确要求推送：requiresPush=true（仅允许推送时为 false）', () => {
+    expect(parseGitHabit('可以直接合并到基线，合并后必须推送', 'workspace')).toMatchObject({
+      allowsMerge: true,
+      allowsPush: true,
+      requiresPush: true,
+    });
+    expect(parseGitHabit('可以直接 merge 并 push', 'workspace').requiresPush).toBe(false);
+    // 未授权推送（否定/条件句）时即使出现强制词也不构成 requiresPush
+    expect(parseGitHabit('不要推送，必须推送前先问我', 'workspace')).toMatchObject({
+      allowsPush: false,
+      requiresPush: false,
+    });
   });
 
   test('空文本回退 source=none 且均未授权', () => {
     const h = parseGitHabit('   ', 'workspace');
-    expect(h).toEqual({ source: 'none', text: '', allowsMerge: false, allowsPush: false });
+    expect(h).toEqual({ source: 'none', text: '', allowsMerge: false, allowsPush: false, requiresPush: false });
   });
 });
 
@@ -215,7 +233,7 @@ describe('resolveGitHabit', () => {
     const repo = mkDir('repo-none');
     fs.writeFileSync(path.join(repo, 'AGENTS.md'), '# 说明\n只有普通说明，没有相关小节\n', 'utf8');
     const h = await resolveGitHabit(store, null, repo);
-    expect(h).toEqual({ source: 'none', text: '', allowsMerge: false, allowsPush: false });
+    expect(h).toEqual({ source: 'none', text: '', allowsMerge: false, allowsPush: false, requiresPush: false });
     store.close();
   });
 });
