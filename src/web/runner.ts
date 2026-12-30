@@ -353,6 +353,8 @@ export const MIN_MAX_ITERATIONS = 8;
 export const MAX_MAX_ITERATIONS = 500;
 /** 同一轮 run 内「只输出思考 / 被长度截断」时最多自动续写的次数。 */
 const MAX_AUTO_CONTINUATIONS = 3;
+/** 总控（coordinator）模式下，模型只输出文本、未调用任何工具也未以 complete_task / ask_user 收尾时，同一 run 内最多自动续推的次数。 */
+export const MAX_COORDINATOR_YIELD_CONTINUES = 2;
 export function normalizeMaxIterations(value: unknown): number {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_MAX_ITERATIONS;
@@ -3664,6 +3666,7 @@ export class WebRunner {
           '- 确实需要用户决策或确认时必须调用 `ask_user`（用户回答后原地继续本轮）；只需告知、不需要阻塞时用 `submit_report`；不得只在普通回复里提问或请求确认后就结束本轮。',
           '- 不要在回复里声称做了未实际执行的事；修改后运行相关构建/测试验证。不要 push、不要改基线分支，除非用户明确要求。',
           '- 结束本轮前，要么已调用 `complete_task`，要么已用 `ask_user` 向用户提问；否则必须继续推进，不能只输出文本就静默结束本轮。后台 worker 未合并的改动不会自动进入任务分支。',
+          '- 读取文件、思考或只输出方案/进度汇报都不算推进：不要用「下一步我会… / 下一轮我来… / 接下来我将…」之类的承诺结束本轮；只要任务还没完成且不需要用户决策（`ask_user`），就必须在本轮内继续调用工具，直到改动落盘、运行验证并调用 `complete_task`。',
         ].join('\n')
       );
     } else if (toolset.workflow?.mode === 'worker') {
@@ -4450,6 +4453,11 @@ export class WebRunner {
       let carriedContent = '';
       let carriedReasoning = '';
       let autoContinueCount = 0;
+      // 总控静默收尾自动续推：总控模式下模型只输出文本（如进度汇报、「下一轮我会…」）而不调用工具时，
+      // 在本 run 内追加续推提示让它继续推进（最多 MAX_COORDINATOR_YIELD_CONTINUES 次），独立于 autoContinueCount。
+      let coordinatorYieldContinues = 0;
+      // 本 run 是否已成功调用过收尾工具（complete_task / ask_user）：已调用则纯文本收尾属于正常结束，不再续推。
+      let coordinatorTerminalToolOk = false;
       for (let iteration = 1; iteration <= maxIterations; iteration++) {
         if (checkStopped()) {
           status = 'stopped';
@@ -4672,6 +4680,62 @@ export class WebRunner {
             });
             continue;
           }
+          // 总控静默收尾自动续推：总控模式下模型只输出文本（常见为进度汇报 / 「下一轮我会…」），
+          // 既没有调用任何工具、也没有以 complete_task / ask_user 收尾时，本轮不应就此静默结束（否则任务会停在「等你回复」）。
+          // 停止、用户插话、已调用收尾工具、计划已终态时保持原有纯文本收尾行为；次数耗尽后也回落到原行为。
+          const coordinatorYieldScope =
+            run.workflow?.mode === 'coordinator' &&
+            !run.delegation &&
+            !stoppedNow &&
+            !steerPending &&
+            !coordinatorTerminalToolOk &&
+            !onlyReasoning &&
+            coordinatorYieldContinues < MAX_COORDINATOR_YIELD_CONTINUES &&
+            iteration < maxIterations;
+          let coordinatorPlanOpen = false;
+          if (coordinatorYieldScope) {
+            try {
+              const plan = this.store.getTaskPlan(run.workflow?.taskId ?? sessionId);
+              coordinatorPlanOpen = !plan || (plan.status !== 'completed' && plan.status !== 'cancelled' && plan.acceptedAt == null);
+            } catch {
+              // 计划读取失败时按「仍未终态」处理，避免本可续推的总控回合被静默放行。
+              coordinatorPlanOpen = true;
+            }
+          }
+          if (coordinatorYieldScope && coordinatorPlanOpen) {
+            coordinatorYieldContinues += 1;
+            // 仅作为本次 run 内的模型上下文（不落 messages 表）：本轮进度文本 + 系统续推提示；
+            // 进度汇报不计入最终答复，因此清空累积文本（autoContinueCount 保持不变）。
+            const assistantForLlm: any = { role: 'assistant', content: finalContent || '' };
+            if (reasoning) assistantForLlm.reasoning_content = reasoning;
+            messages.push(assistantForLlm);
+            messages.push({
+              role: 'user',
+              content:
+                '[自动续推] 你刚才只输出了文本、没有调用任何工具，也没有调用 complete_task 或 ask_user，但任务仍未完成。' +
+                '请立即继续推进：直接调用工具修改并运行验证，全部完成后调用 complete_task；不要只汇报进度，也不要以「下一步/下一轮我会…」结尾。' +
+                '这条是系统续推提示，不是新的用户需求。',
+            });
+            carriedContent = '';
+            carriedReasoning = '';
+            try {
+              const summary = finalContent.trim();
+              this.recordTaskEvent(sessionId, {
+                type: 'info',
+                phase: 'execute',
+                actorKind: 'system',
+                actorName: '编排器',
+                title: '总控仅输出文本，已自动续推',
+                detail: (summary ? summary.slice(0, 299) + (summary.length > 299 ? '…' : '') : '（本轮没有正文，仅有文本输出）'),
+                status: 'info',
+                runId: run.runId,
+                payload: { kind: 'coordinator_yield_auto_continue', attempt: coordinatorYieldContinues },
+              });
+            } catch {
+              /* 事件记录失败不影响续推 */
+            }
+            continue;
+          }
           const assistantMsg = this.store.addMessage(sessionId, {
             role: 'assistant',
             content: finalContent,
@@ -4794,6 +4858,8 @@ export class WebRunner {
             res = await this.executeOneTool(row, tc, tc.arguments, toolset, signal, run);
             const canonical = canonicalToolName(tc.name);
             if (res.success && (canonical === 'compress' || canonical === 'decompress')) acpContextChanged = true;
+            // 总控已成功调用收尾工具（complete_task / ask_user）：后续纯文本收尾属于正常结束，不再自动续推。
+            if (res.success && (canonical === 'complete_task' || canonical === 'ask_user')) coordinatorTerminalToolOk = true;
             // 子目录约定文档：访问到某路径后，把路径祖先目录中尚未注入的 AGENTS.md 按「根 → 子目录」追加到工具结果。
             try {
               const docTarget = agentDocsTargetForToolCall(tc.name, tc.arguments);
