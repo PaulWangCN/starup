@@ -18,6 +18,8 @@ interface AssistantBodyProps {
   streaming?: boolean;
   stopped?: boolean;
   finishReason?: string | null;
+  /** 当前会话有挂起的审批：运行中的工具卡片应显示「等待批准」而不是「执行中」 */
+  awaitingApproval?: boolean;
 }
 
 /**
@@ -62,7 +64,15 @@ function ToolPreamble({ text }: { text: string }) {
   );
 }
 
-function AssistantBody({ content, reasoning, toolCalls, streaming, stopped, finishReason }: AssistantBodyProps) {
+function AssistantBody({
+  content,
+  reasoning,
+  toolCalls,
+  streaming,
+  stopped,
+  finishReason,
+  awaitingApproval = false,
+}: AssistantBodyProps) {
   const hasReasoning = !!reasoning && reasoning.trim().length > 0;
   const toolList = toolCalls ?? [];
   const hasContent = content.length > 0;
@@ -77,7 +87,7 @@ function AssistantBody({ content, reasoning, toolCalls, streaming, stopped, fini
       {toolList.length > 0 && (
         <div className="tool-list">
           {toolList.map((t) => (
-            <ToolCallCard key={t.id} call={t} />
+            <ToolCallCard key={t.id} call={t} awaitingApproval={awaitingApproval} />
           ))}
         </div>
       )}
@@ -213,14 +223,28 @@ export const MessageItem = memo(function MessageItem({ message, canRetry, retryi
   );
 });
 
-export function LiveMessage({ live, stopping }: { live: LiveState; stopping?: boolean }) {
+export function LiveMessage({
+  live,
+  stopping,
+  awaitingApproval = false,
+}: {
+  live: LiveState;
+  stopping?: boolean;
+  awaitingApproval?: boolean;
+}) {
   return (
     <div className="msg msg-assistant msg-live" aria-live="polite" aria-busy="true">
       <div className="msg-avatar is-live" aria-hidden="true">
         <Sparkles size={14} />
       </div>
       <div className="msg-main">
-        <AssistantBody content={live.content} reasoning={live.reasoning} toolCalls={live.toolCalls} streaming />
+        <AssistantBody
+          content={live.content}
+          reasoning={live.reasoning}
+          toolCalls={live.toolCalls}
+          streaming
+          awaitingApproval={awaitingApproval}
+        />
         {stopping && (
           <div className="msg-foot">
             <span className="stopping-text">

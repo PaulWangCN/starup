@@ -538,11 +538,14 @@ export function ChatPanel({
         color: taskStage?.color || knownStage?.color || 'var(--text-3)',
       }
     : null;
+  // 审批挂起发生在工具执行循环内部，此时 hook.live 仍在：只要当前会话还有待处理审批，
+  // 就应当把「等待你的批准…」显示出来，而不是让工具卡片停在「执行中」而无任何提示。
+  const awaitingApproval = approvals.length > 0;
   const showSkeleton = hook.loading && hook.messages.length === 0 && !hook.live;
   const hasMessages = hook.messages.length > 0 || !!hook.live;
   const showEmptyConversation =
     !!session && !hook.loading && !hook.loadError && !hasMessages && !(running && !hook.live);
-  const showPending = running && !hook.live;
+  const showPending = running && (!hook.live || awaitingApproval);
   const worktreeCleaned = !!session?.worktree?.removedAt;
   // 已验收交付的任务即使 worktree 已清理也允许继续反馈：后端会为同一任务重建工作区并重开任务。
   const worktreeBlocked = worktreeCleaned && !deliveredTask;
@@ -738,7 +741,9 @@ export function ChatPanel({
                   />
                 ))}
 
-                {hook.live && <LiveMessage live={hook.live} stopping={hook.stopping} />}
+                {hook.live && (
+                  <LiveMessage live={hook.live} stopping={hook.stopping} awaitingApproval={awaitingApproval} />
+                )}
 
                 {showPending && (
                   <div className="msg msg-assistant msg-live">
