@@ -1884,7 +1884,9 @@ export function createWebApp(
         ? (statusRaw as 'pending' | 'approved' | 'denied' | 'cancelled' | 'expired')
         : undefined;
     const taskId = typeof req.query.taskId === 'string' && req.query.taskId ? req.query.taskId : undefined;
-    res.json({ approvals: store.listApprovals({ status, taskId, limit: 200 }) });
+    const sessionId =
+      typeof req.query.sessionId === 'string' && req.query.sessionId ? req.query.sessionId : undefined;
+    res.json({ approvals: store.listApprovals({ status, taskId, sessionId, limit: 200 }) });
   });
 
   app.post(
