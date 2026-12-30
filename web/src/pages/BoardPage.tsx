@@ -65,6 +65,8 @@ const PHASE_HINT: Record<BoardLane, string> = {
 /** 任务实际所处列：进行中但需要你决定/回复的任务归入「待你处理」。 */
 function laneOf(t: TaskSummary): BoardLane {
   const p = taskPhase(t);
+  // taskPhase 已把历史 clarifying 并入 developing；这里再兜底一次，保证返回类型落在看板列内。
+  if (p === 'clarifying') return 'developing';
   return p === 'developing' && t.task?.attention ? 'attention' : p;
 }
 

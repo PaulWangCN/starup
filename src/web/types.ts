@@ -748,6 +748,10 @@ export interface AcceptanceReport {
     passed: boolean;
     summary: string;
     createdAt: number;
+    /** 结构化验证记录（review 产物）的轮次；旧格式产物没有该字段。 */
+    round?: number;
+    findings?: VerificationFinding[];
+    commands?: VerificationCommand[];
   }>;
   verification: {
     reviewRuns: number;

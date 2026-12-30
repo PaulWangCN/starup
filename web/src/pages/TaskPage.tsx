@@ -55,6 +55,8 @@ import {
   readableMultiline,
 } from '../lib/taskStatusText';
 import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
+import { parseVerificationRecord, stripVerificationBlock } from '../lib/verification';
+import { VerificationRecordView } from '../components/task/VerificationRecordView';
 import {
   type AgentQuestion,
   type ApprovalRequest,
@@ -220,8 +222,8 @@ const APPROVAL_RISK_LABEL: Record<string, string> = {
 
 /** 把验证结论拆成「结论摘要」与「问题清单」，让验收卡片能直接展示未解决的问题。 */
 function splitReviewContent(content: string): { summary: string; issues: string[] } {
-  // 逐条结果块只供结构化展示；摘要与问题清单只看人类可读正文。
-  const text = splitReviewGrades(content).body;
+  // 逐条结果块 / 结构化验证块只供结构化展示；摘要与问题清单只看人类可读正文。
+  const text = stripVerificationBlock(splitReviewGrades(content).body);
   const marker = '\n\n**问题清单**：\n';
   const idx = text.indexOf(marker);
   if (idx < 0) return { summary: text.trim(), issues: [] };
@@ -646,8 +648,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const delivery = wf?.delivery ?? null;
   const acceptedAt = wf?.acceptedAt ?? null;
   const reviewArtifacts = (wf?.artifacts ?? []).filter((a) => a.type === 'review');
-  // 验证区逐条结果：解析评审产物末尾的逐条结果块（正文与 structured grades 分离）。
-  const reviewArtifactViews = reviewArtifacts.map((a) => ({ artifact: a, ...splitReviewGrades(a.content) }));
+  // 验证区逐条结果：优先解析 review 产物末尾的结构化验证记录，旧产物回退到逐条验收结果块。
+  const reviewArtifactViews = reviewArtifacts.map((a) => {
+    const { body, grades } = splitReviewGrades(a.content);
+    return { artifact: a, body: stripVerificationBlock(body), grades, record: parseVerificationRecord(a.content) };
+  });
   const reviewRuns = (wf?.runs ?? []).filter((r) => r.kind === 'review');
   const ended = phase === 'delivered' || (phase as string) === 'done' || (phase as string) === 'completed' || phase === 'cancelled';
   // 已验收交付：任务结束且未取消。概览「此刻」卡片在此时展示交付结果模块。
@@ -667,7 +672,13 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
   const showCancel = !!wf?.canCancel && phase !== 'cancelled' && !ended;
 
   const latestReview = reviewArtifacts.length > 0 ? [...reviewArtifacts].sort((a, b) => b.createdAt - a.createdAt)[0] : null;
-  const latestReviewPassed = latestReview ? reviewPassed(latestReview) : null;
+  // 结构化记录优先（passed 由后端根据未解决的 important finding 判定）；旧格式回退到标题判断。
+  const latestReviewRecord = latestReview ? parseVerificationRecord(latestReview.content) : null;
+  const latestReviewPassed = latestReview
+    ? latestReviewRecord
+      ? latestReviewRecord.passed
+      : reviewPassed(latestReview)
+    : null;
   const latestReviewParts = latestReview ? splitReviewContent(latestReview.content) : null;
   const lastActivityAt = useMemo(() => {
     let latest = session?.updatedAt ?? 0;
@@ -1571,28 +1582,44 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                       </div>
                     </div>
                     {latestReview ? (
-                      <div className={cx('task-accept-verdict', latestReviewPassed ? 'is-pass' : 'is-fail')}>
-                        <strong>
-                          {latestReviewPassed ? '验证通过' : '验证未通过'} · {fmtTime(latestReview.createdAt)}
-                        </strong>
-                        {latestReviewParts?.summary && <p>{latestReviewParts.summary}</p>}
-                        {latestReviewParts && latestReviewParts.issues.length > 0 && (
-                          <div className="task-accept-issues">
-                            <span>{latestReviewPassed ? '验证者留下的提示' : '未解决的问题'}</span>
-                            <ul>
-                              {latestReviewParts.issues.slice(0, 5).map((issue, i) => (
-                                <li key={i}>{issue}</li>
-                              ))}
-                            </ul>
-                            {latestReviewParts.issues.length > 5 && (
-                              <small>还有 {latestReviewParts.issues.length - 5} 条，见「验证」页完整结论。</small>
-                            )}
-                          </div>
-                        )}
-                        {latestReviewPassed && latestReviewParts?.issues.length === 0 && (
-                          <p className="task-muted">验证者没有留下未解决的问题。请结合「改动」和「产出物」确认是否符合你的预期。</p>
-                        )}
-                      </div>
+                      latestReviewRecord ? (
+                        <div
+                          className={cx(
+                            'task-accept-verdict',
+                            'task-accept-verdict-record',
+                            latestReviewRecord.passed ? 'is-pass' : 'is-fail'
+                          )}
+                        >
+                          <VerificationRecordView
+                            record={latestReviewRecord}
+                            createdAt={latestReview.createdAt}
+                            variant="compact"
+                          />
+                        </div>
+                      ) : (
+                        <div className={cx('task-accept-verdict', latestReviewPassed ? 'is-pass' : 'is-fail')}>
+                          <strong>
+                            {latestReviewPassed ? '验证通过' : '验证未通过'} · {fmtTime(latestReview.createdAt)}
+                          </strong>
+                          {latestReviewParts?.summary && <p>{latestReviewParts.summary}</p>}
+                          {latestReviewParts && latestReviewParts.issues.length > 0 && (
+                            <div className="task-accept-issues">
+                              <span>{latestReviewPassed ? '验证者留下的提示' : '未解决的问题'}</span>
+                              <ul>
+                                {latestReviewParts.issues.slice(0, 5).map((issue, i) => (
+                                  <li key={i}>{issue}</li>
+                                ))}
+                              </ul>
+                              {latestReviewParts.issues.length > 5 && (
+                                <small>还有 {latestReviewParts.issues.length - 5} 条，见「验证」页完整结论。</small>
+                              )}
+                            </div>
+                          )}
+                          {latestReviewPassed && latestReviewParts?.issues.length === 0 && (
+                            <p className="task-muted">验证者没有留下未解决的问题。请结合「改动」和「产出物」确认是否符合你的预期。</p>
+                          )}
+                        </div>
+                      )
                     ) : (
                       <div className="task-accept-verdict is-warn">
                       <strong>未验证 · 没有留下验证结论</strong>
@@ -2477,7 +2504,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
               <ShieldCheck size={16} />
               <div>
                 <strong>还没有验证记录</strong>
-                <p>总控汇总子代理结果后，会留下验证结论与逐条验收记录。</p>
+                <p>只读验证子代理会在提交验收前自动复核改动并留下逐轮验证结论：结论摘要、问题清单与实际运行过的验证命令。</p>
               </div>
             </div>
           )}
@@ -2493,45 +2520,51 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
             </div>
           )}
           <div className="task-verify-artifacts">
-            {reviewArtifactViews.map(({ artifact: a, body, grades }) => (
+            {reviewArtifactViews.map(({ artifact: a, body, grades, record }) => (
               <div key={a.id} className="task-verify-item">
                 <div className="task-verify-head">
                   <strong>{a.title}</strong>
                   <span className="task-muted">{fmtTime(a.createdAt)}</span>
                 </div>
-                {grades.length > 0 && (
-                  <div className="task-verify-grades">
-                    <div className="task-verify-grades-summary">
-                      <ListChecks size={13} />
-                      <span>
-                        逐条验收：{gradeCounts(grades).passed}/{grades.length} 条通过
-                        {gradeCounts(grades).failed > 0 ? `，未通过 ${gradeCounts(grades).failed} 条` : ''}
-                      </span>
-                    </div>
-                    <ul className="task-verify-grade-list">
-                      {grades.map((g) => (
-                        <li key={g.criteriaId} className={cx('task-verify-grade', g.passed ? 'is-pass' : 'is-fail')}>
-                          <div className="task-verify-grade-head">
-                            {g.passed ? <Check size={13} /> : <X size={13} />}
-                            <span className="task-verify-grade-id">{g.criteriaId}</span>
-                            <Badge variant={g.passed ? 'success' : 'danger'}>{g.passed ? '通过' : '未通过'}</Badge>
-                            {g.stepTitle && (
-                              <span className="task-verify-grade-step">
-                                步骤 {g.stepSeq}「{g.stepTitle}」
-                              </span>
-                            )}
-                          </div>
-                          {g.criterion && <div className="task-verify-grade-criterion">{g.criterion}</div>}
-                          <div className="task-verify-grade-evidence">
-                            <span>证据</span>
-                            <p>{g.evidence || '（未提供证据）'}</p>
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+                {record ? (
+                  <VerificationRecordView record={record} createdAt={a.createdAt} variant="full" />
+                ) : (
+                  <>
+                    {grades.length > 0 && (
+                      <div className="task-verify-grades">
+                        <div className="task-verify-grades-summary">
+                          <ListChecks size={13} />
+                          <span>
+                            逐条验收：{gradeCounts(grades).passed}/{grades.length} 条通过
+                            {gradeCounts(grades).failed > 0 ? `，未通过 ${gradeCounts(grades).failed} 条` : ''}
+                          </span>
+                        </div>
+                        <ul className="task-verify-grade-list">
+                          {grades.map((g) => (
+                            <li key={g.criteriaId} className={cx('task-verify-grade', g.passed ? 'is-pass' : 'is-fail')}>
+                              <div className="task-verify-grade-head">
+                                {g.passed ? <Check size={13} /> : <X size={13} />}
+                                <span className="task-verify-grade-id">{g.criteriaId}</span>
+                                <Badge variant={g.passed ? 'success' : 'danger'}>{g.passed ? '通过' : '未通过'}</Badge>
+                                {g.stepTitle && (
+                                  <span className="task-verify-grade-step">
+                                    步骤 {g.stepSeq}「{g.stepTitle}」
+                                  </span>
+                                )}
+                              </div>
+                              {g.criterion && <div className="task-verify-grade-criterion">{g.criterion}</div>}
+                              <div className="task-verify-grade-evidence">
+                                <span>证据</span>
+                                <p>{g.evidence || '（未提供证据）'}</p>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <pre>{readableMultiline(body) || '（无结论文本）'}</pre>
+                  </>
                 )}
-                <pre>{readableMultiline(body) || '（无结论文本）'}</pre>
               </div>
             ))}
           </div>
@@ -2571,7 +2604,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                     </button>
                     {open && (
                       <div className="task-artifact-body">
-                <pre>{readableMultiline(splitReviewGrades(a.content).body) || '（空）'}</pre>
+                <pre>{readableMultiline(stripVerificationBlock(splitReviewGrades(a.content).body)) || '（空）'}</pre>
                       </div>
                     )}
                   </li>
