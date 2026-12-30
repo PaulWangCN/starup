@@ -160,6 +160,49 @@ export function captureCandidateText(userText: unknown): CandidateCaptureResult 
   return { text: normalized.slice(0, MEMORY_MAX_TEXT) };
 }
 
+/**
+ * 把一条用户消息 / 任务描述拆句后逐句判定候选（避免长文本整段被丢弃）：
+ * - 先按换行、再按 。！？!?；; 分句；跳过以 `<` 开头且含 system-reminder 的系统上下文（含其块内后续行）；
+ * - 每句规整空白后必须命中 looksDurable 触发词；
+ * - 单句 ≤ MEMORY_CANDIDATE_MAX_SOURCE_LENGTH(400) 命中则截取前 200 字；
+ *   超长单句若命中触发词同样截取前 200 字（不因整段过长整体丢弃），否则跳过；
+ * - 返回按出现顺序去重后的 text 数组（每条 ≤ MEMORY_MAX_TEXT）。
+ */
+export function captureCandidateTexts(userText: unknown): string[] {
+  const raw = String(userText ?? '');
+  if (!raw.trim()) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const pushSentence = (sentence: string): void => {
+    const normalized = normalizeMemoryText(sentence);
+    if (!normalized) return;
+    if (normalized.startsWith('<') && normalized.includes('system-reminder')) return;
+    if (!looksDurable(normalized)) return;
+    const text = normalized.slice(0, MEMORY_MAX_TEXT);
+    if (!text || seen.has(text)) return;
+    seen.add(text);
+    out.push(text);
+  };
+  let inReminder = false;
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmedLine = line.trim();
+    if (!trimmedLine) continue;
+    if (inReminder) {
+      if (/<\/system-reminder\s*>/i.test(trimmedLine)) inReminder = false;
+      continue;
+    }
+    if (trimmedLine.startsWith('<') && /system-reminder/i.test(trimmedLine)) {
+      // 同一行内闭合（或自闭合）的系统上下文块不影响后续行；否则进入跳过状态直到块结束。
+      const closedSameLine = /<\/system-reminder\s*>/i.test(trimmedLine) || /<system-reminder[^>]*\/\s*>/i.test(trimmedLine);
+      inReminder = !closedSameLine;
+      continue;
+    }
+    const sentences = trimmedLine.match(/[^。！？!?；;]+[。！？!?；;]*/g) ?? [trimmedLine];
+    for (const sentence of sentences) pushSentence(sentence);
+  }
+  return out;
+}
+
 /** YYYY-MM-DD（UTC），用于摘要行与归档展示。 */
 export function memoryDate(ms: number): string {
   try {
