@@ -1,7 +1,8 @@
 /**
  * 工作区 git 交付习惯：来源优先级 工作区设置（gitHabit 文本） > 工作区根 AGENTS.md / CLAUDE.md 的 git 相关小节 > none。
  *
- * 约定文本只做保守解析：否定优先（如「不要推送」→ 未授权），肯定才算授权（如「可以推送」「推送 origin」→ 授权）。
+ * 约定文本只做保守解析：否定优先（如「不要推送」→ 未授权）；条件/询问句（如「推送前先问我」）否决该动作；
+ * 只有显式授权词出现在动作词之前才算授权（如「可以推送」「直接合并到基线」→ 授权）。
  * 未约定时 allowsMerge / allowsPush 均为 false，由调用方回退为询问用户。
  */
 import * as fs from 'fs';
@@ -46,7 +47,9 @@ function splitClauses(text: string): string[] {
 /**
  * 解析 git 习惯文本。
  * - 否定优先：任一句对某动作出现否定表述 → 该动作未授权；
- * - 肯定：存在对某动作的肯定表述且没有否定表述 → 授权；
+ * - 条件/询问句否决：任一句对某动作附加条件或要求先询问（如「推送前先问我」「合并前需要先 rebase」）→ 该动作未授权，
+ *   不能被另一句的显式授权覆盖（「可以推送，但推送前要先问我」→ 未授权）；
+ * - 肯定：存在对某动作的肯定表述，且没有否定/条件句 → 授权；
  * - 空文本 → source='none'、text=''、均未授权。
  */
 export function parseGitHabit(text: string, source: GitHabit['source']): GitHabit {
@@ -54,28 +57,32 @@ export function parseGitHabit(text: string, source: GitHabit['source']): GitHabi
   if (!raw) return { source: 'none', text: '', allowsMerge: false, allowsPush: false };
   let pushPos = false;
   let pushNeg = false;
+  let pushBlocked = false;
   let mergePos = false;
   let mergeNeg = false;
+  let mergeBlocked = false;
   for (const clause of splitClauses(raw)) {
     const neg = NEGATIVE_RE.test(clause);
-    // 条件/询问句（如「推送前先问我」）既不是授权也不是否定，忽略即可（保守：不据此授权）。
+    // 条件/询问句（如「推送前先问我」）：不授权，而且作为否决位，不能被其他分句的授权覆盖。
     const conditional = !neg && CONDITIONAL_RE.test(clause);
     const pushM = PUSH_RE.exec(clause);
     const mergeM = MERGE_RE.exec(clause);
     if (pushM) {
       if (neg) pushNeg = true;
-      else if (!conditional && authorizedBefore(clause, pushM.index, true)) pushPos = true;
+      else if (conditional) pushBlocked = true;
+      else if (authorizedBefore(clause, pushM.index, true)) pushPos = true;
     }
     if (mergeM) {
       if (neg) mergeNeg = true;
-      else if (!conditional && authorizedBefore(clause, mergeM.index, false)) mergePos = true;
+      else if (conditional) mergeBlocked = true;
+      else if (authorizedBefore(clause, mergeM.index, false)) mergePos = true;
     }
   }
   return {
     source,
     text: raw,
-    allowsMerge: mergePos && !mergeNeg,
-    allowsPush: pushPos && !pushNeg,
+    allowsMerge: mergePos && !mergeNeg && !mergeBlocked,
+    allowsPush: pushPos && !pushNeg && !pushBlocked,
   };
 }
 

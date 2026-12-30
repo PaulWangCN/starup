@@ -84,6 +84,22 @@ describe('parseGitHabit', () => {
     });
   });
 
+  test('条件/询问分句是否决位：另一分句的显式授权不能覆盖它', () => {
+    // 用户明确要求推送前先询问 → 即使别处写了「可以推送」也不得跳过确认
+    expect(parseGitHabit('可以推送，但推送前要先问我', 'workspace').allowsPush).toBe(false);
+    expect(parseGitHabit('推送都可以；不过推送前请先确认', 'workspace').allowsPush).toBe(false);
+    expect(parseGitHabit('可以直接合并；合并前需要先 rebase', 'workspace').allowsMerge).toBe(false);
+    // 只否决被条件句修饰的那个动作，不影响另一动作的显式授权
+    expect(parseGitHabit('可以合并到基线；推送前先问我', 'workspace')).toMatchObject({
+      allowsMerge: true,
+      allowsPush: false,
+    });
+    expect(parseGitHabit('可以推送 origin；合并前需要先 rebase', 'workspace')).toMatchObject({
+      allowsMerge: false,
+      allowsPush: true,
+    });
+  });
+
   test('否定优先覆盖同一动作的肯定表述', () => {
     const h = parseGitHabit('可以推送，但不要推送 master', 'workspace');
     expect(h.allowsPush).toBe(false);
