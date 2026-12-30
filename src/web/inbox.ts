@@ -8,7 +8,7 @@ import {
 } from './types';
 
 const GROUP_DEFS: Array<{ key: InboxGroup['key']; label: string; description: string }> = [
-  { key: 'waiting', label: '等你回复', description: '总控在等你的回复或确认；处理后会从这里消失' },
+  { key: 'waiting', label: '等你回复', description: '总控或对话 AI 在等你的回复、确认或回答提问；处理后会从这里消失' },
   { key: 'approval', label: '待批准动作', description: 'AI 想执行受控操作，等你决定是否允许' },
   { key: 'report', label: '总控汇报', description: '总控认为有必要让你知道的进展/风险，以及任务通过验证进入待验收时系统自动发出的完成通知' },
 ];
@@ -32,22 +32,42 @@ export function buildInbox(store: Store): InboxView {
   }
 
   // 「等你回复」：总控结束本轮后等你回复（awaiting_user），以及尚未回答的 ask_user 提问。
+  // 任务提问归属任务（带 taskId）；普通对话页会话（kind === 'chat'）的提问同样进入 waiting 分组，
+  // 以 targetKind='chat' + sessionId 标识，前端据此跳到对话页。会话已删除/已归档/非对话的提问不展示。
   // 同一任务有 pending 提问时只展示提问条目，不再重复加 awaiting_user 条目。
   const pendingQuestions = store.listQuestions({ status: 'pending', limit: 200 });
   const tasksWithQuestions = new Set<string>();
   for (const q of pendingQuestions) {
-    if (!q.taskId || closedTaskIds.has(q.taskId) || !titleOf.has(q.taskId)) continue;
-    tasksWithQuestions.add(q.taskId);
     const detailParts = [q.detail || ''];
     if (q.options.length > 0) detailParts.push(`选项：${q.options.join(' / ')}`);
+    const detail = detailParts.filter(Boolean).join('\n');
+    if (q.taskId) {
+      if (closedTaskIds.has(q.taskId) || !titleOf.has(q.taskId)) continue;
+      tasksWithQuestions.add(q.taskId);
+      items.push({
+        id: `question:${q.id}`,
+        group: 'waiting',
+        taskId: q.taskId,
+        taskTitle: titleOf.get(q.taskId) || q.taskTitle || '任务',
+        summary: `总控在等你回答：${q.title}`,
+        detail,
+        createdAt: q.createdAt,
+      });
+      continue;
+    }
+    // taskId 为空：普通对话页会话的提问。仅在会话存在、是 chat 且未归档时展示。
+    const row = store.getSessionRow(q.sessionId);
+    if (!row || row.kind !== 'chat' || row.archivedAt != null) continue;
     items.push({
       id: `question:${q.id}`,
       group: 'waiting',
-      taskId: q.taskId,
-      taskTitle: titleOf.get(q.taskId) || q.taskTitle || '任务',
-      summary: `总控在等你回答：${q.title}`,
-      detail: detailParts.filter(Boolean).join('\n'),
+      taskId: q.sessionId,
+      taskTitle: row.title.trim() || '对话',
+      summary: `AI 在等你回答：${q.title}`,
+      detail,
       createdAt: q.createdAt,
+      targetKind: 'chat',
+      sessionId: q.sessionId,
     });
   }
   for (const t of tasks) {
