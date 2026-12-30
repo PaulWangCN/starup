@@ -163,6 +163,7 @@ const TASK_STATUS_LABEL: Record<string, string> = {
   waiting: '等待中',
   waiting_approval: '等待审批',
   awaiting_acceptance: '待验收',
+  delivering: '交付中',
   delivered: '已交付',
   completed: '已完成',
   done: '已完成',

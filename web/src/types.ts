@@ -355,7 +355,7 @@ export interface SessionTaskInfo {
   phaseLabel?: string;
   waitingOnYou?: boolean;
   attention?: {
-    kind: 'plan' | 'approval' | 'acceptance' | 'failure' | 'paused' | 'gate' | 'question' | 'reply';
+    kind: 'plan' | 'approval' | 'acceptance' | 'failure' | 'paused' | 'gate' | 'question' | 'reply' | 'delivery';
     title: string;
     detail: string;
   } | null;
@@ -550,6 +550,12 @@ export interface TaskSummary {
   /** 最近一次阶段变更（含取消）的时刻；旧数据可能为 null。 */
   statusChangedAt: number | null;
   updatedAt: number;
+  /** 后端给出的用户可见状态文案（如「正在解决合并冲突（第 2 次）」「已验收，待交付」）；旧后端可能缺失。 */
+  statusText?: string;
+  /** 后端给出的补充说明；旧后端可能缺失。 */
+  hint?: string;
+  /** 最近一次交付动作状态（交付中 / 合并冲突诊断用）；旧后端可能缺失。 */
+  delivery?: TaskDeliveryView | null;
 }
 
 export interface Agent {
@@ -872,6 +878,7 @@ export const TASK_PHASE_LABELS: Record<TaskPhase, string> = {
   clarifying: '对话',
   developing: '执行中',
   awaiting_acceptance: '待你验收',
+  delivering: '交付中',
   delivered: '已交付',
   cancelled: '已取消',
 };

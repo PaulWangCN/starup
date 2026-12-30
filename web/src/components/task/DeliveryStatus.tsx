@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import type { DeliveryAction, TaskDeliveryView, TaskOutcomeView } from '../../types';
+import type { DeliveryAction, TaskDeliveryView, TaskOutcomeView, TaskPhase } from '../../types';
 import { Badge, Button, ConfirmDialog } from '../ui';
 import { cx } from '../../lib/cx';
 
@@ -59,18 +59,48 @@ interface DeliverySummary {
   spinning: boolean;
 }
 
+/** 合并冲突涉及的文件（过滤空值）。 */
+export function conflictFilesOf(delivery: TaskDeliveryView | null | undefined): string[] {
+  return (delivery?.conflictFiles ?? []).map((f) => String(f).trim()).filter(Boolean);
+}
+
+/** 「正在解决合并冲突（第 N 次）」文案；次数缺失时退化为「正在解决合并冲突」。 */
+function resolvingLabel(delivery: TaskDeliveryView | null | undefined): string {
+  const n = delivery?.conflictAttempts;
+  return typeof n === 'number' && n > 0 ? `正在解决合并冲突（第 ${n} 次）` : '正在解决合并冲突';
+}
+
+/** 冲突文件说明行；无文件时返回空串。 */
+function conflictFilesLine(files: string[]): string {
+  return files.length > 0 ? `冲突文件：${files.join('、')}` : '';
+}
+
+/** failed 且是合并动作 + 有冲突文件：合并冲突失败。 */
+function isMergeConflictFailure(delivery: TaskDeliveryView | null | undefined): boolean {
+  return !!delivery && delivery.status === 'failed' && delivery.action === 'merge' && conflictFilesOf(delivery).length > 0;
+}
+
 /**
  * 把「最近一次交付动作」的事实翻译成一句话：
- * 已验收未交付 / 正在提交·合并·推送 / 已提交 / 已合并 / 已推送 / 交付失败 / 无需交付。
+ * 已验收未交付 / 正在提交·合并·推送 / 正在解决合并冲突 / 已提交 / 已合并 / 已推送 / 交付失败 / 合并冲突 / 无需交付。
  * 不再有任何「自动交付」概念：每个动作都由用户按需触发。
  */
 function summarizeDelivery(
   delivery: TaskDeliveryView | null | undefined,
   acceptedAt?: number | null,
+  phase?: TaskPhase | string | null,
 ): DeliverySummary | null {
   const base = delivery?.baseBranch || '基线分支';
   const branch = delivery?.branch || '任务分支';
   if (!delivery) {
+    if (phase === 'delivering') {
+      return {
+        tone: 'idle',
+        label: '已验收 · 待交付',
+        title: '任务已验收，正在等待交付（提交 / 合并到基线）；完成闭环后才会进入「已交付」',
+        spinning: false,
+      };
+    }
     if (!acceptedAt) return null;
     return {
       tone: 'idle',
@@ -88,13 +118,46 @@ function summarizeDelivery(
       return { tone: 'active', label: '正在推送…', title: '正在推送到远端 origin', spinning: true };
     case 'pending':
       return { tone: 'active', label: '正在交付…', title: '交付动作已开始', spinning: true };
-    case 'failed':
+    case 'resolving': {
+      const files = conflictFilesOf(delivery);
+      const filesLine = conflictFilesLine(files);
+      return {
+        tone: 'active',
+        label: resolvingLabel(delivery),
+        title: [
+          `正在自动解决 ${branch} 合并到 ${base} 时的冲突（${resolvingLabel(delivery)}）`,
+          filesLine,
+          '完成后会继续合并，无需操作',
+        ]
+          .filter(Boolean)
+          .join('；'),
+        spinning: true,
+      };
+    }
+    case 'failed': {
+      if (isMergeConflictFailure(delivery)) {
+        const files = conflictFilesOf(delivery);
+        const err = delivery.error?.trim();
+        return {
+          tone: 'failed',
+          label: '合并冲突，交付失败',
+          title: [
+            `合并到 ${base} 时出现冲突，自动解决未成功（${files.length} 个冲突文件）`,
+            `冲突文件：${files.join('、')}`,
+            err || null,
+          ]
+            .filter(Boolean)
+            .join('；'),
+          spinning: false,
+        };
+      }
       return {
         tone: 'failed',
         label: '交付失败',
         title: delivery.error?.trim() || `${ACTION_LABEL[delivery.action ?? 'commit'] ?? '交付'}失败`,
         spinning: false,
       };
+    }
     case 'skipped':
       return {
         tone: 'skipped',
@@ -140,11 +203,13 @@ function summarizeDelivery(
 export interface DeliveryChipProps {
   delivery: TaskDeliveryView | null | undefined;
   acceptedAt?: number | null;
+  /** 当前任务阶段：delivering 时即使缺少交付记录也展示「已验收 · 待交付」。 */
+  phase?: TaskPhase | string | null;
 }
 
 /** 任务头部的小型交付状态徽标（仅在有验收或交付记录时渲染）。 */
-export function DeliveryChip({ delivery, acceptedAt }: DeliveryChipProps) {
-  const info = summarizeDelivery(delivery, acceptedAt);
+export function DeliveryChip({ delivery, acceptedAt, phase }: DeliveryChipProps) {
+  const info = summarizeDelivery(delivery, acceptedAt, phase);
   if (!info) return null;
   return (
     <span className={cx('task-delivery-chip', `is-${info.tone}`)} title={info.title}>
@@ -163,11 +228,12 @@ export function DeliveryChip({ delivery, acceptedAt }: DeliveryChipProps) {
 export interface DeliveryStatusBadgeProps {
   delivery: TaskDeliveryView | null | undefined;
   acceptedAt?: number | null;
+  phase?: TaskPhase | string | null;
 }
 
 /** 概览「此刻」卡片右上角的交付状态徽章：与头部徽标同一套语义。 */
-export function DeliveryStatusBadge({ delivery, acceptedAt }: DeliveryStatusBadgeProps) {
-  const info = summarizeDelivery(delivery, acceptedAt);
+export function DeliveryStatusBadge({ delivery, acceptedAt, phase }: DeliveryStatusBadgeProps) {
+  const info = summarizeDelivery(delivery, acceptedAt, phase);
   if (!info) return null;
   const variant =
     info.tone === 'done' ? 'success' : info.tone === 'failed' ? 'danger' : info.tone === 'active' ? 'accent' : 'neutral';
@@ -351,9 +417,32 @@ function DeliveryBlock({ delivery, actionError }: { delivery: TaskDeliveryView |
       key: 'action',
       label: '最近动作',
       value: `${action ? `${action} · ` : ''}${summary?.label ?? delivery.status}`,
-      tone: delivery.status === 'failed' ? 'warn' : undefined,
-      title: delivery.error ?? undefined,
+      tone: delivery.status === 'failed' || delivery.status === 'resolving' ? 'warn' : undefined,
+      title: summary?.title ?? delivery.error ?? undefined,
     });
+    if (delivery.status === 'resolving') {
+      const attempts = delivery.conflictAttempts;
+      items.push({
+        key: 'conflictAttempts',
+        label: '自动解决冲突',
+        value: typeof attempts === 'number' && attempts > 0 ? `第 ${attempts} 次进行中` : '进行中',
+        tone: 'warn',
+      });
+    }
+    const conflictFiles = conflictFilesOf(delivery);
+    if (conflictFiles.length > 0 && (delivery.status === 'resolving' || delivery.status === 'failed')) {
+      items.push({
+        key: 'conflictFiles',
+        label: '冲突文件',
+        value:
+          conflictFiles.length > 3
+            ? `${conflictFiles.slice(0, 3).join('、')} 等 ${conflictFiles.length} 个`
+            : conflictFiles.join('、'),
+        mono: conflictFiles.length <= 3,
+        tone: 'warn',
+        title: conflictFiles.join('\n'),
+      });
+    }
     if (delivery.commit) {
       items.push({ key: 'commit', label: '提交', value: shortHash(delivery.commit), mono: true, title: delivery.commit });
     }
@@ -376,6 +465,18 @@ function DeliveryBlock({ delivery, actionError }: { delivery: TaskDeliveryView |
         <GitMerge size={13} aria-hidden="true" /> 最近交付
       </div>
       <Facts items={items} />
+      {delivery?.status === 'resolving' && (
+        <p className="task-outcome-note">
+          <Loader2 size={13} className="task-delivery-spin" aria-hidden="true" />
+          {resolvingLabel(delivery)}：大模型正在自动解决合并冲突，完成后会继续合并，无需操作。
+        </p>
+      )}
+      {isMergeConflictFailure(delivery) && (
+        <p className="task-outcome-note is-warn">
+          <AlertTriangle size={13} aria-hidden="true" />
+          合并冲突未能自动解决：请查看冲突文件，在工作区处理好或直接点击「合并到基线」重试；也可以继续反馈 / 打回修改。
+        </p>
+      )}
       {delivery?.error && delivery.status === 'failed' && (
         <pre className="task-delivery-error">{delivery.error.trim() || '交付动作失败，未返回错误详情。'}</pre>
       )}
@@ -401,6 +502,8 @@ export interface TaskOutcomePanelProps {
   onRefresh?: () => void;
   /** preview：待验收时提前查看成果；delivered：已验收后的成果与交付。 */
   mode?: 'preview' | 'delivered';
+  /** 当前任务阶段（delivering 时提示自动交付/冲突处理语义）。 */
+  phase?: TaskPhase | string | null;
 }
 
 /**
@@ -417,6 +520,7 @@ export function TaskOutcomePanel({
   onDeliver,
   onRefresh,
   mode = 'delivered',
+  phase,
 }: TaskOutcomePanelProps) {
   const [confirmAction, setConfirmAction] = useState<DeliveryAction | null>(null);
   const busy = !!busyAction;
@@ -462,7 +566,9 @@ export function TaskOutcomePanel({
   return (
     <div className={cx('task-outcome', `is-${mode}`)} aria-live="polite">
       <div className="task-outcome-head">
-        <span className="task-outcome-eyebrow">{mode === 'preview' ? '成果预览' : '成果与交付'}</span>
+        <span className="task-outcome-eyebrow">
+          {mode === 'preview' ? '成果预览' : phase === 'delivering' ? '成果与交付 · 交付中' : '成果与交付'}
+        </span>
         {onRefresh && (
           <Button
             variant="ghost"
@@ -530,7 +636,9 @@ export function TaskOutcomePanel({
           <p className="task-outcome-hint">
             {mode === 'preview'
               ? '接受交付只标记任务完成，不会执行任何 git 操作；代码保留在任务分支 / 工作树。'
-              : '验收只标记任务完成；提交只写入任务分支并保留工作树，合并与推送需要你在这里单独触发。'}
+              : phase === 'delivering'
+                ? '已验收，正在自动交付（提交 → 合并到基线 → 推送）；合并冲突未自动解决时可在这里点击「合并到基线」重试，或继续反馈 / 打回修改。'
+                : '验收只标记任务完成；提交只写入任务分支并保留工作树，合并与推送需要你在这里单独触发。'}
           </p>
         </>
       )}
