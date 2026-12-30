@@ -18,6 +18,8 @@ export interface AssistantBodyProps {
   finishReason?: string | null;
   /** 当前会话有挂起的审批：运行中的工具卡片应显示「等待批准」而不是「执行中」 */
   awaitingApproval?: boolean;
+  /** 思考块默认展开（仅用于已展开的「执行过程」折叠体内部） */
+  reasoningDefaultOpen?: boolean;
 }
 
 /**
@@ -75,6 +77,7 @@ export function AssistantBody({
   stopped,
   finishReason,
   awaitingApproval = false,
+  reasoningDefaultOpen = false,
 }: AssistantBodyProps) {
   const hasReasoning = !!reasoning && reasoning.trim().length > 0;
   const toolList = toolCalls ?? [];
@@ -85,7 +88,9 @@ export function AssistantBody({
 
   return (
     <>
-      {hasReasoning && <ReasoningBlock text={reasoning as string} streaming={streaming} />}
+      {hasReasoning && (
+        <ReasoningBlock text={reasoning as string} streaming={streaming} defaultOpen={reasoningDefaultOpen} />
+      )}
       {preamble && <ToolPreamble text={content} />}
       {toolList.length > 0 && (
         <div className="tool-list">

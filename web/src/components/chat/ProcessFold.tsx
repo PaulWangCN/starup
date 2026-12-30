@@ -56,12 +56,13 @@ export const ProcessFold = memo(function ProcessFold({ process, final, stats }: 
                 toolCalls={m.toolCalls}
                 stopped={m.stopped}
                 finishReason={m.finishReason}
+                reasoningDefaultOpen
               />
             </div>
           ))}
           {finalReasoning && (
             <div className="process-step">
-              <ReasoningBlock text={finalReasoning} />
+              <ReasoningBlock text={finalReasoning} defaultOpen />
             </div>
           )}
         </div>
