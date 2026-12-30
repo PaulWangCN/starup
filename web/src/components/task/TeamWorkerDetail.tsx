@@ -1,19 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { AlertTriangle, Check, Clock, FolderOpen, GitBranch, Loader2, RefreshCw, Terminal, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Bot, Check, Clock, FolderOpen, GitBranch, Loader2, RefreshCw, Terminal, X } from 'lucide-react';
 import { api, errMsg } from '../../api';
 import { Drawer } from '../ui';
 import { cx } from '../../lib/cx';
 import { fmtTime } from '../../lib/taskStatusText';
 import type { UiMessage, UiToolCall, WorkflowWorker } from '../../types';
-import { PALETTES, hashString, statusMeta, type Palette } from './teamConstellationModel';
+import { statusMeta } from './teamConstellationModel';
 
 interface TeamWorkerDetailProps {
   worker: WorkflowWorker | null;
   onClose: () => void;
-}
-
-function paletteFor(worker: WorkflowWorker): Palette {
-  return PALETTES[hashString(worker.id) % PALETTES.length];
 }
 
 function toolCallTitle(call: UiToolCall): string {
@@ -108,7 +104,6 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
     };
   }, [workerKey, sessionId]);
 
-  const palette = useMemo(() => (worker ? paletteFor(worker) : PALETTES[0]), [worker]);
   const meta = statusMeta(worker?.status ?? 'queued');
   const visibleMessages = useMemo(() => messages.slice(-60), [messages]);
 
@@ -123,19 +118,8 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
       header={
         worker ? (
           <div className="tc-detail-head">
-            <span
-              className="tc-detail-orb"
-              style={
-                {
-                  '--tc-core': palette.core,
-                  '--tc-hi': palette.hi,
-                  '--tc-glow': palette.glow,
-                  '--tc-ring': palette.ring,
-                } as CSSProperties
-              }
-              aria-hidden="true"
-            >
-              <span />
+            <span className={cx('tc-detail-avatar', `is-${meta.tone}`)} aria-hidden="true">
+              <Bot size={20} />
             </span>
             <div className="tc-detail-title">
               <div className="tc-detail-name-row">

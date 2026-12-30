@@ -8,13 +8,6 @@ interface Point {
   y: number;
 }
 
-export interface Palette {
-  core: string;
-  hi: string;
-  glow: string;
-  ring: string;
-}
-
 export interface InteractionSignal {
   id: string;
   workerId: string;
@@ -32,7 +25,7 @@ interface ConstellationLayout {
   dense: boolean;
   controller: Point;
   controllerSize: number;
-  orbSize: number;
+  nodeSize: number;
   nodes: Record<string, Point>;
   orbit: { cx: number; cy: number; rx: number; ry: number } | null;
 }
@@ -56,15 +49,6 @@ export const STATUS_META: Record<string, StatusMeta> = {
   failed: { label: '失败', tone: 'failed' },
 };
 
-export const PALETTES: Palette[] = [
-  { core: '#5ee7ff', hi: '#dbfcff', glow: 'rgba(56, 189, 248, 0.56)', ring: 'rgba(125, 232, 255, 0.55)' },
-  { core: '#a78bfa', hi: '#efeaff', glow: 'rgba(139, 92, 246, 0.52)', ring: 'rgba(196, 181, 253, 0.52)' },
-  { core: '#fbbf24', hi: '#fff6d8', glow: 'rgba(245, 158, 11, 0.44)', ring: 'rgba(253, 230, 138, 0.48)' },
-  { core: '#5eead4', hi: '#d8fff8', glow: 'rgba(45, 212, 191, 0.48)', ring: 'rgba(153, 246, 228, 0.5)' },
-  { core: '#f9a8d4', hi: '#ffe6f2', glow: 'rgba(236, 72, 153, 0.42)', ring: 'rgba(251, 207, 232, 0.48)' },
-  { core: '#93c5fd', hi: '#e2f3ff', glow: 'rgba(59, 130, 246, 0.48)', ring: 'rgba(191, 219, 254, 0.5)' },
-];
-
 const KIND_LABEL: Record<InteractionKind, string> = {
   dispatch: '派发任务',
   message: '发送消息',
@@ -78,39 +62,8 @@ export function statusMeta(status: string): StatusMeta {
   return STATUS_META[status] ?? { label: status || '未知', tone: 'queued' };
 }
 
-export function hashString(input: string): number {
-  let hash = 0;
-  for (let i = 0; i < input.length; i += 1) hash = (hash * 31 + input.charCodeAt(i)) | 0;
-  return Math.abs(hash);
-}
-
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
-}
-
-interface StarSpec {
-  x: number;
-  y: number;
-  size: number;
-  delay: number;
-  duration: number;
-  opacity: number;
-}
-
-export function buildStars(): StarSpec[] {
-  let seed = 20261230;
-  const random = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-  return Array.from({ length: 58 }, () => ({
-    x: random() * 100,
-    y: random() * 100,
-    size: 1 + random() * 1.9,
-    delay: -random() * 9,
-    duration: 4.5 + random() * 7,
-    opacity: 0.2 + random() * 0.58,
-  }));
 }
 
 export function computeLayout(widthPx: number, workers: WorkflowWorker[]): ConstellationLayout {
@@ -121,13 +74,13 @@ export function computeLayout(widthPx: number, workers: WorkflowWorker[]): Const
 
   if (narrow) {
     const cols = width < 430 ? 1 : 2;
-    const orbSize = 66;
-    const controllerSize = count === 0 ? 106 : 94;
-    const controllerY = count === 0 ? 112 : 66;
-    const firstY = 212;
-    const rowGap = 152;
+    const nodeSize = 48;
+    const controllerSize = count === 0 ? 72 : 64;
+    const controllerY = count === 0 ? 96 : 70;
+    const firstY = 196;
+    const rowGap = 124;
     const rows = Math.max(1, Math.ceil(count / cols));
-    const height = count === 0 ? 344 : firstY + (rows - 1) * rowGap + 102;
+    const height = count === 0 ? 300 : firstY + (rows - 1) * rowGap + 84;
     const colX = cols === 1 ? [width / 2] : [width * 0.27, width * 0.73];
     workers.forEach((worker, index) => {
       const row = Math.floor(index / cols);
@@ -141,21 +94,21 @@ export function computeLayout(widthPx: number, workers: WorkflowWorker[]): Const
       dense: false,
       controller: { x: width / 2, y: controllerY },
       controllerSize,
-      orbSize,
+      nodeSize,
       nodes,
       orbit: null,
     };
   }
 
   const dense = count > 8;
-  const height = count === 0 ? 430 : count > 12 ? 820 : dense ? 700 : 540;
-  const controllerSize = count === 0 ? 150 : 136;
-  const orbSize = dense ? 70 : 86;
+  const height = count === 0 ? 320 : count > 12 ? 760 : dense ? 620 : 470;
+  const controllerSize = count === 0 ? 76 : 68;
+  const nodeSize = dense ? 44 : 48;
   const cx = width / 2;
-  const cy = count === 0 ? height / 2 - 40 : height / 2 - 16;
+  const cy = count === 0 ? height / 2 - 40 : height / 2 - 12;
   const rx = Math.max(150, Math.min(width * 0.37, width / 2 - 96));
   const denseRy = count > 12 ? 305 : 250;
-  const ry = Math.max(116, Math.min(dense ? denseRy : 168, height / 2 - 108));
+  const ry = Math.max(100, Math.min(dense ? denseRy : 150, height / 2 - 100));
 
   workers.forEach((worker, index) => {
     let angle: number;
@@ -164,7 +117,7 @@ export function computeLayout(widthPx: number, workers: WorkflowWorker[]): Const
     else angle = -Math.PI / 2 + (index * Math.PI * 2) / count;
     nodes[worker.id] = {
       x: clamp(cx + rx * Math.cos(angle), 88, width - 88),
-      y: clamp(cy + ry * Math.sin(angle), 84, height - 108),
+      y: clamp(cy + ry * Math.sin(angle), 76, height - 96),
     };
   });
 
@@ -175,7 +128,7 @@ export function computeLayout(widthPx: number, workers: WorkflowWorker[]): Const
     dense,
     controller: { x: cx, y: cy },
     controllerSize,
-    orbSize,
+    nodeSize,
     nodes,
     orbit: count > 0 ? { cx, cy, rx, ry } : null,
   };
