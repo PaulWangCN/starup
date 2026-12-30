@@ -254,6 +254,7 @@ export class WorkflowOrchestrator {
       onChange: (taskId) => {
         this.notify(taskId);
       },
+      onMergeConflict: (info) => this.handleMergeConflict(info.taskId, info),
     });
     runner.workflowHooks = {
       saveArtifact: (ctx, args) => this.saveArtifact(ctx, args),
@@ -510,9 +511,9 @@ export class WorkflowOrchestrator {
   }
 
   /**
-   * 交付物验收：只改状态（写 acceptedAt、标记汇报已读、记录 accepted 事件并通知）。
-   * 不执行任何 git 写入、不写入 task_deliveries、不清理 worktree / 任务分支；
-   * 后续 git 交付由用户或总控按需触发 commit / merge / push 动作。
+   * 交付物验收：写 acceptedAt、标记汇报已读、记录 accepted 事件并通知；
+   * 随后异步触发自动交付流水线（不阻塞返回、不抛错）：commit → 工作区 git 习惯 allowsMerge 时自动 merge
+   * （confirmed:false，不绕过授权），不自动 push；不清理 worktree / 任务分支。
    */
   accept(taskId: string): WorkflowView {
     const row = this.requireTask(taskId);
@@ -539,11 +540,86 @@ export class WorkflowOrchestrator {
       actorKind: 'user',
       actorName: '你',
       title: '已验收交付物',
-      detail: [summary, '验收只标记状态，不执行 git 操作；代码保留在任务分支/工作树'].filter(Boolean).join('\n'),
+      detail: [summary, '验收通过，已开始自动交付：提交任务改动；工作区 git 习惯允许时自动合并到基线（不自动推送）']
+        .filter(Boolean)
+        .join('\n'),
       status: 'done',
     });
     this.notify(taskId);
+    // 异步自动交付：不阻塞验收返回、不抛错；commit 成功且习惯授权时自动 merge。
+    try {
+      this.delivery.autoDeliverAfterAccept(taskId);
+    } catch {
+      /* 自动交付启动异常不影响验收 */
+    }
     return this.getWorkflow(taskId);
+  }
+
+  /**
+   * 交付合并冲突自动处理：调用 runner.runConflictResolveTurn 投递冲突通知并等待该回合结束。
+   * 用 mergeAssisting 单飞保护（期间 isTaskBusy=true，拒绝并发运行/重复触发）。
+   */
+  private async handleMergeConflict(
+    taskId: string,
+    info: MergeConflictInfo
+  ): Promise<{ resolved: boolean; error?: string }> {
+    const files = (info.conflictFiles ?? []).join('、') || '（未提供）';
+    if (this.mergeAssisting.has(taskId) || this.busy.has(taskId) || this.verifying.has(taskId)) {
+      return { resolved: false, error: '任务正在执行其他运行，无法自动处理合并冲突' };
+    }
+    if (typeof this.runner.runConflictResolveTurn !== 'function') {
+      return { resolved: false, error: '当前运行器不支持自动处理合并冲突' };
+    }
+    this.mergeAssisting.add(taskId);
+    this.recordEvent(taskId, {
+      type: 'info',
+      phase: 'accept',
+      actorKind: 'system',
+      actorName: '合并冲突处理',
+      title: '开始自动解决合并冲突',
+      detail: `合并到 ${info.baseBranch} 发生冲突：${files}。已通知总控在任务对话中解决，本轮结束后自动重试合并。`,
+      status: 'running',
+      payload: {
+        kind: 'merge_conflict_resolve',
+        conflictFiles: info.conflictFiles ?? [],
+        baseBranch: info.baseBranch,
+        baseTip: info.baseTip,
+      },
+    });
+    this.notify(taskId);
+    let result: { resolved: boolean; error?: string };
+    try {
+      const turn = await this.runner.runConflictResolveTurn(taskId, info);
+      const settled = await turn.result;
+      if (settled && settled.status === 'completed') {
+        result = { resolved: true };
+      } else {
+        const status = settled?.status ?? 'unknown';
+        result = {
+          resolved: false,
+          error: `自动解决冲突回合未完成（${status}${settled?.error ? `：${settled.error}` : ''}）`,
+        };
+      }
+    } catch (e) {
+      result = { resolved: false, error: errText(e) };
+    }
+    this.mergeAssisting.delete(taskId);
+    this.recordEvent(taskId, {
+      type: 'info',
+      phase: 'accept',
+      actorKind: 'system',
+      actorName: '合并冲突处理',
+      title: result.resolved ? '自动解决冲突回合完成，重试交付合并' : '自动解决冲突失败',
+      detail: result.resolved ? `冲突文件：${files}；将自动重试合并。` : result.error || '未知错误',
+      status: result.resolved ? 'info' : 'failed',
+      payload: {
+        kind: 'merge_conflict_resolved',
+        resolved: result.resolved,
+        conflictFiles: info.conflictFiles ?? [],
+      },
+    });
+    this.notify(taskId);
+    return result;
   }
 
   /** 成果事实包：代码当前位置、改动概况、最近验证结论、git 习惯与交付状态（只读）。 */
@@ -657,7 +733,7 @@ export class WorkflowOrchestrator {
           '【验收后反馈】用户此前已经验收当前交付，但实际查看效果后提出了以下反馈。请在保留已交付成果的基础上，在本任务中继续修改：',
           note,
           '',
-          '处理要求：先确认当前工作区与基线（验收不会自动提交或合并：用户可能已自行提交/合并，也可能改动仍留在任务分支，请先用 git 状态核对）；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
+          '处理要求：先确认当前工作区与基线（验收会按工作区 git 习惯自动提交，并在授权时合并到基线；用户也可能已自行提交/合并，改动可能仍在任务分支，请先用 git 状态核对）；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
         ].join('\n')
       : [
           '【打回重做】用户没有通过当前交付，提出了以下修改要求，请据此调整并重新完成验证：',

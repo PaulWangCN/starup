@@ -81,7 +81,20 @@ export function computeTaskProgress(input: TaskProgressInput): TaskProgress {
   const workerTotal = workers.length;
   const workerDone = workers.filter(isDoneWorker).length;
 
-  if (phase === 'awaiting_acceptance' || phase === 'delivered') {
+  // 交付中：进行中显示不确定动画条；交付失败等待用户处理时按「已完成待处理」的等待态呈现（100%）。
+  if (phase === 'delivering' && !waitingOnYou) {
+    return {
+      percent: null,
+      visible: true,
+      indeterminate: true,
+      completed: 0,
+      total: 0,
+      source: 'none',
+      label: null,
+    };
+  }
+
+  if (phase === 'awaiting_acceptance' || phase === 'delivered' || phase === 'delivering') {
     if (hasSteps) {
       return {
         percent: 100,

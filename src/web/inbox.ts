@@ -24,11 +24,14 @@ export function buildInbox(store: Store): InboxView {
   const batch = loadTaskBatchContext(store);
   const titleOf = new Map<string, string>();
   // 已交付 / 已取消的任务不需要再在收件箱里提醒：其遗留汇报一并视为已处理。
+  // 交付中（delivering）不算已关闭：其遗留汇报/提问仍应正常展示。
   const closedTaskIds = new Set<string>();
+  const phaseByTask = new Map<string, ReturnType<typeof buildPhaseInfoFromBatch>>();
   for (const t of tasks) {
     titleOf.set(t.id, t.title);
-    const phase = buildPhaseInfoFromBatch(batch, t).phase;
-    if (phase === 'delivered' || phase === 'cancelled') closedTaskIds.add(t.id);
+    const info = buildPhaseInfoFromBatch(batch, t);
+    phaseByTask.set(t.id, info);
+    if (info.phase === 'delivered' || info.phase === 'cancelled') closedTaskIds.add(t.id);
   }
 
   // 「等你回复」：总控结束本轮后等你回复（awaiting_user），以及尚未回答的 ask_user 提问。
@@ -82,6 +85,27 @@ export function buildInbox(store: Store): InboxView {
       summary: '总控在等你回复',
       detail: plan.pauseReason || '总控已结束本轮输出，正在等你回复；在任务对话中回复后会继续推进。',
       createdAt: plan.updatedAt,
+    });
+  }
+  // 交付失败（phase=delivering 且 attention kind=delivery、waitingOnYou）进入「等你回复」派生待办；
+  // 冲突自动处理中/交付进行中不进入；交付成功后 phase 变 delivered，该派生条目自动消失。
+  for (const t of tasks) {
+    if (closedTaskIds.has(t.id)) continue;
+    const info = phaseByTask.get(t.id);
+    if (!info || info.phase !== 'delivering' || !info.waitingOnYou || info.attention?.kind !== 'delivery') continue;
+    const delivery = batch.deliveries.get(t.id) ?? null;
+    const files = delivery?.conflictFiles ?? [];
+    const detailParts = [delivery?.error || '', info.attention.detail || ''];
+    if (files.length) detailParts.push(`冲突文件：${files.join('、')}`);
+    const detail = detailParts.filter(Boolean).join('\n');
+    items.push({
+      id: `delivery:${t.id}`,
+      group: 'waiting',
+      taskId: t.id,
+      taskTitle: t.title || '任务',
+      summary: `交付失败，需要你处理：${info.attention.title}`,
+      detail: detail || '交付动作失败，请查看任务交付记录并重试。',
+      createdAt: delivery?.updatedAt ?? t.updatedAt,
     });
   }
 

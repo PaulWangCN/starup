@@ -122,6 +122,20 @@ test('已读汇报与已交付/已取消任务的遗留汇报不进入收件箱�
 
   createTask('task-delivered', '已交付任务', 'done');
   setPlan('task-delivered', { status: 'completed', acceptedAt: base + 100 });
+  store.upsertTaskDelivery({
+    taskId: 'task-delivered',
+    status: 'done',
+    lastAction: 'commit',
+    commit: 'abc123',
+    mergeCommit: null,
+    mergedAt: null,
+    branch: null,
+    baseBranch: null,
+    error: null,
+    attempts: 1,
+    pushedAt: null,
+    updatedAt: base + 100,
+  });
   addReport('rep-delivered-legacy', 'task-delivered', base + 4);
 
   createTask('task-cancelled', '已取消任务', 'cancelled');
@@ -162,6 +176,20 @@ test('收件箱汇报最多 100 条的截断在过滤之后生效', () => {
   setPlan('task-active', { status: 'executing' });
   createTask('task-closed', '已交付任务', 'done');
   setPlan('task-closed', { status: 'completed', acceptedAt: 999_999 });
+  store.upsertTaskDelivery({
+    taskId: 'task-closed',
+    status: 'done',
+    lastAction: 'commit',
+    commit: 'abc123',
+    mergeCommit: null,
+    mergedAt: null,
+    branch: null,
+    baseBranch: null,
+    error: null,
+    attempts: 1,
+    pushedAt: null,
+    updatedAt: 999_999,
+  });
 
   // 120 条已交付任务的新汇报不应挤掉进行中任务的未读汇报
   for (let i = 0; i < 120; i += 1) addReport(`closed-${i}`, 'task-closed', 50_000 + i);

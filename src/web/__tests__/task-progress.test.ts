@@ -321,6 +321,20 @@ describe('listTaskSummaries：批量推导顶层 progress', () => {
 
     createTask('t-delivered');
     setPlan('t-delivered', { status: 'completed', acceptedAt: Date.now() });
+    store.upsertTaskDelivery({
+      taskId: 't-delivered',
+      status: 'done',
+      lastAction: 'commit',
+      commit: 'abc123',
+      mergeCommit: null,
+      mergedAt: null,
+      branch: null,
+      baseBranch: null,
+      error: null,
+      attempts: 1,
+      pushedAt: null,
+      updatedAt: Date.now(),
+    });
 
     createTask('t-cancelled');
     setPlan('t-cancelled', { status: 'cancelled' });

@@ -108,6 +108,10 @@ export interface TaskDeliveryRow {
   baseBranch: string | null;
   error: string | null;
   attempts: number;
+  /** 合并冲突自动处理已尝试的次数（兼容旧行/旧写入方可省略，读取时归一为 0）。 */
+  conflictAttempts?: number;
+  /** 合并冲突涉及的文件（兼容旧行/旧写入方可省略，读取时归一为 []）。 */
+  conflictFiles?: string[];
   pushedAt: number | null;
   updatedAt: number;
 }
@@ -1049,6 +1053,8 @@ export class WebStore {
         base_branch TEXT,
         error TEXT,
         attempts INTEGER NOT NULL DEFAULT 0,
+        conflict_attempts INTEGER NOT NULL DEFAULT 0,
+        conflict_files_json TEXT NOT NULL DEFAULT '[]',
         pushed_at INTEGER,
         updated_at INTEGER NOT NULL DEFAULT 0
       );
@@ -1329,6 +1335,8 @@ export class WebStore {
     this.ensureColumn('task_deliveries', 'merge_sha', 'TEXT');
     this.ensureColumn('task_deliveries', 'merged_at', 'INTEGER');
     this.ensureColumn('task_deliveries', 'last_action', 'TEXT');
+    this.ensureColumn('task_deliveries', 'conflict_attempts', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('task_deliveries', 'conflict_files_json', "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn('memories', 'source_ref', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('agents', 'builtin', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('agents', 'role_key', 'TEXT');
@@ -2215,6 +2223,8 @@ export class WebStore {
       baseBranch: row.base_branch ?? null,
       error: row.error ?? null,
       attempts: Number(row.attempts) || 0,
+      conflictAttempts: Number(row.conflict_attempts) || 0,
+      conflictFiles: parseJson<string[]>(row.conflict_files_json, []).filter((f) => typeof f === 'string'),
       pushedAt: row.pushed_at == null ? null : Number(row.pushed_at),
       updatedAt: Number(row.updated_at) || 0,
     };
@@ -2231,8 +2241,8 @@ export class WebStore {
 
   upsertTaskDelivery(d: TaskDeliveryRow): void {
     this.stmt(
-      `INSERT INTO task_deliveries (task_id, status, last_action, commit_sha, merge_sha, merged_at, branch, base_branch, error, attempts, pushed_at, updated_at)
-       VALUES (@taskId, @status, @lastAction, @commit, @mergeCommit, @mergedAt, @branch, @baseBranch, @error, @attempts, @pushedAt, @updatedAt)
+      `INSERT INTO task_deliveries (task_id, status, last_action, commit_sha, merge_sha, merged_at, branch, base_branch, error, attempts, conflict_attempts, conflict_files_json, pushed_at, updated_at)
+       VALUES (@taskId, @status, @lastAction, @commit, @mergeCommit, @mergedAt, @branch, @baseBranch, @error, @attempts, @conflictAttempts, @conflictFilesJson, @pushedAt, @updatedAt)
        ON CONFLICT(task_id) DO UPDATE SET
          status = excluded.status,
          last_action = excluded.last_action,
@@ -2243,9 +2253,16 @@ export class WebStore {
          base_branch = excluded.base_branch,
          error = excluded.error,
          attempts = excluded.attempts,
+         conflict_attempts = excluded.conflict_attempts,
+         conflict_files_json = excluded.conflict_files_json,
          pushed_at = excluded.pushed_at,
          updated_at = excluded.updated_at`
-    ).run(d);
+    ).run({
+      ...d,
+      conflictAttempts: Number(d.conflictAttempts) || 0,
+      conflictFilesJson: JSON.stringify(Array.isArray(d.conflictFiles) ? d.conflictFiles : []),
+      updatedAt: d.updatedAt,
+    });
   }
 
   deleteTaskDelivery(taskId: string): void {

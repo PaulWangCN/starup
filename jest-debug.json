@@ -1,0 +1,168 @@
+{
+  "configs": [
+    {
+      "automock": false,
+      "cache": true,
+      "cacheDirectory": "D:\\cache\\temp\\jest",
+      "clearMocks": false,
+      "collectCoverageFrom": [
+        "src/**/*.ts",
+        "!src/**/*.d.ts"
+      ],
+      "coverageDirectory": "D:\\workspace\\starup\\.git\\starup-worker-worktrees\\aaa17a35\\wrk-706a52c7\\coverage",
+      "coveragePathIgnorePatterns": [
+        "\\\\node_modules\\\\"
+      ],
+      "coverageReporters": [
+        "json",
+        "text",
+        "lcov",
+        "clover"
+      ],
+      "cwd": "D:\\workspace\\starup\\.git\\starup-worker-worktrees\\aaa17a35\\wrk-706a52c7",
+      "detectLeaks": false,
+      "detectOpenHandles": false,
+      "errorOnDeprecated": false,
+      "extensionsToTreatAsEsm": [],
+      "fakeTimers": {
+        "enableGlobally": false
+      },
+      "forceCoverageMatch": [],
+      "globals": {},
+      "haste": {
+        "computeSha1": false,
+        "enableSymlinks": false,
+        "forceNodeFilesystemAPI": true,
+        "throwOnModuleCollision": false
+      },
+      "id": "9c3080372026634ee8a4a541b97bfe49",
+      "injectGlobals": true,
+      "moduleDirectories": [
+        "node_modules"
+      ],
+      "moduleFileExtensions": [
+        "ts",
+        "tsx",
+        "js",
+        "jsx",
+        "json",
+        "node"
+      ],
+      "moduleNameMapper": [
+        [
+          "^uuid$",
+          "D:\\workspace\\starup\\.git\\starup-worker-worktrees\\aaa17a35\\wrk-706a52c7\\src\\web\\__tests__\\uuidShim.ts"
+        ]
+      ],
+      "modulePathIgnorePatterns": [],
+      "openHandlesTimeout": 1000,
+      "prettierPath": "prettier",
+      "resetMocks": false,
+      "resetModules": false,
+      "restoreMocks": false,
+      "rootDir": "D:\\workspace\\starup\\.git\\starup-worker-worktrees\\aaa17a35\\wrk-706a52c7",
+      "roots": [
+        "D:\\workspace\\starup\\.git\\starup-worker-worktrees\\aaa17a35\\wrk-706a52c7\\src",
+        "D:\\workspace\\starup\\.git\\starup-worker-worktrees\\aaa17a35\\wrk-706a52c7\\desktop"
+      ],
+      "runner": "D:\\workspace\\starup\\node_modules\\jest-runner\\build\\index.js",
+      "sandboxInjectedGlobals": [],
+      "setupFiles": [],
+      "setupFilesAfterEnv": [],
+      "skipFilter": false,
+      "slowTestThreshold": 5,
+      "snapshotFormat": {
+        "escapeString": false,
+        "printBasicPrototype": false
+      },
+      "snapshotSerializers": [],
+      "testEnvironment": "D:\\workspace\\starup\\node_modules\\jest-environment-node\\build\\index.js",
+      "testEnvironmentOptions": {},
+      "testLocationInResults": false,
+      "testMatch": [
+        "**/__tests__/**/*.test.ts"
+      ],
+      "testPathIgnorePatterns": [
+        "\\\\node_modules\\\\"
+      ],
+      "testRegex": [],
+      "testRunner": "D:\\workspace\\starup\\node_modules\\jest-circus\\build\\runner.js",
+      "testTimeout": 30000,
+      "transform": [
+        [
+          "^.+\\.tsx?$",
+          "D:\\workspace\\starup\\node_modules\\ts-jest\\dist\\index.js",
+          {
+            "tsconfig": "<rootDir>/tsconfig.test.json"
+          }
+        ]
+      ],
+      "transformIgnorePatterns": [
+        "\\\\node_modules\\\\",
+        "\\.pnp\\.[^\\\\]+$"
+      ],
+      "waitForUnhandledRejections": false,
+      "watchPathIgnorePatterns": []
+    }
+  ],
+  "globalConfig": {
+    "bail": 0,
+    "changedFilesWithAncestor": false,
+    "ci": false,
+    "collectCoverage": false,
+    "collectCoverageFrom": [
+      "src/**/*.ts",
+      "!src/**/*.d.ts"
+    ],
+    "coverageDirectory": "D:\\workspace\\starup\\.git\\starup-worker-worktrees\\aaa17a35\\wrk-706a52c7\\coverage",
+    "coverageProvider": "babel",
+    "coverageReporters": [
+      "json",
+      "text",
+      "lcov",
+      "clover"
+    ],
+    "detectLeaks": false,
+    "detectOpenHandles": false,
+    "errorOnDeprecated": false,
+    "expand": false,
+    "findRelatedTests": false,
+    "forceExit": false,
+    "json": false,
+    "lastCommit": false,
+    "listTests": false,
+    "logHeapUsage": false,
+    "maxConcurrency": 5,
+    "maxWorkers": 7,
+    "noStackTrace": false,
+    "nonFlagArgs": [],
+    "notify": false,
+    "notifyMode": "failure-change",
+    "onlyChanged": false,
+    "onlyFailures": false,
+    "openHandlesTimeout": 1000,
+    "passWithNoTests": false,
+    "projects": [],
+    "rootDir": "D:\\workspace\\starup\\.git\\starup-worker-worktrees\\aaa17a35\\wrk-706a52c7",
+    "runInBand": false,
+    "runTestsByPath": false,
+    "seed": 1306688534,
+    "skipFilter": false,
+    "snapshotFormat": {
+      "escapeString": false,
+      "printBasicPrototype": false
+    },
+    "testFailureExitCode": 1,
+    "testPathPatterns": [],
+    "testSequencer": "D:\\workspace\\starup\\node_modules\\@jest\\test-sequencer\\build\\index.js",
+    "testTimeout": 30000,
+    "updateSnapshot": "new",
+    "useStderr": false,
+    "waitForUnhandledRejections": false,
+    "watch": false,
+    "watchAll": false,
+    "watchman": true,
+    "workerThreads": false
+  },
+  "version": "30.2.0"
+}
