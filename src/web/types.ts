@@ -47,6 +47,11 @@ import type {
   ThinkingEffort,
   UiAttachment,
   UiMessage,
+  VerificationCommand,
+  VerificationDisposition,
+  VerificationFinding,
+  VerificationRecord,
+  VerificationSeverity,
 } from '../shared/apiTypes';
 export type {
   AcceptanceBrowserEvidence,
@@ -209,6 +214,11 @@ export type {
   TaskReviewComment,
   TaskRun,
   TaskStatus,
+  VerificationCommand,
+  VerificationDisposition,
+  VerificationFinding,
+  VerificationRecord,
+  VerificationSeverity,
   TaskTrace,
   ThinkingEffort,
   TraceFailure,

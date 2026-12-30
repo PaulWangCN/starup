@@ -554,6 +554,38 @@ export interface TaskArtifact {
   createdAt: number;
 }
 
+/** 结构化验证记录：只读验证子代理每轮产出的 review 产物里的结构化结论。 */
+export type VerificationSeverity = 'important' | 'nit' | 'pre-existing';
+export type VerificationDisposition = 'open' | 'fixed' | 'disputed';
+
+export interface VerificationFinding {
+  id: string;
+  severity: VerificationSeverity;
+  file: string;
+  line: number;
+  title: string;
+  evidence: string;
+  suggestion: string;
+  disposition: VerificationDisposition;
+  dispositionNote?: string;
+}
+
+export interface VerificationCommand {
+  command: string;
+  exitCode: number | null;
+  evidence: string;
+}
+
+export interface VerificationRecord {
+  round: number;
+  passed: boolean;
+  summary: string;
+  findings: VerificationFinding[];
+  commands: VerificationCommand[];
+  reviewedAt?: number;
+  previousRound?: number | null;
+}
+
 /** 用户可见阶段：执行中 → 待你验收 → 已交付；已取消单独一支。clarifying 仅用于非任务会话的对话展示。 */
 export type TaskPhase = 'clarifying' | 'developing' | 'awaiting_acceptance' | 'delivered' | 'cancelled';
 
