@@ -3,7 +3,7 @@
  *
  * 职责：
  * - 看板任务由总控在「任务对话」中自主推进：理解需求、按需派生 worker（子代理）并行工作、
- *   合并 worker 的分支、向用户汇报并确认完成；
+ *   合并 worker 的分支并确认完成（完成通知由系统在只读验证通过、进入待验收时自动写入收件箱）；
  * - 本模块只提供确定性的协作基础设施：worker 生命周期、隔离工作树与合并、检查点、交付与
  *   合并冲突的自动通知，以及旧计划状态字段的兼容读取；
  * - 不再有固定的规划/步骤/评审状态机：旧的 submit_plan / report_review / 自动返工 / 降级门禁均已移除。
@@ -127,6 +127,9 @@ export interface RecoverInterruptedOptions {
 const WORKER_MAX_ACTIVE = 8;
 const WAIT_WORKERS_DEFAULT_SECONDS = 60;
 const WORKER_REPORT_MAX_RETURN = 2500;
+
+/** 系统在任务完成（只读验证通过、进入待验收）时自动插入收件箱的汇报标题（固定，便于测试与桌面通知识别）。 */
+export const COMPLETION_REPORT_TITLE = '任务完成，等你验收';
 
 /** 总控仅输出未完成信号文本（未调用 complete_task / ask_user）时，编排器自动续推的次数上限。 */
 export const MAX_YIELD_AUTO_CONTINUES = 2;
@@ -462,7 +465,7 @@ export class WorkflowOrchestrator {
   start(taskId: string): WorkflowView {
     return this.beginCoordinatorFlow(
       taskId,
-      '【开始任务】请现在开始推进这个任务：先阅读任务信息与已有改动；按派发硬门槛判断——满足以下任一条件就必须先用 dispatch_worker 派发子代理（可并行多个）完成，不要自己串行包办：a) 任务可拆成 2 个及以上可独立完成/交付/验证的工作块；b) 需要改动 2 个及以上文件，或跨模块/跨层改动；c) 需要跨文件调研、资料核对，或需要独立测试/验证视角。只有「单点小改」（单个文件一两处编辑、无需调研与独立验证）才可自己做。之后 wait_worker → 阅读报告并核实 → merge_worker → 运行验证 → submit_report → complete_task；若全程未派发子代理，必须在 complete_task 的 summary 中说明原因。'
+      '【开始任务】请现在开始推进这个任务：先阅读任务信息与已有改动；按派发硬门槛判断——满足以下任一条件就必须先用 dispatch_worker 派发子代理（可并行多个）完成，不要自己串行包办：a) 任务可拆成 2 个及以上可独立完成/交付/验证的工作块；b) 需要改动 2 个及以上文件，或跨模块/跨层改动；c) 需要跨文件调研、资料核对，或需要独立测试/验证视角。只有「单点小改」（单个文件一两处编辑、无需调研与独立验证）才可自己做。之后 wait_worker → 阅读报告并核实 → merge_worker → 运行验证 → complete_task；任务完成通知由系统在只读验证通过、进入待你验收后自动发到用户收件箱，不要用 submit_report 提前宣布任务完成；若全程未派发子代理，必须在 complete_task 的 summary 中说明原因。'
     );
   }
 
@@ -655,13 +658,13 @@ export class WorkflowOrchestrator {
           '【验收后反馈】用户此前已经验收当前交付，但实际查看效果后提出了以下反馈。请在保留已交付成果的基础上，在本任务中继续修改：',
           note,
           '',
-          '处理要求：先确认当前工作区与基线（上次交付的改动已合并）；按需派发子代理并行修改、合并并运行验证；完成后向用户汇报并调用 complete_task 重新提交验收。',
+          '处理要求：先确认当前工作区与基线（上次交付的改动已合并）；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
         ].join('\n')
       : [
           '【打回重做】用户没有通过当前交付，提出了以下修改要求，请据此调整并重新完成验证：',
           note,
           '',
-          '处理要求：保留已经正确的部分；按需派发子代理并行修改、合并并运行验证；完成后向用户汇报并调用 complete_task。',
+          '处理要求：保留已经正确的部分；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
         ].join('\n');
     this.launchCoordinator(taskId, content);
     return this.getWorkflow(taskId);
@@ -732,7 +735,7 @@ export class WorkflowOrchestrator {
       '【验收后反馈】用户此前已经验收当前交付，但实际查看效果后提出了以下反馈。请在保留已交付成果的基础上，在本任务中继续修改：',
       note,
       '',
-      '处理要求：先确认当前工作区与基线（上次交付的改动已合并）；按需派发子代理并行修改、合并并运行验证；完成后向用户汇报并调用 complete_task 重新提交验收。',
+      '处理要求：先确认当前工作区与基线（上次交付的改动已合并）；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
     ].join('\n');
     return this.beginCoordinatorRun(taskId, prompt, opts);
   }
@@ -800,7 +803,7 @@ export class WorkflowOrchestrator {
       '【验收阶段反馈】用户在验收前查看了当前交付，并提出了以下反馈或修改要求。请据此继续调整，完成后重新提交验收：',
       note,
       '',
-      '处理要求：保留已经正确的部分；先确认当前工作区与已有改动；按需派发子代理并行修改、合并并运行验证；完成后向用户汇报并调用 complete_task 重新提交验收。',
+      '处理要求：保留已经正确的部分；先确认当前工作区与已有改动；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
     ].join('\n');
     return this.beginCoordinatorRun(taskId, prompt, opts);
   }
@@ -1864,7 +1867,10 @@ export class WorkflowOrchestrator {
         payload: { kind: 'report', reportId: id },
       });
       this.notify(ctx.taskId);
-      return { success: true, result: `已向用户收件箱提交汇报「${title}」。除非确有需要用户知晓或决策的事项，否则不要频繁汇报；继续推进任务即可。` };
+      return {
+        success: true,
+        result: `已向用户收件箱提交汇报「${title}」。注意：这条汇报会立即进入用户收件箱并触发桌面通知；若任务尚未通过只读验证进入待验收，不要用 submit_report 宣布任务完成或等待验收——任务完成通知由系统在 complete_task 只读验证通过、进入待验收后自动发送。除非确有需要用户知晓或决策的事项，否则不要频繁汇报；继续推进任务即可。`,
+      };
     } catch (e) {
       return { success: false, error: `提交汇报失败：${snippet(errText(e), 300)}` };
     }
@@ -1902,6 +1908,8 @@ export class WorkflowOrchestrator {
           error: `验证已连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，任务已暂停等待用户决策。请调用 ask_user 询问用户：继续让总控修复（用户回复后重新推进）、打回重做，还是接受当前交付；不要自行跳过验证。`,
         };
       }
+      // 重复调用 complete_task 时（计划已是 completed 且未被验收）不重复发送完成通知。
+      const alreadyCompleted = plan.status === 'completed';
       // 验证门禁：当前改动必须有对应的结构化验证记录；没有 / 改动已变化 → 自动拉起一轮只读验证。
       const fingerprint = await this.computeWorkspaceFingerprint(row.cwd);
       const latest = this.latestVerification(ctx.taskId);
@@ -1937,6 +1945,33 @@ export class WorkflowOrchestrator {
       if (doneStage && row.taskStatus !== doneStage.id) {
         this.store.updateTask(ctx.taskId, { status: doneStage.id });
       }
+      // 完成通知只在「本次调用把任务从非 completed 变为 completed」时由系统发出：
+      // 只读验证可能耗时数分钟甚至返工，完成汇报必须与真正的「待验收」状态一致；
+      // 验证失败 / 暂停 / 提前返回的路径都不会走到这里，不会提前发通知。
+      let completionReportId: string | null = null;
+      if (!alreadyCompleted) {
+        completionReportId = `rep-${randomUUID().slice(0, 8)}`;
+        const round = latestRecord.round;
+        this.store.insertReport({
+          id: completionReportId,
+          taskId: ctx.taskId,
+          title: COMPLETION_REPORT_TITLE,
+          summary: `已通过只读验证（第 ${round} 轮），等待你验收：${snippet(summary, 600)}`,
+          body: `${summary}\n\n${verificationNote}`,
+          createdAt: now(),
+          readAt: null,
+        });
+        this.recordEvent(ctx.taskId, {
+          type: 'info',
+          phase: 'accept',
+          actorKind: 'agent',
+          actorName: '系统',
+          title: `任务完成通知：${COMPLETION_REPORT_TITLE}`,
+          detail: snippet(summary, 600),
+          status: 'info',
+          payload: { kind: 'report', reportId: completionReportId },
+        });
+      }
       this.recordEvent(ctx.taskId, {
         type: 'info',
         phase: 'accept',
@@ -1945,10 +1980,17 @@ export class WorkflowOrchestrator {
         title: '总控确认任务完成，等待用户验收',
         detail: `${summary}\n\n${verificationNote}`,
         status: 'done',
-        payload: { kind: 'task_completed', workerCount: workers.length, workerless: workers.length === 0 },
+        payload: {
+          kind: 'task_completed',
+          workerCount: workers.length,
+          workerless: workers.length === 0,
+          reportId: completionReportId,
+        },
       });
       this.notify(ctx.taskId);
-      const verifiedResult = `任务已标记为完成并进入待用户验收（${verificationNote}）。请用简洁的最终回复向用户总结成果、验证结果与任何遗留风险；本轮结束后会立即结束。`;
+      const verifiedResult = `任务已标记为完成并进入待用户验收（${verificationNote}）。${
+        completionReportId ? `系统已向用户收件箱发送「${COMPLETION_REPORT_TITLE}」汇报。` : ''
+      }不要再用 submit_report 重复宣布任务完成。请用简洁的最终回复向用户总结成果、验证结果与任何遗留风险；本轮结束后会立即结束。`;
       return {
         success: true,
         // 可观测但不改变成功语义：全程未派发 worker 时在返回文案末尾追加提醒，绝不因此拒绝完成。

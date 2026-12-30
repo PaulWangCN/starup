@@ -7,7 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { WebStore } from '../store';
-import { WorkflowOrchestrator, type WorkflowRunnerLike } from '../orchestrator';
+import { COMPLETION_REPORT_TITLE, WorkflowOrchestrator, type WorkflowRunnerLike } from '../orchestrator';
 import type { WorkflowHookContext, WorkflowHooks, WorkflowRunInfo, WorkflowTurnResult } from '../runner';
 import type { SessionRow, TaskArtifact, VerificationRecord } from '../types';
 import { COORDINATOR_AGENT_ID } from '../roles';
@@ -488,5 +488,140 @@ describe('complete_task 验证门禁与自动返工', () => {
     expect(report.contentMarkdown).toContain('缺少边界检查');
     expect(report.contentMarkdown).toContain('npm test');
     expect(report.contentHtml).toContain('缺少边界检查');
+  });
+
+  test('完成通知只在验证通过并进入待验收时由系统自动插入收件箱；未通过/暂停/重复调用不产生重复汇报', async () => {
+    const { store, cwd } = setup('completion-report-timing');
+    const taskId = 'task-completion-report';
+    createTask(store, taskId, cwd);
+    let round = 0;
+    const runner = new FakeRunner(store, () => {
+      round += 1;
+      if (round === 1) return failArgs();
+      return {
+        ...PASS_ARGS,
+        summary: '第 2 轮复验通过。',
+        findings: [
+          { id: 'F1', severity: 'important', file: 'src/a.ts', line: 12, title: '缺少边界检查', evidence: '已补齐 x===0 分支', disposition: 'fixed' },
+        ],
+      };
+    });
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+
+    // 第 1 轮验证未通过：返回 findings、任务仍在执行中，绝不能提前发完成通知
+    const r1 = await h.completeTask!(hookCtx(taskId), { summary: '第一版' });
+    expect(r1.success).toBe(false);
+    expect(store.listReports(taskId)).toHaveLength(0);
+    expect(orch.getWorkflow(taskId).phase).not.toBe('awaiting_acceptance');
+
+    // 同一改动再次提交（未修改）：直接回传同一轮 findings，仍不产生完成通知
+    const rAgain = await h.completeTask!(hookCtx(taskId), { summary: '再次提交' });
+    expect(rAgain.success).toBe(false);
+    expect(store.listReports(taskId)).toHaveLength(0);
+
+    // 修复改动后第 2 轮验证通过：完成任务的同时由系统插入一条未读完成通知
+    writeFile(cwd, 'src/a.ts', 'export function check(x: number) {\n  return x >= 0;\n}\n');
+    const r2 = await h.completeTask!(hookCtx(taskId), { summary: '已完成功能并修复上轮问题' });
+    expect(r2.success).toBe(true);
+    expect(r2.result).toContain('已标记为完成并进入待用户验收');
+    expect(r2.result).toContain('系统已向用户收件箱发送「任务完成，等你验收」汇报');
+    const reports = store.listReports(taskId);
+    expect(reports).toHaveLength(1);
+    const report = reports[0];
+    expect(report.id).toMatch(/^rep-[0-9a-f]{8}$/);
+    expect(report.title).toBe('任务完成，等你验收');
+    expect(report.summary).toContain('已通过只读验证（第 2 轮）');
+    expect(report.summary).toContain('已完成功能并修复上轮问题');
+    expect(report.body).toContain('已完成功能并修复上轮问题');
+    expect(report.body).toContain('只读验证子代理第 2 轮验证通过');
+    expect(report.readAt).toBeNull();
+    const completedEvent = store.listTaskEvents(taskId).find((e) => e.payload?.kind === 'task_completed');
+    expect(completedEvent?.payload?.reportId).toBe(report.id);
+    expect(store.listTaskEvents(taskId).some((e) => e.payload?.kind === 'report' && e.payload?.reportId === report.id)).toBe(true);
+
+    // 重复调用 complete_task（计划已是 completed 且未被验收）不重复插入完成通知
+    const r3 = await h.completeTask!(hookCtx(taskId), { summary: '重复提交完成' });
+    expect(r3.success).toBe(true);
+    expect(r3.result).not.toContain('系统已向用户收件箱发送');
+    expect(store.listReports(taskId)).toHaveLength(1);
+    expect(store.listTaskEvents(taskId).filter((e) => e.payload?.kind === 'report')).toHaveLength(1);
+
+    // 连续验证失败直至暂停：全程不产生完成通知
+    const { store: store2, cwd: cwd2 } = setup('completion-report-paused');
+    const taskId2 = 'task-completion-paused';
+    createTask(store2, taskId2, cwd2);
+    const runner2 = new FakeRunner(store2, () =>
+      failArgs({
+        findings: [{ severity: 'important', file: 'src/a.ts', line: 1, title: '未修复的问题', evidence: 'const a = 1' }],
+      })
+    );
+    new WorkflowOrchestrator(store2, runner2);
+    const h2 = runner2.workflowHooks!;
+    for (let i = 1; i <= 3; i += 1) {
+      writeFile(cwd2, `src/change-${i}.ts`, `export const v = ${i};\n`);
+      const res = await h2.completeTask!(hookCtx(taskId2), { summary: `第 ${i} 次提交` });
+      expect(res.success).toBe(false);
+    }
+    expect(store2.getTaskPlan(taskId2)?.status).toBe('paused');
+    expect(store2.listReports(taskId2)).toHaveLength(0);
+    writeFile(cwd2, 'src/change-4.ts', 'export const v = 4;\n');
+    const r4 = await h2.completeTask!(hookCtx(taskId2), { summary: '第 4 次提交' });
+    expect(r4.success).toBe(false);
+    expect(store2.listReports(taskId2)).toHaveLength(0);
+  });
+
+  test('复用已有通过验证记录（不新跑验证轮）时仍自动插入完成通知：round 取该记录且 createdAt 不早于 reviewedAt', async () => {
+    const { store, cwd } = setup('completion-report-reuse');
+    const taskId = 'task-completion-reuse';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, () => PASS_ARGS);
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+
+    // 第 1 次完成：验证通过第 1 轮，自动插入完成通知
+    const first = await h.completeTask!(hookCtx(taskId), { summary: '第一次完成并等待验收' });
+    expect(first.success).toBe(true);
+    expect(runner.reviewCalls).toHaveLength(1);
+    const rec1 = recordOf(reviewsOf(store, taskId)[0]);
+    expect(rec1.round).toBe(1);
+    const reviewedAt = rec1.reviewedAt;
+    expect(typeof reviewedAt).toBe('number');
+    const firstReports = store.listReports(taskId);
+    expect(firstReports).toHaveLength(1);
+    const firstReport = firstReports[0];
+    expect(firstReport.title).toBe(COMPLETION_REPORT_TITLE);
+    expect(firstReport.createdAt).toBeGreaterThanOrEqual(reviewedAt!);
+    const firstCompleted = store.listTaskEvents(taskId).find((e) => e.payload?.kind === 'task_completed');
+    expect(firstCompleted?.payload?.reportId).toBe(firstReport.id);
+
+    // 用户打回：计划回到执行中，上一条完成通知被标记已读（收件箱消项）
+    orch.rework(taskId, '请再确认一遍后重新提交验收');
+    expect(store.getTaskPlan(taskId)?.status).not.toBe('completed');
+    expect(store.getTaskPlan(taskId)?.acceptedAt).toBeNull();
+    expect(store.listReports(taskId)[0].readAt).not.toBeNull();
+
+    // 工作区改动未变：complete_task 复用已有通过记录，不新起验证轮，但仍为新一次「待验收」发完成通知
+    const beforeSecond = Date.now();
+    const second = await h.completeTask!(hookCtx(taskId), { summary: '复核后再次提交完成' });
+    expect(second.success).toBe(true);
+    expect(runner.reviewCalls).toHaveLength(1);
+    expect(second.result).toContain('验证记录（第 1 轮）与当前改动一致且已通过');
+    expect(second.result).toContain(`系统已向用户收件箱发送「${COMPLETION_REPORT_TITLE}」汇报`);
+    const allReports = store.listReports(taskId);
+    expect(allReports).toHaveLength(2);
+    const fresh = allReports.find((r) => r.readAt == null);
+    expect(fresh).toBeTruthy();
+    expect(fresh!.id).not.toBe(firstReport.id);
+    expect(fresh!.title).toBe(COMPLETION_REPORT_TITLE);
+    expect(fresh!.summary).toContain('已通过只读验证（第 1 轮）');
+    expect(fresh!.summary).toContain('复核后再次提交完成');
+    expect(fresh!.body).toContain('复核后再次提交完成');
+    expect(fresh!.body).toContain('验证记录（第 1 轮）与当前改动一致且已通过');
+    expect(fresh!.createdAt).toBeGreaterThanOrEqual(reviewedAt!);
+    expect(fresh!.createdAt).toBeGreaterThanOrEqual(beforeSecond);
+    const completedEvents = store.listTaskEvents(taskId).filter((e) => e.payload?.kind === 'task_completed');
+    expect(completedEvents).toHaveLength(2);
+    expect(completedEvents[1].payload?.reportId).toBe(fresh!.id);
   });
 });

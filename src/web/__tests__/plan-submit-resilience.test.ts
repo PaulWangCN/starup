@@ -6,8 +6,9 @@
  * - 任务创建（autoFlow）后自动启动总控 run：工具集包含 dispatch_worker / wait_worker / merge_worker /
  *   submit_report / complete_task 等，且不再提供 submit_plan / report_review
  * - 总控 dispatch_worker → 子代理在独立 run 中完成工作并汇报 → wait_worker → list_workers →
- *   merge_worker → submit_report → complete_task 的完整链路
- * - submit_report 参数含裸控制字符时自动修复并成功保存汇报；随后 complete_task 完成并进入待验收
+ *   merge_worker → complete_task 的完整链路；完成通知由系统在只读验证通过后自动插入收件箱
+ * - submit_report 参数含裸控制字符时自动修复并成功保存汇报；随后 complete_task 完成并进入待验收，
+ *   系统再自动插入一条「任务完成，等你验收」通知（收件箱共 2 条，验收后全部标记已读）
  * - complete_task 参数截断/非法 JSON 不执行工具、不把任务误标完成
  */
 import * as fs from 'fs';
@@ -292,7 +293,7 @@ afterAll(async () => {
   }
 });
 
-test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报 → wait/list → merge → submit_report → complete_task 全链路', async () => {
+test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报 → wait/list → merge → complete_task 全链路（完成通知由系统自动发出）', async () => {
   requests.length = 0;
   const coordTools: string[][] = [];
   const workerTools: string[][] = [];
@@ -314,8 +315,9 @@ test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报
         expect(m).toBeTruthy();
         return toolResponse('merge_worker', { worker_id: m![0] });
       }
-      if (coordCalls === 5) return toolResponse('submit_report', { title: '完成实现', summary: '已创建 hello.txt 并验证内容' });
-      if (coordCalls === 6) return toolResponse('complete_task', { summary: '创建 hello.txt 并验证通过' });
+      // 新语义：总控不再用 submit_report 提前宣布完成，直接 complete_task 收口；
+      // 「任务完成，等你验收」通知由系统在只读验证通过后自动插入收件箱。
+      if (coordCalls === 5) return toolResponse('complete_task', { summary: '创建 hello.txt 并验证通过' });
       return textResponse('任务已完成，等待你验收。');
     }
     if (tools.includes('write') && tools.includes('edit') && tools.includes('bash')) {
@@ -335,7 +337,7 @@ test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报
   );
 
   // 总控工具集：直驱工具齐全，不再暴露旧工作流工具
-  expect(coordTools.length).toBeGreaterThanOrEqual(7);
+  expect(coordTools.length).toBeGreaterThanOrEqual(6);
   expect(coordTools[0]).toEqual(
     expect.arrayContaining([
       'read', 'write', 'edit', 'bash',
@@ -365,8 +367,13 @@ test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报
   expect(worker.role).toBe('编码子代理');
   expect(worker.report).toContain('已写入 hello.txt');
   expect(worker.branch).toBeFalsy();
-  expect(wf.reports[0].title).toBe('完成实现');
+  // 唯一的汇报是系统在验证通过、进入待验收时自动发出的完成通知
+  expect(wf.reports).toHaveLength(1);
+  expect(wf.reports[0].title).toBe('任务完成，等你验收');
+  expect(wf.reports[0].summary).toContain('已通过只读验证（第 1 轮）');
   expect(wf.reports[0].summary).toContain('hello.txt');
+  expect(wf.reports[0].body).toContain('创建 hello.txt 并验证通过');
+  expect(wf.reports[0].readAt).toBeNull();
   expect(fs.readFileSync(path.join(workspaceDir, 'hello.txt'), 'utf8')).toBe('hello from worker\n');
 
   // 任务事件：派发 / 子代理完成汇报 / 合并 / 汇报 / 完成，且没有旧规划、评审事件
@@ -376,7 +383,10 @@ test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报
   // 共享工作目录路径直接标记 merged，不产生 worker_merged 事件；子代理运行事件与汇报事件仍应落库
   expect(events.some((e) => e.payload?.kind === 'worker_event')).toBe(true);
   expect(events.some((e) => e.payload?.kind === 'report')).toBe(true);
-  expect(events.some((e) => e.payload?.kind === 'task_completed')).toBe(true);
+  const completedEvent = events.find((e) => e.payload?.kind === 'task_completed');
+  expect(completedEvent).toBeTruthy();
+  // task_completed 事件携带自动完成通知的 reportId
+  expect(completedEvent?.payload?.reportId).toBe(wf.reports[0].id);
   expect(events.filter((e) => (e.type as string) === 'plan_submitted')).toHaveLength(0);
   // 验证门禁：complete_task 触发只读验证子代理并留下结构化验证事件
   expect(events.filter((e) => (e.type as string) === 'review_submitted')).toHaveLength(1);
@@ -412,18 +422,31 @@ test('submit_report 参数含裸控制字符自动修复并保存汇报；comple
   };
 
   const taskId = await createAutoTask('汇报参数容错');
-  const wf = await waitWorkflow(taskId, (w) => !w.running && w.plan?.status === 'completed' && w.reports.length === 1);
+  const wf = await waitWorkflow(
+    taskId,
+    (w) => !w.running && w.plan?.status === 'completed' && w.reports.length === 2
+  );
   expect(wf.phase).toBe('awaiting_acceptance');
-  expect(wf.reports[0].title).toContain('完成');
-  expect(wf.reports[0].title).toContain('汇报');
-  expect(wf.reports[0].summary).toContain('第一行');
-  expect(wf.reports[0].summary).toContain('第二行');
-  expect(wf.reports[0].body).toContain('细节');
-  expect(wf.reports[0].body).toContain('说明');
+  // 手动 submit_report（参数容错用例）与系统自动发出的待验收通知各一条
+  const submitted = wf.reports.find((r: any) => r.title !== '任务完成，等你验收');
+  const auto = wf.reports.find((r: any) => r.title === '任务完成，等你验收');
+  expect(submitted).toBeTruthy();
+  expect(submitted!.title).toContain('完成');
+  expect(submitted!.title).toContain('汇报');
+  expect(submitted!.summary).toContain('第一行');
+  expect(submitted!.summary).toContain('第二行');
+  expect(submitted!.body).toContain('细节');
+  expect(submitted!.body).toContain('说明');
+  expect(auto).toBeTruthy();
+  expect(auto!.summary).toContain('已通过只读验证（第 1 轮）');
+  expect(auto!.summary).toContain('汇报完成并确认交付');
+  expect(auto!.body).toContain('只读验证');
+  expect(auto!.readAt).toBeNull();
   expect(wf.plan?.summary).toBe('汇报完成并确认交付');
   const completed = store.listTaskEvents(taskId).find((e) => e.payload?.kind === 'task_completed');
   expect(completed).toBeTruthy();
   expect(completed!.title).toBe('总控确认任务完成，等待用户验收');
+  expect(completed!.payload?.reportId).toBe(auto!.id);
 
   // 待验收阶段可正常验收；验收后进入已交付
   const inboxBefore = await api('GET', '/inbox');
@@ -432,20 +455,30 @@ test('submit_report 参数含裸控制字符自动修复并保存汇报；comple
     (view?.groups || [])
       .flatMap((g: any) => g.items || [])
       .filter((it: any) => it.group === 'report' && it.taskId === taskId);
-  expect(inboxReports(inboxBefore.data)).toHaveLength(1);
+  const inboxBeforeItems = inboxReports(inboxBefore.data);
+  expect(inboxBeforeItems).toHaveLength(2);
+  // 完成通知在收件箱 report 组的呈现：标题进 summary、正文摘要进 detail/rationale、归属任务正确
+  const inboxAuto = inboxBeforeItems.find((it: any) => it.summary === '任务完成，等你验收');
+  expect(inboxAuto).toBeTruthy();
+  expect(inboxAuto!.taskId).toBe(taskId);
+  expect(inboxAuto!.taskTitle).toBe('汇报参数容错');
+  expect(inboxAuto!.reportId).toBe(auto!.id);
+  expect(inboxAuto!.detail).toContain('已通过只读验证（第 1 轮）');
+  expect(inboxAuto!.detail).toContain('汇报完成并确认交付');
+  expect(inboxAuto!.rationale).toContain('汇报完成并确认交付');
 
   const accepted = await api('POST', `/tasks/${taskId}/workflow/accept`, {});
   expect(accepted.status).toBe(200);
   expect(accepted.data.workflow.plan.acceptedAt).toBeTruthy();
   expect(accepted.data.workflow.phase).toBe('delivered');
 
-  // 验收通过后该任务的总控汇报标记已读并从收件箱消失（任务页的 reports 仍保留）
-  expect(store.listReports(taskId)).toHaveLength(1);
-  expect(store.listReports(taskId)[0].readAt).toBeTruthy();
+  // 验收通过后该任务的全部汇报标记已读并从收件箱消失（任务页的 reports 仍保留）
+  expect(store.listReports(taskId)).toHaveLength(2);
+  expect(store.listReports(taskId).every((r) => r.readAt != null)).toBe(true);
   const inboxAfter = await api('GET', '/inbox');
   expect(inboxAfter.status).toBe(200);
   expect(inboxReports(inboxAfter.data)).toHaveLength(0);
-  expect(accepted.data.workflow.reports).toHaveLength(1);
+  expect(accepted.data.workflow.reports).toHaveLength(2);
 });
 
 test('complete_task 参数被截断或为非法 JSON 时不执行工具、不把任务误标为完成', async () => {
