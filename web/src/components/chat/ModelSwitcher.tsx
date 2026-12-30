@@ -5,6 +5,7 @@ import { providerLabel } from '../../lib/format';
 import type { ProvidersResponse, Session } from '../../types';
 import { useToast } from '../ToastProvider';
 import { Select } from '../ui';
+import { resolveEffectiveModelLabel } from './modelLabel';
 
 const SOURCE_LABEL: Record<string, string> = {
   session: '会话覆盖',
@@ -78,9 +79,9 @@ export function ModelSwitcher({ session, providers, onChanged }: ModelSwitcherPr
   const selectedValue = override ? `${override.configId}::${override.model}` : '';
   const effective = session.model;
   const sourceLabel = effective ? SOURCE_LABEL[effective.source] ?? effective.source : '无可用模型';
-  const followLabel = effective
-    ? `跟随默认（当前：${sourceLabel}）`
-    : '跟随默认（当前：无可用模型）';
+  // 无会话覆盖时，Select 关闭态直接显示当前实际生效的模型名称；有覆盖时该选项仅用于切回跟随默认。
+  const effectiveLabel = resolveEffectiveModelLabel(providers, effective);
+  const followLabel = override ? '跟随默认' : effectiveLabel;
 
   const handleChange = async (value: string) => {
     if (busy) return;
@@ -122,11 +123,6 @@ export function ModelSwitcher({ session, providers, onChanged }: ModelSwitcherPr
         <ModelOptions groups={groups} />
       </Select>
       {busy && <Loader2 size={13} className="spin model-switch-busy" aria-hidden="true" />}
-      {effective && (
-        <span className={`model-source source-${effective.source}`} title="有效模型来源">
-          {sourceLabel}
-        </span>
-      )}
     </div>
   );
 }

@@ -21,6 +21,9 @@ import { clearSessionDraft, readSessionDraft, writeSessionDraft } from '../../li
 import { decideServerDraftReconcile } from '../../../../src/shared/chatDraft';
 import { Button } from '../ui';
 import { useToast } from '../ToastProvider';
+import { ComposerAddMenu } from './ComposerAddMenu';
+import type { ComposerAddMenuItem } from './ComposerAddMenu';
+import { attachmentLimitError, validateTextAttachmentSize, validateTextAttachmentText } from './textAttachmentRules';
 import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_TEXT_ATTACHMENT_BYTES,
@@ -31,6 +34,12 @@ import {
 const MAX_IMAGE_SIZE = 8 * 1024 * 1024;
 const ACCEPTED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
 const ACCEPTED_IMAGE_ATTR = ACCEPTED_IMAGE_TYPES.join(',');
+/** 文本文件选择器的候选扩展名（常见文本/配置/源码后缀）；真实校验以内容（UTF-8 字节、非空、无 NUL）为准。 */
+const ACCEPTED_TEXT_EXTENSIONS = [
+  '.txt', '.md', '.markdown', '.json', '.csv', '.log', '.yaml', '.yml', '.xml', '.ini', '.toml',
+  '.ts', '.tsx', '.js', '.jsx', '.css', '.html', '.py', '.go', '.rs', '.java', '.c', '.h', '.cpp', '.sh', '.sql',
+] as const;
+const ACCEPTED_TEXT_ATTR = ACCEPTED_TEXT_EXTENSIONS.join(',');
 const DEFAULT_SPEECH_CONFIG: SpeechConfig = {
   provider: 'browser',
   baseUrl: '',
@@ -149,6 +158,7 @@ export function Composer({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textFileInputRef = useRef<HTMLInputElement>(null);
   const voiceWrapRef = useRef<HTMLDivElement>(null);
   const voiceErrorRef = useRef<HTMLSpanElement>(null);
   const imagesRef = useRef<PendingImage[]>([]);
@@ -668,6 +678,67 @@ export function Composer({
     enqueueDraftAttachmentUpload('text', id, file);
   }, []);
 
+  /** 从「+ → 文本文件」选择的文件读成文本附件：复用文本附件字节上限与总数量上限，保留原文件名。 */
+  const addTextFiles = useCallback(
+    async (files: File[]) => {
+      if (sending || submitting || submittingRef.current || files.length === 0) return;
+      const rejected: string[] = [];
+      let added = 0;
+      for (const file of files) {
+        const name = file.name || '文本附件.txt';
+        const limitError = attachmentLimitError(
+          imagesRef.current.length + textFilesRef.current.length,
+          MAX_ATTACHMENTS_PER_MESSAGE,
+        );
+        if (limitError) {
+          rejected.push(limitError);
+          continue;
+        }
+        // 先按原始体积粗筛，避免为明显超限的文件分配内存；读成文本后再按 UTF-8 字节精确校验。
+        const sizeError = validateTextAttachmentSize(name, file.size, MAX_TEXT_ATTACHMENT_BYTES);
+        if (sizeError) {
+          rejected.push(sizeError);
+          continue;
+        }
+        let text: string;
+        try {
+          text = await file.text();
+        } catch {
+          rejected.push(`${name} 读取失败，未添加`);
+          continue;
+        }
+        // 读取期间可能已被其它添加操作占满名额，加入前再确认一次。
+        const lateLimitError = attachmentLimitError(
+          imagesRef.current.length + textFilesRef.current.length,
+          MAX_ATTACHMENTS_PER_MESSAGE,
+        );
+        if (lateLimitError) {
+          rejected.push(lateLimitError);
+          continue;
+        }
+        // 含 NUL 字节视为二进制/非文本文件、空白内容、UTF-8 字节超限的统一校验（与后端契约一致）。
+        const textError = validateTextAttachmentText(name, text, MAX_TEXT_ATTACHMENT_BYTES, utf8ByteLength);
+        if (textError) {
+          rejected.push(textError);
+          continue;
+        }
+        // 复用粘贴文本附件的入库流程：加入待发送列表并串行保存为服务端草稿附件（保留原文件名）。
+        addPastedTextFile(text, name);
+        added += 1;
+      }
+      if (added > 0) {
+        setAttachmentError(null);
+        setFocusKey((key) => key + 1);
+      }
+      if (rejected.length > 0) {
+        // 与 addImages 一致：仅提示首个错误，避免一次选择大量文件时堆砌文案。
+        setAttachmentError(rejected[0]);
+        toast.error(rejected[0]);
+      }
+    },
+    [sending, submitting, addPastedTextFile, toast],
+  );
+
   const addImages = useCallback(
     (files: File[]) => {
       if (sending || submitting || submittingRef.current || files.length === 0) return;
@@ -957,6 +1028,24 @@ export function Composer({
               ? '运行中：输入内容后发送将排队，待本轮结束后自动发送…'
               : placeholderText || '输入消息，描述你想完成的事情…';
 
+  // 「+」添加菜单配置：数组驱动，后续新增附件入口只需追加一项（id / icon / label / description / onSelect）。
+  const addMenuItems: ComposerAddMenuItem[] = [
+    {
+      id: 'image',
+      icon: <ImagePlus size={16} aria-hidden="true" />,
+      label: '图片',
+      description: 'PNG / JPEG / WebP / GIF，单张不超过 8MB',
+      onSelect: () => fileInputRef.current?.click(),
+    },
+    {
+      id: 'text-file',
+      icon: <FileText size={16} aria-hidden="true" />,
+      label: '文本文件',
+      description: `按文本读取，单个不超过 ${MAX_TEXT_ATTACHMENT_BYTES / 1024}KB`,
+      onSelect: () => textFileInputRef.current?.click(),
+    },
+  ];
+
   return (
     <div className="composer-wrap">
       <div
@@ -1089,16 +1178,30 @@ export function Composer({
                 addImages(files);
               }}
             />
-            <button
-              type="button"
-              className="composer-tool-btn"
-              onClick={() => fileInputRef.current?.click()}
+            <input
+              ref={textFileInputRef}
+              type="file"
+              className="composer-file-input"
+              accept={ACCEPTED_TEXT_ATTR}
+              multiple
+              tabIndex={-1}
+              aria-hidden="true"
+              onChange={(event) => {
+                const files = Array.from(event.target.files ?? []);
+                event.target.value = '';
+                void addTextFiles(files);
+              }}
+            />
+            <ComposerAddMenu
+              items={addMenuItems}
               disabled={locked}
-              aria-label="添加图片"
-              title={`添加图片（单张不超过 8MB，支持 PNG / JPEG / WebP / GIF；图片与文本附件合计最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个）`}
-            >
-              <ImagePlus size={17} aria-hidden="true" />
-            </button>
+              resetKey={draftId}
+              heading="添加"
+              menuLabel="添加附件"
+              footerNote={`图片与文本附件合计最多 ${MAX_ATTACHMENTS_PER_MESSAGE} 个`}
+              triggerLabel="添加附件"
+              triggerTitle="添加图片或文本文件"
+            />
 
             <div className="composer-voice-wrap" ref={voiceWrapRef}>
               <button
