@@ -34,7 +34,8 @@ import { ApprovalDock } from './ApprovalDock';
 import { useToast } from '../ToastProvider';
 import { Composer } from './Composer';
 import { ContextPanel } from './ContextPanel';
-import { LiveMessage, MessageItem } from './MessageItem';
+import { buildChatRenderItems } from '../../lib/chatTurnGroups';
+import { LiveMessage, MessageItem, ProcessTurn } from './MessageItem';
 import { ModelSwitcher } from './ModelSwitcher';
 import { ThinkingSwitcher } from './ThinkingSwitcher';
 import { UsageStrip } from './UsageStrip';
@@ -521,6 +522,10 @@ export function ChatPanel({
     [session, providers, handleModelChanged, running],
   );
 
+  // 对话过程折叠：同一 runId 且已产出最终回答的 assistant 组收成可展开的「执行过程」折叠条。
+  // hook.messages 在流式期间不变，按引用缓存渲染项，避免每次重渲染重新分组、也保住 memo 命中。
+  const renderItems = useMemo(() => buildChatRenderItems(hook.messages), [hook.messages]);
+
   // ---------------- 渲染 ----------------
   const isTask = session?.kind === 'task';
   const deliveredTask = isTask && session?.task?.phase === 'delivered';
@@ -727,17 +732,28 @@ export function ChatPanel({
                   </div>
                 )}
 
-                {hook.messages.map((m) => (
-                  <MessageItem
-                    key={m.id}
-                    message={m}
-                    canRetry={m.role === 'error' && m.id === lastMessage?.id && !running}
-                    retrying={retryingId === m.id}
-                    onRetry={handleRetry}
-                    sessionId={sessionId}
-                    sessionKind={session?.kind}
-                  />
-                ))}
+                {renderItems.map((item) =>
+                  item.kind === 'process' ? (
+                    <ProcessTurn
+                      key={item.key}
+                      process={item.process}
+                      final={item.final}
+                      stats={item.stats}
+                      sessionId={sessionId}
+                      sessionKind={session?.kind}
+                    />
+                  ) : (
+                    <MessageItem
+                      key={item.key}
+                      message={item.message}
+                      canRetry={item.message.role === 'error' && item.message.id === lastMessage?.id && !running}
+                      retrying={retryingId === item.message.id}
+                      onRetry={handleRetry}
+                      sessionId={sessionId}
+                      sessionKind={session?.kind}
+                    />
+                  ),
+                )}
 
                 {hook.live && (
                   <LiveMessage

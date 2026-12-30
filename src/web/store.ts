@@ -4671,6 +4671,11 @@ export class WebStore {
     this.stmt('DELETE FROM memory_digests WHERE session_id = ?').run(sessionId);
   }
 
+  /** 清空全部会话的摘要缓存（全局记忆/设置变化会影响所有会话的摘要）。 */
+  deleteAllMemoryDigests(): void {
+    this.stmt('DELETE FROM memory_digests').run();
+  }
+
   // ------------------------------------------------------------------ 2.4 可分享验收单
   insertAcceptanceReport(rec: StoredAcceptanceReport): void {
     this.stmt(

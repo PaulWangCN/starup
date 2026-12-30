@@ -62,6 +62,7 @@ import {
 } from './policy';
 import { ensureDefaultBoard, pickInitialTaskStage } from './boards';
 import { RunGuard, RUN_GUARD_SETTING_KEY, resolveRunGuardConfig } from './runGuard';
+import { MAX_VERIFICATION_ROUNDS } from './verificationRecord';
 import { AgentDocTracker, agentDocsTargetForToolCall } from './agentDocs';
 import { composeSystemPrompt } from './promptAssembly';
 import { buildProfilePromptBlock, maybeAutoLearn } from './evolution';
@@ -364,6 +365,8 @@ export const MAX_MAX_ITERATIONS = 500;
 const MAX_AUTO_CONTINUATIONS = 3;
 /** 总控（coordinator）模式下，模型只输出文本、未调用任何工具也未以 complete_task / ask_user 收尾时，同一 run 内最多自动续推的次数。 */
 export const MAX_COORDINATOR_YIELD_CONTINUES = 2;
+/** 只读验证（review）模式下，模型只输出文本、未成功调用 record_verification 提交结论时，同一 run 内最多强制续推的次数。 */
+export const MAX_REVIEW_RECORD_NUDGES = 2;
 export function normalizeMaxIterations(value: unknown): number {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_MAX_ITERATIONS;
@@ -967,6 +970,64 @@ export class WebRunner {
   }
 
   /**
+   * 取消某个会话（任务主会话）上仍处于 pending 的 ask_user 问题并释放挂起的等待者。
+   * 供编排器在「用户已在任务页做出验证决策（继续修复 / 打回重做 / 验收当前交付）」时调用：
+   * 用户已经做了选择，不再回答总控挂起的提问，本轮应尽快结束，由任务页决策推进后续流程。
+   * 返回本次取消的问题数量。
+   */
+  cancelPendingQuestionsForSession(
+    sessionId: string,
+    reason = '用户已在任务页做出决策，这次提问已取消'
+  ): number {
+    const note = reason.trim() || '用户已在任务页做出决策，这次提问已取消';
+    const targets = new Set<string>();
+    for (const [id, waiter] of [...this.questionWaiters.entries()]) {
+      if (waiter.sessionId === sessionId) targets.add(id);
+    }
+    try {
+      for (const q of this.store.listQuestions({ status: 'pending', sessionId })) targets.add(q.id);
+    } catch {
+      /* ignore */
+    }
+    let cancelled = 0;
+    for (const id of targets) {
+      const question = this.store.getQuestion(id);
+      const waiter = this.questionWaiters.get(id);
+      if (question && question.status === 'pending') {
+        try {
+          this.store.answerQuestion(id, { status: 'cancelled', answerText: note, answeredAt: Date.now() });
+          cancelled += 1;
+        } catch {
+          /* ignore */
+        }
+        try {
+          this.recordTaskEvent(question.sessionId, {
+            type: 'info',
+            phase: 'execute',
+            actorKind: 'system',
+            actorName: '系统',
+            title: `提问已取消：${question.title}`,
+            detail: note,
+            status: 'stopped',
+            runId: question.runId,
+            payload: { question: true, questionId: id, cancelled: true },
+          });
+        } catch {
+          /* ignore */
+        }
+        this.invalidate('sessions', question.sessionId);
+        if (question.taskId) this.invalidate('tasks', question.taskId);
+      }
+      if (waiter) {
+        this.questionWaiters.delete(id);
+        waiter.resolve(null);
+        cancelled += 1;
+      }
+    }
+    return cancelled;
+  }
+
+  /**
    * ask_user 的真正等待点：写入 pending 问题与任务事件，挂起本轮（不继续消耗模型），
    * 直到用户回答（返回整理后的答案）或取消/运行中止（返回失败）。
    */
@@ -1206,6 +1267,12 @@ export class WebRunner {
       statusChangedAt: now,
     });
     if (!promoted) throw new ConflictError('对话状态已变化，无法转成任务');
+    // 转任务时任务描述（goal + 验收标准）是用户原始文本，且不经过 sendMessage：补一次按句候选捕获（失败不影响转任务）。
+    try {
+      this.memoryService.captureCandidates(chatId, promoted.workspaceId || null, description);
+    } catch {
+      /* 候选捕获失败不影响转任务与自动流程 */
+    }
     // 会话没有显式模型覆盖（当时走全局默认）时，把当时的有效模型固化到任务行，
     // 保证任务与后续派生的子代理始终与「开启任务的会话」使用的模型一致。
     if (!(promoted.modelConfigId && promoted.modelId) && modelSnapshot) {
@@ -1890,6 +1957,12 @@ export class WebRunner {
       let message: UiMessage | undefined;
       if (description.trim()) {
         message = this.store.addMessage(row.id, { role: 'user', content: description });
+        // autoFlow 分支直接落库任务描述（不经过 sendMessage）：同样做长期记忆候选捕获（按句拆分，失败不影响创建/启动）。
+        try {
+          this.memoryService.captureCandidates(row.id, row.workspaceId || null, description);
+        } catch {
+          /* 候选捕获失败不影响任务创建与自动流程 */
+        }
       }
       // 异步启动自动流程，让创建接口立即返回并在看板/对话页展示任务
       setImmediate(() => {
@@ -2461,7 +2534,7 @@ export class WebRunner {
     sessionId: string,
     content: string,
     wf: WorkflowRunInfo,
-    opts: { attachmentIds?: string[] } = {}
+    opts: { attachmentIds?: string[]; captureText?: string } = {}
   ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message: UiMessage; eventSeq: number }> {
     const row = this.store.getSessionRow(sessionId);
     if (!row) throw new NotFoundError('流程会话不存在');
@@ -2475,6 +2548,17 @@ export class WebRunner {
     this.precheckRunnable(row);
     const runId = randomUUID();
     const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds: opts.attachmentIds });
+    // 长期记忆候选捕获（默认不捕获）：runWorkflowTurn 的 content 大多是编排器生成的模板
+    // （start / resume / retry / 自动续推 / 打回模板 / worker 报告 / 验证提示等），含「必须/不要/以后」等触发词会产出垃圾候选。
+    // 只有调用方（编排器）通过 opts.captureText 明确传入用户原始文本（任务补充要求、打回反馈、评审批注正文等）时才捕获，
+    // 且捕获的是 captureText 而不是注入模型的消息文本；非 coordinator 流程轮次一律不捕获。
+    if (wf.mode === 'coordinator' && typeof opts.captureText === 'string' && opts.captureText.trim()) {
+      try {
+        this.memoryService.captureCandidates(sessionId, row.workspaceId || null, opts.captureText);
+      } catch {
+        /* 候选捕获失败不影响流程运行 */
+      }
+    }
     const eventSeq = this.beginRun(row, runId, message.id, wf);
     const run = this.runs.get(sessionId);
     if (!run) throw new HttpError(500, '启动流程运行失败');
@@ -2898,10 +2982,11 @@ export class WebRunner {
     if (row.archivedAt !== null) await this.restoreSession(row.id);
     const runId = randomUUID();
     const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds });
-    // 长期记忆候选捕获（对齐 icex-dsh-memory）：用户消息命中「记住/以后/不要/必须/约定/偏好」等信号词时
+    // 长期记忆候选捕获（对齐 icex-dsh-memory）：用户消息按句拆分、命中「记住/以后/不要/必须/约定/偏好」等信号词时
     // 只进入候选队列，不调用模型、不直接写正式记忆；下次会话摘要里列出，由模型 decide、用户可否决。
+    // 按句捕获避免长消息（>400 字）被整条丢弃。
     try {
-      this.memoryService.captureCandidate(sessionId, row.workspaceId || null, text);
+      this.memoryService.captureCandidates(sessionId, row.workspaceId || null, text);
     } catch {
       /* 候选捕获失败不影响主流程 */
     }
@@ -2973,9 +3058,9 @@ export class WebRunner {
     }
     // 运行中插话不 beginRun：消息与当前 run 共享同一条执行流，由循环在下一轮排空队列后重建上下文。
     const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds });
-    // 长期记忆候选捕获与 sendMessage 对齐（失败不影响插话主流程）。
+    // 长期记忆候选捕获与 sendMessage 对齐（按句拆分；失败不影响插话主流程）。
     try {
-      this.memoryService.captureCandidate(sessionId, row.workspaceId || null, text);
+      this.memoryService.captureCandidates(sessionId, row.workspaceId || null, text);
     } catch {
       /* 候选捕获失败不影响主流程 */
     }
@@ -3664,11 +3749,11 @@ export class WebRunner {
           '- `submit_report` 由你主动决定是否给用户收件箱发一条汇报：只用于过程中真正需要用户知晓的进展、风险或取舍；不要每步都发，也不要把 worker 原始汇报原样转发，更不要用它宣布任务完成或等待验收——`complete_task` 通过只读验证、任务进入待验收后，系统会自动向用户收件箱发送完成通知。用户仍可在对话中直接与你沟通。',
           '- 方案清晰时自行决策并直接推进执行与验证，不要只输出方案后等待用户确认。',
           '- 只有确实验证目标已全部完成时，才调用 `complete_task`（附真实完成摘要）；未完成时不要调用，继续推进（派发/等待/核实/修复）。若全程未派发任何 worker，必须在 summary 中说明为什么没有派发（例如属于单点小改）。任务完成通知由系统在只读验证通过、任务进入待验收后自动发到用户收件箱，不要在 `complete_task` 之前用 `submit_report` 发送完成/待验收汇报。',
-          '- 调用 `complete_task` 时如果当前改动还没有验证记录，系统会自动拉起一个全新上下文的只读验证子代理复核改动与验证命令：验证通过才会进入待验收；验证未通过会把 important findings 返回给你，请逐条修复后再次调用 `complete_task` 复验（连续 3 轮未通过会暂停并交用户决策）。不要试图跳过验证或伪造验证结论。',
+          '- 调用 `complete_task` 时如果当前改动还没有验证记录，系统会自动拉起一个全新上下文的只读验证子代理复核改动与验证命令：验证通过才会进入待验收；验证未通过会把 important findings 返回给你，请逐条修复后再次调用 `complete_task` 复验。若连续 3 轮未通过，系统门禁会暂停任务并在任务页等待用户三选一（继续修复 / 打回重做 / 验收当前交付）——这是用户决定，不由你调用 ask_user，用户口头确认也不会解除；此时立即结束本轮即可，不要重复调用 `complete_task`。不要试图跳过验证或伪造验证结论。',
           '- 确实需要用户决策或确认时必须调用 `ask_user`（用户回答后原地继续本轮）；只需告知、不需要阻塞时用 `submit_report`（仅限过程中的进展/风险/取舍，不用于宣布任务完成）；不得只在普通回复里提问或请求确认后就结束本轮。',
           '- 不要在回复里声称做了未实际执行的事；修改后运行相关构建/测试验证。不要自行执行 git push 或合并到基线分支：需要时使用 `git_deliver` 工具，并遵守下方「git 交付约定」。',
-          '- 结束本轮前，要么已调用 `complete_task`，要么已用 `ask_user` 向用户提问；否则必须继续推进，不能只输出文本就静默结束本轮。后台 worker 未合并的改动不会自动进入任务分支。',
-          '- 读取文件、思考或只输出方案/进度汇报都不算推进：不要用「下一步我会… / 下一轮我来… / 接下来我将…」之类的承诺结束本轮；只要任务还没完成且不需要用户决策（`ask_user`），就必须在本轮内继续调用工具，直到改动落盘、运行验证并调用 `complete_task`。',
+          '- 结束本轮前，要么已调用 `complete_task`，要么已用 `ask_user` 向用户提问；否则必须继续推进，不能只输出文本就静默结束本轮。例外：当系统门禁提示「验证已连续 3 轮未通过、任务已暂停并在任务页等待用户选择」时，直接以简洁文本结束本轮、等待用户在任务页决策即可，不要再调用 `complete_task` 或 `ask_user`。后台 worker 未合并的改动不会自动进入任务分支。',
+          '- 读取文件、思考或只输出方案/进度汇报都不算推进：不要用「下一步我会… / 下一轮我来… / 接下来我将…」之类的承诺结束本轮；只要任务还没完成且不需要用户决策（`ask_user`），就必须在本轮内继续调用工具，直到改动落盘、运行验证并调用 `complete_task`（前述验证达上限、等待任务页用户决策的暂停态除外）。',
         ].join('\n')
       );
       // 动态块：工作区 git 交付约定（工作区设置 > AGENTS.md/CLAUDE.md git 小节 > 无约定）。
@@ -4553,6 +4638,10 @@ export class WebRunner {
       let coordinatorYieldContinues = 0;
       // 本 run 是否已成功调用过收尾工具（complete_task / ask_user）：已调用则纯文本收尾属于正常结束，不再续推。
       let coordinatorTerminalToolOk = false;
+      // 只读验证（review）回合：本 run 是否已成功提交结构化验证结论（record_verification 返回 success:true）。
+      let reviewRecordSubmitted = false;
+      // 本 run 因「仅输出文本、未成功提交 record_verification」而强制续推的次数（独立于上面的计数器）。
+      let reviewRecordNudges = 0;
       for (let iteration = 1; iteration <= maxIterations; iteration++) {
         if (checkStopped()) {
           status = 'stopped';
@@ -4775,6 +4864,52 @@ export class WebRunner {
             });
             continue;
           }
+          // 只读验证（review）强制提交：验证子代理回合的交付物是 record_verification 结构化结论，
+          // 模型只输出文本（常见为把 passed / summary / findings 写在正文里）而没有成功调用工具时，
+          // 本轮不能就此以 completed 收尾（否则编排器只会看到「未调用 record_verification」）。
+          // 同一 run 内最多强制续推 MAX_REVIEW_RECORD_NUDGES 次，续推提示只进本次 run 的模型上下文、不落库。
+          if (
+            run.workflow?.mode === 'review' &&
+            !run.delegation &&
+            !stoppedNow &&
+            !steerPending &&
+            !reviewRecordSubmitted &&
+            reviewRecordNudges < MAX_REVIEW_RECORD_NUDGES &&
+            iteration < maxIterations
+          ) {
+            reviewRecordNudges += 1;
+            // 本轮文本结论仅作为本次 run 内的模型上下文（不落库、不计入最终答复），随后追加系统提醒促其提交。
+            const assistantForLlm: any = { role: 'assistant', content: finalContent || '' };
+            if (reasoning) assistantForLlm.reasoning_content = reasoning;
+            messages.push(assistantForLlm);
+            messages.push({
+              role: 'user',
+              content:
+                '[系统提醒] 你刚才只输出了文本、没有调用 record_verification 提交本轮结构化验证结论。' +
+                '请立即调用 record_verification 恰好一次提交本轮结论（passed / summary / findings / commands），不要只在正文里写文字结论；' +
+                '若上一次调用因参数有误而失败，请先修正参数再重新提交，不要原样重复同样的参数。' +
+                '这条是系统提醒，不是新的用户需求。',
+            });
+            carriedContent = '';
+            carriedReasoning = '';
+            try {
+              const summary = finalContent.trim();
+              this.recordTaskEvent(sessionId, {
+                type: 'info',
+                phase: 'verify',
+                actorKind: 'system',
+                actorName: '编排器',
+                title: '验证子代理仅输出文本，已提醒调用 record_verification',
+                detail: summary ? summary.slice(0, 299) + (summary.length > 299 ? '…' : '') : '（本轮没有正文，仅有文本输出）',
+                status: 'info',
+                runId: run.runId,
+                payload: { kind: 'review_record_auto_continue', attempt: reviewRecordNudges },
+              });
+            } catch {
+              /* 事件记录失败不影响续推 */
+            }
+            continue;
+          }
           // 总控静默收尾自动续推：总控模式下模型只输出文本（常见为进度汇报 / 「下一轮我会…」），
           // 既没有调用任何工具、也没有以 complete_task / ask_user 收尾时，本轮不应就此静默结束（否则任务会停在「等你回复」）。
           // 停止、用户插话、已调用收尾工具、计划已终态时保持原有纯文本收尾行为；次数耗尽后也回落到原行为。
@@ -4791,7 +4926,17 @@ export class WebRunner {
           if (coordinatorYieldScope) {
             try {
               const plan = this.store.getTaskPlan(run.workflow?.taskId ?? sessionId);
-              coordinatorPlanOpen = !plan || (plan.status !== 'completed' && plan.status !== 'cancelled' && plan.acceptedAt == null);
+              // 只读验证连续达上限后的决策态：门禁要求总控立即结束本轮、由用户在任务页三选一（继续修复/打回重做/验收当前交付），
+              // 不能再自动续推逼它继续调用 complete_task / ask_user，否则会与门禁互相打架。
+              const awaitingVerificationDecision =
+                !!plan &&
+                plan.status === 'paused' &&
+                plan.pauseKind === 'review_failed' &&
+                (plan.autoReworkCount ?? 0) >= MAX_VERIFICATION_ROUNDS &&
+                plan.acceptedAt == null;
+              coordinatorPlanOpen =
+                !awaitingVerificationDecision &&
+                (!plan || (plan.status !== 'completed' && plan.status !== 'cancelled' && plan.acceptedAt == null));
             } catch {
               // 计划读取失败时按「仍未终态」处理，避免本可续推的总控回合被静默放行。
               coordinatorPlanOpen = true;
@@ -4875,6 +5020,23 @@ export class WebRunner {
             if (iteration >= maxIterations) maxIterations = iteration + 1;
             continue;
           }
+          // 只读验证回合：续推用尽后模型仍只用文本收尾且从未成功提交 record_verification，
+          // 不能当作正常 completed 结束（编排器会把非 completed 视为运行失败），明确以 error 收尾并落错误消息。
+          if (run.workflow?.mode === 'review' && !run.delegation && !stoppedNow && !reviewRecordSubmitted) {
+            const msg =
+              reviewRecordNudges > 0
+                ? `验证子代理未调用 record_verification 提交结构化验证结论（已提醒 ${reviewRecordNudges} 次仍未提交）`
+                : '验证子代理未调用 record_verification 提交结构化验证结论（本次运行已无剩余推理轮次，未能再提醒）';
+            status = 'error';
+            errorText = msg;
+            finalEmitted = true;
+            try {
+              this.store.addMessage(sessionId, { role: 'error', content: msg, isError: true, runId: run.runId });
+            } catch {
+              /* ignore */
+            }
+            break;
+          }
           status = stoppedNow ? 'stopped' : 'completed';
           finalEmitted = true;
           break;
@@ -4955,6 +5117,10 @@ export class WebRunner {
             if (res.success && (canonical === 'compress' || canonical === 'decompress')) acpContextChanged = true;
             // 总控已成功调用收尾工具（complete_task / ask_user）：后续纯文本收尾属于正常结束，不再自动续推。
             if (res.success && (canonical === 'complete_task' || canonical === 'ask_user')) coordinatorTerminalToolOk = true;
+            // 只读验证回合已成功提交结构化验证结论：之后用纯文本收尾属于正常结束，不再强制续推。
+            if (res.success && canonical === 'record_verification' && run.workflow?.mode === 'review' && !run.delegation) {
+              reviewRecordSubmitted = true;
+            }
             // 子目录约定文档：访问到某路径后，把路径祖先目录中尚未注入的 AGENTS.md 按「根 → 子目录」追加到工具结果。
             try {
               const docTarget = agentDocsTargetForToolCall(tc.name, tc.arguments);
