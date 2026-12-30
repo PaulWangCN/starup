@@ -17,6 +17,8 @@ import { api } from '../../api';
 import type { SpeechConfig, SpeechProvider } from '../../types';
 import { navigate } from '../../router';
 import { cx } from '../../lib/cx';
+import { clearSessionDraft, readSessionDraft, writeSessionDraft } from '../../lib/chatDraft';
+import { decideServerDraftReconcile } from '../../../../src/shared/chatDraft';
 import { Button } from '../ui';
 import { useToast } from '../ToastProvider';
 import {
@@ -39,10 +41,17 @@ const DEFAULT_SPEECH_CONFIG: SpeechConfig = {
   configured: true,
 };
 
+/** 草稿写回服务端的防抖间隔：连续输入合并请求，停手后很快落库（服务端持久化跨重启/换端可靠）。 */
+const DRAFT_SERVER_SAVE_DEBOUNCE_MS = 350;
+/** fetch keepalive 请求体上限的保守值（浏览器限制约 64KB，按 UTF-8 字节计）；超大草稿在页面关闭瞬间不强行 keepalive。 */
+const DRAFT_KEEPALIVE_MAX_BYTES = 60_000;
+
 interface PendingImage {
   id: string;
   file: File;
   previewUrl: string;
+  /** 已保存为服务端草稿附件的 id；尚未上传完成/保存失败时不设置。 */
+  serverId?: string;
 }
 
 interface PendingTextFile {
@@ -50,6 +59,8 @@ interface PendingTextFile {
   file: File;
   name: string;
   size: number;
+  /** 已保存为服务端草稿附件的 id；尚未上传完成/保存失败时不设置。 */
+  serverId?: string;
 }
 
 export interface ComposerProps {
@@ -62,6 +73,12 @@ export interface ComposerProps {
   /** 可发送时的输入框占位提示（例如已交付任务提示可以继续反馈）。 */
   placeholderText?: string;
   streamState: 'idle' | 'connecting' | 'open' | 'reconnecting';
+  /**
+   * 草稿归属的会话 ID。提供时按会话持久化输入文本与待发送附件（图片/文本文件）：
+   * 文字走本地缓存即时恢复 + 服务端 `session_drafts` 兜底跨重启/换端；附件保存在服务端 `draft_attachments`，
+   * 切换页面、切换会话、刷新或重启应用后自动恢复，发送成功后一并清除。
+   */
+  draftId?: string;
   /** 发送按钮左侧的附加控件（会话模型与思考强度切换器） */
   beforeSend?: ReactNode;
   /** 待发送附件：图片在前、粘贴生成的文本文件在后（由接收方按 file.type 区分） */
@@ -109,12 +126,14 @@ export function Composer({
   sendDisabledReason,
   placeholderText,
   streamState,
+  draftId,
   beforeSend,
   onSend,
   onStop,
 }: ComposerProps) {
   const toast = useToast();
-  const [value, setValue] = useState('');
+  // 首次挂载即恢复该会话草稿（会话切换由父级 key={sessionId} 重新挂载，草稿互不串扰）。
+  const [value, setValue] = useState(() => readSessionDraft(draftId));
   const [images, setImages] = useState<PendingImage[]>([]);
   const [textFiles, setTextFiles] = useState<PendingTextFile[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -136,6 +155,24 @@ export function Composer({
   const textFilesRef = useRef<PendingTextFile[]>([]);
   const submittingRef = useRef(false);
   const draftRef = useRef('');
+  const draftIdRef = useRef<string | undefined>(draftId);
+  /** 本地草稿修订号：每次用户编辑/发送清空自增，用来识别「服务端拉取期间本地已变」的过期响应。 */
+  const draftVersionRef = useRef(0);
+  /** 服务端草稿请求序号：会话切换后丢弃旧会话的迟到响应。 */
+  const draftLoadSeqRef = useRef(0);
+  /** 最近一次已发出/已确认的服务端草稿文本（null=未知），用于跳过重复保存。 */
+  const draftServerTextRef = useRef<string | null>(null);
+  const draftSaveTimerRef = useRef<number | null>(null);
+  const draftSavingRef = useRef(false);
+  const draftSaveAgainRef = useRef(false);
+  const draftSaveAgainKeepaliveRef = useRef(false);
+  /** 已从输入框移除/发送清空的本地附件 id：在途草稿上传完成后据此删除服务端副本。 */
+  const cancelledAttachmentIdsRef = useRef<Set<string>>(new Set());
+  /** 草稿附件上传串行链：保证服务端 position 顺序与本地添加顺序一致。 */
+  const draftAttachmentChainRef = useRef<Promise<void>>(Promise.resolve());
+  /** 供首次渲染就捕获的回调读取最新 toast（避免闭包持有旧引用）。 */
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
   const baselineRef = useRef('');
   const dragDepthRef = useRef(0);
   const idCounterRef = useRef(0);
@@ -147,14 +184,286 @@ export function Composer({
     setValue(next);
   }, []);
 
+  // ---------- 草稿持久化：localStorage 即时镜像 + 服务端 session_drafts 持久化 ----------
+  // localStorage 负责同步恢复（切页面/切会话回来立即可见）；服务端是跨重启、跨端可靠的持久层，
+  // 因为桌面端每次启动用随机端口，origin 会变，仅靠 localStorage 无法在重启后恢复。
+
+  /** 取消尚未触发的服务端保存（不取消已发出的请求）。 */
+  const cancelPendingDraftSave = () => {
+    if (draftSaveTimerRef.current !== null) {
+      window.clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+  };
+
+  /**
+   * 把当前草稿写回服务端。同一时刻只发一个请求，期间的新改动合并到下一轮，
+   * 避免旧文本的后发请求覆盖新文本；失败时清掉乐观记录，等下一次改动/冲刷重试。
+   */
+  const pushDraftToServer = (keepalive = false): void => {
+    const id = draftIdRef.current;
+    if (!id) return;
+    if (draftSavingRef.current) {
+      draftSaveAgainRef.current = true;
+      draftSaveAgainKeepaliveRef.current = draftSaveAgainKeepaliveRef.current || keepalive;
+      return;
+    }
+    const text = draftRef.current;
+    if (draftServerTextRef.current === text) return;
+    draftServerTextRef.current = text;
+    draftSavingRef.current = true;
+    const useKeepalive = keepalive && utf8ByteLength(text) <= DRAFT_KEEPALIVE_MAX_BYTES;
+    void api
+      .saveSessionDraft(id, text, { keepalive: useKeepalive, timeoutMs: 15_000 })
+      .catch(() => {
+        if (draftServerTextRef.current === text) draftServerTextRef.current = null;
+      })
+      .finally(() => {
+        draftSavingRef.current = false;
+        if (!draftSaveAgainRef.current) return;
+        draftSaveAgainRef.current = false;
+        const again = draftSaveAgainKeepaliveRef.current;
+        draftSaveAgainKeepaliveRef.current = false;
+        pushDraftToServer(again);
+      });
+  };
+
+  /** 用户编辑草稿（键盘/粘贴/听写）后调用：标记本地已更新并防抖写回服务端。 */
+  const markDraftDirty = (): void => {
+    draftVersionRef.current += 1;
+    cancelPendingDraftSave();
+    draftSaveTimerRef.current = window.setTimeout(() => {
+      draftSaveTimerRef.current = null;
+      pushDraftToServer(false);
+    }, DRAFT_SERVER_SAVE_DEBOUNCE_MS);
+  };
+
+  /** 立即冲掉防抖中的草稿写回（切换会话、卸载、页面隐藏时调用）。 */
+  const flushPendingDraftSave = (keepalive = false): void => {
+    if (draftSaveTimerRef.current === null) return;
+    cancelPendingDraftSave();
+    pushDraftToServer(keepalive);
+  };
+
+  // ---------- 草稿附件：待发送附件随草稿保存在服务端（draft_attachments） ----------
+  // 添加时即串行上传为草稿附件并回填 serverId；移除/发送成功时删除服务端副本；
+  // 挂载或切换会话时按服务端列表取回内容，重建为本地 File 与预览。
+
+  /** 本地 id 是否仍在当前输入框的待发送附件中。 */
+  const findPendingAttachment = (localId: string): PendingImage | PendingTextFile | null =>
+    imagesRef.current.find((item) => item.id === localId) ??
+    textFilesRef.current.find((item) => item.id === localId) ??
+    null;
+
+  const markAttachmentServerId = (kind: 'image' | 'text', localId: string, serverId: string): void => {
+    if (kind === 'image') {
+      const next = imagesRef.current.map((item) => (item.id === localId ? { ...item, serverId } : item));
+      imagesRef.current = next;
+      setImages(next);
+      return;
+    }
+    const next = textFilesRef.current.map((item) => (item.id === localId ? { ...item, serverId } : item));
+    textFilesRef.current = next;
+    setTextFiles(next);
+  };
+
+  const deleteDraftAttachmentOnServer = (sessionId: string, attachmentId: string): void => {
+    void api.deleteDraftAttachment(sessionId, attachmentId).catch(() => undefined);
+  };
+
+  const readFileAsDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') resolve(reader.result);
+        else reject(new Error('图片读取失败'));
+      };
+      reader.onerror = () => reject(new Error('图片读取失败'));
+      reader.onabort = () => reject(new Error('图片读取已取消'));
+      reader.readAsDataURL(file);
+    });
+
+  /**
+   * 把新添加的待发送附件保存为服务端草稿附件。串行执行，服务端 position 顺序与本地添加顺序一致：
+   * - 排队期间已被移除/发送清空（取消标记）：直接跳过，不上传；
+   * - 上传完成时已被取消：立刻删除刚创建的服务端副本；
+   * - 上传完成时未取消但组件已卸载或已切换会话：保留服务端副本（属于上传时所属会话的草稿，下次打开可恢复）。
+   */
+  const enqueueDraftAttachmentUpload = (kind: 'image' | 'text', localId: string, file: File): void => {
+    const sessionId = draftIdRef.current;
+    if (!sessionId) return;
+    draftAttachmentChainRef.current = draftAttachmentChainRef.current
+      .catch(() => undefined)
+      .then(async () => {
+        if (cancelledAttachmentIdsRef.current.has(localId)) {
+          cancelledAttachmentIdsRef.current.delete(localId);
+          return;
+        }
+        let attachmentId = '';
+        try {
+          const res =
+            kind === 'image'
+              ? await api.addDraftImageAttachment(sessionId, await readFileAsDataUrl(file), file.name || undefined)
+              : await api.addDraftTextAttachment(sessionId, await file.text(), file.name || undefined);
+          attachmentId = res.attachment?.id || '';
+          if (!attachmentId) throw new Error('服务端未返回附件 ID');
+        } catch {
+          if (cancelledAttachmentIdsRef.current.has(localId)) {
+            cancelledAttachmentIdsRef.current.delete(localId);
+            return;
+          }
+          if (draftIdRef.current === sessionId) {
+            toastRef.current.error(
+              kind === 'image'
+                ? '图片草稿保存失败，离开页面后需要重新添加'
+                : '文本附件草稿保存失败，离开页面后需要重新添加',
+            );
+          }
+          return;
+        }
+        if (cancelledAttachmentIdsRef.current.has(localId)) {
+          cancelledAttachmentIdsRef.current.delete(localId);
+          deleteDraftAttachmentOnServer(sessionId, attachmentId);
+          return;
+        }
+        // 仍在当前会话输入框内则回填服务端 id；已卸载/已切换会话则保留服务端副本（属于原会话草稿）。
+        if (draftIdRef.current === sessionId && findPendingAttachment(localId)) {
+          markAttachmentServerId(kind, localId, attachmentId);
+        }
+      });
+  };
+
+  type RestoredDraftAttachment = { id: string; image?: PendingImage; text?: PendingTextFile };
+
+  /**
+   * 把服务端草稿附件取回内容并重建为本地待发送附件（图片 blob 预览 / 文本文件卡片）。
+   * 已在本地存在的 serverId 跳过；更早的服务端附件补在本地新增附件之前（保持「旧草稿在前、新添加在后」）。
+   * 拉取响应过期（切换会话/卸载/重新拉取）时释放刚创建的预览地址并丢弃。
+   */
+  const restoreDraftAttachments = async (
+    id: string,
+    seq: number,
+    list: ReadonlyArray<{ id: string; kind: string; mime: string; name: string; size: number }>,
+  ): Promise<void> => {
+    if (!list.length) return;
+    const restored = await Promise.all(
+      list.map(async (att): Promise<RestoredDraftAttachment | null> => {
+        try {
+          const res = await fetch(api.draftAttachmentUrl(att.id), { cache: 'no-store' });
+          if (!res.ok) return null;
+          if (att.kind === 'text') {
+            const text = await res.text();
+            const name = att.name || '文本附件.txt';
+            const file = new File([text], name, { type: 'text/plain' });
+            const entry: PendingTextFile = {
+              id: `restored-${att.id}`,
+              file,
+              name,
+              size: Number(att.size) > 0 ? Number(att.size) : utf8ByteLength(text),
+              serverId: att.id,
+            };
+            return { id: att.id, text: entry };
+          }
+          const blob = await res.blob();
+          const name = att.name || '图片';
+          const file = new File([blob], name, { type: att.mime || blob.type || 'image/png' });
+          const entry: PendingImage = {
+            id: `restored-${att.id}`,
+            file,
+            previewUrl: URL.createObjectURL(blob),
+            serverId: att.id,
+          };
+          return { id: att.id, image: entry };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    const fresh = restored.filter((item): item is RestoredDraftAttachment => item !== null);
+    const release = (items: RestoredDraftAttachment[]): void => {
+      for (const item of items) {
+        if (item.image) URL.revokeObjectURL(item.image.previewUrl);
+      }
+    };
+    if (seq !== draftLoadSeqRef.current || draftIdRef.current !== id) {
+      release(fresh);
+      return;
+    }
+    const existingServerIds = new Set(
+      [...imagesRef.current, ...textFilesRef.current]
+        .map((item) => item.serverId)
+        .filter((value): value is string => typeof value === 'string' && value.length > 0),
+    );
+    const freshImages: PendingImage[] = [];
+    const freshTexts: PendingTextFile[] = [];
+    for (const item of fresh) {
+      if (existingServerIds.has(item.id)) {
+        if (item.image) URL.revokeObjectURL(item.image.previewUrl);
+        continue;
+      }
+      if (item.image) freshImages.push(item.image);
+      else if (item.text) freshTexts.push(item.text);
+    }
+    if (freshImages.length) {
+      const next = [...freshImages, ...imagesRef.current];
+      imagesRef.current = next;
+      setImages(next);
+    }
+    if (freshTexts.length) {
+      const next = [...freshTexts, ...textFilesRef.current];
+      textFilesRef.current = next;
+      setTextFiles(next);
+    }
+    if (freshImages.length || freshTexts.length) setFocusKey((key) => key + 1);
+  };
+
+  /**
+   * 从服务端拉取会话草稿并与本地对齐（决策见 decideServerDraftReconcile）：
+   * 本地缓存已有内容或拉取期间本地被编辑/清空时不用服务端覆盖（优先保住用户输入），只把本地版本补写回服务端；
+   * 本地为空时用服务端草稿恢复输入框（首次打开、桌面端换 origin 重启、换端）。草稿附件另行取回内容恢复。
+   */
+  const loadServerDraft = (id: string): void => {
+    const seq = ++draftLoadSeqRef.current;
+    const version = draftVersionRef.current;
+    draftServerTextRef.current = null;
+    void api
+      .getSessionDraft(id)
+      .then((res) => {
+        if (seq !== draftLoadSeqRef.current || draftIdRef.current !== id) return;
+        const serverText = typeof res?.draft === 'string' ? res.draft : '';
+        const serverAttachments = Array.isArray(res?.attachments) ? res.attachments : [];
+        const decision = decideServerDraftReconcile(
+          draftRef.current,
+          serverText,
+          version !== draftVersionRef.current,
+        );
+        if (decision === 'keep-local') {
+          pushDraftToServer(false);
+        } else {
+          draftServerTextRef.current = serverText;
+          if (decision === 'adopt-server') {
+            draftRef.current = serverText;
+            baselineRef.current = serverText;
+            setValue(serverText);
+          }
+        }
+        void restoreDraftAttachments(id, seq, serverAttachments);
+      })
+      .catch(() => {
+        // 服务暂不可用：保留本地缓存草稿，后续输入/冲刷仍会尝试写回。
+      });
+  };
+
   const voice = useVoiceInput({
     // 浏览器听写回调的是本轮完整文本（已确认 final + 当前 interim），以开始听写时的草稿为基线覆盖语音部分。
     onBrowserText: (text) => {
       applyDraft(appendVoiceText(baselineRef.current, text));
+      markDraftDirty();
     },
     // 服务端录音转写只在停止后回调最终文本，追加到最新草稿。
     onTranscript: (text) => {
       applyDraft(appendVoiceText(draftRef.current, text));
+      markDraftDirty();
       requestAnimationFrame(() => textareaRef.current?.focus());
     },
     onError: (message) => setVoiceError(message),
@@ -174,10 +483,60 @@ export function Composer({
   const hasContent = value.trim().length > 0 || attachmentCount > 0;
   const canSend = hasContent && !locked && !sendDisabled;
 
-  // 同步父组件可见的草稿引用。
+  // 同步父组件可见的草稿引用，并把草稿写回所属会话的本地缓存（空文本即删除条目）。
+  // 每次变化同步落盘，因此切换页面卸载前最后一次输入已经保存，不依赖卸载回调。
   useEffect(() => {
     draftRef.current = value;
+    if (draftIdRef.current) writeSessionDraft(draftIdRef.current, value);
   }, [value]);
+
+  // 挂载及会话 ID 变化（同一 Composer 未重新挂载时）：载入目标会话草稿并与服务端对齐。
+  useEffect(() => {
+    const previousId = draftIdRef.current;
+    if (previousId && previousId !== draftId) {
+      // 切换会话前先把旧会话未写回的草稿冲掉，再切走。
+      flushPendingDraftSave(false);
+      writeSessionDraft(previousId, draftRef.current);
+    }
+    draftIdRef.current = draftId;
+    draftVersionRef.current += 1;
+    cancelPendingDraftSave();
+    draftSaveAgainRef.current = false;
+    draftSaveAgainKeepaliveRef.current = false;
+    draftServerTextRef.current = null;
+    if (previousId !== draftId) {
+      // 切换会话：释放旧会话的本地附件状态（已保存/在途的草稿附件保留在旧会话的服务端草稿里）。
+      imagesRef.current.forEach((image) => URL.revokeObjectURL(image.previewUrl));
+      imagesRef.current = [];
+      setImages([]);
+      textFilesRef.current = [];
+      setTextFiles([]);
+      const restored = readSessionDraft(draftId);
+      draftRef.current = restored;
+      baselineRef.current = restored;
+      setValue(restored);
+    }
+    if (draftId) loadServerDraft(draftId);
+    return () => {
+      // 卸载或切换会话后丢弃仍在途的拉取响应。
+      draftLoadSeqRef.current += 1;
+    };
+  }, [draftId]);
+
+  // 卸载、页面隐藏或关闭时，把仍在防抖等待中的草稿立刻写回服务端。
+  useEffect(() => {
+    const flush = () => flushPendingDraftSave(true);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flush();
+    };
+  }, []);
 
   // 卸载时释放本地预览 URL；麦克风与计时器由语音 hook 自行清理。
   useEffect(() => {
@@ -263,6 +622,14 @@ export function Composer({
       setImages(next);
       setAttachmentError(null);
       setFocusKey((key) => key + 1);
+      if (target.serverId) {
+        // 已保存为服务端草稿附件：同步删除服务端副本。
+        const sessionId = draftIdRef.current;
+        if (sessionId) void api.deleteDraftAttachment(sessionId, target.serverId).catch(() => undefined);
+      } else {
+        // 上传仍在途（或已失败）：标记取消，上传完成时不会再留在服务端草稿里。
+        cancelledAttachmentIdsRef.current.add(id);
+      }
     },
     [sending, submitting],
   );
@@ -270,25 +637,35 @@ export function Composer({
   const removeTextFile = useCallback(
     (id: string) => {
       if (sending || submitting || submittingRef.current) return;
+      const target = textFilesRef.current.find((item) => item.id === id);
+      if (!target) return;
       const next = textFilesRef.current.filter((item) => item.id !== id);
       if (next.length === textFilesRef.current.length) return;
       textFilesRef.current = next;
       setTextFiles(next);
       setAttachmentError(null);
       setFocusKey((key) => key + 1);
+      if (target.serverId) {
+        const sessionId = draftIdRef.current;
+        if (sessionId) void api.deleteDraftAttachment(sessionId, target.serverId).catch(() => undefined);
+      } else {
+        cancelledAttachmentIdsRef.current.add(id);
+      }
     },
     [sending, submitting],
   );
 
   const addPastedTextFile = useCallback((text: string, name: string) => {
     idCounterRef.current += 1;
+    const id = `txt-${Date.now()}-${idCounterRef.current}`;
     const file = new File([text], name, { type: 'text/plain' });
     const next: PendingTextFile[] = [
       ...textFilesRef.current,
-      { id: `txt-${Date.now()}-${idCounterRef.current}`, file, name, size: utf8ByteLength(text) },
+      { id, file, name, size: utf8ByteLength(text) },
     ];
     textFilesRef.current = next;
     setTextFiles(next);
+    enqueueDraftAttachmentUpload('text', id, file);
   }, []);
 
   const addImages = useCallback(
@@ -326,6 +703,8 @@ export function Composer({
         setImages(next);
         setAttachmentError(null);
         setFocusKey((key) => key + 1);
+        // 加入输入框即保存为服务端草稿附件（串行队列保持顺序；上传失败只提示，不阻断编辑与发送）。
+        for (const entry of accepted) enqueueDraftAttachmentUpload('image', entry.id, entry.file);
       }
       if (rejected.length > 0) {
         // 仅提示首个错误，避免一次拖入大量文件时堆砌文案。
@@ -491,6 +870,15 @@ export function Composer({
       ];
       const ok = await onSend(draftRef.current, files);
       if (!ok) return;
+      // 发送成功：尚未保存完的草稿附件标记取消（在途上传完成即自删），随后清空服务端该会话的全部草稿附件。
+      const draftSessionId = draftIdRef.current;
+      for (const image of imagesRef.current) {
+        if (!image.serverId) cancelledAttachmentIdsRef.current.add(image.id);
+      }
+      for (const item of textFilesRef.current) {
+        if (!item.serverId) cancelledAttachmentIdsRef.current.add(item.id);
+      }
+      if (draftSessionId) void api.clearDraftAttachments(draftSessionId).catch(() => undefined);
       imagesRef.current.forEach((image) => URL.revokeObjectURL(image.previewUrl));
       imagesRef.current = [];
       setImages([]);
@@ -500,6 +888,11 @@ export function Composer({
       setVoiceError(null);
       baselineRef.current = '';
       applyDraft('');
+      // 发送成功即丢弃该会话草稿：清本地缓存、作废拉取中的旧稿、取消待发的防抖保存，并把空草稿写回服务端。
+      draftVersionRef.current += 1;
+      cancelPendingDraftSave();
+      clearSessionDraft(draftIdRef.current);
+      pushDraftToServer(false);
       setFocusKey((key) => key + 1);
       window.requestAnimationFrame(() => textareaRef.current?.focus());
     } catch (err) {
@@ -585,6 +978,7 @@ export function Composer({
           onChange={(event) => {
             draftRef.current = event.target.value;
             setValue(event.target.value);
+            markDraftDirty();
           }}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}

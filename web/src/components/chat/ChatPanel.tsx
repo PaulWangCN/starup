@@ -816,6 +816,7 @@ export function ChatPanel({
             running={running}
             stopping={hook.stopping}
             sending={hook.sending}
+            draftId={sessionId}
             sendDisabled={sendDisabled}
             sendDisabledReason={sendDisabledReason}
             placeholderText={

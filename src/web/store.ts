@@ -537,6 +537,23 @@ export class WebStore {
       CREATE INDEX IF NOT EXISTS idx_sessions_kind ON sessions(kind);
       CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id);
       CREATE INDEX IF NOT EXISTS idx_sessions_agent ON sessions(agent_id);
+      CREATE TABLE IF NOT EXISTS session_drafts (
+        session_id TEXT PRIMARY KEY,
+        text TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS draft_attachments (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        kind TEXT NOT NULL DEFAULT 'image',
+        mime TEXT NOT NULL,
+        name TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        file_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_draft_attachments_session ON draft_attachments(session_id, position);
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY,
         session_id TEXT NOT NULL,
@@ -2443,6 +2460,84 @@ export class WebStore {
     return Number(info.changes) || 0;
   }
 
+  /** 读取会话输入框草稿；无草稿返回空串。 */
+  getSessionDraft(sessionId: string): string {
+    const row = this.stmt('SELECT text FROM session_drafts WHERE session_id = ?').get(sessionId) as
+      | { text?: unknown }
+      | undefined;
+    return typeof row?.text === 'string' ? row.text : '';
+  }
+
+  /** 写入会话输入框草稿；空文本等价于删除该会话草稿（不留空行）。 */
+  saveSessionDraft(sessionId: string, text: string, now = Date.now()): void {
+    if (!text) {
+      this.stmt('DELETE FROM session_drafts WHERE session_id = ?').run(sessionId);
+      return;
+    }
+    this.stmt(
+      `INSERT INTO session_drafts (session_id, text, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(session_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at`
+    ).run(sessionId, text, now);
+  }
+
+  /** 删除会话输入框草稿；会话删除时随会话一并清理。 */
+  deleteSessionDraft(sessionId: string): void {
+    this.stmt('DELETE FROM session_drafts WHERE session_id = ?').run(sessionId);
+  }
+
+  /** 列出会话的草稿附件（按添加顺序；messageId 恒为 null，草稿附件未绑定任何消息）。 */
+  listDraftAttachments(sessionId: string): StoredAttachment[] {
+    const rows = this.stmt(
+      'SELECT * FROM draft_attachments WHERE session_id = ? ORDER BY position ASC, created_at ASC, id ASC'
+    ).all(sessionId) as any[];
+    return rows.map((r) => this.attachmentRow(r));
+  }
+
+  getDraftAttachment(id: string): StoredAttachment | null {
+    const row = this.stmt('SELECT * FROM draft_attachments WHERE id = ?').get(id) as any;
+    return row ? this.attachmentRow(row) : null;
+  }
+
+  /** 追加一个草稿附件：position 在会话内递增，保持添加顺序。 */
+  insertDraftAttachment(input: StoredAttachment): StoredAttachment {
+    const tx = this.db.transaction(() => {
+      const row = this.stmt('SELECT COALESCE(MAX(position), 0) AS p FROM draft_attachments WHERE session_id = ?').get(
+        input.sessionId
+      ) as { p: number };
+      this.stmt(
+        `INSERT INTO draft_attachments (id, session_id, position, kind, mime, name, size, file_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        input.id,
+        input.sessionId,
+        Number(row.p) + 1,
+        input.kind,
+        input.mime,
+        input.name,
+        input.size,
+        input.fileName,
+        input.createdAt
+      );
+    });
+    tx();
+    return input;
+  }
+
+  /** 删除单个草稿附件记录，返回被删除的记录（供调用方清理磁盘文件）；不存在返回 null。 */
+  deleteDraftAttachment(id: string): StoredAttachment | null {
+    const row = this.getDraftAttachment(id);
+    if (!row) return null;
+    this.stmt('DELETE FROM draft_attachments WHERE id = ?').run(id);
+    return row;
+  }
+
+  /** 删除会话的全部草稿附件记录，返回被删除的记录（供调用方清理磁盘文件）。 */
+  deleteDraftAttachmentsBySession(sessionId: string): StoredAttachment[] {
+    const rows = this.listDraftAttachments(sessionId);
+    if (rows.length) this.stmt('DELETE FROM draft_attachments WHERE session_id = ?').run(sessionId);
+    return rows;
+  }
+
   deleteSession(id: string): void {
     const removedSessionIds: string[] = [id];
     const tx = this.db.transaction(() => {
@@ -2462,6 +2557,8 @@ export class WebStore {
         this.stmt('DELETE FROM acp_message_refs WHERE session_id = ?').run(c.id);
         this.stmt('DELETE FROM acp_blocks WHERE session_id = ?').run(c.id);
         this.stmt('DELETE FROM model_usage WHERE session_id = ?').run(c.id);
+        this.stmt('DELETE FROM session_drafts WHERE session_id = ?').run(c.id);
+        this.stmt('DELETE FROM draft_attachments WHERE session_id = ?').run(c.id);
         this.stmt('DELETE FROM sessions WHERE id = ?').run(c.id);
       }
       if (isTask) {
@@ -2489,6 +2586,8 @@ export class WebStore {
       this.stmt('DELETE FROM model_usage WHERE session_id = ?').run(id);
       this.stmt("DELETE FROM memories WHERE scope = 'session' AND session_id = ?").run(id);
       this.stmt('DELETE FROM memory_digests WHERE session_id = ?').run(id);
+      this.stmt('DELETE FROM session_drafts WHERE session_id = ?').run(id);
+      this.stmt('DELETE FROM draft_attachments WHERE session_id = ?').run(id);
       this.stmt('DELETE FROM sessions WHERE id = ?').run(id);
       // 会话/任务删除时，连同主控为其按需生成的动态 Agent 一并清理（不残留孤儿）。
       for (const sid of removedSessionIds) {

@@ -17,6 +17,7 @@ import {
   verifyDeliveryReceipt,
 } from './receipt';
 import { BadRequestError, ConflictError, HttpError, NotFoundError } from './types';
+import { MAX_CHAT_DRAFT_CHARS } from '../shared/chatDraft';
 import {
   activateProvider,
   createProvider,
@@ -1016,6 +1017,65 @@ export function createWebApp(
     })
   );
 
+  // 对话输入框草稿：按会话保存文字与待发送附件（不入消息、不进模型上下文），切换页面/会话或重启应用后可恢复。
+  app.get(
+    '/api/sessions/:id/draft',
+    h(async (req: any, res: any) => {
+      if (!store.getSessionRow(req.params.id)) throw new NotFoundError('会话不存在');
+      res.json({
+        draft: store.getSessionDraft(req.params.id),
+        attachments: runner.mediaService.listDraftAttachments(req.params.id),
+      });
+    })
+  );
+
+  app.put(
+    '/api/sessions/:id/draft',
+    h(async (req: any, res: any) => {
+      if (!store.getSessionRow(req.params.id)) throw new NotFoundError('会话不存在');
+      const text = req.body?.text;
+      if (typeof text !== 'string') throw new BadRequestError('text 必须是字符串');
+      if (text.length > MAX_CHAT_DRAFT_CHARS) {
+        throw new BadRequestError(`草稿过长（最多 ${MAX_CHAT_DRAFT_CHARS} 字符）`);
+      }
+      store.saveSessionDraft(req.params.id, text);
+      res.json({ ok: true });
+    })
+  );
+
+  // 草稿附件：添加一个待发送附件（与消息附件同一套校验与上限：最多 6 个、图片 ≤8MB、文本 ≤256KB）。
+  app.post(
+    '/api/sessions/:id/draft/attachments',
+    h(async (req: any, res: any) => {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const isText = body.kind === 'text' || (typeof body.text === 'string' && !body.dataUrl);
+      const attachment = isText
+        ? runner.mediaService.saveDraftText(req.params.id, body)
+        : runner.mediaService.saveDraftImage(req.params.id, body);
+      res.status(201).json({ ok: true, attachment });
+    })
+  );
+
+  // 清空会话的全部草稿附件（发送成功时调用）。
+  app.delete(
+    '/api/sessions/:id/draft/attachments',
+    h(async (req: any, res: any) => {
+      if (!store.getSessionRow(req.params.id)) throw new NotFoundError('会话不存在');
+      const removed = runner.mediaService.clearDraftAttachments(req.params.id);
+      res.json({ ok: true, removed });
+    })
+  );
+
+  // 移除单个草稿附件（附件必须属于该会话）。
+  app.delete(
+    '/api/sessions/:id/draft/attachments/:attachmentId',
+    h(async (req: any, res: any) => {
+      const removed = runner.mediaService.deleteDraftAttachment(req.params.id, req.params.attachmentId);
+      if (!removed) throw new NotFoundError('草稿附件不存在');
+      res.json({ ok: true });
+    })
+  );
+
   app.post(
     '/api/sessions/:id/model',
     h(async (req: any, res: any) => {
@@ -1103,6 +1163,21 @@ export function createWebApp(
         res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encoded}`);
       }
       res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
+      res.setHeader('Content-Length', String(buffer.length));
+      res.end(buffer);
+    })
+  );
+
+  // 草稿附件内容（输入框恢复草稿时取回图片/文本字节；只读草稿附件表，不触碰已发送消息附件）。
+  app.get(
+    '/api/draft-attachments/:id',
+    h((req: any, res: any) => {
+      const { attachment, buffer } = runner.mediaService.readDraftAttachment(req.params.id);
+      const isText = attachment.kind === 'text';
+      res.setHeader('Content-Type', isText ? 'text/plain; charset=utf-8' : attachment.mime);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      // 草稿附件随时可能被移除或发送后清空，不做缓存。
+      res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Length', String(buffer.length));
       res.end(buffer);
     })
