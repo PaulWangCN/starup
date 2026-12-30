@@ -1,8 +1,7 @@
 /**
  * AI 自我迭代（Evolution）底座测试。
- * 覆盖：习惯档案 CRUD 与 candidate→active、提示词块装配与截断、
- * 从真实任务/评审/验收/指令信号推导候选、提案生成去重与白名单校验、
- * 版本应用（trial/active）、试用效果评估、回滚快照恢复、事件轨迹与 API 冒烟。
+ * 覆盖：习惯档案 CRUD 与 candidate→active、提示词块装配与截断、历史 promptAdditions 迁移、
+ * 从真实任务/评审/验收/指令信号推导候选、指标/趋势/overview 契约与 API 冒烟。
  */
 import * as fs from 'fs';
 import * as http from 'http';
@@ -15,9 +14,9 @@ import { WebRunner } from '../runner';
 import { createWebApp } from '../app';
 import {
   EVOLUTION_SETTING_AUTO_LEARN,
+  EVOLUTION_SETTING_PROMPT_ADDITIONS,
   PROFILE_PROMPT_MAX_CHARS,
   acceptEvolutionPreference,
-  applyEvolutionProposal,
   buildEvolutionOverview,
   buildEvolutionTaskSamples,
   buildProfilePromptBlock,
@@ -26,18 +25,14 @@ import {
   deleteEvolutionPreference,
   derivePreferenceCandidates,
   dismissEvolutionPreference,
-  generateEvolutionProposals,
+  getEvolutionPromptAdditions,
   isAutoLearnEnabled,
   learnEvolutionPreferences,
-  normalizeEvolutionPatch,
-  rejectEvolutionProposal,
-  rollbackEvolutionProposal,
-  rollbackEvolutionVersion,
   setAutoLearn,
   updateEvolutionPreference,
   type EvolutionTaskSample,
 } from '../evolution';
-import type { EvolutionProposalRow } from '../types';
+import type { EvolutionVersionRow } from '../types';
 
 jest.setTimeout(60000);
 
@@ -397,32 +392,69 @@ describe('buildProfilePromptBlock', () => {
     expect(block).toContain('已达注入上限');
   });
 
-  test('应用带 promptAdditions 的版本后，补充提示词进入档案块，回滚后移除', () => {
+  test('提示词补充来自 setting evolution.prompt_additions，章节标题不带版本号', () => {
     const store = tmpStore();
-    const row: EvolutionProposalRow = {
-      id: 'manual-p1',
-      kind: 'profile_prompt',
-      title: '补充提示词',
-      rationale: '测试',
-      evidence: JSON.stringify({ signals: [{ label: 'x', value: 1 }], sampleTasks: [] }),
-      patch: JSON.stringify({ promptAdditions: ['EXTRA-RULE-回复先给结论'] }),
-      status: 'draft',
-      mode: null,
-      before_metrics: null,
-      dedupe_key: `manual:${randomUUID()}`,
-      created_at: NOW,
-      applied_at: null,
-      rolled_back_at: null,
-      version_id: null,
-    };
-    store.insertEvolutionProposal(row);
-    expect(buildProfilePromptBlock(store)).not.toContain('EXTRA-RULE');
-    const applied = applyEvolutionProposal(store, 'manual-p1', { mode: 'active', now: NOW });
-    const block = buildProfilePromptBlock(store, { now: NOW + 1000 });
+    expect(buildProfilePromptBlock(store)).toBe('');
+    store.setSetting(EVOLUTION_SETTING_PROMPT_ADDITIONS, JSON.stringify(['EXTRA-RULE-回复先给结论']));
+    const block = buildProfilePromptBlock(store, { now: NOW });
     expect(block).toContain('EXTRA-RULE-回复先给结论');
+    expect(block).toContain('补充提示词');
+    expect(block).not.toContain('harness v');
     expect(block.length).toBeLessThanOrEqual(PROFILE_PROMPT_MAX_CHARS);
-    rollbackEvolutionVersion(store, applied.version.id, { now: NOW + 2000, reason: '测试回滚' });
-    expect(buildProfilePromptBlock(store, { now: NOW + 3000 })).not.toContain('EXTRA-RULE');
+  });
+
+  test('旧数据：版本快照里的 promptAdditions 首次读取时固化到 setting，之后不再读版本表', () => {
+    const store = tmpStore();
+    const legacy: EvolutionVersionRow = {
+      id: 'ver-legacy',
+      version: 3,
+      created_at: NOW - DAY,
+      note: '旧版本',
+      proposal_id: null,
+      parent_version_id: null,
+      kind: 'apply',
+      snapshot: JSON.stringify({ promptAdditions: ['LEGACY-RULE-先写测试再改代码'], settings: {}, preferenceIds: [], preferenceStates: {} }),
+      prev_snapshot: null,
+      status: 'active',
+      trial: 0,
+      baseline: null,
+      rolled_back_at: null,
+    };
+    store.insertEvolutionVersion(legacy);
+    expect(store.getSetting(EVOLUTION_SETTING_PROMPT_ADDITIONS)).toBeNull();
+
+    const block = buildProfilePromptBlock(store, { now: NOW });
+    expect(block).toContain('LEGACY-RULE-先写测试再改代码');
+    expect(block).not.toContain('harness v');
+    expect(JSON.parse(store.getSetting(EVOLUTION_SETTING_PROMPT_ADDITIONS)!)).toEqual(['LEGACY-RULE-先写测试再改代码']);
+
+    // 固化后不再读版本表：旧版本状态变化、快照清空都不影响结果
+    store.updateEvolutionVersion('ver-legacy', { status: 'superseded', snapshot: JSON.stringify({ promptAdditions: [] }) });
+    expect(getEvolutionPromptAdditions(store)).toEqual(['LEGACY-RULE-先写测试再改代码']);
+    expect(buildProfilePromptBlock(store, { now: NOW + 1000 })).toContain('LEGACY-RULE-先写测试再改代码');
+  });
+
+  test('setting 已存在时优先级高于版本快照', () => {
+    const store = tmpStore();
+    store.setSetting(EVOLUTION_SETTING_PROMPT_ADDITIONS, JSON.stringify(['SETTING-RULE-以设置项为准']));
+    store.insertEvolutionVersion({
+      id: 'ver-legacy-2',
+      version: 1,
+      created_at: NOW - DAY,
+      note: '旧版本',
+      proposal_id: null,
+      parent_version_id: null,
+      kind: 'apply',
+      snapshot: JSON.stringify({ promptAdditions: ['SNAPSHOT-RULE-不应出现'], settings: {}, preferenceIds: [], preferenceStates: {} }),
+      prev_snapshot: null,
+      status: 'active',
+      trial: 0,
+      baseline: null,
+      rolled_back_at: null,
+    });
+    const block = buildProfilePromptBlock(store, { now: NOW });
+    expect(block).toContain('SETTING-RULE-以设置项为准');
+    expect(block).not.toContain('SNAPSHOT-RULE');
   });
 });
 
@@ -529,411 +561,7 @@ describe('从真实信号推导候选偏好', () => {
   });
 });
 
-// ---------------------------------------------------------------- B. 提案 / 版本
-
-describe('提案生成与白名单校验', () => {
-  test('normalizeEvolutionPatch 只接受白名单设置键、合法范围、真实偏好与长度受限的提示词', () => {
-    const store = tmpStore();
-    const pref = createEvolutionPreference(store, { title: 't', instruction: '交付前运行测试并写明结果。', category: 'verification' }, { now: NOW });
-    const ok = normalizeEvolutionPatch(store, {
-      promptAdditions: ['补充规则 A'],
-      preferenceIds: [pref.id],
-      settings: [
-        { key: 'autoCompact', value: '0' },
-        { key: 'memoryAutoExtract', value: '1' },
-        { key: 'plan_approval_default', value: 'always' },
-      ],
-    });
-    expect(ok.settings).toHaveLength(3);
-    expect(ok.preferenceIds).toEqual([pref.id]);
-
-    const invalidPatches: any[] = [
-      { settings: [{ key: 'exec_backend', value: 'local' }] },
-      { settings: [{ key: 'sandbox.enabled', value: '0' }] },
-      { settings: [{ key: 'security.audit', value: 'off' }] },
-      { settings: [{ key: 'provider.apiKey', value: 'sk-xxx' }] },
-      { settings: [{ key: 'autoCompact', value: '5' }] },
-      { settings: [{ key: 'autoCompact', value: 'true' }] },
-      { settings: [{ key: 'plan_approval_default', value: 'sometimes' }] },
-      { settings: [{ key: ' memoryAutoExtract ', value: '1' }] },
-      { preferenceIds: ['does-not-exist'] },
-      { preferenceIds: 'not-array' },
-      { promptAdditions: ['x'.repeat(900)] },
-      { promptAdditions: Array.from({ length: 20 }, (_, i) => `规则 ${i}`) },
-      { promptAdditions: [123] },
-      { unknownField: true, promptAdditions: ['合法规则'] },
-      'not-an-object',
-      [],
-    ];
-    for (const bad of invalidPatches) {
-      expect(() => normalizeEvolutionPatch(store, bad)).toThrow();
-    }
-    // 空 patch 无意义，也不允许
-    expect(() => normalizeEvolutionPatch(store, {})).toThrow();
-  });
-
-  test('有真实信号时生成具体提案；没有信号时返回空并说明，不为凑数编造', () => {
-    const store = tmpStore();
-    const empty = generateEvolutionProposals(store, { now: NOW });
-    expect(empty.createdProposals).toEqual([]);
-    expect(empty.createdPreferences).toEqual([]);
-    expect(empty.message.length).toBeGreaterThan(0);
-    expect(empty.proposals).toEqual([]);
-
-    // 正常任务：不产生提案
-    for (let i = 0; i < 4; i++) seedTask(store, `ok${i}`, { at: NOW - (i + 1) * DAY, reworks: [], cost: 0.05 });
-    const healthy = generateEvolutionProposals(store, { now: NOW });
-    expect(healthy.createdProposals).toEqual([]);
-    expect(healthy.message.length).toBeGreaterThan(0);
-
-    // 验证返工信号 + 上下文超限失败信号
-    const store2 = tmpStore();
-    seedTask(store2, 'v1', { at: NOW - 5 * DAY, reworks: ['缺少验证'] });
-    seedTask(store2, 'v2', { at: NOW - 4 * DAY, reworks: ['没有运行测试'] });
-    seedTask(store2, 'v3', { at: NOW - 3 * DAY, reworks: ['未实际验证'] });
-    seedTask(store2, 'ok1', { at: NOW - 2 * DAY, reworks: [], cost: 0.05 });
-    store2.setSetting('autoCompact', '0');
-    seedTask(store2, 'cx1', { at: NOW - 2 * DAY, outcome: 'failed', pauseKind: 'step_failed', error: '上下文超限：context length exceeded, too many tokens' });
-    seedTask(store2, 'cx2', { at: NOW - DAY, outcome: 'failed', pauseKind: 'step_failed', error: 'prompt too long: token limit exceeded' });
-
-    const result = generateEvolutionProposals(store2, { now: NOW });
-    expect(result.createdPreferences.map((p) => p.patternKey)).toEqual(expect.arrayContaining(['verify_before_deliver']));
-    const created = result.createdProposals;
-    expect(created.length).toBeGreaterThanOrEqual(2);
-    expect(created.length).toBeLessThanOrEqual(6);
-    for (const p of created) {
-      expect(['profile_prompt', 'workflow', 'verification', 'autonomy', 'model_route', 'context']).toContain(p.kind);
-      expect(p.status).toBe('draft');
-      expect(p.rationale.length).toBeGreaterThan(0);
-      expect(p.evidence.signals.length).toBeGreaterThan(0);
-      expect(p.patchSummary.length).toBeGreaterThan(0);
-    }
-    const compactProposal = created.find((p) => p.patch.settings?.some((s) => s.key === 'autoCompact'))!;
-    expect(compactProposal).toBeTruthy();
-    expect(compactProposal.kind).toBe('context');
-    expect(compactProposal.patch.settings).toEqual([{ key: 'autoCompact', value: '1' }]);
-    expect(compactProposal.evidence.signals.some((s) => String(s.label).includes('上下文') || String(s.detail ?? '').includes('上下文'))).toBe(true);
-
-    // 再次生成去重：不重复创建
-    const again = generateEvolutionProposals(store2, { now: NOW + 60_000 });
-    expect(again.createdProposals).toEqual([]);
-    expect(again.proposals.length).toBe(created.length);
-
-    // 应用 autoCompact 提案后，相关设置生效且不会再次建议
-    const applied = applyEvolutionProposal(store2, compactProposal.id, { mode: 'active', now: NOW + 120_000 });
-    expect(store2.getSetting('autoCompact')).toBe('1');
-    expect(applied.version.snapshot.settings.autoCompact).toBe('1');
-    const after = generateEvolutionProposals(store2, { now: NOW + 180_000 });
-    expect(after.createdProposals.some((p) => p.patch.settings?.some((s) => s.key === 'autoCompact'))).toBe(false);
-  });
-
-  test('自动批准/计划失败信号会触发 plan_approval_default 提案', () => {
-    const store = tmpStore();
-    for (let i = 0; i < 4; i++) seedTask(store, `ok${i}`, { at: NOW - (i + 2) * DAY });
-    seedTask(store, 'pf1', { at: NOW - 2 * DAY, outcome: 'failed', planFailed: true, pauseKind: 'plan_failed', error: '计划生成失败' });
-    seedTask(store, 'pf2', { at: NOW - DAY, outcome: 'failed', planFailed: true, pauseKind: 'plan_failed', error: '计划解析失败' });
-    const res = generateEvolutionProposals(store, { now: NOW });
-    const plan = res.createdProposals.find((p) => p.patch.settings?.some((s) => s.key === 'plan_approval_default'));
-    expect(plan).toBeTruthy();
-    expect(plan!.patch.settings).toEqual([{ key: 'plan_approval_default', value: 'always' }]);
-    const applied = applyEvolutionProposal(store, plan!.id, { mode: 'trial', now: NOW });
-    expect(store.getSetting('plan_approval_default')).toBe('always');
-    expect(applied.version.snapshot.settings.plan_approval_default).toBe('always');
-  });
-
-  test('apply 时会再次校验 proposal.patch，非法设置被拒绝且不产生版本', () => {
-    const store = tmpStore();
-    const bad: EvolutionProposalRow = {
-      id: 'bad-1',
-      kind: 'autonomy',
-      title: '危险提案',
-      rationale: 'x',
-      evidence: JSON.stringify({ signals: [], sampleTasks: [] }),
-      patch: JSON.stringify({ settings: [{ key: 'exec_backend', value: 'local' }] }),
-      status: 'draft',
-      mode: null,
-      before_metrics: null,
-      dedupe_key: 'bad:exec_backend',
-      created_at: NOW,
-      applied_at: null,
-      rolled_back_at: null,
-      version_id: null,
-    };
-    store.insertEvolutionProposal(bad);
-    expect(() => applyEvolutionProposal(store, 'bad-1', { now: NOW })).toThrow();
-    expect(store.listEvolutionVersions()).toEqual([]);
-    expect(store.getSetting('exec_backend')).toBeNull();
-    expect(store.getEvolutionProposal('bad-1')!.status).toBe('draft');
-  });
-
-  test('reject 提案后不再可应用，并产生审计事件', () => {
-    const store = tmpStore();
-    const pref = createEvolutionPreference(store, { title: '偏好', instruction: '交付前运行测试。', source: 'learned', evidence: { count: 2, summary: 's', patternKey: 'p1' } }, { now: NOW });
-    const row: EvolutionProposalRow = {
-      id: 'rej-1',
-      kind: 'profile_prompt',
-      title: '启用偏好',
-      rationale: 'x',
-      evidence: JSON.stringify({ signals: [{ label: 'x', value: 1 }], sampleTasks: [] }),
-      patch: JSON.stringify({ preferenceIds: [pref.id] }),
-      status: 'draft',
-      mode: null,
-      before_metrics: null,
-      dedupe_key: `manual:${randomUUID()}`,
-      created_at: NOW,
-      applied_at: null,
-      rolled_back_at: null,
-      version_id: null,
-    };
-    store.insertEvolutionProposal(row);
-    const res = rejectEvolutionProposal(store, 'rej-1', { now: NOW + 1000, reason: '暂不需要' });
-    expect(res.proposal?.status ?? store.getEvolutionProposal('rej-1')!.status).toBe('rejected');
-    expect(() => applyEvolutionProposal(store, 'rej-1', { now: NOW + 2000 })).toThrow();
-    const events = buildEvolutionOverview(store, { now: NOW + 2000, skipAutoLearn: true }).events;
-    expect(events.some((e) => e.type === 'proposal_rejected')).toBe(true);
-  });
-});
-
-describe('版本化应用、试用评估与回滚', () => {
-  /** 基线：4 个已交付任务，其中 2 个返工、1 次返工，另 1 个失败；成本偏高。 */
-  function seedBaseline(store: WebStore, base: number): void {
-    seedTask(store, 'b1', { at: base - 10 * DAY, reworks: ['缺少验证'], cost: 0.4 });
-    seedTask(store, 'b2', { at: base - 9 * DAY, reworks: ['缺少验证'], cost: 0.4 });
-    seedTask(store, 'b3', { at: base - 8 * DAY, reworks: [], cost: 0.4 });
-    seedTask(store, 'b4', { at: base - 7 * DAY, outcome: 'failed', error: '执行失败', cost: 0.8 });
-  }
-
-  test('trial 应用：生成递增版本与基线快照，激活偏好；样本不足 3 个时不判定', () => {
-    const store = tmpStore();
-    seedBaseline(store, NOW);
-    const cand = createEvolutionPreference(
-      store,
-      { title: '交付前运行验证', instruction: '交付前必须运行测试并在回执中写明结果。', category: 'verification', source: 'learned', evidence: { count: 3, summary: '3 个任务缺少验证', patternKey: 'verify_before_deliver' } },
-      { now: NOW - DAY }
-    );
-    const row: EvolutionProposalRow = {
-      id: 'trial-1',
-      kind: 'verification',
-      title: '启用交付前验证偏好',
-      rationale: '近期多次因缺少验证被退回。',
-      evidence: JSON.stringify({ signals: [{ label: '缺少验证的返工', value: 2 }], sampleTasks: [] }),
-      patch: JSON.stringify({ preferenceIds: [cand.id], settings: [{ key: 'autoCompact', value: '0' }], promptAdditions: ['TRIAL-RULE-每次交付都列出运行的验证命令'] }),
-      status: 'draft',
-      mode: null,
-      before_metrics: null,
-      dedupe_key: 'manual:trial-1',
-      created_at: NOW,
-      applied_at: null,
-      rolled_back_at: null,
-      version_id: null,
-    };
-    store.insertEvolutionProposal(row);
-
-    const res = applyEvolutionProposal(store, 'trial-1', { mode: 'trial', now: NOW });
-    expect(res.version.version).toBe(1);
-    expect(res.version.status).toBe('trial');
-    expect(res.version.trial).toBe(true);
-    expect(res.proposal.status).toBe('trial');
-    expect(res.proposal.versionId).toBe(res.version.id);
-    expect(res.version.snapshot.promptAdditions).toEqual(['TRIAL-RULE-每次交付都列出运行的验证命令']);
-    expect(res.version.snapshot.settings.autoCompact).toBe('0');
-    expect(res.version.snapshot.preferenceIds).toContain(cand.id);
-    expect(store.getSetting('autoCompact')).toBe('0');
-    expect(store.getEvolutionPreference(cand.id)!.status).toBe('active');
-    expect(store.getEvolutionPreference(cand.id)!.accepted_at).toBe(NOW);
-    // 基线取自应用前的终态任务
-    expect(res.version.baseline).toBeTruthy();
-    expect(res.version.baseline!.metrics.sampleCount).toBe(4);
-    expect(res.version.baseline!.metrics.passRate).toBeCloseTo(1 / 3, 5);
-    expect(res.version.baseline!.metrics.failureRate).toBeCloseTo(0.25, 5);
-    expect(res.version.baseline!.metrics.avgReworks).toBeCloseTo(2 / 3, 5);
-    expect(res.version.baseline!.patchPreferencePreviousStates[cand.id]).toBe('candidate');
-    expect(res.proposal.evaluation!.status).toBe('inconclusive');
-    expect(res.proposal.evaluation!.recommendation).toBe('observe');
-
-    const overview = buildEvolutionOverview(store, { now: NOW + 1000, skipAutoLearn: true });
-    expect(overview.version.active!.version).toBe(1);
-    expect(overview.version.history).toHaveLength(1);
-    expect(overview.preferences.find((p) => p.id === cand.id)!.status).toBe('active');
-    expect(overview.preferences.find((p) => p.id === cand.id)!.appliedCount).toBe(1);
-    expect(overview.events.some((e) => e.type === 'applied')).toBe(true);
-    expect(buildProfilePromptBlock(store, { now: NOW })).toContain('TRIAL-RULE-每次交付都列出运行的验证命令');
-
-    // 已应用的提案不能再次应用
-    expect(() => applyEvolutionProposal(store, 'trial-1', { now: NOW + 2000 })).toThrow();
-  });
-
-  test('试用后明显改善 → improving/keep；回滚恢复快照与偏好状态，并保留历史链', () => {
-    const store = tmpStore();
-    seedBaseline(store, NOW);
-    const cand = createEvolutionPreference(
-      store,
-      { title: '交付前运行验证', instruction: '交付前必须运行测试并在回执中写明结果。', category: 'verification', source: 'learned', evidence: { count: 3, summary: 's', patternKey: 'verify_before_deliver' } },
-      { now: NOW - DAY }
-    );
-    const row: EvolutionProposalRow = {
-      id: 'imp-1',
-      kind: 'verification',
-      title: '启用交付前验证偏好',
-      rationale: 'x',
-      evidence: JSON.stringify({ signals: [], sampleTasks: [] }),
-      patch: JSON.stringify({ preferenceIds: [cand.id], settings: [{ key: 'autoCompact', value: '0' }] }),
-      status: 'draft',
-      mode: null,
-      before_metrics: null,
-      dedupe_key: 'manual:imp-1',
-      created_at: NOW,
-      applied_at: null,
-      rolled_back_at: null,
-      version_id: null,
-    };
-    store.insertEvolutionProposal(row);
-    const applied = applyEvolutionProposal(store, 'imp-1', { mode: 'trial', now: NOW });
-
-    // 试用期：4 个一次通过、低成本的任务
-    for (let i = 1; i <= 4; i++) seedTask(store, `g${i}`, { at: NOW + i * DAY, reworks: [], cost: 0.1 });
-    const now2 = NOW + 5 * DAY;
-    const overview = buildEvolutionOverview(store, { now: now2, skipAutoLearn: true });
-    const proposal = overview.proposals.find((p) => p.id === 'imp-1')!;
-    expect(proposal.evaluation!.status).toBe('improving');
-    expect(proposal.evaluation!.sampleSize).toBe(4);
-    expect(proposal.evaluation!.trial.passRate).toBe(1);
-    expect(proposal.evaluation!.baseline!.passRate).toBeCloseTo(1 / 3, 5);
-    expect(proposal.evaluation!.deltas.passRate!).toBeGreaterThan(0);
-    expect(proposal.evaluation!.deltas.failureRate!).toBeLessThan(0);
-    expect(proposal.evaluation!.recommendation).toBe('keep');
-    expect(proposal.recommendation).toBe('keep');
-    expect(proposal.afterMetrics!.sampleCount).toBe(4);
-    expect(overview.version.active!.evaluation!.status).toBe('improving');
-
-    // 回滚：恢复快照
-    const rb = rollbackEvolutionVersion(store, applied.version.id, { now: now2 + 1000, reason: '手动回滚测试' });
-    expect(rb.version.version).toBe(2);
-    expect(rb.version.status).toBe('active');
-    expect(rb.version.kind).toBe('rollback');
-    expect(rb.version.parentVersionId).toBe(applied.version.id);
-    expect(rb.version.snapshot.promptAdditions).toEqual([]);
-    expect(rb.version.snapshot.preferenceIds).not.toContain(cand.id);
-    expect(store.getSetting('autoCompact')).toBeNull();
-    expect(store.getEvolutionPreference(cand.id)!.status).toBe('candidate');
-
-    const hist = buildEvolutionOverview(store, { now: now2 + 2000, skipAutoLearn: true });
-    expect(hist.version.active!.version).toBe(2);
-    expect(hist.version.history.map((v) => v.version)).toEqual([2, 1]);
-    const old = hist.version.history.find((v) => v.version === 1)!;
-    expect(old.status).toBe('rolled_back');
-    expect(old.rolledBackAt).toBe(now2 + 1000);
-    expect(hist.proposals.find((p) => p.id === 'imp-1')!.status).toBe('rolled_back');
-    expect(hist.events.some((e) => e.type === 'rollback')).toBe(true);
-    // 已回滚版本不能再次回滚
-    expect(() => rollbackEvolutionVersion(store, applied.version.id, { now: now2 + 3000 })).toThrow();
-    expect(() => rollbackEvolutionProposal(store, 'imp-1', { now: now2 + 3000 })).toThrow();
-  });
-
-  test('试用期明显回归 → regressing 且建议回滚（不自动回滚）；样本文本可回滚', () => {
-    const store = tmpStore();
-    // 基线：4 个全部一次通过、低成本
-    for (let i = 0; i < 4; i++) seedTask(store, `good${i}`, { at: NOW - (6 - i) * DAY, reworks: [], cost: 0.1 });
-    const row: EvolutionProposalRow = {
-      id: 'reg-1',
-      kind: 'profile_prompt',
-      title: '增加一段提示词',
-      rationale: 'x',
-      evidence: JSON.stringify({ signals: [], sampleTasks: [] }),
-      patch: JSON.stringify({ promptAdditions: ['REG-RULE-测试回滚提示词'] }),
-      status: 'draft',
-      mode: null,
-      before_metrics: null,
-      dedupe_key: 'manual:reg-1',
-      created_at: NOW,
-      applied_at: null,
-      rolled_back_at: null,
-      version_id: null,
-    };
-    store.insertEvolutionProposal(row);
-    const applied = applyEvolutionProposal(store, 'reg-1', { mode: 'trial', now: NOW });
-
-    // 试用期：4 个失败任务
-    for (let i = 1; i <= 4; i++) seedTask(store, `bad${i}`, { at: NOW + i * DAY, outcome: 'failed', error: '执行失败', cost: 0.1 });
-    const now2 = NOW + 5 * DAY;
-    const overview = buildEvolutionOverview(store, { now: now2, skipAutoLearn: true });
-    const proposal = overview.proposals.find((p) => p.id === 'reg-1')!;
-    expect(proposal.status).toBe('trial');
-    expect(proposal.evaluation!.status).toBe('regressing');
-    expect(proposal.recommendation).toBe('rollback');
-    expect(proposal.evaluation!.recommendation).toBe('rollback');
-    expect(proposal.evaluation!.regressions.length).toBeGreaterThan(0);
-    expect(proposal.evaluation!.trial.failureRate).toBe(1);
-    expect(proposal.evaluation!.baseline!.failureRate).toBe(0);
-    // 默认不自动回滚：版本仍为 trial
-    expect(overview.version.active!.status).toBe('trial');
-
-    const rb = rollbackEvolutionProposal(store, 'reg-1', { now: now2 + 1000 });
-    expect(rb.version.snapshot.promptAdditions).toEqual([]);
-    expect(store.getEvolutionProposal('reg-1')!.status).toBe('rolled_back');
-    expect(buildProfilePromptBlock(store, { now: now2 + 2000 })).not.toContain('REG-RULE');
-  });
-
-  test('连续应用两个提案：第二个叠加第一个快照；回滚到上一个快照并保留 superseded 历史', () => {
-    const store = tmpStore();
-    seedBaseline(store, NOW);
-    const mk = (id: string, patch: any, title: string): void => {
-      store.insertEvolutionProposal({
-        id,
-        kind: 'profile_prompt',
-        title,
-        rationale: 'x',
-        evidence: JSON.stringify({ signals: [], sampleTasks: [] }),
-        patch: JSON.stringify(patch),
-        status: 'draft',
-        mode: null,
-        before_metrics: null,
-        dedupe_key: `manual:${id}`,
-        created_at: NOW,
-        applied_at: null,
-        rolled_back_at: null,
-        version_id: null,
-      });
-    };
-    mk('s1', { promptAdditions: ['RULE-ONE'], settings: [{ key: 'autoCompact', value: '0' }] }, '提案一');
-    mk('s2', { promptAdditions: ['RULE-TWO'], settings: [{ key: 'memoryAutoExtract', value: '1' }, { key: 'plan_approval_default', value: 'always' }] }, '提案二');
-
-    const v1 = applyEvolutionProposal(store, 's1', { mode: 'active', now: NOW });
-    expect(v1.version.version).toBe(1);
-    expect(v1.version.status).toBe('active');
-    const v2 = applyEvolutionProposal(store, 's2', { mode: 'trial', now: NOW + 10_000 });
-    expect(v2.version.version).toBe(2);
-    expect(v2.version.snapshot.promptAdditions).toEqual(['RULE-ONE', 'RULE-TWO']);
-    expect(v2.version.snapshot.settings).toEqual({ autoCompact: '0', memoryAutoExtract: '1', plan_approval_default: 'always' });
-    expect(store.getSetting('autoCompact')).toBe('0');
-    expect(store.getSetting('memoryAutoExtract')).toBe('1');
-    expect(store.getSetting('plan_approval_default')).toBe('always');
-    expect(store.getEvolutionProposal('s1')!.status).toBe('superseded');
-    expect(store.getEvolutionVersion(v1.version.id)!.status).toBe('superseded');
-
-    const rb = rollbackEvolutionVersion(store, v2.version.id, { now: NOW + 20_000 });
-    expect(rb.version.version).toBe(3);
-    expect(rb.version.snapshot.promptAdditions).toEqual(['RULE-ONE']);
-    expect(rb.version.snapshot.settings).toEqual({ autoCompact: '0' });
-    expect(store.getSetting('autoCompact')).toBe('0');
-    expect(store.getSetting('memoryAutoExtract')).toBeNull();
-    expect(store.getSetting('plan_approval_default')).toBeNull();
-    expect(store.getEvolutionProposal('s2')!.status).toBe('rolled_back');
-    // 被取代的旧版本不可直接回滚
-    expect(() => rollbackEvolutionVersion(store, v1.version.id, { now: NOW + 30_000 })).toThrow();
-    // 可以回滚当前生效的 v3（恢复 v2 的快照链）
-    const rb2 = rollbackEvolutionVersion(store, rb.version.id, { now: NOW + 40_000 });
-    expect(rb2.version.version).toBe(4);
-    expect(rb2.version.snapshot.promptAdditions).toEqual(['RULE-ONE', 'RULE-TWO']);
-    expect(store.getSetting('plan_approval_default')).toBe('always');
-    const all = store.listEvolutionVersions();
-    expect(all.map((v) => v.version)).toEqual([4, 3, 2, 1]);
-    expect(all.find((v) => v.version === 1)!.status).toBe('superseded');
-    expect(all.find((v) => v.version === 2)!.status).toBe('rolled_back');
-    expect(all.find((v) => v.version === 3)!.status).toBe('rolled_back');
-    expect(all.find((v) => v.version === 4)!.status).toBe('active');
-  });
-});
+// ---------------------------------------------------------------- B. 指标与趋势
 
 describe('指标快照与趋势', () => {
   test('computeEvolutionMetrics 按定义计算；空样本指标为 null', () => {
@@ -988,10 +616,15 @@ describe('指标快照与趋势', () => {
     const store = tmpStore();
     const empty = buildEvolutionOverview(store, { now: NOW });
     expect(empty.generatedAt).toBe(NOW);
-    expect(empty.version.active).toBeNull();
-    expect(empty.version.history).toEqual([]);
     expect(empty.preferences).toEqual([]);
-    expect(empty.proposals).toEqual([]);
+    // 自动调优契约已移除：不再返回提案 / 版本 / 白名单 / 事件 / 设置与试用指标
+    expect(empty).not.toHaveProperty('proposals');
+    expect(empty).not.toHaveProperty('version');
+    expect(empty).not.toHaveProperty('whitelist');
+    expect(empty).not.toHaveProperty('settings');
+    expect(empty).not.toHaveProperty('events');
+    expect(empty.metrics).not.toHaveProperty('baseline');
+    expect(empty.metrics).not.toHaveProperty('trial');
     expect(empty.metrics.overall.sampleCount).toBe(0);
     expect(empty.metrics.trend).toHaveLength(14);
     expect(empty.learning.autoLearn).toBe(true);
@@ -999,7 +632,7 @@ describe('指标快照与趋势', () => {
     expect(empty.learning.lastLearnedAt).toBe(NOW);
     expect(buildEvolutionOverview(tmpStore(), { now: NOW }).learning.lastLearnedAt).toBe(NOW);
     expect(buildEvolutionOverview(tmpStore(), { now: NOW, skipAutoLearn: true }).learning.lastLearnedAt).toBeNull();
-    expect(Array.isArray(empty.events)).toBe(true);
+    expect(empty.samples).toEqual({ windowTasks: 0, windowDays: 30, inProgress: 0, terminal: 0 });
 
     seedTask(store, 't1', { at: NOW - DAY, reworks: [], cost: 0.2, tokens: 1000 });
     seedTask(store, 't2', { at: NOW - 2 * DAY, outcome: 'failed', error: '执行失败' });
@@ -1067,7 +700,13 @@ describe('Evolution API', () => {
   test('overview / 偏好 CRUD / accept / 设置开关', async () => {
     const empty = await api('GET', '/evolution/overview');
     expect(empty.status).toBe(200);
-    expect(empty.data.version.active).toBeNull();
+    expect(empty.data).not.toHaveProperty('proposals');
+    expect(empty.data).not.toHaveProperty('version');
+    expect(empty.data).not.toHaveProperty('whitelist');
+    expect(empty.data).not.toHaveProperty('settings');
+    expect(empty.data).not.toHaveProperty('events');
+    expect(empty.data.metrics).not.toHaveProperty('baseline');
+    expect(empty.data.metrics).not.toHaveProperty('trial');
     expect(empty.data.metrics.trend).toHaveLength(14);
     expect(empty.data.learning.autoLearn).toBe(true);
 
@@ -1100,6 +739,7 @@ describe('Evolution API', () => {
     expect(off.data.learning.autoLearn).toBe(false);
     const badSetting = await api('PUT', '/evolution/settings', { autoLearn: true, exec_backend: 'local' });
     expect(badSetting.status).toBeGreaterThanOrEqual(400);
+    expect(String(badSetting.data?.error ?? '')).toContain('仅支持设置 autoLearn');
 
     const removed = await api('DELETE', `/evolution/preferences/${id}`);
     expect([200, 204]).toContain(removed.status);
@@ -1107,8 +747,8 @@ describe('Evolution API', () => {
     expect(missing.status).toBe(404);
   });
 
-  test('learn / generate / apply / rollback 全链路', async () => {
-    // 通过 Store 播种真实任务信号，再走 HTTP 全链路
+  test('learn 生成候选；已移除的调优/版本路由返回 404', async () => {
+    // 通过 Store 播种真实任务信号，再走 HTTP
     seedTask(store, 'api-v1', { at: Date.now() - 3 * DAY, reworks: ['缺少验证，没有运行测试'] });
     seedTask(store, 'api-v2', { at: Date.now() - 2 * DAY, reworks: ['未实际验证，测试缺失'] });
     seedTask(store, 'api-v3', { at: Date.now() - DAY, reworks: ['交付前没有运行测试'] });
@@ -1119,40 +759,21 @@ describe('Evolution API', () => {
     expect(learned.status).toBe(200);
     expect(learned.data.created.length).toBeGreaterThanOrEqual(1);
     expect(learned.data.overview.preferences.some((p: any) => p.status === 'candidate')).toBe(true);
+    expect(learned.data.overview).not.toHaveProperty('proposals');
+    expect(learned.data.overview).not.toHaveProperty('version');
 
-    const generated = await api('POST', '/evolution/proposals/generate');
-    expect(generated.status).toBe(200);
-    expect(generated.data.createdProposals.length).toBeGreaterThanOrEqual(1);
-    for (const p of generated.data.createdProposals) expect(p.status).toBe('draft');
-    const proposal = generated.data.createdProposals.find((p: any) => (p.patch.preferenceIds ?? []).length > 0);
-    expect(proposal).toBeTruthy();
-
-    const badMode = await api('POST', `/evolution/proposals/${proposal.id}/apply`, { mode: 'forever' });
-    expect(badMode.status).toBeGreaterThanOrEqual(400);
-
-    const applied = await api('POST', `/evolution/proposals/${proposal.id}/apply`, { mode: 'trial' });
-    expect(applied.status).toBe(200);
-    expect(applied.data.version.version).toBe(1);
-    expect(applied.data.proposal.status).toBe('trial');
-    expect(applied.data.overview.version.active.version).toBe(1);
-    expect(applied.data.overview.preferences.some((p: any) => p.id === proposal.patch.preferenceIds[0] && p.status === 'active' && p.appliedCount === 1)).toBe(true);
-
-    const versions = await api('GET', '/evolution/versions');
-    expect(versions.status).toBe(200);
-    expect(versions.data.active.version).toBe(1);
-    expect(versions.data.history).toHaveLength(1);
-
-    const rb = await api('POST', `/evolution/versions/${applied.data.version.id}/rollback`, { reason: 'API 冒烟回滚' });
-    expect(rb.status).toBe(200);
-    expect(rb.data.version.version).toBe(2);
-    expect(rb.data.overview.version.active.version).toBe(2);
-    expect(rb.data.overview.preferences.some((p: any) => p.id === proposal.patch.preferenceIds[0] && p.status === 'candidate')).toBe(true);
-    expect(rb.data.overview.proposals.find((p: any) => p.id === proposal.id).status).toBe('rolled_back');
-
-    // 再回滚已失效版本 → 4xx
-    const again = await api('POST', `/evolution/proposals/${proposal.id}/rollback`);
-    expect(again.status).toBeGreaterThanOrEqual(400);
-    expect(again.status).toBeLessThan(500);
+    const removedRoutes: Array<[string, string, any?]> = [
+      ['GET', '/evolution/versions'],
+      ['POST', '/evolution/proposals/generate', {}],
+      ['POST', '/evolution/proposals/any-id/apply', { mode: 'trial' }],
+      ['POST', '/evolution/proposals/any-id/reject', {}],
+      ['POST', '/evolution/proposals/any-id/rollback', {}],
+      ['POST', '/evolution/versions/1/rollback', {}],
+    ];
+    for (const [method, urlPath, body] of removedRoutes) {
+      const res = await api(method, urlPath, body);
+      expect(res.status).toBe(404);
+    }
 
     // 旧接口保持可用
     const legacy = await api('GET', '/self-iteration');
