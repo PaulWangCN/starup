@@ -1198,6 +1198,12 @@ export class WebRunner {
       statusChangedAt: now,
     });
     if (!promoted) throw new ConflictError('对话状态已变化，无法转成任务');
+    // 转任务时任务描述（goal + 验收标准）是用户原始文本，且不经过 sendMessage：补一次按句候选捕获（失败不影响转任务）。
+    try {
+      this.memoryService.captureCandidates(chatId, promoted.workspaceId || null, description);
+    } catch {
+      /* 候选捕获失败不影响转任务与自动流程 */
+    }
     // 会话没有显式模型覆盖（当时走全局默认）时，把当时的有效模型固化到任务行，
     // 保证任务与后续派生的子代理始终与「开启任务的会话」使用的模型一致。
     if (!(promoted.modelConfigId && promoted.modelId) && modelSnapshot) {
@@ -1879,6 +1885,12 @@ export class WebRunner {
       let message: UiMessage | undefined;
       if (description.trim()) {
         message = this.store.addMessage(row.id, { role: 'user', content: description });
+        // autoFlow 分支直接落库任务描述（不经过 sendMessage）：同样做长期记忆候选捕获（按句拆分，失败不影响创建/启动）。
+        try {
+          this.memoryService.captureCandidates(row.id, row.workspaceId || null, description);
+        } catch {
+          /* 候选捕获失败不影响任务创建与自动流程 */
+        }
       }
       // 异步启动自动流程，让创建接口立即返回并在看板/对话页展示任务
       setImmediate(() => {
@@ -2464,6 +2476,15 @@ export class WebRunner {
     this.precheckRunnable(row);
     const runId = randomUUID();
     const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds: opts.attachmentIds });
+    // 长期记忆候选捕获（对齐 sendMessage）：只在 coordinator 模式捕获——总控轮次的内容是任务描述/用户补充要求；
+    // step / worker / review / merge 等模式写入的是编排器生成的提示词或系统通知，不是用户陈述，捕获会产出垃圾候选。
+    if (wf.mode === 'coordinator') {
+      try {
+        this.memoryService.captureCandidates(sessionId, row.workspaceId || null, text);
+      } catch {
+        /* 候选捕获失败不影响流程运行 */
+      }
+    }
     const eventSeq = this.beginRun(row, runId, message.id, wf);
     const run = this.runs.get(sessionId);
     if (!run) throw new HttpError(500, '启动流程运行失败');
@@ -2887,10 +2908,11 @@ export class WebRunner {
     if (row.archivedAt !== null) await this.restoreSession(row.id);
     const runId = randomUUID();
     const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds });
-    // 长期记忆候选捕获（对齐 icex-dsh-memory）：用户消息命中「记住/以后/不要/必须/约定/偏好」等信号词时
+    // 长期记忆候选捕获（对齐 icex-dsh-memory）：用户消息按句拆分、命中「记住/以后/不要/必须/约定/偏好」等信号词时
     // 只进入候选队列，不调用模型、不直接写正式记忆；下次会话摘要里列出，由模型 decide、用户可否决。
+    // 按句捕获避免长消息（>400 字）被整条丢弃。
     try {
-      this.memoryService.captureCandidate(sessionId, row.workspaceId || null, text);
+      this.memoryService.captureCandidates(sessionId, row.workspaceId || null, text);
     } catch {
       /* 候选捕获失败不影响主流程 */
     }
@@ -2962,9 +2984,9 @@ export class WebRunner {
     }
     // 运行中插话不 beginRun：消息与当前 run 共享同一条执行流，由循环在下一轮排空队列后重建上下文。
     const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds });
-    // 长期记忆候选捕获与 sendMessage 对齐（失败不影响插话主流程）。
+    // 长期记忆候选捕获与 sendMessage 对齐（按句拆分；失败不影响插话主流程）。
     try {
-      this.memoryService.captureCandidate(sessionId, row.workspaceId || null, text);
+      this.memoryService.captureCandidates(sessionId, row.workspaceId || null, text);
     } catch {
       /* 候选捕获失败不影响主流程 */
     }
