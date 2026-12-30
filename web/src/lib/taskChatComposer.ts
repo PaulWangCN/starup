@@ -30,6 +30,15 @@ export function buildTaskMessagePayload(
 /** 未配置可用模型时的统一提示（与对话页一致）。 */
 export const TASK_NO_MODEL_MESSAGE = '尚未配置可用模型，请先前往「设置 → 模型」配置';
 
+/**
+ * 会话模型状态守卫：任务会话已加载但解析不出可用模型（session.model === null）。
+ * 发消息 / 插话 / 排队自动发送 / 「处理未解决」等动作在下发前都要先查它，
+ * 否则后端可能先改了任务状态再因无模型启动失败（例如验收卡片把任务重启成执行中后卡住，造成「半重开」）。
+ */
+export function taskModelMissing(session: { model: unknown } | null | undefined): boolean {
+  return !!session && session.model === null;
+}
+
 export function sendFailureFallback(hasAttachments: boolean): string {
   return hasAttachments ? '附件上传或发送失败，请重试' : '发送失败';
 }
