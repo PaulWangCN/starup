@@ -7,7 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { WebStore } from '../store';
-import { COMPLETION_REPORT_TITLE, WorkflowOrchestrator, type WorkflowRunnerLike } from '../orchestrator';
+import { COMPLETION_REPORT_TITLE, WorkflowOrchestrator, isIncompleteVerificationRecord, type WorkflowRunnerLike } from '../orchestrator';
 import type { WorkflowHookContext, WorkflowHooks, WorkflowRunInfo, WorkflowTurnResult } from '../runner';
 import type { SessionRow, TaskArtifact, VerificationRecord } from '../types';
 import { COORDINATOR_AGENT_ID } from '../roles';
@@ -128,6 +128,7 @@ function createTask(store: WebStore, id: string, cwd: string): SessionRow {
 
 interface ReviewCall {
   index: number;
+  sessionId: string;
   prompt: string;
   ctx: WorkflowHookContext;
 }
@@ -182,7 +183,7 @@ class FakeRunner implements WorkflowRunnerLike {
     };
     const result: WorkflowTurnResult = { status: 'completed' };
     if (wf.mode === 'review') {
-      const call: ReviewCall = { index: this.reviewCalls.length, prompt: content, ctx };
+      const call: ReviewCall = { index: this.reviewCalls.length, sessionId, prompt: content, ctx };
       this.reviewCalls.push(call);
       const args = await this.onReview(call);
       if (args && this.workflowHooks?.recordVerification) {
@@ -190,7 +191,6 @@ class FakeRunner implements WorkflowRunnerLike {
         if (!res.success) result.status = 'completed';
       }
     }
-    void sessionId;
     return { runId, result: Promise.resolve(result), message: undefined, eventSeq: 0 };
   }
 
@@ -409,17 +409,173 @@ describe('complete_task 验证门禁与自动返工', () => {
     expect(recordOf(reviewsOf(store, taskId)[0]).passed).toBe(false);
     expect(reviewsOf(store, taskId)[0].title).toContain('验收未通过');
 
+    // 未提交结构化验证结论：门禁不可绕过（complete_task 仍 false、不进待验收），
+    // 但不再落「验收未通过」无效 review 产物、不计入 autoReworkCount，返回系统侧可恢复提示。
     const { store: store2, cwd: cwd2 } = setup('gate-no-record');
     const taskId2 = 'task-gate-norecord';
     createTask(store2, taskId2, cwd2);
     const runner2 = new FakeRunner(store2, () => null);
-    new WorkflowOrchestrator(store2, runner2);
+    const orch2 = new WorkflowOrchestrator(store2, runner2);
     const r2 = await runner2.workflowHooks!.completeTask!(hookCtx(taskId2), { summary: '提交' });
     expect(r2.success).toBe(false);
-    const revs = reviewsOf(store2, taskId2);
+    expect(orch2.getWorkflow(taskId2).phase).not.toBe('awaiting_acceptance');
+    // 模型正常结束但没调用 record_verification：同一 reviewer 会话内被提醒一次
+    expect(runner2.reviewCalls).toHaveLength(2);
+    expect(runner2.reviewCalls[1].sessionId).toBe(runner2.reviewCalls[0].sessionId);
+    expect(runner2.reviewCalls[1].prompt).toContain('record_verification');
+    expect(reviewsOf(store2, taskId2)).toHaveLength(0);
+    expect(store2.getTaskPlan(taskId2)?.autoReworkCount ?? 0).toBe(0);
+    expect(r2.error).toContain('系统侧');
+    expect(r2.error).toContain('重新调用 complete_task');
+    expect(r2.error).not.toContain('请逐条修复以上问题');
+  });
+
+  test('验证子代理始终不提交结构化结论：不产生产物、不计返工、不暂停，可反复重新发起新验证回合', async () => {
+    const { store, cwd } = setup('gate-norecord-repeat');
+    const taskId = 'task-gate-norecord-repeat';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, () => null);
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+    const r1 = await h.completeTask!(hookCtx(taskId), { summary: '第 1 次提交' });
+    expect(r1.success).toBe(false);
+    expect(r1.error).toContain('系统侧');
+    expect(r1.error).toContain('未提交 record_verification');
+    expect(r1.error).not.toContain('请逐条修复以上问题');
+    expect(runner.reviewCalls).toHaveLength(2);
+    expect(reviewsOf(store, taskId)).toHaveLength(0);
+    expect(store.getTaskPlan(taskId)?.autoReworkCount ?? 0).toBe(0);
+
+    // 再多次 complete_task 都会重新拉起新的验证回合并再次被提醒，而不会因系统侧失败累计轮次或被暂停
+    for (let i = 2; i <= 4; i += 1) {
+      const r = await h.completeTask!(hookCtx(taskId), { summary: `第 ${i} 次提交` });
+      expect(r.success).toBe(false);
+      expect(r.error).toContain('重新调用 complete_task');
+      expect(r.error).not.toContain('验证已连续');
+    }
+    expect(runner.reviewCalls).toHaveLength(8);
+    // 每轮一个独立 reviewer 会话，同一轮内 nudge 复用同一会话
+    const sessionIds = Array.from(new Set(runner.reviewCalls.map((c) => c.sessionId)));
+    expect(sessionIds).toHaveLength(4);
+    for (const sid of sessionIds) {
+      expect(runner.reviewCalls.filter((c) => c.sessionId === sid)).toHaveLength(2);
+    }
+    expect(reviewsOf(store, taskId)).toHaveLength(0);
+    const plan = store.getTaskPlan(taskId);
+    expect(plan?.status).not.toBe('paused');
+    expect(plan?.pauseKind ?? null).toBeNull();
+    expect(plan?.autoReworkCount ?? 0).toBe(0);
+    expect(store.listTaskEvents(taskId).some((e) => e.type === 'paused')).toBe(false);
+    const runs = store.listTaskRuns(taskId).filter((x) => x.kind === 'review');
+    expect(runs).toHaveLength(4);
+    expect(runs.every((x) => x.status === 'failed')).toBe(true);
+    expect(String(runs[0].summary ?? '')).toContain('未调用 record_verification');
+    expect(orch.getWorkflow(taskId).phase).not.toBe('awaiting_acceptance');
+  });
+
+  test('验证子代理首次未提交结论、同一会话提醒后提交通过：任务进入待验收且返工计数为 0', async () => {
+    const { store, cwd } = setup('gate-nudge-pass');
+    const taskId = 'task-gate-nudge-pass';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, (call) => (call.index === 0 ? null : PASS_ARGS));
+    const orch = new WorkflowOrchestrator(store, runner);
+    const r = await runner.workflowHooks!.completeTask!(hookCtx(taskId), { summary: '功能已完成' });
+    expect(r.success).toBe(true);
+    expect(runner.reviewCalls).toHaveLength(2);
+    expect(runner.reviewCalls[1].sessionId).toBe(runner.reviewCalls[0].sessionId);
+    expect(runner.reviewCalls[1].prompt).toContain('record_verification');
+    expect(runner.reviewCalls[1].prompt).toContain('系统提醒');
+    const revs = reviewsOf(store, taskId);
     expect(revs).toHaveLength(1);
-    expect(revs[0].title).toContain('验收未通过');
-    expect(recordOf(revs[0]).summary).toContain('未调用 record_verification');
+    expect(recordOf(revs[0]).passed).toBe(true);
+    expect(recordOf(revs[0]).round).toBe(1);
+    expect(store.getTaskPlan(taskId)?.autoReworkCount ?? 0).toBe(0);
+    expect(orch.getWorkflow(taskId).plan?.status).toBe('completed');
+    expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
+    const runs = store.listTaskRuns(taskId).filter((x) => x.kind === 'review');
+    expect(runs).toHaveLength(1);
+    expect(runs[0].status).toBe('completed');
+  });
+
+  test('历史遗留无效记录（未提交结论、指纹与当前改动一致）不短路，重新拉起验证并在通过后成功', async () => {
+    const legacySummary = '验证子代理未调用 record_verification 提交结构化验证结论';
+
+    // 场景 1：只是存在一条历史无效记录（autoReworkCount 尚未被污染）
+    const { store, cwd } = setup('gate-legacy-invalid');
+    const taskId = 'task-gate-legacy-invalid';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, () => PASS_ARGS);
+    const orch = new WorkflowOrchestrator(store, runner);
+    const fingerprint = await (orch as unknown as {
+      computeWorkspaceFingerprint(cwd: string): Promise<string>;
+    }).computeWorkspaceFingerprint(cwd);
+    const legacy = buildVerificationRecord(
+      { passed: false, summary: legacySummary, findings: [], commands: [] },
+      { round: 1, reviewedAt: Date.now(), fingerprint }
+    );
+    expect(isIncompleteVerificationRecord(legacy)).toBe(true);
+    expect(isIncompleteVerificationRecord(buildVerificationRecord({ passed: true, summary: legacySummary, findings: [] }, { round: 1 }))).toBe(false);
+    store.insertTaskArtifact({
+      id: 'rev-legacy-invalid',
+      taskId,
+      stepId: null,
+      stageId: null,
+      type: 'review',
+      title: '验收未通过 · 第 1 轮',
+      content: formatVerificationContent(legacy),
+      createdAt: Date.now(),
+    });
+    const r = await runner.workflowHooks!.completeTask!(hookCtx(taskId), { summary: '重新提交验收' });
+    expect(r.success).toBe(true);
+    expect(runner.reviewCalls).toHaveLength(1);
+    const revs = reviewsOf(store, taskId);
+    expect(revs).toHaveLength(2);
+    expect(recordOf(revs[1]).passed).toBe(true);
+    expect(recordOf(revs[1]).round).toBe(2);
+    expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
+
+    // 场景 2：历史无效记录已把 autoReworkCount 污染到上限并暂停在 review_failed（老任务卡死态）→ 自愈
+    const { store: store2, cwd: cwd2 } = setup('gate-legacy-stuck');
+    const taskId2 = 'task-gate-legacy-stuck';
+    createTask(store2, taskId2, cwd2);
+    const runner2 = new FakeRunner(store2, () => PASS_ARGS);
+    const orch2 = new WorkflowOrchestrator(store2, runner2);
+    const fingerprint2 = await (orch2 as unknown as {
+      computeWorkspaceFingerprint(cwd: string): Promise<string>;
+    }).computeWorkspaceFingerprint(cwd2);
+    const legacy2 = buildVerificationRecord(
+      { passed: false, summary: legacySummary, findings: [], commands: [] },
+      { round: 1, reviewedAt: Date.now(), fingerprint: fingerprint2 }
+    );
+    store2.insertTaskArtifact({
+      id: 'rev-legacy-stuck',
+      taskId: taskId2,
+      stepId: null,
+      stageId: null,
+      type: 'review',
+      title: '验收未通过 · 第 1 轮',
+      content: formatVerificationContent(legacy2),
+      createdAt: Date.now(),
+    });
+    const basePlan = (orch2 as unknown as { ensurePlan(taskId: string): any }).ensurePlan(taskId2);
+    store2.upsertTaskPlan({
+      ...basePlan,
+      status: 'paused',
+      pauseKind: 'review_failed',
+      pauseReason: '只读验证连续 3 轮未通过，已暂停等待你决策',
+      error: '验证未通过',
+      autoReworkCount: 3,
+    });
+    const r2 = await runner2.workflowHooks!.completeTask!(hookCtx(taskId2), { summary: '重新提交验收' });
+    expect(r2.success).toBe(true);
+    expect(runner2.reviewCalls).toHaveLength(1);
+    const plan2 = store2.getTaskPlan(taskId2);
+    expect(plan2?.pauseKind ?? null).toBeNull();
+    expect(plan2?.status).toBe('completed');
+    const revs2 = reviewsOf(store2, taskId2);
+    expect(revs2).toHaveLength(2);
+    expect(recordOf(revs2[1]).passed).toBe(true);
+    expect(orch2.getWorkflow(taskId2).phase).toBe('awaiting_acceptance');
   });
 
   test('连续 3 轮验证未通过后暂停交用户决策，不再自动跑第 4 轮', async () => {
