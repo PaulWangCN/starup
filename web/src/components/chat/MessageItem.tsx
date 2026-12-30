@@ -1,140 +1,16 @@
-import { Suspense, lazy, memo, useState } from 'react';
-import { AlertCircle, CornerDownRight, Loader2, RotateCcw, Sparkles } from 'lucide-react';
+import { memo } from 'react';
+import { AlertCircle, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import type { LiveState, UiMessage } from '../../types';
-import { Badge, Button } from '../ui';
+import type { ProcessFoldStats } from '../../lib/chatTurnGroups';
+import { Button } from '../ui';
 import { cx } from '../../lib/cx';
-import { AcpRefText } from './AcpRefTag';
+import { AssistantBody } from './AssistantBody';
 import { MessageAttachments } from './MessageAttachments';
-import { ReasoningBlock } from './ReasoningBlock';
-import { ToolCallCard, type AnyToolCall } from './ToolCallCard';
+import { ProcessFold } from './ProcessFold';
 
-// 对话页先渲染消息骨架，Markdown 解析与语法高亮在消息实际出现时再按需下载。
-const Markdown = lazy(() => import('../Markdown').then((m) => ({ default: m.Markdown })));
-
-interface AssistantBodyProps {
-  content: string;
-  reasoning?: string | null;
-  toolCalls?: AnyToolCall[];
-  streaming?: boolean;
-  stopped?: boolean;
-  finishReason?: string | null;
-  /** 当前会话有挂起的审批：运行中的工具卡片应显示「等待批准」而不是「执行中」 */
-  awaitingApproval?: boolean;
-}
-
-/**
- * 带工具调用的助手消息里，正文通常只是调用工具前的一句过渡语（例如 “Next I will read …”）。
- * 这类短文本不按正常正文段落渲染，而是压成贴着工具卡片组的弱化「过程说明」：小字号、次要色、单行截断、可展开。
- * 含代码块/标题/列表/多段的较长正文视为正式内容，仍走 msg-content。
- */
-export function isToolPreamble(text: string): boolean {
-  const t = text.trim();
-  if (!t || t.length > 320) return false;
-  if (t.includes('```')) return false;
-  if (/\n\s*\n/.test(t)) return false;
-  if (/(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|>)/.test(t)) return false;
-  return true;
-}
-
-/** 过渡语按纯文本展示，去掉会被裸露出来的常见行内 Markdown 记号（反引号、加粗、链接地址）。 */
-function plainPreamble(text: string): string {
-  return text
-    .replace(/`([^`\n]+)`/g, '$1')
-    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
-    .replace(/__([^_\n]+)__/g, '$1')
-    .replace(/\[([^\]\n]+)\]\((?:https?:)?\/\/[^)\s]+\)/g, '$1');
-}
-
-function ToolPreamble({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  const trimmed = plainPreamble(text.trim());
-  const expandable = trimmed.length > 72 || trimmed.includes('\n');
-  return (
-    <div className={cx('tool-preamble', open && 'is-open')}>
-      <CornerDownRight size={13} className="tool-preamble-icon" aria-hidden="true" />
-      <span className={cx('tool-preamble-text', !open && 'is-clamped')} title={open ? undefined : trimmed}>
-        <AcpRefText text={trimmed} />
-      </span>
-      {expandable && (
-        <button type="button" className="tool-preamble-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-          {open ? '收起' : '展开'}
-        </button>
-      )}
-    </div>
-  );
-}
-
-function AssistantBody({
-  content,
-  reasoning,
-  toolCalls,
-  streaming,
-  stopped,
-  finishReason,
-  awaitingApproval = false,
-}: AssistantBodyProps) {
-  const hasReasoning = !!reasoning && reasoning.trim().length > 0;
-  const toolList = toolCalls ?? [];
-  const hasContent = content.length > 0;
-  const preamble = toolList.length > 0 && hasContent && isToolPreamble(content);
-  const showBody = hasContent && !preamble;
-  const isEmpty = !hasContent && !hasReasoning && toolList.length === 0;
-
-  return (
-    <>
-      {hasReasoning && <ReasoningBlock text={reasoning as string} streaming={streaming} />}
-      {preamble && <ToolPreamble text={content} />}
-      {toolList.length > 0 && (
-        <div className="tool-list">
-          {toolList.map((t) => (
-            <ToolCallCard key={t.id} call={t} awaitingApproval={awaitingApproval} />
-          ))}
-        </div>
-      )}
-      {showBody && (
-        <div className="msg-content">
-          {streaming ? (
-            // 流式阶段只渲染纯文本（增量已由 useChatSession 合批），避免每个增量都重跑 Markdown 解析与语法高亮；
-            // 本轮结束后由落库消息走下面的完整 Markdown 渲染。
-            <div className="md-lazy-fallback">
-              <AcpRefText text={content} />
-            </div>
-          ) : (
-            <Suspense
-              fallback={
-                <div className="md-lazy-fallback">
-                  <AcpRefText text={content} />
-                </div>
-              }
-            >
-              <Markdown content={content} />
-            </Suspense>
-          )}
-          {streaming && <span className="stream-caret" aria-hidden="true" />}
-        </div>
-      )}
-      {streaming && isEmpty && (
-        <div className="thinking-row">
-          <Loader2 size={14} className="spin" aria-hidden="true" />
-          <span>正在思考…</span>
-        </div>
-      )}
-      {stopped && (
-        <div className="msg-foot">
-          <Badge variant="neutral">已停止生成</Badge>
-        </div>
-      )}
-      {!streaming && !stopped && finishReason === 'length' && (
-        <div className="msg-foot">
-          <Badge variant="warn" title="已达到模型单次输出上限，自动续写后仍被截断，可发送「继续」让模型接着写">
-            输出达到长度上限，内容可能不完整
-          </Badge>
-        </div>
-      )}
-      {!streaming && !hasContent && !hasReasoning && toolList.length === 0 && <div className="msg-muted">（无内容）</div>}
-    </>
-  );
-}
+// 复用正文渲染：外部（含历史调用方）可继续从 MessageItem 引入。
+export { AssistantBody, isToolPreamble } from './AssistantBody';
+export type { AssistantBodyProps } from './AssistantBody';
 
 export interface MessageItemProps {
   message: UiMessage;
@@ -218,6 +94,33 @@ export const MessageItem = memo(function MessageItem({ message, canRetry, retryi
           stopped={message.stopped}
           finishReason={message.finishReason}
         />
+      </div>
+    </div>
+  );
+});
+
+export interface ProcessTurnProps {
+  /** 该轮被收起的过程消息（思考 / 工具调用 / 过渡语），保持原顺序 */
+  process: UiMessage[];
+  /** 最终回答消息：正文留在这里显示，其 reasoning 进入折叠体 */
+  final: UiMessage;
+  stats: ProcessFoldStats;
+}
+
+/**
+ * 已折叠的一轮问答：上一条可展开的「执行过程」折叠条 + 下方最终回答正文。
+ * 最终回答不再渲染自身 reasoning（它在折叠体内，由 ProcessFold 负责），
+ * 整体结构与普通助手消息一致：只有一个头像（.msg-avatar）与一个 .msg-main。
+ */
+export const ProcessTurn = memo(function ProcessTurn({ process, final, stats }: ProcessTurnProps) {
+  return (
+    <div className="msg msg-assistant">
+      <div className="msg-avatar" aria-hidden="true">
+        <Sparkles size={14} />
+      </div>
+      <div className="msg-main">
+        <ProcessFold process={process} final={final} stats={stats} />
+        <AssistantBody content={final.content} stopped={final.stopped} finishReason={final.finishReason} />
       </div>
     </div>
   );
