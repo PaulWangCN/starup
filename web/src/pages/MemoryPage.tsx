@@ -66,6 +66,9 @@ export function MemoryPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 候选 / 归档面板的加载状态：失败时用页内错误条提示（不标红主列表），并记录是否已完成过一次加载
+  const [sideError, setSideError] = useState<string | null>(null);
+  const [sideLoaded, setSideLoaded] = useState(false);
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState('');
   const [category, setCategory] = useState('');
@@ -97,13 +100,21 @@ export function MemoryPage() {
       setMaxInjected(String(res.settings.maxInjected));
       setMaxChars(String(res.settings.maxChars));
       setError(null);
-      try {
-        const [candRes, archRes] = await Promise.all([api.getMemoryCandidates(), api.getMemoryArchive()]);
-        setCandidates(candRes.candidates);
-        setArchive(archRes.archive);
-      } catch {
-        /* 候选/归档面板加载失败不影响主列表 */
+      // 候选 / 归档面板单独加载：失败不影响主列表，但必须让失败可见（分别提示，另一侧成功的仍正常展示）
+      const [candRes, archRes] = await Promise.allSettled([api.getMemoryCandidates(), api.getMemoryArchive()]);
+      const sideErrors: string[] = [];
+      if (candRes.status === 'fulfilled') {
+        setCandidates(candRes.value.candidates);
+      } else {
+        sideErrors.push(`候选记忆加载失败：${errMsg(candRes.reason, '请稍后重试')}`);
       }
+      if (archRes.status === 'fulfilled') {
+        setArchive(archRes.value.archive);
+      } else {
+        sideErrors.push(`归档记忆加载失败：${errMsg(archRes.reason, '请稍后重试')}`);
+      }
+      setSideError(sideErrors.length ? sideErrors.join('；') : null);
+      setSideLoaded(true);
     } catch (e) {
       if (!silent) setError(errMsg(e, '加载长期记忆失败'));
     } finally {
@@ -331,6 +342,13 @@ export function MemoryPage() {
         </div>
       )}
 
+      {sideError && (
+        <div className="ov-error" role="alert">
+          {sideError}
+          <button type="button" onClick={() => void load(true)}>重试</button>
+        </div>
+      )}
+
       <section className="ins-stats" aria-label="记忆概览">
         <div className="ins-stat"><span className="ins-stat-label">全部记忆</span><strong>{stats?.total ?? '—'}</strong><span className="ins-stat-sub">已启用 {stats?.enabled ?? 0}</span></div>
         <div className="ins-stat"><span className="ins-stat-label">待处理候选</span><strong>{stats?.candidates ?? '—'}</strong><span className="ins-stat-sub">来自对话信号词</span></div>
@@ -387,6 +405,22 @@ export function MemoryPage() {
           <input type="checkbox" checked={enabledOnly} onChange={(e) => setEnabledOnly(e.target.checked)} /> 只看已启用
         </label>
       </section>
+
+      {sideLoaded && !sideError && (stats?.candidates ?? 0) > 0 && candidates.length === 0 && (
+        <section className="ins-card" aria-label="候选记忆">
+          <div className="ins-card-head">
+            <div>
+              <h2>候选记忆</h2>
+              <p>
+                统计显示有 {stats?.candidates} 条待处理候选，但候选列表返回 0 条（可能被筛选条件过滤或当前工作区无匹配）。点击右侧按钮重新加载；若仍为空，请检查候选接口返回。
+              </p>
+            </div>
+            <Button variant="secondary" size="sm" icon={<RefreshCw size={13} />} onClick={() => void load(true)}>
+              重新加载候选
+            </Button>
+          </div>
+        </section>
+      )}
 
       {candidates.length > 0 && (
         <section className="ins-card" aria-label="候选记忆">
