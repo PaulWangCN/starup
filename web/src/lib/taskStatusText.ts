@@ -26,8 +26,8 @@ export function pauseKindHint(kind: UiPauseKind | null | undefined): string {
   return kind ? PAUSE_KIND_TEXT[kind]?.hint ?? '' : '';
 }
 
-/** 新总控模式下的阶段顺序：需求澄清在对话中完成，验证随执行与验收单呈现。 */
-export const PHASE_ORDER: TaskPhase[] = ['developing', 'awaiting_acceptance', 'delivered'];
+/** 新总控模式下的阶段顺序：需求澄清在对话中完成，验证随执行与验收单呈现，验收后进入交付再落地已交付。 */
+export const PHASE_ORDER: TaskPhase[] = ['developing', 'awaiting_acceptance', 'delivering', 'delivered'];
 
 /** 把后端可能下发的旧/新阶段字符串归一为当前 TaskPhase 集合，便于高亮与文案分发。 */
 export function normalizePhase(phase: string | null | undefined): TaskPhase {
@@ -44,6 +44,8 @@ export function normalizePhase(phase: string | null | undefined): TaskPhase {
       return 'developing';
     case 'awaiting_acceptance':
       return 'awaiting_acceptance';
+    case 'delivering':
+      return 'delivering';
     case 'delivered':
     case 'done':
     case 'completed':
@@ -74,6 +76,8 @@ export function phaseDisplayLabel(phase: string | null | undefined): string {
       return '执行中';
     case 'awaiting_acceptance':
       return '待你验收';
+    case 'delivering':
+      return '交付中';
     case 'delivered':
       return '已交付';
     case 'cancelled':
@@ -93,6 +97,9 @@ export function nextActionText(
     if (raw === 'cancelled') return '任务已取消，历史记录与产出仍保留。';
     return '已验收完成；代码保留在任务分支 / 工作树，可在「成果与交付」按需提交、合并或推送。';
   }
+  if (raw === 'delivering') {
+    return '已验收，正在提交 / 合并到基线并推送；完成后进入「已交付」，若合并冲突需处理会在这里提示。';
+  }
   const paused = ctx?.pauseKind && !ctx.running ? pausedNextText(ctx.pauseKind) : null;
   if (paused) return paused;
   if (raw === 'paused') return '任务已暂停；点击「继续」恢复总控与子代理执行。';
@@ -103,6 +110,8 @@ export function nextActionText(
         : '任务已就绪；点击「开始执行」让总控派发子代理。';
     case 'awaiting_acceptance':
       return '总控认为任务已完成。请验收：接受交付，或打回重做并说明问题。';
+    case 'delivering':
+      return '已验收，正在提交 / 合并到基线并推送；完成后进入「已交付」，若合并冲突需处理会在这里提示。';
     case 'delivered':
       return '已验收完成；代码保留在任务分支 / 工作树，可在「成果与交付」按需提交、合并或推送。';
     case 'cancelled':
@@ -120,14 +129,16 @@ export interface TaskAttentionLike {
 }
 
 /**
- * 任务是否处于「待你处理」：执行中（developing）且后端给出了 attention（等你回答/回复/确认、待审批、失败等）。
+ * 任务是否处于「待你处理」：执行中（developing）或交付中（delivering）且后端给出了 attention
+ * （等你回答/回复/确认、待审批、失败、交付失败/合并冲突等）。
  * 与看板总览 `laneOf` 同口径；待验收/已交付/已取消即使带 attention 也不算。
  */
 export function isAttentionWaiting(
   phase: string | null | undefined,
   attention: { kind?: string } | null | undefined,
 ): boolean {
-  return normalizePhase(phase) === 'developing' && !!attention;
+  const p = normalizePhase(phase);
+  return (p === 'developing' || p === 'delivering') && !!attention;
 }
 
 /** 状态药丸文案：待你处理时统一显示「待你处理」，其余沿用阶段展示名。 */
@@ -202,6 +213,12 @@ export function taskElapsedMs(
   now = Date.now(),
 ): number | null {
   if (!task.createdAt || !Number.isFinite(task.createdAt)) return null;
+  // 已验收（交付中 / 已交付）或已取消：计时停在验收 / 状态切换时刻，不再随 now 增长。
+  if (phase === 'delivering') {
+    const end = task.acceptedAt ?? task.statusChangedAt ?? task.updatedAt;
+    if (!end || !Number.isFinite(end)) return null;
+    return Math.max(0, end - task.createdAt);
+  }
   const ended = phase === 'delivered' || phase === 'cancelled';
   const end = ended ? task.acceptedAt ?? task.statusChangedAt ?? task.updatedAt : now;
   if (!end || !Number.isFinite(end)) return null;

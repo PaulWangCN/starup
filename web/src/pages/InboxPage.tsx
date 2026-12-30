@@ -347,7 +347,9 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
   const isSummaryTitle = isReport || isWaiting;
   /** waiting 分组里来自普通对话页 ask_user 的提问：走对话跳转，而不是任务主页。 */
   const isChatWaiting = isWaiting && isChatInboxItem(item);
-  const targetTitle = isChatWaiting ? '打开这段对话' : '打开所属任务对话';
+  /** waiting 分组里交付失败 / 合并冲突待处理条目（后端 id 约定 `delivery:<taskId>`）。 */
+  const isDeliveryWaiting = isWaiting && !isChatWaiting && item.id.startsWith('delivery:');
+  const targetTitle = isChatWaiting ? '打开这段对话' : isDeliveryWaiting ? '打开所属任务处理交付' : '打开所属任务对话';
   return (
     <article className={cx('inbox-card', GROUP_TONE[groupKey])}>
       <div className="inbox-card-rail" aria-hidden="true" />
@@ -355,7 +357,14 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
         <div className="inbox-card-top">
           {isSummaryTitle ? (
             <span className="inbox-card-title is-static">
-              {item.summary || (isChatWaiting ? 'AI 在等你回答' : isWaiting ? '总控在等你回复' : '总控汇报')}
+              {item.summary ||
+                (isChatWaiting
+                  ? 'AI 在等你回答'
+                  : isDeliveryWaiting
+                    ? '交付失败 / 合并冲突待你处理'
+                    : isWaiting
+                      ? '总控在等你回复'
+                      : '总控汇报')}
             </span>
           ) : (
             <button type="button" className="inbox-card-title" onClick={() => onOpen(item)}>
@@ -368,7 +377,13 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
         </div>
         {isSummaryTitle && (
           <button type="button" className="inbox-report-task" onClick={() => onOpen(item)} title={targetTitle}>
-            {isChatWaiting ? <MessageCircleQuestion size={12} /> : <SquareKanban size={12} />}
+            {isChatWaiting ? (
+              <MessageCircleQuestion size={12} />
+            ) : isDeliveryWaiting ? (
+              <AlertTriangle size={12} />
+            ) : (
+              <SquareKanban size={12} />
+            )}
             <span>{item.taskTitle || (isChatWaiting ? '未命名对话' : '未命名任务')}</span>
             <ArrowRight size={12} />
           </button>
@@ -437,12 +452,28 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
               <Button
                 variant="primary"
                 size="sm"
-                icon={isChatWaiting ? <MessageCircleQuestion size={13} /> : <ArrowRight size={13} />}
-                title={isChatWaiting ? '打开这段对话' : undefined}
-                ariaLabel={isChatWaiting ? '去对话里回答' : undefined}
+                icon={
+                  isChatWaiting ? (
+                    <MessageCircleQuestion size={13} />
+                  ) : isDeliveryWaiting ? (
+                    <AlertTriangle size={13} />
+                  ) : (
+                    <ArrowRight size={13} />
+                  )
+                }
+                title={isChatWaiting ? '打开这段对话' : isDeliveryWaiting ? '打开所属任务，查看冲突与重试合并' : undefined}
+                ariaLabel={isChatWaiting ? '去对话里回答' : isDeliveryWaiting ? '去任务里处理交付' : undefined}
                 onClick={() => onOpen(item)}
               >
-                {isReport ? '进入任务对话查看' : isChatWaiting ? '去对话里回答' : isWaiting ? '去任务里回复' : '查看并处理'}
+                {isReport
+                  ? '进入任务对话查看'
+                  : isChatWaiting
+                    ? '去对话里回答'
+                    : isDeliveryWaiting
+                      ? '去任务里处理交付'
+                      : isWaiting
+                        ? '去任务里回复'
+                        : '查看并处理'}
               </Button>
             )}
             {groupKey === 'approval' && pending && <Loader2 size={14} className="spin" />}
