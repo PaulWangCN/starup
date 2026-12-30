@@ -148,6 +148,35 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** 合并冲突上下文中「基线新增提交」摘要（最多 8 条），旧调用方不传时按空处理。 */
+interface MergeBaseCommitBrief {
+  sha: string;
+  author: string;
+  subject: string;
+}
+
+function normalizeBaseCommits(input: unknown): MergeBaseCommitBrief[] {
+  if (!Array.isArray(input)) return [];
+  const out: MergeBaseCommitBrief[] = [];
+  for (const item of input) {
+    const raw = (item ?? {}) as { sha?: unknown; author?: unknown; subject?: unknown };
+    const sha = cleanText(raw.sha, 64).replace(/\s+/g, ' ');
+    if (!sha) continue;
+    out.push({
+      sha,
+      author: cleanText(raw.author, 120).replace(/\s+/g, ' '),
+      subject: cleanText(raw.subject, 200).replace(/\s+/g, ' '),
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+function normalizeBaseCommitCount(input: unknown, fallback: number): number {
+  const n = typeof input === 'number' ? input : Number.NaN;
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
 export class WorkflowOrchestrator {
   private store: WebStore;
   private runner: WorkflowRunnerLike;
@@ -779,6 +808,18 @@ export class WorkflowOrchestrator {
       gitMode: 'worktree',
       isolation: true,
     });
+    if (fresh.baseSync?.note) {
+      // 重建工作区时同样把开工同步提示（远端领先 / fetch 降级 / 分叉）记入任务时间线。
+      this.recordEvent(taskId, {
+        type: 'info',
+        phase: 'execute',
+        actorKind: 'system',
+        actorName: '开工同步',
+        title: '开工同步提示',
+        detail: fresh.baseSync.note,
+        status: 'info',
+      });
+    }
   }
 
   /** 确保任务有可用的执行目录（必要时重建已清理的隔离 worktree）。 */
@@ -2155,6 +2196,8 @@ export class WorkflowOrchestrator {
   ): void {
     const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
     const listText = files.join('、') || '（未列出冲突文件）';
+    const baseCommits = normalizeBaseCommits(info?.baseCommits);
+    const baseCommitCount = normalizeBaseCommitCount(info?.baseCommitCount, baseCommits.length);
     this.recordEvent(taskId, {
       type: 'info',
       phase: 'accept',
@@ -2173,6 +2216,8 @@ export class WorkflowOrchestrator {
         taskTip: info.taskTip,
         workDir: info.workDir,
         repoRoot: info.repoRoot,
+        baseCommits,
+        baseCommitCount,
         round,
       },
     });
@@ -2183,11 +2228,23 @@ export class WorkflowOrchestrator {
     try {
       const files = (Array.isArray(info?.conflictFiles) ? info.conflictFiles : []).map((f) => String(f));
       const listText = files.join('、') || '（未列出冲突文件）';
+      // 基线相对任务分支新增的提交（最多列 8 条，超出用「等 N 个」），帮助用户判断冲突上下文
+      const baseCommits = normalizeBaseCommits(info?.baseCommits);
+      const baseCommitCount = normalizeBaseCommitCount(info?.baseCommitCount, baseCommits.length);
+      const baseLines: string[] = [];
+      if (baseCommits.length > 0) {
+        baseLines.push('基线更新的提交：');
+        for (const c of baseCommits.slice(0, 8)) baseLines.push(`- ${c.sha} ${c.author}: ${c.subject}`);
+        if (baseCommitCount > baseCommits.slice(0, 8).length) {
+          baseLines.push(`- 等 ${baseCommitCount} 个提交（仅列出前 ${baseCommits.slice(0, 8).length} 个）`);
+        }
+      }
       const content = [
         '【自动通知 · 合并冲突需在对话中与总控一起处理】',
         `交付时把任务分支合并到 ${info.baseBranch} 发生冲突，自动处理已停止：${reason}。`,
         `- 冲突文件：${listText}`,
         `- 任务分支：${info.taskBranch}（工作目录：${info.workDir}）`,
+        ...baseLines,
         '请在下方任务对话中与总控沟通冲突点与取舍；解决后由总控提交到任务分支，再重试交付。',
       ].join('\n');
       this.store.addMessage(taskId, { role: 'user', content });

@@ -374,6 +374,15 @@ test('冲突回调触发一次 runConflictResolveTurn，且入参含 conflictFil
     taskTip,
     repoRoot: ctx.repo,
     conflictFiles: ['shared.txt'],
+    // 基线相对任务分支多出的提交摘要（冲突上下文）
+    baseCommits: [
+      {
+        sha: git(ctx.repo, ['log', '-1', '--format=%h', masterBefore]),
+        author: 'Starup Tester',
+        subject: 'other task edit shared',
+      },
+    ],
+    baseCommitCount: 1,
   });
 
   await waitFor(() => ctx.orch.delivery.getDelivery(task.id)?.status === 'done', 60000, '交付完成');
