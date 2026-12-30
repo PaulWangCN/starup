@@ -3,7 +3,6 @@ import { cx } from '../../lib/cx';
 import { fmtTime } from '../../lib/taskStatusText';
 import type { VerificationFinding, VerificationRecord } from '../../types';
 import {
-  commandExitLabel,
   compactEvidence,
   findingDispositionLabel,
   findingSeverityLabel,
@@ -144,8 +143,7 @@ function FindingGroup({
 }
 
 /**
- * 结构化验证记录展示：结论 + summary + 按严重度/状态分组的 findings；
- * 完整模式（「验证」标签页）额外展示实际运行过的验证命令（验收卡片 compact 模式不展示命令）。
+ * 结构化验证记录展示：结论 + summary + 按严重度/状态分组的 findings（两种模式均不展示验证命令）。
  * 同时用于验收卡片（compact）与验证标签页（full）。
  */
 export function VerificationRecordView({ record, createdAt, variant = 'full', selection }: VerificationRecordViewProps) {
@@ -199,31 +197,6 @@ export function VerificationRecordView({ record, createdAt, variant = 'full', se
         keyByFinding={keyByFinding}
         selection={selection}
       />
-
-      {/* 验证命令只在「验证」标签页（full）展示；验收卡片（compact）只保留结论与 findings。 */}
-      {!compact && record.commands.length > 0 && (
-        <div className="task-verify-commands">
-          <span className="task-verify-group-label">验证命令（{record.commands.length} 条）</span>
-          <ul className="task-verify-command-list">
-            {record.commands.map((c, i) => (
-              <li key={i} className="task-verify-command">
-                <div className="task-verify-command-head">
-                  <code>{c.command}</code>
-                  <span
-                    className={cx(
-                      'task-verify-badge',
-                      c.exitCode === null ? 'exit-unknown' : c.exitCode === 0 ? 'exit-ok' : 'exit-fail'
-                    )}
-                  >
-                    {commandExitLabel(c.exitCode)}
-                  </span>
-                </div>
-                {c.evidence && <p className="task-verify-command-evidence">{compactEvidence(c.evidence, 3000)}</p>}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
 
       {compact && record.passed && record.findings.length === 0 && (
         <p className="task-muted">验证者没有留下未解决的问题。请结合「改动」和「产出物」确认是否符合你的预期。</p>
