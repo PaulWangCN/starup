@@ -242,7 +242,9 @@
 .tc-node.is-running .tc-node-avatar::before,
 .tc-node.is-running .tc-node-avatar::after,
 .tc-controller.is-active .tc-controller-avatar::before,
-.tc-controller.is-active .tc-controller-avatar::after {
+.tc-controller.is-active .tc-controller-avatar::after,
+.tc-controller.is-running .tc-controller-avatar::before,
+.tc-controller.is-running .tc-controller-avatar::after {
   content: '';
   position: absolute;
   inset: -1px;
@@ -252,11 +254,13 @@
   opacity: 0;
 }
 .tc-node.is-running .tc-node-avatar::before,
-.tc-controller.is-active .tc-controller-avatar::before {
+.tc-controller.is-active .tc-controller-avatar::before,
+.tc-controller.is-running .tc-controller-avatar::before {
   animation: tc-run-ripple 2.2s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
 }
 .tc-node.is-running .tc-node-avatar::after,
-.tc-controller.is-active .tc-controller-avatar::after {
+.tc-controller.is-active .tc-controller-avatar::after,
+.tc-controller.is-running .tc-controller-avatar::after {
   animation: tc-run-ripple 2.2s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
   animation-delay: -1.1s;
 }
@@ -949,11 +953,13 @@
   }
   /* 运行态边框动效降级：只留一圈静态描边环，关闭扩散动画与第二圈 */
   .tc-node.is-running .tc-node-avatar::before,
-  .tc-controller.is-active .tc-controller-avatar::before {
+  .tc-controller.is-active .tc-controller-avatar::before,
+  .tc-controller.is-running .tc-controller-avatar::before {
     display: none;
   }
   .tc-node.is-running .tc-node-avatar::after,
-  .tc-controller.is-active .tc-controller-avatar::after {
+  .tc-controller.is-active .tc-controller-avatar::after,
+  .tc-controller.is-running .tc-controller-avatar::after {
     animation: none !important;
     transform: none;
     opacity: 0.7;
