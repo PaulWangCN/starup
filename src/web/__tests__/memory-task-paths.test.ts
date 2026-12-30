@@ -138,52 +138,98 @@ describe('长期记忆运行层接线：任务路径候选捕获', () => {
     }
   });
 
-  test('(c) runWorkflowTurn：coordinator 捕获候选，worker/step/review 编排提示不写入候选', async () => {
+  test('(c) runWorkflowTurn：仅 coordinator + 显式 captureText 才捕获用户原文；模板文本与非 coordinator 轮次不产生候选', async () => {
     const { store, runner, workspaceId } = await setup('workflow-turn');
-    const created = await runner.createTask({
-      workspaceId,
-      title: '流程轮次任务',
-      description: '',
-      isolation: false,
-      autoFlow: false,
-    });
-    const taskId = created.task.id;
-    const taskRow = store.getSessionRow(taskId)!;
-    // 不真正调用模型：runWorkflowTurn 之后由 beginRun 排入的 executeRun 用空实现替换
-    (runner as any).executeRun = async () => undefined;
+    const newTask = async (title: string) => {
+      const created = await runner.createTask({
+        workspaceId,
+        title,
+        description: '流程轮次任务',
+        isolation: false,
+        autoFlow: false,
+      });
+      return created.task.id;
+    };
+    // 不真正调用模型：beginRun 排入的 executeRun 用空实现替换，并释放 runs 占用
+    (runner as any).executeRun = async (sessionId: string, run: any) => {
+      try {
+        (runner as any).runs.delete(sessionId);
+      } catch {
+        /* ignore */
+      }
+      try {
+        run?.resolveOutcome?.({ status: 'completed' });
+      } catch {
+        /* ignore */
+      }
+      try {
+        run?.resolveDone?.();
+      } catch {
+        /* ignore */
+      }
+    };
 
-    const coordinatorText = '以后所有提交都必须附带可复跑的测试命令。';
-    await runner.runWorkflowTurn(taskId, coordinatorText, {
-      mode: 'coordinator',
+    // (i) coordinator + captureText：捕获的是用户原文 captureText，注入模型的模板文本（含「必须/不要」）不进入候选
+    const taskId = await newTask('流程轮次任务-捕获');
+    const taskRow = store.getSessionRow(taskId)!;
+    const userText = '以后所有提交都必须附带可复跑的测试命令。';
+    const templateText =
+      '【开始任务】请现在开始推进这个任务：必须先用 dispatch_worker 派发子代理，不要自己串行包办；完成后调用 complete_task。';
+    await runner.runWorkflowTurn(
       taskId,
-      stageId: taskRow.taskStatus,
-      stepId: null,
-    });
+      templateText,
+      { mode: 'coordinator', taskId, stageId: taskRow.taskStatus, stepId: null },
+      { captureText: userText }
+    );
     const afterCoordinator = runner.memoryService.listCandidates({ workspaceId });
-    expect(afterCoordinator.map((c) => c.text)).toContain(coordinatorText);
-    const coordCand = afterCoordinator.find((c) => c.text === coordinatorText);
+    expect(afterCoordinator.map((c) => c.text)).toContain(userText);
+    const coordCand = afterCoordinator.find((c) => c.text === userText);
     expect(coordCand?.src).toBe(taskId);
     expect(coordCand?.workspaceId).toBe(workspaceId);
+    // 模板文本（含触发词）不得进入候选
+    expect(afterCoordinator.some((c) => c.text.includes('dispatch_worker') || c.text.includes('【开始任务】'))).toBe(false);
 
-    // 非 coordinator 模式：编排器生成的提示词（含触发词也不应进入候选）
+    // (ii) coordinator 未传 captureText：即使消息文本含触发词也不产生候选（消息照常落库）
+    const taskId2 = await newTask('流程轮次任务-无captureText');
+    const taskRow2 = store.getSessionRow(taskId2)!;
+    const templateOnly = '【打回重做】必须保留已经正确的部分，不要用 submit_report 提前宣布完成。';
+    await runner.runWorkflowTurn(taskId2, templateOnly, {
+      mode: 'coordinator',
+      taskId: taskId2,
+      stageId: taskRow2.taskStatus,
+      stepId: null,
+    });
+    const afterNoCapture = runner.memoryService.listCandidates({ workspaceId });
+    expect(afterNoCapture.length).toBe(afterCoordinator.length);
+    expect(afterNoCapture.some((c) => c.text.includes('打回重做') || c.text.includes('submit_report'))).toBe(false);
+    expect(
+      store.listMessages(taskId2).some((m) => m.role === 'user' && m.content === templateOnly)
+    ).toBe(true);
+
+    // (iii) 非 coordinator 模式：编排器生成的提示词即便带触发词、甚至传了 captureText 也不进入候选
     const modes = [
       { mode: 'worker' as const, text: '不要修改已有公共 API 签名，必须保留所有导出函数。' },
       { mode: 'step' as const, text: '必须仅修改指定文件，不要新增依赖。' },
       { mode: 'review' as const, text: '以后评审必须给出文件路径与行号证据。' },
     ];
-    const beforeCount = afterCoordinator.length;
+    const beforeCount = afterNoCapture.length;
     for (const item of modes) {
-      const stepRow = (await runner.createWorkflowSession(taskRow, {
+      const stepRow = (await runner.createWorkflowSession(taskRow2, {
         agentId: 'builtin-assistant',
         title: `步骤-${item.mode}`,
         description: '步骤父会话',
       })) as SessionRow;
-      await runner.runWorkflowTurn(stepRow.id, item.text, {
-        mode: item.mode,
-        taskId,
-        stageId: taskRow.taskStatus,
-        stepId: `step-${item.mode}`,
-      });
+      await runner.runWorkflowTurn(
+        stepRow.id,
+        item.text,
+        {
+          mode: item.mode,
+          taskId: taskId2,
+          stageId: taskRow2.taskStatus,
+          stepId: `step-${item.mode}`,
+        },
+        { captureText: '以后所有步骤都必须附带验证命令。' }
+      );
       // 消息照常落库
       const msgs = store.listMessages(stepRow.id);
       expect(msgs.some((m) => m.role === 'user' && m.content === item.text)).toBe(true);
@@ -193,5 +239,6 @@ describe('长期记忆运行层接线：任务路径候选捕获', () => {
     for (const item of modes) {
       expect(afterNonCoordinator.some((c) => c.text === item.text)).toBe(false);
     }
+    expect(afterNonCoordinator.some((c) => c.text.includes('验证命令'))).toBe(false);
   });
 });

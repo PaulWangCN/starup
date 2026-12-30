@@ -88,7 +88,7 @@ export interface WorkflowRunnerLike {
     sessionId: string,
     content: string,
     wf: WorkflowRunInfo,
-    opts?: { attachmentIds?: string[] }
+    opts?: { attachmentIds?: string[]; captureText?: string }
   ): Promise<{
     runId: string;
     result: Promise<WorkflowTurnResult>;
@@ -423,7 +423,10 @@ export class WorkflowOrchestrator {
     this.requireTask(taskId);
     const note = cleanText(body?.feedback ?? body?.reason ?? body?.summary ?? '', 4000);
     if (!note) return this.getWorkflow(taskId);
-    return this.addInstruction(taskId, `用户调整了任务要求（请在后续工作中采纳）：${note}`, 8000);
+    // 记忆候选只捕获用户填写的反馈原文 note，不捕获「用户调整了任务要求…」这段模板前缀。
+    return this.addInstruction(taskId, `用户调整了任务要求（请在后续工作中采纳）：${note}`, 8000, {
+      captureText: note,
+    });
   }
 
   regeneratePlan(taskId: string, feedback?: unknown): WorkflowView {
@@ -605,7 +608,7 @@ export class WorkflowOrchestrator {
   }
 
   /** 验收打回 / 用户要求继续修改：把反馈发给总控并继续推进任务。 */
-  rework(taskId: string, reason?: string): WorkflowView {
+  rework(taskId: string, reason?: string, opts: { captureText?: string } = {}): WorkflowView {
     const row = this.requireTask(taskId);
     if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请等待或先暂停');
     if (this.safeWorkers(taskId).some((w) => w.status === 'running' || w.status === 'queued')) {
@@ -665,7 +668,8 @@ export class WorkflowOrchestrator {
           '',
           '处理要求：保留已经正确的部分；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
         ].join('\n');
-    this.launchCoordinator(taskId, content);
+    // 记忆候选只捕获用户原文（reason note），不捕获打回/反馈模板。
+    this.launchCoordinator(taskId, content, opts.captureText ?? note);
     return this.getWorkflow(taskId);
   }
 
@@ -735,7 +739,8 @@ export class WorkflowOrchestrator {
       '',
       '处理要求：先确认当前工作区与基线（验收不会自动提交或合并：用户可能已自行提交/合并，也可能改动仍留在任务分支，请先用 git 状态核对）；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
     ].join('\n');
-    return this.beginCoordinatorRun(taskId, prompt, opts);
+    // 记忆候选只捕获用户反馈原文（note），不捕获【验收后反馈】模板。
+    return this.beginCoordinatorRun(taskId, prompt, { ...opts, captureText: note });
   }
 
   /**
@@ -803,7 +808,8 @@ export class WorkflowOrchestrator {
       '',
       '处理要求：保留已经正确的部分；先确认当前工作区与已有改动；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
     ].join('\n');
-    return this.beginCoordinatorRun(taskId, prompt, opts);
+    // 记忆候选只捕获用户反馈原文（note），不捕获【验收阶段反馈】模板。
+    return this.beginCoordinatorRun(taskId, prompt, { ...opts, captureText: note });
   }
 
   /**
@@ -926,7 +932,7 @@ export class WorkflowOrchestrator {
   }
 
   /** 向任务追加补充说明：空闲时直接作为总控的一轮输入，运行中记录为待生效指令。 */
-  addInstruction(taskId: string, text: string, maxChars = 2000): WorkflowView {
+  addInstruction(taskId: string, text: string, maxChars = 2000, opts: { captureText?: string } = {}): WorkflowView {
     this.requireTask(taskId);
     const note = cleanText(text, maxChars);
     if (!note) throw new BadRequestError('补充说明不能为空');
@@ -959,7 +965,12 @@ export class WorkflowOrchestrator {
       this.reopenAwaitingAcceptance(taskId);
       const curPlan = this.store.getTaskPlan(taskId);
       if (curPlan && (curPlan.autoReworkCount ?? 0) > 0) this.savePlan(curPlan, { autoReworkCount: 0 });
-      this.launchCoordinator(taskId, `【补充要求】用户在任务进行中补充了以下要求，请纳入后续工作：\n${note}`);
+      // 记忆候选只捕获用户补充要求原文（默认 note，调用方传入的 captureText 优先），不捕获【补充要求】模板。
+      this.launchCoordinator(
+        taskId,
+        `【补充要求】用户在任务进行中补充了以下要求，请纳入后续工作：\n${note}`,
+        opts.captureText ?? note
+      );
     }
     return this.getWorkflow(taskId);
   }
@@ -1008,8 +1019,12 @@ export class WorkflowOrchestrator {
     const plan = this.store.getTaskPlan(taskId);
     const awaitingAcceptance = !busy && !!plan && (stage?.kind === 'done' || plan.status === 'completed');
     const mode: 'rework' | 'instruction' = awaitingAcceptance ? 'rework' : 'instruction';
-    if (mode === 'rework') this.rework(taskId, instruction);
-    else this.addInstruction(taskId, instruction, 8000);
+    // 记忆候选只捕获用户批注正文（不含「用户在改动页留下了…不要静默忽略」这段模板）。
+    const captureText = sorted
+      .map((c) => `- ${c.filePath}:${c.lineNo} 批注：${c.body.replace(/\s+/g, ' ').trim()}`)
+      .join('\n');
+    if (mode === 'rework') this.rework(taskId, instruction, { captureText });
+    else this.addInstruction(taskId, instruction, 8000, { captureText });
     const ids = sorted.map((c) => c.id);
     this.store.markReviewCommentsSent(ids);
     this.recordEvent(taskId, {
@@ -1157,7 +1172,7 @@ export class WorkflowOrchestrator {
   private beginCoordinatorFlow(
     taskId: string,
     content: string,
-    opts: { autoContinue?: boolean } = {}
+    opts: { autoContinue?: boolean; captureText?: string } = {}
   ): WorkflowView {
     const row = this.requireTask(taskId);
     if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请先等待或暂停');
@@ -1181,20 +1196,22 @@ export class WorkflowOrchestrator {
       approvedAt: plan.approvedAt ?? now(),
       autoReworkCount: 0,
     });
-    this.launchCoordinator(taskId, content);
+    // captureText：只有携带用户原文的入口（start/resume/retry 等纯模板调用不传）才透传，供 Runner 捕获记忆候选。
+    this.launchCoordinator(taskId, content, opts.captureText);
     return this.getWorkflow(taskId);
   }
 
-  private launchCoordinator(taskId: string, content: string): void {
+  private launchCoordinator(taskId: string, content: string, captureText?: string): void {
     if (this.busy.has(taskId)) return;
-    void this.beginCoordinatorRun(taskId, content).catch(() => undefined);
+    const opts = typeof captureText === 'string' && captureText.trim() ? { captureText } : {};
+    void this.beginCoordinatorRun(taskId, content, opts).catch(() => undefined);
   }
 
   /** 启动总控一轮并返回已写入的消息与 run（消息/事件由 Runner 落库）；此时 busy 已占位，直到本轮结束才释放。 */
   private async beginCoordinatorRun(
     taskId: string,
     content: string,
-    opts: { attachmentIds?: string[] } = {}
+    opts: { attachmentIds?: string[]; captureText?: string } = {}
   ): Promise<{ runId: string; message: UiMessage; eventSeq: number }> {
     if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请先等待或暂停');
     this.busy.add(taskId);

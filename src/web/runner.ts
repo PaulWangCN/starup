@@ -2462,7 +2462,7 @@ export class WebRunner {
     sessionId: string,
     content: string,
     wf: WorkflowRunInfo,
-    opts: { attachmentIds?: string[] } = {}
+    opts: { attachmentIds?: string[]; captureText?: string } = {}
   ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message: UiMessage; eventSeq: number }> {
     const row = this.store.getSessionRow(sessionId);
     if (!row) throw new NotFoundError('流程会话不存在');
@@ -2476,11 +2476,13 @@ export class WebRunner {
     this.precheckRunnable(row);
     const runId = randomUUID();
     const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds: opts.attachmentIds });
-    // 长期记忆候选捕获（对齐 sendMessage）：只在 coordinator 模式捕获——总控轮次的内容是任务描述/用户补充要求；
-    // step / worker / review / merge 等模式写入的是编排器生成的提示词或系统通知，不是用户陈述，捕获会产出垃圾候选。
-    if (wf.mode === 'coordinator') {
+    // 长期记忆候选捕获（默认不捕获）：runWorkflowTurn 的 content 大多是编排器生成的模板
+    // （start / resume / retry / 自动续推 / 打回模板 / worker 报告 / 验证提示等），含「必须/不要/以后」等触发词会产出垃圾候选。
+    // 只有调用方（编排器）通过 opts.captureText 明确传入用户原始文本（任务补充要求、打回反馈、评审批注正文等）时才捕获，
+    // 且捕获的是 captureText 而不是注入模型的消息文本；非 coordinator 流程轮次一律不捕获。
+    if (wf.mode === 'coordinator' && typeof opts.captureText === 'string' && opts.captureText.trim()) {
       try {
-        this.memoryService.captureCandidates(sessionId, row.workspaceId || null, text);
+        this.memoryService.captureCandidates(sessionId, row.workspaceId || null, opts.captureText);
       } catch {
         /* 候选捕获失败不影响流程运行 */
       }
