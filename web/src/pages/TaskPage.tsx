@@ -81,12 +81,15 @@ import {
 import {
   fmtDuration,
   fmtTime,
-  nextActionText,
+  isAttentionWaiting,
   normalizePhase,
   pauseKindHint,
   phaseDisplayLabel,
   PHASE_ORDER,
   readableMultiline,
+  taskAttentionHint,
+  taskStatusDisplayLabel,
+  taskStatusNextText,
 } from '../lib/taskStatusText';
 import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
 import { parseVerificationRecord, stripVerificationBlock } from '../lib/verification';
@@ -803,15 +806,19 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const elapsed = startTime ? Math.max(0, (ended ? wf?.acceptedAt ?? session?.updatedAt ?? nowTick : nowTick) - startTime.created) : null;
 const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
   const isPaused = !!plan?.pauseKind || pausedState;
+  const attention = session?.task?.attention ?? null;
+  // 待你处理：任务执行中且后端给出了 attention（等你回答/回复/确认、待审批、失败等），与看板「待你处理」列同口径。
+  const attentionWaiting = isAttentionWaiting(phase, attention);
+  const attentionHint = taskAttentionHint(attention);
   // 头部当前阶段：总控派发/协调子代理 / 汇总验证（历史评审运行中）/ 推进中（避免用户只看到一个转圈）。
-  const runningStage = !running
+  // 待你处理时不再显示转圈的「总控正在推进任务」，改为静态的「待你处理」状态。
+  const runningStage = !running || attentionWaiting
     ? null
     : activeWorkers > 0
       ? `总控正在协调 ${activeWorkers} 个子代理执行`
       : reviewRuns.some((r) => r.status === 'running')
         ? '总控正在汇总验证'
         : '总控正在推进任务';
-  const attention = session?.task?.attention ?? null;
   const showCancel = !!wf?.canCancel && phase !== 'cancelled' && !ended;
 
   const latestReview = reviewArtifacts.length > 0 ? [...reviewArtifacts].sort((a, b) => b.createdAt - a.createdAt)[0] : null;
@@ -1363,7 +1370,9 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
           <div className="task-head-main">
             <div className="task-title-row">
               <h1>{session?.title ?? (loading ? '加载中…' : '任务')}</h1>
-              <span className={cx('task-phase-pill', phaseTone(phase))}>{phaseDisplayLabel(phase)}</span>
+              <span className={cx('task-phase-pill', attentionWaiting ? 'is-attention' : phaseTone(phase))}>
+                {taskStatusDisplayLabel(phase, attention)}
+              </span>
             </div>
             <div className="task-meta">
               <span>
@@ -1441,10 +1450,12 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
         <div className="task-phasebar" aria-label="任务进度">
           {PHASE_ORDER.map((p, i) => {
             const state = phase === 'cancelled' ? (i === 0 ? 'done' : 'todo') : i < stageIndex ? 'done' : i === stageIndex ? 'current' : 'todo';
+            // 当前高亮段在待你处理时显示「待你处理」（与看板列名一致），其余段沿用阶段名。
+            const label = state === 'current' && attentionWaiting ? '待你处理' : phaseDisplayLabel(p);
             return (
               <div key={p} className={cx('task-phasebar-seg', `is-${state}`)}>
                 <span className="task-phasebar-dot">{state === 'done' ? <Check size={11} /> : i + 1}</span>
-                <span className="task-phasebar-label">{phaseDisplayLabel(p)}</span>
+                <span className="task-phasebar-label">{label}</span>
               </div>
             );
           })}
@@ -1496,7 +1507,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
               <button type="button" className="task-rel-node is-current" onClick={() => setTab('overview')}>
                 <span>{session?.title ?? '当前任务'}</span>
                 <small>
-                  {phaseDisplayLabel(phase)} · 总控 {session?.agentName || '总控'}
+                  {taskStatusDisplayLabel(phase, attention)} · 总控 {session?.agentName || '总控'}
                 </small>
               </button>
             </div>
@@ -1826,25 +1837,34 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 <div>
                   <div className="task-eyebrow">此刻</div>
                   <h2 className="task-now-title">
-                    {deliveredState ? '已验收交付' : nextActionText(phase, { running, pauseKind: plan?.pauseKind })}
+                    {deliveredState
+                      ? '已验收交付'
+                      : taskStatusNextText(phase, { running, pauseKind: plan?.pauseKind, attention })}
                   </h2>
                 </div>
-                {running && waitingLong && !wf?.rateLimit && (
-                  <span
-                    className="task-stale-chip"
-                    title={`最近一次动态：${lastActivityAt ? fmtTime(lastActivityAt) : '未知'}`}
-                  >
-                    <AlertTriangle size={13} /> 已 {Math.max(1, Math.floor((nowTick - lastActivityAt) / 60000))} 分钟无新动态
-                  </span>
-                )}
-                {running && (!waitingLong || !!wf?.rateLimit) && (
-                  <span className="task-running-chip">
-                    <Loader2 size={13} className="spin" /> 进行中
-                  </span>
+                {attentionWaiting ? (
+                  <span className="task-phase-pill is-attention is-small">待你处理</span>
+                ) : (
+                  <>
+                    {running && waitingLong && !wf?.rateLimit && (
+                      <span
+                        className="task-stale-chip"
+                        title={`最近一次动态：${lastActivityAt ? fmtTime(lastActivityAt) : '未知'}`}
+                      >
+                        <AlertTriangle size={13} /> 已 {Math.max(1, Math.floor((nowTick - lastActivityAt) / 60000))} 分钟无新动态
+                      </span>
+                    )}
+                    {running && (!waitingLong || !!wf?.rateLimit) && (
+                      <span className="task-running-chip">
+                        <Loader2 size={13} className="spin" /> 进行中
+                      </span>
+                    )}
+                  </>
                 )}
                 {deliveredState && <DeliveryStatusBadge delivery={deliveryView} acceptedAt={acceptedAt} />}
               </div>
-              {running && waitingLong && !wf?.rateLimit && (
+              {attentionWaiting && attentionHint && <p className="task-now-hint">{attentionHint}</p>}
+              {!attentionWaiting && running && waitingLong && !wf?.rateLimit && (
                 <p className="task-now-hint">
                   AI 可能仍在思考，或在执行一条较长的命令。可以到「过程」查看最后一条事件；若持续没有变化，可先到「改动」确认已产出的内容，再暂停任务等待排查。
                 </p>
@@ -2294,7 +2314,9 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 <div>
                   <dt>当前阶段</dt>
                   <dd>
-                    <span className={cx('task-phase-pill is-small', phaseTone(phase))}>{phaseDisplayLabel(phase)}</span>
+                    <span className={cx('task-phase-pill is-small', attentionWaiting ? 'is-attention' : phaseTone(phase))}>
+                      {taskStatusDisplayLabel(phase, attention)}
+                    </span>
                   </dd>
                 </div>
                 <div>
