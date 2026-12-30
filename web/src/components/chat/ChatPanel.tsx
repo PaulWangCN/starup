@@ -37,7 +37,6 @@ import { ContextPanel } from './ContextPanel';
 import { LiveMessage, MessageItem } from './MessageItem';
 import { ModelSwitcher } from './ModelSwitcher';
 import { ThinkingSwitcher } from './ThinkingSwitcher';
-import { ConsultExecToggle } from './ConsultExecToggle';
 import { UsageStrip } from './UsageStrip';
 import { RateLimitBanner } from '../RateLimitBanner';
 
@@ -509,7 +508,7 @@ export function ChatPanel({
     [applySession, onSessionUpdated],
   );
 
-  // 模型 / 思考强度 / 咨询命令切换器：放在输入框底栏发送按钮左侧（不再占据对话头部右上角）；咨询命令仅 chat 会话显示。
+  // 模型 / 思考强度切换器：放在输入框底栏发送按钮左侧（不再占据对话头部右上角）。
   // 流式期间 ChatPanel 每 64ms 重渲染一次；缓存元素引用让这两个子组件跳过无意义的重复渲染。
   const composerSwitchers = useMemo(
     () =>
@@ -517,9 +516,6 @@ export function ChatPanel({
         <div className="composer-switchers">
           {providers && <ModelSwitcher session={session} providers={providers} onChanged={handleModelChanged} />}
           <ThinkingSwitcher session={session} onChanged={handleModelChanged} running={running} />
-          {session.kind === 'chat' && (
-            <ConsultExecToggle session={session} onChanged={handleModelChanged} running={running} />
-          )}
         </div>
       ) : null,
     [session, providers, handleModelChanged, running],

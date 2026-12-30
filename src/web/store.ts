@@ -116,6 +116,15 @@ import { removeSessionAttachmentDir } from './chatMedia';
 import { createSecretBox, SECRET_ALGO, SecretBox, type SecretKeySource } from './secrets';
 import type { ExecAuditEvent } from './sandbox';
 
+/**
+ * 存储层会话行：在对外 SessionRow 之上保留旧库兼容列 `allow_consult_exec`。
+ * 该列只为兼容旧 SQLite 数据库保留读写（不删列、不清洗已存数据），不再对外暴露，
+ * 也不参与「普通咨询是否可执行受控命令」的判定（普通 chat 会话恒定开启）。
+ */
+export interface StoredSessionRow extends SessionRow {
+  allowConsultExec?: boolean;
+}
+
 export interface StoredSessionContext {
   sessionId: string;
   summary: string;
@@ -2317,7 +2326,11 @@ export class WebStore {
   }
 
   // ------------------------------------------------------------------ sessions
-  private sessionRawToRow(row: any): SessionRow {
+  /**
+   * 存储层会话行：保留旧库兼容列 `allow_consult_exec`（对外 Session 不再暴露该字段；
+   * 普通咨询会话的受控命令执行已恒定开启，不再读取此列，仅维持旧库读写兼容）。
+   */
+  private sessionRawToRow(row: any): StoredSessionRow {
     return {
       id: row.id,
       kind: row.kind as SessionKind,
@@ -2357,7 +2370,7 @@ export class WebStore {
     };
   }
 
-  insertSession(s: SessionRow): void {
+  insertSession(s: StoredSessionRow): void {
     this.stmt(
         `INSERT INTO sessions (id, kind, title, description, workspace_id, workspace_path, agent_id, agent_name, agent_icon, agent_color, cwd, isolation, git_mode, branch, base_branch, worktree_id,
           model_config_id, model_id, thinking_effort, allow_consult_exec, task_status, task_order, status_changed_at, board_id, auto_flow, parent_task_id, plan_step_id, parent_session_id,
@@ -2383,16 +2396,16 @@ export class WebStore {
       });
   }
 
-  getSessionRow(id: string): SessionRow | null {
+  getSessionRow(id: string): StoredSessionRow | null {
     const row = this.stmt('SELECT * FROM sessions WHERE id = ?').get(id);
     return row ? this.sessionRawToRow(row) : null;
   }
 
-  listSessionRows(kind?: SessionKind, workspaceId?: string): SessionRow[] {
+  listSessionRows(kind?: SessionKind, workspaceId?: string): StoredSessionRow[] {
     // 列表派生结果按 db 写版本缓存：一次刷新周期里 /api/tasks、/api/sessions、/api/metrics 等
     // 会各自扫一遍 sessions 并逐行映射（400 行 ≈ 10ms/次）。按写版本失效保证写入后立即可见。
     const cacheKey = `sessionRows|${kind ?? ''}|${workspaceId ?? ''}`;
-    const cached = this.readThrough<SessionRow[]>(cacheKey, () => {
+    const cached = this.readThrough<StoredSessionRow[]>(cacheKey, () => {
       const clauses: string[] = [];
       const params: any[] = [];
       if (kind) {
@@ -2412,10 +2425,10 @@ export class WebStore {
     return cached.map((row) => ({ ...row }));
   }
 
-  updateSession(id: string, patch: Partial<SessionRow>): void {
+  updateSession(id: string, patch: Partial<StoredSessionRow>): void {
     const current = this.getSessionRow(id);
     if (!current) return;
-    const next: SessionRow = { ...current, ...patch };
+    const next: StoredSessionRow = { ...current, ...patch };
     this.stmt(
         `UPDATE sessions SET title=@title, description=@description, agent_name=@agentName, agent_icon=@agentIcon, agent_color=@agentColor,
           branch=@branch, base_branch=@baseBranch, cwd=@cwd, worktree_id=@worktreeId, model_config_id=@modelConfigId, model_id=@modelId,

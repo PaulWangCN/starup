@@ -519,8 +519,6 @@ export interface Session {
   model: SessionModelInfo | null;
   /** 会话级思考强度；'auto' 表示跟随模型默认。 */
   thinkingEffort?: ThinkingEffort;
-  /** 是否允许普通咨询轮执行受控只读命令（仅 kind === 'chat' 可设置）；缺省/旧数据为 false。 */
-  allowConsultExec?: boolean;
   task: SessionTaskInfo | null;
   workflow?: WorkflowSummary | null;
   running: boolean;

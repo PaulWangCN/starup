@@ -550,7 +550,7 @@ export function assessToolCall(
   if (name === 'bash') {
     const command = String(args.command ?? '');
     const cls = classifyCommand(command);
-    // 咨询轮受控命令（会话开关开启）：变更/凭据/网络类命令硬拒绝并引导建任务；观察类命令强制逐条审批。
+    // 咨询轮受控命令（普通 chat 会话默认启用）：变更/凭据/网络类命令硬拒绝并引导建任务；观察类命令强制逐条审批。
     if (opts.consultExec) {
       const blocking =
         cls.category === 'write' ||
