@@ -46,13 +46,42 @@ describe('parseGitHabit', () => {
     expect(h.text).toBe('不要推送，可以合并到基线');
   });
 
-  test('肯定表述授权：可以推送 / 推送 origin / 直接合并', () => {
+  test('显式授权才放行：可以推送 / 直接合并，且不牵连其他动作', () => {
     expect(parseGitHabit('可以推送', 'workspace').allowsPush).toBe(true);
-    expect(parseGitHabit('合并后推送 origin', 'workspace').allowsPush).toBe(true);
+    expect(parseGitHabit('完成后可以推送 origin', 'workspace').allowsPush).toBe(true);
     const m = parseGitHabit('直接合并到基线即可，不要自动推送', 'agents_md');
     expect(m.allowsMerge).toBe(true);
     expect(m.allowsPush).toBe(false);
     expect(m.source).toBe('agents_md');
+  });
+
+  test('只提到动作而无显式授权词不算授权（保守默认 false）', () => {
+    // 纯陈述/步骤说明：不授权
+    expect(parseGitHabit('推送 origin', 'workspace')).toMatchObject({ allowsPush: false, allowsMerge: false });
+    expect(parseGitHabit('提交并合并到 master，然后推送', 'workspace').allowsPush).toBe(true);
+    expect(parseGitHabit('分支保留，推送由我自己处理', 'workspace').allowsPush).toBe(false);
+  });
+
+  test('条件/询问/前置约束句不算授权（含 UI placeholder 与常见约定写法）', () => {
+    const placeholder = '只提交到任务分支，不要自动合并；推送前先问我。';
+    expect(parseGitHabit(placeholder, 'workspace')).toMatchObject({ allowsMerge: false, allowsPush: false });
+    for (const text of [
+      '推送前先问我',
+      '推送前请先运行测试',
+      '合并前需要先 rebase',
+      '合并前要先更新主分支',
+      '推送之前需要用户确认',
+      '合并前必须确认基线无未提交改动',
+      'ask me before push',
+    ]) {
+      const h = parseGitHabit(text, 'workspace');
+      expect([h.allowsMerge, h.allowsPush]).toEqual([false, false]);
+    }
+    // 但显式授权 + 条件说明的分句互不干扰
+    expect(parseGitHabit('可以直接合并到基线；推送前先问我', 'workspace')).toMatchObject({
+      allowsMerge: true,
+      allowsPush: false,
+    });
   });
 
   test('否定优先覆盖同一动作的肯定表述', () => {

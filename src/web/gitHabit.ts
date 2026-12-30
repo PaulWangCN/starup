@@ -14,6 +14,26 @@ import { MAX_GIT_HABIT_CHARS } from './workspaces';
 const NEGATIVE_RE = /(不要|不得|禁止|不能|不可|不允许|无需|不用|无须|别|勿|不自动|不\s*自动|不|\bno\b|\bdon't\b|\bdo\s+not\b|\bnever\b|\bmust\s+not\b|\bavoid\b|\bforbid(?:den)?\b)/i;
 const PUSH_RE = /(推送|推到|推至|推送到|推送到\s*origin|\bpush(?:ed|es|ing)?\b)/i;
 const MERGE_RE = /(合并|合入|并入|\bmerge(?:d|es|ing)?\b)/i;
+/**
+ * 条件/询问/前置约束（非授权）：如「推送前先问我」「推送前请先运行测试」「合并前需要先 rebase」「合并前要先…」。
+ * 命中即视为该句不构成授权（保守默认不授权），即使句中出现「直接/可以」等词。
+ */
+const CONDITIONAL_RE = /((推送|合并|推|合入|并入|push|merge)\s*(?:之)?前|前先|前请|前需|前要|先问|问我|询问|确认|同意|是否|如果|若|视情况|需要先|要先|先要|先运行|先跑|先测试|先执行|先做|先\s*rebase|before\s+(push|merge|pushing|merging))/i;
+/** 显式授权词（通用）：必须出现在动作词之前才算授权该动作（「不出现授权词只提到动作」不算授权）。 */
+const AUTH_RE = /(可以|允许|可直接|直接|自动|务必|记得|然后|随后|必须|大胆|放心|一并|\b(ok|okay|allowed|yes|auto(?:matically)?|may|should|must)\b)/i;
+/** 时间性授权词：只对「推送」授予（「合并后推送」表示合并已发生、允许随后推送，不代表授权执行合并）。 */
+const AFTER_AUTH_RE = /(完成后|验收后|提交后|合并后)/;
+
+/** 授权词命中且出现在动作词之前（同一句内、顺序敏感）。 */
+function authorizedBefore(clause: string, actionIndex: number, allowAfter: boolean): boolean {
+  const g = AUTH_RE.exec(clause);
+  if (g && g.index + g[0].length <= actionIndex) return true;
+  if (allowAfter) {
+    const af = AFTER_AUTH_RE.exec(clause);
+    if (af && af.index + af[0].length <= actionIndex) return true;
+  }
+  return false;
+}
 
 /** 按句读（中英文标点与换行）拆分约定文本为短句，逐句判断，避免跨句误判。 */
 function splitClauses(text: string): string[] {
@@ -37,13 +57,18 @@ export function parseGitHabit(text: string, source: GitHabit['source']): GitHabi
   let mergePos = false;
   let mergeNeg = false;
   for (const clause of splitClauses(raw)) {
-    if (PUSH_RE.test(clause)) {
-      if (NEGATIVE_RE.test(clause)) pushNeg = true;
-      else pushPos = true;
+    const neg = NEGATIVE_RE.test(clause);
+    // 条件/询问句（如「推送前先问我」）既不是授权也不是否定，忽略即可（保守：不据此授权）。
+    const conditional = !neg && CONDITIONAL_RE.test(clause);
+    const pushM = PUSH_RE.exec(clause);
+    const mergeM = MERGE_RE.exec(clause);
+    if (pushM) {
+      if (neg) pushNeg = true;
+      else if (!conditional && authorizedBefore(clause, pushM.index, true)) pushPos = true;
     }
-    if (MERGE_RE.test(clause)) {
-      if (NEGATIVE_RE.test(clause)) mergeNeg = true;
-      else mergePos = true;
+    if (mergeM) {
+      if (neg) mergeNeg = true;
+      else if (!conditional && authorizedBefore(clause, mergeM.index, false)) mergePos = true;
     }
   }
   return {
