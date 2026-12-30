@@ -101,10 +101,23 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
   });
 
   test('候选记忆：触发词捕获 → 会话摘要列出 → 裁决 24h 生效', () => {
-    // 没有任何正式记忆时，不注入（候选也不单独注入）
-    svc.captureCandidate('session-abcdef123456', 'ws-1', '以后回复请记住用简体中文');
+    // 既无正式记忆也无候选：不注入（空块，且不落库，后续有候选时同一 session 仍可生成）
     const emptyDigest = svc.getSessionDigest('s-empty', 'ws-1', { workspacePath: 'D:\\proj' });
     expect(emptyDigest.block).toBe('');
+
+    // 仅有候选、没有任何正式记忆：仍注入候选段与 memory 工具使用指引
+    svc.captureCandidate('session-abcdef123456', 'ws-1', '以后回复请记住用简体中文');
+    const candidateDigest = svc.getSessionDigest('s-empty', 'ws-1', { workspacePath: 'D:\\proj' });
+    expect(candidateDigest.block).toContain('<memory-context>');
+    expect(candidateDigest.block).toContain('[candidates]');
+    expect(candidateDigest.block).toContain('简体中文');
+    expect(candidateDigest.block).toContain('model has not judged it yet');
+    expect(candidateDigest.block).toContain('Use the memory tool');
+    expect(candidateDigest.block).not.toContain('\n[global]');
+    expect(candidateDigest.block).not.toContain('\n[project ');
+    expect(candidateDigest.tokens).toBe(Math.ceil(candidateDigest.block.length / 4));
+    // 同一 session 摘要首次生成后落库复用（不随轮次变化）
+    expect(svc.getSessionDigest('s-empty', 'ws-1', { workspacePath: 'D:\\proj' }).block).toBe(candidateDigest.block);
 
     svc.create({ content: '代码风格遵循仓库现有约定', scope: 'user', category: 'convention' });
     const cands = svc.listCandidates({ workspaceId: 'ws-1' });
@@ -243,6 +256,21 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
       expect(listed.data.memories.map((m: any) => m.id)).toContain(id);
 
       svc.captureCandidate('sess-http', 'ws-http', '记住：团队统一用 pnpm');
+      // 未传 workspaceId：返回全部候选（含带 workspace_id 的项目候选）
+      const allCands = await call('GET', '/memory/candidates?includeDecided=1');
+      expect(allCands.status).toBe(200);
+      const anyCand = allCands.data.candidates.find((c: any) => c.text.includes('pnpm'));
+      expect(anyCand).toBeTruthy();
+      expect(anyCand.workspaceId).toBe('ws-http');
+      // 默认只列待处理候选，数量与 stats.candidates 一致
+      const pendingCands = await call('GET', '/memory/candidates');
+      expect(pendingCands.status).toBe(200);
+      expect(pendingCands.data.candidates.some((c: any) => c.text.includes('pnpm'))).toBe(true);
+      expect(pendingCands.data.candidates.length).toBe(pendingCands.data.stats.candidates);
+      // 显式传 workspaceId：保持「该工作区 + 全局」语义，不返回其它工作区的项目候选
+      const otherWs = await call('GET', '/memory/candidates?includeDecided=1&workspaceId=other-ws');
+      expect(otherWs.status).toBe(200);
+      expect(otherWs.data.candidates.find((c: any) => c.text.includes('pnpm'))).toBeUndefined();
       const cands = await call('GET', '/memory/candidates?includeDecided=1&workspaceId=ws-http');
       expect(cands.status).toBe(200);
       const cand = cands.data.candidates.find((c: any) => c.text.includes('pnpm'));
