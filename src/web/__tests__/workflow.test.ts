@@ -203,8 +203,8 @@ function coordinatorTurn(turn: { calls: Array<{ name: string; args: any }>; last
       if (names.length === 0) return { sse: toolResponse('complete_task', { summary: '已按打回意见补充边界检查并复验。' }), delayMs: 0 };
       return { sse: textResponse('已按打回意见完成修改与复验。'), delayMs: 0 };
     }
-    if (names.length === 0) return { sse: toolResponse('submit_report', { title: '初版汇报', summary: '初版完成，请验收' }), delayMs: 0 };
-    if (names.length === 1) return { sse: toolResponse('complete_task', { summary: '初版工作总结已提交，等待验收。' }), delayMs: 0 };
+    // 按新提示词：总控不再用 submit_report 提前宣布完成，完成通知由系统在 complete_task 验证通过后自动发出。
+    if (names.length === 0) return { sse: toolResponse('complete_task', { summary: '初版工作总结已提交，等待验收。' }), delayMs: 0 };
     return { sse: textResponse('初版完成。'), delayMs: 0 };
   }
   if (scenario === 'pause-resume') {
@@ -616,7 +616,11 @@ test('打回重做：人工打回清空验收状态、计数递增，并把打�
     (view?.groups || [])
       .flatMap((g: any) => g.items || [])
       .filter((it: any) => it.group === 'report' && it.taskId === taskId);
-  expect(inboxReports((await api('GET', '/inbox')).data)).toHaveLength(1);
+  const inboxAfterComplete = inboxReports((await api('GET', '/inbox')).data);
+  // 完成通知由系统在只读验证通过、进入待验收后自动插入（固定标题便于识别）
+  expect(inboxAfterComplete).toHaveLength(1);
+  expect(inboxAfterComplete[0].summary).toBe('任务完成，等你验收');
+  expect(inboxAfterComplete[0].detail).toContain('初版工作总结已提交，等待验收。');
 
   const reworkStart = requests.length;
   const reworked = await api('POST', `/tasks/${taskId}/workflow/rework`, { reason: '补充边界检查并复验' });
@@ -640,6 +644,16 @@ test('打回重做：人工打回清空验收状态、计数递增，并把打�
     '等待打回后的总控完成'
   );
   expect(done.plan.summary).toContain('已按打回意见');
+  // 打回后重新完成：系统再发一条未读的待验收通知（旧汇报保持已读）
+  const reportsAfterRework = store.listReports(taskId);
+  expect(reportsAfterRework).toHaveLength(2);
+  expect(reportsAfterRework[0].title).toBe('任务完成，等你验收');
+  expect(reportsAfterRework[0].readAt).toBeNull();
+  expect(reportsAfterRework[0].summary).toContain('已按打回意见');
+  expect(reportsAfterRework[1].readAt).toBeTruthy();
+  const inboxAfterRework = inboxReports((await api('GET', '/inbox')).data);
+  expect(inboxAfterRework).toHaveLength(1);
+  expect(inboxAfterRework[0].summary).toBe('任务完成，等你验收');
   const reworkReqs = requests.slice(reworkStart);
   expect(
     reworkReqs.some((p: any) =>
