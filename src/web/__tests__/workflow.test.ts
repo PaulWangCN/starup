@@ -513,7 +513,7 @@ test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 c
   expect(toolNames(workerReqs[0])).not.toContain('submit_plan');
   expect(toolNames(workerReqs[0])).not.toContain('complete_task');
 
-  // 验收只改状态：写入 acceptedAt、打 accepted 事件；不执行任何 git 写入、不产生 task_deliveries 记录
+  // 验收后自动交付：先进入 delivering，异步 commit；工作区无未提交改动（skipped）且 direct 模式交付闭环后才进入 delivered
   const headBeforeAccept = git(ws.dir, ['rev-parse', 'HEAD']);
   const statusBeforeAccept = git(ws.dir, ['status', '--porcelain']);
   // 子代理成果已由 merge_worker 提交到任务分支（WORKER_DONE.md 在 HEAD 中），工作区干净
@@ -522,19 +522,27 @@ test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 c
   const accepted = await api('POST', `/tasks/${taskId}/workflow/accept`);
   expect(accepted.status).toBe(200);
   expect(accepted.data.workflow.plan.acceptedAt).toBeGreaterThan(0);
-  expect(accepted.data.workflow.phase).toBe('delivered');
-  expect(accepted.data.workflow.delivery).toBeNull();
-  expect(store.getTaskDelivery(taskId)).toBeNull();
+  expect(accepted.data.workflow.phase).toBe('delivering');
+  const delivered = await waitWorkflow(
+    taskId,
+    (v) => v.phase === 'delivered' && !!v.delivery && ['done', 'skipped'].includes(v.delivery.status),
+    30000,
+    '等待验收后的自动交付闭环'
+  );
+  expect(delivered.delivery.action).toBe('commit');
+  expect(delivered.delivery.error).toBeNull();
+  const deliveryAfterAccept = store.getTaskDelivery(taskId);
+  expect(deliveryAfterAccept?.status === 'done' || deliveryAfterAccept?.status === 'skipped').toBe(true);
   expect(git(ws.dir, ['rev-parse', 'HEAD'])).toBe(headBeforeAccept);
   expect(git(ws.dir, ['status', '--porcelain'])).toBe(statusBeforeAccept);
   const acceptedEvents = store.listTaskEvents(taskId).filter((e: any) => e.type === 'accepted');
   expect(acceptedEvents).toHaveLength(1);
-  expect(acceptedEvents[0].detail).toContain('验收只标记状态，不执行 git 操作；代码保留在任务分支/工作树');
-  // 成果事实包：代码仍在任务工作目录（当前分支），工作区干净、无交付记录
+  expect(acceptedEvents[0].detail).toContain('验收通过，已开始自动交付：提交任务改动');
+  // 成果事实包：代码仍在任务工作目录（当前分支），工作区干净，交付记录为自动 commit
   const outcomeBefore = await api('GET', `/tasks/${taskId}/outcome`);
   expect(outcomeBefore.status).toBe(200);
   expect(outcomeBefore.data.outcome.acceptedAt).toBeGreaterThan(0);
-  expect(outcomeBefore.data.outcome.delivery).toBeNull();
+  expect(outcomeBefore.data.outcome.delivery?.action).toBe('commit');
   expect(outcomeBefore.data.outcome.git).toMatchObject({ dirty: false, commitsAhead: 0, hasOrigin: false });
   expect(outcomeBefore.data.outcome.git.workDir).toBe(ws.dir);
 

@@ -524,11 +524,12 @@ export class WorkflowOrchestrator {
     let plan = this.store.getTaskPlan(taskId);
     if (!plan && stage.kind === 'done') plan = this.ensurePlan(taskId, { status: 'completed' });
     if (!plan) throw new BadRequestError('当前任务还没有可验收的交付物');
+    // 幂等：已验收过（含验收后正在交付/冲突自动处理中）直接返回当前工作流，不重复触发自动交付。
+    if (plan.acceptedAt) return this.getWorkflow(taskId);
     const phase = buildPhaseInfo(this.store, row);
     if (phase.phase !== 'awaiting_acceptance' && phase.phase !== 'delivered') {
       throw new BadRequestError('任务尚未完成交付，暂时不能验收');
     }
-    if (plan.acceptedAt) return this.getWorkflow(taskId);
     const t = now();
     this.savePlan(plan, { acceptedAt: t });
     // 验收通过即视为用户已处理该任务的汇报：标记已读，收件箱自动消项（任务页的汇报记录仍保留）。
