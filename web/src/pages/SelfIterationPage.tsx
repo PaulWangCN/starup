@@ -79,7 +79,7 @@ function TrendChart({ trend }: { trend: EvolutionTrendPoint[] }) {
   );
 }
 
-export function SelfIterationPage() {
+export function SelfIterationPage({ embedded = false }: { embedded?: boolean } = {}) {
   const toast = useToast();
   const [overview, setOverview] = useState<EvolutionOverview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -166,31 +166,52 @@ export function SelfIterationPage() {
   const trialEval = active?.trial && active.evaluation && active.evaluation.baseline ? active.evaluation : null;
   const trend = overview?.metrics.trend ?? [];
 
+  const headActions = (
+    <>
+      {active ? (
+        <span className="evo-version-badge" title={`${active.note} · 创建于 ${fmtShortTime(active.createdAt)}`}>
+          harness v{active.version}
+          {active.trial || active.status === 'trial' ? <em>试用中</em> : null}
+        </span>
+      ) : (
+        <span className="evo-version-badge is-empty" title="应用第一条调优提案后会生成 v1">
+          尚未版本化
+        </span>
+      )}
+      <button type="button" className="evo-btn evo-btn-primary" disabled={analyzing} onClick={() => void analyze()}>
+        <RefreshCw size={14} strokeWidth={1.7} aria-hidden className={analyzing ? 'evo-spin' : undefined} />
+        {analyzing ? '正在分析…' : '重新分析 / 学习'}
+      </button>
+    </>
+  );
+
   return (
-    <div className="evo-page">
-      <header className="evo-head">
-        <div className="evo-head-main">
-          <span className="evo-eyebrow">Evolution · 自我迭代</span>
-          <h1>自我迭代</h1>
-          <p className="evo-sub">让 StarUp 越用越贴合你的习惯。每一次学习、调整与回滚都有证据、有版本、可撤回。</p>
-        </div>
-        <div className="evo-head-actions">
-          {active ? (
-            <span className="evo-version-badge" title={`${active.note} · 创建于 ${fmtShortTime(active.createdAt)}`}>
-              harness v{active.version}
-              {active.trial || active.status === 'trial' ? <em>试用中</em> : null}
-            </span>
-          ) : (
-            <span className="evo-version-badge is-empty" title="应用第一条调优提案后会生成 v1">
-              尚未版本化
-            </span>
-          )}
-          <button type="button" className="evo-btn evo-btn-primary" disabled={analyzing} onClick={() => void analyze()}>
-            <RefreshCw size={14} strokeWidth={1.7} aria-hidden className={analyzing ? 'evo-spin' : undefined} />
-            {analyzing ? '正在分析…' : '重新分析 / 学习'}
-          </button>
-        </div>
-      </header>
+    <div className={embedded ? 'evo-page is-embedded' : 'evo-page'}>
+      {embedded ? (
+        <header className="evo-embedded-head">
+          <div className="embed-head">
+            <div className="embed-head-main">
+              <h2 className="embed-title">
+                <span className="embed-icon" aria-hidden="true">
+                  <RefreshCw size={16} />
+                </span>
+                自我迭代
+              </h2>
+              <p className="embed-desc">让 StarUp 越用越贴合你的习惯。每一次学习、调整与回滚都有证据、有版本、可撤回。</p>
+            </div>
+            <div className="embed-head-side">{headActions}</div>
+          </div>
+        </header>
+      ) : (
+        <header className="evo-head">
+          <div className="evo-head-main">
+            <span className="evo-eyebrow">Evolution · 自我迭代</span>
+            <h1>自我迭代</h1>
+            <p className="evo-sub">让 StarUp 越用越贴合你的习惯。每一次学习、调整与回滚都有证据、有版本、可撤回。</p>
+          </div>
+          <div className="evo-head-actions">{headActions}</div>
+        </header>
+      )}
 
       {loading && !overview ? (
         <div className="evo-loading" aria-busy="true" aria-label="正在加载自我迭代数据">

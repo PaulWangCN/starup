@@ -67,7 +67,7 @@ function extraMetaOf(server: McpServer): string[] {
   return extras;
 }
 
-export function McpPage() {
+export function McpPage({ embedded = false }: { embedded?: boolean } = {}) {
   const toast = useToast();
   const [servers, setServers] = useState<McpServer[] | null>(null);
   const [loading, setLoading] = useState(true);
@@ -227,45 +227,74 @@ export function McpPage() {
     void load(true);
   };
 
+  const headActions = (
+    <>
+      <IconButton label="刷新 MCP 列表" variant="ghost" onClick={() => void load()} loading={loading && list.length > 0}>
+        <RefreshCw size={15} />
+      </IconButton>
+      <Button variant="secondary" icon={<Download size={14} />} onClick={() => setImportOpen(true)}>
+        从 OpenCode 导入
+      </Button>
+      <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
+        添加服务
+      </Button>
+    </>
+  );
+
+  const titleBadges = (
+    <>
+      <Badge variant="neutral" mono>
+        共 {list.length} 个 · 运行中 {runningCount}
+      </Badge>
+      {startingCount > 0 && (
+        <Badge variant="warn" dot>
+          启动中 {startingCount}
+        </Badge>
+      )}
+      {errorCount > 0 && (
+        <Badge variant="danger" dot>
+          异常 {errorCount}
+        </Badge>
+      )}
+    </>
+  );
+
+  const headDesc =
+    'stdio 由 StarUp 托管本地子进程；HTTP / SSE 仅做连接探测。只有 Tools 会注入模型，停用后立即停止并停止注入；工具变更会自动生效。';
+
   return (
-    <div className="page mcp-page">
-      <div className="page-head">
-        <div className="page-head-main">
-          <div className="page-title-row">
-            <span className="page-title-icon" aria-hidden="true">
-              <Plug size={18} />
-            </span>
-            <h1 className="page-title">MCP 服务</h1>
-            <Badge variant="neutral" mono>
-              共 {list.length} 个 · 运行中 {runningCount}
-            </Badge>
-            {startingCount > 0 && (
-              <Badge variant="warn" dot>
-                启动中 {startingCount}
-              </Badge>
-            )}
-            {errorCount > 0 && (
-              <Badge variant="danger" dot>
-                异常 {errorCount}
-              </Badge>
-            )}
+    <div className={cx(!embedded && 'page', 'mcp-page', embedded && 'is-embedded')}>
+      {embedded ? (
+        <header className="mcp-embedded-head">
+          <div className="embed-head">
+            <div className="embed-head-main">
+              <h2 className="embed-title">
+                <span className="embed-icon" aria-hidden="true">
+                  <Plug size={16} />
+                </span>
+                MCP 服务
+                {titleBadges}
+              </h2>
+              <p className="embed-desc">{headDesc}</p>
+            </div>
+            <div className="embed-head-side">{headActions}</div>
           </div>
-          <p className="page-desc">
-            stdio 由 StarUp 托管本地子进程；HTTP / SSE 仅做连接探测。只有 Tools 会注入模型，停用后立即停止并停止注入；工具变更会自动生效。
-          </p>
+        </header>
+      ) : (
+        <div className="page-head">
+          <div className="page-head-main">
+            <div className="page-title-row">
+              <span className="page-title-icon" aria-hidden="true">
+                <Plug size={18} />
+              </span>
+              <h1 className="page-title">MCP 服务</h1>
+              {titleBadges}
+            </div>
+            <p className="page-desc">{headDesc}</p>
+          </div>
+          <div className="page-actions">{headActions}</div>
         </div>
-        <div className="page-actions">
-          <IconButton label="刷新 MCP 列表" variant="ghost" onClick={() => void load()} loading={loading && list.length > 0}>
-            <RefreshCw size={15} />
-          </IconButton>
-          <Button variant="secondary" icon={<Download size={14} />} onClick={() => setImportOpen(true)}>
-            从 OpenCode 导入
-          </Button>
-          <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
-            添加服务
-          </Button>
-        </div>
-      </div>
+      )}
 
       {error && servers === null ? (
         <ErrorBanner message={error} onRetry={() => void load()} />

@@ -245,7 +245,7 @@ function GraphSkeleton() {
 
 // ---------- 页面 ----------
 
-export function CodeGraphPage() {
+export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {}) {
   const toast = useToast();
 
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -600,83 +600,113 @@ export function CodeGraphPage() {
   const wsLabel = bootLoading && workspaces.length === 0 ? '加载中…' : currentWorkspace?.name ?? '选择工作区';
   const focusLabel = focusPath;
 
+  const workspacePicker = (
+    <div className="cg-ws">
+      <label className="cg-ws-label" htmlFor="cg-workspace-select">
+        工作区
+      </label>
+      <div className="cg-ws-pick">
+        <FolderGit2 size={14} aria-hidden="true" />
+        <select
+          id="cg-workspace-select"
+          className="input cg-ws-select"
+          value={wsId}
+          onChange={(e) => pickWorkspace(e.target.value)}
+          disabled={bootLoading || workspaces.length === 0}
+          aria-label="选择工作区"
+          title={currentWorkspace?.path || wsLabel}
+        >
+          {workspaces.length === 0 && <option value="">{wsLabel}</option>}
+          {workspaces.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name}
+              {w.isDefault ? '（默认）' : ''}
+            </option>
+          ))}
+        </select>
+      </div>
+    </div>
+  );
+
+  const indexActions = (
+    <div className="cg-actions" role="group" aria-label="索引操作">
+      <Button
+        variant="secondary"
+        icon={<RefreshCw size={14} />}
+        loading={busy === 'refresh'}
+        disabled={!wsId || !!busy || statusLoading}
+        onClick={() => void onRefresh()}
+      >
+        刷新
+      </Button>
+      <Button
+        variant="secondary"
+        icon={<GitBranch size={14} />}
+        loading={busy === 'sync' || (syncing && !busy)}
+        disabled={!wsId || !!busy || !hasIndex || syncing}
+        onClick={() => void onSync()}
+        title={!hasIndex ? '先建立索引，之后可以增量同步' : '只处理有变化的文件'}
+      >
+        {syncing && busy !== 'sync' ? '同步中…' : '增量同步'}
+      </Button>
+      <Button
+        variant="primary"
+        icon={<Sparkles size={14} />}
+        loading={busy === 'rebuild'}
+        disabled={!wsId || !!busy || syncing}
+        onClick={() => void onRebuild()}
+        title={hasIndex ? '重新解析并覆盖当前索引' : '建立本地代码索引'}
+      >
+        {hasIndex ? '重建索引' : '建立索引'}
+      </Button>
+    </div>
+  );
+
   // ----- 渲染 -----
   return (
-    <div className="ins-page cg-page">
-      <header className="cg-head">
-        <div className="cg-head-main">
-          <div className="cg-eyebrow">
-            <span className="cg-eyebrow-dot" aria-hidden="true" />
-            CODE INTELLIGENCE
-            <i aria-hidden="true">·</i>
-            本地增量索引
-          </div>
-          <h1 className="cg-title">代码图谱</h1>
-          <p className="cg-sub">
-            让 Agent 按需查代码，而不是整仓库通读。
-            <span>本地建立文件、符号与依赖索引；需要哪段，就让工具按符号精确定位哪段。</span>
-          </p>
-        </div>
-
-        <div className="cg-head-side">
-          <div className="cg-ws">
-            <label className="cg-ws-label" htmlFor="cg-workspace-select">
-              工作区
-            </label>
-            <div className="cg-ws-pick">
-              <FolderGit2 size={14} aria-hidden="true" />
-              <select
-                id="cg-workspace-select"
-                className="input cg-ws-select"
-                value={wsId}
-                onChange={(e) => pickWorkspace(e.target.value)}
-                disabled={bootLoading || workspaces.length === 0}
-                aria-label="选择工作区"
-                title={currentWorkspace?.path || wsLabel}
-              >
-                {workspaces.length === 0 && <option value="">{wsLabel}</option>}
-                {workspaces.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                    {w.isDefault ? '（默认）' : ''}
-                  </option>
-                ))}
-              </select>
+    <div className={cx('cg-page', !embedded && 'ins-page', embedded && 'is-embedded')}>
+      {embedded ? (
+        <header className="cg-embedded-head">
+          <div className="embed-head">
+            <div className="embed-head-main">
+              <h2 className="embed-title">
+                <span className="embed-icon" aria-hidden="true">
+                  <Network size={16} />
+                </span>
+                代码图谱
+              </h2>
+              <p className="embed-desc">
+                本地增量索引：让 Agent 按需查代码，而不是整仓库通读。本地建立文件、符号与依赖索引；需要哪段，就让工具按符号精确定位哪段。
+              </p>
+            </div>
+            <div className="embed-head-side">
+              {workspacePicker}
+              {indexActions}
             </div>
           </div>
-          <div className="cg-actions" role="group" aria-label="索引操作">
-            <Button
-              variant="secondary"
-              icon={<RefreshCw size={14} />}
-              loading={busy === 'refresh'}
-              disabled={!wsId || !!busy || statusLoading}
-              onClick={() => void onRefresh()}
-            >
-              刷新
-            </Button>
-            <Button
-              variant="secondary"
-              icon={<GitBranch size={14} />}
-              loading={busy === 'sync' || (syncing && !busy)}
-              disabled={!wsId || !!busy || !hasIndex || syncing}
-              onClick={() => void onSync()}
-              title={!hasIndex ? '先建立索引，之后可以增量同步' : '只处理有变化的文件'}
-            >
-              {syncing && busy !== 'sync' ? '同步中…' : '增量同步'}
-            </Button>
-            <Button
-              variant="primary"
-              icon={<Sparkles size={14} />}
-              loading={busy === 'rebuild'}
-              disabled={!wsId || !!busy || syncing}
-              onClick={() => void onRebuild()}
-              title={hasIndex ? '重新解析并覆盖当前索引' : '建立本地代码索引'}
-            >
-              {hasIndex ? '重建索引' : '建立索引'}
-            </Button>
+        </header>
+      ) : (
+        <header className="cg-head">
+          <div className="cg-head-main">
+            <div className="cg-eyebrow">
+              <span className="cg-eyebrow-dot" aria-hidden="true" />
+              CODE INTELLIGENCE
+              <i aria-hidden="true">·</i>
+              本地增量索引
+            </div>
+            <h1 className="cg-title">代码图谱</h1>
+            <p className="cg-sub">
+              让 Agent 按需查代码，而不是整仓库通读。
+              <span>本地建立文件、符号与依赖索引；需要哪段，就让工具按符号精确定位哪段。</span>
+            </p>
           </div>
-        </div>
-      </header>
+
+          <div className="cg-head-side">
+            {workspacePicker}
+            {indexActions}
+          </div>
+        </header>
+      )}
 
       {bootError ? (
         <div className="cg-panel cg-center-panel">

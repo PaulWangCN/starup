@@ -54,7 +54,7 @@ interface Draft {
 }
 const EMPTY_DRAFT: Draft = { title: '', content: '', scope: 'project', category: 'convention', tags: '', pinned: false };
 
-export function MemoryPage() {
+export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const toast = useToast();
   const [memories, setMemories] = useState<MemoryRecord[]>([]);
   const [settings, setSettings] = useState<MemorySettings | null>(null);
@@ -314,26 +314,49 @@ export function MemoryPage() {
     }
   };
 
+  const headActions = (
+    <>
+      <Button variant="ghost" size="sm" icon={<Archive size={13} />} loading={consolidating} onClick={() => void consolidate()}>
+        整理记忆
+      </Button>
+      <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
+        刷新
+      </Button>
+      <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={openCreate}>
+        添加记忆
+      </Button>
+    </>
+  );
+
   return (
-    <div className="ins-page">
-      <header className="ins-head">
-        <div>
-          <div className="ins-eyebrow"><Brain size={13} /> 团队长期记忆 · 跨会话复用</div>
-          <h1>记忆</h1>
-          <p>把项目约定、关键决策、偏好和踩坑经验记下来（一条一件事，200 字以内）。新会话首次生成一份固定记忆摘要注入系统提示；对话中出现「记住 / 以后 / 不要 / 必须」等信号词时，相关事实先进入候选，由 AI 裁决、24 小时内你可覆盖，超时未被覆盖才正式生效。</p>
-        </div>
-        <div className="ins-head-actions">
-          <Button variant="ghost" size="sm" icon={<Archive size={13} />} loading={consolidating} onClick={() => void consolidate()}>
-            整理记忆
-          </Button>
-          <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
-            刷新
-          </Button>
-          <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={openCreate}>
-            添加记忆
-          </Button>
-        </div>
-      </header>
+    <div className={cx('ins-page', embedded && 'is-embedded')}>
+      {embedded ? (
+        <header className="ins-embedded-head">
+          <div className="embed-head">
+            <div className="embed-head-main">
+              <h2 className="embed-title">
+                <span className="embed-icon" aria-hidden="true">
+                  <Brain size={16} />
+                </span>
+                记忆
+              </h2>
+              <p className="embed-desc">
+                团队长期记忆 · 跨会话复用：把项目约定、关键决策、偏好和踩坑经验记下来（一条一件事，200 字以内）。新会话首次生成一份固定记忆摘要注入系统提示；对话中出现「记住 / 以后 / 不要 / 必须」等信号词时，相关事实先进入候选，由 AI 裁决、24 小时内你可覆盖，超时未被覆盖才正式生效。
+              </p>
+            </div>
+            <div className="embed-head-side">{headActions}</div>
+          </div>
+        </header>
+      ) : (
+        <header className="ins-head">
+          <div>
+            <div className="ins-eyebrow"><Brain size={13} /> 团队长期记忆 · 跨会话复用</div>
+            <h1>记忆</h1>
+            <p>把项目约定、关键决策、偏好和踩坑经验记下来（一条一件事，200 字以内）。新会话首次生成一份固定记忆摘要注入系统提示；对话中出现「记住 / 以后 / 不要 / 必须」等信号词时，相关事实先进入候选，由 AI 裁决、24 小时内你可覆盖，超时未被覆盖才正式生效。</p>
+          </div>
+          <div className="ins-head-actions">{headActions}</div>
+        </header>
+      )}
 
       {error && (
         <div className="ov-error" role="alert">
