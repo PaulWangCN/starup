@@ -5,6 +5,7 @@ import { providerLabel } from '../../lib/format';
 import type { ProvidersResponse, Session } from '../../types';
 import { useToast } from '../ToastProvider';
 import { Select } from '../ui';
+import { resolveEffectiveModelLabel } from './modelLabel';
 
 const SOURCE_LABEL: Record<string, string> = {
   session: '会话覆盖',
@@ -79,15 +80,7 @@ export function ModelSwitcher({ session, providers, onChanged }: ModelSwitcherPr
   const effective = session.model;
   const sourceLabel = effective ? SOURCE_LABEL[effective.source] ?? effective.source : '无可用模型';
   // 无会话覆盖时，Select 关闭态直接显示当前实际生效的模型名称；有覆盖时该选项仅用于切回跟随默认。
-  let effectiveLabel = '无可用模型';
-  if (effective) {
-    const cfg = providers?.providers.find((p) => p.id === effective.configId);
-    const model = cfg?.models.find((m) => m.id === effective.model);
-    effectiveLabel =
-      model && model.name && model.name !== model.id
-        ? model.name
-        : model?.id ?? (effective.model || effective.configName);
-  }
+  const effectiveLabel = resolveEffectiveModelLabel(providers, effective);
   const followLabel = override ? '跟随默认' : effectiveLabel;
 
   const handleChange = async (value: string) => {
