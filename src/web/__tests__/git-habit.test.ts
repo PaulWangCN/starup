@@ -100,6 +100,21 @@ describe('parseGitHabit', () => {
     });
   });
 
+  test('不含动作词的询问/条件分句同样否决全部动作（如「动手前先问我」）', () => {
+    for (const text of [
+      '开发完可以自动推送；动手前先问我',
+      '可以直接合并到基线，但执行前先征得我同意',
+      '可以推送，不过需要我点头',
+      '可以合并并推送，开始前先确认',
+      '可以自动推送，先问我',
+      '合并和推送都可以，动手前告诉我',
+      '可以推送；不过做完前先让我确认',
+    ]) {
+      const h = parseGitHabit(text, 'workspace');
+      expect([text, h.allowsMerge, h.allowsPush]).toEqual([text, false, false]);
+    }
+  });
+
   test('否定优先覆盖同一动作的肯定表述', () => {
     const h = parseGitHabit('可以推送，但不要推送 master', 'workspace');
     expect(h.allowsPush).toBe(false);

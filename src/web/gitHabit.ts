@@ -16,10 +16,11 @@ const NEGATIVE_RE = /(不要|不得|禁止|不能|不可|不允许|无需|不用
 const PUSH_RE = /(推送|推到|推至|推送到|推送到\s*origin|\bpush(?:ed|es|ing)?\b)/i;
 const MERGE_RE = /(合并|合入|并入|\bmerge(?:d|es|ing)?\b)/i;
 /**
- * 条件/询问/前置约束（非授权）：如「推送前先问我」「推送前请先运行测试」「合并前需要先 rebase」「合并前要先…」。
- * 命中即视为该句不构成授权（保守默认不授权），即使句中出现「直接/可以」等词。
+ * 条件/询问/前置约束（非授权与否决位）：
+ * 如「推送前先问我」「推送前请先运行测试」「合并前需要先 rebase」「动手前先问我」「执行前先征得我同意」。
+ * 命中即视为该句不构成授权，且作为否决位；不含动作词的询问句（「先问我」「动手前先确认」）否决全部动作。
  */
-const CONDITIONAL_RE = /((推送|合并|推|合入|并入|push|merge)\s*(?:之)?前|前先|前请|前需|前要|先问|问我|询问|确认|同意|是否|如果|若|视情况|需要先|要先|先要|先运行|先跑|先测试|先执行|先做|先\s*rebase|before\s+(push|merge|pushing|merging))/i;
+const CONDITIONAL_RE = /((推送|合并|推|合入|并入|push|merge)\s*(?:之)?前|动手前|执行前|操作前|开始前|做完前|前先|前请|前需|前要|先问|问我|问一下我|询问|确认|同意|是否|如果|若|视情况|需要先|要先|先要|先运行|先跑|先测试|先执行|先做|先\s*rebase|征求|点头|批准|告知我|告诉我|等我|before\s+(push|merge|pushing|merging))/i;
 /** 显式授权词（通用）：必须出现在动作词之前才算授权该动作（「不出现授权词只提到动作」不算授权）。 */
 const AUTH_RE = /(可以|允许|可直接|直接|自动|务必|记得|然后|随后|必须|大胆|放心|一并|\b(ok|okay|allowed|yes|auto(?:matically)?|may|should|must)\b)/i;
 /** 时间性授权词：只对「推送」授予（「合并后推送」表示合并已发生、允许随后推送，不代表授权执行合并）。 */
@@ -64,9 +65,15 @@ export function parseGitHabit(text: string, source: GitHabit['source']): GitHabi
   for (const clause of splitClauses(raw)) {
     const neg = NEGATIVE_RE.test(clause);
     // 条件/询问句（如「推送前先问我」）：不授权，而且作为否决位，不能被其他分句的授权覆盖。
-    const conditional = !neg && CONDITIONAL_RE.test(clause);
+    // 注意：不依赖 neg——「不过需要我点头」这类含虚词「不」的转折句也要作为否决位。
+    const conditional = CONDITIONAL_RE.test(clause);
     const pushM = PUSH_RE.exec(clause);
     const mergeM = MERGE_RE.exec(clause);
+    if (conditional && !pushM && !mergeM) {
+      // 不含动作词的询问/条件句（如「动手前先问我」「先征得我同意」）：对全部动作设否决位。
+      pushBlocked = true;
+      mergeBlocked = true;
+    }
     if (pushM) {
       if (neg) pushNeg = true;
       else if (conditional) pushBlocked = true;
