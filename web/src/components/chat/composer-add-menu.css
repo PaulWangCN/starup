@@ -1,0 +1,157 @@
+/* 对话输入框底栏「+」添加菜单（dsh 风格：顶部小标题 + 菜单项列表 + 底部小字提示） */
+
+.composer-add {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.composer-add-trigger svg {
+  transition: transform var(--t-fast);
+}
+
+.composer-add-trigger[aria-expanded='true'] {
+  background: var(--bg-active);
+  color: var(--accent);
+}
+
+.composer-add-trigger[aria-expanded='true'] svg {
+  transform: rotate(45deg);
+}
+
+/* 向上弹出：定位与 .composer-voice-pop 一致（bottom + z-index），不被输入区裁剪 */
+.composer-add-menu {
+  position: absolute;
+  left: -6px;
+  bottom: calc(100% + 11px);
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 288px;
+  max-width: calc(100vw - 40px);
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 13px;
+  background: var(--bg-elev);
+  color: var(--text);
+  box-shadow: var(--shadow-pop);
+  text-align: left;
+  animation: composer-add-menu-in 170ms var(--ease-out);
+}
+
+@keyframes composer-add-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.composer-add-menu-title {
+  padding: 2px 8px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-3);
+}
+
+.composer-add-menu-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast);
+}
+
+.composer-add-menu-item:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.composer-add-menu-item:active:not(:disabled) {
+  background: var(--bg-hover-strong);
+}
+
+.composer-add-menu-item:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  box-shadow: var(--focus-ring);
+}
+
+.composer-add-menu-item:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.composer-add-menu-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.composer-add-menu-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.composer-add-menu-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.composer-add-menu-desc {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+
+.composer-add-menu-foot {
+  margin-top: 4px;
+  padding: 7px 8px 1px;
+  border-top: 1px dashed var(--border);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-4);
+}
+
+/* 窄屏：菜单贴近视口左侧，宽度随视口收缩，避免向右溢出 */
+@media (max-width: 560px) {
+  .composer-add-menu {
+    left: -2px;
+    width: min(272px, calc(100vw - 32px));
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-add-menu {
+    animation: none;
+  }
+
+  .composer-add-trigger svg {
+    transition: none;
+  }
+}
