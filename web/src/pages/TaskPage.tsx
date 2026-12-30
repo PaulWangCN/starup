@@ -1,4 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+// Composer / MessageAttachments / 排队条复用对话页样式；chat.css 先于 task.css 加载，任务页限定覆盖写在 task.css。
+import '../styles/chat.css';
 import '../styles/task.css';
 import {
   AlertTriangle,
@@ -7,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  CornerDownRight,
   FileText,
   Gauge,
   GitCompare,
@@ -41,10 +44,39 @@ import { TeamConstellation } from '../components/task/TeamConstellation';
 import { DeliveryChip, DeliveryStatusBadge, TaskDeliveryStatus } from '../components/task/DeliveryStatus';
 import { AgentQuestionCard } from '../components/AgentQuestionCard';
 import { AcpRefText } from '../components/chat/AcpRefTag';
+import { Composer } from '../components/chat/Composer';
+import { MessageAttachments } from '../components/chat/MessageAttachments';
+import { ModelSwitcher } from '../components/chat/ModelSwitcher';
+import { ThinkingSwitcher } from '../components/chat/ThinkingSwitcher';
 import { Markdown } from '../components/Markdown';
 import { RateLimitBanner } from '../components/RateLimitBanner';
+import { useProviders } from '../hooks/useProviders';
 import { cx } from '../lib/cx';
 import { keepIfSame } from '../lib/snapshot';
+import {
+  attachmentUploadKind,
+  buildTaskMessagePayload,
+  queuedSendFailureFallback,
+  sendFailureFallback,
+  steerFailureFallback,
+  TASK_NO_MODEL_MESSAGE,
+  taskComposerAvailability,
+  taskComposerPlaceholder,
+} from '../lib/taskChatComposer';
+import {
+  appendQueuedMessage,
+  nextAutoFailedOnRunningChange,
+  queueItemActionLabel,
+  queueItemBlocked,
+  queueItemBusy,
+  queueItemFailed,
+  queueItemSummary,
+  removeQueuedMessage,
+  shouldAutoSendQueueHead,
+  steerResultRemovesQueued,
+  taskQueuedMessageId,
+  type TaskQueuedMessage,
+} from '../lib/taskChatQueue';
 import {
   fmtDuration,
   fmtTime,
@@ -318,8 +350,24 @@ function approvalRationale(ap: ApprovalRequest): string {
   return typeof raw === 'string' ? raw.trim() : '';
 }
 
+/** 把待发送图片读成 data URL，随后由上传接口换取附件 ID（与对话页 ChatPanel 一致）。 */
+function readImageFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('图片读取失败'));
+    };
+    reader.onerror = () => reject(new Error('图片读取失败'));
+    reader.onabort = () => reject(new Error('图片读取已取消'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function TaskPage({ taskId }: { taskId: string }) {
   const toast = useToast();
+  // 输入区复用的模型 / 思考强度切换器需要全局模型配置。
+  const providers = useProviders();
   const [tab, setTab] = useState<Tab>('overview');
   const [session, setSession] = useState<Session | null>(null);
   const [wf, setWf] = useState<WorkflowView | null>(null);
@@ -330,7 +378,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [chatText, setChatText] = useState('');
+  // ---------- 与总控对话：输入区复用 Composer；运行中排队 / 插话 / 发送 / 停止状态 ----------
+  const [queued, setQueued] = useState<TaskQueuedMessage<File>[]>([]);
+  const [steeringId, setSteeringId] = useState<string | null>(null);
+  const [autoSendingId, setAutoSendingId] = useState<string | null>(null);
+  const [sendingChat, setSendingChat] = useState(false);
+  const [stoppingChat, setStoppingChat] = useState(false);
   const [replyMode, setReplyMode] = useState<null | 'rework'>(null);
   const [note, setNote] = useState('');
   const [openEvents, setOpenEvents] = useState<Record<string, boolean>>({});
@@ -372,11 +425,21 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [nowTick, setNowTick] = useState(() => Date.now());
   const aliveRef = useRef(true);
   const diffRef = useRef<HTMLDivElement | null>(null);
-  const chatComposerRef = useRef<HTMLTextAreaElement | null>(null);
+  /** 输入区容器：已交付任务的「继续反馈」按钮滚动到此处并聚焦其中的 textarea（由 Composer 渲染）。 */
+  const chatComposerRef = useRef<HTMLDivElement | null>(null);
   const questionsReqRef = useRef(0);
   const commentsReqRef = useRef(0);
   const loadSeqRef = useRef(0);
   const loadInFlightRef = useRef(0);
+  // ---------- 与总控对话：排队 / 插话的 ref 镜像（回调中读取最新值，避免闭包过期） ----------
+  const queueRef = useRef<TaskQueuedMessage<File>[]>([]);
+  const queueIdRef = useRef(0);
+  const steeringRef = useRef<string | null>(null);
+  const autoBusyRef = useRef(false);
+  /** 自动发送失败的排队项：本轮跳过不再重试，直到用户再次交互或下一次运行结束。 */
+  const autoFailedRef = useRef<Set<string>>(new Set());
+  const sessionRef = useRef<Session | null>(null);
+  sessionRef.current = session;
 
   useEffect(() => {
     aliveRef.current = true;
@@ -435,6 +498,16 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setDiffError(null);
     setSession(null);
     setWf(null);
+    // 切换任务：清空上一任务的本地排队消息与在途标记，避免排队内容发到新任务。
+    queueRef.current = [];
+    setQueued([]);
+    steeringRef.current = null;
+    setSteeringId(null);
+    autoBusyRef.current = false;
+    setAutoSendingId(null);
+    autoFailedRef.current = new Set();
+    setSendingChat(false);
+    setStoppingChat(false);
     void load(false);
   }, [taskId, load]);
 
@@ -469,6 +542,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
 
   const plan = wf?.plan ?? null;
   const running = !!wf?.running;
+  /** 上一次渲染的 running：用于识别「运行 → 停止」转换并清理排队项的自动发送失败记录。 */
+  const prevRunningRef = useRef(running);
   // 本地时钟：只做 15 秒一次的粗粒度刷新（供「长时间没有新动态」提示等）。
   // 秒级计时（头部已等待时长等）下沉到各自小组件内部计时，
   // 不再让整个任务页每秒重渲染。
@@ -618,21 +693,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
       '已重新开始交付',
     );
 
-  const sendChat = async () => {
-    const text = chatText.trim();
-    if (!text) return;
-    setBusy('send');
-    try {
-      await api.sendMessage(taskId, text);
-      setChatText('');
-      await load(true);
-    } catch (err) {
-      toast.error(errMsg(err));
-    } finally {
-      if (aliveRef.current) setBusy(null);
-    }
-  };
-
   const agents = wf?.agents ?? [];
   const agentName = (id: string | null | undefined) => {
     if (!id) return '总控';
@@ -692,6 +752,217 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
     return acc;
   }, {});
   const filteredEvents = eventPhase === 'all' ? events : events.filter((ev) => ev.phase === eventPhase);
+
+  // ---------- 与总控对话：复用对话页 Composer（附件 / 运行中排队 / 插话 / 停止） ----------
+  const updateQueue = useCallback(
+    (updater: (prev: TaskQueuedMessage<File>[]) => TaskQueuedMessage<File>[]) => {
+      const next = updater(queueRef.current);
+      queueRef.current = next;
+      setQueued(next);
+    },
+    [],
+  );
+
+  /** 统一附件上传：图片读成 dataURL 走 uploadAttachment，其他按文本附件走 uploadTextAttachment。 */
+  const uploadChatAttachments = useCallback(
+    async (attachments: File[]): Promise<string[]> => {
+      const attachmentIds: string[] = [];
+      for (const file of attachments) {
+        if (attachmentUploadKind(file) === 'image') {
+          const dataUrl = await readImageFileAsDataUrl(file);
+          const res = await api.uploadAttachment(taskId, dataUrl, file.name || undefined);
+          if (!res.attachment?.id) throw new Error('服务端未返回附件 ID');
+          attachmentIds.push(res.attachment.id);
+        } else {
+          const text = await file.text();
+          const res = await api.uploadTextAttachment(taskId, text, file.name || undefined);
+          if (!res.attachment?.id) throw new Error('服务端未返回附件 ID');
+          attachmentIds.push(res.attachment.id);
+        }
+      }
+      return attachmentIds;
+    },
+    [taskId],
+  );
+
+  /** Composer 发送：运行中入本地排队队列，空闲时上传附件并直接发送（成功后刷新消息）。 */
+  const handleComposerSend = async (text: string, attachments: File[] = []): Promise<boolean> => {
+    if (sessionRef.current && sessionRef.current.model === null) {
+      toast.error(TASK_NO_MODEL_MESSAGE);
+      return false;
+    }
+    // 运行中发送默认排队：此时直接发送会与当前运行冲突，入队后由队列在当前运行结束后自动发送。
+    if (running) {
+      queueIdRef.current += 1;
+      const item: TaskQueuedMessage<File> = {
+        id: taskQueuedMessageId(Date.now(), queueIdRef.current),
+        text,
+        attachments,
+        createdAt: Date.now(),
+      };
+      updateQueue((prev) => appendQueuedMessage(prev, item));
+      autoFailedRef.current.delete(item.id);
+      return true;
+    }
+    setSendingChat(true);
+    try {
+      const attachmentIds = await uploadChatAttachments(attachments);
+      const payload = buildTaskMessagePayload(text, attachmentIds);
+      await api.sendMessage(taskId, payload.content, payload.attachmentIds);
+      await load(true);
+      return true;
+    } catch (err) {
+      toast.error(errMsg(err, sendFailureFallback(attachments.length > 0)));
+      return false;
+    } finally {
+      if (aliveRef.current) setSendingChat(false);
+    }
+  };
+
+  /** 当前运行结束且队列非空时，按 FIFO 自动发送队首（运行中不刷消息，等本轮结束）。 */
+  const autoSendHead = useCallback(
+    async (item: TaskQueuedMessage<File>) => {
+      if (!taskId || autoBusyRef.current || steeringRef.current) return;
+      if (sessionRef.current && sessionRef.current.model === null) {
+        autoFailedRef.current.add(item.id);
+        toast.error(TASK_NO_MODEL_MESSAGE);
+        return;
+      }
+      autoBusyRef.current = true;
+      setAutoSendingId(item.id);
+      let sent = false;
+      try {
+        const attachmentIds = await uploadChatAttachments(item.attachments);
+        const payload = buildTaskMessagePayload(item.text, attachmentIds);
+        await api.sendMessage(taskId, payload.content, payload.attachmentIds);
+        updateQueue((prev) => removeQueuedMessage(prev, item.id));
+        autoFailedRef.current.delete(item.id);
+        sent = true;
+        await load(true);
+      } catch (err) {
+        autoFailedRef.current.add(item.id);
+        if (aliveRef.current) {
+          toast.error(errMsg(err, queuedSendFailureFallback(item.attachments.length > 0)));
+        }
+      } finally {
+        // 成功时保留锁，等 running 变为 true 后由运行状态 effect 释放，避免连续两次自动发送并发。
+        if (!sent) autoBusyRef.current = false;
+        if (aliveRef.current) setAutoSendingId((cur) => (cur === item.id ? null : cur));
+      }
+    },
+    [taskId, uploadChatAttachments, updateQueue, load, toast],
+  );
+
+  // 运行状态切换：运行结束（含手动停止）后允许重试此前失败的排队项；运行开始时释放自动发送锁。
+  useEffect(() => {
+    if (running) autoBusyRef.current = false;
+    autoFailedRef.current = nextAutoFailedOnRunningChange(prevRunningRef.current, running, autoFailedRef.current);
+    prevRunningRef.current = running;
+  }, [running]);
+
+  // 运行结束（且没有在途发送 / 插话）时自动发送队首；队首失败记录在下次运行结束或用户插话时清除。
+  useEffect(() => {
+    const head = queueRef.current[0];
+    const shouldSend = shouldAutoSendQueueHead({
+      running,
+      sending: sendingChat,
+      autoBusy: autoBusyRef.current,
+      steering: steeringRef.current !== null,
+      headId: head?.id ?? null,
+      autoFailed: autoFailedRef.current,
+    });
+    if (!shouldSend || !head) return;
+    void autoSendHead(head);
+  }, [running, sendingChat, queued, autoSendHead]);
+
+  /** 点击排队项「立即插话」：上传附件后调用 steer，成功即移出队列，失败保留并提示。 */
+  const handleSteerQueued = async (id: string) => {
+    if (steeringRef.current || autoBusyRef.current) return;
+    const item = queueRef.current.find((q) => q.id === id);
+    if (!item) return;
+    if (sessionRef.current && sessionRef.current.model === null) {
+      toast.error(TASK_NO_MODEL_MESSAGE);
+      return;
+    }
+    steeringRef.current = id;
+    setSteeringId(id);
+    autoFailedRef.current.delete(id);
+    try {
+      const attachmentIds = await uploadChatAttachments(item.attachments);
+      const payload = buildTaskMessagePayload(item.text, attachmentIds);
+      const res = await api.steerSession(taskId, payload.content, payload.attachmentIds);
+      // mode='steered' 已注入当前运行；mode='sent' 表示当时无活跃 run，后端已退化为普通发送并启动新一轮。
+      // 两种成功结果都移出排队项并刷新任务数据；抛错（如任务 busy 冲突）走 catch 保留队列项并提示。
+      if (steerResultRemovesQueued(res)) {
+        updateQueue((prev) => removeQueuedMessage(prev, id));
+        await load(true);
+      } else {
+        toast.error('插话结果未确认，已保留在队列，请重试');
+      }
+    } catch (err) {
+      if (aliveRef.current) {
+        toast.error(errMsg(err, steerFailureFallback(item.attachments.length > 0)));
+      }
+    } finally {
+      steeringRef.current = null;
+      if (aliveRef.current) setSteeringId((cur) => (cur === id ? null : cur));
+    }
+  };
+
+  const removeQueued = (id: string) => {
+    if (steeringRef.current === id || autoSendingId === id) return;
+    updateQueue((prev) => removeQueuedMessage(prev, id));
+    autoFailedRef.current.delete(id);
+  };
+
+  /** 停止当前运行；停止后刷新任务数据（轮询也会继续更新）。 */
+  const handleStopChat = async () => {
+    if (stoppingChat) return;
+    setStoppingChat(true);
+    try {
+      await api.stopSession(taskId);
+      await load(true);
+    } catch (err) {
+      toast.error(errMsg(err, '停止生成失败'));
+    } finally {
+      if (aliveRef.current) setStoppingChat(false);
+    }
+  };
+
+  /** 已交付任务的「继续反馈」按钮：滚动到输入区并聚焦其中的 textarea（由 Composer 渲染）。 */
+  const focusChatComposer = () => {
+    const wrap = chatComposerRef.current;
+    if (!wrap) return;
+    wrap.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    wrap.querySelector('textarea')?.focus();
+  };
+
+  const handleSessionChanged = useCallback((next: Session) => {
+    setSession(next);
+  }, []);
+
+  // 输入区底栏的模型 / 思考强度切换器（任务会话不显示咨询命令开关）。
+  const composerSwitchers = useMemo(
+    () =>
+      session ? (
+        <div className="composer-switchers">
+          {providers.data && (
+            <ModelSwitcher session={session} providers={providers.data} onChanged={handleSessionChanged} />
+          )}
+          <ThinkingSwitcher session={session} onChanged={handleSessionChanged} running={running} />
+        </div>
+      ) : null,
+    [session, providers.data, handleSessionChanged, running],
+  );
+
+  // 发送禁用与提示语义与对话页一致：加载中 / 未配置模型 / worktree 已清理且非已交付任务。
+  const chatAvailability = taskComposerAvailability({
+    hasSession: !!session,
+    modelMissing: !!session && session.model === null,
+    worktreeRemoved: !!session?.worktree?.removedAt,
+    delivered: deliveredState,
+  });
+  const chatPlaceholder = taskComposerPlaceholder(deliveredState);
 
   // ---------- 4.0 结构化提问：每 ~2s 拉取当前任务待回答的问题；回答/取消后立刻重拉并刷新任务 ----------
   const loadQuestions = useCallback(async () => {
@@ -1704,10 +1975,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                       variant="primary"
                       size="sm"
                       icon={<MessageSquare size={13} />}
-                      onClick={() => {
-                        chatComposerRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-                        chatComposerRef.current?.focus();
-                      }}
+                      onClick={focusChatComposer}
                     >
                       继续反馈 / 提出修改
                     </Button>
@@ -1814,6 +2082,9 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                       </div>
                       <div className="task-msg-body">
                         {m.content ? <div className="task-msg-text"><AcpRefText text={m.content} /></div> : null}
+                        {m.attachments && m.attachments.length > 0 && (
+                          <MessageAttachments attachments={m.attachments} />
+                        )}
                         {m.toolCalls && m.toolCalls.length > 0 && (
                           <div className="task-msg-tools">
                             {m.toolCalls.map((tc) => (
@@ -1840,28 +2111,79 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                   </div>
                 )}
               </div>
-              <div className="task-composer">
-                <textarea
-                  ref={chatComposerRef}
-                  className="task-textarea"
-                  rows={2}
-                  value={chatText}
-                  placeholder={
-                    deliveredState
-                      ? '对交付有反馈？直接说，任务会重新进入「执行中」，总控按你的反馈继续修改…（Enter 发送，Shift+Enter 换行）'
-                      : '继续和总控沟通，或补充要求…（Enter 发送，Shift+Enter 换行）'
-                  }
-                  onChange={(e) => setChatText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      void sendChat();
-                    }
-                  }}
+              <div className="task-composer" ref={chatComposerRef}>
+                {queued.length > 0 && (
+                  <div className="chat-queue task-chat-queue" role="region" aria-label="排队待发送消息">
+                    <div className="chat-queue-head">
+                      <Clock size={12} aria-hidden="true" />
+                      <span className="chat-queue-title">排队消息（{queued.length}）</span>
+                      <span className="chat-queue-sub">
+                        当前运行结束后按顺序自动发送；点击排队项可立即插话
+                      </span>
+                    </div>
+                    <ul className="chat-queue-list">
+                      {queued.map((item) => {
+                        const busy = queueItemBusy(item.id, steeringId, autoSendingId);
+                        const blocked = queueItemBlocked(steeringId, autoSendingId);
+                        const failed = queueItemFailed(item.id, autoFailedRef.current, busy);
+                        const summary = queueItemSummary(item.text);
+                        return (
+                          <li
+                            key={item.id}
+                            className={cx('chat-queue-item', busy && 'is-busy', failed && 'is-failed')}
+                          >
+                            <button
+                              type="button"
+                              className="chat-queue-main"
+                              onClick={() => void handleSteerQueued(item.id)}
+                              disabled={busy || blocked}
+                              title="立即发送给正在运行的总控，不等待本轮结束"
+                              aria-label={`立即插话：${summary || '（仅附件）'}`}
+                            >
+                              <CornerDownRight size={13} aria-hidden="true" className="chat-queue-steer-icon" />
+                              <span className="chat-queue-text">{summary || '（仅附件）'}</span>
+                              {item.attachments.length > 0 && (
+                                <span className="chat-queue-attachments">附件 {item.attachments.length}</span>
+                              )}
+                              <span className="chat-queue-action">
+                                {busy && <Loader2 size={12} className="spin" aria-hidden="true" />}
+                                {queueItemActionLabel({
+                                  steering: steeringId === item.id,
+                                  autoSending: autoSendingId === item.id,
+                                  failed,
+                                })}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className="chat-queue-remove"
+                              onClick={() => removeQueued(item.id)}
+                              disabled={busy}
+                              title="移除这条排队消息"
+                              aria-label="移除排队消息"
+                            >
+                              <X size={13} aria-hidden="true" />
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+                <Composer
+                  key={taskId}
+                  running={running}
+                  stopping={stoppingChat}
+                  sending={sendingChat}
+                  draftId={taskId}
+                  sendDisabled={chatAvailability.sendDisabled}
+                  sendDisabledReason={chatAvailability.sendDisabledReason}
+                  placeholderText={chatPlaceholder}
+                  streamState="idle"
+                  beforeSend={composerSwitchers}
+                  onSend={(text, attachments) => handleComposerSend(text, attachments)}
+                  onStop={() => void handleStopChat()}
                 />
-                <Button variant="primary" size="sm" icon={<Send size={13} />} disabled={busy !== null || !chatText.trim()} onClick={() => void sendChat()}>
-                  发送
-                </Button>
               </div>
             </section>
           </div>

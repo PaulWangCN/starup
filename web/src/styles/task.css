@@ -1170,30 +1170,60 @@
   color: var(--text-3);
 }
 
+/* 任务页输入区复用对话页 Composer：去掉对话页外层留白与最大宽度，在卡片内贴合原有圆角 / 间距；
+   祖先均不设 overflow: hidden，附件区、+ 菜单、语音弹层与模型切换下拉不会被裁剪。 */
 .task-composer {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
   gap: 8px;
-  padding: 10px;
-  border-radius: 12px;
-  border: 1px solid var(--border-input);
-  background: var(--bg-input);
-  transition: border-color var(--t-fast) ease, box-shadow var(--t-fast) ease;
+  min-width: 0;
 }
-.task-composer:focus-within {
+.task-composer .composer-wrap {
+  flex-shrink: 0;
+  padding: 0;
+  background: transparent;
+}
+.task-composer .composer {
+  max-width: none;
+  margin: 0;
+  border-radius: 12px;
+  border-color: var(--border-input);
+  background: var(--bg-input);
+  box-shadow: none;
+}
+.task-composer .composer:focus-within {
   border-color: var(--accent);
   box-shadow: var(--focus-ring);
 }
-.task-composer .task-textarea {
-  border: none;
-  background: transparent;
-  padding: 0;
+.task-composer .composer-input {
   min-height: 48px;
-  box-shadow: none;
+  max-height: 160px;
+  padding: 10px 12px 4px;
+  font-size: 13px;
+  line-height: 1.6;
 }
-.task-composer .task-textarea:focus {
-  box-shadow: none;
+.task-composer .composer-foot {
+  gap: 8px;
+  padding: 2px 8px 8px 10px;
+}
+.task-composer .composer-attachments {
+  padding: 0 10px;
+}
+/* 运行中排队条：复用 chat.css 的 chat-queue* 语义，去掉对话页的页边留白与 760px 居中宽度。 */
+.task-composer .chat-queue {
+  max-height: 220px;
+  padding: 0;
+  background: transparent;
+}
+.task-composer .chat-queue-head,
+.task-composer .chat-queue-list {
+  max-width: none;
+}
+
+/* 消息里的附件（图片缩略图 / 文本附件卡片）：依赖 chat.css，这里只补卡片内间距。 */
+.task-msg-body > .msg-attachments,
+.task-msg-body > .msg-file-attachments {
+  margin-top: 6px;
 }
 
 /* ---------- 侧栏 ---------- */
