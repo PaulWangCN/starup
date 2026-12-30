@@ -19,6 +19,8 @@ import { currentBranch, execGit, fallbackGitIdentityArgs, getRepoRoot, gitText, 
 import { withRepoLock } from './repoLock';
 import { cleanupStepWorkspace, cleanupWorktree, commitWorkspaceAll, removeWorktreeMetadata } from './workspaces';
 import { isLinkedWorktreeDeps, unlinkWorktreeDeps } from './worktreeDeps';
+import { buildPushFailureMessages, classifyPushFailure } from './pushFailure';
+import { detectGitOperationInProgress } from './gitOpState';
 
 /** 事件类型与 TaskEventLog / tasks 路由约定的子集一致；收到后 lead 可记录为 task_events 并广播。 */
 export interface DeliveryEvent {
@@ -49,6 +51,13 @@ export interface MergeConflictInfo {
   repoRoot: string;
   /** 冲突文件相对路径（非空）。 */
   conflictFiles: string[];
+  /**
+   * 冲突时基线（baseTip）相对任务分支多出的提交摘要（`git log <baseTip> ^<taskTip>`，最多 8 条），
+   * 供总控判断冲突上下文；计算失败或无数据时为空数组。
+   */
+  baseCommits?: Array<{ sha: string; author: string; subject: string }>;
+  /** 冲突时基线相对任务分支多出的提交总数（`git rev-list --count <baseTip> ^<taskTip>`）；无数据时为 0。 */
+  baseCommitCount?: number;
 }
 
 export interface DeliveryDeps {
@@ -182,6 +191,74 @@ async function conflictFilesOf(dir: string): Promise<string[]> {
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+interface BaseCommitBrief {
+  sha: string;
+  author: string;
+  subject: string;
+}
+
+const MAX_BASE_COMMIT_LIST = 8;
+const MAX_BASE_COMMIT_SUBJECT = 100;
+
+function cleanLine(input: unknown): string {
+  return String(input ?? '')
+    .replace(/[\t\r\n]+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/** 解析 `git log --format=%h%x09%an%x09%s` 输出为提交摘要列表（subject 截断，去掉制表符/换行）。 */
+function parseBaseCommits(stdout: string): BaseCommitBrief[] {
+  const out: BaseCommitBrief[] = [];
+  for (const raw of String(stdout ?? '').replace(/\r\n/g, '\n').split('\n')) {
+    const line = raw.trimEnd();
+    if (!line.trim()) continue;
+    const parts = line.split('\t');
+    const sha = cleanLine(parts[0]);
+    if (!sha) continue;
+    const author = cleanLine(parts[1]);
+    let subject = cleanLine(parts.slice(2).join(' '));
+    if (subject.length > MAX_BASE_COMMIT_SUBJECT) subject = `${subject.slice(0, MAX_BASE_COMMIT_SUBJECT - 1)}…`;
+    out.push({ sha, author, subject });
+    if (out.length >= MAX_BASE_COMMIT_LIST) break;
+  }
+  return out;
+}
+
+/**
+ * 冲突时基线相对任务分支多出的提交（baseTip 可达而 taskTip 不可达）。
+ * 任何失败都降级为空列表 / 0，绝不影响冲突回调。
+ */
+async function baseCommitsAheadOf(
+  dir: string,
+  baseTip: string,
+  taskTip: string
+): Promise<{ commits: BaseCommitBrief[]; count: number }> {
+  const empty = { commits: [] as BaseCommitBrief[], count: 0 };
+  try {
+    if (!baseTip || !taskTip || baseTip.startsWith('-') || taskTip.startsWith('-')) return empty;
+    const log = await execGit(
+      dir,
+      ['log', '--no-merges', `--format=%h%x09%an%x09%s`, '-n', String(MAX_BASE_COMMIT_LIST), baseTip, `^${taskTip}`],
+      { allowFailure: true, timeoutMs: 20000 }
+    ).catch(() => null);
+    const commits = log && log.code === 0 ? parseBaseCommits(log.stdout) : [];
+    const cnt = await execGit(dir, ['rev-list', '--count', baseTip, `^${taskTip}`], {
+      allowFailure: true,
+      timeoutMs: 20000,
+    }).catch(() => null);
+    let count = 0;
+    if (cnt && cnt.code === 0) {
+      const n = Number.parseInt(cnt.stdout.trim(), 10);
+      if (Number.isFinite(n) && n >= 0) count = n;
+    }
+    if (!count && commits.length > 0) count = commits.length;
+    return { commits, count };
+  } catch {
+    return empty;
+  }
 }
 
 async function abortMergeIfInProgress(dir: string): Promise<void> {
@@ -527,6 +604,17 @@ export class DeliveryManager {
       return;
     }
 
+    // 1.5 主仓正在进行中的人工 git 操作（rebase / merge / cherry-pick / revert / am / bisect）：
+    // 此时提交或推进分支可能打乱用户的人工操作，安全中止且不改动任何分支或工作区。
+    // 该检测发生在交付自身创建临时集成 worktree 之前，不会误伤交付自己的合并。
+    const gitOp = await detectGitOperationInProgress(target.repoRoot);
+    if (gitOp) {
+      fail(
+        `主仓库当前正处于进行中的 git 操作（${gitOp.label}）：${target.repoRoot}。自动交付已安全中止，未改动任何分支或工作区；请先完成或中止该操作后重试`
+      );
+      return;
+    }
+
     // 2. 提交阶段
     persist(
       { status: 'committing', branch: target.branch, baseBranch: target.baseBranch, error: null },
@@ -680,10 +768,14 @@ export class DeliveryManager {
             }).catch((e) => ({ code: -1, stdout: '', stderr: String((e as Error)?.message || e) }));
             if (pushed.code !== 0) {
               const detail = summarizeGitOutput(pushed.stderr, pushed.stdout) || `git push 退出码 ${pushed.code}`;
-              fail(
-                `推送失败：${detail}。提交已保存在本地分支 ${target.branch}（${taskTip.slice(0, 8)}），修复网络或凭据后重试即可，不会重复提交`,
-                `推送失败：${detail}\n提交已保存在本地分支 ${target.branch}，可直接重试。`
+              const cls = classifyPushFailure(pushed.stderr, pushed.stdout);
+              const msg = buildPushFailureMessages(
+                cls,
+                detail,
+                `提交已保存在本地分支 ${target.branch}（${taskTip.slice(0, 8)}）`,
+                { direct: true }
               );
+              fail(msg.error, msg.eventDetail);
               outcome.status = 'failed';
               return;
             }
@@ -773,11 +865,21 @@ export class DeliveryManager {
               }).catch((e) => ({ code: -1, stdout: '', stderr: String((e as Error)?.message || e) }));
               if (merged.code !== 0) {
                 const conflictFiles = await conflictFilesOf(intDir);
+                // 冲突时基线相对任务分支多出的提交（标注冲突上下文），失败/为空降级为 []/0，不影响冲突回调
+                const baseAhead =
+                  conflictFiles.length > 0
+                    ? await baseCommitsAheadOf(intDir, baseTip, taskTip as string)
+                    : { commits: [] as BaseCommitBrief[], count: 0 };
                 await execGit(intDir, ['merge', '--abort'], { allowFailure: true, timeoutMs: 60000 }).catch(() => undefined);
                 await removeIntegrationWorktree(target.repoRoot, intDir);
                 intDir = '';
                 if (conflictFiles.length > 0) {
-                  fail(`合并到 ${target.baseBranch} 发生冲突：${conflictFiles.join('、')}。已通知总控在任务对话中自动处理（主仓与 ${target.baseBranch} 未被改动）`);
+                  const briefList = baseAhead.commits.slice(0, 3).map((c) => `${c.sha} ${c.subject}`).join('；');
+                  const baseNote =
+                    baseAhead.count > 0
+                      ? `基线新增 ${baseAhead.count} 个提交${briefList ? `：${briefList}${baseAhead.count > 3 ? ' 等' : ''}` : ''}。`
+                      : '';
+                  fail(`合并到 ${target.baseBranch} 发生冲突：${conflictFiles.join('、')}。${baseNote}已通知总控在任务对话中自动处理（主仓与 ${target.baseBranch} 未被改动）`);
                   // 先 fail 落盘再通知总控：回调异常不得影响交付状态与事件
                   this.safeMergeConflict(taskId, {
                     taskId,
@@ -788,6 +890,8 @@ export class DeliveryManager {
                     taskTip: taskTip as string,
                     repoRoot: target.repoRoot,
                     conflictFiles: [...conflictFiles],
+                    baseCommits: baseAhead.commits.map((c) => ({ ...c })),
+                    baseCommitCount: baseAhead.count,
                   });
                 } else {
                   const brief = summarizeGitOutput(merged.stderr, merged.stdout) || `git merge 退出码 ${merged.code}`;
@@ -907,10 +1011,13 @@ export class DeliveryManager {
             }).catch((e) => ({ code: -1, stdout: '', stderr: String((e as Error)?.message || e) }));
             if (pushed.code !== 0) {
               const detail = summarizeGitOutput(pushed.stderr, pushed.stdout) || `git push 退出码 ${pushed.code}`;
-              fail(
-                `推送失败：${detail}。合并结果已保存在本地 ${target.baseBranch}（${mergeSha.slice(0, 8)}），修复网络或凭据后重试即可，不会重复合并`,
-                `推送失败：${detail}\n合并结果已保存在本地 ${target.baseBranch}，可直接重试。`
+              const cls = classifyPushFailure(pushed.stderr, pushed.stdout);
+              const msg = buildPushFailureMessages(
+                cls,
+                detail,
+                `合并结果已保存在本地 ${target.baseBranch}（${mergeSha.slice(0, 8)}）`
               );
+              fail(msg.error, msg.eventDetail);
               outcome.status = 'failed';
               return;
             }
