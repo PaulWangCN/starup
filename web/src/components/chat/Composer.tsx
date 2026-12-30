@@ -23,6 +23,7 @@ import { Button } from '../ui';
 import { useToast } from '../ToastProvider';
 import { ComposerAddMenu } from './ComposerAddMenu';
 import type { ComposerAddMenuItem } from './ComposerAddMenu';
+import { attachmentLimitError, validateTextAttachmentSize, validateTextAttachmentText } from './textAttachmentRules';
 import {
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_TEXT_ATTACHMENT_BYTES,
@@ -685,13 +686,18 @@ export function Composer({
       let added = 0;
       for (const file of files) {
         const name = file.name || '文本附件.txt';
-        if (imagesRef.current.length + textFilesRef.current.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
-          rejected.push(`最多添加 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`);
+        const limitError = attachmentLimitError(
+          imagesRef.current.length + textFilesRef.current.length,
+          MAX_ATTACHMENTS_PER_MESSAGE,
+        );
+        if (limitError) {
+          rejected.push(limitError);
           continue;
         }
         // 先按原始体积粗筛，避免为明显超限的文件分配内存；读成文本后再按 UTF-8 字节精确校验。
-        if (file.size > MAX_TEXT_ATTACHMENT_BYTES) {
-          rejected.push(`${name} 超过 ${MAX_TEXT_ATTACHMENT_BYTES / 1024}KB 文本附件上限`);
+        const sizeError = validateTextAttachmentSize(name, file.size, MAX_TEXT_ATTACHMENT_BYTES);
+        if (sizeError) {
+          rejected.push(sizeError);
           continue;
         }
         let text: string;
@@ -702,21 +708,18 @@ export function Composer({
           continue;
         }
         // 读取期间可能已被其它添加操作占满名额，加入前再确认一次。
-        if (imagesRef.current.length + textFilesRef.current.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
-          rejected.push(`最多添加 ${MAX_ATTACHMENTS_PER_MESSAGE} 个附件`);
+        const lateLimitError = attachmentLimitError(
+          imagesRef.current.length + textFilesRef.current.length,
+          MAX_ATTACHMENTS_PER_MESSAGE,
+        );
+        if (lateLimitError) {
+          rejected.push(lateLimitError);
           continue;
         }
-        // 含 NUL 字节视为二进制/非文本文件；与后端文本附件校验保持一致。
-        if (text.includes('\u0000')) {
-          rejected.push(`${name} 不是文本文件（包含 NUL 字节），未添加`);
-          continue;
-        }
-        if (!text.trim()) {
-          rejected.push(`${name} 内容为空，未添加`);
-          continue;
-        }
-        if (utf8ByteLength(text) > MAX_TEXT_ATTACHMENT_BYTES) {
-          rejected.push(`${name} 超过 ${MAX_TEXT_ATTACHMENT_BYTES / 1024}KB 文本附件上限`);
+        // 含 NUL 字节视为二进制/非文本文件、空白内容、UTF-8 字节超限的统一校验（与后端契约一致）。
+        const textError = validateTextAttachmentText(name, text, MAX_TEXT_ATTACHMENT_BYTES, utf8ByteLength);
+        if (textError) {
+          rejected.push(textError);
           continue;
         }
         // 复用粘贴文本附件的入库流程：加入待发送列表并串行保存为服务端草稿附件（保留原文件名）。
