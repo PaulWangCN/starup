@@ -1,9 +1,8 @@
-import { randomUUID } from 'crypto';
 import { ConversationContentPart, ConversationMessage } from '../types';
 import { WebStore, StoredSessionContext } from './store';
 import { resolveEffectiveModel } from './providers';
 import { resolveModelWindow } from './modelCatalog';
-import { CompactionRecord, ModelRef, SessionContextView, UiAttachment, UiMessage } from './types';
+import { ModelRef, SessionContextView, UiAttachment, UiMessage } from './types';
 import { formatTextAttachmentBlock, missingTextAttachmentBlock } from '../shared/pastedText';
 import {
   AcpService,
@@ -37,11 +36,6 @@ export function contentText(content: string | ConversationContentPart[] | null |
     .filter((p): p is Extract<ConversationContentPart, { type: 'text' }> => p.type === 'text')
     .map((p) => p.text || '')
     .join('\n');
-}
-
-function imageCount(content: string | ConversationContentPart[] | null | undefined): number {
-  if (!Array.isArray(content)) return 0;
-  return content.filter((p) => p.type === 'image_url').length;
 }
 
 export function estimateContentTokens(content: string | ConversationContentPart[] | null | undefined): number {
@@ -96,11 +90,15 @@ export function estimateChatTokens(messages: WebChatMessage[]): number {
   return Math.ceil(total * 1.05);
 }
 
+/** 自动压缩阈值最多取上下文窗口的 75%（同时受输出 token 安全余量约束）。 */
+export const AUTO_COMPACT_WINDOW_RATIO = 0.75;
+
 export function computeThreshold(window: number, maxOutput: number): number {
   const safeWindow = Math.max(2048, window || DEFAULT_CONTEXT_WINDOW);
   const out = Math.max(512, Math.min(maxOutput || DEFAULT_MAX_OUTPUT, Math.floor(safeWindow * 0.25)));
   const buffer = Math.min(20_000, Math.floor(safeWindow * 0.15));
-  return Math.max(Math.floor(safeWindow * 0.5), safeWindow - out - buffer);
+  const safe = Math.max(Math.floor(safeWindow * 0.5), safeWindow - out - buffer);
+  return Math.min(safe, Math.floor(safeWindow * AUTO_COMPACT_WINDOW_RATIO));
 }
 
 export function autoCompactEnabled(store: WebStore): boolean {
@@ -218,67 +216,84 @@ export function expandStoredMessages(
   return out;
 }
 
-function transcriptLine(m: WebChatMessage): string {
-  if (m.role === 'tool') {
-    const text = contentText(m.content).replace(/\s+/g, ' ').trim();
-    return `[工具结果] ${text.length > 500 ? `${text.slice(0, 500)}…` : text}`;
-  }
-  const who = m.role === 'user' ? '用户' : '助手';
-  const parts: string[] = [];
-  const text = contentText(m.content).trim();
-  if (text) parts.push(text);
-  const images = imageCount(m.content);
-  if (images) parts.push(images === 1 ? '[图片]' : `[图片×${images}]`);
-  if (m.tool_calls && m.tool_calls.length) {
-    const names = m.tool_calls.map((tc) => tc.function?.name || tc.id).join('、');
-    parts.push(`（调用了工具：${names}）`);
-  }
-  if (!parts.length) return '';
-  return `【${who}】${parts.join(' ')}`;
-}
-
-function buildCompactionPrompt(previousSummary: string, transcript: WebChatMessage[]): WebChatMessage[] {
-  const system = [
-    '你是 StarUp 的会话压缩器。你的唯一任务是把较早的对话压缩成一份可长期沿用的中文工作摘要，供后续继续开发时参考。',
-    '要求：',
-    '1. 只输出摘要正文，不要调用工具，不要寒暄，不要复述本提示。',
-    '2. 必须保留：用户的总体目标与明确约束、已确认的决定及理由、已修改或创建的文件路径、运行过的关键命令与结果、遇到的问题与解决方式、尚未解决的问题与下一步。',
-    '3. 保留精确的标识符、路径、版本号、数字、报错信息；不要编造未出现的信息。',
-    '4. 若给出“已有摘要”，把它与新对话合并去重，保持时间顺序与因果关系，不要丢失其中仍然有效的信息。',
-    '5. 用 Markdown 小标题组织，控制在 1200 字以内；信息密度优先。',
-  ].join('\n');
-  const body = [
-    previousSummary ? `## 已有摘要\n${previousSummary}` : '',
-    '## 需要压缩的对话记录',
-    transcript
-      .map(transcriptLine)
-      .filter(Boolean)
-      .join('\n')
-      .slice(0, 120_000),
-  ]
-    .filter(Boolean)
-    .join('\n\n');
-  return [
-    { role: 'system', content: system, timestamp: Date.now() },
-    { role: 'user', content: body, timestamp: Date.now() },
-  ];
-}
-
-export interface CompactionOutcome {
-  compacted: boolean;
-  reason?: string;
-  record?: CompactionRecord;
-  view: SessionContextView;
-}
-
-export type SummarizeFn = (messages: WebChatMessage[], signal?: AbortSignal) => Promise<{ content: string }>;
-
 export interface ContextOverhead {
   systemPrompt?: string;
   toolDefs?: unknown[];
 }
 
 const SUMMARY_HEADER = '[历史会话摘要] 以下是本会话较早内容的压缩记录，仅作为已发生事实的背景；继续以原始消息中的最新用户要求为准。\n\n';
+
+/** 系统兜底自动压缩：生成摘要的上限与最小可压缩区间（tokens）。 */
+export const ACP_AUTO_SUMMARY_MAX_CHARS = 4000;
+const AUTO_COMPACT_MIN_RANGE_TOKENS = 200;
+
+/**
+ * 系统兜底 ACP 压缩所用的摘要提示词：把较早的对话记录交给辅助模型，
+ * 输出「第一行主题 + 摘要正文」，由 Runner 写入 ACP 压缩块（原始消息保留，可展开）。
+ */
+export function buildAcpAutoSummaryPrompt(transcript: string): WebChatMessage[] {
+  const system = [
+    '你是 StarUp 的会话压缩器。请把下面这段较早的对话记录压缩成一个可供后续继续开发参考的 ACP 压缩块。',
+    '输出格式严格为：',
+    '第一行：主题（不超过 24 个字，纯文本，不要编号或「主题：」前缀）',
+    '从下一行起：摘要正文（可用 Markdown 小标题）',
+    '要求：',
+    '1. 只输出压缩结果，不要调用工具、不要寒暄、不要复述本提示、不要用代码块包裹。',
+    '2. 必须保留：用户的总体目标与明确约束、已确认的决定及理由、已修改或创建的文件路径、运行过的关键命令与结果、遇到的问题与解决方式、尚未解决的问题与下一步。',
+    '3. 保留精确的标识符、路径、版本号、数字、报错信息；不要编造未出现的信息。',
+    '4. 摘要控制在 1200 字以内，信息密度优先；以后需要原文时可以通过 decompress 展开。',
+  ].join('\n');
+  const body = `## 需要压缩的对话记录（较早的部分）\n${transcript.trim().slice(0, 120_000)}`;
+  return [
+    { role: 'system', content: system, timestamp: Date.now() },
+    { role: 'user', content: body, timestamp: Date.now() },
+  ];
+}
+
+/** 解析自动压缩摘要：第一行是主题，其余是摘要正文；不符合格式时回退为通用主题 + 全文摘要。 */
+export function parseAcpAutoSummary(raw: string): { topic: string; summary: string } | null {
+  let text = String(raw || '').replace(/\r\n?/g, '\n').trim();
+  if (!text) return null;
+  text = text.replace(/^```[a-zA-Z]*\s*\n?/, '').replace(/\n?```\s*$/, '').trim();
+  if (!text) return null;
+  const lines = text.split('\n');
+  let idx = 0;
+  while (idx < lines.length && !lines[idx].trim()) idx++;
+  if (idx >= lines.length) return null;
+  const first = lines[idx]
+    .trim()
+    .replace(/^(主题|title|topic)\s*[:：]\s*/i, '')
+    .replace(/^#{1,6}\s*/, '')
+    .trim();
+  const rest = lines.slice(idx + 1).join('\n').trim();
+  let topic = first;
+  let summary = rest;
+  if (!summary || first.length > 60) {
+    // 模型没有按「第一行主题、其余摘要」输出：整段当作摘要，主题用通用标题。
+    topic = '较早对话摘要';
+    summary = text;
+  } else if (!topic) {
+    topic = '较早对话摘要';
+  }
+  summary = summary.slice(0, ACP_AUTO_SUMMARY_MAX_CHARS).trim();
+  if (summary.length < 8) return null;
+  return { topic: topic.slice(0, 120), summary };
+}
+
+/** 系统兜底自动压缩挑出的引用区间（完整消息边界、无活跃块覆盖）。 */
+export interface AutoAcpRangePlan {
+  startRef: number;
+  endRef: number;
+  refCount: number;
+  tokensBefore: number;
+}
+
+export interface AutoAcpPlanOptions {
+  contextWindow?: number;
+  keepTailRatio?: number;
+  maxKeepTokens?: number;
+  minKeepMessages?: number;
+}
 
 /** expandStoredMessages 会把一条 UiMessage 展开成多少条 WebChatMessage（用于定位保留区起点，无需真的展开）。 */
 function expandedMessageCount(m: UiMessage): number {
@@ -320,7 +335,6 @@ export class WebContextService {
 
   constructor(
     private readonly store: WebStore,
-    private readonly compactionModel = 'cm',
     private readonly imageResolver?: ImageResolver,
     private readonly textResolver?: TextResolver
   ) {
@@ -514,6 +528,100 @@ export class WebContextService {
   }
 
   /**
+   * 系统兜底自动压缩挑选区间：从最早的未被活跃块覆盖的消息开始，
+   * 到保留尾部（约窗口 20%、最多 24000 tokens、至少最近 2 条消息）之前结束；
+   * 不跨越活跃块、不覆盖最新用户消息或最新消息片段，起止都落在完整消息边界上。
+   * 找不到可压缩区间（或区间太小）时返回 null。
+   */
+  planAutoAcpRange(sessionId: string, opts: AutoAcpPlanOptions = {}): AutoAcpRangePlan | null {
+    const bundle = this.sessionMessages(sessionId);
+    const n = bundle.all.length;
+    if (!n) return null;
+    const window = Math.max(2048, opts.contextWindow || DEFAULT_CONTEXT_WINDOW);
+    const keepRatio = opts.keepTailRatio ?? 0.2;
+    const keepBudget = Math.max(1024, Math.min(opts.maxKeepTokens ?? 24_000, Math.floor(window * keepRatio)));
+    const minKeep = Math.max(1, Math.floor(opts.minKeepMessages ?? 2));
+    const starts: number[] = new Array(n);
+    const ends: number[] = new Array(n);
+    const tokenSums: number[] = new Array(n);
+    let cursor = 0;
+    for (let i = 0; i < n; i++) {
+      const count = bundle.expandedCounts[i] || 0;
+      starts[i] = cursor;
+      ends[i] = cursor + count - 1;
+      let tokens = 0;
+      for (let k = 0; k < count; k++) tokens += bundle.tokenSums[cursor + k] || 0;
+      tokenSums[i] = tokens;
+      cursor += count;
+    }
+    let latestUserIdx = -1;
+    let latestIdx = -1;
+    for (let i = 0; i < n; i++) {
+      if (!bundle.expandedCounts[i]) continue;
+      latestIdx = i;
+      if (bundle.all[i].role === 'user') latestUserIdx = i;
+    }
+    if (latestIdx < 0 || latestUserIdx < 0) return null;
+    // 保留尾部：至少最近 minKeep 条消息，按 keepBudget 向前扩展。
+    let keepStart = n;
+    let keepTokens = 0;
+    let keepCount = 0;
+    for (let i = n - 1; i >= 0; i--) {
+      const tokens = tokenSums[i] || 0;
+      if (keepCount >= minKeep && keepTokens + tokens > keepBudget) break;
+      keepTokens += tokens;
+      keepCount += 1;
+      keepStart = i;
+    }
+    // 最新用户消息必须保留在上下文中；最新消息片段也受 ACP 保护，区间必须在它们之前结束。
+    const endLimit = Math.min(keepStart - 1, latestUserIdx - 1, latestIdx - 1);
+    if (endLimit < 0) return null;
+    const active = this.store.listAcpBlocks(sessionId).filter((b) => b.active);
+    const refStartOf = (i: number): number => {
+      const count = bundle.expandedCounts[i] || 0;
+      return count > 0 ? bundle.refNos[starts[i]] || 0 : 0;
+    };
+    const refEndOf = (i: number): number => {
+      const count = bundle.expandedCounts[i] || 0;
+      return count > 0 ? bundle.refNos[ends[i]] || 0 : 0;
+    };
+    const isCovered = (i: number): boolean => {
+      const a = refStartOf(i);
+      const b = refEndOf(i);
+      if (!a || !b) return false;
+      return active.some((blk) => a <= blk.endRef && b >= blk.startRef);
+    };
+    let s = 0;
+    while (s <= endLimit) {
+      while (s <= endLimit && ((bundle.expandedCounts[s] || 0) === 0 || isCovered(s))) s++;
+      if (s > endLimit) return null;
+      let e = s;
+      while (e + 1 <= endLimit && !isCovered(e + 1)) e++;
+      while (e >= s && (bundle.expandedCounts[e] || 0) === 0) e--;
+      if (e >= s) {
+        let refCount = 0;
+        let tokensBefore = 0;
+        let startRef = 0;
+        let endRef = 0;
+        for (let i = s; i <= e; i++) {
+          const count = bundle.expandedCounts[i] || 0;
+          if (!count) continue;
+          refCount += count;
+          tokensBefore += tokenSums[i] || 0;
+          if (!startRef) startRef = refStartOf(i);
+          endRef = refEndOf(i);
+        }
+        if (startRef && endRef && refCount >= 2 && tokensBefore >= AUTO_COMPACT_MIN_RANGE_TOKENS) {
+          return { startRef, endRef, refCount, tokensBefore };
+        }
+      }
+      // 当前空闲段太小：继续看下一个被活跃块隔开的空闲段。
+      s = e + 1;
+    }
+    return null;
+  }
+
+  /**
    * 还原一段引用区间内的原始消息为可读文本（decompress full / toFile 使用）。
    * 只读取消息与引用表，不改变任何状态、不调用模型。
    */
@@ -548,120 +656,6 @@ export class WebContextService {
       blocks.push(lines.join('\n'));
     }
     return blocks.join('\n\n');
-  }
-
-  /**
-   * 把保留区之前的一段消息压缩进滚动摘要。压缩范围从当前摘要边界到“保留尾部”的起点；
-   * 每条消息都是完整消息，因此不会把 assistant(tool_calls) 与 tool 结果拆开。
-   */
-  async compact(
-    sessionId: string,
-    summarize: SummarizeFn,
-    opts: { mode?: 'auto' | 'manual'; overhead?: ContextOverhead; info?: ModelContextInfo; signal?: AbortSignal; maxSummaryInputTokens?: number } = {}
-  ): Promise<CompactionOutcome> {
-    const startedAt = Date.now();
-    const all = this.messages(sessionId);
-    const ctx = this.store.getSessionContext(sessionId);
-    const meta = opts.info || resolveModelContext(this.store, sessionId);
-    const start = this.retainedStart(all, ctx);
-    const viewBefore = this.build(sessionId, { overhead: opts.overhead, info: meta }).view;
-    if (!all.length) return { compacted: false, reason: '会话还没有消息', view: viewBefore };
-    // 活跃 ACP 压缩块与旧版滚动摘要互斥：旧版摘要会整段替换消息，叠加 ACP 投影会让摘要与原文重复。
-    if (viewBefore.acp?.activeBlocks) {
-      return {
-        compacted: false,
-        reason: '当前已有活跃的 ACP 压缩块；请先展开全部原文（或让模型继续用 compress 管理），再使用旧版滚动总结',
-        view: viewBefore,
-      };
-    }
-
-    // 选择保留的尾部：至少保留最后 2 条消息；预算约为窗口的 20%，最多 24000 tokens，并且不超过阈值的一半。
-    const keepBudget = Math.max(1024, Math.min(24_000, Math.floor(meta.contextWindow * 0.2)));
-    let keepTokens = 0;
-    let splitIndex = all.length;
-    const expanded = this.expand(all);
-    const perMessageTokens = new Map<string, number>();
-    // 逐条计算每条原始消息展开后的 token
-    {
-      let cursor = 0;
-      for (const m of all) {
-        const expandedOne = this.expand([m]);
-        const countForMessage = Math.max(1, expandedOne.length);
-        perMessageTokens.set(m.id, estimateChatTokens(expanded.slice(cursor, cursor + countForMessage)));
-        cursor += countForMessage;
-      }
-    }
-    for (let i = all.length - 1; i >= start; i--) {
-      const t = perMessageTokens.get(all[i].id) || 0;
-      const remaining = all.length - i;
-      if (remaining > 2 && keepTokens + t > keepBudget) {
-        splitIndex = i + 1;
-        break;
-      }
-      keepTokens += t;
-      splitIndex = i;
-    }
-    // 保留区不能超过总长度；整段历史都在保留预算内时无需（也不应）压缩。
-    if (splitIndex <= start || splitIndex >= all.length) {
-      return { compacted: false, reason: '当前没有可压缩的早期消息（需要更多对话）', view: viewBefore };
-    }
-
-    const slice = all.slice(start, splitIndex);
-    const transcript = this.expand(slice);
-    const prompt = buildCompactionPrompt(ctx?.summary || '', transcript);
-    let raw = '';
-    try {
-      const res = await summarize(prompt, opts.signal);
-      raw = String(res?.content || '').trim();
-    } catch (e: any) {
-      return { compacted: false, reason: `摘要生成失败：${e?.message || String(e)}`, view: viewBefore };
-    }
-    raw = raw.replace(/^```(?:markdown|md)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
-    if (!raw) return { compacted: false, reason: '模型返回了空摘要，已保留原上下文', view: viewBefore };
-    if (raw.length > 16_000) raw = raw.slice(0, 16_000) + '\n…（摘要已截断）';
-
-    const firstKept = all[splitIndex];
-    const now = Date.now();
-    const savedRow = this.store.upsertSessionContext(sessionId, {
-      summary: raw,
-      summaryTokens: estimateTextTokens(raw),
-      cutoffMessageId: firstKept.id,
-      cutoffPosition: splitIndex,
-      compactions: (ctx?.compactions || 0) + 1,
-      tokensSaved: ctx?.tokensSaved || 0,
-      lastModel: meta.model,
-      updatedAt: now,
-    });
-    const viewAfterRaw = this.build(sessionId, { overhead: opts.overhead, info: meta }).view;
-    // 摘要比原文还占空间时不做无意义的压缩，回滚并保留完整原始消息（避免越压越长）。
-    if (viewAfterRaw.estimatedTokens >= viewBefore.estimatedTokens) {
-      if (ctx) this.store.upsertSessionContext(sessionId, ctx);
-      else this.store.deleteSessionContext(sessionId);
-      return {
-        compacted: false,
-        reason: `压缩未减少上下文占用（${viewBefore.estimatedTokens} → ${viewAfterRaw.estimatedTokens} tokens），已保留原始消息`,
-        view: viewBefore,
-      };
-    }
-    const deltaSaved = Math.max(0, viewBefore.estimatedTokens - viewAfterRaw.estimatedTokens);
-    this.store.upsertSessionContext(sessionId, { tokensSaved: savedRow.tokensSaved + deltaSaved, updatedAt: now });
-    // 重新读取一次，让返回给前端的视图带上累计节省的 tokens。
-    const viewAfter = this.build(sessionId, { overhead: opts.overhead, info: meta }).view;
-    const record: CompactionRecord = {
-      id: randomUUID(),
-      sessionId,
-      mode: opts.mode || 'auto',
-      model: meta.model || this.compactionModel,
-      tokensBefore: viewBefore.estimatedTokens,
-      tokensAfter: viewAfter.estimatedTokens,
-      savedTokens: deltaSaved,
-      summarizedMessages: slice.length,
-      keptMessages: all.length - splitIndex,
-      durationMs: Date.now() - startedAt,
-      createdAt: now,
-    };
-    this.store.insertCompaction({ ...record, summary: raw });
-    return { compacted: true, record, view: viewAfter };
   }
 
   /** 清空会话摘要（原始消息仍在，仅恢复完整上下文）。 */

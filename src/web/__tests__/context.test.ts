@@ -5,8 +5,11 @@ import { WebStore } from '../store';
 import type { SessionRow } from '../types';
 import {
   WebContextService,
+  buildAcpAutoSummaryPrompt,
+  computeThreshold,
   estimateChatTokens,
   estimateTextTokens,
+  parseAcpAutoSummary,
   type WebChatMessage,
 } from '../context';
 
@@ -64,55 +67,6 @@ describe('会话上下文压缩', () => {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
   });
 
-  test('压缩早期长对话会保存摘要并真实减少 token 估算', async () => {
-    const id = 'ctx-sess-1';
-    store.insertSession(sessionRow(id));
-    for (let i = 0; i < 12; i++) {
-      store.addMessage(id, { role: 'user', content: `第${i}轮需求：请详细说明模块 ${i} 的验收标准与边界条件。` + '细节'.repeat(1600) });
-      store.addMessage(id, { role: 'assistant', content: `第${i}轮回复：模块 ${i} 已经实现并通过自测。` + '说明'.repeat(1600) });
-    }
-    const before = ctx.status(id);
-    expect(before.estimatedTokens).toBeGreaterThan(30_000);
-    let seen: any[] = [];
-    const out = await ctx.compact(id, async (messages) => {
-      seen = messages;
-      return { content: '## 摘要\n已完成 12 轮需求沟通，核心约定是接口统一返回 JSON。' };
-    });
-    expect(seen[0].role).toBe('system');
-    expect(String(seen[1].content)).not.toContain('[object Object]');
-    expect(out.compacted).toBe(true);
-    expect(out.record?.summarizedMessages).toBeGreaterThan(2);
-    expect(out.record?.savedTokens).toBeGreaterThan(0);
-    expect(out.view.estimatedTokens).toBeLessThan(before.estimatedTokens);
-    expect(out.view.tokensSaved).toBeGreaterThan(0);
-    expect(out.view.summary).toContain('接口统一返回 JSON');
-    expect(out.view.coveredMessages).toBeGreaterThan(0);
-    const built = ctx.build(id);
-    // runner 会在最前面拼系统提示；上下文本身把历史摘要作为第一条背景消息注入。
-    expect(built.messages[0].role).toBe('user');
-    expect(String(built.messages[0].content)).toContain('历史会话摘要');
-    expect(built.messages.some((m: any) => m.role === 'user' && String(m.content).includes('第11轮需求'))).toBe(true);
-    expect(store.getSessionContext(id)?.compactions).toBe(1);
-  });
-
-  test('摘要未减少占用时回滚，不丢失原始上下文', async () => {
-    const id = 'ctx-sess-2';
-    store.insertSession(sessionRow(id));
-    for (let i = 0; i < 8; i++) {
-      store.addMessage(id, { role: 'user', content: `问题 ${i}：` + '背景描述'.repeat(120) });
-      store.addMessage(id, { role: 'assistant', content: `回答 ${i}：` + '实现说明'.repeat(120) });
-    }
-    const before = ctx.status(id);
-    const out = await ctx.compact(id, async () => ({ content: '很长的摘要'.repeat(2400) }), {
-      info: { model: 'm', provider: 'p', configId: null, contextWindow: 4096, maxOutputTokens: 512, threshold: 3000, modelRef: null },
-    });
-    expect(out.compacted).toBe(false);
-    expect(String(out.reason)).toContain('未减少');
-    expect(out.view.estimatedTokens).toBeLessThanOrEqual(before.estimatedTokens + 1);
-    expect(store.getSessionContext(id)).toBeFalsy();
-    expect(store.listCompactions(id)).toHaveLength(0);
-  });
-
   test('token 估算：补充平面字符（代理对）按一个字符计，口径与逐码点一致', () => {
     expect(estimateTextTokens('')).toBe(0);
     expect(estimateTextTokens('abcd')).toBe(1);
@@ -122,7 +76,7 @@ describe('会话上下文压缩', () => {
     expect(estimateTextTokens('😀😀')).toBe(3);
   });
 
-  test('build 估算与逐条 estimateChatTokens 完全一致（含工具调用、摘要与保留区切分）', async () => {
+  test('build 估算与逐条 estimateChatTokens 完全一致（含工具调用与 ACP 压缩投影）', async () => {
     const id = 'ctx-sess-3';
     store.insertSession(sessionRow(id));
     store.addMessage(id, { role: 'user', content: '需求：' + '背景'.repeat(400) });
@@ -143,14 +97,15 @@ describe('会话上下文压缩', () => {
     expect(before.view.estimatedTokens).toBe(estimateChatTokens(before.messages));
     expect(before.view.rawTokens).toBe(estimateChatTokens(before.rawMessages));
 
-    const out = await ctx.compact(id, async () => ({ content: '## 摘要\n已完成前期沟通，保留关键约束。' }));
-    expect(out.compacted).toBe(true);
+    const out = ctx.acpService.compress(id, 'm00001–m00003 前期沟通\n已完成前期沟通，保留关键约束。');
+    expect(out.ok).toBe(true);
     const after = ctx.build(id);
-    // 压缩后覆盖区不再参与 estimatedTokens，但 rawTokens 仍按原始全量消息计算。
+    // 压缩后覆盖区由摘要消息投影替代，不再参与 estimatedTokens；rawTokens 仍按原始全量消息计算。
     expect(after.view.estimatedTokens).toBe(estimateChatTokens(after.messages));
     expect(after.view.rawTokens).toBe(estimateChatTokens(after.rawMessages));
     expect(after.view.estimatedTokens).toBeLessThan(before.view.estimatedTokens);
-    expect(after.messages.length).toBeLessThan(before.messages.length + 1);
+    expect(after.view.acp?.activeBlocks).toBe(1);
+    expect(after.messages.length).toBeLessThan(before.messages.length);
   });
 
   test('上下文缓存：同一消息版本内重复 build 不重复扫描消息表，返回数组与缓存隔离', () => {
@@ -196,7 +151,7 @@ describe('会话上下文压缩', () => {
     }
   });
 
-  test('上下文缓存：摘要/保留区变化在不改消息的情况下立即生效', async () => {
+  test('上下文缓存：ACP 压缩块变化在不改消息的情况下立即生效', async () => {
     const id = 'ctx-cache-2';
     store.insertSession(sessionRow(id));
     for (let i = 0; i < 10; i++) {
@@ -204,19 +159,96 @@ describe('会话上下文压缩', () => {
       store.addMessage(id, { role: 'assistant', content: `第${i}轮答复：` + '说明'.repeat(1400) });
     }
     const before = ctx.build(id);
-    const out = await ctx.compact(id, async () => ({ content: '## 摘要\n前半程已压缩。' }));
-    expect(out.compacted).toBe(true);
+    const out = ctx.acpService.compress(id, 'm00001–m00004 前半程\n前半程已压缩。');
+    expect(out.ok).toBe(true);
     const spy = jest.spyOn(store, 'listMessages');
     try {
-      // 压缩只改 session_contexts，不改消息集合：随后的 build 仍命中消息缓存，但必须反映新的摘要与保留区。
+      // 压缩只改 acp_blocks/message refs，不改消息集合：随后的 build 仍命中消息缓存，但必须反映新的投影。
       const after = ctx.build(id);
       expect(spy).toHaveBeenCalledTimes(0);
       expect(String(after.messages[0].content)).toContain('前半程已压缩');
-      expect(after.view.coveredMessages).toBeGreaterThan(0);
+      expect(after.view.acp!.coveredRefs).toBeGreaterThan(0);
       expect(after.view.estimatedTokens).toBeLessThan(before.view.estimatedTokens);
     } finally {
       spy.mockRestore();
     }
+  });
+
+  test('自动压缩阈值：不超过窗口 75%，同时保留输出 token 安全余量', () => {
+    // 128k 窗口 / 8k 输出：安全阈值原为 78.6%，被 75% 上限收窄到 96k。
+    expect(computeThreshold(128_000, 8192)).toBe(96_000);
+    // 200k / 16k：同样落在 75%。
+    expect(computeThreshold(200_000, 16_000)).toBe(150_000);
+    // 大输出模型（1M 窗口 / 384k 输出，按 25% 上限取 250k）：安全阈值 730k 更保守，保持 73%。
+    expect(computeThreshold(1_000_000, 384_000)).toBe(730_000);
+    // 32k / 4k：安全阈值 72.2%，早于 75%。
+    expect(computeThreshold(32_000, 4096)).toBe(23_104);
+  });
+
+  test('系统兜底自动压缩区间：保留尾部、保护最新用户消息、跳过活跃块', () => {
+    const id = 'ctx-auto-plan-1';
+    store.insertSession(sessionRow(id));
+    // 6 条消息（u/a 交替），每条约 400 tokens；窗口 4096 时保留尾部预算 1024 tokens。
+    for (let i = 0; i < 3; i++) {
+      store.addMessage(id, { role: 'user', content: `第${i}轮需求：` + '背景'.repeat(200) });
+      store.addMessage(id, { role: 'assistant', content: `第${i}轮回答：` + '说明'.repeat(200) });
+    }
+    ctx.build(id); // 分配 mNNNNN 引用
+    const plan = ctx.planAutoAcpRange(id, { contextWindow: 4096 });
+    expect(plan).toEqual({ startRef: 1, endRef: 4, refCount: 4, tokensBefore: expect.any(Number) });
+    expect(plan!.tokensBefore).toBeGreaterThan(1000);
+    // 压缩第一段后，下一次规划从第一个未被活跃块覆盖的消息开始。
+    expect(ctx.acpService.compress(id, 'm00001–m00002 第一轮\n第一轮总结').ok).toBe(true);
+    const next = ctx.planAutoAcpRange(id, { contextWindow: 4096 });
+    expect(next).toEqual({ startRef: 3, endRef: 4, refCount: 2, tokensBefore: expect.any(Number) });
+    // 早期区间全部被活跃块覆盖后，没有可压缩区间。
+    expect(ctx.acpService.compress(id, 'm00003–m00004 第二轮\n第二轮总结').ok).toBe(true);
+    expect(ctx.planAutoAcpRange(id, { contextWindow: 4096 })).toBeNull();
+  });
+
+  test('系统兜底自动压缩区间：不得覆盖最新用户消息；区间过小时不规划', () => {
+    const id = 'ctx-auto-plan-2';
+    store.insertSession(sessionRow(id));
+    store.addMessage(id, { role: 'user', content: '第一问：' + '背景'.repeat(400) });
+    store.addMessage(id, { role: 'assistant', content: '第一答：' + '说明'.repeat(600) });
+    store.addMessage(id, { role: 'user', content: '最新用户消息：只保留这一轮指令。' });
+    store.addMessage(id, { role: 'assistant', content: '本轮最终答复。' });
+    ctx.build(id);
+    const plan = ctx.planAutoAcpRange(id, { contextWindow: 4096 });
+    expect(plan).toEqual({ startRef: 1, endRef: 2, refCount: 2, tokensBefore: expect.any(Number) });
+    // 最新用户消息（m00003）不在规划区间内。
+    expect(plan!.endRef).toBeLessThan(3);
+
+    const tinyId = 'ctx-auto-plan-3';
+    store.insertSession(sessionRow(tinyId));
+    store.addMessage(tinyId, { role: 'user', content: '短问题' });
+    store.addMessage(tinyId, { role: 'assistant', content: '短回答' });
+    store.addMessage(tinyId, { role: 'user', content: '另一条短问题' });
+    ctx.build(tinyId);
+    expect(ctx.planAutoAcpRange(tinyId, { contextWindow: 4096 })).toBeNull();
+  });
+
+  test('自动压缩摘要提示词与解析：第一行主题、其余摘要；不按格式时整段作为摘要', () => {
+    const prompt = buildAcpAutoSummaryPrompt('## 需要压缩的记录\nm00001 用户说……');
+    expect(prompt[0].role).toBe('system');
+    expect(String(prompt[1].content)).toContain('m00001 用户说');
+    expect(parseAcpAutoSummary('前期实现\n\n## 摘要\n已完成 A 模块并通过测试。')).toEqual({
+      topic: '前期实现',
+      summary: '## 摘要\n已完成 A 模块并通过测试。',
+    });
+    expect(parseAcpAutoSummary('主题：测试主题\n摘要正文足够长一些')).toEqual({
+      topic: '测试主题',
+      summary: '摘要正文足够长一些',
+    });
+    expect(parseAcpAutoSummary('```\n前期实现\n## 摘要\n代码块包裹的摘要正文\n```')).toEqual({
+      topic: '前期实现',
+      summary: '## 摘要\n代码块包裹的摘要正文',
+    });
+    const fallback = parseAcpAutoSummary('这是一段没有主题行的完整摘要正文内容');
+    expect(fallback?.topic).toBe('较早对话摘要');
+    expect(fallback?.summary).toContain('完整摘要正文');
+    expect(parseAcpAutoSummary('')).toBeNull();
+    expect(parseAcpAutoSummary('   \n  ')).toBeNull();
   });
 
   test('上下文缓存：不同会话互不串用', () => {

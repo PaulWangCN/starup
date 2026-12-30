@@ -1156,66 +1156,6 @@ export function createWebApp(
     })
   );
 
-  app.post(
-    '/api/sessions/:id/compact',
-    h(async (req: any, res: any) => {
-      const row = store.getSessionRow(req.params.id);
-      if (!row) throw new NotFoundError('会话不存在');
-      if (runner.isSessionRunning(req.params.id)) throw new ConflictError('当前会话正在执行，请等待完成或先停止生成后再压缩上下文');
-      // 手动压缩同样是付费模型调用：所属任务预算已触发时在调用前拒绝，避免绕过护栏继续花钱。
-      const budgetBlocked = budgetBlockReason(store, row.kind === 'task' ? row.id : row.parentTaskId ?? null);
-      if (budgetBlocked) throw new BadRequestError(budgetBlocked);
-      const resolved = resolveEffectiveModel(store, row);
-      if (!resolved) throw new BadRequestError('尚未配置可用的模型，无法生成摘要');
-      const utility = resolveUtilityModel(store);
-      const target = utility ?? resolved;
-      const modelInfo = ((target.record.models || []) as any[]).find((m) => m.id === target.model);
-      const pricing =
-        modelInfo && (modelInfo.inputPrice !== undefined || modelInfo.outputPrice !== undefined)
-          ? { inputPrice: modelInfo.inputPrice, outputPrice: modelInfo.outputPrice, cacheReadPrice: modelInfo.cacheReadPrice }
-          : null;
-      const llm = new LLMService({
-        provider: target.record.provider,
-        apiKey: target.record.apiKey,
-        model: target.model,
-        baseUrl: target.record.baseUrl,
-        protocol: target.record.protocol || 'openai',
-        temperature: 0.2,
-        maxTokens: 1800,
-        sessionId: row.id,
-      });
-      const outcome = await contextSvc.compact(
-        req.params.id,
-        async (messages, signal) => {
-          const r = await llm.chat(messages as any, undefined, { maxTokens: 1800, temperature: 0.2, signal });
-          try {
-            usageSvc.record({
-              sessionId: row.id,
-              runId: null,
-              taskId: row.kind === 'task' ? row.id : row.parentTaskId ?? null,
-              agentId: row.agentId,
-              configId: target.record.id,
-              provider: target.record.provider,
-              model: target.model,
-              protocol: target.record.protocol || 'openai',
-              source: utility ? 'utility' : 'compact',
-              pricing,
-              usage: r?.usage ?? null,
-              fallbackText: { promptText: '', completionText: String(r?.content || '').slice(0, 60_000) },
-            });
-          } catch {
-            /* 用量统计失败不影响上下文压缩 */
-          }
-          return { content: String(r?.content || '') };
-        },
-        { mode: 'manual' }
-      );
-      broadcast('sessions', req.params.id);
-      const { view, ...rest } = outcome as any;
-      res.json({ ...rest, context: view });
-    })
-  );
-
   app.delete(
     '/api/sessions/:id/context/summary',
     h((req: any, res: any) => {

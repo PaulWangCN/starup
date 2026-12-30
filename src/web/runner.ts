@@ -114,7 +114,8 @@ import {
   resolveSubagentModel,
   resolveUtilityModel,
 } from './providers';
-import { WebContextService } from './context';
+import { buildAcpAutoSummaryPrompt, parseAcpAutoSummary, WebContextService } from './context';
+import { acpBlockId, acpRefId } from './acp';
 import { resolveCatalogInputModalities } from './modelCatalog';
 import { repairToolArguments } from './toolArgsRepair';
 import { ChatMediaService } from './chatMedia';
@@ -732,7 +733,6 @@ export class WebRunner {
     this.mediaService = new ChatMediaService(store);
     this.contextService = new WebContextService(
       store,
-      'cm',
       (attachment) => this.mediaService.dataUrlForAttachment(attachment.id),
       (attachment) => this.mediaService.textForAttachment(attachment.id)
     );
@@ -2077,6 +2077,99 @@ export class WebRunner {
     this.store.updateSession(sessionId, { title: next, updatedAt: Date.now() });
     this.invalidate('sessions', sessionId);
     return true;
+  }
+
+  /**
+   * 系统级 ACP 兜底自动压缩：上下文达到自动压缩阈值时，由系统选取较早的引用区间，
+   * 调用 AI 辅助模型（未绑定则回退会话模型）生成主题与摘要，写入一个 ACP 压缩块
+   * （原始消息保留，可 decompress / search_context）。失败、无可用区间或压缩后未减少占用时
+   * 返回 compacted=false，由调用方退回 [ACP 上下文提醒] 让模型自行压缩。
+   */
+  private async autoCompactAcp(
+    sessionId: string,
+    row: SessionRow,
+    opts: {
+      overhead: { systemPrompt?: string; toolDefs?: unknown[] };
+      view: SessionContextView;
+      signal: AbortSignal;
+      usageTaskId: string | null;
+    }
+  ): Promise<{ compacted: boolean; reason?: string; view: SessionContextView }> {
+    const plan = this.contextService.planAutoAcpRange(sessionId, { contextWindow: opts.view.contextWindow });
+    if (!plan) return { compacted: false, reason: '当前没有可压缩的早期区间', view: opts.view };
+    const utility = resolveUtilityModel(this.store);
+    const target = utility ?? resolveEffectiveModel(this.store, row);
+    if (!target) return { compacted: false, reason: '尚未配置可用的模型，无法生成自动压缩摘要', view: opts.view };
+    const targetModelInfo = ((target.record.models || []) as any[]).find((m) => m.id === target.model);
+    const targetPricing =
+      targetModelInfo && (targetModelInfo.inputPrice !== undefined || targetModelInfo.outputPrice !== undefined)
+        ? {
+            inputPrice: targetModelInfo.inputPrice,
+            outputPrice: targetModelInfo.outputPrice,
+            cacheReadPrice: targetModelInfo.cacheReadPrice,
+          }
+        : null;
+    const transcript = this.contextService.renderRefRange(sessionId, plan.startRef, plan.endRef);
+    if (!transcript.trim()) return { compacted: false, reason: '可压缩区间的原文为空', view: opts.view };
+    const prompt = buildAcpAutoSummaryPrompt(transcript);
+    const llm = new LLMService({
+      provider: target.record.provider,
+      apiKey: target.record.apiKey,
+      model: target.model,
+      baseUrl: target.record.baseUrl,
+      protocol: target.record.protocol || 'openai',
+      temperature: 0.2,
+      maxTokens: 1800,
+      sessionId,
+      rateLimitKey: target.record.id || `${target.record.provider}|${target.record.baseUrl || ''}`,
+    });
+    const timeout = AbortSignal.timeout(60_000);
+    const summarySignal =
+      typeof (AbortSignal as any).any === 'function' ? (AbortSignal as any).any([opts.signal, timeout]) : timeout;
+    let res: any;
+    try {
+      res = await llm.chat(prompt as any, undefined, { maxTokens: 1800, temperature: 0.2, signal: summarySignal });
+    } catch (e: any) {
+      return { compacted: false, reason: `摘要生成失败：${e?.message || String(e)}`, view: opts.view };
+    }
+    try {
+      this.usageService.record({
+        sessionId,
+        runId: null,
+        taskId: opts.usageTaskId,
+        agentId: row.agentId,
+        configId: target.record.id,
+        provider: target.record.provider,
+        model: target.model,
+        protocol: target.record.protocol || 'openai',
+        source: utility ? 'utility' : 'compact',
+        pricing: targetPricing,
+        usage: res?.usage ?? null,
+        fallbackText: { promptText: transcript.slice(-20_000), completionText: String(res?.content || '').slice(0, 20_000) },
+      });
+    } catch {
+      /* 用量统计失败不影响自动压缩 */
+    }
+    const parsed = parseAcpAutoSummary(String(res?.content || ''));
+    if (!parsed) return { compacted: false, reason: '模型返回了空摘要', view: opts.view };
+    const content = `${acpRefId(plan.startRef)}–${acpRefId(plan.endRef)} ${parsed.topic}\n${parsed.summary}`;
+    const out = this.contextService.acpService.compress(sessionId, content);
+    if (!out.ok || !out.blocks?.length) {
+      return { compacted: false, reason: out.error || '写入 ACP 压缩块失败', view: opts.view };
+    }
+    const after = this.contextService.build(sessionId, { overhead: opts.overhead }).view;
+    if (after.estimatedTokens >= opts.view.estimatedTokens) {
+      // 压缩块没有减少占用：撤销本次块，避免越压越长或后续反复触发。
+      const blockId = acpBlockId(out.blocks[out.blocks.length - 1].seq);
+      this.contextService.acpService.decompress(sessionId, blockId, {});
+      return {
+        compacted: false,
+        reason: `自动压缩未减少上下文占用（${opts.view.estimatedTokens} → ${after.estimatedTokens} tokens）`,
+        view: opts.view,
+      };
+    }
+    this.onInvalidate?.('sessions', sessionId);
+    return { compacted: true, view: after };
   }
 
   /** 用辅助模型（未配置时回退会话模型）把对话开头总结成简洁标题；任何失败都静默保留兜底标题。 */
@@ -4275,6 +4368,7 @@ export class WebRunner {
       let view = initialContext.view;
       if (!messages.some((m) => m.role === 'user')) throw new Error('会话中没有用户消息，无法执行');
       let acpReminderKey = '';
+      let autoCompactFailureKey = '';
 
       const signal = run.controller.signal;
       const checkStopped = () => run.stopRequested || signal.aborted;
@@ -4314,32 +4408,61 @@ export class WebRunner {
             /* 上下文重建失败时保留当前消息继续推理，不阻塞主流程 */
           }
         }
-        // 上下文治理（对齐 billion-context ACP）：不再用辅助模型自动总结整段历史，而是由模型通过
-        // compress / decompress / search_context / acp_status 主动压缩；达到阈值时仅追加一条临时提醒。
+        // 上下文治理（ACP）：模型通过 compress / decompress / search_context / acp_status 主动压缩；
+        // 达到自动压缩阈值（窗口 75%，受输出安全余量约束）且模型未主动压缩时，由系统兜底：
+        // 调用辅助模型把较早区间生成 ACP 压缩块（原始消息保留、可展开）；兜底失败再退回临时提醒。
         try {
           // 首轮迭代直接复用开场构建的上下文视图（同一消息版本内命中缓存）；后续轮次进入时再重新计算。
           if (iteration > 1) view = this.contextService.build(sessionId, { overhead }).view;
-          const nudgeKey = `${view.totalMessages}|${view.acp?.activeBlocks ?? 0}|${view.acp?.coveredRefs ?? 0}|${view.acp?.summaryTokens ?? 0}`;
           if (
             view.autoCompact &&
             view.acp &&
             typeof view.estimatedTokens === 'number' &&
-            view.estimatedTokens >= view.threshold &&
-            acpReminderKey !== nudgeKey
+            view.estimatedTokens >= view.threshold
           ) {
-            acpReminderKey = nudgeKey;
-            messages = rebuildMessages();
-            const pct = Math.round((view.estimatedTokens / Math.max(1, view.threshold)) * 100);
-            messages.push({
-              role: 'user',
-              content:
-                `[ACP 上下文提醒] 当前上下文约 ${view.estimatedTokens} tokens，已达自动压缩阈值（${view.threshold}，约 ${pct}%；窗口 ${view.contextWindow}）。` +
-                `请检查历史消息的 mNNNNN 引用标签，调用 compress 把较早且后续只需摘要的区间压缩成摘要块（原始消息会保留，可用 search_context / decompress 找回）；不要压缩仍需逐字引用的最新消息。` +
-                `当前活跃压缩块 ${view.acp.activeBlocks} 个。这条提醒只是上下文管理建议，不是新的用户需求。`,
-            });
+            const contextKey = `${view.totalMessages}|${view.acp.activeBlocks}|${view.acp.coveredRefs}|${view.acp.summaryTokens}`;
+            if (autoCompactFailureKey !== contextKey) {
+              let compactedAny = false;
+              let failedReason = '';
+              // 单次迭代最多兜底两次：压缩后仍超阈值（溢出较多）时继续压缩下一段。
+              for (let attempt = 0; attempt < 2; attempt++) {
+                if (checkStopped()) break;
+                const out = await this.autoCompactAcp(sessionId, row, { overhead, view, signal, usageTaskId });
+                if (out.compacted) {
+                  compactedAny = true;
+                  view = out.view;
+                } else {
+                  failedReason = out.reason || '';
+                  break;
+                }
+                if (view.estimatedTokens < view.threshold) break;
+              }
+              if (compactedAny) {
+                messages = rebuildMessages();
+                acpReminderKey = '';
+              } else if (failedReason) {
+                // 同样上下文形态下不再反复尝试辅助模型，避免每轮都花一次失败调用。
+                autoCompactFailureKey = contextKey;
+              }
+            }
+            if (view.estimatedTokens >= view.threshold) {
+              const nudgeKey = `${view.totalMessages}|${view.acp?.activeBlocks ?? 0}|${view.acp?.coveredRefs ?? 0}|${view.acp?.summaryTokens ?? 0}`;
+              if (acpReminderKey !== nudgeKey) {
+                acpReminderKey = nudgeKey;
+                messages = rebuildMessages();
+                const pct = Math.round((view.estimatedTokens / Math.max(1, view.threshold)) * 100);
+                messages.push({
+                  role: 'user',
+                  content:
+                    `[ACP 上下文提醒] 当前上下文约 ${view.estimatedTokens} tokens，已达自动压缩阈值（${view.threshold}，约 ${pct}%；窗口 ${view.contextWindow}）。` +
+                    `系统已尝试自动压缩；若仍超出，请检查历史消息的 mNNNNN 引用标签，调用 compress 把较早且后续只需摘要的区间压缩成摘要块（原始消息会保留，可用 search_context / decompress 找回）；不要压缩仍需逐字引用的最新消息。` +
+                    `当前活跃压缩块 ${view.acp?.activeBlocks ?? 0} 个。这条提醒只是上下文管理建议，不是新的用户需求。`,
+                });
+              }
+            }
           }
         } catch {
-          /* 上下文提醒失败不阻塞主流程，完整上下文仍会继续使用 */
+          /* 自动压缩/提醒失败不阻塞主流程，完整上下文仍会继续使用 */
         }
         const liveState: LiveState = { runId: run.runId, iteration, content: carriedContent, reasoning: carriedReasoning, toolCalls: [] };
         this.live.set(sessionId, liveState);
@@ -4701,7 +4824,7 @@ export class WebRunner {
                 : '（执行成功，无输出）',
           });
         }
-        // 每轮工具执行后刷新上下文体积视图，下一轮开始前若达到阈值会追加 ACP 压缩提醒
+        // 每轮工具执行后刷新上下文体积视图，下一轮开始前若达到阈值会执行系统兜底 ACP 自动压缩（或退回提醒）
         try {
           const latest = this.contextService.build(sessionId, { overhead });
           view = latest.view;

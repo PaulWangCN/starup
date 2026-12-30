@@ -433,8 +433,6 @@ export const api = {
     request<RetryResponse>('POST', `/sessions/${enc(id)}/retry`, runId ? { runId } : {}),
   stopSession: (id: string) => request<StopResponse>('POST', `/sessions/${enc(id)}/stop`),
   getSessionContext: (id: string) => request<{ context: SessionContextView }>('GET', `/sessions/${enc(id)}/context`),
-  compactSession: (id: string) =>
-    request<{ compacted: boolean; reason?: string; context: SessionContextView }>('POST', `/sessions/${enc(id)}/compact`, {}),
   resetSessionSummary: (id: string) => request<{ ok: boolean; context: SessionContextView }>('DELETE', `/sessions/${enc(id)}/context/summary`),
   decompressAcpBlock: (id: string, blockId: string) =>
     request<{ ok: boolean; result?: string; context: SessionContextView }>(
