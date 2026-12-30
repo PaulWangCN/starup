@@ -1159,6 +1159,33 @@ describe('交付回执 × 总控直驱任务（端到端，Mock LLM）', () => {
   function decide(payload: any): string {
     const tools: string[] = (payload.tools || []).map((t: any) => t?.function?.name).filter(Boolean);
     const messages: any[] = payload.messages || [];
+    // 只读验证子代理回合：提交一份通过的 record_verification 结论后结束本轮。
+    if (tools.includes('record_verification')) {
+      let lastUserIndex = -1;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i]?.role === 'user') {
+          lastUserIndex = i;
+          break;
+        }
+      }
+      let already = false;
+      for (const m of messages.slice(lastUserIndex + 1)) {
+        if (m?.role === 'assistant' && Array.isArray(m.tool_calls)) {
+          for (const tc of m.tool_calls) {
+            if (tc?.function?.name === 'record_verification') already = true;
+          }
+        }
+      }
+      if (!already) {
+        return toolResponse('record_verification', {
+          passed: true,
+          summary: '只读验证通过：改动与任务目标一致，验证命令通过。',
+          findings: [],
+          commands: [{ command: CHECK_COMMAND, exitCode: 0, evidence: 'OK' }],
+        });
+      }
+      return textResponse('验证完成，结论已提交。');
+    }
     // 总控直驱：只有带 complete_task 的总控回合才推进交付；标题生成 / 记忆提炼等杂项调用一律回文本，
     // 避免把杂项回合误计为「交付写入」。
     if (tools.includes('complete_task')) {

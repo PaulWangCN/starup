@@ -1705,6 +1705,249 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* 结构化验证记录（review 产物）：findings 分组、验证命令与状态徽标 */
+.task-verify-record {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
+.task-verify-record.is-full {
+  background: var(--bg-panel);
+}
+
+.task-verify-record.is-compact {
+  padding: 0;
+  gap: 6px;
+}
+
+.task-verify-record-verdict {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+
+.task-verify-record.is-pass .task-verify-record-verdict {
+  color: var(--success);
+}
+
+.task-verify-record.is-fail .task-verify-record-verdict {
+  color: var(--danger);
+}
+
+.task-verify-record-summary {
+  margin: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-verify-group-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text-3);
+}
+
+.task-verify-findings {
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-left-width: 3px;
+  border-radius: 8px;
+  background: var(--bg-muted);
+}
+
+.task-verify-findings.is-danger {
+  border-left-color: var(--danger);
+}
+
+.task-verify-findings.is-ok {
+  border-left-color: var(--success);
+}
+
+.task-verify-findings.is-tip {
+  border-left-color: var(--warn);
+}
+
+.task-verify-finding-list,
+.task-verify-command-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.task-verify-finding {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-elev);
+}
+
+.task-verify-finding.is-blocking {
+  border-color: var(--danger-border);
+  background: color-mix(in srgb, var(--danger) 7%, var(--bg-elev));
+}
+
+.task-verify-finding-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.task-verify-finding-title {
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+
+.task-verify-finding-x {
+  flex: none;
+  color: var(--danger);
+}
+
+.task-verify-finding-loc {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.task-verify-finding-loc code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.task-verify-finding-id {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.task-verify-finding-evidence,
+.task-verify-finding-suggestion,
+.task-verify-finding-note,
+.task-verify-command-evidence {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-verify-finding-evidence > span,
+.task-verify-finding-suggestion > span,
+.task-verify-finding-note > span {
+  flex: none;
+  align-self: flex-start;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--bg-muted);
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.task-verify-commands {
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-muted);
+}
+
+.task-verify-command {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-elev);
+}
+
+.task-verify-command-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.task-verify-command-head code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* 状态徽标：严重度 / 处置状态 / 命令退出码 */
+.task-verify-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.task-verify-badge.sev-important,
+.task-verify-badge.disp-open,
+.task-verify-badge.exit-fail {
+  color: var(--danger);
+  border-color: var(--danger-border);
+  background: color-mix(in srgb, var(--danger) 9%, transparent);
+}
+
+.task-verify-badge.sev-nit,
+.task-verify-badge.disp-disputed,
+.task-verify-badge.exit-unknown {
+  color: var(--warn);
+  border-color: var(--warn-border);
+  background: color-mix(in srgb, var(--warn) 9%, transparent);
+}
+
+.task-verify-badge.sev-pre-existing {
+  color: var(--text-3);
+}
+
+.task-verify-badge.disp-fixed,
+.task-verify-badge.exit-ok {
+  color: var(--success);
+  border-color: var(--success-border);
+  background: color-mix(in srgb, var(--success) 9%, transparent);
+}
+
+.task-verify-group-more {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
 .task-artifact-list {
   list-style: none;
   margin: 0;
@@ -2489,6 +2732,21 @@
   margin-top: 3px;
   font-size: 11px;
   color: var(--text-3);
+}
+
+/* 结构化验证记录嵌入验收卡片（结构解析出的结论，列宽更紧凑） */
+.task-accept-verdict .task-verify-record-verdict {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 12.5px;
+}
+
+.task-accept-verdict.is-pass .task-verify-record-verdict {
+  color: var(--success);
+}
+
+.task-accept-verdict.is-fail .task-verify-record-verdict {
+  color: var(--danger);
 }
 
 /* 计划版本差异 */

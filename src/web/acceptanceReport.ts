@@ -13,10 +13,12 @@ import {
   NotFoundError,
   TaskArtifact,
   TaskEvent,
+  VerificationFinding,
 } from './types';
 import { readEvidenceScreenshot } from './browserEvidence';
 import { reviewPassed } from './taskEvents';
 import { stripReviewGradesBlock } from './reviewCriteria';
+import { parseVerificationRecord, stripVerificationBlock, unresolvedImportant } from './verificationRecord';
 import { isFailurePause } from './taskPhase';
 import { sessionGitStatus } from './workspaces';
 import { execGit } from './git';
@@ -57,6 +59,20 @@ function excerpt(text: string | null | undefined, max = 360): string {
 
 function mdCell(v: unknown): string {
   return String(v ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+}
+
+/** 结构化验证记录里的严重度中文标签。 */
+function findingSeverityLabel(s: VerificationFinding['severity']): string {
+  if (s === 'important') return '重要';
+  if (s === 'nit') return '提示';
+  return '历史遗留';
+}
+
+/** 结构化验证记录里的处置状态中文标签（已驳回附带理由）。 */
+function findingDispositionLabel(f: VerificationFinding): string {
+  if (f.disposition === 'fixed') return '已修复';
+  if (f.disposition === 'disputed') return `已驳回${f.dispositionNote ? `：${f.dispositionNote}` : ''}`;
+  return '未解决';
 }
 
 async function worktreeDiffStats(cwd: string): Promise<{ insertions: number; deletions: number }> {
@@ -157,7 +173,22 @@ export async function buildAcceptanceReport(
   }
 
   const reviewArts = artifacts.filter((a) => a.type === 'review');
-  const reviews = reviewArts.map((a) => {
+  const reviews: AcceptanceReport['reviews'] = reviewArts.map((a) => {
+    // 新格式：review 产物末尾带结构化验证记录（轮次 / 结论 / findings / 实际运行过的命令）。
+    const record = parseVerificationRecord(a.content);
+    if (record) {
+      const summary = excerpt(record.summary || stripVerificationBlock(a.content), 300);
+      return {
+        title: a.title,
+        passed: record.passed,
+        summary,
+        createdAt: a.createdAt,
+        round: record.round,
+        findings: record.findings,
+        commands: record.commands,
+      };
+    }
+    // 旧任务没有结构化块：沿用标题判断 + 逐条验收结果块剥离后的正文摘要。
     const passed = reviewPassed(a);
     let summary = '';
     try {
@@ -236,6 +267,13 @@ export async function buildAcceptanceReport(
 
   const risks: string[] = [];
   if (failedCount > 0) risks.push(`${failedCount} 次验证评审未通过，请核对未解决问题后再验收。`);
+  // 结构化验证记录里仍有未解决的重要问题：单独提示轮次与数量（与上面的未通过次数提示互补）。
+  const latestUnresolvedReview = [...reviews].reverse().find((r) => unresolvedImportant(r.findings ?? []).length > 0);
+  if (latestUnresolvedReview) {
+    const unresolvedCount = unresolvedImportant(latestUnresolvedReview.findings ?? []).length;
+    const roundLabel = latestUnresolvedReview.round ? `第 ${latestUnresolvedReview.round} 轮` : '最近一轮';
+    risks.push(`${roundLabel}验证仍有 ${unresolvedCount} 项未解决的重要问题。`);
+  }
   if (reviewArts.length === 0 && (wf.phase === 'awaiting_acceptance' || wf.phase === 'delivered')) {
     risks.push('没有找到验证评审记录：本次交付未经过独立验证者检查，请自行运行测试并核对改动。');
   }
@@ -372,7 +410,28 @@ export function renderAcceptanceMarkdown(r: AcceptanceReport): string {
   lines.push('');
   lines.push(`- 验证运行 ${r.verification.reviewRuns} 次 · 通过 ${r.verification.reviewsPassed} · 未通过 ${r.verification.reviewsFailed} · 测试记录 ${r.verification.testsRun}（失败 ${r.verification.testFailures}）`);
   if (r.reviews.length) {
-    for (const rev of r.reviews) lines.push(`- ${rev.passed ? '通过' : '未通过'} · ${rev.title}（${fmtTime(rev.createdAt)}）：${rev.summary || '—'}`);
+    for (const rev of r.reviews) {
+      const roundLabel = rev.round ? `第 ${rev.round} 轮 · ` : '';
+      lines.push(`- ${roundLabel}${rev.passed ? '通过' : '未通过'} · ${rev.title}（${fmtTime(rev.createdAt)}）：${rev.summary || '—'}`);
+      const cmds = rev.commands ?? [];
+      if (cmds.length) {
+        lines.push('  - 验证命令：');
+        for (const c of cmds) {
+          const code = c.exitCode === null ? '未知' : String(c.exitCode);
+          lines.push(`    - \`${mdCell(c.command)}\` → 退出码 ${code}${c.evidence ? `：${mdCell(excerpt(c.evidence, 240))}` : ''}`);
+        }
+      }
+      const findings = rev.findings ?? [];
+      if (findings.length) {
+        lines.push('  - 问题清单：');
+        for (const f of findings) {
+          const disp = mdCell(findingDispositionLabel(f));
+          lines.push(`    - [${findingSeverityLabel(f.severity)} · ${disp}] ${mdCell(f.file)}:${f.line} — ${mdCell(f.title || '（未填写问题标题）')}`);
+          if (f.evidence) lines.push(`      - 证据：${mdCell(excerpt(f.evidence, 300))}`);
+          if (f.suggestion) lines.push(`      - 建议：${mdCell(excerpt(f.suggestion, 240))}`);
+        }
+      }
+    }
   } else lines.push('- 暂无验证评审记录。');
   lines.push('');
   lines.push('## 浏览器验收证据');
@@ -449,10 +508,30 @@ export function renderAcceptanceHtml(r: AcceptanceReport): string {
     : `<tr><td colspan="6" class="muted">暂无步骤</td></tr>`;
   const reviewHtml = r.reviews.length
     ? `<ul class="review-list">${r.reviews
-        .map(
-          (rev) =>
-            `<li><span class="tag ${rev.passed ? 'ok' : 'bad'}">${rev.passed ? '通过' : '未通过'}</span> <strong>${esc(rev.title)}</strong> <span class="muted">${esc(fmtTime(rev.createdAt))}</span><p>${esc(rev.summary || '—')}</p></li>`
-        )
+        .map((rev) => {
+          const roundTag = rev.round ? `<span class="tag">第 ${rev.round} 轮</span> ` : '';
+          const cmds = rev.commands ?? [];
+          const cmdHtml = cmds.length
+            ? `<ul class="review-cmds">${cmds
+                .map((c) => {
+                  const exitTone = c.exitCode === null ? '' : c.exitCode === 0 ? 'ok' : 'bad';
+                  const exitText = c.exitCode === null ? '退出码未知' : `退出码 ${esc(c.exitCode)}`;
+                  return `<li><code>${esc(c.command)}</code> <span class="tag ${exitTone}">${exitText}</span>${c.evidence ? `<p class="muted">${esc(excerpt(c.evidence, 240))}</p>` : ''}</li>`;
+                })
+                .join('')}</ul>`
+            : '';
+          const findings = rev.findings ?? [];
+          const findHtml = findings.length
+            ? `<ul class="review-findings">${findings
+                .map((f) => {
+                  const blocking = f.severity === 'important' && f.disposition === 'open';
+                  const tone = blocking ? 'bad' : f.severity === 'important' ? 'ok' : '';
+                  return `<li><span class="tag ${tone}">${esc(findingSeverityLabel(f.severity))} · ${esc(findingDispositionLabel(f))}</span> <code>${esc(f.file)}:${esc(f.line)}</code> <strong>${esc(f.title || '（未填写问题标题）')}</strong>${f.evidence ? `<p class="muted">证据：${esc(excerpt(f.evidence, 300))}</p>` : ''}${f.suggestion ? `<p class="muted">建议：${esc(excerpt(f.suggestion, 240))}</p>` : ''}</li>`;
+                })
+                .join('')}</ul>`
+            : '';
+          return `<li><span class="tag ${rev.passed ? 'ok' : 'bad'}">${rev.passed ? '通过' : '未通过'}</span> ${roundTag}<strong>${esc(rev.title)}</strong> <span class="muted">${esc(fmtTime(rev.createdAt))}</span><p>${esc(rev.summary || '—')}</p>${cmdHtml}${findHtml}</li>`;
+        })
         .join('')}</ul>`
     : `<p class="muted">暂无验证评审记录。</p>`;
   const filesHtml = r.changes.dirtyFiles.length
@@ -538,6 +617,11 @@ th{color:#95a1b6;font-weight:600;font-size:12px}
 ul{margin:6px 0;padding-left:20px}
 li{margin:6px 0}
 .mono-list li{word-break:break-word}
+.review-list>li{margin:8px 0}
+.review-cmds,.review-findings{margin:6px 0 0;padding-left:18px}
+.review-cmds li,.review-findings li{margin:4px 0}
+.review-cmds code,.review-findings code{overflow-wrap:anywhere}
+.review-cmds p,.review-findings p{margin:2px 0 0}
 code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;color:#a5b4fc}
 .artifacts article{border-top:1px solid #202733;padding:10px 0}
 .artifacts p{color:#b7c0d0;white-space:pre-wrap;margin:4px 0}

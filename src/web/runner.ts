@@ -251,6 +251,8 @@ export interface WorkflowHooks {
   stopWorker?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   submitReport?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   completeTask?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
+  /** 只读验证子代理（review 模式）提交本轮结构化验证结论。 */
+  recordVerification?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   /** 总控（coordinator）在任务会话里开始新一轮运行（新回合开始即退出等待回复态）。 */
   coordinatorTurnStarted?(ctx: WorkflowHookContext): void;
 }
@@ -3226,6 +3228,8 @@ export class WebRunner {
             hooks.submitReport ? Promise.resolve(hooks.submitReport(base, args)) : unavailable('submit_report'),
           completeTask: (args) =>
             hooks.completeTask ? Promise.resolve(hooks.completeTask(base, args)) : unavailable('complete_task'),
+          recordVerification: (args) =>
+            hooks.recordVerification ? Promise.resolve(hooks.recordVerification(base, args)) : unavailable('record_verification'),
         };
         defs.push(...workflowToolDefs(workflow.mode));
       }
@@ -3632,6 +3636,19 @@ export class WebRunner {
         ].join('\n')
       );
     }
+    if (toolset.workflow?.mode === 'review') {
+      parts.push(
+        [
+          '## 只读验证子代理工作模式',
+          '- 你是独立、全新上下文的只读验证子代理：在总控提交验收前，对当前任务工作区的交付改动做最后复核。不要相信总控或子代理的自我汇报，以工作区里的真实代码、diff 与命令输出为准。',
+          '- 只读：不能写/改文件（write/edit 与写入类命令会被拒绝）；可以用 read / glob / grep / code_* 阅读，用 `bash` 运行测试、类型检查、构建等验证命令（如 `npm test`、`npx tsc --noEmit`）。',
+          '- 方法：先读任务目标与验收标准（任务描述与用户消息），用 `git status` / `git diff` 查看改动范围，对照验收标准逐项验证；实际运行可执行的验证命令并记录命令与退出码，不要臆测结果。',
+          '- 结论必须调用 `record_verification` 恰好一次提交（之后用一两句中文总结结束本轮）：`passed` 只有确实满足验收标准且不存在未解决的 important 问题时才为 true；`findings` 每条必须带 file、line 与 evidence（代码原文或命令输出），无证据的条目会被丢弃；nit 与 pre-existing 不阻断通过，important 且未解决会使结论不通过。',
+          '- 如果用户消息列出了上一轮 findings：逐条用相同 id 复评并标 `disposition`（fixed=已验证修复 / disputed=确认误报或有意为之并写 dispositionNote / open=仍存在），只新增报告新发现的问题，不重复报告已修复项；同类问题一次指出所有实例。',
+          '- 你没有任何交付或验收权限：不要声称任务已验收，也不要尝试写文件或改写方案；只提交验证结论。',
+        ].join('\n')
+      );
+    }
     if (toolset.workflow?.mode === 'coordinator') {
       parts.push(
         [
@@ -3643,6 +3660,7 @@ export class WebRunner {
           '- `submit_report` 由你主动决定是否给用户收件箱发一条汇报（重要结论、风险/取舍、需要用户知晓的进展）；不要每步都发，也不要把 worker 原始汇报原样转发。用户仍可在对话中直接与你沟通。',
           '- 方案清晰时自行决策并直接推进执行与验证，不要只输出方案后等待用户确认。',
           '- 只有确实验证目标已全部完成时，才调用 `complete_task`（附真实完成摘要）；未完成时不要调用，继续推进（派发/等待/核实/修复）。若全程未派发任何 worker，必须在 summary 中说明为什么没有派发（例如属于单点小改）。',
+          '- 调用 `complete_task` 时如果当前改动还没有验证记录，系统会自动拉起一个全新上下文的只读验证子代理复核改动与验证命令：验证通过才会进入待验收；验证未通过会把 important findings 返回给你，请逐条修复后再次调用 `complete_task` 复验（连续 3 轮未通过会暂停并交用户决策）。不要试图跳过验证或伪造验证结论。',
           '- 确实需要用户决策或确认时必须调用 `ask_user`（用户回答后原地继续本轮）；只需告知、不需要阻塞时用 `submit_report`；不得只在普通回复里提问或请求确认后就结束本轮。',
           '- 不要在回复里声称做了未实际执行的事；修改后运行相关构建/测试验证。不要 push、不要改基线分支，除非用户明确要求。',
           '- 结束本轮前，要么已调用 `complete_task`，要么已用 `ask_user` 向用户提问；否则必须继续推进，不能只输出文本就静默结束本轮。后台 worker 未合并的改动不会自动进入任务分支。',

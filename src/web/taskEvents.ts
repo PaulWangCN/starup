@@ -1,6 +1,7 @@
 import { v4 as uuid } from 'uuid';
 import { Store } from './store';
 import { splitReviewGradesBlock } from './reviewCriteria';
+import { parseVerificationRecord } from './verificationRecord';
 import { canonicalToolName, normalizeToolArgs } from './tools';
 import {
   SessionRow,
@@ -439,6 +440,12 @@ function agentDisplay(agents: Map<string, string>, agentId: string | null | unde
   return agents.get(agentId) ?? agentId.replace(/^builtin-/, '');
 }
 export function reviewPassed(art: Pick<TaskArtifact, 'title' | 'content'>): boolean {
+  // 结构化验证记录以 record.passed 为准（避免摘要正文里的措辞影响判定）。
+  const record = parseVerificationRecord(art.content);
+  if (record) return record.passed;
+  const title = art.title || '';
+  if (/验收未通过/.test(title)) return false;
+  if (/验收通过/.test(title)) return true;
   const head = `${art.title}\n${art.content}`.slice(0, 600);
   if (/未通过|不通过|未达标|阻塞|blocked|failed/i.test(head)) return false;
   return /通过|passed|pass\b|approved/i.test(head);

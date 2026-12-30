@@ -39,6 +39,8 @@ import type {
   TaskStatus,
   ThinkingEffort,
   UiMessage,
+  VerificationCommand,
+  VerificationFinding,
 } from '../../src/shared/apiTypes';
 export type {
   AcceptanceBrowserEvidence,
@@ -195,6 +197,11 @@ export type {
   TaskReviewComment,
   TaskRun,
   TaskStatus,
+  VerificationCommand,
+  VerificationDisposition,
+  VerificationFinding,
+  VerificationRecord,
+  VerificationSeverity,
   TaskTrace,
   ThinkingEffort,
   TraceFailure,
@@ -897,7 +904,16 @@ export interface AcceptanceReport {
     outputExcerpt: string;
     error: string | null;
   }>;
-  reviews: Array<{ title: string; passed: boolean; summary: string; createdAt: number }>;
+  reviews: Array<{
+    title: string;
+    passed: boolean;
+    summary: string;
+    createdAt: number;
+    /** 结构化验证记录（review 产物）的轮次；旧格式产物没有该字段。 */
+    round?: number;
+    findings?: VerificationFinding[];
+    commands?: VerificationCommand[];
+  }>;
   verification: {
     reviewRuns: number;
     reviewsPassed: number;

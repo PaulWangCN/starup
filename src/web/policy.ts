@@ -99,6 +99,7 @@ export const AUTO_TOOLS = new Set([
   'stop_worker',
   'submit_report',
   'complete_task',
+  'record_verification',
 ]);
 /** 写入/编辑类工具（canonical 名）；旧名 write_file/edit_file 经 canonicalToolName 归一后同样命中。 */
 const WRITE_TOOLS = new Set(['write', 'edit']);
@@ -531,7 +532,7 @@ export function assessToolCall(
         risk: 'medium',
         hardDeny:
           mode === 'review'
-            ? '验证阶段是只读的：不能修改工作区文件。请把需要修改的内容写进 report_review 的结论/问题清单，交回主控执行。'
+            ? '验证阶段是只读的：不能修改工作区文件。请把问题与证据写进 record_verification 的 findings，交回总控派工修复。'
             : '规划阶段是只读的：请先在计划里写清楚要改什么，批准后再修改文件。',
       };
     }
@@ -592,7 +593,7 @@ export function assessToolCall(
       effectText: cls.effectText,
       risk: cls.risk,
     };
-    if (readonlyMode && (cls.category === 'publish' || cls.category === 'delete' || cls.category === 'secrets')) {
+    if (readonlyMode && (cls.category === 'write' || cls.category === 'publish' || cls.category === 'delete' || cls.category === 'secrets')) {
       a.hardDeny = `${mode === 'review' ? '验证阶段' : '规划阶段'}只读：不能执行${cls.label}类命令。`;
       a.effect = 'deny';
     }

@@ -233,9 +233,27 @@ function workerTurn(turn: { calls: Array<{ name: string; args: any }> }, message
   return { sse: textResponse('已完成文件写入并自行核对内容，汇报完毕。'), delayMs: 0 };
 }
 
+/** 只读验证子代理回合：提交结构化验证结论（record_verification）并通过门禁。 */
+function reviewTurn(turn: { calls: Array<{ name: string; args: any }> }): { sse: string; delayMs: number } {
+  const names = turn.calls.map((c) => c.name);
+  if (!names.includes('record_verification')) {
+    return {
+      sse: toolResponse('record_verification', {
+        passed: true,
+        summary: '只读验证通过：改动与任务目标一致，验证命令通过。',
+        findings: [],
+        commands: [{ command: 'npm test', exitCode: 0, evidence: 'all tests passed' }],
+      }),
+      delayMs: 0,
+    };
+  }
+  return { sse: textResponse('验证完成：结论已提交。'), delayMs: 0 };
+}
+
 function planMock(payload: any): { sse: string; delayMs: number } {
   const messages: any[] = Array.isArray(payload.messages) ? payload.messages : [];
   const turn = currentTurn(messages);
+  if (toolNames(payload).includes('record_verification')) return reviewTurn(turn);
   if (toolNames(payload).includes('dispatch_worker')) return coordinatorTurn(turn, messages);
   return workerTurn(turn, messages);
 }

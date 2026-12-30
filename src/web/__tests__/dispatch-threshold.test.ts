@@ -171,6 +171,25 @@ class CaptureRunner implements WorkflowRunnerLike {
       this.store.addMessage(sessionId, { role: 'assistant', content: text });
       return { runId, result: Promise.resolve({ status: 'completed' }), eventSeq: 0 };
     }
+    if (wf.mode === 'review') {
+      // 只读验证子代理：默认提交通过的验证结论，让 complete_task 门禁可通过。
+      const ctx: WorkflowHookContext = {
+        taskId: wf.taskId,
+        runId,
+        agentId: session.agentId,
+        stageId: wf.stageId,
+        stepId: wf.stepId,
+      };
+      if (this.workflowHooks?.recordVerification) {
+        await this.workflowHooks.recordVerification(ctx, {
+          passed: true,
+          summary: '只读验证通过：改动与任务目标一致，验证命令通过。',
+          findings: [],
+          commands: [{ command: 'npm test', exitCode: 0, evidence: 'all tests passed' }],
+        });
+      }
+      return { runId, result: Promise.resolve({ status: 'completed' }), eventSeq: 0 };
+    }
     this.prompts.push(content);
     const result = new Promise<WorkflowTurnResult>((resolve) => {
       this.resolveCoordinator = resolve;

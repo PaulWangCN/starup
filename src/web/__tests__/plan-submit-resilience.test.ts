@@ -106,6 +106,36 @@ function toolNames(payload: any): string[] {
   return (payload.tools || []).map((t: any) => t?.function?.name).filter(Boolean) as string[];
 }
 
+/** 只读验证子代理回合：首次调用 record_verification 提交通过结论，收到结果后结束本轮。 */
+function verificationMock(payload: any): string {
+  const messages: any[] = Array.isArray(payload.messages) ? payload.messages : [];
+  let lastUser = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'user') {
+      lastUser = i;
+      break;
+    }
+  }
+  let called = false;
+  for (let i = lastUser + 1; i < messages.length; i++) {
+    const m = messages[i];
+    const raw = Array.isArray(m?.tool_calls) ? m.tool_calls : Array.isArray(m?.toolCalls) ? m.toolCalls : [];
+    for (const tc of raw) {
+      const name = tc?.function?.name ?? tc?.name;
+      if (name === 'record_verification') called = true;
+    }
+  }
+  if (!called) {
+    return toolResponse('record_verification', {
+      passed: true,
+      summary: '只读验证通过：改动符合任务目标，验证命令通过。',
+      findings: [],
+      commands: [{ command: 'npm test', exitCode: 0, evidence: 'all tests passed' }],
+    });
+  }
+  return textResponse('验证结论已提交。');
+}
+
 /** 每个场景可替换的 Mock 响应函数。 */
 let onRequest: (payload: any, tools: string[]) => string = () => textResponse('结束。');
 
@@ -270,6 +300,7 @@ test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报
   let workerCalls = 0;
 
   onRequest = (payload, tools) => {
+    if (tools.includes('record_verification')) return verificationMock(payload);
     if (tools.includes('dispatch_worker')) {
       coordTools.push(tools);
       coordCalls += 1;
@@ -346,7 +377,10 @@ test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报
   expect(events.some((e) => e.payload?.kind === 'worker_event')).toBe(true);
   expect(events.some((e) => e.payload?.kind === 'report')).toBe(true);
   expect(events.some((e) => e.payload?.kind === 'task_completed')).toBe(true);
-  expect(events.filter((e) => (['plan_submitted', 'review_submitted'] as string[]).includes(e.type as string))).toHaveLength(0);
+  expect(events.filter((e) => (e.type as string) === 'plan_submitted')).toHaveLength(0);
+  // 验证门禁：complete_task 触发只读验证子代理并留下结构化验证事件
+  expect(events.filter((e) => (e.type as string) === 'review_submitted')).toHaveLength(1);
+  expect(events.find((e) => (e.type as string) === 'review_submitted')?.payload?.passed).toBe(true);
   expect(store.listPlanSteps(taskId)).toEqual([]);
   expect(store.listPlanRevisions(taskId)).toEqual([]);
 
@@ -363,6 +397,7 @@ test('submit_report 参数含裸控制字符自动修复并保存汇报；comple
   const rawReportArgs = '{"title":"完成\t汇报","summary":"第一行\n第二行","body":"细节\t说明\n第二行"}';
 
   onRequest = (payload, tools) => {
+    if (tools.includes('record_verification')) return verificationMock(payload);
     if (!tools.includes('dispatch_worker')) return textResponse('结束。');
     coordCalls += 1;
     if (coordCalls === 1) return rawToolResponse('submit_report', rawReportArgs);
@@ -418,6 +453,7 @@ test('complete_task 参数被截断或为非法 JSON 时不执行工具、不把
   let coordCalls = 0;
 
   onRequest = (payload, tools) => {
+    if (tools.includes('record_verification')) return verificationMock(payload);
     if (!tools.includes('dispatch_worker')) return textResponse('结束。');
     coordCalls += 1;
     if (coordCalls === 1) return rawToolResponse('complete_task', '{"summary": "还没写完', 'length');

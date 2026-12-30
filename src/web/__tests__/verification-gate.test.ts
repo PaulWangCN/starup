@@ -1,0 +1,492 @@
+/**
+ * 结构化验证门禁回归测试：complete_task 自动拉起只读验证子代理、验证记录新鲜度、
+ * findings 严重度/证据过滤、自动返工与轮次上限暂停。
+ */
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { execFileSync } from 'child_process';
+import { WebStore } from '../store';
+import { WorkflowOrchestrator, type WorkflowRunnerLike } from '../orchestrator';
+import type { WorkflowHookContext, WorkflowHooks, WorkflowRunInfo, WorkflowTurnResult } from '../runner';
+import type { SessionRow, TaskArtifact, VerificationRecord } from '../types';
+import { COORDINATOR_AGENT_ID } from '../roles';
+import {
+  formatVerificationContent,
+  normalizeVerificationFindings,
+  parseVerificationRecord,
+  buildVerificationRecord,
+} from '../verificationRecord';
+import { reviewPassed } from '../taskEvents';
+import { assessToolCall, DEFAULT_AUTONOMY_POLICY } from '../policy';
+import { buildAcceptanceReport } from '../acceptanceReport';
+
+jest.setTimeout(120000);
+
+let tmpRoot = '';
+const cleanups: Array<() => void> = [];
+
+beforeAll(() => {
+  tmpRoot = fs.mkdtempSync(path.join(process.env.STARUP_TEST_TMP || os.tmpdir(), 'starup-verify-gate-'));
+});
+
+afterEach(() => {
+  while (cleanups.length) {
+    try {
+      cleanups.pop()!();
+    } catch {
+      /* ignore */
+    }
+  }
+});
+
+afterAll(() => {
+  try {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  } catch {
+    /* ignore */
+  }
+});
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function writeFile(dir: string, rel: string, content: string): void {
+  const p = path.join(dir, rel);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, content, 'utf8');
+}
+
+function setup(name: string): { cwd: string; store: WebStore } {
+  const dir = fs.mkdtempSync(path.join(tmpRoot, `${name}-`));
+  const cwd = path.join(dir, 'repo');
+  fs.mkdirSync(cwd, { recursive: true });
+  writeFile(cwd, 'README.md', '# verification gate fixture\n');
+  git(cwd, ['init', '-b', 'main']);
+  git(cwd, ['config', 'user.name', 'Starup Tester']);
+  git(cwd, ['config', 'user.email', 'tester@starup.local']);
+  git(cwd, ['config', 'core.autocrlf', 'false']);
+  git(cwd, ['add', '-A']);
+  git(cwd, ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init fixture']);
+  const store = new WebStore(path.join(dir, 'data'));
+  cleanups.push(() => {
+    try {
+      store.close();
+    } catch {
+      /* ignore */
+    }
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {
+      /* ignore */
+    }
+  });
+  return { cwd, store };
+}
+
+function createTask(store: WebStore, id: string, cwd: string): SessionRow {
+  const t = Date.now();
+  const row: SessionRow = {
+    id,
+    kind: 'task',
+    title: `验证门禁任务 ${id}`,
+    description: '实现一个小功能并通过验证',
+    workspaceId: 'ws-test',
+    workspacePath: cwd,
+    agentId: 'builtin-assistant',
+    agentName: '总控助手',
+    agentIcon: 'assistant',
+    agentColor: '#2c5f63',
+    cwd,
+    isolation: false,
+    gitMode: 'direct',
+    branch: null,
+    baseBranch: null,
+    worktreeId: null,
+    modelConfigId: null,
+    modelId: null,
+    taskStatus: 'in_progress',
+    taskOrder: null,
+    statusChangedAt: null,
+    boardId: 'board-default',
+    autoFlow: false,
+    parentTaskId: null,
+    planStepId: null,
+    parentSessionId: null,
+    budgetMaxCostUsd: 0,
+    budgetMaxTokens: 0,
+    budgetMaxWallMinutes: 0,
+    archivedAt: null,
+    createdAt: t,
+    updatedAt: t,
+    lastMessageAt: t,
+  };
+  store.createTask(row, t);
+  return row;
+}
+
+interface ReviewCall {
+  index: number;
+  prompt: string;
+  ctx: WorkflowHookContext;
+}
+
+type ReviewArgs = Record<string, unknown> | null;
+
+let fakeSeq = 0;
+
+/** 伪 Runner：模型输出由 onReview 决定；review 模式调用 recordVerification hook 落库。 */
+class FakeRunner implements WorkflowRunnerLike {
+  workflowHooks: WorkflowHooks | null = null;
+  reviewCalls: ReviewCall[] = [];
+  constructor(
+    private readonly store: WebStore,
+    public onReview: (call: ReviewCall) => ReviewArgs | Promise<ReviewArgs>
+  ) {}
+
+  async createWorkflowSession(taskRow: SessionRow, opts: any): Promise<SessionRow> {
+    const id = `fake-review-session-${++fakeSeq}`;
+    const row: SessionRow = {
+      ...taskRow,
+      id,
+      kind: 'step',
+      title: typeof opts?.title === 'string' ? opts.title : '验证会话',
+      description: typeof opts?.description === 'string' ? opts.description : '',
+      planStepId: null,
+      taskStatus: null,
+      taskOrder: null,
+      statusChangedAt: null,
+      parentTaskId: taskRow.id,
+      autoFlow: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      lastMessageAt: Date.now(),
+    };
+    this.store.insertSession(row);
+    return row;
+  }
+
+  async runWorkflowTurn(
+    sessionId: string,
+    content: string,
+    wf: WorkflowRunInfo
+  ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message?: any; eventSeq?: number }> {
+    const runId = `fake-run-${++fakeSeq}`;
+    const ctx: WorkflowHookContext = {
+      taskId: wf.taskId,
+      runId,
+      agentId: COORDINATOR_AGENT_ID,
+      stageId: wf.stageId,
+      stepId: wf.stepId,
+    };
+    const result: WorkflowTurnResult = { status: 'completed' };
+    if (wf.mode === 'review') {
+      const call: ReviewCall = { index: this.reviewCalls.length, prompt: content, ctx };
+      this.reviewCalls.push(call);
+      const args = await this.onReview(call);
+      if (args && this.workflowHooks?.recordVerification) {
+        const res = await this.workflowHooks.recordVerification(ctx, args);
+        if (!res.success) result.status = 'completed';
+      }
+    }
+    void sessionId;
+    return { runId, result: Promise.resolve(result), message: undefined, eventSeq: 0 };
+  }
+
+  stopSession(): { ok: true; stopping: boolean } {
+    return { ok: true, stopping: true };
+  }
+  notify(): void {
+    /* no-op */
+  }
+}
+
+function hookCtx(taskId: string): WorkflowHookContext {
+  return { taskId, runId: 'fake-run-coordinator', agentId: COORDINATOR_AGENT_ID, stageId: 'stage-in_progress', stepId: null };
+}
+
+function reviewsOf(store: WebStore, taskId: string): TaskArtifact[] {
+  return store.listTaskArtifacts(taskId).filter((a) => a.type === 'review');
+}
+
+function recordOf(art: TaskArtifact): VerificationRecord {
+  const rec = parseVerificationRecord(art.content);
+  if (!rec) throw new Error('验证产物缺少结构化记录');
+  return rec;
+}
+
+const PASS_ARGS = {
+  passed: true,
+  summary: '改动符合任务目标，测试通过。',
+  findings: [],
+  commands: [{ command: 'npm test', exitCode: 0, evidence: 'all tests passed' }],
+};
+
+function failArgs(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    passed: false,
+    summary: '发现 1 个未解决的重要问题。',
+    findings: [
+      {
+        severity: 'important',
+        file: 'src/a.ts',
+        line: 12,
+        title: '缺少边界检查',
+        evidence: 'diff: if (x > 0) 未处理 x === 0',
+        suggestion: '补齐 x===0 分支',
+      },
+    ],
+    commands: [{ command: 'npm test', exitCode: 1, evidence: '1 failing' }],
+    ...overrides,
+  };
+}
+
+// 结构化记录纯函数
+describe('验证记录归一与格式化', () => {
+  test('缺证据 / file / line 的 finding 被丢弃；nit 不阻断；未解决 important 强制未通过', () => {
+    const dropped = { value: 0 };
+    const rec = buildVerificationRecord(
+      {
+        passed: true,
+        summary: 'ok',
+        findings: [
+          { severity: 'nit', file: 'src/a.ts', line: 3, title: '命名小问题', evidence: 'const Foo = 1' },
+          { severity: 'important', file: 'src/b.ts', line: 4, title: '无证据', evidence: '' },
+          { severity: 'important', file: 'src/c.ts', line: 0, title: '无行号', evidence: '原文' },
+          { severity: 'important', file: '', line: 5, title: '无文件', evidence: '原文' },
+        ],
+        commands: [{ command: 'npm test', exitCode: 0, evidence: 'ok' }],
+      },
+      { round: 1, dropped }
+    );
+    expect(dropped.value).toBe(3);
+    expect(rec.findings).toHaveLength(1);
+    expect(rec.findings[0].severity).toBe('nit');
+    expect(rec.passed).toBe(true);
+    const blocked = buildVerificationRecord(
+      {
+        passed: true,
+        summary: '故意说通过',
+        findings: [{ severity: 'important', file: 'src/a.ts', line: 1, title: '真问题', evidence: 'const x = 1' }],
+      },
+      { round: 1 }
+    );
+    expect(blocked.passed).toBe(false);
+  });
+
+  test('上一轮 findings 未复评时按 open 带入；disputed 无理由视为 open', () => {
+    const prev = normalizeVerificationFindings(
+      [{ severity: 'important', file: 'src/a.ts', line: 2, title: '旧问题', evidence: 'old' }],
+      []
+    ).findings;
+    expect(prev[0].id).toBe('F1');
+    const next = normalizeVerificationFindings(
+      [{ id: 'F1', severity: 'important', file: 'src/a.ts', line: 2, title: '旧问题', evidence: 'new', disposition: 'disputed' }],
+      prev
+    );
+    expect(next.findings[0].disposition).toBe('open');
+    const carried = normalizeVerificationFindings([], prev);
+    expect(carried.findings[0].disposition).toBe('open');
+  });
+
+  test('内容格式化与解析可往返；reviewPassed 优先结构化记录', () => {
+    const rec = buildVerificationRecord(
+      {
+        passed: true,
+        summary: '没有未通过项，验证通过。',
+        findings: [],
+        commands: [{ command: 'npm test', exitCode: 0, evidence: 'ok' }],
+      },
+      { round: 2, fingerprint: 'fp-1' }
+    );
+    const content = formatVerificationContent(rec);
+    const parsed = parseVerificationRecord(content);
+    expect(parsed).toMatchObject({ round: 2, passed: true, summary: '没有未通过项，验证通过。', fingerprint: 'fp-1' });
+    expect(parsed?.commands).toHaveLength(1);
+    expect(reviewPassed({ title: '验收通过 · 第 2 轮', content })).toBe(true);
+    expect(reviewPassed({ title: '验收未通过 · 第 2 轮', content: '' })).toBe(false);
+  });
+
+  test('review 模式策略：写文件与写入类命令被拒绝，验证命令允许', () => {
+    const w = assessToolCall('write', { file_path: 'a.ts', content: 'x' }, 'review', DEFAULT_AUTONOMY_POLICY);
+    expect(w.effect).toBe('deny');
+    const cmd = assessToolCall('bash', { command: 'echo hi > out.txt' }, 'review', DEFAULT_AUTONOMY_POLICY);
+    expect(cmd.effect).toBe('deny');
+    expect(cmd.hardDeny).toContain('验证阶段只读');
+    const test = assessToolCall('bash', { command: 'npm test' }, 'review', DEFAULT_AUTONOMY_POLICY);
+    expect(test.hardDeny).toBeUndefined();
+    expect(test.effect).not.toBe('deny');
+  });
+});
+
+describe('complete_task 验证门禁与自动返工', () => {
+  test('未验证的 complete_task 拉起只读验证并留下 review 产物 / review run / review_submitted 事件', async () => {
+    const { store, cwd } = setup('gate-pass');
+    const taskId = 'task-gate-pass';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, () => PASS_ARGS);
+    const orch = new WorkflowOrchestrator(store, runner);
+    const res = await runner.workflowHooks!.completeTask!(hookCtx(taskId), { summary: '功能已完成' });
+    expect(res.success).toBe(true);
+    expect(runner.reviewCalls).toHaveLength(1);
+    const reviews = reviewsOf(store, taskId);
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0].title).toContain('验收通过');
+    expect(reviews[0].title).toContain('第 1 轮');
+    expect(recordOf(reviews[0]).passed).toBe(true);
+    const wf = orch.getWorkflow(taskId);
+    expect(wf.plan?.status).toBe('completed');
+    expect(wf.phase).toBe('awaiting_acceptance');
+    const runs = store.listTaskRuns(taskId).filter((r) => r.kind === 'review');
+    expect(runs).toHaveLength(1);
+    expect(runs[0].status).toBe('completed');
+    const ev = store.listTaskEvents(taskId).find((e) => e.type === 'review_submitted');
+    expect(ev).toBeTruthy();
+    expect(ev!.payload.passed).toBe(true);
+  });
+
+  test('验证未通过回传 findings 并阻止完成；修复改动后复验通过且上轮 findings 被逐条复评', async () => {
+    const { store, cwd } = setup('gate-fail');
+    const taskId = 'task-gate-fail';
+    createTask(store, taskId, cwd);
+    let round = 0;
+    const runner = new FakeRunner(store, () => {
+      round += 1;
+      if (round === 1) return failArgs();
+      return {
+        passed: true,
+        summary: '已修复上轮问题，复验通过。',
+        findings: [
+          { id: 'F1', severity: 'important', file: 'src/a.ts', line: 12, title: '缺少边界检查', evidence: '已补齐 x===0 分支', disposition: 'fixed' },
+        ],
+        commands: [{ command: 'npm test', exitCode: 0, evidence: 'ok' }],
+      };
+    });
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+    const r1 = await h.completeTask!(hookCtx(taskId), { summary: '第一版' });
+    expect(r1.success).toBe(false);
+    expect(r1.error).toContain('验证未通过（第 1 轮）');
+    expect(r1.error).toContain('src/a.ts:12');
+    expect(r1.error).toContain('缺少边界检查');
+    expect(orch.getWorkflow(taskId).plan?.status).toBe('executing');
+    expect(store.getTaskPlan(taskId)?.autoReworkCount).toBe(1);
+    // 同一改动再次 complete_task 不重复跑验证，直接回传同一轮 findings
+    const rAgain = await h.completeTask!(hookCtx(taskId), { summary: '再次提交' });
+    expect(rAgain.success).toBe(false);
+    expect(runner.reviewCalls).toHaveLength(1);
+    // 修复改动后复验：上轮 findings 出现在 prompt 中
+    writeFile(cwd, 'src/a.ts', 'export function check(x: number) {\n  return x >= 0;\n}\n');
+    const r2 = await h.completeTask!(hookCtx(taskId), { summary: '已修复并复验' });
+    expect(r2.success).toBe(true);
+    expect(runner.reviewCalls).toHaveLength(2);
+    expect(runner.reviewCalls[1].prompt).toContain('[F1]');
+    expect(runner.reviewCalls[1].prompt).toContain('disposition');
+    const reviews = reviewsOf(store, taskId);
+    expect(reviews).toHaveLength(2);
+    expect(reviews[1].title).toContain('验收通过');
+    const rec = recordOf(reviews[1]);
+    expect(rec.round).toBe(2);
+    expect(rec.findings[0]).toMatchObject({ id: 'F1', disposition: 'fixed' });
+    expect(rec.previousRound).toBe(1);
+    expect(store.getTaskPlan(taskId)?.autoReworkCount).toBe(0);
+    expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
+  });
+
+  test('声称通过但存在未解决 important finding 仍判未通过；未提交验证结论也判未通过', async () => {
+    const { store, cwd } = setup('gate-forced-fail');
+    const taskId = 'task-gate-forced';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, () => ({
+      passed: true,
+      summary: '我认为通过',
+      findings: [{ severity: 'important', file: 'src/x.ts', line: 1, title: '真实缺陷', evidence: 'const x = 1' }],
+    }));
+    new WorkflowOrchestrator(store, runner);
+    const r = await runner.workflowHooks!.completeTask!(hookCtx(taskId), { summary: '提交' });
+    expect(r.success).toBe(false);
+    expect(recordOf(reviewsOf(store, taskId)[0]).passed).toBe(false);
+    expect(reviewsOf(store, taskId)[0].title).toContain('验收未通过');
+
+    const { store: store2, cwd: cwd2 } = setup('gate-no-record');
+    const taskId2 = 'task-gate-norecord';
+    createTask(store2, taskId2, cwd2);
+    const runner2 = new FakeRunner(store2, () => null);
+    new WorkflowOrchestrator(store2, runner2);
+    const r2 = await runner2.workflowHooks!.completeTask!(hookCtx(taskId2), { summary: '提交' });
+    expect(r2.success).toBe(false);
+    const revs = reviewsOf(store2, taskId2);
+    expect(revs).toHaveLength(1);
+    expect(revs[0].title).toContain('验收未通过');
+    expect(recordOf(revs[0]).summary).toContain('未调用 record_verification');
+  });
+
+  test('连续 3 轮验证未通过后暂停交用户决策，不再自动跑第 4 轮', async () => {
+    const { store, cwd } = setup('gate-cap');
+    const taskId = 'task-gate-cap';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, () =>
+      failArgs({
+        findings: [{ severity: 'important', file: 'src/a.ts', line: 1, title: '未修复的问题', evidence: 'const a = 1' }],
+      })
+    );
+    new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+    for (let i = 1; i <= 3; i += 1) {
+      writeFile(cwd, `src/change-${i}.ts`, `export const v = ${i};\n`);
+      const res = await h.completeTask!(hookCtx(taskId), { summary: `第 ${i} 次提交` });
+      expect(res.success).toBe(false);
+    }
+    expect(runner.reviewCalls).toHaveLength(3);
+    const plan = store.getTaskPlan(taskId);
+    expect(plan?.status).toBe('paused');
+    expect(plan?.pauseKind).toBe('review_failed');
+    expect(plan?.autoReworkCount).toBe(3);
+    writeFile(cwd, 'src/change-4.ts', 'export const v = 4;\n');
+    const r4 = await h.completeTask!(hookCtx(taskId), { summary: '第 4 次提交' });
+    expect(r4.success).toBe(false);
+    expect(r4.error).toContain('ask_user');
+    expect(runner.reviewCalls).toHaveLength(3);
+  });
+
+  test('验收单聚合结构化验证记录：reviews 含 round/findings/commands，Markdown/HTML 展示验证结论', async () => {
+    const { store, cwd } = setup('report-structured');
+    const taskId = 'task-report-structured';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, (call) => {
+      if (call.index === 0) return failArgs();
+      return {
+        passed: true,
+        summary: '已修复边界检查并通过测试。',
+        findings: [
+          { id: 'F1', severity: 'important', file: 'src/a.ts', line: 12, title: '缺少边界检查', evidence: '已补充 x===0 分支', disposition: 'fixed' },
+        ],
+        commands: [{ command: 'npm test', exitCode: 0, evidence: 'all passed' }],
+      };
+    });
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+    const r1 = await h.completeTask!(hookCtx(taskId), { summary: '第一版' });
+    expect(r1.success).toBe(false);
+    writeFile(cwd, 'src/a.ts', 'export const ok = true;\n');
+    const r2 = await h.completeTask!(hookCtx(taskId), { summary: '修复后' });
+    expect(r2.success).toBe(true);
+    const report = await buildAcceptanceReport(store, orch, taskId);
+    expect(report.reviews).toHaveLength(2);
+    expect(report.reviews[0]).toMatchObject({ passed: false, round: 1 });
+    expect(report.reviews[0].findings?.[0]).toMatchObject({
+      severity: 'important',
+      file: 'src/a.ts',
+      line: 12,
+      disposition: 'open',
+    });
+    expect(report.reviews[0].commands?.[0]).toMatchObject({ command: 'npm test', exitCode: 1 });
+    expect(report.reviews[1]).toMatchObject({ passed: true, round: 2 });
+    expect(report.reviews[1].findings?.[0]).toMatchObject({ id: 'F1', disposition: 'fixed' });
+    expect(report.contentMarkdown).toContain('## 验证结论');
+    expect(report.contentMarkdown).toContain('缺少边界检查');
+    expect(report.contentMarkdown).toContain('npm test');
+    expect(report.contentHtml).toContain('缺少边界检查');
+  });
+});
