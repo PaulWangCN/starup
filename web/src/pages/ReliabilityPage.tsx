@@ -365,7 +365,7 @@ function formatHm(ts: number): string {
   return formatClock(ts).slice(0, 5);
 }
 
-export function ReliabilityPage() {
+export function ReliabilityPage({ embedded = false }: { embedded?: boolean } = {}) {
   const toast = useToast();
   const [limit, setLimit] = useState<number>(50);
   const [overview, setOverview] = useState<ReliabilityOverview | null>(null);
@@ -668,68 +668,92 @@ export function ReliabilityPage() {
   const spanBaseTime = trace?.startedAt ?? (detailSpans.length > 0 ? detailSpans[0].startedAt : 0);
   const canExport = Boolean(trace || overview);
 
+  const countPill = overview ? (
+    <span
+      className="rel-count-pill"
+      title={`最近 ${overview.limit} 个任务：展示 ${overview.tasks.length} 个，全部 ${overview.totalTasks} 个`}
+    >
+      窗口内 {overview.tasks.length} 个 · 全部 {overview.totalTasks} 个
+    </span>
+  ) : null;
+
+  const headActions = (
+    <>
+      <div className="rel-range-wrap">
+        <span className="rel-range-label">任务窗口</span>
+        <div className="rel-range" role="group" aria-label="统计最近任务数量">
+          {LIMITS.map((n) => (
+            <button
+              key={n}
+              type="button"
+              className={cx('rel-range-btn', limit === n && 'is-active')}
+              aria-pressed={limit === n}
+              onClick={() => chooseLimit(n)}
+              title={`统计最近 ${n} 个任务`}
+            >
+              最近 {n}
+            </button>
+          ))}
+        </div>
+      </div>
+      <span className="rel-actions-sep" aria-hidden="true" />
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={handleRefresh}
+        disabled={overviewLoading || overviewRefreshing}
+        icon={<RefreshCw size={13} className={cx(overviewRefreshing && 'spin')} aria-hidden="true" />}
+        title="重新读取可靠性概览与当前任务 Trace"
+      >
+        刷新
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={handleExport}
+        disabled={!canExport}
+        icon={<Download size={13} aria-hidden="true" />}
+        title={trace ? `导出任务 ${trace.taskId} 的 Trace JSON` : '导出可靠性概览 JSON'}
+      >
+        导出
+      </Button>
+    </>
+  );
+
   return (
-    <div className="page reliability-page">
-      <header className="page-head rel-head">
-        <div className="page-head-main">
-          <div className="rel-eyebrow">
-            <Activity size={12} aria-hidden="true" />
-            运行可观测性
-          </div>
-          <div className="page-title-row">
-            <h1 className="page-title">可靠性与 Trace</h1>
-            {overview && (
-              <span
-                className="rel-count-pill"
-                title={`最近 ${overview.limit} 个任务：展示 ${overview.tasks.length} 个，全部 ${overview.totalTasks} 个`}
-              >
-                窗口内 {overview.tasks.length} 个 · 全部 {overview.totalTasks} 个
-              </span>
-            )}
-          </div>
-          <p className="page-desc">从运行、工具、等待、审批到回执：看清每一次任务为什么成功或失败。</p>
-        </div>
-        <div className="page-actions rel-actions">
-          <div className="rel-range-wrap">
-            <span className="rel-range-label">任务窗口</span>
-            <div className="rel-range" role="group" aria-label="统计最近任务数量">
-              {LIMITS.map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  className={cx('rel-range-btn', limit === n && 'is-active')}
-                  aria-pressed={limit === n}
-                  onClick={() => chooseLimit(n)}
-                  title={`统计最近 ${n} 个任务`}
-                >
-                  最近 {n}
-                </button>
-              ))}
+    <div className={cx(!embedded && 'page', 'reliability-page', embedded && 'is-embedded')}>
+      {embedded ? (
+        <header className="rel-embedded-head">
+          <div className="embed-head">
+            <div className="embed-head-main">
+              <h2 className="embed-title">
+                <span className="embed-icon" aria-hidden="true">
+                  <Activity size={16} />
+                </span>
+                可靠性与 Trace
+                {countPill}
+              </h2>
+              <p className="embed-desc">运行可观测性：从运行、工具、等待、审批到回执，看清每一次任务为什么成功或失败。</p>
             </div>
+            <div className="embed-head-side rel-actions">{headActions}</div>
           </div>
-          <span className="rel-actions-sep" aria-hidden="true" />
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleRefresh}
-            disabled={overviewLoading || overviewRefreshing}
-            icon={<RefreshCw size={13} className={cx(overviewRefreshing && 'spin')} aria-hidden="true" />}
-            title="重新读取可靠性概览与当前任务 Trace"
-          >
-            刷新
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={handleExport}
-            disabled={!canExport}
-            icon={<Download size={13} aria-hidden="true" />}
-            title={trace ? `导出任务 ${trace.taskId} 的 Trace JSON` : '导出可靠性概览 JSON'}
-          >
-            导出
-          </Button>
-        </div>
-      </header>
+        </header>
+      ) : (
+        <header className="page-head rel-head">
+          <div className="page-head-main">
+            <div className="rel-eyebrow">
+              <Activity size={12} aria-hidden="true" />
+              运行可观测性
+            </div>
+            <div className="page-title-row">
+              <h1 className="page-title">可靠性与 Trace</h1>
+              {countPill}
+            </div>
+            <p className="page-desc">从运行、工具、等待、审批到回执：看清每一次任务为什么成功或失败。</p>
+          </div>
+          <div className="page-actions rel-actions">{headActions}</div>
+        </header>
+      )}
 
       {overviewError && overview && (
         <ErrorBanner
