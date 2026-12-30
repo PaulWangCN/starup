@@ -147,6 +147,24 @@ export const UNFINISHED_YIELD_SIGNAL =
 export const YIELD_AUTO_CONTINUE_PROMPT =
   '【继续任务】上一轮只输出了文本、没有调用 complete_task 也没有提问，但任务尚未完成。请立即继续推进：直接调用工具修改并运行验证，全部完成后调用 complete_task；确需用户决策时调用 ask_user。不要只输出进度汇报，也不要以「下一轮我会…」结尾。';
 
+/** 验证子代理模型正常结束却未调用 record_verification 时，在同一 reviewer 会话内自动提醒的最大次数（每轮）。 */
+export const MAX_VERIFICATION_RECORD_NUDGES = 1;
+/** 自动提醒文案：同一验证会话上下文仍在，要求模型立即调用 record_verification 恰好一次提交结构化结论。 */
+export const VERIFICATION_RECORD_NUDGE_PROMPT =
+  '【系统提醒】你刚才没有调用 record_verification，本轮验证尚未提交结构化验证结论。请立即调用 record_verification 恰好一次提交本轮结构化验证结论（passed / summary / findings / commands），不要只输出文本结论；本轮验证上下文仍在，这是系统提醒。';
+
+/**
+ * 历史遗留的「无效验证记录」：旧版编排器在验证子代理未提交结构化结论 / 验证运行失败时，会把
+ * passed=false、findings=[]、summary 为系统侧原因的「未通过」记录绑定当前指纹落库。
+ * 它不携带任何可修复的代码 findings，不应计入返工轮次，也不应短路验证门禁（否则任务死锁）。
+ */
+export function isIncompleteVerificationRecord(record: VerificationRecord | null | undefined): boolean {
+  if (!record) return false;
+  if (record.passed) return false;
+  if (record.findings.length > 0) return false;
+  return /未调用 record_verification|未提交结构化验证结论|未提交 record_verification/.test(record.summary || '');
+}
+
 export type WorkerInteraction =
   | 'dispatch'
   | 'message'
@@ -1912,6 +1930,9 @@ export class WorkflowOrchestrator {
       let plan = this.store.getTaskPlan(ctx.taskId) ?? this.ensurePlan(ctx.taskId);
       if (plan.status === 'cancelled') return { success: false, error: '任务已取消，不能标记完成' };
       if (plan.acceptedAt) return { success: false, error: '任务已经验收交付，无需再次完成' };
+      // 历史遗留的「未提交结构化验证结论」无效记录会污染 autoReworkCount 并把任务卡在 review_failed 暂停态：
+      // 检测到最新验证记录属于此类无效记录时清掉被污染的计数与暂停标记，让任务重新验证自愈。
+      plan = this.healStaleVerificationCap(ctx.taskId, plan);
       if (plan.pauseKind === 'review_failed' && (plan.autoReworkCount ?? 0) >= MAX_VERIFICATION_ROUNDS) {
         return {
           success: false,
@@ -1924,11 +1945,19 @@ export class WorkflowOrchestrator {
       const fingerprint = await this.computeWorkspaceFingerprint(row.cwd);
       const latest = this.latestVerification(ctx.taskId);
       let latestRecord: VerificationRecord | null = latest?.record ?? null;
+      if (isIncompleteVerificationRecord(latestRecord)) {
+        // 历史遗留的无效记录（未提交结构化结论）：不短路、不视为已验过，按「没有有效记录」重新拉起验证。
+        latestRecord = null;
+      }
       let verificationNote = '';
       if (!latestRecord || latestRecord.fingerprint !== fingerprint) {
         const outcome = await this.runVerificationRound(ctx.taskId, fingerprint);
         if (outcome.paused) return { success: false, error: outcome.error ?? '验证连续未通过，任务已暂停等待用户决策。' };
-        if (!outcome.record || !outcome.record.passed) {
+        if (!outcome.record) {
+          // 系统侧失败（未提交结构化结论 / 验证运行失败）：没有可修复的 findings，不计返工，提示重新发起验证。
+          return { success: false, error: this.formatVerificationFailure(null, outcome.error ?? '') };
+        }
+        if (!outcome.record.passed) {
           return { success: false, error: this.formatVerificationFailure(outcome.record, outcome.error ?? '') };
         }
         latestRecord = outcome.record;
@@ -2184,7 +2213,7 @@ export class WorkflowOrchestrator {
     let taskRunId: string | null = null;
     try {
       const taskRow = this.requireTask(taskId);
-      const plan = this.store.getTaskPlan(taskId) ?? this.ensurePlan(taskId);
+      const plan = this.healStaleVerificationCap(taskId, this.store.getTaskPlan(taskId) ?? this.ensurePlan(taskId));
       if (plan.status === 'cancelled') return { record: null, error: '任务已取消，不能进行验证。' };
       const failedRounds = plan.autoReworkCount ?? 0;
       if (failedRounds >= MAX_VERIFICATION_ROUNDS) {
@@ -2269,35 +2298,73 @@ export class WorkflowOrchestrator {
         turnStatus = 'failed';
         turnError = errText(e);
       }
-      const entry = this.verificationContexts.get(reviewer.id);
+      let entry = this.verificationContexts.get(reviewer.id);
       let record = entry?.recorded?.record ?? null;
       let artifactId = entry?.recorded?.artifactId;
+      // 模型正常结束却没提交结构化结论时，在同一 reviewer 会话里提醒一次（上下文仍在），
+      // 避免把「只输出了文本结论」误判成验证未通过而生成一条不可修复的失败记录。
+      if (!record && turnStatus === 'completed') {
+        for (let attempt = 0; attempt < MAX_VERIFICATION_RECORD_NUDGES && !record; attempt += 1) {
+          try {
+            const nudgeTurn = await this.runner.runWorkflowTurn(reviewer.id, VERIFICATION_RECORD_NUDGE_PROMPT, {
+              mode: 'review',
+              taskId,
+              stageId: taskRow.taskStatus,
+              stepId: reviewer.id,
+            });
+            const nudgeOut = await nudgeTurn.result;
+            turnStatus = nudgeOut.status;
+            turnError = nudgeOut.error ?? '';
+          } catch (e) {
+            turnStatus = 'failed';
+            turnError = errText(e);
+          }
+          entry = this.verificationContexts.get(reviewer.id);
+          record = entry?.recorded?.record ?? null;
+          artifactId = entry?.recorded?.artifactId;
+        }
+      }
       if (!record) {
-        // 验证子代理未提交结构化结论或运行失败：落一条未通过记录，保证门禁不被绕过。
+        // 系统侧失败（验证子代理未提交结构化结论 / 验证运行失败）：
+        // 不落绑定当前指纹的「未通过」review 产物、不累加 autoReworkCount、不触发轮次上限暂停——
+        // 否则会生成一条没有任何 findings 可修的失败记录，让 complete_task 反复回传同一条「验证未通过」而死锁。
         const reason =
           turnStatus === 'completed'
-            ? '验证子代理未调用 record_verification 提交结构化验证结论'
-            : `验证子代理运行${turnStatus === 'stopped' ? '被停止' : '失败'}：${snippet(turnError || '未知错误', 400)}`;
-        record = buildVerificationRecord(
-          { passed: false, summary: reason, findings: [], commands: [] },
-          { round, previousFindings, previousRound: prevRecord?.round ?? null, reviewedAt: now(), fingerprint }
-        );
-        const art = this.insertVerificationArtifact(taskId, record, stageId);
-        artifactId = art.id;
+            ? '验证子代理未调用 record_verification 提交结构化验证结论（本轮不计入返工，等待重新发起验证）'
+            : `验证子代理运行${turnStatus === 'stopped' ? '被停止' : '失败'}，未提交 record_verification 结构化验证结论：${snippet(
+                turnError || '未知错误',
+                300
+              )}（本轮不计入返工，等待重新发起验证）`;
+        this.verificationContexts.delete(reviewer.id);
+        this.store.updateTaskRun(runId, {
+          status: 'failed',
+          summary: snippet(reason, 500),
+          error: snippet(reason, 500),
+          finishedAt: now(),
+        });
         this.recordEvent(taskId, {
-          type: 'review_submitted',
+          type: 'run_finished',
           phase: 'verify',
           actorKind: 'agent',
           actorName: '只读验证子代理',
-          title: art.title,
+          title: `验证未完成 · 第 ${round} 轮 · 未提交结构化结论（不计入返工）`,
           detail: reason,
           status: 'failed',
-          artifactId: art.id,
-          payload: { passed: false, round, findingsTotal: record.findings.length, unresolvedImportant: unresolvedImportant(record.findings).length },
+          runId,
+          startedAt,
+          endedAt: now(),
         });
+        this.notify(taskId);
+        const why =
+          turnStatus === 'completed'
+            ? ''
+            : `（运行${turnStatus === 'stopped' ? '被停止' : '失败'}：${snippet(turnError || '未知错误', 300)}）`;
+        return {
+          record: null,
+          error: `验证未能完成（系统侧问题，不是代码问题，没有可修复的代码 findings）：验证子代理未提交 record_verification 结构化验证结论${why}。本轮不计入验证未通过轮次，也不计入自动返工次数；请重新调用 complete_task 发起新的验证（无需先改代码）。若多次仍无法完成，请调用 ask_user 向用户说明这是验证系统侧问题。`,
+        };
       }
       this.verificationContexts.delete(reviewer.id);
-      // 结构化结论已落库即代表本轮结论；未提交记录则上面已按未通过处理。
       const finalPassed = record.passed;
       this.store.updateTaskRun(runId, {
         status: finalPassed ? 'completed' : 'failed',
@@ -2399,8 +2466,35 @@ export class WorkflowOrchestrator {
     return parts.join('\n\n');
   }
 
+  /**
+   * 历史遗留的「未提交结构化验证结论」无效记录若已污染 autoReworkCount / 把任务暂停在 review_failed，
+   * 在被污染的计数上重新验证永远不会成功：清掉计数与暂停标记（恢复 executing），让任务重新验证自愈。
+   * 仅当最新验证记录属于此类无效记录时才生效，不影响真实 findings 连续未通过的 cap 语义。
+   */
+  private healStaleVerificationCap(taskId: string, plan: TaskPlan): TaskPlan {
+    const latest = this.latestVerification(taskId);
+    if (!isIncompleteVerificationRecord(latest?.record)) return plan;
+    const polluted = (plan.autoReworkCount ?? 0) > 0 || plan.pauseKind === 'review_failed';
+    if (!polluted) return plan;
+    const patch: Partial<TaskPlan> = { autoReworkCount: 0 };
+    if (plan.pauseKind === 'review_failed') {
+      patch.pauseKind = null;
+      patch.pauseReason = null;
+      patch.error = null;
+      if (plan.status === 'paused') patch.status = 'executing';
+    }
+    return this.savePlan(plan, patch);
+  }
+
   private formatVerificationFailure(record: VerificationRecord | null, errorText: string): string {
-    if (!record) return `验证未通过：${snippet(errorText || '只读验证子代理未产出有效结论', 400)}。请修复后再次调用 complete_task 复验。`;
+    if (!record) {
+      // 系统侧失败（验证子代理未产出结构化结论 / 验证运行失败）：没有可修复的 findings，不拼「请逐条修复以上问题」。
+      return snippet(
+        errorText ||
+          '验证未能完成（系统侧问题，不是代码问题，没有可修复的代码 findings）：验证子代理未提交 record_verification 结构化验证结论。本轮不计入验证未通过轮次，也不计入自动返工次数；请重新调用 complete_task 发起新的验证（无需先改代码）。若多次仍无法完成，请调用 ask_user 向用户说明这是验证系统侧问题。',
+        1200
+      );
+    }
     const unresolved = unresolvedImportant(record.findings);
     const lines: string[] = [`验证未通过（第 ${record.round} 轮）：${snippet(record.summary, 400)}`];
     if (unresolved.length) {
