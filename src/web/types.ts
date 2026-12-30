@@ -11,15 +11,11 @@ import type {
   AcceptanceBrowserEvidence,
   BoardStage,
   CheckpointKind,
-  EvolutionEvaluation,
   EvolutionInsight,
   EvolutionMetrics,
   EvolutionPreference,
   EvolutionPreferenceStatus,
-  EvolutionProposal,
-  EvolutionSnapshot,
   EvolutionTrendPoint,
-  EvolutionWhitelistSettingInfo,
   McpLog,
   McpTransport,
   ModelRef,
@@ -110,26 +106,15 @@ export type {
   EvalScheduleList,
   EvalScheduleTriggerType,
   EvalScheduleUpdateInput,
-  EvolutionEvaluation,
   EvolutionInsight,
-  EvolutionMetricDelta,
   EvolutionMetrics,
-  EvolutionPatch,
   EvolutionPreference,
   EvolutionPreferenceCategory,
   EvolutionPreferenceEvidence,
   EvolutionPreferenceEvidenceSample,
   EvolutionPreferenceSource,
   EvolutionPreferenceStatus,
-  EvolutionProposal,
-  EvolutionProposalEvidence,
-  EvolutionProposalKind,
-  EvolutionProposalMode,
-  EvolutionProposalStatus,
-  EvolutionSettingChange,
-  EvolutionSnapshot,
   EvolutionTrendPoint,
-  EvolutionWhitelistSettingInfo,
   GitInfo,
   HandledItem,
   HookAuditRecord,
@@ -859,7 +844,7 @@ export class NotFoundError extends HttpError {
 }
 
 // ============================================================ AI 自我迭代（Evolution）
-// 习惯 / 调优提案 / 版本快照 / 成长事件。持久化行用 snake_case，对外视图用 camelCase。
+// 习惯 / 成长事件，以及历史遗留的提案与版本行（仅作只读兼容数据保留）。
 
 export interface EvolutionPreferenceRow {
   id: string;
@@ -877,6 +862,7 @@ export interface EvolutionPreferenceRow {
   last_applied_at: number | null;
 }
 
+/** 历史调优提案行：自动调优已移除，表与读取接口仅保留旧数据。 */
 export interface EvolutionProposalRow {
   id: string;
   kind: string;
@@ -894,15 +880,7 @@ export interface EvolutionProposalRow {
   version_id: string | null;
 }
 
-export interface EvolutionTrialBaseline {
-  capturedAt: number;
-  /** 基线样本任务 id（应用前最近的终态任务）。 */
-  sampleIds: string[];
-  metrics: EvolutionMetrics;
-  /** 被本版本 patch 激活的偏好在此之前的状态，用于回滚。 */
-  patchPreferencePreviousStates: Record<string, EvolutionPreferenceStatus>;
-}
-
+/** 历史版本快照行：仅用于把旧快照里的 promptAdditions 一次性迁移到 setting。 */
 export interface EvolutionVersionRow {
   id: string;
   version: number;
@@ -917,23 +895,6 @@ export interface EvolutionVersionRow {
   trial: number;
   baseline: string | null;
   rolled_back_at: number | null;
-}
-
-export interface EvolutionVersion {
-  id: string;
-  version: number;
-  createdAt: number;
-  note: string;
-  proposalId: string | null;
-  parentVersionId: string | null;
-  kind: 'apply' | 'rollback';
-  snapshot: EvolutionSnapshot;
-  prevSnapshot: EvolutionSnapshot | null;
-  status: 'active' | 'trial' | 'superseded' | 'rolled_back';
-  trial: boolean;
-  baseline: EvolutionTrialBaseline | null;
-  rolledBackAt: number | null;
-  evaluation: EvolutionEvaluation | null;
 }
 
 export interface EvolutionEventRow {
@@ -960,38 +921,15 @@ export interface RateLimitWaitRow {
   outcome: string | null;
 }
 
-export interface EvolutionEvent {
-  id: string;
-  type: string;
-  summary: string;
-  detail: any;
-  createdAt: number;
-}
-
 export interface EvolutionOverview {
   generatedAt: number;
-  version: { active: EvolutionVersion | null; history: EvolutionVersion[] };
   preferences: EvolutionPreference[];
-  proposals: EvolutionProposal[];
   metrics: {
     overall: EvolutionMetrics;
-    baseline: EvolutionMetrics | null;
-    trial: EvolutionMetrics | null;
     trend: EvolutionTrendPoint[];
   };
   insights: EvolutionInsight[];
   learning: { autoLearn: boolean; lastLearnedAt: number | null };
-  events: EvolutionEvent[];
-  whitelist: {
-    settings: EvolutionWhitelistSettingInfo[];
-    promptAdditionsMaxChars: number;
-    profilePromptMaxChars: number;
-    minTrialSamples: number;
-    regressionThresholds: { passRateDrop: number; failureRateRise: number; avgReworksRise: number; costRisePct: number };
-    improvementThresholds: { passRateRise: number; failureRateDrop: number; avgReworksDrop: number; costDropPct: number };
-  };
-  /** 当前生效的白名单设置键值（含默认值）。 */
-  settings: Record<string, string>;
   samples: { windowTasks: number; windowDays: number; inProgress: number; terminal: number };
 }
 

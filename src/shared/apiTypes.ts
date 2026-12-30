@@ -1089,36 +1089,9 @@ export interface EvolutionPreference {
   createdAt: number;
   updatedAt: number;
   acceptedAt: number | null;
-  /** 动态计算：生效版本快照中包含该习惯的版本数。 */
+  /** 该习惯被应用/启用的累计次数（来自数据库列，旧数据可能为 0）。 */
   appliedCount: number;
   lastAppliedAt: number | null;
-}
-
-export interface EvolutionSettingChange {
-  key: string;
-  value: string;
-}
-
-/** 提案 / 版本对 harness 的唯一可控补丁形态。 */
-export interface EvolutionPatch {
-  promptAdditions?: string[];
-  preferenceIds?: string[];
-  settings?: EvolutionSettingChange[];
-}
-
-export type EvolutionProposalKind = 'profile_prompt' | 'workflow' | 'verification' | 'autonomy' | 'model_route' | 'context';
-
-export type EvolutionProposalStatus = 'draft' | 'trial' | 'active' | 'rejected' | 'rolled_back' | 'superseded';
-
-export type EvolutionProposalMode = 'trial' | 'active';
-
-export interface EvolutionMetricDelta {
-  passRate: number | null;
-  avgReworks: number | null;
-  failureRate: number | null;
-  avgCostPerDelivered: number | null;
-  avgTokensPerDelivered: number | null;
-  avgDurationMin: number | null;
 }
 
 export interface EvolutionMetrics {
@@ -1140,64 +1113,6 @@ export interface EvolutionMetrics {
   avgCompactionsPerDelivered: number | null;
 }
 
-export interface EvolutionEvaluation {
-  status: 'inconclusive' | 'improving' | 'regressing' | 'neutral';
-  recommendation: 'keep' | 'rollback' | 'observe';
-  sampleSize: number;
-  baselineSampleSize: number;
-  minSamples: number;
-  windowFrom: number | null;
-  windowTo: number;
-  trial: EvolutionMetrics;
-  baseline: EvolutionMetrics | null;
-  /** trial - baseline；无法计算时为 null。 */
-  deltas: EvolutionMetricDelta;
-  regressions: string[];
-  improvements: string[];
-  reasons: string[];
-}
-
-export interface EvolutionSnapshot {
-  promptAdditions: string[];
-  /** 白名单设置键的显式值（只记录被设过的键）。 */
-  settings: Record<string, string>;
-  /** 快照生效时的 active 偏好 id。 */
-  preferenceIds: string[];
-  /** 快照生效时全部已知偏好的状态，回滚时按此恢复。 */
-  preferenceStates: Record<string, EvolutionPreferenceStatus>;
-}
-
-export interface EvolutionProposalEvidence {
-  signals: Array<{ label: string; value: string | number; detail?: string }>;
-  sampleTasks: EvolutionPreferenceEvidenceSample[];
-  metrics?: EvolutionMetrics;
-  patternKey?: string;
-  preferenceId?: string;
-}
-
-export interface EvolutionProposal {
-  id: string;
-  kind: EvolutionProposalKind;
-  title: string;
-  rationale: string;
-  evidence: EvolutionProposalEvidence;
-  patch: EvolutionPatch;
-  /** 面向用户的改动预览（每条一句话）。 */
-  patchSummary: string[];
-  status: EvolutionProposalStatus;
-  mode: EvolutionProposalMode | null;
-  dedupeKey: string;
-  createdAt: number;
-  appliedAt: number | null;
-  rolledBackAt: number | null;
-  versionId: string | null;
-  versionNumber: number | null;
-  beforeMetrics: EvolutionMetrics | null;
-  afterMetrics: EvolutionMetrics | null;
-  evaluation: EvolutionEvaluation | null;
-  recommendation: 'keep' | 'rollback' | 'observe' | null;
-}
-
 export interface EvolutionTrendPoint {
   date: string;
   sampleCount: number;
@@ -1216,18 +1131,6 @@ export interface EvolutionInsight {
   level: 'good' | 'info' | 'warn';
   title: string;
   detail: string;
-}
-
-export interface EvolutionWhitelistSettingInfo {
-  key: string;
-  label: string;
-  description: string;
-  kind: 'boolean' | 'integer' | 'enum';
-  values?: string[];
-  valueLabels?: Record<string, string>;
-  min?: number;
-  max?: number;
-  defaultValue: string;
 }
 
 /** verified：所有检查通过；failed：至少一项检查失败；inconclusive：无法判定（没有可运行检查 / 未能在干净环境验证 / 检查无法执行）。 */
