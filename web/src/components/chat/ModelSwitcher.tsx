@@ -78,9 +78,17 @@ export function ModelSwitcher({ session, providers, onChanged }: ModelSwitcherPr
   const selectedValue = override ? `${override.configId}::${override.model}` : '';
   const effective = session.model;
   const sourceLabel = effective ? SOURCE_LABEL[effective.source] ?? effective.source : '无可用模型';
-  const followLabel = effective
-    ? `跟随默认（当前：${sourceLabel}）`
-    : '跟随默认（当前：无可用模型）';
+  // 无会话覆盖时，Select 关闭态直接显示当前实际生效的模型名称；有覆盖时该选项仅用于切回跟随默认。
+  let effectiveLabel = '无可用模型';
+  if (effective) {
+    const cfg = providers?.providers.find((p) => p.id === effective.configId);
+    const model = cfg?.models.find((m) => m.id === effective.model);
+    effectiveLabel =
+      model && model.name && model.name !== model.id
+        ? model.name
+        : model?.id ?? (effective.model || effective.configName);
+  }
+  const followLabel = override ? '跟随默认' : effectiveLabel;
 
   const handleChange = async (value: string) => {
     if (busy) return;
@@ -122,11 +130,6 @@ export function ModelSwitcher({ session, providers, onChanged }: ModelSwitcherPr
         <ModelOptions groups={groups} />
       </Select>
       {busy && <Loader2 size={13} className="spin model-switch-busy" aria-hidden="true" />}
-      {effective && (
-        <span className={`model-source source-${effective.source}`} title="有效模型来源">
-          {sourceLabel}
-        </span>
-      )}
     </div>
   );
 }
