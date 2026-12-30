@@ -455,7 +455,17 @@ test('submit_report 参数含裸控制字符自动修复并保存汇报；comple
     (view?.groups || [])
       .flatMap((g: any) => g.items || [])
       .filter((it: any) => it.group === 'report' && it.taskId === taskId);
-  expect(inboxReports(inboxBefore.data)).toHaveLength(2);
+  const inboxBeforeItems = inboxReports(inboxBefore.data);
+  expect(inboxBeforeItems).toHaveLength(2);
+  // 完成通知在收件箱 report 组的呈现：标题进 summary、正文摘要进 detail/rationale、归属任务正确
+  const inboxAuto = inboxBeforeItems.find((it: any) => it.summary === '任务完成，等你验收');
+  expect(inboxAuto).toBeTruthy();
+  expect(inboxAuto!.taskId).toBe(taskId);
+  expect(inboxAuto!.taskTitle).toBe('汇报参数容错');
+  expect(inboxAuto!.reportId).toBe(auto!.id);
+  expect(inboxAuto!.detail).toContain('已通过只读验证（第 1 轮）');
+  expect(inboxAuto!.detail).toContain('汇报完成并确认交付');
+  expect(inboxAuto!.rationale).toContain('汇报完成并确认交付');
 
   const accepted = await api('POST', `/tasks/${taskId}/workflow/accept`, {});
   expect(accepted.status).toBe(200);
