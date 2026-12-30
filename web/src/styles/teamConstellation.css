@@ -1,6 +1,6 @@
 /* ─────────────────────────────────────────────────────────────
-   StarUp · 任务团队宇宙星图（TeamConstellation）
-   独立深空画布：总控居中、子代理环绕、交互光束与执行详情。
+   StarUp · 团队关系视图（TeamConstellation）
+   扁平化：总控居中、子代理环绕、细线连接；全部走主题 tokens。
    ───────────────────────────────────────────────────────────── */
 
 .tc-root {
@@ -13,68 +13,12 @@
   position: relative;
   width: 100%;
   overflow: hidden;
-  isolation: isolate;
-  border-radius: 18px;
-  border: 1px solid rgba(126, 172, 255, 0.18);
-  background:
-    radial-gradient(125% 135% at 50% -22%, #172b52 0%, #0b132b 42%, #060a18 74%, #04070f 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    inset 0 0 70px rgba(5, 10, 28, 0.7),
-    0 16px 38px rgba(4, 9, 26, 0.24);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-sunken);
 }
 
-.tc-nebula {
-  position: absolute;
-  z-index: 0;
-  border-radius: 50%;
-  pointer-events: none;
-  filter: blur(26px);
-  opacity: 0.62;
-  will-change: transform, opacity;
-  animation: tc-nebula-drift 22s ease-in-out infinite alternate;
-}
-.tc-nebula-a {
-  left: -8%;
-  top: -32%;
-  width: 58%;
-  height: 108%;
-  background: radial-gradient(closest-side, rgba(45, 132, 255, 0.34), rgba(40, 120, 255, 0.08) 58%, transparent 100%);
-}
-.tc-nebula-b {
-  right: -10%;
-  bottom: -38%;
-  width: 62%;
-  height: 110%;
-  background: radial-gradient(closest-side, rgba(124, 92, 255, 0.3), rgba(124, 92, 255, 0.07) 56%, transparent 100%);
-  animation-duration: 26s;
-  animation-delay: -8s;
-}
-.tc-nebula-c {
-  left: 26%;
-  top: 12%;
-  width: 48%;
-  height: 76%;
-  background: radial-gradient(closest-side, rgba(45, 212, 191, 0.14), rgba(56, 189, 248, 0.06) 55%, transparent 100%);
-  animation-duration: 19s;
-  animation-delay: -13s;
-}
-
-.tc-stars {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  pointer-events: none;
-}
-.tc-star {
-  position: absolute;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 6px rgba(170, 214, 255, 0.85);
-  animation: tc-twinkle 6s ease-in-out infinite alternate;
-  will-change: opacity, transform;
-}
-
+/* ---------- 连线 ---------- */
 .tc-links {
   position: absolute;
   inset: 0;
@@ -84,46 +28,37 @@
 }
 .tc-orbit {
   fill: none;
-  stroke: rgba(128, 176, 255, 0.17);
+  stroke: var(--border);
   stroke-width: 1;
-  stroke-dasharray: 2 11;
-  animation: tc-orbit-flow 16s linear infinite;
-}
-.tc-link-halo {
-  stroke: rgba(110, 170, 255, 0.07);
-  stroke-width: 7;
-  stroke-linecap: round;
-  transition: stroke 240ms ease;
+  stroke-dasharray: 2 7;
 }
 .tc-link {
-  stroke: rgba(132, 172, 235, 0.26);
-  stroke-width: 1.15;
+  stroke: var(--border-strong);
+  stroke-width: 1.2;
   stroke-linecap: round;
-  transition: stroke 240ms ease;
-}
-.tc-link-flow {
-  stroke: rgba(126, 226, 255, 0.9);
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-dasharray: 5 13;
-  filter: drop-shadow(0 0 5px rgba(90, 200, 255, 0.8));
-  animation: tc-link-flow 1.5s linear infinite;
-}
-.tc-link-group.is-active .tc-link-halo {
-  stroke: rgba(92, 196, 255, 0.19);
+  transition: stroke 200ms ease, stroke-width 200ms ease;
 }
 .tc-link-group.is-active .tc-link {
-  stroke: rgba(132, 222, 255, 0.62);
+  stroke: var(--accent);
+  stroke-width: 1.5;
 }
 .tc-link-group.is-failed .tc-link {
-  stroke: rgba(251, 113, 133, 0.36);
+  stroke: var(--danger);
 }
 .tc-link-group.is-merged .tc-link,
 .tc-link-group.is-reported .tc-link {
-  stroke: rgba(110, 231, 183, 0.32);
+  stroke: var(--success);
+}
+.tc-link-flow {
+  stroke: var(--accent);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-dasharray: 4 10;
+  opacity: 0.75;
+  animation: tc-link-flow 1.5s linear infinite;
 }
 
-/* ---------- 交互光束（总控 ↔ 子代理） ---------- */
+/* ---------- 交互信号（总控 ↔ 子代理） ---------- */
 .tc-beam-layer {
   position: absolute;
   inset: 0;
@@ -132,12 +67,19 @@
   pointer-events: none;
 }
 .tc-beam {
+  --tc-kind: var(--accent);
   position: absolute;
   width: 0;
   height: 0;
   will-change: transform, opacity;
   animation: tc-beam-fly 1.66s cubic-bezier(0.22, 0.68, 0.24, 1) forwards;
 }
+.tc-beam.is-dispatch { --tc-kind: var(--accent); }
+.tc-beam.is-message { --tc-kind: var(--text-2); }
+.tc-beam.is-report { --tc-kind: var(--success); }
+.tc-beam.is-merge { --tc-kind: var(--success); }
+.tc-beam.is-stop { --tc-kind: var(--warn); }
+.tc-beam.is-failure { --tc-kind: var(--danger); }
 .tc-beam-rot {
   position: absolute;
   left: 0;
@@ -149,331 +91,158 @@
 }
 .tc-beam-tail {
   position: absolute;
-  right: 0;
-  top: -2.5px;
-  width: 78px;
-  height: 5px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, transparent 0%, var(--beam-glow) 36%, var(--beam-core) 82%, #fff 100%);
-  filter: drop-shadow(0 0 6px var(--beam-glow));
-  transform-origin: right center;
+  right: 4px;
+  top: -1px;
+  width: 40px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent 0%, var(--tc-kind) 100%);
+  opacity: 0.5;
 }
-.tc-beam-head {
+.tc-beam-dot {
   position: absolute;
-  left: -5px;
-  top: -5px;
-  width: 10px;
-  height: 10px;
+  left: -3px;
+  top: -3px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: radial-gradient(circle, #fff 0%, var(--beam-core) 46%, transparent 72%);
-  box-shadow: 0 0 14px 4px var(--beam-glow), 0 0 28px 8px var(--beam-glow);
-}
-.tc-beam-spark {
-  position: absolute;
-  left: 18px;
-  top: -1.5px;
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: var(--beam-core);
-  box-shadow: 0 0 6px 2px var(--beam-glow);
-  opacity: 0.8;
-}
-.tc-beam.is-dispatch { --beam-core: #7ee9ff; --beam-glow: rgba(56, 189, 248, 0.82); }
-.tc-beam.is-message { --beam-core: #c9baff; --beam-glow: rgba(167, 139, 250, 0.82); }
-.tc-beam.is-report { --beam-core: #8ef0ad; --beam-glow: rgba(74, 222, 128, 0.76); }
-.tc-beam.is-merge { --beam-core: #fde68a; --beam-glow: rgba(251, 191, 36, 0.76); }
-.tc-beam.is-failure { --beam-core: #fda4af; --beam-glow: rgba(251, 113, 133, 0.78); }
-.tc-beam.is-stop { --beam-core: #fcd34d; --beam-glow: rgba(251, 191, 36, 0.64); }
-
-/* ---------- 球体（总控与子代理共用） ---------- */
-.tc-orb {
-  position: relative;
-  display: block;
-  width: var(--tc-size, 86px);
-  height: var(--tc-size, 86px);
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 32% 27%, var(--tc-hi) 0%, var(--tc-core) 23%, color-mix(in srgb, var(--tc-core) 46%, #0a1730) 58%, #071021 86%, #030711 100%);
-  box-shadow:
-    inset -10px -14px 24px rgba(2, 6, 18, 0.72),
-    inset 6px 8px 18px rgba(255, 255, 255, 0.14),
-    0 0 26px var(--tc-glow),
-    0 18px 34px rgba(0, 0, 0, 0.46);
-  transition: filter 200ms ease, box-shadow 240ms ease;
-}
-.tc-orb-core {
-  position: absolute;
-  inset: 17%;
-  border-radius: 50%;
-  background: radial-gradient(circle at 42% 36%, rgba(255, 255, 255, 0.34), transparent 64%);
-  filter: blur(2px);
-  pointer-events: none;
-}
-.tc-orb-shine {
-  position: absolute;
-  left: 20%;
-  top: 13%;
-  width: 34%;
-  height: 23%;
-  border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0) 72%);
-  transform: rotate(-24deg);
-  filter: blur(0.6px);
-  pointer-events: none;
-}
-.tc-orbit-ring {
-  position: absolute;
-  inset: -9px;
-  border-radius: 50%;
-  border: 1px solid transparent;
-  border-top-color: var(--tc-ring);
-  border-right-color: rgba(255, 255, 255, 0.22);
-  transform: rotate(-24deg) skewX(-14deg);
-  opacity: 0.72;
-  pointer-events: none;
-  animation: tc-ring-spin 10s linear infinite;
-}
-.tc-orbit-ring.is-reverse {
-  inset: -15px;
-  border-top-color: rgba(255, 255, 255, 0.16);
-  border-right-color: var(--tc-ring);
-  opacity: 0.36;
-  animation-duration: 16s;
-  animation-direction: reverse;
-}
-.tc-orb-rim {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18), inset 0 0 16px var(--tc-glow);
-  pointer-events: none;
-}
-.tc-orb-pulse {
-  position: absolute;
-  inset: -8px;
-  border-radius: 50%;
-  border: 1px solid var(--tc-core);
-  opacity: 0;
-  animation: tc-orb-pulse 2.4s ease-out infinite;
-  pointer-events: none;
-}
-
-@keyframes tc-float {
-  0% { transform: translate(-50%, -50%); }
-  100% { transform: translate(calc(-50% + var(--tc-fx, 4px)), calc(-50% + var(--tc-fy, 4px))); }
-}
-@keyframes tc-breathe {
-  0%, 100% { transform: scale(1); filter: brightness(1.02) saturate(1.04); }
-  50% { transform: scale(1.035); filter: brightness(1.16) saturate(1.12); }
-}
-@keyframes tc-ring-spin {
-  from { transform: rotate(-24deg) skewX(-14deg); }
-  to { transform: rotate(336deg) skewX(-14deg); }
-}
-@keyframes tc-orb-pulse {
-  0% { transform: scale(0.92); opacity: 0.7; }
-  75% { transform: scale(1.22); opacity: 0; }
-  100% { transform: scale(1.22); opacity: 0; }
-}
-@keyframes tc-halo-breathe {
-  0%, 100% { opacity: 0.55; transform: scale(0.96); }
-  50% { opacity: 0.9; transform: scale(1.06); }
-}
-@keyframes tc-dot-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.55; transform: scale(0.82); }
-}
-@keyframes tc-twinkle {
-  0% { opacity: 0.22; transform: scale(0.82); }
-  100% { opacity: 1; transform: scale(1.18); }
-}
-@keyframes tc-nebula-drift {
-  0% { transform: translate3d(-2%, -1%, 0) scale(0.98); opacity: 0.5; }
-  100% { transform: translate3d(3%, 2%, 0) scale(1.06); opacity: 0.72; }
-}
-@keyframes tc-orbit-flow {
-  to { stroke-dashoffset: -130; }
-}
-@keyframes tc-link-flow {
-  to { stroke-dashoffset: -36; }
-}
-@keyframes tc-beam-fly {
-  0% { transform: translate3d(0, 0, 0); opacity: 0; }
-  9% { opacity: 1; }
-  76% { opacity: 1; }
-  100% { transform: translate3d(var(--tc-tx, 0px), var(--tc-ty, 0px), 0); opacity: 0; }
+  background: var(--tc-kind);
 }
 
 /* ---------- 总控 ---------- */
 .tc-controller {
-  --tc-core: #67d8ff;
-  --tc-hi: #e6fbff;
-  --tc-glow: rgba(79, 172, 255, 0.55);
-  --tc-ring: rgba(150, 210, 255, 0.58);
   position: absolute;
   z-index: 7;
-  width: var(--tc-size, 136px);
-  height: var(--tc-size, 136px);
-  pointer-events: none;
-  will-change: transform;
-  animation: tc-float var(--tc-float-dur, 8.6s) ease-in-out infinite alternate;
-}
-.tc-controller-halo {
-  position: absolute;
-  inset: -34%;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(94, 199, 255, 0.26) 0%, rgba(124, 108, 255, 0.13) 38%, transparent 68%);
-  filter: blur(10px);
-  animation: tc-halo-breathe 4.8s ease-in-out infinite;
+  width: var(--tc-size, 68px);
+  height: var(--tc-size, 68px);
+  transform: translate(-50%, -50%);
   pointer-events: none;
 }
-.tc-controller.is-active .tc-controller-halo {
-  background: radial-gradient(circle, rgba(94, 215, 255, 0.42) 0%, rgba(124, 128, 255, 0.2) 42%, transparent 70%);
-}
-.tc-orb-controller {
-  position: absolute;
-  inset: 0;
+.tc-controller-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 100%;
   height: 100%;
-  box-shadow:
-    inset -14px -18px 30px rgba(2, 6, 18, 0.72),
-    inset 8px 10px 22px rgba(255, 255, 255, 0.17),
-    0 0 38px rgba(74, 176, 255, 0.6),
-    0 0 82px rgba(78, 112, 255, 0.28),
-    0 24px 46px rgba(0, 0, 0, 0.5);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  transition: background 200ms ease, border-color 200ms ease, color 200ms ease;
 }
-.tc-controller.is-active .tc-orb-controller {
-  animation: tc-breathe 3.8s ease-in-out infinite;
-  box-shadow:
-    inset -14px -18px 30px rgba(2, 6, 18, 0.68),
-    inset 8px 10px 24px rgba(255, 255, 255, 0.2),
-    0 0 44px rgba(86, 206, 255, 0.75),
-    0 0 96px rgba(78, 112, 255, 0.36),
-    0 24px 46px rgba(0, 0, 0, 0.5);
-}
-.tc-controller-glyph {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  color: rgba(255, 255, 255, 0.78);
-  filter: drop-shadow(0 0 9px rgba(170, 228, 255, 0.9));
-  pointer-events: none;
+.tc-controller.is-active .tc-controller-avatar {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
 }
 .tc-controller-label {
   position: absolute;
   left: 50%;
-  top: calc(100% + 14px);
+  top: calc(100% + 10px);
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   white-space: nowrap;
   pointer-events: none;
   text-align: center;
 }
 .tc-controller-label > strong {
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 650;
-  letter-spacing: 0.07em;
-  color: #f4f9ff;
-  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.9);
+  letter-spacing: 0.02em;
+  color: var(--text);
 }
 .tc-controller-sub {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   font-size: 11px;
-  color: rgba(198, 220, 255, 0.72);
-  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.9);
+  color: var(--text-3);
 }
 
 /* ---------- 子代理节点 ---------- */
 .tc-node {
   position: absolute;
   z-index: 9;
-  width: var(--tc-size, 86px);
-  height: var(--tc-size, 86px);
+  width: var(--tc-size, 48px);
+  height: var(--tc-size, 48px);
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--radius-md);
   background: none;
   color: inherit;
   font: inherit;
   cursor: pointer;
-  will-change: transform;
-  animation: tc-float var(--tc-float-dur, 7s) ease-in-out infinite alternate;
-  animation-delay: var(--tc-float-delay, 0s);
+  transform: translate(-50%, -50%);
   -webkit-tap-highlight-color: transparent;
 }
 .tc-node:focus-visible {
   outline: none;
 }
-.tc-node:focus-visible .tc-orb-rim {
-  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.78), 0 0 26px var(--tc-glow);
+.tc-node-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text-3);
+  transition: background 160ms ease, border-color 160ms ease, color 160ms ease, box-shadow 160ms ease;
 }
-.tc-node:hover .tc-orb {
-  filter: brightness(1.14) saturate(1.08);
+.tc-node:focus-visible .tc-node-avatar {
+  box-shadow: var(--focus-ring);
 }
-.tc-node:hover .tc-orb-rim,
-.tc-node.is-selected .tc-orb-rim {
-  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.55), 0 0 24px var(--tc-glow);
+.tc-node:hover .tc-node-avatar {
+  border-color: var(--border-strong);
 }
-.tc-node.is-running .tc-orb {
-  filter: brightness(1.12) saturate(1.1);
-  animation: tc-breathe var(--tc-breathe-dur, 3.5s) ease-in-out infinite;
-  box-shadow:
-    inset -10px -14px 24px rgba(2, 6, 18, 0.66),
-    inset 6px 8px 18px rgba(255, 255, 255, 0.2),
-    0 0 34px var(--tc-glow),
-    0 0 60px color-mix(in srgb, var(--tc-glow) 55%, transparent),
-    0 18px 34px rgba(0, 0, 0, 0.44);
+.tc-node.is-running .tc-node-avatar {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
-.tc-node.is-running .tc-orbit-ring {
-  opacity: 0.95;
-  animation-duration: 5.5s;
+.tc-node.is-running:hover .tc-node-avatar {
+  border-color: var(--accent);
 }
-.tc-node.is-running .tc-orbit-ring.is-reverse {
-  animation-duration: 8.5s;
+.tc-node.is-reported .tc-node-avatar,
+.tc-node.is-merged .tc-node-avatar {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+  color: var(--success);
 }
-.tc-node:not(.is-running) .tc-orb {
-  filter: saturate(0.3) brightness(0.62);
-  box-shadow:
-    inset -10px -14px 24px rgba(2, 6, 18, 0.78),
-    inset 6px 8px 18px rgba(255, 255, 255, 0.08),
-    0 0 14px color-mix(in srgb, var(--tc-glow) 32%, transparent),
-    0 14px 26px rgba(0, 0, 0, 0.46);
+.tc-node.is-failed .tc-node-avatar {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
 }
-.tc-node:not(.is-running) .tc-orbit-ring {
-  opacity: 0.24;
-  animation-play-state: paused;
+.tc-node.is-queued .tc-node-avatar,
+.tc-node.is-idle .tc-node-avatar {
+  color: var(--warn);
 }
-.tc-node.is-failed .tc-orb {
-  filter: saturate(0.55) brightness(0.72) hue-rotate(-38deg);
+.tc-node.is-stopped .tc-node-avatar {
+  border-color: var(--border-subtle);
+  background: var(--bg-muted);
+  color: var(--text-3);
 }
-.tc-node.is-stopped .tc-orb {
-  filter: saturate(0.16) brightness(0.62);
+.tc-node.is-selected .tc-node-avatar {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
-.tc-node.is-selected .tc-orb {
-  filter: brightness(1.16) saturate(1.1);
-}
-.tc-node.is-running:hover .tc-orb {
-  filter: brightness(1.24) saturate(1.16);
-}
-.tc-node:not(.is-running):hover .tc-orb {
-  filter: brightness(0.92) saturate(0.58);
-}
+
 .tc-node-label {
   position: absolute;
   left: 50%;
-  top: calc(100% + 11px);
+  top: calc(100% + 9px);
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   width: max-content;
   max-width: 148px;
   cursor: pointer;
@@ -487,8 +256,10 @@
   font-size: 12.5px;
   font-weight: 640;
   letter-spacing: 0.01em;
-  color: #eef5ff;
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.92);
+  color: var(--text);
+}
+.tc-node.is-selected .tc-node-name {
+  color: var(--accent);
 }
 .tc-node-sub {
   display: inline-flex;
@@ -497,9 +268,8 @@
   max-width: 148px;
   overflow: hidden;
   font-size: 10.5px;
-  color: rgba(187, 208, 240, 0.72);
+  color: var(--text-3);
   white-space: nowrap;
-  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.92);
 }
 .tc-node-role {
   min-width: 0;
@@ -518,66 +288,87 @@
   opacity: 0.9;
   transform: translateX(0);
 }
-.tc-node.is-selected .tc-node-name {
-  color: #fff;
-}
 
+/* ---------- 状态点 ---------- */
 .tc-status-dot {
   flex: none;
   display: inline-block;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: rgba(148, 163, 184, 0.78);
+  background: var(--text-4);
 }
 .tc-node.is-running .tc-status-dot,
 .tc-status-dot.is-live {
-  background: #5ee7ff;
-  box-shadow: 0 0 8px rgba(94, 231, 255, 0.9);
+  background: var(--accent);
   animation: tc-dot-pulse 1.7s ease-in-out infinite;
 }
-.tc-node.is-queued .tc-status-dot { background: #fbbf24; box-shadow: 0 0 6px rgba(251, 191, 36, 0.6); }
-.tc-node.is-idle .tc-status-dot { background: #f59e0b; }
+.tc-node.is-queued .tc-status-dot,
+.tc-node.is-idle .tc-status-dot {
+  background: var(--warn);
+}
 .tc-node.is-reported .tc-status-dot,
-.tc-node.is-merged .tc-status-dot { background: #4ade80; box-shadow: 0 0 6px rgba(74, 222, 128, 0.55); }
-.tc-node.is-stopped .tc-status-dot { background: #94a3b8; }
-.tc-node.is-failed .tc-status-dot { background: #fb7185; box-shadow: 0 0 6px rgba(251, 113, 133, 0.7); }
+.tc-node.is-merged .tc-status-dot {
+  background: var(--success);
+}
+.tc-node.is-stopped .tc-status-dot {
+  background: var(--text-4);
+}
+.tc-node.is-failed .tc-status-dot {
+  background: var(--danger);
+}
+
+@keyframes tc-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+@keyframes tc-link-flow {
+  to { stroke-dashoffset: -28; }
+}
+@keyframes tc-beam-fly {
+  0% { transform: translate3d(0, 0, 0); opacity: 0; }
+  12% { opacity: 1; }
+  78% { opacity: 1; }
+  100% { transform: translate3d(var(--tc-tx, 0px), var(--tc-ty, 0px), 0); opacity: 0; }
+}
+@keyframes tc-spin {
+  to { transform: rotate(360deg); }
+}
 
 /* ---------- 空状态 / 页脚 ---------- */
 .tc-empty-hint {
   position: absolute;
   left: 50%;
-  bottom: 22px;
+  bottom: 18px;
   transform: translateX(-50%);
   z-index: 8;
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  width: min(520px, calc(100% - 36px));
+  width: min(500px, calc(100% - 32px));
   padding: 11px 14px;
-  border-radius: 12px;
-  border: 1px solid rgba(140, 180, 255, 0.16);
-  background: rgba(8, 16, 38, 0.66);
-  backdrop-filter: blur(10px);
-  color: #dbeafe;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  color: var(--text-2);
 }
 .tc-empty-hint > svg {
   flex: none;
   margin-top: 2px;
-  color: #7dd3fc;
+  color: var(--accent);
 }
 .tc-empty-hint strong {
   display: block;
   margin-bottom: 2px;
   font-size: 12.5px;
   font-weight: 640;
-  color: #f0f7ff;
+  color: var(--text);
 }
 .tc-empty-hint span {
   display: block;
   font-size: 11.5px;
   line-height: 1.6;
-  color: rgba(190, 212, 245, 0.72);
+  color: var(--text-3);
 }
 
 .tc-footer {
@@ -609,17 +400,16 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: rgba(148, 163, 184, 0.65);
+  background: var(--text-4);
 }
 .tc-legend-dot.is-running {
-  background: #38bdf8;
-  box-shadow: 0 0 7px rgba(56, 189, 248, 0.72);
+  background: var(--accent);
 }
 .tc-legend-dot.is-beam {
   width: 16px;
   height: 3px;
   border-radius: 999px;
-  background: linear-gradient(90deg, #38bdf8, #a78bfa, #4ade80);
+  background: linear-gradient(90deg, var(--accent), var(--success));
 }
 .tc-ticker {
   display: inline-flex;
@@ -670,17 +460,12 @@
 .tc-spin {
   animation: tc-spin 0.9s linear infinite;
 }
-@keyframes tc-spin {
-  to { transform: rotate(360deg); }
-}
 
 /* ---------- 子代理执行详情（Drawer 内） ---------- */
 .tc-detail-drawer-head {
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border-subtle);
-  background:
-    radial-gradient(90% 140% at 12% 0%, rgba(56, 189, 248, 0.1), transparent 62%),
-    radial-gradient(80% 120% at 96% 8%, rgba(139, 92, 246, 0.09), transparent 64%);
+  background: var(--bg-panel);
 }
 .tc-detail-head {
   display: flex;
@@ -688,28 +473,40 @@
   gap: 13px;
   min-width: 0;
 }
-.tc-detail-orb {
-  position: relative;
+.tc-detail-avatar {
   flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 44px;
   height: 44px;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 32% 27%, var(--tc-hi) 0%, var(--tc-core) 25%, color-mix(in srgb, var(--tc-core) 45%, #0a1730) 62%, #061021 100%);
-  box-shadow:
-    inset -5px -7px 12px rgba(2, 6, 18, 0.7),
-    inset 3px 4px 8px rgba(255, 255, 255, 0.16),
-    0 0 18px var(--tc-glow);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-muted);
+  color: var(--text-3);
 }
-.tc-detail-orb > span {
-  position: absolute;
-  left: 22%;
-  top: 15%;
-  width: 34%;
-  height: 22%;
-  border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.9), transparent 72%);
-  transform: rotate(-24deg);
+.tc-detail-avatar.is-running {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.tc-detail-avatar.is-reported,
+.tc-detail-avatar.is-merged {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+  color: var(--success);
+}
+.tc-detail-avatar.is-failed {
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.tc-detail-avatar.is-queued,
+.tc-detail-avatar.is-idle,
+.tc-detail-avatar.is-stopped {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 .tc-detail-title {
   min-width: 0;
@@ -758,16 +555,15 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: rgba(148, 163, 184, 0.8);
+  background: var(--text-4);
 }
 .tc-status-pill.is-running {
-  color: #0e7490;
-  border-color: rgba(56, 189, 248, 0.36);
-  background: rgba(56, 189, 248, 0.1);
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
 }
 .tc-status-pill.is-running > i {
-  background: #0ea5e9;
-  box-shadow: 0 0 6px rgba(14, 165, 233, 0.65);
+  background: var(--accent);
   animation: tc-dot-pulse 1.7s ease-in-out infinite;
 }
 .tc-status-pill.is-reported,
@@ -1033,11 +829,8 @@
 
 /* ---------- 响应式 ---------- */
 @media (max-width: 760px) {
-  .tc-stage {
-    border-radius: 14px;
-  }
   .tc-controller-label > strong {
-    font-size: 13px;
+    font-size: 12.5px;
   }
   .tc-node-name,
   .tc-node-sub,
@@ -1070,7 +863,7 @@
   }
   .tc-node-name { font-size: 12px; }
   .tc-detail-head { gap: 10px; }
-  .tc-detail-orb { width: 38px; height: 38px; }
+  .tc-detail-avatar { width: 40px; height: 40px; }
 }
 
 /* ---------- 减少动态效果 ---------- */
@@ -1085,250 +878,12 @@
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
   }
-  .tc-controller,
-  .tc-node {
-    animation: none !important;
-    transform: translate(-50%, -50%) !important;
-  }
-  .tc-orb,
-  .tc-orb-controller,
-  .tc-controller-halo,
-  .tc-nebula,
-  .tc-star,
-  .tc-orbit,
-  .tc-orbit-ring,
   .tc-link-flow,
-  .tc-status-dot,
-  .tc-status-pill > i,
-  .tc-orb-pulse,
-  .tc-spin {
-    animation: none !important;
-  }
-  .tc-orbit-ring {
-    transform: rotate(-24deg) skewX(-14deg);
-  }
-  .tc-orb-pulse {
-    display: none;
-  }
-  .tc-nebula {
-    opacity: 0.55;
-    transform: none;
-  }
-  .tc-star {
-    opacity: 0.65 !important;
-    transform: none;
-  }
-  .tc-link-flow {
-    display: none;
-  }
-  .tc-link-group.is-active .tc-link {
-    stroke-width: 2;
-    stroke: rgba(132, 222, 255, 0.86);
-  }
-  .tc-link-group.is-active .tc-link-halo {
-    stroke: rgba(92, 196, 255, 0.28);
-  }
   .tc-beam {
-    animation: none !important;
-    opacity: 0.9;
-  }
-  .tc-beam-tail,
-  .tc-beam-spark {
     display: none;
   }
-  .tc-spin {
-    opacity: 0.75;
+  .tc-status-dot,
+  .tc-status-pill > i {
+    animation: none !important;
   }
-}
-
-/* ---------- 纸面风格覆盖：去掉深空霓虹与紫色渐变，回到纸面 / 石墨 + 松石青 ---------- */
-.tc-stage {
-  border: 1px solid var(--border-subtle);
-  background:
-    radial-gradient(115% 120% at 50% 0%, var(--bg-elev) 0%, var(--bg) 58%, var(--bg-muted) 100%);
-  box-shadow: var(--shadow-sm), inset 0 1px 0 var(--bg-hover);
-}
-.tc-nebula {
-  display: none;
-}
-.tc-star {
-  background: var(--text-4);
-  box-shadow: none;
-  opacity: 0.28 !important;
-  animation: none;
-}
-.tc-orbit {
-  stroke: var(--border-strong);
-  opacity: 0.5;
-  animation-duration: 22s;
-}
-.tc-link-halo {
-  stroke: var(--border-subtle);
-  stroke-width: 6;
-}
-.tc-link {
-  stroke: var(--border-strong);
-}
-.tc-link-flow {
-  stroke: var(--accent);
-  filter: none;
-}
-.tc-link-group.is-active .tc-link-halo {
-  stroke: var(--accent-soft);
-}
-.tc-link-group.is-active .tc-link {
-  stroke: var(--accent);
-}
-.tc-link-group.is-failed .tc-link {
-  stroke: var(--danger);
-  opacity: 0.65;
-}
-.tc-link-group.is-merged .tc-link,
-.tc-link-group.is-reported .tc-link {
-  stroke: var(--success);
-  opacity: 0.6;
-}
-.tc-beam.is-dispatch { --beam-core: var(--accent); --beam-glow: var(--accent-soft); }
-.tc-beam.is-message { --beam-core: var(--text-2); --beam-glow: var(--border); }
-.tc-beam.is-report { --beam-core: var(--success); --beam-glow: var(--success-soft); }
-.tc-beam.is-merge,
-.tc-beam.is-stop { --beam-core: var(--warn); --beam-glow: var(--warn-soft); }
-.tc-beam.is-failure { --beam-core: var(--danger); --beam-glow: var(--danger-soft); }
-.tc-beam-head,
-.tc-beam-spark {
-  box-shadow: none;
-}
-.tc-orb {
-  background:
-    radial-gradient(circle at 32% 27%,
-      color-mix(in srgb, var(--accent) 22%, #fff) 0%,
-      var(--accent) 32%,
-      color-mix(in srgb, var(--accent) 70%, #000) 82%,
-      color-mix(in srgb, var(--accent) 52%, #000) 100%);
-  box-shadow:
-    inset -8px -10px 18px color-mix(in srgb, var(--accent) 30%, #000 / 0.5),
-    inset 5px 7px 14px rgba(255, 255, 255, 0.2),
-    0 6px 18px var(--accent-glow),
-    0 10px 22px var(--shadow-sm);
-}
-.tc-orb-core,
-.tc-orb-shine {
-  opacity: 0.55;
-}
-.tc-orbit-ring {
-  border-top-color: var(--accent-border);
-  border-right-color: transparent;
-}
-.tc-orbit-ring.is-reverse {
-  border-top-color: transparent;
-  border-right-color: var(--accent-border);
-}
-.tc-orb-rim {
-  box-shadow: inset 0 0 0 1px var(--bg-panel), inset 0 0 12px var(--accent-glow);
-}
-.tc-controller-halo {
-  background: radial-gradient(circle, var(--accent-soft) 0%, transparent 68%);
-  filter: blur(6px);
-}
-.tc-controller.is-active .tc-controller-halo {
-  background: radial-gradient(circle, var(--accent-glow) 0%, transparent 70%);
-}
-.tc-orb-controller,
-.tc-controller.is-active .tc-orb-controller {
-  box-shadow:
-    inset -10px -14px 24px color-mix(in srgb, var(--accent) 30%, #000 / 0.5),
-    inset 6px 8px 16px rgba(255, 255, 255, 0.2),
-    0 8px 26px var(--accent-glow),
-    0 16px 30px var(--shadow-sm);
-}
-.tc-controller-glyph {
-  color: var(--accent-fg);
-  filter: none;
-}
-.tc-controller-label > strong {
-  color: var(--text);
-  text-shadow: none;
-}
-.tc-controller-sub {
-  color: var(--text-3);
-  text-shadow: none;
-}
-.tc-node:focus-visible .tc-orb-rim {
-  box-shadow: 0 0 0 3px var(--accent-border), 0 0 0 1px var(--bg-panel);
-}
-.tc-node:hover .tc-orb-rim,
-.tc-node.is-selected .tc-orb-rim {
-  box-shadow: inset 0 0 0 2px var(--accent-border), 0 0 0 3px var(--accent-soft);
-}
-.tc-node.is-running .tc-orb {
-  box-shadow:
-    inset -8px -10px 18px color-mix(in srgb, var(--accent) 30%, #000 / 0.5),
-    inset 5px 7px 14px rgba(255, 255, 255, 0.2),
-    0 6px 20px var(--accent-glow),
-    0 10px 22px var(--shadow-sm);
-}
-.tc-node:not(.is-running) .tc-orb {
-  filter: saturate(0.35) opacity(0.82);
-  box-shadow:
-    inset -8px -10px 18px rgba(0, 0, 0, 0.18),
-    inset 5px 7px 14px rgba(255, 255, 255, 0.1),
-    0 3px 10px var(--shadow-sm);
-}
-.tc-node.is-selected .tc-orb {
-  filter: saturate(1) brightness(1.06);
-}
-.tc-node:not(.is-running):hover .tc-orb {
-  filter: saturate(0.7) opacity(0.95);
-}
-.tc-node.is-failed .tc-orb {
-  filter: saturate(0.6) opacity(0.85) hue-rotate(-55deg);
-}
-.tc-node.is-stopped .tc-orb {
-  filter: saturate(0.15) opacity(0.78);
-}
-.tc-node-name {
-  color: var(--text);
-  text-shadow: none;
-}
-.tc-node.is-selected .tc-node-name {
-  color: var(--accent);
-}
-.tc-node-sub {
-  color: var(--text-3);
-  text-shadow: none;
-}
-.tc-status-dot {
-  background: var(--text-4);
-}
-.tc-node.is-running .tc-status-dot,
-.tc-status-dot.is-live {
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-.tc-node.is-queued .tc-status-dot { background: var(--warn); box-shadow: none; }
-.tc-node.is-idle .tc-status-dot { background: var(--warn); }
-.tc-node.is-reported .tc-status-dot,
-.tc-node.is-merged .tc-status-dot { background: var(--success); box-shadow: none; }
-.tc-node.is-stopped .tc-status-dot { background: var(--text-4); }
-.tc-node.is-failed .tc-status-dot { background: var(--danger); box-shadow: none; }
-.tc-empty-hint {
-  border: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--bg-panel) 88%, transparent);
-  backdrop-filter: blur(8px);
-  color: var(--text-2);
-}
-.tc-empty-hint > svg {
-  color: var(--accent);
-}
-.tc-empty-hint strong {
-  color: var(--text);
-}
-.tc-empty-hint span {
-  color: var(--text-3);
-}
-.tc-legend-dot.is-running {
-  background: var(--accent);
-}
-.tc-legend-dot.is-beam {
-  background: linear-gradient(90deg, var(--accent), var(--success));
 }

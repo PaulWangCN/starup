@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { ChevronRight, Loader2, Radio, Sparkles } from 'lucide-react';
+import { Bot, ChevronRight, Loader2, Radio, Sparkles } from 'lucide-react';
 import { cx } from '../../lib/cx';
 import type { TaskEvent, WorkflowWorker } from '../../types';
 import {
-  BEAM_LIFETIME_MS, PALETTES, RECENT_REPLAY_MS, buildStars, classifyEvent, computeLayout,
-  describeSignal, hashString, statusMeta, type InteractionSignal, type Palette,
+  BEAM_LIFETIME_MS, RECENT_REPLAY_MS, classifyEvent, computeLayout,
+  describeSignal, statusMeta, type InteractionSignal,
 } from './teamConstellationModel';
 import { TeamWorkerDetail } from './TeamWorkerDetail';
 import '../../styles/teamConstellation.css';
@@ -26,8 +26,6 @@ interface ActiveBeam {
   key: string;
   signal: InteractionSignal;
 }
-
-const STARS = buildStars();
 
 function useStageWidth() {
   const ref = useRef<HTMLDivElement | null>(null);
@@ -51,21 +49,11 @@ function useStageWidth() {
   return { ref, width };
 }
 
-function nodeVars(point: { x: number; y: number }, palette: Palette, index: number, orbSize: number, dense: boolean): Vars {
-  const drift = dense ? 0.45 : 1;
+function nodeVars(point: { x: number; y: number }, nodeSize: number): Vars {
   return {
     left: `${point.x}px`,
     top: `${point.y}px`,
-    '--tc-core': palette.core,
-    '--tc-hi': palette.hi,
-    '--tc-glow': palette.glow,
-    '--tc-ring': palette.ring,
-    '--tc-size': `${orbSize}px`,
-    '--tc-fx': `${(index % 2 === 0 ? 1 : -1) * (4 + (index % 3) * 2) * drift}px`,
-    '--tc-fy': `${(index % 3 === 0 ? -1 : 1) * (5 + (index % 4) * 2) * drift}px`,
-    '--tc-float-dur': `${6.4 + (index % 5) * 1.3}s`,
-    '--tc-float-delay': `${-1.7 * index}s`,
-    '--tc-breathe-dur': `${3.3 + (index % 4) * 0.75}s`,
+    '--tc-size': `${nodeSize}px`,
   };
 }
 
@@ -151,36 +139,11 @@ export function TeamConstellation({
     left: `${layout.controller.x}px`,
     top: `${layout.controller.y}px`,
     '--tc-size': `${layout.controllerSize}px`,
-    '--tc-fx': `${layout.narrow ? 3 : 5}px`,
-    '--tc-fy': `${layout.narrow ? 3 : 4}px`,
-    '--tc-float-dur': '8.6s',
-    '--tc-float-delay': '-2.4s',
   };
 
   return (
     <div className={cx('tc-root', className)}>
       <div className="tc-stage" ref={stageRef} style={{ height: `${layout.height}px` }}>
-        <div className="tc-nebula tc-nebula-a" aria-hidden="true" />
-        <div className="tc-nebula tc-nebula-b" aria-hidden="true" />
-        <div className="tc-nebula tc-nebula-c" aria-hidden="true" />
-        <div className="tc-stars" aria-hidden="true">
-          {STARS.map((star, index) => (
-            <span
-              key={index}
-              className="tc-star"
-              style={{
-                left: `${star.x}%`,
-                top: `${star.y}%`,
-                width: `${star.size}px`,
-                height: `${star.size}px`,
-                opacity: star.opacity,
-                animationDuration: `${star.duration}s`,
-                animationDelay: `${star.delay}s`,
-              }}
-            />
-          ))}
-        </div>
-
         <svg
           className="tc-links"
           viewBox={`0 0 ${layout.width} ${layout.height}`}
@@ -206,7 +169,6 @@ export function TeamConstellation({
             const y1 = layout.controller.y;
             return (
               <g key={worker.id} className={cx('tc-link-group', active && 'is-active', `is-${worker.status}`)}>
-                <line className="tc-link-halo" x1={x1} y1={y1} x2={point.x} y2={point.y} />
                 <line className="tc-link" x1={x1} y1={y1} x2={point.x} y2={point.y} />
                 {active && <line className="tc-link-flow" x1={x1} y1={y1} x2={point.x} y2={point.y} />}
               </g>
@@ -238,8 +200,7 @@ export function TeamConstellation({
               >
                 <div className="tc-beam-rot">
                   <span className="tc-beam-tail" />
-                  <span className="tc-beam-head" />
-                  <span className="tc-beam-spark" />
+                  <span className="tc-beam-dot" />
                 </div>
               </div>
             );
@@ -247,13 +208,8 @@ export function TeamConstellation({
         </div>
 
         <div className={cx('tc-controller', activeController && 'is-active', running && 'is-running')} style={controllerVars}>
-          <span className="tc-controller-halo" aria-hidden="true" />
-          <span className="tc-orb tc-orb-controller" aria-hidden="true">
-            <span className="tc-orb-core" />
-            <span className="tc-orb-shine" />
-            <span className="tc-orbit-ring" />
-            <span className="tc-orbit-ring is-reverse" />
-            <Sparkles className="tc-controller-glyph" size={26} />
+          <span className="tc-controller-avatar" aria-hidden="true">
+            <Sparkles size={22} />
           </span>
           <span className="tc-controller-label">
             <strong>{controllerName || '总控'}</strong>
@@ -265,10 +221,9 @@ export function TeamConstellation({
           </span>
         </div>
 
-        {workers.map((worker, index) => {
+        {workers.map((worker) => {
           const point = layout.nodes[worker.id];
           if (!point) return null;
-          const palette = PALETTES[hashString(worker.id) % PALETTES.length];
           const meta = statusMeta(worker.status);
           const selected = selectedId === worker.id;
           return (
@@ -276,18 +231,14 @@ export function TeamConstellation({
               key={worker.id}
               type="button"
               className={cx('tc-node', `is-${worker.status}`, selected && 'is-selected')}
-              style={nodeVars(point, palette, index, layout.orbSize, layout.dense)}
+              style={nodeVars(point, layout.nodeSize)}
               onClick={() => setSelectedId(worker.id)}
               aria-label={`查看子代理「${worker.name}」执行详情（${meta.label}）`}
               aria-pressed={selected}
               title={`${worker.name} · ${meta.label}${worker.role ? ` · ${worker.role}` : ''}｜点击查看执行详情`}
             >
-              <span className="tc-orb" aria-hidden="true">
-                <span className="tc-orb-core" />
-                <span className="tc-orb-shine" />
-                <span className="tc-orbit-ring" />
-                <span className="tc-orb-rim" />
-                {worker.status === 'running' && <span className="tc-orb-pulse" />}
+              <span className="tc-node-avatar" aria-hidden="true">
+                <Bot size={Math.round(layout.nodeSize * 0.44)} />
               </span>
               <span className="tc-node-label">
                 <span className="tc-node-name">{worker.name}</span>
@@ -309,8 +260,8 @@ export function TeamConstellation({
               <strong>{running ? '总控正在分析任务…' : '等待子代理加入团队'}</strong>
               <span>
                 {running
-                  ? '需要并行处理时，总控会派发子代理；它们会以星球形态出现在总控周围。'
-                  : '总控开始执行后会按需派发子代理；点击任意球体可查看执行详情。'}
+                  ? '需要并行处理时，总控会派发子代理；它们会出现在总控周围的节点上。'
+                  : '总控开始执行后会按需派发子代理；点击任意子代理可查看执行详情。'}
               </span>
             </div>
           </div>
@@ -322,12 +273,12 @@ export function TeamConstellation({
         <div className="tc-legend" aria-label="图例">
           <span><i className="tc-legend-dot is-running" />运行中 {activeCount}</span>
           <span><i className="tc-legend-dot is-idle" />待命 / 已结束 {workers.length - activeCount}</span>
-          <span><i className="tc-legend-dot is-beam" />连线光束 = 总控与子代理交互</span>
+          <span><i className="tc-legend-dot is-beam" />连线 = 总控与子代理交互</span>
         </div>
         <div className="tc-ticker" title={latestText || announcement}>
           <Radio size={12} />
-          <span>{latestText || '点击子代理球体查看执行详情'}</span>
-          {workers.length > 0 && latestText && <em>点击球体看详情</em>}
+          <span>{latestText || '点击子代理查看执行详情'}</span>
+          {workers.length > 0 && latestText && <em>点击查看详情</em>}
         </div>
       </div>
 
