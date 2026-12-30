@@ -360,6 +360,31 @@ export interface McpLog {
 
 export type McpTransport = 'stdio' | 'http' | 'sse';
 
+/**
+ * 子代理工具调用关联元数据：让前端无需解析工具结果文本即可把 delegate_task / dispatch_worker
+ * 的工具调用关联到对应子代理记录（子会话 / worker）。
+ */
+export interface SubagentToolMeta {
+  /** delegate=delegate_task 只读子代理；worker=dispatch_worker 工作流子代理。 */
+  kind: 'delegate' | 'worker';
+  /** 展示用标签：delegate_task 为 args.label；dispatch_worker 为 worker.name。 */
+  label: string;
+  /** dispatch_worker：worker.role。 */
+  role?: string | null;
+  /** 子代理 Agent 名：delegate_task 为子代理 agent 名；worker 为 worker.name。 */
+  agentName?: string | null;
+  /** 子代理使用的模型 ID：delegate_task 为 childModel。 */
+  model?: string | null;
+  /** 子会话 ID：delegate_task 为 childSessionId；dispatch_worker 为 worker.sessionId。 */
+  sessionId?: string | null;
+  /** dispatch_worker：worker id（如 wrk-xxxxxxxx）。 */
+  workerId?: string | null;
+  /** delegate_task：子代理运行轮次。 */
+  turns?: number | null;
+  /** 子代理执行耗时（毫秒）。 */
+  durationMs?: number | null;
+}
+
 export interface UiToolCall {
   id: string;
   name: string;
@@ -367,6 +392,8 @@ export interface UiToolCall {
   result?: string | null;
   success?: boolean | null;
   durationMs?: number | null;
+  /** 仅 delegate_task / dispatch_worker 工具调用可能携带：结构化子代理关联元数据。 */
+  subagent?: SubagentToolMeta | null;
 }
 
 export interface UiMessage {
@@ -405,6 +432,8 @@ export interface LiveToolCall {
   result?: string | null;
   success?: boolean | null;
   durationMs?: number | null;
+  /** 仅 delegate_task / dispatch_worker 工具调用可能携带：结构化子代理关联元数据。 */
+  subagent?: SubagentToolMeta | null;
 }
 
 export interface LiveState {

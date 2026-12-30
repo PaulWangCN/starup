@@ -185,6 +185,7 @@ export type {
   StageKind,
   StepStatus,
   StepUsageView,
+  SubagentToolMeta,
   TaskArtifact,
   TaskCheckpoint,
   TaskDeliveryView,

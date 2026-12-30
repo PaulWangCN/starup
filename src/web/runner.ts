@@ -32,6 +32,7 @@ import {
   SessionContextView,
   SessionRow,
   SessionUsageView,
+  SubagentToolMeta,
   TaskEvent,
   TaskEventType,
   TaskHistoryEntry,
@@ -3713,7 +3714,7 @@ export class WebRunner {
     toolset: Toolset,
     signal: AbortSignal,
     run?: RunState
-  ): Promise<{ success: boolean; result?: string; error?: string }> {
+  ): Promise<{ success: boolean; result?: string; error?: string; subagentMeta?: SubagentToolMeta }> {
     // rawName 是模型实际调用的名字：MCP 查找与 Hook matcher 用原名（兼容旧 Hook 清单里的 matcher）；
     // 其余内置工具判断、策略评估、执行、事件与审批统一使用 canonical 规范名（tools.ts 的 canonicalToolName）。
     const rawName = String(toolCall.name || '');
@@ -4065,7 +4066,26 @@ export class WebRunner {
           }
           const delegated = await this.delegateTask(row, args, run, signal);
           delegateMeta = delegated.meta ?? null;
-          const out = { success: delegated.success, result: delegated.result, error: delegated.error };
+          // 结构化子代理元数据：无论成功/失败，只要子代理确实启动并产出了 meta 就带出，供前端关联子会话。
+          const subagentMeta: SubagentToolMeta | undefined = delegateMeta
+            ? {
+                kind: 'delegate',
+                label: delegateMeta.label,
+                role: null,
+                agentName: delegateMeta.childAgentName,
+                model: delegateMeta.childModel,
+                sessionId: delegateMeta.childSessionId,
+                workerId: null,
+                turns: delegateMeta.turns,
+                durationMs: delegateMeta.durationMs,
+              }
+            : undefined;
+          const out = {
+            success: delegated.success,
+            result: delegated.result,
+            error: delegated.error,
+            ...(subagentMeta ? { subagentMeta } : {}),
+          };
           logTool(out, delegateMeta);
           return out;
         }
@@ -4141,6 +4161,12 @@ export class WebRunner {
               ? { ...result, result: `${result.result ?? ''}${result.result ? '\n' : ''}${argsRepairNote}` }
               : { ...result, error: `${result.error ?? ''}${result.error ? '；' : ''}${argsRepairNote}` };
           }
+          if (name === 'dispatch_worker') {
+            // dispatch_worker 的结构化子代理元数据：编排器已直接给出 workerId/sessionId 等，
+            // 缺失时回退解析结果文本里的 wrk-id 并从 store 补查 worker 记录。
+            const subagentMeta = this.resolveWorkerSubagentMeta(result, args);
+            if (subagentMeta) result = { ...result, subagentMeta };
+          }
           logTool(result);
           return result;
         }
@@ -4189,6 +4215,42 @@ export class WebRunner {
       if (signal.aborted || (e as any)?.name === 'AbortError') return { success: false, error: '已停止生成' };
       return { success: false, error: `工具执行异常：${errText(e)}` };
     }
+  }
+
+  /**
+   * dispatch_worker 的结构化子代理元数据：优先使用编排器返回的 subagentMeta（workerId/name/role/sessionId），
+   * 缺失时回退解析结果文本里的 wrk-id 并从 store 补查 worker 记录，确保前端能关联到对应子代理。
+   */
+  private resolveWorkerSubagentMeta(result: ToolExecutionResult, args: any): SubagentToolMeta | null {
+    if (!result.success) return null;
+    const fromOrch = result.subagentMeta && result.subagentMeta.kind === 'worker' ? result.subagentMeta : null;
+    let workerId = fromOrch?.workerId ?? null;
+    if (!workerId) {
+      const matched = String(result.result ?? '').match(/wrk-[A-Za-z0-9_-]+/);
+      if (matched) workerId = matched[0];
+    }
+    let worker: { id: string; name: string; role: string; sessionId: string | null } | null = null;
+    if (workerId) {
+      try {
+        worker = this.store.getWorker(workerId);
+      } catch {
+        worker = null;
+      }
+    }
+    if (!fromOrch && !worker) return null;
+    const argRole = typeof args?.role === 'string' && args.role.trim() ? args.role.trim() : null;
+    const label = fromOrch?.label || worker?.name || String(args?.name ?? '').trim() || '子代理';
+    return {
+      kind: 'worker',
+      label,
+      role: worker?.role ?? fromOrch?.role ?? argRole,
+      agentName: worker?.name ?? fromOrch?.agentName ?? label,
+      model: fromOrch?.model ?? null,
+      sessionId: worker?.sessionId ?? fromOrch?.sessionId ?? null,
+      workerId: fromOrch?.workerId ?? worker?.id ?? workerId,
+      turns: null,
+      durationMs: fromOrch?.durationMs ?? null,
+    };
   }
 
   // ---------------------------------------------------------------- 执行循环
@@ -4853,7 +4915,7 @@ export class WebRunner {
           // 第 terminateAt 次熔断本轮 run。不同参数/合法重复（前两次）照常执行。
           // 指纹按 canonical 名计算：同一工具的新旧别名不会绕过重复调用守卫。
           const guardDecision = runGuard.inspect(canonicalToolName(tc.name), tc.arguments);
-          let res: { success: boolean; result?: string; error?: string };
+          let res: ToolExecutionResult;
           if (guardDecision.action === 'execute') {
             res = await this.executeOneTool(row, tc, tc.arguments, toolset, signal, run);
             const canonical = canonicalToolName(tc.name);
@@ -4894,6 +4956,12 @@ export class WebRunner {
           liveTc.success = res.success;
           liveTc.durationMs = durationMs;
           liveTc.result = display;
+          // 子代理结构化元数据：同一份写入落库的 UiToolCall、实时 LiveToolCall 与 SSE tool_call_end。
+          const subagentMeta = res.subagentMeta ?? null;
+          if (subagentMeta) {
+            tc.subagent = subagentMeta;
+            liveTc.subagent = subagentMeta;
+          }
           const endPayload: any = {
             type: 'tool_call_end',
             iteration,
@@ -4902,6 +4970,7 @@ export class WebRunner {
             success: res.success,
             durationMs,
           };
+          if (subagentMeta) endPayload.subagent = subagentMeta;
           if (res.success) endPayload.result = display;
           else {
             endPayload.error = res.error || '工具执行失败';
