@@ -136,6 +136,7 @@ import {
 } from './hooks';
 import type { MergeConflictInfo } from './delivery';
 import { buildConflictResolveMessage } from './conflictPrompt';
+import { resolveGitHabit } from './gitHabit';
 import {
   cleanupWorktree,
   commitSessionChanges,
@@ -249,6 +250,8 @@ export interface WorkflowHooks {
   stopWorker?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   submitReport?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   completeTask?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
+  /** 总控按需触发 git 交付动作（commit / merge / push）。 */
+  gitDeliver?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   /** 只读验证子代理（review 模式）提交本轮结构化验证结论。 */
   recordVerification?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   /** 总控（coordinator）在任务会话里开始新一轮运行（新回合开始即退出等待回复态）。 */
@@ -2491,7 +2494,7 @@ export class WebRunner {
       type: 'info',
       phase: 'system',
       actorKind: 'system',
-      actorName: '自动交付',
+      actorName: '合并冲突处理',
       title: '合并冲突已通知总控自动处理',
       detail: `合并到 ${info.baseBranch} 发生冲突：${listText}。已通知总控在任务对话中解决（仅提交到任务分支 ${info.taskBranch}，不改基线、不 push），本轮结束后自动重试交付。`,
       status: 'info',
@@ -3215,6 +3218,8 @@ export class WebRunner {
             hooks.submitReport ? Promise.resolve(hooks.submitReport(base, args)) : unavailable('submit_report'),
           completeTask: (args) =>
             hooks.completeTask ? Promise.resolve(hooks.completeTask(base, args)) : unavailable('complete_task'),
+          gitDeliver: (args) =>
+            hooks.gitDeliver ? Promise.resolve(hooks.gitDeliver(base, args)) : unavailable('git_deliver'),
           recordVerification: (args) =>
             hooks.recordVerification ? Promise.resolve(hooks.recordVerification(base, args)) : unavailable('record_verification'),
         };
@@ -3650,11 +3655,43 @@ export class WebRunner {
           '- 只有确实验证目标已全部完成时，才调用 `complete_task`（附真实完成摘要）；未完成时不要调用，继续推进（派发/等待/核实/修复）。若全程未派发任何 worker，必须在 summary 中说明为什么没有派发（例如属于单点小改）。任务完成通知由系统在只读验证通过、任务进入待验收后自动发到用户收件箱，不要在 `complete_task` 之前用 `submit_report` 发送完成/待验收汇报。',
           '- 调用 `complete_task` 时如果当前改动还没有验证记录，系统会自动拉起一个全新上下文的只读验证子代理复核改动与验证命令：验证通过才会进入待验收；验证未通过会把 important findings 返回给你，请逐条修复后再次调用 `complete_task` 复验（连续 3 轮未通过会暂停并交用户决策）。不要试图跳过验证或伪造验证结论。',
           '- 确实需要用户决策或确认时必须调用 `ask_user`（用户回答后原地继续本轮）；只需告知、不需要阻塞时用 `submit_report`（仅限过程中的进展/风险/取舍，不用于宣布任务完成）；不得只在普通回复里提问或请求确认后就结束本轮。',
-          '- 不要在回复里声称做了未实际执行的事；修改后运行相关构建/测试验证。不要 push、不要改基线分支，除非用户明确要求。',
+          '- 不要在回复里声称做了未实际执行的事；修改后运行相关构建/测试验证。不要自行执行 git push 或合并到基线分支：需要时使用 `git_deliver` 工具，并遵守下方「git 交付约定」。',
           '- 结束本轮前，要么已调用 `complete_task`，要么已用 `ask_user` 向用户提问；否则必须继续推进，不能只输出文本就静默结束本轮。后台 worker 未合并的改动不会自动进入任务分支。',
           '- 读取文件、思考或只输出方案/进度汇报都不算推进：不要用「下一步我会… / 下一轮我来… / 接下来我将…」之类的承诺结束本轮；只要任务还没完成且不需要用户决策（`ask_user`），就必须在本轮内继续调用工具，直到改动落盘、运行验证并调用 `complete_task`。',
         ].join('\n')
       );
+      // 动态块：工作区 git 交付约定（工作区设置 > AGENTS.md/CLAUDE.md git 小节 > 无约定）。
+      let habit = { source: 'none' as 'workspace' | 'agents_md' | 'none', text: '', allowsMerge: false, allowsPush: false };
+      try {
+        habit = await resolveGitHabit(this.store, row.workspaceId, row.workspacePath);
+      } catch {
+        /* 读取约定失败按无约定处理 */
+      }
+      const gitLines: string[] = [
+        '## git 交付约定',
+        '- 验收只标记状态，不执行任何 git 操作；代码保留在任务分支/工作树。需要提交、合并或推送时用 `git_deliver` 工具（action: commit / merge / push，可带 commit_message / confirmed）。',
+        '- commit：提交任务工作区改动到任务分支，保留 worktree 与分支（可逆，无需确认）；merge：把任务分支合并到基线分支（仅本地，不推送）；push：推送到 origin（已合并则推基线分支，否则推任务分支）。',
+      ];
+      if (habit.source === 'none' || !habit.text.trim()) {
+        gitLines.push(
+          '- 当前工作区没有约定 git 交付习惯：默认只报告、不动手。执行 merge / push 前必须先用 `ask_user` 征得用户同意，再带 `confirmed: true` 调用 `git_deliver`；不得擅自 merge 或 push。'
+        );
+      } else {
+        gitLines.push(
+          `- 约定来源：${habit.source === 'workspace' ? '工作区设置' : '工作区 AGENTS.md/CLAUDE.md'}；约定文本：`,
+          ...habit.text
+            .split(/\r?\n/)
+            .map((l) => `  > ${l}`),
+          `- 解析结果：允许合并 = ${habit.allowsMerge ? '是' : '否'}；允许推送 = ${habit.allowsPush ? '是' : '否'}。`
+        );
+        if (!habit.allowsMerge) {
+          gitLines.push('- 合并未获授权：执行 merge 前必须先用 `ask_user` 征得用户同意，再带 `confirmed: true` 调用 `git_deliver`。');
+        }
+        if (!habit.allowsPush) {
+          gitLines.push('- 推送未获授权：执行 push 前必须先用 `ask_user` 征得用户同意，再带 `confirmed: true` 调用 `git_deliver`。');
+        }
+      }
+      parts.push(gitLines.join('\n'));
     } else if (toolset.workflow?.mode === 'worker') {
       parts.push(
         [

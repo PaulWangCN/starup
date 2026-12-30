@@ -89,15 +89,21 @@ import {
   EvalScheduleTriggerType,
   TraceFailureKind,
   DeliveryStatus,
+  DeliveryAction,
 } from './types';
 import type { BrowserEvidence } from './browserEvidence';
 
-/** 任务验收后自动交付的持久状态（`task_deliveries` 表）。 */
+/** 任务按需 git 交付动作的持久状态（`task_deliveries` 表；验收本身不写入）。 */
 export interface TaskDeliveryRow {
   taskId: string;
   status: DeliveryStatus;
-  /** 合并进 base 的最终提交 sha（worktree 模式为 merge commit；direct 模式为分支 HEAD） */
+  /** 最近一次执行的交付动作（commit / merge / push）。 */
+  lastAction: DeliveryAction | null;
+  /** 任务分支上已提交的 commit。 */
   commit: string | null;
+  /** 合并到基线分支后的提交 sha。 */
+  mergeCommit: string | null;
+  mergedAt: number | null;
   branch: string | null;
   baseBranch: string | null;
   error: string | null;
@@ -460,6 +466,7 @@ export class WebStore {
         path TEXT NOT NULL,
         base_branch TEXT,
         color TEXT,
+        git_habit TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -1030,11 +1037,14 @@ export class WebStore {
       );
       CREATE INDEX IF NOT EXISTS idx_delivery_receipts_task ON delivery_receipts(task_id, created_at DESC);
 
-      -- 验收后自动交付（commit → merge → push）的每任务持久状态
+      -- 按需 git 交付动作（commit / merge / push）的每任务持久状态
       CREATE TABLE IF NOT EXISTS task_deliveries (
         task_id TEXT PRIMARY KEY,
         status TEXT NOT NULL DEFAULT 'pending',
+        last_action TEXT,
         commit_sha TEXT,
+        merge_sha TEXT,
+        merged_at INTEGER,
         branch TEXT,
         base_branch TEXT,
         error TEXT,
@@ -1314,6 +1324,11 @@ export class WebStore {
         created_at INTEGER NOT NULL
       );
     `);
+    // git 交付解耦：工作区 git 习惯与交付动作状态（merge sha / 合并时间 / 最近动作）。
+    this.ensureColumn('workspaces', 'git_habit', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('task_deliveries', 'merge_sha', 'TEXT');
+    this.ensureColumn('task_deliveries', 'merged_at', 'INTEGER');
+    this.ensureColumn('task_deliveries', 'last_action', 'TEXT');
     this.ensureColumn('memories', 'source_ref', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('agents', 'builtin', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('agents', 'role_key', 'TEXT');
@@ -1895,6 +1910,7 @@ export class WebStore {
       path: row.path,
       baseBranch: row.base_branch ?? null,
       color: row.color ?? null,
+      gitHabit: row.git_habit ?? '',
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -1911,15 +1927,15 @@ export class WebStore {
 
   insertWorkspace(w: Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>): void {
     this.stmt(
-        `INSERT INTO workspaces (id, name, path, base_branch, color, created_at, updated_at)
-         VALUES (@id, @name, @path, @baseBranch, @color, @createdAt, @updatedAt)`
+        `INSERT INTO workspaces (id, name, path, base_branch, color, git_habit, created_at, updated_at)
+         VALUES (@id, @name, @path, @baseBranch, @color, @gitHabit, @createdAt, @updatedAt)`
       )
-      .run(w);
+      .run({ ...w, gitHabit: w.gitHabit ?? '' });
   }
 
   updateWorkspace(w: Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>): void {
-    this.stmt('UPDATE workspaces SET name=@name, base_branch=@baseBranch, color=@color, updated_at=@updatedAt WHERE id=@id')
-      .run(w);
+    this.stmt('UPDATE workspaces SET name=@name, base_branch=@baseBranch, color=@color, git_habit=@gitHabit, updated_at=@updatedAt WHERE id=@id')
+      .run({ ...w, gitHabit: w.gitHabit ?? '' });
   }
 
   deleteWorkspace(id: string): void {
@@ -2186,12 +2202,15 @@ export class WebStore {
     this.stmt('UPDATE worktrees SET removed_at = ? WHERE id = ?').run(removedAt, id);
   }
 
-  // ------------------------------------------------------------------ task deliveries（验收后自动交付）
+  // ------------------------------------------------------------------ task deliveries（按需 git 交付动作）
   private taskDeliveryRow(row: any): TaskDeliveryRow {
     return {
       taskId: String(row.task_id),
       status: row.status as DeliveryStatus,
+      lastAction: (row.last_action as DeliveryAction) ?? null,
       commit: row.commit_sha ?? null,
+      mergeCommit: row.merge_sha ?? null,
+      mergedAt: row.merged_at == null ? null : Number(row.merged_at),
       branch: row.branch ?? null,
       baseBranch: row.base_branch ?? null,
       error: row.error ?? null,
@@ -2212,11 +2231,14 @@ export class WebStore {
 
   upsertTaskDelivery(d: TaskDeliveryRow): void {
     this.stmt(
-      `INSERT INTO task_deliveries (task_id, status, commit_sha, branch, base_branch, error, attempts, pushed_at, updated_at)
-       VALUES (@taskId, @status, @commit, @branch, @baseBranch, @error, @attempts, @pushedAt, @updatedAt)
+      `INSERT INTO task_deliveries (task_id, status, last_action, commit_sha, merge_sha, merged_at, branch, base_branch, error, attempts, pushed_at, updated_at)
+       VALUES (@taskId, @status, @lastAction, @commit, @mergeCommit, @mergedAt, @branch, @baseBranch, @error, @attempts, @pushedAt, @updatedAt)
        ON CONFLICT(task_id) DO UPDATE SET
          status = excluded.status,
+         last_action = excluded.last_action,
          commit_sha = excluded.commit_sha,
+         merge_sha = excluded.merge_sha,
+         merged_at = excluded.merged_at,
          branch = excluded.branch,
          base_branch = excluded.base_branch,
          error = excluded.error,

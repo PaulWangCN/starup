@@ -6,8 +6,11 @@
 
 // 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
 import type {
+  DeliveryAction,
+  GitHabit,
   PlanPhase,
   TaskDeliveryView,
+  TaskOutcomeView,
   AcceptanceBrowserEvidence,
   BoardStage,
   CheckpointKind,
@@ -601,7 +604,7 @@ export interface WorkflowView extends WorkflowSummary {
   phases: PlanPhase[];
   runs: TaskRun[];
   artifacts: TaskArtifact[];
-  /** 验收通过后的自动交付状态（提交 → 合并主分支 → 推送）。 */
+  /** 最近一次按需 git 交付动作（commit / merge / push）的状态；验收本身不写入。 */
   delivery: TaskDeliveryView | null;
   checkpoints: TaskCheckpoint[];
   agents: Agent[];
@@ -931,4 +934,12 @@ export interface EvolutionOverview {
   samples: { windowTasks: number; windowDays: number; inProgress: number; terminal: number };
 }
 
-export type { PlanPhase, PlanRevisionStep, TaskDeliveryView, DeliveryStatus } from '../shared/apiTypes';
+export type {
+  DeliveryAction,
+  DeliveryStatus,
+  GitHabit,
+  PlanPhase,
+  PlanRevisionStep,
+  TaskDeliveryView,
+  TaskOutcomeView,
+} from '../shared/apiTypes';
