@@ -61,6 +61,19 @@ function toolCallReply(id: string, name: string, args: any): MockReply {
   };
 }
 
+/** 只读验证子代理回合：提交通过的 record_verification 结论，随后用纯文本收尾。 */
+function verificationReplies(callId: string): MockReply[] {
+  return [
+    toolCallReply(callId, 'record_verification', {
+      passed: true,
+      summary: '只读验证通过：改动符合任务目标，验证命令通过。',
+      findings: [],
+      commands: [{ command: 'npm test', exitCode: 0, evidence: '全部通过' }],
+    }),
+    textReply('验证结论已提交。'),
+  ];
+}
+
 async function startMockProvider(): Promise<void> {
   mockServer = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -306,7 +319,9 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     queue = [
       ...replies.map((t) => textReply(t)),
       // run1 续推 2 次耗尽后以未完成信号纯文本收尾 → 编排器兜底用【继续任务】再开一轮总控，这次模型直接 complete_task
+      // complete_task 前验证门禁会自动拉起只读验证子代理，补齐通过的验证结论后再由总控收尾
       toolCallReply('call_complete_after_yield', 'complete_task', { summary: '已完成：修复并验证通过。' }),
+      ...verificationReplies('call_record_verification_1'),
       textReply(finalText),
     ];
 
@@ -386,6 +401,7 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     queue = [
       textReply(progressText),
       toolCallReply('call_complete_1', 'complete_task', { summary: '已完成：修改文件并运行验证通过。' }),
+      ...verificationReplies('call_record_verification_2'),
       textReply('任务已完成并通过验证。'),
     ];
 
@@ -428,6 +444,7 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     const { workspaceId } = await setupWorkspaceAndProvider(srv);
     queue = [
       toolCallReply('call_complete_2', 'complete_task', { summary: '全部完成并验证通过。' }),
+      ...verificationReplies('call_record_verification_3'),
       textReply('全部完成，已通过验证。'),
     ];
 

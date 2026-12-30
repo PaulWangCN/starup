@@ -165,7 +165,8 @@ test('createTask：把创建时的有效模型（全局默认）固化到任务�
   const created = await runner.createTask({
     workspaceId,
     title: '固化模型任务',
-    description: '做一个示例改动',
+    // 不传 description：避免创建任务时触发后台运行，干扰模型请求断言
+    description: '',
     isolation: false,
     autoFlow: false,
   });
@@ -223,7 +224,8 @@ test('dispatch_worker：worker 会话继承任务会话的模型（任务有覆�
   const created = await runner.createTask({
     workspaceId,
     title: 'worker 继承任务模型',
-    description: '任务描述',
+    // 不传 description：避免创建任务时触发后台运行，干扰模型请求断言
+    description: '',
     isolation: false,
     autoFlow: false,
   });
@@ -259,7 +261,7 @@ test('dispatch_worker：worker 会话继承任务会话的模型（任务有覆�
   const legacy = await runner.createTask({
     workspaceId,
     title: '历史任务无固化',
-    description: '任务描述',
+    description: '',
     isolation: false,
     autoFlow: false,
   });
@@ -285,7 +287,8 @@ test('delegate_task：只读子代理继承任务会话模型（任务 → 子�
   const created = await runner.createTask({
     workspaceId,
     title: '委派继承模型',
-    description: '任务描述',
+    // 不传 description：避免创建任务时触发后台运行，干扰模型请求断言
+    description: '',
     isolation: false,
     autoFlow: false,
   });
