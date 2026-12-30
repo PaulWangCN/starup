@@ -174,6 +174,10 @@ export function computePhase(input: PhaseInput): PhaseInfo {
       waitingOnYou = true;
       statusText = title;
       hint = '在任务对话中处理并重新交付；解决后交付会自动继续。';
+    } else if (input.requirePush === true && status === 'done' && delivery && delivery.pushedAt == null) {
+      // 约定要求推送：本地合并/提交已完成，但还没推送到远端 → 仍是交付中（待推送）。
+      statusText = '已验收，待推送';
+      hint = '工作区约定要求交付后推送；请在交付面板执行推送（或等待自动推送）后完成交付。';
     } else {
       // done / skipped 但 worktree 模式尚未合并到基线
       statusText = '已验收，待交付';

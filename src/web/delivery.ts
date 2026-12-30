@@ -546,8 +546,12 @@ export class DeliveryManager {
       if (!planAfter || planAfter.acceptedAt == null) return;
       const cur = this.store.getTaskDelivery(taskId);
       const isDirect = task.gitMode !== 'worktree';
+      // 本地交付闭环口径与 taskPhase.isDeliveryClosed 保持一致：
+      // direct 模式 commit 为 done 或 skipped（工作区本就干净）都算本地闭环；
+      // worktree 模式必须已合并（merge 完成并记录 mergedAt/mergeCommit）。
+      const localDone = !!cur && (cur.status === 'done' || cur.status === 'skipped');
       const closedLocally =
-        !!cur && cur.status === 'done' && (isDirect || cur.mergedAt != null || !!cur.mergeCommit);
+        localDone && (isDirect || (cur.status === 'done' && (cur.mergedAt != null || !!cur.mergeCommit)));
       if (!closedLocally) return;
       const pushInitial = this.begin(taskId, 'push', cur);
       await this.executeAction(taskId, 'push', { confirmed: false }, pushInitial);

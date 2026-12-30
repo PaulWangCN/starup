@@ -74,6 +74,8 @@ interface SetupOpts {
   gitHabit?: string;
   /** 是否配置 origin 远端（用于自动 push 场景）。 */
   origin?: boolean;
+  /** 任务 git 模式（默认 worktree；direct 用于检验约定要求推送时的本地闭环口径）。 */
+  mode?: 'worktree' | 'direct';
 }
 
 function setup(
@@ -103,31 +105,36 @@ function setup(
   }
 
   const taskId = `task-${name}`;
-  const branch = `starup/task-${name}`;
-  const wtDir = path.join(dir, `wt-${name}`);
-  git(repo, ['worktree', 'add', '-q', '-b', branch, wtDir, 'main']);
-  // 任务分支改动 shared.txt 并提交
-  writeRel(wtDir, 'shared.txt', 'task side\n');
-  commitAll(wtDir, 'task side change');
-  if (opts.conflict !== false) {
-    // 基线同期改动 shared.txt（制造冲突）
-    writeRel(repo, 'shared.txt', 'main side\n');
-    commitAll(repo, 'main side change');
+  const mode = opts.mode ?? 'worktree';
+  const branch = mode === 'direct' ? 'main' : `starup/task-${name}`;
+  const wtDir = mode === 'direct' ? repo : path.join(dir, `wt-${name}`);
+  if (mode === 'worktree') {
+    git(repo, ['worktree', 'add', '-q', '-b', branch, wtDir, 'main']);
+    // 任务分支改动 shared.txt 并提交
+    writeRel(wtDir, 'shared.txt', 'task side\n');
+    commitAll(wtDir, 'task side change');
+    if (opts.conflict !== false) {
+      // 基线同期改动 shared.txt（制造冲突）
+      writeRel(repo, 'shared.txt', 'main side\n');
+      commitAll(repo, 'main side change');
+    }
   }
 
   const store = new WebStore(path.join(dir, 'data'));
   contexts.push({ dir, store });
-  store.insertWorktree({
-    id: `wt-${name}`,
-    sessionId: taskId,
-    repoRoot: repo,
-    repoName: 'repo',
-    path: wtDir,
-    branch,
-    baseBranch: 'main',
-    createdAt: Date.now(),
-    removedAt: null,
-  });
+  if (mode === 'worktree') {
+    store.insertWorktree({
+      id: `wt-${name}`,
+      sessionId: taskId,
+      repoRoot: repo,
+      repoName: 'repo',
+      path: wtDir,
+      branch,
+      baseBranch: 'main',
+      createdAt: Date.now(),
+      removedAt: null,
+    });
+  }
   const at = Date.now();
   const task: SessionRow = {
     id: taskId,
@@ -141,11 +148,11 @@ function setup(
     agentIcon: 'assistant',
     agentColor: '#2c5f63',
     cwd: wtDir,
-    isolation: true,
-    gitMode: 'worktree',
-    branch,
-    baseBranch: 'main',
-    worktreeId: `wt-${name}`,
+    isolation: mode === 'worktree',
+    gitMode: mode === 'worktree' ? 'worktree' : 'direct',
+    branch: mode === 'worktree' ? branch : null,
+    baseBranch: mode === 'worktree' ? 'main' : null,
+    worktreeId: mode === 'worktree' ? `wt-${name}` : null,
     modelConfigId: null,
     modelId: null,
     taskStatus: 'done',
@@ -349,5 +356,32 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
     const originSha = git(ctx.origin!, ['rev-parse', 'main']);
     expect(originSha).toBe(mainSha);
     expect(git(ctx.origin!, ['show', 'main:shared.txt'])).toBe('task side');
+  });
+
+  test('direct 模式 + 约定要求推送 + 验收时工作区干净（commit skipped）：仍自动 push 并进入 delivered，不静默卡在交付中', async () => {
+    const ctx = setup(
+      'direct-push',
+      async () => {
+        throw new Error('本用例不应发生冲突');
+      },
+      {
+        mode: 'direct',
+        origin: true,
+        gitHabit: '## Git 交付\n交付后必须推送。\n',
+      }
+    );
+    ctx.orch.accept(ctx.taskId);
+    await waitUntil(() => {
+      const d = ctx.store.getTaskDelivery(ctx.taskId);
+      return !!d && (d.status === 'failed' || (d.status === 'done' && d.lastAction === 'push'));
+    }, 30000, 'direct 自动交付（含推送）完成');
+
+    const delivery = ctx.store.getTaskDelivery(ctx.taskId)!;
+    expect(delivery.status).toBe('done');
+    expect(delivery.pushedAt).toBeGreaterThan(0);
+    expect(delivery.lastAction).toBe('push');
+    expect(ctx.orch.getWorkflow(ctx.taskId).phase).toBe('delivered');
+    const waiting = buildInbox(ctx.store).groups.find((g) => g.key === 'waiting')?.items ?? [];
+    expect(waiting.filter((it) => String(it.id).startsWith('delivery:'))).toHaveLength(0);
   });
 });
