@@ -958,6 +958,64 @@ export class WebRunner {
   }
 
   /**
+   * 取消某个会话（任务主会话）上仍处于 pending 的 ask_user 问题并释放挂起的等待者。
+   * 供编排器在「用户已在任务页做出验证决策（继续修复 / 打回重做 / 验收当前交付）」时调用：
+   * 用户已经做了选择，不再回答总控挂起的提问，本轮应尽快结束，由任务页决策推进后续流程。
+   * 返回本次取消的问题数量。
+   */
+  cancelPendingQuestionsForSession(
+    sessionId: string,
+    reason = '用户已在任务页做出决策，这次提问已取消'
+  ): number {
+    const note = reason.trim() || '用户已在任务页做出决策，这次提问已取消';
+    const targets = new Set<string>();
+    for (const [id, waiter] of [...this.questionWaiters.entries()]) {
+      if (waiter.sessionId === sessionId) targets.add(id);
+    }
+    try {
+      for (const q of this.store.listQuestions({ status: 'pending', sessionId })) targets.add(q.id);
+    } catch {
+      /* ignore */
+    }
+    let cancelled = 0;
+    for (const id of targets) {
+      const question = this.store.getQuestion(id);
+      const waiter = this.questionWaiters.get(id);
+      if (question && question.status === 'pending') {
+        try {
+          this.store.answerQuestion(id, { status: 'cancelled', answerText: note, answeredAt: Date.now() });
+          cancelled += 1;
+        } catch {
+          /* ignore */
+        }
+        try {
+          this.recordTaskEvent(question.sessionId, {
+            type: 'info',
+            phase: 'execute',
+            actorKind: 'system',
+            actorName: '系统',
+            title: `提问已取消：${question.title}`,
+            detail: note,
+            status: 'stopped',
+            runId: question.runId,
+            payload: { question: true, questionId: id, cancelled: true },
+          });
+        } catch {
+          /* ignore */
+        }
+        this.invalidate('sessions', question.sessionId);
+        if (question.taskId) this.invalidate('tasks', question.taskId);
+      }
+      if (waiter) {
+        this.questionWaiters.delete(id);
+        waiter.resolve(null);
+        cancelled += 1;
+      }
+    }
+    return cancelled;
+  }
+
+  /**
    * ask_user 的真正等待点：写入 pending 问题与任务事件，挂起本轮（不继续消耗模型），
    * 直到用户回答（返回整理后的答案）或取消/运行中止（返回失败）。
    */
@@ -3662,7 +3720,7 @@ export class WebRunner {
           '- `submit_report` 由你主动决定是否给用户收件箱发一条汇报：只用于过程中真正需要用户知晓的进展、风险或取舍；不要每步都发，也不要把 worker 原始汇报原样转发，更不要用它宣布任务完成或等待验收——`complete_task` 通过只读验证、任务进入待验收后，系统会自动向用户收件箱发送完成通知。用户仍可在对话中直接与你沟通。',
           '- 方案清晰时自行决策并直接推进执行与验证，不要只输出方案后等待用户确认。',
           '- 只有确实验证目标已全部完成时，才调用 `complete_task`（附真实完成摘要）；未完成时不要调用，继续推进（派发/等待/核实/修复）。若全程未派发任何 worker，必须在 summary 中说明为什么没有派发（例如属于单点小改）。任务完成通知由系统在只读验证通过、任务进入待验收后自动发到用户收件箱，不要在 `complete_task` 之前用 `submit_report` 发送完成/待验收汇报。',
-          '- 调用 `complete_task` 时如果当前改动还没有验证记录，系统会自动拉起一个全新上下文的只读验证子代理复核改动与验证命令：验证通过才会进入待验收；验证未通过会把 important findings 返回给你，请逐条修复后再次调用 `complete_task` 复验（连续 3 轮未通过会暂停并交用户决策）。不要试图跳过验证或伪造验证结论。',
+          '- 调用 `complete_task` 时如果当前改动还没有验证记录，系统会自动拉起一个全新上下文的只读验证子代理复核改动与验证命令：验证通过才会进入待验收；验证未通过会把 important findings 返回给你，请逐条修复后再次调用 `complete_task` 复验。若连续 3 轮未通过，系统门禁会暂停任务并在任务页等待用户三选一（继续修复 / 打回重做 / 验收当前交付）——这是用户决定，不由你调用 ask_user，用户口头确认也不会解除；此时立即结束本轮即可，不要重复调用 `complete_task`。不要试图跳过验证或伪造验证结论。',
           '- 确实需要用户决策或确认时必须调用 `ask_user`（用户回答后原地继续本轮）；只需告知、不需要阻塞时用 `submit_report`（仅限过程中的进展/风险/取舍，不用于宣布任务完成）；不得只在普通回复里提问或请求确认后就结束本轮。',
           '- 不要在回复里声称做了未实际执行的事；修改后运行相关构建/测试验证。不要 push、不要改基线分支，除非用户明确要求。',
           '- 结束本轮前，要么已调用 `complete_task`，要么已用 `ask_user` 向用户提问；否则必须继续推进，不能只输出文本就静默结束本轮。后台 worker 未合并的改动不会自动进入任务分支。',

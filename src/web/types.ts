@@ -588,6 +588,18 @@ export interface AutonomyPolicy {
   delete: PolicyEffect;
 }
 
+/** 只读验证连续未通过后等待用户决策的视图数据（继续修复 / 打回重做 / 验收当前交付）。 */
+export interface VerificationDecisionView {
+  /** 已连续未通过的验证轮数（= plan.autoReworkCount）。 */
+  rounds: number;
+  /** 触发门禁的轮数上限（MAX_VERIFICATION_ROUNDS）。 */
+  max: number;
+  /** 最新一轮验证记录中未解决的 important findings 数量。 */
+  unresolvedCount: number;
+  /** 最新一轮验证记录的摘要。 */
+  summary: string;
+}
+
 export interface WorkflowView extends WorkflowSummary {
   taskId: string;
   boardId: string | null;
@@ -622,6 +634,8 @@ export interface WorkflowView extends WorkflowSummary {
   maxAutoRework: number;
   feedback: string | null;
   degraded: boolean;
+  /** 只读验证连续多轮未通过、任务暂停等待用户在任务页决策时的选项数据；否则为 null。 */
+  verificationDecision: VerificationDecisionView | null;
   /** 当前看板/设置解析出的并行上限（1..4）。 */
   parallelLimit: number;
   /** 总控派生的子代理（worker）列表；新工作流下 steps 恒为空。 */

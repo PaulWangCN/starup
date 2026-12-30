@@ -477,9 +477,10 @@ describe('总控直驱：启动与工作流视图', () => {
     expect(wf.plan?.version).toBe(3);
     expect(wf.plan?.summary).toContain('旧计划');
     expect(wf.phase).toBe('developing');
-    // 旧字段仍兼容返回，但不再驱动自动返工/降级
-    expect(wf.autoReworkCount).toBe(0);
+    // autoReworkCount 返回计划中的真实值（供任务页展示验证轮次）；旧 degraded 字段仍兼容返回，但不再驱动自动返工/降级
+    expect(wf.autoReworkCount).toBe(2);
     expect(wf.degraded).toBe(false);
+    expect(wf.verificationDecision).toBeNull();
     expect(wf.parallelLimit).toBe(3);
   });
 });
