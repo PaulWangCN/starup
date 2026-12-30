@@ -60,6 +60,7 @@ import {
 } from './policy';
 import { ensureDefaultBoard, pickInitialTaskStage } from './boards';
 import { RunGuard, RUN_GUARD_SETTING_KEY, resolveRunGuardConfig } from './runGuard';
+import { MAX_VERIFICATION_ROUNDS } from './verificationRecord';
 import { AgentDocTracker, agentDocsTargetForToolCall } from './agentDocs';
 import { composeSystemPrompt } from './promptAssembly';
 import { buildProfilePromptBlock, maybeAutoLearn } from './evolution';
@@ -3723,8 +3724,8 @@ export class WebRunner {
           '- 调用 `complete_task` 时如果当前改动还没有验证记录，系统会自动拉起一个全新上下文的只读验证子代理复核改动与验证命令：验证通过才会进入待验收；验证未通过会把 important findings 返回给你，请逐条修复后再次调用 `complete_task` 复验。若连续 3 轮未通过，系统门禁会暂停任务并在任务页等待用户三选一（继续修复 / 打回重做 / 验收当前交付）——这是用户决定，不由你调用 ask_user，用户口头确认也不会解除；此时立即结束本轮即可，不要重复调用 `complete_task`。不要试图跳过验证或伪造验证结论。',
           '- 确实需要用户决策或确认时必须调用 `ask_user`（用户回答后原地继续本轮）；只需告知、不需要阻塞时用 `submit_report`（仅限过程中的进展/风险/取舍，不用于宣布任务完成）；不得只在普通回复里提问或请求确认后就结束本轮。',
           '- 不要在回复里声称做了未实际执行的事；修改后运行相关构建/测试验证。不要 push、不要改基线分支，除非用户明确要求。',
-          '- 结束本轮前，要么已调用 `complete_task`，要么已用 `ask_user` 向用户提问；否则必须继续推进，不能只输出文本就静默结束本轮。后台 worker 未合并的改动不会自动进入任务分支。',
-          '- 读取文件、思考或只输出方案/进度汇报都不算推进：不要用「下一步我会… / 下一轮我来… / 接下来我将…」之类的承诺结束本轮；只要任务还没完成且不需要用户决策（`ask_user`），就必须在本轮内继续调用工具，直到改动落盘、运行验证并调用 `complete_task`。',
+          '- 结束本轮前，要么已调用 `complete_task`，要么已用 `ask_user` 向用户提问；否则必须继续推进，不能只输出文本就静默结束本轮。例外：当系统门禁提示「验证已连续 3 轮未通过、任务已暂停并在任务页等待用户选择」时，直接以简洁文本结束本轮、等待用户在任务页决策即可，不要再调用 `complete_task` 或 `ask_user`。后台 worker 未合并的改动不会自动进入任务分支。',
+          '- 读取文件、思考或只输出方案/进度汇报都不算推进：不要用「下一步我会… / 下一轮我来… / 接下来我将…」之类的承诺结束本轮；只要任务还没完成且不需要用户决策（`ask_user`），就必须在本轮内继续调用工具，直到改动落盘、运行验证并调用 `complete_task`（前述验证达上限、等待任务页用户决策的暂停态除外）。',
         ].join('\n')
       );
     } else if (toolset.workflow?.mode === 'worker') {
@@ -4754,7 +4755,17 @@ export class WebRunner {
           if (coordinatorYieldScope) {
             try {
               const plan = this.store.getTaskPlan(run.workflow?.taskId ?? sessionId);
-              coordinatorPlanOpen = !plan || (plan.status !== 'completed' && plan.status !== 'cancelled' && plan.acceptedAt == null);
+              // 只读验证连续达上限后的决策态：门禁要求总控立即结束本轮、由用户在任务页三选一（继续修复/打回重做/验收当前交付），
+              // 不能再自动续推逼它继续调用 complete_task / ask_user，否则会与门禁互相打架。
+              const awaitingVerificationDecision =
+                !!plan &&
+                plan.status === 'paused' &&
+                plan.pauseKind === 'review_failed' &&
+                (plan.autoReworkCount ?? 0) >= MAX_VERIFICATION_ROUNDS &&
+                plan.acceptedAt == null;
+              coordinatorPlanOpen =
+                !awaitingVerificationDecision &&
+                (!plan || (plan.status !== 'completed' && plan.status !== 'cancelled' && plan.acceptedAt == null));
             } catch {
               // 计划读取失败时按「仍未终态」处理，避免本可续推的总控回合被静默放行。
               coordinatorPlanOpen = true;

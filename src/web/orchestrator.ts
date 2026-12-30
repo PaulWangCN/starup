@@ -464,7 +464,8 @@ export class WorkflowOrchestrator {
       autoReworkCount: plan?.autoReworkCount ?? 0,
       maxAutoRework: MAX_AUTO_REWORK,
       feedback: null,
-      degraded: false,
+      // 与计划保持一致：degraded 现在表示「用户选择验收当前交付、豁免验证门禁」（或历史降级交付）。
+      degraded: !!plan?.degraded,
       verificationDecision: this.verificationDecisionView(plan),
       parallelLimit: 3,
       workers,
@@ -701,6 +702,7 @@ export class WorkflowOrchestrator {
       pauseReason: null,
       error: null,
       autoReworkCount: 0,
+      degraded: false,
     });
   }
 
@@ -923,6 +925,8 @@ export class WorkflowOrchestrator {
       acceptedAt: null,
       reworkCount: (plan.reworkCount ?? 0) + 1,
       autoReworkCount: 0,
+      // 重新进入执行：清掉此前「验收当前交付（豁免验证门禁）」的标记，后续完成仍要走完整验证门禁。
+      degraded: false,
       updatedAt: now(),
     });
     // 用户已对当前交付提出反馈，该任务未读的总控汇报视为已处理：收件箱自动消项（任务页仍保留汇报记录）。
@@ -1002,6 +1006,8 @@ export class WorkflowOrchestrator {
       acceptedAt: null,
       reworkCount: (plan.reworkCount ?? 0) + 1,
       autoReworkCount: 0,
+      // 重新进入执行：清掉此前「验收当前交付（豁免验证门禁）」的标记，后续完成仍要走完整验证门禁。
+      degraded: false,
       updatedAt: now(),
     });
     this.recordEvent(taskId, {
@@ -1068,6 +1074,8 @@ export class WorkflowOrchestrator {
       acceptedAt: null,
       reworkCount: (plan.reworkCount ?? 0) + 1,
       autoReworkCount: 0,
+      // 重新进入执行：清掉此前「验收当前交付（豁免验证门禁）」的标记，后续完成仍要走完整验证门禁。
+      degraded: false,
       updatedAt: now(),
     });
     // 用户已在对话中回应，上一条待验收的汇报视为已处理：收件箱自动消项（任务页的汇报记录仍保留）。
@@ -1205,6 +1213,7 @@ export class WorkflowOrchestrator {
       acceptedAt: null,
       reworkCount: (plan?.reworkCount ?? 0) + 1,
       autoReworkCount: 0,
+      degraded: false,
       updatedAt: now(),
     });
     this.store.markReportsReadByTask(taskId);
@@ -1466,6 +1475,7 @@ export class WorkflowOrchestrator {
       error: null,
       approvedAt: plan.approvedAt ?? now(),
       autoReworkCount: 0,
+      degraded: false,
     });
     this.launchCoordinator(taskId, content);
     return this.getWorkflow(taskId);
@@ -2225,6 +2235,7 @@ export class WorkflowOrchestrator {
         pauseReason: null,
         error: null,
         autoReworkCount: 0,
+        degraded: false,
         summary: summary.slice(0, 2000),
       });
       this.yieldAutoContinues.delete(ctx.taskId);

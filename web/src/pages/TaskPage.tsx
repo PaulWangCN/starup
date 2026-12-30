@@ -1376,7 +1376,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 取消任务
               </Button>
             )}
-{!running && !ended && phase !== 'awaiting_acceptance' && !wf?.canRetry && wf?.canStart && (
+{!running && !ended && phase !== 'awaiting_acceptance' && !verificationDecision && !wf?.canRetry && wf?.canStart && (
               <Button
                 variant="primary"
                 size="sm"
