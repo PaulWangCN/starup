@@ -6,35 +6,23 @@
 
 // 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
 import type {
-  EvolutionEvaluation,
   EvolutionInsight,
   EvolutionMetrics,
   EvolutionPreference,
   EvolutionPreferenceCategory,
   EvolutionPreferenceEvidenceSample,
   EvolutionPreferenceStatus,
-  EvolutionProposal,
-  EvolutionSnapshot,
   EvolutionTrendPoint,
-  EvolutionWhitelistSettingInfo,
 } from '../../src/shared/apiTypes';
 export type {
-  EvolutionEvaluation,
   EvolutionInsight,
-  EvolutionMetricDelta,
   EvolutionMetrics,
-  EvolutionPatch,
   EvolutionPreference,
   EvolutionPreferenceCategory,
   EvolutionPreferenceEvidence,
   EvolutionPreferenceSource,
   EvolutionPreferenceStatus,
-  EvolutionProposal,
-  EvolutionProposalKind,
-  EvolutionProposalStatus,
-  EvolutionSnapshot,
   EvolutionTrendPoint,
-  EvolutionWhitelistSettingInfo,
 } from '../../src/shared/apiTypes';
 
 const BASE = '/api';
@@ -92,54 +80,15 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 /** 与后端 EvolutionPreferenceEvidenceSample 同一形状；保留本文件既有导出名。 */
 export type EvolutionEvidenceSample = EvolutionPreferenceEvidenceSample;
 
-export interface EvolutionVersion {
-  id: string;
-  version: number;
-  createdAt: number;
-  note: string;
-  proposalId: string | null;
-  parentVersionId: string | null;
-  kind: 'apply' | 'rollback';
-  snapshot: EvolutionSnapshot;
-  prevSnapshot: EvolutionSnapshot | null;
-  status: 'active' | 'trial' | 'superseded' | 'rolled_back';
-  trial: boolean;
-  baseline: { capturedAt: number; sampleIds: string[]; metrics: EvolutionMetrics } | null;
-  rolledBackAt: number | null;
-  evaluation: EvolutionEvaluation | null;
-}
-
-export interface EvolutionEvent {
-  id: string;
-  type: string;
-  summary: string;
-  detail: unknown;
-  createdAt: number;
-}
-
 export interface EvolutionOverview {
   generatedAt: number;
-  version: { active: EvolutionVersion | null; history: EvolutionVersion[] };
   preferences: EvolutionPreference[];
-  proposals: EvolutionProposal[];
   metrics: {
     overall: EvolutionMetrics;
-    baseline: EvolutionMetrics | null;
-    trial: EvolutionMetrics | null;
     trend: EvolutionTrendPoint[];
   };
   insights: EvolutionInsight[];
   learning: { autoLearn: boolean; lastLearnedAt: number | null };
-  events: EvolutionEvent[];
-  whitelist: {
-    settings: EvolutionWhitelistSettingInfo[];
-    promptAdditionsMaxChars: number;
-    profilePromptMaxChars: number;
-    minTrialSamples: number;
-    regressionThresholds: { passRateDrop: number; failureRateRise: number; avgReworksRise: number; costRisePct: number };
-    improvementThresholds: { passRateRise: number; failureRateDrop: number; avgReworksDrop: number; costDropPct: number };
-  };
-  settings: Record<string, string>;
   samples: { windowTasks: number; windowDays: number; inProgress: number; terminal: number };
 }
 
@@ -149,27 +98,6 @@ export interface EvolutionLearnResponse {
   autoLearn: boolean;
   message: string;
   overview: EvolutionOverview;
-}
-
-export interface EvolutionGenerateResponse extends EvolutionOverview {
-  createdPreferences: EvolutionPreference[];
-  createdProposals: EvolutionProposal[];
-  message: string;
-}
-
-export interface EvolutionApplyResponse {
-  proposal: EvolutionProposal;
-  version: EvolutionVersion;
-  overview: EvolutionOverview;
-  message?: string;
-}
-
-export interface EvolutionRollbackResponse {
-  version: EvolutionVersion;
-  rolledBackVersionId?: string;
-  proposal?: EvolutionProposal | null;
-  overview: EvolutionOverview;
-  message?: string;
 }
 
 // ------------------------------------------------------------------ 接口
@@ -194,22 +122,4 @@ export const evolutionApi = {
   acceptPreference: (id: string) => request<EvolutionPreference>('POST', `/evolution/preferences/${encodeURIComponent(id)}/accept`, {}),
 
   dismissPreference: (id: string) => request<EvolutionPreference>('POST', `/evolution/preferences/${encodeURIComponent(id)}/dismiss`, {}),
-
-  generateProposals: () => request<EvolutionGenerateResponse>('POST', '/evolution/proposals/generate', {}),
-
-  applyProposal: (id: string, mode: 'trial' | 'active') =>
-    request<EvolutionApplyResponse>('POST', `/evolution/proposals/${encodeURIComponent(id)}/apply`, { mode }),
-
-  rejectProposal: (id: string, reason?: string) =>
-    request<{ proposal: EvolutionProposal; overview: EvolutionOverview; message?: string }>(
-      'POST',
-      `/evolution/proposals/${encodeURIComponent(id)}/reject`,
-      reason ? { reason } : {}
-    ),
-
-  rollbackProposal: (id: string, reason?: string) =>
-    request<EvolutionRollbackResponse>('POST', `/evolution/proposals/${encodeURIComponent(id)}/rollback`, reason ? { reason } : {}),
-
-  rollbackVersion: (versionRef: string | number, reason?: string) =>
-    request<EvolutionRollbackResponse>('POST', `/evolution/versions/${encodeURIComponent(String(versionRef))}/rollback`, reason ? { reason } : {}),
 };

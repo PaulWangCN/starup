@@ -15,7 +15,7 @@
   --evo-hover: var(--bg-hover, rgba(24, 24, 28, 0.04));
   --evo-radius: 10px;
   /* 作为 .app-main（overflow: hidden）的直接子页面，必须自己成为滚动容器，
-     否则三个 tab 中超出视口的内容会被裁剪且无法滚动查看。 */
+     否则 tab 中超出视口的内容会被裁剪且无法滚动查看。 */
   flex: 1;
   width: 100%;
   height: 100%;
@@ -48,9 +48,6 @@
 .evo-head h1 { font-size: 30px; font-weight: 620; line-height: 1.2; }
 .evo-sub { margin-top: 8px; color: var(--evo-ink-2); font-size: 14px; max-width: 60ch; }
 .evo-head-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.evo-version-badge { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--evo-line); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--evo-ink); background: var(--evo-panel); white-space: nowrap; }
-.evo-version-badge.is-empty { color: var(--evo-ink-3); font-weight: 500; }
-.evo-version-badge em { font-style: normal; font-weight: 500; font-size: 11px; color: var(--warn, #8d5c10); background: var(--warn-soft, rgba(141, 92, 16, 0.085)); padding: 1px 7px; border-radius: 999px; }
 
 /* ---------- 按钮 ---------- */
 .evo-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--evo-line); background: var(--evo-panel); color: var(--evo-ink); font-size: 13px; font-weight: 520; cursor: pointer; white-space: nowrap; transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease; }
@@ -58,8 +55,6 @@
 .evo-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .evo-btn-primary { background: var(--evo-ink); border-color: var(--evo-ink); color: var(--bg-panel, #fff); }
 .evo-btn-primary:hover:not(:disabled) { background: var(--evo-ink-2); border-color: var(--evo-ink-2); }
-.evo-btn-quiet { border-color: transparent; background: transparent; color: var(--evo-ink-2); }
-.evo-btn-quiet:hover:not(:disabled) { background: var(--evo-hover); border-color: transparent; }
 .evo-btn-danger { color: var(--danger, #be3b45); border-color: var(--danger-border, var(--evo-line)); background: var(--danger-soft, transparent); }
 .evo-btn-danger:hover:not(:disabled) { border-color: var(--danger, #be3b45); background: var(--danger-soft, transparent); }
 .evo-btn-sm { height: 30px; padding: 0 11px; font-size: 12.5px; }
@@ -77,7 +72,6 @@
 /* ---------- 通用文字 ---------- */
 .evo-muted { color: var(--evo-ink-3); font-size: 12.5px; }
 .evo-kicker { display: block; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--evo-ink-3); margin-bottom: 8px; }
-.evo-note-line { font-size: 12.5px; color: var(--evo-ink-3); line-height: 1.6; }
 .evo-inline-error { color: var(--danger, #be3b45); font-size: 12.5px; }
 .evo-confirm-text { font-size: 12.5px; color: var(--evo-ink-2); }
 .evo-empty { padding: 28px 20px; text-align: center; border: 1px dashed var(--evo-line); border-radius: var(--evo-radius); background: var(--bg-muted, transparent); }
@@ -105,12 +99,8 @@
 .evo-metric { padding: 16px 18px 15px 0; margin-right: 18px; min-width: 0; }
 .evo-metric + .evo-metric { padding-left: 18px; border-left: 1px solid var(--evo-line-soft); }
 .evo-metric-label { display: block; font-size: 12px; color: var(--evo-ink-3); margin-bottom: 8px; white-space: nowrap; }
-.evo-metric-value-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.evo-metric-value { font-size: 27px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--evo-ink); }
+.evo-metric-value { display: block; font-size: 27px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--evo-ink); }
 .evo-metric-hint { display: block; margin-top: 7px; font-size: 11.5px; color: var(--evo-ink-3); line-height: 1.5; }
-.evo-metric-delta { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; font-weight: 560; font-variant-numeric: tabular-nums; }
-.evo-metric-delta.is-good { color: var(--success, #1c7a4d); }
-.evo-metric-delta.is-bad { color: var(--danger, #be3b45); }
 
 .evo-overview-body { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 28px; align-items: start; }
 .evo-overview-side { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
@@ -129,7 +119,6 @@
 .evo-trend-axis-labels { display: flex; justify-content: space-between; margin-top: 4px; font-size: 11px; color: var(--evo-ink-3); font-variant-numeric: tabular-nums; }
 .evo-trend-empty { margin-top: 8px; line-height: 1.65; }
 
-.evo-trial-box { padding: 14px 16px; border: 1px solid var(--evo-line); border-radius: var(--evo-radius); background: var(--bg-muted, transparent); }
 .evo-insights-box { padding: 14px 16px; border: 1px solid var(--evo-line-soft); border-radius: var(--evo-radius); }
 .evo-insights-empty { background: transparent; }
 .evo-insights { display: flex; flex-direction: column; gap: 9px; }
@@ -140,28 +129,7 @@
 .evo-insights li.is-warn::before, .evo-insights li.is-warning::before { background: var(--warn, #8d5c10); }
 .evo-insights li.is-danger::before, .evo-insights li.is-bad::before { background: var(--danger, #be3b45); }
 .evo-insights li.is-good::before, .evo-insights li.is-ok::before { background: var(--success, #1c7a4d); }
-.evo-insights-compact { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--evo-line-soft); }
 .evo-insight-foot { font-size: 12px; line-height: 1.6; }
-
-/* 评估条 */
-.evo-eval { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--evo-line-soft); }
-.evo-eval-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.evo-eval-samples { font-size: 12px; color: var(--evo-ink-3); }
-.evo-eval-note { margin-top: 8px; font-size: 12.5px; color: var(--evo-ink-3); line-height: 1.65; }
-.evo-eval-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px 18px; margin-top: 10px; }
-.evo-eval-row { min-width: 0; }
-.evo-eval-row-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; font-size: 12px; color: var(--evo-ink-3); }
-.evo-eval-row-head span:first-child { white-space: nowrap; }
-.evo-eval-row-head strong { color: var(--evo-ink); font-weight: 600; font-variant-numeric: tabular-nums; font-size: 12.5px; }
-.evo-eval-list { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
-.evo-eval-list li { line-height: 1.6; color: var(--evo-ink-2); }
-.evo-eval-list li.is-bad { color: var(--danger, #be3b45); }
-.evo-eval-list li.is-good { color: var(--success, #1c7a4d); }
-.evo-eval-alert { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 10px; padding: 9px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.55; }
-.evo-eval-alert.is-danger { background: var(--danger-soft, rgba(190, 59, 69, 0.075)); border: 1px solid var(--danger-border, rgba(190, 59, 69, 0.28)); color: var(--ink, var(--evo-ink)); }
-.evo-eval-alert.is-danger strong { color: var(--danger, #be3b45); margin-right: 6px; }
-.evo-eval-alert.is-good { background: var(--success-soft, rgba(28, 122, 77, 0.085)); border: 1px solid var(--success-border, rgba(28, 122, 77, 0.3)); color: var(--ink, var(--evo-ink)); }
-.evo-eval-alert.is-good strong { color: var(--success, #1c7a4d); margin-right: 6px; }
 
 /* ---------- Tabs ---------- */
 .evo-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--evo-line); margin-bottom: 22px; overflow-x: auto; scrollbar-width: none; }
@@ -234,70 +202,6 @@
 .evo-archived { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--evo-line-soft); }
 .evo-archived-list { margin-top: 8px; }
 .evo-pref-archived .evo-pref-title strong { color: var(--evo-ink-2); font-weight: 520; }
-.evo-proposal-list-resolved { margin-top: 10px; }
-
-/* ---------- 调优：护栏 ---------- */
-.evo-guardrail { display: flex; gap: 10px; padding: 12px 14px; border-radius: var(--evo-radius); background: var(--bg-muted, var(--evo-inset)); border: 1px solid var(--evo-line-soft); margin-bottom: 18px; font-size: 12.5px; line-height: 1.65; color: var(--evo-ink-2); }
-.evo-guardrail > svg { flex: none; margin-top: 2px; color: var(--evo-ink-3); }
-.evo-guardrail strong { color: var(--evo-ink); font-weight: 600; margin-right: 4px; }
-.evo-guardrail p { margin-top: 3px; }
-.evo-whitelist { display: flex; flex-direction: column; gap: 4px; margin-top: 8px !important; }
-.evo-whitelist li { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
-.evo-whitelist code { padding: 1px 5px; border-radius: 4px; background: var(--bg-code, var(--evo-inset)); color: var(--evo-ink); font-size: 11.5px; }
-.evo-whitelist li > span:nth-child(2) { color: var(--evo-ink); font-weight: 520; }
-
-/* ---------- 调优：提案 ---------- */
-.evo-proposal-list { display: flex; flex-direction: column; gap: 12px; }
-.evo-proposal { padding: 16px 18px 14px; border: 1px solid var(--evo-line); border-radius: var(--evo-radius); background: var(--evo-panel); }
-.evo-proposal.is-trial, .evo-proposal.is-active { border-color: var(--border-strong, var(--evo-line)); }
-.evo-proposal.is-rejected, .evo-proposal.is-superseded, .evo-proposal.is-rolled_back { background: transparent; border-color: var(--evo-line-soft); }
-.evo-proposal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
-.evo-proposal-title { font-size: 15px; font-weight: 620; line-height: 1.45; margin-bottom: 5px !important; }
-.evo-proposal-rationale { font-size: 13px; color: var(--evo-ink-2); line-height: 1.7; margin-bottom: 12px !important; max-width: 90ch; }
-.evo-proposal-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; padding-top: 12px; border-top: 1px solid var(--evo-line-soft); }
-.evo-signals { display: flex; flex-direction: column; gap: 4px; }
-.evo-signal { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; line-height: 1.6; }
-.evo-signal dt { color: var(--evo-ink-3); flex: none; }
-.evo-signal dd { display: flex; align-items: baseline; gap: 6px; min-width: 0; text-align: right; flex-wrap: wrap; justify-content: flex-end; }
-.evo-signal dd strong { color: var(--evo-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
-.evo-signal dd span { color: var(--evo-ink-3); font-size: 11.5px; overflow-wrap: anywhere; }
-.evo-change-list { display: flex; flex-direction: column; gap: 5px; }
-.evo-change-list li { position: relative; padding-left: 12px; font-size: 12.5px; line-height: 1.65; color: var(--evo-ink-2); overflow-wrap: anywhere; }
-.evo-change-list li::before { content: ''; position: absolute; left: 0; top: 8px; width: 4px; height: 4px; border-radius: 50%; background: var(--evo-ink-4); }
-.evo-proposal-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--evo-line-soft); }
-.evo-proposal-foot .evo-muted { flex: 1 1 220px; line-height: 1.6; }
-.evo-confirm { background: var(--danger-soft, rgba(190, 59, 69, 0.075)); border: 1px solid var(--danger-border, rgba(190, 59, 69, 0.28)); border-radius: 8px; padding: 7px 10px; width: 100%; justify-content: space-between; }
-
-/* ---------- 版本时间线 ---------- */
-.evo-timeline { display: flex; flex-direction: column; }
-.evo-version { display: flex; gap: 14px; }
-.evo-version-rail { position: relative; width: 12px; flex: none; display: flex; justify-content: center; }
-.evo-version-rail::before { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--evo-line); transform: translateX(-50%); }
-.evo-version:first-child .evo-version-rail::before { top: 7px; }
-.evo-version:last-child .evo-version-rail::before { bottom: calc(100% - 7px); }
-.evo-version-dot { position: relative; z-index: 1; width: 9px; height: 9px; border-radius: 50%; margin-top: 5px; background: var(--evo-panel); border: 1.5px solid var(--evo-ink-4); }
-.evo-version.is-active .evo-version-dot { background: var(--evo-accent); border-color: var(--evo-accent); box-shadow: 0 0 0 3px var(--evo-accent-soft); }
-.evo-version.is-rolled_back .evo-version-dot { border-color: var(--danger, #be3b45); background: var(--danger-soft, transparent); }
-.evo-version-body { flex: 1; min-width: 0; padding-bottom: 20px; }
-.evo-version-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.evo-version-no { font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
-.evo-version-note { margin-top: 5px; font-size: 13px; color: var(--evo-ink); line-height: 1.6; overflow-wrap: anywhere; }
-.evo-version-snap { margin-top: 4px; font-size: 12px; color: var(--evo-ink-3); line-height: 1.6; }
-.evo-version-prompts { margin-top: 7px; display: flex; flex-direction: column; gap: 4px; }
-.evo-version-prompts li { font-size: 12px; color: var(--evo-ink-2); line-height: 1.6; padding-left: 10px; border-left: 2px solid var(--evo-line); overflow-wrap: anywhere; }
-.evo-version-settings { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; font-size: 11.5px; color: var(--evo-ink-3); }
-.evo-version-settings code { color: var(--evo-ink-2); }
-.evo-version-settings strong { color: var(--evo-ink); font-weight: 600; }
-.evo-version-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 9px; }
-.evo-version-foot .evo-muted { flex: 1 1 240px; line-height: 1.6; }
-
-/* ---------- 成长轨迹 ---------- */
-.evo-events { display: flex; flex-direction: column; margin-bottom: 8px; }
-.evo-event { display: flex; align-items: baseline; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--evo-line-soft); font-size: 12.5px; line-height: 1.6; }
-.evo-event:last-child { border-bottom: none; }
-.evo-event-type { flex: none; min-width: 64px; font-size: 11.5px; font-weight: 600; color: var(--evo-ink-3); }
-.evo-event-summary { flex: 1; min-width: 0; color: var(--evo-ink-2); overflow-wrap: anywhere; }
-.evo-event time { flex: none; white-space: nowrap; }
 
 /* ---------- 源码进化 ---------- */
 .evo-source-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); border-top: 1px solid var(--evo-line-soft); border-bottom: 1px solid var(--evo-line-soft); margin-bottom: 22px; }
@@ -404,7 +308,6 @@
 @media (max-width: 760px) {
   .evo-page { padding: 20px 16px 56px; }
   .evo-head h1 { font-size: 25px; }
-  .evo-proposal-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .evo-source-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .evo-source-stat:nth-child(odd) { border-left: none; padding-left: 0; }
   .evo-source-stat:nth-child(n + 3) { border-top: 1px solid var(--evo-line-soft); }
@@ -412,8 +315,6 @@
   .evo-metric + .evo-metric { padding-left: 12px; }
   .evo-tab { padding-left: 10px; padding-right: 10px; }
   .evo-tab-hint { display: none; }
-  .evo-event { flex-wrap: wrap; gap: 4px 10px; }
-  .evo-event-summary { flex-basis: 100%; order: 3; }
 }
 
 /* ---------- 能力页嵌入模式：紧凑区块头（自包含，不依赖 settings.css） ---------- */
