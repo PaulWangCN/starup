@@ -459,15 +459,13 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     expect(store.listReports(taskId).filter((r) => r.title === COMPLETION_REPORT_TITLE)).toHaveLength(1);
     expect(runner.reviewCalls).toBe(reviewsBefore);
 
-    // 既有 accept() → 自动交付不变
+    // 既有 accept() 不变：验收只标记状态，不自动执行任何 git 交付动作（交付由用户按需触发）
     const accepted = orch.accept(taskId);
     expect(accepted.plan?.acceptedAt).toBeGreaterThan(0);
     expect(accepted.phase).toBe('delivered');
     expect(store.listTaskEvents(taskId).filter((e) => e.type === 'accepted')).toHaveLength(1);
-    await waitUntil(() => {
-      const d = store.getTaskDelivery(taskId);
-      return !!d && ['done', 'failed', 'skipped'].includes(d.status);
-    }, '自动交付结束');
+    await waitUntil(() => !orch.getWorkflow(taskId).running, '验收后无自动交付在运行');
+    expect(store.getTaskDelivery(taskId)).toBeNull();
   });
 
   test('总控挂起在 ask_user（busy）时决策不抛 ConflictError：停止运行、取消 pending 问题，等 busy 释放后再推进', async () => {
@@ -527,9 +525,8 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     expect(report!.summary).toContain('本次交付未通过只读验证');
     const accepted = orch.accept(taskId);
     expect(accepted.plan?.acceptedAt).toBeGreaterThan(0);
-    await waitUntil(() => {
-      const d = store.getTaskDelivery(taskId);
-      return !!d && ['done', 'failed', 'skipped'].includes(d.status);
-    }, '自动交付结束');
+    expect(accepted.phase).toBe('delivered');
+    await waitUntil(() => !orch.getWorkflow(taskId).running, '验收后无自动交付在运行');
+    expect(store.getTaskDelivery(taskId)).toBeNull();
   });
 });

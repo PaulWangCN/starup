@@ -26,7 +26,7 @@ import { CreateSessionModal } from '../components/chat/CreateSessionModal';
 import { WorkspaceModal } from '../components/workspaces/WorkspaceModal';
 import { WorkspacePreflightModal, type PreflightTarget } from '../components/workspaces/WorkspacePreflightModal';
 import { useToast } from '../components/ToastProvider';
-import { Button, ConfirmDialog, ErrorBanner, IconButton, Input, Menu, Modal } from '../components/ui';
+import { Button, ConfirmDialog, ErrorBanner, IconButton, Input, Menu, Modal, Textarea } from '../components/ui';
 import { useProviders } from '../hooks/useProviders';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
@@ -74,6 +74,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   // 工作区操作：重命名 / 归档全部会话 / 删除工作区（默认工作区不可删除）
   const [wsRenameTarget, setWsRenameTarget] = useState<Workspace | null>(null);
   const [wsRenameValue, setWsRenameValue] = useState('');
+  /** 工作区级 git 交付习惯（自由文本，可空）。 */
+  const [wsHabitValue, setWsHabitValue] = useState('');
   const [wsRenameError, setWsRenameError] = useState<string | null>(null);
   const [wsRenaming, setWsRenaming] = useState(false);
   const [wsArchiveTarget, setWsArchiveTarget] = useState<SessionGroup | null>(null);
@@ -302,6 +304,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     if (!ws) return;
     setWsRenameTarget(ws);
     setWsRenameValue(ws.name);
+    setWsHabitValue(ws.gitHabit ?? '');
     setWsRenameError(null);
     setWsRenaming(false);
   };
@@ -313,20 +316,30 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       setWsRenameError('工作区名称不能为空');
       return;
     }
-    if (name === wsRenameTarget.name) {
+    const habit = wsHabitValue.trim();
+    const nameChanged = name !== wsRenameTarget.name;
+    const habitChanged = habit !== (wsRenameTarget.gitHabit ?? '').trim();
+    if (!nameChanged && !habitChanged) {
       setWsRenameTarget(null);
       return;
     }
     setWsRenaming(true);
     setWsRenameError(null);
     try {
-      const res = await api.updateWorkspace(wsRenameTarget.id, { name });
-      setWorkspaces((prev) => prev.map((w) => (w.id === res.workspace.id ? res.workspace : w)));
-      toast.success('已重命名工作区');
+      if (nameChanged) {
+        const res = await api.updateWorkspace(wsRenameTarget.id, { name });
+        setWorkspaces((prev) => prev.map((w) => (w.id === res.workspace.id ? res.workspace : w)));
+      }
+      if (habitChanged) {
+        // 工作区级 git 交付习惯：空串表示清空显式约定（回退 AGENTS.md / 询问用户）
+        await api.saveWorkspaceGitHabit(wsRenameTarget.id, habit);
+        setWorkspaces((prev) => prev.map((w) => (w.id === wsRenameTarget.id ? { ...w, gitHabit: habit } : w)));
+      }
+      toast.success(habitChanged && !nameChanged ? '已保存 git 交付习惯' : nameChanged && !habitChanged ? '已重命名工作区' : '已保存工作区设置');
       setWsRenameTarget(null);
       void refreshSessions();
     } catch (e) {
-      const msg = errMsg(e, '重命名工作区失败');
+      const msg = errMsg(e, '保存工作区设置失败');
       setWsRenameError(msg);
       toast.error(msg);
     } finally {
@@ -937,8 +950,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         onClose={() => {
           if (!wsRenaming) setWsRenameTarget(null);
         }}
-        title="重命名工作区"
-        width={420}
+        title="编辑工作区"
+        width={480}
         footer={
           <>
             <Button variant="secondary" onClick={() => setWsRenameTarget(null)} disabled={wsRenaming}>
@@ -975,6 +988,18 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               目录：{wsRenameTarget.path}
             </p>
           )}
+          <FieldInline
+            label="git 交付习惯（可选）"
+            hint="写清这个仓库的提交 / 合并 / 推送约定，会注入任务总控；留空则读取工作区 AGENTS.md，仍无约定时每次先询问。"
+          >
+            <Textarea
+              rows={4}
+              value={wsHabitValue}
+              maxLength={4000}
+              placeholder="例如：只提交到任务分支，不要自动合并；推送前先问我。"
+              onChange={(e) => setWsHabitValue(e.target.value)}
+            />
+          </FieldInline>
         </div>
       </Modal>
 
@@ -1021,16 +1046,19 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
 function FieldInline({
   label,
   error,
+  hint,
   children,
 }: {
   label: string;
   error?: string;
+  hint?: string;
   children: ReactNode;
 }) {
   return (
     <div className="field-inline">
       <label className="field-label">{label}</label>
       {children}
+      {hint && <div className="field-hint">{hint}</div>}
       {error && (
         <div className="inline-error" role="alert">
           <AlertCircle size={13} aria-hidden="true" /> {error}

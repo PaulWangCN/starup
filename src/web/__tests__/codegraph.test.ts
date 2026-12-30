@@ -683,13 +683,15 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     expect(blockedImpact.error).toContain('已关闭');
     runner.codeIndexService.updateSettings({ enabled: true });
 
-    // 只读咨询保留完整代码检索，不附带写入和编排入口。
+    // 只读咨询保留完整代码检索，不附带写入和编排入口；普通 chat 会话默认可带受控 bash（逐条审批）。
     const consult = await (runner as any).buildToolset(row(), agent, undefined, '', false);
     const consultNames = consult.defs.map((d: any) => d.function.name);
     const readTools = ['code_search', 'code_references', 'code_context', 'code_impact', 'read', 'glob', 'grep'];
-    const writeTools = ['write', 'edit', 'bash', 'dispatch_worker'];
+    const writeTools = ['write', 'edit', 'dispatch_worker'];
     expect(consultNames).toEqual(expect.arrayContaining(readTools));
     expect(consultNames).not.toEqual(expect.arrayContaining(writeTools));
+    expect(consultNames).toContain('bash');
+    expect(consult.consultExec).toBe(true);
   });
 
   test('隔离 worktree 会话的代码工具调用计入所属工作区统计，并从工作区索引播种', async () => {

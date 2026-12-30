@@ -439,6 +439,20 @@ export function assessToolCall(
       risk: 'low',
     };
   }
+  // git 交付动作（commit / merge / push）：确认门禁内建在动作与工具内（merge/push 未获工作区约定授权时需 confirmed），策略层不额外拦截。
+  if (name === 'git_deliver') {
+    const action = String(args?.action ?? '').trim() || '未知动作';
+    return {
+      category: 'exec',
+      effect: 'auto',
+      actionKey: 'exec:git_deliver',
+      title: `git 交付动作：${clip(action, 20)}`,
+      detail: clip(JSON.stringify(args ?? {}), 300),
+      target: action,
+      effectText: '会按用户确认与工作区约定对任务分支执行 commit / merge / push。',
+      risk: 'medium',
+    };
+  }
   // 联网搜索/抓取：只读检索外部公开网页，风险低；与 fetch_url 一致按「访问网络」策略控制（默认 auto，无需审批），只读子代理经白名单自动放行。
   if (name === 'web_search') {
     const query = String(args?.query ?? '').trim();
@@ -550,7 +564,7 @@ export function assessToolCall(
   if (name === 'bash') {
     const command = String(args.command ?? '');
     const cls = classifyCommand(command);
-    // 咨询轮受控命令（会话开关开启）：变更/凭据/网络类命令硬拒绝并引导建任务；观察类命令强制逐条审批。
+    // 咨询轮受控命令（普通 chat 会话默认启用）：变更/凭据/网络类命令硬拒绝并引导建任务；观察类命令强制逐条审批。
     if (opts.consultExec) {
       const blocking =
         cls.category === 'write' ||

@@ -10,6 +10,7 @@ interface TaskChatComposerModule {
     attachmentIds: ReadonlyArray<string | null | undefined>,
   ): { content: string; attachmentIds?: string[] };
   TASK_NO_MODEL_MESSAGE: string;
+  taskModelMissing(session: { model: unknown } | null | undefined): boolean;
   sendFailureFallback(hasAttachments: boolean): string;
   steerFailureFallback(hasAttachments: boolean): string;
   queuedSendFailureFallback(hasAttachments: boolean): string;
@@ -93,6 +94,21 @@ describe('buildTaskMessagePayload：发送 / 插话参数组装', () => {
 
   test('附件消息允许空正文（纯附件消息）', () => {
     expect(composer.buildTaskMessagePayload('', ['att-1'])).toEqual({ content: '', attachmentIds: ['att-1'] });
+  });
+});
+
+describe('taskModelMissing：无可用模型守卫', () => {
+  test('会话已加载但 model === null 时视为缺模型（发送 / 插话 / 处理未解决都要先拦）', () => {
+    expect(composer.taskModelMissing({ model: null })).toBe(true);
+  });
+
+  test('会话未加载（null / undefined）不算缺模型', () => {
+    expect(composer.taskModelMissing(null)).toBe(false);
+    expect(composer.taskModelMissing(undefined)).toBe(false);
+  });
+
+  test('会话已解析出模型时不算缺模型', () => {
+    expect(composer.taskModelMissing({ model: { configId: 'c1', model: 'm1' } })).toBe(false);
   });
 });
 

@@ -30,7 +30,7 @@ export function defaultBoardStages(): BoardStage[] {
       name: '已完成',
       color: '#58c08a',
       kind: 'done',
-      description: '总控已确认完成，等待你验收（接受交付 / 打回重做）；验收后自动提交、合并并推送。',
+      description: '总控已确认完成，等待你验收（接受交付 / 打回重做）；验收只标记状态，提交、合并与推送由你按需触发。',
       agentId: null,
       autoAdvance: false,
     },

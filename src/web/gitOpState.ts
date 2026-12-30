@@ -1,7 +1,7 @@
 /**
  * 检测主仓是否正处于进行中的人工 git 操作（rebase / merge / cherry-pick / revert / am / bisect）。
  *
- * 自动交付在改动任何分支或工作区之前调用它：主仓若停在未完成的 rebase/merge 等状态，
+ * git 交付动作在改动任何分支或工作区之前调用它：主仓若停在未完成的 rebase/merge 等状态，
  * 交付继续执行可能把用户的人工操作打乱，因此应安全中止并提示用户先完成或中止该操作。
  *
  * 判定只看 git 元数据目录（`git rev-parse --git-dir`，worktree 下是 `.git/worktrees/<name>`），

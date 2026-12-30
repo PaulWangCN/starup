@@ -45,6 +45,12 @@ afterAll(() => {
   }
 });
 
+function writeFile(dir: string, rel: string, content: string): void {
+  const p = path.join(dir, rel);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, content, 'utf8');
+}
+
 function createTask(store: WebStore, id: string, cwd: string): SessionRow {
   const at = Date.now();
   const row: SessionRow = {
@@ -275,5 +281,97 @@ describe('完成通知：工具描述与提示词', () => {
     expect(sys).toContain('不要在 `complete_task` 之前用 `submit_report` 发送完成/待验收汇报');
     expect(sys).toContain('（仅限过程中的进展/风险/取舍，不用于宣布任务完成）');
     expect(sys).not.toContain('重要结论、风险/取舍、需要用户知晓的进展');
+  });
+});
+
+describe('总控系统提示词：git 交付约定（有约定 / 无约定）', () => {
+  function mkRunner(): { store: WebStore; runner: WebRunner; dir: string } {
+    const dir = fs.mkdtempSync(path.join(tmpRoot, 'git-habit-prompt-'));
+    const store = new WebStore(path.join(dir, 'data'));
+    const mcp = new McpManager(store, () => undefined);
+    const runner = new WebRunner(store, mcp, () => undefined);
+    cleanups.push(() => {
+      try {
+        void mcp.shutdown();
+      } catch {
+        /* ignore */
+      }
+      try {
+        runner.codeIndexService.close();
+      } catch {
+        /* ignore */
+      }
+      try {
+        store.close();
+      } catch {
+        /* ignore */
+      }
+      try {
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {
+        /* ignore */
+      }
+    });
+    return { store, runner, dir };
+  }
+
+  async function coordinatorSystemPrompt(runner: WebRunner, row: SessionRow): Promise<string> {
+    const agent = { name: '测试总控', systemPrompt: '' } as any;
+    (runner as any).workflowHooks = runner.workflowHooks ?? { saveArtifact: () => ({ success: true }) };
+    const wf: WorkflowRunInfo = { mode: 'coordinator', taskId: row.id, stageId: 'in_progress', stepId: null };
+    const toolset = await (runner as any).buildToolset(row, agent, wf, 'run-prompt', false, false);
+    expect(toolset.defs.map((d: any) => d.function.name)).toContain('git_deliver');
+    return await (runner as any).buildSystemPrompt(row, agent, toolset);
+  }
+
+  test('无约定：注入「git 交付约定」块，明确默认只报告、merge/push 前必须 ask_user', async () => {
+    const { store, runner, dir } = mkRunner();
+    const row = createTask(store, 'task-prompt-habit-none', dir);
+    writeFile(dir, 'README.md', '# 无约定工作区\n');
+    const sys = await coordinatorSystemPrompt(runner, row);
+    expect(sys).toContain('## git 交付约定');
+    expect(sys).toContain('验收只标记状态，不执行任何 git 操作；代码保留在任务分支/工作树');
+    expect(sys).toContain('`git_deliver` 工具');
+    expect(sys).toContain('当前工作区没有约定 git 交付习惯：默认只报告、不动手');
+    expect(sys).toContain('必须先用 `ask_user` 征得用户同意，再带 `confirmed: true` 调用 `git_deliver`');
+    expect(sys).not.toContain('约定文本：');
+    expect(sys).not.toContain('允许合并 =');
+  });
+
+  test('工作区设置约定：注入约定文本与解析结果；未授权动作提示先 ask_user', async () => {
+    const { store, runner, dir } = mkRunner();
+    const row = createTask(store, 'task-prompt-habit-workspace', dir);
+    store.insertWorkspace({
+      id: 'ws-test',
+      name: '约定工作区',
+      path: dir,
+      baseBranch: null,
+      color: null,
+      gitHabit: '可以合并到基线；不要推送',
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    const sys = await coordinatorSystemPrompt(runner, row);
+    expect(sys).toContain('## git 交付约定');
+    expect(sys).toContain('约定来源：工作区设置');
+    expect(sys).toContain('> 可以合并到基线；不要推送');
+    expect(sys).toContain('解析结果：允许合并 = 是；允许推送 = 否');
+    expect(sys).not.toContain('合并未获授权');
+    expect(sys).toContain('推送未获授权');
+    expect(sys).not.toContain('当前工作区没有约定 git 交付习惯');
+  });
+
+  test('协议来源为工作区根 AGENTS.md 的 git 小节：解析结果反映未授权动作', async () => {
+    const { store, runner, dir } = mkRunner();
+    const row = createTask(store, 'task-prompt-habit-agents', dir);
+    writeFile(dir, 'AGENTS.md', '# 项目约定\n\n## 提交与推送规则\n- 可以推送到 origin\n- 禁止合并到基线\n\n## 代码风格\n- 2 空格缩进\n');
+    const sys = await coordinatorSystemPrompt(runner, row);
+    expect(sys).toContain('## git 交付约定');
+    expect(sys).toContain('约定来源：工作区 AGENTS.md/CLAUDE.md');
+    expect(sys).toContain('> - 可以推送到 origin');
+    expect(sys).toContain('解析结果：允许合并 = 否；允许推送 = 是');
+    expect(sys).toContain('合并未获授权');
+    expect(sys).not.toContain('推送未获授权');
+    expect(sys).not.toContain('当前工作区没有约定 git 交付习惯');
   });
 });

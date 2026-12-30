@@ -10,7 +10,9 @@ import type {
   CommitResult,
   CreateTaskResponse,
   DeleteSessionResponse,
+  DeliveryAction,
   FsListResponse,
+  GitHabit,
   InboxView,
   MemoryArchiveEntry,
   MemoryCandidate,
@@ -28,8 +30,10 @@ import type {
   McpTransport,
   MergeResult,
   ProductMetrics,
+  TaskDeliveryView,
   TaskEvent,
   TaskInstruction,
+  TaskOutcomeView,
   TaskReviewComment,
   TaskSummary,
   MessagesResponse,
@@ -293,6 +297,8 @@ export interface WorkspaceUpdatePayload {
   name?: string;
   baseBranch?: string;
   color?: string;
+  /** 工作区级 git 交付习惯（自由文本，空串表示清空约定）。 */
+  gitHabit?: string;
 }
 
 export type WorkflowAction = 'start' | 'pause' | 'resume' | 'retry' | 'cancel';
@@ -376,6 +382,10 @@ export const api = {
     request<WorkspaceArchiveResult>('POST', `/workspaces/${enc(id)}/archive`),
   revealWorkspace: (id: string) =>
     request<{ ok: true; path: string }>('POST', `/workspaces/${enc(id)}/reveal`),
+  // 工作区 git 交付习惯：GET 返回解析结果（来源 + 授权），PUT 保存显式约定的文本（空串清空）
+  getWorkspaceGitHabit: (id: string) => request<{ habit: GitHabit }>('GET', `/workspaces/${enc(id)}/git-habit`),
+  saveWorkspaceGitHabit: (id: string, text: string) =>
+    request<{ habit: GitHabit }>('PUT', `/workspaces/${enc(id)}/git-habit`, { text }),
   fsList: (path?: string) => request<FsListResponse>('GET', `/fs/list${qs({ path })}`),
 
   // ---------- 会话与对话 ----------
@@ -406,9 +416,6 @@ export const api = {
   /** 会话级思考强度：auto 跟随模型默认，off 关闭，low/medium/high 指定档位。 */
   setSessionThinking: (id: string, effort: ThinkingEffort) =>
     request<{ session: Session }>('POST', `/sessions/${enc(id)}/thinking`, { effort }),
-  /** 会话级咨询命令开关：仅 chat 会话可设置；开启后咨询轮可执行只读/查询类命令且逐条审批。 */
-  setSessionConsultExec: (id: string, allow: boolean) =>
-    request<{ session: Session }>('POST', `/sessions/${enc(id)}/consult-exec`, { allow }),
   getMessages: (id: string) => request<MessagesResponse>('GET', `/sessions/${enc(id)}/messages`),
   sendMessage: (id: string, content: string, attachmentIds?: string[]) =>
     request<SendMessageResponse>('POST', `/sessions/${enc(id)}/messages`, {
@@ -538,11 +545,20 @@ export const api = {
   verificationAccept: (id: string) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/workflow/verification-accept`),
   // ---------- 2.1 任务协作：验收、补充说明、事件流（总控模式下计划由总控直接派发，不再有计划编辑/确认接口） ----------
-  // 验收会触发自动交付（提交/合并/推送），给更长的请求超时
+  // 验收只标记状态（写 acceptedAt），不执行任何 git 操作；代码保留在任务分支 / 工作树。
   acceptTask: (id: string) =>
-    request<{ workflow: WorkflowView; task: Session }>('POST', `/tasks/${enc(id)}/accept`, undefined, { timeoutMs: 120_000 }),
-  // 验收后自动交付失败时重试（POST /api/tasks/:id/deliver/retry → { workflow }）
-  retryDelivery: (id: string) => request<{ workflow?: WorkflowView }>('POST', `/tasks/${enc(id)}/deliver/retry`),
+    request<{ workflow: WorkflowView; task: Session }>('POST', `/tasks/${enc(id)}/accept`, undefined, { timeoutMs: 60_000 }),
+  // ---------- 2.2 成果事实包与交付动作 ----------
+  // GET /api/tasks/:id/outcome → { outcome }：代码位置、改动概况、验证证据、git 习惯、最近交付状态（只读）
+  taskOutcome: (id: string) => request<{ outcome: TaskOutcomeView }>('GET', `/tasks/${enc(id)}/outcome`),
+  // POST /api/tasks/:id/deliver/:action → { delivery, outcome }；started:false（未授权且未确认）→ 409 + reason
+  deliverAction: (id: string, action: DeliveryAction, confirmed?: boolean) =>
+    request<{ delivery: TaskDeliveryView | null; outcome: TaskOutcomeView | null }>(
+      'POST',
+      `/tasks/${enc(id)}/deliver/${enc(action)}`,
+      confirmed === undefined ? {} : { confirmed },
+      { timeoutMs: 180_000 },
+    ),
   reworkTask: (id: string, reason: string) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/rework`, { reason }),
   addInstruction: (id: string, content: string) =>

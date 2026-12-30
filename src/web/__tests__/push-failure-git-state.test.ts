@@ -385,24 +385,37 @@ describe('detectGitOperationInProgress：主仓进行中的人工 git 操作', (
 });
 
 describe('交付集成：推送失败分类与进行中 git 操作守卫', () => {
-  test('远端钩子以分支保护拒绝推送：交付 failed，文案指向分支保护而非网络/凭据', async () => {
+  test('远端钩子以分支保护拒绝推送：merge 成功、push failed，文案指向分支保护而非网络/凭据', async () => {
     const ctx = setup('protected');
-    const { task, branch } = createWorktreeTaskWithChange(ctx, 'task-protected-1');
+    const { task, wtDir, branch } = createWorktreeTaskWithChange(ctx, 'task-protected-1');
     installPreReceiveHook(ctx, 'echo "error: GH006: Protected branch update failed for refs/heads/master" >&2\nexit 1');
-    ctx.delivery.start(task.id);
+    // 显式动作：先 merge（本地成功），再 push（被远端拒绝）
+    const merged = await ctx.delivery.startAction(task.id, 'merge', { confirmed: true });
+    expect(merged.started).toBe(true);
+    await ctx.delivery.waitForIdle(task.id);
+    expect(ctx.delivery.getDelivery(task.id)?.status).toBe('done');
+    const pushed = await ctx.delivery.startAction(task.id, 'push', { confirmed: true });
+    expect(pushed.started).toBe(true);
     await ctx.delivery.waitForIdle(task.id);
     const view = ctx.delivery.getDelivery(task.id);
     expect(view?.status).toBe('failed');
+    expect(view?.action).toBe('push');
     expect(view?.error || '').toContain('分支保护');
-    // 合并结果已保存在本地 master，不会被清理掉任务分支
+    // 合并结果仍保存在本地 master；动作化后不清理任务分支与 worktree
+    expect(view?.mergeCommit).toBe(git(ctx.repo, ['rev-parse', 'master']));
     expect(git(ctx.repo, ['rev-parse', '--verify', `refs/heads/${branch}`]).length).toBeGreaterThan(0);
+    expect(fs.existsSync(wtDir)).toBe(true);
   });
 
   test('远端拒绝且输出含 non-fast-forward：文案提示远端有新提交、重试会重新合并', async () => {
     const ctx = setup('nonff');
     const { task } = createWorktreeTaskWithChange(ctx, 'task-nonff-1');
     installPreReceiveHook(ctx, 'echo "! [rejected] master -> master (non-fast-forward)" >&2\nexit 1');
-    ctx.delivery.start(task.id);
+    const merged = await ctx.delivery.startAction(task.id, 'merge', { confirmed: true });
+    expect(merged.started).toBe(true);
+    await ctx.delivery.waitForIdle(task.id);
+    const pushed = await ctx.delivery.startAction(task.id, 'push', { confirmed: true });
+    expect(pushed.started).toBe(true);
     await ctx.delivery.waitForIdle(task.id);
     const view = ctx.delivery.getDelivery(task.id);
     expect(view?.status).toBe('failed');
@@ -410,7 +423,7 @@ describe('交付集成：推送失败分类与进行中 git 操作守卫', () =>
     expect(view?.error || '').not.toContain('修复网络或凭据');
   });
 
-  test('主仓处于进行中的 rebase：交付安全中止并提示，任务分支与 base 不被改动', async () => {
+  test('主仓处于进行中的 rebase：交付动作安全中止并提示，任务分支与 base 不被改动', async () => {
     const ctx = setup('gitop-guard');
     const { task, wtDir, branch } = createWorktreeTaskWithChange(ctx, 'task-gitop-1');
     const masterBefore = git(ctx.repo, ['rev-parse', 'master']);
@@ -418,7 +431,8 @@ describe('交付集成：推送失败分类与进行中 git 操作守卫', () =>
     // 模拟主仓有进行中的人工操作：git 的 rebase-merge 状态目录
     fs.mkdirSync(path.join(ctx.repo, '.git', 'rebase-merge'), { recursive: true });
 
-    ctx.delivery.start(task.id);
+    const first = await ctx.delivery.startAction(task.id, 'merge', { confirmed: true });
+    expect(first.started).toBe(true);
     await ctx.delivery.waitForIdle(task.id);
 
     const view = ctx.delivery.getDelivery(task.id);
@@ -432,12 +446,14 @@ describe('交付集成：推送失败分类与进行中 git 操作守卫', () =>
     expect(git(ctx.repo, ['rev-parse', '--verify', `refs/heads/${branch}`])).toBe(taskBefore);
     // 主仓状态目录未被清理（交付没有吞掉用户的人工操作状态）
     expect(fs.existsSync(path.join(ctx.repo, '.git', 'rebase-merge'))).toBe(true);
-    // 中止后清除状态，重试交付可以正常完成（幂等可恢复）
+    // 中止后清除状态，重新触发 merge 动作可以完成（幂等可恢复）
     fs.rmSync(path.join(ctx.repo, '.git', 'rebase-merge'), { recursive: true, force: true });
-    const retry = ctx.delivery.retry(task.id);
+    const retry = await ctx.delivery.startAction(task.id, 'merge', { confirmed: true });
     expect(retry.started).toBe(true);
     await ctx.delivery.waitForIdle(task.id);
-    expect(ctx.delivery.getDelivery(task.id)?.status).toBe('done');
+    const done = ctx.delivery.getDelivery(task.id);
+    expect(done?.status).toBe('done');
+    expect(done?.mergeCommit).toBe(git(ctx.repo, ['rev-parse', 'master']));
   });
 });
 

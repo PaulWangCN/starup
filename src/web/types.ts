@@ -6,8 +6,11 @@
 
 // 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
 import type {
+  DeliveryAction,
+  GitHabit,
   PlanPhase,
   TaskDeliveryView,
+  TaskOutcomeView,
   AcceptanceBrowserEvidence,
   BoardStage,
   CheckpointKind,
@@ -34,6 +37,7 @@ import type {
   StageKind,
   StepStatus,
   StepUsageView,
+  SubagentToolMeta,
   TaskArtifact,
   TaskCheckpoint,
   TaskPhase,
@@ -188,6 +192,7 @@ export type {
   StageKind,
   StepStatus,
   StepUsageView,
+  SubagentToolMeta,
   TaskArtifact,
   TaskCheckpoint,
   TaskEvent,
@@ -338,8 +343,6 @@ export interface SessionRow {
   modelId: string | null;
   /** 会话级思考强度；'auto' 或缺省表示跟随模型默认。 */
   thinkingEffort?: ThinkingEffort;
-  /** 是否允许普通咨询轮执行受控只读命令（仅 kind === 'chat' 可设置；缺省/false 为固定只读）。 */
-  allowConsultExec?: boolean;
   taskStatus: TaskStatus | null;
   taskOrder: number | null;
   statusChangedAt: number | null;
@@ -483,6 +486,8 @@ export type SessionEvent =
       result?: string;
       error?: string;
       durationMs: number;
+      /** delegate_task / dispatch_worker 的结构化子代理关联元数据。 */
+      subagent?: SubagentToolMeta | null;
     }
   | { seq: number; type: 'assistant_message'; message: UiMessage }
   | { seq: number; type: 'user_message'; message: UiMessage }
@@ -615,7 +620,7 @@ export interface WorkflowView extends WorkflowSummary {
   phases: PlanPhase[];
   runs: TaskRun[];
   artifacts: TaskArtifact[];
-  /** 验收通过后的自动交付状态（提交 → 合并主分支 → 推送）。 */
+  /** 最近一次按需 git 交付动作（commit / merge / push）的状态；验收本身不写入。 */
   delivery: TaskDeliveryView | null;
   checkpoints: TaskCheckpoint[];
   agents: Agent[];
@@ -947,4 +952,12 @@ export interface EvolutionOverview {
   samples: { windowTasks: number; windowDays: number; inProgress: number; terminal: number };
 }
 
-export type { PlanPhase, PlanRevisionStep, TaskDeliveryView, DeliveryStatus } from '../shared/apiTypes';
+export type {
+  DeliveryAction,
+  DeliveryStatus,
+  GitHabit,
+  PlanPhase,
+  PlanRevisionStep,
+  TaskDeliveryView,
+  TaskOutcomeView,
+} from '../shared/apiTypes';

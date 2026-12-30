@@ -356,6 +356,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
               success: !!evt.success,
               result: evt.result ?? evt.error ?? null,
               durationMs: typeof evt.durationMs === 'number' ? evt.durationMs : null,
+              ...(evt.subagent ? { subagent: evt.subagent } : {}),
             };
             const exists = base.toolCalls.some((t) => t.id === callId);
             const created: LiveToolCall = {
@@ -366,6 +367,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
               success: !!evt.success,
               result: evt.result ?? evt.error ?? null,
               durationMs: typeof evt.durationMs === 'number' ? evt.durationMs : null,
+              ...(evt.subagent ? { subagent: evt.subagent } : {}),
             };
             return {
               ...base,
