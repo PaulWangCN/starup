@@ -343,7 +343,10 @@ describe('merge 运行模式 — runConflictResolveTurn', () => {
     srv.store.upsertTaskDelivery({
       taskId,
       status: 'done',
+      lastAction: 'merge',
       commit: 'deadbeef',
+      mergeCommit: 'deadbeef',
+      mergedAt: at,
       branch: 'master',
       baseBranch: 'master',
       error: null,

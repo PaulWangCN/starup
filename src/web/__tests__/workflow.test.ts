@@ -5,7 +5,8 @@
  * 新架构不再有固定计划步骤 / 计划审批 / 独立评审 / 自动返工 / 降级门禁：
  * - 内置总控独享 dispatch_worker / wait_worker / merge_worker / complete_task 等协作工具；
  * - worker 是独立会话，Git 仓库中拿到独立 worktree + 分支，完成后由总控合并回任务目录；
- * - 总控调用 complete_task 后任务进入待验收，再由用户验收并触发自动交付。
+ * - 总控调用 complete_task 后任务进入待验收；用户验收只标记状态（不执行任何 git 写入），
+ *   需要提交/合并/推送时再显式触发交付动作（POST /api/tasks/:id/deliver/:action）。
  */
 import * as fs from 'fs';
 import * as http from 'http';
@@ -38,6 +39,11 @@ let scenario: Scenario = 'worker-git';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/** 在指定目录执行 git 并返回去掉首尾空白的 stdout（继承 beforeAll 里的空 git 配置环境）。 */
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
 async function api(method: string, urlPath: string, body?: any): Promise<{ status: number; data: any }> {
@@ -446,7 +452,7 @@ test('看板只读总览、只读内置总控 Agent 与长期 Agent 写接口下
   expect((await api('GET', `/boards/${def.id}`)).status).toBe(404);
 });
 
-test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 complete_task → 合并成果 → 待验收 → 验收触发自动交付', async () => {
+test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 complete_task → 合并成果 → 待验收 → 验收只标记状态（git 改动按需触发）', async () => {
   scenario = 'worker-git';
   const requestStart = requests.length;
   const ws = await createWorkspace('worker-git', true);
@@ -507,18 +513,30 @@ test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 c
   expect(toolNames(workerReqs[0])).not.toContain('submit_plan');
   expect(toolNames(workerReqs[0])).not.toContain('complete_task');
 
-  // 验收触发自动交付（无远程仓库时只做本地提交/合并，最终 done 或 skipped，不得 failed）
+  // 验收只改状态：写入 acceptedAt、打 accepted 事件；不执行任何 git 写入、不产生 task_deliveries 记录
+  const headBeforeAccept = git(ws.dir, ['rev-parse', 'HEAD']);
+  const statusBeforeAccept = git(ws.dir, ['status', '--porcelain']);
+  // 子代理成果已由 merge_worker 提交到任务分支（WORKER_DONE.md 在 HEAD 中），工作区干净
+  expect(git(ws.dir, ['show', 'HEAD:WORKER_DONE.md'])).toBe('done by worker');
+  expect(statusBeforeAccept).toBe('');
   const accepted = await api('POST', `/tasks/${taskId}/workflow/accept`);
   expect(accepted.status).toBe(200);
   expect(accepted.data.workflow.plan.acceptedAt).toBeGreaterThan(0);
   expect(accepted.data.workflow.phase).toBe('delivered');
-  const delivered = await waitWorkflow(
-    taskId,
-    (v) => !!v.delivery && ['done', 'skipped', 'failed'].includes(v.delivery.status),
-    20000,
-    '等待自动交付收口'
-  );
-  expect(delivered.delivery.status).not.toBe('failed');
+  expect(accepted.data.workflow.delivery).toBeNull();
+  expect(store.getTaskDelivery(taskId)).toBeNull();
+  expect(git(ws.dir, ['rev-parse', 'HEAD'])).toBe(headBeforeAccept);
+  expect(git(ws.dir, ['status', '--porcelain'])).toBe(statusBeforeAccept);
+  const acceptedEvents = store.listTaskEvents(taskId).filter((e: any) => e.type === 'accepted');
+  expect(acceptedEvents).toHaveLength(1);
+  expect(acceptedEvents[0].detail).toContain('验收只标记状态，不执行 git 操作；代码保留在任务分支/工作树');
+  // 成果事实包：代码仍在任务工作目录（当前分支），工作区干净、无交付记录
+  const outcomeBefore = await api('GET', `/tasks/${taskId}/outcome`);
+  expect(outcomeBefore.status).toBe(200);
+  expect(outcomeBefore.data.outcome.acceptedAt).toBeGreaterThan(0);
+  expect(outcomeBefore.data.outcome.delivery).toBeNull();
+  expect(outcomeBefore.data.outcome.git).toMatchObject({ dirty: false, commitsAhead: 0, hasOrigin: false });
+  expect(outcomeBefore.data.outcome.git.workDir).toBe(ws.dir);
 
   // 检查点仍在 Git 任务工作区生效：手动快照 → 回滚并自动备份 → 再还原，事件可追溯。
   const manual = await api('POST', `/tasks/${taskId}/checkpoints`, { label: '交付后手动快照' });
@@ -533,6 +551,21 @@ test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 c
   expect(restore.status).toBe(200);
   const checkpointEvents = (await api('GET', `/tasks/${taskId}/events`)).data.events.map((e: any) => e.type);
   expect(checkpointEvents).toEqual(expect.arrayContaining(['checkpoint_created', 'checkpoint_restored']));
+
+  // 需要交付时显式触发动作：写入新改动后 commit 提交当前分支改动（无需确认），不改变验收状态
+  fs.writeFileSync(path.join(ws.dir, 'AFTER_ACCEPT.md'), 'after accept\n', 'utf8');
+  const headBeforeDeliver = git(ws.dir, ['rev-parse', 'HEAD']);
+  const committed = await api('POST', `/tasks/${taskId}/deliver/commit`, { commit_message: 'feat: 验收后按需提交' });
+  expect(committed.status).toBe(200);
+  expect(committed.data.delivery.status).toBe('done');
+  expect(committed.data.delivery.action).toBe('commit');
+  expect(committed.data.delivery.commit).not.toBe(headBeforeDeliver);
+  expect(committed.data.delivery.commit).toBe(git(ws.dir, ['rev-parse', 'HEAD']));
+  expect(git(ws.dir, ['log', '-1', '--format=%s'])).toBe('feat: 验收后按需提交');
+  expect(git(ws.dir, ['status', '--porcelain'])).toBe('');
+  expect(committed.data.outcome.git.dirty).toBe(false);
+  expect(committed.data.outcome.delivery.action).toBe('commit');
+  expect(git(ws.dir, ['show', 'HEAD:AFTER_ACCEPT.md'])).toBe('after accept');
 });
 
 test('非 Git 工作区回退共享目录：worker 直接写任务目录，branch 为空时无需合并即可完成', async () => {
@@ -943,4 +976,112 @@ test('无效配置不产生脏任务：未知工作区、空标题；传入的�
   expect(noTitle.status).toBe(400);
 
   // 新建任务固定由内置总控承担：历史 agentId 不再作为校验门槛，也不会创建脏任务。
+});
+
+test('git 交付习惯与按需交付路由：GET/PUT git-habit、GET outcome、POST deliver/:action 的确认门禁与 409/400/404', async () => {
+  scenario = 'worker-shared';
+  const ws = await createWorkspace('git-habit-routes', true);
+
+  // 默认无约定：来源 none、均未授权
+  const h0 = await api('GET', `/workspaces/${ws.id}/git-habit`);
+  expect(h0.status).toBe(200);
+  expect(h0.data.habit).toEqual({ source: 'none', text: '', allowsMerge: false, allowsPush: false });
+
+  // 工作区根 AGENTS.md 的 git 小节自动成为约定
+  fs.writeFileSync(path.join(ws.dir, 'AGENTS.md'), '# 约定\n\n## 提交与合并\n- 可以合并到基线\n- 不要推送\n', 'utf8');
+  const h1 = await api('GET', `/workspaces/${ws.id}/git-habit`);
+  expect(h1.status).toBe(200);
+  expect(h1.data.habit).toMatchObject({ source: 'agents_md', allowsMerge: true, allowsPush: false });
+  expect(h1.data.habit.text).toContain('可以合并到基线');
+
+  // 工作区设置覆盖 AGENTS.md；非字符串 text → 400
+  expect((await api('PUT', `/workspaces/${ws.id}/git-habit`, { text: 123 })).status).toBe(400);
+  expect((await api('PUT', `/workspaces/ghost/git-habit`, { text: '可以合并' })).status).toBe(404);
+  const put = await api('PUT', `/workspaces/${ws.id}/git-habit`, { text: '可以合并，可以推送到 origin' });
+  expect(put.status).toBe(200);
+  expect(put.data.habit).toMatchObject({
+    source: 'workspace',
+    text: '可以合并，可以推送到 origin',
+    allowsMerge: true,
+    allowsPush: true,
+  });
+  const h2 = await api('GET', `/workspaces/${ws.id}/git-habit`);
+  expect(h2.data.habit).toMatchObject({ source: 'workspace', allowsMerge: true, allowsPush: true });
+
+  // 成果事实包：新建任务可读，默认干净、无交付记录
+  // 不带 description 且 autoFlow:false：避免触发对话消息/自动流程，路由用例只验证 HTTP 契约
+  const created = await api('POST', '/tasks', {
+    title: '按需交付路由',
+    workspaceId: ws.id,
+    agentId: 'builtin-assistant',
+    isolation: false,
+    autoFlow: false,
+  });
+  expect(created.status).toBe(201);
+  const taskId = created.data.task.id as string;
+  const out0 = await api('GET', `/tasks/${taskId}/outcome`);
+  expect(out0.status).toBe(200);
+  expect(out0.data.outcome.taskId).toBe(taskId);
+  expect(out0.data.outcome.acceptedAt).toBeNull();
+  expect(out0.data.outcome.delivery).toBeNull();
+  expect(out0.data.outcome.habit).toMatchObject({ source: 'workspace', allowsPush: true });
+  // AGENTS.md 刚写入、尚未提交 → 工作区 dirty；改动统计只算已跟踪文件差异（无已跟踪改动）
+  expect(out0.data.outcome.git).toMatchObject({ dirty: true, commitsAhead: 0, hasOrigin: false, filesChanged: 0 });
+  expect((await api('GET', '/tasks/ghost-task/outcome')).status).toBe(404);
+
+  // 不支持的动作 → 400；不存在的任务 → 404
+  expect((await api('POST', `/tasks/${taskId}/deliver/bogus`, {})).status).toBe(400);
+  expect((await api('POST', '/tasks/ghost-task/deliver/commit', {})).status).toBe(404);
+
+  // commit 无需确认：提交工作区改动并返回最新交付状态与成果事实包
+  fs.writeFileSync(path.join(ws.dir, 'route.txt'), 'route change\n', 'utf8');
+  const committed = await api('POST', `/tasks/${taskId}/deliver/commit`, { commit_message: 'feat: 路由提交' });
+  expect(committed.status).toBe(200);
+  expect(committed.data.delivery).toMatchObject({ status: 'done', action: 'commit' });
+  expect(committed.data.delivery.commit).toBe(git(ws.dir, ['rev-parse', 'HEAD']));
+  expect(git(ws.dir, ['log', '-1', '--format=%s'])).toBe('feat: 路由提交');
+  expect(git(ws.dir, ['status', '--porcelain'])).toBe('');
+  expect(committed.data.outcome.git.dirty).toBe(false);
+  expect(committed.data.outcome.delivery.action).toBe('commit');
+
+  // 已授权的工作区：merge 无需 confirmed 直接成功（direct 模式记录当前分支）
+  const merged = await api('POST', `/tasks/${taskId}/deliver/merge`, {});
+  expect(merged.status).toBe(200);
+  expect(merged.data.delivery).toMatchObject({ status: 'done', action: 'merge' });
+  expect(merged.data.delivery.mergedAt).toBeGreaterThan(0);
+
+  // 无 origin 时 push 无法启动 → 409 且说明原因
+  const noOriginPush = await api('POST', `/tasks/${taskId}/deliver/push`, { confirmed: true });
+  expect(noOriginPush.status).toBe(409);
+  expect(String(noOriginPush.data.error || '')).toContain('origin');
+
+  // 未约定 git 习惯的工作区：merge / push 未带 confirmed → 409（needsConfirmation 原因），不带任何 git 写入
+  const plain = await createWorkspace('git-deliver-plain', true);
+  const plainTask = await api('POST', '/tasks', {
+    title: '未约定习惯的交付',
+    workspaceId: plain.id,
+    agentId: 'builtin-assistant',
+    isolation: false,
+    autoFlow: false,
+  });
+  expect(plainTask.status).toBe(201);
+  const plainId = plainTask.data.task.id as string;
+  fs.writeFileSync(path.join(plain.dir, 'plain.txt'), 'plain change\n', 'utf8');
+  const plainHead = git(plain.dir, ['rev-parse', 'HEAD']);
+  const refusedMerge = await api('POST', `/tasks/${plainId}/deliver/merge`, {});
+  expect(refusedMerge.status).toBe(409);
+  expect(String(refusedMerge.data.error || '')).toContain('未约定 git 交付习惯');
+  expect(String(refusedMerge.data.error || '')).toContain('confirmed');
+  expect(store.getTaskDelivery(plainId)).toBeNull();
+  expect(git(plain.dir, ['rev-parse', 'HEAD'])).toBe(plainHead);
+  const refusedPush = await api('POST', `/tasks/${plainId}/deliver/push`, {});
+  expect(refusedPush.status).toBe(409);
+  expect(String(refusedPush.data.error || '')).toContain('工作区未约定 git 交付习惯');
+  expect(store.getTaskDelivery(plainId)).toBeNull();
+
+  // 带 confirmed 的 merge 成功：先自动提交脏改动再记录合并（本地，不推送）
+  const confirmedMerge = await api('POST', `/tasks/${plainId}/deliver/merge`, { confirmed: true });
+  expect(confirmedMerge.status).toBe(200);
+  expect(confirmedMerge.data.delivery).toMatchObject({ status: 'done', action: 'merge' });
+  expect(git(plain.dir, ['show', `HEAD:plain.txt`])).toBe('plain change');
 });

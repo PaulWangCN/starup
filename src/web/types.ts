@@ -621,7 +621,7 @@ export interface WorkflowView extends WorkflowSummary {
   phases: PlanPhase[];
   runs: TaskRun[];
   artifacts: TaskArtifact[];
-  /** 验收通过后的自动交付状态（提交 → 合并主分支 → 推送）。 */
+  /** 最近一次按需 git 交付动作（commit / merge / push）的状态；验收本身不写入。 */
   delivery: TaskDeliveryView | null;
   checkpoints: TaskCheckpoint[];
   agents: Agent[];
