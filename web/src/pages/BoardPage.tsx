@@ -18,7 +18,6 @@ import { api, errMsg } from '../api';
 import {
   TASK_PHASE_LABELS,
   type Board,
-  type InboxItem,
   type InboxView,
   type Session,
   type TaskPhase,
@@ -434,7 +433,7 @@ export function BoardPage() {
           n +
           g.items.filter(
             (it) =>
-              ((it as InboxItem & { targetKind?: 'task' | 'chat' }).targetKind ?? 'task') !== 'chat' && myTasks.has(it.taskId),
+              (it.targetKind ?? 'task') !== 'chat' && myTasks.has(it.taskId),
           ).length,
         0,
       )

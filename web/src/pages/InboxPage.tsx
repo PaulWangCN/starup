@@ -68,16 +68,14 @@ const GROUP_FALLBACK_DESC: Record<InboxKey, string> = {
 };
 
 /**
- * 收件箱条目的跳转目标：普通对话页里 ask_user 产生的提问（targetKind='chat' + sessionId）
- * 跳回对应对话，其余（缺省或 targetKind='task'）维持跳任务主页。
- * 这两个字段由后端新增，共享类型合并前先按本地宽松结构读取，避免阻塞前端实现。
+ * 收件箱条目的跳转目标契约定在共享类型 InboxItem 上：普通对话页里 ask_user 产生的提问
+ * 带 targetKind='chat' 与 sessionId，跳 /chat/:sessionId；其余（缺省或 targetKind='task'）
+ * 按任务条目跳 /tasks/:taskId。
  */
-type InboxItemWithTarget = InboxItem & { targetKind?: 'task' | 'chat'; sessionId?: string };
 
 /** 对话类提问返回其 sessionId，其它条目返回 null。 */
 function chatSessionOf(item: InboxItem): string | null {
-  const it = item as InboxItemWithTarget;
-  return it.targetKind === 'chat' && it.sessionId ? it.sessionId : null;
+  return item.targetKind === 'chat' && item.sessionId ? item.sessionId : null;
 }
 
 function isChatInboxItem(item: InboxItem): boolean {
