@@ -2509,7 +2509,7 @@ export class WebRunner {
       type: 'info',
       phase: 'system',
       actorKind: 'system',
-      actorName: '自动交付',
+      actorName: '合并冲突处理',
       title: '合并冲突已通知总控自动处理',
       detail: `合并到 ${info.baseBranch} 发生冲突：${listText}。已通知总控在任务对话中解决（仅提交到任务分支 ${info.taskBranch}，不改基线、不 push），本轮结束后自动重试交付。`,
       status: 'info',
