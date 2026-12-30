@@ -136,4 +136,23 @@ describe('GET /api/approvals 按会话过滤', () => {
     expect(b.ids).toEqual(['b-pending-1']);
     expect(a2.ids).toEqual(['a-pending-1', 'a-pending-2']);
   });
+
+  // 放在最后：会真实改变 a-pending-2 的状态（对应会话页内联审批点「允许一次」后停靠栏消失）
+  it('在会话内批准一条审批后，该会话的 pending 列表不再返回它', async () => {
+    const decideRes = await fetch(`${srv.url}/api/approvals/a-pending-2`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision: 'approve_once', note: '用户在会话页允许一次' }),
+    });
+    expect(decideRes.status).toBe(200);
+    const body = (await decideRes.json()) as { approval: ApprovalRequest };
+    const decided = body.approval;
+    expect(decided.status).toBe('approved');
+
+    const after = await getApprovals('?status=pending&sessionId=sess-a');
+    expect(after.ids).toEqual(['a-pending-1']);
+    // 其它会话的待审批不受影响
+    const other = await getApprovals('?status=pending&sessionId=sess-b');
+    expect(other.ids).toEqual(['b-pending-1']);
+  });
 });
