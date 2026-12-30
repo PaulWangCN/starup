@@ -60,6 +60,7 @@ import {
   sendFailureFallback,
   steerFailureFallback,
   TASK_NO_MODEL_MESSAGE,
+  taskChatRunning,
   taskComposerAvailability,
   taskComposerPlaceholder,
 } from '../lib/taskChatComposer';
@@ -542,8 +543,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
 
   const plan = wf?.plan ?? null;
   const running = !!wf?.running;
-  /** 上一次渲染的 running：用于识别「运行 → 停止」转换并清理排队项的自动发送失败记录。 */
-  const prevRunningRef = useRef(running);
+  // 对话区的「运行中」信号：任务工作流运行（wf.running）或任务会话自身有活跃 run（session.running——
+  // 用户在对话里直接发起的 run 通常只体现在 session.running 上，此时 wf.running 仍为 false）。
+  // 仅用于 Composer / 排队 / 插话 / 停止与 ThinkingSwitcher；工作流按钮（暂停、检查点等）继续用 wf.running。
+  const chatRunning = taskChatRunning(running, !!session?.running);
+  /** 上一次渲染的对话区运行状态：用于识别「运行 → 停止」转换并清理排队项的自动发送失败记录。 */
+  const prevRunningRef = useRef(chatRunning);
   // 本地时钟：只做 15 秒一次的粗粒度刷新（供「长时间没有新动态」提示等）。
   // 秒级计时（头部已等待时长等）下沉到各自小组件内部计时，
   // 不再让整个任务页每秒重渲染。
@@ -792,7 +797,8 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
       return false;
     }
     // 运行中发送默认排队：此时直接发送会与当前运行冲突，入队后由队列在当前运行结束后自动发送。
-    if (running) {
+    // 用 chatRunning（含 session.running）：用户在对话里发起的 run 只会刷新 session.running。
+    if (chatRunning) {
       queueIdRef.current += 1;
       const item: TaskQueuedMessage<File> = {
         id: taskQueuedMessageId(Date.now(), queueIdRef.current),
@@ -855,16 +861,16 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
 
   // 运行状态切换：运行结束（含手动停止）后允许重试此前失败的排队项；运行开始时释放自动发送锁。
   useEffect(() => {
-    if (running) autoBusyRef.current = false;
-    autoFailedRef.current = nextAutoFailedOnRunningChange(prevRunningRef.current, running, autoFailedRef.current);
-    prevRunningRef.current = running;
-  }, [running]);
+    if (chatRunning) autoBusyRef.current = false;
+    autoFailedRef.current = nextAutoFailedOnRunningChange(prevRunningRef.current, chatRunning, autoFailedRef.current);
+    prevRunningRef.current = chatRunning;
+  }, [chatRunning]);
 
   // 运行结束（且没有在途发送 / 插话）时自动发送队首；队首失败记录在下次运行结束或用户插话时清除。
   useEffect(() => {
     const head = queueRef.current[0];
     const shouldSend = shouldAutoSendQueueHead({
-      running,
+      running: chatRunning,
       sending: sendingChat,
       autoBusy: autoBusyRef.current,
       steering: steeringRef.current !== null,
@@ -873,7 +879,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
     });
     if (!shouldSend || !head) return;
     void autoSendHead(head);
-  }, [running, sendingChat, queued, autoSendHead]);
+  }, [chatRunning, sendingChat, queued, autoSendHead]);
 
   /** 点击排队项「立即插话」：上传附件后调用 steer，成功即移出队列，失败保留并提示。 */
   const handleSteerQueued = async (id: string) => {
@@ -949,10 +955,10 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
           {providers.data && (
             <ModelSwitcher session={session} providers={providers.data} onChanged={handleSessionChanged} />
           )}
-          <ThinkingSwitcher session={session} onChanged={handleSessionChanged} running={running} />
+          <ThinkingSwitcher session={session} onChanged={handleSessionChanged} running={chatRunning} />
         </div>
       ) : null,
-    [session, providers.data, handleSessionChanged, running],
+    [session, providers.data, handleSessionChanged, chatRunning],
   );
 
   // 发送禁用与提示语义与对话页一致：加载中 / 未配置模型 / worktree 已清理且非已交付任务。
@@ -2172,7 +2178,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 )}
                 <Composer
                   key={taskId}
-                  running={running}
+                  running={chatRunning}
                   stopping={stoppingChat}
                   sending={sendingChat}
                   draftId={taskId}

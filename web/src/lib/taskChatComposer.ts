@@ -82,3 +82,12 @@ export const TASK_FEEDBACK_PLACEHOLDER = '继续和总控沟通，或补充要�
 export function taskComposerPlaceholder(delivered: boolean): string {
   return delivered ? TASK_DELIVERED_PLACEHOLDER : TASK_FEEDBACK_PLACEHOLDER;
 }
+
+/**
+ * 对话区的「运行中」信号：任务工作流运行（wf.running）或任务会话自身有活跃 run（session.running）。
+ * 用户在任务概览对话里直接发起的 run 通常只体现在 session.running 上（此时 wf.running 仍为 false），
+ * 若只看 wf.running 会导致运行中无法排队 / 插话 / 停止生成。
+ */
+export function taskChatRunning(workflowRunning: boolean, sessionRunning: boolean): boolean {
+  return workflowRunning || sessionRunning;
+}

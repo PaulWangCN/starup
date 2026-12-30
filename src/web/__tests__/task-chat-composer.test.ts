@@ -22,6 +22,7 @@ interface TaskChatComposerModule {
   TASK_DELIVERED_PLACEHOLDER: string;
   TASK_FEEDBACK_PLACEHOLDER: string;
   taskComposerPlaceholder(delivered: boolean): string;
+  taskChatRunning(workflowRunning: boolean, sessionRunning: boolean): boolean;
 }
 
 interface TaskChatQueueModule {
@@ -317,5 +318,19 @@ describe('排队消息：队列操作与状态判定', () => {
     expect(queue.nextAutoFailedOnRunningChange(false, true, failed)).toBe(failed);
     expect(queue.nextAutoFailedOnRunningChange(false, false, failed)).toBe(failed);
     expect(queue.nextAutoFailedOnRunningChange(true, true, failed)).toBe(failed);
+  });
+});
+
+describe('taskChatRunning：对话区「运行中」信号', () => {
+  test('工作流运行或会话 run 运行任一为真即视为运行中', () => {
+    // 用户对话直接发起的 run：wf.running 为 false、session.running 为 true，仍必须视为运行中（可排队 / 插话 / 停止）
+    expect(composer.taskChatRunning(false, true)).toBe(true);
+    // 工作流阶段运行（派发子代理 / 验证等）
+    expect(composer.taskChatRunning(true, false)).toBe(true);
+    expect(composer.taskChatRunning(true, true)).toBe(true);
+  });
+
+  test('两者都为 false 时才视为空闲', () => {
+    expect(composer.taskChatRunning(false, false)).toBe(false);
   });
 });
