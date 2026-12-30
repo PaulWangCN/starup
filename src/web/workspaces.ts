@@ -35,7 +35,7 @@ import {
   shortHead,
   slugifyBranch,
 } from './git';
-import { withRepoLock } from './repoLock';
+import { repoLockKeyFor, withRepoLock } from './repoLock';
 import { isLinkedWorktreeDeps, linkWorktreeDeps, removeWorktreeMetadata, unlinkWorktreeDeps } from './worktreeDeps';
 // 共享纯类型统一来自单一类型源；仅类型导入/导出，运行期零依赖、零代码生成。
 import type { GitFileDiff } from '../shared/apiTypes';
@@ -203,7 +203,8 @@ export function invalidateWorkspaceGitCache(): void {
   workspaceGitCache.clear();
 }
 
-async function workspaceGitInfo(row: WorkspaceRow): Promise<GitInfo> {
+/** 工作区 git 探测（10 秒短期缓存）。创建会话等热路径复用它，避免与工作区列表重复 spawn git。 */
+export async function workspaceGitInfo(row: WorkspaceRow): Promise<GitInfo> {
   const key = `${normalizeFsPath(row.path)}\0${row.baseBranch ?? ''}`;
   const now = Date.now();
   const hit = workspaceGitCache.get(key);
@@ -413,14 +414,16 @@ export async function provisionWorktree(
   opts: { sessionId: string; workspaceId: string; repoRoot: string; baseBranch: string; title: string }
 ): Promise<WorktreeRecord> {
   const root = getWorktreeRoot(store);
-  // 根若位于某个 git 仓库内，worktree 目录会被仓库扫描并干扰状态
-  if (await getRepoRoot(root)) {
+  // 根若位于某个 git 仓库内，worktree 目录会被仓库扫描并干扰状态。
+  // 这两次独立的 git 探测并行执行；同时拿到的锁 key 直接传给 withRepoLock，省去再解析一次。
+  const [repoAtRoot, lockKey] = await Promise.all([getRepoRoot(root), repoLockKeyFor(opts.repoRoot)]);
+  if (repoAtRoot) {
     throw new BadRequestError(`Worktree 根目录位于 Git 仓库内（${root}），请在「设置」中改为仓库之外的独立目录`);
   }
   const repoName = path.basename(opts.repoRoot) || 'repo';
   const short = opts.sessionId.replace(/-/g, '').slice(0, 6) || Math.random().toString(36).slice(2, 8);
   // 分支/目录查重与 `git worktree add` 必须在同一把仓库锁内完成，否则两个并发会话可能选中同一个名字。
-  return withRepoLock(opts.repoRoot, async () => {
+  return withRepoLock(lockKey, async () => {
     let branch = '';
     let targetPath = '';
     let found = false;
@@ -623,8 +626,11 @@ export async function worktreeInfo(rec: WorktreeRecord, withSize: boolean): Prom
     return { ...base, exists: false, error: 'worktree 目录不存在', ...(merged !== undefined ? { merged } : {}) };
   }
   try {
-    const dirty = await isDirty(rec.path);
-    const merged = await isBranchMerged(rec.repoRoot, rec.branch, rec.baseBranch);
+    // 两次独立 git 探测并行（各自子进程），省一个串行 RTT。
+    const [dirty, merged] = await Promise.all([
+      isDirty(rec.path),
+      isBranchMerged(rec.repoRoot, rec.branch, rec.baseBranch),
+    ]);
     const sizeBytes = withSize ? dirSizeBytes(rec.path) : undefined;
     return { ...base, exists: true, dirty, merged, ...(sizeBytes !== undefined ? { sizeBytes } : {}) };
   } catch (e: any) {

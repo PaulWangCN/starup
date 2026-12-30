@@ -14,7 +14,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import { gitText } from './git';
 
 function pathIsDir(p: string): boolean {
@@ -76,25 +76,32 @@ function isIgnoredByGit(worktreeDir: string, rel: string): boolean {
 }
 
 /**
- * 确保 worktree 下的 `node_modules` 链接被 Git 忽略。
- * POSIX 上目录符号链接在 Git 看来是文件，`.gitignore` 里的目录规则（如 `node_modules/`）不会命中，
- * `git status` 会把它当未跟踪文件（污染工作树状态，甚至被判脏而阻止合并/交付）。
- * 链接未被忽略时把 `node_modules` 写入该 worktree 自己的本地 exclude（不影响主仓与其它 worktree）。
+ * 判断 node_modules 是否被忽略，覆盖 POSIX 上目录符号链接被 Git 视作非目录的情况。
+ * 用 `git check-ignore` 直接查忽略规则，而不是 `git status --porcelain -- node_modules`：
+ * 刚签出的 worktree 首次 `git status` 会因 racy-git 对全部跟踪文件做内容校验（上百个文件冷读
+ * 在 Windows 上可达数秒），而 check-ignore 不读索引、不扫描工作区，且对已跟踪路径同样报“未忽略”。
  */
-/** 与 `git status` 完全同口径：路径被忽略时 porcelain 对该路径无输出（覆盖 POSIX 链接被视作非目录的情况）。 */
-function isDepsIgnoredByStatus(worktreeDir: string): boolean {
+function isDepsIgnored(worktreeDir: string): boolean {
   try {
-    const out = execFileSync('git', ['-C', worktreeDir, 'status', '--porcelain', '--', 'node_modules'], {
-      encoding: 'utf8', timeout: 15000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    return out === '';
+    const r = spawnSync('git', ['-C', worktreeDir, 'check-ignore', '-q', '--', 'node_modules'], {
+      stdio: 'ignore',
+      timeout: 15000,
+      windowsHide: true,
+    });
+    return r.status === 0;
   } catch {
     return false;
   }
 }
 
+/**
+ * 确保 worktree 下的 `node_modules` 链接被 Git 忽略。
+ * POSIX 上目录符号链接在 Git 看来是文件，`.gitignore` 里的目录规则（如 `node_modules/`）不会命中，
+ * `git status` 会把它当未跟踪文件（污染工作树状态，甚至被判脏而阻止合并/交付）。
+ * 链接未被忽略时把 `node_modules` 写入该 worktree 自己的本地 exclude（不影响主仓与其它 worktree）。
+ */
 export function ensureWorktreeDepsIgnored(worktreeDir: string): boolean {
-  if (isDepsIgnoredByStatus(worktreeDir)) return true;
+  if (isDepsIgnored(worktreeDir)) return true;
   try {
     const out = execFileSync(
       'git',
@@ -110,7 +117,7 @@ export function ensureWorktreeDepsIgnored(worktreeDir: string): boolean {
       const prefix = current && !current.endsWith('\n') ? '\n' : '';
       fs.appendFileSync(exclude, `${prefix}node_modules\r\n`, 'utf8');
     }
-    return isDepsIgnoredByStatus(worktreeDir);
+    return isDepsIgnored(worktreeDir);
   } catch {
     return false;
   }
