@@ -8,7 +8,7 @@
  *   合并冲突的自动通知，以及旧计划状态字段的兼容读取；
  * - 不再有固定的规划/步骤/评审状态机：旧的 submit_plan / report_review / 自动返工 / 降级门禁均已移除。
  */
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { WebStore } from './store';
@@ -21,12 +21,23 @@ import {
   NotFoundError,
   PlanStatus,
   SessionRow,
+  TaskArtifact,
   TaskCheckpoint,
   TaskPlan,
   UiMessage,
+  VerificationFinding,
+  VerificationRecord,
   WorkflowView,
   WorkflowWorker,
 } from './types';
+import {
+  MAX_VERIFICATION_ROUNDS,
+  buildVerificationRecord,
+  formatVerificationContent,
+  parseVerificationRecord,
+  unresolvedImportant,
+  verificationArtifactTitle,
+} from './verificationRecord';
 import { WorkflowHookContext, WorkflowHooks, WorkflowRunInfo, WorkflowTurnResult } from './runner';
 import type { ToolExecutionResult } from './tools';
 import { COORDINATOR_AGENT_ID } from './roles';
@@ -167,6 +178,21 @@ export class WorkflowOrchestrator {
   private mergeConflictRounds = new Map<string, number>();
   private mergeSettling = new Set<string>();
   private mergeLastSettled = new Map<string, string>();
+  /** 正在运行的验证轮次（按任务 id），期间拒绝并发启动/完成。 */
+  private verifying = new Set<string>();
+  /** 进行中的只读验证上下文（按验证子代理会话 id 索引，供 record_verification 回调使用）。 */
+  private verificationContexts = new Map<
+    string,
+    {
+      taskId: string;
+      round: number;
+      previousRound: number | null;
+      fingerprint: string;
+      previousFindings: VerificationFinding[];
+      startedAt: number;
+      recorded?: { artifactId: string; record: VerificationRecord };
+    }
+  >();
 
   constructor(store: WebStore, runner: WorkflowRunnerLike) {
     this.store = store;
@@ -224,6 +250,7 @@ export class WorkflowOrchestrator {
       stopWorker: (ctx, args) => this.stopWorker(ctx, args),
       submitReport: (ctx, args) => this.submitReport(ctx, args),
       completeTask: (ctx, args) => this.completeTask(ctx, args),
+      recordVerification: (ctx, args) => this.recordVerification(ctx, args),
     };
     runner.onAutoFlowTask = (taskId) => {
       setImmediate(() => {
@@ -237,7 +264,7 @@ export class WorkflowOrchestrator {
     runner.onTaskStageChanged = (taskId, from, to, row) => {
       this.handleManualStageChanged(taskId, from, to, row);
     };
-    runner.isTaskBusy = (taskId) => this.busy.has(taskId) || this.mergeAssisting.has(taskId);
+    runner.isTaskBusy = (taskId) => this.busy.has(taskId) || this.mergeAssisting.has(taskId) || this.verifying.has(taskId);
     runner.onTaskRunSettled = (taskId, result) => {
       try {
         if (this.pendingMergeConflicts.has(taskId)) {
@@ -279,6 +306,7 @@ export class WorkflowOrchestrator {
     const running =
       this.busy.has(taskId) ||
       this.mergeAssisting.has(taskId) ||
+      this.verifying.has(taskId) ||
       workers.some((w) => w.status === 'running' || w.status === 'queued') ||
       runs.some((r) => r.status === 'running');
     const terminal = !currentStage || currentStage.kind === 'done' || currentStage.kind === 'cancelled';
@@ -543,6 +571,7 @@ export class WorkflowOrchestrator {
       error: null,
       acceptedAt: null,
       reworkCount: (plan.reworkCount ?? 0) + 1,
+      autoReworkCount: 0,
       updatedAt: now(),
     });
     // 用户已对当前交付提出反馈，该任务未读的总控汇报视为已处理：收件箱自动消项（任务页仍保留汇报记录）。
@@ -621,6 +650,7 @@ export class WorkflowOrchestrator {
       error: null,
       acceptedAt: null,
       reworkCount: (plan.reworkCount ?? 0) + 1,
+      autoReworkCount: 0,
       updatedAt: now(),
     });
     this.recordEvent(taskId, {
@@ -686,6 +716,7 @@ export class WorkflowOrchestrator {
       error: null,
       acceptedAt: null,
       reworkCount: (plan.reworkCount ?? 0) + 1,
+      autoReworkCount: 0,
       updatedAt: now(),
     });
     // 用户已在对话中回应，上一条待验收的汇报视为已处理：收件箱自动消项（任务页的汇报记录仍保留）。
@@ -810,6 +841,7 @@ export class WorkflowOrchestrator {
       error: null,
       acceptedAt: null,
       reworkCount: (plan?.reworkCount ?? 0) + 1,
+      autoReworkCount: 0,
       updatedAt: now(),
     });
     this.store.markReportsReadByTask(taskId);
@@ -848,6 +880,8 @@ export class WorkflowOrchestrator {
     if (idle) {
       // 待验收阶段追加补充说明与对话反馈一致：先重开任务回到执行中并让收件箱消项，再交给总控。
       this.reopenAwaitingAcceptance(taskId);
+      const curPlan = this.store.getTaskPlan(taskId);
+      if (curPlan && (curPlan.autoReworkCount ?? 0) > 0) this.savePlan(curPlan, { autoReworkCount: 0 });
       this.launchCoordinator(taskId, `【补充要求】用户在任务进行中补充了以下要求，请纳入后续工作：\n${note}`);
     }
     return this.getWorkflow(taskId);
@@ -1059,6 +1093,7 @@ export class WorkflowOrchestrator {
       pauseReason: null,
       error: null,
       approvedAt: plan.approvedAt ?? now(),
+      autoReworkCount: 0,
     });
     this.launchCoordinator(taskId, content);
     return this.getWorkflow(taskId);
@@ -1776,11 +1811,38 @@ export class WorkflowOrchestrator {
       let plan = this.store.getTaskPlan(ctx.taskId) ?? this.ensurePlan(ctx.taskId);
       if (plan.status === 'cancelled') return { success: false, error: '任务已取消，不能标记完成' };
       if (plan.acceptedAt) return { success: false, error: '任务已经验收交付，无需再次完成' };
+      if (plan.pauseKind === 'review_failed' && (plan.autoReworkCount ?? 0) >= MAX_VERIFICATION_ROUNDS) {
+        return {
+          success: false,
+          error: `验证已连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，任务已暂停等待用户决策。请调用 ask_user 询问用户：继续让总控修复（用户回复后重新推进）、打回重做，还是接受当前交付；不要自行跳过验证。`,
+        };
+      }
+      // 验证门禁：当前改动必须有对应的结构化验证记录；没有 / 改动已变化 → 自动拉起一轮只读验证。
+      const fingerprint = await this.computeWorkspaceFingerprint(row.cwd);
+      const latest = this.latestVerification(ctx.taskId);
+      let latestRecord: VerificationRecord | null = latest?.record ?? null;
+      let verificationNote = '';
+      if (!latestRecord || latestRecord.fingerprint !== fingerprint) {
+        const outcome = await this.runVerificationRound(ctx.taskId, fingerprint);
+        if (outcome.paused) return { success: false, error: outcome.error ?? '验证连续未通过，任务已暂停等待用户决策。' };
+        if (!outcome.record || !outcome.record.passed) {
+          return { success: false, error: this.formatVerificationFailure(outcome.record, outcome.error ?? '') };
+        }
+        latestRecord = outcome.record;
+        verificationNote = `只读验证子代理第 ${outcome.record.round} 轮验证通过：${snippet(outcome.record.summary, 300)}`;
+      } else if (!latestRecord.passed) {
+        // 当前改动已有未通过的验证记录：不重复跑同一改动，直接回传 findings 要求修复后复验。
+        return { success: false, error: this.formatVerificationFailure(latestRecord, '') };
+      } else {
+        verificationNote = `验证记录（第 ${latestRecord.round} 轮）与当前改动一致且已通过。`;
+      }
+      plan = this.store.getTaskPlan(ctx.taskId) ?? plan;
       this.savePlan(plan, {
         status: 'completed',
         pauseKind: null,
         pauseReason: null,
         error: null,
+        autoReworkCount: 0,
         summary: summary.slice(0, 2000),
       });
       // 任务阶段与计划状态保持一致：完成即离开「执行中」，落到看板的「已完成（待你验收）」阶段。
@@ -1795,18 +1857,455 @@ export class WorkflowOrchestrator {
         actorKind: 'agent',
         actorName: '总控',
         title: '总控确认任务完成，等待用户验收',
-        detail: summary,
+        detail: `${summary}\n\n${verificationNote}`,
         status: 'done',
         payload: { kind: 'task_completed' },
       });
       this.notify(ctx.taskId);
       return {
         success: true,
-        result: '任务已标记为完成并进入待用户验收。请用简洁的最终回复向用户总结成果、验证结果与任何遗留风险；本轮结束后会立即结束。',
+        result: `任务已标记为完成并进入待用户验收（${verificationNote}）。请用简洁的最终回复向用户总结成果、验证结果与任何遗留风险；本轮结束后会立即结束。`,
       };
     } catch (e) {
       return { success: false, error: `标记任务完成失败：${snippet(errText(e), 300)}` };
     }
+  }
+
+  // ------------------------------------------------------------------ 只读验证（结构化验证记录）
+
+  /** 最近一条 review 产物（含旧格式）及其结构化记录（旧格式为 null）。 */
+  private latestVerification(taskId: string): { artifact: TaskArtifact; record: VerificationRecord | null } | null {
+    try {
+      const reviews = this.store.listTaskArtifacts(taskId).filter((a) => a.type === 'review');
+      if (reviews.length === 0) return null;
+      const artifact = reviews[reviews.length - 1];
+      return { artifact, record: parseVerificationRecord(artifact.content) };
+    } catch {
+      return null;
+    }
+  }
+
+  /** 任务工作区当前改动指纹：验证记录只对同一指纹的改动有效（HEAD + diff + 未跟踪内容）。 */
+  private async computeWorkspaceFingerprint(cwd: string | null | undefined): Promise<string> {
+    const base = cwd && fs.existsSync(cwd) ? cwd : '';
+    if (!base) return 'no-workspace';
+    try {
+      const head = await execGit(base, ['rev-parse', '--verify', 'HEAD'], { allowFailure: true, timeoutMs: 10000 });
+      if (head.code === 0) {
+        const [diff, status] = await Promise.all([
+          execGit(base, ['diff', 'HEAD', '--no-color', '--no-ext-diff'], { allowFailure: true, timeoutMs: 30000 }),
+          execGit(base, ['status', '--porcelain', '-uall'], { allowFailure: true, timeoutMs: 20000 }),
+        ]);
+        const hash = createHash('sha1');
+        hash.update(head.stdout.trim());
+        hash.update('\n');
+        hash.update(diff.stdout || '');
+        hash.update('\n');
+        hash.update(status.stdout || '');
+        const untracked = (status.stdout || '')
+          .split(/\r?\n/)
+          .filter((l) => l.startsWith('?? '))
+          .map((l) => l.slice(3).trim().replace(/^"|"$/g, ''));
+        for (const rel of untracked.slice(0, 100)) {
+          try {
+            const full = path.join(base, rel);
+            const st = fs.statSync(full);
+            if (!st.isFile()) continue;
+            hash.update(rel);
+            hash.update(String(st.size));
+            if (st.size <= 512 * 1024) hash.update(fs.readFileSync(full).subarray(0, 512 * 1024));
+          } catch {
+            /* 忽略读不到的未跟踪项 */
+          }
+        }
+        return hash.digest('hex');
+      }
+    } catch {
+      /* 非 Git 工作区走目录指纹 */
+    }
+    try {
+      const hash = createHash('sha1');
+      let count = 0;
+      const walk = (dir: string, prefix: string): void => {
+        if (count >= 2000) return;
+        let entries: fs.Dirent[];
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const ent of entries) {
+          if (count >= 2000) break;
+          if (ent.name === '.git' || ent.name === 'node_modules') continue;
+          const full = path.join(dir, ent.name);
+          const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
+          if (ent.isDirectory()) {
+            walk(full, rel);
+            continue;
+          }
+          if (!ent.isFile()) continue;
+          try {
+            const st = fs.statSync(full);
+            hash.update(`${rel}:${st.size}:${Math.trunc(st.mtimeMs)}\n`);
+            count += 1;
+          } catch {
+            /* ignore */
+          }
+        }
+      };
+      walk(base, '');
+      if (count > 0) return hash.digest('hex');
+    } catch {
+      /* ignore */
+    }
+    return 'unreadable';
+  }
+
+  private insertVerificationArtifact(taskId: string, record: VerificationRecord, stageId: string | null): TaskArtifact {
+    const t = record.reviewedAt ?? now();
+    const artifact: TaskArtifact = {
+      id: `rev-${randomUUID().slice(0, 8)}`,
+      taskId,
+      stepId: null,
+      stageId,
+      type: 'review',
+      title: verificationArtifactTitle(record),
+      content: formatVerificationContent(record),
+      createdAt: t,
+    };
+    this.store.insertTaskArtifact(artifact);
+    return artifact;
+  }
+
+  /** 只读验证子代理（review 模式）提交本轮结构化结论：归一、落 review 产物、写 review_submitted 事件。 */
+  private recordVerification(ctx: WorkflowHookContext, args: any): ToolExecutionResult {
+    try {
+      const entry = ctx.stepId ? this.verificationContexts.get(ctx.stepId) : undefined;
+      if (!entry) return { success: false, error: '当前不在只读验证回合中，无法记录验证结论' };
+      if (entry.recorded) return { success: false, error: '本轮验证结论已提交，不要重复调用 record_verification，请直接结束本轮。' };
+      const input = args && typeof args === 'object' ? args : {};
+      const dropped = { value: 0 };
+      const record = buildVerificationRecord(input, {
+        round: entry.round,
+        previousFindings: entry.previousFindings,
+        previousRound: entry.previousRound,
+        reviewedAt: now(),
+        fingerprint: entry.fingerprint,
+        dropped,
+      });
+      const artifact = this.insertVerificationArtifact(entry.taskId, record, ctx.stageId);
+      entry.recorded = { artifactId: artifact.id, record };
+      const unresolved = unresolvedImportant(record.findings);
+      this.recordEvent(entry.taskId, {
+        type: 'review_submitted',
+        phase: 'verify',
+        actorKind: 'agent',
+        actorName: '只读验证子代理',
+        title: artifact.title,
+        detail: record.summary,
+        status: record.passed ? 'done' : 'failed',
+        artifactId: artifact.id,
+        payload: {
+          passed: record.passed,
+          round: record.round,
+          findingsTotal: record.findings.length,
+          unresolvedImportant: unresolved.length,
+          droppedFindings: dropped.value,
+          commands: record.commands.length,
+        },
+      });
+      this.notify(entry.taskId);
+      const head = record.passed
+        ? `已记录第 ${record.round} 轮验证结论：通过。`
+        : `已记录第 ${record.round} 轮验证结论：未通过，${unresolved.length} 项未解决的重要问题。`;
+      return {
+        success: true,
+        result: `${head}${dropped.value > 0 ? `（已忽略 ${dropped.value} 条缺少证据/文件/行号的发现）` : ''}请用一两句中文总结结束本轮，不要重复调用本工具。`,
+      };
+    } catch (e) {
+      return { success: false, error: `记录验证结论失败：${snippet(errText(e), 300)}` };
+    }
+  }
+
+  /**
+   * 拉起一轮独立只读验证子代理：全新会话 + review 模式（不能写文件，可运行测试/构建命令），
+   * 产出结构化验证记录并写入 task_runs(kind='review')。返回本轮记录与是否因连续失败暂停。
+   */
+  private async runVerificationRound(
+    taskId: string,
+    fingerprint: string
+  ): Promise<{ record: VerificationRecord | null; artifactId?: string; paused?: boolean; error?: string }> {
+    if (this.verifying.has(taskId)) return { record: null, error: '该任务的验证正在进行中，请稍候。' };
+    this.verifying.add(taskId);
+    let reviewerSessionId: string | null = null;
+    let taskRunId: string | null = null;
+    try {
+      const taskRow = this.requireTask(taskId);
+      const plan = this.store.getTaskPlan(taskId) ?? this.ensurePlan(taskId);
+      if (plan.status === 'cancelled') return { record: null, error: '任务已取消，不能进行验证。' };
+      const failedRounds = plan.autoReworkCount ?? 0;
+      if (failedRounds >= MAX_VERIFICATION_ROUNDS) {
+        this.pauseForVerificationCap(taskId, plan);
+        return {
+          record: null,
+          paused: true,
+          error: `验证已连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，任务已暂停等待用户决策。请调用 ask_user 询问用户：继续让总控修复、打回重做，还是接受当前交付；不要自行跳过验证。`,
+        };
+      }
+      const reviews = this.store.listTaskArtifacts(taskId).filter((a) => a.type === 'review');
+      const round = reviews.length + 1;
+      const prevArtifact = reviews.length ? reviews[reviews.length - 1] : null;
+      const prevRecord = prevArtifact ? parseVerificationRecord(prevArtifact.content) : null;
+      const previousFindings = (prevRecord?.findings ?? []).filter((f) => f.disposition === 'open');
+      const startedAt = now();
+      const runId = `trun-${randomUUID().slice(0, 8)}`;
+      const stageId = taskRow.taskStatus ?? '';
+      // 模型继承与子代理一致：设置绑定的子代理模型优先，否则沿用任务行固化的有效模型。
+      const subagentModel = resolveSubagentModel(this.store);
+      const taskModel = subagentModel ? null : resolveEffectiveModel(this.store, taskRow);
+      const reviewer = await this.runner.createWorkflowSession(taskRow, {
+        agentId: COORDINATOR_AGENT_ID,
+        title: `只读验证 · 第 ${round} 轮`,
+        description: '只读验证子代理（review 模式）',
+        cwd: taskRow.cwd,
+        branch: taskRow.branch ?? null,
+        gitMode: 'direct',
+        worktreeId: taskRow.worktreeId ?? null,
+        modelConfigId: subagentModel?.configId ?? taskModel?.record.id ?? null,
+        modelId: subagentModel?.model ?? taskModel?.model ?? null,
+      });
+      reviewerSessionId = reviewer.id;
+      taskRunId = runId;
+      this.store.insertTaskRun({
+        id: runId,
+        taskId,
+        stepId: null,
+        stageId,
+        agentId: COORDINATOR_AGENT_ID,
+        kind: 'review',
+        status: 'running',
+        sessionId: reviewer.id,
+        error: null,
+        summary: null,
+        startedAt,
+        finishedAt: null,
+      });
+      this.verificationContexts.set(reviewer.id, {
+        taskId,
+        round,
+        previousRound: prevRecord?.round ?? null,
+        fingerprint,
+        previousFindings,
+        startedAt,
+      });
+      this.recordEvent(taskId, {
+        type: 'run_started',
+        phase: 'verify',
+        actorKind: 'agent',
+        actorName: '只读验证子代理',
+        title: `开始验证 · 第 ${round} 轮`,
+        detail: '独立只读验证子代理复核当前改动与验证命令，提交结构化验证结论。',
+        status: 'running',
+        runId,
+      });
+      this.notify(taskId);
+      let turnStatus: WorkflowTurnResult['status'] = 'failed';
+      let turnError = '';
+      try {
+        const prompt = this.buildVerificationPrompt(taskRow, { round, previous: prevRecord, previousFindings });
+        const turn = await this.runner.runWorkflowTurn(reviewer.id, prompt, {
+          mode: 'review',
+          taskId,
+          stageId: taskRow.taskStatus,
+          stepId: reviewer.id,
+        });
+        const out = await turn.result;
+        turnStatus = out.status;
+        turnError = out.error ?? '';
+      } catch (e) {
+        turnStatus = 'failed';
+        turnError = errText(e);
+      }
+      const entry = this.verificationContexts.get(reviewer.id);
+      let record = entry?.recorded?.record ?? null;
+      let artifactId = entry?.recorded?.artifactId;
+      if (!record) {
+        // 验证子代理未提交结构化结论或运行失败：落一条未通过记录，保证门禁不被绕过。
+        const reason =
+          turnStatus === 'completed'
+            ? '验证子代理未调用 record_verification 提交结构化验证结论'
+            : `验证子代理运行${turnStatus === 'stopped' ? '被停止' : '失败'}：${snippet(turnError || '未知错误', 400)}`;
+        record = buildVerificationRecord(
+          { passed: false, summary: reason, findings: [], commands: [] },
+          { round, previousFindings, previousRound: prevRecord?.round ?? null, reviewedAt: now(), fingerprint }
+        );
+        const art = this.insertVerificationArtifact(taskId, record, stageId);
+        artifactId = art.id;
+        this.recordEvent(taskId, {
+          type: 'review_submitted',
+          phase: 'verify',
+          actorKind: 'agent',
+          actorName: '只读验证子代理',
+          title: art.title,
+          detail: reason,
+          status: 'failed',
+          artifactId: art.id,
+          payload: { passed: false, round, findingsTotal: record.findings.length, unresolvedImportant: unresolvedImportant(record.findings).length },
+        });
+      }
+      this.verificationContexts.delete(reviewer.id);
+      // 结构化结论已落库即代表本轮结论；未提交记录则上面已按未通过处理。
+      const finalPassed = record.passed;
+      this.store.updateTaskRun(runId, {
+        status: finalPassed ? 'completed' : 'failed',
+        summary: snippet(record.summary, 500),
+        error: finalPassed ? null : snippet(record.summary, 500),
+        finishedAt: now(),
+      });
+      const freshPlan = this.store.getTaskPlan(taskId) ?? plan;
+      if (finalPassed) {
+        this.savePlan(freshPlan, { autoReworkCount: 0 });
+      } else {
+        const nextFailed = (freshPlan.autoReworkCount ?? 0) + 1;
+        this.savePlan(freshPlan, { autoReworkCount: nextFailed });
+        if (nextFailed >= MAX_VERIFICATION_ROUNDS) this.pauseForVerificationCap(taskId, freshPlan);
+      }
+      this.recordEvent(taskId, {
+        type: 'run_finished',
+        phase: 'verify',
+        actorKind: 'agent',
+        actorName: '只读验证子代理',
+        title: `验证结束 · 第 ${round} 轮 · ${finalPassed ? '通过' : '未通过'}`,
+        detail: snippet(record.summary, 600),
+        status: finalPassed ? 'done' : 'failed',
+        runId,
+        startedAt,
+        endedAt: now(),
+      });
+      this.notify(taskId);
+      return {
+        record,
+        artifactId,
+        paused: !finalPassed && (this.store.getTaskPlan(taskId)?.autoReworkCount ?? 0) >= MAX_VERIFICATION_ROUNDS,
+      };
+    } catch (e) {
+      if (reviewerSessionId) this.verificationContexts.delete(reviewerSessionId);
+      if (taskRunId) {
+        try {
+          this.store.updateTaskRun(taskRunId, { status: 'failed', error: snippet(errText(e), 500), finishedAt: now() });
+        } catch {
+          /* ignore */
+        }
+      }
+      return { record: null, error: `启动只读验证失败：${snippet(errText(e), 300)}` };
+    } finally {
+      this.verifying.delete(taskId);
+    }
+  }
+
+  private buildVerificationPrompt(
+    taskRow: SessionRow,
+    opts: { round: number; previous: VerificationRecord | null; previousFindings: VerificationFinding[] }
+  ): string {
+    const parts: string[] = [];
+    parts.push(
+      `【只读验证 · 第 ${opts.round} 轮】请以独立、全新上下文的只读验证子代理身份，在总控提交验收前复核本任务的当前交付。`
+    );
+    parts.push(`任务：${taskRow.title}`);
+    if (taskRow.description) parts.push(`任务描述与验收标准：\n${taskRow.description}`);
+    try {
+      const msgs = this.store
+        .listMessages(taskRow.id)
+        .filter((m) => m.role === 'user' && m.content && !/^【(开始任务|继续任务|重试任务)】/.test(m.content.trim()))
+        .slice(-3);
+      if (msgs.length) {
+        parts.push(
+          '最近的用户要求/反馈：\n' +
+            msgs.map((m) => `- ${snippet(m.content.replace(/\s+/g, ' '), 800)}`).join('\n')
+        );
+      }
+    } catch {
+      /* ignore */
+    }
+    parts.push(
+      `工作区：${taskRow.cwd ?? ''}\n请在该工作目录内用 git status / git diff 查看当前改动并阅读相关源码；不要修改任何文件。`
+    );
+    if (opts.previous && opts.previousFindings.length) {
+      parts.push(
+        `上一轮（第 ${opts.previous.round} 轮）未解决的 findings（本轮必须在 findings 中用相同 id 逐条复评：已修复标 fixed；确认误报或有意为之标 disputed 并写 dispositionNote；仍存在标 open；不要重复报告已修复项）：\n` +
+          opts.previousFindings
+            .map((f) => `- [${f.id}] (${f.severity}) ${f.file}:${f.line} — ${f.title}\n  证据：${snippet(f.evidence, 500)}`)
+            .join('\n')
+      );
+      parts.push(
+        '复核重点：本轮只审自上一轮以来新增/变化的改动（重点验证上述未解决 findings 是否已修复，以及这些改动引入的新问题）；已经通过的改动无需重复展开，也不要重复报告已修复项或旧 nit。'
+      );
+    } else if (opts.previous) {
+      parts.push('复核重点：上一轮已通过；本轮只复核自上一轮以来新增/变化的改动及其影响范围，不要重复展开未变化的旧代码。');
+    }
+    parts.push(
+      [
+        '验证要求：',
+        '1. 对照任务目标与验收标准逐项核对实际改动（重点看 diff 中新增/修改逻辑、边界条件、错误处理、回归风险），不要只评代码风格。',
+        '2. 实际运行可执行的验证命令（测试、类型检查、构建等，按仓库实际脚本），把命令、退出码与关键输出写入 record_verification 的 commands；不要编造运行结果。',
+        '3. 只报真实问题：每条 finding 必须给出 file、line 与 evidence（代码原文或命令输出）；无证据的条目会被系统丢弃。同类问题一次指出所有实例。',
+        '4. 结论必须调用 record_verification 恰好一次提交：passed 仅在确实满足验收标准且无未解决 important 问题时为 true；不要为通过而忽略真实问题，也不要为严格堆无证据的 nit。',
+        '5. 提交结论后用一两句中文总结结束本轮；你没有修改文件或决定验收的权限。',
+      ].join('\n')
+    );
+    return parts.join('\n\n');
+  }
+
+  private formatVerificationFailure(record: VerificationRecord | null, errorText: string): string {
+    if (!record) return `验证未通过：${snippet(errorText || '只读验证子代理未产出有效结论', 400)}。请修复后再次调用 complete_task 复验。`;
+    const unresolved = unresolvedImportant(record.findings);
+    const lines: string[] = [`验证未通过（第 ${record.round} 轮）：${snippet(record.summary, 400)}`];
+    if (unresolved.length) {
+      lines.push(`未解决的重要问题（${unresolved.length} 项）：`);
+      for (const f of unresolved.slice(0, 10)) {
+        lines.push(`- [${f.id}] ${f.file}:${f.line} — ${f.title}（证据：${snippet(f.evidence, 200)}）${f.suggestion ? ` 建议：${snippet(f.suggestion, 200)}` : ''}`);
+      }
+      if (unresolved.length > 10) lines.push(`- 其余 ${unresolved.length - 10} 项见验证产物或「验证」标签页。`);
+    }
+    const fixed = record.findings.filter((f) => f.disposition === 'fixed').length;
+    const disputed = record.findings.filter((f) => f.disposition === 'disputed').length;
+    if (fixed || disputed) lines.push(`本轮复评：已修复 ${fixed} 项，已驳回 ${disputed} 项。`);
+    lines.push(
+      '请逐条修复以上问题（同类问题一并修复，不要只改一处），然后再次调用 complete_task 复验；不要忽略任何 important 问题，也不要尝试绕过验证。'
+    );
+    return lines.join('\n');
+  }
+
+  private pauseForVerificationCap(taskId: string, plan: TaskPlan): void {
+    const latest = this.latestVerification(taskId);
+    const current = this.store.getTaskPlan(taskId) ?? plan;
+    const unresolved = latest?.record ? unresolvedImportant(latest.record.findings) : [];
+    const reason = `只读验证连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，已暂停等待你决策${
+      unresolved.length ? `（仍有 ${unresolved.length} 项未解决的重要问题）` : ''
+    }。查看验证结论后，可在任务对话中回复或点击「继续」让总控修复，也可以取消任务。`;
+    this.savePlan(current, {
+      status: 'paused',
+      pauseKind: 'review_failed',
+      pauseReason: reason,
+      error: unresolved.length
+        ? snippet(unresolved.map((f) => `${f.file}:${f.line} ${f.title}`).join('；'), 500)
+        : '验证未通过',
+    });
+    this.recordEvent(taskId, {
+      type: 'paused',
+      phase: 'verify',
+      actorKind: 'system',
+      actorName: '编排器',
+      title: '验证连续未通过，已暂停等待你决策',
+      detail: reason,
+      status: 'failed',
+      payload: {
+        pauseKind: 'review_failed',
+        round: latest?.record?.round ?? null,
+        unresolvedImportant: unresolved.length,
+      },
+    });
+    this.notify(taskId);
   }
 
   /** 总控save_artifact：保存一个交付产物/说明文档。 */

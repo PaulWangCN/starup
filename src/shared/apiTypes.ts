@@ -584,6 +584,8 @@ export interface VerificationRecord {
   commands: VerificationCommand[];
   reviewedAt?: number;
   previousRound?: number | null;
+  /** 被验证时任务工作区的改动指纹（用于判断验证记录是否对应当前改动）。 */
+  fingerprint?: string;
 }
 
 /** 用户可见阶段：执行中 → 待你验收 → 已交付；已取消单独一支。clarifying 仅用于非任务会话的对话展示。 */

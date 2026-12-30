@@ -268,8 +268,24 @@ class FakeRunner implements WorkflowRunnerLike {
       if (this.activeWorkers > this.maxConcurrentWorkers) this.maxConcurrentWorkers = this.activeWorkers;
     }
     let reply: TurnReply = {};
+    const isReview = wf.mode === 'review';
+    const reviewsBefore = isReview ? this.store.listTaskArtifacts(wf.taskId).filter((a) => a.type === 'review').length : 0;
     try {
       reply = (await this.onTurn(call)) ?? {};
+      // 只读验证回合：测试未显式调用 recordVerification 时，默认提交一份通过的验证结论，
+      // 让非验证主题的用例聚焦自身断言；验证门禁/返工用例可自行在 onTurn 里调用 hooks.recordVerification。
+      if (isReview && reply.status !== 'failed') {
+        const reviewsAfter = this.store.listTaskArtifacts(wf.taskId).filter((a) => a.type === 'review').length;
+        const hook = this.workflowHooks?.recordVerification;
+        if (reviewsAfter === reviewsBefore && typeof hook === 'function') {
+          await hook(call.ctx, {
+            passed: true,
+            summary: '只读验证通过：改动与任务目标一致，验证命令通过。',
+            findings: [],
+            commands: [{ command: 'npm test', exitCode: 0, evidence: 'all tests passed' }],
+          });
+        }
+      }
     } finally {
       if (isWorker) this.activeWorkers -= 1;
     }

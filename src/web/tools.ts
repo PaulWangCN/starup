@@ -65,6 +65,8 @@ export interface WorkflowToolRuntime {
   stopWorker?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
   submitReport?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
   completeTask?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  /** 只读验证子代理（review 模式）提交本轮结构化验证结论。 */
+  recordVerification?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
 }
 
 export interface ToolExecutionResult {
@@ -1349,6 +1351,56 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
   // 不暴露任何编排工具（save_artifact 等）。
   if (mode === 'merge') return [];
   const defs: FunctionToolDef[] = [];
+  if (mode === 'review') {
+    defs.push({
+      type: 'function',
+      function: {
+        name: 'record_verification',
+        description:
+          '只读验证子代理提交本轮结构化验证结论（每轮必须调用一次，且只调用一次）。passed 是总体结论；findings 每条必须有 file、line 与 evidence（命令输出或代码原文证据），缺证据或缺少 file/line 的条目会被丢弃；severity=important 的未解决 finding 会强制结论为未通过，nit 与 pre-existing 不阻断。若本轮传入上一轮 findings，必须对它们逐条复评：在 findings 中用相同 id 给出 disposition（fixed=已验证修复 / disputed=确认误报或有意为之且需 dispositionNote 说明 / open=仍存在），只新增报告新发现的问题，不要重复报告已修复项。commands 记录你实际运行过的验证命令与退出码（未运行任何命令时传空数组，不要编造）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            passed: { type: 'boolean', description: '本轮验证是否通过：不存在未解决的 important finding 且验证目标已达成时为 true' },
+            summary: { type: 'string', description: '本轮验证结论摘要（1-5 句，说明核对范围、运行了什么、结论与主要风险）' },
+            findings: {
+              type: 'array',
+              description: '发现的问题列表（每条必须有 file、line、evidence；无证据的条目会被丢弃）',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string', description: '上轮已有 finding 的 id（复评时原样传回）；新发现可省略由系统分配' },
+                  severity: { type: 'string', enum: ['important', 'nit', 'pre-existing'], description: 'important=阻断验收的真实问题；nit=非阻断小问题；pre-existing=改动前已存在' },
+                  file: { type: 'string', description: '工作区内相对文件路径' },
+                  line: { type: 'number', description: '行号（1 起始）' },
+                  title: { type: 'string', description: '一句话问题描述' },
+                  evidence: { type: 'string', description: '证据：代码原文 / 命令输出片段 / 具体事实（必填）' },
+                  suggestion: { type: 'string', description: '修复建议（可选）' },
+                  disposition: { type: 'string', enum: ['open', 'fixed', 'disputed'], description: '处理状态：open=未解决；fixed=已修复；disputed=误报或有意为之（需 dispositionNote）' },
+                  dispositionNote: { type: 'string', description: 'disposition=disputed 时的理由' },
+                },
+                required: ['severity', 'file', 'line', 'title', 'evidence'],
+              },
+            },
+            commands: {
+              type: 'array',
+              description: '实际运行过的验证命令与结果',
+              items: {
+                type: 'object',
+                properties: {
+                  command: { type: 'string', description: '运行的完整命令' },
+                  exitCode: { type: 'number', description: '退出码（无法获取时省略或 null）' },
+                  evidence: { type: 'string', description: '命令输出摘要（失败时保留关键报错）' },
+                },
+                required: ['command', 'evidence'],
+              },
+            },
+          },
+          required: ['passed', 'summary'],
+        },
+      },
+    });
+  }
   if (mode === 'coordinator') {
     defs.push(
       {
@@ -1536,6 +1588,10 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
     if (name === 'complete_task') {
       if (!ctx.workflow?.completeTask) return { success: false, error: 'complete_task 仅任务总控模式可用' };
       return await ctx.workflow.completeTask(args);
+    }
+    if (name === 'record_verification') {
+      if (!ctx.workflow?.recordVerification) return { success: false, error: 'record_verification 仅只读验证子代理可用' };
+      return await ctx.workflow.recordVerification(args);
     }
     if (name === 'delegate_task') {
       // 委派由运行器在主流程中特殊处理（需要访问会话/模型/用量）；这里只做兜底拒绝，绝不静默成功。

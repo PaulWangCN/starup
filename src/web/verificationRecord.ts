@@ -159,7 +159,14 @@ export function buildVerificationRecord(
     findings?: unknown;
     commands?: unknown;
   },
-  meta: { round: number; previousFindings?: VerificationFinding[]; reviewedAt?: number; previousRound?: number | null; dropped?: { value: number } }
+  meta: {
+    round: number;
+    previousFindings?: VerificationFinding[];
+    reviewedAt?: number;
+    previousRound?: number | null;
+    fingerprint?: string;
+    dropped?: { value: number };
+  }
 ): VerificationRecord {
   const previous = meta.previousFindings ?? [];
   const { findings, dropped } = normalizeVerificationFindings(input?.findings, previous);
@@ -176,6 +183,7 @@ export function buildVerificationRecord(
     commands,
     reviewedAt: meta.reviewedAt ?? Date.now(),
     previousRound: meta.previousRound ?? null,
+    ...(meta.fingerprint ? { fingerprint: meta.fingerprint } : {}),
   };
 }
 
@@ -259,6 +267,7 @@ export function parseVerificationRecord(content: string): VerificationRecord | n
       })),
     ...(typeof obj.reviewedAt === 'number' ? { reviewedAt: obj.reviewedAt } : {}),
     ...(obj.previousRound === null || typeof obj.previousRound === 'number' ? { previousRound: obj.previousRound as number | null } : {}),
+    ...(typeof obj.fingerprint === 'string' && obj.fingerprint ? { fingerprint: obj.fingerprint } : {}),
   };
 }
 
