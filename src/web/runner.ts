@@ -357,6 +357,8 @@ export const MAX_MAX_ITERATIONS = 500;
 const MAX_AUTO_CONTINUATIONS = 3;
 /** 总控（coordinator）模式下，模型只输出文本、未调用任何工具也未以 complete_task / ask_user 收尾时，同一 run 内最多自动续推的次数。 */
 export const MAX_COORDINATOR_YIELD_CONTINUES = 2;
+/** 只读验证（review）模式下，模型只输出文本、未成功调用 record_verification 提交结论时，同一 run 内最多强制续推的次数。 */
+export const MAX_REVIEW_RECORD_NUDGES = 2;
 export function normalizeMaxIterations(value: unknown): number {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_MAX_ITERATIONS;
@@ -4543,6 +4545,10 @@ export class WebRunner {
       let coordinatorYieldContinues = 0;
       // 本 run 是否已成功调用过收尾工具（complete_task / ask_user）：已调用则纯文本收尾属于正常结束，不再续推。
       let coordinatorTerminalToolOk = false;
+      // 只读验证（review）回合：本 run 是否已成功提交结构化验证结论（record_verification 返回 success:true）。
+      let reviewRecordSubmitted = false;
+      // 本 run 因「仅输出文本、未成功提交 record_verification」而强制续推的次数（独立于上面的计数器）。
+      let reviewRecordNudges = 0;
       for (let iteration = 1; iteration <= maxIterations; iteration++) {
         if (checkStopped()) {
           status = 'stopped';
@@ -4765,6 +4771,52 @@ export class WebRunner {
             });
             continue;
           }
+          // 只读验证（review）强制提交：验证子代理回合的交付物是 record_verification 结构化结论，
+          // 模型只输出文本（常见为把 passed / summary / findings 写在正文里）而没有成功调用工具时，
+          // 本轮不能就此以 completed 收尾（否则编排器只会看到「未调用 record_verification」）。
+          // 同一 run 内最多强制续推 MAX_REVIEW_RECORD_NUDGES 次，续推提示只进本次 run 的模型上下文、不落库。
+          if (
+            run.workflow?.mode === 'review' &&
+            !run.delegation &&
+            !stoppedNow &&
+            !steerPending &&
+            !reviewRecordSubmitted &&
+            reviewRecordNudges < MAX_REVIEW_RECORD_NUDGES &&
+            iteration < maxIterations
+          ) {
+            reviewRecordNudges += 1;
+            // 本轮文本结论仅作为本次 run 内的模型上下文（不落库、不计入最终答复），随后追加系统提醒促其提交。
+            const assistantForLlm: any = { role: 'assistant', content: finalContent || '' };
+            if (reasoning) assistantForLlm.reasoning_content = reasoning;
+            messages.push(assistantForLlm);
+            messages.push({
+              role: 'user',
+              content:
+                '[系统提醒] 你刚才只输出了文本、没有调用 record_verification 提交本轮结构化验证结论。' +
+                '请立即调用 record_verification 恰好一次提交本轮结论（passed / summary / findings / commands），不要只在正文里写文字结论；' +
+                '若上一次调用因参数有误而失败，请先修正参数再重新提交，不要原样重复同样的参数。' +
+                '这条是系统提醒，不是新的用户需求。',
+            });
+            carriedContent = '';
+            carriedReasoning = '';
+            try {
+              const summary = finalContent.trim();
+              this.recordTaskEvent(sessionId, {
+                type: 'info',
+                phase: 'verify',
+                actorKind: 'system',
+                actorName: '编排器',
+                title: '验证子代理仅输出文本，已提醒调用 record_verification',
+                detail: summary ? summary.slice(0, 299) + (summary.length > 299 ? '…' : '') : '（本轮没有正文，仅有文本输出）',
+                status: 'info',
+                runId: run.runId,
+                payload: { kind: 'review_record_auto_continue', attempt: reviewRecordNudges },
+              });
+            } catch {
+              /* 事件记录失败不影响续推 */
+            }
+            continue;
+          }
           // 总控静默收尾自动续推：总控模式下模型只输出文本（常见为进度汇报 / 「下一轮我会…」），
           // 既没有调用任何工具、也没有以 complete_task / ask_user 收尾时，本轮不应就此静默结束（否则任务会停在「等你回复」）。
           // 停止、用户插话、已调用收尾工具、计划已终态时保持原有纯文本收尾行为；次数耗尽后也回落到原行为。
@@ -4865,6 +4917,23 @@ export class WebRunner {
             if (iteration >= maxIterations) maxIterations = iteration + 1;
             continue;
           }
+          // 只读验证回合：续推用尽后模型仍只用文本收尾且从未成功提交 record_verification，
+          // 不能当作正常 completed 结束（编排器会把非 completed 视为运行失败），明确以 error 收尾并落错误消息。
+          if (run.workflow?.mode === 'review' && !run.delegation && !stoppedNow && !reviewRecordSubmitted) {
+            const msg =
+              reviewRecordNudges > 0
+                ? `验证子代理未调用 record_verification 提交结构化验证结论（已提醒 ${reviewRecordNudges} 次仍未提交）`
+                : '验证子代理未调用 record_verification 提交结构化验证结论（本次运行已无剩余推理轮次，未能再提醒）';
+            status = 'error';
+            errorText = msg;
+            finalEmitted = true;
+            try {
+              this.store.addMessage(sessionId, { role: 'error', content: msg, isError: true, runId: run.runId });
+            } catch {
+              /* ignore */
+            }
+            break;
+          }
           status = stoppedNow ? 'stopped' : 'completed';
           finalEmitted = true;
           break;
@@ -4945,6 +5014,10 @@ export class WebRunner {
             if (res.success && (canonical === 'compress' || canonical === 'decompress')) acpContextChanged = true;
             // 总控已成功调用收尾工具（complete_task / ask_user）：后续纯文本收尾属于正常结束，不再自动续推。
             if (res.success && (canonical === 'complete_task' || canonical === 'ask_user')) coordinatorTerminalToolOk = true;
+            // 只读验证回合已成功提交结构化验证结论：之后用纯文本收尾属于正常结束，不再强制续推。
+            if (res.success && canonical === 'record_verification' && run.workflow?.mode === 'review' && !run.delegation) {
+              reviewRecordSubmitted = true;
+            }
             // 子目录约定文档：访问到某路径后，把路径祖先目录中尚未注入的 AGENTS.md 按「根 → 子目录」追加到工具结果。
             try {
               const docTarget = agentDocsTargetForToolCall(tc.name, tc.arguments);
