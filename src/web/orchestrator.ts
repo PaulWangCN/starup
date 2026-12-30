@@ -117,6 +117,18 @@ const WORKER_MAX_ACTIVE = 8;
 const WAIT_WORKERS_DEFAULT_SECONDS = 60;
 const WORKER_REPORT_MAX_RETURN = 2500;
 
+/** 总控仅输出未完成信号文本（未调用 complete_task / ask_user）时，编排器自动续推的次数上限。 */
+export const MAX_YIELD_AUTO_CONTINUES = 2;
+/**
+ * 「本轮没做完、之后再做」的未完成信号：只匹配明确表示还要继续的说法；
+ * 不得匹配「方案如下…请确认是否按此执行」这类正常纯文本收尾文案。
+ */
+export const UNFINISHED_YIELD_SIGNAL =
+  /(尚未|还没(有)?|未完成|没(有)?完成|未做完|没做完|下一轮|下一步|接下来我|稍后我|稍后(再|继续|会)|我这就|待办|后续我)/;
+/** 自动续推时追加给总控的固定指令（内部自动发起；用户主动发起的一轮不带该指令）。 */
+export const YIELD_AUTO_CONTINUE_PROMPT =
+  '【继续任务】上一轮只输出了文本、没有调用 complete_task 也没有提问，但任务尚未完成。请立即继续推进：直接调用工具修改并运行验证，全部完成后调用 complete_task；确需用户决策时调用 ask_user。不要只输出进度汇报，也不要以「下一轮我会…」结尾。';
+
 export type WorkerInteraction =
   | 'dispatch'
   | 'message'
@@ -148,6 +160,25 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * 判断总控本轮最后一段文本是否在向用户提问 / 请求确认（需要用户回复，不能自动续推）。
+ * 附加守卫：只在同时命中 UNFINISHED_YIELD_SIGNAL 时才考虑续推，且命中本函数时不续推；
+ * 保守的文本启发式：宁可把文本判为「在等用户」，也不要把问句吞掉后自动续推。
+ */
+export function looksLikeAwaitingUserReply(text: string): boolean {
+  const t = (text || '').replace(/\s+/g, ' ').trim();
+  if (!t) return false;
+  if (/[?？]/.test(t)) return true;
+  if (/请(你)?(先)?(确认|回复|选择|告知|指示|批准|决定|提供|补充|说明|答复|验收|核对|知悉并确认)/.test(t)) {
+    return true;
+  }
+  if (/(等|需要|期待|等待)你(的)?(回复|确认|选择|回答|决定|指示|反馈|提供|补充|处理|判断)/.test(t)) return true;
+  if (/(是否|要不要|能否|可否)(按此|按这个|可以|继续|同意|需要|采用|使用|执行|这样|这么)/.test(t)) return true;
+  if (/(可以|行|好)吗$/.test(t.replace(/[。.!！~～…]+$/, ''))) return true;
+  if (/你(觉得|看)(呢|如何|怎么样|哪个|哪种)/.test(t)) return true;
+  return false;
+}
+
 export class WorkflowOrchestrator {
   private store: WebStore;
   private runner: WorkflowRunnerLike;
@@ -155,6 +186,8 @@ export class WorkflowOrchestrator {
   private events: TaskEventLog;
   /** 编排器主动发起的 coordinator 运行（开始/继续/重试/打回）进行中。 */
   private busy = new Set<string>();
+  /** 总控仅输出未完成信号文本后自动续推的连续次数（任务 → 已续推次数）；用户主动发起新一轮/完成/取消/暂停时清零。 */
+  private yieldAutoContinues = new Map<string, number>();
   /** 每个 worker 当前在途回合的编号与结果 Promise，用于识别过期回调。 */
   private workerTurns = new Map<string, { token: number; result: Promise<WorkflowTurnResult> }>();
   /** worker 运行中收到的追加消息队列。 */
@@ -400,6 +433,7 @@ export class WorkflowOrchestrator {
 
   pause(taskId: string, reason?: string): WorkflowView {
     const row = this.requireTask(taskId);
+    this.yieldAutoContinues.delete(taskId);
     const msg = cleanText(reason, 400) || '已暂停自动流程';
     try {
       this.runner.stopSession(taskId);
@@ -449,6 +483,7 @@ export class WorkflowOrchestrator {
 
   cancel(taskId: string): WorkflowView {
     const row = this.requireTask(taskId);
+    this.yieldAutoContinues.delete(taskId);
     const board = this.boardOf(row);
     try {
       this.runner.stopSession(taskId);
@@ -1038,8 +1073,16 @@ export class WorkflowOrchestrator {
 
   // ------------------------------------------------------------------ 总控驱动
 
-  /** 公共入口：校验任务/阶段后向总控发起一轮运行，返回即时视图（后台运行）。 */
-  private beginCoordinatorFlow(taskId: string, content: string): WorkflowView {
+  /**
+   * 公共入口：校验任务/阶段后向总控发起一轮运行，返回即时视图（后台运行）。
+   * opts.autoContinue=true 表示编排器因「总控仅输出未完成信号文本」自动续推（不清零续推计数）；
+   * 其它调用（start / resume / retry 等用户主动发起的一轮）会把该任务的自动续推计数清零。
+   */
+  private beginCoordinatorFlow(
+    taskId: string,
+    content: string,
+    opts: { autoContinue?: boolean } = {}
+  ): WorkflowView {
     const row = this.requireTask(taskId);
     if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请先等待或暂停');
     const board = this.boardOf(row);
@@ -1053,6 +1096,7 @@ export class WorkflowOrchestrator {
     if (plan.status === 'completed') {
       this.savePlan(plan, { status: this.planStatusForStage(stage.kind) });
     }
+    if (!opts.autoContinue) this.yieldAutoContinues.delete(taskId);
     this.savePlan(plan, {
       status: this.planStatusForStage(stage.kind),
       pauseKind: null,
@@ -1783,6 +1827,7 @@ export class WorkflowOrchestrator {
         error: null,
         summary: summary.slice(0, 2000),
       });
+      this.yieldAutoContinues.delete(ctx.taskId);
       // 任务阶段与计划状态保持一致：完成即离开「执行中」，落到看板的「已完成（待你验收）」阶段。
       const board = this.boardOf(row);
       const doneStage = board?.stages.find((s) => s.kind === 'done') ?? null;
@@ -1850,8 +1895,10 @@ export class WorkflowOrchestrator {
   }
 
   /**
-   * 总控本轮正常结束（纯文本收尾、未调用 complete_task 也未提问）时，把任务标记为「等你回复」，
-   * 避免任务停在 executing 却无人等待、用户也不知道总控正在等自己回复。
+   * 总控本轮正常结束（纯文本收尾、未调用 complete_task 也未提问）时的收尾：
+   * - 若摘要命中「未完成信号」（本轮没做完、之后再做）且本任务自动续推次数 < MAX_YIELD_AUTO_CONTINUES：
+   *   不标记「等你回复」，改为自动续推一轮总控（先记计数与事件，下一宏任务再发起新的总控回合）；
+   * - 其余情况（含续推耗尽）沿用原逻辑：标记 pauseKind='awaiting_user' 并记录「总控在等你回复」事件。
    */
   private markAwaitingUserIfYielded(taskId: string): void {
     try {
@@ -1868,16 +1915,60 @@ export class WorkflowOrchestrator {
       if (this.safeWorkers(taskId).some((w) => w.status === 'running' || w.status === 'queued')) return;
       // 有 pending 提问时 ask_user 会原地等待回答，不算静默结束。
       if (this.store.listQuestions({ status: 'pending', taskId, limit: 1 }).length > 0) return;
+
       const summary =
         this.lastAssistantSummaryOf(taskId) || '总控已结束本轮输出，正在等你回复；到任务对话中回复后会继续推进。';
-      this.savePlan(plan, { pauseKind: 'awaiting_user', pauseReason: summary, error: null });
+      const attempts = this.yieldAutoContinues.get(taskId) ?? 0;
+      // 自动续推需同时满足：summary 命中未完成信号、且 summary 不像在向用户提问/请求确认。
+      if (
+        UNFINISHED_YIELD_SIGNAL.test(summary) &&
+        !looksLikeAwaitingUserReply(summary) &&
+        attempts < MAX_YIELD_AUTO_CONTINUES
+      ) {
+        const attempt = attempts + 1;
+        this.yieldAutoContinues.set(taskId, attempt);
+        this.recordEvent(taskId, {
+          type: 'info',
+          phase: 'execute',
+          actorKind: 'system',
+          actorName: '编排器',
+          title: '总控仅输出文本，自动续推继续推进',
+          detail: summary,
+          status: 'info',
+          payload: { kind: 'yield_auto_continue', attempt },
+        });
+        this.notify(taskId);
+        // 用 setImmediate 避免在 onTaskRunSettled 回调内同步重入：真实 Runner 经 setImmediate 触发 onTaskRunSettled，
+        // 此时 beginCoordinatorRun 的 finally 已执行 busy.delete，轮到这个宏任务时 busy 已释放，beginCoordinatorFlow 可通过校验。
+        setImmediate(() => this.autoContinueYielded(taskId, summary));
+        return;
+      }
+      this.markAwaitingUser(taskId, summary);
+    } catch {
+      /* 自动入口不向 HTTP 层抛错 */
+    }
+  }
+
+  /** 原有「等你回复」标记路径：写 pauseKind='awaiting_user' 并记录「总控在等你回复」事件。 */
+  private markAwaitingUser(taskId: string, summary: string): void {
+    try {
+      const plan = this.store.getTaskPlan(taskId);
+      if (!plan || plan.acceptedAt != null || plan.pauseKind) return;
+      if (plan.status === 'completed' || plan.status === 'cancelled') return;
+      const row = this.store.getSessionRow(taskId);
+      if (!row || row.kind !== 'task') return;
+      const board = this.boardOf(row);
+      const stageKind = board?.stages.find((s) => s.id === row.taskStatus)?.kind;
+      if (stageKind === 'done' || stageKind === 'cancelled') return;
+      const detail = summary || '总控已结束本轮输出，正在等你回复；到任务对话中回复后会继续推进。';
+      this.savePlan(plan, { pauseKind: 'awaiting_user', pauseReason: detail, error: null });
       this.recordEvent(taskId, {
         type: 'info',
         phase: 'execute',
         actorKind: 'system',
         actorName: '编排器',
         title: '总控在等你回复',
-        detail: summary,
+        detail,
         status: 'waiting',
         payload: { pauseKind: 'awaiting_user' },
       });
@@ -1887,7 +1978,16 @@ export class WorkflowOrchestrator {
     }
   }
 
-  /** 最后一条非空 assistant 消息的摘要，用于「等你回复」的原因展示。 */
+  /** 发起一轮自动续推；若 beginCoordinatorFlow 抛错（busy / 阶段已终态等）则回退为原本的「等你回复」标记路径。 */
+  private autoContinueYielded(taskId: string, summary: string): void {
+    try {
+      this.beginCoordinatorFlow(taskId, YIELD_AUTO_CONTINUE_PROMPT, { autoContinue: true });
+    } catch {
+      this.markAwaitingUser(taskId, summary);
+    }
+  }
+
+  /** 最后一条非空 assistant 消息的摘要，用于「等你回复」的原因展示与未完成信号判定。 */
   private lastAssistantSummaryOf(taskId: string): string {
     try {
       const messages = this.store.listMessages(taskId);
