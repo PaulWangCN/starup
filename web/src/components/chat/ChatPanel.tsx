@@ -8,6 +8,7 @@ import {
   MessageCircleQuestion,
   PanelRight,
   Pencil,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   SquareKanban,
@@ -15,11 +16,13 @@ import {
 } from 'lucide-react';
 import { api, errMsg } from '../../api';
 import { useChatSession } from '../../hooks/useChatSession';
+import { useInvalidate } from '../../lib/events';
 import { cx } from '../../lib/cx';
 import { sameSnapshot } from '../../lib/snapshot';
 import {
   TASK_STATUS_MAP,
   type AgentQuestion,
+  type ApprovalRequest,
   type ProvidersResponse,
   type Session,
   type TaskStatus,
@@ -27,6 +30,7 @@ import {
 } from '../../types';
 import { ErrorBanner, IconButton, Button, Badge } from '../ui';
 import { AgentQuestionCard } from '../AgentQuestionCard';
+import { ApprovalDock } from './ApprovalDock';
 import { useToast } from '../ToastProvider';
 import { Composer } from './Composer';
 import { ContextPanel } from './ContextPanel';
@@ -140,6 +144,49 @@ export function ChatPanel({
     void loadQuestions();
     void hook.refresh();
   }, [hook.refresh, loadQuestions]);
+
+  // ---------- 4.0 待审批操作：每 ~2s 拉取当前会话的待处理审批，授权后内联继续运行 ----------
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const approvalsReqRef = useRef(0);
+  const loadApprovals = useCallback(async () => {
+    const seq = ++approvalsReqRef.current;
+    try {
+      const res = await api.listApprovals('pending', { sessionId });
+      if (seq !== approvalsReqRef.current) return;
+      // 后端未按会话过滤时也不会串到其它会话（接口仅保证 pending + sessionId 约定）
+      const next = (res.approvals ?? []).filter((a) => a.sessionId === sessionId && a.status === 'pending');
+      setApprovals((prev) => (sameSnapshot(prev, next) ? prev : next));
+    } catch {
+      // 轮询失败不影响对话，下一轮自动重试
+    }
+  }, [sessionId]);
+
+  useEffect(() => {
+    approvalsReqRef.current++;
+    setApprovals([]);
+    void loadApprovals();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void loadApprovals();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [sessionId, loadApprovals]);
+
+  // 审批被创建 / 处理（本页或收件箱、任务页）时立即刷新，不必等下一轮轮询。
+  // approvals 事件的 id 是审批 id 而非会话 id，只有 sessions 事件才按会话过滤。
+  useInvalidate(
+    ['approvals', 'sessions', 'inbox'],
+    (evt) => {
+      if (evt.entity === 'sessions' && evt.id && evt.id !== sessionId) return;
+      void loadApprovals();
+    },
+    250,
+  );
+
+  const handleApprovalDecided = useCallback(() => {
+    void loadApprovals();
+    void hook.refresh();
+  }, [hook.refresh, loadApprovals]);
 
   // ---------------- 标题重命名 ----------------
   const [renaming, setRenaming] = useState(false);
@@ -700,17 +747,21 @@ export function ChatPanel({
                     </div>
                     <div className="msg-main">
                       <div className="thinking-row">
-                        {questions.length > 0 ? (
+                        {approvals.length > 0 ? (
+                          <ShieldAlert size={14} aria-hidden="true" />
+                        ) : questions.length > 0 ? (
                           <MessageCircleQuestion size={14} aria-hidden="true" />
                         ) : (
                           <Loader2 size={14} className="spin" aria-hidden="true" />
                         )}
                         <span>
-                          {questions.length > 0
-                            ? '等待你的回答…'
-                            : hook.stopping
-                              ? '正在停止…'
-                              : '正在思考…'}
+                          {approvals.length > 0
+                            ? '等待你的批准…'
+                            : questions.length > 0
+                              ? '等待你的回答…'
+                              : hook.stopping
+                                ? '正在停止…'
+                                : '正在思考…'}
                         </span>
                       </div>
                     </div>
@@ -743,6 +794,8 @@ export function ChatPanel({
               </div>
             </div>
           )}
+
+          {approvals.length > 0 && <ApprovalDock approvals={approvals} onDecided={handleApprovalDecided} />}
 
           <UsageStrip
             usage={hook.usage}
