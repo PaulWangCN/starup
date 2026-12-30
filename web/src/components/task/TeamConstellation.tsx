@@ -3,7 +3,7 @@ import { Bot, ChevronRight, Loader2, Radio, Sparkles } from 'lucide-react';
 import { cx } from '../../lib/cx';
 import type { TaskEvent, WorkflowWorker } from '../../types';
 import {
-  BEAM_LIFETIME_MS, RECENT_REPLAY_MS, classifyEvent, computeLayout,
+  BEAM_LIFETIME_MS, RECENT_REPLAY_MS, classifyEvent, clipLinkEndpoints, computeLayout,
   describeSignal, statusMeta, type InteractionSignal,
 } from './teamConstellationModel';
 import { TeamWorkerDetail } from './TeamWorkerDetail';
@@ -165,12 +165,12 @@ export function TeamConstellation({
             const point = layout.nodes[worker.id];
             if (!point) return null;
             const active = worker.status === 'running' || selectedId === worker.id;
-            const x1 = layout.controller.x;
-            const y1 = layout.controller.y;
+            // 连线裁剪到两个方块的可见边框（圆角方形精确求交），而不是连到方块中心
+            const link = clipLinkEndpoints(layout.controller, point, layout.controllerSize, layout.nodeSize);
             return (
               <g key={worker.id} className={cx('tc-link-group', active && 'is-active', `is-${worker.status}`)}>
-                <line className="tc-link" x1={x1} y1={y1} x2={point.x} y2={point.y} />
-                {active && <line className="tc-link-flow" x1={x1} y1={y1} x2={point.x} y2={point.y} />}
+                <line className="tc-link" x1={link.start.x} y1={link.start.y} x2={link.end.x} y2={link.end.y} />
+                {active && <line className="tc-link-flow" x1={link.start.x} y1={link.start.y} x2={link.end.x} y2={link.end.y} />}
               </g>
             );
           })}
@@ -181,8 +181,10 @@ export function TeamConstellation({
             const node = layout.nodes[beam.signal.workerId];
             if (!node) return null;
             const toWorker = beam.signal.direction === 'to_worker';
-            const from = toWorker ? layout.controller : node;
-            const to = toWorker ? node : layout.controller;
+            // 光束沿裁剪后的边框端点飞行：出/入都贴合方块边框，不穿过方块内部
+            const link = clipLinkEndpoints(layout.controller, node, layout.controllerSize, layout.nodeSize);
+            const from = toWorker ? link.start : link.end;
+            const to = toWorker ? link.end : link.start;
             const dx = to.x - from.x;
             const dy = to.y - from.y;
             const beamVars: Vars = {
