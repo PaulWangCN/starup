@@ -387,6 +387,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [stoppingChat, setStoppingChat] = useState(false);
   const [replyMode, setReplyMode] = useState<null | 'rework'>(null);
   const [note, setNote] = useState('');
+  // 只读验证连续多轮未通过暂停态：内联「打回重做」原因输入
+  const [decisionReworkOpen, setDecisionReworkOpen] = useState(false);
+  const [decisionReworkReason, setDecisionReworkReason] = useState('');
   const [openEvents, setOpenEvents] = useState<Record<string, boolean>>({});
   const [openArtifacts, setOpenArtifacts] = useState<Record<string, boolean>>({});
   const [eventPhase, setEventPhase] = useState<'all' | TaskEventPhase>('all');
@@ -509,6 +512,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
     autoFailedRef.current = new Set();
     setSendingChat(false);
     setStoppingChat(false);
+    setDecisionReworkOpen(false);
+    setDecisionReworkReason('');
     void load(false);
   }, [taskId, load]);
 
@@ -542,6 +547,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   }, [tab, phase, taskId, events.length]);
 
   const plan = wf?.plan ?? null;
+  const verificationDecision = wf?.verificationDecision ?? null;
   const running = !!wf?.running;
   // 对话区的「运行中」信号：任务工作流运行（wf.running）或任务会话自身有活跃 run（session.running——
   // 用户在对话里直接发起的 run 通常只体现在 session.running 上，此时 wf.running 仍为 false）。
@@ -686,6 +692,39 @@ export function TaskPage({ taskId }: { taskId: string }) {
       },
       '已接受交付',
     );
+
+  // ---------- 只读验证连续多轮未通过：三选一决策 ----------
+  const continueVerification = () =>
+    run(
+      'verification-continue',
+      () => api.verificationContinue(taskId),
+      '已让总控继续修复',
+    );
+
+  const submitVerificationRework = () => {
+    const reason = decisionReworkReason.trim();
+    void run(
+      'verification-rework',
+      async () => {
+        await api.verificationRework(taskId, reason || undefined);
+        setDecisionReworkOpen(false);
+        setDecisionReworkReason('');
+      },
+      '已打回重做，总控会按你的要求重新完成当前交付',
+    );
+  };
+
+  const acceptVerificationDelivery = () => {
+    const ok = window.confirm(
+      '验收当前交付？\n\n这会跳过验证门禁：当前交付并未通过只读验证。\n确认后任务会进入「待验收」，你仍需要在待验收卡片上点击「接受交付」才会正式验收并触发提交、合并与推送。',
+    );
+    if (!ok) return;
+    void run(
+      'verification-accept',
+      () => api.verificationAccept(taskId),
+      '已跳过验证门禁进入待验收，请确认后点击「接受交付」',
+    );
+  };
 
   // 验收后自动交付失败：POST /api/tasks/:id/deliver/retry，返回 { workflow } 时先用它刷新，再由 run 统一 load。
   const retryDelivery = () =>
@@ -1749,7 +1788,15 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 <div>
                   <div className="task-eyebrow">此刻</div>
                   <h2 className="task-now-title">
-                    {deliveredState ? '已验收交付' : nextActionText(phase, { running, pauseKind: plan?.pauseKind })}
+                    {deliveredState
+                      ? '已验收交付'
+                      : verificationDecision
+                        ? `验证连续 ${verificationDecision.rounds} 轮未通过，等你决定：继续修复、打回重做或验收当前交付`
+                        : nextActionText(phase, {
+                            running,
+                            pauseKind: plan?.pauseKind,
+                            verificationCap: !!verificationDecision,
+                          })}
                   </h2>
                 </div>
                 {running && waitingLong && !wf?.rateLimit && (
@@ -1781,7 +1828,8 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                   </div>
                 </div>
               )}
-              {phase !== 'cancelled' && (workers.length > 0 || (!!plan?.pauseReason && isPaused)) && (
+              {phase !== 'cancelled' &&
+                (workers.length > 0 || (isPaused && (!!plan?.pauseReason || !!verificationDecision))) && (
                 <div className="task-progress">
                   {workers.length > 0 && (
                     <>
@@ -1798,22 +1846,102 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                       </div>
                     </>
                   )}
-                  {plan?.pauseReason && isPaused && (
-                    <div className={cx('task-pause-reason', (plan.pauseKind === 'review_failed' || plan.pauseKind === 'review_error' || plan.pauseKind === 'step_failed' || plan.pauseKind === 'plan_failed' || plan.pauseKind === 'runtime_error' || plan.pauseKind === 'budget') && 'is-danger')}>
-                      <strong>{pauseKindHint(plan.pauseKind) || '任务已暂停'}</strong>
-                      <p>{plan.pauseReason}</p>
-                      <div className="task-pause-actions">
-                        {wf?.canRetry && (
-                          <Button size="sm" variant="secondary" icon={<RotateCcw size={13} />} disabled={busy !== null} onClick={() => void act('retry')}>
-                            重试
-                          </Button>
-                        )}
-                        {wf?.canStart && !wf?.canRetry && (
-                          <Button size="sm" variant="secondary" icon={<Play size={13} />} disabled={busy !== null} onClick={() => void act('start')}>
-                            继续
-                          </Button>
-                        )}
-                      </div>
+                  {isPaused && (plan?.pauseReason || verificationDecision) && (
+                    <div className={cx('task-pause-reason', (plan?.pauseKind === 'review_failed' || plan?.pauseKind === 'review_error' || plan?.pauseKind === 'step_failed' || plan?.pauseKind === 'plan_failed' || plan?.pauseKind === 'runtime_error' || plan?.pauseKind === 'budget') && 'is-danger', verificationDecision && 'has-decision')}>
+                      <strong>
+                        {verificationDecision
+                          ? `只读验证连续 ${verificationDecision.rounds}/${verificationDecision.max} 轮未通过`
+                          : pauseKindHint(plan?.pauseKind) || '任务已暂停'}
+                      </strong>
+                      {plan?.pauseReason && <p>{plan.pauseReason}</p>}
+                      {verificationDecision ? (
+                        <div className="task-verification-decision">
+                          <p className="task-verification-decision-summary">
+                            已连续 {verificationDecision.rounds} 轮（上限 {verificationDecision.max} 轮）只读验证未通过，仍有{' '}
+                            <strong>{verificationDecision.unresolvedCount}</strong> 项未解决。
+                          </p>
+                          {verificationDecision.summary && (
+                            <p className="task-verification-decision-summary-text">
+                              {readableMultiline(verificationDecision.summary)}
+                            </p>
+                          )}
+                          <div className="task-pause-actions">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={<RotateCcw size={13} />}
+                              disabled={busy !== null}
+                              onClick={() => void continueVerification()}
+                            >
+                              继续修复
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              icon={<MessageSquare size={13} />}
+                              disabled={busy !== null}
+                              onClick={() => setDecisionReworkOpen((v) => !v)}
+                            >
+                              打回重做
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              icon={<ShieldCheck size={13} />}
+                              disabled={busy !== null}
+                              onClick={() => acceptVerificationDelivery()}
+                            >
+                              验收当前交付
+                            </Button>
+                          </div>
+                          {decisionReworkOpen && (
+                            <div className="task-verification-rework">
+                              <textarea
+                                className="task-textarea"
+                                rows={3}
+                                autoFocus
+                                value={decisionReworkReason}
+                                placeholder="为什么打回重做？写清问题，总控会按你的要求重新完成当前交付（可留空，系统会给出默认说明）。"
+                                onChange={(e) => setDecisionReworkReason(e.target.value)}
+                              />
+                              <div className="task-pause-actions">
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  disabled={busy !== null}
+                                  onClick={() => submitVerificationRework()}
+                                >
+                                  确认打回重做
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={busy !== null}
+                                  onClick={() => {
+                                    setDecisionReworkOpen(false);
+                                    setDecisionReworkReason('');
+                                  }}
+                                >
+                                  取消
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="task-pause-actions">
+                          {wf?.canRetry && (
+                            <Button size="sm" variant="secondary" icon={<RotateCcw size={13} />} disabled={busy !== null} onClick={() => void act('retry')}>
+                              重试
+                            </Button>
+                          )}
+                          {wf?.canStart && !wf?.canRetry && (
+                            <Button size="sm" variant="secondary" icon={<Play size={13} />} disabled={busy !== null} onClick={() => void act('start')}>
+                              继续
+                            </Button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

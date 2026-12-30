@@ -8,7 +8,7 @@ export const PAUSE_KIND_TEXT: Record<UiPauseKind, { label: string; hint: string 
   manual: { label: '已按你的要求暂停', hint: '点击「继续」恢复总控与子代理执行。' },
   gate: { label: '等你确认下一步', hint: '检查当前产出后点击「继续」。' },
   plan_review: { label: '任务已暂停', hint: '点击「继续」恢复总控与子代理执行。' },
-  review_failed: { label: '验证未通过', hint: '查看反馈后可让主控继续修复，或打回重做。' },
+  review_failed: { label: '验证未通过', hint: '验证未通过：可让总控继续修复、打回重做，或直接验收当前交付。' },
   review_error: { label: '验证没有跑完', hint: '处理出错原因后重试即可，已完成的改动会保留。' },
   budget: { label: '达到运行预算上限', hint: '调整看板预算或重试；已有产出不会丢失。' },
   step_failed: { label: '子代理执行失败', hint: '查看失败原因与汇报，补充说明后重试。' },
@@ -86,14 +86,14 @@ export function phaseDisplayLabel(phase: string | null | undefined): string {
 /** 一句话告诉用户现在该做什么（任务主页顶部与看板卡片共用）。 */
 export function nextActionText(
   phase: TaskPhase | string,
-  ctx?: { running?: boolean; pauseKind?: UiPauseKind | null }
+  ctx?: { running?: boolean; pauseKind?: UiPauseKind | null; verificationCap?: boolean }
 ): string {
   const raw = phase || '';
   if (raw === 'cancelled' || raw === 'delivered' || raw === 'done' || raw === 'completed') {
     if (raw === 'cancelled') return '任务已取消，历史记录与产出仍保留。';
     return '已验收交付；验收后系统会自动提交、合并并推送，失败可在交付卡片重试。';
   }
-  const paused = ctx?.pauseKind && !ctx.running ? pausedNextText(ctx.pauseKind) : null;
+  const paused = ctx?.pauseKind && !ctx.running ? pausedNextText(ctx.pauseKind, !!ctx.verificationCap) : null;
   if (paused) return paused;
   if (raw === 'paused') return '任务已暂停；点击「继续」恢复总控与子代理执行。';
   switch (normalizePhase(raw)) {
@@ -113,7 +113,7 @@ export function nextActionText(
 }
 
 /** 暂停/失败时「此刻」该告诉用户下一步做什么：保留了什么、怎么恢复。 */
-function pausedNextText(kind: UiPauseKind): string | null {
+function pausedNextText(kind: UiPauseKind, verificationCap = false): string | null {
   switch (kind) {
     case 'review_error':
       return '验证过程出错；已完成的改动都已保留，点击重试只重跑验证。';
@@ -122,7 +122,9 @@ function pausedNextText(kind: UiPauseKind): string | null {
     case 'plan_failed':
       return '主控执行失败；已有进度都已保留，查看原因后点击重试。';
     case 'review_failed':
-      return '验证未通过，需要返工；已保留当前改动，可查看反馈后重试。';
+      return verificationCap
+        ? '只读验证连续多轮未通过，已保留当前改动；请选择继续修复、打回重做，或验收当前交付。'
+        : '验证未通过，已保留当前改动；可让总控继续修复、打回重做，或验收当前交付。';
     case 'runtime_error':
       return '自动流程出错并已暂停；已完成的工作都已保留，查看原因后重试或继续。';
     case 'rate_limited':

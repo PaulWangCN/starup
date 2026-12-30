@@ -608,6 +608,50 @@
   margin-top: 11px;
 }
 
+/* 只读验证连续多轮未通过：暂停卡片改为纵向的决策区（继续修复 / 打回重做 / 验收当前交付）。 */
+.task-pause-reason.has-decision {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.task-pause-reason.has-decision > p {
+  margin: 0;
+}
+.task-verification-decision {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.task-verification-decision-summary,
+.task-verification-decision-summary-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+.task-verification-decision-summary strong {
+  color: var(--text);
+}
+.task-verification-decision-summary-text {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-subtle);
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow: auto;
+}
+.task-verification-rework {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+}
+.task-verification-rework .task-pause-actions {
+  margin-top: 8px;
+}
+
 .task-accept-card {
   margin-top: 13px;
   padding: 14px;
