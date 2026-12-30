@@ -157,13 +157,13 @@ export function AppShell({ routeName, children }: AppShellProps) {
       {/* 桌面顺手包：仅在桌面桥可用时上报运行中任务数与收件箱快照（不渲染 UI） */}
       <DesktopCompanion />
       <aside className="app-sidebar" aria-label="主导航">
-        <button type="button" className="brand" onClick={() => navigate('/chat')} title={`StarUp${version ? ` ${version}` : ''}`}>
+        <button type="button" className="brand" onClick={() => navigate('/chat')} title="StarUp">
           <span className="brand-mark" aria-hidden="true">
             S
           </span>
           <span className="brand-text">
             <span className="brand-name">StarUp</span>
-            <span className="brand-sub">{version ? `v${version} · ${desktop ? 'DESKTOP' : 'CONSOLE'}` : desktop ? 'DESKTOP' : 'CONSOLE'}</span>
+            <span className="brand-sub">{desktop ? 'DESKTOP' : 'CONSOLE'}</span>
           </span>
         </button>
 
