@@ -18,17 +18,26 @@ const TaskPage = lazy(() => import('./pages/TaskPage').then((m) => ({ default: m
 const InboxPage = lazy(() => import('./pages/InboxPage').then((m) => ({ default: m.InboxPage })));
 
 const ModelsPage = lazy(() => import('./pages/ModelsPage').then((m) => ({ default: m.ModelsPage })));
-const McpPage = lazy(() => import('./pages/McpPage').then((m) => ({ default: m.McpPage })));
-const MemoryPage = lazy(() => import('./pages/MemoryPage').then((m) => ({ default: m.MemoryPage })));
-const UsagePage = lazy(() => import('./pages/UsagePage').then((m) => ({ default: m.UsagePage })));
-const ReliabilityPage = lazy(() => import('./pages/ReliabilityPage').then((m) => ({ default: m.ReliabilityPage })));
-const EvalsPage = lazy(() => import('./pages/EvalsPage').then((m) => ({ default: m.EvalsPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const SchedulesPage = lazy(() => import('./pages/SchedulesPage').then((m) => ({ default: m.SchedulesPage })));
 const CapabilitiesPage = lazy(() => import('./pages/CapabilitiesPage').then((m) => ({ default: m.CapabilitiesPage })));
-const SelfIterationPage = lazy(() => import('./pages/SelfIterationPage').then((m) => ({ default: m.SelfIterationPage })));
-const HooksPage = lazy(() => import('./pages/HooksPage').then((m) => ({ default: m.HooksPage })));
-const CodeGraphPage = lazy(() => import('./pages/CodeGraphPage').then((m) => ({ default: m.CodeGraphPage })));
+
+/**
+ * 「能力」页壳承接的路由：入口 `#/capabilities` 与 8 个子页的原地址。
+ * 这些地址统一渲染 `CapabilitiesPage`（由 routeName 决定选中的二级菜单项与内容），
+ * 因此从 `#/capabilities` 切到 `#/mcp` 时组件类型不变、壳实例保持；子页面由壳内部按需懒加载。
+ */
+const CAPABILITY_ROUTE_NAMES: RouteName[] = [
+  'capabilities',
+  'mcp',
+  'hooks',
+  'codegraph',
+  'memory',
+  'usage',
+  'reliability',
+  'evals',
+  'iteration',
+];
 
 const PAGE_TITLES: Record<RouteName, string> = {
   chat: '对话',
@@ -125,17 +134,9 @@ export function App() {
                 {route.name === 'inbox' && <InboxPage />}
                 {route.name === 'tasks' && route.id && <TaskPage taskId={route.id} />}
                 {route.name === 'schedules' && <SchedulesPage />}
-                {route.name === 'capabilities' && <CapabilitiesPage />}
+                {CAPABILITY_ROUTE_NAMES.includes(route.name) && <CapabilitiesPage routeName={route.name} />}
 
                 {route.name === 'models' && <ModelsPage />}
-                {route.name === 'codegraph' && <CodeGraphPage />}
-                {route.name === 'mcp' && <McpPage />}
-                {route.name === 'memory' && <MemoryPage />}
-                {route.name === 'usage' && <UsagePage />}
-                {route.name === 'reliability' && <ReliabilityPage />}
-                {route.name === 'evals' && <EvalsPage />}
-                {route.name === 'iteration' && <SelfIterationPage />}
-                {route.name === 'hooks' && <HooksPage />}
                 {route.name === 'settings' && <SettingsPage />}
               </Suspense>
             </AppShell>
