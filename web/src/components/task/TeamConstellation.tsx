@@ -273,7 +273,6 @@ export function TeamConstellation({
         <div className="tc-legend" aria-label="图例">
           <span><i className="tc-legend-dot is-running" />运行中 {activeCount}</span>
           <span><i className="tc-legend-dot is-idle" />待命 / 已结束 {workers.length - activeCount}</span>
-          <span><i className="tc-legend-dot is-beam" />连线 = 总控与子代理交互</span>
         </div>
         <div className="tc-ticker" title={latestText || announcement}>
           <Radio size={12} />
