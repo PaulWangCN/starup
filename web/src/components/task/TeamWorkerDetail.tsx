@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Bot, Check, Clock, FolderOpen, GitBranch, Loader2, RefreshCw, Terminal, X } from 'lucide-react';
 import { api, errMsg } from '../../api';
 import { Drawer } from '../ui';
+import { Markdown } from '../Markdown';
 import { cx } from '../../lib/cx';
 import { fmtTime } from '../../lib/taskStatusText';
 import type { UiMessage, UiToolCall, WorkflowWorker } from '../../types';
@@ -32,7 +33,11 @@ function MessageRow({ message }: { message: UiMessage }) {
         </span>
         {message.createdAt > 0 && <span className="tc-msg-time">{fmtTime(message.createdAt)}</span>}
       </div>
-      {content && <div className="tc-msg-text">{content}</div>}
+      {content && (
+        <div className="tc-msg-text">
+          <Markdown content={content} />
+        </div>
+      )}
       {toolCalls.length > 0 && (
         <div className="tc-tool-list">
           {toolCalls.map((call) => (
@@ -195,7 +200,9 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
                 )}
               </div>
               {worker.report ? (
-                <div className="tc-detail-report">{worker.report}</div>
+                <div className="tc-detail-report">
+                  <Markdown content={worker.report} />
+                </div>
               ) : (
                 <p className="tc-detail-placeholder">子代理仍在执行，完成后会在这里给出汇报。</p>
               )}

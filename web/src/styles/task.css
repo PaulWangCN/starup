@@ -902,8 +902,36 @@
   font-size: 12.5px;
   line-height: 1.65;
   color: var(--text-2);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* 计划摘要是模型输出的 Markdown：继承卡片内的紧凑字号与配色，避免默认 .markdown 字号撑大。 */
+.task-plan-summary .markdown {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+
+.task-plan-summary .markdown p {
+  margin: 0 0 6px;
+}
+
+.task-plan-summary .markdown h1,
+.task-plan-summary .markdown h2,
+.task-plan-summary .markdown h3,
+.task-plan-summary .markdown h4,
+.task-plan-summary .markdown h5,
+.task-plan-summary .markdown h6 {
+  margin: 10px 0 5px;
+}
+
+.task-plan-summary .markdown ul,
+.task-plan-summary .markdown ol {
+  margin: 0 0 6px;
+}
+
+.task-plan-summary .markdown .code-block {
+  margin: 8px 0;
 }
 
 .task-inline-error {
