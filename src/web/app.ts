@@ -90,16 +90,11 @@ import {
 } from './selfIteration';
 import {
   acceptEvolutionPreference,
-  applyEvolutionProposal,
   buildEvolutionOverview,
   createEvolutionPreference,
   deleteEvolutionPreference,
   dismissEvolutionPreference,
-  generateEvolutionProposals,
   learnEvolutionPreferences,
-  rejectEvolutionProposal,
-  rollbackEvolutionProposal,
-  rollbackEvolutionVersion,
   setAutoLearn,
   updateEvolutionPreference,
 } from './evolution';
@@ -393,7 +388,6 @@ export function createWebApp(
     '/api/eval-alerts',
     '/api/reliability/overview',
     '/api/evolution/overview',
-    '/api/evolution/versions',
     '/api/evolution/preferences',
     '/api/self-iteration',
     '/api/code-index',
@@ -421,7 +415,6 @@ export function createWebApp(
     /^\/api\/usage$/,
     /^\/api\/self-iteration$/,
     /^\/api\/evolution\/overview$/,
-    /^\/api\/evolution\/versions$/,
     /^\/api\/evolution\/preferences$/,
     /^\/api\/evals\/overview$/,
     /^\/api\/evals\/runs\/[^/]+$/,
@@ -2389,7 +2382,7 @@ export function createWebApp(
   );
 
   // ------------------------------------------------------------ 2.5 AI 自我迭代（Evolution）
-  // 习惯档案 → 证据驱动的调优提案 → 白名单版本快照（试用/启用/回滚）→ 试用效果评估。
+  // 个人习惯档案（手工 + 从真实反馈推导的候选）与基于任务数据的指标/趋势/洞察。
   const evolutionChanged = (): void => {
     broadcast('evolution');
     broadcast('self-iteration');
@@ -2400,14 +2393,6 @@ export function createWebApp(
     '/api/evolution/overview',
     h(async (req: any, res: any) => {
       res.json(buildEvolutionOverview(store));
-    })
-  );
-
-  app.get(
-    '/api/evolution/versions',
-    h(async (req: any, res: any) => {
-      const overview = buildEvolutionOverview(store);
-      res.json({ active: overview.version.active, history: overview.version.history });
     })
   );
 
@@ -2488,58 +2473,11 @@ export function createWebApp(
     h(async (req: any, res: any) => {
       const body = req.body || {};
       const keys = Object.keys(body);
-      if (keys.some((k) => k !== 'autoLearn')) throw new BadRequestError('仅支持设置 autoLearn；其他设置只能通过白名单调优提案修改');
+      if (keys.some((k) => k !== 'autoLearn')) throw new BadRequestError('仅支持设置 autoLearn');
       if (typeof body.autoLearn !== 'boolean') throw new BadRequestError('autoLearn 必须是布尔值');
       const overview = setAutoLearn(store, body.autoLearn);
       evolutionChanged();
       res.json(overview);
-    })
-  );
-
-  app.post(
-    '/api/evolution/proposals/generate',
-    h(async (req: any, res: any) => {
-      const result = generateEvolutionProposals(store);
-      if (result.createdProposals.length > 0 || result.createdPreferences.length > 0) evolutionChanged();
-      res.json(result);
-    })
-  );
-
-  app.post(
-    '/api/evolution/proposals/:id/apply',
-    h(async (req: any, res: any) => {
-      const mode = req.body?.mode;
-      if (mode !== undefined && mode !== 'trial' && mode !== 'active') throw new BadRequestError('mode 必须是 trial 或 active');
-      const result = applyEvolutionProposal(store, req.params.id, { mode });
-      evolutionChanged();
-      res.json({ ...result, overview: buildEvolutionOverview(store, { skipAutoLearn: true }) });
-    })
-  );
-
-  app.post(
-    '/api/evolution/proposals/:id/reject',
-    h(async (req: any, res: any) => {
-      const result = rejectEvolutionProposal(store, req.params.id, { reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined });
-      evolutionChanged();
-      res.json(result);
-    })
-  );
-
-  app.post(
-    '/api/evolution/proposals/:id/rollback',
-    h(async (req: any, res: any) => {
-      const result = rollbackEvolutionProposal(store, req.params.id, { reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined });
-      evolutionChanged();
-      res.json({ ...result, overview: buildEvolutionOverview(store, { skipAutoLearn: true }) });
-    })
-  );
-
-  app.post(
-    '/api/evolution/versions/:id/rollback',
-    h(async (req: any, res: any) => {
-      const result = rollbackEvolutionVersion(store, req.params.id, { reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined });
-      evolutionChanged();
-      res.json({ ...result, overview: buildEvolutionOverview(store, { skipAutoLearn: true }) });
     })
   );
 

@@ -5,12 +5,8 @@ import { evolutionApi, evoErrMsg, type EvolutionOverview, type EvolutionTrendPoi
 import { useToast } from '../components/ToastProvider';
 import { useInvalidate } from '../lib/events';
 import { EvolutionHabits } from '../components/evolution/EvolutionHabits';
-import { EvolutionTuning } from '../components/evolution/EvolutionTuning';
 import { EvolutionSource } from '../components/evolution/EvolutionSource';
 import {
-  Chip,
-  EvoEvaluation,
-  EVAL_LABELS,
   MetricsStrip,
   fmtCost,
   fmtDay,
@@ -20,11 +16,10 @@ import {
   fmtTokens,
 } from '../components/evolution/shared';
 
-type TabKey = 'habits' | 'tuning' | 'source';
+type TabKey = 'habits' | 'source';
 
 const TABS: Array<{ key: TabKey; label: string; hint: string }> = [
   { key: 'habits', label: '我的习惯', hint: '偏好档案与候选建议' },
-  { key: 'tuning', label: '自动调优', hint: '证据提案、版本与评估' },
   { key: 'source', label: '源码进化', hint: '绑定源码、建议转任务、发布与恢复' },
 ];
 
@@ -87,7 +82,6 @@ export function SelfIterationPage({ embedded = false }: { embedded?: boolean } =
   const [analyzing, setAnalyzing] = useState(false);
   const [tab, setTab] = useState<TabKey>('habits');
   const [sourceRefreshKey, setSourceRefreshKey] = useState(0);
-  const [rollbackBusy, setRollbackBusy] = useState(false);
 
   const load = useCallback(async (silent = false) => {
     try {
@@ -117,16 +111,14 @@ export function SelfIterationPage({ embedded = false }: { embedded?: boolean } =
   const analyze = async () => {
     setAnalyzing(true);
     try {
-      const res = await evolutionApi.generateProposals();
+      const res = await evolutionApi.learn();
       await load(true);
-      const np = res.createdProposals?.length ?? 0;
-      const npref = res.createdPreferences?.length ?? 0;
-      if (np > 0 || npref > 0) {
-        toast.success(`分析完成：新增 ${np} 条调优提案${npref > 0 ? `、${npref} 条候选习惯` : ''}。${res.message || ''}`.trim());
+      const created = res.created?.length ?? 0;
+      if (created > 0) {
+        toast.success(`分析完成：新增 ${created} 条候选习惯。${res.message || ''}`.trim());
       } else {
-        toast.success(res.message || '分析完成：样本不足或运行良好，当前没有需要调整的信号');
+        toast.success(res.message || '分析完成：样本不足或运行良好，当前没有需要新增的习惯');
       }
-      if (np > 0 && tab === 'habits') setTab('tuning');
     } catch (e) {
       toast.error(evoErrMsg(e, '重新分析失败'));
     } finally {
@@ -140,49 +132,17 @@ export function SelfIterationPage({ embedded = false }: { embedded?: boolean } =
     setSourceRefreshKey((k) => k + 1);
   };
 
-  const rollbackTrial = async () => {
-    const active = overview?.version.active;
-    if (!active) return;
-    setRollbackBusy(true);
-    try {
-      const res = await evolutionApi.rollbackVersion(active.version, '用户根据试用评估手动回滚');
-      await load(true);
-      toast.success(res.message || `已回滚 v${active.version}`);
-    } catch (e) {
-      toast.error(evoErrMsg(e, '回滚失败'));
-    } finally {
-      setRollbackBusy(false);
-    }
-  };
-
-  const active = overview?.version.active ?? null;
   const prefs = overview?.preferences ?? [];
   const activePrefCount = prefs.filter((p) => p.status === 'active').length;
   const candidateCount = prefs.filter((p) => p.status === 'candidate').length;
-  const proposals = overview?.proposals ?? [];
-  const pendingProposalCount = proposals.filter((p) => p.status === 'draft').length;
-  const runningProposalCount = proposals.filter((p) => p.status === 'trial' || p.status === 'active').length;
   const overall = overview?.metrics.overall;
-  const trialEval = active?.trial && active.evaluation && active.evaluation.baseline ? active.evaluation : null;
   const trend = overview?.metrics.trend ?? [];
 
   const headActions = (
-    <>
-      {active ? (
-        <span className="evo-version-badge" title={`${active.note} · 创建于 ${fmtShortTime(active.createdAt)}`}>
-          harness v{active.version}
-          {active.trial || active.status === 'trial' ? <em>试用中</em> : null}
-        </span>
-      ) : (
-        <span className="evo-version-badge is-empty" title="应用第一条调优提案后会生成 v1">
-          尚未版本化
-        </span>
-      )}
-      <button type="button" className="evo-btn evo-btn-primary" disabled={analyzing} onClick={() => void analyze()}>
-        <RefreshCw size={14} strokeWidth={1.7} aria-hidden className={analyzing ? 'evo-spin' : undefined} />
-        {analyzing ? '正在分析…' : '重新分析 / 学习'}
-      </button>
-    </>
+    <button type="button" className="evo-btn evo-btn-primary" disabled={analyzing} onClick={() => void analyze()}>
+      <RefreshCw size={14} strokeWidth={1.7} aria-hidden className={analyzing ? 'evo-spin' : undefined} />
+      {analyzing ? '正在分析…' : '重新分析 / 学习'}
+    </button>
   );
 
   return (
@@ -197,7 +157,7 @@ export function SelfIterationPage({ embedded = false }: { embedded?: boolean } =
                 </span>
                 自我迭代
               </h2>
-              <p className="embed-desc">让 StarUp 越用越贴合你的习惯。每一次学习、调整与回滚都有证据、有版本、可撤回。</p>
+              <p className="embed-desc">让 StarUp 越用越贴合你的习惯。每一次学习都来自真实任务证据，候选习惯由你决定是否采纳。</p>
             </div>
             <div className="embed-head-side">{headActions}</div>
           </div>
@@ -207,7 +167,7 @@ export function SelfIterationPage({ embedded = false }: { embedded?: boolean } =
           <div className="evo-head-main">
             <span className="evo-eyebrow">Evolution · 自我迭代</span>
             <h1>自我迭代</h1>
-            <p className="evo-sub">让 StarUp 越用越贴合你的习惯。每一次学习、调整与回滚都有证据、有版本、可撤回。</p>
+            <p className="evo-sub">让 StarUp 越用越贴合你的习惯。每一次学习都来自真实任务证据，候选习惯由你决定是否采纳。</p>
           </div>
           <div className="evo-head-actions">{headActions}</div>
         </header>
@@ -275,30 +235,7 @@ export function SelfIterationPage({ embedded = false }: { embedded?: boolean } =
               <div className="evo-overview-body">
                 <TrendChart trend={trend} />
                 <div className="evo-overview-side">
-                  {active && active.trial ? (
-                    <div className="evo-trial-box">
-                      {trialEval ? (
-                        <EvoEvaluation
-                          evaluation={trialEval}
-                          onRollback={() => void rollbackTrial()}
-                          rollbackBusy={rollbackBusy}
-                          rollbackLabel="回滚此试用版本"
-                        />
-                      ) : active.baseline ? (
-                        <>
-                          <div className="evo-eval-head">
-                            <Chip tone="neutral">{EVAL_LABELS.inconclusive}</Chip>
-                            <span className="evo-eval-samples">
-                              试用中 · v{active.version} 还在积累样本（基线 {active.baseline.metrics.sampleCount} 个样本）
-                            </span>
-                          </div>
-                          <p className="evo-eval-note">继续完成并验收任务，试用效果会在新终态任务相对基线可比较时给出判定。</p>
-                        </>
-                      ) : (
-                        <p className="evo-eval-note">v{active.version} 正在试用中，等待任务样本。</p>
-                      )}
-                    </div>
-                  ) : overview.insights.length > 0 ? (
+                  {overview.insights.length > 0 ? (
                     <div className="evo-insights-box">
                       <span className="evo-kicker">观察</span>
                       <ul className="evo-insights">
@@ -316,17 +253,7 @@ export function SelfIterationPage({ embedded = false }: { embedded?: boolean } =
                       <p className="evo-muted">当前数据没有暴露出明显的改进或风险信号。</p>
                     </div>
                   )}
-                  {active && active.trial && overview.insights.length > 0 && (
-                    <ul className="evo-insights evo-insights-compact">
-                      {overview.insights.map((ins) => (
-                        <li key={ins.id} className={`is-${ins.level}`}>
-                          <strong>{ins.title}</strong>
-                          <span>{ins.detail}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {!active && overview.insights.length === 0 && overall.sampleCount > 0 && (
+                  {overview.insights.length === 0 && overall.sampleCount > 0 && (
                     <p className="evo-muted evo-insight-foot">
                       最近成本 {fmtCost(overall.avgCostPerDelivered)} / 交付任务{overall.avgTokensPerDelivered !== null ? ` · 约 ${fmtTokens(overall.avgTokensPerDelivered)} tokens` : ''}
                       {overall.avgReworks !== null ? ` · 平均返工 ${fmtNum(overall.avgReworks)} 次` : ''}。
@@ -359,11 +286,6 @@ export function SelfIterationPage({ embedded = false }: { embedded?: boolean } =
                         {candidateCount > 0 ? ` + ${candidateCount}` : ''}
                       </span>
                     )}
-                    {t.key === 'tuning' && (pendingProposalCount > 0 || runningProposalCount > 0) && (
-                      <span className="evo-tab-count" title={`${pendingProposalCount} 条待决定${runningProposalCount > 0 ? `，${runningProposalCount} 条已应用` : ''}`}>
-                        {pendingProposalCount > 0 ? pendingProposalCount : `v${active?.version ?? ''}`}
-                      </span>
-                    )}
                   </span>
                   <span className="evo-tab-hint">{t.hint}</span>
                 </button>
@@ -378,15 +300,6 @@ export function SelfIterationPage({ embedded = false }: { embedded?: boolean } =
               ) : (
                 <div className="evo-empty">
                   <strong>习惯档案暂不可用</strong>
-                  <p>数据尚未加载成功，请点击上方重试。</p>
-                </div>
-              ))}
-            {tab === 'tuning' &&
-              (overview ? (
-                <EvolutionTuning overview={overview} reload={load} toast={toast} />
-              ) : (
-                <div className="evo-empty">
-                  <strong>调优数据暂不可用</strong>
                   <p>数据尚未加载成功，请点击上方重试。</p>
                 </div>
               ))}
