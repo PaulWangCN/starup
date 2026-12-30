@@ -91,7 +91,7 @@ export function nextActionText(
   const raw = phase || '';
   if (raw === 'cancelled' || raw === 'delivered' || raw === 'done' || raw === 'completed') {
     if (raw === 'cancelled') return '任务已取消，历史记录与产出仍保留。';
-    return '已验收交付；验收后系统会自动提交、合并并推送，失败可在交付卡片重试。';
+    return '已验收完成；代码保留在任务分支 / 工作树，可在「成果与交付」按需提交、合并或推送。';
   }
   const paused = ctx?.pauseKind && !ctx.running ? pausedNextText(ctx.pauseKind) : null;
   if (paused) return paused;
@@ -104,7 +104,7 @@ export function nextActionText(
     case 'awaiting_acceptance':
       return '总控认为任务已完成。请验收：接受交付，或打回重做并说明问题。';
     case 'delivered':
-      return '已验收交付；验收后系统会自动提交、合并并推送，失败可在交付卡片重试。';
+      return '已验收完成；代码保留在任务分支 / 工作树，可在「成果与交付」按需提交、合并或推送。';
     case 'cancelled':
       return '任务已取消，历史记录与产出仍保留。';
     default:

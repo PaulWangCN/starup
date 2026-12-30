@@ -421,7 +421,7 @@ export interface WorkflowView {
   /** 全阶段历史（首次规划 + 每次返工/重写的归档 + 当前阶段）。 */
   phases?: PlanPhase[];
   runs: TaskRun[];
-  /** 验收通过后的自动交付状态（提交 → 合并主分支 → 推送）。 */
+  /** 最近一次按需触发的交付动作状态（提交 / 合并到基线 / 推送到远端）；验收本身不产生交付记录。 */
   delivery?: TaskDeliveryView | null;
   artifacts: TaskArtifact[];
   checkpoints?: TaskCheckpoint[];
