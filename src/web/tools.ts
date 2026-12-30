@@ -1109,32 +1109,36 @@ export function builtinToolDefs(): FunctionToolDef[] {
       function: {
         name: 'memory',
         description:
-          'Read and write durable cross-session facts: user preferences, project conventions, pitfalls, and decisions. ' +
-          'Facts are injected automatically at the start of later sessions (global facts everywhere, project facts for this working directory only). ' +
-          'Use search before adding, so facts are updated rather than duplicated. One fact per entry, at most 200 characters, understandable without this conversation.',
+          '读写跨会话长期记忆（用户偏好、项目约定、决策、踩坑经验、重要事实）；已保存的事实会在后续会话自动注入（global 对所有会话生效，project 仅当前工作区生效）。' +
+          '何时 search（先查再写）：需要确认用户过去说过的偏好/约定、或项目背景时先 action=search（也可用 list 浏览当前 scope），避免重复写入或凭空假设；' +
+          '何时 add：用户给出持久偏好/约定、做出明确决策、或踩到值得记住的坑时，在结束本轮前用 action=add 记录（一条只写一个事实、≤200 字、不依赖本次会话即可读懂；scope=global 记通用偏好与规则，scope=project 记当前工作区约定）；' +
+          '临时信息、密钥/口令/令牌不要写入。' +
+          '何时 list/candidates/decide：摘要或 action=candidates 中列出待裁决候选 [candidates] 时，用 action=decide 对每条候选给出 promote 或 dismiss 及一行理由（用户可覆盖，24 小时内未被覆盖才生效）；' +
+          'replace 按 id 修正已有条目，forget 删除条目，dismiss 直接丢弃候选，consolidate 做去重合并与归档。',
         parameters: {
           type: 'object',
           properties: {
             action: {
               type: 'string',
               enum: ['add', 'replace', 'forget', 'search', 'list', 'consolidate', 'candidates', 'dismiss', 'decide'],
-              description: 'add, replace, forget, search, list, consolidate, candidates, dismiss, or decide (model verdict on a candidate).',
+              description:
+                '动作：search（先查再写）/ list（列出当前 scope 条目）/ add（新增一条事实）/ replace（按 id 修改）/ forget（按 id 删除）/ candidates（查看待裁决候选）/ decide（对候选给出 promote 或 dismiss 裁决）/ dismiss（丢弃候选）/ consolidate（整理去重与归档）。',
             },
             scope: {
               type: 'string',
               enum: ['global', 'project'],
-              description: 'global facts apply everywhere; project facts apply to this working directory only. Default global.',
+              description: 'global 对所有会话生效（通用偏好/约定）；project 仅对当前工作区生效（项目约定/踩坑）。默认 global。',
             },
             kind: {
               type: 'string',
               enum: ['pref', 'project', 'pitfall', 'decision', 'tool'],
-              description: 'Fact category: pref, project, pitfall, decision, or tool.',
+              description: '事实类别：pref（偏好）、project（项目约定）、pitfall（踩坑）、decision（决策）、tool（工具/事实）。',
             },
-            text: { type: 'string', description: 'The fact, at most 200 characters, understandable without this conversation.' },
-            id: { type: 'string', description: 'Entry id, required for replace, forget, dismiss and decide.' },
-            query: { type: 'string', description: 'Search words; omit to list the newest entries.' },
-            decision: { type: 'string', enum: ['promote', 'dismiss'], description: 'For action=decide: keep the candidate as a fact, or drop it.' },
-            reason: { type: 'string', description: 'For action=decide: one line the user will see next to the verdict.' },
+            text: { type: 'string', description: '事实正文：一条只写一个自包含事实，最多 200 字，脱离本次会话也能读懂。' },
+            id: { type: 'string', description: '条目 id；replace、forget、dismiss、decide 必填。' },
+            query: { type: 'string', description: '检索关键词或问题；留空则返回最新的条目。' },
+            decision: { type: 'string', enum: ['promote', 'dismiss'], description: 'action=decide 时使用：promote 把候选保留为正式记忆，dismiss 丢弃候选。' },
+            reason: { type: 'string', description: 'action=decide 时使用：一行裁决理由，用户会在记忆页看到。' },
           },
           required: ['action'],
         },
