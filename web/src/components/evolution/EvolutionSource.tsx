@@ -153,7 +153,7 @@ export function EvolutionSource({ toast, refreshKey, onChanged }: Props) {
           <div>
             <h2>源码进化</h2>
             <p>
-              把 StarUp 绑定到它自己的源码仓库：根据真实运行数据给出改进建议，每条建议都可转成普通开发任务，走计划确认、只读验证、人工验收、检查点与 Git，而不是让 AI 直接改正在运行的自己。它与「我的习惯」「自动调优」并存，是另一条进化路径。
+              把 StarUp 绑定到它自己的源码仓库：根据真实运行数据给出改进建议，每条建议都可转成普通开发任务，走计划确认、只读验证、人工验收、检查点与 Git，而不是让 AI 直接改正在运行的自己。它与「我的习惯」是并行的两条进化路径。
             </p>
           </div>
           <div className="evo-panel-actions">
@@ -415,7 +415,7 @@ export function EvolutionSource({ toast, refreshKey, onChanged }: Props) {
             </div>
           </aside>
         </div>
-        <p className="evo-source-foot">分析基于 {fmtShortTime(status.generatedAt ?? Date.now())} 的运行数据。源码进化与习惯调优互不影响，但都会写入同一条成长轨迹。</p>
+        <p className="evo-source-foot">分析基于 {fmtShortTime(status.generatedAt ?? Date.now())} 的运行数据。源码进化与习惯档案互不影响，但都会写入同一条成长轨迹。</p>
       </section>
     </div>
   );

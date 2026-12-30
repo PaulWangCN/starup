@@ -78,7 +78,7 @@ const CAPABILITY_GROUPS: CapabilityGroup[] = [
       { id: 'usage', label: '用量与成本', hint: '查看模型调用账本、token 消耗与成本估算。', icon: <ChartNoAxesColumn size={15} aria-hidden="true" /> },
       { id: 'reliability', label: '可靠性', hint: '任务级 Trace、失败归因与运行质量指标。', icon: <Activity size={15} aria-hidden="true" /> },
       { id: 'evals', label: '评测与回归门', hint: '沉淀失败样本、复跑回归评测并导出 CI 回归门禁包。', icon: <FlaskConical size={15} aria-hidden="true" /> },
-      { id: 'iteration', label: '自迭代', hint: '审阅偏好提案与源码进化建议，让 StarUp 慢慢更懂你。', icon: <RefreshCw size={15} aria-hidden="true" /> },
+      { id: 'iteration', label: '自迭代', hint: '审阅习惯偏好与源码进化建议，让 StarUp 慢慢更懂你。', icon: <RefreshCw size={15} aria-hidden="true" /> },
     ],
   },
 ];
