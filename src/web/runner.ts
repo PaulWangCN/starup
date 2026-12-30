@@ -1718,6 +1718,8 @@ export class WebRunner {
     let branch: string | null = git.currentBranch ?? null;
     let baseBranch: string | null = git.effectiveBaseBranch ?? null;
     let worktreeId: string | null = null;
+    // 开工同步提示（远端领先 / fetch 失败降级 / 分叉）；任务落库后写入时间线。
+    let baseSyncNote: string | null = null;
 
     if (wantIsolation && canWorktree) {
       const rec = await provisionWorktree(this.store, {
@@ -1732,6 +1734,7 @@ export class WebRunner {
       branch = rec.branch;
       baseBranch = rec.baseBranch;
       worktreeId = rec.id;
+      baseSyncNote = rec.baseSync?.note ?? null;
     }
 
     const row: SessionRow = {
@@ -1792,6 +1795,18 @@ export class WebRunner {
     if (worktreeId) {
       const rec = this.store.getWorktreeRecord(worktreeId);
       if (rec) this.noteFreshWorktree(rec);
+    }
+    if (baseSyncNote) {
+      // 开工同步提示进入任务时间线（普通对话由 recordTaskEvent 自动忽略）。
+      this.recordTaskEvent(id, {
+        type: 'info',
+        phase: 'system',
+        actorKind: 'system',
+        actorName: '开工同步',
+        title: '开工同步提示',
+        detail: baseSyncNote,
+        status: 'info',
+      });
     }
     const saved = this.store.getSessionRow(id);
     if (!saved) throw new HttpError(500, '创建会话后读取失败');
