@@ -2936,7 +2936,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
               <ShieldCheck size={16} />
               <div>
                 <strong>还没有验证记录</strong>
-                <p>只读验证子代理会在提交验收前自动复核改动并留下逐轮验证结论：结论摘要、问题清单与实际运行过的验证命令。</p>
+                <p>只读验证子代理会在提交验收前自动复核改动并留下逐轮验证结论：结论摘要与问题清单。</p>
               </div>
             </div>
           )}

@@ -1736,7 +1736,7 @@
   overflow-wrap: anywhere;
 }
 
-/* 结构化验证记录（review 产物）：findings 分组、验证命令与状态徽标 */
+/* 结构化验证记录（review 产物）：findings 分组与状态徽标 */
 .task-verify-record {
   display: flex;
   flex-direction: column;
@@ -1806,8 +1806,7 @@
   border-left-color: var(--warn);
 }
 
-.task-verify-finding-list,
-.task-verify-command-list {
+.task-verify-finding-list {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -1888,8 +1887,7 @@
 
 .task-verify-finding-evidence,
 .task-verify-finding-suggestion,
-.task-verify-finding-note,
-.task-verify-command-evidence {
+.task-verify-finding-note {
   display: flex;
   gap: 6px;
   margin: 0;
@@ -1913,38 +1911,7 @@
   line-height: 1.7;
 }
 
-.task-verify-commands {
-  padding: 8px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  background: var(--bg-muted);
-}
-
-.task-verify-command {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 6px 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 7px;
-  background: var(--bg-elev);
-}
-
-.task-verify-command-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.task-verify-command-head code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
-
-/* 状态徽标：严重度 / 处置状态 / 命令退出码 */
+/* 状态徽标：严重度 / 处置状态 */
 .task-verify-badge {
   display: inline-flex;
   align-items: center;
@@ -1960,16 +1927,14 @@
 }
 
 .task-verify-badge.sev-important,
-.task-verify-badge.disp-open,
-.task-verify-badge.exit-fail {
+.task-verify-badge.disp-open {
   color: var(--danger);
   border-color: var(--danger-border);
   background: color-mix(in srgb, var(--danger) 9%, transparent);
 }
 
 .task-verify-badge.sev-nit,
-.task-verify-badge.disp-disputed,
-.task-verify-badge.exit-unknown {
+.task-verify-badge.disp-disputed {
   color: var(--warn);
   border-color: var(--warn-border);
   background: color-mix(in srgb, var(--warn) 9%, transparent);
@@ -1979,8 +1944,7 @@
   color: var(--text-3);
 }
 
-.task-verify-badge.disp-fixed,
-.task-verify-badge.exit-ok {
+.task-verify-badge.disp-fixed {
   color: var(--success);
   border-color: var(--success-border);
   background: color-mix(in srgb, var(--success) 9%, transparent);
