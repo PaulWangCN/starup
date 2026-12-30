@@ -2,7 +2,7 @@
  * 总控（coordinator）模式「模型只输出纯文本就静默结束本轮」修复的回归测试（不访问外网、不调用真实大模型）：
  * - 总控回合中模型连续返回不带工具调用的纯文本（如「这轮只读了文件，下一轮我会继续」）：
  *   同一 run 内自动续推，最多 MAX_COORDINATOR_YIELD_CONTINUES 次；续推提示只注入模型上下文、不落库；
- *   进度汇报不拼进最终答复，续推耗尽后只落一条 assistant 消息并正常以 completed 收尾；
+ *   进度汇报不拼进最终答复；run 内续推耗尽后仍以未完成信号纯文本收尾，由编排器兜底发起一轮【继续任务】总控；
  * - 续推后模型改为调用 complete_task：续推生效、plan.status='completed'，之后不再续推；
  * - 本轮已成功调用 complete_task 后再输出纯文本：属于正常收尾，不续推；
  * - 对照组：非 coordinator 的普通对话返回纯文本不会触发续推（只有 1 次模型请求）。
@@ -294,7 +294,7 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     expect(MAX_COORDINATOR_YIELD_CONTINUES).toBe(2);
   });
 
-  test('连续纯文本：同一 run 内自动续推至多 2 次，耗尽后只落一条 assistant 消息并以 completed 收尾', async () => {
+  test('连续纯文本：同一 run 内自动续推至多 2 次，耗尽后由编排器【继续任务】再续推一轮，随后 complete_task 收尾', async () => {
     const srv = await startServer('yield-exhaust');
     const { workspaceId } = await setupWorkspaceAndProvider(srv);
     const replies = [
@@ -302,44 +302,60 @@ describe('总控（coordinator）静默收尾自动续推', () => {
       '第二轮仍然只做了检查，下一轮我会写代码。',
       '第三轮还是只汇报进度，下一轮我会运行测试。',
     ];
-    queue = replies.map((t) => textReply(t));
+    const finalText = '全部完成并通过验证。';
+    queue = [
+      ...replies.map((t) => textReply(t)),
+      // run1 续推 2 次耗尽后以未完成信号纯文本收尾 → 编排器兜底用【继续任务】再开一轮总控，这次模型直接 complete_task
+      toolCallReply('call_complete_after_yield', 'complete_task', { summary: '已完成：修复并验证通过。' }),
+      textReply(finalText),
+    ];
 
     const taskId = await createCoordinatorTask(srv, workspaceId, '总控纯文本自动续推');
 
-    // 续推耗尽后：本轮以纯文本收尾交给编排器（任务标记 awaiting_user，运行结束）。
-    const w = await waitFor('等待总控续推耗尽并收尾', async () => {
+    const w = await waitFor('等待总控自动续推并完成任务', async () => {
       const wf = await workflowOf(srv, taskId);
-      return wf && !wf.running && wf.plan?.pauseKind === 'awaiting_user' ? wf : false;
+      return wf && !wf.running && wf.plan?.status === 'completed' ? wf : false;
     });
-    expect(w.plan.status).toBe('executing');
+    expect(String(w.plan.summary)).toContain('已完成：修复并验证通过');
 
     const coordReqs = coordinatorRequests();
-    // 初始 1 次 + 最多 MAX_COORDINATOR_YIELD_CONTINUES 次续推
-    expect(coordReqs).toHaveLength(1 + MAX_COORDINATOR_YIELD_CONTINUES);
+    // run1：初始 1 次 + 最多 MAX_COORDINATOR_YIELD_CONTINUES 次自动续推；run2（编排器【继续任务】）：complete_task + 收尾纯文本
+    expect(coordReqs).toHaveLength(1 + MAX_COORDINATOR_YIELD_CONTINUES + 2);
+    const run1 = coordReqs.slice(0, 1 + MAX_COORDINATOR_YIELD_CONTINUES);
+    const run2 = coordReqs.slice(1 + MAX_COORDINATOR_YIELD_CONTINUES);
 
     // 首次请求不含续推提示；第 2/3 次请求的上下文中带有系统续推提示（不落库）。
-    expect(hintCount(coordReqs[0])).toBe(0);
-    for (let i = 1; i < coordReqs.length; i += 1) {
-      expect(hintCount(coordReqs[i])).toBe(i);
-      const lastUser = [...messagesOf(coordReqs[i])].reverse().find((m) => m?.role === 'user');
+    expect(hintCount(run1[0])).toBe(0);
+    for (let i = 1; i < run1.length; i += 1) {
+      expect(hintCount(run1[i])).toBe(i);
+      const lastUser = [...messagesOf(run1[i])].reverse().find((m) => m?.role === 'user');
       expect(String(lastUser?.content ?? '')).toContain(YIELD_HINT_PREFIX);
       expect(String(lastUser?.content ?? '')).toContain('不是新的用户需求');
       // 上一轮进度文本作为 in-run assistant 消息进入续推上下文
       expect(
-        messagesOf(coordReqs[i]).some((m) => m?.role === 'assistant' && m?.content === replies[i - 1])
+        messagesOf(run1[i]).some((m) => m?.role === 'assistant' && m?.content === replies[i - 1])
       ).toBe(true);
     }
 
-    // 续推提示与中间进度汇报都不落库：只留一条 assistant 消息，内容为最后一次文本（而不是几段拼接）。
+    // run2 由编排器发起：上下文中带【继续任务】续推指令，且不继承上一 run 的 run 内续推提示
+    expect(
+      messagesOf(run2[0]).some((m: any) => m?.role === 'user' && String(m?.content ?? '').includes('【继续任务】'))
+    ).toBe(true);
+    expect(hintCount(run2[0])).toBe(0);
+    expect(hintCount(run2[1])).toBe(0);
+
+    // 续推提示与中间进度汇报都不落库：只落 run1 最后一次进度文本 + complete_task 消息 + 收尾文本。
     const msgs = srv.store.listMessages(taskId);
     expect(msgs.some((m: any) => String(m.content ?? '').includes(YIELD_HINT_PREFIX))).toBe(false);
-    const assistants = msgs.filter((m: any) => m.role === 'assistant');
-    expect(assistants).toHaveLength(1);
-    expect(assistants[0].content).toBe(replies[replies.length - 1]);
+    const plainAssistants = msgs.filter(
+      (m: any) => m.role === 'assistant' && !(Array.isArray(m.toolCalls) && m.toolCalls.length > 0)
+    );
+    expect(plainAssistants.map((m: any) => m.content)).toEqual([replies[replies.length - 1], finalText]);
     // 进度汇报不拼进最终答复
-    expect(String(assistants[0].content)).not.toContain('这轮只读了文件');
+    expect(String(plainAssistants[0].content)).not.toContain('这轮只读了文件');
+    expect(String(plainAssistants[1].content)).toBe(finalText);
 
-    // 每次续推都记录一条可观测事件（attempt 1、2）
+    // run1 每次自动续推都记录一条可观测事件（attempt 1、2）
     const yieldEvents = srv.store
       .listTaskEvents(taskId)
       .filter((e: any) => e.payload?.kind === 'coordinator_yield_auto_continue');
@@ -348,6 +364,14 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     expect(yieldEvents.every((e: any) => e.title === '总控仅输出文本，已自动续推')).toBe(true);
     expect(yieldEvents.every((e: any) => e.type === 'info' && e.phase === 'execute' && e.actorKind === 'system')).toBe(true);
     expect(String(yieldEvents[0].detail)).toContain('这轮只读了文件');
+
+    // 编排器兜底：检测到未完成信号后自动发起 1 轮【继续任务】并记录事件
+    const orchEvents = srv.store
+      .listTaskEvents(taskId)
+      .filter((e: any) => e.payload?.kind === 'yield_auto_continue');
+    expect(orchEvents).toHaveLength(1);
+    expect(orchEvents[0].payload?.attempt).toBe(1);
+    expect(orchEvents[0].title).toBe('总控仅输出文本，自动续推继续推进');
 
     // 总控提示词已加固：明确「只输出方案/进度汇报不算推进」
     const systemMsg = messagesOf(coordReqs[0]).find((m) => m?.role === 'system');
