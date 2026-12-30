@@ -64,8 +64,35 @@ const GROUP_FALLBACK_LABEL: Record<InboxKey, string> = {
 const GROUP_FALLBACK_DESC: Record<InboxKey, string> = {
   approval: '总控或子代理请求执行需要你确认的操作。',
   report: '总控在关键节点提交的进展、结论与需要你了解的事项。',
-  waiting: '总控在任务对话里等你回复，或有问题需要你回答。',
+  waiting: '总控在任务对话里等你回复，或对话里有问题需要你回答。',
 };
+
+/**
+ * 收件箱条目的跳转目标：普通对话页里 ask_user 产生的提问（targetKind='chat' + sessionId）
+ * 跳回对应对话，其余（缺省或 targetKind='task'）维持跳任务主页。
+ * 这两个字段由后端新增，共享类型合并前先按本地宽松结构读取，避免阻塞前端实现。
+ */
+type InboxItemWithTarget = InboxItem & { targetKind?: 'task' | 'chat'; sessionId?: string };
+
+/** 对话类提问返回其 sessionId，其它条目返回 null。 */
+function chatSessionOf(item: InboxItem): string | null {
+  const it = item as InboxItemWithTarget;
+  return it.targetKind === 'chat' && it.sessionId ? it.sessionId : null;
+}
+
+function isChatInboxItem(item: InboxItem): boolean {
+  return !!chatSessionOf(item);
+}
+
+/** 按条目类型打开：对话提问 → 对应对话；任务条目 → 任务主页。 */
+function openInboxItem(item: InboxItem) {
+  const sessionId = chatSessionOf(item);
+  if (sessionId) {
+    navigate(`/chat/${encodeURIComponent(sessionId)}`);
+    return;
+  }
+  taskLink(item.taskId);
+}
 
 function taskLink(taskId: string) {
   navigate(`/tasks/${encodeURIComponent(taskId)}`);
@@ -264,7 +291,7 @@ export function InboxPage() {
                       item={item}
                       groupKey={key}
                       pending={!!item.approvalId && busy === item.approvalId}
-                      onOpen={taskLink}
+                      onOpen={openInboxItem}
                       onDecide={decide}
                     />
                   ))}
@@ -311,7 +338,7 @@ interface InboxCardProps {
   item: InboxItem;
   groupKey: InboxKey;
   pending: boolean;
-  onOpen: (taskId: string) => void;
+  onOpen: (item: InboxItem) => void;
   onDecide: (approvalId: string, decision: ApprovalDecision, label: string) => void;
 }
 
@@ -320,15 +347,20 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
   const isReport = groupKey === 'report';
   const isWaiting = groupKey === 'waiting';
   const isSummaryTitle = isReport || isWaiting;
+  /** waiting 分组里来自普通对话页 ask_user 的提问：走对话跳转，而不是任务主页。 */
+  const isChatWaiting = isWaiting && isChatInboxItem(item);
+  const targetTitle = isChatWaiting ? '打开这段对话' : '打开所属任务对话';
   return (
     <article className={cx('inbox-card', GROUP_TONE[groupKey])}>
       <div className="inbox-card-rail" aria-hidden="true" />
       <div className="inbox-card-body">
         <div className="inbox-card-top">
           {isSummaryTitle ? (
-            <span className="inbox-card-title is-static">{item.summary || (isWaiting ? '总控在等你回复' : '总控汇报')}</span>
+            <span className="inbox-card-title is-static">
+              {item.summary || (isChatWaiting ? 'AI 在等你回答' : isWaiting ? '总控在等你回复' : '总控汇报')}
+            </span>
           ) : (
-            <button type="button" className="inbox-card-title" onClick={() => onOpen(item.taskId)}>
+            <button type="button" className="inbox-card-title" onClick={() => onOpen(item)}>
               {item.taskTitle || '未命名任务'}
             </button>
           )}
@@ -337,9 +369,9 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
           </span>
         </div>
         {isSummaryTitle && (
-          <button type="button" className="inbox-report-task" onClick={() => onOpen(item.taskId)} title="打开所属任务对话">
-            <SquareKanban size={12} />
-            <span>{item.taskTitle || '未命名任务'}</span>
+          <button type="button" className="inbox-report-task" onClick={() => onOpen(item)} title={targetTitle}>
+            {isChatWaiting ? <MessageCircleQuestion size={12} /> : <SquareKanban size={12} />}
+            <span>{item.taskTitle || (isChatWaiting ? '未命名对话' : '未命名任务')}</span>
             <ArrowRight size={12} />
           </button>
         )}
@@ -404,8 +436,15 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
                 </Button>
               </>
             ) : (
-              <Button variant="primary" size="sm" icon={<ArrowRight size={13} />} onClick={() => onOpen(item.taskId)}>
-                {isReport ? '进入任务对话查看' : isWaiting ? '去任务里回复' : '查看并处理'}
+              <Button
+                variant="primary"
+                size="sm"
+                icon={isChatWaiting ? <MessageCircleQuestion size={13} /> : <ArrowRight size={13} />}
+                title={isChatWaiting ? '打开这段对话' : undefined}
+                ariaLabel={isChatWaiting ? '去对话里回答' : undefined}
+                onClick={() => onOpen(item)}
+              >
+                {isReport ? '进入任务对话查看' : isChatWaiting ? '去对话里回答' : isWaiting ? '去任务里回复' : '查看并处理'}
               </Button>
             )}
             {groupKey === 'approval' && pending && <Loader2 size={14} className="spin" />}
