@@ -161,7 +161,7 @@ function shortId(id: string): string {
   return id.length <= 10 ? id : `${id.slice(0, 8)}…`;
 }
 
-export function HooksPage() {
+export function HooksPage({ embedded = false }: { embedded?: boolean } = {}) {
   const toast = useToast();
 
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -354,55 +354,87 @@ export function HooksPage() {
     [audit, statusFilter],
   );
 
+  const headActions = (
+    <>
+      {workspaces.length > 0 && (
+        <label className="hooks-ws-picker">
+          <span className="hooks-ws-picker-label">工作区</span>
+          <select
+            className="hooks-select"
+            value={wsId}
+            onChange={(e) => setWsId(e.target.value)}
+            aria-label="选择工作区"
+            disabled={busyAction !== null}
+          >
+            {workspaces.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name} — {w.path}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <IconButton label="刷新 Hooks 状态与审计" variant="ghost" onClick={refreshAll} loading={loading && !!view}>
+        <RefreshCw size={15} />
+      </IconButton>
+    </>
+  );
+
+  const titleBadges = (
+    <>
+      {view && (
+        <Badge variant={STATE_META[state].variant} dot>
+          {STATE_META[state].label}
+        </Badge>
+      )}
+      {view && manifest?.exists && manifest.valid && (
+        <Badge variant="neutral" mono>
+          {hooks.length} 个 Hook
+        </Badge>
+      )}
+    </>
+  );
+
+  const headDesc = (
+    <>
+      工作区级钩子来自工作区根目录的 <code className="hooks-inline-code">.starup/hooks.json</code>
+      ：在工具调用前后、会话开始与结束时，以你的身份在工作区执行你写下的命令。默认绝不执行——只有你在这里显式启用，且清单指纹（sha256）与启用时一致才会生效；清单一旦改动立即失效，需要重新确认。
+    </>
+  );
+
   return (
-    <div className="page hooks-page">
-      <div className="page-head">
-        <div className="page-head-main">
-          <div className="page-title-row">
-            <span className="page-title-icon" aria-hidden="true">
-              <Webhook size={18} />
-            </span>
-            <h1 className="page-title">生命周期 Hooks</h1>
-            {view && (
-              <Badge variant={STATE_META[state].variant} dot>
-                {STATE_META[state].label}
-              </Badge>
-            )}
-            {view && manifest?.exists && manifest.valid && (
-              <Badge variant="neutral" mono>
-                {hooks.length} 个 Hook
-              </Badge>
-            )}
+    <div className={cx(!embedded && 'page', 'hooks-page', embedded && 'is-embedded')}>
+      {embedded ? (
+        <header className="hooks-embedded-head">
+          <div className="embed-head">
+            <div className="embed-head-main">
+              <h2 className="embed-title">
+                <span className="embed-icon" aria-hidden="true">
+                  <Webhook size={16} />
+                </span>
+                生命周期 Hooks
+                {titleBadges}
+              </h2>
+              <p className="embed-desc">{headDesc}</p>
+            </div>
+            <div className="embed-head-side">{headActions}</div>
           </div>
-          <p className="page-desc">
-            工作区级钩子来自工作区根目录的 <code className="hooks-inline-code">.starup/hooks.json</code>
-            ：在工具调用前后、会话开始与结束时，以你的身份在工作区执行你写下的命令。默认绝不执行——只有你在这里显式启用，且清单指纹（sha256）与启用时一致才会生效；清单一旦改动立即失效，需要重新确认。
-          </p>
+        </header>
+      ) : (
+        <div className="page-head">
+          <div className="page-head-main">
+            <div className="page-title-row">
+              <span className="page-title-icon" aria-hidden="true">
+                <Webhook size={18} />
+              </span>
+              <h1 className="page-title">生命周期 Hooks</h1>
+              {titleBadges}
+            </div>
+            <p className="page-desc">{headDesc}</p>
+          </div>
+          <div className="page-actions">{headActions}</div>
         </div>
-        <div className="page-actions">
-          {workspaces.length > 0 && (
-            <label className="hooks-ws-picker">
-              <span className="hooks-ws-picker-label">工作区</span>
-              <select
-                className="hooks-select"
-                value={wsId}
-                onChange={(e) => setWsId(e.target.value)}
-                aria-label="选择工作区"
-                disabled={busyAction !== null}
-              >
-                {workspaces.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name} — {w.path}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <IconButton label="刷新 Hooks 状态与审计" variant="ghost" onClick={refreshAll} loading={loading && !!view}>
-            <RefreshCw size={15} />
-          </IconButton>
-        </div>
-      </div>
+      )}
 
       {bootError && workspaces.length === 0 ? (
         <ErrorBanner message={bootError} onRetry={() => void loadWorkspaces()} />

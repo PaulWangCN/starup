@@ -1400,7 +1400,7 @@ interface EvalWatchErrors {
   alerts: string | null;
 }
 
-export function EvalsPage() {
+export function EvalsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const toast = useToast();
 
   const [workspaces, setWorkspaces] = useState<Workspace[] | null>(null);
@@ -2059,92 +2059,122 @@ export function EvalsPage() {
   const gateCommand = gateBundleCommand(gateFilename);
   const gateErrorForView = gateExportError && gateExportError.workspaceId === workspaceId ? gateExportError.message : null;
 
+  const titleBadges = (
+    <>
+      {overview && (
+        <span className="evals-count-pill" title="已启用的回归用例 / 全部回归用例">
+          {overview.totals.enabled} / {overview.totals.cases} 条已启用
+        </span>
+      )}
+      {refreshing && (
+        <span className="evals-updating" role="status">
+          <Loader2 size={11} className="spin" aria-hidden="true" /> 刷新中
+        </span>
+      )}
+    </>
+  );
+
+  const headActions = (
+    <>
+      <div className="evals-ws-picker">
+        <FolderGit2 size={14} aria-hidden="true" className="evals-ws-icon" />
+        <Select
+          aria-label="选择工作区"
+          value={workspaceId}
+          onChange={(e) => selectWorkspace(e.target.value)}
+          disabled={!workspaces || workspaces.length === 0}
+          wrapperClassName="evals-ws-select"
+          title={overview ? `工作区：${overview.workspaceName}（${overview.workspacePath}）` : '选择评测所属的工作区'}
+        >
+          {(workspaces ?? []).map((ws) => (
+            <option key={ws.id} value={ws.id}>
+              {ws.name}
+              {ws.isDefault ? '（默认）' : ''}
+            </option>
+          ))}
+          {workspaceId && !(workspaces ?? []).some((ws) => ws.id === workspaceId) && (
+            <option value={workspaceId}>加载中…</option>
+          )}
+        </Select>
+      </div>
+      <IconButton
+        label="刷新评测数据"
+        icon={<RefreshCw size={15} />}
+        loading={refreshing}
+        disabled={!refreshAvailable}
+        onClick={handleRefresh}
+      />
+      <Button
+        variant="secondary"
+        icon={<Play size={13} />}
+        loading={runPending === 'manual'}
+        disabled={runDisabled}
+        title={runDisabledReason || '运行全部已启用用例（手动评测，不改变基线）'}
+        onClick={() => void handleStartRun('manual')}
+      >
+        运行评测
+      </Button>
+      <Button
+        variant="primary"
+        icon={<ShieldCheck size={14} />}
+        loading={runPending === 'gate'}
+        disabled={runDisabled}
+        title={runDisabledReason || '运行升级回归门：逐条执行并与当前基线对比，检测到回退即阻断'}
+        onClick={() => void handleStartRun('gate')}
+      >
+        运行回归门
+      </Button>
+      <Button
+        variant="secondary"
+        icon={<FileDown size={14} />}
+        loading={gateExporting}
+        disabled={gateExportDisabled}
+        title={gateExportTitle}
+        onClick={() => void handleExportGate()}
+      >
+        导出 CI 门禁包
+      </Button>
+    </>
+  );
+
   return (
-    <div className="page evals-page">
-      <header className="page-head evals-head">
-        <div className="page-head-main">
-          <div className="evals-eyebrow">
-            <FlaskConical size={12} aria-hidden="true" />
-            工程可靠性 · 评测
+    <div className={cx(!embedded && 'page', 'evals-page', embedded && 'is-embedded')}>
+      {embedded ? (
+        <header className="evals-embedded-head">
+          <div className="embed-head">
+            <div className="embed-head-main">
+              <h2 className="embed-title">
+                <span className="embed-icon" aria-hidden="true">
+                  <FlaskConical size={16} />
+                </span>
+                回归评测与升级门
+                {titleBadges}
+              </h2>
+              <p className="embed-desc">
+                工程可靠性 · 评测：把失败任务的机器证据固化为回归用例，用真实命令对比基线：在升级、换模型或改提示词之前发现可靠性回退。
+              </p>
+            </div>
+            <div className="embed-head-side evals-actions">{headActions}</div>
           </div>
-          <div className="page-title-row">
-            <h1 className="page-title">回归评测与升级门</h1>
-            {overview && (
-              <span className="evals-count-pill" title="已启用的回归用例 / 全部回归用例">
-                {overview.totals.enabled} / {overview.totals.cases} 条已启用
-              </span>
-            )}
-            {refreshing && (
-              <span className="evals-updating" role="status">
-                <Loader2 size={11} className="spin" aria-hidden="true" /> 刷新中
-              </span>
-            )}
+        </header>
+      ) : (
+        <header className="page-head evals-head">
+          <div className="page-head-main">
+            <div className="evals-eyebrow">
+              <FlaskConical size={12} aria-hidden="true" />
+              工程可靠性 · 评测
+            </div>
+            <div className="page-title-row">
+              <h1 className="page-title">回归评测与升级门</h1>
+              {titleBadges}
+            </div>
+            <p className="page-desc">
+              把失败任务的机器证据固化为回归用例，用真实命令对比基线：在升级、换模型或改提示词之前发现可靠性回退。
+            </p>
           </div>
-          <p className="page-desc">
-            把失败任务的机器证据固化为回归用例，用真实命令对比基线：在升级、换模型或改提示词之前发现可靠性回退。
-          </p>
-        </div>
-        <div className="page-actions evals-actions">
-          <div className="evals-ws-picker">
-            <FolderGit2 size={14} aria-hidden="true" className="evals-ws-icon" />
-            <Select
-              aria-label="选择工作区"
-              value={workspaceId}
-              onChange={(e) => selectWorkspace(e.target.value)}
-              disabled={!workspaces || workspaces.length === 0}
-              wrapperClassName="evals-ws-select"
-              title={overview ? `工作区：${overview.workspaceName}（${overview.workspacePath}）` : '选择评测所属的工作区'}
-            >
-              {(workspaces ?? []).map((ws) => (
-                <option key={ws.id} value={ws.id}>
-                  {ws.name}
-                  {ws.isDefault ? '（默认）' : ''}
-                </option>
-              ))}
-              {workspaceId && !(workspaces ?? []).some((ws) => ws.id === workspaceId) && (
-                <option value={workspaceId}>加载中…</option>
-              )}
-            </Select>
-          </div>
-          <IconButton
-            label="刷新评测数据"
-            icon={<RefreshCw size={15} />}
-            loading={refreshing}
-            disabled={!refreshAvailable}
-            onClick={handleRefresh}
-          />
-          <Button
-            variant="secondary"
-            icon={<Play size={13} />}
-            loading={runPending === 'manual'}
-            disabled={runDisabled}
-            title={runDisabledReason || '运行全部已启用用例（手动评测，不改变基线）'}
-            onClick={() => void handleStartRun('manual')}
-          >
-            运行评测
-          </Button>
-          <Button
-            variant="primary"
-            icon={<ShieldCheck size={14} />}
-            loading={runPending === 'gate'}
-            disabled={runDisabled}
-            title={runDisabledReason || '运行升级回归门：逐条执行并与当前基线对比，检测到回退即阻断'}
-            onClick={() => void handleStartRun('gate')}
-          >
-            运行回归门
-          </Button>
-          <Button
-            variant="secondary"
-            icon={<FileDown size={14} />}
-            loading={gateExporting}
-            disabled={gateExportDisabled}
-            title={gateExportTitle}
-            onClick={() => void handleExportGate()}
-          >
-            导出 CI 门禁包
-          </Button>
-        </div>
-      </header>
+          <div className="page-actions evals-actions">{headActions}</div>
+        </header>
+      )}
 
       {runError && (
         <ErrorBanner

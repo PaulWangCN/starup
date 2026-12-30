@@ -26,7 +26,7 @@ function money(n: number): string {
   return `$${n.toFixed(2)}`;
 }
 
-export function UsagePage() {
+export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
   const [days, setDays] = useState(30);
   const [data, setData] = useState<UsageSummary | null>(null);
   const [cost, setCost] = useState<CostReport | null>(null);
@@ -61,27 +61,50 @@ export function UsagePage() {
   const cacheRate = t && t.promptTokens > 0 ? Math.round((t.cachedTokens / t.promptTokens) * 100) : 0;
   const pricingRows = cost?.byPricingSource.filter((p) => p.calls > 0) ?? [];
 
+  const headActions = (
+    <>
+      <div className="ins-range" role="group" aria-label="统计区间">
+        {[7, 30, 90].map((d) => (
+          <button key={d} type="button" className={cx('ins-range-btn', days === d && 'is-active')} onClick={() => setDays(d)}>
+            {d} 天
+          </button>
+        ))}
+      </div>
+      <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
+        刷新
+      </Button>
+    </>
+  );
+
   return (
-    <div className="ins-page">
-      <header className="ins-head">
-        <div>
-          <div className="ins-eyebrow"><BarChart3 size={13} /> 模型调用账本 · 本地估算</div>
-          <h1>用量与成本</h1>
-          <p>每一次模型调用（对话、规划、执行、验证、压缩、记忆提炼）都会记账。成本优先按随包内置模型目录自动计价，手动填写的参考价优先覆盖；目录未收录且未填价的调用明确记为「未定价」，不猜价。实际账单以供应商为准。</p>
-        </div>
-        <div className="ins-head-actions">
-          <div className="ins-range" role="group" aria-label="统计区间">
-            {[7, 30, 90].map((d) => (
-              <button key={d} type="button" className={cx('ins-range-btn', days === d && 'is-active')} onClick={() => setDays(d)}>
-                {d} 天
-              </button>
-            ))}
+    <div className={cx('ins-page', embedded && 'is-embedded')}>
+      {embedded ? (
+        <header className="ins-embedded-head">
+          <div className="embed-head">
+            <div className="embed-head-main">
+              <h2 className="embed-title">
+                <span className="embed-icon" aria-hidden="true">
+                  <BarChart3 size={16} />
+                </span>
+                用量与成本
+              </h2>
+              <p className="embed-desc">
+                模型调用账本 · 本地估算：每一次模型调用（对话、规划、执行、验证、压缩、记忆提炼）都会记账。成本优先按随包内置模型目录自动计价，手动填写的参考价优先覆盖；目录未收录且未填价的调用明确记为「未定价」，不猜价。实际账单以供应商为准。
+              </p>
+            </div>
+            <div className="embed-head-side">{headActions}</div>
           </div>
-          <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
-            刷新
-          </Button>
-        </div>
-      </header>
+        </header>
+      ) : (
+        <header className="ins-head">
+          <div>
+            <div className="ins-eyebrow"><BarChart3 size={13} /> 模型调用账本 · 本地估算</div>
+            <h1>用量与成本</h1>
+            <p>每一次模型调用（对话、规划、执行、验证、压缩、记忆提炼）都会记账。成本优先按随包内置模型目录自动计价，手动填写的参考价优先覆盖；目录未收录且未填价的调用明确记为「未定价」，不猜价。实际账单以供应商为准。</p>
+          </div>
+          <div className="ins-head-actions">{headActions}</div>
+        </header>
+      )}
 
       {error && (
         <div className="ov-error" role="alert">
