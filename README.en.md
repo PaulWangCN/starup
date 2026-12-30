@@ -25,7 +25,7 @@ Every model release erodes prompt tricks, hard-coded role pipelines, bundled con
 | Regressable reliability | Turn failed Traces into regression cases, re-run them under controlled execution, and block on baseline regressions — exportable as a portable package for any machine or CI, or run on a schedule with alerts when something regresses |
 | Context governance | On-demand `AGENTS.md`, long-term memory, ACP proactive compaction (the model manages context blocks with `compress` / `decompress` / `search_context`), code index queried on demand, a stable prompt prefix |
 | Open extension points | 63 provider presets, four model protocols, MCP, Agents, per-step model overrides |
-| Self-iteration | Preferences inferred from real rework and rejections, evidence-backed proposals, versioned application, trial evaluation and rollback |
+| Self-iteration | Evidence-backed habit candidates inferred from real rework and rejections, adopted as standing rules; a growth overview of metrics, trends, and insights |
 
 ## What StarUp does
 
@@ -154,17 +154,17 @@ Hooks are local automation you explicitly authorize: an enabled hook command run
 
 ## Self-iteration: more useful the more you use it
 
-StarUp treats every real collaboration as feedback: what was rejected, what needed rework, what you had to keep repeating. It uses that signal to improve the harness itself under three rules: **only whitelisted changes, always versioned and reversible, always measured against data.**
+StarUp treats every real collaboration as feedback: what was rejected, what needed rework, what you had to keep repeating. It turns that signal into your working habits and lays the growth picture out in the open — **derived only from real evidence, active only once you adopt it**.
 
+- **Growth overview** — recent tasks are rolled up into metrics and trends (pass rate, failure rate, rework count, cost), with readable insights such as whether the first-pass rate is rising or falling, or whether rework left an analysable reason behind.
 - **A habit profile** — preference candidates are derived deterministically from real rework, acceptance rejections, and supplemental instructions, each with its evidence. Accept a candidate and it becomes a standing rule for the Agent; you can also add, edit, or delete rules by hand. Active preferences are injected into later runs, so they change how the Agent works rather than sitting idle in settings.
-- **Evidence-driven proposals** — based on recent real tasks (pass rate, failure rate, rework count, cost, recurring instructions), proposals are limited to a few kinds of change: whitelisted settings (auto context compaction, automatic memory extraction, plan-confirmation policy), a short prompt addition (at most 800 characters each, 12 in total), or activating a preference. Every proposal shows the current and proposed value, the evidence, and the expected effect.
-- **Versioned application and rollback** — proposals are applied as a trial by default: the current baseline is recorded first, then later tasks are observed. Each application creates a version snapshot (`harness v1`, `v2`, …) that can be rolled back to an earlier version with the preference states of that time restored, and the rollback itself stays on the history chain. Learning, application, evaluation, and rollback all land in the growth trail.
-- **Trial evaluation** — tasks completed after an application are compared against a baseline on pass rate, failure rate, average rework, and cost; nothing is judged until at least three new samples exist. Improvements are reported as improvements; **regressions only raise an advisory and never roll back automatically** — keeping or reverting stays your call.
-- **Background learning only proposes** — when a non-delegated run finishes, StarUp fires one automatic learning pass (with a two-minute cooldown): it derives habit candidates with evidence from recent tasks and stops there. It never silently changes settings or writes prompt text; proposals are triggered explicitly and applied only with your confirmation.
+- **Background learning only proposes candidates** — when a non-delegated run finishes, StarUp fires one automatic learning pass (with a two-minute cooldown): it derives habit candidates with evidence from recent tasks and stops there. It never silently changes settings or writes prompt text; only candidates you adopt take effect.
 
-The page has three tabs: **My habits** (active rules and candidate suggestions), **Auto-tuning** (proposals, the version timeline, and the growth trail), and **Source evolution** (bind StarUp to its own source workspace, run readiness checks, and turn improvement suggestions into ordinary board tasks — changes still go through a plan, independent verification, a delivery receipt, and your acceptance, rather than letting the AI edit the running harness directly).
+Settings and prompt additions applied by earlier versions keep working, but there is no longer a version-management entry; auto-tuning (tuning proposals, the version timeline, and trial evaluation) has been removed entirely, leaving habits and source evolution.
 
-![StarUp self-iteration page: the growth overview with My habits, Auto-tuning, and Source evolution tabs, three habits active](docs/screenshots/self-iteration-light.png)
+The top of the page is the **growth overview**, followed by two tabs: **My habits** (active rules and candidate suggestions) and **Source evolution** (bind StarUp to its own source workspace, run readiness checks, and turn improvement suggestions into ordinary board tasks — changes still go through a plan, independent verification, a delivery receipt, and your acceptance, rather than letting the AI edit the running harness directly).
+
+![StarUp self-iteration page (historical screenshot; the tuning tab shown there has since been removed and the page now has My habits and Source evolution tabs): the growth overview with three habits active](docs/screenshots/self-iteration-light.png)
 
 ## The interface
 
