@@ -3,7 +3,7 @@ import type { TaskEvent, WorkflowWorker } from '../../types';
 type InteractionKind = 'dispatch' | 'message' | 'report' | 'merge' | 'failure' | 'stop';
 type InteractionDirection = 'to_worker' | 'to_controller';
 
-interface Point {
+export interface Point {
   x: number;
   y: number;
 }
@@ -38,6 +38,8 @@ interface StatusMeta {
 const WIDE_MIN = 680;
 export const BEAM_LIFETIME_MS = 1780;
 export const RECENT_REPLAY_MS = 8000;
+/** 方块可见圆角半径（px），对应 CSS 令牌 `--radius-md: 12px`（tokens.css，无响应式覆盖）。 */
+export const CORNER_RADIUS_PX = 12;
 
 export const STATUS_META: Record<string, StatusMeta> = {
   queued: { label: '排队中', tone: 'queued' },
@@ -131,6 +133,97 @@ export function computeLayout(widthPx: number, workers: WorkflowWorker[]): Const
     nodeSize,
     nodes,
     orbit: count > 0 ? { cx, cy, rx, ry } : null,
+  };
+}
+
+export interface LinkEndpoints {
+  /** 落在 `from` 方块边框上的端点（朝 `to` 方向）。 */
+  start: Point;
+  /** 落在 `to` 方块边框上的端点（朝 `from` 方向）。 */
+  end: Point;
+}
+
+/**
+ * 从方块中心沿单位方向 (ux, uy) 到「边长 size 的圆角方形」可见边框的距离。
+ * 方块以中心定位，圆角半径 = min(cornerRadius, size/2)。算法不是 AABB 近似，而是精确求交：
+ *   - 射线命中直边（x=±half 或 y=±half，且落点不在圆角区）：按 half / max(|ux|,|uy|) 求交；
+ *   - 否则命中半径为 radius 的 1/4 圆弧：与圆心在 (±inner, ±inner) 的圆求交，
+ *     其中 inner = half - radius，取 t = dot + sqrt(dot² - (|q|² - radius²))。
+ * 方向为零向量 / size 非正时返回 0（退化回中心点）。
+ */
+function borderExitDistance(halfSize: number, cornerRadius: number, ux: number, uy: number): number {
+  if (!(halfSize > 0)) return 0;
+  const radius = Number.isFinite(cornerRadius) ? Math.min(Math.max(cornerRadius, 0), halfSize) : 0;
+  const ax = Math.abs(ux);
+  const ay = Math.abs(uy);
+  const major = Math.max(ax, ay);
+  const minor = Math.min(ax, ay);
+  if (!(major > 0)) return halfSize;
+  const straightT = halfSize / major;
+  if (radius <= 0) return straightT;
+  const inner = halfSize - radius;
+  // 直边与圆角的交界点：off-axis 偏移 = straightT * minor，超过 inner 即进入圆弧区。
+  if (straightT * minor <= inner) return straightT;
+  const dot = inner * (ax + ay);
+  const discriminant = dot * dot - (2 * inner * inner - radius * radius);
+  return dot + Math.sqrt(Math.max(0, discriminant));
+}
+
+/**
+ * 求从 `center` 指向 `toward` 的中心连线与方块可见边框（圆角方形）的交点。
+ * 方块边长 `size`（CSS 为 border-box，width=height=size），四角均为 `cornerRadius` 圆角。
+ * 退化：`toward` 与 `center` 重合 / 非有限坐标 / size ≤ 0 时原样返回中心点。
+ */
+export function borderPointTowards(
+  center: Point,
+  size: number,
+  toward: Point,
+  cornerRadius: number = CORNER_RADIUS_PX,
+): Point {
+  const dx = toward.x - center.x;
+  const dy = toward.y - center.y;
+  const dist = Math.hypot(dx, dy);
+  if (!(dist > 0) || !Number.isFinite(dist) || !(size > 0)) return { x: center.x, y: center.y };
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const t = borderExitDistance(size / 2, cornerRadius, ux, uy);
+  return { x: center.x + ux * t, y: center.y + uy * t };
+}
+
+/**
+ * 把「两方块中心之间的连线」裁剪成「两方块边框之间的连线」：
+ * `start` = from 方块中心沿中心连线方向到 from 边框的交点，`end` = to 方块中心逆向到 to 边框的交点。
+ * 端点因此位于可见边框上，线段不再穿入方块内部。圆角按精确圆弧求交（默认 `CORNER_RADIUS_PX`，
+ * 传 0 即退化为 AABB 矩形求交），见 `borderExitDistance`。
+ * 退化处理：
+ *   - 两中心重合 / 距离非有限：直接返回两个中心点（零长度线段，不产生 NaN）；
+ *   - 两方块重叠或紧贴到边框距离之和大于中心距：按比例同步收缩两端的裁剪距离，
+ *     使 `start` 与 `end` 重合于同一点，避免端点交叉/方向反转（此时视觉上无可见连线）。
+ */
+export function clipLinkEndpoints(
+  from: Point,
+  to: Point,
+  fromSize: number,
+  toSize: number,
+  cornerRadius: number = CORNER_RADIUS_PX,
+): LinkEndpoints {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dist = Math.hypot(dx, dy);
+  if (!(dist > 0) || !Number.isFinite(dist)) {
+    return { start: { x: from.x, y: from.y }, end: { x: to.x, y: to.y } };
+  }
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const tFrom = borderExitDistance((Number.isFinite(fromSize) ? fromSize : 0) / 2, cornerRadius, ux, uy);
+  const tTo = borderExitDistance((Number.isFinite(toSize) ? toSize : 0) / 2, cornerRadius, -ux, -uy);
+  const total = tFrom + tTo;
+  const scale = total > dist ? dist / total : 1;
+  const sFrom = tFrom * scale;
+  const sTo = tTo * scale;
+  return {
+    start: { x: from.x + ux * sFrom, y: from.y + uy * sFrom },
+    end: { x: to.x - ux * sTo, y: to.y - uy * sTo },
   };
 }
 
