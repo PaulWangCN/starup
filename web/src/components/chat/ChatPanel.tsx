@@ -734,11 +734,19 @@ export function ChatPanel({
                     canRetry={m.role === 'error' && m.id === lastMessage?.id && !running}
                     retrying={retryingId === m.id}
                     onRetry={handleRetry}
+                    sessionId={sessionId}
+                    sessionKind={session?.kind}
                   />
                 ))}
 
                 {hook.live && (
-                  <LiveMessage live={hook.live} stopping={hook.stopping} awaitingApproval={awaitingApproval} />
+                  <LiveMessage
+                    live={hook.live}
+                    stopping={hook.stopping}
+                    awaitingApproval={awaitingApproval}
+                    sessionId={sessionId}
+                    sessionKind={session?.kind}
+                  />
                 )}
 
                 {showPending && (

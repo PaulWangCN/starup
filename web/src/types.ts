@@ -31,6 +31,7 @@ import type {
   StageKind,
   StepStatus,
   StepUsageView,
+  SubagentToolMeta,
   TaskArtifact,
   TaskCheckpoint,
   TaskPhase,
@@ -187,6 +188,7 @@ export type {
   StageKind,
   StepStatus,
   StepUsageView,
+  SubagentToolMeta,
   TaskArtifact,
   TaskCheckpoint,
   TaskDeliveryView,
@@ -849,6 +851,8 @@ export interface SessionEvent {
   result?: string;
   error?: string;
   durationMs?: number;
+  /** tool_call_end 事件携带的子代理结构化元数据（delegate_task / dispatch_worker）。 */
+  subagent?: SubagentToolMeta | null;
   message?: UiMessage;
   status?: 'completed' | 'stopped' | 'error';
   /** usage 事件携带的会话/本轮实时用量与最新上下文占用。 */

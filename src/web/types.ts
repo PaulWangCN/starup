@@ -37,6 +37,7 @@ import type {
   StageKind,
   StepStatus,
   StepUsageView,
+  SubagentToolMeta,
   TaskArtifact,
   TaskCheckpoint,
   TaskPhase,
@@ -191,6 +192,7 @@ export type {
   StageKind,
   StepStatus,
   StepUsageView,
+  SubagentToolMeta,
   TaskArtifact,
   TaskCheckpoint,
   TaskEvent,
@@ -484,6 +486,8 @@ export type SessionEvent =
       result?: string;
       error?: string;
       durationMs: number;
+      /** delegate_task / dispatch_worker 的结构化子代理关联元数据。 */
+      subagent?: SubagentToolMeta | null;
     }
   | { seq: number; type: 'assistant_message'; message: UiMessage }
   | { seq: number; type: 'user_message'; message: UiMessage }

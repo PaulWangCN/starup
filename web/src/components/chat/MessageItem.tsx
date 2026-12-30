@@ -6,6 +6,8 @@ import { cx } from '../../lib/cx';
 import { AcpRefText } from './AcpRefTag';
 import { MessageAttachments } from './MessageAttachments';
 import { ReasoningBlock } from './ReasoningBlock';
+import { SubagentCard } from './SubagentCard';
+import { isSubagentTool } from '../../../../src/shared/subagentMeta';
 import { ToolCallCard, type AnyToolCall } from './ToolCallCard';
 
 // 对话页先渲染消息骨架，Markdown 解析与语法高亮在消息实际出现时再按需下载。
@@ -20,6 +22,10 @@ interface AssistantBodyProps {
   finishReason?: string | null;
   /** 当前会话有挂起的审批：运行中的工具卡片应显示「等待批准」而不是「执行中」 */
   awaitingApproval?: boolean;
+  /** 当前会话 id：子代理卡片据此回查工作子代理状态与执行记录 */
+  sessionId?: string;
+  /** 当前会话 kind（task 时可从任务工作流查 worker） */
+  sessionKind?: string;
 }
 
 /**
@@ -72,6 +78,8 @@ function AssistantBody({
   stopped,
   finishReason,
   awaitingApproval = false,
+  sessionId,
+  sessionKind,
 }: AssistantBodyProps) {
   const hasReasoning = !!reasoning && reasoning.trim().length > 0;
   const toolList = toolCalls ?? [];
@@ -86,9 +94,13 @@ function AssistantBody({
       {preamble && <ToolPreamble text={content} />}
       {toolList.length > 0 && (
         <div className="tool-list">
-          {toolList.map((t) => (
-            <ToolCallCard key={t.id} call={t} awaitingApproval={awaitingApproval} />
-          ))}
+          {toolList.map((t) =>
+            isSubagentTool(t.name) ? (
+              <SubagentCard key={t.id} call={t} sessionId={sessionId} sessionKind={sessionKind} />
+            ) : (
+              <ToolCallCard key={t.id} call={t} awaitingApproval={awaitingApproval} />
+            ),
+          )}
         </div>
       )}
       {showBody && (
@@ -141,13 +153,22 @@ export interface MessageItemProps {
   canRetry?: boolean;
   retrying?: boolean;
   onRetry?: (message: UiMessage) => void | Promise<void>;
+  sessionId?: string;
+  sessionKind?: string;
 }
 
 /**
  * 已落库消息的纯展示组件。流式增量只会更新 LiveMessage，父级重渲染时
  * 未变化的旧消息通过 memo 直接跳过（回调需保持稳定引用）。
  */
-export const MessageItem = memo(function MessageItem({ message, canRetry, retrying, onRetry }: MessageItemProps) {
+export const MessageItem = memo(function MessageItem({
+  message,
+  canRetry,
+  retrying,
+  onRetry,
+  sessionId,
+  sessionKind,
+}: MessageItemProps) {
   if (message.role === 'user') {
     const attachments = message.attachments ?? [];
     const hasText = message.content.length > 0;
@@ -217,6 +238,8 @@ export const MessageItem = memo(function MessageItem({ message, canRetry, retryi
           toolCalls={message.toolCalls}
           stopped={message.stopped}
           finishReason={message.finishReason}
+          sessionId={sessionId}
+          sessionKind={sessionKind}
         />
       </div>
     </div>
@@ -227,10 +250,14 @@ export function LiveMessage({
   live,
   stopping,
   awaitingApproval = false,
+  sessionId,
+  sessionKind,
 }: {
   live: LiveState;
   stopping?: boolean;
   awaitingApproval?: boolean;
+  sessionId?: string;
+  sessionKind?: string;
 }) {
   return (
     <div className="msg msg-assistant msg-live" aria-live="polite" aria-busy="true">
@@ -244,6 +271,8 @@ export function LiveMessage({
           toolCalls={live.toolCalls}
           streaming
           awaitingApproval={awaitingApproval}
+          sessionId={sessionId}
+          sessionKind={sessionKind}
         />
         {stopping && (
           <div className="msg-foot">
