@@ -519,6 +519,12 @@ export class WebMemoryService {
   }
 
   // ------------------------------------------------------------------ 候选
+  /**
+   * filter.workspaceId 语义（透传 store.listMemoryCandidates）：
+   * - undefined：不过滤，返回全部候选（含带 workspace_id 的项目候选）；
+   * - null：仅全局候选（workspace_id IS NULL）；
+   * - string：该工作区 + 全局候选。
+   */
   listCandidates(filter: { workspaceId?: string | null; includeDecided?: boolean; limit?: number } = {}): MemoryCandidate[] {
     this.applyDueCandidates();
     return this.store.listMemoryCandidates(filter);
@@ -701,9 +707,9 @@ export class WebMemoryService {
       const wsLabel = (opts.workspacePath || '').trim() || ws || 'default';
       sections.push({ title: `[project ${wsLabel}]`, body: projectPick.text });
     }
-    // 与参考插件一致：没有任何正式记忆段时直接不注入（候选也不单独注入）。
-    if (!sections.length) return { block: '', memories: [], tokens: 0 };
-
+    // 候选段：即使没有任何正式记忆，只要开启自动捕获且存在新鲜候选，也要注入候选与 memory 工具指引。
+    // 否则正式记忆为 0 时摘要为空，模型看不到候选、也就不会调用 memory action=decide，候选永不被裁决。
+    // 候选查询沿用 ws（null=仅全局，string=该工作区 + 全局），并遵守新鲜度过滤与最多 3 条。
     let candidateLines = '';
     if (settings.autoExtract) {
       const candidates = this.store
@@ -722,6 +728,9 @@ export class WebMemoryService {
           .join('\n');
       }
     }
+
+    // 既无正式记忆段也无候选段：不注入（最小化提示词开销），也不落库摘要（之后有内容时仍可生成）。
+    if (!sections.length && !candidateLines) return { block: '', memories: [], tokens: 0 };
 
     const extra: string[] = [];
     if (candidateLines) {

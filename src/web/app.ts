@@ -1318,11 +1318,14 @@ export function createWebApp(
   app.get(
     '/api/memory/candidates',
     h((req: any, res: any) => {
-      const workspaceId = typeof req.query?.workspaceId === 'string' && req.query.workspaceId ? req.query.workspaceId : null;
+      // workspaceId 语义：未传（undefined）=不过滤，返回全部候选（含带 workspace_id 的项目候选）；
+      // 显式传入字符串=该工作区 + 全局；null 仅在服务层表示「仅全局」，HTTP 路由不再把「未传」转成 null。
+      const workspaceId =
+        typeof req.query?.workspaceId === 'string' && req.query.workspaceId ? req.query.workspaceId : undefined;
       const includeDecided = req.query?.includeDecided === '1' || req.query?.includeDecided === 'true';
       const limit = Number(req.query?.limit) || 50;
       const candidates = memorySvc.listCandidates({
-        workspaceId,
+        ...(workspaceId ? { workspaceId } : {}),
         includeDecided,
         limit: Math.max(1, Math.min(200, Math.floor(limit))),
       });
