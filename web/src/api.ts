@@ -574,7 +574,15 @@ export const api = {
       `/tasks/${enc(taskId)}/review-comments/send`,
       ids && ids.length > 0 ? { ids } : {},
     ),
-  listApprovals: (status = 'pending') => request<{ approvals: ApprovalRequest[] }>('GET', `/approvals?status=${enc(status)}`),
+  // 兼容旧调用 listApprovals('pending')，并支持按会话过滤 listApprovals('pending', { sessionId })
+  listApprovals: (
+    statusOrOpts: string | { status?: string; sessionId?: string } = 'pending',
+    opts: { sessionId?: string } = {},
+  ) => {
+    const status = typeof statusOrOpts === 'string' ? statusOrOpts : statusOrOpts.status ?? 'pending';
+    const sessionId = typeof statusOrOpts === 'string' ? opts.sessionId : statusOrOpts.sessionId ?? opts.sessionId;
+    return request<{ approvals: ApprovalRequest[] }>('GET', `/approvals${qs({ status, sessionId })}`);
+  },
   decideApproval: (id: string, decision: ApprovalDecision, note = '') =>
     request<{ approval: ApprovalRequest }>('POST', `/approvals/${enc(id)}`, { decision, note }),
   listApprovalGrants: (includeInactive = false) =>
