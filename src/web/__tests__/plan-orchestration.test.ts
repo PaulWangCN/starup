@@ -195,6 +195,7 @@ class FakeRunner implements WorkflowRunnerLike {
   runConflictResolveTurn?: WorkflowRunnerLike['runConflictResolveTurn'];
   resolveTaskRunMode?: WorkflowRunnerLike['resolveTaskRunMode'];
   onDeliveredTaskMessage?: WorkflowRunnerLike['onDeliveredTaskMessage'];
+  onAwaitingAcceptanceMessage?: WorkflowRunnerLike['onAwaitingAcceptanceMessage'];
   /** 同一时刻在跑的子代理回合数峰值（用于证明并行）。 */
   activeWorkers = 0;
   maxConcurrentWorkers = 0;
@@ -1743,6 +1744,84 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     );
     expect(store.getTaskDelivery(taskId)?.attempts).toBe(1);
     expect(git(cwd, ['show', 'main:tone.txt'])).toContain('tone v2');
+  });
+
+  test('待验收任务在对话中提出反馈：回到执行中、标记汇报已读并交给总控继续修改', async () => {
+    const { store, cwd } = setup('awaiting-feedback');
+    const taskId = 'task-awaiting-feedback';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, async (call) => {
+      if (call.sessionId === taskId && call.wf.mode === 'coordinator' && call.prompt.includes('【验收阶段反馈】')) {
+        writeFile(call.session.cwd, 'tone.txt', 'tone v2\n');
+      }
+      return { text: '总控已处理' };
+    });
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+    const done = await h.completeTask!(hookCtx(taskId), { summary: '初版已完成' });
+    expect(done.success).toBe(true);
+    expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
+    store.insertReport({
+      id: 'rep-awaiting-1',
+      taskId,
+      title: '初版汇报',
+      summary: '初版已完成，请验收',
+      body: null,
+      createdAt: Date.now(),
+      readAt: null,
+    });
+    expect(store.listReports(taskId)[0].readAt).toBeNull();
+
+    expect(runner.onAwaitingAcceptanceMessage).toBeTruthy();
+    const handled = await runner.onAwaitingAcceptanceMessage!(taskId, '输出语气再简洁一点');
+    expect(handled.message.content).toContain('【验收阶段反馈】');
+    expect(handled.message.content).toContain('输出语气再简洁一点');
+    const wf = orch.getWorkflow(taskId);
+    expect(wf.phase).toBe('developing');
+    expect(wf.plan?.status).toBe('executing');
+    expect(wf.plan?.acceptedAt).toBeNull();
+    expect(wf.plan?.reworkCount).toBe(1);
+    expect(store.getSessionRow(taskId)?.taskStatus).toBe('in_progress');
+    // 用户已经在对话里回应：待验收汇报视为已处理，收件箱不再显示
+    expect(store.listReports(taskId)[0].readAt).toBeTruthy();
+    await waitIdle(orch, taskId);
+    const feedbackEvents = eventsOf(store, taskId, 'rework_requested');
+    expect(feedbackEvents).toHaveLength(1);
+    expect(feedbackEvents[0].detail).toContain('语气再简洁一点');
+    expect(readFile(cwd, 'tone.txt')).toBe('tone v2\n');
+  });
+
+  test('待验收任务追加补充说明：同样回到执行中并标记汇报已读', async () => {
+    const { store, cwd } = setup('awaiting-instruction');
+    const taskId = 'task-awaiting-instruction';
+    createTask(store, taskId, cwd);
+    const runner = new FakeRunner(store, () => ({ text: '已纳入补充要求' }));
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+    const done = await h.completeTask!(hookCtx(taskId), { summary: '初版完成' });
+    expect(done.success).toBe(true);
+    store.insertReport({
+      id: 'rep-awaiting-2',
+      taskId,
+      title: '初版汇报',
+      summary: '初版已完成，请验收',
+      body: null,
+      createdAt: Date.now(),
+      readAt: null,
+    });
+    expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
+
+    const added = orch.addInstruction(taskId, '再补充一条说明');
+    expect(added.phase).toBe('developing');
+    expect(added.plan?.status).toBe('executing');
+    expect(added.plan?.acceptedAt).toBeNull();
+    expect(added.plan?.reworkCount).toBe(1);
+    expect(store.getSessionRow(taskId)?.taskStatus).toBe('in_progress');
+    expect(store.listReports(taskId)[0].readAt).toBeTruthy();
+    const lastCall = runner.calls[runner.calls.length - 1];
+    expect(lastCall.prompt).toContain('【补充要求】');
+    expect(lastCall.prompt).toContain('再补充一条说明');
+    await waitIdle(orch, taskId);
   });
 
   test('自动交付进行中、已归档、已取消任务拒绝验收后反馈，且不破坏已有状态', async () => {

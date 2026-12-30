@@ -89,6 +89,15 @@ export interface WorkflowRunnerLike {
     content: string,
     opts?: { attachmentIds?: string[] }
   ) => Promise<{ runId: string; message: UiMessage; eventSeq: number }>;
+  /**
+   * 待验收任务（未验收，plan.status==='completed' 或处于 done 阶段）收到用户反馈消息时由 Runner 调用；
+   * 由编排器负责重新打开任务（回到执行中、清空待验收、标记汇报已读）并启动总控。
+   */
+  onAwaitingAcceptanceMessage?: (
+    taskId: string,
+    content: string,
+    opts?: { attachmentIds?: string[] }
+  ) => Promise<{ runId: string; message: UiMessage; eventSeq: number }>;
   stopSession(sessionId: string): { ok: true; stopping: boolean };
   notify(entity: 'sessions' | 'tasks', id?: string): void;
 }
@@ -251,6 +260,8 @@ export class WorkflowOrchestrator {
     };
     runner.onDeliveredTaskMessage = (taskId, content, opts) =>
       this.continueAfterAcceptance(taskId, content, opts);
+    runner.onAwaitingAcceptanceMessage = (taskId, content, opts) =>
+      this.continueFromAwaitingAcceptance(taskId, content, opts);
   }
 
   // ------------------------------------------------------------------ 公共操作（HTTP / 调度兼容）
@@ -534,6 +545,8 @@ export class WorkflowOrchestrator {
       reworkCount: (plan.reworkCount ?? 0) + 1,
       updatedAt: now(),
     });
+    // 用户已对当前交付提出反馈，该任务未读的总控汇报视为已处理：收件箱自动消项（任务页仍保留汇报记录）。
+    this.store.markReportsReadByTask(taskId);
     this.recordEvent(taskId, {
       type: 'rework_requested',
       phase: 'accept',
@@ -631,6 +644,73 @@ export class WorkflowOrchestrator {
   }
 
   /**
+   * 待验收阶段用户在任务概览对话里提出反馈/修改要求：重新打开任务（回到执行阶段、plan.status 复位），
+   * 把未读的总控汇报标记已读（收件箱消项），再把反馈交给总控在同一任务上下文中继续修改。
+   */
+  async continueFromAwaitingAcceptance(
+    taskId: string,
+    content: unknown,
+    opts: { attachmentIds?: string[] } = {}
+  ): Promise<{ runId: string; message: UiMessage; eventSeq: number }> {
+    const row = this.requireTask(taskId);
+    if (row.archivedAt !== null) throw new BadRequestError('任务已归档，请先恢复后再继续反馈');
+    if (this.busy.has(taskId) || this.mergeAssisting.has(taskId)) {
+      throw new ConflictError('任务正在运行中，请等待当前轮次结束再继续反馈');
+    }
+    if (this.safeWorkers(taskId).some((w) => w.status === 'running' || w.status === 'queued')) {
+      throw new ConflictError('仍有子代理在运行，请先等待或暂停任务');
+    }
+    const board = this.boardOf(row);
+    if (!board) throw new BadRequestError('任务未绑定有效的看板');
+    const stage = board.stages.find((s) => s.id === row.taskStatus);
+    if (!stage || stage.kind === 'cancelled') {
+      throw new BadRequestError(stage?.kind === 'cancelled' ? '任务已取消，无法继续反馈' : '任务未绑定有效的看板阶段');
+    }
+    let plan = this.store.getTaskPlan(taskId);
+    if (!plan && stage.kind === 'done') plan = this.ensurePlan(taskId, { status: 'completed' });
+    if (!plan) throw new BadRequestError('任务还没有可继续修改的交付物');
+    if (plan.acceptedAt != null) throw new BadRequestError('任务已验收交付，请按已交付反馈继续');
+    const note = cleanText(content, 8000);
+    if (!note) throw new BadRequestError('请填写反馈内容');
+    const target = board.stages.find((s) => s.kind === 'execution') ?? board.stages.find((s) => s.kind === 'planning');
+    if (!target) throw new BadRequestError('看板没有可用的执行阶段，无法重新打开任务');
+
+    // 先准备好可用工作区，失败时不破坏当前待验收状态。
+    await this.ensureTaskWorkspaceForCoordinator(taskId);
+
+    if (row.taskStatus !== target.id) this.store.updateTask(taskId, { status: target.id });
+    this.savePlan(plan, {
+      status: this.planStatusForStage(target.kind),
+      pauseKind: null,
+      pauseReason: null,
+      error: null,
+      acceptedAt: null,
+      reworkCount: (plan.reworkCount ?? 0) + 1,
+      updatedAt: now(),
+    });
+    // 用户已在对话中回应，上一条待验收的汇报视为已处理：收件箱自动消项（任务页的汇报记录仍保留）。
+    this.store.markReportsReadByTask(taskId);
+    this.recordEvent(taskId, {
+      type: 'rework_requested',
+      phase: 'accept',
+      actorKind: 'user',
+      actorName: '你',
+      title: '验收阶段提出反馈，任务重新进入执行',
+      detail: note,
+      status: 'info',
+    });
+    this.notify(taskId);
+
+    const prompt = [
+      '【验收阶段反馈】用户在验收前查看了当前交付，并提出了以下反馈或修改要求。请据此继续调整，完成后重新提交验收：',
+      note,
+      '',
+      '处理要求：保留已经正确的部分；先确认当前工作区与已有改动；按需派发子代理并行修改、合并并运行验证；完成后向用户汇报并调用 complete_task 重新提交验收。',
+    ].join('\n');
+    return this.beginCoordinatorRun(taskId, prompt, opts);
+  }
+
+  /**
    * 检查任务是否已有可用执行目录：
    * - direct 模式要求目录存在，否则抛错；
    * - worktree 模式可用时顺带校正会话绑定并返回 true；已清理/目录丢失返回 false（调用方再异步重建）。
@@ -706,6 +786,36 @@ export class WorkflowOrchestrator {
     if (!this.isTaskWorkspaceReady(taskId)) await this.rebuildTaskWorkspace(taskId);
   }
 
+  /**
+   * 待验收阶段（plan.status=completed 或任务停在 done 阶段，且尚未验收）收到用户输入时重新打开任务：
+   * 切回执行阶段、复位计划状态，并把未读的总控汇报标记已读（收件箱消项）。返回是否确实重开了任务。
+   */
+  private reopenAwaitingAcceptance(taskId: string): boolean {
+    const row = this.store.getSessionRow(taskId);
+    if (!row || row.kind !== 'task') return false;
+    const board = this.boardOf(row);
+    if (!board) return false;
+    const stage = board.stages.find((s) => s.id === row.taskStatus);
+    if (!stage || stage.kind === 'cancelled') return false;
+    const plan = this.store.getTaskPlan(taskId);
+    if (plan?.acceptedAt != null || plan?.status === 'cancelled') return false;
+    if (!(plan?.status === 'completed' || stage.kind === 'done')) return false;
+    const target = board.stages.find((s) => s.kind === 'execution') ?? board.stages.find((s) => s.kind === 'planning');
+    if (!target) return false;
+    if (row.taskStatus !== target.id) this.store.updateTask(taskId, { status: target.id });
+    this.savePlan(plan ?? this.ensurePlan(taskId, { status: 'completed' }), {
+      status: this.planStatusForStage(target.kind),
+      pauseKind: null,
+      pauseReason: null,
+      error: null,
+      acceptedAt: null,
+      reworkCount: (plan?.reworkCount ?? 0) + 1,
+      updatedAt: now(),
+    });
+    this.store.markReportsReadByTask(taskId);
+    return true;
+  }
+
   /** 向任务追加补充说明：空闲时直接作为总控的一轮输入，运行中记录为待生效指令。 */
   addInstruction(taskId: string, text: string, maxChars = 2000): WorkflowView {
     this.requireTask(taskId);
@@ -736,6 +846,8 @@ export class WorkflowOrchestrator {
     });
     this.notify(taskId);
     if (idle) {
+      // 待验收阶段追加补充说明与对话反馈一致：先重开任务回到执行中并让收件箱消项，再交给总控。
+      this.reopenAwaitingAcceptance(taskId);
       this.launchCoordinator(taskId, `【补充要求】用户在任务进行中补充了以下要求，请纳入后续工作：\n${note}`);
     }
     return this.getWorkflow(taskId);

@@ -712,6 +712,15 @@ export class WebRunner {
     content: string,
     opts?: { attachmentIds?: string[] }
   ) => Promise<{ runId: string; message: UiMessage; eventSeq: number }>;
+  /**
+   * 待验收任务（尚未验收通过）收到用户反馈消息时由编排器处理：把任务重新打开为执行中、
+   * 标记未读汇报已读（收件箱消项）并启动总控继续修改。返回已写入的消息与 run 信息；未设置或未处理时走普通对话路径。
+   */
+  onAwaitingAcceptanceMessage?: (
+    taskId: string,
+    content: string,
+    opts?: { attachmentIds?: string[] }
+  ) => Promise<{ runId: string; message: UiMessage; eventSeq: number }>;
   /** 对话图片附件的校验、存储与给模型读取 data URL 的服务。 */
   readonly mediaService: ChatMediaService;
 
@@ -2707,10 +2716,20 @@ export class WebRunner {
     const attachmentIds = this.mediaService.validateForMessage(sessionId, options?.attachmentIds);
     if (!text && attachmentIds.length === 0) throw new BadRequestError('消息内容不能为空');
     if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError(`消息内容过长（最多 ${MAX_MESSAGE_CHARS} 字符）`);
-    if (row.kind === 'task' && this.onDeliveredTaskMessage) {
+    if (row.kind === 'task') {
       const plan = this.store.getTaskPlan(row.id);
-      if (plan?.acceptedAt != null) {
+      if (plan?.acceptedAt != null && this.onDeliveredTaskMessage) {
         const handled = await this.onDeliveredTaskMessage(row.id, text, { attachmentIds });
+        if (handled) {
+          return { ok: true, runId: handled.runId, message: handled.message, eventSeq: handled.eventSeq };
+        }
+      } else if (
+        this.onAwaitingAcceptanceMessage &&
+        plan?.acceptedAt == null &&
+        buildPhaseInfo(this.store, row).phase === 'awaiting_acceptance'
+      ) {
+        // 待验收阶段用户在对话里提出反馈/要求调整：与「打回重做」一致，重开任务回到执行中并消掉收件箱汇报。
+        const handled = await this.onAwaitingAcceptanceMessage(row.id, text, { attachmentIds });
         if (handled) {
           return { ok: true, runId: handled.runId, message: handled.message, eventSeq: handled.eventSeq };
         }
