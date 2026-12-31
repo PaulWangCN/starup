@@ -198,9 +198,12 @@
   color: var(--text);
 }
 
+/* 列数由实际渲染的阶段列决定（BoardPage 的 OVERVIEW_PHASES：待你处理 / 执行中 / 待你验收 / 已完成），
+   不要写死 repeat(N)，否则阶段列数量变化时会空出一整条轨道把最右列挤窄。 */
 .ov-board {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 14px;
   align-items: start;
 }
@@ -1247,6 +1250,7 @@
 /* ---------- 响应式 ---------- */
 @media (max-width: 1360px) {
   .ov-board {
+    grid-auto-flow: row;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -1257,6 +1261,7 @@
     padding: 16px 16px 40px;
   }
   .ov-board {
+    grid-auto-flow: row;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
@@ -1266,6 +1271,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
   .ov-board {
+    grid-auto-flow: row;
     grid-template-columns: minmax(0, 1fr);
   }
   .ov-board-meta {
