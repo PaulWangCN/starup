@@ -403,6 +403,7 @@ export function createWebApp(
     // 避免看板/可靠性/自我迭代/评测页轮询时反复全表读取与运行 git 子进程。
     /^\/api\/tasks\/[^/]+\/workflow$/,
     /^\/api\/tasks\/[^/]+\/events$/,
+    /^\/api\/tasks\/[^/]+\/outcome$/,
     /^\/api\/tasks\/[^/]+\/acceptance-report$/,
     /^\/api\/tasks\/[^/]+\/history$/,
     /^\/api\/tasks\/[^/]+\/plan\/revisions$/,
@@ -425,6 +426,9 @@ export function createWebApp(
     /^\/api\/mcp\/[^/]+\/logs$/,
     /^\/api\/receipts\/[^/]+$/,
     /^\/api\/worktrees\/[^/]+$/,
+    // 工作区环境预检：探测 git 状态、node/npm 版本与磁盘空间（多次子进程）。结果只随工作区路径/基线与依赖
+    // 安装变化；写库递增版本、广播（含 prepare 后的 broadcast('preflight')）递增纪元即时失效，外部环境变化最多滞后 TTL。
+    /^\/api\/workspaces\/[^/]+\/preflight$/,
   ];
   const isCacheableRead = (reqPath: string): boolean =>
     READ_CACHE_PATHS.has(reqPath) || READ_CACHE_PATTERNS.some((re) => re.test(reqPath));
@@ -2528,10 +2532,14 @@ export function createWebApp(
   // 约定：所有响应直接返回对应资源对象（CodeGraphStatus / CodeGraphData / CodeSearchResult），不额外包一层。
   const codeWorkspace = async (raw: any): Promise<{ id: string; name: string; root: string }> => {
     const q = String(raw ?? '').trim();
-    const all = await listWorkspaces(store);
     if (q) {
-      const hit = all.find((w) => w.id === q) || all.find((w) => path.resolve(w.path).toLowerCase() === path.resolve(q).toLowerCase());
-      if (hit) return { id: hit.id, name: hit.name, root: hit.path };
+      // 快速路径：直接按 id 取工作区行。listWorkspaces 会为每个工作区起 git 子进程探测状态，
+      // 而这里只需要 id/name/path；原先每个 code-index 请求都为一个 git 探测多花 100ms 以上。
+      const row = store.getWorkspaceRow(q);
+      if (row) return { id: row.id, name: row.name, root: row.path };
+      const rows = store.listWorkspaceRows();
+      const byPath = rows.find((w) => path.resolve(w.path).toLowerCase() === path.resolve(q).toLowerCase());
+      if (byPath) return { id: byPath.id, name: byPath.name, root: byPath.path };
       // 兼容直接传本机绝对目录（必须存在且为目录；不会创建或索引不存在的路径）。
       if (path.isAbsolute(q)) {
         try {
@@ -2540,8 +2548,15 @@ export function createWebApp(
           /* fallthrough to NotFound */
         }
       }
+      // 保持原有副作用：未命中时也确保默认工作区已就绪（旧实现对任何请求都会先调 ensureDefaultWorkspace）。
+      try {
+        ensureDefaultWorkspace(store);
+      } catch {
+        /* 默认工作区不可用时不影响本次 NotFound */
+      }
       throw new NotFoundError('工作区不存在');
     }
+    const all = await listWorkspaces(store);
     if (!all.length) throw new NotFoundError('尚未配置工作区');
     const def = all.find((w) => w.isDefault) || all[0];
     return { id: def.id, name: def.name, root: def.path };
