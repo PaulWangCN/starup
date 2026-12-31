@@ -329,7 +329,7 @@ StarUp 面向开发者，需要在不依赖某一家模型厂商服务端工具�
 验证结果（2026-12-27，本机）：
 
 - `npx jest src/web/__tests__/web-search.test.ts src/web/__tests__/web-search-integration.test.ts`：2 套 93 项全部通过。
-- `npm test`：47 套 886 项全部通过（含既有安全、审批、委派、评测、可观测性等套件）。
+- `npm test`：47 套 886 项全部通过（含既有安全、审批、委派、可观测性等套件）。
 - `npm run build`：通过。
 - `npm run web:build`：通过（设置页联网搜索面板已由主控集成，前端产物包含 `SettingsPage` 等）。
 - 全部测试离线，不访问外网、不读写真实用户数据目录、不调用真实大模型；真实联网检索与桌面端 Electron 窗口验收需在用户网络环境下另行验证。
