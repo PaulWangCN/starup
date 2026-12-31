@@ -101,7 +101,6 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     fs.mkdirSync(cwd, { recursive: true });
     fs.writeFileSync(path.join(cwd, 'fixture.txt'), 'fixed fixture\n', 'utf8');
     store = new WebStore(path.join(tmp, 'data'));
-    store.setSetting('memoryAutoExtract', '0');
     mockServer = http.createServer((req, res) => {
       let raw = '';
       req.on('data', (b) => (raw += b));

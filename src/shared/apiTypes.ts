@@ -183,7 +183,7 @@ export interface MemoryRecord {
   pinned: boolean;
   enabled: boolean;
   source: 'manual' | 'auto' | 'tool';
-  /** 来源标记（会话短 id / manual / candidate），注入摘要时展示为 `src=`。 */
+  /** 来源标记（会话短 id / manual），注入摘要时展示为 `src=`。 */
   sourceRef?: string;
   confidence: number;
   sessionId: string | null;
@@ -203,27 +203,9 @@ export interface MemoryStats {
   byCategory: Record<string, number>;
   autoCount: number;
   totalUses: number;
-  /** 待处理 / 等待自动生效的候选记忆条数。 */
-  candidates: number;
   /** 已归档（去重或超出上限后不再注入）的条数。 */
   archived: number;
   recent: MemoryRecord[];
-}
-
-/** 长期记忆候选：来自用户消息触发词捕获，等待模型/用户裁决。 */
-export type MemoryCandidateDecision = 'promote' | 'dismiss';
-
-export interface MemoryCandidate {
-  id: string;
-  text: string;
-  /** 来源会话短 id。 */
-  src: string;
-  scope: 'global' | 'project';
-  workspaceId: string | null;
-  createdAt: number;
-  decision: MemoryCandidateDecision | null;
-  decisionReason: string;
-  decisionAt: number | null;
 }
 
 /** 归档记忆：整理时被去重或挤出上限的旧事实，保留可追溯/可恢复。 */

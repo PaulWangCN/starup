@@ -3,7 +3,7 @@
  * - 一条记忆一个自包含事实，单条上限 200 字；
  * - 词面 token 集合（英文数字整词 + 中文单字/二元组）Jaccard 相似度去重；
  * - 检索按「整句字面命中 +4、每个 token 命中 +1」排序，不做向量检索、不调用模型；
- * - 用户消息命中触发词时只捕获为候选，由模型在后续会话 judge，24 小时后未反对才并入正式记忆。
+ * - 正式记忆只由用户手动或模型 memory 工具（add / replace / forget / consolidate）写入，没有自动候选机制。
  *
  * 该文件只放纯函数与常量，便于单测与复用（policy / runner / memory 服务都会引用）。
  */
@@ -13,14 +13,6 @@ import { createHash } from 'node:crypto';
 export const MEMORY_MAX_TEXT = 200;
 /** 与已有正式记忆相似度 ≥ 该值时拒绝重复添加。 */
 export const MEMORY_DEDUPE_SIMILARITY = 0.85;
-/** 新添加正式记忆后，丢弃与该事实相似度 ≥ 该值的待处理候选。 */
-export const MEMORY_CANDIDATE_DROP_SIMILARITY = 0.6;
-/** 候选队列上限（超出时丢弃最旧的待处理候选）。 */
-export const MEMORY_CANDIDATE_MAX = 50;
-/** 候选超过该时间仍未处理则过期。 */
-export const MEMORY_CANDIDATE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
-/** 模型给出 verdict 后，超过该时间无人反对（用户未覆盖）才自动生效。 */
-export const MEMORY_CANDIDATE_AUTO_APPLY_MS = 24 * 60 * 60 * 1000;
 /** 定期整理间隔与单分组上限：超出的最旧记忆只归档、不物理删除。 */
 export const MEMORY_CONSOLIDATE_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 export const MEMORY_MAX_ENTRIES = 60;
@@ -29,26 +21,16 @@ export const MEMORY_BUDGET_GLOBAL = 1400;
 export const MEMORY_BUDGET_PROJECT = 1200;
 export const MEMORY_TAKE_GLOBAL = 16;
 export const MEMORY_TAKE_PROJECT = 12;
-/** 用户消息长度超过该值时不做候选捕获（多半是粘贴的日志/代码）。 */
-export const MEMORY_CANDIDATE_MAX_SOURCE_LENGTH = 400;
 
 /** 只读子代理 / 咨询允许的 memory 工具动作（其余动作写入长期记忆，必须由主 Agent 完成）。 */
-export const MEMORY_READONLY_ACTIONS: ReadonlySet<string> = new Set(['search', 'list', 'candidates']);
+export const MEMORY_READONLY_ACTIONS: ReadonlySet<string> = new Set(['search', 'list']);
 
 const SECRET_RE =
   /(sk-[A-Za-z0-9]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY|(?:password|passwd|api[_-]?key|access[_-]?token|auth[_-]?token|secret|密码|口令|令牌)\s*[:=：]\s*\S{4,})/i;
 
-const DURABLE_TRIGGER_RE =
-  /(记住|记得|以后|今后|下次|别再|不要|必须|约定|标准|规则|偏好|总是|每次|永远|千万|always|never|remember|from now on)/iu;
-
 /** 疑似密钥/口令/令牌：拒绝写入长期记忆。 */
 export function looksSecret(text: string): boolean {
   return SECRET_RE.test(String(text || ''));
-}
-
-/** 用户消息是否包含「值得长期记住」的信号词。 */
-export function looksDurable(text: string): boolean {
-  return DURABLE_TRIGGER_RE.test(String(text || ''));
 }
 
 /**
@@ -135,72 +117,6 @@ export function checkMemoryText(raw: unknown): MemoryTextCheck {
     return { ok: false, text, reason: '内容疑似包含密钥/密码/令牌等敏感信息，已拒绝写入长期记忆' };
   }
   return { ok: true, text };
-}
-
-export interface CandidateCaptureResult {
-  /** 捕获到的候选文本（截断到 200 字）；不满足条件时为 null。 */
-  text: string | null;
-  reason?: 'empty' | 'too_long' | 'no_trigger' | 'system_context';
-}
-
-/**
- * 从一条用户消息里判断是否值得作为候选记忆：
- * 跳过系统上下文（`<` 开头且含 system-reminder）、空消息、过长消息（>400）以及没有触发词的消息；
- * 命中时截取规整后文本的前 200 字。
- */
-export function captureCandidateText(userText: unknown): CandidateCaptureResult {
-  const raw = String(userText ?? '').trim();
-  if (!raw) return { text: null, reason: 'empty' };
-  if (raw.startsWith('<') && raw.includes('system-reminder')) {
-    return { text: null, reason: 'system_context' };
-  }
-  const normalized = normalizeMemoryText(raw);
-  if (normalized.length > MEMORY_CANDIDATE_MAX_SOURCE_LENGTH) return { text: null, reason: 'too_long' };
-  if (!looksDurable(normalized)) return { text: null, reason: 'no_trigger' };
-  return { text: normalized.slice(0, MEMORY_MAX_TEXT) };
-}
-
-/**
- * 把一条用户消息 / 任务描述拆句后逐句判定候选（避免长文本整段被丢弃）：
- * - 先按换行、再按 。！？!?；; 分句；跳过以 `<` 开头且含 system-reminder 的系统上下文（含其块内后续行）；
- * - 每句规整空白后必须命中 looksDurable 触发词；
- * - 单句 ≤ MEMORY_CANDIDATE_MAX_SOURCE_LENGTH(400) 命中则截取前 200 字；
- *   超长单句若命中触发词同样截取前 200 字（不因整段过长整体丢弃），否则跳过；
- * - 返回按出现顺序去重后的 text 数组（每条 ≤ MEMORY_MAX_TEXT）。
- */
-export function captureCandidateTexts(userText: unknown): string[] {
-  const raw = String(userText ?? '');
-  if (!raw.trim()) return [];
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const pushSentence = (sentence: string): void => {
-    const normalized = normalizeMemoryText(sentence);
-    if (!normalized) return;
-    if (normalized.startsWith('<') && normalized.includes('system-reminder')) return;
-    if (!looksDurable(normalized)) return;
-    const text = normalized.slice(0, MEMORY_MAX_TEXT);
-    if (!text || seen.has(text)) return;
-    seen.add(text);
-    out.push(text);
-  };
-  let inReminder = false;
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmedLine = line.trim();
-    if (!trimmedLine) continue;
-    if (inReminder) {
-      if (/<\/system-reminder\s*>/i.test(trimmedLine)) inReminder = false;
-      continue;
-    }
-    if (trimmedLine.startsWith('<') && /system-reminder/i.test(trimmedLine)) {
-      // 同一行内闭合（或自闭合）的系统上下文块不影响后续行；否则进入跳过状态直到块结束。
-      const closedSameLine = /<\/system-reminder\s*>/i.test(trimmedLine) || /<system-reminder[^>]*\/\s*>/i.test(trimmedLine);
-      inReminder = !closedSameLine;
-      continue;
-    }
-    const sentences = trimmedLine.match(/[^。！？!?；;]+[。！？!?；;]*/g) ?? [trimmedLine];
-    for (const sentence of sentences) pushSentence(sentence);
-  }
-  return out;
 }
 
 /** YYYY-MM-DD（UTC），用于摘要行与归档展示。 */
