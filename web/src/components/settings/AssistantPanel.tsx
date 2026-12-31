@@ -4,17 +4,28 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronRight,
+  EyeOff,
   Gauge,
   RefreshCw,
+  RotateCcw,
   ShieldCheck,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { api, errMsg } from '../../api';
-import type { AutonomyPolicy, PolicyCategory, PolicyEffect, ProductMetrics, SettingsInfo } from '../../types';
+import type {
+  AutonomyPolicy,
+  PolicyCategory,
+  PolicyEffect,
+  ProductMetricsDismissal,
+  ProductMetricsSuggestion,
+  ProductMetrics,
+  SettingsInfo,
+} from '../../types';
 import { useToast } from '../ToastProvider';
 import { cx } from '../../lib/cx';
-import { formatDuration, relativeTime } from '../../lib/format';
+import { formatDate, formatDuration, relativeTime } from '../../lib/format';
+import { navigate } from '../../router';
 
 const EFFECT_LABEL: Record<PolicyEffect, string> = { auto: '自动允许', ask: '先问我', deny: '禁止' };
 const EFFECT_ORDER: PolicyEffect[] = ['auto', 'ask', 'deny'];
@@ -41,15 +52,102 @@ function MetricCard({ label, value, hint, tone }: { label: string; value: string
 
 type AssistantPanelSection = 'all' | 'workstyle' | 'metrics';
 
+/** 忽略建议的默认时长（与后端默认一致）。 */
+const DISMISS_DAYS = 30;
+
+/** 建议图标：按建议 id 里的关键词选，未知规则回退到量规图标。 */
+function suggestionIcon(id: string) {
+  const key = id.toLowerCase();
+  if (key.includes('approval') || key.includes('policy') || key.includes('autonomy')) return <ShieldCheck size={13} />;
+  if (key.includes('verify') || key.includes('review') || key.includes('false') || key.includes('rework')) return <AlertTriangle size={13} />;
+  if (key.includes('accept') || key.includes('pass')) return <CheckCircle2 size={13} />;
+  if (key.includes('unused') || key.includes('idle') || key.includes('cleanup')) return <Trash2 size={13} />;
+  return <Gauge size={13} />;
+}
+
+/** 建议副标题：样本量单位随规则而定，识别不出时用通用说法。 */
+function suggestionSampleLabel(s: ProductMetricsSuggestion): string {
+  const key = s.id.toLowerCase();
+  const n = s.sampleSize;
+  if (key.includes('approval') || key.includes('policy') || key.includes('autonomy')) return `样本 ${n} 次审批`;
+  if (key.includes('review') || key.includes('verify') || key.includes('false') || key.includes('completion')) return `样本 ${n} 次验证`;
+  if (key.includes('task') || key.includes('accept') || key.includes('rework') || key.includes('deliver')) return `样本 ${n} 个任务`;
+  return `窗口样本 ${n}`;
+}
+
+type MetricDeltaUnit = 'pp' | 'count';
+
+function windowValueText(v: number | null, unit: MetricDeltaUnit): string {
+  if (v === null) return '—';
+  return unit === 'pp' ? pct(v) : `${v.toFixed(1)} 次`;
+}
+
+/** 与上一等长窗口的差值：比率用百分点（pp），次数用「次」；任一侧没有数据时返回 null（显示「—」）。 */
+function describeWindowDelta(
+  current: number | null,
+  previous: number | null,
+  unit: MetricDeltaUnit,
+  lowerIsBetter: boolean,
+): { text: string; tone: 'good' | 'bad' | 'flat' } | null {
+  if (current === null || previous === null) return null;
+  const raw = unit === 'pp' ? (current - previous) * 100 : current - previous;
+  const rounded = Math.round(raw * 10) / 10;
+  if (rounded === 0) return { text: '持平', tone: 'flat' };
+  const abs = Math.abs(rounded);
+  const num = Number.isInteger(abs) ? abs.toFixed(0) : abs.toFixed(1);
+  const improved = lowerIsBetter ? rounded < 0 : rounded > 0;
+  return { text: `${rounded > 0 ? '↑' : '↓'}${num}${unit === 'pp' ? 'pp' : ' 次'}`, tone: improved ? 'good' : 'bad' };
+}
+
+/** 窗口指标与上一窗口的对比单元：`80% ↑5pp`（上窗口 `75%`）。 */
+function WindowStat({
+  label,
+  current,
+  previous,
+  lowerIsBetter,
+  unit = 'pp',
+}: {
+  label: string;
+  current: number | null;
+  previous: number | null;
+  lowerIsBetter?: boolean;
+  unit?: MetricDeltaUnit;
+}) {
+  const delta = describeWindowDelta(current, previous, unit, Boolean(lowerIsBetter));
+  return (
+    <div className="asst-window-stat">
+      <span className="asst-window-stat-label">{label}</span>
+      <span className="asst-window-stat-value">
+        {windowValueText(current, unit)}
+        <span className={cx('asst-window-stat-delta', delta && `is-${delta.tone}`)}>{delta ? delta.text : '—'}</span>
+      </span>
+      <span className="asst-window-stat-prev">上窗口 {windowValueText(previous, unit)}</span>
+    </div>
+  );
+}
+
+/** 忽略到期时间的人话说法。 */
+function untilRemain(ts: number): string {
+  const diff = ts - Date.now();
+  if (diff <= 0) return '已到期';
+  const day = Math.floor(diff / 86_400_000);
+  if (day >= 1) return `${day} 天后到期`;
+  const hour = Math.max(1, Math.round(diff / 3_600_000));
+  return `${hour} 小时后到期`;
+}
+
 export function AssistantPanel({
   settings,
   onSettings,
   section = 'all',
+  onJumpToSection,
 }: {
   settings: SettingsInfo;
   onSettings: (next: SettingsInfo) => void;
   /** 只渲染指定分区（设置页二级菜单用）；默认 all 保持整块渲染。 */
   section?: AssistantPanelSection;
+  /** 建议动作 kind='jump' 时切到设置页目标分区，并滚动到 anchor（若存在）。 */
+  onJumpToSection?: (section: string, anchor?: string) => void;
 }) {
   const showWorkstyle = section !== 'metrics';
   const showMetrics = section !== 'workstyle';
@@ -60,6 +158,8 @@ export function AssistantPanel({
   const [metricsLoading, setMetricsLoading] = useState(true);
   const [metricsError, setMetricsError] = useState<string | null>(null);
   const [metricsAt, setMetricsAt] = useState<number>(0);
+  /** 正在处理中的建议动作（`act:id` / `dismiss:id` / `restore:id`），防止重复点击。 */
+  const [busySuggestion, setBusySuggestion] = useState<string | null>(null);
 
   const savedIterations = settings.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   const [iterDraft, setIterDraft] = useState(String(savedIterations));
@@ -127,6 +227,60 @@ export function AssistantPanel({
   const changePolicy = (cat: PolicyCategory, effect: PolicyEffect) => {
     if (!policy || policy[cat] === effect) return;
     void savePolicy({ ...policy, [cat]: effect });
+  };
+
+  /** 忽略一条建议 DISMISS_DAYS 天：后端记录忽略期限，这里重新拉一次度量让它挪到「已忽略」。 */
+  const dismissSuggestion = async (s: ProductMetricsSuggestion) => {
+    if (busySuggestion) return;
+    setBusySuggestion(`dismiss:${s.id}`);
+    try {
+      await api.dismissMetricSuggestion(s.id, DISMISS_DAYS);
+      toast.success(`已忽略「${s.title}」${DISMISS_DAYS} 天，到期后自动恢复`);
+      await loadMetrics(true);
+    } catch (e) {
+      toast.error(errMsg(e, '忽略建议失败'));
+    } finally {
+      setBusySuggestion(null);
+    }
+  };
+
+  /** 恢复一条已忽略的建议。 */
+  const restoreSuggestion = async (d: ProductMetricsDismissal) => {
+    if (busySuggestion) return;
+    setBusySuggestion(`restore:${d.id}`);
+    try {
+      await api.restoreMetricSuggestion(d.id);
+      toast.success(`已恢复建议「${d.title}」`);
+      await loadMetrics(true);
+    } catch (e) {
+      toast.error(errMsg(e, '恢复建议失败'));
+    } finally {
+      setBusySuggestion(null);
+    }
+  };
+
+  /** 执行建议动作：跳到设置分区，或把建议转成看板任务并打开任务主页。 */
+  const runSuggestionAction = async (s: ProductMetricsSuggestion) => {
+    const action = s.action;
+    if (!action || busySuggestion) return;
+    if (action.kind === 'jump') {
+      if (!onJumpToSection) {
+        toast.error('当前页面无法跳转到对应设置，请从左侧菜单进入');
+        return;
+      }
+      onJumpToSection(action.section, action.anchor);
+      return;
+    }
+    setBusySuggestion(`act:${s.id}`);
+    try {
+      const res = await api.createTaskFromMetricSuggestion(s.id);
+      toast.success('已根据建议创建任务，正在打开任务主页');
+      navigate(`/tasks/${res.task.id}`);
+    } catch (e) {
+      toast.error(errMsg(e, '从建议创建任务失败'));
+    } finally {
+      setBusySuggestion(null);
+    }
   };
 
   const q = metrics?.quality;
@@ -222,7 +376,7 @@ export function AssistantPanel({
             )}
           </div>
 
-          <div className="asst-block">
+          <div className="asst-block" id="asst-policy">
             <div className="asst-block-head">
               <h3>动作级自主权</h3>
               <span className="asst-block-hint">只读查询始终自动；越敏感的动作越建议「先问我」或「禁止」</span>
@@ -305,6 +459,33 @@ export function AssistantPanel({
             <div className="asst-metrics-loading">正在计算度量…</div>
           ) : metrics && q && t && e && a ? (
             <>
+              <div className={cx('asst-window', metrics.window.fallback && 'is-fallback')}>
+                <div className="asst-window-head">
+                  <span className="asst-window-label">{metrics.window.label}</span>
+                  {metrics.window.fallback && (
+                    <span className="asst-window-fallback">
+                      <AlertTriangle size={11} aria-hidden="true" />
+                      窗口内样本不足（已验收 {metrics.window.acceptedTasks} 个 / 任务 {metrics.window.totalTasks} 个），指标与建议改用全部历史数据
+                    </span>
+                  )}
+                </div>
+                <div className="asst-window-grid">
+                  <WindowStat label="一次通过率" current={metrics.windowed.firstPassAcceptanceRate} previous={metrics.previousWindow.firstPassAcceptanceRate} />
+                  <WindowStat label="误报完成率" current={metrics.windowed.falseCompletionRate} previous={metrics.previousWindow.falseCompletionRate} lowerIsBetter />
+                  <WindowStat label="打回重做率" current={metrics.windowed.reworkRate} previous={metrics.previousWindow.reworkRate} lowerIsBetter />
+                  <WindowStat
+                    label="平均人工介入"
+                    current={metrics.windowed.avgHumanInterventionsPerTask}
+                    previous={metrics.previousWindow.avgHumanInterventionsPerTask}
+                    unit="count"
+                    lowerIsBetter
+                  />
+                </div>
+                <p className="asst-window-note">
+                  箭头为与上一等长窗口的对比（上窗口 {metrics.previousWindow.acceptedTasks} 个已验收任务；当前窗口 {metrics.windowed.acceptedTasks} 个）
+                </p>
+              </div>
+
               <div className="asst-metrics-grid">
                 <MetricCard
                   label="一次通过率"
@@ -358,18 +539,91 @@ export function AssistantPanel({
                     <span>基于当前使用数据自动生成</span>
                   </div>
                   <ul className="asst-suggestion-list">
-                    {metrics.suggestions.map((s) => (
-                      <li key={s.id}>
-                        <span className="asst-suggestion-icon" aria-hidden="true">
-                          {s.id.includes('unused') || s.id.includes('delete') || s.id.includes('zero') ? <Trash2 size={13} /> : s.id.includes('approval') ? <ShieldCheck size={13} /> : s.id.includes('accept') || s.id.includes('good') ? <CheckCircle2 size={13} /> : <Gauge size={13} />}
-                        </span>
-                        <span className="asst-suggestion-text">
-                          <strong>{s.title}</strong>
-                          <span>{s.detail}</span>
-                        </span>
-                        <ChevronRight size={13} className="asst-suggestion-chevron" aria-hidden="true" />
-                      </li>
-                    ))}
+                    {metrics.suggestions.map((s) => {
+                      const action = s.action;
+                      const acting = busySuggestion === `act:${s.id}`;
+                      const dismissing = busySuggestion === `dismiss:${s.id}`;
+                      const disabled = busySuggestion !== null;
+                      const body = (
+                        <>
+                          <span className="asst-suggestion-icon" aria-hidden="true">
+                            {suggestionIcon(s.id)}
+                          </span>
+                          <span className="asst-suggestion-text">
+                            <strong>{s.title}</strong>
+                            <span className="asst-suggestion-meta">
+                              {s.sampleSize > 0 ? suggestionSampleLabel(s) : '基于当前使用数据'}
+                            </span>
+                            <span className="asst-suggestion-detail">{s.detail}</span>
+                          </span>
+                        </>
+                      );
+                      return (
+                        <li key={s.id}>
+                          {action ? (
+                            <button
+                              type="button"
+                              className="asst-suggestion-main is-actionable"
+                              disabled={disabled}
+                              onClick={() => void runSuggestionAction(s)}
+                              aria-label={`${action.label}：${s.title}`}
+                            >
+                              {body}
+                              <span className="asst-suggestion-cta">{acting ? '处理中…' : action.label}</span>
+                              <ChevronRight size={13} className="asst-suggestion-chevron" aria-hidden="true" />
+                            </button>
+                          ) : (
+                            <div className="asst-suggestion-main">{body}</div>
+                          )}
+                          <button
+                            type="button"
+                            className="asst-suggestion-dismiss"
+                            disabled={disabled}
+                            onClick={() => void dismissSuggestion(s)}
+                            aria-label={`忽略建议 ${DISMISS_DAYS} 天：${s.title}`}
+                            title={`${DISMISS_DAYS} 天内不再提示，可在「已忽略的建议」里恢复`}
+                          >
+                            <EyeOff size={12} aria-hidden="true" />
+                            {dismissing ? '忽略中…' : `忽略 ${DISMISS_DAYS} 天`}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+
+              {metrics.dismissedSuggestions.length > 0 && (
+                <div className="asst-suggestions asst-suggestions-dismissed">
+                  <div className="asst-suggestions-head">
+                    <EyeOff size={14} aria-hidden="true" />
+                    <h3>已忽略 {metrics.dismissedSuggestions.length} 条建议</h3>
+                    <span>到期后自动恢复</span>
+                  </div>
+                  <ul className="asst-dismissed-list">
+                    {metrics.dismissedSuggestions.map((d) => {
+                      const restoring = busySuggestion === `restore:${d.id}`;
+                      return (
+                        <li key={d.id}>
+                          <span className="asst-dismissed-text">
+                            <strong>{d.title}</strong>
+                            <span>
+                              {formatDate(d.dismissedUntil)} 恢复 · {untilRemain(d.dismissedUntil)}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            className="asst-dismissed-restore"
+                            disabled={busySuggestion !== null}
+                            onClick={() => void restoreSuggestion(d)}
+                            aria-label={`恢复建议：${d.title}`}
+                          >
+                            <RotateCcw size={12} aria-hidden="true" />
+                            {restoring ? '恢复中…' : '恢复'}
+                          </button>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               )}

@@ -227,6 +227,9 @@ export function SettingsPage() {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const navRef = useRef<HTMLElement | null>(null);
   const navItemRefs = useRef<Partial<Record<SettingsSectionId, HTMLButtonElement | null>>>({});
+  const sectionRef = useRef<SettingsSectionId>(section);
+  /** 待执行的「跳到某分区 + anchor」（来自产品度量建议的可执行动作）。 */
+  const pendingJumpRef = useRef<{ section: SettingsSectionId; anchor: string | null } | null>(null);
 
   const [settings, setSettings] = useState<SettingsInfo | null>(null);
   const [health, setHealth] = useState<HealthInfo | null>(null);
@@ -311,9 +314,18 @@ export function SettingsPage() {
     void loadGrants();
   });
 
-  // 切换二级菜单后，右侧内容区滚动回顶部。
-  // 宽屏滚动容器是 .settings-content；窄屏（<=900px）页面整体滚动，需要同时复位 .settings-page。
-  useEffect(() => {
+  /** 滚动到待定位的 anchor（找不到可见 anchor 时回落到分区顶部）。 */
+  const scrollToPendingJump = useCallback(() => {
+    const jump = pendingJumpRef.current;
+    if (!jump) return;
+    pendingJumpRef.current = null;
+    const anchorEl = jump.anchor ? document.getElementById(jump.anchor) : null;
+    // 目标元素在当前分区里且未被 hidden 包住时才定位；否则滚到分区顶部。
+    const target = anchorEl && !anchorEl.closest('[hidden]') ? anchorEl : null;
+    if (target) {
+      target.scrollIntoView({ block: 'center' });
+      return;
+    }
     const el = contentRef.current;
     if (el) {
       if (typeof el.scrollTo === 'function') el.scrollTo({ top: 0 });
@@ -324,7 +336,46 @@ export function SettingsPage() {
       if (typeof pageEl.scrollTo === 'function') pageEl.scrollTo({ top: 0 });
       else pageEl.scrollTop = 0;
     }
-  }, [section]);
+  }, []);
+
+  /** 产品度量建议的「跳到设置分区」：切分区后在下一帧滚到 anchor（不存在则停在分区顶部）。 */
+  const jumpToSettingsSection = useCallback(
+    (target: string, anchor?: string) => {
+      const next = target as SettingsSectionId;
+      const known = SETTINGS_SECTION_GROUPS.some((group) => group.items.some((item) => item.id === next));
+      if (!known) {
+        toast.error('没有找到对应的设置分区');
+        return;
+      }
+      pendingJumpRef.current = { section: next, anchor: anchor ?? null };
+      if (next === sectionRef.current) {
+        window.requestAnimationFrame(() => scrollToPendingJump());
+        return;
+      }
+      setSection(next);
+    },
+    [scrollToPendingJump, toast],
+  );
+
+  // 切换二级菜单后，右侧内容区滚动回顶部；来自建议的跳转则定位到 anchor。
+  // 宽屏滚动容器是 .settings-content；窄屏（<=900px）页面整体滚动，需要同时复位 .settings-page。
+  useEffect(() => {
+    sectionRef.current = section;
+    if (pendingJumpRef.current && pendingJumpRef.current.section === section) {
+      window.requestAnimationFrame(() => scrollToPendingJump());
+      return;
+    }
+    const el = contentRef.current;
+    if (el) {
+      if (typeof el.scrollTo === 'function') el.scrollTo({ top: 0 });
+      else el.scrollTop = 0;
+    }
+    const pageEl = pageRef.current;
+    if (pageEl) {
+      if (typeof pageEl.scrollTo === 'function') pageEl.scrollTo({ top: 0 });
+      else pageEl.scrollTop = 0;
+    }
+  }, [section, scrollToPendingJump]);
 
   // 窄屏横向二级菜单：把选中项滚入可视区域。
   useEffect(() => {
@@ -543,7 +594,7 @@ export function SettingsPage() {
                 <AssistantPanel settings={settings} onSettings={setSettings} section="workstyle" />
               </div>
               <div className="settings-panel" hidden={section !== 'metrics'}>
-                <AssistantPanel settings={settings} onSettings={setSettings} section="metrics" />
+                <AssistantPanel settings={settings} onSettings={setSettings} section="metrics" onJumpToSection={jumpToSettingsSection} />
               </div>
               <div className="settings-panel" hidden={section !== 'workspace'}>
                 {/* ---------- 工作区与 Worktree ---------- */}
