@@ -58,8 +58,8 @@ export interface PhaseInput {
 
 /**
  * 任务阶段只有一条主链路：执行中 → 待你验收 → 已完成（已取消单独一支）。
- * 验收通过即进入「已完成」：交付流水线（提交/合并/冲突自动处理/重试）在后台继续，失败时通过 attention 提示，
- * 不影响任务阶段。需求澄清在对话里完成，不再有独立的需求澄清/计划确认/验证中阶段；
+ * 验收通过即进入「已完成」：验收只标记状态、不执行 git 写入（提交/合并/推送由用户按需触发）；
+ * 手动交付动作失败时通过 attention 提示，不影响任务阶段。需求澄清在对话里完成，不再有独立的需求澄清/计划确认/验证中阶段；
  * 旧看板阶段（discussion/planning/review/testing）一律按执行中处理，旧计划的暂停与失败信号仍通过 attention 呈现。
  */
 export function computePhase(input: PhaseInput): PhaseInfo {
@@ -95,7 +95,7 @@ export function computePhase(input: PhaseInput): PhaseInfo {
     statusText = '任务已取消';
     hint = '任务不会再执行；历史记录与产出仍可查看。';
   } else if (phase === 'done') {
-    // 验收通过即「已完成」：交付流水线仍在后台继续，失败时通过 attention 提示，不改变阶段。
+    // 验收通过即「已完成」：验收不执行 git 写入；手动交付动作失败时通过 attention 提示，不改变阶段。
     // 优先级固定为 approval → question → delivery（同轮只暴露最需要用户先处理的一项），三者都置 waitingOnYou=true；
     // 收件箱据此判定：已完成任务只要有 attention 就不算关闭，必须让用户看到（无 attention 才按已关闭收敛）。
     const status = delivery?.status ?? null;

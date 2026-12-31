@@ -267,7 +267,7 @@ export class WorkflowOrchestrator {
   private workerQueues = new Map<string, string[]>();
   private workerTurnTokens = new Map<string, number>();
   private stoppingWorkers = new Set<string>();
-  /** 保留给 isTaskBusy 等既有判断（自动合并冲突处理已下线，此集合恒为空）。 */
+  /** 合并冲突自动处理单飞保护（按需 merge 遇到冲突时使用；期间 isTaskBusy=true）。 */
   private mergeAssisting = new Set<string>();
   /** 正在运行的验证轮次（按任务 id），期间拒绝并发启动/完成。 */
   private verifying = new Set<string>();
@@ -578,9 +578,9 @@ export class WorkflowOrchestrator {
   }
 
   /**
-   * 交付物验收：写 acceptedAt、标记汇报已读、记录 accepted 事件并通知；
-   * 随后异步触发自动交付流水线（不阻塞返回、不抛错）：commit → 工作区 git 习惯 allowsMerge 时自动 merge
-   * （confirmed:false，不绕过授权），不自动 push；不清理 worktree / 任务分支。
+   * 交付物验收：只改状态（写 acceptedAt、标记汇报已读、记录 accepted 事件并通知）。
+   * 不执行任何 git 写入、不写入 task_deliveries、不清理 worktree / 任务分支；
+   * 后续 git 交付由用户或总控按需触发 commit / merge / push 动作。
    */
   accept(taskId: string): WorkflowView {
     const row = this.requireTask(taskId);
@@ -591,7 +591,7 @@ export class WorkflowOrchestrator {
     let plan = this.store.getTaskPlan(taskId);
     if (!plan && stage.kind === 'done') plan = this.ensurePlan(taskId, { status: 'completed' });
     if (!plan) throw new BadRequestError('当前任务还没有可验收的交付物');
-    // 幂等：已验收过（阶段已是「已完成」）直接返回当前工作流，不重复触发自动交付。
+    // 幂等：已验收过（阶段已是「已完成」）直接返回当前工作流。
     if (plan.acceptedAt) return this.getWorkflow(taskId);
     const phase = buildPhaseInfo(this.store, row);
     if (phase.phase !== 'awaiting_acceptance') {
@@ -608,18 +608,10 @@ export class WorkflowOrchestrator {
       actorKind: 'user',
       actorName: '你',
       title: '已验收交付物',
-      detail: [summary, '验收通过，已开始自动交付：提交任务改动；工作区 git 习惯允许时自动合并到基线（不自动推送）']
-        .filter(Boolean)
-        .join('\n'),
+      detail: [summary, '验收只标记状态，不执行 git 操作；代码保留在任务分支/工作树'].filter(Boolean).join('\n'),
       status: 'done',
     });
     this.notify(taskId);
-    // 异步自动交付：不阻塞验收返回、不抛错；commit 成功且习惯授权时自动 merge。
-    try {
-      this.delivery.autoDeliverAfterAccept(taskId);
-    } catch {
-      /* 自动交付启动异常不影响验收 */
-    }
     return this.getWorkflow(taskId);
   }
 
@@ -1127,7 +1119,7 @@ export class WorkflowOrchestrator {
       const directive =
         systemDirective ||
         (wasAccepted
-          ? '用户此前已经验收当前交付，但实际查看效果后提出了反馈（见最近一条用户消息原文）。请在保留已完成成果的基础上，在本任务中继续修改：先确认当前工作区与基线（验收可能已按工作区 git 习惯自动提交/合并，改动也可能仍在任务分支，请先用 git 状态核对），完成后重新验证并提交验收。'
+          ? '用户此前已经验收当前交付，但实际查看效果后提出了反馈（见最近一条用户消息原文）。请在保留已完成成果的基础上，在本任务中继续修改：先确认当前工作区与基线（验收不会自动提交或合并：用户可能已自行提交/合并，也可能改动仍留在任务分支，请先用 git 状态核对），完成后重新验证并提交验收。'
           : '用户打回了当前交付并提出了修改要求（见最近一条用户消息原文）。请保留已经正确的部分，据此调整并重新完成验证。');
       this.launchCoordinator(taskId, {
         userText: note,
