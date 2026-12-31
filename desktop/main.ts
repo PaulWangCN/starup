@@ -52,7 +52,6 @@ import {
   compareSemver,
   parseSemver,
   type UpdateInstallPlan,
-  type UpdateState,
 } from './updater';
 import {
   canAutoReplaceMacApp,
@@ -689,11 +688,6 @@ function startAutoUpdateChecks(): void {
     if (typeof (intervalTimer as any).unref === 'function') (intervalTimer as any).unref();
   }, Math.min(delay, 2_147_000_000));
   if (typeof (firstTimer as any).unref === 'function') (firstTimer as any).unref();
-}
-
-/** 兼容旧调用点：由更新状态机统一检查，不再弹原生「发现新版本」对话框。 */
-async function checkForUpdates(options: { silent?: boolean; manual?: boolean } = {}): Promise<UpdateState> {
-  return updateManager.checkForUpdates({ manual: options.manual !== false && !options.silent });
 }
 
 function messageBox(options: Electron.MessageBoxOptions): Promise<Electron.MessageBoxReturnValue> {
@@ -1487,4 +1481,4 @@ if (gotLock) {
     });
 }
 
-export { checkForUpdates, parseSemver, compareSemver };
+export { parseSemver, compareSemver };

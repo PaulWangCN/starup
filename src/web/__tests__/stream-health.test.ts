@@ -15,7 +15,6 @@ import {
   classifySseLine,
   detectRepetitiveDegeneration,
   formatToolArgumentDegenerationError,
-  isRealSseDataLine,
 } from '../../core/llm/streamHealth';
 
 // ---------------------------------------------------------------------------
@@ -215,7 +214,7 @@ describe('StreamDegenerationGuard（增量守卫）', () => {
 // 2. 纯函数：SSE 行分类
 // ---------------------------------------------------------------------------
 
-describe('classifySseLine / isRealSseDataLine', () => {
+describe('classifySseLine', () => {
   it('keepalive 注释、普通注释、空行、真实 data 与其他字段正确分类', () => {
     expect(classifySseLine(': keepalive')).toEqual({ kind: 'keepalive', comment: 'keepalive' });
     expect(classifySseLine(': ping')).toEqual({ kind: 'keepalive', comment: 'ping' });
@@ -231,11 +230,6 @@ describe('classifySseLine / isRealSseDataLine', () => {
     expect(classifySseLine('event: ping')).toEqual({ kind: 'other' });
     expect(classifySseLine('id: 42')).toEqual({ kind: 'other' });
     expect(classifySseLine('retry: 1000')).toEqual({ kind: 'other' });
-
-    expect(isRealSseDataLine('data: {"a":1}')).toBe(true);
-    expect(isRealSseDataLine(': keepalive')).toBe(false);
-    expect(isRealSseDataLine('')).toBe(false);
-    expect(isRealSseDataLine('event: ping')).toBe(false);
   });
 });
 

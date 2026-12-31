@@ -14,7 +14,6 @@ export { groupMessagesByApiRound } from './grouping';
 export {
   formatCompactSummary,
   getCompactUserSummaryMessage,
-  BASE_COMPACT_PROMPT,
   NO_TOOLS_PREAMBLE,
   DETAILED_COMPACT_PROMPT,
   QUICK_COMPACT_PROMPT,

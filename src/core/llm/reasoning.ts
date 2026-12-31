@@ -10,14 +10,6 @@ import type { ThinkingEffort } from '../../shared/apiTypes';
 
 export const THINKING_EFFORTS: readonly ThinkingEffort[] = ['auto', 'off', 'low', 'medium', 'high'];
 
-export const THINKING_EFFORT_LABELS: Record<ThinkingEffort, string> = {
-  auto: '自动',
-  off: '关闭',
-  low: '低',
-  medium: '中',
-  high: '高',
-};
-
 export function normalizeThinkingEffort(value: unknown): ThinkingEffort {
   return typeof value === 'string' && (THINKING_EFFORTS as readonly string[]).includes(value)
     ? (value as ThinkingEffort)

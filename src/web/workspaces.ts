@@ -489,21 +489,6 @@ function pathIsDir(p: string): boolean {
   }
 }
 
-/**
- * 受锁的 `git worktree prune` 包装（仅清理目录已丢失的失效元数据）。
- * 只需要清理已知缺失项时优先用 `removeWorktreeMetadata`；此函数供编排层保留旧调用点使用。
- */
-export async function pruneWorktrees(repoDir: string): Promise<void> {
-  if (!pathIsDir(repoDir)) return;
-  try {
-    await withRepoLock(repoDir, async () => {
-      await execGit(repoDir, ['worktree', 'prune', '--expire', 'now'], { allowFailure: true, timeoutMs: 60000 });
-    }, { timeoutMs: 120000 });
-  } catch {
-    /* prune 失败不阻断主流程 */
-  }
-}
-
 export interface StepWorkspaceSpec {
   dir: string;
   branch: string;
@@ -1044,17 +1029,25 @@ export async function sessionGitStatus(store: WebStore, session: SessionRow): Pr
   const rec = session.worktreeId ? store.getWorktreeRecord(session.worktreeId) : null;
   const isWorktree = session.gitMode === 'worktree' && !!rec;
   const dirExists = pathIsDir(session.cwd);
-  const repoRoot = dirExists ? await getRepoRoot(session.cwd) : null;
+  // 仓库根、分支、HEAD 与工作区状态是四条互不依赖的只读 git 命令：同一轮并行执行，
+  // 避免 Windows 上「先探测仓库根、再起 3 个进程」两轮串行的累计延迟（实测约省一半）。
+  // 非仓库目录时四条命令各自失败回退为 null/null/[]，与串行版语义一致。
+  let repoRoot: string | null = null;
   let branch: string | null = null;
   let head: string | null = null;
   let changedFiles: Array<{ path: string; status: string }> = [];
-  if (repoRoot) {
-    // 分支、HEAD 与工作区状态是三条互不依赖的只读 git 命令：并行执行，避免 Windows 上串行起 3 个进程的累计延迟。
-    [branch, head, changedFiles] = await Promise.all([
+  if (dirExists) {
+    [repoRoot, branch, head, changedFiles] = await Promise.all([
+      getRepoRoot(session.cwd),
       currentBranch(session.cwd),
       shortHead(session.cwd),
       parseChangedFiles(session.cwd),
     ]);
+  }
+  if (!repoRoot) {
+    branch = null;
+    head = null;
+    changedFiles = [];
   }
   const worktreeExists = rec ? pathIsDir(rec.path) : false;
   let merged: boolean | null = null;

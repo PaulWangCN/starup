@@ -281,12 +281,6 @@ export async function isBranchMerged(repoRoot: string, branch: string, baseBranc
   }
 }
 
-export async function deleteBranch(repoRoot: string, branch: string): Promise<void> {
-  await withRepoLock(repoRoot, async () => {
-    await execGit(repoRoot, ['branch', '-d', branch], { timeoutMs: 30000 });
-  }, { timeoutMs: 120000 });
-}
-
 /** 自动化提交/合并的兜底身份：全新 CI runner 或未配置 Git 身份的机器上也能生成提交。 */
 const FALLBACK_IDENTITY_ARGS = ['-c', 'user.name=StarUp', '-c', 'user.email=starup@local'];
 

@@ -18,10 +18,6 @@ export const PAUSE_KIND_TEXT: Record<UiPauseKind, { label: string; hint: string 
   awaiting_user: { label: '等你回复后继续', hint: '总控在任务对话里等你回复；查看对话中的方案或说明并回复，或点击「继续执行」。' },
 };
 
-export function pauseKindLabel(kind: UiPauseKind | null | undefined): string {
-  return kind ? PAUSE_KIND_TEXT[kind]?.label ?? '已暂停' : '已暂停';
-}
-
 export function pauseKindHint(kind: UiPauseKind | null | undefined): string {
   return kind ? PAUSE_KIND_TEXT[kind]?.hint ?? '' : '';
 }

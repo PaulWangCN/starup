@@ -25,10 +25,6 @@ const LOCKFILES: Array<{ file: string; manager: PackageManager }> = [
   { file: 'npm-shrinkwrap.json', manager: 'npm' },
 ];
 
-function toolName(manager: PackageManager): string {
-  return process.platform === 'win32' ? `${manager}.cmd` : manager;
-}
-
 /** 根据 package.json 的 packageManager 字段与锁文件推断包管理器。 */
 export function detectPackageManager(dir: string): PackageManager | null {
   const pkgPath = path.join(dir, 'package.json');
@@ -124,13 +120,18 @@ export async function preflightWorkspace(store: WebStore, workspaceId: string): 
     };
   }
 
-  let git: WorkspacePreflight['git'] = null;
-  try {
-    git = await getGitInfo(dir, ws.baseBranch || null);
-  } catch {
-    git = null;
-  }
-  const dirtyCount = git?.isRepo && git.hasCommits ? await countDirty(dir) : 0;
+  // 外部探测互不依赖：Git 信息、node 版本、包管理器版本同一轮并行执行；未提交改动计数与 Git 探测同时发起
+  // （非仓库或无提交时丢弃结果）。原先 4–5 次子进程串行累计，Windows 上单次预检要 200ms 以上。
+  const manager = detectPackageManager(dir);
+  const dirtyPromise = countDirty(dir);
+  const [git, nodeVersion, pmVersion] = (await Promise.all([
+    getGitInfo(dir, ws.baseBranch || null).catch(() => null),
+    readVersion('node', ['--version']),
+    manager
+      ? readVersion(process.platform === 'win32' ? `${manager}.cmd` : manager, ['--version'])
+      : Promise.resolve(null),
+  ])) as [WorkspacePreflight['git'], string | null, string | null];
+  const dirtyCount = git?.isRepo && git.hasCommits ? await dirtyPromise : 0;
   checks.push({
     id: 'git',
     label: 'Git 仓库',
@@ -155,11 +156,9 @@ export async function preflightWorkspace(store: WebStore, workspaceId: string): 
       pkgValid = false;
     }
   }
-  const manager = detectPackageManager(dir);
   const hasLockfile = LOCKFILES.some((l) => fs.existsSync(path.join(dir, l.file)));
   const installed = fs.existsSync(path.join(dir, 'node_modules'));
   const scripts = Object.keys(pkg?.scripts ?? {});
-  const nodeVersion = await readVersion('node', ['--version']);
 
   checks.push({
     id: 'node',
@@ -169,10 +168,6 @@ export async function preflightWorkspace(store: WebStore, workspaceId: string): 
     hint: nodeVersion ? '' : '安装 Node.js 并确保 node 在 PATH 中',
   });
 
-  let pmVersion: string | null = null;
-  if (manager) {
-    pmVersion = await readVersion(process.platform === 'win32' ? `${manager}.cmd` : manager, ['--version']);
-  }
   checks.push({
     id: 'package',
     label: '项目清单',
@@ -327,5 +322,3 @@ export async function prepareWorkspaceDependencies(store: WebStore, workspaceId:
   const ok = after.dependenciesInstalled || after.actions.every((a) => a.id !== 'install');
   return { ok, workspaceId, command: action.command, output, durationMs, preflight: after };
 }
-
-export { toolName };

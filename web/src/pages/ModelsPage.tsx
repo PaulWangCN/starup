@@ -22,10 +22,9 @@ import {
   formatContextWindow,
   formatPriceUsd,
   pricingSourceLabel,
-  resolveModelPricing,
-  resolveModelWindow,
   windowSourceLabel,
 } from '../lib/modelCatalog';
+import { useModelCatalog } from '../hooks/useModelCatalog';
 import { useToast } from '../components/ToastProvider';
 import { ProviderModal } from '../components/models/ProviderModal';
 import { Badge, Button, ConfirmDialog, EmptyState, ErrorBanner, IconButton, Spinner } from '../components/ui';
@@ -52,6 +51,9 @@ function modelsSourceLabel(source: ProviderConfig['modelsSource']): string {
 export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
   const toast = useToast();
   const { data, loading, error, reload } = useProviders();
+  // 内置模型目录（上下文窗口 / 参考价格）是独立异步 chunk；未就绪时卡片上的提示先不渲染，
+  // 页面骨架与供应商卡片不必等它。
+  const { catalog, failed: catalogFailed } = useModelCatalog();
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ProviderConfig | null>(null);
@@ -211,7 +213,8 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
     }
   };
 
-  const showSkeleton = loading && !data;
+  // 骨架屏同时覆盖「配置尚未返回」与「模型目录异步 chunk 尚未就绪」两种等待，避免卡片先渲染再抖动补价签。
+  const showSkeleton = (loading && !data) || (!catalog && !catalogFailed);
   const headActions = (
     <>
       <IconButton
@@ -336,6 +339,13 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
             }
           />
         </div>
+      ) : !catalog ? (
+        <div className="page-surface">
+          <ErrorBanner
+            message="内置模型目录加载失败，无法计算上下文窗口与参考价格。请重试，或刷新页面。"
+            onRetry={() => window.location.reload()}
+          />
+        </div>
       ) : (
         <div className="providers-grid">
           {providers.map((p) => {
@@ -417,8 +427,8 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
                   ) : (
                     <div className="model-chips">
                       {visibleModels.map((m) => {
-                        const win = resolveModelWindow(m.id, m, { ...catalogQuery, fallbackMaxOutputTokens: p.maxTokens ?? undefined });
-                        const pr = resolveModelPricing(p.provider, m.id, m, priceAt, catalogQuery);
+                        const win = catalog.resolveModelWindow(m.id, m, { ...catalogQuery, fallbackMaxOutputTokens: p.maxTokens ?? undefined });
+                        const pr = catalog.resolveModelPricing(p.provider, m.id, m, priceAt, catalogQuery);
                         return (
                         <span
                           key={m.id}
@@ -529,12 +539,16 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
         </p>
       )}
 
-      <ProviderModal
-        open={modalOpen}
-        provider={editing}
-        onClose={closeModal}
-        onSaved={handleSaved}
-      />
+      {/* 目录就绪后才挂弹窗：弹窗里的模型行需要目录来算上下文窗口与参考价格 */}
+      {catalog && (
+        <ProviderModal
+          open={modalOpen}
+          provider={editing}
+          modelCatalog={catalog}
+          onClose={closeModal}
+          onSaved={handleSaved}
+        />
+      )}
 
       <ConfirmDialog
         open={!!deleting}

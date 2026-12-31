@@ -179,8 +179,3 @@ export function classifySseLine(rawLine: string): SseLineClassification {
   }
   return { kind: 'other' };
 }
-
-/** 该行是否为携带非空 payload 的真实 SSE data 行（keepalive / 注释 / 空行均返回 false）。 */
-export function isRealSseDataLine(rawLine: string): boolean {
-  return classifySseLine(rawLine).kind === 'data';
-}

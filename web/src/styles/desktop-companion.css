@@ -94,7 +94,7 @@
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--text-3, #888);
+  background: var(--text-3);
   transform: translateY(-50%);
   transition:
     transform var(--t, 0.16s) var(--ease, ease),
@@ -102,7 +102,7 @@
 }
 
 .dc-switch.is-on .dc-switch-thumb {
-  background: var(--accent-fg, #fff);
+  background: var(--accent-fg);
   transform: translate(16px, -50%);
 }
 

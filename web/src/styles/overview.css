@@ -390,15 +390,9 @@
   letter-spacing: 0.01em;
   white-space: nowrap;
 }
-[data-theme='light'] .ov-card-wait {
-  color: #fff;
-}
 .ov-card-wait.is-danger {
   background: var(--danger);
-  color: #fff;
-}
-[data-theme='dark'] .ov-card-wait.is-danger {
-  color: #241416;
+  color: var(--danger-fg);
 }
 .ov-card-wait-dot {
   width: 5px;

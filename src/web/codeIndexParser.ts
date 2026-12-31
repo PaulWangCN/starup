@@ -7,7 +7,16 @@
  * - 不启动语言服务器、不执行项目脚本、不访问网络。
  */
 import * as path from 'path';
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
+
+/**
+ * TypeScript 编译器 API 只在真正解析/分析 TS/JS 源码时按需加载。
+ * `typescript` 顶层 require 约 190ms（模块加载实测），冷启动时绝大多数请求用不到编译器；
+ * 类型仍由 `import type * as ts` 静态校验，运行期 require 走 Node 模块缓存，重复调用只是一次缓存查表。
+ */
+function loadTypescript(): typeof import('typescript') {
+  return require('typescript') as typeof import('typescript');
+}
 
 export type CodeSymbolKind =
   | 'function'
@@ -209,21 +218,25 @@ function finishOcc(map: Record<string, number[]>): Record<string, number[]> {
 // ───────────────────────────── TypeScript / JavaScript ─────────────────────────────
 
 function isExportedNode(node: ts.Node): boolean {
+  const ts = loadTypescript();
   const mods = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
   return !!mods && mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
 }
 
 function isDefaultNode(node: ts.Node): boolean {
+  const ts = loadTypescript();
   const mods = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
   return !!mods && mods.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
 }
 
 function hasPrivateModifier(node: ts.Node): boolean {
+  const ts = loadTypescript();
   const mods = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
   return !!mods && mods.some((m) => m.kind === ts.SyntaxKind.PrivateKeyword || m.kind === ts.SyntaxKind.ProtectedKeyword);
 }
 
 function propertyNameText(name: ts.PropertyName | ts.BindingName | undefined): string | null {
+  const ts = loadTypescript();
   if (!name) return null;
   if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name) || ts.isPrivateIdentifier(name)) {
     return name.text;
@@ -232,6 +245,7 @@ function propertyNameText(name: ts.PropertyName | ts.BindingName | undefined): s
 }
 
 function variableSignature(decl: ts.VariableDeclaration): string {
+  const ts = loadTypescript();
   const raw = decl.getText();
   const lines = raw.split(/\r?\n/);
   let sig = lines[0];
@@ -259,6 +273,7 @@ function extractVueScript(source: string, isSvelte: boolean): { code: string; is
 }
 
 function parseTypescriptLike(file: string, language: string, source: string, bytes: number, mtime: number): FileIndexData {
+  const ts = loadTypescript();
   let code = source;
   let scriptKind: ts.ScriptKind = ts.ScriptKind.TS;
   if (language === 'vue' || language === 'svelte') {

@@ -24,7 +24,6 @@ interface DesktopCompanionPreferences {
 }
 
 interface DesktopCompanionModule {
-  DESKTOP_COMPANION_PREFERENCE_KEYS: readonly string[];
   DEFAULT_DESKTOP_COMPANION_PREFERENCES: DesktopCompanionPreferences;
   COMPANION_INBOX_TITLE_MAX: number;
   COMPANION_INBOX_BODY_MAX: number;

@@ -4,7 +4,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
 import {
   CodeSymbol,
   FileIndexData,
@@ -79,7 +79,13 @@ const JS_EXTS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'];
 const PY_EXTS = ['.py', '.pyi'];
 const C_EXTS = ['.h', '.hpp', '.hh', '.hxx', '.c', '.cc', '.cpp', '.cxx'];
 
+/** `typescript` 只在真正编译图谱/读取 tsconfig 时按需加载，避免拖慢服务冷启动（类型仍走 import type）。 */
+function loadTypescript(): typeof import('typescript') {
+  return require('typescript') as typeof import('typescript');
+}
+
 function loadPathConfig(root: string): PathConfig {
+  const ts = loadTypescript();
   const candidates = ['tsconfig.json', 'tsconfig.app.json', 'jsconfig.json', 'web/tsconfig.json'];
   for (const rel of candidates) {
     const abs = path.join(root, rel);

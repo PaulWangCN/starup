@@ -76,11 +76,6 @@ export function stripVerificationBlock(content: string): string {
   return (text.slice(0, start) + text.slice(end + VERIFICATION_BLOCK_END.length)).trim();
 }
 
-/** 未解决的重要问题：severity=important 且 disposition=open。 */
-export function unresolvedImportantFindings(record: VerificationRecord): VerificationFinding[] {
-  return record.findings.filter((f) => f.severity === 'important' && f.disposition === 'open');
-}
-
 export interface FindingGroups {
   /** 未解决的重要问题（阻断验收，置顶展示）。 */
   unresolved: VerificationFinding[];
@@ -111,10 +106,6 @@ export function findingDispositionLabel(disposition: VerificationDisposition): s
   if (disposition === 'fixed') return '已修复';
   if (disposition === 'disputed') return '已驳回';
   return '未解决';
-}
-
-export function commandExitLabel(exitCode: number | null): string {
-  return exitCode === null ? '退出码未知' : `退出码 ${exitCode}`;
 }
 
 /** 把命令输出/证据压成单行摘要，便于在卡片与列表里展示。 */
