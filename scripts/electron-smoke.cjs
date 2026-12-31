@@ -43,7 +43,7 @@ const DEFAULT_SCREENSHOT_DIR = path.join(ROOT, 'docs', 'screenshots');
 /** @type {{skipBuild:boolean, holdMs:number, timeoutMs:number, reportPath:string|null, screenshotDir:string, help:boolean}} */
 const OPTIONS = parseArgs(process.argv.slice(2));
 
-/** 巡检路由。required=任务要求必检的 7 个页面（首页/初始对话、对话、看板、模型、设置、自我迭代、评测）；其余为附加覆盖。 */
+/** 巡检路由。required=任务要求必检的页面（首页/初始对话、对话、看板、任务、模型、设置、自我迭代）；其余为附加覆盖。 */
 const ROUTES = [
   { name: 'chat', label: '对话', hash: '#/chat', title: '对话 · StarUp', root: '.chat-page', required: true },
   { name: 'inbox', label: '收件箱', hash: '#/inbox', title: '收件箱 · StarUp', required: false },
