@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Bot, ChevronRight, Loader2, Radio, Sparkles } from 'lucide-react';
+import { Clock3, Loader2, Sparkles } from 'lucide-react';
 import { cx } from '../../lib/cx';
+import { fmtDuration } from '../../lib/taskStatusText';
 import type { TaskEvent, WorkflowWorker } from '../../types';
 import {
   describeSignal,
@@ -42,6 +43,38 @@ function fmtClock(at: number): string {
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
+/** 子代理耗时：进行中用当前时刻，结束态停在最后一次更新（updatedAt）。 */
+function workerElapsedMs(worker: WorkflowWorker, now: number): number | null {
+  if (!worker.createdAt || !Number.isFinite(worker.createdAt)) return null;
+  const live = worker.status === 'running' || worker.status === 'queued';
+  const end = live ? Math.max(now, worker.createdAt) : Math.max(worker.createdAt, worker.updatedAt || worker.createdAt);
+  return Math.max(0, end - worker.createdAt);
+}
+
+/** 没有交互信号时的「最近动作」兜底文案。 */
+function fallbackBrief(worker: WorkflowWorker): string {
+  switch (worker.status) {
+    case 'running':
+      return '等待子代理动态…';
+    case 'queued':
+      return '等待调度';
+    case 'reported':
+      return '已汇报，等待合并';
+    case 'merged':
+      return '已合并';
+    case 'failed': {
+      const firstLine = (worker.error || '').split(/\r?\n/).map((line) => line.trim()).find(Boolean);
+      return firstLine || '执行失败';
+    }
+    case 'stopped':
+      return '已停止';
+    case 'idle':
+      return '空闲';
+    default:
+      return '';
+  }
+}
+
 export function TeamConstellation({
   workers, events, running, activeController, controllerName, controllerStatusLabel, controllerSummary, className,
 }: TeamConstellationProps) {
@@ -50,6 +83,15 @@ export function TeamConstellation({
   useEffect(() => {
     if (selectedId && !workers.some((worker) => worker.id === selectedId)) setSelectedId(null);
   }, [selectedId, workers]);
+
+  // 只有存在执行中的子代理时才跑秒级时钟，用于刷新「耗时」。
+  const hasRunningWorker = useMemo(() => workers.some((worker) => worker.status === 'running'), [workers]);
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!hasRunningWorker) return;
+    const timer = window.setInterval(() => setTick((tick) => tick + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasRunningWorker]);
 
   const signalsByWorker = useMemo(() => latestSignalByWorker(events, workers), [events, workers]);
   const latestSignal = useMemo<InteractionSignal | null>(() => {
@@ -60,9 +102,8 @@ export function TeamConstellation({
     return latest;
   }, [signalsByWorker]);
   const latestText = latestSignal ? describeSignal(latestSignal) : '';
-  const latestClock = latestSignal ? fmtClock(latestSignal.at) : '';
 
-  const legendItems = useMemo(() => {
+  const statusCounts = useMemo(() => {
     const counts = new Map<StatusMeta['tone'], number>();
     for (const worker of workers) {
       const tone = statusMeta(worker.status).tone;
@@ -73,102 +114,90 @@ export function TeamConstellation({
       .filter((item) => item.count > 0);
   }, [workers]);
 
-  const tickerText = latestText
-    ? `${latestText}${latestClock ? ` · ${latestClock}` : ''}`
-    : workers.length === 0
-      ? (running ? '总控正在分析任务…' : '等待子代理加入团队')
-      : (running ? '等待子代理动态…' : '暂无交互信号');
+  const now = Date.now();
 
   return (
     <div className={cx('tc-root', className)}>
-      <div className="tc-board">
-        <div className={cx('tc-controller', activeController && 'is-active')}>
-          <span className="tc-controller-avatar" aria-hidden="true">
-            <Sparkles size={18} />
-          </span>
-          <div className="tc-controller-info">
-            <strong className="tc-controller-name">{controllerName || 'AI'}</strong>
-            <span className="tc-controller-sub">
-              <i className={cx('tc-status-dot', activeController && 'is-live')} aria-hidden="true" />
-              <span>{controllerStatusLabel || '待启动'}</span>
-              {workers.length > 0 && <span className="tc-controller-count">· {workers.length} 个子代理</span>}
-            </span>
-          </div>
-        </div>
-
-        {workers.length > 0 ? (
-          <ul className="tc-list" aria-label="子代理列表">
-            {workers.map((worker) => {
-              const meta = statusMeta(worker.status);
-              const selected = selectedId === worker.id;
-              const signal = signalsByWorker.get(worker.id) ?? null;
-              const clock = signal ? fmtClock(signal.at) : '';
-              return (
-                <li key={worker.id} className="tc-list-item">
-                  <button
-                    type="button"
-                    className={cx('tc-row', `is-${meta.tone}`, selected && 'is-selected')}
-                    onClick={() => setSelectedId(worker.id)}
-                    aria-label={`查看子代理「${worker.name}」执行详情（${meta.label}）`}
-                    aria-pressed={selected}
-                    title={`${worker.name} · ${meta.label}${worker.role ? ` · ${worker.role}` : ''}｜点击查看执行详情`}
-                  >
-                    <span className="tc-row-avatar" aria-hidden="true">
-                      <Bot size={15} />
-                    </span>
-                    <span className="tc-row-main">
-                      <span className="tc-row-head">
-                        <span className="tc-row-name">{worker.name}</span>
-                        {worker.role && <span className="tc-row-role">{worker.role}</span>}
-                        <span className={cx('tc-status-pill', `is-${meta.tone}`, 'tc-row-status')}>
-                          <i aria-hidden="true" />
-                          {meta.label}
-                        </span>
-                      </span>
-                      {signal && (
-                        <span className="tc-row-signal">
-                          <span className="tc-row-signal-text">{describeSignalBrief(signal)}</span>
-                          {clock && <time className="tc-row-signal-time">{clock}</time>}
-                        </span>
-                      )}
-                    </span>
-                    <ChevronRight className="tc-row-chevron" size={14} aria-hidden="true" />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <div className="tc-empty-hint">
-            {running ? <Loader2 size={15} className="tc-spin" /> : <Sparkles size={15} />}
-            <div>
-              <strong>{running ? 'AI 正在分析任务…' : '等待子代理加入团队'}</strong>
-              <span>
-                {running
-                  ? '需要并行处理时，AI 会派发子代理；它们会在这里逐行显示状态与最新进展。'
-                  : 'AI 开始执行后会按需派发子代理；点击任意子代理可查看执行详情。'}
-              </span>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="tc-footer">
-        {legendItems.length > 0 && (
-          <div className="tc-legend" aria-label="图例">
-            {legendItems.map((item) => (
-              <span key={item.tone}>
-                <i className={cx('tc-legend-dot', `is-${item.tone}`)} aria-hidden="true" />
+      <div className="tc-head">
+        <span className={cx('tc-head-avatar', activeController && 'is-active')} aria-hidden="true">
+          <Sparkles size={15} />
+        </span>
+        <strong className="tc-head-name">{controllerName || 'AI'}</strong>
+        <span className={cx('tc-head-status', activeController && 'is-active')}>
+          <i className={cx('tc-status-dot', activeController && 'is-live')} aria-hidden="true" />
+          <span>{controllerStatusLabel || '待启动'}</span>
+        </span>
+        {statusCounts.length > 0 && (
+          <span className="tc-head-stats">
+            {statusCounts.map((item) => (
+              <span key={item.tone} className="tc-head-stat">
+                <i className={cx('tc-head-stat-dot', `is-${item.tone}`)} aria-hidden="true" />
                 {item.label} {item.count}
               </span>
             ))}
-          </div>
+          </span>
         )}
-        <div className={cx('tc-ticker', legendItems.length === 0 && 'is-solo')} title={tickerText}>
-          <Radio size={12} aria-hidden="true" />
-          <span>{tickerText}</span>
-        </div>
       </div>
+
+      {workers.length > 0 ? (
+        <ul className="tc-grid" aria-label="子代理列表">
+          {workers.map((worker) => {
+            const meta = statusMeta(worker.status);
+            const selected = selectedId === worker.id;
+            const signal = signalsByWorker.get(worker.id) ?? null;
+            const clock = signal ? fmtClock(signal.at) : '';
+            const activity = signal ? describeSignalBrief(signal) : fallbackBrief(worker);
+            const elapsedMs = workerElapsedMs(worker, now);
+            return (
+              <li key={worker.id} className="tc-cell">
+                <button
+                  type="button"
+                  className={cx('tc-card', `is-${meta.tone}`, selected && 'is-selected')}
+                  onClick={() => setSelectedId(worker.id)}
+                  aria-label={`查看子代理「${worker.name}」执行详情（${meta.label}）`}
+                  aria-pressed={selected}
+                  title={`${worker.name} · ${meta.label}${worker.role ? ` · ${worker.role}` : ''}｜点击查看执行详情`}
+                >
+                  <span className="tc-card-top">
+                    <span className="tc-card-name">{worker.name}</span>
+                    <span className={cx('tc-chip', `is-${meta.tone}`)}>
+                      <i aria-hidden="true" />
+                      {meta.label}
+                    </span>
+                  </span>
+
+                  <span className="tc-card-meta">
+                    {worker.role && <span className="tc-card-role">{worker.role}</span>}
+                    {elapsedMs !== null && (
+                      <span className="tc-card-elapsed">
+                        <Clock3 size={11} aria-hidden="true" />
+                        {fmtDuration(elapsedMs)}
+                      </span>
+                    )}
+                  </span>
+
+                  <span className="tc-card-activity" title={activity}>
+                    <span className="tc-card-activity-text">{activity}</span>
+                    {clock && <time className="tc-card-activity-time">{clock}</time>}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <div className="tc-empty">
+          {running ? <Loader2 size={14} className="tc-spin" aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
+          <div className="tc-empty-text">
+            <strong>{running ? 'AI 正在分析任务…' : '等待子代理加入团队'}</strong>
+            <span>
+              {running
+                ? '需要并行处理时，AI 会派发子代理；它们会在这里逐张显示状态与最新进展。'
+                : 'AI 开始执行后会按需派发子代理；点击任意子代理可查看执行详情。'}
+            </span>
+          </div>
+        </div>
+      )}
 
       <span className="tc-sr-only" aria-live="polite">{latestText}</span>
 
