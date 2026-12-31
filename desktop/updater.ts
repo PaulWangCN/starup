@@ -68,10 +68,13 @@ export interface UpdateInstallPlan {
 
 export class UpdateError extends Error {
   code: UpdateFailureCode;
-  constructor(code: UpdateFailureCode, message: string) {
+  /** 若失败来自上游 HTTP 响应，记录状态码（如 403 限流、404 该版本尚无更新清单）。 */
+  httpStatus?: number;
+  constructor(code: UpdateFailureCode, message: string, httpStatus?: number) {
     super(message);
     this.name = 'UpdateError';
     this.code = code;
+    this.httpStatus = httpStatus;
   }
 }
 
@@ -196,16 +199,21 @@ export function platformDisplayName(platform: string, arch: string): string {
   return `${os} ${arch}`;
 }
 
+export interface ReleaseCandidate {
+  version: string;
+  tag: string;
+  parsed: number[];
+  release: GitHubRelease;
+}
+
 /**
- * 从 Releases 列表选择严格高于当前版本的最高稳定版本。
- * 跳过草稿、预发布与无法解析的 tag。
+ * 列出严格高于当前版本的稳定版本候选，按版本号从高到低排序。
+ * 跳过草稿、预发布与无法解析的 tag。Atom 回退可能需要逐个尝试（订阅里可能混入尚未发布 Release 的 tag）。
  */
-export function selectLatestRelease(
-  payload: unknown,
-  currentVersion: string
-): { version: string; tag: string; parsed: number[]; release: GitHubRelease } | null {
-  if (!Array.isArray(payload)) return null;
-  let best: { parsed: number[]; tag: string; release: GitHubRelease } | null = null;
+export function listCandidateReleases(payload: unknown, currentVersion: string): ReleaseCandidate[] {
+  if (!Array.isArray(payload)) return [];
+  const currentParsed = parseSemver(currentVersion) || [0, 0, 0];
+  const out: ReleaseCandidate[] = [];
   for (const raw of payload) {
     const release = raw as GitHubRelease;
     if (!release || typeof release !== 'object') continue;
@@ -213,11 +221,22 @@ export function selectLatestRelease(
     const tag = typeof release.tag_name === 'string' ? release.tag_name.trim() : '';
     const parsed = parseSemver(tag);
     if (!parsed) continue;
-    if (!best || compareSemver(parsed, best.parsed) > 0) best = { parsed, tag, release };
+    if (compareSemver(parsed, currentParsed) <= 0) continue;
+    out.push({ parsed, tag, release, version: parsed.join('.') });
   }
-  const currentParsed = parseSemver(currentVersion) || [0, 0, 0];
-  if (!best || compareSemver(best.parsed, currentParsed) <= 0) return null;
-  return { ...best, version: best.parsed.join('.') };
+  out.sort((a, b) => compareSemver(b.parsed, a.parsed));
+  return out;
+}
+
+/**
+ * 从 Releases 列表选择严格高于当前版本的最高稳定版本。
+ * 跳过草稿、预发布与无法解析的 tag。
+ */
+export function selectLatestRelease(
+  payload: unknown,
+  currentVersion: string
+): ReleaseCandidate | null {
+  return listCandidateReleases(payload, currentVersion)[0] ?? null;
 }
 
 function safeGithubUrl(value: unknown, fallback: string): string {
@@ -298,6 +317,157 @@ export async function fetchReleases(
   return payload;
 }
 
+/** GitHub Releases Atom 订阅地址：`${releasesUrl}.atom`（已带 .atom 时不重复拼接）。 */
+export function releasesAtomUrl(releasesUrl: string): string {
+  const base = trimBase(releasesUrl);
+  return /\.atom$/i.test(base) ? base : `${base}.atom`;
+}
+
+/** 解码 XML/HTML 基本实体（&amp; 最后处理，避免二次解码）。 */
+function decodeXmlEntities(input: string): string {
+  const fromCodePoint = (code: number): string => {
+    if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return '';
+    try {
+      return String.fromCodePoint(code);
+    } catch {
+      return '';
+    }
+  };
+  return String(input || '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec: string) => fromCodePoint(Number(dec)))
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
+}
+
+/** 去掉 HTML 标签并解码实体，得到纯文本（用于 Atom 的 content/summary）。 */
+function htmlToPlainText(input: string): string {
+  const withBreaks = String(input || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|h[1-6]|tr|pre)>/gi, '\n')
+    .replace(/<[^>]*>/g, '');
+  return decodeXmlEntities(withBreaks)
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function atomTagText(entry: string, tagName: string): string {
+  const re = new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}>`, 'i');
+  const match = re.exec(entry);
+  return match ? match[1] : '';
+}
+
+function normalizeGithubHref(href: string): string {
+  const value = String(href || '').trim();
+  if (!value) return '';
+  if (value.startsWith('/')) return `https://github.com${value}`;
+  return value;
+}
+
+function atomEntryLink(entry: string): string {
+  const linkRe = /<link\b[^>]*>/gi;
+  let fallback = '';
+  let match: RegExpExecArray | null;
+  while ((match = linkRe.exec(entry))) {
+    const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(match[0]);
+    const href = hrefMatch ? normalizeGithubHref(decodeXmlEntities(hrefMatch[1] ?? hrefMatch[2] ?? '')) : '';
+    if (!href) continue;
+    if (/\/releases\/tag\//i.test(href)) return href;
+    if (!fallback && /\/releases\//i.test(href)) fallback = href;
+  }
+  return fallback;
+}
+
+function decodeAtomTag(value: string): string {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  try {
+    return decodeURIComponent(raw).trim();
+  } catch {
+    return raw;
+  }
+}
+
+function atomEntryTag(href: string, entry: string): string {
+  const fromHref = /\/releases\/tag\/([^/?#]+)/i.exec(href || '');
+  if (fromHref) return decodeAtomTag(fromHref[1]);
+  const idText = decodeXmlEntities(atomTagText(entry, 'id')).trim();
+  const fromId =
+    /Repository\/\d+\/([^/?#]+)$/.exec(idText) || /\/releases\/tag\/([^/?#]+)$/.exec(idText);
+  if (fromId) return decodeAtomTag(fromId[1]);
+  return '';
+}
+
+/** 仅按 tag 判断预发布；无法判断时返回 false（不主动排除）。 */
+function isPrereleaseTag(tag: string): boolean {
+  const match = /^v?\d{1,4}\.\d{1,4}\.\d{1,6}(.*)$/.exec(String(tag || '').trim());
+  if (!match) return false;
+  return match[1].length > 0;
+}
+
+function atomContentText(raw: string): string {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(value);
+  if (cdata) return htmlToPlainText(cdata[1]);
+  // Atom 的 content 是 XML 转义后的 HTML：先解 XML 实体，再去标签，最后解 HTML 实体。
+  return htmlToPlainText(decodeXmlEntities(value));
+}
+
+/** 解析 GitHub Releases Atom 订阅为 GitHubRelease 数组（无 assets 信息）。 */
+export function parseReleasesAtom(xml: string): GitHubRelease[] {
+  if (typeof xml !== 'string' || !/<feed\b/i.test(xml)) return [];
+  const releases: GitHubRelease[] = [];
+  const entryRe = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = entryRe.exec(xml))) {
+    const entry = match[1];
+    const href = atomEntryLink(entry);
+    const tag = atomEntryTag(href, entry);
+    if (!tag) continue;
+    const title = htmlToPlainText(atomTagText(entry, 'title'));
+    const updated = decodeXmlEntities(atomTagText(entry, 'updated') || atomTagText(entry, 'published')).trim();
+    const rawContent = atomTagText(entry, 'content') || atomTagText(entry, 'summary');
+    releases.push({
+      tag_name: tag,
+      name: title || `StarUp ${tag}`,
+      body: atomContentText(rawContent),
+      html_url: href || undefined,
+      published_at: updated || undefined,
+      draft: false,
+      prerelease: isPrereleaseTag(tag),
+    });
+  }
+  return releases;
+}
+
+/** 请求 GitHub Releases Atom 订阅（不经过 GitHub API，不受 API 限流影响）。 */
+export async function fetchReleasesAtom(
+  fetchImpl: FetchLike,
+  releasesUrl: string,
+  timeoutMs = 10000
+): Promise<GitHubRelease[]> {
+  const url = releasesAtomUrl(releasesUrl);
+  const res = await requestText(
+    fetchImpl,
+    url,
+    { headers: { Accept: 'application/atom+xml, application/xml;q=0.9, text/xml;q=0.8' } },
+    timeoutMs,
+    '检查更新'
+  );
+  if (!res.ok) throw new UpdateError('network', `更新服务返回 HTTP ${res.status}，请稍后重试`);
+  if (!/<feed\b/i.test(res.text)) {
+    throw new UpdateError('network', '更新服务返回了无法识别的数据，请稍后重试');
+  }
+  return parseReleasesAtom(res.text);
+}
+
 /** 解析 electron-builder 的 latest.yml / latest-mac.yml（支持 files 数组与顶层单文件两种结构）。 */
 export function parseUpdateManifest(text: string): ParsedUpdateManifest {
   let doc: any;
@@ -337,6 +507,12 @@ export interface ResolveCandidateOptions {
   releasesUrl: string;
   fetchImpl: FetchLike;
   timeoutMs?: number;
+  /**
+   * 发布资产列表是否可知。API 正常路径为 true（默认），会与 release.assets 做交叉校验；
+   * Atom 回退路径拿不到资产列表，传 false 跳过「清单/安装包是否在当前发布」「资产大小一致」两项交叉校验，
+   * 仍校验清单版本、文件条目、sha512 与 size 合法性及资产名安全性。
+   */
+  assetsKnown?: boolean;
 }
 
 /**
@@ -374,14 +550,17 @@ export async function resolveUpdateCandidate(
     return fail(`当前平台（${platformDisplayName(options.platform, options.arch)}）暂不支持应用内更新，请前往发布页下载。`);
   }
 
+  const assetsKnown = options.assetsKnown !== false;
   const releaseAssets: GitHubReleaseAsset[] = Array.isArray(release.assets)
     ? (release.assets as GitHubReleaseAsset[])
     : [];
   const byName = (name: string) => releaseAssets.find((a) => a && typeof a === 'object' && a.name === name);
-  const manifestAsset = byName(manifestName);
-  if (!manifestAsset) return fail('当前发布缺少更新清单，请前往 GitHub Release 手动下载安装包。');
-  if (typeof manifestAsset.size === 'number' && manifestAsset.size > 512 * 1024) {
-    return fail('更新清单大小异常，已拒绝使用，请前往 GitHub Release 手动下载。');
+  if (assetsKnown) {
+    const manifestAsset = byName(manifestName);
+    if (!manifestAsset) return fail('当前发布缺少更新清单，请前往 GitHub Release 手动下载安装包。');
+    if (typeof manifestAsset.size === 'number' && manifestAsset.size > 512 * 1024) {
+      return fail('更新清单大小异常，已拒绝使用，请前往 GitHub Release 手动下载。');
+    }
   }
 
   const manifestUrl = expectedAssetUrl(options.downloadBase, tag, manifestName);
@@ -392,7 +571,7 @@ export async function resolveUpdateCandidate(
     options.timeoutMs || 10000,
     '获取更新清单'
   );
-  if (!res.ok) throw new UpdateError('network', `更新服务返回 HTTP ${res.status}，请稍后重试`);
+  if (!res.ok) throw new UpdateError('network', `更新服务返回 HTTP ${res.status}，请稍后重试`, res.status);
 
   let manifest: ParsedUpdateManifest;
   try {
@@ -408,12 +587,14 @@ export async function resolveUpdateCandidate(
   if (!SAFE_ASSET_NAME.test(assetName)) {
     return fail('更新资产名称不安全，已拒绝使用，请前往 GitHub Release 下载。');
   }
-  const releaseAsset = byName(assetName);
-  if (!releaseAsset) return fail('更新清单引用的安装包不在当前发布中，已拒绝使用，请前往 GitHub Release 下载。');
+  const releaseAsset = assetsKnown ? byName(assetName) : undefined;
+  if (assetsKnown && !releaseAsset) {
+    return fail('更新清单引用的安装包不在当前发布中，已拒绝使用，请前往 GitHub Release 下载。');
+  }
   if (!isValidSha512(entry.sha512) || !Number.isSafeInteger(entry.size) || entry.size <= 0) {
     return fail('更新清单中的校验信息无效，已拒绝自动更新，请前往 GitHub Release 下载。');
   }
-  if (typeof releaseAsset.size === 'number' && releaseAsset.size !== entry.size) {
+  if (releaseAsset && typeof releaseAsset.size === 'number' && releaseAsset.size !== entry.size) {
     return fail('更新清单与发布资产大小不一致，已拒绝自动更新，请前往 GitHub Release 下载。');
   }
 

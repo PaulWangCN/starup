@@ -18,14 +18,16 @@ import {
   downloadUpdateAsset,
   expectedAssetUrl,
   fetchReleases,
+  fetchReleasesAtom,
+  listCandidateReleases,
   manifestNameForPlatform,
   parseSemver,
   resolveUpdateCandidate,
-  selectLatestRelease,
   sha512FileBase64,
   type DownloadRetryOptions,
   type FetchLike,
   type UpdateAsset,
+  type UpdateCandidate,
   type UpdateErrorCode,
   type UpdateFailureCode,
   type UpdateInstallMode,
@@ -424,29 +426,78 @@ export class UpdateManager {
     this.state = { ...this.baseState(), phase: 'checking' };
     this.emit();
     try {
-      const payload = await fetchReleases(
-        this.opts.fetchImpl,
-        this.opts.apiBase,
-        this.opts.repo,
-        this.opts.timeoutMs || 10000
-      );
-      const best = selectLatestRelease(payload, this.opts.currentVersion);
+      // GitHub API 未认证请求按 IP 限流（60 次/小时），共享出口 IP 很容易 403/429。
+      // 失败时回退到不经过 API 的 Releases Atom 订阅，保证普通用户无需 gh CLI / token 也能检查更新。
+      let payload: unknown[];
+      let assetsKnown = true;
+      try {
+        payload = await fetchReleases(
+          this.opts.fetchImpl,
+          this.opts.apiBase,
+          this.opts.repo,
+          this.opts.timeoutMs || 10000
+        );
+      } catch (apiErr) {
+        if (apiErr instanceof UpdateError && apiErr.code === 'aborted') throw apiErr;
+        const apiMessage =
+          apiErr instanceof UpdateError
+            ? apiErr.message
+            : `检查更新失败：${(apiErr as any)?.message ? String((apiErr as any).message).slice(0, 140) : '网络不可用'}`;
+        try {
+          payload = await fetchReleasesAtom(
+            this.opts.fetchImpl,
+            this.opts.releasesUrl,
+            this.opts.timeoutMs || 10000
+          );
+          assetsKnown = false;
+        } catch (atomErr) {
+          if (atomErr instanceof UpdateError && atomErr.code === 'aborted') throw atomErr;
+          const atomMessage =
+            atomErr instanceof UpdateError
+              ? atomErr.message
+              : `网络不可用：${(atomErr as any)?.message ? String((atomErr as any).message).slice(0, 140) : '未知错误'}`;
+          throw new UpdateError(
+            'network',
+            `${apiMessage}；备用更新源（GitHub Releases 订阅）也失败：${atomMessage}。可能是 GitHub API 限流或网络异常，请稍后重试。`
+          );
+        }
+      }
       const checkedAt = this.now();
-      if (!best) {
+      // 逐个尝试候选：Atom 订阅里会混入「只有 tag、尚未发布 Release」的条目（该 tag 下没有 latest*.yml，
+      // 请求清单会 404），仅回退路径跳过这种候选继续看下一个版本；API 路径行为保持不变（直接报错）。
+      const candidates = listCandidateReleases(payload, this.opts.currentVersion);
+      let candidate: UpdateCandidate | null = null;
+      for (const item of candidates) {
+        try {
+          candidate = await resolveUpdateCandidate(item.release, item.version, item.tag, {
+            repo: this.opts.repo,
+            platform: this.platform,
+            arch: this.arch,
+            downloadBase: this.opts.downloadBase,
+            releasesUrl: this.opts.releasesUrl,
+            fetchImpl: this.opts.fetchImpl,
+            timeoutMs: this.opts.timeoutMs || 10000,
+            assetsKnown,
+          });
+          break;
+        } catch (candidateErr) {
+          if (
+            !assetsKnown &&
+            candidateErr instanceof UpdateError &&
+            candidateErr.code === 'network' &&
+            candidateErr.httpStatus === 404
+          ) {
+            continue;
+          }
+          throw candidateErr;
+        }
+      }
+      if (!candidate) {
         this.clearPending();
         this.state = { ...this.baseState(), phase: 'up-to-date', checkedAt };
         this.emit();
         return this.getState();
       }
-      const candidate = await resolveUpdateCandidate(best.release, best.version, best.tag, {
-        repo: this.opts.repo,
-        platform: this.platform,
-        arch: this.arch,
-        downloadBase: this.opts.downloadBase,
-        releasesUrl: this.opts.releasesUrl,
-        fetchImpl: this.opts.fetchImpl,
-        timeoutMs: this.opts.timeoutMs || 10000,
-      });
 
       if (!candidate.asset) {
         this.clearPending();
