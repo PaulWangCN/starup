@@ -134,8 +134,6 @@ export type {
   McpLog,
   McpTransport,
   MemoryArchiveEntry,
-  MemoryCandidate,
-  MemoryCandidateDecision,
   MemoryCategory,
   MemoryRecord,
   MemoryScope,
@@ -306,7 +304,6 @@ export interface ProviderConfig {
 
 export interface MemorySettings {
   injectionEnabled: boolean;
-  autoExtract: boolean;
   maxInjected: number;
   maxChars: number;
 }
