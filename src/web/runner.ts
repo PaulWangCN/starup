@@ -127,7 +127,9 @@ import { ChatMediaService } from './chatMedia';
 import { WebMemoryService } from './memory';
 import { UsageService, emptyUsageTotals, summarizeUsageTotals, toPublicUsage, type UsageContext } from './usage';
 import { CodeIndexQueryClient, CodeIndexService, renderReferences, renderSearchResult } from './codeIndex';
-import { WebSearchService, type WebSearchRuntime } from './webSearch';
+import { WebSearchService, createBrowserRequestValidator, type WebSearchRuntime } from './webSearch';
+import { createSearchCacheBackend } from './searchCacheBackend';
+import { captureReadableWithBrowser } from './cdpBrowser';
 import { renderCodeImpact } from './codeIntelligence';
 import { BUDGET_EXCEEDED_PREFIX, budgetBlockMessage, budgetBlockReason, normalizeBudgetInput } from './budget';
 import { currentBranch, diffText, execGit, statusShort } from './git';
@@ -689,6 +691,16 @@ function usageHasTokens(raw: any): boolean {
  */
 const FRESH_WORKTREE_TTL_MS = 15_000;
 
+/**
+ * 浏览器兜底（CDP）的请求校验器：进程内惰性创建一次并复用（DNS 解析器与 safeFetch 同源），
+ * 与 safeFetch 共用同一套安全边界（仅 http/https、公网主机名、解析地址全部为 public）。
+ */
+let sharedBrowserRequestValidator: ReturnType<typeof createBrowserRequestValidator> | null = null;
+function browserRequestValidator(): ReturnType<typeof createBrowserRequestValidator> {
+  if (!sharedBrowserRequestValidator) sharedBrowserRequestValidator = createBrowserRequestValidator();
+  return sharedBrowserRequestValidator;
+}
+
 export class WebRunner {
   private store: WebStore;
   private mcp: McpManager;
@@ -781,10 +793,17 @@ export class WebRunner {
     this.codeIndexQuery = new CodeIndexQueryClient({ service: this.codeIndexService });
     this.webSearchService = new WebSearchService({
       store,
-      cipher: {
-        encrypt: (plain: string) => store.encryptSecret(plain, 'web_search_config'),
-        decrypt: (stored: string, context?: string) => store.decryptSecret(stored, context || 'web_search_config'),
-      },
+      // 本地搜索缓存：命中未过期的有效条目时直接返回，不再请求上游引擎。
+      cache: createSearchCacheBackend(store),
+      // 浏览器兜底（JS 渲染/空正文）：走无头浏览器 CDP，请求必须过与 safeFetch 同一套安全校验。
+      // 校验器惰性创建一次复用；浏览器不可用时抛错，由 safeFetch 的结构化降级处理，不影响 web_search 主流程。
+      browserFallback: (url, opts) =>
+        captureReadableWithBrowser(url, {
+          timeoutMs: opts.timeoutMs,
+          waitMs: 400,
+          signal: opts.signal,
+          validateRequest: browserRequestValidator(),
+        }).then((r) => ({ text: r.text, title: r.title, finalUrl: r.finalUrl })),
     });
   }
 

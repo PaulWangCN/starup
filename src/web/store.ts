@@ -5808,6 +5808,16 @@ export class WebStore {
     return row ? this.mapSearchCacheEntry(row) : null;
   }
 
+  /** 按缓存键（`cacheKeyFor` 生成）查条目；不存在返回 null。 */
+  getSearchCacheEntryByKey(cacheKey: string): SearchCacheEntrySummary | null {
+    const key = String(cacheKey ?? '');
+    if (!key) return null;
+    const row = this.stmt('SELECT * FROM search_cache_entries WHERE cache_key = ?').get(key) as
+      | SearchCacheEntryRow
+      | undefined;
+    return row ? this.mapSearchCacheEntry(row) : null;
+  }
+
   getSearchCacheItems(entryId: string): SearchCacheItem[] {
     const rows = this.stmt(
       'SELECT * FROM search_cache_items WHERE entry_id = ? ORDER BY rank ASC, rowid ASC'
@@ -6010,6 +6020,46 @@ export class WebStore {
     });
     tx();
     return true;
+  }
+
+  /**
+   * 复验写回结果项：同时更新状态、内容哈希与最近校验时间，并重算所属条目的 valid_count。
+   * `contentHash` 为空时保持原哈希（例如网络失败/非 2xx，本次没有可比内容）。
+   */
+  setSearchCacheItemCheck(
+    id: string,
+    check: { status: SearchCacheItemStatus; contentHash?: string | null; checkedAt?: number }
+  ): boolean {
+    const status = check?.status;
+    if (!SEARCH_CACHE_ITEM_STATUS.includes(status)) {
+      throw new BadRequestError(`未知的搜索缓存结果项状态：${String(status)}`);
+    }
+    const row = this.stmt('SELECT entry_id FROM search_cache_items WHERE id = ?').get(String(id ?? '')) as
+      | { entry_id: string }
+      | undefined;
+    if (!row) return false;
+    const hash = typeof check?.contentHash === 'string' && check.contentHash ? check.contentHash : null;
+    const rawAt = Number(check?.checkedAt);
+    const checkedAt = Number.isFinite(rawAt) ? Math.trunc(rawAt) : Date.now();
+    const tx = this.db.transaction(() => {
+      this.stmt(
+        `UPDATE search_cache_items
+            SET status = ?, content_hash = COALESCE(?, content_hash), last_checked_at = ?
+          WHERE id = ?`
+      ).run(status, hash, checkedAt, id);
+      this.refreshSearchCacheCounts(row.entry_id);
+    });
+    tx();
+    return true;
+  }
+
+  /** 记录条目最近一次在线复验时间（不改状态）。 */
+  touchSearchCacheEntryVerified(id: string, at: number): boolean {
+    const ts = Number.isFinite(Number(at)) ? Math.trunc(Number(at)) : Date.now();
+    return (
+      this.stmt('UPDATE search_cache_entries SET last_verified_at = ? WHERE id = ?').run(ts, String(id ?? '')).changes >
+      0
+    );
   }
 
   /** 删除条目：连同结果项、FTS 索引行与 dataDir 下的正文目录一并清理；返回是否删除了条目。 */
