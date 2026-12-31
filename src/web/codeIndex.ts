@@ -690,11 +690,11 @@ export class CodeIndexService {
     return `索引正在后台${mode === 'rebuild' ? '重建' : '同步'}，完成后会自动刷新，请稍后重试`;
   }
 
-  /** 当前 root 有后台任务在跑（或索引目录正在切换）时返回与 guardActiveJob 一致的错误文案，否则返回 null。 */
+  /** 当前 root 有后台任务在跑（或索引处于维护窗口：切换目录/重建/释放查询线程）时返回错误文案，否则返回 null。 */
   activeJobMessageFor(root: string): string | null {
     const job = this.activeJobs.get(this.keyOf(this.canonical(root)));
     if (job) return this.activeJobMessage(job.mode);
-    if (this.maintenanceDepth > 0) return '索引目录正在切换，请稍后重试';
+    if (this.maintenanceDepth > 0) return '代码索引正在维护，请稍后重试';
     return null;
   }
 
@@ -770,7 +770,14 @@ export class CodeIndexService {
     const job = { mode, base: runningBase, startedAt, onDone };
     // 在 await 之前登记活动任务：等待查询线程释放期间，新查询按 activeJob 文案被拒绝，重复调用返回进行中快照。
     this.activeJobs.set(key, job);
-    await this.releaseExternalReleasers();
+    // 释放查询线程是异步窗口：等待期间本 root 的查询已由 activeJobs 拒绝，其它 root 的新查询也要由 maintenanceDepth
+    // 拒绝，避免它们被派发到即将被 teardown 的旧线程上悬挂（同时客户端自身也有 releasing 守卫）。
+    this.maintenanceDepth++;
+    try {
+      await this.releaseExternalReleasers();
+    } finally {
+      this.maintenanceDepth--;
+    }
     this.closeHandle(key);
     this.jobErrors.delete(key);
     const payload: CodeIndexJobPayload = {
@@ -2466,6 +2473,8 @@ const DEFAULT_INDEX_TIMEOUT_MS = 1_800_000;
 const QUERY_RELEASE_WAIT_MS = 2_000;
 // 终止线程后等待其真正退出（exit 事件 / terminate Promise）的兜底上限，避免极端情况下维护流程挂死。
 const QUERY_TERMINATE_WAIT_MS = 2_000;
+// 维护窗口（释放/重建查询线程）内被拒绝的查询与在途查询统一使用的错误文案。
+const QUERY_RELEASE_RESET_MESSAGE = '索引设置已变更，查询线程已重置，请重试';
 
 const QUERY_OP_LABEL: Record<QueryWorkerOp, string> = {
   search: '代码搜索',
@@ -2526,6 +2535,9 @@ export class CodeIndexQueryClient {
   private nextId = 1;
   private readonly queue: QueryClientTask[] = [];
   private inflight: { task: QueryClientTask; timer: NodeJS.Timeout | null; phase: QueryPhase } | null = null;
+  /** 释放/重建查询线程（维护路径）窗口内为 true：新查询直接以「请重试」拒绝，不派发到即将 teardown 的线程上悬挂。 */
+  private releasing = false;
+  private releasePromise: Promise<void> | null = null;
 
   constructor(options: CodeIndexQueryClientOptions) {
     if (!options || !options.service) throw new Error('缺少 CodeIndexService 实例');
@@ -2598,6 +2610,12 @@ export class CodeIndexQueryClient {
     if (this.inflight) return;
     while (this.queue.length) {
       const task = this.queue.shift()!;
+      // 维护窗口（释放查询线程/切换索引目录）内不派发：直接以「请重试」拒绝，
+      // 否则任务会被发给即将被 teardown 的旧线程，无人回包而挂到超时并阻塞整个队列。
+      if (this.releasing) {
+        task.reject(new Error(QUERY_RELEASE_RESET_MESSAGE));
+        continue;
+      }
       // 主线程后台任务（重建/同步）占用同一索引库时，与同步 API 的 guardActiveJob 返回一致文案。
       const blocked = this.activeJobMessage(task.root);
       if (blocked) {
@@ -2771,11 +2789,31 @@ export class CodeIndexQueryClient {
    * 索引目录迁移/全量重建/后台任务启动前由主线程 await 调用：拒绝在途与排队查询，通知线程关闭 SQLite 连接
    * 并等待确认，随后终止线程并等待其真正退出（下次查询按最新 indexDir 重新懒启动），避免 Windows 文件锁导致 EBUSY。
    * 全程异步等待，不阻塞主线程事件循环。
+   * 等待窗口内 `releasing=true`：新入队的查询由 pump() 直接以「请重试」拒绝，不会再派发到即将 teardown 的线程上。
    */
-  private async releaseWorkerForMaintenance(): Promise<void> {
+  private releaseWorkerForMaintenance(): Promise<void> {
+    if (this.releasePromise) return this.releasePromise;
+    this.releasing = true;
+    const pending = this.doReleaseWorkerForMaintenance()
+      .catch(() => {
+        // 释放失败不阻断维护流程：teardown 已尽力终止线程，调用方随后的文件操作仍继续。
+      })
+      .finally(() => {
+        this.releasing = false;
+        this.releasePromise = null;
+        // 兜底：正常情况下维护窗口内入队的任务已被 pump() 拒绝，这里只负责清空残留队列。
+        this.pump();
+      });
+    this.releasePromise = pending;
+    return pending;
+  }
+
+  private async doReleaseWorkerForMaintenance(): Promise<void> {
     const worker = this.worker;
     if (!worker) return;
-    const resetError = () => new Error('索引设置已变更，查询线程已重置，请重试');
+    // 在途/排队任务可能已让线程分批写入索引或用量：先失效它们涉及的主线程缓存句柄，再拒绝。
+    this.invalidateTaskRoots(this.affectedTasks());
+    const resetError = () => new Error(QUERY_RELEASE_RESET_MESSAGE);
     this.failInflight(resetError());
     if (this.queue.length) {
       const queued = this.queue.splice(0, this.queue.length);

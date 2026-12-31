@@ -287,4 +287,35 @@ describe("CodeIndexQueryClient 真实 worker 路径（stage:'query' 协议）", 
       service.close();
     }
   });
+
+  test('释放窗口内其它 root 的新查询立即被拒绝，不会派发到即将 teardown 的线程上挂起（并发回归）', async () => {
+    writeModules(root, 0, 12);
+    const otherRoot = path.join(tmp, 'other-repo');
+    writeModules(otherRoot, 0, 12);
+    // 注入永不 resolve 的 jobRunner：让 startBackgroundSync 走「后台 worker」分支并保持 activeJobs 占用。
+    const service = new CodeIndexService(dataDir, { jobRunner: () => new Promise(() => {}) });
+    const client = new CodeIndexQueryClient({ service, workerFile, requestTimeoutMs: 30000, indexTimeoutMs: 120000 });
+    try {
+      // 先查询一次，确保常驻查询线程已启动并持有索引连接（随后的后台同步会先释放它）。
+      const warm = await client.search(root, 'compute3', { mode: 'symbol', limit: 5, record: false });
+      expect(warm.results.some((r) => r.symbol?.name === 'compute3')).toBe(true);
+
+      // 不 await：startBackgroundSync 同步执行到 await 释放查询线程处，此时维护窗口（releasing）已打开。
+      const starting = service.startBackgroundSync(root, { workspaceId: 'ws-bg' }, { force: true });
+      // 释放窗口内其它 root 的查询必须立刻 reject（旧实现会把它派发给即将被终止的线程并挂到索引超时）。
+      const racing = client.search(otherRoot, 'compute1', { mode: 'symbol', limit: 5, record: false });
+      await expect(racing).rejects.toThrow(/查询线程已重置|请重试/);
+      const snapshot = await starting;
+      expect(snapshot.syncing).toBe(true);
+      expect(snapshot.jobMode).toBe('sync');
+
+      // 释放完成后：本 root 因后台任务被拒（后台同步文案），其它 root 可重新懒启动线程并正常查询。
+      await expect(client.search(root, 'compute1', { mode: 'symbol', limit: 5, record: false })).rejects.toThrow(/后台同步/);
+      const other = await client.search(otherRoot, 'compute2', { mode: 'symbol', limit: 5, record: false });
+      expect(other.results.length).toBeGreaterThan(0);
+    } finally {
+      client.close();
+      service.close();
+    }
+  });
 });
