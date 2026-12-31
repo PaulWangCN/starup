@@ -37,6 +37,7 @@ import { isErrorMessage, isSystemMessage } from '../../lib/messageRole';
 import { canMoveQueuedMessage, editQueuedMessageText, moveQueuedMessage } from '../../lib/taskChatQueue';
 import { QueuedMessages } from './QueuedMessages';
 import { LiveMessage, MessageItem, ProcessTurn } from './MessageItem';
+import { canForkSession } from './forkAvailability';
 import { ModelSwitcher } from './ModelSwitcher';
 import { ThinkingSwitcher } from './ThinkingSwitcher';
 import { UsageStrip } from './UsageStrip';
@@ -544,7 +545,7 @@ export function ChatPanel({
   const [forkingId, setForkingId] = useState<string | null>(null);
   const forkingRef = useRef<string | null>(null);
   /** 只有普通对话（chat）提供分叉入口：任务会话不传 onFork，分叉按钮整体不渲染。 */
-  const canFork = !!session && session.kind === 'chat';
+  const canFork = canForkSession(session);
   /** 普通对话里分叉暂不可用的原因（加载中 / 运行中）；有值时按钮保持可见但禁用，并在提示里说明原因。 */
   const forkDisabledReason = !session
     ? '正在加载会话…'

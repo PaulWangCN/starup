@@ -8,6 +8,7 @@ import { copyText } from '../../lib/clipboard';
 import { isErrorMessage, isSystemMessage, isUserMessage } from '../../lib/messageRole';
 import { useToast } from '../ToastProvider';
 import { AssistantBody } from './AssistantBody';
+import { buildForkAction } from './forkAvailability';
 import { MessageAttachments } from './MessageAttachments';
 import { ProcessFold } from './ProcessFold';
 
@@ -21,7 +22,7 @@ export type { AssistantBodyProps } from './AssistantBody';
  * 于是分叉按钮整体不渲染（消息没有正文时也就不会剩下一个永远禁用的孤立图标）。
  * 普通对话运行中仍显示禁用态，并在悬停提示里用 forkDisabledReason 说明原因。
  */
-function MessageActions({
+export function MessageActions({
   message,
   onFork,
   forking,
@@ -45,20 +46,20 @@ function MessageActions({
       toast.error('复制失败，请手动选择文本复制');
     }
   };
-  const forkTitle = forkDisabledReason || '从此处分叉对话：新建一个分支对话，只保留截至这条消息的历史';
-  if (!onFork && !canCopy) return null;
+  const fork = buildForkAction({ message, onFork, forking, forkDisabledReason });
+  if (!fork && !canCopy) return null;
   return (
     <div className="msg-actions">
-      {onFork && (
+      {fork && (
         <IconButton
-          label="从此处分叉对话"
+          label={fork.label}
           size="sm"
           className="msg-action-btn"
           icon={<GitBranch size={13} />}
           loading={forking}
-          disabled={!!forkDisabledReason || forking}
-          title={forkTitle}
-          onClick={() => onFork(message)}
+          disabled={fork.disabled}
+          title={fork.title}
+          onClick={fork.onPress}
         />
       )}
       {canCopy && (
