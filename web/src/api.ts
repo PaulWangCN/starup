@@ -234,7 +234,6 @@ export interface DiscoverProviderPayload extends ProviderPayload {
 }
 
 export interface MemoryPayload {
-  title?: string;
   content?: string;
   scope?: MemoryScope;
   category?: MemoryCategory;

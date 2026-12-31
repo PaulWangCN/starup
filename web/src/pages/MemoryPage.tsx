@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import '../styles/insights.css';
 import {
   Archive,
   Brain,
   Check,
   Eraser,
+  Loader2,
   Pencil,
   Pin,
   Plus,
@@ -12,6 +13,7 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { api, errMsg, type MemoryPayload } from '../api';
 import type {
@@ -44,14 +46,18 @@ const CATEGORY_LABEL: Record<MemoryCategory, string> = {
 const SOURCE_LABEL: Record<string, string> = { manual: '手动添加', auto: 'AI 自动提炼', tool: '工具写入' };
 
 interface Draft {
-  title: string;
   content: string;
   scope: MemoryScope;
   category: MemoryCategory;
   tags: string;
   pinned: boolean;
 }
-const EMPTY_DRAFT: Draft = { title: '', content: '', scope: 'project', category: 'convention', tags: '', pinned: false };
+const EMPTY_DRAFT: Draft = { content: '', scope: 'project', category: 'convention', tags: '', pinned: false };
+/** 记忆没有独立标题：确认框与无障碍标签统一用内容摘要指代一条记忆。 */
+function contentSummary(content: string, max = 22): string {
+  const flat = content.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+}
 
 export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const toast = useToast();
@@ -82,7 +88,9 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [formError, setFormError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  const loadSeq = useRef(0);
   const load = useCallback(async (silent = false) => {
+    const seq = ++loadSeq.current;
     try {
       if (!silent) setLoading(true);
       const res = await api.getMemory({
@@ -91,6 +99,8 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
         category: category || undefined,
         enabled: enabledOnly ? true : undefined,
       });
+      // 搜索/筛选连续触发时丢弃过期响应，避免旧结果覆盖新结果
+      if (seq !== loadSeq.current) return;
       setMemories(res.memories);
       setSettings(res.settings);
       setStats(res.stats);
@@ -100,22 +110,55 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
       // 归档面板单独加载：失败不影响主列表，但必须让失败可见
       try {
         const archRes = await api.getMemoryArchive();
+        if (seq !== loadSeq.current) return;
         setArchive(archRes.archive);
         setSideError(null);
       } catch (e) {
-        setSideError(`归档记忆加载失败：${errMsg(e, '请稍后重试')}`);
+        if (seq === loadSeq.current) setSideError(`归档记忆加载失败：${errMsg(e, '请稍后重试')}`);
       }
     } catch (e) {
-      if (!silent) setError(errMsg(e, '加载长期记忆失败'));
+      if (seq === loadSeq.current && !silent) setError(errMsg(e, '加载长期记忆失败'));
     } finally {
-      if (!silent) setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [query, scope, category, enabledOnly]);
 
+  const searchTimer = useRef<number | null>(null);
   useEffect(() => {
-    const timer = window.setTimeout(() => void load(false), 220);
-    return () => window.clearTimeout(timer);
+    searchTimer.current = window.setTimeout(() => void load(false), 220);
+    return () => {
+      if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
+      searchTimer.current = null;
+    };
   }, [load]);
+
+  // 回车立即搜索：跳过剩余防抖等待
+  const searchNow = () => {
+    if (searchTimer.current !== null) {
+      window.clearTimeout(searchTimer.current);
+      searchTimer.current = null;
+    }
+    void load(false);
+  };
+
+  const trimmedQuery = query.trim();
+  const hasFilter = Boolean(trimmedQuery || scope || category || enabledOnly);
+  const filterLabel = [
+    trimmedQuery ? `搜索 “${trimmedQuery}”` : '',
+    scope ? `范围 ${SCOPE_LABEL[scope as MemoryScope] ?? scope}` : '',
+    category ? `类别 ${CATEGORY_LABEL[category as MemoryCategory] ?? category}` : '',
+    enabledOnly ? '只看已启用' : '',
+  ].filter(Boolean).join(' · ');
+  // 首次加载用骨架，之后的条件变更只做轻量提示（不闪掉已有列表）
+  const firstLoad = loading && !stats && memories.length === 0;
+  const searching = loading && !firstLoad;
+
+  const clearFilters = () => {
+    setQuery('');
+    setScope('');
+    setCategory('');
+    setEnabledOnly(false);
+  };
 
   const refresh = async () => {
     setRefreshing(true);
@@ -165,7 +208,6 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const openEdit = (m: MemoryRecord) => {
     setEditing(m);
     setDraft({
-      title: m.title,
       content: m.content,
       scope: m.scope,
       category: m.category,
@@ -186,7 +228,6 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
       return;
     }
     const payload: MemoryPayload = {
-      title: draft.title.trim(),
       content: draft.content.trim(),
       scope: draft.scope,
       category: draft.category,
@@ -238,7 +279,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   };
 
   const remove = async (m: MemoryRecord) => {
-    if (!window.confirm(`确定删除记忆「${m.title}」吗？删除后不再注入到任何对话。`)) return;
+    if (!window.confirm(`确定删除记忆「${contentSummary(m.content)}」吗？删除后不再注入到任何对话。`)) return;
     setBusyId(m.id);
     try {
       await api.deleteMemory(m.id);
@@ -384,9 +425,23 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
       )}
 
       <section className="ins-toolbar">
-        <div className="ins-search">
+        <div className={cx('ins-search', query && 'has-clear')}>
           <Search size={14} aria-hidden="true" />
-          <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索标题、内容或标签…" />
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) searchNow();
+            }}
+            placeholder="搜索内容或标签…"
+            aria-label="搜索记忆内容或标签"
+            spellCheck={false}
+          />
+          {query && (
+            <button type="button" className="search-clear" aria-label="清空搜索" title="清空搜索" onClick={() => setQuery('')}>
+              <X size={13} />
+            </button>
+          )}
         </div>
         <Select value={scope} onChange={(e) => setScope(e.target.value)} aria-label="按范围筛选">
           <option value="">全部范围</option>
@@ -401,17 +456,42 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
         </label>
       </section>
 
-      {loading && !memories.length && !stats ? (
+      {!firstLoad && (hasFilter || searching) && (
+        <div className={cx('ins-mem-result', searching && 'is-searching')} role="status" aria-live="polite">
+          {searching ? (
+            <><Loader2 size={13} className="spin" aria-hidden="true" /> 搜索中…</>
+          ) : (
+            <>
+              <Search size={13} aria-hidden="true" />
+              <span>{filterLabel} · 命中 {memories.length} 条</span>
+              <button type="button" className="ins-mem-result-clear" onClick={clearFilters}>清除筛选</button>
+            </>
+          )}
+        </div>
+      )}
+
+      {firstLoad ? (
         <div className="ov-loading">正在加载记忆…</div>
       ) : memories.length === 0 ? (
-        <EmptyState
-          icon={<Brain size={22} />}
-          title={query || scope || category || enabledOnly ? '没有符合条件的记忆' : '还没有长期记忆'}
-          description={query || scope || category || enabledOnly ? '换个关键词或清除筛选条件试试。' : '添加团队约定、架构决策或踩坑经验，AI 下次对话时就会记住。'}
-          action={<Button variant="primary" icon={<Plus size={14} />} onClick={openCreate}>添加第一条记忆</Button>}
-        />
+        searching ? (
+          <div className="ov-loading"><Loader2 size={15} className="spin" aria-hidden="true" /> 搜索中…</div>
+        ) : (
+          <EmptyState
+            icon={<Brain size={22} />}
+            title={hasFilter ? '没有符合条件的记忆' : '还没有长期记忆'}
+            description={hasFilter ? '换个关键词或清除筛选条件试试。' : '添加团队约定、架构决策或踩坑经验，AI 下次对话时就会记住。'}
+            action={
+              <>
+                {hasFilter && (
+                  <Button variant="secondary" icon={<X size={14} />} onClick={clearFilters}>清除筛选</Button>
+                )}
+                <Button variant="primary" icon={<Plus size={14} />} onClick={openCreate}>添加第一条记忆</Button>
+              </>
+            }
+          />
+        )
       ) : (
-        <div className="ins-mem-grid">
+        <div className={cx('ins-mem-grid', searching && 'is-searching')}>
           {memories.map((m) => (
             <article key={m.id} className={cx('ins-mem-card', !m.enabled && 'is-disabled', m.pinned && 'is-pinned')}>
               <div className="ins-mem-top">
@@ -423,9 +503,8 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
                   </Badge>
                   {!m.enabled && <Badge variant="neutral">已停用</Badge>}
                 </div>
-                <Switch checked={m.enabled} disabled={busyId === m.id} onChange={(v) => void toggle(m, v)} label={`启用记忆 ${m.title}`} />
+                <Switch checked={m.enabled} disabled={busyId === m.id} onChange={(v) => void toggle(m, v)} label={`启用记忆 ${contentSummary(m.content)}`} />
               </div>
-              <h3>{m.title}</h3>
               <p className="ins-mem-content">{m.content}</p>
               {m.tags.length > 0 && (
                 <div className="ins-mem-tags">{m.tags.map((t) => <span key={t}>#{t}</span>)}</div>
@@ -496,9 +575,6 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
         }
       >
         <div className="form-stack">
-          <Field label="标题" htmlFor="mem-title" hint="可留空，默认取内容开头">
-            <Input id="mem-title" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} placeholder="例如：接口错误统一返回 { error } 字段" maxLength={120} />
-          </Field>
           <Field label="内容" htmlFor="mem-content" required hint={`写下事实本身、适用范围和原因，最多 200 字（当前 ${draft.content.trim().length} 字）。`}>
             <Textarea id="mem-content" rows={6} value={draft.content} onChange={(e) => setDraft({ ...draft, content: e.target.value })} placeholder="具体约定 / 决策 / 踩坑经验与原因…" maxLength={200} />
           </Field>

@@ -175,7 +175,6 @@ export type MemoryCategory = 'preference' | 'convention' | 'decision' | 'pitfall
 
 export interface MemoryRecord {
   id: string;
-  title: string;
   content: string;
   scope: MemoryScope;
   category: MemoryCategory;

@@ -89,7 +89,6 @@ const SOURCES: Array<'manual' | 'auto' | 'tool'> = ['manual', 'auto', 'tool'];
 export { MEMORY_READONLY_ACTIONS };
 
 export interface MemoryInput {
-  title?: unknown;
   content?: unknown;
   text?: unknown;
   scope?: unknown;
@@ -167,11 +166,6 @@ function categoryToKind(cat: MemoryCategory): string {
 function parseBool(v: unknown, fallback: boolean): boolean {
   if (v === undefined || v === null || v === '') return fallback;
   return v === true || v === 1 || v === '1' || v === 'true' || v === 'on';
-}
-
-function defaultTitle(content: string): string {
-  const line = content.split(/\r?\n/).map((s) => s.trim()).find(Boolean) || '未命名记忆';
-  return line.length > 36 ? `${line.slice(0, 35)}…` : line;
 }
 
 function clampInt(v: unknown, min: number, max: number, fallback: number): number {
@@ -311,7 +305,6 @@ export class WebMemoryService {
     if (this.store.getMemory(id)) id = shortMemoryId(`${content}\u0000${now}\u0000${randomUUID()}`);
     const rec: MemoryRecord = {
       id,
-      title: typeof input.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 120) : defaultTitle(content),
       content,
       scope,
       category,
@@ -379,12 +372,6 @@ export class WebMemoryService {
       scope: nextScope,
       category,
       workspaceId,
-      title:
-        typeof patch.title === 'string' && patch.title.trim()
-          ? patch.title.trim().slice(0, 120)
-          : rawContent !== undefined && content !== cur.content
-            ? defaultTitle(content)
-            : cur.title,
       tags: patch.tags !== undefined ? parseTags(patch.tags) : cur.tags,
       pinned: patch.pinned !== undefined ? parseBool(patch.pinned, cur.pinned) : cur.pinned,
       enabled: patch.enabled !== undefined ? parseBool(patch.enabled, cur.enabled) : cur.enabled,
@@ -425,7 +412,6 @@ export class WebMemoryService {
     const now = this.now();
     const rec: MemoryRecord = {
       id: newMemoryId(entry.content, now),
-      title: defaultTitle(entry.content),
       content: entry.content,
       scope,
       category: entry.category,
