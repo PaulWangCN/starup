@@ -12,7 +12,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "build:desktop": "tsc -p tsconfig.desktop.json",
+    "build:desktop": "tsc -p tsconfig.desktop.json && node scripts/copy-desktop-assets.cjs",
     "dev": "ts-node src/index.ts",
     "start": "node dist/index.js",
     "chat": "ts-node src/cli/index.ts",
