@@ -108,14 +108,6 @@ html[data-density='compact'] .task-card-head {
   margin-bottom: 9px;
 }
 
-html[data-density='compact'] .task-chat-log {
-  gap: 7px;
-}
-
-html[data-density='compact'] .task-msg {
-  padding: 7px 10px;
-}
-
 /* ── 阅读宽度：对话页整列对齐扩宽；任务页收窄页面横向留白 ─────────────── */
 
 html[data-read-width='wide'] .msg-user-bubble,
