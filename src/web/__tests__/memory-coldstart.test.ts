@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { WebStore } from '../store';
-import { WebMemoryService } from '../memory';
+import { WebMemoryService, isLegacyCandidateDigest } from '../memory';
 import { builtinToolDefs } from '../tools';
 
 describe('长期记忆：冷启动指引 / 摘要缓存失效 / 旧候选摘要失效', () => {
@@ -132,6 +132,72 @@ describe('长期记忆：冷启动指引 / 摘要缓存失效 / 旧候选摘要�
     expect(regeneratedCold.block).not.toContain('action=decide');
     expect(regeneratedCold.block).toContain('代码评审必须给出可复验命令');
     expect(store.getMemoryDigest('s-legacy-cold')?.block).toBe(regeneratedCold.block);
+  });
+
+  test('正式记忆内容含旧版字面量不被误判为旧版摘要：第二次读取直接命中缓存，不重建不重复 touch', () => {
+    // 正式记忆内容本身带旧版摘要的字面量（[candidates] / action=decide / candidates/add / 工具列表 / Store 行）。
+    svc.create({ content: '记住：[candidates] action=decide candidates/add 是旧版字面量', scope: 'user', category: 'fact' });
+    svc.create({ content: 'Store: StarUp long-term memory 这行只是普通记忆内容', scope: 'user', category: 'fact' });
+    svc.create({
+      content: 'Use (action=search/list/candidates/add/consolidate/decide) 只是笔记，不是真实工具列表',
+      scope: 'user',
+      category: 'fact',
+    });
+
+    const saveSpy = jest.spyOn(store, 'saveMemoryDigest');
+    const touchSpy = jest.spyOn(store, 'touchMemories');
+
+    const first = svc.getSessionDigest('s-literal', 'ws-1', { workspacePath: 'D:\\proj', touch: true });
+    expect(first.block).toContain('[candidates] action=decide candidates/add 是旧版字面量');
+    expect(first.block).toContain('Store: StarUp long-term memory 这行只是普通记忆内容');
+    expect(first.block).toContain('(action=search/list/candidates/add/consolidate/decide)');
+    expect(isLegacyCandidateDigest(first.block)).toBe(false);
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(touchSpy).toHaveBeenCalledTimes(1);
+    const savedAt = store.getMemoryDigest('s-literal')!.createdAt;
+
+    // 时间推进后再次读取：命中同一份缓存，不重建、不再 saveMemoryDigest、不重复 touchMemories。
+    now += 60 * 60 * 1000;
+    const second = svc.getSessionDigest('s-literal', 'ws-1', { workspacePath: 'D:\\proj', touch: true });
+    expect(second.block).toBe(first.block);
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(touchSpy).toHaveBeenCalledTimes(1);
+    expect(store.getMemoryDigest('s-literal')!.createdAt).toBe(savedAt);
+
+    saveSpy.mockRestore();
+    touchSpy.mockRestore();
+  });
+
+  test('旧版摘要判定只看固定结构行：行首锚定 + [candidates] 需紧跟旧格式候选行', () => {
+    // 单独的 `[candidates]` 行（后面没有 `- (` 候选行）不判定为旧版结构
+    expect(isLegacyCandidateDigest('<memory-context>\n[candidates]\n</memory-context>')).toBe(false);
+    expect(isLegacyCandidateDigest('<memory-context>\n[candidates]\n- [tool] 普通记忆行\n</memory-context>')).toBe(false);
+    // 正文行内出现字面量不算（正式记忆行以 `- [kind] ` 开头）
+    expect(isLegacyCandidateDigest('- [tool] [candidates] action=decide candidates/add')).toBe(false);
+    expect(
+      isLegacyCandidateDigest('- [tool] Store: StarUp long-term memory (action=search/list/candidates/add/consolidate/decide)')
+    ).toBe(false);
+    // 旧版固定结构行才算，且兼容 CRLF
+    expect(isLegacyCandidateDigest('[candidates]\r\n- (c1, s-old) 以后发布前必须跑全量测试 — model has not judged it yet')).toBe(true);
+    expect(
+      isLegacyCandidateDigest('Judge each one with memory action=decide (promote or dismiss plus a one-line reason); the user can override.')
+    ).toBe(true);
+    expect(
+      isLegacyCandidateDigest(
+        'When pending candidate facts are listed in later sessions, judge each with memory action=decide (promote or dismiss plus a one-line reason).'
+      )
+    ).toBe(true);
+    expect(
+      isLegacyCandidateDigest(
+        'Store: StarUp long-term memory (global preferences + current workspace project facts). Use the memory tool (action=search/list/candidates/add/consolidate/decide) when needed.'
+      )
+    ).toBe(true);
+    // 现行正式摘要的工具列表行不判定为旧版
+    expect(
+      isLegacyCandidateDigest(
+        'Store: StarUp long-term memory (global preferences + current workspace project facts, persisted across sessions). Use the memory tool (action=search/list/add/replace/forget/consolidate) when needed.'
+      )
+    ).toBe(false);
   });
 
   test('服务层写操作失效摘要：create/update/remove/forget/consolidate/restoreArchive/deleteArchive', () => {

@@ -42,13 +42,36 @@ import {
 const MEMORY_TOOL_ACTIONS = ['add', 'replace', 'forget', 'search', 'list', 'consolidate'];
 
 /**
- * 旧版本曾把「待裁决候选」写进摘要缓存（[candidates] 段与 memory action=decide 提示）。
- * 候选机制已移除：读到含这些字面量的缓存摘要一律视为失效并重新生成覆盖，绝不注入旧候选段。
+ * 旧版本曾把「待裁决候选」写进摘要缓存：独立的 `[candidates]` 段（其后紧跟 `- (` 候选行）、
+ * `Judge each one with memory action=decide ...` 提示行、冷启动时的 `When pending candidate facts ...` 指引行，
+ * 以及工具列表里的 `action=search/list/candidates/add/consolidate/decide`。
+ * 候选机制已移除：读到这种旧版摘要一律视为失效并重新生成覆盖，绝不注入旧候选段。
+ *
+ * 判定按旧版摘要的「固定结构行」（行首锚定）逐行匹配，不再对全文任意位置做字面量匹配：
+ * 正式记忆行固定以 `- [kind] ` 开头，因此即使某条正式记忆的内容本身含 `[candidates]` / `action=decide` /
+ * `candidates/add` / `Store: StarUp long-term memory` 等字面量，也不会被误判为旧版摘要。
  */
-const LEGACY_CANDIDATE_DIGEST_RE = /\[candidates\]|action=decide|consolidate\/decide|candidates\/add/;
+const LEGACY_CANDIDATES_HEADER_RE = /^\[candidates\]$/;
+const LEGACY_CANDIDATE_ITEM_RE = /^- \(/;
+const LEGACY_JUDGE_HINT_RE = /^Judge each one with memory action=decide \(promote or dismiss/;
+const LEGACY_COLDSTART_HINT_RE =
+  /^When pending candidate facts are listed in later sessions, judge each with memory action=decide \(promote or dismiss/;
+const LEGACY_STORE_LINE_RE = /^Store: StarUp long-term memory/;
+const LEGACY_STORE_ACTIONS = '(action=search/list/candidates/add/consolidate/decide)';
 
 export function isLegacyCandidateDigest(block: string): boolean {
-  return LEGACY_CANDIDATE_DIGEST_RE.test(String(block || ''));
+  const lines = String(block || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].replace(/\s+$/, '');
+    // `[candidates]` 段头需紧跟旧格式候选行（`- (c1, s-old) …`）才判定为旧版结构，避免单行文字巧合。
+    if (LEGACY_CANDIDATES_HEADER_RE.test(line) && LEGACY_CANDIDATE_ITEM_RE.test((lines[i + 1] || '').replace(/^\s+/, ''))) {
+      return true;
+    }
+    if (LEGACY_JUDGE_HINT_RE.test(line)) return true;
+    if (LEGACY_COLDSTART_HINT_RE.test(line)) return true;
+    if (LEGACY_STORE_LINE_RE.test(line) && line.includes(LEGACY_STORE_ACTIONS)) return true;
+  }
+  return false;
 }
 
 const SCOPES: MemoryScope[] = ['user', 'project', 'reference', 'session'];
@@ -512,7 +535,8 @@ export class WebMemoryService {
   /**
    * 取本会话的记忆摘要块。首次调用时按当前正式记忆生成并落库，之后同一会话复用同一份文本；
    * 相关写操作（记忆增删改、整理、设置变化）会删除缓存，使下一轮重新生成。
-   * 读取缓存时若发现是含旧候选段（[candidates] / decide 文案）的旧版摘要，视为失效并重新生成覆盖。
+   * 读取缓存时若发现旧版摘要的固定结构行（[candidates] 段 / memory action=decide 提示 / 含 candidates 的工具列表），
+   * 视为失效并重新生成覆盖；正式记忆内容含相同字面量不会误判。
    * 无正式记忆时返回最小记忆指引块（冷启动），不再返回空串。
    * opts.touch=true 时刷新被注入记忆的 lastUsedAt/useCount。
    */
@@ -530,7 +554,7 @@ export class WebMemoryService {
       if (cached && cached.block && !isLegacyCandidateDigest(cached.block)) {
         return { block: cached.block, memories: [], tokens: Math.ceil(cached.block.length / 4) };
       }
-      // 旧版含候选段的缓存摘要不注入：落到下面重新生成，并由 saveMemoryDigest 覆盖为不含候选的摘要。
+      // 旧版（按固定结构行判定的）含候选摘要不注入：落到下面重新生成，并由 saveMemoryDigest 覆盖为不含候选的摘要。
     }
     const ws = workspaceId || null;
     const all = this.store.listMemories({ enabled: true, limit: 2000 });

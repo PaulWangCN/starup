@@ -4522,10 +4522,10 @@ export class WebRunner {
         });
       }
 
-      // 长期记忆：按本轮用户消息检索相关记忆并注入系统提示词（使用计数+1）
+      // 长期记忆：把本会话的记忆摘要块注入系统提示词（摘要只含正式记忆，候选机制已移除）
       let memoryBlock = '';
       try {
-        // 与 icex-dsh-memory 对齐：每个会话首次生成一份固定摘要（global + project 段 + ≤3 条候选），
+        // 与 icex-dsh-memory 对齐：每个会话首次生成一份固定摘要（global + project 正式记忆段），
         // 同会话后续轮次复用同一份文本，保持 system prompt 前缀/缓存稳定。
         memoryBlock = this.memoryService.getSessionDigest(sessionId, row.workspaceId || null, {
           touch: !run.delegation,
