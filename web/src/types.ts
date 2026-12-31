@@ -888,8 +888,7 @@ export const TASK_PHASE_LABELS: Record<TaskPhase, string> = {
   clarifying: '对话',
   developing: '执行中',
   awaiting_acceptance: '待你验收',
-  delivering: '交付中',
-  delivered: '已交付',
+  done: '已完成',
   cancelled: '已取消',
 };
 
