@@ -754,19 +754,19 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     expect(ts.readonly).toBe(true);
     expect(ts.codeIndex).toBeTruthy();
 
-    const search = ts.codeIndex.search({ query: 'add', limit: 5 });
+    const search = await ts.codeIndex.search({ query: 'add', limit: 5 });
     expect(search.success).toBe(true);
     expect(search.result).toContain('src/math.ts');
-    const refs = ts.codeIndex.references({ symbol: 'add', limit: 20 });
+    const refs = await ts.codeIndex.references({ symbol: 'add', limit: 20 });
     expect(refs.success).toBe(true);
     expect(refs.result).toContain('src/app.ts');
-    const ctx = ts.codeIndex.context({ file: 'src/app.ts', symbol: 'run' });
+    const ctx = await ts.codeIndex.context({ file: 'src/app.ts', symbol: 'run' });
     expect(ctx.success).toBe(true);
     expect(ctx.result).toContain('function run');
-    expect(ts.codeIndex.search({ query: '  ' }).success).toBe(false);
-    expect(ts.codeIndex.references({}).success).toBe(false);
-    expect(ts.codeIndex.context({}).success).toBe(false);
-    const impact = ts.codeIndex.impact({ file: 'src/app.ts' });
+    expect((await ts.codeIndex.search({ query: '  ' })).success).toBe(false);
+    expect((await ts.codeIndex.references({})).success).toBe(false);
+    expect((await ts.codeIndex.context({})).success).toBe(false);
+    const impact = await ts.codeIndex.impact({ file: 'src/app.ts' });
     expect(impact.success).toBe(true);
 
     const status = runner.codeIndexService.status(workspaceDir, { workspaceId: 'ws-cg' });
@@ -786,10 +786,10 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     expect(offNames).not.toContain('code_references');
     expect(offNames).not.toContain('code_context');
     expect(offNames).not.toContain('code_impact');
-    const blocked = off.codeIndex.search({ query: 'add' });
+    const blocked = await off.codeIndex.search({ query: 'add' });
     expect(blocked.success).toBe(false);
     expect(blocked.error).toContain('已关闭');
-    const blockedImpact = off.codeIndex.impact({ file: 'src/app.ts' });
+    const blockedImpact = await off.codeIndex.impact({ file: 'src/app.ts' });
     expect(blockedImpact.success).toBe(false);
     expect(blockedImpact.error).toContain('已关闭');
     runner.codeIndexService.updateSettings({ enabled: true });
@@ -812,7 +812,7 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     fs.cpSync(workspaceDir, wtDir, { recursive: true });
     const wtRow = { ...row(), cwd: wtDir };
     const ts = await (runner as any).buildToolset(wtRow, agent, null, '', false);
-    const res = ts.codeIndex.search({ query: 'add', limit: 5 });
+    const res = await ts.codeIndex.search({ query: 'add', limit: 5 });
     expect(res.success).toBe(true);
 
     const wsStatus = runner.codeIndexService.status(workspaceDir);
