@@ -313,6 +313,8 @@ function workerStatusLabel(status: string): string {
  */
 function unifyTerms(text: string): string {
   return String(text ?? '')
+    .replace(/只读验证子代理/g, 'AI 验证')
+    .replace(/验证子代理/g, 'AI 验证')
     .replace(/总控/g, 'AI')
     .replace(/验证者/g, 'AI 验证');
 }
@@ -910,15 +912,16 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const aiLabel = rawAgentName && !/总控/.test(rawAgentName) ? rawAgentName : 'AI';
   // 已完成任务的交付失败/合并冲突提示：任务仍是「已完成」，只是交付动作待处理。
   const deliveryAttention = completedState && attention?.kind === 'delivery';
-  // 头部当前阶段：总控派发/协调子代理 / 汇总验证（历史评审运行中）/ 推进中（避免用户只看到一个转圈）。
-  // 待你处理时不再显示转圈的「总控正在推进任务」，改为静态的「待你处理」状态。
-  const runningStage = !running || attentionWaiting
-    ? null
-    : activeWorkers > 0
-      ? `AI 正在协调 ${activeWorkers} 个子代理执行`
-      : reviewRuns.some((r) => r.status === 'running')
-        ? 'AI 正在汇总验证'
-        : 'AI 正在推进任务';
+  // 头部当前阶段：AI 派发/协调子代理 / 汇总验证（历史评审运行中）/ 推进中（避免用户只看到一个转圈）。
+  // 待你处理、待验收、已完成时不再显示转圈的「AI 正在推进任务」，避免与阶段状态自相矛盾。
+  const runningStage =
+    !running || attentionWaiting || ended || phase === 'awaiting_acceptance'
+      ? null
+      : activeWorkers > 0
+        ? `AI 正在协调 ${activeWorkers} 个子代理执行`
+        : reviewRuns.some((r) => r.status === 'running')
+          ? 'AI 正在汇总验证'
+          : 'AI 正在推进任务';
   const showCancel = !!wf?.canCancel && phase !== 'cancelled' && !ended;
 
   // 「此刻」一句话结论：同一状态只在这一处做主表述（待验收不再与内部卡标题重复）。
@@ -936,7 +939,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
     : verificationDecision
       ? `AI 验证连续 ${verificationDecision.rounds} 轮未通过，等你决定：继续修复、打回重做或验收当前交付`
       : phase === 'awaiting_acceptance'
-        ? '任务已完成，等你验收'
+        // 状态由头部阶段药丸 / 阶段条承担；此刻标题只点出要做什么，避免同一状态在首屏反复断言。
+        ? '请查看交付：接受交付，或打回重做'
         : unifyTerms(
             taskStatusNextText(phase, {
               running,
@@ -964,17 +968,29 @@ export function TaskPage({ taskId }: { taskId: string }) {
     : legacyIssueKeys(legacyAcceptIssues);
   // 「未解决」主计数只针对阻断验收的项（important + open；旧格式 issues 全部视为未解决）。
   // nit / pre-existing 提示仍可勾选（作为反馈发给 AI），但默认不勾选、不计入未解决计数。
+  // 旧格式（无结构化记录）验证通过时，issues 与提示同口径：可勾选反馈，但不阻断、不计入未解决。
+  const legacyReviewPassed = !latestReviewRecord && latestReviewPassed === true;
   const acceptBlockingKeys = latestReviewRecord
     ? acceptFindings.filter((o) => o.finding.severity === 'important').map((o) => o.key)
-    : legacyIssueKeys(legacyAcceptIssues);
+    : legacyReviewPassed
+      ? []
+      : legacyIssueKeys(legacyAcceptIssues);
   const acceptTipKeys = latestReviewRecord
     ? acceptFindings.filter((o) => o.finding.severity !== 'important').map((o) => o.key)
-    : [];
+    : legacyReviewPassed
+      ? legacyIssueKeys(legacyAcceptIssues)
+      : [];
   const acceptFindingGroups = latestReviewRecord ? groupVerificationFindings(latestReviewRecord.findings) : null;
   const acceptUnresolvedCount = acceptFindingGroups
     ? acceptFindingGroups.unresolved.length
-    : legacyAcceptIssues.length;
-  const acceptTipsCount = acceptFindingGroups ? acceptFindingGroups.tips.length : 0;
+    : legacyReviewPassed
+      ? 0
+      : legacyAcceptIssues.length;
+  const acceptTipsCount = acceptFindingGroups
+    ? acceptFindingGroups.tips.length
+    : legacyReviewPassed
+      ? legacyAcceptIssues.length
+      : 0;
   // 签名只随最新验证记录变化（产物 id / createdAt / 轮次 / 可勾选 key 列表），2.5s 轮询刷新不会重置用户勾选。
   const acceptSelectionSource = latestReview
     ? latestReviewRecord
@@ -1860,7 +1876,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         </section>
       )}
 
-      {attention && (
+      {attention && attention.kind !== 'acceptance' && (
         <div
           className={cx(
             'task-banner',
@@ -1874,8 +1890,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
         >
           <AlertTriangle size={16} />
           <div>
-            <strong>{attention.title}</strong>
-            <p>{attention.detail}</p>
+            {/* 待验收不重复渲染「开发完成，等你验收」横幅：主表述由概览「此刻」标题承担（同屏只保留一处）。 */}
+            <strong>{unifyTerms(attention.title)}</strong>
+            <p>{unifyTerms(attention.detail)}</p>
             {attention.kind === 'delivery' && deliveryConflictFiles.length > 0 && (
               <p className="task-banner-files">
                 冲突文件：
@@ -2379,7 +2396,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                             <strong>
                               AI 验证{latestReviewPassed ? '通过' : '未通过'} · {fmtTime(latestReview.createdAt)}
                             </strong>
-                            {latestReviewParts?.summary && <p>{latestReviewParts.summary}</p>}
+                            {latestReviewParts?.summary && <p>{unifyTerms(latestReviewParts.summary)}</p>}
                             {latestReviewParts && latestReviewParts.issues.length > 0 && (
                               <div className="task-accept-issues">
                                 <span>{latestReviewPassed ? 'AI 验证留下的提示' : '未解决的问题'}</span>
@@ -2396,7 +2413,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                                             disabled={busy !== null}
                                             onChange={() => toggleAcceptKey(key)}
                                           />
-                                          <span>{issue}</span>
+                                          <span>{unifyTerms(issue)}</span>
                                         </label>
                                       </li>
                                     );
@@ -2497,9 +2514,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 <div className="task-card-title">
                   <Users size={16} />
                   <h2>进展</h2>
-                  <Badge variant={controllerStatusTone(plan?.status)} dot>
-                    {controllerStatusLabel(plan?.status)}
-                  </Badge>
+                  {/* 待验收/已完成时不再挂执行态 Badge（plan.status 可能仍停在 review/executing，会与当前阶段矛盾） */}
+                  {phase !== 'awaiting_acceptance' && phase !== 'done' && (
+                    <Badge variant={controllerStatusTone(plan?.status)} dot>
+                      {controllerStatusLabel(plan?.status)}
+                    </Badge>
+                  )}
                 </div>
                 <button type="button" className="task-link" onClick={() => setTab('process')}>
                   查看全部过程
@@ -2528,7 +2548,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
 
               {plan?.error && (
                 <div className="task-inline-error">
-                  <AlertTriangle size={13} /> {plan.error}
+                  <AlertTriangle size={13} /> {unifyTerms(plan.error)}
                 </div>
               )}
 
@@ -2543,7 +2563,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 <div className="task-progress-details-body">
                   {plan?.summary && (
                     <div className="task-plan-summary">
-                      <Markdown content={plan.summary} />
+                      <Markdown content={unifyTerms(plan.summary)} />
                     </div>
                   )}
                   <TeamConstellation
@@ -2564,21 +2584,21 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     <Megaphone size={14} />
                     <span className="task-fold-label">AI 汇报</span>
                     <Badge variant="neutral">{reports.length}</Badge>
-                    <span className="task-fold-peek">{reports[0]?.title ?? ''}</span>
+                    <span className="task-fold-peek">{`最新 ${fmtTime(reports[0]?.createdAt)}`}</span>
                     <ChevronDown size={13} className="task-fold-chev" />
                   </summary>
                   <ul className="task-report-list">
                     {reports.map((r) => (
                       <li key={r.id} className="task-report-item">
                         <div className="task-report-head">
-                          <strong>{r.title}</strong>
+                          <strong>{unifyTerms(r.title)}</strong>
                           <span>{fmtTime(r.createdAt)}</span>
                         </div>
-                        {r.summary && <p className="task-report-summary">{readableMultiline(r.summary)}</p>}
+                        {r.summary && <p className="task-report-summary">{readableMultiline(unifyTerms(r.summary))}</p>}
                         {r.body && (
                           <details className="task-worker-report">
                             <summary>查看完整汇报</summary>
-                            <p>{readableMultiline(r.body)}</p>
+                            <p>{readableMultiline(unifyTerms(r.body))}</p>
                           </details>
                         )}
                       </li>
@@ -2587,31 +2607,39 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 </details>
               )}
 
-              <div className="task-progress-feed">
-                <div className="task-progress-feed-head">
+              {/* 最近动态默认折叠：事件标题是后端原文（如「等待用户验收」），不在首屏重复断言状态 */}
+              <details className="task-progress-feed">
+                <summary className="task-fold-summary">
                   <span className="task-fold-label">最近动态</span>
-                  <button type="button" className="task-link" onClick={() => setTab('process')}>
-                    查看全部
-                  </button>
-                </div>
-                <ul className="task-mini-feed">
-                  {[...events]
-                    .slice(-3)
-                    .reverse()
-                    .map((ev) => (
-                      <li key={ev.id} className={cx(`is-${ev.status}`)}>
-                        <span className="task-feed-dot" />
-                        <div>
-                          <div className="task-feed-title">{ev.title}</div>
-                          <div className="task-feed-meta">
-                            {fmtTime(ev.endedAt ?? ev.startedAt)} · {ev.actorName}
+                  <span className="task-fold-peek">
+                    {events.length > 0
+                      ? `共 ${events.length} 条 · 最新 ${fmtTime(
+                          events[events.length - 1]?.endedAt ?? events[events.length - 1]?.startedAt,
+                        )}`
+                      : '暂无动态'}
+                  </span>
+                  <ChevronDown size={13} className="task-fold-chev" />
+                </summary>
+                <div className="task-progress-feed-body">
+                  <ul className="task-mini-feed">
+                    {[...events]
+                      .slice(-3)
+                      .reverse()
+                      .map((ev) => (
+                        <li key={ev.id} className={cx(`is-${ev.status}`)}>
+                          <span className="task-feed-dot" />
+                          <div>
+                            <div className="task-feed-title">{unifyTerms(ev.title)}</div>
+                            <div className="task-feed-meta">
+                              {fmtTime(ev.endedAt ?? ev.startedAt)} · {unifyTerms(ev.actorName)}
+                            </div>
                           </div>
-                        </div>
-                      </li>
-                    ))}
-                  {events.length === 0 && <li className="task-muted">暂无动态</li>}
-                </ul>
-              </div>
+                        </li>
+                      ))}
+                    {events.length === 0 && <li className="task-muted">暂无动态</li>}
+                  </ul>
+                </div>
+              </details>
             </section>
 
             {/* 与 AI 对话 / 补充说明：核心交互，始终可见不折叠 */}
@@ -2711,14 +2739,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   <ChevronDown size={14} className="task-fold-chev" />
                 </summary>
                 <dl className="task-facts">
-                  <div>
-                    <dt>当前阶段</dt>
-                    <dd>
-                      <span className={cx('task-phase-pill is-small', attentionWaiting ? 'is-attention' : phaseTone(phase))}>
-                        {taskStatusDisplayLabel(phase, attention)}
-                      </span>
-                    </dd>
-                  </div>
                   <div>
                     <dt>分支</dt>
                     <dd className="mono">{session?.branch ?? '直接目录（未隔离）'}</dd>

@@ -4146,15 +4146,15 @@ details[open] > .task-detail-summary > .task-fold-chev {
   border-top: 1px dashed var(--border);
   min-width: 0;
 }
-.task-progress-feed-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
 .task-progress-feed .task-mini-feed {
   max-height: none;
+}
+.task-progress-feed-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  min-width: 0;
 }
 
 /* 侧栏「任务详情」：可折叠卡 + 预算一行摘要 */
