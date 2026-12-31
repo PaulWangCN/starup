@@ -222,6 +222,8 @@ export interface WebSearchEngineHealth {
   calls: number;
   avgLatencyMs: number | null;
   lastLatencyMs: number | null;
+  /** 每引擎最小请求间隔（毫秒；限频配置）。 */
+  minIntervalMs?: number;
 }
 
 /** GET /api/web-search/engines 响应。 */

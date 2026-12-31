@@ -127,6 +127,8 @@ export interface SearchCacheRevalidateDeps {
   resolver?: Resolver;
   /** HTTP 传输（测试注入；默认走 safeFetch 的真实传输）。 */
   transport?: WebTransport;
+  /** 出站代理（来自联网搜索配置的 proxyUrl；留空表示直连）。 */
+  proxyUrl?: string;
   /** 时钟（测试注入；默认 Date.now）。 */
   now?: () => number;
 }
@@ -147,6 +149,7 @@ async function revalidateItem(
       headers: { range: SEARCH_CACHE_REVALIDATE_RANGE },
       maxBytes: SEARCH_CACHE_REVALIDATE_MAX_BYTES,
       timeoutMs: SEARCH_CACHE_REVALIDATE_TIMEOUT_MS,
+      proxyUrl: deps.proxyUrl ?? '',
       ...(deps.resolver ? { resolver: deps.resolver } : {}),
       ...(deps.transport ? { transport: deps.transport } : {}),
     });

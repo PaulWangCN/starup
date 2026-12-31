@@ -195,6 +195,8 @@ export interface WebSearchResponse {
   cached?: boolean;
   /** 缓存条目年龄（天，命中缓存时给出）。 */
   cacheAgeDays?: number;
+  /** 缓存条目最近一次在线复核时间（null 表示从未复核；仅命中缓存时给出）。 */
+  cacheVerifiedAt?: number | null;
 }
 
 export interface WebSearchSearchOptions {
@@ -2869,7 +2871,9 @@ export function formatSearchResults(response: WebSearchResponse): string {
         .join('、')}）`
     : '';
   const cacheNote = response.cached
-    ? `（命中搜索缓存${typeof response.cacheAgeDays === 'number' ? `，缓存约 ${response.cacheAgeDays} 天前` : ''}）`
+    ? `（命中搜索缓存${typeof response.cacheAgeDays === 'number' ? `，缓存约 ${response.cacheAgeDays} 天前` : ''}${
+        response.cacheVerifiedAt ? '，已复核' : '，尚未复核'
+      }）`
     : '';
   lines.push(`- 查询：${response.query}`);
   lines.push(
@@ -2993,6 +2997,8 @@ export interface WebSearchEngineHealth {
   calls: number;
   avgLatencyMs: number | null;
   lastLatencyMs: number | null;
+  /** 进程内每引擎最小请求间隔（毫秒；限频配置，0 表示未限频）。 */
+  minIntervalMs: number;
 }
 
 interface EngineStatEntry {
@@ -3065,6 +3071,7 @@ export class WebSearchService implements WebSearchRuntime {
     const cfg = this.loadRuntimeConfig();
     const active = new Set(resolveProviderChain(cfg.mode, cfg).engines);
     const snapshot = this.breaker.snapshot(nowMs);
+    const intervals = this.rateLimiter.intervalsSnapshot();
     return WEB_SEARCH_ENGINES.map((engine) => {
       const stats = this.engineStats.get(engine);
       const breakerState = snapshot[engine];
@@ -3079,6 +3086,7 @@ export class WebSearchService implements WebSearchRuntime {
         calls: stats?.calls ?? 0,
         avgLatencyMs: stats && stats.latencyCount > 0 ? Math.round(stats.totalLatencyMs / stats.latencyCount) : null,
         lastLatencyMs: stats?.lastLatencyMs ?? null,
+        minIntervalMs: intervals[engine] ?? 0,
       };
     });
   }
@@ -3169,6 +3177,7 @@ export class WebSearchService implements WebSearchRuntime {
               totalMs: Math.max(0, this.now() - started),
               cached: true,
               cacheAgeDays: ageDays,
+              cacheVerifiedAt: hit.lastVerifiedAt ?? null,
             };
           }
         }
@@ -3385,7 +3394,9 @@ export class WebSearchService implements WebSearchRuntime {
           fallback: response.fallback,
           fetchedPages,
           totalMs: response.totalMs,
-          ...(response.cached ? { cached: true, cacheAgeDays: response.cacheAgeDays ?? 0 } : {}),
+          ...(response.cached
+            ? { cached: true, cacheAgeDays: response.cacheAgeDays ?? 0, cacheVerifiedAt: response.cacheVerifiedAt ?? null }
+            : {}),
           attempts: response.attempts.map((a) => ({
             engine: a.engine,
             ok: a.ok,

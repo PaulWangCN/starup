@@ -2367,7 +2367,9 @@ export function createWebApp(
   app.post(
     '/api/search-cache/:id/revalidate',
     h(async (req: any, res: any) => {
-      const detail = await revalidateSearchCacheEntry(store, req.params.id);
+      // 复核走安全抓取，必须沿用联网搜索配置里的出站代理（代理环境下直连必然失败）。
+      const proxyUrl = webSearchService().getConfig().proxyUrl;
+      const detail = await revalidateSearchCacheEntry(store, req.params.id, proxyUrl ? { proxyUrl } : {});
       if (!detail) throw new NotFoundError('搜索缓存条目不存在');
       broadcast('searchCache', detail.entry.id);
       res.setHeader('Cache-Control', 'no-store');

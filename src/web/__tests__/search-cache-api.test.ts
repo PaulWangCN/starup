@@ -333,6 +333,36 @@ describe('revalidateSearchCacheEntry：结果项复验与条目汇总', () => {
     expect(detail!.items[0]).toMatchObject({ status: 'valid', lastCheckedAt: NOW + 20 });
   });
 
+  test('复核沿用配置的 proxyUrl：请求经代理出站，而不是直连目标站点', async () => {
+    const entryId = seedEntry('revalidate via proxy', [
+      { rank: 0, title: 'proxied', url: 'https://a.example/proxied', snippet: '', source: 'bing-rss' },
+    ]);
+    const seen: Array<{ proxy?: { host: string; port: number } }> = [];
+    const transport: WebTransport = {
+      async request(req) {
+        seen.push({ proxy: req.proxy });
+        const body = Buffer.from('hello proxied', 'utf8');
+        return {
+          status: 200,
+          statusText: '200',
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+          body,
+          truncated: false,
+          bytesRead: body.length,
+        };
+      },
+    };
+    const detail = await revalidateSearchCacheEntry(store, entryId, {
+      resolver: publicResolver,
+      transport,
+      proxyUrl: 'http://127.0.0.1:7890',
+      now: () => NOW + 30,
+    });
+    expect(detail!.items[0].status).toBe('valid');
+    expect(seen).toHaveLength(1);
+    expect(seen[0].proxy).toMatchObject({ host: '127.0.0.1', port: 7890 });
+  });
+
   test('loadSearchCacheDetail 返回条目与结果项；不存在返回 null', () => {
     const entryId = seedEntry('detail me', [
       { rank: 0, title: 'd1', url: 'https://d.example/1', snippet: 's', source: 'bing-rss' },
