@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -56,6 +56,8 @@ export interface ChatPanelProps {
   onRunEnd?: () => void;
   onGoBoard?: () => void;
   onGoModels?: () => void;
+  /** 输入区正上方的插槽（在消息滚动区之外，固定在 Composer 上方）；任务页用它放执行进度条，对话页不传则不渲染。 */
+  composerTop?: ReactNode;
 }
 
 /** 把待发送图片读成 data URL，随后由上传接口换取附件 ID。 */
@@ -93,6 +95,7 @@ export function ChatPanel({
   onRunEnd,
   onGoBoard,
   onGoModels,
+  composerTop,
 }: ChatPanelProps) {
   const toast = useToast();
   const compact = mode === 'compact';
@@ -914,6 +917,8 @@ export function ChatPanel({
             onMove={moveQueued}
             onEdit={editQueuedText}
           />
+
+          {composerTop && <div className="chat-composer-top">{composerTop}</div>}
 
           <Composer
             running={running}
