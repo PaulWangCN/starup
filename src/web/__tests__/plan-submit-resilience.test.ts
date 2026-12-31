@@ -470,7 +470,7 @@ test('submit_report 参数含裸控制字符自动修复并保存汇报；comple
   const accepted = await api('POST', `/tasks/${taskId}/workflow/accept`, {});
   expect(accepted.status).toBe(200);
   expect(accepted.data.workflow.plan.acceptedAt).toBeTruthy();
-  // 验收通过后阶段直接为 done（已完成）；异步自动交付在后台继续，不影响阶段
+  // 验收通过后阶段直接为 done（已完成）；验收只标记状态，不执行 git 写入
   expect(accepted.data.workflow.phase).toBe('done');
 
   // 验收通过后该任务的全部汇报标记已读并从收件箱消失（任务页的 reports 仍保留）

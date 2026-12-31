@@ -72,6 +72,7 @@ import {
 } from '../lib/acceptanceUnresolved';
 import { VerificationRecordView } from '../components/task/VerificationRecordView';
 import {
+  type DeliveryAction,
   type GitStatus,
   type Session,
   type TaskEvent,
@@ -222,10 +223,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
   /** 当前勾选对应的验证记录签名；签名变化（出现新的验证记录）时重置为全选。 */
   const acceptSelectionSigRef = useRef('');
   const acceptKeysRef = useRef<string[]>([]);
-  // ---------- 成果事实包（验收只标记状态，只读展示代码位置 / 验证证据 / git 习惯 / 最近交付） ----------
+  // ---------- 成果事实包与交付动作（验收只标记状态；提交/合并/推送由用户按需触发） ----------
   const [outcome, setOutcome] = useState<TaskOutcomeView | null>(null);
   const [outcomeLoading, setOutcomeLoading] = useState(false);
   const [outcomeError, setOutcomeError] = useState<string | null>(null);
+  const [deliveryAction, setDeliveryAction] = useState<DeliveryAction | null>(null);
+  const [deliveryError, setDeliveryError] = useState<string | null>(null);
   const outcomeSeqRef = useRef(0);
   const aliveRef = useRef(true);
   /** 对话区域容器：已完成任务的「继续反馈」按钮滚动到此处并聚焦其中的 textarea（由 ChatPanel 内的 Composer 渲染）。 */
@@ -301,6 +304,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setOutcome(null);
     setOutcomeError(null);
     setOutcomeLoading(false);
+    setDeliveryAction(null);
+    setDeliveryError(null);
     setLoading(true);
     setTab('overview');
     setShowRelations(false);
@@ -358,6 +363,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
       setOutcome(null);
       setOutcomeError(null);
       setOutcomeLoading(false);
+      setDeliveryError(null);
       return;
     }
     void loadOutcome(false);
@@ -518,8 +524,38 @@ export function TaskPage({ taskId }: { taskId: string }) {
         await api.acceptTask(taskId);
         await loadOutcome(true);
       },
-      '已接受交付；代码仍保留在任务分支 / 工作树',
+      '已接受交付；代码仍保留在任务分支 / 工作树，可在「成果与交付」按需提交、合并或推送',
     );
+
+  // 交付动作：commit（可逆）/ merge / push，均由用户点击触发；未获工作区约定授权时面板先弹确认。
+  const deliver = async (action: DeliveryAction, confirmed: boolean) => {
+    if (deliveryAction) return;
+    setDeliveryAction(action);
+    setDeliveryError(null);
+    try {
+      const res = await api.deliverAction(taskId, action, confirmed);
+      if (!aliveRef.current) return;
+      if (res.outcome) setOutcome((prev) => keepIfSame(prev, res.outcome ?? null));
+      const latest = res.delivery ?? res.outcome?.delivery ?? null;
+      if (latest && latest.status === 'failed') {
+        const msg = latest.error?.trim() || `${action === 'commit' ? '提交' : action === 'merge' ? '合并' : '推送'}失败`;
+        setDeliveryError(msg);
+        toast.error(msg);
+      } else {
+        toast.success(
+          action === 'commit' ? '已提交到任务分支（工作树与分支保留）' : action === 'merge' ? '已合并到基线分支' : '已推送到远端',
+        );
+      }
+      await load(true);
+      await loadOutcome(true);
+    } catch (err) {
+      const msg = errMsg(err, '交付动作失败');
+      if (aliveRef.current) setDeliveryError(msg);
+      toast.error(msg);
+    } finally {
+      if (aliveRef.current) setDeliveryAction(null);
+    }
+  };
 
   // ---------- 只读验证连续多轮未通过：三选一决策 ----------
   const continueVerification = () =>
@@ -1099,7 +1135,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
               </p>
             )}
             {attention.kind === 'delivery' && (
-              <p className="task-banner-hint">可在下方「与总控对话」里继续反馈。</p>
+              <p className="task-banner-hint">
+                可在下方「成果与交付」按需重试提交 / 合并 / 推送，或在「与总控对话」里继续反馈。
+              </p>
             )}
           </div>
         </div>
@@ -1512,7 +1550,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     )}
                     <p className="task-accept-note">
                       接受交付只标记任务完成，不会执行任何 git 操作；代码保留在任务分支 / 工作树（当前分支：
-                      {session?.branch ?? '当前分支'}）。
+                      {session?.branch ?? '当前分支'}），验收后可在下方「成果与交付」里按需提交、合并或推送。
                     </p>
                     <div className="task-now-details-actions">
                       <Button variant="secondary" size="sm" icon={<FileText size={14} />} onClick={() => setReportOpen(true)}>
@@ -1524,6 +1562,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
                       outcome={outcome}
                       loading={outcomeLoading}
                       error={outcomeError}
+                      busyAction={deliveryAction}
+                      actionError={deliveryError}
+                      onDeliver={(action, confirmed) => void deliver(action, confirmed)}
                       onRefresh={() => void loadOutcome(false)}
                     />
                   </div>
@@ -1552,7 +1593,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 </div>
                 <p className="task-muted">
                   {deliveryAttention
-                    ? '验收已通过，任务即为「已完成」；但交付动作（提交 → 合并到基线 → 推送）尚未成功。可在下方「与总控对话」继续反馈。'
+                    ? '验收已通过，任务即为「已完成」；但交付动作（提交 → 合并到基线 → 推送）尚未成功。可展开下方「查看交付详情与成果」按需重试提交 / 合并 / 推送，或在「与总控对话」继续反馈。'
                     : '任务已完成，仍可继续反馈：在下方「与总控对话」里说明哪里不符合预期，任务会重新进入「执行中」，AI 会按你的反馈在同一任务中继续修改并再次提交验收。'}
                 </p>
                 <details className="task-now-details">
@@ -1572,6 +1613,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
                       outcome={outcome}
                       loading={outcomeLoading}
                       error={outcomeError}
+                      busyAction={deliveryAction}
+                      actionError={deliveryError}
+                      onDeliver={(action, confirmed) => void deliver(action, confirmed)}
                       onRefresh={() => void loadOutcome(false)}
                     />
                   </div>

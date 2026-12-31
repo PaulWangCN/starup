@@ -1,6 +1,7 @@
 /**
- * 端到端（无大模型）：验收后自动交付 → 合并冲突 → 编排器调用 runner.runConflictResolveTurn 自动解决
- * → 自动重试 merge → 交付完成（阶段始终是 done「已完成」）；无法自动解决时转「待你处理」并进入收件箱。
+ * 端到端（无大模型）：验收只标记状态（不写交付记录、不触发 git 写入）；按需 merge（显式 startAction）
+ * → 合并冲突 → 编排器调用 runner.runConflictResolveTurn 自动解决 → 自动重试 merge → 交付完成
+ * （阶段始终是 done「已完成」）；无法自动解决时转「待你处理」并进入收件箱。
  */
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
@@ -72,9 +73,9 @@ interface SetupOpts {
   conflict?: boolean;
   /** 写入仓库根的 AGENTS.md git 小节文本。 */
   gitHabit?: string;
-  /** 是否配置 origin 远端（用于自动 push 场景）。 */
+  /** 是否配置 origin 远端（用于按需 push 场景）。 */
   origin?: boolean;
-  /** 任务 git 模式（默认 worktree；direct 用于检验约定要求推送时的本地闭环口径）。 */
+  /** 任务 git 模式（默认 worktree；direct 用于检验当前分支即基线的按需交付）。 */
   mode?: 'worktree' | 'direct';
 }
 
@@ -92,7 +93,7 @@ function setup(
   git(repo, ['config', 'core.autocrlf', 'false']);
   writeRel(repo, 'README.md', 'base\n');
   writeRel(repo, 'shared.txt', 'base shared\n');
-  // 工作区 git 习惯：默认允许自动合并到基线（自动交付无需询问）；可按用例覆盖
+  // 工作区 git 习惯：默认允许合并到基线（按需 merge 无需询问）；可按用例覆盖
   writeRel(repo, 'AGENTS.md', opts.gitHabit ?? '## Git 交付\n可以直接合并到基线分支。\n');
   commitAll(repo, 'init fixture');
 
@@ -211,7 +212,7 @@ afterEach(() => {
   }
 });
 
-describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端到端）', () => {
+describe('验收只标记状态 + 按需 merge 的合并冲突自动处理闭环（编排器端到端）', () => {
   test('冲突 → 模型回合解决 → 自动重试合并成功 → 任务保持 done（已完成），解决期间不出现交付失败待办', async () => {
     let called = 0;
     let observed: { status?: string; phase?: string; inboxPending?: number } = {};
@@ -238,11 +239,21 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
     const accepted = ctx.orch.accept(ctx.taskId);
     expect(accepted.plan?.acceptedAt).toBeGreaterThan(0);
     expect(accepted.phase).toBe('done');
+    await ctx.orch.delivery.waitForIdle(ctx.taskId);
 
+    // 验收只标记状态：不写 task_deliveries、不提交、不合并
+    expect(ctx.store.getTaskDelivery(ctx.taskId)).toBeNull();
+    expect(called).toBe(0);
+    expect(git(ctx.repo, ['show', 'main:shared.txt'])).toBe('main side');
+
+    // 按需触发 merge（工作区 git 习惯授权合并，无需 confirmed）→ 合并冲突 → 自动解决 → 重试合并
+    const started = await ctx.orch.delivery.startAction(ctx.taskId, 'merge');
+    expect(started.started).toBe(true);
     await waitUntil(() => {
       const d = ctx.store.getTaskDelivery(ctx.taskId);
       return !!d && (d.status === 'done' || d.status === 'failed');
-    }, 30000, '自动交付闭环');
+    }, 30000, '按需合并冲突处理闭环');
+    await ctx.orch.delivery.waitForIdle(ctx.taskId);
 
     expect(called).toBe(1);
     expect(observed.status).toBe('resolving');
@@ -270,10 +281,18 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
     const mainBefore = git(ctx.repo, ['rev-parse', 'main']);
 
     ctx.orch.accept(ctx.taskId);
+    await ctx.orch.delivery.waitForIdle(ctx.taskId);
+    expect(ctx.store.getTaskDelivery(ctx.taskId)).toBeNull();
+    expect(git(ctx.repo, ['rev-parse', 'main'])).toBe(mainBefore);
+
+    // 按需 merge 触发冲突自动处理，模型回合失败 → 交付 failed
+    const started = await ctx.orch.delivery.startAction(ctx.taskId, 'merge');
+    expect(started.started).toBe(true);
     await waitUntil(() => {
       const d = ctx.store.getTaskDelivery(ctx.taskId);
       return !!d && (d.status === 'done' || d.status === 'failed');
-    }, 30000, '自动交付结束');
+    }, 30000, '按需合并结束');
+    await ctx.orch.delivery.waitForIdle(ctx.taskId);
 
     expect(called).toBe(1);
     const delivery = ctx.store.getTaskDelivery(ctx.taskId)!;
@@ -307,6 +326,10 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
         result: new Promise<{ status: string; error?: string }>(() => undefined),
       }));
       ctx.orch.accept(ctx.taskId);
+      await ctx.orch.delivery.waitForIdle(ctx.taskId);
+      expect(ctx.store.getTaskDelivery(ctx.taskId)).toBeNull();
+      const started = await ctx.orch.delivery.startAction(ctx.taskId, 'merge');
+      expect(started.started).toBe(true);
       await waitUntil(() => {
         const d = ctx.store.getTaskDelivery(ctx.taskId);
         return !!d && d.status === 'failed';
@@ -328,7 +351,7 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
     }
   });
 
-  test('约定明确要求推送：自动交付在合并完成后自动 push，阶段始终为 done（已完成）', async () => {
+  test('约定允许合并并要求推送：验收与按需 merge 都不自动 push，显式 push 后才更新 origin，阶段始终为 done（已完成）', async () => {
     const ctx = setup(
       'push-required',
       async () => {
@@ -341,12 +364,29 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
       }
     );
     ctx.orch.accept(ctx.taskId);
-    await waitUntil(() => {
-      const d = ctx.store.getTaskDelivery(ctx.taskId);
-      return !!d && (d.status === 'failed' || (d.status === 'done' && d.lastAction === 'push'));
-    }, 30000, '自动交付（含推送）完成');
+    await ctx.orch.delivery.waitForIdle(ctx.taskId);
+    // 验收只标记状态：不提交、不合并、不推送
+    expect(ctx.store.getTaskDelivery(ctx.taskId)).toBeNull();
+    expect(git(ctx.repo, ['show', 'main:shared.txt'])).toBe('base shared');
+    expect(git(ctx.origin!, ['show', 'main:shared.txt'])).toBe('base shared');
 
-    const delivery = ctx.store.getTaskDelivery(ctx.taskId)!;
+    // 按需 merge（习惯授权合并，无需 confirmed）：本地基线更新，但不会自动推送
+    const startedMerge = await ctx.orch.delivery.startAction(ctx.taskId, 'merge');
+    expect(startedMerge.started).toBe(true);
+    await ctx.orch.delivery.waitForIdle(ctx.taskId);
+    let delivery = ctx.store.getTaskDelivery(ctx.taskId)!;
+    expect(delivery.status).toBe('done');
+    expect(delivery.lastAction).toBe('merge');
+    expect(delivery.pushedAt).toBeNull();
+    expect(git(ctx.repo, ['show', 'main:shared.txt'])).toBe('task side');
+    expect(git(ctx.origin!, ['show', 'main:shared.txt'])).toBe('base shared');
+    expect(ctx.orch.getWorkflow(ctx.taskId).phase).toBe('done');
+
+    // 推送需显式触发（习惯授权推送，无需 confirmed）：已合并则推送基线分支
+    const startedPush = await ctx.orch.delivery.startAction(ctx.taskId, 'push');
+    expect(startedPush.started).toBe(true);
+    await ctx.orch.delivery.waitForIdle(ctx.taskId);
+    delivery = ctx.store.getTaskDelivery(ctx.taskId)!;
     expect(delivery.status).toBe('done');
     expect(delivery.pushedAt).toBeGreaterThan(0);
     expect(delivery.lastAction).toBe('push');
@@ -357,7 +397,7 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
     expect(git(ctx.origin!, ['show', 'main:shared.txt'])).toBe('task side');
   });
 
-  test('direct 模式 + 约定要求推送 + 验收时工作区干净（commit skipped）：仍自动 push，阶段始终 done 且无交付待办', async () => {
+  test('direct 模式 + 约定要求推送：验收不自动 commit/push；按需 commit 后仍不推送，显式 push 才更新 origin 且无交付待办', async () => {
     const ctx = setup(
       'direct-push',
       async () => {
@@ -369,17 +409,42 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
         gitHabit: '## Git 交付\n交付后必须推送。\n',
       }
     );
-    ctx.orch.accept(ctx.taskId);
-    await waitUntil(() => {
-      const d = ctx.store.getTaskDelivery(ctx.taskId);
-      return !!d && (d.status === 'failed' || (d.status === 'done' && d.lastAction === 'push'));
-    }, 30000, 'direct 自动交付（含推送）完成');
+    // direct 模式：验收前在任务工作区（当前分支即基线）留下未提交改动
+    writeRel(ctx.wtDir, 'deliver.txt', 'deliver v1\n');
+    const headBefore = git(ctx.repo, ['rev-parse', 'HEAD']);
+    const originBefore = git(ctx.origin!, ['rev-parse', 'main']);
 
-    const delivery = ctx.store.getTaskDelivery(ctx.taskId)!;
+    ctx.orch.accept(ctx.taskId);
+    await ctx.orch.delivery.waitForIdle(ctx.taskId);
+    // 验收只标记状态：不写交付记录、不提交、不推送
+    expect(ctx.store.getTaskDelivery(ctx.taskId)).toBeNull();
+    expect(git(ctx.repo, ['rev-parse', 'HEAD'])).toBe(headBefore);
+    expect(git(ctx.origin!, ['rev-parse', 'main'])).toBe(originBefore);
+    expect(git(ctx.repo, ['status', '--porcelain'])).toContain('deliver.txt');
+    expect(ctx.orch.getWorkflow(ctx.taskId).phase).toBe('done');
+
+    // 按需 commit：提交当前分支改动，但不自动推送
+    const startedCommit = await ctx.orch.delivery.startAction(ctx.taskId, 'commit');
+    expect(startedCommit.started).toBe(true);
+    await ctx.orch.delivery.waitForIdle(ctx.taskId);
+    let delivery = ctx.store.getTaskDelivery(ctx.taskId)!;
+    expect(delivery.status).toBe('done');
+    expect(delivery.lastAction).toBe('commit');
+    expect(delivery.pushedAt).toBeNull();
+    const committedHead = git(ctx.repo, ['rev-parse', 'HEAD']);
+    expect(committedHead).not.toBe(headBefore);
+    expect(git(ctx.origin!, ['rev-parse', 'main'])).toBe(originBefore);
+
+    // 按需 push（习惯授权推送，无需 confirmed）：推送当前分支到 origin
+    const startedPush = await ctx.orch.delivery.startAction(ctx.taskId, 'push');
+    expect(startedPush.started).toBe(true);
+    await ctx.orch.delivery.waitForIdle(ctx.taskId);
+    delivery = ctx.store.getTaskDelivery(ctx.taskId)!;
     expect(delivery.status).toBe('done');
     expect(delivery.pushedAt).toBeGreaterThan(0);
     expect(delivery.lastAction).toBe('push');
     expect(ctx.orch.getWorkflow(ctx.taskId).phase).toBe('done');
+    expect(git(ctx.origin!, ['rev-parse', 'main'])).toBe(committedHead);
     const waiting = buildInbox(ctx.store).groups.find((g) => g.key === 'waiting')?.items ?? [];
     expect(waiting.filter((it) => String(it.id).startsWith('delivery:'))).toHaveLength(0);
   });

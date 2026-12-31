@@ -140,3 +140,19 @@ export interface TaskOutcomeView {
 - `GET /outcome`（及任务页）可见成果事实包。
 - 三个动作独立可调，成功/失败均有状态、事件与清晰错误；push 默认不会自动发生。
 - 工作区 git 习惯可读可写（工作区设置与 AGENTS.md 两种来源），并注入总控提示词；为空回退询问。
+
+## 后续回归与恢复（2027-01）
+
+- 2026-12-31 的提交 `443228d`（子代理「后端：交付状态机与自动冲突闭环」）与 `69325a3`（子代理「前端实现」）曾把本方案整体回退：
+  `orchestrator.accept()` 重新接回 `delivery.autoDeliverAfterAccept(taskId)`（`executeAutoDeliver`：commit → 工作区 git 习惯授权时自动 merge →
+  约定要求推送时自动 push），并恢复 `resolving` 冲突自动处理与「交付待处理」状态；前端成果面板里的按需动作按钮同时被删掉。
+  本文件、`AGENTS.md` 与 `README.md` 仍写「accept 后无任何 git 写入」，与实现矛盾。
+- 2027-01 本次恢复：移除 `DeliveryManager.autoDeliverAfterAccept` / `executeAutoDeliver` 及 `accept()` 里的自动交付入口与自动交付事件文案，
+  `accept()` 重新只写 `acceptedAt`、标记汇报已读、记 `accepted` 事件并通知；git 写入仍只由按需交付动作（`DeliveryManager.startAction`：
+  commit / merge / push，前端成果面板或总控 `git_deliver`）显式触发，`task_deliveries` 只在这些动作里写入，worktree 与任务分支不清理。
+- 保留自回退期间新增、且与按需交付相容的部分：手动 `merge` 遇到冲突时的自动处理闭环（`resolving` 状态、`conflictAttempts` /
+  `conflictFiles`、`onMergeConflict` → `runner.runConflictResolveTurn`，仍受 `maxConflictAttempts` 限制），以及成果事实包
+  （`GET /api/tasks/:id/outcome`）与任务页「成果与交付」面板（回退期间三个动作按钮被 `69325a3` 删除，只剩只读事实展示；
+  按需动作按钮需随本次恢复补回，`web/src/api.ts` 的 `deliverAction` 已就位）。
+- 回归防线：`plan-orchestration.test.ts` 保留「验收只写 acceptedAt 与 accepted 事件、不执行任何 git 写入、不产生交付记录」的用例；
+  `AGENTS.md` 的「约定与坑」新增「验收不做 git 写入」条目。
