@@ -770,14 +770,93 @@
   padding: 14px 15px;
 }
 
-.task-side-card > h3 {
-  margin: 0 0 11px;
+/* 右栏三张卡（上下文 / 用量与预算 / 任务信息）：默认全展开，不用折叠。 */
+.task-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 11px;
+  min-width: 0;
+}
+
+.task-side-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
   font-size: 12.5px;
   font-weight: 660;
   color: var(--text);
+  min-width: 0;
+}
+
+.task-side-title svg {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.task-side-title h2 {
+  margin: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  color: inherit;
+}
+
+.task-side-block {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.task-side-block + .task-side-block {
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+/* 区块小标题沿用上下文面板的 ctx-label 风格。 */
+.task-side-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-4);
+}
+
+.task-side-empty {
+  margin: 0;
+}
+
+.task-side-budget {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+/* 侧栏只有 300px：ctx-* 组件（chat.css）在窄栏内不撑破卡片、不横向溢出。 */
+.task-col-side .ctx-card,
+.task-col-side .ctx-warning,
+.task-col-side .ctx-hint {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.task-col-side .ctx-usage-row,
+.task-col-side .ctx-usage-cost {
+  flex-wrap: wrap;
+}
+
+.task-col-side .ctx-acp-block-summary,
+.task-col-side .ctx-brain-summary-text {
+  max-width: 100%;
+}
+
+.task-col-side .ctx-brain-top .ctx-hint {
+  min-width: 0;
 }
 
 .task-facts {
@@ -835,6 +914,11 @@
 }
 .task-link:hover {
   text-decoration: underline;
+}
+.task-link:disabled {
+  opacity: 0.45;
+  cursor: default;
+  text-decoration: none;
 }
 
 .task-mini-feed {
@@ -2060,23 +2144,6 @@
 .budget-meter.is-danger .budget-fill {
   background: var(--danger);
 }
-.budget-foot {
-  margin-top: 9px;
-  font-size: 10.5px;
-  color: var(--text-4);
-}
-.budget-empty p {
-  margin: 0 0 4px;
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--text-3);
-}
-.budget-spent-inline {
-  font-size: 11.5px;
-  line-height: 1.6;
-  color: var(--text-2);
-  overflow-wrap: anywhere;
-}
 .budget-warn,
 .budget-alert {
   display: flex;
@@ -2694,7 +2761,7 @@
   }
 }
 
-/* ---------- 概览重构：折叠摘要 / 进展卡 / 任务详情卡 / 提示收起 ---------- */
+/* ---------- 概览重构：折叠摘要 / 进展卡 / 提示收起 ---------- */
 .task-fold-summary {
   display: flex;
   align-items: center;
@@ -2743,8 +2810,7 @@
   color: var(--text-4);
   transition: transform 140ms ease;
 }
-details[open] > .task-fold-summary > .task-fold-chev,
-details[open] > .task-detail-summary > .task-fold-chev {
+details[open] > .task-fold-summary > .task-fold-chev {
   transform: rotate(180deg);
 }
 
@@ -2824,65 +2890,6 @@ details[open] > .task-detail-summary > .task-fold-chev {
   flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
-}
-
-/* 侧栏「任务详情」：可折叠卡 + 预算一行摘要 */
-.task-detail-card {
-  padding: 14px 15px;
-}
-.task-detail-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  cursor: pointer;
-  list-style: none;
-  min-width: 0;
-}
-.task-detail-summary::-webkit-details-marker {
-  display: none;
-}
-.task-detail-summary::marker {
-  content: '';
-}
-.task-detail-title {
-  font-size: 12.5px;
-  font-weight: 660;
-  color: var(--text);
-}
-.task-detail-fold[open] > .task-detail-summary {
-  margin-bottom: 11px;
-}
-.task-detail-more {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border);
-}
-.task-facts-more {
-  margin-top: 10px;
-}
-.task-detail-budget {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border);
-}
-.task-budget-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-  min-width: 0;
-}
-.task-budget-body-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.task-budget-fold .task-link:disabled {
-  opacity: 0.45;
-  cursor: default;
-  text-decoration: none;
 }
 
 /* 非阻断提示：默认收起成一行灰字摘要 */
