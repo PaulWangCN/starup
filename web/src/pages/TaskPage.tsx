@@ -15,7 +15,6 @@ import {
   History,
   ListChecks,
   Loader2,
-  Megaphone,
   MessageSquare,
   Network,
   Pause,
@@ -153,6 +152,27 @@ function unifyTerms(text: string): string {
     .replace(/验证者/g, 'AI 验证');
 }
 
+/** 任务计划折叠摘要：取 Markdown 去掉标记后的第一行正文，截断成一行预览。 */
+function planPeekText(summary: string | null | undefined): string {
+  const line = String(summary ?? '')
+    .split(/\r?\n/)
+    .map((raw) =>
+      raw
+        .replace(/^\s{0,3}#{1,6}\s+/, '')
+        .replace(/^\s{0,3}>\s?/, '')
+        .replace(/^\s{0,3}[-*+]\s+/, '')
+        .replace(/^\s{0,3}\d+[.)]\s+/, '')
+        .replace(/^\s*\|?[\s:|-]{3,}\|?\s*$/, '')
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/`{1,3}/g, '')
+        .replace(/\*\*|__|~~/g, '')
+        .trim(),
+    )
+    .find((text) => text.length > 0);
+  if (!line) return '';
+  return line.length > 60 ? `${line.slice(0, 60)}…` : line;
+}
+
 /** 总控状态：plan.status 映射为中文；planning/executing 都视作执行中。 */
 function controllerStatusLabel(status: string | null | undefined): string {
   switch (status) {
@@ -207,8 +227,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [openArtifacts, setOpenArtifacts] = useState<Record<string, boolean>>({});
   const [showRelations, setShowRelations] = useState(false);
   const [showCheckpoints, setShowCheckpoints] = useState(false);
-  // 子代理团队弹窗（星图 + AI 汇报 + 最近动态）
+  // 子代理团队弹窗（星图 + AI 汇报 / 最近动态 分段 tab）
   const [teamOpen, setTeamOpen] = useState(false);
+  const [teamPanel, setTeamPanel] = useState<'reports' | 'events' | null>(null);
   const [editingBudget, setEditingBudget] = useState(false);
   // 侧栏「任务详情」里的预算区块默认收起成一行摘要；进入编辑时自动展开。
   const [budgetOpen, setBudgetOpen] = useState(false);
@@ -316,6 +337,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setSession(null);
     setWf(null);
     setTeamOpen(false);
+    setTeamPanel(null);
     // 切换任务：清空验收卡片勾选，等新任务的验证记录到位后由重置 effect 全选。
     acceptSelectionSigRef.current = '';
     setAcceptSelection(new Set());
@@ -601,6 +623,14 @@ export function TaskPage({ taskId }: { taskId: string }) {
     [wf?.reports],
   );
   const activeWorkers = workers.filter((w) => w.status === 'running').length;
+  // 子代理团队弹窗底部 tab：未手动切换时优先 AI 汇报，没有汇报才看最近动态。
+  const teamPanelTab: 'reports' | 'events' = teamPanel ?? (reports.length > 0 ? 'reports' : 'events');
+  const teamLatestAt =
+    teamPanelTab === 'reports'
+      ? (reports[0]?.createdAt ?? null)
+      : events.length > 0
+        ? (events[events.length - 1]?.endedAt ?? events[events.length - 1]?.startedAt ?? null)
+        : null;
   const finishedWorkers = workers.filter((w) => w.status === 'reported' || w.status === 'merged').length;
   const activeController = plan?.status === 'executing' || plan?.status === 'planning' || plan?.status === 'review';
   const delivery = wf?.delivery ?? null;
@@ -1996,14 +2026,22 @@ export function TaskPage({ taskId }: { taskId: string }) {
         open={teamOpen}
         onClose={() => setTeamOpen(false)}
         title="子代理团队"
-        subtitle={`${workers.length} 个子代理${activeWorkers > 0 ? ` · ${activeWorkers} 个执行中` : ''}`}
+        subtitle={workers.length > 0 ? `${workers.length} 个子代理` : '等待派发子代理'}
         width={920}
         bodyClassName="task-team-modal-body"
       >
         {plan?.summary && (
-          <div className="task-plan-summary">
-            <Markdown content={unifyTerms(plan.summary)} />
-          </div>
+          <details className="task-team-plan">
+            <summary className="task-team-plan-summary">
+              <ListChecks size={13} className="task-team-plan-icon" aria-hidden="true" />
+              <span className="task-team-plan-label">任务计划</span>
+              <span className="task-team-plan-peek">{planPeekText(plan.summary)}</span>
+              <ChevronDown size={13} className="task-team-plan-chev" aria-hidden="true" />
+            </summary>
+            <div className="task-team-plan-body">
+              <Markdown content={unifyTerms(plan.summary)} />
+            </div>
+          </details>
         )}
         {workers.length === 0 ? (
           <div className="task-placeholder">
@@ -2018,61 +2056,79 @@ export function TaskPage({ taskId }: { taskId: string }) {
             </div>
           </div>
         ) : (
-          <div className="task-team-constellation">
-            <TeamConstellation
-              key={taskId}
-              workers={workers}
-              events={events}
-              running={running}
-              activeController={activeController}
-              controllerName={aiLabel}
-              controllerStatusLabel={controllerStatusLabel(plan?.status)}
-            />
+          <TeamConstellation
+            key={taskId}
+            workers={workers}
+            events={events}
+            running={running}
+            activeController={activeController}
+            controllerName={aiLabel}
+            controllerStatusLabel={controllerStatusLabel(plan?.status)}
+          />
+        )}
+        {/* AI 汇报 / 最近动态：分段 tab，同一时间只看一个面板 */}
+        <div className="task-team-tabs">
+          <div className="task-team-tablist" role="tablist" aria-label="团队进展">
+            <button
+              type="button"
+              role="tab"
+              id="task-team-tab-reports"
+              className={cx('task-team-tab', teamPanelTab === 'reports' && 'is-active')}
+              aria-selected={teamPanelTab === 'reports'}
+              aria-controls="task-team-panel"
+              onClick={() => setTeamPanel('reports')}
+            >
+              AI 汇报
+              <span className="task-team-tab-count">{reports.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="task-team-tab-events"
+              className={cx('task-team-tab', teamPanelTab === 'events' && 'is-active')}
+              aria-selected={teamPanelTab === 'events'}
+              aria-controls="task-team-panel"
+              onClick={() => setTeamPanel('events')}
+            >
+              最近动态
+              <span className="task-team-tab-count">{events.length}</span>
+            </button>
           </div>
-        )}
-        {reports.length > 0 && (
-          <details className="task-progress-reports">
-            <summary className="task-fold-summary">
-              <Megaphone size={14} />
-              <span className="task-fold-label">AI 汇报</span>
-              <Badge variant="neutral">{reports.length}</Badge>
-              <span className="task-fold-peek">{`最新 ${fmtTime(reports[0]?.createdAt)}`}</span>
-              <ChevronDown size={13} className="task-fold-chev" />
-            </summary>
-            <ul className="task-report-list">
-              {reports.map((r) => (
-                <li key={r.id} className="task-report-item">
-                  <div className="task-report-head">
-                    <strong>{unifyTerms(r.title)}</strong>
-                    <span>{fmtTime(r.createdAt)}</span>
-                  </div>
-                  {r.summary && <p className="task-report-summary">{readableMultiline(unifyTerms(r.summary))}</p>}
-                  {r.body && (
-                    <details className="task-worker-report">
-                      <summary>查看完整汇报</summary>
-                      <p>{readableMultiline(unifyTerms(r.body))}</p>
-                    </details>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
+          {teamLatestAt != null && <span className="task-team-tab-latest">{`最新 ${fmtTime(teamLatestAt)}`}</span>}
+        </div>
 
-        {/* 最近动态默认折叠：事件标题是后端原文（如「等待用户验收」），不在首屏重复断言状态 */}
-        <details className="task-progress-feed">
-          <summary className="task-fold-summary">
-            <span className="task-fold-label">最近动态</span>
-            <span className="task-fold-peek">
-              {events.length > 0
-                ? `共 ${events.length} 条 · 最新 ${fmtTime(
-                    events[events.length - 1]?.endedAt ?? events[events.length - 1]?.startedAt,
-                  )}`
-                : '暂无动态'}
-            </span>
-            <ChevronDown size={13} className="task-fold-chev" />
-          </summary>
-          <div className="task-progress-feed-body">
+        <div
+          className="task-team-panel"
+          id="task-team-panel"
+          role="tabpanel"
+          tabIndex={0}
+          aria-labelledby={`task-team-tab-${teamPanelTab}`}
+        >
+          {teamPanelTab === 'reports' ? (
+            reports.length === 0 ? (
+              <p className="task-team-panel-empty">暂无 AI 汇报</p>
+            ) : (
+              <ul className="task-report-list">
+                {reports.map((r) => (
+                  <li key={r.id} className="task-report-item">
+                    <div className="task-report-head">
+                      <strong>{unifyTerms(r.title)}</strong>
+                      <span>{fmtTime(r.createdAt)}</span>
+                    </div>
+                    {r.summary && <p className="task-report-summary">{readableMultiline(unifyTerms(r.summary))}</p>}
+                    {r.body && (
+                      <details className="task-worker-report">
+                        <summary>查看完整汇报</summary>
+                        <p>{readableMultiline(unifyTerms(r.body))}</p>
+                      </details>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )
+          ) : events.length === 0 ? (
+            <p className="task-team-panel-empty">暂无动态</p>
+          ) : (
             <ul className="task-mini-feed">
               {[...events]
                 .slice(-8)
@@ -2088,10 +2144,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     </div>
                   </li>
                 ))}
-              {events.length === 0 && <li className="task-muted">暂无动态</li>}
             </ul>
-          </div>
-        </details>
+          )}
+        </div>
       </Modal>
     </div>
   );
