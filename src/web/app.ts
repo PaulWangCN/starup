@@ -2645,7 +2645,7 @@ export function createWebApp(
       const ws = await codeWorkspace(body.workspaceId);
       try {
         // 编译环境在后台 worker 中重建，接口立即返回 syncing=true；完成后通过 SSE 通知页面刷新。
-        const status = codeSvc.startBackgroundRebuild(ws.root, codeInfo(ws), () => broadcast('code-index', ws.id));
+        const status = await codeSvc.startBackgroundRebuild(ws.root, codeInfo(ws), () => broadcast('code-index', ws.id));
         res.json(status);
       } catch (e: any) {
         throw codeErr(e);
@@ -2659,7 +2659,7 @@ export function createWebApp(
       const body = req.body || {};
       const ws = await codeWorkspace(body.workspaceId);
       try {
-        const status = codeSvc.startBackgroundSync(ws.root, codeInfo(ws), {
+        const status = await codeSvc.startBackgroundSync(ws.root, codeInfo(ws), {
           force: body.force !== false,
           onDone: () => broadcast('code-index', ws.id),
         });
@@ -2685,7 +2685,7 @@ export function createWebApp(
         patch.indexDir = body.indexDir;
       }
       try {
-        codeSvc.updateSettings(patch);
+        await codeSvc.updateSettings(patch);
         broadcast('code-index', ws.id);
         broadcast('settings', 'codeGraph');
         res.json(codeSvc.status(ws.root, codeInfo(ws)));
