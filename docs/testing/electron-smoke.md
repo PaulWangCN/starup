@@ -82,7 +82,7 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 
 ## 基线结果
 
-> 以下两条基线均采集于 Agent 管理移除之前（当时含 Agent 管理页，共 19 条路由；表中已略去此后移除的旧页面条目）；当前脚本 `ROUTES` 为 15 条（原 `#/evals` 评测页已随评测功能移除，下表基线中的 evals 行为历史记录），不再巡检已删除的 Agent 管理页、Skills 页与夜航页等旧页面。
+> 以下两条基线均采集于 Agent 管理移除之前（当时含 Agent 管理页，共 19 条路由；表中已略去此后移除的旧页面条目）；当前脚本 `ROUTES` 为 15 条，不再巡检已删除的 Agent 管理页、Skills 页、夜航页等旧页面。
 
 2026-12-28，「26.12.11 计划编排可视化 / 自动计费 / 审批理由 / 自迭代页滚动」改动工作区，StarUp `26.12.10`（待发布 `26.12.11`），Electron `43.10.1`（Chromium 150.0.7871.250），Node `v24.22.3`，Windows x64。本轮为含构建的完整运行（`npm run build` + `build:desktop` + `web:build` 后启动 Electron）。
 
@@ -92,7 +92,7 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 | 真实窗口（user32 探测） | 找到 Electron 主窗口 pid，可见 `isVisible=true`、未最小化、响应 `WM_NULL`、前台；1380×880 @ (270,80)，标题「对话 · StarUp」 |
 | 主题 | 默认 light → dark → light 还原；侧栏/背景/强调色令牌（`#2c5f63` / `#8fc4be`，`rgb(251,251,252)` / `rgb(26,26,30)`） |
 | 样式 | 浅/深首页及 19 路由：计算样式紫色渐变 0、样式表紫色 gradient 规则 0、accent 全部为松石青、`--purple` 为中性石墨 |
-| 路由（readyMs / 截图） | chat 4ms/52.2KB；inbox 369ms/47.0KB；board 369ms/59.4KB；tasks 10ms/59.4KB；night 362ms/79.6KB；schedules 353ms/88.9KB；capabilities 404ms/103.6KB；agents 403ms/97.7KB；models 328ms/49.7KB；codegraph 333ms/169.5KB；mcp 333ms/46.9KB；settings 323ms/111.2KB；memory 322ms/75.7KB；usage 339ms/56.8KB；iteration 340ms/94.6KB；hooks 335ms/104.2KB；reliability 334ms/40.5KB；evals 325ms/108.9KB。全部 `ready=true`、`blank=false`（iteration 页切到三个 tab 后截图为 `electron-self-iteration.png`） |
+| 路由（readyMs / 截图） | chat 4ms/52.2KB；inbox 369ms/47.0KB；board 369ms/59.4KB；tasks 10ms/59.4KB；night 362ms/79.6KB；schedules 353ms/88.9KB；capabilities 404ms/103.6KB；agents 403ms/97.7KB；models 328ms/49.7KB；codegraph 333ms/169.5KB；mcp 333ms/46.9KB；settings 323ms/111.2KB；memory 322ms/75.7KB；usage 339ms/56.8KB；iteration 340ms/94.6KB；hooks 335ms/104.2KB；reliability 334ms/40.5KB。全部 `ready=true`、`blank=false`（iteration 页切到三个 tab 后截图为 `electron-self-iteration.png`） |
 | 错误清单 | 未捕获异常 0、console.error 0、浏览器日志 error 0、API 4xx 0、5xx 0、失败请求 0、外部主机 0；157 个请求中 64 个 API 响应均 2xx；主进程日志 2 行无可疑行（日志显示 `StarUp 26.12.10 本地服务已启动`） |
 | 退出与清理 | Electron 退出码 0、`gracefulExit=true`、未强制结束、残留 Electron 进程 0、临时目录删除成功 |
 | 耗时 | 含构建 + 启动 + 19 路由的完整运行 48.8s（`build` 12.1s、`build:desktop` 1.7s、`web:build` 6.8s） |
@@ -105,7 +105,7 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 | 真实窗口（user32 探测） | 找到 Electron 主窗口 pid，可见 `isVisible=true`、未最小化、响应 `WM_NULL`、前台；1380×880 @ (270,80)，标题「对话 · StarUp」 |
 | 主题 | 默认 light → dark → light 还原；侧栏/背景/强调色令牌（`#2c5f63` / `#8fc4be`，`rgb(251,251,252)` / `rgb(26,26,30)`） |
 | 样式 | 浅/深首页及 19 路由：计算样式紫色渐变 0、样式表紫色 gradient 规则 0、accent 全部为松石青、`--purple` 为中性石墨 |
-| 路由（readyMs / 正文长度 / 截图） | chat 4ms/185B/50.9KB；inbox 364ms/156/45.8KB；board 331ms/259/58.0KB；tasks 11ms/259/58.0KB；night 369ms/440/77.7KB；schedules 358ms/373/86.8KB；capabilities 400ms/669/101.1KB；agents 355ms/552/95.2KB；models 342ms/222/48.5KB；codegraph 355ms/1236/165.5KB；mcp 341ms/237/45.7KB；settings 330ms/4244/108.5KB；memory 362ms/423/73.8KB；usage 336ms/297/51.3KB；iteration 356ms/628/90.8KB；hooks 335ms/1290/101.7KB；reliability 335ms/147/39.4KB；evals 343ms/914/106.3KB。全部 `ready=true`、`blank=false` |
+| 路由（readyMs / 正文长度 / 截图） | chat 4ms/185B/50.9KB；inbox 364ms/156/45.8KB；board 331ms/259/58.0KB；tasks 11ms/259/58.0KB；night 369ms/440/77.7KB；schedules 358ms/373/86.8KB；capabilities 400ms/669/101.1KB；agents 355ms/552/95.2KB；models 342ms/222/48.5KB；codegraph 355ms/1236/165.5KB；mcp 341ms/237/45.7KB；settings 330ms/4244/108.5KB；memory 362ms/423/73.8KB；usage 336ms/297/51.3KB；iteration 356ms/628/90.8KB；hooks 335ms/1290/101.7KB；reliability 335ms/147/39.4KB。全部 `ready=true`、`blank=false` |
 | 错误清单 | 未捕获异常 0、console.error 0、浏览器日志 error 0、API 4xx 0、5xx 0、失败请求 0、外部主机 0；152 个请求中 63 个 API 响应均 2xx；主进程日志 2 行无可疑行 |
 | 退出与清理 | Electron 退出码 0、`gracefulExit=true`、未强制结束、残留 Electron 进程 0、临时目录删除成功 |
 | 耗时 | 含构建 + 启动 + 19 路由的完整运行 45.4s |
