@@ -10,6 +10,8 @@ import {
   ApprovalRequest,
   ApprovalStatus,
   BadRequestError,
+  ConflictError,
+  NotFoundError,
   Board,
   BoardStage,
   McpServerRow,
@@ -90,6 +92,7 @@ import {
   TraceFailureKind,
   DeliveryStatus,
   DeliveryAction,
+  SearchHit,
 } from './types';
 import type { BrowserEvidence } from './browserEvidence';
 
@@ -122,7 +125,7 @@ import {
   grantMatchesContext,
   isGrantActive,
 } from './approvalGrants';
-import { removeSessionAttachmentDir } from './chatMedia';
+import { removeSessionAttachmentDir, sessionDirName } from './chatMedia';
 import { createSecretBox, SECRET_ALGO, SecretBox, type SecretKeySource } from './secrets';
 import type { ExecAuditEvent } from './sandbox';
 
@@ -318,6 +321,42 @@ export interface TaskEventBrief {
   detail: string;
   title: string;
   startedAt: number;
+}
+
+// ------------------------------------------------------------ 全局搜索（纯文本辅助）
+const SEARCH_SNIPPET_CHARS = 120;
+
+/** SQLite LIKE 模式转义：`\`、`%`、`_` 都用反斜杠转义（配合 `ESCAPE '\'`），用户输入不被当作通配符。 */
+function escapeLikePattern(text: string): string {
+  return text.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+/**
+ * 生成命中摘要片段：换行/连续空白压成单个空格，取命中位置附近不超过 120 字的窗口，
+ * 首尾被截断时补 `…`；文本里找不到命中（如命中发生在标题、摘录取描述）时取开头片段。
+ */
+function buildSearchSnippet(rawText: string, query: string, maxLen: number = SEARCH_SNIPPET_CHARS): string {
+  const text = String(rawText ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  if (text.length <= maxLen) return text;
+  const at = query ? text.toLowerCase().indexOf(query.toLowerCase()) : -1;
+  if (at < 0) return `${text.slice(0, maxLen)}…`;
+  const start = Math.max(0, Math.min(at - 30, text.length - maxLen));
+  const end = Math.min(text.length, start + maxLen);
+  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
+}
+
+// ------------------------------------------------------------ 对话分叉（纯文本辅助）
+/** 分叉会话标题后缀与上限（与新建会话的标题上限 200 一致，这里收得更紧，便于侧栏展示）。 */
+const FORK_TITLE_SUFFIX = '（分支）';
+const FORK_TITLE_MAX_CHARS = 120;
+
+/** 分叉会话标题：`${原标题}（分支）`，原标题过长时截断加省略号，整体不超过 120 字符。 */
+function forkSessionTitle(rawTitle: string): string {
+  const base = String(rawTitle ?? '').trim() || '未命名会话';
+  const room = FORK_TITLE_MAX_CHARS - FORK_TITLE_SUFFIX.length;
+  const clipped = base.length > room ? `${base.slice(0, Math.max(0, room - 1))}…` : base;
+  return `${clipped}${FORK_TITLE_SUFFIX}`;
 }
 
 /**
@@ -975,6 +1014,7 @@ export class WebStore {
         agent_id TEXT,
         isolation INTEGER NOT NULL DEFAULT 0,
         auto_approve_plan INTEGER NOT NULL DEFAULT 0,
+        gate_command TEXT NOT NULL DEFAULT '',
         last_run_at INTEGER,
         last_status TEXT,
         last_error TEXT,
@@ -1338,6 +1378,8 @@ export class WebStore {
     this.ensureColumn('task_deliveries', 'conflict_attempts', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('task_deliveries', 'conflict_files_json', "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn('memories', 'source_ref', "TEXT NOT NULL DEFAULT ''");
+    // 定时任务前置检查（gate）：可选 shell 命令，退出码 0 才真正触发。
+    this.ensureColumn('schedules', 'gate_command', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('agents', 'builtin', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('agents', 'role_key', 'TEXT');
     // 2.8：Agent 来源（内置总控 / 用户创建 / 主控按需生成的动态专家）。
@@ -2512,6 +2554,159 @@ export class WebStore {
     return Number(info.changes) || 0;
   }
 
+  /**
+   * 对话分叉：把源对话截至某条消息（含）的历史复制为一个新的普通对话会话（kind='chat'），源会话保持不变。
+   * - 源会话不存在抛 NotFoundError；不是普通对话（task/step 等）抛 ConflictError。
+   * - upToMessageId 缺省复制全部消息；给了就必须是本会话的消息，否则 BadRequestError。
+   * - 新会话复制工作区 / Agent / 描述 / 模型偏好 / 思考强度等对话配置；不继承任务状态（task_status、board_id、
+   *   auto_flow、parent_task_id、plan_step_id、parent_session_id）与预算、归档字段；也不继承 branch / worktree：
+   *   源会话的 worktree 属于源会话，新会话直接在工作区目录运行（cwd=workspace_path，isolation=false，git_mode='direct'）。
+   * - 消息生成新 id，保留 role / content / reasoning / tool_calls / position / created_at / finish_reason /
+   *   stopped / is_error，清空 run_id（run 属于源会话的那次执行）；消息附件生成新记录，并把磁盘文件复制到
+   *   新会话的附件目录（避免删除源会话或源消息时连带删掉分叉会话的附件）。输入框草稿与 ACP 压缩块不复制。
+   * - 整个过程在一个事务里完成；失败时回滚事务并清理已复制的附件文件。
+   */
+  forkSession(sourceId: string, upToMessageId?: string | null, opts: { now?: number } = {}): StoredSessionRow {
+    const source = this.getSessionRow(sourceId);
+    if (!source) throw new NotFoundError('会话不存在');
+    if (source.kind !== 'chat') throw new ConflictError('仅普通对话会话支持分叉');
+    let targetPosition: number | null = null;
+    if (upToMessageId !== undefined && upToMessageId !== null && upToMessageId !== '') {
+      if (typeof upToMessageId !== 'string') throw new BadRequestError('messageId 必须是字符串');
+      const target = this.stmt('SELECT position FROM messages WHERE id = ? AND session_id = ?').get(
+        upToMessageId,
+        sourceId
+      ) as { position: number } | undefined;
+      if (!target) throw new BadRequestError('要分叉到的消息不属于该会话或不存在');
+      targetPosition = Number(target.position);
+    }
+
+    const now = opts.now ?? Date.now();
+    const newId = uuid();
+    const sourceMessages = (
+      targetPosition === null
+        ? this.stmt('SELECT * FROM messages WHERE session_id = ? ORDER BY position ASC, rowid ASC').all(sourceId)
+        : this.stmt('SELECT * FROM messages WHERE session_id = ? AND position <= ? ORDER BY position ASC, rowid ASC').all(
+            sourceId,
+            targetPosition
+          )
+    ) as StoredMessageRow[];
+    const messageIdMap = new Map<string, string>();
+    for (const msg of sourceMessages) messageIdMap.set(msg.id, uuid());
+
+    const forked: StoredSessionRow = {
+      id: newId,
+      kind: 'chat',
+      title: forkSessionTitle(source.title),
+      description: source.description,
+      workspaceId: source.workspaceId,
+      workspacePath: source.workspacePath,
+      agentId: source.agentId,
+      agentName: source.agentName,
+      agentIcon: source.agentIcon,
+      agentColor: source.agentColor,
+      cwd: source.worktreeId ? source.workspacePath : source.cwd,
+      isolation: false,
+      gitMode: 'direct',
+      branch: null,
+      baseBranch: null,
+      worktreeId: null,
+      modelConfigId: source.modelConfigId,
+      modelId: source.modelId,
+      thinkingEffort: normalizeThinkingEffort(source.thinkingEffort),
+      allowConsultExec: source.allowConsultExec,
+      taskStatus: null,
+      taskOrder: null,
+      statusChangedAt: null,
+      boardId: null,
+      autoFlow: false,
+      parentTaskId: null,
+      planStepId: null,
+      parentSessionId: null,
+      budgetMaxCostUsd: 0,
+      budgetMaxTokens: 0,
+      budgetMaxWallMinutes: 0,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      lastMessageAt: now,
+    };
+
+    const root = path.resolve(this.dataDir, 'chat-attachments');
+    const newDir = sessionDirName(newId);
+    const copiedFiles: string[] = [];
+    const tx = this.db.transaction(() => {
+      this.insertSession(forked);
+      const insertMessage = this.stmt(
+        `INSERT INTO messages (id, session_id, role, content, reasoning, tool_calls, created_at, run_id, stopped, is_error, finish_reason, position)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const msg of sourceMessages) {
+        insertMessage.run(
+          messageIdMap.get(msg.id) as string,
+          newId,
+          msg.role,
+          msg.content ?? '',
+          msg.reasoning ?? null,
+          msg.tool_calls ?? null,
+          Number(msg.created_at) || now,
+          null,
+          msg.stopped ? 1 : 0,
+          msg.is_error ? 1 : 0,
+          msg.finish_reason ?? null,
+          Number(msg.position) || 0
+        );
+      }
+      // 消息附件（含已绑定到被复制消息的图片 / 文本文件）：记录与磁盘文件一并复制到新会话。
+      const attachmentRows = this.stmt(
+        'SELECT * FROM message_attachments WHERE session_id = ? AND message_id IS NOT NULL ORDER BY position ASC, created_at ASC, id ASC'
+      ).all(sourceId) as any[];
+      const insertAttachment = this.stmt(
+        `INSERT INTO message_attachments (id, session_id, message_id, kind, mime, name, size, file_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const att of attachmentRows) {
+        const newMessageId = messageIdMap.get(att.message_id);
+        if (!newMessageId) continue;
+        const newAttId = uuid();
+        const ext = path.extname(String(att.file_name ?? ''));
+        const newFileName = `${newDir}/${newAttId}${ext}`;
+        const oldAbs = path.resolve(root, String(att.file_name ?? ''));
+        const newAbs = path.resolve(root, newFileName);
+        if (oldAbs.startsWith(root + path.sep) && newAbs.startsWith(root + path.sep) && fs.existsSync(oldAbs)) {
+          fs.mkdirSync(path.dirname(newAbs), { recursive: true });
+          fs.copyFileSync(oldAbs, newAbs);
+          copiedFiles.push(newFileName);
+        }
+        insertAttachment.run(
+          newAttId,
+          newId,
+          newMessageId,
+          att.kind === 'text' ? 'text' : 'image',
+          att.mime,
+          att.name,
+          Number(att.size) || 0,
+          newFileName,
+          Number(att.created_at) || now
+        );
+      }
+    });
+    try {
+      tx();
+    } catch (err) {
+      for (const rel of copiedFiles) {
+        try {
+          fs.rmSync(path.resolve(root, rel), { force: true });
+        } catch {
+          /* 清理失败不覆盖原始错误 */
+        }
+      }
+      throw err;
+    }
+    this.noteMessageChange(newId);
+    return this.getSessionRow(newId) as StoredSessionRow;
+  }
+
   /** 读取会话输入框草稿；无草稿返回空串。 */
   getSessionDraft(sessionId: string): string {
     const row = this.stmt('SELECT text FROM session_drafts WHERE session_id = ?').get(sessionId) as
@@ -2809,6 +3004,97 @@ export class WebStore {
         }
       }
     }
+  }
+
+  // ------------------------------------------------------------------ 全局搜索
+  /**
+   * 全局搜索（命令面板 ⌘K 的数据源）：一次查询覆盖三类数据，返回按「标题命中 → 消息」排好序的命中列表。
+   * - 任务（kind='task'）：标题 / 描述命中，归档任务仍保留（与 listTasks 的看板口径一致，看板不因归档隐藏任务）；
+   * - 会话（kind='chat'）：标题 / 描述命中，排除已归档（与侧栏默认口径一致）；
+   * - 消息：content / reasoning / tool_calls 命中，所属会话同上口径（隐藏的步骤 / 子代理会话 kind='step' 不参与）。
+   * 任务与会话按 kind 天然互斥，同一会话不会既当任务又当会话重复返回；命中总数受 limit 限制（1..50）。
+   */
+  searchAll(query: string, limit: number = 20): SearchHit[] {
+    const q = String(query ?? '').trim();
+    if (!q) return [];
+    const max = Math.min(50, Math.max(1, Math.trunc(Number(limit) || 20)));
+    const like = `%${escapeLikePattern(q)}%`;
+    const hits: SearchHit[] = [];
+
+    // 标题 / 描述命中（任务 + 未归档对话），先占满额度
+    const sessionRows = this.stmt(
+      `SELECT id, kind, title, description, updated_at, last_message_at
+         FROM sessions
+        WHERE (kind = 'task' OR (kind = 'chat' AND archived_at IS NULL))
+          AND (title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')
+        ORDER BY updated_at DESC, rowid DESC
+        LIMIT ?`
+    ).all(like, like, max) as Array<{
+      id: string;
+      kind: string;
+      title: string;
+      description: string;
+      updated_at: number;
+      last_message_at: number;
+    }>;
+    for (const row of sessionRows) {
+      const title = String(row.title ?? '').trim() || '未命名会话';
+      const description = String(row.description ?? '');
+      // 命中在描述里就取描述片段，否则取标题片段
+      const snippet = description.toLowerCase().includes(q.toLowerCase())
+        ? buildSearchSnippet(description, q)
+        : buildSearchSnippet(title, q);
+      hits.push({
+        kind: row.kind === 'task' ? 'task' : 'session',
+        id: row.id,
+        sessionId: row.id,
+        title,
+        snippet,
+        at: Math.max(Number(row.updated_at) || 0, Number(row.last_message_at) || 0),
+      });
+    }
+
+    // 消息命中：用标题命中剩下的额度，按时间倒序
+    const remaining = max - hits.length;
+    if (remaining <= 0) return hits;
+    const messageRows = this.stmt(
+      `SELECT m.id AS id, m.session_id AS session_id, m.role AS role, m.content AS content,
+              m.reasoning AS reasoning, m.tool_calls AS tool_calls, m.created_at AS created_at,
+              s.title AS session_title
+         FROM messages m
+         JOIN sessions s ON s.id = m.session_id
+        WHERE (s.kind = 'task' OR (s.kind = 'chat' AND s.archived_at IS NULL))
+          AND (m.content LIKE ? ESCAPE '\\'
+            OR IFNULL(m.reasoning, '') LIKE ? ESCAPE '\\'
+            OR IFNULL(m.tool_calls, '') LIKE ? ESCAPE '\\')
+        ORDER BY m.created_at DESC, m.position DESC
+        LIMIT ?`
+    ).all(like, like, like, remaining) as Array<{
+      id: string;
+      session_id: string;
+      role: string;
+      content: string;
+      reasoning: string | null;
+      tool_calls: string | null;
+      created_at: number;
+      session_title: string;
+    }>;
+    const needle = q.toLowerCase();
+    for (const row of messageRows) {
+      // 片段取第一个真正命中查询词的字段（正文 → 推理 → 工具调用），都找不到时退回正文
+      const fields = [row.content, row.reasoning, row.tool_calls];
+      const matched = fields.find((text) => typeof text === 'string' && text.toLowerCase().includes(needle));
+      hits.push({
+        kind: 'message',
+        id: row.id,
+        sessionId: row.session_id,
+        title: String(row.session_title ?? '').trim() || '未命名会话',
+        snippet: buildSearchSnippet(matched ?? row.content ?? '', q),
+        role: row.role,
+        at: Number(row.created_at) || 0,
+      });
+    }
+    return hits;
   }
 
   // ------------------------------------------------------------------ tasks
@@ -4886,6 +5172,7 @@ export class WebStore {
       agentName: null,
       isolation: !!row.isolation,
       autoApprovePlan: !!row.auto_approve_plan,
+      gateCommand: typeof row.gate_command === 'string' ? row.gate_command : '',
       lastRunAt: row.last_run_at === null || row.last_run_at === undefined ? null : Number(row.last_run_at),
       lastStatus: row.last_status ?? null,
       lastError: row.last_error ?? null,
@@ -4918,11 +5205,11 @@ export class WebStore {
     this.stmt(
         `INSERT INTO schedules
           (id, name, prompt, trigger_type, cron_expr, interval_minutes, run_at, next_run_at, enabled, auto_paused,
-           target, workspace_id, agent_id, isolation, auto_approve_plan, last_run_at, last_status, last_error,
+           target, workspace_id, agent_id, isolation, auto_approve_plan, gate_command, last_run_at, last_status, last_error,
            consecutive_failures, created_at, updated_at)
          VALUES
           (@id, @name, @prompt, @triggerType, @cronExpr, @intervalMinutes, @runAt, @nextRunAt, @enabled, @autoPaused,
-           @target, @workspaceId, @agentId, @isolation, @autoApprovePlan, @lastRunAt, @lastStatus, @lastError,
+           @target, @workspaceId, @agentId, @isolation, @autoApprovePlan, @gateCommand, @lastRunAt, @lastStatus, @lastError,
            @consecutiveFailures, @createdAt, @updatedAt)`
       )
       .run({
@@ -4941,6 +5228,7 @@ export class WebStore {
         agentId: s.agentId ?? null,
         isolation: s.isolation ? 1 : 0,
         autoApprovePlan: s.autoApprovePlan ? 1 : 0,
+        gateCommand: s.gateCommand ?? '',
         lastRunAt: s.lastRunAt ?? null,
         lastStatus: s.lastStatus ?? null,
         lastError: s.lastError ?? null,
@@ -4985,6 +5273,7 @@ export class WebStore {
         | 'agentId'
         | 'isolation'
         | 'autoApprovePlan'
+        | 'gateCommand'
         | 'lastRunAt'
         | 'lastStatus'
         | 'lastError'
@@ -5008,6 +5297,7 @@ export class WebStore {
       agentId: 'agent_id',
       isolation: 'isolation',
       autoApprovePlan: 'auto_approve_plan',
+      gateCommand: 'gate_command',
       lastRunAt: 'last_run_at',
       lastStatus: 'last_status',
       lastError: 'last_error',

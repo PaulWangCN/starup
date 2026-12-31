@@ -5,7 +5,8 @@
  * - normalizeInboxItems：把任意来源的收件箱条目规范化（id/key 去重、title/body 折叠空白并截断）。
  * - decideInboxNotifications：仅在窗口隐藏/未聚焦且未静音时，为「不在已见集合中的 key」产生通知；
  *   nextSeenKeys 始终收敛为当前快照的 key，因此条目消失后会从见证集合移除，再次出现时可重新通知。
- * - createInboxNotifier：组合上述逻辑并调用注入的 notify；点击通知时显示/聚焦主窗口并触发打开收件箱；
+ * - createInboxNotifier：组合上述逻辑并调用注入的 notify；点击通知时显示/聚焦主窗口；
+ *   若注入 openTarget(item) 则按条目目标直达（任务/会话），否则回退 openInbox(item)；
  *   notify 抛错或返回 false（Notification 不支持等）时安全降级，不影响主进程。
  */
 
@@ -19,6 +20,12 @@ export interface InboxNotificationItem {
   id: string;
   title: string;
   body: string;
+  /** 归属任务 id（点击通知后发送 open-task:<id>） */
+  taskId?: string;
+  /** 对话类条目（targetKind==='chat'）所属会话 id（点击通知后发送 open-session:<id>） */
+  sessionId?: string;
+  /** 条目归属目标；缺省按任务处理 */
+  targetKind?: 'task' | 'chat';
 }
 
 export interface NormalizeInboxOptions {
@@ -74,12 +81,19 @@ export function normalizeInboxItems(items: unknown, options: NormalizeInboxOptio
 
     const title = singleLine(toTrimmedString(record.title));
     const body = singleLine(toTrimmedString(record.body));
-    normalized.push({
+    const item: InboxNotificationItem = {
       key,
       id,
       title: truncateNotificationText(title || fallbackTitle, titleMax),
       body: truncateNotificationText(body, bodyMax),
-    });
+    };
+    // 跳转目标字段：仅在存在时附带，保持旧条目的结构不变
+    const taskId = singleLine(toTrimmedString(record.taskId));
+    if (taskId) item.taskId = taskId;
+    const sessionId = singleLine(toTrimmedString(record.sessionId));
+    if (sessionId) item.sessionId = sessionId;
+    if (record.targetKind === 'task' || record.targetKind === 'chat') item.targetKind = record.targetKind;
+    normalized.push(item);
   }
 
   return normalized;
@@ -128,8 +142,10 @@ export interface InboxNotifierDeps {
   notify: InboxNotifyFn;
   /** 显示并聚焦主窗口 */
   showWindow: () => void;
-  /** 触发打开收件箱（如发送 desktop:command 'open-inbox'）；可选 */
-  openInbox?: () => void;
+  /** 触发打开收件箱（如发送 desktop:command 'open-inbox'）；可选，收到点击的条目 */
+  openInbox?: (item: InboxNotificationItem) => void;
+  /** 按条目打开目标（任务/会话）；可选，缺省回退到 openInbox(item) */
+  openTarget?: (item: InboxNotificationItem) => void;
 }
 
 export interface InboxNotifierSnapshot {
@@ -151,14 +167,15 @@ export interface InboxNotifier {
 export function createInboxNotifier(deps: InboxNotifierDeps | null | undefined): InboxNotifier {
   let seenKeys = new Set<string>();
 
-  const activate = (): void => {
+  const activate = (item: InboxNotificationItem): void => {
     try {
       if (deps && typeof deps.showWindow === 'function') deps.showWindow();
     } catch {
       // 聚焦失败不影响打开收件箱
     }
     try {
-      if (deps && typeof deps.openInbox === 'function') deps.openInbox();
+      if (deps && typeof deps.openTarget === 'function') deps.openTarget(item);
+      else if (deps && typeof deps.openInbox === 'function') deps.openInbox(item);
     } catch {
       // 通知点击回调中的异常不外抛
     }
@@ -182,7 +199,7 @@ export function createInboxNotifier(deps: InboxNotifierDeps | null | undefined):
         const onClick = (): void => {
           if (activated) return;
           activated = true;
-          activate();
+          activate(item);
         };
         const result = deps.notify(item, { silent, onClick });
         if (result !== false) delivered.push(item);

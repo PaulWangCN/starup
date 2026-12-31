@@ -62,7 +62,8 @@ function textAttachmentName(baseName: string): string {
   return `${stem}.txt`;
 }
 
-function sessionDirName(sessionId: string): string {
+/** 会话附件目录名：会话 id 的哈希（分叉复制附件时，store 需要按同一规则构造新会话的相对文件名）。 */
+export function sessionDirName(sessionId: string): string {
   // 用哈希当目录名，避免任何会话 id 字符影响磁盘路径；原 session_id 仍由数据库校验归属。
   return createHash('sha256').update(sessionId).digest('hex').slice(0, 32);
 }

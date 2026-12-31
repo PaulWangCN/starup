@@ -228,6 +228,19 @@
   color: var(--text-4);
 }
 
+/* 侧栏「浏览器通知」开关：复用 theme-toggle 结构，开启时图标与状态高亮 */
+.notify-toggle .theme-toggle-icon {
+  transition: color var(--t-fast) ease;
+}
+
+.notify-toggle.is-on .theme-toggle-icon {
+  color: var(--accent);
+}
+
+.notify-toggle.is-on .theme-toggle-state {
+  color: var(--accent);
+}
+
 .app-sidebar-meta {
   display: flex;
   align-items: center;

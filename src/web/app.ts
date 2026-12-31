@@ -16,7 +16,7 @@ import {
   saveReceiptSettings,
   verifyDeliveryReceipt,
 } from './receipt';
-import { BadRequestError, ConflictError, HttpError, NotFoundError } from './types';
+import { BadRequestError, ConflictError, HttpError, NotFoundError, type SearchResponse } from './types';
 import { MAX_CHAT_DRAFT_CHARS } from '../shared/chatDraft';
 import {
   activateProvider,
@@ -110,6 +110,11 @@ import {
 } from './sandbox';
 
 const express = require('express');
+
+/** 全局搜索（GET /api/search）：查询词上限、默认与最大返回条数。 */
+const SEARCH_QUERY_MAX_CHARS = 200;
+const SEARCH_DEFAULT_LIMIT = 20;
+const SEARCH_MAX_LIMIT = 50;
 
 export interface WebAppOptions {
   version?: string;
@@ -974,6 +979,30 @@ export function createWebApp(
     return out;
   }
 
+  // ------------------------------------------------------------ 全局搜索（命令面板 ⌘K）
+  // 独立路径 /api/search，不与 /api/sessions/:id 之类通配冲突；q 去空白后为空或过长都按 400 拒绝。
+  app.get(
+    '/api/search',
+    h((req: any, res: any) => {
+      const raw = typeof req.query.q === 'string' ? req.query.q : '';
+      const q = raw.trim();
+      if (!q) throw new BadRequestError('q 不能为空');
+      if (q.length > SEARCH_QUERY_MAX_CHARS) {
+        throw new BadRequestError(`q 过长（最多 ${SEARCH_QUERY_MAX_CHARS} 字符）`);
+      }
+      let limit = SEARCH_DEFAULT_LIMIT;
+      const rawLimit = req.query.limit;
+      if (rawLimit !== undefined && rawLimit !== '') {
+        const n = Number(rawLimit);
+        if (!Number.isFinite(n)) throw new BadRequestError(`limit 必须是 1–${SEARCH_MAX_LIMIT} 的整数`);
+        limit = Math.min(SEARCH_MAX_LIMIT, Math.max(1, Math.trunc(n)));
+      }
+      const items = store.searchAll(q, limit);
+      const payload: SearchResponse = { query: q, total: items.length, items };
+      res.json(payload);
+    })
+  );
+
   // ------------------------------------------------------------ 会话 / 消息
   app.get(
     '/api/sessions',
@@ -1000,6 +1029,24 @@ export function createWebApp(
     '/api/sessions',
     h(async (req: any, res: any) => {
       const session = await runner.createChatSession(req.body || {});
+      res.status(201).json({ session });
+    })
+  );
+
+  // 对话分叉：把源对话截至 messageId（含）的历史复制成一个新的普通对话会话；缺省 messageId 复制全部消息。
+  // 源会话保持不变；仅普通对话（kind='chat'）支持分叉，任务/流程步骤会话返回 409。
+  app.post(
+    '/api/sessions/:id/fork',
+    h(async (req: any, res: any) => {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const rawMessageId = body.messageId;
+      if (rawMessageId !== undefined && rawMessageId !== null && typeof rawMessageId !== 'string') {
+        throw new BadRequestError('messageId 必须是字符串');
+      }
+      const messageId = typeof rawMessageId === 'string' && rawMessageId ? rawMessageId : undefined;
+      const row = store.forkSession(req.params.id, messageId);
+      const session = await runner.sessionDetail(row);
+      broadcast('sessions', session.id);
       res.status(201).json({ session });
     })
   );

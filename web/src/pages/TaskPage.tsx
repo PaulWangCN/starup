@@ -9,7 +9,6 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
-  CornerDownRight,
   FileText,
   Gauge,
   GitCompare,
@@ -46,6 +45,7 @@ import { DeliveryChip, DeliveryStatusBadge, TaskOutcomePanel } from '../componen
 import { AgentQuestionCard } from '../components/AgentQuestionCard';
 import { AcpRefText } from '../components/chat/AcpRefTag';
 import { Composer } from '../components/chat/Composer';
+import { QueuedMessages } from '../components/chat/QueuedMessages';
 import { MessageAttachments } from '../components/chat/MessageAttachments';
 import { ModelSwitcher } from '../components/chat/ModelSwitcher';
 import { ThinkingSwitcher } from '../components/chat/ThinkingSwitcher';
@@ -68,12 +68,10 @@ import {
 } from '../lib/taskChatComposer';
 import {
   appendQueuedMessage,
+  canMoveQueuedMessage,
+  editQueuedMessageText,
+  moveQueuedMessage,
   nextAutoFailedOnRunningChange,
-  queueItemActionLabel,
-  queueItemBlocked,
-  queueItemBusy,
-  queueItemFailed,
-  queueItemSummary,
   removeQueuedMessage,
   shouldAutoSendQueueHead,
   steerResultRemovesQueued,
@@ -1114,6 +1112,21 @@ export function TaskPage({ taskId }: { taskId: string }) {
     if (steeringRef.current === id || autoSendingId === id) return;
     updateQueue((prev) => removeQueuedMessage(prev, id));
     autoFailedRef.current.delete(id);
+  };
+
+  /** 排队项上移 / 下移一位（调整自动发送与插话顺序）；在途项不可移动。 */
+  const moveQueued = (id: string, direction: -1 | 1) => {
+    if (steeringRef.current === id || autoSendingId === id) return;
+    if (!canMoveQueuedMessage(queueRef.current, id, direction)) return;
+    updateQueue((prev) => moveQueuedMessage(prev, id, direction));
+  };
+
+  /** 保存排队项编辑：空内容拒绝（保持编辑态）；成功后该项可重新尝试自动发送。 */
+  const editQueuedText = (id: string, text: string): boolean => {
+    if (!text.trim()) return false;
+    updateQueue((prev) => editQueuedMessageText(prev, id, text));
+    autoFailedRef.current.delete(id);
+    return true;
   };
 
   /** 停止当前运行；停止后刷新任务数据（轮询也会继续更新）。 */
@@ -2498,64 +2511,17 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 )}
               </div>
               <div className="task-composer" ref={chatComposerRef}>
-                {queued.length > 0 && (
-                  <div className="chat-queue task-chat-queue" role="region" aria-label="排队待发送消息">
-                    <div className="chat-queue-head">
-                      <Clock size={12} aria-hidden="true" />
-                      <span className="chat-queue-title">排队消息（{queued.length}）</span>
-                      <span className="chat-queue-sub">
-                        当前运行结束后按顺序自动发送；点击排队项可立即插话
-                      </span>
-                    </div>
-                    <ul className="chat-queue-list">
-                      {queued.map((item) => {
-                        const busy = queueItemBusy(item.id, steeringId, autoSendingId);
-                        const blocked = queueItemBlocked(steeringId, autoSendingId);
-                        const failed = queueItemFailed(item.id, autoFailedRef.current, busy);
-                        const summary = queueItemSummary(item.text);
-                        return (
-                          <li
-                            key={item.id}
-                            className={cx('chat-queue-item', busy && 'is-busy', failed && 'is-failed')}
-                          >
-                            <button
-                              type="button"
-                              className="chat-queue-main"
-                              onClick={() => void handleSteerQueued(item.id)}
-                              disabled={busy || blocked}
-                              title="立即发送给正在运行的总控，不等待本轮结束"
-                              aria-label={`立即插话：${summary || '（仅附件）'}`}
-                            >
-                              <CornerDownRight size={13} aria-hidden="true" className="chat-queue-steer-icon" />
-                              <span className="chat-queue-text">{summary || '（仅附件）'}</span>
-                              {item.attachments.length > 0 && (
-                                <span className="chat-queue-attachments">附件 {item.attachments.length}</span>
-                              )}
-                              <span className="chat-queue-action">
-                                {busy && <Loader2 size={12} className="spin" aria-hidden="true" />}
-                                {queueItemActionLabel({
-                                  steering: steeringId === item.id,
-                                  autoSending: autoSendingId === item.id,
-                                  failed,
-                                })}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              className="chat-queue-remove"
-                              onClick={() => removeQueued(item.id)}
-                              disabled={busy}
-                              title="移除这条排队消息"
-                              aria-label="移除排队消息"
-                            >
-                              <X size={13} aria-hidden="true" />
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                )}
+                <QueuedMessages
+                  items={queued}
+                  className="task-chat-queue"
+                  steeringId={steeringId}
+                  autoSendingId={autoSendingId}
+                  failedIds={autoFailedRef.current}
+                  onSteer={(id) => void handleSteerQueued(id)}
+                  onRemove={removeQueued}
+                  onMove={moveQueued}
+                  onEdit={editQueuedText}
+                />
                 <Composer
                   key={taskId}
                   running={chatRunning}

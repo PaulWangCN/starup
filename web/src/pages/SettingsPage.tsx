@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import '../styles/settings.css';
 import '../styles/settings-assistant.css';
 import {
@@ -42,6 +42,8 @@ import { SubagentModelPanel } from '../components/settings/SubagentModelPanel';
 import { ModelsPage } from './ModelsPage';
 import { useUpdate } from '../components/update/UpdateProvider';
 import { useTheme } from '../hooks/useTheme';
+import { useReadingPrefs } from '../hooks/useReadingPrefs';
+import type { ReadingPrefs } from '../lib/readingPrefs';
 import { copyText } from '../lib/clipboard';
 import { cx } from '../lib/cx';
 import { formatDateTime, relativeTime } from '../lib/format';
@@ -65,6 +67,81 @@ function CopyButton({ text, label, onCopied, onFailed }: { text: string; label: 
     </IconButton>
   );
 }
+
+interface SegmentedOption<T extends string> {
+  value: T;
+  label: string;
+}
+
+/** 轻量分段单选按钮组：role=radiogroup，左右方向键切换并移动焦点。 */
+function SegmentedControl<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: SegmentedOption<T>[];
+  onChange: (next: T) => void;
+}) {
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'ArrowUp' && event.key !== 'ArrowDown') {
+      return;
+    }
+    const delta = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
+    const index = options.findIndex((option) => option.value === value);
+    if (index < 0) return;
+    event.preventDefault();
+    const next = options[(index + delta + options.length) % options.length];
+    onChange(next.value);
+    event.currentTarget.querySelector<HTMLButtonElement>(`[data-value="${next.value}"]`)?.focus();
+  };
+
+  return (
+    <div className="reading-seg" role="radiogroup" aria-label={label} onKeyDown={onKeyDown}>
+      {options.map((option) => {
+        const active = option.value === value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            tabIndex={active ? 0 : -1}
+            data-value={option.value}
+            className={cx('reading-seg-btn', active && 'is-active')}
+            onClick={() => onChange(option.value)}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const READING_WIDTH_OPTIONS: SegmentedOption<ReadingPrefs['width']>[] = [
+  { value: 'standard', label: '标准' },
+  { value: 'wide', label: '宽屏' },
+  { value: 'full', label: '铺满' },
+];
+
+const READING_FONT_SIZE_OPTIONS: SegmentedOption<ReadingPrefs['fontSize']>[] = [
+  { value: 'small', label: '小' },
+  { value: 'standard', label: '标准' },
+  { value: 'large', label: '大' },
+];
+
+const READING_DENSITY_OPTIONS: SegmentedOption<ReadingPrefs['density']>[] = [
+  { value: 'comfortable', label: '舒适' },
+  { value: 'compact', label: '紧凑' },
+];
+
+const READING_MOTION_OPTIONS: SegmentedOption<ReadingPrefs['motion']>[] = [
+  { value: 'system', label: '跟随系统' },
+  { value: 'reduce', label: '减少动效' },
+];
 
 type SettingsSectionId =
   | 'models'
@@ -141,7 +218,8 @@ const SETTINGS_SECTION_GROUPS: SettingsSectionGroup[] = [
 
 export function SettingsPage() {
   const toast = useToast();
-  const { theme, setTheme } = useTheme();
+  const { preference, setPreference } = useTheme();
+  const [readingPrefs, updateReadingPrefs] = useReadingPrefs();
   const update = useUpdate();
   const desktop = isDesktop();
   const [section, setSection] = useState<SettingsSectionId>('models');
@@ -723,16 +801,16 @@ export function SettingsPage() {
                         外观
                       </h2>
                       <p className="section-desc">
-                        选择界面主题，立即生效并持久化到浏览器 <code className="mono">localStorage['starup.theme']</code>；侧栏底部也提供快捷切换。
+                        选择界面主题，立即生效并持久化到浏览器 <code className="mono">localStorage['starup.theme']</code>；「跟随系统」会随系统的深浅色设置自动切换。侧栏底部也提供快捷切换。
                       </p>
                     </div>
                   </div>
                   <div className="theme-cards" role="group" aria-label="界面主题">
                     <button
                       type="button"
-                      className={cx('theme-card', theme === 'dark' && 'is-active')}
-                      aria-pressed={theme === 'dark'}
-                      onClick={() => setTheme('dark')}
+                      className={cx('theme-card', preference === 'dark' && 'is-active')}
+                      aria-pressed={preference === 'dark'}
+                      onClick={() => setPreference('dark')}
                     >
                       <span className="theme-preview theme-preview-dark" aria-hidden="true">
                         <span className="tp-side">
@@ -755,16 +833,16 @@ export function SettingsPage() {
                           深色
                         </span>
                         <span className="theme-card-desc">低亮度黑灰层级，适合长时间专注</span>
-                        <span className={cx('theme-card-check', theme === 'dark' && 'is-on')} aria-hidden="true">
-                          {theme === 'dark' && <Check size={13} strokeWidth={3} />}
+                        <span className={cx('theme-card-check', preference === 'dark' && 'is-on')} aria-hidden="true">
+                          {preference === 'dark' && <Check size={13} strokeWidth={3} />}
                         </span>
                       </span>
                     </button>
                     <button
                       type="button"
-                      className={cx('theme-card', theme === 'light' && 'is-active')}
-                      aria-pressed={theme === 'light'}
-                      onClick={() => setTheme('light')}
+                      className={cx('theme-card', preference === 'light' && 'is-active')}
+                      aria-pressed={preference === 'light'}
+                      onClick={() => setPreference('light')}
                     >
                       <span className="theme-preview theme-preview-light" aria-hidden="true">
                         <span className="tp-side">
@@ -787,11 +865,114 @@ export function SettingsPage() {
                           浅色
                         </span>
                         <span className="theme-card-desc">明亮白底与清晰边框，适合白天与投屏</span>
-                        <span className={cx('theme-card-check', theme === 'light' && 'is-on')} aria-hidden="true">
-                          {theme === 'light' && <Check size={13} strokeWidth={3} />}
+                        <span className={cx('theme-card-check', preference === 'light' && 'is-on')} aria-hidden="true">
+                          {preference === 'light' && <Check size={13} strokeWidth={3} />}
                         </span>
                       </span>
                     </button>
+                    <button
+                      type="button"
+                      className={cx('theme-card', preference === 'system' && 'is-active')}
+                      aria-pressed={preference === 'system'}
+                      onClick={() => setPreference('system')}
+                    >
+                      <span className="theme-preview theme-preview-system" aria-hidden="true">
+                        <span className="tp-side">
+                          <span className="tp-dot is-accent" />
+                          <span className="tp-line" style={{ width: '70%' }} />
+                          <span className="tp-line" style={{ width: '55%' }} />
+                          <span className="tp-line is-active" style={{ width: '82%' }} />
+                          <span className="tp-line" style={{ width: '60%' }} />
+                        </span>
+                        <span className="tp-main">
+                          <span className="tp-line is-title" style={{ width: '40%' }} />
+                          <span className="tp-bubble is-user" />
+                          <span className="tp-bubble is-ai" />
+                          <span className="tp-bubble is-ai is-short" />
+                        </span>
+                      </span>
+                      <span className="theme-card-foot">
+                        <span className="theme-card-name">
+                          <Monitor size={15} aria-hidden="true" />
+                          跟随系统
+                        </span>
+                        <span className="theme-card-desc">跟随操作系统的深浅色设置自动切换</span>
+                        <span className={cx('theme-card-check', preference === 'system' && 'is-on')} aria-hidden="true">
+                          {preference === 'system' && <Check size={13} strokeWidth={3} />}
+                        </span>
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* ---------- 阅读 ---------- */}
+                  <div className="reading-settings" role="group" aria-labelledby="settings-reading-title">
+                    <div className="reading-settings-head">
+                      <h3 className="reading-settings-title" id="settings-reading-title">
+                        阅读
+                      </h3>
+                      <p className="reading-settings-desc">
+                        调整正文与消息的阅读宽度、内容字号、信息密度和动效；改动立即生效并持久化到浏览器{' '}
+                        <code className="mono">localStorage['starup.reading']</code>。
+                      </p>
+                    </div>
+                    <div className="reading-rows">
+                      <div className="reading-row">
+                        <div className="reading-row-main">
+                          <span className="reading-row-label" id="reading-width-label">
+                            阅读宽度
+                          </span>
+                          <span className="reading-row-hint">标准保持现有版心；宽屏 / 铺满放宽对话正文列与输入区</span>
+                        </div>
+                        <SegmentedControl
+                          label="阅读宽度"
+                          value={readingPrefs.width}
+                          options={READING_WIDTH_OPTIONS}
+                          onChange={(width) => updateReadingPrefs({ width })}
+                        />
+                      </div>
+                      <div className="reading-row">
+                        <div className="reading-row-main">
+                          <span className="reading-row-label" id="reading-font-size-label">
+                            内容字号
+                          </span>
+                          <span className="reading-row-hint">只作用于 Markdown 正文与消息正文，不放大界面其他区域</span>
+                        </div>
+                        <SegmentedControl
+                          label="内容字号"
+                          value={readingPrefs.fontSize}
+                          options={READING_FONT_SIZE_OPTIONS}
+                          onChange={(fontSize) => updateReadingPrefs({ fontSize })}
+                        />
+                      </div>
+                      <div className="reading-row">
+                        <div className="reading-row-main">
+                          <span className="reading-row-label" id="reading-density-label">
+                            信息密度
+                          </span>
+                          <span className="reading-row-hint">紧凑会略微收紧消息、列表与卡片间距</span>
+                        </div>
+                        <SegmentedControl
+                          label="信息密度"
+                          value={readingPrefs.density}
+                          options={READING_DENSITY_OPTIONS}
+                          onChange={(density) => updateReadingPrefs({ density })}
+                        />
+                      </div>
+                      <div className="reading-row">
+                        <div className="reading-row-main">
+                          <span className="reading-row-label" id="reading-motion-label">
+                            动效
+                          </span>
+                          <span className="reading-row-hint">跟随系统时沿用系统的「减少动态效果」设置</span>
+                        </div>
+                        <SegmentedControl
+                          label="动效"
+                          value={readingPrefs.motion}
+                          options={READING_MOTION_OPTIONS}
+                          onChange={(motion) => updateReadingPrefs({ motion })}
+                        />
+                      </div>
+                    </div>
                   </div>
                 </section>
               </div>

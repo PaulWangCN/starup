@@ -49,6 +49,7 @@ import type {
   ScheduleInput,
   ScheduleMeta,
   ScheduleRun,
+  SearchResponse,
   SendMessageResponse,
   Session,
   SessionContextView,
@@ -388,6 +389,11 @@ export const api = {
     request<{ habit: GitHabit }>('PUT', `/workspaces/${enc(id)}/git-habit`, { text }),
   fsList: (path?: string) => request<FsListResponse>('GET', `/fs/list${qs({ path })}`),
 
+  // ---------- 全局搜索（命令面板 ⌘K） ----------
+  /** 全文搜索任务 / 会话 / 消息（服务端已按「标题命中在前、消息按时间倒序」排好序）。 */
+  search: (query: string, limit?: number) =>
+    request<SearchResponse>('GET', `/search${qs({ q: query, limit: limit === undefined ? undefined : String(limit) })}`),
+
   // ---------- 会话与对话 ----------
   listSessions: (
     params: { kind?: 'chat' | 'task'; workspaceId?: string; includeArchived?: boolean } = {},
@@ -405,6 +411,12 @@ export const api = {
   updateSession: (id: string, body: { title?: string; archived?: boolean }) =>
     request<{ session: Session }>('PATCH', `/sessions/${enc(id)}`, body),
   deleteSession: (id: string) => request<DeleteSessionResponse>('DELETE', `/sessions/${enc(id)}`),
+  /**
+   * 对话分叉：把当前对话截至 messageId（含）的历史复制为一个新的普通对话会话（源会话不变）。
+   * 缺省 messageId 时复制全部消息；仅普通对话（kind='chat'）支持分叉。
+   */
+  forkSession: (id: string, messageId?: string) =>
+    request<{ session: Session }>('POST', `/sessions/${enc(id)}/fork`, messageId ? { messageId } : {}),
   /** 读取会话输入框草稿（文字 + 待发送附件元数据；服务端持久化：重启应用、换端打开同一数据目录都能恢复）。 */
   getSessionDraft: (id: string) =>
     request<{ draft: string; attachments: UiAttachment[] }>('GET', `/sessions/${enc(id)}/draft`),

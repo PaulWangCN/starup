@@ -1,7 +1,7 @@
 import { isValidElement, memo, useState, type ComponentProps, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, ImageOff } from 'lucide-react';
 import { cx } from '../lib/cx';
 import { copyText } from '../lib/clipboard';
 import { useToast } from './ToastProvider';
@@ -65,6 +65,129 @@ function PreBlock({ children }: { children?: ReactNode }) {
     <pre className="code-block-pre">
       <code>{children}</code>
     </pre>
+  );
+}
+
+// ── 外链图片：默认不自动加载跨源图片（隐私 / 追踪像素），点击后再请求 ──────────
+
+type MarkdownImageProps = ComponentProps<'img'> & { node?: unknown };
+
+/**
+ * 按浏览器规则把图片地址解析为绝对 URL：反斜杠在 WHATWG URL 解析里等价于斜杠
+ * （如 `\\evil.example/x.png`、`/\evil.example/x.png` 都会解析到 evil.example），
+ * 这里先统一替换再解析，避免协议相对 / 反斜杠形式绕过同源比较。
+ */
+function parseImageUrl(src: string): URL | null {
+  const value = src.trim();
+  if (!value) return null;
+  try {
+    const base = typeof window !== 'undefined' && window.location ? window.location.href : undefined;
+    return new URL(value.replace(/\\/g, '/'), base);
+  } catch {
+    return null;
+  }
+}
+
+function classifyImageSrc(src: string): 'direct' | 'external' | 'blocked' {
+  const value = src.trim();
+  if (!value) return 'blocked';
+  if (/^(data|blob):/i.test(value)) return 'direct';
+  // javascript: / file: 等非 http(s) 协议一律不加载
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^https?:/i.test(value)) return 'blocked';
+  const looksAbsolute = /^https?:/i.test(value) || /^(https?:)?[\/\\]{2}/i.test(value);
+  const parsed = parseImageUrl(value);
+  if (!parsed) {
+    // 无法解析：疑似绝对 / 协议相对 / 反斜杠地址按外部处理，其余相对路径按同源
+    return looksAbsolute ? 'external' : 'direct';
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'blocked';
+  const origin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
+  // 无 window（非浏览器环境）时无法比较源：绝对地址按外部处理，相对路径按同源
+  if (!origin) return looksAbsolute ? 'external' : 'direct';
+  return parsed.origin === origin ? 'direct' : 'external';
+}
+
+function imageHost(src: string): string {
+  return parseImageUrl(src)?.host ?? '';
+}
+
+function toPixel(value: number | string | undefined): number {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string') {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : NaN;
+  }
+  return NaN;
+}
+
+function MarkdownImage(props: MarkdownImageProps) {
+  // react-markdown 会附带 AST 节点 node，不能透传到 DOM。
+  const { node: _node, src, alt, title, width, height, className, ...rest } = props;
+  void _node;
+  const [loaded, setLoaded] = useState(false);
+  const source = typeof src === 'string' ? src : '';
+  const safeAlt = typeof alt === 'string' ? alt : '';
+  const kind = classifyImageSrc(source);
+  // 追踪像素特征：宽高都声明且都不超过 2px —— 只显示占位，不自动加载也不提供加载入口。
+  const w = toPixel(width);
+  const h = toPixel(height);
+  const trackingPixel = Number.isFinite(w) && Number.isFinite(h) && w <= 2 && h <= 2;
+
+  if (kind === 'direct' && !trackingPixel) {
+    return (
+      <img
+        src={source}
+        alt={safeAlt}
+        title={title}
+        width={width}
+        height={height}
+        className={cx('md-image', className)}
+        {...rest}
+      />
+    );
+  }
+
+  if (kind === 'blocked' || trackingPixel) {
+    const label = trackingPixel ? '已阻止加载追踪图片' : '外部图片已阻止加载';
+    return (
+      <span className="md-ext-image is-blocked" role="img" aria-label={safeAlt ? `${safeAlt}（${label}）` : label}>
+        <ImageOff size={14} aria-hidden="true" />
+        <span className="md-ext-image-text">{label}</span>
+      </span>
+    );
+  }
+
+  if (loaded) {
+    return (
+      <img
+        src={source}
+        alt={safeAlt}
+        title={title}
+        width={width}
+        height={height}
+        className={cx('md-image', className)}
+        {...rest}
+      />
+    );
+  }
+
+  const host = imageHost(source);
+  return (
+    <button
+      type="button"
+      className="md-ext-image"
+      onClick={() => setLoaded(true)}
+      aria-label={
+        safeAlt
+          ? `外部图片：${safeAlt}${host ? `（来自 ${host}）` : ''}，点击加载`
+          : `外部图片${host ? `（来自 ${host}）` : ''}，点击加载`
+      }
+      title="外部图片不会自动加载，点击后才会请求该地址"
+    >
+      <ImageOff size={14} aria-hidden="true" />
+      <span className="md-ext-image-text">外部图片 · 点击加载</span>
+      {host && <span className="md-ext-image-host">{host}</span>}
+    </button>
   );
 }
 
@@ -154,6 +277,7 @@ const COMPONENTS: ComponentProps<typeof ReactMarkdown>['components'] = {
       <table>{children}</table>
     </div>
   ),
+  img: (props) => <MarkdownImage {...props} />,
 };
 
 export const Markdown = memo(function Markdown({ content }: { content: string }) {

@@ -986,7 +986,7 @@
   border-radius: 9px;
   background: var(--bg-muted);
   border-left: 2px solid var(--accent);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--content-font-scale, 1));
   line-height: 1.65;
   color: var(--text-2);
   overflow-wrap: anywhere;
@@ -1158,7 +1158,7 @@
   max-width: 92%;
   padding: 9px 11px;
   border-radius: 12px;
-  font-size: 13px;
+  font-size: calc(13px * var(--content-font-scale, 1));
   line-height: 1.62;
   border: 1px solid var(--border);
   background: var(--bg-elev);

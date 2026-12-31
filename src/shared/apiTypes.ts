@@ -1095,6 +1095,8 @@ export interface Schedule {
   agentName: string | null;
   isolation: boolean;
   autoApprovePlan: boolean;
+  /** 可选前置检查脚本：每次触发前在工作区执行，退出码 0 才真正创建任务/发起对话；空串表示不启用。 */
+  gateCommand: string;
   lastRunAt: number | null;
   lastStatus: ScheduleRunStatus | null;
   lastError: string | null;
@@ -1115,6 +1117,8 @@ export interface ScheduleInput {
   target?: ScheduleTarget;
   isolation?: boolean;
   autoApprovePlan?: boolean;
+  /** 可选前置检查脚本；留空 / null 表示不启用。 */
+  gateCommand?: string | null;
 }
 
 /** 一次定时触发或手动立即运行的审计记录；status=started 表示目标已被创建并启动。 */
@@ -2234,4 +2238,30 @@ export interface WebSearchTestResult {
   attempts?: WebSearchAttempt[];
   totalMs?: number;
   error?: string;
+}
+
+// ------------------------------------------------------------------ 2.9 全局搜索（命令面板）
+
+/**
+ * 全局搜索单条命中（GET /api/search）：
+ * - task / session：命中会话标题或描述，id = sessionId，snippet 为描述（或标题）命中附近片段；
+ * - message：命中消息正文 / 推理 / 工具调用，id = messageId，sessionId 为所属会话，title 取会话标题。
+ */
+export interface SearchHit {
+  kind: 'task' | 'session' | 'message';
+  id: string;
+  sessionId: string;
+  title: string;
+  snippet: string;
+  /** 仅 message 命中携带：消息角色（user / assistant / tool / error …）。 */
+  role?: string;
+  /** 命中时间：task/session 取最近更新时间，message 取消息创建时间（毫秒）。 */
+  at: number;
+}
+
+/** GET /api/search?q=&limit= 响应：total 为本次实际返回条数（受 limit 限制）。 */
+export interface SearchResponse {
+  query: string;
+  total: number;
+  items: SearchHit[];
 }

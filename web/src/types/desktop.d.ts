@@ -12,7 +12,17 @@
  * - show-update：打开更新中心（主进程已完成检查或静默发现更新时）；
  * - check-updates：打开更新中心并发起一次手动检查（菜单「检查更新…」）。
  */
-type StarUpDesktopCommand = 'new-chat' | 'open-settings' | 'open-inbox' | 'open-models' | 'show-update' | 'check-updates';
+type StarUpDesktopCommand =
+  | 'new-chat'
+  | 'open-settings'
+  | 'open-inbox'
+  | 'open-models'
+  | 'show-update'
+  | 'check-updates'
+  /** 通知/命令点击直达：目标为任务主页 #/tasks/:taskId */
+  | `open-task:${string}`
+  /** 通知/命令点击直达：目标为对话会话 #/chat/:sessionId */
+  | `open-session:${string}`;
 
 /** 桌面端更新的生命周期阶段。 */
 type StarUpUpdatePhase =
@@ -87,12 +97,18 @@ interface StarUpDesktopPreferences {
   inboxNotificationsSilent: boolean;
 }
 
-/** 收件箱快照条目；仅 id/key/title/body 会跨 IPC，主进程按稳定 key 去重。 */
+/** 收件箱快照条目；仅 id/key/title/body 与 taskId/sessionId/targetKind 会跨 IPC，主进程按稳定 key 去重。 */
 interface StarUpInboxSnapshotItem {
   id: string | number;
   key?: string | number;
   title?: string;
   body?: string;
+  /** 归属任务 id（通知点击直达任务） */
+  taskId?: string;
+  /** 对话类条目所属会话 id（通知点击直达对话） */
+  sessionId?: string;
+  /** 条目归属目标；缺省按任务处理 */
+  targetKind?: 'task' | 'chat';
 }
 
 interface StarUpDesktopBridge {

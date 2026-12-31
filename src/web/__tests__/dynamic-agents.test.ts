@@ -265,6 +265,7 @@ test('旧版升级：旧内置角色彻底删除，会话/步骤/运行/用量/�
     agentName: null,
     isolation: false,
     autoApprovePlan: false,
+    gateCommand: '',
     lastRunAt: null,
     lastStatus: null,
     lastError: null,

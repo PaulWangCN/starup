@@ -1,0 +1,373 @@
+/* 全局命令面板（⌘K）、快捷键总览与 G 序列提示。颜色全部走 tokens.css 变量，深浅色主题自适应。 */
+
+.cmdk-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 12vh 16px 24px;
+  background: var(--bg-backdrop);
+  animation: overlay-in 150ms ease;
+}
+
+.cmdk-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 100%);
+  max-height: min(70vh, 640px);
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-lg);
+  outline: none;
+  animation: modal-in 180ms var(--ease-out);
+}
+
+/* 输入行 */
+.cmdk-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--divider);
+  color: var(--text-3);
+}
+
+.cmdk-input {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.5;
+  outline: none;
+}
+
+.cmdk-input::placeholder {
+  color: var(--text-4);
+}
+
+.cmdk-spin {
+  flex: none;
+  animation: spin 900ms linear infinite;
+}
+
+/* 结果区 */
+.cmdk-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 8px 10px;
+}
+
+.cmdk-section + .cmdk-section {
+  margin-top: 6px;
+}
+
+.cmdk-section-title {
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-4);
+}
+
+.cmdk-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cmdk-row.is-active {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.cmdk-row-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  color: var(--text-2);
+}
+
+.cmdk-row.is-active .cmdk-row-icon {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.cmdk-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.cmdk-row-title {
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 1.4;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmdk-row-sub {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmdk-row.is-active .cmdk-row-sub {
+  color: var(--text-2);
+}
+
+.cmdk-row-badge {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-inset);
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.cmdk-status,
+.cmdk-empty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+
+.cmdk-error {
+  margin: 6px 4px;
+  padding: 7px 10px;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* 交给智能体 */
+.cmdk-agent {
+  padding: 6px 10px;
+  border-top: 1px solid var(--divider);
+}
+
+.cmdk-agent-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-inset);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cmdk-agent-btn:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.cmdk-agent-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.cmdk-agent-label {
+  flex: none;
+  color: var(--text-3);
+}
+
+.cmdk-agent-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 底部提示 */
+.cmdk-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--divider);
+  background: var(--bg-inset);
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.cmdk-foot-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cmdk-foot-tip {
+  margin-left: auto;
+}
+
+.cmdk-panel kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-panel);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+/* 快捷键总览 */
+.cmdk-shortcuts {
+  width: min(520px, 100%);
+}
+
+.cmdk-shortcuts-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--divider);
+  color: var(--text-2);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.cmdk-shortcuts-title {
+  flex: 1;
+}
+
+.cmdk-shortcuts-close {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-inset);
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.cmdk-shortcuts-close:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.cmdk-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+
+.cmdk-shortcut-row:hover {
+  background: var(--bg-hover);
+}
+
+.cmdk-shortcut-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.cmdk-shortcut-desc {
+  color: var(--text-2);
+  text-align: right;
+}
+
+/* G 序列等待提示（右下角轻量浮层） */
+.cmdk-seq-hint {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1250;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-pop);
+  color: var(--text-2);
+  font-size: 12px;
+  animation: modal-in 140ms var(--ease-out);
+}
+
+.cmdk-seq-hint kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-inset);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 650;
+}
+
+@media (max-width: 640px) {
+  .cmdk-overlay {
+    padding: 8vh 10px 16px;
+  }
+
+  .cmdk-foot-tip {
+    margin-left: 0;
+  }
+}
