@@ -500,6 +500,14 @@
   color: var(--text-2);
 }
 
+/* 前置检查脚本：卡片上截断显示命令本身 */
+.sched-gate-code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
 /* 最近一次运行 */
 
 .sched-last {
@@ -1541,6 +1549,12 @@
   font-family: var(--font-mono);
   font-size: 13px;
   letter-spacing: 0.02em;
+}
+
+.sched-gate-input {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
 }
 
 .sched-interval-row {

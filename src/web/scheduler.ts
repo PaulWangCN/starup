@@ -7,6 +7,8 @@
  * - 全程本机时区、5 秒巡检；离线期间错过多次只补跑一次；单次任务触发后自动停用。
  * - 连续失败达到 AUTO_PAUSE_AFTER 次自动暂停，避免无人值守时反复失败烧模型费用。
  * - 可选 autoApprovePlan：任务进入 plan_review 后由本服务自动批准（复用 orchestrator.approvePlan）。
+ * - 可选 gateCommand（前置检查脚本）：真正创建任务/发起对话前先在工作区执行，退出码 0 才继续；
+ *   非 0 / 超时 / 执行出错则记一条 skipped 运行并跳过本次，不消耗模型额度、不计入连续失败。
  */
 import { WebStore } from './store';
 import {
@@ -27,6 +29,7 @@ import { ensureDefaultWorkspace } from './workspaces';
 import { getGitInfo } from './git';
 import { COORDINATOR_AGENT_ID } from './roles';
 import { coordinatorAgentView } from './agents';
+import { runControlledExec, type ControlledExecResult } from './sandbox';
 
 export interface ScheduleRunnerLike {
   createTask(body: any): Promise<{ task: { id: string; title?: string }; runId?: string | null }>;
@@ -40,11 +43,27 @@ export interface ScheduleOrchestratorLike {
   approvePlan(taskId: string): any;
 }
 
+/** 前置检查脚本的受控执行函数签名（默认 sandbox.runControlledExec；测试可注入等价桩）。 */
+export type ScheduleGateExecFn = (opts: {
+  command: string;
+  cwd: string;
+  timeoutMs: number;
+  maxOutput: number;
+}) => Promise<ControlledExecResult>;
+
 /** 连续失败达到此次数后自动暂停。 */
 export const SCHEDULE_AUTO_PAUSE_AFTER = 5;
+/** 前置检查脚本的单次执行超时（毫秒）。 */
+export const SCHEDULE_GATE_TIMEOUT_MS = 60_000;
 const TICK_MS = 5000;
 const MAX_PROMPT_CHARS = 20000;
 const MAX_NAME_CHARS = 120;
+/** 前置检查脚本内容上限。 */
+const MAX_GATE_COMMAND_CHARS = 2000;
+/** 前置检查输出采集上限（只需看尾部摘要）。 */
+const GATE_MAX_OUTPUT = 4000;
+/** 跳过运行记录里 error 的长度上限。 */
+const GATE_ERROR_MAX_CHARS = 500;
 /** 自动批准只检查每个定时任务最近这些运行。 */
 const APPROVAL_LOOKBACK_RUNS = 20;
 
@@ -107,6 +126,32 @@ function optionalBool(v: unknown, field: string): boolean | undefined {
   return v;
 }
 
+/** 前置检查脚本：去首尾空白；空 / null / undefined → ''（不启用）；非字符串或过长报 BadRequest。 */
+function parseGateCommand(raw: unknown): string {
+  if (raw === undefined || raw === null) return '';
+  if (typeof raw !== 'string') throw new BadRequestError('前置检查脚本必须是字符串');
+  const command = raw.trim();
+  if (!command) return '';
+  if (command.length > MAX_GATE_COMMAND_CHARS) {
+    throw new BadRequestError(`前置检查脚本过长（最多 ${MAX_GATE_COMMAND_CHARS} 字符）`);
+  }
+  return command;
+}
+
+/** 输出压成单行并保留尾部，保证写进运行历史的 error ≤ 500 字。 */
+function gateErrorDigest(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (!flat) return '';
+  return flat.length > GATE_ERROR_MAX_CHARS ? `…${flat.slice(flat.length - (GATE_ERROR_MAX_CHARS - 1))}` : flat;
+}
+
+/** 一次前置检查的结论：passed=false 时 summary/error 用于 skipped 运行记录。 */
+interface GateVerdict {
+  passed: boolean;
+  summary: string;
+  error: string | null;
+}
+
 interface TriggerFields {
   triggerType: ScheduleTriggerType;
   cronExpr: string | null;
@@ -123,14 +168,19 @@ export class ScheduleService {
   private readonly running = new Set<string>();
   /** 已经成功调用过自动批准的 taskId，避免工作流状态未及时刷新时重复调用。 */
   private readonly approvedTasks = new Set<string>();
+  /** 前置检查脚本执行器：默认走受控执行，测试可注入桩或直接覆盖该字段。 */
+  gateExec: ScheduleGateExecFn;
 
   constructor(
     private readonly store: WebStore,
     private readonly runner: ScheduleRunnerLike,
     private readonly orchestrator: ScheduleOrchestratorLike,
     private readonly onChange: (entity: string, id?: string) => void = () => {},
-    private readonly tickMs = TICK_MS
-  ) {}
+    private readonly tickMs = TICK_MS,
+    options: { gateExec?: ScheduleGateExecFn } = {}
+  ) {
+    this.gateExec = options.gateExec ?? runControlledExec;
+  }
 
   /** 启动 5 秒巡检；测试可传 autoStart=false 后手动调用 tick()。 */
   start(autoStart = true): void {
@@ -281,6 +331,8 @@ export class ScheduleService {
     const agentId = COORDINATOR_AGENT_ID;
     // 无人值守失败关闭：定时任务默认不自动批准计划，必须由用户显式开启 autoApprovePlan。
     const autoApprovePlan = optionalBool(body.autoApprovePlan, 'autoApprovePlan') ?? false;
+    // 前置检查脚本：可选，空串表示不启用。
+    const gateCommand = parseGateCommand(body.gateCommand);
 
     let isolation: boolean;
     if (target === 'chat') {
@@ -313,6 +365,7 @@ export class ScheduleService {
       agentName: null,
       isolation,
       autoApprovePlan,
+      gateCommand,
       lastRunAt: null,
       lastStatus: null,
       lastError: null,
@@ -355,6 +408,9 @@ export class ScheduleService {
 
     const autoApprove = optionalBool(body.autoApprovePlan, 'autoApprovePlan');
     if (autoApprove !== undefined) patch.autoApprovePlan = autoApprove;
+
+    // 前置检查脚本：传空串 / null 即清空；未传则保持原值。
+    if (body.gateCommand !== undefined) patch.gateCommand = parseGateCommand(body.gateCommand);
 
     // 隔离策略：chat 永远不隔离；task 按显式值 / 自动探测 / 保留原值。
     if (finalTarget === 'chat') {
@@ -604,6 +660,61 @@ export class ScheduleService {
   }
 
   /**
+   * 执行前置检查脚本：在工作区目录以受控执行跑 gateCommand。
+   * 返回 null 表示未配置检查（直接放行）；任何失败都被折成 passed=false，不向上抛错。
+   */
+  private async checkGate(s: Schedule): Promise<GateVerdict | null> {
+    const command = (s.gateCommand || '').trim();
+    if (!command) return null;
+
+    let cwd: string;
+    try {
+      cwd = this.resolveWorkspace(s.workspaceId).path;
+    } catch (e) {
+      return {
+        passed: false,
+        summary: '前置检查未能定位工作区，已跳过本次运行',
+        error: gateErrorDigest(`无法解析工作区目录：${errText(e)}`),
+      };
+    }
+
+    let outcome: ControlledExecResult;
+    try {
+      outcome = await this.gateExec({ command, cwd, timeoutMs: SCHEDULE_GATE_TIMEOUT_MS, maxOutput: GATE_MAX_OUTPUT });
+    } catch (e) {
+      return { passed: false, summary: '前置检查执行出错，已跳过本次运行', error: gateErrorDigest(errText(e)) };
+    }
+
+    const meta = outcome?.metadata;
+    const rawExit = meta?.exitCode;
+    const exitCode = typeof rawExit === 'number' && Number.isFinite(rawExit) ? rawExit : null;
+    const output = [String(outcome?.stderr ?? '').trim(), String(outcome?.stdout ?? '').trim()].filter(Boolean).join('\n');
+    const detail = output || String(outcome?.error ?? '').trim();
+
+    if (meta?.timedOut) {
+      const seconds = Math.round(SCHEDULE_GATE_TIMEOUT_MS / 1000);
+      return {
+        passed: false,
+        summary: `前置检查超时（${seconds} 秒），已跳过本次运行`,
+        error: gateErrorDigest(detail || `命令执行超时（${SCHEDULE_GATE_TIMEOUT_MS}ms）`),
+      };
+    }
+    if (exitCode === 0) return { passed: true, summary: '前置检查通过', error: null };
+    if (exitCode === null) {
+      return {
+        passed: false,
+        summary: '前置检查执行出错，已跳过本次运行',
+        error: gateErrorDigest(detail || '前置检查未能正常执行'),
+      };
+    }
+    return {
+      passed: false,
+      summary: `前置检查未通过（退出码 ${exitCode}），已跳过本次运行`,
+      error: gateErrorDigest(detail || `命令退出码 ${exitCode}`),
+    };
+  }
+
+  /**
    * 真正执行一次运行：创建任务/对话并写入 ScheduleRun 与任务状态。
    * 返回 null 表示该 schedule 正在运行（仅定时触发会走到这里）。
    */
@@ -617,6 +728,27 @@ export class ScheduleService {
     let taskId: string | null = null;
     let summary = '';
     try {
+      // 前置检查：未配置（null）或退出码 0 才继续；否则记一条 skipped 并跳过本次。
+      const gate = await this.checkGate(s);
+      if (gate && !gate.passed) {
+        const finishedAt = Date.now();
+        const run = this.buildRun(s, trigger, scheduledFor, 'skipped', startedAt, finishedAt, null, null, gate.error, gate.summary);
+        try {
+          this.store.insertScheduleRun(run);
+          // 跳过不消耗模型额度：不改 consecutiveFailures、不触发自动暂停，也不清空既有失败计数。
+          this.store.updateScheduleRow(s.id, {
+            lastRunAt: startedAt,
+            lastStatus: 'skipped',
+            lastError: null,
+            updatedAt: finishedAt,
+          });
+        } catch {
+          /* 审计/状态写入失败不掩盖跳过结果，也不应被外层 catch 误记为失败 */
+        }
+        this.emitSchedule(s.id);
+        return run;
+      }
+
       if (s.target === 'task') {
         const result = await this.runner.createTask({
           title,

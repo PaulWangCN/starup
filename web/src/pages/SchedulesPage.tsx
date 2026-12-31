@@ -31,6 +31,7 @@ import {
   RefreshCw,
   Repeat,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Zap,
@@ -611,6 +612,13 @@ function ScheduleCard({
               <span className="sched-fact-k">主控</span>
               <span className="sched-fact-v">总控</span>
             </span>
+            {schedule.gateCommand && (
+              <span className="sched-fact" title={`前置检查脚本：${schedule.gateCommand}`}>
+                <ShieldCheck size={13} aria-hidden="true" />
+                <span className="sched-fact-k">前置检查</span>
+                <span className="sched-fact-v sched-gate-code">{schedule.gateCommand}</span>
+              </span>
+            )}
           </div>
         </div>
 
@@ -837,6 +845,7 @@ export function SchedulesPage() {
   const [triggerError, setTriggerError] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
+  const [gateCommand, setGateCommand] = useState('');
   const [preset, setPreset] = useState<Preset>('daily');
   const [time, setTime] = useState('09:00');
   const [weekday, setWeekday] = useState('1');
@@ -969,10 +978,11 @@ export function SchedulesPage() {
     try {
       const res = await api.runSchedule(schedule.id);
       const run = res.run;
-      if (!res.ok || run?.status === 'failed') {
-        toast.error(`「${schedule.name}」运行失败：${run?.error || run?.summary || '未知错误'}`);
-      } else if (run?.status === 'skipped') {
+      if (run?.status === 'skipped') {
+        // skipped 时接口的 ok 为 false，需先于失败分支判断，避免误报「运行失败」。
         toast.info(`「${schedule.name}」本次已跳过：${run?.error || run?.summary || '未满足执行条件'}`);
+      } else if (!res.ok || run?.status === 'failed') {
+        toast.error(`「${schedule.name}」运行失败：${run?.error || run?.summary || '未知错误'}`);
       } else {
         const runTarget = run?.target ?? schedule.target;
         toast.success(runTarget === 'chat' ? `已为「${schedule.name}」发起对话` : `已为「${schedule.name}」创建任务`);
@@ -1081,6 +1091,7 @@ export function SchedulesPage() {
     setEditing(null);
     setName('');
     setPrompt('');
+    setGateCommand('');
     setPreset('daily');
     setTime('09:00');
     setWeekday('1');
@@ -1100,6 +1111,7 @@ export function SchedulesPage() {
     setEditing(schedule);
     setName(schedule.name);
     setPrompt(schedule.prompt);
+    setGateCommand(schedule.gateCommand ?? '');
     setTarget(schedule.target);
     setIsolation(schedule.target === 'task' ? schedule.isolation : false);
     setWorkspaceId(schedule.workspaceId ?? '');
@@ -1228,6 +1240,8 @@ export function SchedulesPage() {
       agentId: ASSISTANT_AGENT_ID,
       target,
       isolation: target === 'task' ? isolation : false,
+      // 空串表示不启用前置检查。
+      gateCommand: gateCommand.trim(),
     };
 
     setSaving(true);
@@ -1632,6 +1646,26 @@ export function SchedulesPage() {
                 setPrompt(e.target.value);
                 if (promptError) setPromptError(null);
               }}
+            />
+          </Field>
+
+          <Field
+            label="前置检查脚本（可选）"
+            htmlFor="sched-gate"
+            hint="在工作区执行；退出码 0 才运行，非 0 跳过本次且不消耗模型额度。"
+            extra={<span className="sched-counter">{gateCommand.length.toLocaleString()} / 2,000</span>}
+          >
+            <Input
+              id="sched-gate"
+              mono
+              className="sched-gate-input"
+              value={gateCommand}
+              maxLength={2000}
+              spellCheck={false}
+              autoComplete="off"
+              autoCapitalize="off"
+              placeholder="git diff --quiet HEAD -- . || exit 1"
+              onChange={(e) => setGateCommand(e.target.value)}
             />
           </Field>
 
