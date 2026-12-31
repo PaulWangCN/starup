@@ -88,8 +88,7 @@ export const AUTO_TOOLS = new Set([
   'report_review',
   'save_artifact',
   // 长期记忆具名工具（add_memory / search_memory / list_memories / update_memory / forget_memory /
-  // list_memory_candidates / decide_memory_candidate / dismiss_memory_candidate / consolidate_memories），
-  // 以及执行层过渡兼容的旧名（memory / memory_search / memory_save）。
+  // consolidate_memories），以及执行层过渡兼容的旧名（memory / memory_search / memory_save）。
   ...MEMORY_TOOL_NAMES,
   ...LEGACY_MEMORY_TOOL_NAMES,
   'compress',
@@ -366,7 +365,7 @@ export function assessToolCall(
       };
     }
     const allowText =
-      'read、glob、grep、list_dir（过渡兼容）、code_search、code_references、code_context、code_diagnostics、code_impact、search_memory、list_memories、list_memory_candidates、fetch_url、web_search、web_fetch（memory_search 过渡兼容）';
+      'read、glob、grep、list_dir（过渡兼容）、code_search、code_references、code_context、code_diagnostics、code_impact、search_memory、list_memories、fetch_url、web_search、web_fetch（memory_search 过渡兼容）';
     return {
       category: 'exec',
       effect: 'deny',

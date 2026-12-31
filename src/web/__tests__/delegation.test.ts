@@ -16,7 +16,7 @@ import { DELEGATE_READONLY_TOOL_NAMES, DELEGATE_TASK_TOOL_DEF, isBuiltinToolName
 jest.setTimeout(90000);
 
 // 只读白名单（canonical 名）；旧名 read_file/grep_search 经 canonicalToolName 归一后同样命中
-const WHITELIST = ['read', 'glob', 'grep', 'list_dir', 'code_search', 'code_references', 'code_context', 'code_diagnostics', 'code_impact', 'search_memory', 'list_memories', 'list_memory_candidates', 'memory_search', 'fetch_url', 'web_search', 'web_fetch'];
+const WHITELIST = ['read', 'glob', 'grep', 'list_dir', 'code_search', 'code_references', 'code_context', 'code_diagnostics', 'code_impact', 'search_memory', 'list_memories', 'memory_search', 'fetch_url', 'web_search', 'web_fetch'];
 const NEVER_FOR_CHILD = [
   'delegate_task',
   'write',
@@ -25,13 +25,11 @@ const NEVER_FOR_CHILD = [
   'write_file',
   'edit_file',
   'exec_command',
-  // 旧记忆写别名与具名记忆工具中的写/裁决类：只读子代理只能调 search_memory / list_memories / list_memory_candidates
+  // 旧记忆写别名与具名记忆工具中的写类工具：只读子代理只能调 search_memory / list_memories
   'memory_save',
   'add_memory',
   'update_memory',
   'forget_memory',
-  'decide_memory_candidate',
-  'dismiss_memory_candidate',
   'consolidate_memories',
   'save_artifact',
   'save_browser_evidence',

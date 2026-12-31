@@ -101,7 +101,6 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     fs.mkdirSync(cwd, { recursive: true });
     fs.writeFileSync(path.join(cwd, 'fixture.txt'), 'fixed fixture\n', 'utf8');
     store = new WebStore(path.join(tmp, 'data'));
-    store.setSetting('memoryAutoExtract', '0');
     mockServer = http.createServer((req, res) => {
       let raw = '';
       req.on('data', (b) => (raw += b));
@@ -317,7 +316,7 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     // 原 memory 单工具拆为 9 个具名记忆工具（add_memory / search_memory / …）：工具数 +8，上限由 20 调到 28
     expect(main.tools.length).toBeLessThanOrEqual(28);
     expect(tools(main)).toEqual(expect.arrayContaining(['compress', 'decompress', 'search_context', 'acp_status']));
-    // 咨询工具集含 9 个具名记忆工具，但不含任何写文件工具
+    // 咨询工具集含 6 个具名记忆工具（候选记忆机制已移除），但不含任何写文件工具
     expect(tools(main)).toEqual(
       expect.arrayContaining([
         'add_memory',
@@ -325,9 +324,6 @@ describe('普通咨询的只读边界与独立开发任务', () => {
         'list_memories',
         'update_memory',
         'forget_memory',
-        'list_memory_candidates',
-        'decide_memory_candidate',
-        'dismiss_memory_candidate',
         'consolidate_memories',
       ])
     );

@@ -162,27 +162,28 @@ describe('canonical ↔ legacy 名称与参数映射', () => {
     expect(isBuiltinToolName('pwsh')).toBe(false);
   });
 
-  test('记忆工具改名：9 个具名工具可识别，旧名 memory/memory_search/memory_save 仍兼容，只读白名单只放只读新名', () => {
+  test('记忆工具改名：6 个具名工具可识别（候选工具已移除），旧名 memory/memory_search/memory_save 仍兼容，只读白名单只放只读新名', () => {
     const MEMORY_NAMES = [
       'add_memory',
       'search_memory',
       'list_memories',
       'update_memory',
       'forget_memory',
-      'list_memory_candidates',
-      'decide_memory_candidate',
-      'dismiss_memory_candidate',
       'consolidate_memories',
     ];
-    const READONLY_NEW = ['search_memory', 'list_memories', 'list_memory_candidates'];
+    const READONLY_NEW = ['search_memory', 'list_memories'];
     const WRITE_NEW = [
       'add_memory',
       'update_memory',
       'forget_memory',
-      'decide_memory_candidate',
-      'dismiss_memory_candidate',
       'consolidate_memories',
     ];
+    // 候选记忆机制已移除：候选具名工具不再是内置工具名，也不在任何白名单里
+    for (const removed of ['list_memory_candidates', 'decide_memory_candidate', 'dismiss_memory_candidate']) {
+      expect(isBuiltinToolName(removed)).toBe(false);
+      expect(AUTO_TOOLS.has(removed)).toBe(false);
+      expect(DELEGATE_READONLY_TOOL_NAMES.has(removed)).toBe(false);
+    }
     for (const name of [...MEMORY_NAMES, 'memory', 'memory_search', 'memory_save']) {
       expect(isBuiltinToolName(name)).toBe(true);
       expect(AUTO_TOOLS.has(name)).toBe(true);

@@ -5,7 +5,7 @@
 .ins-eyebrow { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--text-3); }
 .ins-head-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 
-.ins-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 22px; }
+.ins-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; }
 .ins-stats-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .ins-stat {
   display: flex; flex-direction: column; gap: 6px; padding: 16px 0 0; border-radius: 0;

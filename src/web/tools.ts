@@ -85,7 +85,7 @@ export interface ToolExecutionResult {
 export interface MemoryToolRuntime {
   search: (args: any) => ToolExecutionResult;
   save: (args: any) => ToolExecutionResult;
-  /** 插件同构的单工具多 action 入口（memory：add/replace/forget/search/list/consolidate/candidates/dismiss/decide）。 */
+  /** 插件同构的单工具多 action 入口（memory：add/replace/forget/search/list/consolidate）。 */
   memory?: (args: any) => ToolExecutionResult;
 }
 
@@ -848,8 +848,8 @@ function doGrep(args: any, ctx: ToolRunContext): ToolExecutionResult {
 
 /**
  * 长期记忆具名工具（模型可见的推荐名）：每个工具对应记忆服务的一个 action。
- * 顺序即工具定义中的顺序：
- * add / search / list / replace / forget / candidates / decide / dismiss / consolidate。
+ * 顺序即工具定义中的顺序：add / search / list / replace / forget / consolidate。
+ * 候选记忆机制已移除，不再有候选查看/裁决工具。
  * 旧的单工具 `memory` 与 `memory_search` / `memory_save` 仅保留在执行层兼容（见 LEGACY_MEMORY_TOOL_NAMES）。
  */
 export const MEMORY_TOOL_NAMES: readonly string[] = Object.freeze([
@@ -858,9 +858,6 @@ export const MEMORY_TOOL_NAMES: readonly string[] = Object.freeze([
   'list_memories',
   'update_memory',
   'forget_memory',
-  'list_memory_candidates',
-  'decide_memory_candidate',
-  'dismiss_memory_candidate',
   'consolidate_memories',
 ]);
 
@@ -1217,52 +1214,6 @@ export function builtinToolDefs(): FunctionToolDef[] {
     {
       type: 'function',
       function: {
-        name: 'list_memory_candidates',
-        description:
-          '查看待裁决的长期记忆候选条目（摘要里 [candidates] 列出的候选项）。何时用：有候选待裁决时先看一眼再逐条裁决——用 decide_memory_candidate 给出 promote/dismiss 及理由，确认无用的候选也可用 dismiss_memory_candidate 直接丢弃。',
-        parameters: {
-          type: 'object',
-          properties: {
-            limit: { type: 'integer', description: '最多返回候选条数，默认 10，最大 20' },
-          },
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'decide_memory_candidate',
-        description:
-          '对一条记忆候选给出裁决并记录一行理由：decision=promote 把候选保留为正式记忆，decision=dismiss 丢弃候选。何时用：摘要或 list_memory_candidates 中列出待裁决候选 [candidates] 时逐条调用；用户可覆盖该裁决，24 小时内未被覆盖才生效。',
-        parameters: {
-          type: 'object',
-          properties: {
-            id: { type: 'string', description: '候选条目 id（来自 list_memory_candidates 或 [candidates] 摘要）' },
-            decision: { type: 'string', enum: ['promote', 'dismiss'], description: 'promote 把候选保留为正式记忆；dismiss 丢弃候选' },
-            reason: { type: 'string', description: '一行裁决理由，用户会在记忆页看到。' },
-          },
-          required: ['id', 'decision'],
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'dismiss_memory_candidate',
-        description:
-          '直接丢弃一条记忆候选（删除候选，不留裁决记录、不可被用户覆盖）。何时用：明确不需要该候选时；需要留下理由并允许用户覆盖时请用 decide_memory_candidate（decision=dismiss）。',
-        parameters: {
-          type: 'object',
-          properties: {
-            id: { type: 'string', description: '要丢弃的候选条目 id（来自 list_memory_candidates 或 [candidates] 摘要）' },
-          },
-          required: ['id'],
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
         name: 'consolidate_memories',
         description:
           '整理长期记忆：对重复/高度相似的条目做去重合并，并把过时条目归档。无需参数；何时用：条目较多、出现明显重复时，或用户要求清理记忆时。',
@@ -1344,7 +1295,7 @@ export function builtinToolDefs(): FunctionToolDef[] {
  * 只读子代理可用的检索工具白名单（canonical 规范名）。
  * 工具集层面只对这些工具生成定义；策略层（policy.ts 的 delegate 模式）再硬拒绝白名单之外的任何调用。
  * 注意：delegate_task 本身、write/edit、bash、写入类记忆工具（add_memory / update_memory / forget_memory /
- * decide_memory_candidate / dismiss_memory_candidate / consolidate_memories，以及旧的 memory / memory_save）、
+ * consolidate_memories，以及旧的 memory / memory_save）、
  * save_artifact、save_browser_evidence、所有 MCP 工具均不在其中，从根上杜绝写入、发布与递归委派。
  * 过渡期内旧名（read_file/grep_search）由调用方先经 canonicalToolName 归一后再查本白名单；
  * list_dir 仅作为过渡兼容名保留，不再向模型推荐。
@@ -1361,7 +1312,6 @@ export const DELEGATE_READONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   'code_impact',
   'search_memory',
   'list_memories',
-  'list_memory_candidates',
   // 过渡兼容只读旧名：旧的 memory_search 只做检索；旧的 memory（含写入 action）与 memory_save 不在白名单内。
   'memory_search',
   'fetch_url',
@@ -1375,7 +1325,7 @@ export const DELEGATE_TASK_TOOL_DEF: FunctionToolDef = {
   function: {
     name: 'delegate_task',
     description:
-      '把一个自包含的只读调研/代码定位/资料核对任务委派给独立的只读子代理，并同步等待其文字结论。约定优先：不需要用户预先创建 Agent——你可以用 systemPrompt 为这次委派现场定义一位临时专家的职责、关注点与输出要求（例如「资深安全审计员，只检查鉴权边界」）。子代理拥有独立上下文，只能调用 read/glob/grep/code_search/code_references/code_context/code_diagnostics/code_impact/search_memory/list_memories/list_memory_candidates/fetch_url/web_search/web_fetch，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查或独立专家视角的只读工作；简单一两个文件就能看完的请自己读。',
+      '把一个自包含的只读调研/代码定位/资料核对任务委派给独立的只读子代理，并同步等待其文字结论。约定优先：不需要用户预先创建 Agent——你可以用 systemPrompt 为这次委派现场定义一位临时专家的职责、关注点与输出要求（例如「资深安全审计员，只检查鉴权边界」）。子代理拥有独立上下文，只能调用 read/glob/grep/code_search/code_references/code_context/code_diagnostics/code_impact/search_memory/list_memories/fetch_url/web_search/web_fetch，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查或独立专家视角的只读工作；简单一两个文件就能看完的请自己读。',
     parameters: {
       type: 'object',
       properties: {
@@ -1891,15 +1841,6 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
       case 'forget_memory':
         if (!ctx.memory?.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
         return ctx.memory.memory({ action: 'forget', id: args?.id });
-      case 'list_memory_candidates':
-        if (!ctx.memory?.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
-        return ctx.memory.memory({ action: 'candidates', limit: args?.limit });
-      case 'decide_memory_candidate':
-        if (!ctx.memory?.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
-        return ctx.memory.memory({ action: 'decide', id: args?.id, decision: args?.decision, reason: args?.reason });
-      case 'dismiss_memory_candidate':
-        if (!ctx.memory?.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
-        return ctx.memory.memory({ action: 'dismiss', id: args?.id });
       case 'consolidate_memories':
         if (!ctx.memory?.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
         return ctx.memory.memory({ action: 'consolidate' });
