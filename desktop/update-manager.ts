@@ -18,6 +18,7 @@ import {
   downloadUpdateAsset,
   expectedAssetUrl,
   fetchReleases,
+  fetchReleasesAtom,
   manifestNameForPlatform,
   parseSemver,
   resolveUpdateCandidate,
@@ -424,12 +425,42 @@ export class UpdateManager {
     this.state = { ...this.baseState(), phase: 'checking' };
     this.emit();
     try {
-      const payload = await fetchReleases(
-        this.opts.fetchImpl,
-        this.opts.apiBase,
-        this.opts.repo,
-        this.opts.timeoutMs || 10000
-      );
+      // GitHub API 未认证请求按 IP 限流（60 次/小时），共享出口 IP 很容易 403/429。
+      // 失败时回退到不经过 API 的 Releases Atom 订阅，保证普通用户无需 gh CLI / token 也能检查更新。
+      let payload: unknown[];
+      let assetsKnown = true;
+      try {
+        payload = await fetchReleases(
+          this.opts.fetchImpl,
+          this.opts.apiBase,
+          this.opts.repo,
+          this.opts.timeoutMs || 10000
+        );
+      } catch (apiErr) {
+        if (apiErr instanceof UpdateError && apiErr.code === 'aborted') throw apiErr;
+        const apiMessage =
+          apiErr instanceof UpdateError
+            ? apiErr.message
+            : `检查更新失败：${(apiErr as any)?.message ? String((apiErr as any).message).slice(0, 140) : '网络不可用'}`;
+        try {
+          payload = await fetchReleasesAtom(
+            this.opts.fetchImpl,
+            this.opts.releasesUrl,
+            this.opts.timeoutMs || 10000
+          );
+          assetsKnown = false;
+        } catch (atomErr) {
+          if (atomErr instanceof UpdateError && atomErr.code === 'aborted') throw atomErr;
+          const atomMessage =
+            atomErr instanceof UpdateError
+              ? atomErr.message
+              : `网络不可用：${(atomErr as any)?.message ? String((atomErr as any).message).slice(0, 140) : '未知错误'}`;
+          throw new UpdateError(
+            'network',
+            `${apiMessage}；备用更新源（GitHub Releases 订阅）也失败：${atomMessage}。可能是 GitHub API 限流或网络异常，请稍后重试。`
+          );
+        }
+      }
       const best = selectLatestRelease(payload, this.opts.currentVersion);
       const checkedAt = this.now();
       if (!best) {
@@ -446,6 +477,7 @@ export class UpdateManager {
         releasesUrl: this.opts.releasesUrl,
         fetchImpl: this.opts.fetchImpl,
         timeoutMs: this.opts.timeoutMs || 10000,
+        assetsKnown,
       });
 
       if (!candidate.asset) {

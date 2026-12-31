@@ -13,9 +13,12 @@ import {
   downloadUpdateAsset,
   expectedAssetUrl,
   fetchReleases,
+  fetchReleasesAtom,
   manifestNameForPlatform,
+  parseReleasesAtom,
   parseSemver,
   parseUpdateManifest,
+  releasesAtomUrl,
   resolveUpdateCandidate,
   selectLatestRelease,
   sha512FileBase64,
@@ -286,6 +289,171 @@ describe('desktop updater release manifest resolution', () => {
     await expect(fetchReleases(async () => textResponse('not json'), API_BASE, REPO)).rejects.toMatchObject({ code: 'network' });
     await expect(
       resolveUpdateCandidate(releaseWithAssets(), '26.12.2', 'v26.12.2', options(async () => textResponse('server down', 500)))
+    ).rejects.toMatchObject({ code: 'network' });
+  });
+
+  test('skips release-asset cross checks when assets are unknown but keeps manifest validation', async () => {
+    const atomRelease = release({ assets: undefined });
+    const ok = await resolveUpdateCandidate(
+      atomRelease,
+      '26.12.2',
+      'v26.12.2',
+      options(async () => textResponse(manifest), { assetsKnown: false })
+    );
+    expect(ok.unavailableReason).toBeUndefined();
+    expect(ok.asset).toEqual({
+      name: assetName,
+      url: expectedAssetUrl(DOWNLOAD_BASE, 'v26.12.2', assetName),
+      size: binary.length,
+      sha512: digest,
+    });
+
+    const noEntryManifest = manifestText('26.12.2', 'StarUp-26.12.2-win-arm64-setup.exe', digest, binary.length);
+    const noEntry = await resolveUpdateCandidate(
+      atomRelease,
+      '26.12.2',
+      'v26.12.2',
+      options(async () => textResponse(noEntryManifest), { assetsKnown: false })
+    );
+    expect(noEntry.asset).toBeNull();
+    expect(noEntry.unavailableReason).toContain('此设备的安装包');
+
+    const wrongVersion = manifestText('26.12.9', assetName, digest, binary.length);
+    const badVersion = await resolveUpdateCandidate(
+      atomRelease,
+      '26.12.2',
+      'v26.12.2',
+      options(async () => textResponse(wrongVersion), { assetsKnown: false })
+    );
+    expect(badVersion.asset).toBeNull();
+    expect(badVersion.unavailableReason).toContain('版本与发布不一致');
+
+    const wrongDigest = manifestText('26.12.2', assetName, 'not-a-sha', binary.length);
+    const badSha = await resolveUpdateCandidate(
+      atomRelease,
+      '26.12.2',
+      'v26.12.2',
+      options(async () => textResponse(wrongDigest), { assetsKnown: false })
+    );
+    expect(badSha.asset).toBeNull();
+    expect(badSha.unavailableReason).toContain('校验信息无效');
+
+    const zeroSize = manifestText('26.12.2', assetName, digest, 0);
+    const badSize = await resolveUpdateCandidate(
+      atomRelease,
+      '26.12.2',
+      'v26.12.2',
+      options(async () => textResponse(zeroSize), { assetsKnown: false })
+    );
+    expect(badSize.asset).toBeNull();
+    expect(badSize.unavailableReason).toContain('校验信息无效');
+
+    // API 正常路径（assetsKnown 默认 true）仍要求发布资产列表存在
+    const apiNoAssets = await resolveUpdateCandidate(
+      release({ assets: [] }),
+      '26.12.2',
+      'v26.12.2',
+      options(async () => textResponse(manifest))
+    );
+    expect(apiNoAssets.asset).toBeNull();
+    expect(apiNoAssets.unavailableReason).toContain('缺少更新清单');
+  });
+});
+
+describe('desktop updater Atom feed fallback', () => {
+  const ATOM_URL = `${RELEASES_URL}.atom`;
+  const feed = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">',
+    '  <id>tag:github.com,2008:https://github.com/owner/starup/releases</id>',
+    '  <link type="text/html" rel="alternate" href="https://github.com/owner/starup/releases"/>',
+    '  <link type="application/atom+xml" rel="self" href="https://github.com/owner/starup/releases.atom"/>',
+    '  <title>Release notes from starup</title>',
+    '  <updated>2026-12-23T00:00:00Z</updated>',
+    '  <entry>',
+    '    <id>tag:github.com,2008:Repository/123/v26.12.2</id>',
+    '    <updated>2026-12-20T08:00:00Z</updated>',
+    '    <link rel="alternate" type="text/html" href="https://github.com/owner/starup/releases/tag/v26.12.2"/>',
+    '    <title>StarUp 26.12.2 &amp; fixes</title>',
+    '    <content type="html">&lt;h2&gt;更新亮点&lt;/h2&gt;&lt;p&gt;修复 &amp;amp; 优化 &lt;code&gt;updater&lt;/code&gt;&lt;/p&gt;</content>',
+    '  </entry>',
+    '  <entry>',
+    '    <id>tag:github.com,2008:Repository/123/v26.12.10</id>',
+    '    <updated>2026-12-21T08:00:00Z</updated>',
+    '    <link rel="alternate" type="text/html" href="https://github.com/owner/starup/releases/tag/v26.12.10"/>',
+    '    <title>v26.12.10</title>',
+    '    <content type="html">plain notes &amp; more</content>',
+    '  </entry>',
+    '  <entry>',
+    '    <id>tag:github.com,2008:Repository/123/v27.0.0-beta.1</id>',
+    '    <updated>2026-12-22T08:00:00Z</updated>',
+    '    <link rel="alternate" type="text/html" href="https://github.com/owner/starup/releases/tag/v27.0.0-beta.1"/>',
+    '    <title>v27.0.0-beta.1</title>',
+    '    <content type="html">&lt;p&gt;beta&lt;/p&gt;</content>',
+    '  </entry>',
+    '  <entry>',
+    '    <id>tag:github.com,2008:Repository/123/nightly</id>',
+    '    <updated>2026-12-23T08:00:00Z</updated>',
+    '    <link rel="alternate" type="text/html" href="https://github.com/owner/starup/releases/tag/nightly"/>',
+    '    <title>nightly</title>',
+    '    <content type="html">nightly build</content>',
+    '  </entry>',
+    '</feed>',
+  ].join('\n');
+
+  test('parses Atom entries with escaping, HTML content and non-semver tags', () => {
+    const releases = parseReleasesAtom(feed);
+    expect(releases.map((r) => r.tag_name)).toEqual(['v26.12.2', 'v26.12.10', 'v27.0.0-beta.1', 'nightly']);
+
+    const first = releases[0];
+    expect(first.name).toBe('StarUp 26.12.2 & fixes');
+    expect(first.html_url).toBe('https://github.com/owner/starup/releases/tag/v26.12.2');
+    expect(first.published_at).toBe('2026-12-20T08:00:00Z');
+    expect(first.draft).toBe(false);
+    expect(first.prerelease).toBe(false);
+    expect(first.assets).toBeUndefined();
+    expect(String(first.body)).toContain('更新亮点');
+    expect(String(first.body)).toContain('修复 & 优化 updater');
+    expect(String(first.body)).not.toContain('<');
+    expect(String(first.body)).not.toContain('&amp;');
+
+    expect(String(releases[1].body)).toBe('plain notes & more');
+    expect(releases[2].prerelease).toBe(true);
+    // 无法判断的 tag 不按 prerelease 排除（非 semver 由 selectLatestRelease 跳过）
+    expect(releases[3].prerelease).toBe(false);
+
+    const best = selectLatestRelease(releases, '26.12.1');
+    expect(best?.version).toBe('26.12.10');
+    expect(best?.tag).toBe('v26.12.10');
+    expect(selectLatestRelease(releases, '26.12.10')).toBeNull();
+
+    const relative = parseReleasesAtom(
+      '<feed><entry><link href="/owner/starup/releases/tag/v26.12.3"/><title>t</title></entry></feed>'
+    );
+    expect(relative[0].tag_name).toBe('v26.12.3');
+    expect(relative[0].html_url).toBe('https://github.com/owner/starup/releases/tag/v26.12.3');
+    expect(parseReleasesAtom('<feed></feed>')).toEqual([]);
+    expect(parseReleasesAtom('<html>not a feed</html>')).toEqual([]);
+  });
+
+  test('fetches the Atom feed without touching the GitHub API and rejects invalid responses', async () => {
+    expect(releasesAtomUrl(RELEASES_URL)).toBe(ATOM_URL);
+    expect(releasesAtomUrl(ATOM_URL)).toBe(ATOM_URL);
+
+    const requested: string[] = [];
+    const fetchImpl: FetchLike = async (url) => {
+      requested.push(url);
+      return textResponse(feed, 200, { 'content-type': 'application/atom+xml' });
+    };
+    const releases = await fetchReleasesAtom(fetchImpl, RELEASES_URL);
+    expect(requested).toEqual([ATOM_URL]);
+    expect(releases.map((r) => r.tag_name)).toEqual(['v26.12.2', 'v26.12.10', 'v27.0.0-beta.1', 'nightly']);
+
+    await expect(fetchReleasesAtom(async () => textResponse('rate limited', 403), RELEASES_URL)).rejects.toMatchObject({
+      code: 'network',
+    });
+    await expect(
+      fetchReleasesAtom(async () => textResponse('<html>not a feed</html>'), RELEASES_URL)
     ).rejects.toMatchObject({ code: 'network' });
   });
 });
