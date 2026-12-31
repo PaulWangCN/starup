@@ -19,6 +19,7 @@ import { useChatSession } from '../../hooks/useChatSession';
 import { useInvalidate } from '../../lib/events';
 import { cx } from '../../lib/cx';
 import { sameSnapshot } from '../../lib/snapshot';
+import { persistQueue, readPersistedQueue } from '../../lib/taskChatQueuePersistence';
 import {
   TASK_STATUS_MAP,
   type AgentQuestion,
@@ -281,8 +282,10 @@ export function ChatPanel({
   };
 
   // ---------------- 运行中排队 / 插话 ----------------
-  const [queued, setQueued] = useState<QueuedMessage[]>([]);
-  const queueRef = useRef<QueuedMessage[]>([]);
+  const [queued, setQueued] = useState<QueuedMessage[]>(() => readPersistedQueue('chat', sessionId));
+  const queueRef = useRef<QueuedMessage[]>(queued);
+  // queueRef / queued 当前归属的会话 id：持久化写入与切换会话恢复都以它为作用域，避免切会话瞬间写错键。
+  const queueSessionRef = useRef(sessionId);
   const queueIdRef = useRef(0);
   const [steeringId, setSteeringId] = useState<string | null>(null);
   const steeringRef = useRef<string | null>(null);
@@ -296,17 +299,28 @@ export function ChatPanel({
   sessionRef.current = session;
   const sendNow = hook.send;
   const steerNow = hook.steer;
+  // 会话初始快照加载完成判据：hook.session 只有当前会话的快照到达后才会等于 sessionId；
+  // 首帧 hook.loading 可能仍为 false（加载在 hook 内 effect 才置 true），不能只看 loading。
+  const sessionReady = hook.session?.id === sessionId && !hook.loading;
+  const sessionReadyRef = useRef(sessionReady);
+  sessionReadyRef.current = sessionReady;
 
   const updateQueue = useCallback((updater: (prev: QueuedMessage[]) => QueuedMessage[]) => {
     const next = updater(queueRef.current);
     queueRef.current = next;
     setQueued(next);
+    // 每次队列变更后按所属会话异步持久化（空队列会清除存储），失败静默不阻断发送流程。
+    void persistQueue('chat', queueSessionRef.current, next);
   }, []);
 
-  // 切换会话：清空本地队列与所有在途标记，避免上一会话的排队内容发到新会话。
+  // 切换会话：恢复该会话已持久化的排队队列并重置所有在途标记，避免上一会话的排队内容发到新会话；
+  // 旧会话的持久化数据保留不动（切回旧会话仍可恢复），组件卸载也不清除队列。
   useEffect(() => {
-    queueRef.current = [];
-    setQueued([]);
+    if (queueSessionRef.current === sessionId) return;
+    queueSessionRef.current = sessionId;
+    const restored = readPersistedQueue('chat', sessionId);
+    queueRef.current = restored;
+    setQueued(restored);
     steeringRef.current = null;
     setSteeringId(null);
     autoBusyRef.current = false;
@@ -391,13 +405,15 @@ export function ChatPanel({
   );
 
   useEffect(() => {
+    // 会话快照未就绪前禁止自动发送：此时 running 初始为 false，会把恢复的队首误发到未加载完的会话。
+    if (!sessionReadyRef.current) return;
     if (running || hook.sending) return;
     if (autoBusyRef.current || steeringRef.current) return;
     const head = queueRef.current[0];
     if (!head) return;
     if (autoFailedRef.current.has(head.id)) return;
     void autoSendHead(head);
-  }, [running, hook.sending, queued, autoSendHead]);
+  }, [sessionReady, running, hook.sending, queued, autoSendHead]);
 
   /** 点击排队项「立即插话」：上传附件后调用 steer，成功即移出队列，失败保留。 */
   const handleSteerQueued = async (id: string) => {
