@@ -97,7 +97,7 @@ export interface WorkflowRunnerLike {
     eventSeq?: number;
   }>;
   /**
-   * 已验收交付任务收到用户反馈消息时由 Runner 调用；由编排器负责重开任务并启动总控。
+   * 已完成（已验收）任务收到用户反馈消息时由 Runner 调用；由编排器负责重开任务并启动总控。
    * 返回处理结果（已写入的消息与 run），未设置时 Runner 走普通对话路径。
    */
   onDeliveredTaskMessage?: (
@@ -565,10 +565,10 @@ export class WorkflowOrchestrator {
     let plan = this.store.getTaskPlan(taskId);
     if (!plan && stage.kind === 'done') plan = this.ensurePlan(taskId, { status: 'completed' });
     if (!plan) throw new BadRequestError('当前任务还没有可验收的交付物');
-    // 幂等：已验收过（含验收后正在交付/冲突自动处理中）直接返回当前工作流，不重复触发自动交付。
+    // 幂等：已验收过（阶段已是「已完成」）直接返回当前工作流，不重复触发自动交付。
     if (plan.acceptedAt) return this.getWorkflow(taskId);
     const phase = buildPhaseInfo(this.store, row);
-    if (phase.phase !== 'awaiting_acceptance' && phase.phase !== 'delivered') {
+    if (phase.phase !== 'awaiting_acceptance') {
       throw new BadRequestError('任务尚未完成交付，暂时不能验收');
     }
     const t = now();
@@ -645,7 +645,7 @@ export class WorkflowOrchestrator {
         }),
       ]);
       if (raced.kind === 'timeout') {
-        // 回合挂起时不能永久停在「交付中」：停止本轮并把交付置为失败，进入待你处理。
+        // 回合挂起时不能永久停在冲突处理中：停止本轮并把交付置为失败，进入待你处理。
         try {
           this.runner.stopSession(taskId);
         } catch {
@@ -1074,7 +1074,7 @@ export class WorkflowOrchestrator {
     this.notify(taskId);
     const content = wasAccepted
       ? [
-          '【验收后反馈】用户此前已经验收当前交付，但实际查看效果后提出了以下反馈。请在保留已交付成果的基础上，在本任务中继续修改：',
+          '【验收后反馈】用户此前已经验收当前交付，但实际查看效果后提出了以下反馈。请在保留已完成成果的基础上，在本任务中继续修改：',
           note,
           '',
           '处理要求：先确认当前工作区与基线（验收会按工作区 git 习惯自动提交，并在授权时合并到基线；用户也可能已自行提交/合并，改动可能仍在任务分支，请先用 git 状态核对）；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
@@ -1091,7 +1091,7 @@ export class WorkflowOrchestrator {
   }
 
   /**
-   * 验收交付后用户继续在任务里反馈：重新打开任务（回到执行中、清空 acceptedAt、复位旧交付记录），
+   * 验收通过（阶段已完成）后用户继续在任务里反馈：重新打开任务（回到执行中、清空 acceptedAt、复位旧交付记录），
    * 必要时重建已清理的隔离 worktree，再把反馈交给总控在同一任务上下文中继续修改。
    */
   async continueAfterAcceptance(
@@ -1124,7 +1124,7 @@ export class WorkflowOrchestrator {
     const target = board.stages.find((s) => s.kind === 'execution') ?? board.stages.find((s) => s.kind === 'planning');
     if (!target) throw new BadRequestError('看板没有可用的执行阶段，无法重新打开任务');
 
-    // 先准备好可用工作区，失败时不破坏已交付状态
+    // 先准备好可用工作区，失败时不破坏已完成状态
     await this.ensureTaskWorkspaceForCoordinator(taskId);
 
     this.store.deleteTaskDelivery(taskId);
@@ -1153,7 +1153,7 @@ export class WorkflowOrchestrator {
     this.notify(taskId);
 
     const prompt = [
-      '【验收后反馈】用户此前已经验收当前交付，但实际查看效果后提出了以下反馈。请在保留已交付成果的基础上，在本任务中继续修改：',
+      '【验收后反馈】用户此前已经验收当前交付，但实际查看效果后提出了以下反馈。请在保留已完成成果的基础上，在本任务中继续修改：',
       note,
       '',
       '处理要求：先确认当前工作区与基线（验收不会自动提交或合并：用户可能已自行提交/合并，也可能改动仍留在任务分支，请先用 git 状态核对）；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
@@ -1399,7 +1399,7 @@ export class WorkflowOrchestrator {
 
   /**
    * 7.0 代码评审批注：把用户在改动页标出的行内批注一次性回传给总控。
-   * 空闲且处于待验收/已交付时作为打回反馈触发继续修改；否则作为补充要求进入待生效队列。
+   * 空闲且处于待验收/已完成时作为打回反馈触发继续修改；否则作为补充要求进入待生效队列。
    */
   addReviewComments(
     taskId: string,

@@ -459,13 +459,13 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     expect(store.listReports(taskId).filter((r) => r.title === COMPLETION_REPORT_TITLE)).toHaveLength(1);
     expect(runner.reviewCalls).toBe(reviewsBefore);
 
-    // accept() 后异步自动交付（direct 模式 commit 闭环后才进入 delivered）
+    // accept() 后阶段直接为 done（已完成），异步自动交付（direct 模式 commit）在后台继续
     const accepted = orch.accept(taskId);
     expect(accepted.plan?.acceptedAt).toBeGreaterThan(0);
-    expect(accepted.phase).toBe('delivering');
+    expect(accepted.phase).toBe('done');
     expect(store.listTaskEvents(taskId).filter((e) => e.type === 'accepted')).toHaveLength(1);
     await orch.delivery.waitForIdle(taskId);
-    expect(orch.getWorkflow(taskId).phase).toBe('delivered');
+    expect(orch.getWorkflow(taskId).phase).toBe('done');
     const deliveryRow = store.getTaskDelivery(taskId);
     expect(deliveryRow?.lastAction).toBe('commit');
     expect(['done', 'skipped']).toContain(deliveryRow?.status);
@@ -528,9 +528,9 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     expect(report!.summary).toContain('本次交付未通过只读验证');
     const accepted = orch.accept(taskId);
     expect(accepted.plan?.acceptedAt).toBeGreaterThan(0);
-    expect(accepted.phase).toBe('delivering');
+    expect(accepted.phase).toBe('done');
     await orch.delivery.waitForIdle(taskId);
-    expect(orch.getWorkflow(taskId).phase).toBe('delivered');
+    expect(orch.getWorkflow(taskId).phase).toBe('done');
     const deliveryRow = store.getTaskDelivery(taskId);
     expect(deliveryRow?.lastAction).toBe('commit');
     expect(['done', 'skipped']).toContain(deliveryRow?.status);

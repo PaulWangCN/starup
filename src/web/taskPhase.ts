@@ -16,7 +16,6 @@ import {
 } from './types';
 import type { Store } from './store';
 import { toDeliveryView } from './delivery';
-import { resolveGitHabitSync } from './gitHabit';
 import { computeTaskProgress } from './taskProgress';
 
 /** 这些暂停原因意味着"出错了/需要你决定"，收件箱与任务页都会给出失败卡片。 */
@@ -44,7 +43,7 @@ const FAILURE_TITLES: Record<string, string> = {
 
 export interface PhaseInput {
   row: Pick<SessionRow, 'title' | 'taskStatus' | 'statusChangedAt' | 'createdAt' | 'updatedAt' | 'autoFlow'> & {
-    /** 任务 git 模式（worktree 需要合并到基线才算交付闭环；缺省按 direct 处理）。 */
+    /** 任务 git 模式（仅用于视图展示；阶段推导不再依赖交付是否闭环）。 */
     gitMode?: SessionRow['gitMode'];
   };
   stage: BoardStage | null;
@@ -53,39 +52,15 @@ export interface PhaseInput {
   pendingApprovals: number;
   /** 该任务待用户回答的结构化提问数（ask_user）。 */
   pendingQuestions?: number;
-  /** 该任务最近一次 git 交付状态（无记录为 null/undefined）。 */
+  /** 该任务最近一次 git 交付状态（无记录为 null/undefined）；仅用于已完成任务的交付失败提示。 */
   delivery?: TaskDeliveryView | null;
-  /** 工作区 git 约定是否明确要求推送（requiresPush）：为 true 时交付闭环还要求 pushedAt。 */
-  requirePush?: boolean;
 }
 
 /**
- * 交付是否闭环（可进入 delivered）：
- * - direct 模式：status done / skipped 即完成（当前分支即基线，提交即交付）；
- * - worktree 模式：需要合并结果（mergeCommit / mergedAt）才算合并完成；
- *   仅 commit 完成但未合并仍处于「已验收，待交付」；skipped（非 git 工作区等不适用）按可完成处理。
- */
-function isDeliveryClosed(
-  delivery: TaskDeliveryView,
-  gitMode: SessionRow['gitMode'] | undefined,
-  requirePush: boolean
-): boolean {
-  let baseClosed = false;
-  if (delivery.status === 'done') {
-    baseClosed = gitMode === 'worktree' ? delivery.mergedAt != null || !!delivery.mergeCommit : true;
-  } else if (delivery.status === 'skipped') {
-    baseClosed = gitMode === 'worktree' ? delivery.mergedAt != null || !!delivery.mergeCommit : true;
-  }
-  if (!baseClosed) return false;
-  // 约定明确要求推送时：未推送（如约定变更后尚未 push）不算交付闭环。
-  if (requirePush) return delivery.pushedAt != null;
-  return true;
-}
-
-/**
- * 任务阶段只有一条主链路：执行中 → 待你验收 → 已交付（已取消单独一支）。
- * 需求澄清在对话里完成，不再有独立的需求澄清/计划确认/验证中阶段；旧看板阶段（discussion/planning/review/testing）
- * 一律按执行中处理，旧计划的暂停与失败信号仍通过 attention 呈现。
+ * 任务阶段只有一条主链路：执行中 → 待你验收 → 已完成（已取消单独一支）。
+ * 验收通过即进入「已完成」：交付流水线（提交/合并/冲突自动处理/重试）在后台继续，失败时通过 attention 提示，
+ * 不影响任务阶段。需求澄清在对话里完成，不再有独立的需求澄清/计划确认/验证中阶段；
+ * 旧看板阶段（discussion/planning/review/testing）一律按执行中处理，旧计划的暂停与失败信号仍通过 attention 呈现。
  */
 export function computePhase(input: PhaseInput): PhaseInfo {
   const { stage, plan, steps, pendingApprovals } = input;
@@ -100,8 +75,7 @@ export function computePhase(input: PhaseInput): PhaseInfo {
   if (stageKind === 'cancelled' || plan?.status === 'cancelled') {
     phase = 'cancelled';
   } else if (plan?.acceptedAt) {
-    const requirePush = input.requirePush === true;
-    phase = delivery && isDeliveryClosed(delivery, input.row.gitMode, requirePush) ? 'delivered' : 'delivering';
+    phase = 'done';
   } else if (plan?.status === 'completed' || stageKind === 'done') {
     phase = 'awaiting_acceptance';
   } else {
@@ -120,13 +94,11 @@ export function computePhase(input: PhaseInput): PhaseInfo {
   if (phase === 'cancelled') {
     statusText = '任务已取消';
     hint = '任务不会再执行；历史记录与产出仍可查看。';
-  } else if (phase === 'delivered') {
-    statusText = '已验收交付';
-    hint = '你已验收通过；如果结果不符合预期，直接在任务对话里发反馈，总控会在本任务中继续修改。';
-  } else if (phase === 'delivering') {
+  } else if (phase === 'done') {
+    // 验收通过即「已完成」：交付流水线仍在后台继续，失败时通过 attention 提示，不改变阶段。
     const status = delivery?.status ?? null;
     if (pendingApprovals > 0) {
-      // 交付/冲突自动处理期间模型发起审批：优先让用户看到并处理，不被交付中状态吞掉。
+      // 交付/冲突自动处理期间模型发起审批：优先让用户看到并处理。
       attention = {
         kind: 'approval',
         title: '有动作等你批准',
@@ -136,7 +108,7 @@ export function computePhase(input: PhaseInput): PhaseInfo {
       statusText = '等你批准操作';
       hint = '批准后 AI 会继续执行；拒绝会告知 AI 并让它换一种方式。';
     } else if (pendingQuestions > 0) {
-      // 冲突自动解决回合里模型 ask_user 选择方案：任务必须进入「待你处理」，不能停在「正在解决合并冲突」。
+      // 冲突自动解决回合里模型 ask_user 选择方案：任务必须进入「待你处理」，不能停在「已完成」。
       attention = {
         kind: 'question',
         title: '总控在等你回答',
@@ -145,23 +117,7 @@ export function computePhase(input: PhaseInput): PhaseInfo {
       waitingOnYou = true;
       statusText = '总控在等你回答';
       hint = '在任务对话中回答后，总控会继续执行。';
-    } else if (!delivery) {
-      statusText = '已验收，待交付';
-      hint = '任务已验收，尚未完成交付动作；可把任务改动合并到基线分支（或等待自动交付完成）。';
-    } else if (status === 'resolving') {
-      const n = Math.max(1, delivery.conflictAttempts ?? 1);
-      statusText = `正在解决合并冲突（第 ${n} 次）`;
-      hint = '总控正在自动解决合并冲突，解决后会自动重试合并到基线。';
-    } else if (status === 'pending' || status === 'committing') {
-      statusText = '交付中：正在提交';
-      hint = '正在把任务改动提交到任务分支。';
-    } else if (status === 'merging') {
-      statusText = '交付中：正在合并到基线';
-      hint = '正在把任务分支合并到基线分支。';
-    } else if (status === 'pushing') {
-      statusText = '交付中：正在推送';
-      hint = '正在把提交推送到远端。';
-    } else if (status === 'failed') {
+    } else if (delivery && status === 'failed') {
       const conflictFiles = Array.isArray(delivery.conflictFiles) ? delivery.conflictFiles : [];
       const title = conflictFiles.length > 0 ? '合并冲突，交付失败' : '交付失败';
       attention = {
@@ -173,15 +129,10 @@ export function computePhase(input: PhaseInput): PhaseInfo {
       };
       waitingOnYou = true;
       statusText = title;
-      hint = '在任务对话中处理并重新交付；解决后交付会自动继续。';
-    } else if (input.requirePush === true && status === 'done' && delivery && delivery.pushedAt == null) {
-      // 约定要求推送：本地合并/提交已完成，但还没推送到远端 → 仍是交付中（待推送）。
-      statusText = '已验收，待推送';
-      hint = '工作区约定要求交付后推送；请在交付面板执行推送（或等待自动推送）后完成交付。';
+      hint = '到任务对话中处理或到「成果与交付」重试交付。';
     } else {
-      // done / skipped 但 worktree 模式尚未合并到基线
-      statusText = '已验收，待交付';
-      hint = '任务分支尚未合并到基线；可把任务改动合并到基线分支（或等待自动交付完成）。';
+      statusText = '已完成';
+      hint = '任务已完成；如需调整，直接在任务对话里发消息，总控会在本任务中继续修改。';
     }
   } else if (pendingApprovals > 0) {
     attention = {
@@ -316,15 +267,7 @@ export function buildPhaseInfo(
   } catch {
     delivery = null;
   }
-  // 工作区约定明确要求推送时，交付闭环需要 pushedAt（读取失败降级为不要求，不阻塞阶段推导）。
-  let requirePush = false;
-  try {
-    requirePush =
-      resolveGitHabitSync(store, row.workspaceId ?? null, row.workspacePath || row.cwd || null).requiresPush === true;
-  } catch {
-    requirePush = false;
-  }
-  return computePhase({ row, stage, plan, steps, pendingApprovals, pendingQuestions, delivery, requirePush });
+  return computePhase({ row, stage, plan, steps, pendingApprovals, pendingQuestions, delivery });
 }
 
 /** 一批任务共享的阶段计算输入（一次查库，列表/收件箱/看板渲染不再逐行做同类查询）。 */
@@ -336,10 +279,8 @@ export interface TaskBatchContext {
   workers: Map<string, WorkerStatus[]>;
   pendingApprovals: Map<string, number>;
   pendingQuestions: Map<string, number>;
-  /** 每个任务最近一次 git 交付状态（批量映射，避免 N+1）。 */
+  /** 每个任务最近一次 git 交付状态（批量映射，避免 N+1）；仅用于已完成任务的交付失败提示。 */
   deliveries: Map<string, TaskDeliveryView>;
-  /** 任务所属工作区约定是否要求推送（requiresPush）：命中的任务交付闭环需要 pushedAt。 */
-  pushRequired: Map<string, boolean>;
 }
 
 /** 按任务统计待回答的结构化提问数（普通对话的提问 taskId 为空，不计入）。 */
@@ -377,21 +318,6 @@ export function loadTaskBatchContext(store: Store): TaskBatchContext {
     } catch {
       /* 交付表不可读时按无交付记录处理 */
     }
-    const pushRequired = new Map<string, boolean>();
-    try {
-      const habitCache = new Map<string, boolean>();
-      for (const t of store.listTaskSessionRows()) {
-        const key = `${t.workspaceId ?? ''}|${t.workspacePath ?? ''}|${t.cwd ?? ''}`;
-        let req = habitCache.get(key);
-        if (req === undefined) {
-          req = resolveGitHabitSync(store, t.workspaceId, t.workspacePath || t.cwd || null).requiresPush === true;
-          habitCache.set(key, req);
-        }
-        if (req) pushRequired.set(t.id, true);
-      }
-    } catch {
-      /* 约定文档读取失败按不要求推送处理 */
-    }
     return {
       boards: new Map(store.listBoardRows().map((b) => [b.id, b])),
       plans: new Map(store.listTaskPlans().map((p) => [p.taskId, p])),
@@ -400,7 +326,6 @@ export function loadTaskBatchContext(store: Store): TaskBatchContext {
       pendingApprovals: store.countPendingApprovalsByTask(),
       pendingQuestions: countPendingQuestionsByTask(store),
       deliveries,
-      pushRequired,
     };
   });
 }
@@ -426,8 +351,7 @@ export function buildPhaseInfoFromBatch(
   const pendingApprovals = batch.pendingApprovals.get(row.id) ?? 0;
   const pendingQuestions = batch.pendingQuestions.get(row.id) ?? 0;
   const delivery = batch.deliveries.get(row.id) ?? null;
-  const requirePush = batch.pushRequired.get(row.id) === true;
-  return computePhase({ row, stage, plan, steps, pendingApprovals, pendingQuestions, delivery, requirePush });
+  return computePhase({ row, stage, plan, steps, pendingApprovals, pendingQuestions, delivery });
 }
 
 /** 旧计划步骤的「已完成」口径：completed 与 skipped 都算完成。 */

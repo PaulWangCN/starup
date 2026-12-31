@@ -1,7 +1,7 @@
 /**
  * 任务进度（TaskProgress）统一契约回归：
  * - computeTaskProgress 纯函数：workers 进度优先 / 无工作单元时 active→动画条、否则 0%；
- *   待验收与已交付 100%；已取消隐藏；暂停或等待用户不显示 indeterminate；百分比封顶 99。
+ *   待验收与已完成 100%；已取消隐藏；暂停或等待用户不显示 indeterminate；百分比封顶 99。
  * - 真实 WebStore + WebRunner：listTaskSummaries 批量推导顶层 progress 与 workflow.progress（无计划的任务也有进度）。
  * - 真实 WebStore + WorkflowOrchestrator：getWorkflow 返回 progress。
  */
@@ -123,7 +123,7 @@ describe('computeTaskProgress：纯函数规则', () => {
     }
   });
 
-  test('待验收 / 已交付：100%，优先 workers，其次 phase', () => {
+  test('待验收 / 已完成：100%，优先 steps/workers，其次 phase', () => {
     expect(
       computeTaskProgress(
         input({ phase: 'awaiting_acceptance', workers: workers('reported', 'merged', 'running') })
@@ -138,7 +138,7 @@ describe('computeTaskProgress：纯函数规则', () => {
       label: '子代理 2/3 已完成',
     });
 
-    expect(computeTaskProgress(input({ phase: 'delivered' }))).toEqual({
+    expect(computeTaskProgress(input({ phase: 'done' }))).toEqual({
       percent: 100,
       visible: true,
       indeterminate: false,
@@ -149,7 +149,7 @@ describe('computeTaskProgress：纯函数规则', () => {
     });
 
     expect(
-      computeTaskProgress(input({ phase: 'delivered', workers: workers('merged') }))
+      computeTaskProgress(input({ phase: 'done', workers: workers('merged') }))
     ).toEqual({
       percent: 100,
       visible: true,
@@ -159,6 +159,11 @@ describe('computeTaskProgress：纯函数规则', () => {
       source: 'workers',
       label: '子代理 1/1 已完成',
     });
+
+    // done 即已验收：即使交付失败等待处理（waitingOnYou）也仍是 100%
+    expect(
+      computeTaskProgress(input({ phase: 'done', waitingOnYou: true }))
+    ).toMatchObject({ percent: 100, visible: true, indeterminate: false, source: 'phase' });
   });
 
   test('已取消：隐藏进度条（即使有 workers）', () => {
@@ -306,7 +311,7 @@ afterEach(() => {
 });
 
 describe('listTaskSummaries：批量推导顶层 progress', () => {
-  test('子代理 / 无计划 / 待验收 / 已交付 / 取消 / 暂停 的进度与 workflow.progress', async () => {
+  test('子代理 / 无计划 / 待验收 / 已完成 / 取消 / 暂停 的进度与 workflow.progress', async () => {
     createTask('t-workers');
     setPlan('t-workers', { status: 'executing' });
     addWorker('w-1', 't-workers', 'reported');
@@ -418,7 +423,7 @@ describe('listTaskSummaries：批量推导顶层 progress', () => {
     });
   });
 
-  test('交付中/自动解决冲突：摘要下发 statusText、hint 与 delivery（看板卡片可显示第 N 次冲突处理）', async () => {
+  test('已完成任务自动解决冲突中：阶段仍为 done（已完成），摘要仍下发 delivery 事实', async () => {
     createTask('t-resolving');
     setPlan('t-resolving', { status: 'completed', acceptedAt: Date.now() });
     store.upsertTaskDelivery({
@@ -440,12 +445,43 @@ describe('listTaskSummaries：批量推导顶层 progress', () => {
 
     const summaries = await runner.listTaskSummaries();
     const s = summaries.find((x) => x.id === 't-resolving')!;
-    expect(s.task?.phase).toBe('delivering');
-    expect(s.statusText).toContain('正在解决合并冲突（第 2 次）');
-    expect(s.hint).toContain('自动解决');
+    expect(s.task?.phase).toBe('done');
+    expect(s.statusText).toBe('已完成');
+    expect(s.hint).toContain('任务已完成');
     expect(s.delivery?.status).toBe('resolving');
     expect(s.delivery?.conflictAttempts).toBe(2);
     expect(s.delivery?.conflictFiles).toEqual(['README.md']);
+    expect(s.progress).toMatchObject({ percent: 100, source: 'phase' });
+  });
+
+  test('已完成任务交付失败：摘要下发交付失败 statusText 与 attention 提示', async () => {
+    createTask('t-failed');
+    setPlan('t-failed', { status: 'completed', acceptedAt: Date.now() });
+    store.upsertTaskDelivery({
+      taskId: 't-failed',
+      status: 'failed',
+      lastAction: 'merge',
+      commit: 'abc123',
+      mergeCommit: null,
+      mergedAt: null,
+      branch: 'starup/task-t-failed',
+      baseBranch: 'main',
+      error: '合并到 main 发生冲突：README.md',
+      attempts: 2,
+      conflictAttempts: 2,
+      conflictFiles: ['README.md'],
+      pushedAt: null,
+      updatedAt: Date.now(),
+    });
+
+    const summaries = await runner.listTaskSummaries();
+    const s = summaries.find((x) => x.id === 't-failed')!;
+    expect(s.task?.phase).toBe('done');
+    expect(s.statusText).toBe('合并冲突，交付失败');
+    expect(s.hint).toContain('成果与交付');
+    expect(s.task?.attention?.kind).toBe('delivery');
+    expect(s.task?.waitingOnYou).toBe(true);
+    expect(s.progress).toMatchObject({ percent: 100, visible: true });
   });
 });
 

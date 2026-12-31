@@ -205,16 +205,16 @@ export interface TaskSummary {
   running: boolean;
   /** 任务创建时刻；卡片「总时长」的起点。 */
   createdAt: number;
-  /** 用户验收通过（已交付）的时刻；未交付为 null。 */
+  /** 用户验收通过（已完成）的时刻；未验收为 null。 */
   acceptedAt: number | null;
   /** 最近一次阶段变更（含取消）的时刻；旧数据可能为 null。 */
   statusChangedAt: number | null;
   updatedAt: number;
-  /** 后端给出的用户可见状态文案（如「正在解决合并冲突（第 2 次）」「已验收，待交付」）。 */
+  /** 后端给出的用户可见状态文案（如「已完成」「交付失败」「总控在等你回答」）。 */
   statusText?: string;
   /** 后端给出的补充说明。 */
   hint?: string;
-  /** 最近一次 git 交付状态（交付中 / 冲突自动处理 / 失败诊断用）。 */
+  /** 最近一次 git 交付状态（提交/合并/推送进度、冲突自动处理与失败诊断用）。 */
   delivery?: TaskDeliveryView | null;
 }
 
@@ -735,7 +735,7 @@ export class WebRunner {
    */
   resolveTaskRunMode?: (taskId: string) => 'merge' | undefined;
   /**
-   * 已验收交付任务收到用户消息时由编排器处理：重开任务并启动总控继续修改。
+   * 已完成（已验收）任务收到用户消息时由编排器处理：重开任务并启动总控继续修改。
    * 返回已写入的消息与 run 信息；未设置或未处理时走普通对话路径。
    */
   onDeliveredTaskMessage?: (

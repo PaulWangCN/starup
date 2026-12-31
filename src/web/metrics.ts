@@ -63,7 +63,8 @@ export function computeProductMetrics(store: Store, now = Date.now()): ProductMe
     const info = buildPhaseInfoFromBatch(batch, t);
     const plan = batch.plans.get(t.id) ?? null;
     if (info.phase === 'awaiting_acceptance') awaitingAcceptance += 1;
-    if (info.phase === 'delivered') delivered += 1;
+    // 已完成（已验收）的任务计入 delivered 计数。
+    if (info.phase === 'done') delivered += 1;
     if (info.phase === 'cancelled') cancelled += 1;
     if (plan?.acceptedAt) {
       accepted += 1;
@@ -104,7 +105,7 @@ export function computeProductMetrics(store: Store, now = Date.now()): ProductMe
       if (board.isDefault) tasksOnDefaultBoard += 1;
       else advancedTasks += 1;
     }
-    // 取消的任务不计入已交付时长等，但保留在总数中。
+    // 取消的任务不计入已完成时长等，但保留在总数中。
   }
 
   const approvalsDecidedList = [

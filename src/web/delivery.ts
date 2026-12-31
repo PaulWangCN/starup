@@ -543,7 +543,7 @@ export class DeliveryManager {
       if (!planAfter || planAfter.acceptedAt == null) return;
       const cur = this.store.getTaskDelivery(taskId);
       const isDirect = task.gitMode !== 'worktree';
-      // 本地交付闭环口径与 taskPhase.isDeliveryClosed 保持一致：
+      // 本地交付闭环口径（仅用于决定是否自动 push；任务阶段验收通过即「已完成」，不看交付闭环）：
       // direct 模式 commit 为 done 或 skipped（工作区本就干净）都算本地闭环；
       // worktree 模式必须已合并（merge 完成并记录 mergedAt/mergeCommit）。
       const localDone = !!cur && (cur.status === 'done' || cur.status === 'skipped');
