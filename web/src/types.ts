@@ -863,6 +863,10 @@ export interface SessionEvent {
   durationMs?: number;
   /** tool_call_end 事件携带的子代理结构化元数据（delegate_task / dispatch_worker）。 */
   subagent?: SubagentToolMeta | null;
+  /** tool_progress 事件：只读验证第几轮 / 轮内进展计数 / 当前动作摘要（name 为关联工具名，startedAt 见上）。 */
+  round?: number;
+  step?: number;
+  detail?: string;
   message?: UiMessage;
   status?: 'completed' | 'stopped' | 'error';
   /** usage 事件携带的会话/本轮实时用量与最新上下文占用。 */

@@ -418,6 +418,8 @@ export interface LiveToolCall {
   durationMs?: number | null;
   /** 仅 delegate_task / dispatch_worker 工具调用可能携带：结构化子代理关联元数据。 */
   subagent?: SubagentToolMeta | null;
+  /** 长时间运行的工具（如 complete_task 的只读验证）实时进度；tool_call_end 后清空。 */
+  progress?: { round?: number; step?: number; detail?: string; startedAt?: number } | null;
 }
 
 export interface LiveState {

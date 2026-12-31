@@ -1363,6 +1363,14 @@ export class WebRunner {
     }
   }
 
+  /**
+   * 向任意会话追加一条事件（与内部 emit 同路径：写事件缓冲、分配 seq、推给订阅者）。
+   * 供编排器上报纯旁路进度（如 complete_task 的只读验证 tool_progress），不落库。
+   */
+  emitSessionEvent(sessionId: string, payload: Omit<SessionEvent, 'seq'> | any): void {
+    this.emit(sessionId, payload);
+  }
+
   /** 订阅某会话的事件流。先按 after 重放缓冲；若 after 过期或超前则立即发 resync。返回取消订阅函数。 */
   subscribeEvents(sessionId: string, after: number, send: (ev: SessionEvent) => void): () => void {
     const log = this.log(sessionId);
