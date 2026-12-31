@@ -1722,7 +1722,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               )}
               {editingBudget ? (
                 <div className="budget-editor task-side-budget">
-                  <p className="budget-editor-hint">留空或填 0 表示不限。保存后，如预算已恢复足够可点暂停提示里的「继续 / 重试」。</p>
+                  <p className="budget-editor-hint">留空或填 0 表示不限。</p>
                   <label className="budget-field">
                     <span>成本上限（USD）</span>
                     <input
@@ -1872,7 +1872,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               </dl>
               <div className="task-side-links">
                 <button type="button" className="task-link" onClick={() => navigate(`/chat/${encodeURIComponent(taskId)}`)}>
-                  <MessageSquare size={13} /> 在对话页打开（上下文 / Git 操作）
+                  <MessageSquare size={13} /> 在对话页打开
                 </button>
                 <button type="button" className="task-link" onClick={() => navigate('/inbox')}>
                   <SquareKanban size={13} /> 查看收件箱
