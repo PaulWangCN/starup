@@ -90,6 +90,7 @@ import {
   TraceFailureKind,
   DeliveryStatus,
   DeliveryAction,
+  SearchHit,
 } from './types';
 import type { BrowserEvidence } from './browserEvidence';
 
@@ -318,6 +319,29 @@ export interface TaskEventBrief {
   detail: string;
   title: string;
   startedAt: number;
+}
+
+// ------------------------------------------------------------ 全局搜索（纯文本辅助）
+const SEARCH_SNIPPET_CHARS = 120;
+
+/** SQLite LIKE 模式转义：`\`、`%`、`_` 都用反斜杠转义（配合 `ESCAPE '\'`），用户输入不被当作通配符。 */
+function escapeLikePattern(text: string): string {
+  return text.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+/**
+ * 生成命中摘要片段：换行/连续空白压成单个空格，取命中位置附近不超过 120 字的窗口，
+ * 首尾被截断时补 `…`；文本里找不到命中（如命中发生在标题、摘录取描述）时取开头片段。
+ */
+function buildSearchSnippet(rawText: string, query: string, maxLen: number = SEARCH_SNIPPET_CHARS): string {
+  const text = String(rawText ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  if (text.length <= maxLen) return text;
+  const at = query ? text.toLowerCase().indexOf(query.toLowerCase()) : -1;
+  if (at < 0) return `${text.slice(0, maxLen)}…`;
+  const start = Math.max(0, Math.min(at - 30, text.length - maxLen));
+  const end = Math.min(text.length, start + maxLen);
+  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
 }
 
 /**
@@ -2809,6 +2833,97 @@ export class WebStore {
         }
       }
     }
+  }
+
+  // ------------------------------------------------------------------ 全局搜索
+  /**
+   * 全局搜索（命令面板 ⌘K 的数据源）：一次查询覆盖三类数据，返回按「标题命中 → 消息」排好序的命中列表。
+   * - 任务（kind='task'）：标题 / 描述命中，归档任务仍保留（与 listTasks 的看板口径一致，看板不因归档隐藏任务）；
+   * - 会话（kind='chat'）：标题 / 描述命中，排除已归档（与侧栏默认口径一致）；
+   * - 消息：content / reasoning / tool_calls 命中，所属会话同上口径（隐藏的步骤 / 子代理会话 kind='step' 不参与）。
+   * 任务与会话按 kind 天然互斥，同一会话不会既当任务又当会话重复返回；命中总数受 limit 限制（1..50）。
+   */
+  searchAll(query: string, limit: number = 20): SearchHit[] {
+    const q = String(query ?? '').trim();
+    if (!q) return [];
+    const max = Math.min(50, Math.max(1, Math.trunc(Number(limit) || 20)));
+    const like = `%${escapeLikePattern(q)}%`;
+    const hits: SearchHit[] = [];
+
+    // 标题 / 描述命中（任务 + 未归档对话），先占满额度
+    const sessionRows = this.stmt(
+      `SELECT id, kind, title, description, updated_at, last_message_at
+         FROM sessions
+        WHERE (kind = 'task' OR (kind = 'chat' AND archived_at IS NULL))
+          AND (title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')
+        ORDER BY updated_at DESC, rowid DESC
+        LIMIT ?`
+    ).all(like, like, max) as Array<{
+      id: string;
+      kind: string;
+      title: string;
+      description: string;
+      updated_at: number;
+      last_message_at: number;
+    }>;
+    for (const row of sessionRows) {
+      const title = String(row.title ?? '').trim() || '未命名会话';
+      const description = String(row.description ?? '');
+      // 命中在描述里就取描述片段，否则取标题片段
+      const snippet = description.toLowerCase().includes(q.toLowerCase())
+        ? buildSearchSnippet(description, q)
+        : buildSearchSnippet(title, q);
+      hits.push({
+        kind: row.kind === 'task' ? 'task' : 'session',
+        id: row.id,
+        sessionId: row.id,
+        title,
+        snippet,
+        at: Math.max(Number(row.updated_at) || 0, Number(row.last_message_at) || 0),
+      });
+    }
+
+    // 消息命中：用标题命中剩下的额度，按时间倒序
+    const remaining = max - hits.length;
+    if (remaining <= 0) return hits;
+    const messageRows = this.stmt(
+      `SELECT m.id AS id, m.session_id AS session_id, m.role AS role, m.content AS content,
+              m.reasoning AS reasoning, m.tool_calls AS tool_calls, m.created_at AS created_at,
+              s.title AS session_title
+         FROM messages m
+         JOIN sessions s ON s.id = m.session_id
+        WHERE (s.kind = 'task' OR (s.kind = 'chat' AND s.archived_at IS NULL))
+          AND (m.content LIKE ? ESCAPE '\\'
+            OR IFNULL(m.reasoning, '') LIKE ? ESCAPE '\\'
+            OR IFNULL(m.tool_calls, '') LIKE ? ESCAPE '\\')
+        ORDER BY m.created_at DESC, m.position DESC
+        LIMIT ?`
+    ).all(like, like, like, remaining) as Array<{
+      id: string;
+      session_id: string;
+      role: string;
+      content: string;
+      reasoning: string | null;
+      tool_calls: string | null;
+      created_at: number;
+      session_title: string;
+    }>;
+    const needle = q.toLowerCase();
+    for (const row of messageRows) {
+      // 片段取第一个真正命中查询词的字段（正文 → 推理 → 工具调用），都找不到时退回正文
+      const fields = [row.content, row.reasoning, row.tool_calls];
+      const matched = fields.find((text) => typeof text === 'string' && text.toLowerCase().includes(needle));
+      hits.push({
+        kind: 'message',
+        id: row.id,
+        sessionId: row.session_id,
+        title: String(row.session_title ?? '').trim() || '未命名会话',
+        snippet: buildSearchSnippet(matched ?? row.content ?? '', q),
+        role: row.role,
+        at: Number(row.created_at) || 0,
+      });
+    }
+    return hits;
   }
 
   // ------------------------------------------------------------------ tasks

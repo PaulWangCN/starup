@@ -178,6 +178,8 @@ export type {
   ScheduleRunTrigger,
   ScheduleTarget,
   ScheduleTriggerType,
+  SearchHit,
+  SearchResponse,
   SelfIterationCheck,
   SelfIterationSettings,
   SelfIterationSuggestion,

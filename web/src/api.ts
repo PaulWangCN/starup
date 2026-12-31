@@ -49,6 +49,7 @@ import type {
   ScheduleInput,
   ScheduleMeta,
   ScheduleRun,
+  SearchResponse,
   SendMessageResponse,
   Session,
   SessionContextView,
@@ -387,6 +388,11 @@ export const api = {
   saveWorkspaceGitHabit: (id: string, text: string) =>
     request<{ habit: GitHabit }>('PUT', `/workspaces/${enc(id)}/git-habit`, { text }),
   fsList: (path?: string) => request<FsListResponse>('GET', `/fs/list${qs({ path })}`),
+
+  // ---------- 全局搜索（命令面板 ⌘K） ----------
+  /** 全文搜索任务 / 会话 / 消息（服务端已按「标题命中在前、消息按时间倒序」排好序）。 */
+  search: (query: string, limit?: number) =>
+    request<SearchResponse>('GET', `/search${qs({ q: query, limit: limit === undefined ? undefined : String(limit) })}`),
 
   // ---------- 会话与对话 ----------
   listSessions: (
