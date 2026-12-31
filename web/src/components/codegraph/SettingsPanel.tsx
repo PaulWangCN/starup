@@ -1,11 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Braces, Link2, ShieldCheck, SlidersHorizontal, Sparkles, Waypoints } from 'lucide-react';
 import type { CodeGraphStatus } from '../../types';
-import { Switch } from '../ui';
+import { Button, Input, Switch } from '../ui';
 import { cx } from '../../lib/cx';
 
 export interface CodeGraphConfigPatch {
   enabled?: boolean;
+  /** 自定义索引文件存放目录（绝对路径）；空字符串表示使用默认目录。 */
+  indexDir?: string;
 }
 
 export interface SettingsPanelProps {
@@ -14,10 +16,16 @@ export interface SettingsPanelProps {
   onUpdate: (patch: CodeGraphConfigPatch, successMessage: string) => Promise<boolean>;
 }
 
-/** Agent 接入设置：全局开关与按需检索说明。 */
+/** Agent 接入设置：全局开关、索引目录与按需检索说明。 */
 export function SettingsPanel({ status, onUpdate }: SettingsPanelProps) {
   const { settings } = status;
   const [pending, setPending] = useState<string | null>(null);
+  // 索引目录输入框草稿：初始取自已保存的设置，设置变化（保存成功、切换工作区）时同步
+  const [indexDraft, setIndexDraft] = useState(settings.indexDir);
+
+  useEffect(() => {
+    setIndexDraft(status.settings.indexDir);
+  }, [status.settings.indexDir]);
 
   const apply = async (key: string, patch: CodeGraphConfigPatch, message: string) => {
     if (pending) return;
@@ -34,6 +42,19 @@ export function SettingsPanel({ status, onUpdate }: SettingsPanelProps) {
   };
 
   const busy = pending !== null;
+  const customDir = settings.indexDir !== '';
+  const indexNext = indexDraft.trim();
+  const indexDirty = indexNext !== settings.indexDir;
+
+  const saveIndexDir = () => {
+    if (busy || !indexDirty) return;
+    void apply('indexDir', { indexDir: indexNext }, '索引文件存放位置已更新');
+  };
+
+  const resetIndexDir = () => {
+    if (busy || !customDir) return;
+    void apply('indexDirReset', { indexDir: '' }, '已恢复默认索引目录');
+  };
 
   return (
     <section className="cg-panel cg-settings-panel" aria-label="Agent 接入设置">
@@ -63,6 +84,62 @@ export function SettingsPanel({ status, onUpdate }: SettingsPanelProps) {
             disabled={busy && pending !== 'enabled'}
             label="启用代码图谱"
           />
+        </div>
+
+        <div className="cg-set-row cg-set-row-dir">
+          <div className="cg-set-text">
+            <strong>
+              索引文件存放位置
+              <span className={cx('cg-set-state', customDir ? 'is-ready' : 'is-quiet')}>{customDir ? '自定义' : '默认'}</span>
+            </strong>
+            <span>
+              索引 SQLite 文件存放目录，所有工作区共用；留空使用默认目录。切换目录时现有索引文件会自动迁移，后台索引任务会被取消。
+            </span>
+            <span className="cg-dir-current">
+              当前生效目录：<code>{status.indexDirResolved || '—'}</code>
+            </span>
+          </div>
+          <div className="cg-dir-form">
+            <Input
+              className="cg-dir-input"
+              mono
+              value={indexDraft}
+              onChange={(e) => setIndexDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  saveIndexDir();
+                }
+              }}
+              placeholder="留空使用默认目录"
+              aria-label="索引文件存放位置"
+              disabled={busy}
+              spellCheck={false}
+              autoComplete="off"
+            />
+            <div className="cg-dir-actions">
+              <Button
+                variant="primary"
+                size="sm"
+                loading={pending === 'indexDir'}
+                disabled={busy || !indexDirty}
+                onClick={saveIndexDir}
+              >
+                保存
+              </Button>
+              {customDir && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  loading={pending === 'indexDirReset'}
+                  disabled={busy}
+                  onClick={resetIndexDir}
+                >
+                  恢复默认
+                </Button>
+              )}
+            </div>
+          </div>
         </div>
 
         <div className={cx('cg-set-row cg-set-row-note', !settings.enabled && 'is-disabled')}>
