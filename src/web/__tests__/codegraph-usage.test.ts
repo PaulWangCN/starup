@@ -40,8 +40,8 @@ describe('代码图谱统计归属与索引复用', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  test('worktree 调用用量记入所属工作区，并从工作区索引播种复用', () => {
-    service.rebuild(ws, { workspaceId: 'ws-1' });
+  test('worktree 调用用量记入所属工作区，并从工作区索引播种复用', async () => {
+    await service.rebuild(ws, { workspaceId: 'ws-1' });
     const seededBuiltAt = service.status(ws).builtAt;
     expect(seededBuiltAt).toBeTruthy();
 
@@ -68,8 +68,8 @@ describe('代码图谱统计归属与索引复用', () => {
     expect(added.results.some((r) => r.file === 'src/b.ts')).toBe(true);
   });
 
-  test('code_impact 计入 impacts 与 toolCalls，并支持 usageRoot 归属', () => {
-    service.rebuild(ws, { workspaceId: 'ws-1' });
+  test('code_impact 计入 impacts 与 toolCalls，并支持 usageRoot 归属', async () => {
+    await service.rebuild(ws, { workspaceId: 'ws-1' });
     const result = service.impact(ws, { file: 'src/a.ts', record: true, usageRoot: ws });
     expect(result.graphSource).toBe('index');
     const st = service.status(ws);
@@ -78,10 +78,10 @@ describe('代码图谱统计归属与索引复用', () => {
     expect(st.recentActivity[0]?.kind).toBe('impact');
   });
 
-  test('自然语言多词查询在全词无命中时按相关性回退', () => {
+  test('自然语言多词查询在全词无命中时按相关性回退', async () => {
     write(ws, 'src/code.ts', 'export function loadCodeGraph() { return 1; }\n');
     write(ws, 'src/usage.ts', 'export const usageCount = 0;\n');
-    service.rebuild(ws, { workspaceId: 'ws-1' });
+    await service.rebuild(ws, { workspaceId: 'ws-1' });
     // 没有任何一行同时包含 code / graph / usage / statistics 四个词。
     const res = service.search(ws, 'code graph usage statistics', { mode: 'text', record: false });
     expect(res.total).toBeGreaterThan(0);

@@ -97,7 +97,7 @@ describe('CodeIndexService 本地代码索引', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  test('状态只读；首次重建生成索引；忽略依赖与产物目录', () => {
+  test('状态只读；首次重建生成索引；忽略依赖与产物目录', async () => {
     const before = service.status(root, { workspaceId: 'ws-1', workspaceName: '演示仓库' });
     expect(before.indexed).toBe(false);
     expect(before.files).toBe(0);
@@ -105,7 +105,7 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(before.workspaceName).toBe('演示仓库');
     expect(before.settings).toEqual({ enabled: true, indexDir: '' });
 
-    const st = service.rebuild(root, { workspaceId: 'ws-1', workspaceName: '演示仓库' });
+    const st = await service.rebuild(root, { workspaceId: 'ws-1', workspaceName: '演示仓库' });
     expect(st.indexed).toBe(true);
     expect(st.files).toBe(3);
     expect(st.symbols).toBeGreaterThanOrEqual(5);
@@ -125,34 +125,34 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(addHits.results.some((h) => h.file === 'src/math.ts')).toBe(true);
   });
 
-  test('新增、修改、删除文件可增量同步，无需全量重建', () => {
-    const first = service.rebuild(root, { workspaceId: 'ws-1' });
+  test('新增、修改、删除文件可增量同步，无需全量重建', async () => {
+    const first = await service.rebuild(root, { workspaceId: 'ws-1' });
     expect(first.revision).toBeGreaterThan(0);
     const rev1 = first.revision;
 
     write(root, 'src/extra.ts', 'export function subtract(a: number, b: number) { return a - b; }\n');
-    const added = service.sync(root, { force: true });
+    const added = await service.sync(root, { force: true });
     expect(added.files).toBe(4);
     expect(added.revision).toBeGreaterThan(rev1);
     expect(service.search(root, 'subtract', { mode: 'symbol', record: false }).results[0]?.file).toBe('src/extra.ts');
 
     write(root, 'src/extra.ts', 'export function subtract(a: number, b: number) { return a - b; }\nexport function triple(x: number) { return x * 3; }\n');
-    const changed = service.sync(root, { force: true });
+    const changed = await service.sync(root, { force: true });
     expect(changed.files).toBe(4);
     expect(service.search(root, 'triple', { mode: 'symbol', record: false }).results[0]?.symbol?.name).toBe('triple');
 
     fs.unlinkSync(path.join(root, 'src/extra.ts'));
-    const removed = service.sync(root, { force: true });
+    const removed = await service.sync(root, { force: true });
     expect(removed.files).toBe(3);
     expect(service.search(root, 'triple', { mode: 'symbol', record: false }).total).toBe(0);
 
     // 没有变化的同步保持文件数且记录活动。
-    const noop = service.sync(root, { force: true });
+    const noop = await service.sync(root, { force: true });
     expect(noop.files).toBe(3);
     expect(noop.recentActivity.some((a) => a.text.includes('没有文件变化'))).toBe(true);
   });
 
-  test('对象原型属性名（__proto__、constructor）不会让词法索引失败', () => {
+  test('对象原型属性名（__proto__、constructor）不会让词法索引失败', async () => {
     write(
       root,
       'src/proto-names.ts',
@@ -164,14 +164,14 @@ describe('CodeIndexService 本地代码索引', () => {
         '',
       ].join('\n')
     );
-    const st = service.rebuild(root, { workspaceId: 'ws-1' });
+    const st = await service.rebuild(root, { workspaceId: 'ws-1' });
     expect(st.parseErrors).toBe(0);
     const r = service.search(root, 'pick', { mode: 'symbol', record: false });
     expect(r.results[0]?.symbol?.name).toBe('pick');
   });
 
-  test('符号、文本、路径与正则搜索，支持文件过滤与紧凑输出', () => {
-    service.rebuild(root, { workspaceId: 'ws-1' });
+  test('符号、文本、路径与正则搜索，支持文件过滤与紧凑输出', async () => {
+    await service.rebuild(root, { workspaceId: 'ws-1' });
     const sym = service.search(root, 'Calculator', { mode: 'auto', limit: 10, record: true });
     // auto 为混合检索：mode 标为 text，但命中项保留符号类型；精确符号检索用 mode=symbol。
     expect(sym.mode).toBe('text');
@@ -215,8 +215,8 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(emptyRendered.length).toBeGreaterThan(0);
   });
 
-  test('引用查询覆盖定义、导入、调用、再导出与调用者统计', () => {
-    service.rebuild(root, { workspaceId: 'ws-1' });
+  test('引用查询覆盖定义、导入、调用、再导出与调用者统计', async () => {
+    await service.rebuild(root, { workspaceId: 'ws-1' });
     const refs = service.references(root, 'add', { limit: 50, record: true });
     expect(refs.definitions.some((d) => d.name === 'add' && d.file === 'src/math.ts')).toBe(true);
     expect(refs.definitionTotal).toBeGreaterThanOrEqual(1);
@@ -246,7 +246,7 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(service.status(root).usage.references).toBe(1);
   });
 
-  test('别名导入、默认导出重命名与 barrel 再导出链的调用点仍可追踪', () => {
+  test('别名导入、默认导出重命名与 barrel 再导出链的调用点仍可追踪', async () => {
     write(
       root,
       'src/other.ts',
@@ -285,7 +285,7 @@ describe('CodeIndexService 本地代码索引', () => {
       'src/default-consumer.ts',
       ["import entry from './defaulted';", 'export const d = entry();', ''].join('\n')
     );
-    service.rebuild(root, { workspaceId: 'ws-1' });
+    await service.rebuild(root, { workspaceId: 'ws-1' });
 
     const refs = service.references(root, 'uniqueCalc', { limit: 50, record: false });
     expect(refs.definitions.some((d) => d.file === 'src/other.ts' && d.name === 'uniqueCalc')).toBe(true);
@@ -312,8 +312,8 @@ describe('CodeIndexService 本地代码索引', () => {
     ]));
   });
 
-  test('codeContext 返回核心代码与邻接文件，缺失文件给出明确错误', () => {
-    service.rebuild(root, { workspaceId: 'ws-1' });
+  test('codeContext 返回核心代码与邻接文件，缺失文件给出明确错误', async () => {
+    await service.rebuild(root, { workspaceId: 'ws-1' });
     const ctx = service.codeContext(root, 'src/app.ts', { symbol: 'run', depth: 1, record: true });
     expect(ctx).toContain('src/app.ts');
     expect(ctx).toContain('function run');
@@ -330,17 +330,17 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(() => service.codeContext(root, '')).toThrow();
   });
 
-  test('设置只保留 enabled 开关；关闭后状态仍保留索引与用量，重新启用恢复', () => {
-    service.rebuild(root, { workspaceId: 'ws-1' });
-    service.updateSettings({ enabled: false });
+  test('设置只保留 enabled 开关；关闭后状态仍保留索引与用量，重新启用恢复', async () => {
+    await service.rebuild(root, { workspaceId: 'ws-1' });
+    await service.updateSettings({ enabled: false });
     const st = service.status(root);
     expect(st.settings.enabled).toBe(false);
     expect(st.indexed).toBe(true);
     expect(st.files).toBe(3);
 
-    service.updateSettings({ enabled: true });
+    await service.updateSettings({ enabled: true });
     expect(service.status(root).settings).toEqual({ enabled: true, indexDir: '' });
-    expect(service.updateSettings({ enabled: true })).toEqual({ enabled: true, indexDir: '' });
+    expect(await service.updateSettings({ enabled: true })).toEqual({ enabled: true, indexDir: '' });
   });
 
   test('图谱按核心度输出节点与依赖边，可按文件聚焦并自动建立缺失索引', () => {
@@ -374,16 +374,16 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(unknownFocus.nodes.length).toBe(3);
   });
 
-  test('设置可跨实例持久化且校验边界；索引库损坏时可重建恢复', () => {
+  test('设置可跨实例持久化且校验边界；索引库损坏时可重建恢复', async () => {
     const dataDir = path.join(tmp, 'data');
-    service.updateSettings({ enabled: false });
+    await service.updateSettings({ enabled: false });
     service.close();
     service = new CodeIndexService(dataDir);
     expect(service.getSettings()).toEqual({ enabled: false, indexDir: '' });
-    service.updateSettings({ enabled: true });
+    await service.updateSettings({ enabled: true });
     expect(service.getSettings()).toEqual({ enabled: true, indexDir: '' });
 
-    service.rebuild(root, { workspaceId: 'ws-1' });
+    await service.rebuild(root, { workspaceId: 'ws-1' });
     expect(service.status(root).indexed).toBe(true);
     service.close();
     const bad = path.join(dataDir, 'code-index');
@@ -402,17 +402,17 @@ describe('CodeIndexService 本地代码索引', () => {
     }
     service = new CodeIndexService(dataDir);
     expect(service.status(root).indexed).toBe(false);
-    const rebuilt = service.rebuild(root, { workspaceId: 'ws-1' });
+    const rebuilt = await service.rebuild(root, { workspaceId: 'ws-1' });
     expect(rebuilt.indexed).toBe(true);
     expect(rebuilt.files).toBeGreaterThanOrEqual(3);
   });
 
-  test('自定义索引目录：重建生成的索引库落在自定义目录，状态与检索生效', () => {
+  test('自定义索引目录：重建生成的索引库落在自定义目录，状态与检索生效', async () => {
     const custom = path.join(tmp, 'custom-index');
-    const settings = service.updateSettings({ indexDir: custom });
+    const settings = await service.updateSettings({ indexDir: custom });
     expect(settings).toEqual({ enabled: true, indexDir: custom });
 
-    const st = service.rebuild(root, { workspaceId: 'ws-1' });
+    const st = await service.rebuild(root, { workspaceId: 'ws-1' });
     expect(st.indexed).toBe(true);
     expect(st.indexDirResolved).toBe(custom);
     expect(service.status(root).indexDirResolved).toBe(custom);
@@ -423,10 +423,10 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(service.search(root, 'add', { record: false }).results.length).toBeGreaterThan(0);
   });
 
-  test('自定义索引目录设置可跨实例持久化', () => {
+  test('自定义索引目录设置可跨实例持久化', async () => {
     const custom = path.join(tmp, 'persisted-index');
-    service.updateSettings({ indexDir: custom });
-    service.rebuild(root, { workspaceId: 'ws-1' });
+    await service.updateSettings({ indexDir: custom });
+    await service.rebuild(root, { workspaceId: 'ws-1' });
     service.close();
 
     service = new CodeIndexService(path.join(tmp, 'data'));
@@ -437,21 +437,21 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(service.search(root, 'add', { record: false }).results.length).toBeGreaterThan(0);
   });
 
-  test('切换索引目录迁移现有索引文件，恢复默认目录会迁移回来', () => {
-    service.rebuild(root, { workspaceId: 'ws-1' });
+  test('切换索引目录迁移现有索引文件，恢复默认目录会迁移回来', async () => {
+    await service.rebuild(root, { workspaceId: 'ws-1' });
     const defaultDir = path.join(tmp, 'data', 'code-index');
     const custom = path.join(tmp, 'moved-index');
     const dbName = fs.readdirSync(defaultDir).find((f) => /^[0-9a-f]{40}\.db$/.test(f));
     expect(dbName).toBeTruthy();
 
-    expect(service.updateSettings({ indexDir: custom })).toEqual({ enabled: true, indexDir: custom });
+    expect(await service.updateSettings({ indexDir: custom })).toEqual({ enabled: true, indexDir: custom });
     expect(fs.existsSync(path.join(custom, dbName!))).toBe(true);
     expect(fs.existsSync(path.join(defaultDir, dbName!))).toBe(false);
     expect(service.status(root).indexed).toBe(true);
     expect(service.status(root).indexDirResolved).toBe(custom);
     expect(service.search(root, 'add', { record: false }).results.length).toBeGreaterThan(0);
 
-    expect(service.updateSettings({ indexDir: '' })).toEqual({ enabled: true, indexDir: '' });
+    expect(await service.updateSettings({ indexDir: '' })).toEqual({ enabled: true, indexDir: '' });
     expect(fs.existsSync(path.join(defaultDir, dbName!))).toBe(true);
     expect(fs.existsSync(path.join(custom, dbName!))).toBe(false);
     expect(service.status(root).indexed).toBe(true);
@@ -459,15 +459,16 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(service.search(root, 'add', { record: false }).results.length).toBeGreaterThan(0);
   });
 
-  test('非法索引目录（相对路径/指向文件）被拒绝且不改变设置与生效目录', () => {
-    service.rebuild(root, { workspaceId: 'ws-1' });
+  test('非法索引目录（相对路径/指向文件）被拒绝且不改变设置与生效目录', async () => {
+    await service.rebuild(root, { workspaceId: 'ws-1' });
     const beforeSettings = service.getSettings();
     const beforeDir = service.status(root).indexDirResolved;
     const filePath = path.join(tmp, 'not-a-dir.txt');
     fs.writeFileSync(filePath, 'x', 'utf8');
 
-    expect(() => service.updateSettings({ indexDir: 'relative/index-dir' })).toThrow(/绝对路径/);
-    expect(() => service.updateSettings({ indexDir: filePath })).toThrow(/不是目录/);
+    // 用 Promise.resolve().then 包一层：updateSettings 同步抛错或返回 rejected Promise 都能被 rejects 断言捕获。
+    await expect(Promise.resolve().then(() => service.updateSettings({ indexDir: 'relative/index-dir' }))).rejects.toThrow(/绝对路径/);
+    await expect(Promise.resolve().then(() => service.updateSettings({ indexDir: filePath }))).rejects.toThrow(/不是目录/);
     expect(service.getSettings()).toEqual(beforeSettings);
     expect(service.status(root).indexDirResolved).toBe(beforeDir);
     expect(service.status(root).indexed).toBe(true);
@@ -503,7 +504,7 @@ describe('CodeIndexService 后台索引任务契约', () => {
     const svc = new CodeIndexService(path.join(tmp, 'data'), { jobRunner: runner });
     const done = jest.fn();
     try {
-      const snap = svc.startBackgroundRebuild(root, { workspaceId: 'ws-bg', workspaceName: '后台仓库' }, done);
+      const snap = await svc.startBackgroundRebuild(root, { workspaceId: 'ws-bg', workspaceName: '后台仓库' }, done);
       expect(snap.indexed).toBe(false);
       expect(snap.syncing).toBe(true);
       expect(snap.jobMode).toBe('rebuild');
@@ -520,14 +521,14 @@ describe('CodeIndexService 后台索引任务契约', () => {
       expect(() => svc.references(root, 'add')).toThrow(/后台重建/);
 
       // 重复触发（含另一种模式）只返回同一任务状态，不重复启动。
-      const again = svc.startBackgroundSync(root, { workspaceId: 'ws-bg' }, { force: true, onDone: done });
+      const again = await svc.startBackgroundSync(root, { workspaceId: 'ws-bg' }, { force: true, onDone: done });
       expect(runner).toHaveBeenCalledTimes(1);
       expect(again.syncing).toBe(true);
       expect(again.jobMode).toBe('rebuild');
 
       // 用独立实例在另一个连接生成真实完成态，模拟 worker 返回。
       const other = new CodeIndexService(path.join(tmp, 'data'));
-      const final = other.rebuild(root, { workspaceId: 'ws-bg', workspaceName: '后台仓库' });
+      const final = await other.rebuild(root, { workspaceId: 'ws-bg', workspaceName: '后台仓库' });
       other.close();
       resolveJob({ ...final, syncing: false });
       await flush();
@@ -556,7 +557,7 @@ describe('CodeIndexService 后台索引任务契约', () => {
     const svc = new CodeIndexService(path.join(tmp, 'data'), { jobRunner: runner });
     const done = jest.fn();
     try {
-      svc.startBackgroundSync(root, { workspaceId: 'ws-bg' }, { force: true, onDone: done });
+      await svc.startBackgroundSync(root, { workspaceId: 'ws-bg' }, { force: true, onDone: done });
       expect(runner).toHaveBeenCalledTimes(1);
       pending[0].reject(new Error('模拟后台线程异常'));
       await flush();
@@ -567,12 +568,12 @@ describe('CodeIndexService 后台索引任务契约', () => {
       expect(done).not.toHaveBeenCalled();
       expect(() => svc.search(root, 'add')).not.toThrow();
 
-      const retry = svc.startBackgroundRebuild(root, { workspaceId: 'ws-bg' }, done);
+      const retry = await svc.startBackgroundRebuild(root, { workspaceId: 'ws-bg' }, done);
       expect(retry.syncing).toBe(true);
       expect(retry.jobError).toBeNull();
       expect(runner).toHaveBeenCalledTimes(2);
       const other = new CodeIndexService(path.join(tmp, 'data'));
-      const final = other.rebuild(root, { workspaceId: 'ws-bg' });
+      const final = await other.rebuild(root, { workspaceId: 'ws-bg' });
       other.close();
       pending[1].resolve({ ...final, syncing: false });
       await flush();
@@ -597,9 +598,9 @@ describe('CodeIndexService 后台索引任务契约', () => {
     const svc = new CodeIndexService(path.join(tmp, 'data'), { jobRunner: runner });
     const done = jest.fn();
     const other = new CodeIndexService(path.join(tmp, 'data'));
-    const final = other.rebuild(root, { workspaceId: 'ws-bg' });
+    const final = await other.rebuild(root, { workspaceId: 'ws-bg' });
     other.close();
-    svc.startBackgroundRebuild(root, { workspaceId: 'ws-bg' }, done);
+    await svc.startBackgroundRebuild(root, { workspaceId: 'ws-bg' }, done);
     svc.close();
     resolveJob(final);
     await flush();
@@ -620,11 +621,11 @@ describe('CodeIndexService 后台索引任务契约', () => {
     const done = jest.fn();
     try {
       const defaultDir = path.join(tmp, 'data', 'code-index');
-      svc.startBackgroundRebuild(root, { workspaceId: 'ws-bg' }, done);
+      await svc.startBackgroundRebuild(root, { workspaceId: 'ws-bg' }, done);
       expect(payloads[0]).toMatchObject({ indexDir: defaultDir });
 
       const custom = path.join(tmp, 'bg-custom');
-      const next = svc.updateSettings({ indexDir: custom });
+      const next = await svc.updateSettings({ indexDir: custom });
       expect(next.indexDir).toBe(custom);
       expect(svc.status(root).indexDirResolved).toBe(custom);
 
@@ -634,12 +635,12 @@ describe('CodeIndexService 后台索引任务契约', () => {
       expect(done).not.toHaveBeenCalled();
       expect(svc.status(root).syncing).toBe(false);
 
-      const snap = svc.startBackgroundSync(root, { workspaceId: 'ws-bg' }, { force: true, onDone: done });
+      const snap = await svc.startBackgroundSync(root, { workspaceId: 'ws-bg' }, { force: true, onDone: done });
       expect(snap.syncing).toBe(true);
       expect(payloads[1]).toMatchObject({ indexDir: custom });
 
       const other = new CodeIndexService(path.join(tmp, 'data'), { indexDir: custom });
-      const final = other.rebuild(root, { workspaceId: 'ws-bg' });
+      const final = await other.rebuild(root, { workspaceId: 'ws-bg' });
       other.close();
       pending[1].resolve({ ...final, syncing: false });
       await flush();
@@ -779,7 +780,7 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     expect(status.usage.toolCalls).toBe(4);
     expect(status.usage.savedChars).toBeGreaterThanOrEqual(0);
 
-    runner.codeIndexService.updateSettings({ enabled: false });
+    await runner.codeIndexService.updateSettings({ enabled: false });
     const off = await (runner as any).buildToolset(row(), agent, null, '', true);
     const offNames = off.defs.map((d: any) => d.function.name);
     expect(offNames).not.toContain('code_search');
@@ -792,7 +793,7 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     const blockedImpact = await off.codeIndex.impact({ file: 'src/app.ts' });
     expect(blockedImpact.success).toBe(false);
     expect(blockedImpact.error).toContain('已关闭');
-    runner.codeIndexService.updateSettings({ enabled: true });
+    await runner.codeIndexService.updateSettings({ enabled: true });
 
     // 只读咨询保留完整代码检索，不附带写入和编排入口；普通 chat 会话默认可带受控 bash（逐条审批）。
     const consult = await (runner as any).buildToolset(row(), agent, undefined, '', false);
@@ -806,7 +807,7 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
   });
 
   test('隔离 worktree 会话的代码工具调用计入所属工作区统计，并从工作区索引播种', async () => {
-    runner.codeIndexService.rebuild(workspaceDir, { workspaceId: 'ws-cg' });
+    await runner.codeIndexService.rebuild(workspaceDir, { workspaceId: 'ws-cg' });
     const wsBuiltAt = runner.codeIndexService.status(workspaceDir).builtAt;
     const wtDir = path.join(tmp, 'worktree');
     fs.cpSync(workspaceDir, wtDir, { recursive: true });

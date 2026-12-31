@@ -547,7 +547,7 @@ describe('code_impact：反向依赖闭包、测试建议与符号入口', () =>
     expect(tiny.notes.join('\n')).toContain('即时构图达到上限');
   });
 
-  test('CodeIndexService.impact：使用持久化图谱（graphSource=index），默认深度与钳制、错误不吞', () => {
+  test('CodeIndexService.impact：使用持久化图谱（graphSource=index），默认深度与钳制、错误不吞', async () => {
     const fx = impactWorkspace();
     const svc = new CodeIndexService(path.join(fx.root, 'code-index-data'));
     try {
@@ -575,7 +575,7 @@ describe('code_impact：反向依赖闭包、测试建议与符号入口', () =>
         'src/late.ts',
         ["import { leaf } from './leaf';", 'export const late = (): number => leaf();', ''].join('\n'),
       );
-      svc.sync(fx.ws, { force: true });
+      await svc.sync(fx.ws, { force: true });
       const after = svc.impact(fx.ws, { file: 'src/leaf.ts', depth: 1 });
       expect(after.affected.map((a) => a.file)).toContain('src/late.ts');
       expect(after.affected.find((a) => a.file === 'src/late.ts')?.distance).toBe(1);

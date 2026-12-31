@@ -19,7 +19,11 @@ function write(root: string, rel: string, text: string): void {
   fs.writeFileSync(file, text, 'utf8');
 }
 
-/** 生成可搜索、含符号/导入关系的模块文件；pad=true 时追加填充行以拉长正则全量扫描耗时。 */
+/**
+ * 生成可搜索、含符号/导入关系的模块文件；pad=true 时追加填充行以拉长正则全量扫描耗时。
+ * 额外的「回溯重行」只在每 40 个文件里放一行：正则 `(a+)+z` 在这类长 a 串上失败匹配会指数级回溯
+ * （单行约 1s 量级），使查询耗时与数十 ms 的超时阈值拉开数量级以上，消除「查询先于定时器完成」的竞态。
+ */
 function writeModule(root: string, index: number, pad = false): void {
   const n = index;
   const lines = [
@@ -34,6 +38,7 @@ function writeModule(root: string, index: number, pad = false): void {
   ];
   if (pad) {
     for (let i = 0; i < 80; i++) lines.push(`// filler ${n}-${i} lorem ipsum dolor sit amet consectetur`);
+    if (n % 40 === 0) lines.push(`// ${'a'.repeat(26)}c`);
   }
   write(root, `src/mod${String(n).padStart(4, '0')}.ts`, lines.join('\n') + '\n');
 }
@@ -111,11 +116,11 @@ describe('doSync 分批提交（断点续建）', () => {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
-  test('120 文件冷建分多批提交：revision 递增、graphStats 一致，重复同步不变', () => {
+  test('120 文件冷建分多批提交：revision 递增、graphStats 一致，重复同步不变', async () => {
     writeModules(root, 0, 120);
     const service = new CodeIndexService(dataDir);
     try {
-      const status = service.sync(root, { workspaceId: 'ws-batch' });
+      const status = await service.sync(root, { workspaceId: 'ws-batch' });
       expect(status.indexed).toBe(true);
       expect(status.files).toBe(120);
       // 每批最多 48 个文件：120 个文件至少 3 个批次事务。
@@ -133,7 +138,7 @@ describe('doSync 分批提交（断点续建）', () => {
       expect(graph.nodes.length).toBeGreaterThan(0);
 
       // 无变化再次同步：不产生新批次，graphStats 与状态保持一致。
-      const again = service.sync(root, { workspaceId: 'ws-batch' });
+      const again = await service.sync(root, { workspaceId: 'ws-batch' });
       expect(again.files).toBe(120);
       expect(again.revision).toBe(status.revision);
       expect(again.symbols).toBe(status.symbols);
@@ -148,12 +153,12 @@ describe('doSync 分批提交（断点续建）', () => {
     }
   });
 
-  test('断点续建：已提交批次保留，再次同步只重做剩余变更且结果完整', () => {
+  test('断点续建：已提交批次保留，再次同步只重做剩余变更且结果完整', async () => {
     // 阶段 1：先提交前 60 个文件的批次，然后模拟进程在写尾部元数据前被终止。
     writeModules(root, 0, 60);
     const first = new CodeIndexService(dataDir);
     try {
-      first.sync(root, { workspaceId: 'ws-resume' });
+      await first.sync(root, { workspaceId: 'ws-resume' });
     } finally {
       first.close();
     }
@@ -172,7 +177,7 @@ describe('doSync 分批提交（断点续建）', () => {
     writeModules(root, 60, 120);
     const resumed = new CodeIndexService(dataDir);
     try {
-      const status = resumed.sync(root, { workspaceId: 'ws-resume' });
+      const status = await resumed.sync(root, { workspaceId: 'ws-resume' });
       expect(status.indexed).toBe(true);
       expect(status.files).toBe(120);
       const meta = readMetaMap(dataDir);
@@ -243,10 +248,11 @@ describe("CodeIndexQueryClient 真实 worker 路径（stage:'query' 协议）", 
   test('查询阶段超时：requestTimeoutMs 生效并终止线程，之后重新懒启动成功', async () => {
     writeModules(root, 0, 120, true);
     const service = new CodeIndexService(dataDir);
-    const client = new CodeIndexQueryClient({ service, workerFile, requestTimeoutMs: 1, indexTimeoutMs: 120000 });
+    const client = new CodeIndexQueryClient({ service, workerFile, requestTimeoutMs: 30, indexTimeoutMs: 120000 });
     try {
-      // 正则全量扫描 120 个填充文件必然超过 1ms：stage:'query' 后切到查询超时并终止线程。
-      await expect(client.search(root, 'zzz_no_such_token_[0-9]+', { mode: 'regex', record: false })).rejects.toThrow(/代码搜索超时/);
+      // 正则全量扫描 120 个填充文件并触发回溯重行（单行约 1s 量级，合计数秒），
+      // 远大于 30ms 的查询超时预算：stage:'query' 后必然先由定时器判定超时并终止线程。
+      await expect(client.search(root, '(a+)+z', { mode: 'regex', record: false })).rejects.toThrow(/代码搜索超时/);
     } finally {
       client.close();
     }
