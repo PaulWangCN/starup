@@ -51,6 +51,8 @@ const MAX_TEXT_MATCHES = 2_000;
 const MAX_CONTEXT_CHARS = 8_200;
 const MAX_REF_LIMIT = 100;
 const ACTIVITY_LIMIT = 20;
+// regex / 单字符退化为按文件全文扫描：给一个时间预算，避免极稀有匹配时在主线程/查询线程长时间无法返回。
+const FULL_SCAN_BUDGET_MS = 8_000;
 
 export interface CodeGraphActivity {
   at: string;
@@ -284,6 +286,8 @@ export class CodeIndexService {
   private readonly settingsDir: string;
   private readonly settingsPath: string;
   private readonly handles = new Map<string, Handle>();
+  /** 外部查询线程注册的同步释放器：索引文件被迁移/删除前调用，先让线程关闭 SQLite 连接。 */
+  private readonly externalReleasers = new Set<() => void>();
   private readonly activeJobs = new Map<
     string,
     {
@@ -316,6 +320,16 @@ export class CodeIndexService {
         // 自定义目录暂不可用时由后续读写/状态接口暴露，不让构造阶段整体失败。
       }
     }
+  }
+
+  /** 当前生效的索引目录绝对路径（异步查询客户端据此感知设置变更并重建线程）。 */
+  currentIndexDir(): string {
+    return this.indexDir;
+  }
+
+  /** 构造时传入的数据目录（查询线程需要以同一目录创建独立实例）。 */
+  currentDataDir(): string {
+    return this.dataDir;
   }
 
   // ───────────────────────────── 设置 ─────────────────────────────
@@ -484,6 +498,7 @@ export class CodeIndexService {
       let moved: Array<{ from: string; to: string }> = [];
       if (changing) {
         this.cancelBackgroundJobs();
+        this.releaseExternalReleasers();
         for (const key of [...this.handles.keys()]) this.closeHandle(key);
         moved = this.migrateIndexFiles(this.indexDir, target);
       }
@@ -548,6 +563,35 @@ export class CodeIndexService {
       // ignore
     }
     this.handles.delete(key);
+  }
+
+  /**
+   * 注册外部查询线程的释放器：索引目录迁移、全量重建或后台任务启动前同步调用，
+   * 让持有独立 SQLite 连接的查询线程先关库（Windows 下文件锁会阻塞 rename/unlink）。返回注销函数。
+   */
+  registerExternalReleaser(releaser: () => void): () => void {
+    this.externalReleasers.add(releaser);
+    return () => {
+      this.externalReleasers.delete(releaser);
+    };
+  }
+
+  private releaseExternalReleasers(): void {
+    for (const releaser of [...this.externalReleasers]) {
+      try {
+        releaser();
+      } catch {
+        // 单个释放器失败不阻断主流程；后续文件操作若仍被占用会以明确错误暴露。
+      }
+    }
+  }
+
+  /**
+   * 关闭并移除 root 对应的缓存句柄：查询线程写入新 revision 后由主线程调用，
+   * 使后续 status()/图谱读取重新打开数据库拿到最新状态，而不是在主线程重编译旧句柄。
+   */
+  invalidateHandle(root: string): void {
+    this.closeHandle(this.keyOf(this.canonical(root)));
   }
 
   private assertRootDirectory(canonical: string): void {
@@ -623,9 +667,15 @@ export class CodeIndexService {
     return `索引正在后台${mode === 'rebuild' ? '重建' : '同步'}，完成后会自动刷新，请稍后重试`;
   }
 
-  private guardActiveJob(root: string): void {
+  /** 当前 root 有后台任务在跑时返回与 guardActiveJob 一致的错误文案，否则返回 null。 */
+  activeJobMessageFor(root: string): string | null {
     const job = this.activeJobs.get(this.keyOf(this.canonical(root)));
-    if (job) throw new Error(this.activeJobMessage(job.mode));
+    return job ? this.activeJobMessage(job.mode) : null;
+  }
+
+  private guardActiveJob(root: string): void {
+    const message = this.activeJobMessageFor(root);
+    if (message) throw new Error(message);
   }
 
   /**
@@ -682,6 +732,7 @@ export class CodeIndexService {
       return final;
     }
     const base = this.status(canonical, info);
+    this.releaseExternalReleasers();
     this.closeHandle(key);
     this.jobErrors.delete(key);
     const startedAt = new Date().toISOString();
@@ -757,6 +808,9 @@ export class CodeIndexService {
       db.pragma('journal_mode = WAL');
       db.pragma('synchronous = NORMAL');
       db.pragma('busy_timeout = 3000');
+      // 冷建索引时倒排暂存表与排序合并是主要瓶颈：临时表/排序放内存并加大页缓存，减少临时文件与重复读。
+      db.pragma('temp_store = MEMORY');
+      db.pragma('cache_size = -65536');
       db.exec(`
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS files (
@@ -1143,6 +1197,7 @@ export class CodeIndexService {
     const key = this.keyOf(canonical);
     this.assertRootDirectory(canonical);
     this.jobErrors.delete(key);
+    this.releaseExternalReleasers();
     this.closeHandle(key);
     const base = this.dbPath(canonical);
     if (path.dirname(base) !== this.indexDir) throw new Error('非法的索引路径');
@@ -1588,7 +1643,12 @@ export class CodeIndexService {
     } else {
       // 单字符/纯标点等无法进入词项索引：退化为按核心度扫描源码文件（仍在语料范围内，不离开工作区）。
       const all = [...g.files.keys()].sort((a, b) => (g.scores.get(b) || 0) - (g.scores.get(a) || 0));
+      const deadline = Date.now() + FULL_SCAN_BUDGET_MS;
       outer: for (const p of all) {
+        if (Date.now() > deadline) {
+          truncated = true;
+          break;
+        }
         if (!allowFile(p)) continue;
         const lines = this.readLines(h.root, p, lineCache);
         if (!lines) continue;
@@ -1622,7 +1682,12 @@ export class CodeIndexService {
     const matchedFiles = new Set<string>();
     let truncated = false;
     const all = [...g.files.keys()].sort((a, b) => (g.scores.get(b) || 0) - (g.scores.get(a) || 0));
+    const deadline = Date.now() + FULL_SCAN_BUDGET_MS;
     outer: for (const p of all) {
+      if (Date.now() > deadline) {
+        truncated = true;
+        break;
+      }
       if (fileFilter && !p.toLowerCase().includes(fileFilter)) continue;
       const lines = this.readLines(h.root, p, lineCache);
       if (!lines) continue;
@@ -2303,6 +2368,345 @@ export class CodeIndexService {
   private renderOutline(file: FileIndexData, limit: number): string {
     const list = file.symbols.slice().sort((a, b) => a.line - b.line).slice(0, limit);
     return list.map((s) => `${s.parent ? '  ' : ''}- L${s.line}${s.exported ? ' [导出]' : ''} ${s.kind}${s.parent ? ` ${s.parent}.` : ' '}${s.name} — ${clipLine(s.signature, 100)}`).join('\n');
+  }
+}
+
+// ───────────────────────────── 异步查询客户端 ─────────────────────────────
+
+type QueryWorkerOp = 'search' | 'references' | 'context' | 'impact' | 'graph';
+
+const DEFAULT_QUERY_TIMEOUT_MS = 120_000;
+// 主线程迁移/重建索引文件前同步等待查询线程关库的上限；超时直接终止线程。
+const QUERY_RELEASE_WAIT_MS = 3_000;
+
+const QUERY_OP_LABEL: Record<QueryWorkerOp, string> = {
+  search: '代码搜索',
+  references: '代码引用查询',
+  context: '代码上下文查询',
+  impact: '影响面查询',
+  graph: '仓库图谱查询',
+};
+
+export interface CodeIndexQueryClientOptions {
+  /** 主线程 CodeIndexService 实例：提供 dataDir/indexDir 设置、后台任务状态与缓存失效。 */
+  service: CodeIndexService;
+  /** 可选覆盖 worker 脚本路径（测试用）。 */
+  workerFile?: string;
+  /** 可选：单请求超时（毫秒），默认 120000。 */
+  requestTimeoutMs?: number;
+}
+
+interface QueryClientTask {
+  id: number;
+  op: QueryWorkerOp;
+  root: string;
+  args: unknown[];
+  /** worker 返回后需在主线程失效的句柄根目录（查询根 / 用量根 / 种子根）。 */
+  invalidateRoots: string[];
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+}
+
+/** 仅保留约定的可序列化字段，避免把不可克隆对象带进 worker 消息。 */
+function pickQueryOpts<T extends object>(source: T | undefined, keys: Array<keyof T>): Partial<T> {
+  const out: Partial<T> = {};
+  if (!source || typeof source !== 'object') return out;
+  for (const key of keys) {
+    const value = (source as any)[key];
+    if (value !== undefined) (out as any)[key] = value;
+  }
+  return out;
+}
+
+/**
+ * 代码索引查询的异步客户端：懒启动一个常驻 worker_threads 线程，线程内持有独立的 CodeIndexService
+ * （自己的 SQLite 连接与图缓存），主线程只做串行排队与 Promise 包装，避免全量同步/图编译冻结主进程。
+ * 未编译环境（ts-jest / ts-node）或缺少 worker 脚本时回退为同步直调，保持既有测试行为。
+ */
+export class CodeIndexQueryClient {
+  private readonly service: CodeIndexService;
+  private readonly workerFile?: string;
+  private readonly requestTimeoutMs: number;
+  private worker: Worker | null = null;
+  private workerScript: string | null = null;
+  private workerIndexDir: string | null = null;
+  /** 主线程 ↔ 查询线程同步握手：worker 关闭 SQLite 连接后用 Atomics 唤醒等待中的主线程。 */
+  private syncBuffer: SharedArrayBuffer | null = null;
+  private syncView: Int32Array | null = null;
+  private nextId = 1;
+  private readonly queue: QueryClientTask[] = [];
+  private inflight: { task: QueryClientTask; timer: NodeJS.Timeout } | null = null;
+
+  constructor(options: CodeIndexQueryClientOptions) {
+    if (!options || !options.service) throw new Error('缺少 CodeIndexService 实例');
+    this.service = options.service;
+    const workerFile = typeof options.workerFile === 'string' ? options.workerFile.trim() : '';
+    this.workerFile = workerFile || undefined;
+    const timeout = Number(options.requestTimeoutMs);
+    this.requestTimeoutMs = Number.isFinite(timeout) && timeout > 0 ? Math.floor(timeout) : DEFAULT_QUERY_TIMEOUT_MS;
+    // 主线程要迁移/重建索引文件时，先同步让常驻查询线程关闭 SQLite 连接。
+    this.service.registerExternalReleaser(() => this.releaseWorkerForMaintenance());
+  }
+
+  search(root: string, query: string, opts: CodeSearchOptions = {}): Promise<CodeSearchResult> {
+    const serialized = pickQueryOpts(opts, ['workspaceId', 'mode', 'limit', 'file', 'record', 'usageRoot', 'seedRoot']);
+    return this.enqueue<CodeSearchResult>('search', root, [query, serialized], [root, opts.usageRoot, opts.seedRoot]);
+  }
+
+  references(root: string, symbol: string, opts: CodeReferenceOptions = {}): Promise<CodeReferencesResult> {
+    const serialized = pickQueryOpts(opts, ['workspaceId', 'file', 'limit', 'record', 'usageRoot', 'seedRoot']);
+    return this.enqueue<CodeReferencesResult>('references', root, [symbol, serialized], [root, opts.usageRoot, opts.seedRoot]);
+  }
+
+  codeContext(root: string, fileArg: string, opts: CodeContextOptions = {}): Promise<string> {
+    const serialized = pickQueryOpts(opts, ['symbol', 'depth', 'record', 'usageRoot', 'seedRoot']);
+    return this.enqueue<string>('context', root, [fileArg, serialized], [root, opts.usageRoot, opts.seedRoot]);
+  }
+
+  impact(root: string, opts: CodeImpactServiceOptions = {}): Promise<CodeImpactResult> {
+    const serialized = pickQueryOpts(opts, ['file', 'symbol', 'depth', 'includeTests', 'record', 'usageRoot', 'seedRoot']);
+    return this.enqueue<CodeImpactResult>('impact', root, [serialized], [root, opts.usageRoot, opts.seedRoot]);
+  }
+
+  graph(
+    root: string,
+    opts: { workspaceId?: string; workspaceName?: string; limit?: number; focus?: string; depth?: number } = {}
+  ): Promise<CodeGraphData> {
+    const serialized = pickQueryOpts(opts, ['workspaceId', 'workspaceName', 'limit', 'focus', 'depth']);
+    return this.enqueue<CodeGraphData>('graph', root, [serialized], [root]);
+  }
+
+  /** 终止 worker 并拒绝在途/排队请求；幂等；之后再次调用查询方法会重新懒启动 worker。 */
+  close(): void {
+    const closedError = () => new Error('代码查询客户端已关闭');
+    this.failInflight(closedError());
+    if (this.queue.length) {
+      const queued = this.queue.splice(0, this.queue.length);
+      for (const task of queued) task.reject(closedError());
+    }
+    this.teardownWorker();
+  }
+
+  // ───────────── 内部：队列与线程管理 ─────────────
+
+  private enqueue<T>(op: QueryWorkerOp, root: string, args: unknown[], roots: Array<string | undefined>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const invalidateRoots = [...new Set(roots.filter((r): r is string => typeof r === 'string' && !!r.trim()))];
+      this.queue.push({ id: this.nextId++, op, root, args, invalidateRoots, resolve, reject });
+      this.pump();
+    });
+  }
+
+  private pump(): void {
+    if (this.inflight) return;
+    while (this.queue.length) {
+      const task = this.queue.shift()!;
+      // 主线程后台任务（重建/同步）占用同一索引库时，与同步 API 的 guardActiveJob 返回一致文案。
+      const blocked = this.activeJobMessage(task.root);
+      if (blocked) {
+        task.reject(new Error(blocked));
+        continue;
+      }
+      const script = this.resolveWorkerScript();
+      if (!script) {
+        this.runSyncFallback(task);
+        continue;
+      }
+      const worker = this.ensureWorker(script);
+      if (!worker) {
+        task.reject(new Error('无法启动代码查询线程'));
+        continue;
+      }
+      this.dispatch(task, worker);
+      return;
+    }
+  }
+
+  private activeJobMessage(root: string): string | null {
+    try {
+      return this.service.activeJobMessageFor(root);
+    } catch {
+      return null;
+    }
+  }
+
+  private resolveWorkerScript(): string | null {
+    if (this.workerFile) return fs.existsSync(this.workerFile) ? path.resolve(this.workerFile) : null;
+    // 未编译环境没有 .js 产物：回退同步直调，保证 ts-jest / ts-node 下行为不变。
+    if (path.extname(__filename) !== '.js') return null;
+    const script = path.join(__dirname, 'codeIndexQueryWorker.js');
+    return fs.existsSync(script) ? script : null;
+  }
+
+  /** 复用常驻 worker；indexDir 或脚本路径变化时终止旧线程并按新配置重建。 */
+  private ensureWorker(script: string): Worker | null {
+    const indexDir = this.service.currentIndexDir();
+    if (this.worker && this.workerScript === script && this.workerIndexDir === indexDir) return this.worker;
+    this.teardownWorker();
+    let worker: Worker;
+    const syncBuffer = new SharedArrayBuffer(4);
+    try {
+      worker = new Worker(script, {
+        workerData: { dataDir: this.service.currentDataDir(), indexDir, syncBuffer },
+      });
+    } catch {
+      return null;
+    }
+    // 不阻止进程退出；需要常驻时由 worker 自身的事件监听保活。
+    worker.unref();
+    this.worker = worker;
+    this.workerScript = script;
+    this.workerIndexDir = indexDir;
+    this.syncBuffer = syncBuffer;
+    this.syncView = new Int32Array(syncBuffer);
+    worker.on('message', (msg: any) => this.onWorkerMessage(worker, msg));
+    worker.on('error', (err: any) => this.onWorkerFailure(worker, err));
+    worker.on('exit', (code: number) => this.onWorkerExit(worker, code));
+    return worker;
+  }
+
+  private dispatch(task: QueryClientTask, worker: Worker): void {
+    const timer = setTimeout(() => this.onTimeout(task.id), this.requestTimeoutMs);
+    timer.unref?.();
+    this.inflight = { task, timer };
+    try {
+      worker.postMessage({ id: task.id, op: task.op, root: task.root, args: task.args });
+    } catch (e: any) {
+      this.clearInflight();
+      task.reject(new Error(`代码查询线程通信失败：${e?.message || e || '未知错误'}`));
+      this.pump();
+    }
+  }
+
+  private onWorkerMessage(worker: Worker, msg: any): void {
+    if (this.worker !== worker) return;
+    const current = this.inflight;
+    if (!current || msg?.id !== current.task.id) return;
+    this.clearInflight();
+    const { task } = current;
+    // worker 可能已写入索引/用量：失效主线程句柄，避免后续 status() 拿着旧 revision 在主线程重编译图谱。
+    for (const root of task.invalidateRoots) {
+      try {
+        this.service.invalidateHandle(root);
+      } catch {
+        // 缓存失效失败不影响查询结果返回。
+      }
+    }
+    if (msg?.ok) task.resolve(msg.result);
+    else task.reject(new Error(String(msg?.error || '代码查询失败')));
+    this.pump();
+  }
+
+  private onWorkerFailure(worker: Worker, err: any): void {
+    if (this.worker !== worker) return;
+    this.failInflight(new Error(`代码查询线程异常：${String(err?.message || err || '未知错误')}`));
+    this.teardownWorker();
+    this.pump();
+  }
+
+  private onWorkerExit(worker: Worker, code: number): void {
+    if (this.worker !== worker) return;
+    this.failInflight(new Error(`代码查询线程异常退出（exit ${code}）`));
+    this.teardownWorker();
+    this.pump();
+  }
+
+  private onTimeout(id: number): void {
+    const current = this.inflight;
+    if (!current || current.task.id !== id) return;
+    const { task } = current;
+    this.clearInflight();
+    task.reject(new Error(`${QUERY_OP_LABEL[task.op]}超时（超过 ${this.requestTimeoutMs}ms），已终止后台查询线程`));
+    // 超时线程可能卡在同步解析/写库：直接终止，后续请求重新懒启动。
+    this.teardownWorker();
+    this.pump();
+  }
+
+  private failInflight(error: Error): void {
+    const current = this.inflight;
+    if (!current) return;
+    this.clearInflight();
+    current.task.reject(error);
+  }
+
+  private clearInflight(): void {
+    if (!this.inflight) return;
+    clearTimeout(this.inflight.timer);
+    this.inflight = null;
+  }
+
+  /**
+   * 索引目录迁移/全量重建/后台任务启动前由主线程同步调用：通知线程关闭 SQLite 连接并等待确认，
+   * 随后丢弃该线程（下次查询按最新 indexDir 重新懒启动），避免 Windows 文件锁导致 EBUSY。
+   */
+  private releaseWorkerForMaintenance(): void {
+    const worker = this.worker;
+    if (!worker) return;
+    const view = this.syncView;
+    if (view) {
+      try {
+        Atomics.store(view, 0, 0);
+        worker.postMessage({ id: 0, op: 'release' });
+        Atomics.wait(view, 0, 0, QUERY_RELEASE_WAIT_MS);
+      } catch {
+        // 线程可能已退出或消息未送达：下面直接终止。
+      }
+    }
+    this.failInflight(new Error('索引设置已变更，查询线程已重置，请重试'));
+    this.teardownWorker();
+    if (this.queue.length) {
+      // 等当前调用栈（设置写入/文件迁移/任务登记）结束后再派发排队请求，按新 indexDir 重建线程。
+      queueMicrotask(() => this.pump());
+    }
+  }
+
+  private teardownWorker(): void {
+    const worker = this.worker;
+    this.worker = null;
+    this.workerScript = null;
+    this.workerIndexDir = null;
+    this.syncBuffer = null;
+    this.syncView = null;
+    if (!worker) return;
+    try {
+      worker.removeAllListeners();
+    } catch {
+      // ignore
+    }
+    try {
+      void worker.terminate().catch(() => {
+        // 线程可能已自行退出。
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  private runSyncFallback(task: QueryClientTask): void {
+    try {
+      const result = this.callServiceSync(task.op, task.root, task.args);
+      task.resolve(result);
+    } catch (e: any) {
+      task.reject(e instanceof Error ? e : new Error(String(e)));
+    }
+  }
+
+  private callServiceSync(op: QueryWorkerOp, root: string, args: unknown[]): unknown {
+    const optsAt = (index: number) => (args[index] && typeof args[index] === 'object' ? (args[index] as any) : {});
+    switch (op) {
+      case 'search':
+        return this.service.search(root, String(args[0] ?? ''), optsAt(1) as CodeSearchOptions);
+      case 'references':
+        return this.service.references(root, String(args[0] ?? ''), optsAt(1) as CodeReferenceOptions);
+      case 'context':
+        return this.service.codeContext(root, String(args[0] ?? ''), optsAt(1) as CodeContextOptions);
+      case 'impact':
+        return this.service.impact(root, optsAt(0) as CodeImpactServiceOptions);
+      case 'graph':
+        return this.service.graph(root, optsAt(0));
+      default:
+        throw new Error(`不支持的代码查询类型：${String(op)}`);
+    }
   }
 }
 
