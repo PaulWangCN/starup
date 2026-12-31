@@ -4,6 +4,7 @@ import { api, errMsg } from '../api';
 import { useInvalidate } from '../lib/events';
 import { reconcileMessages } from '../lib/messageReconcile';
 import { isErrorMessage, isUserMessage } from '../lib/messageRole';
+import { attachToolProgress } from '../lib/toolProgress';
 import type { LiveState, LiveToolCall, MessagesResponse, RateLimitWaitInfo, Session, SessionEvent, SessionUsageView, UiMessage } from '../types';
 
 export type StreamState = 'idle' | 'connecting' | 'open' | 'reconnecting';
@@ -337,6 +338,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
               name: tc.name,
               arguments: tc.arguments ?? '',
               status: 'running',
+              progress: null,
             };
             const exists = base.toolCalls.some((t) => t.id === tc.id);
             return {
@@ -345,6 +347,16 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
                 ? base.toolCalls.map((t) => (t.id === tc.id ? { ...t, ...call } : t))
                 : [...base.toolCalls, call],
             };
+          });
+          break;
+        }
+        case 'tool_progress': {
+          // 只挂在正在运行的同名工具调用上（本期只有 complete_task 的只读验证）；
+          // 找不到（resync 重放 / 迟到事件）直接忽略，不新建卡片，也不触发无谓的重渲染。
+          setLive((prev) => {
+            if (!prev) return prev;
+            const toolCalls = attachToolProgress(prev.toolCalls, evt);
+            return toolCalls ? { ...prev, toolCalls } : prev;
           });
           break;
         }
@@ -359,6 +371,8 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
               result: evt.result ?? evt.error ?? null,
               durationMs: typeof evt.durationMs === 'number' ? evt.durationMs : null,
               ...(evt.subagent ? { subagent: evt.subagent } : {}),
+              // 验证/长任务结束：进度只属于运行态，收尾时清空。
+              progress: null,
             };
             const exists = base.toolCalls.some((t) => t.id === callId);
             const created: LiveToolCall = {

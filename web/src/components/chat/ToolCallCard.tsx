@@ -1,7 +1,13 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronDown, Circle, Loader2, ShieldAlert, XCircle } from 'lucide-react';
 import { cx } from '../../lib/cx';
 import { formatDuration, prettyJson } from '../../lib/format';
+import {
+  toolProgressDetailLine,
+  toolProgressHeadline,
+  toolProgressSummary,
+  type ToolProgress,
+} from '../../lib/toolProgress';
 import type { LiveToolCall, UiToolCall } from '../../types';
 
 export type AnyToolCall = UiToolCall | LiveToolCall;
@@ -17,6 +23,27 @@ function callState(call: AnyToolCall): CallState {
   return 'pending';
 }
 
+/** 仅流式实时卡片（LiveToolCall）可能带进度；历史消息里的 UiToolCall 没有这个字段。 */
+function callProgress(call: AnyToolCall): ToolProgress | null {
+  if (!('progress' in call)) return null;
+  return call.progress ?? null;
+}
+
+/**
+ * 运行中且带 startedAt 时每秒刷新一次「现在」，驱动已用时走字；
+ * 结束后（enabled=false）或组件卸载时清掉 timer，不再触发重渲染。
+ */
+function useTicker(enabled: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!enabled) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [enabled]);
+  return now;
+}
+
 export function ToolCallCard({ call, awaitingApproval = false }: { call: AnyToolCall; awaitingApproval?: boolean }) {
   const [open, setOpen] = useState(false);
   const state = callState(call);
@@ -25,6 +52,12 @@ export function ToolCallCard({ call, awaitingApproval = false }: { call: AnyTool
   const result = call.result;
   // 仅在流式消息里、且当前会话确有挂起审批时才把「执行中」改为「等待批准」；历史消息与其它状态不受影响。
   const waiting = state === 'running' && awaitingApproval;
+  // 进度只在运行中且未等审批时展示（长耗时工具，如 complete_task 的只读验证）。
+  const progress = state === 'running' && !waiting ? callProgress(call) : null;
+  const now = useTicker(!!progress && typeof progress.startedAt === 'number');
+  const progressHead = progress ? toolProgressHeadline(call.name, progress, now) : '';
+  const progressLine = progress ? toolProgressSummary(call.name, progress, now) : '';
+  const progressDetail = progress ? toolProgressDetailLine(progress) : '';
 
   return (
     <div className={cx('tool-card', `is-${state}`, waiting && 'is-waiting', open && 'is-open')}>
@@ -59,6 +92,7 @@ export function ToolCallCard({ call, awaitingApproval = false }: { call: AnyTool
                   ? '未完成'
                   : '完成'}
         </span>
+        {progressHead && <span className="tool-progress-head">{progressHead}</span>}
         {duration && <span className="tool-duration">{duration}</span>}
         <ChevronDown size={14} className="tool-chev" aria-hidden="true" />
       </button>
@@ -75,6 +109,14 @@ export function ToolCallCard({ call, awaitingApproval = false }: { call: AnyTool
             ) : waiting ? (
               <div className="tool-empty">
                 <ShieldAlert size={12} aria-hidden="true" /> 等待你的批准后执行…
+              </div>
+            ) : progress ? (
+              <div className="tool-progress">
+                <div className="tool-progress-line">
+                  <Loader2 size={12} className="spin" aria-hidden="true" />
+                  <span>{progressLine}</span>
+                </div>
+                {progressDetail && <div className="tool-progress-detail">{progressDetail}</div>}
               </div>
             ) : state === 'running' ? (
               <div className="tool-empty">
