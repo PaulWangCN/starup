@@ -77,6 +77,7 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 - 真实 Electron 43.10.1 / Chromium 150 进程（`electron.exe .`）创建的窗口存在且标题为 `StarUp`，加载 `http://127.0.0.1:<随机端口>/?desktop_token=...`，随后 302 到 `#/chat` 且地址栏不再含令牌；UA 含 `StarUp/<版本号>` 与 `Electron/43.10.1`；`window.starupDesktop` 桥存在（侧栏显示 `v<版本号> · DESKTOP`）。
 - 桌面标题条：非 macOS 平台必须存在 `.desktop-titlebar`（高 40px、位于顶部），菜单只有「文件」「帮助」，`.has-desktop-titlebar` 生效、侧栏旧品牌隐藏、主区顶部位于标题条之下；只有菜单模板、IPC 白名单与窗口控制行为由 `desktop/__tests__/menu.test.ts` 单测覆盖。
 - 全新数据目录首屏出现首次引导；经 `/api/setup/complete` 后 reload 直接进入应用。
+- 托盘右键菜单：Windows / Linux 走自绘菜单（`desktop/tray-menu.html` + `desktop/tray-menu-preload.ts`，经 `tray-menu:*` IPC 通信，不调用 `tray.setContextMenu`），macOS 保持原生菜单；页面无外链资源与构建复制接线由 `desktop/__tests__/tray-menu-page.test.ts` 覆盖（本冒烟脚本不自动点开托盘）。
 - 首页与 16 条路由（含 `#/evals` 评测页、`#/tasks` 任务页与 `#/capabilities` 能力页）：标题、h1/正文可见文本（非空白、无加载占位）、根节点存在、浅/深色下背景无紫色渐变、强调色为松石青、单路由截图 > 12 KB 且为合法 PNG（宽高与视口一致）。
 - 主题：默认 `light`；切换后 `data-theme=dark`、localStorage 持久化、`body` 背景由 `rgb(251,251,252)` 变 `rgb(26,26,30)`；切回浅色完全还原；深色强调色 `#8fc4be`。
 - 全局：无未捕获 `Runtime.exceptionThrown`、无 `Runtime.consoleAPICalled(type=error)`、无 CSP 违规日志、无 `Network.loadingFailed`（本机）、无 `/api/*` 4xx/5xx、无外部主机请求、主进程日志无 crash 痕迹、Electron 优雅退出且无残留进程。

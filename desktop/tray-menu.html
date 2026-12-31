@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+  <meta name="color-scheme" content="light dark" />
+  <title>StarUp 托盘菜单</title>
+  <style>
+    /* 自绘托盘右键菜单：与 web/src/styles/tokens.css 的「quiet studio」令牌对齐。
+       页面本身透明（由主进程决定窗口位置），body 留 12px 给容器投影。 */
+    :root,
+    html[data-theme='light'] {
+      color-scheme: light;
+      --tm-bg: #ffffff;
+      --tm-text: #1b1b19;
+      --tm-border: #e2e1dc;
+      --tm-divider: #e8e7e2;
+      --tm-hover: rgba(28, 28, 24, 0.045);
+      --tm-shadow: 0 10px 32px rgba(24, 24, 20, 0.13), 0 0 0 1px rgba(24, 24, 20, 0.05);
+    }
+
+    html[data-theme='dark'] {
+      color-scheme: dark;
+      --tm-bg: #161a20;
+      --tm-text: #dfe3e7;
+      --tm-border: rgba(255, 255, 255, 0.09);
+      --tm-divider: rgba(255, 255, 255, 0.07);
+      --tm-hover: rgba(255, 255, 255, 0.05);
+      --tm-shadow: 0 16px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.07);
+    }
+
+    html {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      overflow: hidden;
+      display: inline-block;
+      /* 字体栈同 tokens.css 的 --font-sans */
+      font-family: 'Segoe UI Variable Display', 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, 'Segoe UI',
+        'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC',
+        'Helvetica Neue', Arial, sans-serif;
+    }
+
+    body {
+      margin: 0;
+      padding: 12px;
+      background: transparent;
+      overflow: hidden;
+      width: max-content;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    .tray-menu {
+      box-sizing: border-box;
+      width: fit-content;
+      min-width: 176px;
+      max-width: 320px;
+      padding: 5px;
+      background: var(--tm-bg);
+      color: var(--tm-text);
+      border: 1px solid var(--tm-border);
+      border-radius: 12px;
+      box-shadow: var(--tm-shadow);
+      font-size: 13px;
+      line-height: 1.35;
+      cursor: default;
+    }
+
+    .tray-menu__item {
+      display: flex;
+      align-items: center;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 7px;
+      font-size: 13px;
+      color: inherit;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      outline: none;
+      cursor: default;
+      transition: background-color 120ms cubic-bezier(0.2, 0.7, 0.2, 1);
+    }
+
+    .tray-menu__item.is-active {
+      background: var(--tm-hover);
+    }
+
+    .tray-menu__sep {
+      height: 1px;
+      margin: 5px 6px;
+      background: var(--tm-divider);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .tray-menu__item {
+        transition: none;
+      }
+    }
+  </style>
+</head>
+<body hidden>
+  <div class="tray-menu" id="tray-menu" role="menu" aria-label="StarUp 托盘菜单" aria-orientation="vertical" hidden></div>
+  <script>
+    (function () {
+      'use strict';
+
+      var api = null;
+      try {
+        api = window.starupTrayMenu || null;
+      } catch (error) {
+        api = null;
+      }
+
+      var menuEl = document.getElementById('tray-menu');
+      /** 当前菜单项元素（跳过 role=separator），键盘高亮在其中循环。 */
+      var itemEls = [];
+      /** 当前高亮项在 itemEls 中的下标；-1 表示未高亮。 */
+      var activePos = -1;
+
+      function renderActive() {
+        for (var i = 0; i < itemEls.length; i += 1) {
+          if (i === activePos) itemEls[i].classList.add('is-active');
+          else itemEls[i].classList.remove('is-active');
+        }
+        if (activePos >= 0 && activePos < itemEls.length) {
+          menuEl.setAttribute('aria-activedescendant', itemEls[activePos].id);
+        } else {
+          menuEl.removeAttribute('aria-activedescendant');
+        }
+      }
+
+      function moveActive(delta) {
+        if (itemEls.length === 0) return;
+        if (activePos < 0) {
+          activePos = delta > 0 ? 0 : itemEls.length - 1;
+        } else {
+          activePos = (activePos + delta + itemEls.length) % itemEls.length;
+        }
+        renderActive();
+      }
+
+      function activateActive() {
+        if (activePos < 0 || activePos >= itemEls.length) return;
+        var id = itemEls[activePos].getAttribute('data-id');
+        if (!id) return;
+        if (api && typeof api.select === 'function') api.select(id);
+      }
+
+      function requestClose() {
+        if (api && typeof api.close === 'function') api.close();
+      }
+
+      function measureNow() {
+        if (!api || typeof api.measure !== 'function') return;
+        var rect = document.documentElement.getBoundingClientRect();
+        var width = Math.ceil(rect.width || document.documentElement.scrollWidth || 0);
+        var height = Math.ceil(rect.height || document.documentElement.scrollHeight || 0);
+        try {
+          var pending = api.measure({ width: width, height: height });
+          if (pending && typeof pending.catch === 'function') pending.catch(function () {});
+        } catch (error) {
+          /* 主进程尚未注册 measure 处理器时忽略 */
+        }
+      }
+
+      /** 清空并重建菜单 DOM；返回后立即测量尺寸。 */
+      function renderMenu(items) {
+        while (menuEl.firstChild) menuEl.removeChild(menuEl.firstChild);
+        itemEls = [];
+        activePos = -1;
+        menuEl.removeAttribute('aria-activedescendant');
+
+        for (var i = 0; i < items.length; i += 1) {
+          var raw = items[i];
+          if (!raw || typeof raw !== 'object') continue;
+          if (raw.type === 'separator') {
+            var sep = document.createElement('div');
+            sep.className = 'tray-menu__sep';
+            sep.setAttribute('role', 'separator');
+            menuEl.appendChild(sep);
+            continue;
+          }
+          if (raw.type !== 'item') continue;
+          var id = typeof raw.id === 'string' ? raw.id : '';
+          if (!id) continue;
+          var label = typeof raw.label === 'string' && raw.label ? raw.label : id;
+          var item = document.createElement('div');
+          item.className = 'tray-menu__item';
+          item.id = 'tray-menu-item-' + itemEls.length;
+          item.setAttribute('role', 'menuitem');
+          item.setAttribute('tabindex', '-1');
+          item.setAttribute('data-id', id);
+          item.textContent = label;
+          menuEl.appendChild(item);
+          itemEls.push(item);
+        }
+
+        document.body.hidden = false;
+        menuEl.hidden = false;
+        renderActive();
+        measureNow();
+      }
+
+      /** 主进程推送更新：设置主题并重建菜单。payload = { theme, items }。 */
+      function applyUpdate(payload) {
+        if (!payload || typeof payload !== 'object') return;
+        var theme = payload.theme === 'dark' ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', theme);
+        var items = Array.isArray(payload.items) ? payload.items : [];
+        renderMenu(items);
+      }
+
+      menuEl.addEventListener('mouseover', function (event) {
+        var target = event.target && event.target.closest ? event.target.closest('[data-id]') : null;
+        if (!target || !menuEl.contains(target)) return;
+        var index = itemEls.indexOf(target);
+        if (index < 0 || index === activePos) return;
+        activePos = index;
+        renderActive();
+      });
+
+      menuEl.addEventListener('click', function (event) {
+        var target = event.target && event.target.closest ? event.target.closest('[data-id]') : null;
+        if (!target || !menuEl.contains(target)) return;
+        var id = target.getAttribute('data-id');
+        if (!id) return;
+        if (api && typeof api.select === 'function') api.select(id);
+      });
+
+      document.addEventListener('keydown', function (event) {
+        if (!event || event.isComposing) return;
+        switch (event.key) {
+          case 'ArrowDown':
+            event.preventDefault();
+            moveActive(1);
+            break;
+          case 'ArrowUp':
+            event.preventDefault();
+            moveActive(-1);
+            break;
+          case 'Enter':
+          case ' ':
+          case 'Spacebar':
+            event.preventDefault();
+            activateActive();
+            break;
+          case 'Escape':
+            event.preventDefault();
+            requestClose();
+            break;
+          default:
+            break;
+        }
+      });
+
+      // 尽早订阅主进程推送，避免 ready 之前的首次更新丢失。
+      if (api && typeof api.onUpdate === 'function') {
+        try {
+          api.onUpdate(applyUpdate);
+        } catch (error) {
+          /* 订阅失败时保持透明空页面 */
+        }
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function () {
+          if (api && typeof api.ready === 'function') api.ready();
+        });
+      } else if (api && typeof api.ready === 'function') {
+        api.ready();
+      }
+    })();
+  </script>
+</body>
+</html>
