@@ -68,10 +68,13 @@ export interface UpdateInstallPlan {
 
 export class UpdateError extends Error {
   code: UpdateFailureCode;
-  constructor(code: UpdateFailureCode, message: string) {
+  /** 若失败来自上游 HTTP 响应，记录状态码（如 403 限流、404 该版本尚无更新清单）。 */
+  httpStatus?: number;
+  constructor(code: UpdateFailureCode, message: string, httpStatus?: number) {
     super(message);
     this.name = 'UpdateError';
     this.code = code;
+    this.httpStatus = httpStatus;
   }
 }
 
@@ -196,16 +199,21 @@ export function platformDisplayName(platform: string, arch: string): string {
   return `${os} ${arch}`;
 }
 
+export interface ReleaseCandidate {
+  version: string;
+  tag: string;
+  parsed: number[];
+  release: GitHubRelease;
+}
+
 /**
- * 从 Releases 列表选择严格高于当前版本的最高稳定版本。
- * 跳过草稿、预发布与无法解析的 tag。
+ * 列出严格高于当前版本的稳定版本候选，按版本号从高到低排序。
+ * 跳过草稿、预发布与无法解析的 tag。Atom 回退可能需要逐个尝试（订阅里可能混入尚未发布 Release 的 tag）。
  */
-export function selectLatestRelease(
-  payload: unknown,
-  currentVersion: string
-): { version: string; tag: string; parsed: number[]; release: GitHubRelease } | null {
-  if (!Array.isArray(payload)) return null;
-  let best: { parsed: number[]; tag: string; release: GitHubRelease } | null = null;
+export function listCandidateReleases(payload: unknown, currentVersion: string): ReleaseCandidate[] {
+  if (!Array.isArray(payload)) return [];
+  const currentParsed = parseSemver(currentVersion) || [0, 0, 0];
+  const out: ReleaseCandidate[] = [];
   for (const raw of payload) {
     const release = raw as GitHubRelease;
     if (!release || typeof release !== 'object') continue;
@@ -213,11 +221,22 @@ export function selectLatestRelease(
     const tag = typeof release.tag_name === 'string' ? release.tag_name.trim() : '';
     const parsed = parseSemver(tag);
     if (!parsed) continue;
-    if (!best || compareSemver(parsed, best.parsed) > 0) best = { parsed, tag, release };
+    if (compareSemver(parsed, currentParsed) <= 0) continue;
+    out.push({ parsed, tag, release, version: parsed.join('.') });
   }
-  const currentParsed = parseSemver(currentVersion) || [0, 0, 0];
-  if (!best || compareSemver(best.parsed, currentParsed) <= 0) return null;
-  return { ...best, version: best.parsed.join('.') };
+  out.sort((a, b) => compareSemver(b.parsed, a.parsed));
+  return out;
+}
+
+/**
+ * 从 Releases 列表选择严格高于当前版本的最高稳定版本。
+ * 跳过草稿、预发布与无法解析的 tag。
+ */
+export function selectLatestRelease(
+  payload: unknown,
+  currentVersion: string
+): ReleaseCandidate | null {
+  return listCandidateReleases(payload, currentVersion)[0] ?? null;
 }
 
 function safeGithubUrl(value: unknown, fallback: string): string {
@@ -552,7 +571,7 @@ export async function resolveUpdateCandidate(
     options.timeoutMs || 10000,
     '获取更新清单'
   );
-  if (!res.ok) throw new UpdateError('network', `更新服务返回 HTTP ${res.status}，请稍后重试`);
+  if (!res.ok) throw new UpdateError('network', `更新服务返回 HTTP ${res.status}，请稍后重试`, res.status);
 
   let manifest: ParsedUpdateManifest;
   try {

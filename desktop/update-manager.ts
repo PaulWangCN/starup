@@ -19,14 +19,15 @@ import {
   expectedAssetUrl,
   fetchReleases,
   fetchReleasesAtom,
+  listCandidateReleases,
   manifestNameForPlatform,
   parseSemver,
   resolveUpdateCandidate,
-  selectLatestRelease,
   sha512FileBase64,
   type DownloadRetryOptions,
   type FetchLike,
   type UpdateAsset,
+  type UpdateCandidate,
   type UpdateErrorCode,
   type UpdateFailureCode,
   type UpdateInstallMode,
@@ -461,24 +462,42 @@ export class UpdateManager {
           );
         }
       }
-      const best = selectLatestRelease(payload, this.opts.currentVersion);
       const checkedAt = this.now();
-      if (!best) {
+      // 逐个尝试候选：Atom 订阅里会混入「只有 tag、尚未发布 Release」的条目（该 tag 下没有 latest*.yml，
+      // 请求清单会 404），仅回退路径跳过这种候选继续看下一个版本；API 路径行为保持不变（直接报错）。
+      const candidates = listCandidateReleases(payload, this.opts.currentVersion);
+      let candidate: UpdateCandidate | null = null;
+      for (const item of candidates) {
+        try {
+          candidate = await resolveUpdateCandidate(item.release, item.version, item.tag, {
+            repo: this.opts.repo,
+            platform: this.platform,
+            arch: this.arch,
+            downloadBase: this.opts.downloadBase,
+            releasesUrl: this.opts.releasesUrl,
+            fetchImpl: this.opts.fetchImpl,
+            timeoutMs: this.opts.timeoutMs || 10000,
+            assetsKnown,
+          });
+          break;
+        } catch (candidateErr) {
+          if (
+            !assetsKnown &&
+            candidateErr instanceof UpdateError &&
+            candidateErr.code === 'network' &&
+            candidateErr.httpStatus === 404
+          ) {
+            continue;
+          }
+          throw candidateErr;
+        }
+      }
+      if (!candidate) {
         this.clearPending();
         this.state = { ...this.baseState(), phase: 'up-to-date', checkedAt };
         this.emit();
         return this.getState();
       }
-      const candidate = await resolveUpdateCandidate(best.release, best.version, best.tag, {
-        repo: this.opts.repo,
-        platform: this.platform,
-        arch: this.arch,
-        downloadBase: this.opts.downloadBase,
-        releasesUrl: this.opts.releasesUrl,
-        fetchImpl: this.opts.fetchImpl,
-        timeoutMs: this.opts.timeoutMs || 10000,
-        assetsKnown,
-      });
 
       if (!candidate.asset) {
         this.clearPending();

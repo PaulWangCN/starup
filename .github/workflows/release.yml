@@ -123,11 +123,25 @@ jobs:
         run: npx electron-builder --${{ matrix.platform }} --config electron-builder.yml --publish never
 
       - name: 打包桌面端（macOS，x64 / arm64 串行）
+        id: mac_pack
         if: matrix.platform == 'mac'
         shell: bash
         # 脚本为每个架构生成单架构临时配置并串行调用 electron-builder，避免双 dmgbuild 并行挂载冲突，
         # 最后合并双架构 latest-mac.yml；详见 scripts/build-mac-release.cjs 顶部说明。
+        # 脚本内部已对每个架构最多重试 3 次；这里再给整步一次外壳重试（应对脚本外偶发），
+        # 先标 continue-on-error，由下一步根据 outcome 决定是否重试并在重试失败时让 job 失败。
+        continue-on-error: true
         run: node scripts/build-mac-release.cjs
+
+      - name: 重试打包桌面端（macOS）
+        if: matrix.platform == 'mac' && steps.mac_pack.outcome == 'failure'
+        shell: bash
+        # 首次失败后等待 20 秒再整体重跑一次脚本（脚本内仍带按架构重试与失败注解）；
+        # 这一步骤不带 continue-on-error：若重试仍失败，job 最终失败，不会吞掉失败。
+        run: |
+          echo "首次 macOS 打包失败，等待 20 秒后重试…"
+          sleep 20
+          node scripts/build-mac-release.cjs
 
       - name: 上传安装包
         uses: actions/upload-artifact@v4
