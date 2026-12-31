@@ -31,6 +31,7 @@ import {
   WorkflowView,
   WorkflowWorker,
   DeliveryAction,
+  SessionEvent,
   TaskOutcomeView,
 } from './types';
 import {
@@ -56,6 +57,7 @@ import { TaskEventLog } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 import { budgetStatus } from './budget';
 import { execGit, fallbackGitIdentityArgs, getGitInfo, revParse } from './git';
+import { VerifyProgressReporter, type VerifyProgressPayload } from './verifyProgress';
 
 /**
  * 一轮总控/流程运行的输入选项：
@@ -134,6 +136,13 @@ export interface WorkflowRunnerLike {
     opts?: { attachmentIds?: string[] }
   ) => Promise<{ runId: string; message: UiMessage; eventSeq: number }>;
   stopSession(sessionId: string): { ok: true; stopping: boolean };
+  /**
+   * 订阅某会话的事件流（可选能力，只读验证进度旁路用）：先按 after 重放缓冲，返回退订函数。
+   * 伪 Runner 不实现时编排器跳过进度上报，不影响验证流程。
+   */
+  subscribeEvents?(sessionId: string, after: number, send: (ev: SessionEvent) => void): () => void;
+  /** 向任意会话追加一条事件（可选能力，只读验证进度旁路用；写事件缓冲并推给订阅者，不落库）。 */
+  emitSessionEvent?(sessionId: string, payload: Omit<SessionEvent, 'seq'> | VerifyProgressPayload): void;
   /** 取消该会话上仍 pending 的 ask_user 提问并释放挂起的等待者（用户改在任务页做决策时调用）。 */
   cancelPendingQuestionsForSession?: (sessionId: string, reason?: string) => number;
   notify(entity: 'sessions' | 'tasks', id?: string): void;
@@ -2744,6 +2753,8 @@ export class WorkflowOrchestrator {
     this.verifying.add(taskId);
     let reviewerSessionId: string | null = null;
     let taskRunId: string | null = null;
+    /** 只读验证进度旁路的清理函数（退订 reviewer 事件 + 清节流/心跳定时器）。 */
+    let stopVerifyProgress: (() => void) | null = null;
     try {
       const taskRow = this.requireTask(taskId);
       const plan = this.healStaleVerificationCap(taskId, this.store.getTaskPlan(taskId) ?? this.ensurePlan(taskId));
@@ -2814,6 +2825,8 @@ export class WorkflowOrchestrator {
         runId,
       });
       this.notify(taskId);
+      // 只读验证进度旁路（纯可见性）：节流映射 reviewer 会话事件为任务会话的 tool_progress。
+      stopVerifyProgress = this.startVerifyProgress(taskId, reviewer.id, round, startedAt);
       let turnStatus: WorkflowTurnResult['status'] = 'failed';
       let turnError = '';
       try {
@@ -2953,8 +2966,67 @@ export class WorkflowOrchestrator {
       }
       return { record: null, error: `启动只读验证失败：${snippet(errText(e), 300)}` };
     } finally {
+      // 无论正常结束 / record==null / 异常 / 被停止，都先退订再清定时器，结束后绝不再发 tool_progress。
+      try {
+        stopVerifyProgress?.();
+      } catch {
+        /* 进度是纯旁路，清理失败不影响验证收尾 */
+      }
       this.verifying.delete(taskId);
     }
+  }
+
+  /**
+   * 启动只读验证进度旁路：订阅 reviewer 会话事件（iteration / tool_call_*），节流映射为
+   * 目标任务会话的 tool_progress 事件（2s 节流 + 尾部补发 + 20s 心跳），起始先发一条 step=0。
+   * 伪 Runner 未提供 subscribeEvents / emitSessionEvent 时直接跳过；任何失败只影响进度展示。
+   * 返回清理函数（退订 + 清定时器），结束后调用即不再发任何事件。
+   */
+  private startVerifyProgress(
+    taskId: string,
+    reviewerSessionId: string,
+    round: number,
+    startedAt: number
+  ): (() => void) | null {
+    const subscribe = this.runner.subscribeEvents;
+    const emit = this.runner.emitSessionEvent;
+    if (typeof subscribe !== 'function' || typeof emit !== 'function') return null;
+    let reporter: VerifyProgressReporter | null = null;
+    let unsubscribe: (() => void) | null = null;
+    try {
+      reporter = new VerifyProgressReporter({
+        round,
+        startedAt,
+        emit: (payload: VerifyProgressPayload) => emit.call(this.runner, taskId, payload),
+      });
+      unsubscribe = subscribe.call(this.runner, reviewerSessionId, 0, (ev) => reporter?.push(ev));
+      reporter.start();
+    } catch {
+      try {
+        unsubscribe?.();
+      } catch {
+        /* ignore */
+      }
+      try {
+        reporter?.stop();
+      } catch {
+        /* ignore */
+      }
+      return null;
+    }
+    const cleanup = () => {
+      try {
+        unsubscribe?.();
+      } catch {
+        /* ignore */
+      }
+      try {
+        reporter?.stop();
+      } catch {
+        /* ignore */
+      }
+    };
+    return cleanup;
   }
 
   private buildVerificationPrompt(

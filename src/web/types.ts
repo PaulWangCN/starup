@@ -468,6 +468,20 @@ export type SessionEvent =
       reason: 'rate_limit' | 'concurrency';
     }
   | { seq: number; type: 'rate_limit_resumed'; runId: string; attempt: number; waitedMs: number }
+  | {
+      seq: number;
+      type: 'tool_progress';
+      /** 关联工具名；本期仅 complete_task 的只读验证进度 */
+      name: string;
+      /** 只读验证轮次（从 1 起） */
+      round?: number;
+      /** 轮内进展计数：该轮内已发生的模型往返（iteration）次数 + 工具调用次数，单调不减 */
+      step?: number;
+      /** 当前动作摘要，一行中文，如 'bash · 运行全量单测'；未知时省略 */
+      detail?: string;
+      /** 本轮进度起点（epoch ms），前端据此本地每秒刷新「已用时」 */
+      startedAt?: number;
+    }
   | { seq: number; type: 'resync' };
 
 export interface TaskHistoryEntry {
