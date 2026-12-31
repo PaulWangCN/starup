@@ -2735,7 +2735,8 @@ export class WebRunner {
         this.invalidate('agents');
       }
       const runId = randomUUID();
-      const message = this.store.addMessage(child.id, { role: 'user', content: prompt });
+      // 只读子代理是隐藏子会话：委派工单是系统派发的指令（不是用户发言），以 role:'system' 落库并进入模型上下文。
+      const message = this.store.addMessage(child.id, { role: 'system', content: prompt });
       this.beginRun(child, runId, message.id, undefined, {
         delegation: { label, parentSessionId: parentRow.id },
         maxIterations: DELEGATION_LIMITS.maxIterations,
