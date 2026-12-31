@@ -81,7 +81,7 @@ export function TeamConstellation({
 
   return (
     <div className={cx('tc-root', className)}>
-      <div className={cx('tc-board', workers.length === 0 && 'is-empty')}>
+      <div className="tc-board">
         <div className={cx('tc-controller', activeController && 'is-active')}>
           <span className="tc-controller-avatar" aria-hidden="true">
             <Sparkles size={18} />
