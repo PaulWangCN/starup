@@ -3,6 +3,7 @@ import { ThemeProvider } from './hooks/useTheme';
 import { ToastProvider } from './components/ToastProvider';
 import { UpdateProvider } from './components/update/UpdateProvider';
 import { AppShell } from './components/layout/AppShell';
+import { CommandPalette } from './components/CommandPalette';
 import { DesktopBootSplash } from './components/DesktopBootSplash';
 import { api } from './api';
 import { isDesktop, markPendingNewChat } from './lib/desktop';
@@ -142,6 +143,8 @@ export function App() {
                 {route.name === 'models' && <ModelsPage />}
                 {route.name === 'settings' && <SettingsPage />}
               </Suspense>
+              {/* 全局命令面板（⌘/Ctrl+K）与快捷键：只挂载一次，面板本身以 portal 渲染到 body */}
+              <CommandPalette />
             </AppShell>
           )}
         </UpdateProvider>
