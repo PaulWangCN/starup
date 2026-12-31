@@ -3989,3 +3989,265 @@
     justify-content: center;
   }
 }
+
+/* ---------- 概览重构：折叠摘要 / 进展卡 / 任务详情卡 / 提示收起 ---------- */
+.task-fold-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+  padding: 2px 0;
+}
+.task-fold-summary::-webkit-details-marker {
+  display: none;
+}
+.task-fold-summary::marker {
+  content: '';
+}
+.task-fold-summary:hover {
+  color: var(--text);
+}
+.task-fold-label {
+  font-weight: 650;
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.task-fold-peek {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--text-3);
+  font-weight: 450;
+}
+.task-fold-peek.is-danger {
+  color: var(--danger);
+}
+.task-fold-peek.is-warn {
+  color: var(--warn);
+}
+.task-fold-chev {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-4);
+  transition: transform 140ms ease;
+}
+details[open] > .task-fold-summary > .task-fold-chev,
+details[open] > .task-detail-summary > .task-fold-chev {
+  transform: rotate(180deg);
+}
+
+/* 「此刻」决定区：一句话结论 + 主操作 + 可展开详情 */
+.task-now-decision {
+  margin-top: 13px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.task-now-verdict-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+.task-now-verdict-line > svg {
+  flex: none;
+  color: var(--text-3);
+}
+.task-now-verdict-line.is-pass {
+  color: var(--success);
+}
+.task-now-verdict-line.is-pass > svg {
+  color: var(--success);
+}
+.task-now-verdict-line.is-fail {
+  color: var(--danger);
+}
+.task-now-verdict-line.is-fail > svg {
+  color: var(--danger);
+}
+.task-now-verdict-line.is-warn {
+  color: var(--warn);
+}
+.task-now-sub {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+.task-now-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 5px;
+}
+.task-now-details {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  min-width: 0;
+}
+.task-now-details-summary {
+  width: 100%;
+}
+.task-now-details-summary .task-fold-peek {
+  margin-left: 2px;
+}
+.task-now-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  min-width: 0;
+}
+.task-now-details-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 「进展」卡：进度摘要 + 折叠星图 / 汇报 + 最近动态 */
+.task-progress-card .task-progress {
+  margin-top: 0;
+}
+.task-progress-details,
+.task-progress-reports {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  min-width: 0;
+}
+.task-progress-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  min-width: 0;
+}
+.task-progress-feed {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  min-width: 0;
+}
+.task-progress-feed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.task-progress-feed .task-mini-feed {
+  max-height: none;
+}
+
+/* 侧栏「任务详情」：可折叠卡 + 预算一行摘要 */
+.task-detail-card {
+  padding: 14px 15px;
+}
+.task-detail-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  min-width: 0;
+}
+.task-detail-summary::-webkit-details-marker {
+  display: none;
+}
+.task-detail-summary::marker {
+  content: '';
+}
+.task-detail-title {
+  font-size: 12.5px;
+  font-weight: 660;
+  color: var(--text);
+}
+.task-detail-fold[open] > .task-detail-summary {
+  margin-bottom: 11px;
+}
+.task-detail-more {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.task-facts-more {
+  margin-top: 10px;
+}
+.task-detail-budget {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.task-budget-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  min-width: 0;
+}
+.task-budget-body-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.task-budget-fold .task-link:disabled {
+  opacity: 0.45;
+  cursor: default;
+  text-decoration: none;
+}
+
+/* 非阻断提示：默认收起成一行灰字摘要 */
+.task-verify-tips {
+  margin-top: 2px;
+  min-width: 0;
+}
+.task-verify-tips-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  list-style: none;
+  padding: 3px 0;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.task-verify-tips-summary::-webkit-details-marker {
+  display: none;
+}
+.task-verify-tips-summary::marker {
+  content: '';
+}
+.task-verify-tips-summary:hover {
+  color: var(--text-2);
+}
+.task-verify-tips-chev {
+  flex: none;
+  margin-left: auto;
+  transition: transform 140ms ease;
+}
+.task-verify-tips[open] > .task-verify-tips-summary .task-verify-tips-chev {
+  transform: rotate(180deg);
+}
+.task-verify-tips .task-verify-findings {
+  margin-top: 6px;
+}
