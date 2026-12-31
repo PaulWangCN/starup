@@ -112,6 +112,76 @@ import {
 import { removeSessionAttachmentDir, sessionDirName } from './chatMedia';
 import { createSecretBox, SECRET_ALGO, SecretBox, type SecretKeySource } from './secrets';
 import type { ExecAuditEvent } from './sandbox';
+import { buildFtsQuery, buildLikePattern } from './searchCache';
+import type {
+  SearchCacheEntryStatus,
+  SearchCacheEntrySummary,
+  SearchCacheItem,
+  SearchCacheItemStatus,
+} from '../shared/searchCacheTypes';
+
+/** `search_cache_entries` 行：联网搜索本地缓存条目（一次查询的结果集）。 */
+interface SearchCacheEntryRow {
+  id: string;
+  cache_key: string;
+  query: string;
+  site: string | null;
+  freshness: string | null;
+  provider: string;
+  status: string;
+  created_at: number;
+  last_hit_at: number | null;
+  last_verified_at: number | null;
+  expires_at: number;
+  result_count: number;
+  valid_count: number;
+}
+
+/** `search_cache_items` 行：条目下的一条结果项；`body_file` 是 dataDir 内的相对路径。 */
+interface SearchCacheItemRow {
+  id: string;
+  entry_id: string;
+  rank: number;
+  title: string;
+  url: string;
+  snippet: string;
+  source: string;
+  published_at: string | null;
+  status: string;
+  content_hash: string | null;
+  last_checked_at: number | null;
+  body_file: string | null;
+}
+
+/** `insertSearchCacheItems` 的输入项：`body` 为页面正文全文，由 store 落到 dataDir/search-cache/ 并只存相对路径。 */
+export interface SearchCacheItemInput {
+  /** 可选显式 id（默认生成 uuid）。 */
+  id?: string;
+  rank?: number;
+  title?: string;
+  url?: string;
+  snippet?: string;
+  source?: string;
+  publishedAt?: string | null;
+  status?: SearchCacheItemStatus;
+  contentHash?: string | null;
+  lastCheckedAt?: number | null;
+  /** 页面正文全文（纯文本）；空串/缺省时不写正文文件。 */
+  body?: string | null;
+}
+
+/** `upsertSearchCacheEntry` 的输入。 */
+export interface SearchCacheEntryInput {
+  cacheKey: string;
+  query: string;
+  site?: string | null;
+  freshness?: string | null;
+  provider: string;
+  expiresAt: number;
+}
+
+const SEARCH_CACHE_ENTRY_STATUS: SearchCacheEntryStatus[] = ['valid', 'stale', 'manual_invalid'];
+const SEARCH_CACHE_ITEM_STATUS: SearchCacheItemStatus[] = ['valid', 'dead', 'changed', 'unverified', 'manual_invalid'];
 
 /**
  * 存储层会话行：在对外 SessionRow 之上保留旧库兼容列 `allow_consult_exec`。
@@ -1235,6 +1305,50 @@ export class WebStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_metric_dismissals_until ON metric_suggestion_dismissals(dismissed_until);
+      -- 联网搜索本地缓存：条目（一次查询的结果集，cache_key 唯一去重）+ 结果项 + FTS5 全文索引。
+      -- 正文文件放 <dataDir>/search-cache/<entryId>/<itemId>.txt，items 表只存相对路径 body_file。
+      CREATE TABLE IF NOT EXISTS search_cache_entries (
+        id TEXT PRIMARY KEY,
+        cache_key TEXT NOT NULL UNIQUE,
+        query TEXT NOT NULL,
+        site TEXT,
+        freshness TEXT,
+        provider TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'valid',
+        created_at INTEGER NOT NULL,
+        last_hit_at INTEGER,
+        last_verified_at INTEGER,
+        expires_at INTEGER NOT NULL DEFAULT 0,
+        result_count INTEGER NOT NULL DEFAULT 0,
+        valid_count INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_search_cache_entries_created ON search_cache_entries(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_search_cache_entries_expires ON search_cache_entries(expires_at);
+      CREATE INDEX IF NOT EXISTS idx_search_cache_entries_status ON search_cache_entries(status);
+      CREATE TABLE IF NOT EXISTS search_cache_items (
+        id TEXT PRIMARY KEY,
+        entry_id TEXT NOT NULL REFERENCES search_cache_entries(id) ON DELETE CASCADE,
+        rank INTEGER NOT NULL DEFAULT 0,
+        title TEXT NOT NULL DEFAULT '',
+        url TEXT NOT NULL DEFAULT '',
+        snippet TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT '',
+        published_at TEXT,
+        status TEXT NOT NULL DEFAULT 'valid',
+        content_hash TEXT,
+        last_checked_at INTEGER,
+        body_file TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_search_cache_items_entry ON search_cache_items(entry_id, rank);
+      -- FTS5 全文索引：每条结果项一行，item_id / entry_id 为 UNINDEXED 关联列（删除/重建按 entry_id 维护）。
+      CREATE VIRTUAL TABLE IF NOT EXISTS search_cache_fts USING fts5(
+        query,
+        title,
+        snippet,
+        url,
+        item_id UNINDEXED,
+        entry_id UNINDEXED
+      );
     `);
     // git 交付解耦：工作区 git 习惯与交付动作状态（merge sha / 合并时间 / 最近动作）。
     this.ensureColumn('workspaces', 'git_habit', "TEXT NOT NULL DEFAULT ''");
@@ -5510,6 +5624,421 @@ export class WebStore {
       }
     }
     return out;
+  }
+
+  // ------------------------------------------------------------------ 联网搜索本地缓存
+
+  /** 正文文件根目录：<dataDir>/search-cache。 */
+  private searchCacheRoot(): string {
+    return path.resolve(this.dataDir, 'search-cache');
+  }
+
+  /** 条目 / 结果项 id 作为路径片段的白名单校验（拒绝分隔符、`..` 等越界路径）。 */
+  private isSafeSearchCacheSegment(segment: string): boolean {
+    return /^[A-Za-z0-9_-]{1,64}$/.test(segment);
+  }
+
+  /** 条目正文相对路径 `<entryId>/<itemId>.txt`；片段不合法时返回 null。 */
+  private searchCacheBodyRelPath(entryId: string, itemId: string): string | null {
+    if (!this.isSafeSearchCacheSegment(entryId) || !this.isSafeSearchCacheSegment(itemId)) return null;
+    return `${entryId}/${itemId}.txt`;
+  }
+
+  /** 相对路径解析为绝对路径，并校验解析结果仍落在 <dataDir>/search-cache 内（越界返回 null）。 */
+  private resolveSearchCachePath(rel: string): string | null {
+    const root = this.searchCacheRoot();
+    const abs = path.resolve(root, rel);
+    const done = path.relative(root, abs);
+    if (!done || done.startsWith('..') || path.isAbsolute(done)) return null;
+    return abs;
+  }
+
+  /** 删除条目的正文目录（含级联删除目录外残留的正文文件）；失败只记录日志。 */
+  private removeSearchCacheBodyDir(entryId: string): void {
+    if (!this.isSafeSearchCacheSegment(entryId)) return;
+    const dir = this.resolveSearchCachePath(entryId);
+    if (!dir) return;
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (err) {
+      console.error('[web] 清理搜索缓存正文目录失败:', err);
+    }
+  }
+
+  private mapSearchCacheEntry(row: SearchCacheEntryRow): SearchCacheEntrySummary {
+    const status = (SEARCH_CACHE_ENTRY_STATUS as string[]).includes(row.status)
+      ? (row.status as SearchCacheEntryStatus)
+      : 'valid';
+    return {
+      id: row.id,
+      query: row.query,
+      site: row.site ?? null,
+      freshness: row.freshness ?? null,
+      provider: row.provider ?? '',
+      resultCount: Number(row.result_count) || 0,
+      validCount: Number(row.valid_count) || 0,
+      status,
+      createdAt: Number(row.created_at) || 0,
+      lastHitAt: row.last_hit_at === null || row.last_hit_at === undefined ? null : Number(row.last_hit_at),
+      lastVerifiedAt:
+        row.last_verified_at === null || row.last_verified_at === undefined ? null : Number(row.last_verified_at),
+      expiresAt: Number(row.expires_at) || 0,
+    };
+  }
+
+  private mapSearchCacheItem(row: SearchCacheItemRow): SearchCacheItem {
+    const status = (SEARCH_CACHE_ITEM_STATUS as string[]).includes(row.status)
+      ? (row.status as SearchCacheItemStatus)
+      : 'valid';
+    return {
+      id: row.id,
+      entryId: row.entry_id,
+      rank: Number(row.rank) || 0,
+      title: row.title ?? '',
+      url: row.url ?? '',
+      snippet: row.snippet ?? '',
+      source: row.source ?? '',
+      publishedAt: row.published_at ?? null,
+      status,
+      contentHash: row.content_hash ?? null,
+      lastCheckedAt:
+        row.last_checked_at === null || row.last_checked_at === undefined ? null : Number(row.last_checked_at),
+      bodyFile: row.body_file ?? null,
+    };
+  }
+
+  /**
+   * 构造列表 / 计数共用的 WHERE：状态精确匹配 + 关键词子串匹配（query / 标题 / 摘要 / URL），
+   * 关键词额外走 FTS5 全文索引（`withFts=false` 为 FTS 异常时的 LIKE 回退）。
+   */
+  private searchCacheWhere(
+    opts: { query?: string; status?: string },
+    withFts: boolean
+  ): { where: string; params: any[] } {
+    const clauses: string[] = [];
+    const params: any[] = [];
+    const status = typeof opts.status === 'string' ? opts.status.trim() : '';
+    if (status) {
+      clauses.push('e.status = ?');
+      params.push(status);
+    }
+    const rawQuery = String(opts.query ?? '').trim();
+    if (rawQuery) {
+      const like = buildLikePattern(rawQuery);
+      const ors = [
+        "e.query LIKE ? ESCAPE '\\'",
+        "EXISTS (SELECT 1 FROM search_cache_items i WHERE i.entry_id = e.id AND (i.title LIKE ? ESCAPE '\\' OR i.snippet LIKE ? ESCAPE '\\' OR i.url LIKE ? ESCAPE '\\'))",
+      ];
+      params.push(like, like, like, like);
+      if (withFts) {
+        const fts = buildFtsQuery(rawQuery);
+        if (fts) {
+          ors.push('e.id IN (SELECT entry_id FROM search_cache_fts WHERE search_cache_fts MATCH ?)');
+          params.push(fts);
+        }
+      }
+      clauses.push(`(${ors.join(' OR ')})`);
+    }
+    return { where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
+  }
+
+  /** 重算条目的结果总数与有效条数（结果项增删 / 状态变化后调用）。 */
+  private refreshSearchCacheCounts(entryId: string): void {
+    this.stmt(
+      `UPDATE search_cache_entries SET
+         result_count = (SELECT COUNT(*) FROM search_cache_items WHERE entry_id = ?),
+         valid_count = (SELECT COUNT(*) FROM search_cache_items WHERE entry_id = ? AND status = 'valid')
+       WHERE id = ?`
+    ).run(entryId, entryId, entryId);
+  }
+
+  /** 清空条目下的结果项与对应 FTS 行（在事务内调用；调用方负责清理正文文件）。 */
+  private clearSearchCacheItemsTx(entryId: string): void {
+    this.stmt('DELETE FROM search_cache_fts WHERE entry_id = ?').run(entryId);
+    this.stmt('DELETE FROM search_cache_items WHERE entry_id = ?').run(entryId);
+    this.stmt('UPDATE search_cache_entries SET result_count = 0, valid_count = 0 WHERE id = ?').run(entryId);
+  }
+
+  /** 列表：按创建时间倒序，支持关键词（FTS + LIKE）与状态过滤；默认 50 条，上限 500。 */
+  listSearchCacheEntries(opts: {
+    query?: string;
+    status?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): SearchCacheEntrySummary[] {
+    const limit = Math.max(1, Math.min(500, Math.trunc(Number(opts.limit) || 50)));
+    const offset = Math.max(0, Math.trunc(Number(opts.offset) || 0));
+    const run = (withFts: boolean): SearchCacheEntryRow[] => {
+      const { where, params } = this.searchCacheWhere(opts, withFts);
+      return this.stmt(
+        `SELECT e.* FROM search_cache_entries e ${where} ORDER BY e.created_at DESC, e.rowid DESC LIMIT ? OFFSET ?`
+      ).all(...params, limit, offset) as SearchCacheEntryRow[];
+    };
+    let rows: SearchCacheEntryRow[];
+    try {
+      rows = run(true);
+    } catch (err) {
+      console.error('[web] 搜索缓存 FTS 检索失败，回退 LIKE:', err);
+      rows = run(false);
+    }
+    return rows.map((row) => this.mapSearchCacheEntry(row));
+  }
+
+  /** 列表总数（与 listSearchCacheEntries 同过滤条件）。 */
+  countSearchCacheEntries(opts: { query?: string; status?: string } = {}): number {
+    const run = (withFts: boolean): number => {
+      const { where, params } = this.searchCacheWhere(opts, withFts);
+      const row = this.stmt(`SELECT COUNT(*) AS n FROM search_cache_entries e ${where}`).get(...params) as
+        | { n: number }
+        | undefined;
+      return Number(row?.n) || 0;
+    };
+    try {
+      return run(true);
+    } catch (err) {
+      console.error('[web] 搜索缓存计数 FTS 检索失败，回退 LIKE:', err);
+      return run(false);
+    }
+  }
+
+  getSearchCacheEntry(id: string): SearchCacheEntrySummary | null {
+    const row = this.stmt('SELECT * FROM search_cache_entries WHERE id = ?').get(String(id ?? '')) as
+      | SearchCacheEntryRow
+      | undefined;
+    return row ? this.mapSearchCacheEntry(row) : null;
+  }
+
+  getSearchCacheItems(entryId: string): SearchCacheItem[] {
+    const rows = this.stmt(
+      'SELECT * FROM search_cache_items WHERE entry_id = ? ORDER BY rank ASC, rowid ASC'
+    ).all(String(entryId ?? '')) as SearchCacheItemRow[];
+    return rows.map((row) => this.mapSearchCacheItem(row));
+  }
+
+  getSearchCacheItem(id: string): SearchCacheItem | null {
+    const row = this.stmt('SELECT * FROM search_cache_items WHERE id = ?').get(String(id ?? '')) as
+      | SearchCacheItemRow
+      | undefined;
+    return row ? this.mapSearchCacheItem(row) : null;
+  }
+
+  /**
+   * 写入 / 刷新缓存条目：按 cacheKey 唯一去重。
+   * - 新建：生成 id，状态 valid，记录 created_at / last_verified_at；
+   * - 命中已有：保留 id 与 created_at，更新 query / site / freshness / provider / expiresAt，
+   *   状态重置为 valid 并清空旧结果项（FTS 行与正文文件一并清理），由调用方随后 insertSearchCacheItems。
+   */
+  upsertSearchCacheEntry(input: SearchCacheEntryInput): { entry: SearchCacheEntrySummary; created: boolean } {
+    const cacheKey = String(input?.cacheKey ?? '').trim();
+    if (!cacheKey) throw new BadRequestError('cacheKey 不能为空');
+    const query = String(input?.query ?? '').trim();
+    const site = input?.site === undefined || input?.site === null || input?.site === '' ? null : String(input.site);
+    const freshness =
+      input?.freshness === undefined || input?.freshness === null || input?.freshness === ''
+        ? null
+        : String(input.freshness);
+    const provider = String(input?.provider ?? '');
+    const expiresAt = Math.trunc(Number(input?.expiresAt) || 0);
+    const now = Date.now();
+    const existing = this.stmt('SELECT * FROM search_cache_entries WHERE cache_key = ?').get(cacheKey) as
+      | SearchCacheEntryRow
+      | undefined;
+    if (existing) {
+      const tx = this.db.transaction(() => {
+        this.stmt(
+          `UPDATE search_cache_entries
+              SET query = ?, site = ?, freshness = ?, provider = ?, status = 'valid',
+                  last_verified_at = ?, expires_at = ?
+            WHERE id = ?`
+        ).run(query, site, freshness, provider, now, expiresAt, existing.id);
+        this.clearSearchCacheItemsTx(existing.id);
+      });
+      tx();
+      this.removeSearchCacheBodyDir(existing.id);
+      return { entry: this.getSearchCacheEntry(existing.id) as SearchCacheEntrySummary, created: false };
+    }
+    const id = uuid();
+    this.stmt(
+      `INSERT INTO search_cache_entries
+        (id, cache_key, query, site, freshness, provider, status, created_at, last_hit_at, last_verified_at, expires_at, result_count, valid_count)
+       VALUES (?, ?, ?, ?, ?, ?, 'valid', ?, NULL, ?, ?, 0, 0)`
+    ).run(id, cacheKey, query, site, freshness, provider, now, now, expiresAt);
+    return { entry: this.getSearchCacheEntry(id) as SearchCacheEntrySummary, created: true };
+  }
+
+  /**
+   * 批量写入条目的结果项：同步写 items 行、FTS 索引行与正文文件（<dataDir>/search-cache/<entryId>/<itemId>.txt），
+   * items 表只存相对路径 `body_file`。正文先落盘再写库，写库失败时清理本次写入的文件。
+   */
+  insertSearchCacheItems(entryId: string, items: SearchCacheItemInput[]): SearchCacheItem[] {
+    const entry = this.getSearchCacheEntry(entryId);
+    if (!entry) throw new NotFoundError(`搜索缓存条目不存在：${entryId}`);
+    const list = Array.isArray(items) ? items : [];
+    const prepared = list.map((item, index) => {
+      const rawId = typeof item?.id === 'string' ? item.id.trim() : '';
+      const id = /^[A-Za-z0-9_-]{1,64}$/.test(rawId) ? rawId : uuid();
+      const body = typeof item?.body === 'string' && item.body.length > 0 ? item.body : null;
+      const rel = this.searchCacheBodyRelPath(entryId, id);
+      const abs = rel ? this.resolveSearchCachePath(rel) : null;
+      const rawStatus = String(item?.status ?? '');
+      const status = (SEARCH_CACHE_ITEM_STATUS as string[]).includes(rawStatus)
+        ? (rawStatus as SearchCacheItemStatus)
+        : 'valid';
+      const checked = item?.lastCheckedAt;
+      return {
+        id,
+        rank: Number.isFinite(Number(item?.rank)) ? Math.trunc(Number(item?.rank)) : index,
+        title: String(item?.title ?? ''),
+        url: String(item?.url ?? ''),
+        snippet: String(item?.snippet ?? ''),
+        source: String(item?.source ?? ''),
+        publishedAt:
+          item?.publishedAt === undefined || item?.publishedAt === null || item?.publishedAt === ''
+            ? null
+            : String(item.publishedAt),
+        status,
+        contentHash: item?.contentHash ? String(item.contentHash) : null,
+        lastCheckedAt:
+          checked === undefined || checked === null || !Number.isFinite(Number(checked))
+            ? null
+            : Math.trunc(Number(checked)),
+        body,
+        bodyFile: body && abs ? rel : null,
+        abs: body && abs ? abs : null,
+      };
+    });
+    const written: string[] = [];
+    try {
+      for (const p of prepared) {
+        if (!p.body || !p.abs) continue;
+        fs.mkdirSync(path.dirname(p.abs), { recursive: true });
+        fs.writeFileSync(p.abs, p.body, 'utf8');
+        written.push(p.abs);
+      }
+      const tx = this.db.transaction(() => {
+        const insertItem = this.stmt(
+          `INSERT INTO search_cache_items
+            (id, entry_id, rank, title, url, snippet, source, published_at, status, content_hash, last_checked_at, body_file)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        const insertFts = this.stmt(
+          'INSERT INTO search_cache_fts (query, title, snippet, url, item_id, entry_id) VALUES (?, ?, ?, ?, ?, ?)'
+        );
+        for (const p of prepared) {
+          insertItem.run(
+            p.id,
+            entryId,
+            p.rank,
+            p.title,
+            p.url,
+            p.snippet,
+            p.source,
+            p.publishedAt,
+            p.status,
+            p.contentHash,
+            p.lastCheckedAt,
+            p.bodyFile
+          );
+          insertFts.run(entry.query, p.title, p.snippet, p.url, p.id, entryId);
+        }
+        this.refreshSearchCacheCounts(entryId);
+      });
+      tx();
+    } catch (err) {
+      for (const abs of written) {
+        try {
+          fs.rmSync(abs, { force: true });
+        } catch {
+          /* 清理失败不覆盖原始错误 */
+        }
+      }
+      throw err;
+    }
+    return prepared.map((p) => ({
+      id: p.id,
+      entryId,
+      rank: p.rank,
+      title: p.title,
+      url: p.url,
+      snippet: p.snippet,
+      source: p.source,
+      publishedAt: p.publishedAt,
+      status: p.status,
+      contentHash: p.contentHash,
+      lastCheckedAt: p.lastCheckedAt,
+      bodyFile: p.bodyFile,
+    }));
+  }
+
+  /** 记录一次缓存命中时间（不改变条目状态）。 */
+  markSearchCacheHit(id: string, at: number): boolean {
+    const ts = Number.isFinite(Number(at)) ? Math.trunc(Number(at)) : Date.now();
+    return this.stmt('UPDATE search_cache_entries SET last_hit_at = ? WHERE id = ?').run(ts, String(id ?? '')).changes > 0;
+  }
+
+  /** 设置条目状态（valid / stale / manual_invalid）。 */
+  setSearchCacheEntryStatus(id: string, status: SearchCacheEntryStatus): boolean {
+    if (!SEARCH_CACHE_ENTRY_STATUS.includes(status)) {
+      throw new BadRequestError(`未知的搜索缓存条目状态：${String(status)}`);
+    }
+    return (
+      this.stmt('UPDATE search_cache_entries SET status = ? WHERE id = ?').run(status, String(id ?? '')).changes > 0
+    );
+  }
+
+  /** 设置结果项状态；传入 at 时同时更新 last_checked_at，并重算所属条目的 valid_count。 */
+  setSearchCacheItemStatus(id: string, status: SearchCacheItemStatus, at?: number): boolean {
+    if (!SEARCH_CACHE_ITEM_STATUS.includes(status)) {
+      throw new BadRequestError(`未知的搜索缓存结果项状态：${String(status)}`);
+    }
+    const row = this.stmt('SELECT entry_id FROM search_cache_items WHERE id = ?').get(String(id ?? '')) as
+      | { entry_id: string }
+      | undefined;
+    if (!row) return false;
+    const hasAt = at !== undefined && at !== null && Number.isFinite(Number(at));
+    const tx = this.db.transaction(() => {
+      if (hasAt) {
+        this.stmt('UPDATE search_cache_items SET status = ?, last_checked_at = ? WHERE id = ?').run(
+          status,
+          Math.trunc(Number(at)),
+          id
+        );
+      } else {
+        this.stmt('UPDATE search_cache_items SET status = ? WHERE id = ?').run(status, id);
+      }
+      this.refreshSearchCacheCounts(row.entry_id);
+    });
+    tx();
+    return true;
+  }
+
+  /** 删除条目：连同结果项、FTS 索引行与 dataDir 下的正文目录一并清理；返回是否删除了条目。 */
+  deleteSearchCacheEntry(id: string): boolean {
+    const key = String(id ?? '');
+    const row = this.stmt('SELECT id FROM search_cache_entries WHERE id = ?').get(key) as { id: string } | undefined;
+    if (!row) return false;
+    const files = this.stmt('SELECT body_file FROM search_cache_items WHERE entry_id = ?').all(key) as Array<{
+      body_file: string | null;
+    }>;
+    const tx = this.db.transaction(() => {
+      this.stmt('DELETE FROM search_cache_fts WHERE entry_id = ?').run(key);
+      this.stmt('DELETE FROM search_cache_items WHERE entry_id = ?').run(key);
+      this.stmt('DELETE FROM search_cache_entries WHERE id = ?').run(key);
+    });
+    tx();
+    this.removeSearchCacheBodyDir(key);
+    // 兜底：按记录清理可能落在条目目录之外的正文文件（全部经越界校验）。
+    for (const f of files) {
+      if (!f.body_file) continue;
+      const abs = this.resolveSearchCachePath(String(f.body_file));
+      if (!abs) continue;
+      try {
+        fs.rmSync(abs, { force: true });
+      } catch {
+        /* 清理失败不影响删除结果 */
+      }
+    }
+    return true;
   }
 }
 
