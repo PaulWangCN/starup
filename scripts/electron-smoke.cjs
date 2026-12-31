@@ -60,7 +60,6 @@ const ROUTES = [
   { name: 'iteration', label: '自我迭代', hash: '#/iteration', title: '自迭代 · StarUp', required: true },
   { name: 'hooks', label: 'Hooks', hash: '#/hooks', title: 'Hooks · StarUp', root: '.hooks-page', required: false },
   { name: 'reliability', label: '可靠性', hash: '#/reliability', title: '可靠性 · StarUp', root: '.reliability-page', required: false },
-  { name: 'evals', label: '评测', hash: '#/evals', title: '评测 · StarUp', root: '.evals-page', required: true },
 ];
 
 const SCREENSHOTS = {
@@ -68,7 +67,6 @@ const SCREENSHOTS = {
   homeDark: 'electron-home-dark.png',
   selfIteration: 'electron-self-iteration.png',
   reliability: 'electron-reliability.png',
-  evals: 'electron-evals.png',
   capabilities: 'electron-capabilities.png',
 };
 
@@ -93,7 +91,6 @@ const DARK_ROUTE_SCREENSHOTS = [
   { name: 'models', hash: '#/models', title: '模型 · StarUp', file: 'electron-models-dark.png' },
   { name: 'settings', hash: '#/settings', title: '设置 · StarUp', file: 'electron-settings-dark.png' },
   { name: 'capabilities', hash: '#/capabilities', title: '能力 · StarUp', root: '.capabilities-page', file: 'electron-capabilities-dark.png' },
-  { name: 'evals', hash: '#/evals', title: '评测 · StarUp', root: '.evals-page', file: 'electron-evals-dark.png' },
   { name: 'reliability', hash: '#/reliability', title: '可靠性 · StarUp', root: '.reliability-page', file: 'electron-reliability-dark.png' },
   { name: 'iteration', hash: '#/iteration', title: '自迭代 · StarUp', file: 'electron-self-iteration-dark.png' },
 ];
@@ -1372,7 +1369,6 @@ async function main() {
       }
       let selfIterationSaved = null;
       let reliabilitySaved = null;
-      let evalsSaved = null;
       let capabilitiesSaved = null;
       if (spec.name === 'iteration' && routeShot) {
         selfIterationSaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.selfIteration));
@@ -1381,10 +1377,6 @@ async function main() {
       if (spec.name === 'reliability' && routeShot) {
         reliabilitySaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.reliability));
         report.screenshots[SCREENSHOTS.reliability] = reliabilitySaved;
-      }
-      if (spec.name === 'evals' && routeShot) {
-        evalsSaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.evals));
-        report.screenshots[SCREENSHOTS.evals] = evalsSaved;
       }
       if (spec.name === 'capabilities' && routeShot) {
         capabilitiesSaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.capabilities));
@@ -1483,12 +1475,6 @@ async function main() {
       addFailure(report, 'SCREENSHOT_MISSING', `未生成 ${SCREENSHOTS.reliability}（可靠性页未就绪）`);
     } else if (report.screenshots[SCREENSHOTS.reliability].bytes <= 12000) {
       addFailure(report, 'SCREENSHOT_BLANK', `${SCREENSHOTS.reliability} 仅 ${report.screenshots[SCREENSHOTS.reliability].bytes} B，疑似空白`);
-    }
-    // evals 截图断言
-    if (!report.screenshots[SCREENSHOTS.evals]) {
-      addFailure(report, 'SCREENSHOT_MISSING', `未生成 ${SCREENSHOTS.evals}（评测页未就绪）`);
-    } else if (report.screenshots[SCREENSHOTS.evals].bytes <= 12000) {
-      addFailure(report, 'SCREENSHOT_BLANK', `${SCREENSHOTS.evals} 仅 ${report.screenshots[SCREENSHOTS.evals].bytes} B，疑似空白`);
     }
 
     // 全局 console / 网络问题归类（未归属到已知路由的事件）

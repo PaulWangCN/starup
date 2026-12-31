@@ -54,8 +54,6 @@ import { HooksTrustError, getHooksView, setHooksTrust } from './hooks';
 import { buildReliabilityOverview, buildTaskTrace } from './trace';
 import { createHostOriginGuard } from './hostGuard';
 import { buildOtlpTrace, getOtelExporterStatus, pushOtlpTrace } from './otel';
-import { EvalService, recoverInterruptedEvalRuns } from './eval';
-import { EvalWatchService } from './evalWatch';
 import { WebSearchError } from './webSearch';
 import {
   McpManager,
@@ -132,8 +130,6 @@ export interface WebAppOptions {
   authToken?: string;
   /** 桌面端模式：启用首次启动引导状态（/api/setup）与桌面端专用行为。 */
   desktop?: boolean;
-  /** 回归评测服务（测试可注入桩 exec；默认走真实受控执行）。 */
-  evalService?: EvalService;
   /**
    * 来源守卫：追加允许的 Host（默认仅允许回环 127.0.0.1 / localhost / ::1 与实际端口）。
    * 接受数组或逗号分隔字符串；同时合并环境变量 STARUP_ALLOWED_HOSTS。
@@ -219,25 +215,6 @@ export function createWebApp(
   const scheduleSvc = new ScheduleService(store, runner, orchestrator, (entity, id) => broadcast(entity, id));
   // 测试进程不自动轮询；其余环境启动后自动轮询。
   scheduleSvc.start(!process.env.JEST_WORKER_ID && process.env.STARUP_DISABLE_SCHEDULES !== '1');
-  // 阶段五：回归评测与升级回归门。默认服务走真实受控执行；测试可注入 evalService 桩。
-  // 服务内部的后台运行完成/失败以及用例、基线变更都经同一个 broadcast 通知前端刷新。
-  // 阶段八：仅在使用默认真实评测服务时做一次启动恢复：上一个进程遗留的 running 评测不会再被收口，
-  // 标记为 failed / inconclusive（未执行条目保持 skipped），避免永久阻塞该工作区的新评测。
-  // 注入测试服务时不自动恢复，避免干扰桩。恢复失败不阻塞服务启动。
-  if (!opts.evalService) {
-    try {
-      recoverInterruptedEvalRuns(store);
-    } catch {
-      /* ignore */
-    }
-  }
-  const evalService: EvalService = opts.evalService ?? new EvalService(store);
-  if (typeof (evalService as any).setChangeListener === 'function') {
-    evalService.setChangeListener((workspaceId: string) => broadcast('evals', workspaceId));
-  }
-  // 持续回归：定时回归计划到点触发 gate 评测，按最终结论维护回归告警；测试进程不自动轮询。
-  const evalWatch = new EvalWatchService(store, evalService, (workspaceId: string) => broadcast('evals', workspaceId));
-  evalWatch.start(!process.env.JEST_WORKER_ID && process.env.STARUP_DISABLE_EVAL_WATCH !== '1');
 
   // ------------------------------------------------------------ 全局 SSE 失效通道
   const clients = new Set<GlobalClient>();
@@ -261,7 +238,6 @@ export function createWebApp(
 
   function closeSse(): void {
     scheduleSvc.stop();
-    evalWatch.stop();
     for (const c of [...clients]) {
       clearInterval(c.heartbeat);
       clients.delete(c);
@@ -361,7 +337,7 @@ export function createWebApp(
 
   // 只读热路径的响应缓存：任务/会话/收件箱/指标等轮询接口每次都要把同一份派生视图重新推导、
   // JSON.stringify 并传输数百 KB。这里按「库写版本 + 失效广播纪元 + 短 TTL」缓存最终响应体与 gzip 字节：
-  // 写操作（含运行器、调度器、评测等任何走同一 WebStore 的写入）立刻递增版本使缓存失效；
+  // 写操作（含运行器、调度器等任何走同一 WebStore 的写入）立刻递增版本使缓存失效；
   // 任何 broadcast 也递增纪元使缓存失效；运行器内存态（running / busy）变化前后都会写库；
   // 纯文件系统来源（外部 git 切分支）最多滞后一个 TTL。TTL 取 5 秒与看板/收件箱 4.5–5 秒、
   // 任务页 2.5 秒的轮询节奏对齐：没有新事件时轮询直接命中，有写入/广播时立即失效。
@@ -388,9 +364,6 @@ export function createWebApp(
     '/api/schedules',
     '/api/schedules/runs',
     '/api/receipts/settings',
-    '/api/evals/overview',
-    '/api/eval-schedules',
-    '/api/eval-alerts',
     '/api/reliability/overview',
     '/api/evolution/overview',
     '/api/evolution/preferences',
@@ -404,7 +377,7 @@ export function createWebApp(
   ]);
   const READ_CACHE_PATTERNS = [
     // 只读聚合视图：全部由数据库推导（或仅带短 TTL 的 git/文件探测），写版本 + 广播纪元失效，
-    // 避免看板/可靠性/自我迭代/评测页轮询时反复全表读取与运行 git 子进程。
+    // 避免看板/可靠性/自我迭代页轮询时反复全表读取与运行 git 子进程。
     /^\/api\/tasks\/[^/]+\/workflow$/,
     /^\/api\/tasks\/[^/]+\/events$/,
     /^\/api\/tasks\/[^/]+\/outcome$/,
@@ -422,8 +395,6 @@ export function createWebApp(
     /^\/api\/self-iteration$/,
     /^\/api\/evolution\/overview$/,
     /^\/api\/evolution\/preferences$/,
-    /^\/api\/evals\/overview$/,
-    /^\/api\/evals\/runs\/[^/]+$/,
     /^\/api\/schedules\/[^/]+$/,
     /^\/api\/schedules\/[^/]+\/runs$/,
     /^\/api\/code-index\/graph$/,
@@ -2940,166 +2911,6 @@ export function createWebApp(
       // 缺省 / 空串 → undefined（默认 50）；非数字 → NaN（默认 50）；数字越界 → 钳制到 1..200。
       const rawLimit = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : undefined;
       res.json(buildReliabilityOverview(store, { limit: rawLimit }));
-    })
-  );
-
-  // ------------------------------------------------------------ 回归评测与升级回归门（v1）
-  // 所有路由都在静态/SPA 回退之前；变更接口经 evalService 写库并通过 broadcast('evals', workspaceId) 刷新前端。
-  app.get(
-    '/api/evals/overview',
-    h((req: any, res: any) => {
-      const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : '';
-      if (!workspaceId.trim()) throw new BadRequestError('缺少 workspaceId');
-      // 缺省/空串 → undefined（默认 20）；非数字 → NaN（默认 20）；数字越界 → 钳制到 1..50。
-      const rawLimit = typeof req.query.runLimit === 'string' && req.query.runLimit.trim() !== '' ? Number(req.query.runLimit) : undefined;
-      res.json(evalService.listOverview(workspaceId, { runLimit: rawLimit }));
-    })
-  );
-
-  // 可移植 CI 门禁包导出（只读）：GET /api/evals/gate-bundle?workspaceId=&runId=
-  // 直接返回 bundle 对象（不包 {bundle}）；runId 缺省/空串时按 pinned → 最近 completed 解析基线。
-  app.get(
-    '/api/evals/gate-bundle',
-    h((req: any, res: any) => {
-      const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : '';
-      if (!workspaceId.trim()) throw new BadRequestError('workspaceId 不能为空');
-      const runId = typeof req.query.runId === 'string' ? req.query.runId.trim() : '';
-      const bundle = evalService.exportGateBundle(workspaceId.trim(), runId ? { runId } : undefined);
-      res.setHeader('Cache-Control', 'no-store');
-      res.json(bundle);
-    })
-  );
-
-  app.post(
-    '/api/evals/cases',
-    h(async (req: any, res: any) => {
-      const created = await evalService.createCase(req.body ?? {});
-      res.status(201).json({ case: created });
-    })
-  );
-
-  app.patch(
-    '/api/evals/cases/:id',
-    h(async (req: any, res: any) => {
-      const updated = await evalService.updateCase(req.params.id, req.body ?? {});
-      res.json({ case: updated });
-    })
-  );
-
-  app.delete(
-    '/api/evals/cases/:id',
-    h(async (req: any, res: any) => {
-      const result = await evalService.deleteCase(req.params.id);
-      res.json(result);
-    })
-  );
-
-  app.post(
-    '/api/evals/runs',
-    h(async (req: any, res: any) => {
-      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
-      const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : '';
-      // startRun 只写 running 快照并在后台执行，立即返回 202；已完成时服务会另行广播。
-      const result = await evalService.startRun(body);
-      if (workspaceId) broadcast('evals', workspaceId);
-      res.status(202).json(result);
-    })
-  );
-
-  app.get(
-    '/api/evals/runs/:id',
-    h(async (req: any, res: any) => {
-      const run = await evalService.getRun(req.params.id);
-      res.json({ run });
-    })
-  );
-
-  app.post(
-    '/api/evals/baselines',
-    h(async (req: any, res: any) => {
-      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
-      const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId.trim() : '';
-      if (!workspaceId) throw new BadRequestError('缺少 workspaceId');
-      const baseline = await evalService.setBaseline(workspaceId, typeof body.runId === 'string' ? body.runId : '');
-      res.json({ baseline });
-    })
-  );
-
-  app.delete(
-    '/api/evals/baselines/:workspaceId',
-    h(async (req: any, res: any) => {
-      const workspaceId = typeof req.params.workspaceId === 'string' ? req.params.workspaceId : '';
-      if (!workspaceId.trim()) throw new BadRequestError('缺少 workspaceId');
-      const result = await evalService.clearBaseline(workspaceId);
-      res.json(result);
-    })
-  );
-
-  // ------------------------------------------------------------ 持续回归：定时评测计划与回归告警（v1）
-  // 所有变更由 EvalWatchService 的 onChange 统一 broadcast('evals', workspaceId)；路由不重复广播。
-  app.get(
-    '/api/eval-schedules',
-    h(async (req: any, res: any) => {
-      const raw = req.query.workspaceId;
-      const workspaceId = typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({ schedules: evalWatch.listSchedules(workspaceId) });
-    })
-  );
-
-  app.post(
-    '/api/eval-schedules',
-    h(async (req: any, res: any) => {
-      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
-      const schedule = evalWatch.createSchedule(body);
-      res.status(201).json({ schedule });
-    })
-  );
-
-  app.patch(
-    '/api/eval-schedules/:id',
-    h(async (req: any, res: any) => {
-      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
-      const schedule = evalWatch.updateSchedule(req.params.id, body);
-      res.json({ schedule });
-    })
-  );
-
-  app.delete(
-    '/api/eval-schedules/:id',
-    h(async (req: any, res: any) => {
-      const result = evalWatch.deleteSchedule(req.params.id);
-      res.json(result);
-    })
-  );
-
-  app.post(
-    '/api/eval-schedules/:id/run',
-    h(async (req: any, res: any) => {
-      const result = await evalWatch.runNow(req.params.id);
-      res.status(202).json(result);
-    })
-  );
-
-  app.get(
-    '/api/eval-alerts',
-    h(async (req: any, res: any) => {
-      const wsRaw = req.query.workspaceId;
-      const workspaceId = typeof wsRaw === 'string' && wsRaw.trim() ? wsRaw.trim() : undefined;
-      const limitRaw = req.query.limit;
-      const limit = typeof limitRaw === 'string' ? limitRaw : undefined;
-      const activeRaw = req.query.activeOnly;
-      const activeOnly = activeRaw === '1' || activeRaw === 'true';
-      res.setHeader('Cache-Control', 'no-store');
-      res.json(evalWatch.listAlerts({ workspaceId, limit, activeOnly }));
-    })
-  );
-
-  app.post(
-    '/api/eval-alerts/:id/ack',
-    h(async (req: any, res: any) => {
-      const alert = evalWatch.ackAlert(req.params.id);
-      res.json({ alert });
     })
   );
 
