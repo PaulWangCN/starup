@@ -1,7 +1,7 @@
 import { isValidElement, memo, useState, type ComponentProps, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, ImageOff } from 'lucide-react';
 import { cx } from '../lib/cx';
 import { copyText } from '../lib/clipboard';
 import { useToast } from './ToastProvider';
@@ -65,6 +65,118 @@ function PreBlock({ children }: { children?: ReactNode }) {
     <pre className="code-block-pre">
       <code>{children}</code>
     </pre>
+  );
+}
+
+// ── 外链图片：默认不自动加载跨源图片（隐私 / 追踪像素），点击后再请求 ──────────
+
+type MarkdownImageProps = ComponentProps<'img'> & { node?: unknown };
+
+function classifyImageSrc(src: string): 'direct' | 'external' | 'blocked' {
+  const value = src.trim();
+  if (!value) return 'blocked';
+  if (/^(data|blob):/i.test(value)) return 'direct';
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const base = typeof window !== 'undefined' ? window.location.href : undefined;
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      return new URL(value, base).origin === origin ? 'direct' : 'external';
+    } catch {
+      // 无法解析时也按外部图片处理，不自动加载
+      return 'external';
+    }
+  }
+  // javascript: / file: 等其它协议一律不加载；相对路径按同源资源直接渲染
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return 'blocked';
+  return 'direct';
+}
+
+function imageHost(src: string): string {
+  try {
+    const base = typeof window !== 'undefined' ? window.location.href : undefined;
+    return new URL(src, base).host;
+  } catch {
+    return '';
+  }
+}
+
+function toPixel(value: number | string | undefined): number {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string') {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : NaN;
+  }
+  return NaN;
+}
+
+function MarkdownImage(props: MarkdownImageProps) {
+  // react-markdown 会附带 AST 节点 node，不能透传到 DOM。
+  const { node: _node, src, alt, title, width, height, className, ...rest } = props;
+  void _node;
+  const [loaded, setLoaded] = useState(false);
+  const source = typeof src === 'string' ? src : '';
+  const safeAlt = typeof alt === 'string' ? alt : '';
+  const kind = classifyImageSrc(source);
+  // 追踪像素特征：宽高都声明且都不超过 2px —— 只显示占位，不自动加载也不提供加载入口。
+  const w = toPixel(width);
+  const h = toPixel(height);
+  const trackingPixel = Number.isFinite(w) && Number.isFinite(h) && w <= 2 && h <= 2;
+
+  if (kind === 'direct' && !trackingPixel) {
+    return (
+      <img
+        src={source}
+        alt={safeAlt}
+        title={title}
+        width={width}
+        height={height}
+        className={cx('md-image', className)}
+        {...rest}
+      />
+    );
+  }
+
+  if (kind === 'blocked' || trackingPixel) {
+    const label = trackingPixel ? '已阻止加载追踪图片' : '外部图片已阻止加载';
+    return (
+      <span className="md-ext-image is-blocked" role="img" aria-label={safeAlt ? `${safeAlt}（${label}）` : label}>
+        <ImageOff size={14} aria-hidden="true" />
+        <span className="md-ext-image-text">{label}</span>
+      </span>
+    );
+  }
+
+  if (loaded) {
+    return (
+      <img
+        src={source}
+        alt={safeAlt}
+        title={title}
+        width={width}
+        height={height}
+        className={cx('md-image', className)}
+        {...rest}
+      />
+    );
+  }
+
+  const host = imageHost(source);
+  return (
+    <button
+      type="button"
+      className="md-ext-image"
+      onClick={() => setLoaded(true)}
+      aria-label={
+        safeAlt
+          ? `外部图片：${safeAlt}${host ? `（来自 ${host}）` : ''}，点击加载`
+          : `外部图片${host ? `（来自 ${host}）` : ''}，点击加载`
+      }
+      title="外部图片不会自动加载，点击后才会请求该地址"
+    >
+      <ImageOff size={14} aria-hidden="true" />
+      <span className="md-ext-image-text">外部图片 · 点击加载</span>
+      {host && <span className="md-ext-image-host">{host}</span>}
+    </button>
   );
 }
 
@@ -154,6 +266,7 @@ const COMPONENTS: ComponentProps<typeof ReactMarkdown>['components'] = {
       <table>{children}</table>
     </div>
   ),
+  img: (props) => <MarkdownImage {...props} />,
 };
 
 export const Markdown = memo(function Markdown({ content }: { content: string }) {

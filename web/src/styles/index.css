@@ -3,6 +3,7 @@
    Page-specific CSS is imported by the page/component that owns it, so it loads
    together with the lazy route chunk instead of blocking first paint. */
 @import './tokens.css';
+@import './reading.css';
 @import './base.css';
 @import './layout.css';
 @import './ui.css';
