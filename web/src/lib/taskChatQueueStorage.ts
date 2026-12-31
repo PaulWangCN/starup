@@ -237,13 +237,24 @@ function makeFallbackFile(spec: RestoredFileSpec): File {
   return base as unknown as File;
 }
 
-function createFileFromParts(parts: Array<string | Uint8Array>, name: string, type: string): File | null {
+function createFileFromParts(
+  parts: Array<string | Uint8Array<ArrayBuffer>>,
+  name: string,
+  type: string,
+): File | null {
   try {
     if (typeof File !== 'function') return null;
     return new File(parts, name, { type });
   } catch {
     return null;
   }
+}
+
+/** 复制成独立的 Uint8Array<ArrayBuffer>（跨 DOM / Node 的 File 构造类型兼容，且不共享原缓冲）。 */
+function copyToUint8Array(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const copy = new Uint8Array(new ArrayBuffer(bytes.byteLength));
+  copy.set(bytes);
+  return copy;
 }
 
 function parseImageDataUrl(dataUrl: string): { type: string; bytes: Uint8Array } | null {
@@ -272,7 +283,7 @@ function restoreImageFile(name: string, dataUrl: string): File {
   const fileName = name || 'image';
   const parsed = parseImageDataUrl(dataUrl);
   if (parsed) {
-    const file = createFileFromParts([parsed.bytes], fileName, parsed.type);
+    const file = createFileFromParts([copyToUint8Array(parsed.bytes)], fileName, parsed.type);
     if (file && typeof file.text === 'function') return file;
   }
   return makeFallbackFile({
