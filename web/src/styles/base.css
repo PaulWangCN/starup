@@ -129,14 +129,24 @@ pre {
   outline-offset: 2px;
 }
 
-/* 输入控件不用 2px 实线 outline（会和字段边框打架），改用统一的柔光焦点环；
-   组件若自带 :focus-visible 样式（.composer-input 等），特异性更高会覆盖这里。 */
+/* 输入控件不用 2px 实线 outline（会和字段边框打架），改用统一的柔光焦点环。
+   这条规则只适用于「自带边框、焦点框由自己画」的控件（.input / .select / .textarea 等）；
+   无边框、焦点态由外层圆角容器表达的自绘输入必须排除（见下方例外列表），
+   否则会在容器的圆角焦点环里再叠一个 3px 直角方框。 */
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
   border-color: var(--accent-border);
+}
+
+/* 例外：焦点环由外层容器绘制（.composer:focus-within、.ov-search:focus-within），
+   内层输入只保留 outline: none，不再自画 box-shadow 焦点环。
+   新增同类「无边框内嵌输入」时，把选择器补进这里。 */
+.composer-input:focus-visible,
+.ov-search input:focus-visible {
+  box-shadow: none;
 }
 
 /* ---------- scrollbars ---------- */

@@ -624,24 +624,23 @@ describe('子代理（worker）：派发、隔离工作树、汇报与合并', (
     expect(completedEvent?.phase).toBe('accept');
     expect(completedEvent?.title).toBe('总控确认任务完成，等待用户验收');
 
-    // 验收即进入 done（已完成）；异步自动交付（direct 模式提交）在后台继续，不改变阶段
+    // 验收只标记状态：阶段进入 done（已完成），不执行任何 git 写入、不写 task_deliveries
     const headBeforeAccept = git(cwd, ['rev-parse', 'HEAD']);
     const accepted = orch.accept(taskId);
     expect(accepted.plan?.acceptedAt).toBeGreaterThan(0);
     expect(accepted.phase).toBe('done');
+    await orch.delivery.waitForIdle(taskId);
     const acceptedEvents = eventsOf(store, taskId, 'accepted');
     expect(acceptedEvents).toHaveLength(1);
-    expect(acceptedEvents[0].detail).toContain('验收通过，已开始自动交付：提交任务改动');
-    await orch.delivery.waitForIdle(taskId);
+    expect(acceptedEvents[0].detail).toContain('验收只标记状态，不执行 git 操作；代码保留在任务分支/工作树');
+    expect(acceptedEvents[0].detail).not.toContain('自动交付');
     const wfAfterAccept = orch.getWorkflow(taskId);
     expect(wfAfterAccept.phase).toBe('done');
-    const deliveryAfterAccept = store.getTaskDelivery(taskId);
-    expect(deliveryAfterAccept?.status).toBe('done');
-    expect(deliveryAfterAccept?.lastAction).toBe('commit');
-    expect(deliveryAfterAccept?.commit).not.toBe(headBeforeAccept);
-    // 未提交的 coordinator.txt 已被自动交付提交，工作区干净
-    expect(git(cwd, ['status', '--porcelain'])).toBe('');
-    expect(git(cwd, ['show', 'HEAD:coordinator.txt'])).toBe('coordinator summary');
+    expect(store.getTaskDelivery(taskId)).toBeNull();
+    expect(wfAfterAccept.delivery ?? null).toBeNull();
+    // 验收不提交：HEAD 不变，未提交的 coordinator.txt 仍留在工作区
+    expect(git(cwd, ['rev-parse', 'HEAD'])).toBe(headBeforeAccept);
+    expect(git(cwd, ['status', '--porcelain'])).toContain('coordinator.txt');
 
     // 已验收后不能再次启动、完成任务或合并
     expect(() => orch.start(taskId)).toThrow(/任务已验收交付/);
@@ -1757,12 +1756,10 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     const accepted1 = orch.accept(taskId);
     expect(accepted1.phase).toBe('done');
     await orch.delivery.waitForIdle(taskId);
-    // 自动交付：把任务改动 commit 到任务分支；无合并授权时不自动合并，任务仍为已完成（done）
-    const delivery1 = store.getTaskDelivery(taskId);
-    expect(delivery1?.status).toBe('done');
-    expect(delivery1?.lastAction).toBe('commit');
-    expect(delivery1?.mergedAt ?? null).toBeNull();
+    // 验收只标记状态：不提交、不合并，改动仍留在任务分支工作树，基线不受影响
+    expect(store.getTaskDelivery(taskId)).toBeNull();
     expect(orch.getWorkflow(taskId).phase).toBe('done');
+    expect(git(initialRec.path, ['status', '--porcelain'])).toContain('tone.txt');
     expect(fs.existsSync(initialRec.path)).toBe(true);
     expect(store.getWorktreeRecord(initialRec.id)?.removedAt).toBeNull();
     expect(git(cwd, ['branch', '--list', initialRec.branch])).toContain(initialRec.branch);
@@ -1803,15 +1800,22 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
     const accepted2 = orch.accept(taskId);
     expect(accepted2.plan?.acceptedAt).toBeGreaterThan(0);
-    // 二次验收同样进入 done 并自动 commit 到任务分支（无合并授权时不自动合并），基线不受影响
+    // 二次验收同样只标记状态：不提交、不合并，基线不受影响
     expect(accepted2.phase).toBe('done');
     await orch.delivery.waitForIdle(taskId);
-    expect(store.getTaskDelivery(taskId)?.status).toBe('done');
-    expect(store.getTaskDelivery(taskId)?.lastAction).toBe('commit');
+    expect(store.getTaskDelivery(taskId)).toBeNull();
     expect(fs.existsSync(fresh.path)).toBe(true);
     expect(git(cwd, ['ls-tree', '-r', '--name-only', 'main'])).not.toContain('tone.txt');
 
-    // 需要交付时显式触发动作：merge（confirmed，未约定 git 习惯）把任务分支合并到基线，仍保留 worktree
+    // 需要交付时显式触发动作：commit 把未提交改动提交到任务分支（验收本身从不提交）
+    const committed = await orch.delivery.startAction(taskId, 'commit');
+    expect(committed.started).toBe(true);
+    await orch.delivery.waitForIdle(taskId);
+    expect(orch.delivery.getDelivery(taskId)?.status).toBe('done');
+    expect(orch.delivery.getDelivery(taskId)?.action).toBe('commit');
+    expect(git(fresh.path, ['status', '--porcelain'])).toBe('');
+
+    // merge（confirmed，未约定 git 习惯）把任务分支合并到基线，仍保留 worktree
     const merged = await orch.delivery.startAction(taskId, 'merge', { confirmed: true });
     expect(merged.started).toBe(true);
     await orch.delivery.waitForIdle(taskId);
@@ -1941,7 +1945,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     const orch = new WorkflowOrchestrator(store, runner);
     const h = runner.workflowHooks!;
 
-    // 完成 → 验收：阶段立即 done（已完成），后台自动 commit
+    // 完成 → 验收：阶段立即 done（已完成）；验收只标记状态，不执行 git 写入
     writeFile(cwd, 'first.txt', 'v1\n');
     const done1 = await h.completeTask!(hookCtx(taskId), { summary: '第一版完成' });
     expect(done1.success).toBe(true);
@@ -1951,7 +1955,8 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     await orch.delivery.waitForIdle(taskId);
     expect(orch.getWorkflow(taskId).phase).toBe('done');
     expect(store.getTaskPlan(taskId)?.acceptedAt).not.toBeNull();
-    expect(store.getTaskDelivery(taskId)?.status).toBe('done');
+    expect(store.getTaskDelivery(taskId)).toBeNull();
+    expect(git(cwd, ['status', '--porcelain'])).toContain('first.txt');
 
     // 已完成任务继续反馈：重开回到执行中，acceptedAt 清空、旧交付记录复位
     await orch.continueAfterAcceptance(taskId, '再补一个 extra.txt');
@@ -1976,7 +1981,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     expect(accepted2.phase).toBe('done');
     await orch.delivery.waitForIdle(taskId);
     expect(orch.getWorkflow(taskId).phase).toBe('done');
-    expect(store.getTaskDelivery(taskId)?.status).toBe('done');
+    expect(store.getTaskDelivery(taskId)).toBeNull();
   });
 
   test('worktree 已被清理后已完成任务继续反馈：重建隔离 worktree 并由总控在新工作树继续执行', async () => {
@@ -2007,7 +2012,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     const orch = new WorkflowOrchestrator(store, runner);
     const h = runner.workflowHooks!;
 
-    // 完成 → 验收：阶段 done，后台自动 commit 到任务分支
+    // 完成 → 验收：阶段 done；验收只标记状态，不执行 git 写入（worktree 与任务分支保留待按需交付）
     writeFile(initialRec.path, 'first.txt', 'v1\n');
     const done1 = await h.completeTask!(hookCtx(taskId), { summary: '第一版完成' });
     expect(done1.success).toBe(true);
@@ -2016,6 +2021,8 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     await orch.delivery.waitForIdle(taskId);
     expect(orch.getWorkflow(taskId).phase).toBe('done');
     expect(orch.getWorkflow(taskId).plan?.acceptedAt).not.toBeNull();
+    expect(store.getTaskDelivery(taskId)).toBeNull();
+    expect(git(initialRec.path, ['status', '--porcelain'])).toContain('first.txt');
 
     // 模拟交付/用户清理掉 worktree：removedAt 非空、目录已不存在
     const cleaned = await cleanupWorktree(store, initialRec.id, { force: true });
@@ -2143,7 +2150,49 @@ describe('验收只改状态与按需 git 交付动作（git_deliver 工具）',
     expect(accepted.phase).toBe('done');
     await orch.delivery.waitForIdle(taskId);
 
-    // 自动交付：commit 到任务分支；工作区 git 习惯未授权 merge，不自动合并，基线保持不动，阶段仍为 done
+    // 验收只标记状态：不写 task_deliveries、不 commit / merge，未提交改动仍留在任务工作树
+    expect(store.getTaskDelivery(taskId)).toBeNull();
+    expect(accepted.delivery ?? null).toBeNull();
+    expect(git(rec.path, ['rev-parse', 'HEAD'])).toBe(wtHeadBefore);
+    expect(git(rec.path, ['status', '--porcelain'])).toBe(wtStatusBefore);
+    expect(git(rec.path, ['status', '--porcelain'])).toContain('notes.txt');
+    expect(git(cwd, ['rev-parse', 'main'])).toBe(mainHeadBefore);
+    expect(git(cwd, ['rev-parse', 'main^{tree}'])).toBe(mainTreeBefore);
+    expect(orch.getWorkflow(taskId).phase).toBe('done');
+    // worktree 与任务分支保留
+    expect(fs.existsSync(rec.path)).toBe(true);
+    expect(store.getWorktreeRecord(rec.id)?.removedAt).toBeNull();
+    expect(git(cwd, ['branch', '--list', rec.branch])).toContain(rec.branch);
+    expect(git(cwd, ['worktree', 'list'])).toContain(path.basename(rec.path));
+    // 验收事件说明只标记状态、不执行 git 操作
+    const acceptedEvents = eventsOf(store, taskId, 'accepted');
+    expect(acceptedEvents).toHaveLength(1);
+    expect(acceptedEvents[0].detail).toContain('验收只标记状态，不执行 git 操作；代码保留在任务分支/工作树');
+    expect(acceptedEvents[0].detail).not.toContain('自动交付');
+
+    // 成果事实包反映代码当前位置与改动概况（验收未提交，未提交改动仍为 dirty）
+    const outcome = await orch.getOutcome(taskId);
+    expect(outcome.taskId).toBe(taskId);
+    expect(outcome.acceptedAt).toBeGreaterThan(0);
+    expect(outcome.delivery).toBeNull();
+    expect(outcome.git).toMatchObject({
+      branch: rec.branch,
+      baseBranch: 'main',
+      worktreePath: rec.path,
+      workDir: rec.path,
+      workDirExists: true,
+      dirty: true,
+      commitsAhead: 1,
+      hasOrigin: false,
+    });
+    expect(outcome.git?.filesChanged).toBeGreaterThan(0);
+    expect(outcome.verification?.passed).toBe(true);
+    expect(outcome.habit).toEqual({ source: 'none', text: '', allowsMerge: false, allowsPush: false, requiresPush: false });
+
+    // 需要交付时显式触发：commit 把未提交改动提交到任务分支，基线仍不动，worktree 与任务分支保留
+    const started = await orch.delivery.startAction(taskId, 'commit');
+    expect(started.started).toBe(true);
+    await orch.delivery.waitForIdle(taskId);
     const delivery = store.getTaskDelivery(taskId);
     expect(delivery?.status).toBe('done');
     expect(delivery?.lastAction).toBe('commit');
@@ -2154,35 +2203,9 @@ describe('验收只改状态与按需 git 交付动作（git_deliver 工具）',
     expect(git(rec.path, ['show', 'HEAD:notes.txt'])).toBe('uncommitted notes');
     expect(git(cwd, ['rev-parse', 'main'])).toBe(mainHeadBefore);
     expect(git(cwd, ['rev-parse', 'main^{tree}'])).toBe(mainTreeBefore);
-    expect(orch.getWorkflow(taskId).phase).toBe('done');
-    // worktree 与任务分支保留
-    expect(fs.existsSync(rec.path)).toBe(true);
-    expect(store.getWorktreeRecord(rec.id)?.removedAt).toBeNull();
-    expect(git(cwd, ['branch', '--list', rec.branch])).toContain(rec.branch);
-    expect(git(cwd, ['worktree', 'list'])).toContain(path.basename(rec.path));
-    // 验收事件说明已开始自动交付
-    const acceptedEvents = eventsOf(store, taskId, 'accepted');
-    expect(acceptedEvents).toHaveLength(1);
-    expect(acceptedEvents[0].detail).toContain('验收通过，已开始自动交付：提交任务改动');
-
-    // 成果事实包反映代码当前位置与改动概况
-    const outcome = await orch.getOutcome(taskId);
-    expect(outcome.taskId).toBe(taskId);
-    expect(outcome.acceptedAt).toBeGreaterThan(0);
-    expect(outcome.delivery?.action).toBe('commit');
-    expect(outcome.git).toMatchObject({
-      branch: rec.branch,
-      baseBranch: 'main',
-      worktreePath: rec.path,
-      workDir: rec.path,
-      workDirExists: true,
-      dirty: false,
-      commitsAhead: 2,
-      hasOrigin: false,
-    });
-    expect(outcome.git?.filesChanged).toBeGreaterThan(0);
-    expect(outcome.verification?.passed).toBe(true);
-    expect(outcome.habit).toEqual({ source: 'none', text: '', allowsMerge: false, allowsPush: false, requiresPush: false });
+    const outcomeAfter = await orch.getOutcome(taskId);
+    expect(outcomeAfter.delivery?.action).toBe('commit');
+    expect(outcomeAfter.git).toMatchObject({ dirty: false, commitsAhead: 2 });
   });
 
   test('git_deliver：无 git 习惯约定时 merge / push 被拒并提示先 ask_user；confirmed 后成功', async () => {

@@ -2712,6 +2712,12 @@
   accent-color: var(--accent);
 }
 
+/* 焦点环由整行 .composer-voice-option 的 :has(input:focus-visible) 统一绘制，
+   内层原生 radio 不再叠加 base.css 的 box-shadow 焦点环（避免双层焦点框）。 */
+.composer-voice-option > input[type='radio']:focus-visible {
+  box-shadow: none;
+}
+
 .composer-voice-option > span:not(.composer-voice-check) {
   display: flex;
   flex: 1;

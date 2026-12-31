@@ -65,7 +65,7 @@ import {
 import { MAX_MAX_ITERATIONS, MIN_MAX_ITERATIONS, WebRunner, resolveMaxIterations } from './runner';
 import { WorkflowOrchestrator } from './orchestrator';
 import { buildInbox } from './inbox';
-import { computeProductMetrics } from './metrics';
+import { computeProductMetrics, normalizeDismissDays, pickMetricsWindowWorkspace } from './metrics';
 import { POLICY_CATEGORIES, loadPolicy, savePolicy } from './policy';
 import { listTaskEventsWithProjection } from './taskEvents';
 import { catalogView } from './providerCatalog';
@@ -1943,6 +1943,68 @@ export function createWebApp(
   app.get('/api/metrics', (req: any, res: any) => {
     res.json(computeProductMetrics(store));
   });
+
+  // 产品度量建议：忽略（到期自动恢复）/ 立即恢复 / 转成看板任务。
+  app.post(
+    '/api/metrics/suggestions/:id/dismiss',
+    h(async (req: any, res: any) => {
+      const id = String(req.params.id || '');
+      const days = normalizeDismissDays(req.body?.days);
+      const now = Date.now();
+      const current = computeProductMetrics(store, now);
+      const suggestion = current.suggestions.find((s) => s.id === id);
+      if (!suggestion) throw new NotFoundError('建议不存在、已被忽略或已失效，请刷新后重试');
+      const dismissedUntil = now + days * 24 * 60 * 60 * 1000;
+      store.dismissMetricSuggestion(id, suggestion.title, dismissedUntil, now);
+      res.json({ id, dismissedUntil });
+    })
+  );
+
+  app.delete(
+    '/api/metrics/suggestions/:id/dismiss',
+    h(async (req: any, res: any) => {
+      store.restoreMetricSuggestion(String(req.params.id || ''));
+      res.json({ ok: true });
+    })
+  );
+
+  app.post(
+    '/api/metrics/suggestions/:id/task',
+    h(async (req: any, res: any) => {
+      const id = String(req.params.id || '');
+      const now = Date.now();
+      const current = computeProductMetrics(store, now);
+      const suggestion = current.suggestions.find((s) => s.id === id);
+      if (!suggestion) throw new NotFoundError('建议不存在、已被忽略或已失效，请刷新后重试');
+      const bodyWorkspaceId = typeof req.body?.workspaceId === 'string' ? req.body.workspaceId.trim() : '';
+      const workspaceId = bodyWorkspaceId || pickMetricsWindowWorkspace(store, now);
+      if (!workspaceId) {
+        throw new BadRequestError('请先把建议关联到一个工作区（或先完成并验收几个任务）再转成看板任务');
+      }
+      const description = [
+        `产品度量建议：${suggestion.title}`,
+        '',
+        suggestion.detail,
+        '',
+        `样本量：${suggestion.sampleSize}`,
+        '',
+        '验收标准：',
+        '1. 针对上述情况给出并落实可验证的改动（代码或配置）；',
+        '2. 相关构建与自动化测试通过，并在任务验收单里列出可复核的证据；',
+        '3. 完成后重新查看「设置 → 产品度量」，确认对应建议不再出现或指标有改善。',
+      ].join('\n');
+      const result = await runner.createTask({
+        title: `复杂度评审：${suggestion.title}`,
+        description,
+        workspaceId,
+        autoFlow: true,
+      });
+      broadcast('tasks');
+      broadcast('sessions');
+      broadcast('worktrees');
+      res.status(201).json({ task: result.task });
+    })
+  );
 
   app.delete(
     '/api/tasks/:id',
