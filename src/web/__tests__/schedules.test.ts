@@ -200,6 +200,7 @@ describe('5.0 定时任务 — 表持久化', () => {
       agentName: null,
       isolation: true,
       autoApprovePlan: true,
+      gateCommand: '',
       lastRunAt: null,
       lastStatus: null,
       lastError: null,

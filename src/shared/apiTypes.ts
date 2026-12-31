@@ -1095,6 +1095,8 @@ export interface Schedule {
   agentName: string | null;
   isolation: boolean;
   autoApprovePlan: boolean;
+  /** 可选前置检查脚本：每次触发前在工作区执行，退出码 0 才真正创建任务/发起对话；空串表示不启用。 */
+  gateCommand: string;
   lastRunAt: number | null;
   lastStatus: ScheduleRunStatus | null;
   lastError: string | null;
@@ -1115,6 +1117,8 @@ export interface ScheduleInput {
   target?: ScheduleTarget;
   isolation?: boolean;
   autoApprovePlan?: boolean;
+  /** 可选前置检查脚本；留空 / null 表示不启用。 */
+  gateCommand?: string | null;
 }
 
 /** 一次定时触发或手动立即运行的审计记录；status=started 表示目标已被创建并启动。 */

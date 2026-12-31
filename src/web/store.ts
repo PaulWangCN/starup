@@ -975,6 +975,7 @@ export class WebStore {
         agent_id TEXT,
         isolation INTEGER NOT NULL DEFAULT 0,
         auto_approve_plan INTEGER NOT NULL DEFAULT 0,
+        gate_command TEXT NOT NULL DEFAULT '',
         last_run_at INTEGER,
         last_status TEXT,
         last_error TEXT,
@@ -1338,6 +1339,8 @@ export class WebStore {
     this.ensureColumn('task_deliveries', 'conflict_attempts', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('task_deliveries', 'conflict_files_json', "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn('memories', 'source_ref', "TEXT NOT NULL DEFAULT ''");
+    // 定时任务前置检查（gate）：可选 shell 命令，退出码 0 才真正触发。
+    this.ensureColumn('schedules', 'gate_command', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('agents', 'builtin', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('agents', 'role_key', 'TEXT');
     // 2.8：Agent 来源（内置总控 / 用户创建 / 主控按需生成的动态专家）。
@@ -4886,6 +4889,7 @@ export class WebStore {
       agentName: null,
       isolation: !!row.isolation,
       autoApprovePlan: !!row.auto_approve_plan,
+      gateCommand: typeof row.gate_command === 'string' ? row.gate_command : '',
       lastRunAt: row.last_run_at === null || row.last_run_at === undefined ? null : Number(row.last_run_at),
       lastStatus: row.last_status ?? null,
       lastError: row.last_error ?? null,
@@ -4918,11 +4922,11 @@ export class WebStore {
     this.stmt(
         `INSERT INTO schedules
           (id, name, prompt, trigger_type, cron_expr, interval_minutes, run_at, next_run_at, enabled, auto_paused,
-           target, workspace_id, agent_id, isolation, auto_approve_plan, last_run_at, last_status, last_error,
+           target, workspace_id, agent_id, isolation, auto_approve_plan, gate_command, last_run_at, last_status, last_error,
            consecutive_failures, created_at, updated_at)
          VALUES
           (@id, @name, @prompt, @triggerType, @cronExpr, @intervalMinutes, @runAt, @nextRunAt, @enabled, @autoPaused,
-           @target, @workspaceId, @agentId, @isolation, @autoApprovePlan, @lastRunAt, @lastStatus, @lastError,
+           @target, @workspaceId, @agentId, @isolation, @autoApprovePlan, @gateCommand, @lastRunAt, @lastStatus, @lastError,
            @consecutiveFailures, @createdAt, @updatedAt)`
       )
       .run({
@@ -4941,6 +4945,7 @@ export class WebStore {
         agentId: s.agentId ?? null,
         isolation: s.isolation ? 1 : 0,
         autoApprovePlan: s.autoApprovePlan ? 1 : 0,
+        gateCommand: s.gateCommand ?? '',
         lastRunAt: s.lastRunAt ?? null,
         lastStatus: s.lastStatus ?? null,
         lastError: s.lastError ?? null,
@@ -4985,6 +4990,7 @@ export class WebStore {
         | 'agentId'
         | 'isolation'
         | 'autoApprovePlan'
+        | 'gateCommand'
         | 'lastRunAt'
         | 'lastStatus'
         | 'lastError'
@@ -5008,6 +5014,7 @@ export class WebStore {
       agentId: 'agent_id',
       isolation: 'isolation',
       autoApprovePlan: 'auto_approve_plan',
+      gateCommand: 'gate_command',
       lastRunAt: 'last_run_at',
       lastStatus: 'last_status',
       lastError: 'last_error',
