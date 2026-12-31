@@ -40,8 +40,8 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 3. **启动真实 Electron**：`spawn(electron.exe, ['.'])`，轮询 `http://127.0.0.1:<debugPort>/json/list` 等到本地页面 target；用 Node 24 内置 `WebSocket` 实现最小 CDP 客户端（无第三方依赖），启用 `Runtime`/`Log`/`Page`/`Network`（禁用缓存）并在 reload 前持续采集。
 4. **首启引导**：全新数据目录会先出现桌面首次引导（`.onboarding`）。脚本通过 `POST /api/setup/complete` 完成引导（与「跳过」按钮同一 API），随后 `Page.reload` 进入正常 `app-shell`，并要求首次加载为 `对话 · StarUp`。同时校验一次性 `desktop_token` 已被 302 移除、最终地址栏是 `http://127.0.0.1:<port>/#/chat`；报告中的 URL 一律将 `desktop_token` 值替换为 `<redacted>`（不落盘明文）。
 5. **首页与主题**：采样首屏（地址/标题/侧栏/强调色/背景/主区文案），截图浅色首页 → 点击 `.theme-toggle` 切深色（校验 `data-theme`、`localStorage['starup.theme']`、背景变化、按钮文案）→ 截图深色首页 → 再点一次切回浅色并校验还原。默认必须是 `light`。同时采样桌面标题条：Windows/Linux 必须渲染 40px 自绘标题条、`-webkit-app-region` 拖拽区、仅「文件」「帮助」两个菜单入口、侧栏旧品牌隐藏且主区从标题条下方开始；macOS 使用系统标题栏（不渲染自绘标题条）。
-6. **紫色渐变与强调色扫描**：对每个页面同时扫描 (a) 所有可见元素的计算样式 `backgroundImage`，判断渐变中是否出现紫色区间（HSL：色相 235°–325°、饱和度 ≥ 0.30、亮度 0.12–0.90、alpha > 0.05）；(b) 页面可访问的样式表规则中 gradient 函数里的 `--purple` 引用或紫色字面量；(c) 实际 `--accent` 色值须为青/松石青（色相 150°–205°、饱和度 ≥ 0.15），`--purple` 令牌须为低饱和中性石墨而非紫色。浅色/深色首页与 16 条路由全部执行（Agent 管理页、Skills 页与夜航页等已移除页面不再巡检，ROUTES 为 16 条）。
-7. **路由巡检**：经 `location.hash` 依次进入全部 16 个页面（直接触发懒加载与接口请求），等待 `document.title` 匹配、`.app-shell` 存在、无 `.page-loading`、`main.app-main` 有可见文本且页面根节点存在；静默网络后逐路由截图，其中 `capabilities` 保存为 `docs/screenshots/electron-capabilities.png`、`iteration` 保存为 `docs/screenshots/electron-self-iteration.png`、`reliability` 保存为 `docs/screenshots/electron-reliability.png`、`evals` 保存为 `docs/screenshots/electron-evals.png`（均为路由截图，首页另有浅/深两张），并采样计算样式与路由内的 console/网络异常。
+6. **紫色渐变与强调色扫描**：对每个页面同时扫描 (a) 所有可见元素的计算样式 `backgroundImage`，判断渐变中是否出现紫色区间（HSL：色相 235°–325°、饱和度 ≥ 0.30、亮度 0.12–0.90、alpha > 0.05）；(b) 页面可访问的样式表规则中 gradient 函数里的 `--purple` 引用或紫色字面量；(c) 实际 `--accent` 色值须为青/松石青（色相 150°–205°、饱和度 ≥ 0.15），`--purple` 令牌须为低饱和中性石墨而非紫色。浅色/深色首页与 15 条路由全部执行（Agent 管理页、Skills 页、夜航页与评测页等已移除页面不再巡检，ROUTES 为 15 条）。
+7. **路由巡检**：经 `location.hash` 依次进入全部 15 个页面（直接触发懒加载与接口请求），等待 `document.title` 匹配、`.app-shell` 存在、无 `.page-loading`、`main.app-main` 有可见文本且页面根节点存在；静默网络后逐路由截图，其中 `capabilities` 保存为 `docs/screenshots/electron-capabilities.png`、`iteration` 保存为 `docs/screenshots/electron-self-iteration.png`、`reliability` 保存为 `docs/screenshots/electron-reliability.png`（均为路由截图，首页另有浅/深两张），并采样计算样式与路由内的 console/网络异常。
 
    | 路由 | hash | 期望标题 | 必测 |
    | --- | --- | --- | --- |
@@ -60,7 +60,6 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
    | iteration 自我迭代 | `#/iteration` | 自迭代 · StarUp（h1 自我迭代） | 是 |
    | hooks | `#/hooks` | Hooks · StarUp | 否（附加） |
    | reliability 可靠性 | `#/reliability` | 可靠性 · StarUp（h1 可靠性与 Trace） | 否（附加） |
-   | evals 评测 | `#/evals` | 评测 · StarUp（h1 回归评测与升级门） | 是 |
 
    「必测」路由失败记为 failure；附加路由同样执行断言，失败也计入（便于发现新页面回归）。
 8. **真实窗口可见性探测**（Windows）：调用 `user32` 的 `EnumWindows`/`IsWindowVisible`/`IsIconic`/`GetWindowTextW`/`GetWindowRect`/`GetForegroundWindow`/`SendMessageTimeout(WM_NULL)`，按 Electron 主进程 PID 找到顶层窗口，报告标题、矩形、是否可见/最小化/响应/前台。窗口不可见、无响应、尺寸异常记为 failure。非 Windows 记为 warning 并跳过。
@@ -77,13 +76,13 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 - 真实 Electron 43.10.1 / Chromium 150 进程（`electron.exe .`）创建的窗口存在且标题为 `StarUp`，加载 `http://127.0.0.1:<随机端口>/?desktop_token=...`，随后 302 到 `#/chat` 且地址栏不再含令牌；UA 含 `StarUp/<版本号>` 与 `Electron/43.10.1`；`window.starupDesktop` 桥存在（侧栏显示 `v<版本号> · DESKTOP`）。
 - 桌面标题条：非 macOS 平台必须存在 `.desktop-titlebar`（高 40px、位于顶部），菜单只有「文件」「帮助」，`.has-desktop-titlebar` 生效、侧栏旧品牌隐藏、主区顶部位于标题条之下；只有菜单模板、IPC 白名单与窗口控制行为由 `desktop/__tests__/menu.test.ts` 单测覆盖。
 - 全新数据目录首屏出现首次引导；经 `/api/setup/complete` 后 reload 直接进入应用。
-- 首页与 16 条路由（含 `#/evals` 评测页、`#/tasks` 任务页与 `#/capabilities` 能力页）：标题、h1/正文可见文本（非空白、无加载占位）、根节点存在、浅/深色下背景无紫色渐变、强调色为松石青、单路由截图 > 12 KB 且为合法 PNG（宽高与视口一致）。
+- 首页与 15 条路由（含 `#/tasks` 任务页与 `#/capabilities` 能力页）：标题、h1/正文可见文本（非空白、无加载占位）、根节点存在、浅/深色下背景无紫色渐变、强调色为松石青、单路由截图 > 12 KB 且为合法 PNG（宽高与视口一致）。
 - 主题：默认 `light`；切换后 `data-theme=dark`、localStorage 持久化、`body` 背景由 `rgb(251,251,252)` 变 `rgb(26,26,30)`；切回浅色完全还原；深色强调色 `#8fc4be`。
 - 全局：无未捕获 `Runtime.exceptionThrown`、无 `Runtime.consoleAPICalled(type=error)`、无 CSP 违规日志、无 `Network.loadingFailed`（本机）、无 `/api/*` 4xx/5xx、无外部主机请求、主进程日志无 crash 痕迹、Electron 优雅退出且无残留进程。
 
 ## 基线结果
 
-> 以下两条基线均采集于 Agent 管理移除之前（当时含 Agent 管理页，共 19 条路由；表中已略去此后移除的旧页面条目）；当前脚本 `ROUTES` 为 16 条，不再巡检已删除的 Agent 管理页、Skills 页与夜航页等旧页面。
+> 以下两条基线均采集于 Agent 管理移除之前（当时含 Agent 管理页，共 19 条路由；表中已略去此后移除的旧页面条目）；当前脚本 `ROUTES` 为 15 条（原 `#/evals` 评测页已随评测功能移除，下表基线中的 evals 行为历史记录），不再巡检已删除的 Agent 管理页、Skills 页与夜航页等旧页面。
 
 2026-12-28，「26.12.11 计划编排可视化 / 自动计费 / 审批理由 / 自迭代页滚动」改动工作区，StarUp `26.12.10`（待发布 `26.12.11`），Electron `43.10.1`（Chromium 150.0.7871.250），Node `v24.22.3`，Windows x64。本轮为含构建的完整运行（`npm run build` + `build:desktop` + `web:build` 后启动 Electron）。
 
@@ -118,11 +117,10 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 - `docs/screenshots/electron-capabilities.png`
 - `docs/screenshots/electron-self-iteration.png`
 - `docs/screenshots/electron-reliability.png`
-- `docs/screenshots/electron-evals.png`
 
 基线与最终产物（`--skip-build` 快速全量）均全部通过；若其他改动重编后出现页面回归，以 `failures` 为准。
 
-空数据目录下的可靠性页只有「还没有看板任务」空态，不显示需要选中任务才出现的 OTLP 工具条；OTLP 工具条的三态徽标、导出下载、推送 Collector、部分拒绝与失败提示由 `src/web/__tests__/otel.test.ts` 的离线用例，以及阶段七真实服务 + 本地 mock Collector + 真实浏览器的端到端验证覆盖。评测页本轮已验证渲染出真实的新面板——回归告警安静态、定时回归空态与 KPI；告警确认、自动恢复、Cron 计划新建/编辑/删除与回归注入由阶段八真实服务 + 真实 Chrome 的端到端验证覆盖（`src/web/__tests__/eval-watch.test.ts` 另以 33 项离线用例覆盖调度、告警、错误与恢复边界）。真实 Electron 窗口本轮只验证页面能正常渲染、路由与全局错误无误。
+空数据目录下的可靠性页只有「还没有看板任务」空态，不显示需要选中任务才出现的 OTLP 工具条；OTLP 工具条的三态徽标、导出下载、推送 Collector、部分拒绝与失败提示由 `src/web/__tests__/otel.test.ts` 的离线用例，以及阶段七真实服务 + 本地 mock Collector + 真实浏览器的端到端验证覆盖。真实 Electron 窗口本轮只验证页面能正常渲染、路由与全局错误无误。
 
 ## 首启引导 → 新建对话流程验收（electron-onboarding-check）
 
