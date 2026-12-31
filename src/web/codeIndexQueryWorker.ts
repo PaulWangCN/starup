@@ -1,7 +1,9 @@
 /**
  * 代码查询 worker：常驻线程内持有独立的 CodeIndexService（自己的 SQLite 连接与图/Handle 缓存），
  * 执行 search / references / context / impact / graph，把同步全量扫描、解析与图谱编译移出主进程事件循环。
- * 输入 workerData = { dataDir, indexDir }；消息协议 { id, op, root, args } → { id, ok, result } | { id, ok:false, error }。
+ * 输入 workerData = { dataDir, indexDir }；消息协议 { id, op, root, args } →
+ * { id, stage: 'query' }（索引准备/同步完成后发出，主线程据此切换到查询阶段超时）→
+ * { id, ok, result } | { id, ok:false, error }。
  */
 import { parentPort, workerData } from 'worker_threads';
 import {
@@ -36,6 +38,10 @@ function getService(): CodeIndexService {
     service = new CodeIndexService(init.dataDir, init.indexDir ? { indexDir: init.indexDir } : undefined);
   }
   return service;
+}
+
+function isQueryOp(op: QueryWorkerRequest['op']): op is Exclude<QueryWorkerRequest['op'], 'release'> {
+  return op === 'search' || op === 'references' || op === 'context' || op === 'impact' || op === 'graph';
 }
 
 function runRequest(op: QueryWorkerRequest['op'], root: string, args: unknown[]): unknown {
@@ -75,7 +81,21 @@ parentPort?.on('message', (msg: QueryWorkerRequest) => {
   }
   let reply: { id: number; ok: boolean; result?: unknown; error?: string };
   try {
-    const result = runRequest(msg.op, String(msg.root ?? ''), Array.isArray(msg.args) ? msg.args : []);
+    const root = String(msg.root ?? '');
+    const args = Array.isArray(msg.args) ? msg.args : [];
+    // 先完成索引准备（冷建/增量同步，可能耗时数十秒到数分钟），完成后通知主线程进入查询阶段。
+    // graph 的 ensure 不带 seedRoot；其余 op 的 opts 在 search/references/context 位于 args[1]，impact 位于 args[0]。
+    const svc = getService();
+    if (isQueryOp(msg.op)) {
+      if (msg.op === 'graph') svc.ensure(root);
+      else {
+        const optsIndex = msg.op === 'impact' ? 0 : 1;
+        const opts = args[optsIndex] && typeof args[optsIndex] === 'object' ? (args[optsIndex] as any) : {};
+        svc.ensure(root, undefined, opts.seedRoot);
+      }
+      parentPort?.postMessage({ id: msg.id, stage: 'query' });
+    }
+    const result = runRequest(msg.op, root, args);
     reply = { id: msg.id, ok: true, result };
   } catch (e: any) {
     reply = { id: msg.id, ok: false, error: String(e?.message || e || '代码查询失败').slice(0, 600) };

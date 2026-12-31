@@ -44,6 +44,12 @@ const MAX_FILES = 20_000;
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_TOTAL_BYTES = 96 * 1024 * 1024;
 const DEFAULT_SYNC_TTL_MS = 1_500;
+// 冷建/增量同步分批提交：每批最多文件数或本批墙钟耗时阈值，满足其一即落一批事务，
+// 被超时终止/崩溃后已提交批次保留，下次只重做剩余变更，避免大仓永远冷建失败。
+const SYNC_BATCH_MAX_FILES = 48;
+const SYNC_BATCH_MAX_MS = 2_500;
+// SQLite 默认的 WAL 自动 checkpoint 阈值（页）：批量期间临时关闭，全部批次完成后恢复，避免每批 COMMIT 都触发一次 checkpoint。
+const SYNC_WAL_AUTOCHECKPOINT_PAGES = 1_000;
 const DEFAULT_LIMIT = 12;
 const MAX_LIMIT = 50;
 const POSTINGS_LIMIT = 12_000;
@@ -1037,12 +1043,12 @@ export class CodeIndexService {
       const insFile = h.db.prepare(
         'INSERT INTO files(path, language, bytes, lines, mtime, hash, summary, symbols, imports, external, refs, calls, parse_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       );
-      // 每文件词项倒排可能上千行：先批量写入无索引的临时暂存表，变更结束后按主键
+      // 每文件词项倒排可能上千行：先批量写入无索引的临时暂存表，每批结束按主键
       // (term, path, line) 全局排序一次性并入 WITHOUT ROWID 主表。
       // 直接按源文件顺序写入会随机插入 B 树，实测反而比逐行写入慢；暂存表无索引写入快，
       // 排序合并由 SQLite 的批量排序完成，单文件增量与整仓重建都能受益。
       const TERM_BATCH = 300;
-    const batchStatements = new Map<number, SqliteStatement>();
+      const batchStatements = new Map<number, SqliteStatement>();
       const stageTerms = (rows: Array<[string, string, number]>) => {
         if (!rows.length) return;
         let stmt = batchStatements.get(rows.length);
@@ -1061,97 +1067,149 @@ export class CodeIndexService {
         stmt.run(...params);
       };
       const updateStamp = h.db.prepare('UPDATE files SET mtime = ?, bytes = ?, hash = ? WHERE path = ?');
-      const apply = h.db.transaction(() => {
-        h.db.exec('DELETE FROM temp.code_index_term_stage');
-        for (const p of deleted) {
-          delFile.run(p);
-          delTerms.run(p);
+      const processChanged = (f: ScanFile): void => {
+        const abs = path.join(h.root, f.rel);
+        let source = '';
+        let readError: string | null = null;
+        try {
+          source = fs.readFileSync(abs, 'utf8');
+        } catch (e: any) {
+          readError = String(e?.message || e).slice(0, 240);
         }
-        for (const r of hashBackfill) {
-          try {
-            const abs = path.join(h.root, r.path);
-            const source = fs.readFileSync(abs, 'utf8');
-            const hash = crypto.createHash('sha1').update(source).digest('hex');
-            updateStamp.run(r.mtime, r.bytes, hash, r.path);
-          } catch {
-            /* 读取失败的旧行留给下次变更再处理 */
-          }
+        const hash = source ? crypto.createHash('sha1').update(source).digest('hex') : '';
+        const old = existing.get(f.rel);
+        if (!readError && old && old.hash && old.hash === hash) {
+          updateStamp.run(f.mtime, f.size, hash, f.rel);
+          return;
         }
-        for (const f of changed) {
-          const abs = path.join(h.root, f.rel);
-          let source = '';
-          let readError: string | null = null;
+        delFile.run(f.rel);
+        delTerms.run(f.rel);
+        const lang = languageOf(f.rel) || 'text';
+        let data: FileIndexData;
+        if (readError) {
+          data = {
+            path: f.rel, language: lang, bytes: f.size, lines: 0, mtime: f.mtime, summary: '',
+            symbols: [], imports: [], external: [], refs: {}, calls: {},
+            parseError: readError,
+          };
+          parseFailures++;
+        } else {
           try {
-            source = fs.readFileSync(abs, 'utf8');
+            data = parseSourceFile(f.rel, lang, source, f.size, f.mtime);
           } catch (e: any) {
-            readError = String(e?.message || e).slice(0, 240);
-          }
-          const hash = source ? crypto.createHash('sha1').update(source).digest('hex') : '';
-          const old = existing.get(f.rel);
-          if (!readError && old && old.hash && old.hash === hash) {
-            updateStamp.run(f.mtime, f.size, hash, f.rel);
-            continue;
-          }
-          delFile.run(f.rel);
-          delTerms.run(f.rel);
-          const lang = languageOf(f.rel) || 'text';
-          let data: FileIndexData;
-          if (readError) {
             data = {
               path: f.rel, language: lang, bytes: f.size, lines: 0, mtime: f.mtime, summary: '',
               symbols: [], imports: [], external: [], refs: {}, calls: {},
-              parseError: readError,
+              parseError: String(e?.message || e).slice(0, 240),
             };
+            source = '';
             parseFailures++;
-          } else {
-            try {
-              data = parseSourceFile(f.rel, lang, source, f.size, f.mtime);
-            } catch (e: any) {
-              data = {
-                path: f.rel, language: lang, bytes: f.size, lines: 0, mtime: f.mtime, summary: '',
-                symbols: [], imports: [], external: [], refs: {}, calls: {},
-                parseError: String(e?.message || e).slice(0, 240),
-              };
-              source = '';
-              parseFailures++;
-            }
-          }
-          insFile.run(
-            data.path, data.language, data.bytes, data.lines, data.mtime, hash, data.summary,
-            JSON.stringify(data.symbols), JSON.stringify(data.imports), JSON.stringify(data.external),
-            JSON.stringify(data.refs), JSON.stringify(data.calls), data.parseError || null,
-          );
-          if (source) {
-            const terms = fileTerms(source, data.language);
-            const rows: Array<[string, string, number]> = [];
-            for (const [term, lines] of terms) {
-              for (const ln of lines) {
-                rows.push([term, data.path, ln]);
-                if (rows.length >= TERM_BATCH) {
-                  stageTerms(rows.splice(0, rows.length));
-                }
-              }
-            }
-            if (rows.length) stageTerms(rows);
           }
         }
+        insFile.run(
+          data.path, data.language, data.bytes, data.lines, data.mtime, hash, data.summary,
+          JSON.stringify(data.symbols), JSON.stringify(data.imports), JSON.stringify(data.external),
+          JSON.stringify(data.refs), JSON.stringify(data.calls), data.parseError || null,
+        );
+        if (source) {
+          const terms = fileTerms(source, data.language);
+          const rows: Array<[string, string, number]> = [];
+          for (const [term, lines] of terms) {
+            for (const ln of lines) {
+              rows.push([term, data.path, ln]);
+              if (rows.length >= TERM_BATCH) {
+                stageTerms(rows.splice(0, rows.length));
+              }
+            }
+          }
+          if (rows.length) stageTerms(rows);
+        }
+      };
+
+      // 单批事务：清暂存 → 本批写入（deleted/hashBackfill 仅第一批）→ 排序并入词项表 →
+      // 事务内同步 revision 元数据，崩溃/终止后主线程不会拿旧 graphStats 误判。
+      const applyBatch = h.db.transaction((work: () => void) => {
+        h.db.exec('DELETE FROM temp.code_index_term_stage');
+        work();
         h.db.exec(`
           INSERT INTO terms(term, path, line)
           SELECT term, path, line FROM temp.code_index_term_stage
           ORDER BY term, path, line;
           DELETE FROM temp.code_index_term_stage;
         `);
+        h.revision += 1;
+        this.setMeta(h, 'revision', String(h.revision));
       });
-      apply();
-      h.revision += 1;
-      h.graph = null;
-      h.graphRevision = -1;
-      this.setMeta(h, 'revision', String(h.revision));
-      this.setMeta(h, 'builtAt', this.meta(h, 'builtAt') || iso);
-      this.setMeta(h, 'updatedAt', iso);
-      this.setMeta(h, 'files', String(scan.files.length));
-      this.setMeta(h, 'skipped', String(scan.skipped));
-      this.setMeta(h, 'truncated', scan.truncated ? '1' : '0');
+      const runBatch = (work: () => void): void => {
+        const prevRevision = h.revision;
+        try {
+          applyBatch(work);
+        } catch (e) {
+          h.revision = prevRevision;
+          throw e;
+        }
+        h.graph = null;
+        h.graphRevision = -1;
+      };
+
+      // 分批提交：第一批顺带处理删除与哈希回填；changed 按文件数或墙钟耗时切批。
+      // 被终止后已提交批次保留（新 mtime/bytes/hash 与 revision 已落盘），下次 doSync 只重做剩余变更。
+      let cursor = 0;
+      let batchIndex = 0;
+      const setWalAutoCheckpoint = (pages: number): void => {
+        try {
+          h.db.pragma(`wal_autocheckpoint = ${pages}`);
+        } catch {
+          // pragma 设置失败不影响索引写入。
+        }
+      };
+      // 每批 COMMIT 在 WAL 超过默认阈值后会触发一次自动 checkpoint，慢盘上连续多次 checkpoint 会显著拖慢冷建；
+      // 批量写入期间临时关闭，恢复默认后由尾部元数据提交统一触发一次。
+      setWalAutoCheckpoint(0);
+      try {
+        while (batchIndex === 0 || cursor < changed.length) {
+          const isFirst = batchIndex === 0;
+          batchIndex++;
+          const batchStart = Date.now();
+          runBatch(() => {
+            if (isFirst) {
+              for (const p of deleted) {
+                delFile.run(p);
+                delTerms.run(p);
+              }
+              for (const r of hashBackfill) {
+                try {
+                  const abs = path.join(h.root, r.path);
+                  const source = fs.readFileSync(abs, 'utf8');
+                  const hash = crypto.createHash('sha1').update(source).digest('hex');
+                  updateStamp.run(r.mtime, r.bytes, hash, r.path);
+                } catch {
+                  /* 读取失败的旧行留给下次变更再处理 */
+                }
+              }
+            }
+            let processed = 0;
+            while (cursor < changed.length) {
+              processChanged(changed[cursor++]);
+              processed++;
+              if (processed >= SYNC_BATCH_MAX_FILES) break;
+              if (Date.now() - batchStart >= SYNC_BATCH_MAX_MS) break;
+            }
+          });
+        }
+      } finally {
+        setWalAutoCheckpoint(SYNC_WAL_AUTOCHECKPOINT_PAGES);
+      }
+      // 全部批次提交后再一次性落盘状态元数据：中断时 builtAt/lastSyncAt 尚未写入，
+      // 下次同步仍按首建/续建处理。
+      const writeFinalMeta = h.db.transaction(() => {
+        this.setMeta(h, 'builtAt', this.meta(h, 'builtAt') || iso);
+        this.setMeta(h, 'updatedAt', iso);
+        this.setMeta(h, 'files', String(scan.files.length));
+        this.setMeta(h, 'skipped', String(scan.skipped));
+        this.setMeta(h, 'truncated', scan.truncated ? '1' : '0');
+      });
+      writeFinalMeta();
     } else if (isFirstBuild) {
       // 空仓库或全部文件被跳过时也标记为已构建。
       this.setMeta(h, 'builtAt', iso);
@@ -2376,6 +2434,8 @@ export class CodeIndexService {
 type QueryWorkerOp = 'search' | 'references' | 'context' | 'impact' | 'graph';
 
 const DEFAULT_QUERY_TIMEOUT_MS = 120_000;
+// 索引准备阶段（冷建/增量同步）的默认超时：大仓库冷建可能耗时数分钟到数十分钟。
+const DEFAULT_INDEX_TIMEOUT_MS = 1_800_000;
 // 主线程迁移/重建索引文件前同步等待查询线程关库的上限；超时直接终止线程。
 const QUERY_RELEASE_WAIT_MS = 3_000;
 
@@ -2392,9 +2452,13 @@ export interface CodeIndexQueryClientOptions {
   service: CodeIndexService;
   /** 可选覆盖 worker 脚本路径（测试用）。 */
   workerFile?: string;
-  /** 可选：单请求超时（毫秒），默认 120000。 */
+  /** 可选：查询阶段单请求超时（毫秒），默认 120000。 */
   requestTimeoutMs?: number;
+  /** 可选：索引准备阶段（ensure/冷建/同步）超时（毫秒），默认 1800000；传 0 表示不设硬超时。 */
+  indexTimeoutMs?: number;
 }
+
+type QueryPhase = 'index' | 'query';
 
 interface QueryClientTask {
   id: number;
@@ -2427,6 +2491,7 @@ export class CodeIndexQueryClient {
   private readonly service: CodeIndexService;
   private readonly workerFile?: string;
   private readonly requestTimeoutMs: number;
+  private readonly indexTimeoutMs: number;
   private worker: Worker | null = null;
   private workerScript: string | null = null;
   private workerIndexDir: string | null = null;
@@ -2435,7 +2500,7 @@ export class CodeIndexQueryClient {
   private syncView: Int32Array | null = null;
   private nextId = 1;
   private readonly queue: QueryClientTask[] = [];
-  private inflight: { task: QueryClientTask; timer: NodeJS.Timeout } | null = null;
+  private inflight: { task: QueryClientTask; timer: NodeJS.Timeout | null; phase: QueryPhase } | null = null;
 
   constructor(options: CodeIndexQueryClientOptions) {
     if (!options || !options.service) throw new Error('缺少 CodeIndexService 实例');
@@ -2444,6 +2509,13 @@ export class CodeIndexQueryClient {
     this.workerFile = workerFile || undefined;
     const timeout = Number(options.requestTimeoutMs);
     this.requestTimeoutMs = Number.isFinite(timeout) && timeout > 0 ? Math.floor(timeout) : DEFAULT_QUERY_TIMEOUT_MS;
+    const rawIndexTimeout = options.indexTimeoutMs;
+    if (rawIndexTimeout === undefined || rawIndexTimeout === null) {
+      this.indexTimeoutMs = DEFAULT_INDEX_TIMEOUT_MS;
+    } else {
+      const idxTimeout = Number(rawIndexTimeout);
+      this.indexTimeoutMs = Number.isFinite(idxTimeout) && idxTimeout >= 0 ? Math.floor(idxTimeout) : DEFAULT_INDEX_TIMEOUT_MS;
+    }
     // 主线程要迁移/重建索引文件时，先同步让常驻查询线程关闭 SQLite 连接。
     this.service.registerExternalReleaser(() => this.releaseWorkerForMaintenance());
   }
@@ -2566,9 +2638,9 @@ export class CodeIndexQueryClient {
   }
 
   private dispatch(task: QueryClientTask, worker: Worker): void {
-    const timer = setTimeout(() => this.onTimeout(task.id), this.requestTimeoutMs);
-    timer.unref?.();
-    this.inflight = { task, timer };
+    // 派发时先按索引准备阶段计时（冷建/同步可能很慢），worker 回报 stage:'query' 后再切到查询超时。
+    const timer = this.armTimer(task.id, 'index');
+    this.inflight = { task, timer, phase: 'index' };
     try {
       worker.postMessage({ id: task.id, op: task.op, root: task.root, args: task.args });
     } catch (e: any) {
@@ -2578,10 +2650,27 @@ export class CodeIndexQueryClient {
     }
   }
 
+  private armTimer(id: number, phase: QueryPhase): NodeJS.Timeout | null {
+    const timeoutMs = phase === 'index' ? this.indexTimeoutMs : this.requestTimeoutMs;
+    if (!(timeoutMs > 0)) return null;
+    const timer = setTimeout(() => this.onTimeout(id, phase), timeoutMs);
+    timer.unref?.();
+    return timer;
+  }
+
   private onWorkerMessage(worker: Worker, msg: any): void {
     if (this.worker !== worker) return;
     const current = this.inflight;
     if (!current || msg?.id !== current.task.id) return;
+    // 非终态阶段信号（不含 ok）：索引已就绪，重置为查询阶段超时预算后继续等待终态消息。
+    if (msg?.stage === 'query' && typeof msg?.ok !== 'boolean') {
+      if (current.phase === 'index') {
+        if (current.timer) clearTimeout(current.timer);
+        current.phase = 'query';
+        current.timer = this.armTimer(current.task.id, 'query');
+      }
+      return;
+    }
     this.clearInflight();
     const { task } = current;
     // worker 可能已写入索引/用量：失效主线程句柄，避免后续 status() 拿着旧 revision 在主线程重编译图谱。
@@ -2611,12 +2700,16 @@ export class CodeIndexQueryClient {
     this.pump();
   }
 
-  private onTimeout(id: number): void {
+  private onTimeout(id: number, phase: QueryPhase): void {
     const current = this.inflight;
-    if (!current || current.task.id !== id) return;
+    if (!current || current.task.id !== id || current.phase !== phase) return;
     const { task } = current;
     this.clearInflight();
-    task.reject(new Error(`${QUERY_OP_LABEL[task.op]}超时（超过 ${this.requestTimeoutMs}ms），已终止后台查询线程`));
+    if (phase === 'index') {
+      task.reject(new Error(`代码索引准备超时（超过 ${this.indexTimeoutMs}ms），已终止后台查询线程`));
+    } else {
+      task.reject(new Error(`${QUERY_OP_LABEL[task.op]}超时（超过 ${this.requestTimeoutMs}ms），已终止后台查询线程`));
+    }
     // 超时线程可能卡在同步解析/写库：直接终止，后续请求重新懒启动。
     this.teardownWorker();
     this.pump();
@@ -2631,7 +2724,7 @@ export class CodeIndexQueryClient {
 
   private clearInflight(): void {
     if (!this.inflight) return;
-    clearTimeout(this.inflight.timer);
+    if (this.inflight.timer) clearTimeout(this.inflight.timer);
     this.inflight = null;
   }
 
