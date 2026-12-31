@@ -15,7 +15,7 @@ interface UiToolCallLike {
 }
 interface UiMessageLike {
   id: string;
-  role: 'user' | 'assistant' | 'error';
+  role: 'user' | 'assistant' | 'error' | 'system';
   content: string;
   reasoning?: string | null;
   createdAt?: number;
@@ -169,6 +169,36 @@ describe('buildChatRenderItems：对话过程折叠分组', () => {
     const items = buildChatRenderItems([u, a1, u2, a2, e, n1, n2]);
     expect(ids(items)).toEqual(['u1', 'a1', 'u2', 'a2', 'e1', 'n1', 'n2']);
     expect(items.every((i) => i.kind === 'message')).toBe(true);
+  });
+
+  test('⑦c system 消息（系统通知/系统触发记录）不进折叠体，并打断同一 runId 的相邻分组', () => {
+    const a1 = msg('a1', '', { runId: 'r1', createdAt: 1000, toolCalls: [call('t1')] });
+    const s1 = msg('s1', '【开始任务】请现在开始推进这个任务。', { role: 'system', runId: 'r1', createdAt: 1100 });
+    const a2 = msg('a2', '开始执行', { runId: 'r1', createdAt: 1200 });
+    const items = buildChatRenderItems([a1, s1, a2]);
+    expect(items.every((i) => i.kind === 'message')).toBe(true);
+    expect(ids(items)).toEqual(['a1', 's1', 'a2']);
+    expect(dumpAll(items).map((m) => m.id)).toEqual(['a1', 's1', 'a2']);
+    // system 消息正文保持原文（不做任何前后缀加工），且即使带 runId 与最终回答特征也不折叠
+    const single = buildChatRenderItems([msg('s2', '已合并到基线分支', { role: 'system', runId: 'r2' })]);
+    expect(single).toHaveLength(1);
+    expect(single[0].kind).toBe('message');
+    expect(single[0].kind === 'message' ? single[0].message.content : '').toBe('已合并到基线分支');
+  });
+
+  test('⑦d system 与 user 消息一样按原文逐条输出，顺序守恒', () => {
+    const list: UiMessageLike[] = [
+      msg('u1', '【开始任务】用户原文也不加工', { role: 'user', createdAt: 1000 }),
+      msg('s1', '【继续任务】系统触发记录', { role: 'system', createdAt: 1100 }),
+      msg('a1', '', { runId: 'r1', createdAt: 1200, toolCalls: [call('t1')] }),
+      msg('a2', '回答', { runId: 'r1', createdAt: 1300 }),
+      msg('s2', '批注通知', { role: 'system', createdAt: 1400 }),
+    ];
+    const items = buildChatRenderItems(list);
+    expect(items.map((i) => i.kind)).toEqual(['message', 'message', 'process', 'message']);
+    expect(ids(items)).toEqual(['u1', 's1', 'process:r1:a2', 's2']);
+    expect(dumpAll(items).map((m) => m.id)).toEqual(list.map((m) => m.id));
+    expect(dumpAll(items)[0].content).toBe('【开始任务】用户原文也不加工');
   });
 
   test('⑦b runId 为空字符串也不分组', () => {

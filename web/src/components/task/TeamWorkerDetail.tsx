@@ -6,6 +6,7 @@ import { Markdown } from '../Markdown';
 import { ProcessFoldGroup } from '../chat/ProcessFoldGroup';
 import { buildChatRenderItems } from '../../lib/chatTurnGroups';
 import { cx } from '../../lib/cx';
+import { messageRole } from '../../lib/messageRole';
 import { fmtTime } from '../../lib/taskStatusText';
 import type { UiMessage, UiToolCall, WorkflowWorker } from '../../types';
 import { statusMeta } from './teamConstellationModel';
@@ -65,15 +66,17 @@ function ReasoningBlock({ text }: { text: string }) {
 }
 
 function MessageRow({ message }: { message: UiMessage }) {
-  const isUser = message.role === 'user';
-  const isError = message.role === 'error';
+  const role = messageRole(message);
+  const isUser = role === 'user';
+  const isError = role === 'error';
+  const isSystem = role === 'system';
   const toolCalls = message.toolCalls ?? [];
   const content = (message.content ?? '').trim();
   return (
-    <li className={cx('tc-msg', isUser ? 'is-user' : isError ? 'is-error' : 'is-agent')}>
+    <li className={cx('tc-msg', isUser ? 'is-user' : isError ? 'is-error' : isSystem ? 'is-system' : 'is-agent')}>
       <div className="tc-msg-head">
         <span className="tc-msg-role">
-          {isUser ? '总控 → 子代理' : isError ? '执行错误' : '子代理 → 总控'}
+          {isUser ? '总控 → 子代理' : isError ? '执行错误' : isSystem ? '系统通知' : '子代理 → 总控'}
         </span>
         {message.createdAt > 0 && <span className="tc-msg-time">{fmtTime(message.createdAt)}</span>}
       </div>

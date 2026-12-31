@@ -20,7 +20,7 @@ interface UiToolCallLike {
 }
 interface UiMessageLike {
   id: string;
-  role: 'user' | 'assistant' | 'error';
+  role: 'user' | 'assistant' | 'error' | 'system';
   content: string;
   reasoning?: string | null;
   createdAt?: number;

@@ -13,7 +13,7 @@ interface UiToolCallLike {
 }
 interface UiMessageLike {
   id: string;
-  role: 'user' | 'assistant' | 'error';
+  role: 'user' | 'assistant' | 'error' | 'system';
   content: string;
   reasoning?: string | null;
   createdAt: number;
@@ -84,6 +84,17 @@ describe('reconcileMessages：对话快照复用旧消息对象', () => {
     const fromApi = msg('m1', '正文', { reasoning: null, runId: null, finishReason: null });
     expect(sameMessage(local, fromApi)).toBe(true);
     expect(reconcileMessages([local], [fromApi])[0]).toBe(local);
+  });
+
+  test('system 消息按 role 区分并按内容复用旧对象：user 正文改成 system 会触发替换', () => {
+    const asSystem = msg('m1', '【开始任务】请现在开始推进这个任务。', { role: 'system' });
+    const asUser = msg('m1', '【开始任务】请现在开始推进这个任务。', { role: 'user' });
+    expect(sameMessage(asSystem, asUser)).toBe(false);
+    // 同一 system 消息的快照刷新：正文与角色一致时复用旧对象（memo 命中）
+    const next = [JSON.parse(JSON.stringify(asSystem))];
+    expect(reconcileMessages([asSystem], next)[0]).toBe(asSystem);
+    // 角色变化必须换成新对象，避免前端继续按旧角色渲染
+    expect(reconcileMessages([asUser], [asSystem])[0]).toBe(asSystem);
   });
 
   test('空列表与首次加载直接采用服务端列表', () => {

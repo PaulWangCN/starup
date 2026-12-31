@@ -1067,6 +1067,52 @@
   margin-top: 7px;
 }
 
+/* system notice bubble：role==='system' 的系统通知 / 系统触发记录，既不是用户气泡也不是助手气泡 */
+.msg-system {
+  width: 100%;
+}
+
+.msg-system-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-muted);
+}
+
+.msg-system-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  display: inline-flex;
+  color: var(--warn);
+}
+
+.msg-system-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.msg-system-title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--warn);
+}
+
+.msg-system-text {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* ── Reasoning block ─────────────────────────────────────────── */
 
 .reasoning {

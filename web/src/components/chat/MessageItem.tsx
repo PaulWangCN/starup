@@ -1,10 +1,11 @@
 import { memo, useState } from 'react';
-import { AlertCircle, Check, Copy, GitBranch, Loader2, RotateCcw, Sparkles } from 'lucide-react';
+import { AlertCircle, Check, Copy, GitBranch, Info, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import type { LiveState, UiMessage } from '../../types';
 import type { ProcessFoldStats } from '../../lib/chatTurnGroups';
 import { Button, IconButton } from '../ui';
 import { cx } from '../../lib/cx';
 import { copyText } from '../../lib/clipboard';
+import { isErrorMessage, isSystemMessage, isUserMessage } from '../../lib/messageRole';
 import { useToast } from '../ToastProvider';
 import { AssistantBody } from './AssistantBody';
 import { MessageAttachments } from './MessageAttachments';
@@ -104,7 +105,29 @@ export const MessageItem = memo(function MessageItem({
   sessionId,
   sessionKind,
 }: MessageItemProps) {
-  if (message.role === 'user') {
+  // 系统通知 / 系统触发记录（role==='system'）：独立的中性卡片样式，不是用户气泡也不是助手气泡。
+  // 只提供复制，不提供「从此处分叉对话」。正文保持后端原文（纯文本 pre-wrap）。
+  if (isSystemMessage(message)) {
+    const attachments = message.attachments ?? [];
+    const hasText = message.content.length > 0;
+    return (
+      <div className="msg msg-system" role="note" aria-label="系统通知">
+        <div className="msg-system-card">
+          <div className="msg-system-icon" aria-hidden="true">
+            <Info size={15} />
+          </div>
+          <div className="msg-system-main">
+            <div className="msg-system-title">系统通知</div>
+            {hasText && <div className="msg-system-text">{message.content}</div>}
+            {attachments.length > 0 && <MessageAttachments attachments={attachments} />}
+            <MessageActions message={message} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isUserMessage(message)) {
     const attachments = message.attachments ?? [];
     const hasText = message.content.length > 0;
     const hasAttachments = attachments.length > 0;
@@ -140,7 +163,7 @@ export const MessageItem = memo(function MessageItem({
     );
   }
 
-  if (message.role === 'error') {
+  if (isErrorMessage(message)) {
     return (
       <div className="msg msg-error" role="alert">
         <div className="msg-error-card">
