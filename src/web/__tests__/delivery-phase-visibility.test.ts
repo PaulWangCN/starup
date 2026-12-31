@@ -1,6 +1,6 @@
 /**
- * 交付状态可见性：computePhase 由交付事实派生 delivering/delivered 与 attention，
- * 收件箱对交付失败生成派生待办、交付闭环后自动消失。
+ * 阶段与交付状态可见性：验收通过即 done（已完成），交付流水线在后台继续；
+ * 交付事实只影响已完成任务的 attention（交付失败提示）与收件箱派生待办，不再产生 delivering 阶段。
  */
 import * as fs from 'fs';
 import * as os from 'os';
@@ -70,43 +70,47 @@ function phaseOf(d: TaskDeliveryView | null, gitMode: SessionRow['gitMode'] = 'w
   return computePhase({ row: row(gitMode), stage: null, plan: plan(), steps: [], pendingApprovals: 0, delivery: d });
 }
 
-describe('computePhase：验收后按真实交付事实派生阶段', () => {
-  test('已验收但没有交付记录 → delivering（已验收，待交付），不算已交付、不等待用户', () => {
+describe('computePhase：验收通过即为已完成（done），交付事实只影响 attention', () => {
+  test('已验收但没有交付记录 → done（已完成），不等待用户、无 attention', () => {
     const p = phaseOf(null);
-    expect(p.phase).toBe('delivering');
-    expect(p.statusText).toContain('已验收，待交付');
+    expect(p.phase).toBe('done');
+    expect(p.phaseLabel).toBe('已完成');
+    expect(p.statusText).toBe('已完成');
+    expect(p.hint).toContain('任务已完成');
     expect(p.waitingOnYou).toBe(false);
     expect(p.attention).toBeNull();
   });
 
-  test('worktree 模式仅 commit 完成（未合并）→ delivering，不等待用户', () => {
+  test('worktree 模式仅 commit 完成（未合并）→ 仍为 done（已完成），不等待用户', () => {
     const p = phaseOf(delivery({ status: 'done', action: 'commit', mergedAt: null, mergeCommit: null }));
-    expect(p.phase).toBe('delivering');
+    expect(p.phase).toBe('done');
+    expect(p.statusText).toBe('已完成');
     expect(p.waitingOnYou).toBe(false);
     expect(p.attention).toBeNull();
   });
 
-  test('worktree 模式 merge 完成 → delivered', () => {
+  test('worktree 模式 merge 完成 → done', () => {
     const p = phaseOf(delivery({ status: 'done', action: 'merge', mergedAt: T0 + 1, mergeCommit: 'b'.repeat(40) }));
-    expect(p.phase).toBe('delivered');
+    expect(p.phase).toBe('done');
+    expect(p.statusText).toBe('已完成');
   });
 
-  test('direct 模式 commit 完成即可进入 delivered', () => {
+  test('direct 模式 commit 完成 → done', () => {
     const p = phaseOf(delivery({ status: 'done', action: 'commit' }), 'direct');
-    expect(p.phase).toBe('delivered');
+    expect(p.phase).toBe('done');
   });
 
-  test('冲突自动处理中（resolving）→ delivering，显示第 N 次，不等待用户、不进待处理', () => {
-    const p = phaseOf(
-      delivery({ status: 'resolving', action: 'merge', conflictAttempts: 1, conflictFiles: ['README.md'], error: '合并冲突' })
-    );
-    expect(p.phase).toBe('delivering');
-    expect(p.statusText).toContain('正在解决合并冲突（第 1 次）');
-    expect(p.waitingOnYou).toBe(false);
-    expect(p.attention).toBeNull();
+  test('交付进行中（pending/committing/merging/pushing/resolving）阶段始终 done，不等待用户、无 attention', () => {
+    for (const status of ['pending', 'committing', 'merging', 'pushing', 'resolving'] as const) {
+      const p = phaseOf(delivery({ status, action: 'merge', conflictAttempts: 1 }));
+      expect(p.phase).toBe('done');
+      expect(p.statusText).toBe('已完成');
+      expect(p.waitingOnYou).toBe(false);
+      expect(p.attention).toBeNull();
+    }
   });
 
-  test('交付失败且有冲突文件 → delivering + attention(delivery)，等待用户处理', () => {
+  test('交付失败且有冲突文件 → done + attention(delivery)，等待用户处理', () => {
     const p = phaseOf(
       delivery({
         status: 'failed',
@@ -116,14 +120,32 @@ describe('computePhase：验收后按真实交付事实派生阶段', () => {
         error: '合并到 main 发生冲突：README.md',
       })
     );
-    expect(p.phase).toBe('delivering');
+    expect(p.phase).toBe('done');
     expect(p.waitingOnYou).toBe(true);
     expect(p.attention?.kind).toBe('delivery');
-    expect(p.attention?.title).toContain('合并冲突');
+    expect(p.attention?.title).toBe('合并冲突，交付失败');
     expect(p.attention?.detail).toContain('README.md');
+    expect(p.statusText).toBe('合并冲突，交付失败');
+    expect(p.hint).toContain('成果与交付');
   });
 
-  test('冲突自动处理中模型发起 ask_user / 审批：进入「待你处理」，不被 delivering 状态吞掉', () => {
+  test('交付失败无冲突文件 → attention 标题为「交付失败」，沿用交付错误详情', () => {
+    const p = phaseOf(delivery({ status: 'failed', action: 'push', error: '推送被拒绝：non-fast-forward' }));
+    expect(p.phase).toBe('done');
+    expect(p.waitingOnYou).toBe(true);
+    expect(p.attention?.kind).toBe('delivery');
+    expect(p.attention?.title).toBe('交付失败');
+    expect(p.attention?.detail).toContain('推送被拒绝');
+    expect(p.statusText).toBe('交付失败');
+  });
+
+  test('交付失败且没有 error/冲突文件时给出默认说明', () => {
+    const p = phaseOf(delivery({ status: 'failed', action: 'merge', error: null, conflictFiles: [] }));
+    expect(p.attention?.kind).toBe('delivery');
+    expect(p.attention?.detail).toContain('查看交付记录并重试交付动作');
+  });
+
+  test('已完成任务旁有 ask_user / 审批：进入「待你处理」，不被已完成状态吞掉', () => {
     const base = {
       row: row('worktree'),
       stage: null,
@@ -132,15 +154,24 @@ describe('computePhase：验收后按真实交付事实派生阶段', () => {
       delivery: delivery({ status: 'resolving', action: 'merge', conflictAttempts: 1, conflictFiles: ['README.md'] }),
     };
     const q = computePhase({ ...base, pendingApprovals: 0, pendingQuestions: 1 });
-    expect(q.phase).toBe('delivering');
+    expect(q.phase).toBe('done');
     expect(q.waitingOnYou).toBe(true);
     expect(q.attention?.kind).toBe('question');
     const ap = computePhase({ ...base, pendingApprovals: 2, pendingQuestions: 0 });
+    expect(ap.phase).toBe('done');
     expect(ap.waitingOnYou).toBe(true);
     expect(ap.attention?.kind).toBe('approval');
+    // 审批优先于提问与交付失败提示
+    const both = computePhase({
+      ...base,
+      pendingApprovals: 1,
+      pendingQuestions: 1,
+      delivery: delivery({ status: 'failed', action: 'merge', conflictFiles: ['README.md'], error: '冲突' }),
+    });
+    expect(both.attention?.kind).toBe('approval');
   });
 
-  test('约定要求推送（requirePush）：merge 完成但未推送仍为 delivering，推送后才 delivered', () => {
+  test('要求推送（requiresPush）不影响阶段：合并完成未推送与推送完成都是 done（不再有 delivering）', () => {
     const merged = delivery({
       status: 'done',
       action: 'merge',
@@ -155,9 +186,9 @@ describe('computePhase：验收后按真实交付事实派生阶段', () => {
       steps: [],
       pendingApprovals: 0,
       delivery: merged,
-      requirePush: true,
     });
-    expect(p1.phase).toBe('delivering');
+    expect(p1.phase).toBe('done');
+    expect(p1.statusText).toBe('已完成');
     expect(p1.waitingOnYou).toBe(false);
     const p2 = computePhase({
       row: row('worktree'),
@@ -166,20 +197,43 @@ describe('computePhase：验收后按真实交付事实派生阶段', () => {
       steps: [],
       pendingApprovals: 0,
       delivery: { ...merged, pushedAt: T0 + 2, action: 'push' },
-      requirePush: true,
     });
-    expect(p2.phase).toBe('delivered');
-    // 未要求推送时维持原判定
-    const p3 = computePhase({
+    expect(p2.phase).toBe('done');
+  });
+
+  test('历史存量已验收任务（仅有 acceptedAt、无交付记录）同样为 done', () => {
+    const legacy = computePhase({
       row: row('worktree'),
       stage: null,
-      plan: plan(),
+      plan: plan({ acceptedAt: T0, status: 'completed' }),
       steps: [],
       pendingApprovals: 0,
-      delivery: merged,
-      requirePush: false,
+      delivery: null,
     });
-    expect(p3.phase).toBe('delivered');
+    expect(legacy.phase).toBe('done');
+    expect(legacy.statusText).toBe('已完成');
+  });
+
+  test('未验收（无 acceptedAt）的已完成计划 → awaiting_acceptance；取消优先于一切', () => {
+    const awaiting = computePhase({
+      row: row('worktree'),
+      stage: null,
+      plan: plan({ acceptedAt: null, status: 'completed' }),
+      steps: [],
+      pendingApprovals: 0,
+      delivery: null,
+    });
+    expect(awaiting.phase).toBe('awaiting_acceptance');
+    const cancelled = computePhase({
+      row: row('worktree'),
+      stage: null,
+      plan: plan({ status: 'cancelled' }),
+      steps: [],
+      pendingApprovals: 0,
+      delivery: delivery({ status: 'failed', error: '冲突', conflictFiles: ['README.md'] }),
+    });
+    expect(cancelled.phase).toBe('cancelled');
+    expect(cancelled.attention).toBeNull();
   });
 
   test('未验收任务保持原阶段（不受交付字段影响）', () => {
@@ -195,11 +249,11 @@ describe('computePhase：验收后按真实交付事实派生阶段', () => {
   });
 });
 
-describe('inbox：交付失败派生待办', () => {
+describe('inbox：已完成任务的交付失败派生待办', () => {
   let tmpDir = '';
   let store: WebStore;
 
-  function createTask(id: string): void {
+  function createTask(id: string, taskStatus = 'done'): void {
     const at = Date.now();
     const t: SessionRow = {
       id,
@@ -220,7 +274,7 @@ describe('inbox：交付失败派生待办', () => {
       worktreeId: null,
       modelConfigId: null,
       modelId: null,
-      taskStatus: 'done',
+      taskStatus,
       taskOrder: null,
       statusChangedAt: null,
       boardId: 'board-default',
@@ -286,7 +340,7 @@ describe('inbox：交付失败派生待办', () => {
     }
   });
 
-  test('交付失败任务进入 waiting 待办；交付闭环后自动消失', () => {
+  test('已完成任务的交付失败进入 waiting 待办（不被 closed 跳过）；处理中不产生；交付成功后自动消失', () => {
     createTask('task-failed');
     setDelivery('task-failed', {
       status: 'failed',
@@ -300,11 +354,11 @@ describe('inbox：交付失败派生待办', () => {
     expect(items[0].summary).toContain('交付失败');
     expect(items[0].detail).toContain('README.md');
 
-    // 自动处理中不产生待办（进行中）
+    // 自动处理中不产生待办（此时 attention 为空，阶段仍为 done）
     setDelivery('task-failed', { status: 'resolving', error: '合并冲突', conflictFiles: ['README.md'], conflictAttempts: 1 });
     expect(deliveryItems()).toHaveLength(0);
 
-    // 交付闭环（合并完成）→ delivered，待办保持为空
+    // 交付成功（合并完成）→ attention 消失，待办保持为空
     setDelivery('task-failed', {
       status: 'done',
       mergedAt: Date.now(),
@@ -314,12 +368,20 @@ describe('inbox：交付失败派生待办', () => {
     expect(deliveryItems()).toHaveLength(0);
   });
 
-  test('交付中（worktree 仅 commit、未合并）不视为已关闭任务，也不产生交付待办', () => {
+  test('交付失败但任务已取消：不进入收件箱', () => {
+    createTask('task-cancelled');
+    store.upsertTaskPlan(plan({ taskId: 'task-cancelled', acceptedAt: Date.now(), status: 'cancelled' }));
+    setDelivery('task-cancelled', {
+      status: 'failed',
+      error: '合并到 master 发生冲突：README.md',
+      conflictFiles: ['README.md'],
+    });
+    expect(deliveryItems()).toHaveLength(0);
+  });
+
+  test('交付中（worktree 仅 commit、未合并）不产生交付待办', () => {
     createTask('task-commit-only');
     setDelivery('task-commit-only', { status: 'done', action: 'commit', error: null });
     expect(deliveryItems()).toHaveLength(0);
-    expect(buildInbox(store).groups.find((g) => g.key === 'waiting')?.items.some((it) => it.taskId === 'task-commit-only')).toBe(
-      false
-    );
   });
 });

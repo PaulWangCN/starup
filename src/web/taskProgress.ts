@@ -34,7 +34,7 @@ function isActiveWorker(worker: { status: WorkerStatus }): boolean {
   return ACTIVE_WORKER_STATUSES.includes(worker.status);
 }
 
-/** 进行中的确定进度封顶 99：未到待验收/已交付前不显示 100%。 */
+/** 进行中的确定进度封顶 99：未到待验收/已完成前不显示 100%。 */
 function inProgressPercent(completed: number, total: number): number {
   if (total <= 0) return 0;
   const raw = Math.round((completed / total) * 100);
@@ -52,7 +52,8 @@ export function workerProgressLabel(completed: number, total: number): string {
 /**
  * 计算任务进度。规则（与前端约定，必须严格一致）：
  * - cancelled：隐藏进度条（visible=false, percent=null, source='none'）。
- * - awaiting_acceptance / delivered：100%，有 steps 用 steps，否则有 workers 用 workers，否则 source='phase'。
+ * - awaiting_acceptance / done：100%，有 steps 用 steps，否则有 workers 用 workers，否则 source='phase'。
+ *   （done 即已验收完成；交付失败等待处理时仍按 done 呈现 100%，由任务 attention 提示处理。）
  * - developing：stepsTotal>0 优先 steps，否则 workers.length>0 用 workers；百分比封顶 99%。
  *   两者都无时：真正在跑（未暂停、未等待用户，且 runsActive / 计划 planning|executing|review / 有 running|queued worker）
  *   → 动画条 indeterminate；否则 0%。
@@ -81,20 +82,8 @@ export function computeTaskProgress(input: TaskProgressInput): TaskProgress {
   const workerTotal = workers.length;
   const workerDone = workers.filter(isDoneWorker).length;
 
-  // 交付中：进行中显示不确定动画条；交付失败等待用户处理时按「已完成待处理」的等待态呈现（100%）。
-  if (phase === 'delivering' && !waitingOnYou) {
-    return {
-      percent: null,
-      visible: true,
-      indeterminate: true,
-      completed: 0,
-      total: 0,
-      source: 'none',
-      label: null,
-    };
-  }
-
-  if (phase === 'awaiting_acceptance' || phase === 'delivered' || phase === 'delivering') {
+  // 待你验收 / 已完成：100%（已完成任务即便交付失败待处理也仍是 100%，由 attention 提示）。
+  if (phase === 'awaiting_acceptance' || phase === 'done') {
     if (hasSteps) {
       return {
         percent: 100,

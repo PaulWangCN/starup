@@ -527,7 +527,7 @@ export interface TaskPlan {
   version: number;
   /** 计划被用户批准（或自动批准）的时间；未批准为 null。 */
   approvedAt: number | null;
-  /** 用户验收通过（已交付）的时间；未交付为 null。 */
+  /** 用户验收通过（阶段为已完成）的时间；未验收为 null。 */
   acceptedAt: number | null;
   /** 验收后被用户打回重做的次数。 */
   reworkCount: number;

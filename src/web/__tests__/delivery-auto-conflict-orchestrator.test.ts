@@ -1,6 +1,6 @@
 /**
  * 端到端（无大模型）：验收后自动交付 → 合并冲突 → 编排器调用 runner.runConflictResolveTurn 自动解决
- * → 自动重试 merge → 交付闭环进入 delivered；无法自动解决时转「待你处理」并进入收件箱。
+ * → 自动重试 merge → 交付完成（阶段始终是 done「已完成」）；无法自动解决时转「待你处理」并进入收件箱。
  */
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
@@ -212,7 +212,7 @@ afterEach(() => {
 });
 
 describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端到端）', () => {
-  test('冲突 → 模型回合解决 → 自动重试合并成功 → 任务进入 delivered，期间显示交付中且不出现完成', async () => {
+  test('冲突 → 模型回合解决 → 自动重试合并成功 → 任务保持 done（已完成），解决期间不出现交付失败待办', async () => {
     let called = 0;
     let observed: { status?: string; phase?: string; inboxPending?: number } = {};
     const ctx = setup('resolved', async (info) => {
@@ -237,7 +237,7 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
 
     const accepted = ctx.orch.accept(ctx.taskId);
     expect(accepted.plan?.acceptedAt).toBeGreaterThan(0);
-    expect(accepted.phase).toBe('delivering');
+    expect(accepted.phase).toBe('done');
 
     await waitUntil(() => {
       const d = ctx.store.getTaskDelivery(ctx.taskId);
@@ -246,7 +246,7 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
 
     expect(called).toBe(1);
     expect(observed.status).toBe('resolving');
-    expect(observed.phase).toBe('delivering');
+    expect(observed.phase).toBe('done');
     expect(observed.inboxPending).toBe(0);
 
     const delivery = ctx.store.getTaskDelivery(ctx.taskId)!;
@@ -255,13 +255,13 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
     expect(delivery.mergeCommit).toBeTruthy();
     expect(delivery.mergedAt).toBeGreaterThan(0);
     expect(delivery.conflictAttempts).toBe(1);
-    expect(ctx.orch.getWorkflow(ctx.taskId).phase).toBe('delivered');
+    expect(ctx.orch.getWorkflow(ctx.taskId).phase).toBe('done');
     expect(fs.readFileSync(path.join(ctx.repo, 'shared.txt'), 'utf8')).toBe('resolved both sides\n');
     const waiting = buildInbox(ctx.store).groups.find((g) => g.key === 'waiting')?.items ?? [];
     expect(waiting.filter((it) => String(it.id).startsWith('delivery:'))).toHaveLength(0);
   });
 
-  test('模型回合失败 → 交付 failed，任务停在 delivering + 待你处理 attention，并进入收件箱待办', async () => {
+  test('模型回合失败 → 交付 failed，任务保持 done（已完成）+ 待你处理 attention，并进入收件箱待办', async () => {
     let called = 0;
     const ctx = setup('failed', async () => {
       called += 1;
@@ -283,8 +283,7 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
     expect(git(ctx.repo, ['rev-parse', 'main'])).toBe(mainBefore);
 
     const wf = ctx.orch.getWorkflow(ctx.taskId);
-    expect(wf.phase).toBe('delivering');
-    expect(wf.phase).not.toBe('delivered');
+    expect(wf.phase).toBe('done');
     expect(wf.waitingOnYou).toBe(true);
     const phaseInfo = buildPhaseInfo(ctx.store, ctx.store.getSessionRow(ctx.taskId)!);
     expect(phaseInfo.attention?.kind).toBe('delivery');
@@ -318,7 +317,7 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
       expect(delivery.conflictFiles).toEqual(['shared.txt']);
       expect(ctx.stopped).toContain(ctx.taskId);
       const phaseInfo = buildPhaseInfo(ctx.store, ctx.store.getSessionRow(ctx.taskId)!);
-      expect(phaseInfo.phase).toBe('delivering');
+      expect(phaseInfo.phase).toBe('done');
       expect(phaseInfo.waitingOnYou).toBe(true);
       expect(phaseInfo.attention?.kind).toBe('delivery');
       const waiting = buildInbox(ctx.store).groups.find((g) => g.key === 'waiting')?.items ?? [];
@@ -329,7 +328,7 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
     }
   });
 
-  test('约定明确要求推送：自动交付在合并完成后自动 push，推送成功才进入 delivered', async () => {
+  test('约定明确要求推送：自动交付在合并完成后自动 push，阶段始终为 done（已完成）', async () => {
     const ctx = setup(
       'push-required',
       async () => {
@@ -351,14 +350,14 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
     expect(delivery.status).toBe('done');
     expect(delivery.pushedAt).toBeGreaterThan(0);
     expect(delivery.lastAction).toBe('push');
-    expect(ctx.orch.getWorkflow(ctx.taskId).phase).toBe('delivered');
+    expect(ctx.orch.getWorkflow(ctx.taskId).phase).toBe('done');
     const mainSha = git(ctx.repo, ['rev-parse', 'main']);
     const originSha = git(ctx.origin!, ['rev-parse', 'main']);
     expect(originSha).toBe(mainSha);
     expect(git(ctx.origin!, ['show', 'main:shared.txt'])).toBe('task side');
   });
 
-  test('direct 模式 + 约定要求推送 + 验收时工作区干净（commit skipped）：仍自动 push 并进入 delivered，不静默卡在交付中', async () => {
+  test('direct 模式 + 约定要求推送 + 验收时工作区干净（commit skipped）：仍自动 push，阶段始终 done 且无交付待办', async () => {
     const ctx = setup(
       'direct-push',
       async () => {
@@ -380,7 +379,7 @@ describe('验收后自动交付 + 合并冲突自动处理闭环（编排器端�
     expect(delivery.status).toBe('done');
     expect(delivery.pushedAt).toBeGreaterThan(0);
     expect(delivery.lastAction).toBe('push');
-    expect(ctx.orch.getWorkflow(ctx.taskId).phase).toBe('delivered');
+    expect(ctx.orch.getWorkflow(ctx.taskId).phase).toBe('done');
     const waiting = buildInbox(ctx.store).groups.find((g) => g.key === 'waiting')?.items ?? [];
     expect(waiting.filter((it) => String(it.id).startsWith('delivery:'))).toHaveLength(0);
   });

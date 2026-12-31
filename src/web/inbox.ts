@@ -23,15 +23,15 @@ export function buildInbox(store: Store): InboxView {
   const tasks = store.listTaskSessionRows();
   const batch = loadTaskBatchContext(store);
   const titleOf = new Map<string, string>();
-  // 已交付 / 已取消的任务不需要再在收件箱里提醒：其遗留汇报一并视为已处理。
-  // 交付中（delivering）不算已关闭：其遗留汇报/提问仍应正常展示。
+  // 已完成 / 已取消的任务不需要再在收件箱里提醒：其遗留汇报一并视为已处理。
+  // 交付失败待处理（已完成但 attention kind=delivery）是例外：单独以派生待办进入「等你回复」，见下方。
   const closedTaskIds = new Set<string>();
   const phaseByTask = new Map<string, ReturnType<typeof buildPhaseInfoFromBatch>>();
   for (const t of tasks) {
     titleOf.set(t.id, t.title);
     const info = buildPhaseInfoFromBatch(batch, t);
     phaseByTask.set(t.id, info);
-    if (info.phase === 'delivered' || info.phase === 'cancelled') closedTaskIds.add(t.id);
+    if (info.phase === 'done' || info.phase === 'cancelled') closedTaskIds.add(t.id);
   }
 
   // 「等你回复」：总控结束本轮后等你回复（awaiting_user），以及尚未回答的 ask_user 提问。
@@ -87,12 +87,12 @@ export function buildInbox(store: Store): InboxView {
       createdAt: plan.updatedAt,
     });
   }
-  // 交付失败（phase=delivering 且 attention kind=delivery、waitingOnYou）进入「等你回复」派生待办；
-  // 冲突自动处理中/交付进行中不进入；交付成功后 phase 变 delivered，该派生条目自动消失。
+  // 交付失败（已完成任务 attention kind=delivery、waitingOnYou）进入「等你回复」派生待办：
+  // 已完成任务虽在 closedTaskIds 里，但该派生待办单独判断、不被 closed 跳过；
+  // 冲突自动处理中/交付进行中不会产生该 attention；交付成功后 attention 消失，该派生条目自动消失。
   for (const t of tasks) {
-    if (closedTaskIds.has(t.id)) continue;
     const info = phaseByTask.get(t.id);
-    if (!info || info.phase !== 'delivering' || !info.waitingOnYou || info.attention?.kind !== 'delivery') continue;
+    if (!info || info.phase !== 'done' || !info.waitingOnYou || info.attention?.kind !== 'delivery') continue;
     const delivery = batch.deliveries.get(t.id) ?? null;
     const files = delivery?.conflictFiles ?? [];
     const detailParts = [delivery?.error || '', info.attention.detail || ''];

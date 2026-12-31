@@ -143,7 +143,7 @@ function buildLoop(input: {
       key: 'regression_and_acceptance',
       title: '自动回归 + 人工验收',
       detail: hasTestScript
-        ? `已具备计划确认、独立验证者、人工验收与分享验收单；源码自身已有测试脚本，已交付 ${delivered} 个任务可作为回归基线。`
+        ? `已具备计划确认、独立验证者、人工验收与分享验收单；源码自身已有测试脚本，已完成 ${delivered} 个任务可作为回归基线。`
         : '尚缺：源码仓库的自动化测试脚本；没有基线测试，自我修改无法证明没有破坏旧功能。',
       ready: hasTestScript,
     },
