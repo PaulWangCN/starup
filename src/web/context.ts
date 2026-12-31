@@ -560,7 +560,7 @@ export class WebContextService {
       cursor += count;
     }
     let latestUserIdx = -1;
-    // 最近一条「指令性」消息：用户消息或系统记录/指令消息（system 不计入 latestUserIdx 的语义，但同样必须留在上下文里）。
+    // 最近一条系统记录/指令消息（仅用于会话完全没有 user 消息时的保护边界，不能覆盖最新用户消息的保护）。
     let latestInstructionIdx = -1;
     let latestIdx = -1;
     for (let i = 0; i < n; i++) {
@@ -574,8 +574,9 @@ export class WebContextService {
       }
     }
     if (latestIdx < 0) return null;
-    // 保护最近一条指令性消息（最新用户消息或最新系统记录）；没有指令性消息时退回最新消息。
-    const latestProtectedIdx = latestInstructionIdx >= 0 ? latestInstructionIdx : latestUserIdx >= 0 ? latestUserIdx : latestIdx;
+    // 保护边界：只要存在 user 消息，最新用户消息必须留在压缩区间之外（即使其后又追加了 system 记录/提醒）；
+    // 仅当会话完全没有 user 消息时，才退回最新系统记录，再退回最新消息。
+    const latestProtectedIdx = latestUserIdx >= 0 ? latestUserIdx : latestInstructionIdx >= 0 ? latestInstructionIdx : latestIdx;
     // 保留尾部：至少最近 minKeep 条消息，按 keepBudget 向前扩展。
     let keepStart = n;
     let keepTokens = 0;

@@ -228,6 +228,22 @@ describe('会话上下文压缩', () => {
     expect(ctx.planAutoAcpRange(tinyId, { contextWindow: 4096 })).toBeNull();
   });
 
+  test('系统兜底自动压缩区间：最新用户消息之后追加 system 记录时，保护边界仍是最新用户消息', () => {
+    const id = 'ctx-auto-plan-4';
+    store.insertSession(sessionRow(id));
+    store.addMessage(id, { role: 'user', content: '第一问：' + '背景'.repeat(400) });
+    store.addMessage(id, { role: 'assistant', content: '第一答：' + '说明'.repeat(600) });
+    // 最新用户消息本身较大，超过尾部保留预算；其后又来了 assistant 与 system 记录（系统提醒/通知等）。
+    store.addMessage(id, { role: 'user', content: '最新用户消息：' + '补充要求'.repeat(600) });
+    store.addMessage(id, { role: 'assistant', content: '本轮答复。' });
+    store.addMessage(id, { role: 'system', content: '系统提醒：后台任务已更新。' });
+    ctx.build(id);
+    const plan = ctx.planAutoAcpRange(id, { contextWindow: 4096 });
+    // 最新用户消息是 m00003：即使其后有 system 记录（m00005），区间也不得覆盖它。
+    expect(plan).toEqual({ startRef: 1, endRef: 2, refCount: 2, tokensBefore: expect.any(Number) });
+    expect(plan!.endRef).toBeLessThan(3);
+  });
+
   test('自动压缩摘要提示词与解析：第一行主题、其余摘要；不按格式时整段作为摘要', () => {
     const prompt = buildAcpAutoSummaryPrompt('## 需要压缩的记录\nm00001 用户说……');
     expect(prompt[0].role).toBe('system');
