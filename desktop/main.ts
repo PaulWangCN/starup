@@ -241,7 +241,7 @@ let tray: Tray | null = null;
 let isQuitting = false;
 let mainWindowHidden = false;
 let trayHintTracker: TrayHintTracker | null = null;
-// 自绘托盘菜单（Windows / Linux）：透明无边框窗口随光标弹出；macOS 仍用原生 Tray.setContextMenu。
+// 自绘托盘菜单（Windows）：透明无边框窗口随光标弹出；macOS 原生 NSMenu、Linux 原生 setContextMenu。
 let trayMenuWindow: BrowserWindow | null = null;
 let trayMenuWindowReady = false;
 let trayMenuPendingUpdate = false;
@@ -486,7 +486,7 @@ function buildTrayContextMenu(): Menu {
   return Menu.buildFromTemplate(template);
 }
 
-// ------------------------------------------------------------ 自绘托盘菜单（Windows / Linux）
+// ------------------------------------------------------------ 自绘托盘菜单（Windows）
 /** 自绘菜单页面：编译产物优先（dist/desktop），开发态回退到仓库里的 desktop/tray-menu.html。 */
 function resolveTrayMenuPage(): string {
   const compiled = path.join(__dirname, 'tray-menu.html');
@@ -700,9 +700,13 @@ function ensureTrayMenuWindow(): BrowserWindow | null {
   }
 }
 
-/** Windows/Linux 右键托盘时弹出（或复用）自绘菜单：记录光标锚点并推送内容。 */
+/**
+ * Windows 右键托盘时弹出（或复用）自绘菜单：记录光标锚点并推送内容。
+ * 其它平台不走这里：macOS 用原生 NSMenu；Linux 不支持 Tray 的 right-click 事件（@platform darwin,win32），
+ * 菜单仍由系统原生 setContextMenu（AppIndicator / DBusMenu）承担。
+ */
 function showTrayMenu(): void {
-  if (process.platform === 'darwin') return;
+  if (process.platform !== 'win32') return;
   try {
     const point = screen.getCursorScreenPoint();
     trayMenuAnchor = { x: Math.round(point.x), y: Math.round(point.y) };
@@ -728,11 +732,8 @@ function createTray(): void {
   try {
     const created = new Tray(image);
     created.setToolTip(TRAY_TOOLTIP);
-    if (process.platform === 'darwin') {
-      // macOS：菜单栏图标沿用原生右键菜单。
-      created.setContextMenu(buildTrayContextMenu());
-    } else {
-      // Windows/Linux：右键弹出透明无边框窗口自绘的菜单（含「退出 StarUp」）；
+    if (process.platform === 'win32') {
+      // Windows：右键弹出透明无边框窗口自绘的菜单（含「退出 StarUp」）；
       // 左键单击或双击托盘图标恢复主窗口；自绘不可用时降级为原生菜单。
       created.on('right-click', () => {
         if (trayMenuFallbackNative) return;
@@ -740,6 +741,14 @@ function createTray(): void {
       });
       created.on('click', () => showAndFocusMainWindow());
       created.on('double-click', () => showAndFocusMainWindow());
+    } else {
+      // macOS：原生 NSMenu。Linux：Electron 的 Tray 不支持 right-click 事件（仅 darwin,win32），
+      // 且 AppIndicator/DBusMenu 只能通过 setContextMenu 提供菜单，因此保留原生系统菜单。
+      created.setContextMenu(buildTrayContextMenu());
+      if (process.platform !== 'darwin') {
+        created.on('click', () => showAndFocusMainWindow());
+        created.on('double-click', () => showAndFocusMainWindow());
+      }
     }
     created.on('balloon-click', () => showAndFocusMainWindow());
     tray = created;
@@ -1033,7 +1042,7 @@ function registerIpc(): void {
   ipcMain.handle('desktop:titlebar-theme', async (event, theme: unknown) => {
     if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
     if (theme !== 'dark' && theme !== 'light') return false;
-    // 记录界面主题，供 Windows/Linux 自绘托盘菜单跟随。
+    // 记录界面主题，供 Windows 自绘托盘菜单跟随。
     trayUiTheme = theme;
     if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed()) return false;
     mainWindow.setTitleBarOverlay(titleBarOverlay(theme));

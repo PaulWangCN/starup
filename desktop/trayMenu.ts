@@ -2,7 +2,7 @@
  * 桌面端自绘托盘菜单纯逻辑（不依赖 electron 运行时，可离线单测）。
  *
  * 约定：
- * - Windows / Linux 的托盘右键菜单用透明无边框窗口自绘（macOS 仍用原生 Tray.setContextMenu）；
+ * - Windows 的托盘右键菜单用透明无边框窗口自绘；macOS 原生 NSMenu、Linux 原生 Tray.setContextMenu；
  * - 本文件只做「数据转换 / 键盘焦点导航 / 屏幕内定位」等纯计算，不触碰任何 Electron API；
  * - 定位结果必须始终落在工作区内（多屏负坐标同样成立），取整后再夹紧。
  */

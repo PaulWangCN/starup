@@ -159,9 +159,11 @@
 
       function measureNow() {
         if (!api || typeof api.measure !== 'function') return;
-        var rect = document.documentElement.getBoundingClientRect();
-        var width = Math.ceil(rect.width || document.documentElement.scrollWidth || 0);
-        var height = Math.ceil(rect.height || document.documentElement.scrollHeight || 0);
+        // 用菜单容器自身尺寸 + body 上下左右 12px 的投影留白，避免依赖根元素（html）的视口盒子宽度。
+        var rect = menuEl.getBoundingClientRect();
+        var shadowPadding = 12 * 2;
+        var width = Math.ceil(rect.width) + shadowPadding;
+        var height = Math.ceil(rect.height) + shadowPadding;
         try {
           var pending = api.measure({ width: width, height: height });
           if (pending && typeof pending.catch === 'function') pending.catch(function () {});
