@@ -1,6 +1,6 @@
 /* ─────────────────────────────────────────────────────────────
    StarUp 2.1 · 任务主页（TaskPage）
-   设计语言：安静、层级清晰、只突出「此刻」与「等你处理」。
+   设计语言：安静、层级清晰、只突出当前状态与「等你处理」。
    ───────────────────────────────────────────────────────────── */
 
 .task-page {
@@ -146,19 +146,6 @@
   background: var(--bg-muted);
   border-color: var(--border);
 }
-.task-phase-pill.is-small {
-  height: 20px;
-  padding: 0 8px;
-  font-size: 10.5px;
-}
-
-.task-cancelled-tag {
-  font-size: 11px;
-  color: var(--text-3);
-  padding: 2px 7px;
-  border-radius: 6px;
-  border: 1px dashed var(--border-strong);
-}
 
 .task-meta {
   display: flex;
@@ -174,64 +161,6 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
-}
-
-/* ---------- 六段进度条 ---------- */
-.task-phasebar {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 6px;
-  margin-top: 2px;
-}
-
-.task-phasebar-seg {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  padding: 7px 9px;
-  border-radius: 9px;
-  border: 1px solid transparent;
-  font-size: 11.5px;
-  color: var(--text-4);
-  background: transparent;
-  transition: background var(--t-fast) ease, color var(--t-fast) ease;
-}
-
-.task-phasebar-dot {
-  flex-shrink: 0;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: 1.5px solid var(--border-strong);
-  background: transparent;
-}
-
-.task-phasebar-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.task-phasebar-seg.is-done {
-  color: var(--text-2);
-}
-.task-phasebar-seg.is-done .task-phasebar-dot {
-  background: var(--success);
-  border-color: var(--success);
-}
-.task-phasebar-seg.is-current {
-  color: var(--text);
-  font-weight: 640;
-  background: var(--bg-active);
-  border-color: var(--accent-border);
-}
-.task-phasebar-seg.is-current .task-phasebar-dot {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-.task-phasebar-seg.is-todo {
-  color: var(--text-4);
 }
 
 /* ---------- 顶部提示条与审批 ---------- */
@@ -424,52 +353,6 @@
   color: var(--text-3);
 }
 
-/* ---------- 「此刻」卡片 ---------- */
-
-.task-now-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.task-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--text-3);
-}
-
-.task-now-title {
-  margin: 0 0 8px;
-  font-size: 17px;
-  font-weight: 660;
-  letter-spacing: -0.012em;
-  line-height: 1.55;
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
-
-.task-running-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  margin-left: auto;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
-  color: var(--accent);
-  font-size: 10.5px;
-  font-weight: 640;
-  white-space: nowrap;
-}
-
 .task-placeholder {
   display: flex;
   align-items: flex-start;
@@ -488,11 +371,17 @@
   margin: 2px 0 0;
 }
 
+/* 执行进度：任务页经 ChatPanel 的 composerTop 插槽渲染在对话输入框正上方（对话页不渲染）。 */
 .task-progress {
-  margin-top: 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+  margin: 0 12px 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-elev);
 }
 
 .task-progress-label {
@@ -531,6 +420,10 @@
   color: var(--text-2);
   background: var(--bg-muted);
   border: 1px solid var(--border-subtle);
+}
+/* 主列首块不再需要顶部间距（原「当前进展」卡片已移除）。 */
+.task-col-main > .task-pause-reason:first-child {
+  margin-top: 0;
 }
 .task-pause-reason.is-danger {
   color: var(--text);
@@ -607,15 +500,16 @@
   color: var(--text-2);
 }
 
-/* ---------- 已完成（概览「此刻」卡片里的交付结果） ---------- */
+/* ---------- 已完成（概览主列顶部的交付结果面板） ---------- */
 .task-delivered-module {
   display: flex;
   flex-direction: column;
   gap: 11px;
-  margin-top: 13px;
-  padding-top: 13px;
-  border-top: 1px solid var(--border-subtle);
   min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-panel);
 }
 
 .task-delivered-accepted {
@@ -734,18 +628,6 @@
 .task-icon-btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
-}
-
-.task-inline-error {
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--danger-border);
-  background: var(--danger-soft);
-  color: var(--danger);
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 /* ---------- 版本历史 ---------- */
@@ -1432,9 +1314,6 @@
   .task-page {
     padding: 16px 16px 48px;
   }
-  .task-phasebar {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
   .task-title-row h1 {
     font-size: 19px;
   }
@@ -1797,33 +1676,6 @@
   text-align: center;
 }
 
-/* 长时间无新动态提示 */
-.task-stale-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-  color: var(--warn);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.task-now-hint {
-  margin: 10px 0 0;
-  padding: 8px 11px;
-  border-left: 2px solid var(--warn);
-  border-radius: 0 8px 8px 0;
-  background: var(--bg-muted);
-  color: var(--text-3);
-  font-size: 12.5px;
-  line-height: 1.65;
-}
-
 /* 审批：风险、影响与可展开详情 */
 
 /* 验收：数据驱动的交付摘要 */
@@ -1984,16 +1836,6 @@
 
 .task-accept-verdict.is-fail .task-verify-record-verdict {
   color: var(--danger);
-}
-
-.task-inline-error {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px;
-  color: var(--danger);
-  font-size: 12.5px;
-  line-height: 1.6;
 }
 
 @media (max-width: 900px) {
@@ -2748,15 +2590,16 @@ details[open] > .task-detail-summary > .task-fold-chev {
   transform: rotate(180deg);
 }
 
-/* 「此刻」决定区：一句话结论 + 主操作 + 可展开详情 */
+/* 验收决定区（主列顶部面板）：一句话结论 + 主操作 + 可展开详情 */
 .task-now-decision {
-  margin-top: 13px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--border);
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-panel);
 }
 .task-now-verdict-line {
   display: flex;
@@ -2921,32 +2764,7 @@ details[open] > .task-detail-summary > .task-fold-chev {
   margin-top: 6px;
 }
 
-/* ---------- 任务页改版：状态条 + 复用对话组件 ---------- */
-.task-pulse-card {
-  background: var(--bg-panel);
-  border-color: var(--border-strong);
-}
-.task-pulse-card .task-now-head {
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-}
-.task-pulse-card .task-now-title {
-  margin-bottom: 4px;
-}
-.task-pulse-tools {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.task-pulse-card .task-now-hint {
-  margin-bottom: 10px;
-}
-.task-pulse-card .task-progress {
-  margin-top: 0;
-}
-
+/* ---------- 任务页改版：复用对话组件 ---------- */
 /* 对话卡片：内嵌对话页 ChatPanel，固定高度让消息区自行滚动 */
 .task-chat-card {
   display: flex;

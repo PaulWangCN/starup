@@ -7,13 +7,12 @@ import {
   GitMerge,
   Info,
   Loader2,
-  Minus,
   RefreshCw,
   ShieldCheck,
   Upload,
 } from 'lucide-react';
 import type { DeliveryAction, TaskDeliveryView, TaskOutcomeView } from '../../types';
-import { Badge, Button, ConfirmDialog } from '../ui';
+import { Button, ConfirmDialog } from '../ui';
 import { cx } from '../../lib/cx';
 
 function pad2(n: number): string {
@@ -225,33 +224,6 @@ export function DeliveryChip({ delivery, acceptedAt }: DeliveryChipProps) {
       ) : null}
       <span>{info.label}</span>
     </span>
-  );
-}
-
-export interface DeliveryStatusBadgeProps {
-  delivery: TaskDeliveryView | null | undefined;
-  acceptedAt?: number | null;
-}
-
-/** 概览「此刻」卡片右上角的交付状态徽章：与头部徽标同一套语义。 */
-export function DeliveryStatusBadge({ delivery, acceptedAt }: DeliveryStatusBadgeProps) {
-  const info = summarizeDelivery(delivery, acceptedAt);
-  if (!info) return null;
-  const variant =
-    info.tone === 'done' ? 'success' : info.tone === 'failed' ? 'danger' : info.tone === 'active' ? 'accent' : 'neutral';
-  const icon = info.spinning ? (
-    <Loader2 size={11} className="task-delivery-spin" aria-hidden="true" />
-  ) : info.tone === 'failed' ? (
-    <AlertTriangle size={11} aria-hidden="true" />
-  ) : info.tone === 'done' ? (
-    <CheckCircle2 size={11} aria-hidden="true" />
-  ) : info.tone === 'skipped' ? (
-    <Minus size={11} aria-hidden="true" />
-  ) : undefined;
-  return (
-    <Badge variant={variant} icon={icon} title={info.title}>
-      {info.label}
-    </Badge>
   );
 }
 
