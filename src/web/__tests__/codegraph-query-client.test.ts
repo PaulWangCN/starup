@@ -72,12 +72,12 @@ describe('CodeIndexQueryClient 回退同步直调（ts-jest 无 worker 产物）
   let service: CodeIndexService;
   let client: CodeIndexQueryClient;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'starup-cg-qc-'));
     root = path.join(tmp, 'repo');
     makeProject(root);
     service = new CodeIndexService(path.join(tmp, 'data'));
-    service.rebuild(root, { workspaceId: 'ws-qc' });
+    await service.rebuild(root, { workspaceId: 'ws-qc' });
     client = new CodeIndexQueryClient({ service });
   });
 
@@ -193,7 +193,7 @@ describe('CodeIndexQueryClient 后台任务互斥', () => {
     const service2 = new CodeIndexService(path.join(tmp, 'data2'), { jobRunner: never });
     const client2 = new CodeIndexQueryClient({ service: service2 });
     try {
-      const snap = service.startBackgroundRebuild(root, { workspaceId: 'ws-bg' });
+      const snap = await service.startBackgroundRebuild(root, { workspaceId: 'ws-bg' });
       expect(snap.syncing).toBe(true);
       expect(snap.jobMode).toBe('rebuild');
       const expected = service.activeJobMessageFor(root);
@@ -214,7 +214,7 @@ describe('CodeIndexQueryClient 后台任务互斥', () => {
       expect(service.activeJobMessageFor(root)).toBe(expected);
 
       // 同步任务走同一条互斥通道，文案区分模式。
-      const snap2 = service2.startBackgroundSync(root, { workspaceId: 'ws-bg' }, { force: true });
+      const snap2 = await service2.startBackgroundSync(root, { workspaceId: 'ws-bg' }, { force: true });
       expect(snap2.syncing).toBe(true);
       expect(snap2.jobMode).toBe('sync');
       expect(service2.activeJobMessageFor(root)).toContain('后台同步');
