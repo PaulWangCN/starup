@@ -384,7 +384,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
           <div className="ins-card-head">
             <div>
               <h2>注入与提炼设置</h2>
-              <p>关闭「自动注入」后记忆只保留在库中，不再进入模型上下文；关闭「自动捕获候选」后仅保留你手动添加或 AI 通过 memory 工具写入的记忆。</p>
+              <p>关闭「自动注入」后记忆只保留在库中，不再进入模型上下文；关闭「自动捕获候选」后仅保留你手动添加或 AI 通过 add_memory 工具写入的记忆。</p>
             </div>
           </div>
           <div className="ins-settings-grid">
@@ -394,7 +394,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
             </label>
             <label className="ins-switch-row">
               <Switch checked={settings.autoExtract} onChange={(v) => void patchSettings({ autoExtract: v })} label="自动捕获候选记忆" />
-              <div><strong>自动捕获候选记忆</strong><span>用户消息命中触发词时只记录候选（不额外调用模型），由 AI 用 memory 工具裁决，24 小时后未被覆盖才生效</span></div>
+              <div><strong>自动捕获候选记忆</strong><span>用户消息命中触发词时只记录候选（不额外调用模型），由 AI 用 decide_memory_candidate 工具裁决，24 小时后未被覆盖才生效</span></div>
             </label>
             <div className="ins-limit-row">
               <Field label="每次最多注入" hint="1 ~ 60 条（每组取最新，全局最多 16、项目最多 12）">

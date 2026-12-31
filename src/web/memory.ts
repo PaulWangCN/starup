@@ -5,7 +5,7 @@
  * - 用户消息命中触发词只落「候选」，不直接写正式记忆，也不额外调用模型；
  * - 注入阶段按会话生成并缓存一份摘要（memory_digests）；会改变摘要内容的写操作（记忆增删改、候选捕获/裁决/自动生效、整理、设置变化）会失效缓存，使后续轮次重新生成；空库时仍注入最小记忆指引块（冷启动）；
  * - 摘要只做「词面 token + 字面命中」排序，预算内展示，无向量库、无 embedding；
- * - 候选由模型在 memory 工具里 decide（24 小时后未被用户覆盖才生效），或由用户在记忆页直接裁决；
+ * - 候选由模型用 decide_memory_candidate 工具裁决（24 小时后未被用户覆盖才生效），或由用户在记忆页直接裁决；
  * - 单条事实 ≤ 200 字、按 Jaccard 相似度去重、单组上限 60 条，超出或合并的旧事实进「归档」而非物理删除。
  *
  * 纯逻辑（分词、相似度、排序、校验、候选捕获）在 memoryCore.ts，本文件只做编排与持久化。
@@ -770,7 +770,7 @@ export class WebMemoryService {
         chars += line.length + 1;
       }
       if (lines.length === 0) return { text: '', used: [] };
-      const note = omitted > 0 ? `\n…${omitted} more, use the memory tool to search` : '';
+      const note = omitted > 0 ? `\n…${omitted} more, use search_memory to look up the rest` : '';
       return { text: lines.join('\n') + note, used };
     };
 
@@ -783,8 +783,8 @@ export class WebMemoryService {
       const wsLabel = (opts.workspacePath || '').trim() || ws || 'default';
       sections.push({ title: `[project ${wsLabel}]`, body: projectPick.text });
     }
-    // 候选段：即使没有任何正式记忆，只要开启自动捕获且存在新鲜候选，也要注入候选与 memory 工具指引。
-    // 否则正式记忆为 0 时摘要为空，模型看不到候选、也就不会调用 memory action=decide，候选永不被裁决。
+    // 候选段：即使没有任何正式记忆，只要开启自动捕获且存在新鲜候选，也要注入候选与记忆工具指引。
+    // 否则正式记忆为 0 时摘要为空，模型看不到候选、也就不会调用 decide_memory_candidate，候选永不被裁决。
     // 候选查询沿用 ws（null=仅全局，string=该工作区 + 全局），并遵守新鲜度过滤与最多 3 条。
     let candidateLines = '';
     if (settings.autoExtract) {
@@ -806,13 +806,13 @@ export class WebMemoryService {
     }
 
     // 既无正式记忆段也无候选段（冷启动）：仍注入一份最小记忆指引块并落库缓存，
-    // 避免模型在空库时完全看不到 memory 工具的用法而永不产生记忆；写入/裁决后摘要会按失效规则重建。
+    // 避免模型在空库时完全看不到记忆工具的用法而永不产生记忆；写入/裁决后摘要会按失效规则重建。
     if (!sections.length && !candidateLines) {
       const guidance = renderDigestSections([], [
         'Long-term memory: no durable facts are saved for this session yet (empty store or nothing to inject).',
-        'Use the memory tool when needed: action=search to look up durable facts (search before adding), action=list to browse the current scope.',
-        'Before finishing a turn, if the user stated a durable preference, made a decision, or paid for a pitfall, record it with the memory tool (action=add, one self-contained fact per entry, at most 200 characters). Mention it only when the user would want to change it.',
-        'When pending candidate facts are listed in later sessions, judge each with memory action=decide (promote or dismiss plus a one-line reason); the user can override, and an unopposed verdict applies after 24 hours.',
+        'Use search_memory to look up durable facts (search before adding); use list_memories to browse the current scope.',
+        'Before finishing a turn, if the user stated a durable preference, made a decision, or paid for a pitfall, record it with add_memory (one self-contained fact per entry, at most 200 characters). Mention it only when the user would want to change it.',
+        'When pending candidate facts are listed in later sessions, judge each one with decide_memory_candidate (promote or dismiss plus a one-line reason); the user can override, and an unopposed verdict applies after 24 hours.',
       ]);
       this.store.saveMemoryDigest(sid, guidance, this.now());
       return { block: guidance, memories: [], tokens: Math.ceil(guidance.length / 4) };
@@ -821,14 +821,14 @@ export class WebMemoryService {
     const extra: string[] = [];
     if (candidateLines) {
       extra.push(
-        `[candidates]\n${candidateLines}\nJudge each one with memory action=decide (promote or dismiss plus a one-line reason); the user can override, and an unopposed verdict applies after 24 hours.`
+        `[candidates]\n${candidateLines}\nJudge each one with decide_memory_candidate (promote or dismiss plus a one-line reason); the user can override, and an unopposed verdict applies after 24 hours.`
       );
     }
     extra.push(
-      'Store: StarUp long-term memory (global preferences + current workspace project facts, persisted across sessions). Use the memory tool (action=search/list/candidates/add/consolidate/decide) when needed.'
+      'Store: StarUp long-term memory (global preferences + current workspace project facts, persisted across sessions). Use search_memory / list_memories / add_memory / update_memory / forget_memory / list_memory_candidates / decide_memory_candidate / consolidate_memories when needed.'
     );
     extra.push('Before finishing a turn, if the user stated a durable preference, made a decision, or paid for a pitfall,');
-    extra.push('record it with the memory tool (one fact per entry). Mention it only when the user would want to change it.');
+    extra.push('record it with add_memory (one fact per entry). Mention it only when the user would want to change it.');
 
     const block = renderDigestSections(sections, extra);
     this.store.saveMemoryDigest(sid, block, this.now());
@@ -872,7 +872,7 @@ export class WebMemoryService {
     };
   }
 
-  // ------------------------------------------------------------------ memory 工具（对齐 icex-dsh-memory 单工具多 action）
+  // ------------------------------------------------------------------ 记忆工具内核（具名工具 add_memory 等共享的单工具多 action 实现，对齐 icex-dsh-memory）
   private allRelevantEntries(ctx: MemoryToolContext): MemoryRecord[] {
     const ws = ctx.workspaceId || null;
     const all = this.store.listMemories({ enabled: true, limit: 2000 });
@@ -920,7 +920,10 @@ export class WebMemoryService {
   }
 
   /**
-   * 统一记忆工具入口（单工具多 action）。返回与 icex-dsh-memory 工具同构的 JSON 字符串
+   * 统一记忆工具内核（单工具多 action）：具名记忆工具（add_memory / search_memory / list_memories /
+   * update_memory / forget_memory / list_memory_candidates / decide_memory_candidate /
+   * dismiss_memory_candidate / consolidate_memories）与旧名 memory / memory_search / memory_save
+   * 都由 tools.ts 归一成同一组 action 参数后进入这里。返回与 icex-dsh-memory 工具同构的 JSON 字符串
    * ：`{ok, action, duplicateOf?, reason?, entries:[{id,kind,text,src,scope}]}`。
    * 参数错误不抛异常，以 `{ok:false, reason}` 返回，便于模型自愈。
    */
