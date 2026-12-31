@@ -18,13 +18,6 @@ export interface DesktopCompanionPreferences {
 
 export type DesktopCompanionPreferenceKey = keyof DesktopCompanionPreferences;
 
-/** 可持久化的偏好键白名单（仅这些键允许跨 IPC）。 */
-export const DESKTOP_COMPANION_PREFERENCE_KEYS: readonly DesktopCompanionPreferenceKey[] = Object.freeze([
-  'preventSleep',
-  'inboxNotifications',
-  'inboxNotificationsSilent',
-] as DesktopCompanionPreferenceKey[]);
-
 /** 与 desktop/preferences.ts 的 DEFAULT_DESKTOP_PREFERENCES 保持一致。 */
 export const DEFAULT_DESKTOP_COMPANION_PREFERENCES: Readonly<DesktopCompanionPreferences> = Object.freeze({
   preventSleep: true,

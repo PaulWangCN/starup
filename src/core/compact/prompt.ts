@@ -184,9 +184,6 @@ export function selectCompactPrompt(
   };
 }
 
-// 为了保持向后兼容，BASE_COMPACT_PROMPT 默认指向详细模式
-export const BASE_COMPACT_PROMPT = DETAILED_COMPACT_PROMPT;
-
 /**
  * 格式化压缩后的摘要输出
  */

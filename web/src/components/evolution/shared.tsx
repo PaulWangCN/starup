@@ -44,11 +44,6 @@ export function fmtNum(v: number | null | undefined, digits = 2): string {
   return v.toFixed(digits);
 }
 
-export function fmtInt(v: number | null | undefined): string {
-  if (v === null || v === undefined || Number.isNaN(v)) return '—';
-  return String(Math.round(v));
-}
-
 export function fmtCost(v: number | null | undefined): string {
   if (v === null || v === undefined || Number.isNaN(v)) return '—';
   if (v === 0) return '$0';
@@ -71,12 +66,6 @@ export function fmtMinutes(v: number | null | undefined): string {
 }
 
 const pad2 = (n: number): string => String(n).padStart(2, '0');
-
-export function fmtTime(ts: number | null | undefined): string {
-  if (!ts) return '—';
-  const d = new Date(ts);
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-}
 
 export function fmtShortTime(ts: number | null | undefined): string {
   if (!ts) return '—';

@@ -208,8 +208,3 @@ export function setupGlobalErrorHandling(): void {
 
   logger.logEvent('Global error handlers installed');
 }
-
-// Reset instance (for testing)
-export function resetCrashLogger(): void {
-  instance = null;
-}

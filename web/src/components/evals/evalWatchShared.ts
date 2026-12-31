@@ -1,6 +1,6 @@
 // 评测页 · 持续回归（定时计划与回归告警）共用的展示映射与时间格式。
 import type { BadgeVariant } from '../ui';
-import type { EvalAlertKind, EvalAlertStatus, EvalGateVerdict, EvalSchedule, EvalScheduleTriggerType } from '../../types';
+import type { EvalAlertKind, EvalGateVerdict, EvalSchedule, EvalScheduleTriggerType } from '../../types';
 
 /** 连续运行失败达到该次数后后端自动暂停计划；仅用于界面文案，实际判定以后端为准。 */
 export const AUTO_PAUSE_THRESHOLD = 5;
@@ -8,12 +8,6 @@ export const AUTO_PAUSE_THRESHOLD = 5;
 export const ALERT_KIND_META: Record<EvalAlertKind, { label: string; tone: BadgeVariant }> = {
   regression: { label: '回归', tone: 'danger' },
   run_failed: { label: '运行失败', tone: 'warn' },
-};
-
-export const ALERT_STATUS_META: Record<EvalAlertStatus, { label: string; tone: BadgeVariant; note: string }> = {
-  open: { label: '待确认', tone: 'danger', note: '新出现的回归或运行失败，等待人工确认。' },
-  acknowledged: { label: '已确认', tone: 'neutral', note: '已知悉但问题仍在；后续门禁通过后会自动恢复。' },
-  resolved: { label: '已恢复', tone: 'success', note: '后续运行已使告警自动关闭。' },
 };
 
 export const SCHEDULE_VERDICT_META: Record<EvalGateVerdict, { label: string; shortLabel: string; tone: BadgeVariant }> = {

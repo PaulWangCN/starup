@@ -71,9 +71,6 @@ export interface DeliveryActionResult {
   needsConfirmation?: boolean;
 }
 
-/** 兼容保留：动作化后统一返回 DeliveryActionResult。 */
-export type DeliveryRetryResult = DeliveryActionResult;
-
 const MAX_ERROR_CHARS = 900;
 const DELIVERY_LOCK_WAIT_MS = 240_000;
 const FETCH_TIMEOUT_MS = 20_000;

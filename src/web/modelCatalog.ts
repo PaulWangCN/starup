@@ -141,11 +141,6 @@ export function catalogProviderCandidates(query: ModelCatalogQuery = {}): string
   return out;
 }
 
-/** 当前配置在目录里对应的 provider key（用于 UI 展示来源；未匹配返回 null）。 */
-export function resolveCatalogProvider(query: ModelCatalogQuery = {}): string | null {
-  return catalogProviderCandidates(query)[0] ?? null;
-}
-
 const lowerModelMaps = new Map<string, Map<string, ModelCatalogModel>>();
 
 function catalogModelsByLowerId(provider: string): Map<string, ModelCatalogModel> {
@@ -448,12 +443,4 @@ export function resolveModelPricing(
     source,
     ...base,
   };
-}
-
-/**
- * 目录快照里某个模型的显示名（用于 UI 展示）；未命中返回 null。
- */
-export function catalogModelDisplayName(modelId: string | null | undefined, query: ModelCatalogQuery = {}): string | null {
-  const match = findCatalogModel(modelId, query);
-  return match?.model.name || null;
 }

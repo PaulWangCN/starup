@@ -122,7 +122,6 @@ export interface WorkflowRunnerLike {
 
 /** 历史常量：保留导出兼容旧调用方 / 测试。 */
 export const MAX_AUTO_REWORK = 3;
-export const MAX_MERGE_AI_ROUNDS = 3;
 
 /** 合并冲突自动解决回合的默认超时（15 分钟）；可用环境变量 STARUP_CONFLICT_RESOLVE_TIMEOUT_MS 覆盖（50ms–60min）。 */
 export const DEFAULT_CONFLICT_RESOLVE_TIMEOUT_MS = 15 * 60_000;
