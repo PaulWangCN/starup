@@ -736,7 +736,7 @@ export const api = {
     request<CodeGraphStatus>('POST', '/code-index/rebuild', { workspaceId }),
   syncCodeGraph: (workspaceId: string, force?: boolean) =>
     request<CodeGraphStatus>('POST', '/code-index/sync', force === undefined ? { workspaceId } : { workspaceId, force }),
-  updateCodeGraphConfig: (body: { workspaceId?: string; enabled?: boolean }) =>
+  updateCodeGraphConfig: (body: { workspaceId?: string; enabled?: boolean; indexDir?: string }) =>
     request<CodeGraphStatus>('POST', '/code-index/config', body),
   getCodeGraphData: (params: { workspaceId: string; limit?: number; focus?: string | null; depth?: number }) =>
     request<CodeGraphData>(

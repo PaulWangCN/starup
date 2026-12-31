@@ -1031,6 +1031,8 @@ export interface CodeGraphStatus {
   jobStartedAt?: string | null;
   jobMode?: 'rebuild' | 'sync' | null;
   settings: CodeGraphSettings;
+  /** 当前实际生效的索引目录绝对路径（默认目录或自定义目录） */
+  indexDirResolved: string;
   usage: CodeGraphUsage;
   /** 最近的检索/同步等短事件，最多 20 条，新→旧 */
   recentActivity?: { at: string; kind: string; text: string }[];
