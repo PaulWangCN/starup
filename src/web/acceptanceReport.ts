@@ -306,10 +306,10 @@ export async function buildAcceptanceReport(
     } else {
       conclusion =
         failedCount > 0
-          ? `已标记交付，但仍存在 ${failedCount} 次未通过的验证记录；请优先核对风险项。`
+          ? `已完成，但仍存在 ${failedCount} 次未通过的验证记录；请优先核对风险项。`
           : reviewArts.length > 0
-            ? '已验收交付：计划步骤、改动与验证结论均已归档，可用于验收与复盘。'
-            : '已标记交付，但缺少验证评审记录；建议补充人工核对。';
+            ? '已完成：计划步骤、改动与验证结论均已归档，可用于复盘。'
+            : '已完成，但缺少验证评审记录；建议补充人工核对。';
     }
   } else if (wf.phase === 'awaiting_acceptance') {
     conclusion =

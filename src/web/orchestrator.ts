@@ -1115,7 +1115,7 @@ export class WorkflowOrchestrator {
     }
     const plan = this.store.getTaskPlan(taskId);
     if (!plan) throw new BadRequestError('任务还没有可继续修改的交付物');
-    if (plan.acceptedAt == null) throw new BadRequestError('任务尚未验收交付，不能按已交付反馈重新打开');
+    if (plan.acceptedAt == null) throw new BadRequestError('任务尚未验收，不能按已完成任务的反馈重新打开');
     if (this.delivery.isRunning(taskId)) {
       throw new ConflictError('git 交付动作正在进行中，请稍候几秒再发送反馈');
     }
@@ -1188,7 +1188,7 @@ export class WorkflowOrchestrator {
     let plan = this.store.getTaskPlan(taskId);
     if (!plan && stage.kind === 'done') plan = this.ensurePlan(taskId, { status: 'completed' });
     if (!plan) throw new BadRequestError('任务还没有可继续修改的交付物');
-    if (plan.acceptedAt != null) throw new BadRequestError('任务已验收交付，请按已交付反馈继续');
+    if (plan.acceptedAt != null) throw new BadRequestError('任务已验收完成，请在已完成任务里继续反馈');
     const note = cleanText(content, 8000);
     if (!note) throw new BadRequestError('请填写反馈内容');
     const target = board.stages.find((s) => s.kind === 'execution') ?? board.stages.find((s) => s.kind === 'planning');
