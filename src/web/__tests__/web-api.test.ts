@@ -905,6 +905,10 @@ test('长期记忆：CRUD、筛选、注入设置与统计', async () => {
   expect(empty.status).toBe(200);
   expect(Array.isArray(empty.data.memories)).toBe(true);
   expect(empty.data.settings.injectionEnabled).toBe(true);
+  // 候选记忆机制已移除：统计不含 candidates，候选路由 404
+  expect(empty.data.stats.candidates).toBeUndefined();
+  const candidatesGone = await api('GET', '/memory/candidates');
+  expect(candidatesGone.status).toBe(404);
 
   const bad = await api('POST', '/memory', { title: '空内容', content: '  ' });
   expect(bad.status).toBe(400);
@@ -933,13 +937,13 @@ test('长期记忆：CRUD、筛选、注入设置与统计', async () => {
   expect(updated.data.memory.enabled).toBe(false);
   expect(searched.data.stats).toBeTruthy();
 
-  const settings = await api('PUT', '/memory/settings', { injectionEnabled: true, autoExtract: false, maxInjected: 5, maxChars: 1500 });
+  const settings = await api('PUT', '/memory/settings', { injectionEnabled: true, maxInjected: 5, maxChars: 1500 });
   expect(settings.status).toBe(200);
-  expect(settings.data.settings.autoExtract).toBe(false);
+  expect(settings.data.settings.autoExtract).toBeUndefined();
   expect(settings.data.settings.maxInjected).toBe(5);
   expect(settings.data.settings.maxChars).toBe(1500);
   // 恢复默认，避免影响其它测试
-  await api('PUT', '/memory/settings', { autoExtract: true, maxInjected: 12 });
+  await api('PUT', '/memory/settings', { maxInjected: 12 });
 
   const removed = await api('DELETE', `/memory/${id}`);
   expect(removed.status).toBe(200);

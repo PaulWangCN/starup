@@ -48,7 +48,6 @@ import {
   PlanRevision,
   CompactionRecord,
   MemoryArchiveEntry,
-  MemoryCandidate,
   MemoryCategory,
   MemoryRecord,
   MemoryScope,
@@ -1337,7 +1336,8 @@ export class WebStore {
       );
       CREATE INDEX IF NOT EXISTS idx_eval_alerts_ws_status_updated ON eval_alerts(workspace_id, status, updated_at);
       CREATE INDEX IF NOT EXISTS idx_eval_alerts_schedule_status_kind ON eval_alerts(schedule_id, status, kind);
-      -- 长期记忆（对齐 icex-dsh-memory 语义）：候选队列、归档与每会话一次的注入摘要快照。
+      -- 长期记忆（对齐 icex-dsh-memory 语义）：归档与每会话一次的注入摘要快照。
+      -- memory_candidates 已废弃：候选记忆机制已移除，仅保留历史建表语句兼容旧库（不 DROP、不读写、不删数据）。
       CREATE TABLE IF NOT EXISTS memory_candidates (
         id TEXT PRIMARY KEY,
         text TEXT NOT NULL,
@@ -4793,87 +4793,8 @@ export class WebStore {
     tx();
   }
 
-  // ------------------------------------------------------------------ 2.2a 记忆候选 / 归档 / 会话摘要
-  private memoryCandidateRow(row: any): MemoryCandidate {
-    return {
-      id: row.id,
-      text: row.text,
-      src: row.src || '',
-      scope: row.scope === 'project' ? 'project' : 'global',
-      workspaceId: row.workspace_id ?? null,
-      createdAt: Number(row.created_at) || 0,
-      decision: row.decision === 'promote' || row.decision === 'dismiss' ? row.decision : null,
-      decisionReason: row.decision_reason || '',
-      decisionAt: row.decision_at == null ? null : Number(row.decision_at),
-    };
-  }
-
-  listMemoryCandidates(
-    filter: { workspaceId?: string | null; includeDecided?: boolean; limit?: number } = {}
-  ): MemoryCandidate[] {
-    const where: string[] = [];
-    const params: any[] = [];
-    if (filter.workspaceId === null) {
-      where.push('workspace_id IS NULL');
-    } else if (typeof filter.workspaceId === 'string') {
-      where.push('(workspace_id = ? OR workspace_id IS NULL)');
-      params.push(filter.workspaceId);
-    }
-    if (!filter.includeDecided) where.push('decision IS NULL');
-    const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
-    const rows = this.stmt(
-      `SELECT * FROM memory_candidates ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, rowid DESC LIMIT ?`
-    ).all(...params, limit) as any[];
-    return rows.map((r) => this.memoryCandidateRow(r));
-  }
-
-  getMemoryCandidate(id: string): MemoryCandidate | null {
-    const row = this.stmt('SELECT * FROM memory_candidates WHERE id = ?').get(id) as any;
-    return row ? this.memoryCandidateRow(row) : null;
-  }
-
-  insertMemoryCandidate(c: MemoryCandidate): void {
-    this.stmt(
-      `INSERT INTO memory_candidates (id, text, src, scope, workspace_id, created_at, decision, decision_reason, decision_at)
-       VALUES (@id, @text, @src, @scope, @workspaceId, @createdAt, @decision, @decisionReason, @decisionAt)`
-    ).run({
-      id: c.id,
-      text: c.text,
-      src: c.src ?? '',
-      scope: c.scope === 'project' ? 'project' : 'global',
-      workspaceId: c.workspaceId ?? null,
-      createdAt: c.createdAt,
-      decision: c.decision ?? null,
-      decisionReason: c.decisionReason ?? '',
-      decisionAt: c.decisionAt ?? null,
-    });
-  }
-
-  updateMemoryCandidate(
-    id: string,
-    patch: Partial<Pick<MemoryCandidate, 'decision' | 'decisionReason' | 'decisionAt'>>
-  ): MemoryCandidate | null {
-    const cur = this.getMemoryCandidate(id);
-    if (!cur) return null;
-    this.stmt(
-      'UPDATE memory_candidates SET decision = ?, decision_reason = ?, decision_at = ? WHERE id = ?'
-    ).run(
-      patch.decision !== undefined ? patch.decision : cur.decision,
-      patch.decisionReason !== undefined ? patch.decisionReason : cur.decisionReason,
-      patch.decisionAt !== undefined ? patch.decisionAt : cur.decisionAt,
-      id
-    );
-    return this.getMemoryCandidate(id);
-  }
-
-  deleteMemoryCandidate(id: string): void {
-    this.stmt('DELETE FROM memory_candidates WHERE id = ?').run(id);
-  }
-
-  deleteMemoryCandidatesOlderThan(cutoff: number): number {
-    const res = this.stmt('DELETE FROM memory_candidates WHERE decision IS NULL AND created_at < ?').run(cutoff) as any;
-    return Number(res?.changes) || 0;
-  }
+  // ------------------------------------------------------------------ 2.2a 记忆归档 / 会话摘要
+  // 注：旧版「候选记忆」机制已移除（memory_candidates 表仅保留历史建表迁移，不再读写）。
 
   private memoryArchiveRow(row: any): MemoryArchiveEntry {
     return {
