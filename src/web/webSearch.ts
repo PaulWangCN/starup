@@ -340,12 +340,6 @@ export interface WebSearchSettingsStore {
   setSetting(key: string, value: string | null): void;
 }
 
-/** 已废弃：搜索不再保存任何密钥，仅为尚未清理的旧调用方保留类型（不参与任何逻辑）。 */
-export interface WebSearchSecretCipher {
-  encrypt(plain: string): string;
-  decrypt(stored: string, context?: string): string;
-}
-
 export interface WebSearchRateLimitOptions {
   /** 是否启用限频（默认启用）。 */
   enabled?: boolean;
@@ -359,8 +353,6 @@ export interface WebSearchRateLimitOptions {
 
 export interface WebSearchServiceOptions {
   store: WebSearchSettingsStore;
-  /** 已废弃且被忽略（不再保存密钥）；保留可选字段仅为兼容尚未清理的构造调用。 */
-  cipher?: WebSearchSecretCipher;
   transport?: WebTransport;
   resolver?: Resolver;
   breaker?: ProviderCircuitBreaker;
@@ -3377,6 +3369,8 @@ export class WebSearchService implements WebSearchRuntime {
         site: input.site,
         freshness: input.freshness,
         fetchPages: input.fetchPages,
+        // 只有显式 false（或字符串 "false"）才关闭缓存；未提供时默认允许命中。
+        useCache: input.useCache === false || input.useCache === 'false' ? false : undefined,
         signal,
       });
       const fetchedPages = response.results.filter((r) => r.pageText !== undefined).length;

@@ -1834,6 +1834,12 @@ describe('WebSearchService 搜索缓存（可注入 SearchCacheBackend）', () =
     expect(noCache.cached).toBeUndefined();
     expect(calls).toHaveLength(4);
 
+    // 工具入口同样尊重 useCache=false（web_search schema 已暴露该参数）
+    const toolNoCache = await service.searchTool({ query: 'cache me', fetchPages: 0, useCache: false });
+    expect(toolNoCache.success).toBe(true);
+    expect(toolNoCache.metadata?.cached).toBeUndefined();
+    expect(calls).toHaveLength(5);
+
     // 未命中 site 维度缓存 → 在线；写入后同一 site 组合可命中
     const siteFirst = await service.search({ query: 'cache me', site: 'other.org', fetchPages: 0 });
     expect(siteFirst.cached).toBeUndefined();

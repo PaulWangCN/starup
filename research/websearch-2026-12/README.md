@@ -240,7 +240,7 @@ StarUp 面向开发者，需要在不依赖某一家模型厂商服务端工具�
 
 - 配置存于设置键 `web_search_config`（JSON 字符串），字段只有 `mode` / `maxResults` / `fetchPages` / `timeoutMs` / `proxyUrl` / `engines`（引擎 id → 布尔）；**不并入** `PUT /api/settings` 的大对象，修改只经联网搜索路由并经 `WebSearchService` 校验。
 - 不再有任何密钥字段：没有 `apiKeys` / `clearApiKeys` / `searxngUrl`，没有 `encryptSecret` / `decryptSecret` 调用，没有掩码输出；`sanitizeErrorMessage` 仍保留通用脱敏（Bearer、`key=`/`token=` 参数、常见厂商 Key 形态）以防上游报错里回显凭据。
-- `WebSearchServiceOptions.cipher` 与 `WebSearchSecretCipher` 类型仅为尚未清理的旧构造调用保留，**不参与任何逻辑**。
+- 旧的 `WebSearchSecretCipher` 类型与 `WebSearchServiceOptions.cipher` 字段已随密钥能力一并删除，不再保留兼容垫片。
 
 ### 6.2 校验语义
 
