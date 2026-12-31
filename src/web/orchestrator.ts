@@ -1065,8 +1065,10 @@ export class WorkflowOrchestrator {
   /**
    * 打回/反馈重开的公共实现：
    * - input.userText：用户原话（原文落 role:'user'，系统说明走 systemDirective）；
+   * - input.directive：本轮系统指令（不落库）。仅在无用户原话，或调用方自带与用户原话配套的指令时传入
+   *   （如代码评审批注：用户原文是批注列表，处理指令由系统整理后经 systemDirective 交付）；
    * - input 为 null：未填写原因 → BadRequestError（校验顺序与原实现一致，先校验任务/阶段/计划）；
-   * - 无用户原话的系统输入（如代码评审批注）：{ directive, record }，不写 user 消息。
+   * - 无用户原话的系统输入：{ directive, record }，不写 user 消息。
    */
   private reworkWithInput(
     taskId: string,
@@ -1122,10 +1124,16 @@ export class WorkflowOrchestrator {
     });
     this.notify(taskId);
     if (note) {
-      const directive = wasAccepted
-        ? '用户此前已经验收当前交付，但实际查看效果后提出了反馈（见最近一条用户消息原文）。请在保留已完成成果的基础上，在本任务中继续修改：先确认当前工作区与基线（验收可能已按工作区 git 习惯自动提交/合并，改动也可能仍在任务分支，请先用 git 状态核对），完成后重新验证并提交验收。'
-        : '用户打回了当前交付并提出了修改要求（见最近一条用户消息原文）。请保留已经正确的部分，据此调整并重新完成验证。';
-      this.launchCoordinator(taskId, { userText: note, systemDirective: directive });
+      const directive =
+        systemDirective ||
+        (wasAccepted
+          ? '用户此前已经验收当前交付，但实际查看效果后提出了反馈（见最近一条用户消息原文）。请在保留已完成成果的基础上，在本任务中继续修改：先确认当前工作区与基线（验收可能已按工作区 git 习惯自动提交/合并，改动也可能仍在任务分支，请先用 git 状态核对），完成后重新验证并提交验收。'
+          : '用户打回了当前交付并提出了修改要求（见最近一条用户消息原文）。请保留已经正确的部分，据此调整并重新完成验证。');
+      this.launchCoordinator(taskId, {
+        userText: note,
+        systemDirective: directive,
+        ...(input?.record ? { systemRecord: cleanText(input.record, 8000) } : {}),
+      });
     } else {
       this.launchCoordinator(taskId, {
         systemDirective,
@@ -1439,13 +1447,19 @@ export class WorkflowOrchestrator {
   }
 
   /**
-   * 纯系统触发的补充说明（不是用户原话，例如改动页批注）：不写 user 消息；
-   * 落一条简洁的 role:'system' 记录消息供任务对话展示与追溯，详细指令经 systemDirective 交给模型。
+   * 系统触发的补充说明（不是用户手打的指令）：
+   * - 传入 userText（用户原始内容，例如改动页批注列表）：以原文逐字落一条 role:'user' 消息（不拼系统文字），
+   *   处理指令仍经 systemDirective 交给模型；
+   * - 不传 userText：不写 user 消息，只落简洁的 role:'system' 记录供任务对话展示与追溯。
    */
-  private addSystemInstruction(taskId: string, opts: { record: string; directive: string }): WorkflowView {
+  private addSystemInstruction(
+    taskId: string,
+    opts: { record: string; directive: string; userText?: string }
+  ): WorkflowView {
     this.requireTask(taskId);
     const record = cleanText(opts.record, 8000);
     const directive = cleanText(opts.directive, 8000);
+    const userText = cleanText(opts.userText, 8000);
     if (!record || !directive) throw new BadRequestError('补充说明不能为空');
     const t = now();
     try {
@@ -1476,7 +1490,11 @@ export class WorkflowOrchestrator {
       this.reopenAwaitingAcceptance(taskId);
       const curPlan = this.store.getTaskPlan(taskId);
       if (curPlan && (curPlan.autoReworkCount ?? 0) > 0) this.savePlan(curPlan, { autoReworkCount: 0 });
-      this.launchCoordinator(taskId, { systemDirective: directive, systemRecord: record });
+      this.launchCoordinator(taskId, {
+        ...(userText ? { userText } : {}),
+        systemDirective: directive,
+        systemRecord: record,
+      });
     }
     return this.getWorkflow(taskId);
   }
@@ -1506,16 +1524,20 @@ export class WorkflowOrchestrator {
     const sorted = [...chosen].sort(
       (a, b) => a.filePath.localeCompare(b.filePath) || a.lineNo - b.lineNo || a.createdAt - b.createdAt
     );
-    const lines = [
-      `用户在改动页留下了 ${sorted.length} 条代码评审批注。请逐条核对对应文件与行（行号基于当前改动视图，行文本用于定位），按批注意见修改代码并验证；如果某条批注需要澄清或你判断不需要修改，请说明理由，不要静默忽略。处理完后在总结中列出每条批注的处理结果。`,
-      '',
-    ];
+    // 用户原文：批注列表本身（逐条位置 + 批注正文），逐字落一条 role:'user' 消息，不掺系统引导语。
+    const commentLines: string[] = [];
     for (const c of sorted) {
       const sideTag = c.side === 'old' ? '（删除行）' : c.side === 'context' ? '（上下文行）' : '（新增行）';
-      lines.push(`- ${c.filePath}:${c.lineNo}${sideTag}${c.lineText ? ` 「${c.lineText}」` : ''}`);
-      lines.push(`  批注：${c.body.replace(/\s+/g, ' ').trim()}`);
+      commentLines.push(`- ${c.filePath}:${c.lineNo}${sideTag}${c.lineText ? ` 「${c.lineText}」` : ''}`);
+      commentLines.push(`  批注：${c.body.replace(/\s+/g, ' ').trim()}`);
     }
-    const instruction = lines.join('\n');
+    const userText = commentLines.join('\n');
+    // 完整处理指令（系统引导语 + 批注列表）：不落库，经 systemDirective 交给模型。
+    const instruction = [
+      `用户在改动页留下了 ${sorted.length} 条代码评审批注。请逐条核对对应文件与行（行号基于当前改动视图，行文本用于定位），按批注意见修改代码并验证；如果某条批注需要澄清或你判断不需要修改，请说明理由，不要静默忽略。处理完后在总结中列出每条批注的处理结果。`,
+      '',
+      ...commentLines,
+    ].join('\n');
     if (instruction.length > 8000) {
       throw new BadRequestError(
         `批注内容总长度超过 8000 字（当前 ${instruction.length} 字），请减少本次发送的批注或精简文字后重试`
@@ -1525,10 +1547,10 @@ export class WorkflowOrchestrator {
     const plan = this.store.getTaskPlan(taskId);
     const awaitingAcceptance = !busy && !!plan && (stage?.kind === 'done' || plan.status === 'completed');
     const mode: 'rework' | 'instruction' = awaitingAcceptance ? 'rework' : 'instruction';
-    // 批注是系统整理的指令（不是用户原话）：不写 user 消息，落简洁 system 记录 + systemDirective 交付详细批注。
+    // 批注列表是用户原文（落 role:'user' 消息）；处理指令走 systemDirective，系统记录保留简洁的「已发送 N 条」。
     const record = `已发送 ${sorted.length} 条代码评审批注给总控，请逐条处理并在总结中列出处理结果。`;
-    if (mode === 'rework') this.reworkWithInput(taskId, { directive: instruction, record });
-    else this.addSystemInstruction(taskId, { directive: instruction, record });
+    if (mode === 'rework') this.reworkWithInput(taskId, { userText, directive: instruction, record });
+    else this.addSystemInstruction(taskId, { directive: instruction, record, userText });
     const ids = sorted.map((c) => c.id);
     this.store.markReviewCommentsSent(ids);
     this.recordEvent(taskId, {
@@ -1995,7 +2017,8 @@ export class WorkflowOrchestrator {
         stageId: stage?.id ?? row.taskStatus,
         stepId: workerId,
       };
-      const run = await this.runner.runWorkflowTurn(worker.sessionId, text, wf);
+      // 子代理是隐藏子会话：派发工单/追问由总控发出（不是用户发言），作为 role:'system' 记录落库并进入模型上下文。
+      const run = await this.runner.runWorkflowTurn(worker.sessionId, null, wf, { systemRecord: text });
       this.workerTurns.set(workerId, { token, result: run.result });
       void run.result
         .then((res) => this.onWorkerTurnDone(workerId, token, res))
@@ -2803,12 +2826,18 @@ export class WorkflowOrchestrator {
       let turnError = '';
       try {
         const prompt = this.buildVerificationPrompt(taskRow, { round, previous: prevRecord, previousFindings });
-        const turn = await this.runner.runWorkflowTurn(reviewer.id, prompt, {
-          mode: 'review',
-          taskId,
-          stageId: taskRow.taskStatus,
-          stepId: reviewer.id,
-        });
+        // 只读验证子代理是隐藏子会话：验证工单由系统派发（不是用户发言），以 role:'system' 记录落库并进入模型上下文。
+        const turn = await this.runner.runWorkflowTurn(
+          reviewer.id,
+          null,
+          {
+            mode: 'review',
+            taskId,
+            stageId: taskRow.taskStatus,
+            stepId: reviewer.id,
+          },
+          { systemRecord: prompt }
+        );
         const out = await turn.result;
         turnStatus = out.status;
         turnError = out.error ?? '';
@@ -2824,12 +2853,17 @@ export class WorkflowOrchestrator {
       if (!record && turnStatus === 'completed') {
         for (let attempt = 0; attempt < MAX_VERIFICATION_RECORD_NUDGES && !record; attempt += 1) {
           try {
-            const nudgeTurn = await this.runner.runWorkflowTurn(reviewer.id, VERIFICATION_RECORD_NUDGE_PROMPT, {
-              mode: 'review',
-              taskId,
-              stageId: taskRow.taskStatus,
-              stepId: reviewer.id,
-            });
+            const nudgeTurn = await this.runner.runWorkflowTurn(
+              reviewer.id,
+              null,
+              {
+                mode: 'review',
+                taskId,
+                stageId: taskRow.taskStatus,
+                stepId: reviewer.id,
+              },
+              { systemRecord: VERIFICATION_RECORD_NUDGE_PROMPT }
+            );
             const nudgeOut = await nudgeTurn.result;
             turnStatus = nudgeOut.status;
             turnError = nudgeOut.error ?? '';

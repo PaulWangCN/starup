@@ -465,6 +465,10 @@ test('delegate_task：只读子代理独立运行、动态专家物化、白名�
   // 子会话消息与主会话隔离：主步骤里看不到子代理的过程消息，子会话保存了带证据的最终结论
   const childMsgs = store.listMessages(child.id);
   expect(childMsgs.some((m) => m.role === 'assistant' && String(m.content).includes('DELEGATION_README_OK'))).toBe(true);
+  // 只读子代理是隐藏子会话：委派工单以 role:'system' 落库（不冒充用户发言），内容仍进入模型上下文
+  expect(childMsgs[0].role).toBe('system');
+  expect(String(childMsgs[0].content)).toContain('[只读子代理委派｜标签：调研 README]');
+  expect(childMsgs.some((m) => m.role === 'user')).toBe(false);
   const delegationEvent = store.listTaskEvents(taskId).find((e) => e.type === 'tool_call' && (e.payload as any)?.tool === 'delegate_task')!;
   const parentStep = store.getSessionRow(String((delegationEvent.payload as any).parentSessionId))!;
   expect(parentStep).toBeTruthy();

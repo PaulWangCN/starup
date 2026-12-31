@@ -278,7 +278,8 @@ class FakeRunner implements WorkflowRunnerLike {
     const call: TurnCall = {
       sessionId,
       session,
-      prompt: [text, directive].filter(Boolean).join('\n'),
+      // 模型可见输入：用户原话（若有，此时 Runner 不再落 systemRecord）/ 无用户原话时的系统记录 / 本轮系统指令
+      prompt: [text, text ? '' : record, directive].filter(Boolean).join('\n'),
       content,
       directive,
       record,
@@ -560,6 +561,12 @@ describe('子代理（worker）：派发、隔离工作树、汇报与合并', (
     expect(runner.calls[0].prompt).toContain('独立工作树');
     expect(runner.calls[0].session.cwd).toBe(w.worktreePath);
     expect(runner.calls[0].session.gitMode).toBe('worktree');
+    // 子代理是隐藏子会话：派发工单以 role:'system' 记录落库（不冒充用户发言），内容仍进入模型上下文
+    expect(runner.calls[0].content).toBeNull();
+    expect(runner.calls[0].record).toContain('你是总控为任务派发的子代理「实现 A」（实现子代理）');
+    const workerMsgs = store.listMessages(w.sessionId!);
+    expect(workerMsgs[0].role).toBe('system');
+    expect(workerMsgs.some((m) => m.role === 'user')).toBe(false);
 
     const reported = await waitWorker(orch, taskId, w.id, ['reported']);
     expect(reported.report).toContain('已完成：新增 worker.txt');

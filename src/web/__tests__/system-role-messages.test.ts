@@ -204,6 +204,125 @@ describe('用户原话保真与纯系统触发', () => {
     expect(msgs.filter((m) => m.role === 'system')).toHaveLength(1);
     expect(msgs[0].content).toBe(runner.calls[0].record);
   });
+
+  test('addReviewComments 空闲时：批注列表原文逐字落 role:user（无系统引导语），处理指令走 systemDirective', async () => {
+    const dir = makeDir('review-comments');
+    const store = makeStore(dir);
+    const taskId = 'task-review-comments';
+    createTask(store, taskId, dir);
+    const runner = new StubRunner(store);
+    const orch = new WorkflowOrchestrator(store, runner);
+    const at = Date.now();
+    store.insertReviewComment({
+      id: 'rc-1',
+      taskId,
+      filePath: 'src/a.ts',
+      lineNo: 10,
+      side: 'new',
+      lineText: 'let retry = 3;',
+      body: '重试次数应该可配置',
+      status: 'open',
+      createdAt: at,
+      sentAt: null,
+    });
+    store.insertReviewComment({
+      id: 'rc-2',
+      taskId,
+      filePath: 'src/b.ts',
+      lineNo: 20,
+      side: 'old',
+      lineText: 'oldLine();',
+      body: '删除这段旧逻辑',
+      status: 'open',
+      createdAt: at + 1,
+      sentAt: null,
+    });
+
+    const res = orch.addReviewComments(taskId);
+    await tick();
+    expect(res.mode).toBe('instruction');
+    expect(res.sent).toBe(2);
+    expect(runner.calls).toHaveLength(1);
+    const call = runner.calls[0];
+    const expectedList = [
+      '- src/a.ts:10（新增行） 「let retry = 3;」',
+      '  批注：重试次数应该可配置',
+      '- src/b.ts:20（删除行） 「oldLine();」',
+      '  批注：删除这段旧逻辑',
+    ].join('\n');
+    // 用户原文 = 批注列表本身，逐字落 role:user，不含系统引导语
+    expect(call.content).toBe(expectedList);
+    expect(call.content).not.toContain('用户在改动页留下了');
+    // 完整处理指令（引导语 + 列表）走 systemDirective，不落库
+    expect(call.directive).toContain('用户在改动页留下了 2 条代码评审批注');
+    expect(call.directive).toContain('src/a.ts:10');
+    expect(call.directive).toContain('删除这段旧逻辑');
+    expect(call.record).toContain('已发送 2 条代码评审批注');
+    const msgs = store.listMessages(taskId);
+    const userMsgs = msgs.filter((m) => m.role === 'user');
+    expect(userMsgs).toHaveLength(1);
+    expect(userMsgs[0].content).toBe(expectedList);
+    // 有用户原文时不再额外落 system 记录（避免任务对话里重复）
+    expect(msgs.filter((m) => m.role === 'system')).toHaveLength(0);
+    expect(store.listReviewComments(taskId, 'sent').map((c) => c.id).sort()).toEqual(['rc-1', 'rc-2']);
+  });
+
+  test('addReviewComments 待验收时：走 rework，批注列表仍以原文落 role:user，处理指令与系统记录随轮交付', async () => {
+    const dir = makeDir('review-comments-rework');
+    const store = makeStore(dir);
+    const taskId = 'task-review-comments-rework';
+    createTask(store, taskId, dir);
+    const runner = new StubRunner(store);
+    const orch = new WorkflowOrchestrator(store, runner);
+    const t = Date.now();
+    store.upsertTaskPlan({
+      taskId,
+      summary: '已完成',
+      status: 'completed',
+      pauseReason: null,
+      pauseKind: null,
+      error: null,
+      runCount: 0,
+      createdAt: t,
+      updatedAt: t,
+      version: 1,
+      approvedAt: null,
+      acceptedAt: null,
+      reworkCount: 0,
+    });
+    store.updateTask(taskId, { status: 'done' });
+    store.insertReviewComment({
+      id: 'rc-rw-1',
+      taskId,
+      filePath: 'src/c.ts',
+      lineNo: 3,
+      side: 'new',
+      lineText: 'doThing();',
+      body: '异常分支要补测试',
+      status: 'open',
+      createdAt: t,
+      sentAt: null,
+    });
+
+    const res = orch.addReviewComments(taskId);
+    await tick();
+    expect(res.mode).toBe('rework');
+    expect(res.sent).toBe(1);
+    expect(store.getTaskPlan(taskId)?.reworkCount).toBe(1);
+    expect(store.getTaskPlan(taskId)?.status).toBe('executing');
+    expect(runner.calls).toHaveLength(1);
+    const call = runner.calls[0];
+    const expectedList = ['- src/c.ts:3（新增行） 「doThing();」', '  批注：异常分支要补测试'].join('\n');
+    expect(call.content).toBe(expectedList);
+    expect(call.content).not.toContain('用户在改动页留下了');
+    expect(call.directive).toContain('用户在改动页留下了 1 条代码评审批注');
+    expect(call.directive).toContain('异常分支要补测试');
+    // rework 路径沿用 reworkWithInput 的简洁系统记录
+    expect(call.record).toContain('已发送 1 条代码评审批注');
+    const userMsgs = store.listMessages(taskId).filter((m) => m.role === 'user');
+    expect(userMsgs).toHaveLength(1);
+    expect(userMsgs[0].content).toBe(expectedList);
+  });
 });
 
 describe('一次性迁移：旧前缀 user 消息转为 system', () => {

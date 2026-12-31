@@ -130,6 +130,8 @@ interface ReviewCall {
   index: number;
   sessionId: string;
   prompt: string;
+  /** 验证工单是否以系统记录（而非用户原话）交付：隐藏子会话不冒充用户发言。 */
+  asSystemRecord: boolean;
   ctx: WorkflowHookContext;
 }
 
@@ -174,8 +176,9 @@ class FakeRunner implements WorkflowRunnerLike {
 
   async runWorkflowTurn(
     sessionId: string,
-    content: string,
-    wf: WorkflowRunInfo
+    content: string | null,
+    wf: WorkflowRunInfo,
+    opts: { attachmentIds?: string[]; systemDirective?: string; systemRecord?: string } = {}
   ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message?: any; eventSeq?: number }> {
     const runId = `fake-run-${++fakeSeq}`;
     const ctx: WorkflowHookContext = {
@@ -187,7 +190,10 @@ class FakeRunner implements WorkflowRunnerLike {
     };
     const result: WorkflowTurnResult = { status: 'completed' };
     if (wf.mode === 'review') {
-      const call: ReviewCall = { index: this.reviewCalls.length, sessionId, prompt: content, ctx };
+      // 验证工单由编排器以系统记录交付（content 为空 + systemRecord）；隐藏子会话不冒充用户原话。
+      const asSystemRecord = content == null && !!opts.systemRecord;
+      const prompt = content ?? opts.systemRecord ?? '';
+      const call: ReviewCall = { index: this.reviewCalls.length, sessionId, prompt, asSystemRecord, ctx };
       this.reviewCalls.push(call);
       const args = await this.onReview(call);
       if (args && this.workflowHooks?.recordVerification) {
@@ -196,9 +202,10 @@ class FakeRunner implements WorkflowRunnerLike {
       }
       return { runId, result: Promise.resolve(result), message: undefined, eventSeq: 0 };
     }
-    // 总控 / 合并等非 review 回合：落库用户消息（真实 Runner 同款语义）并记录提示词。
-    this.coordinatorCalls.push({ content, wf, sessionId });
-    const message = this.store.addMessage(sessionId, { role: 'user', content });
+    // 总控 / 合并等非 review 回合：落库消息（真实 Runner 同款语义）并记录提示词。
+    const text = content ?? opts.systemRecord ?? '';
+    this.coordinatorCalls.push({ content: text, wf, sessionId });
+    const message = this.store.addMessage(sessionId, { role: content == null ? 'system' : 'user', content: text });
     return { runId, result: Promise.resolve({ status: 'completed' } as WorkflowTurnResult), message, eventSeq: 0 };
   }
 
@@ -494,6 +501,9 @@ describe('complete_task 验证门禁与自动返工', () => {
     expect(runner.reviewCalls[1].sessionId).toBe(runner.reviewCalls[0].sessionId);
     expect(runner.reviewCalls[1].prompt).toContain('record_verification');
     expect(runner.reviewCalls[1].prompt).toContain('系统提醒');
+    // 验证工单与提醒都以系统记录交付（隐藏子会话不冒充用户发言，原文仍在 reviewer 会话历史里）
+    expect(runner.reviewCalls[0].asSystemRecord).toBe(true);
+    expect(runner.reviewCalls[1].asSystemRecord).toBe(true);
     const revs = reviewsOf(store, taskId);
     expect(revs).toHaveLength(1);
     expect(recordOf(revs[0]).passed).toBe(true);
