@@ -4,6 +4,7 @@ import { api, errMsg } from '../../api';
 import { buildChatRenderItems } from '../../lib/chatTurnGroups';
 import { cx } from '../../lib/cx';
 import { formatDuration } from '../../lib/format';
+import { isErrorMessage, isSystemMessage, isUserMessage } from '../../lib/messageRole';
 import type { LiveState, UiMessage, UiToolCall, WorkflowWorker } from '../../types';
 import { Markdown } from '../Markdown';
 import { Modal } from '../ui/Overlays';
@@ -462,7 +463,15 @@ function SubagentProcessStep({ message }: { message: UiMessage }) {
 }
 
 function SubagentMessage({ message }: { message: UiMessage }) {
-  if (message.role === 'user') {
+  if (isSystemMessage(message)) {
+    return (
+      <div className="subagent-tm is-system">
+        <div className="subagent-tm-role">系统通知</div>
+        <div className="subagent-tm-body subagent-tm-plain">{message.content}</div>
+      </div>
+    );
+  }
+  if (isUserMessage(message)) {
     return (
       <div className="subagent-tm is-user">
         <div className="subagent-tm-role">提示</div>
@@ -470,7 +479,7 @@ function SubagentMessage({ message }: { message: UiMessage }) {
       </div>
     );
   }
-  if (message.role === 'error') {
+  if (isErrorMessage(message)) {
     return (
       <div className="subagent-tm is-error">
         <div className="subagent-tm-role">错误</div>

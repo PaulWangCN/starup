@@ -19,7 +19,7 @@ interface UiToolCallLike {
 }
 interface UiMessageLike {
   id: string;
-  role: 'user' | 'assistant' | 'error';
+  role: 'user' | 'assistant' | 'error' | 'system';
   content: string;
   reasoning?: string | null;
   createdAt?: number;
@@ -193,6 +193,24 @@ describe('任务页「与总控对话」过程折叠边界（buildChatRenderItem
     expect(items.every((i) => i.kind === 'message')).toBe(true);
     expect(items.map((i) => i.key)).toEqual(['a1', 'e1', 'a2']);
     expect(dumpAll(items).map((m) => m.id)).toEqual(['a1', 'e1', 'a2']);
+  });
+
+  test('system 消息插在组中间会打断分组：system 逐条输出、不进入折叠体，消息守恒', () => {
+    const list: UiMessageLike[] = [
+      msg('a1', '', { runId: 'r1', createdAt: 1000, toolCalls: [call('t1')] }),
+      { id: 's1', role: 'system', content: '【开始任务】请现在开始推进这个任务。', createdAt: 1100, runId: 'r1' },
+      msg('a2', '恢复后的回答', { runId: 'r1', createdAt: 1200 }),
+    ];
+    const items = buildChatRenderItems(list);
+    expect(items.every((i) => i.kind === 'message')).toBe(true);
+    expect(items.map((i) => i.key)).toEqual(['a1', 's1', 'a2']);
+    expect(dumpAll(items).map((m) => m.id)).toEqual(['a1', 's1', 'a2']);
+    // 任何 process 项的 process/final 里都不能出现 system 消息
+    for (const item of items) {
+      if (item.kind === 'process') {
+        expect([...item.process, item.final].some((m) => m.role === 'system')).toBe(false);
+      }
+    }
   });
 
   test('长会话多轮 + 混合消息：所有 key 唯一、消息守恒、每轮独立折叠', () => {

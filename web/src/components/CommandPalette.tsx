@@ -30,6 +30,7 @@ import { useTheme } from '../hooks/useTheme';
 import { requestNewChat } from '../lib/desktop';
 import { pickDefaultWorkspaceId } from '../lib/sessionDefaults';
 import { cx } from '../lib/cx';
+import { messageRoleLabel } from '../lib/messageRole';
 import { useDialogBehavior } from './ui/dialog';
 import type { SearchHit } from '../types';
 import './CommandPalette.css';
@@ -74,19 +75,6 @@ function hitIcon(kind: SearchHit['kind']): ReactNode {
   if (kind === 'task') return <SquareKanban size={15} />;
   if (kind === 'session') return <MessageSquare size={15} />;
   return <Sparkles size={15} />;
-}
-
-function roleLabel(role?: string): string {
-  switch (role) {
-    case 'user':
-      return '你';
-    case 'assistant':
-      return '助手';
-    case 'error':
-      return '错误';
-    default:
-      return role || '消息';
-  }
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -266,7 +254,7 @@ export function CommandPalette() {
             icon: hitIcon(kind),
             title: h.title || '未命名',
             subtitle: h.snippet || undefined,
-            badge: kind === 'message' ? roleLabel(h.role) : undefined,
+            badge: kind === 'message' ? messageRoleLabel(h.role) : undefined,
             run: () => {
               closePalette();
               navigate(hitPath(h));

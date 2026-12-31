@@ -353,6 +353,15 @@
   color: var(--danger);
 }
 
+/* 系统通知 / 系统触发记录（role==='system'）：中性提示色，与任务页 .task-msg.is-system 的 warn 角色标签一致 */
+.subagent-tm.is-system .subagent-tm-role {
+  color: var(--warn);
+}
+
+.subagent-tm.is-system .subagent-tm-body {
+  color: var(--text-3);
+}
+
 .subagent-tm-plain {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

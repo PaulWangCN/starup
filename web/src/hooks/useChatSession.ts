@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errMsg } from '../api';
 import { useInvalidate } from '../lib/events';
 import { reconcileMessages } from '../lib/messageReconcile';
+import { isErrorMessage, isUserMessage } from '../lib/messageRole';
 import type { LiveState, LiveToolCall, MessagesResponse, RateLimitWaitInfo, Session, SessionEvent, SessionUsageView, UiMessage } from '../types';
 
 export type StreamState = 'idle' | 'connecting' | 'open' | 'reconnecting';
@@ -50,7 +51,8 @@ function upsertMessage(list: UiMessage[], msg: UiMessage): UiMessage[] {
   let insertAt = list.length;
   for (let i = 0; i < list.length; i++) {
     const m = list[i];
-    if (m.createdAt > msg.createdAt || (m.createdAt === msg.createdAt && msg.role === 'user' && m.role !== 'user')) {
+    // 同一时间戳下用户消息排在前面；system / assistant / error 都算非用户消息（不只是 assistant）。
+    if (m.createdAt > msg.createdAt || (m.createdAt === msg.createdAt && isUserMessage(msg) && !isUserMessage(m))) {
       insertAt = i;
       break;
     }
@@ -568,7 +570,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
       if (!sessionId) return;
       await api.retrySession(sessionId, runId ?? undefined);
       if (errorMessageId) {
-        setMessages((prev) => prev.filter((m) => !(m.id === errorMessageId && m.role === 'error')));
+        setMessages((prev) => prev.filter((m) => !(m.id === errorMessageId && isErrorMessage(m))));
       }
       setRunning(true);
       runningRef.current = true;
