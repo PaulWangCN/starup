@@ -96,6 +96,8 @@ export function computePhase(input: PhaseInput): PhaseInfo {
     hint = '任务不会再执行；历史记录与产出仍可查看。';
   } else if (phase === 'done') {
     // 验收通过即「已完成」：交付流水线仍在后台继续，失败时通过 attention 提示，不改变阶段。
+    // 优先级固定为 approval → question → delivery（同轮只暴露最需要用户先处理的一项），三者都置 waitingOnYou=true；
+    // 收件箱据此判定：已完成任务只要有 attention 就不算关闭，必须让用户看到（无 attention 才按已关闭收敛）。
     const status = delivery?.status ?? null;
     if (pendingApprovals > 0) {
       // 交付/冲突自动处理期间模型发起审批：优先让用户看到并处理。

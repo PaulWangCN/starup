@@ -23,15 +23,16 @@ export function buildInbox(store: Store): InboxView {
   const tasks = store.listTaskSessionRows();
   const batch = loadTaskBatchContext(store);
   const titleOf = new Map<string, string>();
-  // 已完成 / 已取消的任务不需要再在收件箱里提醒：其遗留汇报一并视为已处理。
-  // 交付失败待处理（已完成但 attention kind=delivery）是例外：单独以派生待办进入「等你回复」，见下方。
+  // 已取消任务一律视为关闭；已完成任务只有在没有任何 attention（无待答提问 / 待审批 / 交付失败）时才算关闭：
+  // 已完成任务仍有待处理事项时必须让用户看到（提问进 waiting、审批进 approval、交付失败进 waiting 派生待办），
+  // 只有真正收尾的已完成任务才把遗留汇报一并视为已处理。
   const closedTaskIds = new Set<string>();
   const phaseByTask = new Map<string, ReturnType<typeof buildPhaseInfoFromBatch>>();
   for (const t of tasks) {
     titleOf.set(t.id, t.title);
     const info = buildPhaseInfoFromBatch(batch, t);
     phaseByTask.set(t.id, info);
-    if (info.phase === 'done' || info.phase === 'cancelled') closedTaskIds.add(t.id);
+    if (info.phase === 'cancelled' || (info.phase === 'done' && !info.attention)) closedTaskIds.add(t.id);
   }
 
   // 「等你回复」：总控结束本轮后等你回复（awaiting_user），以及尚未回答的 ask_user 提问。

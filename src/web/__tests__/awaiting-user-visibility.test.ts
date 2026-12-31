@@ -209,7 +209,7 @@ describe('任务阶段：等待回复/等待回答可见', () => {
 });
 
 describe('收件箱「等你回复」分组', () => {
-  test('包含 awaiting_user 任务与 pending 问题；已交付/已取消跳过；清空后消失；同任务不重复', () => {
+  test('包含 awaiting_user 任务与 pending 问题；已完成但仍待处理（待答提问）的必须展示、已完成无待处理与已取消跳过；清空后消失；同任务不重复', () => {
     createTask('t-wait', '等待回复任务');
     setPlan('t-wait', { status: 'executing', pauseKind: 'awaiting_user', pauseReason: '请确认是否按方案 A 实施', updatedAt: 30_000 });
 
@@ -221,10 +221,12 @@ describe('收件箱「等你回复」分组', () => {
     setPlan('t-both', { status: 'executing', pauseKind: 'awaiting_user', pauseReason: '等你' });
     insertQuestion('q-both', 't-both', '确认吗？');
 
-    createTask('t-delivered', '已交付', 'done');
-    setPlan('t-delivered', { status: 'completed', acceptedAt: 40_000, pauseKind: 'awaiting_user', pauseReason: '历史' });
+    // 已完成任务仍有待答提问（attention kind=question）：不算关闭，提问必须进入收件箱；
+    // 同任务虽有历史 awaiting_user 暂停，但已有提问条目，不重复出 waiting 条目。
+    createTask('t-done-question', '已完成待答', 'done');
+    setPlan('t-done-question', { status: 'completed', acceptedAt: 40_000, pauseKind: 'awaiting_user', pauseReason: '历史' });
     store.upsertTaskDelivery({
-      taskId: 't-delivered',
+      taskId: 't-done-question',
       status: 'done',
       lastAction: 'commit',
       commit: 'abc123',
@@ -237,7 +239,12 @@ describe('收件箱「等你回复」分组', () => {
       pushedAt: null,
       updatedAt: 40_000,
     });
-    insertQuestion('q-delivered', 't-delivered', '已交付遗留问题');
+    insertQuestion('q-done', 't-done-question', '已完成任务遗留提问');
+
+    // 已完成且无任何 attention（无待答提问 / 待审批 / 交付失败）：视为已关闭，
+    // 即使计划上残留 awaiting_user 暂停标记也不进入收件箱。
+    createTask('t-done-idle', '已完成无待办', 'done');
+    setPlan('t-done-idle', { status: 'completed', acceptedAt: 40_000, pauseKind: 'awaiting_user', pauseReason: '历史' });
 
     createTask('t-cancelled', '已取消', 'cancelled');
     setPlan('t-cancelled', { status: 'cancelled', pauseKind: 'awaiting_user', pauseReason: '历史' });
@@ -245,9 +252,17 @@ describe('收件箱「等你回复」分组', () => {
     const view = buildInbox(store);
     const waiting = view.groups.find((g) => g.key === 'waiting')!;
     expect(waiting.label).toBe('等你回复');
-    expect(waiting.items.map((i) => i.id).sort()).toEqual(['question:q-both', 'question:q-inbox', 'waiting:t-wait']);
-    expect(waiting.count).toBe(3);
-    expect(view.total).toBeGreaterThanOrEqual(3);
+    expect(waiting.items.map((i) => i.id).sort()).toEqual([
+      'question:q-both',
+      'question:q-done',
+      'question:q-inbox',
+      'waiting:t-wait',
+    ]);
+    expect(waiting.count).toBe(4);
+    expect(view.total).toBeGreaterThanOrEqual(4);
+    const doneQItem = waiting.items.find((i) => i.id === 'question:q-done')!;
+    expect(doneQItem.taskId).toBe('t-done-question');
+    expect(doneQItem.summary).toContain('总控在等你回答');
 
     const qItem = waiting.items.find((i) => i.id === 'question:q-inbox')!;
     expect(qItem.taskTitle).toBe('等待回答任务');

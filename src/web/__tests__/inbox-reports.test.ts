@@ -1,7 +1,8 @@
 /**
  * 收件箱「总控汇报」消项回归：
  * - 已读汇报不进入收件箱；
- * - 已交付 / 已取消任务的遗留汇报（read_at 为空）也不再显示；
+ * - 已完成且无任何待处理事项（无待答提问 / 待审批 / 交付失败）的任务，以及已取消任务的遗留汇报（read_at 为空）不再显示；
+ * - 已完成但仍有待处理事项（attention 非空，例如待答提问）的任务不算关闭，未读汇报照常进入收件箱；
  * - 待验收 / 进行中任务的未读汇报仍保留；
  * - markReportsReadByTask 只标记该任务的未读汇报；
  * - 最新 100 条的截断发生在过滤之后。
@@ -84,6 +85,26 @@ function addReport(id: string, taskId: string, createdAt: number): void {
   store.insertReport({ id, taskId, title: `汇报 ${id}`, summary: `摘要 ${id}`, body: null, createdAt, readAt: null });
 }
 
+function addPendingQuestion(id: string, taskId: string): void {
+  store.insertQuestion({
+    id,
+    taskId,
+    sessionId: taskId,
+    runId: null,
+    agentName: '总控',
+    title: `问题 ${id}`,
+    detail: '',
+    options: [],
+    allowMultiple: false,
+    allowFreeText: true,
+    status: 'pending',
+    selected: [],
+    answerText: '',
+    createdAt: Date.now(),
+    answeredAt: null,
+  });
+}
+
 function reportItems() {
   return buildInbox(store).groups.find((g) => g.key === 'report')?.items ?? [];
 }
@@ -107,7 +128,7 @@ afterEach(() => {
   }
 });
 
-test('已读汇报与已交付/已取消任务的遗留汇报不进入收件箱；待验收与进行中任务的未读汇报保留', () => {
+test('已读汇报与已完成（无待处理）/已取消任务的遗留汇报不进入收件箱；待验收与进行中任务的未读汇报保留', () => {
   const base = 10_000;
 
   createTask('task-awaiting', '待验收任务', 'done');
@@ -120,10 +141,11 @@ test('已读汇报与已交付/已取消任务的遗留汇报不进入收件箱�
   addReport('rep-read', 'task-developing', base + 3);
   store.markReportRead('rep-read');
 
-  createTask('task-delivered', '已交付任务', 'done');
-  setPlan('task-delivered', { status: 'completed', acceptedAt: base + 100 });
+  // 已完成且无任何 attention（交付已成功、无待答提问/审批）：视为已关闭，遗留汇报不再展示
+  createTask('task-done-closed', '已完成任务', 'done');
+  setPlan('task-done-closed', { status: 'completed', acceptedAt: base + 100 });
   store.upsertTaskDelivery({
-    taskId: 'task-delivered',
+    taskId: 'task-done-closed',
     status: 'done',
     lastAction: 'commit',
     commit: 'abc123',
@@ -136,7 +158,7 @@ test('已读汇报与已交付/已取消任务的遗留汇报不进入收件箱�
     pushedAt: null,
     updatedAt: base + 100,
   });
-  addReport('rep-delivered-legacy', 'task-delivered', base + 4);
+  addReport('rep-done-legacy', 'task-done-closed', base + 4);
 
   createTask('task-cancelled', '已取消任务', 'cancelled');
   setPlan('task-cancelled', { status: 'cancelled' });
@@ -148,8 +170,36 @@ test('已读汇报与已交付/已取消任务的遗留汇报不进入收件箱�
   expect(reportGroup?.count).toBe(2);
   expect(view.total).toBe(2);
   // 收件箱消项不改写原始汇报：任务页仍能读到全部汇报
-  expect(store.listReports('task-delivered')).toHaveLength(1);
+  expect(store.listReports('task-done-closed')).toHaveLength(1);
   expect(store.listReports('task-cancelled')).toHaveLength(1);
+});
+
+test('已完成但仍有待处理事项（attention kind=question）的任务不算关闭：未读汇报仍进入收件箱', () => {
+  createTask('task-done-attention', '已完成但待答任务', 'done');
+  setPlan('task-done-attention', { status: 'completed', acceptedAt: 60_000 });
+  store.upsertTaskDelivery({
+    taskId: 'task-done-attention',
+    status: 'done',
+    lastAction: 'commit',
+    commit: 'abc123',
+    mergeCommit: null,
+    mergedAt: null,
+    branch: null,
+    baseBranch: null,
+    error: null,
+    attempts: 1,
+    pushedAt: null,
+    updatedAt: 60_000,
+  });
+  addPendingQuestion('q-done-attention', 'task-done-attention');
+  addReport('rep-done-attention', 'task-done-attention', 60_001);
+
+  const items = reportItems();
+  expect(items.map((it) => it.reportId)).toEqual(['rep-done-attention']);
+
+  // 回答提问后 attention 消失 → 任务视为关闭，汇报不再展示
+  store.answerQuestion('q-done-attention', { status: 'answered', selected: [], answerText: '好', answeredAt: Date.now() });
+  expect(reportItems()).toHaveLength(0);
 });
 
 test('markReportsReadByTask 只标记该任务的未读汇报，其他任务不受影响', () => {
