@@ -868,7 +868,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const pausedState = rawPhase === 'paused' || plan?.status === 'paused';
   const isPaused = !!plan?.pauseKind || pausedState;
   const attention = session?.task?.attention ?? null;
-  // 待你处理：任务执行中且后端给出了 attention（等你回答/回复/确认、待审批、失败等），与看板「待你处理」列同口径。
+  // 待你处理：执行中且后端给出了 attention（等你回答/回复/确认、待审批、失败等），
+  // 或已完成但仍有 approval / question 在等你（审批、验收后冲突处理回合的提问）；与看板「待你处理」列同口径。
   const attentionWaiting = isAttentionWaiting(phase, attention);
   const attentionHint = taskAttentionHint(attention);
   // 已完成任务的交付失败/合并冲突提示：任务仍是「已完成」，只是交付动作待处理。
@@ -1972,7 +1973,15 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   <div className="task-eyebrow">此刻</div>
                   <h2 className="task-now-title">
                     {completedState
-                      ? '任务已完成'
+                      ? attentionWaiting
+                        ? // 已验收但还有审批/提问在等你：此刻优先告诉你等什么（与看板「待你处理」列同口径）。
+                          taskStatusNextText(phase, {
+                            running,
+                            pauseKind: plan?.pauseKind,
+                            attention,
+                            verificationCap: !!verificationDecision,
+                          })
+                        : '任务已完成'
                       : verificationDecision
                         ? `验证连续 ${verificationDecision.rounds} 轮未通过，等你决定：继续修复、打回重做或验收当前交付`
                         : taskStatusNextText(phase, {
@@ -2002,7 +2011,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     )}
                   </>
                 )}
-                {completedState && (
+                {completedState && !attentionWaiting && (
                   <DeliveryStatusBadge delivery={deliveryView} acceptedAt={acceptedAt} />
                 )}
               </div>
