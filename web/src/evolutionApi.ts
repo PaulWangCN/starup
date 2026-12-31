@@ -10,7 +10,6 @@ import type {
   EvolutionMetrics,
   EvolutionPreference,
   EvolutionPreferenceCategory,
-  EvolutionPreferenceEvidenceSample,
   EvolutionPreferenceStatus,
   EvolutionTrendPoint,
 } from '../../src/shared/apiTypes';
@@ -76,9 +75,6 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 // ------------------------------------------------------------------ 前端独有 / 尚未收敛的 Evolution 类型（共享类型见 src/shared/apiTypes.ts）
-
-/** 与后端 EvolutionPreferenceEvidenceSample 同一形状；保留本文件既有导出名。 */
-export type EvolutionEvidenceSample = EvolutionPreferenceEvidenceSample;
 
 export interface EvolutionOverview {
   generatedAt: number;

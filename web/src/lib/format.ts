@@ -1,5 +1,4 @@
 // 通用格式化 / 小工具
-import type { TaskStatus } from '../types';
 
 export function relativeTime(ts: number | null | undefined, now = Date.now()): string {
   if (!ts) return '—';
@@ -40,19 +39,6 @@ export function formatClock(ts: number): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-export function formatBytes(n: number | null | undefined): string {
-  if (n === null || n === undefined || Number.isNaN(n)) return '—';
-  if (n < 1024) return `${n} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let v = n / 1024;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2)} ${units[i]}`;
-}
-
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || Number.isNaN(ms)) return '';
   if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
@@ -87,21 +73,6 @@ export function basename(p: string): string {
   return parts.length ? parts[parts.length - 1] : p;
 }
 
-/** 把 #rrggbb 颜色转成带透明度的 rgba；解析失败时退回强调色 */
-export function colorWithAlpha(color: string | null | undefined, alpha: number, fallback = '91,140,255'): string {
-  if (!color) return `rgba(${fallback}, ${alpha})`;
-  let hex = color.trim();
-  if (/^#[0-9a-fA-F]{3}$/.test(hex)) {
-    hex = `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`;
-  }
-  const m = /^#([0-9a-fA-F]{6})$/.exec(hex);
-  if (m) {
-    const num = parseInt(m[1], 16);
-    return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${alpha})`;
-  }
-  return `rgba(${fallback}, ${alpha})`;
-}
-
 export function prettyJson(raw: string): string {
   const trimmed = raw?.trim() ?? '';
   if (!trimmed) return '';
@@ -119,19 +90,6 @@ export function truncate(text: string, max: number): string {
 
 export function firstLine(text: string): string {
   return (text || '').split(/\r?\n/).map((l) => l.trim()).find(Boolean) ?? '';
-}
-
-export function statusLabel(status: TaskStatus): string {
-  switch (status) {
-    case 'in_progress':
-      return '执行中';
-    case 'done':
-      return '已完成';
-    case 'cancelled':
-      return '已取消';
-    default:
-      return status || '未知阶段';
-  }
 }
 
 /** 把模型目录同步时间格式化为紧凑的本地时间（用于卡片与编辑弹窗）。 */

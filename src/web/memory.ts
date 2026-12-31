@@ -42,7 +42,6 @@ import {
   checkMemoryText,
   memoryDate,
   memorySimilarity,
-  memoryTokens as memoryTokensSet,
   normalizeMemoryText,
   rankMemoryEntries,
   shortMemoryId,
@@ -1069,9 +1068,4 @@ export class WebMemoryService {
 /** 候选在摘要中展示的时效：超过 TTL 的候选不再展示（即便尚未被 prune）。 */
 function memoryDateFresh(createdAt: number, now: number): boolean {
   return now - createdAt <= MEMORY_CANDIDATE_TTL_MS;
-}
-
-// 保留旧导出：部分脚本/文档引用 memoryTokens（现在位于 memoryCore）。
-export function memoryTokens(text: string): string[] {
-  return Array.from(memoryTokensSet(text));
 }

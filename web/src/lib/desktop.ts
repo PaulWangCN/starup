@@ -261,18 +261,6 @@ export function onDesktopUpdateState(handler: (state: StarUpUpdateState) => void
   }
 }
 
-/** 订阅主进程菜单命令；非桌面或桥不支持时返回空取消函数。 */
-export function onDesktopCommand(handler: (command: StarUpDesktopCommand) => void): () => void {
-  const bridge = getDesktopBridge();
-  if (!bridge || typeof bridge.onCommand !== 'function') return () => undefined;
-  try {
-    const unsubscribe = bridge.onCommand(handler);
-    return typeof unsubscribe === 'function' ? unsubscribe : () => undefined;
-  } catch {
-    return () => undefined;
-  }
-}
-
 /** 仅写入会话级标记（不派发事件），用于引导关闭后由新挂载的对话页消费。 */
 export function markPendingNewChat(): void {
   if (!hasWindow()) return;
