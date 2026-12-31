@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, type ReactNode } from 'react';
 import {
   Activity,
+  BookmarkCheck,
   Brain,
   ChartNoAxesColumn,
   Network,
@@ -21,8 +22,9 @@ const MemoryPage = lazy(() => import('./MemoryPage').then((m) => ({ default: m.M
 const UsagePage = lazy(() => import('./UsagePage').then((m) => ({ default: m.UsagePage })));
 const ReliabilityPage = lazy(() => import('./ReliabilityPage').then((m) => ({ default: m.ReliabilityPage })));
 const SelfIterationPage = lazy(() => import('./SelfIterationPage').then((m) => ({ default: m.SelfIterationPage })));
+const SearchCachePage = lazy(() => import('./SearchCachePage').then((m) => ({ default: m.SearchCachePage })));
 
-type CapabilityId = 'mcp' | 'hooks' | 'codegraph' | 'memory' | 'usage' | 'reliability' | 'iteration';
+type CapabilityId = 'mcp' | 'hooks' | 'codegraph' | 'memory' | 'usage' | 'reliability' | 'iteration' | 'searchcache';
 
 interface CapabilityItem {
   id: CapabilityId;
@@ -76,12 +78,18 @@ const CAPABILITY_GROUPS: CapabilityGroup[] = [
       { id: 'usage', label: '用量与成本', hint: '查看模型调用账本、token 消耗与成本估算。', icon: <ChartNoAxesColumn size={15} aria-hidden="true" /> },
       { id: 'reliability', label: '可靠性', hint: '任务级 Trace、失败归因与运行质量指标。', icon: <Activity size={15} aria-hidden="true" /> },
       { id: 'iteration', label: '自迭代', hint: '审阅习惯偏好与源码进化建议，让 StarUp 慢慢更懂你。', icon: <RefreshCw size={15} aria-hidden="true" /> },
+      {
+        id: 'searchcache',
+        label: '搜索缓存',
+        hint: '本地联网搜索缓存：查看缓存结果集与结果项状态，支持复核、标失效与删除。',
+        icon: <BookmarkCheck size={15} aria-hidden="true" />,
+      },
     ],
   },
 ];
 
-/** 能力页壳承接的路由名：`#/capabilities` 之外，7 个子页的原地址也直接落在壳里。 */
-const CAPABILITY_ROUTE_NAMES: RouteName[] = ['mcp', 'hooks', 'codegraph', 'memory', 'usage', 'reliability', 'iteration'];
+/** 能力页壳承接的路由名：`#/capabilities` 之外，各子页的原地址也直接落在壳里。 */
+const CAPABILITY_ROUTE_NAMES: RouteName[] = ['mcp', 'hooks', 'codegraph', 'memory', 'usage', 'reliability', 'iteration', 'searchcache'];
 
 /** 路由名 → 当前选中的二级菜单项；`#/capabilities`（入口）默认落到 MCP。 */
 function activeCapabilityOf(routeName: RouteName | undefined): CapabilityId {
@@ -193,6 +201,7 @@ export function CapabilitiesPage({ routeName }: { routeName?: RouteName } = {}) 
               {active === 'usage' && <UsagePage embedded />}
               {active === 'reliability' && <ReliabilityPage embedded />}
               {active === 'iteration' && <SelfIterationPage embedded />}
+              {active === 'searchcache' && <SearchCachePage embedded />}
             </Suspense>
           </div>
         </div>

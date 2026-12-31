@@ -1,59 +1,70 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Globe, KeyRound, RefreshCw, Search, ShieldCheck, XCircle } from 'lucide-react';
+import { Activity, AlertTriangle, CheckCircle2, Globe, RefreshCw, Search, ShieldCheck, XCircle } from 'lucide-react';
 import { api, errMsg } from '../../api';
 import type {
   WebSearchConfigUpdate,
   WebSearchConfigView,
+  WebSearchEngineHealth,
   WebSearchEngineId,
-  WebSearchKeyedProvider,
   WebSearchProviderId,
   WebSearchTestResult,
 } from '../../types';
 import { useToast } from '../ToastProvider';
-import { Badge, Button, Spinner } from '../ui';
+import { Badge, Button, Spinner, Switch } from '../ui';
 import '../../styles/settings-websearch.css';
+
+/** 全部无密钥搜索引擎（与服务端 WEB_SEARCH_ENGINES 顺序一致）。 */
+const ENGINE_ORDER: WebSearchEngineId[] = [
+  'bing-rss',
+  'duckduckgo',
+  'wikipedia',
+  'brave-html',
+  'mojeek',
+  'google-html',
+  'marginalia',
+];
 
 const ENGINE_LABEL: Record<WebSearchEngineId, string> = {
   'bing-rss': 'Bing RSS',
   duckduckgo: 'DuckDuckGo',
   wikipedia: '维基百科',
-  searxng: 'SearXNG',
-  tavily: 'Tavily',
-  brave: 'Brave Search',
-  exa: 'Exa',
+  'brave-html': 'Brave（HTML）',
+  mojeek: 'Mojeek',
+  'google-html': 'Google（HTML）',
+  marginalia: 'Marginalia',
+};
+
+interface EngineMeta {
+  /** 该引擎是否通过抓取搜索页实现（best-effort，可能被限流或改版影响）。 */
+  bestEffort: boolean;
+  hint: string;
+}
+
+const ENGINE_META: Record<WebSearchEngineId, EngineMeta> = {
+  'bing-rss': { bestEffort: false, hint: 'RSS 接口，稳定且默认启用' },
+  duckduckgo: { bestEffort: false, hint: 'HTML 接口，默认启用' },
+  wikipedia: { bestEffort: false, hint: '维基百科条目检索，默认启用，适合百科类查询' },
+  'brave-html': { bestEffort: true, hint: '独立索引；默认启用，best-effort' },
+  mojeek: { bestEffort: true, hint: '独立索引；默认启用，best-effort' },
+  'google-html': { bestEffort: true, hint: '默认关闭；best-effort，易被限流或触发验证码' },
+  marginalia: { bestEffort: true, hint: '小型独立索引，偏技术长文；默认关闭，best-effort' },
 };
 
 const MODE_GROUPS: Array<{ label: string; options: Array<{ value: WebSearchProviderId; label: string }> }> = [
   {
     label: '推荐',
     options: [
-      { value: 'auto', label: '自动（增强源优先，免费来源兜底）' },
-      { value: 'keyless', label: '仅免费无密钥来源' },
+      { value: 'auto', label: '自动（并发查询全部已启用引擎，结果按 RRF 融合）' },
+      { value: 'keyless', label: '仅经典免费三源（Bing RSS / DuckDuckGo / 维基百科）' },
     ],
   },
   {
-    label: '自建 / 增强 API',
-    options: [
-      { value: 'searxng', label: 'SearXNG 实例' },
-      { value: 'tavily', label: 'Tavily API' },
-      { value: 'brave', label: 'Brave Search API' },
-      { value: 'exa', label: 'Exa API' },
-    ],
+    label: '指定单个搜索引擎',
+    options: ENGINE_ORDER.map((id) => ({
+      value: id as WebSearchProviderId,
+      label: `${ENGINE_LABEL[id]}${ENGINE_META[id].bestEffort ? '（best-effort）' : ''}`,
+    })),
   },
-  {
-    label: '指定免费来源',
-    options: [
-      { value: 'bing-rss', label: 'Bing RSS' },
-      { value: 'duckduckgo', label: 'DuckDuckGo' },
-      { value: 'wikipedia', label: '维基百科' },
-    ],
-  },
-];
-
-const KEY_PROVIDERS: Array<{ id: WebSearchKeyedProvider; label: string; hint: string }> = [
-  { id: 'tavily', label: 'Tavily API Key', hint: '每月有一定免费额度，结果稳定，适合作为主力搜索源' },
-  { id: 'brave', label: 'Brave Search API Key', hint: '独立索引，免费档每月 2000 次查询' },
-  { id: 'exa', label: 'Exa API Key', hint: '语义检索，适合技术资料与文档' },
 ];
 
 const LIMITS = {
@@ -68,9 +79,13 @@ interface FormState {
   fetchPages: string;
   timeoutMs: string;
   proxyUrl: string;
-  searxngUrl: string;
-  keys: Record<WebSearchKeyedProvider, string>;
-  clear: Record<WebSearchKeyedProvider, boolean>;
+  engines: Record<WebSearchEngineId, boolean>;
+}
+
+function enginesFromView(view: WebSearchConfigView): Record<WebSearchEngineId, boolean> {
+  const out = {} as Record<WebSearchEngineId, boolean>;
+  for (const id of ENGINE_ORDER) out[id] = view.engines ? view.engines[id] === true : false;
+  return out;
 }
 
 function formFromView(view: WebSearchConfigView): FormState {
@@ -80,9 +95,7 @@ function formFromView(view: WebSearchConfigView): FormState {
     fetchPages: String(view.fetchPages),
     timeoutMs: String(view.timeoutMs),
     proxyUrl: view.proxyUrl,
-    searxngUrl: view.searxngUrl,
-    keys: { tavily: '', brave: '', exa: '' },
-    clear: { tavily: false, brave: false, exa: false },
+    engines: enginesFromView(view),
   };
 }
 
@@ -90,6 +103,23 @@ function parseBounded(raw: string, limit: { min: number; max: number; def: numbe
   const n = Number(raw);
   if (raw.trim() === '' || !Number.isInteger(n) || n < limit.min || n > limit.max) return null;
   return n;
+}
+
+function engineLabel(engine: string): string {
+  return ENGINE_LABEL[engine as WebSearchEngineId] ?? engine;
+}
+
+function fmtTime(ts: number | null): string {
+  if (!ts) return '—';
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fmtLatency(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return '—';
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(2)} s`;
 }
 
 export function WebSearchPanel() {
@@ -103,12 +133,28 @@ export function WebSearchPanel() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<WebSearchTestResult | null>(null);
+  const [health, setHealth] = useState<WebSearchEngineHealth[] | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
 
   const applyView = useCallback((view: WebSearchConfigView) => {
     setConfig(view);
     const next = formFromView(view);
     setForm(next);
     setSavedSnapshot(JSON.stringify(next));
+  }, []);
+
+  const loadHealth = useCallback(async () => {
+    setHealthLoading(true);
+    try {
+      const res = await api.getWebSearchEngines();
+      setHealth(res.engines);
+      setHealthError(null);
+    } catch (e) {
+      setHealthError(errMsg(e, '加载引擎健康状态失败'));
+    } finally {
+      setHealthLoading(false);
+    }
   }, []);
 
   const load = useCallback(
@@ -126,8 +172,9 @@ export function WebSearchPanel() {
       } finally {
         if (!silent) setLoading(false);
       }
+      void loadHealth();
     },
-    [applyView]
+    [applyView, loadHealth]
   );
 
   useEffect(() => {
@@ -147,6 +194,7 @@ export function WebSearchPanel() {
 
   const dirty = !!form && JSON.stringify(form) !== savedSnapshot;
   const valid = !!form && !!parsed && parsed.maxResults !== null && parsed.fetchPages !== null && parsed.timeoutMs !== null;
+  const enabledCount = form ? ENGINE_ORDER.filter((id) => form.engines[id]).length : 0;
   const rangeErrors = useMemo(() => {
     if (!form || !parsed) return [];
     const errs: string[] = [];
@@ -166,21 +214,14 @@ export function WebSearchPanel() {
       fetchPages: parsed.fetchPages as number,
       timeoutMs: parsed.timeoutMs as number,
       proxyUrl: form.proxyUrl.trim(),
-      searxngUrl: form.searxngUrl.trim(),
+      engines: { ...form.engines },
     };
-    const apiKeys: Partial<Record<WebSearchKeyedProvider, string>> = {};
-    const clearApiKeys: WebSearchKeyedProvider[] = [];
-    for (const { id } of KEY_PROVIDERS) {
-      if (form.clear[id]) clearApiKeys.push(id);
-      else if (form.keys[id].trim()) apiKeys[id] = form.keys[id].trim();
-    }
-    if (Object.keys(apiKeys).length > 0) body.apiKeys = apiKeys;
-    if (clearApiKeys.length > 0) body.clearApiKeys = clearApiKeys;
     try {
       const view = await api.putWebSearchConfig(body);
       applyView(view);
       setTestResult(null);
       toast.success('联网搜索配置已保存，下一次工具调用即生效');
+      void loadHealth();
     } catch (e) {
       const msg = errMsg(e, '保存联网搜索配置失败');
       setSaveError(msg);
@@ -197,7 +238,7 @@ export function WebSearchPanel() {
     try {
       const res = await api.testWebSearch({ query: 'StarUp harness agent' });
       setTestResult(res);
-      if (res.ok) toast.success(`搜索可用：${res.provider ? ENGINE_LABEL[res.provider] : '未知引擎'} · ${res.resultCount ?? 0} 条结果`);
+      if (res.ok) toast.success(`搜索可用：${res.provider ? engineLabel(res.provider) : '未知引擎'} · ${res.resultCount ?? 0} 条结果`);
       else toast.error(res.error || '搜索测试未返回结果，请检查网络或代理配置');
     } catch (e) {
       const msg = errMsg(e, '测试联网搜索失败');
@@ -205,6 +246,7 @@ export function WebSearchPanel() {
       toast.error(msg);
     } finally {
       setTesting(false);
+      void loadHealth();
     }
   };
 
@@ -219,8 +261,8 @@ export function WebSearchPanel() {
             联网搜索
           </h2>
           <p className="section-desc">
-            Agent 通过内置 <code className="mono">web_search</code> 与 <code className="mono">web_fetch</code> 工具检索并阅读网页。默认<strong>自动模式</strong>
-            优先使用你配置的增强源，没有则直接用免费无密钥来源（Bing RSS / DuckDuckGo / 维基百科），单个来源失败会依次回退并自动熔断。抓取页面仅允许公网
+            Agent 通过内置 <code className="mono">web_search</code> 与 <code className="mono">web_fetch</code> 工具检索并阅读网页。全部引擎均为<strong>无密钥</strong>
+            来源：默认<strong>自动模式</strong>并发查询全部已启用引擎（Bing RSS / DuckDuckGo / 维基百科等）后做 RRF 融合，单个引擎失败会自动熔断并跳过。抓取页面仅允许公网
             HTTP(S)，每一跳重定向都会重新校验并拒绝内网、回环与元数据地址，结果按「外部不可信内容」标注。
           </p>
         </div>
@@ -267,15 +309,15 @@ export function WebSearchPanel() {
           )}
 
           <div className="ws-chain" aria-label="当前搜索尝试顺序">
-            <span className="ws-chain-label">当前尝试顺序</span>
+            <span className="ws-chain-label">当前查询引擎</span>
             <div className="ws-chain-items">
               {config.activeChain.length === 0 ? (
-                <span className="ws-chain-empty">无可用引擎：请配置密钥、SearXNG 地址或切回自动 / 免费模式</span>
+                <span className="ws-chain-empty">无可用引擎：请启用至少一个搜索引擎，或切换搜索模式</span>
               ) : (
                 config.activeChain.map((engine, index) => (
                   <span className="ws-chain-item" key={`${engine}-${index}`}>
                     <span className="ws-chain-index">{index + 1}</span>
-                    {ENGINE_LABEL[engine]}
+                    {engineLabel(engine)}
                   </span>
                 ))
               )}
@@ -301,6 +343,7 @@ export function WebSearchPanel() {
                   </optgroup>
                 ))}
               </select>
+              <span className="ws-field-hint">自动与只读免费三源模式下，只查询下方「启用的搜索引擎」中打开的引擎</span>
             </label>
 
             <label className="ws-field">
@@ -358,20 +401,6 @@ export function WebSearchPanel() {
             </label>
 
             <label className="ws-field ws-field-wide">
-              <span className="ws-field-label">SearXNG 实例地址（可选）</span>
-              <input
-                className="ws-input"
-                aria-label="SearXNG 实例地址"
-                type="url"
-                placeholder="例如 https://searx.example.com（自建或可信公共实例）"
-                value={form.searxngUrl}
-                onChange={(e) => patch({ searxngUrl: e.target.value })}
-                spellCheck={false}
-              />
-              <span className="ws-field-hint">选择 SearXNG 模式时必填；留空则不启用</span>
-            </label>
-
-            <label className="ws-field ws-field-wide">
               <span className="ws-field-label">代理地址（可选）</span>
               <input
                 className="ws-input"
@@ -386,59 +415,45 @@ export function WebSearchPanel() {
             </label>
           </div>
 
-          <div className="ws-keys">
-            <div className="ws-keys-head">
-              <KeyRound size={14} aria-hidden="true" />
-              <span>可选增强源密钥</span>
-              <span className="ws-keys-note">均为可选；密钥使用本机主密钥 AES-256-GCM 加密保存，界面只显示掩码</span>
+          <div className="ws-engines">
+            <div className="ws-engines-head">
+              <span>启用的搜索引擎</span>
+              <span className="ws-engines-note">
+                已启用 {enabledCount} / {ENGINE_ORDER.length}；关闭的引擎不会被查询，「自动」模式会并发查询全部已启用引擎
+              </span>
             </div>
-            {KEY_PROVIDERS.map(({ id, label, hint }) => {
-              const status = config.keys[id];
-              const clearing = form.clear[id];
-              return (
-                <div className="ws-key-row" key={id}>
-                  <div className="ws-key-meta">
-                    <span className="ws-key-label">{label}</span>
-                    <span className="ws-key-hint">{hint}</span>
+            <div className="ws-engine-list">
+              {ENGINE_ORDER.map((id) => {
+                const meta = ENGINE_META[id];
+                const on = form.engines[id];
+                return (
+                  <div className="ws-engine-row" key={id}>
+                    <div className="ws-engine-meta">
+                      <span className="ws-engine-label">
+                        {ENGINE_LABEL[id]}
+                        {meta.bestEffort && <Badge variant="outline">best-effort</Badge>}
+                      </span>
+                      <span className="ws-engine-hint">{meta.hint}</span>
+                    </div>
+                    <div className="ws-engine-control">
+                      <span className="ws-engine-state">{on ? '已启用' : '未启用'}</span>
+                      <Switch
+                        checked={on}
+                        label={`启用 ${ENGINE_LABEL[id]}`}
+                        onChange={(next) => patch({ engines: { ...form.engines, [id]: next } })}
+                      />
+                    </div>
                   </div>
-                  <div className="ws-key-control">
-                    {status.configured ? (
-                      <Badge variant={clearing ? 'neutral' : 'accent'} dot>
-                        {clearing ? '保存后清除' : `已配置 ${status.masked}`}
-                      </Badge>
-                    ) : (
-                      <Badge variant="neutral">未配置</Badge>
-                    )}
-                    <input
-                      className="ws-input ws-key-input"
-                      aria-label={label}
-                      type="password"
-                      autoComplete="off"
-                      placeholder={status.configured ? '输入新密钥可替换（留空保持不变）' : '粘贴 API Key'}
-                      value={form.keys[id]}
-                      disabled={clearing}
-                      onChange={(e) => patch({ keys: { ...form.keys, [id]: e.target.value } })}
-                      spellCheck={false}
-                    />
-                    {status.configured && (
-                      <button
-                        type="button"
-                        className="ws-key-clear"
-                        aria-pressed={clearing}
-                        onClick={() => patch({ clear: { ...form.clear, [id]: !clearing }, keys: clearing ? form.keys : { ...form.keys, [id]: '' } })}
-                      >
-                        {clearing ? '撤销清除' : '清除密钥'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
 
           <div className="ws-safety">
             <ShieldCheck size={14} aria-hidden="true" />
-            <span>联网搜索与网页抓取均为只读工具；抓取内容会带不可信边界提示，不会执行页面中的指令。可用性取决于你的网络环境，中国大陆网络建议配置代理或使用 Tavily / SearXNG。</span>
+            <span>
+              联网搜索与网页抓取均为只读工具；抓取内容会带不可信边界提示，不会执行页面中的指令。全部引擎无需 API Key；可用性取决于你的网络环境，中国大陆网络建议配置代理。
+            </span>
           </div>
 
           {rangeErrors.length > 0 && (
@@ -486,7 +501,7 @@ export function WebSearchPanel() {
                 )}
                 <strong>
                   {testResult.ok
-                    ? `测试通过 · ${testResult.provider ? ENGINE_LABEL[testResult.provider] : '未知引擎'} · ${testResult.resultCount ?? 0} 条结果${
+                    ? `测试通过 · ${testResult.provider ? engineLabel(testResult.provider) : '未知引擎'} · ${testResult.resultCount ?? 0} 条结果${
                         typeof testResult.totalMs === 'number' ? ` · ${testResult.totalMs}ms` : ''
                       }`
                     : `测试未通过${testResult.error ? `：${testResult.error}` : ''}`}
@@ -510,13 +525,84 @@ export function WebSearchPanel() {
                       className={`ws-attempt ${attempt.ok ? 'is-ok' : attempt.skipped ? 'is-skip' : 'is-fail'}`}
                       title={attempt.error || (attempt.skipped ? '熔断期内跳过' : `耗时 ${attempt.durationMs}ms`)}
                     >
-                      {ENGINE_LABEL[attempt.engine]} · {attempt.ok ? `${attempt.resultCount ?? 0} 条` : attempt.skipped ? '熔断跳过' : `失败（${attempt.durationMs}ms）`}
+                      {engineLabel(attempt.engine)} · {attempt.ok ? `${attempt.resultCount ?? 0} 条` : attempt.skipped ? '熔断跳过' : `失败（${attempt.durationMs}ms）`}
                     </span>
                   ))}
                 </div>
               )}
             </div>
           )}
+
+          <div className="ws-health" aria-label="引擎健康">
+            <div className="ws-health-head">
+              <span className="ws-health-title">
+                <Activity size={14} aria-hidden="true" />
+                引擎健康
+              </span>
+              <span className="ws-health-note">
+                进程内统计：调用次数、失败与熔断状态、平均延迟（重启后清零），测试搜索后会刷新
+              </span>
+              <button
+                type="button"
+                className="ws-health-refresh"
+                onClick={() => void loadHealth()}
+                disabled={healthLoading}
+              >
+                {healthLoading ? '刷新中…' : '刷新'}
+              </button>
+            </div>
+
+            {healthError && (
+              <div className="ws-inline-error" role="alert">
+                <AlertTriangle size={15} aria-hidden="true" />
+                <span>{healthError}</span>
+              </div>
+            )}
+
+            {!health && !healthError && (
+              <div className="ws-health-loading" aria-busy="true">
+                <Spinner size={14} />
+                <span>正在读取引擎健康…</span>
+              </div>
+            )}
+
+            {health && health.length === 0 && <div className="ws-health-empty">暂无引擎健康数据</div>}
+
+            {health && health.length > 0 && (
+              <div className="ws-health-list">
+                {health.map((item) => (
+                  <div className="ws-health-row" key={item.engine}>
+                    <div className="ws-health-main">
+                      <span className="ws-health-name">{engineLabel(item.engine)}</span>
+                      <span className="ws-health-badges">
+                        <Badge variant={item.enabled ? 'success' : 'neutral'} dot>
+                          {item.enabled ? '已启用' : '未启用'}
+                        </Badge>
+                        <Badge variant={item.open ? 'danger' : 'neutral'} dot>
+                          {item.open ? '熔断中' : '正常'}
+                        </Badge>
+                      </span>
+                    </div>
+                    <div className="ws-health-metrics">
+                      <span>调用 {item.calls} 次</span>
+                      <span>失败 {item.failures} 次</span>
+                      <span title="平均延迟">平均 {fmtLatency(item.avgLatencyMs)}</span>
+                      <span title="最近一次成功时间">成功 {fmtTime(item.lastSuccessAt)}</span>
+                    </div>
+                    {(item.lastError || item.lastErrorAt) && (
+                      <div className="ws-health-error" title={item.lastError ?? undefined}>
+                        <AlertTriangle size={12} aria-hidden="true" />
+                        <span>
+                          {fmtTime(item.lastErrorAt)} · {item.lastError || '未知错误'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
         </>
       )}
     </section>

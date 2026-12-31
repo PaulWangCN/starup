@@ -60,6 +60,7 @@ const CAPABILITY_ROUTE_NAMES: RouteName[] = [
   'usage',
   'reliability',
   'iteration',
+  'searchcache',
 ];
 
 /** 仍由「设置」承载的管理页（模型），以及由「任务」覆盖的看板路由。 */
