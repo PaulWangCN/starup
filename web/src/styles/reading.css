@@ -1,0 +1,156 @@
+/* StarUp · 阅读偏好（设置 → 外观 → 阅读）
+   ─────────────────────────────────────────────────────────────────────────
+   由 <html data-read-width data-read-font-size data-density data-motion> 驱动
+   （web/src/lib/readingPrefs.ts 与 /theme-init.js 写入）。
+   默认值等价于现有观感：standard / standard / comfortable / system。 */
+
+:root {
+  /* 内容字号倍率：只作用于 Markdown 正文与消息正文，不放大 UI chrome */
+  --content-font-scale: 1;
+  /* 对话页正文列 / 输入区 / 用量条 / 排队条共用的阅读宽度 */
+  --read-measure: 760px;
+}
+
+html[data-read-width='wide'] {
+  --read-measure: 1040px;
+}
+
+html[data-read-width='full'] {
+  --read-measure: 100%;
+}
+
+html[data-read-font-size='small'] {
+  --content-font-scale: 0.94;
+}
+
+html[data-read-font-size='large'] {
+  --content-font-scale: 1.1;
+}
+
+/* ── 信息密度：紧凑 ───────────────────────────────────────────────────── */
+
+html[data-density='compact'] .markdown p {
+  margin-bottom: 6px;
+}
+
+html[data-density='compact'] .markdown h1,
+html[data-density='compact'] .markdown h2,
+html[data-density='compact'] .markdown h3,
+html[data-density='compact'] .markdown h4,
+html[data-density='compact'] .markdown h5,
+html[data-density='compact'] .markdown h6 {
+  margin: 12px 0 6px;
+}
+
+html[data-density='compact'] .markdown ul,
+html[data-density='compact'] .markdown ol {
+  margin-bottom: 6px;
+}
+
+html[data-density='compact'] .markdown li {
+  margin: 1px 0;
+}
+
+html[data-density='compact'] .markdown blockquote {
+  margin: 6px 0;
+}
+
+html[data-density='compact'] .markdown hr {
+  margin: 10px 0;
+}
+
+html[data-density='compact'] .code-block {
+  margin: 8px 0;
+}
+
+html[data-density='compact'] .md-table-wrap {
+  margin: 8px 0;
+}
+
+html[data-density='compact'] .chat-messages {
+  gap: 16px;
+}
+
+html[data-density='compact'] .msg {
+  gap: 8px;
+}
+
+html[data-density='compact'] .msg-main {
+  gap: 5px;
+}
+
+html[data-density='compact'] .msg-user-bubble {
+  padding: 8px 13px;
+}
+
+html[data-density='compact'] .msg-foot {
+  gap: 6px;
+}
+
+html[data-density='compact'] .task-page {
+  padding: 14px 22px 40px;
+}
+
+html[data-density='compact'] .task-overview {
+  gap: 12px;
+}
+
+html[data-density='compact'] .task-col-main,
+html[data-density='compact'] .task-col-side {
+  gap: 10px;
+}
+
+html[data-density='compact'] .task-card {
+  padding: 13px;
+}
+
+html[data-density='compact'] .task-card-head {
+  margin-bottom: 9px;
+}
+
+html[data-density='compact'] .task-chat-log {
+  gap: 7px;
+}
+
+html[data-density='compact'] .task-msg {
+  padding: 7px 10px;
+}
+
+/* ── 阅读宽度：对话页整列对齐扩宽；任务页收窄页面横向留白 ─────────────── */
+
+html[data-read-width='wide'] .msg-user-bubble,
+html[data-read-width='full'] .msg-user-bubble {
+  max-width: min(78%, 780px);
+}
+
+html[data-read-width='wide'] .task-page {
+  padding-left: 18px;
+  padding-right: 18px;
+}
+
+html[data-read-width='full'] .task-page {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+
+/* ── 减少动效（system 时不加任何规则，沿用 base.css 的 prefers-reduced-motion） ── */
+
+html[data-motion='reduce'] *,
+html[data-motion='reduce'] *::before,
+html[data-motion='reduce'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-motion='reduce'] .skeleton,
+html[data-motion='reduce'] .skeleton-line {
+  animation: none !important;
+  background: var(--bg-elev-2);
+}
+
+html[data-motion='reduce'] .spin,
+html[data-motion='reduce'] .page-loading-spinner {
+  animation: none !important;
+}
