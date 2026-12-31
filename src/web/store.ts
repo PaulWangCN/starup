@@ -920,7 +920,6 @@ export class WebStore {
       CREATE INDEX IF NOT EXISTS idx_model_usage_session ON model_usage(session_id, created_at);
       CREATE TABLE IF NOT EXISTS memories (
         id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
         content TEXT NOT NULL,
         scope TEXT NOT NULL DEFAULT 'user',
         category TEXT NOT NULL DEFAULT 'fact',
@@ -1387,6 +1386,16 @@ export class WebStore {
     this.ensureColumn('task_deliveries', 'conflict_attempts', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('task_deliveries', 'conflict_files_json', "TEXT NOT NULL DEFAULT '[]'");
     this.ensureColumn('memories', 'source_ref', "TEXT NOT NULL DEFAULT ''");
+    // 记忆不再有 title 字段（方案 A：彻底移除）：旧库一次性幂等删列，新建库建表已不含该列。
+    // 索引 idx_memories_* 均不引用 title；旧版 SQLite（< 3.35）不支持 DROP COLUMN 时仅记录日志，不阻断启动。
+    try {
+      const memoryCols = this.stmt('PRAGMA table_info(memories)').all() as Array<{ name: string }>;
+      if (memoryCols.some((c) => c.name === 'title')) {
+        this.db.exec('ALTER TABLE memories DROP COLUMN title');
+      }
+    } catch (err) {
+      console.error('[web] 记忆 title 删列迁移失败（旧库保留 title 列，读写均不再涉及该列）:', err);
+    }
     // 定时任务前置检查（gate）：可选 shell 命令，退出码 0 才真正触发。
     this.ensureColumn('schedules', 'gate_command', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('agents', 'builtin', 'INTEGER NOT NULL DEFAULT 0');
@@ -4712,7 +4721,6 @@ export class WebStore {
   private memoryRow(row: any): MemoryRecord {
     return {
       id: row.id,
-      title: row.title,
       content: row.content,
       scope: (row.scope || 'user') as MemoryScope,
       category: (row.category || 'fact') as MemoryCategory,
@@ -4733,7 +4741,7 @@ export class WebStore {
   }
 
   listMemories(
-    filter: { scope?: MemoryScope; category?: string; enabled?: boolean; sessionId?: string; workspaceId?: string; agentId?: string; q?: string; limit?: number } = {}
+    filter: { scope?: MemoryScope; category?: string; enabled?: boolean; sessionId?: string; workspaceId?: string; agentId?: string; query?: string; limit?: number } = {}
   ): MemoryRecord[] {
     const where: string[] = [];
     const params: any[] = [];
@@ -4761,10 +4769,11 @@ export class WebStore {
       where.push('agent_id = ?');
       params.push(filter.agentId);
     }
-    if (filter.q) {
-      where.push('(title LIKE ? OR content LIKE ? OR tags LIKE ?)');
-      const like = `%${filter.q}%`;
-      params.push(like, like, like);
+    if (filter.query) {
+      // content 与 tags（JSON 文本）按 LIKE 模糊匹配；SQLite LIKE 对 ASCII 大小写不敏感，中文按原样命中。
+      where.push('(content LIKE ? OR tags LIKE ?)');
+      const like = `%${filter.query}%`;
+      params.push(like, like);
     }
     const limit = Math.min(Math.max(filter.limit ?? 500, 1), 2000);
     const rows = this.stmt(`SELECT * FROM memories ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY pinned DESC, updated_at DESC, rowid DESC LIMIT ?`)
@@ -4779,8 +4788,8 @@ export class WebStore {
 
   insertMemory(rec: MemoryRecord): void {
     this.stmt(
-        `INSERT INTO memories (id, title, content, scope, category, tags, pinned, enabled, source, source_ref, confidence, session_id, workspace_id, agent_id, created_at, updated_at, last_used_at, use_count)
-         VALUES (@id, @title, @content, @scope, @category, @tags, @pinned, @enabled, @source, @sourceRef, @confidence, @sessionId, @workspaceId, @agentId, @createdAt, @updatedAt, @lastUsedAt, @useCount)`
+        `INSERT INTO memories (id, content, scope, category, tags, pinned, enabled, source, source_ref, confidence, session_id, workspace_id, agent_id, created_at, updated_at, last_used_at, use_count)
+         VALUES (@id, @content, @scope, @category, @tags, @pinned, @enabled, @source, @sourceRef, @confidence, @sessionId, @workspaceId, @agentId, @createdAt, @updatedAt, @lastUsedAt, @useCount)`
       )
       .run({
         ...rec,
@@ -4797,7 +4806,7 @@ export class WebStore {
 
   updateMemory(
     id: string,
-    patch: Partial<Pick<MemoryRecord, 'title' | 'content' | 'scope' | 'category' | 'tags' | 'pinned' | 'enabled' | 'source' | 'sourceRef' | 'confidence' | 'sessionId' | 'workspaceId' | 'agentId' | 'lastUsedAt' | 'useCount'>> & { updatedAt?: number }
+    patch: Partial<Pick<MemoryRecord, 'content' | 'scope' | 'category' | 'tags' | 'pinned' | 'enabled' | 'source' | 'sourceRef' | 'confidence' | 'sessionId' | 'workspaceId' | 'agentId' | 'lastUsedAt' | 'useCount'>> & { updatedAt?: number }
   ): MemoryRecord | null {
     const cur = this.getMemory(id);
     if (!cur) return null;
@@ -4808,12 +4817,11 @@ export class WebStore {
       updatedAt: patch.updatedAt ?? Date.now(),
     };
     this.stmt(
-        `UPDATE memories SET title=@title, content=@content, scope=@scope, category=@category, tags=@tags, pinned=@pinned, enabled=@enabled,
+        `UPDATE memories SET content=@content, scope=@scope, category=@category, tags=@tags, pinned=@pinned, enabled=@enabled,
            source=@source, source_ref=@sourceRef, confidence=@confidence, session_id=@sessionId, workspace_id=@workspaceId, agent_id=@agentId, updated_at=@updatedAt, last_used_at=@lastUsedAt, use_count=@useCount WHERE id=@id`
       )
       .run({
         id,
-        title: next.title,
         content: next.content,
         scope: next.scope,
         category: next.category,

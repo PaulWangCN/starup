@@ -254,7 +254,6 @@ describe('长期记忆：冷启动指引 / 摘要缓存失效 / 旧候选摘要�
     svc.create({ content: '发布前必须同步更新版本号和更新日志', scope: 'user', category: 'convention' });
     store.insertMemory({
       id: 'legacy-dup',
-      title: 'legacy',
       content: '发布前必须同步更新版本号和更新日志！',
       scope: 'user',
       category: 'convention',
@@ -290,7 +289,6 @@ describe('长期记忆：冷启动指引 / 摘要缓存失效 / 旧候选摘要�
     svc.create({ content: '代码评审必须给出可复验命令', scope: 'user', category: 'convention' });
     store.insertMemory({
       id: 'legacy-dup-2',
-      title: 'legacy-2',
       content: '代码评审必须给出可复验命令！',
       scope: 'user',
       category: 'convention',

@@ -230,7 +230,6 @@ test('旧版升级：旧内置角色彻底删除，会话/步骤/运行/用量/�
   });
   store.insertMemory({
     id: 'mem-legacy',
-    title: '旧角色记忆',
     content: '内容',
     scope: 'user',
     category: 'fact',
