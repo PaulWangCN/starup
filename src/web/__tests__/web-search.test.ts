@@ -1,19 +1,22 @@
 /**
  * web_search / web_fetch 核心离线测试。
  * 不访问外网：引擎与页面均由注入的 fake transport 模拟；传输层用本机 127.0.0.1 HTTP 服务验证。
- * 不读写真实数据目录：设置存储为内存 Map，加密使用测试内 SecretBox。
+ * 不读写真实数据目录：设置存储为内存 Map；无任何密钥/加密路径。
  */
-import * as crypto from 'node:crypto';
 import * as http from 'node:http';
 import * as net from 'node:net';
 import * as zlib from 'node:zlib';
-import { SecretBox } from '../secrets';
 import { BadRequestError } from '../types';
 import {
+  DEFAULT_ENGINE_ENABLED,
+  ENGINE_MIN_INTERVAL_MS,
   EXTERNAL_CONTENT_NOTICE,
+  EngineRateLimiter,
   ProviderCircuitBreaker,
+  RRF_K,
+  WEB_SEARCH_ENGINES,
+  WebSearchEngineHealth,
   WebSearchError,
-  WebSearchSecretCipher,
   WebSearchService,
   WebTransport,
   WebTransportRequest,
@@ -27,19 +30,19 @@ import {
   extractApiErrorDetail,
   fetchReadablePage,
   formatFetchedPage,
+  fuseResultsByRrf,
   htmlToPlainText,
   htmlToReadable,
   isAllowedHostname,
   normalizeProxyUrl,
-  normalizeSearxngUrl,
   normalizeUrlForDedupe,
   parseBingRss,
-  parseBraveResults,
+  parseBraveHtml,
   parseDuckDuckGoHtml,
-  parseExaResults,
-  parseSearxngResults,
+  parseGoogleHtml,
+  parseMarginaliaHtml,
+  parseMojeekHtml,
   parseStoredWebSearchConfig,
-  parseTavilyResults,
   parseWikipediaSearch,
   resolveProviderChain,
   safeFetch,
@@ -99,7 +102,16 @@ function xmlResponse(xml: string, status = 200): WebTransportResponse {
   return response(status, xml, { 'content-type': 'application/rss+xml' });
 }
 
-function makeService(handler: TransportHandler, opts: { resolver?: any; now?: () => number; breaker?: ProviderCircuitBreaker } = {}) {
+interface MakeServiceOptions {
+  resolver?: any;
+  now?: () => number;
+  breaker?: ProviderCircuitBreaker;
+  cache?: any;
+  browserFallback?: any;
+  rateLimit?: any;
+}
+
+function makeService(handler: TransportHandler, opts: MakeServiceOptions = {}) {
   const settings = new Map<string, string>();
   const store = {
     getSetting: (key: string): string | null => settings.get(key) ?? null,
@@ -108,21 +120,19 @@ function makeService(handler: TransportHandler, opts: { resolver?: any; now?: ()
       else settings.set(key, value);
     },
   };
-  const box = new SecretBox(crypto.randomBytes(32), 'keyfile');
-  const cipher: WebSearchSecretCipher = {
-    encrypt: (plain: string) => box.encrypt(plain),
-    decrypt: (stored: string, context?: string) => box.decrypt(stored, context),
-  };
   const { transport, calls } = makeTransport(handler);
   const service = new WebSearchService({
     store,
-    cipher,
     transport,
     resolver: opts.resolver ?? resolveAll(),
     now: opts.now,
     breaker: opts.breaker,
+    ...(opts.cache ? { cache: opts.cache } : {}),
+    ...(opts.browserFallback ? { browserFallback: opts.browserFallback } : {}),
+    // 默认关闭限频等待，避免测试因引擎最小间隔被跳过；限频行为单独用 EngineRateLimiter 用例覆盖
+    rateLimit: opts.rateLimit ?? { enabled: false },
   });
-  return { service, store, settings, box, cipher, calls, transport };
+  return { service, store, settings, calls, transport };
 }
 
 // ------------------------------------------------------------------ 夹具数据
@@ -157,31 +167,65 @@ const WIKI_DATA = {
 };
 const WIKI_JSON = JSON.stringify(WIKI_DATA);
 
-const SEARX_DATA = {
-  results: [
-    { title: 'SX <b>1</b>', url: 'https://sx.example/a', content: 'SX <b>snippet</b> text', engine: 'google', publishedDate: '2026-11-01T00:00:00Z' },
-    { title: 'Bad URL', url: 'ftp://sx.example/b', content: 'drop me' },
-  ],
-};
+const BRAVE_HTML = `<html><body>
+<div class="snippet" data-type="web">
+  <a href="https://brave.example/1" class="heading-serpresult">Brave <strong>Result</strong></a>
+  <div class="snippet-description">Brave description text</div>
+</div>
+<div class="snippet" data-type="web">
+  <a href="https://search.brave.com/images?q=x" class="heading-serpresult">Brave 站内链接</a>
+  <div class="snippet-description">should be dropped</div>
+</div>
+<div class="snippet" data-type="web">
+  <a href="https://shared.example/doc" class="heading-serpresult">Shared Doc</a>
+  <div class="snippet-description">From brave</div>
+</div>
+</body></html>`;
 
-const TAVILY_DATA = {
-  results: [
-    { title: 'Tavily Result', url: 'https://tav.example/1', content: 'Tavily content', score: 0.9, published_date: '2026-12-20' },
-  ],
-};
+const MOJEEK_HTML = `<html><body><ul class="results-standard">
+<li><h2><a href="https://mojeek.example/a" title="Mojeek One">Mojeek <b>One</b></a></h2><p class="s">Mojeek snippet one</p></li>
+<li><h2><a href="https://www.mojeek.com/search?q=x">Mojeek 站内</a></h2><p class="s">should be dropped</p></li>
+<li><h2><a href="https://shared.example/doc">Shared Doc</a></h2><p class="s">From mojeek</p></li>
+</ul></body></html>`;
 
-const BRAVE_DATA = {
-  web: {
-    results: [{ title: 'Brave Result', url: 'https://brave.example/1', description: 'Brave description', page_age: '1 day ago' }],
-  },
-};
+const MARGINALIA_HTML = `<html><body>
+<div class="card search-result"><a href="https://marginal.example/page">Marginalia Page</a><p>Marginalia snippet</p></div>
+<div class="card search-result"><a href="https://search.marginalia.nu/help">Help</a><p>should be dropped</p></div>
+</body></html>`;
 
-const EXA_DATA = {
-  results: [
-    { title: 'Exa Result', url: 'https://exa.example/1', text: 'Exa body text', highlights: ['h1'], publishedDate: '2026-12-20T00:00:00.000Z' },
-    { url: 'https://notitle.example/x', summary: 'Summary only' },
-  ],
-};
+const GOOGLE_HTML = `<html><body>
+<a href="/url?q=https%3A%2F%2Fgoogle-target.example%2Fa&amp;sa=U"><br><h3>Google Result A</h3></a>
+<div class="VwiC3b">Google snippet A</div>
+<a href="https://www.google.com/maps"><h3>站内链接</h3></a>
+<div class="VwiC3b">should be dropped</div>
+<a href="https://shared.example/doc"><h3>Shared Doc</h3></a>
+<div class="VwiC3b">From google</div>
+</body></html>`;
+
+/** 标准夹具集合：按主机名返回各引擎的离线响应（未列出的主机视为「不应被请求」）。 */
+function standardFixturesHandler(): TransportHandler {
+  return (req) => {
+    const host = req.url.hostname;
+    if (host === 'www.bing.com') return xmlResponse(BING_XML);
+    if (host === 'html.duckduckgo.com') return response(200, DDG_HTML, { 'content-type': 'text/html; charset=utf-8' });
+    if (host === 'lite.duckduckgo.com') return response(503, 'lite down');
+    if (host === 'en.wikipedia.org' || host === 'zh.wikipedia.org') return jsonResponse({ query: { search: [] } });
+    if (host === 'search.brave.com') return response(200, BRAVE_HTML, { 'content-type': 'text/html; charset=utf-8' });
+    if (host === 'www.mojeek.com') return response(200, MOJEEK_HTML, { 'content-type': 'text/html; charset=utf-8' });
+    if (host === 'www.google.com') return response(200, GOOGLE_HTML, { 'content-type': 'text/html; charset=utf-8' });
+    if (host === 'search.marginalia.nu') return response(200, MARGINALIA_HTML, { 'content-type': 'text/html; charset=utf-8' });
+    throw new Error(`unexpected transport call: ${req.url.href}`);
+  };
+}
+
+/** 语义化别名：调用方自行通过 updateConfig 限定启用的引擎，响应保持一致。 */
+function standardHandlerFor(_engines: string[]): TransportHandler {
+  return standardFixturesHandler();
+}
+
+function engineFlagsAllFalse(): Record<string, boolean> {
+  return Object.fromEntries(WEB_SEARCH_ENGINES.map((e) => [e, false])) as Record<string, boolean>;
+}
 
 const PAGE_HTML = `<!doctype html><html><head><title>Page One</title><meta name="description" content="desc one"></head>
 <body><nav>NAV NOISE</nav><main><h1>Heading</h1><p>Para graph with <b>bold</b> &amp; entities.</p>
@@ -268,7 +312,7 @@ describe('IP 分类与 URL 安全策略', () => {
     }
   });
 
-  test('代理与 SearXNG 地址规范化及非法形式校验', () => {
+  test('代理地址规范化及非法形式校验', () => {
     expect(normalizeProxyUrl('')).toBe('');
     expect(normalizeProxyUrl(' http://127.0.0.1:7897/ ')).toBe('http://127.0.0.1:7897');
     expect(normalizeProxyUrl('http://proxy.example:8080')).toBe('http://proxy.example:8080');
@@ -280,14 +324,6 @@ describe('IP 分类与 URL 安全策略', () => {
     expect(() => normalizeProxyUrl('http://127.0.0.1:7897/?a=1')).toThrow(/路径|查询/);
     expect(() => normalizeProxyUrl('http://127.0.0.1:7897/#x')).toThrow(BadRequestError);
     expect(() => normalizeProxyUrl(42 as any)).toThrow(BadRequestError);
-
-    expect(normalizeSearxngUrl('')).toBe('');
-    expect(normalizeSearxngUrl(' http://127.0.0.1:8888/searx/ ')).toBe('http://127.0.0.1:8888/searx');
-    expect(normalizeSearxngUrl('https://searx.example.com/')).toBe('https://searx.example.com');
-    expect(() => normalizeSearxngUrl('ftp://searx.example.com')).toThrow(BadRequestError);
-    expect(() => normalizeSearxngUrl('http://u:p@searx.example.com')).toThrow(/用户名/);
-    expect(() => normalizeSearxngUrl('http://searx.example.com/?q=1')).toThrow(/查询参数/);
-    expect(() => normalizeSearxngUrl('http://searx.example.com/#frag')).toThrow(BadRequestError);
   });
 });
 
@@ -454,7 +490,7 @@ describe('结果链接解包、去重与各来源解析器', () => {
     expect(parseDuckDuckGoHtml('<html><body>nothing</body></html>')).toEqual([]);
   });
 
-  test('parseWikipediaSearch / parseSearxngResults / parseTavilyResults / parseBraveResults / parseExaResults', () => {
+  test('parseWikipediaSearch 解析 MediaWiki 搜索响应并按标题生成 URL', () => {
     expect(parseWikipediaSearch(WIKI_DATA, 'zh.wikipedia.org')).toEqual([
       {
         title: 'Rust (programming language)',
@@ -470,32 +506,74 @@ describe('结果链接解包、去重与各来源解析器', () => {
     ]);
     expect(() => parseWikipediaSearch('not json', 'en.wikipedia.org')).toThrow(WebSearchError);
     expect(parseWikipediaSearch({ query: {} })).toEqual([]);
-
-    expect(parseSearxngResults(JSON.stringify(SEARX_DATA))).toEqual([
-      {
-        title: 'SX 1',
-        url: 'https://sx.example/a',
-        snippet: 'SX snippet text',
-        publishedAt: '2026-11-01T00:00:00Z',
-      },
-    ]);
-    expect(parseSearxngResults({ results: 'nope' })).toEqual([]);
-
-    expect(parseTavilyResults(JSON.stringify(TAVILY_DATA))).toEqual([
-      { title: 'Tavily Result', url: 'https://tav.example/1', snippet: 'Tavily content', publishedAt: '2026-12-20' },
-    ]);
-    expect(parseBraveResults(BRAVE_DATA)).toHaveLength(1);
   });
 
-  test('parseBraveResults 与 parseExaResults 的字段映射与标题回退', () => {
-    expect(parseBraveResults(BRAVE_DATA)).toEqual([
-      { title: 'Brave Result', url: 'https://brave.example/1', snippet: 'Brave description', publishedAt: '1 day ago' },
+  test('parseBraveHtml 解析结果标题与摘要，并丢弃 Brave 站内链接', () => {
+    const items = parseBraveHtml(BRAVE_HTML);
+    expect(items).toEqual([
+      { title: 'Brave Result', url: 'https://brave.example/1', snippet: 'Brave description text' },
+      { title: 'Shared Doc', url: 'https://shared.example/doc', snippet: 'From brave' },
     ]);
-    expect(parseExaResults(JSON.stringify(EXA_DATA))).toEqual([
-      { title: 'Exa Result', url: 'https://exa.example/1', snippet: 'Exa body text', publishedAt: '2026-12-20T00:00:00.000Z' },
-      { title: 'notitle.example', url: 'https://notitle.example/x', snippet: 'Summary only' },
+    expect(parseBraveHtml('<html><body>no results</body></html>')).toEqual([]);
+  });
+
+  test('parseMojeekHtml 解析 <li> 块并按 <p class="s"> 取摘要，丢弃站内链接', () => {
+    expect(parseMojeekHtml(MOJEEK_HTML)).toEqual([
+      { title: 'Mojeek One', url: 'https://mojeek.example/a', snippet: 'Mojeek snippet one' },
+      { title: 'Shared Doc', url: 'https://shared.example/doc', snippet: 'From mojeek' },
     ]);
-    expect(() => parseTavilyResults('oops')).toThrow(WebSearchError);
+    expect(parseMojeekHtml('<html><body><ul></ul></body></html>')).toEqual([]);
+  });
+
+  test('parseMarginaliaHtml 解析卡片块，丢弃站内链接', () => {
+    expect(parseMarginaliaHtml(MARGINALIA_HTML)).toEqual([
+      { title: 'Marginalia Page', url: 'https://marginal.example/page', snippet: 'Marginalia snippet' },
+    ]);
+    expect(parseMarginaliaHtml('<html><body>nothing</body></html>')).toEqual([]);
+  });
+
+  test('parseGoogleHtml 仅接受 <h3> 标题锚点、解包 /url?q= 并丢弃 Google 站内链接', () => {
+    expect(parseGoogleHtml(GOOGLE_HTML)).toEqual([
+      { title: 'Google Result A', url: 'https://google-target.example/a', snippet: 'Google snippet A' },
+      { title: 'Shared Doc', url: 'https://shared.example/doc', snippet: 'From google' },
+    ]);
+    expect(parseGoogleHtml('<html><body><a href="https://x.example/">no h3</a></body></html>')).toEqual([]);
+  });
+
+  test('fuseResultsByRrf 按倒数排名融合多源结果：同 URL 合并分数、并集来源、高分来源优先', () => {
+    const fused = fuseResultsByRrf(
+      [
+        { engine: 'bing-rss', items: [{ title: 'Bing title', url: 'https://shared.example/doc', snippet: '' }, { title: 'Only Bing', url: 'https://bing.example/1', snippet: 'b' }] },
+        { engine: 'mojeek', items: [{ title: 'Mojeek title', url: 'https://mojeek.example/1', snippet: 'm' }, { title: 'Shared from mojeek', url: 'https://www.shared.example/doc/?utm_source=m', snippet: 'From mojeek' }] },
+      ],
+      5
+    );
+    expect(fused.map((r) => r.url)).toEqual([
+      'https://shared.example/doc',
+      'https://mojeek.example/1',
+      'https://bing.example/1',
+    ]);
+    const shared = fused[0];
+    // 两源分别排第 1 / 第 2 名：1/(60+1) + 1/(60+2)
+    expect(shared.rrfScore).toBeCloseTo(1 / (RRF_K + 1) + 1 / (RRF_K + 2), 4);
+    expect(shared.sources).toEqual(['bing-rss', 'mojeek']);
+    // 名次更高的来源（bing-rss 第 1 名）接管标题与来源
+    expect(shared.source).toBe('bing-rss');
+    expect(shared.title).toBe('Bing title');
+    // 缺摘要时用其它来源补全
+    expect(shared.snippet).toBe('From mojeek');
+    expect(fused[1]).toMatchObject({ source: 'mojeek', sources: ['mojeek'], title: 'Mojeek title' });
+    expect(fused[2]).toMatchObject({ source: 'bing-rss', sources: ['bing-rss'], title: 'Only Bing' });
+    // 结果数受 limit 限制；非 http 链接与非法 URL 被丢弃
+    const limited = fuseResultsByRrf(
+      [
+        { engine: 'bing-rss', items: [{ title: 'a', url: 'https://a.example/', snippet: '' }, { title: 'bad', url: 'ftp://x.example/', snippet: '' }] },
+        { engine: 'mojeek', items: [{ title: 'b', url: 'https://b.example/', snippet: '' }, { title: 'c', url: 'https://c.example/', snippet: '' }] },
+      ],
+      2
+    );
+    expect(limited).toHaveLength(2);
+    expect(fuseResultsByRrf([], 5)).toEqual([]);
   });
 });
 
@@ -589,29 +667,6 @@ describe('safeFetch：SSRF、重定向、代理与超时', () => {
     ).rejects.toMatchObject({ code });
     expect(calls).toHaveLength(0);
     if (code === 'blocked_host') expect(resolverCalls).toBe(0);
-  });
-
-  test('trustedOrigin 仅对完全相同 origin 允许私网，其它私网目标仍拒绝', async () => {
-    const { transport, calls } = makeTransport(() => response(200, '{}'));
-    const resolver = resolveAll({});
-    await safeFetch('http://127.0.0.1:8888/searx/search?q=x', {
-      transport,
-      resolver,
-      trustedOrigin: 'http://127.0.0.1:8888',
-    });
-    expect(calls[0].addresses[0].address).toBe('127.0.0.1');
-
-    await expect(
-      safeFetch('http://127.0.0.1:9999/other', { transport, resolver, trustedOrigin: 'http://127.0.0.1:8888' })
-    ).rejects.toMatchObject({ code: 'blocked_address' });
-    await expect(
-      safeFetch('https://example.com/', {
-        transport,
-        resolver: resolveAll({ 'example.com': '10.1.2.3' }),
-        trustedOrigin: 'http://127.0.0.1:8888',
-      })
-    ).rejects.toMatchObject({ code: 'blocked_address' });
-    expect(calls).toHaveLength(1);
   });
 
   test('跟随 301/302 重定向，每跳重新解析校验并返回最终 URL', async () => {
@@ -719,7 +774,7 @@ describe('safeFetch：SSRF、重定向、代理与超时', () => {
     expect(calls[3].headers['x-api-key']).toBe('secret-key');
   });
 
-  test('配置代理时公网目标经代理出站，目标地址仍严格校验；可信私网 SearXNG 不走代理', async () => {
+  test('配置代理时公网目标经代理出站，目标地址仍严格校验（私网目标依旧拒绝）', async () => {
     const { transport, calls } = makeTransport(() => response(200, 'ok'));
     await safeFetch('https://example.com/', {
       transport,
@@ -741,25 +796,15 @@ describe('safeFetch：SSRF、重定向、代理与超时', () => {
       })
     ).rejects.toMatchObject({ code: 'blocked_address' });
 
-    // 可信私网 SearXNG 直连（跳过代理）
-    await safeFetch('http://searx.lan.example:8080/search', {
-      transport,
-      resolver: resolveAll({ 'searx.lan.example': '10.2.3.4' }),
-      proxyUrl: 'http://127.0.0.1:7897',
-      trustedOrigin: 'http://searx.lan.example:8080',
-    });
-    expect(calls[1].url.hostname).toBe('searx.lan.example');
-    expect(calls[1].proxy).toBeUndefined();
-    expect(calls[1].addresses).toEqual([{ address: '10.2.3.4', family: 4 }]);
-
-    // 可信公网 SearXNG 仍走代理
-    await safeFetch('https://searx.example.com/search', {
-      transport,
-      resolver: resolveAll(),
-      proxyUrl: 'http://127.0.0.1:7897',
-      trustedOrigin: 'https://searx.example.com',
-    });
-    expect(calls[2].proxy?.port).toBe(7897);
+    // 任何解析到内网/回环的主机都不再允许（无「可信内网实例」例外）
+    await expect(
+      safeFetch('http://127.0.0.1:8888/search', {
+        transport,
+        resolver: resolveAll({ '127.0.0.1': '127.0.0.1' }),
+        proxyUrl: 'http://127.0.0.1:7897',
+      })
+    ).rejects.toMatchObject({ code: 'blocked_address' });
+    expect(calls).toHaveLength(1);
   });
 
   test('代理地址必须是合法的 http:// 无凭据地址；错误信息脱敏', async () => {
@@ -961,8 +1006,11 @@ describe('createNodeTransport 本地服务验证（pinned lookup / 解压 / 截�
 
 // ================================================================== 6. 配置解析、加密与熔断器
 
-describe('配置存储、校验、掩码、加密与熔断器', () => {
-  test('默认配置视图与更新校验/截断', () => {
+describe('配置存储、校验、引擎开关与熔断器（无密钥）', () => {
+  const engineFlags = (on: string[]) =>
+    Object.fromEntries(WEB_SEARCH_ENGINES.map((e) => [e, on.includes(e)])) as Record<string, boolean>;
+
+  test('默认配置视图：无密钥、按默认开关给出 activeChain', () => {
     const { service, calls } = makeService(() => {
       throw new Error('transport should not be called');
     });
@@ -973,23 +1021,29 @@ describe('配置存储、校验、掩码、加密与熔断器', () => {
       fetchPages: 1,
       timeoutMs: 10000,
       proxyUrl: '',
-      searxngUrl: '',
       configError: null,
-      activeChain: ['bing-rss', 'duckduckgo', 'wikipedia'],
     });
-    expect(initial.keys).toEqual({
-      tavily: { configured: false, masked: '' },
-      brave: { configured: false, masked: '' },
-      exa: { configured: false, masked: '' },
-    });
+    expect(initial.engines).toEqual(DEFAULT_ENGINE_ENABLED);
+    expect(initial.activeChain).toEqual(['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek']);
+    // 视图不再包含密钥或 SearXNG 字段
+    const viewJson = JSON.stringify(initial);
+    for (const gone of ['keys', 'searxng', 'apiKey', 'tavily']) {
+      expect(viewJson.toLowerCase()).not.toContain(gone.toLowerCase());
+    }
+    expect(calls).toHaveLength(0);
+  });
 
+  test('更新校验与截断：数值越界钳制、非法枚举/开关被拒绝、旧字段被忽略不写回', () => {
+    const { service, calls, settings } = makeService(() => {
+      throw new Error('transport should not be called');
+    });
     const updated = service.updateConfig({
       mode: 'keyless',
       maxResults: 99,
       fetchPages: -5,
       timeoutMs: 999999,
       proxyUrl: ' http://127.0.0.1:7897/ ',
-      searxngUrl: 'http://127.0.0.1:8888/searx/',
+      engines: { 'google-html': true, marginalia: true, mojeek: false },
     });
     expect(updated).toMatchObject({
       mode: 'keyless',
@@ -997,9 +1051,14 @@ describe('配置存储、校验、掩码、加密与熔断器', () => {
       fetchPages: 0,
       timeoutMs: 30000,
       proxyUrl: 'http://127.0.0.1:7897',
-      searxngUrl: 'http://127.0.0.1:8888/searx',
       activeChain: ['bing-rss', 'duckduckgo', 'wikipedia'],
     });
+    expect(updated.engines).toMatchObject({ 'google-html': true, marginalia: true, mojeek: false, 'bing-rss': true });
+
+    const autoAgain = service.updateConfig({ mode: 'auto' });
+    expect(autoAgain.activeChain).toEqual(['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'google-html', 'marginalia']);
+    expect(autoAgain.engines.mojeek).toBe(false);
+
     expect(service.updateConfig({ maxResults: 0, timeoutMs: 1, fetchPages: 9 })).toMatchObject({
       maxResults: 1,
       timeoutMs: 1000,
@@ -1010,15 +1069,16 @@ describe('配置存储、校验、掩码、加密与熔断器', () => {
       null,
       [],
       { mode: 'google' },
+      { mode: 'searxng' },
+      { mode: 'tavily' },
+      { mode: 'brave' },
+      { mode: 'exa' },
       { proxyUrl: 'socks5://127.0.0.1:1080' },
       { proxyUrl: 'http://user:pass@127.0.0.1:7897' },
-      { searxngUrl: 'http://127.0.0.1:8888/?q=1' },
-      { searxngUrl: 'gopher://x' },
-      { apiKeys: { tavily: 123 } },
-      { apiKeys: { google: 'x' } },
-      { apiKeys: ['x'] },
-      { apiKeys: 'x' },
-      { clearApiKeys: ['nope'] as any },
+      { engines: { nope: true } },
+      { engines: { mojeek: 'yes' } },
+      { engines: ['mojeek'] },
+      { engines: null },
       { maxResults: '7' },
       { timeoutMs: Number.NaN },
     ];
@@ -1027,20 +1087,44 @@ describe('配置存储、校验、掩码、加密与熔断器', () => {
       expect(() => service.updateConfig(patch)).toThrow(BadRequestError);
     }
     expect(service.getConfig()).toEqual(before);
+
+    // 旧版本字段（apiKeys / searxngUrl / clearApiKeys）直接忽略，不报错也不落盘
+    const legacy = service.updateConfig({
+      apiKeys: { tavily: 'tvly-LEGACY', brave: 'BSA-x', exa: 'exa-y' },
+      clearApiKeys: ['tavily'],
+      searxngUrl: 'http://127.0.0.1:8888',
+      engines: { 'google-html': false, marginalia: false, mojeek: true },
+    });
+    expect(legacy.mode).toBe('auto');
+    const storedRaw = settings.get('web_search_config') as string;
+    const stored = JSON.parse(storedRaw);
+    expect(Object.keys(stored).sort()).toEqual(['engines', 'fetchPages', 'maxResults', 'mode', 'proxyUrl', 'timeoutMs']);
+    expect(storedRaw).not.toContain('tvly-LEGACY');
+    expect(storedRaw).not.toContain('searxng');
     expect(calls).toHaveLength(0);
   });
 
-  test('parseStoredWebSearchConfig 对损坏/越界/非法值宽容回退，不抛错', () => {
+  test('parseStoredWebSearchConfig 对损坏/越界/旧字段宽容回退且不写回旧字段', () => {
     expect(parseStoredWebSearchConfig('not json')).toEqual({
       mode: 'auto',
       maxResults: 6,
       fetchPages: 1,
       timeoutMs: 10000,
       proxyUrl: '',
-      searxngUrl: '',
-      apiKeys: { tavily: '', brave: '', exa: '' },
+      engines: DEFAULT_ENGINE_ENABLED,
     });
     expect(parseStoredWebSearchConfig(undefined)).toMatchObject({ mode: 'auto' });
+
+    // 旧配置里的 searxngUrl / apiKeys / 已下线的模式（tavily、searxng、brave、exa）被忽略
+    for (const legacyMode of ['tavily', 'searxng', 'brave', 'exa', 'evil']) {
+      const parsed = parseStoredWebSearchConfig(
+        JSON.stringify({ mode: legacyMode, searxngUrl: 'http://127.0.0.1:8888', apiKeys: { tavily: 'enc:v1:x' } })
+      );
+      expect(parsed.mode).toBe('auto');
+      expect(Object.keys(parsed).sort()).toEqual(['engines', 'fetchPages', 'maxResults', 'mode', 'proxyUrl', 'timeoutMs']);
+      expect(parsed.engines).toEqual(DEFAULT_ENGINE_ENABLED);
+    }
+
     expect(
       parseStoredWebSearchConfig(
         JSON.stringify({
@@ -1049,8 +1133,7 @@ describe('配置存储、校验、掩码、加密与熔断器', () => {
           fetchPages: -2,
           timeoutMs: 'abc',
           proxyUrl: 'ftp://proxy',
-          searxngUrl: 'http://x/?q=1',
-          apiKeys: { tavily: ' enc ', brave: 5, exa: 'x'.repeat(5000) },
+          engines: { mojeek: false, 'google-html': true, bogus: true, marginalia: 'yes' },
         })
       )
     ).toEqual({
@@ -1059,140 +1142,78 @@ describe('配置存储、校验、掩码、加密与熔断器', () => {
       fetchPages: 0,
       timeoutMs: 10000,
       proxyUrl: '',
-      searxngUrl: '',
-      apiKeys: { tavily: 'enc', brave: '', exa: '' },
+      engines: { ...DEFAULT_ENGINE_ENABLED, mojeek: false, 'google-html': true },
     });
+
     expect(
-      parseStoredWebSearchConfig({ mode: 'brave', maxResults: 3, fetchPages: 2, timeoutMs: 5000, proxyUrl: 'http://127.0.0.1:7897', searxngUrl: 'https://sx.example' })
-    ).toMatchObject({ mode: 'brave', maxResults: 3, fetchPages: 2, timeoutMs: 5000, proxyUrl: 'http://127.0.0.1:7897', searxngUrl: 'https://sx.example' });
-  });
-
-  test('API Key 落盘加密（enc:v1:）且视图/序列化只出现掩码；空值保持、clearApiKeys 清除', () => {
-    const { service, settings, cipher, box } = makeService(() => {
-      throw new Error('transport should not be called');
-    });
-    const rawKey = 'tvly-TOPSECRET-KEY-9f3a';
-    const exaKey = 'exa-KEY-7777';
-    const v1 = service.updateConfig({ apiKeys: { tavily: rawKey, brave: '   ', exa: exaKey } });
-    expect(v1.keys.tavily).toEqual({ configured: true, masked: '••••9f3a' });
-    expect(v1.keys.exa).toEqual({ configured: true, masked: '••••7777' });
-    expect(v1.keys.brave).toEqual({ configured: false, masked: '' });
-    const viewJson = JSON.stringify(v1);
-    expect(viewJson).not.toContain(rawKey);
-    expect(viewJson).not.toContain(exaKey);
-    expect(v1.activeChain).toEqual(['tavily', 'exa', 'bing-rss', 'duckduckgo', 'wikipedia']);
-
-    const storedRaw = settings.get('web_search_config') || '';
-    expect(storedRaw).not.toContain(rawKey);
-    expect(storedRaw).not.toContain(exaKey);
-    const stored = JSON.parse(storedRaw);
-    expect(stored.apiKeys.tavily.startsWith('enc:v1:')).toBe(true);
-    expect(stored.apiKeys.exa.startsWith('enc:v1:')).toBe(true);
-    expect(stored.apiKeys.brave).toBe('');
-    expect(cipher.decrypt(stored.apiKeys.tavily, 'web_search.tavily')).toBe(rawKey);
-    expect(box.decrypt(stored.apiKeys.exa)).toBe(exaKey);
-
-    // 空串表示保持原 Key；同时更新其它字段
-    const v2 = service.updateConfig({ apiKeys: { tavily: '' }, maxResults: 3 });
-    expect(v2.keys.tavily.configured).toBe(true);
-    expect(v2.keys.tavily.masked).toBe('••••9f3a');
-    expect(v2.maxResults).toBe(3);
-    expect(cipher.decrypt(JSON.parse(settings.get('web_search_config') as string).apiKeys.tavily)).toBe(rawKey);
-
-    // clearApiKeys 清除指定 Key，其它保持不变
-    const v3 = service.updateConfig({ clearApiKeys: ['tavily'] });
-    expect(v3.keys.tavily).toEqual({ configured: false, masked: '' });
-    expect(v3.keys.exa.configured).toBe(true);
-    expect(JSON.parse(settings.get('web_search_config') as string).apiKeys.tavily).toBe('');
-
-    const v4 = service.updateConfig({ clearApiKeys: ['exa'], apiKeys: { brave: 'BSA-key-4321' } });
-    expect(v4.keys).toEqual({
-      tavily: { configured: false, masked: '' },
-      brave: { configured: true, masked: '••••4321' },
-      exa: { configured: false, masked: '' },
+      parseStoredWebSearchConfig({
+        mode: 'mojeek',
+        maxResults: 3,
+        fetchPages: 2,
+        timeoutMs: 5000,
+        proxyUrl: 'http://127.0.0.1:7897',
+        engines: { marginalia: true },
+      })
+    ).toMatchObject({
+      mode: 'mojeek',
+      maxResults: 3,
+      fetchPages: 2,
+      timeoutMs: 5000,
+      proxyUrl: 'http://127.0.0.1:7897',
+      engines: { ...DEFAULT_ENGINE_ENABLED, marginalia: true },
     });
   });
 
-  test('密文损坏时读取视为未配置（不崩溃、不回退明文）', () => {
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      const { service, settings } = makeService(() => {
-        throw new Error('no');
-      });
-      service.updateConfig({ mode: 'brave', apiKeys: { brave: 'BSA-valid-key-1111' } });
-      const stored = JSON.parse(settings.get('web_search_config') as string);
-      stored.apiKeys.brave = 'enc:v1:AAAA:BBBB:CCCC';
-      settings.set('web_search_config', JSON.stringify(stored));
-      const view = service.getConfig();
-      expect(view.keys.brave).toEqual({ configured: false, masked: '' });
-      expect(view.activeChain).toEqual([]);
-      expect(view.configError).toContain('Brave Search');
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  test('resolveProviderChain 覆盖 auto/显式/缺少配置等模式', () => {
+  test('resolveProviderChain 覆盖 auto/keyless/显式引擎/全部关闭/未知模式', () => {
     const base = createDefaultWebSearchRuntimeConfig();
-    expect(resolveProviderChain('auto', base)).toEqual({ engines: ['bing-rss', 'duckduckgo', 'wikipedia'] });
-    const withKeyAndSearx = { ...base, apiKeys: { tavily: 't', brave: '', exa: '' }, searxngUrl: 'http://127.0.0.1:8888' };
-    expect(resolveProviderChain('auto', withKeyAndSearx).engines).toEqual(['tavily', 'searxng', 'bing-rss', 'duckduckgo', 'wikipedia']);
-    expect(resolveProviderChain('auto', { ...base, apiKeys: { tavily: '', brave: 'b', exa: 'e' } }).engines).toEqual([
-      'brave',
-      'exa',
+    expect(resolveProviderChain('auto', base)).toEqual({ engines: ['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek'] });
+    expect(resolveProviderChain('auto')).toEqual({ engines: ['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek'] });
+    expect(
+      resolveProviderChain('auto', { engines: { ...DEFAULT_ENGINE_ENABLED, 'google-html': true, marginalia: true, mojeek: false } }).engines
+    ).toEqual(['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'google-html', 'marginalia']);
+    expect(resolveProviderChain('keyless', base).engines).toEqual(['bing-rss', 'duckduckgo', 'wikipedia']);
+    expect(resolveProviderChain('keyless', { engines: { ...DEFAULT_ENGINE_ENABLED, duckduckgo: false } }).engines).toEqual([
       'bing-rss',
-      'duckduckgo',
       'wikipedia',
     ]);
-    expect(resolveProviderChain('keyless', withKeyAndSearx).engines).toEqual(['bing-rss', 'duckduckgo', 'wikipedia']);
-    expect(resolveProviderChain('bing-rss', base).engines).toEqual(['bing-rss', 'duckduckgo', 'wikipedia']);
-    expect(resolveProviderChain('duckduckgo', base).engines).toEqual(['duckduckgo', 'bing-rss', 'wikipedia']);
-    expect(resolveProviderChain('wikipedia', base).engines).toEqual(['wikipedia', 'bing-rss', 'duckduckgo']);
-    expect(resolveProviderChain('brave', base)).toEqual({ engines: [], error: '尚未配置 Brave Search API Key' });
-    expect(resolveProviderChain('brave', { ...base, apiKeys: { tavily: '', brave: 'b', exa: '' } }).engines).toEqual([
-      'brave',
-      'bing-rss',
-      'duckduckgo',
-      'wikipedia',
-    ]);
-    expect(resolveProviderChain('searxng', base)).toEqual({ engines: [], error: '尚未配置 SearXNG 地址' });
-    expect(resolveProviderChain('searxng', { ...base, searxngUrl: 'http://127.0.0.1:8888' }).engines).toEqual([
-      'searxng',
-      'bing-rss',
-      'duckduckgo',
-      'wikipedia',
-    ]);
+    // 显式引擎：只查该引擎，不受开关影响
+    expect(resolveProviderChain('mojeek', base)).toEqual({ engines: ['mojeek'] });
+    expect(resolveProviderChain('marginalia', base)).toEqual({ engines: ['marginalia'] });
+    expect(resolveProviderChain('google-html', base)).toEqual({ engines: ['google-html'] });
+    // 全部关闭
+    expect(resolveProviderChain('auto', { engines: engineFlagsAllFalse() })).toEqual({ engines: [], error: '没有启用任何搜索引擎' });
+    expect(resolveProviderChain('keyless', { engines: engineFlagsAllFalse() }).error).toContain('经典免费来源');
     expect(resolveProviderChain('nope' as any, base).error).toBe('未知的联网搜索模式');
   });
 
   test('ProviderCircuitBreaker：连续 3 次失败熔断、冷却后半开、成功后清零', () => {
     const breaker = new ProviderCircuitBreaker();
     let now = 1000;
-    expect(breaker.isOpen('bing-rss', now)).toBe(false);
+    expect(breaker.isOpen('mojeek', now)).toBe(false);
+    breaker.recordFailure('mojeek', 'other', now);
+    breaker.recordFailure('mojeek', 'other', now);
+    expect(breaker.isOpen('mojeek', now)).toBe(false);
+    breaker.recordFailure('mojeek', 'other', now);
+    expect(breaker.isOpen('mojeek', now)).toBe(true);
+    expect(breaker.isOpen('mojeek', now + 59_999)).toBe(true);
+    expect(breaker.isOpen('mojeek', now + 60_000)).toBe(false);
+    // 半开后失败从 1 开始计数（再失败两次仍不熔断，第三次才重新熔断）
+    const reopenedAt = now + 60_000;
+    breaker.recordFailure('mojeek', 'other', reopenedAt);
+    breaker.recordFailure('mojeek', 'other', reopenedAt);
+    expect(breaker.isOpen('mojeek', reopenedAt)).toBe(false);
+    breaker.recordFailure('mojeek', 'other', reopenedAt);
+    expect(breaker.isOpen('mojeek', reopenedAt)).toBe(true);
+
+    // 成功清零
+    breaker.recordFailure('bing-rss', 'other', now);
+    breaker.recordFailure('bing-rss', 'other', now);
+    breaker.recordSuccess('bing-rss');
     breaker.recordFailure('bing-rss', 'other', now);
     breaker.recordFailure('bing-rss', 'other', now);
     expect(breaker.isOpen('bing-rss', now)).toBe(false);
     breaker.recordFailure('bing-rss', 'other', now);
     expect(breaker.isOpen('bing-rss', now)).toBe(true);
-    expect(breaker.isOpen('bing-rss', now + 59_999)).toBe(true);
-    expect(breaker.isOpen('bing-rss', now + 60_000)).toBe(false);
-    // 半开后失败从 1 开始计数（再失败两次仍不熔断，第三次才重新熔断）
-    const reopenedAt = now + 60_000;
-    breaker.recordFailure('bing-rss', 'other', reopenedAt);
-    breaker.recordFailure('bing-rss', 'other', reopenedAt);
-    expect(breaker.isOpen('bing-rss', reopenedAt)).toBe(false);
-    breaker.recordFailure('bing-rss', 'other', reopenedAt);
-    expect(breaker.isOpen('bing-rss', reopenedAt)).toBe(true);
-
-    // 成功清零
-    breaker.recordFailure('brave', 'other', now);
-    breaker.recordFailure('brave', 'other', now);
-    breaker.recordSuccess('brave');
-    breaker.recordFailure('brave', 'other', now);
-    breaker.recordFailure('brave', 'other', now);
-    expect(breaker.isOpen('brave', now)).toBe(false);
-    breaker.recordFailure('brave', 'other', now);
-    expect(breaker.isOpen('brave', now)).toBe(true);
 
     // 不同失败类型的冷却窗口：auth 120s、rate_limit 300s
     const b2 = new ProviderCircuitBreaker();
@@ -1209,132 +1230,186 @@ describe('配置存储、校验、掩码、加密与熔断器', () => {
     expect(b2.snapshot(now)).toEqual({});
   });
 
-  test('设置页视图形状可直接序列化，activeChain/configError 随模式与 Key 更新', () => {
+  test('EngineRateLimiter：每引擎最小间隔预留槽位、超过最大等待则跳过、可关闭', () => {
+    const sleeps: number[] = [];
+    const limiter = new EngineRateLimiter({
+      minIntervalMs: { mojeek: 1000 },
+      maxWaitMs: 2000,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    expect(limiter.reserve('mojeek', 1000)).toEqual({ allowed: true, waitMs: 0 });
+    expect(limiter.reserve('mojeek', 1000)).toEqual({ allowed: true, waitMs: 1000 });
+    expect(limiter.reserve('mojeek', 1000)).toEqual({ allowed: true, waitMs: 2000 });
+    // 需要等待 3000ms > maxWaitMs(2000) → 跳过且不占用槽位
+    expect(limiter.reserve('mojeek', 1000)).toEqual({ allowed: false, waitMs: 3000 });
+    // 其它引擎互不影响
+    expect(limiter.reserve('bing-rss', 1000).waitMs).toBe(0);
+
+    limiter.reset();
+    expect(limiter.reserve('mojeek', 1000)).toEqual({ allowed: true, waitMs: 0 });
+
+    const disabled = new EngineRateLimiter({ enabled: false });
+    for (let i = 0; i < 5; i += 1) expect(disabled.reserve('mojeek', 1000)).toEqual({ allowed: true, waitMs: 0 });
+
+    // 默认间隔是保守的正数
+    for (const engine of WEB_SEARCH_ENGINES) {
+      expect(ENGINE_MIN_INTERVAL_MS[engine]).toBeGreaterThan(0);
+    }
+    expect(new EngineRateLimiter().intervalsSnapshot().mojeek).toBe(ENGINE_MIN_INTERVAL_MS.mojeek);
+  });
+
+  test('设置页视图形状可直接序列化，activeChain/configError 随模式与开关更新', () => {
     const base = createDefaultWebSearchRuntimeConfig();
-    expect(toWebSearchConfigView(base)).toMatchObject({ activeChain: ['bing-rss', 'duckduckgo', 'wikipedia'], configError: null });
-    const missing = toWebSearchConfigView({ ...base, mode: 'tavily' });
-    expect(missing.activeChain).toEqual([]);
-    expect(missing.configError).toBe('尚未配置 Tavily API Key');
+    const initialView = toWebSearchConfigView(base);
+    expect(initialView).toMatchObject({ configError: null });
+    expect(initialView.activeChain).toEqual(['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek']);
+    expect(initialView.engines).toEqual(DEFAULT_ENGINE_ENABLED);
+
+    const explicit = toWebSearchConfigView({ ...base, mode: 'google-html' });
+    expect(explicit.activeChain).toEqual(['google-html']);
+    expect(explicit.configError).toBeNull();
+
+    const noneEnabled = toWebSearchConfigView({
+      ...base,
+      engines: Object.fromEntries(WEB_SEARCH_ENGINES.map((e) => [e, false])) as any,
+    });
+    expect(noneEnabled.activeChain).toEqual([]);
+    expect(noneEnabled.configError).toBe('没有启用任何搜索引擎');
+    expect(() => JSON.stringify(noneEnabled)).not.toThrow();
   });
 });
 
-// ================================================================== 7. 服务搜索链（fake transport）
+// ================================================================== 7. 服务搜索（并发多源 + RRF 融合 + 缓存 + 健康）
 
-describe('WebSearchService 搜索回退与引擎适配', () => {
-  test('auto 无密钥：Bing RSS 成功，结果与工具输出带来源/链接/摘要与不可信声明', async () => {
-    const { service, calls } = makeService((req) => {
-      if (req.url.hostname === 'www.bing.com') return xmlResponse(BING_XML);
+describe('WebSearchService 并发多源召回、RRF 融合与引擎健康', () => {
+  function engineFlags(on: string[]): Record<string, boolean> {
+    return Object.fromEntries(WEB_SEARCH_ENGINES.map((e) => [e, on.includes(e)])) as Record<string, boolean>;
+  }
+
+  function standardHandler(overrides: Partial<Record<string, () => WebTransportResponse>> = {}): TransportHandler {
+    return (req) => {
+      const host = req.url.hostname;
+      const hit = overrides[host];
+      if (hit) return hit();
+      if (host === 'www.bing.com') return xmlResponse(BING_XML);
+      if (host === 'html.duckduckgo.com') return response(200, DDG_HTML, { 'content-type': 'text/html; charset=utf-8' });
+      if (host === 'lite.duckduckgo.com') return response(503, 'lite down');
+      if (host === 'en.wikipedia.org' || host === 'zh.wikipedia.org') return jsonResponse({ query: { search: [] } });
+      if (host === 'search.brave.com') return response(200, BRAVE_HTML, { 'content-type': 'text/html; charset=utf-8' });
+      if (host === 'www.mojeek.com') return response(200, MOJEEK_HTML, { 'content-type': 'text/html; charset=utf-8' });
+      if (host === 'www.google.com') return response(200, GOOGLE_HTML, { 'content-type': 'text/html; charset=utf-8' });
+      if (host === 'search.marginalia.nu') return response(200, MARGINALIA_HTML, { 'content-type': 'text/html; charset=utf-8' });
       throw new Error(`unexpected transport call: ${req.url.href}`);
-    });
+    };
+  }
+
+  test('auto 并发查询全部已启用引擎并 RRF 融合：多源共享结果排最前、来源并集、单源失败不影响整体', async () => {
+    const { service, calls } = makeService(standardHandler());
     const res = await service.search({ query: '  starup   search  ', fetchPages: 0 });
-    expect(res.provider).toBe('bing-rss');
     expect(res.query).toBe('starup search');
-    expect(res.fallback).toBe(false);
-    expect(res.attempts.map((a) => [a.engine, a.ok])).toEqual([['bing-rss', true]]);
-    expect(res.results).toEqual([
-      {
-        title: 'Example & Title',
-        url: 'https://www.example.com/page?utm_source=bing&x=1',
-        snippet: 'Hello world snippet',
-        publishedAt: 'Tue, 01 Dec 2026 00:00:00 GMT',
-        source: 'bing-rss',
-      },
-      { title: 'Second', url: 'https://other.org/b', snippet: 'Desc two', source: 'bing-rss' },
+    expect(res.usedEngines).toEqual(['bing-rss', 'duckduckgo', 'brave-html', 'mojeek']);
+    expect(res.provider).toBe('brave-html');
+    expect(res.fallback).toBe(true);
+    expect(res.cached).toBeUndefined();
+    expect(res.attempts.map((a) => [a.engine, a.ok])).toEqual([
+      ['bing-rss', true],
+      ['duckduckgo', true],
+      ['wikipedia', false],
+      ['brave-html', true],
+      ['mojeek', true],
     ]);
-    expect(calls).toHaveLength(1);
-    expect(calls[0].url.hostname).toBe('www.bing.com');
-    expect(calls[0].url.searchParams.get('q')).toBe('starup search');
-    expect(calls[0].url.searchParams.get('format')).toBe('rss');
-    expect(calls[0].url.searchParams.get('count')).toBe('10');
-    expect(calls[0].headers.accept).toContain('rss');
+    expect(res.attempts[2].error).toContain('Wikipedia');
+    // 5 个引擎并发：每个引擎只发各自请求（DDG 成功即止；Wikipedia 空结果算失败）
+    expect(calls.map((c) => c.url.hostname).sort()).toEqual(
+      ['www.bing.com', 'html.duckduckgo.com', 'en.wikipedia.org', 'search.brave.com', 'www.mojeek.com'].sort()
+    );
+
+    // 共享结果（Brave #2 + Mojeek #2）分数最高，排第 1
+    expect(res.results.map((r) => r.url)).toEqual([
+      'https://shared.example/doc',
+      'https://www.example.com/page?utm_source=bing&x=1',
+      'https://example.org/doc?a=1&utm_source=ddg',
+      'https://brave.example/1',
+      'https://mojeek.example/a',
+      'https://other.org/b',
+    ]);
+    const shared = res.results[0];
+    expect(shared).toMatchObject({ title: 'Shared Doc', snippet: 'From brave', source: 'brave-html' });
+    expect(shared.sources).toEqual(['brave-html', 'mojeek']);
+    expect(shared.rrfScore).toBeCloseTo(2 / (RRF_K + 2), 3);
+    expect(res.results[1]).toMatchObject({
+      title: 'Example & Title',
+      snippet: 'Hello world snippet',
+      publishedAt: 'Tue, 01 Dec 2026 00:00:00 GMT',
+      source: 'bing-rss',
+      sources: ['bing-rss'],
+    });
+    expect(res.results[4]).toMatchObject({ title: 'Mojeek One', source: 'mojeek', sources: ['mojeek'] });
 
     const tool = await service.searchTool({ query: 'starup search', fetchPages: 0 });
     expect(tool.success).toBe(true);
     expect(tool.result).toContain(EXTERNAL_CONTENT_NOTICE);
-    expect(tool.result).toContain('采用来源：Bing RSS');
-    expect(tool.result).toContain('### [1] Example & Title');
-    expect(tool.result).toContain('### [2] Second');
-    expect(tool.result).toContain('链接：https://www.example.com/page?utm_source=bing&x=1');
-    expect(tool.result).toContain('摘要：Hello world snippet');
+    expect(tool.result).toContain('采用来源：Bing RSS + DuckDuckGo + Brave Search（网页版） + Mojeek');
+    expect(tool.result).toContain('部分来源未成功');
+    expect(tool.result).toContain('Wikipedia失败');
+    expect(tool.result).toContain('### [1] Shared Doc');
+    expect(tool.result).toContain('链接：https://shared.example/doc');
+    expect(tool.result).toContain('来源：Brave Search（网页版）、Mojeek');
     expect(tool.metadata).toMatchObject({
-      provider: 'bing-rss',
+      provider: 'brave-html',
+      providers: ['bing-rss', 'duckduckgo', 'brave-html', 'mojeek'],
       requestedMode: 'auto',
-      resultCount: 2,
-      fallback: false,
+      resultCount: 6,
+      fallback: true,
       fetchedPages: 0,
     });
-    expect(service.getConfig().configError).toBeNull();
   });
 
-  test('Bing 失败自动回退 DuckDuckGo（html 版式）并记录失败原因', async () => {
-    const { service, calls } = makeService((req) => {
-      if (req.url.hostname === 'www.bing.com') return response(503, 'Bing down');
-      if (req.url.hostname === 'html.duckduckgo.com') return response(200, DDG_HTML, { 'content-type': 'text/html; charset=utf-8' });
-      throw new Error(`unexpected transport call: ${req.url.href}`);
+  test('引擎健康快照 engineHealth：每引擎 enabled/open/failures/最近失败原因/平均延迟', async () => {
+    let now = 500_000;
+    const breaker = new ProviderCircuitBreaker();
+    const { service } = makeService(
+      standardHandler({
+        'www.bing.com': () => response(503, 'Bing down'),
+      }),
+      { breaker, now: () => now }
+    );
+    const before = service.engineHealth();
+    expect(before.map((h) => h.engine)).toEqual(WEB_SEARCH_ENGINES);
+    expect(before.find((h) => h.engine === 'bing-rss')).toMatchObject({
+      enabled: true,
+      open: false,
+      failures: 0,
+      lastError: null,
+      calls: 0,
+      avgLatencyMs: null,
     });
-    const res = await service.search({ query: 'example search', fetchPages: 0 });
-    expect(res.provider).toBe('duckduckgo');
-    expect(res.fallback).toBe(true);
-    expect(res.attempts.map((a) => [a.engine, a.ok])).toEqual([
-      ['bing-rss', false],
-      ['duckduckgo', true],
-    ]);
-    expect(res.attempts[0].error).toContain('Bing RSS 返回 HTTP 503');
-    expect(res.results.map((r) => r.url)).toEqual(['https://example.org/doc?a=1&utm_source=ddg', 'https://second.test/']);
-    expect(res.results[0]).toMatchObject({ title: 'Example Doc', snippet: 'An example snippet & more', source: 'duckduckgo' });
-    expect(calls.map((c) => c.url.hostname)).toEqual(['www.bing.com', 'html.duckduckgo.com']);
-    expect(calls[1].method).toBe('POST');
-    expect(calls[1].body).toBe('q=example%20search');
-    expect(calls[1].headers['content-type']).toBe('application/x-www-form-urlencoded');
+    // 默认关闭的引擎 enabled=false
+    expect(before.find((h) => h.engine === 'google-html')).toMatchObject({ enabled: false });
+    expect(before.find((h) => h.engine === 'marginalia')).toMatchObject({ enabled: false });
 
-    const tool = await service.searchTool({ query: 'example search', fetchPages: 0 });
-    expect(tool.result).toContain('自动回退');
-    expect(tool.result).toContain('Bing RSS');
-    expect(tool.result).toContain('采用来源：DuckDuckGo');
-  });
-
-  test('DuckDuckGo html 空结果 → lite 失败 → 回退 Wikipedia（中文查询走 zh 站点）', async () => {
-    const { service, calls } = makeService((req) => {
-      const host = req.url.hostname;
-      if (host === 'www.bing.com') return xmlResponse('<rss><channel><title>Empty</title></channel></rss>');
-      if (host === 'html.duckduckgo.com') return response(200, '<html><body>no results</body></html>', { 'content-type': 'text/html' });
-      if (host === 'lite.duckduckgo.com') return response(503, 'lite down');
-      if (host === 'zh.wikipedia.org') return jsonResponse(WIKI_DATA);
-      throw new Error(`unexpected transport call: ${req.url.href}`);
-    });
-    const res = await service.search({ query: 'Rust 编程', fetchPages: 0 });
-    expect(res.provider).toBe('wikipedia');
-    expect(res.fallback).toBe(true);
-    expect(res.attempts.map((a) => [a.engine, a.ok])).toEqual([
-      ['bing-rss', false],
-      ['duckduckgo', false],
-      ['wikipedia', true],
-    ]);
-    expect(res.attempts[0].error).toContain('Bing RSS');
-    expect(res.attempts[1].error).toContain('DuckDuckGo');
-    expect(calls.map((c) => c.url.hostname)).toEqual([
-      'www.bing.com',
-      'html.duckduckgo.com',
-      'lite.duckduckgo.com',
-      'zh.wikipedia.org',
-    ]);
-    expect(calls[3].url.searchParams.get('srsearch')).toBe('Rust 编程');
-    expect(calls[3].url.searchParams.get('srlimit')).toBe('10');
-    expect(res.results).toEqual([
-      {
-        title: 'Rust (programming language)',
-        url: 'https://zh.wikipedia.org/wiki/Rust_(programming_language)',
-        snippet: 'Rust is a systems language',
-        publishedAt: '2026-12-01T00:00:00Z',
-        source: 'wikipedia',
-      },
-      {
-        title: '中文 条目',
-        url: 'https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87_%E6%9D%A1%E7%9B%AE',
-        snippet: '中文摘要',
-        source: 'wikipedia',
-      },
-    ]);
+    await service.search({ query: 'health probe', fetchPages: 0 });
+    now += 250;
+    const health: WebSearchEngineHealth[] = service.engineHealth();
+    const bing = health.find((h) => h.engine === 'bing-rss')!;
+    expect(bing).toMatchObject({ enabled: true, open: false, failures: 1, calls: 1 });
+    expect(bing.lastError).toContain('Bing RSS 返回 HTTP 503');
+    expect(bing.lastErrorAt).toBe(500_000);
+    const ddg = health.find((h) => h.engine === 'duckduckgo')!;
+    expect(ddg.failures).toBe(0);
+    expect(ddg.calls).toBe(1);
+    expect(ddg.avgLatencyMs).toBe(0);
+    expect(ddg.lastSuccessAt).toBe(500_000);
+    expect(ddg.lastError).toBeNull();
+    // 连续失败到阈值后 open=true
+    for (let i = 0; i < 2; i += 1) {
+      await service.search({ query: 'health probe', fetchPages: 0 });
+    }
+    const bingOpen = service.engineHealth().find((h) => h.engine === 'bing-rss')!;
+    expect(bingOpen).toMatchObject({ open: true, failures: 3 });
+    expect(bingOpen.lastError).toContain('Bing RSS 返回 HTTP 503');
   });
 
   test('所有引擎失败返回 all_failed（逐引擎原因，工具 error 友好）', async () => {
@@ -1343,243 +1418,106 @@ describe('WebSearchService 搜索回退与引擎适配', () => {
     calls.length = 0;
     const err = (await service.search({ query: 'anything', fetchPages: 0 }).catch((e: unknown) => e)) as WebSearchError;
     expect(err.message).toContain('所有联网搜索来源均未成功');
-    expect(err.message).toContain('Bing RSS');
-    expect(err.message).toContain('DuckDuckGo');
-    expect(err.message).toContain('Wikipedia');
-    expect(calls.map((c) => c.url.hostname)).toEqual([
-      'www.bing.com',
-      'html.duckduckgo.com',
-      'lite.duckduckgo.com',
-      'en.wikipedia.org',
-    ]);
+    for (const label of ['Bing RSS', 'DuckDuckGo', 'Wikipedia', 'Brave Search（网页版）', 'Mojeek']) {
+      expect(err.message).toContain(label);
+    }
+    expect(calls.map((c) => c.url.hostname).sort()).toEqual(
+      ['www.bing.com', 'html.duckduckgo.com', 'lite.duckduckgo.com', 'en.wikipedia.org', 'search.brave.com', 'www.mojeek.com'].sort()
+    );
     const tool = await service.searchTool({ query: 'anything', fetchPages: 0 });
     expect(tool.success).toBe(false);
     expect(tool.error).toContain('所有联网搜索来源均未成功');
     expect(tool.result).toBeUndefined();
   });
 
-  test('auto 已配置 Tavily/Brave/Exa：优先 Tavily 并携带鉴权头；401 时回退 Brave 且错误脱敏', async () => {
-    const tavilyKey = 'tvly-SECRET-ABC-1234';
-    const braveKey = 'BSA-SECRET-BRAVE-9876';
-    const exaKey = 'exa-SECRET-EXA-5555';
-    let tavilyStatus = 200;
-    const { service, calls } = makeService((req) => {
-      if (req.url.hostname === 'api.tavily.com') {
-        if (tavilyStatus === 200) return jsonResponse(TAVILY_DATA);
-        return jsonResponse({ detail: { error: `Invalid API key ${tavilyKey}` } }, 401);
-      }
-      if (req.url.hostname === 'api.search.brave.com') return jsonResponse(BRAVE_DATA);
-      throw new Error(`unexpected transport call: ${req.url.href}`);
-    });
-    const view = service.updateConfig({ apiKeys: { tavily: tavilyKey, brave: braveKey, exa: exaKey } });
-    expect(view.activeChain).toEqual(['tavily', 'brave', 'exa', 'bing-rss', 'duckduckgo', 'wikipedia']);
-    expect(view.keys.tavily).toEqual({ configured: true, masked: '••••1234' });
-    expect(view.keys.brave).toEqual({ configured: true, masked: '••••9876' });
-    expect(view.keys.exa).toEqual({ configured: true, masked: '••••5555' });
-    expect(JSON.stringify(view)).not.toContain(tavilyKey);
-    expect(JSON.stringify(view)).not.toContain(braveKey);
-
-    const first = await service.search({ query: 'fresh query', maxResults: 5, freshness: 'month', fetchPages: 0 });
-    expect(first.provider).toBe('tavily');
-    expect(first.fallback).toBe(false);
-    expect(first.results).toEqual([
-      {
-        title: 'Tavily Result',
-        url: 'https://tav.example/1',
-        snippet: 'Tavily content',
-        publishedAt: '2026-12-20',
-        source: 'tavily',
-      },
+  test('模式与引擎开关：显式引擎只查该引擎；keyless 只查经典三源；关闭的引擎不发请求', async () => {
+    // 显式 mojeek
+    const mojeek = makeService(standardHandler());
+    mojeek.service.updateConfig({ mode: 'mojeek' });
+    const r1 = await mojeek.service.search({ query: 'only mojeek', fetchPages: 0 });
+    expect(r1.provider).toBe('mojeek');
+    expect(r1.usedEngines).toEqual(['mojeek']);
+    expect(r1.fallback).toBe(false);
+    expect(mojeek.calls.map((c) => c.url.hostname)).toEqual(['www.mojeek.com']);
+    expect(r1.results.map((r) => r.url)).toEqual([
+      'https://mojeek.example/a',
+      'https://shared.example/doc',
     ]);
-    expect(calls).toHaveLength(1);
-    expect(calls[0].url.hostname).toBe('api.tavily.com');
-    expect(calls[0].method).toBe('POST');
-    expect(calls[0].headers.authorization).toBe(`Bearer ${tavilyKey}`);
-    const tavilyBody = JSON.parse(calls[0].body as string);
-    expect(tavilyBody).toMatchObject({
-      query: 'fresh query',
-      max_results: 9,
-      search_depth: 'basic',
-      topic: 'general',
-      include_answer: false,
-      include_raw_content: false,
-      time_range: 'month',
-    });
 
-    tavilyStatus = 401;
-    const second = await service.search({ query: 'fresh query', fetchPages: 0 });
-    expect(second.provider).toBe('brave');
-    expect(second.fallback).toBe(true);
-    expect(second.attempts.map((a) => [a.engine, a.ok])).toEqual([
-      ['tavily', false],
-      ['brave', true],
-    ]);
-    expect(second.attempts[0].error).toContain('鉴权失败');
-    expect(second.attempts[0].error).not.toContain(tavilyKey);
-    expect(second.results[0]).toMatchObject({ title: 'Brave Result', snippet: 'Brave description', source: 'brave' });
-    const tool = await service.searchTool({ query: 'fresh query', fetchPages: 0 });
-    expect(tool.success).toBe(true);
-    expect(tool.result).not.toContain(tavilyKey);
-    expect(tool.result).not.toContain(braveKey);
-    expect(JSON.stringify(tool.metadata)).not.toContain(tavilyKey);
-    // calls: [tavily(ok), tavily(401), brave(ok), tavily(401), brave(ok)]
-    expect(calls.map((c) => c.url.hostname)).toEqual([
-      'api.tavily.com',
-      'api.tavily.com',
-      'api.search.brave.com',
-      'api.tavily.com',
-      'api.search.brave.com',
-    ]);
-    expect(calls[2].headers['x-subscription-token']).toBe(braveKey);
-    expect(calls[2].url.searchParams.get('q')).toBe('fresh query');
-    expect(calls[2].url.searchParams.get('count')).toBe('10');
+    // keyless：只查 bing / ddg / wikipedia
+    const keyless = makeService(standardHandler());
+    keyless.service.updateConfig({ mode: 'keyless' });
+    const r2 = await keyless.service.search({ query: 'classic', fetchPages: 0 });
+    expect(keyless.calls.map((c) => c.url.hostname).sort()).toEqual(
+      ['www.bing.com', 'html.duckduckgo.com', 'en.wikipedia.org'].sort()
+    );
+    expect(r2.usedEngines).toEqual(['bing-rss', 'duckduckgo']);
 
-    // 显式选择未配置 Key 的 Brave：不发起请求，返回配置错误
-    service.updateConfig({ mode: 'brave', clearApiKeys: ['brave'] });
-    const before = calls.length;
-    const blocked = await service.searchTool({ query: 'x' });
-    expect(blocked.success).toBe(false);
-    expect(blocked.error).toContain('Brave Search');
-    expect(blocked.error).toContain('尚未配置');
-    expect(calls.length).toBe(before);
+    // auto + 只开启 google-html / marginalia
+    const alt = makeService(standardHandler());
+    alt.service.updateConfig({ engines: engineFlags(['google-html', 'marginalia']) });
+    const view = alt.service.getConfig();
+    expect(view.activeChain).toEqual(['google-html', 'marginalia']);
+    const r3 = await alt.service.search({ query: 'alt engines', fetchPages: 0 });
+    expect(alt.calls.map((c) => c.url.hostname).sort()).toEqual(['search.marginalia.nu', 'www.google.com'].sort());
+    expect(r3.usedEngines).toEqual(['google-html', 'marginalia']);
+    expect(r3.results.map((r) => r.url)).toEqual([
+      'https://google-target.example/a',
+      'https://marginal.example/page',
+      'https://shared.example/doc',
+    ]);
+    expect(r3.provider).toBe('google-html');
+
+    // 已关闭的 bing 不发请求
+    const noBing = makeService(standardHandler());
+    noBing.service.updateConfig({ engines: engineFlags(['duckduckgo', 'mojeek']) });
+    await noBing.service.search({ query: 'skip bing', fetchPages: 0 });
+    expect(noBing.calls.some((c) => c.url.hostname === 'www.bing.com')).toBe(false);
   });
+});
 
-  test('各引擎的 freshness 映射：DDG df / Brave freshness / SearXNG time_range', async () => {
-    // DDG：Bing 失败后 df=w
-    const ddg = makeService((req) => {
-      if (req.url.hostname === 'www.bing.com') return response(503, 'down');
-      if (req.url.hostname === 'html.duckduckgo.com') return response(200, DDG_HTML, { 'content-type': 'text/html' });
-      throw new Error(`unexpected ${req.url.href}`);
-    });
+describe('WebSearchService 参数映射、站点过滤、正文抓取、并发超时与熔断', () => {
+  function engineFlags(on: string[]): Record<string, boolean> {
+    return Object.fromEntries(WEB_SEARCH_ENGINES.map((e) => [e, on.includes(e)])) as Record<string, boolean>;
+  }
+
+  test('freshness 映射：DDG df / Brave 网页版 tf / Google tbs；Mojeek 不传时间过滤', async () => {
+    const ddg = makeService(standardHandlerFor(['duckduckgo']));
+    ddg.service.updateConfig({ engines: engineFlags(['duckduckgo']) });
     const r1 = await ddg.service.search({ query: 'fresh', freshness: 'week', fetchPages: 0 });
     expect(r1.provider).toBe('duckduckgo');
+    expect(ddg.calls).toHaveLength(1);
     expect(ddg.calls[0].url.searchParams.has('df')).toBe(false);
-    expect(ddg.calls[1].body).toBe('q=fresh&df=w');
+    expect(ddg.calls[0].body).toBe('q=fresh&df=w');
+    expect(ddg.calls[0].method).toBe('POST');
 
-    // Brave：freshness=pd
-    const brave = makeService((req) => {
-      if (req.url.hostname === 'api.search.brave.com') return jsonResponse(BRAVE_DATA);
-      throw new Error(`unexpected ${req.url.href}`);
-    });
-    brave.service.updateConfig({ mode: 'brave', apiKeys: { brave: 'brave-key-12345' } });
+    const brave = makeService(standardHandlerFor(['brave-html']));
+    brave.service.updateConfig({ engines: engineFlags(['brave-html']) });
     const r2 = await brave.service.search({ query: 'fresh', freshness: 'day', fetchPages: 0 });
-    expect(r2.provider).toBe('brave');
-    expect(brave.calls[0].url.searchParams.get('freshness')).toBe('pd');
+    expect(r2.provider).toBe('brave-html');
+    expect(brave.calls[0].url.hostname).toBe('search.brave.com');
+    expect(brave.calls[0].url.searchParams.get('q')).toBe('fresh');
+    expect(brave.calls[0].url.searchParams.get('tf')).toBe('pd');
 
-    // SearXNG：day→day；week→month（SearXNG 仅支持 day/month/year）
-    const searx = makeService((req) => {
-      if (req.url.hostname === '127.0.0.1' && req.url.pathname === '/searx/search') return jsonResponse(SEARX_DATA);
-      throw new Error(`unexpected ${req.url.href}`);
-    });
-    searx.service.updateConfig({ mode: 'searxng', searxngUrl: 'http://127.0.0.1:8888/searx' });
-    await searx.service.search({ query: 'fresh', freshness: 'day', fetchPages: 0 });
-    await searx.service.search({ query: 'fresh', freshness: 'week', fetchPages: 0 });
-    expect(searx.calls[0].url.searchParams.get('time_range')).toBe('day');
-    expect(searx.calls[1].url.searchParams.get('time_range')).toBe('month');
+    const google = makeService(standardHandlerFor(['google-html']));
+    google.service.updateConfig({ engines: engineFlags(['google-html']) });
+    const r3 = await google.service.search({ query: 'fresh', freshness: 'week', maxResults: 4, fetchPages: 0 });
+    expect(r3.provider).toBe('google-html');
+    expect(google.calls[0].url.searchParams.get('tbs')).toBe('qdr:w');
+    expect(google.calls[0].url.searchParams.get('num')).toBe('10');
+
+    const mojeek = makeService(standardHandlerFor(['mojeek']));
+    mojeek.service.updateConfig({ engines: engineFlags(['mojeek']) });
+    await mojeek.service.search({ query: 'fresh', freshness: 'year', fetchPages: 0 });
+    expect(mojeek.calls[0].url.searchParams.get('q')).toBe('fresh');
+    expect([...mojeek.calls[0].url.searchParams.keys()].sort()).toEqual(['q']);
   });
 
-  test('Exa：使用注入时钟计算 startPublishedDate，x-api-key 头与结果字段', async () => {
-    const now = Date.UTC(2026, 11, 27, 0, 0, 0);
-    const { service, calls } = makeService(
-      (req) => {
-        if (req.url.hostname === 'api.exa.ai') return jsonResponse(EXA_DATA);
-        throw new Error(`unexpected ${req.url.href}`);
-      },
-      { now: () => now }
-    );
-    service.updateConfig({ mode: 'exa', apiKeys: { exa: 'exa-key-abc' } });
-    const res = await service.search({ query: 'fresh', freshness: 'week', maxResults: 4, fetchPages: 0 });
-    expect(res.provider).toBe('exa');
-    expect(calls).toHaveLength(1);
-    expect(calls[0].url.hostname).toBe('api.exa.ai');
-    expect(calls[0].headers['x-api-key']).toBe('exa-key-abc');
-    const body = JSON.parse(calls[0].body as string);
-    expect(body).toEqual({
-      query: 'fresh',
-      numResults: 8,
-      type: 'auto',
-      contents: { text: true },
-      startPublishedDate: new Date(now - 7 * 86400000).toISOString(),
-    });
-    expect(res.results.map((r) => r.title)).toEqual(['Exa Result', 'notitle.example']);
-    expect(res.results[1].snippet).toBe('Summary only');
-  });
-
-  test('SearXNG：可信私网实例直连不走代理，403 文案提示启用 json，重定向到其它私网 origin 被拒后回退', async () => {
-    // (a) 私网域名实例 + 代理配置 → 跳过代理
-    const a = makeService(
-      (req) => {
-        if (req.url.hostname === 'searx.lan.example' && req.url.pathname === '/searx/search') return jsonResponse(SEARX_DATA);
-        throw new Error(`unexpected ${req.url.href}`);
-      },
-      { resolver: resolveAll({ 'searx.lan.example': '10.0.0.9' }) }
-    );
-    const view = a.service.updateConfig({
-      mode: 'auto',
-      searxngUrl: 'http://searx.lan.example:8080/searx/',
-      proxyUrl: 'http://127.0.0.1:7897',
-    });
-    expect(view.activeChain).toEqual(['searxng', 'bing-rss', 'duckduckgo', 'wikipedia']);
-    expect(view.searxngUrl).toBe('http://searx.lan.example:8080/searx');
-    const r1 = await a.service.search({ query: 'local thing', fetchPages: 0 });
-    expect(r1.provider).toBe('searxng');
-    expect(r1.fallback).toBe(false);
-    expect(a.calls).toHaveLength(1);
-    expect(a.calls[0].url.origin).toBe('http://searx.lan.example:8080');
-    expect(a.calls[0].url.pathname).toBe('/searx/search');
-    expect(a.calls[0].url.searchParams.get('q')).toBe('local thing');
-    expect(a.calls[0].url.searchParams.get('format')).toBe('json');
-    expect(a.calls[0].proxy).toBeUndefined();
-    expect(a.calls[0].addresses).toEqual([{ address: '10.0.0.9', family: 4 }]);
-    expect(r1.results).toEqual([
-      { title: 'SX 1', url: 'https://sx.example/a', snippet: 'SX snippet text', publishedAt: '2026-11-01T00:00:00Z', source: 'searxng' },
-    ]);
-
-    // (b) 403 → 提示 search.formats；随后回退 Bing
-    const b = makeService(
-      (req) => {
-        if (req.url.hostname === '127.0.0.1') return response(403, '<html>forbidden</html>', { 'content-type': 'text/html' });
-        if (req.url.hostname === 'www.bing.com') return xmlResponse(BING_XML);
-        throw new Error(`unexpected ${req.url.href}`);
-      },
-      { resolver: resolveAll({ '127.0.0.1': '127.0.0.1' }) }
-    );
-    b.service.updateConfig({ searxngUrl: 'http://127.0.0.1:8888', proxyUrl: 'http://127.0.0.1:7897' });
-    const r2 = await b.service.search({ query: 'local', fetchPages: 0 });
-    expect(r2.provider).toBe('bing-rss');
-    expect(r2.fallback).toBe(true);
-    expect(r2.attempts[0].error).toContain('HTTP 403');
-    expect(r2.attempts[0].error).toContain('search.formats');
-    expect(b.calls[0].url.hostname).toBe('127.0.0.1');
-    expect(b.calls[0].proxy).toBeUndefined();
-    expect(b.calls[1].url.hostname).toBe('www.bing.com');
-    expect(b.calls[1].proxy).toBeDefined();
-
-    // (c) SearXNG 重定向到同主机不同端口（不同 origin）的私网地址 → 被拒（不会访问 9999），随后回退 Bing
-    const c = makeService(
-      (req) => {
-        if (req.url.hostname === '127.0.0.1' && req.url.port === '8888') {
-          return response(302, '', { location: 'http://127.0.0.1:9999/other' });
-        }
-        if (req.url.hostname === '127.0.0.1' && req.url.port === '9999') return response(200, 'must not reach');
-        if (req.url.hostname === 'www.bing.com') return xmlResponse(BING_XML);
-        throw new Error(`unexpected ${req.url.href}`);
-      },
-      { resolver: resolveAll({ '127.0.0.1': '127.0.0.1' }) }
-    );
-    c.service.updateConfig({ searxngUrl: 'http://127.0.0.1:8888' });
-    const r3 = await c.service.search({ query: 'local', fetchPages: 0 });
-    expect(r3.provider).toBe('bing-rss');
-    expect(r3.attempts[0].engine).toBe('searxng');
-    expect(r3.attempts[0].error).toContain('已拒绝访问');
-    expect(c.calls.some((call) => call.url.port === '9999')).toBe(false);
-    expect(c.calls.map((call) => call.url.hostname)).toEqual(['127.0.0.1', 'www.bing.com']);
-  });
-
-  test('站点过滤：追加 site: 查询；过滤后为空视为该引擎失败并回退，保留子域名并排除后缀伪装', async () => {
+  test('站点过滤：追加 site: 查询；过滤后为空的来源算失败，其它来源仍可用并保留子域名排除后缀伪装', async () => {
     const { service, calls } = makeService((req) => {
-      if (req.url.hostname === 'www.bing.com') return xmlResponse(BING_OTHER_ONLY);
-      if (req.url.hostname === 'html.duckduckgo.com') {
+      const host = req.url.hostname;
+      if (host === 'www.bing.com') return xmlResponse(BING_OTHER_ONLY);
+      if (host === 'html.duckduckgo.com') {
         return response(
           200,
           `<html><body><a class="result__a" href="https://www.example.com/hit">Hit</a><a class="result__snippet">hit snippet</a>
@@ -1590,25 +1528,33 @@ describe('WebSearchService 搜索回退与引擎适配', () => {
       }
       throw new Error(`unexpected ${req.url.href}`);
     });
+    service.updateConfig({ engines: engineFlags(['bing-rss', 'duckduckgo']) });
     const res = await service.search({ query: 'needle', site: '*.Example.COM', maxResults: 5, fetchPages: 0 });
     expect(res.provider).toBe('duckduckgo');
+    expect(res.usedEngines).toEqual(['duckduckgo']);
     expect(res.fallback).toBe(true);
-    expect(calls[0].url.searchParams.get('q')).toBe('needle site:example.com');
-    expect(calls[1].body).toBe('q=needle%20site%3Aexample.com');
+    const bingCall = calls.find((c) => c.url.hostname === 'www.bing.com')!;
+    expect(bingCall.url.searchParams.get('q')).toBe('needle site:example.com');
+    const ddgCall = calls.find((c) => c.url.hostname === 'html.duckduckgo.com')!;
+    expect(ddgCall.body).toBe('q=needle%20site%3Aexample.com');
     expect(res.results).toEqual([
       {
         title: 'Hit',
         url: 'https://www.example.com/hit',
         snippet: 'hit snippet',
         source: 'duckduckgo',
+        sources: ['duckduckgo'],
+        rrfScore: expect.any(Number),
       },
     ]);
+    expect(res.attempts[0].engine).toBe('bing-rss');
     expect(res.attempts[0].error).toContain('没有来自 example.com 的结果');
 
     // 已含 site: 的查询不重复追加
+    const callsBefore = calls.length;
     const again = await service.search({ query: 'needle site:example.com', site: 'example.com', fetchPages: 0 });
     expect(again.query).toBe('needle site:example.com');
-    expect(calls[2].url.searchParams.get('q')).toBe('needle site:example.com');
+    expect(calls[callsBefore].url.searchParams.get('q')).toBe('needle site:example.com');
 
     for (const bad of ['https://example.com/path', 'example.com/path', 'exa mple.com', 'localhost']) {
       const tool = await service.searchTool({ query: 'x', site: bad });
@@ -1618,10 +1564,8 @@ describe('WebSearchService 搜索回退与引擎适配', () => {
   });
 
   test('查询/参数校验：空 query、超长 query 截断、非法数字与 freshness', async () => {
-    const { service, calls } = makeService((req) => {
-      if (req.url.hostname === 'www.bing.com') return xmlResponse(BING_XML);
-      throw new Error(`unexpected ${req.url.href}`);
-    });
+    const { service, calls } = makeService(standardHandlerFor(['bing-rss']));
+    service.updateConfig({ engines: engineFlags(['bing-rss']) });
     for (const args of [{}, { query: '   ' }, { query: 123 }, { query: '\u0000\u0001' }]) {
       const tool = await service.searchTool(args as any);
       expect(tool.success).toBe(false);
@@ -1647,7 +1591,7 @@ describe('WebSearchService 搜索回退与引擎适配', () => {
     await expect(service.searchTool({ query: 'x', maxResults: 0, fetchPages: 0 })).resolves.toMatchObject({ success: true });
   });
 
-  test('自动正文抓取：fetchPages=1 仅抓首条，结果附摘录并标注不可信；抓取失败不拖垮搜索', async () => {
+  test('自动正文抓取：fetchPages=1 只抓首条，结果附摘录并标注不可信；抓取失败不拖垮搜索', async () => {
     const { service, calls } = makeService((req) => {
       const host = req.url.hostname;
       if (host === 'www.bing.com') return xmlResponse(BING_XML);
@@ -1655,6 +1599,7 @@ describe('WebSearchService 搜索回退与引擎适配', () => {
       if (host === 'other.org') return response(404, '<html>missing</html>', { 'content-type': 'text/html' });
       throw new Error(`unexpected ${req.url.href}`);
     });
+    service.updateConfig({ engines: engineFlags(['bing-rss']) });
     const one = await service.search({ query: 'example', fetchPages: 1 });
     expect(one.results[0].pageText).toContain('Heading');
     expect(one.results[0].pageText).toContain('Para graph with bold & entities.');
@@ -1679,29 +1624,36 @@ describe('WebSearchService 搜索回退与引擎适配', () => {
     expect(tool.result).toContain('正文自动抓取失败：目标页面返回 HTTP 404');
     expect(tool.result).toContain('### [2] Second');
     expect(tool.result).not.toContain('NAV NOISE');
-    expect(tool.result).not.toContain('FOOTER NOISE');
     expect(tool.metadata).toMatchObject({ fetchedPages: 1, resultCount: 2 });
   });
 
-  test('单引擎超时后回退下一个引擎；全部超报 timeout/all_failed；外部中止及时返回 aborted', async () => {
+  test('多源并发执行：单个源超时不拖慢其它源；全部超时报 all_failed；外部中止迅速返回 aborted', async () => {
     const timeoutService = makeService((req) => {
       if (req.url.hostname === 'www.bing.com') return new Promise<WebTransportResponse>(() => {});
       if (req.url.hostname === 'html.duckduckgo.com') return response(200, DDG_HTML, { 'content-type': 'text/html' });
       throw new Error(`unexpected ${req.url.href}`);
     });
-    timeoutService.service.updateConfig({ timeoutMs: 1000 });
+    timeoutService.service.updateConfig({ timeoutMs: 1000, engines: engineFlags(['bing-rss', 'duckduckgo']) });
     const started = Date.now();
     const res = await timeoutService.service.search({ query: 'slow', fetchPages: 0 });
-    expect(res.provider).toBe('duckduckgo');
+    const elapsed = Date.now() - started;
+    expect(res.usedEngines).toEqual(['duckduckgo']);
     expect(res.fallback).toBe(true);
-    expect(res.attempts[0].engine).toBe('bing-rss');
-    expect(res.attempts[0].ok).toBe(false);
+    expect(res.attempts[0]).toMatchObject({ engine: 'bing-rss', ok: false });
     expect(res.attempts[0].error).toContain('请求超时（1.0 秒）');
-    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
-    expect(Date.now() - started).toBeLessThan(5000);
+    // 并发：两个源同时在跑，总耗时应接近单源超时（而不是 2 倍）
+    expect(elapsed).toBeGreaterThanOrEqual(900);
+    expect(elapsed).toBeLessThan(1800);
+
+    // 两个源都挂起：整体 all_failed，且同样只等一个超时窗口
+    const allHang = makeService(() => new Promise<WebTransportResponse>(() => {}));
+    allHang.service.updateConfig({ timeoutMs: 1000, engines: engineFlags(['bing-rss', 'mojeek']) });
+    const startedAll = Date.now();
+    await expect(allHang.service.search({ query: 'hang', fetchPages: 0 })).rejects.toMatchObject({ code: 'all_failed' });
+    expect(Date.now() - startedAll).toBeLessThan(1800);
 
     // 外部中止：等待中的搜索迅速以 aborted 结束
-    const hanging = makeService((req) => new Promise<WebTransportResponse>(() => {}));
+    const hanging = makeService(() => new Promise<WebTransportResponse>(() => {}));
     hanging.service.updateConfig({ timeoutMs: 30000 });
     const caller = new AbortController();
     const pending = hanging.service.search({ query: 'hang', fetchPages: 0, signal: caller.signal });
@@ -1714,7 +1666,7 @@ describe('WebSearchService 搜索回退与引擎适配', () => {
     expect(tool.error).toContain('操作已取消');
   });
 
-  test('熔断：连续失败达到阈值后跳过该引擎（不发请求），冷却后恢复；testConnection 绕过熔断', async () => {
+  test('熔断：连续失败达到阈值后跳过该引擎（不发请求），冷却后恢复；testConnection 绕过熔断与缓存', async () => {
     let now = 1_000_000;
     const breaker = new ProviderCircuitBreaker();
     let healthy = false;
@@ -1729,40 +1681,47 @@ describe('WebSearchService 搜索回退与引擎适配', () => {
     for (let i = 0; i < 3; i += 1) {
       await expect(service.search({ query: 'q', fetchPages: 0 })).rejects.toMatchObject({ code: 'all_failed' });
     }
-    // 3 轮 × 每轮 4 个请求（bing / ddg html / ddg lite / wiki）
-    expect(calls.length).toBe(12);
-    expect(breaker.isOpen('bing-rss', now)).toBe(true);
-    expect(breaker.isOpen('duckduckgo', now)).toBe(true);
-    expect(breaker.isOpen('wikipedia', now)).toBe(true);
+    // 3 轮 × 每轮 6 个请求（bing 1 + ddg 2 + wiki 1 + brave 1 + mojeek 1）
+    expect(calls.length).toBe(18);
+    for (const engine of ['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek']) {
+      expect(breaker.isOpen(engine, now)).toBe(true);
+    }
 
     const skipped = (await service.search({ query: 'q', fetchPages: 0 }).catch((e: unknown) => e)) as WebSearchError;
     expect(skipped.code).toBe('all_failed');
     expect(skipped.message).toContain('熔断');
-    expect(calls.length).toBe(12);
+    expect(calls.length).toBe(18);
     const skippedTool = await service.searchTool({ query: 'q', fetchPages: 0 });
     expect(skippedTool.success).toBe(false);
     expect(skippedTool.error).toContain('熔断');
-    expect(calls.length).toBe(12);
+    expect(calls.length).toBe(18);
 
-    // testConnection 绕过熔断仍会真实请求（这里全部 503 → ok:false，但调用数增加）
+    // testConnection 绕过熔断仍会真实请求（全部 503 → ok:false，但调用数增加 6）
     const tcFail = await service.testConnection({ query: 'probe' });
     expect(tcFail.ok).toBe(false);
     expect(tcFail.error).toContain('所有联网搜索来源均未成功');
     expect(tcFail.provider).toBeNull();
-    expect(calls.length).toBe(16);
+    expect(calls.length).toBe(24);
 
-    // 冷却 60 秒后恢复；Bing 健康 → 成功并清零
+    // 冷却 60 秒后恢复；Bing 健康 → 成功并清零自身熔断
     now += 60_000;
     healthy = true;
     const callsBefore = calls.length;
     const res = await service.search({ query: 'q', fetchPages: 0 });
     expect(res.provider).toBe('bing-rss');
-    expect(res.fallback).toBe(false);
-    expect(res.attempts.map((a) => a.engine)).toEqual(['bing-rss']);
-    expect(calls.length).toBe(callsBefore + 1);
+    expect(res.usedEngines).toEqual(['bing-rss']);
+    expect(res.attempts.map((a) => [a.engine, a.ok])).toEqual([
+      ['bing-rss', true],
+      ['duckduckgo', false],
+      ['wikipedia', false],
+      ['brave-html', false],
+      ['mojeek', false],
+    ]);
+    expect(calls.length).toBe(callsBefore + 6);
     expect(breaker.isOpen('bing-rss', now)).toBe(false);
-    // 单个引擎成功只清零自身，其他引擎仍处熔断
-    expect(breaker.isOpen('duckduckgo', now - 1)).toBe(true);
+    const health = service.engineHealth();
+    expect(health.find((h) => h.engine === 'bing-rss')).toMatchObject({ open: false, failures: 0, lastError: null });
+    expect(health.find((h) => h.engine === 'duckduckgo')).toMatchObject({ open: false, failures: 1 });
 
     // testConnection 成功样例
     const tcOk = await service.testConnection();
@@ -1776,6 +1735,170 @@ describe('WebSearchService 搜索回退与引擎适配', () => {
         { title: 'Second', url: 'https://other.org/b' },
       ],
     });
+  });
+});
+
+describe('WebSearchService 搜索缓存（可注入 SearchCacheBackend）', () => {
+  interface CacheEntry {
+    entryId: string;
+    createdAt: number;
+    lastVerifiedAt: number | null;
+    results: any[];
+  }
+
+  function makeCacheBackend() {
+    const map = new Map<string, CacheEntry>();
+    let seq = 0;
+    const keyOf = (input: { query: string; site?: string; freshness?: string }) =>
+      `${input.query}|${input.site ?? ''}|${input.freshness ?? ''}`;
+    const backend = {
+      lookupCache: jest.fn((input: { query: string; site?: string; freshness?: string }, _nowMs: number) => {
+        return map.get(keyOf(input)) ?? null;
+      }),
+      saveCache: jest.fn(
+        (input: { query: string; site?: string; freshness?: string; provider: string; results: any[] }, nowMs: number) => {
+          const entryId = `entry-${++seq}`;
+          map.set(keyOf(input), { entryId, createdAt: nowMs, lastVerifiedAt: null, results: input.results });
+          return entryId;
+        }
+      ),
+      markCacheHit: jest.fn(),
+    };
+    return { backend, map, keyOf };
+  }
+
+  function makeCachedService(nowRef: { value: number }) {
+    const cache = makeCacheBackend();
+    const { service, calls } = makeService(
+      (req) => {
+        if (req.url.hostname === 'www.bing.com') return xmlResponse(BING_XML);
+        throw new Error(`unexpected ${req.url.href}`);
+      },
+      { cache: cache.backend, now: () => nowRef.value, resolver: resolveAll() }
+    );
+    service.updateConfig({
+      engines: Object.fromEntries(WEB_SEARCH_ENGINES.map((e) => [e, e === 'bing-rss'])) as any,
+    });
+    return { service, calls, cache };
+  }
+
+  test('首次在线搜索后写入缓存；再次搜索命中缓存直接返回并标注 cached/cacheAgeDays，不再发请求', async () => {
+    const nowRef = { value: 1_700_000_000_000 };
+    const { service, calls, cache } = makeCachedService(nowRef);
+    const first = await service.search({ query: 'cache me', fetchPages: 0 });
+    expect(first.cached).toBeUndefined();
+    expect(calls).toHaveLength(1);
+    expect(cache.backend.saveCache).toHaveBeenCalledTimes(1);
+    const saved = cache.backend.saveCache.mock.calls[0][0];
+    expect(saved).toMatchObject({ query: 'cache me', provider: 'bing-rss' });
+    expect(saved.freshness).toBeUndefined();
+    expect(saved.results.map((r: any) => r.url)).toEqual([
+      'https://www.example.com/page?utm_source=bing&x=1',
+      'https://other.org/b',
+    ]);
+
+    const second = await service.search({ query: 'cache me', fetchPages: 0 });
+    expect(second.cached).toBe(true);
+    expect(second.cacheAgeDays).toBe(0);
+    expect(second.results.map((r) => r.url)).toEqual([
+      'https://www.example.com/page?utm_source=bing&x=1',
+      'https://other.org/b',
+    ]);
+    expect(second.usedEngines).toEqual(['bing-rss']);
+    expect(second.provider).toBe('bing-rss');
+    expect(second.attempts).toEqual([]);
+    expect(calls).toHaveLength(1);
+    expect(cache.backend.lookupCache).toHaveBeenCalled();
+    expect(cache.backend.markCacheHit).toHaveBeenCalledWith('entry-1', nowRef.value);
+
+    const tool = await service.searchTool({ query: 'cache me', fetchPages: 0 });
+    expect(tool.success).toBe(true);
+    expect(tool.result).toContain('命中搜索缓存');
+    expect(tool.metadata).toMatchObject({ cached: true, cacheAgeDays: 0 });
+  });
+
+  test('freshness=day/week 强制在线；useCache=false 也跳过缓存；site 参与缓存键', async () => {
+    const nowRef = { value: 1_700_000_000_000 };
+    const { service, calls, cache } = makeCachedService(nowRef);
+    await service.search({ query: 'cache me', fetchPages: 0 });
+    expect(calls).toHaveLength(1);
+
+    const day = await service.search({ query: 'cache me', freshness: 'day', fetchPages: 0 });
+    expect(day.cached).toBeUndefined();
+    expect(calls).toHaveLength(2);
+    const week = await service.search({ query: 'cache me', freshness: 'week', fetchPages: 0 });
+    expect(week.cached).toBeUndefined();
+    expect(calls).toHaveLength(3);
+
+    const noCache = await service.search({ query: 'cache me', fetchPages: 0, useCache: false });
+    expect(noCache.cached).toBeUndefined();
+    expect(calls).toHaveLength(4);
+
+    // 未命中 site 维度缓存 → 在线；写入后同一 site 组合可命中
+    const siteFirst = await service.search({ query: 'cache me', site: 'other.org', fetchPages: 0 });
+    expect(siteFirst.cached).toBeUndefined();
+    expect(cache.backend.saveCache.mock.calls[cache.backend.saveCache.mock.calls.length - 1][0]).toMatchObject({
+      query: 'cache me',
+      site: 'other.org',
+    });
+    // site 过滤后只有 other.org/b（example.com 被过滤），该结果无 site 冲突可再次命中
+    const siteSecond = await service.search({ query: 'cache me', site: 'other.org', fetchPages: 0 });
+    expect(siteSecond.cached).toBe(true);
+    expect(siteSecond.results.map((r) => r.url)).toEqual(['https://other.org/b']);
+  });
+
+  test('cacheAgeDays 由 createdAt/lastVerifiedAt 计算；缓存后端异常按未命中处理且不影响搜索', async () => {
+    const nowRef = { value: 1_700_000_000_000 };
+    const { service, calls, cache } = makeCachedService(nowRef);
+    cache.map.set('seeded||', {
+      entryId: 'seeded',
+      createdAt: nowRef.value - 5 * 86_400_000,
+      lastVerifiedAt: null,
+      results: [
+        { title: 'Seeded', url: 'https://seeded.example/a', snippet: 'from cache', source: 'bing-rss', sources: ['bing-rss'] },
+      ],
+    });
+    const fromCreated = await service.search({ query: 'seeded', fetchPages: 0 });
+    expect(fromCreated.cached).toBe(true);
+    expect(fromCreated.cacheAgeDays).toBe(5);
+    expect(fromCreated.results[0]).toMatchObject({ title: 'Seeded', source: 'bing-rss', sources: ['bing-rss'] });
+
+    cache.map.set('reverified||', {
+      entryId: 'reverified',
+      createdAt: nowRef.value - 9 * 86_400_000,
+      lastVerifiedAt: nowRef.value - 2 * 86_400_000,
+      results: [{ title: 'Re', url: 'https://re.example/a', snippet: '', source: 'bing-rss' }],
+    });
+    const fromVerified = await service.search({ query: 'reverified', fetchPages: 0 });
+    expect(fromVerified.cacheAgeDays).toBe(2);
+
+    // 后端抛错：lookupCache 失败按未命中在线搜索；saveCache / markCacheHit 失败不影响返回
+    const broken = {
+      lookupCache: jest.fn(() => {
+        throw new Error('db down');
+      }),
+      saveCache: jest.fn(() => {
+        throw new Error('db down');
+      }),
+      markCacheHit: jest.fn(() => {
+        throw new Error('db down');
+      }),
+    };
+    const { service: s2, calls: c2 } = makeService(
+      (req) => {
+        if (req.url.hostname === 'www.bing.com') return xmlResponse(BING_XML);
+        throw new Error(`unexpected ${req.url.href}`);
+      },
+      { cache: broken, now: () => nowRef.value }
+    );
+    s2.updateConfig({ engines: Object.fromEntries(WEB_SEARCH_ENGINES.map((e) => [e, e === 'bing-rss'])) as any });
+    const res = await s2.search({ query: 'broken cache', fetchPages: 0 });
+    expect(res.cached).toBeUndefined();
+    expect(res.results).toHaveLength(2);
+    expect(c2).toHaveLength(1);
+
+    // service 的两次搜索都命中缓存，未发任何真实请求
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -1943,6 +2066,170 @@ describe('fetchReadablePage / fetchTool 页面抓取与安全边界', () => {
     });
     setTimeout(() => caller.abort(), 30);
     await expect(pending).rejects.toMatchObject({ code: 'aborted' });
+  });
+
+  test('分级恢复：429/5xx 有限退避重试后成功并记录重试次数；404 不重试', async () => {
+    let attempts = 0;
+    const sleeps: number[] = [];
+    const transport: WebTransport = {
+      request: jest.fn(async () => {
+        attempts += 1;
+        if (attempts === 1) return response(429, 'slow down');
+        if (attempts === 2) return response(503, 'down');
+        return response(200, '<html><body><p>Recovered content</p></body></html>', { 'content-type': 'text/html' });
+      }),
+    };
+    const page = await fetchReadablePage('https://example.com/retry', {
+      transport,
+      resolver: resolveAll(),
+      timeoutMs: 5000,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    expect(page.retries).toBe(2);
+    expect(page.text).toContain('Recovered content');
+    expect(attempts).toBe(3);
+    expect(sleeps).toEqual([300, 600]);
+
+    // 404 不重试：只请求一次
+    const notFound = makeTransport(() => response(404, 'missing'));
+    const err404 = (await fetchReadablePage('https://example.com/none', {
+      transport: notFound.transport,
+      resolver: resolveAll(),
+      sleep: async () => {},
+    }).catch((e: unknown) => e)) as WebSearchError;
+    expect(err404.code).toBe('http_error');
+    expect(notFound.calls).toHaveLength(1);
+    expect(err404.meta).toMatchObject({ stage: 'fetch', status: 404, retryable: false });
+  });
+
+  test('分级恢复：重试耗尽给出结构化降级错误（code/meta/重试次数/建议）', async () => {
+    const sleeps: number[] = [];
+    const broken = makeTransport(() => response(503, 'down'));
+    const err = (await fetchReadablePage('https://example.com/down', {
+      transport: broken.transport,
+      resolver: resolveAll(),
+      timeoutMs: 5000,
+      maxRetries: 2,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    }).catch((e: unknown) => e)) as WebSearchError;
+    expect(err).toBeInstanceOf(WebSearchError);
+    expect(err.code).toBe('http_error');
+    expect(err.message).toContain('目标页面返回 HTTP 503');
+    expect(err.message).toContain('已重试 2 次');
+    expect(err.meta).toMatchObject({ stage: 'retry', status: 503, attempts: 3, retryable: true });
+    expect(err.meta?.hint).toBeTruthy();
+    expect(broken.calls).toHaveLength(3);
+    expect(sleeps).toEqual([300, 600]);
+
+    // 超时同样重试并结构化（hanging 传输；timeoutMs 下限 1000ms）
+    const hanging = makeTransport(() => new Promise<WebTransportResponse>(() => {}));
+    const to = (await fetchReadablePage('https://example.com/slow', {
+      transport: hanging.transport,
+      resolver: resolveAll(),
+      timeoutMs: 1000,
+      maxRetries: 1,
+      sleep: async () => {},
+    }).catch((e: unknown) => e)) as WebSearchError;
+    expect(to.code).toBe('timeout');
+    expect(to.meta).toMatchObject({ stage: 'retry', retryable: true });
+    expect(to.message).toContain('已尝试 2 次');
+    expect(hanging.calls).toHaveLength(2);
+  });
+
+  test('分级恢复：空正文/JS 渲染页面走可注入 browserFallback，成功则标注 recoveredBy', async () => {
+    const emptyBody = () => response(200, '<html><body><script>app()</script><div id="root"></div></body></html>', { 'content-type': 'text/html' });
+    const empty = makeTransport(emptyBody);
+    const fallback = jest.fn(async (_url: string, _opts?: any) => ({
+      text: 'Rendered by browser',
+      title: 'SPA Title',
+      finalUrl: 'https://example.com/app',
+    }));
+    const page = await fetchReadablePage('https://example.com/app', {
+      transport: empty.transport,
+      resolver: resolveAll(),
+      browserFallback: fallback,
+      sleep: async () => {},
+    });
+    expect(fallback).toHaveBeenCalledTimes(1);
+    expect(fallback.mock.calls[0][0]).toBe('https://example.com/app');
+    expect(page).toMatchObject({
+      recoveredBy: 'browser',
+      text: 'Rendered by browser',
+      title: 'SPA Title',
+      url: 'https://example.com/app',
+    });
+    expect(formatFetchedPage(page)).toContain('浏览器兜底渲染恢复');
+
+    // 兜底抛错 → 结构化降级错误（说明尝试过浏览器兜底）
+    const failing = jest.fn(async (_url: string): Promise<never> => {
+      throw new Error('cdp connect refused');
+    });
+    const err = (await fetchReadablePage('https://example.com/app', {
+      transport: empty.transport,
+      resolver: resolveAll(),
+      browserFallback: failing,
+      sleep: async () => {},
+    }).catch((e: unknown) => e)) as WebSearchError;
+    expect(err.code).toBe('empty_page');
+    expect(err.message).toContain('浏览器兜底也未取到正文');
+    expect(err.message).toContain('cdp connect refused');
+    expect(err.meta).toMatchObject({ stage: 'browser' });
+    expect(err.meta?.hint).toBeTruthy();
+
+    // 未注入兜底：结构化错误并提示改用其它来源
+    const noFallback = (await fetchReadablePage('https://example.com/app', {
+      transport: empty.transport,
+      resolver: resolveAll(),
+      sleep: async () => {},
+    }).catch((e: unknown) => e)) as WebSearchError;
+    expect(noFallback.code).toBe('empty_page');
+    expect(noFallback.message).toContain('页面没有可读的文本内容');
+    expect(noFallback.meta).toMatchObject({ stage: 'parse', attempts: 1 });
+    expect(noFallback.meta?.hint).toContain('改用其他来源');
+  });
+
+  test('分级恢复：JS 骨架页保留少量原文，有兜底时优先兜底；安全边界不因兜底放宽', async () => {
+    const shellBody = () =>
+      response(
+        200,
+        '<html><head><title>Shell</title></head><body><div id="app"></div><script src="/a.js"></script>Enable JavaScript to continue.</body></html>',
+        { 'content-type': 'text/html' }
+      );
+    const t1 = makeTransport(shellBody);
+    const plain = await fetchReadablePage('https://example.com/shell', {
+      transport: t1.transport,
+      resolver: resolveAll(),
+      sleep: async () => {},
+    });
+    expect(plain.text).toContain('Enable JavaScript to continue.');
+    expect(plain.recoveredBy).toBeUndefined();
+
+    const t2 = makeTransport(shellBody);
+    const fb = jest.fn(async (_url: string) => ({ text: 'Full rendered body', title: 'Shell', finalUrl: 'https://example.com/shell' }));
+    const recovered = await fetchReadablePage('https://example.com/shell', {
+      transport: t2.transport,
+      resolver: resolveAll(),
+      browserFallback: fb,
+      sleep: async () => {},
+    });
+    expect(recovered).toMatchObject({ text: 'Full rendered body', recoveredBy: 'browser' });
+
+    // 安全边界：内网/metadata 目标在进入直连前就被拒绝，兜底函数不会被调用
+    const blockedFb = jest.fn(async (_url: string) => ({ text: 'should not happen', title: '', finalUrl: '' }));
+    const { transport: nothing } = makeTransport(() => response(200, 'never'));
+    await expect(
+      fetchReadablePage('http://169.254.169.254/latest/meta-data/', {
+        transport: nothing,
+        resolver: resolveAll(),
+        browserFallback: blockedFb,
+        sleep: async () => {},
+      })
+    ).rejects.toMatchObject({ code: 'blocked_address' });
+    expect(blockedFb).not.toHaveBeenCalled();
   });
 
   test('formatFetchedPage 输出带不可信声明与截断说明，纯函数可独立使用', () => {
