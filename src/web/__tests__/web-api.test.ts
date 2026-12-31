@@ -910,11 +910,10 @@ test('长期记忆：CRUD、筛选、注入设置与统计', async () => {
   const candidatesGone = await api('GET', '/memory/candidates');
   expect(candidatesGone.status).toBe(404);
 
-  const bad = await api('POST', '/memory', { title: '空内容', content: '  ' });
+  const bad = await api('POST', '/memory', { content: '  ' });
   expect(bad.status).toBe(400);
 
   const created = await api('POST', '/memory', {
-    title: '接口约定',
     content: '所有新增 REST 路由统一挂在 /api 下',
     scope: 'project',
     category: 'convention',
@@ -924,12 +923,16 @@ test('长期记忆：CRUD、筛选、注入设置与统计', async () => {
   const id = created.data.memory.id as string;
   expect(created.data.memory.source).toBe('manual');
   expect(created.data.memory.enabled).toBe(true);
+  expect(created.data.memory.title).toBeUndefined();
 
-  const searched = await api('GET', '/memory?query=响应格式&scope=project');
+  const searched = await api('GET', '/memory?query=路由&scope=project');
   expect(searched.status).toBe(200);
   expect(searched.data.memories.map((m: any) => m.id)).toContain(id);
-  const otherScope = await api('GET', '/memory?query=响应格式&scope=user');
+  const otherScope = await api('GET', '/memory?query=路由&scope=user');
   expect(otherScope.data.memories.map((m: any) => m.id)).not.toContain(id);
+  // query 未命中时返回空（历史上 query 被服务端忽略导致永远返回全量）
+  const miss = await api('GET', '/memory?query=不存在的关键词&scope=project');
+  expect(miss.data.memories).toHaveLength(0);
 
   const updated = await api('PUT', `/memory/${id}`, { content: '所有新增 REST 路由统一挂在 /api 下，并返回 JSON', enabled: false });
   expect(updated.status).toBe(200);
@@ -947,7 +950,7 @@ test('长期记忆：CRUD、筛选、注入设置与统计', async () => {
 
   const removed = await api('DELETE', `/memory/${id}`);
   expect(removed.status).toBe(200);
-  const after = await api('GET', '/memory?query=响应格式');
+  const after = await api('GET', '/memory?query=路由');
   expect(after.data.memories.map((m: any) => m.id)).not.toContain(id);
   const delMissing = await api('DELETE', `/memory/${id}`);
   expect(delMissing.status).toBe(404);

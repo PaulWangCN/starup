@@ -154,7 +154,6 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
     const now0 = now;
     store.insertMemory({
       id: 'legacy-dup',
-      title: 'legacy',
       content: '项目使用 Node.js 24 运行时版本！',
       scope: 'user',
       category: 'convention',
