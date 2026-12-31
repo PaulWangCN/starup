@@ -30,7 +30,7 @@ import { Button } from '../components/ui';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
 import { formatDateTime, relativeTime } from '../lib/format';
-import { fmtDuration, normalizePhase, taskElapsedMs } from '../lib/taskStatusText';
+import { fmtDuration, isAttentionWaiting, normalizePhase, taskElapsedMs } from '../lib/taskStatusText';
 import { keepIfSame } from '../lib/snapshot';
 import { navigate } from '../router';
 
@@ -62,11 +62,12 @@ const PHASE_HINT: Record<BoardLane, string> = {
   cancelled: '已取消，历史仍保留',
 };
 
-/** 任务实际所处列：执行中且需要你决定或处理的任务归入「待你处理」；已完成任务一律留在「已完成」。 */
+/** 任务实际所处列：需要你决定或处理的任务归入「待你处理」（与 isAttentionWaiting 同口径）；其余按阶段归档。 */
 function laneOf(t: TaskSummary): BoardLane {
   const p = taskPhase(t);
-  // 已完成任务即使交付失败（attention.kind='delivery'）也留在「已完成」列，失败提示体现在卡片上。
-  if (p === 'done') return 'done';
+  // 已完成任务：仅审批/提问（attention.kind 为 approval / question）回到「待你处理」列；
+  // 交付失败（attention.kind='delivery'）与无事仍留在「已完成」列，失败提示体现在卡片上。
+  if (p === 'done') return isAttentionWaiting(p, t.task?.attention) ? 'attention' : 'done';
   // clarifying 已并入 developing；这里再兜底一次，保证返回类型落在看板列内。
   if (p === 'clarifying') return 'developing';
   if (p === 'developing') return t.task?.attention ? 'attention' : 'developing';
@@ -152,17 +153,15 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
   const progress = t.progress ?? null;
   const progressLabel = progress?.label?.trim() || null;
 
-  // 进行中（developing）只要后端给出了 attention（等你回复/回答/确认、待审批、失败、交付失败/合并冲突等），
-  // 就展示等待卡片；待验收阶段仍沿用原来的失败/审批例外。已完成/已取消任务不进入这里
-  // （已完成任务若交付失败，在下面的 case 'done' 里以「交付待处理」展示）。
+  // 等待卡片：进行中（developing）只要后端给出了 attention（等你回复/回答/确认、待审批、失败、交付失败/合并冲突等）
+  // 就展示；已完成（done）只放行审批/提问（审批、验收后冲突处理回合的提问），交付失败仍走下面的 case 'done'
+  // 以「交付待处理」展示 danger 提示；待验收阶段沿用原来的失败/审批/交付例外；已取消任务不进入这里。
   if (
     attention &&
-    phase !== 'done' &&
-    phase !== 'cancelled' &&
     (phase === 'developing' ||
-      attention.kind === 'failure' ||
-      attention.kind === 'approval' ||
-      attention.kind === 'delivery')
+      isAttentionWaiting(phase, attention) ||
+      (phase === 'awaiting_acceptance' &&
+        (attention.kind === 'failure' || attention.kind === 'approval' || attention.kind === 'delivery')))
   ) {
     // 交付失败/合并冲突：卡片详情补上冲突文件（若后端 detail 尚未包含）。
     const conflictFiles = attention.kind === 'delivery' ? (t.delivery?.conflictFiles ?? []) : [];

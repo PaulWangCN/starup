@@ -118,16 +118,26 @@ export interface TaskAttentionLike {
 }
 
 /**
- * 任务是否处于「待你处理」：只有执行中（developing）且后端给出了 attention
- * （等你回答/回复/确认、待审批、失败等）才算。
- * 与看板总览 `laneOf` 同口径；待验收/已完成/已取消即使带 attention（如已完成后的交付失败提示）也不算。
+ * 已完成（done）任务里仍算「待你处理」的 attention 种类：待你审批（approval）与等你回答（question，
+ * 例如验收后冲突自动处理回合发起的 ask_user）。交付失败/合并冲突（delivery）不算——任务仍是「已完成」，
+ * 提示只落在卡片 danger 与任务页交付区。
+ */
+const DONE_WAITING_ATTENTION_KINDS: ReadonlySet<string> = new Set(['approval', 'question']);
+
+/**
+ * 任务是否处于「待你处理」：
+ * - 执行中（developing）且后端给出了 attention（等你回答/回复/确认、待审批、失败等）；
+ * - 已完成（done）且 attention 为 approval / question（任务已验收，但仍有一件事在等你）。
+ * 与看板总览 `laneOf` 同口径；待验收/已取消不算，已完成 + delivery（交付失败/合并冲突）也不算。
  */
 export function isAttentionWaiting(
   phase: string | null | undefined,
   attention: { kind?: string } | null | undefined,
 ): boolean {
   const p = normalizePhase(phase);
-  return p === 'developing' && !!attention;
+  if (p === 'developing') return !!attention;
+  if (p === 'done') return !!attention && DONE_WAITING_ATTENTION_KINDS.has(attention.kind ?? '');
+  return false;
 }
 
 /** 状态药丸文案：待你处理时统一显示「待你处理」，其余沿用阶段展示名。 */
