@@ -95,7 +95,7 @@ import {
   taskStatusNextText,
 } from '../lib/taskStatusText';
 import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
-import { parseVerificationRecord, stripVerificationBlock } from '../lib/verification';
+import { groupVerificationFindings, parseVerificationRecord, stripVerificationBlock } from '../lib/verification';
 import {
   allSelected,
   buildFindingsInstruction,
@@ -309,6 +309,18 @@ function workerStatusLabel(status: string): string {
   return WORKER_STATUS_LABEL[status] ?? status;
 }
 
+/**
+ * 概览面向用户的统一口径：把共享文案 / 后端 attention 里的「总控」「验证者」
+ * 统一成「AI」「AI 验证」（仅前端展示文案，不影响后端与状态机标识）。
+ */
+function unifyTerms(text: string): string {
+  return String(text ?? '')
+    .replace(/只读验证子代理/g, 'AI 验证')
+    .replace(/验证子代理/g, 'AI 验证')
+    .replace(/总控/g, 'AI')
+    .replace(/验证者/g, 'AI 验证');
+}
+
 /** 总控状态：plan.status 映射为中文；planning/executing 都视作执行中。 */
 function controllerStatusLabel(status: string | null | undefined): string {
   switch (status) {
@@ -505,6 +517,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [showRelations, setShowRelations] = useState(false);
   const [showCheckpoints, setShowCheckpoints] = useState(false);
   const [editingBudget, setEditingBudget] = useState(false);
+  // 侧栏「任务详情」里的预算区块默认收起成一行摘要；进入编辑时自动展开。
+  const [budgetOpen, setBudgetOpen] = useState(false);
   const [budgetDraft, setBudgetDraft] = useState({ cost: '', tokens: '', minutes: '' });
   const [budgetError, setBudgetError] = useState<string | null>(null);
   const [budgetSaving, setBudgetSaving] = useState(false);
@@ -767,6 +781,18 @@ export function TaskPage({ taskId }: { taskId: string }) {
     if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
     return String(n);
   };
+  // 预算默认收起时的一行摘要（已用 / 上限；未设上限显示已花费）。
+  const budgetSummary = !budget
+    ? '加载中…'
+    : budget.configured
+      ? [
+          budget.maxCostUsd > 0 ? `${fmtBudgetUsd(budget.spentCostUsd)} / ${fmtBudgetUsd(budget.maxCostUsd)}` : null,
+          budget.maxTokens > 0 ? `${fmtBudgetTokens(budget.spentTokens)} / ${fmtBudgetTokens(budget.maxTokens)} tokens` : null,
+          budget.maxWallMinutes > 0 ? `${budget.spentMinutes.toFixed(1)} / ${budget.maxWallMinutes} 分钟` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : `未设上限 · 已花费 ${fmtBudgetUsd(budget.spentCostUsd)}`;
   const openBudgetEdit = () => {
     setBudgetDraft({
       cost: budget?.maxCostUsd ? String(budget.maxCostUsd) : '',
@@ -775,6 +801,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     });
     setBudgetError(null);
     setEditingBudget(true);
+    setBudgetOpen(true);
   };
   const saveBudget = async () => {
     if (budgetSaving) return;
@@ -795,6 +822,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     }
     setBudgetError(null);
     setBudgetSaving(true);
+    setBudgetOpen(true);
     try {
       await api.updateTaskBudget(taskId, {
         budgetMaxCostUsd: cost,
@@ -845,7 +873,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
           setNote('');
           setTab('overview');
         },
-        '已打回重做，总控会根据你的意见继续修改',
+        '已打回重做，AI 会根据你的意见继续修改',
       );
     }
   };
@@ -866,7 +894,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     run(
       'verification-continue',
       () => api.verificationContinue(taskId),
-      '已让总控继续修复',
+      '已让 AI 继续修复',
     );
 
   const submitVerificationRework = () => {
@@ -878,7 +906,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         setDecisionReworkOpen(false);
         setDecisionReworkReason('');
       },
-      '已打回重做，总控会按你的要求重新完成当前交付',
+      '已打回重做，AI 会按你的要求重新完成当前交付',
     );
   };
 
@@ -932,18 +960,48 @@ export function TaskPage({ taskId }: { taskId: string }) {
   // 或已完成但仍有 approval / question 在等你（审批、验收后冲突处理回合的提问）；与看板「待你处理」列同口径。
   const attentionWaiting = isAttentionWaiting(phase, attention);
   const attentionHint = taskAttentionHint(attention);
+  // 概览面向用户的统一叫法：AI（把后端默认的「总控 / 总控助手」这类旧名称收敛掉，仅影响展示）。
+  const rawAgentName = (session?.agentName ?? '').trim();
+  const aiLabel = rawAgentName && !/总控/.test(rawAgentName) ? rawAgentName : 'AI';
   // 已完成任务的交付失败/合并冲突提示：任务仍是「已完成」，只是交付动作待处理。
   const deliveryAttention = completedState && attention?.kind === 'delivery';
-  // 头部当前阶段：总控派发/协调子代理 / 汇总验证（历史评审运行中）/ 推进中（避免用户只看到一个转圈）。
-  // 待你处理时不再显示转圈的「总控正在推进任务」，改为静态的「待你处理」状态。
-  const runningStage = !running || attentionWaiting
-    ? null
-    : activeWorkers > 0
-      ? `总控正在协调 ${activeWorkers} 个子代理执行`
-      : reviewRuns.some((r) => r.status === 'running')
-        ? '总控正在汇总验证'
-        : '总控正在推进任务';
+  // 头部当前阶段：AI 派发/协调子代理 / 汇总验证（历史评审运行中）/ 推进中（避免用户只看到一个转圈）。
+  // 待你处理、待验收、已完成时不再显示转圈的「AI 正在推进任务」，避免与阶段状态自相矛盾。
+  const runningStage =
+    !running || attentionWaiting || ended || phase === 'awaiting_acceptance'
+      ? null
+      : activeWorkers > 0
+        ? `AI 正在协调 ${activeWorkers} 个子代理执行`
+        : reviewRuns.some((r) => r.status === 'running')
+          ? 'AI 正在汇总验证'
+          : 'AI 正在推进任务';
   const showCancel = !!wf?.canCancel && phase !== 'cancelled' && !ended;
+
+  // 「此刻」一句话结论：同一状态只在这一处做主表述（待验收不再与内部卡标题重复）。
+  const nowTitle = completedState
+    ? attentionWaiting
+      ? unifyTerms(
+          taskStatusNextText(phase, {
+            running,
+            pauseKind: plan?.pauseKind,
+            attention,
+            verificationCap: !!verificationDecision,
+          }),
+        )
+      : '任务已完成'
+    : verificationDecision
+      ? `AI 验证连续 ${verificationDecision.rounds} 轮未通过，等你决定：继续修复、打回重做或验收当前交付`
+      : phase === 'awaiting_acceptance'
+        // 状态由头部阶段药丸 / 阶段条承担；此刻标题只点出要做什么，避免同一状态在首屏反复断言。
+        ? '请查看交付：接受交付，或打回重做'
+        : unifyTerms(
+            taskStatusNextText(phase, {
+              running,
+              pauseKind: plan?.pauseKind,
+              attention,
+              verificationCap: !!verificationDecision,
+            }),
+          );
 
   const latestReview = reviewArtifacts.length > 0 ? [...reviewArtifacts].sort((a, b) => b.createdAt - a.createdAt)[0] : null;
   // 结构化记录优先（passed 由后端根据未解决的 important finding 判定）；旧格式回退到标题判断。
@@ -961,17 +1019,46 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const acceptKeys = latestReviewRecord
     ? acceptFindings.map((o) => o.key)
     : legacyIssueKeys(legacyAcceptIssues);
+  // 「未解决」主计数只针对阻断验收的项（important + open；旧格式 issues 全部视为未解决）。
+  // nit / pre-existing 提示仍可勾选（作为反馈发给 AI），但默认不勾选、不计入未解决计数。
+  // 旧格式（无结构化记录）验证通过时，issues 与提示同口径：可勾选反馈，但不阻断、不计入未解决。
+  const legacyReviewPassed = !latestReviewRecord && latestReviewPassed === true;
+  const acceptBlockingKeys = latestReviewRecord
+    ? acceptFindings.filter((o) => o.finding.severity === 'important').map((o) => o.key)
+    : legacyReviewPassed
+      ? []
+      : legacyIssueKeys(legacyAcceptIssues);
+  const acceptTipKeys = latestReviewRecord
+    ? acceptFindings.filter((o) => o.finding.severity !== 'important').map((o) => o.key)
+    : legacyReviewPassed
+      ? legacyIssueKeys(legacyAcceptIssues)
+      : [];
+  const acceptFindingGroups = latestReviewRecord ? groupVerificationFindings(latestReviewRecord.findings) : null;
+  const acceptUnresolvedCount = acceptFindingGroups
+    ? acceptFindingGroups.unresolved.length
+    : legacyReviewPassed
+      ? 0
+      : legacyAcceptIssues.length;
+  const acceptTipsCount = acceptFindingGroups
+    ? acceptFindingGroups.tips.length
+    : legacyReviewPassed
+      ? legacyAcceptIssues.length
+      : 0;
   // 签名只随最新验证记录变化（产物 id / createdAt / 轮次 / 可勾选 key 列表），2.5s 轮询刷新不会重置用户勾选。
   const acceptSelectionSource = latestReview
     ? latestReviewRecord
       ? `record:${latestReview.id}:${latestReview.createdAt}:${latestReviewRecord.round}:${acceptKeys.join('|')}`
       : `legacy:${latestReview.id}:${latestReview.createdAt}:${acceptKeys.join('|')}`
     : '';
-  acceptKeysRef.current = acceptKeys;
-  // 新验证记录到位前（effect 尚未同步）也按全选计算，避免闪现未勾选状态。
+  acceptKeysRef.current = acceptBlockingKeys;
+  // 新验证记录到位前（effect 尚未同步）也按默认（仅阻断项）全选计算，避免闪现未勾选状态。
   const acceptSelectionSynced = acceptSelectionSigRef.current === acceptSelectionSource;
-  const acceptSelected: ReadonlySet<string> = acceptSelectionSynced ? acceptSelection : allSelected(acceptKeys);
-  const acceptSelectedCount = acceptKeys.reduce((n, k) => n + (acceptSelected.has(k) ? 1 : 0), 0);
+  const acceptSelected: ReadonlySet<string> = acceptSelectionSynced
+    ? acceptSelection
+    : allSelected(acceptBlockingKeys);
+  const acceptBlockingSelectedCount = acceptBlockingKeys.reduce((n, k) => n + (acceptSelected.has(k) ? 1 : 0), 0);
+  const acceptTipSelectedCount = acceptTipKeys.reduce((n, k) => n + (acceptSelected.has(k) ? 1 : 0), 0);
+  const acceptSelectedCount = acceptBlockingSelectedCount + acceptTipSelectedCount;
   useEffect(() => {
     if (acceptSelectionSigRef.current === acceptSelectionSource) return;
     acceptSelectionSigRef.current = acceptSelectionSource;
@@ -989,7 +1076,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
       ? buildFindingsInstruction(selectedFindings(latestReviewRecord, acceptSelected))
       : buildLegacyIssuesInstruction(selectedLegacyIssues(legacyAcceptIssues, acceptSelected));
     if (!text) {
-      toast.error('请至少勾选一条未解决的问题');
+      toast.error('请至少勾选一项要反馈给 AI 的问题或提示');
       return;
     }
     void run(
@@ -1319,7 +1406,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   // 「与总控对话」过程折叠：同一 runId 且已产出最终回答的 assistant 组收成可展开的「执行过程」折叠条；
   // 运行中 / 被停止 / 没有最终回答的组由 buildChatRenderItems 原样逐条输出。messages 由 keepIfSame 保持引用，按引用缓存。
   const chatItems = useMemo(() => buildChatRenderItems(messages), [messages]);
-  const chatAgentName = session?.agentName || '总控';
+  const chatAgentName = aiLabel;
 
   const selectDiffFile = (path: string) => {
     setDiffFile(path);
@@ -1571,7 +1658,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             </div>
             <div className="task-meta">
               <span>
-                <Sparkles size={12} /> 总控 {session?.agentName || '总控'}
+                <Sparkles size={12} /> {aiLabel === 'AI' ? 'AI' : `AI · ${aiLabel}`}
               </span>
               <span title={session?.workspacePath}>
                 <GitBranch size={12} /> {session?.branch ?? session?.workspaceName ?? '—'}
@@ -1847,7 +1934,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         </section>
       )}
 
-      {attention && (
+      {attention && attention.kind !== 'acceptance' && (
         <div
           className={cx(
             'task-banner',
@@ -1861,8 +1948,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
         >
           <AlertTriangle size={16} />
           <div>
-            <strong>{attention.title}</strong>
-            <p>{attention.detail}</p>
+            {/* 待验收不重复渲染「开发完成，等你验收」横幅：主表述由概览「此刻」标题承担（同屏只保留一处）。 */}
+            <strong>{unifyTerms(attention.title)}</strong>
+            <p>{unifyTerms(attention.detail)}</p>
             {attention.kind === 'delivery' && deliveryConflictFiles.length > 0 && (
               <p className="task-banner-files">
                 冲突文件：
@@ -1873,7 +1961,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               </p>
             )}
             {attention.kind === 'delivery' && (
-              <p className="task-banner-hint">可在下方「与总控对话」里继续反馈。</p>
+              <p className="task-banner-hint">可在下方「与 AI 对话」里继续反馈。</p>
             )}
           </div>
         </div>
@@ -2055,32 +2143,14 @@ export function TaskPage({ taskId }: { taskId: string }) {
               <div className="task-now-head">
                 <div>
                   <div className="task-eyebrow">此刻</div>
-                  <h2 className="task-now-title">
-                    {completedState
-                      ? attentionWaiting
-                        ? // 已验收但还有审批/提问在等你：此刻优先告诉你等什么（与看板「待你处理」列同口径）。
-                          taskStatusNextText(phase, {
-                            running,
-                            pauseKind: plan?.pauseKind,
-                            attention,
-                            verificationCap: !!verificationDecision,
-                          })
-                        : '任务已完成'
-                      : verificationDecision
-                        ? `验证连续 ${verificationDecision.rounds} 轮未通过，等你决定：继续修复、打回重做或验收当前交付`
-                        : taskStatusNextText(phase, {
-                            running,
-                            pauseKind: plan?.pauseKind,
-                            attention,
-                            verificationCap: !!verificationDecision,
-                          })}
-                  </h2>
+                  <h2 className="task-now-title">{nowTitle}</h2>
                 </div>
                 {attentionWaiting ? (
                   <span className="task-phase-pill is-attention is-small">待你处理</span>
                 ) : (
                   <>
-                    {running && waitingLong && !wf?.rateLimit && (
+                    {/* 待验收 / 已完成不是「进行中」：running 仅作为执行期（developing）的展示信号。 */}
+                    {running && phase === 'developing' && waitingLong && !wf?.rateLimit && (
                       <span
                         className="task-stale-chip"
                         title={`最近一次动态：${lastActivityAt ? fmtTime(lastActivityAt) : '未知'}`}
@@ -2088,7 +2158,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                         <AlertTriangle size={13} /> 已 {Math.max(1, Math.floor((nowTick - lastActivityAt) / 60000))} 分钟无新动态
                       </span>
                     )}
-                    {running && (!waitingLong || !!wf?.rateLimit) && (
+                    {running && phase === 'developing' && (!waitingLong || !!wf?.rateLimit) && (
                       <span className="task-running-chip">
                         <Loader2 size={13} className="spin" /> 进行中
                       </span>
@@ -2099,8 +2169,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   <DeliveryStatusBadge delivery={deliveryView} acceptedAt={acceptedAt} />
                 )}
               </div>
-              {attentionWaiting && attentionHint && <p className="task-now-hint">{attentionHint}</p>}
-              {!attentionWaiting && running && waitingLong && !wf?.rateLimit && (
+              {attentionWaiting && attentionHint && <p className="task-now-hint">{unifyTerms(attentionHint)}</p>}
+              {!attentionWaiting && running && phase === 'developing' && waitingLong && !wf?.rateLimit && (
                 <p className="task-now-hint">
                   AI 可能仍在思考，或在执行一条较长的命令。可以到「过程」查看最后一条事件；若持续没有变化，可先到「改动」确认已产出的内容，再暂停任务等待排查。
                 </p>
@@ -2114,284 +2184,75 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   </div>
                 </div>
               )}
-              {phase !== 'cancelled' &&
-                (workers.length > 0 || (isPaused && (!!plan?.pauseReason || !!verificationDecision))) && (
-                <div className="task-progress">
-                  {workers.length > 0 && (
-                    <>
-                      <div className="task-progress-label">
-                        <span>
-                          {activeWorkers > 0
-                            ? `总控正在协调 ${activeWorkers}/${workers.length} 个子代理执行`
-                            : `子代理已汇报 ${finishedWorkers}/${workers.length}`}
-                        </span>
-                        <span>{Math.round((finishedWorkers / workers.length) * 100)}%</span>
-                      </div>
-                      <div className="task-progress-track">
-                        <div className="task-progress-fill" style={{ width: `${(finishedWorkers / workers.length) * 100}%` }} />
-                      </div>
-                    </>
-                  )}
-                  {isPaused && (plan?.pauseReason || verificationDecision) && (
-                    <div className={cx('task-pause-reason', (plan?.pauseKind === 'review_failed' || plan?.pauseKind === 'review_error' || plan?.pauseKind === 'step_failed' || plan?.pauseKind === 'plan_failed' || plan?.pauseKind === 'runtime_error' || plan?.pauseKind === 'budget') && 'is-danger', verificationDecision && 'has-decision')}>
-                      <strong>
-                        {verificationDecision
-                          ? `只读验证连续 ${verificationDecision.rounds}/${verificationDecision.max} 轮未通过`
-                          : pauseKindHint(plan?.pauseKind) || '任务已暂停'}
-                      </strong>
-                      {plan?.pauseReason && <p>{plan.pauseReason}</p>}
-                      {verificationDecision ? (
-                        <div className="task-verification-decision">
-                          <p className="task-verification-decision-summary">
-                            已连续 {verificationDecision.rounds} 轮（上限 {verificationDecision.max} 轮）只读验证未通过，仍有{' '}
-                            <strong>{verificationDecision.unresolvedCount}</strong> 项未解决。
-                          </p>
-                          {verificationDecision.summary && (
-                            <p className="task-verification-decision-summary-text">
-                              {readableMultiline(verificationDecision.summary)}
-                            </p>
-                          )}
-                          <div className="task-pause-actions">
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              icon={<RotateCcw size={13} />}
-                              disabled={busy !== null}
-                              onClick={() => void continueVerification()}
-                            >
-                              继续修复
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              icon={<MessageSquare size={13} />}
-                              disabled={busy !== null}
-                              onClick={() => setDecisionReworkOpen((v) => !v)}
-                            >
-                              打回重做
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              icon={<ShieldCheck size={13} />}
-                              disabled={busy !== null}
-                              onClick={() => acceptVerificationDelivery()}
-                            >
-                              验收当前交付
-                            </Button>
-                          </div>
-                          {decisionReworkOpen && (
-                            <div className="task-verification-rework">
-                              <textarea
-                                className="task-textarea"
-                                rows={3}
-                                autoFocus
-                                value={decisionReworkReason}
-                                placeholder="为什么打回重做？写清问题，总控会按你的要求重新完成当前交付（可留空，系统会给出默认说明）。"
-                                onChange={(e) => setDecisionReworkReason(e.target.value)}
-                              />
-                              <div className="task-pause-actions">
-                                <Button
-                                  size="sm"
-                                  variant="primary"
-                                  disabled={busy !== null}
-                                  onClick={() => submitVerificationRework()}
-                                >
-                                  确认打回重做
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  disabled={busy !== null}
-                                  onClick={() => {
-                                    setDecisionReworkOpen(false);
-                                    setDecisionReworkReason('');
-                                  }}
-                                >
-                                  取消
-                                </Button>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <div className="task-pause-actions">
-                          {wf?.canRetry && (
-                            <Button size="sm" variant="secondary" icon={<RotateCcw size={13} />} disabled={busy !== null} onClick={() => void act('retry')}>
-                              重试
-                            </Button>
-                          )}
-                          {wf?.canStart && !wf?.canRetry && (
-                            <Button size="sm" variant="secondary" icon={<Play size={13} />} disabled={busy !== null} onClick={() => void act('start')}>
-                              继续
-                            </Button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {phase === 'awaiting_acceptance' && (
-                <div className={cx('task-accept-card', latestReview && !latestReviewPassed && 'is-warning')}>
-                  <div className="task-accept-main">
-                    <div className="task-accept-title">
-                      <ShieldCheck size={16} /> AI 认为已经完成，等待你验收
-                    </div>
-                    <div className="task-accept-stats">
-                      <div>
-                        <span>子代理</span>
-                        <strong>
-                          {workers.length} 个 · {finishedWorkers} 已汇报
-                        </strong>
-                      </div>
-                      <div>
-                        <span>验证结论</span>
-                        <strong
-                          className={
-                            latestReviewPassed === true
-                              ? 'is-pass'
-                              : latestReviewPassed === false
-                                ? 'is-fail'
-                                : 'is-warn'
-                          }
-                        >
-                          {latestReviewPassed === true ? '通过' : latestReviewPassed === false ? '未通过' : '未验证'}
-                        </strong>
-                      </div>
-                      <div>
-                        <span>验证次数</span>
-                        <strong>{reviewArtifacts.length} 次</strong>
-                      </div>
-                      <div>
-                        <span>当前改动</span>
-                        <strong>{git ? `${git.changedFiles.length} 个文件` : '暂不可读'}</strong>
-                      </div>
-                      <div>
-                        <span>用时</span>
-                        <strong>{elapsed !== null ? fmtDuration(elapsed) : '—'}</strong>
-                      </div>
-                    </div>
-                    {latestReview ? (
-                      latestReviewRecord ? (
-                        <div
-                          className={cx(
-                            'task-accept-verdict',
-                            'task-accept-verdict-record',
-                            latestReviewRecord.passed ? 'is-pass' : 'is-fail'
-                          )}
-                        >
-                          <VerificationRecordView
-                            record={latestReviewRecord}
-                            createdAt={latestReview.createdAt}
-                            variant="compact"
-                            selection={{
-                              selected: acceptSelected,
-                              onToggle: toggleAcceptKey,
-                              disabled: busy !== null,
-                            }}
-                          />
-                        </div>
-                      ) : (
-                        <div className={cx('task-accept-verdict', latestReviewPassed ? 'is-pass' : 'is-fail')}>
-                          <strong>
-                            {latestReviewPassed ? '验证通过' : '验证未通过'} · {fmtTime(latestReview.createdAt)}
-                          </strong>
-                          {latestReviewParts?.summary && <p>{latestReviewParts.summary}</p>}
-                          {latestReviewParts && latestReviewParts.issues.length > 0 && (
-                            <div className="task-accept-issues">
-                              <span>{latestReviewPassed ? '验证者留下的提示' : '未解决的问题'}</span>
-                              <ul>
-                                {/* 旧格式每条问题都给复选框（key = legacy:<i>），与「处理未解决」的勾选集合一致 */}
-                                {latestReviewParts.issues.map((issue, i) => {
-                                  const key = legacyIssueKey(i);
-                                  return (
-                                    <li key={key}>
-                                      <label className="task-accept-issue-check">
-                                        <input
-                                          type="checkbox"
-                                          checked={acceptSelected.has(key)}
-                                          disabled={busy !== null}
-                                          onChange={() => toggleAcceptKey(key)}
-                                        />
-                                        <span>{issue}</span>
-                                      </label>
-                                    </li>
-                                  );
-                                })}
-                              </ul>
-                            </div>
-                          )}
-                          {latestReviewPassed && latestReviewParts?.issues.length === 0 && (
-                            <p className="task-muted">验证者没有留下未解决的问题。请结合「改动」和「产出物」确认是否符合你的预期。</p>
-                          )}
-                        </div>
-                      )
-                    ) : (
-                      <div className="task-accept-verdict is-warn">
-                      <strong>未验证 · 没有留下验证结论</strong>
-                        <p>这次交付前没有留下验证结论，请重点查看「改动」和「产出物」后再决定是否接受。</p>
-                      </div>
-                    )}
-                    <p>接受交付后任务即标记为「已完成」；不接受可以打回重做，或在下方对话里补充要求。</p>
-                    <p className="task-accept-note">
-                      接受交付只标记任务完成，不会执行任何 git 操作；代码保留在任务分支 / 工作树（当前分支：
-                      {session?.branch ?? '当前分支'}）。
+              {phase !== 'cancelled' && isPaused && verificationDecision && (
+                <div className={cx('task-pause-reason', 'is-danger', 'has-decision')}>
+                  <strong>AI 验证连续 {verificationDecision.rounds}/{verificationDecision.max} 轮未通过</strong>
+                  {plan?.pauseReason && <p>{unifyTerms(plan.pauseReason)}</p>}
+                  <div className="task-verification-decision">
+                    <p className="task-verification-decision-summary">
+                      AI 验证已连续 {verificationDecision.rounds} 轮（上限 {verificationDecision.max} 轮）未通过，仍有{' '}
+                      <strong>{verificationDecision.unresolvedCount}</strong> 项未解决。
                     </p>
-                    <div className="task-accept-actions">
-                      <Button variant="primary" icon={<Check size={14} />} disabled={busy !== null} onClick={() => void accept()}>
-                        接受交付
-                      </Button>
-                      <Button variant="secondary" icon={<FileText size={14} />} onClick={() => setReportOpen(true)}>
-                        查看验收单
-                      </Button>
-                      {acceptKeys.length > 0 && (
-                        <Button
-                          variant="secondary"
-                          icon={<Wrench size={14} />}
-                          disabled={busy !== null || acceptSelectedCount === 0}
-                          title={
-                            acceptSelectedCount === 0
-                              ? '请至少勾选一条未解决的问题'
-                              : '把勾选的未解决问题作为反馈发给总控，任务回到执行中继续处理'
-                          }
-                          onClick={() => void handleUnresolved()}
-                        >
-                          处理未解决（已选 {acceptSelectedCount}/{acceptKeys.length}）
-                        </Button>
-                      )}
+                    {verificationDecision.summary && (
+                      <p className="task-verification-decision-summary-text">
+                        {readableMultiline(unifyTerms(verificationDecision.summary))}
+                      </p>
+                    )}
+                    <div className="task-pause-actions">
                       <Button
-                        variant="ghost"
+                        size="sm"
+                        variant="secondary"
+                        icon={<RotateCcw size={13} />}
                         disabled={busy !== null}
-                        onClick={() => {
-                          setReplyMode('rework');
-                          setNote('');
-                        }}
+                        onClick={() => void continueVerification()}
+                      >
+                        继续修复
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={<MessageSquare size={13} />}
+                        disabled={busy !== null}
+                        onClick={() => setDecisionReworkOpen((v) => !v)}
                       >
                         打回重做
                       </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon={<ShieldCheck size={13} />}
+                        disabled={busy !== null}
+                        onClick={() => acceptVerificationDelivery()}
+                      >
+                        验收当前交付
+                      </Button>
                     </div>
-                    {replyMode === 'rework' && phase === 'awaiting_acceptance' && (
-                      <div className="task-reply-box">
+                    {decisionReworkOpen && (
+                      <div className="task-verification-rework">
                         <textarea
                           className="task-textarea"
                           rows={3}
                           autoFocus
-                          value={note}
-                          placeholder="为什么不接受？写清问题，总控会带着反馈继续修改。"
-                          onChange={(e) => setNote(e.target.value)}
+                          value={decisionReworkReason}
+                          placeholder="为什么打回重做？写清问题，AI 会按你的要求重新完成当前交付（可留空，系统会给出默认说明）。"
+                          onChange={(e) => setDecisionReworkReason(e.target.value)}
                         />
-                        <div className="task-reply-actions">
-                          <Button variant="primary" size="sm" disabled={busy !== null} onClick={() => void submitReply()}>
-                            打回重做
+                        <div className="task-pause-actions">
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={busy !== null}
+                            onClick={() => submitVerificationRework()}
+                          >
+                            确认打回重做
                           </Button>
                           <Button
-                            variant="ghost"
                             size="sm"
+                            variant="ghost"
+                            disabled={busy !== null}
                             onClick={() => {
-                              setReplyMode(null);
-                              setNote('');
+                              setDecisionReworkOpen(false);
+                              setDecisionReworkReason('');
                             }}
                           >
                             取消
@@ -2402,15 +2263,252 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   </div>
                 </div>
               )}
+              {phase !== 'cancelled' && isPaused && !verificationDecision && plan?.pauseReason && (
+                <div
+                  className={cx(
+                    'task-pause-reason',
+                    (plan?.pauseKind === 'review_failed' ||
+                      plan?.pauseKind === 'review_error' ||
+                      plan?.pauseKind === 'step_failed' ||
+                      plan?.pauseKind === 'plan_failed' ||
+                      plan?.pauseKind === 'runtime_error' ||
+                      plan?.pauseKind === 'budget') &&
+                      'is-danger',
+                  )}
+                >
+                  <strong>{unifyTerms(pauseKindHint(plan?.pauseKind) || '任务已暂停')}</strong>
+                  <p>{unifyTerms(plan.pauseReason)}</p>
+                  <div className="task-pause-actions">
+                    {wf?.canRetry && (
+                      <Button size="sm" variant="secondary" icon={<RotateCcw size={13} />} disabled={busy !== null} onClick={() => void act('retry')}>
+                        重试
+                      </Button>
+                    )}
+                    {wf?.canStart && !wf?.canRetry && (
+                      <Button size="sm" variant="secondary" icon={<Play size={13} />} disabled={busy !== null} onClick={() => void act('start')}>
+                        继续
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {phase === 'awaiting_acceptance' && (
-                <TaskOutcomePanel
-                  mode="preview"
-                  outcome={outcome}
-                  loading={outcomeLoading}
-                  error={outcomeError}
-                  onRefresh={() => void loadOutcome(false)}
-                />
+                <div className={cx('task-now-decision', latestReview && !latestReviewPassed && 'is-warning')}>
+                  <div className={cx('task-now-verdict-line', latestReviewPassed === true ? 'is-pass' : latestReviewPassed === false ? 'is-fail' : 'is-warn')}>
+                    <ShieldCheck size={15} />
+                    <span>
+                      {latestReview
+                        ? latestReviewRecord
+                          ? `AI 验证${latestReviewPassed ? '通过' : '未通过'} · 第 ${latestReviewRecord.round} 轮${
+                              !latestReviewPassed && acceptUnresolvedCount > 0 ? ` · ${acceptUnresolvedCount} 项待解决` : ''
+                            }`
+                          : `AI 验证${latestReviewPassed ? '通过' : '未通过'} · ${fmtTime(latestReview.createdAt)}${
+                              !latestReviewPassed && acceptUnresolvedCount > 0 ? ` · ${acceptUnresolvedCount} 项待解决` : ''
+                            }`
+                        : '还没有 AI 验证结论'}
+                    </span>
+                  </div>
+                  <p className="task-now-sub">
+                    接受交付只标记任务完成，不会执行任何 git 操作；不接受可以打回重做，或在下方「与 AI 对话」补充要求。
+                  </p>
+                  <div className="task-now-actions">
+                    <Button variant="primary" icon={<Check size={14} />} disabled={busy !== null} onClick={() => void accept()}>
+                      接受交付
+                    </Button>
+                    {acceptBlockingKeys.length > 0 && (
+                      <Button
+                        variant="secondary"
+                        icon={<Wrench size={14} />}
+                        disabled={busy !== null || acceptSelectedCount === 0}
+                        title={
+                          acceptSelectedCount === 0
+                            ? '请至少勾选一项要反馈给 AI 的问题或提示'
+                            : `把勾选的问题作为反馈发给 AI（可展开「查看验收详情」调整勾选${
+                                acceptTipSelectedCount > 0 ? `，已含 ${acceptTipSelectedCount} 条不阻断提示` : ''
+                              }）`
+                        }
+                        onClick={() => void handleUnresolved()}
+                      >
+                        {`处理未解决（已选 ${acceptBlockingSelectedCount}/${acceptBlockingKeys.length}${
+                          acceptTipSelectedCount > 0 ? ` + ${acceptTipSelectedCount} 条提示` : ''
+                        }）`}
+                      </Button>
+                    )}
+                    {acceptBlockingKeys.length === 0 && acceptTipKeys.length > 0 && (
+                      <Button
+                        variant="secondary"
+                        icon={<Wrench size={14} />}
+                        disabled={busy !== null || acceptTipSelectedCount === 0}
+                        title="提示不阻断验收；展开「查看验收详情」勾选后，可作为反馈发给 AI"
+                        onClick={() => void handleUnresolved()}
+                      >
+                        {`把已选提示反馈给 AI（已选 ${acceptTipSelectedCount}/${acceptTipKeys.length}）`}
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      disabled={busy !== null}
+                      onClick={() => {
+                        setReplyMode('rework');
+                        setNote('');
+                      }}
+                    >
+                      打回重做
+                    </Button>
+                  </div>
+                  {replyMode === 'rework' && phase === 'awaiting_acceptance' && (
+                    <div className="task-reply-box">
+                      <textarea
+                        className="task-textarea"
+                        rows={3}
+                        autoFocus
+                        value={note}
+                        placeholder="为什么不接受？写清问题，AI 会带着反馈继续修改。"
+                        onChange={(e) => setNote(e.target.value)}
+                      />
+                      <div className="task-reply-actions">
+                        <Button variant="primary" size="sm" disabled={busy !== null} onClick={() => void submitReply()}>
+                          打回重做
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setReplyMode(null);
+                            setNote('');
+                          }}
+                        >
+                          取消
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  <details className="task-now-details">
+                    <summary className="task-fold-summary task-now-details-summary">
+                      <span className="task-fold-label">查看验收详情</span>
+                      <span className="task-fold-peek">
+                        {acceptUnresolvedCount} 项未解决
+                        {acceptTipsCount > 0 ? ` · ${acceptTipsCount} 条不阻断提示` : ''} · 成果预览
+                      </span>
+                      <ChevronDown size={13} className="task-fold-chev" />
+                    </summary>
+                    <div className="task-now-details-body">
+                      <div className="task-accept-stats">
+                        <div>
+                          <span>子代理</span>
+                          <strong>
+                            {workers.length} 个 · {finishedWorkers} 已汇报
+                          </strong>
+                        </div>
+                        <div>
+                          <span>AI 验证</span>
+                          <strong
+                            className={
+                              latestReviewPassed === true
+                                ? 'is-pass'
+                                : latestReviewPassed === false
+                                  ? 'is-fail'
+                                  : 'is-warn'
+                            }
+                          >
+                            {latestReviewPassed === true ? '通过' : latestReviewPassed === false ? '未通过' : '未验证'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span>验证次数</span>
+                          <strong>{reviewArtifacts.length} 次</strong>
+                        </div>
+                        <div>
+                          <span>当前改动</span>
+                          <strong>{git ? `${git.changedFiles.length} 个文件` : '暂不可读'}</strong>
+                        </div>
+                        <div>
+                          <span>用时</span>
+                          <strong>{elapsed !== null ? fmtDuration(elapsed) : '—'}</strong>
+                        </div>
+                      </div>
+                      {latestReview ? (
+                        latestReviewRecord ? (
+                          <div
+                            className={cx(
+                              'task-accept-verdict',
+                              'task-accept-verdict-record',
+                              latestReviewRecord.passed ? 'is-pass' : 'is-fail',
+                            )}
+                          >
+                            <VerificationRecordView
+                              record={latestReviewRecord}
+                              createdAt={latestReview.createdAt}
+                              variant="compact"
+                              selection={{
+                                selected: acceptSelected,
+                                onToggle: toggleAcceptKey,
+                                disabled: busy !== null,
+                              }}
+                            />
+                          </div>
+                        ) : (
+                          <div className={cx('task-accept-verdict', latestReviewPassed ? 'is-pass' : 'is-fail')}>
+                            <strong>
+                              AI 验证{latestReviewPassed ? '通过' : '未通过'} · {fmtTime(latestReview.createdAt)}
+                            </strong>
+                            {latestReviewParts?.summary && <p>{unifyTerms(latestReviewParts.summary)}</p>}
+                            {latestReviewParts && latestReviewParts.issues.length > 0 && (
+                              <div className="task-accept-issues">
+                                <span>{latestReviewPassed ? 'AI 验证留下的提示' : '未解决的问题'}</span>
+                                <ul>
+                                  {/* 旧格式每条问题都给复选框（key = legacy:<i>），与「处理未解决」的勾选集合一致 */}
+                                  {latestReviewParts.issues.map((issue, i) => {
+                                    const key = legacyIssueKey(i);
+                                    return (
+                                      <li key={key}>
+                                        <label className="task-accept-issue-check">
+                                          <input
+                                            type="checkbox"
+                                            checked={acceptSelected.has(key)}
+                                            disabled={busy !== null}
+                                            onChange={() => toggleAcceptKey(key)}
+                                          />
+                                          <span>{unifyTerms(issue)}</span>
+                                        </label>
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                              </div>
+                            )}
+                            {latestReviewPassed && latestReviewParts?.issues.length === 0 && (
+                              <p className="task-muted">AI 验证没有留下未解决的问题。请结合「改动」和「产出物」确认是否符合你的预期。</p>
+                            )}
+                          </div>
+                        )
+                      ) : (
+                        <div className="task-accept-verdict is-warn">
+                          <strong>未验证 · 没有留下验证结论</strong>
+                          <p>这次交付前没有留下验证结论，请重点查看「改动」和「产出物」后再决定是否接受。</p>
+                        </div>
+                      )}
+                      <p className="task-accept-note">
+                        接受交付只标记任务完成，不会执行任何 git 操作；代码保留在任务分支 / 工作树（当前分支：
+                        {session?.branch ?? '当前分支'}）。
+                      </p>
+                      <div className="task-now-details-actions">
+                        <Button variant="secondary" size="sm" icon={<FileText size={14} />} onClick={() => setReportOpen(true)}>
+                          查看验收单
+                        </Button>
+                      </div>
+                      <TaskOutcomePanel
+                        mode="preview"
+                        outcome={outcome}
+                        loading={outcomeLoading}
+                        error={outcomeError}
+                        onRefresh={() => void loadOutcome(false)}
+                      />
+                    </div>
+                  </details>
+                </div>
               )}
 
               {completedState && (
@@ -2422,18 +2520,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     {acceptedAt ? `你在 ${fmtTime(acceptedAt)} 接受了这次交付` : '这次交付已被接受'}
                     {deliveryAttention && <span className="task-delivering-tag">交付待处理</span>}
                   </p>
-                  <TaskOutcomePanel
-                    mode="completed"
-                    outcome={outcome}
-                    loading={outcomeLoading}
-                    error={outcomeError}
-                    onRefresh={() => void loadOutcome(false)}
-                  />
-                  <p className="task-muted">
-                    {deliveryAttention
-                      ? '验收已通过，任务即为「已完成」；但交付动作（提交 → 合并到基线 → 推送）尚未成功。可在下方「与总控对话」继续反馈。'
-                      : '任务已完成，仍可继续反馈：在下方「与总控对话」里说明哪里不符合预期，任务会重新进入「执行中」，总控按你的反馈在同一任务中继续修改并再次提交验收。'}
-                  </p>
                   <div className="task-delivered-actions">
                     <Button
                       variant="primary"
@@ -2443,92 +2529,184 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     >
                       继续反馈 / 提出修改
                     </Button>
-                    <Button variant="secondary" size="sm" icon={<FileText size={13} />} onClick={() => setReportOpen(true)}>
-                      查看验收单 / 分享
-                    </Button>
                   </div>
+                  <p className="task-muted">
+                    {deliveryAttention
+                      ? '验收已通过，任务即为「已完成」；但交付动作（提交 → 合并到基线 → 推送）尚未成功。可在下方「与 AI 对话」继续反馈。'
+                      : '任务已完成，仍可继续反馈：在下方「与 AI 对话」里说明哪里不符合预期，任务会重新进入「执行中」，AI 会按你的反馈在同一任务中继续修改并再次提交验收。'}
+                  </p>
+                  <details className="task-now-details">
+                    <summary className="task-fold-summary task-now-details-summary">
+                      <span className="task-fold-label">查看交付详情与成果</span>
+                      <span className="task-fold-peek">查看验收单 / 分享 · 成果与交付</span>
+                      <ChevronDown size={13} className="task-fold-chev" />
+                    </summary>
+                    <div className="task-now-details-body">
+                      <div className="task-now-details-actions">
+                        <Button variant="secondary" size="sm" icon={<FileText size={13} />} onClick={() => setReportOpen(true)}>
+                          查看验收单 / 分享
+                        </Button>
+                      </div>
+                      <TaskOutcomePanel
+                        mode="completed"
+                        outcome={outcome}
+                        loading={outcomeLoading}
+                        error={outcomeError}
+                        onRefresh={() => void loadOutcome(false)}
+                      />
+                    </div>
+                  </details>
                 </div>
               )}
             </section>
 
-            {/* 执行进度 / 团队：总控状态 + 子代理列表 */}
-            <section className="task-card task-team-card">
+            {/* 进展：执行进度 / 团队 + AI 汇报 + 最近动态 合并为一张卡；星图与完整汇报默认折叠 */}
+            <section className="task-card task-progress-card">
               <div className="task-card-head">
                 <div className="task-card-title">
                   <Users size={16} />
-                  <h2>执行进度 / 团队</h2>
-                  <Badge variant={controllerStatusTone(plan?.status)} dot>
-                    {controllerStatusLabel(plan?.status)}
-                  </Badge>
+                  <h2>进展</h2>
+                  {/* 待验收/已完成时不再挂执行态 Badge（plan.status 可能仍停在 review/executing，会与当前阶段矛盾） */}
+                  {phase !== 'awaiting_acceptance' && phase !== 'done' && (
+                    <Badge variant={controllerStatusTone(plan?.status)} dot>
+                      {controllerStatusLabel(plan?.status)}
+                    </Badge>
+                  )}
                 </div>
-                <span className="task-muted">
-                  总控 {workers.length} 个子代理{activeController && activeWorkers > 0 ? ` · ${activeWorkers} 个执行中` : ''}
-                </span>
+                <button type="button" className="task-link" onClick={() => setTab('process')}>
+                  查看全部过程
+                </button>
               </div>
-              {plan?.summary && (
-                <div className="task-plan-summary">
-                  <Markdown content={plan.summary} />
+
+              <div className="task-progress" aria-label="执行进度">
+                <div className="task-progress-label">
+                  <span>
+                    {workers.length > 0
+                      ? activeWorkers > 0
+                        ? `AI 正在协调 ${activeWorkers}/${workers.length} 个子代理执行`
+                        : `子代理已汇报 ${finishedWorkers}/${workers.length}`
+                      : activeController
+                        ? 'AI 正在分析任务，尚未派发子代理'
+                        : '还没有派发子代理'}
+                  </span>
+                  {workers.length > 0 && <span>{Math.round((finishedWorkers / workers.length) * 100)}%</span>}
                 </div>
-              )}
+                {workers.length > 0 && (
+                  <div className="task-progress-track">
+                    <div className="task-progress-fill" style={{ width: `${(finishedWorkers / workers.length) * 100}%` }} />
+                  </div>
+                )}
+              </div>
+
               {plan?.error && (
                 <div className="task-inline-error">
-                  <AlertTriangle size={13} /> {plan.error}
+                  <AlertTriangle size={13} /> {unifyTerms(plan.error)}
                 </div>
               )}
-              <TeamConstellation
-                key={taskId}
-                workers={workers}
-                events={events}
-                running={running}
-                activeController={activeController}
-                controllerName={session?.agentName || '总控'}
-                controllerStatusLabel={controllerStatusLabel(plan?.status)}
-              />
+
+              <details className="task-progress-details">
+                <summary className="task-fold-summary">
+                  <span className="task-fold-label">团队星图与执行说明</span>
+                  <span className="task-fold-peek">
+                    {workers.length} 个子代理{activeController && activeWorkers > 0 ? ` · ${activeWorkers} 个执行中` : ''}
+                  </span>
+                  <ChevronDown size={13} className="task-fold-chev" />
+                </summary>
+                <div className="task-progress-details-body">
+                  {plan?.summary && (
+                    <div className="task-plan-summary">
+                      <Markdown content={unifyTerms(plan.summary)} />
+                    </div>
+                  )}
+                  <TeamConstellation
+                    key={taskId}
+                    workers={workers}
+                    events={events}
+                    running={running}
+                    activeController={activeController}
+                    controllerName={aiLabel}
+                    controllerStatusLabel={controllerStatusLabel(plan?.status)}
+                  />
+                </div>
+              </details>
+
+              {reports.length > 0 && (
+                <details className="task-progress-reports">
+                  <summary className="task-fold-summary">
+                    <Megaphone size={14} />
+                    <span className="task-fold-label">AI 汇报</span>
+                    <Badge variant="neutral">{reports.length}</Badge>
+                    <span className="task-fold-peek">{`最新 ${fmtTime(reports[0]?.createdAt)}`}</span>
+                    <ChevronDown size={13} className="task-fold-chev" />
+                  </summary>
+                  <ul className="task-report-list">
+                    {reports.map((r) => (
+                      <li key={r.id} className="task-report-item">
+                        <div className="task-report-head">
+                          <strong>{unifyTerms(r.title)}</strong>
+                          <span>{fmtTime(r.createdAt)}</span>
+                        </div>
+                        {r.summary && <p className="task-report-summary">{readableMultiline(unifyTerms(r.summary))}</p>}
+                        {r.body && (
+                          <details className="task-worker-report">
+                            <summary>查看完整汇报</summary>
+                            <p>{readableMultiline(unifyTerms(r.body))}</p>
+                          </details>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+
+              {/* 最近动态默认折叠：事件标题是后端原文（如「等待用户验收」），不在首屏重复断言状态 */}
+              <details className="task-progress-feed">
+                <summary className="task-fold-summary">
+                  <span className="task-fold-label">最近动态</span>
+                  <span className="task-fold-peek">
+                    {events.length > 0
+                      ? `共 ${events.length} 条 · 最新 ${fmtTime(
+                          events[events.length - 1]?.endedAt ?? events[events.length - 1]?.startedAt,
+                        )}`
+                      : '暂无动态'}
+                  </span>
+                  <ChevronDown size={13} className="task-fold-chev" />
+                </summary>
+                <div className="task-progress-feed-body">
+                  <ul className="task-mini-feed">
+                    {[...events]
+                      .slice(-3)
+                      .reverse()
+                      .map((ev) => (
+                        <li key={ev.id} className={cx(`is-${ev.status}`)}>
+                          <span className="task-feed-dot" />
+                          <div>
+                            <div className="task-feed-title">{unifyTerms(ev.title)}</div>
+                            <div className="task-feed-meta">
+                              {fmtTime(ev.endedAt ?? ev.startedAt)} · {unifyTerms(ev.actorName)}
+                            </div>
+                          </div>
+                        </li>
+                      ))}
+                    {events.length === 0 && <li className="task-muted">暂无动态</li>}
+                  </ul>
+                </div>
+              </details>
             </section>
 
-            {reports.length > 0 && (
-              <section className="task-card task-reports-card">
-                <div className="task-card-head">
-                  <div className="task-card-title">
-                    <Megaphone size={16} />
-                    <h2>总控汇报</h2>
-                    <Badge variant="neutral">{reports.length}</Badge>
-                  </div>
-                  <span className="task-muted">总控在关键节点提交的进展与结论</span>
-                </div>
-                <ul className="task-report-list">
-                  {reports.map((r) => (
-                    <li key={r.id} className="task-report-item">
-                      <div className="task-report-head">
-                        <strong>{r.title}</strong>
-                        <span>{fmtTime(r.createdAt)}</span>
-                      </div>
-                      {r.summary && <p className="task-report-summary">{readableMultiline(r.summary)}</p>}
-                      {r.body && (
-                        <details className="task-worker-report">
-                          <summary>查看完整汇报</summary>
-                          <p>{readableMultiline(r.body)}</p>
-                        </details>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            {/* 与总控对话 / 补充说明 */}
+            {/* 与 AI 对话 / 补充说明：核心交互，始终可见不折叠 */}
             <section className="task-card task-chat-card">
               <div className="task-card-head">
                 <div className="task-card-title">
                   <MessageSquare size={16} />
-                  <h2>与总控对话</h2>
+                  <h2>与 AI 对话</h2>
                 </div>
-                <span className="task-muted">总控会直接开始工作、派发子代理并汇报进展</span>
+                <span className="task-muted">AI 会直接开始工作、派发子代理并汇报进展</span>
               </div>
               <div className="task-chat-log">
                 {messages.length === 0 && (
                   <div className="task-chat-empty">
-                    <Sparkles size={15} /> 还没有对话。描述你想做的东西，总控会直接开始执行、派发子代理并在完成后请你验收。
+                    <Sparkles size={15} /> 还没有对话。描述你想做的东西，AI 会直接开始执行、派发子代理并在完成后请你验收。
                   </div>
                 )}
                 {chatItems.map((item) => {
@@ -2555,7 +2733,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 })}
                 {session?.running && (
                   <div className="task-msg is-agent is-pending">
-                    <div className="task-msg-role">{session.agentName || '总控'}</div>
+                    <div className="task-msg-role">{aiLabel}</div>
                     <div className="task-msg-body">
                       <span className="task-typing">
                         <Loader2 size={13} className="spin" /> 正在处理…
@@ -2595,225 +2773,224 @@ export function TaskPage({ taskId }: { taskId: string }) {
           </div>
 
           <aside className="task-col-side">
-            <section className="task-card task-side-card">
-              <h3>任务信息</h3>
-              <dl className="task-facts">
-                <div>
-                  <dt>当前阶段</dt>
-                  <dd>
-                    <span className={cx('task-phase-pill is-small', attentionWaiting ? 'is-attention' : phaseTone(phase))}>
-                      {taskStatusDisplayLabel(phase, attention)}
-                    </span>
-                  </dd>
-                </div>
-                <div>
-                  <dt>总控</dt>
-                  <dd>{session?.agentName || '总控'}</dd>
-                </div>
-                <div>
-                  <dt>工作区</dt>
-                  <dd title={session?.workspacePath}>{session?.workspaceName ?? '—'}</dd>
-                </div>
-                <div>
-                  <dt>分支</dt>
-                  <dd className="mono">{session?.branch ?? '直接目录（未隔离）'}</dd>
-                </div>
-                <div>
-                  <dt>创建时间</dt>
-                  <dd>{fmtTime(startTime?.created ?? session?.createdAt ?? null)}</dd>
-                </div>
-                <div>
-                  <dt>最近活动</dt>
-                  <dd>{fmtTime(session?.lastMessageAt ?? events[events.length - 1]?.startedAt ?? null)}</dd>
-                </div>
-                <div>
-                  <dt>子代理</dt>
-                  <dd>
-                    {workers.length} 个 · {finishedWorkers} 已汇报
-                  </dd>
-                </div>
-              </dl>
-              <div className="task-side-links">
-                <button type="button" className="task-link" onClick={() => navigate(`/chat/${encodeURIComponent(taskId)}`)}>
-                  <MessageSquare size={13} /> 在对话页打开（上下文 / Git 操作）
-                </button>
-                <button type="button" className="task-link" onClick={() => navigate('/inbox')}>
-                  <SquareKanban size={13} /> 查看收件箱
-                </button>
-              </div>
-            </section>
-
-            <section className="task-card task-side-card task-budget-card">
-              <div className="task-side-head">
-                <h3>
-                  <Gauge size={15} /> 任务预算
-                </h3>
-                {!editingBudget && budget && (
-                  <button type="button" className="task-link" disabled={busy !== null || budgetSaving} onClick={openBudgetEdit}>
-                    {budget.configured ? '调整预算' : '设置预算'}
-                  </button>
-                )}
-              </div>
-              {!budget ? (
-                <p className="task-muted">预算信息加载中…</p>
-              ) : editingBudget ? (
-                <div className="budget-editor">
-                  <p className="budget-editor-hint">留空或填 0 表示不限。保存后，如预算已恢复足够可点暂停提示里的「继续 / 重试」。</p>
-                  <label className="budget-field">
-                    <span>成本上限（USD）</span>
-                    <input
-                      className="task-input"
-                      type="number"
-                      min={0}
-                      step={0.01}
-                      inputMode="decimal"
-                      placeholder="不限制"
-                      value={budgetDraft.cost}
-                      onChange={(e) => setBudgetDraft((d) => ({ ...d, cost: e.target.value }))}
-                    />
-                  </label>
-                  <label className="budget-field">
-                    <span>Token 上限</span>
-                    <input
-                      className="task-input"
-                      type="number"
-                      min={0}
-                      step={1}
-                      inputMode="numeric"
-                      placeholder="不限制"
-                      value={budgetDraft.tokens}
-                      onChange={(e) => setBudgetDraft((d) => ({ ...d, tokens: e.target.value }))}
-                    />
-                  </label>
-                  <label className="budget-field">
-                    <span>执行时长上限（分钟）</span>
-                    <input
-                      className="task-input"
-                      type="number"
-                      min={0}
-                      step={0.5}
-                      inputMode="decimal"
-                      placeholder="不限制"
-                      value={budgetDraft.minutes}
-                      onChange={(e) => setBudgetDraft((d) => ({ ...d, minutes: e.target.value }))}
-                    />
-                  </label>
-                  {budgetError && (
-                    <div className="budget-alert" role="alert">
-                      <AlertTriangle size={13} /> {budgetError}
-                    </div>
-                  )}
-                  <div className="budget-editor-actions">
-                    <Button variant="ghost" size="sm" disabled={budgetSaving} onClick={() => setEditingBudget(false)}>
-                      取消
-                    </Button>
-                    <Button variant="primary" size="sm" loading={budgetSaving} onClick={() => void saveBudget()}>
-                      保存预算
-                    </Button>
+            <section className="task-card task-side-card task-detail-card">
+              <details className="task-detail-fold" open>
+                <summary className="task-detail-summary">
+                  <span className="task-detail-title">任务详情</span>
+                  <ChevronDown size={14} className="task-fold-chev" />
+                </summary>
+                <dl className="task-facts">
+                  <div>
+                    <dt>分支</dt>
+                    <dd className="mono">{session?.branch ?? '直接目录（未隔离）'}</dd>
                   </div>
-                </div>
-              ) : (
-                <>
-                  {budget.configured ? (
-                    <div className="budget-meters">
-                      {budget.maxCostUsd > 0 && (
-                        <div className={cx('budget-meter', budget.exceeded && (budget.costRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
-                          <div className="budget-meter-top">
-                            <span>成本</span>
-                            <strong>
-                              {fmtBudgetUsd(budget.spentCostUsd)} <em>/ {fmtBudgetUsd(budget.maxCostUsd)}</em>
-                            </strong>
-                          </div>
-                          <div className="budget-track" role="progressbar" aria-label="成本预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.costRatio ?? 0) * 100))}>
-                            <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.costRatio ?? 0) * 100))}%` }} />
-                          </div>
-                        </div>
-                      )}
-                      {budget.maxTokens > 0 && (
-                        <div className={cx('budget-meter', budget.exceeded && (budget.tokenRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
-                          <div className="budget-meter-top">
-                            <span>Token</span>
-                            <strong>
-                              {fmtBudgetTokens(budget.spentTokens)} <em>/ {fmtBudgetTokens(budget.maxTokens)}</em>
-                            </strong>
-                          </div>
-                          <div className="budget-track" role="progressbar" aria-label="Token 预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.tokenRatio ?? 0) * 100))}>
-                            <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.tokenRatio ?? 0) * 100))}%` }} />
-                          </div>
-                        </div>
-                      )}
-                      {budget.maxWallMinutes > 0 && (
-                        <div className={cx('budget-meter', budget.exceeded && (budget.timeRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
-                          <div className="budget-meter-top">
-                            <span>执行时长</span>
-                            <strong>
-                              {budget.spentMinutes.toFixed(1)} <em>/ {budget.maxWallMinutes} 分钟</em>
-                            </strong>
-                          </div>
-                          <div className="budget-track" role="progressbar" aria-label="时长预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.timeRatio ?? 0) * 100))}>
-                            <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.timeRatio ?? 0) * 100))}%` }} />
-                          </div>
-                        </div>
-                      )}
+                  <div>
+                    <dt>子代理</dt>
+                    <dd>
+                      {workers.length} 个 · {finishedWorkers} 已汇报
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>用时</dt>
+                    <dd>{elapsed !== null ? fmtDuration(elapsed) : '—'}</dd>
+                  </div>
+                </dl>
+                <details className="task-detail-more">
+                  <summary className="task-fold-summary">
+                    <span className="task-fold-label">展开全部任务信息</span>
+                    <ChevronDown size={13} className="task-fold-chev" />
+                  </summary>
+                  <dl className="task-facts task-facts-more">
+                    <div>
+                      <dt>AI</dt>
+                      <dd>{aiLabel}</dd>
                     </div>
-                  ) : (
-                    <div className="budget-empty">
-                      <p>未设置上限，当前任务可自由消耗模型调用。</p>
-                      <div className="budget-spent-inline">
-                        已花费 {fmtBudgetUsd(budget.spentCostUsd)} · {fmtBudgetTokens(budget.spentTokens)} tokens · {budget.spentMinutes.toFixed(1)} 分钟
+                    <div>
+                      <dt>工作区</dt>
+                      <dd title={session?.workspacePath}>{session?.workspaceName ?? '—'}</dd>
+                    </div>
+                    <div>
+                      <dt>创建时间</dt>
+                      <dd>{fmtTime(startTime?.created ?? session?.createdAt ?? null)}</dd>
+                    </div>
+                    <div>
+                      <dt>最近活动</dt>
+                      <dd>{fmtTime(session?.lastMessageAt ?? events[events.length - 1]?.startedAt ?? null)}</dd>
+                    </div>
+                  </dl>
+                  <div className="task-side-links">
+                    <button type="button" className="task-link" onClick={() => navigate(`/chat/${encodeURIComponent(taskId)}`)}>
+                      <MessageSquare size={13} /> 在对话页打开（上下文 / Git 操作）
+                    </button>
+                    <button type="button" className="task-link" onClick={() => navigate('/inbox')}>
+                      <SquareKanban size={13} /> 查看收件箱
+                    </button>
+                  </div>
+                </details>
+              </details>
+              <div className="task-detail-budget">
+                <details
+                  className="task-budget-fold"
+                  open={budgetOpen}
+                  onToggle={(e) => setBudgetOpen(e.currentTarget.open)}
+                >
+                  <summary className="task-fold-summary">
+                    <Gauge size={14} />
+                    <span className="task-fold-label">任务预算</span>
+                    <span className={cx('task-fold-peek', budget?.exceeded && 'is-danger', budget?.near && !budget?.exceeded && 'is-warn')}>
+                      {budgetSummary}
+                    </span>
+                    <ChevronDown size={13} className="task-fold-chev" />
+                  </summary>
+                  <div className="task-budget-body">
+                    {!budget ? (
+                      <p className="task-muted">预算信息加载中…</p>
+                    ) : editingBudget ? (
+                      <div className="budget-editor">
+                        <p className="budget-editor-hint">留空或填 0 表示不限。保存后，如预算已恢复足够可点暂停提示里的「继续 / 重试」。</p>
+                        <label className="budget-field">
+                          <span>成本上限（USD）</span>
+                          <input
+                            className="task-input"
+                            type="number"
+                            min={0}
+                            step={0.01}
+                            inputMode="decimal"
+                            placeholder="不限制"
+                            value={budgetDraft.cost}
+                            onChange={(e) => setBudgetDraft((d) => ({ ...d, cost: e.target.value }))}
+                          />
+                        </label>
+                        <label className="budget-field">
+                          <span>Token 上限</span>
+                          <input
+                            className="task-input"
+                            type="number"
+                            min={0}
+                            step={1}
+                            inputMode="numeric"
+                            placeholder="不限制"
+                            value={budgetDraft.tokens}
+                            onChange={(e) => setBudgetDraft((d) => ({ ...d, tokens: e.target.value }))}
+                          />
+                        </label>
+                        <label className="budget-field">
+                          <span>执行时长上限（分钟）</span>
+                          <input
+                            className="task-input"
+                            type="number"
+                            min={0}
+                            step={0.5}
+                            inputMode="decimal"
+                            placeholder="不限制"
+                            value={budgetDraft.minutes}
+                            onChange={(e) => setBudgetDraft((d) => ({ ...d, minutes: e.target.value }))}
+                          />
+                        </label>
+                        {budgetError && (
+                          <div className="budget-alert" role="alert">
+                            <AlertTriangle size={13} /> {budgetError}
+                          </div>
+                        )}
+                        <div className="budget-editor-actions">
+                          <Button variant="ghost" size="sm" disabled={budgetSaving} onClick={() => setEditingBudget(false)}>
+                            取消
+                          </Button>
+                          <Button variant="primary" size="sm" loading={budgetSaving} onClick={() => void saveBudget()}>
+                            保存预算
+                          </Button>
+                        </div>
                       </div>
-                    </div>
-                  )}
-                  {budget.configured && (
-                    <div className="budget-foot">
-                      {budget.calls} 次模型调用{budget.maxCostUsd > 0 && budget.unpricedCalls > 0 ? ` · ${budget.unpricedCalls} 次未定价` : ''}
-                    </div>
-                  )}
-                  {budget.warnings.map((w) => (
-                    <div key={w} className="budget-warn">
-                      <AlertTriangle size={13} /> {w}
-                    </div>
-                  ))}
-                  {budget.exceeded && (
-                    <div className="budget-alert">
-                      <AlertTriangle size={13} />
-                      <div>
-                        {plan?.pauseKind === 'budget'
-                          ? '预算已用尽，任务已自动暂停。请调高预算后点击「继续」或「重试」；预算仍不足时会被拒绝。'
-                          : '预算已用尽。请调高预算后再让总控继续执行。'}
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
-            </section>
-
-            <section className="task-card task-side-card">
-              <div className="task-side-head">
-                <h3>最近动态</h3>
-                <button type="button" className="task-link" onClick={() => setTab('process')}>
-                  查看全部
-                </button>
+                    ) : (
+                      <>
+                        <div className="task-budget-body-head">
+                          <span className="task-muted">
+                            {budget.configured ? '预算上限与已用量' : '未设上限，当前任务可自由消耗模型调用'}
+                          </span>
+                          <button
+                            type="button"
+                            className="task-link"
+                            disabled={busy !== null || budgetSaving}
+                            onClick={openBudgetEdit}
+                          >
+                            {budget.configured ? '调整预算' : '设置预算'}
+                          </button>
+                        </div>
+                        {budget.configured ? (
+                          <div className="budget-meters">
+                            {budget.maxCostUsd > 0 && (
+                              <div className={cx('budget-meter', budget.exceeded && (budget.costRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
+                                <div className="budget-meter-top">
+                                  <span>成本</span>
+                                  <strong>
+                                    {fmtBudgetUsd(budget.spentCostUsd)} <em>/ {fmtBudgetUsd(budget.maxCostUsd)}</em>
+                                  </strong>
+                                </div>
+                                <div className="budget-track" role="progressbar" aria-label="成本预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.costRatio ?? 0) * 100))}>
+                                  <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.costRatio ?? 0) * 100))}%` }} />
+                                </div>
+                              </div>
+                            )}
+                            {budget.maxTokens > 0 && (
+                              <div className={cx('budget-meter', budget.exceeded && (budget.tokenRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
+                                <div className="budget-meter-top">
+                                  <span>Token</span>
+                                  <strong>
+                                    {fmtBudgetTokens(budget.spentTokens)} <em>/ {fmtBudgetTokens(budget.maxTokens)}</em>
+                                  </strong>
+                                </div>
+                                <div className="budget-track" role="progressbar" aria-label="Token 预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.tokenRatio ?? 0) * 100))}>
+                                  <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.tokenRatio ?? 0) * 100))}%` }} />
+                                </div>
+                              </div>
+                            )}
+                            {budget.maxWallMinutes > 0 && (
+                              <div className={cx('budget-meter', budget.exceeded && (budget.timeRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
+                                <div className="budget-meter-top">
+                                  <span>执行时长</span>
+                                  <strong>
+                                    {budget.spentMinutes.toFixed(1)} <em>/ {budget.maxWallMinutes} 分钟</em>
+                                  </strong>
+                                </div>
+                                <div className="budget-track" role="progressbar" aria-label="时长预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.timeRatio ?? 0) * 100))}>
+                                  <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.timeRatio ?? 0) * 100))}%` }} />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="budget-empty">
+                            <div className="budget-spent-inline">
+                              已花费 {fmtBudgetUsd(budget.spentCostUsd)} · {fmtBudgetTokens(budget.spentTokens)} tokens · {budget.spentMinutes.toFixed(1)} 分钟
+                            </div>
+                          </div>
+                        )}
+                        {budget.configured && (
+                          <div className="budget-foot">
+                            {budget.calls} 次模型调用{budget.maxCostUsd > 0 && budget.unpricedCalls > 0 ? ` · ${budget.unpricedCalls} 次未定价` : ''}
+                          </div>
+                        )}
+                        {budget.warnings.map((w) => (
+                          <div key={w} className="budget-warn">
+                            <AlertTriangle size={13} /> {w}
+                          </div>
+                        ))}
+                        {budget.exceeded && (
+                          <div className="budget-alert">
+                            <AlertTriangle size={13} />
+                            <div>
+                              {plan?.pauseKind === 'budget'
+                                ? '预算已用尽，任务已自动暂停。请调高预算后点击「继续」或「重试」；预算仍不足时会被拒绝。'
+                                : '预算已用尽。请调高预算后再让 AI 继续执行。'}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </details>
               </div>
-              <ul className="task-mini-feed">
-                {[...events]
-                  .slice(-6)
-                  .reverse()
-                  .map((ev) => (
-                    <li key={ev.id} className={cx(`is-${ev.status}`)}>
-                      <span className="task-feed-dot" />
-                      <div>
-                        <div className="task-feed-title">{ev.title}</div>
-                        <div className="task-feed-meta">
-                          {fmtTime(ev.endedAt ?? ev.startedAt)} · {ev.actorName}
-                        </div>
-                      </div>
-                    </li>
-                  ))}
-                {events.length === 0 && <li className="task-muted">暂无动态</li>}
-              </ul>
             </section>
-
           </aside>
         </div>
       )}
