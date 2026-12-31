@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
-import type { DeliveryAction, TaskDeliveryView, TaskOutcomeView, TaskPhase } from '../../types';
+import type { DeliveryAction, TaskDeliveryView, TaskOutcomeView } from '../../types';
 import { Badge, Button, ConfirmDialog } from '../ui';
 import { cx } from '../../lib/cx';
 
@@ -82,30 +82,21 @@ function isMergeConflictFailure(delivery: TaskDeliveryView | null | undefined): 
 
 /**
  * 把「最近一次交付动作」的事实翻译成一句话：
- * 已验收未交付 / 正在提交·合并·推送 / 正在解决合并冲突 / 已提交 / 已合并 / 已推送 / 交付失败 / 合并冲突 / 无需交付。
- * 不再有任何「自动交付」概念：每个动作都由用户按需触发。
+ * 已完成未交付 / 正在提交·合并·推送 / 正在解决合并冲突 / 已提交 / 已合并 / 已推送 / 交付失败 / 合并冲突 / 无需交付。
+ * 交付只是「成果与交付」里由用户按需触发的动作，不再是一个任务阶段：验收通过后任务即为已完成。
  */
 function summarizeDelivery(
   delivery: TaskDeliveryView | null | undefined,
   acceptedAt?: number | null,
-  phase?: TaskPhase | string | null,
 ): DeliverySummary | null {
   const base = delivery?.baseBranch || '基线分支';
   const branch = delivery?.branch || '任务分支';
   if (!delivery) {
-    if (phase === 'delivering') {
-      return {
-        tone: 'idle',
-        label: '已验收 · 待交付',
-        title: '任务已验收，正在等待交付（提交 / 合并到基线）；完成闭环后才会进入「已交付」',
-        spinning: false,
-      };
-    }
     if (!acceptedAt) return null;
     return {
       tone: 'idle',
-      label: '已验收 · 未交付',
-      title: '验收只标记任务完成，不执行 git 操作；代码仍保留在任务分支 / 工作树，可按需提交、合并或推送',
+      label: '已完成 · 未交付',
+      title: '验收通过后任务即为已完成，不执行 git 操作；代码仍保留在任务分支 / 工作树，可按需提交、合并或推送',
       spinning: false,
     };
   }
@@ -161,7 +152,7 @@ function summarizeDelivery(
     case 'skipped':
       return {
         tone: 'skipped',
-        label: '已验收 · 无改动',
+        label: '已完成 · 无改动',
         title: '工作区没有可交付的改动',
         spinning: false,
       };
@@ -193,8 +184,8 @@ function summarizeDelivery(
       }
       return {
         tone: 'idle',
-        label: '已验收 · 未交付',
-        title: '验收只标记任务完成，不执行 git 操作；代码仍保留在任务分支 / 工作树',
+        label: '已完成 · 未交付',
+        title: '验收通过后任务即为已完成，不执行 git 操作；代码仍保留在任务分支 / 工作树',
         spinning: false,
       };
   }
@@ -203,13 +194,11 @@ function summarizeDelivery(
 export interface DeliveryChipProps {
   delivery: TaskDeliveryView | null | undefined;
   acceptedAt?: number | null;
-  /** 当前任务阶段：delivering 时即使缺少交付记录也展示「已验收 · 待交付」。 */
-  phase?: TaskPhase | string | null;
 }
 
 /** 任务头部的小型交付状态徽标（仅在有验收或交付记录时渲染）。 */
-export function DeliveryChip({ delivery, acceptedAt, phase }: DeliveryChipProps) {
-  const info = summarizeDelivery(delivery, acceptedAt, phase);
+export function DeliveryChip({ delivery, acceptedAt }: DeliveryChipProps) {
+  const info = summarizeDelivery(delivery, acceptedAt);
   if (!info) return null;
   return (
     <span className={cx('task-delivery-chip', `is-${info.tone}`)} title={info.title}>
@@ -228,12 +217,11 @@ export function DeliveryChip({ delivery, acceptedAt, phase }: DeliveryChipProps)
 export interface DeliveryStatusBadgeProps {
   delivery: TaskDeliveryView | null | undefined;
   acceptedAt?: number | null;
-  phase?: TaskPhase | string | null;
 }
 
 /** 概览「此刻」卡片右上角的交付状态徽章：与头部徽标同一套语义。 */
-export function DeliveryStatusBadge({ delivery, acceptedAt, phase }: DeliveryStatusBadgeProps) {
-  const info = summarizeDelivery(delivery, acceptedAt, phase);
+export function DeliveryStatusBadge({ delivery, acceptedAt }: DeliveryStatusBadgeProps) {
+  const info = summarizeDelivery(delivery, acceptedAt);
   if (!info) return null;
   const variant =
     info.tone === 'done' ? 'success' : info.tone === 'failed' ? 'danger' : info.tone === 'active' ? 'accent' : 'neutral';
@@ -474,7 +462,7 @@ function DeliveryBlock({ delivery, actionError }: { delivery: TaskDeliveryView |
       {isMergeConflictFailure(delivery) && (
         <p className="task-outcome-note is-warn">
           <AlertTriangle size={13} aria-hidden="true" />
-          合并冲突未能自动解决：请查看冲突文件，在工作区处理好或直接点击「合并到基线」重试；也可以继续反馈 / 打回修改。
+          合并冲突未能自动解决：请查看冲突文件，在工作区处理好或直接点击「合并到基线」重试；也可以在「与总控对话」里继续反馈。
         </p>
       )}
       {delivery?.error && delivery.status === 'failed' && (
@@ -500,10 +488,8 @@ export interface TaskOutcomePanelProps {
   actionError?: string | null;
   onDeliver: (action: DeliveryAction, confirmed: boolean) => void;
   onRefresh?: () => void;
-  /** preview：待验收时提前查看成果；delivered：已验收后的成果与交付。 */
-  mode?: 'preview' | 'delivered';
-  /** 当前任务阶段（delivering 时提示自动交付/冲突处理语义）。 */
-  phase?: TaskPhase | string | null;
+  /** preview：待验收时提前查看成果；completed：验收通过（已完成）后的成果与交付。 */
+  mode?: 'preview' | 'completed';
 }
 
 /**
@@ -519,8 +505,7 @@ export function TaskOutcomePanel({
   actionError,
   onDeliver,
   onRefresh,
-  mode = 'delivered',
-  phase,
+  mode = 'completed',
 }: TaskOutcomePanelProps) {
   const [confirmAction, setConfirmAction] = useState<DeliveryAction | null>(null);
   const busy = !!busyAction;
@@ -567,7 +552,7 @@ export function TaskOutcomePanel({
     <div className={cx('task-outcome', `is-${mode}`)} aria-live="polite">
       <div className="task-outcome-head">
         <span className="task-outcome-eyebrow">
-          {mode === 'preview' ? '成果预览' : phase === 'delivering' ? '成果与交付 · 交付中' : '成果与交付'}
+          {mode === 'preview' ? '成果预览' : '成果与交付'}
         </span>
         {onRefresh && (
           <Button
@@ -636,9 +621,7 @@ export function TaskOutcomePanel({
           <p className="task-outcome-hint">
             {mode === 'preview'
               ? '接受交付只标记任务完成，不会执行任何 git 操作；代码保留在任务分支 / 工作树。'
-              : phase === 'delivering'
-                ? '已验收，正在自动交付（提交 → 合并到基线 → 推送）；合并冲突未自动解决时可在这里点击「合并到基线」重试，或继续反馈 / 打回修改。'
-                : '验收只标记任务完成；提交只写入任务分支并保留工作树，合并与推送需要你在这里单独触发。'}
+              : '验收通过后任务即为「已完成」；提交只写入任务分支并保留工作树，合并与推送需要你在这里单独触发，失败可随时重试。'}
           </p>
         </>
       )}

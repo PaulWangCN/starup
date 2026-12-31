@@ -53,7 +53,7 @@ const FAILURE_PREVIEW = 4;
 // ---------- 中文映射（集中定义，避免把内部英文 kind 直接裸露给用户） ----------
 
 const OUTCOME_LABEL: Record<TraceOutcome, string> = {
-  delivered: '已交付',
+  delivered: '已完成',
   active: '进行中',
   paused: '已暂停',
   failed: '失败',
@@ -163,8 +163,9 @@ const TASK_STATUS_LABEL: Record<string, string> = {
   waiting: '等待中',
   waiting_approval: '等待审批',
   awaiting_acceptance: '待验收',
-  delivering: '交付中',
-  delivered: '已交付',
+  // 历史阶段值 delivering / delivered 统一按「已完成」展示。
+  delivering: '已完成',
+  delivered: '已完成',
   completed: '已完成',
   done: '已完成',
   failed: '失败',
@@ -1455,9 +1456,9 @@ function KpiBand({ overview }: { overview: ReliabilityOverview }) {
           <span className="rel-kpi-unit">个任务</span>
         </div>
         <div className="rel-kpi-grid">
-          <span title="已验收交付的任务">
+          <span title="验收通过（已完成）的任务">
             <i className="rel-dot is-success" aria-hidden="true" />
-            已交付 <b>{t.delivered}</b>
+            已完成 <b>{t.delivered}</b>
           </span>
           <span title="正在执行或等待中的任务">
             <i className="rel-dot is-accent" aria-hidden="true" />

@@ -136,12 +136,6 @@
   background: var(--success-soft);
   border-color: var(--success-border);
 }
-/* 交付中：已验收，正在提交 / 合并到基线 / 解决冲突（尚未形成交付闭环）。 */
-.task-phase-pill.is-delivering {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-}
 .task-phase-pill.is-done {
   color: var(--success);
   background: var(--success-soft);
@@ -725,7 +719,7 @@
   color: var(--text-2);
 }
 
-/* ---------- 已验收交付（概览「此刻」卡片里的交付结果） ---------- */
+/* ---------- 已完成（概览「此刻」卡片里的交付结果） ---------- */
 .task-delivered-module {
   display: flex;
   flex-direction: column;
@@ -760,12 +754,7 @@
   color: var(--success);
 }
 
-/* 交付中（尚未闭环）：印章改用进行中色，并标注交付状态。 */
-.task-delivered-module.is-delivering .task-delivered-seal {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
+/* 已完成但交付失败/合并冲突：模块内用标签提示「交付待处理」。 */
 .task-delivering-tag {
   flex: none;
   margin-left: auto;

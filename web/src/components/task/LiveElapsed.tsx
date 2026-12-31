@@ -5,7 +5,7 @@ import { fmtDuration } from '../../lib/taskStatusText';
 export interface LiveElapsedProps {
   /** 任务开始时间（epoch ms） */
   start: number;
-  /** 任务是否已结束（已交付/已取消） */
+  /** 任务是否已结束（已完成/已取消） */
   ended: boolean;
   /** 结束时间；缺省时结束时回退到 fallbackNow */
   endTime?: number | null;
