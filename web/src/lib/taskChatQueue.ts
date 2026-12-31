@@ -107,3 +107,50 @@ export function nextAutoFailedOnRunningChange(
   if (prevRunning && !running) return new Set();
   return autoFailed;
 }
+
+/** 排队项能否朝指定方向移动一位（-1 上移 / +1 下移）：找不到、已在队首/队尾时返回 false。 */
+export function canMoveQueuedMessage<T extends { id: string }>(
+  queue: ReadonlyArray<T>,
+  id: string,
+  direction: -1 | 1,
+): boolean {
+  const index = queue.findIndex((item) => item.id === id);
+  if (index < 0) return false;
+  const target = index + direction;
+  return target >= 0 && target < queue.length;
+}
+
+/**
+ * 排队项上移 / 下移一位（-1 上移 / +1 下移）：返回新数组，不修改入参；
+ * 找不到该项或已在边界时原样返回入参（调用方可用引用相等判断未发生移动）。
+ * 位置变化会改变自动发送 / 插话的顺序，因此只交换相邻两项，其余顺序与字段保持不变。
+ */
+export function moveQueuedMessage<T extends { id: string }>(
+  queue: ReadonlyArray<T>,
+  id: string,
+  direction: -1 | 1,
+): T[] {
+  const index = queue.findIndex((item) => item.id === id);
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= queue.length) return queue as T[];
+  const next = queue.slice();
+  const moved = next[target];
+  next[target] = next[index];
+  next[index] = moved;
+  return next;
+}
+
+/**
+ * 编辑排队项文本（发送前修改内容）：去除首尾空白后为空视为无效，原样返回入参；
+ * 否则替换该项文本并返回新数组（附件、id、createdAt 与其它排队项的顺序都不变）。
+ */
+export function editQueuedMessageText<T extends { id: string; text: string }>(
+  queue: ReadonlyArray<T>,
+  id: string,
+  text: string,
+): T[] {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) return queue as T[];
+  if (!queue.some((item) => item.id === id)) return queue as T[];
+  return queue.map((item) => (item.id === id ? { ...item, text: trimmed } : item));
+}

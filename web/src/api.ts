@@ -411,6 +411,12 @@ export const api = {
   updateSession: (id: string, body: { title?: string; archived?: boolean }) =>
     request<{ session: Session }>('PATCH', `/sessions/${enc(id)}`, body),
   deleteSession: (id: string) => request<DeleteSessionResponse>('DELETE', `/sessions/${enc(id)}`),
+  /**
+   * 对话分叉：把当前对话截至 messageId（含）的历史复制为一个新的普通对话会话（源会话不变）。
+   * 缺省 messageId 时复制全部消息；仅普通对话（kind='chat'）支持分叉。
+   */
+  forkSession: (id: string, messageId?: string) =>
+    request<{ session: Session }>('POST', `/sessions/${enc(id)}/fork`, messageId ? { messageId } : {}),
   /** 读取会话输入框草稿（文字 + 待发送附件元数据；服务端持久化：重启应用、换端打开同一数据目录都能恢复）。 */
   getSessionDraft: (id: string) =>
     request<{ draft: string; attachments: UiAttachment[] }>('GET', `/sessions/${enc(id)}/draft`),

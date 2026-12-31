@@ -45,6 +45,13 @@ interface TaskChatQueueModule {
   }): boolean;
   steerResultRemovesQueued(res: { mode?: unknown } | null | undefined): boolean;
   nextAutoFailedOnRunningChange(prevRunning: boolean, running: boolean, autoFailed: Set<string>): Set<string>;
+  canMoveQueuedMessage<T extends { id: string }>(queue: ReadonlyArray<T>, id: string, direction: -1 | 1): boolean;
+  moveQueuedMessage<T extends { id: string }>(queue: ReadonlyArray<T>, id: string, direction: -1 | 1): T[];
+  editQueuedMessageText<T extends { id: string; text: string }>(
+    queue: ReadonlyArray<T>,
+    id: string,
+    text: string,
+  ): T[];
 }
 
 interface QueuedItem {
@@ -334,6 +341,72 @@ describe('排队消息：队列操作与状态判定', () => {
     expect(queue.nextAutoFailedOnRunningChange(false, true, failed)).toBe(failed);
     expect(queue.nextAutoFailedOnRunningChange(false, false, failed)).toBe(failed);
     expect(queue.nextAutoFailedOnRunningChange(true, true, failed)).toBe(failed);
+  });
+
+  test('canMoveQueuedMessage：队首不能上移、队尾不能下移，未知 id 一律不可移动', () => {
+    const list = [item('a'), item('b'), item('c')];
+    expect(queue.canMoveQueuedMessage(list, 'a', -1)).toBe(false);
+    expect(queue.canMoveQueuedMessage(list, 'a', 1)).toBe(true);
+    expect(queue.canMoveQueuedMessage(list, 'b', -1)).toBe(true);
+    expect(queue.canMoveQueuedMessage(list, 'b', 1)).toBe(true);
+    expect(queue.canMoveQueuedMessage(list, 'c', 1)).toBe(false);
+    expect(queue.canMoveQueuedMessage(list, 'c', -1)).toBe(true);
+    expect(queue.canMoveQueuedMessage(list, 'missing', 1)).toBe(false);
+    expect(queue.canMoveQueuedMessage(list, 'missing', -1)).toBe(false);
+    expect(queue.canMoveQueuedMessage([], 'a', 1)).toBe(false);
+  });
+
+  test('moveQueuedMessage：上移 / 下移只交换相邻两项，不修改原数组，保留字段与其它项顺序', () => {
+    const base: QueuedItem[] = [
+      { id: 'a', text: '甲', attachments: ['f1'], createdAt: 1 },
+      { id: 'b', text: '乙', attachments: [], createdAt: 2 },
+      { id: 'c', text: '丙', attachments: ['f2', 'f3'], createdAt: 3 },
+    ];
+    const down = queue.moveQueuedMessage(base, 'a', 1);
+    expect(down.map((x) => x.id)).toEqual(['b', 'a', 'c']);
+    expect(base.map((x) => x.id)).toEqual(['a', 'b', 'c']);
+    // 移动不丢失附件与时间戳
+    expect(down.find((x) => x.id === 'a')).toEqual({ id: 'a', text: '甲', attachments: ['f1'], createdAt: 1 });
+    expect(down.find((x) => x.id === 'c')?.attachments).toEqual(['f2', 'f3']);
+
+    const up = queue.moveQueuedMessage(base, 'c', -1);
+    expect(up.map((x) => x.id)).toEqual(['a', 'c', 'b']);
+    expect(base.map((x) => x.id)).toEqual(['a', 'b', 'c']);
+
+    // 边界与未知 id：原样返回入参（引用相等，便于调用方判断是否发生变化）
+    expect(queue.moveQueuedMessage(base, 'a', -1)).toBe(base);
+    expect(queue.moveQueuedMessage(base, 'c', 1)).toBe(base);
+    expect(queue.moveQueuedMessage(base, 'missing', 1)).toBe(base);
+    expect(queue.moveQueuedMessage([], 'a', 1)).toEqual([]);
+  });
+
+  test('moveQueuedMessage：连续移动可把队尾提到队首（顺序完全由迁移结果决定）', () => {
+    let list = [item('a'), item('b'), item('c')];
+    list = queue.moveQueuedMessage(list, 'c', -1);
+    list = queue.moveQueuedMessage(list, 'c', -1);
+    expect(list.map((x) => x.id)).toEqual(['c', 'a', 'b']);
+    list = queue.moveQueuedMessage(list, 'c', 1);
+    expect(list.map((x) => x.id)).toEqual(['a', 'c', 'b']);
+  });
+
+  test('editQueuedMessageText：替换文本、保留附件 / id / createdAt 与顺序，不修改原数组', () => {
+    const base = [
+      { id: 'a', text: '旧内容', attachments: ['f1'] as unknown[], createdAt: 1 },
+      { id: 'b', text: '别动我', attachments: [] as unknown[], createdAt: 2 },
+    ];
+    const next = queue.editQueuedMessageText(base, 'a', '  新内容\n第二行  ');
+    expect(next).not.toBe(base);
+    expect(next[0]).toEqual({ id: 'a', text: '新内容\n第二行', attachments: ['f1'], createdAt: 1 });
+    expect(next[1]).toBe(base[1]);
+    expect(base[0].text).toBe('旧内容');
+  });
+
+  test('editQueuedMessageText：空文本 / 纯空白 / 未知 id 原样返回入参（不产生空消息）', () => {
+    const base = [{ id: 'a', text: '原文', attachments: [] as unknown[], createdAt: 1 }];
+    expect(queue.editQueuedMessageText(base, 'a', '')).toBe(base);
+    expect(queue.editQueuedMessageText(base, 'a', '   \n\t ')).toBe(base);
+    expect(queue.editQueuedMessageText(base, 'missing', '新文本')).toBe(base);
+    expect(base[0].text).toBe('原文');
   });
 });
 

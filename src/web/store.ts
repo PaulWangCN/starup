@@ -10,6 +10,8 @@ import {
   ApprovalRequest,
   ApprovalStatus,
   BadRequestError,
+  ConflictError,
+  NotFoundError,
   Board,
   BoardStage,
   McpServerRow,
@@ -123,7 +125,7 @@ import {
   grantMatchesContext,
   isGrantActive,
 } from './approvalGrants';
-import { removeSessionAttachmentDir } from './chatMedia';
+import { removeSessionAttachmentDir, sessionDirName } from './chatMedia';
 import { createSecretBox, SECRET_ALGO, SecretBox, type SecretKeySource } from './secrets';
 import type { ExecAuditEvent } from './sandbox';
 
@@ -342,6 +344,19 @@ function buildSearchSnippet(rawText: string, query: string, maxLen: number = SEA
   const start = Math.max(0, Math.min(at - 30, text.length - maxLen));
   const end = Math.min(text.length, start + maxLen);
   return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
+}
+
+// ------------------------------------------------------------ 对话分叉（纯文本辅助）
+/** 分叉会话标题后缀与上限（与新建会话的标题上限 200 一致，这里收得更紧，便于侧栏展示）。 */
+const FORK_TITLE_SUFFIX = '（分支）';
+const FORK_TITLE_MAX_CHARS = 120;
+
+/** 分叉会话标题：`${原标题}（分支）`，原标题过长时截断加省略号，整体不超过 120 字符。 */
+function forkSessionTitle(rawTitle: string): string {
+  const base = String(rawTitle ?? '').trim() || '未命名会话';
+  const room = FORK_TITLE_MAX_CHARS - FORK_TITLE_SUFFIX.length;
+  const clipped = base.length > room ? `${base.slice(0, Math.max(0, room - 1))}…` : base;
+  return `${clipped}${FORK_TITLE_SUFFIX}`;
 }
 
 /**
@@ -2537,6 +2552,159 @@ export class WebStore {
       )
       .run(now, now, workspaceId);
     return Number(info.changes) || 0;
+  }
+
+  /**
+   * 对话分叉：把源对话截至某条消息（含）的历史复制为一个新的普通对话会话（kind='chat'），源会话保持不变。
+   * - 源会话不存在抛 NotFoundError；不是普通对话（task/step 等）抛 ConflictError。
+   * - upToMessageId 缺省复制全部消息；给了就必须是本会话的消息，否则 BadRequestError。
+   * - 新会话复制工作区 / Agent / 描述 / 模型偏好 / 思考强度等对话配置；不继承任务状态（task_status、board_id、
+   *   auto_flow、parent_task_id、plan_step_id、parent_session_id）与预算、归档字段；也不继承 branch / worktree：
+   *   源会话的 worktree 属于源会话，新会话直接在工作区目录运行（cwd=workspace_path，isolation=false，git_mode='direct'）。
+   * - 消息生成新 id，保留 role / content / reasoning / tool_calls / position / created_at / finish_reason /
+   *   stopped / is_error，清空 run_id（run 属于源会话的那次执行）；消息附件生成新记录，并把磁盘文件复制到
+   *   新会话的附件目录（避免删除源会话或源消息时连带删掉分叉会话的附件）。输入框草稿与 ACP 压缩块不复制。
+   * - 整个过程在一个事务里完成；失败时回滚事务并清理已复制的附件文件。
+   */
+  forkSession(sourceId: string, upToMessageId?: string | null, opts: { now?: number } = {}): StoredSessionRow {
+    const source = this.getSessionRow(sourceId);
+    if (!source) throw new NotFoundError('会话不存在');
+    if (source.kind !== 'chat') throw new ConflictError('仅普通对话会话支持分叉');
+    let targetPosition: number | null = null;
+    if (upToMessageId !== undefined && upToMessageId !== null && upToMessageId !== '') {
+      if (typeof upToMessageId !== 'string') throw new BadRequestError('messageId 必须是字符串');
+      const target = this.stmt('SELECT position FROM messages WHERE id = ? AND session_id = ?').get(
+        upToMessageId,
+        sourceId
+      ) as { position: number } | undefined;
+      if (!target) throw new BadRequestError('要分叉到的消息不属于该会话或不存在');
+      targetPosition = Number(target.position);
+    }
+
+    const now = opts.now ?? Date.now();
+    const newId = uuid();
+    const sourceMessages = (
+      targetPosition === null
+        ? this.stmt('SELECT * FROM messages WHERE session_id = ? ORDER BY position ASC, rowid ASC').all(sourceId)
+        : this.stmt('SELECT * FROM messages WHERE session_id = ? AND position <= ? ORDER BY position ASC, rowid ASC').all(
+            sourceId,
+            targetPosition
+          )
+    ) as StoredMessageRow[];
+    const messageIdMap = new Map<string, string>();
+    for (const msg of sourceMessages) messageIdMap.set(msg.id, uuid());
+
+    const forked: StoredSessionRow = {
+      id: newId,
+      kind: 'chat',
+      title: forkSessionTitle(source.title),
+      description: source.description,
+      workspaceId: source.workspaceId,
+      workspacePath: source.workspacePath,
+      agentId: source.agentId,
+      agentName: source.agentName,
+      agentIcon: source.agentIcon,
+      agentColor: source.agentColor,
+      cwd: source.worktreeId ? source.workspacePath : source.cwd,
+      isolation: false,
+      gitMode: 'direct',
+      branch: null,
+      baseBranch: null,
+      worktreeId: null,
+      modelConfigId: source.modelConfigId,
+      modelId: source.modelId,
+      thinkingEffort: normalizeThinkingEffort(source.thinkingEffort),
+      allowConsultExec: source.allowConsultExec,
+      taskStatus: null,
+      taskOrder: null,
+      statusChangedAt: null,
+      boardId: null,
+      autoFlow: false,
+      parentTaskId: null,
+      planStepId: null,
+      parentSessionId: null,
+      budgetMaxCostUsd: 0,
+      budgetMaxTokens: 0,
+      budgetMaxWallMinutes: 0,
+      archivedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      lastMessageAt: now,
+    };
+
+    const root = path.resolve(this.dataDir, 'chat-attachments');
+    const newDir = sessionDirName(newId);
+    const copiedFiles: string[] = [];
+    const tx = this.db.transaction(() => {
+      this.insertSession(forked);
+      const insertMessage = this.stmt(
+        `INSERT INTO messages (id, session_id, role, content, reasoning, tool_calls, created_at, run_id, stopped, is_error, finish_reason, position)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const msg of sourceMessages) {
+        insertMessage.run(
+          messageIdMap.get(msg.id) as string,
+          newId,
+          msg.role,
+          msg.content ?? '',
+          msg.reasoning ?? null,
+          msg.tool_calls ?? null,
+          Number(msg.created_at) || now,
+          null,
+          msg.stopped ? 1 : 0,
+          msg.is_error ? 1 : 0,
+          msg.finish_reason ?? null,
+          Number(msg.position) || 0
+        );
+      }
+      // 消息附件（含已绑定到被复制消息的图片 / 文本文件）：记录与磁盘文件一并复制到新会话。
+      const attachmentRows = this.stmt(
+        'SELECT * FROM message_attachments WHERE session_id = ? AND message_id IS NOT NULL ORDER BY position ASC, created_at ASC, id ASC'
+      ).all(sourceId) as any[];
+      const insertAttachment = this.stmt(
+        `INSERT INTO message_attachments (id, session_id, message_id, kind, mime, name, size, file_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const att of attachmentRows) {
+        const newMessageId = messageIdMap.get(att.message_id);
+        if (!newMessageId) continue;
+        const newAttId = uuid();
+        const ext = path.extname(String(att.file_name ?? ''));
+        const newFileName = `${newDir}/${newAttId}${ext}`;
+        const oldAbs = path.resolve(root, String(att.file_name ?? ''));
+        const newAbs = path.resolve(root, newFileName);
+        if (oldAbs.startsWith(root + path.sep) && newAbs.startsWith(root + path.sep) && fs.existsSync(oldAbs)) {
+          fs.mkdirSync(path.dirname(newAbs), { recursive: true });
+          fs.copyFileSync(oldAbs, newAbs);
+          copiedFiles.push(newFileName);
+        }
+        insertAttachment.run(
+          newAttId,
+          newId,
+          newMessageId,
+          att.kind === 'text' ? 'text' : 'image',
+          att.mime,
+          att.name,
+          Number(att.size) || 0,
+          newFileName,
+          Number(att.created_at) || now
+        );
+      }
+    });
+    try {
+      tx();
+    } catch (err) {
+      for (const rel of copiedFiles) {
+        try {
+          fs.rmSync(path.resolve(root, rel), { force: true });
+        } catch {
+          /* 清理失败不覆盖原始错误 */
+        }
+      }
+      throw err;
+    }
+    this.noteMessageChange(newId);
+    return this.getSessionRow(newId) as StoredSessionRow;
   }
 
   /** 读取会话输入框草稿；无草稿返回空串。 */

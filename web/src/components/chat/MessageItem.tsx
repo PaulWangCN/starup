@@ -1,9 +1,11 @@
-import { memo } from 'react';
-import { AlertCircle, Loader2, RotateCcw, Sparkles } from 'lucide-react';
+import { memo, useState } from 'react';
+import { AlertCircle, Check, Copy, GitBranch, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import type { LiveState, UiMessage } from '../../types';
 import type { ProcessFoldStats } from '../../lib/chatTurnGroups';
-import { Button } from '../ui';
+import { Button, IconButton } from '../ui';
 import { cx } from '../../lib/cx';
+import { copyText } from '../../lib/clipboard';
+import { useToast } from '../ToastProvider';
 import { AssistantBody } from './AssistantBody';
 import { MessageAttachments } from './MessageAttachments';
 import { ProcessFold } from './ProcessFold';
@@ -12,11 +14,75 @@ import { ProcessFold } from './ProcessFold';
 export { AssistantBody, isToolPreamble } from './AssistantBody';
 export type { AssistantBodyProps } from './AssistantBody';
 
+/**
+ * 消息级操作：从此处分叉对话 + 复制消息文本（代码块自带的复制按钮不受影响）。
+ * 分叉不可用（非普通对话 / 运行中）时按钮保持可见但禁用，并在悬停提示里说明原因。
+ */
+function MessageActions({
+  message,
+  onFork,
+  forking,
+  forkDisabledReason,
+}: {
+  message: UiMessage;
+  onFork?: (message: UiMessage) => void;
+  forking?: boolean;
+  forkDisabledReason?: string | null;
+}) {
+  const toast = useToast();
+  const [copied, setCopied] = useState(false);
+  const canCopy = message.content.trim().length > 0;
+  const handleCopy = async () => {
+    const ok = await copyText(message.content);
+    if (ok) {
+      setCopied(true);
+      toast.success('已复制');
+      window.setTimeout(() => setCopied(false), 1600);
+    } else {
+      toast.error('复制失败，请手动选择文本复制');
+    }
+  };
+  const forkTitle = forkDisabledReason || '从此处分叉对话：新建一个分支对话，只保留截至这条消息的历史';
+  if (!onFork && !canCopy) return null;
+  return (
+    <div className="msg-actions">
+      {onFork && (
+        <IconButton
+          label="从此处分叉对话"
+          size="sm"
+          className="msg-action-btn"
+          icon={<GitBranch size={13} />}
+          loading={forking}
+          disabled={!!forkDisabledReason || forking}
+          title={forkTitle}
+          onClick={() => onFork(message)}
+        />
+      )}
+      {canCopy && (
+        <IconButton
+          label="复制消息"
+          size="sm"
+          className="msg-action-btn"
+          icon={copied ? <Check size={13} /> : <Copy size={13} />}
+          title={copied ? '已复制' : '复制消息文本'}
+          onClick={() => void handleCopy()}
+        />
+      )}
+    </div>
+  );
+}
+
 export interface MessageItemProps {
   message: UiMessage;
   canRetry?: boolean;
   retrying?: boolean;
   onRetry?: (message: UiMessage) => void | Promise<void>;
+  /** 从此消息分叉对话（仅普通对话提供） */
+  onFork?: (message: UiMessage) => void;
+  /** 正在分叉的消息 id（对应按钮显示 loading） */
+  forkingId?: string | null;
+  /** 分叉暂不可用的原因（运行中 / 非普通对话）；有值时按钮禁用并作为提示 */
+  forkDisabledReason?: string | null;
   /** 当前会话 id：子代理卡片据此回查工作子代理状态与执行记录 */
   sessionId?: string;
   /** 当前会话 kind（task 时可从任务工作流查 worker） */
@@ -32,6 +98,9 @@ export const MessageItem = memo(function MessageItem({
   canRetry,
   retrying,
   onRetry,
+  onFork,
+  forkingId,
+  forkDisabledReason,
   sessionId,
   sessionKind,
 }: MessageItemProps) {
@@ -47,17 +116,25 @@ export const MessageItem = memo(function MessageItem({
     const fileOnly = imageCount === 0 && textFileCount > 0;
     return (
       <div className="msg msg-user">
-        <div
-          className={cx(
-            'msg-user-bubble',
-            hasAttachments && 'has-attachments',
-            fileOnly && 'attachments-files',
-            attachmentLayout,
-            !hasText && 'is-media-only',
-          )}
-        >
-          {hasText && <div className="msg-user-text">{message.content}</div>}
-          {hasAttachments && <MessageAttachments attachments={attachments} />}
+        <div className="msg-user-stack">
+          <div
+            className={cx(
+              'msg-user-bubble',
+              hasAttachments && 'has-attachments',
+              fileOnly && 'attachments-files',
+              attachmentLayout,
+              !hasText && 'is-media-only',
+            )}
+          >
+            {hasText && <div className="msg-user-text">{message.content}</div>}
+            {hasAttachments && <MessageAttachments attachments={attachments} />}
+          </div>
+          <MessageActions
+            message={message}
+            onFork={onFork}
+            forking={forkingId === message.id}
+            forkDisabledReason={forkDisabledReason}
+          />
         </div>
       </div>
     );
@@ -107,6 +184,12 @@ export const MessageItem = memo(function MessageItem({
           sessionId={sessionId}
           sessionKind={sessionKind}
         />
+        <MessageActions
+          message={message}
+          onFork={onFork}
+          forking={forkingId === message.id}
+          forkDisabledReason={forkDisabledReason}
+        />
       </div>
     </div>
   );
@@ -121,6 +204,10 @@ export interface ProcessTurnProps {
   /** 当前会话 id：折叠体里的子代理卡片据此回查工作子代理状态与执行记录 */
   sessionId?: string;
   sessionKind?: string;
+  /** 从最终回答分叉对话（仅普通对话提供） */
+  onFork?: (message: UiMessage) => void;
+  forkingId?: string | null;
+  forkDisabledReason?: string | null;
 }
 
 /**
@@ -134,6 +221,9 @@ export const ProcessTurn = memo(function ProcessTurn({
   stats,
   sessionId,
   sessionKind,
+  onFork,
+  forkingId,
+  forkDisabledReason,
 }: ProcessTurnProps) {
   return (
     <div className="msg msg-assistant">
@@ -148,6 +238,12 @@ export const ProcessTurn = memo(function ProcessTurn({
           finishReason={final.finishReason}
           sessionId={sessionId}
           sessionKind={sessionKind}
+        />
+        <MessageActions
+          message={final}
+          onFork={onFork}
+          forking={forkingId === final.id}
+          forkDisabledReason={forkDisabledReason}
         />
       </div>
     </div>
