@@ -736,49 +736,6 @@
   cursor: not-allowed;
 }
 
-/* ---------- 计划：只读 ---------- */
-
-.task-plan-summary {
-  margin: 0;
-  padding: 9px 11px;
-  border-radius: 9px;
-  background: var(--bg-muted);
-  border-left: 2px solid var(--accent);
-  font-size: calc(12.5px * var(--content-font-scale, 1));
-  line-height: 1.65;
-  color: var(--text-2);
-  overflow-wrap: anywhere;
-}
-
-/* 计划摘要是模型输出的 Markdown：继承卡片内的紧凑字号与配色，避免默认 .markdown 字号撑大。 */
-.task-plan-summary .markdown {
-  font-size: inherit;
-  line-height: inherit;
-  color: inherit;
-}
-
-.task-plan-summary .markdown p {
-  margin: 0 0 6px;
-}
-
-.task-plan-summary .markdown h1,
-.task-plan-summary .markdown h2,
-.task-plan-summary .markdown h3,
-.task-plan-summary .markdown h4,
-.task-plan-summary .markdown h5,
-.task-plan-summary .markdown h6 {
-  margin: 10px 0 5px;
-}
-
-.task-plan-summary .markdown ul,
-.task-plan-summary .markdown ol {
-  margin: 0 0 6px;
-}
-
-.task-plan-summary .markdown .code-block {
-  margin: 8px 0;
-}
-
 .task-inline-error {
   padding: 8px 10px;
   border-radius: 8px;
@@ -2869,30 +2826,6 @@ details[open] > .task-detail-summary > .task-fold-chev {
   min-width: 0;
 }
 
-/* 汇报折叠：子代理团队弹窗内复用 */
-.task-progress-reports {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border);
-  min-width: 0;
-}
-.task-progress-feed {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border);
-  min-width: 0;
-}
-.task-progress-feed .task-mini-feed {
-  max-height: none;
-}
-.task-progress-feed-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
-  min-width: 0;
-}
-
 /* 侧栏「任务详情」：可折叠卡 + 预算一行摘要 */
 .task-detail-card {
   padding: 14px 15px;
@@ -3037,16 +2970,175 @@ details[open] > .task-detail-summary > .task-fold-chev {
   background: transparent;
 }
 
-/* 子代理团队弹窗 */
+/* 子代理团队弹窗：任务计划折叠行 + 团队卡片流（TeamConstellation 自带样式）+ 底部 AI 汇报/最近动态 tab */
 .task-team-modal-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-}
-.task-team-constellation {
+  gap: 12px;
   min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 12px;
-  background: var(--bg-elev);
+}
+
+/* 任务计划：默认收起成一行摘要，展开后才是完整 Markdown（避免一进弹窗就是一大块无标题文本） */
+.task-team-plan {
+  min-width: 0;
+}
+.task-team-plan-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  min-width: 0;
+  list-style: none;
+  cursor: pointer;
+}
+.task-team-plan-summary::-webkit-details-marker {
+  display: none;
+}
+.task-team-plan-summary::marker {
+  content: '';
+}
+.task-team-plan-icon {
+  flex: none;
+  color: var(--text-4);
+}
+.task-team-plan-label {
+  flex: none;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text);
+  white-space: nowrap;
+}
+.task-team-plan-peek {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 450;
+  color: var(--text-3);
+}
+.task-team-plan-summary:hover .task-team-plan-peek {
+  color: var(--text-2);
+}
+.task-team-plan-chev {
+  flex: none;
+  color: var(--text-4);
+  transition: transform 140ms ease;
+}
+.task-team-plan[open] > .task-team-plan-summary .task-team-plan-chev {
+  transform: rotate(180deg);
+}
+.task-team-plan-body {
+  margin-top: 4px;
+  padding-left: 10px;
+  border-left: 2px solid var(--accent);
+  font-size: calc(12.5px * var(--content-font-scale, 1));
+  line-height: 1.65;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+/* 计划正文是模型输出的 Markdown：继承折叠体的紧凑字号与配色，避免默认 .markdown 字号撑大。 */
+.task-team-plan-body .markdown {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+.task-team-plan-body .markdown p {
+  margin: 0 0 6px;
+}
+.task-team-plan-body .markdown h1,
+.task-team-plan-body .markdown h2,
+.task-team-plan-body .markdown h3,
+.task-team-plan-body .markdown h4,
+.task-team-plan-body .markdown h5,
+.task-team-plan-body .markdown h6 {
+  margin: 10px 0 5px;
+}
+.task-team-plan-body .markdown ul,
+.task-team-plan-body .markdown ol {
+  margin: 0 0 6px;
+}
+.task-team-plan-body .markdown .code-block {
+  margin: 8px 0;
+}
+
+/* 底部：AI 汇报 / 最近动态 分段 tab */
+.task-team-tabs {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  min-width: 0;
+}
+.task-team-tablist {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.task-team-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0 5px;
+  border-bottom: 2px solid transparent;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-3);
+  white-space: nowrap;
+  transition: color var(--t-fast) ease, border-color var(--t-fast) ease;
+}
+.task-team-tab:hover {
+  color: var(--text-2);
+}
+.task-team-tab.is-active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.task-team-tab-count {
+  padding: 2px 5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-muted);
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.task-team-tab.is-active .task-team-tab-count {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.task-team-tab-latest {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-4);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.task-team-panel {
+  min-width: 0;
+}
+.task-team-panel:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: var(--radius-sm);
+}
+.task-team-panel .task-report-list {
+  margin-top: 0;
+}
+/* 弹窗外层已可滚动，面板内列表不再单独限高滚动 */
+.task-team-panel .task-mini-feed {
+  max-height: none;
+  margin-top: 2px;
+}
+.task-team-panel-empty {
+  margin: 0;
+  padding: 14px 0 6px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-3);
 }
