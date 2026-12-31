@@ -588,7 +588,7 @@ export function ChatPanel({
 
   // ---------------- 渲染 ----------------
   const isTask = session?.kind === 'task';
-  // 已完成（验收通过）的任务：交付动作在「成果与交付」里按需执行，不再是一个阶段。
+  // 已完成（验收通过）的任务：交付记录不再是一个阶段。
   const completedTask = isTask && session?.task?.phase === 'done';
   const effTaskStatus: TaskStatus | null = isTask ? taskStatus ?? session?.task?.status ?? null : null;
   const taskStage =

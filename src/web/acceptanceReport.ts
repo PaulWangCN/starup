@@ -302,7 +302,7 @@ export async function buildAcceptanceReport(
       conclusion =
         failedCount > 0
           ? `已验收完成，但交付仍未成功（提交/合并失败或合并冲突未解决），且仍存在 ${failedCount} 次未通过的验证记录；请在任务中处理交付并优先核对风险项。`
-          : '已验收完成，但交付未成功（提交/合并失败或合并冲突未解决）；请在任务中处理交付或到「成果与交付」重试交付。';
+          : '已验收完成，但交付未成功（提交/合并失败或合并冲突未解决）；请在任务中处理交付。';
     } else {
       conclusion =
         failedCount > 0

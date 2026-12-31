@@ -126,7 +126,7 @@ describe('computePhase：验收通过即为已完成（done），交付事实只
     expect(p.attention?.title).toBe('合并冲突，交付失败');
     expect(p.attention?.detail).toContain('README.md');
     expect(p.statusText).toBe('合并冲突，交付失败');
-    expect(p.hint).toContain('成果与交付');
+    expect(p.hint).toContain('任务对话');
   });
 
   test('交付失败无冲突文件 → attention 标题为「交付失败」，沿用交付错误详情', () => {
@@ -142,7 +142,7 @@ describe('computePhase：验收通过即为已完成（done），交付事实只
   test('交付失败且没有 error/冲突文件时给出默认说明', () => {
     const p = phaseOf(delivery({ status: 'failed', action: 'merge', error: null, conflictFiles: [] }));
     expect(p.attention?.kind).toBe('delivery');
-    expect(p.attention?.detail).toContain('查看交付记录并重试交付动作');
+    expect(p.attention?.detail).toContain('查看交付记录');
   });
 
   test('已完成任务旁有 ask_user / 审批：进入「待你处理」，不被已完成状态吞掉', () => {

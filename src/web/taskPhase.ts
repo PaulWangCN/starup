@@ -127,11 +127,11 @@ export function computePhase(input: PhaseInput): PhaseInfo {
         title,
         detail:
           delivery.error ||
-          (conflictFiles.length ? `冲突文件：${conflictFiles.join('、')}` : '查看交付记录并重试交付动作。'),
+          (conflictFiles.length ? `冲突文件：${conflictFiles.join('、')}` : '查看交付记录。'),
       };
       waitingOnYou = true;
       statusText = title;
-      hint = '到任务对话中处理或到「成果与交付」重试交付。';
+      hint = '到任务对话中处理。';
     } else {
       statusText = '已完成';
       hint = '任务已完成；如需调整，直接在任务对话里发消息，总控会在本任务中继续修改。';
