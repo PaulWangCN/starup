@@ -1,7 +1,7 @@
 /**
  * 「总控仅输出未完成信号文本 → 编排器自动续推」回归：
  * - 未完成信号（尚未/还没/未完成/下一轮/下一步/接下来我/稍后我/我这就/待办…）命中且未达上限：
- *   不设置 pauseKind='awaiting_user'，改为在下一宏任务发起新一轮总控（prompt 以【继续任务】开头），
+ *   不设置 pauseKind='awaiting_user'，改为在下一宏任务发起新一轮总控（经 systemDirective 下发续推指令，不写 user 消息），
  *   并记录 payload.kind='yield_auto_continue' 的事件（attempt 递增）；
  * - 连续自动续推达到 MAX_YIELD_AUTO_CONTINUES 次后仍 yield → 沿用原逻辑标记 awaiting_user 并记「总控在等你回复」；
  * - 正常纯文本收尾（如「方案如下…请确认是否按此执行。」）不命中信号，直接 awaiting_user；
@@ -138,11 +138,11 @@ function insertWorker(id: string, taskId: string, status: WorkflowWorker['status
   });
 }
 
-/** 模拟真实 Runner：runWorkflowTurn 先写入 user 消息，再返回可立即 settle 的结果句柄。 */
+/** 模拟真实 Runner：按契约落库（用户原话→user、系统记录→system），再返回可立即 settle 的结果句柄。 */
 class StubRunner implements WorkflowRunnerLike {
   workflowHooks: WorkflowHooks | null = null;
   onTaskRunSettled?: (taskId: string, result?: WorkflowTurnResult) => void;
-  runs: Array<{ sessionId: string; content: string }> = [];
+  runs: Array<{ sessionId: string; content: string | null; directive: string; record: string }> = [];
 
   async createWorkflowSession(): Promise<SessionRow> {
     throw new Error('测试不使用 createWorkflowSession');
@@ -150,10 +150,19 @@ class StubRunner implements WorkflowRunnerLike {
 
   async runWorkflowTurn(
     sessionId: string,
-    content: string
-  ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message: UiMessage; eventSeq: number }> {
-    this.runs.push({ sessionId, content });
-    const message = store.addMessage(sessionId, { role: 'user', content });
+    content: string | null,
+    _wf?: unknown,
+    opts: { attachmentIds?: string[]; systemDirective?: string; systemRecord?: string } = {}
+  ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message?: UiMessage; eventSeq: number }> {
+    const text = typeof content === 'string' ? content.trim() : '';
+    const directive = (opts.systemDirective ?? '').trim();
+    const record = (opts.systemRecord ?? '').trim();
+    this.runs.push({ sessionId, content, directive, record });
+    const message = text
+      ? store.addMessage(sessionId, { role: 'user', content: text })
+      : record
+        ? store.addMessage(sessionId, { role: 'system', content: record })
+        : undefined;
     return {
       runId: `stub-run-${this.runs.length}`,
       result: Promise.resolve({ status: 'completed' } as WorkflowTurnResult),
@@ -275,8 +284,11 @@ describe('编排器：未完成信号文本触发自动续推', () => {
     await waitFor(() => !orch.getWorkflow('t-yield').running, '续推回合结束、busy 释放');
 
     expect(runner.runs[0].sessionId).toBe('t-yield');
-    expect(runner.runs[0].content).toBe(YIELD_AUTO_CONTINUE_PROMPT);
-    expect(runner.runs[0].content).toContain('【继续任务】');
+    // 自动续推走系统通道：不写 user 消息（content=null），指令放 systemDirective
+    expect(runner.runs[0].content).toBeNull();
+    expect(runner.runs[0].directive).toBe(YIELD_AUTO_CONTINUE_PROMPT);
+    expect(runner.runs[0].directive).not.toContain('【继续任务】');
+    expect(runner.runs[0].record).toBe('');
     expect(store.getTaskPlan('t-yield')!.pauseKind).toBeNull();
     expect(store.getTaskPlan('t-yield')!.status).toBe('executing');
     expect(store.listTaskEvents('t-yield').some((e) => e.title === '总控在等你回复')).toBe(false);
@@ -346,7 +358,7 @@ describe('编排器：自动续推上限与计数重置', () => {
 
     await settleTicks();
     expect(runner.runs).toHaveLength(MAX_YIELD_AUTO_CONTINUES);
-    expect(runner.runs.every((r) => r.content.startsWith('【继续任务】'))).toBe(true);
+    expect(runner.runs.every((r) => r.content === null && r.directive === YIELD_AUTO_CONTINUE_PROMPT)).toBe(true);
     const events = store.listTaskEvents('t-cap');
     expect(events.filter((e) => e.payload?.kind === 'yield_auto_continue').map((e) => e.payload?.attempt)).toEqual([1, 2]);
     expect(events.some((e) => e.title === '总控在等你回复')).toBe(true);
@@ -384,7 +396,8 @@ describe('编排器：自动续推上限与计数重置', () => {
         .map((e) => e.payload?.attempt);
       expect(attempts).toEqual([1, 2, 1]);
       expect(store.getTaskPlan(taskId)!.pauseKind).toBeNull();
-      expect(runner.runs[3].content).toBe(YIELD_AUTO_CONTINUE_PROMPT);
+      expect(runner.runs[3].content).toBeNull();
+      expect(runner.runs[3].directive).toBe(YIELD_AUTO_CONTINUE_PROMPT);
     }
   );
 });

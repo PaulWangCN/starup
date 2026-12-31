@@ -1,6 +1,6 @@
 /**
  * merge 运行模式（合并冲突自动处理）的运行器测试：
- * - runConflictResolveTurn 写入『【自动通知 · 合并冲突】』消息与 system 任务事件，并以 merge 模式启动运行；
+ * - runConflictResolveTurn 以 role:'system' 写入合并冲突自动通知消息与 system 任务事件，并以 merge 模式启动运行；
  * - 通知包含冲突文件、baseBranch/baseTip/taskBranch/工作目录与智能合并、ask_user、只提交任务分支等规则；
  * - merge 运行的提示词使用专用『合并冲突自动处理』块、不输出通用任务协作工作流块，工具集不含编排/委派工具；
  * - sendMessage 按 resolveTaskRunMode 进入 merge；merge 回合结束记录 run_finished 并调用 onTaskRunSettled；
@@ -165,8 +165,9 @@ describe('merge 运行模式 — runConflictResolveTurn', () => {
 
     const notice = srv.store.listMessages(taskId).find((m) => m.id === turn.messageId);
     expect(notice).toBeTruthy();
-    expect(notice!.role).toBe('user');
-    expect(notice!.content.split(/\r?\n/)[0]).toBe('【自动通知 · 合并冲突】');
+    // 合并冲突是系统自动通知：以 role:'system' 落库（不再冒充用户发言）
+    expect(notice!.role).toBe('system');
+    expect(notice!.content.split(/\r?\n/)[0]).toBe('合并冲突自动处理通知（系统自动发起，非用户发言）');
     for (const expected of [
       'src/app.ts',
       'README.md',
@@ -224,11 +225,12 @@ describe('merge 运行模式 — runConflictResolveTurn', () => {
     expect(
       (mergeReq!.messages || []).some(
         (m: any) =>
-          m.role === 'user' &&
+          m.role === 'system' &&
           typeof m.content === 'string' &&
-          m.content.replace(/^<acp[^>]*>m\d+<\/acp>\n/, '').startsWith('【自动通知 · 合并冲突】')
+          m.content.replace(/^<acp[^>]*>m\d+<\/acp>\n/, '').startsWith('合并冲突自动处理通知')
       )
     ).toBe(true);
+    expect((mergeReq!.messages || []).some((m: any) => m.role === 'user')).toBe(false);
   });
 
   test('校验任务会话存在、当前未运行、precheckRunnable 通过', async () => {
@@ -356,8 +358,9 @@ describe('merge 运行模式 — runConflictResolveTurn', () => {
 
     const sent = await srv.runner.sendMessage(taskId, '语气不对，请更温柔一点');
     expect(sent.ok).toBe(true);
-    expect(sent.message.content).toContain('【验收后反馈】');
-    expect(sent.message.content).toContain('语气不对');
+    // 用户原话逐字落 role:'user'，不再被系统文案包裹
+    expect(sent.message.role).toBe('user');
+    expect(sent.message.content).toBe('语气不对，请更温柔一点');
     expect(srv.store.getTaskPlan(taskId)?.acceptedAt).toBeNull();
     expect(srv.store.getTaskDelivery(taskId)).toBeNull();
     expect(srv.store.getSessionRow(taskId)?.taskStatus).toBe('in_progress');

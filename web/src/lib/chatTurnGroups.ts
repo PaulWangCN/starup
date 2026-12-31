@@ -7,6 +7,7 @@
  * 让 UI 把思考 / 工具调用 / 过渡语收进可展开的折叠条。其余消息原样逐条输出。
  */
 import type { UiMessage } from '../types';
+import { isAssistantMessage } from './messageRole';
 
 export interface ProcessFoldStats {
   /** 本轮模型迭代步数 = 该组 assistant 消息条数（含最终回答） */
@@ -32,9 +33,13 @@ export type ChatRenderItem =
       stats: ProcessFoldStats;
     };
 
-/** 取消息的 runId：只有非空字符串才算可分组。 */
+/**
+ * 取消息的 runId：只有非空字符串才算可分组。
+ * 仅 assistant 参与折叠：user / error / system（系统通知、系统触发记录）都会返回 null，
+ * 既不进过程折叠体，也会像 user 一样在组中间打断同一 runId 的相邻分组。
+ */
 function groupRunId(message: UiMessage): string | null {
-  if (message.role !== 'assistant') return null;
+  if (!isAssistantMessage(message)) return null;
   const runId = message.runId;
   return typeof runId === 'string' && runId.length > 0 ? runId : null;
 }

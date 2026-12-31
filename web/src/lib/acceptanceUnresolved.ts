@@ -5,7 +5,7 @@
 import type { VerificationFinding, VerificationRecord } from '../types';
 import { compactEvidence, findingDispositionLabel, findingSeverityLabel } from './verification';
 
-/** 「处理未解决」指令的开头说明：总控会把它当作【验收阶段反馈】继续执行并重新提交验收。 */
+/** 「处理未解决」指令的开头说明：用户提交后原文作为用户消息进入任务对话，总控据此继续修复并重新提交验收。 */
 export const UNRESOLVED_INSTRUCTION_HEADER =
   '请继续处理以下未解决的验证问题：请逐项修复（若确实不应修改，请说明理由），完成后重新提交验收。';
 
@@ -18,7 +18,7 @@ export const INSTRUCTION_SUGGESTION_MAX = 240;
 
 /**
  * 指令文本的安全总长上限：后端 continueFromAwaitingAcceptance 会 cleanText(content, 8000) 截断对话消息，
- * 这里留足余量给后端前后的包裹文本（【验收阶段反馈】引导语与处理要求），保证勾选内容不会被服务端截断。
+ * 这里留出余量，保证勾选内容不会被服务端截断。
  */
 export const INSTRUCTION_MAX_CHARS = 6000;
 

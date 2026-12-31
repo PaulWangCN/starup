@@ -156,6 +156,11 @@ export function expandStoredMessages(
 ): WebChatMessage[] {
   const out: WebChatMessage[] = [];
   for (const m of messages) {
+    if (m.role === 'system') {
+      // 系统记录/指令原样以 role:'system' 进入模型上下文（不带附件逻辑，不计作「用户」消息）。
+      out.push({ role: 'system', content: m.content, timestamp: m.createdAt });
+      continue;
+    }
     if (m.role === 'user') {
       const allAttachments = m.attachments || [];
       const images = allAttachments.filter((a) => a.kind === 'image');
@@ -297,7 +302,7 @@ export interface AutoAcpPlanOptions {
 
 /** expandStoredMessages 会把一条 UiMessage 展开成多少条 WebChatMessage（用于定位保留区起点，无需真的展开）。 */
 function expandedMessageCount(m: UiMessage): number {
-  if (m.role === 'user') return 1;
+  if (m.role === 'user' || m.role === 'system') return 1;
   if (m.role !== 'assistant') return 0;
   return 1 + (m.toolCalls || []).length;
 }
@@ -555,13 +560,23 @@ export class WebContextService {
       cursor += count;
     }
     let latestUserIdx = -1;
+    // 最近一条系统记录/指令消息（仅用于会话完全没有 user 消息时的保护边界，不能覆盖最新用户消息的保护）。
+    let latestInstructionIdx = -1;
     let latestIdx = -1;
     for (let i = 0; i < n; i++) {
       if (!bundle.expandedCounts[i]) continue;
       latestIdx = i;
-      if (bundle.all[i].role === 'user') latestUserIdx = i;
+      if (bundle.all[i].role === 'user') {
+        latestUserIdx = i;
+        latestInstructionIdx = i;
+      } else if (bundle.all[i].role === 'system') {
+        latestInstructionIdx = i;
+      }
     }
-    if (latestIdx < 0 || latestUserIdx < 0) return null;
+    if (latestIdx < 0) return null;
+    // 保护边界：只要存在 user 消息，最新用户消息必须留在压缩区间之外（即使其后又追加了 system 记录/提醒）；
+    // 仅当会话完全没有 user 消息时，才退回最新系统记录，再退回最新消息。
+    const latestProtectedIdx = latestUserIdx >= 0 ? latestUserIdx : latestInstructionIdx >= 0 ? latestInstructionIdx : latestIdx;
     // 保留尾部：至少最近 minKeep 条消息，按 keepBudget 向前扩展。
     let keepStart = n;
     let keepTokens = 0;
@@ -574,7 +589,7 @@ export class WebContextService {
       keepStart = i;
     }
     // 最新用户消息必须保留在上下文中；最新消息片段也受 ACP 保护，区间必须在它们之前结束。
-    const endLimit = Math.min(keepStart - 1, latestUserIdx - 1, latestIdx - 1);
+    const endLimit = Math.min(keepStart - 1, latestProtectedIdx - 1, latestIdx - 1);
     if (endLimit < 0) return null;
     const active = this.store.listAcpBlocks(sessionId).filter((b) => b.active);
     const refStartOf = (i: number): number => {
@@ -641,7 +656,7 @@ export class WebContextService {
       if (!(ref >= startRef && ref <= endRef)) continue;
       const m = bundle.rawMessages[i];
       const roleLabel =
-        m.role === 'tool' ? `tool:${toolNames.get(m.tool_call_id || '') || 'result'}` : m.role === 'assistant' ? 'assistant' : 'user';
+        m.role === 'tool' ? `tool:${toolNames.get(m.tool_call_id || '') || 'result'}` : m.role === 'system' ? 'system' : m.role === 'assistant' ? 'assistant' : 'user';
       const lines: string[] = [`### ${acpRefId(ref)} · ${roleLabel}`];
       const body = contentText(m.content).trim();
       if (body) lines.push(body);

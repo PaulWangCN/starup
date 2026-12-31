@@ -57,6 +57,25 @@ import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 import { budgetStatus } from './budget';
 import { execGit, fallbackGitIdentityArgs, getGitInfo, revParse } from './git';
 
+/**
+ * 一轮总控/流程运行的输入选项：
+ * - userText：用户真实原话由 runWorkflowTurn 的 content 参数落 role:'user'，不放在这里；
+ * - systemDirective：本轮系统指令（不落库，拼入本轮 system prompt）；
+ * - systemRecord：无用户原话时落库的一条简洁 role:'system' 记录消息（任务对话展示/追溯；自动续推可不落）；
+ * - attachmentIds：用户附件的附件 id（仅 user 消息使用）。
+ */
+export interface CoordinatorTurnOptions {
+  attachmentIds?: string[];
+  systemDirective?: string;
+  systemRecord?: string;
+}
+
+/** 发起一轮总控运行时的输入：用户原话与系统通道分离，系统说明绝不混进用户消息。 */
+export interface CoordinatorTurnInput extends CoordinatorTurnOptions {
+  /** 用户真实输入的原文（只 trim + 长度上限，不改写）；纯系统触发时省略。 */
+  userText?: string;
+}
+
 /** 编排器只需要 Runner 的这些能力，便于测试时注入伪 Runner。 */
 export interface WorkflowRunnerLike {
   workflowHooks: WorkflowHooks | null;
@@ -87,9 +106,9 @@ export interface WorkflowRunnerLike {
   ): Promise<SessionRow>;
   runWorkflowTurn(
     sessionId: string,
-    content: string,
+    content: string | null,
     wf: WorkflowRunInfo,
-    opts?: { attachmentIds?: string[] }
+    opts?: CoordinatorTurnOptions
   ): Promise<{
     runId: string;
     result: Promise<WorkflowTurnResult>;
@@ -161,15 +180,15 @@ function verificationCapGateMessage(): string {
  */
 export const UNFINISHED_YIELD_SIGNAL =
   /(尚未|还没(有)?|未完成|没(有)?完成|未做完|没做完|下一轮|下一步|接下来我|稍后我|稍后(再|继续|会)|我这就|待办|后续我)/;
-/** 自动续推时追加给总控的固定指令（内部自动发起；用户主动发起的一轮不带该指令）。 */
+/** 自动续推时追加给总控的固定系统指令（内部自动发起，不冒充用户发言；不落库）。 */
 export const YIELD_AUTO_CONTINUE_PROMPT =
-  '【继续任务】上一轮只输出了文本、没有调用 complete_task 也没有提问，但任务尚未完成。请立即继续推进：直接调用工具修改并运行验证，全部完成后调用 complete_task；确需用户决策时调用 ask_user。不要只输出进度汇报，也不要以「下一轮我会…」结尾。';
+  '上一轮只输出了文本、没有调用 complete_task 也没有提问，但任务尚未完成。请立即继续推进：直接调用工具修改并运行验证，全部完成后调用 complete_task；确需用户决策时调用 ask_user。不要只输出进度汇报，也不要以「下一轮我会…」结尾。';
 
 /** 验证子代理模型正常结束却未调用 record_verification 时，在同一 reviewer 会话内自动提醒的最大次数（每轮）。 */
 export const MAX_VERIFICATION_RECORD_NUDGES = 1;
-/** 自动提醒文案：同一验证会话上下文仍在，要求模型立即调用 record_verification 恰好一次提交结构化结论。 */
+/** 自动提醒文案（发往隐藏只读验证子会话）：同一验证会话上下文仍在，要求模型立即调用 record_verification 恰好一次提交结构化结论。 */
 export const VERIFICATION_RECORD_NUDGE_PROMPT =
-  '【系统提醒】你刚才没有调用 record_verification，本轮验证尚未提交结构化验证结论。请立即调用 record_verification 恰好一次提交本轮结构化验证结论（passed / summary / findings / commands），不要只输出文本结论；本轮验证上下文仍在，这是系统提醒。';
+  '你刚才没有调用 record_verification，本轮验证尚未提交结构化验证结论。请立即调用 record_verification 恰好一次提交本轮结构化验证结论（passed / summary / findings / commands），不要只输出文本结论；本轮验证上下文仍在，这是系统提醒。';
 
 /**
  * 历史遗留的「无效验证记录」：旧版编排器在验证子代理未提交结构化结论 / 验证运行失败时，会把
@@ -439,12 +458,16 @@ export class WorkflowOrchestrator {
     };
   }
 
-  /** 手动开始 / 继续推进：向任务对话中的总控发送一条启动指令并运行一轮。 */
+  /**
+   * 手动开始 / 继续推进：系统触发总控运行一轮。
+   * 不落任何 role:'user' 消息：指令走 systemDirective（只给模型），并落一条简洁的 role:'system' 记录。
+   */
   start(taskId: string): WorkflowView {
-    return this.beginCoordinatorFlow(
-      taskId,
-      '【开始任务】请现在开始推进这个任务：先阅读任务信息与已有改动；按派发硬门槛判断——满足以下任一条件就必须先用 dispatch_worker 派发子代理（可并行多个）完成，不要自己串行包办：a) 任务可拆成 2 个及以上可独立完成/交付/验证的工作块；b) 需要改动 2 个及以上文件，或跨模块/跨层改动；c) 需要跨文件调研、资料核对，或需要独立测试/验证视角。只有「单点小改」（单个文件一两处编辑、无需调研与独立验证）才可自己做。之后 wait_worker → 阅读报告并核实 → merge_worker → 运行验证 → complete_task；任务完成通知由系统在只读验证通过、进入待你验收后自动发到用户收件箱，不要用 submit_report 提前宣布任务完成；若全程未派发子代理，必须在 complete_task 的 summary 中说明原因。'
-    );
+    return this.beginCoordinatorFlow(taskId, {
+      systemDirective:
+        '用户已在任务页点击「开始任务」。请现在开始推进这个任务：先阅读任务信息与已有改动，判断需要做哪些工作（按总控工作模式的分工原则决定是否先派发子代理），完成后运行验证并调用 complete_task 收尾。',
+      systemRecord: '开始任务：系统已通知总控开始推进。',
+    });
   }
 
   /** 兼容旧调用：标记计划已批准（新工作流没有待审批计划，仅保留字段语义）。 */
@@ -457,12 +480,17 @@ export class WorkflowOrchestrator {
     return this.getWorkflow(taskId);
   }
 
-  /** 兼容旧端点：已不再维护结构化计划步骤，把编辑/重新规划反馈作为补充要求交给总控。 */
+  /** 兼容旧端点：已不再维护结构化计划步骤，把编辑/重新规划反馈作为用户补充要求交给总控。 */
   editPlan(taskId: string, body: any): WorkflowView {
     this.requireTask(taskId);
     const note = cleanText(body?.feedback ?? body?.reason ?? body?.summary ?? '', 4000);
     if (!note) return this.getWorkflow(taskId);
-    return this.addInstruction(taskId, `用户调整了任务要求（请在后续工作中采纳）：${note}`, 8000);
+    return this.addInstruction(
+      taskId,
+      note,
+      8000,
+      '用户调整了任务要求（见最近一条用户消息原文）：请在后续工作中采纳并据此调整做法。'
+    );
   }
 
   regeneratePlan(taskId: string, feedback?: unknown): WorkflowView {
@@ -504,19 +532,20 @@ export class WorkflowOrchestrator {
   resume(taskId: string): WorkflowView {
     this.requireTask(taskId);
     if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，无需继续');
-    return this.beginCoordinatorFlow(
-      taskId,
-      '【继续任务】用户要求继续推进这个任务。请根据当前进度继续：需要时派发/催促子代理、合并成果、验证并完成任务。'
-    );
+    return this.beginCoordinatorFlow(taskId, {
+      systemDirective:
+        '用户要求继续推进这个任务。请根据当前进度继续：需要时派发/催促子代理、合并成果、验证并完成任务。',
+      systemRecord: '继续任务：用户要求继续推进。',
+    });
   }
 
   retry(taskId: string): WorkflowView {
     this.requireTask(taskId);
     if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请先暂停或等待结束');
-    return this.beginCoordinatorFlow(
-      taskId,
-      '【重试任务】用户要求重试推进这个任务。请先检查当前工作区与已完成的改动，再继续完成剩余工作并验证。'
-    );
+    return this.beginCoordinatorFlow(taskId, {
+      systemDirective: '用户要求重试推进这个任务。请先检查当前工作区与已完成的改动，再继续完成剩余工作并验证。',
+      systemRecord: '重试任务：用户要求重试推进。',
+    });
   }
 
   cancel(taskId: string): WorkflowView {
@@ -820,28 +849,29 @@ export class WorkflowOrchestrator {
       },
     });
     this.notify(taskId);
-    const content = [
-      `【继续修复】只读验证已连续 ${state.rounds} 轮未通过，用户在任务页选择「继续修复」：系统已重置验证轮次、任务回到执行中，请继续完成修复。`,
+    const directive = [
+      `只读验证已连续 ${state.rounds} 轮未通过，用户在任务页选择「继续修复」：系统已重置验证轮次、任务回到执行中，请继续完成修复。`,
       `最新一轮验证未解决的重要 findings（共 ${state.unresolved.length} 项，请逐条修复，同类问题一并修复，不要只改一处）：`,
       findingsText,
-      '',
-      '处理要求：按需派发子代理并行修改并合并成果；修复完成后调用 complete_task 提交，系统会自动拉起新一轮只读验证复验。不要跳过验证或伪造验证结论，也不要提前用 submit_report 宣布完成。',
     ].join('\n');
-    this.launchCoordinator(taskId, content);
+    this.launchCoordinator(taskId, {
+      systemDirective: directive,
+      systemRecord: `继续修复：用户选择继续修复（只读验证已连续 ${state.rounds} 轮未通过，共 ${state.unresolved.length} 项未解决的重要问题）。`,
+    });
     return this.getWorkflow(taskId);
   }
 
   /**
    * 验证连续达上限后的用户决策（任务页）：打回重做。
-   * 与「继续修复」同样的复位，按【打回重做】语义携带用户修改要求（为空用默认文案）+ 未解决 findings 交给总控。
+   * 与「继续修复」同样的复位：用户填写的 reason 原文落 role:'user'，走系统通道携带未解决 findings；
+   * 未填写 reason 时为纯系统触发（不写 user 消息，落简洁 system 记录）。
    */
   async reworkAfterVerificationCap(taskId: string, reason?: string): Promise<WorkflowView> {
     this.requireVerificationDecision(taskId);
     await this.stopPendingRunForDecision(taskId);
     const state = this.requireVerificationDecision(taskId);
-    const note =
-      cleanText(reason, 8000) ||
-      `当前交付未通过只读验证（连续 ${state.rounds} 轮未通过），请按未解决的问题重新修改后再提交验收。`;
+    const userNote = cleanText(reason, 8000);
+    const defaultNote = `当前交付未通过只读验证（连续 ${state.rounds} 轮未通过），请按未解决的问题重新修改后再提交验收。`;
     this.reopenForVerificationDecision(state);
     const findingsText = this.formatUnresolvedFindingsForText(state.unresolved);
     this.recordEvent(taskId, {
@@ -850,7 +880,7 @@ export class WorkflowOrchestrator {
       actorKind: 'user',
       actorName: '你',
       title: '你决定打回重做（验证连续未通过）',
-      detail: note,
+      detail: userNote || defaultNote,
       status: 'failed',
       payload: {
         kind: 'verification_decision',
@@ -860,16 +890,23 @@ export class WorkflowOrchestrator {
       },
     });
     this.notify(taskId);
-    const content = [
-      `【打回重做】用户没有接受当前交付（此前只读验证已连续 ${state.rounds} 轮未通过），决定打回重做，要求如下：`,
-      note,
-      '',
-      `最新一轮验证未解决的重要 findings（共 ${state.unresolved.length} 项）：`,
+    const directiveLines = [
+      userNote
+        ? `用户没有接受当前交付（此前只读验证已连续 ${state.rounds} 轮未通过），决定打回重做；修改要求见最近一条用户消息原文。请保留已经正确的部分，据此调整并重新完成验证。`
+        : `用户没有接受当前交付（此前只读验证已连续 ${state.rounds} 轮未通过），决定打回重做：${defaultNote}`,
+      `最新一轮验证未解决的重要 findings（共 ${state.unresolved.length} 项，请逐条修复，同类问题一并修复，不要只改一处）：`,
       findingsText,
-      '',
-      '处理要求：保留已经正确的部分；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task（系统会自动拉起新一轮只读验证；任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
-    ].join('\n');
-    this.launchCoordinator(taskId, content);
+    ];
+    const directive = directiveLines.join('\n');
+    this.launchCoordinator(
+      taskId,
+      userNote
+        ? { userText: userNote, systemDirective: directive }
+        : {
+            systemDirective: directive,
+            systemRecord: `打回重做：用户决定打回重做（只读验证已连续 ${state.rounds} 轮未通过，共 ${state.unresolved.length} 项未解决的重要问题）。`,
+          }
+    );
     return this.getWorkflow(taskId);
   }
 
@@ -1019,8 +1056,24 @@ export class WorkflowOrchestrator {
     }
   }
 
-  /** 验收打回 / 用户要求继续修改：把反馈发给总控并继续推进任务。 */
+  /** 验收打回 / 用户要求继续修改：把用户原话发给总控并继续推进任务。 */
   rework(taskId: string, reason?: string): WorkflowView {
+    const note = cleanText(reason, 8000);
+    return this.reworkWithInput(taskId, note ? { userText: note } : null);
+  }
+
+  /**
+   * 打回/反馈重开的公共实现：
+   * - input.userText：用户原话（原文落 role:'user'，系统说明走 systemDirective）；
+   * - input.directive：本轮系统指令（不落库）。仅在无用户原话，或调用方自带与用户原话配套的指令时传入
+   *   （如代码评审批注：用户原文是批注列表，处理指令由系统整理后经 systemDirective 交付）；
+   * - input 为 null：未填写原因 → BadRequestError（校验顺序与原实现一致，先校验任务/阶段/计划）；
+   * - 无用户原话的系统输入：{ directive, record }，不写 user 消息。
+   */
+  private reworkWithInput(
+    taskId: string,
+    input: { userText?: string; directive?: string; record?: string } | null
+  ): WorkflowView {
     const row = this.requireTask(taskId);
     if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请等待或先暂停');
     if (this.safeWorkers(taskId).some((w) => w.status === 'running' || w.status === 'queued')) {
@@ -1034,8 +1087,9 @@ export class WorkflowOrchestrator {
     }
     const plan = this.store.getTaskPlan(taskId);
     if (!plan) throw new BadRequestError('当前任务还没有可打回的交付物');
-    const note = cleanText(reason, 8000);
-    if (!note) throw new BadRequestError('请填写打回原因或需要修改的内容');
+    const note = cleanText(input?.userText, 8000);
+    const systemDirective = cleanText(input?.directive, 8000);
+    if (!note && !systemDirective) throw new BadRequestError('请填写打回原因或需要修改的内容');
     const wasAccepted = plan.acceptedAt != null;
     if (wasAccepted) {
       if (this.delivery.isRunning(taskId)) {
@@ -1065,24 +1119,27 @@ export class WorkflowOrchestrator {
       actorKind: 'user',
       actorName: '你',
       title: wasAccepted ? '验收后提出反馈，任务重新进入执行' : '验收未通过，打回重做',
-      detail: note,
+      detail: note || cleanText(input?.record, 8000) || systemDirective,
       status: wasAccepted ? 'info' : 'failed',
     });
     this.notify(taskId);
-    const content = wasAccepted
-      ? [
-          '【验收后反馈】用户此前已经验收当前交付，但实际查看效果后提出了以下反馈。请在保留已完成成果的基础上，在本任务中继续修改：',
-          note,
-          '',
-          '处理要求：先确认当前工作区与基线（验收会按工作区 git 习惯自动提交，并在授权时合并到基线；用户也可能已自行提交/合并，改动可能仍在任务分支，请先用 git 状态核对）；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
-        ].join('\n')
-      : [
-          '【打回重做】用户没有通过当前交付，提出了以下修改要求，请据此调整并重新完成验证：',
-          note,
-          '',
-          '处理要求：保留已经正确的部分；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
-        ].join('\n');
-    this.launchCoordinator(taskId, content);
+    if (note) {
+      const directive =
+        systemDirective ||
+        (wasAccepted
+          ? '用户此前已经验收当前交付，但实际查看效果后提出了反馈（见最近一条用户消息原文）。请在保留已完成成果的基础上，在本任务中继续修改：先确认当前工作区与基线（验收可能已按工作区 git 习惯自动提交/合并，改动也可能仍在任务分支，请先用 git 状态核对），完成后重新验证并提交验收。'
+          : '用户打回了当前交付并提出了修改要求（见最近一条用户消息原文）。请保留已经正确的部分，据此调整并重新完成验证。');
+      this.launchCoordinator(taskId, {
+        userText: note,
+        systemDirective: directive,
+        ...(input?.record ? { systemRecord: cleanText(input.record, 8000) } : {}),
+      });
+    } else {
+      this.launchCoordinator(taskId, {
+        systemDirective,
+        ...(input?.record ? { systemRecord: cleanText(input.record, 8000) } : {}),
+      });
+    }
     return this.getWorkflow(taskId);
   }
 
@@ -1148,13 +1205,12 @@ export class WorkflowOrchestrator {
     });
     this.notify(taskId);
 
-    const prompt = [
-      '【验收后反馈】用户此前已经验收当前交付，但实际查看效果后提出了以下反馈。请在保留已完成成果的基础上，在本任务中继续修改：',
-      note,
-      '',
-      '处理要求：先确认当前工作区与基线（验收不会自动提交或合并：用户可能已自行提交/合并，也可能改动仍留在任务分支，请先用 git 状态核对）；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
-    ].join('\n');
-    return this.beginCoordinatorRun(taskId, prompt, opts);
+    return this.beginCoordinatorRun(taskId, {
+      userText: note,
+      attachmentIds: opts.attachmentIds,
+      systemDirective:
+        '用户此前已经验收当前交付，但实际查看效果后提出了反馈（见最近一条用户消息原文）。请在保留已完成成果的基础上，在本任务中继续修改：先确认当前工作区与基线（验收不会自动提交或合并：用户可能已自行提交/合并，也可能改动仍留在任务分支，请先用 git 状态核对），完成后重新验证并提交验收。',
+    });
   }
 
   /**
@@ -1218,13 +1274,12 @@ export class WorkflowOrchestrator {
     });
     this.notify(taskId);
 
-    const prompt = [
-      '【验收阶段反馈】用户在验收前查看了当前交付，并提出了以下反馈或修改要求。请据此继续调整，完成后重新提交验收：',
-      note,
-      '',
-      '处理要求：保留已经正确的部分；先确认当前工作区与已有改动；按需派发子代理并行修改、合并并运行验证；完成后调用 complete_task 重新提交验收（任务完成通知由系统在只读验证通过、进入待验收后自动发送，不要用 submit_report 提前宣布完成）。',
-    ].join('\n');
-    return this.beginCoordinatorRun(taskId, prompt, opts);
+    return this.beginCoordinatorRun(taskId, {
+      userText: note,
+      attachmentIds: opts.attachmentIds,
+      systemDirective:
+        '用户在验收前查看了当前交付，并提出了反馈或修改要求（见最近一条用户消息原文）。请保留已经正确的部分，先确认当前工作区与已有改动，据此继续调整并重新提交验收。',
+    });
   }
 
   /**
@@ -1347,8 +1402,8 @@ export class WorkflowOrchestrator {
     return true;
   }
 
-  /** 向任务追加补充说明：空闲时直接作为总控的一轮输入，运行中记录为待生效指令。 */
-  addInstruction(taskId: string, text: string, maxChars = 2000): WorkflowView {
+  /** 向任务追加补充说明（用户原话，原文落 role:'user'）：空闲时直接作为总控的一轮输入，运行中记录为待生效指令。 */
+  addInstruction(taskId: string, text: string, maxChars = 2000, directive?: string): WorkflowView {
     this.requireTask(taskId);
     const note = cleanText(text, maxChars);
     if (!note) throw new BadRequestError('补充说明不能为空');
@@ -1381,7 +1436,65 @@ export class WorkflowOrchestrator {
       this.reopenAwaitingAcceptance(taskId);
       const curPlan = this.store.getTaskPlan(taskId);
       if (curPlan && (curPlan.autoReworkCount ?? 0) > 0) this.savePlan(curPlan, { autoReworkCount: 0 });
-      this.launchCoordinator(taskId, `【补充要求】用户在任务进行中补充了以下要求，请纳入后续工作：\n${note}`);
+      this.launchCoordinator(taskId, {
+        userText: note,
+        systemDirective:
+          cleanText(directive, 8000) ||
+          '用户在任务进行中补充了要求（见最近一条用户消息原文），请纳入后续工作并据此调整。',
+      });
+    }
+    return this.getWorkflow(taskId);
+  }
+
+  /**
+   * 系统触发的补充说明（不是用户手打的指令）：
+   * - 传入 userText（用户原始内容，例如改动页批注列表）：以原文逐字落一条 role:'user' 消息（不拼系统文字），
+   *   处理指令仍经 systemDirective 交给模型；
+   * - 不传 userText：不写 user 消息，只落简洁的 role:'system' 记录供任务对话展示与追溯。
+   */
+  private addSystemInstruction(
+    taskId: string,
+    opts: { record: string; directive: string; userText?: string }
+  ): WorkflowView {
+    this.requireTask(taskId);
+    const record = cleanText(opts.record, 8000);
+    const directive = cleanText(opts.directive, 8000);
+    const userText = cleanText(opts.userText, 8000);
+    if (!record || !directive) throw new BadRequestError('补充说明不能为空');
+    const t = now();
+    try {
+      this.store.insertInstruction({
+        id: randomUUID(),
+        taskId,
+        content: `${record}\n${directive}`.slice(0, 8000),
+        status: 'pending',
+        createdAt: t,
+        appliedAt: null,
+      });
+    } catch {
+      /* 指令表写入失败不阻塞流程 */
+    }
+    const idle = !this.busy.has(taskId) && !this.safeWorkers(taskId).some((w) => w.status === 'running' || w.status === 'queued');
+    this.recordEvent(taskId, {
+      type: 'instruction_added',
+      phase: 'execute',
+      actorKind: 'system',
+      actorName: '系统',
+      title: '已向总控补充系统说明',
+      detail: record,
+      status: idle ? 'done' : 'waiting',
+    });
+    this.notify(taskId);
+    if (idle) {
+      // 与用户补充说明一致：待验收阶段先重开任务回到执行中并让收件箱消项，再交给总控。
+      this.reopenAwaitingAcceptance(taskId);
+      const curPlan = this.store.getTaskPlan(taskId);
+      if (curPlan && (curPlan.autoReworkCount ?? 0) > 0) this.savePlan(curPlan, { autoReworkCount: 0 });
+      this.launchCoordinator(taskId, {
+        ...(userText ? { userText } : {}),
+        systemDirective: directive,
+        systemRecord: record,
+      });
     }
     return this.getWorkflow(taskId);
   }
@@ -1411,16 +1524,20 @@ export class WorkflowOrchestrator {
     const sorted = [...chosen].sort(
       (a, b) => a.filePath.localeCompare(b.filePath) || a.lineNo - b.lineNo || a.createdAt - b.createdAt
     );
-    const lines = [
-      `用户在改动页留下了 ${sorted.length} 条代码评审批注。请逐条核对对应文件与行（行号基于当前改动视图，行文本用于定位），按批注意见修改代码并验证；如果某条批注需要澄清或你判断不需要修改，请说明理由，不要静默忽略。处理完后在总结中列出每条批注的处理结果。`,
-      '',
-    ];
+    // 用户原文：批注列表本身（逐条位置 + 批注正文），逐字落一条 role:'user' 消息，不掺系统引导语。
+    const commentLines: string[] = [];
     for (const c of sorted) {
       const sideTag = c.side === 'old' ? '（删除行）' : c.side === 'context' ? '（上下文行）' : '（新增行）';
-      lines.push(`- ${c.filePath}:${c.lineNo}${sideTag}${c.lineText ? ` 「${c.lineText}」` : ''}`);
-      lines.push(`  批注：${c.body.replace(/\s+/g, ' ').trim()}`);
+      commentLines.push(`- ${c.filePath}:${c.lineNo}${sideTag}${c.lineText ? ` 「${c.lineText}」` : ''}`);
+      commentLines.push(`  批注：${c.body.replace(/\s+/g, ' ').trim()}`);
     }
-    const instruction = lines.join('\n');
+    const userText = commentLines.join('\n');
+    // 完整处理指令（系统引导语 + 批注列表）：不落库，经 systemDirective 交给模型。
+    const instruction = [
+      `用户在改动页留下了 ${sorted.length} 条代码评审批注。请逐条核对对应文件与行（行号基于当前改动视图，行文本用于定位），按批注意见修改代码并验证；如果某条批注需要澄清或你判断不需要修改，请说明理由，不要静默忽略。处理完后在总结中列出每条批注的处理结果。`,
+      '',
+      ...commentLines,
+    ].join('\n');
     if (instruction.length > 8000) {
       throw new BadRequestError(
         `批注内容总长度超过 8000 字（当前 ${instruction.length} 字），请减少本次发送的批注或精简文字后重试`
@@ -1430,15 +1547,17 @@ export class WorkflowOrchestrator {
     const plan = this.store.getTaskPlan(taskId);
     const awaitingAcceptance = !busy && !!plan && (stage?.kind === 'done' || plan.status === 'completed');
     const mode: 'rework' | 'instruction' = awaitingAcceptance ? 'rework' : 'instruction';
-    if (mode === 'rework') this.rework(taskId, instruction);
-    else this.addInstruction(taskId, instruction, 8000);
+    // 批注列表是用户原文（落 role:'user' 消息）；处理指令走 systemDirective，系统记录保留简洁的「已发送 N 条」。
+    const record = `已发送 ${sorted.length} 条代码评审批注给总控，请逐条处理并在总结中列出处理结果。`;
+    if (mode === 'rework') this.reworkWithInput(taskId, { userText, directive: instruction, record });
+    else this.addSystemInstruction(taskId, { directive: instruction, record, userText });
     const ids = sorted.map((c) => c.id);
     this.store.markReviewCommentsSent(ids);
     this.recordEvent(taskId, {
       type: 'info',
       phase: mode === 'rework' ? 'accept' : 'execute',
-      actorKind: 'user',
-      actorName: '你',
+      actorKind: 'system',
+      actorName: '系统',
       title: `已发送 ${ids.length} 条代码评审批注`,
       detail: instruction,
       status: 'done',
@@ -1578,7 +1697,7 @@ export class WorkflowOrchestrator {
    */
   private beginCoordinatorFlow(
     taskId: string,
-    content: string,
+    input: CoordinatorTurnInput,
     opts: { autoContinue?: boolean } = {}
   ): WorkflowView {
     const row = this.requireTask(taskId);
@@ -1604,20 +1723,22 @@ export class WorkflowOrchestrator {
       autoReworkCount: 0,
       degraded: false,
     });
-    this.launchCoordinator(taskId, content);
+    this.launchCoordinator(taskId, input);
     return this.getWorkflow(taskId);
   }
 
-  private launchCoordinator(taskId: string, content: string): void {
+  private launchCoordinator(taskId: string, input: CoordinatorTurnInput): void {
     if (this.busy.has(taskId)) return;
-    void this.beginCoordinatorRun(taskId, content).catch(() => undefined);
+    void this.beginCoordinatorRun(taskId, input).catch(() => undefined);
   }
 
-  /** 启动总控一轮并返回已写入的消息与 run（消息/事件由 Runner 落库）；此时 busy 已占位，直到本轮结束才释放。 */
+  /**
+   * 启动总控一轮并返回已写入的消息与 run（消息/事件由 Runner 落库）；此时 busy 已占位，直到本轮结束才释放。
+   * input.userText 非空时以原文落 role:'user' 消息（不前后拼系统文字）；纯系统触发不写 user 消息。
+   */
   private async beginCoordinatorRun(
     taskId: string,
-    content: string,
-    opts: { attachmentIds?: string[] } = {}
+    input: CoordinatorTurnInput
   ): Promise<{ runId: string; message: UiMessage; eventSeq: number }> {
     if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请先等待或暂停');
     this.busy.add(taskId);
@@ -1634,10 +1755,18 @@ export class WorkflowOrchestrator {
         stageId: stage?.id ?? row.taskStatus,
         stepId: null,
       };
-      const run = await this.runner.runWorkflowTurn(taskId, content, wf, opts);
+      const turnOpts: CoordinatorTurnOptions = {
+        ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
+        ...(input.systemDirective ? { systemDirective: input.systemDirective } : {}),
+        ...(input.systemRecord ? { systemRecord: input.systemRecord } : {}),
+      };
+      const run = await this.runner.runWorkflowTurn(taskId, input.userText ?? null, wf, turnOpts);
       const message =
-        run.message ?? [...this.store.listMessages(taskId)].reverse().find((m) => m.role === 'user');
-      if (!message) throw new Error('未能创建反馈消息');
+        run.message ??
+        [...this.store.listMessages(taskId)]
+          .reverse()
+          .find((m) => m.role === 'user' || m.role === 'system');
+      if (!message) throw new Error('未能创建本轮消息');
       const info = { runId: run.runId, message, eventSeq: run.eventSeq ?? 0 };
       void (async () => {
         try {
@@ -1888,7 +2017,8 @@ export class WorkflowOrchestrator {
         stageId: stage?.id ?? row.taskStatus,
         stepId: workerId,
       };
-      const run = await this.runner.runWorkflowTurn(worker.sessionId, text, wf);
+      // 子代理是隐藏子会话：派发工单/追问由总控发出（不是用户发言），作为 role:'system' 记录落库并进入模型上下文。
+      const run = await this.runner.runWorkflowTurn(worker.sessionId, null, wf, { systemRecord: text });
       this.workerTurns.set(workerId, { token, result: run.result });
       void run.result
         .then((res) => this.onWorkerTurnDone(workerId, token, res))
@@ -2696,12 +2826,18 @@ export class WorkflowOrchestrator {
       let turnError = '';
       try {
         const prompt = this.buildVerificationPrompt(taskRow, { round, previous: prevRecord, previousFindings });
-        const turn = await this.runner.runWorkflowTurn(reviewer.id, prompt, {
-          mode: 'review',
-          taskId,
-          stageId: taskRow.taskStatus,
-          stepId: reviewer.id,
-        });
+        // 只读验证子代理是隐藏子会话：验证工单由系统派发（不是用户发言），以 role:'system' 记录落库并进入模型上下文。
+        const turn = await this.runner.runWorkflowTurn(
+          reviewer.id,
+          null,
+          {
+            mode: 'review',
+            taskId,
+            stageId: taskRow.taskStatus,
+            stepId: reviewer.id,
+          },
+          { systemRecord: prompt }
+        );
         const out = await turn.result;
         turnStatus = out.status;
         turnError = out.error ?? '';
@@ -2717,12 +2853,17 @@ export class WorkflowOrchestrator {
       if (!record && turnStatus === 'completed') {
         for (let attempt = 0; attempt < MAX_VERIFICATION_RECORD_NUDGES && !record; attempt += 1) {
           try {
-            const nudgeTurn = await this.runner.runWorkflowTurn(reviewer.id, VERIFICATION_RECORD_NUDGE_PROMPT, {
-              mode: 'review',
-              taskId,
-              stageId: taskRow.taskStatus,
-              stepId: reviewer.id,
-            });
+            const nudgeTurn = await this.runner.runWorkflowTurn(
+              reviewer.id,
+              null,
+              {
+                mode: 'review',
+                taskId,
+                stageId: taskRow.taskStatus,
+                stepId: reviewer.id,
+              },
+              { systemRecord: VERIFICATION_RECORD_NUDGE_PROMPT }
+            );
             const nudgeOut = await nudgeTurn.result;
             turnStatus = nudgeOut.status;
             turnError = nudgeOut.error ?? '';
@@ -2835,9 +2976,10 @@ export class WorkflowOrchestrator {
     parts.push(`任务：${taskRow.title}`);
     if (taskRow.description) parts.push(`任务描述与验收标准：\n${taskRow.description}`);
     try {
+      // 只取用户真实发言（role:'user'）；系统记录/指令是 role:'system'，不再靠前缀嗅探过滤。
       const msgs = this.store
         .listMessages(taskRow.id)
-        .filter((m) => m.role === 'user' && m.content && !/^【(开始任务|继续任务|重试任务)】/.test(m.content.trim()))
+        .filter((m) => m.role === 'user' && m.content)
         .slice(-3);
       if (msgs.length) {
         parts.push(
@@ -3083,7 +3225,7 @@ export class WorkflowOrchestrator {
   /** 发起一轮自动续推；若 beginCoordinatorFlow 抛错（busy / 阶段已终态等）则回退为原本的「等你回复」标记路径。 */
   private autoContinueYielded(taskId: string, summary: string): void {
     try {
-      this.beginCoordinatorFlow(taskId, YIELD_AUTO_CONTINUE_PROMPT, { autoContinue: true });
+      this.beginCoordinatorFlow(taskId, { systemDirective: YIELD_AUTO_CONTINUE_PROMPT }, { autoContinue: true });
     } catch {
       this.markAwaitingUser(taskId, summary);
     }

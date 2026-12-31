@@ -718,6 +718,11 @@
   border-left-color: var(--danger);
   background: var(--danger-soft);
 }
+/* 系统通知 / 系统触发记录（role==='system'）：中性提示色，与任务页 .task-msg.is-system 一致 */
+.tc-msg.is-system {
+  border-left-color: var(--warn);
+  background: var(--bg-muted);
+}
 .tc-msg-head {
   display: flex;
   align-items: center;
@@ -734,6 +739,7 @@
 .tc-msg.is-user .tc-msg-role { color: var(--accent); }
 .tc-msg.is-agent .tc-msg-role { color: var(--success); }
 .tc-msg.is-error .tc-msg-role { color: var(--danger); }
+.tc-msg.is-system .tc-msg-role { color: var(--warn); }
 .tc-msg-time {
   flex: none;
   font-size: 10px;

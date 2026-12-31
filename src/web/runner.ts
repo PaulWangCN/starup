@@ -286,6 +286,8 @@ interface RunState {
   workflow?: WorkflowRunInfo;
   /** 仅只读子代理委派的运行存在。 */
   delegation?: DelegationRunInfo;
+  /** 本轮系统指令（不落库）：由编排器经 runWorkflowTurn opts.systemDirective 传入，拼进本轮 system prompt。 */
+  systemDirective?: string;
   /** 本次运行的模型推理轮数上限（普通运行 24；只读子代理 10）。 */
   maxIterations: number;
   /** 本轮已成功提交计划/验收结论；执行循环会在收尾工具调用后立即结束。 */
@@ -2385,7 +2387,7 @@ export class WebRunner {
     runId: string,
     messageId: string,
     workflow?: WorkflowRunInfo,
-    opts?: { delegation?: DelegationRunInfo; maxIterations?: number }
+    opts?: { delegation?: DelegationRunInfo; maxIterations?: number; systemDirective?: string }
   ): number {
     const controller = new AbortController();
     let resolveDone!: () => void;
@@ -2406,6 +2408,7 @@ export class WebRunner {
       resolveOutcome,
       workflow,
       delegation: opts?.delegation,
+      systemDirective: opts?.systemDirective,
       maxIterations: opts?.maxIterations ?? resolveMaxIterations(this.store),
       terminalToolSuccess: false,
       steerQueue: [],
@@ -2523,28 +2526,42 @@ export class WebRunner {
   }
 
   /**
-   * 编排器专用：向隐藏子会话追加一条用户消息并启动运行，返回可等待本轮结束的结果。
+   * 编排器专用：启动一轮流程运行（隐藏子会话或任务总控会话），返回可等待本轮结束的结果。
    * 不经过 sendMessage 的 busy 校验（同一任务由编排器串行调度）。
+   *
+   * - content：用户真实原话时以 role:'user' 原文落库（只 trim + 长度上限）；为 null/空表示本轮没有用户原话（纯系统触发），不写 user 消息。
+   * - opts.systemDirective：本轮系统指令（不落库），由 executeRun 拼进本轮 system prompt；无用户原话时用它驱动本轮。
+   * - opts.systemRecord：无用户原话时落库的一条 role:'system' 记录消息（供任务对话展示与追溯）；可省略（如自动续推不落记录）。
    */
   async runWorkflowTurn(
     sessionId: string,
-    content: string,
+    content: string | null,
     wf: WorkflowRunInfo,
-    opts: { attachmentIds?: string[] } = {}
-  ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message: UiMessage; eventSeq: number }> {
+    opts: { attachmentIds?: string[]; systemDirective?: string; systemRecord?: string } = {}
+  ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message?: UiMessage; eventSeq: number }> {
     const row = this.store.getSessionRow(sessionId);
     if (!row) throw new NotFoundError('流程会话不存在');
     if (row.kind !== 'step' && !(row.kind === 'task' && wf.mode === 'coordinator')) {
       throw new BadRequestError('流程运行只能在隐藏步骤会话或任务总控会话中进行');
     }
     if (this.runs.has(sessionId)) throw new ConflictError('该流程子会话正在执行');
-    const text = content.trim();
-    if (!text) throw new BadRequestError('流程消息不能为空');
+    const text = typeof content === 'string' ? content.trim() : '';
+    const systemDirective = typeof opts.systemDirective === 'string' ? opts.systemDirective.trim() : '';
+    const systemRecord = typeof opts.systemRecord === 'string' ? opts.systemRecord.trim() : '';
+    if (!text && !systemRecord && !systemDirective) throw new BadRequestError('流程消息不能为空');
     if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError('流程消息过长');
+    if (systemRecord.length > MAX_MESSAGE_CHARS) throw new BadRequestError('流程消息过长');
     this.precheckRunnable(row);
     const runId = randomUUID();
-    const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds: opts.attachmentIds });
-    const eventSeq = this.beginRun(row, runId, message.id, wf);
+    let message: UiMessage | undefined;
+    if (text) {
+      message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds: opts.attachmentIds });
+    } else if (systemRecord) {
+      message = this.store.addMessage(sessionId, { role: 'system', content: systemRecord });
+    }
+    const eventSeq = this.beginRun(row, runId, message?.id ?? '', wf, {
+      ...(systemDirective ? { systemDirective } : {}),
+    });
     const run = this.runs.get(sessionId);
     if (!run) throw new HttpError(500, '启动流程运行失败');
     return { runId, result: run.outcome, message, eventSeq };
@@ -2569,7 +2586,8 @@ export class WebRunner {
     const listText = files.length ? files.join('、') : '（未提供）';
     if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError('合并冲突通知消息过长');
     const runId = randomUUID();
-    const message = this.store.addMessage(taskId, { role: 'user', content: text });
+    // 合并冲突是系统自动通知，不是用户发言：以 role:'system' 落库并进入模型上下文。
+    const message = this.store.addMessage(taskId, { role: 'system', content: text });
     this.recordTaskEvent(taskId, {
       type: 'info',
       phase: 'system',
@@ -2720,7 +2738,8 @@ export class WebRunner {
         this.invalidate('agents');
       }
       const runId = randomUUID();
-      const message = this.store.addMessage(child.id, { role: 'user', content: prompt });
+      // 只读子代理是隐藏子会话：委派工单是系统派发的指令（不是用户发言），以 role:'system' 落库并进入模型上下文。
+      const message = this.store.addMessage(child.id, { role: 'system', content: prompt });
       this.beginRun(child, runId, message.id, undefined, {
         delegation: { label, parentSessionId: parentRow.id },
         maxIterations: DELEGATION_LIMITS.maxIterations,
@@ -4572,11 +4591,15 @@ export class WebRunner {
       }
       // 上下文结构治理：静态系统提示（稳定前缀）在前，动态块（AGENTS.md、个人习惯、记忆）在后；
       // 代码图谱不再每轮自动注入 repoMap——保留为 code_search / code_references / code_context 按需工具。
+      // 动态块：hooks 输出与本轮系统指令（run.systemDirective，不落库）都放在系统提示最后，只影响本轮模型上下文。
+      const systemDirectiveText = (run.systemDirective || '').trim();
+      const directiveBlock = systemDirectiveText ? `## 本轮系统指令\n${systemDirectiveText}` : '';
+      const dynamicExtras = [hookContextBlock, directiveBlock].map((x) => (x || '').trim()).filter(Boolean);
       const fullSystemPrompt = composeSystemPrompt(systemPrompt, {
         agentDocs: agentDocsBlock,
         profile: profileBlock,
         memory: memoryBlock,
-        ...(hookContextBlock ? { extra: [hookContextBlock] } : {}),
+        ...(dynamicExtras.length ? { extra: dynamicExtras } : {}),
       });
       const overhead = { systemPrompt: fullSystemPrompt, toolDefs: toolset.defs };
       const rebuildMessages = (): any[] => [
@@ -4587,7 +4610,10 @@ export class WebRunner {
       const initialContext = this.contextService.build(sessionId, { overhead });
       let messages: any[] = [{ role: 'system', content: fullSystemPrompt }, ...initialContext.messages];
       let view = initialContext.view;
-      if (!messages.some((m) => m.role === 'user')) throw new Error('会话中没有用户消息，无法执行');
+      // 可执行输入：持久化的用户消息、系统记录消息（role:'system'），或本轮 systemDirective（空描述任务点开始任务）。
+      const hasRunnableInput =
+        initialContext.messages.some((m) => m.role === 'user' || m.role === 'system') || !!run.systemDirective;
+      if (!hasRunnableInput) throw new Error('会话中没有用户消息或系统指令，无法执行');
       let acpReminderKey = '';
       let autoCompactFailureKey = '';
 
@@ -4682,7 +4708,7 @@ export class WebRunner {
                 messages = rebuildMessages();
                 const pct = Math.round((view.estimatedTokens / Math.max(1, view.threshold)) * 100);
                 messages.push({
-                  role: 'user',
+                  role: 'system',
                   content:
                     `[ACP 上下文提醒] 当前上下文约 ${view.estimatedTokens} tokens，已达自动压缩阈值（${view.threshold}，约 ${pct}%；窗口 ${view.contextWindow}）。` +
                     `系统已尝试自动压缩；若仍超出，请检查历史消息的 mNNNNN 引用标签，调用 compress 把较早且后续只需摘要的区间压缩成摘要块（原始消息会保留，可用 search_context / decompress 找回）；不要压缩仍需逐字引用的最新消息。` +
@@ -4825,7 +4851,7 @@ export class WebRunner {
             if (reasoning) assistantForLlm.reasoning_content = reasoning;
             messages.push(assistantForLlm);
             messages.push({
-              role: 'user',
+              role: 'system',
               content:
                 lengthCut && finalContent.trim()
                   ? '上一条回复因达到单次输出长度上限而被截断。请紧接着已输出的内容继续写完，不要重复已输出的部分，也不要重新开头。'
@@ -4852,7 +4878,7 @@ export class WebRunner {
             if (reasoning) assistantForLlm.reasoning_content = reasoning;
             messages.push(assistantForLlm);
             messages.push({
-              role: 'user',
+              role: 'system',
               content:
                 '[系统提醒] 你刚才只输出了文本、没有调用 record_verification 提交本轮结构化验证结论。' +
                 '请立即调用 record_verification 恰好一次提交本轮结论（passed / summary / findings / commands），不要只在正文里写文字结论；' +
@@ -4919,7 +4945,7 @@ export class WebRunner {
             if (reasoning) assistantForLlm.reasoning_content = reasoning;
             messages.push(assistantForLlm);
             messages.push({
-              role: 'user',
+              role: 'system',
               content:
                 '[自动续推] 你刚才只输出了文本、没有调用任何工具，也没有调用 complete_task 或 ask_user，但任务仍未完成。' +
                 '请立即继续推进：直接调用工具修改并运行验证，全部完成后调用 complete_task；不要只汇报进度，也不要以「下一步/下一轮我会…」结尾。' +

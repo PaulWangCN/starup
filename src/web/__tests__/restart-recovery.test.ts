@@ -168,7 +168,7 @@ function putWorker(store: WebStore, patch: Partial<WorkflowWorker> & { id: strin
 /** 最小 Runner 桩：记录总控调用并立即返回完成结果，不创建子代理、不调用模型。 */
 class StubRunner implements WorkflowRunnerLike {
   workflowHooks: any = null;
-  calls: Array<{ sessionId: string; mode: string; stepId: string | null; content: string }> = [];
+  calls: Array<{ sessionId: string; mode: string; stepId: string | null; content: string | null; directive: string; record: string }> = [];
   notifications: Array<{ entity: string; id?: string }> = [];
 
   async createWorkflowSession(taskRow: SessionRow, opts: any): Promise<SessionRow> {
@@ -198,10 +198,18 @@ class StubRunner implements WorkflowRunnerLike {
 
   async runWorkflowTurn(
     sessionId: string,
-    content: string,
-    wf: { mode: string; stepId?: string | null }
+    content: string | null,
+    wf: { mode: string; stepId?: string | null },
+    opts: { attachmentIds?: string[]; systemDirective?: string; systemRecord?: string } = {}
   ): Promise<{ runId: string; result: Promise<WorkflowTurnResult> }> {
-    this.calls.push({ sessionId, mode: wf.mode, stepId: wf.stepId ?? null, content });
+    this.calls.push({
+      sessionId,
+      mode: wf.mode,
+      stepId: wf.stepId ?? null,
+      content,
+      directive: (opts.systemDirective ?? '').trim(),
+      record: (opts.systemRecord ?? '').trim(),
+    });
     const result: WorkflowTurnResult = { status: 'completed' };
     return { runId: `stub-run-${++seq}`, result: Promise.resolve(result) };
   }
@@ -352,7 +360,10 @@ describe('recoverInterrupted：重启收尾，不自动续跑', () => {
     expect(view.plan?.error).toBeNull();
     expect(stub.calls).toHaveLength(1);
     expect(stub.calls[0]).toMatchObject({ sessionId: taskId, mode: 'coordinator', stepId: null });
-    expect(stub.calls[0].content).toContain('【重试任务】');
+    // 纯系统触发：不写 user 消息（content=null），重试指令走 systemDirective，并落简洁 system 记录
+    expect(stub.calls[0].content).toBeNull();
+    expect(stub.calls[0].directive).toContain('重试推进');
+    expect(stub.calls[0].record).toContain('重试');
 
     const workers = store.listWorkers(taskId);
     expect(workers).toHaveLength(1);

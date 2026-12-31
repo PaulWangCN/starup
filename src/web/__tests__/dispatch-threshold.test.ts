@@ -121,10 +121,12 @@ async function waitFor(fn: () => boolean, timeoutMs = 20000, label = '条件'): 
 
 let fakeSeq = 0;
 
-/** 极简伪 Runner：记录提示词，模型输出由回调决定；不调用大模型。 */
+/** 极简伪 Runner：记录提示词与系统通道，模型输出由回调决定；不调用大模型。 */
 class CaptureRunner implements WorkflowRunnerLike {
   workflowHooks: WorkflowHooks | null = null;
   prompts: string[] = [];
+  /** 总控回合的系统通道记录（content 应为 null；指令走 systemDirective）。 */
+  turns: Array<{ content: string | null; directive: string; record: string }> = [];
   private resolveCoordinator: ((r: WorkflowTurnResult) => void) | null = null;
   constructor(
     private readonly store: WebStore,
@@ -159,16 +161,19 @@ class CaptureRunner implements WorkflowRunnerLike {
 
   async runWorkflowTurn(
     sessionId: string,
-    content: string,
-    wf: WorkflowRunInfo
+    content: string | null,
+    wf: WorkflowRunInfo,
+    opts: { attachmentIds?: string[]; systemDirective?: string; systemRecord?: string } = {}
   ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; eventSeq?: number }> {
     const session = this.store.getSessionRow(sessionId);
     if (!session) throw new Error(`session missing: ${sessionId}`);
     const runId = `fake-run-${++fakeSeq}`;
-    this.store.addMessage(sessionId, { role: 'user', content });
+    const text = typeof content === 'string' ? content.trim() : '';
+    if (text) this.store.addMessage(sessionId, { role: 'user', content: text });
+    else if (opts.systemRecord) this.store.addMessage(sessionId, { role: 'system', content: opts.systemRecord });
     if (wf.mode === 'worker') {
-      const text = this.onWorker({ cwd: session.cwd });
-      this.store.addMessage(sessionId, { role: 'assistant', content: text });
+      const reply = this.onWorker({ cwd: session.cwd });
+      this.store.addMessage(sessionId, { role: 'assistant', content: reply });
       return { runId, result: Promise.resolve({ status: 'completed' }), eventSeq: 0 };
     }
     if (wf.mode === 'review') {
@@ -190,7 +195,9 @@ class CaptureRunner implements WorkflowRunnerLike {
       }
       return { runId, result: Promise.resolve({ status: 'completed' }), eventSeq: 0 };
     }
-    this.prompts.push(content);
+    const directive = (opts.systemDirective ?? '').trim();
+    this.turns.push({ content, directive, record: opts.systemRecord ?? '' });
+    this.prompts.push([text, directive].filter(Boolean).join('\n'));
     const result = new Promise<WorkflowTurnResult>((resolve) => {
       this.resolveCoordinator = resolve;
     });
@@ -228,7 +235,7 @@ describe('总控派发硬门槛：提示词', () => {
     expect(prompt).toContain('不要编造已经完成的工作');
   });
 
-  test('start() 发给总控的启动消息以【开始任务】开头并包含派发硬门槛', async () => {
+  test('start() 不写 user 消息：经 systemDirective 驱动并落简洁 role:system 记录；硬门槛保留在系统提示词', async () => {
     const { cwd, store } = setup('start');
     const taskId = 'task-start-prompt';
     createTask(store, taskId, cwd);
@@ -236,16 +243,22 @@ describe('总控派发硬门槛：提示词', () => {
     const orch = new WorkflowOrchestrator(store, runner);
 
     orch.start(taskId);
-    await waitFor(() => runner.prompts.length === 1, 10000, '总控启动消息');
-    const prompt = runner.prompts[0];
-    expect(prompt.startsWith('【开始任务】')).toBe(true);
-    expect(prompt).toContain('派发硬门槛');
-    expect(prompt).toContain('dispatch_worker');
-    expect(prompt).toContain('单点小改');
-    expect(prompt).toContain('wait_worker');
-    expect(prompt).toContain('merge_worker');
-    expect(prompt).toContain('complete_task');
-    expect(prompt).toContain('summary');
+    await waitFor(() => runner.turns.length === 1, 10000, '总控启动消息');
+    const turn = runner.turns[0];
+    // 纯系统触发：不写用户消息；系统记录消息以 role:'system' 落库。
+    expect(turn.content).toBeNull();
+    expect(turn.directive).toContain('开始任务');
+    expect(turn.directive).toContain('complete_task');
+    expect(turn.directive).not.toContain('【开始任务】');
+    expect(turn.record).toBeTruthy();
+    const stored = store.listMessages(taskId);
+    expect(stored.filter((m) => m.role === 'user')).toHaveLength(0);
+    expect(stored.filter((m) => m.role === 'system')).toHaveLength(1);
+    // 常驻的派发硬门槛说明留在 runner 系统提示词（内置总控模板），不在本轮 directive 里大段重复。
+    const systemPrompt = BUILTIN_ROLE_TEMPLATES[0].systemPrompt;
+    expect(systemPrompt).toContain('派发硬门槛');
+    expect(turn.directive).not.toContain('派发硬门槛');
+    expect(turn.directive).not.toContain('单点小改');
 
     runner.finishCoordinator();
     await waitFor(() => !orch.getWorkflow(taskId).running, 10000, '总控回合结束');

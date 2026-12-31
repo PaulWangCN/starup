@@ -33,6 +33,7 @@ import { useToast } from '../ToastProvider';
 import { Composer } from './Composer';
 import { ContextPanel } from './ContextPanel';
 import { buildChatRenderItems } from '../../lib/chatTurnGroups';
+import { isErrorMessage, isSystemMessage } from '../../lib/messageRole';
 import { canMoveQueuedMessage, editQueuedMessageText, moveQueuedMessage } from '../../lib/taskChatQueue';
 import { QueuedMessages } from './QueuedMessages';
 import { LiveMessage, MessageItem, ProcessTurn } from './MessageItem';
@@ -248,7 +249,14 @@ export function ChatPanel({
   const autoFollowRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
 
-  const lastMessage = hook.messages.length > 0 ? hook.messages[hook.messages.length - 1] : null;
+  // 「最后一条」用于判断错误消息是否还能重试：跳过 system 系统通知，避免它在错误之后追加时把重试按钮挤掉。
+  let lastMessage: (typeof hook.messages)[number] | null = null;
+  for (let i = hook.messages.length - 1; i >= 0; i -= 1) {
+    if (!isSystemMessage(hook.messages[i])) {
+      lastMessage = hook.messages[i];
+      break;
+    }
+  }
 
   useEffect(() => {
     autoFollowRef.current = true;
@@ -810,7 +818,7 @@ export function ChatPanel({
                     <MessageItem
                       key={item.key}
                       message={item.message}
-                      canRetry={item.message.role === 'error' && item.message.id === lastMessage?.id && !running}
+                      canRetry={isErrorMessage(item.message) && item.message.id === lastMessage?.id && !running}
                       retrying={retryingId === item.message.id}
                       onRetry={handleRetry}
                       onFork={handleFork}

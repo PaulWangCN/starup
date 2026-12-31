@@ -959,6 +959,12 @@ export class LLMService {
       const blocks = anthropicUserBlocks(raw.content);
       pushMessage('user', blocks.length ? blocks : [{ type: 'text', text: '（空消息）' }]);
     }
+    // Anthropic 协议约束：messages 必须非空、首条必须是 user、不能以 assistant 收尾（会被当作预填，开启 thinking 时直接 400）。
+    // system 角色消息会被提升进 system 字段，可能把 out 变成空/以 assistant 开头/以 assistant 结尾——这里统一用中立占位补齐，
+    // 占位不是用户发言，只是协议所需的 user 轮次。
+    if (!out.length) out.push({ role: 'user', content: '（请按系统提示继续）' });
+    else if (out[0].role !== 'user') out.unshift({ role: 'user', content: '（请按系统提示继续）' });
+    if (out[out.length - 1].role !== 'user') out.push({ role: 'user', content: '（请按系统提示继续）' });
     const payload: Record<string, any> = { model: cfg.model, max_tokens: maxTokens, messages: out };
     if (systemParts.length) payload.system = systemParts.join('\n\n');
     if (options?.temperature !== undefined || cfg.temperature !== undefined) payload.temperature = options?.temperature ?? cfg.temperature;
@@ -1191,6 +1197,13 @@ export class LLMService {
       }
       const parts = geminiContentParts(raw.content);
       push('user', parts.length ? parts : [{ text: '（空消息）' }]);
+    }
+    // Gemini 要求 contents 非空且首轮为 user、末轮不能是 model（否则被当作预填）：system 消息提升进 systemInstruction 后
+    // 可能出现空/以 model 开头/以 model 结尾，统一用中立占位补齐（占位不是用户发言，只是协议所需的 user 轮次）。
+    if (!contents.length) contents.push({ role: 'user', parts: [{ text: '（请按系统提示继续）' }] });
+    else {
+      if (contents[0].role !== 'user') contents.unshift({ role: 'user', parts: [{ text: '（请按系统提示继续）' }] });
+      if (contents[contents.length - 1].role !== 'user') contents.push({ role: 'user', parts: [{ text: '（请按系统提示继续）' }] });
     }
     const isGemma = /gemma/i.test(cfg.model);
     const payload: Record<string, any> = {

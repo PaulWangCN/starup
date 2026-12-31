@@ -498,7 +498,8 @@ describe('改动页 Diff 行内批注', () => {
       reworkCount: 0,
     });
     store.updateTask(deliveredTaskId, { status: 'done' });
-    const reworkSpy = jest.spyOn(orchestrator, 'rework').mockReturnValue({} as any);
+    // 批注列表是用户原文（由 Runner 落 role:'user' 消息），处理指令走 systemDirective；这里只验证编排分支，拦下真正的总控启动。
+    const launchSpy = jest.spyOn(orchestrator as any, 'launchCoordinator').mockImplementation(() => undefined);
     try {
       const c = await api('POST', `/tasks/${deliveredTaskId}/review-comments`, {
         filePath: 'src/c.ts',
@@ -510,13 +511,24 @@ describe('改动页 Diff 行内批注', () => {
       expect(sent.status).toBe(200);
       expect(sent.data.mode).toBe('rework');
       expect(sent.data.sent).toBe(1);
-      expect(reworkSpy).toHaveBeenCalledTimes(1);
-      const reason = String(reworkSpy.mock.calls[0][1] || '');
-      expect(reason).toContain('src/c.ts:3');
-      expect(reason).toContain('异常分支要补测试');
+      expect(store.getTaskPlan(deliveredTaskId)?.reworkCount).toBe(1);
+      expect(store.getTaskPlan(deliveredTaskId)?.status).toBe('executing');
+      expect(launchSpy).toHaveBeenCalledTimes(1);
+      const input = launchSpy.mock.calls[0][1] as any;
+      // 用户原文 = 批注列表本身，逐字落 role:'user' 消息，不含系统引导语
+      expect(input.userText).toBe('- src/c.ts:3（新增行）\n  批注：异常分支要补测试');
+      expect(input.userText).not.toContain('用户在改动页留下了');
+      expect(input.systemDirective).toContain('用户在改动页留下了 1 条代码评审批注');
+      expect(input.systemDirective).toContain('src/c.ts:3');
+      expect(input.systemDirective).toContain('异常分支要补测试');
+      expect(input.systemRecord).toContain('已发送 1 条代码评审批注');
+      // launch 被 mock，用户消息由 Runner 落库，此处不应由编排器直接写消息
+      const msgs = store.listMessages(deliveredTaskId);
+      expect(msgs.some((m) => m.role === 'user' && m.content.includes('批注'))).toBe(false);
+      expect(msgs.some((m) => m.role === 'user' && m.content.includes('异常分支要补测试'))).toBe(false);
       expect(store.getReviewComment(c.data.comment.id)?.status).toBe('sent');
     } finally {
-      reworkSpy.mockRestore();
+      launchSpy.mockRestore();
     }
   });
 });

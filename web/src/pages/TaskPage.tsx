@@ -56,6 +56,7 @@ import { useProviders } from '../hooks/useProviders';
 import { cx } from '../lib/cx';
 import { keepIfSame } from '../lib/snapshot';
 import { buildChatRenderItems } from '../lib/chatTurnGroups';
+import { isErrorMessage, messageRole } from '../lib/messageRole';
 import {
   attachmentUploadKind,
   buildTaskMessagePayload,
@@ -438,19 +439,27 @@ function nonEmptyReasoning(message: UiMessage): string | null {
   return typeof reasoning === 'string' && reasoning.trim().length > 0 ? reasoning : null;
 }
 
-/** 单条对话消息（原内联渲染抽出，class 与信息保持不变：角色标签、正文、附件、工具 chips、已停止标记、error 样式）。 */
+/**
+ * 单条对话消息（原内联渲染抽出：角色标签、正文、附件、工具 chips、已停止标记、error 样式）。
+ * 角色只按后端下发的 role 判定，不再按正文前缀嗅探：
+ * - system → 系统通知（is-system），不是「你」的用户气泡；
+ * - user → 你（原文展示，不做任何前后缀加工）；
+ * - 其余（assistant / 未知）→ 总控 / agentName。
+ */
 function TaskChatMessage({ message, agentName }: { message: UiMessage; agentName: string }) {
-  if (message.role === 'error') {
+  if (isErrorMessage(message)) {
     return (
       <div className="task-msg is-error">
         <AlertTriangle size={13} /> <div>{message.content}</div>
       </div>
     );
   }
-  const isSystem = message.role === 'user' && message.content.startsWith('【自动通知');
+  const role = messageRole(message);
+  const isUser = role === 'user';
+  const isSystem = role === 'system';
   return (
-    <div className={cx('task-msg', message.role === 'user' ? (isSystem ? 'is-system' : 'is-user') : 'is-agent')}>
-      <div className="task-msg-role">{message.role === 'user' ? (isSystem ? '系统通知' : '你') : agentName}</div>
+    <div className={cx('task-msg', isSystem ? 'is-system' : isUser ? 'is-user' : 'is-agent')}>
+      <div className="task-msg-role">{isSystem ? '系统通知' : isUser ? '你' : agentName}</div>
       <div className="task-msg-body">
         {message.content ? (
           <div className="task-msg-text">
