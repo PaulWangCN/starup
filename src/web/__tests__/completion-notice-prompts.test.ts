@@ -98,23 +98,29 @@ function hookCtx(taskId: string): WorkflowHookContext {
 
 let promptSeq = 0;
 
-/** 极简伪 Runner：记录总控收到的每轮输入并把用户消息落库，回合立即完成。 */
+/** 极简伪 Runner：记录总控收到的每轮输入与系统通道，并按契约落库，回合立即完成。 */
 class PromptRunner implements WorkflowRunnerLike {
   workflowHooks: WorkflowRunnerLike['workflowHooks'] = null;
   coordinatorPrompts: string[] = [];
+  coordinatorTurns: Array<{ content: string | null; directive: string; record: string }> = [];
   constructor(private readonly store: WebStore) {}
   async createWorkflowSession(): Promise<SessionRow> {
     throw new Error('本用例不创建子会话');
   }
   async runWorkflowTurn(
     _sessionId: string,
-    content: string,
-    wf: WorkflowRunInfo
+    content: string | null,
+    wf: WorkflowRunInfo,
+    opts: { attachmentIds?: string[]; systemDirective?: string; systemRecord?: string } = {}
   ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; eventSeq: number }> {
     const runId = `fake-run-${++promptSeq}`;
     if (wf.mode === 'coordinator') {
-      this.coordinatorPrompts.push(content);
-      this.store.addMessage(wf.taskId, { role: 'user', content });
+      const text = typeof content === 'string' ? content.trim() : '';
+      const directive = (opts.systemDirective ?? '').trim();
+      this.coordinatorTurns.push({ content, directive, record: opts.systemRecord ?? '' });
+      this.coordinatorPrompts.push([text, directive].filter(Boolean).join('\n'));
+      if (text) this.store.addMessage(wf.taskId, { role: 'user', content: text });
+      else if (opts.systemRecord) this.store.addMessage(wf.taskId, { role: 'system', content: opts.systemRecord });
     }
     return { runId, result: Promise.resolve({ status: 'completed' }), eventSeq: 0 };
   }
@@ -157,6 +163,8 @@ describe('完成通知：工具描述与提示词', () => {
   });
 
   test('start() 启动指令不再含「submit_report → complete_task」序列；submit_report 返回文案与打回/反馈指令都要求不要用 submit_report 宣布完成', async () => {
+    // 说明：完成通知/不要用 submit_report 宣布完成的常驻说明保留在 Runner 总控系统提示词与工具描述里（见其它用例与下方 Runner 测试）；
+    // 编排器本轮指令只给当前触发要点，且用户原话以原文落 role:'user'，不再被系统文案前后包裹。
     const dir = fs.mkdtempSync(path.join(tmpRoot, 'orch-'));
     const cwd = path.join(dir, 'repo');
     fs.mkdirSync(cwd, { recursive: true });
@@ -184,12 +192,14 @@ describe('完成通知：工具描述与提示词', () => {
       if (Date.now() - started > 10000) throw new Error('等待启动指令超时');
       await new Promise((r) => setTimeout(r, 5));
     }
-    const startPrompt = runner.coordinatorPrompts[0];
-    expect(startPrompt.startsWith('【开始任务】')).toBe(true);
-    expect(startPrompt).toContain('wait_worker → 阅读报告并核实 → merge_worker → 运行验证 → complete_task');
-    expect(startPrompt).not.toContain('submit_report → complete_task');
-    expect(startPrompt).not.toContain('运行验证 → submit_report');
-    expect(startPrompt).toContain('不要用 submit_report 提前宣布任务完成');
+    const startTurn = runner.coordinatorTurns[0];
+    expect(startTurn.content).toBeNull();
+    expect(startTurn.directive).toContain('complete_task');
+    expect(startTurn.directive).not.toContain('submit_report → complete_task');
+    expect(startTurn.directive).not.toContain('运行验证 → submit_report');
+    expect(startTurn.directive).not.toContain('【开始任务】');
+    expect(store.listMessages(taskId).some((m) => m.role === 'user')).toBe(false);
+    expect(store.listMessages(taskId).some((m) => m.role === 'system')).toBe(true);
     await waitIdle(orch, taskId);
 
     // 手动 submit_report 仍可用，但返回文案提醒不要用它宣布任务完成
@@ -202,30 +212,37 @@ describe('完成通知：工具描述与提示词', () => {
     expect(reports).toHaveLength(1);
     expect(reports[0].title).toBe('进度同步');
 
-    // 打回重做指令
+    // 打回重做：用户原话逐字落 role:'user'，系统说明走 systemDirective
     orch.rework(taskId, '请补充边界测试');
     const t1 = Date.now();
-    while (runner.coordinatorPrompts.length < 2) {
+    while (runner.coordinatorTurns.length < 2) {
       if (Date.now() - t1 > 10000) throw new Error('等待打回指令超时');
       await new Promise((r) => setTimeout(r, 5));
     }
-    const reworkPrompt = runner.coordinatorPrompts[1];
-    expect(reworkPrompt).toContain('【打回重做】');
-    expect(reworkPrompt).toContain('不要用 submit_report 提前宣布完成');
-    expect(reworkPrompt).not.toContain('向用户汇报并调用 complete_task');
+    const reworkTurn = runner.coordinatorTurns[1];
+    expect(reworkTurn.content).toBe('请补充边界测试');
+    expect(reworkTurn.directive).toContain('重新完成验证');
+    expect(reworkTurn.directive).not.toContain('请补充边界测试');
+    expect(reworkTurn.directive).not.toContain('【打回重做】');
+    expect(reworkTurn.directive).not.toContain('向用户汇报并调用 complete_task');
+    const reworkMsg = [...store.listMessages(taskId)].reverse().find((m) => m.role === 'user');
+    expect(reworkMsg?.content).toBe('请补充边界测试');
     await waitIdle(orch, taskId);
 
-    // 待验收阶段反馈指令
+    // 待验收阶段反馈：同样原文落库，无前后缀
     await orch.continueFromAwaitingAcceptance(taskId, '请补充边界测试的断言');
     const t2 = Date.now();
-    while (runner.coordinatorPrompts.length < 3) {
+    while (runner.coordinatorTurns.length < 3) {
       if (Date.now() - t2 > 10000) throw new Error('等待待验收反馈指令超时');
       await new Promise((r) => setTimeout(r, 5));
     }
-    const feedbackPrompt = runner.coordinatorPrompts[2];
-    expect(feedbackPrompt).toContain('【验收阶段反馈】');
-    expect(feedbackPrompt).toContain('不要用 submit_report 提前宣布完成');
-    expect(feedbackPrompt).not.toContain('向用户汇报并调用 complete_task');
+    const feedbackTurn = runner.coordinatorTurns[2];
+    expect(feedbackTurn.content).toBe('请补充边界测试的断言');
+    expect(feedbackTurn.directive).toContain('重新提交验收');
+    expect(feedbackTurn.directive).not.toContain('请补充边界测试的断言');
+    expect(feedbackTurn.directive).not.toContain('【验收阶段反馈】');
+    const feedbackMsg = [...store.listMessages(taskId)].reverse().find((m) => m.role === 'user');
+    expect(feedbackMsg?.content).toBe('请补充边界测试的断言');
     await waitIdle(orch, taskId);
   });
 

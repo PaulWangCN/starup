@@ -171,7 +171,14 @@ interface TurnReply {
 interface TurnCall {
   sessionId: string;
   session: SessionRow;
+  /** 传给模型的文本（用户原话 + 系统指令）；纯系统触发时只有系统指令。 */
   prompt: string;
+  /** 用户原话（role:'user' 落库的原文）；纯系统触发时为 null。 */
+  content: string | null;
+  /** 本轮系统指令（不落库，拼入 system prompt）。 */
+  directive: string;
+  /** 无用户原话时落库的 role:'system' 记录消息。 */
+  record: string;
   wf: WorkflowRunInfo;
   runId: string;
   ctx: WorkflowHookContext;
@@ -246,13 +253,21 @@ class FakeRunner implements WorkflowRunnerLike {
 
   async runWorkflowTurn(
     sessionId: string,
-    content: string,
-    wf: WorkflowRunInfo
+    content: string | null,
+    wf: WorkflowRunInfo,
+    opts: { attachmentIds?: string[]; systemDirective?: string; systemRecord?: string } = {}
   ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message?: UiMessage; eventSeq?: number }> {
     const session = this.store.getSessionRow(sessionId);
     if (!session) throw new Error(`workflow session missing: ${sessionId}`);
     const runId = `fake-run-${++fakeIdSeq}`;
-    const userMessage = this.store.addMessage(sessionId, { role: 'user', content });
+    const text = typeof content === 'string' ? content.trim() : '';
+    const directive = (opts.systemDirective ?? '').trim();
+    const record = (opts.systemRecord ?? '').trim();
+    const message = text
+      ? this.store.addMessage(sessionId, { role: 'user', content: text })
+      : record
+        ? this.store.addMessage(sessionId, { role: 'system', content: record })
+        : undefined;
     const ctx: WorkflowHookContext = {
       taskId: wf.taskId,
       runId,
@@ -260,7 +275,18 @@ class FakeRunner implements WorkflowRunnerLike {
       stageId: wf.stageId,
       stepId: wf.stepId,
     };
-    const call: TurnCall = { sessionId, session, prompt: content, wf, runId, ctx, index: this.calls.length };
+    const call: TurnCall = {
+      sessionId,
+      session,
+      prompt: [text, directive].filter(Boolean).join('\n'),
+      content,
+      directive,
+      record,
+      wf,
+      runId,
+      ctx,
+      index: this.calls.length,
+    };
     this.calls.push(call);
     const isWorker = wf.mode === 'worker';
     if (isWorker) {
@@ -296,7 +322,7 @@ class FakeRunner implements WorkflowRunnerLike {
       status: reply.status ?? 'completed',
       ...(reply.error ? { error: reply.error } : {}),
     };
-    return { runId, result: Promise.resolve(result), message: userMessage, eventSeq: 0 };
+    return { runId, result: Promise.resolve(result), message, eventSeq: 0 };
   }
 
   stopSession(sessionId: string): { ok: true; stopping: boolean } {
@@ -362,7 +388,8 @@ describe('总控直驱：启动与工作流视图', () => {
     const view = orch.start(taskId);
     expect(runner.calls).toHaveLength(1);
     expect(runner.calls[0].wf).toMatchObject({ mode: 'coordinator', taskId, stepId: null });
-    expect(runner.calls[0].prompt).toContain('【开始任务】');
+    expect(runner.calls[0].content).toBeNull();
+    expect(runner.calls[0].directive).toContain('开始任务');
     expect(view.running).toBe(true);
     expect(view.canPause).toBe(true);
     expect(view.canStart).toBe(false);
@@ -1292,8 +1319,10 @@ describe('暂停、恢复、重试、取消与中断恢复', () => {
     const added = orch.addInstruction(taskId, '顺便补充 README');
     expect(added.running).toBe(true);
     await waitFor(() => coordGates.length === 2, 5000, '补充要求后总控启动');
-    expect(runner.calls[runner.calls.length - 1].prompt).toContain('【补充要求】');
-    expect(runner.calls[runner.calls.length - 1].prompt).toContain('顺便补充 README');
+    const addCall = runner.calls[runner.calls.length - 1];
+    expect(addCall.content).toBe('顺便补充 README');
+    expect(addCall.directive).toContain('补充');
+    expect(addCall.directive).not.toContain('顺便补充 README');
     // 运行中再补充要求只记录指令，不启动新一轮
     const waiting = orch.addInstruction(taskId, '运行中的要求');
     expect(coordGates).toHaveLength(2);
@@ -1310,7 +1339,8 @@ describe('暂停、恢复、重试、取消与中断恢复', () => {
     await waitFor(() => coordGates.length === 3, 5000, 'resume 后总控启动');
     const resumeCall = runner.calls[runner.calls.length - 1];
     expect(resumeCall.wf.mode).toBe('coordinator');
-    expect(resumeCall.prompt).toContain('【继续任务】');
+    expect(resumeCall.content).toBeNull();
+    expect(resumeCall.directive).toContain('继续推进');
     expect(orch.getWorkflow(taskId).plan?.status).toBe('executing');
 
     // 运行中 resume/retry/cancel 的冲突与取消
@@ -1365,7 +1395,8 @@ describe('暂停、恢复、重试、取消与中断恢复', () => {
     await waitFor(() => gates.length === 2, 5000, '重试总控启动');
     const retryCall = runner.calls[runner.calls.length - 1];
     expect(retryCall.wf.mode).toBe('coordinator');
-    expect(retryCall.prompt).toContain('【重试任务】');
+    expect(retryCall.content).toBeNull();
+    expect(retryCall.directive).toContain('重试推进');
     expect(store.getTaskPlan(taskId)?.status).toBe('executing');
     expect(store.getTaskPlan(taskId)?.version).toBe(1);
     expect(eventsOf(store, taskId, 'rework_requested')).toHaveLength(0);
@@ -1450,7 +1481,8 @@ describe('暂停、恢复、重试、取消与中断恢复', () => {
     const retryRunner = new FakeRunner(store, () => ({ text: '已从中断恢复并继续' }));
     const orch2 = new WorkflowOrchestrator(store, retryRunner);
     orch2.retry(taskId);
-    expect(retryRunner.calls[0].prompt).toContain('【重试任务】');
+    expect(retryRunner.calls[0].content).toBeNull();
+    expect(retryRunner.calls[0].directive).toContain('重试推进');
     await waitIdle(orch2, taskId);
     expect(store.getTaskPlan(taskId)?.status).toBe('executing');
     expect(store.getTaskPlan(taskId)?.pauseKind).toBeNull();
@@ -1704,7 +1736,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
       isolation: true,
     });
     const runner = new FakeRunner(store, async (call) => {
-      if (call.sessionId === taskId && call.wf.mode === 'coordinator' && call.prompt.includes('【验收后反馈】')) {
+      if (call.sessionId === taskId && call.wf.mode === 'coordinator' && call.directive.includes('已经验收当前交付')) {
         writeFile(call.session.cwd, 'tone.txt', 'tone v2\n');
       }
       return { text: '总控已处理' };
@@ -1731,8 +1763,12 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
 
     expect(runner.onDeliveredTaskMessage).toBeTruthy();
     const handled = await runner.onDeliveredTaskMessage!(taskId, '语气不对，请更简洁一点');
-    expect(handled.message.content).toContain('【验收后反馈】');
-    expect(handled.message.content).toContain('语气不对，请更简洁一点');
+    // 用户原话逐字落库，不被系统文案包裹
+    expect(handled.message.role).toBe('user');
+    expect(handled.message.content).toBe('语气不对，请更简洁一点');
+    expect(runner.calls[runner.calls.length - 1].directive).toContain('已经验收当前交付');
+    expect(runner.calls[runner.calls.length - 1].directive).not.toContain('语气不对');
+    expect(store.listMessages(taskId).some((m) => m.role === 'system')).toBe(false);
     await waitIdle(orch, taskId);
 
     const wf = orch.getWorkflow(taskId);
@@ -1785,7 +1821,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     const taskId = 'task-awaiting-feedback';
     createTask(store, taskId, cwd);
     const runner = new FakeRunner(store, async (call) => {
-      if (call.sessionId === taskId && call.wf.mode === 'coordinator' && call.prompt.includes('【验收阶段反馈】')) {
+      if (call.sessionId === taskId && call.wf.mode === 'coordinator' && call.directive.includes('在验收前查看')) {
         writeFile(call.session.cwd, 'tone.txt', 'tone v2\n');
       }
       return { text: '总控已处理' };
@@ -1808,8 +1844,8 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
 
     expect(runner.onAwaitingAcceptanceMessage).toBeTruthy();
     const handled = await runner.onAwaitingAcceptanceMessage!(taskId, '输出语气再简洁一点');
-    expect(handled.message.content).toContain('【验收阶段反馈】');
-    expect(handled.message.content).toContain('输出语气再简洁一点');
+    expect(handled.message.role).toBe('user');
+    expect(handled.message.content).toBe('输出语气再简洁一点');
     const wf = orch.getWorkflow(taskId);
     expect(wf.phase).toBe('developing');
     expect(wf.plan?.status).toBe('executing');
@@ -1853,8 +1889,9 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     expect(store.getSessionRow(taskId)?.taskStatus).toBe('in_progress');
     expect(store.listReports(taskId)[0].readAt).toBeTruthy();
     const lastCall = runner.calls[runner.calls.length - 1];
-    expect(lastCall.prompt).toContain('【补充要求】');
-    expect(lastCall.prompt).toContain('再补充一条说明');
+    expect(lastCall.content).toBe('再补充一条说明');
+    expect(lastCall.directive).toContain('补充');
+    expect(lastCall.directive).not.toContain('再补充一条说明');
     await waitIdle(orch, taskId);
   });
 
@@ -1889,7 +1926,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     const taskId = 'task-done-feedback';
     createTask(store, taskId, cwd);
     const runner = new FakeRunner(store, async (call) => {
-      if (call.sessionId === taskId && call.wf.mode === 'coordinator' && call.prompt.includes('【验收后反馈】')) {
+      if (call.sessionId === taskId && call.wf.mode === 'coordinator' && call.directive.includes('已经验收当前交付')) {
         writeFile(call.session.cwd, 'extra.txt', 'feedback change\n');
       }
       return { text: '总控已处理反馈' };
@@ -1955,7 +1992,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
       isolation: true,
     });
     const runner = new FakeRunner(store, async (call) => {
-      if (call.sessionId === taskId && call.wf.mode === 'coordinator' && call.prompt.includes('【验收后反馈】')) {
+      if (call.sessionId === taskId && call.wf.mode === 'coordinator' && call.directive.includes('已经验收当前交付')) {
         writeFile(call.session.cwd, 'recovered.txt', 'feedback after cleanup\n');
       }
       return { text: '总控已处理反馈' };

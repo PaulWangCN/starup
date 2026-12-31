@@ -207,6 +207,17 @@ export class TaskEventLog {
             payload: { toolName: call.name, projected: true },
           });
         });
+      } else if (m.role === 'system') {
+        push(m.createdAt, {
+          type: 'info',
+          phase: 'system',
+          actorKind: 'system',
+          actorName: '系统',
+          title: clip(firstLine(m.content), 60),
+          detail: m.content,
+          status: 'info',
+          payload: { messageId: m.id },
+        });
       } else if (m.role === 'error') {
         push(m.createdAt, {
           type: 'failure',

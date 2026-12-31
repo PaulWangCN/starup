@@ -162,11 +162,11 @@ function stepSession(taskRow: SessionRow, store: WebStore, id: string, title: st
   return row;
 }
 
-/** 伪 Runner：review 回合提交未通过的验证结论；总控回合落库用户消息并记录提示词。 */
+/** 伪 Runner：review 回合提交未通过的验证结论；总控回合按契约落库消息并记录输入。 */
 class DecisionRunner implements WorkflowRunnerLike {
   workflowHooks: WorkflowHooks | null = null;
   reviewCalls: number = 0;
-  coordinatorCalls: Array<{ content: string; wf: WorkflowRunInfo }> = [];
+  coordinatorCalls: Array<{ content: string | null; directive: string; record: string; wf: WorkflowRunInfo }> = [];
   stopped: string[] = [];
   constructor(protected readonly store: WebStore) {}
 
@@ -176,8 +176,9 @@ class DecisionRunner implements WorkflowRunnerLike {
 
   async runWorkflowTurn(
     sessionId: string,
-    content: string,
-    wf: WorkflowRunInfo
+    content: string | null,
+    wf: WorkflowRunInfo,
+    opts: { attachmentIds?: string[]; systemDirective?: string; systemRecord?: string } = {}
   ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message?: any; eventSeq?: number }> {
     const runId = `decision-run-${++fakeSeq}`;
     if (wf.mode === 'review') {
@@ -186,8 +187,13 @@ class DecisionRunner implements WorkflowRunnerLike {
       await this.workflowHooks!.recordVerification!(ctx, failArgs());
       return { runId, result: Promise.resolve({ status: 'completed' } as WorkflowTurnResult), message: undefined, eventSeq: 0 };
     }
-    this.coordinatorCalls.push({ content, wf });
-    const message = this.store.addMessage(sessionId, { role: 'user', content });
+    const text = typeof content === 'string' ? content.trim() : '';
+    const directive = (opts.systemDirective ?? '').trim();
+    const record = (opts.systemRecord ?? '').trim();
+    this.coordinatorCalls.push({ content, directive, record, wf });
+    const message = text
+      ? this.store.addMessage(sessionId, { role: 'user', content: text })
+      : this.store.addMessage(sessionId, { role: 'system', content: record || directive });
     return { runId, result: Promise.resolve({ status: 'completed' } as WorkflowTurnResult), message, eventSeq: 0 };
   }
 
@@ -230,13 +236,19 @@ class SuspendedRunner extends DecisionRunner {
 
   override async runWorkflowTurn(
     sessionId: string,
-    content: string,
-    wf: WorkflowRunInfo
+    content: string | null,
+    wf: WorkflowRunInfo,
+    opts: { attachmentIds?: string[]; systemDirective?: string; systemRecord?: string } = {}
   ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message?: any; eventSeq?: number }> {
-    if (wf.mode === 'review') return super.runWorkflowTurn(sessionId, content, wf);
+    if (wf.mode === 'review') return super.runWorkflowTurn(sessionId, content, wf, opts);
     const runId = `suspended-run-${++fakeSeq}`;
-    this.coordinatorCalls.push({ content, wf });
-    const message = this.store.addMessage(sessionId, { role: 'user', content });
+    const text = typeof content === 'string' ? content.trim() : '';
+    const directive = (opts.systemDirective ?? '').trim();
+    const record = (opts.systemRecord ?? '').trim();
+    this.coordinatorCalls.push({ content, directive, record, wf });
+    const message = text
+      ? this.store.addMessage(sessionId, { role: 'user', content: text })
+      : this.store.addMessage(sessionId, { role: 'system', content: record || directive });
     if (this.coordinatorCalls.length === 1) {
       const ctx: WorkflowHookContext = { taskId: wf.taskId, runId, agentId: COORDINATOR_AGENT_ID, stageId: wf.stageId, stepId: wf.stepId };
       for (let i = 1; i <= MAX_VERIFICATION_ROUNDS; i += 1) {
@@ -335,11 +347,16 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     expect(store.getSessionRow(taskId)?.taskStatus).toBe('in_progress');
 
     expect(runner.coordinatorCalls).toHaveLength(1);
-    const prompt = runner.coordinatorCalls[0].content;
-    expect(prompt).toContain('【继续修复】');
-    expect(prompt).toContain('src/a.ts:12 — 缺少边界检查');
-    expect(prompt).toContain('complete_task');
-    expect(prompt).not.toContain('【打回重做】');
+    // 纯系统触发：不写 user 消息，findings 走 systemDirective，并落简洁 system 记录
+    const call0 = runner.coordinatorCalls[0];
+    expect(call0.content).toBeNull();
+    expect(call0.directive).toContain('继续完成修复');
+    expect(call0.directive).toContain('src/a.ts:12 — 缺少边界检查');
+    expect(call0.directive).not.toContain('【继续修复】');
+    expect(call0.directive).not.toContain('打回重做');
+    expect(call0.record).toContain('继续修复');
+    expect(store.listMessages(taskId).filter((m) => m.role === 'user')).toHaveLength(0);
+    expect(store.listMessages(taskId).filter((m) => m.role === 'system').length).toBeGreaterThan(0);
 
     const decisionEvent = store.listTaskEvents(taskId).find((e) => e.payload?.kind === 'verification_decision');
     expect(decisionEvent?.type).toBe('resumed');
@@ -348,7 +365,7 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     await waitUntil(() => !orch.getWorkflow(taskId).running, '继续修复后总控回合结束');
   });
 
-  test('打回重做：同样复位并记打回事件；prompt 用【打回重做】语义，reason 为空用默认文案', async () => {
+  test('打回重做：同样复位并记打回事件；有 reason 时用户原话逐字落 user 消息、无 reason 用默认系统指令', async () => {
     const { store, cwd } = setup('decision-rework');
     const taskId = 'task-decision-rework';
     createTask(store, taskId, cwd);
@@ -362,10 +379,14 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     expect(wf.plan?.error).toBeNull();
     expect(wf.autoReworkCount).toBe(0);
     expect(wf.verificationDecision).toBeNull();
-    const prompt = runner.coordinatorCalls[0].content;
-    expect(prompt).toContain('【打回重做】');
-    expect(prompt).toContain('请先补齐错误处理与文档');
-    expect(prompt).toContain('src/a.ts:12 — 缺少边界检查');
+    const reworkCall = runner.coordinatorCalls[0];
+    // 有用户原话：原文逐个字符落 role:'user'，系统说明与 findings 走 systemDirective
+    expect(reworkCall.content).toBe('请先补齐错误处理与文档');
+    expect(reworkCall.directive).toContain('打回重做');
+    expect(reworkCall.directive).toContain('src/a.ts:12 — 缺少边界检查');
+    expect(reworkCall.directive).not.toContain('请先补齐错误处理与文档');
+    const reworkUserMsg = store.listMessages(taskId).find((m) => m.role === 'user');
+    expect(reworkUserMsg?.content).toBe('请先补齐错误处理与文档');
     const ev = store.listTaskEvents(taskId).find((e) => e.payload?.kind === 'verification_decision');
     expect(ev?.type).toBe('rework_requested');
     expect(ev?.actorKind).toBe('user');
@@ -381,8 +402,11 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     await driveToCap(second.cwd, taskId2, runner2);
     const wf2 = await orch2.reworkAfterVerificationCap(taskId2);
     expect(wf2.autoReworkCount).toBe(0);
-    expect(runner2.coordinatorCalls[0].content).toContain('【打回重做】');
-    expect(runner2.coordinatorCalls[0].content).toContain('当前交付未通过只读验证');
+    // 无 reason：纯系统触发（不写 user 消息），默认文案在 systemDirective 中
+    expect(runner2.coordinatorCalls[0].content).toBeNull();
+    expect(runner2.coordinatorCalls[0].directive).toContain('打回重做');
+    expect(runner2.coordinatorCalls[0].directive).toContain('当前交付未通过只读验证');
+    expect(second.store.listMessages(taskId2).filter((m) => m.role === 'user')).toHaveLength(0);
     await waitUntil(() => !orch2.getWorkflow(taskId2).running, '打回重做（默认文案）后总控回合结束');
   });
 
@@ -495,7 +519,7 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     expect(wf.plan?.pauseKind).toBeNull();
     expect(wf.autoReworkCount).toBe(0);
     expect(runner.coordinatorCalls).toHaveLength(2);
-    expect(runner.coordinatorCalls[1].content).toContain('【继续修复】');
+    expect(runner.coordinatorCalls[1].directive).toContain('继续完成修复');
     await waitUntil(() => !orch.getWorkflow(taskId).running, '决策后总控回合结束');
   });
 

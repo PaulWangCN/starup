@@ -263,7 +263,8 @@ function messagesOf(req: any): any[] {
 }
 
 function hintCount(req: any): number {
-  return messagesOf(req).filter((m) => m?.role === 'user' && String(m?.content ?? '').includes('[自动续推]')).length;
+  // 运行期续推提示改为 role:'system' 注入（不再冒充用户消息）。
+  return messagesOf(req).filter((m) => m?.role === 'system' && String(m?.content ?? '').includes('[自动续推]')).length;
 }
 
 const YIELD_HINT_PREFIX = '[自动续推]';
@@ -339,23 +340,25 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     const run1 = coordReqs.slice(0, 1 + MAX_COORDINATOR_YIELD_CONTINUES);
     const run2 = coordReqs.slice(1 + MAX_COORDINATOR_YIELD_CONTINUES);
 
-    // 首次请求不含续推提示；第 2/3 次请求的上下文中带有系统续推提示（不落库）。
+    // 首次请求不含续推提示；第 2/3 次请求的上下文中带有系统续推提示（role:'system'，不落库）。
     expect(hintCount(run1[0])).toBe(0);
     for (let i = 1; i < run1.length; i += 1) {
       expect(hintCount(run1[i])).toBe(i);
-      const lastUser = [...messagesOf(run1[i])].reverse().find((m) => m?.role === 'user');
-      expect(String(lastUser?.content ?? '')).toContain(YIELD_HINT_PREFIX);
-      expect(String(lastUser?.content ?? '')).toContain('不是新的用户需求');
+      const lastHint = [...messagesOf(run1[i])].reverse().find((m) => m?.role === 'system' && String(m?.content ?? '').includes(YIELD_HINT_PREFIX));
+      expect(String(lastHint?.content ?? '')).toContain(YIELD_HINT_PREFIX);
+      expect(String(lastHint?.content ?? '')).toContain('不是新的用户需求');
       // 上一轮进度文本作为 in-run assistant 消息进入续推上下文
       expect(
         messagesOf(run1[i]).some((m) => m?.role === 'assistant' && m?.content === replies[i - 1])
       ).toBe(true);
     }
 
-    // run2 由编排器发起：上下文中带【继续任务】续推指令，且不继承上一 run 的 run 内续推提示
-    expect(
-      messagesOf(run2[0]).some((m: any) => m?.role === 'user' && String(m?.content ?? '').includes('【继续任务】'))
-    ).toBe(true);
+    // run2 由编排器发起：续推指令经 systemDirective 拼入系统提示词（不落 user 消息），且不继承上一 run 的 run 内续推提示
+    const run2Sys = String(messagesOf(run2[0]).find((m: any) => m?.role === 'system')?.content ?? '');
+    expect(run2Sys).toContain('## 本轮系统指令');
+    expect(run2Sys).toContain('没有调用 complete_task');
+    expect(run2Sys).not.toContain('【继续任务】');
+    expect(messagesOf(run2[0]).some((m: any) => m?.role === 'user')).toBe(false);
     expect(hintCount(run2[0])).toBe(0);
     expect(hintCount(run2[1])).toBe(0);
 
@@ -507,12 +510,20 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     queue = [
       textReply('验证连续 3 轮未通过，已按门禁结束本轮，等待你在任务页选择：继续修复、打回重做或验收当前交付。'),
     ];
-    const turn = await srv.runner.runWorkflowTurn(taskId, '【继续修复】按提示修复未解决问题后重新验证。', {
-      mode: 'coordinator',
+    const turn = await srv.runner.runWorkflowTurn(
       taskId,
-      stageId: 'in_progress',
-      stepId: null,
-    });
+      null,
+      {
+        mode: 'coordinator',
+        taskId,
+        stageId: 'in_progress',
+        stepId: null,
+      },
+      {
+        systemDirective: '按提示修复未解决问题后重新验证。',
+        systemRecord: '继续修复：按提示修复未解决问题后重新验证。',
+      }
+    );
     const out = await turn.result;
     expect(out.status).toBe('completed');
     await sleep(150);

@@ -190,7 +190,7 @@ export interface UsageInsert extends Omit<StoredUsage, 'priced'> {
 }
 
 export interface MessageInput {
-  role: 'user' | 'assistant' | 'error';
+  role: 'user' | 'assistant' | 'system' | 'error';
   content: string;
   reasoning?: string | null;
   /** 模型结束原因（length 表示输出被长度上限截断）。 */
@@ -287,7 +287,7 @@ export interface HookAuditInput {
 interface StoredMessageRow {
   id: string;
   session_id: string;
-  role: 'user' | 'assistant' | 'error';
+  role: 'user' | 'assistant' | 'system' | 'error';
   content: string;
   reasoning: string | null;
   finish_reason: string | null;
@@ -1482,6 +1482,27 @@ export class WebStore {
     // Skills 体系已整体下线：一次性清理存量（不可恢复），由 setting 标记保证只执行一次。
     if (!this.getSetting('migration_skills_removed')) {
       this.migrateSkillsRemoval();
+    }
+    // 系统触发的指令不再冒充用户发言：一次性把旧版以系统模板前缀开头的 role='user' 存量消息改为 role='system'。
+    if (!this.getSetting('migration_system_role_messages')) {
+      try {
+        this.db.exec(`
+          UPDATE messages SET role = 'system'
+           WHERE role = 'user'
+             AND (LTRIM(content) LIKE '【开始任务】%'
+               OR LTRIM(content) LIKE '【继续任务】%'
+               OR LTRIM(content) LIKE '【重试任务】%'
+               OR LTRIM(content) LIKE '【继续修复】%'
+               OR LTRIM(content) LIKE '【打回重做】%'
+               OR LTRIM(content) LIKE '【补充要求】%'
+               OR LTRIM(content) LIKE '【验收后反馈】%'
+               OR LTRIM(content) LIKE '【验收阶段反馈】%'
+               OR LTRIM(content) LIKE '【自动通知%');
+        `);
+        this.setSetting('migration_system_role_messages', String(Date.now()));
+      } catch (err) {
+        console.error('[web] 系统消息角色迁移失败:', err);
+      }
     }
   }
 
