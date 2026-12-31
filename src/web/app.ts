@@ -2600,7 +2600,7 @@ export function createWebApp(
         const limit = optNum(req.query.limit);
         const depth = optNum(req.query.depth);
         res.json(
-          codeSvc.graph(ws.root, {
+          await runner.codeIndexQuery.graph(ws.root, {
             ...codeInfo(ws),
             limit: limit === undefined ? undefined : Math.max(10, Math.min(200, Math.trunc(limit))),
             depth: depth === undefined ? undefined : Math.max(0, Math.min(2, Math.trunc(depth))),
@@ -2624,7 +2624,7 @@ export function createWebApp(
         if (!['auto', 'symbol', 'text', 'regex'].includes(modeRaw)) throw new Error(`不支持的搜索模式：${modeRaw}`);
         const limit = optNum(req.query.limit);
         res.json(
-          codeSvc.search(ws.root, q, {
+          await runner.codeIndexQuery.search(ws.root, q, {
             ...codeInfo(ws),
             mode: modeRaw as any,
             file: typeof req.query.file === 'string' ? req.query.file : undefined,
