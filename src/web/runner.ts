@@ -126,7 +126,7 @@ import { repairToolArguments } from './toolArgsRepair';
 import { ChatMediaService } from './chatMedia';
 import { WebMemoryService } from './memory';
 import { UsageService, emptyUsageTotals, summarizeUsageTotals, toPublicUsage, type UsageContext } from './usage';
-import { CodeIndexService, renderReferences, renderSearchResult } from './codeIndex';
+import { CodeIndexQueryClient, CodeIndexService, renderReferences, renderSearchResult } from './codeIndex';
 import { WebSearchService, type WebSearchRuntime } from './webSearch';
 import { renderCodeImpact } from './codeIntelligence';
 import { BUDGET_EXCEEDED_PREFIX, budgetBlockMessage, budgetBlockReason, normalizeBudgetInput } from './budget';
@@ -711,6 +711,8 @@ export class WebRunner {
   readonly usageService: UsageService;
   /** 大型项目代码图谱：持久化增量索引 + 符号/引用/上下文（按需工具；仓库地图不再每轮自动注入系统提示）。 */
   readonly codeIndexService: CodeIndexService;
+  /** 代码索引查询客户端：在 worker 中执行检索/引用/上下文/影响面/图谱查询，避免同步全仓扫描阻塞主进程。 */
+  readonly codeIndexQuery: CodeIndexQueryClient;
   /** 联网搜索/抓取：无密钥默认多来源回退 + 可选 API/SearXNG；密钥经 store 加密存储，仅回掩码。 */
   readonly webSearchService: WebSearchService;
   /** 正在等待用户决定的工具调用（内存等待者；审批记录已持久化）。 */
@@ -774,6 +776,7 @@ export class WebRunner {
     this.memoryService = new WebMemoryService(store);
     this.usageService = new UsageService(store);
     this.codeIndexService = new CodeIndexService(store.dataDir);
+    this.codeIndexQuery = new CodeIndexQueryClient({ service: this.codeIndexService });
     this.webSearchService = new WebSearchService({
       store,
       cipher: {
@@ -3416,12 +3419,12 @@ export class WebRunner {
       },
     };
     const codeIndexRuntime: CodeIndexToolRuntime = {
-      search: (args) => {
+      search: async (args) => {
         try {
           if (!this.codeIndexService.getSettings().enabled) return { success: false, error: '代码图谱索引已关闭，可在「代码图谱」页面或设置中开启' };
           const query = String(args?.query ?? '').trim();
           if (!query) return { success: false, error: '缺少参数 query（要检索的关键词或符号）' };
-          const res = this.codeIndexService.search(row.cwd, query, {
+          const res = await this.codeIndexQuery.search(row.cwd, query, {
             mode: args?.mode,
             file: typeof args?.file === 'string' ? args.file : undefined,
             limit: args?.limit,
@@ -3434,12 +3437,12 @@ export class WebRunner {
           return { success: false, error: e?.message || String(e) };
         }
       },
-      references: (args) => {
+      references: async (args) => {
         try {
           if (!this.codeIndexService.getSettings().enabled) return { success: false, error: '代码图谱索引已关闭，可在「代码图谱」页面或设置中开启' };
           const symbol = String(args?.symbol ?? '').trim();
           if (!symbol) return { success: false, error: '缺少参数 symbol（要查引用的符号名）' };
-          const res = this.codeIndexService.references(row.cwd, symbol, {
+          const res = await this.codeIndexQuery.references(row.cwd, symbol, {
             file: typeof args?.file === 'string' ? args.file : undefined,
             limit: args?.limit,
             record: true,
@@ -3451,12 +3454,12 @@ export class WebRunner {
           return { success: false, error: e?.message || String(e) };
         }
       },
-      context: (args) => {
+      context: async (args) => {
         try {
           if (!this.codeIndexService.getSettings().enabled) return { success: false, error: '代码图谱索引已关闭，可在「代码图谱」页面或设置中开启' };
           const file = String(args?.file ?? '').trim();
           if (!file) return { success: false, error: '缺少参数 file（目标文件路径）' };
-          const out = this.codeIndexService.codeContext(row.cwd, file, {
+          const out = await this.codeIndexQuery.codeContext(row.cwd, file, {
             symbol: typeof args?.symbol === 'string' ? args.symbol : undefined,
             depth: args?.depth,
             record: true,
@@ -3468,10 +3471,10 @@ export class WebRunner {
           return { success: false, error: e?.message || String(e) };
         }
       },
-      impact: (args: any): { success: boolean; result?: string; error?: string; metadata?: Record<string, any> } => {
+      impact: async (args: any): Promise<{ success: boolean; result?: string; error?: string; metadata?: Record<string, any> }> => {
         try {
           if (!this.codeIndexService.getSettings().enabled) return { success: false, error: '代码图谱索引已关闭，可在「代码图谱」页面或设置中开启' };
-          const impact = this.codeIndexService.impact(row.cwd, {
+          const impact = await this.codeIndexQuery.impact(row.cwd, {
             file: typeof args?.file === 'string' ? args.file : undefined,
             symbol: typeof args?.symbol === 'string' ? args.symbol : undefined,
             depth: typeof args?.depth === 'number' ? args.depth : undefined,
@@ -5591,5 +5594,10 @@ export class WebRunner {
     }
     this.questionWaiters.clear();
     if (runs.length) await Promise.race([Promise.all(runs.map((r) => r.done)), delay(3000)]);
+    try {
+      this.codeIndexQuery.close();
+    } catch {
+      /* ignore */
+    }
   }
 }

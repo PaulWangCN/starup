@@ -2600,7 +2600,7 @@ export function createWebApp(
         const limit = optNum(req.query.limit);
         const depth = optNum(req.query.depth);
         res.json(
-          codeSvc.graph(ws.root, {
+          await runner.codeIndexQuery.graph(ws.root, {
             ...codeInfo(ws),
             limit: limit === undefined ? undefined : Math.max(10, Math.min(200, Math.trunc(limit))),
             depth: depth === undefined ? undefined : Math.max(0, Math.min(2, Math.trunc(depth))),
@@ -2624,7 +2624,7 @@ export function createWebApp(
         if (!['auto', 'symbol', 'text', 'regex'].includes(modeRaw)) throw new Error(`不支持的搜索模式：${modeRaw}`);
         const limit = optNum(req.query.limit);
         res.json(
-          codeSvc.search(ws.root, q, {
+          await runner.codeIndexQuery.search(ws.root, q, {
             ...codeInfo(ws),
             mode: modeRaw as any,
             file: typeof req.query.file === 'string' ? req.query.file : undefined,
@@ -2645,7 +2645,7 @@ export function createWebApp(
       const ws = await codeWorkspace(body.workspaceId);
       try {
         // 编译环境在后台 worker 中重建，接口立即返回 syncing=true；完成后通过 SSE 通知页面刷新。
-        const status = codeSvc.startBackgroundRebuild(ws.root, codeInfo(ws), () => broadcast('code-index', ws.id));
+        const status = await codeSvc.startBackgroundRebuild(ws.root, codeInfo(ws), () => broadcast('code-index', ws.id));
         res.json(status);
       } catch (e: any) {
         throw codeErr(e);
@@ -2659,7 +2659,7 @@ export function createWebApp(
       const body = req.body || {};
       const ws = await codeWorkspace(body.workspaceId);
       try {
-        const status = codeSvc.startBackgroundSync(ws.root, codeInfo(ws), {
+        const status = await codeSvc.startBackgroundSync(ws.root, codeInfo(ws), {
           force: body.force !== false,
           onDone: () => broadcast('code-index', ws.id),
         });
@@ -2685,7 +2685,7 @@ export function createWebApp(
         patch.indexDir = body.indexDir;
       }
       try {
-        codeSvc.updateSettings(patch);
+        await codeSvc.updateSettings(patch);
         broadcast('code-index', ws.id);
         broadcast('settings', 'codeGraph');
         res.json(codeSvc.status(ws.root, codeInfo(ws)));

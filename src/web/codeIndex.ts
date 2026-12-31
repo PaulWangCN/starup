@@ -44,6 +44,12 @@ const MAX_FILES = 20_000;
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_TOTAL_BYTES = 96 * 1024 * 1024;
 const DEFAULT_SYNC_TTL_MS = 1_500;
+// 冷建/增量同步分批提交：每批最多文件数或本批墙钟耗时阈值，满足其一即落一批事务，
+// 被超时终止/崩溃后已提交批次保留，下次只重做剩余变更，避免大仓永远冷建失败。
+const SYNC_BATCH_MAX_FILES = 48;
+const SYNC_BATCH_MAX_MS = 2_500;
+// SQLite 默认的 WAL 自动 checkpoint 阈值（页）：批量期间临时关闭，全部批次完成后恢复，避免每批 COMMIT 都触发一次 checkpoint。
+const SYNC_WAL_AUTOCHECKPOINT_PAGES = 1_000;
 const DEFAULT_LIMIT = 12;
 const MAX_LIMIT = 50;
 const POSTINGS_LIMIT = 12_000;
@@ -51,6 +57,8 @@ const MAX_TEXT_MATCHES = 2_000;
 const MAX_CONTEXT_CHARS = 8_200;
 const MAX_REF_LIMIT = 100;
 const ACTIVITY_LIMIT = 20;
+// regex / 单字符退化为按文件全文扫描：给一个时间预算，避免极稀有匹配时在主线程/查询线程长时间无法返回。
+const FULL_SCAN_BUDGET_MS = 8_000;
 
 export interface CodeGraphActivity {
   at: string;
@@ -284,6 +292,13 @@ export class CodeIndexService {
   private readonly settingsDir: string;
   private readonly settingsPath: string;
   private readonly handles = new Map<string, Handle>();
+  /** 外部查询线程注册的释放器：索引文件被迁移/删除前等待它完成（可异步），先让线程关闭 SQLite 连接。 */
+  private readonly externalReleasers = new Set<() => void | Promise<void>>();
+  /**
+   * 维护区间计数：`updateSettings` 切索引目录 / `rebuild` 在 await 释放查询线程期间，
+   * 主线程仍会处理其它请求；计数 > 0 时 activeJobMessageFor 拒绝新查询，避免命中过渡态目录。
+   */
+  private maintenanceDepth = 0;
   private readonly activeJobs = new Map<
     string,
     {
@@ -316,6 +331,16 @@ export class CodeIndexService {
         // 自定义目录暂不可用时由后续读写/状态接口暴露，不让构造阶段整体失败。
       }
     }
+  }
+
+  /** 当前生效的索引目录绝对路径（异步查询客户端据此感知设置变更并重建线程）。 */
+  currentIndexDir(): string {
+    return this.indexDir;
+  }
+
+  /** 构造时传入的数据目录（查询线程需要以同一目录创建独立实例）。 */
+  currentDataDir(): string {
+    return this.dataDir;
   }
 
   // ───────────────────────────── 设置 ─────────────────────────────
@@ -461,7 +486,7 @@ export class CodeIndexService {
     return moved;
   }
 
-  updateSettings(patch: Partial<CodeGraphSettings>): CodeGraphSettings {
+  async updateSettings(patch: Partial<CodeGraphSettings>): Promise<CodeGraphSettings> {
     const cur = this.getSettings();
     const next: CodeGraphSettings = { ...cur };
     if (typeof patch?.enabled === 'boolean') next.enabled = patch.enabled;
@@ -481,19 +506,32 @@ export class CodeIndexService {
       // 先校验/创建目标目录并验证可写，再动后台任务与现有索引。
       this.ensureWritableDir(target);
       const changing = target !== this.indexDir;
-      let moved: Array<{ from: string; to: string }> = [];
       if (changing) {
-        this.cancelBackgroundJobs();
-        for (const key of [...this.handles.keys()]) this.closeHandle(key);
-        moved = this.migrateIndexFiles(this.indexDir, target);
+        // 等待查询线程关库是异步窗口：期间主线程仍会处理其它请求，用 maintenanceDepth 拒绝新查询。
+        this.maintenanceDepth++;
+        try {
+          this.cancelBackgroundJobs();
+          await this.releaseExternalReleasers();
+          for (const key of [...this.handles.keys()]) this.closeHandle(key);
+          const moved = this.migrateIndexFiles(this.indexDir, target);
+          try {
+            this.writeSettings(next);
+          } catch (e: any) {
+            if (moved.length) this.rollbackMoved(moved);
+            throw e instanceof Error ? e : new Error(String(e));
+          }
+          this.indexDir = target;
+          this.settingsCache = next;
+          return { ...next };
+        } finally {
+          this.maintenanceDepth--;
+        }
       }
       try {
         this.writeSettings(next);
       } catch (e: any) {
-        if (moved.length) this.rollbackMoved(moved);
         throw e instanceof Error ? e : new Error(String(e));
       }
-      if (changing) this.indexDir = target;
       this.settingsCache = next;
       return { ...next };
     }
@@ -548,6 +586,35 @@ export class CodeIndexService {
       // ignore
     }
     this.handles.delete(key);
+  }
+
+  /**
+   * 注册外部查询线程的释放器：索引目录迁移、全量重建或后台任务启动前调用并 await，
+   * 让持有独立 SQLite 连接的查询线程先关库并退出（Windows 下文件锁会阻塞 rename/unlink）。返回注销函数。
+   */
+  registerExternalReleaser(releaser: () => void | Promise<void>): () => void {
+    this.externalReleasers.add(releaser);
+    return () => {
+      this.externalReleasers.delete(releaser);
+    };
+  }
+
+  private async releaseExternalReleasers(): Promise<void> {
+    for (const releaser of [...this.externalReleasers]) {
+      try {
+        await releaser();
+      } catch {
+        // 单个释放器失败不阻断主流程；后续文件操作若仍被占用会以明确错误暴露。
+      }
+    }
+  }
+
+  /**
+   * 关闭并移除 root 对应的缓存句柄：查询线程写入新 revision 后由主线程调用，
+   * 使后续 status()/图谱读取重新打开数据库拿到最新状态，而不是在主线程重编译旧句柄。
+   */
+  invalidateHandle(root: string): void {
+    this.closeHandle(this.keyOf(this.canonical(root)));
   }
 
   private assertRootDirectory(canonical: string): void {
@@ -623,39 +690,47 @@ export class CodeIndexService {
     return `索引正在后台${mode === 'rebuild' ? '重建' : '同步'}，完成后会自动刷新，请稍后重试`;
   }
 
-  private guardActiveJob(root: string): void {
+  /** 当前 root 有后台任务在跑（或索引处于维护窗口：切换目录/重建/释放查询线程）时返回错误文案，否则返回 null。 */
+  activeJobMessageFor(root: string): string | null {
     const job = this.activeJobs.get(this.keyOf(this.canonical(root)));
-    if (job) throw new Error(this.activeJobMessage(job.mode));
+    if (job) return this.activeJobMessage(job.mode);
+    if (this.maintenanceDepth > 0) return '代码索引正在维护，请稍后重试';
+    return null;
+  }
+
+  private guardActiveJob(root: string): void {
+    const message = this.activeJobMessageFor(root);
+    if (message) throw new Error(message);
   }
 
   /**
    * 后台全量重建：立即返回旧状态（syncing=true），由 worker 线程解析/写库，完成后回调并广播。
    * 编译后的 Node 环境使用 worker_threads；ts-jest / 单文件运行环境无 worker 但无注入 runner 时退化为同步执行。
    */
-  startBackgroundRebuild(
+  async startBackgroundRebuild(
     root: string,
     info: { workspaceId?: string; workspaceName?: string } = {},
     onDone?: (status: CodeIndexStatus) => void
-  ): CodeIndexStatus {
+  ): Promise<CodeIndexStatus> {
     return this.startBackgroundJob('rebuild', root, info, true, onDone);
   }
 
   /** 后台增量同步，语义与同步版本一致；同一工作区已有任务时直接返回进行中的状态。 */
-  startBackgroundSync(
+  async startBackgroundSync(
     root: string,
     info: { workspaceId?: string; workspaceName?: string } = {},
     opts: { force?: boolean; onDone?: (status: CodeIndexStatus) => void } = {}
-  ): CodeIndexStatus {
+  ): Promise<CodeIndexStatus> {
     return this.startBackgroundJob('sync', root, info, opts.force !== false, opts.onDone);
   }
 
-  private startBackgroundJob(
+  private async startBackgroundJob(
     mode: 'rebuild' | 'sync',
     root: string,
     info: { workspaceId?: string; workspaceName?: string },
     force: boolean,
     onDone?: (status: CodeIndexStatus) => void
-  ): CodeIndexStatus {
+  ): Promise<CodeIndexStatus> {
     const canonical = this.canonical(root);
     this.assertRootDirectory(canonical);
     const key = this.keyOf(canonical);
@@ -673,7 +748,7 @@ export class CodeIndexService {
     }
     // 无后台执行能力（测试 transform 或未编译的源码运行）时保留旧的同步契约。
     if (!this.workerAvailable()) {
-      const final = mode === 'rebuild' ? this.rebuild(canonical, info) : this.sync(canonical, { force, ...info });
+      const final = mode === 'rebuild' ? await this.rebuild(canonical, info) : await this.sync(canonical, { force, ...info });
       try {
         onDone?.(final);
       } catch {
@@ -682,8 +757,6 @@ export class CodeIndexService {
       return final;
     }
     const base = this.status(canonical, info);
-    this.closeHandle(key);
-    this.jobErrors.delete(key);
     const startedAt = new Date().toISOString();
     const runningBase: CodeIndexStatus = {
       ...base,
@@ -695,7 +768,18 @@ export class CodeIndexService {
       jobMode: mode,
     };
     const job = { mode, base: runningBase, startedAt, onDone };
+    // 在 await 之前登记活动任务：等待查询线程释放期间，新查询按 activeJob 文案被拒绝，重复调用返回进行中快照。
     this.activeJobs.set(key, job);
+    // 释放查询线程是异步窗口：等待期间本 root 的查询已由 activeJobs 拒绝，其它 root 的新查询也要由 maintenanceDepth
+    // 拒绝，避免它们被派发到即将被 teardown 的旧线程上悬挂（同时客户端自身也有 releasing 守卫）。
+    this.maintenanceDepth++;
+    try {
+      await this.releaseExternalReleasers();
+    } finally {
+      this.maintenanceDepth--;
+    }
+    this.closeHandle(key);
+    this.jobErrors.delete(key);
     const payload: CodeIndexJobPayload = {
       dataDir: this.dataDir,
       indexDir: this.indexDir,
@@ -757,6 +841,9 @@ export class CodeIndexService {
       db.pragma('journal_mode = WAL');
       db.pragma('synchronous = NORMAL');
       db.pragma('busy_timeout = 3000');
+      // 冷建索引时倒排暂存表与排序合并是主要瓶颈：临时表/排序放内存并加大页缓存，减少临时文件与重复读。
+      db.pragma('temp_store = MEMORY');
+      db.pragma('cache_size = -65536');
       db.exec(`
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS files (
@@ -983,12 +1070,12 @@ export class CodeIndexService {
       const insFile = h.db.prepare(
         'INSERT INTO files(path, language, bytes, lines, mtime, hash, summary, symbols, imports, external, refs, calls, parse_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       );
-      // 每文件词项倒排可能上千行：先批量写入无索引的临时暂存表，变更结束后按主键
+      // 每文件词项倒排可能上千行：先批量写入无索引的临时暂存表，每批结束按主键
       // (term, path, line) 全局排序一次性并入 WITHOUT ROWID 主表。
       // 直接按源文件顺序写入会随机插入 B 树，实测反而比逐行写入慢；暂存表无索引写入快，
       // 排序合并由 SQLite 的批量排序完成，单文件增量与整仓重建都能受益。
       const TERM_BATCH = 300;
-    const batchStatements = new Map<number, SqliteStatement>();
+      const batchStatements = new Map<number, SqliteStatement>();
       const stageTerms = (rows: Array<[string, string, number]>) => {
         if (!rows.length) return;
         let stmt = batchStatements.get(rows.length);
@@ -1007,97 +1094,149 @@ export class CodeIndexService {
         stmt.run(...params);
       };
       const updateStamp = h.db.prepare('UPDATE files SET mtime = ?, bytes = ?, hash = ? WHERE path = ?');
-      const apply = h.db.transaction(() => {
-        h.db.exec('DELETE FROM temp.code_index_term_stage');
-        for (const p of deleted) {
-          delFile.run(p);
-          delTerms.run(p);
+      const processChanged = (f: ScanFile): void => {
+        const abs = path.join(h.root, f.rel);
+        let source = '';
+        let readError: string | null = null;
+        try {
+          source = fs.readFileSync(abs, 'utf8');
+        } catch (e: any) {
+          readError = String(e?.message || e).slice(0, 240);
         }
-        for (const r of hashBackfill) {
-          try {
-            const abs = path.join(h.root, r.path);
-            const source = fs.readFileSync(abs, 'utf8');
-            const hash = crypto.createHash('sha1').update(source).digest('hex');
-            updateStamp.run(r.mtime, r.bytes, hash, r.path);
-          } catch {
-            /* 读取失败的旧行留给下次变更再处理 */
-          }
+        const hash = source ? crypto.createHash('sha1').update(source).digest('hex') : '';
+        const old = existing.get(f.rel);
+        if (!readError && old && old.hash && old.hash === hash) {
+          updateStamp.run(f.mtime, f.size, hash, f.rel);
+          return;
         }
-        for (const f of changed) {
-          const abs = path.join(h.root, f.rel);
-          let source = '';
-          let readError: string | null = null;
+        delFile.run(f.rel);
+        delTerms.run(f.rel);
+        const lang = languageOf(f.rel) || 'text';
+        let data: FileIndexData;
+        if (readError) {
+          data = {
+            path: f.rel, language: lang, bytes: f.size, lines: 0, mtime: f.mtime, summary: '',
+            symbols: [], imports: [], external: [], refs: {}, calls: {},
+            parseError: readError,
+          };
+          parseFailures++;
+        } else {
           try {
-            source = fs.readFileSync(abs, 'utf8');
+            data = parseSourceFile(f.rel, lang, source, f.size, f.mtime);
           } catch (e: any) {
-            readError = String(e?.message || e).slice(0, 240);
-          }
-          const hash = source ? crypto.createHash('sha1').update(source).digest('hex') : '';
-          const old = existing.get(f.rel);
-          if (!readError && old && old.hash && old.hash === hash) {
-            updateStamp.run(f.mtime, f.size, hash, f.rel);
-            continue;
-          }
-          delFile.run(f.rel);
-          delTerms.run(f.rel);
-          const lang = languageOf(f.rel) || 'text';
-          let data: FileIndexData;
-          if (readError) {
             data = {
               path: f.rel, language: lang, bytes: f.size, lines: 0, mtime: f.mtime, summary: '',
               symbols: [], imports: [], external: [], refs: {}, calls: {},
-              parseError: readError,
+              parseError: String(e?.message || e).slice(0, 240),
             };
+            source = '';
             parseFailures++;
-          } else {
-            try {
-              data = parseSourceFile(f.rel, lang, source, f.size, f.mtime);
-            } catch (e: any) {
-              data = {
-                path: f.rel, language: lang, bytes: f.size, lines: 0, mtime: f.mtime, summary: '',
-                symbols: [], imports: [], external: [], refs: {}, calls: {},
-                parseError: String(e?.message || e).slice(0, 240),
-              };
-              source = '';
-              parseFailures++;
-            }
-          }
-          insFile.run(
-            data.path, data.language, data.bytes, data.lines, data.mtime, hash, data.summary,
-            JSON.stringify(data.symbols), JSON.stringify(data.imports), JSON.stringify(data.external),
-            JSON.stringify(data.refs), JSON.stringify(data.calls), data.parseError || null,
-          );
-          if (source) {
-            const terms = fileTerms(source, data.language);
-            const rows: Array<[string, string, number]> = [];
-            for (const [term, lines] of terms) {
-              for (const ln of lines) {
-                rows.push([term, data.path, ln]);
-                if (rows.length >= TERM_BATCH) {
-                  stageTerms(rows.splice(0, rows.length));
-                }
-              }
-            }
-            if (rows.length) stageTerms(rows);
           }
         }
+        insFile.run(
+          data.path, data.language, data.bytes, data.lines, data.mtime, hash, data.summary,
+          JSON.stringify(data.symbols), JSON.stringify(data.imports), JSON.stringify(data.external),
+          JSON.stringify(data.refs), JSON.stringify(data.calls), data.parseError || null,
+        );
+        if (source) {
+          const terms = fileTerms(source, data.language);
+          const rows: Array<[string, string, number]> = [];
+          for (const [term, lines] of terms) {
+            for (const ln of lines) {
+              rows.push([term, data.path, ln]);
+              if (rows.length >= TERM_BATCH) {
+                stageTerms(rows.splice(0, rows.length));
+              }
+            }
+          }
+          if (rows.length) stageTerms(rows);
+        }
+      };
+
+      // 单批事务：清暂存 → 本批写入（deleted/hashBackfill 仅第一批）→ 排序并入词项表 →
+      // 事务内同步 revision 元数据，崩溃/终止后主线程不会拿旧 graphStats 误判。
+      const applyBatch = h.db.transaction((work: () => void) => {
+        h.db.exec('DELETE FROM temp.code_index_term_stage');
+        work();
         h.db.exec(`
           INSERT INTO terms(term, path, line)
           SELECT term, path, line FROM temp.code_index_term_stage
           ORDER BY term, path, line;
           DELETE FROM temp.code_index_term_stage;
         `);
+        h.revision += 1;
+        this.setMeta(h, 'revision', String(h.revision));
       });
-      apply();
-      h.revision += 1;
-      h.graph = null;
-      h.graphRevision = -1;
-      this.setMeta(h, 'revision', String(h.revision));
-      this.setMeta(h, 'builtAt', this.meta(h, 'builtAt') || iso);
-      this.setMeta(h, 'updatedAt', iso);
-      this.setMeta(h, 'files', String(scan.files.length));
-      this.setMeta(h, 'skipped', String(scan.skipped));
-      this.setMeta(h, 'truncated', scan.truncated ? '1' : '0');
+      const runBatch = (work: () => void): void => {
+        const prevRevision = h.revision;
+        try {
+          applyBatch(work);
+        } catch (e) {
+          h.revision = prevRevision;
+          throw e;
+        }
+        h.graph = null;
+        h.graphRevision = -1;
+      };
+
+      // 分批提交：第一批顺带处理删除与哈希回填；changed 按文件数或墙钟耗时切批。
+      // 被终止后已提交批次保留（新 mtime/bytes/hash 与 revision 已落盘），下次 doSync 只重做剩余变更。
+      let cursor = 0;
+      let batchIndex = 0;
+      const setWalAutoCheckpoint = (pages: number): void => {
+        try {
+          h.db.pragma(`wal_autocheckpoint = ${pages}`);
+        } catch {
+          // pragma 设置失败不影响索引写入。
+        }
+      };
+      // 每批 COMMIT 在 WAL 超过默认阈值后会触发一次自动 checkpoint，慢盘上连续多次 checkpoint 会显著拖慢冷建；
+      // 批量写入期间临时关闭，恢复默认后由尾部元数据提交统一触发一次。
+      setWalAutoCheckpoint(0);
+      try {
+        while (batchIndex === 0 || cursor < changed.length) {
+          const isFirst = batchIndex === 0;
+          batchIndex++;
+          const batchStart = Date.now();
+          runBatch(() => {
+            if (isFirst) {
+              for (const p of deleted) {
+                delFile.run(p);
+                delTerms.run(p);
+              }
+              for (const r of hashBackfill) {
+                try {
+                  const abs = path.join(h.root, r.path);
+                  const source = fs.readFileSync(abs, 'utf8');
+                  const hash = crypto.createHash('sha1').update(source).digest('hex');
+                  updateStamp.run(r.mtime, r.bytes, hash, r.path);
+                } catch {
+                  /* 读取失败的旧行留给下次变更再处理 */
+                }
+              }
+            }
+            let processed = 0;
+            while (cursor < changed.length) {
+              processChanged(changed[cursor++]);
+              processed++;
+              if (processed >= SYNC_BATCH_MAX_FILES) break;
+              if (Date.now() - batchStart >= SYNC_BATCH_MAX_MS) break;
+            }
+          });
+        }
+      } finally {
+        setWalAutoCheckpoint(SYNC_WAL_AUTOCHECKPOINT_PAGES);
+      }
+      // 全部批次提交后再一次性落盘状态元数据：中断时 builtAt/lastSyncAt 尚未写入，
+      // 下次同步仍按首建/续建处理。
+      const writeFinalMeta = h.db.transaction(() => {
+        this.setMeta(h, 'builtAt', this.meta(h, 'builtAt') || iso);
+        this.setMeta(h, 'updatedAt', iso);
+        this.setMeta(h, 'files', String(scan.files.length));
+        this.setMeta(h, 'skipped', String(scan.skipped));
+        this.setMeta(h, 'truncated', scan.truncated ? '1' : '0');
+      });
+      writeFinalMeta();
     } else if (isFirstBuild) {
       // 空仓库或全部文件被跳过时也标记为已构建。
       this.setMeta(h, 'builtAt', iso);
@@ -1126,10 +1265,10 @@ export class CodeIndexService {
   }
 
   /** 强制同步：扫描所有索引文件并增量更新。 */
-  sync(
+  async sync(
     root: string,
     opts: { force?: boolean; workspaceId?: string; workspaceName?: string } = {}
-  ): CodeIndexStatus {
+  ): Promise<CodeIndexStatus> {
     this.jobErrors.delete(this.keyOf(this.canonical(root)));
     const h = this.openOrCreate(root);
     const res = this.doSync(h, { force: opts.force !== false });
@@ -1138,31 +1277,38 @@ export class CodeIndexService {
   }
 
   /** 全量重建：删除该根目录的索引库并重新解析。 */
-  rebuild(root: string, info: { workspaceId?: string; workspaceName?: string } = {}): CodeIndexStatus {
+  async rebuild(root: string, info: { workspaceId?: string; workspaceName?: string } = {}): Promise<CodeIndexStatus> {
     const canonical = this.canonical(root);
     const key = this.keyOf(canonical);
     this.assertRootDirectory(canonical);
-    this.jobErrors.delete(key);
-    this.closeHandle(key);
-    const base = this.dbPath(canonical);
-    if (path.dirname(base) !== this.indexDir) throw new Error('非法的索引路径');
-    for (const f of [base, `${base}-wal`, `${base}-shm`]) {
-      try {
-        if (fs.existsSync(f)) fs.unlinkSync(f);
-      } catch {
-        // 关闭后仍被占用时交由 SQLite 重建错误暴露；不吞掉后续错误。
-      }
-    }
-    const h = this.openOrCreate(canonical);
-    this.doSync(h, { force: true });
-    this.recordActivityInternal(h, 'rebuild', `全量重建索引：${this.numMeta(h, 'files')} 个文件`);
-    // 全量重建是低频操作：把 WAL 合并回主库并截断，避免存储占用显示为双倍。
+    // 等待查询线程释放是异步窗口：期间用 maintenanceDepth 拒绝新查询，避免命中即将被删除的索引库。
+    this.maintenanceDepth++;
     try {
-      h.db.pragma('wal_checkpoint(TRUNCATE)');
-    } catch {
-      // 有并发读时留待下次连接关闭/检查点自动合并。
+      this.jobErrors.delete(key);
+      await this.releaseExternalReleasers();
+      this.closeHandle(key);
+      const base = this.dbPath(canonical);
+      if (path.dirname(base) !== this.indexDir) throw new Error('非法的索引路径');
+      for (const f of [base, `${base}-wal`, `${base}-shm`]) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {
+          // 关闭后仍被占用时交由 SQLite 重建错误暴露；不吞掉后续错误。
+        }
+      }
+      const h = this.openOrCreate(canonical);
+      this.doSync(h, { force: true });
+      this.recordActivityInternal(h, 'rebuild', `全量重建索引：${this.numMeta(h, 'files')} 个文件`);
+      // 全量重建是低频操作：把 WAL 合并回主库并截断，避免存储占用显示为双倍。
+      try {
+        h.db.pragma('wal_checkpoint(TRUNCATE)');
+      } catch {
+        // 有并发读时留待下次连接关闭/检查点自动合并。
+      }
+      return this.buildStatus(h, info);
+    } finally {
+      this.maintenanceDepth--;
     }
-    return this.buildStatus(h, info);
   }
 
   private numMeta(h: Handle, key: string): number {
@@ -1588,7 +1734,12 @@ export class CodeIndexService {
     } else {
       // 单字符/纯标点等无法进入词项索引：退化为按核心度扫描源码文件（仍在语料范围内，不离开工作区）。
       const all = [...g.files.keys()].sort((a, b) => (g.scores.get(b) || 0) - (g.scores.get(a) || 0));
+      const deadline = Date.now() + FULL_SCAN_BUDGET_MS;
       outer: for (const p of all) {
+        if (Date.now() > deadline) {
+          truncated = true;
+          break;
+        }
         if (!allowFile(p)) continue;
         const lines = this.readLines(h.root, p, lineCache);
         if (!lines) continue;
@@ -1622,7 +1773,12 @@ export class CodeIndexService {
     const matchedFiles = new Set<string>();
     let truncated = false;
     const all = [...g.files.keys()].sort((a, b) => (g.scores.get(b) || 0) - (g.scores.get(a) || 0));
+    const deadline = Date.now() + FULL_SCAN_BUDGET_MS;
     outer: for (const p of all) {
+      if (Date.now() > deadline) {
+        truncated = true;
+        break;
+      }
       if (fileFilter && !p.toLowerCase().includes(fileFilter)) continue;
       const lines = this.readLines(h.root, p, lineCache);
       if (!lines) continue;
@@ -2303,6 +2459,493 @@ export class CodeIndexService {
   private renderOutline(file: FileIndexData, limit: number): string {
     const list = file.symbols.slice().sort((a, b) => a.line - b.line).slice(0, limit);
     return list.map((s) => `${s.parent ? '  ' : ''}- L${s.line}${s.exported ? ' [导出]' : ''} ${s.kind}${s.parent ? ` ${s.parent}.` : ' '}${s.name} — ${clipLine(s.signature, 100)}`).join('\n');
+  }
+}
+
+// ───────────────────────────── 异步查询客户端 ─────────────────────────────
+
+type QueryWorkerOp = 'search' | 'references' | 'context' | 'impact' | 'graph';
+
+const DEFAULT_QUERY_TIMEOUT_MS = 120_000;
+// 索引准备阶段（冷建/增量同步）的默认超时：大仓库冷建可能耗时数分钟到数十分钟。
+const DEFAULT_INDEX_TIMEOUT_MS = 1_800_000;
+// 主线程迁移/重建索引文件前等待查询线程关库确认（release 消息）的上限；超时直接进入终止步骤。
+const QUERY_RELEASE_WAIT_MS = 2_000;
+// 终止线程后等待其真正退出（exit 事件 / terminate Promise）的兜底上限，避免极端情况下维护流程挂死。
+const QUERY_TERMINATE_WAIT_MS = 2_000;
+// 维护窗口（释放/重建查询线程）内被拒绝的查询与在途查询统一使用的错误文案。
+const QUERY_RELEASE_RESET_MESSAGE = '索引设置已变更，查询线程已重置，请重试';
+
+const QUERY_OP_LABEL: Record<QueryWorkerOp, string> = {
+  search: '代码搜索',
+  references: '代码引用查询',
+  context: '代码上下文查询',
+  impact: '影响面查询',
+  graph: '仓库图谱查询',
+};
+
+export interface CodeIndexQueryClientOptions {
+  /** 主线程 CodeIndexService 实例：提供 dataDir/indexDir 设置、后台任务状态与缓存失效。 */
+  service: CodeIndexService;
+  /** 可选覆盖 worker 脚本路径（测试用）。 */
+  workerFile?: string;
+  /** 可选：查询阶段单请求超时（毫秒），默认 120000。 */
+  requestTimeoutMs?: number;
+  /** 可选：索引准备阶段（ensure/冷建/同步）超时（毫秒），默认 1800000；传 0 表示不设硬超时。 */
+  indexTimeoutMs?: number;
+}
+
+type QueryPhase = 'index' | 'query';
+
+interface QueryClientTask {
+  id: number;
+  op: QueryWorkerOp;
+  root: string;
+  args: unknown[];
+  /** worker 返回后需在主线程失效的句柄根目录（查询根 / 用量根 / 种子根）。 */
+  invalidateRoots: string[];
+  resolve: (value: any) => void;
+  reject: (error: Error) => void;
+}
+
+/** 仅保留约定的可序列化字段，避免把不可克隆对象带进 worker 消息。 */
+function pickQueryOpts<T extends object>(source: T | undefined, keys: Array<keyof T>): Partial<T> {
+  const out: Partial<T> = {};
+  if (!source || typeof source !== 'object') return out;
+  for (const key of keys) {
+    const value = (source as any)[key];
+    if (value !== undefined) (out as any)[key] = value;
+  }
+  return out;
+}
+
+/**
+ * 代码索引查询的异步客户端：懒启动一个常驻 worker_threads 线程，线程内持有独立的 CodeIndexService
+ * （自己的 SQLite 连接与图缓存），主线程只做串行排队与 Promise 包装，避免全量同步/图编译冻结主进程。
+ * 未编译环境（ts-jest / ts-node）或缺少 worker 脚本时回退为同步直调，保持既有测试行为。
+ */
+export class CodeIndexQueryClient {
+  private readonly service: CodeIndexService;
+  private readonly workerFile?: string;
+  private readonly requestTimeoutMs: number;
+  private readonly indexTimeoutMs: number;
+  private worker: Worker | null = null;
+  private workerScript: string | null = null;
+  private workerIndexDir: string | null = null;
+  private nextId = 1;
+  private readonly queue: QueryClientTask[] = [];
+  private inflight: { task: QueryClientTask; timer: NodeJS.Timeout | null; phase: QueryPhase } | null = null;
+  /** 释放/重建查询线程（维护路径）窗口内为 true：新查询直接以「请重试」拒绝，不派发到即将 teardown 的线程上悬挂。 */
+  private releasing = false;
+  private releasePromise: Promise<void> | null = null;
+
+  constructor(options: CodeIndexQueryClientOptions) {
+    if (!options || !options.service) throw new Error('缺少 CodeIndexService 实例');
+    this.service = options.service;
+    const workerFile = typeof options.workerFile === 'string' ? options.workerFile.trim() : '';
+    this.workerFile = workerFile || undefined;
+    const timeout = Number(options.requestTimeoutMs);
+    this.requestTimeoutMs = Number.isFinite(timeout) && timeout > 0 ? Math.floor(timeout) : DEFAULT_QUERY_TIMEOUT_MS;
+    const rawIndexTimeout = options.indexTimeoutMs;
+    if (rawIndexTimeout === undefined || rawIndexTimeout === null) {
+      this.indexTimeoutMs = DEFAULT_INDEX_TIMEOUT_MS;
+    } else {
+      const idxTimeout = Number(rawIndexTimeout);
+      this.indexTimeoutMs = Number.isFinite(idxTimeout) && idxTimeout >= 0 ? Math.floor(idxTimeout) : DEFAULT_INDEX_TIMEOUT_MS;
+    }
+    // 主线程要迁移/重建索引文件时，先 await 让常驻查询线程关闭 SQLite 连接并退出。
+    this.service.registerExternalReleaser(() => this.releaseWorkerForMaintenance());
+  }
+
+  search(root: string, query: string, opts: CodeSearchOptions = {}): Promise<CodeSearchResult> {
+    const serialized = pickQueryOpts(opts, ['workspaceId', 'mode', 'limit', 'file', 'record', 'usageRoot', 'seedRoot']);
+    return this.enqueue<CodeSearchResult>('search', root, [query, serialized], [root, opts.usageRoot, opts.seedRoot]);
+  }
+
+  references(root: string, symbol: string, opts: CodeReferenceOptions = {}): Promise<CodeReferencesResult> {
+    const serialized = pickQueryOpts(opts, ['workspaceId', 'file', 'limit', 'record', 'usageRoot', 'seedRoot']);
+    return this.enqueue<CodeReferencesResult>('references', root, [symbol, serialized], [root, opts.usageRoot, opts.seedRoot]);
+  }
+
+  codeContext(root: string, fileArg: string, opts: CodeContextOptions = {}): Promise<string> {
+    const serialized = pickQueryOpts(opts, ['symbol', 'depth', 'record', 'usageRoot', 'seedRoot']);
+    return this.enqueue<string>('context', root, [fileArg, serialized], [root, opts.usageRoot, opts.seedRoot]);
+  }
+
+  impact(root: string, opts: CodeImpactServiceOptions = {}): Promise<CodeImpactResult> {
+    const serialized = pickQueryOpts(opts, ['file', 'symbol', 'depth', 'includeTests', 'record', 'usageRoot', 'seedRoot']);
+    return this.enqueue<CodeImpactResult>('impact', root, [serialized], [root, opts.usageRoot, opts.seedRoot]);
+  }
+
+  graph(
+    root: string,
+    opts: { workspaceId?: string; workspaceName?: string; limit?: number; focus?: string; depth?: number } = {}
+  ): Promise<CodeGraphData> {
+    const serialized = pickQueryOpts(opts, ['workspaceId', 'workspaceName', 'limit', 'focus', 'depth']);
+    return this.enqueue<CodeGraphData>('graph', root, [serialized], [root]);
+  }
+
+  /** 终止 worker 并拒绝在途/排队请求；幂等；之后再次调用查询方法会重新懒启动 worker。 */
+  close(): void {
+    const closedError = () => new Error('代码查询客户端已关闭');
+    this.failInflight(closedError());
+    if (this.queue.length) {
+      const queued = this.queue.splice(0, this.queue.length);
+      for (const task of queued) task.reject(closedError());
+    }
+    this.teardownWorker();
+  }
+
+  // ───────────── 内部：队列与线程管理 ─────────────
+
+  private enqueue<T>(op: QueryWorkerOp, root: string, args: unknown[], roots: Array<string | undefined>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const invalidateRoots = [...new Set(roots.filter((r): r is string => typeof r === 'string' && !!r.trim()))];
+      this.queue.push({ id: this.nextId++, op, root, args, invalidateRoots, resolve, reject });
+      this.pump();
+    });
+  }
+
+  private pump(): void {
+    if (this.inflight) return;
+    while (this.queue.length) {
+      const task = this.queue.shift()!;
+      // 维护窗口（释放查询线程/切换索引目录）内不派发：直接以「请重试」拒绝，
+      // 否则任务会被发给即将被 teardown 的旧线程，无人回包而挂到超时并阻塞整个队列。
+      if (this.releasing) {
+        task.reject(new Error(QUERY_RELEASE_RESET_MESSAGE));
+        continue;
+      }
+      // 主线程后台任务（重建/同步）占用同一索引库时，与同步 API 的 guardActiveJob 返回一致文案。
+      const blocked = this.activeJobMessage(task.root);
+      if (blocked) {
+        task.reject(new Error(blocked));
+        continue;
+      }
+      const script = this.resolveWorkerScript();
+      if (!script) {
+        this.runSyncFallback(task);
+        continue;
+      }
+      const worker = this.ensureWorker(script);
+      if (!worker) {
+        task.reject(new Error('无法启动代码查询线程'));
+        continue;
+      }
+      this.dispatch(task, worker);
+      return;
+    }
+  }
+
+  private activeJobMessage(root: string): string | null {
+    try {
+      return this.service.activeJobMessageFor(root);
+    } catch {
+      return null;
+    }
+  }
+
+  private resolveWorkerScript(): string | null {
+    if (this.workerFile) return fs.existsSync(this.workerFile) ? path.resolve(this.workerFile) : null;
+    // 未编译环境没有 .js 产物：回退同步直调，保证 ts-jest / ts-node 下行为不变。
+    if (path.extname(__filename) !== '.js') return null;
+    const script = path.join(__dirname, 'codeIndexQueryWorker.js');
+    return fs.existsSync(script) ? script : null;
+  }
+
+  /** 复用常驻 worker；indexDir 或脚本路径变化时终止旧线程并按新配置重建。 */
+  private ensureWorker(script: string): Worker | null {
+    const indexDir = this.service.currentIndexDir();
+    if (this.worker && this.workerScript === script && this.workerIndexDir === indexDir) return this.worker;
+    this.teardownWorker();
+    let worker: Worker;
+    try {
+      worker = new Worker(script, {
+        workerData: { dataDir: this.service.currentDataDir(), indexDir },
+      });
+    } catch {
+      return null;
+    }
+    // 不阻止进程退出；需要常驻时由 worker 自身的事件监听保活。
+    worker.unref();
+    this.worker = worker;
+    this.workerScript = script;
+    this.workerIndexDir = indexDir;
+    worker.on('message', (msg: any) => this.onWorkerMessage(worker, msg));
+    worker.on('error', (err: any) => this.onWorkerFailure(worker, err));
+    worker.on('exit', (code: number) => this.onWorkerExit(worker, code));
+    return worker;
+  }
+
+  private dispatch(task: QueryClientTask, worker: Worker): void {
+    // 派发时先按索引准备阶段计时（冷建/同步可能很慢），worker 回报 stage:'query' 后再切到查询超时。
+    const timer = this.armTimer(task.id, 'index');
+    this.inflight = { task, timer, phase: 'index' };
+    try {
+      worker.postMessage({ id: task.id, op: task.op, root: task.root, args: task.args });
+    } catch (e: any) {
+      this.clearInflight();
+      task.reject(new Error(`代码查询线程通信失败：${e?.message || e || '未知错误'}`));
+      this.pump();
+    }
+  }
+
+  private armTimer(id: number, phase: QueryPhase): NodeJS.Timeout | null {
+    const timeoutMs = phase === 'index' ? this.indexTimeoutMs : this.requestTimeoutMs;
+    if (!(timeoutMs > 0)) return null;
+    const timer = setTimeout(() => this.onTimeout(id, phase), timeoutMs);
+    timer.unref?.();
+    return timer;
+  }
+
+  private onWorkerMessage(worker: Worker, msg: any): void {
+    if (this.worker !== worker) return;
+    const current = this.inflight;
+    if (!current || msg?.id !== current.task.id) return;
+    // 非终态阶段信号（不含 ok）：索引已就绪，重置为查询阶段超时预算后继续等待终态消息。
+    if (msg?.stage === 'query' && typeof msg?.ok !== 'boolean') {
+      if (current.phase === 'index') {
+        if (current.timer) clearTimeout(current.timer);
+        current.phase = 'query';
+        current.timer = this.armTimer(current.task.id, 'query');
+      }
+      return;
+    }
+    this.clearInflight();
+    const { task } = current;
+    // worker 可能已写入索引/用量：失效主线程句柄，避免后续 status() 拿着旧 revision 在主线程重编译图谱。
+    this.invalidateTaskRoots([task]);
+    if (msg?.ok) task.resolve(msg.result);
+    else task.reject(new Error(String(msg?.error || '代码查询失败')));
+    this.pump();
+  }
+
+  private onWorkerFailure(worker: Worker, err: any): void {
+    if (this.worker !== worker) return;
+    // 线程异常前可能已分批写入索引：先失效在途与排队任务涉及的主线程句柄。
+    this.invalidateTaskRoots(this.affectedTasks());
+    this.failInflight(new Error(`代码查询线程异常：${String(err?.message || err || '未知错误')}`));
+    this.teardownWorker();
+    this.pump();
+  }
+
+  private onWorkerExit(worker: Worker, code: number): void {
+    if (this.worker !== worker) return;
+    this.invalidateTaskRoots(this.affectedTasks());
+    this.failInflight(new Error(`代码查询线程异常退出（exit ${code}）`));
+    this.teardownWorker();
+    this.pump();
+  }
+
+  private onTimeout(id: number, phase: QueryPhase): void {
+    const current = this.inflight;
+    if (!current || current.task.id !== id || current.phase !== phase) return;
+    const { task } = current;
+    // 超时线程可能已写入部分索引（分批提交）：失效在途与排队任务涉及的主线程句柄。
+    this.invalidateTaskRoots(this.affectedTasks());
+    this.clearInflight();
+    if (phase === 'index') {
+      task.reject(new Error(`代码索引准备超时（超过 ${this.indexTimeoutMs}ms），已终止后台查询线程`));
+    } else {
+      task.reject(new Error(`${QUERY_OP_LABEL[task.op]}超时（超过 ${this.requestTimeoutMs}ms），已终止后台查询线程`));
+    }
+    // 超时线程可能卡在同步解析/写库：直接终止，后续请求重新懒启动。
+    this.teardownWorker();
+    this.pump();
+  }
+
+  /** 当前在途任务（若有）与排队任务快照：异常/超时/退出路径据此失效主线程缓存句柄。 */
+  private affectedTasks(): QueryClientTask[] {
+    return this.inflight ? [this.inflight.task, ...this.queue] : [...this.queue];
+  }
+
+  /** 对给定任务涉及的所有根目录失效主线程缓存句柄（单项失败不影响其它项，也不影响查询结果/错误返回）。 */
+  private invalidateTaskRoots(tasks: QueryClientTask[]): void {
+    for (const task of tasks) {
+      for (const root of task.invalidateRoots) {
+        try {
+          this.service.invalidateHandle(root);
+        } catch {
+          // 缓存失效失败不影响查询结果/错误返回。
+        }
+      }
+    }
+  }
+
+  private failInflight(error: Error): void {
+    const current = this.inflight;
+    if (!current) return;
+    this.clearInflight();
+    current.task.reject(error);
+  }
+
+  private clearInflight(): void {
+    if (!this.inflight) return;
+    if (this.inflight.timer) clearTimeout(this.inflight.timer);
+    this.inflight = null;
+  }
+
+  /**
+   * 索引目录迁移/全量重建/后台任务启动前由主线程 await 调用：拒绝在途与排队查询，通知线程关闭 SQLite 连接
+   * 并等待确认，随后终止线程并等待其真正退出（下次查询按最新 indexDir 重新懒启动），避免 Windows 文件锁导致 EBUSY。
+   * 全程异步等待，不阻塞主线程事件循环。
+   * 等待窗口内 `releasing=true`：新入队的查询由 pump() 直接以「请重试」拒绝，不会再派发到即将 teardown 的线程上。
+   */
+  private releaseWorkerForMaintenance(): Promise<void> {
+    if (this.releasePromise) return this.releasePromise;
+    this.releasing = true;
+    const pending = this.doReleaseWorkerForMaintenance()
+      .catch(() => {
+        // 释放失败不阻断维护流程：teardown 已尽力终止线程，调用方随后的文件操作仍继续。
+      })
+      .finally(() => {
+        this.releasing = false;
+        this.releasePromise = null;
+        // 兜底：正常情况下维护窗口内入队的任务已被 pump() 拒绝，这里只负责清空残留队列。
+        this.pump();
+      });
+    this.releasePromise = pending;
+    return pending;
+  }
+
+  private async doReleaseWorkerForMaintenance(): Promise<void> {
+    const worker = this.worker;
+    if (!worker) return;
+    // 在途/排队任务可能已让线程分批写入索引或用量：先失效它们涉及的主线程缓存句柄，再拒绝。
+    this.invalidateTaskRoots(this.affectedTasks());
+    const resetError = () => new Error(QUERY_RELEASE_RESET_MESSAGE);
+    this.failInflight(resetError());
+    if (this.queue.length) {
+      const queued = this.queue.splice(0, this.queue.length);
+      for (const task of queued) task.reject(resetError());
+    }
+    await this.waitWorkerReleased(worker);
+    // 无论 ack 是否到达都终止线程并等待退出，确保调用方随后的 unlink/rename 不与其 SQLite 连接竞争。
+    await this.teardownWorkerAndWait(worker);
+  }
+
+  /** 等待查询线程关闭 SQLite 连接（收到 release 的 ack 或线程退出即完成），带超时上限。 */
+  private waitWorkerReleased(worker: Worker): Promise<void> {
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      let timer: NodeJS.Timeout | null = null;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        worker.removeListener('message', onMessage);
+        worker.removeListener('exit', onGone);
+        resolve();
+      };
+      const onMessage = (msg: any) => {
+        if (msg && msg.id === 0 && msg.ok === true) finish();
+      };
+      const onGone = () => finish();
+      timer = setTimeout(finish, QUERY_RELEASE_WAIT_MS);
+      timer.unref?.();
+      worker.on('message', onMessage);
+      worker.once('exit', onGone);
+      try {
+        worker.postMessage({ id: 0, op: 'release' });
+      } catch {
+        // 线程可能已退出或消息未送达：不必再等，交由后续终止步骤兜底。
+        finish();
+      }
+    });
+  }
+
+  /** 取出并清空当前 worker 句柄（不移除监听、不终止），供阻塞与非阻塞 teardown 共用。 */
+  private detachWorker(): Worker | null {
+    const worker = this.worker;
+    this.worker = null;
+    this.workerScript = null;
+    this.workerIndexDir = null;
+    return worker;
+  }
+
+  /** 非阻塞终止 worker（close / 超时 / 线程异常时使用）：移除监听后 fire-and-forget terminate。 */
+  private teardownWorker(): void {
+    const worker = this.detachWorker();
+    if (!worker) return;
+    // 先移除监听：主动终止不应触发 onWorkerExit。
+    try {
+      worker.removeAllListeners();
+    } catch {
+      // ignore
+    }
+    try {
+      void worker.terminate().catch(() => {
+        // 线程可能已自行退出。
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * 维护路径专用：终止 worker 并等待其真正退出（带兜底超时），
+   * 确保调用方随后的 unlink/rename 不与线程内的 SQLite 连接竞争（Windows 文件锁）。
+   */
+  private async teardownWorkerAndWait(target?: Worker): Promise<void> {
+    const worker = this.detachWorker() || target || null;
+    if (!worker) return;
+    // 摘掉消息/错误监听（退出监听里 onWorkerExit 会因 this.worker 已清空而直接返回），避免 teardown 触发异常路径。
+    try {
+      worker.removeAllListeners('message');
+      worker.removeAllListeners('error');
+    } catch {
+      // ignore
+    }
+    let terminating: Promise<number>;
+    try {
+      terminating = worker.terminate();
+    } catch {
+      terminating = Promise.resolve(0);
+    }
+    let timer: NodeJS.Timeout | null = null;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, QUERY_TERMINATE_WAIT_MS);
+      timer.unref?.();
+    });
+    try {
+      await Promise.race([
+        terminating.then(
+          () => undefined,
+          () => undefined
+        ),
+        new Promise<void>((resolve) => worker.once('exit', () => resolve())),
+        timeout,
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private runSyncFallback(task: QueryClientTask): void {
+    try {
+      const result = this.callServiceSync(task.op, task.root, task.args);
+      task.resolve(result);
+    } catch (e: any) {
+      task.reject(e instanceof Error ? e : new Error(String(e)));
+    }
+  }
+
+  private callServiceSync(op: QueryWorkerOp, root: string, args: unknown[]): unknown {
+    const optsAt = (index: number) => (args[index] && typeof args[index] === 'object' ? (args[index] as any) : {});
+    switch (op) {
+      case 'search':
+        return this.service.search(root, String(args[0] ?? ''), optsAt(1) as CodeSearchOptions);
+      case 'references':
+        return this.service.references(root, String(args[0] ?? ''), optsAt(1) as CodeReferenceOptions);
+      case 'context':
+        return this.service.codeContext(root, String(args[0] ?? ''), optsAt(1) as CodeContextOptions);
+      case 'impact':
+        return this.service.impact(root, optsAt(0) as CodeImpactServiceOptions);
+      case 'graph':
+        return this.service.graph(root, optsAt(0));
+      default:
+        throw new Error(`不支持的代码查询类型：${String(op)}`);
+    }
   }
 }
 
