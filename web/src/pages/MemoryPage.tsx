@@ -360,7 +360,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
           <div className="ins-card-head">
             <div>
               <h2>注入与提炼设置</h2>
-              <p>关闭「自动注入」后记忆只保留在库中，不再进入模型上下文；新记忆来自你手动添加或 AI 通过 memory 工具写入。</p>
+              <p>关闭「自动注入」后记忆只保留在库中，不再进入模型上下文；新记忆来自你手动添加或 AI 通过 add_memory 工具写入。</p>
             </div>
           </div>
           <div className="ins-settings-grid">

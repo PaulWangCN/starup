@@ -19,7 +19,7 @@ import {
   isBuiltinToolName,
   normalizeToolArgs,
 } from '../tools';
-import { DEFAULT_AUTONOMY_POLICY, assessToolCall } from '../policy';
+import { AUTO_TOOLS, DEFAULT_AUTONOMY_POLICY, assessToolCall } from '../policy';
 import { toolEventType } from '../taskEvents';
 import { AGENT_DOCS_TOOL_PATH_ARGS, agentDocsTargetForToolCall } from '../agentDocs';
 import { DEFAULT_DOCKER_IMAGE } from '../sandbox';
@@ -160,6 +160,57 @@ describe('canonical ↔ legacy 名称与参数映射', () => {
     }
     expect(isBuiltinToolName('apply_patch')).toBe(false);
     expect(isBuiltinToolName('pwsh')).toBe(false);
+  });
+
+  test('记忆工具改名：6 个具名工具可识别（候选工具已移除），旧名 memory/memory_search/memory_save 仍兼容，只读白名单只放只读新名', () => {
+    const MEMORY_NAMES = [
+      'add_memory',
+      'search_memory',
+      'list_memories',
+      'update_memory',
+      'forget_memory',
+      'consolidate_memories',
+    ];
+    const READONLY_NEW = ['search_memory', 'list_memories'];
+    const WRITE_NEW = [
+      'add_memory',
+      'update_memory',
+      'forget_memory',
+      'consolidate_memories',
+    ];
+    // 候选记忆机制已移除：候选具名工具不再是内置工具名，也不在任何白名单里
+    for (const removed of ['list_memory_candidates', 'decide_memory_candidate', 'dismiss_memory_candidate']) {
+      expect(isBuiltinToolName(removed)).toBe(false);
+      expect(AUTO_TOOLS.has(removed)).toBe(false);
+      expect(DELEGATE_READONLY_TOOL_NAMES.has(removed)).toBe(false);
+    }
+    for (const name of [...MEMORY_NAMES, 'memory', 'memory_search', 'memory_save']) {
+      expect(isBuiltinToolName(name)).toBe(true);
+      expect(AUTO_TOOLS.has(name)).toBe(true);
+    }
+    // 只读子代理白名单：只读新名 + 过渡兼容的 memory_search；写类/裁决类新名与旧 memory 单工具一律不在其中
+    for (const name of [...READONLY_NEW, 'memory_search']) {
+      expect(DELEGATE_READONLY_TOOL_NAMES.has(name)).toBe(true);
+    }
+    for (const name of [...WRITE_NEW, 'memory', 'memory_save']) {
+      expect(DELEGATE_READONLY_TOOL_NAMES.has(name)).toBe(false);
+    }
+    // 只有具名工具进入工具定义（不再暴露旧单工具），旧名只保留执行层兼容
+    const defined = new Set(builtinToolDefs().map((d) => d.function.name));
+    for (const name of MEMORY_NAMES) expect(defined.has(name)).toBe(true);
+    for (const legacy of ['memory', 'memory_search', 'memory_save']) expect(defined.has(legacy)).toBe(false);
+    // delegate 模式策略：只读新名自动放行，写类/裁决类硬拒绝
+    const permissive: any = { categories: {}, tools: {} };
+    for (const name of READONLY_NEW) {
+      const verdict = assessToolCall(name, { query: 'x' }, 'delegate', permissive);
+      expect(verdict.effect).toBe('auto');
+      expect(verdict.hardDeny).toBeUndefined();
+    }
+    for (const name of WRITE_NEW) {
+      const verdict = assessToolCall(name, { text: 'x' }, 'delegate', permissive);
+      expect(verdict.effect).toBe('deny');
+      expect(verdict.hardDeny).toContain('只读子代理只能调用只读检索工具');
+    }
   });
 
   test('normalizeToolArgs：旧键 → canonical 键，canonical 优先，旧键删除，不修改入参', () => {

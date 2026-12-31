@@ -107,13 +107,14 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
   });
 
   test('冷启动指引与正式记忆摘要：不再出现候选段', () => {
-    // 无正式记忆时仍注入最小记忆指引块并落库缓存，让模型知道何时/如何用 memory 工具
+    // 无正式记忆时仍注入最小记忆指引块并落库缓存，让模型知道何时/如何用具名记忆工具
     const emptyDigest = svc.getSessionDigest('s-empty', 'ws-1', { workspacePath: 'D:\\proj' });
     expect(emptyDigest.block).toContain('<memory-context>');
     expect(emptyDigest.block).toContain('</memory-context>');
-    expect(emptyDigest.block).toContain('Use the memory tool');
-    expect(emptyDigest.block).toContain('action=add');
-    expect(emptyDigest.block).not.toContain('action=decide');
+    expect(emptyDigest.block).toContain('search_memory');
+    expect(emptyDigest.block).toContain('list_memories');
+    expect(emptyDigest.block).toContain('add_memory');
+    expect(emptyDigest.block).not.toContain('decide_memory_candidate');
     expect(emptyDigest.block).not.toContain('[candidates]');
     expect(emptyDigest.block).not.toContain('\n[global]');
     expect(emptyDigest.tokens).toBe(Math.ceil(emptyDigest.block.length / 4));
@@ -184,7 +185,7 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
     expect(svc.listArchive(null).length).toBe(0);
   });
 
-  test('会话摘要预算：超出 maxChars 时丢弃旧条目并提示用 memory 工具检索', () => {
+  test('会话摘要预算：超出 maxChars 时丢弃旧条目并提示用 search_memory 检索', () => {
     for (let i = 0; i < 6; i++) {
       now += 1000;
       svc.create({ content: `第${i}条长期偏好：${'内容'.repeat(10)}`, scope: 'user', category: 'preference' });
@@ -192,7 +193,7 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
     svc.updateSettings({ maxInjected: 16, maxChars: 400 });
     const digest = svc.getSessionDigest('s-budget', 'ws-1');
     expect(digest.block.length).toBeLessThan(1400);
-    expect(digest.block).toContain('use the memory tool to search');
+    expect(digest.block).toContain('search_memory');
     expect(digest.block).toContain('第5条'); // 新条目保留
   });
 

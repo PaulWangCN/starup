@@ -846,6 +846,24 @@ function doGrep(args: any, ctx: ToolRunContext): ToolExecutionResult {
   return { success: true, result: out };
 }
 
+/**
+ * 长期记忆具名工具（模型可见的推荐名）：每个工具对应记忆服务的一个 action。
+ * 顺序即工具定义中的顺序：add / search / list / replace / forget / consolidate。
+ * 候选记忆机制已移除，不再有候选查看/裁决工具。
+ * 旧的单工具 `memory` 与 `memory_search` / `memory_save` 仅保留在执行层兼容（见 LEGACY_MEMORY_TOOL_NAMES）。
+ */
+export const MEMORY_TOOL_NAMES: readonly string[] = Object.freeze([
+  'add_memory',
+  'search_memory',
+  'list_memories',
+  'update_memory',
+  'forget_memory',
+  'consolidate_memories',
+]);
+
+/** 旧的记忆工具名（执行层兼容：不再出现在工具定义里，但分派与策略仍认）。 */
+export const LEGACY_MEMORY_TOOL_NAMES: readonly string[] = Object.freeze(['memory', 'memory_search', 'memory_save']);
+
 export function builtinToolDefs(): FunctionToolDef[] {
   const defs: FunctionToolDef[] = [
     {
@@ -1092,37 +1110,16 @@ export function builtinToolDefs(): FunctionToolDef[] {
     {
       type: 'function',
       function: {
-        name: 'memory_search',
-        description: '搜索跨会话长期记忆（用户偏好、项目约定、已确认决策、踩坑经验、重要事实）。当用户提到过去说过的偏好/约定，或需要确认项目背景时先检索，不要凭空假设。',
-        parameters: {
-          type: 'object',
-          properties: {
-            query: { type: 'string', description: '检索关键词或自然语言问题，例如"包管理器 偏好"、"部署 约定"' },
-            limit: { type: 'integer', description: '最多返回条数，默认 8，最大 20' },
-          },
-          required: ['query'],
-        },
-      },
-    },
-    {
-      type: 'function',
-      function: {
-        name: 'memory',
+        name: 'add_memory',
         description:
-          '读写跨会话长期记忆（用户偏好、项目约定、决策、踩坑经验、重要事实）；已保存的事实会在后续会话自动注入（global 对所有会话生效，project 仅当前工作区生效）。' +
-          '何时 search（先查再写）：需要确认用户过去说过的偏好/约定、或项目背景时先 action=search（也可用 list 浏览当前 scope），避免重复写入或凭空假设；' +
-          '何时 add：用户给出持久偏好/约定、做出明确决策、或踩到值得记住的坑时，在结束本轮前用 action=add 记录（一条只写一个事实、≤200 字、不依赖本次会话即可读懂；scope=global 记通用偏好与规则，scope=project 记当前工作区约定）；' +
-          '临时信息、密钥/口令/令牌不要写入。' +
-          'replace 按 id 修正已有条目，forget 删除条目，consolidate 做去重合并与归档。',
+          '新增一条跨会话长期记忆（用户偏好、项目约定、决策、踩坑经验、重要事实）；已保存的事实会在后续会话自动注入（scope=global 对所有会话生效，scope=project 仅当前工作区生效）。' +
+          '何时用：用户给出持久偏好/约定、做出明确决策、或踩到值得记住的坑时，在结束本轮前调用。' +
+          '约定：写之前先用 search_memory 查重（先查再写），避免重复写入或凭空假设；一条只写一个事实、≤200 字、不依赖本次会话即可读懂；' +
+          '临时信息、密钥/口令/令牌不要写入。',
         parameters: {
           type: 'object',
           properties: {
-            action: {
-              type: 'string',
-              enum: ['add', 'replace', 'forget', 'search', 'list', 'consolidate'],
-              description:
-                '动作：search（先查再写）/ list（列出当前 scope 条目）/ add（新增一条事实）/ replace（按 id 修改）/ forget（按 id 删除）/ consolidate（整理去重与归档）。',
-            },
+            text: { type: 'string', description: '事实正文：一条只写一个自包含事实，最多 200 字，脱离本次会话也能读懂。' },
             scope: {
               type: 'string',
               enum: ['global', 'project'],
@@ -1133,11 +1130,96 @@ export function builtinToolDefs(): FunctionToolDef[] {
               enum: ['pref', 'project', 'pitfall', 'decision', 'tool'],
               description: '事实类别：pref（偏好）、project（项目约定）、pitfall（踩坑）、decision（决策）、tool（工具/事实）。',
             },
-            text: { type: 'string', description: '事实正文：一条只写一个自包含事实，最多 200 字，脱离本次会话也能读懂。' },
-            id: { type: 'string', description: '条目 id；replace、forget 必填。' },
-            query: { type: 'string', description: '检索关键词或问题；留空则返回最新的条目。' },
           },
-          required: ['action'],
+          required: ['text'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'search_memory',
+        description:
+          '搜索跨会话长期记忆（用户偏好、项目约定、已确认决策、踩坑经验、重要事实），返回最相关条目的 id、kind、text 与 scope。' +
+          '何时用（先查再写）：用户提到过去说过的偏好/约定，或需要确认项目背景、写入记忆前查重时先检索，不要凭空假设。',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: '检索关键词或自然语言问题，例如"包管理器 偏好"、"部署 约定"' },
+            limit: { type: 'integer', description: '最多返回条数，默认 8，最大 20' },
+            scope: {
+              type: 'string',
+              enum: ['global', 'project'],
+              description: '可选：只查 global（通用偏好/规则）或 project（当前工作区约定）；省略时跨全局+项目检索',
+            },
+          },
+          required: ['query'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'list_memories',
+        description:
+          '列出当前 scope 下已保存的长期记忆条目（最新在前）。何时用：浏览或核对已有事实，而不是按关键词检索（按关键词检索请用 search_memory）。',
+        parameters: {
+          type: 'object',
+          properties: {
+            scope: {
+              type: 'string',
+              enum: ['global', 'project'],
+              description: 'global 对所有会话生效（通用偏好/约定）；project 仅对当前工作区生效（项目约定/踩坑）。默认 global。',
+            },
+            limit: { type: 'integer', description: '最多返回条数，默认 20，最大 100' },
+          },
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'update_memory',
+        description:
+          '按 id 修正一条已有长期记忆的正文（必要时同时修正类别）。何时用：记忆内容过时或不准确，需要就地更新；先 search_memory / list_memories 找到对应的 id，再做最小修正，不要另起一条重复写入。',
+        parameters: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: '要修正的条目 id（来自 search_memory / list_memories 的返回）' },
+            text: { type: 'string', description: '修正后的完整事实正文：一条只写一个自包含事实，最多 200 字，脱离本次会话也能读懂。' },
+            kind: {
+              type: 'string',
+              enum: ['pref', 'project', 'pitfall', 'decision', 'tool'],
+              description: '可选：修正事实类别（pref 偏好 / project 项目约定 / pitfall 踩坑 / decision 决策 / tool 工具）',
+            },
+          },
+          required: ['id', 'text'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'forget_memory',
+        description: '按 id 删除一条长期记忆。何时用：用户明确表示某条偏好/约定已过时或不再适用；先用 search_memory / list_memories 确认 id。',
+        parameters: {
+          type: 'object',
+          properties: {
+            id: { type: 'string', description: '要删除的条目 id（来自 search_memory / list_memories 的返回）' },
+          },
+          required: ['id'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'consolidate_memories',
+        description:
+          '整理长期记忆：对重复/高度相似的条目做去重合并，并把过时条目归档。无需参数；何时用：条目较多、出现明显重复时，或用户要求清理记忆时。',
+        parameters: {
+          type: 'object',
+          properties: {},
         },
       },
     },
@@ -1212,8 +1294,9 @@ export function builtinToolDefs(): FunctionToolDef[] {
 /**
  * 只读子代理可用的检索工具白名单（canonical 规范名）。
  * 工具集层面只对这些工具生成定义；策略层（policy.ts 的 delegate 模式）再硬拒绝白名单之外的任何调用。
- * 注意：delegate_task 本身、write/edit、bash、memory_save、save_artifact、save_browser_evidence、
- * 所有 MCP 工具均不在其中，从根上杜绝写入、发布与递归委派。
+ * 注意：delegate_task 本身、write/edit、bash、写入类记忆工具（add_memory / update_memory / forget_memory /
+ * consolidate_memories，以及旧的 memory / memory_save）、
+ * save_artifact、save_browser_evidence、所有 MCP 工具均不在其中，从根上杜绝写入、发布与递归委派。
  * 过渡期内旧名（read_file/grep_search）由调用方先经 canonicalToolName 归一后再查本白名单；
  * list_dir 仅作为过渡兼容名保留，不再向模型推荐。
  */
@@ -1227,6 +1310,9 @@ export const DELEGATE_READONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   'code_context',
   'code_diagnostics',
   'code_impact',
+  'search_memory',
+  'list_memories',
+  // 过渡兼容只读旧名：旧的 memory_search 只做检索；旧的 memory（含写入 action）与 memory_save 不在白名单内。
   'memory_search',
   'fetch_url',
   'web_search',
@@ -1239,7 +1325,7 @@ export const DELEGATE_TASK_TOOL_DEF: FunctionToolDef = {
   function: {
     name: 'delegate_task',
     description:
-      '把一个自包含的只读调研/代码定位/资料核对任务委派给独立的只读子代理，并同步等待其文字结论。约定优先：不需要用户预先创建 Agent——你可以用 systemPrompt 为这次委派现场定义一位临时专家的职责、关注点与输出要求（例如「资深安全审计员，只检查鉴权边界」）。子代理拥有独立上下文，只能调用 read/glob/grep/code_search/code_references/code_context/code_diagnostics/code_impact/memory_search/fetch_url/web_search/web_fetch，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查或独立专家视角的只读工作；简单一两个文件就能看完的请自己读。',
+      '把一个自包含的只读调研/代码定位/资料核对任务委派给独立的只读子代理，并同步等待其文字结论。约定优先：不需要用户预先创建 Agent——你可以用 systemPrompt 为这次委派现场定义一位临时专家的职责、关注点与输出要求（例如「资深安全审计员，只检查鉴权边界」）。子代理拥有独立上下文，只能调用 read/glob/grep/code_search/code_references/code_context/code_diagnostics/code_impact/search_memory/list_memories/fetch_url/web_search/web_fetch，不能修改文件、执行命令、写入产物、调用 MCP 或再次委派。返回结果是「只读子代理结论（仅供参考）」，主 Agent 必须自行核实关键结论、行号与证据后再采用或写入正式产物。适合需要大量阅读、跨文件定位、独立排查或独立专家视角的只读工作；简单一两个文件就能看完的请自己读。',
     parameters: {
       type: 'object',
       properties: {
@@ -1334,6 +1420,8 @@ const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   'fetch_url',
   'web_search',
   'web_fetch',
+  ...MEMORY_TOOL_NAMES,
+  // 旧的单工具/旧记忆工具名仅保留执行层兼容（不再出现在工具定义里）。
   'memory_search',
   'memory_save',
   'memory',
@@ -1737,6 +1825,26 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
       case 'web_fetch':
         if (!ctx.webSearch) return { success: false, error: '当前运行未启用联网抓取（web_fetch 不可用）' };
         return ctx.webSearch.fetchTool(args, ctx.signal);
+      // 长期记忆具名工具：模型可见的推荐入口，各自映射到记忆服务的一个 action。
+      case 'add_memory':
+        if (!ctx.memory?.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
+        return ctx.memory.memory({ action: 'add', text: args?.text, scope: args?.scope, kind: args?.kind });
+      case 'search_memory':
+        if (!ctx.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
+        return ctx.memory.search({ query: args?.query, limit: args?.limit, scope: args?.scope });
+      case 'list_memories':
+        if (!ctx.memory?.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
+        return ctx.memory.memory({ action: 'list', scope: args?.scope, limit: args?.limit });
+      case 'update_memory':
+        if (!ctx.memory?.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
+        return ctx.memory.memory({ action: 'replace', id: args?.id, text: args?.text, kind: args?.kind });
+      case 'forget_memory':
+        if (!ctx.memory?.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
+        return ctx.memory.memory({ action: 'forget', id: args?.id });
+      case 'consolidate_memories':
+        if (!ctx.memory?.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
+        return ctx.memory.memory({ action: 'consolidate' });
+      // 旧记忆工具名（执行层过渡兼容）：旧的 memory_search / memory_save / memory 分支原样保留。
       case 'memory_search':
         if (!ctx.memory) return { success: false, error: '当前运行未启用长期记忆工具' };
         return ctx.memory.search(args);

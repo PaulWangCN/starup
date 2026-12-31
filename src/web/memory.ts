@@ -43,21 +43,24 @@ const MEMORY_TOOL_ACTIONS = ['add', 'replace', 'forget', 'search', 'list', 'cons
 
 /**
  * 旧版本曾把「待裁决候选」写进摘要缓存：独立的 `[candidates]` 段（其后紧跟 `- (` 候选行）、
- * `Judge each one with memory action=decide ...` 提示行、冷启动时的 `When pending candidate facts ...` 指引行，
- * 以及工具列表里的 `action=search/list/candidates/add/consolidate/decide`。
+ * 候选判定提示行（旧版 `Judge each one with memory action=decide ...` 或具名工具版
+ * `Judge each one with decide_memory_candidate ...`）、冷启动时的 `When pending candidate facts ...` 指引行，
+ * 以及工具列表里的候选工具名（`action=search/list/candidates/add/consolidate/decide` 或
+ * `list_memory_candidates` / `decide_memory_candidate`）。
  * 候选机制已移除：读到这种旧版摘要一律视为失效并重新生成覆盖，绝不注入旧候选段。
  *
  * 判定按旧版摘要的「固定结构行」（行首锚定）逐行匹配，不再对全文任意位置做字面量匹配：
  * 正式记忆行固定以 `- [kind] ` 开头，因此即使某条正式记忆的内容本身含 `[candidates]` / `action=decide` /
- * `candidates/add` / `Store: StarUp long-term memory` 等字面量，也不会被误判为旧版摘要。
+ * `decide_memory_candidate` / `Store: StarUp long-term memory` 等字面量，也不会被误判为旧版摘要。
  */
 const LEGACY_CANDIDATES_HEADER_RE = /^\[candidates\]$/;
 const LEGACY_CANDIDATE_ITEM_RE = /^- \(/;
-const LEGACY_JUDGE_HINT_RE = /^Judge each one with memory action=decide \(promote or dismiss/;
+const LEGACY_JUDGE_HINT_RE = /^Judge each one with (?:memory action=decide|decide_memory_candidate) \(promote or dismiss/;
 const LEGACY_COLDSTART_HINT_RE =
-  /^When pending candidate facts are listed in later sessions, judge each with memory action=decide \(promote or dismiss/;
+  /^When pending candidate facts are listed in later sessions, judge each (?:with memory action=decide|one with decide_memory_candidate) \(promote or dismiss/;
 const LEGACY_STORE_LINE_RE = /^Store: StarUp long-term memory/;
 const LEGACY_STORE_ACTIONS = '(action=search/list/candidates/add/consolidate/decide)';
+const LEGACY_STORE_NAMED_TOOLS = ['list_memory_candidates', 'decide_memory_candidate'];
 
 export function isLegacyCandidateDigest(block: string): boolean {
   const lines = String(block || '').split(/\r?\n/);
@@ -69,7 +72,12 @@ export function isLegacyCandidateDigest(block: string): boolean {
     }
     if (LEGACY_JUDGE_HINT_RE.test(line)) return true;
     if (LEGACY_COLDSTART_HINT_RE.test(line)) return true;
-    if (LEGACY_STORE_LINE_RE.test(line) && line.includes(LEGACY_STORE_ACTIONS)) return true;
+    if (
+      LEGACY_STORE_LINE_RE.test(line) &&
+      (line.includes(LEGACY_STORE_ACTIONS) || LEGACY_STORE_NAMED_TOOLS.some((name) => line.includes(name)))
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -535,7 +543,7 @@ export class WebMemoryService {
   /**
    * 取本会话的记忆摘要块。首次调用时按当前正式记忆生成并落库，之后同一会话复用同一份文本；
    * 相关写操作（记忆增删改、整理、设置变化）会删除缓存，使下一轮重新生成。
-   * 读取缓存时若发现旧版摘要的固定结构行（[candidates] 段 / memory action=decide 提示 / 含 candidates 的工具列表），
+   * 读取缓存时若发现旧版摘要的固定结构行（[candidates] 段 / 旧的候选裁决提示 / 含候选工具名的工具列表），
    * 视为失效并重新生成覆盖；正式记忆内容含相同字面量不会误判。
    * 无正式记忆时返回最小记忆指引块（冷启动），不再返回空串。
    * opts.touch=true 时刷新被注入记忆的 lastUsedAt/useCount。
@@ -590,7 +598,7 @@ export class WebMemoryService {
         chars += line.length + 1;
       }
       if (lines.length === 0) return { text: '', used: [] };
-      const note = omitted > 0 ? `\n…${omitted} more, use the memory tool to search` : '';
+      const note = omitted > 0 ? `\n…${omitted} more, use search_memory to look up the rest` : '';
       return { text: lines.join('\n') + note, used };
     };
 
@@ -604,12 +612,12 @@ export class WebMemoryService {
       sections.push({ title: `[project ${wsLabel}]`, body: projectPick.text });
     }
     // 无正式记忆段（冷启动）：仍注入一份最小记忆指引块并落库缓存，
-    // 避免模型在空库时完全看不到 memory 工具的用法而永不产生记忆；写入后摘要会按失效规则重建。
+    // 避免模型在空库时完全看不到记忆工具的用法而永不产生记忆；写入后摘要会按失效规则重建。
     if (!sections.length) {
       const guidance = renderDigestSections([], [
         'Long-term memory: no durable facts are saved for this session yet (empty store or nothing to inject).',
-        'Use the memory tool when needed: action=search to look up durable facts (search before adding), action=list to browse the current scope.',
-        'Before finishing a turn, if the user stated a durable preference, made a decision, or paid for a pitfall, record it with the memory tool (action=add, one self-contained fact per entry, at most 200 characters). Mention it only when the user would want to change it.',
+        'Use search_memory to look up durable facts (search before adding); use list_memories to browse the current scope.',
+        'Before finishing a turn, if the user stated a durable preference, made a decision, or paid for a pitfall, record it with add_memory (one self-contained fact per entry, at most 200 characters). Mention it only when the user would want to change it.',
       ]);
       this.store.saveMemoryDigest(sid, guidance, this.now());
       return { block: guidance, memories: [], tokens: Math.ceil(guidance.length / 4) };
@@ -617,10 +625,10 @@ export class WebMemoryService {
 
     const extra: string[] = [];
     extra.push(
-      'Store: StarUp long-term memory (global preferences + current workspace project facts, persisted across sessions). Use the memory tool (action=search/list/add/replace/forget/consolidate) when needed.'
+      'Store: StarUp long-term memory (global preferences + current workspace project facts, persisted across sessions). Use search_memory / list_memories / add_memory / update_memory / forget_memory / consolidate_memories when needed.'
     );
     extra.push('Before finishing a turn, if the user stated a durable preference, made a decision, or paid for a pitfall,');
-    extra.push('record it with the memory tool (one fact per entry). Mention it only when the user would want to change it.');
+    extra.push('record it with add_memory (one fact per entry). Mention it only when the user would want to change it.');
 
     const block = renderDigestSections(sections, extra);
     this.store.saveMemoryDigest(sid, block, this.now());
@@ -661,7 +669,7 @@ export class WebMemoryService {
     };
   }
 
-  // ------------------------------------------------------------------ memory 工具（对齐 icex-dsh-memory 单工具多 action）
+  // ------------------------------------------------------------------ 记忆工具内核（具名工具 add_memory 等共享的单工具多 action 实现，对齐 icex-dsh-memory）
   private allRelevantEntries(ctx: MemoryToolContext): MemoryRecord[] {
     const ws = ctx.workspaceId || null;
     const all = this.store.listMemories({ enabled: true, limit: 2000 });
@@ -709,7 +717,9 @@ export class WebMemoryService {
   }
 
   /**
-   * 统一记忆工具入口（单工具多 action）。返回与 icex-dsh-memory 工具同构的 JSON 字符串
+   * 统一记忆工具内核（单工具多 action）：具名记忆工具（add_memory / search_memory / list_memories /
+   * update_memory / forget_memory / consolidate_memories）与旧名 memory / memory_search / memory_save
+   * 都由 tools.ts 归一成同一组 action 参数后进入这里。返回与 icex-dsh-memory 工具同构的 JSON 字符串
    * ：`{ok, action, duplicateOf?, reason?, entries:[{id,kind,text,src,scope}]}`。
    * 参数错误不抛异常，以 `{ok:false, reason}` 返回，便于模型自愈。
    */
