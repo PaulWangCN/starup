@@ -95,6 +95,36 @@ describe('desktop inbox notify · normalizeInboxItems', () => {
     const emptyFallback = normalizeInboxItems([{ id: 'c' }], { fallbackTitle: '   ' });
     expect(emptyFallback[0].title).toBe(DEFAULT_INBOX_NOTIFICATION_TITLE);
   });
+
+  test('保留跳转目标字段 taskId/sessionId/targetKind；缺省不附带，非法 targetKind 丢弃', () => {
+    const items = normalizeInboxItems([
+      { id: 't1', title: '任务', taskId: '  task-1  ', targetKind: 'task' },
+      { id: 'c1', title: '对话', taskId: '', sessionId: '  sess-2  ', targetKind: 'chat' },
+      { id: 'bad', title: '非法目标', taskId: 'task-3', targetKind: 'other' },
+      { id: 'none', title: '无目标字段' },
+    ]);
+    expect(items[0]).toEqual({
+      key: 't1',
+      id: 't1',
+      title: '任务',
+      body: '',
+      taskId: 'task-1',
+      targetKind: 'task',
+    });
+    expect(items[1]).toEqual({
+      key: 'c1',
+      id: 'c1',
+      title: '对话',
+      body: '',
+      sessionId: 'sess-2',
+      targetKind: 'chat',
+    });
+    // targetKind 非已知枚举被丢弃，taskId 仍保留
+    expect(items[2]).toEqual({ key: 'bad', id: 'bad', title: '非法目标', body: '', taskId: 'task-3' });
+    expect('taskId' in items[3]).toBe(false);
+    expect('sessionId' in items[3]).toBe(false);
+    expect('targetKind' in items[3]).toBe(false);
+  });
 });
 
 describe('desktop inbox notify · decideInboxNotifications', () => {
@@ -343,6 +373,43 @@ describe('desktop inbox notify · createInboxNotifier', () => {
     });
     onlyWindow.handleSnapshot({ items: [items[0]], windowBackgrounded: true });
     expect(noInboxEvents).toEqual(['showWindow']);
+  });
+
+  test('点击通知把条目传给 openTarget（优先于 openInbox）或回退 openInbox(item)', () => {
+    const targetEvents: string[] = [];
+    const inboxEvents: string[] = [];
+    let clicked: InboxNotificationItem | undefined;
+    const withTarget = createInboxNotifier({
+      notify: (_item, options) => {
+        options.onClick();
+      },
+      showWindow: () => targetEvents.push('showWindow'),
+      openTarget: (item) => {
+        clicked = item;
+        targetEvents.push(`openTarget:${item.taskId || item.sessionId || 'none'}`);
+      },
+      openInbox: () => inboxEvents.push('openInbox'),
+    });
+    withTarget.handleSnapshot({
+      items: [{ id: 't', title: '任务待验收', taskId: 'task-1', targetKind: 'task' }],
+      windowBackgrounded: true,
+    });
+    expect(targetEvents).toEqual(['showWindow', 'openTarget:task-1']);
+    expect(clicked?.taskId).toBe('task-1');
+    expect(clicked?.targetKind).toBe('task');
+    expect(inboxEvents).toEqual([]);
+
+    const fallbackEvents: string[] = [];
+    const fallback = createInboxNotifier({
+      notify: (_item, options) => options.onClick(),
+      showWindow: () => fallbackEvents.push('showWindow'),
+      openInbox: (item) => fallbackEvents.push(`openInbox:${item.sessionId || item.taskId || 'none'}`),
+    });
+    fallback.handleSnapshot({
+      items: [{ id: 'c', title: '对话提问', sessionId: 'sess-9', targetKind: 'chat' }],
+      windowBackgrounded: true,
+    });
+    expect(fallbackEvents).toEqual(['showWindow', 'openInbox:sess-9']);
   });
 
   test('依赖缺失时安全降级；reset 清空见证集合后可重新通知', () => {

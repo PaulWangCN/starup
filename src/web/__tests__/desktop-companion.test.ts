@@ -137,10 +137,31 @@ describe('collectInboxSnapshot：从 InboxView 提取去重收件箱项', () => 
     ]);
 
     expect(collectInboxSnapshot(view)).toEqual([
-      { id: 'approval:1', key: 'approval:1', title: '任务一', body: '需要批准执行命令' },
-      { id: 'plan:2', key: 'plan:2', title: '计划待确认', body: '详细计划正文' },
-      { id: 'failure:3', key: 'failure:3', title: '任务三', body: '仅详情兜底' },
+      { id: 'approval:1', key: 'approval:1', title: '任务一', body: '需要批准执行命令', taskId: 't1' },
+      { id: 'plan:2', key: 'plan:2', title: '计划待确认', body: '详细计划正文', taskId: 't2' },
+      { id: 'failure:3', key: 'failure:3', title: '任务三', body: '仅详情兜底', taskId: 't3' },
     ]);
+  });
+
+  test('保留跳转目标字段：taskId/sessionId/targetKind；缺省不附带，非法 targetKind 丢弃', () => {
+    const view = inboxView([
+      [
+        { id: 'chat:1', taskTitle: '对话提问', summary: '请确认', sessionId: 'sess-1', targetKind: 'chat' },
+        { id: 'task:1', taskTitle: '任务验收', taskId: '  task-1  ', targetKind: 'task' },
+        { id: 'bad:1', taskTitle: '非法目标', taskId: 'task-2', targetKind: 'bogus' },
+        { id: 'plain', taskTitle: '无目标' },
+      ],
+    ]);
+    const items = collectInboxSnapshot(view);
+    expect(items[0]).toMatchObject({ sessionId: 'sess-1', targetKind: 'chat' });
+    expect(items[0]).not.toHaveProperty('taskId');
+    expect(items[1]).toMatchObject({ taskId: 'task-1', targetKind: 'task' });
+    expect(items[1]).not.toHaveProperty('sessionId');
+    expect(items[2]).toMatchObject({ taskId: 'task-2' });
+    expect(items[2]).not.toHaveProperty('targetKind');
+    expect(items[3]).not.toHaveProperty('taskId');
+    expect(items[3]).not.toHaveProperty('sessionId');
+    expect(items[3]).not.toHaveProperty('targetKind');
   });
 
   test('没有任何标题/摘要/详情时回退默认标题且 body 为空', () => {
