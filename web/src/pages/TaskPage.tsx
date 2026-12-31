@@ -47,6 +47,7 @@ import { AcpRefText } from '../components/chat/AcpRefTag';
 import { Composer } from '../components/chat/Composer';
 import { QueuedMessages } from '../components/chat/QueuedMessages';
 import { MessageAttachments } from '../components/chat/MessageAttachments';
+import { ProcessFoldGroup } from '../components/chat/ProcessFoldGroup';
 import { ModelSwitcher } from '../components/chat/ModelSwitcher';
 import { ThinkingSwitcher } from '../components/chat/ThinkingSwitcher';
 import { Markdown } from '../components/Markdown';
@@ -54,6 +55,7 @@ import { RateLimitBanner } from '../components/RateLimitBanner';
 import { useProviders } from '../hooks/useProviders';
 import { cx } from '../lib/cx';
 import { keepIfSame } from '../lib/snapshot';
+import { buildChatRenderItems } from '../lib/chatTurnGroups';
 import {
   attachmentUploadKind,
   buildTaskMessagePayload,
@@ -120,6 +122,7 @@ import {
   type TaskPhase,
   type TaskReviewComment,
   type UiMessage,
+  type UiToolCall,
   type WorkflowView,
 } from '../types';
 
@@ -380,6 +383,92 @@ function readImageFileAsDataUrl(file: File): Promise<string> {
     reader.onabort = () => reject(new Error('图片读取已取消'));
     reader.readAsDataURL(file);
   });
+}
+
+/**
+ * 「与总控对话」的过程折叠相关轻量渲染（仅任务页使用，样式沿用 .task-* 与 chat.css 的 .process-fold*）。
+ * 过程消息已被 buildChatRenderItems 按同一 runId 收成 process 项，这里只关心怎么把一条消息画出来。
+ */
+
+/** 工具调用 chips（运行中 / 成功 / 失败三态），折叠体内外共用。 */
+function TaskToolChips({ toolCalls }: { toolCalls: UiToolCall[] }) {
+  if (toolCalls.length === 0) return null;
+  return (
+    <div className="task-msg-tools">
+      {toolCalls.map((tc) => (
+        <span
+          key={tc.id}
+          className={cx('task-tool-chip', tc.success === false && 'is-fail')}
+          title={tc.result ?? tc.arguments}
+        >
+          {tc.success === false ? <X size={11} /> : tc.success ? <Check size={11} /> : <Loader2 size={11} />}
+          {tc.name}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** 折叠体内的轻量「思考过程」文本块：任务页不引入重型 Markdown 渲染，只保留可读的纯文本。 */
+function TaskReasoningText({ text }: { text: string }) {
+  return (
+    <div className="task-process-reasoning">
+      <div className="task-process-reasoning-label">思考过程</div>
+      <div className="task-process-reasoning-text">
+        <AcpRefText text={text} />
+      </div>
+    </div>
+  );
+}
+
+/** 过程消息里的非空思考文本（纯空白视为没有）。 */
+function nonEmptyReasoning(message: UiMessage): string | null {
+  const reasoning = message.reasoning;
+  return typeof reasoning === 'string' && reasoning.trim().length > 0 ? reasoning : null;
+}
+
+/** 单条对话消息（原内联渲染抽出，class 与信息保持不变：角色标签、正文、附件、工具 chips、已停止标记、error 样式）。 */
+function TaskChatMessage({ message, agentName }: { message: UiMessage; agentName: string }) {
+  if (message.role === 'error') {
+    return (
+      <div className="task-msg is-error">
+        <AlertTriangle size={13} /> <div>{message.content}</div>
+      </div>
+    );
+  }
+  const isSystem = message.role === 'user' && message.content.startsWith('【自动通知');
+  return (
+    <div className={cx('task-msg', message.role === 'user' ? (isSystem ? 'is-system' : 'is-user') : 'is-agent')}>
+      <div className="task-msg-role">{message.role === 'user' ? (isSystem ? '系统通知' : '你') : agentName}</div>
+      <div className="task-msg-body">
+        {message.content ? (
+          <div className="task-msg-text">
+            <AcpRefText text={message.content} />
+          </div>
+        ) : null}
+        {message.attachments && message.attachments.length > 0 && <MessageAttachments attachments={message.attachments} />}
+        {message.toolCalls && message.toolCalls.length > 0 && <TaskToolChips toolCalls={message.toolCalls} />}
+        {message.stopped ? <div className="task-msg-meta">已停止生成</div> : null}
+      </div>
+    </div>
+  );
+}
+
+/** 折叠展开体里的一步过程：思考文本块 + 正文 + 工具 chips + 已停止标记（沿用 .process-step 的虚线分隔）。 */
+function TaskProcessStep({ message }: { message: UiMessage }) {
+  const reasoning = nonEmptyReasoning(message);
+  return (
+    <div className="process-step task-process-step">
+      {reasoning && <TaskReasoningText text={reasoning} />}
+      {message.content ? (
+        <div className="task-msg-text">
+          <AcpRefText text={message.content} />
+        </div>
+      ) : null}
+      {message.toolCalls && message.toolCalls.length > 0 && <TaskToolChips toolCalls={message.toolCalls} />}
+      {message.stopped ? <div className="task-msg-meta">已停止生成</div> : null}
+    </div>
+  );
 }
 
 export function TaskPage({ taskId }: { taskId: string }) {
@@ -1262,6 +1351,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const openComments = useMemo(() => reviewComments.filter((c) => c.status === 'open'), [reviewComments]);
   const sentCommentCount = reviewComments.length - openComments.length;
   const diffLines = useMemo(() => (fileDiff && !fileDiff.binary ? parseUnifiedDiff(fileDiff.diff ?? '') : []), [fileDiff]);
+
+  // 「与总控对话」过程折叠：同一 runId 且已产出最终回答的 assistant 组收成可展开的「执行过程」折叠条；
+  // 运行中 / 被停止 / 没有最终回答的组由 buildChatRenderItems 原样逐条输出。messages 由 keepIfSame 保持引用，按引用缓存。
+  const chatItems = useMemo(() => buildChatRenderItems(messages), [messages]);
+  const chatAgentName = session?.agentName || '总控';
 
   const selectDiffFile = (path: string) => {
     setDiffFile(path);
@@ -2479,37 +2573,26 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     <Sparkles size={15} /> 还没有对话。描述你想做的东西，总控会直接开始执行、派发子代理并在完成后请你验收。
                   </div>
                 )}
-                {messages.map((m) => {
-                  if (m.role === 'error') {
-                    return (
-                      <div key={m.id} className="task-msg is-error">
-                        <AlertTriangle size={13} /> <div>{m.content}</div>
-                      </div>
-                    );
+                {chatItems.map((item) => {
+                  if (item.kind === 'message') {
+                    return <TaskChatMessage key={item.key} message={item.message} agentName={chatAgentName} />;
                   }
+                  // 已折叠的一轮：先折叠条（过程消息 + 最终回答自身的 reasoning），再在下方正常显示最终回答。
+                  const finalReasoning = nonEmptyReasoning(item.final);
                   return (
-                    <div key={m.id} className={cx('task-msg', m.role === 'user' ? (m.content.startsWith('【自动通知') ? 'is-system' : 'is-user') : 'is-agent')}>
-                      <div className="task-msg-role">
-                        {m.role === 'user' ? (m.content.startsWith('【自动通知') ? '系统通知' : '你') : session?.agentName || '总控'}
-                      </div>
-                      <div className="task-msg-body">
-                        {m.content ? <div className="task-msg-text"><AcpRefText text={m.content} /></div> : null}
-                        {m.attachments && m.attachments.length > 0 && (
-                          <MessageAttachments attachments={m.attachments} />
-                        )}
-                        {m.toolCalls && m.toolCalls.length > 0 && (
-                          <div className="task-msg-tools">
-                            {m.toolCalls.map((tc) => (
-                              <span key={tc.id} className={cx('task-tool-chip', tc.success === false && 'is-fail')} title={tc.result ?? tc.arguments}>
-                                {tc.success === false ? <X size={11} /> : tc.success ? <Check size={11} /> : <Loader2 size={11} />}
-                                {tc.name}
-                              </span>
-                            ))}
+                    <Fragment key={item.key}>
+                      <ProcessFoldGroup stats={item.stats} className="task-process-fold">
+                        {item.process.map((m) => (
+                          <TaskProcessStep key={m.id} message={m} />
+                        ))}
+                        {finalReasoning && (
+                          <div className="process-step task-process-step">
+                            <TaskReasoningText text={finalReasoning} />
                           </div>
                         )}
-                        {m.stopped ? <div className="task-msg-meta">已停止生成</div> : null}
-                      </div>
-                    </div>
+                      </ProcessFoldGroup>
+                      <TaskChatMessage message={item.final} agentName={chatAgentName} />
+                    </Fragment>
                   );
                 })}
                 {session?.running && (
