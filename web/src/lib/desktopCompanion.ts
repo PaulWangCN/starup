@@ -38,12 +38,18 @@ export const COMPANION_RUNNING_TASKS_MAX = 1000;
 export const COMPANION_POLL_INTERVAL_MS = 8000;
 export const COMPANION_DEFAULT_INBOX_TITLE = '新收件箱事项';
 
-/** 跨 IPC 上报的收件箱条目（仅 id/key/title/body）。 */
+/** 跨 IPC 上报的收件箱条目（id/key/title/body 以及可选的跳转目标字段）。 */
 export interface DesktopInboxSnapshotItem {
   id: string;
   key: string;
   title: string;
   body: string;
+  /** 归属任务 id（点击通知后直达 #/tasks/:taskId） */
+  taskId?: string;
+  /** 对话类条目（targetKind==='chat'）所属会话 id（点击通知后直达 #/chat/:sessionId） */
+  sessionId?: string;
+  /** 条目归属目标；缺省按任务处理 */
+  targetKind?: 'task' | 'chat';
 }
 
 export interface CollectInboxOptions {
@@ -123,12 +129,19 @@ export function collectInboxSnapshot(view: unknown, options: CollectInboxOptions
       const titleSource = taskTitle || summary || detail || COMPANION_DEFAULT_INBOX_TITLE;
       const bodySource = summary && summary !== titleSource ? summary : detail !== titleSource ? detail : '';
 
-      items.push({
+      const item: DesktopInboxSnapshotItem = {
         id: key,
         key,
         title: truncateCompanionText(titleSource, titleMax),
         body: truncateCompanionText(bodySource, bodyMax),
-      });
+      };
+      // 跳转目标：仅在存在时附带，保持旧条目的结构不变
+      const taskId = sliceCodepoints(singleLine(toText(record.taskId)), COMPANION_INBOX_KEY_MAX);
+      if (taskId) item.taskId = taskId;
+      const sessionId = sliceCodepoints(singleLine(toText(record.sessionId)), COMPANION_INBOX_KEY_MAX);
+      if (sessionId) item.sessionId = sessionId;
+      if (record.targetKind === 'task' || record.targetKind === 'chat') item.targetKind = record.targetKind;
+      items.push(item);
     }
   }
 

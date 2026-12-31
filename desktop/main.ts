@@ -281,6 +281,13 @@ const inboxNotifier = createInboxNotifier({
       onClick: () => options.onClick(),
     }),
   showWindow: () => showAndFocusMainWindow(),
+  // 点击通知直达：对话提问（targetKind==='chat' 且带 sessionId）→ 会话；否则带 taskId → 任务；再否则收件箱
+  openTarget: (item) => {
+    if (item.targetKind === 'chat' && item.sessionId) sendCommand(`open-session:${item.sessionId}`);
+    else if (item.taskId) sendCommand(`open-task:${item.taskId}`);
+    else if (item.sessionId) sendCommand(`open-session:${item.sessionId}`);
+    else sendCommand('open-inbox');
+  },
   openInbox: () => sendCommand('open-inbox'),
 });
 

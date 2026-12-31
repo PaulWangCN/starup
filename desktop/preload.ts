@@ -16,6 +16,9 @@ interface DesktopInboxItemInput {
   key?: string | number;
   title?: string;
   body?: string;
+  taskId?: string;
+  sessionId?: string;
+  targetKind?: string;
 }
 
 interface SanitizedInboxItem {
@@ -23,6 +26,9 @@ interface SanitizedInboxItem {
   key?: string;
   title?: string;
   body?: string;
+  taskId?: string;
+  sessionId?: string;
+  targetKind?: 'task' | 'chat';
 }
 
 function sanitizeTaskActivityCount(value: unknown): number {
@@ -51,6 +57,12 @@ function sanitizeInboxItems(input: unknown): SanitizedInboxItem[] {
     if (title !== undefined) item.title = title;
     const body = boundedString(record.body, 2000);
     if (body !== undefined) item.body = body;
+    // 跳转目标字段：仅保留安全字符串（<=200）与已知枚举，供通知点击直达任务/会话
+    const taskId = boundedString(record.taskId, 200);
+    if (taskId && taskId.trim()) item.taskId = taskId;
+    const sessionId = boundedString(record.sessionId, 200);
+    if (sessionId && sessionId.trim()) item.sessionId = sessionId;
+    if (record.targetKind === 'task' || record.targetKind === 'chat') item.targetKind = record.targetKind;
     safe.push(item);
   }
   return safe;
@@ -104,7 +116,7 @@ const bridge = {
     ipcRenderer.invoke('desktop:task-activity', sanitizeTaskActivityCount(runningTaskCount)),
 
   /**
-   * 推送收件箱快照（最多 50 条，仅保留 id/key/title/body 字符串）。
+   * 推送收件箱快照（最多 50 条，仅保留 id/key/title/body 与 taskId/sessionId/targetKind 白名单字段）。
    * 主进程按稳定 key 去重，仅在窗口隐藏/未聚焦时通知；返回实际弹出的通知数。
    */
   pushInboxItems: (items: DesktopInboxItemInput[]): Promise<number> =>

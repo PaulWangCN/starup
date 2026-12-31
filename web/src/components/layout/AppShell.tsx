@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  Bell,
+  BellRing,
   CalendarClock,
   Inbox,
   LayoutGrid,
@@ -16,6 +18,18 @@ import { cx } from '../../lib/cx';
 import { api } from '../../api';
 import { useInvalidate } from '../../lib/events';
 import { getDesktopBridge, hasDesktopTitleBar, markPendingNewChat, requestNewChat } from '../../lib/desktop';
+import { setAttentionCount } from '../../lib/attention';
+import {
+  browserNotificationSupported,
+  collectBrowserInboxItems,
+  currentNotificationPermission,
+  decideBrowserNotifications,
+  readBrowserNotifyEnabled,
+  requestBrowserNotificationPermission,
+  showBrowserNotification,
+  writeBrowserNotifyEnabled,
+} from '../../lib/browserNotify';
+import { useToast } from '../ToastProvider';
 import { UpdatePill } from '../update/UpdatePill';
 import { useUpdate } from '../update/UpdateProvider';
 import { DesktopCompanion } from '../desktop/DesktopCompanion';
@@ -69,6 +83,7 @@ export interface AppShellProps {
 export function AppShell({ routeName, children }: AppShellProps) {
   const { theme, toggleTheme } = useTheme();
   const update = useUpdate();
+  const toast = useToast();
   // 菜单命令只在挂载时订阅一次；用 ref 读取最新的更新上下文，避免因状态变化反复重订阅。
   const updateRef = useRef(update);
   updateRef.current = update;
@@ -79,14 +94,71 @@ export function AppShell({ routeName, children }: AppShellProps) {
   const customTitleBar = hasDesktopTitleBar(bridge);
   const routeRef = useRef(routeName);
   routeRef.current = routeName;
+  // 浏览器通知仅非桌面端可用；偏好默认 off，持久化在 localStorage['starup.browserNotify']
+  const [browserNotifyOn, setBrowserNotifyOn] = useState<boolean>(() => !desktop && readBrowserNotifyEnabled());
+  const browserNotifyOnRef = useRef(browserNotifyOn);
+  browserNotifyOnRef.current = browserNotifyOn;
+  // 已见 key 集合：会话内存即可；null 表示尚未建立基线（首个快照只建基线、不补弹旧事项）
+  const seenKeysRef = useRef<Set<string> | null>(null);
+
+  const applyBrowserNotifications = (view: unknown) => {
+    const items = collectBrowserInboxItems(view);
+    if (seenKeysRef.current === null) {
+      // 首个快照只建立基线，避免打开页面时把已有待处理事项全部通知一遍
+      seenKeysRef.current = new Set(
+        decideBrowserNotifications([], items, { hidden: false, enabled: false, permission: 'default' }).nextSeenKeys,
+      );
+      return;
+    }
+    const decision = decideBrowserNotifications(seenKeysRef.current, items, {
+      hidden: document.visibilityState === 'hidden',
+      enabled: !desktop && browserNotifyOnRef.current,
+      permission: currentNotificationPermission(),
+    });
+    seenKeysRef.current = new Set(decision.nextSeenKeys);
+    for (const item of decision.notifications) showBrowserNotification(item);
+  };
 
   const loadInbox = async () => {
     try {
       const res = await api.getInbox();
       setInboxCount(res.total);
+      // 标题栏计数（App.tsx 订阅同一份内存状态，不重复轮询）
+      setAttentionCount(res.total);
+      if (!desktop) applyBrowserNotifications(res);
     } catch {
       /* 角标失败不打扰主流程 */
     }
+  };
+
+  const toggleBrowserNotify = async () => {
+    if (browserNotifyOn) {
+      writeBrowserNotifyEnabled(false);
+      browserNotifyOnRef.current = false;
+      setBrowserNotifyOn(false);
+      toast.info('已关闭浏览器通知');
+      return;
+    }
+    if (!browserNotificationSupported()) {
+      toast.error('当前浏览器不支持系统通知，无法开启浏览器通知');
+      return;
+    }
+    let permission = currentNotificationPermission();
+    if (permission === 'default') {
+      permission = await requestBrowserNotificationPermission();
+    }
+    if (permission === 'denied') {
+      toast.error('浏览器已拒绝通知权限，请在地址栏的站点设置中允许通知后重试');
+      return;
+    }
+    if (permission !== 'granted') {
+      toast.error('未能获得通知权限，浏览器通知未开启');
+      return;
+    }
+    writeBrowserNotifyEnabled(true);
+    browserNotifyOnRef.current = true;
+    setBrowserNotifyOn(true);
+    toast.success('已开启浏览器通知：窗口在后台时，新的待处理事项会弹出系统通知');
   };
 
   useEffect(() => {
@@ -97,11 +169,23 @@ export function AppShell({ routeName, children }: AppShellProps) {
       .then((info) => setVersion(info.version || ''))
       .catch(() => undefined);
     const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') void loadInbox();
+      // 浏览器通知开启时，页面隐藏期间也要继续拉取才能感知新事项；否则沿用原有行为
+      if (document.visibilityState !== 'hidden' || (!desktop && browserNotifyOnRef.current)) void loadInbox();
     }, 8000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 回到前台时刷新并收敛已见集合，避免隐藏期间积压的事项在可见后补弹
+  useEffect(() => {
+    if (desktop) return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') void loadInbox();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [desktop]);
 
   useInvalidate(['inbox', 'tasks', 'workflow', 'approvals'], () => void loadInbox());
 
@@ -112,7 +196,15 @@ export function AppShell({ routeName, children }: AppShellProps) {
     let unsubscribe: (() => void) | undefined;
     try {
       unsubscribe = bridge.onCommand((command) => {
-        if (command === 'open-settings') navigate('/settings');
+        if (command.startsWith('open-task:')) {
+          // 桌面通知点击直达任务主页
+          const taskId = command.slice('open-task:'.length).trim();
+          if (taskId) navigate(`/tasks/${encodeURIComponent(taskId)}`);
+        } else if (command.startsWith('open-session:')) {
+          // 桌面通知点击直达对话会话
+          const sessionId = command.slice('open-session:'.length).trim();
+          if (sessionId) navigate(`/chat/${encodeURIComponent(sessionId)}`);
+        } else if (command === 'open-settings') navigate('/settings');
         else if (command === 'open-inbox') navigate('/inbox');
         else if (command === 'open-models') navigate('/models');
         else if (command === 'show-update') {
@@ -180,6 +272,26 @@ export function AppShell({ routeName, children }: AppShellProps) {
 
         <div className="app-sidebar-foot">
           <UpdatePill />
+          {!desktop && (
+            <button
+              type="button"
+              className={cx('theme-toggle', 'notify-toggle', browserNotifyOn && 'is-on')}
+              onClick={() => void toggleBrowserNotify()}
+              title={
+                browserNotifyOn
+                  ? '浏览器通知已开启：点击关闭；窗口在后台时新的待处理事项会弹出系统通知'
+                  : '浏览器通知已关闭：点击开启；开启后窗口在后台时新的待处理事项会弹出系统通知'
+              }
+              aria-label={browserNotifyOn ? '关闭浏览器通知' : '开启浏览器通知'}
+              aria-pressed={browserNotifyOn}
+            >
+              <span className="theme-toggle-icon" aria-hidden="true">
+                {browserNotifyOn ? <BellRing size={15} /> : <Bell size={15} />}
+              </span>
+              <span className="theme-toggle-label">浏览器通知</span>
+              <span className="theme-toggle-state">{browserNotifyOn ? 'ON' : 'OFF'}</span>
+            </button>
+          )}
           <button
             type="button"
             className="theme-toggle"
