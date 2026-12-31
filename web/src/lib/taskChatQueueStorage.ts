@@ -237,7 +237,7 @@ function makeFallbackFile(spec: RestoredFileSpec): File {
   return base as unknown as File;
 }
 
-function createFileFromParts(parts: BlobPart[], name: string, type: string): File | null {
+function createFileFromParts(parts: Array<string | Uint8Array>, name: string, type: string): File | null {
   try {
     if (typeof File !== 'function') return null;
     return new File(parts, name, { type });
@@ -272,7 +272,7 @@ function restoreImageFile(name: string, dataUrl: string): File {
   const fileName = name || 'image';
   const parsed = parseImageDataUrl(dataUrl);
   if (parsed) {
-    const file = createFileFromParts([parsed.bytes as unknown as BlobPart], fileName, parsed.type);
+    const file = createFileFromParts([parsed.bytes], fileName, parsed.type);
     if (file && typeof file.text === 'function') return file;
   }
   return makeFallbackFile({
