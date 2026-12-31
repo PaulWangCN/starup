@@ -30,50 +30,46 @@ import { Button } from '../components/ui';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
 import { formatDateTime, relativeTime } from '../lib/format';
-import { fmtDuration, taskElapsedMs } from '../lib/taskStatusText';
+import { fmtDuration, normalizePhase, taskElapsedMs } from '../lib/taskStatusText';
 import { keepIfSame } from '../lib/snapshot';
 import { navigate } from '../router';
 
 /** 看板总览按「用户看得见的阶段」分列；等你处理的先单独成列，已取消的收在底部折叠区。 */
-const OVERVIEW_PHASES = ['attention', 'developing', 'delivering', 'awaiting_acceptance', 'delivered'] as const;
+const OVERVIEW_PHASES = ['attention', 'developing', 'awaiting_acceptance', 'done'] as const;
 type BoardLane = (typeof OVERVIEW_PHASES)[number] | 'cancelled';
 
 const LANE_LABELS: Record<BoardLane, string> = {
   attention: '待你处理',
   developing: '执行中',
-  delivering: '交付中',
   awaiting_acceptance: '待你验收',
-  delivered: '已交付',
+  done: '已完成',
   cancelled: '已取消',
 };
 
 const PHASE_DOT: Record<BoardLane, string> = {
   attention: '#e0a84f',
   developing: '#5b86a8',
-  delivering: '#7d8bd6',
   awaiting_acceptance: '#3fa890',
-  delivered: '#5aa877',
+  done: '#5aa877',
   cancelled: '#8a8f9c',
 };
 
 const PHASE_HINT: Record<BoardLane, string> = {
   attention: '处理审批、回答或确认，任务才能继续',
   developing: '需求在对话中澄清，总控直接执行并派发子代理',
-  delivering: '已验收，正在提交 / 合并到基线（冲突自动处理中）',
   awaiting_acceptance: '总控已完成，等你验收',
-  delivered: '你已验收并完成交付闭环',
+  done: '验收通过',
   cancelled: '已取消，历史仍保留',
 };
 
-/** 任务实际所处列：进行中/交付中但需要你决定或处理的任务归入「待你处理」。 */
+/** 任务实际所处列：执行中且需要你决定或处理的任务归入「待你处理」；已完成任务一律留在「已完成」。 */
 function laneOf(t: TaskSummary): BoardLane {
   const p = taskPhase(t);
-  // taskPhase 已把历史 clarifying 并入 developing；这里再兜底一次，保证返回类型落在看板列内。
+  // 已完成任务即使交付失败（attention.kind='delivery'）也留在「已完成」列，失败提示体现在卡片上。
+  if (p === 'done') return 'done';
+  // clarifying 已并入 developing；这里再兜底一次，保证返回类型落在看板列内。
   if (p === 'clarifying') return 'developing';
-  if (p === 'developing' || p === 'delivering') {
-    // delivering 带 attention（kind='delivery'，交付失败 / 合并冲突）表示需要你处理。
-    return t.task?.attention ? 'attention' : p;
-  }
+  if (p === 'developing') return t.task?.attention ? 'attention' : 'developing';
   return p;
 }
 
@@ -156,21 +152,20 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
   const progress = t.progress ?? null;
   const progressLabel = progress?.label?.trim() || null;
 
-  // 进行中（developing）与交付中（delivering）只要后端给出了 attention（等你回复/回答/确认、待审批、失败、
-  // 交付失败/合并冲突等），就展示等待卡片；待验收阶段仍沿用原来的失败/审批例外。已交付/已取消任务不显示等待。
+  // 进行中（developing）只要后端给出了 attention（等你回复/回答/确认、待审批、失败、交付失败/合并冲突等），
+  // 就展示等待卡片；待验收阶段仍沿用原来的失败/审批例外。已完成/已取消任务不进入这里
+  // （已完成任务若交付失败，在下面的 case 'done' 里以「交付待处理」展示）。
   if (
     attention &&
-    phase !== 'delivered' &&
+    phase !== 'done' &&
     phase !== 'cancelled' &&
     (phase === 'developing' ||
-      phase === 'delivering' ||
       attention.kind === 'failure' ||
       attention.kind === 'approval' ||
       attention.kind === 'delivery')
   ) {
     // 交付失败/合并冲突：卡片详情补上冲突文件（若后端 detail 尚未包含）。
-    const conflictFiles =
-      phase === 'delivering' || attention.kind === 'delivery' ? (t.delivery?.conflictFiles ?? []) : [];
+    const conflictFiles = attention.kind === 'delivery' ? (t.delivery?.conflictFiles ?? []) : [];
     const conflictText = conflictFilesText(conflictFiles);
     const detail = attention.detail ?? '';
     const progressDetail =
@@ -199,33 +194,6 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
         tone: running ? 'run' : 'idle',
       };
     }
-    case 'delivering': {
-      // 已验收、交付进行中/待交付：优先展示后端给出的 statusText / hint（如「正在解决合并冲突（第 N 次）」）。
-      const delivery = t.delivery ?? null;
-      const statusText = (t.statusText ?? '').trim();
-      const hint = (t.hint ?? '').trim();
-      const resolving = delivery?.status === 'resolving';
-      const conflictText = conflictFilesText(delivery?.conflictFiles);
-      if (resolving) {
-        const attempts = delivery?.conflictAttempts;
-        const fallback =
-          typeof attempts === 'number' && attempts > 0 ? `正在解决合并冲突（第 ${attempts} 次）` : '正在解决合并冲突';
-        return {
-          ...base,
-          progressText: statusText || fallback,
-          progressDetail: hint || (conflictText ? `冲突文件：${conflictText}` : '大模型正在自动解决合并冲突，完成后继续合并'),
-          ...progressBarOf(progress, null),
-          tone: 'run',
-        };
-      }
-      return {
-        ...base,
-        progressText: statusText || '交付中',
-        progressDetail: hint || '已验收，正在提交 / 合并到基线',
-        ...progressBarOf(progress, null),
-        tone: 'run',
-      };
-    }
     case 'awaiting_acceptance':
       return {
         ...base,
@@ -236,14 +204,36 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
         waitingLabel: '待你验收',
         tone: 'wait',
       };
-    case 'delivered':
+    case 'done': {
+      // 已完成任务若交付失败/合并冲突（后端下发 attention.kind='delivery'），卡片提示待处理并保持「已完成」列。
+      if (attention?.kind === 'delivery') {
+        const conflictFiles = t.delivery?.conflictFiles ?? [];
+        const conflictText = conflictFilesText(conflictFiles);
+        const detail = attention.detail ?? '';
+        const progressDetail =
+          conflictText && !conflictFiles.some((f) => detail.includes(f))
+            ? [detail, `冲突文件：${conflictText}`].filter(Boolean).join(' · ')
+            : detail;
+        return {
+          ...base,
+          progressText: (attention.title ?? '').trim() || '交付待处理',
+          progressDetail,
+          ...progressBarOf(progress, null),
+          waiting: true,
+          waitingLabel: ATTENTION_WAIT_LABEL.delivery ?? '交付待处理',
+          tone: 'danger',
+        };
+      }
       return {
         ...base,
-        progressText: '已交付',
-        progressDetail: '验收通过，交付闭环完成',
+        progressText: '已完成',
+        progressDetail: '验收通过',
         ...progressBarOf(null, 100),
+        waiting: false,
+        waitingLabel: null,
         tone: 'done',
       };
+    }
     default:
       // 已取消：不显示进度条（即使后端 progress 异常为 visible）。
       return {
@@ -260,9 +250,8 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
 
 function taskPhase(t: TaskSummary): TaskPhase {
   const p = (t.task?.phase ?? 'developing') as string;
-  // 旧数据里的需求澄清/计划确认/验证中阶段都已并入执行中，避免任务从看板消失。
-  if (p === 'clarifying' || p === 'plan_review' || p === 'verifying') return 'developing';
-  return p as TaskPhase;
+  // 旧数据里的需求澄清/计划确认/验证中并入执行中，历史 delivering/delivered 归一到已完成，避免任务从看板消失。
+  return normalizePhase(p);
 }
 
 const EMPTY_TASKS: TaskSummary[] = [];
@@ -281,7 +270,7 @@ const TaskElapsed = memo(function TaskElapsed({ task, phase }: { task: TaskSumma
   const ms = taskElapsedMs(task, phase);
   if (ms === null) return null;
   const tip =
-    phase === 'delivered' || phase === 'delivering'
+    phase === 'done'
       ? `任务总时长：创建于 ${formatDateTime(task.createdAt)}，验收于 ${formatDateTime(task.acceptedAt ?? task.updatedAt)}`
       : phase === 'cancelled'
         ? `任务总时长：创建于 ${formatDateTime(task.createdAt)}，已取消`

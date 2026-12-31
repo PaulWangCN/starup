@@ -58,7 +58,7 @@ export interface TaskComposerAvailabilityInput {
   modelMissing: boolean;
   /** 会话的独立 worktree 已被清理（session.worktree?.removedAt 非空） */
   worktreeRemoved: boolean;
-  /** 已验收交付的任务：worktree 清理后仍允许继续反馈（后端会重建工作区并重开任务） */
+  /** 已完成（验收通过）的任务：worktree 清理后仍允许继续反馈（后端会重建工作区并重开任务） */
   delivered: boolean;
 }
 
@@ -69,7 +69,7 @@ export interface TaskComposerAvailability {
 
 /**
  * 与 ChatPanel 的 sendDisabled / sendDisabledReason 同语义：
- * 加载中、未配置模型、worktree 已清理且非已交付任务时禁用发送；已交付任务即使 worktree 已清理也允许反馈。
+ * 加载中、未配置模型、worktree 已清理且非已完成任务时禁用发送；已完成任务即使 worktree 已清理也允许反馈。
  */
 export function taskComposerAvailability(input: TaskComposerAvailabilityInput): TaskComposerAvailability {
   if (!input.hasSession) return { sendDisabled: true, sendDisabledReason: '正在加载会话…' };
@@ -83,8 +83,8 @@ export function taskComposerAvailability(input: TaskComposerAvailabilityInput): 
   return { sendDisabled: false, sendDisabledReason: '' };
 }
 
-/** 已交付任务的输入框占位提示：说明发送后任务会重新进入执行中。 */
-export const TASK_DELIVERED_PLACEHOLDER = '对交付有反馈？直接说，发送后任务会重新进入执行中，总控按反馈继续修改…';
+/** 已完成任务的输入框占位提示：说明发送后任务会重新进入执行中。 */
+export const TASK_DELIVERED_PLACEHOLDER = '任务已完成；发送消息后会重新进入执行中，总控按反馈继续修改…';
 /** 进行中 / 待验收任务的输入框占位提示：保留任务页原有语义（Enter 发送说明由 Composer 底栏提示）。 */
 export const TASK_FEEDBACK_PLACEHOLDER = '继续和总控沟通，或补充要求…';
 

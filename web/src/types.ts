@@ -246,7 +246,7 @@ export interface TaskColumnMeta {
 
 export const TASK_COLUMNS: TaskColumnMeta[] = [
   { key: 'in_progress', label: '执行中', color: '#f0a94a', hint: '总控正在推进任务' },
-  { key: 'done', label: '已完成', color: '#56b980', hint: '总控已完成，等待你验收' },
+  { key: 'done', label: '已完成', color: '#56b980', hint: '验收通过，任务已完成' },
   { key: 'cancelled', label: '已取消', color: '#b07171', hint: '已取消的任务' },
 ];
 
@@ -555,16 +555,16 @@ export interface TaskSummary {
   running: boolean;
   /** 任务创建时刻；卡片「总时长」的起点。 */
   createdAt: number;
-  /** 用户验收通过（已交付）的时刻；未交付为 null。 */
+  /** 用户验收通过（任务进入「已完成」）的时刻；未验收为 null。 */
   acceptedAt: number | null;
   /** 最近一次阶段变更（含取消）的时刻；旧数据可能为 null。 */
   statusChangedAt: number | null;
   updatedAt: number;
-  /** 后端给出的用户可见状态文案（如「正在解决合并冲突（第 2 次）」「已验收，待交付」）；旧后端可能缺失。 */
+  /** 后端给出的用户可见状态文案（如交付失败 / 合并冲突的说明）；旧后端可能缺失。 */
   statusText?: string;
   /** 后端给出的补充说明；旧后端可能缺失。 */
   hint?: string;
-  /** 最近一次交付动作状态（交付中 / 合并冲突诊断用）；旧后端可能缺失。 */
+  /** 最近一次交付动作状态（合并冲突诊断用）；旧后端可能缺失。 */
   delivery?: TaskDeliveryView | null;
 }
 
