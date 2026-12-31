@@ -16,7 +16,7 @@ import { DELEGATE_READONLY_TOOL_NAMES, DELEGATE_TASK_TOOL_DEF, isBuiltinToolName
 jest.setTimeout(90000);
 
 // 只读白名单（canonical 名）；旧名 read_file/grep_search 经 canonicalToolName 归一后同样命中
-const WHITELIST = ['read', 'glob', 'grep', 'list_dir', 'code_search', 'code_references', 'code_context', 'code_diagnostics', 'code_impact', 'memory_search', 'fetch_url', 'web_search', 'web_fetch'];
+const WHITELIST = ['read', 'glob', 'grep', 'list_dir', 'code_search', 'code_references', 'code_context', 'code_diagnostics', 'code_impact', 'search_memory', 'list_memories', 'memory_search', 'fetch_url', 'web_search', 'web_fetch'];
 const NEVER_FOR_CHILD = [
   'delegate_task',
   'write',
@@ -25,7 +25,12 @@ const NEVER_FOR_CHILD = [
   'write_file',
   'edit_file',
   'exec_command',
+  // 旧记忆写别名与具名记忆工具中的写类工具：只读子代理只能调 search_memory / list_memories
   'memory_save',
+  'add_memory',
+  'update_memory',
+  'forget_memory',
+  'consolidate_memories',
   'save_artifact',
   'save_browser_evidence',
   'submit_plan',
@@ -370,7 +375,7 @@ test('策略与工具定义：delegate_task 在 step/review/chat 自动放行，
     expect(a.effect).toBe('auto');
     expect(a.hardDeny).toBeUndefined();
   }
-  for (const forbidden of [...NEVER_FOR_CHILD, 'mcp__github__create_issue', 'memory_save']) {
+  for (const forbidden of [...NEVER_FOR_CHILD, 'mcp__github__create_issue', 'memory_save', 'memory']) {
     const a = assessToolCall(forbidden, {}, 'delegate', denyAll);
     expect(a.effect).toBe('deny');
     expect(a.hardDeny).toContain('只读子代理只能调用只读检索工具');
@@ -409,7 +414,7 @@ test('delegate_task：只读子代理独立运行、动态专家物化、白名�
     expect(p.model).toBe('mock-chat');
     const names = toolNames(p);
     // 只读子代理拿到 canonical 工具定义；list_dir 仅保留为过渡兼容名不再暴露给模型
-    expect(names).toEqual(expect.arrayContaining(['read', 'glob', 'grep', 'memory_search']));
+    expect(names).toEqual(expect.arrayContaining(['read', 'glob', 'grep', 'search_memory']));
     expect(names).not.toContain('list_dir');
     for (const legacy of ['read_file', 'write_file', 'edit_file', 'grep_search', 'exec_command']) {
       expect(names).not.toContain(legacy);

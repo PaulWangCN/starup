@@ -15,7 +15,6 @@ import type {
   GitHabit,
   InboxView,
   MemoryArchiveEntry,
-  MemoryCandidate,
   MemoryCategory,
   MemoryRecord,
   MemoryScope,
@@ -506,25 +505,13 @@ export const api = {
   deleteMemory: (id: string) => request<{ ok: boolean }>('DELETE', `/memory/${enc(id)}`),
   updateMemorySettings: (body: Partial<MemorySettings>) =>
     request<{ settings: MemorySettings }>('PUT', '/memory/settings', body),
-  // workspaceId 可选：不传时请求全部候选（后端按「全部工作区」处理）
-  getMemoryCandidates: (params?: { workspaceId?: string }) =>
-    request<{ candidates: MemoryCandidate[]; stats: MemoryStats }>(
-      'GET',
-      `/memory/candidates${qs({ includeDecided: '1', workspaceId: params?.workspaceId })}`,
-    ),
-  decideMemoryCandidate: (id: string, decision: 'promote' | 'dismiss', reason = '') =>
-    request<{ applied: boolean; message: string; memory: MemoryRecord | null }>(
-      'POST',
-      `/memory/candidates/${enc(id)}/decide`,
-      { decision, reason },
-    ),
   consolidateMemory: () =>
     request<{ result: { merged: number; archived: number; message: string }; stats: MemoryStats }>(
       'POST',
       '/memory/consolidate',
       {},
     ),
-  // workspaceId 可选：不传时请求全部归档（与 getMemoryCandidates 对称）
+  // workspaceId 可选：不传时请求全部归档（后端按「全部工作区」处理）
   getMemoryArchive: (params?: { workspaceId?: string }) =>
     request<{ archive: MemoryArchiveEntry[] }>('GET', `/memory/archive${qs({ workspaceId: params?.workspaceId })}`),
   restoreMemoryArchive: (id: string) =>

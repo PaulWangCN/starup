@@ -16,7 +16,6 @@ import {
 import { api, errMsg, type MemoryPayload } from '../api';
 import type {
   MemoryArchiveEntry,
-  MemoryCandidate,
   MemoryCategory,
   MemoryRecord,
   MemoryScope,
@@ -59,16 +58,14 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [memories, setMemories] = useState<MemoryRecord[]>([]);
   const [settings, setSettings] = useState<MemorySettings | null>(null);
   const [stats, setStats] = useState<MemoryStats | null>(null);
-  const [candidates, setCandidates] = useState<MemoryCandidate[]>([]);
   const [archive, setArchive] = useState<MemoryArchiveEntry[]>([]);
   const [consolidating, setConsolidating] = useState(false);
-  const [busyCandId, setBusyCandId] = useState<string | null>(null);
+  const [busyArchiveId, setBusyArchiveId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // 候选 / 归档面板的加载状态：失败时用页内错误条提示（不标红主列表），并记录是否已完成过一次加载
+  // 归档面板的加载状态：失败时用页内错误条提示（不标红主列表）
   const [sideError, setSideError] = useState<string | null>(null);
-  const [sideLoaded, setSideLoaded] = useState(false);
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState('');
   const [category, setCategory] = useState('');
@@ -100,21 +97,14 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
       setMaxInjected(String(res.settings.maxInjected));
       setMaxChars(String(res.settings.maxChars));
       setError(null);
-      // 候选 / 归档面板单独加载：失败不影响主列表，但必须让失败可见（分别提示，另一侧成功的仍正常展示）
-      const [candRes, archRes] = await Promise.allSettled([api.getMemoryCandidates(), api.getMemoryArchive()]);
-      const sideErrors: string[] = [];
-      if (candRes.status === 'fulfilled') {
-        setCandidates(candRes.value.candidates);
-      } else {
-        sideErrors.push(`候选记忆加载失败：${errMsg(candRes.reason, '请稍后重试')}`);
+      // 归档面板单独加载：失败不影响主列表，但必须让失败可见
+      try {
+        const archRes = await api.getMemoryArchive();
+        setArchive(archRes.archive);
+        setSideError(null);
+      } catch (e) {
+        setSideError(`归档记忆加载失败：${errMsg(e, '请稍后重试')}`);
       }
-      if (archRes.status === 'fulfilled') {
-        setArchive(archRes.value.archive);
-      } else {
-        sideErrors.push(`归档记忆加载失败：${errMsg(archRes.reason, '请稍后重试')}`);
-      }
-      setSideError(sideErrors.length ? sideErrors.join('；') : null);
-      setSideLoaded(true);
     } catch (e) {
       if (!silent) setError(errMsg(e, '加载长期记忆失败'));
     } finally {
@@ -261,19 +251,6 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
     }
   };
 
-  const decideCandidate = async (c: MemoryCandidate, decision: 'promote' | 'dismiss') => {
-    setBusyCandId(c.id);
-    try {
-      const res = await api.decideMemoryCandidate(c.id, decision, decision === 'promote' ? '用户手动采纳' : '用户手动忽略');
-      toast.success(res.message || '候选已处理');
-      await load(true);
-    } catch (e) {
-      toast.error(errMsg(e, '处理候选记忆失败'));
-    } finally {
-      setBusyCandId(null);
-    }
-  };
-
   const consolidate = async () => {
     setConsolidating(true);
     try {
@@ -288,7 +265,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   };
 
   const restoreArchive = async (a: MemoryArchiveEntry) => {
-    setBusyCandId(a.id);
+    setBusyArchiveId(a.id);
     try {
       await api.restoreMemoryArchive(a.id);
       toast.success('已恢复到正式记忆');
@@ -296,13 +273,13 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
     } catch (e) {
       toast.error(errMsg(e, '恢复归档失败'));
     } finally {
-      setBusyCandId(null);
+      setBusyArchiveId(null);
     }
   };
 
   const deleteArchive = async (a: MemoryArchiveEntry) => {
     if (!window.confirm('确定永久删除这条归档记忆吗？')) return;
-    setBusyCandId(a.id);
+    setBusyArchiveId(a.id);
     try {
       await api.deleteMemoryArchive(a.id);
       toast.success('归档记忆已删除');
@@ -310,7 +287,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
     } catch (e) {
       toast.error(errMsg(e, '删除归档失败'));
     } finally {
-      setBusyCandId(null);
+      setBusyArchiveId(null);
     }
   };
 
@@ -341,7 +318,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
                 记忆
               </h2>
               <p className="embed-desc">
-                团队长期记忆 · 跨会话复用：把项目约定、关键决策、偏好和踩坑经验记下来（一条一件事，200 字以内）。新会话首次生成一份固定记忆摘要注入系统提示；对话中出现「记住 / 以后 / 不要 / 必须」等信号词时，相关事实先进入候选，由 AI 裁决、24 小时内你可覆盖，超时未被覆盖才正式生效。
+                团队长期记忆 · 跨会话复用：把项目约定、关键决策、偏好和踩坑经验记下来（一条一件事，200 字以内）。新会话首次生成一份固定记忆摘要注入系统提示；对话中确认的事实由 AI 通过 memory 工具写入正式记忆。
               </p>
             </div>
             <div className="embed-head-side">{headActions}</div>
@@ -352,7 +329,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
           <div>
             <div className="ins-eyebrow"><Brain size={13} /> 团队长期记忆 · 跨会话复用</div>
             <h1>记忆</h1>
-            <p>把项目约定、关键决策、偏好和踩坑经验记下来（一条一件事，200 字以内）。新会话首次生成一份固定记忆摘要注入系统提示；对话中出现「记住 / 以后 / 不要 / 必须」等信号词时，相关事实先进入候选，由 AI 裁决、24 小时内你可覆盖，超时未被覆盖才正式生效。</p>
+            <p>把项目约定、关键决策、偏好和踩坑经验记下来（一条一件事，200 字以内）。新会话首次生成一份固定记忆摘要注入系统提示；对话中确认的事实由 AI 通过 memory 工具写入正式记忆。</p>
           </div>
           <div className="ins-head-actions">{headActions}</div>
         </header>
@@ -374,7 +351,6 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
 
       <section className="ins-stats" aria-label="记忆概览">
         <div className="ins-stat"><span className="ins-stat-label">全部记忆</span><strong>{stats?.total ?? '—'}</strong><span className="ins-stat-sub">已启用 {stats?.enabled ?? 0}</span></div>
-        <div className="ins-stat"><span className="ins-stat-label">待处理候选</span><strong>{stats?.candidates ?? '—'}</strong><span className="ins-stat-sub">来自对话信号词</span></div>
         <div className="ins-stat"><span className="ins-stat-label">已归档</span><strong>{stats?.archived ?? '—'}</strong><span className="ins-stat-sub">合并/超限的旧事实</span></div>
         <div className="ins-stat"><span className="ins-stat-label">被引用次数</span><strong>{stats?.totalUses ?? '—'}</strong><span className="ins-stat-sub">累计注入对话</span></div>
       </section>
@@ -384,17 +360,13 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
           <div className="ins-card-head">
             <div>
               <h2>注入与提炼设置</h2>
-              <p>关闭「自动注入」后记忆只保留在库中，不再进入模型上下文；关闭「自动捕获候选」后仅保留你手动添加或 AI 通过 memory 工具写入的记忆。</p>
+              <p>关闭「自动注入」后记忆只保留在库中，不再进入模型上下文；新记忆来自你手动添加或 AI 通过 add_memory 工具写入。</p>
             </div>
           </div>
           <div className="ins-settings-grid">
             <label className="ins-switch-row">
               <Switch checked={settings.injectionEnabled} onChange={(v) => void patchSettings({ injectionEnabled: v })} label="自动注入记忆" />
               <div><strong>自动注入记忆</strong><span>每个新会话首次生成固定摘要（全局 + 当前项目，新条目优先、预算内展示），同会话内保持不变</span></div>
-            </label>
-            <label className="ins-switch-row">
-              <Switch checked={settings.autoExtract} onChange={(v) => void patchSettings({ autoExtract: v })} label="自动捕获候选记忆" />
-              <div><strong>自动捕获候选记忆</strong><span>用户消息命中触发词时只记录候选（不额外调用模型），由 AI 用 memory 工具裁决，24 小时后未被覆盖才生效</span></div>
             </label>
             <div className="ins-limit-row">
               <Field label="每次最多注入" hint="1 ~ 60 条（每组取最新，全局最多 16、项目最多 12）">
@@ -428,64 +400,6 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
           <input type="checkbox" checked={enabledOnly} onChange={(e) => setEnabledOnly(e.target.checked)} /> 只看已启用
         </label>
       </section>
-
-      {sideLoaded && !sideError && (stats?.candidates ?? 0) > 0 && candidates.length === 0 && (
-        <section className="ins-card" aria-label="候选记忆">
-          <div className="ins-card-head">
-            <div>
-              <h2>候选记忆</h2>
-              <p>
-                统计显示有 {stats?.candidates} 条待处理候选，但候选列表返回 0 条（可能被筛选条件过滤或当前工作区无匹配）。点击右侧按钮重新加载；若仍为空，请检查候选接口返回。
-              </p>
-            </div>
-            <Button variant="secondary" size="sm" icon={<RefreshCw size={13} />} onClick={() => void load(true)}>
-              重新加载候选
-            </Button>
-          </div>
-        </section>
-      )}
-
-      {candidates.length > 0 && (
-        <section className="ins-card" aria-label="候选记忆">
-          <div className="ins-card-head">
-            <div>
-              <h2>候选记忆</h2>
-              <p>来自对话信号词的待定事实。点击「采纳」立即写入正式记忆，点击「忽略」丢弃；不处理时由 AI 在下次对话裁决，24 小时内你可以覆盖。</p>
-            </div>
-          </div>
-          <div className="form-stack">
-            {candidates.map((c) => (
-              <div key={c.id} className="ins-switch-row" style={{ alignItems: 'center' }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 }}>
-                    <Badge variant="outline">{c.scope === 'project' ? '项目' : '全局'}</Badge>
-                    {c.decision ? (
-                      <Badge variant={c.decision === 'promote' ? 'warn' : 'neutral'}>
-                        AI 建议：{c.decision === 'promote' ? '采纳' : '忽略'}
-                      </Badge>
-                    ) : (
-                      <Badge variant="neutral">等待 AI 裁决</Badge>
-                    )}
-                    <span className="ins-mem-meta">来源 {c.src} · {relativeTime(c.createdAt)}</span>
-                  </div>
-                  <div>{c.text}</div>
-                  {c.decision && c.decisionReason && <div className="ins-mem-meta">理由：{c.decisionReason}</div>}
-                </div>
-                {!c.decision && (
-                  <div className="ins-mem-actions">
-                    <button type="button" title="采纳为正式记忆" onClick={() => void decideCandidate(c, 'promote')} disabled={busyCandId === c.id}>
-                      <Check size={13} />
-                    </button>
-                    <button type="button" title="忽略该候选" className="is-danger" onClick={() => void decideCandidate(c, 'dismiss')} disabled={busyCandId === c.id}>
-                      <Eraser size={13} />
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
 
       {loading && !memories.length && !stats ? (
         <div className="ov-loading">正在加载记忆…</div>
@@ -553,10 +467,10 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
                   <div>{a.content}</div>
                 </div>
                 <div className="ins-mem-actions">
-                  <button type="button" title="恢复为正式记忆" onClick={() => void restoreArchive(a)} disabled={busyCandId === a.id}>
+                  <button type="button" title="恢复为正式记忆" onClick={() => void restoreArchive(a)} disabled={busyArchiveId === a.id}>
                     <RotateCcw size={13} />
                   </button>
-                  <button type="button" title="永久删除" className="is-danger" onClick={() => void deleteArchive(a)} disabled={busyCandId === a.id}>
+                  <button type="button" title="永久删除" className="is-danger" onClick={() => void deleteArchive(a)} disabled={busyArchiveId === a.id}>
                     <Eraser size={13} />
                   </button>
                 </div>

@@ -47,6 +47,7 @@ import { AcpRefText } from '../components/chat/AcpRefTag';
 import { Composer } from '../components/chat/Composer';
 import { QueuedMessages } from '../components/chat/QueuedMessages';
 import { MessageAttachments } from '../components/chat/MessageAttachments';
+import { ProcessFoldGroup } from '../components/chat/ProcessFoldGroup';
 import { ModelSwitcher } from '../components/chat/ModelSwitcher';
 import { ThinkingSwitcher } from '../components/chat/ThinkingSwitcher';
 import { Markdown } from '../components/Markdown';
@@ -54,6 +55,7 @@ import { RateLimitBanner } from '../components/RateLimitBanner';
 import { useProviders } from '../hooks/useProviders';
 import { cx } from '../lib/cx';
 import { keepIfSame } from '../lib/snapshot';
+import { buildChatRenderItems } from '../lib/chatTurnGroups';
 import {
   attachmentUploadKind,
   buildTaskMessagePayload,
@@ -109,7 +111,6 @@ import { VerificationRecordView } from '../components/task/VerificationRecordVie
 import {
   type AgentQuestion,
   type ApprovalRequest,
-  type DeliveryAction,
   type GitFileDiff,
   type GitStatus,
   type ReviewCommentSide,
@@ -120,6 +121,7 @@ import {
   type TaskPhase,
   type TaskReviewComment,
   type UiMessage,
+  type UiToolCall,
   type WorkflowView,
 } from '../types';
 
@@ -394,6 +396,92 @@ function readImageFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+/**
+ * 「与总控对话」的过程折叠相关轻量渲染（仅任务页使用，样式沿用 .task-* 与 chat.css 的 .process-fold*）。
+ * 过程消息已被 buildChatRenderItems 按同一 runId 收成 process 项，这里只关心怎么把一条消息画出来。
+ */
+
+/** 工具调用 chips（运行中 / 成功 / 失败三态），折叠体内外共用。 */
+function TaskToolChips({ toolCalls }: { toolCalls: UiToolCall[] }) {
+  if (toolCalls.length === 0) return null;
+  return (
+    <div className="task-msg-tools">
+      {toolCalls.map((tc) => (
+        <span
+          key={tc.id}
+          className={cx('task-tool-chip', tc.success === false && 'is-fail')}
+          title={tc.result ?? tc.arguments}
+        >
+          {tc.success === false ? <X size={11} /> : tc.success ? <Check size={11} /> : <Loader2 size={11} />}
+          {tc.name}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** 折叠体内的轻量「思考过程」文本块：任务页不引入重型 Markdown 渲染，只保留可读的纯文本。 */
+function TaskReasoningText({ text }: { text: string }) {
+  return (
+    <div className="task-process-reasoning">
+      <div className="task-process-reasoning-label">思考过程</div>
+      <div className="task-process-reasoning-text">
+        <AcpRefText text={text} />
+      </div>
+    </div>
+  );
+}
+
+/** 过程消息里的非空思考文本（纯空白视为没有）。 */
+function nonEmptyReasoning(message: UiMessage): string | null {
+  const reasoning = message.reasoning;
+  return typeof reasoning === 'string' && reasoning.trim().length > 0 ? reasoning : null;
+}
+
+/** 单条对话消息（原内联渲染抽出，class 与信息保持不变：角色标签、正文、附件、工具 chips、已停止标记、error 样式）。 */
+function TaskChatMessage({ message, agentName }: { message: UiMessage; agentName: string }) {
+  if (message.role === 'error') {
+    return (
+      <div className="task-msg is-error">
+        <AlertTriangle size={13} /> <div>{message.content}</div>
+      </div>
+    );
+  }
+  const isSystem = message.role === 'user' && message.content.startsWith('【自动通知');
+  return (
+    <div className={cx('task-msg', message.role === 'user' ? (isSystem ? 'is-system' : 'is-user') : 'is-agent')}>
+      <div className="task-msg-role">{message.role === 'user' ? (isSystem ? '系统通知' : '你') : agentName}</div>
+      <div className="task-msg-body">
+        {message.content ? (
+          <div className="task-msg-text">
+            <AcpRefText text={message.content} />
+          </div>
+        ) : null}
+        {message.attachments && message.attachments.length > 0 && <MessageAttachments attachments={message.attachments} />}
+        {message.toolCalls && message.toolCalls.length > 0 && <TaskToolChips toolCalls={message.toolCalls} />}
+        {message.stopped ? <div className="task-msg-meta">已停止生成</div> : null}
+      </div>
+    </div>
+  );
+}
+
+/** 折叠展开体里的一步过程：思考文本块 + 正文 + 工具 chips + 已停止标记（沿用 .process-step 的虚线分隔）。 */
+function TaskProcessStep({ message }: { message: UiMessage }) {
+  const reasoning = nonEmptyReasoning(message);
+  return (
+    <div className="process-step task-process-step">
+      {reasoning && <TaskReasoningText text={reasoning} />}
+      {message.content ? (
+        <div className="task-msg-text">
+          <AcpRefText text={message.content} />
+        </div>
+      ) : null}
+      {message.toolCalls && message.toolCalls.length > 0 && <TaskToolChips toolCalls={message.toolCalls} />}
+      {message.stopped ? <div className="task-msg-meta">已停止生成</div> : null}
+    </div>
+  );
+}
+
 export function TaskPage({ taskId }: { taskId: string }) {
   const toast = useToast();
   // 输入区复用的模型 / 思考强度切换器需要全局模型配置。
@@ -467,12 +555,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
   /** 当前勾选对应的验证记录签名；签名变化（出现新的验证记录）时重置为全选。 */
   const acceptSelectionSigRef = useRef('');
   const acceptKeysRef = useRef<string[]>([]);
-  // ---------- 成果事实包与交付动作（验收只标记状态；提交/合并/推送由用户按需触发） ----------
+  // ---------- 成果事实包（验收只标记状态，只读展示代码位置 / 验证证据 / git 习惯 / 最近交付） ----------
   const [outcome, setOutcome] = useState<TaskOutcomeView | null>(null);
   const [outcomeLoading, setOutcomeLoading] = useState(false);
   const [outcomeError, setOutcomeError] = useState<string | null>(null);
-  const [deliveryAction, setDeliveryAction] = useState<DeliveryAction | null>(null);
-  const [deliveryError, setDeliveryError] = useState<string | null>(null);
   const outcomeSeqRef = useRef(0);
   const aliveRef = useRef(true);
   const diffRef = useRef<HTMLDivElement | null>(null);
@@ -535,7 +621,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     [taskId],
   );
 
-  // 成果事实包（代码位置 / 改动概况 / 验证证据 / git 习惯 / 最近交付）：只读，验收后与每次交付动作后重新拉取。
+  // 成果事实包（代码位置 / 改动概况 / 验证证据 / git 习惯 / 最近交付）：只读，验收后与任务事件更新后重新拉取。
   const loadOutcome = useCallback(
     async (silent = false) => {
       const seq = ++outcomeSeqRef.current;
@@ -564,8 +650,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setOutcome(null);
     setOutcomeError(null);
     setOutcomeLoading(false);
-    setDeliveryAction(null);
-    setDeliveryError(null);
     setLoading(true);
     setTab('overview');
     setEventPhase('all');
@@ -637,7 +721,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
       setOutcome(null);
       setOutcomeError(null);
       setOutcomeLoading(false);
-      setDeliveryError(null);
       return;
     }
     void loadOutcome(false);
@@ -803,7 +886,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         await api.acceptTask(taskId);
         await loadOutcome(true);
       },
-      '已接受交付；代码仍保留在任务分支 / 工作树，可在「成果与交付」按需提交、合并或推送',
+      '已接受交付；代码仍保留在任务分支 / 工作树',
     );
 
   // ---------- 只读验证连续多轮未通过：三选一决策 ----------
@@ -829,7 +912,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
 
   const acceptVerificationDelivery = () => {
     const ok = window.confirm(
-      '验收当前交付？\n\n这会跳过验证门禁：当前交付并未通过只读验证。\n确认后任务会进入「待验收」，你仍需要在待验收卡片上点击「接受交付」才会正式验收；验收只标记状态，代码保留在任务分支 / 工作树，可在「成果与交付」按需提交、合并或推送。',
+      '验收当前交付？\n\n这会跳过验证门禁：当前交付并未通过只读验证。\n确认后任务会进入「待验收」，你仍需要在待验收卡片上点击「接受交付」才会正式验收；验收只标记状态，代码保留在任务分支 / 工作树。',
     );
     if (!ok) return;
     void run(
@@ -837,36 +920,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
       () => api.verificationAccept(taskId),
       '已跳过验证门禁进入待验收，请确认后点击「接受交付」',
     );
-  };
-
-  // 交付动作：commit（可逆）/ merge / push，均由用户点击触发；未获工作区约定授权时面板先弹确认。
-  const deliver = async (action: DeliveryAction, confirmed: boolean) => {
-    if (deliveryAction) return;
-    setDeliveryAction(action);
-    setDeliveryError(null);
-    try {
-      const res = await api.deliverAction(taskId, action, confirmed);
-      if (!aliveRef.current) return;
-      if (res.outcome) setOutcome((prev) => keepIfSame(prev, res.outcome ?? null));
-      const latest = res.delivery ?? res.outcome?.delivery ?? null;
-      if (latest && latest.status === 'failed') {
-        const msg = latest.error?.trim() || `${action === 'commit' ? '提交' : action === 'merge' ? '合并' : '推送'}失败`;
-        setDeliveryError(msg);
-        toast.error(msg);
-      } else {
-        toast.success(
-          action === 'commit' ? '已提交到任务分支（工作树与分支保留）' : action === 'merge' ? '已合并到基线分支' : '已推送到远端',
-        );
-      }
-      await load(true);
-      await loadOutcome(true);
-    } catch (err) {
-      const msg = errMsg(err, '交付动作失败');
-      if (aliveRef.current) setDeliveryError(msg);
-      toast.error(msg);
-    } finally {
-      if (aliveRef.current) setDeliveryAction(null);
-    }
   };
 
   const agents = wf?.agents ?? [];
@@ -894,7 +947,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   });
   const reviewRuns = (wf?.runs ?? []).filter((r) => r.kind === 'review');
   const ended = phase === 'done' || phase === 'cancelled';
-  // 已完成：验收通过后任务即结束（交付动作只是「成果与交付」里的按需操作，不再是一个阶段）。
+  // 已完成：验收通过后任务即结束（交付记录不再是一个阶段）。
   // 概览「此刻」卡片在此时展示交付结果模块；交付失败/合并冲突通过 attention + 交付徽标提示。
   const completedState = ended && phase !== 'cancelled';
   // 交付冲突文件（用于 attention=delivery 的横幅/提示补充展示）。
@@ -1349,6 +1402,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const openComments = useMemo(() => reviewComments.filter((c) => c.status === 'open'), [reviewComments]);
   const sentCommentCount = reviewComments.length - openComments.length;
   const diffLines = useMemo(() => (fileDiff && !fileDiff.binary ? parseUnifiedDiff(fileDiff.diff ?? '') : []), [fileDiff]);
+
+  // 「与总控对话」过程折叠：同一 runId 且已产出最终回答的 assistant 组收成可展开的「执行过程」折叠条；
+  // 运行中 / 被停止 / 没有最终回答的组由 buildChatRenderItems 原样逐条输出。messages 由 keepIfSame 保持引用，按引用缓存。
+  const chatItems = useMemo(() => buildChatRenderItems(messages), [messages]);
+  const chatAgentName = aiLabel;
 
   const selectDiffFile = (path: string) => {
     setDiffFile(path);
@@ -1903,7 +1961,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               </p>
             )}
             {attention.kind === 'delivery' && (
-              <p className="task-banner-hint">可在下方「成果与交付」重试合并 / 推送，或在「与 AI 对话」里继续反馈。</p>
+              <p className="task-banner-hint">可在下方「与 AI 对话」里继续反馈。</p>
             )}
           </div>
         </div>
@@ -2434,7 +2492,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                       )}
                       <p className="task-accept-note">
                         接受交付只标记任务完成，不会执行任何 git 操作；代码保留在任务分支 / 工作树（当前分支：
-                        {session?.branch ?? '当前分支'}），验收后可在下方「成果预览」里按需提交、合并或推送。
+                        {session?.branch ?? '当前分支'}）。
                       </p>
                       <div className="task-now-details-actions">
                         <Button variant="secondary" size="sm" icon={<FileText size={14} />} onClick={() => setReportOpen(true)}>
@@ -2446,9 +2504,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
                         outcome={outcome}
                         loading={outcomeLoading}
                         error={outcomeError}
-                        busyAction={deliveryAction}
-                        actionError={deliveryError}
-                        onDeliver={(action, confirmed) => void deliver(action, confirmed)}
                         onRefresh={() => void loadOutcome(false)}
                       />
                     </div>
@@ -2477,7 +2532,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   </div>
                   <p className="task-muted">
                     {deliveryAttention
-                      ? '验收已通过，任务即为「已完成」；但交付动作（提交 → 合并到基线 → 推送）尚未成功。展开下方「查看交付详情与成果」可重试合并 / 推送，或在下方「与 AI 对话」继续反馈。'
+                      ? '验收已通过，任务即为「已完成」；但交付动作（提交 → 合并到基线 → 推送）尚未成功。可在下方「与 AI 对话」继续反馈。'
                       : '任务已完成，仍可继续反馈：在下方「与 AI 对话」里说明哪里不符合预期，任务会重新进入「执行中」，AI 会按你的反馈在同一任务中继续修改并再次提交验收。'}
                   </p>
                   <details className="task-now-details">
@@ -2497,9 +2552,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
                         outcome={outcome}
                         loading={outcomeLoading}
                         error={outcomeError}
-                        busyAction={deliveryAction}
-                        actionError={deliveryError}
-                        onDeliver={(action, confirmed) => void deliver(action, confirmed)}
                         onRefresh={() => void loadOutcome(false)}
                       />
                     </div>
@@ -2657,37 +2709,26 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     <Sparkles size={15} /> 还没有对话。描述你想做的东西，AI 会直接开始执行、派发子代理并在完成后请你验收。
                   </div>
                 )}
-                {messages.map((m) => {
-                  if (m.role === 'error') {
-                    return (
-                      <div key={m.id} className="task-msg is-error">
-                        <AlertTriangle size={13} /> <div>{m.content}</div>
-                      </div>
-                    );
+                {chatItems.map((item) => {
+                  if (item.kind === 'message') {
+                    return <TaskChatMessage key={item.key} message={item.message} agentName={chatAgentName} />;
                   }
+                  // 已折叠的一轮：先折叠条（过程消息 + 最终回答自身的 reasoning），再在下方正常显示最终回答。
+                  const finalReasoning = nonEmptyReasoning(item.final);
                   return (
-                    <div key={m.id} className={cx('task-msg', m.role === 'user' ? (m.content.startsWith('【自动通知') ? 'is-system' : 'is-user') : 'is-agent')}>
-                      <div className="task-msg-role">
-                        {m.role === 'user' ? (m.content.startsWith('【自动通知') ? '系统通知' : '你') : aiLabel}
-                      </div>
-                      <div className="task-msg-body">
-                        {m.content ? <div className="task-msg-text"><AcpRefText text={m.content} /></div> : null}
-                        {m.attachments && m.attachments.length > 0 && (
-                          <MessageAttachments attachments={m.attachments} />
-                        )}
-                        {m.toolCalls && m.toolCalls.length > 0 && (
-                          <div className="task-msg-tools">
-                            {m.toolCalls.map((tc) => (
-                              <span key={tc.id} className={cx('task-tool-chip', tc.success === false && 'is-fail')} title={tc.result ?? tc.arguments}>
-                                {tc.success === false ? <X size={11} /> : tc.success ? <Check size={11} /> : <Loader2 size={11} />}
-                                {tc.name}
-                              </span>
-                            ))}
+                    <Fragment key={item.key}>
+                      <ProcessFoldGroup stats={item.stats} className="task-process-fold">
+                        {item.process.map((m) => (
+                          <TaskProcessStep key={m.id} message={m} />
+                        ))}
+                        {finalReasoning && (
+                          <div className="process-step task-process-step">
+                            <TaskReasoningText text={finalReasoning} />
                           </div>
                         )}
-                        {m.stopped ? <div className="task-msg-meta">已停止生成</div> : null}
-                      </div>
-                    </div>
+                      </ProcessFoldGroup>
+                      <TaskChatMessage message={item.final} agentName={chatAgentName} />
+                    </Fragment>
                   );
                 })}
                 {session?.running && (

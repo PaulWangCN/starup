@@ -139,8 +139,6 @@ export type {
   McpLog,
   McpTransport,
   MemoryArchiveEntry,
-  MemoryCandidate,
-  MemoryCandidateDecision,
   MemoryCategory,
   MemoryRecord,
   MemoryScope,
@@ -264,7 +262,6 @@ export interface ProviderRecord extends Omit<ProviderConfig, 'apiKeyMasked' | 'h
 
 export interface MemorySettings {
   injectionEnabled: boolean;
-  autoExtract: boolean;
   maxInjected: number;
 }
 

@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Bot, Check, Clock, FolderOpen, GitBranch, Loader2, RefreshCw, Terminal, X } from 'lucide-react';
 import { api, errMsg } from '../../api';
 import { Drawer } from '../ui';
 import { Markdown } from '../Markdown';
+import { ProcessFoldGroup } from '../chat/ProcessFoldGroup';
+import { buildChatRenderItems } from '../../lib/chatTurnGroups';
 import { cx } from '../../lib/cx';
 import { fmtTime } from '../../lib/taskStatusText';
 import type { UiMessage, UiToolCall, WorkflowWorker } from '../../types';
@@ -18,6 +20,48 @@ function toolCallTitle(call: UiToolCall): string {
   if (result) return result.length > 360 ? `${result.slice(0, 360)}…` : result;
   const args = (call.arguments ?? '').trim();
   return args.length > 360 ? `${args.slice(0, 360)}…` : args;
+}
+
+/** 工具调用 chips（运行中 / 成功 / 失败三态），消息行与折叠展开体内的过程步骤共用。 */
+function ToolChips({ toolCalls }: { toolCalls: UiToolCall[] }) {
+  if (toolCalls.length === 0) return null;
+  return (
+    <div className="tc-tool-list">
+      {toolCalls.map((call) => (
+        <span
+          key={call.id}
+          className={cx('tc-tool-chip', call.success === false && 'is-fail')}
+          title={toolCallTitle(call)}
+        >
+          {call.success === false ? (
+            <X size={11} />
+          ) : call.success ? (
+            <Check size={11} />
+          ) : (
+            <Loader2 size={11} className="tc-spin" />
+          )}
+          <Terminal size={11} />
+          {call.name}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** 过程消息里的非空思考文本（纯空白视为没有）。 */
+function nonEmptyReasoning(message: UiMessage): string | null {
+  const reasoning = message.reasoning;
+  return typeof reasoning === 'string' && reasoning.trim().length > 0 ? reasoning : null;
+}
+
+/** 折叠展开体内的轻量「思考过程」文本块。 */
+function ReasoningBlock({ text }: { text: string }) {
+  return (
+    <div className="tc-process-reasoning">
+      <div className="tc-process-reasoning-label">思考过程</div>
+      <div className="tc-process-reasoning-text">{text}</div>
+    </div>
+  );
 }
 
 function MessageRow({ message }: { message: UiMessage }) {
@@ -38,29 +82,30 @@ function MessageRow({ message }: { message: UiMessage }) {
           <Markdown content={content} />
         </div>
       )}
-      {toolCalls.length > 0 && (
-        <div className="tc-tool-list">
-          {toolCalls.map((call) => (
-            <span
-              key={call.id}
-              className={cx('tc-tool-chip', call.success === false && 'is-fail')}
-              title={toolCallTitle(call)}
-            >
-              {call.success === false ? (
-                <X size={11} />
-              ) : call.success ? (
-                <Check size={11} />
-              ) : (
-                <Loader2 size={11} className="tc-spin" />
-              )}
-              <Terminal size={11} />
-              {call.name}
-            </span>
-          ))}
-        </div>
-      )}
+      <ToolChips toolCalls={toolCalls} />
       {message.stopped && <div className="tc-msg-meta">已停止生成</div>}
     </li>
+  );
+}
+
+/**
+ * 折叠展开体里的一步过程：思考文本块 + 正文 Markdown + 工具 chips + 已停止标记。
+ * 用 div 而非 li（位于折叠体的 div 内），沿用 .tc-msg-text / .tc-tool-list 保证与消息行同样式。
+ */
+function ProcessStep({ message }: { message: UiMessage }) {
+  const reasoning = nonEmptyReasoning(message);
+  const content = (message.content ?? '').trim();
+  return (
+    <div className="process-step tc-process-step">
+      {reasoning && <ReasoningBlock text={reasoning} />}
+      {content && (
+        <div className="tc-msg-text">
+          <Markdown content={content} />
+        </div>
+      )}
+      <ToolChips toolCalls={message.toolCalls ?? []} />
+      {message.stopped && <div className="tc-msg-meta">已停止生成</div>}
+    </div>
   );
 }
 
@@ -111,6 +156,9 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
 
   const meta = statusMeta(worker?.status ?? 'queued');
   const visibleMessages = useMemo(() => messages.slice(-60), [messages]);
+  // 可见窗口内按同一 runId 折叠执行过程：已产出最终回答的一轮收成 process 项，其余逐条输出；
+  // process 项 key 含最终回答 id，3 秒轮询刷新时保持稳定，已展开的折叠条不会收起。
+  const renderItems = useMemo(() => buildChatRenderItems(visibleMessages), [visibleMessages]);
 
   return (
     <Drawer
@@ -252,11 +300,32 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
             {sessionId && !loading && !error && messages.length === 0 && (
               <p className="tc-detail-placeholder">还没有消息记录。任务派发后，子代理的思考与工具调用会出现在这里。</p>
             )}
-            {visibleMessages.length > 0 && (
+            {renderItems.length > 0 && (
               <ul className="tc-msg-list">
-                {visibleMessages.map((message) => (
-                  <MessageRow key={message.id} message={message} />
-                ))}
+                {renderItems.map((item) => {
+                  if (item.kind === 'message') {
+                    return <MessageRow key={item.key} message={item.message} />;
+                  }
+                  // 已折叠的一轮：.tc-msg-list 是 ul，折叠条用 li 包住；折叠条外照常展示最终回答。
+                  const finalReasoning = nonEmptyReasoning(item.final);
+                  return (
+                    <Fragment key={item.key}>
+                      <li className="tc-msg-fold-item">
+                        <ProcessFoldGroup stats={item.stats} className="tc-process-fold">
+                          {item.process.map((m) => (
+                            <ProcessStep key={m.id} message={m} />
+                          ))}
+                          {finalReasoning && (
+                            <div className="process-step tc-process-step">
+                              <ReasoningBlock text={finalReasoning} />
+                            </div>
+                          )}
+                        </ProcessFoldGroup>
+                      </li>
+                      <MessageRow message={item.final} />
+                    </Fragment>
+                  );
+                })}
               </ul>
             )}
             {refreshedAt > 0 && (

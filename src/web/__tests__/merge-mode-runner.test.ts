@@ -112,7 +112,6 @@ beforeAll(async () => {
   fs.mkdirSync(wsPath, { recursive: true });
   fs.writeFileSync(path.join(wsPath, 'README.md'), '# merge mode test\n', 'utf8');
   srv = await startWebServer({ port: 0, host: '127.0.0.1', dataDir: path.join(tmpRoot, 'data'), apiOnly: true });
-  srv.store.setSetting('memoryAutoExtract', '0');
   srv.runner.onTaskRunSettled = (taskId) => {
     settledCalls.push(taskId);
   };

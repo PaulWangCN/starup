@@ -80,6 +80,16 @@ class UpdateFixture {
 
   omitManifestEntry = false;
   failApi = false;
+  /** 模拟 GitHub API 限流：非 0 时 Releases API 返回该 HTTP 状态码。 */
+  apiStatus = 0;
+  /** 是否让 `${releasesUrl}.atom` 返回有效 Atom 订阅（默认关闭，保持旧测试的离线语义）。 */
+  atomEnabled = false;
+  failAtom = false;
+  atomStatus = 200;
+  /** 额外模拟只存在于 Atom 订阅、尚未发布 Release 的 tag（其 latest*.yml 会 404）。 */
+  atomExtraTags: string[] = [];
+  /** 模拟所有版本的更新清单都不存在（404）。 */
+  manifestMissing = false;
   /** 额外模拟前 N 次下载请求建立连接失败（用于测试自动重连）。 */
   failDownloadTimes = 0;
   downloadMode: DownloadMode = 'normal';
@@ -132,13 +142,69 @@ class UpdateFixture {
     ];
   }
 
+  private atomFeed(): string {
+    const extraEntries = this.atomExtraTags
+      .map((tag) =>
+        [
+          '  <entry>',
+          `    <id>tag:github.com,2008:Repository/1/${tag}</id>`,
+          '    <updated>2026-12-21T08:00:00Z</updated>',
+          `    <link rel="alternate" type="text/html" href="${RELEASES_URL}/tag/${tag}"/>`,
+          `    <title>${tag}</title>`,
+          `    <content type="html">&lt;p&gt;chore(release): ${tag}&lt;/p&gt;</content>`,
+          '  </entry>',
+        ].join('\n')
+      )
+      .join('\n');
+    const releaseEntries = (this.releasesPayload() as any[])
+      .map((release) => {
+        const body = String(release.body || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+        return [
+          '  <entry>',
+          `    <id>tag:github.com,2008:Repository/1/${release.tag_name}</id>`,
+          `    <updated>${release.published_at}</updated>`,
+          `    <link rel="alternate" type="text/html" href="${release.html_url}"/>`,
+          `    <title>${release.name}</title>`,
+          `    <content type="html">${body}</content>`,
+          '  </entry>',
+        ].join('\n');
+      })
+      .join('\n');
+    const entries = [extraEntries, releaseEntries].filter(Boolean).join('\n');
+    return [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<feed xmlns="http://www.w3.org/2005/Atom">',
+      '  <id>tag:github.com,2008:https://github.com/owner/starup/releases</id>',
+      '  <title>Release notes from starup</title>',
+      entries,
+      '</feed>',
+    ].join('\n');
+  }
+
   private async fetch(url: string, init?: { headers?: Record<string, string>; signal?: AbortSignal }): Promise<FetchResponseLike> {
     this.calls.push({ url, range: init?.headers?.Range });
     if (url === `${API_BASE}/repos/${REPO}/releases?per_page=30`) {
       if (this.failApi) throw new Error('getaddrinfo ENOTFOUND api.github.test');
+      if (this.apiStatus && this.apiStatus !== 200) {
+        return new TestResponse(
+          this.apiStatus,
+          JSON.stringify({ message: 'API rate limit exceeded' }),
+          null,
+          { 'content-type': 'application/json' }
+        );
+      }
       return new TestResponse(200, JSON.stringify(this.releasesPayload()), null, { 'content-type': 'application/json' });
     }
-    if (this.manifestName && url === expectedAssetUrl(DOWNLOAD_BASE, this.tag, this.manifestName)) {
+    if (url === `${RELEASES_URL}.atom`) {
+      if (!this.atomEnabled) return new TestResponse(404, 'not found', null);
+      if (this.failAtom) throw new Error('getaddrinfo github.test');
+      if (this.atomStatus !== 200) return new TestResponse(this.atomStatus, 'atom error', null);
+      return new TestResponse(200, this.atomFeed(), null, { 'content-type': 'application/atom+xml' });
+    }
+    if (!this.manifestMissing && this.manifestName && url === expectedAssetUrl(DOWNLOAD_BASE, this.tag, this.manifestName)) {
       const listed = this.omitManifestEntry ? 'StarUp-26.12.2-win-arm64-setup.exe' : this.assetName;
       return new TestResponse(200, this.manifestText(listed), null);
     }
@@ -334,6 +400,104 @@ describe('desktop update manager', () => {
     expect(retried.phase).toBe('available');
     expect(retried.latestVersion).toBe('26.12.2');
     expect(retried.error).toBeUndefined();
+  });
+
+  test('falls back to the Releases Atom feed when the GitHub API is rate limited (HTTP 403)', async () => {
+    const fx = new UpdateFixture();
+    fx.apiStatus = 403;
+    fx.atomEnabled = true;
+    const updateDir = makeUpdateDir('atom-fallback');
+    const { manager } = buildManager(fx, updateDir);
+
+    const checked = await manager.checkForUpdates({ manual: true });
+    expect(checked.phase).toBe('available');
+    expect(checked.latestVersion).toBe('26.12.2');
+    expect(checked.releaseName).toBe('StarUp 26.12.2');
+    expect(checked.assetName).toBe(fx.assetName);
+    expect(checked.assetSize).toBe(fx.binary.length);
+    expect(checked.sha512).toBe(fx.digest);
+    expect(checked.error).toBeUndefined();
+    expect(checked.releaseNotes).toContain('桌面端更新体验优化');
+    expect(fx.calls.some((call) => call.url === `${API_BASE}/repos/${REPO}/releases?per_page=30`)).toBe(true);
+    expect(fx.calls.some((call) => call.url === `${RELEASES_URL}.atom`)).toBe(true);
+
+    // 回退成功时后续下载、校验与安装流程照常。
+    const ready = await manager.startDownload();
+    expect(ready.phase).toBe('ready');
+    expect(ready.canInstall).toBe(true);
+    expect(ready.sha512).toBe(fx.digest);
+  });
+
+  test('keeps manifest validation in the Atom fallback path', async () => {
+    const fx = new UpdateFixture();
+    fx.apiStatus = 429;
+    fx.atomEnabled = true;
+    fx.omitManifestEntry = true;
+    const { manager } = buildManager(fx, makeUpdateDir('atom-fallback-missing'));
+    const checked = await manager.checkForUpdates({ manual: true });
+    expect(checked.phase).toBe('available');
+    expect(checked.latestVersion).toBe('26.12.2');
+    expect(checked.supportsAutoUpdate).toBe(false);
+    expect(checked.canInstall).toBe(false);
+    expect(checked.notice).toContain('此设备的安装包');
+    expect(manager.getPendingInfo()).toBeNull();
+  });
+
+  test('Atom 回退跳过只有 tag 尚无 Release 的条目（清单 404），继续找到下一个可用版本', async () => {
+    const fx = new UpdateFixture();
+    fx.apiStatus = 403;
+    fx.atomEnabled = true;
+    fx.atomExtraTags = ['v26.12.9'];
+    const { manager } = buildManager(fx, makeUpdateDir('atom-skip-unreleased-tag'));
+    const checked = await manager.checkForUpdates({ manual: true });
+    expect(checked.phase).toBe('available');
+    expect(checked.latestVersion).toBe('26.12.2');
+    expect(checked.assetName).toBe(fx.assetName);
+    expect(checked.error).toBeUndefined();
+    expect(fx.calls.some((call) => call.url === expectedAssetUrl(DOWNLOAD_BASE, 'v26.12.9', fx.manifestName!))).toBe(
+      true
+    );
+    expect(fx.calls.some((call) => call.url === expectedAssetUrl(DOWNLOAD_BASE, fx.tag, fx.manifestName!))).toBe(true);
+  });
+
+  test('Atom 回退里所有候选都没有发布清单时视为已是最新，而不是报错', async () => {
+    const fx = new UpdateFixture();
+    fx.apiStatus = 403;
+    fx.atomEnabled = true;
+    fx.atomExtraTags = ['v26.12.9', 'v26.12.8'];
+    // 当前 fixture 的真实 Release v26.12.2 也模拟为未发布（清单 404），使全部候选都被跳过
+    fx.manifestMissing = true;
+    const { manager } = buildManager(fx, makeUpdateDir('atom-all-unreleased'));
+    const checked = await manager.checkForUpdates({ manual: true });
+    expect(checked.phase).toBe('up-to-date');
+    expect(checked.error).toBeUndefined();
+  });
+
+  test('reports a clear rate-limit error when both API and Atom fallback fail', async () => {
+    const fx = new UpdateFixture();
+    fx.apiStatus = 403;
+    fx.atomEnabled = true;
+    fx.atomStatus = 503;
+    const { manager } = buildManager(fx, makeUpdateDir('both-fail'));
+    const failed = await manager.checkForUpdates({ manual: true });
+    expect(failed.phase).toBe('error');
+    expect(failed.errorCode).toBe('network');
+    expect(failed.error).toContain('HTTP 403');
+    expect(failed.error).toContain('HTTP 503');
+    expect(failed.error).toContain('限流');
+    expect(failed.error).toContain('请稍后重试');
+    expect(failed.latestVersion).toBeUndefined();
+
+    const networkFx = new UpdateFixture();
+    networkFx.failApi = true;
+    networkFx.atomEnabled = true;
+    networkFx.failAtom = true;
+    const network = buildManager(networkFx, makeUpdateDir('both-network-fail'));
+    const offline = await network.manager.checkForUpdates({ manual: true });
+    expect(offline.phase).toBe('error');
+    expect(offline.errorCode).toBe('network');
+    expect(offline.error).toContain('检查更新失败');
+    expect(offline.error).toContain('备用更新源');
   });
 
   test('falls back to manual download when assets are missing or the platform is unsupported', async () => {

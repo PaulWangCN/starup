@@ -1257,6 +1257,39 @@
   color: var(--text-3);
 }
 
+/* 与总控对话接入执行过程折叠：复用 chat.css 的 .process-fold*（折叠条头部 / 展开体左竖线 / 步间虚线），
+   这里只补任务页的拉伸与轻量「思考过程」文本块。 */
+.task-process-fold {
+  align-self: stretch;
+}
+
+.task-process-step {
+  font-size: calc(13px * var(--content-font-scale, 1));
+  line-height: 1.62;
+}
+
+.task-process-reasoning {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.task-process-reasoning-label {
+  font-size: 10.5px;
+  font-weight: 640;
+  letter-spacing: 0.03em;
+  color: var(--text-4);
+}
+
+.task-process-reasoning-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+
 /* 任务页输入区复用对话页 Composer：去掉对话页外层留白与最大宽度，在卡片内贴合原有圆角 / 间距；
    祖先均不设 overflow: hidden，附件区、+ 菜单、语音弹层与模型切换下拉不会被裁剪。 */
 .task-composer {
@@ -3467,7 +3500,7 @@
   }
 }
 
-/* ---------- 成果与交付面板（验收只标记状态，git 动作按需触发） ---------- */
+/* ---------- 成果与交付面板（验收只标记状态，只读展示事实与交付记录） ---------- */
 .task-outcome {
   display: flex;
   flex-direction: column;
@@ -3709,14 +3742,6 @@
   color: var(--text-2);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.task-outcome-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
 }
 
 .task-outcome-hint {
@@ -3980,13 +4005,6 @@
   }
   .task-outcome-facts {
     grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
-  }
-  .task-outcome-actions {
-    align-items: stretch;
-  }
-  .task-outcome-actions .btn {
-    flex: 1 1 auto;
-    justify-content: center;
   }
 }
 

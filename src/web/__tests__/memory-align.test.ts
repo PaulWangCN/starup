@@ -90,91 +90,62 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
     expect(() => svc.create({ content: '用户偏好深色主题', scope: 'user', category: 'preference' })).not.toThrow();
   });
 
-  test('只读上下文只允许 search/list/candidates', () => {
+  test('只读上下文只允许 search/list，候选动作已移除', () => {
     const read = parse(svc.runTool({ action: 'list' }, {}, { readonly: true }));
     expect(read.ok).toBe(true);
     const write = parse(svc.runTool({ action: 'add', text: '不应该写入' }, {}, { readonly: true }));
     expect(write.ok).toBe(false);
+    expect(write.reason).toContain('only search, list');
+    for (const action of ['candidates', 'decide', 'dismiss']) {
+      const gone = parse(svc.runTool({ action }, {}));
+      expect(gone.ok).toBe(false);
+      expect(gone.reason).toContain('unknown memory action');
+    }
     const unknown = parse(svc.runTool({ action: 'bogus' }, {}));
     expect(unknown.ok).toBe(false);
     expect(unknown.reason).toContain('unknown memory action');
   });
 
-  test('候选记忆：触发词捕获 → 会话摘要列出 → 裁决 24h 生效', () => {
-    // 既无正式记忆也无候选（冷启动死锁修复）：仍注入最小记忆指引块并落库缓存，让模型知道何时/如何用 memory 工具
+  test('冷启动指引与正式记忆摘要：不再出现候选段', () => {
+    // 无正式记忆时仍注入最小记忆指引块并落库缓存，让模型知道何时/如何用具名记忆工具
     const emptyDigest = svc.getSessionDigest('s-empty', 'ws-1', { workspacePath: 'D:\\proj' });
     expect(emptyDigest.block).toContain('<memory-context>');
     expect(emptyDigest.block).toContain('</memory-context>');
-    expect(emptyDigest.block).toContain('Use the memory tool');
-    expect(emptyDigest.block).toContain('action=add');
-    expect(emptyDigest.block).toContain('action=decide');
-    expect(emptyDigest.block).not.toContain('\n[global]');
+    expect(emptyDigest.block).toContain('search_memory');
+    expect(emptyDigest.block).toContain('list_memories');
+    expect(emptyDigest.block).toContain('add_memory');
+    expect(emptyDigest.block).not.toContain('decide_memory_candidate');
     expect(emptyDigest.block).not.toContain('[candidates]');
+    expect(emptyDigest.block).not.toContain('\n[global]');
     expect(emptyDigest.tokens).toBe(Math.ceil(emptyDigest.block.length / 4));
     // 冷启动指引同样按会话缓存（复用同一份文本）
     expect(svc.getSessionDigest('s-empty', 'ws-1', { workspacePath: 'D:\\proj' }).block).toBe(emptyDigest.block);
 
-    // 仅有候选、没有任何正式记忆：仍注入候选段与 memory 工具使用指引
-    svc.captureCandidate('session-abcdef123456', 'ws-1', '以后回复请记住用简体中文');
-    const candidateDigest = svc.getSessionDigest('s-empty', 'ws-1', { workspacePath: 'D:\\proj' });
-    expect(candidateDigest.block).toContain('<memory-context>');
-    expect(candidateDigest.block).toContain('[candidates]');
-    expect(candidateDigest.block).toContain('简体中文');
-    expect(candidateDigest.block).toContain('model has not judged it yet');
-    expect(candidateDigest.block).toContain('Use the memory tool');
-    expect(candidateDigest.block).not.toContain('\n[global]');
-    expect(candidateDigest.block).not.toContain('\n[project ');
-    expect(candidateDigest.tokens).toBe(Math.ceil(candidateDigest.block.length / 4));
-    // 同一 session 摘要首次生成后落库复用（不随轮次变化）
-    expect(svc.getSessionDigest('s-empty', 'ws-1', { workspacePath: 'D:\\proj' }).block).toBe(candidateDigest.block);
-
     svc.create({ content: '代码风格遵循仓库现有约定', scope: 'user', category: 'convention' });
-    const cands = svc.listCandidates({ workspaceId: 'ws-1' });
-    expect(cands.length).toBeGreaterThanOrEqual(1);
-    const cand = cands[0];
-    expect(cand.text).toContain('简体中文');
-    expect(cand.scope).toBe('project');
-
     const digest = svc.getSessionDigest('s-1', 'ws-1', { workspacePath: 'D:\\proj', touch: true });
     expect(digest.block).toContain('[global]');
     expect(digest.block).not.toContain('\n[project '); // 无项目正式记忆 → 没有 project 段（kind 显示为 [project] 的行不算）
-    expect(digest.block).toContain('[candidates]');
-    expect(digest.block).toContain(cand.id);
-    expect(digest.block).toContain(cand.src);
-    expect(digest.block).toContain('model has not judged it yet');
+    expect(digest.block).not.toContain('[candidates]');
+    expect(digest.block).not.toContain('action=decide');
 
     // 写入正式记忆后摘要缓存失效：同一会话下一轮重新生成并包含新记忆
     svc.create({ content: '提交信息使用中文', scope: 'user', category: 'convention' });
     const regenerated = svc.getSessionDigest('s-1', 'ws-1').block;
     expect(regenerated).not.toBe(digest.block);
     expect(regenerated).toContain('提交信息使用中文');
-
-    // 模型裁决：24h 内不生效，用户可覆盖
-    const verdict = svc.decideCandidate(cand.id, 'promote', '用户明确要求长期记住');
-    expect(verdict.applied).toBe(false);
-    expect(svc.getSessionDigest('s-2', 'ws-1', { workspacePath: 'D:\\proj' }).block).toContain('model suggests promote');
-    expect(store.listMemories({} as any).some((m: any) => m.content.includes('简体中文'))).toBe(false);
-
-    now += 24 * 60 * 60 * 1000 + 1000;
-    const applied = svc.applyDueCandidates();
-    expect(applied.promoted).toBe(1);
-    expect(store.listMemories({} as any).some((m: any) => m.content.includes('简体中文'))).toBe(true);
   });
 
-  test('用户立即采纳/忽略候选', () => {
-    svc.create({ content: '默认使用 pnpm', scope: 'user', category: 'preference' });
-    svc.captureCandidate('s-1', 'ws-1', '记住：我习惯用 pnpm 而不是 npm');
-    const cand = svc.listCandidates({ workspaceId: 'ws-1' })[0];
-    const res = svc.decideCandidate(cand.id, 'promote', '用户采纳', { applyNow: true });
-    expect(res.applied).toBe(true);
-    expect(res.candidate).toBeNull();
-    expect(store.listMemories({} as any).some((m: any) => m.content.includes('pnpm'))).toBe(true);
-
-    svc.captureCandidate('s-1', 'ws-1', '记住：不要自动提交代码');
-    const cand2 = svc.listCandidates({ workspaceId: 'ws-1' })[0];
-    const res2 = svc.decideCandidate(cand2.id, 'dismiss', '一次性要求', { applyNow: true });
-    expect(res2.applied).toBe(true);
-    expect(store.listMemories({} as any).some((m: any) => m.content.includes('自动提交'))).toBe(false);
+  test('正式记忆的 add/replace/forget/search/list/consolidate 不依赖候选机制', () => {
+    const added = parse(svc.runTool({ action: 'add', scope: 'project', kind: 'pref', text: '默认使用 pnpm' }, { workspaceId: 'ws-1' }));
+    expect(added.ok).toBe(true);
+    const id = added.entries[0].id;
+    const searched = parse(svc.runTool({ action: 'search', scope: 'project', query: 'pnpm' }, { workspaceId: 'ws-1' }));
+    expect(searched.entries.map((e: any) => e.id)).toContain(id);
+    const consolidated = parse(svc.runTool({ action: 'consolidate' }, {}));
+    expect(consolidated.ok).toBe(true);
+    const forgotten = parse(svc.runTool({ action: 'forget', id }, {}));
+    expect(forgotten.ok).toBe(true);
+    expect(store.getMemory(id)).toBeNull();
   });
 
   test('整理：合并近似重复到归档并支持恢复，7 天自动整理', () => {
@@ -214,7 +185,7 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
     expect(svc.listArchive(null).length).toBe(0);
   });
 
-  test('会话摘要预算：超出 maxChars 时丢弃旧条目并提示用 memory 工具检索', () => {
+  test('会话摘要预算：超出 maxChars 时丢弃旧条目并提示用 search_memory 检索', () => {
     for (let i = 0; i < 6; i++) {
       now += 1000;
       svc.create({ content: `第${i}条长期偏好：${'内容'.repeat(10)}`, scope: 'user', category: 'preference' });
@@ -222,11 +193,11 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
     svc.updateSettings({ maxInjected: 16, maxChars: 400 });
     const digest = svc.getSessionDigest('s-budget', 'ws-1');
     expect(digest.block.length).toBeLessThan(1400);
-    expect(digest.block).toContain('use the memory tool to search');
+    expect(digest.block).toContain('search_memory');
     expect(digest.block).toContain('第5条'); // 新条目保留
   });
 
-  test('HTTP 路由：增删查、候选裁决、整理、归档与设置校验', async () => {
+  test('HTTP 路由：增删查、整理、归档与设置校验；候选路由已移除', async () => {
     const runner = new WebRunner(store, {} as any, () => undefined);
     const ctx = createWebApp(store, {} as any, runner, { apiOnly: true } as any);
     const server = http.createServer(ctx.app);
@@ -266,34 +237,15 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
       expect(listed.status).toBe(200);
       expect(listed.data.memories.map((m: any) => m.id)).toContain(id);
 
-      svc.captureCandidate('sess-http', 'ws-http', '记住：团队统一用 pnpm');
-      // 未传 workspaceId：返回全部候选（含带 workspace_id 的项目候选）
-      const allCands = await call('GET', '/memory/candidates?includeDecided=1');
-      expect(allCands.status).toBe(200);
-      const anyCand = allCands.data.candidates.find((c: any) => c.text.includes('pnpm'));
-      expect(anyCand).toBeTruthy();
-      expect(anyCand.workspaceId).toBe('ws-http');
-      // 默认只列待处理候选，数量与 stats.candidates 一致
-      const pendingCands = await call('GET', '/memory/candidates');
-      expect(pendingCands.status).toBe(200);
-      expect(pendingCands.data.candidates.some((c: any) => c.text.includes('pnpm'))).toBe(true);
-      expect(pendingCands.data.candidates.length).toBe(pendingCands.data.stats.candidates);
-      // 显式传 workspaceId：保持「该工作区 + 全局」语义，不返回其它工作区的项目候选
-      const otherWs = await call('GET', '/memory/candidates?includeDecided=1&workspaceId=other-ws');
-      expect(otherWs.status).toBe(200);
-      expect(otherWs.data.candidates.find((c: any) => c.text.includes('pnpm'))).toBeUndefined();
-      const cands = await call('GET', '/memory/candidates?includeDecided=1&workspaceId=ws-http');
-      expect(cands.status).toBe(200);
-      const cand = cands.data.candidates.find((c: any) => c.text.includes('pnpm'));
-      expect(cand).toBeTruthy();
-
-      const decided = await call('POST', `/memory/candidates/${cand.id}/decide`, {
-        decision: 'promote',
-        reason: '用户确认',
-      });
-      expect(decided.status).toBe(200);
-      expect(decided.data.applied).toBe(true);
-      expect(decided.data.memory.content).toContain('pnpm');
+      // 候选记忆机制已移除：候选路由 404，统计不再有 candidates 字段，设置不再有 autoExtract
+      const candidatesRoute = await call('GET', '/memory/candidates');
+      expect(candidatesRoute.status).toBe(404);
+      const decideRoute = await call('POST', '/memory/candidates/any-id/decide', { decision: 'promote' });
+      expect(decideRoute.status).toBe(404);
+      const statsRes = await call('GET', '/memory');
+      expect(statsRes.status).toBe(200);
+      expect(statsRes.data.stats.candidates).toBeUndefined();
+      expect(statsRes.data.settings.autoExtract).toBeUndefined();
 
       const consolidated = await call('POST', '/memory/consolidate', {});
       expect(consolidated.status).toBe(200);

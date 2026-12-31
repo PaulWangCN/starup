@@ -4,7 +4,13 @@ import {
   PolicyEffect,
 } from './types';
 import { Store } from './store';
-import { DELEGATE_READONLY_TOOL_NAMES, canonicalToolName, normalizeToolArgs } from './tools';
+import {
+  DELEGATE_READONLY_TOOL_NAMES,
+  LEGACY_MEMORY_TOOL_NAMES,
+  MEMORY_TOOL_NAMES,
+  canonicalToolName,
+  normalizeToolArgs,
+} from './tools';
 
 export const AUTONOMY_SETTING_KEY = 'autonomy_policy';
 
@@ -81,9 +87,10 @@ export const AUTO_TOOLS = new Set([
   'submit_plan',
   'report_review',
   'save_artifact',
-  'memory_search',
-  'memory_save',
-  'memory',
+  // 长期记忆具名工具（add_memory / search_memory / list_memories / update_memory / forget_memory /
+  // consolidate_memories），以及执行层过渡兼容的旧名（memory / memory_search / memory_save）。
+  ...MEMORY_TOOL_NAMES,
+  ...LEGACY_MEMORY_TOOL_NAMES,
   'compress',
   'decompress',
   'search_context',
@@ -358,7 +365,7 @@ export function assessToolCall(
       };
     }
     const allowText =
-      'read、glob、grep、list_dir（过渡兼容）、code_search、code_references、code_context、code_diagnostics、code_impact、memory_search、fetch_url、web_search、web_fetch';
+      'read、glob、grep、list_dir（过渡兼容）、code_search、code_references、code_context、code_diagnostics、code_impact、search_memory、list_memories、fetch_url、web_search、web_fetch（memory_search 过渡兼容）';
     return {
       category: 'exec',
       effect: 'deny',

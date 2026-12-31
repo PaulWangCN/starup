@@ -381,7 +381,6 @@ export function createWebApp(
     '/api/usage',
     '/api/cost-report',
     '/api/memory',
-    '/api/memory/candidates',
     '/api/memory/archive',
     '/api/questions',
     '/api/approvals',
@@ -1349,7 +1348,6 @@ export function createWebApp(
       const b = req.body || {};
       const patch: any = {};
       if (b.injectionEnabled !== undefined) patch.injectionEnabled = !!b.injectionEnabled;
-      if (b.autoExtract !== undefined) patch.autoExtract = !!b.autoExtract;
       if (b.maxInjected !== undefined) patch.maxInjected = Number(b.maxInjected);
       if (b.maxChars !== undefined) patch.maxChars = Number(b.maxChars);
       const settings = memorySvc.updateSettings(patch);
@@ -1376,38 +1374,7 @@ export function createWebApp(
     })
   );
 
-  // 候选记忆（自动捕获）：查看、模型/用户裁决（用户裁决立即生效，是最终决定）。
-  app.get(
-    '/api/memory/candidates',
-    h((req: any, res: any) => {
-      // workspaceId 语义：未传（undefined）=不过滤，返回全部候选（含带 workspace_id 的项目候选）；
-      // 显式传入字符串=该工作区 + 全局；null 仅在服务层表示「仅全局」，HTTP 路由不再把「未传」转成 null。
-      const workspaceId =
-        typeof req.query?.workspaceId === 'string' && req.query.workspaceId ? req.query.workspaceId : undefined;
-      const includeDecided = req.query?.includeDecided === '1' || req.query?.includeDecided === 'true';
-      const limit = Number(req.query?.limit) || 50;
-      const candidates = memorySvc.listCandidates({
-        ...(workspaceId ? { workspaceId } : {}),
-        includeDecided,
-        limit: Math.max(1, Math.min(200, Math.floor(limit))),
-      });
-      res.json({ candidates, stats: memorySvc.stats() });
-    })
-  );
-
-  app.post(
-    '/api/memory/candidates/:id/decide',
-    h((req: any, res: any) => {
-      const b = req.body || {};
-      const decision = b.decision === 'promote' || b.decision === 'dismiss' ? b.decision : '';
-      if (!decision) throw new BadRequestError('decision 只能是 promote 或 dismiss');
-      const result = memorySvc.decideCandidate(req.params.id, decision, typeof b.reason === 'string' ? b.reason : '', {
-        applyNow: true,
-      });
-      broadcast('memory');
-      res.json(result);
-    })
-  );
+  // 候选记忆机制已移除：不再提供候选记忆的查看/裁决路由。
 
   // 立即整理：合并近似重复（旧条进归档）+ 超限最旧条目归档。
   app.post(

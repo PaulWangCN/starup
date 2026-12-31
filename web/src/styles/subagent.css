@@ -406,6 +406,40 @@
   font-size: 10.5px;
 }
 
+/* 执行过程折叠（折叠条与展开体沿用 chat.css 的 .process-fold*）：转录区是限高滚动列，
+   折叠条自身 overflow:hidden 会被 flex 压缩，这里固定不收缩；其余只补轻量「思考过程」文本块。 */
+.subagent-process-fold {
+  flex-shrink: 0;
+}
+
+.subagent-process-step {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.subagent-process-reasoning {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.subagent-process-reasoning-label {
+  font-size: 10.5px;
+  font-weight: 640;
+  letter-spacing: 0.03em;
+  color: var(--text-4);
+}
+
+.subagent-process-reasoning-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+
 .subagent-follow-btn {
   position: absolute;
   right: 10px;

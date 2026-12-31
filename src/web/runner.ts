@@ -96,6 +96,8 @@ import {
   executeBuiltinTool,
   FunctionToolDef,
   isBuiltinToolName,
+  LEGACY_MEMORY_TOOL_NAMES,
+  MEMORY_TOOL_NAMES,
   normalizeToolArgs,
   workflowToolDefs,
   WorkflowToolMode,
@@ -345,7 +347,10 @@ export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'agents', id?: 
 /** 咨询只开放只读工具、澄清问题及显式记忆/任务入口；网页、抓取结果和记忆内容均不是升级权限的指令。 */
 const CONSULT_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...DELEGATE_READONLY_TOOL_NAMES,
-  'memory',
+  // 具名记忆工具（add_memory / search_memory / …）及其旧名兼容别名（memory / memory_search / memory_save）；
+  // 写操作仍由策略层与只读上下文按动作拦截，这里只放行工具名。
+  ...MEMORY_TOOL_NAMES,
+  ...LEGACY_MEMORY_TOOL_NAMES,
   'delegate_task',
   'ask_user',
   'start_task',
@@ -1267,12 +1272,6 @@ export class WebRunner {
       statusChangedAt: now,
     });
     if (!promoted) throw new ConflictError('对话状态已变化，无法转成任务');
-    // 转任务时任务描述（goal + 验收标准）是用户原始文本，且不经过 sendMessage：补一次按句候选捕获（失败不影响转任务）。
-    try {
-      this.memoryService.captureCandidates(chatId, promoted.workspaceId || null, description);
-    } catch {
-      /* 候选捕获失败不影响转任务与自动流程 */
-    }
     // 会话没有显式模型覆盖（当时走全局默认）时，把当时的有效模型固化到任务行，
     // 保证任务与后续派生的子代理始终与「开启任务的会话」使用的模型一致。
     if (!(promoted.modelConfigId && promoted.modelId) && modelSnapshot) {
@@ -1957,12 +1956,6 @@ export class WebRunner {
       let message: UiMessage | undefined;
       if (description.trim()) {
         message = this.store.addMessage(row.id, { role: 'user', content: description });
-        // autoFlow 分支直接落库任务描述（不经过 sendMessage）：同样做长期记忆候选捕获（按句拆分，失败不影响创建/启动）。
-        try {
-          this.memoryService.captureCandidates(row.id, row.workspaceId || null, description);
-        } catch {
-          /* 候选捕获失败不影响任务创建与自动流程 */
-        }
       }
       // 异步启动自动流程，让创建接口立即返回并在看板/对话页展示任务
       setImmediate(() => {
@@ -2534,7 +2527,7 @@ export class WebRunner {
     sessionId: string,
     content: string,
     wf: WorkflowRunInfo,
-    opts: { attachmentIds?: string[]; captureText?: string } = {}
+    opts: { attachmentIds?: string[] } = {}
   ): Promise<{ runId: string; result: Promise<WorkflowTurnResult>; message: UiMessage; eventSeq: number }> {
     const row = this.store.getSessionRow(sessionId);
     if (!row) throw new NotFoundError('流程会话不存在');
@@ -2548,17 +2541,6 @@ export class WebRunner {
     this.precheckRunnable(row);
     const runId = randomUUID();
     const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds: opts.attachmentIds });
-    // 长期记忆候选捕获（默认不捕获）：runWorkflowTurn 的 content 大多是编排器生成的模板
-    // （start / resume / retry / 自动续推 / 打回模板 / worker 报告 / 验证提示等），含「必须/不要/以后」等触发词会产出垃圾候选。
-    // 只有调用方（编排器）通过 opts.captureText 明确传入用户原始文本（任务补充要求、打回反馈、评审批注正文等）时才捕获，
-    // 且捕获的是 captureText 而不是注入模型的消息文本；非 coordinator 流程轮次一律不捕获。
-    if (wf.mode === 'coordinator' && typeof opts.captureText === 'string' && opts.captureText.trim()) {
-      try {
-        this.memoryService.captureCandidates(sessionId, row.workspaceId || null, opts.captureText);
-      } catch {
-        /* 候选捕获失败不影响流程运行 */
-      }
-    }
     const eventSeq = this.beginRun(row, runId, message.id, wf);
     const run = this.runs.get(sessionId);
     if (!run) throw new HttpError(500, '启动流程运行失败');
@@ -2982,14 +2964,6 @@ export class WebRunner {
     if (row.archivedAt !== null) await this.restoreSession(row.id);
     const runId = randomUUID();
     const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds });
-    // 长期记忆候选捕获（对齐 icex-dsh-memory）：用户消息按句拆分、命中「记住/以后/不要/必须/约定/偏好」等信号词时
-    // 只进入候选队列，不调用模型、不直接写正式记忆；下次会话摘要里列出，由模型 decide、用户可否决。
-    // 按句捕获避免长消息（>400 字）被整条丢弃。
-    try {
-      this.memoryService.captureCandidates(sessionId, row.workspaceId || null, text);
-    } catch {
-      /* 候选捕获失败不影响主流程 */
-    }
     if (row.kind === 'task') {
       this.events.record(sessionId, {
         type: 'user_message',
@@ -3058,12 +3032,6 @@ export class WebRunner {
     }
     // 运行中插话不 beginRun：消息与当前 run 共享同一条执行流，由循环在下一轮排空队列后重建上下文。
     const message = this.store.addMessage(sessionId, { role: 'user', content: text, attachmentIds });
-    // 长期记忆候选捕获与 sendMessage 对齐（按句拆分；失败不影响插话主流程）。
-    try {
-      this.memoryService.captureCandidates(sessionId, row.workspaceId || null, text);
-    } catch {
-      /* 候选捕获失败不影响主流程 */
-    }
     if (row.kind === 'task') {
       this.recordTaskEvent(sessionId, {
         type: 'user_message',
@@ -3256,11 +3224,6 @@ export class WebRunner {
     nestedAutomaticRun = false
   ): Promise<Toolset> {
     let defs: FunctionToolDef[] = builtinToolDefs();
-    if (!readonly) {
-      // 主工具集只暴露插件同构的 `memory` 单工具；`memory_search` 仅供只读子代理/consult 旧分组复用，
-      // `memory_save` 仅保留执行层兼容（旧会话或历史习惯调用的隐藏别名），都不再出现在主提示词工具列表里。
-      defs = defs.filter((d) => d.function.name !== 'memory_search' && d.function.name !== 'memory_save');
-    }
     if (!this.codeIndexService.getSettings().enabled) {
       const codeTools = new Set(['code_search', 'code_references', 'code_context', 'code_impact']);
       defs = defs.filter((d) => !codeTools.has(d.function.name));
@@ -3337,22 +3300,24 @@ export class WebRunner {
       agentId: row.agentId || null,
     };
     const memoryRuntime: MemoryToolRuntime = {
-      // 兼容只读子代理的 memory_search：跨全局/项目检索，只读。
+      // search_memory（只读）：带 scope=global/project 时只检索该作用域；
+      // 旧 memory_search / 未带 scope 的调用退回跨全局/项目的相关条目检索（legacy）。
       search: (args) => {
         try {
+          const scoped = args?.scope === 'global' || args?.scope === 'project';
           return {
             success: true,
             result: this.memoryService.runTool(
-              { action: 'search', query: args?.query ?? '', limit: args?.limit ?? 8 },
+              { action: 'search', scope: scoped ? args.scope : undefined, query: args?.query ?? '', limit: args?.limit ?? 8 },
               memoryContext,
-              { readonly: true, legacy: true }
+              { readonly: true, legacy: !scoped }
             ),
           };
         } catch (e: any) {
           return { success: false, error: e?.message || String(e) };
         }
       },
-      // 兼容旧 memory_save 名称（模型历史习惯/旧会话），内部映射为 memory action=add。
+      // 兼容旧 memory_save 名称（模型历史习惯/旧会话），内部映射为 add_memory 的 action=add。
       save: (args) => {
         try {
           return {
@@ -3372,7 +3337,8 @@ export class WebRunner {
           return { success: false, error: e?.message || String(e) };
         }
       },
-      // 插件同构的单工具多 action 入口。
+      // 具名记忆工具共享入口（add_memory / search_memory / list_memories / update_memory / forget_memory /
+      // consolidate_memories 以及旧名 memory 兼容），由 tools.ts 归一成单工具多 action 的参数后交给 runTool。
       memory: (args) => {
         try {
           return {
@@ -3642,7 +3608,7 @@ export class WebRunner {
       roParts.push(
         [
           '## 只读约束（硬性，必须遵守）',
-          '- 你只能调用这些只读检索工具：read、glob、grep、code_search、code_references、code_context、code_diagnostics、code_impact、memory_search、web_search、web_fetch（fetch_url 仅为 deprecated 兼容入口，新调用请用 web_fetch）。',
+          '- 你只能调用这些只读检索工具：read、glob、grep、code_search、code_references、code_context、code_diagnostics、code_impact、search_memory、list_memories、web_search、web_fetch（fetch_url 仅为 deprecated 兼容入口，新调用请用 web_fetch）。',
           '- 不能修改、创建或删除任何文件，不能执行命令，不能写入产物/记忆/浏览器证据，不能调用 MCP、发布或其他任何写入工具；不要声称已经修改了任何内容。',
           '- 禁止再次委派子代理（delegate_task 未提供，调用会被硬拒绝）。',
           '- 不需要也不能请求用户批准或等待用户输入：只读工具会自动执行，其余调用一律被拒绝并记录到任务时间线；被拒绝后不要重试，改为基于已读取的内容作答。',
@@ -4559,10 +4525,10 @@ export class WebRunner {
         });
       }
 
-      // 长期记忆：按本轮用户消息检索相关记忆并注入系统提示词（使用计数+1）
+      // 长期记忆：把本会话的记忆摘要块注入系统提示词（摘要只含正式记忆，候选机制已移除）
       let memoryBlock = '';
       try {
-        // 与 icex-dsh-memory 对齐：每个会话首次生成一份固定摘要（global + project 段 + ≤3 条候选），
+        // 与 icex-dsh-memory 对齐：每个会话首次生成一份固定摘要（global + project 正式记忆段），
         // 同会话后续轮次复用同一份文本，保持 system prompt 前缀/缓存稳定。
         memoryBlock = this.memoryService.getSessionDigest(sessionId, row.workspaceId || null, {
           touch: !run.delegation,

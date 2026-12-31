@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, Circle, Loader2, PauseCircle, RotateCcw, XCircle } from 'lucide-react';
 import { api, errMsg } from '../../api';
+import { buildChatRenderItems } from '../../lib/chatTurnGroups';
 import { cx } from '../../lib/cx';
 import { formatDuration } from '../../lib/format';
-import type { LiveState, UiMessage, WorkflowWorker } from '../../types';
+import type { LiveState, UiMessage, UiToolCall, WorkflowWorker } from '../../types';
 import { Markdown } from '../Markdown';
 import { Modal } from '../ui/Overlays';
+import { ProcessFoldGroup } from './ProcessFoldGroup';
 import type { AnyToolCall } from './ToolCallCard';
 import {
   isWorkerRunningStatus,
@@ -312,7 +314,14 @@ function SubagentDetailModal({
 }
 
 function SubagentTranscript({ messages, live }: { messages: UiMessage[]; live: LiveState | null }) {
-  const shown = messages.length > TRANSCRIPT_LIMIT ? messages.slice(-TRANSCRIPT_LIMIT) : messages;
+  // 运行中每 1.5s 轮询一次 messages：切片与分组都按 messages 记忆，避免每次渲染重新计算。
+  const shown = useMemo(
+    () => (messages.length > TRANSCRIPT_LIMIT ? messages.slice(-TRANSCRIPT_LIMIT) : messages),
+    [messages],
+  );
+  // 执行过程折叠：同一 runId 的中间消息 + 最终回答收成一个 process 项；
+  // 运行中 / 被停止 / 没有最终回答的组逐条输出，外观与折叠前一致。
+  const items = useMemo(() => buildChatRenderItems(shown), [shown]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [following, setFollowing] = useState(true);
 
@@ -336,9 +345,27 @@ function SubagentTranscript({ messages, live }: { messages: UiMessage[]; live: L
         </div>
       )}
       <div className="subagent-transcript-scroll" ref={scrollRef} onScroll={onScroll}>
-        {shown.map((m) => (
-          <SubagentMessage key={m.id} message={m} />
-        ))}
+        {items.map((item) => {
+          if (item.kind === 'message') return <SubagentMessage key={item.key} message={item.message} />;
+          // 已折叠的一轮：先折叠条（过程消息 + 最终回答自身的 reasoning），再在下方正常显示最终回答。
+          // key 用 item.key（process:${runId}:${final.id}），轮询刷新时保持展开状态不丢。
+          const finalReasoning = nonEmptyReasoning(item.final);
+          return (
+            <Fragment key={item.key}>
+              <ProcessFoldGroup stats={item.stats} className="subagent-process-fold">
+                {item.process.map((m) => (
+                  <SubagentProcessStep key={m.id} message={m} />
+                ))}
+                {finalReasoning && (
+                  <div className="process-step subagent-process-step">
+                    <SubagentReasoningText text={finalReasoning} />
+                  </div>
+                )}
+              </ProcessFoldGroup>
+              <SubagentMessage message={item.final} />
+            </Fragment>
+          );
+        })}
         {live && (live.content || live.toolCalls.length > 0) && (
           <div className="subagent-tm is-assistant">
             <div className="subagent-tm-role">子代理</div>
@@ -377,6 +404,63 @@ function SubagentTranscript({ messages, live }: { messages: UiMessage[]; live: L
   );
 }
 
+/** 过程消息里的非空思考文本（纯空白视为没有）。 */
+function nonEmptyReasoning(message: UiMessage): string | null {
+  const reasoning = message.reasoning;
+  return typeof reasoning === 'string' && reasoning.trim().length > 0 ? reasoning : null;
+}
+
+/** 折叠体内的轻量「思考过程」文本块（纯文本，不引入重型渲染）。 */
+function SubagentReasoningText({ text }: { text: string }) {
+  return (
+    <div className="subagent-process-reasoning">
+      <div className="subagent-process-reasoning-label">思考过程</div>
+      <div className="subagent-process-reasoning-text">{text}</div>
+    </div>
+  );
+}
+
+/** 工具调用 chips（等待 / 成功 / 失败三态 + 耗时），消息项与折叠体内的过程步骤共用。 */
+function SubagentToolChips({ toolCalls }: { toolCalls: UiToolCall[] }) {
+  return (
+    <div className="subagent-tm-tools">
+      {toolCalls.map((t) => (
+        <span
+          className={cx('subagent-tm-tool', t.success === false ? 'is-error' : t.success === true ? 'is-done' : '')}
+          key={t.id}
+        >
+          {t.success === false ? (
+            <XCircle size={11} aria-hidden="true" />
+          ) : t.success === true ? (
+            <CheckCircle2 size={11} aria-hidden="true" />
+          ) : (
+            <Circle size={11} aria-hidden="true" />
+          )}
+          <span className="subagent-tm-tool-name">{t.name}</span>
+          {t.durationMs != null && <span className="subagent-tm-tool-meta">{formatDuration(t.durationMs)}</span>}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** 折叠展开体里的一步过程：思考文本块 + 正文（沿用现有 Markdown 渲染）+ 工具 chips。 */
+function SubagentProcessStep({ message }: { message: UiMessage }) {
+  const reasoning = nonEmptyReasoning(message);
+  const toolCalls = message.toolCalls ?? [];
+  return (
+    <div className="process-step subagent-process-step">
+      {reasoning && <SubagentReasoningText text={reasoning} />}
+      {message.content && (
+        <div className="subagent-tm-body">
+          <Markdown content={message.content} />
+        </div>
+      )}
+      {toolCalls.length > 0 && <SubagentToolChips toolCalls={toolCalls} />}
+    </div>
+  );
+}
+
 function SubagentMessage({ message }: { message: UiMessage }) {
   if (message.role === 'user') {
     return (
@@ -403,26 +487,7 @@ function SubagentMessage({ message }: { message: UiMessage }) {
           <Markdown content={message.content} />
         </div>
       )}
-      {toolCalls.length > 0 && (
-        <div className="subagent-tm-tools">
-          {toolCalls.map((t) => (
-            <span
-              className={cx('subagent-tm-tool', t.success === false ? 'is-error' : t.success === true ? 'is-done' : '')}
-              key={t.id}
-            >
-              {t.success === false ? (
-                <XCircle size={11} aria-hidden="true" />
-              ) : t.success === true ? (
-                <CheckCircle2 size={11} aria-hidden="true" />
-              ) : (
-                <Circle size={11} aria-hidden="true" />
-              )}
-              <span className="subagent-tm-tool-name">{t.name}</span>
-              {t.durationMs != null && <span className="subagent-tm-tool-meta">{formatDuration(t.durationMs)}</span>}
-            </span>
-          ))}
-        </div>
-      )}
+      {toolCalls.length > 0 && <SubagentToolChips toolCalls={toolCalls} />}
     </div>
   );
 }
