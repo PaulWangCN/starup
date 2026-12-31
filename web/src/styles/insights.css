@@ -36,13 +36,25 @@
 .ins-search { position: relative; flex: 1; min-width: 220px; max-width: 380px; display: flex; align-items: center; }
 .ins-search > svg { position: absolute; left: 10px; color: var(--text-3); pointer-events: none; z-index: 1; }
 .ins-search .input { padding-left: 31px; height: 34px; }
+.ins-search.has-clear .input { padding-right: 30px; }
 .ins-toolbar .select-wrap { width: auto; flex: 0 0 auto; min-width: 148px; }
 .ins-toolbar .select { height: 34px; width: 100%; }
 .ins-toolbar .ins-search .input { width: 100%; }
 .ins-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2); cursor: pointer; user-select: none; }
 .ins-check input { accent-color: var(--accent); }
 
-.ins-mem-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+/* 搜索/筛选命中反馈：一行说明当前条件与命中数，请求进行中只显示轻量「搜索中…」 */
+.ins-mem-result { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 1.5; color: var(--text-2); }
+.ins-mem-result > svg { flex-shrink: 0; color: var(--text-3); }
+.ins-mem-result.is-searching { color: var(--text-3); }
+.ins-mem-result-clear {
+  margin-left: 2px; padding: 0; border: 0; background: transparent; color: var(--accent);
+  font-size: 12px; font-family: inherit; cursor: pointer;
+}
+.ins-mem-result-clear:hover { text-decoration: underline; }
+
+.ins-mem-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; transition: opacity .15s; }
+.ins-mem-grid.is-searching { opacity: .55; }
 .ins-mem-card {
   display: flex; flex-direction: column; gap: 9px; padding: 14px 15px; border-radius: 12px;
   border: 1px solid var(--border-subtle); background: var(--bg-panel); min-width: 0; transition: border-color .15s;
@@ -52,8 +64,7 @@
 .ins-mem-card.is-disabled { opacity: .62; }
 .ins-mem-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ins-mem-badges { display: flex; flex-wrap: wrap; gap: 5px; }
-.ins-mem-card h3 { margin: 0; font-size: 14px; font-weight: 650; color: var(--text); line-height: 1.45; }
-.ins-mem-content { margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--text-2); white-space: pre-wrap; word-break: break-word; max-height: 130px; overflow: auto; }
+.ins-mem-content { margin: 0; font-size: 13px; line-height: 1.65; color: var(--text); white-space: pre-wrap; word-break: break-word; max-height: 130px; overflow: auto; }
 .ins-mem-tags { display: flex; flex-wrap: wrap; gap: 5px; }
 .ins-mem-tags span { font-size: 11px; padding: 1px 7px; border-radius: 5px; background: var(--bg-muted); color: var(--text-3); }
 .ins-mem-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 8px; border-top: 1px dashed var(--border); }
