@@ -193,14 +193,42 @@ export type {
   WebSearchConfigUpdate,
   WebSearchConfigView,
   WebSearchEngineId,
-  WebSearchKeyStatus,
-  WebSearchKeyedProvider,
   WebSearchProviderId,
   WebSearchTestResult,
   WorkflowRunKind,
   Workspace,
   WorkspacePreflight,
 } from '../../src/shared/apiTypes';
+
+// 联网搜索本地缓存的共享纯类型（前后端共用同一份定义）。
+export type {
+  SearchCacheEntryStatus,
+  SearchCacheItemStatus,
+  SearchCacheEntrySummary,
+  SearchCacheItem,
+  SearchCacheListResponse,
+  SearchCacheDetailResponse,
+} from '../../src/shared/searchCacheTypes';
+
+/** 单个搜索引擎的运行健康快照（GET /api/web-search/engines）。 */
+export interface WebSearchEngineHealth {
+  engine: string;
+  enabled: boolean;
+  open: boolean;
+  failures: number;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  lastSuccessAt: number | null;
+  calls: number;
+  avgLatencyMs: number | null;
+  lastLatencyMs: number | null;
+}
+
+/** GET /api/web-search/engines 响应。 */
+export interface WebSearchEnginesResponse {
+  engines: WebSearchEngineHealth[];
+  generatedAt: number;
+}
 
 export interface TaskColumnMeta {
   key: TaskStatus;
