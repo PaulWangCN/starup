@@ -20,6 +20,7 @@ import {
   PauseKind,
   PlanStatus,
   PlanStep,
+  ProductMetricsDismissal,
   ProviderConfig,
   ProviderRecord,
   SessionKind,
@@ -1369,6 +1370,14 @@ export class WebStore {
         block TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      -- 产品度量「可以删减的复杂度」建议的忽略记录：到期后自动恢复显示（无需清理行）。
+      CREATE TABLE IF NOT EXISTS metric_suggestion_dismissals (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        dismissed_until INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_metric_dismissals_until ON metric_suggestion_dismissals(dismissed_until);
     `);
     // git 交付解耦：工作区 git 习惯与交付动作状态（merge sha / 合并时间 / 最近动作）。
     this.ensureColumn('workspaces', 'git_habit', "TEXT NOT NULL DEFAULT ''");
@@ -1971,6 +1980,29 @@ export class WebStore {
       'DELETE FROM approval_grants WHERE (expires_at IS NOT NULL AND expires_at <= ?) OR (revoked_at IS NOT NULL AND revoked_at <= ?)'
     ).run(cutoff, cutoff) as any;
     return Number(res?.changes ?? 0);
+  }
+
+  // ------------------------------------------------------------------ 产品度量建议忽略
+  /** 列出尚未过期的建议忽略记录（dismissedUntil > now），按到期时间升序。 */
+  listMetricSuggestionDismissals(now: number = Date.now()): ProductMetricsDismissal[] {
+    const rows = this.stmt(
+      'SELECT id, title, dismissed_until FROM metric_suggestion_dismissals WHERE dismissed_until > ? ORDER BY dismissed_until ASC, id ASC'
+    ).all(now) as Array<{ id: string; title: string; dismissed_until: number }>;
+    return rows.map((r) => ({ id: r.id, title: r.title, dismissedUntil: Number(r.dismissed_until) }));
+  }
+
+  /** 忽略（或延长忽略）一条建议直到 until；同一 id 覆盖既有记录（保留首次 created_at）。 */
+  dismissMetricSuggestion(id: string, title: string, until: number, now: number = Date.now()): ProductMetricsDismissal {
+    this.stmt(
+      `INSERT INTO metric_suggestion_dismissals (id, title, dismissed_until, created_at) VALUES (@id, @title, @until, @now)
+       ON CONFLICT(id) DO UPDATE SET title = excluded.title, dismissed_until = excluded.dismissed_until`
+    ).run({ id, title: title ?? '', until, now });
+    return { id, title: title ?? '', dismissedUntil: until };
+  }
+
+  /** 立即恢复一条被忽略的建议（删除记录）；不存在时幂等。 */
+  restoreMetricSuggestion(id: string): void {
+    this.stmt('DELETE FROM metric_suggestion_dismissals WHERE id = ?').run(id);
   }
 
   // ------------------------------------------------------------------ workspaces
@@ -3470,13 +3502,13 @@ export class WebStore {
     return out;
   }
 
-  /** 只取验证结论类产物的标题与内容（验收摘要、度量判定复用，避免拉全量产物）。 */
-  listReviewArtifactsForTasks(taskIds: string[]): Array<{ taskId: string; title: string; content: string }> {
+  /** 只取验证结论类产物的标题、内容与生成时间（验收摘要、度量判定复用，避免拉全量产物）。 */
+  listReviewArtifactsForTasks(taskIds: string[]): Array<{ taskId: string; title: string; content: string; createdAt: number }> {
     if (taskIds.length === 0) return [];
     const marks = taskIds.map(() => '?').join(',');
-    const rows = this.stmt(`SELECT task_id, title, content FROM task_artifacts WHERE type = 'review' AND task_id IN (${marks}) ORDER BY created_at ASC`)
-      .all(...taskIds) as Array<{ task_id: string; title: string; content: string }>;
-    return rows.map((r) => ({ taskId: r.task_id, title: r.title ?? '', content: r.content ?? '' }));
+    const rows = this.stmt(`SELECT task_id, title, content, created_at FROM task_artifacts WHERE type = 'review' AND task_id IN (${marks}) ORDER BY created_at ASC`)
+      .all(...taskIds) as Array<{ task_id: string; title: string; content: string; created_at: number }>;
+    return rows.map((r) => ({ taskId: r.task_id, title: r.title ?? '', content: r.content ?? '', createdAt: Number(r.created_at) || 0 }));
   }
 
   insertTaskArtifact(artifact: TaskArtifact): void {
