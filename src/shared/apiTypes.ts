@@ -903,6 +903,53 @@ export interface InboxView {
   handled: HandledItem[];
 }
 
+/** 产品度量建议的可执行动作：跳到设置页对应分区，或把建议转成看板任务（后端按建议 id 生成任务与提示词）。 */
+export type ProductMetricSuggestionAction =
+  | { kind: 'jump'; label: string; section: string; anchor?: string }
+  | { kind: 'create-task'; label: string };
+
+/** 「可以删减的复杂度」里的一条可执行建议。 */
+export interface ProductMetricsSuggestion {
+  id: string;
+  title: string;
+  detail: string;
+  /** 触发该建议所依据的窗口内样本量（任务数 / 审批数 / 验证次数，随规则而定）。 */
+  sampleSize: number;
+  /** 可执行动作；缺省表示纯提示。 */
+  action?: ProductMetricSuggestionAction;
+}
+
+/** 建议判定与窗口化指标使用的时间窗口（近 N 天；窗口内样本不足时回落到全部历史）。 */
+export interface ProductMetricsWindow {
+  days: number;
+  /** 窗口起点（毫秒时间戳）。 */
+  since: number;
+  /** 窗口内已验收任务数。 */
+  acceptedTasks: number;
+  /** 窗口内任务总数。 */
+  totalTasks: number;
+  /** true 表示窗口内样本不足，指标与建议改用了全部历史数据。 */
+  fallback: boolean;
+  /** 直接展示给用户的窗口说明，如「近 30 天 · 6 个已验收任务」。 */
+  label: string;
+}
+
+/** 同一口径在一段窗口内的指标（当前窗口与上一等长窗口对比共用）。 */
+export interface ProductMetricsWindowStats {
+  acceptedTasks: number;
+  firstPassAcceptanceRate: number | null;
+  falseCompletionRate: number | null;
+  reworkRate: number | null;
+  avgHumanInterventionsPerTask: number | null;
+}
+
+/** 已忽略、尚未到期的建议。 */
+export interface ProductMetricsDismissal {
+  id: string;
+  title: string;
+  dismissedUntil: number;
+}
+
 export interface ProductMetrics {
   generatedAt: number;
   definitions: Record<string, string>;
@@ -944,7 +991,15 @@ export interface ProductMetrics {
     tasksWithRework: number;
     advancedConfigUsageRate: number | null;
   };
-  suggestions: Array<{ id: string; title: string; detail: string }>;
+  /** 建议判定与窗口化指标使用的统计窗口。 */
+  window: ProductMetricsWindow;
+  /** 当前窗口（fallback 时为全部历史）内的同口径指标。 */
+  windowed: ProductMetricsWindowStats;
+  /** 上一等长窗口的同口径指标（无数据时比率为 null、acceptedTasks 为 0）。 */
+  previousWindow: ProductMetricsWindowStats;
+  /** 已忽略、尚未到期的建议（到期后自动恢复）。 */
+  dismissedSuggestions: ProductMetricsDismissal[];
+  suggestions: ProductMetricsSuggestion[];
 }
 
 export interface StepUsageView {

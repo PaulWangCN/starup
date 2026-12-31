@@ -615,6 +615,14 @@ export const api = {
     request<{ grants: ApprovalGrant[] }>('GET', `/approval-grants${includeInactive ? '?all=1' : ''}`),
   revokeApprovalGrant: (id: string) => request<{ grant: ApprovalGrant }>('DELETE', `/approval-grants/${enc(id)}`),
   getMetrics: () => request<ProductMetrics>('GET', '/metrics'),
+  /** 产品度量建议：忽略 N 天（到期自动恢复）。 */
+  dismissMetricSuggestion: (id: string, days = 30) =>
+    request<{ id: string; dismissedUntil: number }>('POST', `/metrics/suggestions/${enc(id)}/dismiss`, { days }),
+  /** 取消忽略，让建议立即恢复显示。 */
+  restoreMetricSuggestion: (id: string) => request<{ ok: true }>('DELETE', `/metrics/suggestions/${enc(id)}/dismiss`),
+  /** 把一条度量建议转成看板任务。 */
+  createTaskFromMetricSuggestion: (id: string) =>
+    request<{ task: Session }>('POST', `/metrics/suggestions/${enc(id)}/task`, {}),
   /** 对话 → 任务：把当前对话升级为可跟踪的开发任务。 */
   startTaskFromChat: (id: string, body: { title?: string; goal?: string; acceptance?: string[]; autoStart?: boolean } = {}) =>
     request<{ task: Session; workflow: WorkflowView | null; runId: string | null }>('POST', `/sessions/${enc(id)}/start-task`, body),

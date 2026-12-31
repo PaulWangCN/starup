@@ -482,7 +482,7 @@ function DeliveryBlock({
       {isMergeConflictFailure(delivery) && (
         <p className="task-outcome-note is-warn">
           <AlertTriangle size={13} aria-hidden="true" />
-          合并冲突未能自动解决：请查看冲突文件，在工作区处理好或直接点击「合并到基线」重试；也可以在「与 AI 对话」里继续反馈。
+          合并冲突未能自动解决：请查看冲突文件，在工作区处理好或直接点击「合并到基线」重试；也可以在「与总控对话」里继续反馈。
         </p>
       )}
       {delivery?.error && delivery.status === 'failed' && (
