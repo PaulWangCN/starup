@@ -99,14 +99,15 @@ export interface AcpToolRuntime {
 
 /** 代码图谱（大型项目索引）运行时：由 WebRunner 注入，数据存储与增量同步在 CodeIndexService 内。 */
 export interface CodeIndexToolRuntime {
-  search: (args: any) => ToolExecutionResult;
-  references: (args: any) => ToolExecutionResult;
-  context: (args: any) => ToolExecutionResult;
+  // 查询由 worker 化的索引客户端执行，可返回 Promise；executeBuiltinTool 为 async，会直接 await。
+  search: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  references: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  context: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
   /**
    * 可选：影响面（code_impact）。由 WebRunner 注入时使用持久化代码索引；
    * 未注入（或旧运行时对象没有该回调）时 executeBuiltinTool 会按工作区源码即时构图兜底。
    */
-  impact?: (args: any) => ToolExecutionResult;
+  impact?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
 }
 
 export interface FunctionToolDef {
