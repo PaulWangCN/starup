@@ -478,7 +478,7 @@ describe('listTaskSummaries：批量推导顶层 progress', () => {
     const s = summaries.find((x) => x.id === 't-failed')!;
     expect(s.task?.phase).toBe('done');
     expect(s.statusText).toBe('合并冲突，交付失败');
-    expect(s.hint).toContain('成果与交付');
+    expect(s.hint).toContain('任务对话');
     expect(s.task?.attention?.kind).toBe('delivery');
     expect(s.task?.waitingOnYou).toBe(true);
     expect(s.progress).toMatchObject({ percent: 100, visible: true });

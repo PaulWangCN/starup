@@ -379,8 +379,8 @@ function HabitBlock({ outcome }: { outcome: TaskOutcomeView }) {
         </p>
       )}
       <p className="task-outcome-meta">
-        合并：{habit.allowsMerge ? '已授权，可直接合并' : '未授权，点击前会先确认'} · 推送：
-        {habit.allowsPush ? '已授权，可直接推送' : '未授权，点击前会先确认'}
+        合并：{habit.allowsMerge ? '已授权，可直接合并' : '未授权，执行前会先确认'} · 推送：
+        {habit.allowsPush ? '已授权，可直接推送' : '未授权，执行前会先确认'}
       </p>
     </div>
   );
