@@ -55,6 +55,8 @@ import { buildReliabilityOverview, buildTaskTrace } from './trace';
 import { createHostOriginGuard } from './hostGuard';
 import { buildOtlpTrace, getOtelExporterStatus, pushOtlpTrace } from './otel';
 import { WebSearchError } from './webSearch';
+import { loadSearchCacheDetail, revalidateSearchCacheEntry } from './searchCacheBackend';
+import type { SearchCacheDetailResponse, SearchCacheListResponse } from '../shared/searchCacheTypes';
 import {
   McpManager,
   buildMcpRow,
@@ -2311,6 +2313,110 @@ export function createWebApp(
       const result = await webSearchService().testConnection(req.body);
       res.setHeader('Cache-Control', 'no-store');
       res.json(result);
+    })
+  );
+
+  // ------------------------------------------------------------ 联网搜索缓存（引擎健康 / 列表 / 详情 / 复验 / 手动失效 / 删除）
+  // 全部 no-store：缓存命中时间、复验状态随每次搜索与复验变化，不走只读热路径缓存。
+  const SEARCH_CACHE_ENTRY_STATUSES = ['valid', 'stale', 'manual_invalid'];
+  const SEARCH_CACHE_MANUAL_STATUSES = ['valid', 'manual_invalid'];
+  const searchCacheDetailOrThrow = (id: string): SearchCacheDetailResponse => {
+    const detail = loadSearchCacheDetail(store, id);
+    if (!detail) throw new NotFoundError('搜索缓存条目不存在');
+    return detail;
+  };
+
+  app.get(
+    '/api/web-search/engines',
+    h((req: any, res: any) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ engines: webSearchService().engineHealth(), generatedAt: Date.now() });
+    })
+  );
+
+  app.get(
+    '/api/search-cache',
+    h((req: any, res: any) => {
+      const query = typeof req.query?.query === 'string' ? req.query.query : '';
+      const status = typeof req.query?.status === 'string' ? req.query.status.trim() : '';
+      if (status && !SEARCH_CACHE_ENTRY_STATUSES.includes(status)) {
+        throw new BadRequestError(`status 只能是 ${SEARCH_CACHE_ENTRY_STATUSES.join(' / ')}`);
+      }
+      const rawLimit = Number(req.query?.limit);
+      const rawOffset = Number(req.query?.offset);
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 50;
+      const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.trunc(rawOffset) : 0;
+      const body: SearchCacheListResponse = {
+        total: store.countSearchCacheEntries({ query, status }),
+        entries: store.listSearchCacheEntries({ query, status, limit, offset }),
+      };
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(body);
+    })
+  );
+
+  app.get(
+    '/api/search-cache/:id',
+    h((req: any, res: any) => {
+      const detail = searchCacheDetailOrThrow(req.params.id);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(detail);
+    })
+  );
+
+  app.post(
+    '/api/search-cache/:id/revalidate',
+    h(async (req: any, res: any) => {
+      // 复核走安全抓取，必须沿用联网搜索配置里的出站代理（代理环境下直连必然失败）。
+      const proxyUrl = webSearchService().getConfig().proxyUrl;
+      const detail = await revalidateSearchCacheEntry(store, req.params.id, proxyUrl ? { proxyUrl } : {});
+      if (!detail) throw new NotFoundError('搜索缓存条目不存在');
+      broadcast('searchCache', detail.entry.id);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(detail);
+    })
+  );
+
+  app.post(
+    '/api/search-cache/:id/status',
+    h((req: any, res: any) => {
+      const status = String(req.body?.status ?? '').trim();
+      if (!SEARCH_CACHE_MANUAL_STATUSES.includes(status)) {
+        throw new BadRequestError(`status 只能是 ${SEARCH_CACHE_MANUAL_STATUSES.join(' / ')}`);
+      }
+      if (!store.getSearchCacheEntry(req.params.id)) throw new NotFoundError('搜索缓存条目不存在');
+      store.setSearchCacheEntryStatus(req.params.id, status as 'valid' | 'manual_invalid');
+      broadcast('searchCache', req.params.id);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(searchCacheDetailOrThrow(req.params.id));
+    })
+  );
+
+  app.post(
+    '/api/search-cache/items/:itemId/status',
+    h((req: any, res: any) => {
+      const status = String(req.body?.status ?? '').trim();
+      if (!SEARCH_CACHE_MANUAL_STATUSES.includes(status)) {
+        throw new BadRequestError(`status 只能是 ${SEARCH_CACHE_MANUAL_STATUSES.join(' / ')}`);
+      }
+      const item = store.getSearchCacheItem(req.params.itemId);
+      if (!item) throw new NotFoundError('搜索缓存结果项不存在');
+      if (!store.setSearchCacheItemStatus(item.id, status as 'valid' | 'manual_invalid')) {
+        throw new NotFoundError('搜索缓存结果项不存在');
+      }
+      broadcast('searchCache', item.entryId);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(searchCacheDetailOrThrow(item.entryId));
+    })
+  );
+
+  app.delete(
+    '/api/search-cache/:id',
+    h((req: any, res: any) => {
+      const deleted = store.deleteSearchCacheEntry(req.params.id);
+      if (deleted) broadcast('searchCache', req.params.id);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ deleted });
     })
   );
 

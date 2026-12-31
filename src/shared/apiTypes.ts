@@ -1833,26 +1833,18 @@ export interface GitFileDiff {
 
 // ============================================================ 联网搜索（WebSearch）
 
-/** 搜索模式：auto 自动回退；keyless 仅免费来源；其余为指定引擎。 */
-export type WebSearchProviderId =
-  | 'auto'
-  | 'keyless'
+/** 搜索引擎 id：全部无密钥，可并发多源召回后做 RRF 融合。 */
+export type WebSearchEngineId =
   | 'bing-rss'
   | 'duckduckgo'
   | 'wikipedia'
-  | 'searxng'
-  | 'tavily'
-  | 'brave'
-  | 'exa';
+  | 'brave-html'
+  | 'mojeek'
+  | 'marginalia'
+  | 'google-html';
 
-export type WebSearchKeyedProvider = 'tavily' | 'brave' | 'exa';
-export type WebSearchEngineId = 'bing-rss' | 'duckduckgo' | 'wikipedia' | 'searxng' | WebSearchKeyedProvider;
-
-export interface WebSearchKeyStatus {
-  configured: boolean;
-  /** 只含掩码（末尾 4 位），明文永不返回。 */
-  masked: string;
-}
+/** 搜索模式：auto 并发查询全部已启用引擎；keyless 仅经典免费三源；其余为只查指定引擎。 */
+export type WebSearchProviderId = 'auto' | 'keyless' | WebSearchEngineId;
 
 /** GET /api/web-search/config 与 PUT /api/web-search/config 的响应。 */
 export interface WebSearchConfigView {
@@ -1861,24 +1853,21 @@ export interface WebSearchConfigView {
   fetchPages: number;
   timeoutMs: number;
   proxyUrl: string;
-  searxngUrl: string;
-  keys: Record<WebSearchKeyedProvider, WebSearchKeyStatus>;
-  /** 当前模式下实际会尝试的引擎顺序（auto 时只含已配置的付费源与 SearXNG 及无密钥来源）。 */
+  /** 每个引擎的启用开关（默认开关 + 用户显式覆盖）。 */
+  engines: Record<WebSearchEngineId, boolean>;
+  /** 当前模式下实际会并发查询的引擎。 */
   activeChain: WebSearchEngineId[];
-  /** 例如显式选择了 Tavily 但未配置 Key。 */
   configError: string | null;
 }
 
-/** PUT /api/web-search/config 请求体：apiKeys 中空串表示保持不变；clearApiKeys 显式清除。 */
+/** PUT /api/web-search/config 请求体：engines 只覆盖给出的引擎开关，未给出的保持不变。 */
 export interface WebSearchConfigUpdate {
   mode?: WebSearchProviderId;
   maxResults?: number;
   fetchPages?: number;
   timeoutMs?: number;
   proxyUrl?: string;
-  searxngUrl?: string;
-  apiKeys?: Partial<Record<WebSearchKeyedProvider, string>>;
-  clearApiKeys?: WebSearchKeyedProvider[];
+  engines?: Partial<Record<WebSearchEngineId, boolean>>;
 }
 
 export interface WebSearchAttempt {
@@ -1887,8 +1876,10 @@ export interface WebSearchAttempt {
   durationMs: number;
   resultCount?: number;
   error?: string;
-  /** 因连续失败熔断而跳过（未发请求）。 */
+  /** 因连续失败熔断或限频跳过（未发请求）。 */
   skipped?: boolean;
+  /** 因限频最小间隔等待的时间（毫秒）。 */
+  waitedMs?: number;
 }
 
 /** POST /api/web-search/test 响应（requestedMode/attempts/totalMs 成功时存在）。 */
