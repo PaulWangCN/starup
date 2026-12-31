@@ -23,6 +23,7 @@ import {
   type ApprovalRequest,
   type ProvidersResponse,
   type Session,
+  type SessionUsageView,
   type TaskStatus,
   type UiMessage,
 } from '../../types';
@@ -58,6 +59,8 @@ export interface ChatPanelProps {
   onGoModels?: () => void;
   /** 输入区正上方的插槽（在消息滚动区之外，固定在 Composer 上方）；任务页用它放执行进度条，对话页不传则不渲染。 */
   composerTop?: ReactNode;
+  /** 把会话/本轮用量上报给父级（如任务页右栏的「用量与预算」卡）。 */
+  onUsage?: (usage: SessionUsageView | null) => void;
 }
 
 /** 把待发送图片读成 data URL，随后由上传接口换取附件 ID。 */
@@ -96,6 +99,7 @@ export function ChatPanel({
   onGoBoard,
   onGoModels,
   composerTop,
+  onUsage,
 }: ChatPanelProps) {
   const toast = useToast();
   const compact = mode === 'compact';
@@ -116,6 +120,11 @@ export function ChatPanel({
     hook.session && hook.session.id === sessionId ? hook.session : initialSession ?? null;
   const running = hook.running;
   const noModel = !!session && session.model === null;
+
+  // 用量上抛：compact 模式不渲染 UsageStrip，由父级（任务页右栏）统一展示。
+  useEffect(() => {
+    onUsage?.(hook.usage);
+  }, [hook.usage, onUsage]);
 
   // ---------- 4.0 结构化提问：每 ~2s 拉取当前会话的待回答问题，回答后刷新快照并重连 SSE ----------
   const [questions, setQuestions] = useState<AgentQuestion[]>([]);
@@ -900,12 +909,14 @@ export function ChatPanel({
 
           {approvals.length > 0 && <ApprovalDock approvals={approvals} onDecided={handleApprovalDecided} />}
 
-          <UsageStrip
-            usage={hook.usage}
-            running={running}
-            contextOpen={contextOpen}
-            onToggleContext={onToggleContext}
-          />
+          {!compact && (
+            <UsageStrip
+              usage={hook.usage}
+              running={running}
+              contextOpen={contextOpen}
+              onToggleContext={onToggleContext}
+            />
+          )}
 
           <QueuedMessages
             items={queued}
