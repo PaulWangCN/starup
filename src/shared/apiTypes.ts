@@ -2102,6 +2102,8 @@ export interface CostReport {
 
 export interface CodeGraphSettings {
   enabled: boolean;
+  /** 自定义索引文件存放目录（绝对路径）；空字符串表示使用默认目录 dataDir/code-index。 */
+  indexDir: string;
 }
 
 export interface CodeGraphUsage {
