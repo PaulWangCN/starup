@@ -498,7 +498,8 @@ describe('改动页 Diff 行内批注', () => {
       reworkCount: 0,
     });
     store.updateTask(deliveredTaskId, { status: 'done' });
-    const reworkSpy = jest.spyOn(orchestrator, 'rework').mockReturnValue({} as any);
+    // 批注是系统整理的指令（不是用户原话）：不再写 role:'user' 消息；这里只验证编排分支，拦下真正的总控启动。
+    const launchSpy = jest.spyOn(orchestrator as any, 'launchCoordinator').mockImplementation(() => undefined);
     try {
       const c = await api('POST', `/tasks/${deliveredTaskId}/review-comments`, {
         filePath: 'src/c.ts',
@@ -510,13 +511,23 @@ describe('改动页 Diff 行内批注', () => {
       expect(sent.status).toBe(200);
       expect(sent.data.mode).toBe('rework');
       expect(sent.data.sent).toBe(1);
-      expect(reworkSpy).toHaveBeenCalledTimes(1);
-      const reason = String(reworkSpy.mock.calls[0][1] || '');
-      expect(reason).toContain('src/c.ts:3');
-      expect(reason).toContain('异常分支要补测试');
+      expect(store.getTaskPlan(deliveredTaskId)?.reworkCount).toBe(1);
+      expect(store.getTaskPlan(deliveredTaskId)?.status).toBe('executing');
+      expect(launchSpy).toHaveBeenCalledTimes(1);
+      const input = launchSpy.mock.calls[0][1] as any;
+      expect(input.userText).toBeUndefined();
+      expect(input.systemDirective).toContain('src/c.ts:3');
+      expect(input.systemDirective).toContain('异常分支要补测试');
+      expect(input.systemRecord).toContain('1 条代码评审批注');
+      const msgs = store.listMessages(deliveredTaskId);
+      // 批注不作为用户原话落库（任务创建时的描述消息仍保留，但不含批注内容）
+      expect(msgs.some((m) => m.role === 'user' && m.content.includes('批注'))).toBe(false);
+      expect(msgs.some((m) => m.role === 'user' && m.content.includes('异常分支要补测试'))).toBe(false);
+      // 简洁的 role:'system' 记录由 Runner 按 systemRecord 落库（此处 launch 被 mock，只校验传给 Runner 的输入）
+      expect(input.systemRecord).toContain('已发送 1 条代码评审批注');
       expect(store.getReviewComment(c.data.comment.id)?.status).toBe('sent');
     } finally {
-      reworkSpy.mockRestore();
+      launchSpy.mockRestore();
     }
   });
 });

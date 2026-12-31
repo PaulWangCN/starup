@@ -223,9 +223,14 @@ function coordinatorRequests(): any[] {
   return received.filter((r) => r.body?.stream === true && toolNames(r.body).includes('dispatch_worker'));
 }
 
-/** 上下文中注入的系统提醒条数（不落库，只在本次 run 内有效）。 */
+/** 上下文中注入的系统提醒条数（role:'system'，不落库，只在本次 run 内有效）。 */
 function reminderCount(req: any): number {
-  return messagesOf(req).filter((m) => m?.role === 'user' && String(m?.content ?? '').includes('[系统提醒]')).length;
+  return messagesOf(req).filter((m) => m?.role === 'system' && String(m?.content ?? '').includes('[系统提醒]')).length;
+}
+
+/** 本次请求上下文里是否已带有 [系统提醒]（review 强制提交的系统续推提示）。 */
+function hasReminder(messages: any[]): boolean {
+  return messages.some((m) => m?.role === 'system' && String(m?.content ?? '').includes('[系统提醒]'));
 }
 
 // ---------------------------------------------------------------------------
@@ -320,7 +325,7 @@ describe('只读验证（review）强制提交 record_verification', () => {
       const messages = payloadMessages(payload);
       if (tools.includes('record_verification')) {
         if (toolCalledAfterLastUser(messages, 'record_verification')) return textReply('验证结论已提交。');
-        if (lastUserText(messages).includes(REMINDER_PREFIX)) {
+        if (hasReminder(messages)) {
           return toolCallReply('call_record_verification_nudged', 'record_verification', PASSING_VERIFICATION_ARGS);
         }
         return textReply(REVIEW_PLAIN_TEXT);
@@ -357,7 +362,7 @@ describe('只读验证（review）强制提交 record_verification', () => {
     expect(reqs).toHaveLength(3);
     expect(reminderCount(reqs[0])).toBe(0);
     expect(reminderCount(reqs[1])).toBe(1);
-    const hint = [...messagesOf(reqs[1])].reverse().find((m: any) => m?.role === 'user');
+    const hint = [...messagesOf(reqs[1])].reverse().find((m: any) => m?.role === 'system' && String(m?.content ?? '').includes(REMINDER_PREFIX));
     expect(String(hint?.content ?? '')).toContain(REMINDER_PREFIX);
     expect(String(hint?.content ?? '')).toContain('record_verification');
     expect(String(hint?.content ?? '')).toContain('不是新的用户需求');

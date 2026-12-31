@@ -40,7 +40,7 @@ export function buildConflictResolveMessage(info: MergeConflictInfo): ConflictRe
     ? ['', '## 基线新增的提交（供判断冲突上下文）', ...baseCommits.map((c) => `- ${c.sha} ${c.author}: ${c.subject}`)]
     : [];
   const text = [
-    '【自动通知 · 合并冲突】',
+    '合并冲突自动处理通知（系统自动发起，非用户发言）',
     '交付时把任务分支合并到基线分支发生冲突，需要你在当前任务工作目录中把基线合入任务分支并解决冲突后提交。本轮结束后系统会自动重试交付。',
     '',
     '## 冲突信息',

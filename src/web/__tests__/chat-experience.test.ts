@@ -462,7 +462,7 @@ describe('对话实时用量与思考强度', () => {
     expect(received).toHaveLength(2);
     // 第二次请求带上了续写提示，且仍是同一轮工具循环
     const secondMessages = received[1].body.messages as any[];
-    expect(secondMessages.some((m) => m.role === 'user' && /只输出了思考过程/.test(String(m.content)))).toBe(true);
+    expect(secondMessages.some((m) => m.role === 'system' && /只输出了思考过程/.test(String(m.content)))).toBe(true);
     const assistants = r.view.messages.filter((m: any) => m.role === 'assistant');
     expect(assistants).toHaveLength(1);
     expect(assistants[0].content).toBe('这是最终答复。');
@@ -485,7 +485,7 @@ describe('对话实时用量与思考强度', () => {
     expect(r.end.status).toBe('completed');
     expect(received).toHaveLength(2);
     const secondMessages = received[1].body.messages as any[];
-    expect(secondMessages.some((m) => m.role === 'user' && /长度上限/.test(String(m.content)))).toBe(true);
+    expect(secondMessages.some((m) => m.role === 'system' && /长度上限/.test(String(m.content)))).toBe(true);
     expect(secondMessages.some((m) => m.role === 'assistant' && m.content === '第一部分，')).toBe(true);
     const assistants = r.view.messages.filter((m: any) => m.role === 'assistant');
     expect(assistants).toHaveLength(1);

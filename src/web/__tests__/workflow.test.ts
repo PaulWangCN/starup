@@ -142,8 +142,11 @@ function textResponse(text: string): string {
   ]);
 }
 
-/** 当前这一轮（最后一条 user 消息之后）已经发生的工具调用。 */
-function currentTurn(messages: any[]): { calls: Array<{ name: string; args: any }>; lastUser: string } {
+/** 当前这一轮（最后一条 user 消息之后）已经发生的工具调用；同时提取本轮系统指令（system prompt 的「本轮系统指令」块）。 */
+function currentTurn(messages: any[]): { calls: Array<{ name: string; args: any }>; lastUser: string; directive: string } {
+  const sysText = String(messages[0]?.content ?? '');
+  const marker = '## 本轮系统指令';
+  const directive = sysText.includes(marker) ? sysText.slice(sysText.indexOf(marker)) : '';
   let lastUserIdx = -1;
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i]?.role === 'user') {
@@ -172,7 +175,7 @@ function currentTurn(messages: any[]): { calls: Array<{ name: string; args: any 
       calls.push({ name: String(tc?.name ?? tc?.function?.name ?? ''), args });
     }
   }
-  return { calls, lastUser };
+  return { calls, lastUser, directive };
 }
 
 function extractWorkerId(_messages: any[]): string {
@@ -185,7 +188,10 @@ function toolNames(payload: any): string[] {
   return (payload.tools || []).map((t: any) => String(t?.function?.name ?? '')).filter(Boolean);
 }
 
-function coordinatorTurn(turn: { calls: Array<{ name: string; args: any }>; lastUser: string }, messages: any[]): { sse: string; delayMs: number } {
+function coordinatorTurn(
+  turn: { calls: Array<{ name: string; args: any }>; lastUser: string; directive: string },
+  messages: any[]
+): { sse: string; delayMs: number } {
   const names = turn.calls.map((c) => c.name);
   if (scenario === 'worker-git') {
     // dispatch → wait → 先尝试 complete_task（应被「成果尚未合并」拦下）→ merge → complete_task → 最终文本
@@ -205,7 +211,7 @@ function coordinatorTurn(turn: { calls: Array<{ name: string; args: any }>; last
     return { sse: textResponse('任务完成：共享目录中的子代理成果已就绪。'), delayMs: 0 };
   }
   if (scenario === 'rework') {
-    if (turn.lastUser.includes('【打回重做】') || turn.lastUser.includes('【验收阶段反馈】')) {
+    if (turn.directive.includes('打回了当前交付') || turn.directive.includes('在验收前查看')) {
       if (names.length === 0) return { sse: toolResponse('complete_task', { summary: '已按打回意见补充边界检查并复验。' }), delayMs: 0 };
       return { sse: textResponse('已按打回意见完成修改与复验。'), delayMs: 0 };
     }
@@ -214,7 +220,7 @@ function coordinatorTurn(turn: { calls: Array<{ name: string; args: any }>; last
     return { sse: textResponse('初版完成。'), delayMs: 0 };
   }
   if (scenario === 'pause-resume') {
-    if (turn.lastUser.includes('继续任务')) {
+    if (turn.directive.includes('继续推进这个任务')) {
       if (names.length === 0) return { sse: toolResponse('complete_task', { summary: '继续后完成剩余工作并核对结果。' }), delayMs: 0 };
       return { sse: textResponse('继续执行后已完成任务。'), delayMs: 0 };
     }
@@ -637,8 +643,11 @@ test('暂停与继续：运行中暂停会停止总控并保留 paused/manual，
   expect(done.plan.pauseReason).toBeNull();
   expect(done.plan.summary).toContain('继续后完成');
   const resumeReqs = requests.slice(resumeStart);
+  // resume 为系统触发：指令经本轮系统提示词的「本轮系统指令」块下发，不再写 role:'user' 消息
   expect(
-    resumeReqs.some((p: any) => (p.messages || []).some((m: any) => m.role === 'user' && String(m.content ?? '').includes('【继续任务】')))
+    resumeReqs.some((p: any) =>
+      (p.messages || []).some((m: any) => m.role === 'system' && String(m.content ?? '').includes('用户要求继续推进这个任务'))
+    )
   ).toBe(true);
 });
 
@@ -697,14 +706,15 @@ test('打回重做：人工打回清空验收状态、计数递增，并把打�
   expect(inboxAfterRework[0].summary).toBe('任务完成，等你验收');
   const reworkReqs = requests.slice(reworkStart);
   expect(
-    reworkReqs.some((p: any) =>
-      (p.messages || []).some(
-        (m: any) =>
-          m.role === 'user' &&
-          String(m.content ?? '').includes('【打回重做】') &&
-          String(m.content ?? '').includes('补充边界检查并复验')
-      )
-    )
+    reworkReqs.some((p: any) => {
+      const msgs = p.messages || [];
+      // 用户原话逐字落 role:'user'；打回说明经本轮系统提示词下发
+      const strip = (c: unknown) => String(c ?? '').replace(/^<acp[^>]*>m\d+<\/acp>\n/, '');
+      return (
+        msgs.some((m: any) => m.role === 'user' && strip(m.content) === '补充边界检查并复验') &&
+        msgs.some((m: any) => m.role === 'system' && String(m.content ?? '').includes('打回了当前交付'))
+      );
+    })
   ).toBe(true);
 });
 
@@ -754,14 +764,14 @@ test('待验收阶段在概览对话发消息：任务切回执行中、收件�
   expect(done.plan.summary).toContain('已按打回意见');
   const feedbackReqs = requests.slice(sendStart);
   expect(
-    feedbackReqs.some((p: any) =>
-      (p.messages || []).some(
-        (m: any) =>
-          m.role === 'user' &&
-          String(m.content ?? '').includes('【验收阶段反馈】') &&
-          String(m.content ?? '').includes('请把语气改得更简洁一点')
-      )
-    )
+    feedbackReqs.some((p: any) => {
+      const msgs = p.messages || [];
+      const strip = (c: unknown) => String(c ?? '').replace(/^<acp[^>]*>m\d+<\/acp>\n/, '');
+      return (
+        msgs.some((m: any) => m.role === 'user' && strip(m.content) === '请把语气改得更简洁一点') &&
+        msgs.some((m: any) => m.role === 'system' && String(m.content ?? '').includes('在验收前查看'))
+      );
+    })
   ).toBe(true);
 });
 

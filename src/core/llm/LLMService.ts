@@ -959,6 +959,8 @@ export class LLMService {
       const blocks = anthropicUserBlocks(raw.content);
       pushMessage('user', blocks.length ? blocks : [{ type: 'text', text: '（空消息）' }]);
     }
+    // Anthropic 要求 messages 非空：若上下文只有 system 消息（已全部提升进 system 字段），补一条中立的 user 占位。
+    if (!out.length) out.push({ role: 'user', content: '（请按系统提示继续）' });
     const payload: Record<string, any> = { model: cfg.model, max_tokens: maxTokens, messages: out };
     if (systemParts.length) payload.system = systemParts.join('\n\n');
     if (options?.temperature !== undefined || cfg.temperature !== undefined) payload.temperature = options?.temperature ?? cfg.temperature;
@@ -1192,6 +1194,8 @@ export class LLMService {
       const parts = geminiContentParts(raw.content);
       push('user', parts.length ? parts : [{ text: '（空消息）' }]);
     }
+    // Gemini 要求 contents 非空：若上下文只有 system 消息（已提升进 systemInstruction），补一条中立的 user 占位。
+    if (!contents.length) contents.push({ role: 'user', parts: [{ text: '（请按系统提示继续）' }] });
     const isGemma = /gemma/i.test(cfg.model);
     const payload: Record<string, any> = {
       contents,

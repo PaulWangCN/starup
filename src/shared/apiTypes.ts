@@ -382,7 +382,8 @@ export interface UiToolCall {
 
 export interface UiMessage {
   id: string;
-  role: 'user' | 'assistant' | 'error';
+  /** user=用户原话；assistant=模型回复；system=系统记录/指令（不冒充用户）；error=运行错误气泡。 */
+  role: 'user' | 'assistant' | 'system' | 'error';
   content: string;
   reasoning?: string | null;
   createdAt: number;
