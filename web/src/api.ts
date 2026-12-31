@@ -58,8 +58,11 @@ import type {
   StopResponse,
   SteerSessionResponse,
   UsageSummary,
+  SearchCacheDetailResponse,
+  SearchCacheListResponse,
   WebSearchConfigUpdate,
   WebSearchConfigView,
+  WebSearchEnginesResponse,
   WebSearchTestResult,
   WorkflowView,
   WorktreeRecord,
@@ -659,6 +662,34 @@ export const api = {
   getWebSearchConfig: () => request<WebSearchConfigView>('GET', '/web-search/config'),
   putWebSearchConfig: (body: WebSearchConfigUpdate) => request<WebSearchConfigView>('PUT', '/web-search/config', body),
   testWebSearch: (body?: { query?: string }) => request<WebSearchTestResult>('POST', '/web-search/test', body ?? {}),
+  /** 各搜索引擎的启用状态、熔断与最近调用统计。 */
+  getWebSearchEngines: () => request<WebSearchEnginesResponse>('GET', '/web-search/engines'),
+
+  // ---------- 联网搜索本地缓存（SearchCache） ----------
+  /** 缓存条目列表：query 模糊匹配、status 状态过滤、limit/offset 分页。 */
+  listSearchCache: (params: { query?: string; status?: string; limit?: number; offset?: number } = {}) =>
+    request<SearchCacheListResponse>(
+      'GET',
+      `/search-cache${qs({
+        query: params.query,
+        status: params.status,
+        limit: params.limit === undefined ? undefined : String(params.limit),
+        offset: params.offset === undefined ? undefined : String(params.offset),
+      })}`,
+    ),
+  /** 缓存条目详情（含全部结果项）。 */
+  getSearchCacheEntry: (id: string) => request<SearchCacheDetailResponse>('GET', `/search-cache/${enc(id)}`),
+  /** 复核缓存条目：重新检查链接可用性与内容变化。 */
+  revalidateSearchCache: (id: string) =>
+    request<SearchCacheDetailResponse>('POST', `/search-cache/${enc(id)}/revalidate`, {}),
+  /** 标记缓存条目为有效 / 手动失效。 */
+  setSearchCacheStatus: (id: string, status: 'valid' | 'manual_invalid') =>
+    request<SearchCacheDetailResponse>('POST', `/search-cache/${enc(id)}/status`, { status }),
+  /** 标记单条结果项为有效 / 手动失效。 */
+  setSearchCacheItemStatus: (itemId: string, status: 'valid' | 'manual_invalid') =>
+    request<SearchCacheDetailResponse>('POST', `/search-cache/items/${enc(itemId)}/status`, { status }),
+  /** 删除整条缓存（含正文文件）。 */
+  deleteSearchCacheEntry: (id: string) => request<{ deleted: boolean }>('DELETE', `/search-cache/${enc(id)}`),
 
   getWorktrees: () => request<{ worktrees: WorktreeRecord[] }>('GET', '/worktrees'),
   getWorktreeSizes: () => request<{ sizes: Record<string, number> }>('GET', '/worktrees/sizes'),

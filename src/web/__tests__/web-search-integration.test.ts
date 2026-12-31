@@ -224,7 +224,7 @@ describe('联网搜索：工具注册、策略、只读委派与 Runner 接线',
   });
 });
 
-describe('联网搜索 HTTP API：配置读写、密钥加密与连通性测试', () => {
+describe('联网搜索 HTTP API：配置读写、引擎开关与连通性测试', () => {
   let tmp: string;
   let store: WebStore;
   let mcp: McpManager;
@@ -234,6 +234,15 @@ describe('联网搜索 HTTP API：配置读写、密钥加密与连通性测试'
   let calls: WebTransportRequest[];
   let transportMode: 'ok' | 'leak';
   const secret = 'tvly-TOP-SECRET-0123456789-abcd';
+  const ALL_OFF = {
+    'bing-rss': false,
+    duckduckgo: false,
+    wikipedia: false,
+    'brave-html': false,
+    mojeek: false,
+    'google-html': false,
+    marginalia: false,
+  };
 
   async function api(method: string, urlPath: string, body?: any): Promise<{ status: number; data: any; cache: string | null; raw: string }> {
     const res = await fetch(base + urlPath, {
@@ -264,18 +273,8 @@ describe('联网搜索 HTTP API：配置读写、密钥加密与连通性测试'
         calls.push(req);
         const host = req.url.hostname;
         if (transportMode === 'leak') {
-          if (host === 'api.tavily.com') {
-            throw new Error(`Tavily 上游失败：Bearer ${secret} api_key=leak123456`);
-          }
-          return fakeResponse(503, 'down');
-        }
-        if (host === 'api.tavily.com') {
-          return jsonResponse({
-            results: [
-              { title: 'Rust 编程语言', url: 'https://www.rust-lang.org/', content: 'Rust 官方网站。' },
-              { title: 'Rust 文档', url: 'https://doc.rust-lang.org/', content: '标准库与书籍入口。' },
-            ],
-          });
+          // 上游错误里混入令牌与 key：接口响应必须脱敏
+          throw new Error(`上游失败：Bearer ${secret} api_key=leak123456`);
         }
         if (host === 'www.bing.com') {
           return fakeResponse(
@@ -326,7 +325,7 @@ describe('联网搜索 HTTP API：配置读写、密钥加密与连通性测试'
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  test('默认配置视图：无密钥自动链包含三个独立无密钥来源；no-store', async () => {
+  test('默认配置视图：无任何密钥字段，给出引擎默认开关与 activeChain；no-store', async () => {
     const r = await api('GET', '/web-search/config');
     expect(r.status).toBe(200);
     expect(r.cache).toBe('no-store');
@@ -336,35 +335,38 @@ describe('联网搜索 HTTP API：配置读写、密钥加密与连通性测试'
       fetchPages: 1,
       timeoutMs: 10000,
       proxyUrl: '',
-      searxngUrl: '',
-      keys: {
-        tavily: { configured: false, masked: '' },
-        brave: { configured: false, masked: '' },
-        exa: { configured: false, masked: '' },
+      engines: {
+        'bing-rss': true,
+        duckduckgo: true,
+        wikipedia: true,
+        'brave-html': true,
+        mojeek: true,
+        'google-html': false,
+        marginalia: false,
       },
-      activeChain: ['bing-rss', 'duckduckgo', 'wikipedia'],
+      activeChain: ['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek'],
       configError: null,
     });
+    for (const gone of ['keys', 'searxngUrl', 'apiKeys']) {
+      expect(Object.prototype.hasOwnProperty.call(r.data, gone)).toBe(false);
+    }
   });
 
-  test('PUT 校验：非法 mode/数值/密钥/代理/未知字段字段被拒绝且不落盘', async () => {
+  test('PUT 校验：非法 mode/数值/引擎开关/代理被拒绝且不落盘；旧字段被忽略', async () => {
     const bad = [
       { mode: 'google' },
+      { mode: 'tavily' },
+      { mode: 'searxng' },
       { mode: 5 },
       { maxResults: '6' },
-      { apiKeys: { tavily: 123 } },
-      { apiKeys: { nope: 'x' } },
-      { apiKeys: { tavily: 'x'.repeat(1001) } },
-      { apiKeys: { tavily: 'bad\u0000key' } },
-      { clearApiKeys: ['nope'] },
-      { clearApiKeys: 'tavily' },
+      { engines: { nope: true } },
+      { engines: { mojeek: 'yes' } },
+      { engines: ['mojeek'] },
+      { engines: null },
       { proxyUrl: 'socks5://127.0.0.1:1080' },
       { proxyUrl: 'http://user:pass@127.0.0.1:7897' },
       { proxyUrl: 'http://127.0.0.1:7897/path' },
       { proxyUrl: 'http://127.0.0.1:7897?x=1' },
-      { searxngUrl: 'ftp://searx.example.com' },
-      { searxngUrl: 'https://user:pass@searx.example.com' },
-      { searxngUrl: 'https://searx.example.com/?q=1' },
       null,
       ['mode'],
     ];
@@ -376,7 +378,15 @@ describe('联网搜索 HTTP API：配置读写、密钥加密与连通性测试'
     }
     const view = await api('GET', '/web-search/config');
     expect(view.data.mode).toBe('auto');
-    expect(view.data.keys.tavily.configured).toBe(false);
+    expect(view.data.engines).toEqual({
+      'bing-rss': true,
+      duckduckgo: true,
+      wikipedia: true,
+      'brave-html': true,
+      mojeek: true,
+      'google-html': false,
+      marginalia: false,
+    });
     expect(store.getSetting('web_search_config')).toBeNull();
 
     // 数值越界按边界钳制（而非拒绝）：maxResults 1-10 / fetchPages 0-3 / timeoutMs 1000-30000
@@ -390,105 +400,117 @@ describe('联网搜索 HTTP API：配置读写、密钥加密与连通性测试'
     expect(low.data.maxResults).toBe(1);
     expect(low.data.fetchPages).toBe(0);
     expect(low.data.timeoutMs).toBe(1000);
+
+    // 旧版本的 apiKeys / clearApiKeys / searxngUrl 字段直接忽略（不报错、不落盘）
+    const legacy = await api('PUT', '/web-search/config', {
+      apiKeys: { tavily: secret },
+      clearApiKeys: ['tavily'],
+      searxngUrl: 'http://127.0.0.1:8888',
+    });
+    expect(legacy.status).toBe(200);
+    const rawStored = store.getSetting('web_search_config') as string;
+    expect(rawStored).not.toContain(secret);
+    expect(rawStored).not.toContain('searxng');
+    expect(Object.keys(JSON.parse(rawStored)).sort()).toEqual(['engines', 'fetchPages', 'maxResults', 'mode', 'proxyUrl', 'timeoutMs']);
   });
 
-  test('PUT 保存：API Key 加密落盘、响应只回掩码、activeChain 反映已配置来源', async () => {
+  test('PUT 保存：引擎开关持久化到 web_search_config，响应不带旧字段，activeChain 反映开关', async () => {
     const r = await api('PUT', '/web-search/config', {
       mode: 'auto',
       maxResults: 5,
       fetchPages: 2,
       timeoutMs: 8000,
-      apiKeys: { tavily: secret },
-      searxngUrl: '',
       proxyUrl: '',
+      engines: { ...ALL_OFF, 'bing-rss': true },
     });
     expect(r.status).toBe(200);
     expect(r.cache).toBe('no-store');
     expect(r.data.maxResults).toBe(5);
     expect(r.data.fetchPages).toBe(2);
     expect(r.data.timeoutMs).toBe(8000);
-    expect(r.data.keys.tavily).toEqual({ configured: true, masked: `••••${secret.slice(-4)}` });
-    expect(r.data.activeChain).toEqual(['tavily', 'bing-rss', 'duckduckgo', 'wikipedia']);
+    expect(r.data.engines).toEqual({ ...ALL_OFF, 'bing-rss': true });
+    expect(r.data.activeChain).toEqual(['bing-rss']);
     expect(r.data.configError).toBeNull();
-    expect(r.raw).not.toContain(secret);
+    expect(r.raw).not.toContain('apiKey');
+    expect(r.raw).not.toContain('searxng');
 
-    const raw = store.getSetting('web_search_config');
-    expect(raw).toBeTruthy();
-    expect(raw as string).not.toContain(secret);
-    const stored = JSON.parse(raw as string);
-    expect(stored.apiKeys.tavily).toMatch(/^enc:v1:/);
-    expect(store.getSetting('web_search_config') as string).not.toContain('leak123456');
+    const stored = JSON.parse(store.getSetting('web_search_config') as string);
+    expect(Object.keys(stored).sort()).toEqual(['engines', 'fetchPages', 'maxResults', 'mode', 'proxyUrl', 'timeoutMs']);
+    expect(stored.engines).toEqual({ ...ALL_OFF, 'bing-rss': true });
 
-    // 只读接口同样不回显明文
     const g = await api('GET', '/web-search/config');
-    expect(g.raw).not.toContain(secret);
-    expect(g.data.keys.tavily.configured).toBe(true);
+    expect(g.data.engines).toEqual({ ...ALL_OFF, 'bing-rss': true });
+    expect(g.data.activeChain).toEqual(['bing-rss']);
   });
 
-  test('POST /test：使用已保存配置实际查询（走注入传输），返回样例且不泄露 Key；错误脱敏', async () => {
+  test('POST /test：使用已保存配置实际查询（走注入传输），返回样例；上游错误信息脱敏', async () => {
     calls.length = 0;
     transportMode = 'ok';
     const r = await api('POST', '/web-search/test', { query: 'Rust' });
     expect(r.status).toBe(200);
     expect(r.cache).toBe('no-store');
     expect(r.data.ok).toBe(true);
-    expect(r.data.provider).toBe('tavily');
+    expect(r.data.provider).toBe('bing-rss');
     expect(r.data.requestedMode).toBe('auto');
-    expect(r.data.resultCount).toBe(2);
-    expect(r.data.sample).toEqual([
-      { title: 'Rust 编程语言', url: 'https://www.rust-lang.org/' },
-      { title: 'Rust 文档', url: 'https://doc.rust-lang.org/' },
-    ]);
-    expect(r.data.attempts.length).toBe(1);
+    expect(r.data.resultCount).toBe(1);
+    expect(r.data.sample).toEqual([{ title: 'Node.js 官网', url: 'https://nodejs.org/' }]);
+    expect(r.data.attempts).toHaveLength(1);
     expect(r.raw).not.toContain(secret);
-    const req = calls.find((c) => c.url.hostname === 'api.tavily.com');
-    expect(req).toBeTruthy();
-    expect(req!.method).toBe('POST');
-    expect(req!.url.protocol).toBe('https:');
-    // 固定 IP 传入传输层（DNS pinning），并携带鉴权头与查询词（传输层只在本地桩中，不发外网）
-    expect(req!.addresses).toEqual([{ address: PUBLIC_IP, family: 4 }]);
-    expect(JSON.stringify(req!.headers)).toContain(secret);
-    expect(req!.body).toContain('Rust');
 
-    // 上游错误回显密钥/令牌时，接口响应脱敏
+    const req = calls.find((c) => c.url.hostname === 'www.bing.com');
+    expect(req).toBeTruthy();
+    expect(req!.method).toBe('GET');
+    expect(req!.url.protocol).toBe('https:');
+    // 固定 IP 传入传输层（DNS pinning）并携带查询词（传输层为本地桩，不发外网）
+    expect(req!.addresses).toEqual([{ address: PUBLIC_IP, family: 4 }]);
+    expect(req!.url.searchParams.get('q')).toBe('Rust');
+    expect(req!.url.searchParams.get('format')).toBe('rss');
+    expect(calls.filter((c) => c.url.hostname !== 'www.bing.com')).toHaveLength(0);
+
+    // 上游错误回显令牌/密钥时，接口响应脱敏
     transportMode = 'leak';
     const fail = await api('POST', '/web-search/test', { query: 'Rust' });
     expect(fail.status).toBe(200);
     expect(fail.data.ok).toBe(false);
     expect(fail.data.provider).toBeNull();
     expect(typeof fail.data.error).toBe('string');
-    expect(fail.data.error.length).toBeGreaterThan(0);
+    expect(fail.data.error).toContain('所有联网搜索来源均未成功');
     expect(fail.raw).not.toContain(secret);
     expect(fail.raw).not.toContain('leak123456');
     expect(fail.data.error).not.toContain('Bearer ' + secret);
     expect(fail.raw).not.toContain(secret.slice(-8));
+    transportMode = 'ok';
   });
 
-  test('清除 Key 并切换 keyless：自动链回退到无密钥来源；SearXNG 配置校验与 activeChain', async () => {
-    transportMode = 'ok';
-    let r = await api('PUT', '/web-search/config', { clearApiKeys: ['tavily'], mode: 'keyless', searxngUrl: 'https://searx.example.com/searx/' });
-    expect(r.status).toBe(200);
-    expect(r.data.mode).toBe('keyless');
-    expect(r.data.keys.tavily).toEqual({ configured: false, masked: '' });
-    expect(r.data.searxngUrl).toBe('https://searx.example.com/searx');
-    expect(r.data.activeChain).toEqual(['bing-rss', 'duckduckgo', 'wikipedia']);
-    expect(r.data.configError).toBeNull();
-
-    // 显式选择未配置的 Tavily 时给出 configError（不抛 500，也不发请求）
-    r = await api('PUT', '/web-search/config', { mode: 'tavily' });
+  test('引擎开关与模式：全部关闭时给出 configError；显式引擎只查该引擎；keyless 只查经典三源', async () => {
+    // 全部关闭：auto 无可用引擎
+    let r = await api('PUT', '/web-search/config', { mode: 'auto', engines: { ...ALL_OFF } });
     expect(r.status).toBe(200);
     expect(r.data.activeChain).toEqual([]);
-    expect(r.data.configError).toContain('Tavily');
+    expect(r.data.configError).toBe('没有启用任何搜索引擎');
     calls.length = 0;
-    const bad = await api('POST', '/web-search/test', {});
-    expect(bad.status).toBe(200);
-    expect(bad.data.ok).toBe(false);
-    expect(calls.length).toBe(0);
-    expect(bad.data.error).toContain('Tavily');
+    const none = await api('POST', '/web-search/test', {});
+    expect(none.status).toBe(200);
+    expect(none.data.ok).toBe(false);
+    expect(none.data.error).toContain('没有启用任何搜索引擎');
+    expect(calls).toHaveLength(0);
 
-    // 回到 keyless，测试调用首条 Bing RSS；searxng 不在 keyless 链中
-    r = await api('PUT', '/web-search/config', { mode: 'keyless' });
+    // 显式引擎 mojeek：只查 mojeek（不受开关影响）；503 → ok:false，且只发一个请求
+    r = await api('PUT', '/web-search/config', { mode: 'mojeek' });
     expect(r.status).toBe(200);
+    expect(r.data.activeChain).toEqual(['mojeek']);
+    expect(r.data.configError).toBeNull();
+    calls.length = 0;
+    const mojeekFail = await api('POST', '/web-search/test', {});
+    expect(mojeekFail.status).toBe(200);
+    expect(mojeekFail.data.ok).toBe(false);
+    expect(mojeekFail.data.error).toContain('所有联网搜索来源均未成功');
+    expect(mojeekFail.data.error).toContain('Mojeek');
+    expect(calls.map((c) => c.url.hostname)).toEqual(['www.mojeek.com']);
+
+    // 回到 auto + 只开 bing-rss：测试调用命中 Bing RSS
+    r = await api('PUT', '/web-search/config', { mode: 'auto', engines: { ...ALL_OFF, 'bing-rss': true } });
+    expect(r.data.activeChain).toEqual(['bing-rss']);
     calls.length = 0;
     const ok = await api('POST', '/web-search/test', {});
     expect(ok.status).toBe(200);
@@ -498,5 +520,12 @@ describe('联网搜索 HTTP API：配置读写、密钥加密与连通性测试'
     expect(ok.data.sample[0]).toEqual({ title: 'Node.js 官网', url: 'https://nodejs.org/' });
     expect(calls[0].url.hostname).toBe('www.bing.com');
     expect(ok.raw).not.toContain(secret);
+
+    // keyless：只查经典三源（此处仅 bing-rss 开启，mojeek 虽开启但不属于 keyless）
+    r = await api('PUT', '/web-search/config', { mode: 'keyless', engines: { ...ALL_OFF, 'bing-rss': true, mojeek: true } });
+    expect(r.status).toBe(200);
+    expect(r.data.mode).toBe('keyless');
+    expect(r.data.activeChain).toEqual(['bing-rss']);
+    expect(r.data.configError).toBeNull();
   });
 });
