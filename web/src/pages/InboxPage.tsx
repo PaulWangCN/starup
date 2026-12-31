@@ -461,7 +461,7 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
                     <ArrowRight size={13} />
                   )
                 }
-                title={isChatWaiting ? '打开这段对话' : isDeliveryWaiting ? '打开所属任务，查看冲突与重试合并' : undefined}
+                title={isChatWaiting ? '打开这段对话' : isDeliveryWaiting ? '打开所属任务，查看冲突' : undefined}
                 ariaLabel={isChatWaiting ? '去对话里回答' : isDeliveryWaiting ? '去任务里处理交付' : undefined}
                 onClick={() => onOpen(item)}
               >

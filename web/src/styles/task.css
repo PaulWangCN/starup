@@ -3467,7 +3467,7 @@
   }
 }
 
-/* ---------- 成果与交付面板（验收只标记状态，git 动作按需触发） ---------- */
+/* ---------- 成果与交付面板（验收只标记状态，只读展示事实与交付记录） ---------- */
 .task-outcome {
   display: flex;
   flex-direction: column;
@@ -3709,14 +3709,6 @@
   color: var(--text-2);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.task-outcome-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
 }
 
 .task-outcome-hint {
@@ -3980,12 +3972,5 @@
   }
   .task-outcome-facts {
     grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
-  }
-  .task-outcome-actions {
-    align-items: stretch;
-  }
-  .task-outcome-actions .btn {
-    flex: 1 1 auto;
-    justify-content: center;
   }
 }
