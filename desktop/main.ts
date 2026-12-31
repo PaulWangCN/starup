@@ -16,6 +16,7 @@ import {
   dialog,
   ipcMain,
   nativeImage,
+  nativeTheme,
   net,
   powerSaveBlocker,
   safeStorage,
@@ -73,6 +74,14 @@ import {
   trayIconSize,
   type TrayHintTracker,
 } from './tray';
+import {
+  clampTrayMenuSize,
+  computeTrayMenuPlacement,
+  isTrayMenuAction,
+  resolveTrayMenuTheme,
+  trayMenuRenderItems,
+  type TrayMenuPoint,
+} from './trayMenu';
 import {
   DISABLED_SHORTCUT_SUFFIX,
   STARUP_AUMID,
@@ -232,6 +241,14 @@ let tray: Tray | null = null;
 let isQuitting = false;
 let mainWindowHidden = false;
 let trayHintTracker: TrayHintTracker | null = null;
+// 自绘托盘菜单（Windows / Linux）：透明无边框窗口随光标弹出；macOS 仍用原生 Tray.setContextMenu。
+let trayMenuWindow: BrowserWindow | null = null;
+let trayMenuWindowReady = false;
+let trayMenuPendingUpdate = false;
+let trayMenuIpcRegistered = false;
+let trayMenuFallbackNative = false;
+let trayMenuAnchor: TrayMenuPoint | null = null;
+let trayUiTheme: 'light' | 'dark' | null = null;
 
 // ------------------------------------------------------------ 桌面顺手包（防休眠 / 收件箱通知 / 偏好）
 let desktopPreferences: DesktopPreferences = { ...DEFAULT_DESKTOP_PREFERENCES };
@@ -469,6 +486,238 @@ function buildTrayContextMenu(): Menu {
   return Menu.buildFromTemplate(template);
 }
 
+// ------------------------------------------------------------ 自绘托盘菜单（Windows / Linux）
+/** 自绘菜单页面：编译产物优先（dist/desktop），开发态回退到仓库里的 desktop/tray-menu.html。 */
+function resolveTrayMenuPage(): string {
+  const compiled = path.join(__dirname, 'tray-menu.html');
+  try {
+    if (fs.existsSync(compiled)) return compiled;
+  } catch {
+    /* 忽略探测失败，继续回退 */
+  }
+  return path.join(app.getAppPath(), 'desktop', 'tray-menu.html');
+}
+
+/** 只接受自绘菜单窗口自身 webContents 发来的 IPC，其它来源一律忽略。 */
+function isTrayMenuSender(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
+  const win = trayMenuWindow;
+  if (!win || win.isDestroyed()) return false;
+  return event.sender === win.webContents;
+}
+
+function destroyTrayMenuWindow(): void {
+  const win = trayMenuWindow;
+  trayMenuWindow = null;
+  trayMenuWindowReady = false;
+  trayMenuPendingUpdate = false;
+  trayMenuAnchor = null;
+  if (win && !win.isDestroyed()) {
+    try {
+      win.destroy();
+    } catch {
+      /* 销毁失败不影响退出 */
+    }
+  }
+}
+
+function hideTrayMenu(): void {
+  const win = trayMenuWindow;
+  if (!win || win.isDestroyed()) return;
+  try {
+    if (win.isVisible()) win.hide();
+  } catch {
+    /* 隐藏失败不影响主流程 */
+  }
+}
+
+/** 自绘窗口不可用（创建/加载失败）时降级回原生托盘右键菜单。 */
+function fallbackToNativeTrayMenu(): void {
+  if (trayMenuFallbackNative) return;
+  trayMenuFallbackNative = true;
+  console.warn('[desktop] 自绘托盘菜单不可用，降级为原生托盘菜单');
+  try {
+    if (tray && !tray.isDestroyed()) tray.setContextMenu(buildTrayContextMenu());
+  } catch (err) {
+    console.warn('[desktop] 设置原生托盘菜单失败：', err);
+  }
+}
+
+function sendTrayMenuUpdate(): void {
+  const win = trayMenuWindow;
+  if (!win || win.isDestroyed()) return;
+  try {
+    win.webContents.send('tray-menu:update', {
+      theme: resolveTrayMenuTheme({ uiTheme: trayUiTheme, systemPrefersDark: nativeTheme.shouldUseDarkColors }),
+      items: trayMenuRenderItems(),
+    });
+    trayMenuPendingUpdate = false;
+  } catch (err) {
+    console.warn('[desktop] 推送自绘托盘菜单内容失败：', err);
+  }
+}
+
+function registerTrayMenuIpc(): void {
+  if (trayMenuIpcRegistered) return;
+  trayMenuIpcRegistered = true;
+
+  // 菜单页面已加载并可接收 update 消息。
+  ipcMain.on('tray-menu:ready', (event: IpcMainEvent) => {
+    if (!isTrayMenuSender(event)) return;
+    trayMenuWindowReady = true;
+    if (trayMenuPendingUpdate) sendTrayMenuUpdate();
+  });
+
+  // 页面量好自身尺寸后请求定位并显示：按光标点所在显示器的工作区计算位置。
+  ipcMain.handle('tray-menu:measure', async (event: IpcMainInvokeEvent, payload: unknown) => {
+    if (!isTrayMenuSender(event)) return false;
+    const win = trayMenuWindow;
+    if (!win || win.isDestroyed()) return false;
+    const record =
+      payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>) : {};
+    const size = clampTrayMenuSize({
+      width: typeof record.width === 'number' ? record.width : undefined,
+      height: typeof record.height === 'number' ? record.height : undefined,
+    });
+    let cursor: TrayMenuPoint = trayMenuAnchor || { x: 0, y: 0 };
+    if (!trayMenuAnchor) {
+      try {
+        const point = screen.getCursorScreenPoint();
+        cursor = { x: Math.round(point.x), y: Math.round(point.y) };
+      } catch {
+        /* 光标不可用时退回已记录锚点/原点 */
+      }
+    }
+    let workArea: Rectangle = { x: 0, y: 0, width: 0, height: 0 };
+    try {
+      workArea = screen.getDisplayNearestPoint(cursor).workArea;
+    } catch {
+      try {
+        workArea = screen.getPrimaryDisplay().workArea;
+      } catch {
+        /* 显示器信息不可用时保持空工作区，位置退化为夹紧到该区域 */
+      }
+    }
+    const placement = computeTrayMenuPlacement({ anchor: cursor, size, workArea, prefer: 'above-right' });
+    try {
+      win.setBounds({ x: placement.x, y: placement.y, width: size.width, height: size.height });
+      win.show();
+      win.focus();
+    } catch (err) {
+      console.warn('[desktop] 显示自绘托盘菜单失败：', err);
+      return false;
+    }
+    return true;
+  });
+
+  // 菜单动作：先收起菜单再执行原动作。
+  ipcMain.on('tray-menu:action', (event: IpcMainEvent, action: unknown) => {
+    if (!isTrayMenuSender(event)) return;
+    if (!isTrayMenuAction(action)) return;
+    hideTrayMenu();
+    if (action === 'show') {
+      showAndFocusMainWindow();
+      return;
+    }
+    if (action === 'check-updates') {
+      showAndFocusMainWindow();
+      sendCommand('check-updates');
+      return;
+    }
+    // 「退出 StarUp」：置退出标志后走 app.quit → before-quit 优雅清理。
+    isQuitting = true;
+    app.quit();
+  });
+
+  ipcMain.on('tray-menu:close', (event: IpcMainEvent) => {
+    if (!isTrayMenuSender(event)) return;
+    hideTrayMenu();
+  });
+}
+
+/** 懒创建自绘托盘菜单窗口（透明无边框）；创建失败时返回 null 并降级原生菜单。 */
+function ensureTrayMenuWindow(): BrowserWindow | null {
+  if (trayMenuWindow && !trayMenuWindow.isDestroyed()) return trayMenuWindow;
+  if (trayMenuFallbackNative) return null;
+  try {
+    registerTrayMenuIpc();
+    const win = new BrowserWindow({
+      show: false,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      acceptFirstMouse: true,
+      hasShadow: false,
+      roundedCorners: false,
+      webPreferences: {
+        preload: path.join(__dirname, 'tray-menu-preload.js'),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        spellcheck: false,
+        devTools: IS_DEV,
+        backgroundThrottling: false,
+      },
+    });
+    trayMenuWindow = win;
+    trayMenuWindowReady = false;
+    win.on('blur', () => hideTrayMenu());
+    win.on('closed', () => {
+      if (trayMenuWindow === win) {
+        trayMenuWindow = null;
+        trayMenuWindowReady = false;
+        trayMenuPendingUpdate = false;
+        trayMenuAnchor = null;
+      }
+    });
+    win.webContents.on('did-fail-load', (_event, code, description, _validatedURL, isMainFrame) => {
+      if (isMainFrame === false) return;
+      if (trayMenuWindow !== win) return;
+      console.warn(`[desktop] 自绘托盘菜单加载失败（${code} ${description}）`);
+      destroyTrayMenuWindow();
+      fallbackToNativeTrayMenu();
+    });
+    void win.loadFile(resolveTrayMenuPage()).catch((err) => {
+      if (trayMenuWindow !== win) return;
+      console.warn('[desktop] 自绘托盘菜单加载失败：', err);
+      destroyTrayMenuWindow();
+      fallbackToNativeTrayMenu();
+    });
+    return win;
+  } catch (err) {
+    console.warn('[desktop] 创建自绘托盘菜单窗口失败：', err);
+    trayMenuWindow = null;
+    trayMenuWindowReady = false;
+    trayMenuPendingUpdate = false;
+    fallbackToNativeTrayMenu();
+    return null;
+  }
+}
+
+/** Windows/Linux 右键托盘时弹出（或复用）自绘菜单：记录光标锚点并推送内容。 */
+function showTrayMenu(): void {
+  if (process.platform === 'darwin') return;
+  try {
+    const point = screen.getCursorScreenPoint();
+    trayMenuAnchor = { x: Math.round(point.x), y: Math.round(point.y) };
+  } catch {
+    trayMenuAnchor = null;
+  }
+  const win = ensureTrayMenuWindow();
+  if (!win) return;
+  if (trayMenuWindowReady) {
+    sendTrayMenuUpdate();
+  } else {
+    trayMenuPendingUpdate = true;
+  }
+}
+
 function createTray(): void {
   if (isTrayReady()) return;
   const image = loadTrayImage();
@@ -479,9 +728,16 @@ function createTray(): void {
   try {
     const created = new Tray(image);
     created.setToolTip(TRAY_TOOLTIP);
-    created.setContextMenu(buildTrayContextMenu());
-    if (process.platform !== 'darwin') {
-      // Windows/Linux：左键单击或双击托盘图标恢复主窗口；右键弹出菜单（含「退出 StarUp」）。
+    if (process.platform === 'darwin') {
+      // macOS：菜单栏图标沿用原生右键菜单。
+      created.setContextMenu(buildTrayContextMenu());
+    } else {
+      // Windows/Linux：右键弹出透明无边框窗口自绘的菜单（含「退出 StarUp」）；
+      // 左键单击或双击托盘图标恢复主窗口；自绘不可用时降级为原生菜单。
+      created.on('right-click', () => {
+        if (trayMenuFallbackNative) return;
+        showTrayMenu();
+      });
       created.on('click', () => showAndFocusMainWindow());
       created.on('double-click', () => showAndFocusMainWindow());
     }
@@ -777,6 +1033,8 @@ function registerIpc(): void {
   ipcMain.handle('desktop:titlebar-theme', async (event, theme: unknown) => {
     if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
     if (theme !== 'dark' && theme !== 'light') return false;
+    // 记录界面主题，供 Windows/Linux 自绘托盘菜单跟随。
+    trayUiTheme = theme;
     if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed()) return false;
     mainWindow.setTitleBarOverlay(titleBarOverlay(theme));
     return true;
@@ -1448,6 +1706,7 @@ if (gotLock) {
     // 进入真实退出流程：放行窗口关闭并移除托盘，再等待异步清理完成后真正退出。
     isQuitting = true;
     destroyTray();
+    destroyTrayMenuWindow();
     releasePresence();
     if (!server || cleanedUp) return;
     event.preventDefault();
