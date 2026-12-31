@@ -25,7 +25,7 @@ const SchedulesPage = lazy(() => import('./pages/SchedulesPage').then((m) => ({ 
 const CapabilitiesPage = lazy(() => import('./pages/CapabilitiesPage').then((m) => ({ default: m.CapabilitiesPage })));
 
 /**
- * 「能力」页壳承接的路由：入口 `#/capabilities` 与 8 个子页的原地址。
+ * 「能力」页壳承接的路由：入口 `#/capabilities` 与 7 个子页的原地址。
  * 这些地址统一渲染 `CapabilitiesPage`（由 routeName 决定选中的二级菜单项与内容），
  * 因此从 `#/capabilities` 切到 `#/mcp` 时组件类型不变、壳实例保持；子页面由壳内部按需懒加载。
  */
@@ -37,7 +37,6 @@ const CAPABILITY_ROUTE_NAMES: RouteName[] = [
   'memory',
   'usage',
   'reliability',
-  'evals',
   'iteration',
 ];
 
@@ -55,7 +54,6 @@ const PAGE_TITLES: Record<RouteName, string> = {
   memory: '记忆',
   usage: '用量',
   reliability: '可靠性',
-  evals: '评测',
   iteration: '自迭代',
   hooks: 'Hooks',
   settings: '设置',

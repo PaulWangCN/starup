@@ -43,7 +43,7 @@ const DEFAULT_SCREENSHOT_DIR = path.join(ROOT, 'docs', 'screenshots');
 /** @type {{skipBuild:boolean, holdMs:number, timeoutMs:number, reportPath:string|null, screenshotDir:string, help:boolean}} */
 const OPTIONS = parseArgs(process.argv.slice(2));
 
-/** 巡检路由。required=任务要求必检的 7 个页面（首页/初始对话、对话、看板、模型、设置、自我迭代、评测）；其余为附加覆盖。 */
+/** 巡检路由。required=任务要求必检的页面（首页/初始对话、对话、看板、任务、模型、设置、自我迭代）；其余为附加覆盖。 */
 const ROUTES = [
   { name: 'chat', label: '对话', hash: '#/chat', title: '对话 · StarUp', root: '.chat-page', required: true },
   { name: 'inbox', label: '收件箱', hash: '#/inbox', title: '收件箱 · StarUp', required: false },
@@ -60,7 +60,6 @@ const ROUTES = [
   { name: 'iteration', label: '自我迭代', hash: '#/iteration', title: '自迭代 · StarUp', required: true },
   { name: 'hooks', label: 'Hooks', hash: '#/hooks', title: 'Hooks · StarUp', root: '.hooks-page', required: false },
   { name: 'reliability', label: '可靠性', hash: '#/reliability', title: '可靠性 · StarUp', root: '.reliability-page', required: false },
-  { name: 'evals', label: '评测', hash: '#/evals', title: '评测 · StarUp', root: '.evals-page', required: true },
 ];
 
 const SCREENSHOTS = {
@@ -68,7 +67,6 @@ const SCREENSHOTS = {
   homeDark: 'electron-home-dark.png',
   selfIteration: 'electron-self-iteration.png',
   reliability: 'electron-reliability.png',
-  evals: 'electron-evals.png',
   capabilities: 'electron-capabilities.png',
 };
 
@@ -93,7 +91,6 @@ const DARK_ROUTE_SCREENSHOTS = [
   { name: 'models', hash: '#/models', title: '模型 · StarUp', file: 'electron-models-dark.png' },
   { name: 'settings', hash: '#/settings', title: '设置 · StarUp', file: 'electron-settings-dark.png' },
   { name: 'capabilities', hash: '#/capabilities', title: '能力 · StarUp', root: '.capabilities-page', file: 'electron-capabilities-dark.png' },
-  { name: 'evals', hash: '#/evals', title: '评测 · StarUp', root: '.evals-page', file: 'electron-evals-dark.png' },
   { name: 'reliability', hash: '#/reliability', title: '可靠性 · StarUp', root: '.reliability-page', file: 'electron-reliability-dark.png' },
   { name: 'iteration', hash: '#/iteration', title: '自迭代 · StarUp', file: 'electron-self-iteration-dark.png' },
 ];
@@ -1372,7 +1369,6 @@ async function main() {
       }
       let selfIterationSaved = null;
       let reliabilitySaved = null;
-      let evalsSaved = null;
       let capabilitiesSaved = null;
       if (spec.name === 'iteration' && routeShot) {
         selfIterationSaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.selfIteration));
@@ -1381,10 +1377,6 @@ async function main() {
       if (spec.name === 'reliability' && routeShot) {
         reliabilitySaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.reliability));
         report.screenshots[SCREENSHOTS.reliability] = reliabilitySaved;
-      }
-      if (spec.name === 'evals' && routeShot) {
-        evalsSaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.evals));
-        report.screenshots[SCREENSHOTS.evals] = evalsSaved;
       }
       if (spec.name === 'capabilities' && routeShot) {
         capabilitiesSaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.capabilities));
@@ -1484,13 +1476,6 @@ async function main() {
     } else if (report.screenshots[SCREENSHOTS.reliability].bytes <= 12000) {
       addFailure(report, 'SCREENSHOT_BLANK', `${SCREENSHOTS.reliability} 仅 ${report.screenshots[SCREENSHOTS.reliability].bytes} B，疑似空白`);
     }
-    // evals 截图断言
-    if (!report.screenshots[SCREENSHOTS.evals]) {
-      addFailure(report, 'SCREENSHOT_MISSING', `未生成 ${SCREENSHOTS.evals}（评测页未就绪）`);
-    } else if (report.screenshots[SCREENSHOTS.evals].bytes <= 12000) {
-      addFailure(report, 'SCREENSHOT_BLANK', `${SCREENSHOTS.evals} 仅 ${report.screenshots[SCREENSHOTS.evals].bytes} B，疑似空白`);
-    }
-
     // 全局 console / 网络问题归类（未归属到已知路由的事件）
     // home 路由的异常已在上方 evaluateRouteFailures('home') 计入，这里只补充 boot 阶段
     const bootExceptions = report.console.exceptions.filter((e) => e.route === 'boot');

@@ -3,7 +3,6 @@ import {
   Activity,
   Brain,
   ChartNoAxesColumn,
-  FlaskConical,
   Network,
   Plug,
   RefreshCw,
@@ -14,17 +13,16 @@ import { navigate, type RouteName } from '../router';
 import { cx } from '../lib/cx';
 import '../styles/capabilities.css';
 
-// 子页面按需加载：每个能力页单独成 chunk，避免首屏把 8 个能力页全打进能力页主 chunk。
+// 子页面按需加载：每个能力页单独成 chunk，避免首屏把 7 个能力页全打进能力页主 chunk。
 const McpPage = lazy(() => import('./McpPage').then((m) => ({ default: m.McpPage })));
 const HooksPage = lazy(() => import('./HooksPage').then((m) => ({ default: m.HooksPage })));
 const CodeGraphPage = lazy(() => import('./CodeGraphPage').then((m) => ({ default: m.CodeGraphPage })));
 const MemoryPage = lazy(() => import('./MemoryPage').then((m) => ({ default: m.MemoryPage })));
 const UsagePage = lazy(() => import('./UsagePage').then((m) => ({ default: m.UsagePage })));
 const ReliabilityPage = lazy(() => import('./ReliabilityPage').then((m) => ({ default: m.ReliabilityPage })));
-const EvalsPage = lazy(() => import('./EvalsPage').then((m) => ({ default: m.EvalsPage })));
 const SelfIterationPage = lazy(() => import('./SelfIterationPage').then((m) => ({ default: m.SelfIterationPage })));
 
-type CapabilityId = 'mcp' | 'hooks' | 'codegraph' | 'memory' | 'usage' | 'reliability' | 'evals' | 'iteration';
+type CapabilityId = 'mcp' | 'hooks' | 'codegraph' | 'memory' | 'usage' | 'reliability' | 'iteration';
 
 interface CapabilityItem {
   id: CapabilityId;
@@ -77,14 +75,13 @@ const CAPABILITY_GROUPS: CapabilityGroup[] = [
     items: [
       { id: 'usage', label: '用量与成本', hint: '查看模型调用账本、token 消耗与成本估算。', icon: <ChartNoAxesColumn size={15} aria-hidden="true" /> },
       { id: 'reliability', label: '可靠性', hint: '任务级 Trace、失败归因与运行质量指标。', icon: <Activity size={15} aria-hidden="true" /> },
-      { id: 'evals', label: '评测与回归门', hint: '沉淀失败样本、复跑回归评测并导出 CI 回归门禁包。', icon: <FlaskConical size={15} aria-hidden="true" /> },
       { id: 'iteration', label: '自迭代', hint: '审阅习惯偏好与源码进化建议，让 StarUp 慢慢更懂你。', icon: <RefreshCw size={15} aria-hidden="true" /> },
     ],
   },
 ];
 
-/** 能力页壳承接的路由名：`#/capabilities` 之外，8 个子页的原地址也直接落在壳里。 */
-const CAPABILITY_ROUTE_NAMES: RouteName[] = ['mcp', 'hooks', 'codegraph', 'memory', 'usage', 'reliability', 'evals', 'iteration'];
+/** 能力页壳承接的路由名：`#/capabilities` 之外，7 个子页的原地址也直接落在壳里。 */
+const CAPABILITY_ROUTE_NAMES: RouteName[] = ['mcp', 'hooks', 'codegraph', 'memory', 'usage', 'reliability', 'iteration'];
 
 /** 路由名 → 当前选中的二级菜单项；`#/capabilities`（入口）默认落到 MCP。 */
 function activeCapabilityOf(routeName: RouteName | undefined): CapabilityId {
@@ -195,7 +192,6 @@ export function CapabilitiesPage({ routeName }: { routeName?: RouteName } = {}) 
               {active === 'memory' && <MemoryPage embedded />}
               {active === 'usage' && <UsagePage embedded />}
               {active === 'reliability' && <ReliabilityPage embedded />}
-              {active === 'evals' && <EvalsPage embedded />}
               {active === 'iteration' && <SelfIterationPage embedded />}
             </Suspense>
           </div>
