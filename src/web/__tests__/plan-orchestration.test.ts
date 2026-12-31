@@ -13,7 +13,7 @@ import type { WorkflowHookContext, WorkflowHooks, WorkflowRunInfo, WorkflowTurnR
 import type { PlanRevision, PlanStep, SessionRow, TaskEvent, TaskPlan, UiMessage, WorkflowWorker } from '../types';
 import { COORDINATOR_AGENT_ID } from '../roles';
 import { ensureDefaultBoard } from '../boards';
-import { provisionWorktree } from '../workspaces';
+import { cleanupWorktree, provisionWorktree } from '../workspaces';
 
 // 用例在临时仓库里真实跑 git worktree / 提交 / 合并，全量并行跑时放宽等待与用例超时。
 jest.setTimeout(120000);
@@ -1933,6 +1933,82 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     await orch.delivery.waitForIdle(taskId);
     expect(orch.getWorkflow(taskId).phase).toBe('done');
     expect(store.getTaskDelivery(taskId)?.status).toBe('done');
+  });
+
+  test('worktree 已被清理后已完成任务继续反馈：重建隔离 worktree 并由总控在新工作树继续执行', async () => {
+    const { dir, cwd, store } = setup('done-feedback-wt-clean');
+    store.setSetting('worktree_root', path.join(dir, 'wts'));
+    const taskId = 'task-done-feedback-cleaned';
+    const initialRec = await provisionWorktree(store, {
+      sessionId: taskId,
+      workspaceId: 'ws-test',
+      repoRoot: cwd,
+      baseBranch: 'main',
+      title: '清理后反馈任务',
+    });
+    createTask(store, taskId, initialRec.path, {
+      gitMode: 'worktree',
+      workspacePath: cwd,
+      branch: initialRec.branch,
+      baseBranch: initialRec.baseBranch,
+      worktreeId: initialRec.id,
+      isolation: true,
+    });
+    const runner = new FakeRunner(store, async (call) => {
+      if (call.sessionId === taskId && call.wf.mode === 'coordinator' && call.prompt.includes('【验收后反馈】')) {
+        writeFile(call.session.cwd, 'recovered.txt', 'feedback after cleanup\n');
+      }
+      return { text: '总控已处理反馈' };
+    });
+    const orch = new WorkflowOrchestrator(store, runner);
+    const h = runner.workflowHooks!;
+
+    // 完成 → 验收：阶段 done，后台自动 commit 到任务分支
+    writeFile(initialRec.path, 'first.txt', 'v1\n');
+    const done1 = await h.completeTask!(hookCtx(taskId), { summary: '第一版完成' });
+    expect(done1.success).toBe(true);
+    const accepted1 = orch.accept(taskId);
+    expect(accepted1.phase).toBe('done');
+    await orch.delivery.waitForIdle(taskId);
+    expect(orch.getWorkflow(taskId).phase).toBe('done');
+    expect(orch.getWorkflow(taskId).plan?.acceptedAt).not.toBeNull();
+
+    // 模拟交付/用户清理掉 worktree：removedAt 非空、目录已不存在
+    const cleaned = await cleanupWorktree(store, initialRec.id, { force: true });
+    expect(cleaned.removed).toBe(true);
+    expect(store.getWorktreeRecord(initialRec.id)?.removedAt).not.toBeNull();
+    expect(fs.existsSync(initialRec.path)).toBe(false);
+
+    // 已完成任务继续反馈：不抛错，任务重开并重建隔离 worktree
+    await orch.continueAfterAcceptance(taskId, 'worktree 被清理了，请继续补充 recovered.txt');
+    const reopened = orch.getWorkflow(taskId);
+    expect(reopened.phase).toBe('developing');
+    expect(reopened.plan?.status).toBe('executing');
+    expect(reopened.plan?.acceptedAt).toBeNull();
+    expect(reopened.plan?.reworkCount).toBe(1);
+    expect(store.getTaskDelivery(taskId)).toBeNull();
+    const rowAfter = store.getSessionRow(taskId)!;
+    expect(rowAfter.taskStatus).toBe('in_progress');
+    // 新 worktree 已重建并绑回会话（不再是已清理的旧记录）
+    expect(rowAfter.worktreeId).toBeTruthy();
+    expect(rowAfter.worktreeId).not.toBe(initialRec.id);
+    const fresh = store.getWorktreeRecord(rowAfter.worktreeId!)!;
+    expect(fresh).toBeTruthy();
+    expect(fresh.removedAt).toBeNull();
+    expect(fresh.path).not.toBe(initialRec.path);
+    expect(fs.existsSync(fresh.path)).toBe(true);
+    expect(rowAfter.cwd).toBe(fresh.path);
+    expect(rowAfter.branch).toBe(fresh.branch);
+
+    // 总控回合实际在新 worktree 里执行并写入文件，事件已记录
+    await waitIdle(orch, taskId);
+    expect(readFile(fresh.path, 'recovered.txt')).toBe('feedback after cleanup\n');
+    const feedbackEvents = eventsOf(store, taskId, 'rework_requested');
+    expect(feedbackEvents).toHaveLength(1);
+    expect(feedbackEvents[0].detail).toContain('worktree 被清理');
+    const afterFeedback = orch.getWorkflow(taskId);
+    expect(afterFeedback.phase).toBe('developing');
+    expect(afterFeedback.plan?.acceptedAt).toBeNull();
   });
 });
 

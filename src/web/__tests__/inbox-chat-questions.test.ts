@@ -3,7 +3,7 @@
  * - kind === 'chat' 会话的 pending 提问进入 waiting 分组，带 targetKind='chat' 与 sessionId；
  * - 提问被回答 / 取消后条目消失；
  * - 会话已归档 / 不存在 / 非对话的 pending 提问不展示；
- * - 任务提问保持原有行为（总控在等你回答、taskId 为任务 id），已交付/已取消任务提问不展示；
+ * - 任务提问保持原有行为（总控在等你回答、taskId 为任务 id）：进行中与已完成（仍有待答提问 → attention question）任务提问展示，已取消任务提问不展示；
  * - 原有 awaiting_user（waiting:<taskId>）逻辑不受影响。
  */
 import * as fs from 'fs';
@@ -209,7 +209,7 @@ test('已归档 / 不存在的会话、以及非 chat 会话的 pending 提问�
   expect(buildInbox(store).total).toBe(0);
 });
 
-test('任务提问保持原有行为，已交付/已取消任务的提问不展示', () => {
+test('任务提问保持原有行为：已完成但有待答提问的任务必须展示，已取消任务提问不展示', () => {
   createTask('task-open', '等待回答任务');
   setPlan('task-open', { status: 'executing' });
   insertQuestion({
@@ -221,10 +221,11 @@ test('任务提问保持原有行为，已交付/已取消任务的提问不展�
     options: ['停机', '双写'],
   });
 
-  createTask('task-delivered', '已交付任务', 'done');
-  setPlan('task-delivered', { status: 'completed', acceptedAt: 40_000 });
+  // 已完成任务仍有 pending 提问：computePhase 产出 attention kind=question，任务不算关闭，必须让用户看到
+  createTask('task-done-question', '已完成待答任务', 'done');
+  setPlan('task-done-question', { status: 'completed', acceptedAt: 40_000 });
   store.upsertTaskDelivery({
-    taskId: 'task-delivered',
+    taskId: 'task-done-question',
     status: 'done',
     lastAction: 'commit',
     commit: 'abc123',
@@ -237,15 +238,15 @@ test('任务提问保持原有行为，已交付/已取消任务的提问不展�
     pushedAt: null,
     updatedAt: 40_000,
   });
-  insertQuestion({ id: 'q-delivered', taskId: 'task-delivered', sessionId: 'task-delivered', title: '遗留问题' });
+  insertQuestion({ id: 'q-done', taskId: 'task-done-question', sessionId: 'task-done-question', title: '冲突方案选哪个？' });
 
   createTask('task-cancelled', '已取消任务', 'cancelled');
   setPlan('task-cancelled', { status: 'cancelled' });
   insertQuestion({ id: 'q-cancelled-task', taskId: 'task-cancelled', sessionId: 'task-cancelled', title: '取消任务提问' });
 
   const items = waitingItems();
-  expect(items.map((i) => i.id)).toEqual(['question:q-task']);
-  const item = items[0];
+  expect(items.map((i) => i.id).sort()).toEqual(['question:q-done', 'question:q-task']);
+  const item = items.find((i) => i.id === 'question:q-task')!;
   expect(item.taskId).toBe('task-open');
   expect(item.taskTitle).toBe('等待回答任务');
   expect(item.summary).toBe('总控在等你回答：采用哪种迁移方案？');
@@ -254,7 +255,11 @@ test('任务提问保持原有行为，已交付/已取消任务的提问不展�
   // 任务提问不设 targetKind='chat'，也不带 sessionId
   expect(item.targetKind).not.toBe('chat');
   expect(item.sessionId).toBeUndefined();
-  expect(buildInbox(store).total).toBe(1);
+  const doneItem = items.find((i) => i.id === 'question:q-done')!;
+  expect(doneItem.taskId).toBe('task-done-question');
+  expect(doneItem.taskTitle).toBe('已完成待答任务');
+  expect(doneItem.summary).toBe('总控在等你回答：冲突方案选哪个？');
+  expect(buildInbox(store).total).toBe(2);
 });
 
 test('原有 awaiting_user 逻辑不受影响：对话提问与任务等待回复可同时出现', () => {
