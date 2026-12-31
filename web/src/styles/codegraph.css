@@ -1440,6 +1440,32 @@
 }
 .cg-set-row.is-disabled .cg-set-text { opacity: 0.55; }
 
+/* 索引文件存放位置 */
+.cg-set-row-dir { flex-direction: column; align-items: stretch; gap: 9px; }
+.cg-dir-current { overflow-wrap: anywhere; }
+.cg-set-text .cg-dir-current code {
+  display: inline;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.cg-dir-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.cg-dir-input.input {
+  flex: 1 1 220px;
+  min-width: 0;
+  height: 32px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+.cg-dir-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex: 0 0 auto; }
+.cg-dir-actions .btn { height: 32px; }
+
 .cg-explain {
   margin-top: 2px;
   padding: 12px 13px 11px;

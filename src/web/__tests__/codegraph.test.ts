@@ -103,7 +103,7 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(before.files).toBe(0);
     expect(before.workspaceId).toBe('ws-1');
     expect(before.workspaceName).toBe('演示仓库');
-    expect(before.settings).toEqual({ enabled: true });
+    expect(before.settings).toEqual({ enabled: true, indexDir: '' });
 
     const st = service.rebuild(root, { workspaceId: 'ws-1', workspaceName: '演示仓库' });
     expect(st.indexed).toBe(true);
@@ -339,8 +339,8 @@ describe('CodeIndexService 本地代码索引', () => {
     expect(st.files).toBe(3);
 
     service.updateSettings({ enabled: true });
-    expect(service.status(root).settings).toEqual({ enabled: true });
-    expect(service.updateSettings({ enabled: true })).toEqual({ enabled: true });
+    expect(service.status(root).settings).toEqual({ enabled: true, indexDir: '' });
+    expect(service.updateSettings({ enabled: true })).toEqual({ enabled: true, indexDir: '' });
   });
 
   test('图谱按核心度输出节点与依赖边，可按文件聚焦并自动建立缺失索引', () => {
@@ -379,9 +379,9 @@ describe('CodeIndexService 本地代码索引', () => {
     service.updateSettings({ enabled: false });
     service.close();
     service = new CodeIndexService(dataDir);
-    expect(service.getSettings()).toEqual({ enabled: false });
+    expect(service.getSettings()).toEqual({ enabled: false, indexDir: '' });
     service.updateSettings({ enabled: true });
-    expect(service.getSettings()).toEqual({ enabled: true });
+    expect(service.getSettings()).toEqual({ enabled: true, indexDir: '' });
 
     service.rebuild(root, { workspaceId: 'ws-1' });
     expect(service.status(root).indexed).toBe(true);
@@ -405,6 +405,72 @@ describe('CodeIndexService 本地代码索引', () => {
     const rebuilt = service.rebuild(root, { workspaceId: 'ws-1' });
     expect(rebuilt.indexed).toBe(true);
     expect(rebuilt.files).toBeGreaterThanOrEqual(3);
+  });
+
+  test('自定义索引目录：重建生成的索引库落在自定义目录，状态与检索生效', () => {
+    const custom = path.join(tmp, 'custom-index');
+    const settings = service.updateSettings({ indexDir: custom });
+    expect(settings).toEqual({ enabled: true, indexDir: custom });
+
+    const st = service.rebuild(root, { workspaceId: 'ws-1' });
+    expect(st.indexed).toBe(true);
+    expect(st.indexDirResolved).toBe(custom);
+    expect(service.status(root).indexDirResolved).toBe(custom);
+    const dbPattern = /^[0-9a-f]{40}\.db$/;
+    expect(fs.readdirSync(custom).some((f) => dbPattern.test(f))).toBe(true);
+    const defaultDir = path.join(tmp, 'data', 'code-index');
+    expect(fs.readdirSync(defaultDir).filter((f) => dbPattern.test(f))).toEqual([]);
+    expect(service.search(root, 'add', { record: false }).results.length).toBeGreaterThan(0);
+  });
+
+  test('自定义索引目录设置可跨实例持久化', () => {
+    const custom = path.join(tmp, 'persisted-index');
+    service.updateSettings({ indexDir: custom });
+    service.rebuild(root, { workspaceId: 'ws-1' });
+    service.close();
+
+    service = new CodeIndexService(path.join(tmp, 'data'));
+    expect(service.getSettings()).toEqual({ enabled: true, indexDir: custom });
+    const st = service.status(root);
+    expect(st.indexDirResolved).toBe(custom);
+    expect(st.indexed).toBe(true);
+    expect(service.search(root, 'add', { record: false }).results.length).toBeGreaterThan(0);
+  });
+
+  test('切换索引目录迁移现有索引文件，恢复默认目录会迁移回来', () => {
+    service.rebuild(root, { workspaceId: 'ws-1' });
+    const defaultDir = path.join(tmp, 'data', 'code-index');
+    const custom = path.join(tmp, 'moved-index');
+    const dbName = fs.readdirSync(defaultDir).find((f) => /^[0-9a-f]{40}\.db$/.test(f));
+    expect(dbName).toBeTruthy();
+
+    expect(service.updateSettings({ indexDir: custom })).toEqual({ enabled: true, indexDir: custom });
+    expect(fs.existsSync(path.join(custom, dbName!))).toBe(true);
+    expect(fs.existsSync(path.join(defaultDir, dbName!))).toBe(false);
+    expect(service.status(root).indexed).toBe(true);
+    expect(service.status(root).indexDirResolved).toBe(custom);
+    expect(service.search(root, 'add', { record: false }).results.length).toBeGreaterThan(0);
+
+    expect(service.updateSettings({ indexDir: '' })).toEqual({ enabled: true, indexDir: '' });
+    expect(fs.existsSync(path.join(defaultDir, dbName!))).toBe(true);
+    expect(fs.existsSync(path.join(custom, dbName!))).toBe(false);
+    expect(service.status(root).indexed).toBe(true);
+    expect(service.status(root).indexDirResolved).toBe(defaultDir);
+    expect(service.search(root, 'add', { record: false }).results.length).toBeGreaterThan(0);
+  });
+
+  test('非法索引目录（相对路径/指向文件）被拒绝且不改变设置与生效目录', () => {
+    service.rebuild(root, { workspaceId: 'ws-1' });
+    const beforeSettings = service.getSettings();
+    const beforeDir = service.status(root).indexDirResolved;
+    const filePath = path.join(tmp, 'not-a-dir.txt');
+    fs.writeFileSync(filePath, 'x', 'utf8');
+
+    expect(() => service.updateSettings({ indexDir: 'relative/index-dir' })).toThrow(/绝对路径/);
+    expect(() => service.updateSettings({ indexDir: filePath })).toThrow(/不是目录/);
+    expect(service.getSettings()).toEqual(beforeSettings);
+    expect(service.status(root).indexDirResolved).toBe(beforeDir);
+    expect(service.status(root).indexed).toBe(true);
   });
 });
 
@@ -538,6 +604,51 @@ describe('CodeIndexService 后台索引任务契约', () => {
     resolveJob(final);
     await flush();
     expect(done).not.toHaveBeenCalled();
+  });
+
+  test('后台任务 payload 携带生效索引目录；切换目录会取消活动任务并切换成功', async () => {
+    const payloads: any[] = [];
+    const pending: Array<{ resolve: (s: any) => void; reject: (e: any) => void }> = [];
+    const runner = jest.fn(
+      (payload: any) =>
+        new Promise<any>((resolve, reject) => {
+          payloads.push(payload);
+          pending.push({ resolve, reject });
+        })
+    );
+    const svc = new CodeIndexService(path.join(tmp, 'data'), { jobRunner: runner });
+    const done = jest.fn();
+    try {
+      const defaultDir = path.join(tmp, 'data', 'code-index');
+      svc.startBackgroundRebuild(root, { workspaceId: 'ws-bg' }, done);
+      expect(payloads[0]).toMatchObject({ indexDir: defaultDir });
+
+      const custom = path.join(tmp, 'bg-custom');
+      const next = svc.updateSettings({ indexDir: custom });
+      expect(next.indexDir).toBe(custom);
+      expect(svc.status(root).indexDirResolved).toBe(custom);
+
+      // 被取消任务的迟到完成态不再触发回调，也不改写同步状态。
+      pending[0].resolve({});
+      await flush();
+      expect(done).not.toHaveBeenCalled();
+      expect(svc.status(root).syncing).toBe(false);
+
+      const snap = svc.startBackgroundSync(root, { workspaceId: 'ws-bg' }, { force: true, onDone: done });
+      expect(snap.syncing).toBe(true);
+      expect(payloads[1]).toMatchObject({ indexDir: custom });
+
+      const other = new CodeIndexService(path.join(tmp, 'data'), { indexDir: custom });
+      const final = other.rebuild(root, { workspaceId: 'ws-bg' });
+      other.close();
+      pending[1].resolve({ ...final, syncing: false });
+      await flush();
+      expect(done).toHaveBeenCalledTimes(1);
+      expect(svc.status(root).indexed).toBe(true);
+      expect(svc.status(root).indexDirResolved).toBe(custom);
+    } finally {
+      svc.close();
+    }
   });
 });
 
@@ -793,7 +904,7 @@ describe('代码图谱 HTTP API', () => {
     expect(initial.data.indexed).toBe(false);
     expect(initial.data.workspaceId).toBe(workspaceId);
     expect(initial.data.workspaceName).toBeTruthy();
-    expect(initial.data.settings).toEqual({ enabled: true });
+    expect(initial.data.settings).toEqual({ enabled: true, indexDir: '' });
     expect((await api('GET', '/code-index?workspaceId=no-such-ws')).status).toBe(404);
 
     const rebuilt = await api('POST', '/code-index/rebuild', { workspaceId });
@@ -838,15 +949,15 @@ describe('代码图谱 HTTP API', () => {
 
     const config = await api('POST', '/code-index/config', { workspaceId, enabled: false });
     expect(config.status).toBe(200);
-    expect(config.data.settings).toEqual({ enabled: false });
+    expect(config.data.settings).toEqual({ enabled: false, indexDir: '' });
     expect(config.data.workspaceId).toBe(workspaceId);
     expect((await api('POST', '/code-index/config', { workspaceId, enabled: 'yes' })).status).toBe(400);
     // 旧客户端可能仍带已移除的仓库地图字段：忽略而不报错，也不会写回设置。
     const legacyConfig = await api('POST', '/code-index/config', { workspaceId, enabled: true, autoInject: false, maxMapTokens: 900 });
     expect(legacyConfig.status).toBe(200);
-    expect(legacyConfig.data.settings).toEqual({ enabled: true });
+    expect(legacyConfig.data.settings).toEqual({ enabled: true, indexDir: '' });
     const saved = await api('GET', `/code-index?workspaceId=${encodeURIComponent(workspaceId)}`);
-    expect(saved.data.settings).toEqual({ enabled: true });
+    expect(saved.data.settings).toEqual({ enabled: true, indexDir: '' });
 
     write(workspaceDir, 'src/api-added.ts', 'export function fromApi(): number { return 42; }\n');
     const synced = await api('POST', '/code-index/sync', { workspaceId });
@@ -868,5 +979,27 @@ describe('代码图谱 HTTP API', () => {
     expect(absStatus.data.workspaceId).toBe(standalone);
     const absRebuild = await api('POST', '/code-index/rebuild', { workspaceId: standalone });
     expect(absRebuild.data.files).toBe(1);
+  });
+
+  test('索引目录设置 API 契约：自定义目录、非法值与恢复默认', async () => {
+    const custom = path.join(tmp, 'api-custom-index');
+    const setCustom = await api('POST', '/code-index/config', { workspaceId, indexDir: custom });
+    expect(setCustom.status).toBe(200);
+    expect(setCustom.data.settings).toEqual({ enabled: true, indexDir: custom });
+    expect(setCustom.data.indexDirResolved).toBe(custom);
+
+    const badType = await api('POST', '/code-index/config', { workspaceId, indexDir: 123 });
+    expect(badType.status).toBe(400);
+    const relative = await api('POST', '/code-index/config', { workspaceId, indexDir: 'relative-dir' });
+    expect(relative.status).toBe(400);
+    expect(String(relative.data?.error || relative.data?.message || '')).toContain('绝对路径');
+    const afterBad = await api('GET', `/code-index?workspaceId=${encodeURIComponent(workspaceId)}`);
+    expect(afterBad.data.settings.indexDir).toBe(custom);
+    expect(afterBad.data.indexDirResolved).toBe(custom);
+
+    const reset = await api('POST', '/code-index/config', { workspaceId, indexDir: '' });
+    expect(reset.status).toBe(200);
+    expect(reset.data.settings.indexDir).toBe('');
+    expect(reset.data.indexDirResolved).toBe(path.join(tmp, 'data', 'code-index'));
   });
 });

@@ -11,7 +11,7 @@ try {
   if (!payload || (payload.mode !== 'rebuild' && payload.mode !== 'sync')) {
     throw new Error('后台索引任务参数无效');
   }
-  const service = new CodeIndexService(payload.dataDir);
+  const service = new CodeIndexService(payload.dataDir, payload.indexDir ? { indexDir: payload.indexDir } : undefined);
   try {
     const status =
       payload.mode === 'rebuild'

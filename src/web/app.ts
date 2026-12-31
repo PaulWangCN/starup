@@ -2708,10 +2708,14 @@ export function createWebApp(
     h(async (req: any, res: any) => {
       const body = req.body || {};
       const ws = await codeWorkspace(body.workspaceId);
-      const patch: { enabled?: boolean } = {};
+      const patch: { enabled?: boolean; indexDir?: string } = {};
       if (body.enabled !== undefined) {
         if (typeof body.enabled !== 'boolean') throw new BadRequestError('enabled 必须是布尔值');
         patch.enabled = body.enabled;
+      }
+      if (body.indexDir !== undefined) {
+        if (typeof body.indexDir !== 'string') throw new BadRequestError('indexDir 必须是字符串');
+        patch.indexDir = body.indexDir;
       }
       try {
         codeSvc.updateSettings(patch);

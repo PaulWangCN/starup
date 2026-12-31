@@ -2,7 +2,7 @@
  * CodeGraph：大型项目代码索引与图谱服务。
  *
  * 特点：
- * - 增量：按文件 mtime/size 只重新解析变化文件；SQLite 持久化在 dataDir/code-index/<rootHash>.db；
+ * - 增量：按文件 mtime/size 只重新解析变化文件；SQLite 默认持久化在 dataDir/code-index/<rootHash>.db，可通过设置 indexDir 自定义目录；
  * - 低 token：code_search / code_references / code_context / 仓库地图只返回定位所需的最小片段；
  * - 不漏引用：TS/JS 语法级抽取 + 本地导入绑定解析；非 TS 语言词法级索引 + 显式标注置信度；
  * - 可观测：每次 Agent 工具调用记录“按整文件读取估算”的节省量，用于控制台展示，不冒充真实账单。
@@ -61,6 +61,8 @@ export interface CodeGraphActivity {
 /** 可通过 worker_threads 传给后台索引任务的纯 JSON 载荷。 */
 export interface CodeIndexJobPayload {
   dataDir: string;
+  /** 当前生效的索引目录绝对路径；worker 显式使用它而非重新从设置解析。 */
+  indexDir?: string;
   root: string;
   mode: 'rebuild' | 'sync';
   info: { workspaceId?: string; workspaceName?: string };
@@ -72,6 +74,8 @@ export type CodeIndexJobRunner = (payload: CodeIndexJobPayload) => Promise<CodeI
 
 export interface CodeIndexServiceOptions {
   jobRunner?: CodeIndexJobRunner;
+  /** 显式指定初始索引目录（绝对路径），优先于 settings.json 中的配置。 */
+  indexDir?: string;
 }
 
 export interface CodeIndexStatus {
@@ -101,6 +105,8 @@ export interface CodeIndexStatus {
   jobStartedAt?: string | null;
   /** 当前后台任务类型；未运行时为 null。 */
   jobMode?: 'rebuild' | 'sync' | null;
+  /** 当前实际生效的索引目录绝对路径（默认 dataDir/code-index 或自定义目录）。 */
+  indexDirResolved: string;
   settings: CodeGraphSettings;
   usage: CodeGraphUsage;
   recentActivity: CodeGraphActivity[];
@@ -255,8 +261,10 @@ function defaultUsage(): CodeGraphUsage {
 }
 
 function defaultSettings(): CodeGraphSettings {
-  return { enabled: true };
+  return { enabled: true, indexDir: '' };
 }
+
+const INDEX_FILE_PATTERN = /^[0-9a-f]{40}\.db(-wal|-shm)?$/;
 
 function usageTokens(savedChars: number): number {
   return Math.max(0, Math.ceil(savedChars / 4));
@@ -272,7 +280,8 @@ function parseJson<T>(text: unknown, fallback: T): T {
 }
 
 export class CodeIndexService {
-  private readonly indexDir: string;
+  private indexDir: string;
+  private readonly settingsDir: string;
   private readonly settingsPath: string;
   private readonly handles = new Map<string, Handle>();
   private readonly activeJobs = new Map<
@@ -290,12 +299,32 @@ export class CodeIndexService {
   private readonly maxHandles = 4;
 
   constructor(private readonly dataDir: string, private readonly options: CodeIndexServiceOptions = {}) {
-    this.indexDir = path.join(dataDir, 'code-index');
-    this.settingsPath = path.join(this.indexDir, 'settings.json');
-    fs.mkdirSync(this.indexDir, { recursive: true });
+    // settings.json 固定放在默认目录（与旧版位置一致），避免索引目录可配置后出现“设置自举”问题。
+    this.settingsDir = path.resolve(dataDir, 'code-index');
+    this.settingsPath = path.join(this.settingsDir, 'settings.json');
+    fs.mkdirSync(this.settingsDir, { recursive: true });
+    const explicit = typeof options.indexDir === 'string' ? options.indexDir.trim() : '';
+    if (explicit) {
+      this.indexDir = path.resolve(explicit);
+    } else {
+      this.indexDir = this.resolveIndexDir(this.getSettings());
+    }
+    if (this.indexDir !== this.settingsDir) {
+      try {
+        fs.mkdirSync(this.indexDir, { recursive: true });
+      } catch {
+        // 自定义目录暂不可用时由后续读写/状态接口暴露，不让构造阶段整体失败。
+      }
+    }
   }
 
   // ───────────────────────────── 设置 ─────────────────────────────
+
+  private resolveIndexDir(settings: CodeGraphSettings): string {
+    const raw = typeof settings.indexDir === 'string' ? settings.indexDir.trim() : '';
+    if (!raw) return this.settingsDir;
+    return path.isAbsolute(raw) ? path.resolve(raw) : this.settingsDir;
+  }
 
   getSettings(): CodeGraphSettings {
     if (this.settingsCache) return { ...this.settingsCache };
@@ -307,21 +336,172 @@ export class CodeIndexService {
     }
     const s = defaultSettings();
     if (typeof parsed.enabled === 'boolean') s.enabled = parsed.enabled;
+    if (typeof parsed.indexDir === 'string') {
+      const raw = parsed.indexDir.trim();
+      // 仅接受绝对路径；非法/相对路径回退为默认（空字符串）。
+      s.indexDir = raw && path.isAbsolute(raw) ? path.resolve(raw) : '';
+    }
     this.settingsCache = s;
     return { ...s };
+  }
+
+  private writeSettings(settings: CodeGraphSettings): void {
+    try {
+      fs.mkdirSync(this.settingsDir, { recursive: true });
+      const tmp = `${this.settingsPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(settings, null, 2), 'utf8');
+      fs.renameSync(tmp, this.settingsPath);
+    } catch (e: any) {
+      try {
+        fs.unlinkSync(`${this.settingsPath}.${process.pid}.tmp`);
+      } catch {
+        /* ignore */
+      }
+      throw new Error(`写入索引设置失败：${e?.message || e || '未知错误'}`);
+    }
+  }
+
+  private ensureWritableDir(dir: string): void {
+    let st: fs.Stats | null = null;
+    try {
+      st = fs.statSync(dir);
+    } catch (e: any) {
+      if (e?.code !== 'ENOENT') throw new Error(`索引目录不可用：${dir}（${e?.message || e}）`);
+    }
+    if (st && !st.isDirectory()) throw new Error(`索引目录路径已存在但不是目录：${dir}`);
+    if (!st) {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+      } catch (e: any) {
+        throw new Error(`无法创建索引目录：${dir}（${e?.message || e}）`);
+      }
+    }
+    const probe = path.join(dir, `.starup-write-probe-${process.pid}-${Date.now()}`);
+    try {
+      fs.writeFileSync(probe, 'ok', 'utf8');
+      fs.unlinkSync(probe);
+    } catch (e: any) {
+      try {
+        if (fs.existsSync(probe)) fs.unlinkSync(probe);
+      } catch {
+        /* ignore */
+      }
+      throw new Error(`索引目录不可写：${dir}（${e?.message || e}）`);
+    }
+  }
+
+  private cancelBackgroundJobs(): void {
+    for (const worker of this.workers.values()) {
+      try {
+        void worker.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    this.workers.clear();
+    // 清空活动任务后，陈旧 worker 的迟到 resolve/reject（activeJobs.get(key) !== job）不会再改写状态。
+    this.activeJobs.clear();
+  }
+
+  private moveFile(src: string, dst: string): void {
+    try {
+      fs.renameSync(src, dst);
+    } catch (e: any) {
+      if (e?.code !== 'EXDEV') throw e;
+      // 跨盘（EXDEV）退回复制 + 删除；复制失败时清理半成品目标。
+      try {
+        fs.copyFileSync(src, dst);
+        fs.unlinkSync(src);
+      } catch (err) {
+        try {
+          if (fs.existsSync(dst)) fs.unlinkSync(dst);
+        } catch {
+          /* ignore */
+        }
+        throw err;
+      }
+    }
+  }
+
+  private rollbackMoved(moved: Array<{ from: string; to: string }>): void {
+    for (let i = moved.length - 1; i >= 0; i--) {
+      const { from, to } = moved[i];
+      try {
+        if (!fs.existsSync(to) || fs.existsSync(from)) continue;
+        this.moveFile(to, from);
+      } catch {
+        // 回滚尽力而为，不覆盖原始错误。
+      }
+    }
+  }
+
+  private migrateIndexFiles(fromDir: string, toDir: string): Array<{ from: string; to: string }> {
+    const moved: Array<{ from: string; to: string }> = [];
+    let names: string[];
+    try {
+      names = fs.readdirSync(fromDir);
+    } catch (e: any) {
+      if (e?.code === 'ENOENT') return moved;
+      throw new Error(`迁移索引文件失败：${e?.message || e}`);
+    }
+    try {
+      for (const name of names) {
+        if (!INDEX_FILE_PATTERN.test(name)) continue;
+        const src = path.join(fromDir, name);
+        const dst = path.join(toDir, name);
+        // 目标已存在：保留目标文件，旧文件留在原处，避免覆盖已有索引。
+        if (fs.existsSync(dst)) continue;
+        this.moveFile(src, dst);
+        moved.push({ from: src, to: dst });
+      }
+    } catch (e: any) {
+      this.rollbackMoved(moved);
+      throw new Error(`迁移索引文件失败：${e?.message || e}`);
+    }
+    return moved;
   }
 
   updateSettings(patch: Partial<CodeGraphSettings>): CodeGraphSettings {
     const cur = this.getSettings();
     const next: CodeGraphSettings = { ...cur };
     if (typeof patch?.enabled === 'boolean') next.enabled = patch.enabled;
+
+    if (patch?.indexDir !== undefined) {
+      if (typeof patch.indexDir !== 'string') throw new Error('indexDir 必须是字符串');
+      const raw = patch.indexDir.trim();
+      let target: string;
+      if (!raw) {
+        target = this.settingsDir;
+        next.indexDir = '';
+      } else {
+        if (!path.isAbsolute(raw)) throw new Error('indexDir 必须是绝对路径');
+        target = path.resolve(raw);
+        next.indexDir = target;
+      }
+      // 先校验/创建目标目录并验证可写，再动后台任务与现有索引。
+      this.ensureWritableDir(target);
+      const changing = target !== this.indexDir;
+      let moved: Array<{ from: string; to: string }> = [];
+      if (changing) {
+        this.cancelBackgroundJobs();
+        for (const key of [...this.handles.keys()]) this.closeHandle(key);
+        moved = this.migrateIndexFiles(this.indexDir, target);
+      }
+      try {
+        this.writeSettings(next);
+      } catch (e: any) {
+        if (moved.length) this.rollbackMoved(moved);
+        throw e instanceof Error ? e : new Error(String(e));
+      }
+      if (changing) this.indexDir = target;
+      this.settingsCache = next;
+      return { ...next };
+    }
+
     try {
-      fs.mkdirSync(this.indexDir, { recursive: true });
-      const tmp = `${this.settingsPath}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
-      fs.renameSync(tmp, this.settingsPath);
+      this.writeSettings(next);
     } catch {
-      // 设置写盘失败不应让 API 崩溃；仍更新进程内缓存。
+      // 仅开关变更保持原有宽松处理：设置写盘失败不应让 API 崩溃；仍更新进程内缓存。
     }
     this.settingsCache = next;
     return { ...next };
@@ -518,6 +698,7 @@ export class CodeIndexService {
     this.activeJobs.set(key, job);
     const payload: CodeIndexJobPayload = {
       dataDir: this.dataDir,
+      indexDir: this.indexDir,
       root: canonical,
       mode,
       info: { workspaceId: info.workspaceId, workspaceName: info.workspaceName },
@@ -1141,6 +1322,7 @@ export class CodeIndexService {
       jobError: this.jobErrors.get(h.key) || null,
       jobStartedAt: null,
       jobMode: null,
+      indexDirResolved: this.indexDir,
       settings: this.getSettings(),
       usage: this.readUsage(h),
       recentActivity: this.readActivity(h),
@@ -1175,6 +1357,7 @@ export class CodeIndexService {
       languages: {}, parseErrors: 0, skipped: 0, truncated: false,
       dbBytes: 0, revision: 0, syncing: false,
       jobError, jobStartedAt: null, jobMode: null,
+      indexDirResolved: this.indexDir,
       settings: this.getSettings(), usage: defaultUsage(), recentActivity: [],
     };
     const h = this.openHandle(canonical, false);
