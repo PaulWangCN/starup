@@ -4,7 +4,12 @@ import * as path from 'node:path';
 import { WebStore } from '../store';
 import { WebMemoryService } from '../memory';
 import { MEMORY_MAX_TEXT, captureCandidateText, captureCandidateTexts } from '../memoryCore';
-import { builtinToolDefs } from '../tools';
+import {
+  LEGACY_MEMORY_TOOL_NAMES,
+  MEMORY_TOOL_NAMES,
+  builtinToolDefs,
+  executeBuiltinTool,
+} from '../tools';
 
 describe('长期记忆：冷启动指引 / 长文本候选拆分 / 摘要缓存失效', () => {
   let tmp: string;
@@ -73,9 +78,11 @@ describe('长期记忆：冷启动指引 / 长文本候选拆分 / 摘要缓存�
   test('冷启动指引：空库也注入并缓存，写入后失效重建', () => {
     const d1 = svc.getSessionDigest('s-cold', 'ws-1', { workspacePath: 'D:\\proj' });
     expect(d1.block).toContain('<memory-context>');
-    expect(d1.block).toContain('Use the memory tool');
-    expect(d1.block).toContain('action=add');
-    expect(d1.block).toContain('action=decide');
+    // 冷启动指引引用具名记忆工具（记忆工具改名后不再提旧的 memory 单工具 action=…）
+    expect(d1.block).toContain('search_memory');
+    expect(d1.block).toContain('list_memories');
+    expect(d1.block).toContain('add_memory');
+    expect(d1.block).toContain('decide_memory_candidate');
     expect(store.getMemoryDigest('s-cold')?.block).toBe(d1.block);
     expect(svc.getSessionDigest('s-cold', 'ws-1', { workspacePath: 'D:\\proj' }).block).toBe(d1.block);
 
@@ -252,32 +259,126 @@ describe('长期记忆：冷启动指引 / 长文本候选拆分 / 摘要缓存�
     expect(store.getMemoryDigest('s-2')).toBeNull();
   });
 
-  test('memory 工具描述改为中文触发条件说明，参数名与枚举不变', () => {
+  test('记忆工具拆为 9 个具名工具：中文描述、必填参数与枚举不变，builtinToolDefs 不再暴露旧名', () => {
+    const NAMES = [
+      'add_memory',
+      'search_memory',
+      'list_memories',
+      'update_memory',
+      'forget_memory',
+      'list_memory_candidates',
+      'decide_memory_candidate',
+      'dismiss_memory_candidate',
+      'consolidate_memories',
+    ];
     const defs = builtinToolDefs();
-    const memory = defs.find((d) => d.function.name === 'memory') as any;
-    expect(memory).toBeTruthy();
-    const desc: string = memory.function.description;
-    expect(desc).toContain('action=search');
-    expect(desc).toContain('action=add');
-    expect(desc).toContain('action=decide');
-    expect(desc).toContain('200 字');
-    expect(desc).not.toContain('Read and write durable cross-session facts');
-    const params = memory.function.parameters;
-    expect(params.required).toEqual(['action']);
-    expect(Object.keys(params.properties)).toEqual(['action', 'scope', 'kind', 'text', 'id', 'query', 'decision', 'reason']);
-    expect(params.properties.action.enum).toEqual([
-      'add',
-      'replace',
-      'forget',
-      'search',
-      'list',
-      'consolidate',
-      'candidates',
-      'dismiss',
-      'decide',
-    ]);
-    expect(params.properties.scope.enum).toEqual(['global', 'project']);
-    expect(params.properties.kind.enum).toEqual(['pref', 'project', 'pitfall', 'decision', 'tool']);
-    expect(params.properties.decision.enum).toEqual(['promote', 'dismiss']);
+    const byName = new Map(defs.map((d) => [d.function.name, d.function]));
+    for (const name of NAMES) expect(byName.has(name)).toBe(true);
+    expect([...MEMORY_TOOL_NAMES].map(String).sort()).toEqual([...NAMES].sort());
+    expect([...LEGACY_MEMORY_TOOL_NAMES].map(String).sort()).toEqual(['memory', 'memory_save', 'memory_search']);
+    // 旧单工具与旧别名不再出现在工具定义里（仅执行层与只读白名单保留兼容）
+    for (const legacy of ['memory', 'memory_search', 'memory_save']) expect(byName.has(legacy)).toBe(false);
+
+    const params = (name: string): any => byName.get(name)!.parameters;
+    const required = (name: string): string[] => params(name).required ?? [];
+    const prop = (name: string, key: string): any => (params(name).properties ?? {})[key];
+
+    expect(required('add_memory')).toEqual(['text']);
+    expect(required('search_memory')).toEqual(['query']);
+    expect(required('list_memories')).toEqual([]);
+    expect(required('update_memory')).toEqual(['id', 'text']);
+    expect(required('forget_memory')).toEqual(['id']);
+    expect(required('list_memory_candidates')).toEqual([]);
+    expect(required('decide_memory_candidate')).toEqual(['id', 'decision']);
+    expect(required('dismiss_memory_candidate')).toEqual(['id']);
+    expect(required('consolidate_memories')).toEqual([]);
+    expect(Object.keys(params('consolidate_memories').properties ?? {})).toEqual([]);
+
+    // 枚举不变：scope global|project、kind 5 项、decision promote|dismiss
+    for (const name of ['add_memory', 'search_memory', 'list_memories']) {
+      expect(prop(name, 'scope').enum).toEqual(['global', 'project']);
+    }
+    for (const name of ['add_memory', 'update_memory']) {
+      expect(prop(name, 'kind').enum).toEqual(['pref', 'project', 'pitfall', 'decision', 'tool']);
+    }
+    expect(prop('decide_memory_candidate', 'decision').enum).toEqual(['promote', 'dismiss']);
+    // 全量扫一遍：凡声明了 scope/kind/decision 的工具，枚举都不能变形
+    for (const name of NAMES) {
+      const props = params(name).properties ?? {};
+      for (const [key, schema] of Object.entries<any>(props)) {
+        if (key === 'scope') expect(schema.enum).toEqual(['global', 'project']);
+        if (key === 'kind') expect(schema.enum).toEqual(['pref', 'project', 'pitfall', 'decision', 'tool']);
+        if (key === 'decision') expect(schema.enum).toEqual(['promote', 'dismiss']);
+      }
+    }
+
+    // 提示词（工具描述）：中文触发条件说明，不沿用旧英文描述，且都点明长期记忆
+    for (const name of NAMES) {
+      const desc: string = byName.get(name)!.description;
+      expect(desc.length).toBeGreaterThan(8);
+      expect(desc).toContain('记忆');
+      expect(desc).not.toContain('Read and write durable cross-session facts');
+    }
+  });
+
+  test('executeBuiltinTool：具名记忆工具映射到 ctx.memory，旧名 memory / memory_search / memory_save 仍兼容', async () => {
+    const memoryFn = jest.fn((args: any) => ({ success: true, result: `ok:${args?.action}` }));
+    const searchFn = jest.fn((args: any) => ({ success: true, result: `hits:${args?.query ?? ''}` }));
+    const saveFn = jest.fn((args: any) => ({ success: true, result: 'saved' }));
+    const ctx: any = { memory: { memory: memoryFn, search: searchFn, save: saveFn } };
+    const lastMemoryArg = () => memoryFn.mock.calls[memoryFn.mock.calls.length - 1][0];
+
+    const added = await executeBuiltinTool(
+      'add_memory',
+      { text: '回答默认使用简体中文', scope: 'project', kind: 'pref' },
+      ctx
+    );
+    expect(added.success).toBe(true);
+    expect(lastMemoryArg()).toMatchObject({ action: 'add', text: '回答默认使用简体中文', scope: 'project', kind: 'pref' });
+
+    const found = await executeBuiltinTool('search_memory', { query: '包管理器', limit: 5, scope: 'project' }, ctx);
+    expect(found.success).toBe(true);
+    expect(searchFn).toHaveBeenLastCalledWith(expect.objectContaining({ query: '包管理器', limit: 5, scope: 'project' }));
+
+    await executeBuiltinTool('list_memories', { scope: 'global', limit: 10 }, ctx);
+    expect(lastMemoryArg()).toMatchObject({ action: 'list', scope: 'global', limit: 10 });
+
+    await executeBuiltinTool('update_memory', { id: 'm-1', text: '更新后的事实', kind: 'pitfall' }, ctx);
+    expect(lastMemoryArg()).toMatchObject({ id: 'm-1', text: '更新后的事实', kind: 'pitfall' });
+    expect(['replace', 'update']).toContain(lastMemoryArg().action);
+
+    await executeBuiltinTool('forget_memory', { id: 'm-1' }, ctx);
+    expect(lastMemoryArg()).toMatchObject({ action: 'forget', id: 'm-1' });
+
+    await executeBuiltinTool('list_memory_candidates', { limit: 3 }, ctx);
+    expect(lastMemoryArg()).toMatchObject({ action: 'candidates', limit: 3 });
+
+    await executeBuiltinTool('decide_memory_candidate', { id: 'c-1', decision: 'promote', reason: '用户明确要求' }, ctx);
+    expect(lastMemoryArg()).toMatchObject({ action: 'decide', id: 'c-1', decision: 'promote', reason: '用户明确要求' });
+
+    await executeBuiltinTool('dismiss_memory_candidate', { id: 'c-2' }, ctx);
+    expect(lastMemoryArg()).toMatchObject({ action: 'dismiss', id: 'c-2' });
+
+    await executeBuiltinTool('consolidate_memories', {}, ctx);
+    expect(lastMemoryArg()).toMatchObject({ action: 'consolidate' });
+
+    // 旧名兼容（模型历史习惯 / 旧会话）
+    const legacyMemory = await executeBuiltinTool('memory', { action: 'add', text: '旧名写入' }, ctx);
+    expect(legacyMemory.success).toBe(true);
+    expect(lastMemoryArg()).toMatchObject({ action: 'add', text: '旧名写入' });
+    const legacySearch = await executeBuiltinTool('memory_search', { query: '旧名检索' }, ctx);
+    expect(legacySearch.success).toBe(true);
+    expect(searchFn).toHaveBeenLastCalledWith(expect.objectContaining({ query: '旧名检索' }));
+    const legacySave = await executeBuiltinTool('memory_save', { content: '旧名保存', scope: 'project' }, ctx);
+    expect(legacySave.success).toBe(true);
+    expect(saveFn).toHaveBeenLastCalledWith(expect.objectContaining({ content: '旧名保存', scope: 'project' }));
+
+    // 未注入记忆运行时：明确失败提示（不抛异常）
+    const missingAdd = await executeBuiltinTool('add_memory', { text: 'x' }, {} as any);
+    expect(missingAdd.success).toBe(false);
+    expect(String(missingAdd.error)).toContain('长期记忆');
+    const missingSearch = await executeBuiltinTool('search_memory', { query: 'x' }, {} as any);
+    expect(missingSearch.success).toBe(false);
+    expect(String(missingSearch.error)).toContain('长期记忆');
   });
 });
