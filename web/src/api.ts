@@ -89,22 +89,6 @@ import type {
   OtelExporterStatus,
   OtlpPushResult,
   OtlpTraceDocument,
-  EvalBaseline,
-  EvalBaselineSetInput,
-  EvalCase,
-  EvalCaseCreateInput,
-  EvalCaseUpdateInput,
-  EvalGateBundle,
-  EvalOverview,
-  EvalRun,
-  EvalRunStartInput,
-  EvalRunStartResult,
-  EvalScheduleList,
-  EvalScheduleCreateInput,
-  EvalScheduleUpdateInput,
-  EvalSchedule,
-  EvalAlertList,
-  EvalAlert,
 } from './types';
 
 const BASE = '/api';
@@ -800,72 +784,4 @@ export const api = {
   getTaskOtlp: (taskId: string) => request<OtlpTraceDocument>('GET', `/traces/${enc(taskId)}/otlp`),
   /** 把任务 Trace 推送到已配置的 OTLP Collector（环境变量）。 */
   pushTaskOtlp: (taskId: string) => request<OtlpPushResult>('POST', `/traces/${enc(taskId)}/otlp`),
-
-  // ---------- 回归评测与升级回归门（v1） ----------
-  /** 评测概览：用例、可沉淀失败样本、最近运行（含最新运行明细）、基线与计数汇总。 */
-  getEvalOverview: (workspaceId: string, runLimit?: number) =>
-    request<EvalOverview>(
-      'GET',
-      `/evals/overview${qs({
-        workspaceId,
-        runLimit: runLimit !== undefined ? String(runLimit) : undefined,
-      })}`,
-    ),
-  /** 新增回归用例（手动或从失败样本沉淀）。 */
-  createEvalCase: (input: EvalCaseCreateInput) =>
-    request<{ case: EvalCase }>('POST', '/evals/cases', input),
-  /** 更新回归用例；enabled 切换启停，其余字段编辑定义。source/taskId 创建后不可改。 */
-  updateEvalCase: (id: string, patch: EvalCaseUpdateInput) =>
-    request<{ case: EvalCase }>('PATCH', `/evals/cases/${enc(id)}`, patch),
-  deleteEvalCase: (id: string) => request<{ ok: true }>('DELETE', `/evals/cases/${enc(id)}`),
-  /** 启动一次运行（manual 普通运行 / gate 升级回归门）。立即返回 running 摘要，实际执行在后台。 */
-  startEvalRun: (input: EvalRunStartInput) =>
-    request<EvalRunStartResult>('POST', '/evals/runs', input),
-  /** 读取一次运行及逐条用例明细。 */
-  getEvalRun: (id: string) => request<{ run: EvalRun }>('GET', `/evals/runs/${enc(id)}`),
-  /** 把某次 completed 运行设为固定基线。 */
-  setEvalBaseline: (input: EvalBaselineSetInput) =>
-    request<{ baseline: EvalBaseline }>('POST', '/evals/baselines', input),
-  /** 取消当前固定基线，回落为「上次完成运行」。 */
-  clearEvalBaseline: (workspaceId: string) =>
-    request<{ ok: true }>('DELETE', `/evals/baselines/${enc(workspaceId)}`),
-  /** 导出可移植 CI 门禁包（固定有效基线）；不传 runId 时由后端按 pinned → 最近 completed 解析。 */
-  getEvalGateBundle: (workspaceId: string, runId?: string) => getEvalGateBundle(workspaceId, runId),
-
-  // ---------- 持续回归：定时评测与回归告警（v1） ----------
-  /** 定时回归计划列表；不传 workspaceId 返回全部工作区。 */
-  getEvalSchedules: (workspaceId?: string) =>
-    request<EvalScheduleList>('GET', `/eval-schedules${qs({ workspaceId })}`),
-  /** 新建定时回归计划（间隔分钟或 5 字段 Cron，本机时区）。 */
-  createEvalSchedule: (input: EvalScheduleCreateInput) =>
-    request<{ schedule: EvalSchedule }>('POST', '/eval-schedules', input),
-  /** 更新定时回归计划；切换 triggerType 时同时带上对应的 intervalMinutes 或 cronExpr。 */
-  updateEvalSchedule: (id: string, patch: EvalScheduleUpdateInput) =>
-    request<{ schedule: EvalSchedule }>('PATCH', `/eval-schedules/${enc(id)}`, patch),
-  deleteEvalSchedule: (id: string) =>
-    request<{ ok: true }>('DELETE', `/eval-schedules/${enc(id)}`),
-  /** 立即触发一次计划运行（202，不等待完成）；与工作区已有运行冲突时返回 409。 */
-  runEvalScheduleNow: (id: string) =>
-    request<EvalRunStartResult>('POST', `/eval-schedules/${enc(id)}/run`),
-  /** 回归告警列表（按 updatedAt 倒序）；activeCount 为当前过滤范围 open+acknowledged 总数。 */
-  getEvalAlerts: (opts?: { workspaceId?: string; limit?: number; activeOnly?: boolean }) =>
-    request<EvalAlertList>(
-      'GET',
-      `/eval-alerts${qs({
-        workspaceId: opts?.workspaceId,
-        limit: opts?.limit !== undefined ? String(opts.limit) : undefined,
-        activeOnly: opts?.activeOnly ? '1' : undefined,
-      })}`,
-    ),
-  /** 确认告警（open → acknowledged）；问题仍在直到后续通过自动恢复。 */
-  ackEvalAlert: (id: string) => request<{ alert: EvalAlert }>('POST', `/eval-alerts/${enc(id)}/ack`),
 };
-
-/**
- * 读取可移植 CI 门禁包：基线运行快照 + 启用用例快照 + payloadHash，
- * 可直接交给 `starup eval --bundle` 在任意干净检出中复跑。
- * 不传 runId 时由后端按 pinned 基线优先、否则最近一次 completed 运行解析；无基线或无启用用例返回 400。
- */
-export async function getEvalGateBundle(workspaceId: string, runId?: string): Promise<EvalGateBundle> {
-  return request<EvalGateBundle>('GET', `/evals/gate-bundle${qs({ workspaceId, runId })}`);
-}
