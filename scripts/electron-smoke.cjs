@@ -1476,7 +1476,6 @@ async function main() {
     } else if (report.screenshots[SCREENSHOTS.reliability].bytes <= 12000) {
       addFailure(report, 'SCREENSHOT_BLANK', `${SCREENSHOTS.reliability} 仅 ${report.screenshots[SCREENSHOTS.reliability].bytes} B，疑似空白`);
     }
-
     // 全局 console / 网络问题归类（未归属到已知路由的事件）
     // home 路由的异常已在上方 evaluateRouteFailures('home') 计入，这里只补充 boot 阶段
     const bootExceptions = report.console.exceptions.filter((e) => e.route === 'boot');
