@@ -3463,3 +3463,48 @@ export class WebSearchService implements WebSearchRuntime {
     }
   }
 }
+
+// ------------------------------------------------------------------ 浏览器请求校验器
+
+export interface BrowserRequestValidatorOptions {
+  /** DNS 解析器（默认系统解析）。 */
+  resolver?: Resolver;
+  /** 额外主机白名单判定（返回 false 的 host 直接拒绝）；缺省不做额外限制。 */
+  allow?: (host: string) => boolean;
+}
+
+/**
+ * 无头浏览器兜底用的请求校验器工厂：与 safeFetch 共用同一套安全边界。
+ * 判定顺序：URL 语法（字符串/长度/空白/仅 http(s)/拒绝 userinfo）→ 可选的 allow 回调 →
+ * `resolveTargetForFetch`（主机名策略 + DNS 解析 + 解析到的**全部**地址都必须是 public）。
+ * 任何异常（非法 URL、被拒主机、DNS 失败、内网地址）一律返回 `{ allowed: false, reason }`，
+ * 不抛出（调用方 `RequestGate` 也会 fail-closed）。
+ */
+export function createBrowserRequestValidator(
+  opts: BrowserRequestValidatorOptions = {}
+): (url: string) => Promise<{ allowed: boolean; reason?: string }> {
+  const resolver = opts.resolver ?? defaultResolver();
+  const allow = typeof opts.allow === 'function' ? opts.allow : null;
+  return async (url: string) => {
+    try {
+      const parsed = validateUrlSyntax(url);
+      const host = normalizeHostForPolicy(parsed);
+      if (!host) return { allowed: false, reason: 'URL 缺少主机名' };
+      if (allow && !allow(host)) {
+        return { allowed: false, reason: `主机不在允许范围内：${host.slice(0, 100)}` };
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      timer.unref?.();
+      try {
+        await resolveTargetForFetch(parsed, { resolver, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+      return { allowed: true };
+    } catch (err) {
+      const reason = sanitizeErrorMessage(err instanceof Error ? err.message : String(err ?? '')) || '请求校验失败';
+      return { allowed: false, reason: reason.slice(0, 200) };
+    }
+  };
+}

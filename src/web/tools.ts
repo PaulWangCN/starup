@@ -1003,6 +1003,10 @@ export function builtinToolDefs(): FunctionToolDef[] {
               type: 'integer',
               description: '是否自动抓取前几条结果正文做摘录：0 不抓取，1-3 抓取前 N 条；默认 1',
             },
+            useCache: {
+              type: 'boolean',
+              description: '是否允许命中本地搜索缓存，默认 true（freshness 为 day/week 时始终在线搜索）',
+            },
           },
           required: ['query'],
         },
