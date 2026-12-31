@@ -66,6 +66,7 @@ import {
   taskComposerPlaceholder,
   taskModelMissing,
 } from '../lib/taskChatComposer';
+import { persistQueue, readPersistedQueue } from '../lib/taskChatQueuePersistence';
 import {
   appendQueuedMessage,
   canMoveQueuedMessage,
@@ -396,7 +397,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   // ---------- 与总控对话：输入区复用 Composer；运行中排队 / 插话 / 发送 / 停止状态 ----------
-  const [queued, setQueued] = useState<TaskQueuedMessage<File>[]>([]);
+  // 排队队列初始值从 localStorage 恢复（惰性初始化，只读一次）；下方 queueRef 复用同一份结果，
+  // 保证首帧 ref 与 state 一致，避免空数组把已恢复的排队消息覆盖掉。
+  const initialQueueRef = useRef<TaskQueuedMessage<File>[] | null>(null);
+  if (initialQueueRef.current === null) initialQueueRef.current = readPersistedQueue('task', taskId);
+  const [queued, setQueued] = useState<TaskQueuedMessage<File>[]>(() => initialQueueRef.current ?? []);
   const [steeringId, setSteeringId] = useState<string | null>(null);
   const [autoSendingId, setAutoSendingId] = useState<string | null>(null);
   const [sendingChat, setSendingChat] = useState(false);
@@ -464,7 +469,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const loadSeqRef = useRef(0);
   const loadInFlightRef = useRef(0);
   // ---------- 与总控对话：排队 / 插话的 ref 镜像（回调中读取最新值，避免闭包过期） ----------
-  const queueRef = useRef<TaskQueuedMessage<File>[]>([]);
+  const queueRef = useRef<TaskQueuedMessage<File>[]>(initialQueueRef.current ?? []);
+  /** 最新 taskId：排队队列持久化在 taskId 变化后仍写入当前任务的存储键。 */
+  const taskIdRef = useRef(taskId);
+  taskIdRef.current = taskId;
   const queueIdRef = useRef(0);
   const steeringRef = useRef<string | null>(null);
   const autoBusyRef = useRef(false);
@@ -557,9 +565,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setDiffError(null);
     setSession(null);
     setWf(null);
-    // 切换任务：清空上一任务的本地排队消息与在途标记，避免排队内容发到新任务。
-    queueRef.current = [];
-    setQueued([]);
+    // 切换任务：从持久化恢复新任务的排队消息（旧任务的持久化数据保留，不在此清除），并清空在途标记。
+    const restoredQueue = readPersistedQueue('task', taskId);
+    queueRef.current = restoredQueue;
+    setQueued(restoredQueue);
     steeringRef.current = null;
     setSteeringId(null);
     autoBusyRef.current = false;
@@ -957,6 +966,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
       const next = updater(queueRef.current);
       queueRef.current = next;
       setQueued(next);
+      // 每次队列变化异步持久化（taskIdRef 取最新任务）；空队列会清除存储，卸载时不再额外清理。
+      void persistQueue('task', taskIdRef.current, next);
     },
     [],
   );
@@ -1060,7 +1071,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
   }, [chatRunning]);
 
   // 运行结束（且没有在途发送 / 插话）时自动发送队首；队首失败记录在下次运行结束或用户插话时清除。
+  // 初始加载完成前不自动发送：恢复的队列在 wf/session 到位前 chatRunning 可能还是 false，不能误判为运行已结束。
   useEffect(() => {
+    if (loading) return;
     const head = queueRef.current[0];
     const shouldSend = shouldAutoSendQueueHead({
       running: chatRunning,
@@ -1072,7 +1085,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     });
     if (!shouldSend || !head) return;
     void autoSendHead(head);
-  }, [chatRunning, sendingChat, queued, autoSendHead]);
+  }, [loading, chatRunning, sendingChat, queued, autoSendHead]);
 
   /** 点击排队项「立即插话」：上传附件后调用 steer，成功即移出队列，失败保留并提示。 */
   const handleSteerQueued = async (id: string) => {
