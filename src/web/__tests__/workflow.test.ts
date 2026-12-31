@@ -513,7 +513,7 @@ test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 c
   expect(toolNames(workerReqs[0])).not.toContain('submit_plan');
   expect(toolNames(workerReqs[0])).not.toContain('complete_task');
 
-  // 验收后自动交付：先进入 delivering，异步 commit；工作区无未提交改动（skipped）且 direct 模式交付闭环后才进入 delivered
+  // 验收即进入 done（已完成）；异步自动交付（工作区无未提交改动时 skipped）在后台继续，不改变阶段
   const headBeforeAccept = git(ws.dir, ['rev-parse', 'HEAD']);
   const statusBeforeAccept = git(ws.dir, ['status', '--porcelain']);
   // 子代理成果已由 merge_worker 提交到任务分支（WORKER_DONE.md 在 HEAD 中），工作区干净
@@ -522,12 +522,12 @@ test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 c
   const accepted = await api('POST', `/tasks/${taskId}/workflow/accept`);
   expect(accepted.status).toBe(200);
   expect(accepted.data.workflow.plan.acceptedAt).toBeGreaterThan(0);
-  expect(accepted.data.workflow.phase).toBe('delivering');
+  expect(accepted.data.workflow.phase).toBe('done');
   const delivered = await waitWorkflow(
     taskId,
-    (v) => v.phase === 'delivered' && !!v.delivery && ['done', 'skipped'].includes(v.delivery.status),
+    (v) => v.phase === 'done' && !!v.delivery && ['done', 'skipped'].includes(v.delivery.status),
     30000,
-    '等待验收后的自动交付闭环'
+    '等待验收后的自动交付完成'
   );
   expect(delivered.delivery.action).toBe('commit');
   expect(delivered.delivery.error).toBeNull();

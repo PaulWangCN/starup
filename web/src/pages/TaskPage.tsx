@@ -354,9 +354,7 @@ function phaseTone(phase: TaskPhase | string | undefined): string {
       return 'is-dev';
     case 'awaiting_acceptance':
       return 'is-accept';
-    case 'delivering':
-      return 'is-delivering';
-    case 'delivered':
+    case 'done':
       return 'is-done';
     case 'cancelled':
       return 'is-cancel';
@@ -461,7 +459,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const outcomeSeqRef = useRef(0);
   const aliveRef = useRef(true);
   const diffRef = useRef<HTMLDivElement | null>(null);
-  /** 输入区容器：已交付任务的「继续反馈」按钮滚动到此处并聚焦其中的 textarea（由 Composer 渲染）。 */
+  /** 输入区容器：已完成任务的「继续反馈」按钮滚动到此处并聚焦其中的 textarea（由 Composer 渲染）。 */
   const chatComposerRef = useRef<HTMLDivElement | null>(null);
   const questionsReqRef = useRef(0);
   const commentsReqRef = useRef(0);
@@ -588,12 +586,13 @@ export function TaskPage({ taskId }: { taskId: string }) {
     return () => window.clearInterval(timer);
   }, [load]);
 
-  const phase: TaskPhase = wf?.phase ?? session?.task?.phase ?? 'developing';
+  const rawPhase = (wf?.phase ?? session?.task?.phase ?? 'developing') as string;
+  // 历史阶段值（delivering / delivered / plan_review 等）统一归一到当前枚举，避免旧数据界面异常。
+  const phase: TaskPhase = normalizePhase(rawPhase);
 
-  // 改动 tab、待验收、交付中与已交付阶段读取 git 状态（验收摘要 / 交付诊断需要改动文件数）
+  // 改动 tab、待验收与已完成阶段读取 git 状态（验收摘要 / 交付诊断需要改动文件数）
   useEffect(() => {
-    const needGit =
-      tab === 'changes' || phase === 'awaiting_acceptance' || phase === 'delivering' || phase === 'delivered';
+    const needGit = tab === 'changes' || phase === 'awaiting_acceptance' || phase === 'done';
     if (!needGit) return;
     let cancelled = false;
     api
@@ -609,13 +608,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
     };
   }, [tab, phase, taskId, events.length]);
 
-  // 待验收（提前预览成果）与已验收阶段（交付中 / 已交付）读取成果事实包；验收完成（acceptedAt 变化）与事件更新后重拉。
-  const outcomeVisible =
-    phase === 'awaiting_acceptance' ||
-    phase === 'delivering' ||
-    phase === 'delivered' ||
-    (phase as string) === 'done' ||
-    (phase as string) === 'completed';
+  // 待验收（提前预览成果）与已完成阶段读取成果事实包；验收完成（acceptedAt 变化）与事件更新后重拉。
+  const outcomeVisible = phase === 'awaiting_acceptance' || phase === 'done';
   useEffect(() => {
     if (!outcomeVisible) {
       outcomeSeqRef.current += 1;
@@ -864,34 +858,22 @@ export function TaskPage({ taskId }: { taskId: string }) {
     return { artifact: a, body: stripVerificationBlock(body), grades, record: parseVerificationRecord(a.content) };
   });
   const reviewRuns = (wf?.runs ?? []).filter((r) => r.kind === 'review');
-  const ended = phase === 'delivered' || (phase as string) === 'done' || (phase as string) === 'completed' || phase === 'cancelled';
-  // 已验收交付：任务结束且未取消。概览「此刻」卡片在此时展示交付结果模块。
-  const deliveredState = ended && phase !== 'cancelled';
-  // 交付中：已验收、正在提交/合并/解决冲突或等待处理；尚未形成交付闭环，不算已交付。
-  const deliveringState = phase === 'delivering';
+  const ended = phase === 'done' || phase === 'cancelled';
+  // 已完成：验收通过后任务即结束（交付动作只是「成果与交付」里的按需操作，不再是一个阶段）。
+  // 概览「此刻」卡片在此时展示交付结果模块；交付失败/合并冲突通过 attention + 交付徽标提示。
+  const completedState = ended && phase !== 'cancelled';
   // 交付冲突文件（用于 attention=delivery 的横幅/提示补充展示）。
   const deliveryConflictFiles = deliveryView?.conflictFiles ?? [];
-  // 交付中且无需你处理的「此刻」标题：冲突自动解决优先展示第几次，否则沿用通用交付文案。
-  const deliveringTitle = deliveringState
-    ? deliveryView?.status === 'resolving'
-      ? typeof deliveryView.conflictAttempts === 'number' && deliveryView.conflictAttempts > 0
-        ? `正在解决合并冲突（第 ${deliveryView.conflictAttempts} 次）`
-        : '正在解决合并冲突'
-      : deliveryView?.status === 'pending' || deliveryView?.status === 'committing'
-        ? '正在提交交付'
-        : deliveryView?.status === 'merging'
-          ? '正在合并到基线'
-          : deliveryView?.status === 'pushing'
-            ? '正在推送到远端'
-            : '正在交付'
-    : null;
   const elapsed = startTime ? Math.max(0, (ended ? wf?.acceptedAt ?? session?.updatedAt ?? nowTick : nowTick) - startTime.created) : null;
-const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
+  const pausedState = rawPhase === 'paused' || plan?.status === 'paused';
   const isPaused = !!plan?.pauseKind || pausedState;
   const attention = session?.task?.attention ?? null;
-  // 待你处理：任务执行中且后端给出了 attention（等你回答/回复/确认、待审批、失败等），与看板「待你处理」列同口径。
+  // 待你处理：执行中且后端给出了 attention（等你回答/回复/确认、待审批、失败等），
+  // 或已完成但仍有 approval / question 在等你（审批、验收后冲突处理回合的提问）；与看板「待你处理」列同口径。
   const attentionWaiting = isAttentionWaiting(phase, attention);
   const attentionHint = taskAttentionHint(attention);
+  // 已完成任务的交付失败/合并冲突提示：任务仍是「已完成」，只是交付动作待处理。
+  const deliveryAttention = completedState && attention?.kind === 'delivery';
   // 头部当前阶段：总控派发/协调子代理 / 汇总验证（历史评审运行中）/ 推进中（避免用户只看到一个转圈）。
   // 待你处理时不再显示转圈的「总控正在推进任务」，改为静态的「待你处理」状态。
   const runningStage = !running || attentionWaiting
@@ -1148,7 +1130,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
     }
   };
 
-  /** 已交付任务的「继续反馈」按钮：滚动到输入区并聚焦其中的 textarea（由 Composer 渲染）。 */
+  /** 已完成任务的「继续反馈」按钮：滚动到输入区并聚焦其中的 textarea（由 Composer 渲染）。 */
   const focusChatComposer = () => {
     const wrap = chatComposerRef.current;
     if (!wrap) return;
@@ -1174,14 +1156,14 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
     [session, providers.data, handleSessionChanged, chatRunning],
   );
 
-  // 发送禁用与提示语义与对话页一致：加载中 / 未配置模型 / worktree 已清理且非已交付任务。
+  // 发送禁用与提示语义与对话页一致：加载中 / 未配置模型 / worktree 已清理且非已完成任务。
   const chatAvailability = taskComposerAvailability({
     hasSession: !!session,
     modelMissing: !!session && session.model === null,
     worktreeRemoved: !!session?.worktree?.removedAt,
-    delivered: deliveredState,
+    delivered: completedState,
   });
-  const chatPlaceholder = taskComposerPlaceholder(deliveredState);
+  const chatPlaceholder = taskComposerPlaceholder(completedState);
 
   // ---------- 4.0 结构化提问：每 ~2s 拉取当前任务待回答的问题；回答/取消后立刻重拉并刷新任务 ----------
   const loadQuestions = useCallback(async () => {
@@ -1520,14 +1502,14 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                   <Clock size={12} />{' '}
                   <LiveElapsed
                     start={startTime.created}
-                    ended={ended || deliveringState}
+                    ended={ended}
                     endTime={wf?.acceptedAt ?? session?.updatedAt ?? null}
                     fallbackNow={nowTick}
                   />
                 </span>
               )}
-              {(deliveryView || acceptedAt || deliveringState) && (
-                <DeliveryChip delivery={deliveryView} acceptedAt={acceptedAt} phase={phase} />
+              {(deliveryView || acceptedAt || completedState) && (
+                <DeliveryChip delivery={deliveryView} acceptedAt={acceptedAt} />
               )}
               {session?.workspaceName && <span>{session.workspaceName}</span>}
             </div>
@@ -1554,7 +1536,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 取消任务
               </Button>
             )}
-{!running && !ended && !deliveringState && phase !== 'awaiting_acceptance' && !verificationDecision && !wf?.canRetry && wf?.canStart && (
+{!running && !ended && phase !== 'awaiting_acceptance' && !verificationDecision && !wf?.canRetry && wf?.canStart && (
               <Button
                 variant="primary"
                 size="sm"
@@ -1570,7 +1552,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 接受交付
               </Button>
             )}
-{!running && !ended && !deliveringState && wf?.canRetry && (
+{!running && !ended && wf?.canRetry && (
               <Button variant="primary" size="sm" icon={<RotateCcw size={13} />} disabled={busy !== null} onClick={() => void act('retry')}>
                 重试
               </Button>
@@ -1807,7 +1789,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
               </p>
             )}
             {attention.kind === 'delivery' && (
-              <p className="task-banner-hint">可在下方「成果与交付」重试合并，或继续反馈 / 打回修改。</p>
+              <p className="task-banner-hint">可在下方「成果与交付」重试合并 / 推送，或在「与总控对话」里继续反馈。</p>
             )}
           </div>
         </div>
@@ -1990,24 +1972,24 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 <div>
                   <div className="task-eyebrow">此刻</div>
                   <h2 className="task-now-title">
-                    {deliveredState
-                      ? '已验收交付'
+                    {completedState
+                      ? attentionWaiting
+                        ? // 已验收但还有审批/提问在等你：此刻优先告诉你等什么（与看板「待你处理」列同口径）。
+                          taskStatusNextText(phase, {
+                            running,
+                            pauseKind: plan?.pauseKind,
+                            attention,
+                            verificationCap: !!verificationDecision,
+                          })
+                        : '任务已完成'
                       : verificationDecision
                         ? `验证连续 ${verificationDecision.rounds} 轮未通过，等你决定：继续修复、打回重做或验收当前交付`
-                        : attentionWaiting
-                          ? taskStatusNextText(phase, {
-                              running,
-                              pauseKind: plan?.pauseKind,
-                              attention,
-                              verificationCap: !!verificationDecision,
-                            })
-                          : (deliveringTitle ??
-                            taskStatusNextText(phase, {
-                              running,
-                              pauseKind: plan?.pauseKind,
-                              attention,
-                              verificationCap: !!verificationDecision,
-                            }))}
+                        : taskStatusNextText(phase, {
+                            running,
+                            pauseKind: plan?.pauseKind,
+                            attention,
+                            verificationCap: !!verificationDecision,
+                          })}
                   </h2>
                 </div>
                 {attentionWaiting ? (
@@ -2029,8 +2011,8 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                     )}
                   </>
                 )}
-                {(deliveredState || deliveringState) && (
-                  <DeliveryStatusBadge delivery={deliveryView} acceptedAt={acceptedAt} phase={phase} />
+                {completedState && !attentionWaiting && (
+                  <DeliveryStatusBadge delivery={deliveryView} acceptedAt={acceptedAt} />
                 )}
               </div>
               {attentionWaiting && attentionHint && <p className="task-now-hint">{attentionHint}</p>}
@@ -2268,7 +2250,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                         <p>这次交付前没有留下验证结论，请重点查看「改动」和「产出物」后再决定是否接受。</p>
                       </div>
                     )}
-                    <p>接受交付后会标记为「已交付」；不接受可以打回重做，或在下方对话里补充要求。</p>
+                    <p>接受交付后任务即标记为「已完成」；不接受可以打回重做，或在下方对话里补充要求。</p>
                     <p className="task-accept-note">
                       接受交付只标记任务完成，不会执行任何 git 操作；代码保留在任务分支 / 工作树（当前分支：
                       {session?.branch ?? '当前分支'}），验收后可在「成果与交付」里按需提交、合并或推送。
@@ -2340,7 +2322,6 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
               {phase === 'awaiting_acceptance' && (
                 <TaskOutcomePanel
                   mode="preview"
-                  phase={phase}
                   outcome={outcome}
                   loading={outcomeLoading}
                   error={outcomeError}
@@ -2351,25 +2332,17 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                 />
               )}
 
-              {(deliveredState || deliveringState) && (
-                <div
-                  className={cx('task-delivered-module', deliveringState && 'is-delivering')}
-                  aria-label={deliveredState ? '已验收交付' : '已验收 · 交付中'}
-                >
+              {completedState && (
+                <div className="task-delivered-module" aria-label="已完成">
                   <p className="task-delivered-accepted">
                     <span className="task-delivered-seal" aria-hidden="true">
                       <Check size={12} strokeWidth={3} />
                     </span>
                     {acceptedAt ? `你在 ${fmtTime(acceptedAt)} 接受了这次交付` : '这次交付已被接受'}
-                    {deliveringState && (
-                      <span className="task-delivering-tag">
-                        {attentionWaiting ? '交付待你处理' : '交付中，尚未闭环'}
-                      </span>
-                    )}
+                    {deliveryAttention && <span className="task-delivering-tag">交付待处理</span>}
                   </p>
                   <TaskOutcomePanel
-                    mode="delivered"
-                    phase={phase}
+                    mode="completed"
                     outcome={outcome}
                     loading={outcomeLoading}
                     error={outcomeError}
@@ -2379,9 +2352,9 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                     onRefresh={() => void loadOutcome(false)}
                   />
                   <p className="task-muted">
-                    {deliveringState
-                      ? '已验收，正在自动交付（提交 → 合并到基线 → 推送）；交付闭环完成后才会标记为「已交付」。合并冲突未自动解决时可在此重试合并，或在下方「与总控对话」继续反馈 / 打回修改。'
-                      : '已交付后仍可继续反馈：在下方「与总控对话」里说明哪里不符合预期，任务会重新进入「执行中」，总控按你的反馈在同一任务中继续修改并再次提交验收。'}
+                    {deliveryAttention
+                      ? '验收已通过，任务即为「已完成」；但交付动作（提交 → 合并到基线 → 推送）尚未成功。可在上方「成果与交付」重试合并 / 推送，或在下方「与总控对话」继续反馈。'
+                      : '任务已完成，仍可继续反馈：在下方「与总控对话」里说明哪里不符合预期，任务会重新进入「执行中」，总控按你的反馈在同一任务中继续修改并再次提交验收。'}
                   </p>
                   <div className="task-delivered-actions">
                     <Button
@@ -2390,7 +2363,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                       icon={<MessageSquare size={13} />}
                       onClick={focusChatComposer}
                     >
-                      {deliveringState ? '继续反馈 / 打回修改' : '继续反馈 / 提出修改'}
+                      继续反馈 / 提出修改
                     </Button>
                     <Button variant="secondary" size="sm" icon={<FileText size={13} />} onClick={() => setReportOpen(true)}>
                       查看验收单 / 分享
@@ -3162,7 +3135,7 @@ const pausedState = (phase as string) === 'paused' || plan?.status === 'paused';
                   </Button>
                 </div>
                 <p className="task-comments-tip">
-  任务执行中时，批注作为补充说明交给总控；待验收或已交付时触发返工。发送失败或被拒绝时批注会保留。
+  任务执行中时，批注作为补充说明交给总控；待验收或已完成时触发返工。发送失败或被拒绝时批注会保留。
                   {sentCommentCount > 0 && <> 已发送 {sentCommentCount} 条，不再显示在待发送列表中。</>}
                 </p>
                 {sendCommentsError && (

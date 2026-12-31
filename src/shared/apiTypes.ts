@@ -669,8 +669,8 @@ export interface VerificationRecord {
   fingerprint?: string;
 }
 
-/** 用户可见阶段：执行中 → 待你验收 → 已交付；已取消单独一支。clarifying 仅用于非任务会话的对话展示。 */
-export type TaskPhase = 'clarifying' | 'developing' | 'awaiting_acceptance' | 'delivering' | 'delivered' | 'cancelled';
+/** 用户可见阶段：执行中 → 待你验收 → 已完成；已取消单独一支。clarifying 仅用于非任务会话的对话展示。 */
+export type TaskPhase = 'clarifying' | 'developing' | 'awaiting_acceptance' | 'done' | 'cancelled';
 
 /**
  * 任务进度统一契约（前后端一致）：看板卡片 / 任务页的进度条与动画条只读这一份推导结果。

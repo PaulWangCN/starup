@@ -528,7 +528,8 @@ export function ChatPanel({
 
   // ---------------- 渲染 ----------------
   const isTask = session?.kind === 'task';
-  const deliveredTask = isTask && session?.task?.phase === 'delivered';
+  // 已完成（验收通过）的任务：交付动作在「成果与交付」里按需执行，不再是一个阶段。
+  const completedTask = isTask && session?.task?.phase === 'done';
   const effTaskStatus: TaskStatus | null = isTask ? taskStatus ?? session?.task?.status ?? null : null;
   const taskStage =
     isTask && effTaskStatus && session?.task && session.task.status === effTaskStatus ? session.task : null;
@@ -548,8 +549,8 @@ export function ChatPanel({
     !!session && !hook.loading && !hook.loadError && !hasMessages && !(running && !hook.live);
   const showPending = running && (!hook.live || awaitingApproval);
   const worktreeCleaned = !!session?.worktree?.removedAt;
-  // 已验收交付的任务即使 worktree 已清理也允许继续反馈：后端会为同一任务重建工作区并重开任务。
-  const worktreeBlocked = worktreeCleaned && !deliveredTask;
+  // 已完成的任务即使 worktree 已清理也允许继续反馈：后端会为同一任务重建工作区并重开任务。
+  const worktreeBlocked = worktreeCleaned && !completedTask;
   const sendDisabled = !session || noModel || worktreeBlocked;
   const sendDisabledReason = !session
     ? '正在加载会话…'
@@ -898,8 +899,8 @@ export function ChatPanel({
             sendDisabled={sendDisabled}
             sendDisabledReason={sendDisabledReason}
             placeholderText={
-              deliveredTask
-                ? '对交付有反馈？直接说，发送后任务会重新进入执行中，总控按反馈继续修改…'
+              completedTask
+                ? '任务已完成；发送消息后会重新进入执行中，总控按反馈继续修改…'
                 : undefined
             }
             streamState={hook.streamState}

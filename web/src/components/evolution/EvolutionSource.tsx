@@ -181,7 +181,7 @@ export function EvolutionSource({ toast, refreshKey, onChanged }: Props) {
             <em>{status.settings.autoSuggest ? '由运行数据确定性生成' : '自动建议已关闭'}</em>
           </div>
           <div className="evo-source-stat">
-            <span>已交付任务</span>
+            <span>已完成任务</span>
             <strong>{status.stats.delivered}</strong>
             <em>共 {status.stats.tasks} 个任务</em>
           </div>
