@@ -31,7 +31,7 @@ export interface DeliveryEvent {
   status?: 'running' | 'done' | 'failed' | 'info';
 }
 
-/** 保留导出兼容（合并冲突自动处理已下线，仅类型兼容旧引用）。 */
+/** 合并冲突上下文：按需 merge 检测到冲突且仍有自动处理额度时传给 onMergeConflict。 */
 export interface MergeConflictInfo {
   taskId: string;
   baseBranch: string;
@@ -480,79 +480,6 @@ export class DeliveryManager {
     this.store.upsertTaskDelivery(initial);
     this.safeChange(taskId);
     return initial;
-  }
-
-  /**
-   * 验收后自动交付：不阻塞调用方、不抛错。
-   * 流水线：commit → 工作区 git 习惯 allowsMerge 时自动 merge（confirmed:false，不绕过授权）；不自动 push。
-   * 与 startAction 共用同任务单飞槽位（同步占位），避免并发触发。
-   */
-  autoDeliverAfterAccept(taskId: string): void {
-    const id = String(taskId || '').trim();
-    if (!id || this.running.has(id)) return;
-    const entry: { promise: Promise<void> } = { promise: Promise.resolve() };
-    const run = this.executeAutoDeliver(id).catch((e) => {
-      try {
-        const msg = clipError(`自动交付异常：${errText(e)}`);
-        const cur = this.store.getTaskDelivery(id);
-        if (cur) {
-          this.store.upsertTaskDelivery({ ...cur, status: 'failed', error: msg, updatedAt: this.now() });
-          this.safeChange(id);
-        }
-        this.safeEmit(id, { type: 'failure', title: '自动交付失败', detail: msg, status: 'failed' });
-      } catch {
-        /* ignore */
-      }
-    });
-    entry.promise = run.finally(() => {
-      if (this.running.get(id) === entry.promise) this.running.delete(id);
-    });
-    this.running.set(id, entry.promise);
-  }
-
-  private async executeAutoDeliver(taskId: string): Promise<void> {
-    const task = this.store.getSessionRow(taskId);
-    if (!task || task.kind !== 'task') return;
-    const commitInitial = this.begin(taskId, 'commit', this.store.getTaskDelivery(taskId));
-    await this.executeAction(taskId, 'commit', {}, commitInitial);
-    const afterCommit = this.store.getTaskDelivery(taskId);
-    if (!afterCommit || afterCommit.status === 'failed') return;
-    // 提交期间任务可能被重新打开/取消：只对仍处于已验收的任务继续自动合并/推送。
-    const plan = this.store.getTaskPlan(taskId);
-    if (!plan || plan.acceptedAt == null) return;
-    let allowsMerge = false;
-    let allowsPush = false;
-    let requiresPush = false;
-    try {
-      const habit = await resolveGitHabit(this.store, task.workspaceId, task.workspacePath || task.cwd || null);
-      allowsMerge = habit.allowsMerge === true;
-      allowsPush = habit.allowsPush === true;
-      requiresPush = habit.requiresPush === true;
-    } catch {
-      allowsMerge = false;
-      allowsPush = false;
-      requiresPush = false;
-    }
-    if (allowsMerge) {
-      const mergeInitial = this.begin(taskId, 'merge', this.store.getTaskDelivery(taskId));
-      await this.executeAction(taskId, 'merge', { confirmed: false }, mergeInitial);
-    }
-    // 约定明确要求推送：合并（或 direct 模式提交）成功后自动 push；未授权推送或无远端时失败会进入待处理。
-    if (requiresPush && allowsPush) {
-      const planAfter = this.store.getTaskPlan(taskId);
-      if (!planAfter || planAfter.acceptedAt == null) return;
-      const cur = this.store.getTaskDelivery(taskId);
-      const isDirect = task.gitMode !== 'worktree';
-      // 本地交付闭环口径（仅用于决定是否自动 push；任务阶段验收通过即「已完成」，不看交付闭环）：
-      // direct 模式 commit 为 done 或 skipped（工作区本就干净）都算本地闭环；
-      // worktree 模式必须已合并（merge 完成并记录 mergedAt/mergeCommit）。
-      const localDone = !!cur && (cur.status === 'done' || cur.status === 'skipped');
-      const closedLocally =
-        localDone && (isDirect || (cur.status === 'done' && (cur.mergedAt != null || !!cur.mergeCommit)));
-      if (!closedLocally) return;
-      const pushInitial = this.begin(taskId, 'push', cur);
-      await this.executeAction(taskId, 'push', { confirmed: false }, pushInitial);
-    }
   }
 
   private launch(taskId: string, action: DeliveryAction, opts: { confirmed?: boolean; commitMessage?: string }, initial: TaskDeliveryRow): void {
