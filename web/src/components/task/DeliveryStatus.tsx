@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,9 +10,10 @@ import {
   Minus,
   RefreshCw,
   ShieldCheck,
+  Upload,
 } from 'lucide-react';
 import type { DeliveryAction, TaskDeliveryView, TaskOutcomeView } from '../../types';
-import { Badge, Button } from '../ui';
+import { Badge, Button, ConfirmDialog } from '../ui';
 import { cx } from '../../lib/cx';
 
 function pad2(n: number): string {
@@ -34,6 +36,26 @@ const ACTION_LABEL: Record<DeliveryAction, string> = {
   merge: '合并',
   push: '推送',
 };
+
+const ACTION_BUTTON_LABEL: Record<DeliveryAction, string> = {
+  commit: '提交并保留分支',
+  merge: '合并到基线',
+  push: '推送到远端',
+};
+
+/** 进行中的交付状态：此时按钮一律禁用，并展示进度文案。 */
+const ACTIVE_DELIVERY_STATUSES: ReadonlySet<TaskDeliveryView['status']> = new Set([
+  'pending',
+  'committing',
+  'merging',
+  'pushing',
+  'resolving',
+]);
+
+/** 最近一次交付动作是否仍在进行中（pending / committing / merging / pushing / resolving）。 */
+export function isDeliveryInProgress(delivery: TaskDeliveryView | null | undefined): boolean {
+  return !!delivery && ACTIVE_DELIVERY_STATUSES.has(delivery.status);
+}
 
 const HABIT_SOURCE_LABEL: Record<TaskOutcomeView['habit']['source'], string> = {
   workspace: '工作区设置',
@@ -75,7 +97,7 @@ function isMergeConflictFailure(delivery: TaskDeliveryView | null | undefined): 
 /**
  * 把「最近一次交付动作」的事实翻译成一句话：
  * 已完成未交付 / 正在提交·合并·推送 / 正在解决合并冲突 / 已提交 / 已合并 / 已推送 / 交付失败 / 合并冲突 / 无需交付。
- * 交付记录不再是任务阶段：验收通过后任务即为已完成。
+ * 交付只是「成果与交付」里由用户按需触发的动作，不再是一个任务阶段：验收通过后任务即为已完成。
  */
 function summarizeDelivery(
   delivery: TaskDeliveryView | null | undefined,
@@ -88,7 +110,7 @@ function summarizeDelivery(
     return {
       tone: 'idle',
       label: '已完成 · 未交付',
-      title: '验收通过后任务即为已完成，不执行 git 操作；代码仍保留在任务分支 / 工作树',
+      title: '验收通过后任务即为已完成，不执行 git 操作；代码仍保留在任务分支 / 工作树，提交 / 合并 / 推送由用户或总控按需触发',
       spinning: false,
     };
   }
@@ -177,7 +199,7 @@ function summarizeDelivery(
       return {
         tone: 'idle',
         label: '已完成 · 未交付',
-        title: '验收通过后任务即为已完成，不执行 git 操作；代码仍保留在任务分支 / 工作树',
+        title: '验收通过后任务即为已完成，不执行 git 操作；代码仍保留在任务分支 / 工作树，提交 / 合并 / 推送由用户或总控按需触发',
         spinning: false,
       };
   }
@@ -387,8 +409,14 @@ function HabitBlock({ outcome }: { outcome: TaskOutcomeView }) {
 }
 
 /** 最近一次交付动作的事实与错误。 */
-function DeliveryBlock({ delivery }: { delivery: TaskDeliveryView | null | undefined }) {
-  if (!delivery) return null;
+function DeliveryBlock({
+  delivery,
+  actionError,
+}: {
+  delivery: TaskDeliveryView | null | undefined;
+  actionError?: string | null;
+}) {
+  if (!delivery && !actionError) return null;
   const items: Fact[] = [];
   if (delivery) {
     const action = delivery.action ? ACTION_LABEL[delivery.action] : null;
@@ -454,11 +482,16 @@ function DeliveryBlock({ delivery }: { delivery: TaskDeliveryView | null | undef
       {isMergeConflictFailure(delivery) && (
         <p className="task-outcome-note is-warn">
           <AlertTriangle size={13} aria-hidden="true" />
-          合并冲突未能自动解决：请查看冲突文件，在工作区处理好；也可以在「与总控对话」里继续反馈。
+          合并冲突未能自动解决：请查看冲突文件，在工作区处理好或直接点击「合并到基线」重试；也可以在「与 AI 对话」里继续反馈。
         </p>
       )}
       {delivery?.error && delivery.status === 'failed' && (
         <pre className="task-delivery-error">{delivery.error.trim() || '交付动作失败，未返回错误详情。'}</pre>
+      )}
+      {actionError && (
+        <pre className="task-delivery-error" role="alert">
+          {actionError}
+        </pre>
       )}
     </div>
   );
@@ -469,24 +502,90 @@ export interface TaskOutcomePanelProps {
   loading?: boolean;
   /** 加载 outcome 失败的原因。 */
   error?: string | null;
+  /** 正在执行的交付动作；null 表示空闲。 */
+  busyAction?: DeliveryAction | null;
+  /** 最近一次交付动作未能启动 / 请求失败的原因。 */
+  actionError?: string | null;
+  /** 触发按需交付动作；commit 无需确认，merge / push 未获授权时 confirmed 为 true。 */
+  onDeliver: (action: DeliveryAction, confirmed: boolean) => void;
   onRefresh?: () => void;
   /** preview：待验收时提前查看成果；completed：验收通过（已完成）后的成果与交付。 */
   mode?: 'preview' | 'completed';
 }
 
 /**
- * 「成果与交付」面板：只读展示事实（代码在哪、改了多少、验证证据、工作区 git 习惯、最近交付记录）。
- * 验收本身不做任何 git 操作。
+ * 「成果与交付」面板：先给事实（代码在哪、改了多少、验证证据、工作区 git 习惯、最近交付记录），
+ * 再给用户按需触发的三个独立动作：提交并保留分支 / 合并到基线 / 推送到远端。
+ * 验收本身不做任何 git 操作；未获工作区约定授权的合并与推送先弹确认。
  */
 export function TaskOutcomePanel({
   outcome,
   loading,
   error,
+  busyAction,
+  actionError,
+  onDeliver,
   onRefresh,
   mode = 'completed',
 }: TaskOutcomePanelProps) {
+  const [confirmAction, setConfirmAction] = useState<DeliveryAction | null>(null);
+  const git = outcome?.git ?? null;
+  const delivery = outcome?.delivery ?? null;
+  const deliveryActive = isDeliveryInProgress(delivery);
+  const busy = !!busyAction || deliveryActive;
+  const canOperate = !!git && git.workDirExists;
+  const sameBranch = !!git && !!git.branch && git.branch === git.baseBranch;
+
+  const needsConfirm = (action: DeliveryAction): boolean => {
+    if (!outcome) return false;
+    if (action === 'merge') return !outcome.habit.allowsMerge;
+    if (action === 'push') return !outcome.habit.allowsPush;
+    return false;
+  };
+
+  const request = (action: DeliveryAction) => {
+    if (busy || !canOperate) return;
+    if (action !== 'commit' && needsConfirm(action)) {
+      setConfirmAction(action);
+      return;
+    }
+    // 未弹确认的直接触发不带 confirmed：若工作区习惯实际未授权，后端会拒绝而不是绕过确认。
+    onDeliver(action, false);
+  };
+
+  // 进行中：优先展示后端交付状态（pending / committing / merging / pushing / resolving）；
+  // 请求刚发出、状态尚未回到面板时用已点击的动作兜底。
+  const deliveryInfo = deliveryActive ? summarizeDelivery(delivery, outcome?.acceptedAt) : null;
+  const busyLabel = deliveryInfo?.label ?? (busyAction ? `${ACTION_BUTTON_LABEL[busyAction]}进行中…` : '');
+  const busyDetail = deliveryInfo?.title ?? (busyAction ? '请求已发出，正在等待 git 动作完成，请稍候…' : '');
+
+  const habitLabel = HABIT_SOURCE_LABEL[outcome?.habit.source ?? 'none'] ?? '未约定';
+  const habitPrefix =
+    outcome?.habit.source === 'none'
+      ? '工作区未约定 git 交付习惯'
+      : `工作区 git 交付习惯（${habitLabel}）未授权该动作`;
+
+  const confirmText = (() => {
+    if (!confirmAction || !git) return '';
+    const base = git.baseBranch || '基线分支';
+    const branch = git.branch || '任务分支';
+    if (confirmAction === 'merge') {
+      return `${habitPrefix}，合并前需要你确认：会在本地把 ${branch} 合并进 ${base}，不会推送到远端，也不会删除任务工作树与分支。`;
+    }
+    const merged = !!delivery && (!!delivery.mergedAt || !!delivery.mergeCommit || sameBranch);
+    return `${habitPrefix}，推送前需要你确认：会把 ${merged ? base : branch} 推送到远端 origin，远端分支会被更新。`;
+  })();
+
+  const disableReason = (action: DeliveryAction): string | null => {
+    if (!git) return '当前工作区不是 Git 仓库，无法执行 git 操作';
+    if (!git.workDirExists) return '任务工作目录已不存在，无法执行 git 操作';
+    if (action === 'merge' && sameBranch) return `代码已在基线分支 ${git.baseBranch} 上，无需合并`;
+    if (action === 'push' && !git.hasOrigin) return '未配置远端 origin，无法推送';
+    return null;
+  };
+
   return (
-    <div className={cx('task-outcome', `is-${mode}`)} aria-live="polite">
+    <div className={cx('task-outcome', `is-${mode}`)} aria-live="polite" aria-busy={busy || undefined}>
       <div className="task-outcome-head">
         <span className="task-outcome-eyebrow">
           {mode === 'preview' ? '成果预览' : '成果与交付'}
@@ -523,13 +622,83 @@ export function TaskOutcomePanel({
           <CodeLocationBlock outcome={outcome} />
           <VerificationBlock outcome={outcome} />
           <HabitBlock outcome={outcome} />
-          <DeliveryBlock delivery={outcome.delivery ?? null} />
+          <DeliveryBlock delivery={delivery} actionError={actionError} />
 
-          {mode === 'preview' && (
-            <p className="task-outcome-hint">接受交付只标记任务完成，不会执行任何 git 操作；代码保留在任务分支 / 工作树。</p>
+          <p className="task-outcome-hint">
+            {mode === 'preview'
+              ? '接受交付只标记任务完成，不会执行任何 git 操作；代码保留在任务分支 / 工作树。提交 / 合并 / 推送由下方按钮或总控按需触发。'
+              : '验收通过后任务即为「已完成」；提交只写入任务分支并保留工作树，合并与推送需要由下方按钮或总控单独触发，失败可随时重试。'}
+          </p>
+
+          {git && (
+            <>
+              <div className="task-outcome-actions" role="group" aria-label="git 交付动作">
+                {(['commit', 'merge', 'push'] as DeliveryAction[]).map((action) => {
+                  const reason = disableReason(action);
+                  const icon =
+                    action === 'commit' ? (
+                      <GitCommitHorizontal size={13} aria-hidden="true" />
+                    ) : action === 'merge' ? (
+                      <GitMerge size={13} aria-hidden="true" />
+                    ) : (
+                      <Upload size={13} aria-hidden="true" />
+                    );
+                  const title = reason
+                    ? reason
+                    : busy
+                      ? busyLabel || '交付动作进行中'
+                      : needsConfirm(action)
+                        ? '未获工作区约定授权，点击后会先弹确认'
+                        : undefined;
+                  return (
+                    <Button
+                      key={action}
+                      variant={action === 'commit' ? 'primary' : 'secondary'}
+                      size="sm"
+                      icon={icon}
+                      loading={busyAction === action}
+                      disabled={busy || !!reason}
+                      title={title}
+                      onClick={() => request(action)}
+                    >
+                      {ACTION_BUTTON_LABEL[action]}
+                    </Button>
+                  );
+                })}
+              </div>
+              {busy && (
+                <p className="task-outcome-note" role="status">
+                  <Loader2 size={13} className="task-delivery-spin" aria-hidden="true" />
+                  <span>
+                    {busyLabel}
+                    {busyDetail ? `：${busyDetail}` : ''}
+                  </span>
+                </p>
+              )}
+              {git.hasOrigin === false && (
+                <p className="task-outcome-note">
+                  <Info size={13} aria-hidden="true" />
+                  当前仓库没有配置远端 origin，「推送到远端」不可用；提交与合并仍可用于本地代码。
+                </p>
+              )}
+            </>
           )}
         </>
       )}
+
+      <ConfirmDialog
+        open={!!confirmAction}
+        title={confirmAction === 'merge' ? '确认合并到基线分支？' : '确认推送到远端？'}
+        description={confirmText}
+        confirmLabel={confirmAction ? ACTION_BUTTON_LABEL[confirmAction] : '确认'}
+        danger={confirmAction === 'push'}
+        onClose={() => setConfirmAction(null)}
+        onConfirm={() => {
+          const action = confirmAction;
+          setConfirmAction(null);
+          if (action) onDeliver(action, true);
+        }}
+      />
     </div>
   );
 }
