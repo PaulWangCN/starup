@@ -214,7 +214,7 @@ export function TeamConstellation({
             <Sparkles size={22} />
           </span>
           <span className="tc-controller-label">
-            <strong>{controllerName || '总控'}</strong>
+            <strong>{controllerName || 'AI'}</strong>
             <span className="tc-controller-sub">
               <i className={cx('tc-status-dot', activeController && 'is-live')} />
               {controllerStatusLabel || '待启动'}
@@ -259,11 +259,11 @@ export function TeamConstellation({
           <div className="tc-empty-hint">
             {running ? <Loader2 size={15} className="tc-spin" /> : <Sparkles size={15} />}
             <div>
-              <strong>{running ? '总控正在分析任务…' : '等待子代理加入团队'}</strong>
+              <strong>{running ? 'AI 正在分析任务…' : '等待子代理加入团队'}</strong>
               <span>
                 {running
-                  ? '需要并行处理时，总控会派发子代理；它们会出现在总控周围的节点上。'
-                  : '总控开始执行后会按需派发子代理；点击任意子代理可查看执行详情。'}
+                  ? '需要并行处理时，AI 会派发子代理；它们会出现在 AI 周围的节点上。'
+                  : 'AI 开始执行后会按需派发子代理；点击任意子代理可查看执行详情。'}
               </span>
             </div>
           </div>

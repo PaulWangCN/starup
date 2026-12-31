@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, X } from 'lucide-react';
 import { cx } from '../../lib/cx';
 import { fmtTime } from '../../lib/taskStatusText';
 import type { VerificationFinding, VerificationRecord } from '../../types';
@@ -188,18 +188,38 @@ export function VerificationRecordView({ record, createdAt, variant = 'full', se
         keyByFinding={keyByFinding}
         selection={selection}
       />
-      <FindingGroup
-        label={`提示（不阻断验收，${groups.tips.length} 项）`}
-        tone="tip"
-        items={groups.tips}
-        limit={findingsLimit}
-        compact={compact}
-        keyByFinding={keyByFinding}
-        selection={selection}
-      />
+      {compact && groups.tips.length > 0 ? (
+        // 验收卡片的 compact 视图：非阻断提示默认收起成一行灰色摘要，展开后才看证据/建议/勾选。
+        // 勾选能力保留（key 与 acceptanceUnresolved.selectableFindings 一致）；验证标签页（full）行为不变。
+        <details className="task-verify-tips">
+          <summary className="task-verify-tips-summary">
+            <span>AI 留了 {groups.tips.length} 条不阻断验收的提示</span>
+            <ChevronDown size={13} className="task-verify-tips-chev" />
+          </summary>
+          <FindingGroup
+            label={`提示（不阻断验收，${groups.tips.length} 项）`}
+            tone="tip"
+            items={groups.tips}
+            limit={findingsLimit}
+            compact={compact}
+            keyByFinding={keyByFinding}
+            selection={selection}
+          />
+        </details>
+      ) : (
+        <FindingGroup
+          label={`提示（不阻断验收，${groups.tips.length} 项）`}
+          tone="tip"
+          items={groups.tips}
+          limit={findingsLimit}
+          compact={compact}
+          keyByFinding={keyByFinding}
+          selection={selection}
+        />
+      )}
 
       {compact && record.passed && record.findings.length === 0 && (
-        <p className="task-muted">验证者没有留下未解决的问题。请结合「改动」和「产出物」确认是否符合你的预期。</p>
+        <p className="task-muted">AI 验证没有留下未解决的问题。请结合「改动」和「产出物」确认是否符合你的预期。</p>
       )}
     </div>
   );
