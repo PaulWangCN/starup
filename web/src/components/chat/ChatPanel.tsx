@@ -38,6 +38,7 @@ import { isErrorMessage, isSystemMessage } from '../../lib/messageRole';
 import { canMoveQueuedMessage, editQueuedMessageText, moveQueuedMessage } from '../../lib/taskChatQueue';
 import { QueuedMessages } from './QueuedMessages';
 import { LiveMessage, MessageItem, ProcessTurn } from './MessageItem';
+import { canForkSession } from './forkAvailability';
 import { ModelSwitcher } from './ModelSwitcher';
 import { ThinkingSwitcher } from './ThinkingSwitcher';
 import { UsageStrip } from './UsageStrip';
@@ -555,14 +556,14 @@ export function ChatPanel({
   // ---------------- 对话分叉：从某条消息处分叉出新对话 ----------------
   const [forkingId, setForkingId] = useState<string | null>(null);
   const forkingRef = useRef<string | null>(null);
-  /** 仅普通对话（chat）且未在运行时允许分叉；否则按钮保持可见但禁用，并在提示里说明原因。 */
+  /** 只有普通对话（chat）提供分叉入口：任务会话不传 onFork，分叉按钮整体不渲染。 */
+  const canFork = canForkSession(session);
+  /** 普通对话里分叉暂不可用的原因（加载中 / 运行中）；有值时按钮保持可见但禁用，并在提示里说明原因。 */
   const forkDisabledReason = !session
     ? '正在加载会话…'
-    : session.kind !== 'chat'
-      ? '仅普通对话支持分叉（任务会话请新建任务）'
-      : running
-        ? '当前对话正在运行，请等待结束或停止后再分叉'
-        : null;
+    : running
+      ? '当前对话正在运行，请等待结束或停止后再分叉'
+      : null;
   const handleFork = useCallback(
     async (message: UiMessage) => {
       if (forkingRef.current) return;
@@ -822,7 +823,7 @@ export function ChatPanel({
                       stats={item.stats}
                       sessionId={sessionId}
                       sessionKind={session?.kind}
-                      onFork={handleFork}
+                      onFork={canFork ? handleFork : undefined}
                       forkingId={forkingId}
                       forkDisabledReason={forkDisabledReason}
                     />
@@ -833,7 +834,7 @@ export function ChatPanel({
                       canRetry={isErrorMessage(item.message) && item.message.id === lastMessage?.id && !running}
                       retrying={retryingId === item.message.id}
                       onRetry={handleRetry}
-                      onFork={handleFork}
+                      onFork={canFork ? handleFork : undefined}
                       forkingId={forkingId}
                       forkDisabledReason={forkDisabledReason}
                       sessionId={sessionId}

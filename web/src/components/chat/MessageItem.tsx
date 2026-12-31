@@ -8,6 +8,7 @@ import { copyText } from '../../lib/clipboard';
 import { isErrorMessage, isSystemMessage, isUserMessage } from '../../lib/messageRole';
 import { useToast } from '../ToastProvider';
 import { AssistantBody } from './AssistantBody';
+import { buildForkAction } from './forkAvailability';
 import { MessageAttachments } from './MessageAttachments';
 import { ProcessFold } from './ProcessFold';
 
@@ -17,9 +18,11 @@ export type { AssistantBodyProps } from './AssistantBody';
 
 /**
  * 消息级操作：从此处分叉对话 + 复制消息文本（代码块自带的复制按钮不受影响）。
- * 分叉不可用（非普通对话 / 运行中）时按钮保持可见但禁用，并在悬停提示里说明原因。
+ * 分叉入口只有普通对话（chat）才提供：上层只在普通对话传 onFork，任务会话不传，
+ * 于是分叉按钮整体不渲染（消息没有正文时也就不会剩下一个永远禁用的孤立图标）。
+ * 普通对话运行中仍显示禁用态，并在悬停提示里用 forkDisabledReason 说明原因。
  */
-function MessageActions({
+export function MessageActions({
   message,
   onFork,
   forking,
@@ -43,20 +46,20 @@ function MessageActions({
       toast.error('复制失败，请手动选择文本复制');
     }
   };
-  const forkTitle = forkDisabledReason || '从此处分叉对话：新建一个分支对话，只保留截至这条消息的历史';
-  if (!onFork && !canCopy) return null;
+  const fork = buildForkAction({ message, onFork, forking, forkDisabledReason });
+  if (!fork && !canCopy) return null;
   return (
     <div className="msg-actions">
-      {onFork && (
+      {fork && (
         <IconButton
-          label="从此处分叉对话"
+          label={fork.label}
           size="sm"
           className="msg-action-btn"
           icon={<GitBranch size={13} />}
           loading={forking}
-          disabled={!!forkDisabledReason || forking}
-          title={forkTitle}
-          onClick={() => onFork(message)}
+          disabled={fork.disabled}
+          title={fork.title}
+          onClick={fork.onPress}
         />
       )}
       {canCopy && (
@@ -78,11 +81,11 @@ export interface MessageItemProps {
   canRetry?: boolean;
   retrying?: boolean;
   onRetry?: (message: UiMessage) => void | Promise<void>;
-  /** 从此消息分叉对话（仅普通对话提供） */
+  /** 从此消息分叉对话（仅普通对话提供；任务会话不传，按钮随之不渲染） */
   onFork?: (message: UiMessage) => void;
   /** 正在分叉的消息 id（对应按钮显示 loading） */
   forkingId?: string | null;
-  /** 分叉暂不可用的原因（运行中 / 非普通对话）；有值时按钮禁用并作为提示 */
+  /** 分叉暂不可用的原因（加载中 / 运行中）；有值时按钮禁用并作为提示 */
   forkDisabledReason?: string | null;
   /** 当前会话 id：子代理卡片据此回查工作子代理状态与执行记录 */
   sessionId?: string;
@@ -227,9 +230,10 @@ export interface ProcessTurnProps {
   /** 当前会话 id：折叠体里的子代理卡片据此回查工作子代理状态与执行记录 */
   sessionId?: string;
   sessionKind?: string;
-  /** 从最终回答分叉对话（仅普通对话提供） */
+  /** 从最终回答分叉对话（仅普通对话提供；任务会话不传，按钮随之不渲染） */
   onFork?: (message: UiMessage) => void;
   forkingId?: string | null;
+  /** 分叉暂不可用的原因（加载中 / 运行中）；有值时按钮禁用并作为提示 */
   forkDisabledReason?: string | null;
 }
 
