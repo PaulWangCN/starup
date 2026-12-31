@@ -2,7 +2,7 @@
    所有颜色均取全局令牌，自动兼容浅色/深色。类名统一 evo- 前缀。 */
 
 .evo-page {
-  --evo-panel: var(--bg-panel, var(--panel));
+  --evo-panel: var(--bg-panel);
   --evo-line: var(--border);
   --evo-line-soft: var(--border-subtle, var(--divider));
   --evo-ink: var(--text);
