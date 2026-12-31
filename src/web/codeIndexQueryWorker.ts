@@ -17,8 +17,6 @@ import {
 interface QueryWorkerInit {
   dataDir: string;
   indexDir?: string;
-  /** 主线程迁移/重建索引前同步握手：关闭 SQLite 连接后写 1 并唤醒主线程。 */
-  syncBuffer?: SharedArrayBuffer;
 }
 
 interface QueryWorkerRequest {
@@ -29,7 +27,6 @@ interface QueryWorkerRequest {
 }
 
 const init = (workerData || {}) as Partial<QueryWorkerInit>;
-const syncView = init.syncBuffer ? new Int32Array(init.syncBuffer) : null;
 let service: CodeIndexService | null = null;
 
 function getService(): CodeIndexService {
@@ -65,17 +62,15 @@ function runRequest(op: QueryWorkerRequest['op'], root: string, args: unknown[])
 
 parentPort?.on('message', (msg: QueryWorkerRequest) => {
   if (!msg || typeof msg.id !== 'number') return;
-  // 主线程即将迁移/删除索引文件：同步关闭本线程的 SQLite 连接并唤醒等待中的主线程。
+  // 主线程即将迁移/删除索引文件：关闭本线程的 SQLite 连接并回执，随后由主线程终止本线程。
   if (msg.op === 'release') {
     try {
       service?.close();
     } catch {
       // ignore
     }
-    if (syncView) {
-      Atomics.store(syncView, 0, 1);
-      Atomics.notify(syncView, 0, 1);
-    }
+    // 置空让之后万一复用能按最新 indexDir 重建实例。
+    service = null;
     parentPort?.postMessage({ id: msg.id, ok: true, result: true });
     return;
   }
