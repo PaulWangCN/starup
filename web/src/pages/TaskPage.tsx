@@ -13,6 +13,7 @@ import {
   Gauge,
   GitBranch,
   History,
+  Layers,
   ListChecks,
   Loader2,
   MessageSquare,
@@ -23,7 +24,6 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
-  Sparkles,
   SquareKanban,
   Users,
   Wrench,
@@ -38,6 +38,12 @@ import { LiveElapsed } from '../components/task/LiveElapsed';
 import { TeamConstellation } from '../components/task/TeamConstellation';
 import { DeliveryChip, DeliveryStatusBadge, TaskOutcomePanel } from '../components/task/DeliveryStatus';
 import { ChatPanel } from '../components/chat/ChatPanel';
+import {
+  BrainBlock,
+  ModelBlock,
+  UsageStats,
+  useSessionContext,
+} from '../components/context/SessionContextBlocks';
 import { Markdown } from '../components/Markdown';
 import { useProviders } from '../hooks/useProviders';
 import { cx } from '../lib/cx';
@@ -74,6 +80,7 @@ import {
   type DeliveryAction,
   type GitStatus,
   type Session,
+  type SessionUsageView,
   type TaskEvent,
   type TaskOutcomeView,
   type TaskPhase,
@@ -213,6 +220,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const providers = useProviders();
   const [tab, setTab] = useState<Tab>('overview');
   const [session, setSession] = useState<Session | null>(null);
+  // 用量由 ChatPanel 上报（compact 模式不再自己渲染 UsageStrip）：右栏「用量与预算」卡展示。
+  const [usage, setUsage] = useState<SessionUsageView | null>(null);
   const [wf, setWf] = useState<WorkflowView | null>(null);
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [git, setGit] = useState<GitStatus | null>(null);
@@ -231,8 +240,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [teamOpen, setTeamOpen] = useState(false);
   const [teamPanel, setTeamPanel] = useState<'reports' | 'events' | null>(null);
   const [editingBudget, setEditingBudget] = useState(false);
-  // 侧栏「任务详情」里的预算区块默认收起成一行摘要；进入编辑时自动展开。
-  const [budgetOpen, setBudgetOpen] = useState(false);
   const [budgetDraft, setBudgetDraft] = useState({ cost: '', tokens: '', minutes: '' });
   const [budgetError, setBudgetError] = useState<string | null>(null);
   const [budgetSaving, setBudgetSaving] = useState(false);
@@ -258,6 +265,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const loadInFlightRef = useRef(0);
   const sessionRef = useRef<Session | null>(null);
   sessionRef.current = session;
+
+  // 右栏「上下文」卡：模型 + 记忆与压缩；会话更新或用量推进时重拉上下文占用。
+  const ctx = useSessionContext(taskId, {
+    refreshKey: `${session?.updatedAt ?? 0}:${usage?.updatedAt ?? 0}`,
+  });
 
   useEffect(() => {
     aliveRef.current = true;
@@ -335,6 +347,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setBudgetError(null);
     setBudgetSaving(false);
     setSession(null);
+    setUsage(null);
     setWf(null);
     setTeamOpen(false);
     setTeamPanel(null);
@@ -441,18 +454,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
     if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
     return String(n);
   };
-  // 预算默认收起时的一行摘要（已用 / 上限；未设上限显示已花费）。
-  const budgetSummary = !budget
-    ? '加载中…'
-    : budget.configured
-      ? [
-          budget.maxCostUsd > 0 ? `${fmtBudgetUsd(budget.spentCostUsd)} / ${fmtBudgetUsd(budget.maxCostUsd)}` : null,
-          budget.maxTokens > 0 ? `${fmtBudgetTokens(budget.spentTokens)} / ${fmtBudgetTokens(budget.maxTokens)} tokens` : null,
-          budget.maxWallMinutes > 0 ? `${budget.spentMinutes.toFixed(1)} / ${budget.maxWallMinutes} 分钟` : null,
-        ]
-          .filter(Boolean)
-          .join(' · ')
-      : `未设上限 · 已花费 ${fmtBudgetUsd(budget.spentCostUsd)}`;
   const openBudgetEdit = () => {
     setBudgetDraft({
       cost: budget?.maxCostUsd ? String(budget.maxCostUsd) : '',
@@ -461,7 +462,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
     });
     setBudgetError(null);
     setEditingBudget(true);
-    setBudgetOpen(true);
   };
   const saveBudget = async () => {
     if (budgetSaving) return;
@@ -482,7 +482,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
     }
     setBudgetError(null);
     setBudgetSaving(true);
-    setBudgetOpen(true);
     try {
       await api.updateTaskBudget(taskId, {
         budgetMaxCostUsd: cost,
@@ -878,9 +877,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
               </span>
             </div>
             <div className="task-meta">
-              <span>
-                <Sparkles size={12} /> {aiLabel === 'AI' ? 'AI' : `AI · ${aiLabel}`}
-              </span>
               <span title={session?.workspacePath}>
                 <GitBranch size={12} /> {session?.branch ?? session?.workspaceName ?? '—'}
               </span>
@@ -903,7 +899,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
               {(deliveryView || acceptedAt || completedState) && (
                 <DeliveryChip delivery={deliveryView} acceptedAt={acceptedAt} />
               )}
-              {session?.workspaceName && <span>{session.workspaceName}</span>}
             </div>
           </div>
           <div className="task-head-actions">
@@ -1670,228 +1665,218 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   initialSession={session}
                   onSessionUpdated={(next) => setSession((prev) => keepIfSame(prev, next))}
                   onGoModels={() => navigate('/models')}
+                  onUsage={setUsage}
                 />
               </div>
             </section>
           </div>
 
           <aside className="task-col-side">
-            <section className="task-card task-side-card task-detail-card">
-              <details className="task-detail-fold" open>
-                <summary className="task-detail-summary">
-                  <span className="task-detail-title">任务详情</span>
-                  <ChevronDown size={14} className="task-fold-chev" />
-                </summary>
-                <dl className="task-facts">
-                  <div>
-                    <dt>分支</dt>
-                    <dd className="mono">{session?.branch ?? '直接目录（未隔离）'}</dd>
-                  </div>
-                  <div>
-                    <dt>子代理</dt>
-                    <dd>
-                      {workers.length} 个 · {finishedWorkers} 已汇报
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>用时</dt>
-                    <dd>{elapsed !== null ? fmtDuration(elapsed) : '—'}</dd>
-                  </div>
-                </dl>
-                <details className="task-detail-more">
-                  <summary className="task-fold-summary">
-                    <span className="task-fold-label">展开全部任务信息</span>
-                    <ChevronDown size={13} className="task-fold-chev" />
-                  </summary>
-                  <dl className="task-facts task-facts-more">
-                    <div>
-                      <dt>AI</dt>
-                      <dd>{aiLabel}</dd>
-                    </div>
-                    <div>
-                      <dt>工作区</dt>
-                      <dd title={session?.workspacePath}>{session?.workspaceName ?? '—'}</dd>
-                    </div>
-                    <div>
-                      <dt>创建时间</dt>
-                      <dd>{fmtTime(startTime?.created ?? session?.createdAt ?? null)}</dd>
-                    </div>
-                    <div>
-                      <dt>最近活动</dt>
-                      <dd>{fmtTime(session?.lastMessageAt ?? events[events.length - 1]?.startedAt ?? null)}</dd>
-                    </div>
-                  </dl>
-                  <div className="task-side-links">
-                    <button type="button" className="task-link" onClick={() => navigate(`/chat/${encodeURIComponent(taskId)}`)}>
-                      <MessageSquare size={13} /> 在对话页打开（上下文 / Git 操作）
-                    </button>
-                    <button type="button" className="task-link" onClick={() => navigate('/inbox')}>
-                      <SquareKanban size={13} /> 查看收件箱
-                    </button>
-                  </div>
-                </details>
-              </details>
-              <div className="task-detail-budget">
-                <details
-                  className="task-budget-fold"
-                  open={budgetOpen}
-                  onToggle={(e) => setBudgetOpen(e.currentTarget.open)}
+            <section className="task-card task-side-card">
+              <div className="task-side-head">
+                <div className="task-side-title">
+                  <Layers size={15} />
+                  <h2>上下文</h2>
+                </div>
+              </div>
+              <div className="task-side-block">
+                <div className="task-side-label">当前模型</div>
+                {session ? (
+                  <ModelBlock session={session} providers={providers.data} onGoModels={() => navigate('/models')} />
+                ) : (
+                  <div className="ctx-hint">正在读取会话状态…</div>
+                )}
+              </div>
+              <div className="task-side-block">
+                <div className="task-side-label">记忆与压缩</div>
+                <BrainBlock
+                  context={ctx.context}
+                  loading={ctx.loading}
+                  restoringBlock={ctx.restoringBlock}
+                  resetting={ctx.resetting}
+                  onRestoreBlock={(id) => void ctx.restoreBlock(id)}
+                  onResetSummary={() => void ctx.resetSummary()}
+                />
+              </div>
+            </section>
+
+            <section className="task-card task-side-card">
+              <div className="task-side-head">
+                <div className="task-side-title">
+                  <Gauge size={15} />
+                  <h2>用量与预算</h2>
+                </div>
+                <button
+                  type="button"
+                  className="task-link"
+                  disabled={busy !== null || budgetSaving}
+                  onClick={openBudgetEdit}
                 >
-                  <summary className="task-fold-summary">
-                    <Gauge size={14} />
-                    <span className="task-fold-label">任务预算</span>
-                    <span className={cx('task-fold-peek', budget?.exceeded && 'is-danger', budget?.near && !budget?.exceeded && 'is-warn')}>
-                      {budgetSummary}
-                    </span>
-                    <ChevronDown size={13} className="task-fold-chev" />
-                  </summary>
-                  <div className="task-budget-body">
-                    {!budget ? (
-                      <p className="task-muted">预算信息加载中…</p>
-                    ) : editingBudget ? (
-                      <div className="budget-editor">
-                        <p className="budget-editor-hint">留空或填 0 表示不限。保存后，如预算已恢复足够可点暂停提示里的「继续 / 重试」。</p>
-                        <label className="budget-field">
-                          <span>成本上限（USD）</span>
-                          <input
-                            className="task-input"
-                            type="number"
-                            min={0}
-                            step={0.01}
-                            inputMode="decimal"
-                            placeholder="不限制"
-                            value={budgetDraft.cost}
-                            onChange={(e) => setBudgetDraft((d) => ({ ...d, cost: e.target.value }))}
-                          />
-                        </label>
-                        <label className="budget-field">
-                          <span>Token 上限</span>
-                          <input
-                            className="task-input"
-                            type="number"
-                            min={0}
-                            step={1}
-                            inputMode="numeric"
-                            placeholder="不限制"
-                            value={budgetDraft.tokens}
-                            onChange={(e) => setBudgetDraft((d) => ({ ...d, tokens: e.target.value }))}
-                          />
-                        </label>
-                        <label className="budget-field">
-                          <span>执行时长上限（分钟）</span>
-                          <input
-                            className="task-input"
-                            type="number"
-                            min={0}
-                            step={0.5}
-                            inputMode="decimal"
-                            placeholder="不限制"
-                            value={budgetDraft.minutes}
-                            onChange={(e) => setBudgetDraft((d) => ({ ...d, minutes: e.target.value }))}
-                          />
-                        </label>
-                        {budgetError && (
-                          <div className="budget-alert" role="alert">
-                            <AlertTriangle size={13} /> {budgetError}
-                          </div>
-                        )}
-                        <div className="budget-editor-actions">
-                          <Button variant="ghost" size="sm" disabled={budgetSaving} onClick={() => setEditingBudget(false)}>
-                            取消
-                          </Button>
-                          <Button variant="primary" size="sm" loading={budgetSaving} onClick={() => void saveBudget()}>
-                            保存预算
-                          </Button>
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="task-budget-body-head">
-                          <span className="task-muted">
-                            {budget.configured ? '预算上限与已用量' : '未设上限，当前任务可自由消耗模型调用'}
-                          </span>
-                          <button
-                            type="button"
-                            className="task-link"
-                            disabled={busy !== null || budgetSaving}
-                            onClick={openBudgetEdit}
-                          >
-                            {budget.configured ? '调整预算' : '设置预算'}
-                          </button>
-                        </div>
-                        {budget.configured ? (
-                          <div className="budget-meters">
-                            {budget.maxCostUsd > 0 && (
-                              <div className={cx('budget-meter', budget.exceeded && (budget.costRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
-                                <div className="budget-meter-top">
-                                  <span>成本</span>
-                                  <strong>
-                                    {fmtBudgetUsd(budget.spentCostUsd)} <em>/ {fmtBudgetUsd(budget.maxCostUsd)}</em>
-                                  </strong>
-                                </div>
-                                <div className="budget-track" role="progressbar" aria-label="成本预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.costRatio ?? 0) * 100))}>
-                                  <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.costRatio ?? 0) * 100))}%` }} />
-                                </div>
-                              </div>
-                            )}
-                            {budget.maxTokens > 0 && (
-                              <div className={cx('budget-meter', budget.exceeded && (budget.tokenRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
-                                <div className="budget-meter-top">
-                                  <span>Token</span>
-                                  <strong>
-                                    {fmtBudgetTokens(budget.spentTokens)} <em>/ {fmtBudgetTokens(budget.maxTokens)}</em>
-                                  </strong>
-                                </div>
-                                <div className="budget-track" role="progressbar" aria-label="Token 预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.tokenRatio ?? 0) * 100))}>
-                                  <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.tokenRatio ?? 0) * 100))}%` }} />
-                                </div>
-                              </div>
-                            )}
-                            {budget.maxWallMinutes > 0 && (
-                              <div className={cx('budget-meter', budget.exceeded && (budget.timeRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
-                                <div className="budget-meter-top">
-                                  <span>执行时长</span>
-                                  <strong>
-                                    {budget.spentMinutes.toFixed(1)} <em>/ {budget.maxWallMinutes} 分钟</em>
-                                  </strong>
-                                </div>
-                                <div className="budget-track" role="progressbar" aria-label="时长预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.timeRatio ?? 0) * 100))}>
-                                  <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.timeRatio ?? 0) * 100))}%` }} />
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="budget-empty">
-                            <div className="budget-spent-inline">
-                              已花费 {fmtBudgetUsd(budget.spentCostUsd)} · {fmtBudgetTokens(budget.spentTokens)} tokens · {budget.spentMinutes.toFixed(1)} 分钟
-                            </div>
-                          </div>
-                        )}
-                        {budget.configured && (
-                          <div className="budget-foot">
-                            {budget.calls} 次模型调用{budget.maxCostUsd > 0 && budget.unpricedCalls > 0 ? ` · ${budget.unpricedCalls} 次未定价` : ''}
-                          </div>
-                        )}
-                        {budget.warnings.map((w) => (
-                          <div key={w} className="budget-warn">
-                            <AlertTriangle size={13} /> {w}
-                          </div>
-                        ))}
-                        {budget.exceeded && (
-                          <div className="budget-alert">
-                            <AlertTriangle size={13} />
-                            <div>
-                              {plan?.pauseKind === 'budget'
-                                ? '预算已用尽，任务已自动暂停。请调高预算后点击「继续」或「重试」；预算仍不足时会被拒绝。'
-                                : '预算已用尽。请调高预算后再让 AI 继续执行。'}
-                            </div>
-                          </div>
-                        )}
-                      </>
-                    )}
+                  {budget?.configured ? '调整预算' : '设置预算'}
+                </button>
+              </div>
+              {usage ? (
+                <UsageStats usage={usage} hideCost={!!budget?.configured && (budget.maxCostUsd ?? 0) > 0} />
+              ) : (
+                <p className="task-muted task-side-empty">暂无用量</p>
+              )}
+              {editingBudget ? (
+                <div className="budget-editor task-side-budget">
+                  <p className="budget-editor-hint">留空或填 0 表示不限。</p>
+                  <label className="budget-field">
+                    <span>成本上限（USD）</span>
+                    <input
+                      className="task-input"
+                      type="number"
+                      min={0}
+                      step={0.01}
+                      inputMode="decimal"
+                      placeholder="不限制"
+                      value={budgetDraft.cost}
+                      onChange={(e) => setBudgetDraft((d) => ({ ...d, cost: e.target.value }))}
+                    />
+                  </label>
+                  <label className="budget-field">
+                    <span>Token 上限</span>
+                    <input
+                      className="task-input"
+                      type="number"
+                      min={0}
+                      step={1}
+                      inputMode="numeric"
+                      placeholder="不限制"
+                      value={budgetDraft.tokens}
+                      onChange={(e) => setBudgetDraft((d) => ({ ...d, tokens: e.target.value }))}
+                    />
+                  </label>
+                  <label className="budget-field">
+                    <span>执行时长上限（分钟）</span>
+                    <input
+                      className="task-input"
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      inputMode="decimal"
+                      placeholder="不限制"
+                      value={budgetDraft.minutes}
+                      onChange={(e) => setBudgetDraft((d) => ({ ...d, minutes: e.target.value }))}
+                    />
+                  </label>
+                  {budgetError && (
+                    <div className="budget-alert" role="alert">
+                      <AlertTriangle size={13} /> {budgetError}
+                    </div>
+                  )}
+                  <div className="budget-editor-actions">
+                    <Button variant="ghost" size="sm" disabled={budgetSaving} onClick={() => setEditingBudget(false)}>
+                      取消
+                    </Button>
+                    <Button variant="primary" size="sm" loading={budgetSaving} onClick={() => void saveBudget()}>
+                      保存预算
+                    </Button>
                   </div>
-                </details>
+                </div>
+              ) : (
+                <>
+                  {budget?.configured && (
+                    <div className="budget-meters task-side-budget">
+                      {budget.maxCostUsd > 0 && (
+                        <div className={cx('budget-meter', budget.exceeded && (budget.costRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
+                          <div className="budget-meter-top">
+                            <span>成本</span>
+                            <strong>
+                              {fmtBudgetUsd(budget.spentCostUsd)} <em>/ {fmtBudgetUsd(budget.maxCostUsd)}</em>
+                            </strong>
+                          </div>
+                          <div className="budget-track" role="progressbar" aria-label="成本预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.costRatio ?? 0) * 100))}>
+                            <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.costRatio ?? 0) * 100))}%` }} />
+                          </div>
+                        </div>
+                      )}
+                      {budget.maxTokens > 0 && (
+                        <div className={cx('budget-meter', budget.exceeded && (budget.tokenRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
+                          <div className="budget-meter-top">
+                            <span>Token</span>
+                            <strong>
+                              {Math.round((budget.tokenRatio ?? 0) * 100)}%{' '}
+                              <em>· 上限 {fmtBudgetTokens(budget.maxTokens)}</em>
+                            </strong>
+                          </div>
+                          <div className="budget-track" role="progressbar" aria-label="Token 预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.tokenRatio ?? 0) * 100))}>
+                            <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.tokenRatio ?? 0) * 100))}%` }} />
+                          </div>
+                        </div>
+                      )}
+                      {budget.maxWallMinutes > 0 && (
+                        <div className={cx('budget-meter', budget.exceeded && (budget.timeRatio ?? 0) >= 1 && 'is-danger', budget.near && 'is-warn')}>
+                          <div className="budget-meter-top">
+                            <span>执行时长</span>
+                            <strong>
+                              {budget.spentMinutes.toFixed(1)} <em>/ {budget.maxWallMinutes} 分钟</em>
+                            </strong>
+                          </div>
+                          <div className="budget-track" role="progressbar" aria-label="时长预算使用率" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, Math.round((budget.timeRatio ?? 0) * 100))}>
+                            <div className="budget-fill" style={{ width: `${Math.min(100, Math.max(0, (budget.timeRatio ?? 0) * 100))}%` }} />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {budget?.warnings.map((w) => (
+                    <div key={w} className="budget-warn">
+                      <AlertTriangle size={13} /> {w}
+                    </div>
+                  ))}
+                  {budget?.exceeded && (
+                    <div className="budget-alert">
+                      <AlertTriangle size={13} />
+                      <div>
+                        {plan?.pauseKind === 'budget'
+                          ? '预算已用尽，任务已自动暂停。请调高预算后点击「继续」或「重试」；预算仍不足时会被拒绝。'
+                          : '预算已用尽。请调高预算后再让 AI 继续执行。'}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+
+            <section className="task-card task-side-card">
+              <div className="task-side-head">
+                <div className="task-side-title">
+                  <FileText size={15} />
+                  <h2>任务信息</h2>
+                </div>
+              </div>
+              <dl className="task-facts">
+                <div>
+                  <dt>子代理</dt>
+                  <dd>
+                    {workers.length} 个 · {finishedWorkers} 已汇报
+                  </dd>
+                </div>
+                <div>
+                  <dt>工作目录</dt>
+                  <dd className="mono" title={session?.cwd}>
+                    {session?.cwd ?? '—'}
+                  </dd>
+                </div>
+                <div>
+                  <dt>创建时间</dt>
+                  <dd>{fmtTime(startTime?.created ?? session?.createdAt ?? null)}</dd>
+                </div>
+                <div>
+                  <dt>最近活动</dt>
+                  <dd>{fmtTime(session?.lastMessageAt ?? events[events.length - 1]?.startedAt ?? null)}</dd>
+                </div>
+              </dl>
+              <div className="task-side-links">
+                <button type="button" className="task-link" onClick={() => navigate(`/chat/${encodeURIComponent(taskId)}`)}>
+                  <MessageSquare size={13} /> 在对话页打开
+                </button>
+                <button type="button" className="task-link" onClick={() => navigate('/inbox')}>
+                  <SquareKanban size={13} /> 查看收件箱
+                </button>
               </div>
             </section>
           </aside>

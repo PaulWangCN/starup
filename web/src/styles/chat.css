@@ -1996,7 +1996,7 @@
 .ctx-brain-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .3s ease; }
 .ctx-brain-bar.is-warn > span { background: var(--warn); }
 .ctx-brain-bar.is-danger > span { background: var(--danger); }
-.ctx-brain-meta { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-3); }
+.ctx-brain-meta { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--text-3); }
 .ctx-brain-summary { border-top: 1px dashed var(--border); padding-top: 7px; }
 .ctx-brain-summary summary { cursor: pointer; font-size: 11.5px; color: var(--text-2); font-weight: 600; user-select: none; }
 .ctx-brain-summary summary .ctx-hint { display: inline; font-weight: 400; }
@@ -3076,8 +3076,7 @@
 .chat-panel.is-compact .usage-context em { display: none; }
 .chat-panel.is-compact .usage-context-bar { width: 56px; }
 
-/* 上下文面板：窗口占比元信息与 Token 用量卡 */
-.ctx-section-brain .ctx-brain-meta { flex-direction: column; gap: 3px; }
+/* 上下文面板：Token 用量卡 */
 .ctx-section-usage .ctx-label { display: flex; align-items: center; gap: 5px; }
 .ctx-usage-card { display: flex; flex-direction: column; gap: 7px; padding: 10px; }
 .ctx-usage-row { display: flex; align-items: baseline; gap: 6px; font-size: 11.5px; color: var(--text-3); }
@@ -3098,6 +3097,12 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
 }
 .ctx-usage-last em { font-style: normal; color: var(--text-4); white-space: nowrap; justify-self: end; }
+.ctx-usage-cost {
+  display: flex; align-items: baseline; gap: 6px; padding-top: 7px; border-top: 1px dashed var(--border);
+  font-size: 11px; color: var(--text-3); cursor: help;
+}
+.ctx-usage-cost strong { font-size: 11.5px; font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
+.ctx-usage-cost em { font-style: normal; font-size: 10.5px; color: var(--text-4); white-space: nowrap; }
 
 @media (max-width: 720px) {
   .usage-strip { width: 100%; padding: 0 12px; }
