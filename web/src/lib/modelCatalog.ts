@@ -3,26 +3,17 @@
 
 import type { ModelPricingSource, ModelWindowSource } from '../../../src/web/modelCatalog';
 
-export {
-  MODEL_CATALOG_GENERATED_AT,
-  DEFAULT_CONTEXT_WINDOW,
-  DEFAULT_MAX_OUTPUT_TOKENS,
-  catalogProviderCandidates,
-  resolveCatalogProvider,
-  modelIdCandidates,
-  findCatalogModel,
-  inferModelContextWindow,
-  resolveModelWindow,
-  resolveModelPricing,
-  isPeakAt,
-  catalogModelDisplayName,
-  type ModelCatalogQuery,
-  type ModelRefLike,
-  type ModelPricingSource,
-  type ModelPricingPhase,
-  type ModelWindowSource,
-  type ResolvedModelWindow,
-  type ResolvedModelPricing,
+// 只重导出「类型」。值的解析函数（resolveModelWindow / resolveModelPricing 等）由
+// `hooks/useModelCatalog` 动态 import 获取：它们所在的模块静态 import 了 442 KB 的目录快照，
+// 一旦在这里做值的静态重导出，任何引用本文件的页面 chunk 都会被整份目录撑大。
+export type {
+  ModelCatalogQuery,
+  ModelRefLike,
+  ModelPricingSource,
+  ModelPricingPhase,
+  ModelWindowSource,
+  ResolvedModelWindow,
+  ResolvedModelPricing,
 } from '../../../src/web/modelCatalog';
 
 /** 计价来源中文标签（显式/目录/未定价；'mixed' 用于同一模型的混合历史调用）。 */

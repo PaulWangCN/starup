@@ -77,12 +77,25 @@
   --purple-soft: rgba(28, 28, 24, 0.06);
   --purple-border: rgba(28, 28, 24, 0.17);
 
+  /* 深色混合基准：遮罩/暗部渐变里往哪个「墨」上混（浅色用石板墨，深色用石墨黑） */
+  --mix-ink: #0f172a;
+  --mix-ink-2: #1b1b1f;
+  /* 语义色底上的前景（danger 实心底、告警徽标等） */
+  --danger-fg: #ffffff;
+  /* 小物件投影的调色（球体、图章等）：浅色偏石板，深色纯黑 */
+  --tint-shadow: rgba(15, 23, 42, 0.12);
+
   /* elevation */
   --shadow-sm: 0 1px 2px rgba(24, 24, 20, 0.05);
   --shadow-md: 0 6px 20px rgba(24, 24, 20, 0.07), 0 1px 2px rgba(24, 24, 20, 0.04);
   --shadow-lg: 0 24px 64px rgba(24, 24, 20, 0.16), 0 2px 8px rgba(24, 24, 20, 0.06);
   --shadow-pop: 0 10px 32px rgba(24, 24, 20, 0.13), 0 0 0 1px rgba(24, 24, 20, 0.05);
+  /* 大弹层（更新中心 / 引导等满屏对话框）的底座阴影：浅色用石板柔影 + 顶部白色高光 */
+  --shadow-overlay:
+    0 44px 110px -32px rgba(15, 23, 42, 0.34), 0 0 0 1px rgba(15, 23, 42, 0.04), inset 0 1px 0 #ffffff;
   --focus-ring: 0 0 0 3px rgba(20, 105, 95, 0.2);
+  /* 内嵌焦点环：列表项/菜单项被父容器裁切时用（outline 会被 overflow 裁掉） */
+  --focus-ring-inset: inset 0 0 0 2px var(--accent-border);
 
   --toast-bg: #ffffff;
 
@@ -108,6 +121,29 @@
   --hl-add: #1a7f37;
   --hl-del-bg: #fbe9eb;
   --hl-del: #a40e26;
+
+  /* 代码图谱语言配色（light） */
+  --lang-ts: #2a6fbe;
+  --lang-js: #b8860b;
+  --lang-py: #0f9384;
+  --lang-go: #0f8fbc;
+  --lang-rs: #c25a26;
+  --lang-java: #cf4a43;
+  --lang-kotlin: #1f8a6a;
+  --lang-c: #5f7391;
+  --lang-cpp: #c2557f;
+  --lang-cs: #8a6a1f;
+  --lang-rb: #d4475e;
+  --lang-php: #1f7f99;
+  --lang-swift: #d97a12;
+  --lang-css: #b83e7a;
+  --lang-html: #d9612f;
+  --lang-json: #7c8a1f;
+  --lang-yaml: #a8701f;
+  --lang-md: #3f7fa3;
+  --lang-sh: #1f8f4a;
+  --lang-sql: #9c6a2a;
+  --lang-other: #7b8798;
 
   /* type + geometry */
   --font-sans: 'Segoe UI Variable Display', 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, 'Segoe UI',
@@ -202,7 +238,10 @@
   --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-lg: 0 28px 72px rgba(0, 0, 0, 0.58), 0 2px 8px rgba(0, 0, 0, 0.4);
   --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --shadow-overlay:
+    0 48px 120px -36px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.07);
   --focus-ring: 0 0 0 3px rgba(126, 226, 196, 0.24);
+  --focus-ring-inset: inset 0 0 0 2px var(--accent-border);
 
   --toast-bg: #1a1e25;
 
@@ -226,4 +265,81 @@
   --hl-add: #8fd8b1;
   --hl-del-bg: rgba(244, 126, 136, 0.12);
   --hl-del: #f29aa1;
+
+  --mix-ink: #111114;
+  --mix-ink-2: #1c1c20;
+  --danger-fg: #1e1214;
+  --tint-shadow: rgba(0, 0, 0, 0.4);
+
+  /* 代码图谱语言配色（dark） */
+  --lang-ts: #4c8bd6;
+  --lang-js: #f4c74a;
+  --lang-py: #3fc1b0;
+  --lang-go: #2fb8e6;
+  --lang-rs: #d9804f;
+  --lang-java: #e5675f;
+  --lang-kotlin: #7bc6a4;
+  --lang-c: #8fa3bf;
+  --lang-cpp: #e58fb0;
+  --lang-cs: #c9a25e;
+  --lang-rb: #f07f8f;
+  --lang-php: #4fb3c9;
+  --lang-swift: #ff9f43;
+  --lang-css: #e58fb0;
+  --lang-html: #ff8a5c;
+  --lang-json: #b7c15a;
+  --lang-yaml: #e0a45c;
+  --lang-md: #6fa8c9;
+  --lang-sh: #7bd389;
+  --lang-sql: #d9a066;
+  --lang-other: #8b97a8;
+}
+
+/* ── theme-independent primitives ────────────────────────────────────────
+   以下几组令牌刻意不随主题切换：
+   - --mix-light：纯光，只用于高光/镜面反光与「往白里混」的混合基准；
+   - --media-*：附件大图/文本预览的「深色媒体外框」，无论当前是亮色还是
+     暗色主题都保持深色，避免亮色主题下白底看图刺眼。
+   除这些常量外，所有颜色都应走上面两套主题令牌。 */
+
+:root {
+  --mix-light: #ffffff;
+
+  /* 镜面高光 / 压暗刻度：用于「被照亮」的玻璃感表面（更新中心、更新胶囊、球体等），
+     高光与暗部是物体的物理属性，不随主题翻转。 */
+  --gloss-1: rgba(255, 255, 255, 0.06);
+  --gloss-2: rgba(255, 255, 255, 0.18);
+  --gloss-3: rgba(255, 255, 255, 0.24);
+  --gloss-4: rgba(255, 255, 255, 0.34);
+  --gloss-5: rgba(255, 255, 255, 0.62);
+  --gloss-6: rgba(255, 255, 255, 0.8);
+  --gloss-ink: rgba(255, 255, 255, 0.78);
+  --shade-1: rgba(0, 0, 0, 0.2);
+  --shade-2: rgba(0, 0, 0, 0.3);
+  --shade-3: rgba(0, 0, 0, 0.5);
+
+  /* always-dark media chrome（附件大图查看器 / 图片悬浮标签 / 文本预览） */
+  --media-scrim: rgba(10, 10, 12, 0.88);
+  --media-panel: #18181b;
+  --media-stage: #111114;
+  --media-ink: #e9e9ec;
+  --media-ink-2: #e6e6ea;
+  --media-ink-3: rgba(233, 233, 236, 0.72);
+  --media-ink-4: rgba(233, 233, 236, 0.68);
+  --media-ink-5: rgba(233, 233, 236, 0.52);
+  --media-ink-inv: #ffffff;
+  --media-hairline: rgba(255, 255, 255, 0.08);
+  --media-border: rgba(255, 255, 255, 0.12);
+  --media-border-strong: rgba(255, 255, 255, 0.26);
+  --media-fill: rgba(255, 255, 255, 0.06);
+  --media-fill-hover: rgba(255, 255, 255, 0.12);
+  --media-fill-sheen: rgba(255, 255, 255, 0.035);
+  --media-focus: rgba(255, 255, 255, 0.65);
+  --media-focus-soft: rgba(255, 255, 255, 0.35);
+  --media-ring: rgba(255, 255, 255, 0.92);
+  --media-chip: rgba(18, 18, 21, 0.82);
+  --media-chip-soft: rgba(18, 18, 21, 0.66);
+  --media-chip-ink: rgba(255, 255, 255, 0.82);
+  --media-shadow: 0 32px 90px rgba(0, 0, 0, 0.6);
+  --media-shadow-img: 0 12px 36px rgba(0, 0, 0, 0.45);
 }

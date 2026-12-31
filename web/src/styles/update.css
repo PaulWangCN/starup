@@ -12,7 +12,7 @@
   padding: 24px;
   background:
     radial-gradient(110% 80% at 50% 0%, color-mix(in srgb, var(--accent) 9%, transparent) 0%, transparent 58%),
-    color-mix(in srgb, var(--bg-backdrop) 92%, #111114);
+    color-mix(in srgb, var(--bg-backdrop) 92%, var(--mix-ink));
   -webkit-backdrop-filter: blur(10px) saturate(1.08);
   backdrop-filter: blur(10px) saturate(1.08);
   animation: update-overlay-in 240ms var(--ease-out) both;
@@ -31,17 +31,15 @@
       180deg,
       color-mix(in srgb, var(--bg-elev) 94%, var(--accent) 6%) 0%,
       var(--bg-panel) 46%,
-      color-mix(in srgb, var(--bg-panel) 94%, #111114) 100%
+      color-mix(in srgb, var(--bg-panel) 94%, var(--mix-ink)) 100%
     );
   color: var(--text);
   overflow: hidden;
   isolation: isolate;
   outline: none;
   box-shadow:
-    0 48px 120px -36px rgba(0, 0, 0, 0.78),
     0 24px 64px -28px color-mix(in srgb, var(--accent) 40%, transparent),
-    0 0 0 1px rgba(0, 0, 0, 0.3),
-    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    var(--shadow-overlay);
   animation: update-dialog-in 460ms var(--ease-out) both;
 }
 
@@ -58,7 +56,7 @@
     90deg,
     transparent 0%,
     color-mix(in srgb, var(--accent) 70%, transparent) 28%,
-    color-mix(in srgb, #fff 70%, var(--purple)) 52%,
+    color-mix(in srgb, var(--mix-light) 70%, var(--purple)) 52%,
     color-mix(in srgb, var(--purple) 60%, transparent) 74%,
     transparent 100%
   );
@@ -375,18 +373,18 @@
   width: 78px;
   height: 78px;
   border-radius: 25px;
-  color: #fff;
+  color: var(--mix-light);
   background:
     linear-gradient(
       148deg,
-      color-mix(in srgb, var(--orb-tone) 92%, #111114) 0%,
-      color-mix(in srgb, var(--orb-tone-2) 72%, #1c1c20) 100%
+      color-mix(in srgb, var(--orb-tone) 92%, var(--mix-ink)) 0%,
+      color-mix(in srgb, var(--orb-tone-2) 72%, var(--mix-ink-2)) 100%
     );
   box-shadow:
     0 20px 42px -16px color-mix(in srgb, var(--orb-tone) 72%, transparent),
-    0 2px 6px rgba(0, 0, 0, 0.22),
-    inset 0 1px 0 rgba(255, 255, 255, 0.34),
-    inset 0 -14px 26px rgba(0, 0, 0, 0.2);
+    0 2px 6px var(--shade-1),
+    inset 0 1px 0 var(--gloss-4),
+    inset 0 -14px 26px var(--shade-1);
 }
 
 .update-orb.is-lg {
@@ -411,7 +409,7 @@
   position: absolute;
   inset: 1px;
   border-radius: inherit;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0) 48%);
+  background: linear-gradient(180deg, var(--gloss-3) 0%, transparent 48%);
   pointer-events: none;
 }
 
@@ -425,7 +423,7 @@
 }
 
 .update-orb-core svg {
-  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.2));
+  filter: drop-shadow(0 2px 4px var(--shade-1));
 }
 
 /* 进行中：向外扩散的细环 */
@@ -653,7 +651,7 @@
   border-radius: 17px;
   border: 1px solid var(--border-subtle);
   background: color-mix(in srgb, var(--bg-elev-2) 72%, transparent);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 4%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--mix-light) 4%, transparent);
   transition:
     border-color var(--t) ease,
     box-shadow var(--t) ease;
@@ -734,7 +732,7 @@
 .update-rail-wrap.is-celebrate .update-rail {
   border-color: color-mix(in srgb, var(--accent) 20%, var(--border-subtle));
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 1px 0 var(--gloss-1),
     0 14px 32px -22px color-mix(in srgb, var(--accent) 70%, transparent);
 }
 
@@ -742,20 +740,20 @@
   background:
     linear-gradient(
       135deg,
-      color-mix(in srgb, var(--accent) 88%, #111114) 0%,
-      color-mix(in srgb, var(--purple) 72%, #1b1b1f) 100%
+      color-mix(in srgb, var(--accent) 88%, var(--mix-ink)) 0%,
+      color-mix(in srgb, var(--purple) 72%, var(--mix-ink-2)) 100%
     );
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 1px 0 var(--gloss-3),
     0 8px 20px -12px color-mix(in srgb, var(--accent) 80%, transparent);
 }
 
 .update-rail-wrap.is-celebrate .update-rail-item.is-next .update-rail-label {
-  color: rgba(255, 255, 255, 0.74);
+  color: var(--gloss-ink);
 }
 
 .update-rail-wrap.is-celebrate .update-rail-item.is-next .update-rail-num {
-  color: #fff;
+  color: var(--mix-light);
 }
 
 .update-rail-wrap.is-celebrate .update-rail-arrow {
@@ -908,7 +906,7 @@
   height: 8px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--text) 8%, transparent);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: inset 0 1px 2px var(--shade-1);
   overflow: hidden;
 }
 
@@ -930,7 +928,7 @@
   bottom: 0;
   left: 0;
   width: 46%;
-  background: linear-gradient(100deg, transparent 0%, rgba(255, 255, 255, 0.52) 50%, transparent 100%);
+  background: linear-gradient(100deg, transparent 0%, var(--gloss-5) 50%, transparent 100%);
   transform: translateX(-160%) skewX(-16deg);
   animation: update-bar-sheen 1.9s linear infinite;
 }
@@ -1057,16 +1055,16 @@
 /* 主按钮：品牌蓝紫渐变 + 柔光，而不是默认的纯色块 */
 .update-actions .btn-primary.update-cta,
 .update-actions .btn-primary.update-cta:hover:not(:disabled) {
-  color: #fff;
+  color: var(--mix-light);
   border-color: transparent;
   background:
     linear-gradient(
       135deg,
-      color-mix(in srgb, var(--accent) 95%, #1b1b1f) 0%,
+      color-mix(in srgb, var(--accent) 95%, var(--mix-ink-2)) 0%,
       color-mix(in srgb, var(--accent) 58%, var(--purple)) 100%
     );
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 1px 0 var(--gloss-3),
     0 12px 26px -12px color-mix(in srgb, var(--accent) 78%, transparent);
 }
 
@@ -1074,7 +1072,7 @@
   transform: translateY(-1px);
   filter: brightness(1.07) saturate(1.05);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 1px 0 var(--gloss-4),
     0 16px 32px -12px color-mix(in srgb, var(--accent) 86%, transparent);
 }
 
@@ -1095,7 +1093,7 @@
 .update-actions .btn-primary.update-cta:disabled {
   filter: saturate(0.72);
   opacity: 0.72;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 var(--gloss-2);
 }
 
 .update-actions .btn-secondary.update-cta {
@@ -1124,7 +1122,7 @@
 .update-actions .btn-primary.update-cta-hero {
   position: relative;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 1px 0 var(--gloss-4),
     0 0 0 1px color-mix(in srgb, var(--purple) 34%, transparent),
     0 16px 34px -12px color-mix(in srgb, var(--accent) 86%, transparent),
     0 0 26px -6px color-mix(in srgb, var(--purple) 48%, transparent);
@@ -1132,7 +1130,7 @@
 
 .update-actions .btn-primary.update-cta-hero:hover:not(:disabled) {
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 1px 0 var(--gloss-4),
     0 0 0 1px color-mix(in srgb, var(--purple) 44%, transparent),
     0 20px 40px -12px color-mix(in srgb, var(--accent) 92%, transparent),
     0 0 34px -4px color-mix(in srgb, var(--purple) 58%, transparent);
@@ -1144,7 +1142,7 @@
   align-items: center;
   justify-content: center;
   text-decoration: none;
-  color: #fff;
+  color: var(--mix-light);
 }
 
 .update-actions .btn.is-loading .btn-icon-slot svg,
@@ -1223,7 +1221,7 @@
       color-mix(in srgb, var(--accent) 6%, var(--bg-elev-2)) 0%,
       color-mix(in srgb, var(--bg-elev) 78%, transparent) 100%
     );
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 5%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--mix-light) 5%, transparent);
   text-align: left;
 }
 
@@ -1651,25 +1649,23 @@
 [data-theme='light'] .update-overlay {
   background:
     radial-gradient(110% 80% at 50% 0%, color-mix(in srgb, var(--accent) 8%, transparent) 0%, transparent 58%),
-    color-mix(in srgb, var(--bg-backdrop) 88%, #0f172a);
+    color-mix(in srgb, var(--bg-backdrop) 88%, var(--mix-ink));
   -webkit-backdrop-filter: blur(10px) saturate(1.06);
   backdrop-filter: blur(10px) saturate(1.06);
 }
 
 [data-theme='light'] .update-dialog {
-  border-color: rgba(15, 23, 42, 0.08);
+  border-color: var(--hairline);
   background:
     linear-gradient(
       180deg,
-      #ffffff 0%,
-      color-mix(in srgb, var(--bg-elev-2) 56%, #ffffff) 52%,
-      color-mix(in srgb, var(--bg-elev-2) 86%, #ffffff) 100%
+      var(--mix-light) 0%,
+      color-mix(in srgb, var(--bg-elev-2) 56%, var(--mix-light)) 52%,
+      color-mix(in srgb, var(--bg-elev-2) 86%, var(--mix-light)) 100%
     );
   box-shadow:
-    0 44px 110px -32px rgba(15, 23, 42, 0.34),
     0 26px 70px -36px color-mix(in srgb, var(--accent) 48%, transparent),
-    0 0 0 1px rgba(15, 23, 42, 0.04),
-    inset 0 1px 0 #ffffff;
+    var(--shadow-overlay);
 }
 
 [data-theme='light'] .update-dialog::before {
@@ -1689,79 +1685,79 @@
 }
 
 [data-theme='light'] .update-close {
-  background: rgba(15, 23, 42, 0.045);
+  background: var(--bg-hover);
 }
 
 [data-theme='light'] .update-close:hover {
-  background: rgba(15, 23, 42, 0.085);
+  background: var(--bg-hover-strong);
   border-color: var(--border);
 }
 
 [data-theme='light'] .update-orb {
   box-shadow:
     0 20px 38px -18px color-mix(in srgb, var(--orb-tone) 62%, transparent),
-    0 2px 6px rgba(15, 23, 42, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.34),
-    inset 0 -14px 26px rgba(0, 0, 0, 0.2);
+    0 2px 6px var(--tint-shadow),
+    inset 0 1px 0 var(--gloss-4),
+    inset 0 -14px 26px var(--shade-1);
 }
 
 [data-theme='light'] .update-chip.is-accent {
-  background: color-mix(in srgb, var(--accent) 9%, #fff);
-  color: color-mix(in srgb, var(--accent) 88%, #0f172a);
+  background: color-mix(in srgb, var(--accent) 9%, var(--mix-light));
+  color: color-mix(in srgb, var(--accent) 88%, var(--mix-ink));
 }
 
 [data-theme='light'] .update-chip.is-success {
-  background: color-mix(in srgb, var(--success) 9%, #fff);
-  color: color-mix(in srgb, var(--success) 88%, #0f172a);
+  background: color-mix(in srgb, var(--success) 9%, var(--mix-light));
+  color: color-mix(in srgb, var(--success) 88%, var(--mix-ink));
 }
 
 [data-theme='light'] .update-chip.is-warn {
-  background: color-mix(in srgb, var(--warn) 10%, #fff);
-  color: color-mix(in srgb, var(--warn) 86%, #0f172a);
+  background: color-mix(in srgb, var(--warn) 10%, var(--mix-light));
+  color: color-mix(in srgb, var(--warn) 86%, var(--mix-ink));
 }
 
 [data-theme='light'] .update-chip.is-danger {
-  background: color-mix(in srgb, var(--danger) 8%, #fff);
-  color: color-mix(in srgb, var(--danger) 88%, #0f172a);
+  background: color-mix(in srgb, var(--danger) 8%, var(--mix-light));
+  color: color-mix(in srgb, var(--danger) 88%, var(--mix-ink));
 }
 
 [data-theme='light'] .update-fact {
-  background: color-mix(in srgb, var(--bg-elev-2) 74%, #fff);
+  background: color-mix(in srgb, var(--bg-elev-2) 74%, var(--mix-light));
   border-color: var(--border);
 }
 
 [data-theme='light'] .update-rail {
-  background: color-mix(in srgb, var(--bg-elev-2) 82%, #fff);
+  background: color-mix(in srgb, var(--bg-elev-2) 82%, var(--mix-light));
   border-color: var(--border);
-  box-shadow: inset 0 1px 0 #fff;
+  box-shadow: inset 0 1px 0 var(--mix-light);
 }
 
 [data-theme='light'] .update-rail-item.is-next {
   background: linear-gradient(
     135deg,
-    color-mix(in srgb, var(--accent) 11%, #fff) 0%,
-    color-mix(in srgb, var(--purple) 10%, #fff) 100%
+    color-mix(in srgb, var(--accent) 11%, var(--mix-light)) 0%,
+    color-mix(in srgb, var(--purple) 10%, var(--mix-light)) 100%
   );
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 [data-theme='light'] .update-rail-item.is-next .update-rail-num {
-  color: color-mix(in srgb, var(--accent) 72%, #0f172a);
+  color: color-mix(in srgb, var(--accent) 72%, var(--mix-ink));
 }
 
 [data-theme='light'] .update-notes-scroll {
   border-color: var(--border);
-  background: color-mix(in srgb, #ffffff 78%, var(--bg-elev-2));
-  box-shadow: 0 1px 0 #fff inset;
+  background: color-mix(in srgb, var(--mix-light) 78%, var(--bg-elev-2));
+  box-shadow: 0 1px 0 var(--mix-light) inset;
 }
 
 [data-theme='light'] .update-note.is-bullet::before {
-  background: color-mix(in srgb, var(--accent) 62%, #0f172a);
+  background: color-mix(in srgb, var(--accent) 62%, var(--mix-ink));
 }
 
 [data-theme='light'] .update-bar {
-  background: rgba(15, 23, 42, 0.075);
-  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+  background: var(--bg-hover-strong);
+  box-shadow: inset 0 1px 2px var(--hairline);
 }
 
 [data-theme='light'] .update-guide {
@@ -1769,36 +1765,36 @@
   background:
     linear-gradient(
       180deg,
-      color-mix(in srgb, var(--accent) 5%, #ffffff) 0%,
-      color-mix(in srgb, var(--bg-elev-2) 52%, #ffffff) 100%
+      color-mix(in srgb, var(--accent) 5%, var(--mix-light)) 0%,
+      color-mix(in srgb, var(--bg-elev-2) 52%, var(--mix-light)) 100%
     );
-  box-shadow: inset 0 1px 0 #fff;
+  box-shadow: inset 0 1px 0 var(--mix-light);
 }
 
 [data-theme='light'] .update-step-no {
-  background: color-mix(in srgb, var(--accent) 9%, #fff);
+  background: color-mix(in srgb, var(--accent) 9%, var(--mix-light));
   border-color: color-mix(in srgb, var(--accent) 26%, transparent);
-  color: color-mix(in srgb, var(--accent) 88%, #0f172a);
+  color: color-mix(in srgb, var(--accent) 88%, var(--mix-ink));
 }
 
 [data-theme='light'] .update-installing {
   background:
     linear-gradient(
       135deg,
-      color-mix(in srgb, var(--accent) 6%, #fff) 0%,
-      color-mix(in srgb, var(--purple) 5%, #fff) 100%
+      color-mix(in srgb, var(--accent) 6%, var(--mix-light)) 0%,
+      color-mix(in srgb, var(--purple) 5%, var(--mix-light)) 100%
     );
   border-color: color-mix(in srgb, var(--accent) 18%, var(--border));
 }
 
 [data-theme='light'] .update-error {
-  background: color-mix(in srgb, var(--warn-soft) 90%, #fff);
+  background: color-mix(in srgb, var(--warn-soft) 90%, var(--mix-light));
   border-color: color-mix(in srgb, var(--warn) 26%, transparent);
 }
 
 [data-theme='light'] .update-foot {
   border-top-color: var(--border);
-  background: color-mix(in srgb, var(--bg-elev-2) 62%, #ffffff);
+  background: color-mix(in srgb, var(--bg-elev-2) 62%, var(--mix-light));
 }
 
 [data-theme='light'] .update-actions .btn-primary.update-cta,
@@ -1806,7 +1802,7 @@
   background:
     linear-gradient(
       135deg,
-      color-mix(in srgb, var(--accent) 96%, #1b1b1f) 0%,
+      color-mix(in srgb, var(--accent) 96%, var(--mix-ink-2)) 0%,
       color-mix(in srgb, var(--purple) 78%, var(--accent)) 100%
     );
 }
@@ -1815,16 +1811,16 @@
 [data-theme='light'] .update-actions .btn-secondary.update-cta:focus-visible,
 [data-theme='light'] .update-actions .update-later:focus-visible {
   box-shadow:
-    0 0 0 2px #ffffff,
+    0 0 0 2px var(--mix-light),
     0 0 0 4px color-mix(in srgb, var(--accent) 52%, transparent);
 }
 
 [data-theme='light'] .update-orb.is-success {
-  --orb-tone: color-mix(in srgb, var(--success) 88%, #0c7a4b);
+  --orb-tone: color-mix(in srgb, var(--success) 88%, var(--mix-ink));
 }
 
 [data-theme='light'] .update-orb.is-warn {
-  --orb-tone: color-mix(in srgb, var(--warn) 88%, #c2831f);
+  --orb-tone: color-mix(in srgb, var(--warn) 88%, var(--mix-ink));
 }
 
 /* --------------------------------------------------------------------------
