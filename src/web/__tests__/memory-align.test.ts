@@ -101,27 +101,28 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
   });
 
   test('候选记忆：触发词捕获 → 会话摘要列出 → 裁决 24h 生效', () => {
-    // 既无正式记忆也无候选（冷启动死锁修复）：仍注入最小记忆指引块并落库缓存，让模型知道何时/如何用 memory 工具
+    // 既无正式记忆也无候选（冷启动死锁修复）：仍注入最小记忆指引块并落库缓存，让模型知道何时/如何用具名记忆工具
     const emptyDigest = svc.getSessionDigest('s-empty', 'ws-1', { workspacePath: 'D:\\proj' });
     expect(emptyDigest.block).toContain('<memory-context>');
     expect(emptyDigest.block).toContain('</memory-context>');
-    expect(emptyDigest.block).toContain('Use the memory tool');
-    expect(emptyDigest.block).toContain('action=add');
-    expect(emptyDigest.block).toContain('action=decide');
+    expect(emptyDigest.block).toContain('search_memory');
+    expect(emptyDigest.block).toContain('list_memories');
+    expect(emptyDigest.block).toContain('add_memory');
+    expect(emptyDigest.block).toContain('decide_memory_candidate');
     expect(emptyDigest.block).not.toContain('\n[global]');
     expect(emptyDigest.block).not.toContain('[candidates]');
     expect(emptyDigest.tokens).toBe(Math.ceil(emptyDigest.block.length / 4));
     // 冷启动指引同样按会话缓存（复用同一份文本）
     expect(svc.getSessionDigest('s-empty', 'ws-1', { workspacePath: 'D:\\proj' }).block).toBe(emptyDigest.block);
 
-    // 仅有候选、没有任何正式记忆：仍注入候选段与 memory 工具使用指引
+    // 仅有候选、没有任何正式记忆：仍注入候选段与具名记忆工具使用指引
     svc.captureCandidate('session-abcdef123456', 'ws-1', '以后回复请记住用简体中文');
     const candidateDigest = svc.getSessionDigest('s-empty', 'ws-1', { workspacePath: 'D:\\proj' });
     expect(candidateDigest.block).toContain('<memory-context>');
     expect(candidateDigest.block).toContain('[candidates]');
     expect(candidateDigest.block).toContain('简体中文');
     expect(candidateDigest.block).toContain('model has not judged it yet');
-    expect(candidateDigest.block).toContain('Use the memory tool');
+    expect(candidateDigest.block).toContain('decide_memory_candidate');
     expect(candidateDigest.block).not.toContain('\n[global]');
     expect(candidateDigest.block).not.toContain('\n[project ');
     expect(candidateDigest.tokens).toBe(Math.ceil(candidateDigest.block.length / 4));
@@ -214,7 +215,7 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
     expect(svc.listArchive(null).length).toBe(0);
   });
 
-  test('会话摘要预算：超出 maxChars 时丢弃旧条目并提示用 memory 工具检索', () => {
+  test('会话摘要预算：超出 maxChars 时丢弃旧条目并提示用 search_memory 检索', () => {
     for (let i = 0; i < 6; i++) {
       now += 1000;
       svc.create({ content: `第${i}条长期偏好：${'内容'.repeat(10)}`, scope: 'user', category: 'preference' });
@@ -222,7 +223,7 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
     svc.updateSettings({ maxInjected: 16, maxChars: 400 });
     const digest = svc.getSessionDigest('s-budget', 'ws-1');
     expect(digest.block.length).toBeLessThan(1400);
-    expect(digest.block).toContain('use the memory tool to search');
+    expect(digest.block).toContain('search_memory');
     expect(digest.block).toContain('第5条'); // 新条目保留
   });
 
