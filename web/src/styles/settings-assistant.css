@@ -340,6 +340,253 @@
   color: var(--text-4);
 }
 
+/* 建议主体：有 action 时整行是 <button>（可点击），否则是普通 div */
+.asst-suggestion-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+button.asst-suggestion-main.is-actionable {
+  cursor: pointer;
+  padding: 6px 8px;
+  margin: -6px -4px -6px -8px;
+  border-radius: 8px;
+  transition: background var(--t-fast) ease;
+}
+button.asst-suggestion-main.is-actionable:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+button.asst-suggestion-main.is-actionable:hover:not(:disabled) .asst-suggestion-text strong,
+button.asst-suggestion-main.is-actionable:hover:not(:disabled) .asst-suggestion-cta,
+button.asst-suggestion-main.is-actionable:hover:not(:disabled) .asst-suggestion-chevron {
+  color: var(--accent);
+}
+button.asst-suggestion-main.is-actionable:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+button.asst-suggestion-main.is-actionable:disabled {
+  cursor: progress;
+  opacity: 0.72;
+}
+.asst-suggestion-cta {
+  flex-shrink: 0;
+  align-self: center;
+  max-width: 38%;
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color var(--t-fast) ease;
+}
+.asst-suggestion-text .asst-suggestion-meta {
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+}
+.asst-suggestion-dismiss {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  margin-top: 1px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-4);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 560;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--t-fast) ease, background var(--t-fast) ease, border-color var(--t-fast) ease;
+}
+.asst-suggestion-dismiss:hover:not(:disabled) {
+  color: var(--text-2);
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+.asst-suggestion-dismiss:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.asst-suggestion-dismiss:disabled {
+  cursor: progress;
+  opacity: 0.72;
+}
+
+/* 已忽略的建议 */
+.asst-suggestions-dismissed .asst-suggestions-head svg {
+  color: var(--text-4);
+}
+.asst-dismissed-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.asst-dismissed-list li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 13px;
+}
+.asst-dismissed-list li + li {
+  border-top: 1px solid var(--border-subtle);
+}
+.asst-dismissed-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.asst-dismissed-text strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+.asst-dismissed-text span {
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-4);
+  overflow-wrap: anywhere;
+}
+.asst-dismissed-restore {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 560;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color var(--t-fast) ease, color var(--t-fast) ease;
+}
+.asst-dismissed-restore:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.asst-dismissed-restore:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.asst-dismissed-restore:disabled {
+  cursor: progress;
+  opacity: 0.72;
+}
+
+/* 度量窗口说明与上一窗口对比 */
+.asst-window {
+  margin-bottom: 10px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.asst-window.is-fallback {
+  border-color: var(--warn-border);
+  background: var(--warn-soft);
+}
+.asst-window-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 9px;
+}
+.asst-window-label {
+  font-size: 11.5px;
+  font-weight: 620;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.asst-window-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--warn);
+}
+.asst-window-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.asst-window-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+}
+.asst-window.is-fallback .asst-window-stat {
+  background: var(--bg-elev);
+  border-color: var(--border);
+}
+.asst-window-stat-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  letter-spacing: 0.02em;
+}
+.asst-window-stat-value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 680;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.asst-window-stat-delta {
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--text-4);
+  white-space: nowrap;
+}
+.asst-window-stat-delta.is-good {
+  color: var(--success);
+}
+.asst-window-stat-delta.is-bad {
+  color: var(--danger);
+}
+.asst-window-stat-prev {
+  font-size: 10.5px;
+  color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+}
+.asst-window-note {
+  margin: 8px 0 0;
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--text-4);
+}
+
 /* 设置 · 单次运行最大推理轮数 */
 .asst-iter-row {
   display: flex;
@@ -425,13 +672,28 @@
   .asst-metrics-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .asst-window-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 @media (max-width: 620px) {
   .asst-metrics-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+  .asst-window-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .asst-policy-row {
     align-items: flex-start;
     flex-direction: column;
+  }
+  .asst-suggestion-list li {
+    flex-wrap: wrap;
+  }
+  .asst-suggestion-dismiss {
+    margin-left: auto;
+  }
+  .asst-suggestion-cta {
+    max-width: 100%;
   }
 }
