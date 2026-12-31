@@ -417,7 +417,7 @@
   color: var(--text-2);
   font-size: 11px;
   cursor: pointer;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--shadow-sm);
 }
 
 .subagent-follow-btn:hover {

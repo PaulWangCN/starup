@@ -1,53 +1,33 @@
 /* ==========================================================================
    2.8 代码图谱 · Code Intelligence
    本地增量索引控制台：状态 / 概览 / 依赖图谱 / 符号检索 / Agent 接入设置。
-   颜色全部来自 tokens.css 的语义变量与下方按主题定义的语言色板。
+   颜色全部来自 tokens.css 的语义变量（含 --lang-* 语言色板），本文件不再写死颜色。
    ========================================================================== */
 
-/* ---------- 语言色板（通过 --cg-lang 被节点、色条、圆点继承） ---------- */
-.cg-lang-ts { --cg-lang: #4c8bd6; }
-.cg-lang-js { --cg-lang: #f4c74a; }
-.cg-lang-py { --cg-lang: #3fc1b0; }
-.cg-lang-go { --cg-lang: #2fb8e6; }
-.cg-lang-rs { --cg-lang: #d9804f; }
-.cg-lang-java { --cg-lang: #e5675f; }
-.cg-lang-kotlin { --cg-lang: #7bc6a4; }
-.cg-lang-c { --cg-lang: #8fa3bf; }
-.cg-lang-cpp { --cg-lang: #e58fb0; }
-.cg-lang-cs { --cg-lang: #c9a25e; }
-.cg-lang-rb { --cg-lang: #f07f8f; }
-.cg-lang-php { --cg-lang: #4fb3c9; }
-.cg-lang-swift { --cg-lang: #ff9f43; }
-.cg-lang-css { --cg-lang: #e58fb0; }
-.cg-lang-html { --cg-lang: #ff8a5c; }
-.cg-lang-json { --cg-lang: #b7c15a; }
-.cg-lang-yaml { --cg-lang: #e0a45c; }
-.cg-lang-md { --cg-lang: #6fa8c9; }
-.cg-lang-sh { --cg-lang: #7bd389; }
-.cg-lang-sql { --cg-lang: #d9a066; }
-.cg-lang-other { --cg-lang: #8b97a8; }
-
-[data-theme='light'] .cg-lang-ts { --cg-lang: #2a6fbe; }
-[data-theme='light'] .cg-lang-js { --cg-lang: #b8860b; }
-[data-theme='light'] .cg-lang-py { --cg-lang: #0f9384; }
-[data-theme='light'] .cg-lang-go { --cg-lang: #0f8fbc; }
-[data-theme='light'] .cg-lang-rs { --cg-lang: #c25a26; }
-[data-theme='light'] .cg-lang-java { --cg-lang: #cf4a43; }
-[data-theme='light'] .cg-lang-kotlin { --cg-lang: #1f8a6a; }
-[data-theme='light'] .cg-lang-c { --cg-lang: #5f7391; }
-[data-theme='light'] .cg-lang-cpp { --cg-lang: #c2557f; }
-[data-theme='light'] .cg-lang-cs { --cg-lang: #8a6a1f; }
-[data-theme='light'] .cg-lang-rb { --cg-lang: #d4475e; }
-[data-theme='light'] .cg-lang-php { --cg-lang: #1f7f99; }
-[data-theme='light'] .cg-lang-swift { --cg-lang: #d97a12; }
-[data-theme='light'] .cg-lang-css { --cg-lang: #b83e7a; }
-[data-theme='light'] .cg-lang-html { --cg-lang: #d9612f; }
-[data-theme='light'] .cg-lang-json { --cg-lang: #7c8a1f; }
-[data-theme='light'] .cg-lang-yaml { --cg-lang: #a8701f; }
-[data-theme='light'] .cg-lang-md { --cg-lang: #3f7fa3; }
-[data-theme='light'] .cg-lang-sh { --cg-lang: #1f8f4a; }
-[data-theme='light'] .cg-lang-sql { --cg-lang: #9c6a2a; }
-[data-theme='light'] .cg-lang-other { --cg-lang: #7b8798; }
+/* ---------- 语言色板（通过 --cg-lang 被节点、色条、圆点继承）
+   两套主题的语言色都在 tokens.css 的 --lang-* 里，这里只做「语言 → 令牌」映射，
+   因此新增主题时无需再改本文件。 ---------- */
+.cg-lang-ts { --cg-lang: var(--lang-ts); }
+.cg-lang-js { --cg-lang: var(--lang-js); }
+.cg-lang-py { --cg-lang: var(--lang-py); }
+.cg-lang-go { --cg-lang: var(--lang-go); }
+.cg-lang-rs { --cg-lang: var(--lang-rs); }
+.cg-lang-java { --cg-lang: var(--lang-java); }
+.cg-lang-kotlin { --cg-lang: var(--lang-kotlin); }
+.cg-lang-c { --cg-lang: var(--lang-c); }
+.cg-lang-cpp { --cg-lang: var(--lang-cpp); }
+.cg-lang-cs { --cg-lang: var(--lang-cs); }
+.cg-lang-rb { --cg-lang: var(--lang-rb); }
+.cg-lang-php { --cg-lang: var(--lang-php); }
+.cg-lang-swift { --cg-lang: var(--lang-swift); }
+.cg-lang-css { --cg-lang: var(--lang-css); }
+.cg-lang-html { --cg-lang: var(--lang-html); }
+.cg-lang-json { --cg-lang: var(--lang-json); }
+.cg-lang-yaml { --cg-lang: var(--lang-yaml); }
+.cg-lang-md { --cg-lang: var(--lang-md); }
+.cg-lang-sh { --cg-lang: var(--lang-sh); }
+.cg-lang-sql { --cg-lang: var(--lang-sql); }
+.cg-lang-other { --cg-lang: var(--lang-other); }
 
 /* ---------- 页面骨架与页头 ---------- */
 .cg-page {
@@ -1716,8 +1696,8 @@
 
 [data-theme='light'] .cg-art-hub-glow { opacity: 0.1; }
 [data-theme='light'] .cg-art-links path.is-soft { opacity: 0.55; }
-[data-theme='light'] .cg-art-node .cg-art-disc { stroke: #ffffff; }
-[data-theme='light'] .cg-node .cg-node-disc { stroke: #ffffff; }
+[data-theme='light'] .cg-art-node .cg-art-disc { stroke: var(--mix-light); }
+[data-theme='light'] .cg-node .cg-node-disc { stroke: var(--mix-light); }
 [data-theme='light'] .cg-stat,
 [data-theme='light'] .cg-ribbon { box-shadow: var(--shadow-sm); }
 

@@ -14,10 +14,9 @@ import {
   formatContextWindow,
   formatPriceUsd,
   pricingSourceLabel,
-  resolveModelPricing,
-  resolveModelWindow,
   windowSourceLabel,
 } from '../../lib/modelCatalog';
+import type { ModelCatalog } from '../../hooks/useModelCatalog';
 import { useToast } from '../ToastProvider';
 import { Badge, Button, Field, IconButton, Input, Modal, Select } from '../ui';
 
@@ -49,12 +48,14 @@ export interface ProviderModalProps {
   open: boolean;
   /** null 表示新建 */
   provider: ProviderConfig | null;
+  /** 内置模型目录（由页面按需异步加载后传入，用于解析上下文窗口与参考价格） */
+  modelCatalog: ModelCatalog;
   onClose: () => void;
   /** apiKeyEntered 仅新建时非空；页面现在会自行同步过期目录，此参数保留兼容 */
   onSaved: (provider: ProviderConfig, created: boolean, apiKeyEntered: string) => void;
 }
 
-export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModalProps) {
+export function ProviderModal({ open, provider, modelCatalog, onClose, onSaved }: ProviderModalProps) {
   const toast = useToast();
   const isEdit = !!provider;
 
@@ -264,8 +265,8 @@ export function ProviderModal({ open, provider, onClose, onSaved }: ProviderModa
   const fallbackMaxOutputTokens =
     maxTokens.trim() !== '' && Number.isFinite(Number(maxTokens)) && Number(maxTokens) > 0 ? Number(maxTokens) : undefined;
   const priceNow = Date.now();
-  const windowOf = (m: ModelDraft) => resolveModelWindow(m.id, m, { ...catalogQuery, fallbackMaxOutputTokens });
-  const pricingOf = (m: ModelDraft) => resolveModelPricing(kind, m.id, m, priceNow, catalogQuery);
+  const windowOf = (m: ModelDraft) => modelCatalog.resolveModelWindow(m.id, m, { ...catalogQuery, fallbackMaxOutputTokens });
+  const pricingOf = (m: ModelDraft) => modelCatalog.resolveModelPricing(kind, m.id, m, priceNow, catalogQuery);
 
   /**
    * 直接向厂商 /models 拉取目录（不依赖先保存配置）。
