@@ -1641,6 +1641,12 @@
   background: var(--bg);
 }
 
+/* 输入区正上方插槽（由父级经 ChatPanel.composerTop 注入，如任务页执行进度条；不传则不渲染） */
+.chat-composer-top {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
 .composer {
   max-width: var(--read-measure, 760px);
   margin: 0 auto;

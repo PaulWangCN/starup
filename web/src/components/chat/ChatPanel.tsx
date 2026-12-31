@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -57,6 +57,8 @@ export interface ChatPanelProps {
   onRunEnd?: () => void;
   onGoBoard?: () => void;
   onGoModels?: () => void;
+  /** 输入区正上方的插槽（在消息滚动区之外，固定在 Composer 上方）；任务页用它放执行进度条，对话页不传则不渲染。 */
+  composerTop?: ReactNode;
   /** 把会话/本轮用量上报给父级（如任务页右栏的「用量与预算」卡）。 */
   onUsage?: (usage: SessionUsageView | null) => void;
 }
@@ -96,6 +98,7 @@ export function ChatPanel({
   onRunEnd,
   onGoBoard,
   onGoModels,
+  composerTop,
   onUsage,
 }: ChatPanelProps) {
   const toast = useToast();
@@ -925,6 +928,8 @@ export function ChatPanel({
             onMove={moveQueued}
             onEdit={editQueuedText}
           />
+
+          {composerTop && <div className="chat-composer-top">{composerTop}</div>}
 
           <Composer
             running={running}

@@ -36,7 +36,7 @@ import { Button, Badge, Modal } from '../components/ui';
 import { AcceptanceReportModal } from '../components/task/AcceptanceReportModal';
 import { LiveElapsed } from '../components/task/LiveElapsed';
 import { TeamConstellation } from '../components/task/TeamConstellation';
-import { DeliveryChip, DeliveryStatusBadge, TaskOutcomePanel } from '../components/task/DeliveryStatus';
+import { DeliveryChip, TaskOutcomePanel } from '../components/task/DeliveryStatus';
 import { ChatPanel } from '../components/chat/ChatPanel';
 import {
   BrainBlock,
@@ -55,12 +55,8 @@ import {
   isAttentionWaiting,
   normalizePhase,
   pauseKindHint,
-  phaseDisplayLabel,
-  PHASE_ORDER,
   readableMultiline,
-  taskAttentionHint,
   taskStatusDisplayLabel,
-  taskStatusNextText,
 } from '../lib/taskStatusText';
 import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
 import { groupVerificationFindings, parseVerificationRecord, stripVerificationBlock } from '../lib/verification';
@@ -645,7 +641,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const reviewRuns = (wf?.runs ?? []).filter((r) => r.kind === 'review');
   const ended = phase === 'done' || phase === 'cancelled';
   // 已完成：验收通过后任务即结束（交付记录不再是一个阶段）。
-  // 概览「此刻」卡片在此时展示交付结果模块；交付失败/合并冲突通过 attention + 交付徽标提示。
+  // 概览主列此时展示交付结果模块；交付失败/合并冲突通过 attention 横幅 + 头部交付徽标提示。
   const completedState = ended && phase !== 'cancelled';
   // 交付冲突文件（用于 attention=delivery 的横幅/提示补充展示）。
   const deliveryConflictFiles = deliveryView?.conflictFiles ?? [];
@@ -656,7 +652,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
   // 待你处理：执行中且后端给出了 attention（等你回答/回复/确认、待审批、失败等），
   // 或已完成但仍有 approval / question 在等你（审批、验收后冲突处理回合的提问）；与看板「待你处理」列同口径。
   const attentionWaiting = isAttentionWaiting(phase, attention);
-  const attentionHint = taskAttentionHint(attention);
   // 概览面向用户的统一叫法：AI（把后端默认的「总控 / 总控助手」这类旧名称收敛掉，仅影响展示）。
   const rawAgentName = (session?.agentName ?? '').trim();
   const aiLabel = rawAgentName && !/总控/.test(rawAgentName) ? rawAgentName : 'AI';
@@ -673,32 +668,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
           ? 'AI 正在汇总验证'
           : 'AI 正在推进任务';
   const showCancel = !!wf?.canCancel && phase !== 'cancelled' && !ended;
-
-  // 「此刻」一句话结论：同一状态只在这一处做主表述（待验收不再与内部卡标题重复）。
-  const nowTitle = completedState
-    ? attentionWaiting
-      ? unifyTerms(
-          taskStatusNextText(phase, {
-            running,
-            pauseKind: plan?.pauseKind,
-            attention,
-            verificationCap: !!verificationDecision,
-          }),
-        )
-      : '任务已完成'
-    : verificationDecision
-      ? `AI 验证连续 ${verificationDecision.rounds} 轮未通过，等你决定：继续修复、打回重做或验收当前交付`
-      : phase === 'awaiting_acceptance'
-        // 状态由头部阶段药丸 / 阶段条承担；此刻标题只点出要做什么，避免同一状态在首屏反复断言。
-        ? '请查看交付：接受交付，或打回重做'
-        : unifyTerms(
-            taskStatusNextText(phase, {
-              running,
-              pauseKind: plan?.pauseKind,
-              attention,
-              verificationCap: !!verificationDecision,
-            }),
-          );
 
   const latestReview = reviewArtifacts.length > 0 ? [...reviewArtifacts].sort((a, b) => b.createdAt - a.createdAt)[0] : null;
   // 结构化记录优先（passed 由后端根据未解决的 important finding 判定）；旧格式回退到标题判断。
@@ -785,12 +754,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
       '已下发处理指令，任务回到执行中',
     );
   };
-  const lastActivityAt = useMemo(() => {
-    let latest = session?.updatedAt ?? 0;
-    for (const ev of events) latest = Math.max(latest, ev.endedAt ?? ev.startedAt ?? 0);
-    return latest;
-  }, [events, session?.updatedAt]);
-  const waitingLong = running && lastActivityAt > 0 && nowTick - lastActivityAt >= 2 * 60 * 1000;
   /** 已完成任务的「继续反馈」按钮：滚动到对话区并聚焦其中的 textarea（由 ChatPanel 内的 Composer 渲染）。 */
   const focusChatComposer = () => {
     const wrap = chatPanelRef.current;
@@ -798,6 +761,29 @@ export function TaskPage({ taskId }: { taskId: string }) {
     wrap.scrollIntoView({ block: 'center', behavior: 'smooth' });
     wrap.querySelector('textarea')?.focus();
   };
+
+  /** 执行进度：经 ChatPanel 的 composerTop 插槽渲染在对话输入框正上方（主列不再重复渲染一份）。 */
+  const chatProgress = (
+    <div className="task-progress" aria-label="执行进度">
+      <div className="task-progress-label">
+        <span>
+          {workers.length > 0
+            ? activeWorkers > 0
+              ? `AI 正在协调 ${activeWorkers}/${workers.length} 个子代理执行`
+              : `子代理已汇报 ${finishedWorkers}/${workers.length}`
+            : activeController
+              ? 'AI 正在分析任务，尚未派发子代理'
+              : '还没有派发子代理'}
+        </span>
+        {workers.length > 0 && <span>{Math.round((finishedWorkers / workers.length) * 100)}%</span>}
+      </div>
+      {workers.length > 0 && (
+        <div className="task-progress-track">
+          <div className="task-progress-fill" style={{ width: `${(finishedWorkers / workers.length) * 100}%` }} />
+        </div>
+      )}
+    </div>
+  );
 
 
   if (loading && !wf) {
@@ -823,9 +809,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
       </div>
     );
   }
-
-  const normalizedPhase = normalizePhase(phase);
-  const stageIndex = phase === 'cancelled' ? 0 : PHASE_ORDER.indexOf(normalizedPhase);
 
   return (
     <div className="task-page">
@@ -865,6 +848,14 @@ export function TaskPage({ taskId }: { taskId: string }) {
             >
               <History size={14} /> 检查点
               {(wf?.checkpoints?.length ?? 0) > 0 && <span className="task-ckpt-count">{wf?.checkpoints?.length ?? 0}</span>}
+            </button>
+            <button
+              type="button"
+              className="task-back"
+              onClick={() => setTeamOpen(true)}
+              title="子代理团队：查看任务计划、子代理汇报与最近动态"
+            >
+              <Users size={14} /> 子代理团队{workers.length > 0 ? ` · ${workers.length}` : ''}
             </button>
           </div>
         </div>
@@ -946,23 +937,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             )}
           </div>
         </div>
-
-        <div className="task-phasebar" aria-label="任务进度">
-          {PHASE_ORDER.map((p, i) => {
-            const state = phase === 'cancelled' ? (i === 0 ? 'done' : 'todo') : i < stageIndex ? 'done' : i === stageIndex ? 'current' : 'todo';
-            // 当前高亮段在待你处理时显示「待你处理」（与看板列名一致），其余段沿用阶段名。
-            const label = state === 'current' && attentionWaiting ? '待你处理' : phaseDisplayLabel(p);
-            return (
-              <div key={p} className={cx('task-phasebar-seg', `is-${state}`)}>
-                <span className="task-phasebar-dot">{state === 'done' ? <Check size={11} /> : i + 1}</span>
-                <span className="task-phasebar-label">{label}</span>
-              </div>
-            );
-          })}
-          {phase === 'cancelled' && <span className="task-cancelled-tag">任务已取消</span>}
-        </div>
       </header>
-
 
       {showRelations && (
         <section className="task-card task-rel-card">
@@ -1147,7 +1122,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         >
           <AlertTriangle size={16} />
           <div>
-            {/* 待验收不重复渲染「开发完成，等你验收」横幅：主表述由概览「此刻」标题承担（同屏只保留一处）。 */}
+            {/* 待验收不渲染横幅（attention.kind === 'acceptance' 已在上层排除）：结论与操作由下方验收决定区承担。 */}
             <strong>{unifyTerms(attention.title)}</strong>
             <p>{unifyTerms(attention.detail)}</p>
             {attention.kind === 'delivery' && deliveryConflictFiles.length > 0 && (
@@ -1188,84 +1163,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
       {tab === 'overview' && (
         <div className="task-overview">
           <div className="task-col-main">
-            {/* 任务状态与执行进度：置于对话上方 */}
-            <section className="task-card task-pulse-card">
-              <div className="task-now-head">
-                <div>
-                  <div className="task-eyebrow">当前进展</div>
-                  <h2 className="task-now-title">{nowTitle}</h2>
-                </div>
-                <div className="task-pulse-tools">
-                  {attentionWaiting ? (
-                    <span className="task-phase-pill is-attention is-small">待你处理</span>
-                  ) : (
-                    <>
-                      {/* 待验收 / 已完成不是「进行中」：running 仅作为执行期（developing）的展示信号。 */}
-                      {running && phase === 'developing' && waitingLong && !wf?.rateLimit && (
-                        <span
-                          className="task-stale-chip"
-                          title={`最近一次动态：${lastActivityAt ? fmtTime(lastActivityAt) : '未知'}`}
-                        >
-                          <AlertTriangle size={13} /> 已 {Math.max(1, Math.floor((nowTick - lastActivityAt) / 60000))} 分钟无新动态
-                        </span>
-                      )}
-                      {running && phase === 'developing' && (!waitingLong || !!wf?.rateLimit) && (
-                        <span className="task-running-chip">
-                          <Loader2 size={13} className="spin" /> 进行中
-                        </span>
-                      )}
-                    </>
-                  )}
-                  {completedState && !attentionWaiting && (
-                    <DeliveryStatusBadge delivery={deliveryView} acceptedAt={acceptedAt} />
-                  )}
-                  <Button size="sm" variant="secondary" icon={<Users size={13} />} onClick={() => setTeamOpen(true)}>
-                    子代理团队{workers.length > 0 ? ` · ${workers.length}` : ''}
-                  </Button>
-                </div>
-              </div>
-              {attentionWaiting && attentionHint && <p className="task-now-hint">{unifyTerms(attentionHint)}</p>}
-              {!attentionWaiting && running && phase === 'developing' && waitingLong && !wf?.rateLimit && (
-                <p className="task-now-hint">
-                  AI 可能仍在思考，或在执行一条较长的命令。可以在下方对话查看最新回复；若持续没有变化，可先暂停任务等待排查。
-                </p>
-              )}
-              {phase === 'cancelled' && (
-                <div className="task-placeholder">
-                  <AlertTriangle size={16} />
-                  <div>
-                    <strong>任务已取消</strong>
-                    <p>历史记录与产出物仍保留。如需重新开始，请新建任务。</p>
-                  </div>
-                </div>
-              )}
-              <div className="task-progress" aria-label="执行进度">
-                <div className="task-progress-label">
-                  <span>
-                    {workers.length > 0
-                      ? activeWorkers > 0
-                        ? `AI 正在协调 ${activeWorkers}/${workers.length} 个子代理执行`
-                        : `子代理已汇报 ${finishedWorkers}/${workers.length}`
-                      : activeController
-                        ? 'AI 正在分析任务，尚未派发子代理'
-                        : '还没有派发子代理'}
-                  </span>
-                  {workers.length > 0 && <span>{Math.round((finishedWorkers / workers.length) * 100)}%</span>}
-                </div>
-                {workers.length > 0 && (
-                  <div className="task-progress-track">
-                    <div className="task-progress-fill" style={{ width: `${(finishedWorkers / workers.length) * 100}%` }} />
-                  </div>
-                )}
-              </div>
-
-              {plan?.error && (
-                <div className="task-inline-error">
-                  <AlertTriangle size={13} /> {unifyTerms(plan.error)}
-                </div>
-              )}
-            </section>
-
             {phase !== 'cancelled' && isPaused && verificationDecision && (
               <div className={cx('task-pause-reason', 'is-danger', 'has-decision')}>
                 <strong>AI 验证连续 {verificationDecision.rounds}/{verificationDecision.max} 轮未通过</strong>
@@ -1665,6 +1562,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   initialSession={session}
                   onSessionUpdated={(next) => setSession((prev) => keepIfSame(prev, next))}
                   onGoModels={() => navigate('/models')}
+                  composerTop={chatProgress}
                   onUsage={setUsage}
                 />
               </div>

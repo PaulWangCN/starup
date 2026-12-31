@@ -22,9 +22,6 @@ export function pauseKindHint(kind: UiPauseKind | null | undefined): string {
   return kind ? PAUSE_KIND_TEXT[kind]?.hint ?? '' : '';
 }
 
-/** 新总控模式下的阶段顺序：需求澄清在对话中完成，验证随执行与验收单呈现，验收通过即进入已完成。 */
-export const PHASE_ORDER: TaskPhase[] = ['developing', 'awaiting_acceptance', 'done'];
-
 /** 把后端可能下发的旧/新阶段字符串归一为当前 TaskPhase 集合，便于高亮与文案分发。 */
 export function normalizePhase(phase: string | null | undefined): TaskPhase {
   switch (phase) {
@@ -81,42 +78,6 @@ export function phaseDisplayLabel(phase: string | null | undefined): string {
   }
 }
 
-/** 一句话告诉用户现在该做什么（任务主页顶部与看板卡片共用）。 */
-export function nextActionText(
-  phase: TaskPhase | string,
-  ctx?: { running?: boolean; pauseKind?: UiPauseKind | null; verificationCap?: boolean }
-): string {
-  const raw = phase || '';
-  if (raw === 'cancelled') return '任务已取消，历史记录与产出仍保留。';
-  if (normalizePhase(raw) === 'done') {
-    return '任务已完成；如需调整，直接在任务对话里发消息，总控会在本任务中继续修改。';
-  }
-  const paused = ctx?.pauseKind && !ctx.running ? pausedNextText(ctx.pauseKind, !!ctx.verificationCap) : null;
-  if (paused) return paused;
-  if (raw === 'paused') return '任务已暂停；点击「继续」恢复总控与子代理执行。';
-  switch (normalizePhase(raw)) {
-    case 'developing':
-      return ctx?.running
-        ? '总控正在推进任务：派发子代理并行执行、汇总进展；你可以随时在下方补充要求。'
-        : '任务已就绪；点击「开始执行」让总控派发子代理。';
-    case 'awaiting_acceptance':
-      return '总控认为任务已完成。请验收：接受交付，或打回重做并说明问题。';
-    case 'done':
-      return '任务已完成；如需调整，直接在任务对话里发消息，总控会在本任务中继续修改。';
-    case 'cancelled':
-      return '任务已取消，历史记录与产出仍保留。';
-    default:
-      return '准备中';
-  }
-}
-
-/** 后端推导的「等你处理」提示：标题 + 细节，任一可缺省。 */
-export interface TaskAttentionLike {
-  kind?: string;
-  title?: string;
-  detail?: string;
-}
-
 /**
  * 已完成（done）任务里仍算「待你处理」的 attention 种类：待你审批（approval）与等你回答（question，
  * 例如验收后冲突自动处理回合发起的 ask_user）。交付失败/合并冲突（delivery）不算——任务仍是「已完成」，
@@ -146,59 +107,6 @@ export function taskStatusDisplayLabel(
   attention: { kind?: string } | null | undefined,
 ): string {
   return isAttentionWaiting(phase, attention) ? '待你处理' : phaseDisplayLabel(phase);
-}
-
-/** 「此刻」标题：待你处理时展示后端 attention 的标题，其余沿用 nextActionText。 */
-export function taskStatusNextText(
-  phase: string | null | undefined,
-  ctx: {
-    running?: boolean;
-    pauseKind?: UiPauseKind | null;
-    attention?: TaskAttentionLike | null;
-    verificationCap?: boolean;
-  } = {}
-): string {
-  if (isAttentionWaiting(phase, ctx.attention)) {
-    const title = (ctx.attention?.title ?? '').trim();
-    if (title) return title;
-    return taskAttentionHint(ctx.attention) || '待你处理';
-  }
-  return nextActionText(phase ?? '', { running: ctx.running, pauseKind: ctx.pauseKind, verificationCap: ctx.verificationCap });
-}
-
-/** attention 的细节说明（等待卡片标题下的一行提示）；无内容返回空串。 */
-export function taskAttentionHint(attention: TaskAttentionLike | null | undefined): string {
-  return (attention?.detail ?? '').trim();
-}
-
-/** 暂停/失败时「此刻」该告诉用户下一步做什么：保留了什么、怎么恢复。 */
-function pausedNextText(kind: UiPauseKind, verificationCap = false): string | null {
-  switch (kind) {
-    case 'review_error':
-      return '验证过程出错；已完成的改动都已保留，点击重试只重跑验证。';
-    case 'step_failed':
-      return '子代理执行失败；已完成的工作与改动都已保留，查看原因后重试即可。';
-    case 'plan_failed':
-      return '主控执行失败；已有进度都已保留，查看原因后点击重试。';
-    case 'review_failed':
-      return verificationCap
-        ? '只读验证连续多轮未通过，已保留当前改动；请选择继续修复、打回重做，或验收当前交付。'
-        : '验证未通过，已保留当前改动；可让总控继续修复、打回重做，或验收当前交付。';
-    case 'runtime_error':
-      return '自动流程出错并已暂停；已完成的工作都已保留，查看原因后重试或继续。';
-    case 'rate_limited':
-      return '供应商限流；已保留当前进度，冷却结束后会自动继续，无需守着页面。';
-    case 'budget':
-      return '已达到自动执行上限，流程已暂停；确认后点击继续。';
-    case 'manual':
-      return '任务已暂停；点击「继续」恢复总控与子代理执行。';
-    case 'gate':
-      return '流程到达人工确认点；确认后点击继续进入下一阶段。';
-    case 'awaiting_user':
-      return '总控在等你回复；查看任务对话中的方案/说明并回复，或点击继续执行。';
-    default:
-      return null;
-  }
 }
 
 /** 与后端 readableMultiline 一致：还原被模型转义成字面量 "\n" 的多行文本（仅当整段没有真实换行时）。 */
