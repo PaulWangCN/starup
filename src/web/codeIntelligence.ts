@@ -12,11 +12,19 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
 import type { CompiledGraph } from './codeIndexGraph';
 import { compileGraph, isTestPath } from './codeIndexGraph';
 import type { CodeSymbol, FileIndexData } from './codeIndexParser';
 import { SKIPPED_DIRS, isIndexableFile, languageOf, parseSourceFile } from './codeIndexParser';
+
+/**
+ * `typescript` 编译器 API 只在真正做诊断/读 tsconfig 时按需加载（顶层 require 约 190ms，拖慢冷启动）；
+ * 类型仍由 `import type * as ts` 静态校验。
+ */
+function loadTypescript(): typeof import('typescript') {
+  return require('typescript') as typeof import('typescript');
+}
 
 // ───────────────────────────── 通用工具 ─────────────────────────────
 
@@ -129,6 +137,7 @@ function isTsSource(file: string): boolean {
 }
 
 function defaultDiagnosticOptions(): ts.CompilerOptions {
+  const ts = loadTypescript();
   return {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ES2022,
@@ -145,6 +154,7 @@ function defaultDiagnosticOptions(): ts.CompilerOptions {
 }
 
 function errorTextOf(d: ts.Diagnostic): string {
+  const ts = loadTypescript();
   return `TS${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, ' ').replace(/\s+/g, ' ').trim()}`;
 }
 
@@ -159,6 +169,7 @@ interface LoadedTsConfig {
 
 /** 限制 tsconfig 解析（含 extends、include）只能读工作区内文件，避免相对路径/符号链接逃逸。 */
 function createBoundedConfigHost(realRoot: string): ts.ParseConfigHost {
+  const ts = loadTypescript();
   const withinRoot = (p: string): boolean => {
     if (!p) return false;
     const abs = path.isAbsolute(p) ? p : path.resolve(realRoot, p);
@@ -183,6 +194,7 @@ function createBoundedConfigHost(realRoot: string): ts.ParseConfigHost {
 }
 
 function loadTsConfig(realRoot: string): LoadedTsConfig {
+  const ts = loadTypescript();
   const configPath = path.join(realRoot, 'tsconfig.json');
   const fallback = (notes: string[]): LoadedTsConfig => ({
     kind: 'default',
@@ -430,6 +442,7 @@ function collectFromConfig(realRoot: string, fileNames: string[], maxFiles: numb
 }
 
 function severityOf(category: ts.DiagnosticCategory): DiagnosticSeverity {
+  const ts = loadTypescript();
   switch (category) {
     case ts.DiagnosticCategory.Error:
       return 'error';
@@ -447,6 +460,7 @@ function severityOf(category: ts.DiagnosticCategory): DiagnosticSeverity {
  * 失败（路径不存在/越界、cwd 不可用）时抛出 Error，由工具层转为 success:false。
  */
 export function collectCodeDiagnostics(cwd: string, opts: CodeDiagnosticsOptions = {}): CodeDiagnosticsResult {
+  const ts = loadTypescript();
   const t0 = Date.now();
   const rootInfo = resolveWorkspacePath(cwd, '.');
   const realRoot = rootInfo.realRoot;

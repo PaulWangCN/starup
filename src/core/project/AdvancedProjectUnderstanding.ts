@@ -12,10 +12,18 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import * as ts from 'typescript';
+import type * as ts from 'typescript';
 import { logger } from '../../utils/Logger';
 import { LLMService } from '../llm/LLMService';
 import { glob } from 'glob';
+
+/**
+ * TypeScript 编译器 API 只在真正分析 TS/JS 项目时按需加载：顶层 require `typescript` 约 190ms，
+ * 会让仅引用本模块的冷启动（Web 服务、CLI）为未使用的编译器买单；类型仍由 import type 静态校验。
+ */
+function loadTypescript(): typeof import('typescript') {
+  return require('typescript') as typeof import('typescript');
+}
 
 // ==================== 类型定义 ====================
 
@@ -405,6 +413,7 @@ export class AdvancedProjectUnderstanding {
   // ==================== TypeScript/JavaScript 分析 ====================
 
   private async analyzeTypeScriptProject(): Promise<void> {
+    const ts = loadTypescript();
     logger.info('AdvancedProjectUnderstanding', '分析 TypeScript/JavaScript 项目');
 
     // 查找 tsconfig.json
@@ -447,6 +456,7 @@ export class AdvancedProjectUnderstanding {
   }
 
   private async analyzeTypeScriptFile(sourceFile: ts.SourceFile): Promise<void> {
+    const ts = loadTypescript();
     const filePath = path.relative(this.projectPath, sourceFile.fileName);
     const module: Module = {
       id: `mod-${Buffer.from(filePath).toString('base64').slice(0, 8)}`,
@@ -529,6 +539,7 @@ export class AdvancedProjectUnderstanding {
     node: ts.ImportDeclaration,
     sourceFile: ts.SourceFile
   ): ImportInfo | null {
+    const ts = loadTypescript();
     const moduleSpecifier = node.moduleSpecifier;
     if (!ts.isStringLiteral(moduleSpecifier)) return null;
 
@@ -561,6 +572,7 @@ export class AdvancedProjectUnderstanding {
     node: ts.ClassDeclaration,
     sourceFile: ts.SourceFile
   ): SymbolInfo | null {
+    const ts = loadTypescript();
     if (!node.name) return null;
 
     const name = node.name.text;
@@ -614,6 +626,7 @@ export class AdvancedProjectUnderstanding {
     node: ts.MethodDeclaration,
     classDecorators: string[]
   ): MethodInfo | null {
+    const ts = loadTypescript();
     if (!node.name || !ts.isIdentifier(node.name)) return null;
 
     const name = node.name.text;
@@ -737,6 +750,7 @@ export class AdvancedProjectUnderstanding {
   }
 
   private calculateComplexity(sourceFile: ts.SourceFile): ComplexityMetrics {
+    const ts = loadTypescript();
     let cyclomatic = 1;
     let cognitive = 0;
 
