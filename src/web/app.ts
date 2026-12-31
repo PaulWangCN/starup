@@ -1033,6 +1033,24 @@ export function createWebApp(
     })
   );
 
+  // 对话分叉：把源对话截至 messageId（含）的历史复制成一个新的普通对话会话；缺省 messageId 复制全部消息。
+  // 源会话保持不变；仅普通对话（kind='chat'）支持分叉，任务/流程步骤会话返回 409。
+  app.post(
+    '/api/sessions/:id/fork',
+    h(async (req: any, res: any) => {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const rawMessageId = body.messageId;
+      if (rawMessageId !== undefined && rawMessageId !== null && typeof rawMessageId !== 'string') {
+        throw new BadRequestError('messageId 必须是字符串');
+      }
+      const messageId = typeof rawMessageId === 'string' && rawMessageId ? rawMessageId : undefined;
+      const row = store.forkSession(req.params.id, messageId);
+      const session = await runner.sessionDetail(row);
+      broadcast('sessions', session.id);
+      res.status(201).json({ session });
+    })
+  );
+
   app.get(
     '/api/sessions/:id',
     h(async (req: any, res: any) => {

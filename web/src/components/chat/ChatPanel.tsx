@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
-  Clock,
-  CornerDownRight,
   Loader2,
   MessageCircleQuestion,
   PanelRight,
@@ -12,12 +10,11 @@ import {
   ShieldCheck,
   Sparkles,
   SquareKanban,
-  X,
 } from 'lucide-react';
 import { api, errMsg } from '../../api';
 import { useChatSession } from '../../hooks/useChatSession';
 import { useInvalidate } from '../../lib/events';
-import { cx } from '../../lib/cx';
+import { navigate } from '../../router';
 import { sameSnapshot } from '../../lib/snapshot';
 import {
   TASK_STATUS_MAP,
@@ -35,6 +32,8 @@ import { useToast } from '../ToastProvider';
 import { Composer } from './Composer';
 import { ContextPanel } from './ContextPanel';
 import { buildChatRenderItems } from '../../lib/chatTurnGroups';
+import { canMoveQueuedMessage, editQueuedMessageText, moveQueuedMessage } from '../../lib/taskChatQueue';
+import { QueuedMessages } from './QueuedMessages';
 import { LiveMessage, MessageItem, ProcessTurn } from './MessageItem';
 import { ModelSwitcher } from './ModelSwitcher';
 import { ThinkingSwitcher } from './ThinkingSwitcher';
@@ -438,6 +437,21 @@ export function ChatPanel({
     autoFailedRef.current.delete(id);
   };
 
+  /** 排队项上移 / 下移一位（调整自动发送与插话顺序）；在途项不可移动。 */
+  const moveQueued = (id: string, direction: -1 | 1) => {
+    if (steeringRef.current === id || autoSendingId === id) return;
+    if (!canMoveQueuedMessage(queueRef.current, id, direction)) return;
+    updateQueue((prev) => moveQueuedMessage(prev, id, direction));
+  };
+
+  /** 保存排队项编辑：空内容拒绝（保持编辑态）；成功后该项可重新尝试自动发送。 */
+  const editQueuedText = (id: string, text: string): boolean => {
+    if (!text.trim()) return false;
+    updateQueue((prev) => editQueuedMessageText(prev, id, text));
+    autoFailedRef.current.delete(id);
+    return true;
+  };
+
   // ---------------- 发送 / 停止 / 重试 ----------------
   const handleSend = async (content: string, attachments: File[] = []): Promise<boolean> => {
     if (!sessionId || hook.sending) return false;
@@ -501,6 +515,36 @@ export function ChatPanel({
   );
 
   const applySession = hook.applySession;
+
+  // ---------------- 对话分叉：从某条消息处分叉出新对话 ----------------
+  const [forkingId, setForkingId] = useState<string | null>(null);
+  const forkingRef = useRef<string | null>(null);
+  /** 仅普通对话（chat）且未在运行时允许分叉；否则按钮保持可见但禁用，并在提示里说明原因。 */
+  const forkDisabledReason = !session
+    ? '正在加载会话…'
+    : session.kind !== 'chat'
+      ? '仅普通对话支持分叉（任务会话请新建任务）'
+      : running
+        ? '当前对话正在运行，请等待结束或停止后再分叉'
+        : null;
+  const handleFork = useCallback(
+    async (message: UiMessage) => {
+      if (forkingRef.current) return;
+      forkingRef.current = message.id;
+      setForkingId(message.id);
+      try {
+        const res = await api.forkSession(sessionId, message.id);
+        toast.success('已创建分支对话');
+        navigate(`/chat/${encodeURIComponent(res.session.id)}`);
+      } catch (e) {
+        toast.error(errMsg(e, '分叉对话失败'));
+      } finally {
+        forkingRef.current = null;
+        setForkingId(null);
+      }
+    },
+    [sessionId, toast],
+  );
   const handleModelChanged = useCallback(
     (next: Session) => {
       applySession(next);
@@ -741,6 +785,9 @@ export function ChatPanel({
                       stats={item.stats}
                       sessionId={sessionId}
                       sessionKind={session?.kind}
+                      onFork={handleFork}
+                      forkingId={forkingId}
+                      forkDisabledReason={forkDisabledReason}
                     />
                   ) : (
                     <MessageItem
@@ -749,6 +796,9 @@ export function ChatPanel({
                       canRetry={item.message.role === 'error' && item.message.id === lastMessage?.id && !running}
                       retrying={retryingId === item.message.id}
                       onRetry={handleRetry}
+                      onFork={handleFork}
+                      forkingId={forkingId}
+                      forkDisabledReason={forkDisabledReason}
                       sessionId={sessionId}
                       sessionKind={session?.kind}
                     />
@@ -829,66 +879,16 @@ export function ChatPanel({
             onToggleContext={onToggleContext}
           />
 
-          {queued.length > 0 && (
-            <div className="chat-queue" role="region" aria-label="排队待发送消息">
-              <div className="chat-queue-head">
-                <Clock size={12} aria-hidden="true" />
-                <span className="chat-queue-title">排队消息（{queued.length}）</span>
-                <span className="chat-queue-sub">
-                  当前运行结束后按顺序自动发送；点击排队项可立即插话
-                </span>
-              </div>
-              <ul className="chat-queue-list">
-                {queued.map((item) => {
-                  const busy = steeringId === item.id || autoSendingId === item.id;
-                  const blocked = steeringId !== null || autoSendingId !== null;
-                  const failed = autoFailedRef.current.has(item.id) && !busy;
-                  const summary = item.text.replace(/\s+/g, ' ').trim();
-                  return (
-                    <li
-                      key={item.id}
-                      className={cx('chat-queue-item', busy && 'is-busy', failed && 'is-failed')}
-                    >
-                      <button
-                        type="button"
-                        className="chat-queue-main"
-                        onClick={() => void handleSteerQueued(item.id)}
-                        disabled={busy || blocked}
-                        title="立即发送给正在运行的总控，不等待本轮结束"
-                        aria-label={`立即插话：${summary || '（仅附件）'}`}
-                      >
-                        <CornerDownRight size={13} aria-hidden="true" className="chat-queue-steer-icon" />
-                        <span className="chat-queue-text">{summary || '（仅附件）'}</span>
-                        {item.attachments.length > 0 && (
-                          <span className="chat-queue-attachments">附件 {item.attachments.length}</span>
-                        )}
-                        <span className="chat-queue-action">
-                          {busy && <Loader2 size={12} className="spin" aria-hidden="true" />}
-                          {steeringId === item.id
-                            ? '插话中…'
-                            : autoSendingId === item.id
-                              ? '发送中…'
-                              : failed
-                                ? '重试插话'
-                                : '点击插话'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className="chat-queue-remove"
-                        onClick={() => removeQueued(item.id)}
-                        disabled={busy}
-                        title="移除这条排队消息"
-                        aria-label="移除排队消息"
-                      >
-                        <X size={13} aria-hidden="true" />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
-          )}
+          <QueuedMessages
+            items={queued}
+            steeringId={steeringId}
+            autoSendingId={autoSendingId}
+            failedIds={autoFailedRef.current}
+            onSteer={(id) => void handleSteerQueued(id)}
+            onRemove={removeQueued}
+            onMove={moveQueued}
+            onEdit={editQueuedText}
+          />
 
           <Composer
             running={running}

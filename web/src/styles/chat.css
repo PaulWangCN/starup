@@ -908,6 +908,32 @@
   align-items: flex-start;
 }
 
+/* 用户消息列：气泡 + 消息操作条（右对齐；气泡仍按整行宽度取 78% 上限，布局不变） */
+.msg-user-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* 消息操作条（从此处分叉 / 复制消息）：弱化配色，悬停提亮；禁用态由 .icon-btn:disabled 统一处理 */
+.msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 26px;
+}
+
+.msg-actions .msg-action-btn {
+  color: var(--text-3);
+}
+
+.msg-actions .msg-action-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+
 .msg-avatar {
   display: none;
 }
@@ -3490,6 +3516,120 @@
   opacity: 0.4;
 }
 
+/* 排队项工具（上移 / 下移 / 编辑）：与移除按钮同风格的弱化图标按钮 */
+.chat-queue-tools {
+  flex-shrink: 0;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+}
+
+.chat-queue-tool {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-4);
+  cursor: pointer;
+  transition: background var(--t-fast), color var(--t-fast);
+}
+
+.chat-queue-tool:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.chat-queue-tool:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.chat-queue-tool:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+/* 排队项内联编辑（Enter 保存 / Esc 取消） */
+.chat-queue-item.is-editing {
+  border-color: var(--accent-border);
+  padding: 7px 9px;
+}
+
+.chat-queue-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.chat-queue-edit-input {
+  width: 100%;
+  min-height: 42px;
+  max-height: 140px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.55;
+  resize: vertical;
+}
+
+.chat-queue-edit-input:focus {
+  outline: none;
+  border-color: var(--accent-border);
+  box-shadow: var(--focus-ring);
+}
+
+.chat-queue-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.chat-queue-edit-btn {
+  padding: 3px 11px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+
+.chat-queue-edit-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.chat-queue-edit-btn.is-primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.chat-queue-edit-btn.is-primary:hover {
+  background: var(--accent-hover);
+  color: var(--accent-fg);
+}
+
+.chat-queue-edit-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
 /* Composer 底栏：运行中有内容时的排队提示 */
 .composer-hint-queue {
   color: var(--accent);
@@ -3534,7 +3674,9 @@
 @media (prefers-reduced-motion: reduce) {
   .chat-queue-item,
   .chat-queue-main,
-  .chat-queue-remove {
+  .chat-queue-remove,
+  .chat-queue-tool,
+  .chat-queue-edit-btn {
     transition: none !important;
   }
 }
