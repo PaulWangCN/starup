@@ -4,7 +4,8 @@
  * 再把切片交给对话页分组内核 buildChatRenderItems；这里冻结它依赖的契约：
  * - 超过 50 条时只渲染切片，切片内消息不丢、不乱序；
  * - 切片从组中间截断时仍正确折叠，统计只覆盖切片内的部分；
- * - 运行中 / 被停止 / 没有最终回答的组保持逐条消息（外观与原实现一致）；
+ * - 运行中（`{ running: true }`）的尾组保持逐条消息；已结束但没有最终回答的组
+ *   （被停止 / 输出达到长度上限）折叠前缀为无 final 的 process 项，最后一条单独输出；
  * - 轮询刷新（同一批 id 重建消息对象）时渲染项 key 不变，折叠条展开状态不丢。
  * 被测模块在前端目录（web/src/lib/chatTurnGroups.ts），按运行时 require 加载，不写顶层 import。
  */
@@ -42,11 +43,16 @@ type ChatRenderItem =
       key: string;
       runId: string;
       process: UiMessageLike[];
-      final: UiMessageLike;
+      /** 未以最终回答收尾的分组不设置（undefined），其最后一条以独立 message 项输出 */
+      final?: UiMessageLike;
       stats: ProcessFoldStats;
     };
+interface BuildChatRenderOptions {
+  /** 最后一组是否仍属于正在运行的一轮：true 时尾组不折叠 */
+  running?: boolean;
+}
 interface GroupModule {
-  buildChatRenderItems(messages: UiMessageLike[]): ChatRenderItem[];
+  buildChatRenderItems(messages: UiMessageLike[], options?: BuildChatRenderOptions): ChatRenderItem[];
 }
 
 const { buildChatRenderItems } = require('../../../web/src/lib/chatTurnGroups') as GroupModule;
@@ -54,10 +60,10 @@ const { buildChatRenderItems } = require('../../../web/src/lib/chatTurnGroups') 
 /** 与 SubagentTranscript 相同的切片上限。 */
 const TRANSCRIPT_LIMIT = 50;
 
-/** 复刻组件行为：先保留最近 50 条，再分组。 */
-function transcriptItems(messages: UiMessageLike[]): ChatRenderItem[] {
+/** 复刻组件行为：先保留最近 50 条，再按运行态分组。 */
+function transcriptItems(messages: UiMessageLike[], options?: BuildChatRenderOptions): ChatRenderItem[] {
   const shown = messages.length > TRANSCRIPT_LIMIT ? messages.slice(-TRANSCRIPT_LIMIT) : messages;
-  return buildChatRenderItems(shown);
+  return buildChatRenderItems(shown, options);
 }
 
 function msg(id: string, content: string, extra: Partial<UiMessageLike> = {}): UiMessageLike {
@@ -68,12 +74,15 @@ function call(id: string, success: boolean | null = true): UiToolCallLike {
   return { id, name: 'bash', arguments: '{}', result: 'ok', success, durationMs: 5 };
 }
 
-/** 还原渲染项里的消息顺序（消息项取 message，过程项取 process + final）。 */
+/** 还原渲染项里的消息顺序（消息项取 message，过程项取 process + 存在时的 final）。 */
 function dumpAll(items: ChatRenderItem[]): UiMessageLike[] {
   const out: UiMessageLike[] = [];
   for (const item of items) {
     if (item.kind === 'message') out.push(item.message);
-    else out.push(...item.process, item.final);
+    else {
+      out.push(...item.process);
+      if (item.final) out.push(item.final);
+    }
   }
   return out;
 }
@@ -120,7 +129,7 @@ describe('子代理执行记录的过程折叠（slice(-50) + buildChatRenderIte
     const first = transcriptItems(all)[0];
     if (first.kind !== 'process') throw new Error('首项应为 process');
     expect(first.process.map((m) => m.id)).toEqual(['t3-2']);
-    expect(first.final.id).toBe('f3');
+    expect(first.final?.id).toBe('f3');
     // 原组 3 条中只有 t3-2 与 f3 在切片内：steps=2，工具调用只剩 c3-2（r3 为奇数轮，失败 0 次），耗时 300
     expect(first.stats).toEqual({ steps: 2, toolCount: 1, failedToolCount: 0, durationMs: 300 });
   });
@@ -132,33 +141,67 @@ describe('子代理执行记录的过程折叠（slice(-50) + buildChatRenderIte
     expect(items.map((i) => i.key)).toEqual(['process:r0:f0', 'process:r1:f1', 'process:r2:f2', 'process:r3:f3']);
   });
 
-  test('运行中 / 被停止的组逐条输出（外观与原实现一致），追加最终回答后才折叠', () => {
+  test('运行中逐条输出；被停止/截断的已结束组折叠前缀并保留末条；追加最终回答后才整组折叠', () => {
     const base = 20_000;
-    const running: UiMessageLike[] = [
+    const partial: UiMessageLike[] = [
       msg('p1', '', { runId: 'rx', createdAt: base, toolCalls: [call('cx1', true)] }),
       msg('p2', '我再查一下', { runId: 'rx', createdAt: base + 100, reasoning: '先定位', toolCalls: [call('cx2')] }),
     ];
-    const runningItems = transcriptItems(running);
+    // 运行中（SubagentTranscript 传 running = phase === 'running'）：尾组不折叠，逐条输出
+    const runningItems = transcriptItems(partial, { running: true });
     expect(runningItems.every((i) => i.kind === 'message')).toBe(true);
     expect(runningItems.map((i) => i.key)).toEqual(['p1', 'p2']);
-    expect(dumpAll(runningItems)).toEqual(running);
+    expect(dumpAll(runningItems)).toEqual(partial);
 
-    // 被用户停止的回答不算最终回答：整组不折叠
+    // 被用户停止的回答不算最终回答：已结束，前缀折叠成无 final 的 process 项，末条单独输出
     const stopped = msg('p3', '被打断的回答', { runId: 'rx', createdAt: base + 200, stopped: true });
-    const stoppedItems = transcriptItems([...running, stopped]);
-    expect(stoppedItems.every((i) => i.kind === 'message')).toBe(true);
-    expect(stoppedItems.map((i) => i.key)).toEqual(['p1', 'p2', 'p3']);
+    const stoppedItems = transcriptItems([...partial, stopped]);
+    expect(stoppedItems.map((i) => i.kind)).toEqual(['process', 'message']);
+    expect(stoppedItems.map((i) => i.key)).toEqual(['process:rx:p3', 'p3']);
+    expect(dumpAll(stoppedItems).map((m) => m.id)).toEqual(['p1', 'p2', 'p3']);
+    const stoppedPrefix = stoppedItems[0];
+    if (stoppedPrefix.kind !== 'process') throw new Error('应为 process');
+    expect(stoppedPrefix.final).toBeUndefined();
+    expect(stoppedPrefix.process.map((m) => m.id)).toEqual(['p1', 'p2']);
+    expect(stoppedPrefix.stats).toEqual({ steps: 2, toolCount: 2, failedToolCount: 0, durationMs: 100 });
+    // 同一列表在运行中（停止提示刚落库、会话还没收敛）仍不折叠
+    expect(transcriptItems([...partial, stopped], { running: true }).every((i) => i.kind === 'message')).toBe(true);
 
-    // 追加真正的最终回答后，整组折叠
+    // 追加真正的最终回答后，整组折叠成一个带 final 的 process 项
     const final = msg('p4', '查到了', { runId: 'rx', createdAt: base + 400, reasoning: '确认改动' });
-    const folded = transcriptItems([...running, final]);
+    const folded = transcriptItems([...partial, final]);
     expect(folded.map((i) => i.kind)).toEqual(['process']);
     expect(folded[0].key).toBe('process:rx:p4');
     const p = folded[0];
     if (p.kind !== 'process') throw new Error('应为 process');
     expect(p.process.map((m) => m.id)).toEqual(['p1', 'p2']);
-    expect(p.final.id).toBe('p4');
+    expect(p.final?.id).toBe('p4');
     expect(p.stats).toEqual({ steps: 3, toolCount: 2, failedToolCount: 0, durationMs: 400 });
+  });
+
+  test('输出达到长度上限（末条 finishReason=length、正文为空、只有 reasoning）：折叠前缀并保留末条提示', () => {
+    const base = 30_000;
+    const truncated: UiMessageLike[] = [
+      msg('q1', '', { runId: 'rl', createdAt: base, toolCalls: [call('cl1', true)] }),
+      msg('q2', '继续补充', { runId: 'rl', createdAt: base + 150, reasoning: '再想想', toolCalls: [call('cl2')] }),
+      // 末条：没有正文（不算最终回答），只有 reasoning，内容被长度上限截断
+      msg('q3', '', { runId: 'rl', createdAt: base + 350, reasoning: '还没写完', finishReason: 'length' }),
+    ];
+    const items = transcriptItems(truncated);
+    expect(items.map((i) => i.kind)).toEqual(['process', 'message']);
+    expect(items.map((i) => i.key)).toEqual(['process:rl:q3', 'q3']);
+    expect(dumpAll(items).map((m) => m.id)).toEqual(['q1', 'q2', 'q3']);
+    const p = items[0];
+    if (p.kind !== 'process') throw new Error('应为 process');
+    expect(p.final).toBeUndefined();
+    expect(p.process.map((m) => m.id)).toEqual(['q1', 'q2']);
+    expect(p.stats).toEqual({ steps: 2, toolCount: 2, failedToolCount: 0, durationMs: 150 });
+    const tail = items[1];
+    if (tail.kind !== 'message') throw new Error('应为 message');
+    expect(tail.message.finishReason).toBe('length');
+    expect(tail.message.reasoning).toBe('还没写完');
+    // 截断那一轮仍在运行（running）时不折叠，逐条输出
+    expect(transcriptItems(truncated, { running: true }).every((i) => i.kind === 'message')).toBe(true);
   });
 
   test('轮询刷新（同一批 id 重建对象）时渲染项 key 序列不变，折叠条展开状态不丢', () => {

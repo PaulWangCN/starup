@@ -224,8 +224,12 @@ export const MessageItem = memo(function MessageItem({
 export interface ProcessTurnProps {
   /** 该轮被收起的过程消息（思考 / 工具调用 / 过渡语），保持原顺序 */
   process: UiMessage[];
-  /** 最终回答消息：正文留在这里显示，其 reasoning 进入折叠体 */
-  final: UiMessage;
+  /**
+   * 最终回答消息：正文留在这里显示，其 reasoning 进入折叠体。
+   * 未以最终回答收尾的分组（被停止 / 输出达到长度上限 / 迭代用尽）没有该字段：
+   * 此时只渲染折叠条，最后一条由紧随其后的 message 项单独渲染。
+   */
+  final?: UiMessage;
   stats: ProcessFoldStats;
   /** 当前会话 id：折叠体里的子代理卡片据此回查工作子代理状态与执行记录 */
   sessionId?: string;
@@ -241,6 +245,7 @@ export interface ProcessTurnProps {
  * 已折叠的一轮问答：上一条可展开的「执行过程」折叠条 + 下方最终回答正文。
  * 最终回答不再渲染自身 reasoning（它在折叠体内，由 ProcessFold 负责），
  * 整体结构与普通助手消息一致：只有一个头像（.msg-avatar）与一个 .msg-main。
+ * 没有 `final`（未以最终回答收尾、只折叠了过程前缀）时只渲染折叠条，仍用同一套外壳与头像。
  */
 export const ProcessTurn = memo(function ProcessTurn({
   process,
@@ -259,19 +264,23 @@ export const ProcessTurn = memo(function ProcessTurn({
       </div>
       <div className="msg-main">
         <ProcessFold process={process} final={final} stats={stats} sessionId={sessionId} sessionKind={sessionKind} />
-        <AssistantBody
-          content={final.content}
-          stopped={final.stopped}
-          finishReason={final.finishReason}
-          sessionId={sessionId}
-          sessionKind={sessionKind}
-        />
-        <MessageActions
-          message={final}
-          onFork={onFork}
-          forking={forkingId === final.id}
-          forkDisabledReason={forkDisabledReason}
-        />
+        {final && (
+          <>
+            <AssistantBody
+              content={final.content}
+              stopped={final.stopped}
+              finishReason={final.finishReason}
+              sessionId={sessionId}
+              sessionKind={sessionKind}
+            />
+            <MessageActions
+              message={final}
+              onFork={onFork}
+              forking={forkingId === final.id}
+              forkDisabledReason={forkDisabledReason}
+            />
+          </>
+        )}
       </div>
     </div>
   );
