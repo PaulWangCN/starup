@@ -365,7 +365,7 @@ export function assessToolCall(
       };
     }
     const allowText =
-      'read、glob、grep、list_dir（过渡兼容）、code_search、code_references、code_context、code_diagnostics、code_impact、search_memory、list_memories、fetch_url、web_search、web_fetch（memory_search 过渡兼容）';
+      'read、glob、grep、list_dir（过渡兼容）、code_search、code_references、code_context、code_diagnostics、code_impact、search_memory、list_memories、fetch_url、web_search、web_fetch、knowledge_search、knowledge_read（memory_search 过渡兼容）';
     return {
       category: 'exec',
       effect: 'deny',
@@ -490,6 +490,32 @@ export function assessToolCall(
   }
   // 合并冲突自动处理（merge）：不是规划/验收阶段，不提供 submit_plan / report_review。
   // 模型幻觉调用时直接拒绝，避免在冲突处理回合误触发计划提交或验收。
+  // 本地知识库工具（knowledge_search / knowledge_read）：只读、无副作用；与 read/glob/grep 同级（读取策略，默认 auto）。
+  // 只读子代理已在上面的 delegate 白名单分支自动放行。
+  if (name === 'knowledge_search' || name === 'knowledge_read') {
+    const target =
+      name === 'knowledge_search'
+        ? String(args?.query ?? '').trim()
+        : String(args?.id ?? '').trim();
+    return {
+      category: 'read',
+      effect: policy.read,
+      actionKey: `read:${name}`,
+      title:
+        name === 'knowledge_search'
+          ? `检索本地知识库：${clip(target, 100) || '（未提供 query）'}`
+          : `读取知识文档：${clip(target, 100) || '（未提供 id）'}`,
+      detail: clip(
+        name === 'knowledge_search'
+          ? `query=${target}${args?.sourceType ? `，sourceType=${String(args.sourceType)}` : ''}`
+          : `id=${target}${args?.offset !== undefined ? `，offset=${String(args.offset)}` : ''}`,
+        300
+      ),
+      target: clip(target, 120),
+      effectText: '只读取本地知识库（网络检索沉淀 / 用户上传文件 / 手动笔记），不修改工作区或外部内容。',
+      risk: 'low',
+    };
+  }
   if (mode === 'merge' && (name === 'submit_plan' || name === 'report_review')) {
     return {
       category: 'exec',

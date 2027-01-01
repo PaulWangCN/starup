@@ -78,6 +78,8 @@ describe('canonical 工具定义与参数 schema', () => {
     expect(byName.has('fetch_url')).toBe(true);
     expect(byName.get('web_fetch')).toBeTruthy();
     expect(byName.get('web_search')).toBeTruthy();
+    expect(byName.get('knowledge_search')).toBeTruthy();
+    expect(byName.get('knowledge_read')).toBeTruthy();
   });
 
   test('参数 schema 与方案 A 一致，bash 不声明后台运行参数', () => {
@@ -118,7 +120,14 @@ describe('canonical 工具定义与参数 schema', () => {
     expect(byName.get('fetch_url')!.description).toContain('web_fetch');
     // delegate_task 的只读子代理工具清单只列 canonical 名（不再提 list_dir）
     expect(DELEGATE_TASK_TOOL_DEF.function.description).toContain('read/glob/grep/code_search');
+    expect(DELEGATE_TASK_TOOL_DEF.function.description).toContain('knowledge_search/knowledge_read');
     expect(DELEGATE_TASK_TOOL_DEF.function.description).not.toContain('list_dir');
+    // 知识库工具为只读检索工具，纳入只读委派白名单
+    expect(DELEGATE_READONLY_TOOL_NAMES.has('knowledge_search')).toBe(true);
+    expect(DELEGATE_READONLY_TOOL_NAMES.has('knowledge_read')).toBe(true);
+    // 参数 schema 只含声明字段
+    expect(Object.keys(byName.get('knowledge_search')!.parameters.properties)).toEqual(['query', 'sourceType', 'limit']);
+    expect(Object.keys(byName.get('knowledge_read')!.parameters.properties)).toEqual(['id', 'offset', 'length']);
   });
 });
 
