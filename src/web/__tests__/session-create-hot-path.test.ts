@@ -1,6 +1,6 @@
 /**
  * 新建会话热路径回归（真实 Git + 临时目录）：
- * - 新建 worktree 会话的创建路径不调用 `git status`（刚签出 worktree 的首次 status 会因 racy-git
+ * - 新建 worktree 会话（看板任务创建时立即建 worktree）的创建路径不调用 `git status`（刚签出 worktree 的首次 status 会因 racy-git
  *   对全部跟踪文件做内容校验，冷读慢的机器上可达数秒）；依赖挂接改用 check-ignore 判定忽略。
  * - 新鲜期内会话详情/消息快照直接给已知状态（干净、分支与基线同提交），不触发实时 worktree 探测；
  *   后台预热完成后恢复实时探测（改动文件后详情立即变脏）。
@@ -81,7 +81,7 @@ afterAll(() => {
   }
 });
 
-test('新建 worktree 会话不触发首次 git status：创建响应与首次消息快照走已知状态，预热完成后恢复实时探测', async () => {
+test('新建任务（worktree）不触发首次 git status：创建响应与首次消息快照走已知状态，预热完成后恢复实时探测', async () => {
   const repo = makeRepo('hot-repo');
   const store = new WebStore(path.join(tmp, 'data-hot'));
   const runner = new WebRunner(store, {} as never);
@@ -100,7 +100,15 @@ test('新建 worktree 会话不触发首次 git status：创建响应与首次�
     });
 
     clearCpMocks();
-    const detail = await runner.createChatSession({ workspaceId, isolation: true });
+    // 普通对话创建不再建 worktree（延迟到「开始开发」）；创建阶段立即建 worktree 的是看板任务。
+    const created = await runner.createTask({
+      workspaceId,
+      title: '热路径任务',
+      description: '',
+      isolation: true,
+      autoFlow: false,
+    });
+    const detail = created.task;
     const syncCalls: string[][] = [...cpMock.spawnSync.mock.calls, ...cpMock.execFileSync.mock.calls].map((c) =>
       (Array.isArray(c[1]) ? c[1] : []).map(String)
     );
