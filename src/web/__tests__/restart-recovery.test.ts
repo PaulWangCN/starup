@@ -360,10 +360,10 @@ describe('recoverInterrupted：重启收尾，不自动续跑', () => {
     expect(view.plan?.error).toBeNull();
     expect(stub.calls).toHaveLength(1);
     expect(stub.calls[0]).toMatchObject({ sessionId: taskId, mode: 'coordinator', stepId: null });
-    // 纯系统触发：不写 user 消息（content=null），重试指令走 systemDirective，并落简洁 system 记录
+    // 纯系统触发：不写任何消息（content=null），重试指令只走 systemDirective（不落 role:'system' 记录）
     expect(stub.calls[0].content).toBeNull();
     expect(stub.calls[0].directive).toContain('重试推进');
-    expect(stub.calls[0].record).toContain('重试');
+    expect(stub.calls[0].record).toBe('');
 
     const workers = store.listWorkers(taskId);
     expect(workers).toHaveLength(1);
