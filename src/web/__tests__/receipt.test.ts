@@ -1207,6 +1207,9 @@ describe('交付回执 × 总控直驱任务（端到端，Mock LLM）', () => {
         // 第一次交付写坏内容（机器验证失败）；打回后写对内容（机器验证通过）。
         return toolResponse('write', { file_path: 'DONE.md', content: writeCalls >= 2 ? 'OK\n' : 'bad\n' });
       }
+      if (!called.has('submit_verification')) {
+        return toolResponse('submit_verification', {});
+      }
       if (!called.has('complete_task')) {
         return toolResponse('complete_task', { summary: '已写入 DONE.md 并完成自检，等待用户验收。' });
       }

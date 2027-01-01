@@ -240,7 +240,7 @@ describe('coordinator 系统提示词：验收标准自查块', () => {
     expect(sys).toContain('任务的验收标准清单（编号固定；只读验证子代理按同一份编号逐条核对）：');
     expect(sys).toContain('- [C1] 解析固定编号');
     expect(sys).toContain('- [C2] 复用同一清单');
-    expect(sys).toContain('调用 complete_task 前逐条自查');
+    expect(sys).toContain('调用 submit_verification 提交只读验证前逐条自查');
 
     // 任务行（无验收标准）→ 回退文案
     const plainRow = sessionRow({ id: 'task-ac-plain', kind: 'task', description: '没有列验收标准的任务' });
@@ -263,6 +263,6 @@ describe('coordinator 系统提示词：验收标准自查块', () => {
     const chatToolset = await (runner as any).buildToolset(chatRow, agent, null, 'run-chat', false, false);
     const chatSys: string = await (runner as any).buildSystemPrompt(chatRow, agent, chatToolset);
     expect(chatSys).not.toContain('## 验收标准自查（交付前必做）');
-    expect(chatSys).not.toContain('调用 complete_task 前逐条自查');
+    expect(chatSys).not.toContain('调用 submit_verification 提交只读验证前逐条自查');
   });
 });

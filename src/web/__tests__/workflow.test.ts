@@ -194,12 +194,13 @@ function coordinatorTurn(
 ): { sse: string; delayMs: number } {
   const names = turn.calls.map((c) => c.name);
   if (scenario === 'worker-git') {
-    // dispatch → wait → 先尝试 complete_task（应被「成果尚未合并」拦下）→ merge → complete_task → 最终文本
+    // dispatch → wait → 先尝试 complete_task（应被「成果尚未合并」拦下）→ merge → submit_verification → complete_task → 最终文本
     if (names.length === 0) return { sse: toolResponse('dispatch_worker', { name: '实现子代理', role: '实现', task: '在任务工作目录创建 WORKER_DONE.md，内容为 done by worker。完成后汇报。' }), delayMs: 0 };
     if (names.length === 1) return { sse: toolResponse('wait_worker', { timeout_seconds: 20 }), delayMs: 0 };
     if (names.length === 2) return { sse: toolResponse('complete_task', { summary: '子代理已完成，准备提交验收' }), delayMs: 0 };
     if (names.length === 3) return { sse: toolResponse('merge_worker', { worker_id: extractWorkerId(messages) }), delayMs: 0 };
-    if (names.length === 4) {
+    if (names.length === 4) return { sse: toolResponse('submit_verification', {}), delayMs: 0 };
+    if (names.length === 5) {
       return { sse: toolResponse('complete_task', { summary: '子代理已实现 WORKER_DONE.md，成果已合并回任务工作目录并核对内容。' }), delayMs: 0 };
     }
     return { sse: textResponse('任务完成：已派发子代理实现、合并成果并确认文件内容。'), delayMs: 0 };
@@ -207,21 +208,26 @@ function coordinatorTurn(
   if (scenario === 'worker-shared') {
     if (names.length === 0) return { sse: toolResponse('dispatch_worker', { name: '共享目录子代理', role: '实现', task: '在任务工作目录创建 SHARED_DONE.md，内容为 done shared。完成后汇报。' }), delayMs: 0 };
     if (names.length === 1) return { sse: toolResponse('wait_worker', { timeout_seconds: 20 }), delayMs: 0 };
-    if (names.length === 2) return { sse: toolResponse('complete_task', { summary: '共享工作目录子代理已完成 SHARED_DONE.md，无需合并。' }), delayMs: 0 };
+    if (names.length === 2) return { sse: toolResponse('submit_verification', {}), delayMs: 0 };
+    if (names.length === 3) return { sse: toolResponse('complete_task', { summary: '共享工作目录子代理已完成 SHARED_DONE.md，无需合并。' }), delayMs: 0 };
     return { sse: textResponse('任务完成：共享目录中的子代理成果已就绪。'), delayMs: 0 };
   }
   if (scenario === 'rework') {
+    const verifyThenComplete = (summary: string, doneText: string) => {
+      if (names.length === 0) return { sse: toolResponse('submit_verification', {}), delayMs: 0 };
+      if (names.length === 1) return { sse: toolResponse('complete_task', { summary }), delayMs: 0 };
+      return { sse: textResponse(doneText), delayMs: 0 };
+    };
     if (turn.directive.includes('打回了当前交付') || turn.directive.includes('在验收前查看')) {
-      if (names.length === 0) return { sse: toolResponse('complete_task', { summary: '已按打回意见补充边界检查并复验。' }), delayMs: 0 };
-      return { sse: textResponse('已按打回意见完成修改与复验。'), delayMs: 0 };
+      return verifyThenComplete('已按打回意见补充边界检查并复验。', '已按打回意见完成修改与复验。');
     }
-    // 按新提示词：总控不再用 submit_report 提前宣布完成，完成通知由系统在 complete_task 验证通过后自动发出。
-    if (names.length === 0) return { sse: toolResponse('complete_task', { summary: '初版工作总结已提交，等待验收。' }), delayMs: 0 };
-    return { sse: textResponse('初版完成。'), delayMs: 0 };
+    // 按新提示词：总控不再用 submit_report 提前宣布完成；先 submit_verification 提交只读验证，complete_task 收口后由系统自动发出完成通知。
+    return verifyThenComplete('初版工作总结已提交，等待验收。', '初版完成。');
   }
   if (scenario === 'pause-resume') {
     if (turn.directive.includes('继续推进这个任务')) {
-      if (names.length === 0) return { sse: toolResponse('complete_task', { summary: '继续后完成剩余工作并核对结果。' }), delayMs: 0 };
+      if (names.length === 0) return { sse: toolResponse('submit_verification', {}), delayMs: 0 };
+      if (names.length === 1) return { sse: toolResponse('complete_task', { summary: '继续后完成剩余工作并核对结果。' }), delayMs: 0 };
       return { sse: textResponse('继续执行后已完成任务。'), delayMs: 0 };
     }
     // 首次运行故意延迟响应，留出暂停/取消窗口
@@ -519,13 +525,13 @@ test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 c
   expect(toolNames(workerReqs[0])).not.toContain('submit_plan');
   expect(toolNames(workerReqs[0])).not.toContain('complete_task');
 
-  // 验收只标记状态：进入 done（已完成），不执行任何 git 写入、不写 task_deliveries
+  // 确认完成只标记状态：进入 done（已完成），不执行任何 git 写入、不写 task_deliveries
   const headBeforeAccept = git(ws.dir, ['rev-parse', 'HEAD']);
   const statusBeforeAccept = git(ws.dir, ['status', '--porcelain']);
   // 子代理成果已由 merge_worker 提交到任务分支（WORKER_DONE.md 在 HEAD 中），工作区干净
   expect(git(ws.dir, ['show', 'HEAD:WORKER_DONE.md'])).toBe('done by worker');
   expect(statusBeforeAccept).toBe('');
-  const accepted = await api('POST', `/tasks/${taskId}/workflow/accept`);
+  const accepted = await api('POST', `/tasks/${taskId}/force-complete`);
   expect(accepted.status).toBe(200);
   expect(accepted.data.workflow.plan.acceptedAt).toBeGreaterThan(0);
   expect(accepted.data.workflow.phase).toBe('done');
@@ -535,9 +541,10 @@ test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 c
   expect(git(ws.dir, ['status', '--porcelain'])).toBe(statusBeforeAccept);
   const acceptedEvents = store.listTaskEvents(taskId).filter((e: any) => e.type === 'accepted');
   expect(acceptedEvents).toHaveLength(1);
-  expect(acceptedEvents[0].detail).toContain('验收只标记状态，不执行 git 操作；代码保留在任务分支/工作树');
+  expect(acceptedEvents[0].title).toBe('已确认完成（强制收口）');
+  expect(acceptedEvents[0].detail).toContain('不执行任何 git 操作，代码保留在任务分支/工作树');
   expect(acceptedEvents[0].detail).not.toContain('自动交付');
-  // 成果事实包：代码仍在任务工作目录（当前分支），工作区干净，验收后没有任何交付记录
+  // 成果事实包：代码仍在任务工作目录（当前分支），工作区干净，收口后没有任何交付记录
   const outcomeBefore = await api('GET', `/tasks/${taskId}/outcome`);
   expect(outcomeBefore.status).toBe(200);
   expect(outcomeBefore.data.outcome.acceptedAt).toBeGreaterThan(0);

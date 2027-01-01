@@ -2,7 +2,8 @@
  * 普通对话页 ask_user 提问进入收件箱回归：
  * - kind === 'chat' 会话的 pending 提问进入 waiting 分组，带 targetKind='chat' 与 sessionId；
  * - 提问被回答 / 取消后条目消失；
- * - 会话已归档 / 不存在 / 非对话的 pending 提问不展示；
+ * - 会话已归档 / 不存在的 pending 提问不展示；
+ * - 历史脏数据：taskId 为空但会话已是 task（或 step 指向父任务）的提问按任务归属补算，归入对应任务的 waiting 条目；
  * - 任务提问保持原有行为（总控在等你回答、taskId 为任务 id）：进行中与已完成（仍有待答提问 → attention question）任务提问展示，已取消任务提问不展示；
  * - 原有 awaiting_user（waiting:<taskId>）逻辑不受影响。
  */
@@ -193,7 +194,7 @@ test('对话提问被回答或取消后条目消失', () => {
   expect(buildInbox(store).total).toBe(0);
 });
 
-test('已归档 / 不存在的会话、以及非 chat 会话的 pending 提问不展示', () => {
+test('已归档 / 不存在的会话、以及非 chat 会话的 pending 提问不再按对话提问展示', () => {
   createChat('chat-archived', '已归档对话');
   store.setSessionArchived('chat-archived', Date.now());
   insertQuestion({ id: 'q-archived', taskId: null, sessionId: 'chat-archived', title: '归档后不应出现' });
@@ -201,12 +202,46 @@ test('已归档 / 不存在的会话、以及非 chat 会话的 pending 提问�
   // 不存在的会话
   insertQuestion({ id: 'q-ghost', taskId: null, sessionId: 'chat-missing', title: '会话已删除' });
 
-  // task 类型会话但 taskId 为空（不应按对话提问展示）
-  createTask('task-as-session', '普通任务');
-  insertQuestion({ id: 'q-task-kind', taskId: null, sessionId: 'task-as-session', title: '非对话类型' });
-
+  // 非 chat 的会话（task / step）且 taskId 为空的提问按任务归属补算（见下一条用例），不按对话提问展示
   expect(waitingItems()).toHaveLength(0);
   expect(buildInbox(store).total).toBe(0);
+});
+
+test('历史脏数据：taskId 为空但会话已是 task（对话中被提升为任务后提问）→ 归入该任务的 waiting 条目', () => {
+  createTask('task-promoted', '被提升的任务');
+  setPlan('task-promoted', { status: 'executing', pauseKind: 'awaiting_user', pauseReason: '等你' });
+  insertQuestion({ id: 'q-promoted', taskId: null, sessionId: 'task-promoted', title: '采用哪种方案？', detail: '提升后提问' });
+
+  const view = buildInbox(store);
+  const items = view.groups.find((g) => g.key === 'waiting')!.items;
+  // 有 pending 提问时只展示提问条目，不再重复加 awaiting_user 条目
+  expect(items.map((i) => i.id)).toEqual(['question:q-promoted']);
+  const item = items[0];
+  expect(item.taskId).toBe('task-promoted');
+  expect(item.taskTitle).toBe('被提升的任务');
+  expect(item.summary).toBe('总控在等你回答：采用哪种方案？');
+  expect(item.detail).toContain('提升后提问');
+  expect(item.targetKind).toBeUndefined();
+  expect(view.total).toBe(1);
+});
+
+test('历史脏数据：step 会话（taskId 为空）的提问归入父任务；父任务已关闭则不展示', () => {
+  createTask('task-parent', '父任务');
+  setPlan('task-parent', { status: 'executing' });
+  const step = makeSession('step-1', 'step', '步骤', { parentTaskId: 'task-parent' });
+  store.insertSession(step);
+  insertQuestion({ id: 'q-step', taskId: null, sessionId: 'step-1', title: '步骤里要确认什么？' });
+  expect(waitingItems().map((i) => i.id)).toEqual(['question:q-step']);
+  expect(waitingItems()[0].taskId).toBe('task-parent');
+  expect(waitingItems()[0].taskTitle).toBe('父任务');
+  expect(waitingItems()[0].summary).toBe('总控在等你回答：步骤里要确认什么？');
+
+  // 已取消任务视为关闭：它的历史提问同样不展示
+  createTask('task-cancelled-parent', '已取消父任务', 'cancelled');
+  setPlan('task-cancelled-parent', { status: 'cancelled' });
+  store.insertSession(makeSession('step-2', 'step', '步骤2', { parentTaskId: 'task-cancelled-parent' }));
+  insertQuestion({ id: 'q-step-closed', taskId: null, sessionId: 'step-2', title: '已关闭任务的提问' });
+  expect(waitingItems().map((i) => i.id)).toEqual(['question:q-step']);
 });
 
 test('任务提问保持原有行为：已完成但有待答提问的任务必须展示，已取消任务提问不展示', () => {

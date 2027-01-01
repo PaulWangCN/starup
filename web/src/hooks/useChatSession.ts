@@ -351,7 +351,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
           break;
         }
         case 'tool_progress': {
-          // 只挂在正在运行的同名工具调用上（本期只有 complete_task 的只读验证）；
+          // 只挂在正在运行的同名工具调用上（本期只有 submit_verification 的只读验证）；
           // 找不到（resync 重放 / 迟到事件）直接忽略，不新建卡片，也不触发无谓的重渲染。
           setLive((prev) => {
             if (!prev) return prev;

@@ -253,7 +253,7 @@ class SuspendedRunner extends DecisionRunner {
       const ctx: WorkflowHookContext = { taskId: wf.taskId, runId, agentId: COORDINATOR_AGENT_ID, stageId: wf.stageId, stepId: wf.stepId };
       for (let i = 1; i <= MAX_VERIFICATION_ROUNDS; i += 1) {
         writeFile(this.cwd, `src/change-${i}.ts`, `export const v = ${i};\n`);
-        const res = await this.workflowHooks!.completeTask!(ctx, { summary: `第 ${i} 次提交` });
+        const res = await this.workflowHooks!.submitVerification!(ctx, {});
         if (res.success) throw new Error('预期验证门禁拒绝完成');
       }
       const result = new Promise<WorkflowTurnResult>((resolve) => {
@@ -283,7 +283,7 @@ async function driveToCap(cwd: string, taskId: string, runner: DecisionRunner): 
   const h = runner.workflowHooks!;
   for (let i = 1; i <= MAX_VERIFICATION_ROUNDS; i += 1) {
     writeFile(cwd, `src/change-${i}.ts`, `export const v = ${i};\n`);
-    const res = await h.completeTask!(hookCtx(taskId), { summary: `第 ${i} 次提交` });
+    const res = await h.submitVerification!(hookCtx(taskId), {});
     expect(res.success).toBe(false);
   }
 }
@@ -298,19 +298,19 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     const h = runner.workflowHooks!;
 
     writeFile(cwd, 'src/one.ts', 'export const one = 1;\n');
-    expect((await h.completeTask!(hookCtx(taskId), { summary: '第 1 次提交' })).success).toBe(false);
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(false);
     const wf1 = orch.getWorkflow(taskId);
     expect(wf1.autoReworkCount).toBe(1);
     expect(wf1.verificationDecision).toBeNull();
 
     writeFile(cwd, 'src/two.ts', 'export const two = 2;\n');
-    expect((await h.completeTask!(hookCtx(taskId), { summary: '第 2 次提交' })).success).toBe(false);
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(false);
     const wf2 = orch.getWorkflow(taskId);
     expect(wf2.autoReworkCount).toBe(2);
     expect(wf2.verificationDecision).toBeNull();
 
     writeFile(cwd, 'src/three.ts', 'export const three = 3;\n');
-    expect((await h.completeTask!(hookCtx(taskId), { summary: '第 3 次提交' })).success).toBe(false);
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(false);
     const wf3 = orch.getWorkflow(taskId);
     expect(wf3.autoReworkCount).toBe(3);
     expect(wf3.plan?.status).toBe('paused');
@@ -419,7 +419,7 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     const h = runner.workflowHooks!;
 
     writeFile(cwd, 'src/one.ts', 'export const one = 1;\n');
-    expect((await h.completeTask!(hookCtx(taskId), { summary: '第 1 次提交' })).success).toBe(false);
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(false);
     await expect(orch.continueAfterVerificationCap(taskId)).rejects.toThrow(/不在「只读验证连续未通过/);
     await expect(orch.reworkAfterVerificationCap(taskId)).rejects.toThrow(/不在「只读验证连续未通过/);
     await expect(orch.acceptCurrentDelivery(taskId)).rejects.toThrow(/不在「只读验证连续未通过/);
@@ -428,7 +428,7 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     expect(runner.coordinatorCalls).toHaveLength(0);
   });
 
-  test('验收当前交付（豁免门禁）：不跑验证不改代码，写未通过验证的完成汇报与审计事件，随后 accept() 正常', async () => {
+  test('验收当前交付（豁免门禁）：不跑验证不改代码，写未通过验证的完成汇报与审计事件，随后可由用户「确认完成」收口', async () => {
     const { store, cwd } = setup('decision-accept');
     const taskId = 'task-decision-accept';
     createTask(store, taskId, cwd);
@@ -483,8 +483,8 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     expect(store.listReports(taskId).filter((r) => r.title === COMPLETION_REPORT_TITLE)).toHaveLength(1);
     expect(runner.reviewCalls).toBe(reviewsBefore);
 
-    // accept() 后阶段直接为 done（已完成）；验收只标记状态，不执行任何 git 写入、不写 task_deliveries
-    const accepted = orch.accept(taskId);
+    // 确认完成后阶段直接为 done（已完成）；收口只标记状态，不执行任何 git 写入、不写 task_deliveries
+    const accepted = orch.forceComplete(taskId);
     expect(accepted.plan?.acceptedAt).toBeGreaterThan(0);
     expect(accepted.phase).toBe('done');
     expect(store.listTaskEvents(taskId).filter((e) => e.type === 'accepted')).toHaveLength(1);
@@ -521,7 +521,7 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     await waitUntil(() => !orch.getWorkflow(taskId).running, '决策后总控回合结束');
   });
 
-  test('总控挂起时验收当前交付：取消 pending 问题、不跑验证不改代码，进入待验收并可正常 accept()', async () => {
+  test('总控挂起时验收当前交付：取消 pending 问题、不跑验证不改代码，进入待验收并可正常确认完成', async () => {
     const { store, cwd } = setup('decision-busy-accept');
     const taskId = 'task-decision-busy-accept';
     createTask(store, taskId, cwd);
@@ -548,7 +548,7 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     const report = store.listReports(taskId).find((r) => r.title === COMPLETION_REPORT_TITLE);
     expect(report).toBeTruthy();
     expect(report!.summary).toContain('本次交付未通过只读验证');
-    const accepted = orch.accept(taskId);
+    const accepted = orch.forceComplete(taskId);
     expect(accepted.plan?.acceptedAt).toBeGreaterThan(0);
     expect(accepted.phase).toBe('done');
     await orch.delivery.waitForIdle(taskId);

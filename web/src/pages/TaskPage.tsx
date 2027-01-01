@@ -57,6 +57,11 @@ import {
 import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
 import { parseVerificationRecord, sortNewestFirst, stripVerificationBlock } from '../lib/verification';
 import { VerificationRecordView } from '../components/task/VerificationRecordView';
+import { buildReviewRounds } from '../lib/verificationProcess';
+import {
+  VerificationProcessViewer,
+  type VerificationRoundArtifact,
+} from '../components/task/VerificationProcessViewer';
 import {
   type Session,
   type SessionUsageView,
@@ -173,10 +178,9 @@ function phaseTone(phase: TaskPhase | string | undefined): string {
       return 'is-dev';
   }
 }
-/** 任务页需要二次确认的操作：回滚检查点 / 强制确认完成 / 取消任务（统一走 ConfirmDialog）。 */
+/** 任务页需要二次确认的操作：回滚检查点 / 取消任务（统一走 ConfirmDialog）。 */
 type ConfirmAction =
   | { kind: 'rollback'; checkpointId: string; label: string }
-  | { kind: 'force-complete' }
   | { kind: 'cancel' };
 
 function confirmBusyKey(action: ConfirmAction): string {
@@ -197,13 +201,6 @@ function confirmDialogCopy(action: ConfirmAction): {
         description: '工作区会恢复到当时的状态，之后的改动与产出物会被移除；回滚前会先自动备份当前状态，不会丢失。',
         confirmLabel: '回滚到此',
         danger: true,
-      };
-    case 'force-complete':
-      return {
-        title: '确认把任务标记为已完成？',
-        description: '任务会立即置为「已完成」，正在执行的流程会被停止；不执行任何 git 操作，代码仍保留在任务分支 / 工作树。',
-        confirmLabel: '确认完成',
-        danger: false,
       };
     case 'cancel':
       return {
@@ -235,6 +232,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   // 子代理团队弹窗（星图 + AI 汇报 / 最近动态 分段 tab）
   const [teamOpen, setTeamOpen] = useState(false);
   const [teamPanel, setTeamPanel] = useState<'reports' | 'events' | null>(null);
+  // 「验证过程」查看器：当前打开的 review 轮次（run id），null 表示关闭。
+  const [verifyRunId, setVerifyRunId] = useState<string | null>(null);
   const [editingBudget, setEditingBudget] = useState(false);
   const [budgetDraft, setBudgetDraft] = useState({ cost: '', tokens: '', minutes: '' });
   const [budgetError, setBudgetError] = useState<string | null>(null);
@@ -242,7 +241,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [checkpointLabel, setCheckpointLabel] = useState('');
   // 只读验证多轮未通过时的页头决策弹窗（打回重做 / 验收当前交付）；用 Modal/ConfirmDialog，原生 prompt/confirm 在桌面端不可用。
   const [decisionDialog, setDecisionDialog] = useState<null | 'rework' | 'accept'>(null);
-  // 回滚检查点 / 确认完成 / 取消任务的二次确认（同样用 ConfirmDialog，不使用浏览器原生 confirm）。
+  // 回滚检查点 / 取消任务的二次确认（同样用 ConfirmDialog，不使用浏览器原生 confirm）。
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [reworkReasonDraft, setReworkReasonDraft] = useState('');
@@ -308,6 +307,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setWf(null);
     setTeamOpen(false);
     setTeamPanel(null);
+    setVerifyRunId(null);
     setDecisionDialog(null);
     setReworkReasonDraft('');
     setConfirmAction(null);
@@ -434,7 +434,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     if (ok) setCheckpointLabel('');
   };
 
-  // ---------- 二次确认弹窗（回滚检查点 / 强制确认完成 / 取消任务） ----------
+  // ---------- 二次确认弹窗（回滚检查点 / 取消任务） ----------
   const openConfirm = (action: ConfirmAction) => {
     if (busy !== null) return;
     setConfirmError(null);
@@ -456,9 +456,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
       if (action.kind === 'rollback') {
         await api.rollbackCheckpoint(taskId, action.checkpointId);
         toast.success('已回滚，确认工作区后可在对话中继续');
-      } else if (action.kind === 'force-complete') {
-        await api.forceCompleteTask(taskId);
-        toast.success('已确认完成；代码仍保留在任务分支 / 工作树，可在「与总控对话」里让总控提交、合并或推送');
       } else {
         await api.workflowAction(taskId, 'cancel');
       }
@@ -476,16 +473,13 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const rollbackCheckpoint = (checkpointId: string, label: string) =>
     openConfirm({ kind: 'rollback', checkpointId, label });
 
-  // 验收只标记状态：不执行任何 git 操作（代码仍在任务分支 / 工作树）。
-  const accept = () =>
+  // 确认完成：任务页唯一收口入口——点击即无条件置为已完成并停止正在执行的流程；不执行任何 git 操作。
+  const forceComplete = () =>
     run(
-      'accept',
-      () => api.acceptTask(taskId),
-      '已接受交付；代码仍保留在任务分支 / 工作树，可在「与总控对话」里让总控提交、合并或推送',
+      'force-complete',
+      () => api.forceCompleteTask(taskId),
+      '已确认完成；代码仍保留在任务分支 / 工作树，可在「与总控对话」里让总控提交、合并或推送',
     );
-
-  // 确认完成：任务卡在中间状态时的强制收口——无条件置为已完成并停止正在执行的流程；不执行任何 git 操作。
-  const forceComplete = () => openConfirm({ kind: 'force-complete' });
 
   // ---------- 只读验证连续多轮未通过：页头三选一决策（继续修复 / 打回重做 / 验收当前交付） ----------
   const continueVerification = () =>
@@ -536,6 +530,26 @@ export function TaskPage({ taskId }: { taskId: string }) {
     (wf?.runs ?? []).filter((r) => r.kind === 'review'),
     (r) => r.startedAt,
   );
+  // 验证过程查看器：review 运行 ↔ 验证结论产物配对（最新在前）；点任一轮打开该轮执行过程。
+  const verifyRounds = buildReviewRounds<VerificationRoundArtifact>(
+    wf?.runs ?? [],
+    reviewArtifactViews.map((v) => ({
+      id: v.artifact.id,
+      createdAt: v.artifact.createdAt,
+      record: v.record,
+      title: v.artifact.title,
+      body: v.body,
+      grades: v.grades,
+    })),
+  );
+  const reviewRunStatusText = (outcome: string) =>
+    outcome === 'passed'
+      ? '已完成评审'
+      : outcome === 'running'
+        ? '评审中'
+        : outcome === 'stopped'
+          ? '已停止'
+          : '未通过 / 出错';
   const ended = phase === 'done' || phase === 'cancelled';
   const pausedState = rawPhase === 'paused' || plan?.status === 'paused';
   const isPaused = !!plan?.pauseKind || pausedState;
@@ -765,11 +779,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 onClick={() => void act('start')}
               >
                 {isPaused ? '继续执行' : '开始执行'}
-              </Button>
-            )}
-            {phase === 'awaiting_acceptance' && !ended && (
-              <Button variant="primary" size="sm" icon={<Check aria-hidden="true" size={14} />} disabled={busy !== null} onClick={() => void accept()}>
-                接受交付
               </Button>
             )}
 {!running && !ended && wf?.canRetry && (
@@ -1230,16 +1239,34 @@ export function TaskPage({ taskId }: { taskId: string }) {
               </div>
             </div>
           )}
-          {reviewRuns.length > 0 && (
-            <div className="task-review-runs">
-              {reviewRuns.map((r) => (
-                <div key={r.id} className={cx('task-review-pill', `is-${r.status}`)}>
-                  {r.status === 'completed' ? <Check aria-hidden="true" size={13} /> : r.status === 'running' ? <Loader2 aria-hidden="true" size={13} className="spin" /> : <X aria-hidden="true" size={13} />}
-                  {agentName(r.agentId)} · {r.status === 'completed' ? '已完成评审' : r.status === 'running' ? '评审中' : '未通过 / 出错'}
-                  <span className="task-muted">{fmtTime(r.startedAt)}</span>
-                </div>
-              ))}
-            </div>
+          {verifyRounds.length > 0 && (
+            <>
+              <div className="task-review-runs" aria-label="验证轮次（点击查看该轮验证过程）">
+                {verifyRounds.map((r) => (
+                  <button
+                    key={r.run.id}
+                    type="button"
+                    className={cx('task-review-pill', 'is-clickable', `is-${r.outcome}`)}
+                    onClick={() => setVerifyRunId(r.run.id)}
+                    title={r.run.sessionId ? '查看该轮验证子代理的执行过程' : '查看该轮验证结论（旧数据没有过程事件）'}
+                  >
+                    {r.outcome === 'passed' ? (
+                      <Check aria-hidden="true" size={13} />
+                    ) : r.outcome === 'running' ? (
+                      <Loader2 aria-hidden="true" size={13} className="spin" />
+                    ) : (
+                      <X aria-hidden="true" size={13} />
+                    )}
+                    {agentName(r.run.agentId)} · 第 {r.round} 轮 · {reviewRunStatusText(r.outcome)}
+                    <span className="task-muted">{fmtTime(r.run.startedAt)}</span>
+                    <span className="task-review-open">
+                      查看过程 <ChevronRight aria-hidden="true" size={12} />
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <p className="task-review-hint">点击任一轮可查看只读验证子代理的执行过程（迭代、工具调用与结论）。</p>
+            </>
           )}
           <div className="task-verify-artifacts">
             {reviewArtifactViews.map(({ artifact: a, body, grades, record }) => (
@@ -1524,7 +1551,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         title="验收当前交付？"
         description={
           <>
-            这会跳过验证门禁：当前交付并未通过只读验证。确认后任务会进入「待验收」，你仍需在页头点击「接受交付」才会正式验收；验收只标记状态，代码保留在任务分支 / 工作树。
+            这会跳过验证门禁：当前交付并未通过只读验证。确认后任务会进入「待验收」，随后在页头点击「确认完成」收口（或在对话中继续修改让 AI 处理）；收口只标记状态，代码保留在任务分支 / 工作树。
           </>
         }
         confirmLabel="确认验收当前交付"
@@ -1535,11 +1562,19 @@ export function TaskPage({ taskId }: { taskId: string }) {
             const ok = await run(
               'verification-accept',
               () => api.verificationAccept(taskId),
-              '已跳过验证门禁进入待验收，请确认后点击「接受交付」',
+              '已跳过验证门禁进入待验收，请在页头点击「确认完成」收口',
             );
             if (ok) setDecisionDialog(null);
           })();
         }}
+      />
+      {/* 验证过程查看器：点验证 tab 的轮次打开；关闭即卸载内部订阅组件并关闭 EventSource。 */}
+      <VerificationProcessViewer
+        open={verifyRunId !== null}
+        rounds={verifyRounds}
+        initialRunId={verifyRunId}
+        agentName={agentName}
+        onClose={() => setVerifyRunId(null)}
       />
     </div>
   );
