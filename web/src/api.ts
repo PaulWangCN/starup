@@ -312,7 +312,6 @@ export const api = {
   getSetup: () => request<SetupState>('GET', '/setup'),
   /**
    * 标记引导完成（完成最后一步或“稍后设置”时调用）；是否 skipped 由后端按配置状态判定。
-   * 可选传入引导中选中的工作区：它会成为默认工作区，之后新建对话优先选中它。
    */
   completeSetup: (body?: { workspaceId?: string }) => request<SetupState>('POST', '/setup/complete', body),
 
@@ -521,11 +520,8 @@ export const api = {
     ),
   verificationAccept: (id: string) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/workflow/verification-accept`),
-  // ---------- 2.1 任务协作：验收、补充说明、事件流（总控模式下计划由总控直接派发，不再有计划编辑/确认接口） ----------
-  // 验收只标记状态（写 acceptedAt），不执行任何 git 操作；代码保留在任务分支 / 工作树。
-  acceptTask: (id: string) =>
-    request<{ workflow: WorkflowView; task: Session }>('POST', `/tasks/${enc(id)}/accept`, undefined, { timeoutMs: 60_000 }),
-  // 确认完成：无条件把任务置为已完成并停止正在执行的流程；不执行任何 git 操作。
+  // ---------- 2.1 任务协作：确认完成、补充说明、事件流（总控模式下计划由总控直接派发，不再有计划编辑/确认接口） ----------
+  // 确认完成：无条件把任务置为已完成并停止正在执行的流程（唯一收口入口，点击即执行）；不执行任何 git 操作，代码保留在任务分支 / 工作树。
   forceCompleteTask: (id: string) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/force-complete`, undefined, { timeoutMs: 60_000 }),
   addInstruction: (id: string, content: string) =>
@@ -624,7 +620,6 @@ export const api = {
   getSettings: () => request<SettingsInfo>('GET', '/settings'),
   putSettings: (body: {
     worktreeRoot?: string;
-    defaultWorkspaceId?: string;
     planApprovalDefault?: 'always' | 'auto';
     maxIterations?: number;
     execBackend?: 'local' | 'docker' | 'auto';

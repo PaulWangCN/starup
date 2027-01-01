@@ -273,7 +273,7 @@ describe('总控轮次不落 role:system 消息', () => {
     const oa = new WorkflowOrchestrator(a.store, ra);
     for (let i = 1; i <= MAX_VERIFICATION_ROUNDS; i += 1) {
       writeFile(a.cwd, `src/change-${i}.ts`, `export const v = ${i};\n`);
-      const res = await ra.workflowHooks!.completeTask!(hookCtx('t-continue'), { summary: `第 ${i} 次提交` });
+      const res = await ra.workflowHooks!.submitVerification!(hookCtx('t-continue'), {});
       expect(res.success).toBe(false);
     }
     await oa.continueAfterVerificationCap('t-continue');
@@ -290,7 +290,7 @@ describe('总控轮次不落 role:system 消息', () => {
     const ob = new WorkflowOrchestrator(b.store, rb);
     for (let i = 1; i <= MAX_VERIFICATION_ROUNDS; i += 1) {
       writeFile(b.cwd, `src/change-${i}.ts`, `export const v = ${i};\n`);
-      const res = await rb.workflowHooks!.completeTask!(hookCtx('t-rework'), { summary: `第 ${i} 次提交` });
+      const res = await rb.workflowHooks!.submitVerification!(hookCtx('t-rework'), {});
       expect(res.success).toBe(false);
     }
     await ob.reworkAfterVerificationCap('t-rework');

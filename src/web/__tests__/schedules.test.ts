@@ -21,11 +21,17 @@ function local(y: number, mo: number, d: number, h = 0, m = 0, s = 0, ms = 0): D
   return new Date(y, mo - 1, d, h, m, s, ms);
 }
 
-function freshStore(): { tmp: string; store: WebStore } {
+const WS_ID = 'ws-test';
+const WS_NAME = '测试工作区';
+
+function freshStore(): { tmp: string; store: WebStore; wsDir: string } {
   const tmp = fs.mkdtempSync(path.join(process.env.STARUP_TEST_TMP || os.tmpdir(), 'starup-schedules-'));
-  process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmp, 'default-workspace');
+  const wsDir = path.join(tmp, 'workspace');
+  fs.mkdirSync(wsDir, { recursive: true });
   const store = new WebStore(path.join(tmp, 'data'));
-  return { tmp, store };
+  const now = Date.now();
+  store.insertWorkspace({ id: WS_ID, name: WS_NAME, path: wsDir, baseBranch: null, color: null, gitHabit: '', createdAt: now, updatedAt: now });
+  return { tmp, store, wsDir };
 }
 
 function cleanup(tmp: string, store: WebStore): void {
@@ -34,7 +40,6 @@ function cleanup(tmp: string, store: WebStore): void {
   } catch {
     /* ignore */
   }
-  delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
@@ -320,17 +325,17 @@ describe('5.0 定时任务 — 创建/编辑/启停校验', () => {
 
   afterEach(() => cleanup(tmp, store));
 
-  test('创建 interval：默认值、默认工作区补全、非 Git 工作区自动关闭隔离', async () => {
+  test('创建 interval：默认值、显式工作区、非 Git 工作区自动关闭隔离', async () => {
     const before = Date.now();
-    const s = await svc.createSchedule({ prompt: '整理昨晚的失败任务\n并汇报', triggerType: 'interval', intervalMinutes: 15 });
+    const s = await svc.createSchedule({ workspaceId: WS_ID, prompt: '整理昨晚的失败任务\n并汇报', triggerType: 'interval', intervalMinutes: 15 });
     expect(s.id).toMatch(/^sch-/);
     expect(s.name).toBe('整理昨晚的失败任务');
     expect(s.enabled).toBe(true);
     expect(s.autoPaused).toBe(false);
     expect(s.target).toBe('task');
     expect(s.agentId).toBe('builtin-assistant');
-    expect(s.workspaceId).toBeNull();
-    expect(s.workspaceName).toBe('默认工作区');
+    expect(s.workspaceId).toBe(WS_ID);
+    expect(s.workspaceName).toBe(WS_NAME);
     expect(s.agentName).toBe('总控助手');
     expect(s.isolation).toBe(false);
     // 无人值守默认不自动批准计划（失败关闭），必须显式开启
@@ -347,23 +352,23 @@ describe('5.0 定时任务 — 创建/编辑/启停校验', () => {
   });
 
   test('创建校验：prompt、name、触发字段、目标、工作区、隔离（固定总控）', async () => {
-    await expect(svc.createSchedule({ prompt: '', triggerType: 'interval', intervalMinutes: 5 } as any)).rejects.toThrow(/任务内容/);
-    await expect(svc.createSchedule({ prompt: 'x'.repeat(20001), triggerType: 'interval', intervalMinutes: 5 })).rejects.toThrow(/过长/);
-    await expect(svc.createSchedule({ prompt: 'x'.repeat(121), name: 'x'.repeat(121), triggerType: 'interval', intervalMinutes: 5 })).rejects.toThrow(/名称过长/);
-    await expect(svc.createSchedule({ prompt: 'x', triggerType: 'hourly' as any } as any)).rejects.toThrow(/触发方式/);
-    await expect(svc.createSchedule({ prompt: 'x' } as any)).rejects.toThrow(/请选择触发方式/);
-    await expect(svc.createSchedule({ prompt: 'x', triggerType: 'cron', cronExpr: '0 9 * *' })).rejects.toThrow(/Cron/);
-    await expect(svc.createSchedule({ prompt: 'x', triggerType: 'cron', cronExpr: '0 0 31 2 *' })).rejects.toThrow(/5 年内没有可执行时间/);
-    await expect(svc.createSchedule({ prompt: 'x', triggerType: 'interval', intervalMinutes: 0 })).rejects.toThrow(/运行间隔/);
-    await expect(svc.createSchedule({ prompt: 'x', triggerType: 'once', runAt: Date.now() - 1000 })).rejects.toThrow(/晚于当前时间/);
-    await expect(svc.createSchedule({ prompt: 'x', triggerType: 'once', runAt: 'not-a-date' as any })).rejects.toThrow(/不是合法时间/);
-    await expect(svc.createSchedule({ prompt: 'x', triggerType: 'interval', intervalMinutes: 5, target: 'nope' as any })).rejects.toThrow(/运行目标/);
+    await expect(svc.createSchedule({ workspaceId: WS_ID, prompt: '', triggerType: 'interval', intervalMinutes: 5 } as any)).rejects.toThrow(/任务内容/);
+    await expect(svc.createSchedule({ workspaceId: WS_ID, prompt: 'x'.repeat(20001), triggerType: 'interval', intervalMinutes: 5 })).rejects.toThrow(/过长/);
+    await expect(svc.createSchedule({ workspaceId: WS_ID, prompt: 'x'.repeat(121), name: 'x'.repeat(121), triggerType: 'interval', intervalMinutes: 5 })).rejects.toThrow(/名称过长/);
+    await expect(svc.createSchedule({ workspaceId: WS_ID, prompt: 'x', triggerType: 'hourly' as any } as any)).rejects.toThrow(/触发方式/);
+    await expect(svc.createSchedule({ workspaceId: WS_ID, prompt: 'x' } as any)).rejects.toThrow(/请选择触发方式/);
+    await expect(svc.createSchedule({ workspaceId: WS_ID, prompt: 'x', triggerType: 'cron', cronExpr: '0 9 * *' })).rejects.toThrow(/Cron/);
+    await expect(svc.createSchedule({ workspaceId: WS_ID, prompt: 'x', triggerType: 'cron', cronExpr: '0 0 31 2 *' })).rejects.toThrow(/5 年内没有可执行时间/);
+    await expect(svc.createSchedule({ workspaceId: WS_ID, prompt: 'x', triggerType: 'interval', intervalMinutes: 0 })).rejects.toThrow(/运行间隔/);
+    await expect(svc.createSchedule({ workspaceId: WS_ID, prompt: 'x', triggerType: 'once', runAt: Date.now() - 1000 })).rejects.toThrow(/晚于当前时间/);
+    await expect(svc.createSchedule({ workspaceId: WS_ID, prompt: 'x', triggerType: 'once', runAt: 'not-a-date' as any })).rejects.toThrow(/不是合法时间/);
+    await expect(svc.createSchedule({ workspaceId: WS_ID, prompt: 'x', triggerType: 'interval', intervalMinutes: 5, target: 'nope' as any })).rejects.toThrow(/运行目标/);
     await expect(svc.createSchedule({ prompt: 'x', triggerType: 'interval', intervalMinutes: 5, workspaceId: 'missing' })).rejects.toThrow(/工作区不存在/);
-    await expect(svc.createSchedule({ prompt: 'x', triggerType: 'interval', intervalMinutes: 5, isolation: true })).rejects.toThrow(/不能开启隔离工作树/);
-    await expect(svc.createSchedule({ prompt: 'x', triggerType: 'interval', intervalMinutes: 5, autoApprovePlan: 'yes' as any })).rejects.toThrow(/autoApprovePlan 必须是布尔值/);
+    await expect(svc.createSchedule({ workspaceId: WS_ID, prompt: 'x', triggerType: 'interval', intervalMinutes: 5, isolation: true })).rejects.toThrow(/不能开启隔离工作树/);
+    await expect(svc.createSchedule({ workspaceId: WS_ID, prompt: 'x', triggerType: 'interval', intervalMinutes: 5, autoApprovePlan: 'yes' as any })).rejects.toThrow(/autoApprovePlan 必须是布尔值/);
 
     // Agent 管理已删除：定时任务固定使用内置总控，请求传入的历史/未知 agentId 被忽略而不是报错
-    const legacyAgent = await svc.createSchedule({ prompt: '旧 agentId 回退总控', triggerType: 'interval', intervalMinutes: 5, agentId: 'missing' });
+    const legacyAgent = await svc.createSchedule({ workspaceId: WS_ID, prompt: '旧 agentId 回退总控', triggerType: 'interval', intervalMinutes: 5, agentId: 'missing' });
     expect(legacyAgent.agentId).toBe('builtin-assistant');
     expect(legacyAgent.agentName).toBe('总控助手');
     svc.removeSchedule(legacyAgent.id);
@@ -374,6 +379,7 @@ describe('5.0 定时任务 — 创建/编辑/启停校验', () => {
 
   test('chat 目标强制关闭隔离；once/cron 字段归一化', async () => {
     const chat = await svc.createSchedule({
+      workspaceId: WS_ID,
       prompt: '汇报今日进展',
       triggerType: 'cron',
       cronExpr: '  0   9 * * 1-5 ',
@@ -389,20 +395,20 @@ describe('5.0 定时任务 — 创建/编辑/启停校验', () => {
     expect(chat.nextRunAt).toBeGreaterThan(Date.now());
 
     const runAt = Date.now() + 2 * 60000;
-    const once = await svc.createSchedule({ prompt: '一次性提醒', triggerType: 'once', runAt, cronExpr: '0 9 * * *' } as any);
+    const once = await svc.createSchedule({ workspaceId: WS_ID, prompt: '一次性提醒', triggerType: 'once', runAt, cronExpr: '0 9 * * *' } as any);
     expect(once.runAt).toBe(runAt);
     expect(once.nextRunAt).toBe(runAt);
     expect(once.cronExpr).toBeNull();
     expect(once.intervalMinutes).toBeNull();
 
-    const named = await svc.createSchedule({ prompt: 'p', name: '  自定义名称  ', triggerType: 'interval', intervalMinutes: 1 });
+    const named = await svc.createSchedule({ workspaceId: WS_ID, prompt: 'p', name: '  自定义名称  ', triggerType: 'interval', intervalMinutes: 1 });
     expect(named.name).toBe('自定义名称');
-    const unsaved = await svc.createSchedule({ prompt: 'p', name: '   ', triggerType: 'interval', intervalMinutes: 1 });
+    const unsaved = await svc.createSchedule({ workspaceId: WS_ID, prompt: 'p', name: '   ', triggerType: 'interval', intervalMinutes: 1 });
     expect(unsaved.name).toBe('p');
   });
 
   test('编辑：仅改名称/prompt 不动 nextRunAt；改触发配置重算并清掉无关字段', async () => {
-    const s = await svc.createSchedule({ prompt: '原名', triggerType: 'cron', cronExpr: '0 9 * * 1-5' });
+    const s = await svc.createSchedule({ workspaceId: WS_ID, prompt: '原名', triggerType: 'cron', cronExpr: '0 9 * * 1-5' });
     const next0 = s.nextRunAt;
     const renamed = await svc.updateSchedule(s.id, { name: '新名称', prompt: '新内容' });
     expect(renamed.name).toBe('新名称');
@@ -439,7 +445,7 @@ describe('5.0 定时任务 — 创建/编辑/启停校验', () => {
   });
 
   test('pause/resume：暂停清空 nextRunAt；恢复重算并清零失败；单次过期拒绝恢复', async () => {
-    const s = await svc.createSchedule({ prompt: 'p', triggerType: 'interval', intervalMinutes: 10 });
+    const s = await svc.createSchedule({ workspaceId: WS_ID, prompt: 'p', triggerType: 'interval', intervalMinutes: 10 });
     store.updateScheduleRow(s.id, { consecutiveFailures: 2, autoPaused: true, lastError: '旧错误', enabled: false, nextRunAt: null });
     // 暂停中的任务再次 pause 应幂等
     const paused = svc.pauseSchedule(s.id);
@@ -463,7 +469,7 @@ describe('5.0 定时任务 — 创建/编辑/启停校验', () => {
     expect(active.nextRunAt).toBeNull();
     expect(active.autoPaused).toBe(false);
 
-    const once = await svc.createSchedule({ prompt: '一次性', triggerType: 'once', runAt: Date.now() + 60 * 60 * 1000 });
+    const once = await svc.createSchedule({ workspaceId: WS_ID, prompt: '一次性', triggerType: 'once', runAt: Date.now() + 60 * 60 * 1000 });
     svc.pauseSchedule(once.id);
     store.updateScheduleRow(once.id, { runAt: Date.now() - 1000 });
     await expect(svc.resumeSchedule(once.id)).rejects.toThrow(/晚于当前时间/);
@@ -474,7 +480,7 @@ describe('5.0 定时任务 — 创建/编辑/启停校验', () => {
   });
 
   test('PATCH enabled 切换等价启停；删除任务会同时清理运行记录', async () => {
-    const s = await svc.createSchedule({ prompt: 'p', triggerType: 'interval', intervalMinutes: 10 });
+    const s = await svc.createSchedule({ workspaceId: WS_ID, prompt: 'p', triggerType: 'interval', intervalMinutes: 10 });
     const off = await svc.updateSchedule(s.id, { enabled: false });
     expect(off.enabled).toBe(false);
     expect(off.nextRunAt).toBeNull();
@@ -527,7 +533,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
 
   test('单次任务：未到点不触发；到点触发一次并自动停用', async () => {
     const runAt = Date.now() + 60_000;
-    const s = await svc.createSchedule({ prompt: '发布前检查', name: '上线检查', triggerType: 'once', runAt, autoApprovePlan: true });
+    const s = await svc.createSchedule({ workspaceId: WS_ID, prompt: '发布前检查', name: '上线检查', triggerType: 'once', runAt, autoApprovePlan: true });
     expect(await svc.tick(runAt - 1000)).toEqual([]);
     expect(runner.taskCalls).toHaveLength(0);
 
@@ -539,7 +545,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
     expect(runner.taskCalls).toHaveLength(1);
     expect(runner.taskCalls[0]).toMatchObject({
       description: '发布前检查',
-      workspaceId: undefined,
+      workspaceId: WS_ID,
       agentId: 'builtin-assistant',
       isolation: false,
       autoFlow: true,
@@ -563,7 +569,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
   });
 
   test('interval 任务：离线错过多次只补跑一次，nextRunAt 对齐间隔并严格晚于 now', async () => {
-    const s = await svc.createSchedule({ prompt: '定期巡检', triggerType: 'interval', intervalMinutes: 5 });
+    const s = await svc.createSchedule({ workspaceId: WS_ID, prompt: '定期巡检', triggerType: 'interval', intervalMinutes: 5 });
     const anchor = s.nextRunAt!;
     const now = anchor + 12 * 60000 + 1000; // 已错过 5m、10m 两次
     const runs = await svc.tick(now);
@@ -586,7 +592,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
   });
 
   test('cron 任务：到点触发后 nextRunAt 推进到下一次触发时间', async () => {
-    const s = await svc.createSchedule({ prompt: '每日早报', triggerType: 'cron', cronExpr: '0 9 * * *' });
+    const s = await svc.createSchedule({ workspaceId: WS_ID, prompt: '每日早报', triggerType: 'cron', cronExpr: '0 9 * * *' });
     const due = s.nextRunAt!;
     const runs = await svc.tick(due);
     expect(runs).toHaveLength(1);
@@ -598,7 +604,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
   });
 
   test('chat 目标：新建对话并发送 prompt；固定由内置总控执行', async () => {
-    const s = await svc.createSchedule({ prompt: '总结今天的收件箱', triggerType: 'interval', intervalMinutes: 60, target: 'chat' });
+    const s = await svc.createSchedule({ workspaceId: WS_ID, prompt: '总结今天的收件箱', triggerType: 'interval', intervalMinutes: 60, target: 'chat' });
     const due = s.nextRunAt!;
     const runs = await svc.tick(due);
     expect(runs).toHaveLength(1);
@@ -606,7 +612,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
     expect(run).toMatchObject({ status: 'started', target: 'chat', sessionId: 'chat-1', taskId: null, error: null });
     expect(run.summary).toBe('已发起对话');
     expect(runner.chatCalls).toHaveLength(1);
-    expect(runner.chatCalls[0]).toMatchObject({ title: expect.stringContaining(s.name), workspaceId: undefined, isolation: false });
+    expect(runner.chatCalls[0]).toMatchObject({ title: expect.stringContaining(s.name), workspaceId: WS_ID, isolation: false });
     expect(runner.chatCalls[0].agentId).toBe('builtin-assistant');
     expect(runner.taskCalls).toHaveLength(0);
     expect(runner.sent).toEqual([{ id: 'chat-1', content: '总结今天的收件箱' }]);
@@ -618,7 +624,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
     runner.sendImpl = async () => {
       throw new Error('模型调用失败');
     };
-    const s = await svc.createSchedule({ prompt: '会失败', triggerType: 'interval', intervalMinutes: 10, target: 'chat' });
+    const s = await svc.createSchedule({ workspaceId: WS_ID, prompt: '会失败', triggerType: 'interval', intervalMinutes: 10, target: 'chat' });
     const runs = await svc.tick(s.nextRunAt! + 1000);
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ status: 'failed', sessionId: null, taskId: null, error: '模型调用失败' });
@@ -635,7 +641,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
     runner.taskImpl = async () => {
       throw new Error('尚未配置模型');
     };
-    const s = await svc.createSchedule({ prompt: '会失败', triggerType: 'interval', intervalMinutes: 10 });
+    const s = await svc.createSchedule({ workspaceId: WS_ID, prompt: '会失败', triggerType: 'interval', intervalMinutes: 10 });
     let now = s.nextRunAt! + 1000;
     await svc.tick(now);
     await svc.tick(now + 1);
@@ -670,7 +676,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
     runner.taskImpl = async () => {
       throw new Error('持续失败');
     };
-    const s = await svc.createSchedule({ prompt: '坏任务', triggerType: 'interval', intervalMinutes: 10 });
+    const s = await svc.createSchedule({ workspaceId: WS_ID, prompt: '坏任务', triggerType: 'interval', intervalMinutes: 10 });
     expect(SCHEDULE_AUTO_PAUSE_AFTER).toBe(5);
     let due = s.nextRunAt!;
     for (let i = 1; i <= SCHEDULE_AUTO_PAUSE_AFTER; i++) {
@@ -719,7 +725,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
   });
 
   test('手动立即运行：paused 也可试跑且不改 nextRunAt / enabled；运行记录 trigger=manual', async () => {
-    const s = await svc.createSchedule({ prompt: '试跑一下', name: '试跑', triggerType: 'interval', intervalMinutes: 10 });
+    const s = await svc.createSchedule({ workspaceId: WS_ID, prompt: '试跑一下', name: '试跑', triggerType: 'interval', intervalMinutes: 10 });
     const next0 = s.nextRunAt;
     const resumedBefore = svc.getSchedule(s.id);
     const run = await svc.runNow(s.id);
@@ -759,8 +765,8 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
       });
       return { task: { id: createdId, title: body.title } };
     };
-    const auto = await svc.createSchedule({ prompt: '自动批准', triggerType: 'interval', intervalMinutes: 10, autoApprovePlan: true });
-    const manualApproval = await svc.createSchedule({ prompt: '人工确认', triggerType: 'interval', intervalMinutes: 10, autoApprovePlan: false });
+    const auto = await svc.createSchedule({ workspaceId: WS_ID, prompt: '自动批准', triggerType: 'interval', intervalMinutes: 10, autoApprovePlan: true });
+    const manualApproval = await svc.createSchedule({ workspaceId: WS_ID, prompt: '人工确认', triggerType: 'interval', intervalMinutes: 10, autoApprovePlan: false });
     // 只触发自动批准的任务：把另一个暂停，避免同时到点。
     svc.pauseSchedule(manualApproval.id);
     await svc.tick(auto.nextRunAt!);
@@ -798,7 +804,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
       orchestrator.workflows.set(id, { phase: 'plan_review', plan: { pauseKind: 'ask', approvedAt: null } });
       return { task: { id, title: '等待回答' } };
     };
-    const ask = await svc.createSchedule({ prompt: '等待回答', triggerType: 'once', runAt: Date.now() + 60_000, autoApprovePlan: true });
+    const ask = await svc.createSchedule({ workspaceId: WS_ID, prompt: '等待回答', triggerType: 'once', runAt: Date.now() + 60_000, autoApprovePlan: true });
     await svc.tick(ask.nextRunAt!);
     await svc.tick(ask.nextRunAt! + 5000);
     expect(orchestrator.approveCalls).toEqual([createdId]);
@@ -810,7 +816,7 @@ describe('5.0 定时任务 — 到点触发、失败保护与自动批准', () =
       release = resolve;
     });
     runner.taskImpl = async () => gate;
-    const s = await svc.createSchedule({ prompt: '慢任务', triggerType: 'interval', intervalMinutes: 10 });
+    const s = await svc.createSchedule({ workspaceId: WS_ID, prompt: '慢任务', triggerType: 'interval', intervalMinutes: 10 });
     const due = s.nextRunAt!;
     const tickPromise = svc.tick(due);
     // 等 createTask 被调用，此时运行中的标记仍被占用。
@@ -915,10 +921,13 @@ describe('5.0 定时任务 — HTTP API 读写', () => {
     expect((await api('POST', '/schedules', { prompt: 'x', triggerType: 'interval', intervalMinutes: 0 })).status).toBe(400);
     expect((await api('POST', '/schedules', { prompt: 'x', triggerType: 'once', runAt: 1 })).status).toBe(400);
 
-    const created = await api('POST', '/schedules', { name: '每 15 分钟巡检', prompt: '巡检', triggerType: 'interval', intervalMinutes: 15 });
+    const noWorkspace = await api('POST', '/schedules', { name: '缺工作区', prompt: '巡检', triggerType: 'interval', intervalMinutes: 15 });
+    expect(noWorkspace.status).toBe(400);
+    expect(String(noWorkspace.data.error)).toContain('请选择工作区');
+    const created = await api('POST', '/schedules', { name: '每 15 分钟巡检', prompt: '巡检', triggerType: 'interval', intervalMinutes: 15, workspaceId: WS_ID });
     expect(created.status).toBe(201);
     const s = created.data.schedule;
-    expect(s).toMatchObject({ name: '每 15 分钟巡检', prompt: '巡检', triggerType: 'interval', intervalMinutes: 15, enabled: true, target: 'task', isolation: false, workspaceName: '默认工作区' });
+    expect(s).toMatchObject({ name: '每 15 分钟巡检', prompt: '巡检', triggerType: 'interval', intervalMinutes: 15, enabled: true, target: 'task', isolation: false, workspaceId: WS_ID, workspaceName: WS_NAME });
     expect(s.nextRunAt).toBeGreaterThan(Date.now());
 
     const patched = await api('PATCH', `/schedules/${s.id}`, { name: '工作日早报', triggerType: 'cron', cronExpr: '0 9 * * 1-5' });
@@ -926,6 +935,12 @@ describe('5.0 定时任务 — HTTP API 读写', () => {
     expect(patched.data.schedule).toMatchObject({ name: '工作日早报', triggerType: 'cron', cronExpr: '0 9 * * 1-5', intervalMinutes: null, enabled: true });
     expect(patched.data.schedule.nextRunAt).toBeGreaterThan(Date.now());
     expect((await api('PATCH', `/schedules/${s.id}`, { cronExpr: 'bad' })).status).toBe(400);
+    const patchEmptyWs = await api('PATCH', `/schedules/${s.id}`, { workspaceId: '' });
+    expect(patchEmptyWs.status).toBe(400);
+    expect(String(patchEmptyWs.data.error)).toContain('请选择工作区');
+    const patchNullWs = await api('PATCH', `/schedules/${s.id}`, { workspaceId: null });
+    expect(patchNullWs.status).toBe(400);
+    expect(String(patchNullWs.data.error)).toContain('请选择工作区');
 
     const paused = await api('POST', `/schedules/${s.id}/pause`);
     expect(paused.status).toBe(200);
@@ -975,6 +990,7 @@ describe('5.0 定时任务 — HTTP API 读写', () => {
       prompt: '对话任务',
       triggerType: 'interval',
       intervalMinutes: 30,
+      workspaceId: WS_ID,
       target: 'chat',
       isolation: true,
       autoApprovePlan: false,

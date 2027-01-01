@@ -527,11 +527,9 @@ describe('Hooks — 显式信任与指纹失效', () => {
     dataDir = path.join(tmp, 'data');
     fs.mkdirSync(work, { recursive: true });
     installScripts(work);
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmp, 'default-workspace');
     store = new WebStore(dataDir);
   });
   afterEach(() => {
-    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
     try {
       store.close();
     } catch {
@@ -700,11 +698,9 @@ describe('Hooks — pre_tool_use 执行语义', () => {
     work = path.join(tmp, 'work');
     fs.mkdirSync(work, { recursive: true });
     installScripts(work);
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmp, 'default-workspace');
     store = new WebStore(path.join(tmp, 'data'));
   });
   afterEach(() => {
-    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
     try {
       store.close();
     } catch {
@@ -922,11 +918,9 @@ describe('Hooks — post_tool_use 执行语义', () => {
     work = path.join(tmp, 'work');
     fs.mkdirSync(work, { recursive: true });
     installScripts(work);
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmp, 'default-workspace');
     store = new WebStore(path.join(tmp, 'data'));
   });
   afterEach(() => {
-    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
     try {
       store.close();
     } catch {
@@ -1063,11 +1057,9 @@ describe('Hooks — session_start / session_end', () => {
     work = path.join(tmp, 'work');
     fs.mkdirSync(work, { recursive: true });
     installScripts(work);
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmp, 'default-workspace');
     store = new WebStore(path.join(tmp, 'data'));
   });
   afterEach(() => {
-    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
     try {
       store.close();
     } catch {
@@ -1209,7 +1201,6 @@ describe('Hooks — Runner 集成（真实工具分派，不调用模型）', ()
     work = path.join(tmp, 'work');
     fs.mkdirSync(path.join(work, 'src'), { recursive: true });
     installScripts(work);
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmp, 'default-workspace');
     store = new WebStore(path.join(tmp, 'data'));
     // 仅 executeRun 用例需要：内置 Agent 与一个“指向不可达本地端口”的模型配置，确保 run 能走到 session_start 之后、
     // 在“没有用户消息”处失败而不会真正调用任何模型。
@@ -1229,7 +1220,6 @@ describe('Hooks — Runner 集成（真实工具分派，不调用模型）', ()
     runner = new WebRunner(store, mcp, () => undefined);
   });
   afterEach(async () => {
-    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
     try {
       await (runner as any).shutdown?.();
     } catch {
@@ -1530,7 +1520,6 @@ describe('Hooks — HTTP API', () => {
     work = path.join(tmp, 'work');
     fs.mkdirSync(work, { recursive: true });
     installScripts(work);
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmp, 'default-workspace');
     store = new WebStore(path.join(tmp, 'data'));
     const mcp = new McpManager(store, () => undefined);
     runner = new WebRunner(store, mcp, () => undefined);
@@ -1550,7 +1539,6 @@ describe('Hooks — HTTP API', () => {
   });
 
   afterEach(async () => {
-    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
     await new Promise<void>((resolve) => server.close(() => resolve()));
     try {
       await (runner as any).shutdown?.();

@@ -6,6 +6,9 @@
  *                                  ↘ paused（可续传）      ↘ error（可重试）
  * 以及 checking → up-to-date / error，下载可被暂停并跨进程重启恢复。
  *
+ * 检查更新只把新版本标记为 available（存在未下完的断点时标记为 paused），
+ * 不会自动发起下载；下载必须由用户显式触发 startDownload()。
+ *
  * 主进程通过构造参数注入网络实现、状态订阅与真实安装执行器（performInstall）。
  */
 import * as fs from 'fs';
@@ -50,8 +53,6 @@ export interface UpdateManagerOptions {
   downloadBase: string;
   updateDir: string;
   fetchImpl: FetchLike;
-  /** 发现新版本后自动后台下载，默认 true。 */
-  autoDownload?: boolean;
   now?: () => number;
   timeoutMs?: number;
   /** 透传给 downloadUpdateAsset 的重试参数（留空用下载内核默认值；测试可调小）。 */
@@ -128,7 +129,6 @@ function mapErrorCode(code: UpdateFailureCode): UpdateErrorCode {
 export class UpdateManager {
   private readonly opts: UpdateManagerOptions;
   private readonly now: () => number;
-  private readonly autoDownload: boolean;
   private readonly platform: string;
   private readonly arch: string;
   private readonly updateDir: string;
@@ -140,13 +140,11 @@ export class UpdateManager {
   private checkPromise: Promise<UpdateState> | null = null;
   private downloadPromise: Promise<UpdateState> | null = null;
   private downloadAbort: AbortController | null = null;
-  private autoDownloadTimer: NodeJS.Timeout | null = null;
   private applying = false;
 
   constructor(options: UpdateManagerOptions) {
     this.opts = options;
     this.now = options.now || Date.now;
-    this.autoDownload = options.autoDownload !== false;
     this.platform = options.platform || process.platform;
     this.arch = options.arch || process.arch;
     this.updateDir = path.resolve(options.updateDir);
@@ -219,27 +217,6 @@ export class UpdateManager {
     if (err instanceof UpdateError) return { code: err.code, message: err.message };
     const message = (err as any)?.message ? String((err as any).message).slice(0, 200) : '更新失败，请稍后重试';
     return { code: 'unknown', message };
-  }
-
-  private clearAutoDownloadTimer(): void {
-    if (this.autoDownloadTimer) {
-      clearTimeout(this.autoDownloadTimer);
-      this.autoDownloadTimer = null;
-    }
-  }
-
-  private scheduleAutoDownload(delayMs = 450): void {
-    if (!this.autoDownload) return;
-    this.clearAutoDownloadTimer();
-    const timer = setTimeout(() => {
-      this.autoDownloadTimer = null;
-      const phase = this.state.phase;
-      if (phase === 'available' || phase === 'paused') {
-        void this.startDownload();
-      }
-    }, Math.max(0, delayMs));
-    if (typeof (timer as any).unref === 'function') (timer as any).unref();
-    this.autoDownloadTimer = timer;
   }
 
   // ------------------------------------------------------------ 持久化与清理
@@ -421,7 +398,6 @@ export class UpdateManager {
   }
 
   private async runCheck(): Promise<UpdateState> {
-    this.clearAutoDownloadTimer();
     const previous = this.pending;
     this.state = { ...this.baseState(), phase: 'checking' };
     this.emit();
@@ -592,7 +568,6 @@ export class UpdateManager {
         canPause: false,
       };
       this.emit();
-      if (this.autoDownload) this.scheduleAutoDownload(450);
       return this.getState();
     } catch (err) {
       const failure = this.normalizeError(err);
@@ -647,7 +622,6 @@ export class UpdateManager {
 
   // ------------------------------------------------------------ 下载与暂停
   async startDownload(): Promise<UpdateState> {
-    this.clearAutoDownloadTimer();
     if (
       this.state.phase === 'downloading' ||
       this.state.phase === 'verifying' ||
@@ -888,7 +862,6 @@ export class UpdateManager {
   }
 
   async pauseDownload(): Promise<UpdateState> {
-    this.clearAutoDownloadTimer();
     if (this.state.phase !== 'downloading') return this.getState();
     const controller = this.downloadAbort;
     const pending = this.downloadPromise;
@@ -910,7 +883,6 @@ export class UpdateManager {
       return { ok: false, error: '更新尚未准备好，请稍候' };
     }
     this.applying = true;
-    this.clearAutoDownloadTimer();
     const record = this.pending;
     const asset = record.asset;
     const destPath = this.filePathFor(asset.name);

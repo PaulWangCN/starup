@@ -23,7 +23,6 @@ jest.setTimeout(60000);
 
 const TOKEN = 'host-guard-desktop-token-1a2b3c';
 let tmpBase = '';
-let oldDefaultRoot: string | undefined;
 let seq = 0;
 
 interface Fixture {
@@ -139,13 +138,9 @@ function evaluate(overrides: Partial<RequestSourceInput> = {}) {
 
 beforeAll(() => {
   tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'starup-host-guard-'));
-  oldDefaultRoot = process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
-  process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmpBase, 'default-workspace-root');
 });
 
 afterAll(() => {
-  if (oldDefaultRoot === undefined) delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
-  else process.env.STARUP_DEFAULT_WORKSPACE_ROOT = oldDefaultRoot;
   try {
     fs.rmSync(tmpBase, { recursive: true, force: true });
   } catch {

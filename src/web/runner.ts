@@ -155,7 +155,6 @@ import { extractAcceptanceCriteria, formatAcceptanceCriteriaList } from './accep
 import {
   cleanupWorktree,
   commitSessionChanges,
-  ensureDefaultWorkspace,
   mergeSessionWorktree,
   provisionWorktree,
   sessionFileDiff,
@@ -270,6 +269,8 @@ export interface WorkflowHooks {
   mergeWorker?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   stopWorker?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   submitReport?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
+  /** 总控提交只读验证（对当前改动跑一轮只读验证子代理；通过后才能 complete_task 收口）。 */
+  submitVerification?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   completeTask?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   /** 总控按需触发 git 交付动作（commit / merge / push）。 */
   gitDeliver?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
@@ -358,7 +359,7 @@ interface Toolset {
   consultExec?: boolean;
 }
 
-export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'agents', id?: string) => void;
+export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'agents' | 'inbox', id?: string) => void;
 
 /** 咨询只开放只读工具、澄清问题及显式记忆/任务入口；网页、抓取结果和记忆内容均不是升级权限的指令。 */
 const CONSULT_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -1201,6 +1202,8 @@ export class WebRunner {
     });
     this.invalidate('sessions', approval.sessionId);
     if (approval.taskId) this.invalidate('tasks', approval.taskId);
+    // 收件箱里的待批准条目已处理：立刻广播 inbox，侧栏角标与收件箱页无需等轮询。
+    this.invalidate('inbox');
     return updated;
   }
 
@@ -1251,6 +1254,7 @@ export class WebRunner {
       this.store.answerQuestion(id, { status: 'cancelled', answerText: '运行已结束，问题已失效', answeredAt: Date.now() });
       this.invalidate('sessions', question.sessionId);
       if (question.taskId) this.invalidate('tasks', question.taskId);
+      this.invalidate('inbox');
       throw new ConflictError('该问题对应的运行已结束，无法回答');
     }
     const now = Date.now();
@@ -1276,6 +1280,7 @@ export class WebRunner {
     waiter.resolve(answer);
     this.invalidate('sessions', question.sessionId);
     if (question.taskId) this.invalidate('tasks', question.taskId);
+    this.invalidate('inbox');
     return updated;
   }
 
@@ -1305,6 +1310,7 @@ export class WebRunner {
     waiter?.resolve(null);
     this.invalidate('sessions', question.sessionId);
     if (question.taskId) this.invalidate('tasks', question.taskId);
+    this.invalidate('inbox');
     return updated;
   }
 
@@ -1356,6 +1362,7 @@ export class WebRunner {
         }
         this.invalidate('sessions', question.sessionId);
         if (question.taskId) this.invalidate('tasks', question.taskId);
+        this.invalidate('inbox');
       }
       if (waiter) {
         this.questionWaiters.delete(id);
@@ -1378,7 +1385,10 @@ export class WebRunner {
     phase: TaskEvent['phase']
   ): Promise<{ success: boolean; result?: string; error?: string }> {
     const questionId = `q-${randomUUID()}`;
-    const rootTaskId = row.kind === 'task' ? row.id : row.kind === 'step' ? row.parentTaskId : null;
+    // 归属按 store 里的最新会话行计算，不信任调用方传进来的快照：
+    // 对话 run 进行中被 start_task 提升为任务（同一行 kind 由 chat 改为 task）后，快照仍是 chat，会把 task_id 写成 null。
+    const freshRow = this.store.getSessionRow(row.id) ?? row;
+    const rootTaskId = freshRow.kind === 'task' ? freshRow.id : freshRow.kind === 'step' ? freshRow.parentTaskId : null;
     const question: AgentQuestion = {
       id: questionId,
       taskId: rootTaskId ?? null,
@@ -1419,6 +1429,8 @@ export class WebRunner {
     });
     this.invalidate('sessions', row.id);
     if (rootTaskId) this.invalidate('tasks', rootTaskId);
+    // 收件箱新条目（等你回复）：立刻广播 inbox，侧栏角标与收件箱页无需等轮询。
+    this.invalidate('inbox');
 
     return new Promise((resolve) => {
       let settled = false;
@@ -1459,6 +1471,7 @@ export class WebRunner {
             });
             this.invalidate('sessions', row.id);
             if (rootTaskId) this.invalidate('tasks', rootTaskId);
+            this.invalidate('inbox');
           }
         } catch {
           /* ignore */
@@ -1483,7 +1496,9 @@ export class WebRunner {
     assessment: ToolAssessment
   ): Promise<{ decision: ApprovalDecision; note: string }> {
     const approvalId = `apr-${randomUUID()}`;
-    const rootTaskId = row.kind === 'task' ? row.id : row.kind === 'step' ? row.parentTaskId : null;
+    // 同 awaitQuestion：按 store 最新会话行算归属，避免对话被提升为任务后把 task_id 写成 null。
+    const freshRow = this.store.getSessionRow(row.id) ?? row;
+    const rootTaskId = freshRow.kind === 'task' ? freshRow.id : freshRow.kind === 'step' ? freshRow.parentTaskId : null;
     const approval: ApprovalRequest = {
       id: approvalId,
       taskId: rootTaskId ?? null,
@@ -1524,6 +1539,8 @@ export class WebRunner {
     });
     this.invalidate('sessions', row.id);
     if (rootTaskId) this.invalidate('tasks', rootTaskId);
+    // 收件箱新条目（待批准动作）：立刻广播 inbox。
+    this.invalidate('inbox');
     return new Promise((resolve) => {
       let settled = false;
       const finish = (decision: ApprovalDecision, note: string) => {
@@ -1538,6 +1555,7 @@ export class WebRunner {
           const cur = this.store.getApproval(approvalId);
           if (cur && cur.status === 'pending') {
             this.store.updateApproval(approvalId, { status: 'cancelled', decisionNote: '运行已停止', decidedAt: Date.now() });
+            this.invalidate('inbox');
           }
         } catch {
           /* ignore */
@@ -1764,7 +1782,7 @@ export class WebRunner {
 
   /**
    * 向任意会话追加一条事件（与内部 emit 同路径：写事件缓冲、分配 seq、推给订阅者）。
-   * 供编排器上报纯旁路进度（如 complete_task 的只读验证 tool_progress），不落库。
+   * 供编排器上报纯旁路进度（如 submit_verification 的只读验证 tool_progress），不落库。
    */
   emitSessionEvent(sessionId: string, payload: Omit<SessionEvent, 'seq'> | any): void {
     this.emit(sessionId, payload);
@@ -1803,7 +1821,7 @@ export class WebRunner {
     };
   }
 
-  private invalidate(entity: 'sessions' | 'tasks' | 'agents', id?: string): void {
+  private invalidate(entity: 'sessions' | 'tasks' | 'agents' | 'inbox', id?: string): void {
     try {
       this.onInvalidate?.(entity, id);
     } catch {
@@ -2179,9 +2197,8 @@ export class WebRunner {
       modelId?: string | null;
     }
   ): Promise<SessionRow> {
-    let workspaceId = typeof opts.workspaceId === 'string' ? opts.workspaceId.trim() : '';
-    // 未指定工作区时统一归入默认工作区（由系统自动创建或用户在设置中指定）
-    if (!workspaceId) workspaceId = ensureDefaultWorkspace(this.store).id;
+    const workspaceId = typeof opts.workspaceId === 'string' ? opts.workspaceId.trim() : '';
+    if (!workspaceId) throw new BadRequestError('请选择工作区');
     const ws = this.store.getWorkspaceRow(workspaceId);
     if (!ws) throw new BadRequestError('所选工作区不存在');
     if (!fs.existsSync(ws.path)) throw new BadRequestError(`工作区目录不存在：${ws.path}`);
@@ -3746,6 +3763,10 @@ export class WebRunner {
             hooks.stopWorker ? Promise.resolve(hooks.stopWorker(base, args)) : unavailable('stop_worker'),
           submitReport: (args) =>
             hooks.submitReport ? Promise.resolve(hooks.submitReport(base, args)) : unavailable('submit_report'),
+          submitVerification: (args) =>
+            hooks.submitVerification
+              ? Promise.resolve(hooks.submitVerification(base, args))
+              : unavailable('submit_verification'),
           completeTask: (args) =>
             hooks.completeTask ? Promise.resolve(hooks.completeTask(base, args)) : unavailable('complete_task'),
           gitDeliver: (args) =>
@@ -4176,16 +4197,16 @@ export class WebRunner {
           '- 你是这个任务的**总控（主代理）**：负责理解目标、判断该做什么、拆分并派发工作给子代理（worker）、汇总与核验结果、与用户沟通，并在目标完成后结束任务。没有固定流程和计划审批：由你直接推进。',
           '- worker 由 `dispatch_worker` 按需派生，是可独立工作的子代理：拥有完整的工作区读写与执行权限，在独立分支/工作树中工作（非 Git 仓库共享工作目录），完成后把报告交给你。子代理的报告只交给你，由你判断真伪与取舍，不会进入用户收件箱；只在任务对话中可见。',
           '- 典型节奏：判断 → 派发（可并行多个互不依赖的 worker）→ `wait_worker` 等待 → 阅读报告并用 `list_workers` / 检查文件或运行验证来核实 → 有后续需求用 `message_worker` 让 worker 继续，或 `merge_worker` 把成果合并回任务分支（冲突时工具会返回冲突文件并保持工作目录不变，可让 worker 或自行解决）→ 确认完成。',
-          '- 开工第一轮（用户点击「开始任务」/ 任务刚建立 / 收到新一轮开始指令）在调用任何工具（派发子代理、读文件、改代码）之前，必须先用一段**可见正文**（最终回复里用户能直接看到的正文，不是思考 / reasoning）写出「任务理解与方案」：对目标与验收标准的理解、你打算怎么拆分工（派发给谁做什么，或为什么自己做）、验证思路。这段正文用 Markdown 结构（小标题 + 列表、多段）书写，不要只写一句过渡语。写这段理解与方案不属于下面被禁止的「只输出方案」：写完必须立刻在本轮继续调用工具推进（派发 / 动手 / 验证 / `complete_task`），不能只写完就结束本轮。',
+          '- 开工第一轮（用户点击「开始任务」/ 任务刚建立 / 收到新一轮开始指令）在调用任何工具（派发子代理、读文件、改代码）之前，必须先用一段**可见正文**（最终回复里用户能直接看到的正文，不是思考 / reasoning）写出「任务理解与方案」：对目标与验收标准的理解、你打算怎么拆分工（派发给谁做什么，或为什么自己做）、验证思路。这段正文用 Markdown 结构（小标题 + 列表、多段）书写，不要只写一句过渡语。写这段理解与方案不属于下面被禁止的「只输出方案」：写完必须立刻在本轮继续调用工具推进（派发 / 动手 / 验证 / `submit_verification` / `complete_task`），不能只写完就结束本轮。',
           '- 派发硬门槛：满足以下任一条件就必须先用 `dispatch_worker` 派发子代理（可并行多个），不要自己串行包办：a) 任务可拆成 2 个及以上可独立完成/交付/验证的工作块；b) 需要改动 2 个及以上文件，或跨模块/跨层改动；c) 需要跨文件调研、资料核对，或需要独立测试/验证视角。只有「单点小改」（单个文件一两处编辑、无需调研与独立验证）才允许你用 read / write / edit / bash 自己直接做；核实事实与最终验证仍由你亲自完成。',
-          '- `submit_report` 由你主动决定是否给用户收件箱发一条汇报：只用于过程中真正需要用户知晓的进展、风险或取舍；不要每步都发，也不要把 worker 原始汇报原样转发，更不要用它宣布任务完成或等待验收——`complete_task` 通过只读验证、任务进入待验收后，系统会自动向用户收件箱发送完成通知。用户仍可在对话中直接与你沟通。',
+          '- `submit_report` 由你主动决定是否给用户收件箱发一条汇报：只用于过程中真正需要用户知晓的进展、风险或取舍；不要每步都发，也不要把 worker 原始汇报原样转发，更不要用它宣布任务完成或等待验收——`submit_verification` 通过只读验证、`complete_task` 收口进入待验收后，系统会自动向用户收件箱发送完成通知。用户仍可在对话中直接与你沟通。',
           '- 方案清晰时自行决策并直接推进执行与验证，不要只输出方案后等待用户确认。这不是让你不要写方案：开工第一轮的「任务理解与方案」可见正文必须写（见上一条）；被禁止的是写完方案就停下等确认，而不是写出方案文字本身。',
-          '- 只有确实验证目标已全部完成时，才调用 `complete_task`（附真实完成摘要）；未完成时不要调用，继续推进（派发/等待/核实/修复）。若全程未派发任何 worker，必须在 summary 中说明为什么没有派发（例如属于单点小改）。任务完成通知由系统在只读验证通过、任务进入待验收后自动发到用户收件箱，不要在 `complete_task` 之前用 `submit_report` 发送完成/待验收汇报。',
-          '- 调用 `complete_task` 时如果当前改动还没有验证记录，系统会自动拉起一个全新上下文的只读验证子代理复核改动与验证命令：验证通过才会进入待验收；验证未通过会把 important findings 返回给你，请逐条修复后再次调用 `complete_task` 复验。若连续 3 轮未通过，系统门禁会暂停任务并在任务页页头等待用户三选一（继续修复 / 打回重做 / 验收当前交付）——这是用户决定，不由你调用 ask_user，用户口头确认也不会解除；此时立即结束本轮即可，不要重复调用 `complete_task`。不要试图跳过验证或伪造验证结论。',
+          '- 只有确实验证目标已全部完成、改动已落盘并跑过验证时，才先调用 `submit_verification` 提交只读验证；未完成时不要调用，继续推进（派发/等待/核实/修复）。若全程未派发任何 worker，必须在 `complete_task` 的 summary 中说明为什么没有派发（例如属于单点小改）。任务完成通知由系统在只读验证通过、任务进入待验收后自动发到用户收件箱，不要在 `complete_task` 之前用 `submit_report` 发送完成/待验收汇报。',
+          '- 提交验证与收口是两个工具：`submit_verification` 提交只读验证——系统会拉起一个全新上下文的只读验证子代理复核当前改动与验证命令；验证通过才会留下通过的验证记录，未通过会把 important findings 返回给你，请逐条修复后再次调用 `submit_verification` 复验。`complete_task` 只负责收口：当前改动没有通过的验证记录时它会立即失败并提示你先调用 `submit_verification`（不会替你跑验证）；验证通过后调用 `complete_task`（附真实完成摘要）才会进入待验收。若连续 3 轮未通过，系统门禁会暂停任务并在任务页页头等待用户三选一（继续修复 / 打回重做 / 验收当前交付）——这是用户决定，不由你调用 ask_user，用户口头确认也不会解除；此时立即结束本轮即可，不要重复调用 `submit_verification` 或 `complete_task`。不要试图跳过验证或伪造验证结论。',
           '- 确实需要用户决策或确认时必须调用 `ask_user`（用户回答后原地继续本轮）；只需告知、不需要阻塞时用 `submit_report`（仅限过程中的进展/风险/取舍，不用于宣布任务完成）；不得只在普通回复里提问或请求确认后就结束本轮。',
           '- 不要在回复里声称做了未实际执行的事；修改后运行相关构建/测试验证。不要自行执行 git push 或合并到基线分支：需要时使用 `git_deliver` 工具，并遵守下方「git 交付约定」。',
-          '- 结束本轮前，要么已调用 `complete_task`，要么已用 `ask_user` 向用户提问；否则必须继续推进，不能只输出文本就静默结束本轮。例外：当系统门禁提示「验证已连续 3 轮未通过、任务已暂停并在任务页页头等待用户选择」时，直接以简洁文本结束本轮、等待用户在任务页页头决策即可，不要再调用 `complete_task` 或 `ask_user`。后台 worker 未合并的改动不会自动进入任务分支。',
-          '- 读取文件、思考或只输出方案/进度汇报都不算推进：不要用「下一步我会… / 下一轮我来… / 接下来我将…」之类的承诺结束本轮；只要任务还没完成且不需要用户决策（`ask_user`），就必须在本轮内继续调用工具，直到改动落盘、运行验证并调用 `complete_task`（前述验证达上限、等待任务页用户决策的暂停态除外）。注意：开工第一轮按要求先写出的「任务理解与方案」可见正文不在此列——写完并继续调用工具推进即可，被禁止的是写完就结束本轮。',
+          '- 结束本轮前，要么已调用 `complete_task` 收口，要么已用 `ask_user` 向用户提问；否则必须继续推进，不能只输出文本就静默结束本轮（`submit_verification` 通过后应继续调用 `complete_task` 收口，它不算收尾工具）。例外：当系统门禁提示「验证已连续 3 轮未通过、任务已暂停并在任务页页头等待用户选择」时，直接以简洁文本结束本轮、等待用户在任务页页头决策即可，不要再调用 `submit_verification`、`complete_task` 或 `ask_user`。后台 worker 未合并的改动不会自动进入任务分支。',
+          '- 读取文件、思考或只输出方案/进度汇报都不算推进：不要用「下一步我会… / 下一轮我来… / 接下来我将…」之类的承诺结束本轮；只要任务还没完成且不需要用户决策（`ask_user`），就必须在本轮内继续调用工具，直到改动落盘、运行验证、先调用 `submit_verification` 提交只读验证，再调用 `complete_task` 收口（前述验证达上限、等待任务页用户决策的暂停态除外）。注意：开工第一轮按要求先写出的「任务理解与方案」可见正文不在此列——写完并继续调用工具推进即可，被禁止的是写完就结束本轮。',
         ].join('\n')
       );
       // 动态块：任务验收标准自查（仅任务会话，与只读验证子代理共用同一份固定编号清单）。
@@ -4197,7 +4218,7 @@ export class WebRunner {
               '## 验收标准自查（交付前必做）',
               '任务的验收标准清单（编号固定；只读验证子代理按同一份编号逐条核对）：',
               formatAcceptanceCriteriaList(criteria),
-              '- 调用 complete_task 前逐条自查：每一条都要有真实改动与可复核证据（文件:行号、测试/构建命令与退出码），并把逐条自查结论（如「C1 通过：证据…」「C2 未达成：原因…」）写进 complete_task 的 summary。',
+              '- 调用 submit_verification 提交只读验证前逐条自查：每一条都要有真实改动与可复核证据（文件:行号、测试/构建命令与退出码），并把逐条自查结论（如「C1 通过：证据…」「C2 未达成：原因…」）写进 complete_task 的 summary。',
               '- 任一条未达成或证据不足：先补齐改动并运行相关验证，不要提前提交只读验证。',
             ].join('\n')
           );
@@ -4205,7 +4226,7 @@ export class WebRunner {
           parts.push(
             [
               '## 验收标准自查（交付前必做）',
-              '- 任务未显式列出验收标准：先按用户原话与任务描述整理可核对条款，逐条自查并把结论与证据写进 complete_task 的 summary，再提交只读验证。',
+              '- 任务未显式列出验收标准：先按用户原话与任务描述整理可核对条款，逐条自查并把结论与证据写进 complete_task 的 summary，再用 submit_verification 提交只读验证。',
             ].join('\n')
           );
         }
@@ -4280,18 +4301,21 @@ export class WebRunner {
   }
 
   private async executeOneTool(
-    row: SessionRow,
+    rowIn: SessionRow,
     toolCall: { id: string; name: string; arguments: string },
     argText: string,
     toolset: Toolset,
     signal: AbortSignal,
     run?: RunState
   ): Promise<{ success: boolean; result?: string; error?: string; subagentMeta?: SubagentToolMeta }> {
+    // 会话行可能在 run 进行中变化（start_task 把同一行 kind 从 chat 提升为 task、任务阶段推进等）：
+    // 工具入口按 store 最新行解析，保证 rootTaskRow / hookTaskId / 审批授权作用域 / ask_user 归属都用最新 kind 与 board/status。
+    let row = this.store.getSessionRow(rowIn.id) ?? rowIn;
     // rawName 是模型实际调用的名字：MCP 查找与 Hook matcher 按模型实际调用的工具名匹配。
     const rawName = String(toolCall.name || '');
     const target = toolset.mcpMap.get(rawName);
     const name = rawName;
-    // 当前工作流模式实际注入的编排工具（总控 dispatch_worker/complete_task 等）同样走内置工具执行分派；
+    // 当前工作流模式实际注入的编排工具（总控 dispatch_worker/submit_verification/complete_task 等）同样走内置工具执行分派；
     // 只按 toolset.workflow 放行本模式真正提供的工具，避免未注入的工具被调用。
     const isWorkflowTool =
       !target &&
@@ -4845,8 +4869,24 @@ export class WebRunner {
     // 工作区 Hooks：session_start / session_end 仅对非委派主 run 执行；记录上下文供 finally 里尽力执行 session_end。
     let hookSession: HookPayloadContext | null = null;
     try {
-      const row = this.store.getSessionRow(sessionId);
-      if (!row) throw new Error('会话不存在');
+      const initialRow = this.store.getSessionRow(sessionId);
+      if (!initialRow) throw new Error('会话不存在');
+      let row: SessionRow = initialRow;
+      // 会话行可能在 run 进行中被改写：普通对话被 start_task 提升为任务（同一行 kind 由 chat 改为 task）、
+      // 任务阶段推进等。因此任务归属（预算护栏 / 用量记账 / hooks）不能只认 run 开始时的快照，
+      // 在轮首与工具执行后从 store 重读最新行，并按最新行重新计算归属。
+      const refreshRow = (): void => {
+        try {
+          const latest = this.store.getSessionRow(sessionId);
+          if (latest) row = latest;
+          // session_end Hook 同样按最新归属带上 taskId（对话轮内被提升为任务后不再为空）。
+          if (hookSession) hookSession.taskId = rowTaskId();
+        } catch {
+          /* 重读失败时沿用已有快照 */
+        }
+      };
+      const rowTaskId = (): string | null =>
+        run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null);
       if (!run.delegation) {
         hookSession = {
           workspaceId: row.workspaceId || '',
@@ -4854,11 +4894,11 @@ export class WebRunner {
           cwd: row.cwd || row.workspacePath || '.',
           sessionId,
           runId: run.runId,
-          taskId: run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null),
+          taskId: rowTaskId(),
         };
       }
       // 任务级预算护栏：无论由编排器、主会话还是步骤子会话发起，超限后都拒绝继续调用模型。
-      const budgetTaskId = run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null);
+      // 归属按最新会话行实时计算（见 rowTaskId）。
       // 限流自愈：模型层进入 429 冷却等待时，记录账本（用于预算扣除与重启恢复）并广播给界面；
       // 恢复后收口。等待是内联的，run 仍是 running，用户离开期间任务不会因此失败。
       const handleRateLimitWait = (notice: RateLimitWaitEvent): void => {
@@ -4870,7 +4910,7 @@ export class WebRunner {
           waitId = this.store.beginRateLimitWait({
             sessionId,
             runId: run.runId,
-            taskId: budgetTaskId,
+            taskId: rowTaskId(),
             providerKey: notice.providerKey,
             sessionKind: row.kind,
             attempt: notice.attempt,
@@ -4896,7 +4936,7 @@ export class WebRunner {
           /* ignore */
         }
         const seconds = Math.max(1, Math.ceil(waitMs / 1000));
-        this.recordTaskEvent(budgetTaskId ?? sessionId, {
+        this.recordTaskEvent(rowTaskId() ?? sessionId, {
           type: 'rate_limit',
           phase: 'system',
           actorKind: 'system',
@@ -4928,7 +4968,7 @@ export class WebRunner {
           /* ignore */
         }
         const seconds = Math.max(1, Math.round(notice.waitedMs / 1000));
-        this.recordTaskEvent(budgetTaskId ?? sessionId, {
+        this.recordTaskEvent(rowTaskId() ?? sessionId, {
           type: 'rate_limit',
           phase: 'system',
           actorKind: 'system',
@@ -4940,7 +4980,8 @@ export class WebRunner {
         });
         this.invalidate('tasks');
       };
-      const blockedAtStart = budgetTaskId ? budgetBlockMessage(this.store, budgetTaskId) : null;
+      const startTaskId = rowTaskId();
+      const blockedAtStart = startTaskId ? budgetBlockMessage(this.store, startTaskId) : null;
       if (blockedAtStart) {
         stopForBudget(blockedAtStart);
         return;
@@ -4962,7 +5003,7 @@ export class WebRunner {
         sessionId: row.id,
         rateLimitKey: provider.id || `${provider.provider}|${provider.baseUrl || ''}`,
       });
-      const usageTaskId = run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null);
+      // 用量归属同预算归属：按最新会话行实时计算（rowTaskId），提升为任务后同一 run 的用量也记到任务上。
       const modelInfo = ((provider.models || []) as any[]).find((m) => m.id === resolved.model);
       const usagePricing =
         modelInfo && (modelInfo.inputPrice !== undefined || modelInfo.outputPrice !== undefined)
@@ -5094,7 +5135,10 @@ export class WebRunner {
           status = 'stopped';
           break;
         }
-        const blockedBeforeCall = budgetTaskId ? budgetBlockMessage(this.store, budgetTaskId) : null;
+        // 每轮推理前重读会话行：对话本轮被提升为任务后，后续推理同样受任务级预算护栏约束。
+        refreshRow();
+        const beforeCallTaskId = rowTaskId();
+        const blockedBeforeCall = beforeCallTaskId ? budgetBlockMessage(this.store, beforeCallTaskId) : null;
         if (blockedBeforeCall) {
           stopForBudget(blockedBeforeCall);
           break;
@@ -5135,7 +5179,7 @@ export class WebRunner {
               // 单次迭代最多兜底两次：压缩后仍超阈值（溢出较多）时继续压缩下一段。
               for (let attempt = 0; attempt < 2; attempt++) {
                 if (checkStopped()) break;
-                const out = await this.autoCompactAcp(sessionId, row, { overhead, view, signal, usageTaskId });
+                const out = await this.autoCompactAcp(sessionId, row, { overhead, view, signal, usageTaskId: rowTaskId() });
                 if (out.compacted) {
                   compactedAny = true;
                   view = out.view;
@@ -5249,7 +5293,7 @@ export class WebRunner {
           const usageRecord: UsageContext = {
             sessionId,
             runId: run.runId,
-            taskId: usageTaskId,
+            taskId: rowTaskId(),
             agentId: row.agentId,
             configId: provider.id,
             provider: provider.provider,
@@ -5271,7 +5315,8 @@ export class WebRunner {
         } catch {
           /* 实时用量广播失败不影响对话 */
         }
-        const blockedAfterCall = budgetTaskId ? budgetBlockMessage(this.store, budgetTaskId) : null;
+        const afterCallTaskId = rowTaskId();
+        const blockedAfterCall = afterCallTaskId ? budgetBlockMessage(this.store, afterCallTaskId) : null;
         if (blockedAfterCall) {
           stopForBudget(blockedAfterCall);
           break;
@@ -5359,6 +5404,7 @@ export class WebRunner {
           }
           // 总控静默收尾自动续推：总控模式下模型只输出文本（常见为进度汇报 / 「下一轮我会…」），
           // 既没有调用任何工具、也没有以 complete_task / ask_user 收尾时，本轮不应就此静默结束（否则任务会停在「等你回复」）。
+          // （submit_verification 不是收尾工具：通过后仍需在同一轮继续调用 complete_task 收口。）
           // 停止、用户插话、已调用收尾工具、计划已终态时保持原有纯文本收尾行为；次数耗尽后也回落到原行为。
           const coordinatorYieldScope =
             run.workflow?.mode === 'coordinator' &&
@@ -5400,7 +5446,7 @@ export class WebRunner {
               role: 'system',
               content:
                 '[自动续推] 你刚才只输出了文本、没有调用任何工具，也没有调用 complete_task 或 ask_user，但任务仍未完成。' +
-                '请立即继续推进：直接调用工具修改并运行验证，全部完成后调用 complete_task；不要只汇报进度，也不要以「下一步/下一轮我会…」结尾。' +
+                '请立即继续推进：直接调用工具修改并运行验证，全部完成后先调用 submit_verification 提交只读验证、通过后再调用 complete_task 收口；不要只汇报进度，也不要以「下一步/下一轮我会…」结尾。' +
                 '这条是系统续推提示，不是新的用户需求。',
             });
             carriedContent = '';
@@ -5559,9 +5605,13 @@ export class WebRunner {
           let res: ToolExecutionResult;
           if (guardDecision.action === 'execute') {
             res = await this.executeOneTool(row, tc, tc.arguments, toolset, signal, run);
+            // 会话行可能在工具执行中被改写（例如 start_task 把本轮对话提升为任务）：
+            // 立即刷新，同批后续工具、用量/事件归属与收尾判断都用最新行。
+            refreshRow();
             const toolName = tc.name;
             if (res.success && (toolName === 'compress' || toolName === 'decompress')) acpContextChanged = true;
             // 总控已成功调用收尾工具（complete_task / ask_user）：后续纯文本收尾属于正常结束，不再自动续推。
+            // submit_verification 不是收尾工具：验证通过后仍需在同一轮继续调用 complete_task 收口。
             if (res.success && (toolName === 'complete_task' || toolName === 'ask_user')) coordinatorTerminalToolOk = true;
             // 只读验证回合已成功提交结构化验证结论：之后用纯文本收尾属于正常结束，不再强制续推。
             if (res.success && toolName === 'record_verification' && run.workflow?.mode === 'review' && !run.delegation) {

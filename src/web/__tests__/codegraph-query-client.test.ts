@@ -236,7 +236,6 @@ describe('WebRunner 集成 codeIndexQuery', () => {
 
   beforeEach(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'starup-cg-qc-runner-'));
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmp, 'workspace');
     store = new WebStore(path.join(tmp, 'data'));
     mcp = new McpManager(store, () => undefined);
     runner = new WebRunner(store, mcp, () => undefined);
@@ -263,7 +262,6 @@ describe('WebRunner 集成 codeIndexQuery', () => {
     } catch {
       /* ignore */
     }
-    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 

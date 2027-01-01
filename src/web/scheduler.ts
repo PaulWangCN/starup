@@ -25,7 +25,6 @@ import {
   ScheduleTriggerType,
 } from './types';
 import { nextCronAfter, normalizeIntervalMinutes, validateCron } from './cron';
-import { ensureDefaultWorkspace } from './workspaces';
 import { getGitInfo } from './git';
 import { COORDINATOR_AGENT_ID } from './roles';
 import { coordinatorAgentView } from './agents';
@@ -227,16 +226,8 @@ export class ScheduleService {
   }
 
   private enrich(row: Schedule): Schedule {
-    let workspaceName: string | null = null;
-    if (row.workspaceId) {
-      workspaceName = this.store.getWorkspaceRow(row.workspaceId)?.name ?? null;
-    } else {
-      try {
-        workspaceName = ensureDefaultWorkspace(this.store).name;
-      } catch {
-        workspaceName = null;
-      }
-    }
+    // 工作区名只来自 row.workspaceId 对应的工作区；缺失或已删除时为 null（不再回落默认工作区）。
+    const workspaceName = row.workspaceId ? this.store.getWorkspaceRow(row.workspaceId)?.name ?? null : null;
     // 定时任务固定由内置只读总控执行：历史旧 agentId 的展示统一回退总控。
     const coordinator = coordinatorAgentView(this.store);
     return { ...row, agentId: COORDINATOR_AGENT_ID, workspaceName, agentName: coordinator.name };
@@ -260,8 +251,8 @@ export class ScheduleService {
     return this.store.listScheduleRuns(undefined, limit);
   }
 
-  /** 解析/校验工作区：未指定时落到默认工作区（不存在会自动创建）。 */
-  private resolveWorkspace(workspaceId: unknown): { id: string | null; path: string; baseBranch: string | null } {
+  /** 解析/校验工作区：必须显式选择一个存在的工作区，缺失或空串报「请选择工作区」。 */
+  private resolveWorkspace(workspaceId: unknown): { id: string; path: string; baseBranch: string | null } {
     if (typeof workspaceId === 'string' && workspaceId.trim()) {
       const ws = this.store.getWorkspaceRow(workspaceId.trim());
       if (!ws) throw new BadRequestError('指定的工作区不存在');
@@ -270,8 +261,7 @@ export class ScheduleService {
     if (workspaceId !== undefined && workspaceId !== null && workspaceId !== '') {
       throw new BadRequestError('workspaceId 必须是字符串');
     }
-    const ws = ensureDefaultWorkspace(this.store);
-    return { id: null, path: ws.path, baseBranch: ws.baseBranch ?? null };
+    throw new BadRequestError('请选择工作区');
   }
 
   private async canWorktree(ws: { path: string; baseBranch: string | null }): Promise<boolean> {
@@ -359,7 +349,7 @@ export class ScheduleService {
       enabled: true,
       autoPaused: false,
       target,
-      workspaceId,
+      workspaceId: ws.id,
       workspaceName: null,
       agentId,
       agentName: null,

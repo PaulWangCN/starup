@@ -86,7 +86,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
 
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
-  // 会话元信息可能被服务端直接更新（例如新建对话首轮后自动总结的标题），不会产生会话事件；
+  // 会话元信息可能被服务端直接更新（例如新会话首轮后自动总结的标题），不会产生会话事件；
   // 收到全局 sessions 失效事件时轻量拉取会话详情并同步（标题、模型覆盖、归档状态等）。
   const syncSessionMeta = useCallback(async () => {
     const id = sessionIdRef.current;
@@ -351,7 +351,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
           break;
         }
         case 'tool_progress': {
-          // 只挂在正在运行的同名工具调用上（本期只有 complete_task 的只读验证）；
+          // 只挂在正在运行的同名工具调用上（本期只有 submit_verification 的只读验证）；
           // 找不到（resync 重放 / 迟到事件）直接忽略，不新建卡片，也不触发无谓的重渲染。
           setLive((prev) => {
             if (!prev) return prev;

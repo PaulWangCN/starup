@@ -1,5 +1,5 @@
 /**
- * 端到端（无大模型）：验收只标记状态（不写交付记录、不触发 git 写入）；按需 merge（显式 startAction）
+ * 端到端（无大模型）：确认完成只标记状态（不写交付记录、不触发 git 写入）；按需 merge（显式 startAction）
  * → 合并冲突 → 编排器调用 runner.runConflictResolveTurn 自动解决 → 自动重试 merge → 交付完成
  * （阶段始终是 done「已完成」）；无法自动解决时转「待你处理」并进入收件箱。
  */
@@ -212,7 +212,7 @@ afterEach(() => {
   }
 });
 
-describe('验收只标记状态 + 按需 merge 的合并冲突自动处理闭环（编排器端到端）', () => {
+describe('确认完成只标记状态 + 按需 merge 的合并冲突自动处理闭环（编排器端到端）', () => {
   test('冲突 → 模型回合解决 → 自动重试合并成功 → 任务保持 done（已完成），解决期间不出现交付失败待办', async () => {
     let called = 0;
     let observed: { status?: string; phase?: string; inboxPending?: number } = {};
@@ -236,12 +236,12 @@ describe('验收只标记状态 + 按需 merge 的合并冲突自动处理闭环
       return { runId: 'r1', messageId: 'm1', result: Promise.resolve({ status: 'completed' }) };
     });
 
-    const accepted = ctx.orch.accept(ctx.taskId);
+    const accepted = ctx.orch.forceComplete(ctx.taskId);
     expect(accepted.plan?.acceptedAt).toBeGreaterThan(0);
     expect(accepted.phase).toBe('done');
     await ctx.orch.delivery.waitForIdle(ctx.taskId);
 
-    // 验收只标记状态：不写 task_deliveries、不提交、不合并
+    // 确认完成只标记状态：不写 task_deliveries、不提交、不合并
     expect(ctx.store.getTaskDelivery(ctx.taskId)).toBeNull();
     expect(called).toBe(0);
     expect(git(ctx.repo, ['show', 'main:shared.txt'])).toBe('main side');
@@ -280,7 +280,7 @@ describe('验收只标记状态 + 按需 merge 的合并冲突自动处理闭环
     });
     const mainBefore = git(ctx.repo, ['rev-parse', 'main']);
 
-    ctx.orch.accept(ctx.taskId);
+    ctx.orch.forceComplete(ctx.taskId);
     await ctx.orch.delivery.waitForIdle(ctx.taskId);
     expect(ctx.store.getTaskDelivery(ctx.taskId)).toBeNull();
     expect(git(ctx.repo, ['rev-parse', 'main'])).toBe(mainBefore);
@@ -325,7 +325,7 @@ describe('验收只标记状态 + 按需 merge 的合并冲突自动处理闭环
         // 永不结束的回合
         result: new Promise<{ status: string; error?: string }>(() => undefined),
       }));
-      ctx.orch.accept(ctx.taskId);
+      ctx.orch.forceComplete(ctx.taskId);
       await ctx.orch.delivery.waitForIdle(ctx.taskId);
       expect(ctx.store.getTaskDelivery(ctx.taskId)).toBeNull();
       const started = await ctx.orch.delivery.startAction(ctx.taskId, 'merge');
@@ -351,7 +351,7 @@ describe('验收只标记状态 + 按需 merge 的合并冲突自动处理闭环
     }
   });
 
-  test('约定允许合并并要求推送：验收与按需 merge 都不自动 push，显式 push 后才更新 origin，阶段始终为 done（已完成）', async () => {
+  test('约定允许合并并要求推送：确认完成与按需 merge 都不自动 push，显式 push 后才更新 origin，阶段始终为 done（已完成）', async () => {
     const ctx = setup(
       'push-required',
       async () => {
@@ -363,9 +363,9 @@ describe('验收只标记状态 + 按需 merge 的合并冲突自动处理闭环
         gitHabit: '## Git 交付\n可以直接合并到基线分支，合并后必须推送。\n',
       }
     );
-    ctx.orch.accept(ctx.taskId);
+    ctx.orch.forceComplete(ctx.taskId);
     await ctx.orch.delivery.waitForIdle(ctx.taskId);
-    // 验收只标记状态：不提交、不合并、不推送
+    // 确认完成只标记状态：不提交、不合并、不推送
     expect(ctx.store.getTaskDelivery(ctx.taskId)).toBeNull();
     expect(git(ctx.repo, ['show', 'main:shared.txt'])).toBe('base shared');
     expect(git(ctx.origin!, ['show', 'main:shared.txt'])).toBe('base shared');
@@ -397,7 +397,7 @@ describe('验收只标记状态 + 按需 merge 的合并冲突自动处理闭环
     expect(git(ctx.origin!, ['show', 'main:shared.txt'])).toBe('task side');
   });
 
-  test('direct 模式 + 约定要求推送：验收不自动 commit/push；按需 commit 后仍不推送，显式 push 才更新 origin 且无交付待办', async () => {
+  test('direct 模式 + 约定要求推送：确认完成不自动 commit/push；按需 commit 后仍不推送，显式 push 才更新 origin 且无交付待办', async () => {
     const ctx = setup(
       'direct-push',
       async () => {
@@ -409,14 +409,14 @@ describe('验收只标记状态 + 按需 merge 的合并冲突自动处理闭环
         gitHabit: '## Git 交付\n交付后必须推送。\n',
       }
     );
-    // direct 模式：验收前在任务工作区（当前分支即基线）留下未提交改动
+    // direct 模式：确认完成前在任务工作区（当前分支即基线）留下未提交改动
     writeRel(ctx.wtDir, 'deliver.txt', 'deliver v1\n');
     const headBefore = git(ctx.repo, ['rev-parse', 'HEAD']);
     const originBefore = git(ctx.origin!, ['rev-parse', 'main']);
 
-    ctx.orch.accept(ctx.taskId);
+    ctx.orch.forceComplete(ctx.taskId);
     await ctx.orch.delivery.waitForIdle(ctx.taskId);
-    // 验收只标记状态：不写交付记录、不提交、不推送
+    // 确认完成只标记状态：不写交付记录、不提交、不推送
     expect(ctx.store.getTaskDelivery(ctx.taskId)).toBeNull();
     expect(git(ctx.repo, ['rev-parse', 'HEAD'])).toBe(headBefore);
     expect(git(ctx.origin!, ['rev-parse', 'main'])).toBe(originBefore);

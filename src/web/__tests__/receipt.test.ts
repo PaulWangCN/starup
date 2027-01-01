@@ -51,7 +51,6 @@ let port = 0;
 let base = '';
 let apiTaskId = '';
 let apiWorkspaceId = '';
-const ORIGINAL_DEFAULT_WORKSPACE_ROOT = process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
 
 function sh(cmd: string, args: string[], cwd: string): string {
   return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -163,7 +162,6 @@ beforeAll(async () => {
   const tmpRoot = process.env.STARUP_TEST_TMP || os.tmpdir();
   fs.mkdirSync(tmpRoot, { recursive: true });
   tmpBase = fs.mkdtempSync(path.join(tmpRoot, 'starup-receipt-'));
-  process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmpBase, 'default-workspace-root');
   dataDir = path.join(tmpBase, 'data');
 
   // 1) 干净的仓库：typecheck / build / test 全部通过；node_modules 通过 junction 暴露给临时工作树
@@ -249,8 +247,6 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  if (ORIGINAL_DEFAULT_WORKSPACE_ROOT === undefined) delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
-  else process.env.STARUP_DEFAULT_WORKSPACE_ROOT = ORIGINAL_DEFAULT_WORKSPACE_ROOT;
   try {
     await mcp.shutdown();
   } catch {
@@ -1210,6 +1206,9 @@ describe('交付回执 × 总控直驱任务（端到端，Mock LLM）', () => {
         writeCalls++;
         // 第一次交付写坏内容（机器验证失败）；打回后写对内容（机器验证通过）。
         return toolResponse('write', { file_path: 'DONE.md', content: writeCalls >= 2 ? 'OK\n' : 'bad\n' });
+      }
+      if (!called.has('submit_verification')) {
+        return toolResponse('submit_verification', {});
       }
       if (!called.has('complete_task')) {
         return toolResponse('complete_task', { summary: '已写入 DONE.md 并完成自检，等待用户验收。' });

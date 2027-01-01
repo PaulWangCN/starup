@@ -104,6 +104,13 @@ import {
   planNotifyIdentityRepair,
   type NotifyIdentityPlan,
 } from './notify-identity';
+import {
+  describeRuntimeStartupFailure,
+  runRuntimeStartup,
+  runtimeFailurePageUrl,
+  type RuntimeStartupFailureInfo,
+  type RuntimeStartupOutcome,
+} from './runtimeStartup';
 // 运行期从已编译的 dist/web/runtimeHost.js 加载（与 Web 控制台共用同一份服务实现）：
 // 由 RuntimeHost 以独立常驻 runtime 进程（ELECTRON_RUN_AS_NODE）拉起或复用本地服务。
 // 桌面独立 tsconfig 的 rootDir 为 desktop，因此这里用局部接口描述所需契约，避免把后端整棵依赖树纳入编译。
@@ -206,7 +213,6 @@ const UPDATE_API_BASE = (process.env.STARUP_UPDATE_API_BASE || 'https://api.gith
 const RELEASES_URL = `https://github.com/${UPDATE_REPO}/releases`;
 const UPDATE_DOWNLOAD_BASE =
   process.env.STARUP_UPDATE_DOWNLOAD_BASE || `https://github.com/${UPDATE_REPO}/releases/download`;
-const UPDATE_AUTO_DOWNLOAD = process.env.STARUP_UPDATE_AUTO_DOWNLOAD !== '0';
 
 app.setName(APP_NAME);
 app.setAppUserModelId(APP_ID);
@@ -1001,7 +1007,6 @@ const updateManager = new UpdateManager({
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
     nodeFetch: (url, init) => fetch(url, init as any),
   }),
-  autoDownload: UPDATE_AUTO_DOWNLOAD,
   canAutoReplaceMac: canAutoReplaceCurrentMacApp,
   onState: (state) => handleUpdateStateChange(state),
   performInstall: performUpdateInstall,
@@ -1493,7 +1498,39 @@ function isTrustedEvent(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
   }
 }
 
+/**
+ * 启动失败诊断页（与加载页同为 data:text/html 文档）只能调用重试/退出两个 IPC：
+ * 此时 runtime 尚未就绪，不能用要求同源的 isTrustedEvent，改为校验同一主窗口 + data 页面。
+ */
+function isRuntimeFailurePageEvent(event: IpcMainInvokeEvent): boolean {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (event.sender !== mainWindow.webContents) return false;
+  try {
+    const frameUrl = (event as any).senderFrame?.url || event.sender.getURL();
+    return typeof frameUrl === 'string' && frameUrl.startsWith('data:text/html');
+  } catch {
+    return false;
+  }
+}
+
 function registerIpc(): void {
+  // 运行时启动失败诊断页：重试启动（重新走 createRuntimeHost + ensureRuntime，失败刷新诊断页）。
+  ipcMain.handle('desktop:runtime-retry', async (event) => {
+    if (!isRuntimeFailurePageEvent(event)) throw new Error('拒绝未授权的调用');
+    if (runtimeStarting) return { ok: false, error: '正在启动本地工作台，请稍候…' };
+    if (runtime) return { ok: true };
+    const ok = await retryRuntimeStartup();
+    return ok ? { ok: true } : { ok: false, error: runtimeStartError || '本地工作台运行时未能启动' };
+  });
+
+  // 运行时启动失败诊断页：退出 StarUp。
+  ipcMain.handle('desktop:runtime-quit', async (event) => {
+    if (!isRuntimeFailurePageEvent(event)) throw new Error('拒绝未授权的调用');
+    isQuitting = true;
+    app.quit();
+    return true;
+  });
+
   // 同步暴露只读版本信息给 preload（不包含令牌与路径）
   ipcMain.on('desktop:sync-info', (event: IpcMainEvent) => {
     event.returnValue = {
@@ -2288,6 +2325,123 @@ async function stopRuntimeAndQuit(): Promise<void> {
   app.quit();
 }
 
+// ------------------------------------------------------------ 运行时启动失败的诊断降级
+function describeStartupFailure(error: unknown): RuntimeStartupFailureInfo {
+  return describeRuntimeStartupFailure({
+    error,
+    dataDir: DATA_DIR,
+    logsDir: LOGS_DIR,
+    version: APP_VERSION,
+  });
+}
+
+/** 把诊断页（data URL）载入主窗口；失败只记日志，不抛异常。 */
+async function showRuntimeFailurePage(win: BrowserWindow | null, failure: RuntimeStartupFailureInfo): Promise<void> {
+  if (!win || win.isDestroyed()) return;
+  try {
+    await win.loadURL(runtimeFailurePageUrl(failure));
+  } catch (err) {
+    console.error('[desktop] 加载运行时启动失败诊断页失败：', err);
+  }
+}
+
+/** 运行时就绪后的应用导航与尾部启动逻辑（boot 与诊断页重试共用）。 */
+async function navigateToApp(win: BrowserWindow): Promise<void> {
+  if (!runtime || win.isDestroyed()) return;
+  // 用持久化令牌导航；后端校验后写入 HttpOnly Cookie 并 302 去掉地址栏中的令牌。
+  const bootUrl = `${runtime.url}/?desktop_token=${encodeURIComponent(desktopToken)}`;
+  try {
+    await win.loadURL(bootUrl);
+  } catch (err: any) {
+    // 主动取消的导航（如同时发起下一次 loadURL）可忽略；其他错误记录并展示日志入口。
+    console.warn('[desktop] 加载工作台失败：', err?.message || err);
+    if (!win.isDestroyed()) {
+      await messageBox({ type: 'error', title: 'StarUp', message: '加载工作台页面失败', detail: `请查看日志：${LOGS_DIR}\n${err?.message || ''}`, buttons: ['好的'], noLink: true });
+    }
+  }
+  sendUpdateState();
+  startAutoUpdateChecks();
+}
+
+/**
+ * 启动常驻 runtime 并导航到工作台（boot 与诊断页「重试启动」共用）。
+ * 失败时不再弹窗退出：记录完整错误（含 stack）并把诊断页载入窗口（可重试 / 退出），应用保持存活。
+ * 返回是否成功进入应用。
+ */
+async function startRuntimeAndNavigate(
+  win: BrowserWindow,
+  options: { showLoadingPage?: boolean } = {}
+): Promise<boolean> {
+  if (runtimeStarting) return false;
+  runtimeStarting = true;
+  runtimeStartError = '';
+  if (options.showLoadingPage) {
+    try {
+      await win.loadURL(loadingPage());
+    } catch {
+      /* 加载页失败不阻断重试 */
+    }
+  }
+  let outcome: RuntimeStartupOutcome<EnsureRuntimeResult>;
+  try {
+    const masterKey = resolveDesktopMasterKey();
+    const host = createRuntimeHost(masterKey);
+    runtimeHost = host;
+    // 复用同版本常驻 runtime；否则拉起新版本 runtime 并自动给旧版本发 drain(finish-tasks)。
+    outcome = await runRuntimeStartup(
+      () => host.ensureRuntime(),
+      (error) => describeStartupFailure(error)
+    );
+  } catch (error) {
+    outcome = { ok: false, failure: describeStartupFailure(error), error };
+  }
+  runtimeStarting = false;
+  if (!outcome.ok) {
+    runtimeStartError = outcome.failure.message;
+    const detail = outcome.error instanceof Error && outcome.error.stack ? outcome.error.stack : outcome.error;
+    console.error('[desktop] 运行时启动失败：', detail);
+    await showRuntimeFailurePage(win, outcome.failure);
+    return false;
+  }
+  const ensured = outcome.runtime;
+  // 隔离判定以事实为准：复用已存活实例（本次没有 launch）时，从实例记录里的可执行文件路径判断
+  // 它是否跑在 <DATA_DIR>/runtimes/engine 的引擎副本上（Windows 打包态 rolling 的前提）。
+  runtimeEngineIsolated = isRuntimeEngineExecutable(
+    ensured.instance?.executablePath,
+    path.join(DATA_DIR, 'runtimes', 'engine')
+  );
+  runtime = {
+    runtimeId: ensured.runtimeId,
+    version: ensured.version,
+    url: ensured.url,
+    port: ensured.port,
+    reused: ensured.reused,
+  };
+  console.log(
+    `[desktop] StarUp ${APP_VERSION} 运行时已${ensured.reused ? '复用' : '启动'}：${ensured.url}` +
+      `（runtimeId=${ensured.runtimeId}，数据目录：${DATA_DIR}）`
+  );
+  if (ensured.drained.length > 0) {
+    console.log(`[desktop] 已通知旧版本 runtime 跑完手上任务后退出：${ensured.drained.join(', ')}`);
+  }
+  await navigateToApp(win);
+  return true;
+}
+
+/**
+ * 诊断页「重试启动」：重新走 createRuntimeHost + ensureRuntime；
+ * 失败时刷新诊断页错误信息，绝不抛未捕获异常。
+ */
+async function retryRuntimeStartup(): Promise<boolean> {
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || runtimeStarting) return false;
+  if (runtime) {
+    await navigateToApp(win);
+    return true;
+  }
+  return startRuntimeAndNavigate(win, { showLoadingPage: true });
+}
+
 // ------------------------------------------------------------ 启动与退出
 async function boot(): Promise<void> {
   await app.whenReady();
@@ -2331,59 +2485,7 @@ async function boot(): Promise<void> {
   }
   if (!win.isVisible() && !mainWindowHidden) win.show();
 
-  runtimeStarting = true;
-  try {
-    const masterKey = resolveDesktopMasterKey();
-    const host = createRuntimeHost(masterKey);
-    runtimeHost = host;
-    // 复用同版本常驻 runtime；否则拉起新版本 runtime 并自动给旧版本发 drain(finish-tasks)。
-    const ensured = await host.ensureRuntime();
-    runtimeStarting = false;
-    // 隔离判定以事实为准：复用已存活实例（本次没有 launch）时，从实例记录里的可执行文件路径判断
-    // 它是否跑在 <DATA_DIR>/runtimes/engine 的引擎副本上（Windows 打包态 rolling 的前提）。
-    runtimeEngineIsolated = isRuntimeEngineExecutable(
-      ensured.instance?.executablePath,
-      path.join(DATA_DIR, 'runtimes', 'engine')
-    );
-    runtime = {
-      runtimeId: ensured.runtimeId,
-      version: ensured.version,
-      url: ensured.url,
-      port: ensured.port,
-      reused: ensured.reused,
-    };
-    console.log(
-      `[desktop] StarUp ${APP_VERSION} 运行时已${ensured.reused ? '复用' : '启动'}：${ensured.url}` +
-        `（runtimeId=${ensured.runtimeId}，数据目录：${DATA_DIR}）`
-    );
-    if (ensured.drained.length > 0) {
-      console.log(`[desktop] 已通知旧版本 runtime 跑完手上任务后退出：${ensured.drained.join(', ')}`);
-    }
-  } catch (err: any) {
-    runtimeStarting = false;
-    runtimeStartError = err?.message || String(err);
-    console.error('[desktop] 运行时启动失败：', err);
-    dialog.showErrorBox(
-      'StarUp 启动失败',
-      `本地工作台运行时未能启动：${runtimeStartError}\n\n数据目录：${DATA_DIR}\n日志目录：${LOGS_DIR}`
-    );
-    app.quit();
-    return;
-  }
-
-  // 用持久化令牌导航；后端校验后写入 HttpOnly Cookie 并 302 去掉地址栏中的令牌。
-  const bootUrl = `${runtime.url}/?desktop_token=${encodeURIComponent(desktopToken)}`;
-  try {
-    await win.loadURL(bootUrl);
-  } catch (err: any) {
-    // 主动取消的导航（如同时发起下一次 loadURL）可忽略；其他错误记录并展示日志入口。
-    console.warn('[desktop] 加载工作台失败：', err?.message || err);
-    if (!win.isDestroyed()) {
-      await messageBox({ type: 'error', title: 'StarUp', message: '加载工作台页面失败', detail: `请查看日志：${LOGS_DIR}\n${err?.message || ''}`, buttons: ['好的'], noLink: true });
-    }
-  }
-  sendUpdateState();
-  startAutoUpdateChecks();
+  await startRuntimeAndNavigate(win);
 }
 
 /**

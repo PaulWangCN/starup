@@ -303,8 +303,6 @@ export interface Workspace {
   updatedAt: number;
   git: GitInfo;
   sessionCount?: number;
-  /** 是否为系统默认工作区（由 settings.default_workspace_id 指定或自动创建）。 */
-  isDefault: boolean;
 }
 
 /** 任务阶段 ID。内置阶段使用下列固定 ID；自定义看板可使用任意合法阶段 ID。 */
@@ -368,6 +366,22 @@ export interface SubagentToolMeta {
   durationMs?: number | null;
 }
 
+/**
+ * 子代理运行指标（只读派生、不落表）：任务页子代理卡片行用它显示活动 sparkline、完成度、tokens 与模型。
+ * 全部从既有数据推导（worker 会话的 model_usage 用量 + messages 工具调用）；缺失时按 0 / null / 全 0 数组返回。
+ */
+export interface WorkerMetrics {
+  /** 该子代理会话累计 tokens（输入 + 输出）。 */
+  tokens: number;
+  /** 最近一次模型调用使用的模型名；未知为 null。 */
+  model: string | null;
+  /** 工具调用完成度：已有结果的工具调用数 / 工具调用总数。 */
+  toolCallsDone: number;
+  toolCallsTotal: number;
+  /** 活动 sparkline：固定 24 个时间桶（worker 创建 → 结束/现在），每桶为活动计数（LLM 调用 + 消息）；无数据时 24 个 0。 */
+  activity: number[];
+}
+
 export interface UiToolCall {
   id: string;
   name: string;
@@ -418,7 +432,7 @@ export interface LiveToolCall {
   durationMs?: number | null;
   /** 仅 delegate_task / dispatch_worker 工具调用可能携带：结构化子代理关联元数据。 */
   subagent?: SubagentToolMeta | null;
-  /** 长时间运行的工具（如 complete_task 的只读验证）实时进度；tool_call_end 后清空。 */
+  /** 长时间运行的工具（如 submit_verification 的只读验证）实时进度；tool_call_end 后清空。 */
   progress?: { round?: number; step?: number; detail?: string; startedAt?: number } | null;
 }
 

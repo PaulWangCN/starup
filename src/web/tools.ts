@@ -73,6 +73,8 @@ export interface WorkflowToolRuntime {
   mergeWorker?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
   stopWorker?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
   submitReport?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  /** 提交只读验证（对当前改动跑一轮只读验证子代理；通过后才能 completeTask 收口）。 */
+  submitVerification?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
   completeTask?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
   /** 按需 git 交付动作（commit / merge / push）。 */
   gitDeliver?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
@@ -1388,9 +1390,18 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
       {
         type: 'function',
         function: {
+          name: 'submit_verification',
+          description:
+            '提交只读验证：系统会拉起一个全新上下文的只读验证子代理复核当前改动与验证命令。验证通过后留下通过的验证记录（之后才能调用 complete_task 收口）；验证未通过会把 important findings 返回给你，请逐条修复后再次调用本工具复验。当前改动已有同一指纹的记录时不会重复跑验证（已通过直接返回无需重跑，未通过直接回传 findings）。要求没有运行中的 worker，且已汇报并带独立分支的 worker 成果已合并。若连续 3 轮未通过，系统门禁会暂停任务并在任务页页头等待用户三选一。本工具不是收尾工具：验证通过后请继续调用 complete_task 收口。',
+          parameters: { type: 'object', properties: {} },
+        },
+      },
+      {
+        type: 'function',
+        function: {
           name: 'complete_task',
           description:
-            '任务目标已全部完成并经过你核验后，调用本工具结束任务并进入「待验收」状态。必须如实填写完成摘要（做了什么、验证结果、遗留问题）；未完成时不要调用。要求没有运行中的 worker，且已汇报并带独立分支的 worker 成果已合并（不需要的也应在摘要中说明）。若全程未派发 worker，必须在 summary 中说明为什么不需要派发（例如属于单点小改）。验证通过、任务进入待验收后，系统会自动向用户收件箱发送「任务完成，等你验收」通知，无需事先用 submit_report 汇报完成。调用前逐条对照任务验收标准自查，把每条标准的达成证据（文件:行号、验证命令与退出码）与逐条结论写进 summary；任一条未达成先补齐，不要提前提交只读验证。',
+            '任务目标已全部完成、且当前改动已有通过的只读验证记录后，调用本工具收口：结束任务并进入「待验收」状态。必须如实填写完成摘要（做了什么、验证结果、遗留问题）；未完成时不要调用。本工具只收口：当前改动没有通过的验证记录时会立即失败并提示先调用 submit_verification（绝不替你跑验证）。要求没有运行中的 worker，且已汇报并带独立分支的 worker 成果已合并（不需要的也应在摘要中说明）。若全程未派发 worker，必须在 summary 中说明为什么不需要派发（例如属于单点小改）。验证通过、任务进入待验收后，系统会自动向用户收件箱发送「任务完成，等你验收」通知，无需事先用 submit_report 汇报完成。调用前逐条对照任务验收标准自查，把每条标准的达成证据（文件:行号、验证命令与退出码）与逐条结论写进 summary；任一条未达成先补齐改动用 submit_verification 重新验证。',
           parameters: {
             type: 'object',
             properties: {
@@ -1478,6 +1489,10 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
     if (name === 'submit_report') {
       if (!ctx.workflow?.submitReport) return { success: false, error: 'submit_report 仅任务总控模式可用' };
       return await ctx.workflow.submitReport(args);
+    }
+    if (name === 'submit_verification') {
+      if (!ctx.workflow?.submitVerification) return { success: false, error: 'submit_verification 仅任务总控模式可用' };
+      return await ctx.workflow.submitVerification(args);
     }
     if (name === 'complete_task') {
       if (!ctx.workflow?.completeTask) return { success: false, error: 'complete_task 仅任务总控模式可用' };

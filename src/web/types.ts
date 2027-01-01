@@ -44,6 +44,7 @@ import type {
   VerificationFinding,
   VerificationRecord,
   VerificationSeverity,
+  WorkerMetrics,
 } from '../shared/apiTypes';
 export type {
   AcceptanceBrowserEvidence,
@@ -171,6 +172,7 @@ export type {
   UiToolCall,
   UsageRecord,
   UsageSummary,
+  WorkerMetrics,
   WorkflowRunKind,
   Workspace,
   WorkspacePreflight,
@@ -451,7 +453,7 @@ export type SessionEvent =
   | {
       seq: number;
       type: 'tool_progress';
-      /** 关联工具名；本期仅 complete_task 的只读验证进度 */
+      /** 关联工具名；本期仅 submit_verification 的只读验证进度 */
       name: string;
       /** 只读验证轮次（从 1 起） */
       round?: number;
@@ -628,6 +630,8 @@ export interface WorkflowWorker {
   createdAt: number;
   updatedAt: number;
   mergedAt: number | null;
+  /** 只读派生指标（tokens / 模型 / 工具调用完成度 / 活动 sparkline）；任务页子代理卡片行使用。 */
+  metrics?: WorkerMetrics;
 }
 
 /** 总控主动汇报（收件箱条目）。 */

@@ -67,6 +67,7 @@ import { budgetStatus } from './budget';
 import { execGit, fallbackGitIdentityArgs, getGitInfo, revParse } from './git';
 import { VerifyProgressReporter, type VerifyProgressPayload } from './verifyProgress';
 import { extractAcceptanceCriteria, formatAcceptanceCriteriaList } from './acceptanceCriteria';
+import { buildWorkerMetrics } from './workerMetrics';
 
 /**
  * 一轮总控/流程运行的输入选项：
@@ -217,7 +218,7 @@ const VERIFICATION_DECISION_IDLE_WAIT_MS = 8000;
 
 /** 只读验证连续达上限后返回给模型的系统门禁文案（不交给模型 ask_user，由任务页用户决策）。 */
 function verificationCapGateMessage(): string {
-  return `验证已连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，任务已暂停并在任务页页头等待用户点击选择（继续修复/打回重做/验收当前交付）；这是系统门禁，用户口头确认不会解除；请立即结束本轮，不要调用 ask_user、不要重复调用 complete_task、不要用 submit_report 宣布完成。`;
+  return `验证已连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，任务已暂停并在任务页页头等待用户点击选择（继续修复/打回重做/验收当前交付）；这是系统门禁，用户口头确认不会解除；请立即结束本轮，不要调用 ask_user、不要重复调用 submit_verification 或 complete_task、不要用 submit_report 宣布完成。`;
 }
 /**
  * 「本轮没做完、之后再做」的未完成信号：只匹配明确表示还要继续的说法；
@@ -227,7 +228,7 @@ export const UNFINISHED_YIELD_SIGNAL =
   /(尚未|还没(有)?|未完成|没(有)?完成|未做完|没做完|下一轮|下一步|接下来我|稍后我|稍后(再|继续|会)|我这就|待办|后续我)/;
 /** 自动续推时追加给总控的固定系统指令（内部自动发起，不冒充用户发言；不落库）。 */
 export const YIELD_AUTO_CONTINUE_PROMPT =
-  '上一轮只输出了文本、没有调用 complete_task 也没有提问，但任务尚未完成。请立即继续推进：直接调用工具修改并运行验证，全部完成后调用 complete_task；确需用户决策时调用 ask_user。不要只输出进度汇报，也不要以「下一轮我会…」结尾。';
+  '上一轮只输出了文本、没有调用 complete_task 也没有提问，但任务尚未完成。请立即继续推进：直接调用工具修改并运行验证，全部完成后先调用 submit_verification 提交只读验证、通过后再调用 complete_task 收口；确需用户决策时调用 ask_user。不要只输出进度汇报，也不要以「下一轮我会…」结尾。';
 
 /** 验证子代理模型正常结束却未调用 record_verification 时，在同一 reviewer 会话内自动提醒的最大次数（每轮）。 */
 export const MAX_VERIFICATION_RECORD_NUDGES = 1;
@@ -357,6 +358,7 @@ export class WorkflowOrchestrator {
       mergeWorker: (ctx, args) => this.mergeWorker(ctx, args),
       stopWorker: (ctx, args) => this.stopWorker(ctx, args),
       submitReport: (ctx, args) => this.submitReport(ctx, args),
+      submitVerification: (ctx, args) => this.submitVerification(ctx, args),
       completeTask: (ctx, args) => this.completeTask(ctx, args),
       recordVerification: (ctx, args) => this.recordVerification(ctx, args),
       gitDeliver: (ctx, args) => this.gitDeliver(ctx, args),
@@ -397,7 +399,8 @@ export class WorkflowOrchestrator {
     const currentStage = stages.find((s) => s.id === row.taskStatus) ?? null;
     const stageIndex = currentStage ? stages.findIndex((s) => s.id === currentStage.id) : -1;
     const plan = this.store.getTaskPlan(taskId);
-    const workers = this.safeWorkers(taskId);
+    // 子代理卡片行的只读派生指标（tokens / 模型 / 工具调用完成度 / 活动 sparkline）：按会话索引查询，不落表。
+    const workers = this.safeWorkers(taskId).map((w) => ({ ...w, metrics: buildWorkerMetrics(this.store, w) }));
     const reports = this.safeReports(taskId);
     const runs = this.store.listTaskRuns(taskId);
     const running =
@@ -503,7 +506,7 @@ export class WorkflowOrchestrator {
   start(taskId: string): WorkflowView {
     return this.beginCoordinatorFlow(taskId, {
       systemDirective:
-        '用户已在任务页点击「开始任务」。请现在开始推进这个任务：先在调用任何工具之前，用一段可见正文（最终回复正文，不是思考过程）写出「任务理解与方案」——对目标与验收标准的理解、打算怎么拆分工（派发给谁做什么，或为什么自己做）、验证思路；写完后立刻继续本轮：阅读任务信息与已有改动，按总控工作模式的分工原则派发子代理或动手实现，完成后运行验证并调用 complete_task 收尾。',
+        '用户已在任务页点击「开始任务」。请现在开始推进这个任务：先在调用任何工具之前，用一段可见正文（最终回复正文，不是思考过程）写出「任务理解与方案」——对目标与验收标准的理解、打算怎么拆分工（派发给谁做什么，或为什么自己做）、验证思路；写完后立刻继续本轮：阅读任务信息与已有改动，按总控工作模式的分工原则派发子代理或动手实现，完成后运行验证、调用 submit_verification 提交只读验证，通过后再调用 complete_task 收尾。',
     });
   }
 
@@ -613,44 +616,6 @@ export class WorkflowOrchestrator {
   }
 
   /**
-   * 交付物验收：只改状态（写 acceptedAt、标记汇报已读、记录 accepted 事件并通知）。
-   * 不执行任何 git 写入、不写入 task_deliveries、不清理 worktree / 任务分支；
-   * 后续 git 交付由用户或总控按需触发 commit / merge / push 动作。
-   */
-  accept(taskId: string): WorkflowView {
-    const row = this.requireTask(taskId);
-    const board = this.boardOf(row);
-    const stage = board?.stages.find((s) => s.id === row.taskStatus);
-    if (!board || !stage) throw new BadRequestError('任务未绑定有效的看板阶段');
-    if (stage.kind === 'cancelled') throw new BadRequestError('任务已取消，不能验收');
-    let plan = this.store.getTaskPlan(taskId);
-    if (!plan && stage.kind === 'done') plan = this.ensurePlan(taskId, { status: 'completed' });
-    if (!plan) throw new BadRequestError('当前任务还没有可验收的交付物');
-    // 幂等：已验收过（阶段已是「已完成」）直接返回当前工作流。
-    if (plan.acceptedAt) return this.getWorkflow(taskId);
-    const phase = buildPhaseInfo(this.store, row);
-    if (phase.phase !== 'awaiting_acceptance') {
-      throw new BadRequestError('任务尚未完成交付，暂时不能验收');
-    }
-    const t = now();
-    this.savePlan(plan, { acceptedAt: t });
-    // 验收通过即视为用户已处理该任务的汇报：标记已读，收件箱自动消项（任务页的汇报记录仍保留）。
-    this.store.markReportsReadByTask(taskId);
-    const summary = String(plan.summary ?? '').trim();
-    this.recordEvent(taskId, {
-      type: 'accepted',
-      phase: 'accept',
-      actorKind: 'user',
-      actorName: '你',
-      title: '已验收交付物',
-      detail: [summary, '验收只标记状态，不执行 git 操作；代码保留在任务分支/工作树'].filter(Boolean).join('\n'),
-      status: 'done',
-    });
-    this.notify(taskId);
-    return this.getWorkflow(taskId);
-  }
-
-  /**
    * 强制收口（任务页「确认完成」）：无条件把任务置为「已完成」，不做只读验证 / 阶段门禁，也不执行任何 git 操作。
    * 用于任务卡在中间状态（执行中 / 暂停 / review_failed / 等你回复 / 待验收 / 已取消…）时由用户收尾：
    * 停掉总控与在途的只读验证、子代理，写 acceptedAt + status='completed'、清暂停与错误信息、移到看板 done 阶段。
@@ -700,7 +665,7 @@ export class WorkflowOrchestrator {
     if (doneStage && row.taskStatus !== doneStage.id) {
       this.store.updateTask(taskId, { status: doneStage.id });
     }
-    // 与正常验收一致：标记该任务的汇报已读，收件箱自动消项。
+    // 收口即视为用户已处理该任务的汇报：标记已读，收件箱自动消项（任务页的汇报记录仍保留）。
     this.store.markReportsReadByTask(taskId);
     this.recordEvent(taskId, {
       type: 'accepted',
@@ -919,7 +884,7 @@ export class WorkflowOrchestrator {
 
   /**
    * 验证连续达上限后的用户决策（任务页）：继续修复。
-   * 复位轮次与暂停态、回到执行中，并把最新未解决 important findings 交给总控逐条修复后重新 complete_task 复验。
+   * 复位轮次与暂停态、回到执行中，并把最新未解决 important findings 交给总控逐条修复后重新 submit_verification 复验。
    */
   async continueAfterVerificationCap(taskId: string): Promise<WorkflowView> {
     this.requireVerificationDecision(taskId);
@@ -997,7 +962,7 @@ export class WorkflowOrchestrator {
    * 验证连续达上限后的用户决策（任务页）：验收当前交付（豁免验证门禁）。
    * 不跑验证、不改代码：计划置 completed（清 pause/error、autoReworkCount=0、degraded=true）、移到 done 阶段；
    * 插入完成汇报（明确写「本次交付未通过只读验证」，绝不写成验证通过），写 task_completed 与用户决策审计事件。
-   * 之后走既有 accept()（验收只标记状态，不自动 commit / merge / push；此时 phase=awaiting_acceptance）。
+   * 之后由用户在任务页点击「确认完成」（forceComplete()）正式收口（不自动 commit / merge / push；此时 phase=awaiting_acceptance）。
    */
   async acceptCurrentDelivery(taskId: string): Promise<WorkflowView> {
     this.requireVerificationDecision(taskId);
@@ -2533,14 +2498,97 @@ export class WorkflowOrchestrator {
       this.notify(ctx.taskId);
       return {
         success: true,
-        result: `已向用户收件箱提交汇报「${title}」。注意：这条汇报会立即进入用户收件箱并触发桌面通知；若任务尚未通过只读验证进入待验收，不要用 submit_report 宣布任务完成或等待验收——任务完成通知由系统在 complete_task 只读验证通过、进入待验收后自动发送。除非确有需要用户知晓或决策的事项，否则不要频繁汇报；继续推进任务即可。`,
+        result: `已向用户收件箱提交汇报「${title}」。注意：这条汇报会立即进入用户收件箱并触发桌面通知；若任务尚未通过只读验证进入待验收，不要用 submit_report 宣布任务完成或等待验收——任务完成通知由系统在 submit_verification 通过只读验证、complete_task 收口进入待验收后自动发送。除非确有需要用户知晓或决策的事项，否则不要频繁汇报；继续推进任务即可。`,
       };
     } catch (e) {
       return { success: false, error: `提交汇报失败：${snippet(errText(e), 300)}` };
     }
   }
 
-  /** 总控确认任务完成：进入待用户验收，随后可接受交付或打回。 */
+  /**
+   * 总控提交只读验证：按当前改动指纹跑一轮独立只读验证子代理（同指纹已有记录则直接复用/回传），
+   * 通过后总控再用 complete_task 收口。本工具不改变任务阶段，也不发完成通知。
+   */
+  private async submitVerification(ctx: WorkflowHookContext, _args?: any): Promise<ToolExecutionResult> {
+    try {
+      const row = this.requireTask(ctx.taskId);
+      if (row.kind !== 'task') return { success: false, error: '只有看板任务可以提交只读验证' };
+      const workers = this.safeWorkers(ctx.taskId);
+      if (workers.some((w) => w.status === 'running' || w.status === 'queued')) {
+        return {
+          success: false,
+          error: '仍有子代理在运行：请先用 wait_worker 等待它们完成，并决定是否 merge_worker 合并成果后再提交只读验证。',
+        };
+      }
+      const unmerged = workers.filter((w) => w.status === 'reported' && w.branch);
+      if (unmerged.length > 0) {
+        return {
+          success: false,
+          error: `以下子代理已汇报但成果尚未合并回任务工作目录：${unmerged
+            .map((w) => `「${w.name}」(${w.id})`)
+            .join('、')}。请先用 merge_worker 合并，或确认不需要其成果后在汇报/总结中说明；不要丢失已完成的工作。`,
+        };
+      }
+      let plan = this.store.getTaskPlan(ctx.taskId) ?? this.ensurePlan(ctx.taskId);
+      if (plan.status === 'cancelled') return { success: false, error: '任务已取消，不能提交只读验证' };
+      if (plan.acceptedAt) return { success: false, error: '任务已经验收交付，无需再次提交验证' };
+      // 历史遗留的「未提交结构化验证结论」无效记录会污染 autoReworkCount 并把任务卡在 review_failed 暂停态：
+      // 检测到最新验证记录属于此类无效记录时清掉被污染的计数与暂停标记，让任务重新验证自愈。
+      plan = this.healStaleVerificationCap(ctx.taskId, plan);
+      if (this.isVerificationOverrideCompleted(plan)) {
+        return {
+          success: true,
+          result:
+            '用户已在任务页决定验收当前交付（豁免只读验证门禁），任务已进入待验收并已发送完成汇报，无需再提交验证、也不会重复发送完成通知。请用简洁的最终回复向用户总结当前交付的成果与仍未解决的验证问题；本轮结束后会立即结束。',
+        };
+      }
+      if (plan.pauseKind === 'review_failed' && (plan.autoReworkCount ?? 0) >= MAX_VERIFICATION_ROUNDS) {
+        return { success: false, error: verificationCapGateMessage() };
+      }
+      const fingerprint = await this.computeWorkspaceFingerprint(row.cwd);
+      // 计算指纹期间用户可能已「确认完成」（强制收口）：不再启动验证回合。
+      if ((this.store.getTaskPlan(ctx.taskId) ?? plan).acceptedAt) {
+        return { success: false, error: '任务已确认完成（用户强制收口），无需再次提交验证' };
+      }
+      const latest = this.latestVerification(ctx.taskId);
+      let latestRecord: VerificationRecord | null = latest?.record ?? null;
+      if (isIncompleteVerificationRecord(latestRecord)) {
+        // 历史遗留的无效记录（未提交结构化结论）：不短路、不视为已验过，按「没有有效记录」重新拉起验证。
+        latestRecord = null;
+      }
+      if (!latestRecord || latestRecord.fingerprint !== fingerprint) {
+        const outcome = await this.runVerificationRound(ctx.taskId, fingerprint);
+        if (outcome.paused) return { success: false, error: outcome.error ?? '验证连续未通过，任务已暂停等待用户决策。' };
+        if (!outcome.record) {
+          // 系统侧失败（未提交结构化结论 / 验证运行失败）：没有可修复的 findings，不计返工，提示重新发起验证。
+          return { success: false, error: this.formatVerificationFailure(null, outcome.error ?? '', ctx.taskId) };
+        }
+        if (!outcome.record.passed) {
+          return { success: false, error: this.formatVerificationFailure(outcome.record, outcome.error ?? '', ctx.taskId) };
+        }
+        // 验证期间用户可能已「确认完成」（强制收口）：不再宣布验证结果（结论仍已落库）。
+        if ((this.store.getTaskPlan(ctx.taskId) ?? plan).acceptedAt) {
+          return { success: false, error: '任务已确认完成（用户强制收口），无需再次提交验证' };
+        }
+        return {
+          success: true,
+          result: `只读验证子代理第 ${outcome.record.round} 轮验证通过：${snippet(outcome.record.summary, 300)}。当前改动已有通过的验证记录，下一步请调用 complete_task 收口（附真实完成摘要）。`,
+        };
+      }
+      if (!latestRecord.passed) {
+        // 当前改动已有未通过的验证记录：不重复跑同一改动，直接回传 findings 要求修复后再次 submit_verification。
+        return { success: false, error: this.formatVerificationFailure(latestRecord, '', ctx.taskId) };
+      }
+      return {
+        success: true,
+        result: `验证记录（第 ${latestRecord.round} 轮）与当前改动一致且已通过，无需重跑只读验证。下一步请调用 complete_task 收口（附真实完成摘要）。`,
+      };
+    } catch (e) {
+      return { success: false, error: `提交只读验证失败：${snippet(errText(e), 300)}` };
+    }
+  }
+
+  /** 总控确认任务完成（只做收口）：要求当前改动已有通过的只读验证记录，进入待用户验收，随后可由用户「确认完成」收口或打回。 */
   private async completeTask(ctx: WorkflowHookContext, args: any): Promise<ToolExecutionResult> {
     try {
       const row = this.requireTask(ctx.taskId);
@@ -2580,38 +2628,34 @@ export class WorkflowOrchestrator {
       if (plan.pauseKind === 'review_failed' && (plan.autoReworkCount ?? 0) >= MAX_VERIFICATION_ROUNDS) {
         return { success: false, error: verificationCapGateMessage() };
       }
-      // 重复调用 complete_task 时（计划已是 completed 且未被验收）不重复发送完成通知。
-      const alreadyCompleted = plan.status === 'completed';
-      // 验证门禁：当前改动必须有对应的结构化验证记录；没有 / 改动已变化 → 自动拉起一轮只读验证。
+      // complete_task 只做收口：当前改动必须已有通过的只读验证记录（由 submit_verification 产出）。
+      // 没有通过记录时立即失败并提示先调用 submit_verification，绝不在这里拉起验证子代理 / 运行验证。
       const fingerprint = await this.computeWorkspaceFingerprint(row.cwd);
       const latest = this.latestVerification(ctx.taskId);
       let latestRecord: VerificationRecord | null = latest?.record ?? null;
       if (isIncompleteVerificationRecord(latestRecord)) {
-        // 历史遗留的无效记录（未提交结构化结论）：不短路、不视为已验过，按「没有有效记录」重新拉起验证。
+        // 历史遗留的无效记录（未提交结构化结论）：不视为已验过，要求先走 submit_verification。
         latestRecord = null;
       }
-      let verificationNote = '';
       if (!latestRecord || latestRecord.fingerprint !== fingerprint) {
-        const outcome = await this.runVerificationRound(ctx.taskId, fingerprint);
-        if (outcome.paused) return { success: false, error: outcome.error ?? '验证连续未通过，任务已暂停等待用户决策。' };
-        if (!outcome.record) {
-          // 系统侧失败（未提交结构化结论 / 验证运行失败）：没有可修复的 findings，不计返工，提示重新发起验证。
-          return { success: false, error: this.formatVerificationFailure(null, outcome.error ?? '', ctx.taskId) };
-        }
-        if (!outcome.record.passed) {
-          return { success: false, error: this.formatVerificationFailure(outcome.record, outcome.error ?? '', ctx.taskId) };
-        }
-        latestRecord = outcome.record;
-        verificationNote = `只读验证子代理第 ${outcome.record.round} 轮验证通过：${snippet(outcome.record.summary, 300)}`;
-      } else if (!latestRecord.passed) {
-        // 当前改动已有未通过的验证记录：不重复跑同一改动，直接回传 findings 要求修复后复验。
-        return { success: false, error: this.formatVerificationFailure(latestRecord, '', ctx.taskId) };
-      } else {
-        verificationNote = `验证记录（第 ${latestRecord.round} 轮）与当前改动一致且已通过。`;
+        return {
+          success: false,
+          error:
+            '当前改动还没有通过的只读验证记录（未提交验证或改动已变化）：请先调用 submit_verification 提交只读验证，验证通过后再调用 complete_task 收口。',
+        };
       }
+      if (!latestRecord.passed) {
+        return {
+          success: false,
+          error: `当前改动的最新只读验证记录（第 ${latestRecord.round} 轮）未通过：请调用 submit_verification 查看未解决的重要问题，逐条修复并验证通过后再调用 complete_task 收口。`,
+        };
+      }
+      const verificationNote = `验证记录（第 ${latestRecord.round} 轮）与当前改动一致且已通过。`;
       plan = this.store.getTaskPlan(ctx.taskId) ?? plan;
-      // 等待验证期间用户可能已「确认完成」（强制收口）：不再重复写完成状态、不再补发完成通知。
+      // 计算指纹期间用户可能已「确认完成」（强制收口）：不再重复写完成状态、不再补发完成通知。
       if (plan.acceptedAt) return { success: false, error: '任务已确认完成（用户强制收口），无需再次完成' };
+      // 重复调用 complete_task 时（计划已是 completed 且未被验收）不重复发送完成通知。
+      const alreadyCompleted = plan.status === 'completed';
       this.savePlan(plan, {
         status: 'completed',
         pauseKind: null,
@@ -2988,7 +3032,7 @@ export class WorkflowOrchestrator {
       if (!record) {
         // 系统侧失败（验证子代理未提交结构化结论 / 验证运行失败）：
         // 不落绑定当前指纹的「未通过」review 产物、不累加 autoReworkCount、不触发轮次上限暂停——
-        // 否则会生成一条没有任何 findings 可修的失败记录，让 complete_task 反复回传同一条「验证未通过」而死锁。
+        // 否则会生成一条没有任何 findings 可修的失败记录，让 submit_verification 反复回传同一条「验证未通过」而死锁。
         const reason =
           turnStatus === 'completed'
             ? '验证子代理未调用 record_verification 提交结构化验证结论（本轮不计入返工，等待重新发起验证）'
@@ -3022,7 +3066,7 @@ export class WorkflowOrchestrator {
             : `（运行${turnStatus === 'stopped' ? '被停止' : '失败'}：${snippet(turnError || '未知错误', 300)}）`;
         return {
           record: null,
-          error: `验证未能完成（系统侧问题，不是代码问题，没有可修复的代码 findings）：验证子代理未提交 record_verification 结构化验证结论${why}。本轮不计入验证未通过轮次，也不计入自动返工次数；请重新调用 complete_task 发起新的验证（无需先改代码）。若多次仍无法完成，请调用 ask_user 向用户说明这是验证系统侧问题。`,
+          error: `验证未能完成（系统侧问题，不是代码问题，没有可修复的代码 findings）：验证子代理未提交 record_verification 结构化验证结论${why}。本轮不计入验证未通过轮次，也不计入自动返工次数；请重新调用 submit_verification 发起新的验证（无需先改代码）。若多次仍无法完成，请调用 ask_user 向用户说明这是验证系统侧问题。`,
         };
       }
       this.verificationContexts.delete(reviewer.id);
@@ -3220,7 +3264,7 @@ export class WorkflowOrchestrator {
       // 系统侧失败（验证子代理未产出结构化结论 / 验证运行失败）：没有可修复的 findings，不拼「请逐条修复以上问题」。
       return snippet(
         errorText ||
-          '验证未能完成（系统侧问题，不是代码问题，没有可修复的代码 findings）：验证子代理未提交 record_verification 结构化验证结论。本轮不计入验证未通过轮次，也不计入自动返工次数；请重新调用 complete_task 发起新的验证（无需先改代码）。若多次仍无法完成，请调用 ask_user 向用户说明这是验证系统侧问题。',
+          '验证未能完成（系统侧问题，不是代码问题，没有可修复的代码 findings）：验证子代理未提交 record_verification 结构化验证结论。本轮不计入验证未通过轮次，也不计入自动返工次数；请重新调用 submit_verification 发起新的验证（无需先改代码）。若多次仍无法完成，请调用 ask_user 向用户说明这是验证系统侧问题。',
         1200
       );
     }
@@ -3249,7 +3293,7 @@ export class WorkflowOrchestrator {
       }
     }
     lines.push(
-      '请逐条修复以上问题（同类问题一并修复，不要只改一处），然后再次调用 complete_task 复验；不要忽略任何 important 问题，也不要尝试绕过验证。'
+      '请逐条修复以上问题（同类问题一并修复，不要只改一处），然后再次调用 submit_verification 复验（通过后再调用 complete_task 收口）；不要忽略任何 important 问题，也不要尝试绕过验证。'
     );
     return lines.join('\n');
   }

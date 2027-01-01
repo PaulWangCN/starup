@@ -34,6 +34,7 @@ import type {
   TaskStatus,
   ThinkingEffort,
   UiMessage,
+  WorkerMetrics,
 } from '../../src/shared/apiTypes';
 export type {
   AcceptanceBrowserEvidence,
@@ -184,6 +185,7 @@ export type {
   WebSearchEngineId,
   WebSearchProviderId,
   WebSearchTestResult,
+  WorkerMetrics,
   WorkflowRunKind,
   Workspace,
   WorkspacePreflight,
@@ -302,9 +304,8 @@ export interface ProvidersResponse {
 
 export interface WorkspaceDeleteResult {
   ok: true;
-  movedSessions: number;
-  movedTasks: number;
-  defaultWorkspaceId: string;
+  deletedSessions: number;
+  deletedTasks: number;
   message: string;
 }
 
@@ -449,6 +450,8 @@ export interface WorkflowWorker {
   createdAt: number;
   updatedAt: number;
   mergedAt: number | null;
+  /** 只读派生指标（tokens / 模型 / 工具调用完成度 / 活动 sparkline）；任务页子代理卡片行使用。 */
+  metrics?: WorkerMetrics;
 }
 
 export interface TaskReport {
@@ -752,10 +755,6 @@ export interface WorktreeRecord {
 export interface SettingsInfo {
   worktreeRoot: string;
   defaultWorktreeRoot: string;
-  defaultWorkspaceId: string;
-  defaultWorkspaceName: string;
-  defaultWorkspacePath: string;
-  defaultWorkspaceAutoRoot: string;
   dataDir: string;
   version: string;
   opencodeConfigPath: string;
@@ -837,7 +836,7 @@ export interface SessionEvent {
   durationMs?: number;
   /** tool_call_end 事件携带的子代理结构化元数据（delegate_task / dispatch_worker）。 */
   subagent?: SubagentToolMeta | null;
-  /** tool_progress 事件：只读验证第几轮 / 轮内进展计数 / 当前动作摘要（name 为关联工具名，startedAt 见上）。 */
+  /** tool_progress 事件：只读验证第几轮 / 轮内进展计数 / 当前动作摘要（name 为关联工具名，当前为 submit_verification）。 */
   round?: number;
   step?: number;
   detail?: string;

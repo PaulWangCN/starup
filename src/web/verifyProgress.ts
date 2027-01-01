@@ -7,7 +7,7 @@
 import type { SessionEvent } from './types';
 
 /** tool_progress 事件的 name 固定为发起验证的工具名。 */
-export const VERIFY_PROGRESS_TOOL_NAME = 'complete_task';
+export const VERIFY_PROGRESS_TOOL_NAME = 'submit_verification';
 /** 同一轮内两条 tool_progress 的最小间隔（中间更新合并，只发最新状态）。 */
 export const VERIFY_PROGRESS_THROTTLE_MS = 2000;
 /** 状态长期不变时的保活心跳间隔（step / detail / startedAt 不变）。 */
@@ -112,7 +112,7 @@ export interface VerifyProgressReporterOptions {
   round: number;
   /** 把进度事件发给目标（任务）会话；实现方需自行保证不抛（本类也会 try/catch）。 */
   emit: (payload: VerifyProgressPayload) => void;
-  /** 关联工具名，默认 complete_task。 */
+  /** 关联工具名，默认 submit_verification。 */
   name?: string;
   /** 本轮进度起点（epoch ms），默认构造时刻。 */
   startedAt?: number;

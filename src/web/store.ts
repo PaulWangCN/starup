@@ -1477,6 +1477,12 @@ export class WebStore {
     } catch (err) {
       console.error('[web] 清理夜航遗留数据失败:', err);
     }
+    // 默认工作区机制已移除：一次性清理遗留的 settings.default_workspace_id（既有工作区行与磁盘目录保留）。
+    try {
+      this.db.exec("DELETE FROM settings WHERE key = 'default_workspace_id'");
+    } catch (err) {
+      console.error('[web] 清理默认工作区设置失败:', err);
+    }
     // AI 自我迭代（evolution）与自迭代中心已整体移除：旧库启动时幂等清理遗留表与设置项（新建库与重复启动均安全）。
     try {
       this.db.exec(
@@ -2012,7 +2018,7 @@ export class WebStore {
   }
 
   // ------------------------------------------------------------------ workspaces
-  private workspaceRow(row: any): Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'> {
+  private workspaceRow(row: any): Omit<Workspace, 'git' | 'sessionCount'> {
     return {
       id: row.id,
       name: row.name,
@@ -2025,16 +2031,16 @@ export class WebStore {
     };
   }
 
-  listWorkspaceRows(): Array<Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>> {
+  listWorkspaceRows(): Array<Omit<Workspace, 'git' | 'sessionCount'>> {
     return this.stmt('SELECT * FROM workspaces ORDER BY updated_at DESC').all().map((r) => this.workspaceRow(r));
   }
 
-  getWorkspaceRow(id: string): Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'> | null {
+  getWorkspaceRow(id: string): Omit<Workspace, 'git' | 'sessionCount'> | null {
     const row = this.stmt('SELECT * FROM workspaces WHERE id = ?').get(id);
     return row ? this.workspaceRow(row) : null;
   }
 
-  insertWorkspace(w: Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>): void {
+  insertWorkspace(w: Omit<Workspace, 'git' | 'sessionCount'>): void {
     this.stmt(
         `INSERT INTO workspaces (id, name, path, base_branch, color, git_habit, created_at, updated_at)
          VALUES (@id, @name, @path, @baseBranch, @color, @gitHabit, @createdAt, @updatedAt)`
@@ -2042,36 +2048,13 @@ export class WebStore {
       .run({ ...w, gitHabit: w.gitHabit ?? '' });
   }
 
-  updateWorkspace(w: Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>): void {
+  updateWorkspace(w: Omit<Workspace, 'git' | 'sessionCount'>): void {
     this.stmt('UPDATE workspaces SET name=@name, base_branch=@baseBranch, color=@color, git_habit=@gitHabit, updated_at=@updatedAt WHERE id=@id')
       .run({ ...w, gitHabit: w.gitHabit ?? '' });
   }
 
   deleteWorkspace(id: string): void {
     this.stmt('DELETE FROM workspaces WHERE id = ?').run(id);
-  }
-
-  /**
-   * 删除工作区并把其下全部会话（含归档、任务及其隐藏步骤会话）迁移到默认工作区。
-   * 会话的 cwd / branch / worktree 保持不变，已存在的对话可以在原执行目录继续。
-   */
-  deleteWorkspaceAndMoveSessions(
-    id: string,
-    toWorkspaceId: string,
-    toWorkspacePath: string,
-    now: number
-  ): { movedSessions: number; movedTasks: number } {
-    const tx = this.db.transaction(() => {
-      const counts = this.stmt(
-          "SELECT COUNT(*) AS total, SUM(CASE WHEN kind = 'task' THEN 1 ELSE 0 END) AS tasks FROM sessions WHERE workspace_id = ? AND kind IN ('chat', 'task')"
-        )
-        .get(id) as { total: number; tasks: number | null };
-      this.stmt('UPDATE sessions SET workspace_id = ?, workspace_path = ?, updated_at = ? WHERE workspace_id = ?')
-        .run(toWorkspaceId, toWorkspacePath, now, id);
-      this.stmt('DELETE FROM workspaces WHERE id = ?').run(id);
-      return { movedSessions: Number(counts.total) || 0, movedTasks: Number(counts.tasks) || 0 };
-    });
-    return tx();
   }
 
   countSessionsByWorkspace(workspaceId: string): number {

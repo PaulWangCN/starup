@@ -98,6 +98,7 @@ export const AUTO_TOOLS = new Set([
   'merge_worker',
   'stop_worker',
   'submit_report',
+  'submit_verification',
   'complete_task',
   'record_verification',
 ]);
