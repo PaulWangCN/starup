@@ -12,12 +12,16 @@ import {
 } from 'react';
 import { errMsg } from '../../api';
 import {
+  DEFAULT_STARUP_UPDATE_POLICY,
   applyDesktopUpdate,
+  cancelDesktopUpdateAutoInstall,
   checkDesktopUpdates,
   getDesktopBridge,
+  getDesktopUpdatePolicy,
   getDesktopUpdateState,
   onDesktopUpdateState,
   pauseDesktopUpdateDownload,
+  setDesktopUpdatePolicy,
   startDesktopUpdateDownload,
 } from '../../lib/desktop';
 import { useToast } from '../ToastProvider';
@@ -44,6 +48,15 @@ export interface UpdateContextValue {
   pauseDownload: () => Promise<void>;
   /** 应用已下载的更新：成功返回主进程结果，失败时 toast 并返回结果 / null。 */
   applyUpdate: () => Promise<StarUpUpdateApplyResult | null>;
+  /** 当前更新安装时机策略（rolling / immediate / idle-window / quiet-hours 与静默时段）。 */
+  policy: StarUpUpdatePolicy | null;
+  /** 修改更新安装时机策略与静默时段。 */
+  updatePolicy: (patch: {
+    strategy?: StarUpUpdateStrategy;
+    quietHours?: Partial<StarUpUpdateQuietHours>;
+  }) => Promise<void>;
+  /** 取消当前自动安装等待（解冻自动启动 / 停止等待空窗或静默时段）。 */
+  cancelAutoInstall: () => Promise<void>;
 }
 
 const UpdateContext = createContext<UpdateContextValue | null>(null);
@@ -80,7 +93,29 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
   const desktop = bridge !== null;
   const [state, setState] = useState<StarUpUpdateState | null>(() => createPlaceholderState(bridge));
   const [panelOpen, setPanelOpen] = useState(false);
+  const [policy, setPolicy] = useState<StarUpUpdatePolicy | null>(() =>
+    bridge
+      ? {
+          strategy: DEFAULT_STARUP_UPDATE_POLICY.strategy,
+          quietHours: { ...DEFAULT_STARUP_UPDATE_POLICY.quietHours },
+        }
+      : null,
+  );
   const toast = useToast();
+
+  // 读取更新时机策略（主进程持久化在桌面偏好里）；旧版 preload 无该桥时保留默认值。
+  useEffect(() => {
+    if (!desktop) return;
+    let disposed = false;
+    getDesktopUpdatePolicy()
+      .then((next) => {
+        if (!disposed) setPolicy(next);
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+    };
+  }, [desktop]);
 
   /** 单调序号：事件或动作提交后递增，避免较早发出的 getState 响应覆盖较新的状态。 */
   const seqRef = useRef(0);
@@ -246,10 +281,61 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     }
   }, [desktop, toast, commit]);
 
+  const updatePolicy = useCallback(
+    async (patch: { strategy?: StarUpUpdateStrategy; quietHours?: Partial<StarUpUpdateQuietHours> }) => {
+      if (!desktop) return;
+      try {
+        const next = await setDesktopUpdatePolicy(patch);
+        setPolicy(next);
+      } catch (err) {
+        toast.error(errMsg(err, '保存更新策略失败，请稍后重试'));
+      }
+    },
+    [desktop, toast],
+  );
+
+  const cancelAutoInstall = useCallback(async () => {
+    if (!desktop) return;
+    try {
+      const schedule = await cancelDesktopUpdateAutoInstall();
+      if (schedule && typeof schedule === 'object') {
+        seqRef.current += 1;
+        setState((prev) => (prev ? { ...prev, schedule } : prev));
+      }
+    } catch (err) {
+      toast.error(errMsg(err, '取消自动安装等待失败，请稍后重试'));
+    }
+  }, [desktop, toast]);
+
   const value = useMemo<UpdateContextValue | null>(() => {
     if (!desktop) return null;
-    return { state, panelOpen, openPanel, closePanel, checkNow, startDownload, pauseDownload, applyUpdate };
-  }, [desktop, state, panelOpen, openPanel, closePanel, checkNow, startDownload, pauseDownload, applyUpdate]);
+    return {
+      state,
+      panelOpen,
+      openPanel,
+      closePanel,
+      checkNow,
+      startDownload,
+      pauseDownload,
+      applyUpdate,
+      policy,
+      updatePolicy,
+      cancelAutoInstall,
+    };
+  }, [
+    desktop,
+    state,
+    panelOpen,
+    openPanel,
+    closePanel,
+    checkNow,
+    startDownload,
+    pauseDownload,
+    applyUpdate,
+    policy,
+    updatePolicy,
+    cancelAutoInstall,
+  ]);
 
   return (
     <UpdateContext.Provider value={value}>

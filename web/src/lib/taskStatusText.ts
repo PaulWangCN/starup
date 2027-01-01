@@ -1,8 +1,12 @@
 // 面向用户的状态文案：把内部 paused/pause_kind/阶段键翻译成「发生了什么、你需要做什么」。
 import type { PauseKind, TaskPhase } from '../types';
 
-/** 前端先于共享类型认识「等你回复」暂停类型：本地放宽键集合，后端类型合并后自然收敛。 */
-export type UiPauseKind = PauseKind | 'awaiting_user';
+/**
+ * 前端先于共享类型认识个别暂停类型：本地放宽键集合，后端类型合并后自然收敛。
+ * - awaiting_user：等你回复；
+ * - interrupted_by_update：桌面端更新（immediate 策略）在安全点暂停任务，新版本启动后自动继续。
+ */
+export type UiPauseKind = PauseKind | 'awaiting_user' | 'interrupted_by_update';
 
 export const PAUSE_KIND_TEXT: Record<UiPauseKind, { label: string; hint: string }> = {
   manual: { label: '已按你的要求暂停', hint: '点击「继续」恢复总控与子代理执行。' },
@@ -16,6 +20,10 @@ export const PAUSE_KIND_TEXT: Record<UiPauseKind, { label: string; hint: string 
   runtime_error: { label: '运行出错，已安全暂停', hint: '错误信息见下方；重试即可继续，已有进度会保留。' },
   rate_limited: { label: '供应商限流，等待后自动继续', hint: '正在等待供应商冷却；无需操作，冷却结束后会自动继续，也可以随时暂停任务。' },
   awaiting_user: { label: '等你回复后继续', hint: '总控在任务对话里等你回复；查看对话中的方案或说明并回复，或点击「继续执行」。' },
+  interrupted_by_update: {
+    label: '更新中断',
+    hint: '更新中断，已自动继续：StarUp 重启更新时任务在安全点暂停，新版本启动后会自动接着跑；也可以点击「继续」立即恢复。',
+  },
 };
 
 export function pauseKindHint(kind: UiPauseKind | null | undefined): string {
