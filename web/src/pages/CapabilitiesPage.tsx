@@ -22,9 +22,9 @@ const MemoryPage = lazy(() => import('./MemoryPage').then((m) => ({ default: m.M
 const UsagePage = lazy(() => import('./UsagePage').then((m) => ({ default: m.UsagePage })));
 const ReliabilityPage = lazy(() => import('./ReliabilityPage').then((m) => ({ default: m.ReliabilityPage })));
 const SelfIterationPage = lazy(() => import('./SelfIterationPage').then((m) => ({ default: m.SelfIterationPage })));
-const SearchCachePage = lazy(() => import('./SearchCachePage').then((m) => ({ default: m.SearchCachePage })));
+const KnowledgePage = lazy(() => import('./KnowledgePage').then((m) => ({ default: m.KnowledgePage })));
 
-type CapabilityId = 'mcp' | 'hooks' | 'codegraph' | 'memory' | 'usage' | 'reliability' | 'iteration' | 'searchcache';
+type CapabilityId = 'mcp' | 'hooks' | 'codegraph' | 'memory' | 'usage' | 'reliability' | 'iteration' | 'knowledge';
 
 interface CapabilityItem {
   id: CapabilityId;
@@ -79,9 +79,9 @@ const CAPABILITY_GROUPS: CapabilityGroup[] = [
       { id: 'reliability', label: '可靠性', hint: '任务级 Trace、失败归因与运行质量指标。', icon: <Activity size={15} aria-hidden="true" /> },
       { id: 'iteration', label: '自迭代', hint: '审阅习惯偏好与源码进化建议，让 StarUp 慢慢更懂你。', icon: <RefreshCw size={15} aria-hidden="true" /> },
       {
-        id: 'searchcache',
-        label: '搜索缓存',
-        hint: '本地联网搜索缓存：查看缓存结果集与结果项状态，支持复核、标失效与删除。',
+        id: 'knowledge',
+        label: '知识库',
+        hint: '统一知识库：联网搜索沉淀的网页、附件与手工条目，支持全文检索、复核、标失效与删除。',
         icon: <BookmarkCheck size={15} aria-hidden="true" />,
       },
     ],
@@ -89,7 +89,7 @@ const CAPABILITY_GROUPS: CapabilityGroup[] = [
 ];
 
 /** 能力页壳承接的路由名：`#/capabilities` 之外，各子页的原地址也直接落在壳里。 */
-const CAPABILITY_ROUTE_NAMES: RouteName[] = ['mcp', 'hooks', 'codegraph', 'memory', 'usage', 'reliability', 'iteration', 'searchcache'];
+const CAPABILITY_ROUTE_NAMES: RouteName[] = ['mcp', 'hooks', 'codegraph', 'memory', 'usage', 'reliability', 'iteration', 'knowledge'];
 
 /** 路由名 → 当前选中的二级菜单项；`#/capabilities`（入口）默认落到 MCP。 */
 function activeCapabilityOf(routeName: RouteName | undefined): CapabilityId {
@@ -201,7 +201,7 @@ export function CapabilitiesPage({ routeName }: { routeName?: RouteName } = {}) 
               {active === 'usage' && <UsagePage embedded />}
               {active === 'reliability' && <ReliabilityPage embedded />}
               {active === 'iteration' && <SelfIterationPage embedded />}
-              {active === 'searchcache' && <SearchCachePage embedded />}
+              {active === 'knowledge' && <KnowledgePage embedded />}
             </Suspense>
           </div>
         </div>

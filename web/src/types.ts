@@ -200,15 +200,17 @@ export type {
   WorkspacePreflight,
 } from '../../src/shared/apiTypes';
 
-// 联网搜索本地缓存的共享纯类型（前后端共用同一份定义）。
+// 统一知识库（web / file / manual）的共享纯类型（前后端共用同一份定义）。
 export type {
-  SearchCacheEntryStatus,
-  SearchCacheItemStatus,
-  SearchCacheEntrySummary,
-  SearchCacheItem,
-  SearchCacheListResponse,
-  SearchCacheDetailResponse,
-} from '../../src/shared/searchCacheTypes';
+  KnowledgeSourceType,
+  KnowledgeDocStatus,
+  KnowledgeQueryStatus,
+  KnowledgeDocumentSummary,
+  KnowledgeQuerySummary,
+  KnowledgeQueryItem,
+  KnowledgeListResponse,
+  KnowledgeDocumentDetailResponse,
+} from '../../src/shared/knowledgeTypes';
 
 /** 单个搜索引擎的运行健康快照（GET /api/web-search/engines）。 */
 export interface WebSearchEngineHealth {

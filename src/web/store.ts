@@ -112,16 +112,40 @@ import {
 import { removeSessionAttachmentDir, sessionDirName } from './chatMedia';
 import { createSecretBox, SECRET_ALGO, SecretBox, type SecretKeySource } from './secrets';
 import type { ExecAuditEvent } from './sandbox';
-import { buildFtsQuery, buildLikePattern } from './searchCache';
+import { buildFtsQuery, buildLikePattern, canonicalizeUrl, sliceBody } from './knowledge';
 import type {
-  SearchCacheEntryStatus,
-  SearchCacheEntrySummary,
-  SearchCacheItem,
-  SearchCacheItemStatus,
-} from '../shared/searchCacheTypes';
+  KnowledgeDocStatus,
+  KnowledgeDocumentSummary,
+  KnowledgeQueryItem,
+  KnowledgeQueryStatus,
+  KnowledgeQuerySummary,
+  KnowledgeSourceType,
+} from '../shared/knowledgeTypes';
 
-/** `search_cache_entries` 行：联网搜索本地缓存条目（一次查询的结果集）。 */
-interface SearchCacheEntryRow {
+/** `knowledge_documents` 行：统一知识库文档（web / file / manual），按 (source_type, source_ref) 去重。 */
+interface KnowledgeDocumentRow {
+  id: string;
+  source_type: string;
+  source_ref: string;
+  url: string;
+  title: string;
+  snippet: string;
+  source: string;
+  published_at: string | null;
+  status: string;
+  content_hash: string | null;
+  body_file: string | null;
+  body_chars: number;
+  origin_json: string | null;
+  created_at: number;
+  updated_at: number;
+  last_checked_at: number | null;
+  last_used_at: number | null;
+  expires_at: number;
+}
+
+/** `knowledge_queries` 行：联网搜索查询缓存条目（一次查询的结果集，cache_key 唯一）。 */
+interface KnowledgeQueryRow {
   id: string;
   cache_key: string;
   query: string;
@@ -137,41 +161,50 @@ interface SearchCacheEntryRow {
   valid_count: number;
 }
 
-/** `search_cache_items` 行：条目下的一条结果项；`body_file` 是 dataDir 内的相对路径。 */
-interface SearchCacheItemRow {
+/** `knowledge_query_items` 联查归属文档后的行：文档状态与复验结论都取自 `knowledge_documents`。 */
+interface KnowledgeQueryItemRow {
   id: string;
-  entry_id: string;
+  query_id: string;
+  doc_id: string;
   rank: number;
   title: string;
-  url: string;
   snippet: string;
   source: string;
   published_at: string | null;
+  url: string;
+  source_type: string;
   status: string;
   content_hash: string | null;
   last_checked_at: number | null;
   body_file: string | null;
 }
 
-/** `insertSearchCacheItems` 的输入项：`body` 为页面正文全文，由 store 落到 dataDir/search-cache/ 并只存相对路径。 */
-export interface SearchCacheItemInput {
-  /** 可选显式 id（默认生成 uuid）。 */
+/** `upsertKnowledgeDocument` 的输入：`body` 为正文全文，由 store 落到 dataDir/knowledge/ 并只存相对路径。 */
+export interface KnowledgeDocumentInput {
+  /** 可选显式 id（默认生成 uuid；须匹配 [A-Za-z0-9_-]{1,64}）。 */
   id?: string;
-  rank?: number;
+  sourceType: KnowledgeSourceType;
+  /** 去重键：web=规范化 URL、file=附件引用、manual=调用方稳定引用。 */
+  sourceRef: string;
+  url?: string | null;
   title?: string;
-  url?: string;
   snippet?: string;
   source?: string;
   publishedAt?: string | null;
-  status?: SearchCacheItemStatus;
+  status?: KnowledgeDocStatus;
   contentHash?: string | null;
   lastCheckedAt?: number | null;
-  /** 页面正文全文（纯文本）；空串/缺省时不写正文文件。 */
+  /** 正文全文（纯文本）；空串/缺省时不写正文文件。 */
   body?: string | null;
+  /** 来源元数据（provider / query / site / freshness 等），序列化为 origin_json。 */
+  origin?: unknown;
+  /** 文档有效期（0 = 不过期，file/manual 默认 0）。 */
+  expiresAt?: number | null;
+  lastUsedAt?: number | null;
 }
 
-/** `upsertSearchCacheEntry` 的输入。 */
-export interface SearchCacheEntryInput {
+/** `upsertKnowledgeQuery` 的输入。 */
+export interface KnowledgeQueryInput {
   cacheKey: string;
   query: string;
   site?: string | null;
@@ -180,8 +213,22 @@ export interface SearchCacheEntryInput {
   expiresAt: number;
 }
 
-const SEARCH_CACHE_ENTRY_STATUS: SearchCacheEntryStatus[] = ['valid', 'stale', 'manual_invalid'];
-const SEARCH_CACHE_ITEM_STATUS: SearchCacheItemStatus[] = ['valid', 'dead', 'changed', 'unverified', 'manual_invalid'];
+/** `insertKnowledgeQueryItems` 的输入项：已有文档给 `docId`，新文档就地 `doc` upsert。 */
+export interface KnowledgeQueryItemInput {
+  /** link 的显式 id（默认生成 uuid；须匹配 [A-Za-z0-9_-]{1,64}）。 */
+  id?: string;
+  docId?: string;
+  doc?: KnowledgeDocumentInput;
+  rank?: number;
+  title?: string;
+  snippet?: string;
+  source?: string;
+  publishedAt?: string | null;
+}
+
+const KNOWLEDGE_SOURCE_TYPES: KnowledgeSourceType[] = ['web', 'file', 'manual'];
+const KNOWLEDGE_DOC_STATUS: KnowledgeDocStatus[] = ['valid', 'dead', 'changed', 'unverified', 'manual_invalid'];
+const KNOWLEDGE_QUERY_STATUS: KnowledgeQueryStatus[] = ['valid', 'stale', 'manual_invalid'];
 
 /**
  * 存储层会话行：在对外 SessionRow 之上保留旧库兼容列 `allow_consult_exec`。
@@ -1305,9 +1352,43 @@ export class WebStore {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_metric_dismissals_until ON metric_suggestion_dismissals(dismissed_until);
-      -- 联网搜索本地缓存：条目（一次查询的结果集，cache_key 唯一去重）+ 结果项 + FTS5 全文索引。
-      -- 正文文件放 <dataDir>/search-cache/<entryId>/<itemId>.txt，items 表只存相对路径 body_file。
-      CREATE TABLE IF NOT EXISTS search_cache_entries (
+      -- 统一知识库：文档（web 搜索结果 / file 附件 / manual 手工，按 (source_type, source_ref) 去重合并）
+      -- + FTS5 全文索引（正文入索引） + 查询缓存（一次联网搜索的结果集，cache_key 唯一）及其文档关联。
+      -- 正文文件放 <dataDir>/knowledge/<docId>.txt，documents 表只存相对路径 body_file。
+      CREATE TABLE IF NOT EXISTS knowledge_documents (
+        id TEXT PRIMARY KEY,
+        source_type TEXT NOT NULL DEFAULT 'web',
+        source_ref TEXT NOT NULL,
+        url TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL DEFAULT '',
+        snippet TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT '',
+        published_at TEXT,
+        status TEXT NOT NULL DEFAULT 'valid',
+        content_hash TEXT,
+        body_file TEXT,
+        body_chars INTEGER NOT NULL DEFAULT 0,
+        origin_json TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        last_checked_at INTEGER,
+        last_used_at INTEGER,
+        expires_at INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_documents_ref ON knowledge_documents(source_type, source_ref);
+      CREATE INDEX IF NOT EXISTS idx_knowledge_documents_updated ON knowledge_documents(updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_knowledge_documents_status ON knowledge_documents(status);
+      CREATE INDEX IF NOT EXISTS idx_knowledge_documents_type ON knowledge_documents(source_type);
+      -- FTS5 全文索引：每篇文档一行（正文 body 入索引），doc_id / source_type 为 UNINDEXED 关联列。
+      CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts USING fts5(
+        title,
+        snippet,
+        body,
+        url,
+        doc_id UNINDEXED,
+        source_type UNINDEXED
+      );
+      CREATE TABLE IF NOT EXISTS knowledge_queries (
         id TEXT PRIMARY KEY,
         cache_key TEXT NOT NULL UNIQUE,
         query TEXT NOT NULL,
@@ -1322,33 +1403,23 @@ export class WebStore {
         result_count INTEGER NOT NULL DEFAULT 0,
         valid_count INTEGER NOT NULL DEFAULT 0
       );
-      CREATE INDEX IF NOT EXISTS idx_search_cache_entries_created ON search_cache_entries(created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_search_cache_entries_expires ON search_cache_entries(expires_at);
-      CREATE INDEX IF NOT EXISTS idx_search_cache_entries_status ON search_cache_entries(status);
-      CREATE TABLE IF NOT EXISTS search_cache_items (
+      CREATE INDEX IF NOT EXISTS idx_knowledge_queries_created ON knowledge_queries(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_knowledge_queries_expires ON knowledge_queries(expires_at);
+      CREATE INDEX IF NOT EXISTS idx_knowledge_queries_status ON knowledge_queries(status);
+      -- 查询⇄文档关联：rank / title / snippet / source / published_at 记录该查询下的原始结果位次与展示文本。
+      CREATE TABLE IF NOT EXISTS knowledge_query_items (
         id TEXT PRIMARY KEY,
-        entry_id TEXT NOT NULL REFERENCES search_cache_entries(id) ON DELETE CASCADE,
+        query_id TEXT NOT NULL REFERENCES knowledge_queries(id) ON DELETE CASCADE,
+        doc_id TEXT NOT NULL REFERENCES knowledge_documents(id) ON DELETE CASCADE,
         rank INTEGER NOT NULL DEFAULT 0,
         title TEXT NOT NULL DEFAULT '',
-        url TEXT NOT NULL DEFAULT '',
         snippet TEXT NOT NULL DEFAULT '',
         source TEXT NOT NULL DEFAULT '',
         published_at TEXT,
-        status TEXT NOT NULL DEFAULT 'valid',
-        content_hash TEXT,
-        last_checked_at INTEGER,
-        body_file TEXT
+        created_at INTEGER NOT NULL DEFAULT 0
       );
-      CREATE INDEX IF NOT EXISTS idx_search_cache_items_entry ON search_cache_items(entry_id, rank);
-      -- FTS5 全文索引：每条结果项一行，item_id / entry_id 为 UNINDEXED 关联列（删除/重建按 entry_id 维护）。
-      CREATE VIRTUAL TABLE IF NOT EXISTS search_cache_fts USING fts5(
-        query,
-        title,
-        snippet,
-        url,
-        item_id UNINDEXED,
-        entry_id UNINDEXED
-      );
+      CREATE INDEX IF NOT EXISTS idx_knowledge_query_items_query ON knowledge_query_items(query_id, rank);
+      CREATE INDEX IF NOT EXISTS idx_knowledge_query_items_doc ON knowledge_query_items(doc_id);
     `);
     // git 交付解耦：工作区 git 习惯与交付动作状态（merge sha / 合并时间 / 最近动作）。
     this.ensureColumn('workspaces', 'git_habit', "TEXT NOT NULL DEFAULT ''");
@@ -1494,6 +1565,8 @@ export class WebStore {
         console.error('[web] 系统消息角色迁移失败:', err);
       }
     }
+    // 知识库一期：旧 search_cache_*（联网搜索本地缓存）迁移为 knowledge_*（幂等；失败保留旧表、下次启动重试）。
+    this.migrateSearchCacheToKnowledge();
   }
 
   /**
@@ -5626,48 +5699,102 @@ export class WebStore {
     return out;
   }
 
-  // ------------------------------------------------------------------ 联网搜索本地缓存
+  // ------------------------------------------------------------------ 统一知识库（web / file / manual）
 
-  /** 正文文件根目录：<dataDir>/search-cache。 */
-  private searchCacheRoot(): string {
-    return path.resolve(this.dataDir, 'search-cache');
+  /** 正文文件根目录：<dataDir>/knowledge。 */
+  private knowledgeRoot(): string {
+    return path.resolve(this.dataDir, 'knowledge');
   }
 
-  /** 条目 / 结果项 id 作为路径片段的白名单校验（拒绝分隔符、`..` 等越界路径）。 */
-  private isSafeSearchCacheSegment(segment: string): boolean {
+  /** 文档 id 作为路径片段的白名单校验（拒绝分隔符、`..` 等越界路径）。 */
+  private isSafeKnowledgeSegment(segment: string): boolean {
     return /^[A-Za-z0-9_-]{1,64}$/.test(segment);
   }
 
-  /** 条目正文相对路径 `<entryId>/<itemId>.txt`；片段不合法时返回 null。 */
-  private searchCacheBodyRelPath(entryId: string, itemId: string): string | null {
-    if (!this.isSafeSearchCacheSegment(entryId) || !this.isSafeSearchCacheSegment(itemId)) return null;
-    return `${entryId}/${itemId}.txt`;
+  /** 文档正文相对路径 `<docId>.txt`；片段不合法时返回 null。 */
+  private knowledgeBodyRelPath(docId: string): string | null {
+    if (!this.isSafeKnowledgeSegment(docId)) return null;
+    return `${docId}.txt`;
   }
 
-  /** 相对路径解析为绝对路径，并校验解析结果仍落在 <dataDir>/search-cache 内（越界返回 null）。 */
-  private resolveSearchCachePath(rel: string): string | null {
-    const root = this.searchCacheRoot();
+  /** 相对路径解析为绝对路径，并校验解析结果仍落在 <dataDir>/knowledge 内（越界返回 null）。 */
+  private resolveKnowledgePath(rel: string): string | null {
+    const root = this.knowledgeRoot();
     const abs = path.resolve(root, rel);
     const done = path.relative(root, abs);
     if (!done || done.startsWith('..') || path.isAbsolute(done)) return null;
     return abs;
   }
 
-  /** 删除条目的正文目录（含级联删除目录外残留的正文文件）；失败只记录日志。 */
-  private removeSearchCacheBodyDir(entryId: string): void {
-    if (!this.isSafeSearchCacheSegment(entryId)) return;
-    const dir = this.resolveSearchCachePath(entryId);
-    if (!dir) return;
+  /** 删除文档正文文件；失败只记录日志。 */
+  private removeKnowledgeBodyFile(docId: string): void {
+    const rel = this.knowledgeBodyRelPath(docId);
+    const abs = rel ? this.resolveKnowledgePath(rel) : null;
+    if (!abs) return;
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(abs, { force: true });
     } catch (err) {
-      console.error('[web] 清理搜索缓存正文目录失败:', err);
+      console.error('[web] 清理知识库正文文件失败:', err);
     }
   }
 
-  private mapSearchCacheEntry(row: SearchCacheEntryRow): SearchCacheEntrySummary {
-    const status = (SEARCH_CACHE_ENTRY_STATUS as string[]).includes(row.status)
-      ? (row.status as SearchCacheEntryStatus)
+  /** 读取文档正文文件（不存在/越界返回空串）。 */
+  private readKnowledgeBodyFile(rel: string | null): string {
+    if (!rel) return '';
+    const abs = this.resolveKnowledgePath(rel);
+    if (!abs) return '';
+    try {
+      return fs.readFileSync(abs, 'utf8');
+    } catch {
+      return '';
+    }
+  }
+
+  /** 写文档正文文件（正文为空时删旧文件）；返回相对路径与字符数。 */
+  private writeKnowledgeBodyFile(docId: string, body: string): { bodyFile: string | null; bodyChars: number } {
+    const rel = this.knowledgeBodyRelPath(docId);
+    const abs = rel ? this.resolveKnowledgePath(rel) : null;
+    if (!body || body.length === 0 || !rel || !abs) {
+      this.removeKnowledgeBodyFile(docId);
+      return { bodyFile: null, bodyChars: 0 };
+    }
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, body, 'utf8');
+    return { bodyFile: rel, bodyChars: body.length };
+  }
+
+  private mapKnowledgeDocument(row: KnowledgeDocumentRow): KnowledgeDocumentSummary {
+    const sourceType = (KNOWLEDGE_SOURCE_TYPES as string[]).includes(row.source_type)
+      ? (row.source_type as KnowledgeSourceType)
+      : 'web';
+    const status = (KNOWLEDGE_DOC_STATUS as string[]).includes(row.status)
+      ? (row.status as KnowledgeDocStatus)
+      : 'valid';
+    return {
+      id: row.id,
+      sourceType,
+      sourceRef: row.source_ref ?? '',
+      url: row.url ?? '',
+      title: row.title ?? '',
+      snippet: row.snippet ?? '',
+      source: row.source ?? '',
+      publishedAt: row.published_at ?? null,
+      status,
+      contentHash: row.content_hash ?? null,
+      bodyFile: row.body_file ?? null,
+      bodyChars: Number(row.body_chars) || 0,
+      createdAt: Number(row.created_at) || 0,
+      updatedAt: Number(row.updated_at) || 0,
+      lastCheckedAt:
+        row.last_checked_at === null || row.last_checked_at === undefined ? null : Number(row.last_checked_at),
+      lastUsedAt: row.last_used_at === null || row.last_used_at === undefined ? null : Number(row.last_used_at),
+      expiresAt: Number(row.expires_at) || 0,
+    };
+  }
+
+  private mapKnowledgeQuery(row: KnowledgeQueryRow): KnowledgeQuerySummary {
+    const status = (KNOWLEDGE_QUERY_STATUS as string[]).includes(row.status)
+      ? (row.status as KnowledgeQueryStatus)
       : 'valid';
     return {
       id: row.id,
@@ -5686,19 +5813,24 @@ export class WebStore {
     };
   }
 
-  private mapSearchCacheItem(row: SearchCacheItemRow): SearchCacheItem {
-    const status = (SEARCH_CACHE_ITEM_STATUS as string[]).includes(row.status)
-      ? (row.status as SearchCacheItemStatus)
+  private mapKnowledgeQueryItem(row: KnowledgeQueryItemRow): KnowledgeQueryItem {
+    const sourceType = (KNOWLEDGE_SOURCE_TYPES as string[]).includes(row.source_type)
+      ? (row.source_type as KnowledgeSourceType)
+      : 'web';
+    const status = (KNOWLEDGE_DOC_STATUS as string[]).includes(row.status)
+      ? (row.status as KnowledgeDocStatus)
       : 'valid';
     return {
       id: row.id,
-      entryId: row.entry_id,
+      queryId: row.query_id,
+      docId: row.doc_id,
       rank: Number(row.rank) || 0,
       title: row.title ?? '',
-      url: row.url ?? '',
       snippet: row.snippet ?? '',
       source: row.source ?? '',
       publishedAt: row.published_at ?? null,
+      url: row.url ?? '',
+      sourceType,
       status,
       contentHash: row.content_hash ?? null,
       lastCheckedAt:
@@ -5708,32 +5840,40 @@ export class WebStore {
   }
 
   /**
-   * 构造列表 / 计数共用的 WHERE：状态精确匹配 + 关键词子串匹配（query / 标题 / 摘要 / URL），
-   * 关键词额外走 FTS5 全文索引（`withFts=false` 为 FTS 异常时的 LIKE 回退）。
+   * 构造文档列表 / 计数共用的 WHERE：状态 / 来源类型精确匹配 + 关键词子串匹配
+   * （title / snippet / url / source_ref）；关键词额外走 FTS5 全文索引（覆盖 title / snippet / body / url），
+   * `withFts=false` 为 FTS 异常时的 LIKE 回退。
    */
-  private searchCacheWhere(
-    opts: { query?: string; status?: string },
+  private knowledgeWhere(
+    opts: { query?: string; sourceType?: string; status?: string },
     withFts: boolean
   ): { where: string; params: any[] } {
     const clauses: string[] = [];
     const params: any[] = [];
     const status = typeof opts.status === 'string' ? opts.status.trim() : '';
     if (status) {
-      clauses.push('e.status = ?');
+      clauses.push('d.status = ?');
       params.push(status);
+    }
+    const sourceType = typeof opts.sourceType === 'string' ? opts.sourceType.trim() : '';
+    if (sourceType) {
+      clauses.push('d.source_type = ?');
+      params.push(sourceType);
     }
     const rawQuery = String(opts.query ?? '').trim();
     if (rawQuery) {
       const like = buildLikePattern(rawQuery);
       const ors = [
-        "e.query LIKE ? ESCAPE '\\'",
-        "EXISTS (SELECT 1 FROM search_cache_items i WHERE i.entry_id = e.id AND (i.title LIKE ? ESCAPE '\\' OR i.snippet LIKE ? ESCAPE '\\' OR i.url LIKE ? ESCAPE '\\'))",
+        "d.title LIKE ? ESCAPE '\\'",
+        "d.snippet LIKE ? ESCAPE '\\'",
+        "d.url LIKE ? ESCAPE '\\'",
+        "d.source_ref LIKE ? ESCAPE '\\'",
       ];
       params.push(like, like, like, like);
       if (withFts) {
         const fts = buildFtsQuery(rawQuery);
         if (fts) {
-          ors.push('e.id IN (SELECT entry_id FROM search_cache_fts WHERE search_cache_fts MATCH ?)');
+          ors.push('d.id IN (SELECT doc_id FROM knowledge_fts WHERE knowledge_fts MATCH ?)');
           params.push(fts);
         }
       }
@@ -5742,53 +5882,84 @@ export class WebStore {
     return { where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
   }
 
-  /** 重算条目的结果总数与有效条数（结果项增删 / 状态变化后调用）。 */
-  private refreshSearchCacheCounts(entryId: string): void {
+  /** 重算查询缓存的 result_count（关联项数）与 valid_count（所链文档 status = valid 的数量）。 */
+  private refreshKnowledgeCounts(queryId: string): void {
     this.stmt(
-      `UPDATE search_cache_entries SET
-         result_count = (SELECT COUNT(*) FROM search_cache_items WHERE entry_id = ?),
-         valid_count = (SELECT COUNT(*) FROM search_cache_items WHERE entry_id = ? AND status = 'valid')
+      `UPDATE knowledge_queries SET
+         result_count = (SELECT COUNT(*) FROM knowledge_query_items WHERE query_id = ?),
+         valid_count = (SELECT COUNT(*) FROM knowledge_query_items i
+                          JOIN knowledge_documents d ON d.id = i.doc_id
+                         WHERE i.query_id = ? AND d.status = 'valid')
        WHERE id = ?`
-    ).run(entryId, entryId, entryId);
+    ).run(queryId, queryId, queryId);
   }
 
-  /** 清空条目下的结果项与对应 FTS 行（在事务内调用；调用方负责清理正文文件）。 */
-  private clearSearchCacheItemsTx(entryId: string): void {
-    this.stmt('DELETE FROM search_cache_fts WHERE entry_id = ?').run(entryId);
-    this.stmt('DELETE FROM search_cache_items WHERE entry_id = ?').run(entryId);
-    this.stmt('UPDATE search_cache_entries SET result_count = 0, valid_count = 0 WHERE id = ?').run(entryId);
+  /** 引用某文档的全部查询缓存 id（复验后回写 last_verified_at 用）。 */
+  listKnowledgeQueryIdsForDocument(docId: string): string[] {
+    const rows = this.stmt('SELECT DISTINCT query_id FROM knowledge_query_items WHERE doc_id = ?').all(
+      String(docId ?? '')
+    ) as Array<{ query_id: string }>;
+    return rows.map((row) => row.query_id).filter((id) => !!id);
   }
 
-  /** 列表：按创建时间倒序，支持关键词（FTS + LIKE）与状态过滤；默认 50 条，上限 500。 */
-  listSearchCacheEntries(opts: {
+  /** 文档状态 / 增删变化后重算所有引用它的查询缓存的计数。 */
+  private refreshQueriesForDocument(docId: string): void {
+    const rows = this.stmt('SELECT DISTINCT query_id FROM knowledge_query_items WHERE doc_id = ?').all(
+      String(docId ?? '')
+    ) as Array<{ query_id: string }>;
+    for (const row of rows) this.refreshKnowledgeCounts(row.query_id);
+  }
+
+  /** 清空查询缓存下的关联项（在事务内调用；文档本身保留在知识库中）。 */
+  private clearKnowledgeQueryItemsTx(queryId: string): void {
+    this.stmt('DELETE FROM knowledge_query_items WHERE query_id = ?').run(queryId);
+    this.stmt('UPDATE knowledge_queries SET result_count = 0, valid_count = 0 WHERE id = ?').run(queryId);
+  }
+
+  /** 重写文档的 FTS 行（先按 doc_id 删旧行再插入，保证正文与标题同步）。 */
+  private indexKnowledgeDocTx(doc: KnowledgeDocumentSummary, body: string): void {
+    this.stmt('DELETE FROM knowledge_fts WHERE doc_id = ?').run(doc.id);
+    this.stmt('INSERT INTO knowledge_fts (title, snippet, body, url, doc_id, source_type) VALUES (?, ?, ?, ?, ?, ?)').run(
+      doc.title,
+      doc.snippet,
+      body,
+      doc.url,
+      doc.id,
+      doc.sourceType
+    );
+  }
+
+  /** 文档列表：按 updated_at 倒序（同秒回退 created_at / rowid），支持关键词（FTS + LIKE）、来源类型与状态过滤；默认 50 条，上限 500。 */
+  listKnowledgeDocuments(opts: {
     query?: string;
+    sourceType?: string;
     status?: string;
     limit?: number;
     offset?: number;
-  } = {}): SearchCacheEntrySummary[] {
+  } = {}): KnowledgeDocumentSummary[] {
     const limit = Math.max(1, Math.min(500, Math.trunc(Number(opts.limit) || 50)));
     const offset = Math.max(0, Math.trunc(Number(opts.offset) || 0));
-    const run = (withFts: boolean): SearchCacheEntryRow[] => {
-      const { where, params } = this.searchCacheWhere(opts, withFts);
+    const run = (withFts: boolean): KnowledgeDocumentRow[] => {
+      const { where, params } = this.knowledgeWhere(opts, withFts);
       return this.stmt(
-        `SELECT e.* FROM search_cache_entries e ${where} ORDER BY e.created_at DESC, e.rowid DESC LIMIT ? OFFSET ?`
-      ).all(...params, limit, offset) as SearchCacheEntryRow[];
+        `SELECT d.* FROM knowledge_documents d ${where} ORDER BY d.updated_at DESC, d.created_at DESC, d.rowid DESC LIMIT ? OFFSET ?`
+      ).all(...params, limit, offset) as KnowledgeDocumentRow[];
     };
-    let rows: SearchCacheEntryRow[];
+    let rows: KnowledgeDocumentRow[];
     try {
       rows = run(true);
     } catch (err) {
-      console.error('[web] 搜索缓存 FTS 检索失败，回退 LIKE:', err);
+      console.error('[web] 知识库 FTS 检索失败，回退 LIKE:', err);
       rows = run(false);
     }
-    return rows.map((row) => this.mapSearchCacheEntry(row));
+    return rows.map((row) => this.mapKnowledgeDocument(row));
   }
 
-  /** 列表总数（与 listSearchCacheEntries 同过滤条件）。 */
-  countSearchCacheEntries(opts: { query?: string; status?: string } = {}): number {
+  /** 文档总数（与 listKnowledgeDocuments 同过滤条件）。 */
+  countKnowledgeDocuments(opts: { query?: string; sourceType?: string; status?: string } = {}): number {
     const run = (withFts: boolean): number => {
-      const { where, params } = this.searchCacheWhere(opts, withFts);
-      const row = this.stmt(`SELECT COUNT(*) AS n FROM search_cache_entries e ${where}`).get(...params) as
+      const { where, params } = this.knowledgeWhere(opts, withFts);
+      const row = this.stmt(`SELECT COUNT(*) AS n FROM knowledge_documents d ${where}`).get(...params) as
         | { n: number }
         | undefined;
       return Number(row?.n) || 0;
@@ -5796,49 +5967,266 @@ export class WebStore {
     try {
       return run(true);
     } catch (err) {
-      console.error('[web] 搜索缓存计数 FTS 检索失败，回退 LIKE:', err);
+      console.error('[web] 知识库计数 FTS 检索失败，回退 LIKE:', err);
       return run(false);
     }
   }
 
-  getSearchCacheEntry(id: string): SearchCacheEntrySummary | null {
-    const row = this.stmt('SELECT * FROM search_cache_entries WHERE id = ?').get(String(id ?? '')) as
-      | SearchCacheEntryRow
+  getKnowledgeDocument(id: string): KnowledgeDocumentSummary | null {
+    const row = this.stmt('SELECT * FROM knowledge_documents WHERE id = ?').get(String(id ?? '')) as
+      | KnowledgeDocumentRow
       | undefined;
-    return row ? this.mapSearchCacheEntry(row) : null;
+    return row ? this.mapKnowledgeDocument(row) : null;
   }
 
-  /** 按缓存键（`cacheKeyFor` 生成）查条目；不存在返回 null。 */
-  getSearchCacheEntryByKey(cacheKey: string): SearchCacheEntrySummary | null {
-    const key = String(cacheKey ?? '');
-    if (!key) return null;
-    const row = this.stmt('SELECT * FROM search_cache_entries WHERE cache_key = ?').get(key) as
-      | SearchCacheEntryRow
-      | undefined;
-    return row ? this.mapSearchCacheEntry(row) : null;
-  }
-
-  getSearchCacheItems(entryId: string): SearchCacheItem[] {
-    const rows = this.stmt(
-      'SELECT * FROM search_cache_items WHERE entry_id = ? ORDER BY rank ASC, rowid ASC'
-    ).all(String(entryId ?? '')) as SearchCacheItemRow[];
-    return rows.map((row) => this.mapSearchCacheItem(row));
-  }
-
-  getSearchCacheItem(id: string): SearchCacheItem | null {
-    const row = this.stmt('SELECT * FROM search_cache_items WHERE id = ?').get(String(id ?? '')) as
-      | SearchCacheItemRow
-      | undefined;
-    return row ? this.mapSearchCacheItem(row) : null;
+  /** 按去重键 (source_type, source_ref) 查文档；不存在返回 null。 */
+  getKnowledgeDocumentByRef(sourceType: string, sourceRef: string): KnowledgeDocumentSummary | null {
+    const type = String(sourceType ?? '').trim();
+    const ref = String(sourceRef ?? '').trim();
+    if (!type || !ref) return null;
+    const row = this.stmt('SELECT * FROM knowledge_documents WHERE source_type = ? AND source_ref = ?').get(
+      type,
+      ref
+    ) as KnowledgeDocumentRow | undefined;
+    return row ? this.mapKnowledgeDocument(row) : null;
   }
 
   /**
-   * 写入 / 刷新缓存条目：按 cacheKey 唯一去重。
+   * 写入 / 合并知识文档：按 (source_type, source_ref) 唯一去重。
+   * - 新建：生成 id（或沿用合法显式 id），status 缺省 valid，写正文文件与 FTS 行；
+   * - 命中已有：保留 id / created_at / content_hash / last_checked_at / last_used_at（复验基线不被覆盖），
+   *   用非空新值刷新 url / title / snippet / source / published_at / origin，状态复位为 valid
+   *   （已有 `manual_invalid` 不复活），新正文非空时覆盖正文文件并重写 FTS 行，最后重算引用它的查询计数。
+   */
+  upsertKnowledgeDocument(input: KnowledgeDocumentInput): { document: KnowledgeDocumentSummary; created: boolean } {
+    const sourceType = (KNOWLEDGE_SOURCE_TYPES as string[]).includes(String(input?.sourceType ?? ''))
+      ? (input?.sourceType as KnowledgeSourceType)
+      : 'web';
+    const sourceRef = String(input?.sourceRef ?? '').trim();
+    if (!sourceRef) throw new BadRequestError('sourceRef 不能为空');
+    const str = (v: unknown): string => (v === undefined || v === null ? '' : String(v).trim());
+    const rawStatus = String(input?.status ?? '');
+    const wantStatus = (KNOWLEDGE_DOC_STATUS as string[]).includes(rawStatus) ? (rawStatus as KnowledgeDocStatus) : null;
+    const body = typeof input?.body === 'string' && input.body.length > 0 ? input.body : null;
+    const originJson = input?.origin === undefined || input?.origin === null ? null : JSON.stringify(input.origin);
+    const rawExpires = Math.trunc(Number(input?.expiresAt));
+    const expiresAt = Number.isFinite(rawExpires) && rawExpires > 0 ? rawExpires : 0;
+    const now = Date.now();
+    const existing = this.getKnowledgeDocumentByRef(sourceType, sourceRef);
+    if (existing) {
+      const existingRow = this.stmt('SELECT * FROM knowledge_documents WHERE id = ?').get(existing.id) as
+        | KnowledgeDocumentRow
+        | undefined;
+      const status: KnowledgeDocStatus = existing.status === 'manual_invalid' ? 'manual_invalid' : wantStatus ?? 'valid';
+      const tx = this.db.transaction(() => {
+        this.stmt(
+          `UPDATE knowledge_documents
+              SET url = ?, title = ?, snippet = ?, source = ?, published_at = ?, origin_json = ?,
+                  expires_at = ?, status = ?, updated_at = ?
+            WHERE id = ?`
+        ).run(
+          str(input?.url) || existing.url,
+          str(input?.title) || existing.title,
+          str(input?.snippet) || existing.snippet,
+          str(input?.source) || existing.source,
+          str(input?.publishedAt) || existing.publishedAt,
+          originJson ?? existingRow?.origin_json ?? null,
+          expiresAt > 0 ? expiresAt : existing.expiresAt,
+          status,
+          now,
+          existing.id
+        );
+        if (body !== null) {
+          const written = this.writeKnowledgeBodyFile(existing.id, body);
+          this.stmt('UPDATE knowledge_documents SET body_file = ?, body_chars = ? WHERE id = ?').run(
+            written.bodyFile,
+            written.bodyChars,
+            existing.id
+          );
+        }
+        const refreshed = this.getKnowledgeDocument(existing.id) as KnowledgeDocumentSummary;
+        this.indexKnowledgeDocTx(refreshed, body !== null ? body : this.readKnowledgeBodyFile(refreshed.bodyFile));
+        this.refreshQueriesForDocument(existing.id);
+      });
+      tx();
+      return { document: this.getKnowledgeDocument(existing.id) as KnowledgeDocumentSummary, created: false };
+    }
+    const rawId = typeof input?.id === 'string' ? input.id.trim() : '';
+    const id = /^[A-Za-z0-9_-]{1,64}$/.test(rawId) ? rawId : uuid();
+    const status: KnowledgeDocStatus = wantStatus ?? 'valid';
+    const checkedAt =
+      input?.lastCheckedAt === undefined || input?.lastCheckedAt === null || !Number.isFinite(Number(input.lastCheckedAt))
+        ? null
+        : Math.trunc(Number(input.lastCheckedAt));
+    const usedAt =
+      input?.lastUsedAt === undefined || input?.lastUsedAt === null || !Number.isFinite(Number(input.lastUsedAt))
+        ? null
+        : Math.trunc(Number(input.lastUsedAt));
+    try {
+      const tx = this.db.transaction(() => {
+        this.stmt(
+          `INSERT INTO knowledge_documents
+             (id, source_type, source_ref, url, title, snippet, source, published_at, status, content_hash,
+              body_file, body_chars, origin_json, created_at, updated_at, last_checked_at, last_used_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          id,
+          sourceType,
+          sourceRef,
+          str(input?.url),
+          str(input?.title),
+          str(input?.snippet),
+          str(input?.source),
+          str(input?.publishedAt) || null,
+          status,
+          str(input?.contentHash) || null,
+          originJson,
+          now,
+          now,
+          checkedAt,
+          usedAt,
+          expiresAt
+        );
+        if (body !== null) {
+          const written = this.writeKnowledgeBodyFile(id, body);
+          this.stmt('UPDATE knowledge_documents SET body_file = ?, body_chars = ? WHERE id = ?').run(
+            written.bodyFile,
+            written.bodyChars,
+            id
+          );
+        }
+        const created = this.getKnowledgeDocument(id) as KnowledgeDocumentSummary;
+        this.indexKnowledgeDocTx(created, body ?? '');
+      });
+      tx();
+    } catch (err) {
+      this.removeKnowledgeBodyFile(id);
+      throw err;
+    }
+    return { document: this.getKnowledgeDocument(id) as KnowledgeDocumentSummary, created: true };
+  }
+
+  /** 设置文档状态；传 at 时同时更新 last_checked_at，并重算引用它的查询计数。 */
+  setKnowledgeDocumentStatus(id: string, status: KnowledgeDocStatus, at?: number): boolean {
+    if (!KNOWLEDGE_DOC_STATUS.includes(status)) {
+      throw new BadRequestError(`未知的知识库文档状态：${String(status)}`);
+    }
+    const docId = String(id ?? '');
+    const exists = this.stmt('SELECT id FROM knowledge_documents WHERE id = ?').get(docId) as
+      | { id: string }
+      | undefined;
+    if (!exists) return false;
+    const hasAt = at !== undefined && at !== null && Number.isFinite(Number(at));
+    const tx = this.db.transaction(() => {
+      if (hasAt) {
+        this.stmt('UPDATE knowledge_documents SET status = ?, last_checked_at = ? WHERE id = ?').run(
+          status,
+          Math.trunc(Number(at)),
+          docId
+        );
+      } else {
+        this.stmt('UPDATE knowledge_documents SET status = ? WHERE id = ?').run(status, docId);
+      }
+      this.refreshQueriesForDocument(docId);
+    });
+    tx();
+    return true;
+  }
+
+  /**
+   * 复验写回文档：同时更新状态、内容哈希与最近校验时间，并重算引用它的查询计数。
+   * `contentHash` 为空时保持原哈希（例如网络失败 / 非 2xx，本次没有可比内容）。
+   */
+  setKnowledgeDocumentCheck(
+    id: string,
+    check: { status: KnowledgeDocStatus; contentHash?: string | null; checkedAt?: number }
+  ): boolean {
+    const status = check?.status;
+    if (!KNOWLEDGE_DOC_STATUS.includes(status)) {
+      throw new BadRequestError(`未知的知识库文档状态：${String(status)}`);
+    }
+    const docId = String(id ?? '');
+    const exists = this.stmt('SELECT id FROM knowledge_documents WHERE id = ?').get(docId) as
+      | { id: string }
+      | undefined;
+    if (!exists) return false;
+    const hash = typeof check?.contentHash === 'string' && check.contentHash ? check.contentHash : null;
+    const rawAt = Number(check?.checkedAt);
+    const checkedAt = Number.isFinite(rawAt) ? Math.trunc(rawAt) : Date.now();
+    const tx = this.db.transaction(() => {
+      this.stmt(
+        `UPDATE knowledge_documents
+            SET status = ?, content_hash = COALESCE(?, content_hash), last_checked_at = ?
+          WHERE id = ?`
+      ).run(status, hash, checkedAt, docId);
+      this.refreshQueriesForDocument(docId);
+    });
+    tx();
+    return true;
+  }
+
+  /** 记录文档最近一次被使用（缓存命中 / 再次入缓存）的时间。 */
+  markKnowledgeDocumentUsed(id: string, at: number): boolean {
+    const ts = Number.isFinite(Number(at)) ? Math.trunc(Number(at)) : Date.now();
+    return (
+      this.stmt('UPDATE knowledge_documents SET last_used_at = ? WHERE id = ?').run(ts, String(id ?? '')).changes > 0
+    );
+  }
+
+  /** 读取文档正文切片（默认 4000 字、单次上限 20000）；文档不存在返回 null。 */
+  readKnowledgeBody(
+    id: string,
+    opts: { offset?: number; length?: number } = {}
+  ): { text: string; totalChars: number; offset: number; length: number; truncated: boolean } | null {
+    const doc = this.getKnowledgeDocument(id);
+    if (!doc) return null;
+    return sliceBody(this.readKnowledgeBodyFile(doc.bodyFile), opts.offset, opts.length);
+  }
+
+  /** 删除文档：连同 FTS 行、引用它的查询关联项与正文文件一并清理，并重算受影响查询的计数。 */
+  deleteKnowledgeDocument(id: string): boolean {
+    const docId = String(id ?? '');
+    const row = this.stmt('SELECT id FROM knowledge_documents WHERE id = ?').get(docId) as
+      | { id: string }
+      | undefined;
+    if (!row) return false;
+    const queryRows = this.stmt('SELECT DISTINCT query_id FROM knowledge_query_items WHERE doc_id = ?').all(
+      docId
+    ) as Array<{ query_id: string }>;
+    const tx = this.db.transaction(() => {
+      this.stmt('DELETE FROM knowledge_fts WHERE doc_id = ?').run(docId);
+      this.stmt('DELETE FROM knowledge_query_items WHERE doc_id = ?').run(docId);
+      this.stmt('DELETE FROM knowledge_documents WHERE id = ?').run(docId);
+      for (const q of queryRows) this.refreshKnowledgeCounts(q.query_id);
+    });
+    tx();
+    this.removeKnowledgeBodyFile(docId);
+    return true;
+  }
+
+  getKnowledgeQuery(id: string): KnowledgeQuerySummary | null {
+    const row = this.stmt('SELECT * FROM knowledge_queries WHERE id = ?').get(String(id ?? '')) as
+      | KnowledgeQueryRow
+      | undefined;
+    return row ? this.mapKnowledgeQuery(row) : null;
+  }
+
+  /** 按缓存键（`cacheKeyFor` 生成）查查询缓存；不存在返回 null。 */
+  getKnowledgeQueryByKey(cacheKey: string): KnowledgeQuerySummary | null {
+    const key = String(cacheKey ?? '');
+    if (!key) return null;
+    const row = this.stmt('SELECT * FROM knowledge_queries WHERE cache_key = ?').get(key) as
+      | KnowledgeQueryRow
+      | undefined;
+    return row ? this.mapKnowledgeQuery(row) : null;
+  }
+  /**
+   * 写入 / 刷新查询缓存：按 cacheKey 唯一去重。
    * - 新建：生成 id，状态 valid，记录 created_at / last_verified_at；
    * - 命中已有：保留 id 与 created_at，更新 query / site / freshness / provider / expiresAt，
-   *   状态重置为 valid 并清空旧结果项（FTS 行与正文文件一并清理），由调用方随后 insertSearchCacheItems。
+   *   状态重置为 valid 并清空旧关联项（文档本身保留在知识库），由调用方随后 insertKnowledgeQueryItems。
    */
-  upsertSearchCacheEntry(input: SearchCacheEntryInput): { entry: SearchCacheEntrySummary; created: boolean } {
+  upsertKnowledgeQuery(input: KnowledgeQueryInput): { query: KnowledgeQuerySummary; created: boolean } {
     const cacheKey = String(input?.cacheKey ?? '').trim();
     if (!cacheKey) throw new BadRequestError('cacheKey 不能为空');
     const query = String(input?.query ?? '').trim();
@@ -5850,245 +6238,337 @@ export class WebStore {
     const provider = String(input?.provider ?? '');
     const expiresAt = Math.trunc(Number(input?.expiresAt) || 0);
     const now = Date.now();
-    const existing = this.stmt('SELECT * FROM search_cache_entries WHERE cache_key = ?').get(cacheKey) as
-      | SearchCacheEntryRow
+    const existing = this.stmt('SELECT * FROM knowledge_queries WHERE cache_key = ?').get(cacheKey) as
+      | KnowledgeQueryRow
       | undefined;
     if (existing) {
       const tx = this.db.transaction(() => {
         this.stmt(
-          `UPDATE search_cache_entries
+          `UPDATE knowledge_queries
               SET query = ?, site = ?, freshness = ?, provider = ?, status = 'valid',
                   last_verified_at = ?, expires_at = ?
             WHERE id = ?`
         ).run(query, site, freshness, provider, now, expiresAt, existing.id);
-        this.clearSearchCacheItemsTx(existing.id);
+        this.clearKnowledgeQueryItemsTx(existing.id);
       });
       tx();
-      this.removeSearchCacheBodyDir(existing.id);
-      return { entry: this.getSearchCacheEntry(existing.id) as SearchCacheEntrySummary, created: false };
+      return { query: this.getKnowledgeQuery(existing.id) as KnowledgeQuerySummary, created: false };
     }
     const id = uuid();
     this.stmt(
-      `INSERT INTO search_cache_entries
+      `INSERT INTO knowledge_queries
         (id, cache_key, query, site, freshness, provider, status, created_at, last_hit_at, last_verified_at, expires_at, result_count, valid_count)
        VALUES (?, ?, ?, ?, ?, ?, 'valid', ?, NULL, ?, ?, 0, 0)`
     ).run(id, cacheKey, query, site, freshness, provider, now, now, expiresAt);
-    return { entry: this.getSearchCacheEntry(id) as SearchCacheEntrySummary, created: true };
+    return { query: this.getKnowledgeQuery(id) as KnowledgeQuerySummary, created: true };
   }
 
   /**
-   * 批量写入条目的结果项：同步写 items 行、FTS 索引行与正文文件（<dataDir>/search-cache/<entryId>/<itemId>.txt），
-   * items 表只存相对路径 `body_file`。正文先落盘再写库，写库失败时清理本次写入的文件。
+   * 批量关联查询缓存与文档：每项给 `doc` 时先按 (source_type, source_ref) 去重 upsert 文档，
+   * 再写关联行（rank / title / snippet / source / published_at），最后重算 result_count / valid_count。
+   * 同一查询下重复的 docId 只保留先出现的一条（rank 更小者优先）；title 等缺省回退文档自身字段。
    */
-  insertSearchCacheItems(entryId: string, items: SearchCacheItemInput[]): SearchCacheItem[] {
-    const entry = this.getSearchCacheEntry(entryId);
-    if (!entry) throw new NotFoundError(`搜索缓存条目不存在：${entryId}`);
+  insertKnowledgeQueryItems(queryId: string, items: KnowledgeQueryItemInput[]): KnowledgeQueryItem[] {
+    const query = this.getKnowledgeQuery(queryId);
+    if (!query) throw new NotFoundError(`知识查询缓存不存在：${queryId}`);
     const list = Array.isArray(items) ? items : [];
-    const prepared = list.map((item, index) => {
-      const rawId = typeof item?.id === 'string' ? item.id.trim() : '';
-      const id = /^[A-Za-z0-9_-]{1,64}$/.test(rawId) ? rawId : uuid();
-      const body = typeof item?.body === 'string' && item.body.length > 0 ? item.body : null;
-      const rel = this.searchCacheBodyRelPath(entryId, id);
-      const abs = rel ? this.resolveSearchCachePath(rel) : null;
-      const rawStatus = String(item?.status ?? '');
-      const status = (SEARCH_CACHE_ITEM_STATUS as string[]).includes(rawStatus)
-        ? (rawStatus as SearchCacheItemStatus)
-        : 'valid';
-      const checked = item?.lastCheckedAt;
-      return {
-        id,
-        rank: Number.isFinite(Number(item?.rank)) ? Math.trunc(Number(item?.rank)) : index,
-        title: String(item?.title ?? ''),
-        url: String(item?.url ?? ''),
-        snippet: String(item?.snippet ?? ''),
-        source: String(item?.source ?? ''),
-        publishedAt:
+    const inserted: string[] = [];
+    const tx = this.db.transaction(() => {
+      const now = Date.now();
+      const seen = new Set<string>();
+      list.forEach((item, index) => {
+        let docId = String(item?.docId ?? '').trim();
+        if (!docId && item?.doc) {
+          docId = this.upsertKnowledgeDocument(item.doc).document.id;
+        }
+        if (!docId) return;
+        const doc = this.getKnowledgeDocument(docId);
+        if (!doc) throw new NotFoundError(`知识库文档不存在：${docId}`);
+        if (seen.has(docId)) return;
+        seen.add(docId);
+        const rawId = typeof item?.id === 'string' ? item.id.trim() : '';
+        const id = /^[A-Za-z0-9_-]{1,64}$/.test(rawId) ? rawId : uuid();
+        const rank = Number.isFinite(Number(item?.rank)) ? Math.trunc(Number(item?.rank)) : index;
+        const publishedAt =
           item?.publishedAt === undefined || item?.publishedAt === null || item?.publishedAt === ''
-            ? null
-            : String(item.publishedAt),
-        status,
-        contentHash: item?.contentHash ? String(item.contentHash) : null,
-        lastCheckedAt:
-          checked === undefined || checked === null || !Number.isFinite(Number(checked))
-            ? null
-            : Math.trunc(Number(checked)),
-        body,
-        bodyFile: body && abs ? rel : null,
-        abs: body && abs ? abs : null,
-      };
-    });
-    const written: string[] = [];
-    try {
-      for (const p of prepared) {
-        if (!p.body || !p.abs) continue;
-        fs.mkdirSync(path.dirname(p.abs), { recursive: true });
-        fs.writeFileSync(p.abs, p.body, 'utf8');
-        written.push(p.abs);
-      }
-      const tx = this.db.transaction(() => {
-        const insertItem = this.stmt(
-          `INSERT INTO search_cache_items
-            (id, entry_id, rank, title, url, snippet, source, published_at, status, content_hash, last_checked_at, body_file)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ? doc.publishedAt
+            : String(item.publishedAt);
+        this.stmt(
+          `INSERT INTO knowledge_query_items
+             (id, query_id, doc_id, rank, title, snippet, source, published_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          id,
+          queryId,
+          docId,
+          rank,
+          String(item?.title ?? '') || doc.title,
+          String(item?.snippet ?? '') || doc.snippet,
+          String(item?.source ?? '') || doc.source,
+          publishedAt,
+          now
         );
-        const insertFts = this.stmt(
-          'INSERT INTO search_cache_fts (query, title, snippet, url, item_id, entry_id) VALUES (?, ?, ?, ?, ?, ?)'
-        );
-        for (const p of prepared) {
-          insertItem.run(
-            p.id,
-            entryId,
-            p.rank,
-            p.title,
-            p.url,
-            p.snippet,
-            p.source,
-            p.publishedAt,
-            p.status,
-            p.contentHash,
-            p.lastCheckedAt,
-            p.bodyFile
-          );
-          insertFts.run(entry.query, p.title, p.snippet, p.url, p.id, entryId);
-        }
-        this.refreshSearchCacheCounts(entryId);
+        inserted.push(id);
       });
-      tx();
-    } catch (err) {
-      for (const abs of written) {
-        try {
-          fs.rmSync(abs, { force: true });
-        } catch {
-          /* 清理失败不覆盖原始错误 */
-        }
-      }
-      throw err;
-    }
-    return prepared.map((p) => ({
-      id: p.id,
-      entryId,
-      rank: p.rank,
-      title: p.title,
-      url: p.url,
-      snippet: p.snippet,
-      source: p.source,
-      publishedAt: p.publishedAt,
-      status: p.status,
-      contentHash: p.contentHash,
-      lastCheckedAt: p.lastCheckedAt,
-      bodyFile: p.bodyFile,
-    }));
+      this.refreshKnowledgeCounts(queryId);
+    });
+    tx();
+    return inserted.map((id) => this.getKnowledgeQueryItem(id)).filter((x): x is KnowledgeQueryItem => !!x);
   }
 
-  /** 记录一次缓存命中时间（不改变条目状态）。 */
-  markSearchCacheHit(id: string, at: number): boolean {
+  /** 查询缓存下的关联项（link JOIN 文档，按 rank 升序）；状态 / 哈希 / 正文路径取自文档层。 */
+  getKnowledgeQueryItems(queryId: string): KnowledgeQueryItem[] {
+    const rows = this.stmt(
+      `SELECT i.id, i.query_id, i.doc_id, i.rank, i.title, i.snippet, i.source, i.published_at,
+              d.url, d.source_type, d.status, d.content_hash, d.last_checked_at, d.body_file
+         FROM knowledge_query_items i
+         JOIN knowledge_documents d ON d.id = i.doc_id
+        WHERE i.query_id = ?
+        ORDER BY i.rank ASC, i.rowid ASC`
+    ).all(String(queryId ?? '')) as KnowledgeQueryItemRow[];
+    return rows.map((row) => this.mapKnowledgeQueryItem(row));
+  }
+
+  getKnowledgeQueryItem(id: string): KnowledgeQueryItem | null {
+    const row = this.stmt(
+      `SELECT i.id, i.query_id, i.doc_id, i.rank, i.title, i.snippet, i.source, i.published_at,
+              d.url, d.source_type, d.status, d.content_hash, d.last_checked_at, d.body_file
+         FROM knowledge_query_items i
+         JOIN knowledge_documents d ON d.id = i.doc_id
+        WHERE i.id = ?`
+    ).get(String(id ?? '')) as KnowledgeQueryItemRow | undefined;
+    return row ? this.mapKnowledgeQueryItem(row) : null;
+  }
+
+  /** 记录一次查询缓存命中时间（不改变状态）。 */
+  markKnowledgeQueryHit(id: string, at: number): boolean {
     const ts = Number.isFinite(Number(at)) ? Math.trunc(Number(at)) : Date.now();
-    return this.stmt('UPDATE search_cache_entries SET last_hit_at = ? WHERE id = ?').run(ts, String(id ?? '')).changes > 0;
-  }
-
-  /** 设置条目状态（valid / stale / manual_invalid）。 */
-  setSearchCacheEntryStatus(id: string, status: SearchCacheEntryStatus): boolean {
-    if (!SEARCH_CACHE_ENTRY_STATUS.includes(status)) {
-      throw new BadRequestError(`未知的搜索缓存条目状态：${String(status)}`);
-    }
     return (
-      this.stmt('UPDATE search_cache_entries SET status = ? WHERE id = ?').run(status, String(id ?? '')).changes > 0
+      this.stmt('UPDATE knowledge_queries SET last_hit_at = ? WHERE id = ?').run(ts, String(id ?? '')).changes > 0
     );
   }
 
-  /** 设置结果项状态；传入 at 时同时更新 last_checked_at，并重算所属条目的 valid_count。 */
-  setSearchCacheItemStatus(id: string, status: SearchCacheItemStatus, at?: number): boolean {
-    if (!SEARCH_CACHE_ITEM_STATUS.includes(status)) {
-      throw new BadRequestError(`未知的搜索缓存结果项状态：${String(status)}`);
+  /** 设置查询缓存状态（valid / stale / manual_invalid）。 */
+  setKnowledgeQueryStatus(id: string, status: KnowledgeQueryStatus): boolean {
+    if (!KNOWLEDGE_QUERY_STATUS.includes(status)) {
+      throw new BadRequestError(`未知的知识查询缓存状态：${String(status)}`);
     }
-    const row = this.stmt('SELECT entry_id FROM search_cache_items WHERE id = ?').get(String(id ?? '')) as
-      | { entry_id: string }
-      | undefined;
-    if (!row) return false;
-    const hasAt = at !== undefined && at !== null && Number.isFinite(Number(at));
-    const tx = this.db.transaction(() => {
-      if (hasAt) {
-        this.stmt('UPDATE search_cache_items SET status = ?, last_checked_at = ? WHERE id = ?').run(
-          status,
-          Math.trunc(Number(at)),
-          id
-        );
-      } else {
-        this.stmt('UPDATE search_cache_items SET status = ? WHERE id = ?').run(status, id);
-      }
-      this.refreshSearchCacheCounts(row.entry_id);
-    });
-    tx();
-    return true;
+    return (
+      this.stmt('UPDATE knowledge_queries SET status = ? WHERE id = ?').run(status, String(id ?? '')).changes > 0
+    );
   }
 
-  /**
-   * 复验写回结果项：同时更新状态、内容哈希与最近校验时间，并重算所属条目的 valid_count。
-   * `contentHash` 为空时保持原哈希（例如网络失败/非 2xx，本次没有可比内容）。
-   */
-  setSearchCacheItemCheck(
-    id: string,
-    check: { status: SearchCacheItemStatus; contentHash?: string | null; checkedAt?: number }
-  ): boolean {
-    const status = check?.status;
-    if (!SEARCH_CACHE_ITEM_STATUS.includes(status)) {
-      throw new BadRequestError(`未知的搜索缓存结果项状态：${String(status)}`);
-    }
-    const row = this.stmt('SELECT entry_id FROM search_cache_items WHERE id = ?').get(String(id ?? '')) as
-      | { entry_id: string }
-      | undefined;
-    if (!row) return false;
-    const hash = typeof check?.contentHash === 'string' && check.contentHash ? check.contentHash : null;
-    const rawAt = Number(check?.checkedAt);
-    const checkedAt = Number.isFinite(rawAt) ? Math.trunc(rawAt) : Date.now();
-    const tx = this.db.transaction(() => {
-      this.stmt(
-        `UPDATE search_cache_items
-            SET status = ?, content_hash = COALESCE(?, content_hash), last_checked_at = ?
-          WHERE id = ?`
-      ).run(status, hash, checkedAt, id);
-      this.refreshSearchCacheCounts(row.entry_id);
-    });
-    tx();
-    return true;
-  }
-
-  /** 记录条目最近一次在线复验时间（不改状态）。 */
-  touchSearchCacheEntryVerified(id: string, at: number): boolean {
+  /** 记录查询缓存最近一次在线复验时间（不改状态）。 */
+  touchKnowledgeQueryVerified(id: string, at: number): boolean {
     const ts = Number.isFinite(Number(at)) ? Math.trunc(Number(at)) : Date.now();
     return (
-      this.stmt('UPDATE search_cache_entries SET last_verified_at = ? WHERE id = ?').run(ts, String(id ?? '')).changes >
+      this.stmt('UPDATE knowledge_queries SET last_verified_at = ? WHERE id = ?').run(ts, String(id ?? '')).changes >
       0
     );
   }
 
-  /** 删除条目：连同结果项、FTS 索引行与 dataDir 下的正文目录一并清理；返回是否删除了条目。 */
-  deleteSearchCacheEntry(id: string): boolean {
+  /** 删除查询缓存：连同关联项一并清理（文档本身保留在知识库）；返回是否删除了查询。 */
+  deleteKnowledgeQuery(id: string): boolean {
     const key = String(id ?? '');
-    const row = this.stmt('SELECT id FROM search_cache_entries WHERE id = ?').get(key) as { id: string } | undefined;
+    const row = this.stmt('SELECT id FROM knowledge_queries WHERE id = ?').get(key) as { id: string } | undefined;
     if (!row) return false;
-    const files = this.stmt('SELECT body_file FROM search_cache_items WHERE entry_id = ?').all(key) as Array<{
-      body_file: string | null;
-    }>;
     const tx = this.db.transaction(() => {
-      this.stmt('DELETE FROM search_cache_fts WHERE entry_id = ?').run(key);
-      this.stmt('DELETE FROM search_cache_items WHERE entry_id = ?').run(key);
-      this.stmt('DELETE FROM search_cache_entries WHERE id = ?').run(key);
+      this.stmt('DELETE FROM knowledge_query_items WHERE query_id = ?').run(key);
+      this.stmt('DELETE FROM knowledge_queries WHERE id = ?').run(key);
     });
     tx();
-    this.removeSearchCacheBodyDir(key);
-    // 兜底：按记录清理可能落在条目目录之外的正文文件（全部经越界校验）。
-    for (const f of files) {
-      if (!f.body_file) continue;
-      const abs = this.resolveSearchCachePath(String(f.body_file));
-      if (!abs) continue;
-      try {
-        fs.rmSync(abs, { force: true });
-      } catch {
-        /* 清理失败不影响删除结果 */
-      }
-    }
     return true;
+  }
+
+  /**
+   * 旧库一次性迁移：`search_cache_*`（联网搜索本地缓存的旧形态）→ `knowledge_*`。
+   * - entries → knowledge_queries（保留 id / cache_key 等全部列）；
+   * - items 按 `canonicalizeUrl` 去重 → knowledge_documents（source_type='web'，source_ref=规范化 URL；
+   *   同一 URL 的多个结果项合并为一篇文档，状态取最可用：valid > unverified > changed > dead > manual_invalid）；
+   *   正文文件从 <dataDir>/search-cache/<entryId>/<itemId>.txt 复制到 <dataDir>/knowledge/<docId>.txt 并写入 knowledge_fts（含正文）；
+   * - items → knowledge_query_items 关联（沿用原 item id 作 link id 与 rank）。
+   * 迁移与 DROP 旧表在同一事务内；提交后再删除 <dataDir>/search-cache 目录。
+   * 无旧表时直接返回（幂等）；任何一步失败只记录日志并保留旧表，下次启动重试。
+   */
+  private migrateSearchCacheToKnowledge(): void {
+    const hasTable = (name: string): boolean =>
+      !!this.stmt("SELECT name FROM sqlite_master WHERE type IN ('table') AND name = ?").get(name);
+    const legacyEntries = hasTable('search_cache_entries');
+    const legacyItems = hasTable('search_cache_items');
+    const legacyFts = hasTable('search_cache_fts');
+    if (!legacyEntries && !legacyItems && !legacyFts) return;
+    const numOrNull = (v: unknown): number | null =>
+      v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Math.trunc(Number(v));
+    const statusRank: Record<string, number> = { valid: 5, unverified: 4, changed: 3, dead: 2, manual_invalid: 1 };
+    const betterStatus = (a: string, b: string): string => ((statusRank[a] ?? 0) >= (statusRank[b] ?? 0) ? a : b);
+    const legacyRoot = path.resolve(this.dataDir, 'search-cache');
+    const readLegacyBody = (rel: string): string => {
+      if (!rel) return '';
+      const abs = path.resolve(legacyRoot, rel);
+      const inside = path.relative(legacyRoot, abs);
+      if (!inside || inside.startsWith('..') || path.isAbsolute(inside)) return '';
+      try {
+        return fs.readFileSync(abs, 'utf8');
+      } catch {
+        return '';
+      }
+    };
+    try {
+      const entries = legacyEntries
+        ? (this.stmt('SELECT * FROM search_cache_entries ORDER BY created_at ASC, rowid ASC').all() as Array<
+            Record<string, any>
+          >)
+        : [];
+      const items = legacyItems
+        ? (this.stmt('SELECT * FROM search_cache_items ORDER BY entry_id ASC, rank ASC, rowid ASC').all() as Array<
+            Record<string, any>
+          >)
+        : [];
+      const entryCreated = new Map<string, number>();
+      const entryProvider = new Map<string, string>();
+      const entryExpires = new Map<string, number>();
+      const tx = this.db.transaction(() => {
+        const now = Date.now();
+        for (const e of entries) {
+          const id = String(e.id ?? '');
+          if (!id) continue;
+          entryCreated.set(id, Number(e.created_at) || now);
+          entryProvider.set(id, String(e.provider ?? ''));
+          entryExpires.set(id, Number(e.expires_at) || 0);
+          this.stmt(
+            `INSERT OR REPLACE INTO knowledge_queries
+               (id, cache_key, query, site, freshness, provider, status, created_at, last_hit_at, last_verified_at, expires_at, result_count, valid_count)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`
+          ).run(
+            id,
+            String(e.cache_key ?? ''),
+            String(e.query ?? ''),
+            e.site ?? null,
+            e.freshness ?? null,
+            String(e.provider ?? ''),
+            (KNOWLEDGE_QUERY_STATUS as string[]).includes(String(e.status)) ? String(e.status) : 'valid',
+            Number(e.created_at) || now,
+            numOrNull(e.last_hit_at),
+            numOrNull(e.last_verified_at),
+            Number(e.expires_at) || 0
+          );
+        }
+        const docIdByRef = new Map<string, string>();
+        for (const item of items) {
+          const entryId = String(item.entry_id ?? '');
+          const legacyItemId = String(item.id ?? '');
+          const url = String(item.url ?? '');
+          const sourceRef = canonicalizeUrl(url) || String(item.title ?? '').trim().toLowerCase() || legacyItemId;
+          if (!sourceRef) continue;
+          const rawStatus = (KNOWLEDGE_DOC_STATUS as string[]).includes(String(item.status))
+            ? String(item.status)
+            : 'valid';
+          const created = entryCreated.get(entryId) ?? now;
+          const legacyBodyRel =
+            typeof item.body_file === 'string' && item.body_file
+              ? String(item.body_file)
+              : legacyItemId
+                ? `${entryId}/${legacyItemId}.txt`
+                : '';
+          const body = readLegacyBody(legacyBodyRel);
+          let docId = docIdByRef.get(sourceRef) ?? '';
+          const existing = docId ? this.getKnowledgeDocument(docId) : this.getKnowledgeDocumentByRef('web', sourceRef);
+          if (existing) {
+              docId = existing.id;
+              const merged = betterStatus(existing.status, rawStatus);
+              const fillBody = !existing.bodyFile && body ? body : null;
+              const written = fillBody ? this.writeKnowledgeBodyFile(docId, fillBody) : null;
+              this.stmt(
+                `UPDATE knowledge_documents
+                    SET status = ?, title = CASE WHEN title = '' THEN ? ELSE title END,
+                        snippet = CASE WHEN snippet = '' THEN ? ELSE snippet END,
+                        source = CASE WHEN source = '' THEN ? ELSE source END,
+                        published_at = COALESCE(published_at, ?),
+                        content_hash = COALESCE(content_hash, ?),
+                        body_file = COALESCE(?, body_file), body_chars = COALESCE(?, body_chars)
+                  WHERE id = ?`
+              ).run(
+                merged,
+                String(item.title ?? ''),
+                String(item.snippet ?? ''),
+                String(item.source ?? ''),
+                item.published_at ?? null,
+                item.content_hash ?? null,
+                written ? written.bodyFile : null,
+                written ? written.bodyChars : null,
+                docId
+              );
+              const mergedDoc = this.getKnowledgeDocument(docId) as KnowledgeDocumentSummary;
+              this.indexKnowledgeDocTx(mergedDoc, this.readKnowledgeBodyFile(mergedDoc.bodyFile));
+            } else {
+              const rawDocId = /^[A-Za-z0-9_-]{1,64}$/.test(legacyItemId) ? legacyItemId : '';
+              docId = rawDocId && !this.getKnowledgeDocument(rawDocId) ? rawDocId : uuid();
+              const written = body ? this.writeKnowledgeBodyFile(docId, body) : { bodyFile: null, bodyChars: 0 };
+              this.stmt(
+                `INSERT INTO knowledge_documents
+                   (id, source_type, source_ref, url, title, snippet, source, published_at, status, content_hash,
+                    body_file, body_chars, origin_json, created_at, updated_at, last_checked_at, last_used_at, expires_at)
+                 VALUES (?, 'web', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              ).run(
+                docId,
+                sourceRef,
+                url,
+                String(item.title ?? ''),
+                String(item.snippet ?? ''),
+                String(item.source ?? entryProvider.get(entryId) ?? ''),
+                item.published_at ?? null,
+                rawStatus,
+                item.content_hash ?? null,
+                written.bodyFile,
+                written.bodyChars,
+                JSON.stringify({ migratedFrom: 'search_cache', provider: entryProvider.get(entryId) ?? '' }),
+                created,
+                now,
+                numOrNull(item.last_checked_at),
+                null,
+                entryExpires.get(entryId) ?? 0
+              );
+              const doc = this.getKnowledgeDocument(docId) as KnowledgeDocumentSummary;
+              this.indexKnowledgeDocTx(doc, body);
+          }
+          docIdByRef.set(sourceRef, docId);
+          const rawLinkId = /^[A-Za-z0-9_-]{1,64}$/.test(legacyItemId) ? legacyItemId : uuid();
+          this.stmt(
+            `INSERT OR IGNORE INTO knowledge_query_items
+               (id, query_id, doc_id, rank, title, snippet, source, published_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).run(
+            rawLinkId,
+            entryId,
+            docId,
+            Number(item.rank) || 0,
+            String(item.title ?? ''),
+            String(item.snippet ?? ''),
+            String(item.source ?? ''),
+            item.published_at ?? null,
+            created
+          );
+        }
+        const queryIds = this.stmt('SELECT id FROM knowledge_queries').all() as Array<{ id: string }>;
+        for (const q of queryIds) this.refreshKnowledgeCounts(q.id);
+        this.db.exec(
+          'DROP TABLE IF EXISTS search_cache_fts; DROP TABLE IF EXISTS search_cache_items; DROP TABLE IF EXISTS search_cache_entries;'
+        );
+      });
+      tx();
+    } catch (err) {
+      console.error('[web] 知识库一期迁移（search_cache_* → knowledge_*）失败，保留旧表下次重试:', err);
+      return;
+    }
+    try {
+      const root = path.resolve(this.dataDir);
+      const rel = path.relative(root, legacyRoot);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        fs.rmSync(legacyRoot, { recursive: true, force: true });
+      }
+    } catch (err) {
+      console.error('[web] 知识库一期迁移：删除旧 search-cache 目录失败:', err);
+    }
   }
 }
 
