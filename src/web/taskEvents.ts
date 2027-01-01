@@ -477,6 +477,8 @@ function pauseTitle(kind: string): string {
       return '已达到自动执行上限';
     case 'gate':
       return '等待人工确认';
+    case 'interrupted_by_update':
+      return '应用更新，任务将自动继续';
     default:
       return '任务已暂停';
   }

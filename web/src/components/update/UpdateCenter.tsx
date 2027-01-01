@@ -34,6 +34,7 @@ import { Button } from '../ui/Button';
 import { useDialogBehavior } from '../ui/dialog';
 import { useUpdate } from './UpdateProvider';
 import '../../styles/update.css';
+import '../../styles/update-strategy.css';
 import {
   clampPercent,
   formatBytes,
@@ -47,7 +48,66 @@ import {
   shortDigest,
 } from './updateFormat';
 
-type BusyAction = 'check' | 'download' | 'pause' | 'apply';
+type BusyAction = 'check' | 'download' | 'pause' | 'apply' | 'policy' | 'cancel';
+
+/** 更新安装时机策略选项（与主进程 desktop/updateStrategy.ts 的取值一一对应）。 */
+const STRATEGY_OPTIONS: Array<{ value: StarUpUpdateStrategy; label: string; hint: string }> = [
+  {
+    value: 'rolling',
+    label: '立即更新，不中断任务',
+    hint: '老任务在旧版本运行时跑完，新任务直接用新版本。',
+  },
+  {
+    value: 'immediate',
+    label: '先暂停任务再更新',
+    hint: '运行中任务在安全点暂停，更新后自动继续。',
+  },
+  {
+    value: 'idle-window',
+    label: '等任务结束后更新',
+    hint: '等待运行中任务全部结束；等待期间暂停自动启动新任务。',
+  },
+  {
+    value: 'quiet-hours',
+    label: '仅在静默时段更新',
+    hint: '只在设定时段内自动安装（可跨零点，如 22:00–02:00）。',
+  },
+];
+
+const CLOCK_VALUE_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
+
+function formatScheduledTime(ts?: number): string | null {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return null;
+  const d = new Date(ts);
+  const p = (n: number) => String(n).padStart(2, '0');
+  const now = new Date();
+  const sameDay = now.getFullYear() === d.getFullYear() && now.getMonth() === d.getMonth() && now.getDate() === d.getDate();
+  return `${sameDay ? '' : `${p(d.getMonth() + 1)}-${p(d.getDate())} `}${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** ready 阶段按策略与运行中任务数生成的任务影响说明。 */
+function readyTaskImpactText(
+  strategy: StarUpUpdateStrategy,
+  activeRuns: number,
+  quiet: StarUpUpdateQuietHours,
+): string {
+  const n = Math.max(0, Math.trunc(Number(activeRuns) || 0));
+  if (strategy === 'immediate') {
+    return n > 0 ? `将中断 ${n} 个运行中任务，更新后自动继续` : '当前没有运行中的任务，将直接安装';
+  }
+  if (strategy === 'idle-window') {
+    return n > 0
+      ? `有 ${n} 个任务正在运行：等待它们全部结束后自动安装（等待期间暂停自动启动新任务）`
+      : '当前没有运行中的任务，将立即安装';
+  }
+  if (strategy === 'quiet-hours') {
+    const base = `只在静默时段（${quiet.start}–${quiet.end}）自动安装`;
+    return n > 0 ? `${base}；当前有 ${n} 个任务正在运行` : base;
+  }
+  return n > 0
+    ? `有 ${n} 个任务正在运行：更新不会中断它们（老任务在旧版本运行时跑完，新任务用新版本）`
+    : '当前没有运行中的任务，可以立即安装';
+}
 type OrbTone = 'brand' | 'success' | 'warn';
 type ChipTone = 'accent' | 'success' | 'warn' | 'danger' | 'muted';
 
@@ -334,6 +394,16 @@ export function UpdateCenter() {
   const [busy, setBusy] = useState<BusyAction | null>(null);
   const [openedHint, setOpenedHint] = useState(false);
   const openedTimer = useRef<number | null>(null);
+  const policy = update?.policy ?? null;
+  const activeStrategy: StarUpUpdateStrategy = policy?.strategy ?? 'rolling';
+  const quietHours: StarUpUpdateQuietHours = policy?.quietHours ?? { start: '02:00', end: '06:00' };
+  const [quietDraft, setQuietDraft] = useState<{ start: string; end: string }>({
+    start: quietHours.start,
+    end: quietHours.end,
+  });
+  useEffect(() => {
+    setQuietDraft({ start: quietHours.start, end: quietHours.end });
+  }, [quietHours.start, quietHours.end]);
 
   const closePanel = update?.closePanel ?? (() => undefined);
   // 仅在本组件挂载（panelOpen）时启用：Esc 关闭、焦点圈定、关闭后还原焦点与 body.overlay-open。
@@ -404,6 +474,37 @@ export function UpdateCenter() {
         if (openedTimer.current !== null) window.clearTimeout(openedTimer.current);
         openedTimer.current = window.setTimeout(() => setOpenedHint(false), 6000);
       }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const runPolicyChange = async (patch: {
+    strategy?: StarUpUpdateStrategy;
+    quietHours?: Partial<StarUpUpdateQuietHours>;
+  }) => {
+    if (!update || busy) return;
+    setBusy('policy');
+    try {
+      await update.updatePolicy(patch);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const commitQuietDraft = (next: { start: string; end: string }) => {
+    if (!update || busy) return;
+    if (!CLOCK_VALUE_RE.test(next.start) || !CLOCK_VALUE_RE.test(next.end)) return;
+    if (next.start === next.end) return;
+    if (next.start === quietHours.start && next.end === quietHours.end) return;
+    void runPolicyChange({ quietHours: next });
+  };
+
+  const runCancelWait = async () => {
+    if (!update || busy) return;
+    setBusy('cancel');
+    try {
+      await update.cancelAutoInstall();
     } finally {
       setBusy(null);
     }
@@ -784,6 +885,12 @@ export function UpdateCenter() {
         const guided = mode === 'guided-dmg';
         const selfInstall = mode === 'silent' || mode === 'auto-replace';
         const applying = busy === 'apply';
+        const schedule = state.schedule;
+        const activeRuns = Math.max(0, Math.trunc(Number(schedule?.activeRuns) || 0));
+        const waiting = schedule?.waiting === true && schedule.reason !== 'none';
+        const cancelledWait = schedule?.cancelled === true;
+        const impactText = readyTaskImpactText(activeStrategy, activeRuns, quietHours);
+        const untilText = formatScheduledTime(schedule?.until);
         const primaryLabel =
           mode === 'silent' ? '立即重启并安装' : mode === 'auto-replace' ? '立即重启并更新' : '打开安装包';
         const hint = guided
@@ -815,6 +922,112 @@ export function UpdateCenter() {
             })}
             {hasLatest ? (
               <VersionRail current={current} latest={latest} caption={caption} celebrate />
+            ) : null}
+
+            {!guided ? (
+              <>
+                <div
+                  className={cx(
+                    'update-task-impact',
+                    activeStrategy === 'immediate' && activeRuns > 0 && 'is-warn',
+                    activeStrategy === 'idle-window' && activeRuns > 0 && 'is-warn',
+                  )}
+                  role="status"
+                >
+                  <Info size={14} aria-hidden="true" />
+                  <span>{impactText}</span>
+                </div>
+
+                {waiting ? (
+                  <div className="update-wait" role="status" aria-live="polite">
+                    <div className="update-wait-head">
+                      <Timer size={14} aria-hidden="true" />
+                      <span className="update-wait-title">{schedule?.message || '正在等待合适的安装时机…'}</span>
+                    </div>
+                    {untilText ? <div className="update-wait-sub">预计开始时间：{untilText}</div> : null}
+                    <div className="update-wait-actions">
+                      <Button
+                        variant="secondary"
+                        className="update-wait-cancel"
+                        icon={<X size={14} />}
+                        loading={busy === 'cancel'}
+                        disabled={busy !== null && busy !== 'cancel'}
+                        onClick={() => void runCancelWait()}
+                      >
+                        取消自动安装
+                      </Button>
+                    </div>
+                  </div>
+                ) : cancelledWait ? (
+                  <div className="update-wait is-cancelled" role="status">
+                    <div className="update-wait-head">
+                      <X size={14} aria-hidden="true" />
+                      <span className="update-wait-title">{schedule?.message || '已取消自动安装'}</span>
+                    </div>
+                    <div className="update-wait-sub">
+                      可点击下方按钮手动安装，或切换安装时机策略重新启用自动安装。
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="update-strategy" role="radiogroup" aria-label="更新安装时机">
+                  <div className="update-strategy-head">
+                    <span className="update-strategy-title">安装时机</span>
+                    <span className="update-strategy-note">更新下载完成后按此策略自动安装</span>
+                  </div>
+                  <div className="update-strategy-grid">
+                    {STRATEGY_OPTIONS.map((option) => {
+                      const active = activeStrategy === option.value;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={cx('update-strategy-option', active && 'is-active')}
+                          disabled={busy !== null}
+                          onClick={() => {
+                            if (!active) void runPolicyChange({ strategy: option.value });
+                          }}
+                        >
+                          <span className="update-strategy-label">{option.label}</span>
+                          <span className="update-strategy-hint">{option.hint}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {activeStrategy === 'quiet-hours' ? (
+                    <div className="update-quiet">
+                      <label className="update-quiet-field">
+                        <span>开始</span>
+                        <input
+                          type="time"
+                          value={quietDraft.start}
+                          disabled={busy !== null}
+                          onChange={(event) =>
+                            setQuietDraft((prev) => ({ ...prev, start: event.target.value }))
+                          }
+                          onBlur={() => commitQuietDraft(quietDraft)}
+                        />
+                      </label>
+                      <span className="update-quiet-sep">至</span>
+                      <label className="update-quiet-field">
+                        <span>结束</span>
+                        <input
+                          type="time"
+                          value={quietDraft.end}
+                          disabled={busy !== null}
+                          onChange={(event) =>
+                            setQuietDraft((prev) => ({ ...prev, end: event.target.value }))
+                          }
+                          onBlur={() => commitQuietDraft(quietDraft)}
+                        />
+                      </label>
+                      <span className="update-quiet-note">允许跨零点（如 22:00–02:00）</span>
+                    </div>
+                  ) : null}
+                </div>
+              </>
             ) : null}
 
             {!guided && state.notice ? <Notice>{state.notice}</Notice> : null}

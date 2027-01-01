@@ -45,6 +45,7 @@ describe('trayMenuRenderItems', () => {
       { type: 'item', id: 'show', label: '显示主窗口' },
       { type: 'item', id: 'check-updates', label: '检查更新…' },
       { type: 'separator' },
+      { type: 'item', id: 'quit-stop-tasks', label: '退出并停止全部任务' },
       { type: 'item', id: 'quit', label: '退出 StarUp' },
     ]);
   });
@@ -52,13 +53,14 @@ describe('trayMenuRenderItems', () => {
   it('每次返回新数组，外部修改不影响后续调用', () => {
     const first = trayMenuRenderItems();
     first.pop();
-    expect(trayMenuRenderItems()).toHaveLength(4);
+    expect(trayMenuRenderItems()).toHaveLength(5);
   });
 
-  it('动作白名单只允许 show / check-updates / quit', () => {
-    expect([...TRAY_MENU_ACTIONS]).toEqual(['show', 'check-updates', 'quit']);
+  it('动作白名单只允许 show / check-updates / quit-stop-tasks / quit', () => {
+    expect([...TRAY_MENU_ACTIONS]).toEqual(['show', 'check-updates', 'quit-stop-tasks', 'quit']);
     expect(isTrayMenuAction('show')).toBe(true);
     expect(isTrayMenuAction('quit')).toBe(true);
+    expect(isTrayMenuAction('quit-stop-tasks')).toBe(true);
     expect(isTrayMenuAction('open-settings')).toBe(false);
     expect(isTrayMenuAction(null)).toBe(false);
   });

@@ -6,7 +6,6 @@ import {
   ChartNoAxesColumn,
   Network,
   Plug,
-  RefreshCw,
   Sparkles,
   Webhook,
 } from 'lucide-react';
@@ -21,10 +20,9 @@ const CodeGraphPage = lazy(() => import('./CodeGraphPage').then((m) => ({ defaul
 const MemoryPage = lazy(() => import('./MemoryPage').then((m) => ({ default: m.MemoryPage })));
 const UsagePage = lazy(() => import('./UsagePage').then((m) => ({ default: m.UsagePage })));
 const ReliabilityPage = lazy(() => import('./ReliabilityPage').then((m) => ({ default: m.ReliabilityPage })));
-const SelfIterationPage = lazy(() => import('./SelfIterationPage').then((m) => ({ default: m.SelfIterationPage })));
 const KnowledgePage = lazy(() => import('./KnowledgePage').then((m) => ({ default: m.KnowledgePage })));
 
-type CapabilityId = 'mcp' | 'hooks' | 'codegraph' | 'memory' | 'usage' | 'reliability' | 'iteration' | 'knowledge';
+type CapabilityId = 'mcp' | 'hooks' | 'codegraph' | 'memory' | 'usage' | 'reliability' | 'knowledge';
 
 interface CapabilityItem {
   id: CapabilityId;
@@ -77,7 +75,6 @@ const CAPABILITY_GROUPS: CapabilityGroup[] = [
     items: [
       { id: 'usage', label: '用量与成本', hint: '查看模型调用账本、token 消耗与成本估算。', icon: <ChartNoAxesColumn size={15} aria-hidden="true" /> },
       { id: 'reliability', label: '可靠性', hint: '任务级 Trace、失败归因与运行质量指标。', icon: <Activity size={15} aria-hidden="true" /> },
-      { id: 'iteration', label: '自迭代', hint: '审阅习惯偏好与源码进化建议，让 StarUp 慢慢更懂你。', icon: <RefreshCw size={15} aria-hidden="true" /> },
       {
         id: 'knowledge',
         label: '知识库',
@@ -89,7 +86,7 @@ const CAPABILITY_GROUPS: CapabilityGroup[] = [
 ];
 
 /** 能力页壳承接的路由名：`#/capabilities` 之外，各子页的原地址也直接落在壳里。 */
-const CAPABILITY_ROUTE_NAMES: RouteName[] = ['mcp', 'hooks', 'codegraph', 'memory', 'usage', 'reliability', 'iteration', 'knowledge'];
+const CAPABILITY_ROUTE_NAMES: RouteName[] = ['mcp', 'hooks', 'codegraph', 'memory', 'usage', 'reliability', 'knowledge'];
 
 /** 路由名 → 当前选中的二级菜单项；`#/capabilities`（入口）默认落到 MCP。 */
 function activeCapabilityOf(routeName: RouteName | undefined): CapabilityId {
@@ -200,7 +197,6 @@ export function CapabilitiesPage({ routeName }: { routeName?: RouteName } = {}) 
               {active === 'memory' && <MemoryPage embedded />}
               {active === 'usage' && <UsagePage embedded />}
               {active === 'reliability' && <ReliabilityPage embedded />}
-              {active === 'iteration' && <SelfIterationPage embedded />}
               {active === 'knowledge' && <KnowledgePage embedded />}
             </Suspense>
           </div>

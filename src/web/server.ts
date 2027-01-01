@@ -11,6 +11,8 @@ import { WebStore } from './store';
 import { McpManager } from './mcp';
 import { WebRunner } from './runner';
 import { createWebApp } from './app';
+import type { RuntimeControl } from './runtimeControl';
+import type { RuntimeRouteDeps } from './runtimeRoutes';
 
 export interface StartWebServerOptions {
   port?: number;
@@ -36,6 +38,11 @@ export interface StartWebServerOptions {
   allowedHosts?: readonly string[] | string;
   /** 来源守卫：追加允许的 Origin（数组或逗号分隔字符串；合并 STARUP_ALLOWED_ORIGINS）。 */
   allowedOrigins?: readonly string[] | string;
+  /**
+   * 运行时进程化：传入后暴露 /api/runtime/status 与 /api/runtime/drain 控制接口。
+   * control 缺省时尝试从 runner 读取（getRuntimeControl()），再缺省用空闲占位实现。
+   */
+  runtime?: RuntimeRouteDeps;
 }
 
 export interface RunningWebServer {
@@ -50,6 +57,8 @@ export interface RunningWebServer {
   store: WebStore;
   mcp: McpManager;
   runner: WebRunner;
+  /** 运行时实例 id（仅传入 runtime 选项时存在）。 */
+  runtimeId?: string;
   /** 幂等：关闭 SSE、HTTP 连接、后台运行器、MCP 与数据库；不退出进程。 */
   close: () => Promise<void>;
 }
@@ -65,6 +74,31 @@ function packageVersion(): string {
 function formatHostForUrl(host: string): string {
   if (host.includes(':') && !host.startsWith('[')) return `[${host}]`;
   return host;
+}
+
+/**
+ * 可选接入 runner 暴露的运行态控制（getRuntimeControl() 或 runtimeControl 属性）。
+ * runner 未提供时返回 undefined，由 runtimeRoutes 退回空闲占位控制（status 报告 0、drain 立即完成）。
+ */
+function resolveRunnerRuntimeControl(
+  runner: unknown,
+  runtimeId: string,
+  version: string
+): Partial<RuntimeControl> | undefined {
+  const candidate = runner as any;
+  if (!candidate) return undefined;
+  try {
+    if (typeof candidate.getRuntimeControl === 'function') {
+      const resolved = candidate.getRuntimeControl({ runtimeId, version });
+      if (resolved && typeof resolved === 'object') return resolved as Partial<RuntimeControl>;
+    }
+    if (candidate.runtimeControl && typeof candidate.runtimeControl === 'object') {
+      return candidate.runtimeControl as Partial<RuntimeControl>;
+    }
+  } catch {
+    /* 运行态控制读取失败不影响启动 */
+  }
+  return undefined;
 }
 
 export async function startWebServer(options: StartWebServerOptions): Promise<RunningWebServer> {
@@ -89,13 +123,29 @@ export async function startWebServer(options: StartWebServerOptions): Promise<Ru
       /* ignore */
     }
   });
-  const runner = new WebRunner(store, mcp, (entity, id) => {
-    try {
-      broadcastRef(entity, id);
-    } catch {
-      /* ignore */
-    }
-  });
+  const runner = new WebRunner(
+    store,
+    mcp,
+    (entity, id) => {
+      try {
+        broadcastRef(entity, id);
+      } catch {
+        /* ignore */
+      }
+    },
+    // 运行时身份：runtimeId 用于任务认领（runtime_claims）与排空，缺省 local-<pid>
+    { runtimeId: options.runtime?.runtimeId, version: options.runtime?.version || version }
+  );
+  const runtimeId = options.runtime?.runtimeId;
+  const runtimeDeps: RuntimeRouteDeps | undefined = options.runtime
+    ? {
+        ...options.runtime,
+        version: options.runtime.version || version,
+        control:
+          options.runtime.control ??
+          resolveRunnerRuntimeControl(runner, options.runtime.runtimeId, options.runtime.version || version),
+      }
+    : undefined;
   const { app, broadcast, closeSse } = createWebApp(store, mcp, runner, {
     version,
     distDir: options.distDir,
@@ -104,6 +154,7 @@ export async function startWebServer(options: StartWebServerOptions): Promise<Ru
     desktop: options.desktop,
     allowedHosts: options.allowedHosts,
     allowedOrigins: options.allowedOrigins,
+    ...(runtimeDeps ? { runtime: runtimeDeps } : {}),
   });
   broadcastRef = broadcast;
 
@@ -225,5 +276,17 @@ export async function startWebServer(options: StartWebServerOptions): Promise<Ru
     return closing;
   };
 
-  return { server, app, host, port, url, dataDir, store, mcp, runner, close };
+  return {
+    server,
+    app,
+    host,
+    port,
+    url,
+    dataDir,
+    store,
+    mcp,
+    runner,
+    ...(runtimeId ? { runtimeId } : {}),
+    close,
+  };
 }

@@ -1,14 +1,18 @@
 // 面向用户的状态文案：把内部 paused/pause_kind/阶段键翻译成「发生了什么、你需要做什么」。
 import type { PauseKind, TaskPhase } from '../types';
 
-/** 前端先于共享类型认识「等你回复」暂停类型：本地放宽键集合，后端类型合并后自然收敛。 */
-export type UiPauseKind = PauseKind | 'awaiting_user';
+/**
+ * 前端先于共享类型认识个别暂停类型：本地放宽键集合，后端类型合并后自然收敛。
+ * - awaiting_user：等你回复；
+ * - interrupted_by_update：桌面端更新（immediate 策略）在安全点暂停任务，新版本启动后自动继续。
+ */
+export type UiPauseKind = PauseKind | 'awaiting_user' | 'interrupted_by_update';
 
 export const PAUSE_KIND_TEXT: Record<UiPauseKind, { label: string; hint: string }> = {
   manual: { label: '已按你的要求暂停', hint: '点击「继续」恢复总控与子代理执行。' },
   gate: { label: '等你确认下一步', hint: '检查当前产出后点击「继续」。' },
   plan_review: { label: '任务已暂停', hint: '点击「继续」恢复总控与子代理执行。' },
-  review_failed: { label: '验证未通过', hint: '验证未通过：可让总控继续修复、打回重做，或直接验收当前交付。' },
+  review_failed: { label: '验证未通过', hint: '验证未通过：在页头选择继续修复 / 打回重做 / 验收当前交付。' },
   review_error: { label: '验证没有跑完', hint: '处理出错原因后重试即可，已完成的改动会保留。' },
   budget: { label: '达到运行预算上限', hint: '调整看板预算或重试；已有产出不会丢失。' },
   step_failed: { label: '子代理执行失败', hint: '查看失败原因与汇报，补充说明后重试。' },
@@ -16,11 +20,11 @@ export const PAUSE_KIND_TEXT: Record<UiPauseKind, { label: string; hint: string 
   runtime_error: { label: '运行出错，已安全暂停', hint: '错误信息见下方；重试即可继续，已有进度会保留。' },
   rate_limited: { label: '供应商限流，等待后自动继续', hint: '正在等待供应商冷却；无需操作，冷却结束后会自动继续，也可以随时暂停任务。' },
   awaiting_user: { label: '等你回复后继续', hint: '总控在任务对话里等你回复；查看对话中的方案或说明并回复，或点击「继续执行」。' },
+  interrupted_by_update: {
+    label: '更新中断',
+    hint: '更新中断，已自动继续：StarUp 重启更新时任务在安全点暂停，新版本启动后会自动接着跑；也可以点击「继续」立即恢复。',
+  },
 };
-
-export function pauseKindHint(kind: UiPauseKind | null | undefined): string {
-  return kind ? PAUSE_KIND_TEXT[kind]?.hint ?? '' : '';
-}
 
 /** 把后端可能下发的旧/新阶段字符串归一为当前 TaskPhase 集合，便于高亮与文案分发。 */
 export function normalizePhase(phase: string | null | undefined): TaskPhase {

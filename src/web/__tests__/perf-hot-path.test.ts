@@ -3,7 +3,6 @@
  * 1. 只读列表接口的 ETag / If-None-Match 304 协商缓存（含写后失效）；
  * 2. WebStore.listSessionRows 的写版本派生缓存与浅拷贝隔离；
  * 3. getGitInfo 合并式 git 探测在普通仓库 / 子目录 / 空仓库 / 分离 HEAD / 非仓库下的语义。
- * 4. 演化样本的事件摘要批读（listTaskEventBriefsForTasks / getTaskEventLastAtForTasks）与完整事件流语义一致。
  */
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
@@ -13,7 +12,6 @@ import * as path from 'path';
 import { WebStore } from '../store';
 import { startWebServer, RunningWebServer } from '../server';
 import { getGitInfo } from '../git';
-import { buildEvolutionTaskSamples } from '../evolution';
 import { SessionRow } from '../types';
 
 jest.setTimeout(60000);
@@ -286,96 +284,5 @@ describe('getGitInfo 合并探测语义', () => {
         /* ignore */
       }
     }
-  });
-});
-
-describe('演化样本的事件摘要批读（不加载整表事件行）', () => {
-  test('brief 按类型过滤且带 payload 字段之外的全部样本字段；lastEventAt 聚合与完整事件流一致；样本结果不丢返工/评审文本', () => {
-    const store = srv.store;
-    const taskId = 'perf-evo-task-1';
-    const base = Date.now() - 3_600_000;
-    // updatedAt 故意早于最后一条事件：样本 completedAt 必须由 lastEventAt 聚合得到（open 任务取 max(updatedAt, lastEventAt)）。
-    store.insertSession(
-      mkTask(taskId, {
-        taskStatus: 'in_progress',
-        createdAt: base,
-        updatedAt: base + 1000,
-        lastMessageAt: base + 1000,
-      })
-    );
-    const evt = (
-      id: string,
-      type: any,
-      startedAt: number,
-      over: Record<string, any> = {}
-    ) =>
-      store.insertTaskEvent({
-        id,
-        taskId,
-        type,
-        phase: 'system',
-        actorKind: 'agent',
-        actorName: 'Tester',
-        title: `t-${type}`,
-        detail: '',
-        status: 'info',
-        parentId: null,
-        runId: null,
-        startedAt,
-        endedAt: null,
-        artifactId: null,
-        payload: { note: `${type}-payload` },
-        ...over,
-      });
-    evt('perf-evo-e1', 'task_created', base + 100, { payload: { big: 'x'.repeat(200) } });
-    evt('perf-evo-e2', 'rework_requested', base + 2000, { detail: '请补充测试' });
-    evt('perf-evo-e3', 'tool_call', base + 3000);
-    evt('perf-evo-e4', 'review_submitted', base + 2500, { status: 'failed', detail: '评审未通过' });
-    evt('perf-evo-e5', 'accepted', base + 4000);
-    evt('perf-evo-e6', 'step_finished', base + 5000);
-
-    const briefs = store.listTaskEventBriefsForTasks([taskId], ['rework_requested', 'accepted', 'review_submitted']).get(taskId) ?? [];
-    expect(briefs.map((b) => b.type)).toEqual(['rework_requested', 'review_submitted', 'accepted']);
-    expect(briefs[0].detail).toBe('请补充测试');
-    expect(briefs[1].status).toBe('failed');
-    expect(Object.keys(briefs[0])).not.toContain('payload');
-    // 空类型列表 → 空映射，不查询也不误返回全部事件。
-    expect(store.listTaskEventBriefsForTasks([taskId], []).size).toBe(0);
-    expect(store.listTaskEventBriefsForTasks([], ['accepted']).size).toBe(0);
-
-    const full = store.listTaskEvents(taskId);
-    expect(store.getTaskEventLastAtForTasks([taskId]).get(taskId)).toBe(Math.max(...full.map((e) => e.startedAt)));
-    expect(store.getTaskEventLastAtForTasks(['no-such-task']).size).toBe(0);
-
-    const sample = buildEvolutionTaskSamples(store, { maxTasks: 500 }).find((s) => s.id === taskId);
-    expect(sample).toBeTruthy();
-    expect(sample!.reworkCount).toBe(1);
-    expect(sample!.reworkTexts).toHaveLength(1);
-    expect(sample!.reworkTexts[0].text).toContain('请补充测试');
-    expect(sample!.reworkTexts[0].at).toBe(base + 2000);
-    expect(sample!.reviewFailureTexts).toHaveLength(1);
-    expect(sample!.reviewFailureTexts[0].text).toContain('评审未通过');
-    expect(sample!.reviewFailureTexts[0].at).toBe(base + 2500);
-    // 样本事件子集包含 accepted → 任务无计划也按验收事件收口（acceptedAt 取 accepted 事件时间，晚于返工时间）。
-    expect(sample!.outcome).toBe('accepted');
-    expect(sample!.completedAt).toBe(base + 4000);
-
-    // 第二个任务没有 accepted/rework/review 事件：open 任务的 completedAt 必须由 SQL 聚合的 lastEventAt 给出
-    // （其最后一条事件 tool_call 不在样本事件子集里，只取事件子集会算成 base+100）。
-    const taskId2 = 'perf-evo-task-2';
-    store.insertSession(
-      mkTask(taskId2, {
-        taskStatus: 'in_progress',
-        createdAt: base,
-        updatedAt: base + 1000,
-        lastMessageAt: base + 1000,
-      })
-    );
-    evt('perf-evo-e7', 'task_created', base + 100, { taskId: taskId2 });
-    evt('perf-evo-e8', 'tool_call', base + 9000, { taskId: taskId2 });
-    const sample2 = buildEvolutionTaskSamples(store, { maxTasks: 500 }).find((s) => s.id === taskId2);
-    expect(sample2).toBeTruthy();
-    expect(sample2!.outcome).toBe('open');
-    expect(sample2!.completedAt).toBe(base + 9000);
   });
 });

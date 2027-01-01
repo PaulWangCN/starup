@@ -84,73 +84,15 @@
   transform: translateY(1px);
 }
 
-.ov-board-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  padding: 10px 14px;
-  margin-bottom: 16px;
-  border-radius: 12px;
-  border: 1px solid var(--border);
-  background: var(--bg-panel);
-  font-size: 12px;
-}
-
-.ov-board-name {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 640;
-  color: var(--text);
-}
-.ov-board-name svg {
-  color: var(--accent);
-}
-
-.ov-board-desc {
-  color: var(--text-3);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 46ch;
-}
-
-.ov-board-meta {
-  margin-left: auto;
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-}
-
-.ov-board-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 21px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: var(--bg-muted);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-3);
-  font-size: 10.5px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.ov-board-tag.is-wait {
-  background: var(--warn-soft);
-  border-color: var(--warn-border);
-  color: var(--warn);
-}
-
 .ov-search {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: 0 1 220px;
+  width: 220px;
+  max-width: 100%;
   height: 28px;
-  min-width: 210px;
   padding: 0 8px;
-  margin-left: auto;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-input);
@@ -177,6 +119,15 @@
 
 .ov-search input::placeholder {
   color: var(--text-4);
+}
+
+/* 搜索计数：只在搜索态渲染在搜索框内部（不改变页头工具行其他按钮的位置）。 */
+.ov-search-count {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
 }
 
 .ov-search > button {
@@ -1274,8 +1225,14 @@
     grid-auto-flow: row;
     grid-template-columns: minmax(0, 1fr);
   }
-  .ov-board-meta {
-    margin-left: 0;
+  /* 窄屏：页头工具行占满整行，搜索框单独一行撑满，按钮换到下一行，互不挤压。 */
+  .ov-page .page-head-actions {
+    width: 100%;
+  }
+  .ov-search {
+    flex: 1 1 100%;
+    width: auto;
+    min-width: 0;
   }
   .inbox-handled-main {
     flex-direction: column;

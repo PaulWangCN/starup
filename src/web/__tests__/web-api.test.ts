@@ -366,11 +366,28 @@ test('会话隔离：非 Git 只能直连；Worktree 创建、写文件、提交
   const delDirect = await api('DELETE', `/sessions/${direct.data.session.id}`);
   expect(delDirect.status).toBe(200);
 
-  // Git 工作区默认隔离：自动创建 worktree + 分支
+  // Git 工作区默认隔离意向：新建普通对话不建 worktree（cwd 仍在工作区目录、direct 运行）
   const created = await api('POST', '/sessions', { workspaceId: gitWorkspaceId, agentId, title: '实现新功能' });
   expect(created.status).toBe(201);
   chatSessionId = created.data.session.id;
-  const session = created.data.session;
+  const chat = created.data.session;
+  expect(chat.kind).toBe('chat');
+  expect(chat.isolation).toBe(true);
+  expect(chat.gitMode).toBe('direct');
+  expect(chat.worktree).toBeNull();
+  expect(chat.cwd.toLowerCase()).toBe(path.resolve(repoDir).toLowerCase());
+  expect(store.listWorktreeRecords().filter((w) => w.sessionId === chatSessionId)).toHaveLength(0);
+
+  // 「开始开发」（对话转任务）时才创建 worktree + 分支，并把工作区字段回填会话行
+  const startedTask = await api('POST', `/sessions/${chatSessionId}/start-task`, {
+    title: '实现新功能',
+    goal: '在隔离工作区完成改动',
+    autoStart: false,
+  });
+  expect(startedTask.status).toBe(201);
+  const session = startedTask.data.task;
+  expect(session.id).toBe(chatSessionId);
+  expect(session.kind).toBe('task');
   expect(session.gitMode).toBe('worktree');
   expect(session.isolation).toBe(true);
   expect(session.worktree).toBeTruthy();
@@ -1019,60 +1036,6 @@ test('2.4 工作区环境预检 API', async () => {
   const missing = await api('GET', '/workspaces/no-such-workspace/preflight');
   expect(missing.status).toBe(404);
   expect((await api('DELETE', `/workspaces/${preflightWorkspaceId}`)).status).toBe(200);
-});
-
-test('2.4 自迭代中心：绑定源码仓库、就绪状态与建议', async () => {
-  const srcDir = path.join(tmpBase, 'self-src');
-  fs.mkdirSync(srcDir, { recursive: true });
-  git(srcDir, 'init', '-b', 'main');
-  git(srcDir, 'config', 'user.name', 'StarUp Tester');
-  git(srcDir, 'config', 'user.email', 'tester@starup.local');
-  fs.writeFileSync(
-    path.join(srcDir, 'package.json'),
-    JSON.stringify({ name: 'starup', version: '2.4.0-test', scripts: { test: 'jest', build: 'tsc', 'web:build': 'vite build' } }, null, 2),
-    'utf8'
-  );
-  git(srcDir, 'add', '-A');
-  git(srcDir, 'commit', '-m', 'init starup source');
-
-  const ws = await api('POST', '/workspaces', { path: srcDir, name: 'StarUp 源码' });
-  expect(ws.status).toBe(201);
-  const wsId = ws.data.workspace.id as string;
-  const before = await api('GET', '/self-iteration');
-  expect(before.status).toBe(200);
-  expect(before.data.loop.length).toBeGreaterThanOrEqual(6);
-  expect(before.data.loop.find((l: any) => l.key === 'safe_conversational_tuning').ready).toBe(false);
-  expect(before.data.loop.find((l: any) => l.key === 'deploy_guard').ready).toBe(false);
-
-  const bound = await api('PUT', '/self-iteration/settings', { sourceWorkspaceId: wsId, autoSuggest: true });
-  expect(bound.status).toBe(200);
-  expect(bound.data.source.workspaceId).toBe(wsId);
-  expect(bound.data.source.isStarUpRepo).toBe(true);
-  expect(bound.data.source.exists).toBe(true);
-  expect(bound.data.source.repoVersion).toBe('2.4.0-test');
-  expect(bound.data.source.branch).toBe('main');
-  expect(bound.data.source.dirtyFiles).toBe(0);
-  expect(bound.data.source.relation).toBe('different');
-  const sourceCheck = bound.data.readiness.find((c: any) => c.id === 'source_bound');
-  expect(sourceCheck.status).toBe('pass');
-  expect(bound.data.readiness.find((c: any) => c.id === 'source_version').status).toBe('warn');
-  expect(bound.data.readiness.find((c: any) => c.id === 'regression').status).toBe('pass');
-  expect(bound.data.suggestions.length).toBeGreaterThan(0);
-  expect(bound.data.suggestions[0]).toHaveProperty('taskPrompt');
-  expect(bound.data.deploy.commands.map((c: any) => c.command)).toContain('npm test');
-  expect(bound.data.stats.enabledProviders).toBeGreaterThanOrEqual(1);
-
-  const off = await api('PUT', '/self-iteration/settings', { autoSuggest: false });
-  expect(off.data.suggestions).toEqual([]);
-  const expired = await api('POST', '/self-iteration/suggestions/not-exist/task');
-  expect(expired.status).toBe(400);
-  const on = await api('PUT', '/self-iteration/settings', { autoSuggest: true });
-  expect(on.data.suggestions.length).toBeGreaterThan(0);
-  const missing = await api('POST', '/self-iteration/suggestions/not-exist/task');
-  expect(missing.status).toBe(404);
-  const unknownWs = await api('PUT', '/self-iteration/settings', { sourceWorkspaceId: 'no-such-workspace' });
-  expect(unknownWs.status).toBe(400);
-  await api('PUT', '/self-iteration/settings', { sourceWorkspaceId: null, autoSuggest: true });
 });
 
 test('2.4 验收单汇总与可分享只读链接', async () => {

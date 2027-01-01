@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 import { WebStore } from './store';
+import { registerAutoStartRoute, registerRuntimeRoutes, type RuntimeRouteDeps } from './runtimeRoutes';
 import {
   generateDeliveryReceipt,
   getReceiptSettingsView,
@@ -67,6 +68,8 @@ import {
 } from './mcp';
 import { MAX_MAX_ITERATIONS, MIN_MAX_ITERATIONS, WebRunner, resolveMaxIterations } from './runner';
 import { WorkflowOrchestrator } from './orchestrator';
+import { liveInstances, type RuntimeInstanceState } from './runtimeRegistry';
+import { hasCoexistingRuntime, watchCoexistenceEnd } from './runtimeCoexistence';
 import { buildInbox } from './inbox';
 import { computeProductMetrics, normalizeDismissDays, pickMetricsWindowWorkspace } from './metrics';
 import { POLICY_CATEGORIES, loadPolicy, savePolicy } from './policy';
@@ -85,21 +88,6 @@ import { discoverWorkspaceAgentDocs } from './agentDocs';
 import { resolveGitHabit } from './gitHabit';
 import { buildAcceptanceReport, createAcceptanceReportShare } from './acceptanceReport';
 import { captureBrowserEvidence, readEvidenceScreenshot } from './browserEvidence';
-import {
-  collectSelfIterationStatus,
-  createTaskFromSuggestion,
-  updateSelfIterationSettings,
-} from './selfIteration';
-import {
-  acceptEvolutionPreference,
-  buildEvolutionOverview,
-  createEvolutionPreference,
-  deleteEvolutionPreference,
-  dismissEvolutionPreference,
-  learnEvolutionPreferences,
-  setAutoLearn,
-  updateEvolutionPreference,
-} from './evolution';
 import {
   EXEC_BACKEND_SETTING,
   EXEC_DOCKER_IMAGE_SETTING,
@@ -143,6 +131,11 @@ export interface WebAppOptions {
    * 接受数组或逗号分隔字符串；同时合并环境变量 STARUP_ALLOWED_ORIGINS。
    */
   allowedOrigins?: readonly string[] | string;
+  /**
+   * 运行时进程化：传入后注册 /api/runtime/status 与 /api/runtime/drain 控制接口
+   * （由 runtimeMain 或嵌入方提供 runtimeId/version/control）。
+   */
+  runtime?: RuntimeRouteDeps;
 }
 
 interface GlobalClient {
@@ -190,6 +183,9 @@ function parseReviewCommentBody(body: any): {
   return { filePath, lineNo, side, lineText, body: commentBody };
 }
 
+/** 滚动升级共存期：轮询其它 runtime 实例是否已全部退出（退出后再做一次收尾恢复）。 */
+const RUNTIME_COEXISTENCE_POLL_MS = 2000;
+
 export function createWebApp(
   store: WebStore,
   mcp: McpManager,
@@ -199,11 +195,62 @@ export function createWebApp(
   const app: any = express();
   const version = opts.version || packageVersion();
   const distDir = opts.distDir || path.resolve(__dirname, '../../web/dist');
-  const orchestrator = opts.orchestrator || new WorkflowOrchestrator(store, runner);
+  const orchestrator =
+    opts.orchestrator ||
+    new WorkflowOrchestrator(store, runner, {
+      // 更新恢复：仍由存活 runtime 认领的任务整任务跳过（存活判定见 runtimeRegistry 心跳 + pid）。
+      listLiveRuntimeIds: () => {
+        try {
+          return liveInstances(store.dataDir).map((inst) => inst.id);
+        } catch {
+          return [];
+        }
+      },
+    });
   if (!opts.orchestrator) {
-    orchestrator.recoverInterrupted();
-    // 编排器先收口并接管活动计划中的限流等待；普通会话/无活动计划的会话由此处自动续跑。
-    runner.recoverRateLimitedSessions();
+    // 版本升级识别：上一版本收尾时被打断的活跃计划（旧同进程版本没有 runtime_claims，只能靠版本信号识别）
+    // 一次性收敛为「更新中断」并自动续跑；同一版本内的崩溃重启仍按 runtime_error 等人工重试。
+    const previousVersion = (() => {
+      try {
+        return store.getSetting('last_runtime_version');
+      } catch {
+        return null;
+      }
+    })();
+    const upgradeSignal = previousVersion !== version;
+    const selfRuntimeId = opts.runtime?.runtimeId;
+    const listLive = (): RuntimeInstanceState[] => {
+      try {
+        return liveInstances(store.dataDir);
+      } catch {
+        return [];
+      }
+    };
+    const finishRecovery = (fromUpgrade: boolean): void => {
+      orchestrator.recoverInterrupted(fromUpgrade ? { fromUpgrade: true } : undefined);
+      try {
+        store.setSetting('last_runtime_version', version);
+      } catch {
+        /* 版本记录失败不影响启动 */
+      }
+      // 编排器先收口并接管活动计划中的限流等待；普通会话/无活动计划的会话由此处自动续跑。
+      runner.recoverRateLimitedSessions();
+    };
+
+    if (!hasCoexistingRuntime(listLive(), selfRuntimeId)) {
+      finishRecovery(upgradeSignal);
+    } else {
+      // 滚动升级共存期：先不收敛也不续跑——无认领的活跃计划可能属于老 runtime 两轮之间的任务，
+      // 抢着续跑会并发；同时不消费升级信号。等老 runtime 退出（实例不再存活）后再做一次收尾：
+      // 旧 runtime 排空期间写成 paused + interrupted_by_update 的任务此时自动续跑，
+      // 其余活跃计划按同版本崩溃语义落 runtime_error 等人工重试。
+      watchCoexistenceEnd({
+        dataDir: store.dataDir,
+        selfRuntimeId,
+        intervalMs: RUNTIME_COEXISTENCE_POLL_MS,
+        onEnd: () => finishRecovery(false),
+      });
+    }
   }
   // 2.6：上一个进程遗留的 pending 审批不会再有人处理，启动时统一标记过期。
   store.expireStaleApprovals();
@@ -368,9 +415,6 @@ export function createWebApp(
     '/api/schedules/runs',
     '/api/receipts/settings',
     '/api/reliability/overview',
-    '/api/evolution/overview',
-    '/api/evolution/preferences',
-    '/api/self-iteration',
     '/api/code-index',
     '/api/worktrees',
     '/api/worktrees/sizes',
@@ -380,7 +424,7 @@ export function createWebApp(
   ]);
   const READ_CACHE_PATTERNS = [
     // 只读聚合视图：全部由数据库推导（或仅带短 TTL 的 git/文件探测），写版本 + 广播纪元失效，
-    // 避免看板/可靠性/自我迭代页轮询时反复全表读取与运行 git 子进程。
+    // 避免看板/可靠性页轮询时反复全表读取与运行 git 子进程。
     /^\/api\/tasks\/[^/]+\/workflow$/,
     /^\/api\/tasks\/[^/]+\/events$/,
     /^\/api\/tasks\/[^/]+\/outcome$/,
@@ -395,9 +439,6 @@ export function createWebApp(
     /^\/api\/traces\/[^/]+$/,
     /^\/api\/reliability\/overview$/,
     /^\/api\/usage$/,
-    /^\/api\/self-iteration$/,
-    /^\/api\/evolution\/overview$/,
-    /^\/api\/evolution\/preferences$/,
     /^\/api\/schedules\/[^/]+$/,
     /^\/api\/schedules\/[^/]+\/runs$/,
     /^\/api\/code-index\/graph$/,
@@ -1700,6 +1741,19 @@ export function createWebApp(
     })
   );
 
+  // 强制收口（任务页「确认完成」）：无条件把任务置为已完成（不走验收门禁、不执行任何 git 操作）。
+  app.post(
+    '/api/tasks/:id/force-complete',
+    h((req: any, res: any) => {
+      const id = req.params.id;
+      const workflow = orchestrator.forceComplete(id);
+      broadcast('tasks', id);
+      broadcast('sessions', id);
+      broadcast('inbox');
+      res.json({ workflow });
+    })
+  );
+
   // 成果事实包：代码当前位置、改动概况、最近验证结论、git 习惯与交付状态（只读）。
   app.get(
     '/api/tasks/:id/outcome',
@@ -2581,135 +2635,6 @@ export function createWebApp(
     res.type('text/html; charset=utf-8').send(share.html);
   });
 
-  // ------------------------------------------------------------ 2.4 自迭代中心
-  app.get(
-    '/api/self-iteration',
-    h(async (req: any, res: any) => {
-      res.json(await collectSelfIterationStatus(store, { version }));
-    })
-  );
-
-  app.put(
-    '/api/self-iteration/settings',
-    h(async (req: any, res: any) => {
-      updateSelfIterationSettings(store, req.body || {});
-      broadcast('self-iteration');
-      broadcast('settings', 'selfIteration');
-      res.json(await collectSelfIterationStatus(store, { version }));
-    })
-  );
-
-  app.post(
-    '/api/self-iteration/suggestions/:id/task',
-    h(async (req: any, res: any) => {
-      const result = await createTaskFromSuggestion(store, runner, req.params.id, { version });
-      broadcast('tasks');
-      broadcast('sessions');
-      broadcast('worktrees');
-      res.status(201).json(result);
-    })
-  );
-
-  // ------------------------------------------------------------ 2.5 AI 自我迭代（Evolution）
-  // 个人习惯档案（手工 + 从真实反馈推导的候选）与基于任务数据的指标/趋势/洞察。
-  const evolutionChanged = (): void => {
-    broadcast('evolution');
-    broadcast('self-iteration');
-    broadcast('settings');
-  };
-
-  app.get(
-    '/api/evolution/overview',
-    h(async (req: any, res: any) => {
-      res.json(buildEvolutionOverview(store));
-    })
-  );
-
-  app.get(
-    '/api/evolution/preferences',
-    h(async (req: any, res: any) => {
-      const overview = buildEvolutionOverview(store);
-      res.json({ preferences: overview.preferences });
-    })
-  );
-
-  app.post(
-    '/api/evolution/preferences',
-    h(async (req: any, res: any) => {
-      const pref = createEvolutionPreference(store, req.body || {});
-      evolutionChanged();
-      res.status(201).json(pref);
-    })
-  );
-
-  app.patch(
-    '/api/evolution/preferences/:id',
-    h(async (req: any, res: any) => {
-      const pref = updateEvolutionPreference(store, req.params.id, req.body || {});
-      evolutionChanged();
-      res.json(pref);
-    })
-  );
-
-  app.delete(
-    '/api/evolution/preferences/:id',
-    h(async (req: any, res: any) => {
-      const result = deleteEvolutionPreference(store, req.params.id);
-      evolutionChanged();
-      res.json(result);
-    })
-  );
-
-  app.post(
-    '/api/evolution/preferences/:id/accept',
-    h(async (req: any, res: any) => {
-      const pref = acceptEvolutionPreference(store, req.params.id);
-      evolutionChanged();
-      res.json(pref);
-    })
-  );
-
-  app.post(
-    '/api/evolution/preferences/:id/dismiss',
-    h(async (req: any, res: any) => {
-      const pref = dismissEvolutionPreference(store, req.params.id);
-      evolutionChanged();
-      res.json(pref);
-    })
-  );
-
-  app.post(
-    '/api/evolution/preferences/:id/ignore',
-    h(async (req: any, res: any) => {
-      const pref = dismissEvolutionPreference(store, req.params.id);
-      evolutionChanged();
-      res.json(pref);
-    })
-  );
-
-  app.post(
-    '/api/evolution/learn',
-    h(async (req: any, res: any) => {
-      const now = Date.now();
-      const learned = learnEvolutionPreferences(store, { now, force: true });
-      if (learned.created.length > 0) evolutionChanged();
-      res.json({ ...learned, overview: buildEvolutionOverview(store, { now, skipAutoLearn: true }) });
-    })
-  );
-
-  app.put(
-    '/api/evolution/settings',
-    h(async (req: any, res: any) => {
-      const body = req.body || {};
-      const keys = Object.keys(body);
-      if (keys.some((k) => k !== 'autoLearn')) throw new BadRequestError('仅支持设置 autoLearn');
-      if (typeof body.autoLearn !== 'boolean') throw new BadRequestError('autoLearn 必须是布尔值');
-      const overview = setAutoLearn(store, body.autoLearn);
-      evolutionChanged();
-      res.json(overview);
-    })
-  );
-
   // ------------------------------------------------------------ 代码图谱 / 本地增量代码索引
   // 约定：所有响应直接返回对应资源对象（CodeGraphStatus / CodeGraphData / CodeSearchResult），不额外包一层。
   const codeWorkspace = async (raw: any): Promise<{ id: string; name: string; root: string }> => {
@@ -3134,6 +3059,23 @@ export function createWebApp(
       res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(indexHtml);
     });
+  }
+
+  // runtime 进程化控制接口：必须在 /api 404 兜底之前注册，否则会被兜底拦截。
+  // 自动开始冻结（更新时机策略）缺省落到 runner：未启用 runtime 控制面时也提供 /api/runtime/autostart，
+  // 但 /api/runtime/status 与 /api/runtime/drain 保持不暴露（仍走 /api 404 兜底）。
+  const setAutoStartFrozen =
+    opts.runtime?.setAutoStartFrozen ?? ((frozen: boolean) => runner.setAutoStartFrozen(frozen));
+  if (opts.runtime) {
+    registerRuntimeRoutes(app, {
+      ...opts.runtime,
+      version: opts.runtime.version || version,
+      setAutoStartFrozen,
+      isAutoStartFrozen: opts.runtime.isAutoStartFrozen ?? (() => runner.isAutoStartFrozen()),
+      listPendingAutoStart: opts.runtime.listPendingAutoStart ?? (() => runner.listPendingAutoStart()),
+    });
+  } else {
+    registerAutoStartRoute(app, setAutoStartFrozen);
   }
 
   // API 404 与统一错误处理

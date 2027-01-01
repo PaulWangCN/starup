@@ -3,7 +3,7 @@
  *
  * 约定：本文件只允许出现 `export interface` / `export type`，不得引入任何运行时值、Node 或浏览器依赖。
  * 后端由 `src/web/types.ts`、`src/web/costReport.ts`、`src/web/codeIndex.ts`、`src/web/approvalGrants.ts`、
- * `src/web/workspaces.ts` re-export；前端由 `web/src/types.ts`、`web/src/evolutionApi.ts` 仅以 `import type` /
+ * `src/web/workspaces.ts` re-export；前端由 `web/src/types.ts` 仅以 `import type` /
  * `export type` 引用（编译期擦除，不进入 Vite 运行时产物）。
  *
  * 声明按原所属文件分组，字段语义、可选性与注释保持迁移前的后端定义。
@@ -452,7 +452,9 @@ export type PauseKind =
   | 'plan_failed'
   | 'rate_limited'
   | 'runtime_error'
-  | 'awaiting_user';
+  | 'awaiting_user'
+  /** 应用更新（运行时排空/重启）打断自动流程：属于暂停不是失败，新版本运行时启动后自动续跑。 */
+  | 'interrupted_by_update';
 
 export type StepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'blocked' | 'skipped' | 'cancelled';
 
@@ -1081,31 +1083,6 @@ export interface AcceptanceReportShare {
   title: string;
 }
 
-export interface SelfIterationCheck {
-  id: string;
-  label: string;
-  status: PreflightStatus;
-  detail: string;
-}
-
-export interface SelfIterationSuggestion {
-  id: string;
-  title: string;
-  detail: string;
-  category: 'reliability' | 'throughput' | 'experience' | 'quality' | 'operations';
-  priority: 'high' | 'medium' | 'low';
-  evidence: string;
-  proposedChange: string;
-  acceptance: string;
-  /** 可直接转成自迭代任务的提示词。 */
-  taskPrompt: string;
-}
-
-export interface SelfIterationSettings {
-  sourceWorkspaceId: string | null;
-  autoSuggest: boolean;
-}
-
 export type ScheduleTriggerType = 'once' | 'interval' | 'cron';
 
 export type ScheduleTarget = 'task' | 'chat';
@@ -1181,87 +1158,6 @@ export interface ScheduleRun {
 export interface ScheduleMeta {
   timezone: string;
   autoPauseAfter: number;
-}
-
-export type EvolutionPreferenceCategory = 'communication' | 'code_style' | 'workflow' | 'verification' | 'safety' | 'general';
-
-export type EvolutionPreferenceSource = 'user' | 'learned' | 'proposal';
-
-export type EvolutionPreferenceStatus = 'active' | 'candidate' | 'archived';
-
-export interface EvolutionPreferenceEvidenceSample {
-  id: string;
-  title: string;
-  at: number | null;
-  quote: string;
-  kind: string;
-}
-
-export interface EvolutionPreferenceEvidence {
-  /** 命中该模式的真实次数（驳回 / 评审未通过 / 补充指令等）。 */
-  count: number;
-  summary: string;
-  windowTasks?: number;
-  /** 命中涉及的去重任务数。 */
-  distinctTasks?: number;
-  patternKey?: string;
-  sampleTasks?: EvolutionPreferenceEvidenceSample[];
-}
-
-export interface EvolutionPreference {
-  id: string;
-  title: string;
-  instruction: string;
-  category: EvolutionPreferenceCategory;
-  source: EvolutionPreferenceSource;
-  status: EvolutionPreferenceStatus;
-  evidence: EvolutionPreferenceEvidence;
-  patternKey: string | null;
-  createdAt: number;
-  updatedAt: number;
-  acceptedAt: number | null;
-  /** 该习惯被应用/启用的累计次数（来自数据库列，旧数据可能为 0）。 */
-  appliedCount: number;
-  lastAppliedAt: number | null;
-}
-
-export interface EvolutionMetrics {
-  /** 终态任务样本数（已验收 + 失败）。 */
-  sampleCount: number;
-  deliveredCount: number;
-  failedCount: number;
-  /** 一次通过率：已验收任务中未经返工的比例（0..1）。 */
-  passRate: number | null;
-  /** 返工率：已验收任务中至少返工过一次的比例。 */
-  reworkRate: number | null;
-  /** 已验收任务的平均返工次数。 */
-  avgReworks: number | null;
-  /** 失败率：失败 / 终态任务。 */
-  failureRate: number | null;
-  avgCostPerDelivered: number | null;
-  avgTokensPerDelivered: number | null;
-  avgDurationMin: number | null;
-  avgCompactionsPerDelivered: number | null;
-}
-
-export interface EvolutionTrendPoint {
-  date: string;
-  sampleCount: number;
-  deliveredCount: number;
-  failedCount: number;
-  passRate: number | null;
-  reworkRate: number | null;
-  avgReworks: number | null;
-  failureRate: number | null;
-  avgCostPerDelivered: number | null;
-  avgTokensPerDelivered: number | null;
-}
-
-export interface EvolutionInsight {
-  id: string;
-  level: 'good' | 'info' | 'warn';
-  title: string;
-  detail: string;
 }
 
 /** verified：所有检查通过；failed：至少一项检查失败；inconclusive：无法判定（没有可运行检查 / 未能在干净环境验证 / 检查无法执行）。 */
