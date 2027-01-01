@@ -56,6 +56,7 @@ import { createHostOriginGuard } from './hostGuard';
 import { buildOtlpTrace, getOtelExporterStatus, pushOtlpTrace } from './otel';
 import { WebSearchError } from './webSearch';
 import { loadKnowledgeDetail, revalidateKnowledgeDocument } from './knowledgeBackend';
+import { addManualKnowledge, depositAttachmentToKnowledge } from './knowledgeDeposit';
 import type { KnowledgeDocumentDetailResponse, KnowledgeListResponse } from '../shared/knowledgeTypes';
 import {
   McpManager,
@@ -2316,15 +2317,27 @@ export function createWebApp(
     })
   );
 
-  // ------------------------------------------------------------ 知识库（引擎健康 / 文档列表 / 详情 / 复验 / 手动失效 / 删除）
+  // ------------------------------------------------------------ 知识库（引擎健康 / 文档列表 / 手动笔记 / 附件沉淀 / 详情 / 复验 / 手动失效 / 删除）
   // 全部 no-store：正文、复验状态与最近使用时间随每次搜索与复验变化，不走只读热路径缓存。
   const KNOWLEDGE_SOURCE_TYPES = ['web', 'file', 'manual'];
   const KNOWLEDGE_DOC_STATUSES = ['valid', 'dead', 'changed', 'unverified', 'manual_invalid'];
   const KNOWLEDGE_MANUAL_STATUSES = ['valid', 'manual_invalid'];
-  const knowledgeDetailOrThrow = (id: string): KnowledgeDocumentDetailResponse => {
-    const detail = loadKnowledgeDetail(store, id);
+  const knowledgeDetailOrThrow = (
+    id: string,
+    slice: { offset?: number; length?: number } = {}
+  ): KnowledgeDocumentDetailResponse => {
+    const detail = loadKnowledgeDetail(store, id, slice);
     if (!detail) throw new NotFoundError('知识库文档不存在');
     return detail;
+  };
+  /** 详情正文分片参数：非数字/缺省按未指定处理（store 侧按 sliceBody 默认值）。 */
+  const knowledgeSliceFromQuery = (query: any): { offset?: number; length?: number } => {
+    const offset = Number(query?.offset);
+    const length = Number(query?.length);
+    return {
+      ...(Number.isFinite(offset) ? { offset } : {}),
+      ...(Number.isFinite(length) ? { length } : {}),
+    };
   };
 
   app.get(
@@ -2360,10 +2373,39 @@ export function createWebApp(
     })
   );
 
+  // 手动笔记：新建 manual 来源知识文档（标题可选，缺省取正文首行 / 前 40 字）。
+  app.post(
+    '/api/knowledge',
+    h((req: any, res: any) => {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const document = addManualKnowledge(store, {
+        title: body.title,
+        content: body.content,
+        source: body.source,
+      });
+      broadcast('knowledge', document.id);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(201).json({ document });
+    })
+  );
+
+  // 附件沉淀：把对话里的文本附件写进知识库（file 来源）；同附件重复沉淀复用文档并刷新正文。
+  app.post(
+    '/api/knowledge/from-attachment',
+    h((req: any, res: any) => {
+      const attachmentId = req.body?.attachmentId;
+      const { document, created } = depositAttachmentToKnowledge(store, runner.mediaService, attachmentId);
+      broadcast('knowledge', document.id);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(created ? 201 : 200).json({ document, created });
+    })
+  );
+
   app.get(
     '/api/knowledge/:id',
     h((req: any, res: any) => {
-      const detail = knowledgeDetailOrThrow(req.params.id);
+      // `?offset=&length=` 读取正文分片（缺省前 4000 字），供详情面板「读取更多」续读。
+      const detail = knowledgeDetailOrThrow(req.params.id, knowledgeSliceFromQuery(req.query));
       res.setHeader('Cache-Control', 'no-store');
       res.json(detail);
     })

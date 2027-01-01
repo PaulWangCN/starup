@@ -140,16 +140,26 @@ export function createKnowledgeCacheBackend(store: WebStore): SearchCacheBackend
   };
 }
 
-/** 文档详情：文档摘要 + 正文切片（默认前 4000 字）；文档不存在返回 null。 */
-export function loadKnowledgeDetail(store: WebStore, docId: string): KnowledgeDocumentDetailResponse | null {
+/** 文档详情正文分片参数：缺省按 `sliceBody` 默认（offset=0、length=4000、上限 20000）。 */
+export interface KnowledgeDetailSlice {
+  offset?: number;
+  length?: number;
+}
+
+/** 文档详情：文档摘要 + 正文切片（默认前 4000 字，可传 offset/length 读分片）；文档不存在返回 null。 */
+export function loadKnowledgeDetail(
+  store: WebStore,
+  docId: string,
+  slice: KnowledgeDetailSlice = {}
+): KnowledgeDocumentDetailResponse | null {
   const document = store.getKnowledgeDocument(String(docId ?? ''));
   if (!document) return null;
-  const slice = store.readKnowledgeBody(document.id);
+  const bodySlice = store.readKnowledgeBody(document.id, { offset: slice.offset, length: slice.length });
   return {
     document,
-    body: slice?.text ?? '',
-    bodyTruncated: !!slice?.truncated,
-    totalChars: slice?.totalChars ?? 0,
+    body: bodySlice?.text ?? '',
+    bodyTruncated: !!bodySlice?.truncated,
+    totalChars: bodySlice?.totalChars ?? 0,
   };
 }
 

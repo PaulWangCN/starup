@@ -59,6 +59,7 @@ import type {
   SteerSessionResponse,
   UsageSummary,
   KnowledgeDocumentDetailResponse,
+  KnowledgeDocumentSummary,
   KnowledgeListResponse,
   WebSearchConfigUpdate,
   WebSearchConfigView,
@@ -680,8 +681,23 @@ export const api = {
         offset: params.offset === undefined ? undefined : String(params.offset),
       })}`,
     ),
-  /** 知识文档详情（含正文切片）。 */
-  getKnowledgeDocument: (id: string) => request<KnowledgeDocumentDetailResponse>('GET', `/knowledge/${enc(id)}`),
+  /** 知识文档详情（含正文切片）；传 offset/length 可读取指定分片（缺省前 4000 字，单次上限 20000）。 */
+  getKnowledgeDocument: (id: string, opts: { offset?: number; length?: number } = {}) =>
+    request<KnowledgeDocumentDetailResponse>(
+      'GET',
+      `/knowledge/${enc(id)}${qs({
+        offset: opts.offset === undefined ? undefined : String(opts.offset),
+        length: opts.length === undefined ? undefined : String(opts.length),
+      })}`,
+    ),
+  /** 新建手动笔记（manual 来源）：标题可选，正文必填。 */
+  addKnowledgeNote: (body: { title?: string; content: string }) =>
+    request<{ document: KnowledgeDocumentSummary }>('POST', '/knowledge', body),
+  /** 把对话里的文本附件沉淀为知识库（file 来源）；重复沉淀复用同一文档并刷新正文。 */
+  depositKnowledgeFromAttachment: (attachmentId: string) =>
+    request<{ document: KnowledgeDocumentSummary; created: boolean }>('POST', '/knowledge/from-attachment', {
+      attachmentId,
+    }),
   /** 复核文档（web 来源重新检查链接可用性与内容变化；文件/手工来源只刷新校验时间）。 */
   revalidateKnowledge: (id: string) =>
     request<KnowledgeDocumentDetailResponse>('POST', `/knowledge/${enc(id)}/revalidate`, {}),
