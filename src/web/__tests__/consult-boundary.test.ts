@@ -341,7 +341,7 @@ describe('普通咨询的只读边界与独立开发任务', () => {
       .defs.map((def: { function: { name: string } }) => def.function.name).filter((name: string) => DELEGATE_READONLY_TOOL_NAMES.has(name));
     expect(visibleReadOnly).toContain('read');
     expect(tools(main)).toEqual(expect.arrayContaining(visibleReadOnly));
-    expect(tools(main)).not.toEqual(expect.arrayContaining(['memory_save', 'save_artifact', 'save_browser_evidence', 'report_review']));
+    expect(tools(main)).not.toEqual(expect.arrayContaining(['save_artifact', 'save_browser_evidence', 'report_review']));
 
     // 即使不依赖过滤，伪造隐藏工具调用仍不能执行写盘。
     rawAttempt = true;
@@ -514,7 +514,6 @@ describe('普通咨询的只读边界与独立开发任务', () => {
     const childResult = await Promise.race([settled, new Promise<string>((resolve) => setTimeout(() => resolve('STAGE_TIMEOUT'), 16_000))]);
     expect(childResult).toContain('只读子代理只能调用只读检索工具');
     expect(childResult).toContain('禁止调用 write');
-    expect(childResult).not.toContain('write_file');
     expect(fs.existsSync(path.join(cwd, 'escaped.txt'))).toBe(false);
     await waitIdle(sid);
     expect(store.listApprovals({ status: 'pending' })).toHaveLength(0);

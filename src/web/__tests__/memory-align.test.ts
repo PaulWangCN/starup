@@ -148,6 +148,21 @@ describe('长期记忆对齐 icex-dsh-memory', () => {
     expect(store.getMemory(id)).toBeNull();
   });
 
+  test('search 省略 scope 时跨全局 + 项目检索；显式 scope 只查该作用域', () => {
+    svc.runTool({ action: 'add', scope: 'global', kind: 'pref', text: '全局偏好：回答用中文' }, {});
+    svc.runTool({ action: 'add', scope: 'project', kind: 'project', text: '项目约定：发布前跑全量测试' }, { workspaceId: 'ws-1' });
+    const texts = (raw: string) => parse(raw).entries.map((e: any) => e.text).sort();
+    expect(texts(svc.runTool({ action: 'search', query: '' }, { workspaceId: 'ws-1' }))).toEqual(
+      ['全局偏好：回答用中文', '项目约定：发布前跑全量测试'].sort()
+    );
+    expect(texts(svc.runTool({ action: 'search', query: '', scope: 'global' }, { workspaceId: 'ws-1' }))).toEqual([
+      '全局偏好：回答用中文',
+    ]);
+    expect(texts(svc.runTool({ action: 'search', query: '', scope: 'project' }, { workspaceId: 'ws-1' }))).toEqual([
+      '项目约定：发布前跑全量测试',
+    ]);
+  });
+
   test('整理：合并近似重复到归档并支持恢复，7 天自动整理', () => {
     svc.create({ content: '项目使用 Node.js 24 运行时版本', scope: 'user', category: 'convention' });
     // 绕过 create 的 0.85 查重阈值，直接塞一条相似度介于阈值间的旧记录模拟历史重复

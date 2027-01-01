@@ -352,7 +352,7 @@ describe('Runner 接线：工具集、运行时注入与系统提示', () => {
       const roNames = ro.defs.map((d: any) => d.function.name);
       expect(roNames).toEqual(expect.arrayContaining(['knowledge_search', 'knowledge_read']));
       expect(ro.knowledge).toBe(runner.knowledgeTools);
-      for (const forbidden of ['write_file', 'edit_file', 'exec_command', 'delegate_task', 'start_task']) {
+      for (const forbidden of ['write', 'edit', 'bash', 'delegate_task', 'start_task']) {
         expect(roNames).not.toContain(forbidden);
       }
 

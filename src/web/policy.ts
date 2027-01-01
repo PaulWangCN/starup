@@ -4,13 +4,7 @@ import {
   PolicyEffect,
 } from './types';
 import { Store } from './store';
-import {
-  DELEGATE_READONLY_TOOL_NAMES,
-  LEGACY_MEMORY_TOOL_NAMES,
-  MEMORY_TOOL_NAMES,
-  canonicalToolName,
-  normalizeToolArgs,
-} from './tools';
+import { DELEGATE_READONLY_TOOL_NAMES, MEMORY_TOOL_NAMES } from './tools';
 
 export const AUTONOMY_SETTING_KEY = 'autonomy_policy';
 
@@ -88,9 +82,8 @@ export const AUTO_TOOLS = new Set([
   'report_review',
   'save_artifact',
   // 长期记忆具名工具（add_memory / search_memory / list_memories / update_memory / forget_memory /
-  // consolidate_memories），以及执行层过渡兼容的旧名（memory / memory_search / memory_save）。
+  // consolidate_memories）。
   ...MEMORY_TOOL_NAMES,
-  ...LEGACY_MEMORY_TOOL_NAMES,
   'compress',
   'decompress',
   'search_context',
@@ -108,7 +101,7 @@ export const AUTO_TOOLS = new Set([
   'complete_task',
   'record_verification',
 ]);
-/** 写入/编辑类工具（canonical 名）；旧名 write_file/edit_file 经 canonicalToolName 归一后同样命中。 */
+/** 写入/编辑类工具。 */
 const WRITE_TOOLS = new Set(['write', 'edit']);
 
 function clip(text: string, max = 240): string {
@@ -116,12 +109,9 @@ function clip(text: string, max = 240): string {
   return t.length > max ? `${t.slice(0, max)}…` : t;
 }
 
-/**
- * 写/改工具的审批展示文本：canonical 参数 content / new_string / old_string，
- * 并兼容旧键 newText / oldText（修复此前读取键与实际参数 old_text/new_text 不一致的 bug）。
- */
+/** 写/改工具的审批展示文本：参数 content / new_string / old_string。 */
 function editDetailText(args: Record<string, any>): string {
-  const v = args?.content ?? args?.new_string ?? args?.old_string ?? args?.newText ?? args?.oldText ?? '';
+  const v = args?.content ?? args?.new_string ?? args?.old_string ?? '';
   return typeof v === 'string' ? v : JSON.stringify(v) ?? String(v);
 }
 
@@ -344,10 +334,8 @@ export function assessToolCall(
   policy: AutonomyPolicy,
   opts: { consultExec?: boolean } = {}
 ): ToolAssessment {
-  // 工具命名对齐（方案 A）：入口先归一到 canonical 名与 canonical 参数（旧名/旧参数键过渡期兼容），
-  // 之后所有分支只认 canonical 名与归一后的参数，避免新旧名在权限分类/只读白名单/审批展示中漏判。
-  const name = canonicalToolName(toolName);
-  const args = normalizeToolArgs(name, argsRaw ?? {});
+  const name = typeof toolName === 'string' ? toolName : String(toolName ?? '');
+  const args: Record<string, any> = argsRaw && typeof argsRaw === 'object' ? argsRaw : {};
   // 只读子代理（delegate）：只能调用只读检索白名单；其他任何工具（含写入、执行、MCP、发布、递归 delegate_task）一律硬拒绝，
   // 不走 ask/审批，也不受自主权策略放宽。这是「工具集不提供」之外的第二道硬保障，防止模型幻觉调用。
   if (mode === 'delegate') {
@@ -365,7 +353,7 @@ export function assessToolCall(
       };
     }
     const allowText =
-      'read、glob、grep、list_dir（过渡兼容）、code_search、code_references、code_context、code_diagnostics、code_impact、search_memory、list_memories、fetch_url、web_search、web_fetch、knowledge_search、knowledge_read（memory_search 过渡兼容）';
+      'read、glob、grep、code_search、code_references、code_context、code_diagnostics、code_impact、search_memory、list_memories、web_search、web_fetch、knowledge_search、knowledge_read';
     return {
       category: 'exec',
       effect: 'deny',
@@ -460,7 +448,7 @@ export function assessToolCall(
       risk: 'medium',
     };
   }
-  // 联网搜索/抓取：只读检索外部公开网页，风险低；与 fetch_url 一致按「访问网络」策略控制（默认 auto，无需审批），只读子代理经白名单自动放行。
+  // 联网搜索/抓取：只读检索外部公开网页，风险低；按「访问网络」策略控制（默认 auto，无需审批），只读子代理经白名单自动放行。
   if (name === 'web_search') {
     const query = String(args?.query ?? '').trim();
     const site = typeof args?.site === 'string' && args.site.trim() ? `（站内：${clip(args.site.trim(), 80)}）` : '';
@@ -545,7 +533,6 @@ export function assessToolCall(
     name === 'read' ||
     name === 'glob' ||
     name === 'grep' ||
-    name === 'list_dir' ||
     name === 'code_search' ||
     name === 'code_references' ||
     name === 'code_context' ||
@@ -565,7 +552,7 @@ export function assessToolCall(
     };
   }
   if (WRITE_TOOLS.has(name)) {
-    const filePath = String(args.file_path ?? args.path ?? '');
+    const filePath = String(args.file_path ?? '');
     const actionKey = `write:${name}`;
     if (readonlyMode) {
       return {
@@ -645,18 +632,6 @@ export function assessToolCall(
       a.effect = 'deny';
     }
     return a;
-  }
-  if (name === 'fetch_url') {
-    return {
-      category: 'network',
-      effect: policy.network,
-      actionKey: 'network:fetch-url',
-      title: `访问网页：${clip(String(args.url ?? ''), 100)}`,
-      detail: String(args.url ?? ''),
-      target: String(args.url ?? ''),
-      effectText: '会发起外部网络请求，目标站点可以看到请求来源。',
-      risk: 'medium',
-    };
   }
   // MCP 或其他动态工具：归入 exec。
   return {

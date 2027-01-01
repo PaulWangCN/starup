@@ -13,7 +13,6 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { canonicalToolName, normalizeToolArgs } from './tools';
 
 export const AGENT_DOCS_BUDGET_CHARS = 12_000;
 export const AGENT_DOCS_MAX_FILE_CHARS = 6_000;
@@ -349,9 +348,7 @@ export class AgentDocTracker {
 }
 
 /**
- * 内置工具 canonical 名 → 承载文件/目录路径的 canonical 参数名（这些工具会触发祖先目录约定文档的按需加载）。
- * 键只用 canonical 工具名：旧名（read_file/write_file/edit_file/grep_search）与旧参数键（path 等）
- * 在 agentDocsTargetForToolCall 中先经 canonicalToolName + normalizeToolArgs 归一后同样能提取。
+ * 内置工具名 → 承载文件/目录路径的参数名（这些工具会触发祖先目录约定文档的按需加载）。
  */
 export const AGENT_DOCS_TOOL_PATH_ARGS: Readonly<Record<string, string>> = Object.freeze({
   read: 'file_path',
@@ -359,14 +356,12 @@ export const AGENT_DOCS_TOOL_PATH_ARGS: Readonly<Record<string, string>> = Objec
   edit: 'file_path',
   glob: 'path',
   grep: 'path',
-  list_dir: 'path',
   code_context: 'file',
 });
 
 /** 从工具名与原始参数中提取需要检查约定文档的目标路径；无路径参数或参数非法时返回 null。 */
 export function agentDocsTargetForToolCall(toolName: string, rawArguments: unknown): string | null {
-  const name = canonicalToolName(toolName);
-  const argKey = AGENT_DOCS_TOOL_PATH_ARGS[name];
+  const argKey = AGENT_DOCS_TOOL_PATH_ARGS[toolName];
   if (!argKey) return null;
   let args: any = rawArguments;
   if (typeof rawArguments === 'string') {
@@ -377,8 +372,7 @@ export function agentDocsTargetForToolCall(toolName: string, rawArguments: unkno
     }
   }
   if (!args || typeof args !== 'object') return null;
-  const normalized = normalizeToolArgs(name, args);
-  const target = normalized[argKey];
+  const target = args[argKey];
   return typeof target === 'string' && target.trim() ? target : null;
 }
 

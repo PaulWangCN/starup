@@ -42,44 +42,16 @@ import {
 const MEMORY_TOOL_ACTIONS = ['add', 'replace', 'forget', 'search', 'list', 'consolidate'];
 
 /**
- * 旧版本曾把「待裁决候选」写进摘要缓存：独立的 `[candidates]` 段（其后紧跟 `- (` 候选行）、
- * 候选判定提示行（旧版 `Judge each one with memory action=decide ...` 或具名工具版
- * `Judge each one with decide_memory_candidate ...`）、冷启动时的 `When pending candidate facts ...` 指引行，
- * 以及工具列表里的候选工具名（`action=search/list/candidates/add/consolidate/decide` 或
- * `list_memory_candidates` / `decide_memory_candidate`）。
- * 候选机制已移除：读到这种旧版摘要一律视为失效并重新生成覆盖，绝不注入旧候选段。
- *
- * 判定按旧版摘要的「固定结构行」（行首锚定）逐行匹配，不再对全文任意位置做字面量匹配：
- * 正式记忆行固定以 `- [kind] ` 开头，因此即使某条正式记忆的内容本身含 `[candidates]` / `action=decide` /
- * `decide_memory_candidate` / `Store: StarUp long-term memory` 等字面量，也不会被误判为旧版摘要。
+ * 摘要缓存格式校验：现行摘要一定包含具名记忆工具指引（正式摘要的工具列表行或冷启动指引行）。
+ * 历史版本缓存（候选机制时期）或其它非现行格式的缓存不含这些标记，读取时视为失效并重新生成覆盖。
  */
-const LEGACY_CANDIDATES_HEADER_RE = /^\[candidates\]$/;
-const LEGACY_CANDIDATE_ITEM_RE = /^- \(/;
-const LEGACY_JUDGE_HINT_RE = /^Judge each one with (?:memory action=decide|decide_memory_candidate) \(promote or dismiss/;
-const LEGACY_COLDSTART_HINT_RE =
-  /^When pending candidate facts are listed in later sessions, judge each (?:with memory action=decide|one with decide_memory_candidate) \(promote or dismiss/;
-const LEGACY_STORE_LINE_RE = /^Store: StarUp long-term memory/;
-const LEGACY_STORE_ACTIONS = '(action=search/list/candidates/add/consolidate/decide)';
-const LEGACY_STORE_NAMED_TOOLS = ['list_memory_candidates', 'decide_memory_candidate'];
+const DIGEST_FORMAT_MARKERS = [
+  'Use search_memory to look up durable facts',
+  'Use search_memory / list_memories / add_memory / update_memory / forget_memory / consolidate_memories',
+];
 
-export function isLegacyCandidateDigest(block: string): boolean {
-  const lines = String(block || '').split(/\r?\n/);
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i].replace(/\s+$/, '');
-    // `[candidates]` 段头需紧跟旧格式候选行（`- (c1, s-old) …`）才判定为旧版结构，避免单行文字巧合。
-    if (LEGACY_CANDIDATES_HEADER_RE.test(line) && LEGACY_CANDIDATE_ITEM_RE.test((lines[i + 1] || '').replace(/^\s+/, ''))) {
-      return true;
-    }
-    if (LEGACY_JUDGE_HINT_RE.test(line)) return true;
-    if (LEGACY_COLDSTART_HINT_RE.test(line)) return true;
-    if (
-      LEGACY_STORE_LINE_RE.test(line) &&
-      (line.includes(LEGACY_STORE_ACTIONS) || LEGACY_STORE_NAMED_TOOLS.some((name) => line.includes(name)))
-    ) {
-      return true;
-    }
-  }
-  return false;
+function isCurrentDigestBlock(block: string): boolean {
+  return DIGEST_FORMAT_MARKERS.some((marker) => block.includes(marker));
 }
 
 const SCOPES: MemoryScope[] = ['user', 'project', 'reference', 'session'];
@@ -529,8 +501,7 @@ export class WebMemoryService {
   /**
    * 取本会话的记忆摘要块。首次调用时按当前正式记忆生成并落库，之后同一会话复用同一份文本；
    * 相关写操作（记忆增删改、整理、设置变化）会删除缓存，使下一轮重新生成。
-   * 读取缓存时若发现旧版摘要的固定结构行（[candidates] 段 / 旧的候选裁决提示 / 含候选工具名的工具列表），
-   * 视为失效并重新生成覆盖；正式记忆内容含相同字面量不会误判。
+   * 读取缓存时若缓存不含现行具名工具指引（例如候选机制时期的历史缓存），视为失效并重新生成覆盖。
    * 无正式记忆时返回最小记忆指引块（冷启动），不再返回空串。
    * opts.touch=true 时刷新被注入记忆的 lastUsedAt/useCount。
    */
@@ -545,10 +516,10 @@ export class WebMemoryService {
     this.maybeAutoConsolidate();
     if (!opts.refresh) {
       const cached = this.store.getMemoryDigest(sid);
-      if (cached && cached.block && !isLegacyCandidateDigest(cached.block)) {
+      if (cached && cached.block && isCurrentDigestBlock(cached.block)) {
         return { block: cached.block, memories: [], tokens: Math.ceil(cached.block.length / 4) };
       }
-      // 旧版（按固定结构行判定的）含候选摘要不注入：落到下面重新生成，并由 saveMemoryDigest 覆盖为不含候选的摘要。
+      // 非现行格式的缓存不注入：落到下面重新生成，并由 saveMemoryDigest 覆盖。
     }
     const ws = workspaceId || null;
     const all = this.store.listMemories({ enabled: true, limit: 2000 });
@@ -704,15 +675,14 @@ export class WebMemoryService {
 
   /**
    * 统一记忆工具内核（单工具多 action）：具名记忆工具（add_memory / search_memory / list_memories /
-   * update_memory / forget_memory / consolidate_memories）与旧名 memory / memory_search / memory_save
-   * 都由 tools.ts 归一成同一组 action 参数后进入这里。返回与 icex-dsh-memory 工具同构的 JSON 字符串
-   * ：`{ok, action, duplicateOf?, reason?, entries:[{id,kind,text,src,scope}]}`。
+   * update_memory / forget_memory / consolidate_memories）由 tools.ts 组装成同一组 action 参数后进入这里。
+   * 返回与 icex-dsh-memory 工具同构的 JSON 字符串：`{ok, action, duplicateOf?, reason?, entries:[{id,kind,text,src,scope}]}`。
    * 参数错误不抛异常，以 `{ok:false, reason}` 返回，便于模型自愈。
    */
   runTool(
     args: Record<string, unknown> | null | undefined,
     ctx: MemoryToolContext = {},
-    opts: { readonly?: boolean; legacy?: boolean } = {}
+    opts: { readonly?: boolean } = {}
   ): string {
     const a = args && typeof args === 'object' ? args : {};
     const action = typeof a.action === 'string' ? a.action.trim().toLowerCase() : '';
@@ -732,7 +702,9 @@ export class WebMemoryService {
         case 'search': {
           const query = normalizeMemoryText(a.query ?? '');
           const limit = clampInt(a.limit, 1, 50, 10);
-          const pool = opts.legacy ? this.allRelevantEntries(ctx) : this.scopedEntries(scope, ctx);
+          // 显式指定 scope 时只查该作用域；省略 scope 时跨全局 + 项目检索（与 search_memory 工具描述一致）。
+          const scopeGiven = a.scope === 'global' || a.scope === 'project';
+          const pool = scopeGiven ? this.scopedEntries(scope, ctx) : this.allRelevantEntries(ctx);
           // 与插件 searchEntries 一致：按写入先后（旧→新）传入，同分时越新越靠前；空查询不过滤、返回最新 limit 条。
           const ordered = [...pool].sort((x, y) => x.createdAt - y.createdAt || x.updatedAt - y.updatedAt);
           const hits = rankMemoryEntries(ordered, query, { limit, text: (m) => m.content });
@@ -741,7 +713,7 @@ export class WebMemoryService {
         }
         case 'list': {
           const limit = clampInt(a.limit, 1, 100, 20);
-          const pool = opts.legacy ? this.allRelevantEntries(ctx) : this.scopedEntries(scope, ctx);
+          const pool = this.scopedEntries(scope, ctx);
           const ordered = [...pool].sort((x, y) => x.createdAt - y.createdAt || x.updatedAt - y.updatedAt).reverse();
           return this.jsonResult(true, 'list', ordered.slice(0, limit).map((m) => this.toolView(m)));
         }
