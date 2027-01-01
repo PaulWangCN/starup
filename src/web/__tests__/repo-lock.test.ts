@@ -236,13 +236,15 @@ describe('withRepoLock 互斥语义', () => {
   test('等待超时抛 RepoLockTimeoutError，超时者不执行 fn，且不阻塞后续排队者', async () => {
     const { repo } = makeRepo('repo-timeout');
     const holder = deferred();
+    const entered = deferred();
     let fn2Called = false;
     const p1 = withRepoLock(repo, async () => {
+      entered.resolve();
       await holder.promise;
       return 'held';
     });
-    // 等 p1 真正拿到锁
-    await sleep(30);
+    // 确定性等待 p1 真正进入临界区（固定 sleep 在高负载下可能先于 p1 拿到锁而竞态）
+    await entered.promise;
     const key = await repoLockKeyFor(repo);
 
     const timedOut = withRepoLock(
