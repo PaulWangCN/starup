@@ -440,8 +440,7 @@
   border-color: var(--warn-border);
 }
 
-.task-pause-actions,
-.task-reply-actions {
+.task-pause-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -491,13 +490,6 @@
 }
 .task-verification-rework .task-pause-actions {
   margin-top: 8px;
-}
-
-.task-accept-note {
-  margin: 7px 0 0;
-  font-size: 12px;
-  line-height: 1.65;
-  color: var(--text-2);
 }
 
 /* ---------- 已完成（概览主列顶部的交付结果面板） ---------- */
@@ -559,18 +551,6 @@
   flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
-}
-
-.task-reply-box {
-  margin-top: 13px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--border);
-}
-.task-reply-box label {
-  display: block;
-  font-size: 11.5px;
-  color: var(--text-3);
-  margin-bottom: 6px;
 }
 
 /* ---------- 计划：草稿编辑 ---------- */
@@ -1136,21 +1116,6 @@
   gap: 6px;
   font-size: 12px;
   color: var(--text);
-}
-
-/* 未解决项勾选框（验收卡片「处理未解决」多选） */
-.task-verify-finding-check {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-.task-verify-finding-check:disabled {
-  cursor: wait;
-  opacity: 0.6;
 }
 
 .task-verify-finding-title {
@@ -1761,166 +1726,6 @@
 }
 
 /* 审批：风险、影响与可展开详情 */
-
-/* 验收：数据驱动的交付摘要 */
-
-.task-accept-stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
-  gap: 9px;
-  margin: 12px 0;
-}
-
-.task-accept-stats > div {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 9px 11px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: var(--bg-muted);
-  min-width: 0;
-}
-
-.task-accept-stats span {
-  font-size: 11px;
-  color: var(--text-3);
-  letter-spacing: 0.02em;
-}
-
-.task-accept-stats strong {
-  font-size: 13px;
-  font-weight: 650;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.task-accept-stats strong.is-pass {
-  color: var(--success);
-}
-
-.task-accept-stats strong.is-fail {
-  color: var(--danger);
-}
-
-.task-accept-stats strong.is-warn {
-  color: var(--warn);
-}
-
-.task-accept-verdict {
-  margin: 0 0 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border-subtle);
-  border-left-width: 3px;
-  border-radius: 9px;
-  background: var(--bg-muted);
-  font-size: 12.5px;
-  line-height: 1.65;
-}
-
-.task-accept-verdict > strong {
-  display: block;
-  font-size: 12.5px;
-  margin-bottom: 3px;
-}
-
-.task-accept-verdict p {
-  margin: 3px 0 0;
-  color: var(--text-2);
-  white-space: pre-wrap;
-}
-
-.task-accept-verdict.is-pass {
-  border-left-color: var(--success);
-}
-
-.task-accept-verdict.is-pass > strong {
-  color: var(--success);
-}
-
-.task-accept-verdict.is-fail,
-.task-accept-verdict.is-warn {
-  border-left-color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 7%, transparent);
-}
-
-.task-accept-verdict.is-fail {
-  border-left-color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 7%, transparent);
-}
-
-.task-accept-verdict.is-fail > strong {
-  color: var(--danger);
-}
-
-.task-accept-verdict.is-warn > strong {
-  color: var(--warn);
-}
-
-.task-accept-issues {
-  margin-top: 8px;
-  padding-top: 7px;
-  border-top: 1px dashed var(--border-subtle);
-}
-
-.task-accept-issues > span {
-  font-size: 11.5px;
-  font-weight: 650;
-  color: var(--text-3);
-}
-
-.task-accept-issues ul {
-  margin: 4px 0 0;
-  padding-left: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.task-accept-issues li {
-  color: var(--text-2);
-  line-height: 1.65;
-  overflow-wrap: anywhere;
-}
-
-/* 旧格式 issues 的勾选框（「处理未解决」多选） */
-.task-accept-issue-check {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  cursor: pointer;
-}
-
-.task-accept-issue-check > input {
-  flex: none;
-  width: 13px;
-  height: 13px;
-  margin: 3px 0 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-.task-accept-issue-check > span {
-  min-width: 0;
-}
-
-/* 结构化验证记录嵌入验收卡片（结构解析出的结论，列宽更紧凑） */
-.task-accept-verdict .task-verify-record-verdict {
-  display: block;
-  margin-bottom: 3px;
-  font-size: 12.5px;
-}
-
-.task-accept-verdict.is-pass .task-verify-record-verdict {
-  color: var(--success);
-}
-
-.task-accept-verdict.is-fail .task-verify-record-verdict {
-  color: var(--danger);
-}
 
 @media (max-width: 900px) {
   .task-crumbs {
@@ -2656,58 +2461,6 @@ details[open] > .task-fold-summary > .task-fold-chev {
   transform: rotate(180deg);
 }
 
-/* 验收决定区（主列顶部面板）：一句话结论 + 主操作 + 可展开详情 */
-.task-now-decision {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--bg-panel);
-}
-.task-now-verdict-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  font-weight: 650;
-  color: var(--text-2);
-  line-height: 1.55;
-}
-.task-now-verdict-line > svg {
-  flex: none;
-  color: var(--text-3);
-}
-.task-now-verdict-line.is-pass {
-  color: var(--success);
-}
-.task-now-verdict-line.is-pass > svg {
-  color: var(--success);
-}
-.task-now-verdict-line.is-fail {
-  color: var(--danger);
-}
-.task-now-verdict-line.is-fail > svg {
-  color: var(--danger);
-}
-.task-now-verdict-line.is-warn {
-  color: var(--warn);
-}
-.task-now-sub {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.65;
-  color: var(--text-2);
-}
-.task-now-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 5px;
-}
 .task-now-details {
   margin-top: 12px;
   padding-top: 10px;

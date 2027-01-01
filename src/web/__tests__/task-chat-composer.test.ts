@@ -105,7 +105,7 @@ describe('buildTaskMessagePayload：发送 / 插话参数组装', () => {
 });
 
 describe('taskModelMissing：无可用模型守卫', () => {
-  test('会话已加载但 model === null 时视为缺模型（发送 / 插话 / 处理未解决都要先拦）', () => {
+  test('会话已加载但 model === null 时视为缺模型（发送 / 插话都要先拦）', () => {
     expect(composer.taskModelMissing({ model: null })).toBe(true);
   });
 
