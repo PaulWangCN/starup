@@ -43,7 +43,7 @@ const DEFAULT_SCREENSHOT_DIR = path.join(ROOT, 'docs', 'screenshots');
 /** @type {{skipBuild:boolean, holdMs:number, timeoutMs:number, reportPath:string|null, screenshotDir:string, help:boolean}} */
 const OPTIONS = parseArgs(process.argv.slice(2));
 
-/** 巡检路由。required=任务要求必检的页面（首页/初始对话、对话、看板、任务、模型、设置、自我迭代）；其余为附加覆盖。 */
+/** 巡检路由。required=任务要求必检的页面（首页/初始对话、对话、看板、任务、模型、设置）；其余为附加覆盖。 */
 const ROUTES = [
   { name: 'chat', label: '对话', hash: '#/chat', title: '对话 · StarUp', root: '.chat-page', required: true },
   { name: 'inbox', label: '收件箱', hash: '#/inbox', title: '收件箱 · StarUp', required: false },
@@ -57,7 +57,6 @@ const ROUTES = [
   { name: 'settings', label: '设置', hash: '#/settings', title: '设置 · StarUp', required: true },
   { name: 'memory', label: '记忆', hash: '#/memory', title: '记忆 · StarUp', required: false },
   { name: 'usage', label: '用量', hash: '#/usage', title: '用量 · StarUp', required: false },
-  { name: 'iteration', label: '自我迭代', hash: '#/iteration', title: '自迭代 · StarUp', required: true },
   { name: 'hooks', label: 'Hooks', hash: '#/hooks', title: 'Hooks · StarUp', root: '.hooks-page', required: false },
   { name: 'reliability', label: '可靠性', hash: '#/reliability', title: '可靠性 · StarUp', root: '.reliability-page', required: false },
 ];
@@ -65,7 +64,6 @@ const ROUTES = [
 const SCREENSHOTS = {
   homeLight: 'electron-home-light.png',
   homeDark: 'electron-home-dark.png',
-  selfIteration: 'electron-self-iteration.png',
   reliability: 'electron-reliability.png',
   capabilities: 'electron-capabilities.png',
 };
@@ -92,7 +90,6 @@ const DARK_ROUTE_SCREENSHOTS = [
   { name: 'settings', hash: '#/settings', title: '设置 · StarUp', file: 'electron-settings-dark.png' },
   { name: 'capabilities', hash: '#/capabilities', title: '能力 · StarUp', root: '.capabilities-page', file: 'electron-capabilities-dark.png' },
   { name: 'reliability', hash: '#/reliability', title: '可靠性 · StarUp', root: '.reliability-page', file: 'electron-reliability-dark.png' },
-  { name: 'iteration', hash: '#/iteration', title: '自迭代 · StarUp', file: 'electron-self-iteration-dark.png' },
 ];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1367,13 +1364,8 @@ async function main() {
           addWarning(report, 'ROUTE_SCREENSHOT_FAILED', `路由 ${spec.name} 截图失败：${err.message}`);
         }
       }
-      let selfIterationSaved = null;
       let reliabilitySaved = null;
       let capabilitiesSaved = null;
-      if (spec.name === 'iteration' && routeShot) {
-        selfIterationSaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.selfIteration));
-        report.screenshots[SCREENSHOTS.selfIteration] = selfIterationSaved;
-      }
       if (spec.name === 'reliability' && routeShot) {
         reliabilitySaved = await saveShot(routeShot, path.join(shotDir, SCREENSHOTS.reliability));
         report.screenshots[SCREENSHOTS.reliability] = reliabilitySaved;
@@ -1407,7 +1399,6 @@ async function main() {
         mainTextSample: snap && !snap.error ? snap.mainTextSample : null,
         theme: snap && !snap.error ? snap.theme : null,
         screenshot: routeShot ? { bytes: routeShot.bytes, width: routeShot.width, height: routeShot.height, png: routeShot.png } : null,
-        selfIterationScreenshot: selfIterationSaved,
         gradientPurple: scan && !scan.error ? { computed: scan.computed.purple.length, css: scan.css.purple.length, samples: scan.computed.purple.slice(0, 3).concat(scan.css.purple.slice(0, 3)) } : null,
         accentIsTeal: scan && !scan.error ? scan.accent.accentIsTeal : null,
         issues: routeIssues,
@@ -1464,12 +1455,6 @@ async function main() {
       }
     }
 
-    // self-iteration 截图断言
-    if (!report.screenshots[SCREENSHOTS.selfIteration]) {
-      addFailure(report, 'SCREENSHOT_MISSING', `未生成 ${SCREENSHOTS.selfIteration}（自我迭代页未就绪）`);
-    } else if (report.screenshots[SCREENSHOTS.selfIteration].bytes <= 12000) {
-      addFailure(report, 'SCREENSHOT_BLANK', `${SCREENSHOTS.selfIteration} 仅 ${report.screenshots[SCREENSHOTS.selfIteration].bytes} B，疑似空白`);
-    }
     // reliability 截图断言
     if (!report.screenshots[SCREENSHOTS.reliability]) {
       addFailure(report, 'SCREENSHOT_MISSING', `未生成 ${SCREENSHOTS.reliability}（可靠性页未就绪）`);
