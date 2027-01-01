@@ -13,6 +13,15 @@ import { randomUUID } from 'crypto';
 import { WebStore } from './store';
 import { describeGrant, isScopedApprovalDecision, resolveGrantForDecision } from './approvalGrants';
 import {
+  DEFAULT_RUNTIME_DRAIN_TIMEOUT_MS,
+  isRuntimeDrainMode,
+  type RuntimeControl,
+  type RuntimeControlStatus,
+  type RuntimeDrainMode,
+  type RuntimeDrainOptions,
+} from './runtimeControl';
+import { INTERRUPTED_BY_UPDATE_HALF_BAKED_REASON } from './taskPhase';
+import {
   Agent,
   AgentQuestion,
   ApprovalDecision,
@@ -287,6 +296,8 @@ interface RunState {
   outcome: Promise<WorkflowTurnResult>;
   resolveOutcome: (result: WorkflowTurnResult) => void;
   workflow?: WorkflowRunInfo;
+  /** 本 run 归属的任务 id（任务会话本身 / 步骤会话的父任务）；普通对话为 null。用于 runtime_claims 认领。 */
+  claimTaskId?: string | null;
   /** 仅只读子代理委派的运行存在。 */
   delegation?: DelegationRunInfo;
   /** 本轮系统指令（不落库）：由编排器经 runWorkflowTurn opts.systemDirective 传入，拼进本轮 system prompt。 */
@@ -702,10 +713,62 @@ function browserRequestValidator(): ReturnType<typeof createBrowserRequestValida
   return sharedBrowserRequestValidator;
 }
 
+/** drain 静默窗口：活跃 run 归零后再等一小会儿，避免续推（setImmediate）还没落定就把进程收掉。 */
+export const RUNTIME_DRAIN_QUIET_MS = 80;
+
+/** 排空门禁拒绝文案（ConflictError；编排器据此识别为「应用更新中断」）。 */
+export const RUNTIME_DRAINING_REJECTION =
+  '运行时正在排空（应用更新中），暂不启动新的运行；稍后新版本运行时接管后会自动继续';
+
+/** WebRunner 构造选项（第 4 个可选参数，不破坏既有构造调用）。 */
+export interface WebRunnerOptions {
+  /** 运行时实例 id（版本化 runtime 进程身份）；缺省用稳定的本地 id `local-<pid>`。 */
+  runtimeId?: string;
+  /** 运行器版本号（供 RuntimeControl 报告）；缺省读取 package.json。 */
+  version?: string;
+}
+
+/** 排空状态快照（getDrainState / getStatus）。 */
+export interface RuntimeDrainState {
+  draining: boolean;
+  mode: RuntimeDrainMode | null;
+  activeRuns: number;
+  activeTaskIds: string[];
+}
+
+function runnerPackageVersion(): string {
+  try {
+    return String(require('../../package.json').version || '0.0.0');
+  } catch {
+    return '0.0.0';
+  }
+}
+
 export class WebRunner {
   private store: WebStore;
   private mcp: McpManager;
   private onInvalidate?: SessionInvalidator;
+  /** 运行时实例 id：任务认领（runtime_claims）与 drain 均以它标识本进程。 */
+  readonly runtimeId: string;
+  /** 运行器版本（RuntimeControl 报告用）。 */
+  readonly runtimeVersion: string;
+  /** 当前排空模式；null 表示未排空（且不可回到未排空——drain 一旦开始就持续到进程退出）。 */
+  private drainMode: RuntimeDrainMode | null = null;
+  private drainPromise: Promise<void> | null = null;
+  private drainFinish: (() => void) | null = null;
+  private drainTimeoutTimer: NodeJS.Timeout | null = null;
+  private drainQuietTimer: NodeJS.Timeout | null = null;
+  private drainQuietMs = RUNTIME_DRAIN_QUIET_MS;
+  /** 因排空超时被强制中止的任务（可能半成品），供编排器写「更新中断」时标注。 */
+  private drainInterruptedTasks = new Set<string>();
+  /**
+   * 正在执行收尾（session_end hooks、onTaskRunSettled 触发、pendingAutoFlow 触发）的 run 数。
+   * 排空必须等它归零：这些收尾里编排器才会决定续推还是落「更新中断」，抢在它之前关进程会丢状态。
+   */
+  private settlePending = 0;
+  /** 自动启动冻结开关（更新时机策略）：冻结期间 autoFlow 自动开始不启动新任务，记入待启动队列。 */
+  private autoStartFrozen = false;
+  private pendingAutoStart: string[] = [];
 
   private runs = new Map<string, RunState>();
   /** 对话轮内 start_task 建好的任务 → 发起它的 runId；该 run 收尾（runs.delete + run_end）后由 finally 触发自动流程。 */
@@ -777,10 +840,13 @@ export class WebRunner {
   /** 对话图片附件的校验、存储与给模型读取 data URL 的服务。 */
   readonly mediaService: ChatMediaService;
 
-  constructor(store: WebStore, mcp: McpManager, onInvalidate?: SessionInvalidator) {
+  constructor(store: WebStore, mcp: McpManager, onInvalidate?: SessionInvalidator, options: WebRunnerOptions = {}) {
     this.store = store;
     this.mcp = mcp;
     this.onInvalidate = onInvalidate;
+    const rawRuntimeId = typeof options.runtimeId === 'string' ? options.runtimeId.trim() : '';
+    this.runtimeId = rawRuntimeId || `local-${process.pid}`;
+    this.runtimeVersion = (typeof options.version === 'string' && options.version.trim()) || runnerPackageVersion();
     this.events = new TaskEventLog(store);
     this.mediaService = new ChatMediaService(store);
     this.contextService = new WebContextService(
@@ -814,6 +880,264 @@ export class WebRunner {
 
   isSessionRunning(sessionId: string): boolean {
     return this.runs.has(sessionId);
+  }
+
+  // ---------------------------------------------------------------- 运行时排空（drain）
+
+  /** 本 runtime 是否正在排空（不再接受新 run）。 */
+  isDraining(): boolean {
+    return this.drainMode !== null;
+  }
+
+  /** 活跃 run 快照：activeTaskIds 为这些 run 归属的任务 id（去重，不含普通会话）。 */
+  private activeRunSnapshot(): { activeRuns: number; activeTaskIds: string[] } {
+    const taskIds = new Set<string>();
+    for (const [sessionId, run] of this.runs) {
+      const fromWorkflow = run.claimTaskId ?? run.workflow?.taskId;
+      if (typeof fromWorkflow === 'string' && fromWorkflow) {
+        taskIds.add(fromWorkflow);
+        continue;
+      }
+      try {
+        const row = this.store.getSessionRow(sessionId);
+        if (!row) continue;
+        if (row.kind === 'task') taskIds.add(row.id);
+        else if (row.parentTaskId) taskIds.add(row.parentTaskId);
+      } catch {
+        /* 行读取失败时不计入任务列表 */
+      }
+    }
+    return { activeRuns: this.runs.size, activeTaskIds: [...taskIds] };
+  }
+
+  getDrainState(): RuntimeDrainState {
+    const snap = this.activeRunSnapshot();
+    return {
+      draining: this.drainMode !== null,
+      mode: this.drainMode,
+      activeRuns: snap.activeRuns,
+      activeTaskIds: snap.activeTaskIds,
+    };
+  }
+
+  /** RuntimeControl 约定的状态查询。 */
+  getStatus(): RuntimeControlStatus {
+    return this.activeRunSnapshot();
+  }
+
+  /** 运行时控制面实现（/api/runtime/status 与 /api/runtime/drain 由它委托回本 runner）。 */
+  getRuntimeControl(opts: { runtimeId?: string; version?: string } = {}): RuntimeControl {
+    const runtimeId = (typeof opts.runtimeId === 'string' && opts.runtimeId.trim()) || this.runtimeId;
+    const version = (typeof opts.version === 'string' && opts.version.trim()) || this.runtimeVersion;
+    return {
+      runtimeId,
+      version,
+      getStatus: () => this.getStatus(),
+      isDraining: () => this.isDraining(),
+      beginDrain: (o) => this.beginDrain(o),
+    };
+  }
+
+  /**
+   * 进入排空（幂等）。resolve 时机：
+   * - finish-tasks：本 runtime 已 claim 的任务可继续跑完（含续推轮），其它新 run 一律拒绝；
+   *   活跃 run 全部结束后再过一小段静默窗口（避免续推回调尚未落定）resolve；
+   * - pause-at-boundary：全部拒绝（含已 claim 任务），立即中止活跃 run，等它们结束并被 park 后 resolve；
+   * - 到 timeout：强制中止活跃 run、标记「可能半成品」并把受影响任务置为「更新中断」暂停，然后 resolve。
+   */
+  beginDrain(opts: RuntimeDrainOptions & { quietMs?: number }): Promise<void> {
+    if (this.drainPromise) return this.drainPromise;
+    const mode: RuntimeDrainMode = isRuntimeDrainMode(opts?.mode) ? opts.mode : 'finish-tasks';
+    const rawTimeout = Number(opts?.timeoutMs);
+    const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 0 ? rawTimeout : DEFAULT_RUNTIME_DRAIN_TIMEOUT_MS;
+    const rawQuiet = Number(opts?.quietMs);
+    this.drainQuietMs = Number.isFinite(rawQuiet) && rawQuiet >= 0 ? rawQuiet : RUNTIME_DRAIN_QUIET_MS;
+    this.drainMode = mode;
+    // 排空期间不再自动开始新任务（autoFlow 自动启动统一进待启动队列）。
+    this.autoStartFrozen = true;
+    this.drainPromise = new Promise<void>((resolve) => {
+      this.drainFinish = () => {
+        if (!this.drainFinish) return;
+        this.drainFinish = null;
+        if (this.drainTimeoutTimer) {
+          clearTimeout(this.drainTimeoutTimer);
+          this.drainTimeoutTimer = null;
+        }
+        if (this.drainQuietTimer) {
+          clearTimeout(this.drainQuietTimer);
+          this.drainQuietTimer = null;
+        }
+        resolve();
+      };
+      this.drainTimeoutTimer = setTimeout(() => {
+        this.drainTimeoutTimer = null;
+        this.forceAbortForDrainTimeout();
+        this.completeDrain();
+      }, timeoutMs);
+      this.drainTimeoutTimer.unref?.();
+    });
+    if (mode === 'pause-at-boundary') this.abortActiveRunsForDrain();
+    this.scheduleDrainCheck();
+    return this.drainPromise;
+  }
+
+  /** 该任务是否因排空超时被强制中止（可能半成品）。 */
+  wasDrainTimeoutInterrupted(taskId: string): boolean {
+    return !!taskId && this.drainInterruptedTasks.has(taskId);
+  }
+
+  /** 收尾 drain：释放本 runtime 的任务认领并 resolve。 */
+  private completeDrain(): void {
+    if (!this.drainFinish) return;
+    try {
+      this.store.releaseClaimsForRuntime(this.runtimeId);
+    } catch {
+      /* 认领释放失败不影响排空收尾 */
+    }
+    this.drainFinish();
+  }
+
+  private abortActiveRunsForDrain(): void {
+    for (const run of [...this.runs.values()]) {
+      run.stopRequested = true;
+      try {
+        if (!run.controller.signal.aborted) run.controller.abort();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /** 超时强杀：中止活跃 run，落「可能半成品」标记与暂停（持久化，供新版本自动续跑时提示）。 */
+  private forceAbortForDrainTimeout(): void {
+    const targets = new Map<string, string>(); // taskId → sessionId
+    for (const [sessionId, run] of this.runs) {
+      const taskId = run.claimTaskId ?? run.workflow?.taskId ?? null;
+      if (taskId) targets.set(taskId, sessionId);
+    }
+    for (const taskId of targets.keys()) this.drainInterruptedTasks.add(taskId);
+    this.abortActiveRunsForDrain();
+    const t = Date.now();
+    for (const taskId of targets.keys()) {
+      try {
+        const plan = this.store.getTaskPlan(taskId);
+        if (
+          plan &&
+          plan.acceptedAt == null &&
+          (plan.status === 'planning' || plan.status === 'executing' || plan.status === 'review') &&
+          plan.pauseKind !== 'interrupted_by_update'
+        ) {
+          this.store.upsertTaskPlan({
+            ...plan,
+            status: 'paused',
+            pauseKind: 'interrupted_by_update',
+            pauseReason: INTERRUPTED_BY_UPDATE_HALF_BAKED_REASON,
+            error: null,
+            updatedAt: t,
+          });
+        }
+      } catch {
+        /* ignore */
+      }
+      try {
+        this.events.record(taskId, {
+          type: 'paused',
+          phase: 'system',
+          actorKind: 'system',
+          actorName: '运行时',
+          title: '应用更新：运行时排空超时，已强制中止本轮',
+          detail: INTERRUPTED_BY_UPDATE_HALF_BAKED_REASON,
+          status: 'waiting',
+          payload: { pauseKind: 'interrupted_by_update', autoResume: true, halfBaked: true, kind: 'runtime_drain_timeout' },
+        });
+      } catch {
+        /* ignore */
+      }
+      try {
+        this.invalidate('tasks', taskId);
+        this.invalidate('sessions', taskId);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  /** 活跃 run 归零后等静默窗口再复查：窗口内若又起了续推 run（finish-tasks）则继续等。 */
+  private scheduleDrainCheck(): void {
+    if (!this.drainMode || !this.drainFinish || this.drainQuietTimer) return;
+    // 还有 run 在收尾（session_end hooks / onTaskRunSettled / pendingAutoFlow 的 setImmediate）→ 不能算空。
+    if (this.runs.size > 0 || this.settlePending > 0) return;
+    if (this.drainQuietMs <= 0) {
+      this.completeDrain();
+      return;
+    }
+    this.drainQuietTimer = setTimeout(() => {
+      this.drainQuietTimer = null;
+      if (!this.drainFinish) return;
+      if (this.runs.size > 0 || this.settlePending > 0) return;
+      this.completeDrain();
+    }, this.drainQuietMs);
+    this.drainQuietTimer.unref?.();
+  }
+
+  /**
+   * 排空门禁判定（beginRun 入口用，也可供外部预检）：返回 null 表示允许启动新 run，否则返回拒绝原因。
+   * finish-tasks：本 runtime 已认领的任务放行（老任务在本进程跑完），其余拒绝；
+   * pause-at-boundary：全部拒绝（含已认领任务）。
+   */
+  drainGateReason(taskId: string | null): string | null {
+    if (!this.drainMode) return null;
+    if (this.drainMode === 'finish-tasks' && taskId) {
+      let claim: { runtimeId: string } | null = null;
+      try {
+        claim = this.store.getTaskClaim(taskId);
+      } catch {
+        claim = null;
+      }
+      if (claim && claim.runtimeId === this.runtimeId) return null;
+    }
+    return RUNTIME_DRAINING_REJECTION;
+  }
+
+  /** beginRun 入口门禁：排空期间拒绝新 run（抛 ConflictError，文案含「运行时正在排空」）。 */
+  private assertRunnableWhileDraining(taskId: string | null): void {
+    const reason = this.drainGateReason(taskId);
+    if (reason) throw new ConflictError(reason);
+  }
+
+  // ---------------------------------------------------------------- 自动启动冻结（更新时机策略）
+
+  /** 冻结/解冻 autoFlow 自动开始：冻结期间不启动新任务并记入待启动队列，解冻后按序补启动。 */
+  setAutoStartFrozen(frozen: boolean): { frozen: boolean; pending: number } {
+    this.autoStartFrozen = !!frozen;
+    if (!this.autoStartFrozen && this.pendingAutoStart.length > 0) {
+      const queued = this.pendingAutoStart.splice(0, this.pendingAutoStart.length);
+      for (const taskId of queued) {
+        setImmediate(() => {
+          try {
+            this.onAutoFlowTask?.(taskId);
+          } catch {
+            /* 编排错误由编排器写入工作流状态 */
+          }
+        });
+      }
+    }
+    return { frozen: this.autoStartFrozen, pending: this.pendingAutoStart.length };
+  }
+
+  isAutoStartFrozen(): boolean {
+    return this.autoStartFrozen;
+  }
+
+  /** 冻结期间被推迟的自动开始任务 id（按入队顺序）。 */
+  listPendingAutoStart(): string[] {
+    return [...this.pendingAutoStart];
+  }
+
+  /** 把自动开始任务排入待启动队列（已入队的不重复）。 */
+  deferAutoStart(taskId: string): number {
+    if (taskId && !this.pendingAutoStart.includes(taskId)) this.pendingAutoStart.push(taskId);
+    return this.pendingAutoStart.length;
   }
 
   // ---------------------------------------------------------------- 任务事件 / 审批
@@ -2417,6 +2741,9 @@ export class WebRunner {
     workflow?: WorkflowRunInfo,
     opts?: { delegation?: DelegationRunInfo; maxIterations?: number; systemDirective?: string }
   ): number {
+    // 排空门禁：runtime 正在排空时拒绝新 run（finish-tasks 放行本 runtime 已认领任务）。
+    const claimTaskId = workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null);
+    this.assertRunnableWhileDraining(claimTaskId);
     const controller = new AbortController();
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => {
@@ -2435,12 +2762,21 @@ export class WebRunner {
       outcome,
       resolveOutcome,
       workflow,
+      claimTaskId,
       delegation: opts?.delegation,
       systemDirective: opts?.systemDirective,
       maxIterations: opts?.maxIterations ?? resolveMaxIterations(this.store),
       terminalToolSuccess: false,
       steerQueue: [],
     };
+    // 任务运行即认领：一个任务同一时刻只归一个 runtime（新 runtime 认领会覆盖旧行）。
+    if (claimTaskId) {
+      try {
+        this.store.claimTaskForRuntime(this.runtimeId, claimTaskId, runId);
+      } catch {
+        /* 认领写入失败不阻断运行（退化为无认领，排空时会被拒绝） */
+      }
+    }
     this.runs.set(row.id, run);
     if (workflow?.mode === 'coordinator' && row.kind === 'task') {
       try {
@@ -5362,6 +5698,25 @@ export class WebRunner {
     } finally {
       this.live.delete(sessionId);
       this.runs.delete(sessionId);
+      // 运行时认领释放：非排空时 run 结束即释放（下一轮 beginRun 会重新认领）；
+      // 排空期间保留到 drain 收尾（finish-tasks 下同进程的续推轮还要靠它过门禁）。
+      if (run.claimTaskId && !this.drainMode) {
+        try {
+          this.store.releaseRuntimeClaim(this.runtimeId, run.claimTaskId);
+        } catch {
+          /* 认领释放失败不影响收尾 */
+        }
+      }
+      // 排空收尾栅栏：本轮还在做收尾（session_end hooks、onTaskRunSettled / pendingAutoFlow 的 setImmediate）时
+      // 不能算排空完成——编排器要在这些收尾里决定续推还是落「更新中断」，抢跑会丢状态（见 scheduleDrainCheck）。
+      this.settlePending += 1;
+      let settleParts = 1;
+      const releaseSettlePart = (): void => {
+        settleParts -= 1;
+        if (settleParts > 0) return;
+        this.settlePending = Math.max(0, this.settlePending - 1);
+        this.scheduleDrainCheck();
+      };
       // 本轮无论以何种方式收尾，都不能把“限流等待中”留在账本或界面上。
       try {
         if (run.rateLimit) {
@@ -5445,11 +5800,14 @@ export class WebRunner {
           current?.kind === 'task' &&
           (!run.workflow || run.workflow.mode === 'merge' || run.workflow.mode === 'coordinator')
         ) {
+          settleParts += 1;
           setImmediate(() => {
             try {
               this.onTaskRunSettled?.(sessionId, { status, error: errorText });
             } catch {
               /* ignore */
+            } finally {
+              releaseSettlePart();
             }
           });
         }
@@ -5463,12 +5821,15 @@ export class WebRunner {
         if (pendingRunId !== undefined) {
           this.pendingAutoFlow.delete(sessionId);
           if (pendingRunId === run.runId) {
+            settleParts += 1;
             setImmediate(() => {
               try {
                 const current = this.store.getSessionRow(sessionId);
                 if (current?.kind === 'task' && current.autoFlow) this.onAutoFlowTask?.(sessionId);
               } catch {
                 /* 编排错误由编排器写入工作流状态 */
+              } finally {
+                releaseSettlePart();
               }
             });
           }
@@ -5476,6 +5837,8 @@ export class WebRunner {
       } catch {
         /* ignore */
       }
+      // 收尾主体完成：释放初始部分（若还有 setImmediate 收尾未跑完，由它们的 finally 再释放）。
+      releaseSettlePart();
     }
   }
 

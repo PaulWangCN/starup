@@ -8,6 +8,13 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import {
+  DEFAULT_QUIET_HOURS,
+  DEFAULT_UPDATE_TIMING_STRATEGY,
+  normalizeUpdateTimingStrategy,
+  sanitizeQuietHours,
+  type UpdateTimingStrategy,
+} from './updateStrategy';
 
 export const DESKTOP_PREFERENCES_FILENAME = 'desktop-preferences.json';
 
@@ -18,29 +25,45 @@ export interface DesktopPreferences {
   inboxNotifications: boolean;
   /** 桌面通知静音（不播放提示音） */
   inboxNotificationsSilent: boolean;
+  /** 更新安装时机策略（rolling 默认 / immediate / idle-window / quiet-hours） */
+  updateStrategy: UpdateTimingStrategy;
+  /** 静默更新时段起点 HH:MM（仅 quiet-hours 使用，可跨零点） */
+  updateQuietStart: string;
+  /** 静默更新时段终点 HH:MM（不含） */
+  updateQuietEnd: string;
 }
 
 export const DEFAULT_DESKTOP_PREFERENCES: Readonly<DesktopPreferences> = Object.freeze({
   preventSleep: true,
   inboxNotifications: true,
   inboxNotificationsSilent: false,
+  updateStrategy: DEFAULT_UPDATE_TIMING_STRATEGY,
+  updateQuietStart: DEFAULT_QUIET_HOURS.start,
+  updateQuietEnd: DEFAULT_QUIET_HOURS.end,
 });
 
-const PREFERENCE_KEYS: ReadonlyArray<keyof DesktopPreferences> = [
+const BOOLEAN_PREFERENCE_KEYS: ReadonlyArray<'preventSleep' | 'inboxNotifications' | 'inboxNotificationsSilent'> = [
   'preventSleep',
   'inboxNotifications',
   'inboxNotificationsSilent',
 ];
 
-/** 仅保留已知布尔键；其余值（未知键、非布尔、非对象）回退默认 */
+/**
+ * 仅保留已知键：布尔键只接受布尔值；更新策略回退 rolling；静默时段非法/起止相同回退默认
+ * （未知键与非对象输入一律回退默认）
+ */
 export function sanitizeDesktopPreferences(input: unknown): DesktopPreferences {
   const sanitized: DesktopPreferences = { ...DEFAULT_DESKTOP_PREFERENCES };
   if (!input || typeof input !== 'object' || Array.isArray(input)) return sanitized;
   const record = input as Record<string, unknown>;
-  for (const key of PREFERENCE_KEYS) {
+  for (const key of BOOLEAN_PREFERENCE_KEYS) {
     const value = record[key];
     if (typeof value === 'boolean') sanitized[key] = value;
   }
+  sanitized.updateStrategy = normalizeUpdateTimingStrategy(record.updateStrategy);
+  const quiet = sanitizeQuietHours({ start: record.updateQuietStart, end: record.updateQuietEnd });
+  sanitized.updateQuietStart = quiet.start;
+  sanitized.updateQuietEnd = quiet.end;
   return sanitized;
 }
 

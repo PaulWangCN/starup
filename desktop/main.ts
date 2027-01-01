@@ -2,11 +2,15 @@
  * StarUp 桌面端主进程（Electron）。
  *
  * 设计要点：
- * - 复用与 Web 控制台完全相同的 Express 服务（src/web/server.ts），只监听 127.0.0.1 的随机空闲端口；
- * - 每次启动生成随机令牌，通过首次导航的 ?desktop_token 换成 HttpOnly + SameSite=Strict Cookie，
- *   渲染层脚本拿不到令牌；渲染页面启用 contextIsolation + sandbox，禁用 nodeIntegration；
+ * - 不再在 Electron 主进程内启动 Web 服务：通过 RuntimeHost 以独立常驻 runtime 进程
+ *   （process.execPath + ELECTRON_RUN_AS_NODE=1）拉起或复用本地服务（与 Web 控制台共用 src/web/server.ts），
+ *   runtime 只监听 127.0.0.1 的随机空闲端口，stdout/stderr 重定向到 LOGS_DIR/runtime.log；
+ * - 桌面令牌持久化在 USER_DATA_DIR/desktop.token（0600），首次导航用 ?desktop_token 换成
+ *   HttpOnly + SameSite=Strict Cookie，渲染层脚本拿不到令牌；渲染页面启用 contextIsolation + sandbox；
  * - 数据、日志与窗口状态统一保存在系统用户数据目录（Windows: %APPDATA%\StarUp，macOS: ~/Library/Application Support/StarUp）；
- * - 关闭窗口时优雅停止后台运行器、MCP 与 SQLite，再退出进程；不依赖系统 Node 或命令行。
+ * - 退出界面（关窗口 / 托盘退出）不再关闭运行时：任务继续在常驻 runtime 中运行，下次启动复用同一 runtime；
+ *   升级后新版本 runtime 启动时会自动给旧版本发 drain（老任务在旧进程跑完、新任务进新版本）；
+ * - 「退出并停止全部任务」才会结束 runtime 后再退出界面；不依赖系统 Node 或命令行。
  */
 import {
   app,
@@ -26,13 +30,15 @@ import {
   Tray,
 } from 'electron';
 import type { IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from 'electron';
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
+import type { ChildProcess } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as util from 'util';
 import { createInboxNotifier, normalizeInboxItems } from './inbox-notify';
 import { createPresenceController } from './presence';
+import { RuntimeHttpClient } from './runtimeClient';
 import {
   DEFAULT_DESKTOP_PREFERENCES,
   loadDesktopPreferences,
@@ -53,7 +59,15 @@ import {
   compareSemver,
   parseSemver,
   type UpdateInstallPlan,
+  type UpdateState,
 } from './updater';
+import {
+  decideUpdateInstall,
+  normalizeUpdateTimingStrategy,
+  sanitizeQuietHours,
+  DEFAULT_PAUSE_WAIT_TIMEOUT_MS,
+  type UpdateTimingStrategy,
+} from './updateStrategy';
 import {
   canAutoReplaceMacApp,
   launchMacHelper,
@@ -90,30 +104,82 @@ import {
   planNotifyIdentityRepair,
   type NotifyIdentityPlan,
 } from './notify-identity';
-// 运行期从已编译的 dist/web/server.js 加载（与 Web 控制台共用同一份服务实现）；
+// 运行期从已编译的 dist/web/runtimeHost.js 加载（与 Web 控制台共用同一份服务实现）：
+// 由 RuntimeHost 以独立常驻 runtime 进程（ELECTRON_RUN_AS_NODE）拉起或复用本地服务。
 // 桌面独立 tsconfig 的 rootDir 为 desktop，因此这里用局部接口描述所需契约，避免把后端整棵依赖树纳入编译。
-interface StartWebServerOptions {
-  port?: number;
-  host?: string;
-  dataDir: string;
-  version?: string;
-  distDir?: string;
-  apiOnly?: boolean;
-  authToken?: string;
-  desktop?: boolean;
-  /** 静态加密主密钥（32 字节 hex/base64）；由 safeStorage 保护的 master.key 解出。 */
-  masterKey?: string;
-  masterKeySource?: 'masterKey' | 'safeStorage';
+interface RuntimeLaunchSpec {
+  command: string;
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
 }
 
-interface RunningWebServer {
+interface RuntimeInstanceLike {
+  id: string;
+  version: string;
+  pid: number;
+  port: number;
   url: string;
-  close: () => Promise<void>;
+  state: string;
+  executablePath?: string;
 }
 
-const { startWebServer } = require('../web/server') as {
-  startWebServer: (options: StartWebServerOptions) => Promise<RunningWebServer>;
-};
+interface EnsureRuntimeResult {
+  runtimeId: string;
+  version: string;
+  url: string;
+  port: number;
+  reused: boolean;
+  drained: string[];
+  instance: RuntimeInstanceLike;
+}
+
+interface RuntimeDrainAttempt {
+  runtimeId: string;
+  version: string;
+  url: string;
+  ok: boolean;
+  status?: number;
+  error?: string;
+}
+
+interface RuntimeHostLike {
+  ensureRuntime(): Promise<EnsureRuntimeResult>;
+  drainAll(
+    mode?: 'finish-tasks' | 'pause-at-boundary',
+    filter?: (instance: RuntimeInstanceLike) => boolean
+  ): Promise<RuntimeDrainAttempt[]>;
+  listLive(): RuntimeInstanceLike[];
+}
+
+interface RuntimeHostModule {
+  RuntimeHost: new (options: Record<string, unknown>) => RuntimeHostLike;
+  nodeRuntimeLaunchSpec: (
+    bundleDir: string,
+    args: string[],
+    env?: NodeJS.ProcessEnv,
+    execPath?: string
+  ) => RuntimeLaunchSpec;
+}
+
+const { RuntimeHost, nodeRuntimeLaunchSpec } = require('../web/runtimeHost') as RuntimeHostModule;
+
+interface RuntimeEngineModule {
+  ensureRuntimeEngine: (options: {
+    sourceDir: string;
+    engineRoot: string;
+    engineKey: string;
+    executableName: string;
+  }) => { dir: string; executablePath: string; created: boolean };
+  runtimeEngineKey: (electronVersion?: string) => string;
+  isRuntimeEngineExecutable: (executablePath: string | undefined | null, engineRoot: string) => boolean;
+}
+
+const { ensureRuntimeEngine, runtimeEngineKey, isRuntimeEngineExecutable } =
+  require('./runtimeEngine') as RuntimeEngineModule;
+
+/** 打包态：runtime 是否已从安装目录之外的引擎副本启动（决定 Windows 上 rolling 是否可信）。 */
+let runtimeEngineIsolated = false;
 
 const APP_NAME = 'StarUp';
 const TITLE_BAR_HEIGHT = 40;
@@ -162,6 +228,8 @@ const LOGS_DIR = path.join(USER_DATA_DIR, 'logs');
 const LOG_FILE = path.join(LOGS_DIR, 'main.log');
 const WINDOW_STATE_FILE = path.join(USER_DATA_DIR, 'window-state.json');
 const DESKTOP_PREFERENCES_FILE = path.join(USER_DATA_DIR, 'desktop-preferences.json');
+const DESKTOP_TOKEN_FILE = path.join(USER_DATA_DIR, 'desktop.token');
+const RUNTIME_LOG_FILE = path.join(LOGS_DIR, 'runtime.log');
 const UPDATE_DIR = path.join(USER_DATA_DIR, 'updates');
 
 // 调试端口仅用于开发/验收（配合 STARUP_DESKTOP_E2E），正式使用不会打开。
@@ -229,12 +297,15 @@ if (!gotLock) {
 }
 
 let mainWindow: BrowserWindow | null = null;
-let server: RunningWebServer | null = null;
+/** 当前常驻 runtime（url / 端口 / 实例 id）；null 表示尚未就绪。 */
+let runtime: { runtimeId: string; version: string; url: string; port: number; reused: boolean } | null = null;
+/** 宿主侧 runtime 编排对象（启动时创建；退出、停止任务或查询状态时复用）。 */
+let runtimeHost: RuntimeHostLike | null = null;
 let desktopToken = '';
-let serverStarting = false;
-let serverStartError = '';
+let runtimeStarting = false;
+let runtimeStartError = '';
 let cleanedUp = false;
-let cleaningUp = false;
+let stoppingRuntime = false;
 // 托盘与关闭到后台：isQuitting 为 true 时表示真正退出，close 事件放行；
 // mainWindowHidden 记录用户已把窗口隐藏到后台（避免 ready-to-show / 启动流程把窗口又显示出来）。
 let tray: Tray | null = null;
@@ -474,10 +545,14 @@ function buildTrayContextMenu(): Menu {
         },
       };
     }
+    if (entry.id === 'quit-stop-tasks') {
+      return { label: entry.label, click: () => void stopRuntimeAndQuit() };
+    }
     return {
       label: entry.label,
       click: () => {
-        // 托盘「退出 StarUp」才是彻底退出的入口：置退出标志后走 app.quit → before-quit 优雅清理。
+        // 托盘「退出 StarUp」只退出界面：置退出标志后走 app.quit → before-quit 清理界面侧资源，
+        // 常驻 runtime 与后台任务继续运行（下次启动复用同一 runtime）。
         isQuitting = true;
         app.quit();
       },
@@ -623,7 +698,11 @@ function registerTrayMenuIpc(): void {
       sendCommand('check-updates');
       return;
     }
-    // 「退出 StarUp」：置退出标志后走 app.quit → before-quit 优雅清理。
+    if (action === 'quit-stop-tasks') {
+      void stopRuntimeAndQuit();
+      return;
+    }
+    // 「退出 StarUp」只退出界面：置退出标志后走 app.quit → before-quit 清理界面侧资源，后台任务继续运行。
     isQuitting = true;
     app.quit();
   });
@@ -924,17 +1003,419 @@ const updateManager = new UpdateManager({
   }),
   autoDownload: UPDATE_AUTO_DOWNLOAD,
   canAutoReplaceMac: canAutoReplaceCurrentMacApp,
-  onState: (state) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('desktop:update-state', state);
-    }
-  },
+  onState: (state) => handleUpdateStateChange(state),
   performInstall: performUpdateInstall,
 });
 
-function sendUpdateState(): void {
+// ------------------------------------------------------------ 更新时机调度（rolling / immediate / idle-window / quiet-hours）
+interface UpdateScheduleSnapshot {
+  strategy: UpdateTimingStrategy;
+  waiting: boolean;
+  reason: 'none' | 'pausing' | 'idle' | 'quiet-hours';
+  activeRuns: number;
+  until?: number;
+  message?: string;
+  cancelled: boolean;
+}
+
+/** 调度轮询间隔：ready 阶段每隔这么久查询一次 runtime status 并按策略决策。 */
+const UPDATE_SCHEDULE_EVAL_MS = 1500;
+/** immediate 模式等待任务到安全点的上限（毫秒）；可用环境变量覆盖便于验收。 */
+const UPDATE_PAUSE_WAIT_TIMEOUT_MS = (() => {
+  const env = Number(process.env.STARUP_UPDATE_PAUSE_TIMEOUT_MS);
+  return Number.isFinite(env) && env >= 500 ? env : DEFAULT_PAUSE_WAIT_TIMEOUT_MS;
+})();
+/** 自动安装连续失败上限：超过后停止自动重试，交给用户手动安装。 */
+const UPDATE_AUTO_INSTALL_MAX_ATTEMPTS = 3;
+
+let updateSchedule: UpdateScheduleSnapshot = {
+  strategy: DEFAULT_DESKTOP_PREFERENCES.updateStrategy,
+  waiting: false,
+  reason: 'none',
+  activeRuns: 0,
+  cancelled: false,
+};
+let updateScheduleTimer: NodeJS.Timeout | null = null;
+let updateScheduleEvaluating = false;
+let updatePauseRequestedAt: number | null = null;
+let updateAutostartFrozen = false;
+let updateAutoInstallCancelled = false;
+let updateAutoInstalling = false;
+let updateAutoInstallAttempts = 0;
+let lastUpdatePhase: UpdateState['phase'] = 'idle';
+
+/**
+ * 生效的更新策略：Windows 打包态的 NSIS 安装器会结束/占用安装目录里的同名 StarUp.exe。
+ * 正常情况下 runtime 已从 `<DATA_DIR>/runtimes/engine/` 的引擎副本启动（runtimeEngineIsolated=true），
+ * rolling 成立；只有引擎副本没建成、runtime 仍跑在安装目录 exe 上时，才把 rolling 降级为
+ * immediate（先 pause-at-boundary 让任务在安全点暂停，新版 runtime 启动后自动继续）。
+ * 需要强制 rolling 可用环境变量 STARUP_UPDATE_ALLOW_ROLLING_ON_WIN=1。
+ */
+function effectiveUpdateStrategy(strategy: UpdateTimingStrategy): UpdateTimingStrategy {
+  if (
+    strategy === 'rolling' &&
+    process.platform === 'win32' &&
+    app.isPackaged &&
+    !runtimeEngineIsolated &&
+    process.env.STARUP_UPDATE_ALLOW_ROLLING_ON_WIN !== '1'
+  ) {
+    return 'immediate';
+  }
+  return strategy;
+}
+
+function currentUpdatePolicy(): { strategy: UpdateTimingStrategy; quietHours: { start: string; end: string } } {
+  return {
+    strategy: effectiveUpdateStrategy(normalizeUpdateTimingStrategy(desktopPreferences.updateStrategy)),
+    quietHours: sanitizeQuietHours({
+      start: desktopPreferences.updateQuietStart,
+      end: desktopPreferences.updateQuietEnd,
+    }),
+  };
+}
+
+/** 推送给渲染层的更新状态快照：附带当前自动安装调度状态（schedule）。 */
+function publishUpdateState(state: UpdateState = updateManager.getState()): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('desktop:update-state', updateManager.getState());
+    mainWindow.webContents.send('desktop:update-state', { ...state, schedule: { ...updateSchedule } });
+  }
+}
+
+function sendUpdateState(): void {
+  publishUpdateState(updateManager.getState());
+}
+
+function stopUpdateScheduler(): void {
+  if (updateScheduleTimer) {
+    clearTimeout(updateScheduleTimer);
+    updateScheduleTimer = null;
+  }
+}
+
+function scheduleUpdateEvaluation(delayMs = UPDATE_SCHEDULE_EVAL_MS): void {
+  if (updateScheduleTimer) return;
+  const timer = setTimeout(() => {
+    updateScheduleTimer = null;
+    void evaluateUpdateSchedule();
+  }, Math.max(0, delayMs));
+  (timer as any).unref?.();
+  updateScheduleTimer = timer;
+}
+
+/** 更新侧为 idle-window 冻结过自动启动时解冻（失败/404 容忍，不阻塞后续流程）。 */
+async function unfreezeAutostartIfNeeded(): Promise<void> {
+  if (!updateAutostartFrozen) return;
+  updateAutostartFrozen = false;
+  const client = createRuntimeClient();
+  if (!client) return;
+  try {
+    await client.setAutostartFrozen(false);
+  } catch {
+    /* 旧 runtime 无 autostart 路由或网络失败：按不支持容忍 */
+  }
+}
+
+function resetUpdateWaitState(keepAttempts = false): void {
+  updatePauseRequestedAt = null;
+  updateAutoInstallCancelled = false;
+  if (!keepAttempts) updateAutoInstallAttempts = 0;
+  updateSchedule = {
+    strategy: currentUpdatePolicy().strategy,
+    waiting: false,
+    reason: 'none',
+    activeRuns: updateSchedule.activeRuns,
+    cancelled: false,
+  };
+}
+
+/**
+ * 更新状态变化入口（UpdateManager onState）：
+ * - 进入 ready：重置本轮等待状态并按策略启动调度（自动安装）；
+ * - 离开 ready：停表、解冻自动启动、清空等待状态；
+ * - 其它变化：照常把快照（含 schedule）推给渲染层。
+ */
+function handleUpdateStateChange(state: UpdateState): void {
+  const prev = lastUpdatePhase;
+  lastUpdatePhase = state.phase;
+  if (state.phase === prev) {
+    publishUpdateState(state);
+    return;
+  }
+  if (state.phase === 'ready') {
+    const fromApply = prev === 'verifying' || prev === 'installing';
+    if (!fromApply) resetUpdateWaitState();
+    else {
+      updatePauseRequestedAt = null;
+      updateAutoInstallCancelled = false;
+    }
+    updateAutoInstalling = false;
+    stopUpdateScheduler();
+    updateSchedule = {
+      strategy: currentUpdatePolicy().strategy,
+      waiting: false,
+      reason: 'none',
+      activeRuns: updateSchedule.activeRuns,
+      cancelled: updateAutoInstallCancelled,
+    };
+    publishUpdateState(state);
+    // 稍等片刻再首轮评估：让渲染层先展示「已就绪」与任务数文案。
+    scheduleUpdateEvaluation(600);
+    return;
+  }
+  if (prev === 'ready') {
+    stopUpdateScheduler();
+    void unfreezeAutostartIfNeeded();
+    resetUpdateWaitState();
+  }
+  publishUpdateState(state);
+}
+
+/** 仅 silent / auto-replace 会自行重启并安装；guided-dmg（打开安装包）交给用户手动完成。 */
+function isSelfInstallingState(state: UpdateState): boolean {
+  return state.installMode === 'silent' || state.installMode === 'auto-replace';
+}
+
+async function runScheduledAutoInstall(): Promise<void> {
+  if (updateAutoInstalling) return;
+  if (updateAutoInstallAttempts >= UPDATE_AUTO_INSTALL_MAX_ATTEMPTS) {
+    updateAutoInstallCancelled = true;
+    stopUpdateScheduler();
+    updateSchedule = {
+      ...updateSchedule,
+      waiting: false,
+      reason: 'none',
+      cancelled: true,
+      message: '自动安装多次未成功，请在更新中心手动重试',
+    };
+    publishUpdateState();
+    return;
+  }
+  updateAutoInstalling = true;
+  updateAutoInstallAttempts += 1;
+  stopUpdateScheduler();
+  try {
+    await unfreezeAutostartIfNeeded();
+    updateSchedule = { ...updateSchedule, waiting: false, reason: 'none', message: updateSchedule.message };
+    publishUpdateState();
+    const result = await updateManager.applyUpdate();
+    if (!result.ok) {
+      console.warn('[desktop] 自动安装更新失败：', result.error);
+      updateAutoInstalling = false;
+      if (updateManager.getState().phase === 'ready') scheduleUpdateEvaluation(3000);
+    }
+  } catch (err) {
+    console.warn('[desktop] 自动安装更新异常：', err);
+    updateAutoInstalling = false;
+    if (updateManager.getState().phase === 'ready') scheduleUpdateEvaluation(3000);
+  }
+}
+
+/** 评估一次更新时机：查询 runtime status → 纯函数决策 → 执行动作并推进等待状态。 */
+async function evaluateUpdateSchedule(): Promise<void> {
+  if (updateScheduleEvaluating) return;
+  updateScheduleEvaluating = true;
+  let shouldContinue = false;
+  try {
+    const state = updateManager.getState();
+    if (state.phase !== 'ready' || !isSelfInstallingState(state)) {
+      if (state.phase !== 'ready') await unfreezeAutostartIfNeeded();
+      const idle: UpdateScheduleSnapshot = {
+        strategy: currentUpdatePolicy().strategy,
+        waiting: false,
+        reason: 'none',
+        activeRuns: updateSchedule.activeRuns,
+        cancelled: updateAutoInstallCancelled,
+      };
+      if (JSON.stringify(idle) !== JSON.stringify(updateSchedule)) {
+        updateSchedule = idle;
+        publishUpdateState(state);
+      }
+      return;
+    }
+    const client = createRuntimeClient();
+    let activeRuns = 0;
+    if (client) {
+      try {
+        const status = await client.status();
+        activeRuns = status ? status.activeRuns : 0;
+      } catch {
+        activeRuns = 0;
+      }
+    }
+    const policy = currentUpdatePolicy();
+    const decision = decideUpdateInstall({
+      strategy: policy.strategy,
+      activeRuns,
+      now: Date.now(),
+      quietHours: policy.quietHours,
+      pauseRequestedAt: updatePauseRequestedAt,
+      pauseTimeoutMs: UPDATE_PAUSE_WAIT_TIMEOUT_MS,
+      autostartFrozen: updateAutostartFrozen,
+      cancelled: updateAutoInstallCancelled,
+    });
+
+    if (decision.action === 'pause-tasks') {
+      let ok = false;
+      if (client) {
+        try {
+          ok = await client.drain(decision.drainMode ?? 'pause-at-boundary');
+        } catch {
+          ok = false;
+        }
+      }
+      updatePauseRequestedAt = Date.now();
+      if (!ok) console.warn('[desktop] 请求 runtime 让任务在安全点暂停失败（超时后将直接安装）');
+    } else if (decision.action === 'freeze-autostart') {
+      updateAutostartFrozen = true;
+      if (client) {
+        try {
+          await client.setAutostartFrozen(true);
+        } catch {
+          /* 404 / 网络失败：按不支持容忍，继续按 activeRuns 轮询等待 */
+        }
+      }
+    } else if (decision.action === 'cancel') {
+      if (decision.autostartFrozen === false) await unfreezeAutostartIfNeeded();
+    }
+
+    const reason: UpdateScheduleSnapshot['reason'] =
+      decision.action === 'pause-tasks' || decision.action === 'wait-paused'
+        ? 'pausing'
+        : decision.action === 'freeze-autostart' || decision.action === 'wait-idle'
+          ? 'idle'
+          : decision.action === 'wait-quiet'
+            ? 'quiet-hours'
+            : 'none';
+    const next: UpdateScheduleSnapshot = {
+      strategy: policy.strategy,
+      waiting: !decision.install && decision.action !== 'cancel',
+      reason,
+      activeRuns,
+      cancelled: decision.action === 'cancel' ? true : updateAutoInstallCancelled,
+      ...(decision.until !== undefined ? { until: decision.until } : {}),
+      ...(decision.message ? { message: decision.message } : {}),
+    };
+    if (JSON.stringify(next) !== JSON.stringify(updateSchedule)) {
+      updateSchedule = next;
+      publishUpdateState(state);
+    }
+    if (decision.install) {
+      await runScheduledAutoInstall();
+      return;
+    }
+    shouldContinue = decision.action !== 'cancel';
+  } catch (err) {
+    console.warn('[desktop] 评估更新安装时机失败：', err);
+    shouldContinue = updateManager.getState().phase === 'ready';
+  } finally {
+    updateScheduleEvaluating = false;
+  }
+  if (shouldContinue) scheduleUpdateEvaluation();
+}
+
+/** 取消当前自动安装等待：停止调度、解冻自动启动，并把取消状态推给渲染层。 */
+function cancelUpdateAutoInstallWait(): UpdateScheduleSnapshot {
+  updateAutoInstallCancelled = true;
+  stopUpdateScheduler();
+  if (updateAutostartFrozen) {
+    // 先同步翻状态再异步解冻，保证返回的等待状态立即为「取消」
+    void unfreezeAutostartIfNeeded();
+  }
+  updateSchedule = {
+    ...updateSchedule,
+    waiting: false,
+    reason: 'none',
+    cancelled: true,
+    message: '已取消自动安装，稍后可手动安装更新',
+    until: undefined,
+  };
+  publishUpdateState();
+  return { ...updateSchedule };
+}
+
+/** 更新策略变更后：重置等待状态，若更新处于 ready 则按新策略重新调度。 */
+function applyUpdatePolicyChange(): void {
+  stopUpdateScheduler();
+  updatePauseRequestedAt = null;
+  updateAutoInstallCancelled = false;
+  updateAutoInstallAttempts = 0;
+  if (desktopPreferences.updateStrategy !== 'idle-window') {
+    void unfreezeAutostartIfNeeded();
+  }
+  updateSchedule = {
+    strategy: currentUpdatePolicy().strategy,
+    waiting: false,
+    reason: 'none',
+    activeRuns: updateSchedule.activeRuns,
+    cancelled: false,
+  };
+  publishUpdateState();
+  if (updateManager.getState().phase === 'ready') scheduleUpdateEvaluation(0);
+}
+
+/** 保存更新策略补丁（strategy / quietHours）到桌面偏好，返回保存后的完整策略。 */
+function saveUpdatePolicyPatch(patch: unknown): {
+  strategy: UpdateTimingStrategy;
+  quietHours: { start: string; end: string };
+} {
+  const record = patch && typeof patch === 'object' && !Array.isArray(patch) ? (patch as Record<string, unknown>) : {};
+  const current = currentUpdatePolicy();
+  const nextStrategy =
+    typeof record.strategy === 'string' ? normalizeUpdateTimingStrategy(record.strategy) : current.strategy;
+  const quietPatch =
+    record.quietHours && typeof record.quietHours === 'object' && !Array.isArray(record.quietHours)
+      ? (record.quietHours as Record<string, unknown>)
+      : {};
+  const quiet = sanitizeQuietHours({
+    start: typeof quietPatch.start === 'string' ? quietPatch.start : current.quietHours.start,
+    end: typeof quietPatch.end === 'string' ? quietPatch.end : current.quietHours.end,
+  });
+  desktopPreferences = saveDesktopPreferences(DESKTOP_PREFERENCES_FILE, {
+    ...desktopPreferences,
+    updateStrategy: nextStrategy,
+    updateQuietStart: quiet.start,
+    updateQuietEnd: quiet.end,
+  });
+  applyUpdatePolicyChange();
+  return currentUpdatePolicy();
+}
+
+/**
+ * 用户手动点击安装（更新中心主按钮）：
+ * immediate 策略下先请求 runtime 让运行中任务在安全点暂停并等待（上限 UPDATE_PAUSE_WAIT_TIMEOUT_MS），
+ * 其余策略直接安装（rolling 新版本启动时旧 runtime 自然收尾、idle-window/quiet-hours 的手动点击视为立即执行）。
+ */
+async function manualApplyUpdate(): Promise<{
+  ok: boolean;
+  action?: 'restarting' | 'opened' | 'manual' | 'unavailable';
+  error?: string;
+}> {
+  stopUpdateScheduler();
+  updateAutoInstallCancelled = true;
+  updateAutoInstalling = true;
+  try {
+    const policy = currentUpdatePolicy();
+    const client = createRuntimeClient();
+    if (policy.strategy === 'immediate' && client) {
+      try {
+        const status = await client.status();
+        if (status && status.activeRuns > 0) {
+          await client.drain('pause-at-boundary');
+          const deadline = Date.now() + UPDATE_PAUSE_WAIT_TIMEOUT_MS;
+          while (Date.now() < deadline) {
+            const next = await client.status();
+            if (!next || next.activeRuns <= 0) break;
+            await new Promise<void>((resolve) => setTimeout(resolve, 500));
+          }
+        }
+      } catch (err) {
+        console.warn('[desktop] 手动安装前暂停任务失败（继续安装）：', err);
+      }
+    }
+    await unfreezeAutostartIfNeeded();
+    return await updateManager.applyUpdate();
+  } finally {
+    updateAutoInstalling = false;
   }
 }
 
@@ -1001,12 +1482,12 @@ async function showAbout(): Promise<void> {
 
 // ------------------------------------------------------------ IPC 白名单（只服务主窗口同源页面）
 function isTrustedEvent(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
-  if (!server || !mainWindow || mainWindow.isDestroyed()) return false;
+  if (!runtime || !mainWindow || mainWindow.isDestroyed()) return false;
   if (event.sender !== mainWindow.webContents) return false;
   try {
     const frameUrl = (event as any).senderFrame?.url || event.sender.getURL();
     if (typeof frameUrl !== 'string' || !frameUrl) return false;
-    return new URL(frameUrl).origin === new URL(server.url).origin;
+    return new URL(frameUrl).origin === new URL(runtime.url).origin;
   } catch {
     return false;
   }
@@ -1124,7 +1605,7 @@ function registerIpc(): void {
 
   ipcMain.handle('desktop:update-state', async (event) => {
     if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
-    return updateManager.getState();
+    return { ...updateManager.getState(), schedule: { ...updateSchedule } };
   });
 
   ipcMain.handle('desktop:update-check', async (event, options: any) => {
@@ -1149,7 +1630,22 @@ function registerIpc(): void {
 
   ipcMain.handle('desktop:update-apply', async (event) => {
     if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
-    return updateManager.applyUpdate();
+    return manualApplyUpdate();
+  });
+
+  ipcMain.handle('desktop:update-policy-get', async (event) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    return currentUpdatePolicy();
+  });
+
+  ipcMain.handle('desktop:update-policy-set', async (event, patch: unknown) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    return saveUpdatePolicyPatch(patch);
+  });
+
+  ipcMain.handle('desktop:update-cancel-wait', async (event) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    return cancelUpdateAutoInstallWait();
   });
 
   // 旧渲染层/兼容调用：同一状态机，不再产生原生弹窗。
@@ -1261,7 +1757,7 @@ function configureSession(): void {
   const ses = session.defaultSession;
   const appOrigin = () => {
     try {
-      return server ? new URL(server.url).origin : '';
+      return runtime ? new URL(runtime.url).origin : '';
     } catch {
       return '';
     }
@@ -1284,7 +1780,7 @@ function configureSession(): void {
   });
   ses.webRequest.onHeadersReceived((details, callback) => {
     const headers = details.responseHeaders || {};
-    const isApp = Boolean(server) && details.url.startsWith(`${server!.url}/`);
+    const isApp = Boolean(runtime) && details.url.startsWith(`${runtime!.url}/`);
     const hasCsp = Object.keys(headers).some((k) => k.toLowerCase() === 'content-security-policy');
     if (isApp && !hasCsp) {
       headers['Content-Security-Policy'] = [
@@ -1391,9 +1887,9 @@ function createWindow(): BrowserWindow {
   });
   win.webContents.on('will-attach-webview', (event) => event.preventDefault());
   win.webContents.on('will-navigate', (event, url) => {
-    if (server) {
+    if (runtime) {
       try {
-        if (new URL(url).origin === new URL(server.url).origin) return;
+        if (new URL(url).origin === new URL(runtime.url).origin) return;
       } catch {
         /* fallthrough */
       }
@@ -1402,9 +1898,9 @@ function createWindow(): BrowserWindow {
     if (/^https?:\/\//i.test(url) || url.startsWith('mailto:')) void openExternal(url);
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (server) {
+    if (runtime) {
       try {
-        if (new URL(url).origin === new URL(server.url).origin) {
+        if (new URL(url).origin === new URL(runtime.url).origin) {
           void win.loadURL(url);
           return { action: 'deny' };
         }
@@ -1607,6 +2103,191 @@ function ensureWindowsNotifyIdentity(): void {
   }
 }
 
+// ------------------------------------------------------------ 桌面令牌与常驻 runtime
+/**
+ * 桌面令牌持久化到 USER_DATA_DIR/desktop.token（权限 0600）：
+ * 复用同一 runtime 实例与后续启动必须共用同一令牌（runtime 的鉴权中间件只认启动时的 authToken）。
+ */
+function loadOrCreateDesktopToken(): string {
+  try {
+    const raw = fs.readFileSync(DESKTOP_TOKEN_FILE, 'utf8').trim();
+    if (/^[0-9a-f]{64}$/.test(raw)) {
+      bestEffortChmod(DESKTOP_TOKEN_FILE);
+      return raw;
+    }
+  } catch {
+    /* 首次启动尚无令牌文件 */
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.mkdirSync(USER_DATA_DIR, { recursive: true });
+    const tmp = `${DESKTOP_TOKEN_FILE}.tmp`;
+    fs.writeFileSync(tmp, token, { mode: 0o600 });
+    bestEffortChmod(tmp);
+    fs.renameSync(tmp, DESKTOP_TOKEN_FILE);
+    bestEffortChmod(DESKTOP_TOKEN_FILE);
+  } catch (err) {
+    console.warn('[desktop] 持久化桌面令牌失败，使用本次启动的临时令牌：', err);
+  }
+  return token;
+}
+
+/** 启动常驻 runtime 时轮转超过 5MB 的旧日志（保留一份 runtime.log.1）。 */
+function rotateRuntimeLog(): void {
+  try {
+    fs.mkdirSync(LOGS_DIR, { recursive: true });
+    const stat = fs.statSync(RUNTIME_LOG_FILE);
+    if (stat.size > 5 * 1024 * 1024) fs.renameSync(RUNTIME_LOG_FILE, `${RUNTIME_LOG_FILE}.1`);
+  } catch {
+    /* 文件不存在或日志目录不可写：忽略 */
+  }
+}
+
+/**
+ * 以独立 detached 进程启动 runtime（process.execPath + ELECTRON_RUN_AS_NODE=1），
+ * stdout/stderr 追加写入 LOGS_DIR/runtime.log，父进程退出后 runtime 仍在后台运行。
+ */
+function spawnRuntimeProcess(spec: RuntimeLaunchSpec): ChildProcess {
+  let logFd: number | null = null;
+  try {
+    fs.mkdirSync(LOGS_DIR, { recursive: true });
+    logFd = fs.openSync(RUNTIME_LOG_FILE, 'a');
+  } catch {
+    logFd = null;
+  }
+  try {
+    const child = spawn(spec.command, spec.args, {
+      env: spec.env ?? process.env,
+      cwd: spec.cwd,
+      detached: true,
+      stdio: ['ignore', logFd === null ? 'ignore' : logFd, logFd === null ? 'ignore' : logFd],
+      windowsHide: true,
+    });
+    // 出错时只记日志，由 RuntimeHost 的启动轮询统一超时报错。
+    child.on('error', (err) => console.warn('[desktop] runtime 进程启动出错：', err));
+    child.unref();
+    return child;
+  } finally {
+    if (logFd !== null) {
+      try {
+        fs.closeSync(logFd);
+      } catch {
+        /* 关闭父进程持有的日志句柄失败不影响子进程 */
+      }
+    }
+  }
+}
+
+/**
+ * runtime 进程使用的可执行文件：
+ * - 打包态：先把 Electron 引擎复制到 `<DATA_DIR>/runtimes/engine/<engineKey>/`（安装目录之外），
+ *   安装器替换安装目录/结束同名 StarUp.exe 时不会波及仍在跑的旧 runtime（rolling 的前提）；
+ * - 开发态或复制失败：回退 process.execPath。
+ */
+function runtimeExecutablePath(): string {
+  // 只有 Windows 打包态需要副本：NSIS 安装器会结束/占用安装目录的 StarUp.exe；
+  // macOS 替换 .app 后旧进程仍可继续运行（POSIX 允许已打开的可执行文件被替换），不需要复制。
+  if (!app.isPackaged || process.platform !== 'win32') return process.execPath;
+  try {
+    const engine = ensureRuntimeEngine({
+      sourceDir: path.dirname(process.execPath),
+      engineRoot: path.join(DATA_DIR, 'runtimes', 'engine'),
+      engineKey: runtimeEngineKey(process.versions.electron),
+      executableName: path.basename(process.execPath),
+    });
+    if (engine.created) console.log(`[desktop] 已复制 runtime 引擎副本：${engine.dir}`);
+    runtimeEngineIsolated = true;
+    return engine.executablePath;
+  } catch (err) {
+    runtimeEngineIsolated = false;
+    console.warn('[desktop] 复制 runtime 引擎副本失败，回退安装目录可执行文件：', err);
+    return process.execPath;
+  }
+}
+
+/**
+ * 创建 RuntimeHost：版本化快照来源为当前安装包根目录（app.getAppPath()，打包态即 app.asar），
+ * 主密钥与桌面令牌只通过环境变量传给 runtime（命令行不出现密钥）。
+ */
+function createRuntimeHost(masterKey: { masterKey: string; masterKeySource: 'safeStorage' } | null): RuntimeHostLike {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ELECTRON_RUN_AS_NODE: '1',
+    STARUP_DESKTOP_TOKEN: desktopToken,
+    ...(masterKey
+      ? { STARUP_MASTER_KEY: masterKey.masterKey, STARUP_MASTER_KEY_SOURCE: masterKey.masterKeySource }
+      : {}),
+  };
+  const sourceRoot = process.env.STARUP_RUNTIME_SOURCE_ROOT
+    ? path.resolve(process.env.STARUP_RUNTIME_SOURCE_ROOT)
+    : app.getAppPath();
+  return new RuntimeHost({
+    dataDir: DATA_DIR,
+    version: APP_VERSION,
+    sourceRoot,
+    desktopToken,
+    host: '127.0.0.1',
+    port: 0,
+    log: (message: string) => console.warn(message),
+    launch: (bundleDir: string, args: string[]) => {
+      const spec = nodeRuntimeLaunchSpec(bundleDir, [...args, '--desktop'], env, runtimeExecutablePath());
+      return spawnRuntimeProcess(spec);
+    },
+  });
+}
+
+/** 桌面令牌 + runtime 根地址构造控制接口客户端；runtime 未就绪时返回 null。 */
+function createRuntimeClient(): RuntimeHttpClient | null {
+  if (!runtime || !desktopToken) return null;
+  return new RuntimeHttpClient({ baseUrl: runtime.url, desktopToken });
+}
+
+/**
+ * 托盘「退出并停止全部任务」：先让常驻 runtime 进入 pause-at-boundary drain（运行中任务在安全点暂停），
+ * 等 runtime 进程退出（最多 10 秒），仍在则强制结束其 pid，最后退出界面。
+ */
+async function stopRuntimeAndQuit(): Promise<void> {
+  if (stoppingRuntime) return;
+  stoppingRuntime = true;
+  console.log('[desktop] 退出并停止全部任务：请求 runtime 暂停任务并停止…');
+  try {
+    if (runtime) {
+      const client = new RuntimeHttpClient({ baseUrl: runtime.url, desktopToken });
+      await client.drain('pause-at-boundary', 8000);
+    } else if (runtimeHost) {
+      await runtimeHost.drainAll('pause-at-boundary');
+    }
+  } catch (err) {
+    console.warn('[desktop] 通知 runtime 停止失败，将直接结束进程：', err);
+  }
+  const host = runtimeHost;
+  const deadline = Date.now() + 10_000;
+  while (host && Date.now() < deadline) {
+    let live: RuntimeInstanceLike[] = [];
+    try {
+      live = host.listLive();
+    } catch {
+      live = [];
+    }
+    if (live.length === 0) break;
+    await new Promise<void>((resolve) => setTimeout(resolve, 300));
+  }
+  try {
+    for (const inst of host ? host.listLive() : []) {
+      try {
+        process.kill(inst.pid);
+        console.log(`[desktop] 强制结束 runtime 进程 pid=${inst.pid}`);
+      } catch {
+        /* 进程已退出或无权限，忽略 */
+      }
+    }
+  } catch {
+    /* 列出实例失败不影响退出 */
+  }
+  isQuitting = true;
+  app.quit();
+}
+
 // ------------------------------------------------------------ 启动与退出
 async function boot(): Promise<void> {
   await app.whenReady();
@@ -1628,7 +2309,8 @@ async function boot(): Promise<void> {
       /* ignore */
     }
   }
-  desktopToken = crypto.randomBytes(32).toString('hex');
+  desktopToken = loadOrCreateDesktopToken();
+  rotateRuntimeLog();
   let win: BrowserWindow;
   try {
     win = createWindow();
@@ -1649,34 +2331,48 @@ async function boot(): Promise<void> {
   }
   if (!win.isVisible() && !mainWindowHidden) win.show();
 
-  serverStarting = true;
+  runtimeStarting = true;
   try {
     const masterKey = resolveDesktopMasterKey();
-    server = await startWebServer({
-      port: 0,
-      host: '127.0.0.1',
-      dataDir: DATA_DIR,
-      version: APP_VERSION,
-      authToken: desktopToken,
-      desktop: true,
-      ...(masterKey ? { masterKey: masterKey.masterKey, masterKeySource: masterKey.masterKeySource } : {}),
-    });
-    serverStarting = false;
-    console.log(`[desktop] StarUp ${APP_VERSION} 本地服务已启动：${server.url}（数据目录：${DATA_DIR}）`);
+    const host = createRuntimeHost(masterKey);
+    runtimeHost = host;
+    // 复用同版本常驻 runtime；否则拉起新版本 runtime 并自动给旧版本发 drain(finish-tasks)。
+    const ensured = await host.ensureRuntime();
+    runtimeStarting = false;
+    // 隔离判定以事实为准：复用已存活实例（本次没有 launch）时，从实例记录里的可执行文件路径判断
+    // 它是否跑在 <DATA_DIR>/runtimes/engine 的引擎副本上（Windows 打包态 rolling 的前提）。
+    runtimeEngineIsolated = isRuntimeEngineExecutable(
+      ensured.instance?.executablePath,
+      path.join(DATA_DIR, 'runtimes', 'engine')
+    );
+    runtime = {
+      runtimeId: ensured.runtimeId,
+      version: ensured.version,
+      url: ensured.url,
+      port: ensured.port,
+      reused: ensured.reused,
+    };
+    console.log(
+      `[desktop] StarUp ${APP_VERSION} 运行时已${ensured.reused ? '复用' : '启动'}：${ensured.url}` +
+        `（runtimeId=${ensured.runtimeId}，数据目录：${DATA_DIR}）`
+    );
+    if (ensured.drained.length > 0) {
+      console.log(`[desktop] 已通知旧版本 runtime 跑完手上任务后退出：${ensured.drained.join(', ')}`);
+    }
   } catch (err: any) {
-    serverStarting = false;
-    serverStartError = err?.message || String(err);
-    console.error('[desktop] 本地服务启动失败：', err);
+    runtimeStarting = false;
+    runtimeStartError = err?.message || String(err);
+    console.error('[desktop] 运行时启动失败：', err);
     dialog.showErrorBox(
       'StarUp 启动失败',
-      `本地工作台服务未能启动：${serverStartError}\n\n数据目录：${DATA_DIR}\n日志目录：${LOGS_DIR}`
+      `本地工作台运行时未能启动：${runtimeStartError}\n\n数据目录：${DATA_DIR}\n日志目录：${LOGS_DIR}`
     );
     app.quit();
     return;
   }
 
-  // 用一次性入口令牌导航；后端校验后写入 HttpOnly Cookie 并 302 去掉地址栏中的令牌。
-  const bootUrl = `${server.url}/?desktop_token=${encodeURIComponent(desktopToken)}`;
+  // 用持久化令牌导航；后端校验后写入 HttpOnly Cookie 并 302 去掉地址栏中的令牌。
+  const bootUrl = `${runtime.url}/?desktop_token=${encodeURIComponent(desktopToken)}`;
   try {
     await win.loadURL(bootUrl);
   } catch (err: any) {
@@ -1690,20 +2386,15 @@ async function boot(): Promise<void> {
   startAutoUpdateChecks();
 }
 
-async function cleanup(): Promise<void> {
-  if (cleanedUp || cleaningUp) return;
-  cleaningUp = true;
-  releasePresence();
-  const current = server;
-  try {
-    if (current) {
-      await Promise.race([current.close(), new Promise<void>((r) => setTimeout(r, 5000))]);
-    }
-  } catch (err) {
-    console.warn('[desktop] 关闭本地服务时出错：', err);
-  }
+/**
+ * 退出界面时的清理（同步）：只释放界面侧持有的资源。
+ * 常驻 runtime 不在此时关闭——任务继续在后台运行，下次启动会复用同一 runtime；
+ * 需要连任务一起停止时走「退出并停止全部任务」（见 stopRuntimeAndQuit）。
+ */
+function cleanup(): void {
+  if (cleanedUp) return;
   cleanedUp = true;
-  cleaningUp = false;
+  releasePresence();
 }
 
 if (gotLock) {
@@ -1711,19 +2402,12 @@ if (gotLock) {
     showAndFocusMainWindow();
   });
 
-  app.on('before-quit', (event) => {
-    // 进入真实退出流程：放行窗口关闭并移除托盘，再等待异步清理完成后真正退出。
+  app.on('before-quit', () => {
+    // 进入真实退出流程：放行窗口关闭并移除托盘；不阻塞等待、不关闭常驻 runtime。
     isQuitting = true;
     destroyTray();
     destroyTrayMenuWindow();
-    releasePresence();
-    if (!server || cleanedUp) return;
-    event.preventDefault();
-    if (cleaningUp) return;
-    console.log('[desktop] 正在关闭…');
-    void cleanup().finally(() => {
-      app.quit();
-    });
+    cleanup();
   });
 
   app.on('window-all-closed', () => {
@@ -1736,9 +2420,9 @@ if (gotLock) {
       showAndFocusMainWindow();
       return;
     }
-    if (server) {
+    if (runtime) {
       const win = createWindow();
-      void win.loadURL(`${server.url}/`);
+      void win.loadURL(`${runtime.url}/`);
     }
   });
 

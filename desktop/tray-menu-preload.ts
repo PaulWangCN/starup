@@ -5,13 +5,13 @@
  *
  * IPC 约定（与主进程托盘菜单窗口协作）：
  * - 主进程 → 页面：'tray-menu:update'（payload = { theme: 'light' | 'dark', items: Array<{ type: 'separator' } | { type: 'item', id: string, label: string }> }）
- * - 页面 → 主进程：'tray-menu:ready'、'tray-menu:action'（仅 'show' | 'check-updates' | 'quit'）、'tray-menu:close'
+ * - 页面 → 主进程：'tray-menu:ready'、'tray-menu:action'（仅 'show' | 'check-updates' | 'quit-stop-tasks' | 'quit'）、'tray-menu:close'
  * - 页面 → 主进程 invoke：'tray-menu:measure'（{ width, height }，数值有限并 clamp 到 1..2000）
  */
 import { contextBridge, ipcRenderer } from 'electron';
 
 /** 托盘菜单允许触发的动作白名单。 */
-const TRAY_MENU_ACTIONS = ['show', 'check-updates', 'quit'] as const;
+const TRAY_MENU_ACTIONS = ['show', 'check-updates', 'quit-stop-tasks', 'quit'] as const;
 type TrayMenuAction = (typeof TRAY_MENU_ACTIONS)[number];
 
 /** 菜单窗口尺寸：必须有限，并 clamp 到 1..2000 的整数像素。 */
