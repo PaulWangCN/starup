@@ -603,9 +603,10 @@ export function ChatPanel({
     [session, providers, handleModelChanged, running],
   );
 
-  // 对话过程折叠：同一 runId 且已产出最终回答的 assistant 组收成可展开的「执行过程」折叠条。
-  // hook.messages 在流式期间不变，按引用缓存渲染项，避免每次重渲染重新分组、也保住 memo 命中。
-  const renderItems = useMemo(() => buildChatRenderItems(hook.messages), [hook.messages]);
+  // 对话过程折叠：同一 runId 的 assistant 组收成可展开的「执行过程」折叠条；运行中的尾组不折叠，
+  // 避免实时进度被立刻收起。hook.messages 在流式期间不变，按引用缓存渲染项，
+  // 避免每次重渲染重新分组、也保住 memo 命中。
+  const renderItems = useMemo(() => buildChatRenderItems(hook.messages, { running }), [hook.messages, running]);
 
   // ---------------- 渲染 ----------------
   const isTask = session?.kind === 'task';

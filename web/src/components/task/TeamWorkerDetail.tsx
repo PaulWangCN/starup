@@ -116,6 +116,8 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
   const open = !!worker;
   const sessionId = worker?.sessionId ?? null;
   const [messages, setMessages] = useState<UiMessage[]>([]);
+  // 该子代理会话是否仍在运行（来自 api.getMessages 的 running）：运行中的尾组不折叠。
+  const [running, setRunning] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshedAt, setRefreshedAt] = useState(0);
@@ -124,6 +126,7 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
 
   useEffect(() => {
     setMessages([]);
+    setRunning(false);
     setError(null);
     setLoading(false);
     setRefreshedAt(0);
@@ -137,6 +140,7 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
         const res = await api.getMessages(sessionId);
         if (!alive) return;
         setMessages(res.messages ?? []);
+        setRunning(!!res.running);
         setError(null);
         setRefreshedAt(Date.now());
       } catch (err) {
@@ -154,14 +158,16 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
       alive = false;
       window.clearInterval(timer);
       busyRef.current = false;
+      setRunning(false);
     };
   }, [workerKey, sessionId]);
 
   const meta = statusMeta(worker?.status ?? 'queued');
   const visibleMessages = useMemo(() => messages.slice(-60), [messages]);
-  // 可见窗口内按同一 runId 折叠执行过程：已产出最终回答的一轮收成 process 项，其余逐条输出；
-  // process 项 key 含最终回答 id，3 秒轮询刷新时保持稳定，已展开的折叠条不会收起。
-  const renderItems = useMemo(() => buildChatRenderItems(visibleMessages), [visibleMessages]);
+  // 可见窗口内按同一 runId 折叠执行过程：已产出最终回答的一轮收成 process 项；
+  // 已结束但没有最终回答的组折叠前缀并把最后一条单独留在外面；运行中的尾组不折叠（running）。
+  // process 项 key 含折叠范围末条 id，3 秒轮询刷新时保持稳定，已展开的折叠条不会收起。
+  const renderItems = useMemo(() => buildChatRenderItems(visibleMessages, { running }), [visibleMessages, running]);
 
   return (
     <Drawer
@@ -274,6 +280,7 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
                     .getMessages(sessionId)
                     .then((res) => {
                       setMessages(res.messages ?? []);
+                      setRunning(!!res.running);
                       setError(null);
                       setRefreshedAt(Date.now());
                     })
@@ -310,7 +317,8 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
                     return <MessageRow key={item.key} message={item.message} />;
                   }
                   // 已折叠的一轮：.tc-msg-list 是 ul，折叠条用 li 包住；折叠条外照常展示最终回答。
-                  const finalReasoning = nonEmptyReasoning(item.final);
+                  // 未以最终回答收尾的组没有 item.final：折叠条外不再附带消息行（最后一条由 message 项负责）。
+                  const finalReasoning = item.final ? nonEmptyReasoning(item.final) : null;
                   return (
                     <Fragment key={item.key}>
                       <li className="tc-msg-fold-item">
@@ -325,7 +333,7 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
                           )}
                         </ProcessFoldGroup>
                       </li>
-                      <MessageRow message={item.final} />
+                      {item.final && <MessageRow message={item.final} />}
                     </Fragment>
                   );
                 })}
