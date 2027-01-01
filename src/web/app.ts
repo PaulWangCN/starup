@@ -85,21 +85,6 @@ import { resolveGitHabit } from './gitHabit';
 import { buildAcceptanceReport, createAcceptanceReportShare } from './acceptanceReport';
 import { captureBrowserEvidence, readEvidenceScreenshot } from './browserEvidence';
 import {
-  collectSelfIterationStatus,
-  createTaskFromSuggestion,
-  updateSelfIterationSettings,
-} from './selfIteration';
-import {
-  acceptEvolutionPreference,
-  buildEvolutionOverview,
-  createEvolutionPreference,
-  deleteEvolutionPreference,
-  dismissEvolutionPreference,
-  learnEvolutionPreferences,
-  setAutoLearn,
-  updateEvolutionPreference,
-} from './evolution';
-import {
   EXEC_BACKEND_SETTING,
   EXEC_DOCKER_IMAGE_SETTING,
   EXEC_ENV_PASSTHROUGH_SETTING,
@@ -367,9 +352,6 @@ export function createWebApp(
     '/api/schedules/runs',
     '/api/receipts/settings',
     '/api/reliability/overview',
-    '/api/evolution/overview',
-    '/api/evolution/preferences',
-    '/api/self-iteration',
     '/api/code-index',
     '/api/worktrees',
     '/api/worktrees/sizes',
@@ -379,7 +361,7 @@ export function createWebApp(
   ]);
   const READ_CACHE_PATTERNS = [
     // 只读聚合视图：全部由数据库推导（或仅带短 TTL 的 git/文件探测），写版本 + 广播纪元失效，
-    // 避免看板/可靠性/自我迭代页轮询时反复全表读取与运行 git 子进程。
+    // 避免看板/可靠性页轮询时反复全表读取与运行 git 子进程。
     /^\/api\/tasks\/[^/]+\/workflow$/,
     /^\/api\/tasks\/[^/]+\/events$/,
     /^\/api\/tasks\/[^/]+\/outcome$/,
@@ -394,9 +376,6 @@ export function createWebApp(
     /^\/api\/traces\/[^/]+$/,
     /^\/api\/reliability\/overview$/,
     /^\/api\/usage$/,
-    /^\/api\/self-iteration$/,
-    /^\/api\/evolution\/overview$/,
-    /^\/api\/evolution\/preferences$/,
     /^\/api\/schedules\/[^/]+$/,
     /^\/api\/schedules\/[^/]+\/runs$/,
     /^\/api\/code-index\/graph$/,
@@ -2551,135 +2530,6 @@ export function createWebApp(
     res.setHeader('Cache-Control', 'no-store');
     res.type('text/html; charset=utf-8').send(share.html);
   });
-
-  // ------------------------------------------------------------ 2.4 自迭代中心
-  app.get(
-    '/api/self-iteration',
-    h(async (req: any, res: any) => {
-      res.json(await collectSelfIterationStatus(store, { version }));
-    })
-  );
-
-  app.put(
-    '/api/self-iteration/settings',
-    h(async (req: any, res: any) => {
-      updateSelfIterationSettings(store, req.body || {});
-      broadcast('self-iteration');
-      broadcast('settings', 'selfIteration');
-      res.json(await collectSelfIterationStatus(store, { version }));
-    })
-  );
-
-  app.post(
-    '/api/self-iteration/suggestions/:id/task',
-    h(async (req: any, res: any) => {
-      const result = await createTaskFromSuggestion(store, runner, req.params.id, { version });
-      broadcast('tasks');
-      broadcast('sessions');
-      broadcast('worktrees');
-      res.status(201).json(result);
-    })
-  );
-
-  // ------------------------------------------------------------ 2.5 AI 自我迭代（Evolution）
-  // 个人习惯档案（手工 + 从真实反馈推导的候选）与基于任务数据的指标/趋势/洞察。
-  const evolutionChanged = (): void => {
-    broadcast('evolution');
-    broadcast('self-iteration');
-    broadcast('settings');
-  };
-
-  app.get(
-    '/api/evolution/overview',
-    h(async (req: any, res: any) => {
-      res.json(buildEvolutionOverview(store));
-    })
-  );
-
-  app.get(
-    '/api/evolution/preferences',
-    h(async (req: any, res: any) => {
-      const overview = buildEvolutionOverview(store);
-      res.json({ preferences: overview.preferences });
-    })
-  );
-
-  app.post(
-    '/api/evolution/preferences',
-    h(async (req: any, res: any) => {
-      const pref = createEvolutionPreference(store, req.body || {});
-      evolutionChanged();
-      res.status(201).json(pref);
-    })
-  );
-
-  app.patch(
-    '/api/evolution/preferences/:id',
-    h(async (req: any, res: any) => {
-      const pref = updateEvolutionPreference(store, req.params.id, req.body || {});
-      evolutionChanged();
-      res.json(pref);
-    })
-  );
-
-  app.delete(
-    '/api/evolution/preferences/:id',
-    h(async (req: any, res: any) => {
-      const result = deleteEvolutionPreference(store, req.params.id);
-      evolutionChanged();
-      res.json(result);
-    })
-  );
-
-  app.post(
-    '/api/evolution/preferences/:id/accept',
-    h(async (req: any, res: any) => {
-      const pref = acceptEvolutionPreference(store, req.params.id);
-      evolutionChanged();
-      res.json(pref);
-    })
-  );
-
-  app.post(
-    '/api/evolution/preferences/:id/dismiss',
-    h(async (req: any, res: any) => {
-      const pref = dismissEvolutionPreference(store, req.params.id);
-      evolutionChanged();
-      res.json(pref);
-    })
-  );
-
-  app.post(
-    '/api/evolution/preferences/:id/ignore',
-    h(async (req: any, res: any) => {
-      const pref = dismissEvolutionPreference(store, req.params.id);
-      evolutionChanged();
-      res.json(pref);
-    })
-  );
-
-  app.post(
-    '/api/evolution/learn',
-    h(async (req: any, res: any) => {
-      const now = Date.now();
-      const learned = learnEvolutionPreferences(store, { now, force: true });
-      if (learned.created.length > 0) evolutionChanged();
-      res.json({ ...learned, overview: buildEvolutionOverview(store, { now, skipAutoLearn: true }) });
-    })
-  );
-
-  app.put(
-    '/api/evolution/settings',
-    h(async (req: any, res: any) => {
-      const body = req.body || {};
-      const keys = Object.keys(body);
-      if (keys.some((k) => k !== 'autoLearn')) throw new BadRequestError('仅支持设置 autoLearn');
-      if (typeof body.autoLearn !== 'boolean') throw new BadRequestError('autoLearn 必须是布尔值');
-      const overview = setAutoLearn(store, body.autoLearn);
-      evolutionChanged();
-      res.json(overview);
-    })
-  );
 
   // ------------------------------------------------------------ 代码图谱 / 本地增量代码索引
   // 约定：所有响应直接返回对应资源对象（CodeGraphStatus / CodeGraphData / CodeSearchResult），不额外包一层。
