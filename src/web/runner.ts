@@ -2972,7 +2972,8 @@ export class WebRunner {
    *
    * - content：用户真实原话时以 role:'user' 原文落库（只 trim + 长度上限）；为 null/空表示本轮没有用户原话（纯系统触发），不写 user 消息。
    * - opts.systemDirective：本轮系统指令（不落库），由 executeRun 拼进本轮 system prompt；无用户原话时用它驱动本轮。
-   * - opts.systemRecord：无用户原话时落库的一条 role:'system' 记录消息（供任务对话展示与追溯）；可省略（如自动续推不落记录）。
+   * - opts.systemRecord：无用户原话时落库的一条 role:'system' 消息，仅用于隐藏子会话的工单（子代理 / 只读验证子代理）；
+   *   总控轮次（任务对话）不使用它——任务对话只有用户原话，系统指令只走 systemDirective（不落库）。
    */
   async runWorkflowTurn(
     sessionId: string,
