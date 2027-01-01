@@ -85,8 +85,13 @@ const SAFE_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 /**
  * 路径是否位于 asar 归档内。打包态 `app.getAppPath()` 返回 `.../resources/app.asar`，
  * 其中的 dist / web/dist / node_modules 都以虚拟目录形式出现在该路径下。
+ *
+ * 诊断/负向自证钩子：设置 `STARUP_RUNTIME_FORCE_CP_SYNC=1` 时把 asar 路径当作普通目录处理，
+ * 还原 v27.1.4 对 asar 直接 `fs.cpSync` 的行为，供 `scripts/electron-smoke-packaged.cjs --self-test`
+ * 证明打包态冒烟门禁确实能拦住该回归。正常运行时不要设置该变量。
  */
 export function isAsarArchivePath(target: string): boolean {
+  if (process.env.STARUP_RUNTIME_FORCE_CP_SYNC === '1') return false;
   return /(^|[\\/])[^\\/]+\.asar([\\/]|$)/i.test(String(target ?? ''));
 }
 

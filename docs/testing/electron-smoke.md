@@ -168,24 +168,27 @@ node scripts/electron-smoke-packaged.cjs --self-test
 
 ### 本机 node_modules 为 junction 时的打包方式
 
-开发机与 worktree 的 `node_modules` 常是挂接（junction/symlink）到主仓目录的，electron-builder 直接从仓库打包可能跟随链接或受 Junction 影响。默认模式下脚本不直接对当前工作区打包，而是把打包所需源文件（`dist/`、`web/dist/`、`package.json`、`electron-builder.yml`、`build/` 等）复制到隔离的**暂存目录**（`.tmp` 下，无 junction），在暂存目录内执行 electron-builder，再从产出的 `win-unpacked` 启动验证；工作区的 `release/` 与 `node_modules` 链接本身不受影响。`--app-dir` 模式不做构建与打包，直接验证给定目录。
+开发机与 worktree 的 `node_modules` 常是挂接（junction/symlink）到主仓目录的，electron-builder 直接从仓库打包可能跟随链接或受 Junction 影响。默认模式下脚本不直接对当前工作区打包，而是把打包所需源文件（`dist/`、`web/dist/`、`package.json`、`electron-builder.yml`、`build/` 等）复制到隔离的**暂存目录**（`.tmp` 下，无 junction），在暂存目录内先执行 `npm ci --omit=dev --ignore-scripts` 得到真实的生产 `node_modules`（junction 下 electron-builder 会收集不到传递依赖，打出的 app.asar 缺包），再执行 `electron-builder --win --dir -c.electronVersion=<electron 版本>`，最后从产出的 `win-unpacked` 启动验证；工作区的 `release/` 与 `node_modules` 链接本身不受影响。`--app-dir` 模式不做构建与打包，直接验证给定目录（CI 即用此模式验证 `release/win-unpacked`）。
 
-### 断言内容
+### 断言内容与失败码
 
-- 打包态身份：`app.isPackaged === true`，`app.getAppPath()` 位于 `resources\app.asar`；不是开发态 `electron.exe .`。
-- 数据隔离：临时 `userData` 与临时 `dataDir`，不读写 `%APPDATA%\StarUp` 与仓库 `.starup`。
-- Runtime 物化：`<dataDir>/runtimes/versions/<version>/dist` 存在且包含运行期所需产物（如 `dist/web/server.js`、`web/dist/index.html`），同目录 `manifest.json` 存在且内容有效（与当前版本/清单一致）。
-- Runtime 实例：状态为 `active`（未因物化失败回退或崩溃）。
-- 服务健康：`/api/health` 返回 HTTP 200。
-- 退出与日志：主进程日志无启动失败/崩溃痕迹；Electron 退出码 0 且优雅退出；临时目录清理完成。任一项失败即记入 `failures` 并以退出码 1 结束。
+- 打包态身份：启动 `win-unpacked/StarUp.exe`（不带应用目录参数，非开发态 `electron.exe .`）且 `resources/app.asar` 存在；报告 `packaged` 记录 `appAsar`/`launchedExe`。
+- 数据隔离：`os.tmpdir()` 下 `mkdtemp` 出临时 `userData` 与 `dataDir`，脚本启动前断言隔离 userData ≠ 真实 `%APPDATA%\StarUp`，不读仓库 `.starup`。
+- Runtime 物化：`<dataDir>/runtimes/versions/<version>/dist`（含 `dist/web/server.js`、`dist/web/runtimeMain.js`）存在，且同目录 `manifest.json` 的 `version` 与 `createdAt` 有效（`bundle.ok`）。
+- Runtime 实例：`<dataDir>/runtimes/instances/*.json` 中出现 `state=active`、心跳未过期（<15s）、pid 存活的实例（`runtime.activeInstance`）。
+- 服务健康：带 `x-starup-desktop-token`（读临时 `<userData>/desktop.token`）请求 `<instance.url>/api/health`，要求 HTTP 200 且 `ok:true`（打包态 runtime 走桌面令牌鉴权，不带令牌会 401）。
+- 主进程日志：`<userData>/logs/main.log` 出现「运行时启动失败」即判失败（`MAIN_LOG_START_FAILED`），并把该行记入 `mainLog.failureLine` 作为诊断证据。
+- 退出与清理：脚本结束前 `taskkill /PID <pid> /T /F` 收掉主进程树与 runtime 实例，要求清理后无残留 pid（`CLEANUP_PROCESS_LEFT`），并删除临时目录（`--keep` 时保留）。
+
+失败码（写入 `failures[].code`）：`PROCESS_EXITED_EARLY`、`BUNDLE_NOT_MATERIALIZED`、`RUNTIME_NOT_ACTIVE`、`RUNTIME_HEALTH_FAILED`、`MAIN_LOG_START_FAILED`、`SMOKE_TIMEOUT`、`CLEANUP_PROCESS_LEFT`、`SELF_TEST_NOT_DETECTED`、`ENVIRONMENT_ERROR`。任一项存在即 `ok:false`、退出码 1。
 
 ### 报告字段（JSON）
 
-报告包含：`ok`、`durationMs`、`environment`、`build`、`appDir`（被验证的 win-unpacked 路径）、`staging`（暂存目录/打包方式）、`isolation`（临时 userData 与 dataDir）、`packaged`（`isPackaged`、`appPath`、是否 asar）、`runtime`（`versionDir`、`dist` 清单、`manifest` 校验、实例状态）、`health`（URL/状态码/耗时）、`mainLog`、`process`（pid/退出码/是否优雅退出/是否强制结束）、`cleanup`、`failures[]`、`warnings[]`。
+`ok`、`durationMs`、`startedAt`、`environment`（platform/node）、`version`、`appDir`、`staging`（`mode: 'staged' | 'app-dir'` 与 `stageDir`）、`isolation`（临时 userData/dataDir/realUserDataDir/tmpRoot）、`packaged`（`appAsar`、`appAsarExists`、`launchedExe`）、`bundle`（dist / manifest / runtimeMain / web dist 各校验字段）、`runtime`（instancesDir、instanceCount、activeInstance）、`health`（url/status/ok/tokenUsed）、`mainLog`（file/exists/runtimeStarted/failureLine）、`process`（pid/exitCode/signal/exitedBeforeReady/forcedKill）、`cleanup`（tmpRemoved/leftoverPids）、`failures[]`、`warnings[]`。
 
 ### 负向自证 `--self-test`
 
-只有正向通过不足以证明脚本真的覆盖 asar 分支。`--self-test` 会把 asar 内的 runtime 物化实现临时还原成 v27.1.4 的 `fs.cpSync` 行为（只改临时副本，不动仓库源码），再启动打包产物，**要求脚本以失败告终（退出码 1）**：若它仍然通过，说明探针抓不住旧 bug，自证本身记为失败。改动本脚本、主进器物化逻辑或升级 Electron/electron-builder 后跑一次 `--self-test`，确认门禁仍然有效。
+只有正向通过不足以证明脚本真的覆盖 asar 分支。`--self-test` 以 `STARUP_RUNTIME_FORCE_CP_SYNC=1` 启动同一份打包产物：`src/web/runtimeBundle.ts` 的 `isAsarArchivePath()` 在该诊断变量下恒返回 false，还原 v27.1.4 对 asar 路径直接 `fs.cpSync` 的行为（不改任何源码或 asar 内容，只加环境变量）。真实打包态下它复现 `ENOENT, dist not found in ...resources\app.asar`，脚本必须判失败（`ok:false`；实测失败码 `BUNDLE_NOT_MATERIALIZED` + `RUNTIME_NOT_ACTIVE` + `MAIN_LOG_START_FAILED`）。自证通过时输出 `{ selfTest:true, ok:true, brokenRunOk:false, brokenRunFailureCodes:[...], brokenRun:{...} }` 并以 0 退出；若还原旧行为后冒烟仍然通过，自证以 `SELF_TEST_NOT_DETECTED` 失败（退出码 1）。改动本脚本、主进器物化逻辑或升级 Electron/electron-builder 后跑一次 `--self-test`，确认门禁仍然有效。
 
 ### 发布门禁位置
 
