@@ -1,27 +1,30 @@
 /**
- * 联网搜索本地缓存：纯逻辑（键归一化、TTL 分层、状态判定、FTS/LIKE 查询构造）。
+ * 知识库（web / file / manual）纯逻辑：键归一化、URL 规范化去重键、TTL 分层、状态判定、
+ * FTS/LIKE 查询构造与正文切片。
  *
- * 本文件不碰数据库与文件系统，便于单测与后续在 WebSearchService / Runner 中复用；
- * 持久化由 `store.ts` 的 search_cache_* 表与 `dataDir/search-cache/` 正文文件负责。
+ * 本文件不碰数据库与文件系统，便于单测与在 WebSearchService / Runner 中复用；
+ * 持久化由 `store.ts` 的 knowledge_* 表与 `dataDir/knowledge/` 正文文件负责。
  */
 import { createHash } from 'node:crypto';
-import type {
-  SearchCacheEntryStatus,
-  SearchCacheItemStatus,
-} from '../shared/searchCacheTypes';
+import type { KnowledgeDocStatus, KnowledgeQueryStatus } from '../shared/knowledgeTypes';
 
-/** 缓存键前缀：归一化规则变更时递增，天然让旧键失效（旧条目仍可由清理逻辑删除）。 */
-export const SEARCH_CACHE_KEY_VERSION = 'sc1';
+/** 查询缓存键前缀：归一化规则变更时递增，天然让旧键失效（旧条目仍可由清理逻辑删除）。 */
+export const KNOWLEDGE_KEY_VERSION = 'sc1';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
 /** 无 freshness 的普通查询默认缓存 7 天。 */
-export const SEARCH_CACHE_DEFAULT_TTL_MS = 7 * DAY_MS;
+export const KNOWLEDGE_DEFAULT_TTL_MS = 7 * DAY_MS;
 /** month 结果集缓存 30 天。 */
-export const SEARCH_CACHE_MONTH_TTL_MS = 30 * DAY_MS;
+export const KNOWLEDGE_MONTH_TTL_MS = 30 * DAY_MS;
 /** year 结果集缓存 180 天。 */
-export const SEARCH_CACHE_YEAR_TTL_MS = 180 * DAY_MS;
+export const KNOWLEDGE_YEAR_TTL_MS = 180 * DAY_MS;
+
+/** 读取正文时的默认切片长度（字符）。 */
+export const KNOWLEDGE_BODY_SLICE_DEFAULT = 4000;
+/** 读取正文时的单次切片上限（字符）。 */
+export const KNOWLEDGE_BODY_SLICE_MAX = 20000;
 
 const VALID_FRESHNESS = new Set(['day', 'week', 'month', 'year']);
 
@@ -55,24 +58,24 @@ export function normalizeFreshness(freshness: unknown): 'day' | 'week' | 'month'
   return VALID_FRESHNESS.has(raw) ? (raw as 'day' | 'week' | 'month' | 'year') : null;
 }
 
-export interface SearchCacheKeyInput {
+export interface KnowledgeKeyInput {
   query: string;
   site?: string | null;
   freshness?: string | null;
 }
 
 /**
- * 缓存键：归一化 query + site + freshness 的稳定 sha1（`sc1:<hex>`）。
- * 同 key 的条目在库里唯一（`search_cache_entries.cache_key UNIQUE`），命中后复用同一 id。
+ * 查询缓存键：归一化 query + site + freshness 的稳定 sha1（`sc1:<hex>`）。
+ * 版本前缀仍用 `sc1`，让旧库迁移过来的条目按同一 key 直接命中。
  */
-export function cacheKeyFor(input: SearchCacheKeyInput): string {
+export function cacheKeyFor(input: KnowledgeKeyInput): string {
   const payload = JSON.stringify([
     normalizeSearchQuery(input.query),
     normalizeSearchSite(input.site),
     normalizeFreshness(input.freshness),
   ]);
   const hex = createHash('sha1').update(payload, 'utf8').digest('hex');
-  return `${SEARCH_CACHE_KEY_VERSION}:${hex}`;
+  return `${KNOWLEDGE_KEY_VERSION}:${hex}`;
 }
 
 /**
@@ -85,14 +88,14 @@ export function cacheKeyFor(input: SearchCacheKeyInput): string {
 export function ttlMsFor(freshness?: string | null): number {
   const normalized = normalizeFreshness(freshness);
   if (normalized === 'day' || normalized === 'week') return 0;
-  if (normalized === 'month') return SEARCH_CACHE_MONTH_TTL_MS;
-  if (normalized === 'year') return SEARCH_CACHE_YEAR_TTL_MS;
-  return SEARCH_CACHE_DEFAULT_TTL_MS;
+  if (normalized === 'month') return KNOWLEDGE_MONTH_TTL_MS;
+  if (normalized === 'year') return KNOWLEDGE_YEAR_TTL_MS;
+  return KNOWLEDGE_DEFAULT_TTL_MS;
 }
 
-/** 条目是否可直接复用：状态 valid 且未到过期时间（expiresAt <= 0 视为立即过期）。 */
-export function isEntryUsable(
-  entry: { status: SearchCacheEntryStatus | string; expiresAt: number } | null | undefined,
+/** 查询缓存是否可直接复用：状态 valid 且未到过期时间（expiresAt <= 0 视为立即过期）。 */
+export function isQueryUsable(
+  entry: { status: KnowledgeQueryStatus | string; expiresAt: number } | null | undefined,
   now: number
 ): boolean {
   if (!entry) return false;
@@ -102,9 +105,9 @@ export function isEntryUsable(
   return now < expiresAt;
 }
 
-export interface DecideItemStatusInput {
+export interface DecideDocStatusInput {
   /** 上一次落库的状态；缺省按「从未验证过」处理。 */
-  prevStatus?: SearchCacheItemStatus | string | null;
+  prevStatus?: KnowledgeDocStatus | string | null;
   /** 复验得到的 HTTP 状态码；网络层失败时缺省。 */
   httpStatus?: number | null;
   /** 本次抓取正文计算出的内容哈希。 */
@@ -119,14 +122,14 @@ export interface DecideItemStatusInput {
 const DEAD_HTTP_STATUS = new Set([404, 410, 451]);
 
 /**
- * 结果项状态判定（纯函数，优先级从上到下）：
+ * 文档状态判定（纯函数，优先级从上到下）：
  * 1. `manual_invalid` 保持不变（用户手动失效不自动复活）；
  * 2. HTTP 404 / 410 / 451 → `dead`；
  * 3. 仅网络错误（无 httpStatus）或其余非 2xx 状态 → `unverified`（暂时无法判定，保留上次结论给调用方参考）；
  * 4. 正文 hash 变化（两次都有 hash 且不同）→ `changed`；
  * 5. 成功且 hash 一致（或双方均无 hash）→ `valid`。
  */
-export function decideItemStatus(input: DecideItemStatusInput): SearchCacheItemStatus {
+export function decideDocStatus(input: DecideDocStatusInput): KnowledgeDocStatus {
   const prev = input.prevStatus ? String(input.prevStatus) : '';
   if (prev === 'manual_invalid') return 'manual_invalid';
 
@@ -143,6 +146,76 @@ export function decideItemStatus(input: DecideItemStatusInput): SearchCacheItemS
   const nextHash = typeof input.contentHash === 'string' && input.contentHash ? input.contentHash : null;
   if (prevHash && nextHash && prevHash !== nextHash) return 'changed';
   return 'valid';
+}
+
+/** 常见跟踪参数（`utm_*` 另行按前缀匹配）：只影响统计与来源归因，不决定页面内容。 */
+const TRACKING_PARAMS = new Set([
+  'gclid',
+  'dclid',
+  'fbclid',
+  'msclkid',
+  'yclid',
+  'twclid',
+  'igshid',
+  'mc_cid',
+  'mc_eid',
+  '_hsenc',
+  '_hsmi',
+  'spm',
+  'scm',
+  'ref_src',
+  'ref_url',
+]);
+
+/**
+ * 规范化 URL：小写 scheme / host、去 hash、去 `utm_*` 等跟踪参数、去尾斜杠，仅用于去重键。
+ * 不改变原始 URL 的展示（`knowledge_documents.url` 存原始值）；无法解析的输入退化为小写去 hash 去尾斜杠。
+ */
+export function canonicalizeUrl(input: unknown): string {
+  const raw = String(input ?? '').trim();
+  if (!raw) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return raw.toLowerCase().replace(/#.*$/, '').replace(/\/+$/, '');
+  }
+  const params = new URLSearchParams();
+  for (const [key, value] of parsed.searchParams) {
+    const lower = key.toLowerCase();
+    if (lower.startsWith('utm_') || TRACKING_PARAMS.has(lower)) continue;
+    params.append(key, value);
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  const search = params.toString();
+  return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${pathname}${search ? `?${search}` : ''}`;
+}
+
+export interface KnowledgeBodySlice {
+  text: string;
+  totalChars: number;
+  offset: number;
+  length: number;
+  /** 切片之后仍有内容（还有更多正文未返回）。 */
+  truncated: boolean;
+}
+
+/**
+ * 正文切片：offset 默认 0（负数/非法按 0），length 默认 4000、上限 20000。
+ * 返回切片文本、正文字符总数、实际偏移与实际长度，供详情接口与后续工具复用。
+ */
+export function sliceBody(body: unknown, offset?: unknown, length?: unknown): KnowledgeBodySlice {
+  const text = typeof body === 'string' ? body : body === undefined || body === null ? '' : String(body);
+  const totalChars = text.length;
+  const rawOffset = Math.trunc(Number(offset));
+  const start = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.min(rawOffset, totalChars) : 0;
+  const rawLength = Math.trunc(Number(length));
+  const size =
+    Number.isFinite(rawLength) && rawLength > 0
+      ? Math.min(rawLength, KNOWLEDGE_BODY_SLICE_MAX)
+      : KNOWLEDGE_BODY_SLICE_DEFAULT;
+  const slice = text.slice(start, start + size);
+  return { text: slice, totalChars, offset: start, length: size, truncated: start + slice.length < totalChars };
 }
 
 /**

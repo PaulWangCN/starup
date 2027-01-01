@@ -988,7 +988,7 @@ export function builtinToolDefs(): FunctionToolDef[] {
       function: {
         name: 'web_search',
         description:
-          '联网搜索公开网页/资料，返回紧凑结果列表（标题、URL、来源、摘要；可带前几条网页正文摘录）。无需 API Key：默认并发查询多个免费来源（Bing RSS / DuckDuckGo / Wikipedia / Brave 网页版 / Mojeek；Marginalia 与 Google 网页版可按需开启），再按 RRF 融合去重，单一来源失败不影响整体；命中搜索缓存时会直接复用并标注缓存年龄。适合查询最新信息、文档、版本、新闻与外部事实；结果 URL 来自外部来源可能失效或过时，回答时应引用来源 URL，关键结论用 web_fetch 核实原文。',
+          '联网搜索公开网页/资料，返回紧凑结果列表（标题、URL、来源、摘要；可带前几条网页正文摘录）。无需 API Key：默认并发查询多个免费来源（Bing RSS / DuckDuckGo / Wikipedia / Brave 网页版 / Mojeek；Marginalia 与 Google 网页版可按需开启），再按 RRF 融合去重，单一来源失败不影响整体；命中知识库缓存时会直接复用并标注缓存年龄。适合查询最新信息、文档、版本、新闻与外部事实；结果 URL 来自外部来源可能失效或过时，回答时应引用来源 URL，关键结论用 web_fetch 核实原文。',
         parameters: {
           type: 'object',
           properties: {
@@ -1005,7 +1005,7 @@ export function builtinToolDefs(): FunctionToolDef[] {
             },
             useCache: {
               type: 'boolean',
-              description: '是否允许命中本地搜索缓存，默认 true（freshness 为 day/week 时始终在线搜索）',
+              description: '是否允许命中本地知识库缓存，默认 true（freshness 为 day/week 时始终在线搜索）',
             },
           },
           required: ['query'],

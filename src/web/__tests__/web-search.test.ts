@@ -1738,7 +1738,7 @@ describe('WebSearchService 参数映射、站点过滤、正文抓取、并发�
   });
 });
 
-describe('WebSearchService 搜索缓存（可注入 SearchCacheBackend）', () => {
+describe('WebSearchService 知识库缓存（可注入 SearchCacheBackend）', () => {
   interface CacheEntry {
     entryId: string;
     createdAt: number;
@@ -1813,7 +1813,7 @@ describe('WebSearchService 搜索缓存（可注入 SearchCacheBackend）', () =
 
     const tool = await service.searchTool({ query: 'cache me', fetchPages: 0 });
     expect(tool.success).toBe(true);
-    expect(tool.result).toContain('命中搜索缓存');
+    expect(tool.result).toContain('命中知识库缓存');
     expect(tool.metadata).toMatchObject({ cached: true, cacheAgeDays: 0 });
   });
 
