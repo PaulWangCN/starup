@@ -1,4 +1,4 @@
-import { v4 as uuid } from 'uuid';
+import { randomUUID as uuid } from 'crypto';
 import { Store } from './store';
 import { splitReviewGradesBlock } from './reviewCriteria';
 import { parseVerificationRecord } from './verificationRecord';

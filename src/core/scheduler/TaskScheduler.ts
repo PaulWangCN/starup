@@ -1,6 +1,6 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID as uuidv4 } from 'crypto';
 import { ScheduledTask, TaskExecutor } from '../../types';
 import { logger } from '../../utils/Logger';
 

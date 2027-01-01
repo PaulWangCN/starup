@@ -283,25 +283,8 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
 
 const PRESET_MAP = new Map(PROVIDER_PRESETS.map((p) => [p.id, p]));
 
-/** 兼容 2.2 早期版本保存过的旧预设 id。 */
-export const LEGACY_PRESET_ALIASES: Record<string, string> = {
-  together: 'togetherai',
-  fireworks: 'fireworks-ai',
-  siliconflow: 'siliconflow-cn',
-  zhipu: 'zhipuai',
-  moonshot: 'moonshotai-cn',
-  hunyuan: 'tencent-tokenhub',
-  dashscope: 'alibaba-cn',
-  spark: 'iflytek',
-  lingyi: 'lingyiwanwu',
-  novita: 'novita-ai',
-  'azure-openai': 'azure',
-  litellm: 'litellm-proxy',
-  'vertex-via-litellm': 'litellm-proxy',
-};
-
 export function getPreset(id: string): ProviderPreset | undefined {
-  return PRESET_MAP.get(LEGACY_PRESET_ALIASES[id] || id);
+  return PRESET_MAP.get(id);
 }
 
 export function catalogView(): ProviderCatalogView {
