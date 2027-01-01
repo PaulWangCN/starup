@@ -315,9 +315,10 @@ test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报
         expect(m).toBeTruthy();
         return toolResponse('merge_worker', { worker_id: m![0] });
       }
-      // 新语义：总控不再用 submit_report 提前宣布完成，直接 complete_task 收口；
-      // 「任务完成，等你验收」通知由系统在只读验证通过后自动插入收件箱。
-      if (coordCalls === 5) return toolResponse('complete_task', { summary: '创建 hello.txt 并验证通过' });
+      // 新语义：总控先用 submit_verification 提交只读验证（通过后留验证记录），再用 complete_task 收口；
+      // 「任务完成，等你验收」通知由系统在只读验证通过、任务进入待验收后自动插入收件箱。
+      if (coordCalls === 5) return toolResponse('submit_verification', {});
+      if (coordCalls === 6) return toolResponse('complete_task', { summary: '创建 hello.txt 并验证通过' });
       return textResponse('任务已完成，等待你验收。');
     }
     if (tools.includes('write') && tools.includes('edit') && tools.includes('bash')) {
@@ -337,12 +338,12 @@ test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报
   );
 
   // 总控工具集：直驱工具齐全，不再暴露旧工作流工具
-  expect(coordTools.length).toBeGreaterThanOrEqual(6);
+  expect(coordTools.length).toBeGreaterThanOrEqual(7);
   expect(coordTools[0]).toEqual(
     expect.arrayContaining([
       'read', 'write', 'edit', 'bash',
       'dispatch_worker', 'message_worker', 'wait_worker', 'list_workers', 'merge_worker', 'stop_worker',
-      'submit_report', 'complete_task', 'save_artifact',
+      'submit_report', 'submit_verification', 'complete_task', 'save_artifact',
     ])
   );
   expect(coordTools[0]).not.toContain('submit_plan');
@@ -351,7 +352,7 @@ test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报
   // 子代理 run 只拿基础工具，不暴露总控编排工具
   expect(workerTools.length).toBeGreaterThanOrEqual(2);
   expect(workerTools[0]).toEqual(expect.arrayContaining(['read', 'write', 'edit', 'bash']));
-  for (const forbidden of ['dispatch_worker', 'merge_worker', 'complete_task', 'submit_report', 'submit_plan', 'report_review']) {
+  for (const forbidden of ['dispatch_worker', 'merge_worker', 'submit_verification', 'complete_task', 'submit_report', 'submit_plan', 'report_review']) {
     expect(workerTools[0]).not.toContain(forbidden);
   }
 
@@ -388,7 +389,7 @@ test('总控启动后工具集切换为直驱工具；dispatch → worker 汇报
   // task_completed 事件携带自动完成通知的 reportId
   expect(completedEvent?.payload?.reportId).toBe(wf.reports[0].id);
   expect(events.filter((e) => (e.type as string) === 'plan_submitted')).toHaveLength(0);
-  // 验证门禁：complete_task 触发只读验证子代理并留下结构化验证事件
+  // 验证门禁：submit_verification 触发只读验证子代理并留下结构化验证事件
   expect(events.filter((e) => (e.type as string) === 'review_submitted')).toHaveLength(1);
   expect(events.find((e) => (e.type as string) === 'review_submitted')?.payload?.passed).toBe(true);
   expect(store.listPlanSteps(taskId)).toEqual([]);
@@ -416,8 +417,9 @@ test('submit_report 参数含裸控制字符自动修复并保存汇报；comple
       const seen = JSON.stringify(payload.messages || []);
       expect(seen).toContain('已自动修复参数');
       expect(seen).toContain('已向用户收件箱提交汇报');
-      return toolResponse('complete_task', { summary: '汇报完成并确认交付' });
+      return toolResponse('submit_verification', {});
     }
+    if (coordCalls === 3) return toolResponse('complete_task', { summary: '汇报完成并确认交付' });
     return textResponse('已完成并汇报。');
   };
 
@@ -440,7 +442,7 @@ test('submit_report 参数含裸控制字符自动修复并保存汇报；comple
   expect(auto).toBeTruthy();
   expect(auto!.summary).toContain('已通过只读验证（第 1 轮）');
   expect(auto!.summary).toContain('汇报完成并确认交付');
-  expect(auto!.body).toContain('只读验证');
+  expect(auto!.body).toContain('验证记录（第 1 轮）与当前改动一致且已通过');
   expect(auto!.readAt).toBeNull();
   expect(wf.plan?.summary).toBe('汇报完成并确认交付');
   const completed = store.listTaskEvents(taskId).find((e) => e.payload?.kind === 'task_completed');

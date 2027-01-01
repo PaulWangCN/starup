@@ -421,7 +421,7 @@ describe('forceComplete 之后的迟到回写（只读验证 / 子代理 / 完�
     const { runner, orch } = setupOrch();
     fs.writeFileSync(path.join(tmpDir, 'change.ts'), 'export const v = 1;\n');
 
-    const completing = runner.workflowHooks!.completeTask!(hookCtx('t-verify'), { summary: '完成改动' });
+    const completing = runner.workflowHooks!.submitVerification!(hookCtx('t-verify'), {});
     await waitFor(() => runner.pending('review') === 1, '只读验证回合已启动');
     expect(orch.getWorkflow('t-verify').running).toBe(true);
 
@@ -466,7 +466,7 @@ describe('forceComplete 之后的迟到回写（只读验证 / 子代理 / 完�
     const { runner, orch } = setupOrch();
     fs.writeFileSync(path.join(tmpDir, 'change2.ts'), 'export const v = 2;\n');
 
-    const completing = runner.workflowHooks!.completeTask!(hookCtx('t-verify-pass'), { summary: '完成改动' });
+    const completing = runner.workflowHooks!.submitVerification!(hookCtx('t-verify-pass'), {});
     await waitFor(() => runner.pending('review') === 1, '只读验证回合已启动');
     orch.forceComplete('t-verify-pass');
     const acceptedAt = store.getTaskPlan('t-verify-pass')!.acceptedAt;

@@ -610,8 +610,10 @@ describe('子代理（worker）：派发、隔离工作树、汇报与合并', (
       direction: 'worker_to_controller',
     });
 
-    // 补上总控自身改动后完成任务 → 待用户验收
+    // 补上总控自身改动后先提交只读验证，再完成任务 → 待用户验收
     writeFile(cwd, 'coordinator.txt', 'coordinator summary\n');
+    const verified = await h.submitVerification!(hookCtx(taskId), {});
+    expect(verified.success).toBe(true);
     const done = await h.completeTask!(hookCtx(taskId), { summary: '已完成模块实现，子代理改动已合并并通过检查。' });
     expect(done.success).toBe(true);
     expect(done.result).toContain('已标记为完成并进入待用户验收');
@@ -756,6 +758,8 @@ describe('子代理（worker）：派发、隔离工作树、汇报与合并', (
     expect(merged.result).toContain('不需要合并');
     expect(orch.getWorkflow(taskId).workers[0].status).toBe('merged');
 
+    const verified = await h.submitVerification!(hookCtx(taskId), {});
+    expect(verified.success).toBe(true);
     const done = await h.completeTask!(hookCtx(taskId), { summary: '共享目录改动已直接生效并验证。' });
     expect(done.success).toBe(true);
     const wf = orch.getWorkflow(taskId);
@@ -1751,6 +1755,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     const h = runner.workflowHooks!;
 
     writeFile(initialRec.path, 'tone.txt', 'tone v1\n');
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(true);
     const done1 = await h.completeTask!(hookCtx(taskId), { summary: '第一版已完成' });
     expect(done1.success).toBe(true);
     const accepted1 = orch.forceComplete(taskId);
@@ -1795,6 +1800,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     expect(feedbackEvents).toHaveLength(1);
     expect(feedbackEvents[0].detail).toContain('语气不对');
 
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(true);
     const done2 = await h.completeTask!(hookCtx(taskId), { summary: '已按反馈调整语气' });
     expect(done2.success).toBe(true);
     expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
@@ -1839,6 +1845,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     });
     const orch = new WorkflowOrchestrator(store, runner);
     const h = runner.workflowHooks!;
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(true);
     const done = await h.completeTask!(hookCtx(taskId), { summary: '初版已完成' });
     expect(done.success).toBe(true);
     expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
@@ -1879,6 +1886,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     const runner = new FakeRunner(store, () => ({ text: '已纳入补充要求' }));
     const orch = new WorkflowOrchestrator(store, runner);
     const h = runner.workflowHooks!;
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(true);
     const done = await h.completeTask!(hookCtx(taskId), { summary: '初版完成' });
     expect(done.success).toBe(true);
     store.insertReport({
@@ -1913,6 +1921,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     const runner = new FakeRunner(store, () => ({ text: 'ok' }));
     const orch = new WorkflowOrchestrator(store, runner);
     const h = runner.workflowHooks!;
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(true);
     const done = await h.completeTask!(hookCtx(taskId), { summary: '完成' });
     expect(done.success).toBe(true);
     orch.forceComplete(taskId);
@@ -1947,6 +1956,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
 
     // 完成 → 验收：阶段立即 done（已完成）；确认完成只标记状态，不执行任何 git 写入
     writeFile(cwd, 'first.txt', 'v1\n');
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(true);
     const done1 = await h.completeTask!(hookCtx(taskId), { summary: '第一版完成' });
     expect(done1.success).toBe(true);
     expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
@@ -1974,6 +1984,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     expect(afterFeedback.plan?.acceptedAt).toBeNull();
 
     // 可继续推进：再次完成 → 待你验收 → 验收 → done
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(true);
     const done2 = await h.completeTask!(hookCtx(taskId), { summary: '按反馈补充 extra.txt' });
     expect(done2.success).toBe(true);
     expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
@@ -2014,6 +2025,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
 
     // 完成 → 验收：阶段 done；确认完成只标记状态，不执行任何 git 写入（worktree 与任务分支保留待按需交付）
     writeFile(initialRec.path, 'first.txt', 'v1\n');
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(true);
     const done1 = await h.completeTask!(hookCtx(taskId), { summary: '第一版完成' });
     expect(done1.success).toBe(true);
     const accepted1 = orch.forceComplete(taskId);
@@ -2136,6 +2148,7 @@ describe('验收只改状态与按需 git 交付动作（git_deliver 工具）',
     writeFile(rec.path, 'feature.txt', 'feature v1\n');
     commitIn(rec.path, 'feat: feature v1');
     writeFile(rec.path, 'notes.txt', 'uncommitted notes\n');
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(true);
     const done = await h.completeTask!(hookCtx(taskId), { summary: '已完成 feature.txt 并运行验证' });
     expect(done.success).toBe(true);
     expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');

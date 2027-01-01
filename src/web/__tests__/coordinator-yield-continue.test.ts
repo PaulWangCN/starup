@@ -319,10 +319,11 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     const finalText = '全部完成并通过验证。';
     queue = [
       ...replies.map((t) => textReply(t)),
-      // run1 续推 2 次耗尽后以未完成信号纯文本收尾 → 编排器兜底用【继续任务】再开一轮总控，这次模型直接 complete_task
-      // complete_task 前验证门禁会自动拉起只读验证子代理，补齐通过的验证结论后再由总控收尾
-      toolCallReply('call_complete_after_yield', 'complete_task', { summary: '已完成：修复并验证通过。' }),
+      // run1 续推 2 次耗尽后以未完成信号纯文本收尾 → 编排器兜底用【继续任务】再开一轮总控，
+      // 这次模型先 submit_verification 提交只读验证（通过后留验证记录），再 complete_task 收口
+      toolCallReply('call_submit_verification_after_yield', 'submit_verification', {}),
       ...verificationReplies('call_record_verification_1'),
+      toolCallReply('call_complete_after_yield', 'complete_task', { summary: '已完成：修复并验证通过。' }),
       textReply(finalText),
     ];
 
@@ -335,8 +336,8 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     expect(String(w.plan.summary)).toContain('已完成：修复并验证通过');
 
     const coordReqs = coordinatorRequests();
-    // run1：初始 1 次 + 最多 MAX_COORDINATOR_YIELD_CONTINUES 次自动续推；run2（编排器【继续任务】）：complete_task + 收尾纯文本
-    expect(coordReqs).toHaveLength(1 + MAX_COORDINATOR_YIELD_CONTINUES + 2);
+    // run1：初始 1 次 + 最多 MAX_COORDINATOR_YIELD_CONTINUES 次自动续推；run2（编排器【继续任务】）：submit_verification + complete_task + 收尾纯文本
+    expect(coordReqs).toHaveLength(1 + MAX_COORDINATOR_YIELD_CONTINUES + 3);
     const run1 = coordReqs.slice(0, 1 + MAX_COORDINATOR_YIELD_CONTINUES);
     const run2 = coordReqs.slice(1 + MAX_COORDINATOR_YIELD_CONTINUES);
 
@@ -361,8 +362,9 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     expect(messagesOf(run2[0]).some((m: any) => m?.role === 'user')).toBe(false);
     expect(hintCount(run2[0])).toBe(0);
     expect(hintCount(run2[1])).toBe(0);
+    expect(hintCount(run2[2])).toBe(0);
 
-    // 续推提示与中间进度汇报都不落库：只落 run1 最后一次进度文本 + complete_task 消息 + 收尾文本。
+    // 续推提示与中间进度汇报都不落库：只落 run1 最后一次进度文本 + 收尾文本。
     const msgs = srv.store.listMessages(taskId);
     expect(msgs.some((m: any) => String(m.content ?? '').includes(YIELD_HINT_PREFIX))).toBe(false);
     const plainAssistants = msgs.filter(
@@ -403,8 +405,9 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     const progressText = '本轮只读取了文件，下一轮我会开始写入并运行验证。';
     queue = [
       textReply(progressText),
-      toolCallReply('call_complete_1', 'complete_task', { summary: '已完成：修改文件并运行验证通过。' }),
+      toolCallReply('call_submit_verification_2', 'submit_verification', {}),
       ...verificationReplies('call_record_verification_2'),
+      toolCallReply('call_complete_1', 'complete_task', { summary: '已完成：修改文件并运行验证通过。' }),
       textReply('任务已完成并通过验证。'),
     ];
 
@@ -416,13 +419,14 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     expect(String(w.plan.summary)).toContain('已完成：修改文件并运行验证通过');
 
     const coordReqs = coordinatorRequests();
-    // 1 次纯文本 → 1 次续推后调用 complete_task → 1 次收尾纯文本（已调用收尾工具，不再续推）
-    expect(coordReqs).toHaveLength(3);
+    // 1 次纯文本 → 1 次续推后调用 submit_verification → complete_task → 1 次收尾纯文本（已调用收尾工具，不再续推）
+    expect(coordReqs).toHaveLength(4);
     expect(hintCount(coordReqs[1])).toBe(1);
-    // 第 3 次请求仍带着同一条续推提示（历史上下文），但 complete_task 成功后不再追加新的续推提示
+    // 后续请求仍带着同一条续推提示（历史上下文），但 complete_task 成功后不再追加新的续推提示
     expect(hintCount(coordReqs[2])).toBe(1);
+    expect(hintCount(coordReqs[3])).toBe(1);
     expect(
-      messagesOf(coordReqs[2]).some((m: any) => m?.role === 'tool' && String(m?.content ?? '').includes('待用户验收'))
+      messagesOf(coordReqs[3]).some((m: any) => m?.role === 'tool' && String(m?.content ?? '').includes('待用户验收'))
     ).toBe(true);
 
     const yieldEvents = srv.store
@@ -437,17 +441,18 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     const assistants = msgs.filter((m: any) => m.role === 'assistant' && !m.toolCalls);
     expect(assistants).toHaveLength(1);
     expect(assistants[0].content).toBe('任务已完成并通过验证。');
-    // 之后没有多余的模型请求（不会出现第 4 次请求）
+    // 之后没有多余的模型请求（不会出现第 5 次请求）
     await sleep(150);
-    expect(coordinatorRequests()).toHaveLength(3);
+    expect(coordinatorRequests()).toHaveLength(4);
   });
 
   test('本轮已成功调用 complete_task 后再输出纯文本：不续推', async () => {
     const srv = await startServer('complete-then-text');
     const { workspaceId } = await setupWorkspaceAndProvider(srv);
     queue = [
-      toolCallReply('call_complete_2', 'complete_task', { summary: '全部完成并验证通过。' }),
+      toolCallReply('call_submit_verification_3', 'submit_verification', {}),
       ...verificationReplies('call_record_verification_3'),
+      toolCallReply('call_complete_2', 'complete_task', { summary: '全部完成并验证通过。' }),
       textReply('全部完成，已通过验证。'),
     ];
 
@@ -459,7 +464,7 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     expect(String(w.plan.summary)).toContain('全部完成并验证通过');
 
     const coordReqs = coordinatorRequests();
-    expect(coordReqs).toHaveLength(2);
+    expect(coordReqs).toHaveLength(3);
     expect(coordReqs.every((r) => hintCount(r) === 0)).toBe(true);
     const yieldEvents = srv.store
       .listTaskEvents(taskId)
@@ -471,7 +476,7 @@ describe('总控（coordinator）静默收尾自动续推', () => {
     expect(assistants).toHaveLength(1);
     expect(assistants[0].content).toBe('全部完成，已通过验证。');
     await sleep(150);
-    expect(coordinatorRequests()).toHaveLength(2);
+    expect(coordinatorRequests()).toHaveLength(3);
   });
 
   test('验证连续 3 轮未通过已暂停、等待任务页用户决策时：纯文本收尾不再自动续推', async () => {
