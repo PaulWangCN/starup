@@ -1,6 +1,11 @@
 /**
- * 对话页过程折叠分组内核（纯函数测试）：按同一 runId 的相邻 assistant 消息分组，
- * 产物务产出最终回答且存在过程内容时折叠为 process 项，其余逐条输出。
+ * 对话页过程折叠分组内核（纯函数测试）：
+ * 1) 按同一 runId 的相邻 assistant 消息分组；
+ * 2) 以最终回答收尾的组（组长度 ≥ 2 或最终回答带 reasoning）整组折叠为 process 项，
+ *    final 为最终回答，stats 覆盖整组；
+ * 3) 已结束但没产出最终回答的组（长度截断 / 被停止 / 迭代用尽 / 末条仍带工具调用）：
+ *    前缀折叠为 process 项（不设 final，stats 只覆盖前缀），末条仍以 message 项输出；
+ * 4) options.running === true 时列表最后一个分组（运行中尾组）不折叠；单条消息的未收尾组也不折叠。
  * 被测模块在前端目录（web/src/lib/chatTurnGroups.ts），按运行时 require 加载，不写顶层 import。
  */
 export {};
@@ -37,11 +42,13 @@ type ChatRenderItem =
       key: string;
       runId: string;
       process: UiMessageLike[];
-      final: UiMessageLike;
+      /** 未以最终回答收尾的折叠项不设置该字段（undefined，不是 null） */
+      final?: UiMessageLike;
       stats: ProcessFoldStats;
     };
+type ProcessItem = Extract<ChatRenderItem, { kind: 'process' }>;
 interface GroupModule {
-  buildChatRenderItems(messages: UiMessageLike[]): ChatRenderItem[];
+  buildChatRenderItems(messages: UiMessageLike[], options?: { running?: boolean }): ChatRenderItem[];
 }
 
 const { buildChatRenderItems } = require('../../../web/src/lib/chatTurnGroups') as GroupModule;
@@ -62,9 +69,17 @@ function dumpAll(items: ChatRenderItem[]): UiMessageLike[] {
   const out: UiMessageLike[] = [];
   for (const item of items) {
     if (item.kind === 'message') out.push(item.message);
-    else out.push(...item.process, item.final);
+    else {
+      out.push(...item.process);
+      if (item.final) out.push(item.final);
+    }
   }
   return out;
+}
+
+function asProcess(item: ChatRenderItem): ProcessItem {
+  if (item.kind !== 'process') throw new Error(`should be process, got message: ${item.key}`);
+  return item;
 }
 
 describe('buildChatRenderItems：对话过程折叠分组', () => {
@@ -126,13 +141,20 @@ describe('buildChatRenderItems：对话过程折叠分组', () => {
     expect(items[0].kind).toBe('message');
   });
 
-  test('④ 被 stopped 的最终回答不折叠（含多步工具组）', () => {
-    const m1 = msg('m1', '', { runId: 'r1', toolCalls: [call('t1')] });
-    const m2 = msg('m2', '被打断的回答', { runId: 'r1', reasoning: '想法', stopped: true });
+  test('④ 被 stopped 的组（已结束、无最终回答）：前缀折叠，stopped 末条逐条输出', () => {
+    const m1 = msg('m1', '', { runId: 'r1', createdAt: 1000, toolCalls: [call('t1')] });
+    const m2 = msg('m2', '被打断的回答', { runId: 'r1', createdAt: 1500, reasoning: '想法', stopped: true });
     const items = buildChatRenderItems([m1, m2]);
-    expect(ids(items)).toEqual(['m1', 'm2']);
-    expect(items.every((i) => i.kind === 'message')).toBe(true);
-    expect(items.map((i) => (i.kind === 'message' ? i.message.id : ''))).toEqual(['m1', 'm2']);
+    expect(items.map((i) => i.kind)).toEqual(['process', 'message']);
+    expect(ids(items)).toEqual(['process:r1:m2', 'm2']);
+    const p = asProcess(items[0]);
+    expect(p.process.map((m) => m.id)).toEqual(['m1']);
+    expect(p.final).toBeUndefined();
+    expect(p.stats).toEqual({ steps: 1, toolCount: 1, failedToolCount: 0, durationMs: 0 });
+    const tail = items[1];
+    if (tail.kind !== 'message') throw new Error('should be message');
+    expect(tail.message).toBe(m2);
+    expect(dumpAll(items)).toEqual([m1, m2]);
   });
 
   test('⑤ content 为空只有 reasoning 且无最终回答：单条不折叠', () => {
@@ -143,19 +165,40 @@ describe('buildChatRenderItems：对话过程折叠分组', () => {
     expect(items[0].key).toBe('m1');
   });
 
-  test('⑥ 只有工具调用没有最终回答（运行中/崩溃）不折叠', () => {
-    const m1 = msg('m1', '', { runId: 'r1', toolCalls: [call('t1')] });
-    const m2 = msg('m2', '', { runId: 'r1', toolCalls: [call('t2'), call('t3', false)] });
+  test('⑥ 只有工具调用没有最终回答（已结束/崩溃）：前缀折叠，末条输出', () => {
+    const m1 = msg('m1', '', { runId: 'r1', createdAt: 1000, toolCalls: [call('t1')] });
+    const m2 = msg('m2', '', { runId: 'r1', createdAt: 1300, toolCalls: [call('t2'), call('t3', false)] });
     const items = buildChatRenderItems([m1, m2]);
-    expect(ids(items)).toEqual(['m1', 'm2']);
-    expect(items.every((i) => i.kind === 'message')).toBe(true);
+    expect(items.map((i) => i.kind)).toEqual(['process', 'message']);
+    const p = asProcess(items[0]);
+    expect(p.key).toBe('process:r1:m2');
+    expect(p.process.map((m) => m.id)).toEqual(['m1']);
+    expect(p.final).toBeUndefined();
+    expect(p.stats).toEqual({ steps: 1, toolCount: 1, failedToolCount: 0, durationMs: 0 });
+    expect(dumpAll(items)).toEqual([m1, m2]);
   });
 
-  test('⑥b 最后一条仍有 toolCalls（即使有 content 与 reasoning）不折叠', () => {
-    const m1 = msg('m1', '过渡语', { runId: 'r1', reasoning: '想法' });
-    const m2 = msg('m2', '我去查一下', { runId: 'r1', reasoning: '再想', toolCalls: [call('t1')] });
+  test('⑥-run 运行中的尾组（running: true）不折叠，逐条输出', () => {
+    const m1 = msg('m1', '', { runId: 'r1', toolCalls: [call('t1')] });
+    const m2 = msg('m2', '', { runId: 'r1', toolCalls: [call('t2'), call('t3', false)] });
+    const items = buildChatRenderItems([m1, m2], { running: true });
+    expect(ids(items)).toEqual(['m1', 'm2']);
+    expect(items.every((i) => i.kind === 'message')).toBe(true);
+    expect(dumpAll(items)).toEqual([m1, m2]);
+  });
+
+  test('⑥b 末条仍有 toolCalls（即使有 content 与 reasoning）的已结束组：前缀折叠，末条输出且其工具调用不计入 stats', () => {
+    const m1 = msg('m1', '过渡语', { runId: 'r1', createdAt: 1000, reasoning: '想法' });
+    const m2 = msg('m2', '我去查一下', { runId: 'r1', createdAt: 1800, reasoning: '再想', toolCalls: [call('t1')] });
     const items = buildChatRenderItems([m1, m2]);
-    expect(items.map((i) => i.kind)).toEqual(['message', 'message']);
+    expect(items.map((i) => i.kind)).toEqual(['process', 'message']);
+    const p = asProcess(items[0]);
+    expect(p.key).toBe('process:r1:m2');
+    expect(p.process).toEqual([m1]);
+    expect(p.final).toBeUndefined();
+    expect(p.stats).toEqual({ steps: 1, toolCount: 0, failedToolCount: 0, durationMs: 0 });
+    expect(ids(items)).toEqual(['process:r1:m2', 'm2']);
+    expect(dumpAll(items)).toEqual([m1, m2]);
   });
 
   test('⑦ user / error 消息打断分组，runId 为空的 assistant 不分组', () => {
@@ -289,8 +332,10 @@ describe('buildChatRenderItems：对话过程折叠分组', () => {
     expect(flat.map((m) => m.id)).toEqual(list.map((m) => m.id));
     for (const item of items) {
       if (item.kind === 'message') expect(item.key).toBe(item.message.id);
-      else expect(item.key).toBe(`process:${item.runId}:${item.final.id}`);
+      else expect(item.key).toMatch(new RegExp(`^process:${item.runId}:`));
     }
+    // key 全局唯一（React key 唯一）
+    expect(new Set(ids(items)).size).toBe(items.length);
     // 折叠与未折叠消息都不共享同一项
     const processItems = items.filter((i) => i.kind === 'process');
     expect(processItems).toHaveLength(1);
@@ -313,7 +358,119 @@ describe('buildChatRenderItems：对话过程折叠分组', () => {
     const second = items[3];
     if (second.kind !== 'process') throw new Error('should be process');
     expect(second.process.map((m) => m.id)).toEqual(['a3']);
-    expect(second.final.id).toBe('a4');
+    expect(second.final?.id).toBe('a4');
     expect(dumpAll(items).map((m) => m.id)).toEqual(list.map((m) => m.id));
+  });
+
+  test('a 截断轮（finishReason=length、content 空、仅 reasoning）：折叠前缀，末条留在外面', () => {
+    const m1 = msg('m1', '', { runId: 'rX', createdAt: 1000, toolCalls: [call('t1'), call('t2')] });
+    const m2 = msg('m2', '继续查', { runId: 'rX', createdAt: 1400, toolCalls: [call('t3', false)] });
+    const m3 = msg('m3', '', { runId: 'rX', createdAt: 1900, reasoning: '想到一半被截断', finishReason: 'length' });
+    const list = [m1, m2, m3];
+    const frozen = JSON.stringify(list);
+    const items = buildChatRenderItems(list);
+    expect(JSON.stringify(list)).toBe(frozen);
+    expect(items.map((i) => i.kind)).toEqual(['process', 'message']);
+    const p = asProcess(items[0]);
+    expect(p.key).toBe('process:rX:m3');
+    expect(p.runId).toBe('rX');
+    expect(p.process.map((m) => m.id)).toEqual(['m1', 'm2']);
+    expect(p.final).toBeUndefined();
+    // 契约：不设置 final 字段（不是 null）
+    expect(Object.prototype.hasOwnProperty.call(p, 'final')).toBe(false);
+    expect(p.stats).toEqual({ steps: 2, toolCount: 3, failedToolCount: 1, durationMs: 400 });
+    const tail = items[1];
+    if (tail.kind !== 'message') throw new Error('should be message');
+    expect(tail.key).toBe('m3');
+    expect(tail.message).toBe(m3);
+    expect(dumpAll(items)).toEqual(list);
+  });
+
+  test('b 被停止轮（stopped 末条有正文与 reasoning）：前缀折叠，末条逐条输出', () => {
+    const m1 = msg('m1', '', { runId: 'rY', createdAt: 1000, toolCalls: [call('t1')] });
+    const m2 = msg('m2', '我查一下', { runId: 'rY', createdAt: 1200, reasoning: '想法', toolCalls: [call('t2')] });
+    const m3 = msg('m3', '被打断前的正文', { runId: 'rY', createdAt: 1300, reasoning: '末条自己的思考', stopped: true });
+    const items = buildChatRenderItems([m1, m2, m3]);
+    expect(items.map((i) => i.kind)).toEqual(['process', 'message']);
+    const p = asProcess(items[0]);
+    expect(p.key).toBe('process:rY:m3');
+    expect(p.process.map((m) => m.id)).toEqual(['m1', 'm2']);
+    expect(p.final).toBeUndefined();
+    expect(p.stats).toEqual({ steps: 2, toolCount: 2, failedToolCount: 0, durationMs: 200 });
+    expect(ids(items)).toEqual(['process:rY:m3', 'm3']);
+    expect(items[1].kind === 'message' ? items[1].message : null).toBe(m3);
+    expect(dumpAll(items)).toEqual([m1, m2, m3]);
+  });
+
+  test('c 末条仍带工具调用的已结束轮（非 running）：前缀折叠，末条输出', () => {
+    const m1 = msg('m1', '', { runId: 'rZ', createdAt: 1000, toolCalls: [call('t1')] });
+    const m2 = msg('m2', '过渡语', { runId: 'rZ', createdAt: 1100, reasoning: '想', toolCalls: [call('t2')] });
+    const m3 = msg('m3', '我去查一下', { runId: 'rZ', createdAt: 1600, reasoning: '再想', toolCalls: [call('t3')] });
+    const items = buildChatRenderItems([m1, m2, m3]);
+    expect(items.map((i) => i.kind)).toEqual(['process', 'message']);
+    const p = asProcess(items[0]);
+    expect(p.key).toBe('process:rZ:m3');
+    expect(p.process.map((m) => m.id)).toEqual(['m1', 'm2']);
+    expect(p.final).toBeUndefined();
+    expect(p.stats).toEqual({ steps: 2, toolCount: 2, failedToolCount: 0, durationMs: 100 });
+    expect(ids(items)).toEqual(['process:rZ:m3', 'm3']);
+    expect(dumpAll(items)).toEqual([m1, m2, m3]);
+  });
+
+  test('d running=true：尾组不折叠；同一列表里前面已结束的截断轮仍折叠', () => {
+    const list: UiMessageLike[] = [
+      msg('u1', '第一问', { role: 'user', createdAt: 900 }),
+      msg('a1', '', { runId: 'r1', createdAt: 1000, toolCalls: [call('t1')] }),
+      msg('a2', '', { runId: 'r1', createdAt: 1100, reasoning: '被截断', finishReason: 'length' }),
+      msg('u2', '第二问', { role: 'user', createdAt: 2000 }),
+      msg('b1', '', { runId: 'r2', createdAt: 2100, toolCalls: [call('t2')] }),
+      msg('b2', '', { runId: 'r2', createdAt: 2200, toolCalls: [call('t3')] }),
+    ];
+    const items = buildChatRenderItems(list, { running: true });
+    expect(ids(items)).toEqual(['u1', 'process:r1:a2', 'a2', 'u2', 'b1', 'b2']);
+    expect(items.map((i) => i.kind)).toEqual(['message', 'process', 'message', 'message', 'message', 'message']);
+    const p = asProcess(items[1]);
+    expect(p.process.map((m) => m.id)).toEqual(['a1']);
+    expect(p.final).toBeUndefined();
+    expect(p.stats).toEqual({ steps: 1, toolCount: 1, failedToolCount: 0, durationMs: 0 });
+    expect(dumpAll(items)).toEqual(list);
+    // 同一份列表按「已结束」处理时，尾组同样折叠
+    const ended = buildChatRenderItems(list);
+    expect(ids(ended)).toEqual(['u1', 'process:r1:a2', 'a2', 'u2', 'process:r2:b2', 'b2']);
+    expect(asProcess(ended[4]).process.map((m) => m.id)).toEqual(['b1']);
+    expect(dumpAll(ended)).toEqual(list);
+  });
+
+  test('e 单条未收尾分组（只有 reasoning 的截断消息 / 单条工具消息）：不折叠，原样 message 项', () => {
+    const m = msg('m1', '', { runId: 'r1', reasoning: '想到一半被截断', finishReason: 'length' });
+    expect(buildChatRenderItems([m])).toEqual([{ kind: 'message', key: 'm1', message: m }]);
+    expect(buildChatRenderItems([m], { running: true })).toEqual([{ kind: 'message', key: 'm1', message: m }]);
+    const t = msg('t1', '', { runId: 'r2', toolCalls: [call('c1')] });
+    expect(buildChatRenderItems([t])).toEqual([{ kind: 'message', key: 't1', message: t }]);
+    expect(buildChatRenderItems([t], { running: true })).toEqual([{ kind: 'message', key: 't1', message: t }]);
+  });
+
+  test('f 以最终回答收尾的折叠不回退（含 running=true 时已到达最终回答的尾组仍折叠）', () => {
+    const m1 = msg('m1', '', { runId: 'r1', createdAt: 1000, toolCalls: [call('t1')] });
+    const m2 = msg('m2', '完成', { runId: 'r1', createdAt: 1500, reasoning: '想法' });
+    for (const options of [undefined, {}, { running: false }, { running: true }]) {
+      const items = buildChatRenderItems([m1, m2], options);
+      expect(items.map((i) => i.kind)).toEqual(['process']);
+      const p = asProcess(items[0]);
+      expect(p.key).toBe('process:r1:m2');
+      expect(p.final).toBe(m2);
+      expect(p.process).toEqual([m1]);
+      expect(p.stats).toEqual({ steps: 2, toolCount: 1, failedToolCount: 0, durationMs: 500 });
+      expect(dumpAll(items)).toEqual([m1, m2]);
+    }
+  });
+
+  test('g running=true 但该组不是列表最后一个分组（后面还有 user 消息）→ 仍折叠', () => {
+    const a1 = msg('a1', '', { runId: 'r1', createdAt: 1000, toolCalls: [call('t1')] });
+    const a2 = msg('a2', '', { runId: 'r1', createdAt: 1100, reasoning: '被截断', finishReason: 'length' });
+    const u = msg('u1', '插话', { role: 'user', createdAt: 1200 });
+    const items = buildChatRenderItems([a1, a2, u], { running: true });
+    expect(ids(items)).toEqual(['process:r1:a2', 'a2', 'u1']);
+    expect(dumpAll(items)).toEqual([a1, a2, u]);
   });
 });
