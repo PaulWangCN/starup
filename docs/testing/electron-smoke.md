@@ -123,7 +123,8 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 
 ## 首启引导 → 新建对话流程验收（electron-onboarding-check）
 
-`scripts/electron-onboarding-check.cjs` 用**全新临时数据目录**启动真实 Electron 窗口，经 CDP 完整走一遍首次安装用户最容易卡住的路径：引导第 1 步「开始设置」→ 第 2 步「暂不配置模型」→ 第 3 步选工作区 → 「开始使用 StarUp」→ 进入桌面、自动弹出「新建对话」→ 等待数据到达后「创建对话」可用且默认选中工作区 / Agent → 点击创建、弹窗关闭进入会话；过程中任一步出现「请选择一个工作区 / Agent」类误报即失败。Agent 只有一个启用项（总控助手）时弹窗用选中态卡片展示，不再渲染第二个下拉框；脚本同时接受「Agent 下拉有值」或「固定选中卡片」，并会等待默认工作区与 Agent 就绪。
+`scripts/electron-onboarding-check.cjs` 用**全新临时数据目录**启动真实 Electron 窗口，经 CDP 完整走一遍首次安装用户最容易卡住的路径：引导第 1 步「开始设置」→ 第 2 步「暂不配置模型」→ 第 3 步选工作区 → 「开始使用 StarUp」→ 进入桌面、自动弹出「新会话」弹窗 → 等待工作区列表加载（此时不预选任何工作区、「创建对话」保持禁用）→ 脚本手动选择第一个工作区后「创建对话」变为可用 → 点击创建、弹窗关闭进入会话；过程中任一步出现「请选择一个工作区 / Agent」类误报即失败。Agent 只有一个启用项（总控助手）时弹窗用选中态卡片展示，不再渲染第二个下拉框；脚本同时接受「Agent 下拉有值」或「固定选中卡片」。
+默认工作区设定已移除：新会话必须由用户显式指定工作区，弹窗不再自动预选（只有当对话页停留在某个会话时才预选该会话所属工作区）。
 
 ```powershell
 node scripts/electron-onboarding-check.cjs --skip-build --screenshot-dir=.tmp/onboarding-shots
