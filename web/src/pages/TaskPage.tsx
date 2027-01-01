@@ -32,10 +32,9 @@ import { api, errMsg, type WorkflowAction } from '../api';
 import { navigate } from '../router';
 import { useToast } from '../components/ToastProvider';
 import { Button, Badge, Modal } from '../components/ui';
-import { AcceptanceReportModal } from '../components/task/AcceptanceReportModal';
 import { LiveElapsed } from '../components/task/LiveElapsed';
 import { TeamConstellation } from '../components/task/TeamConstellation';
-import { DeliveryChip, TaskOutcomePanel } from '../components/task/DeliveryStatus';
+import { DeliveryChip } from '../components/task/DeliveryStatus';
 import { ChatPanel } from '../components/chat/ChatPanel';
 import {
   BrainBlock,
@@ -59,11 +58,9 @@ import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
 import { parseVerificationRecord, stripVerificationBlock } from '../lib/verification';
 import { VerificationRecordView } from '../components/task/VerificationRecordView';
 import {
-  type DeliveryAction,
   type Session,
   type SessionUsageView,
   type TaskEvent,
-  type TaskOutcomeView,
   type TaskPhase,
   type WorkflowView,
 } from '../types';
@@ -202,19 +199,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [budgetDraft, setBudgetDraft] = useState({ cost: '', tokens: '', minutes: '' });
   const [budgetError, setBudgetError] = useState<string | null>(null);
   const [budgetSaving, setBudgetSaving] = useState(false);
-  const [reportOpen, setReportOpen] = useState(false);
   const [checkpointLabel, setCheckpointLabel] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
-  // ---------- 成果事实包与交付动作（验收只标记状态；提交/合并/推送由用户按需触发） ----------
-  const [outcome, setOutcome] = useState<TaskOutcomeView | null>(null);
-  const [outcomeLoading, setOutcomeLoading] = useState(false);
-  const [outcomeError, setOutcomeError] = useState<string | null>(null);
-  const [deliveryAction, setDeliveryAction] = useState<DeliveryAction | null>(null);
-  const [deliveryError, setDeliveryError] = useState<string | null>(null);
-  const outcomeSeqRef = useRef(0);
   const aliveRef = useRef(true);
-  /** 对话区域容器：已完成任务的「继续反馈」按钮滚动到此处并聚焦其中的 textarea（由 ChatPanel 内的 Composer 渲染）。 */
-  const chatPanelRef = useRef<HTMLElement | null>(null);
   const loadSeqRef = useRef(0);
   const loadInFlightRef = useRef(0);
 
@@ -259,38 +246,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
     [taskId],
   );
 
-
-  // 成果事实包（代码位置 / 改动概况 / 验证证据 / git 习惯 / 最近交付）：只读，验收后与任务事件更新后重新拉取。
-  const loadOutcome = useCallback(
-    async (silent = false) => {
-      const seq = ++outcomeSeqRef.current;
-      if (!silent) setOutcomeLoading(true);
-      try {
-        const res = await api.taskOutcome(taskId);
-        if (!aliveRef.current || seq !== outcomeSeqRef.current) return;
-        setOutcome((prev) => keepIfSame(prev, res.outcome ?? null));
-        setOutcomeError(null);
-      } catch (err) {
-        if (aliveRef.current && seq === outcomeSeqRef.current && !silent) {
-          setOutcomeError(errMsg(err, '加载成果信息失败'));
-        }
-      } finally {
-        if (aliveRef.current && seq === outcomeSeqRef.current) setOutcomeLoading(false);
-      }
-    },
-    [taskId],
-  );
-
   useEffect(() => {
     // 切换任务：作废旧任务在途响应，并允许新任务立即发起加载。
     loadSeqRef.current += 1;
     loadInFlightRef.current = 0;
-    outcomeSeqRef.current += 1;
-    setOutcome(null);
-    setOutcomeError(null);
-    setOutcomeLoading(false);
-    setDeliveryAction(null);
-    setDeliveryError(null);
     setLoading(true);
     setTab('overview');
     setShowRelations(false);
@@ -320,20 +279,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const rawPhase = (wf?.phase ?? session?.task?.phase ?? 'developing') as string;
   // 历史阶段值（delivering / delivered / plan_review 等）统一归一到当前枚举，避免旧数据界面异常。
   const phase: TaskPhase = normalizePhase(rawPhase);
-
-  // 待验收（提前预览成果）与已完成阶段读取成果事实包；验收完成（acceptedAt 变化）与事件更新后重拉。
-  const outcomeVisible = phase === 'awaiting_acceptance' || phase === 'done';
-  useEffect(() => {
-    if (!outcomeVisible) {
-      outcomeSeqRef.current += 1;
-      setOutcome(null);
-      setOutcomeError(null);
-      setOutcomeLoading(false);
-      setDeliveryError(null);
-      return;
-    }
-    void loadOutcome(false);
-  }, [outcomeVisible, wf?.acceptedAt, taskId, events.length, loadOutcome]);
 
   const plan = wf?.plan ?? null;
   const verificationDecision = wf?.verificationDecision ?? null;
@@ -448,46 +393,13 @@ export function TaskPage({ taskId }: { taskId: string }) {
     await run('rollback-' + checkpointId, () => api.rollbackCheckpoint(taskId, checkpointId), '已回滚，确认工作区后可在对话中继续');
   };
 
-  // 验收只标记状态：不执行任何 git 操作；刷新 workflow + 成果面板即可（代码仍在任务分支 / 工作树）。
+  // 验收只标记状态：不执行任何 git 操作（代码仍在任务分支 / 工作树）。
   const accept = () =>
     run(
       'accept',
-      async () => {
-        await api.acceptTask(taskId);
-        await loadOutcome(true);
-      },
-      '已接受交付；代码仍保留在任务分支 / 工作树，可在「成果与交付」按需提交、合并或推送',
+      () => api.acceptTask(taskId),
+      '已接受交付；代码仍保留在任务分支 / 工作树，可在「与总控对话」里让总控提交、合并或推送',
     );
-
-  // 交付动作：commit（可逆）/ merge / push，均由用户点击触发；未获工作区约定授权时面板先弹确认。
-  const deliver = async (action: DeliveryAction, confirmed: boolean) => {
-    if (deliveryAction) return;
-    setDeliveryAction(action);
-    setDeliveryError(null);
-    try {
-      const res = await api.deliverAction(taskId, action, confirmed);
-      if (!aliveRef.current) return;
-      if (res.outcome) setOutcome((prev) => keepIfSame(prev, res.outcome ?? null));
-      const latest = res.delivery ?? res.outcome?.delivery ?? null;
-      if (latest && latest.status === 'failed') {
-        const msg = latest.error?.trim() || `${action === 'commit' ? '提交' : action === 'merge' ? '合并' : '推送'}失败`;
-        setDeliveryError(msg);
-        toast.error(msg);
-      } else {
-        toast.success(
-          action === 'commit' ? '已提交到任务分支（工作树与分支保留）' : action === 'merge' ? '已合并到基线分支' : '已推送到远端',
-        );
-      }
-      await load(true);
-      await loadOutcome(true);
-    } catch (err) {
-      const msg = errMsg(err, '交付动作失败');
-      if (aliveRef.current) setDeliveryError(msg);
-      toast.error(msg);
-    } finally {
-      if (aliveRef.current) setDeliveryAction(null);
-    }
-  };
 
   // ---------- 只读验证连续多轮未通过：三选一决策 ----------
   const continueVerification = () =>
@@ -544,9 +456,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const finishedWorkers = workers.filter((w) => w.status === 'reported' || w.status === 'merged').length;
   const activeController = plan?.status === 'executing' || plan?.status === 'planning' || plan?.status === 'review';
   const delivery = wf?.delivery ?? null;
-  // 交付状态以成果事实包为准（wf.delivery 可能尚未随事件刷新），回退到 workflow 里的字段。
-  const deliveryView = outcome?.delivery ?? delivery;
-  const acceptedAt = wf?.acceptedAt ?? outcome?.acceptedAt ?? null;
+  const acceptedAt = wf?.acceptedAt ?? null;
   const reviewArtifacts = (wf?.artifacts ?? []).filter((a) => a.type === 'review');
   // 验证区逐条结果：优先解析 review 产物末尾的结构化验证记录，旧产物回退到逐条验收结果块。
   const reviewArtifactViews = reviewArtifacts.map((a) => {
@@ -555,11 +465,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   });
   const reviewRuns = (wf?.runs ?? []).filter((r) => r.kind === 'review');
   const ended = phase === 'done' || phase === 'cancelled';
-  // 已完成：验收通过后任务即结束（交付记录不再是一个阶段）。
-  // 概览主列此时展示交付结果模块；交付失败/合并冲突通过 attention 横幅 + 头部交付徽标提示。
-  const completedState = ended && phase !== 'cancelled';
   // 交付冲突文件（用于 attention=delivery 的横幅/提示补充展示）。
-  const deliveryConflictFiles = deliveryView?.conflictFiles ?? [];
+  const deliveryConflictFiles = delivery?.conflictFiles ?? [];
   const pausedState = rawPhase === 'paused' || plan?.status === 'paused';
   const isPaused = !!plan?.pauseKind || pausedState;
   const attention = session?.task?.attention ?? null;
@@ -569,8 +476,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
   // 概览面向用户的统一叫法：AI（把后端默认的「总控 / 总控助手」这类旧名称收敛掉，仅影响展示）。
   const rawAgentName = (session?.agentName ?? '').trim();
   const aiLabel = rawAgentName && !/总控/.test(rawAgentName) ? rawAgentName : 'AI';
-  // 已完成任务的交付失败/合并冲突提示：任务仍是「已完成」，只是交付动作待处理。
-  const deliveryAttention = completedState && attention?.kind === 'delivery';
   // 头部当前阶段：AI 派发/协调子代理 / 汇总验证（历史评审运行中）/ 推进中（避免用户只看到一个转圈）。
   // 待你处理、待验收、已完成时不再显示转圈的「AI 正在推进任务」，避免与阶段状态自相矛盾。
   const runningStage =
@@ -582,14 +487,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
           ? 'AI 正在汇总验证'
           : 'AI 正在推进任务';
   const showCancel = !!wf?.canCancel && phase !== 'cancelled' && !ended;
-
-  /** 已完成任务的「继续反馈」按钮：滚动到对话区并聚焦其中的 textarea（由 ChatPanel 内的 Composer 渲染）。 */
-  const focusChatComposer = () => {
-    const wrap = chatPanelRef.current;
-    if (!wrap) return;
-    wrap.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    wrap.querySelector('textarea')?.focus();
-  };
 
   /** 执行进度：经 ChatPanel 的 composerTop 插槽渲染在对话输入框正上方（主列不再重复渲染一份）。 */
   const chatProgress = (
@@ -716,9 +613,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   />
                 </span>
               )}
-              {(deliveryView || acceptedAt || completedState) && (
-                <DeliveryChip delivery={deliveryView} acceptedAt={acceptedAt} />
-              )}
+              {(delivery || acceptedAt) && <DeliveryChip delivery={delivery} acceptedAt={acceptedAt} />}
             </div>
           </div>
           <div className="task-head-actions">
@@ -964,9 +859,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               </p>
             )}
             {attention.kind === 'delivery' && (
-              <p className="task-banner-hint">
-                可在下方「成果与交付」按需重试提交 / 合并 / 推送，或在「与总控对话」里继续反馈。
-              </p>
+              <p className="task-banner-hint">可在「与总控对话」里让总控重试提交 / 合并 / 推送。</p>
             )}
           </div>
         </div>
@@ -1102,59 +995,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
               </div>
             )}
 
-            {completedState && (
-              <div className="task-delivered-module" aria-label="已完成">
-                <p className="task-delivered-accepted">
-                  <span className="task-delivered-seal" aria-hidden="true">
-                    <Check size={12} strokeWidth={3} />
-                  </span>
-                  {acceptedAt ? `你在 ${fmtTime(acceptedAt)} 接受了这次交付` : '这次交付已被接受'}
-                  {deliveryAttention && <span className="task-delivering-tag">交付待处理</span>}
-                </p>
-                <div className="task-delivered-actions">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    icon={<MessageSquare size={13} />}
-                    onClick={focusChatComposer}
-                  >
-                    继续反馈 / 提出修改
-                  </Button>
-                </div>
-                <p className="task-muted">
-                  {deliveryAttention
-                    ? '验收已通过，任务即为「已完成」；但交付动作（提交 → 合并到基线 → 推送）尚未成功。可展开下方「查看交付详情与成果」按需重试提交 / 合并 / 推送，或在「与总控对话」继续反馈。'
-                    : '任务已完成，仍可继续反馈：在下方「与总控对话」里说明哪里不符合预期，任务会重新进入「执行中」，AI 会按你的反馈在同一任务中继续修改并再次提交验收。'}
-                </p>
-                <details className="task-now-details">
-                  <summary className="task-fold-summary task-now-details-summary">
-                    <span className="task-fold-label">查看交付详情与成果</span>
-                    <span className="task-fold-peek">查看验收单 / 分享 · 成果与交付</span>
-                    <ChevronDown size={13} className="task-fold-chev" />
-                  </summary>
-                  <div className="task-now-details-body">
-                    <div className="task-now-details-actions">
-                      <Button variant="secondary" size="sm" icon={<FileText size={13} />} onClick={() => setReportOpen(true)}>
-                        查看验收单 / 分享
-                      </Button>
-                    </div>
-                    <TaskOutcomePanel
-                      mode="completed"
-                      outcome={outcome}
-                      loading={outcomeLoading}
-                      error={outcomeError}
-                      busyAction={deliveryAction}
-                      actionError={deliveryError}
-                      onDeliver={(action, confirmed) => void deliver(action, confirmed)}
-                      onRefresh={() => void loadOutcome(false)}
-                    />
-                  </div>
-                </details>
-              </div>
-            )}
-
             {/* 与总控对话：复用对话页 ChatPanel，保持一致的消息流 / 审批 / 提问 / 输入体验 */}
-            <section className="task-card task-chat-card" ref={chatPanelRef}>
+            <section className="task-card task-chat-card">
               <div className="task-card-head">
                 <div className="task-card-title">
                   <MessageSquare size={16} />
@@ -1512,7 +1354,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
           </ul>
         </section>
       )}
-      <AcceptanceReportModal taskId={taskId} open={reportOpen} onClose={() => setReportOpen(false)} />
       <Modal
         open={teamOpen}
         onClose={() => setTeamOpen(false)}
