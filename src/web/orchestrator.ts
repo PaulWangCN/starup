@@ -58,6 +58,7 @@ import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 import { budgetStatus } from './budget';
 import { execGit, fallbackGitIdentityArgs, getGitInfo, revParse } from './git';
 import { VerifyProgressReporter, type VerifyProgressPayload } from './verifyProgress';
+import { extractAcceptanceCriteria, formatAcceptanceCriteriaList } from './acceptanceCriteria';
 
 /**
  * 一轮总控/流程运行的输入选项：
@@ -2496,16 +2497,16 @@ export class WorkflowOrchestrator {
         if (outcome.paused) return { success: false, error: outcome.error ?? '验证连续未通过，任务已暂停等待用户决策。' };
         if (!outcome.record) {
           // 系统侧失败（未提交结构化结论 / 验证运行失败）：没有可修复的 findings，不计返工，提示重新发起验证。
-          return { success: false, error: this.formatVerificationFailure(null, outcome.error ?? '') };
+          return { success: false, error: this.formatVerificationFailure(null, outcome.error ?? '', ctx.taskId) };
         }
         if (!outcome.record.passed) {
-          return { success: false, error: this.formatVerificationFailure(outcome.record, outcome.error ?? '') };
+          return { success: false, error: this.formatVerificationFailure(outcome.record, outcome.error ?? '', ctx.taskId) };
         }
         latestRecord = outcome.record;
         verificationNote = `只读验证子代理第 ${outcome.record.round} 轮验证通过：${snippet(outcome.record.summary, 300)}`;
       } else if (!latestRecord.passed) {
         // 当前改动已有未通过的验证记录：不重复跑同一改动，直接回传 findings 要求修复后复验。
-        return { success: false, error: this.formatVerificationFailure(latestRecord, '') };
+        return { success: false, error: this.formatVerificationFailure(latestRecord, '', ctx.taskId) };
       } else {
         verificationNote = `验证记录（第 ${latestRecord.round} 轮）与当前改动一致且已通过。`;
       }
@@ -3037,8 +3038,14 @@ export class WorkflowOrchestrator {
     parts.push(
       `【只读验证 · 第 ${opts.round} 轮】请以独立、全新上下文的只读验证子代理身份，在总控提交验收前复核本任务的当前交付。`
     );
+    const criteria = extractAcceptanceCriteria(taskRow.description);
     parts.push(`任务：${taskRow.title}`);
     if (taskRow.description) parts.push(`任务描述与验收标准：\n${taskRow.description}`);
+    parts.push(
+      criteria.length
+        ? `验收标准清单（固定编号，逐条核对；不得增删或改写编号）：\n${formatAcceptanceCriteriaList(criteria)}`
+        : '验收标准清单：任务描述未显式列出编号验收标准，请从任务目标与用户原话拆出可核对条款并逐条给出结论。'
+    );
     try {
       // 只取用户真实发言（role:'user'）；系统记录/指令是 role:'system'，不再靠前缀嗅探过滤。
       const msgs = this.store
@@ -3073,11 +3080,12 @@ export class WorkflowOrchestrator {
     parts.push(
       [
         '验证要求：',
-        '1. 对照任务目标与验收标准逐项核对实际改动（重点看 diff 中新增/修改逻辑、边界条件、错误处理、回归风险），不要只评代码风格。',
-        '2. 实际运行可执行的验证命令（测试、类型检查、构建等，按仓库实际脚本），把命令、退出码与关键输出写入 record_verification 的 commands；不要编造运行结果。',
-        '3. 只报真实问题：每条 finding 必须给出 file、line 与 evidence（代码原文或命令输出）；无证据的条目会被系统丢弃。同类问题一次指出所有实例。',
-        '4. 结论必须调用 record_verification 恰好一次提交：passed 仅在确实满足验收标准且无未解决 important 问题时为 true；不要为通过而忽略真实问题，也不要为严格堆无证据的 nit。',
-        '5. 提交结论后用一两句中文总结结束本轮；你没有修改文件或决定验收的权限。',
+        '1. 对照任务目标与验收标准逐项核对实际改动（重点看 diff 中新增/修改逻辑、边界条件、错误处理、回归风险），不要只评代码风格。summary 必须按上方清单编号逐条给出结论与证据（如「C1 通过：…」「C2 未满足：…」）；清单任一条未满足必须记为一条 important finding（附 file/line/evidence），不得以「基本满足」「部分完成」放过，也不得用 nit 降级。',
+        '2. 严重度口径：important 仅用于违反验收标准清单任一条，或改动引入正确性/安全/回归/边界缺陷、必须修复才能验收的真实问题；纯风格偏好、可选优化或超出任务范围的历史问题记为 nit（不阻断）；改动前已存在记为 pre-existing。',
+        '3. 实际运行可执行的验证命令（测试、类型检查、构建等，按仓库实际脚本），把命令、退出码与关键输出写入 record_verification 的 commands；不要编造运行结果。',
+        '4. 只报真实问题：每条 finding 必须给出 file、line 与 evidence（代码原文或命令输出）；无证据的条目会被系统丢弃。同类问题一次指出所有实例。',
+        '5. 结论必须调用 record_verification 恰好一次提交：passed 仅在确实满足验收标准且无未解决 important 问题时为 true；不要为通过而忽略真实问题，也不要为严格堆无证据的 nit。',
+        '6. 提交结论后用一两句中文总结结束本轮；你没有修改文件或决定验收的权限。',
       ].join('\n')
     );
     return parts.join('\n\n');
@@ -3103,7 +3111,7 @@ export class WorkflowOrchestrator {
     return this.savePlan(plan, patch);
   }
 
-  private formatVerificationFailure(record: VerificationRecord | null, errorText: string): string {
+  private formatVerificationFailure(record: VerificationRecord | null, errorText: string, taskId?: string): string {
     if (!record) {
       // 系统侧失败（验证子代理未产出结构化结论 / 验证运行失败）：没有可修复的 findings，不拼「请逐条修复以上问题」。
       return snippet(
@@ -3124,6 +3132,18 @@ export class WorkflowOrchestrator {
     const fixed = record.findings.filter((f) => f.disposition === 'fixed').length;
     const disputed = record.findings.filter((f) => f.disposition === 'disputed').length;
     if (fixed || disputed) lines.push(`本轮复评：已修复 ${fixed} 项，已驳回 ${disputed} 项。`);
+    if (taskId) {
+      try {
+        const criteria = extractAcceptanceCriteria(this.store.getSessionRow(taskId)?.description);
+        if (criteria.length) {
+          lines.push(
+            `验收标准清单（逐条对照修复；复验时验证者按同一编号逐条核对）：\n${formatAcceptanceCriteriaList(criteria)}`
+          );
+        }
+      } catch {
+        /* 读取任务描述失败时不附加清单，不影响 findings 回传 */
+      }
+    }
     lines.push(
       '请逐条修复以上问题（同类问题一并修复，不要只改一处），然后再次调用 complete_task 复验；不要忽略任何 important 问题，也不要尝试绕过验证。'
     );
