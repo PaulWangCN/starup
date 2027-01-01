@@ -50,7 +50,6 @@ import {
   fmtTime,
   isAttentionWaiting,
   normalizePhase,
-  pauseKindHint,
   readableMultiline,
   taskStatusDisplayLabel,
 } from '../lib/taskStatusText';
@@ -186,9 +185,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  // 只读验证连续多轮未通过暂停态：内联「打回重做」原因输入
-  const [decisionReworkOpen, setDecisionReworkOpen] = useState(false);
-  const [decisionReworkReason, setDecisionReworkReason] = useState('');
   const [openArtifacts, setOpenArtifacts] = useState<Record<string, boolean>>({});
   const [showRelations, setShowRelations] = useState(false);
   const [showCheckpoints, setShowCheckpoints] = useState(false);
@@ -262,8 +258,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setWf(null);
     setTeamOpen(false);
     setTeamPanel(null);
-    setDecisionReworkOpen(false);
-    setDecisionReworkReason('');
     void load(false);
   }, [taskId, load]);
 
@@ -281,7 +275,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const phase: TaskPhase = normalizePhase(rawPhase);
 
   const plan = wf?.plan ?? null;
-  const verificationDecision = wf?.verificationDecision ?? null;
   const running = !!wf?.running;
 
   // 本地时钟：只做 15 秒一次的粗粒度刷新（供「长时间没有新动态」提示等）。
@@ -401,39 +394,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
       '已接受交付；代码仍保留在任务分支 / 工作树，可在「与总控对话」里让总控提交、合并或推送',
     );
 
-  // ---------- 只读验证连续多轮未通过：三选一决策 ----------
-  const continueVerification = () =>
-    run(
-      'verification-continue',
-      () => api.verificationContinue(taskId),
-      '已让 AI 继续修复',
-    );
-
-  const submitVerificationRework = () => {
-    const reason = decisionReworkReason.trim();
-    void run(
-      'verification-rework',
-      async () => {
-        await api.verificationRework(taskId, reason || undefined);
-        setDecisionReworkOpen(false);
-        setDecisionReworkReason('');
-      },
-      '已打回重做，AI 会按你的要求重新完成当前交付',
-    );
-  };
-
-  const acceptVerificationDelivery = () => {
-    const ok = window.confirm(
-      '验收当前交付？\n\n这会跳过验证门禁：当前交付并未通过只读验证。\n确认后任务会进入「待验收」，你仍需在页头点击「接受交付」才会正式验收；验收只标记状态，代码保留在任务分支 / 工作树。',
-    );
-    if (!ok) return;
-    void run(
-      'verification-accept',
-      () => api.verificationAccept(taskId),
-      '已跳过验证门禁进入待验收，请确认后点击「接受交付」',
-    );
-  };
-
   const agents = wf?.agents ?? [];
   const agentName = (id: string | null | undefined) => {
     if (!id) return '总控';
@@ -465,8 +425,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
   });
   const reviewRuns = (wf?.runs ?? []).filter((r) => r.kind === 'review');
   const ended = phase === 'done' || phase === 'cancelled';
-  // 交付冲突文件（用于 attention=delivery 的横幅/提示补充展示）。
-  const deliveryConflictFiles = delivery?.conflictFiles ?? [];
   const pausedState = rawPhase === 'paused' || plan?.status === 'paused';
   const isPaused = !!plan?.pauseKind || pausedState;
   const attention = session?.task?.attention ?? null;
@@ -638,7 +596,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 取消任务
               </Button>
             )}
-{!running && !ended && phase !== 'awaiting_acceptance' && !verificationDecision && !wf?.canRetry && wf?.canStart && (
+            {!running && !ended && phase !== 'awaiting_acceptance' && !wf?.canRetry && wf?.canStart && (
               <Button
                 variant="primary"
                 size="sm"
@@ -832,39 +790,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
         </section>
       )}
 
-      {attention && attention.kind !== 'acceptance' && (
-        <div
-          className={cx(
-            'task-banner',
-            attention.kind === 'approval'
-              ? 'is-approval'
-              : attention.kind === 'failure' || attention.kind === 'delivery'
-                ? 'is-danger'
-                : 'is-wait',
-          )}
-          role={attention.kind === 'delivery' ? 'alert' : undefined}
-        >
-          <AlertTriangle size={16} />
-          <div>
-            {/* 待验收不渲染横幅（attention.kind === 'acceptance' 已在上层排除）。 */}
-            <strong>{unifyTerms(attention.title)}</strong>
-            <p>{unifyTerms(attention.detail)}</p>
-            {attention.kind === 'delivery' && deliveryConflictFiles.length > 0 && (
-              <p className="task-banner-files">
-                冲突文件：
-                <code title={deliveryConflictFiles.join('\n')}>
-                  {deliveryConflictFiles.slice(0, 6).join('、')}
-                  {deliveryConflictFiles.length > 6 ? ` 等 ${deliveryConflictFiles.length} 个` : ''}
-                </code>
-              </p>
-            )}
-            {attention.kind === 'delivery' && (
-              <p className="task-banner-hint">可在「与总控对话」里让总控重试提交 / 合并 / 推送。</p>
-            )}
-          </div>
-        </div>
-      )}
-
       <nav className="task-tabs" aria-label="任务视图">
         {TABS.map((t) => {
           const count =
@@ -885,116 +810,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
       {tab === 'overview' && (
         <div className="task-overview">
           <div className="task-col-main">
-            {phase !== 'cancelled' && isPaused && verificationDecision && (
-              <div className={cx('task-pause-reason', 'is-danger', 'has-decision')}>
-                <strong>AI 验证连续 {verificationDecision.rounds}/{verificationDecision.max} 轮未通过</strong>
-                {plan?.pauseReason && <p>{unifyTerms(plan.pauseReason)}</p>}
-                <div className="task-verification-decision">
-                  <p className="task-verification-decision-summary">
-                    AI 验证已连续 {verificationDecision.rounds} 轮（上限 {verificationDecision.max} 轮）未通过，仍有{' '}
-                    <strong>{verificationDecision.unresolvedCount}</strong> 项未解决。
-                  </p>
-                  {verificationDecision.summary && (
-                    <p className="task-verification-decision-summary-text">
-                      {readableMultiline(unifyTerms(verificationDecision.summary))}
-                    </p>
-                  )}
-                  <div className="task-pause-actions">
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      icon={<RotateCcw size={13} />}
-                      disabled={busy !== null}
-                      onClick={() => void continueVerification()}
-                    >
-                      继续修复
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      icon={<MessageSquare size={13} />}
-                      disabled={busy !== null}
-                      onClick={() => setDecisionReworkOpen((v) => !v)}
-                    >
-                      打回重做
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      icon={<ShieldCheck size={13} />}
-                      disabled={busy !== null}
-                      onClick={() => acceptVerificationDelivery()}
-                    >
-                      验收当前交付
-                    </Button>
-                  </div>
-                  {decisionReworkOpen && (
-                    <div className="task-verification-rework">
-                      <textarea
-                        className="task-textarea"
-                        rows={3}
-                        autoFocus
-                        value={decisionReworkReason}
-                        placeholder="为什么打回重做？写清问题，AI 会按你的要求重新完成当前交付（可留空，系统会给出默认说明）。"
-                        onChange={(e) => setDecisionReworkReason(e.target.value)}
-                      />
-                      <div className="task-pause-actions">
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={busy !== null}
-                          onClick={() => submitVerificationRework()}
-                        >
-                          确认打回重做
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={busy !== null}
-                          onClick={() => {
-                            setDecisionReworkOpen(false);
-                            setDecisionReworkReason('');
-                          }}
-                        >
-                          取消
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {phase !== 'cancelled' && isPaused && !verificationDecision && plan?.pauseReason && (
-              <div
-                className={cx(
-                  'task-pause-reason',
-                  (plan?.pauseKind === 'review_failed' ||
-                    plan?.pauseKind === 'review_error' ||
-                    plan?.pauseKind === 'step_failed' ||
-                    plan?.pauseKind === 'plan_failed' ||
-                    plan?.pauseKind === 'runtime_error' ||
-                    plan?.pauseKind === 'budget') &&
-                    'is-danger',
-                )}
-              >
-                <strong>{unifyTerms(pauseKindHint(plan?.pauseKind) || '任务已暂停')}</strong>
-                <p>{unifyTerms(plan.pauseReason)}</p>
-                <div className="task-pause-actions">
-                  {wf?.canRetry && (
-                    <Button size="sm" variant="secondary" icon={<RotateCcw size={13} />} disabled={busy !== null} onClick={() => void act('retry')}>
-                      重试
-                    </Button>
-                  )}
-                  {wf?.canStart && !wf?.canRetry && (
-                    <Button size="sm" variant="secondary" icon={<Play size={13} />} disabled={busy !== null} onClick={() => void act('start')}>
-                      继续
-                    </Button>
-                  )}
-                </div>
-              </div>
-            )}
-
             {/* 与总控对话：复用对话页 ChatPanel，保持一致的消息流 / 审批 / 提问 / 输入体验 */}
             <section className="task-card task-chat-card">
               <div className="task-card-head">
