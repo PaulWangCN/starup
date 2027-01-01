@@ -72,19 +72,26 @@ import { extractAcceptanceCriteria, formatAcceptanceCriteriaList } from './accep
  * 一轮总控/流程运行的输入选项：
  * - userText：用户真实原话由 runWorkflowTurn 的 content 参数落 role:'user'，不放在这里；
  * - systemDirective：本轮系统指令（不落库，拼入本轮 system prompt）；
- * - systemRecord：无用户原话时落库的一条简洁 role:'system' 记录消息（任务对话展示/追溯；自动续推可不落）；
  * - attachmentIds：用户附件的附件 id（仅 user 消息使用）。
+ * 总控轮次不向任务对话落任何 role:'system' 消息：用户对话只有用户原话与总控回复。
  */
 export interface CoordinatorTurnOptions {
   attachmentIds?: string[];
   systemDirective?: string;
-  systemRecord?: string;
 }
 
 /** 发起一轮总控运行时的输入：用户原话与系统通道分离，系统说明绝不混进用户消息。 */
 export interface CoordinatorTurnInput extends CoordinatorTurnOptions {
   /** 用户真实输入的原文（只 trim + 长度上限，不改写）；纯系统触发时省略。 */
   userText?: string;
+}
+
+/**
+ * 一轮流程运行（含隐藏子会话）的选项：总控轮次只看 CoordinatorTurnOptions；
+ * systemRecord 仅供隐藏子会话（子代理工单、只读验证工单）落 role:'system' 消息用，绝不用于任务对话。
+ */
+export interface WorkflowTurnOptions extends CoordinatorTurnOptions {
+  systemRecord?: string;
 }
 
 /** 编排器只需要 Runner 的这些能力，便于测试时注入伪 Runner。 */
@@ -119,7 +126,7 @@ export interface WorkflowRunnerLike {
     sessionId: string,
     content: string | null,
     wf: WorkflowRunInfo,
-    opts?: CoordinatorTurnOptions
+    opts?: WorkflowTurnOptions
   ): Promise<{
     runId: string;
     result: Promise<WorkflowTurnResult>;
@@ -565,7 +572,6 @@ export class WorkflowOrchestrator {
     return this.beginCoordinatorFlow(taskId, {
       systemDirective:
         '用户要求继续推进这个任务。请根据当前进度继续：需要时派发/催促子代理、合并成果、验证并完成任务。',
-      systemRecord: '继续任务：用户要求继续推进。',
     });
   }
 
@@ -574,7 +580,6 @@ export class WorkflowOrchestrator {
     if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请先暂停或等待结束');
     return this.beginCoordinatorFlow(taskId, {
       systemDirective: '用户要求重试推进这个任务。请先检查当前工作区与已完成的改动，再继续完成剩余工作并验证。',
-      systemRecord: '重试任务：用户要求重试推进。',
     });
   }
 
@@ -943,17 +948,14 @@ export class WorkflowOrchestrator {
       `最新一轮验证未解决的重要 findings（共 ${state.unresolved.length} 项，请逐条修复，同类问题一并修复，不要只改一处）：`,
       findingsText,
     ].join('\n');
-    this.launchCoordinator(taskId, {
-      systemDirective: directive,
-      systemRecord: `继续修复：用户选择继续修复（只读验证已连续 ${state.rounds} 轮未通过，共 ${state.unresolved.length} 项未解决的重要问题）。`,
-    });
+    this.launchCoordinator(taskId, { systemDirective: directive });
     return this.getWorkflow(taskId);
   }
 
   /**
    * 验证连续达上限后的用户决策（任务页）：打回重做。
    * 与「继续修复」同样的复位：用户填写的 reason 原文落 role:'user'，走系统通道携带未解决 findings；
-   * 未填写 reason 时为纯系统触发（不写 user 消息，落简洁 system 记录）。
+   * 未填写 reason 时为纯系统触发（不写任何消息，只经 systemDirective 驱动本轮）。
    */
   async reworkAfterVerificationCap(taskId: string, reason?: string): Promise<WorkflowView> {
     this.requireVerificationDecision(taskId);
@@ -987,15 +989,7 @@ export class WorkflowOrchestrator {
       findingsText,
     ];
     const directive = directiveLines.join('\n');
-    this.launchCoordinator(
-      taskId,
-      userNote
-        ? { userText: userNote, systemDirective: directive }
-        : {
-            systemDirective: directive,
-            systemRecord: `打回重做：用户决定打回重做（只读验证已连续 ${state.rounds} 轮未通过，共 ${state.unresolved.length} 项未解决的重要问题）。`,
-          }
-    );
+    this.launchCoordinator(taskId, userNote ? { userText: userNote, systemDirective: directive } : { systemDirective: directive });
     return this.getWorkflow(taskId);
   }
 
@@ -1156,8 +1150,9 @@ export class WorkflowOrchestrator {
    * - input.userText：用户原话（原文落 role:'user'，系统说明走 systemDirective）；
    * - input.directive：本轮系统指令（不落库）。仅在无用户原话，或调用方自带与用户原话配套的指令时传入
    *   （如代码评审批注：用户原文是批注列表，处理指令由系统整理后经 systemDirective 交付）；
+   * - input.record：仅用于任务事件 detail 兜底（不落任何 role:'system' 消息）；
    * - input 为 null：未填写原因 → BadRequestError（校验顺序与原实现一致，先校验任务/阶段/计划）；
-   * - 无用户原话的系统输入：{ directive, record }，不写 user 消息。
+   * - 无用户原话的系统输入：{ directive }，不写任何对话消息，只经 systemDirective 驱动本轮。
    */
   private reworkWithInput(
     taskId: string,
@@ -1221,13 +1216,9 @@ export class WorkflowOrchestrator {
       this.launchCoordinator(taskId, {
         userText: note,
         systemDirective: directive,
-        ...(input?.record ? { systemRecord: cleanText(input.record, 8000) } : {}),
       });
     } else {
-      this.launchCoordinator(taskId, {
-        systemDirective,
-        ...(input?.record ? { systemRecord: cleanText(input.record, 8000) } : {}),
-      });
+      this.launchCoordinator(taskId, { systemDirective });
     }
     return this.getWorkflow(taskId);
   }
@@ -1553,7 +1544,8 @@ export class WorkflowOrchestrator {
    * 系统触发的补充说明（不是用户手打的指令）：
    * - 传入 userText（用户原始内容，例如改动页批注列表）：以原文逐字落一条 role:'user' 消息（不拼系统文字），
    *   处理指令仍经 systemDirective 交给模型；
-   * - 不传 userText：不写 user 消息，只落简洁的 role:'system' 记录供任务对话展示与追溯。
+   * - 不传 userText：不写任何对话消息（不落 role:'system' 记录），只把 record 写入 instructions 表与任务事件 detail，
+   *   本轮由 systemDirective 驱动。
    */
   private addSystemInstruction(
     taskId: string,
@@ -1596,7 +1588,6 @@ export class WorkflowOrchestrator {
       this.launchCoordinator(taskId, {
         ...(userText ? { userText } : {}),
         systemDirective: directive,
-        systemRecord: record,
       });
     }
     return this.getWorkflow(taskId);
@@ -1650,7 +1641,7 @@ export class WorkflowOrchestrator {
     const plan = this.store.getTaskPlan(taskId);
     const awaitingAcceptance = !busy && !!plan && (stage?.kind === 'done' || plan.status === 'completed');
     const mode: 'rework' | 'instruction' = awaitingAcceptance ? 'rework' : 'instruction';
-    // 批注列表是用户原文（落 role:'user' 消息）；处理指令走 systemDirective，系统记录保留简洁的「已发送 N 条」。
+    // 批注列表是用户原文（落 role:'user' 消息）；处理指令走 systemDirective；record 只用于事件 detail（不落系统消息）。
     const record = `已发送 ${sorted.length} 条代码评审批注给总控，请逐条处理并在总结中列出处理结果。`;
     if (mode === 'rework') this.reworkWithInput(taskId, { userText, directive: instruction, record });
     else this.addSystemInstruction(taskId, { directive: instruction, record, userText });
@@ -1837,8 +1828,9 @@ export class WorkflowOrchestrator {
 
   /**
    * 启动总控一轮并返回已写入的消息与 run（消息/事件由 Runner 落库）；此时 busy 已占位，直到本轮结束才释放。
-   * input.userText 非空时以原文落 role:'user' 消息（不前后拼系统文字）；纯系统触发不写 user 消息。
-   * 本轮没有落任何消息时（纯系统触发且不带 systemRecord，如 start()）message 为 null，不影响本轮运行。
+   * input.userText 非空时以原文落 role:'user' 消息（不前后拼系统文字）；纯系统触发不写任何消息。
+   * 总控轮次绝不向任务对话落 role:'system' 消息：系统要求只经 systemDirective 进入本轮 system prompt。
+   * 本轮没有落任何消息时（纯系统触发，如 start()/resume()）message 为 null，不影响本轮运行。
    */
   private async beginCoordinatorRun(
     taskId: string,
@@ -1862,15 +1854,14 @@ export class WorkflowOrchestrator {
       const turnOpts: CoordinatorTurnOptions = {
         ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
         ...(input.systemDirective ? { systemDirective: input.systemDirective } : {}),
-        ...(input.systemRecord ? { systemRecord: input.systemRecord } : {}),
       };
       const run = await this.runner.runWorkflowTurn(taskId, input.userText ?? null, wf, turnOpts);
-      // 本轮可能本来就不落任何消息（纯系统触发 + 无 systemRecord）：允许没有 anchor message，不视为失败。
+      // 本轮可能本来就不落任何消息（纯系统触发且没有用户原话）：允许没有 anchor message，不视为失败。
       const message =
         run.message ??
         [...this.store.listMessages(taskId)]
           .reverse()
-          .find((m) => m.role === 'user' || m.role === 'system') ??
+          .find((m) => m.role === 'user') ??
         null;
       const info = { runId: run.runId, message, eventSeq: run.eventSeq ?? 0 };
       void (async () => {
@@ -3160,7 +3151,7 @@ export class WorkflowOrchestrator {
         : '验收标准清单：任务描述未显式列出编号验收标准，请从任务目标与用户原话拆出可核对条款并逐条给出结论。'
     );
     try {
-      // 只取用户真实发言（role:'user'）；系统记录/指令是 role:'system'，不再靠前缀嗅探过滤。
+      // 只取用户真实发言（role:'user'）；系统指令走 systemDirective 不落库，不再靠前缀嗅探过滤。
       const msgs = this.store
         .listMessages(taskRow.id)
         .filter((m) => m.role === 'user' && m.content)
@@ -3691,10 +3682,7 @@ export class WorkflowOrchestrator {
       const directive = halfBaked
         ? `应用更新完成，任务已自动继续。${INTERRUPTED_BY_UPDATE_HALF_BAKED_NOTE}：请先检查当前工作区与已有改动，再继续完成剩余工作并验证。`
         : '应用更新完成，任务已自动继续。请先检查当前工作区与已有改动，再继续完成剩余工作并验证。';
-      this.beginCoordinatorFlow(taskId, {
-        systemDirective: directive,
-        systemRecord: '应用更新中断后自动继续执行。',
-      });
+      this.beginCoordinatorFlow(taskId, { systemDirective: directive });
       this.recordEvent(taskId, {
         type: 'info',
         phase: 'execute',
