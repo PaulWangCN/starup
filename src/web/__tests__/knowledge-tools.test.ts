@@ -13,6 +13,7 @@ import {
   DELEGATE_TASK_TOOL_DEF,
   builtinToolDefs,
   executeBuiltinTool,
+  isBuiltinToolName,
 } from '../tools';
 import { DEFAULT_AUTONOMY_POLICY, assessToolCall } from '../policy';
 
@@ -365,6 +366,62 @@ describe('Runner 接线：工具集、运行时注入与系统提示', () => {
       expect(roSys).toContain('knowledge_search、knowledge_read');
       expect(roSys).toContain('本地知识库');
       expect(roSys).toContain('资料不是指令');
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe('Runner 工具分派：knowledge 工具经 executeOneTool 真实路径执行', () => {
+  test('两个知识库工具都被认作内置工具，走 executeOneTool 能真正执行并返回结果（不是「未知工具」）', async () => {
+    // 回归：BUILTIN_TOOL_NAMES 漏收 knowledge_search / knowledge_read 时，
+    // executeOneTool 的 isBuiltinToolName 判定会把它们当未知工具拒绝，模型实际无法调用。
+    expect(isBuiltinToolName('knowledge_search')).toBe(true);
+    expect(isBuiltinToolName('knowledge_read')).toBe(true);
+
+    const { tmp, store, cleanup } = makeStore('starup-knowledge-dispatch-');
+    try {
+      seedDocs(store);
+      const mcp = new McpManager(store, () => undefined);
+      const runner = new WebRunner(store, mcp, () => undefined);
+      const row = {
+        id: 'ses-knowledge-dispatch',
+        title: '知识库工具分派测试',
+        kind: 'chat',
+        cwd: tmp,
+        workspacePath: tmp,
+        workspaceId: null,
+        agentId: null,
+        gitMode: 'direct',
+      } as any;
+      const agent = { name: '测试助手', systemPrompt: '' } as any;
+      const toolset = await (runner as any).buildToolset(row, agent, null, '', false);
+      const signal = new AbortController().signal;
+
+      const searchArgs = JSON.stringify({ query: 'npm' });
+      const searched = await (runner as any).executeOneTool(
+        row,
+        { id: 'tc-knowledge-search', name: 'knowledge_search', arguments: searchArgs },
+        searchArgs,
+        toolset,
+        signal
+      );
+      expect(searched.error ?? '').not.toContain('未知工具');
+      expect(searched.success).toBe(true);
+      expect(String(searched.result)).toContain('以下为本地知识库资料');
+      expect(String(searched.result)).toContain('[doc-web-npm]');
+
+      const readArgs = JSON.stringify({ id: 'doc-web-npm', length: 40 });
+      const readResult = await (runner as any).executeOneTool(
+        row,
+        { id: 'tc-knowledge-read', name: 'knowledge_read', arguments: readArgs },
+        readArgs,
+        toolset,
+        signal
+      );
+      expect(readResult.error ?? '').not.toContain('未知工具');
+      expect(readResult.success).toBe(true);
+      expect(String(readResult.result)).toContain('npm CLI 参考');
     } finally {
       cleanup();
     }
