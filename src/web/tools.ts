@@ -1473,6 +1473,8 @@ const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set([
   'fetch_url',
   'web_search',
   'web_fetch',
+  'knowledge_search',
+  'knowledge_read',
   ...MEMORY_TOOL_NAMES,
   // 旧的单工具/旧记忆工具名仅保留执行层兼容（不再出现在工具定义里）。
   'memory_search',
