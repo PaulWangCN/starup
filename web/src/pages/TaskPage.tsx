@@ -275,6 +275,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const phase: TaskPhase = normalizePhase(rawPhase);
 
   const plan = wf?.plan ?? null;
+  // 只读验证连续多轮未通过时的决策态（后端门禁）：页头改为显示「继续修复 / 打回重做 / 验收当前交付」。
+  const verificationDecision = wf?.verificationDecision ?? null;
   const running = !!wf?.running;
 
   // 本地时钟：只做 15 秒一次的粗粒度刷新（供「长时间没有新动态」提示等）。
@@ -393,6 +395,36 @@ export function TaskPage({ taskId }: { taskId: string }) {
       () => api.acceptTask(taskId),
       '已接受交付；代码仍保留在任务分支 / 工作树，可在「与总控对话」里让总控提交、合并或推送',
     );
+
+  // ---------- 只读验证连续多轮未通过：页头三选一决策（继续修复 / 打回重做 / 验收当前交付） ----------
+  const continueVerification = () =>
+    run('verification-continue', () => api.verificationContinue(taskId), '已让 AI 继续修复');
+
+  const submitVerificationRework = () => {
+    const input = window.prompt(
+      '为什么打回重做？写清问题，AI 会按你的要求重新完成当前交付（可留空，系统会给出默认说明）。',
+      '',
+    );
+    if (input === null) return;
+    const reason = input.trim();
+    void run(
+      'verification-rework',
+      () => api.verificationRework(taskId, reason || undefined),
+      '已打回重做，AI 会按你的要求重新完成当前交付',
+    );
+  };
+
+  const acceptVerificationDelivery = () => {
+    const ok = window.confirm(
+      '验收当前交付？\n\n这会跳过验证门禁：当前交付并未通过只读验证。\n确认后任务会进入「待验收」，你仍需在页头点击「接受交付」才会正式验收；验收只标记状态，代码保留在任务分支 / 工作树。',
+    );
+    if (!ok) return;
+    void run(
+      'verification-accept',
+      () => api.verificationAccept(taskId),
+      '已跳过验证门禁进入待验收，请确认后点击「接受交付」',
+    );
+  };
 
   const agents = wf?.agents ?? [];
   const agentName = (id: string | null | undefined) => {
@@ -572,6 +604,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 </span>
               )}
               {(delivery || acceptedAt) && <DeliveryChip delivery={delivery} acceptedAt={acceptedAt} />}
+              {!ended && plan?.pauseReason && (
+                <span className="task-meta-paused" title={unifyTerms(plan.pauseReason)}>
+                  <Pause size={12} />
+                  <span className="task-meta-paused-text">已暂停：{unifyTerms(plan.pauseReason)}</span>
+                </span>
+              )}
             </div>
           </div>
           <div className="task-head-actions">
@@ -596,7 +634,38 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 取消任务
               </Button>
             )}
-            {!running && !ended && phase !== 'awaiting_acceptance' && !wf?.canRetry && wf?.canStart && (
+            {verificationDecision && !ended && !running && (
+              <>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon={<RotateCcw size={13} />}
+                  disabled={busy !== null}
+                  onClick={() => void continueVerification()}
+                >
+                  继续修复
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  icon={<MessageSquare size={13} />}
+                  disabled={busy !== null}
+                  onClick={() => submitVerificationRework()}
+                >
+                  打回重做
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={<ShieldCheck size={13} />}
+                  disabled={busy !== null}
+                  onClick={() => acceptVerificationDelivery()}
+                >
+                  验收当前交付
+                </Button>
+              </>
+            )}
+            {!running && !ended && phase !== 'awaiting_acceptance' && !verificationDecision && !wf?.canRetry && wf?.canStart && (
               <Button
                 variant="primary"
                 size="sm"

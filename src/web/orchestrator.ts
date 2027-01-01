@@ -185,7 +185,7 @@ const VERIFICATION_DECISION_IDLE_WAIT_MS = 8000;
 
 /** 只读验证连续达上限后返回给模型的系统门禁文案（不交给模型 ask_user，由任务页用户决策）。 */
 function verificationCapGateMessage(): string {
-  return `验证已连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，任务已暂停并在任务页等待用户选择（继续修复/打回重做/验收当前交付）；这是系统门禁，用户口头确认不会解除；请立即结束本轮，不要调用 ask_user、不要重复调用 complete_task、不要用 submit_report 宣布完成。`;
+  return `验证已连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，任务已暂停并在任务页页头等待用户点击选择（继续修复/打回重做/验收当前交付）；这是系统门禁，用户口头确认不会解除；请立即结束本轮，不要调用 ask_user、不要重复调用 complete_task、不要用 submit_report 宣布完成。`;
 }
 /**
  * 「本轮没做完、之后再做」的未完成信号：只匹配明确表示还要继续的说法；
@@ -843,7 +843,7 @@ export class WorkflowOrchestrator {
     });
     this.notify(taskId);
     const directive = [
-      `只读验证已连续 ${state.rounds} 轮未通过，用户在任务页选择「继续修复」：系统已重置验证轮次、任务回到执行中，请继续完成修复。`,
+      `只读验证已连续 ${state.rounds} 轮未通过，用户在任务页页头点击了「继续修复」：系统已重置验证轮次、任务回到执行中，请继续完成修复。`,
       `最新一轮验证未解决的重要 findings（共 ${state.unresolved.length} 项，请逐条修复，同类问题一并修复，不要只改一处）：`,
       findingsText,
     ].join('\n');
@@ -936,7 +936,7 @@ export class WorkflowOrchestrator {
       '未解决的问题：',
       unresolvedText,
       '',
-      '说明：本次验收由用户在任务页主动选择「验收当前交付（豁免验证门禁）」，系统未再运行只读验证、未修改代码；请查看改动与验证结论后再决定是否正式验收。',
+      '说明：本次验收由用户在任务页页头点击「验收当前交付（豁免验证门禁）」，系统未再运行只读验证、未修改代码；请查看改动与验证结论后再决定是否正式验收。',
     ].join('\n');
     this.store.insertReport({
       id: reportId,
@@ -3145,9 +3145,9 @@ export class WorkflowOrchestrator {
     const latest = this.latestVerification(taskId);
     const current = this.store.getTaskPlan(taskId) ?? plan;
     const unresolved = latest?.record ? unresolvedImportant(latest.record.findings) : [];
-    const reason = `只读验证连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，已暂停并在任务页等待你选择${
+    const reason = `只读验证连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，已暂停并在任务页页头等你选择${
       unresolved.length ? `（仍有 ${unresolved.length} 项未解决的重要问题）` : ''
-    }。请查看验证结论后在任务页三选一：继续修复（重置验证轮次并把未解决的问题交给总控修复）、打回重做（附修改要求）、验收当前交付（豁免验证门禁）；也可以在任务页取消任务。`;
+    }。请查看验证结论后在任务页页头选择：继续修复（重置验证轮次并把未解决的问题交给总控修复）、打回重做（附修改要求）、验收当前交付（豁免验证门禁）；也可以在任务页页头取消任务。`;
     this.savePlan(current, {
       status: 'paused',
       pauseKind: 'review_failed',
