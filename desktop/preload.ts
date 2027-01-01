@@ -80,6 +80,46 @@ function sanitizePreferencePatch(input: unknown): Partial<DesktopPreferences> {
   return safe;
 }
 
+/** 更新安装时机策略（与 desktop/updateStrategy.ts 的 UpdateTimingStrategy 一致）。 */
+type UpdateTimingStrategyValue = 'rolling' | 'immediate' | 'idle-window' | 'quiet-hours';
+const UPDATE_TIMING_STRATEGIES: readonly UpdateTimingStrategyValue[] = [
+  'rolling',
+  'immediate',
+  'idle-window',
+  'quiet-hours',
+];
+
+interface UpdatePolicyPatch {
+  strategy?: UpdateTimingStrategyValue;
+  quietHours?: { start?: string; end?: string };
+}
+
+function sanitizeClockValue(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return /^([01]?\d|2[0-3]):[0-5]\d$/.test(trimmed) ? trimmed : undefined;
+}
+
+/** 仅保留合法策略与 HH:MM 时刻；其余字段丢弃（主进程还会再 sanitize 一次）。 */
+function sanitizeUpdatePolicyPatch(input: unknown): UpdatePolicyPatch {
+  const safe: UpdatePolicyPatch = {};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return safe;
+  const record = input as Record<string, unknown>;
+  if (typeof record.strategy === 'string' && (UPDATE_TIMING_STRATEGIES as readonly string[]).includes(record.strategy)) {
+    safe.strategy = record.strategy as UpdateTimingStrategyValue;
+  }
+  const quiet = record.quietHours;
+  if (quiet && typeof quiet === 'object' && !Array.isArray(quiet)) {
+    const q = quiet as Record<string, unknown>;
+    const start = sanitizeClockValue(q.start);
+    const end = sanitizeClockValue(q.end);
+    if (start !== undefined || end !== undefined) {
+      safe.quietHours = { ...(start !== undefined ? { start } : {}), ...(end !== undefined ? { end } : {}) };
+    }
+  }
+  return safe;
+}
+
 let info: DesktopInfo = {};
 try {
   const sync = ipcRenderer.sendSync('desktop:sync-info');
@@ -147,6 +187,16 @@ const bridge = {
    * 返回 { ok, action?: 'restarting' | 'opened' | 'manual' | 'unavailable', error?: string }。
    */
   applyUpdate: (): Promise<any> => ipcRenderer.invoke('desktop:update-apply'),
+
+  /** 读取更新安装时机策略（rolling / immediate / idle-window / quiet-hours）与静默时段。 */
+  getUpdatePolicy: (): Promise<any> => ipcRenderer.invoke('desktop:update-policy-get'),
+
+  /** 修改更新安装时机策略与静默时段；返回保存后的完整策略。 */
+  setUpdatePolicy: (patch?: { strategy?: string; quietHours?: { start?: string; end?: string } }): Promise<any> =>
+    ipcRenderer.invoke('desktop:update-policy-set', sanitizeUpdatePolicyPatch(patch)),
+
+  /** 取消当前的自动安装等待（解冻自动启动 / 停止等待空窗或静默时段）；返回最新等待状态。 */
+  cancelUpdateAutoInstall: (): Promise<any> => ipcRenderer.invoke('desktop:update-cancel-wait'),
 
   /** 订阅更新状态变化，返回取消订阅函数。页面重载后应重新调用 getUpdateState。 */
   onUpdateState: (handler: (state: any) => void): (() => void) => {

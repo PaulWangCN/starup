@@ -59,7 +59,15 @@ import {
   compareSemver,
   parseSemver,
   type UpdateInstallPlan,
+  type UpdateState,
 } from './updater';
+import {
+  decideUpdateInstall,
+  normalizeUpdateTimingStrategy,
+  sanitizeQuietHours,
+  DEFAULT_PAUSE_WAIT_TIMEOUT_MS,
+  type UpdateTimingStrategy,
+} from './updateStrategy';
 import {
   canAutoReplaceMacApp,
   launchMacHelper,
@@ -977,17 +985,399 @@ const updateManager = new UpdateManager({
   }),
   autoDownload: UPDATE_AUTO_DOWNLOAD,
   canAutoReplaceMac: canAutoReplaceCurrentMacApp,
-  onState: (state) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('desktop:update-state', state);
-    }
-  },
+  onState: (state) => handleUpdateStateChange(state),
   performInstall: performUpdateInstall,
 });
 
-function sendUpdateState(): void {
+// ------------------------------------------------------------ 更新时机调度（rolling / immediate / idle-window / quiet-hours）
+interface UpdateScheduleSnapshot {
+  strategy: UpdateTimingStrategy;
+  waiting: boolean;
+  reason: 'none' | 'pausing' | 'idle' | 'quiet-hours';
+  activeRuns: number;
+  until?: number;
+  message?: string;
+  cancelled: boolean;
+}
+
+/** 调度轮询间隔：ready 阶段每隔这么久查询一次 runtime status 并按策略决策。 */
+const UPDATE_SCHEDULE_EVAL_MS = 1500;
+/** immediate 模式等待任务到安全点的上限（毫秒）；可用环境变量覆盖便于验收。 */
+const UPDATE_PAUSE_WAIT_TIMEOUT_MS = (() => {
+  const env = Number(process.env.STARUP_UPDATE_PAUSE_TIMEOUT_MS);
+  return Number.isFinite(env) && env >= 500 ? env : DEFAULT_PAUSE_WAIT_TIMEOUT_MS;
+})();
+/** 自动安装连续失败上限：超过后停止自动重试，交给用户手动安装。 */
+const UPDATE_AUTO_INSTALL_MAX_ATTEMPTS = 3;
+
+let updateSchedule: UpdateScheduleSnapshot = {
+  strategy: DEFAULT_DESKTOP_PREFERENCES.updateStrategy,
+  waiting: false,
+  reason: 'none',
+  activeRuns: 0,
+  cancelled: false,
+};
+let updateScheduleTimer: NodeJS.Timeout | null = null;
+let updateScheduleEvaluating = false;
+let updatePauseRequestedAt: number | null = null;
+let updateAutostartFrozen = false;
+let updateAutoInstallCancelled = false;
+let updateAutoInstalling = false;
+let updateAutoInstallAttempts = 0;
+let lastUpdatePhase: UpdateState['phase'] = 'idle';
+
+function currentUpdatePolicy(): { strategy: UpdateTimingStrategy; quietHours: { start: string; end: string } } {
+  return {
+    strategy: normalizeUpdateTimingStrategy(desktopPreferences.updateStrategy),
+    quietHours: sanitizeQuietHours({
+      start: desktopPreferences.updateQuietStart,
+      end: desktopPreferences.updateQuietEnd,
+    }),
+  };
+}
+
+/** 推送给渲染层的更新状态快照：附带当前自动安装调度状态（schedule）。 */
+function publishUpdateState(state: UpdateState = updateManager.getState()): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('desktop:update-state', updateManager.getState());
+    mainWindow.webContents.send('desktop:update-state', { ...state, schedule: { ...updateSchedule } });
+  }
+}
+
+function sendUpdateState(): void {
+  publishUpdateState(updateManager.getState());
+}
+
+function stopUpdateScheduler(): void {
+  if (updateScheduleTimer) {
+    clearTimeout(updateScheduleTimer);
+    updateScheduleTimer = null;
+  }
+}
+
+function scheduleUpdateEvaluation(delayMs = UPDATE_SCHEDULE_EVAL_MS): void {
+  if (updateScheduleTimer) return;
+  const timer = setTimeout(() => {
+    updateScheduleTimer = null;
+    void evaluateUpdateSchedule();
+  }, Math.max(0, delayMs));
+  (timer as any).unref?.();
+  updateScheduleTimer = timer;
+}
+
+/** 更新侧为 idle-window 冻结过自动启动时解冻（失败/404 容忍，不阻塞后续流程）。 */
+async function unfreezeAutostartIfNeeded(): Promise<void> {
+  if (!updateAutostartFrozen) return;
+  updateAutostartFrozen = false;
+  const client = createRuntimeClient();
+  if (!client) return;
+  try {
+    await client.setAutostartFrozen(false);
+  } catch {
+    /* 旧 runtime 无 autostart 路由或网络失败：按不支持容忍 */
+  }
+}
+
+function resetUpdateWaitState(keepAttempts = false): void {
+  updatePauseRequestedAt = null;
+  updateAutoInstallCancelled = false;
+  if (!keepAttempts) updateAutoInstallAttempts = 0;
+  updateSchedule = {
+    strategy: currentUpdatePolicy().strategy,
+    waiting: false,
+    reason: 'none',
+    activeRuns: updateSchedule.activeRuns,
+    cancelled: false,
+  };
+}
+
+/**
+ * 更新状态变化入口（UpdateManager onState）：
+ * - 进入 ready：重置本轮等待状态并按策略启动调度（自动安装）；
+ * - 离开 ready：停表、解冻自动启动、清空等待状态；
+ * - 其它变化：照常把快照（含 schedule）推给渲染层。
+ */
+function handleUpdateStateChange(state: UpdateState): void {
+  const prev = lastUpdatePhase;
+  lastUpdatePhase = state.phase;
+  if (state.phase === prev) {
+    publishUpdateState(state);
+    return;
+  }
+  if (state.phase === 'ready') {
+    const fromApply = prev === 'verifying' || prev === 'installing';
+    if (!fromApply) resetUpdateWaitState();
+    else {
+      updatePauseRequestedAt = null;
+      updateAutoInstallCancelled = false;
+    }
+    updateAutoInstalling = false;
+    stopUpdateScheduler();
+    updateSchedule = {
+      strategy: currentUpdatePolicy().strategy,
+      waiting: false,
+      reason: 'none',
+      activeRuns: updateSchedule.activeRuns,
+      cancelled: updateAutoInstallCancelled,
+    };
+    publishUpdateState(state);
+    // 稍等片刻再首轮评估：让渲染层先展示「已就绪」与任务数文案。
+    scheduleUpdateEvaluation(600);
+    return;
+  }
+  if (prev === 'ready') {
+    stopUpdateScheduler();
+    void unfreezeAutostartIfNeeded();
+    resetUpdateWaitState();
+  }
+  publishUpdateState(state);
+}
+
+/** 仅 silent / auto-replace 会自行重启并安装；guided-dmg（打开安装包）交给用户手动完成。 */
+function isSelfInstallingState(state: UpdateState): boolean {
+  return state.installMode === 'silent' || state.installMode === 'auto-replace';
+}
+
+async function runScheduledAutoInstall(): Promise<void> {
+  if (updateAutoInstalling) return;
+  if (updateAutoInstallAttempts >= UPDATE_AUTO_INSTALL_MAX_ATTEMPTS) {
+    updateAutoInstallCancelled = true;
+    stopUpdateScheduler();
+    updateSchedule = {
+      ...updateSchedule,
+      waiting: false,
+      reason: 'none',
+      cancelled: true,
+      message: '自动安装多次未成功，请在更新中心手动重试',
+    };
+    publishUpdateState();
+    return;
+  }
+  updateAutoInstalling = true;
+  updateAutoInstallAttempts += 1;
+  stopUpdateScheduler();
+  try {
+    await unfreezeAutostartIfNeeded();
+    updateSchedule = { ...updateSchedule, waiting: false, reason: 'none', message: updateSchedule.message };
+    publishUpdateState();
+    const result = await updateManager.applyUpdate();
+    if (!result.ok) {
+      console.warn('[desktop] 自动安装更新失败：', result.error);
+      updateAutoInstalling = false;
+      if (updateManager.getState().phase === 'ready') scheduleUpdateEvaluation(3000);
+    }
+  } catch (err) {
+    console.warn('[desktop] 自动安装更新异常：', err);
+    updateAutoInstalling = false;
+    if (updateManager.getState().phase === 'ready') scheduleUpdateEvaluation(3000);
+  }
+}
+
+/** 评估一次更新时机：查询 runtime status → 纯函数决策 → 执行动作并推进等待状态。 */
+async function evaluateUpdateSchedule(): Promise<void> {
+  if (updateScheduleEvaluating) return;
+  updateScheduleEvaluating = true;
+  let shouldContinue = false;
+  try {
+    const state = updateManager.getState();
+    if (state.phase !== 'ready' || !isSelfInstallingState(state)) {
+      if (state.phase !== 'ready') await unfreezeAutostartIfNeeded();
+      const idle: UpdateScheduleSnapshot = {
+        strategy: currentUpdatePolicy().strategy,
+        waiting: false,
+        reason: 'none',
+        activeRuns: updateSchedule.activeRuns,
+        cancelled: updateAutoInstallCancelled,
+      };
+      if (JSON.stringify(idle) !== JSON.stringify(updateSchedule)) {
+        updateSchedule = idle;
+        publishUpdateState(state);
+      }
+      return;
+    }
+    const client = createRuntimeClient();
+    let activeRuns = 0;
+    if (client) {
+      try {
+        const status = await client.status();
+        activeRuns = status ? status.activeRuns : 0;
+      } catch {
+        activeRuns = 0;
+      }
+    }
+    const policy = currentUpdatePolicy();
+    const decision = decideUpdateInstall({
+      strategy: policy.strategy,
+      activeRuns,
+      now: Date.now(),
+      quietHours: policy.quietHours,
+      pauseRequestedAt: updatePauseRequestedAt,
+      pauseTimeoutMs: UPDATE_PAUSE_WAIT_TIMEOUT_MS,
+      autostartFrozen: updateAutostartFrozen,
+      cancelled: updateAutoInstallCancelled,
+    });
+
+    if (decision.action === 'pause-tasks') {
+      let ok = false;
+      if (client) {
+        try {
+          ok = await client.drain(decision.drainMode ?? 'pause-at-boundary');
+        } catch {
+          ok = false;
+        }
+      }
+      updatePauseRequestedAt = Date.now();
+      if (!ok) console.warn('[desktop] 请求 runtime 让任务在安全点暂停失败（超时后将直接安装）');
+    } else if (decision.action === 'freeze-autostart') {
+      updateAutostartFrozen = true;
+      if (client) {
+        try {
+          await client.setAutostartFrozen(true);
+        } catch {
+          /* 404 / 网络失败：按不支持容忍，继续按 activeRuns 轮询等待 */
+        }
+      }
+    } else if (decision.action === 'cancel') {
+      if (decision.autostartFrozen === false) await unfreezeAutostartIfNeeded();
+    }
+
+    const reason: UpdateScheduleSnapshot['reason'] =
+      decision.action === 'pause-tasks' || decision.action === 'wait-paused'
+        ? 'pausing'
+        : decision.action === 'freeze-autostart' || decision.action === 'wait-idle'
+          ? 'idle'
+          : decision.action === 'wait-quiet'
+            ? 'quiet-hours'
+            : 'none';
+    const next: UpdateScheduleSnapshot = {
+      strategy: policy.strategy,
+      waiting: !decision.install && decision.action !== 'cancel',
+      reason,
+      activeRuns,
+      cancelled: decision.action === 'cancel' ? true : updateAutoInstallCancelled,
+      ...(decision.until !== undefined ? { until: decision.until } : {}),
+      ...(decision.message ? { message: decision.message } : {}),
+    };
+    if (JSON.stringify(next) !== JSON.stringify(updateSchedule)) {
+      updateSchedule = next;
+      publishUpdateState(state);
+    }
+    if (decision.install) {
+      await runScheduledAutoInstall();
+      return;
+    }
+    shouldContinue = decision.action !== 'cancel';
+  } catch (err) {
+    console.warn('[desktop] 评估更新安装时机失败：', err);
+    shouldContinue = updateManager.getState().phase === 'ready';
+  } finally {
+    updateScheduleEvaluating = false;
+  }
+  if (shouldContinue) scheduleUpdateEvaluation();
+}
+
+/** 取消当前自动安装等待：停止调度、解冻自动启动，并把取消状态推给渲染层。 */
+function cancelUpdateAutoInstallWait(): UpdateScheduleSnapshot {
+  updateAutoInstallCancelled = true;
+  stopUpdateScheduler();
+  if (updateAutostartFrozen) {
+    // 先同步翻状态再异步解冻，保证返回的等待状态立即为「取消」
+    void unfreezeAutostartIfNeeded();
+  }
+  updateSchedule = {
+    ...updateSchedule,
+    waiting: false,
+    reason: 'none',
+    cancelled: true,
+    message: '已取消自动安装，稍后可手动安装更新',
+    until: undefined,
+  };
+  publishUpdateState();
+  return { ...updateSchedule };
+}
+
+/** 更新策略变更后：重置等待状态，若更新处于 ready 则按新策略重新调度。 */
+function applyUpdatePolicyChange(): void {
+  stopUpdateScheduler();
+  updatePauseRequestedAt = null;
+  updateAutoInstallCancelled = false;
+  updateAutoInstallAttempts = 0;
+  if (desktopPreferences.updateStrategy !== 'idle-window') {
+    void unfreezeAutostartIfNeeded();
+  }
+  updateSchedule = {
+    strategy: currentUpdatePolicy().strategy,
+    waiting: false,
+    reason: 'none',
+    activeRuns: updateSchedule.activeRuns,
+    cancelled: false,
+  };
+  publishUpdateState();
+  if (updateManager.getState().phase === 'ready') scheduleUpdateEvaluation(0);
+}
+
+/** 保存更新策略补丁（strategy / quietHours）到桌面偏好，返回保存后的完整策略。 */
+function saveUpdatePolicyPatch(patch: unknown): {
+  strategy: UpdateTimingStrategy;
+  quietHours: { start: string; end: string };
+} {
+  const record = patch && typeof patch === 'object' && !Array.isArray(patch) ? (patch as Record<string, unknown>) : {};
+  const current = currentUpdatePolicy();
+  const nextStrategy =
+    typeof record.strategy === 'string' ? normalizeUpdateTimingStrategy(record.strategy) : current.strategy;
+  const quietPatch =
+    record.quietHours && typeof record.quietHours === 'object' && !Array.isArray(record.quietHours)
+      ? (record.quietHours as Record<string, unknown>)
+      : {};
+  const quiet = sanitizeQuietHours({
+    start: typeof quietPatch.start === 'string' ? quietPatch.start : current.quietHours.start,
+    end: typeof quietPatch.end === 'string' ? quietPatch.end : current.quietHours.end,
+  });
+  desktopPreferences = saveDesktopPreferences(DESKTOP_PREFERENCES_FILE, {
+    ...desktopPreferences,
+    updateStrategy: nextStrategy,
+    updateQuietStart: quiet.start,
+    updateQuietEnd: quiet.end,
+  });
+  applyUpdatePolicyChange();
+  return currentUpdatePolicy();
+}
+
+/**
+ * 用户手动点击安装（更新中心主按钮）：
+ * immediate 策略下先请求 runtime 让运行中任务在安全点暂停并等待（上限 UPDATE_PAUSE_WAIT_TIMEOUT_MS），
+ * 其余策略直接安装（rolling 新版本启动时旧 runtime 自然收尾、idle-window/quiet-hours 的手动点击视为立即执行）。
+ */
+async function manualApplyUpdate(): Promise<{
+  ok: boolean;
+  action?: 'restarting' | 'opened' | 'manual' | 'unavailable';
+  error?: string;
+}> {
+  stopUpdateScheduler();
+  updateAutoInstallCancelled = true;
+  updateAutoInstalling = true;
+  try {
+    const policy = currentUpdatePolicy();
+    const client = createRuntimeClient();
+    if (policy.strategy === 'immediate' && client) {
+      try {
+        const status = await client.status();
+        if (status && status.activeRuns > 0) {
+          await client.drain('pause-at-boundary');
+          const deadline = Date.now() + UPDATE_PAUSE_WAIT_TIMEOUT_MS;
+          while (Date.now() < deadline) {
+            const next = await client.status();
+            if (!next || next.activeRuns <= 0) break;
+            await new Promise<void>((resolve) => setTimeout(resolve, 500));
+          }
+        }
+      } catch (err) {
+        console.warn('[desktop] 手动安装前暂停任务失败（继续安装）：', err);
+      }
+    }
+    await unfreezeAutostartIfNeeded();
+    return await updateManager.applyUpdate();
+  } finally {
+    updateAutoInstalling = false;
   }
 }
 
@@ -1177,7 +1567,7 @@ function registerIpc(): void {
 
   ipcMain.handle('desktop:update-state', async (event) => {
     if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
-    return updateManager.getState();
+    return { ...updateManager.getState(), schedule: { ...updateSchedule } };
   });
 
   ipcMain.handle('desktop:update-check', async (event, options: any) => {
@@ -1202,7 +1592,22 @@ function registerIpc(): void {
 
   ipcMain.handle('desktop:update-apply', async (event) => {
     if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
-    return updateManager.applyUpdate();
+    return manualApplyUpdate();
+  });
+
+  ipcMain.handle('desktop:update-policy-get', async (event) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    return currentUpdatePolicy();
+  });
+
+  ipcMain.handle('desktop:update-policy-set', async (event, patch: unknown) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    return saveUpdatePolicyPatch(patch);
+  });
+
+  ipcMain.handle('desktop:update-cancel-wait', async (event) => {
+    if (!isTrustedEvent(event)) throw new Error('拒绝未授权的调用');
+    return cancelUpdateAutoInstallWait();
   });
 
   // 旧渲染层/兼容调用：同一状态机，不再产生原生弹窗。

@@ -78,6 +78,8 @@ interface StarUpUpdateState {
   supportsAutoUpdate: boolean;
   /** 主进程给出的补充说明（如无可用安装包、macOS 建议移入「应用程序」等） */
   notice?: string;
+  /** 自动安装调度状态（ready 阶段的等待原因与取消状态；主进程下发） */
+  schedule?: StarUpUpdateSchedule;
 }
 
 /** `applyUpdate()` 的返回结构；action 说明主进程实际采取的安装动作。 */
@@ -85,6 +87,38 @@ interface StarUpUpdateApplyResult {
   ok: boolean;
   action?: 'restarting' | 'opened' | 'manual' | 'unavailable';
   error?: string;
+}
+
+/** 更新安装时机策略：rolling 不中断任务 / immediate 先暂停任务 / idle-window 等空窗 / quiet-hours 仅静默时段。 */
+type StarUpUpdateStrategy = 'rolling' | 'immediate' | 'idle-window' | 'quiet-hours';
+
+/** 静默更新时段（HH:MM，可跨零点，如 22:00–02:00）。 */
+interface StarUpUpdateQuietHours {
+  start: string;
+  end: string;
+}
+
+/** 更新时机策略完整配置（保存在桌面偏好里）。 */
+interface StarUpUpdatePolicy {
+  strategy: StarUpUpdateStrategy;
+  quietHours: StarUpUpdateQuietHours;
+}
+
+/** 自动安装等待状态（主进程调度器给出，随更新状态快照下发）。 */
+interface StarUpUpdateSchedule {
+  strategy: StarUpUpdateStrategy;
+  /** 是否正在等待安装时机（等待任务结束 / 任务到安全点 / 静默时段）。 */
+  waiting: boolean;
+  /** 等待原因：pausing=等任务在安全点暂停；idle=等任务结束；quiet-hours=等静默时段。 */
+  reason: 'none' | 'pausing' | 'idle' | 'quiet-hours';
+  /** 最近一次查询到的运行中任务数。 */
+  activeRuns: number;
+  /** 预计开始安装的时间戳（quiet-hours 等）。 */
+  until?: number;
+  /** 面向用户的等待说明。 */
+  message?: string;
+  /** 用户已取消本轮自动安装等待。 */
+  cancelled: boolean;
 }
 
 /** 桌面顺手包偏好（保存到 USER_DATA_DIR/desktop-preferences.json）。 */
@@ -139,6 +173,12 @@ interface StarUpDesktopBridge {
   pauseUpdateDownload(): Promise<StarUpUpdateState>;
   /** 校验并应用已下载的更新（Windows 静默安装 / macOS 替换或打开 DMG） */
   applyUpdate(): Promise<StarUpUpdateApplyResult>;
+  /** 读取更新安装时机策略（rolling / immediate / idle-window / quiet-hours）与静默时段 */
+  getUpdatePolicy(): Promise<StarUpUpdatePolicy>;
+  /** 修改更新安装时机策略与静默时段，返回保存后的完整策略 */
+  setUpdatePolicy(patch: { strategy?: StarUpUpdateStrategy; quietHours?: Partial<StarUpUpdateQuietHours> }): Promise<StarUpUpdatePolicy>;
+  /** 取消当前自动安装等待（解冻自动启动 / 停止等待空窗或静默时段），返回最新等待状态 */
+  cancelUpdateAutoInstall(): Promise<StarUpUpdateSchedule>;
   /** 订阅主进程推送的更新状态，返回取消订阅函数 */
   onUpdateState(handler: (state: StarUpUpdateState) => void): () => void;
   /** 订阅主进程命令，返回取消订阅函数 */
