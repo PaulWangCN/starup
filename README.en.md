@@ -8,7 +8,7 @@
 
 English | [中文](README.md)
 
-> StarUp puts the model of your choice to work on long-running tasks in real repositories — and turns "done" into something you can verify, through execution boundaries, machine-checked delivery receipts, recoverable runs, and self-iteration.
+> StarUp puts the model of your choice to work on long-running tasks in real repositories — and turns "done" into something you can verify, through execution boundaries, machine-checked delivery receipts, and recoverable runs.
 
 ![StarUp board: six stages from clarification to delivered, with inbox and task progress at a glance](docs/screenshots/home-light.png)
 
@@ -24,7 +24,6 @@ Every model release erodes prompt tricks, hard-coded role pipelines, bundled con
 | Observability and attribution | One exportable Trace per task — runs, tools, rate-limit waits, approvals, receipts, and root causes — plus a reliability overview |
 | Context governance | On-demand `AGENTS.md`, long-term memory, ACP proactive compaction (the model manages context blocks with `compress` / `decompress` / `search_context`), code index queried on demand, a stable prompt prefix |
 | Open extension points | 63 provider presets, four model protocols, MCP, Agents, per-step model overrides |
-| Self-iteration | Evidence-backed habit candidates inferred from real rework and rejections, adopted as standing rules; a growth overview of metrics, trends, and insights |
 
 ## What StarUp does
 
@@ -67,7 +66,7 @@ Trace is deliberately a **minimal trusted fact layer**: it derives everything fr
 ### Context that stays governed
 
 - **Workspace conventions on demand** — the root `AGENTS.md` (falling back to `CLAUDE.md`) goes into the system prompt; when the Agent touches a subdirectory, nested `AGENTS.md` files are appended to that tool result in root-to-leaf order instead of being re-sent every turn. Only files inside the workspace are read, `AGENTS.local.md` is never read, and total and per-file character budgets apply.
-- **Cache-friendly prompts** — the static system prompt always sits first as a stable prefix; `AGENTS.md`, personal preferences, and long-term memory follow as dynamic blocks.
+- **Cache-friendly prompts** — the static system prompt always sits first as a stable prefix; `AGENTS.md` and long-term memory follow as dynamic blocks.
 - **Code index on demand** — no repository map is injected every turn. When the model needs it, it calls `code_search`, `code_references`, and `code_context` against a local code index built by a background worker and kept in sync incrementally. After edits, `code_diagnostics` returns real TypeScript type and syntax diagnostics, and `code_impact` follows the reverse-dependency graph to list affected files and suggested tests; both are read-only and available to read-only subagents too.
 - **ACP proactive compaction** (aligned with billion-context) — every message carries a stable `mNNNNN` reference label; the model uses `compress` to replace earlier message ranges with summary blocks (the original messages are always kept, can be expanded back with `decompress`, searched with `search_context`, and inspected with `acp_status`), and the context panel lists each block with a one-click expand action; legacy rolling compaction remains as a manual fallback. Near the context window limit the system only appends a compression reminder for that turn instead of silently calling a utility model to rewrite history. The context window resolves as explicit model setting > bundled model catalog > name heuristic, and the reminder threshold follows the resolved window.
 - **Long-term memory** — aligned with DSH `icex-dsh-memory`: only formal memories exist (created/edited manually on the Memory page, or written by the model through named memory tools); automatic candidate capture has been removed. User preferences (`global`) and project facts (`project`) are formal memories (≤ 200 chars each, deduped at Jaccard similarity ≥ 0.85 over CJK bigrams / English words); a session's first turn renders one fixed digest (newest first, 1400 / 1200 char budgets for global / project) that stays unchanged for the rest of the session to keep the prompt prefix stable, and tells the model to search with the `search_memory` tool when facts were omitted; memory reads/writes are exposed as six named tools (`add_memory` / `search_memory` / `list_memories` / `update_memory` / `forget_memory` / `consolidate_memories`); consolidation (every 7 days or manual) merges duplicates and archives old facts beyond 60 per group, with restore/delete from the archive.
@@ -140,25 +139,11 @@ Worth knowing: the default `local` backend is **controlled local execution**, no
 
 Hooks are local automation you explicitly authorize: an enabled hook command runs with your user privileges in the workspace directory and is not gated by per-call tool approval (trust is the authorization), though every run is bounded by a timeout and written to the audit log. Review the commands before enabling; editing the manifest requires re-confirmation. A `pre_tool_use` hook that blocks (exit code 2 or `{"decision":"block"}`) prevents that tool call; `post_tool_use` can only append feedback and cannot undo changes that already happened.
 
-## Self-iteration: more useful the more you use it
-
-StarUp treats every real collaboration as feedback: what was rejected, what needed rework, what you had to keep repeating. It turns that signal into your working habits and lays the growth picture out in the open — **derived only from real evidence, active only once you adopt it**.
-
-- **Growth overview** — recent tasks are rolled up into metrics and trends (pass rate, failure rate, rework count, cost), with readable insights such as whether the first-pass rate is rising or falling, or whether rework left an analysable reason behind.
-- **A habit profile** — preference candidates are derived deterministically from real rework, acceptance rejections, and supplemental instructions, each with its evidence. Accept a candidate and it becomes a standing rule for the Agent; you can also add, edit, or delete rules by hand. Active preferences are injected into later runs, so they change how the Agent works rather than sitting idle in settings.
-- **Background learning only proposes candidates** — when a non-delegated run finishes, StarUp fires one automatic learning pass (with a two-minute cooldown): it derives habit candidates with evidence from recent tasks and stops there. It never silently changes settings or writes prompt text; only candidates you adopt take effect.
-
-Settings and prompt additions applied by earlier versions keep working, but there is no longer a version-management entry; auto-tuning (tuning proposals, the version timeline, and trial evaluation) has been removed entirely, leaving habits and source evolution.
-
-The top of the page is the **growth overview**, followed by two tabs: **My habits** (active rules and candidate suggestions) and **Source evolution** (bind StarUp to its own source workspace, run readiness checks, and turn improvement suggestions into ordinary board tasks — changes still go through a plan, independent verification, a delivery receipt, and your acceptance, rather than letting the AI edit the running harness directly).
-
-![StarUp self-iteration page (historical screenshot; the tuning tab shown there has since been removed and the page now has My habits and Source evolution tabs): the growth overview with three habits active](docs/screenshots/self-iteration-light.png)
-
 ## The interface
 
 The interface is a restrained, paper-like light theme — `#fbfbfc` surfaces, a `#f2f2f4` sidebar, and a single low-saturation teal accent (`#2c5f63`; `#8fc4be` in dark mode). Primary buttons are ink-colored blocks and semantic colors are muted to match; the dark theme is built on graphite (`#1a1a1e` / `#151518`) and is a toggle away. The console answers three questions at a glance: where is the task now, how is it going, and is it waiting on you?
 
-The primary navigation keeps six entries: **Chat, Tasks, Inbox, Automations (scheduled tasks), Capabilities, and Settings**. You can start working without configuring anything; when you need to extend or review, open **Capabilities**, which groups direct cards into Extensions (MCP, Hooks), Code & Memory (Code graph, Memory), and Insights & Governance (Usage & cost, Reliability, Self-iteration). Settings keeps only the basics — Models, appearance, autonomy, workspaces, web search. The Agents and Skills pages have been removed; the remaining pages keep their original routes and old links still open directly.
+The primary navigation keeps six entries: **Chat, Tasks, Inbox, Automations (scheduled tasks), Capabilities, and Settings**. You can start working without configuring anything; when you need to extend or review, open **Capabilities**, which groups direct cards into Extensions (MCP, Hooks), Code & Memory (Code graph, Memory), and Insights & Governance (Usage & cost, Reliability). Settings keeps only the basics — Models, appearance, autonomy, workspaces, web search. The Agents and Skills pages have been removed; the remaining pages keep their original routes and old links still open directly.
 
 Settings → Appearance offers the theme (light / dark / follow system), reading width (760px / 1040px / full), content size, density, and motion, stored in `localStorage['starup.theme']` / `['starup.reading']` and applied by `/theme-init.js` before first paint. Cross-origin Markdown images now read "external image · click to load" with the target hostname and are requested only on click; tracking pixels declared at ≤2px are blocked outright, while same-origin, relative, `data:`, and `blob:` images render as before.
 
@@ -174,7 +159,7 @@ Claude Code, Codex, and other coding agents are excellent products in this space
 
 - If you want to use **several providers or your own endpoints**, switching per task or even per step without being tied to one account ecosystem, StarUp fits.
 - If you want **an acceptance-ready task instead of "I'm done"** — a reviewable plan, a read-only verifier, a recomputable receipt, rework on failed checks, and a final human decision — the StarUp board is built for that.
-- If you value **local data and single-machine control**, and want the harness to learn from your rework and preferences, StarUp is desktop-first by design.
+- If you value **local data and single-machine control**, and want capabilities that grow on demand (MCP, Hooks, code graph, long-term memory), StarUp is desktop-first by design.
 - If you would rather have the tightest terminal / IDE experience for one model ecosystem, or cloud hosting and mature enterprise team features, Claude Code, Codex, and similar tools are the more natural choice — and they keep investing there too.
 
 They can be used together: StarUp supports MCP and `AGENTS.md` (falling back to `CLAUDE.md`), so the conventions and tools your workspace already has carry over.
@@ -243,7 +228,7 @@ npm run bench:web -- --data .tmp/bench-data --out .tmp/bench.json --tasks 400 --
 
 `starup verify` exit codes: `0` verified, `1` a check failed or receipt integrity / re-run comparison failed, `2` inconclusive, `64` usage error, `70` internal error. `--rerun` verifies receipt integrity first, so a tampered receipt never triggers any command execution. The published npm package exposes the `starup` command (`bin` points to `dist/cli/starup.js`).
 
-Tests run against temporary data directories and temporary Git repositories and never call a real model. The suites cover security boundaries and secret encryption, delivery receipts and `starup verify`, runtime resilience (retries / timeouts / repeat-call guard / 429 self-healing waits and restart resume), Trace / failure attribution / reliability overview, OTLP export and Collector push (deterministic IDs, parent-child tree, default redaction, environment parsing without status leaks, mock Collector success / partial rejection / redacted errors, and HTTP routes), read-path cache and gzip negotiation (write-version / broadcast invalidation, no caching of non-200 responses, `gzip;q=0` fallback), and context governance, Hooks trust and audit, scoped approval grants, AI self-iteration, workflow and collaboration, delegation, scheduled tasks, MCP, the code graph plus code diagnostics/impact, usage and cost, multimodal input, and desktop update installation (including segmented parallel downloads and manifest-based resume). After a change, keep all four commands and `npm test` green; desktop changes should also be verified in a real Electron window (see [Electron real-window acceptance](docs/testing/electron-smoke.md)).
+Tests run against temporary data directories and temporary Git repositories and never call a real model. The suites cover security boundaries and secret encryption, delivery receipts and `starup verify`, runtime resilience (retries / timeouts / repeat-call guard / 429 self-healing waits and restart resume), Trace / failure attribution / reliability overview, OTLP export and Collector push (deterministic IDs, parent-child tree, default redaction, environment parsing without status leaks, mock Collector success / partial rejection / redacted errors, and HTTP routes), read-path cache and gzip negotiation (write-version / broadcast invalidation, no caching of non-200 responses, `gzip;q=0` fallback), and context governance, Hooks trust and audit, scoped approval grants, workflow and collaboration, delegation, scheduled tasks, MCP, the code graph plus code diagnostics/impact, usage and cost, multimodal input, and desktop update installation (including segmented parallel downloads and manifest-based resume). After a change, keep all four commands and `npm test` green; desktop changes should also be verified in a real Electron window (see [Electron real-window acceptance](docs/testing/electron-smoke.md)).
 
 For the architecture map, data flows, extension points, and pitfalls, see [AGENTS.md](AGENTS.md). For product reasoning and market research, see [`research/positioning-2026-12/`](research/positioning-2026-12/README.md).
 

@@ -74,7 +74,6 @@ import { RunGuard, RUN_GUARD_SETTING_KEY, resolveRunGuardConfig } from './runGua
 import { MAX_VERIFICATION_ROUNDS } from './verificationRecord';
 import { AgentDocTracker, agentDocsTargetForToolCall } from './agentDocs';
 import { composeSystemPrompt } from './promptAssembly';
-import { buildProfilePromptBlock, maybeAutoLearn } from './evolution';
 import {
   DYNAMIC_ROLE_MAX_SYSTEM_PROMPT,
   DYNAMIC_ROLE_MIN_SYSTEM_PROMPT,
@@ -5049,13 +5048,6 @@ export class WebRunner {
       } catch {
         agentDocsBlock = '';
       }
-      // 自我迭代：注入当前生效的个人习惯与调优补充（仅在 apply / rollback 后变化，每个 run 读取一次）。
-      let profileBlock = '';
-      try {
-        profileBlock = buildProfilePromptBlock(this.store);
-      } catch {
-        profileBlock = '';
-      }
       // 工作区 Hooks（session_start）：仅非委派主 run；钩子输出作为最后的动态块注入，不进入静态前缀（不破坏提示词缓存）。
       // 只有用户显式信任且清单指纹一致的钩子才会运行；失败/超时只审计并忽略，不影响 run 启动。
       let hookContextBlock = '';
@@ -5070,7 +5062,7 @@ export class WebRunner {
           hookContextBlock = '';
         }
       }
-      // 上下文结构治理：静态系统提示（稳定前缀）在前，动态块（AGENTS.md、个人习惯、记忆）在后；
+      // 上下文结构治理：静态系统提示（稳定前缀）在前，动态块（AGENTS.md、记忆）在后；
       // 代码图谱不再每轮自动注入 repoMap——保留为 code_search / code_references / code_context 按需工具。
       // 动态块：hooks 输出与本轮系统指令（run.systemDirective，不落库）都放在系统提示最后，只影响本轮模型上下文。
       const systemDirectiveText = (run.systemDirective || '').trim();
@@ -5078,7 +5070,6 @@ export class WebRunner {
       const dynamicExtras = [hookContextBlock, directiveBlock].map((x) => (x || '').trim()).filter(Boolean);
       const fullSystemPrompt = composeSystemPrompt(systemPrompt, {
         agentDocs: agentDocsBlock,
-        profile: profileBlock,
         memory: memoryBlock,
         ...(dynamicExtras.length ? { extra: dynamicExtras } : {}),
       });
@@ -5857,14 +5848,6 @@ export class WebRunner {
           await runSessionEndHooks(this.store, hookSession);
         } catch {
           /* session_end Hook 失败不影响 run 收尾 */
-        }
-      }
-      // 任务运行收尾后按冷却时间自动从近期反馈中学习习惯候选（仅生成 candidate，不自动生效）。
-      if (!run.delegation) {
-        try {
-          maybeAutoLearn(this.store);
-        } catch {
-          /* 学习失败不影响主流程 */
         }
       }
       try {

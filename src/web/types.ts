@@ -14,11 +14,6 @@ import type {
   AcceptanceBrowserEvidence,
   BoardStage,
   CheckpointKind,
-  EvolutionInsight,
-  EvolutionMetrics,
-  EvolutionPreference,
-  EvolutionPreferenceStatus,
-  EvolutionTrendPoint,
   McpLog,
   McpTransport,
   ModelRef,
@@ -29,9 +24,6 @@ import type {
   PolicyEffect,
   ProviderProtocol,
   RateLimitWaitInfo,
-  SelfIterationCheck,
-  SelfIterationSettings,
-  SelfIterationSuggestion,
   SessionUsageView,
   SpeechProvider,
   StageKind,
@@ -70,15 +62,6 @@ export type {
   CompactionRecord,
   DeliveryReceipt,
   DeliveryReceiptStatus,
-  EvolutionInsight,
-  EvolutionMetrics,
-  EvolutionPreference,
-  EvolutionPreferenceCategory,
-  EvolutionPreferenceEvidence,
-  EvolutionPreferenceEvidenceSample,
-  EvolutionPreferenceSource,
-  EvolutionPreferenceStatus,
-  EvolutionTrendPoint,
   GitInfo,
   HandledItem,
   HookAuditRecord,
@@ -147,9 +130,6 @@ export type {
   ScheduleTriggerType,
   SearchHit,
   SearchResponse,
-  SelfIterationCheck,
-  SelfIterationSettings,
-  SelfIterationSuggestion,
   SessionContextView,
   SessionUsageTotals,
   SessionUsageView,
@@ -693,7 +673,7 @@ export interface ManagedWorktree extends WorktreeInfo {
   error?: string;
 }
 
-// ------------------------------------------------------------------ 2.4 预检 / 验收单 / 自迭代
+// ------------------------------------------------------------------ 2.4 预检 / 验收单
 
 export interface AcceptanceReport {
   taskId: string;
@@ -767,47 +747,6 @@ export interface AcceptanceReport {
   contentMarkdown?: string;
 }
 
-export interface SelfIterationStatus {
-  generatedAt: number;
-  runtimeVersion: string;
-  source: {
-    workspaceId: string | null;
-    workspaceName: string | null;
-    path: string | null;
-    exists: boolean;
-    isStarUpRepo: boolean;
-    repoVersion: string | null;
-    branch: string | null;
-    dirtyFiles: number | null;
-    relation: 'same' | 'different' | 'unknown';
-    note: string;
-  };
-  settings: SelfIterationSettings;
-  readiness: SelfIterationCheck[];
-  suggestions: SelfIterationSuggestion[];
-  loop: Array<{
-    key: string;
-    title: string;
-    detail: string;
-    ready: boolean;
-  }>;
-  deploy: {
-    previewRequired: boolean;
-    restartRequired: boolean;
-    commands: Array<{ label: string; command: string; description: string }>;
-    rollback: string;
-    caveats: string[];
-  };
-  stats: {
-    tasks: number;
-    delivered: number;
-    awaitingAcceptance: number;
-    failed: number;
-    memories: number;
-    enabledProviders: number;
-  };
-}
-
 // ------------------------------------------------------------------ 错误类型（运行期）
 
 export class HttpError extends Error {
@@ -840,68 +779,6 @@ export class NotFoundError extends HttpError {
   }
 }
 
-// ============================================================ AI 自我迭代（Evolution）
-// 习惯 / 成长事件，以及历史遗留的提案与版本行（仅作只读兼容数据保留）。
-
-export interface EvolutionPreferenceRow {
-  id: string;
-  title: string;
-  instruction: string;
-  category: string;
-  source: string;
-  status: string;
-  evidence: string;
-  pattern_key: string | null;
-  created_at: number;
-  updated_at: number;
-  accepted_at: number | null;
-  applied_count: number;
-  last_applied_at: number | null;
-}
-
-/** 历史调优提案行：自动调优已移除，表与读取接口仅保留旧数据。 */
-export interface EvolutionProposalRow {
-  id: string;
-  kind: string;
-  title: string;
-  rationale: string;
-  evidence: string;
-  patch: string;
-  status: string;
-  mode: string | null;
-  before_metrics: string | null;
-  dedupe_key: string;
-  created_at: number;
-  applied_at: number | null;
-  rolled_back_at: number | null;
-  version_id: string | null;
-}
-
-/** 历史版本快照行：仅用于把旧快照里的 promptAdditions 一次性迁移到 setting。 */
-export interface EvolutionVersionRow {
-  id: string;
-  version: number;
-  created_at: number;
-  note: string;
-  proposal_id: string | null;
-  parent_version_id: string | null;
-  kind: string;
-  snapshot: string;
-  prev_snapshot: string | null;
-  status: string;
-  trial: number;
-  baseline: string | null;
-  rolled_back_at: number | null;
-}
-
-export interface EvolutionEventRow {
-  id: string;
-  type: string;
-  summary: string;
-  detail: string;
-  created_at: number;
-}
-
 /** 限流等待账本行：用于预算扣除、界面恢复与服务重启后的自动续跑。 */
 export interface RateLimitWaitRow {
   id: number;
@@ -916,18 +793,6 @@ export interface RateLimitWaitRow {
   resume_at: number;
   ended_at: number | null;
   outcome: string | null;
-}
-
-export interface EvolutionOverview {
-  generatedAt: number;
-  preferences: EvolutionPreference[];
-  metrics: {
-    overall: EvolutionMetrics;
-    trend: EvolutionTrendPoint[];
-  };
-  insights: EvolutionInsight[];
-  learning: { autoLearn: boolean; lastLearnedAt: number | null };
-  samples: { windowTasks: number; windowDays: number; inProgress: number; terminal: number };
 }
 
 export type {

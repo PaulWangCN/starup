@@ -20,9 +20,6 @@ import type {
   PolicyEffect,
   ProviderProtocol,
   RateLimitWaitInfo,
-  SelfIterationCheck,
-  SelfIterationSettings,
-  SelfIterationSuggestion,
   SessionContextView,
   SessionUsageView,
   SpeechProvider,
@@ -138,9 +135,6 @@ export type {
   ScheduleTriggerType,
   SearchHit,
   SearchResponse,
-  SelfIterationCheck,
-  SelfIterationSettings,
-  SelfIterationSuggestion,
   SessionContextView,
   SessionUsageTotals,
   SessionUsageView,
@@ -886,44 +880,6 @@ export const TASK_PHASE_LABELS: Record<TaskPhase, string> = {
 };
 
 export type AutonomyPolicy = Record<PolicyCategory, PolicyEffect>;
-
-// ------------------------------------------------------------------ 2.4 预检 / 自迭代
-
-export interface SelfIterationStatus {
-  generatedAt: number;
-  runtimeVersion: string;
-  source: {
-    workspaceId: string | null;
-    workspaceName: string | null;
-    path: string | null;
-    exists: boolean;
-    isStarUpRepo: boolean;
-    repoVersion: string | null;
-    branch: string | null;
-    dirtyFiles: number | null;
-    relation: 'same' | 'different' | 'unknown';
-    note: string;
-  };
-  settings: SelfIterationSettings;
-  readiness: SelfIterationCheck[];
-  suggestions: SelfIterationSuggestion[];
-  loop: Array<{ key: string; title: string; detail: string; ready: boolean }>;
-  deploy: {
-    previewRequired: boolean;
-    restartRequired: boolean;
-    commands: Array<{ label: string; command: string; description: string }>;
-    rollback: string;
-    caveats: string[];
-  };
-  stats: {
-    tasks: number;
-    delivered: number;
-    awaitingAcceptance: number;
-    failed: number;
-    memories: number;
-    enabledProviders: number;
-  };
-}
 
 // ------------------------------------------------------------------ 2.8 代码图谱 / 本地代码索引
 

@@ -65,10 +65,6 @@ import {
   WebProviderKind,
   Workspace,
   WorktreeRecord,
-  EvolutionPreferenceRow,
-  EvolutionProposalRow,
-  EvolutionVersionRow,
-  EvolutionEventRow,
   RateLimitWaitRow,
   HookAuditRecord,
   HookAuditStatus,
@@ -347,19 +343,6 @@ function parseJson<T>(raw: unknown, fallback: T): T {
   } catch {
     return fallback;
   }
-}
-
-/**
- * 事件流的轻量摘要（不带 payload）。供只需要少量事件类型的派生聚合（如进化样本）使用，
- * 避免把整张 task_events 表的全部列与 payload 都反序列化到 JS。
- */
-export interface TaskEventBrief {
-  taskId: string;
-  type: TaskEvent['type'];
-  status: TaskEvent['status'];
-  detail: string;
-  title: string;
-  startedAt: number;
 }
 
 // ------------------------------------------------------------ 全局搜索（纯文本辅助）
@@ -1148,71 +1131,6 @@ export class WebStore {
       );
       CREATE INDEX IF NOT EXISTS idx_task_deliveries_status ON task_deliveries(status, updated_at DESC);
 
-      -- AI 自我迭代：用户习惯档案（手工 / 系统学习 / 提案激活）
-      CREATE TABLE IF NOT EXISTS evolution_preferences (
-        id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        instruction TEXT NOT NULL,
-        category TEXT NOT NULL DEFAULT 'general',
-        source TEXT NOT NULL DEFAULT 'user',
-        status TEXT NOT NULL DEFAULT 'active',
-        evidence TEXT NOT NULL DEFAULT '{}',
-        pattern_key TEXT,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        accepted_at INTEGER,
-        applied_count INTEGER NOT NULL DEFAULT 0,
-        last_applied_at INTEGER
-      );
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_evolution_preferences_pattern
-        ON evolution_preferences(pattern_key) WHERE pattern_key IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS idx_evolution_preferences_status ON evolution_preferences(status, updated_at DESC);
-      -- 证据驱动的调优提案（白名单 patch）
-      CREATE TABLE IF NOT EXISTS evolution_proposals (
-        id TEXT PRIMARY KEY,
-        kind TEXT NOT NULL,
-        title TEXT NOT NULL,
-        rationale TEXT NOT NULL DEFAULT '',
-        evidence TEXT NOT NULL DEFAULT '{}',
-        patch TEXT NOT NULL DEFAULT '{}',
-        status TEXT NOT NULL DEFAULT 'draft',
-        mode TEXT,
-        before_metrics TEXT,
-        dedupe_key TEXT NOT NULL DEFAULT '',
-        created_at INTEGER NOT NULL,
-        applied_at INTEGER,
-        rolled_back_at INTEGER,
-        version_id TEXT
-      );
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_evolution_proposals_dedupe
-        ON evolution_proposals(dedupe_key) WHERE dedupe_key <> '';
-      CREATE INDEX IF NOT EXISTS idx_evolution_proposals_status ON evolution_proposals(status, created_at DESC);
-      -- harness 版本快照：每次应用 / 回滚生成一个新版本，历史链只增不改
-      CREATE TABLE IF NOT EXISTS evolution_versions (
-        id TEXT PRIMARY KEY,
-        version INTEGER NOT NULL UNIQUE,
-        created_at INTEGER NOT NULL,
-        note TEXT NOT NULL DEFAULT '',
-        proposal_id TEXT,
-        parent_version_id TEXT,
-        kind TEXT NOT NULL DEFAULT 'apply',
-        snapshot TEXT NOT NULL DEFAULT '{}',
-        prev_snapshot TEXT,
-        status TEXT NOT NULL DEFAULT 'active',
-        trial INTEGER NOT NULL DEFAULT 0,
-        baseline TEXT,
-        rolled_back_at INTEGER
-      );
-      CREATE INDEX IF NOT EXISTS idx_evolution_versions_status ON evolution_versions(status, version DESC);
-      -- 成长轨迹：学习、采纳、应用、回滚、设置变更
-      CREATE TABLE IF NOT EXISTS evolution_events (
-        id TEXT PRIMARY KEY,
-        type TEXT NOT NULL,
-        summary TEXT NOT NULL DEFAULT '',
-        detail TEXT NOT NULL DEFAULT '{}',
-        created_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_evolution_events_created ON evolution_events(created_at DESC);
       -- 限流等待账本：进入冷却等待时写一条，恢复/中止/重启时收口；用于扣除预算执行时长与重启后自动续跑。
       CREATE TABLE IF NOT EXISTS rate_limit_waits (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1487,6 +1405,23 @@ export class WebStore {
       this.setSetting('night_guard_policy', null);
     } catch (err) {
       console.error('[web] 清理夜航遗留数据失败:', err);
+    }
+    // AI 自我迭代（evolution）与自迭代中心已整体移除：旧库启动时幂等清理遗留表与设置项（新建库与重复启动均安全）。
+    try {
+      this.db.exec(
+        'DROP TABLE IF EXISTS evolution_preferences; DROP TABLE IF EXISTS evolution_proposals; DROP TABLE IF EXISTS evolution_versions; DROP TABLE IF EXISTS evolution_events;'
+      );
+      for (const key of [
+        'evolution.auto_learn',
+        'evolution.last_learned_at',
+        'evolution.prompt_additions',
+        'self_iteration.source_workspace_id',
+        'self_iteration.auto_suggest',
+      ]) {
+        this.setSetting(key, null);
+      }
+    } catch (err) {
+      console.error('[web] 清理自迭代遗留数据失败:', err);
     }
     // Skills 体系已整体下线：一次性清理存量（不可恢复），由 setting 标记保证只执行一次。
     if (!this.getSetting('migration_skills_removed')) {
@@ -3418,7 +3353,7 @@ export class WebStore {
     return rows.map((r) => this.taskRunRow(r));
   }
 
-  /** 一次查询读取多个任务的运行记录，按 task_id 分组（每组保持 started_at 升序）；用于可靠性/自我迭代聚合。 */
+  /** 一次查询读取多个任务的运行记录，按 task_id 分组（每组保持 started_at 升序）；用于可靠性聚合。 */
   listTaskRunsForTasks(taskIds: string[]): Map<string, TaskRun[]> {
     const out = new Map<string, TaskRun[]>();
     for (const chunk of this.idChunks(taskIds)) {
@@ -3769,50 +3704,6 @@ export class WebStore {
         const list = out.get(row.task_id) ?? [];
         list.push(this.taskEventRow(row));
         out.set(row.task_id, list);
-      }
-    }
-    return out;
-  }
-
-  /** 仅取指定类型的事件摘要字段（不解析 payload），每组 seq 升序；供只要少量事件类型的派生读使用。 */
-  listTaskEventBriefsForTasks(taskIds: string[], types: string[]): Map<string, TaskEventBrief[]> {
-    const out = new Map<string, TaskEventBrief[]>();
-    if (taskIds.length === 0 || types.length === 0) return out;
-    for (const chunk of this.idChunks(taskIds)) {
-      const idMarks = chunk.map(() => '?').join(',');
-      const typeMarks = types.map(() => '?').join(',');
-      const rows = this.stmt(
-        `SELECT task_id, type, status, detail, title, started_at FROM task_events WHERE task_id IN (${idMarks}) AND type IN (${typeMarks}) ORDER BY task_id ASC, seq ASC`
-      ).all(...chunk, ...types) as any[];
-      for (const row of rows) {
-        const list = out.get(row.task_id) ?? [];
-        list.push({
-          taskId: row.task_id,
-          type: row.type as TaskEvent['type'],
-          status: (row.status ?? 'info') as TaskEvent['status'],
-          detail: row.detail ?? '',
-          title: row.title ?? '',
-          startedAt: Number(row.started_at),
-        });
-        out.set(row.task_id, list);
-      }
-    }
-    return out;
-  }
-
-  /** 每个任务最后一条事件的 started_at（一次 GROUP BY 聚合），供派生读计算完成时间，无需加载全部事件行。 */
-  getTaskEventLastAtForTasks(taskIds: string[]): Map<string, number> {
-    const out = new Map<string, number>();
-    if (taskIds.length === 0) return out;
-    for (const chunk of this.idChunks(taskIds)) {
-      const marks = chunk.map(() => '?').join(',');
-      const rows = this.stmt(
-        `SELECT task_id, MAX(started_at) AS last_at FROM task_events WHERE task_id IN (${marks}) GROUP BY task_id`
-      ).all(...chunk) as Array<{ task_id: string; last_at: number | null }>;
-      for (const row of rows) {
-        if (row.last_at !== null && row.last_at !== undefined && Number.isFinite(Number(row.last_at))) {
-          out.set(row.task_id, Number(row.last_at));
-        }
       }
     }
     return out;
@@ -4674,7 +4565,7 @@ export class WebStore {
     return rows.map((r) => this.usageRow(r));
   }
 
-  /** 批量读取多个任务的用量（每组 created_at 升序），用于自我迭代样本与可靠性聚合。 */
+  /** 批量读取多个任务的用量（每组 created_at 升序），用于可靠性聚合。 */
   listUsageByTasks(taskIds: string[]): Map<string, StoredUsage[]> {
     const out = new Map<string, StoredUsage[]>();
     for (const chunk of this.idChunks(taskIds)) {
@@ -5352,226 +5243,6 @@ export class WebStore {
       'SELECT * FROM schedule_runs WHERE task_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1'
     ).get(taskId) as any;
     return row ? this.scheduleRunRow(row) : null;
-  }
-
-  // ------------------------------------------------------------ AI 自我迭代：习惯 / 提案 / 版本 / 事件
-
-  listEvolutionPreferences(): EvolutionPreferenceRow[] {
-    return this.stmt(
-      "SELECT * FROM evolution_preferences ORDER BY CASE status WHEN 'candidate' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, updated_at DESC, rowid DESC"
-    ).all() as EvolutionPreferenceRow[];
-  }
-
-  getEvolutionPreference(id: string): EvolutionPreferenceRow | null {
-    const row = this.stmt('SELECT * FROM evolution_preferences WHERE id = ?').get(id) as EvolutionPreferenceRow | undefined;
-    return row ?? null;
-  }
-
-  getEvolutionPreferenceByPattern(patternKey: string): EvolutionPreferenceRow | null {
-    const row = this.stmt('SELECT * FROM evolution_preferences WHERE pattern_key = ?').get(patternKey) as EvolutionPreferenceRow | undefined;
-    return row ?? null;
-  }
-
-  insertEvolutionPreference(row: EvolutionPreferenceRow): void {
-    this.stmt(
-      `INSERT INTO evolution_preferences
-        (id, title, instruction, category, source, status, evidence, pattern_key, created_at, updated_at, accepted_at, applied_count, last_applied_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      row.id,
-      row.title,
-      row.instruction,
-      row.category,
-      row.source,
-      row.status,
-      row.evidence,
-      row.pattern_key ?? null,
-      row.created_at,
-      row.updated_at,
-      row.accepted_at ?? null,
-      row.applied_count ?? 0,
-      row.last_applied_at ?? null
-    );
-  }
-
-  updateEvolutionPreference(
-    id: string,
-    patch: Partial<
-      Pick<
-        EvolutionPreferenceRow,
-        'title' | 'instruction' | 'category' | 'source' | 'status' | 'evidence' | 'accepted_at' | 'updated_at' | 'applied_count' | 'last_applied_at'
-      >
-    >
-  ): void {
-    const sets: string[] = [];
-    const values: any[] = [];
-    const put = (col: string, value: any): void => {
-      if (value !== undefined) {
-        sets.push(`${col} = ?`);
-        values.push(value);
-      }
-    };
-    put('title', patch.title);
-    put('instruction', patch.instruction);
-    put('category', patch.category);
-    put('source', patch.source);
-    put('status', patch.status);
-    put('evidence', patch.evidence);
-    put('accepted_at', patch.accepted_at);
-    put('updated_at', patch.updated_at);
-    put('applied_count', patch.applied_count);
-    put('last_applied_at', patch.last_applied_at);
-    if (!sets.length) return;
-    this.stmt(`UPDATE evolution_preferences SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
-  }
-
-  deleteEvolutionPreference(id: string): void {
-    this.stmt('DELETE FROM evolution_preferences WHERE id = ?').run(id);
-  }
-
-  listEvolutionProposals(): EvolutionProposalRow[] {
-    return this.stmt('SELECT * FROM evolution_proposals ORDER BY created_at DESC, rowid DESC').all() as EvolutionProposalRow[];
-  }
-
-  getEvolutionProposal(id: string): EvolutionProposalRow | null {
-    const row = this.stmt('SELECT * FROM evolution_proposals WHERE id = ?').get(id) as EvolutionProposalRow | undefined;
-    return row ?? null;
-  }
-
-  getEvolutionProposalByDedupe(dedupeKey: string): EvolutionProposalRow | null {
-    const row = this.stmt('SELECT * FROM evolution_proposals WHERE dedupe_key = ?').get(dedupeKey) as EvolutionProposalRow | undefined;
-    return row ?? null;
-  }
-
-  insertEvolutionProposal(row: EvolutionProposalRow): void {
-    this.stmt(
-      `INSERT INTO evolution_proposals
-        (id, kind, title, rationale, evidence, patch, status, mode, before_metrics, dedupe_key, created_at, applied_at, rolled_back_at, version_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      row.id,
-      row.kind,
-      row.title,
-      row.rationale,
-      row.evidence,
-      row.patch,
-      row.status,
-      row.mode ?? null,
-      row.before_metrics ?? null,
-      row.dedupe_key ?? '',
-      row.created_at,
-      row.applied_at ?? null,
-      row.rolled_back_at ?? null,
-      row.version_id ?? null
-    );
-  }
-
-  updateEvolutionProposal(
-    id: string,
-    patch: Partial<Pick<EvolutionProposalRow, 'status' | 'mode' | 'before_metrics' | 'applied_at' | 'rolled_back_at' | 'version_id' | 'rationale' | 'evidence' | 'patch' | 'title' | 'kind'>>
-  ): void {
-    const sets: string[] = [];
-    const values: any[] = [];
-    const put = (col: string, value: any): void => {
-      if (value !== undefined) {
-        sets.push(`${col} = ?`);
-        values.push(value);
-      }
-    };
-    put('status', patch.status);
-    put('mode', patch.mode);
-    put('before_metrics', patch.before_metrics);
-    put('applied_at', patch.applied_at);
-    put('rolled_back_at', patch.rolled_back_at);
-    put('version_id', patch.version_id);
-    put('rationale', patch.rationale);
-    put('evidence', patch.evidence);
-    put('patch', patch.patch);
-    put('title', patch.title);
-    put('kind', patch.kind);
-    if (!sets.length) return;
-    this.stmt(`UPDATE evolution_proposals SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
-  }
-
-  listEvolutionVersions(): EvolutionVersionRow[] {
-    return this.stmt('SELECT * FROM evolution_versions ORDER BY version DESC').all() as EvolutionVersionRow[];
-  }
-
-  getEvolutionVersion(id: string): EvolutionVersionRow | null {
-    const row = this.stmt('SELECT * FROM evolution_versions WHERE id = ?').get(id) as EvolutionVersionRow | undefined;
-    return row ?? null;
-  }
-
-  getEvolutionVersionByNumber(version: number): EvolutionVersionRow | null {
-    const row = this.stmt('SELECT * FROM evolution_versions WHERE version = ?').get(version) as EvolutionVersionRow | undefined;
-    return row ?? null;
-  }
-
-  /** 当前生效版本（active 或 trial），同一时刻至多一个。 */
-  getCurrentEvolutionVersion(): EvolutionVersionRow | null {
-    const row = this.stmt("SELECT * FROM evolution_versions WHERE status IN ('active', 'trial') ORDER BY version DESC LIMIT 1").get() as
-      | EvolutionVersionRow
-      | undefined;
-    return row ?? null;
-  }
-
-  insertEvolutionVersion(row: EvolutionVersionRow): void {
-    this.stmt(
-      `INSERT INTO evolution_versions
-        (id, version, created_at, note, proposal_id, parent_version_id, kind, snapshot, prev_snapshot, status, trial, baseline, rolled_back_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      row.id,
-      row.version,
-      row.created_at,
-      row.note,
-      row.proposal_id ?? null,
-      row.parent_version_id ?? null,
-      row.kind,
-      row.snapshot,
-      row.prev_snapshot ?? null,
-      row.status,
-      row.trial ? 1 : 0,
-      row.baseline ?? null,
-      row.rolled_back_at ?? null
-    );
-  }
-
-  updateEvolutionVersion(
-    id: string,
-    patch: Partial<Pick<EvolutionVersionRow, 'status' | 'rolled_back_at' | 'baseline' | 'note' | 'snapshot' | 'prev_snapshot'>>
-  ): void {
-    const sets: string[] = [];
-    const values: any[] = [];
-    const put = (col: string, value: any): void => {
-      if (value !== undefined) {
-        sets.push(`${col} = ?`);
-        values.push(value);
-      }
-    };
-    put('status', patch.status);
-    put('rolled_back_at', patch.rolled_back_at);
-    put('baseline', patch.baseline);
-    put('note', patch.note);
-    put('snapshot', patch.snapshot);
-    put('prev_snapshot', patch.prev_snapshot);
-    if (!sets.length) return;
-    this.stmt(`UPDATE evolution_versions SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
-  }
-
-  listEvolutionEvents(limit = 80): EvolutionEventRow[] {
-    const capped = Math.max(1, Math.min(500, Math.trunc(limit) || 80));
-    return this.stmt('SELECT * FROM evolution_events ORDER BY created_at DESC, rowid DESC LIMIT ?').all(capped) as EvolutionEventRow[];
-  }
-
-  insertEvolutionEvent(row: EvolutionEventRow): void {
-    this.stmt('INSERT INTO evolution_events (id, type, summary, detail, created_at) VALUES (?, ?, ?, ?, ?)').run(
-      row.id,
-      row.type,
-      row.summary,
-      row.detail,
-      row.created_at
-    );
   }
 
   // ------------------------------------------------------------------ 限流等待账本
