@@ -1,5 +1,5 @@
 /**
- * complete_task 只读验证进度可见化（前端纯逻辑）契约测试。
+ * submit_verification 只读验证进度可见化（前端纯逻辑）契约测试。
  * 覆盖：
  * - 已用时格式化与进度文案（有/无 round、有/无 detail，有/无 startedAt）；
  * - tool_progress 事件归约：只挂到正在运行的同名工具调用、找不到时返回 null（调用方保持原状态）、
@@ -81,33 +81,35 @@ describe('只读验证进度：已用时格式化', () => {
 
 describe('只读验证进度：文案拼装', () => {
   test('工具名 → 标签', () => {
-    expect(progressLabel('complete_task')).toBe('只读验证');
+    expect(progressLabel('submit_verification')).toBe('只读验证');
+    // 进度旁路基名已从 complete_task 改为 submit_verification，旧名退化为通用标签
+    expect(progressLabel('complete_task')).toBe('执行进度');
     expect(progressLabel('bash')).toBe('执行进度');
     expect(progressLabel(null)).toBe('执行进度');
   });
 
   test('头部紧凑文案：有/无轮次', () => {
     const now = START + 12 * 60_000 + 30_000;
-    expect(toolProgressHeadline('complete_task', { round: 2, startedAt: START }, now)).toBe('只读验证 第 2 轮 · 12:30');
-    expect(toolProgressHeadline('complete_task', { startedAt: START }, now)).toBe('只读验证 · 12:30');
-    expect(toolProgressHeadline('complete_task', { round: 3 }, now)).toBe('只读验证 第 3 轮');
-    expect(toolProgressHeadline('complete_task', null, now)).toBe('');
+    expect(toolProgressHeadline('submit_verification', { round: 2, startedAt: START }, now)).toBe('只读验证 第 2 轮 · 12:30');
+    expect(toolProgressHeadline('submit_verification', { startedAt: START }, now)).toBe('只读验证 · 12:30');
+    expect(toolProgressHeadline('submit_verification', { round: 3 }, now)).toBe('只读验证 第 3 轮');
+    expect(toolProgressHeadline('submit_verification', null, now)).toBe('');
   });
 
   test('展开体进度行：轮次 / 已用时 / 步数各自缺省时不留空段', () => {
     const now = START + 12 * 60_000 + 30_000;
-    expect(toolProgressSummary('complete_task', { round: 2, step: 58, startedAt: START }, now)).toBe(
+    expect(toolProgressSummary('submit_verification', { round: 2, step: 58, startedAt: START }, now)).toBe(
       '只读验证 第 2 轮 · 已用时 12:30 · 第 58 步',
     );
-    expect(toolProgressSummary('complete_task', { step: 58, startedAt: START }, now)).toBe(
+    expect(toolProgressSummary('submit_verification', { step: 58, startedAt: START }, now)).toBe(
       '只读验证 · 已用时 12:30 · 第 58 步',
     );
-    expect(toolProgressSummary('complete_task', { round: 2, startedAt: START }, now)).toBe(
+    expect(toolProgressSummary('submit_verification', { round: 2, startedAt: START }, now)).toBe(
       '只读验证 第 2 轮 · 已用时 12:30',
     );
     // 只有 step（startedAt 缺失）时不出现「已用时」段
-    expect(toolProgressSummary('complete_task', { round: 1, step: 3 }, now)).toBe('只读验证 第 1 轮 · 第 3 步');
-    expect(toolProgressSummary('complete_task', null, now)).toBe('');
+    expect(toolProgressSummary('submit_verification', { round: 1, step: 3 }, now)).toBe('只读验证 第 1 轮 · 第 3 步');
+    expect(toolProgressSummary('submit_verification', null, now)).toBe('');
   });
 
   test('当前动作行：有 detail 才出现，且带「当前：」前缀', () => {
@@ -120,7 +122,7 @@ describe('只读验证进度：文案拼装', () => {
 
 describe('只读验证进度：tool_progress 事件归约（attachToolProgress）', () => {
   const evt = (over: Record<string, unknown> = {}) => ({
-    name: 'complete_task',
+    name: 'submit_verification',
     round: 2,
     step: 58,
     detail: 'bash · 运行全量单测',
@@ -130,8 +132,8 @@ describe('只读验证进度：tool_progress 事件归约（attachToolProgress�
 
   test('挂到正在运行的同名 call 上，其余字段与对象引用不变', () => {
     const other = call('t1', 'read', 'done', { result: 'ok' });
-    const target = call('t2', 'complete_task', 'running');
-    const after = call('t3', 'complete_task', 'done', { success: true, result: '完成' });
+    const target = call('t2', 'submit_verification', 'running');
+    const after = call('t3', 'submit_verification', 'done', { success: true, result: '完成' });
     const calls = [other, target, after];
     const next = attachToolProgress(calls, evt());
     expect(next).not.toBeNull();
@@ -145,7 +147,7 @@ describe('只读验证进度：tool_progress 事件归约（attachToolProgress�
     expect(out[2]).toBe(after);
     expect(out[1]).not.toBe(target);
     expect(out[1].id).toBe('t2');
-    expect(out[1].name).toBe('complete_task');
+    expect(out[1].name).toBe('submit_verification');
     expect(out[1].status).toBe('running');
     expect(out[1].progress).toEqual({
       round: 2,
@@ -156,7 +158,7 @@ describe('只读验证进度：tool_progress 事件归约（attachToolProgress�
   });
 
   test('后续事件覆盖旧进度（步数单调推进）', () => {
-    const first = attachToolProgress([call('t1', 'complete_task', 'running')], evt()) as ToolCallLike[];
+    const first = attachToolProgress([call('t1', 'submit_verification', 'running')], evt()) as ToolCallLike[];
     const second = attachToolProgress(first, evt({ round: 2, step: 59, detail: 'bash · 运行定向单测' })) as ToolCallLike[];
     expect(second[0].progress).toEqual({
       round: 2,
@@ -173,17 +175,17 @@ describe('只读验证进度：tool_progress 事件归约（attachToolProgress�
     // 没有同名 call
     expect(attachToolProgress([call('t1', 'bash', 'running')], evt())).toBeNull();
     // 同名但已结束（验证结束后才到的迟到事件）
-    expect(attachToolProgress([call('t1', 'complete_task', 'done', { success: true })], evt())).toBeNull();
-    expect(attachToolProgress([call('t1', 'complete_task', 'error')], evt())).toBeNull();
+    expect(attachToolProgress([call('t1', 'submit_verification', 'done', { success: true })], evt())).toBeNull();
+    expect(attachToolProgress([call('t1', 'submit_verification', 'error')], evt())).toBeNull();
     // 空列表 / 缺 name
     expect(attachToolProgress([], evt())).toBeNull();
-    expect(attachToolProgress([call('t1', 'complete_task', 'running')], evt({ name: undefined }))).toBeNull();
+    expect(attachToolProgress([call('t1', 'submit_verification', 'running')], evt({ name: undefined }))).toBeNull();
   });
 
   test('净化事件字段：非法 round/step 与非数值 startedAt 被丢弃，空进度事件被忽略', () => {
-    const calls = [call('t1', 'complete_task', 'running')];
+    const calls = [call('t1', 'submit_verification', 'running')];
     const cleaned = attachToolProgress(calls, {
-      name: 'complete_task',
+      name: 'submit_verification',
       round: 0,
       step: -3,
       detail: '  ',
@@ -191,7 +193,7 @@ describe('只读验证进度：tool_progress 事件归约（attachToolProgress�
     });
     expect(cleaned).toBeNull(); // 没有任何有效字段 → 整个事件忽略
     const partial = attachToolProgress(calls, {
-      name: 'complete_task',
+      name: 'submit_verification',
       round: 1.9,
       step: Number.NaN,
       detail: '  edit · 改一处文案  ',
@@ -202,7 +204,7 @@ describe('只读验证进度：tool_progress 事件归约（attachToolProgress�
 
   test('收尾：tool_call_end 的 patch 以 progress: null 覆盖，结束态不再显示进度', () => {
     // 复刻 useChatSession 的 tool_call_end 归约：{ ...t, ...patch }
-    const running = attachToolProgress([call('t1', 'complete_task', 'running')], evt()) as ToolCallLike[];
+    const running = attachToolProgress([call('t1', 'submit_verification', 'running')], evt()) as ToolCallLike[];
     expect(running[0].progress).toBeTruthy();
     const patch = {
       status: 'done' as const,

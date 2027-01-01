@@ -837,7 +837,7 @@ export interface SessionEvent {
   durationMs?: number;
   /** tool_call_end 事件携带的子代理结构化元数据（delegate_task / dispatch_worker）。 */
   subagent?: SubagentToolMeta | null;
-  /** tool_progress 事件：只读验证第几轮 / 轮内进展计数 / 当前动作摘要（name 为关联工具名，startedAt 见上）。 */
+  /** tool_progress 事件：只读验证第几轮 / 轮内进展计数 / 当前动作摘要（name 为关联工具名，当前为 submit_verification）。 */
   round?: number;
   step?: number;
   detail?: string;
