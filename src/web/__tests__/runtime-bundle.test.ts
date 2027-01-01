@@ -184,6 +184,21 @@ describe('runtimeBundle 版本快照', () => {
     expect(isAsarArchivePath(path.join('D:', 'app', 'app.asar.unpacked', 'dist'))).toBe(false);
   });
 
+  test('负向自证钩子：STARUP_RUNTIME_FORCE_CP_SYNC=1 时 asar 路径不再识别（还原 v27.1.4 cpSync 行为）', () => {
+    const prev = process.env.STARUP_RUNTIME_FORCE_CP_SYNC;
+    try {
+      process.env.STARUP_RUNTIME_FORCE_CP_SYNC = '1';
+      expect(isAsarArchivePath(path.join('D:', 'app', 'resources', 'app.asar', 'dist'))).toBe(false);
+      delete process.env.STARUP_RUNTIME_FORCE_CP_SYNC;
+      expect(isAsarArchivePath(path.join('D:', 'app', 'resources', 'app.asar', 'dist'))).toBe(true);
+      process.env.STARUP_RUNTIME_FORCE_CP_SYNC = '0';
+      expect(isAsarArchivePath(path.join('D:', 'app', 'resources', 'app.asar', 'dist'))).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.STARUP_RUNTIME_FORCE_CP_SYNC;
+      else process.env.STARUP_RUNTIME_FORCE_CP_SYNC = prev;
+    }
+  });
+
   test('打包态：源在 app.asar 内时不走 cpSync，逐项复制 dist / web/dist / node_modules / package.json', () => {
     const dataDir = makeDataDir('asar');
     const asarRoot = path.join(tmpBase, `resources-${seq}`, 'app.asar');
