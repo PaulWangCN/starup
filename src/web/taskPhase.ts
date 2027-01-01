@@ -166,7 +166,7 @@ export function computePhase(input: PhaseInput): PhaseInfo {
     };
     waitingOnYou = true;
     statusText = '开发完成，等你验收';
-    hint = '查看改动与验证结果后，接受交付或打回重做。';
+    hint = '查看改动与验证结果后，可点击页头「确认完成」收口，或打回重做；需要调整可直接在对话里继续说明。';
   } else if (pendingQuestions > 0) {
     attention = {
       kind: 'question',

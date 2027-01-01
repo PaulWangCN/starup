@@ -521,11 +521,8 @@ export const api = {
     ),
   verificationAccept: (id: string) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/workflow/verification-accept`),
-  // ---------- 2.1 任务协作：验收、补充说明、事件流（总控模式下计划由总控直接派发，不再有计划编辑/确认接口） ----------
-  // 验收只标记状态（写 acceptedAt），不执行任何 git 操作；代码保留在任务分支 / 工作树。
-  acceptTask: (id: string) =>
-    request<{ workflow: WorkflowView; task: Session }>('POST', `/tasks/${enc(id)}/accept`, undefined, { timeoutMs: 60_000 }),
-  // 确认完成：无条件把任务置为已完成并停止正在执行的流程；不执行任何 git 操作。
+  // ---------- 2.1 任务协作：确认完成、补充说明、事件流（总控模式下计划由总控直接派发，不再有计划编辑/确认接口） ----------
+  // 确认完成：无条件把任务置为已完成并停止正在执行的流程（唯一收口入口，点击即执行）；不执行任何 git 操作，代码保留在任务分支 / 工作树。
   forceCompleteTask: (id: string) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/force-complete`, undefined, { timeoutMs: 60_000 }),
   addInstruction: (id: string, content: string) =>
