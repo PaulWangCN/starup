@@ -265,6 +265,67 @@
   color: var(--text-4);
 }
 
+/* 指标行：sparkline + 工具调用完成度 + tokens + 模型。
+   高度固定为一行，metrics 缺失时只替换占位内容（暗色竖条 + —），卡片高度不随数据跳动。 */
+.tc-card-metrics {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 15px;
+  margin-top: 1px;
+  font-size: 10.5px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.tc-card-spark {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  width: 52px;
+  height: 13px;
+}
+.tc-card-spark > i {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  opacity: 0.85;
+}
+.tc-card-spark > i.is-zero { opacity: 0.28; }
+.tc-card-spark.is-empty > i {
+  background: var(--text-4);
+  opacity: 0.42;
+}
+.tc-card-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  color: var(--text-2);
+}
+.tc-card-metric > svg {
+  flex: none;
+  color: var(--text-4);
+}
+.tc-card-metric-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tc-card-calls,
+.tc-card-tokens { flex: none; }
+.tc-card-model {
+  flex: 1 1 0;
+  color: var(--text-3);
+}
+.tc-card-metric.is-missing { color: var(--text-4); }
+
 /* ---------- 状态点 ---------- */
 .tc-status-dot {
   flex: none;
