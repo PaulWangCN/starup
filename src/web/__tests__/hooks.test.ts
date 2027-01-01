@@ -1406,36 +1406,6 @@ describe('Hooks — Runner 集成（真实工具分派，不调用模型）', ()
     expect(String(toolEvents[toolEvents.length - 1].detail)).toContain('已写入 src/app.ts');
   });
 
-  test('旧名别名与旧参数键：模型调用 write_file + path 仍可执行；Hook 按原名匹配且同时看到 canonical 与旧参数键', async () => {
-    await trustWith([
-      { id: 'legacy-post', name: '旧名兼容-格式化', events: ['post_tool_use'], matcher: 'write_file', command: hookCommand('post-format') },
-    ]);
-    const row = sessionRow({ id: 'sess-hooks-task-legacy', kind: 'task', taskStatus: 'executing' });
-    store.createTask(row, Date.now());
-    const result = await callTool(row, 'write_file', { path: 'src/legacy.ts', content: 'export const legacy = 1;\n' }, { callId: 'call-legacy' });
-    expect(result.success).toBe(true);
-    // 工具真实执行（旧名映射到 canonical write，旧键 path 映射到 file_path）
-    expect(fs.readFileSync(path.join(work, 'src', 'legacy.ts'), 'utf8')).toBe('export const legacy = 1;\n');
-    expect(String(result.result || '')).toContain('已写入 src/legacy.ts');
-
-    // Hook matcher 仍按模型实际调用的旧名匹配；toolInput 同时带 canonical 参数与旧参数键（过渡期兼容既有 Hook 脚本）
-    const log = readLog(work);
-    expect(log).toHaveLength(1);
-    expect(log[0]).toMatchObject({ tag: 'post-format', event: 'post_tool_use', tool: 'write_file', envTool: 'write_file' });
-    expect((log[0] as any).toolInput).toMatchObject({
-      file_path: 'src/legacy.ts',
-      path: 'src/legacy.ts',
-      content: 'export const legacy = 1;\n',
-    });
-
-    // 审计保留原名；任务事件与权限分类统一使用 canonical 名 write（file_changed 事件类型）
-    expect(store.listHookAudit(WS)[0]).toMatchObject({ hookId: 'legacy-post', status: 'allowed', toolName: 'write_file' });
-    const changed = store.listTaskEvents(row.id).filter((e: any) => e.type === 'file_changed');
-    expect(changed.length).toBeGreaterThanOrEqual(1);
-    expect((changed[changed.length - 1].payload as any).tool).toBe('write');
-    expect(store.listTaskEvents(row.id).some((e: any) => e.payload && (e.payload as any).tool === 'write_file')).toBe(false);
-  });
-
   test('pre hook 失败不阻塞：工具照常执行，错误提示附加到工具结果，审计记 error', async () => {
     await trustWith([{ id: 'pre-fail', name: 'pre-崩溃', events: ['pre_tool_use'], matcher: 'write', command: hookCommand('pre-fail') }]);
     const row = sessionRow();

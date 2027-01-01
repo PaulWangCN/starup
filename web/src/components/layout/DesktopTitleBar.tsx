@@ -89,7 +89,7 @@ export function DesktopTitleBar({ version }: DesktopTitleBarProps) {
             aria-label="最小化"
             title="最小化"
           >
-            <Minus size={15} strokeWidth={1.6} />
+            <Minus aria-hidden="true" size={15} strokeWidth={1.6} />
           </button>
           <button
             type="button"
@@ -98,7 +98,7 @@ export function DesktopTitleBar({ version }: DesktopTitleBarProps) {
             aria-label={maximized ? '还原' : '最大化'}
             title={maximized ? '还原' : '最大化'}
           >
-            {maximized ? <Copy size={13} strokeWidth={1.6} /> : <Square size={13} strokeWidth={1.6} />}
+            {maximized ? <Copy aria-hidden="true" size={13} strokeWidth={1.6} /> : <Square aria-hidden="true" size={13} strokeWidth={1.6} />}
           </button>
           <button
             type="button"
@@ -107,7 +107,7 @@ export function DesktopTitleBar({ version }: DesktopTitleBarProps) {
             aria-label="关闭"
             title="关闭"
           >
-            <X size={16} strokeWidth={1.6} />
+            <X aria-hidden="true" size={16} strokeWidth={1.6} />
           </button>
         </div>
       )}

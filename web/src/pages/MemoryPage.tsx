@@ -24,7 +24,7 @@ import type {
   MemorySettings,
   MemoryStats,
 } from '../types';
-import { Badge, Button, Field, Input, Modal, Select, Switch, Textarea, EmptyState } from '../components/ui';
+import { Badge, Button, ConfirmDialog, Field, Input, Modal, Select, Switch, Textarea, EmptyState } from '../components/ui';
 import { useToast } from '../components/ToastProvider';
 import { cx } from '../lib/cx';
 import { relativeTime } from '../lib/format';
@@ -53,6 +53,11 @@ interface Draft {
   pinned: boolean;
 }
 const EMPTY_DRAFT: Draft = { content: '', scope: 'project', category: 'convention', tags: '', pinned: false };
+
+/** 待确认的删除目标：正式记忆（不再注入）或归档记忆（永久删除）。 */
+type DeleteTarget =
+  | { kind: 'memory'; id: string; summary: string }
+  | { kind: 'archive'; id: string; summary: string };
 /** 记忆没有独立标题：确认框与无障碍标签统一用内容摘要指代一条记忆。 */
 function contentSummary(content: string, max = 22): string {
   const flat = content.replace(/\s+/g, ' ').trim();
@@ -67,6 +72,10 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [archive, setArchive] = useState<MemoryArchiveEntry[]>([]);
   const [consolidating, setConsolidating] = useState(false);
   const [busyArchiveId, setBusyArchiveId] = useState<string | null>(null);
+  // 删除正式记忆 / 永久删除归档：统一用 ConfirmDialog（原生 confirm 在 Electron 桌面端不可用）。
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [deleteLoading, setDeleteLoading] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -278,18 +287,10 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
     }
   };
 
-  const remove = async (m: MemoryRecord) => {
-    if (!window.confirm(`确定删除记忆「${contentSummary(m.content)}」吗？删除后不再注入到任何对话。`)) return;
-    setBusyId(m.id);
-    try {
-      await api.deleteMemory(m.id);
-      toast.success('记忆已删除');
-      await load(true);
-    } catch (e) {
-      toast.error(errMsg(e, '删除记忆失败'));
-    } finally {
-      setBusyId(null);
-    }
+  const askRemove = (m: MemoryRecord) => {
+    if (deleteLoading) return;
+    setDeleteError(null);
+    setDeleteTarget({ kind: 'memory', id: m.id, summary: contentSummary(m.content) });
   };
 
   const consolidate = async () => {
@@ -318,29 +319,55 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
     }
   };
 
-  const deleteArchive = async (a: MemoryArchiveEntry) => {
-    if (!window.confirm('确定永久删除这条归档记忆吗？')) return;
-    setBusyArchiveId(a.id);
+  const askDeleteArchive = (a: MemoryArchiveEntry) => {
+    if (deleteLoading) return;
+    setDeleteError(null);
+    setDeleteTarget({ kind: 'archive', id: a.id, summary: contentSummary(a.content) });
+  };
+
+  const closeDelete = () => {
+    if (deleteLoading) return;
+    setDeleteTarget(null);
+    setDeleteError(null);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleteLoading) return;
+    const target = deleteTarget;
+    setDeleteLoading(true);
+    setDeleteError(null);
+    if (target.kind === 'memory') setBusyId(target.id);
+    else setBusyArchiveId(target.id);
     try {
-      await api.deleteMemoryArchive(a.id);
-      toast.success('归档记忆已删除');
+      if (target.kind === 'memory') {
+        await api.deleteMemory(target.id);
+        toast.success('记忆已删除');
+      } else {
+        await api.deleteMemoryArchive(target.id);
+        toast.success('归档记忆已删除');
+      }
+      setDeleteTarget(null);
       await load(true);
     } catch (e) {
-      toast.error(errMsg(e, '删除归档失败'));
+      const msg = errMsg(e, target.kind === 'memory' ? '删除记忆失败' : '删除归档失败');
+      setDeleteError(msg);
+      toast.error(msg);
     } finally {
-      setBusyArchiveId(null);
+      setDeleteLoading(false);
+      if (target.kind === 'memory') setBusyId(null);
+      else setBusyArchiveId(null);
     }
   };
 
   const headActions = (
     <>
-      <Button variant="ghost" size="sm" icon={<Archive size={13} />} loading={consolidating} onClick={() => void consolidate()}>
+      <Button variant="ghost" size="sm" icon={<Archive aria-hidden="true" size={13} />} loading={consolidating} onClick={() => void consolidate()}>
         整理记忆
       </Button>
-      <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
+      <Button variant="ghost" size="sm" icon={<RefreshCw aria-hidden="true" size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
         刷新
       </Button>
-      <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={openCreate}>
+      <Button variant="primary" size="sm" icon={<Plus aria-hidden="true" size={14} />} onClick={openCreate}>
         添加记忆
       </Button>
     </>
@@ -354,7 +381,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
             <div className="embed-head-main">
               <h2 className="embed-title">
                 <span className="embed-icon" aria-hidden="true">
-                  <Brain size={16} />
+                  <Brain aria-hidden="true" size={16} />
                 </span>
                 记忆
               </h2>
@@ -368,7 +395,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
       ) : (
         <header className="ins-head">
           <div>
-            <div className="ins-eyebrow"><Brain size={13} /> 团队长期记忆 · 跨会话复用</div>
+            <div className="ins-eyebrow"><Brain aria-hidden="true" size={13} /> 团队长期记忆 · 跨会话复用</div>
             <h1>记忆</h1>
             <p>把项目约定、关键决策、偏好和踩坑经验记下来（一条一件事，200 字以内）。新会话首次生成一份固定记忆摘要注入系统提示；对话中确认的事实由 AI 通过 memory 工具写入正式记忆。</p>
           </div>
@@ -411,12 +438,12 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
             </label>
             <div className="ins-limit-row">
               <Field label="每次最多注入" hint="1 ~ 60 条（每组取最新，全局最多 16、项目最多 12）">
-                <Input value={maxInjected} onChange={(e) => setMaxInjected(e.target.value)} mono inputMode="numeric" />
+                <Input value={maxInjected} onChange={(e) => setMaxInjected(e.target.value)} mono inputMode="numeric" aria-label="每次最多注入" />
               </Field>
               <Field label="注入字符预算" hint="400 ~ 24000 字符">
-                <Input value={maxChars} onChange={(e) => setMaxChars(e.target.value)} mono inputMode="numeric" />
+                <Input value={maxChars} onChange={(e) => setMaxChars(e.target.value)} mono inputMode="numeric" aria-label="注入字符预算" />
               </Field>
-              <Button variant="secondary" icon={<Check size={14} />} loading={savingSettings} onClick={() => void saveLimitSettings()}>
+              <Button variant="secondary" icon={<Check aria-hidden="true" size={14} />} loading={savingSettings} onClick={() => void saveLimitSettings()}>
                 保存上限
               </Button>
             </div>
@@ -439,7 +466,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
           />
           {query && (
             <button type="button" className="search-clear" aria-label="清空搜索" title="清空搜索" onClick={() => setQuery('')}>
-              <X size={13} />
+              <X aria-hidden="true" size={13} />
             </button>
           )}
         </div>
@@ -477,15 +504,15 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
           <div className="ov-loading"><Loader2 size={15} className="spin" aria-hidden="true" /> 搜索中…</div>
         ) : (
           <EmptyState
-            icon={<Brain size={22} />}
+            icon={<Brain aria-hidden="true" size={22} />}
             title={hasFilter ? '没有符合条件的记忆' : '还没有长期记忆'}
             description={hasFilter ? '换个关键词或清除筛选条件试试。' : '添加团队约定、架构决策或踩坑经验，AI 下次对话时就会记住。'}
             action={
               <>
                 {hasFilter && (
-                  <Button variant="secondary" icon={<X size={14} />} onClick={clearFilters}>清除筛选</Button>
+                  <Button variant="secondary" icon={<X aria-hidden="true" size={14} />} onClick={clearFilters}>清除筛选</Button>
                 )}
-                <Button variant="primary" icon={<Plus size={14} />} onClick={openCreate}>添加第一条记忆</Button>
+                <Button variant="primary" icon={<Plus aria-hidden="true" size={14} />} onClick={openCreate}>添加第一条记忆</Button>
               </>
             }
           />
@@ -496,7 +523,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
             <article key={m.id} className={cx('ins-mem-card', !m.enabled && 'is-disabled', m.pinned && 'is-pinned')}>
               <div className="ins-mem-top">
                 <div className="ins-mem-badges">
-                  {m.pinned && <Badge variant="warn" icon={<Pin size={10} />}>置顶</Badge>}
+                  {m.pinned && <Badge variant="warn" icon={<Pin aria-hidden="true" size={10} />}>置顶</Badge>}
                   <Badge variant="outline">{SCOPE_LABEL[m.scope] ?? m.scope}</Badge>
                   <Badge variant={m.category === 'pitfall' ? 'danger' : m.category === 'decision' ? 'purple' : 'neutral'}>
                     {CATEGORY_LABEL[m.category] ?? m.category}
@@ -514,14 +541,14 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
                   {SOURCE_LABEL[m.source] ?? m.source} · 引用 {m.useCount} 次{m.lastUsedAt ? ` · 最近 ${relativeTime(m.lastUsedAt)}` : ''}
                 </span>
                 <div className="ins-mem-actions">
-                  <button type="button" title={m.pinned ? '取消置顶' : '置顶'} onClick={() => void togglePin(m)} disabled={busyId === m.id}>
-                    <Pin size={13} />
+                  <button type="button" title={m.pinned ? '取消置顶' : '置顶'} aria-label={m.pinned ? `取消置顶：${contentSummary(m.content)}` : `置顶：${contentSummary(m.content)}`} onClick={() => void togglePin(m)} disabled={busyId === m.id}>
+                    <Pin size={13} aria-hidden="true" />
                   </button>
-                  <button type="button" title="编辑" onClick={() => openEdit(m)} disabled={busyId === m.id}>
-                    <Pencil size={13} />
+                  <button type="button" title="编辑" aria-label={`编辑记忆：${contentSummary(m.content)}`} onClick={() => openEdit(m)} disabled={busyId === m.id}>
+                    <Pencil size={13} aria-hidden="true" />
                   </button>
-                  <button type="button" title="删除" className="is-danger" onClick={() => void remove(m)} disabled={busyId === m.id}>
-                    <Eraser size={13} />
+                  <button type="button" title="删除" aria-label={`删除记忆：${contentSummary(m.content)}`} className="is-danger" onClick={() => askRemove(m)} disabled={busyId === m.id}>
+                    <Eraser size={13} aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -546,11 +573,11 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
                   <div>{a.content}</div>
                 </div>
                 <div className="ins-mem-actions">
-                  <button type="button" title="恢复为正式记忆" onClick={() => void restoreArchive(a)} disabled={busyArchiveId === a.id}>
-                    <RotateCcw size={13} />
+                  <button type="button" title="恢复为正式记忆" aria-label={`恢复为正式记忆：${contentSummary(a.content)}`} onClick={() => void restoreArchive(a)} disabled={busyArchiveId === a.id}>
+                    <RotateCcw size={13} aria-hidden="true" />
                   </button>
-                  <button type="button" title="永久删除" className="is-danger" onClick={() => void deleteArchive(a)} disabled={busyArchiveId === a.id}>
-                    <Eraser size={13} />
+                  <button type="button" title="永久删除" aria-label={`永久删除归档记忆：${contentSummary(a.content)}`} className="is-danger" onClick={() => askDeleteArchive(a)} disabled={busyArchiveId === a.id}>
+                    <Eraser size={13} aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -558,6 +585,25 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
           </div>
         </details>
       )}
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title={deleteTarget?.kind === 'archive' ? '永久删除这条归档记忆？' : '删除这条记忆？'}
+        description={
+          deleteTarget?.kind === 'archive'
+            ? `将永久删除归档记忆「${deleteTarget.summary}」，删除后无法恢复。`
+            : deleteTarget
+              ? `将删除记忆「${deleteTarget.summary}」，删除后不再注入到任何对话。`
+              : undefined
+        }
+        confirmLabel={deleteTarget?.kind === 'archive' ? '永久删除' : '删除记忆'}
+        cancelLabel="保留"
+        danger
+        loading={deleteLoading}
+        error={deleteError}
+        onClose={closeDelete}
+        onConfirm={() => void confirmDelete()}
+      />
 
       <Modal
         open={modalOpen}
@@ -568,7 +614,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
         footer={
           <>
             <Button onClick={() => setModalOpen(false)} disabled={saving}>取消</Button>
-            <Button variant="primary" icon={<Sparkles size={14} />} loading={saving} onClick={() => void submit()}>
+            <Button variant="primary" icon={<Sparkles aria-hidden="true" size={14} />} loading={saving} onClick={() => void submit()}>
               {editing ? '保存修改' : '保存记忆'}
             </Button>
           </>
@@ -580,12 +626,12 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
           </Field>
           <div className="form-grid-2">
             <Field label="范围">
-              <Select value={draft.scope} onChange={(e) => setDraft({ ...draft, scope: e.target.value as MemoryScope })}>
+              <Select value={draft.scope} onChange={(e) => setDraft({ ...draft, scope: e.target.value as MemoryScope })} aria-label="记忆范围">
                 {Object.entries(SCOPE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </Select>
             </Field>
             <Field label="类别">
-              <Select value={draft.category} onChange={(e) => setDraft({ ...draft, category: e.target.value as MemoryCategory })}>
+              <Select value={draft.category} onChange={(e) => setDraft({ ...draft, category: e.target.value as MemoryCategory })} aria-label="记忆类别">
                 {Object.entries(CATEGORY_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </Select>
             </Field>

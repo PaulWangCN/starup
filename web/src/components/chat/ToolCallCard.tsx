@@ -69,15 +69,15 @@ export function ToolCallCard({ call, awaitingApproval = false }: { call: AnyTool
       >
         <span className="tool-status" aria-hidden="true">
           {waiting ? (
-            <ShieldAlert size={14} />
+            <ShieldAlert aria-hidden="true" size={14} />
           ) : state === 'running' ? (
-            <Loader2 size={14} className="spin" />
+            <Loader2 aria-hidden="true" size={14} className="spin" />
           ) : state === 'done' ? (
-            <CheckCircle2 size={14} />
+            <CheckCircle2 aria-hidden="true" size={14} />
           ) : state === 'error' ? (
-            <XCircle size={14} />
+            <XCircle aria-hidden="true" size={14} />
           ) : (
-            <Circle size={13} />
+            <Circle aria-hidden="true" size={13} />
           )}
         </span>
         <span className="tool-name">{call.name || 'tool'}</span>

@@ -37,13 +37,13 @@ import './CommandPalette.css';
 
 /** 一级页面跳转命令（G 序列的第二键与快捷键总览共用）。 */
 const PAGE_COMMANDS: Array<{ label: string; path: string; seq: string; icon: ReactNode }> = [
-  { label: '对话', path: '/chat', seq: 'C', icon: <MessageSquare size={15} /> },
-  { label: '任务', path: '/tasks', seq: 'T', icon: <SquareKanban size={15} /> },
-  { label: '收件箱', path: '/inbox', seq: 'I', icon: <Inbox size={15} /> },
-  { label: '自动化', path: '/schedules', seq: 'A', icon: <CalendarClock size={15} /> },
-  { label: '能力', path: '/capabilities', seq: 'K', icon: <LayoutGrid size={15} /> },
-  { label: '模型', path: '/models', seq: 'M', icon: <Cpu size={15} /> },
-  { label: '设置', path: '/settings', seq: 'S', icon: <Settings size={15} /> },
+  { label: '对话', path: '/chat', seq: 'C', icon: <MessageSquare aria-hidden="true" size={15} /> },
+  { label: '任务', path: '/tasks', seq: 'T', icon: <SquareKanban aria-hidden="true" size={15} /> },
+  { label: '收件箱', path: '/inbox', seq: 'I', icon: <Inbox aria-hidden="true" size={15} /> },
+  { label: '自动化', path: '/schedules', seq: 'A', icon: <CalendarClock aria-hidden="true" size={15} /> },
+  { label: '能力', path: '/capabilities', seq: 'K', icon: <LayoutGrid aria-hidden="true" size={15} /> },
+  { label: '模型', path: '/models', seq: 'M', icon: <Cpu aria-hidden="true" size={15} /> },
+  { label: '设置', path: '/settings', seq: 'S', icon: <Settings aria-hidden="true" size={15} /> },
 ];
 
 /** G 序列第二键 → 路由。 */
@@ -72,9 +72,9 @@ function hitPath(hit: SearchHit): string {
 }
 
 function hitIcon(kind: SearchHit['kind']): ReactNode {
-  if (kind === 'task') return <SquareKanban size={15} />;
-  if (kind === 'session') return <MessageSquare size={15} />;
-  return <Sparkles size={15} />;
+  if (kind === 'task') return <SquareKanban aria-hidden="true" size={15} />;
+  if (kind === 'session') return <MessageSquare aria-hidden="true" size={15} />;
+  return <Sparkles aria-hidden="true" size={15} />;
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -207,7 +207,7 @@ export function CommandPalette() {
     const actions: PaletteRow[] = [
       {
         key: 'action-new-chat',
-        icon: <Plus size={15} />,
+        icon: <Plus aria-hidden="true" size={15} />,
         title: '新建对话',
         run: () => {
           closePalette();
@@ -217,14 +217,14 @@ export function CommandPalette() {
       },
       {
         key: 'action-new-task',
-        icon: <SquareKanban size={15} />,
+        icon: <SquareKanban aria-hidden="true" size={15} />,
         title: '新建任务',
         subtitle: '前往任务总览创建',
         run: () => go('/tasks'),
       },
       {
         key: 'action-toggle-theme',
-        icon: <SunMoon size={15} />,
+        icon: <SunMoon aria-hidden="true" size={15} />,
         title: '切换深浅主题',
         run: () => {
           closePalette();
@@ -233,7 +233,7 @@ export function CommandPalette() {
       },
       {
         key: 'action-shortcuts',
-        icon: <Keyboard size={15} />,
+        icon: <Keyboard aria-hidden="true" size={15} />,
         title: '快捷键总览',
         badge: '?',
         run: () => {

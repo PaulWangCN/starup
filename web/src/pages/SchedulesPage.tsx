@@ -751,7 +751,7 @@ function ScheduleCard({
               disabled={locked}
               onClick={() => onDelete(schedule)}
             >
-              <Trash2 size={15} />
+              <Trash2 aria-hidden="true" size={15} />
             </IconButton>
           </div>
         </div>
@@ -1449,7 +1449,7 @@ export function SchedulesPage() {
                   <span className="sched-empty-ring sched-empty-ring-1" />
                   <span className="sched-empty-ring sched-empty-ring-2" />
                   <span className="sched-empty-icon">
-                    <CalendarClock size={30} />
+                    <CalendarClock aria-hidden="true" size={30} />
                   </span>
                   <span className="sched-empty-dot sched-empty-dot-1" />
                   <span className="sched-empty-dot sched-empty-dot-2" />
@@ -1466,7 +1466,7 @@ export function SchedulesPage() {
               <div className="sched-empty is-quiet">
                 <div className="sched-empty-art" aria-hidden="true">
                   <span className="sched-empty-icon">
-                    <CalendarClock size={28} />
+                    <CalendarClock aria-hidden="true" size={28} />
                   </span>
                 </div>
                 <h3>暂时读不到任务计划</h3>
@@ -1502,7 +1502,7 @@ export function SchedulesPage() {
               <div className="sched-aside-head">
                 <div className="sched-aside-title">
                   <span className="sched-aside-icon" aria-hidden="true">
-                    <History size={16} />
+                    <History aria-hidden="true" size={16} />
                   </span>
                   <h2>最近运行</h2>
                   <Badge variant="neutral" className="sched-aside-count">
@@ -1546,7 +1546,7 @@ export function SchedulesPage() {
                 ) : filteredRuns.length === 0 ? (
                   <div className="sched-runs-empty">
                     <span className="sched-runs-empty-icon" aria-hidden="true">
-                      <Inbox size={22} />
+                      <Inbox aria-hidden="true" size={22} />
                     </span>
                     <p>{recentRuns.length === 0 ? '还没有运行记录。计划到点触发或点击「立即运行」后，结果会出现在这里。' : `没有「${RUN_FILTERS.find((f) => f.key === runFilter)?.label ?? ''}」相关的运行记录。`}</p>
                     {recentRuns.length > 0 && runFilter !== 'all' && (

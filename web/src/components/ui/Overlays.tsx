@@ -63,7 +63,7 @@ export function Modal({
             </div>
             {!hideClose && (
               <IconButton label="关闭" onClick={onClose}>
-                <X size={17} />
+                <X aria-hidden="true" size={17} />
               </IconButton>
             )}
           </div>
@@ -133,7 +133,7 @@ export function Drawer({
             )}
           </div>
           <IconButton label="关闭" onClick={onClose} className="drawer-close">
-            <X size={18} />
+            <X aria-hidden="true" size={18} />
           </IconButton>
         </div>
         <div className={cx('drawer-body', bodyClassName)}>{children}</div>

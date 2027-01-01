@@ -303,7 +303,7 @@ export function BrainBlock({
           <Button
             size="sm"
             variant="danger-ghost"
-            icon={<Eraser size={12} />}
+            icon={<Eraser aria-hidden="true" size={12} />}
             loading={resetting}
             disabled={!onResetSummary || restoringBlock !== null}
             onClick={() => onResetSummary?.()}

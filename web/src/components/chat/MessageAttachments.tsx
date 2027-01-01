@@ -373,7 +373,7 @@ export function MessageAttachments({ attachments }: { attachments: UiAttachment[
                   onClick={() => setSelectedTextId(attachment.id)}
                 >
                   <span className="msg-file-card-icon" aria-hidden="true">
-                    <FileText size={16} />
+                    <FileText aria-hidden="true" size={16} />
                   </span>
                   <span className="msg-file-card-meta">
                     <span className="msg-file-card-name">{label}</span>

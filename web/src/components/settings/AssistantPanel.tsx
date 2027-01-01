@@ -58,11 +58,11 @@ const DISMISS_DAYS = 30;
 /** 建议图标：按建议 id 里的关键词选，未知规则回退到量规图标。 */
 function suggestionIcon(id: string) {
   const key = id.toLowerCase();
-  if (key.includes('approval') || key.includes('policy') || key.includes('autonomy')) return <ShieldCheck size={13} />;
-  if (key.includes('verify') || key.includes('review') || key.includes('false') || key.includes('rework')) return <AlertTriangle size={13} />;
-  if (key.includes('accept') || key.includes('pass')) return <CheckCircle2 size={13} />;
-  if (key.includes('unused') || key.includes('idle') || key.includes('cleanup')) return <Trash2 size={13} />;
-  return <Gauge size={13} />;
+  if (key.includes('approval') || key.includes('policy') || key.includes('autonomy')) return <ShieldCheck aria-hidden="true" size={13} />;
+  if (key.includes('verify') || key.includes('review') || key.includes('false') || key.includes('rework')) return <AlertTriangle aria-hidden="true" size={13} />;
+  if (key.includes('accept') || key.includes('pass')) return <CheckCircle2 aria-hidden="true" size={13} />;
+  if (key.includes('unused') || key.includes('idle') || key.includes('cleanup')) return <Trash2 aria-hidden="true" size={13} />;
+  return <Gauge aria-hidden="true" size={13} />;
 }
 
 /** 建议副标题：样本量单位随规则而定，识别不出时用通用说法。 */
@@ -383,7 +383,7 @@ export function AssistantPanel({
             </div>
             {!policy || categories.length === 0 ? (
               <div className="asst-policy-empty">
-                <AlertTriangle size={14} /> 暂无策略数据，请刷新设置后重试。
+                <AlertTriangle aria-hidden="true" size={14} /> 暂无策略数据，请刷新设置后重试。
               </div>
             ) : (
               <div className="asst-policy" role="table" aria-label="动作级自主权限策略">
@@ -443,7 +443,7 @@ export function AssistantPanel({
             <div className="section-head-side">
               {metricsAt > 0 && <span className="asst-metrics-at">统计于 {relativeTime(metricsAt)}</span>}
               <button type="button" className="asst-refresh" onClick={() => void loadMetrics(false)} disabled={metricsLoading} aria-label="刷新产品度量">
-                <RefreshCw size={13} className={cx(metricsLoading && 'spin')} />
+                <RefreshCw aria-hidden="true" size={13} className={cx(metricsLoading && 'spin')} />
                 刷新
               </button>
             </div>
@@ -451,7 +451,7 @@ export function AssistantPanel({
 
           {metricsError && (
             <div className="asst-metrics-error" role="alert">
-              <AlertTriangle size={14} /> {metricsError}
+              <AlertTriangle aria-hidden="true" size={14} /> {metricsError}
             </div>
           )}
 

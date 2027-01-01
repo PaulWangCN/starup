@@ -202,7 +202,7 @@ function ApprovalDockCard({ approval: ap, onDecided }: ApprovalDockCardProps) {
         <Button
           size="sm"
           variant="primary"
-          icon={<Check size={13} />}
+          icon={<Check aria-hidden="true" size={13} />}
           loading={busy === 'approve_once'}
           disabled={disabled}
           onClick={() => void decide('approve_once')}
@@ -212,7 +212,7 @@ function ApprovalDockCard({ approval: ap, onDecided }: ApprovalDockCardProps) {
         <Button
           size="sm"
           variant="secondary"
-          icon={<ShieldCheck size={13} />}
+          icon={<ShieldCheck aria-hidden="true" size={13} />}
           loading={busy === 'approve_session'}
           disabled={disabled}
           title="当前会话内，后续同类动作不再逐次询问（12 小时内有效）"
@@ -224,7 +224,7 @@ function ApprovalDockCard({ approval: ap, onDecided }: ApprovalDockCardProps) {
           <Button
             size="sm"
             variant="secondary"
-            icon={<ShieldCheck size={13} />}
+            icon={<ShieldCheck aria-hidden="true" size={13} />}
             loading={busy === 'approve_task'}
             disabled={disabled}
             title="本任务 7 天内，后续同类动作不再逐次询问；可在设置中撤销"
@@ -236,7 +236,7 @@ function ApprovalDockCard({ approval: ap, onDecided }: ApprovalDockCardProps) {
         <Button
           size="sm"
           variant="danger-ghost"
-          icon={<X size={13} />}
+          icon={<X aria-hidden="true" size={13} />}
           loading={busy === 'deny'}
           disabled={disabled}
           onClick={() => void decide('deny')}

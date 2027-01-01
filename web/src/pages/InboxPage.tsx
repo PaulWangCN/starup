@@ -38,9 +38,9 @@ const ALLOWED_GROUPS: InboxKey[] = ['approval', 'waiting', 'report'];
 const isInboxKey = (key: string): key is InboxKey => key === 'approval' || key === 'report' || key === 'waiting';
 
 const GROUP_ICON: Record<InboxKey, React.ReactNode> = {
-  approval: <ShieldCheck size={16} />,
-  report: <Megaphone size={16} />,
-  waiting: <MessageCircleQuestion size={16} />,
+  approval: <ShieldCheck aria-hidden="true" size={16} />,
+  report: <Megaphone aria-hidden="true" size={16} />,
+  waiting: <MessageCircleQuestion aria-hidden="true" size={16} />,
 };
 
 const GROUP_TONE: Record<InboxKey, string> = {
@@ -204,17 +204,17 @@ export function InboxPage() {
         <div className="page-head-main">
           <div className="page-title-row">
             <span className="page-title-icon" aria-hidden="true">
-              <InboxIcon size={18} />
+              <InboxIcon aria-hidden="true" size={18} />
             </span>
             <h1 className="page-title">收件箱</h1>
           </div>
           <p className="page-desc">只收敛三类需要你关注的事：待你审批的操作、等你回复的问题，以及总控提交的汇报；其余进度去任务主页或看板看。</p>
         </div>
         <div className="page-head-actions">
-          <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
+          <Button variant="ghost" size="sm" icon={<RefreshCw aria-hidden="true" size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
             刷新
           </Button>
-          <Button variant="ghost" size="sm" icon={<InboxIcon size={13} />} onClick={() => navigate('/board')}>
+          <Button variant="ghost" size="sm" icon={<InboxIcon aria-hidden="true" size={13} />} onClick={() => navigate('/board')}>
             回看板
           </Button>
         </div>
@@ -240,7 +240,7 @@ export function InboxPage() {
 
       {error && (
         <div className="ov-error" role="alert">
-          <AlertTriangle size={15} /> {error}
+          <AlertTriangle aria-hidden="true" size={15} /> {error}
           <button type="button" onClick={() => void load(false)}>
             重试
           </button>
@@ -249,17 +249,17 @@ export function InboxPage() {
 
       {loading && !view ? (
         <div className="ov-loading">
-          <Loader2 size={18} className="spin" /> 正在整理收件箱…
+          <Loader2 aria-hidden="true" size={18} className="spin" /> 正在整理收件箱…
         </div>
       ) : pendingTotal === 0 ? (
         <div className="inbox-empty">
           <div className="inbox-empty-icon">
-            <CheckCircle2 size={26} />
+            <CheckCircle2 aria-hidden="true" size={26} />
           </div>
           <h2>收件箱清空了</h2>
           <p>没有等你回答的问题、待审批的操作，也没有总控提交的新汇报。总控和子代理会继续在后台推进任务，有新事项时会自动出现并计数。</p>
           <div className="ov-empty-actions">
-            <Button variant="primary" icon={<ArrowRight size={14} />} onClick={() => navigate('/board')}>
+            <Button variant="primary" icon={<ArrowRight aria-hidden="true" size={14} />} onClick={() => navigate('/board')}>
               看看团队进度
             </Button>
             <Button variant="ghost" onClick={() => navigate('/chat')}>
@@ -303,7 +303,7 @@ export function InboxPage() {
       {handled.length > 0 && (
         <section className="inbox-handled">
           <button type="button" className="inbox-handled-toggle" onClick={() => setShowHandled((v) => !v)} aria-expanded={showHandled}>
-            <ChevronDown size={14} className={cx('inbox-handled-caret', showHandled && 'is-open')} />
+            <ChevronDown aria-hidden="true" size={14} className={cx('inbox-handled-caret', showHandled && 'is-open')} />
             已处理记录
             <span className="inbox-handled-count">{handled.length}</span>
             <span className="inbox-handled-hint">审批决定与打回记录都会留痕</span>
@@ -372,20 +372,20 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
             </button>
           )}
           <span className="inbox-card-time">
-            <Clock3 size={11} /> {relativeTime(item.createdAt)}
+            <Clock3 aria-hidden="true" size={11} /> {relativeTime(item.createdAt)}
           </span>
         </div>
         {isSummaryTitle && (
           <button type="button" className="inbox-report-task" onClick={() => onOpen(item)} title={targetTitle}>
             {isChatWaiting ? (
-              <MessageCircleQuestion size={12} />
+              <MessageCircleQuestion aria-hidden="true" size={12} />
             ) : isDeliveryWaiting ? (
-              <AlertTriangle size={12} />
+              <AlertTriangle aria-hidden="true" size={12} />
             ) : (
-              <SquareKanban size={12} />
+              <SquareKanban aria-hidden="true" size={12} />
             )}
             <span>{item.taskTitle || (isChatWaiting ? '未命名对话' : '未命名任务')}</span>
-            <ArrowRight size={12} />
+            <ArrowRight aria-hidden="true" size={12} />
           </button>
         )}
         <div className="inbox-card-summary">{isSummaryTitle ? item.detail || '' : item.summary}</div>
@@ -403,7 +403,7 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
                 <Button
                   variant="primary"
                   size="sm"
-                  icon={<Check size={13} />}
+                  icon={<Check aria-hidden="true" size={13} />}
                   disabled={pending}
                   onClick={() => onDecide(approvalId, 'approve_once', '已允许本次操作')}
                 >
@@ -412,7 +412,7 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
                 <Button
                   variant="secondary"
                   size="sm"
-                  icon={<ShieldCheck size={13} />}
+                  icon={<ShieldCheck aria-hidden="true" size={13} />}
                   disabled={pending}
                   onClick={() => onDecide(approvalId, 'approve_session', '已允许并记住本次会话的同类操作')}
                 >
@@ -421,7 +421,7 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
                 <Button
                   variant="secondary"
                   size="sm"
-                  icon={<ShieldCheck size={13} />}
+                  icon={<ShieldCheck aria-hidden="true" size={13} />}
                   disabled={pending}
                   title="本任务 7 天内，同类操作自动允许"
                   onClick={() => onDecide(approvalId, 'approve_task', '已允许本任务内的同类操作（7 天内有效）')}
@@ -431,7 +431,7 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
                 <Button
                   variant="secondary"
                   size="sm"
-                  icon={<ShieldCheck size={13} />}
+                  icon={<ShieldCheck aria-hidden="true" size={13} />}
                   disabled={pending}
                   title="本工作区 30 天内，同类操作自动允许（可在设置中撤销）"
                   onClick={() => onDecide(approvalId, 'approve_workspace', '已允许本工作区内的同类操作（30 天内有效）')}
@@ -441,7 +441,7 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
                 <Button
                   variant="danger-ghost"
                   size="sm"
-                  icon={<X size={13} />}
+                  icon={<X aria-hidden="true" size={13} />}
                   disabled={pending}
                   onClick={() => onDecide(approvalId, 'deny', '已拒绝该操作')}
                 >
@@ -454,11 +454,11 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
                 size="sm"
                 icon={
                   isChatWaiting ? (
-                    <MessageCircleQuestion size={13} />
+                    <MessageCircleQuestion aria-hidden="true" size={13} />
                   ) : isDeliveryWaiting ? (
-                    <AlertTriangle size={13} />
+                    <AlertTriangle aria-hidden="true" size={13} />
                   ) : (
-                    <ArrowRight size={13} />
+                    <ArrowRight aria-hidden="true" size={13} />
                   )
                 }
                 title={isChatWaiting ? '打开这段对话' : isDeliveryWaiting ? '打开所属任务，查看冲突' : undefined}
@@ -476,7 +476,7 @@ const InboxCard = memo(function InboxCard({ item, groupKey, pending, onOpen, onD
                         : '查看并处理'}
               </Button>
             )}
-            {groupKey === 'approval' && pending && <Loader2 size={14} className="spin" />}
+            {groupKey === 'approval' && pending && <Loader2 aria-hidden="true" size={14} className="spin" />}
           </div>
         </div>
       </div>

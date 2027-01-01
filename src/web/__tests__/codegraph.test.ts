@@ -735,8 +735,8 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
       expect(verdict.risk).toBe('low');
     }
     const permissive: any = { read: 'auto', write: 'auto', exec: 'auto', network: 'auto', publish: 'auto', secrets: 'auto', delete: 'auto' };
-    for (const name of ['write', 'edit', 'bash', 'delegate_task', 'write_file', 'edit_file', 'exec_command']) {
-      const verdict = assessToolCall(name, { path: 'src/app.ts' }, 'delegate', permissive);
+    for (const name of ['write', 'edit', 'bash', 'delegate_task']) {
+      const verdict = assessToolCall(name, { file_path: 'src/app.ts' }, 'delegate', permissive);
       expect(verdict.effect).toBe('deny');
       expect(verdict.category).toBe('exec');
     }
@@ -748,8 +748,8 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     for (const n of ['code_search', 'code_references', 'code_context', 'read', 'glob', 'grep']) {
       expect(names).toContain(n);
     }
-    // 只读子代理不暴露写入/执行工具；旧名也不再暴露（list_dir 仅保留为过渡兼容名）
-    for (const n of ['write', 'edit', 'bash', 'write_file', 'edit_file', 'exec_command', 'read_file', 'grep_search', 'list_dir', 'pwsh', 'delegate_task']) {
+    // 只读子代理不暴露写入/执行工具与已移除的旧工具名
+    for (const n of ['write', 'edit', 'bash', 'pwsh', 'delegate_task', 'read_file', 'list_dir', 'fetch_url']) {
       expect(names).not.toContain(n);
     }
     expect(ts.readonly).toBe(true);

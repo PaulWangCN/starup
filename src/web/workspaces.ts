@@ -3,7 +3,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { spawn } from 'child_process';
 import { Worker } from 'worker_threads';
-import { v4 as uuid } from 'uuid';
+import { randomUUID as uuid } from 'crypto';
 import { WebStore } from './store';
 import {
   BadRequestError,
@@ -1025,18 +1025,41 @@ export async function parseChangedFiles(dir: string): Promise<Array<{ path: stri
   }
 }
 
+/**
+ * 纯 JS 向上查找 `.git`（目录，或 linked worktree 的 `.git` 文件），不启动任何子进程。
+ * 找不到任何 `.git` 时可以确定目录不在 Git 仓库内，免去每次 `sessionGitStatus` 空转 4 个 git 进程
+ * （Windows 上实测约 95–100ms/次）。只做「是否可能属于仓库」的粗筛：找到时仍交给 git 自己判定，
+ * `.git` 损坏/无效或裸仓库时行为与原先完全一致（git 失败回退为 null）。`GIT_DIR` 环境变量直接
+ * 指定仓库时跳过快速路径，避免漏判。
+ */
+function hasGitAncestor(dir: string): boolean {
+  if (process.env.GIT_DIR) return true;
+  let cur = path.resolve(dir);
+  for (;;) {
+    try {
+      if (fs.existsSync(path.join(cur, '.git'))) return true;
+    } catch {
+      /* 探测异常（权限等）时继续向上，最终交给 git 判定 */
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) return false;
+    cur = parent;
+  }
+}
+
 export async function sessionGitStatus(store: WebStore, session: SessionRow): Promise<GitStatusView> {
   const rec = session.worktreeId ? store.getWorktreeRecord(session.worktreeId) : null;
   const isWorktree = session.gitMode === 'worktree' && !!rec;
   const dirExists = pathIsDir(session.cwd);
   // 仓库根、分支、HEAD 与工作区状态是四条互不依赖的只读 git 命令：同一轮并行执行，
   // 避免 Windows 上「先探测仓库根、再起 3 个进程」两轮串行的累计延迟（实测约省一半）。
-  // 非仓库目录时四条命令各自失败回退为 null/null/[]，与串行版语义一致。
+  // 非仓库目录时四条命令各自失败回退为 null/null/[]，与串行版语义一致；
+  // 先用纯 JS 判断目录是否可能位于仓库内，否则直接走回退值，不 spawn 任何 git 进程。
   let repoRoot: string | null = null;
   let branch: string | null = null;
   let head: string | null = null;
   let changedFiles: Array<{ path: string; status: string }> = [];
-  if (dirExists) {
+  if (dirExists && hasGitAncestor(session.cwd)) {
     [repoRoot, branch, head, changedFiles] = await Promise.all([
       getRepoRoot(session.cwd),
       currentBranch(session.cwd),

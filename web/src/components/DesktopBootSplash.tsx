@@ -6,7 +6,7 @@ export function DesktopBootSplash() {
     <div className="onboarding is-boot" role="status" aria-live="polite">
       <div className="ob-boot">
         <span className="ob-brand-mark is-lg" aria-hidden="true">
-          <Sparkles size={22} strokeWidth={2.2} />
+          <Sparkles aria-hidden="true" size={22} strokeWidth={2.2} />
         </span>
         <span className="ob-boot-name">StarUp</span>
         <span className="ob-boot-hint">

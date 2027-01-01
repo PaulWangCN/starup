@@ -1,6 +1,6 @@
 {
   "name": "starup",
-  "version": "27.1.3",
+  "version": "27.1.4",
   "description": "StarUp — 面向开发人员的本地 Harness Agent：可信交付、可恢复执行、可治理上下文（Windows / macOS）",
   "author": "",
   "main": "dist/desktop/main.js",
@@ -13,9 +13,6 @@
   "scripts": {
     "build": "tsc",
     "build:desktop": "tsc -p tsconfig.desktop.json && node scripts/copy-desktop-assets.cjs",
-    "dev": "ts-node src/index.ts",
-    "start": "node dist/index.js",
-    "chat": "ts-node src/cli/index.ts",
     "web": "npm run build && npm run web:build && node dist/web/cli.js",
     "web:build": "vite build",
     "web:dev": "vite",
@@ -41,13 +38,9 @@
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "@types/uuid": "^10.0.0",
     "chalk": "^4.1.2",
     "express": "^4.21.2",
-    "glob": "^13.0.6",
-    "node-cron": "^3.0.3",
     "typescript": "^5.8.2",
-    "uuid": "^13.0.0",
     "yaml": "^2.8.3"
   },
   "devDependencies": {

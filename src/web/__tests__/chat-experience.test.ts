@@ -524,7 +524,7 @@ describe('最大推理轮数', () => {
     expect((await api(srv, 'GET', '/api/settings')).data.maxIterations).toBe(8);
 
     // 每轮都返回不同参数的工具调用，避免重复调用守卫提前熔断
-    fallbackFactory = (index) => toolCallReply(`call_${index}`, 'list_dir', { path: `missing-${index}` });
+    fallbackFactory = (index) => toolCallReply(`call_${index}`, 'read', { file_path: `missing-${index}` });
     const r = await sendAndWait(srv, sessionId, '一直调用工具');
     expect(r.end.status).toBe('error');
     expect(received).toHaveLength(8);

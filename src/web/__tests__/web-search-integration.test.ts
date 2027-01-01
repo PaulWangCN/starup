@@ -79,14 +79,14 @@ describe('联网搜索：工具注册、策略、只读委派与 Runner 接线',
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  test('内置工具定义：web_search / web_fetch 有完整参数 schema，fetch_url 保留为兼容入口', () => {
+  test('内置工具定义：web_search / web_fetch 有完整参数 schema，旧入口 fetch_url 已移除', () => {
     const defs = builtinToolDefs();
     const byName = new Map(defs.map((d) => [d.function.name, d.function]));
     const search = byName.get('web_search') as any;
     const fetch = byName.get('web_fetch') as any;
-    const legacy = byName.get('fetch_url') as any;
     expect(search).toBeTruthy();
     expect(fetch).toBeTruthy();
+    expect(byName.has('fetch_url')).toBe(false);
     expect(search.parameters.required).toEqual(['query']);
     expect(Object.keys(search.parameters.properties)).toEqual(
       expect.arrayContaining(['query', 'site', 'freshness', 'maxResults', 'fetchPages'])
@@ -98,7 +98,6 @@ describe('联网搜索：工具注册、策略、只读委派与 Runner 接线',
     expect(search.description).toContain('web_fetch');
     expect(fetch.description).toContain('SSRF');
     expect(fetch.description).toContain('不可信');
-    expect(legacy.description).toContain('兼容');
     for (const name of ['web_search', 'web_fetch']) {
       expect(isBuiltinToolName(name)).toBe(true);
       expect(DELEGATE_READONLY_TOOL_NAMES.has(name)).toBe(true);
@@ -141,12 +140,12 @@ describe('联网搜索：工具注册、策略、只读委派与 Runner 接线',
       expect(a.category).toBe('read');
       expect(a.effect).toBe('auto');
     }
-    const blocked = assessToolCall('write_file', { path: 'a.txt' }, 'delegate', permissive);
+    const blocked = assessToolCall('write', { file_path: 'a.txt' }, 'delegate', permissive);
     expect(blocked.effect).toBe('deny');
     expect(blocked.hardDeny).toContain('web_search');
   });
 
-  test('executeBuiltinTool：web_search / web_fetch / fetch_url 分派到注入运行时；未注入时返回明确失败', async () => {
+  test('executeBuiltinTool：web_search / web_fetch 分派到注入运行时；未注入时返回明确失败，旧入口 fetch_url 已移除', async () => {
     const calls: Array<{ name: string; args: any }> = [];
     const runtime = {
       searchTool: jest.fn(async (args: any) => {
@@ -168,11 +167,12 @@ describe('联网搜索：工具注册、策略、只读委派与 Runner 接线',
     expect(f.success).toBe(true);
     expect(runtime.fetchTool).toHaveBeenLastCalledWith({ url: 'https://example.com/', maxChars: 2000 }, undefined);
 
-    // 旧入口 fetch_url 在有运行时的情况下走同一安全抓取（SSRF 防护、正文声明等）。
+    // 旧入口 fetch_url 已移除：不再分派到抓取运行时，返回未知工具。
     const legacy = await executeBuiltinTool('fetch_url', { url: 'https://example.com/' }, ctx);
-    expect(legacy.success).toBe(true);
-    expect(runtime.fetchTool).toHaveBeenCalledTimes(2);
-    expect(calls.filter((c) => c.name === 'fetchTool').length).toBe(2);
+    expect(legacy.success).toBe(false);
+    expect(String(legacy.error)).toContain('未知工具：fetch_url');
+    expect(runtime.fetchTool).toHaveBeenCalledTimes(1);
+    expect(calls.filter((c) => c.name === 'fetchTool').length).toBe(1);
 
     const noCtx = { cwd: tmp } as any;
     const ns = await executeBuiltinTool('web_search', { query: 'q' }, noCtx);
@@ -198,13 +198,15 @@ describe('联网搜索：工具注册、策略、只读委派与 Runner 接线',
 
     const chat = await (runner as any).buildToolset(row, agent, null, '', false);
     const chatNames = chat.defs.map((d: any) => d.function.name);
-    expect(chatNames).toEqual(expect.arrayContaining(['web_search', 'web_fetch', 'fetch_url']));
+    expect(chatNames).toEqual(expect.arrayContaining(['web_search', 'web_fetch']));
+    expect(chatNames).not.toContain('fetch_url');
     expect(chat.webSearch).toBe(runner.webSearchService);
 
     const ro = await (runner as any).buildToolset(row, agent, null, '', true);
     const roNames = ro.defs.map((d: any) => d.function.name);
-    expect(roNames).toEqual(expect.arrayContaining(['web_search', 'web_fetch', 'fetch_url']));
-    for (const forbidden of ['write_file', 'edit_file', 'exec_command', 'delegate_task', 'start_task']) {
+    expect(roNames).toEqual(expect.arrayContaining(['web_search', 'web_fetch']));
+    expect(roNames).not.toContain('fetch_url');
+    for (const forbidden of ['write', 'edit', 'bash', 'delegate_task', 'start_task']) {
       expect(roNames).not.toContain(forbidden);
     }
     expect(ro.webSearch).toBe(runner.webSearchService);

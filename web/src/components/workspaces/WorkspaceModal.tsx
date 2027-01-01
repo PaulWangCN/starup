@@ -112,7 +112,7 @@ export function WorkspaceModal({ open, onClose, onCreated }: WorkspaceModalProps
                   if (errors.path) setErrors((prev) => ({ ...prev, path: undefined }));
                 }}
               />
-              <Button variant="secondary" icon={<FolderOpen size={14} />} onClick={() => setPickerOpen(true)}>
+              <Button variant="secondary" icon={<FolderOpen aria-hidden="true" size={14} />} onClick={() => setPickerOpen(true)}>
                 浏览…
               </Button>
             </div>

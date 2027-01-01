@@ -43,8 +43,6 @@ import {
   unresolvedImportant,
   verificationArtifactTitle,
 } from './verificationRecord';
-// 兼容旧引用：该纯判定函数已下沉到 verificationRecord.ts（产品度量与编排器共用同一实现）。
-export { isIncompleteVerificationRecord } from './verificationRecord';
 import { WorkflowHookContext, WorkflowHooks, WorkflowRunInfo, WorkflowTurnResult } from './runner';
 import type { ToolExecutionResult } from './tools';
 import { COORDINATOR_AGENT_ID } from './roles';
@@ -96,7 +94,7 @@ export interface WorkflowRunnerLike {
   onTaskStageChanged?: (taskId: string, from: string | null, to: string, row: SessionRow) => void;
   isTaskBusy?: (taskId: string) => boolean;
   onTaskRunSettled?: (taskId: string, result?: WorkflowTurnResult) => void;
-  /** 兼容保留：合并冲突自动处理已下线，编排器不再接线（旧测试/伪 Runner 仍可声明）。 */
+  /** 交付合并冲突自动处理：投递冲突通知并等待该回合结束（伪 Runner 不实现时跳过自动处理）。 */
   runConflictResolveTurn?: (
     taskId: string,
     info: MergeConflictInfo
@@ -173,8 +171,8 @@ export interface WorkflowOrchestratorOptions {
   listLiveRuntimeIds?: () => string[];
 }
 
-/** 历史常量：保留导出兼容旧调用方 / 测试。 */
-export const MAX_AUTO_REWORK = 3;
+/** 自动返工次数上限（仅用于工作流视图的 maxAutoRework 展示）。 */
+const MAX_AUTO_REWORK = 3;
 
 /** 合并冲突自动解决回合的默认超时（15 分钟）；可用环境变量 STARUP_CONFLICT_RESOLVE_TIMEOUT_MS 覆盖（50ms–60min）。 */
 export const DEFAULT_CONFLICT_RESOLVE_TIMEOUT_MS = 15 * 60_000;

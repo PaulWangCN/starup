@@ -55,7 +55,7 @@ export function MessageActions({
           label={fork.label}
           size="sm"
           className="msg-action-btn"
-          icon={<GitBranch size={13} />}
+          icon={<GitBranch aria-hidden="true" size={13} />}
           loading={forking}
           disabled={fork.disabled}
           title={fork.title}
@@ -67,7 +67,7 @@ export function MessageActions({
           label="复制消息"
           size="sm"
           className="msg-action-btn"
-          icon={copied ? <Check size={13} /> : <Copy size={13} />}
+          icon={copied ? <Check aria-hidden="true" size={13} /> : <Copy aria-hidden="true" size={13} />}
           title={copied ? '已复制' : '复制消息文本'}
           onClick={() => void handleCopy()}
         />
@@ -117,7 +117,7 @@ export const MessageItem = memo(function MessageItem({
       <div className="msg msg-system" role="note" aria-label="系统通知">
         <div className="msg-system-card">
           <div className="msg-system-icon" aria-hidden="true">
-            <Info size={15} />
+            <Info aria-hidden="true" size={15} />
           </div>
           <div className="msg-system-main">
             <div className="msg-system-title">系统通知</div>
@@ -171,7 +171,7 @@ export const MessageItem = memo(function MessageItem({
       <div className="msg msg-error" role="alert">
         <div className="msg-error-card">
           <div className="msg-error-icon" aria-hidden="true">
-            <AlertCircle size={16} />
+            <AlertCircle aria-hidden="true" size={16} />
           </div>
           <div className="msg-error-main">
             <div className="msg-error-title">执行出错</div>
@@ -181,7 +181,7 @@ export const MessageItem = memo(function MessageItem({
                 <Button
                   size="sm"
                   variant="secondary"
-                  icon={<RotateCcw size={13} />}
+                  icon={<RotateCcw aria-hidden="true" size={13} />}
                   loading={retrying}
                   onClick={() => void onRetry(message)}
                 >
@@ -198,7 +198,7 @@ export const MessageItem = memo(function MessageItem({
   return (
     <div className="msg msg-assistant">
       <div className="msg-avatar" aria-hidden="true">
-        <Sparkles size={14} />
+        <Sparkles aria-hidden="true" size={14} />
       </div>
       <div className="msg-main">
         <AssistantBody
@@ -260,7 +260,7 @@ export const ProcessTurn = memo(function ProcessTurn({
   return (
     <div className="msg msg-assistant">
       <div className="msg-avatar" aria-hidden="true">
-        <Sparkles size={14} />
+        <Sparkles aria-hidden="true" size={14} />
       </div>
       <div className="msg-main">
         <ProcessFold process={process} final={final} stats={stats} sessionId={sessionId} sessionKind={sessionKind} />
@@ -302,7 +302,7 @@ export function LiveMessage({
   return (
     <div className="msg msg-assistant msg-live" aria-live="polite" aria-busy="true">
       <div className="msg-avatar is-live" aria-hidden="true">
-        <Sparkles size={14} />
+        <Sparkles aria-hidden="true" size={14} />
       </div>
       <div className="msg-main">
         <AssistantBody

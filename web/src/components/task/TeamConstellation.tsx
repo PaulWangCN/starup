@@ -120,7 +120,7 @@ export function TeamConstellation({
     <div className={cx('tc-root', className)}>
       <div className="tc-head">
         <span className={cx('tc-head-avatar', activeController && 'is-active')} aria-hidden="true">
-          <Sparkles size={15} />
+          <Sparkles aria-hidden="true" size={15} />
         </span>
         <strong className="tc-head-name">{controllerName || 'AI'}</strong>
         <span className={cx('tc-head-status', activeController && 'is-active')}>

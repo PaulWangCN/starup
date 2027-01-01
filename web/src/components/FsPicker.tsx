@@ -115,7 +115,7 @@ export function FsPicker({ open, title = '选择目录', initialPath, onClose, o
           <div className="desktop-native-hint is-error" role="alert">
             <AlertCircle size={15} aria-hidden="true" />
             <span className="desktop-native-text">{nativeError}</span>
-            <Button size="sm" variant="secondary" icon={<RefreshCw size={12} />} onClick={() => setNativeAttempt((n) => n + 1)}>
+            <Button size="sm" variant="secondary" icon={<RefreshCw aria-hidden="true" size={12} />} onClick={() => setNativeAttempt((n) => n + 1)}>
               重试
             </Button>
             <Button size="sm" variant="ghost" onClick={onClose}>
@@ -145,7 +145,7 @@ export function FsPicker({ open, title = '选择目录', initialPath, onClose, o
           </Button>
           <Button
             variant="primary"
-            icon={<CornerRightDown size={14} />}
+            icon={<CornerRightDown aria-hidden="true" size={14} />}
             onClick={handleSelect}
             disabled={!data || isDriveList || loading}
             title={isDriveList ? '请先进入一个目录（如 D:\\）再选择' : `选择 ${currentPath}`}
@@ -178,7 +178,7 @@ export function FsPicker({ open, title = '选择目录', initialPath, onClose, o
 
         <div className="fs-current" aria-live="polite">
           <span className="fs-current-icon" aria-hidden="true">
-            {isDriveList ? <HardDrive size={14} /> : <Folder size={14} />}
+            {isDriveList ? <HardDrive aria-hidden="true" size={14} /> : <Folder aria-hidden="true" size={14} />}
           </span>
           <span className="fs-current-label">当前目录</span>
           <span className="fs-current-path mono" title={currentPath || '驱动器列表'}>
@@ -192,7 +192,7 @@ export function FsPicker({ open, title = '选择目录', initialPath, onClose, o
             onClick={() => void load(currentPath)}
             disabled={loading}
           >
-            <RefreshCw size={13} className={loading ? 'spin' : undefined} />
+            <RefreshCw aria-hidden="true" size={13} className={loading ? 'spin' : undefined} />
           </button>
         </div>
 
@@ -216,7 +216,7 @@ export function FsPicker({ open, title = '选择目录', initialPath, onClose, o
               {parent !== null && (
                 <button type="button" className="fs-row fs-row-parent" onClick={() => void load(parent)}>
                   <span className="fs-row-icon" aria-hidden="true">
-                    <ArrowUp size={15} />
+                    <ArrowUp aria-hidden="true" size={15} />
                   </span>
                   <span className="fs-row-name">.. 返回上级</span>
                   <span className="fs-row-sub mono">{parentLabel(parent)}</span>
@@ -236,7 +236,7 @@ export function FsPicker({ open, title = '选择目录', initialPath, onClose, o
                     onClick={() => void load(d.path)}
                   >
                     <span className="fs-row-icon" aria-hidden="true">
-                      {isDriveList ? <HardDrive size={15} /> : <Folder size={15} />}
+                      {isDriveList ? <HardDrive aria-hidden="true" size={15} /> : <Folder aria-hidden="true" size={15} />}
                     </span>
                     <span className="fs-row-name">{d.name}</span>
                     {isDriveList && (

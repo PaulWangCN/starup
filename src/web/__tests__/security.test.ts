@@ -256,8 +256,8 @@ describe('受控命令执行：Docker 组装与后端选择', () => {
     const events: any[] = [];
     try {
       const res = await executeBuiltinTool(
-        'exec_command',
-        { command: 'node envprobe.js', timeout_ms: 15000 },
+        'bash',
+        { command: 'node envprobe.js', timeoutMs: 15000 },
         {
           cwd: dir,
           signal: new AbortController().signal,

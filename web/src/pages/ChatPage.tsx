@@ -537,7 +537,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
           <div className="chat-sidebar-title-row">
             <h1 className="chat-sidebar-title">对话</h1>
           </div>
-          <Button variant="primary" icon={<Plus size={15} />} fullWidth onClick={openCreate}>
+          <Button variant="primary" icon={<Plus aria-hidden="true" size={15} />} fullWidth onClick={openCreate}>
             新建对话
           </Button>
           <div className="search-box">
@@ -562,7 +562,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                   searchRef.current?.focus();
                 }}
               >
-                <X size={13} />
+                <X aria-hidden="true" size={13} />
               </button>
             )}
           </div>
@@ -626,7 +626,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                       <Menu
                         iconOnly
                         label=""
-                        icon={<MoreHorizontal size={15} />}
+                        icon={<MoreHorizontal aria-hidden="true" size={15} />}
                         ariaLabel={`工作区「${g.name}」更多操作`}
                         title="工作区操作"
                         align="right"
@@ -634,25 +634,25 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                           {
                             key: 'preflight',
                             label: '环境预检与准备依赖',
-                            icon: <ShieldCheck size={14} />,
+                            icon: <ShieldCheck aria-hidden="true" size={14} />,
                             onSelect: () => setPreflightTarget({ id: g.workspaceId, name: g.name, path: g.path }),
                           },
                           {
                             key: 'rename',
                             label: '重命名',
-                            icon: <Pencil size={14} />,
+                            icon: <Pencil aria-hidden="true" size={14} />,
                             onSelect: () => openWsRename(g),
                           },
                           {
                             key: 'reveal',
                             label: '在文件夹显示',
-                            icon: <FolderOpen size={14} />,
+                            icon: <FolderOpen aria-hidden="true" size={14} />,
                             onSelect: () => void revealWs(g),
                           },
                           {
                             key: 'archive',
                             label: '归档所有会话',
-                            icon: <Archive size={14} />,
+                            icon: <Archive aria-hidden="true" size={14} />,
                             separatorBefore: true,
                             disabled: g.sessions.length === 0,
                             onSelect: () => openWsArchive(g),
@@ -660,7 +660,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                           {
                             key: 'delete',
                             label: g.isDefault ? '删除工作区（默认不可删）' : '删除工作区',
-                            icon: <Trash2 size={14} />,
+                            icon: <Trash2 aria-hidden="true" size={14} />,
                             danger: true,
                             separatorBefore: true,
                             disabled: g.isDefault,
@@ -672,7 +672,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                         label={`在「${g.name}」中新建对话`}
                         title="新建对话"
                         size="sm"
-                        icon={<SquarePen size={14} />}
+                        icon={<SquarePen aria-hidden="true" size={14} />}
                         loading={quickCreatingWs === g.workspaceId}
                         disabled={quickCreatingWs !== null && quickCreatingWs !== g.workspaceId}
                         onClick={() => void quickCreateInWorkspace(g)}
@@ -713,14 +713,14 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                                 <IconButton
                                   label="重命名对话"
                                   size="sm"
-                                  icon={<Pencil size={13} />}
+                                  icon={<Pencil aria-hidden="true" size={13} />}
                                   onClick={() => openRename(s)}
                                 />
                                 <IconButton
                                   label="删除对话"
                                   size="sm"
                                   variant="danger-ghost"
-                                  icon={<Trash2 size={13} />}
+                                  icon={<Trash2 aria-hidden="true" size={13} />}
                                   onClick={() => openDelete(s)}
                                 />
                               </div>
@@ -777,7 +777,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                             label="恢复对话"
                             title="恢复会话"
                             size="sm"
-                            icon={<ArchiveRestore size={13} />}
+                            icon={<ArchiveRestore aria-hidden="true" size={13} />}
                             onClick={() => void restoreArchived(s)}
                           />
                           <IconButton
@@ -785,7 +785,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                             title="删除"
                             size="sm"
                             variant="danger-ghost"
-                            icon={<Trash2 size={13} />}
+                            icon={<Trash2 aria-hidden="true" size={13} />}
                             onClick={() => openDelete(s)}
                           />
                         </div>
@@ -824,7 +824,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
           <div className="chat-empty">
             <div className="chat-empty-card">
               <span className="chat-empty-mark" aria-hidden="true">
-                <Sparkles size={26} />
+                <Sparkles aria-hidden="true" size={26} />
               </span>
               <h2>开始一段新对话</h2>
               <p>
@@ -832,10 +832,10 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                    需要落地为开发任务时，到「任务」创建任务，由总控直接派发子代理执行并汇报。
               </p>
               <div className="chat-empty-actions">
-                <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
+                <Button variant="primary" icon={<Plus aria-hidden="true" size={15} />} onClick={openCreate}>
                   新建对话
                 </Button>
-                <Button variant="secondary" icon={<SquareKanban size={15} />} onClick={() => navigate('/tasks')}>
+                <Button variant="secondary" icon={<SquareKanban aria-hidden="true" size={15} />} onClick={() => navigate('/tasks')}>
                   打开任务
                 </Button>
               </div>
@@ -849,7 +849,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
             {desktop && providers.data && providers.data.providers.length === 0 && (
               <div className="chat-empty-model-hint" role="status">
                 <span className="chat-empty-model-icon" aria-hidden="true">
-                  <Sparkles size={14} />
+                  <Sparkles aria-hidden="true" size={14} />
                 </span>
                 <span>尚未连接模型，配置后即可开始对话</span>
                 <Button variant="secondary" size="sm" onClick={() => navigate('/models')}>
@@ -907,6 +907,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
             <Input
               value={renameValue}
               maxLength={120}
+              aria-label={renameTarget?.kind === 'task' ? '任务标题' : '对话标题'}
               placeholder={renameTarget?.kind === 'task' ? '输入任务标题' : '输入对话标题'}
               invalid={!!renameError}
               data-autofocus
@@ -968,6 +969,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
             <Input
               value={wsRenameValue}
               maxLength={120}
+              aria-label="工作区名称"
               placeholder="输入工作区名称"
               invalid={!!wsRenameError}
               data-autofocus
@@ -996,6 +998,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               rows={4}
               value={wsHabitValue}
               maxLength={4000}
+              aria-label="git 交付习惯（可选）"
               placeholder="例如：只提交到任务分支，不要自动合并；推送前先问我。"
               onChange={(e) => setWsHabitValue(e.target.value)}
             />

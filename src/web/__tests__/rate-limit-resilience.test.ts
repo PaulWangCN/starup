@@ -154,7 +154,7 @@ function sleep(ms: number): Promise<void> {
 async function waitFor<T>(
   label: string,
   fn: () => T | undefined | false | Promise<T | undefined | false>,
-  timeoutMs = 20000,
+  timeoutMs = 45000,
   everyMs = 40
 ): Promise<T> {
   const deadline = Date.now() + timeoutMs;

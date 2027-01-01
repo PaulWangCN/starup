@@ -146,7 +146,7 @@ export function CapabilitiesPage({ routeName }: { routeName?: RouteName } = {}) 
         <div className="page-head-main">
           <div className="page-title-row">
             <span className="page-title-icon" aria-hidden="true">
-              <Sparkles size={18} />
+              <Sparkles aria-hidden="true" size={18} />
             </span>
             <h1 className="page-title">能力</h1>
           </div>

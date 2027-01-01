@@ -43,12 +43,12 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { name: 'chat', label: '对话', hint: '与总控助手的研发对话，需要时自动生成专家，敏感动作先问你', icon: <MessageSquare size={17} /> },
-  { name: 'tasks', label: '任务', hint: '任务计划、执行进度与人工验收', icon: <SquareKanban size={17} /> },
-  { name: 'inbox', label: '收件箱', hint: '所有需要你决定和验收的事', icon: <Inbox size={17} /> },
-  { name: 'schedules', label: '自动化', hint: '定时任务：让总控助手按你的节奏自动巡检、汇报与开发', icon: <CalendarClock size={17} /> },
-  { name: 'capabilities', label: '能力', hint: '按需接入扩展与治理工具：MCP、Hooks、代码图谱、记忆、用量与可靠性', icon: <LayoutGrid size={17} /> },
-  { name: 'settings', label: '设置', hint: '模型、外观、自主权与工作区', icon: <Settings size={17} /> },
+  { name: 'chat', label: '对话', hint: '与总控助手的研发对话，需要时自动生成专家，敏感动作先问你', icon: <MessageSquare aria-hidden="true" size={17} /> },
+  { name: 'tasks', label: '任务', hint: '任务计划、执行进度与人工验收', icon: <SquareKanban aria-hidden="true" size={17} /> },
+  { name: 'inbox', label: '收件箱', hint: '所有需要你决定和验收的事', icon: <Inbox aria-hidden="true" size={17} /> },
+  { name: 'schedules', label: '自动化', hint: '定时任务：让总控助手按你的节奏自动巡检、汇报与开发', icon: <CalendarClock aria-hidden="true" size={17} /> },
+  { name: 'capabilities', label: '能力', hint: '按需接入扩展与治理工具：MCP、Hooks、代码图谱、记忆、用量与可靠性', icon: <LayoutGrid aria-hidden="true" size={17} /> },
+  { name: 'settings', label: '设置', hint: '模型、外观、自主权与工作区', icon: <Settings aria-hidden="true" size={17} /> },
 ];
 
 /** 归属「能力」一级入口的页面：扩展连接、代码图谱与治理洞察。 */
@@ -285,7 +285,7 @@ export function AppShell({ routeName, children }: AppShellProps) {
               aria-pressed={browserNotifyOn}
             >
               <span className="theme-toggle-icon" aria-hidden="true">
-                {browserNotifyOn ? <BellRing size={15} /> : <Bell size={15} />}
+                {browserNotifyOn ? <BellRing aria-hidden="true" size={15} /> : <Bell aria-hidden="true" size={15} />}
               </span>
               <span className="theme-toggle-label">浏览器通知</span>
               <span className="theme-toggle-state">{browserNotifyOn ? 'ON' : 'OFF'}</span>
@@ -299,7 +299,7 @@ export function AppShell({ routeName, children }: AppShellProps) {
             aria-label={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
           >
             <span className="theme-toggle-icon" aria-hidden="true">
-              {theme === 'dark' ? <Moon size={15} /> : <Sun size={15} />}
+              {theme === 'dark' ? <Moon aria-hidden="true" size={15} /> : <Sun aria-hidden="true" size={15} />}
             </span>
             <span className="theme-toggle-label">{theme === 'dark' ? '深色' : '浅色'}</span>
             <span className="theme-toggle-state">{theme === 'dark' ? 'DARK' : 'LIGHT'}</span>
