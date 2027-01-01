@@ -1426,7 +1426,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   <span className="task-muted">{fmtTime(a.createdAt)}</span>
                 </div>
                 {record ? (
-                  <VerificationRecordView record={record} createdAt={a.createdAt} variant="full" />
+                  <VerificationRecordView record={record} createdAt={a.createdAt} />
                 ) : (
                   <>
                     {grades.length > 0 && (
