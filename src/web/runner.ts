@@ -715,6 +715,10 @@ function browserRequestValidator(): ReturnType<typeof createBrowserRequestValida
 /** drain 静默窗口：活跃 run 归零后再等一小会儿，避免续推（setImmediate）还没落定就把进程收掉。 */
 export const RUNTIME_DRAIN_QUIET_MS = 80;
 
+/** 排空门禁拒绝文案（ConflictError；编排器据此识别为「应用更新中断」）。 */
+export const RUNTIME_DRAINING_REJECTION =
+  '运行时正在排空（应用更新中），暂不启动新的运行；稍后新版本运行时接管后会自动继续';
+
 /** WebRunner 构造选项（第 4 个可选参数，不破坏既有构造调用）。 */
 export interface WebRunnerOptions {
   /** 运行时实例 id（版本化 runtime 进程身份）；缺省用稳定的本地 id `local-<pid>`。 */
@@ -1069,9 +1073,13 @@ export class WebRunner {
     this.drainQuietTimer.unref?.();
   }
 
-  /** beginRun 入口门禁：排空期间拒绝新 run（finish-tasks 放行本 runtime 已认领任务）。 */
-  private assertRunnableWhileDraining(row: SessionRow, taskId: string | null): void {
-    if (!this.drainMode) return;
+  /**
+   * 排空门禁判定（beginRun 入口用，也可供外部预检）：返回 null 表示允许启动新 run，否则返回拒绝原因。
+   * finish-tasks：本 runtime 已认领的任务放行（老任务在本进程跑完），其余拒绝；
+   * pause-at-boundary：全部拒绝（含已认领任务）。
+   */
+  drainGateReason(taskId: string | null): string | null {
+    if (!this.drainMode) return null;
     if (this.drainMode === 'finish-tasks' && taskId) {
       let claim: { runtimeId: string } | null = null;
       try {
@@ -1079,9 +1087,15 @@ export class WebRunner {
       } catch {
         claim = null;
       }
-      if (claim && claim.runtimeId === this.runtimeId) return;
+      if (claim && claim.runtimeId === this.runtimeId) return null;
     }
-    throw new ConflictError('运行时正在排空（应用更新中），暂不启动新的运行；稍后新版本运行时接管后会自动继续');
+    return RUNTIME_DRAINING_REJECTION;
+  }
+
+  /** beginRun 入口门禁：排空期间拒绝新 run（抛 ConflictError，文案含「运行时正在排空」）。 */
+  private assertRunnableWhileDraining(taskId: string | null): void {
+    const reason = this.drainGateReason(taskId);
+    if (reason) throw new ConflictError(reason);
   }
 
   // ---------------------------------------------------------------- 自动启动冻结（更新时机策略）
@@ -2722,7 +2736,7 @@ export class WebRunner {
   ): number {
     // 排空门禁：runtime 正在排空时拒绝新 run（finish-tasks 放行本 runtime 已认领任务）。
     const claimTaskId = workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null);
-    this.assertRunnableWhileDraining(row, claimTaskId);
+    this.assertRunnableWhileDraining(claimTaskId);
     const controller = new AbortController();
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => {
