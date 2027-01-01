@@ -700,10 +700,21 @@ describe('安全路由、执行审计与审批默认值', () => {
 
   it('审批默认值：无人值守（定时任务）默认不自动批准计划，必须显式开启 autoApprovePlan', async () => {
     const scheduleSvc = new ScheduleService(store, {} as any, {} as any);
+    const wsNow = Date.now();
+    store.insertWorkspace({
+      id: 'ws-schedule-test',
+      name: '定时任务工作区',
+      path: tmpBase,
+      baseBranch: null,
+      color: null,
+      gitHabit: '',
+      createdAt: wsNow,
+      updatedAt: wsNow,
+    });
     const runAt = Date.now() + 3600_000;
-    const sDefault = await scheduleSvc.createSchedule({ name: '定时默认', prompt: '检查依赖更新', triggerType: 'once', runAt, target: 'chat' });
+    const sDefault = await scheduleSvc.createSchedule({ workspaceId: 'ws-schedule-test', name: '定时默认', prompt: '检查依赖更新', triggerType: 'once', runAt, target: 'chat' });
     expect(sDefault.autoApprovePlan).toBe(false);
-    const sExplicit = await scheduleSvc.createSchedule({ name: '定时显式', prompt: '检查依赖更新', triggerType: 'once', runAt, target: 'chat', autoApprovePlan: true });
+    const sExplicit = await scheduleSvc.createSchedule({ workspaceId: 'ws-schedule-test', name: '定时显式', prompt: '检查依赖更新', triggerType: 'once', runAt, target: 'chat', autoApprovePlan: true });
     expect(sExplicit.autoApprovePlan).toBe(true);
     // 未显式开启时，即使全局/看板默认是 auto 也不自动批准
     expect(sDefault.target).toBe('chat');

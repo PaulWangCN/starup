@@ -12,7 +12,6 @@ jest.setTimeout(60000);
 const TOKEN = 'desktop-test-token-3f9c1d7a';
 let tmpBase = '';
 let servers: RunningWebServer[] = [];
-let oldDefaultRoot: string | undefined;
 
 async function start(desktop = true, apiOnly = true, dataName = 'data'): Promise<RunningWebServer> {
   const srv = await startWebServer({
@@ -55,8 +54,6 @@ async function call(
 
 beforeAll(() => {
   tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'starup-desktop-server-'));
-  oldDefaultRoot = process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
-  process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmpBase, 'default-workspace-root');
 });
 
 afterAll(async () => {
@@ -67,8 +64,6 @@ afterAll(async () => {
       /* ignore */
     }
   }
-  if (oldDefaultRoot === undefined) delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
-  else process.env.STARUP_DEFAULT_WORKSPACE_ROOT = oldDefaultRoot;
   try {
     fs.rmSync(tmpBase, { recursive: true, force: true });
   } catch {
@@ -106,8 +101,8 @@ describe('startWebServer（桌面端嵌入）', () => {
     expect(unauthWrite.status).toBe(401);
     const ok = await call(srv, 'GET', '/api/setup');
     expect(ok.status).toBe(200);
-    // WebStore 构造时会通过 ensureSeeded 自动准备默认工作区，所以首次启动已有可用工作区。
-    expect(ok.data).toEqual({ completed: false, hasProvider: false, hasWorkspace: true, skipped: false });
+    // 默认工作区机制已移除：首次启动不会自动创建工作区。
+    expect(ok.data).toEqual({ completed: false, hasProvider: false, hasWorkspace: false, skipped: false });
   });
 
   test('静态资源与 SPA 回退也受令牌保护', async () => {
@@ -171,13 +166,13 @@ describe('startWebServer（桌面端嵌入）', () => {
     // 场景 A：欢迎页直接“稍后设置”
     const srvSkip = await start(true, true, 'data-skip');
     const before = await call(srvSkip, 'GET', '/api/setup');
-    expect(before.data).toEqual({ completed: false, hasProvider: false, hasWorkspace: true, skipped: false });
+    expect(before.data).toEqual({ completed: false, hasProvider: false, hasWorkspace: false, skipped: false });
     const skipped = await call(srvSkip, 'POST', '/api/setup/complete');
     expect(skipped.status).toBe(200);
-    expect(skipped.data).toMatchObject({ completed: true, skipped: true, hasProvider: false, hasWorkspace: true });
+    expect(skipped.data).toMatchObject({ completed: true, skipped: true, hasProvider: false, hasWorkspace: false });
     const list = await call(srvSkip, 'GET', '/api/workspaces');
     expect(list.status).toBe(200);
-    expect(list.data.workspaces.length).toBeGreaterThanOrEqual(1);
+    expect(list.data.workspaces).toEqual([]);
     // 重启后仍保持已完成
     const persisted = await call(srvSkip, 'GET', '/api/setup');
     expect(persisted.data.completed).toBe(true);
@@ -200,19 +195,19 @@ describe('startWebServer（桌面端嵌入）', () => {
     const afterProvider = await call(srvDone, 'GET', '/api/setup');
     expect(afterProvider.data).toMatchObject({ completed: false, hasProvider: true });
     const finished = await call(srvDone, 'POST', '/api/setup/complete');
-    expect(finished.data).toMatchObject({ completed: true, hasProvider: true, skipped: false, hasWorkspace: true });
+    expect(finished.data).toMatchObject({ completed: true, hasProvider: true, skipped: false, hasWorkspace: false });
     const providers = await call(srvDone, 'GET', '/api/providers');
     expect(providers.data.providers.length).toBe(1);
     expect(providers.data.defaultConfigId).toBe(providers.data.providers[0].id);
   });
 
-  test('首次启动引导：引导里选中的工作区完成后成为默认工作区，之后新建会话优先选中它', async () => {
-    const srv = await start(true, true, 'data-setup-default');
+  test('完成引导不再创建/切换默认工作区，也不改动既有工作区列表与设置', async () => {
+    const srv = await start(true, true, 'data-setup-workspace');
     const listBefore = await call(srv, 'GET', '/api/workspaces');
     expect(listBefore.status).toBe(200);
-    const initialDefaultId = listBefore.data.workspaces.find((w: any) => w.isDefault).id as string;
+    expect(listBefore.data.workspaces).toEqual([]);
 
-    // 用户在引导里选择 / 新建了一个项目目录（不是系统默认工作区）
+    // 用户在引导里选择 / 新建了一个项目目录
     const pickedDir = path.join(tmpBase, 'onboarding-picked-project');
     fs.mkdirSync(pickedDir, { recursive: true });
     const created = await call(srv, 'POST', '/api/workspaces', {
@@ -220,42 +215,37 @@ describe('startWebServer（桌面端嵌入）', () => {
     });
     expect(created.status).toBe(201);
     const picked = created.data.workspace;
-    expect(picked.isDefault).toBe(false);
+    expect(picked.isDefault).toBeUndefined();
 
-    // 不带 workspaceId 完成（未改选 / 跳过）：保持现有默认工作区不变
+    const settingsBefore = await call(srv, 'GET', '/api/settings');
+    for (const key of ['defaultWorkspaceId', 'defaultWorkspaceName', 'defaultWorkspacePath', 'defaultWorkspaceAutoRoot']) {
+      expect(settingsBefore.data[key]).toBeUndefined();
+    }
+
+    // 不带 / 带上 workspaceId 完成引导都成功，且不会把任何工作区设为默认
     const plain = await call(srv, 'POST', '/api/setup/complete');
     expect(plain.status).toBe(200);
     expect(plain.data).toMatchObject({ completed: true, hasWorkspace: true });
-    let list = await call(srv, 'GET', '/api/workspaces');
-    expect(list.data.workspaces.filter((w: any) => w.isDefault).map((w: any) => w.id)).toEqual([initialDefaultId]);
-    let settings = await call(srv, 'GET', '/api/settings');
-    expect(settings.data.defaultWorkspaceId).toBe(initialDefaultId);
-
-    // 带上引导里选中的工作区完成：它成为默认工作区（列表 isDefault 与设置同步）
     const finished = await call(srv, 'POST', '/api/setup/complete', { body: { workspaceId: picked.id } });
     expect(finished.status).toBe(200);
     expect(finished.data).toMatchObject({ completed: true, hasWorkspace: true });
-    list = await call(srv, 'GET', '/api/workspaces');
-    expect(list.data.workspaces.filter((w: any) => w.isDefault).map((w: any) => w.id)).toEqual([picked.id]);
-    settings = await call(srv, 'GET', '/api/settings');
-    expect(settings.data.defaultWorkspaceId).toBe(picked.id);
-
-    // 未知 / 已失效的工作区不阻断引导完成，也不改动默认工作区
-    const unknown = await call(srv, 'POST', '/api/setup/complete', {
-      body: { workspaceId: 'no-such-workspace' },
-    });
+    const unknown = await call(srv, 'POST', '/api/setup/complete', { body: { workspaceId: 'no-such-workspace' } });
     expect(unknown.status).toBe(200);
     expect(unknown.data.completed).toBe(true);
-    list = await call(srv, 'GET', '/api/workspaces');
-    expect(list.data.workspaces.filter((w: any) => w.isDefault).map((w: any) => w.id)).toEqual([picked.id]);
 
-    // 之后（包括默认工作区目录被删后再次完成）默认工作区仍是引导里选中的那个，不报错回退
+    const list = await call(srv, 'GET', '/api/workspaces');
+    expect(list.data.workspaces.map((w: any) => w.id)).toEqual([picked.id]);
+    for (const w of list.data.workspaces) expect(w.isDefault).toBeUndefined();
+    const settings = await call(srv, 'GET', '/api/settings');
+    for (const key of ['defaultWorkspaceId', 'defaultWorkspaceName', 'defaultWorkspacePath', 'defaultWorkspaceAutoRoot']) {
+      expect(settings.data[key]).toBeUndefined();
+    }
+
+    // 即使目录被删，完成引导也不报错回退
     fs.rmSync(pickedDir, { recursive: true, force: true });
     const missingDir = await call(srv, 'POST', '/api/setup/complete', { body: { workspaceId: picked.id } });
     expect(missingDir.status).toBe(200);
     expect(missingDir.data.completed).toBe(true);
-    list = await call(srv, 'GET', '/api/workspaces');
-    expect(list.data.workspaces.filter((w: any) => w.isDefault).map((w: any) => w.id)).toEqual([picked.id]);
   });
 
   test('Web 模式不要求桌面引导：/api/setup 始终返回 completed=true', async () => {

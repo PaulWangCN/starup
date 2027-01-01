@@ -303,8 +303,6 @@ export interface Workspace {
   updatedAt: number;
   git: GitInfo;
   sessionCount?: number;
-  /** 是否为系统默认工作区（由 settings.default_workspace_id 指定或自动创建）。 */
-  isDefault: boolean;
 }
 
 /** 任务阶段 ID。内置阶段使用下列固定 ID；自定义看板可使用任意合法阶段 ID。 */
