@@ -132,7 +132,7 @@ import { createSearchCacheBackend } from './searchCacheBackend';
 import { captureReadableWithBrowser } from './cdpBrowser';
 import { renderCodeImpact } from './codeIntelligence';
 import { BUDGET_EXCEEDED_PREFIX, budgetBlockMessage, budgetBlockReason, normalizeBudgetInput } from './budget';
-import { currentBranch, diffText, execGit, statusShort } from './git';
+import { currentBranch, diffText, execGit, getGitInfo, statusShort } from './git';
 import {
   runPreToolUseHooks,
   runPostToolUseHooks,
@@ -710,6 +710,8 @@ export class WebRunner {
   private runs = new Map<string, RunState>();
   /** 对话轮内 start_task 建好的任务 → 发起它的 runId；该 run 收尾（runs.delete + run_end）后由 finally 触发自动流程。 */
   private pendingAutoFlow = new Map<string, string>();
+  /** 正在「对话转任务」中的对话（provision worktree 是异步的，避免等待期间被并发重复提升）。 */
+  private promotingChats = new Set<string>();
   private live = new Map<string, LiveState>();
   private logs = new Map<string, EventLog>();
   /**
@@ -1248,7 +1250,9 @@ export class WebRunner {
 
   /** 把普通对话转成任务（start_task 工具 / 界面「开始开发」按钮共用）。
    *  正在运行的咨询已绑定旧只读工具集：只允许发起该轮的同一次 run 经 opts.fromRunId 通过，
-   *  其余外部/并发调用仍按 ConflictError 拒绝；轮内发起时自动流程延后到该 run 收尾后再触发。 */
+   *  其余外部/并发调用仍按 ConflictError 拒绝；轮内发起时自动流程延后到该 run 收尾后再触发。
+   *  普通对话创建时不建 worktree（gitMode='direct'）：这里按创建时记录的隔离意向（isolation）在提升前补建
+   *  worktree 并回填会话行；补建或提升失败都不会留下「已提升为任务但没有可用工作区」的半成品。 */
   async startTaskFromChat(
     chatId: string,
     input: { title?: unknown; goal?: unknown; acceptance?: unknown; autoStart?: boolean },
@@ -1261,79 +1265,166 @@ export class WebRunner {
     const inRun =
       !!activeRun && typeof opts?.fromRunId === 'string' && opts.fromRunId.length > 0 && activeRun.runId === opts.fromRunId;
     if (activeRun && !inRun) throw new ConflictError('请先等待本次咨询结束或停止生成，再开始开发；咨询轮次内不能提升权限');
-    let title = typeof input.title === 'string' ? input.title.trim() : '';
-    if (!title) title = row.title && !isDefaultChatTitle(row.title) ? row.title : '新任务';
-    if (title.length > 60) title = title.slice(0, 60);
-    const goal = typeof input.goal === 'string' ? input.goal.trim() : '';
-    const acceptanceIn = Array.isArray(input.acceptance) ? input.acceptance : [];
-    const acceptance = acceptanceIn
-      .map((x) => (typeof x === 'string' ? x.trim() : ''))
-      .filter(Boolean)
-      .slice(0, 8);
-    const board = ensureDefaultBoard(this.store);
-    const firstStage = pickInitialTaskStage(board) ?? board.stages[0];
-    if (!firstStage) throw new BadRequestError('默认看板没有可用阶段');
-    // 任务固定由内置总控承担；看板里历史遗留的 coordinatorAgentId 不再生效。
-    const coordinator = coordinatorAgentView(this.store);
-    const description = [
-      goal || row.description || '',
-      acceptance.length ? `\n验收标准：\n${acceptance.map((a, i) => `${i + 1}. ${a}`).join('\n')}` : '',
-    ]
-      .join('')
-      .trim();
-    // 开启任务的会话此刻使用的模型：会话显式覆盖优先，否则为当时的全局默认。
-    const modelSnapshot = effectiveModelSnapshot(this.store, row);
-    const now = Date.now();
-    const promoted = this.store.promoteChatToTask(chatId, {
-      boardId: board.id,
-      agentId: coordinator.id,
-      agentName: coordinator.name,
-      agentIcon: coordinator.icon,
-      agentColor: coordinator.color,
-      taskStatus: firstStage.id,
-      autoFlow: board.autoFlow,
-      title,
-      description: description || title,
-      statusChangedAt: now,
-    });
-    if (!promoted) throw new ConflictError('对话状态已变化，无法转成任务');
-    // 会话没有显式模型覆盖（当时走全局默认）时，把当时的有效模型固化到任务行，
-    // 保证任务与后续派生的子代理始终与「开启任务的会话」使用的模型一致。
-    if (!(promoted.modelConfigId && promoted.modelId) && modelSnapshot) {
-      this.store.updateSession(chatId, {
-        modelConfigId: modelSnapshot.modelConfigId,
-        modelId: modelSnapshot.modelId,
-        updatedAt: now,
-      });
-    }
-    this.invalidate('sessions', chatId);
-    this.invalidate('tasks', chatId);
-    this.events.record(chatId, {
-      type: 'task_created',
-      phase: 'understand',
-      actorKind: 'agent',
-      actorName: coordinator.name,
-      title: `从对话创建任务：${title}`,
-      detail: description,
-      status: 'done',
-      payload: { fromChat: true },
-    });
-    if (board.autoFlow && input.autoStart !== false) {
-      if (inRun && activeRun) {
-        // 轮内发起：登记待触发，等该 run 收尾（runs.delete + run_end 之后）再启动自动流程，避免与 run_end 竞争。
-        this.pendingAutoFlow.set(chatId, activeRun.runId);
-      } else {
-        setImmediate(() => {
-          try {
-            this.onAutoFlowTask?.(chatId);
-          } catch {
-            /* 编排错误由编排器写入工作流状态 */
-          }
+    // 补建 worktree 是异步的：等待期间再次调用直接拒绝，避免同一对话被并发提升两次。
+    if (this.promotingChats.has(chatId)) throw new ConflictError('对话状态已变化，无法转成任务');
+    this.promotingChats.add(chatId);
+    try {
+      let title = typeof input.title === 'string' ? input.title.trim() : '';
+      if (!title) title = row.title && !isDefaultChatTitle(row.title) ? row.title : '新任务';
+      if (title.length > 60) title = title.slice(0, 60);
+      const goal = typeof input.goal === 'string' ? input.goal.trim() : '';
+      const acceptanceIn = Array.isArray(input.acceptance) ? input.acceptance : [];
+      const acceptance = acceptanceIn
+        .map((x) => (typeof x === 'string' ? x.trim() : ''))
+        .filter(Boolean)
+        .slice(0, 8);
+      const board = ensureDefaultBoard(this.store);
+      const firstStage = pickInitialTaskStage(board) ?? board.stages[0];
+      if (!firstStage) throw new BadRequestError('默认看板没有可用阶段');
+      // 任务固定由内置总控承担；看板里历史遗留的 coordinatorAgentId 不再生效。
+      const coordinator = coordinatorAgentView(this.store);
+      const description = [
+        goal || row.description || '',
+        acceptance.length ? `\n验收标准：\n${acceptance.map((a, i) => `${i + 1}. ${a}`).join('\n')}` : '',
+      ]
+        .join('')
+        .trim();
+      // 开启任务的会话此刻使用的模型：会话显式覆盖优先，否则为当时的全局默认。
+      const modelSnapshot = effectiveModelSnapshot(this.store, row);
+      // 先按隔离意向补建 worktree（isolation=false 的对话保持直接运行，返回 null）。
+      // 补建失败直接抛可读错误：此时对话仍是 chat，不留 worktree 记录/目录/分支。
+      const fresh = await this.provisionWorktreeForPromotedChat(row, title);
+      const now = Date.now();
+      let promoted: SessionRow | null = null;
+      try {
+        promoted = this.store.promoteChatToTask(chatId, {
+          boardId: board.id,
+          agentId: coordinator.id,
+          agentName: coordinator.name,
+          agentIcon: coordinator.icon,
+          agentColor: coordinator.color,
+          taskStatus: firstStage.id,
+          autoFlow: board.autoFlow,
+          title,
+          description: description || title,
+          statusChangedAt: now,
+        });
+        if (!promoted) throw new ConflictError('对话状态已变化，无法转成任务');
+      } catch (e) {
+        // 提升失败（状态已变化/写库异常）：彻底回滚刚补建的 worktree，让对话保持 chat 原样。
+        if (fresh) await this.rollbackWorktreeQuietly(fresh.id);
+        throw e;
+      }
+      if (fresh) {
+        // 回填会话行（字段与任务 worktree 重建路径一致），并在完成提升后记录开工同步提示。
+        try {
+          this.store.updateSession(chatId, {
+            cwd: fresh.path,
+            branch: fresh.branch,
+            baseBranch: fresh.baseBranch,
+            worktreeId: fresh.id,
+            gitMode: 'worktree',
+            isolation: true,
+            updatedAt: now,
+          });
+        } catch (e) {
+          // 回填失败：回滚刚补建的 worktree，不留没有会话引用的孤儿记录。
+          await this.rollbackWorktreeQuietly(fresh.id);
+          throw e;
+        }
+        this.noteFreshWorktree(fresh);
+        if (fresh.baseSync?.note) {
+          this.recordTaskEvent(chatId, {
+            type: 'info',
+            phase: 'system',
+            actorKind: 'system',
+            actorName: '开工同步',
+            title: '开工同步提示',
+            detail: fresh.baseSync.note,
+            status: 'info',
+          });
+        }
+      }
+      // 会话没有显式模型覆盖（当时走全局默认）时，把当时的有效模型固化到任务行，
+      // 保证任务与后续派生的子代理始终与「开启任务的会话」使用的模型一致。
+      if (!(promoted.modelConfigId && promoted.modelId) && modelSnapshot) {
+        this.store.updateSession(chatId, {
+          modelConfigId: modelSnapshot.modelConfigId,
+          modelId: modelSnapshot.modelId,
+          updatedAt: now,
         });
       }
+      this.invalidate('sessions', chatId);
+      this.invalidate('tasks', chatId);
+      this.events.record(chatId, {
+        type: 'task_created',
+        phase: 'understand',
+        actorKind: 'agent',
+        actorName: coordinator.name,
+        title: `从对话创建任务：${title}`,
+        detail: description,
+        status: 'done',
+        payload: { fromChat: true },
+      });
+      if (board.autoFlow && input.autoStart !== false) {
+        if (inRun && activeRun) {
+          // 轮内发起：登记待触发，等该 run 收尾（runs.delete + run_end 之后）再启动自动流程，避免与 run_end 竞争。
+          this.pendingAutoFlow.set(chatId, activeRun.runId);
+        } else {
+          setImmediate(() => {
+            try {
+              this.onAutoFlowTask?.(chatId);
+            } catch {
+              /* 编排错误由编排器写入工作流状态 */
+            }
+          });
+        }
+      }
+      const view = await this.sessionDetail(this.store.getSessionRow(chatId) as SessionRow);
+      return { task: view, boardId: board.id, message: `已把对话转为任务「${title}」并进入「${firstStage.name}」阶段，主控已开始推进。` };
+    } finally {
+      this.promotingChats.delete(chatId);
     }
-    const view = await this.sessionDetail(this.store.getSessionRow(chatId) as SessionRow);
-    return { task: view, boardId: board.id, message: `已把对话转为任务「${title}」并进入「${firstStage.name}」阶段，主控已开始推进。` };
+  }
+
+  /**
+   * 对话创建时不建 worktree（gitMode='direct'，isolation 只记录「开始开发时是否建独立 worktree」的意向）。
+   * 转任务（开始开发）时按该意向补建隔离 worktree：
+   * - isolation=false：保持直接在工作区运行，返回 null；
+   * - isolation=true 且工作区仍是可用 Git 仓库：provisionWorktree 并返回新记录；
+   * - isolation=true 但工作区已不是可用 Git 仓库：抛可读错误（调用方保持对话不变）。
+   */
+  private async provisionWorktreeForPromotedChat(
+    row: SessionRow,
+    title: string
+  ): Promise<Awaited<ReturnType<typeof provisionWorktree>> | null> {
+    if (!row.isolation) return null;
+    // 兼容旧数据：旧版本创建的对话可能在创建时就已带 worktree；仍可用时直接沿用，不重复创建。
+    const existing = row.worktreeId ? this.store.getWorktreeRecord(row.worktreeId) : null;
+    if (existing && existing.removedAt === null && fs.existsSync(existing.path)) return null;
+    const ws = this.store.getWorkspaceRow(row.workspaceId);
+    const git = ws ? await workspaceGitInfo(ws) : await getGitInfo(row.workspacePath, row.baseBranch ?? null);
+    const canWorktree = git.isRepo && git.hasCommits && !!git.effectiveBaseBranch && !!git.repoRoot;
+    if (!canWorktree) {
+      throw new BadRequestError('该工作区不是 Git 仓库或尚无提交，无法创建隔离 worktree');
+    }
+    return provisionWorktree(this.store, {
+      sessionId: row.id,
+      workspaceId: row.workspaceId,
+      repoRoot: git.repoRoot as string,
+      baseBranch: git.effectiveBaseBranch as string,
+      title,
+    });
+  }
+
+  /** 回滚刚补建的 worktree（记录 + 磁盘目录 + 分支），尽力而为不覆盖原始错误。 */
+  private async rollbackWorktreeQuietly(worktreeId: string): Promise<void> {
+    this.freshWorktrees.delete(worktreeId);
+    try {
+      await cleanupWorktree(this.store, worktreeId, { force: true, deleteBranch: true });
+    } catch {
+      /* 保留原始错误 */
+    }
   }
 
   // ---------------------------------------------------------------- 事件缓冲
@@ -1836,7 +1927,9 @@ export class WebRunner {
     // 开工同步提示（远端领先 / fetch 失败降级 / 分叉）；任务落库后写入时间线。
     let baseSyncNote: string | null = null;
 
-    if (wantIsolation && canWorktree) {
+    // 只有看板任务在创建时立即建 worktree。普通对话创建时不建（gitMode='direct'、cwd=工作区目录），
+    // isolation 仅作为「开始开发（转任务）时是否建独立 worktree」的意向位，由 startTaskFromChat 补建并回填。
+    if (kind === 'task' && wantIsolation && canWorktree) {
       const rec = await provisionWorktree(this.store, {
         sessionId: id,
         workspaceId: ws.id,
@@ -1864,6 +1957,7 @@ export class WebRunner {
       agentIcon: agent.icon,
       agentColor: agent.color,
       cwd,
+      // 普通对话：创建时的隔离意向（开始开发时建 worktree）；任务：实际执行的隔离方式。
       isolation: wantIsolation,
       gitMode,
       branch,
