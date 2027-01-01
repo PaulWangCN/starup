@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
+  CheckCheck,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -544,6 +545,22 @@ export function TaskPage({ taskId }: { taskId: string }) {
       '已接受交付；代码仍保留在任务分支 / 工作树，可在「成果与交付」按需提交、合并或推送',
     );
 
+  // 确认完成：任务卡在中间状态时的强制收口——无条件置为已完成并停止正在执行的流程；不执行任何 git 操作。
+  const forceComplete = () => {
+    const ok = window.confirm(
+      '确认把这个任务标记为已完成？\n\n任务会立即置为「已完成」，正在执行的流程会被停止；不执行任何 git 操作，代码仍保留在任务分支 / 工作树。',
+    );
+    if (!ok) return;
+    void run(
+      'force-complete',
+      async () => {
+        await api.forceCompleteTask(taskId);
+        await loadOutcome(true);
+      },
+      '已确认完成；代码仍保留在任务分支 / 工作树，可在「成果与交付」按需提交、合并或推送',
+    );
+  };
+
   // 交付动作：commit（可逆）/ merge / push，均由用户点击触发；未获工作区约定授权时面板先弹确认。
   const deliver = async (action: DeliveryAction, confirmed: boolean) => {
     if (deliveryAction) return;
@@ -898,6 +915,18 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <Button variant="ghost" size="sm" icon={<RefreshCw size={13} />} onClick={() => void load(true)}>
               刷新
             </Button>
+            {phase !== 'done' && (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<CheckCheck size={13} />}
+                disabled={busy !== null}
+                onClick={() => forceComplete()}
+                title="无条件把任务标记为已完成，并停止正在执行的流程；不执行任何 git 操作"
+              >
+                确认完成
+              </Button>
+            )}
             {running && wf?.canPause && (
               <Button variant="secondary" size="sm" icon={<Pause size={13} />} disabled={busy !== null} onClick={() => void act('pause')}>
                 暂停
