@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 import { WebStore } from './store';
+import { registerRuntimeRoutes, type RuntimeRouteDeps } from './runtimeRoutes';
 import {
   generateDeliveryReceipt,
   getReceiptSettingsView,
@@ -142,6 +143,11 @@ export interface WebAppOptions {
    * 接受数组或逗号分隔字符串；同时合并环境变量 STARUP_ALLOWED_ORIGINS。
    */
   allowedOrigins?: readonly string[] | string;
+  /**
+   * 运行时进程化：传入后注册 /api/runtime/status 与 /api/runtime/drain 控制接口
+   * （由 runtimeMain 或嵌入方提供 runtimeId/version/control）。
+   */
+  runtime?: RuntimeRouteDeps;
 }
 
 interface GlobalClient {
@@ -3105,6 +3111,11 @@ export function createWebApp(
       res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(indexHtml);
     });
+  }
+
+  // runtime 进程化控制接口：必须在 /api 404 兜底之前注册，否则会被兜底拦截。
+  if (opts.runtime) {
+    registerRuntimeRoutes(app, { ...opts.runtime, version: opts.runtime.version || version });
   }
 
   // API 404 与统一错误处理
