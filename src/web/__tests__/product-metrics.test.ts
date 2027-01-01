@@ -813,7 +813,6 @@ describe('度量建议路由（HTTP）', () => {
 
   beforeAll(async () => {
     routeDir = fs.mkdtempSync(path.join(tmpRoot, 'routes-'));
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(routeDir, 'default-workspace-root');
     srv = await startWebServer({ port: 0, host: '127.0.0.1', dataDir: path.join(routeDir, 'data'), apiOnly: true });
     const repoDir = path.join(routeDir, 'repo');
     fs.mkdirSync(repoDir, { recursive: true });
@@ -850,9 +849,6 @@ describe('度量建议路由（HTTP）', () => {
       fs.rmSync(routeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch {
       /* ignore */
-    }
-    if (process.env.STARUP_DEFAULT_WORKSPACE_ROOT && process.env.STARUP_DEFAULT_WORKSPACE_ROOT.startsWith(routeDir)) {
-      delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
     }
   });
 

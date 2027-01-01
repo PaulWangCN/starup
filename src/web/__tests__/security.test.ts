@@ -524,7 +524,6 @@ describe('安全路由、执行审计与审批默认值', () => {
   let runner: WebRunner;
   let server: http.Server;
   let base = '';
-  const prevDefaultRoot = process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
 
   async function api(method: string, urlPath: string, body?: any): Promise<{ status: number; data: any }> {
     const res = await fetch(base + urlPath, {
@@ -544,7 +543,6 @@ describe('安全路由、执行审计与审批默认值', () => {
 
   beforeAll(async () => {
     tmpBase = mkTmp('starup-security-api-');
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmpBase, 'default-workspace-root');
     dataDir = path.join(tmpBase, 'data');
     store = new WebStore(dataDir);
     mcp = new McpManager(store);
@@ -579,8 +577,6 @@ describe('安全路由、执行审计与审批默认值', () => {
     } catch {
       /* ignore */
     }
-    if (prevDefaultRoot === undefined) delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
-    else process.env.STARUP_DEFAULT_WORKSPACE_ROOT = prevDefaultRoot;
   });
 
   it('GET /api/security/status 返回执行后端、静态加密与审计视图', async () => {

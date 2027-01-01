@@ -269,7 +269,6 @@ describe('审批作用域授权 — Runner 集成与 API', () => {
     tmp = fs.mkdtempSync(path.join(process.env.STARUP_TEST_TMP || os.tmpdir(), 'starup-grants-run-'));
     cwd = path.join(tmp, 'work');
     fs.mkdirSync(cwd, { recursive: true });
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmp, 'default-workspace');
     store = new WebStore(path.join(tmp, 'data'));
     runner = new WebRunner(store, {} as any, () => undefined);
     savePolicy(store, { write: 'ask' });
@@ -286,7 +285,6 @@ describe('审批作用域授权 — Runner 集成与 API', () => {
     } catch {
       /* ignore */
     }
-    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 

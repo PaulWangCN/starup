@@ -664,7 +664,6 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'starup-cg-tool-'));
     workspaceDir = path.join(tmp, 'workspace');
     makeProject(workspaceDir);
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = workspaceDir;
     store = new WebStore(path.join(tmp, 'data'));
     mcp = new McpManager(store, () => undefined);
     runner = new WebRunner(store, mcp, () => undefined);
@@ -686,7 +685,6 @@ describe('代码图谱工具声明、只读权限与运行时', () => {
     } catch {
       /* ignore */
     }
-    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 

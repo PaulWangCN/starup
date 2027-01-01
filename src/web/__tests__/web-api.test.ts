@@ -1245,8 +1245,6 @@ test('Agent 管理已删除：只读总控、写接口 404、固定 builtin-assi
 
 test('空 data 目录全新建：不自动创建工作区、不创建默认工作区目录，settings 无 defaultWorkspace*', async () => {
   const freshRoot = fs.mkdtempSync(path.join(tmpBase, 'fresh-data-'));
-  const envRoot = path.join(freshRoot, 'starup-workspace-env');
-  process.env.STARUP_DEFAULT_WORKSPACE_ROOT = envRoot;
   const freshStore = new WebStore(path.join(freshRoot, 'data'));
   const freshMcp = new McpManager(freshStore, () => undefined);
   const freshRunner = new WebRunner(freshStore, freshMcp, () => undefined);
@@ -1260,8 +1258,6 @@ test('空 data 目录全新建：不自动创建工作区、不创建默认工�
     const wsData: any = await wsRes.json();
     expect(wsData.workspaces).toEqual([]);
     expect(freshStore.listWorkspaceRows()).toEqual([]);
-    expect(freshStore.getSetting('default_workspace_id')).toBeNull();
-    expect(fs.existsSync(envRoot)).toBe(false);
     expect(fs.existsSync(path.join(freshStore.dataDir, 'default-workspace'))).toBe(false);
     const setRes = await fetch(url + '/settings');
     expect(setRes.status).toBe(200);
@@ -1278,7 +1274,6 @@ test('空 data 目录全新建：不自动创建工作区、不创建默认工�
     const err: any = await post.json();
     expect(String(err.error)).toContain('请选择工作区');
   } finally {
-    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
     try {
       freshCtx.closeSse?.();
     } catch {
