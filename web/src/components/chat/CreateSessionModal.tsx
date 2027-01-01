@@ -315,14 +315,14 @@ export function CreateSessionModal({
             </button>
             <div className="check-row-main">
               <div className="check-row-title" id="cs-isolation-label">
-                <GitBranch size={14} aria-hidden="true" /> 自动创建独立 worktree
+                <GitBranch size={14} aria-hidden="true" /> 开始开发时创建独立 worktree
               </div>
               <div className="check-row-hint">
                 {!selectedWs
                   ? '请先选择工作区'
                   : !selectedWs.git.canWorktree
-                    ? '该工作区不是 Git 仓库或尚无提交，只能直接运行（在所选目录中原地执行）。'
-                    : `将基于 ${selectedWs.baseBranch || selectedWs.git.effectiveBaseBranch || '当前分支'} 创建隔离分支与 worktree，不污染主工作区；完成后可在上下文面板合并回基线并清理。`}
+                    ? '该工作区不是 Git 仓库或尚无提交，无法创建 worktree：对话阶段在工作区目录只读咨询，开始开发时也直接在所选目录中原地执行。'
+                    : `对话阶段不创建 worktree，只在工作区目录进行只读咨询；开始开发（转为任务）时基于 ${selectedWs.baseBranch || selectedWs.git.effectiveBaseBranch || '当前分支'} 创建隔离分支与 worktree，不污染主工作区。`}
               </div>
             </div>
           </div>

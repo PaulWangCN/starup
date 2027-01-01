@@ -630,6 +630,14 @@ export function ChatPanel({
   const showEmptyConversation =
     !!session && !hook.loading && !hook.loadError && !hasMessages && !(running && !hook.live);
   const showPending = running && (!hook.live || awaitingApproval);
+  // 会话模式徽标：任务沿用「独立 worktree / 直接模式」；对话阶段不建 worktree（只在工作区目录只读咨询），
+  // 勾了隔离意向的对话标注「开始开发时创建 worktree」；已有 worktree 的旧会话仍按 gitMode 展示。
+  const modeBadge =
+    session?.gitMode === 'worktree'
+      ? '独立 worktree'
+      : session?.kind === 'chat' && session.isolation
+        ? '开始开发时创建 worktree'
+        : '直接模式';
   const worktreeCleaned = !!session?.worktree?.removedAt;
   // 已完成的任务即使 worktree 已清理也允许继续反馈：后端会为同一任务重建工作区并重开任务。
   const worktreeBlocked = worktreeCleaned && !completedTask;
@@ -803,11 +811,13 @@ export function ChatPanel({
                     </div>
                     <div className="conv-empty-title">{session.title || '新的对话'}</div>
                     <p className="conv-empty-text">
-                还没有消息。描述你想完成的事情，Agent 会在当前目录中自主执行，敏感动作按自主权策略先问你。
+                      {session.kind === 'chat'
+                        ? '还没有消息。先在当前工作区目录里查资料、聊方案（对话阶段只读，不创建 worktree）；需要动手时转为任务再执行，敏感动作按自主权策略先问你。'
+                        : '还没有消息。描述你想完成的事情，Agent 会在当前目录中自主执行，敏感动作按自主权策略先问你。'}
                     </p>
                     <div className="conv-empty-meta">
                       <Badge variant="neutral">{session.workspaceName || '工作区'}</Badge>
-                      <Badge variant="neutral">{session.gitMode === 'worktree' ? '独立 worktree' : '直接模式'}</Badge>
+                      <Badge variant="neutral">{modeBadge}</Badge>
                       <Badge variant="accent" icon={<ShieldCheck size={11} />}>
                   自主执行 · 动作级审批
                       </Badge>
