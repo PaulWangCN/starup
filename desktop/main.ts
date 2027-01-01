@@ -2,11 +2,15 @@
  * StarUp 桌面端主进程（Electron）。
  *
  * 设计要点：
- * - 复用与 Web 控制台完全相同的 Express 服务（src/web/server.ts），只监听 127.0.0.1 的随机空闲端口；
- * - 每次启动生成随机令牌，通过首次导航的 ?desktop_token 换成 HttpOnly + SameSite=Strict Cookie，
- *   渲染层脚本拿不到令牌；渲染页面启用 contextIsolation + sandbox，禁用 nodeIntegration；
+ * - 不再在 Electron 主进程内启动 Web 服务：通过 RuntimeHost 以独立常驻 runtime 进程
+ *   （process.execPath + ELECTRON_RUN_AS_NODE=1）拉起或复用本地服务（与 Web 控制台共用 src/web/server.ts），
+ *   runtime 只监听 127.0.0.1 的随机空闲端口，stdout/stderr 重定向到 LOGS_DIR/runtime.log；
+ * - 桌面令牌持久化在 USER_DATA_DIR/desktop.token（0600），首次导航用 ?desktop_token 换成
+ *   HttpOnly + SameSite=Strict Cookie，渲染层脚本拿不到令牌；渲染页面启用 contextIsolation + sandbox；
  * - 数据、日志与窗口状态统一保存在系统用户数据目录（Windows: %APPDATA%\StarUp，macOS: ~/Library/Application Support/StarUp）；
- * - 关闭窗口时优雅停止后台运行器、MCP 与 SQLite，再退出进程；不依赖系统 Node 或命令行。
+ * - 退出界面（关窗口 / 托盘退出）不再关闭运行时：任务继续在常驻 runtime 中运行，下次启动复用同一 runtime；
+ *   升级后新版本 runtime 启动时会自动给旧版本发 drain（老任务在旧进程跑完、新任务进新版本）；
+ * - 「退出并停止全部任务」才会结束 runtime 后再退出界面；不依赖系统 Node 或命令行。
  */
 import {
   app,
@@ -26,7 +30,8 @@ import {
   Tray,
 } from 'electron';
 import type { IpcMainEvent, IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from 'electron';
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
+import type { ChildProcess } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -90,30 +95,64 @@ import {
   planNotifyIdentityRepair,
   type NotifyIdentityPlan,
 } from './notify-identity';
-// 运行期从已编译的 dist/web/server.js 加载（与 Web 控制台共用同一份服务实现）；
+// 运行期从已编译的 dist/web/runtimeHost.js 加载（与 Web 控制台共用同一份服务实现）：
+// 由 RuntimeHost 以独立常驻 runtime 进程（ELECTRON_RUN_AS_NODE）拉起或复用本地服务。
 // 桌面独立 tsconfig 的 rootDir 为 desktop，因此这里用局部接口描述所需契约，避免把后端整棵依赖树纳入编译。
-interface StartWebServerOptions {
-  port?: number;
-  host?: string;
-  dataDir: string;
-  version?: string;
-  distDir?: string;
-  apiOnly?: boolean;
-  authToken?: string;
-  desktop?: boolean;
-  /** 静态加密主密钥（32 字节 hex/base64）；由 safeStorage 保护的 master.key 解出。 */
-  masterKey?: string;
-  masterKeySource?: 'masterKey' | 'safeStorage';
+interface RuntimeLaunchSpec {
+  command: string;
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
 }
 
-interface RunningWebServer {
+interface RuntimeInstanceLike {
+  id: string;
+  version: string;
+  pid: number;
+  port: number;
   url: string;
-  close: () => Promise<void>;
+  state: string;
 }
 
-const { startWebServer } = require('../web/server') as {
-  startWebServer: (options: StartWebServerOptions) => Promise<RunningWebServer>;
-};
+interface EnsureRuntimeResult {
+  runtimeId: string;
+  version: string;
+  url: string;
+  port: number;
+  reused: boolean;
+  drained: string[];
+  instance: RuntimeInstanceLike;
+}
+
+interface RuntimeDrainAttempt {
+  runtimeId: string;
+  version: string;
+  url: string;
+  ok: boolean;
+  status?: number;
+  error?: string;
+}
+
+interface RuntimeHostLike {
+  ensureRuntime(): Promise<EnsureRuntimeResult>;
+  drainAll(
+    mode?: 'finish-tasks' | 'pause-at-boundary',
+    filter?: (instance: RuntimeInstanceLike) => boolean
+  ): Promise<RuntimeDrainAttempt[]>;
+  listLive(): RuntimeInstanceLike[];
+}
+
+interface RuntimeHostModule {
+  RuntimeHost: new (options: Record<string, unknown>) => RuntimeHostLike;
+  nodeRuntimeLaunchSpec: (
+    bundleDir: string,
+    args: string[],
+    env?: NodeJS.ProcessEnv,
+    execPath?: string
+  ) => RuntimeLaunchSpec;
+}
+
+const { RuntimeHost, nodeRuntimeLaunchSpec } = require('../web/runtimeHost') as RuntimeHostModule;
 
 const APP_NAME = 'StarUp';
 const TITLE_BAR_HEIGHT = 40;
@@ -162,6 +201,8 @@ const LOGS_DIR = path.join(USER_DATA_DIR, 'logs');
 const LOG_FILE = path.join(LOGS_DIR, 'main.log');
 const WINDOW_STATE_FILE = path.join(USER_DATA_DIR, 'window-state.json');
 const DESKTOP_PREFERENCES_FILE = path.join(USER_DATA_DIR, 'desktop-preferences.json');
+const DESKTOP_TOKEN_FILE = path.join(USER_DATA_DIR, 'desktop.token');
+const RUNTIME_LOG_FILE = path.join(LOGS_DIR, 'runtime.log');
 const UPDATE_DIR = path.join(USER_DATA_DIR, 'updates');
 
 // 调试端口仅用于开发/验收（配合 STARUP_DESKTOP_E2E），正式使用不会打开。
@@ -229,12 +270,14 @@ if (!gotLock) {
 }
 
 let mainWindow: BrowserWindow | null = null;
-let server: RunningWebServer | null = null;
+/** 当前常驻 runtime（url / 端口 / 实例 id）；null 表示尚未就绪。 */
+let runtime: { runtimeId: string; version: string; url: string; port: number; reused: boolean } | null = null;
+/** 宿主侧 runtime 编排对象（启动时创建；退出、停止任务或查询状态时复用）。 */
+let runtimeHost: RuntimeHostLike | null = null;
 let desktopToken = '';
-let serverStarting = false;
-let serverStartError = '';
+let runtimeStarting = false;
+let runtimeStartError = '';
 let cleanedUp = false;
-let cleaningUp = false;
 // 托盘与关闭到后台：isQuitting 为 true 时表示真正退出，close 事件放行；
 // mainWindowHidden 记录用户已把窗口隐藏到后台（避免 ready-to-show / 启动流程把窗口又显示出来）。
 let tray: Tray | null = null;
@@ -1001,12 +1044,12 @@ async function showAbout(): Promise<void> {
 
 // ------------------------------------------------------------ IPC 白名单（只服务主窗口同源页面）
 function isTrustedEvent(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
-  if (!server || !mainWindow || mainWindow.isDestroyed()) return false;
+  if (!runtime || !mainWindow || mainWindow.isDestroyed()) return false;
   if (event.sender !== mainWindow.webContents) return false;
   try {
     const frameUrl = (event as any).senderFrame?.url || event.sender.getURL();
     if (typeof frameUrl !== 'string' || !frameUrl) return false;
-    return new URL(frameUrl).origin === new URL(server.url).origin;
+    return new URL(frameUrl).origin === new URL(runtime.url).origin;
   } catch {
     return false;
   }
@@ -1261,7 +1304,7 @@ function configureSession(): void {
   const ses = session.defaultSession;
   const appOrigin = () => {
     try {
-      return server ? new URL(server.url).origin : '';
+      return runtime ? new URL(runtime.url).origin : '';
     } catch {
       return '';
     }
@@ -1284,7 +1327,7 @@ function configureSession(): void {
   });
   ses.webRequest.onHeadersReceived((details, callback) => {
     const headers = details.responseHeaders || {};
-    const isApp = Boolean(server) && details.url.startsWith(`${server!.url}/`);
+    const isApp = Boolean(runtime) && details.url.startsWith(`${runtime!.url}/`);
     const hasCsp = Object.keys(headers).some((k) => k.toLowerCase() === 'content-security-policy');
     if (isApp && !hasCsp) {
       headers['Content-Security-Policy'] = [
@@ -1391,9 +1434,9 @@ function createWindow(): BrowserWindow {
   });
   win.webContents.on('will-attach-webview', (event) => event.preventDefault());
   win.webContents.on('will-navigate', (event, url) => {
-    if (server) {
+    if (runtime) {
       try {
-        if (new URL(url).origin === new URL(server.url).origin) return;
+        if (new URL(url).origin === new URL(runtime.url).origin) return;
       } catch {
         /* fallthrough */
       }
@@ -1402,9 +1445,9 @@ function createWindow(): BrowserWindow {
     if (/^https?:\/\//i.test(url) || url.startsWith('mailto:')) void openExternal(url);
   });
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (server) {
+    if (runtime) {
       try {
-        if (new URL(url).origin === new URL(server.url).origin) {
+        if (new URL(url).origin === new URL(runtime.url).origin) {
           void win.loadURL(url);
           return { action: 'deny' };
         }
@@ -1607,6 +1650,112 @@ function ensureWindowsNotifyIdentity(): void {
   }
 }
 
+// ------------------------------------------------------------ 桌面令牌与常驻 runtime
+/**
+ * 桌面令牌持久化到 USER_DATA_DIR/desktop.token（权限 0600）：
+ * 复用同一 runtime 实例与后续启动必须共用同一令牌（runtime 的鉴权中间件只认启动时的 authToken）。
+ */
+function loadOrCreateDesktopToken(): string {
+  try {
+    const raw = fs.readFileSync(DESKTOP_TOKEN_FILE, 'utf8').trim();
+    if (/^[0-9a-f]{64}$/.test(raw)) {
+      bestEffortChmod(DESKTOP_TOKEN_FILE);
+      return raw;
+    }
+  } catch {
+    /* 首次启动尚无令牌文件 */
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.mkdirSync(USER_DATA_DIR, { recursive: true });
+    const tmp = `${DESKTOP_TOKEN_FILE}.tmp`;
+    fs.writeFileSync(tmp, token, { mode: 0o600 });
+    bestEffortChmod(tmp);
+    fs.renameSync(tmp, DESKTOP_TOKEN_FILE);
+    bestEffortChmod(DESKTOP_TOKEN_FILE);
+  } catch (err) {
+    console.warn('[desktop] 持久化桌面令牌失败，使用本次启动的临时令牌：', err);
+  }
+  return token;
+}
+
+/** 启动常驻 runtime 时轮转超过 5MB 的旧日志（保留一份 runtime.log.1）。 */
+function rotateRuntimeLog(): void {
+  try {
+    fs.mkdirSync(LOGS_DIR, { recursive: true });
+    const stat = fs.statSync(RUNTIME_LOG_FILE);
+    if (stat.size > 5 * 1024 * 1024) fs.renameSync(RUNTIME_LOG_FILE, `${RUNTIME_LOG_FILE}.1`);
+  } catch {
+    /* 文件不存在或日志目录不可写：忽略 */
+  }
+}
+
+/**
+ * 以独立 detached 进程启动 runtime（process.execPath + ELECTRON_RUN_AS_NODE=1），
+ * stdout/stderr 追加写入 LOGS_DIR/runtime.log，父进程退出后 runtime 仍在后台运行。
+ */
+function spawnRuntimeProcess(spec: RuntimeLaunchSpec): ChildProcess {
+  let logFd: number | null = null;
+  try {
+    fs.mkdirSync(LOGS_DIR, { recursive: true });
+    logFd = fs.openSync(RUNTIME_LOG_FILE, 'a');
+  } catch {
+    logFd = null;
+  }
+  try {
+    const child = spawn(spec.command, spec.args, {
+      env: spec.env ?? process.env,
+      cwd: spec.cwd,
+      detached: true,
+      stdio: ['ignore', logFd === null ? 'ignore' : logFd, logFd === null ? 'ignore' : logFd],
+      windowsHide: true,
+    });
+    // 出错时只记日志，由 RuntimeHost 的启动轮询统一超时报错。
+    child.on('error', (err) => console.warn('[desktop] runtime 进程启动出错：', err));
+    child.unref();
+    return child;
+  } finally {
+    if (logFd !== null) {
+      try {
+        fs.closeSync(logFd);
+      } catch {
+        /* 关闭父进程持有的日志句柄失败不影响子进程 */
+      }
+    }
+  }
+}
+
+/**
+ * 创建 RuntimeHost：版本化快照来源为当前安装包根目录（app.getAppPath()，打包态即 app.asar），
+ * 主密钥与桌面令牌只通过环境变量传给 runtime（命令行不出现密钥）。
+ */
+function createRuntimeHost(masterKey: { masterKey: string; masterKeySource: 'safeStorage' } | null): RuntimeHostLike {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    ELECTRON_RUN_AS_NODE: '1',
+    STARUP_DESKTOP_TOKEN: desktopToken,
+    ...(masterKey
+      ? { STARUP_MASTER_KEY: masterKey.masterKey, STARUP_MASTER_KEY_SOURCE: masterKey.masterKeySource }
+      : {}),
+  };
+  const sourceRoot = process.env.STARUP_RUNTIME_SOURCE_ROOT
+    ? path.resolve(process.env.STARUP_RUNTIME_SOURCE_ROOT)
+    : app.getAppPath();
+  return new RuntimeHost({
+    dataDir: DATA_DIR,
+    version: APP_VERSION,
+    sourceRoot,
+    desktopToken,
+    host: '127.0.0.1',
+    port: 0,
+    log: (message: string) => console.warn(message),
+    launch: (bundleDir: string, args: string[]) => {
+      const spec = nodeRuntimeLaunchSpec(bundleDir, [...args, '--desktop'], env, process.execPath);
+      return spawnRuntimeProcess(spec);
+    },
+  });
+}
+
 // ------------------------------------------------------------ 启动与退出
 async function boot(): Promise<void> {
   await app.whenReady();
@@ -1628,7 +1777,8 @@ async function boot(): Promise<void> {
       /* ignore */
     }
   }
-  desktopToken = crypto.randomBytes(32).toString('hex');
+  desktopToken = loadOrCreateDesktopToken();
+  rotateRuntimeLog();
   let win: BrowserWindow;
   try {
     win = createWindow();
@@ -1649,34 +1799,42 @@ async function boot(): Promise<void> {
   }
   if (!win.isVisible() && !mainWindowHidden) win.show();
 
-  serverStarting = true;
+  runtimeStarting = true;
   try {
     const masterKey = resolveDesktopMasterKey();
-    server = await startWebServer({
-      port: 0,
-      host: '127.0.0.1',
-      dataDir: DATA_DIR,
-      version: APP_VERSION,
-      authToken: desktopToken,
-      desktop: true,
-      ...(masterKey ? { masterKey: masterKey.masterKey, masterKeySource: masterKey.masterKeySource } : {}),
-    });
-    serverStarting = false;
-    console.log(`[desktop] StarUp ${APP_VERSION} 本地服务已启动：${server.url}（数据目录：${DATA_DIR}）`);
+    const host = createRuntimeHost(masterKey);
+    runtimeHost = host;
+    // 复用同版本常驻 runtime；否则拉起新版本 runtime 并自动给旧版本发 drain(finish-tasks)。
+    const ensured = await host.ensureRuntime();
+    runtimeStarting = false;
+    runtime = {
+      runtimeId: ensured.runtimeId,
+      version: ensured.version,
+      url: ensured.url,
+      port: ensured.port,
+      reused: ensured.reused,
+    };
+    console.log(
+      `[desktop] StarUp ${APP_VERSION} 运行时已${ensured.reused ? '复用' : '启动'}：${ensured.url}` +
+        `（runtimeId=${ensured.runtimeId}，数据目录：${DATA_DIR}）`
+    );
+    if (ensured.drained.length > 0) {
+      console.log(`[desktop] 已通知旧版本 runtime 跑完手上任务后退出：${ensured.drained.join(', ')}`);
+    }
   } catch (err: any) {
-    serverStarting = false;
-    serverStartError = err?.message || String(err);
-    console.error('[desktop] 本地服务启动失败：', err);
+    runtimeStarting = false;
+    runtimeStartError = err?.message || String(err);
+    console.error('[desktop] 运行时启动失败：', err);
     dialog.showErrorBox(
       'StarUp 启动失败',
-      `本地工作台服务未能启动：${serverStartError}\n\n数据目录：${DATA_DIR}\n日志目录：${LOGS_DIR}`
+      `本地工作台运行时未能启动：${runtimeStartError}\n\n数据目录：${DATA_DIR}\n日志目录：${LOGS_DIR}`
     );
     app.quit();
     return;
   }
 
-  // 用一次性入口令牌导航；后端校验后写入 HttpOnly Cookie 并 302 去掉地址栏中的令牌。
-  const bootUrl = `${server.url}/?desktop_token=${encodeURIComponent(desktopToken)}`;
+  // 用持久化令牌导航；后端校验后写入 HttpOnly Cookie 并 302 去掉地址栏中的令牌。
+  const bootUrl = `${runtime.url}/?desktop_token=${encodeURIComponent(desktopToken)}`;
   try {
     await win.loadURL(bootUrl);
   } catch (err: any) {
@@ -1690,20 +1848,15 @@ async function boot(): Promise<void> {
   startAutoUpdateChecks();
 }
 
-async function cleanup(): Promise<void> {
-  if (cleanedUp || cleaningUp) return;
-  cleaningUp = true;
-  releasePresence();
-  const current = server;
-  try {
-    if (current) {
-      await Promise.race([current.close(), new Promise<void>((r) => setTimeout(r, 5000))]);
-    }
-  } catch (err) {
-    console.warn('[desktop] 关闭本地服务时出错：', err);
-  }
+/**
+ * 退出界面时的清理（同步）：只释放界面侧持有的资源。
+ * 常驻 runtime 不在此时关闭——任务继续在后台运行，下次启动会复用同一 runtime；
+ * 需要连任务一起停止时走「退出并停止全部任务」（见 stopRuntimeAndQuit）。
+ */
+function cleanup(): void {
+  if (cleanedUp) return;
   cleanedUp = true;
-  cleaningUp = false;
+  releasePresence();
 }
 
 if (gotLock) {
@@ -1711,19 +1864,12 @@ if (gotLock) {
     showAndFocusMainWindow();
   });
 
-  app.on('before-quit', (event) => {
-    // 进入真实退出流程：放行窗口关闭并移除托盘，再等待异步清理完成后真正退出。
+  app.on('before-quit', () => {
+    // 进入真实退出流程：放行窗口关闭并移除托盘；不阻塞等待、不关闭常驻 runtime。
     isQuitting = true;
     destroyTray();
     destroyTrayMenuWindow();
-    releasePresence();
-    if (!server || cleanedUp) return;
-    event.preventDefault();
-    if (cleaningUp) return;
-    console.log('[desktop] 正在关闭…');
-    void cleanup().finally(() => {
-      app.quit();
-    });
+    cleanup();
   });
 
   app.on('window-all-closed', () => {
@@ -1736,9 +1882,9 @@ if (gotLock) {
       showAndFocusMainWindow();
       return;
     }
-    if (server) {
+    if (runtime) {
       const win = createWindow();
-      void win.loadURL(`${server.url}/`);
+      void win.loadURL(`${runtime.url}/`);
     }
   });
 
