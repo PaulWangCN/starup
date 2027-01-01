@@ -1,6 +1,7 @@
 import { Store } from './store';
 import { buildPhaseInfoFromBatch, loadTaskBatchContext } from './taskPhase';
 import { reviewPassed, TaskEventLog } from './taskEvents';
+import { isIncompleteVerificationRecord, parseVerificationRecord } from './verificationRecord';
 import {
   ProductMetrics,
   ProductMetricsDismissal,
@@ -181,6 +182,11 @@ export function computeProductMetrics(
       }
     }
     for (const art of reviewArtifacts.get(t.id) ?? []) {
+      // 系统侧无效记录（验证子代理未提交结构化结论，passed=false 且 findings 为空）不是真实
+      // 「AI 自报完成但验证未通过」，不计入验证评审样本：quality.reviewPassed/reviewFailed、
+      // windowed.falseCompletionRate、上/下窗口与建议判定都同源跳过。旧格式产物（无结构化块，
+      // parseVerificationRecord 返回 null）行为不变。
+      if (isIncompleteVerificationRecord(parseVerificationRecord(art.content))) continue;
       const passed = reviewPassed(art);
       if (passed) reviewPassedCount += 1;
       else reviewFailedCount += 1;
@@ -239,7 +245,7 @@ export function computeProductMetrics(
       firstPassAcceptanceRate: '一次通过验收的任务数 ÷ 已验收任务数（未被用户打回重做）',
       avgHumanInterventionsPerTask: '已验收任务的用户动作总数 ÷ 已验收任务数（用户消息、编辑/批准计划、批准/拒绝动作、追加指令、验收/打回）',
       avgTaskDurationMs: '已验收任务从创建到验收通过的平均耗时',
-      falseCompletionRate: '验证未通过的评审数 ÷ 全部验证评审数（验证者判定未通过的比例）',
+      falseCompletionRate: '验证未通过的评审数 ÷ 全部验证评审数（不含验证系统侧未提交结构化结论的无效记录）',
       medianTimeToKickoffMs: '任务创建到第一次模型运行开始的中位耗时',
       advancedConfigUsageRate: '使用非默认看板、手动编辑过计划或被用户打回过的任务占比',
       approvalBlockRate: '被用户拒绝的受控动作 ÷ 已决定的受控动作',

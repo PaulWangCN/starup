@@ -805,3 +805,53 @@ describe('complete_task 验证门禁与自动返工', () => {
     expect(completedEvents[1].payload?.reportId).toBe(fresh!.id);
   });
 });
+
+describe('验收标准清单：总控自查与只读验证共用编号', () => {
+  const CRITERIA_DESC = '实现验收标准解析\n\n验收标准：\n1. 导出解析函数\n2. 补齐单元测试';
+
+  test('带验收标准时验证工单注入固定编号清单与阻断口径；无验收标准时给出回退提示', async () => {
+    const { store, cwd } = setup('criteria-prompt');
+    const taskId = 'task-criteria-prompt';
+    createTask(store, taskId, cwd);
+    store.updateTask(taskId, { description: CRITERIA_DESC });
+    const runner = new FakeRunner(store, () => PASS_ARGS);
+    new WorkflowOrchestrator(store, runner);
+    const res = await runner.workflowHooks!.completeTask!(hookCtx(taskId), { summary: '完成' });
+    expect(res.success).toBe(true);
+    expect(runner.reviewCalls).toHaveLength(1);
+    const prompt = runner.reviewCalls[0].prompt;
+    expect(prompt).toContain('验收标准清单');
+    expect(prompt).toContain('[C1] 导出解析函数');
+    expect(prompt).toContain('[C2] 补齐单元测试');
+    expect(prompt).toContain('不得以「基本满足」「部分完成」放过');
+    expect(prompt).toContain('也不得用 nit 降级');
+    expect(prompt).toContain('严重度口径');
+
+    // 任务描述未显式列出验收标准：工单给出回退提示
+    const { store: store2, cwd: cwd2 } = setup('criteria-prompt-none');
+    const taskId2 = 'task-criteria-prompt-none';
+    createTask(store2, taskId2, cwd2);
+    const runner2 = new FakeRunner(store2, () => PASS_ARGS);
+    new WorkflowOrchestrator(store2, runner2);
+    const res2 = await runner2.workflowHooks!.completeTask!(hookCtx(taskId2), { summary: '完成' });
+    expect(res2.success).toBe(true);
+    expect(runner2.reviewCalls).toHaveLength(1);
+    expect(runner2.reviewCalls[0].prompt).toContain('未显式列出编号验收标准');
+  });
+
+  test('验证未通过回传给总控：附带验收标准清单并保留原有 findings 文案', async () => {
+    const { store, cwd } = setup('criteria-fail');
+    const taskId = 'task-criteria-fail';
+    createTask(store, taskId, cwd);
+    store.updateTask(taskId, { description: CRITERIA_DESC });
+    const runner = new FakeRunner(store, () => failArgs());
+    new WorkflowOrchestrator(store, runner);
+    const r = await runner.workflowHooks!.completeTask!(hookCtx(taskId), { summary: '第一版' });
+    expect(r.success).toBe(false);
+    expect(r.error).toContain('验收标准清单（逐条对照修复');
+    expect(r.error).toContain('[C1] 导出解析函数');
+    expect(r.error).toContain('[C2] 补齐单元测试');
+    expect(r.error).toContain('未解决的重要问题');
+    expect(r.error).toContain('请逐条修复以上问题');
+  });
+});

@@ -1456,7 +1456,7 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
       function: {
         name: 'record_verification',
         description:
-          '只读验证子代理提交本轮结构化验证结论（每轮必须调用一次，且只调用一次）。passed 是总体结论；findings 每条必须有 file、line 与 evidence（命令输出或代码原文证据），缺证据或缺少 file/line 的条目会被丢弃；severity=important 的未解决 finding 会强制结论为未通过，nit 与 pre-existing 不阻断。若本轮传入上一轮 findings，必须对它们逐条复评：在 findings 中用相同 id 给出 disposition（fixed=已验证修复 / disputed=确认误报或有意为之且需 dispositionNote 说明 / open=仍存在），只新增报告新发现的问题，不要重复报告已修复项。commands 记录你实际运行过的验证命令与退出码（未运行任何命令时传空数组，不要编造）。',
+          '只读验证子代理提交本轮结构化验证结论（每轮必须调用一次，且只调用一次）。passed 是总体结论；findings 每条必须有 file、line 与 evidence（命令输出或代码原文证据），缺证据或缺少 file/line 的条目会被丢弃；severity=important 的未解决 finding 会强制结论为未通过，nit 与 pre-existing 不阻断。若本轮传入上一轮 findings，必须对它们逐条复评：在 findings 中用相同 id 给出 disposition（fixed=已验证修复 / disputed=确认误报或有意为之且需 dispositionNote 说明 / open=仍存在），只新增报告新发现的问题，不要重复报告已修复项。commands 记录你实际运行过的验证命令与退出码（未运行任何命令时传空数组，不要编造）。若验证工单列出编号验收标准清单（[C1]…），summary 必须按编号逐条给出结论与证据；任一条未满足必须记为 important finding，不得以 nit 降级或以「基本满足」放过；纯风格偏好/超范围改进记为 nit 不阻断。',
         parameters: {
           type: 'object',
           properties: {
@@ -1609,7 +1609,7 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
         function: {
           name: 'complete_task',
           description:
-            '任务目标已全部完成并经过你核验后，调用本工具结束任务并进入「待验收」状态。必须如实填写完成摘要（做了什么、验证结果、遗留问题）；未完成时不要调用。要求没有运行中的 worker，且已汇报并带独立分支的 worker 成果已合并（不需要的也应在摘要中说明）。若全程未派发 worker，必须在 summary 中说明为什么不需要派发（例如属于单点小改）。验证通过、任务进入待验收后，系统会自动向用户收件箱发送「任务完成，等你验收」通知，无需事先用 submit_report 汇报完成。',
+            '任务目标已全部完成并经过你核验后，调用本工具结束任务并进入「待验收」状态。必须如实填写完成摘要（做了什么、验证结果、遗留问题）；未完成时不要调用。要求没有运行中的 worker，且已汇报并带独立分支的 worker 成果已合并（不需要的也应在摘要中说明）。若全程未派发 worker，必须在 summary 中说明为什么不需要派发（例如属于单点小改）。验证通过、任务进入待验收后，系统会自动向用户收件箱发送「任务完成，等你验收」通知，无需事先用 submit_report 汇报完成。调用前逐条对照任务验收标准自查，把每条标准的达成证据（文件:行号、验证命令与退出码）与逐条结论写进 summary；任一条未达成先补齐，不要提前提交只读验证。',
           parameters: {
             type: 'object',
             properties: {
