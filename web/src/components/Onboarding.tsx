@@ -455,7 +455,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
         <header className="ob-head">
           <div className="ob-brand">
             <span className="ob-brand-mark" aria-hidden="true">
-              <Sparkles size={14} strokeWidth={2.3} />
+              <Sparkles aria-hidden="true" size={14} strokeWidth={2.3} />
             </span>
             <span className="ob-brand-name">StarUp</span>
             <span className="ob-brand-tag">桌面版</span>
@@ -476,7 +476,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                     title={canJump ? `返回「${s.label}」` : undefined}
                   >
                     <span className="ob-step-dot" aria-hidden="true">
-                      {state === 'done' ? <Check size={12} strokeWidth={3} /> : s.id}
+                      {state === 'done' ? <Check aria-hidden="true" size={12} strokeWidth={3} /> : s.id}
                     </span>
                     <span className="ob-step-label">{s.label}</span>
                   </button>
@@ -534,21 +534,21 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
               <ul className="ob-values">
                 <li className="ob-value">
                   <span className="ob-value-icon is-accent" aria-hidden="true">
-                    <ShieldCheck size={18} />
+                    <ShieldCheck aria-hidden="true" size={18} />
                   </span>
                   <h2>本机运行，数据不出电脑</h2>
                   <p>对话、代码与配置都保存在这台电脑上，不经过第三方服务器。</p>
                 </li>
                 <li className="ob-value">
                   <span className="ob-value-icon is-purple" aria-hidden="true">
-                    <ListChecks size={18} />
+                    <ListChecks aria-hidden="true" size={18} />
                   </span>
                   <h2>提需求，子代理自动执行，验收结果</h2>
                   <p>把想法告诉总控助手，需要时它会在任务中自动安排专家并行推进，重要动作按策略征求你同意，结果由你验收。</p>
                 </li>
                 <li className="ob-value">
                   <span className="ob-value-icon is-star" aria-hidden="true">
-                    <CalendarClock size={18} />
+                    <CalendarClock aria-hidden="true" size={18} />
                   </span>
                   <h2>定时任务后台自动干</h2>
                   <p>到点自动开工或巡检，结果直接看任务与汇报。</p>
@@ -573,7 +573,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
             {hasExistingProvider && !saved && (
               <div className="ob-banner is-success" role="status">
                 <span className="ob-banner-icon" aria-hidden="true">
-                  <CheckCircle2 size={16} />
+                  <CheckCircle2 aria-hidden="true" size={16} />
                 </span>
                 <div className="ob-banner-text">
                   <strong>检测到已有模型配置</strong>
@@ -588,7 +588,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
             {saved && (
               <div className="ob-banner is-success" role="status">
                 <span className="ob-banner-icon" aria-hidden="true">
-                  <CheckCircle2 size={16} />
+                  <CheckCircle2 aria-hidden="true" size={16} />
                 </span>
                 <div className="ob-banner-text">
                   <strong>已保存「{saved.label}」并设为全局默认</strong>
@@ -597,7 +597,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                     。你可以在下方继续更换供应商，或直接进入下一步。
                   </span>
                 </div>
-                <Button variant="secondary" size="sm" icon={<ArrowRight size={13} />} onClick={() => goTo(3)} disabled={locked}>
+                <Button variant="secondary" size="sm" icon={<ArrowRight aria-hidden="true" size={13} />} onClick={() => goTo(3)} disabled={locked}>
                   下一步
                 </Button>
               </div>
@@ -620,7 +620,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
             {catalogError && !catalog && (
               <div className="ob-error-card" role="alert">
                 <span className="ob-error-card-icon" aria-hidden="true">
-                  <AlertCircle size={17} />
+                  <AlertCircle aria-hidden="true" size={17} />
                 </span>
                 <div className="ob-error-card-text">
                   <strong>无法加载模型供应商目录</strong>
@@ -629,7 +629,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                 <Button
                   variant="secondary"
                   size="sm"
-                  icon={<RefreshCw size={13} />}
+                  icon={<RefreshCw aria-hidden="true" size={13} />}
                   loading={catalogLoading}
                   onClick={() => void loadCatalog()}
                 >
@@ -641,7 +641,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
             {catalog && recommended.length === 0 && (
               <div className="ob-error-card" role="alert">
                 <span className="ob-error-card-icon" aria-hidden="true">
-                  <AlertCircle size={17} />
+                  <AlertCircle aria-hidden="true" size={17} />
                 </span>
                 <div className="ob-error-card-text">
                   <strong>暂无可用的推荐供应商</strong>
@@ -674,7 +674,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                         </span>
                       </span>
                       <span className="ob-preset-check" aria-hidden="true">
-                        {active && <Check size={12} strokeWidth={3} />}
+                        {active && <Check aria-hidden="true" size={12} strokeWidth={3} />}
                       </span>
                     </button>
                   );
@@ -853,7 +853,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
             ) : wsError && workspaces.length === 0 ? (
               <div className="ob-error-card" role="alert">
                 <span className="ob-error-card-icon" aria-hidden="true">
-                  <AlertCircle size={17} />
+                  <AlertCircle aria-hidden="true" size={17} />
                 </span>
                 <div className="ob-error-card-text">
                   <strong>无法加载工作区列表</strong>
@@ -862,7 +862,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                 <Button
                   variant="secondary"
                   size="sm"
-                  icon={<RefreshCw size={13} />}
+                  icon={<RefreshCw aria-hidden="true" size={13} />}
                   loading={wsLoading}
                   onClick={() => void loadWorkspaces()}
                 >
@@ -872,7 +872,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
             ) : workspaces.length === 0 ? (
               <div className="ob-empty-ws">
                 <span className="ob-empty-ws-icon" aria-hidden="true">
-                  <FolderOpen size={18} />
+                  <FolderOpen aria-hidden="true" size={18} />
                 </span>
                 <div>
                   <strong>还没有工作区</strong>
@@ -896,7 +896,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                       disabled={locked}
                     >
                       <span className="ob-ws-icon" aria-hidden="true">
-                        <FolderOpen size={17} />
+                        <FolderOpen aria-hidden="true" size={17} />
                       </span>
                       <span className="ob-ws-main">
                         <span className="ob-ws-title-row">
@@ -913,7 +913,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                         </span>
                       </span>
                       <span className="ob-ws-check" aria-hidden="true">
-                        {active && <Check size={13} strokeWidth={3} />}
+                        {active && <Check aria-hidden="true" size={13} strokeWidth={3} />}
                       </span>
                     </button>
                   );
@@ -924,7 +924,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
             <div className="ob-ws-tools">
               <Button
                 variant="secondary"
-                icon={<FolderOpen size={15} />}
+                icon={<FolderOpen aria-hidden="true" size={15} />}
                 loading={wsBusy === 'pick' || wsBusy === 'create'}
                 disabled={saving || finishing !== null || wsBusy !== null}
                 onClick={() => void handlePickDirectory()}
@@ -937,7 +937,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
             {wsNotice && (
               <div className="ob-banner is-info" role="status">
                 <span className="ob-banner-icon" aria-hidden="true">
-                  <Info size={16} />
+                  <Info aria-hidden="true" size={16} />
                 </span>
                 <div className="ob-banner-text">
                   <span>{wsNotice}</span>
@@ -955,7 +955,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
             {selectedWs && (
               <div className="ob-ws-current" role="status" aria-live="polite">
                 <span className="ob-ws-current-icon" aria-hidden="true">
-                  <CheckCircle2 size={16} />
+                  <CheckCircle2 aria-hidden="true" size={16} />
                 </span>
                 <div className="ob-ws-current-text">
                   <span className="ob-ws-current-label">当前选中的工作区</span>
@@ -982,7 +982,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
             {step > 1 ? (
               <Button
                 variant="ghost"
-                icon={<ArrowLeft size={14} />}
+                icon={<ArrowLeft aria-hidden="true" size={14} />}
                 disabled={locked}
                 onClick={() => goTo((step - 1) as Step)}
               >
@@ -998,7 +998,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                 <Button variant="ghost" className="ob-later" loading={finishing === 'skip'} disabled={locked && finishing !== 'skip'} onClick={() => void handleSkip()}>
                   {finishing === 'skip' ? '正在跳过…' : '先逛逛，稍后设置'}
                 </Button>
-                <Button variant="primary" className="ob-cta" icon={<ArrowRight size={15} />} disabled={locked} onClick={() => goTo(2)}>
+                <Button variant="primary" className="ob-cta" icon={<ArrowRight aria-hidden="true" size={15} />} disabled={locked} onClick={() => goTo(2)}>
                   开始设置
                 </Button>
               </>
@@ -1014,7 +1014,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                   className="ob-cta"
                   type="submit"
                   form="ob-provider-form"
-                  icon={<ArrowRight size={15} />}
+                  icon={<ArrowRight aria-hidden="true" size={15} />}
                   loading={saving}
                   disabled={locked || !preset || !catalog}
                 >
@@ -1027,7 +1027,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
               <Button
                 variant="primary"
                 className="ob-cta"
-                icon={<Sparkles size={15} />}
+                icon={<Sparkles aria-hidden="true" size={15} />}
                 loading={finishing === 'finish'}
                 disabled={locked}
                 onClick={() => void handleFinish()}

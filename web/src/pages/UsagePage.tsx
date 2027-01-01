@@ -70,7 +70,7 @@ export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
           </button>
         ))}
       </div>
-      <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
+      <Button variant="ghost" size="sm" icon={<RefreshCw aria-hidden="true" size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
         刷新
       </Button>
     </>
@@ -84,7 +84,7 @@ export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
             <div className="embed-head-main">
               <h2 className="embed-title">
                 <span className="embed-icon" aria-hidden="true">
-                  <BarChart3 size={16} />
+                  <BarChart3 aria-hidden="true" size={16} />
                 </span>
                 用量与成本
               </h2>
@@ -98,7 +98,7 @@ export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
       ) : (
         <header className="ins-head">
           <div>
-            <div className="ins-eyebrow"><BarChart3 size={13} /> 模型调用账本 · 本地估算</div>
+            <div className="ins-eyebrow"><BarChart3 aria-hidden="true" size={13} /> 模型调用账本 · 本地估算</div>
             <h1>用量与成本</h1>
             <p>每一次模型调用（对话、规划、执行、验证、压缩、记忆提炼）都会记账。成本优先按随包内置模型目录自动计价，手动填写的参考价优先覆盖；目录未收录且未填价的调用明确记为「未定价」，不猜价。实际账单以供应商为准。</p>
           </div>
@@ -119,17 +119,17 @@ export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
         <>
           <section className="ins-stats ins-stats-5" aria-label="用量概览">
             <div className="ins-stat ins-stat-accent">
-              <span className="ins-stat-label"><Zap size={12} /> 今日调用</span>
+              <span className="ins-stat-label"><Zap aria-hidden="true" size={12} /> 今日调用</span>
               <strong>{data.today.calls}</strong>
               <span className="ins-stat-sub">{fmt(data.today.totalTokens)} tokens · 估算 {money(data.today.costUsd)}</span>
             </div>
             <div className="ins-stat">
-              <span className="ins-stat-label"><Activity size={12} /> 近 {data.days} 天调用</span>
+              <span className="ins-stat-label"><Activity aria-hidden="true" size={12} /> 近 {data.days} 天调用</span>
               <strong>{t.calls}</strong>
               <span className="ins-stat-sub">输入 {fmt(t.promptTokens)} · 输出 {fmt(t.completionTokens)}</span>
             </div>
             <div className="ins-stat">
-              <span className="ins-stat-label"><Coins size={12} /> 估算成本</span>
+              <span className="ins-stat-label"><Coins aria-hidden="true" size={12} /> 估算成本</span>
               <strong>{money(t.costUsd)}</strong>
               <span className="ins-stat-sub">{t.pricedCalls} 次已定价{t.unpricedCalls > 0 ? ` · ${t.unpricedCalls} 次未定价` : ''}</span>
               {pricingRows.length > 0 && (
@@ -137,12 +137,12 @@ export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
               )}
             </div>
             <div className="ins-stat">
-              <span className="ins-stat-label"><TrendingDown size={12} /> 缓存命中</span>
+              <span className="ins-stat-label"><TrendingDown aria-hidden="true" size={12} /> 缓存命中</span>
               <strong>{cacheRate}%</strong>
               <span className="ins-stat-sub">{fmt(t.cachedTokens)} cached tokens · 推理 {fmt(t.reasoningTokens)}</span>
             </div>
             <div className="ins-stat">
-              <span className="ins-stat-label"><Brain size={12} /> 记忆与压缩节省</span>
+              <span className="ins-stat-label"><Brain aria-hidden="true" size={12} /> 记忆与压缩节省</span>
               <strong>{fmt(data.savings.tokensSaved)}</strong>
               <span className="ins-stat-sub">压缩 {data.savings.compactions} 次 · 记忆 {data.savings.memories} 条 / 引用 {data.savings.memoryUses} 次</span>
             </div>
@@ -152,7 +152,7 @@ export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
             <section className="ins-card ins-cost-card" aria-label="成本归因与预算预警">
               <div className="ins-card-head">
                 <div>
-                  <h2><ShieldAlert size={14} /> 成本归因与预算预警</h2>
+                  <h2><ShieldAlert aria-hidden="true" size={14} /> 成本归因与预算预警</h2>
                   <p>近 {cost.days} 天成本按任务与模型归因；任务预算为累计口径，未定价调用不计入估算成本，但会单独提示。价格来源：自动目录 / 手动覆盖 / 未定价。</p>
                 </div>
                 <div className="ins-cost-head-actions">
@@ -178,21 +178,21 @@ export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
                       href={api.costReportExportUrl(cost.days, 'markdown', false)}
                       title="导出当前区间的 Markdown 成本摘要（含任务标题）"
                     >
-                      <Download size={12} /> Markdown
+                      <Download aria-hidden="true" size={12} /> Markdown
                     </a>
                     <a
                       className="ins-cost-export"
                       href={api.costReportExportUrl(cost.days, 'markdown', true)}
                       title="隐藏任务名称，只保留用量与成本"
                     >
-                      <Shield size={12} /> 脱敏摘要
+                      <Shield aria-hidden="true" size={12} /> 脱敏摘要
                     </a>
                     <a
                       className="ins-cost-export"
                       href={api.costReportExportUrl(cost.days, 'csv', true)}
                       title="按任务导出脱敏 CSV，可用表格软件打开"
                     >
-                      <Shield size={12} /> 脱敏 CSV
+                      <Shield aria-hidden="true" size={12} /> 脱敏 CSV
                     </a>
                   </div>
                 </div>
@@ -202,7 +202,7 @@ export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
                 <div className="ins-cost-alerts" role="list">
                   {cost.alerts.slice(0, 6).map((a, i) => (
                     <div key={`${a.kind}-${i}`} className={cx('ins-cost-alert', `is-${a.kind}`)} role="listitem">
-                      <AlertTriangle size={13} />
+                      <AlertTriangle aria-hidden="true" size={13} />
                       <div>
                         <strong>{a.title}</strong>
                         <span>{a.detail}</span>
@@ -261,7 +261,7 @@ export function UsagePage({ embedded = false }: { embedded?: boolean } = {}) {
 
           {t.calls === 0 ? (
             <EmptyState
-              icon={<BarChart3 size={22} />}
+              icon={<BarChart3 aria-hidden="true" size={22} />}
               title="还没有模型调用记录"
               description={`近 ${data.days} 天没有产生模型调用。去对话页发一条消息，或到看板创建任务，调用后这里会自动出现账本与成本估算。`}
             />

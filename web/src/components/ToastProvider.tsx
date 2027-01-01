@@ -68,11 +68,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           {items.map((t) => (
             <div key={t.id} className={`toast toast-${t.kind}`} role={t.kind === 'error' ? 'alert' : 'status'}>
               <span className="toast-icon" aria-hidden="true">
-                {t.kind === 'success' ? <CheckCircle2 size={16} /> : t.kind === 'error' ? <XCircle size={16} /> : <Info size={16} />}
+                {t.kind === 'success' ? <CheckCircle2 aria-hidden="true" size={16} /> : t.kind === 'error' ? <XCircle aria-hidden="true" size={16} /> : <Info aria-hidden="true" size={16} />}
               </span>
               <span className="toast-message">{t.message}</span>
-              <button type="button" className="toast-close" aria-label="关闭通知" onClick={() => dismiss(t.id)}>
-                <X size={14} />
+              <button type="button" className="toast-close" aria-label="关闭通知" title="关闭通知" onClick={() => dismiss(t.id)}>
+                <X aria-hidden="true" size={14} />
               </button>
             </div>
           ))}

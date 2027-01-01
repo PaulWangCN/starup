@@ -273,7 +273,7 @@ export function WebSearchPanel() {
           <Button
             variant="secondary"
             size="sm"
-            icon={<RefreshCw size={13} />}
+            icon={<RefreshCw aria-hidden="true" size={13} />}
             loading={loading}
             onClick={() => void load()}
           >
@@ -482,7 +482,7 @@ export function WebSearchPanel() {
             <Button
               variant="secondary"
               size="sm"
-              icon={<Search size={13} />}
+              icon={<Search aria-hidden="true" size={13} />}
               loading={testing}
               onClick={() => void runTest()}
             >

@@ -35,13 +35,13 @@ function ToolChips({ toolCalls }: { toolCalls: UiToolCall[] }) {
           title={toolCallTitle(call)}
         >
           {call.success === false ? (
-            <X size={11} />
+            <X aria-hidden="true" size={11} />
           ) : call.success ? (
-            <Check size={11} />
+            <Check aria-hidden="true" size={11} />
           ) : (
-            <Loader2 size={11} className="tc-spin" />
+            <Loader2 aria-hidden="true" size={11} className="tc-spin" />
           )}
-          <Terminal size={11} />
+          <Terminal aria-hidden="true" size={11} />
           {call.name}
         </span>
       ))}
@@ -181,7 +181,7 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
         worker ? (
           <div className="tc-detail-head">
             <span className={cx('tc-detail-avatar', `is-${meta.tone}`)} aria-hidden="true">
-              <Bot size={20} />
+              <Bot aria-hidden="true" size={20} />
             </span>
             <div className="tc-detail-title">
               <div className="tc-detail-name-row">
@@ -206,7 +206,7 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
         <div className="tc-detail">
           {worker.error && (
             <div className="tc-detail-error" role="alert">
-              <AlertTriangle size={14} />
+              <AlertTriangle aria-hidden="true" size={14} />
               <div>
                 <strong>执行错误</strong>
                 <p>{worker.error}</p>
@@ -218,25 +218,25 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
             <div className="tc-detail-grid">
               <div className="tc-detail-fact">
                 <span className="tc-detail-fact-label">
-                  <GitBranch size={12} /> 独立分支
+                  <GitBranch aria-hidden="true" size={12} /> 独立分支
                 </span>
                 <code>{worker.branch || '共享任务工作目录'}</code>
               </div>
               <div className="tc-detail-fact">
                 <span className="tc-detail-fact-label">
-                  <FolderOpen size={12} /> 工作目录
+                  <FolderOpen aria-hidden="true" size={12} /> 工作目录
                 </span>
                 <code title={worker.cwd}>{worker.cwd || '—'}</code>
               </div>
               <div className="tc-detail-fact">
                 <span className="tc-detail-fact-label">
-                  <Clock size={12} /> 最近更新
+                  <Clock aria-hidden="true" size={12} /> 最近更新
                 </span>
                 <span>{fmtTime(worker.updatedAt || worker.createdAt)}</span>
               </div>
               <div className="tc-detail-fact">
                 <span className="tc-detail-fact-label">
-                  <Clock size={12} /> 创建 / 合并
+                  <Clock aria-hidden="true" size={12} /> 创建 / 合并
                 </span>
                 <span>
                   {fmtTime(worker.createdAt)}
@@ -252,7 +252,7 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
                 <h3>汇报摘要</h3>
                 {worker.status === 'running' && (
                   <span className="tc-detail-running">
-                    <Loader2 size={12} className="tc-spin" /> 正在执行
+                    <Loader2 aria-hidden="true" size={12} className="tc-spin" /> 正在执行
                   </span>
                 )}
               </div>
@@ -290,7 +290,7 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
                 disabled={!sessionId || loading}
                 title="刷新该子代理的执行记录"
               >
-                <RefreshCw size={12} className={cx(loading && 'tc-spin')} /> 刷新
+                <RefreshCw aria-hidden="true" size={12} className={cx(loading && 'tc-spin')} /> 刷新
               </button>
             </div>
 
@@ -299,12 +299,12 @@ export function TeamWorkerDetail({ worker, onClose }: TeamWorkerDetailProps) {
             )}
             {sessionId && loading && messages.length === 0 && (
               <p className="tc-detail-placeholder">
-                <Loader2 size={13} className="tc-spin" /> 正在读取子代理执行记录…
+                <Loader2 aria-hidden="true" size={13} className="tc-spin" /> 正在读取子代理执行记录…
               </p>
             )}
             {sessionId && error && (
               <p className="tc-detail-inline-error">
-                <AlertTriangle size={12} /> {error}
+                <AlertTriangle aria-hidden="true" size={12} /> {error}
               </p>
             )}
             {sessionId && !loading && !error && messages.length === 0 && (

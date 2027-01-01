@@ -145,7 +145,7 @@ export function CreateTaskModal({
             <Button variant="secondary" onClick={onClose} disabled={saving}>
               取消
             </Button>
-            <Button variant="primary" icon={<Sparkles size={15} />} onClick={() => void submit()} loading={saving} disabled={submitDisabled}>
+            <Button variant="primary" icon={<Sparkles aria-hidden="true" size={15} />} onClick={() => void submit()} loading={saving} disabled={submitDisabled}>
               创建并开始执行
             </Button>
           </>
@@ -201,7 +201,7 @@ export function CreateTaskModal({
                     </option>
                   ))}
                 </Select>
-                <Button variant="ghost" size="sm" icon={<Plus size={13} />} onClick={() => setWsModalOpen(true)} disabled={saving}>
+                <Button variant="ghost" size="sm" icon={<Plus aria-hidden="true" size={13} />} onClick={() => setWsModalOpen(true)} disabled={saving}>
                   添加
                 </Button>
               </div>

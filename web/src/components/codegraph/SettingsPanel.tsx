@@ -61,7 +61,7 @@ export function SettingsPanel({ status, onUpdate }: SettingsPanelProps) {
       <div className="cg-panel-head">
         <div>
           <h2>
-            <SlidersHorizontal size={15} />
+            <SlidersHorizontal aria-hidden="true" size={15} />
             Agent 接入
           </h2>
           <p>控制代码图谱是否对 Agent 开放；设置对所有工作区生效。</p>
@@ -158,7 +158,7 @@ export function SettingsPanel({ status, onUpdate }: SettingsPanelProps) {
 
       <div className={cx('cg-explain', !settings.enabled && 'is-muted')}>
         <span className="cg-explain-title">
-          <Sparkles size={12} />
+          <Sparkles aria-hidden="true" size={12} />
           启用后 Agent 可以
         </span>
         <ul>

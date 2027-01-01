@@ -230,12 +230,12 @@ export function McpPage({ embedded = false }: { embedded?: boolean } = {}) {
   const headActions = (
     <>
       <IconButton label="刷新 MCP 列表" variant="ghost" onClick={() => void load()} loading={loading && list.length > 0}>
-        <RefreshCw size={15} />
+        <RefreshCw aria-hidden="true" size={15} />
       </IconButton>
-      <Button variant="secondary" icon={<Download size={14} />} onClick={() => setImportOpen(true)}>
+      <Button variant="secondary" icon={<Download aria-hidden="true" size={14} />} onClick={() => setImportOpen(true)}>
         从 OpenCode 导入
       </Button>
-      <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
+      <Button variant="primary" icon={<Plus aria-hidden="true" size={15} />} onClick={openCreate}>
         添加服务
       </Button>
     </>
@@ -270,7 +270,7 @@ export function McpPage({ embedded = false }: { embedded?: boolean } = {}) {
             <div className="embed-head-main">
               <h2 className="embed-title">
                 <span className="embed-icon" aria-hidden="true">
-                  <Plug size={16} />
+                  <Plug aria-hidden="true" size={16} />
                 </span>
                 MCP 服务
                 {titleBadges}
@@ -285,7 +285,7 @@ export function McpPage({ embedded = false }: { embedded?: boolean } = {}) {
           <div className="page-head-main">
             <div className="page-title-row">
               <span className="page-title-icon" aria-hidden="true">
-                <Plug size={18} />
+                <Plug aria-hidden="true" size={18} />
               </span>
               <h1 className="page-title">MCP 服务</h1>
               {titleBadges}
@@ -311,15 +311,15 @@ export function McpPage({ embedded = false }: { embedded?: boolean } = {}) {
       ) : list.length === 0 ? (
         <div className="mcp-empty">
           <EmptyState
-            icon={<Plug size={28} />}
+            icon={<Plug aria-hidden="true" size={28} />}
             title="还没有 MCP 服务"
             description="MCP 服务为 Agent 提供外部工具（文件系统、数据库、搜索等）。添加 stdio 本地服务或 HTTP / SSE 远端服务，也可以从 OpenCode 配置一键导入。"
             action={
               <div className="empty-actions">
-                <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
+                <Button variant="primary" icon={<Plus aria-hidden="true" size={15} />} onClick={openCreate}>
                   添加服务
                 </Button>
-                <Button variant="secondary" icon={<Download size={14} />} onClick={() => setImportOpen(true)}>
+                <Button variant="secondary" icon={<Download aria-hidden="true" size={14} />} onClick={() => setImportOpen(true)}>
                   从 OpenCode 导入
                 </Button>
               </div>
@@ -454,7 +454,7 @@ export function McpPage({ embedded = false }: { embedded?: boolean } = {}) {
                       <Button
                         variant="secondary"
                         size="sm"
-                        icon={<Square size={12} />}
+                        icon={<Square aria-hidden="true" size={12} />}
                         loading={cardBusy === 'stop'}
                         disabled={anyBusy && cardBusy !== 'stop'}
                         onClick={() => void runAction(server, 'stop')}
@@ -466,7 +466,7 @@ export function McpPage({ embedded = false }: { embedded?: boolean } = {}) {
                       <Button
                         variant="secondary"
                         size="sm"
-                        icon={<RotateCcw size={13} />}
+                        icon={<RotateCcw aria-hidden="true" size={13} />}
                         loading={cardBusy === 'restart'}
                         disabled={(anyBusy && cardBusy !== 'restart') || st === 'starting'}
                         onClick={() => void runAction(server, 'restart')}
@@ -478,7 +478,7 @@ export function McpPage({ embedded = false }: { embedded?: boolean } = {}) {
                       <Button
                         variant={st === 'error' ? 'secondary' : 'primary'}
                         size="sm"
-                        icon={<Play size={13} />}
+                        icon={<Play aria-hidden="true" size={13} />}
                         loading={cardBusy === 'start'}
                         disabled={(anyBusy && cardBusy !== 'start') || !server.enabled}
                         title={!server.enabled ? '服务已停用，请先启用' : undefined}
@@ -490,18 +490,18 @@ export function McpPage({ embedded = false }: { embedded?: boolean } = {}) {
                     <Button
                       variant="ghost"
                       size="sm"
-                      icon={<ScrollText size={13} />}
+                      icon={<ScrollText aria-hidden="true" size={13} />}
                       onClick={() => setLogsId(server.id)}
                     >
                       日志{server.logs?.length ? ` (${server.logs.length})` : ''}
                     </Button>
-                    <Button variant="ghost" size="sm" icon={<Pencil size={13} />} onClick={() => openEdit(server)}>
+                    <Button variant="ghost" size="sm" icon={<Pencil aria-hidden="true" size={13} />} onClick={() => openEdit(server)}>
                       编辑
                     </Button>
                     <Button
                       variant="danger-ghost"
                       size="sm"
-                      icon={<Trash2 size={13} />}
+                      icon={<Trash2 aria-hidden="true" size={13} />}
                       onClick={() => {
                         setDeleteError(null);
                         setDeleting(server);

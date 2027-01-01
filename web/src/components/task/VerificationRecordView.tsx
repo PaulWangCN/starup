@@ -22,11 +22,11 @@ function FindingItem({ f }: { f: VerificationFinding }) {
     <li className={cx('task-verify-finding', `sev-${f.severity}`, `disp-${f.disposition}`, blocking && 'is-blocking')}>
       <div className="task-verify-finding-head">
         <span className={cx('task-verify-badge', `sev-${f.severity}`)}>
-          {f.severity === 'important' ? <AlertTriangle size={11} /> : <Check size={11} />}
+          {f.severity === 'important' ? <AlertTriangle aria-hidden="true" size={11} /> : <Check aria-hidden="true" size={11} />}
           {findingSeverityLabel(f.severity)}
         </span>
         <span className={cx('task-verify-badge', `disp-${f.disposition}`)}>{findingDispositionLabel(f.disposition)}</span>
-        {blocking ? <X size={12} className="task-verify-finding-x" /> : null}
+        {blocking ? <X aria-hidden="true" size={12} className="task-verify-finding-x" /> : null}
         <span className="task-verify-finding-title">{f.title || '（未填写问题标题）'}</span>
       </div>
       <div className="task-verify-finding-loc">

@@ -34,7 +34,7 @@ export function RateLimitBanner({ info, compact = false }: { info: RateLimitWait
   return (
     <div className={`rl-banner${compact ? ' rl-banner--compact' : ''}`} role="status" aria-live="polite">
       <span className="rl-icon" aria-hidden="true">
-        <Hourglass size={16} strokeWidth={2.2} />
+        <Hourglass aria-hidden="true" size={16} strokeWidth={2.2} />
       </span>
       <div className="rl-body">
         <div className="rl-title">
