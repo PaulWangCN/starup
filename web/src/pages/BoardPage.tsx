@@ -469,19 +469,6 @@ export function BoardPage() {
   const visibleCancelled = grouped.cancelled.slice(0, cancelledVisible);
 
   const inboxTotal = inbox?.total ?? 0;
-  const myTasks = useMemo(() => new Set(boardTasks.map((t) => t.id)), [boardTasks]);
-  // 只统计归属看板任务（myTasks）的收件箱条目；对话类提问（targetKind='chat'）不属于任何看板任务，不参与计数。
-  const boardInboxCount = inbox
-    ? inbox.groups.reduce(
-        (n, g) =>
-          n +
-          g.items.filter(
-            (it) =>
-              (it.targetKind ?? 'task') !== 'chat' && myTasks.has(it.taskId),
-          ).length,
-        0,
-      )
-    : 0;
 
   const handleCreated = (task: Session) => {
     // 新建后直接进入任务主页，总控会在任务对话里立即开始推进。
@@ -501,6 +488,26 @@ export function BoardPage() {
           <p className="page-desc">每个任务只回答三件事：现在到哪一步、进展如何、是否在等你。</p>
         </div>
         <div className="page-head-actions">
+          <label className="ov-search">
+            <Search size={13} aria-hidden="true" />
+            <input
+              value={query}
+              placeholder="搜索任务、工作区或状态…"
+              aria-label="搜索任务"
+              spellCheck={false}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {searching && (
+              <span className="ov-search-count">
+                匹配 {filteredTasks.length} / {boardTasks.length}
+              </span>
+            )}
+            {query && (
+              <button type="button" aria-label="清空搜索" title="清空搜索" onClick={() => setQuery('')}>
+                <X size={12} />
+              </button>
+            )}
+          </label>
           {inbox && inboxTotal > 0 && (
             <button type="button" className="ov-inbox-cta" onClick={() => navigate('/inbox')}>
               <InboxIcon size={15} />
@@ -518,32 +525,6 @@ export function BoardPage() {
           </Button>
         </div>
       </header>
-
-      <div className="ov-board-bar">
-        <span className="ov-board-name">
-          <Sparkles size={13} /> 统一进度总览
-        </span>
-        <span className="ov-board-desc">所有任务按阶段自动归档，无需配置流水线</span>
-        <label className="ov-search">
-          <Search size={13} aria-hidden="true" />
-          <input
-            value={query}
-            placeholder="搜索任务、工作区或状态…"
-            aria-label="搜索任务"
-            spellCheck={false}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {query && (
-            <button type="button" aria-label="清空搜索" title="清空搜索" onClick={() => setQuery('')}>
-              <X size={12} />
-            </button>
-          )}
-        </label>
-        <span className="ov-board-meta">
-          {searching ? `匹配 ${filteredTasks.length} / ${boardTasks.length}` : `${boardTasks.length} 个任务`}
-        </span>
-        {boardInboxCount > 0 && <span className="ov-board-tag is-wait">本看板 {boardInboxCount} 件待办</span>}
-      </div>
 
       {error && (
         <div className="ov-error" role="alert">

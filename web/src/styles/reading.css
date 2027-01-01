@@ -88,7 +88,7 @@ html[data-density='compact'] .msg-foot {
 }
 
 html[data-density='compact'] .task-page {
-  padding: 14px 22px 40px;
+  padding: 14px 22px 12px;
 }
 
 html[data-density='compact'] .task-overview {

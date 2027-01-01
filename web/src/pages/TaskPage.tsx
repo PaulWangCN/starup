@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   Check,
+  CheckCheck,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -54,7 +55,7 @@ import {
   taskStatusDisplayLabel,
 } from '../lib/taskStatusText';
 import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
-import { parseVerificationRecord, stripVerificationBlock } from '../lib/verification';
+import { parseVerificationRecord, sortNewestFirst, stripVerificationBlock } from '../lib/verification';
 import { VerificationRecordView } from '../components/task/VerificationRecordView';
 import {
   type Session,
@@ -401,6 +402,19 @@ export function TaskPage({ taskId }: { taskId: string }) {
       '已接受交付；代码仍保留在任务分支 / 工作树，可在「与总控对话」里让总控提交、合并或推送',
     );
 
+  // 确认完成：任务卡在中间状态时的强制收口——无条件置为已完成并停止正在执行的流程；不执行任何 git 操作。
+  const forceComplete = () => {
+    const ok = window.confirm(
+      '确认把这个任务标记为已完成？\n\n任务会立即置为「已完成」，正在执行的流程会被停止；不执行任何 git 操作，代码仍保留在任务分支 / 工作树。',
+    );
+    if (!ok) return;
+    void run(
+      'force-complete',
+      () => api.forceCompleteTask(taskId),
+      '已确认完成；代码仍保留在任务分支 / 工作树，可在「与总控对话」里让总控提交、合并或推送',
+    );
+  };
+
   // ---------- 只读验证连续多轮未通过：页头三选一决策（继续修复 / 打回重做 / 验收当前交付） ----------
   const continueVerification = () =>
     run('verification-continue', () => api.verificationContinue(taskId), '已让 AI 继续修复');
@@ -440,11 +454,16 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const acceptedAt = wf?.acceptedAt ?? null;
   const reviewArtifacts = (wf?.artifacts ?? []).filter((a) => a.type === 'review');
   // 验证区逐条结果：优先解析 review 产物末尾的结构化验证记录，旧产物回退到逐条验收结果块。
-  const reviewArtifactViews = reviewArtifacts.map((a) => {
+  // 展示顺序最新在前（最新一轮在最上、历史轮次向下）；接口按时间升序返回，这里只影响验证页渲染，不动其它按升序取末条的逻辑。
+  const reviewArtifactViews = sortNewestFirst(reviewArtifacts, (a) => a.createdAt).map((a) => {
     const { body, grades } = splitReviewGrades(a.content);
     return { artifact: a, body: stripVerificationBlock(body), grades, record: parseVerificationRecord(a.content) };
   });
-  const reviewRuns = (wf?.runs ?? []).filter((r) => r.kind === 'review');
+  // 评审运行 pill 行与验证记录同一阅读顺序：最新在前。其余使用处只有「是否有评审运行中」判断，对顺序不敏感。
+  const reviewRuns = sortNewestFirst(
+    (wf?.runs ?? []).filter((r) => r.kind === 'review'),
+    (r) => r.startedAt,
+  );
   const ended = phase === 'done' || phase === 'cancelled';
   const pausedState = rawPhase === 'paused' || plan?.status === 'paused';
   const isPaused = !!plan?.pauseKind || pausedState;
@@ -605,6 +624,18 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <Button variant="ghost" size="sm" icon={<RefreshCw size={13} />} onClick={() => void load(true)}>
               刷新
             </Button>
+            {phase !== 'done' && (
+              <Button
+                variant="secondary"
+                size="sm"
+                icon={<CheckCheck size={13} />}
+                disabled={busy !== null}
+                onClick={() => forceComplete()}
+                title="无条件把任务标记为已完成，并停止正在执行的流程；不执行任何 git 操作"
+              >
+                确认完成
+              </Button>
+            )}
             {running && wf?.canPause && (
               <Button variant="secondary" size="sm" icon={<Pause size={13} />} disabled={busy !== null} onClick={() => void act('pause')}>
                 暂停
@@ -679,7 +710,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
         </div>
       </header>
 
-      {showRelations && (
+      {(showRelations || showCheckpoints) && (
+        <div className="task-page-top">
+          {showRelations && (
         <section className="task-card task-rel-card">
           <div className="task-card-head">
             <div className="task-card-title">
@@ -769,9 +802,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
             </div>
           </div>
         </section>
-      )}
+          )}
 
-      {showCheckpoints && (
+          {showCheckpoints && (
         <section className="task-card task-ckpt-card">
           <div className="task-card-head">
             <div className="task-card-title">
@@ -846,6 +879,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
             )}
           </div>
         </section>
+          )}
+        </div>
       )}
 
       <nav className="task-tabs" aria-label="任务视图">
@@ -1105,6 +1140,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
       )}
 
       {tab === 'verify' && (
+        <div className="task-tab-scroll">
         <section className="task-card">
           <div className="task-card-head">
             <div className="task-card-title">
@@ -1183,9 +1219,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
             ))}
           </div>
         </section>
+        </div>
       )}
 
       {tab === 'artifacts' && (
+        <div className="task-tab-scroll">
         <section className="task-card">
           <div className="task-card-head">
             <div className="task-card-title">
@@ -1226,6 +1264,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               })}
           </ul>
         </section>
+        </div>
       )}
       <Modal
         open={teamOpen}

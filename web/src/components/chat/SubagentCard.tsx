@@ -289,7 +289,7 @@ function SubagentDetailModal({
               </button>
             </div>
           ) : hasTranscript ? (
-            <SubagentTranscript messages={run.messages} live={run.live} />
+            <SubagentTranscript messages={run.messages} live={run.live} running={phase === 'running'} />
           ) : (
             <div className="subagent-placeholder">
               {phase === 'running' ? '子代理执行中，尚无执行记录…' : '暂无执行记录'}
@@ -314,15 +314,25 @@ function SubagentDetailModal({
   );
 }
 
-function SubagentTranscript({ messages, live }: { messages: UiMessage[]; live: LiveState | null }) {
+function SubagentTranscript({
+  messages,
+  live,
+  running,
+}: {
+  messages: UiMessage[];
+  live: LiveState | null;
+  /** 子代理是否仍在运行：运行中的尾组不折叠 */
+  running: boolean;
+}) {
   // 运行中每 1.5s 轮询一次 messages：切片与分组都按 messages 记忆，避免每次渲染重新计算。
   const shown = useMemo(
     () => (messages.length > TRANSCRIPT_LIMIT ? messages.slice(-TRANSCRIPT_LIMIT) : messages),
     [messages],
   );
   // 执行过程折叠：同一 runId 的中间消息 + 最终回答收成一个 process 项；
-  // 运行中 / 被停止 / 没有最终回答的组逐条输出，外观与折叠前一致。
-  const items = useMemo(() => buildChatRenderItems(shown), [shown]);
+  // 运行中的尾组不折叠（running 由 phase === 'running' 传入），实时进度不被收起；
+  // 已结束但没有最终回答的组（被停止 / 输出达到长度上限 / 迭代用尽）折叠前缀，最后一条单独输出。
+  const items = useMemo(() => buildChatRenderItems(shown, { running }), [shown, running]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [following, setFollowing] = useState(true);
 
@@ -349,8 +359,9 @@ function SubagentTranscript({ messages, live }: { messages: UiMessage[]; live: L
         {items.map((item) => {
           if (item.kind === 'message') return <SubagentMessage key={item.key} message={item.message} />;
           // 已折叠的一轮：先折叠条（过程消息 + 最终回答自身的 reasoning），再在下方正常显示最终回答。
-          // key 用 item.key（process:${runId}:${final.id}），轮询刷新时保持展开状态不丢。
-          const finalReasoning = nonEmptyReasoning(item.final);
+          // 未以最终回答收尾的组没有 item.final，折叠条下方不渲染任何东西（最后一条由 message 项负责）。
+          // key 用 item.key（process:${runId}:${末条 id}），轮询刷新时保持展开状态不丢。
+          const finalReasoning = item.final ? nonEmptyReasoning(item.final) : null;
           return (
             <Fragment key={item.key}>
               <ProcessFoldGroup stats={item.stats} className="subagent-process-fold">
@@ -363,7 +374,7 @@ function SubagentTranscript({ messages, live }: { messages: UiMessage[]; live: L
                   </div>
                 )}
               </ProcessFoldGroup>
-              <SubagentMessage message={item.final} />
+              {item.final && <SubagentMessage message={item.final} />}
             </Fragment>
           );
         })}

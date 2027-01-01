@@ -3,21 +3,41 @@
    设计语言：安静、层级清晰、只突出当前状态与「等你处理」。
    ───────────────────────────────────────────────────────────── */
 
+/* 定高分区滚动：页面自身不滚动，滚动发生在各自的内容区
+   （顶部面板区 .task-page-top / 对话消息 .chat-scroll / 右栏 .task-col-side /
+   verify·artifacts 的 .task-tab-scroll），对话输入框因此常驻视口底部。 */
 .task-page {
   flex: 1;
   width: 100%;
   height: 100%;
   min-height: 0;
-  overflow-y: auto;
-  padding: 22px 30px 56px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 22px 30px 14px;
 }
 
 /* ---------- 头部 ---------- */
 .task-head {
+  flex: none;
   display: flex;
   flex-direction: column;
   gap: 10px;
   margin-bottom: 14px;
+}
+
+/* 顶部可选面板（关系图 / 检查点）：内容可能很高，限高后自己滚动，不挤掉下方概览区。 */
+.task-page-top {
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-bottom: 14px;
+  padding-right: 4px;
 }
 
 .task-head-top {
@@ -163,31 +183,9 @@
   min-width: 0;
 }
 
-/* 页头 meta 行内的暂停原因小标签（不进入主列，避免顶动布局）。 */
-.task-meta-paused {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 320px;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--text-3);
-  flex: 0 1 auto;
-}
-.task-meta-paused > svg {
-  flex: 0 0 auto;
-}
-.task-meta-paused-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* ---------- Tabs ---------- */
 .task-tabs {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -253,11 +251,16 @@
 }
 
 /* ---------- 两栏布局 ---------- */
+/* 概览占满页面剩余高度：主列 = 任务内容滚动区 + 常驻底部的对话区；右栏自己滚动。 */
 .task-overview {
+  flex: 1 1 auto;
+  min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 300px;
+  /* 行高必须显式定成「占满剩余高度」：隐式 auto 行会被内容撑开，主列/右栏的滚动区就不会限高。 */
+  grid-template-rows: minmax(0, 1fr);
   gap: 16px;
-  align-items: flex-start;
+  align-items: stretch;
 }
 
 .task-col-main,
@@ -266,6 +269,22 @@
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+  min-height: 0;
+}
+
+.task-col-side {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+}
+
+/* verify / artifacts 两个 tab 的内容区：自己滚动，页面不再整页滚动 */
+.task-tab-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
 }
 
 .task-card {
@@ -359,29 +378,9 @@
   transition: width 0.45s var(--ease-out);
 }
 
-/* ---------- 输入框（预算编辑等） ---------- */
+/* ---------- 计划：草稿编辑 ---------- */
 
-.task-input {
-  width: 100%;
-  background: var(--bg-input);
-  border: 1px solid var(--border-input);
-  border-radius: 8px;
-  padding: 8px 10px;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: var(--text);
-  font-family: inherit;
-  transition: border-color var(--t-fast) ease, box-shadow var(--t-fast) ease;
-}
-.task-input::placeholder {
-  color: var(--text-4);
-}
-.task-input:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
-}
-
+.task-input,
 .task-textarea {
   width: 100%;
   background: var(--bg-input);
@@ -393,16 +392,20 @@
   color: var(--text);
   font-family: inherit;
   transition: border-color var(--t-fast) ease, box-shadow var(--t-fast) ease;
-  resize: vertical;
-  min-height: 54px;
 }
+.task-input::placeholder,
 .task-textarea::placeholder {
   color: var(--text-4);
 }
+.task-input:focus,
 .task-textarea:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: var(--focus-ring);
+}
+.task-textarea {
+  resize: vertical;
+  min-height: 54px;
 }
 
 .task-icon-btn {
@@ -839,11 +842,11 @@
 
 /* 结构化验证记录（review 产物）：findings 分组与状态徽标 */
 .task-verify-record {
+  background: var(--bg-panel);
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 11px 12px;
-  background: var(--bg-panel);
   font-size: 12.5px;
   line-height: 1.65;
   color: var(--text-2);
@@ -1127,6 +1130,8 @@
 
 /* ---------- 状态占位 ---------- */
 .task-loading {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1137,6 +1142,13 @@
 }
 
 .task-empty {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   padding: 18px 8px;
   text-align: center;
   font-size: 12.5px;
@@ -1153,10 +1165,54 @@
 }
 
 /* ---------- 响应式 ---------- */
-@media (max-width: 1180px) {
-  .task-overview {
-    grid-template-columns: minmax(0, 1fr);
+/* 单列窄屏（≤1180px）或极矮视口（≤520px 高）：主列 / 右栏 / 对话已没有可分给两栏的竖向高度
+   （两行 grid 或定高面板都会把任务内容压成 0 高或把输入框挤出视口）。
+   统一退化为「整页滚动 + 对话卡片 sticky 贴住滚动视口底部」：
+   - .task-overview / .task-col-main 用 display: contents，让 右栏 / 对话卡片 直接成为
+     .task-page（滚动容器）的 flex 子项；
+   - 顺序：右栏 → 对话卡片；对话卡片是最后一个子项且 sticky bottom: 0，
+     所以无论滚到哪里，输入框都常驻视口底部可输入，且不会被裁切。 */
+@media (max-width: 1180px), (max-height: 520px) {
+  .task-page {
+    overflow-y: auto;
+    padding-bottom: 8px;
   }
+  .task-page-top {
+    max-height: none;
+    overflow: visible;
+  }
+  .task-overview,
+  .task-col-main {
+    display: contents;
+  }
+  .task-col-side {
+    flex: none;
+    min-height: auto;
+    overflow: visible;
+    padding-right: 0;
+  }
+  .task-col-side {
+    order: 2;
+    margin-top: 14px;
+  }
+  /* 选择器带 .task-page 前缀：基础 .task-chat-card 规则在文件后段（「任务页改版」小节），
+     需要更高优先级才能在退化模式下改掉它的 flex / max-height。 */
+  .task-page .task-chat-card {
+    order: 3;
+    flex: none;
+    position: sticky;
+    bottom: 0;
+    margin-top: 14px;
+    height: clamp(300px, 52vh, 640px);
+    max-height: none;
+  }
+  .task-tab-scroll {
+    flex: none;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 1180px) {
   .task-col-side {
     flex-direction: row;
     flex-wrap: wrap;
@@ -1168,7 +1224,7 @@
 
 @media (max-width: 860px) {
   .task-page {
-    padding: 16px 16px 48px;
+    padding: 16px 16px 14px;
   }
   .task-title-row h1 {
     font-size: 19px;
@@ -1532,8 +1588,6 @@
   text-align: center;
 }
 
-/* 审批：风险、影响与可展开详情 */
-
 @media (max-width: 900px) {
   .task-crumbs {
     flex-wrap: wrap;
@@ -1809,26 +1863,49 @@
 }
 
 /* ---------- 任务页改版：复用对话组件 ---------- */
-/* 对话卡片：内嵌对话页 ChatPanel，固定高度让消息区自行滚动 */
+/* 对话卡片占满主列（待验收 / 已完成等块级模块已移除，主列只有对话卡片）：
+   卡片里滚的是消息区（.chat-scroll），Composer（含其上方的执行进度条）贴在视口底部。 */
 .task-chat-card {
+  flex: 0 1 auto;
   display: flex;
   flex-direction: column;
+  /* 窄屏 / 矮屏退化模式（见上方媒体查询）下对话卡片 sticky 贴底时的高度。 */
+  height: clamp(300px, 52vh, 640px);
+  min-height: 260px;
   padding: 0;
-  overflow: hidden;
+  /* 不裁剪：Composer 的「+」菜单 / 语音设置 / 思考强度弹层都向上弹出，需要越出卡片上沿；
+     底部圆角改由卡片自身背景承担（见下方 composer 区透明背景）。 */
+  overflow: visible;
+}
+
+/* 宽屏（定高分区滚动）：主列只剩对话卡片，卡片直接撑满主列，不再为上方内容预留高度。 */
+@media (min-width: 1181px) and (min-height: 521px) {
+  .task-col-main > .task-chat-card {
+    flex: 1 1 auto;
+    height: auto;
+    max-height: none;
+  }
 }
 .task-chat-card > .task-card-head {
+  flex: none;
   margin: 0;
   padding: 14px 16px 12px;
   border-bottom: 1px solid var(--border);
 }
+/* 撑满卡片剩余高度（原来是写死的 min(68vh,720px)，输入框只贴住那块盒子底部）。 */
 .task-chat-embed {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
-  height: min(68vh, 720px);
-  min-height: 420px;
+  min-height: 0;
 }
 .task-chat-embed .chat-panel {
   height: 100%;
+  background: transparent;
+}
+/* 这两块在对话页用 --bg 铺底；任务页卡片不裁剪后改为透明，让卡片圆角背景自然露出。 */
+.task-chat-embed .composer-wrap,
+.task-chat-embed .chat-queue {
   background: transparent;
 }
 

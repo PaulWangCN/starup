@@ -4,7 +4,9 @@
  * 复用对话页分组内核 buildChatRenderItems；这里冻结任务页依赖的分组契约：
  * - 从组中间截断后的后缀仍能正确折叠，且不丢消息、不乱序；
  * - 相邻但 runId 不同的 assistant 消息不合并；
- * - 运行中（只有工具调用没有最终回答）不折叠，插入最终回答后才折叠。
+ * - 运行中（只有工具调用没有最终回答）传 `{ running: true }` 不折叠；已结束的同一列表
+ *   折叠成「无 final 的 process 前缀 + 末条 message」，插入最终回答后才折叠为带 final 的整组；
+ * - 输出达到长度上限（末条 finishReason='length'、正文为空、只有 reasoning）同样按无 final 折叠。
  * 被测模块在前端目录（web/src/lib/chatTurnGroups.ts），按运行时 require 加载，不写顶层 import。
  */
 export {};
@@ -41,11 +43,16 @@ type ChatRenderItem =
       key: string;
       runId: string;
       process: UiMessageLike[];
-      final: UiMessageLike;
+      /** 未以最终回答收尾的分组不设置（undefined），其最后一条以独立 message 项输出 */
+      final?: UiMessageLike;
       stats: ProcessFoldStats;
     };
+interface BuildChatRenderOptions {
+  /** 最后一组是否仍属于正在运行的一轮：true 时尾组不折叠 */
+  running?: boolean;
+}
 interface GroupModule {
-  buildChatRenderItems(messages: UiMessageLike[]): ChatRenderItem[];
+  buildChatRenderItems(messages: UiMessageLike[], options?: BuildChatRenderOptions): ChatRenderItem[];
 }
 
 const { buildChatRenderItems } = require('../../../web/src/lib/chatTurnGroups') as GroupModule;
@@ -62,12 +69,15 @@ function userMsg(id: string, content: string, createdAt = 900): UiMessageLike {
   return { id, role: 'user', content, createdAt };
 }
 
-/** 还原渲染项里的消息顺序（消息项取 message，过程项取 process + final）。 */
+/** 还原渲染项里的消息顺序（消息项取 message，过程项取 process + 存在时的 final）。 */
 function dumpAll(items: ChatRenderItem[]): UiMessageLike[] {
   const out: UiMessageLike[] = [];
   for (const item of items) {
     if (item.kind === 'message') out.push(item.message);
-    else out.push(...item.process, item.final);
+    else {
+      out.push(...item.process);
+      if (item.final) out.push(item.final);
+    }
   }
   return out;
 }
@@ -88,11 +98,11 @@ describe('任务页「与总控对话」过程折叠边界（buildChatRenderItem
     const p = items[1];
     if (p.kind !== 'process') throw new Error('should be process');
     expect(p.process.map((m) => m.id)).toEqual(['a1', 'a2']);
-    expect(p.final.id).toBe('a3');
+    expect(p.final?.id).toBe('a3');
     expect(p.stats).toEqual({ steps: 3, toolCount: 2, failedToolCount: 1, durationMs: 600 });
     // 最终回答一定是「无工具调用、有正文、未 stopped」，否则任务页会把它画错
-    expect(p.final.toolCalls ?? []).toHaveLength(0);
-    expect(p.final.stopped ?? false).toBe(false);
+    expect(p.final?.toolCalls ?? []).toHaveLength(0);
+    expect(p.final?.stopped ?? false).toBe(false);
   });
 
   test('整表轮询 slice(-N) 从组中间截断：后缀仍正确折叠，且消息守恒', () => {
@@ -127,16 +137,54 @@ describe('任务页「与总控对话」过程折叠边界（buildChatRenderItem
     expect(buildChatRenderItems([plainFinal])).toEqual([{ kind: 'message', key: 'p1', message: plainFinal }]);
   });
 
-  test('运行中（只有工具调用没有最终回答）不折叠；追加最终回答后才折叠', () => {
-    const running = fullTurn.slice(0, 3); // u1 + 两条工具消息，尚无最终回答
-    const runningItems = buildChatRenderItems(running);
+  test('运行中（只有工具调用没有最终回答）不折叠；已结束则折叠前缀；追加最终回答后才整组折叠', () => {
+    const partial = fullTurn.slice(0, 3); // u1 + 两条工具消息，尚无最终回答
+    // 运行中：尾组不折叠，逐条消息输出（实时进度不被收起）
+    const runningItems = buildChatRenderItems(partial, { running: true });
     expect(runningItems.every((i) => i.kind === 'message')).toBe(true);
     expect(runningItems.map((i) => i.key)).toEqual(['u1', 'a1', 'a2']);
     expect(dumpAll(runningItems).map((m) => m.id)).toEqual(['u1', 'a1', 'a2']);
 
+    // 已结束（不传 running）：前缀折叠成无 final 的 process 项，最后一条单独留在外面
+    const stoppedItems = buildChatRenderItems(partial);
+    expect(stoppedItems.map((i) => i.kind)).toEqual(['message', 'process', 'message']);
+    expect(stoppedItems.map((i) => i.key)).toEqual(['u1', 'process:r1:a2', 'a2']);
+    expect(dumpAll(stoppedItems).map((m) => m.id)).toEqual(['u1', 'a1', 'a2']);
+    const prefix = stoppedItems[1];
+    if (prefix.kind !== 'process') throw new Error('should be process');
+    expect(prefix.final).toBeUndefined();
+    expect(prefix.process.map((m) => m.id)).toEqual(['a1']);
+    expect(prefix.stats).toEqual({ steps: 1, toolCount: 1, failedToolCount: 0, durationMs: 0 });
+
     const finished = buildChatRenderItems(fullTurn);
     expect(finished.map((i) => i.kind)).toEqual(['message', 'process']);
     expect(dumpAll(finished).map((m) => m.id)).toEqual(fullTurn.map((m) => m.id));
+  });
+
+  test('输出达到长度上限（末条 finishReason=length、正文为空、只有 reasoning）折叠前缀并保留末条', () => {
+    const truncated: UiMessageLike[] = [
+      userMsg('u1', '写长文', 900),
+      msg('a1', '', { runId: 'r1', createdAt: 1000, toolCalls: [call('t1', true)] }),
+      msg('a2', '我再补充', { runId: 'r1', createdAt: 1200, toolCalls: [call('t2', false)] }),
+      // 末条是长度截断的产物：没有正文（因此不算最终回答），只有 reasoning 与 finishReason
+      msg('a3', '', { runId: 'r1', createdAt: 1500, reasoning: '还没写完', finishReason: 'length' }),
+    ];
+    const items = buildChatRenderItems(truncated);
+    expect(items.map((i) => i.kind)).toEqual(['message', 'process', 'message']);
+    expect(items.map((i) => i.key)).toEqual(['u1', 'process:r1:a3', 'a3']);
+    expect(dumpAll(items).map((m) => m.id)).toEqual(['u1', 'a1', 'a2', 'a3']);
+    const p = items[1];
+    if (p.kind !== 'process') throw new Error('should be process');
+    expect(p.final).toBeUndefined();
+    expect(p.process.map((m) => m.id)).toEqual(['a1', 'a2']);
+    expect(p.stats).toEqual({ steps: 2, toolCount: 2, failedToolCount: 1, durationMs: 200 });
+    // 末条作为独立 message 项留在外面：提示与 reasoning 仍然可见
+    const tail = items[2];
+    if (tail.kind !== 'message') throw new Error('should be message');
+    expect(tail.message.finishReason).toBe('length');
+    expect(tail.message.reasoning).toBe('还没写完');
+    // 同一列表在运行中（截断那一轮仍在跑）不折叠
+    expect(buildChatRenderItems(truncated, { running: true }).every((i) => i.kind === 'message')).toBe(true);
   });
 
   test('相邻但 runId 不同不合并：两轮各自折叠，key 不撞', () => {
@@ -208,7 +256,8 @@ describe('任务页「与总控对话」过程折叠边界（buildChatRenderItem
     // 任何 process 项的 process/final 里都不能出现 system 消息
     for (const item of items) {
       if (item.kind === 'process') {
-        expect([...item.process, item.final].some((m) => m.role === 'system')).toBe(false);
+        const scope = item.final ? [...item.process, item.final] : [...item.process];
+        expect(scope.some((m) => m.role === 'system')).toBe(false);
       }
     }
   });
@@ -242,7 +291,7 @@ describe('任务页「与总控对话」过程折叠边界（buildChatRenderItem
       const p = items.find((it) => it.kind === 'process' && it.key === `process:run-${i}:f${i}`);
       if (!p || p.kind !== 'process') throw new Error(`run-${i} 应折叠`);
       expect(p.process.map((m) => m.id)).toEqual([`t${i}-1`, `t${i}-2`]);
-      expect(p.final.id).toBe(`f${i}`);
+      expect(p.final?.id).toBe(`f${i}`);
       expect(p.stats.steps).toBe(3);
       expect(p.stats.toolCount).toBe(2);
       expect(p.stats.failedToolCount).toBe(i % 2 === 0 ? 1 : 0);

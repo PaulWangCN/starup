@@ -526,6 +526,9 @@ export const api = {
   // 验收只标记状态（写 acceptedAt），不执行任何 git 操作；代码保留在任务分支 / 工作树。
   acceptTask: (id: string) =>
     request<{ workflow: WorkflowView; task: Session }>('POST', `/tasks/${enc(id)}/accept`, undefined, { timeoutMs: 60_000 }),
+  // 确认完成：无条件把任务置为已完成并停止正在执行的流程；不执行任何 git 操作。
+  forceCompleteTask: (id: string) =>
+    request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/force-complete`, undefined, { timeoutMs: 60_000 }),
   addInstruction: (id: string, content: string) =>
     request<{ instruction: TaskInstruction }>('POST', `/tasks/${enc(id)}/instructions`, { content }),
   // ---------- 2.3 检查点：手动保存工作区快照 / 回滚到某个快照 ----------
