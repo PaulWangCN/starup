@@ -451,7 +451,7 @@ export type SessionEvent =
   | {
       seq: number;
       type: 'tool_progress';
-      /** 关联工具名；本期仅 complete_task 的只读验证进度 */
+      /** 关联工具名；本期仅 submit_verification 的只读验证进度 */
       name: string;
       /** 只读验证轮次（从 1 起） */
       round?: number;

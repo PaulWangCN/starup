@@ -177,7 +177,7 @@ class CaptureRunner implements WorkflowRunnerLike {
       return { runId, result: Promise.resolve({ status: 'completed' }), eventSeq: 0 };
     }
     if (wf.mode === 'review') {
-      // 只读验证子代理：默认提交通过的验证结论，让 complete_task 门禁可通过。
+      // 只读验证子代理：默认提交通过的验证结论，让 submit_verification 通过、complete_task 门禁放行。
       const ctx: WorkflowHookContext = {
         taskId: wf.taskId,
         runId,
@@ -249,6 +249,7 @@ describe('总控派发硬门槛：提示词', () => {
     expect(turn.content).toBeNull();
     expect(turn.directive).toContain('开始任务');
     expect(turn.directive).toContain('complete_task');
+    expect(turn.directive).toContain('submit_verification');
     expect(turn.directive).not.toContain('【开始任务】');
     expect(turn.record).toBeTruthy();
     const stored = store.listMessages(taskId);
@@ -274,6 +275,8 @@ describe('complete_task 可观测性（不改变成功语义）', () => {
     const orch = new WorkflowOrchestrator(store, runner);
     const h = runner.workflowHooks!;
 
+    const verify = await h.submitVerification!(hookCtx(taskId), {});
+    expect(verify.success).toBe(true);
     const res = await h.completeTask!(hookCtx(taskId), { summary: '单点小改：只改了一个文件的文案，无需派发子代理。' });
     expect(res.success).toBe(true);
     expect(res.result).toContain('全程未派发子代理（workerCount=0）');
@@ -302,6 +305,8 @@ describe('complete_task 可观测性（不改变成功语义）', () => {
     const merged = await h.mergeWorker!(hookCtx(taskId), { worker_id: w.id });
     expect(merged.success).toBe(true);
 
+    const verify = await h.submitVerification!(hookCtx(taskId), {});
+    expect(verify.success).toBe(true);
     const res = await h.completeTask!(hookCtx(taskId), { summary: '子代理改动已合并并验证。' });
     expect(res.success).toBe(true);
     expect(res.result).not.toContain('全程未派发子代理');

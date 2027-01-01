@@ -253,7 +253,7 @@ class SuspendedRunner extends DecisionRunner {
       const ctx: WorkflowHookContext = { taskId: wf.taskId, runId, agentId: COORDINATOR_AGENT_ID, stageId: wf.stageId, stepId: wf.stepId };
       for (let i = 1; i <= MAX_VERIFICATION_ROUNDS; i += 1) {
         writeFile(this.cwd, `src/change-${i}.ts`, `export const v = ${i};\n`);
-        const res = await this.workflowHooks!.completeTask!(ctx, { summary: `第 ${i} 次提交` });
+        const res = await this.workflowHooks!.submitVerification!(ctx, {});
         if (res.success) throw new Error('预期验证门禁拒绝完成');
       }
       const result = new Promise<WorkflowTurnResult>((resolve) => {
@@ -283,7 +283,7 @@ async function driveToCap(cwd: string, taskId: string, runner: DecisionRunner): 
   const h = runner.workflowHooks!;
   for (let i = 1; i <= MAX_VERIFICATION_ROUNDS; i += 1) {
     writeFile(cwd, `src/change-${i}.ts`, `export const v = ${i};\n`);
-    const res = await h.completeTask!(hookCtx(taskId), { summary: `第 ${i} 次提交` });
+    const res = await h.submitVerification!(hookCtx(taskId), {});
     expect(res.success).toBe(false);
   }
 }
@@ -298,19 +298,19 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     const h = runner.workflowHooks!;
 
     writeFile(cwd, 'src/one.ts', 'export const one = 1;\n');
-    expect((await h.completeTask!(hookCtx(taskId), { summary: '第 1 次提交' })).success).toBe(false);
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(false);
     const wf1 = orch.getWorkflow(taskId);
     expect(wf1.autoReworkCount).toBe(1);
     expect(wf1.verificationDecision).toBeNull();
 
     writeFile(cwd, 'src/two.ts', 'export const two = 2;\n');
-    expect((await h.completeTask!(hookCtx(taskId), { summary: '第 2 次提交' })).success).toBe(false);
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(false);
     const wf2 = orch.getWorkflow(taskId);
     expect(wf2.autoReworkCount).toBe(2);
     expect(wf2.verificationDecision).toBeNull();
 
     writeFile(cwd, 'src/three.ts', 'export const three = 3;\n');
-    expect((await h.completeTask!(hookCtx(taskId), { summary: '第 3 次提交' })).success).toBe(false);
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(false);
     const wf3 = orch.getWorkflow(taskId);
     expect(wf3.autoReworkCount).toBe(3);
     expect(wf3.plan?.status).toBe('paused');
@@ -419,7 +419,7 @@ describe('验证连续 3 轮未通过后的用户决策', () => {
     const h = runner.workflowHooks!;
 
     writeFile(cwd, 'src/one.ts', 'export const one = 1;\n');
-    expect((await h.completeTask!(hookCtx(taskId), { summary: '第 1 次提交' })).success).toBe(false);
+    expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(false);
     await expect(orch.continueAfterVerificationCap(taskId)).rejects.toThrow(/不在「只读验证连续未通过/);
     await expect(orch.reworkAfterVerificationCap(taskId)).rejects.toThrow(/不在「只读验证连续未通过/);
     await expect(orch.acceptCurrentDelivery(taskId)).rejects.toThrow(/不在「只读验证连续未通过/);
