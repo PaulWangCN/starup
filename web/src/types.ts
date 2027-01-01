@@ -304,9 +304,8 @@ export interface ProvidersResponse {
 
 export interface WorkspaceDeleteResult {
   ok: true;
-  movedSessions: number;
-  movedTasks: number;
-  defaultWorkspaceId: string;
+  deletedSessions: number;
+  deletedTasks: number;
   message: string;
 }
 
@@ -756,10 +755,6 @@ export interface WorktreeRecord {
 export interface SettingsInfo {
   worktreeRoot: string;
   defaultWorktreeRoot: string;
-  defaultWorkspaceId: string;
-  defaultWorkspaceName: string;
-  defaultWorkspacePath: string;
-  defaultWorkspaceAutoRoot: string;
   dataDir: string;
   version: string;
   opencodeConfigPath: string;

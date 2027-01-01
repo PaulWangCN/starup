@@ -155,7 +155,6 @@ import { extractAcceptanceCriteria, formatAcceptanceCriteriaList } from './accep
 import {
   cleanupWorktree,
   commitSessionChanges,
-  ensureDefaultWorkspace,
   mergeSessionWorktree,
   provisionWorktree,
   sessionFileDiff,
@@ -2198,9 +2197,8 @@ export class WebRunner {
       modelId?: string | null;
     }
   ): Promise<SessionRow> {
-    let workspaceId = typeof opts.workspaceId === 'string' ? opts.workspaceId.trim() : '';
-    // 未指定工作区时统一归入默认工作区（由系统自动创建或用户在设置中指定）
-    if (!workspaceId) workspaceId = ensureDefaultWorkspace(this.store).id;
+    const workspaceId = typeof opts.workspaceId === 'string' ? opts.workspaceId.trim() : '';
+    if (!workspaceId) throw new BadRequestError('请选择工作区');
     const ws = this.store.getWorkspaceRow(workspaceId);
     if (!ws) throw new BadRequestError('所选工作区不存在');
     if (!fs.existsSync(ws.path)) throw new BadRequestError(`工作区目录不存在：${ws.path}`);

@@ -1,7 +1,6 @@
 import type { WebStore } from './store';
 import { builtinAgentId, BUILTIN_ROLE_TEMPLATES } from './roles';
 import { ensureDefaultBoard } from './boards';
-import { ensureDefaultWorkspace } from './workspaces';
 import type { Agent } from './types';
 
 /**
@@ -61,5 +60,4 @@ export function seedBuiltinAgents(store: WebStore): void {
 export function ensureSeeded(store: WebStore): void {
   seedBuiltinAgents(store);
   ensureDefaultBoard(store);
-  ensureDefaultWorkspace(store);
 }

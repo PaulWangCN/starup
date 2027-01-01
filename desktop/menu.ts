@@ -29,7 +29,7 @@ export function buildFileMenuItems(
   platform: NodeJS.Platform = process.platform
 ): MenuItemConstructorOptions[] {
   const items: MenuItemConstructorOptions[] = [
-    { label: '新建对话', accelerator: 'CmdOrCtrl+N', click: () => actions.newChat() },
+    { label: '新会话', accelerator: 'CmdOrCtrl+N', click: () => actions.newChat() },
     { label: '设置…', accelerator: 'CmdOrCtrl+,', click: () => actions.openSettings() },
     { type: 'separator' },
     { label: '打开数据目录', click: () => actions.openDataDir() },
@@ -78,7 +78,7 @@ export function buildMacMenuTemplate(actions: DesktopMenuActions): MenuItemConst
     { label: `关于 ${DESKTOP_APP_NAME}`, click: () => actions.showAbout() },
     { label: '检查更新…', click: () => actions.checkUpdates() },
     { type: 'separator' },
-    { label: '新建对话', accelerator: 'CmdOrCtrl+N', click: () => actions.newChat() },
+    { label: '新会话', accelerator: 'CmdOrCtrl+N', click: () => actions.newChat() },
     { label: '设置…', accelerator: 'CmdOrCtrl+,', click: () => actions.openSettings() },
     { type: 'separator' },
     { role: 'services', label: '服务' },

@@ -312,7 +312,6 @@ export const api = {
   getSetup: () => request<SetupState>('GET', '/setup'),
   /**
    * 标记引导完成（完成最后一步或“稍后设置”时调用）；是否 skipped 由后端按配置状态判定。
-   * 可选传入引导中选中的工作区：它会成为默认工作区，之后新建对话优先选中它。
    */
   completeSetup: (body?: { workspaceId?: string }) => request<SetupState>('POST', '/setup/complete', body),
 
@@ -621,7 +620,6 @@ export const api = {
   getSettings: () => request<SettingsInfo>('GET', '/settings'),
   putSettings: (body: {
     worktreeRoot?: string;
-    defaultWorkspaceId?: string;
     planApprovalDefault?: 'always' | 'auto';
     maxIterations?: number;
     execBackend?: 'local' | 'docker' | 'auto';

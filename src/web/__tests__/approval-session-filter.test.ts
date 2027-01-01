@@ -15,7 +15,6 @@ jest.setTimeout(60000);
 
 let tmpBase = '';
 let srv: RunningWebServer;
-let prevDefaultWsRoot: string | undefined;
 
 function approval(overrides: Partial<ApprovalRequest> & { id: string; sessionId: string }): ApprovalRequest {
   return {
@@ -57,9 +56,6 @@ beforeAll(async () => {
   const tmpRoot = process.env.STARUP_TEST_TMP || os.tmpdir();
   fs.mkdirSync(tmpRoot, { recursive: true });
   tmpBase = fs.mkdtempSync(path.join(tmpRoot, 'starup-approval-session-filter-'));
-  prevDefaultWsRoot = process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
-  // 隔离默认工作区的自动创建位置，避免测试在真实磁盘留下目录
-  process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmpBase, 'default-workspace-root');
   srv = await startWebServer({
     port: 0,
     host: '127.0.0.1',
@@ -79,8 +75,6 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  if (prevDefaultWsRoot === undefined) delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
-  else process.env.STARUP_DEFAULT_WORKSPACE_ROOT = prevDefaultWsRoot;
   try {
     await srv?.close();
   } catch {

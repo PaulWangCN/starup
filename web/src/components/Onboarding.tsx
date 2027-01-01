@@ -130,7 +130,7 @@ export interface OnboardingProps {
   initialSetup: SetupState | null;
   /**
    * 引导关闭：`startNewChat` 为 true 时由 App 写入 `starup.pendingNewChat` 并进入对话页，
-   * 让对话页自动打开“新建对话”弹窗；稍后设置时为 false。
+   * 让对话页自动打开“新会话”弹窗；稍后设置时为 false。
    */
   onComplete: (startNewChat: boolean) => void;
 }
@@ -239,7 +239,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
       setWorkspaces(res.workspaces);
       setSelectedWsId((prev) => {
         if (prev && res.workspaces.some((w) => w.id === prev)) return prev;
-        return (res.workspaces.find((w) => w.isDefault) ?? res.workspaces[0])?.id ?? '';
+        return res.workspaces[0]?.id ?? '';
       });
     } catch (e) {
       if (reqId === wsReqRef.current) setWsError(errMsg(e, '加载工作区列表失败'));
@@ -264,14 +264,10 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
     setStep(next);
   }, []);
 
-  /**
-   * 完成引导并把引导里选中的工作区设为默认工作区（之后新建对话会优先选中它）。
-   * 用户没有换掉默认工作区（或选择已失效）时不传参，保持系统现有默认不变。
-   */
+  /** 完成引导（不再保存任何默认工作区设置）。 */
   const completeSetup = useCallback(async () => {
-    const chosen = workspaces.find((w) => w.id === selectedWsId) ?? null;
-    await api.completeSetup(chosen && !chosen.isDefault ? { workspaceId: chosen.id } : undefined);
-  }, [workspaces, selectedWsId]);
+    await api.completeSetup();
+  }, []);
 
   const handleSkip = async () => {
     if (finishing || saving || wsBusy) return;
@@ -842,7 +838,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                 选择工作区
               </h1>
               <p className="ob-sub">
-                工作区是总控助手读写代码与文件的目录。已经为你准备了默认工作区，也可以换成自己的项目文件夹。
+                工作区是总控助手读写代码与文件的目录。可以从已有工作区中选择，也可以换成自己的项目文件夹。
               </p>
             </div>
 
@@ -876,7 +872,7 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                 </span>
                 <div>
                   <strong>还没有工作区</strong>
-                  <p>点击下方按钮选择一个项目文件夹；完成设置时系统也会自动准备默认工作区。</p>
+                  <p>点击下方按钮选择一个项目文件夹，添加后会出现在工作区列表中。</p>
                 </div>
               </div>
             ) : (
@@ -901,7 +897,6 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                       <span className="ob-ws-main">
                         <span className="ob-ws-title-row">
                           <span className="ob-ws-name">{w.name}</span>
-                          {w.isDefault && <Badge variant="outline">默认工作区</Badge>}
                           {active && (
                             <Badge variant="accent" dot>
                               当前使用
@@ -961,7 +956,6 @@ export function Onboarding({ initialSetup, onComplete }: OnboardingProps) {
                   <span className="ob-ws-current-label">当前选中的工作区</span>
                   <span className="ob-ws-current-name">
                     {selectedWs.name}
-                    {selectedWs.isDefault ? ' · 默认工作区' : ''}
                     <code className="mono">{selectedWs.path}</code>
                   </span>
                 </div>

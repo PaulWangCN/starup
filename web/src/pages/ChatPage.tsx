@@ -40,7 +40,6 @@ interface SessionGroup {
   name: string;
   path: string;
   color: string | null;
-  isDefault: boolean;
   canWorktree: boolean;
   sessions: Session[];
 }
@@ -71,7 +70,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const [showArchived, setShowArchived] = useState(false);
   const [quickCreatingWs, setQuickCreatingWs] = useState<string | null>(null);
 
-  // 工作区操作：重命名 / 归档全部会话 / 删除工作区（默认工作区不可删除）
+  // 工作区操作：重命名 / 归档全部会话 / 删除工作区
   const [wsRenameTarget, setWsRenameTarget] = useState<Workspace | null>(null);
   const [wsRenameValue, setWsRenameValue] = useState('');
   /** 工作区级 git 交付习惯（自由文本，可空）。 */
@@ -227,7 +226,6 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         name: ws.name,
         path: ws.path,
         color: ws.color,
-        isDefault: ws.isDefault,
         canWorktree: !!ws.git.canWorktree,
         sessions: list,
       });
@@ -242,7 +240,6 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         name: ws?.name ?? list[0]?.workspaceName ?? '未知工作区',
         path: ws?.path ?? list[0]?.workspacePath ?? '',
         color: ws?.color ?? null,
-        isDefault: false,
         canWorktree: !!ws?.git.canWorktree,
         sessions: list,
       });
@@ -270,7 +267,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     setCreateOpen(true);
   }, []);
 
-  // 桌面端外部“新建对话”入口（首启引导结束、原生菜单命令）：
+  // 桌面端外部“新会话”入口（首启引导结束、原生菜单命令）：
   // 挂载时消费会话级标记；同页命令通过 window 事件到达（hash 未变化不会重新挂载）。
   useEffect(() => {
     const handleExternalNewChat = () => {
@@ -395,10 +392,6 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const openWsDelete = (g: SessionGroup) => {
     const ws = workspaces.find((w) => w.id === g.workspaceId);
     if (!ws) return;
-    if (ws.isDefault) {
-      toast.error('默认工作区不能删除，请先在「设置」中更换默认工作区');
-      return;
-    }
     setWsDeleteTarget(ws);
     setWsDeleteError(null);
     setWsDeleting(false);
@@ -413,6 +406,15 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       const res = await api.deleteWorkspace(target.id);
       toast.success(res.message);
       setWsDeleteTarget(null);
+      // 被删工作区下的会话与任务已级联删除：若当前正停留在其中，回到空会话页
+      if (
+        (current && current.workspaceId === target.id) ||
+        (sessionId && sessions.some((s) => s.id === sessionId && s.workspaceId === target.id))
+      ) {
+        setCurrent(null);
+        if (sessionId) navigate('/chat');
+      }
+      setSessions((prev) => prev.filter((s) => s.workspaceId !== target.id));
       void refreshSessions();
     } catch (e) {
       const msg = errMsg(e, '删除工作区失败');
@@ -436,7 +438,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
 
   const quickCreateInWorkspace = async (g: SessionGroup) => {
     if (quickCreatingWs) return;
-    // 总控助手是唯一固定的内置 Agent，新建对话固定使用它
+    // 总控助手是唯一固定的内置 Agent，新会话固定使用它
     setQuickCreatingWs(g.workspaceId);
     try {
       const res = await api.createSession({
@@ -450,10 +452,10 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         next.delete(g.workspaceId);
         return next;
       });
-      toast.success(`已在「${g.name}」新建对话`);
+      toast.success(`已在「${g.name}」新建会话`);
       handleCreated(res.session);
     } catch (e) {
-      toast.error(errMsg(e, '新建对话失败'));
+      toast.error(errMsg(e, '新建会话失败'));
     } finally {
       setQuickCreatingWs(null);
     }
@@ -528,7 +530,6 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   };
 
   const searchActive = search.trim().length > 0;
-  const defaultWorkspace = workspaces.find((w) => w.isDefault);
 
   return (
     <div className="chat-page">
@@ -538,7 +539,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
             <h1 className="chat-sidebar-title">对话</h1>
           </div>
           <Button variant="primary" icon={<Plus aria-hidden="true" size={15} />} fullWidth onClick={openCreate}>
-            新建对话
+            新会话
           </Button>
           <div className="search-box">
             <Search size={14} className="search-icon" aria-hidden="true" />
@@ -592,7 +593,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                 <>
                   <MessageSquare size={20} aria-hidden="true" />
                   <p>还没有对话</p>
-                  <span>先添加工作区，再点击上方「新建对话」；看板任务请到「任务」页查看。</span>
+                  <span>先添加工作区，再点击上方「新会话」；看板任务请到「任务」页查看。</span>
                 </>
               )}
             </div>
@@ -616,11 +617,6 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                         aria-hidden="true"
                       />
                       <span className="ws-group-name">{g.name}</span>
-                      {g.isDefault && (
-                        <span className="ws-default-tag" title="默认工作区：未指定工作区的会话会归入这里">
-                          默认
-                        </span>
-                      )}
                     </button>
                     <div className="ws-group-actions">
                       <Menu
@@ -659,18 +655,17 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
                           },
                           {
                             key: 'delete',
-                            label: g.isDefault ? '删除工作区（默认不可删）' : '删除工作区',
+                            label: '删除工作区',
                             icon: <Trash2 aria-hidden="true" size={14} />,
                             danger: true,
                             separatorBefore: true,
-                            disabled: g.isDefault,
                             onSelect: () => openWsDelete(g),
                           },
                         ]}
                       />
                       <IconButton
-                        label={`在「${g.name}」中新建对话`}
-                        title="新建对话"
+                        label={`在「${g.name}」中新建会话`}
+                        title="新会话"
                         size="sm"
                         icon={<SquarePen aria-hidden="true" size={14} />}
                         loading={quickCreatingWs === g.workspaceId}
@@ -833,7 +828,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               </p>
               <div className="chat-empty-actions">
                 <Button variant="primary" icon={<Plus aria-hidden="true" size={15} />} onClick={openCreate}>
-                  新建对话
+                  新会话
                 </Button>
                 <Button variant="secondary" icon={<SquareKanban aria-hidden="true" size={15} />} onClick={() => navigate('/tasks')}>
                   打开任务
@@ -869,6 +864,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       <CreateSessionModal
         open={createOpen}
         workspaces={workspaces}
+        initialWorkspaceId={current?.workspaceId ?? ''}
         workspacesLoading={listLoading}
         onClose={() => setCreateOpen(false)}
         onCreated={handleCreated}
@@ -1028,7 +1024,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         title="删除工作区"
         description={
           wsDeleteTarget
-            ? `将删除工作区「${wsDeleteTarget.name}」，其下所有会话与任务（含已归档）会移动到默认工作区「${defaultWorkspace?.name ?? '默认工作区'}」，不会删除消息记录、磁盘文件、worktree 或分支。此操作不可撤销。`
+            ? `将删除工作区「${wsDeleteTarget.name}」及其下所有会话与任务（含已归档），此操作不可撤销；不会删除磁盘文件、worktree 或分支。`
             : undefined
         }
         confirmLabel="删除工作区"

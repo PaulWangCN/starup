@@ -51,7 +51,6 @@ let port = 0;
 let base = '';
 let apiTaskId = '';
 let apiWorkspaceId = '';
-const ORIGINAL_DEFAULT_WORKSPACE_ROOT = process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
 
 function sh(cmd: string, args: string[], cwd: string): string {
   return execFileSync(cmd, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -163,7 +162,6 @@ beforeAll(async () => {
   const tmpRoot = process.env.STARUP_TEST_TMP || os.tmpdir();
   fs.mkdirSync(tmpRoot, { recursive: true });
   tmpBase = fs.mkdtempSync(path.join(tmpRoot, 'starup-receipt-'));
-  process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmpBase, 'default-workspace-root');
   dataDir = path.join(tmpBase, 'data');
 
   // 1) 干净的仓库：typecheck / build / test 全部通过；node_modules 通过 junction 暴露给临时工作树
@@ -249,8 +247,6 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  if (ORIGINAL_DEFAULT_WORKSPACE_ROOT === undefined) delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
-  else process.env.STARUP_DEFAULT_WORKSPACE_ROOT = ORIGINAL_DEFAULT_WORKSPACE_ROOT;
   try {
     await mcp.shutdown();
   } catch {

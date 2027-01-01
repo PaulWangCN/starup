@@ -81,7 +81,6 @@ describe('文本文件附件：HTTP API 与上下文展开', () => {
     dataDir = path.join(tmp, 'data');
     const workspaceDir = path.join(tmp, 'workspace');
     fs.mkdirSync(workspaceDir, { recursive: true });
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = workspaceDir;
     store = new WebStore(dataDir);
     mcp = new McpManager(store, () => undefined);
     runner = new WebRunner(store, mcp, () => undefined);
@@ -89,8 +88,9 @@ describe('文本文件附件：HTTP API 与上下文展开', () => {
     server = http.createServer(ctx.app);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
     base = `http://127.0.0.1:${(server.address() as any).port}/api`;
-    const ws = await api('GET', '/workspaces');
-    workspaceId = (ws.data.workspaces.find((w: any) => w.isDefault) || ws.data.workspaces[0]).id;
+    const createdWs = await api('POST', '/workspaces', { path: workspaceDir, name: '附件测试工作区' });
+    expect(createdWs.status).toBe(201);
+    workspaceId = createdWs.data.workspace.id;
     sessionA = await newSession('文本附件 A');
     sessionB = await newSession('文本附件 B');
     sessionC = await newSession('文本附件 C');
@@ -120,7 +120,7 @@ describe('文本文件附件：HTTP API 与上下文展开', () => {
     } catch {
       /* ignore */
     }
-    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
+
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 

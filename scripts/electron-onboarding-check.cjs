@@ -2,13 +2,13 @@
 'use strict';
 
 /**
- * 真实 Electron 首次启动引导 → 新建对话 流程验收（零额外依赖，Node >= 24）。
+ * 真实 Electron 首次启动引导 → 新会话 流程验收（零额外依赖，Node >= 24）。
  *
  * 用户在首次安装时最容易踩到的流程问题：没有配置大模型、在引导里选好工作区，进入桌面后
- * 自动弹出的「新建对话」却提示没有工作区 / Agent。本脚本用全新临时数据目录启动真实
+ * 自动弹出的「新会话」却提示没有工作区 / Agent。本脚本用全新临时数据目录启动真实
  * Electron 窗口，通过 CDP 驱动界面完整走一遍：
  *   引导第 1 步「开始设置」→ 第 2 步「暂不配置模型」→ 第 3 步选工作区（若有）→「开始使用 StarUp」
- *   → 桌面自动弹出新建对话 → 等数据到达后「创建对话」按钮可用 → 点击创建 → 会话建立。
+ *   → 桌面自动弹出新会话 → 等数据到达后「创建对话」按钮可用 → 点击创建 → 会话建立。
  * 任一步出现「请选择一个工作区 / Agent」类错误提示或按钮长期不可用即判失败。
  *
  * 用法：node scripts/electron-onboarding-check.cjs [--skip-build] [--screenshot-dir=dir]
@@ -336,27 +336,21 @@ async function main() {
     step('工作区步骤就绪', { count: wsInfo.count, empty: wsInfo.empty });
     report.screenshots.onboardingWorkspace = await snapshot(cdp, path.join(opts.screenshotDir, 'onboarding-e2e-step3.png'));
 
-    // 5. 完成引导 → 进入桌面并自动弹出新建对话
+    // 5. 完成引导 → 进入桌面并自动弹出新会话
     await clickWhenEnabled(cdp, '开始使用 StarUp', 15000, '引导: 开始使用 StarUp');
     await waitFor(cdp, `Boolean(document.querySelector('.chat-page')) && !document.querySelector('.onboarding')`, 20000, '进入对话页');
     step('引导完成，进入对话页');
 
-    await waitFor(cdp, `Boolean(document.querySelector('.modal-panel'))`, 10000, '自动弹出新建对话弹窗');
-    step('桌面自动弹出新建对话弹窗');
+    await waitFor(cdp, `Boolean(document.querySelector('.modal-panel'))`, 10000, '自动弹出新会话弹窗');
+    step('桌面自动弹出新会话弹窗');
 
-    // 6. 记录弹窗等待数据期间的状态，等待「创建对话」可用
-    const modalStates = [];
-    const pollDeadline = Date.now() + 15000;
-    let ready = false;
-    while (Date.now() < pollDeadline) {
-      const state = await evaluate(
-        cdp,
-        `(() => {
+    // 6. 记录弹窗等待数据期间的状态：数据到达后不预选任何工作区（必须由用户显式选择）
+    const modalStateExpr = `(() => {
           const panel = document.querySelector('.modal-panel');
           if (!panel) return { closed: true };
           const btn = Array.from(panel.querySelectorAll('button')).find((b) => (b.textContent || '').includes('创建对话'));
           const errors = Array.from(panel.querySelectorAll('.field-error, .inline-error')).map((e) => (e.textContent || '').trim()).filter(Boolean);
-          const selects = Array.from(panel.querySelectorAll('select')).map((s) => ({ value: s.value, text: s.options[s.selectedIndex] ? s.options[s.selectedIndex].textContent.trim() : '' }));
+          const selects = Array.from(panel.querySelectorAll('select')).map((s) => ({ value: s.value, optionCount: s.options.length, text: s.options[s.selectedIndex] ? s.options[s.selectedIndex].textContent.trim() : '' }));
           // Agent 只有一个启用项时是固定选中卡片（总控助手），多个时才渲染为第二个 select。
           const agentFixed = panel.querySelector('.cs-agent-fixed');
           const agent = (selects[1] && selects[1].value)
@@ -365,35 +359,81 @@ async function main() {
               ? { value: 'fixed', text: (agentFixed.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 80) }
               : null;
           return { title: panel.querySelector('.modal-title')?.textContent || '', btnText: btn ? btn.textContent.trim() : null, btnDisabled: btn ? Boolean(btn.disabled) : null, errors, selects, agent, agentSelected: Boolean(agent && agent.value) };
-        })()`,
-      );
+        })()`;
+    const modalStates = [];
+    const pollDeadline = Date.now() + 15000;
+    let loaded = null;
+    while (Date.now() < pollDeadline) {
+      const state = await evaluate(cdp, modalStateExpr);
       if (modalStates.length === 0 || JSON.stringify({ ...modalStates[modalStates.length - 1] }) !== JSON.stringify(state)) {
         modalStates.push({ atMs: Date.now() - started, ...state });
       }
-      if (state.closed || (state.btnText === '创建对话' && state.btnDisabled === false)) {
-        ready = Boolean(!state.closed);
+      if (state.closed) break;
+      if (state.selects && state.selects.length > 0 && state.selects[0].optionCount > 1) {
+        loaded = state;
         break;
       }
       await sleep(120);
     }
     report.modalStates = modalStates;
     const misleading = modalStates.filter((s) => (s.errors || []).some((e) => e.includes('请选择一个')));
-    if (misleading.length) fail('MISLEADING_VALIDATION', '新建对话弹窗在数据加载期间误报缺少工作区/Agent', misleading);
-    if (!ready) {
-      fail('CREATE_BUTTON_NOT_READY', '新建对话弹窗的「创建对话」按钮未在 15 秒内变为可用', modalStates.slice(-3));
+    if (misleading.length) fail('MISLEADING_VALIDATION', '新会话弹窗在数据加载期间误报缺少工作区/Agent', misleading);
+    if (!loaded) {
+      fail('CREATE_MODAL_NOT_LOADED', '新会话弹窗的工作区列表未在 15 秒内加载完成', modalStates.slice(-3));
       return;
     }
-    const readyState = modalStates[modalStates.length - 1];
+    if (loaded.btnDisabled !== true || !loaded.selects || loaded.selects[0].value) {
+      fail('UNEXPECTED_PRESELECTED_WORKSPACE', '新会话弹窗在没有停留会话时不应预选工作区，且未选择前「创建对话」应保持禁用', loaded);
+      return;
+    }
+    step('新会话弹窗数据加载完成：未预选工作区且未选择前无法提交', { selects: loaded.selects, agent: loaded.agent });
+
+    // 手动选择第一个工作区（新规则要求用户显式指定工作区）
+    const picked = await evaluate(
+      cdp,
+      `(() => {
+        const el = document.querySelector('.modal-panel select');
+        if (!el) return null;
+        const opt = Array.from(el.options).find((o) => o.value);
+        if (!opt) return null;
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+        setter.call(el, opt.value);
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return { value: opt.value, text: (opt.textContent || '').trim() };
+      })()`,
+    );
+    if (!picked) {
+      fail('WORKSPACE_SELECT_FAILED', '新会话弹窗中找不到可选的工作区', loaded.selects);
+      return;
+    }
+    await sleep(200);
+
+    // 7. 等待「创建对话」可用并点击 → 会话建立
+    let readyState = null;
+    const enableDeadline = Date.now() + 8000;
+    while (Date.now() < enableDeadline) {
+      const state = await evaluate(cdp, modalStateExpr);
+      if (state.closed) break;
+      if (state.btnText === '创建对话' && state.btnDisabled === false) {
+        readyState = state;
+        break;
+      }
+      await sleep(120);
+    }
+    if (!readyState) {
+      fail('CREATE_BUTTON_NOT_READY', '选择工作区后「创建对话」按钮未在 8 秒内变为可用', loaded);
+      return;
+    }
     if (!readyState.selects || readyState.selects.length < 1 || readyState.selects.some((s) => !s.value) || !readyState.agentSelected) {
-      fail('DEFAULT_SELECTION_MISSING', '新建对话弹窗未自动选好工作区/Agent', { selects: readyState.selects, agent: readyState.agent });
+      fail('SELECTION_MISSING', '选择工作区后弹窗仍有未选择项', { selects: readyState.selects, agent: readyState.agent });
       return;
     }
-    step('「创建对话」按钮可用且默认选中项已自动补全', { selects: readyState.selects, agent: readyState.agent });
+    step('「创建对话」按钮可用（已手动选择工作区）', { selects: readyState.selects, agent: readyState.agent });
     report.screenshots.createModal = await snapshot(cdp, path.join(opts.screenshotDir, 'onboarding-e2e-create-modal.png'));
 
     // 7. 点击创建对话 → 会话建立
     await clickWhenEnabled(cdp, '创建对话', 5000, '弹窗: 创建对话');
-    await waitFor(cdp, `!document.querySelector('.modal-panel')`, 10000, '新建对话弹窗关闭');
+    await waitFor(cdp, `!document.querySelector('.modal-panel')`, 10000, '新会话弹窗关闭');
     await sleep(800);
     const after = await evaluate(
       cdp,
