@@ -73,8 +73,6 @@ import type {
   PrepareResult,
   AcceptanceReport,
   AcceptanceReportShare,
-  SelfIterationStatus,
-  SelfIterationSuggestion,
   CostReport,
   AcceptanceBrowserEvidence,
   CodeGraphStatus,
@@ -742,13 +740,6 @@ export const api = {
       `/tasks/${enc(taskId)}/acceptance-report/evidence`,
       body
     ),
-
-  // ---------- 2.4 自迭代中心 ----------
-  getSelfIteration: () => request<SelfIterationStatus>('GET', '/self-iteration'),
-  putSelfIterationSettings: (body: { sourceWorkspaceId?: string | null; autoSuggest?: boolean }) =>
-    request<SelfIterationStatus>('PUT', '/self-iteration/settings', body),
-  createTaskFromSuggestion: (id: string) =>
-    request<{ task: Session; suggestion: SelfIterationSuggestion; status: SelfIterationStatus }>('POST', `/self-iteration/suggestions/${enc(id)}/task`, {}),
 
   // ---------- 2.8 代码图谱 / 本地代码索引 ----------
   getCodeGraphStatus: (workspaceId: string) =>
