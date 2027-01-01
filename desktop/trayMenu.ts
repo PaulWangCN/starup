@@ -39,67 +39,6 @@ export function trayMenuRenderItems(): TrayMenuRenderEntry[] {
   );
 }
 
-// ------------------------------------------------------------ 键盘焦点导航
-export type TrayMenuEntryLike = { type: 'separator' } | { type: 'item'; id: string; label: string };
-
-/** 可选中（非分隔线）条目的下标列表。 */
-export function selectableMenuIndexes(entries: readonly TrayMenuEntryLike[]): number[] {
-  const result: number[] = [];
-  if (!Array.isArray(entries)) return result;
-  for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i];
-    if (entry && entry.type === 'item') result.push(i);
-  }
-  return result;
-}
-
-/** 默认焦点：第一个可选中条目下标；没有可选中条目时返回 -1。 */
-export function firstMenuFocus(entries: readonly TrayMenuEntryLike[]): number {
-  const selectable = selectableMenuIndexes(entries);
-  return selectable.length ? selectable[0] : -1;
-}
-
-/**
- * 移动键盘焦点：跳过分隔线并在可选中条目之间循环。
- * - current 不在可选中条目上（含 -1）时，按方向落到最近的可选中条目（无则回绕首/尾）；
- * - delta 为 0 时保持当前（不可选中则回到首个可选中条目）；
- * - 没有可选中条目时返回 -1。
- */
-export function moveMenuFocus(
-  current: number,
-  delta: number,
-  entries: readonly TrayMenuEntryLike[]
-): number {
-  const selectable = selectableMenuIndexes(entries);
-  const count = selectable.length;
-  if (!count) return -1;
-  const step = Number.isFinite(delta) ? Math.trunc(delta) : 0;
-  const wrap = (pos: number): number => ((pos % count) + count) % count;
-  const position = Number.isFinite(current) ? Math.trunc(current) : -1;
-
-  if (step === 0) {
-    return selectable.indexOf(position) >= 0 ? position : selectable[0];
-  }
-
-  const currentPos = selectable.indexOf(position);
-  if (currentPos >= 0) {
-    return selectable[wrap(currentPos + step)];
-  }
-
-  if (step > 0) {
-    let start = selectable.findIndex((index) => index > position);
-    if (start < 0) start = 0;
-    return selectable[wrap(start + step - 1)];
-  }
-
-  let start = -1;
-  for (let i = 0; i < count; i += 1) {
-    if (selectable[i] < position) start = i;
-  }
-  if (start < 0) start = count - 1;
-  return selectable[wrap(start + step + 1)];
-}
-
 // ------------------------------------------------------------ 屏幕内定位
 export interface TrayMenuPoint {
   x: number;

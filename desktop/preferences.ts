@@ -67,12 +67,6 @@ export function sanitizeDesktopPreferences(input: unknown): DesktopPreferences {
   return sanitized;
 }
 
-/** USER_DATA_DIR/desktop-preferences.json */
-export function resolveDesktopPreferencesPath(userDataDir: string): string {
-  const dir = typeof userDataDir === 'string' ? userDataDir.trim() : '';
-  return path.join(dir || '.', DESKTOP_PREFERENCES_FILENAME);
-}
-
 /** 读取偏好；文件缺失/损坏/不可读时回退默认值，绝不抛错 */
 export function loadDesktopPreferences(filePath: string): DesktopPreferences {
   try {

@@ -5,23 +5,13 @@ import {
   TRAY_MENU_ACTIONS,
   clampTrayMenuSize,
   computeTrayMenuPlacement,
-  firstMenuFocus,
   isTrayMenuAction,
-  moveMenuFocus,
   resolveTrayMenuTheme,
-  selectableMenuIndexes,
   trayMenuRenderItems,
-  type TrayMenuRenderEntry,
 } from '../trayMenu';
 
 const fullHd = { x: 0, y: 0, width: 1920, height: 1040 };
 const MENU_SIZE = { width: 220, height: 132 };
-const sampleEntries: TrayMenuRenderEntry[] = [
-  { type: 'item', id: 'show', label: '显示主窗口' },
-  { type: 'item', id: 'check-updates', label: '检查更新…' },
-  { type: 'separator' },
-  { type: 'item', id: 'quit', label: '退出 StarUp' },
-];
 
 describe('resolveTrayMenuTheme', () => {
   it('界面显式主题优先于系统偏好', () => {
@@ -63,59 +53,6 @@ describe('trayMenuRenderItems', () => {
     expect(isTrayMenuAction('quit-stop-tasks')).toBe(true);
     expect(isTrayMenuAction('open-settings')).toBe(false);
     expect(isTrayMenuAction(null)).toBe(false);
-  });
-});
-
-describe('菜单焦点导航', () => {
-  it('selectableMenuIndexes 跳过分隔线', () => {
-    expect(selectableMenuIndexes(sampleEntries)).toEqual([0, 1, 3]);
-    expect(selectableMenuIndexes([{ type: 'separator' }])).toEqual([]);
-    expect(selectableMenuIndexes([])).toEqual([]);
-  });
-
-  it('firstMenuFocus 返回第一个可选中条目，没有时返回 -1', () => {
-    expect(firstMenuFocus(sampleEntries)).toBe(0);
-    expect(firstMenuFocus([{ type: 'separator' }, { type: 'item', id: 'show', label: '显示主窗口' }])).toBe(1);
-    expect(firstMenuFocus([{ type: 'separator' }])).toBe(-1);
-  });
-
-  it('下移跳过分隔线并循环', () => {
-    expect(moveMenuFocus(0, 1, sampleEntries)).toBe(1);
-    expect(moveMenuFocus(1, 1, sampleEntries)).toBe(3);
-    expect(moveMenuFocus(3, 1, sampleEntries)).toBe(0);
-  });
-
-  it('上移跳过分隔线并循环', () => {
-    expect(moveMenuFocus(3, -1, sampleEntries)).toBe(1);
-    expect(moveMenuFocus(1, -1, sampleEntries)).toBe(0);
-    expect(moveMenuFocus(0, -1, sampleEntries)).toBe(3);
-  });
-
-  it('跨多项移动与超大步长按模计算', () => {
-    expect(moveMenuFocus(0, 2, sampleEntries)).toBe(3);
-    expect(moveMenuFocus(0, 3, sampleEntries)).toBe(0);
-    expect(moveMenuFocus(0, 7, sampleEntries)).toBe(1);
-    expect(moveMenuFocus(3, -7, sampleEntries)).toBe(1);
-  });
-
-  it('当前焦点无效或不在可选中条目上时落到方向上最近的可选中条目', () => {
-    expect(moveMenuFocus(-1, 1, sampleEntries)).toBe(0);
-    expect(moveMenuFocus(-1, -1, sampleEntries)).toBe(3);
-    expect(moveMenuFocus(2, 1, sampleEntries)).toBe(3); // 分隔线上向下 → 退出
-    expect(moveMenuFocus(2, -1, sampleEntries)).toBe(1); // 分隔线上向上 → 检查更新
-    expect(moveMenuFocus(99, 1, sampleEntries)).toBe(0); // 越界向下回绕到首个
-    expect(moveMenuFocus(99, -1, sampleEntries)).toBe(3);
-  });
-
-  it('delta 为 0 保持有效焦点，无效焦点回到首个可选中条目', () => {
-    expect(moveMenuFocus(1, 0, sampleEntries)).toBe(1);
-    expect(moveMenuFocus(2, 0, sampleEntries)).toBe(0);
-    expect(moveMenuFocus(-1, 0, sampleEntries)).toBe(0);
-  });
-
-  it('没有可选中条目时返回 -1', () => {
-    expect(moveMenuFocus(0, 1, [{ type: 'separator' }])).toBe(-1);
-    expect(firstMenuFocus([])).toBe(-1);
   });
 });
 

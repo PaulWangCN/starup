@@ -706,23 +706,6 @@ export interface CreateTaskResponse {
   message?: UiMessage;
 }
 
-export interface GitStatus {
-  isRepo: boolean;
-  repoRoot: string | null;
-  currentBranch: string | null;
-  head: string | null;
-  dirty: boolean;
-  changedFiles: { path: string; status: string }[];
-  ahead?: number | null;
-  isWorktree: boolean;
-  worktreePath: string | null;
-  worktreeBranch: string | null;
-  baseBranch: string | null;
-  worktreeExists: boolean;
-  worktreeRemovedAt: number | null;
-  merged: boolean | null;
-}
-
 export interface CommitResult {
   ok: boolean;
   hash: string;

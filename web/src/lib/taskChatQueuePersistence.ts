@@ -31,11 +31,6 @@ export function readPersistedQueue(scope: QueueScope, scopeId: string): TaskQueu
   return deserializeQueue(readStoredQueue(queueBrowserStorage(), scope, scopeId));
 }
 
-/** 清除已持久化的排队队列（队列已清空、全部发送完成或任务/会话失效时调用）。 */
-export function clearPersistedQueue(scope: QueueScope, scopeId: string): void {
-  clearStoredQueue(queueBrowserStorage(), scope, scopeId);
-}
-
 /** 把单个附件读成可持久化记录：图片转 dataURL，其余按文本读取；失败返回 null。 */
 export async function readAttachmentForQueue(file: File): Promise<StoredQueueAttachment | null> {
   try {

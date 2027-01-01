@@ -7,9 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   DEFAULT_DESKTOP_PREFERENCES,
-  DESKTOP_PREFERENCES_FILENAME,
   loadDesktopPreferences,
-  resolveDesktopPreferencesPath,
   sanitizeDesktopPreferences,
   saveDesktopPreferences,
   type DesktopPreferences,
@@ -87,15 +85,6 @@ describe('desktop preferences (偏好持久化纯逻辑)', () => {
     expect(sanitizeDesktopPreferences('nope')).toEqual(DEFAULT_DESKTOP_PREFERENCES);
     expect(sanitizeDesktopPreferences(42)).toEqual(DEFAULT_DESKTOP_PREFERENCES);
     expect(sanitizeDesktopPreferences([true, false, true])).toEqual(DEFAULT_DESKTOP_PREFERENCES);
-  });
-
-  test('resolveDesktopPreferencesPath 指向 USER_DATA_DIR/desktop-preferences.json', () => {
-    expect(DESKTOP_PREFERENCES_FILENAME).toBe('desktop-preferences.json');
-    expect(resolveDesktopPreferencesPath('/tmp/user-data')).toBe(
-      path.join('/tmp/user-data', DESKTOP_PREFERENCES_FILENAME),
-    );
-    expect(resolveDesktopPreferencesPath('')).toBe(DESKTOP_PREFERENCES_FILENAME);
-    expect(resolveDesktopPreferencesPath('   ')).toBe(DESKTOP_PREFERENCES_FILENAME);
   });
 
   test('load 在文件缺失、空文件、损坏 JSON、非对象内容时回退默认', () => {
