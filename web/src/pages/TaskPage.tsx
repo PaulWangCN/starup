@@ -31,7 +31,7 @@ import {
 import { api, errMsg, type WorkflowAction } from '../api';
 import { navigate } from '../router';
 import { useToast } from '../components/ToastProvider';
-import { Button, Badge, Modal } from '../components/ui';
+import { Button, Badge, ConfirmDialog, Modal } from '../components/ui';
 import { LiveElapsed } from '../components/task/LiveElapsed';
 import { TeamConstellation } from '../components/task/TeamConstellation';
 import { DeliveryChip } from '../components/task/DeliveryStatus';
@@ -196,6 +196,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [budgetError, setBudgetError] = useState<string | null>(null);
   const [budgetSaving, setBudgetSaving] = useState(false);
   const [checkpointLabel, setCheckpointLabel] = useState('');
+  // 只读验证多轮未通过时的页头决策弹窗（打回重做 / 验收当前交付）；用 Modal/ConfirmDialog，原生 prompt/confirm 在桌面端不可用。
+  const [decisionDialog, setDecisionDialog] = useState<null | 'rework' | 'accept'>(null);
+  const [reworkReasonDraft, setReworkReasonDraft] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const aliveRef = useRef(true);
   const loadSeqRef = useRef(0);
@@ -258,6 +261,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setWf(null);
     setTeamOpen(false);
     setTeamPanel(null);
+    setDecisionDialog(null);
+    setReworkReasonDraft('');
     void load(false);
   }, [taskId, load]);
 
@@ -400,30 +405,14 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const continueVerification = () =>
     run('verification-continue', () => api.verificationContinue(taskId), '已让 AI 继续修复');
 
-  const submitVerificationRework = () => {
-    const input = window.prompt(
-      '为什么打回重做？写清问题，AI 会按你的要求重新完成当前交付（可留空，系统会给出默认说明）。',
-      '',
-    );
-    if (input === null) return;
-    const reason = input.trim();
-    void run(
-      'verification-rework',
-      () => api.verificationRework(taskId, reason || undefined),
-      '已打回重做，AI 会按你的要求重新完成当前交付',
-    );
+  const openVerificationRework = () => {
+    setReworkReasonDraft('');
+    setDecisionDialog('rework');
   };
 
-  const acceptVerificationDelivery = () => {
-    const ok = window.confirm(
-      '验收当前交付？\n\n这会跳过验证门禁：当前交付并未通过只读验证。\n确认后任务会进入「待验收」，你仍需在页头点击「接受交付」才会正式验收；验收只标记状态，代码保留在任务分支 / 工作树。',
-    );
-    if (!ok) return;
-    void run(
-      'verification-accept',
-      () => api.verificationAccept(taskId),
-      '已跳过验证门禁进入待验收，请确认后点击「接受交付」',
-    );
+  const closeDecisionDialog = () => {
+    setDecisionDialog(null);
+    setReworkReasonDraft('');
   };
 
   const agents = wf?.agents ?? [];
@@ -650,7 +639,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   size="sm"
                   icon={<MessageSquare size={13} />}
                   disabled={busy !== null}
-                  onClick={() => submitVerificationRework()}
+                  onClick={openVerificationRework}
                 >
                   打回重做
                 </Button>
@@ -659,7 +648,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   size="sm"
                   icon={<ShieldCheck size={13} />}
                   disabled={busy !== null}
-                  onClick={() => acceptVerificationDelivery()}
+                  onClick={() => setDecisionDialog('accept')}
                 >
                   验收当前交付
                 </Button>
@@ -1364,6 +1353,68 @@ export function TaskPage({ taskId }: { taskId: string }) {
           )}
         </div>
       </Modal>
+      {/* 只读验证多轮未通过的页头决策：打回重做（填写原因）/ 验收当前交付（跳过门禁确认）。
+          用 Modal / ConfirmDialog（portal）代替原生 prompt / confirm，Electron 桌面端同样可用。 */}
+      <Modal
+        open={decisionDialog === 'rework'}
+        onClose={closeDecisionDialog}
+        title="打回重做"
+        subtitle="只读验证连续多轮未通过，按你的要求重新完成当前交付"
+        footer={
+          <>
+            <Button variant="secondary" onClick={closeDecisionDialog}>
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              disabled={busy !== null}
+              onClick={() => {
+                void (async () => {
+                  const ok = await run(
+                    'verification-rework',
+                    () => api.verificationRework(taskId, reworkReasonDraft.trim() || undefined),
+                    '已打回重做，AI 会按你的要求重新完成当前交付',
+                  );
+                  if (ok) closeDecisionDialog();
+                })();
+              }}
+            >
+              确认打回重做
+            </Button>
+          </>
+        }
+      >
+        <textarea
+          className="task-textarea"
+          rows={3}
+          autoFocus
+          placeholder="为什么打回重做？写清问题，AI 会按你的要求重新完成当前交付（可留空，系统会给出默认说明）。"
+          value={reworkReasonDraft}
+          onChange={(e) => setReworkReasonDraft(e.target.value)}
+        />
+      </Modal>
+      <ConfirmDialog
+        open={decisionDialog === 'accept'}
+        title="验收当前交付？"
+        description={
+          <>
+            这会跳过验证门禁：当前交付并未通过只读验证。确认后任务会进入「待验收」，你仍需在页头点击「接受交付」才会正式验收；验收只标记状态，代码保留在任务分支 / 工作树。
+          </>
+        }
+        confirmLabel="确认验收当前交付"
+        loading={busy !== null}
+        onClose={() => setDecisionDialog(null)}
+        onConfirm={() => {
+          void (async () => {
+            const ok = await run(
+              'verification-accept',
+              () => api.verificationAccept(taskId),
+              '已跳过验证门禁进入待验收，请确认后点击「接受交付」',
+            );
+            if (ok) setDecisionDialog(null);
+          })();
+        }}
+      />
     </div>
   );
 }

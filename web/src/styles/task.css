@@ -382,6 +382,29 @@
   box-shadow: var(--focus-ring);
 }
 
+.task-textarea {
+  width: 100%;
+  background: var(--bg-input);
+  border: 1px solid var(--border-input);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text);
+  font-family: inherit;
+  transition: border-color var(--t-fast) ease, box-shadow var(--t-fast) ease;
+  resize: vertical;
+  min-height: 54px;
+}
+.task-textarea::placeholder {
+  color: var(--text-4);
+}
+.task-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+
 .task-icon-btn {
   display: inline-flex;
   align-items: center;
