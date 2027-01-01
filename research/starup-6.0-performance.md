@@ -43,7 +43,7 @@
 预检要探测 git 状态、node/npm 版本与磁盘空间，属于「环境事实」而非「每次请求都要重算」的数据；纳入读缓存后，工作区增删改与 prepare 广播会立即失效，外部环境变化最多滞后 TTL。
 
 ### 3. `GET /api/code-index?workspaceId=…`：175 ms → 15 ms 冷
-原实现用 `listWorkspaces()` 按 id 找工作区，而 `listWorkspaces` 会为每个工作区起 git 子进程探测状态——为了拿 `id/name/path` 三列付了一次 git 成本。改为直接按 id 读工作区行（`store.getWorkspaceRow`），未命中再回退路径匹配，并保留原先 `ensureDefaultWorkspace` 的副作用。
+原实现用 `listWorkspaces()` 按 id 找工作区，而 `listWorkspaces` 会为每个工作区起 git 子进程探测状态——为了拿 `id/name/path` 三列付了一次 git 成本。改为直接按 id 读工作区行（`store.getWorkspaceRow`），未命中再回退路径匹配，并保留当时默认工作区自动创建的副作用（该机制已于 2027-01 整体移除）。
 
 ### 4. `GET /api/tasks/:id/acceptance-report`：170 ms → 139 ms 冷 / 2 ms 热
 当前没有需要写回的内容，纳入同一读缓存；仍保留写库失效语义。

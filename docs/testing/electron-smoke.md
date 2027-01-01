@@ -132,7 +132,7 @@ node scripts/electron-onboarding-check.cjs --skip-build --screenshot-dir=.tmp/on
 
 - 退出码：`0` 通过；`1` 失败；`2` 参数错误。stdout 只输出 JSON 报告（`modalStates` 记录弹窗每次状态变化、`failures`、`consoleErrors`、截图路径），日志写 stderr；`--skip-build` 复用现有构建。
 - 与 `electron-smoke.cjs` 一样使用 `STARUP_DESKTOP_E2E=1` 与独立的 `STARUP_DESKTOP_USER_DATA` / `STARUP_DESKTOP_DATA_DIR`（临时目录，结束删除），不触碰真实用户数据。
-- 2026-12-27 实测：`--skip-build` 约 9 秒通过 8 个步骤；弹窗首次可交互即已选中「默认工作区（当前默认）— D:\starup-workspace」与「总控助手」，创建后无任何「未配置工作区 / Agent」提示，console error 0。修复前 `CreateSessionModal` 只在打开瞬间读取 props，数据未到达时把选择置空且不回填，点击创建即误报。
+- 2026-12-27 实测（历史记录，默认工作区机制已于 2027-01 移除）：`--skip-build` 约 9 秒通过 8 个步骤；弹窗首次可交互即已选中当时的默认工作区与「总控助手」，创建后无任何「未配置工作区 / Agent」提示，console error 0。修复前 `CreateSessionModal` 只在打开瞬间读取 props，数据未到达时把选择置空且不回填，点击创建即误报。
 
 ## 已知限制
 
