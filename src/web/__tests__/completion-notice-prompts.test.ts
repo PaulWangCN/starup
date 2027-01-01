@@ -199,7 +199,9 @@ describe('完成通知：工具描述与提示词', () => {
     expect(startTurn.directive).not.toContain('运行验证 → submit_report');
     expect(startTurn.directive).not.toContain('【开始任务】');
     expect(store.listMessages(taskId).some((m) => m.role === 'user')).toBe(false);
-    expect(store.listMessages(taskId).some((m) => m.role === 'system')).toBe(true);
+    // 开工不再落 role:'system' 的「开始任务」记录（任务对话里不出现无价值的系统通知卡片）
+    expect(store.listMessages(taskId).some((m) => m.role === 'system')).toBe(false);
+    expect(startTurn.directive).toContain('任务理解与方案');
     await waitIdle(orch, taskId);
 
     // 手动 submit_report 仍可用，但返回文案提醒不要用它宣布任务完成

@@ -184,7 +184,7 @@ describe('用户原话保真与纯系统触发', () => {
     expect(msgs.some((m) => m.role === 'system')).toBe(false);
   });
 
-  test('start 不产生 role:user 消息：经 systemDirective 驱动，并落一条 role:system 记录', async () => {
+  test('start 不产生 role:user / role:system 消息：只经 systemDirective 驱动，不落「系统通知」记录', async () => {
     const dir = makeDir('start');
     const store = makeStore(dir);
     const taskId = 'task-start';
@@ -198,11 +198,17 @@ describe('用户原话保真与纯系统触发', () => {
     expect(runner.calls).toHaveLength(1);
     expect(runner.calls[0].content).toBeNull();
     expect(runner.calls[0].directive).toContain('开始任务');
-    expect(runner.calls[0].record).toContain('开始任务');
+    // 启动指令要求先在可见正文里写出「任务理解与方案」，再派发/动手
+    expect(runner.calls[0].directive).toContain('任务理解与方案');
+    expect(runner.calls[0].directive).toContain('可见正文');
+    // 不再落 role:'system' 的「开始任务」记录（任务对话里不出现无价值的系统通知卡片）
+    expect(runner.calls[0].record).toBe('');
     const msgs = store.listMessages(taskId);
     expect(msgs.filter((m) => m.role === 'user')).toHaveLength(0);
-    expect(msgs.filter((m) => m.role === 'system')).toHaveLength(1);
-    expect(msgs[0].content).toBe(runner.calls[0].record);
+    expect(msgs.filter((m) => m.role === 'system')).toHaveLength(0);
+    expect(msgs).toHaveLength(0);
+    // 全新任务（对话里没有任何消息）首次开工也不因缺 anchor message 失败
+    expect(store.listTaskEvents(taskId).filter((e) => e.type === 'failure')).toHaveLength(0);
   });
 
   test('addReviewComments 空闲时：批注列表原文逐字落 role:user（无系统引导语），处理指令走 systemDirective', async () => {
