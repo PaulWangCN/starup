@@ -26,8 +26,12 @@ const { spawn } = require('child_process');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const VIEWPORT = { width: 1440, height: 900 };
-/** 输入框底部与视口底部允许的最大间隙（px）。 */
-const BOTTOM_GAP_MAX_PX = 8;
+/** 任务视图 tab（点开验证/产出物，确认它们的内容也在各自的滚动容器里） */
+const TAB_LABELS = ['验证', '产出物'];
+/** Composer（输入框整体）底边到视口底边允许的最大间隙（px）：页面底 padding 14 + compact composer-wrap 底 padding 10 = 24。 */
+const COMPOSER_BOTTOM_GAP_MAX_PX = 28;
+/** 输入框在不同滚动位置之间的允许漂移（px）：「固定」意味着漂移为 0。 */
+const PINNED_DRIFT_MAX_PX = 1;
 /** 滚动判定容差：scrollHeight 超出 clientHeight 超过该值才算「实际可滚」。 */
 const SCROLL_EPSILON = 2;
 /** 三个主滚动位置（断言用）；chat-* 为附加观测（只记录不断言）。 */
@@ -41,7 +45,7 @@ function delay(ms) {
 
 function parseArgs(argv) {
   const opts = { baseline: false, json: false, keepArtifacts: false };
-  const withValue = new Set(['port', 'base-url', 'data-dir', 'task-id', 'timeout-ms', 'min-messages', 'browser', 'screenshot-dir']);
+  const withValue = new Set(['port', 'base-url', 'data-dir', 'task-id', 'timeout-ms', 'min-messages', 'browser', 'screenshot-dir', 'viewport']);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) continue;
@@ -367,6 +371,8 @@ const PAGE_HELPERS = `
     const ta = document.querySelector('.task-chat-embed textarea.composer-input') || document.querySelector('.task-chat-embed textarea');
     const taRect = rectOf(ta);
     const taWrap = rectOf(document.querySelector('.task-chat-embed .composer-wrap'));
+    const composerEl = document.querySelector('.task-chat-embed .composer');
+    const composerRect = rectOf(composerEl);
     const pageAncestors = ancestorsOf(page).map(function (el) {
       const cs = getComputedStyle(el);
       return {
@@ -418,6 +424,8 @@ const PAGE_HELPERS = `
         '.task-page': box('.task-page'),
         '.task-overview': box('.task-overview'),
         '.task-col-main': box('.task-col-main'),
+        '.task-main-scroll': box('.task-main-scroll'),
+        '.task-tab-scroll': box('.task-tab-scroll'),
         '.task-col-side': box('.task-col-side'),
         '.task-chat-card': box('.task-chat-card'),
         '.task-chat-embed': box('.task-chat-embed'),
@@ -435,6 +443,13 @@ const PAGE_HELPERS = `
         inViewport: taRect.top >= 0 && taRect.bottom <= vh && taRect.height > 0,
         wrapperRect: taWrap
       } : { exists: false },
+      composer: composerEl ? {
+        exists: true,
+        rect: composerRect,
+        topGap: r2(composerRect.top),
+        bottomGap: r2(vh - composerRect.bottom),
+        inViewport: composerRect.top >= 0 && composerRect.bottom <= vh && composerRect.height > 0
+      } : { exists: false },
       messages: {
         messageNodes: chatMessages.length,
         chatScrollExists: !!chatScroll,
@@ -447,6 +462,20 @@ const PAGE_HELPERS = `
     const page = document.querySelector('.task-page');
     const key = String(state);
     const ratio = key === 'top' || key === 'chat-top' ? 0 : key === 'mid' ? 0.5 : 1;
+    // 分区滚动版：宽屏任务内容在 .task-main-scroll 里滚；≤1180px 单列退化时由 .task-overview 整体滚动。
+    // 旧版整页滚动两者都不成立，退化为滚页面本身（--baseline 用）。
+    const mainEl = document.querySelector('.task-main-scroll');
+    const mainScrolls = !!(mainEl && isScrollOverflow(getComputedStyle(mainEl).overflowY) && mainEl.scrollHeight > mainEl.clientHeight + ${SCROLL_EPSILON});
+    const overviewEl = document.querySelector('.task-overview');
+    const overviewScrolls = !!(overviewEl && isScrollOverflow(getComputedStyle(overviewEl).overflowY) && overviewEl.scrollHeight > overviewEl.clientHeight + ${SCROLL_EPSILON});
+    if (key === 'chat-top' || key === 'chat-bottom') {
+      if (mainEl) mainEl.scrollTop = 0;
+      if (overviewEl) overviewEl.scrollTop = 0;
+    } else if (mainScrolls) {
+      mainEl.scrollTop = Math.max(0, mainEl.scrollHeight - mainEl.clientHeight) * ratio;
+    } else if (overviewScrolls) {
+      overviewEl.scrollTop = Math.max(0, overviewEl.scrollHeight - overviewEl.clientHeight) * ratio;
+    }
     const targets = [];
     if (page) targets.push(page);
     ancestorsOf(page).forEach(function (el) {
@@ -599,12 +628,66 @@ async function captureLayout(client, sid, opts, artifactDir) {
     }
   }
   const pageInfo = await evaluate(client, sid, `({ title: document.title, bodyText: (document.body ? String(document.body.innerText || '').slice(0, 400) : '') })`).catch(() => null);
+  const tabs = await captureTabs(client, sid);
 
-  return { taskUrl, ready, states, screenshots, consoleErrors, networkFailures, pageInfo };
+  return { taskUrl, ready, states, screenshots, consoleErrors, networkFailures, pageInfo, tabs };
+}
+
+/** 依次点开「验证」「产出物」tab：确认它们的内容在 .task-tab-scroll 里滚，且页面整体不滚。 */
+async function captureTabs(client, sid) {
+  const out = {};
+  for (const label of TAB_LABELS) {
+    const clicked = await evaluate(
+      client,
+      sid,
+      `(() => {
+        const btn = Array.from(document.querySelectorAll('.task-tab')).find((b) => String(b.textContent || '').trim().startsWith(${JSON.stringify(label)}));
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`
+    ).catch(() => false);
+    if (!clicked) {
+      out[label] = { clicked: false };
+      continue;
+    }
+    await delay(600);
+    out[label] = await evaluate(
+      client,
+      sid,
+      `(async () => {
+        ${PAGE_HELPERS}
+        await new Promise(function (res) { setTimeout(res, 150); });
+        const sc = document.scrollingElement || document.documentElement;
+        const tabBox = describe(document.querySelector('.task-tab-scroll'));
+        const inner = describe(document.querySelector('.task-tab-scroll > *'));
+        const pageEl = document.querySelector('.task-page');
+        const pageMax = pageEl ? Math.max(0, pageEl.scrollHeight - pageEl.clientHeight) : 0;
+        return {
+          clicked: true,
+          tabScroll: tabBox,
+          hasContent: !!(inner && inner.exists),
+          wholePageScrollable: sc.scrollHeight > sc.clientHeight + ${SCROLL_EPSILON} || pageMax > ${SCROLL_EPSILON}
+        };
+      })()`
+    ).catch((e) => ({ clicked: true, error: String(e && e.message ? e.message : e) }));
+  }
+  // 点回「对话」tab，便于其它采样与截图
+  await evaluate(
+    client,
+    sid,
+    `(() => {
+      const btn = Array.from(document.querySelectorAll('.task-tab')).find((b) => String(b.textContent || '').trim().startsWith('对话'));
+      if (btn) btn.click();
+      return true;
+    })()`
+  ).catch(() => {});
+  await delay(300);
+  return out;
 }
 
 /** 依据采集数据生成断言结果（--baseline 模式只记录不断言，但仍会算出来供对照）。 */
-function buildChecks(states) {
+function buildChecks(states, tabs) {
   const checks = [];
   const check = (name, pass, detail) => checks.push({ name, pass: !!pass, detail });
   const stateKeys = Object.keys(states);
@@ -616,24 +699,52 @@ function buildChecks(states) {
     maxDocScrollY <= SCROLL_EPSILON && maxPageScrollTop <= SCROLL_EPSILON && maxAncestorScroll <= SCROLL_EPSILON,
     `document.maxScrollY=${maxDocScrollY}, .task-page.maxScrollTop=${maxPageScrollTop}, 祖先容器 maxScrollTop=${maxAncestorScroll}（阈值 ≤ ${SCROLL_EPSILON}px）`
   );
-  for (const key of MAIN_STATES) {
+  const top = states.top || {};
+  const mainScroll = top.containers ? top.containers['.task-main-scroll'] : null;
+  const overview = top.containers ? top.containers['.task-overview'] : null;
+  const mainIsScroller = !!(mainScroll && mainScroll.exists && isScrollOverflow(mainScroll.overflowY));
+  const overviewIsScroller = !!(overview && overview.exists && isScrollOverflow(overview.overflowY));
+  /** ≤1180px 单列退化：内容在 .task-overview 里整体滚，对话卡片 sticky 贴底（主列滚过之后会随内容滚走）。 */
+  const narrowDegrade = !mainIsScroller && overviewIsScroller;
+  const pinnedKeys = narrowDegrade ? ['top', 'chat-top', 'chat-bottom'] : stateKeys;
+  for (const key of stateKeys) {
     const st = states[key];
     if (!st) {
       check(`滚动位置 ${key} 下输入框贴视口底部`, false, '缺少该状态采样');
       continue;
     }
     const ta = st.textarea;
-    // 贴底 = 输入框底边与视口底边的距离（绝对值）≤ 8px，且输入框顶边未跑到视口外（正数或负数都算不贴底）。
-    const ok = ta.exists && ta.topGap >= 0 && Math.abs(ta.bottomGap) <= BOTTOM_GAP_MAX_PX;
+    const comp = st.composer || { exists: false };
+    if (!pinnedKeys.includes(key)) {
+      check(
+        `${key} 下输入框位置（单列退化布局：主列滚过之后允许随内容滚出视口）`,
+        true,
+        comp.exists ? `composer.bottomGap=${comp.bottomGap}px, textarea inViewport=${ta.exists ? ta.inViewport : 'n/a'}` : '未找到 .composer'
+      );
+      continue;
+    }
+    // 贴底 = Composer（输入框整体，含底部发送按钮行）底边距视口底 ≤ 阈值且不越界，textarea 完整落在视口内。
+    const composerPinned = comp.exists && comp.bottomGap >= -1 && comp.bottomGap <= COMPOSER_BOTTOM_GAP_MAX_PX;
+    const textareaVisible = ta.exists && ta.topGap >= 0 && ta.bottomGap >= 0 && ta.inViewport;
     check(
-      `滚动位置 ${key} 下输入框贴视口底部`,
-      ok,
-      ta.exists
-        ? `bottomGap=${ta.bottomGap}px（|gap| ≤ ${BOTTOM_GAP_MAX_PX}）, topGap=${ta.topGap}px（≥ 0）, inViewport=${ta.inViewport}`
-        : '未找到 .task-chat-embed 内的输入框 textarea'
+      `${key} 下输入框贴视口底部且完整可见`,
+      composerPinned && textareaVisible,
+      comp.exists
+        ? `composer.bottomGap=${comp.bottomGap}px（0..${COMPOSER_BOTTOM_GAP_MAX_PX}）, textarea topGap=${ta.topGap}px bottomGap=${ta.bottomGap}px inViewport=${ta.inViewport}`
+        : '未找到 .task-chat-embed 内的 .composer'
     );
   }
-  const top = states.top || {};
+  // 「固定」= 输入框在任务内容/消息滚动前后位置不漂移。
+  const taTops = pinnedKeys.map((k) => (states[k] && states[k].textarea && states[k].textarea.exists ? states[k].textarea.topGap : NaN));
+  const compBottoms = pinnedKeys.map((k) => (states[k] && states[k].composer && states[k].composer.exists ? states[k].composer.bottomGap : NaN));
+  const drift = (arr) => (arr.some((v) => Number.isNaN(v)) ? NaN : Math.max(...arr) - Math.min(...arr));
+  const taDrift = drift(taTops);
+  const compDrift = drift(compBottoms);
+  check(
+    '输入框在各滚动状态下位置固定（不随任务内容/消息滚动漂移）',
+    Number.isFinite(taDrift) && Number.isFinite(compDrift) && taDrift <= PINNED_DRIFT_MAX_PX && compDrift <= PINNED_DRIFT_MAX_PX,
+    `textarea.topGap 漂移=${Number.isFinite(taDrift) ? taDrift + 'px' : 'n/a'}，composer.bottomGap 漂移=${Number.isFinite(compDrift) ? compDrift + 'px' : 'n/a'}（阈值 ≤ ${PINNED_DRIFT_MAX_PX}px）`
+  );
   const chatScroll = top.containers ? top.containers['.chat-scroll'] : null;
   check(
     '消息区 .chat-scroll 是独立可滚容器',
@@ -642,13 +753,62 @@ function buildChecks(states) {
       ? `.chat-scroll clientHeight=${chatScroll.clientHeight}, scrollHeight=${chatScroll.scrollHeight}, overflowY=${chatScroll.overflowY}, scrollable=${chatScroll.scrollable}`
       : '未找到 .chat-scroll'
   );
-  const sideScrollable = (top.sidePanelScrollers || []).filter((s) => s.scrollable && isScrollOverflow(s.overflowY));
+  const chatBottom = states['chat-bottom'];
   check(
-    '右侧面板存在独立可滚容器',
-    sideScrollable.length > 0,
+    '消息区可实际滚动（滚到底后 scrollTop > 0）',
+    !!(chatBottom && chatBottom.messages && Number(chatBottom.messages.chatScrollScrollTop) > 0),
+    chatBottom && chatBottom.messages ? `chat-bottom 状态 chatScrollScrollTop=${chatBottom.messages.chatScrollScrollTop}` : '缺少 chat-bottom 采样'
+  );
+  // 任务内容区：宽屏在 .task-main-scroll 里滚；≤1180px 单列退化时由 .task-overview 整体滚。
+  check(
+    '任务内容区有自己的滚动容器（宽屏 .task-main-scroll；单列退化 .task-overview）',
+    mainIsScroller || overviewIsScroller,
+    mainIsScroller
+      ? `.task-main-scroll overflowY=${mainScroll.overflowY}, clientHeight=${mainScroll.clientHeight}, scrollHeight=${mainScroll.scrollHeight}, 可滚=${mainScroll.scrollable}`
+      : overviewIsScroller
+        ? `.task-overview（单列退化） overflowY=${overview.overflowY}, clientHeight=${overview.clientHeight}, scrollHeight=${overview.scrollHeight}, 可滚=${overview.scrollable}`
+        : '既没有可滚的 .task-main-scroll，也没有可滚的 .task-overview（旧版整页滚动布局？）'
+  );
+  const midState = states.mid;
+  const midScroller =
+    mainIsScroller && mainScroll.scrollable
+      ? '.task-main-scroll'
+      : overviewIsScroller && overview.scrollable
+        ? '.task-overview'
+        : null;
+  if (midScroller && midState) {
+    const midInfo = midState.containers[midScroller];
+    check(
+      `任务内容区可实际滚动（滚到中部后 ${midScroller}.scrollTop > 0）`,
+      !!midInfo && Number(midInfo.scrollTop) > 0,
+      `mid 状态 ${midScroller}.scrollTop=${midInfo ? midInfo.scrollTop : 'n/a'}`
+    );
+  }
+  const sideScrollable = (top.sidePanelScrollers || []).filter((s) => s.scrollable && isScrollOverflow(s.overflowY));
+  for (const label of TAB_LABELS) {
+    const t = tabs ? tabs[label] : null;
+    if (!t || !t.clicked) {
+      check(`「${label}」tab 可点开且内容在自己的滚动容器里`, false, '未找到该 tab 按钮或点击失败');
+      continue;
+    }
+    const box = t.tabScroll;
+    const ok = !!(box && box.exists && isScrollOverflow(box.overflowY) && box.clientHeight > 0 && t.hasContent && !t.wholePageScrollable);
+    check(
+      `「${label}」tab 可点开且内容在自己的滚动容器里`,
+      ok,
+      box && box.exists
+        ? `.task-tab-scroll overflowY=${box.overflowY}, clientHeight=${box.clientHeight}, scrollHeight=${box.scrollHeight}, 可滚=${box.scrollable}, 内容存在=${t.hasContent}, 整页可滚=${t.wholePageScrollable}`
+        : `未找到 .task-tab-scroll${t.error ? `（${t.error}）` : ''}`
+    );
+  }
+  check(
+    '右侧面板存在独立可滚容器（单列退化时随 .task-overview 滚动）',
+    sideScrollable.length > 0 || narrowDegrade,
     sideScrollable.length > 0
       ? sideScrollable.map((s) => `${s.tag}.${s.cls}(overflowY=${s.overflowY}, ${s.clientHeight}/${s.scrollHeight})`).join('; ')
-      : `未找到实际可滚的右侧容器；.task-col-side=${JSON.stringify(top.containers ? top.containers['.task-col-side'] : null)}`
+      : narrowDegrade
+        ? `单列退化：由 .task-overview 整体滚动（${overview.clientHeight}/${overview.scrollHeight}）`
+        : `未找到实际可滚的右侧容器；.task-col-side=${JSON.stringify(top.containers ? top.containers['.task-col-side'] : null)}`
   );
   return checks;
 }
@@ -670,9 +830,13 @@ function formatReport(report) {
     const s = report.states[key];
     const ta = s.textarea;
     const page = s.containers['.task-page'];
+    const mainS = s.containers ? s.containers['.task-main-scroll'] : null;
+    const comp = s.composer || { exists: false };
     lines.push(
       `[${key}] window.scrollY=${s.document.scrollY} doc.maxScrollY=${s.document.maxScrollY} ` +
         `.task-page(top/max)=${page ? `${page.scrollTop}/${page.maxScrollTop}` : 'n/a'} ` +
+        `.task-main-scroll(top/max)=${mainS ? `${mainS.scrollTop}/${mainS.maxScrollTop}` : 'n/a'} ` +
+        `composer.bottomGap=${comp.exists ? comp.bottomGap : 'n/a'} ` +
         `textarea=${ta.exists ? `top=${ta.topGap} bottomGap=${ta.bottomGap} inViewport=${ta.inViewport}` : '缺失'}`
     );
   }
@@ -691,6 +855,20 @@ function formatReport(report) {
   lines.push(`  .chat-scroll 消息子节点数=${top.messages ? top.messages.messageNodes : 'n/a'}`);
   const side = top.sidePanelScrollers || [];
   lines.push(`  右侧面板滚动候选: ${side.length ? side.map((s) => `${s.tag}.${s.cls}(${s.overflowY}, ${s.clientHeight}/${s.scrollHeight}, 可滚=${s.scrollable})`).join('; ') : '无'}`);
+  lines.push('');
+  lines.push('── Tab 内容滚动容器 ──');
+  for (const [label, t] of Object.entries(report.tabs || {})) {
+    const b = t && t.tabScroll;
+    lines.push(
+      `  「${label}」tab：${
+        t && t.clicked
+          ? b && b.exists
+            ? `.task-tab-scroll overflowY=${b.overflowY} clientHeight=${b.clientHeight} scrollHeight=${b.scrollHeight} 可滚=${b.scrollable} 内容存在=${t.hasContent} 整页可滚=${t.wholePageScrollable}`
+            : `未找到 .task-tab-scroll${t.error ? `（${t.error}）` : ''}`
+          : '未找到 tab 按钮或点击失败'
+      }`
+    );
+  }
   lines.push('');
   lines.push('── 断言 ──');
   for (const c of report.checks) lines.push(`  ${c.pass ? 'PASS' : 'FAIL'}  ${c.name} — ${c.detail}`);
@@ -721,9 +899,16 @@ async function main() {
         '  --min-messages <n>    自动选任务时要求的最少消息数（默认 6）',
         '  --timeout-ms <n>      页面就绪与等待的超时（默认 45000）',
         '  --browser <path>      浏览器可执行文件（默认自动探测 Edge/Chrome）',
+        '  --viewport <WxH>      视口尺寸（默认 1440x900；如 1100x900 检查窄屏单列断点）',
       ].join('\n') + '\n'
     );
     return 0;
+  }
+  if (opts.viewport) {
+    const m = /^(\d+)x(\d+)$/i.exec(String(opts.viewport).trim());
+    if (!m) throw new Error(`--viewport 格式应为 宽x高，例如 1440x900（收到：${opts.viewport}）`);
+    VIEWPORT.width = Math.max(360, Number(m[1]));
+    VIEWPORT.height = Math.max(320, Number(m[2]));
   }
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'starup-task-layout-'));
@@ -754,16 +939,17 @@ async function main() {
     browser = await launchBrowser(opts, tmpRoot);
     log(`无头浏览器已启动：${browser.exe}`);
     const capture = await captureLayout(browser.client, browser.sid, { ...opts, baseUrl, taskId: task.id }, artifactsDir);
-    const checks = buildChecks(capture.states);
+    const checks = buildChecks(capture.states, capture.tabs);
     report = {
       mode: opts.baseline ? 'baseline' : 'assert',
       generatedAt: new Date().toISOString(),
       task: { id: task.id, title: task.title, messages: task.messages, status: task.status, running: task.running },
       pageUrl: capture.taskUrl,
       viewport: VIEWPORT,
-      thresholds: { bottomGapMaxPx: BOTTOM_GAP_MAX_PX, scrollEpsilonPx: SCROLL_EPSILON },
+      thresholds: { composerBottomGapMaxPx: COMPOSER_BOTTOM_GAP_MAX_PX, pinnedDriftMaxPx: PINNED_DRIFT_MAX_PX, scrollEpsilonPx: SCROLL_EPSILON },
       pageReady: capture.ready,
       states: capture.states,
+      tabs: capture.tabs,
       checks,
       passed: checks.every((c) => c.pass),
       diagnostics: { consoleErrors: capture.consoleErrors, networkFailures: capture.networkFailures, pageInfo: capture.pageInfo },

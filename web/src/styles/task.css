@@ -354,11 +354,11 @@
   padding-right: 4px;
 }
 
-/* 主列任务内容：独立滚动条；flex-basis 0 让剩余空间归它，对话卡片保持定高不被压缩。 */
+/* 主列任务内容：独立滚动条；flex-basis 0 让剩余空间归它。
+   min-height 为 0：视口变矮时先压缩这一块（仍可滚动），而不是把常驻底部的对话输入框挤出视口。 */
 .task-main-scroll {
   flex: 1 1 0;
-  /* 至少留一条能读内容的滚动区；视口极矮时由对话卡片让位（其 min-height: 0 可被压缩）。 */
-  min-height: 120px;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
@@ -2863,13 +2863,18 @@ details[open] > .task-fold-summary > .task-fold-chev {
 
 /* ---------- 任务页改版：复用对话组件 ---------- */
 /* 对话卡片钉在主列底部：页面里滚的是任务内容（.task-main-scroll），卡片里滚的是消息区（.chat-scroll），
-   Composer（含其上方的执行进度条）贴在视口底部。flex-shrink 只为极矮视口兜底（不压缩上方滚动区）。 */
+   Composer（含其上方的执行进度条）贴在视口底部。
+   min-height 取「卡片头 + 执行进度条 + 输入框（含发送按钮行）」的实测最小高度：视口变矮时卡片最多被压到这里，
+   保证 Composer 始终完整留在视口内，先让 .task-main-scroll（min-height:0，仍可滚）让位。 */
 .task-chat-card {
   flex: 0 1 auto;
   display: flex;
   flex-direction: column;
-  height: clamp(300px, 42vh, 560px);
-  min-height: 0;
+  /* 对话是本页主交互：给消息区留出足够高度（约一半视口），而不是让输入框上方只剩一两行消息。 */
+  height: clamp(300px, 52vh, 640px);
+  /* 任务内容滚动区至少留 60px（+ gap 14px）：对话卡片再高也不能把上方内容压没。 */
+  max-height: calc(100% - 74px);
+  min-height: 260px;
   padding: 0;
   /* 不裁剪：Composer 的「+」菜单 / 语音设置 / 思考强度弹层都向上弹出，需要越出卡片上沿；
      底部圆角改由卡片自身背景承担（见下方 composer 区透明背景）。 */
