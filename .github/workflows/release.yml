@@ -122,6 +122,24 @@ jobs:
         if: matrix.platform != 'mac'
         run: npx electron-builder --${{ matrix.platform }} --config electron-builder.yml --publish never
 
+      # 打包态冒烟（发布门禁）：直接启动 electron-builder 产出的 win-unpacked（app.isPackaged=true、
+      # app.getAppPath()=resources/app.asar），验证 asar 内 runtime 已物化到 <dataDir>/runtimes/versions/<version>、
+      # runtime 实例 active、/api/health 200。失败即让 build job 失败，而 publish 依赖 build，天然阻止发布。
+      # 背景：v27.1.4 打包态启动崩溃（主进程 fs.cpSync 对 asar 内目录报 ENOENT），开发态 electron-smoke 与 jest 全绿。
+      # macOS 不接：本事故路径是 win-unpacked 的 asar + 主进程 fs 物化，macOS 无同路径问题，且 CI 无签名 GUI 环境。
+      - name: 打包态冒烟（Windows）
+        if: matrix.platform != 'mac'
+        shell: pwsh
+        run: node scripts/electron-smoke-packaged.cjs --app-dir=release/win-unpacked --report=release/packaged-smoke-report.json
+
+      - name: 上传打包态冒烟报告
+        if: always() && matrix.platform != 'mac'
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-smoke-report-${{ needs.prepare.outputs.version }}
+          if-no-files-found: ignore
+          path: release/packaged-smoke-report.json
+
       - name: 打包桌面端（macOS，x64 / arm64 串行）
         id: mac_pack
         if: matrix.platform == 'mac'

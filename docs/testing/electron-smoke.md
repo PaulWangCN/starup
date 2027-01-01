@@ -133,8 +133,78 @@ node scripts/electron-onboarding-check.cjs --skip-build --screenshot-dir=.tmp/on
 - 与 `electron-smoke.cjs` 一样使用 `STARUP_DESKTOP_E2E=1` 与独立的 `STARUP_DESKTOP_USER_DATA` / `STARUP_DESKTOP_DATA_DIR`（临时目录，结束删除），不触碰真实用户数据。
 - 2026-12-27 实测：`--skip-build` 约 9 秒通过 8 个步骤；弹窗首次可交互即已选中「默认工作区（当前默认）— D:\starup-workspace」与「总控助手」，创建后无任何「未配置工作区 / Agent」提示，console error 0。修复前 `CreateSessionModal` 只在打开瞬间读取 props，数据未到达时把选择置空且不回填，点击创建即误报。
 
+## 打包态冒烟（electron-smoke-packaged）
+
+`scripts/electron-smoke-packaged.cjs` 验证**打包后的真实产物**：以 `app.isPackaged=true` 真实启动 electron-builder 产出的 `release/win-unpacked/StarUp.exe`（`app.getAppPath()` 指向 `resources/app.asar`），隔离 `userData` 与 `dataDir`，确认运行期 runtime 已从 asar 物化到 `<dataDir>/runtimes/versions/<version>/dist` 与 `manifest.json`、runtime 实例为 `active`、本地服务 `/api/health` 返回 200，并输出 JSON 报告。它不修改业务源码，也不接触真实用户数据。
+
+### 为什么必须（2027-01 · v27.1.4 事故）
+
+v27.1.4 打包态启动直接崩溃，而 `jest` 与开发态 `electron-smoke.cjs` 全绿：
+
+- 开发态 `electron.exe .` 的 `app.isPackaged=false`，`app.getAppPath()` 指向仓库目录（真实文件系统），主进程复制 `dist/` 到数据目录一切正常；
+- 打包态 `app.getAppPath()` 是 `resources\app.asar`，主进程 `fs.cpSync` 对 asar 内目录报 `ENOENT`（`existsSync` 却返回 true），启动崩溃；
+- 开发态冒烟（`app.isPackaged=false`）不覆盖 asar 分支，CI 只跑 `jest` + 编译，发布只打包不启动，故障因此直达用户。
+
+v27.1.5（`12f6898`）修法是检测到 asar 路径后逐项 `stat`/`readdir`/`copyFile` 物化 runtime 快照。凡触及 `app.getAppPath()`、`process.resourcesPath`、asar 或 Electron 打包态 `fs` 行为的改动，必须跑本脚本（或 `release.yml` 的打包态冒烟步骤），开发态 `electron-smoke.cjs` 不能代替。
+
+### 运行
+
+```powershell
+# 默认：构建 → 暂存目录打包 → 启动 win-unpacked → 断言 → 清理
+node scripts/electron-smoke-packaged.cjs
+
+# 只验证已有产物（发布门禁的用法：跳过构建与打包）
+node scripts/electron-smoke-packaged.cjs --app-dir=release/win-unpacked --report=release/packaged-smoke-report.json
+
+# 负向自证：还原 v27.1.4 的 cpSync 行为，脚本必须失败
+node scripts/electron-smoke-packaged.cjs --self-test
+```
+
+也可用 `npm run smoke:packaged`（等价于直接运行脚本）。
+
+- 退出码：`0` 全部通过；`1` 存在断言失败（见报告 `failures`）；`2` 参数或环境错误。
+- stdout 只输出 JSON 报告；日志（`[electron-smoke-packaged] ...`）写 stderr，不污染报告。
+- 参数：`--app-dir=<win-unpacked 目录>` 跳过构建与打包直接验证已有产物；`--report=<file>` 写 JSON 报告；`--timeout=<ms>` 启动与健康就绪总超时；`--skip-build` 跳过构建复用现有 `dist/` 与 `web/dist/`；`--keep` 保留临时目录与进程现场便于排查；`--self-test` 负向自证；`--help`。
+
+### 本机 node_modules 为 junction 时的打包方式
+
+开发机与 worktree 的 `node_modules` 常是挂接（junction/symlink）到主仓目录的，electron-builder 直接从仓库打包可能跟随链接或受 Junction 影响。默认模式下脚本不直接对当前工作区打包，而是把打包所需源文件（`dist/`、`web/dist/`、`package.json`、`electron-builder.yml`、`build/` 等）复制到隔离的**暂存目录**（`.tmp` 下，无 junction），在暂存目录内执行 electron-builder，再从产出的 `win-unpacked` 启动验证；工作区的 `release/` 与 `node_modules` 链接本身不受影响。`--app-dir` 模式不做构建与打包，直接验证给定目录。
+
+### 断言内容
+
+- 打包态身份：`app.isPackaged === true`，`app.getAppPath()` 位于 `resources\app.asar`；不是开发态 `electron.exe .`。
+- 数据隔离：临时 `userData` 与临时 `dataDir`，不读写 `%APPDATA%\StarUp` 与仓库 `.starup`。
+- Runtime 物化：`<dataDir>/runtimes/versions/<version>/dist` 存在且包含运行期所需产物（如 `dist/web/server.js`、`web/dist/index.html`），同目录 `manifest.json` 存在且内容有效（与当前版本/清单一致）。
+- Runtime 实例：状态为 `active`（未因物化失败回退或崩溃）。
+- 服务健康：`/api/health` 返回 HTTP 200。
+- 退出与日志：主进程日志无启动失败/崩溃痕迹；Electron 退出码 0 且优雅退出；临时目录清理完成。任一项失败即记入 `failures` 并以退出码 1 结束。
+
+### 报告字段（JSON）
+
+报告包含：`ok`、`durationMs`、`environment`、`build`、`appDir`（被验证的 win-unpacked 路径）、`staging`（暂存目录/打包方式）、`isolation`（临时 userData 与 dataDir）、`packaged`（`isPackaged`、`appPath`、是否 asar）、`runtime`（`versionDir`、`dist` 清单、`manifest` 校验、实例状态）、`health`（URL/状态码/耗时）、`mainLog`、`process`（pid/退出码/是否优雅退出/是否强制结束）、`cleanup`、`failures[]`、`warnings[]`。
+
+### 负向自证 `--self-test`
+
+只有正向通过不足以证明脚本真的覆盖 asar 分支。`--self-test` 会把 asar 内的 runtime 物化实现临时还原成 v27.1.4 的 `fs.cpSync` 行为（只改临时副本，不动仓库源码），再启动打包产物，**要求脚本以失败告终（退出码 1）**：若它仍然通过，说明探针抓不住旧 bug，自证本身记为失败。改动本脚本、主进器物化逻辑或升级 Electron/electron-builder 后跑一次 `--self-test`，确认门禁仍然有效。
+
+### 发布门禁位置
+
+`.github/workflows/release.yml` 的 `build` job 在 Windows 矩阵（`matrix.platform != 'mac'`）的「打包桌面端（Windows）」之后、「上传安装包」之前运行：
+
+```yaml
+- name: 打包态冒烟（Windows）
+  if: matrix.platform != 'mac'
+  run: node scripts/electron-smoke-packaged.cjs --app-dir=release/win-unpacked --report=release/packaged-smoke-report.json
+```
+
+- 冒烟失败会让 `build` job 失败，而 `publish` 依赖 `build`（`needs: [prepare, build]`），因此天然阻止发布。
+- 报告 `release/packaged-smoke-report.json` 由 `actions/upload-artifact`（`if: always()`）上传；成功时作为构建证据随 Release 附件发布，失败时可在 Actions artifacts 取到现场 JSON。
+- macOS 不接入：本次事故路径是 win-unpacked 的 asar + 主进程 `fs` 物化，macOS 无同路径问题，且 CI 运行器没有可用的签名 GUI 环境来启动打包应用。
+- 本地复现同样用法：先 `npm run dist:win`（或让脚本默认打包），再 `node scripts/electron-smoke-packaged.cjs --app-dir=release/win-unpacked`。
+
 ## 已知限制
 
+- **打包态门禁是独立脚本**：`electron-smoke.cjs`（开发态 `electron .`，`app.isPackaged=false`）与 `electron-onboarding-check.cjs` 不进 CI；发布前必须通过的打包态验证由 `release.yml` 的 `electron-smoke-packaged.cjs` 步骤承担（见上一节）。
 - **不是浏览器自动化替代品**：仅验证真实窗口启动、渲染、路由、主题、样式与全局错误；不点按表单、不驱动聊天流式输出、不验证 MCP/模型真实调用（这些由 Jest 与各自页面测试覆盖）。
 - **截图来源**：截图为 CDP 窗口内容截图（真实 Electron 渲染结果），不是桌面级截图。Windows 窗口的桌面级"可见"由脚本内 user32 探测（`IsWindowVisible`/`GetWindowRect`/前台窗口）证明；本次执行环境中 CUA `getApp` 需根会话批准（委派会话不可用），因此未附带 CUA 系统截图。可在根会话用 CUA 或在 `--hold` 期间人工看一眼桌面窗口复核。
 - **`--hold` 只用于观察**：hold 时间不计入路由/构建耗时，报告会记录 `window.holdMs`。
@@ -142,4 +212,4 @@ node scripts/electron-onboarding-check.cjs --skip-build --screenshot-dir=.tmp/on
 - **依赖内部 E2E 钩子**：使用 `desktop/main.ts` 中现有 `STARUP_DESKTOP_E2E` 等变量；若改动这些钩子名，需要同步脚本。固定 1380×880 窗口只在 E2E 模式生效，不影响正常用户窗口尺寸持久化。
 - **首次启动快照的 URL**：CDP target 初始 URL 含 `desktop_token`（页面完成 302 前），报告仅保留脱敏值；真实令牌不写入报告。
 - **网络空闲判断**：`settle()` 对 `/api/events` SSE 长连接与超过 8 秒的请求不做阻塞，但若某页面持续轮询短请求超过 3.5 秒会提前停止等待，然后以路由就绪断言为准。
-- **不写入 npm scripts / CI**：按本次任务范围仅新增脚本、文档与截图；发布前可作为本地/发布门手动执行。
+- **开发态 `electron-smoke.cjs` 不写入 npm scripts / CI**：发布前可作为本地验收手动执行；发布门禁由打包态冒烟 `electron-smoke-packaged.cjs` 承担（`npm run smoke:packaged` 与 `release.yml` 步骤，见上节）。
