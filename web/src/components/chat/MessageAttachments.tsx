@@ -1,10 +1,49 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertCircle, Download, FileText, Image as ImageIcon, Loader2, X } from 'lucide-react';
-import { api } from '../../api';
+import {
+  AlertCircle,
+  BookmarkCheck,
+  BookPlus,
+  Download,
+  FileText,
+  Image as ImageIcon,
+  Loader2,
+  X,
+} from 'lucide-react';
+import { api, errMsg } from '../../api';
 import type { UiAttachment } from '../../types';
 import { cx } from '../../lib/cx';
 import { useDialogBehavior } from '../ui/dialog';
+
+/** 文本附件「存入知识库」按钮状态：idle → loading → done（新建）/ exists（已有并刷新）/ error（可重试）。 */
+type DepositStatus = 'idle' | 'loading' | 'done' | 'exists' | 'error';
+interface DepositState {
+  status: DepositStatus;
+  error?: string;
+}
+
+const DEPOSIT_LABEL: Record<DepositStatus, string> = {
+  idle: '存入知识库',
+  loading: '存入中…',
+  done: '已存入',
+  exists: '已存在',
+  error: '重试存入',
+};
+
+function depositTitle(state: DepositState | undefined): string {
+  switch (state?.status) {
+    case 'loading':
+      return '正在把这份文本附件存入知识库…';
+    case 'done':
+      return '已存入知识库，可在「知识库」页检索与查看';
+    case 'exists':
+      return '知识库已有该附件，已刷新为最新正文';
+    case 'error':
+      return state.error || '存入知识库失败，点击重试';
+    default:
+      return '把这份文本附件存入知识库，后续可检索与复用';
+  }
+}
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '';
@@ -218,9 +257,26 @@ export function MessageAttachments({ attachments }: { attachments: UiAttachment[
   const [selectedImageId, setSelectedImageId] = useState<string | null>(null);
   const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
   const [failedIds, setFailedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [depositStates, setDepositStates] = useState<Record<string, DepositState>>({});
+  const depositInflight = useRef<Set<string>>(new Set());
 
   const closeImage = useCallback(() => setSelectedImageId(null), []);
   const closeText = useCallback(() => setSelectedTextId(null), []);
+
+  const depositAttachment = useCallback(async (attachment: UiAttachment) => {
+    const id = attachment.id;
+    if (depositInflight.current.has(id)) return;
+    depositInflight.current.add(id);
+    setDepositStates((prev) => ({ ...prev, [id]: { status: 'loading' } }));
+    try {
+      const res = await api.depositKnowledgeFromAttachment(id);
+      setDepositStates((prev) => ({ ...prev, [id]: { status: res.created ? 'done' : 'exists' } }));
+    } catch (e) {
+      setDepositStates((prev) => ({ ...prev, [id]: { status: 'error', error: errMsg(e, '存入知识库失败') } }));
+    } finally {
+      depositInflight.current.delete(id);
+    }
+  }, []);
 
   const images = attachments.filter((attachment) => !isTextAttachment(attachment));
   const textFiles = attachments.filter((attachment) => isTextAttachment(attachment));
@@ -304,23 +360,51 @@ export function MessageAttachments({ attachments }: { attachments: UiAttachment[
           {textFiles.map((attachment) => {
             const label = fileLabel(attachment);
             const sizeText = formatBytes(attachment.size);
+            const depositState = depositStates[attachment.id];
+            const depositStatus: DepositStatus = depositState?.status ?? 'idle';
+            const settled = depositStatus === 'done' || depositStatus === 'exists';
             return (
-              <button
-                type="button"
-                key={attachment.id}
-                className="msg-file-card"
-                aria-label={`查看文本附件：${label}${sizeText ? `（${sizeText}）` : ''}`}
-                title={`点击查看 ${label}`}
-                onClick={() => setSelectedTextId(attachment.id)}
-              >
-                <span className="msg-file-card-icon" aria-hidden="true">
-                  <FileText size={16} />
-                </span>
-                <span className="msg-file-card-meta">
-                  <span className="msg-file-card-name">{label}</span>
-                  <span className="msg-file-card-sub">文本文件{sizeText ? ` · ${sizeText}` : ''}</span>
-                </span>
-              </button>
+              <div key={attachment.id} className="msg-file-row">
+                <button
+                  type="button"
+                  className="msg-file-card"
+                  aria-label={`查看文本附件：${label}${sizeText ? `（${sizeText}）` : ''}`}
+                  title={`点击查看 ${label}`}
+                  onClick={() => setSelectedTextId(attachment.id)}
+                >
+                  <span className="msg-file-card-icon" aria-hidden="true">
+                    <FileText size={16} />
+                  </span>
+                  <span className="msg-file-card-meta">
+                    <span className="msg-file-card-name">{label}</span>
+                    <span className="msg-file-card-sub">文本文件{sizeText ? ` · ${sizeText}` : ''}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={cx(
+                    'msg-file-deposit',
+                    depositStatus === 'loading' && 'is-loading',
+                    settled && 'is-done',
+                    depositStatus === 'error' && 'is-error',
+                  )}
+                  disabled={depositStatus === 'loading' || settled}
+                  aria-label={`${DEPOSIT_LABEL[depositStatus]}：${label}`}
+                  title={depositTitle(depositState)}
+                  onClick={() => void depositAttachment(attachment)}
+                >
+                  {depositStatus === 'loading' ? (
+                    <Loader2 size={13} className="spin" aria-hidden="true" />
+                  ) : settled ? (
+                    <BookmarkCheck size={13} aria-hidden="true" />
+                  ) : depositStatus === 'error' ? (
+                    <AlertCircle size={13} aria-hidden="true" />
+                  ) : (
+                    <BookPlus size={13} aria-hidden="true" />
+                  )}
+                  <span>{DEPOSIT_LABEL[depositStatus]}</span>
+                </button>
+              </div>
             );
           })}
         </div>

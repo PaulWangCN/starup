@@ -37,7 +37,7 @@ const CAPABILITY_ROUTE_NAMES: RouteName[] = [
   'memory',
   'usage',
   'reliability',
-  'searchcache',
+  'knowledge',
 ];
 
 const PAGE_TITLES: Record<RouteName, string> = {
@@ -54,7 +54,7 @@ const PAGE_TITLES: Record<RouteName, string> = {
   memory: '记忆',
   usage: '用量',
   reliability: '可靠性',
-  searchcache: '搜索缓存',
+  knowledge: '知识库',
   hooks: 'Hooks',
   settings: '设置',
 };

@@ -56,8 +56,9 @@ import { buildReliabilityOverview, buildTaskTrace } from './trace';
 import { createHostOriginGuard } from './hostGuard';
 import { buildOtlpTrace, getOtelExporterStatus, pushOtlpTrace } from './otel';
 import { WebSearchError } from './webSearch';
-import { loadSearchCacheDetail, revalidateSearchCacheEntry } from './searchCacheBackend';
-import type { SearchCacheDetailResponse, SearchCacheListResponse } from '../shared/searchCacheTypes';
+import { loadKnowledgeDetail, revalidateKnowledgeDocument } from './knowledgeBackend';
+import { addManualKnowledge, depositAttachmentToKnowledge } from './knowledgeDeposit';
+import type { KnowledgeDocumentDetailResponse, KnowledgeListResponse } from '../shared/knowledgeTypes';
 import {
   McpManager,
   buildMcpRow,
@@ -2370,14 +2371,27 @@ export function createWebApp(
     })
   );
 
-  // ------------------------------------------------------------ 联网搜索缓存（引擎健康 / 列表 / 详情 / 复验 / 手动失效 / 删除）
-  // 全部 no-store：缓存命中时间、复验状态随每次搜索与复验变化，不走只读热路径缓存。
-  const SEARCH_CACHE_ENTRY_STATUSES = ['valid', 'stale', 'manual_invalid'];
-  const SEARCH_CACHE_MANUAL_STATUSES = ['valid', 'manual_invalid'];
-  const searchCacheDetailOrThrow = (id: string): SearchCacheDetailResponse => {
-    const detail = loadSearchCacheDetail(store, id);
-    if (!detail) throw new NotFoundError('搜索缓存条目不存在');
+  // ------------------------------------------------------------ 知识库（引擎健康 / 文档列表 / 手动笔记 / 附件沉淀 / 详情 / 复验 / 手动失效 / 删除）
+  // 全部 no-store：正文、复验状态与最近使用时间随每次搜索与复验变化，不走只读热路径缓存。
+  const KNOWLEDGE_SOURCE_TYPES = ['web', 'file', 'manual'];
+  const KNOWLEDGE_DOC_STATUSES = ['valid', 'dead', 'changed', 'unverified', 'manual_invalid'];
+  const KNOWLEDGE_MANUAL_STATUSES = ['valid', 'manual_invalid'];
+  const knowledgeDetailOrThrow = (
+    id: string,
+    slice: { offset?: number; length?: number } = {}
+  ): KnowledgeDocumentDetailResponse => {
+    const detail = loadKnowledgeDetail(store, id, slice);
+    if (!detail) throw new NotFoundError('知识库文档不存在');
     return detail;
+  };
+  /** 详情正文分片参数：非数字/缺省按未指定处理（store 侧按 sliceBody 默认值）。 */
+  const knowledgeSliceFromQuery = (query: any): { offset?: number; length?: number } => {
+    const offset = Number(query?.offset);
+    const length = Number(query?.length);
+    return {
+      ...(Number.isFinite(offset) ? { offset } : {}),
+      ...(Number.isFinite(length) ? { length } : {}),
+    };
   };
 
   app.get(
@@ -2389,86 +2403,101 @@ export function createWebApp(
   );
 
   app.get(
-    '/api/search-cache',
+    '/api/knowledge',
     h((req: any, res: any) => {
       const query = typeof req.query?.query === 'string' ? req.query.query : '';
       const status = typeof req.query?.status === 'string' ? req.query.status.trim() : '';
-      if (status && !SEARCH_CACHE_ENTRY_STATUSES.includes(status)) {
-        throw new BadRequestError(`status 只能是 ${SEARCH_CACHE_ENTRY_STATUSES.join(' / ')}`);
+      if (status && !KNOWLEDGE_DOC_STATUSES.includes(status)) {
+        throw new BadRequestError(`status 只能是 ${KNOWLEDGE_DOC_STATUSES.join(' / ')}`);
+      }
+      const sourceType = typeof req.query?.sourceType === 'string' ? req.query.sourceType.trim() : '';
+      if (sourceType && !KNOWLEDGE_SOURCE_TYPES.includes(sourceType)) {
+        throw new BadRequestError(`sourceType 只能是 ${KNOWLEDGE_SOURCE_TYPES.join(' / ')}`);
       }
       const rawLimit = Number(req.query?.limit);
       const rawOffset = Number(req.query?.offset);
       const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 50;
       const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.trunc(rawOffset) : 0;
-      const body: SearchCacheListResponse = {
-        total: store.countSearchCacheEntries({ query, status }),
-        entries: store.listSearchCacheEntries({ query, status, limit, offset }),
+      const body: KnowledgeListResponse = {
+        total: store.countKnowledgeDocuments({ query, sourceType, status }),
+        documents: store.listKnowledgeDocuments({ query, sourceType, status, limit, offset }),
       };
       res.setHeader('Cache-Control', 'no-store');
       res.json(body);
     })
   );
 
-  app.get(
-    '/api/search-cache/:id',
+  // 手动笔记：新建 manual 来源知识文档（标题可选，缺省取正文首行 / 前 40 字）。
+  app.post(
+    '/api/knowledge',
     h((req: any, res: any) => {
-      const detail = searchCacheDetailOrThrow(req.params.id);
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const document = addManualKnowledge(store, {
+        title: body.title,
+        content: body.content,
+        source: body.source,
+      });
+      broadcast('knowledge', document.id);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(201).json({ document });
+    })
+  );
+
+  // 附件沉淀：把对话里的文本附件写进知识库（file 来源）；同附件重复沉淀复用文档并刷新正文。
+  app.post(
+    '/api/knowledge/from-attachment',
+    h((req: any, res: any) => {
+      const attachmentId = req.body?.attachmentId;
+      const { document, created } = depositAttachmentToKnowledge(store, runner.mediaService, attachmentId);
+      broadcast('knowledge', document.id);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(created ? 201 : 200).json({ document, created });
+    })
+  );
+
+  app.get(
+    '/api/knowledge/:id',
+    h((req: any, res: any) => {
+      // `?offset=&length=` 读取正文分片（缺省前 4000 字），供详情面板「读取更多」续读。
+      const detail = knowledgeDetailOrThrow(req.params.id, knowledgeSliceFromQuery(req.query));
       res.setHeader('Cache-Control', 'no-store');
       res.json(detail);
     })
   );
 
   app.post(
-    '/api/search-cache/:id/revalidate',
+    '/api/knowledge/:id/revalidate',
     h(async (req: any, res: any) => {
       // 复核走安全抓取，必须沿用联网搜索配置里的出站代理（代理环境下直连必然失败）。
       const proxyUrl = webSearchService().getConfig().proxyUrl;
-      const detail = await revalidateSearchCacheEntry(store, req.params.id, proxyUrl ? { proxyUrl } : {});
-      if (!detail) throw new NotFoundError('搜索缓存条目不存在');
-      broadcast('searchCache', detail.entry.id);
+      const detail = await revalidateKnowledgeDocument(store, req.params.id, proxyUrl ? { proxyUrl } : {});
+      if (!detail) throw new NotFoundError('知识库文档不存在');
+      broadcast('knowledge', detail.document.id);
       res.setHeader('Cache-Control', 'no-store');
       res.json(detail);
     })
   );
 
   app.post(
-    '/api/search-cache/:id/status',
+    '/api/knowledge/:id/status',
     h((req: any, res: any) => {
       const status = String(req.body?.status ?? '').trim();
-      if (!SEARCH_CACHE_MANUAL_STATUSES.includes(status)) {
-        throw new BadRequestError(`status 只能是 ${SEARCH_CACHE_MANUAL_STATUSES.join(' / ')}`);
+      if (!KNOWLEDGE_MANUAL_STATUSES.includes(status)) {
+        throw new BadRequestError(`status 只能是 ${KNOWLEDGE_MANUAL_STATUSES.join(' / ')}`);
       }
-      if (!store.getSearchCacheEntry(req.params.id)) throw new NotFoundError('搜索缓存条目不存在');
-      store.setSearchCacheEntryStatus(req.params.id, status as 'valid' | 'manual_invalid');
-      broadcast('searchCache', req.params.id);
+      if (!store.getKnowledgeDocument(req.params.id)) throw new NotFoundError('知识库文档不存在');
+      store.setKnowledgeDocumentStatus(req.params.id, status as 'valid' | 'manual_invalid');
+      broadcast('knowledge', req.params.id);
       res.setHeader('Cache-Control', 'no-store');
-      res.json(searchCacheDetailOrThrow(req.params.id));
-    })
-  );
-
-  app.post(
-    '/api/search-cache/items/:itemId/status',
-    h((req: any, res: any) => {
-      const status = String(req.body?.status ?? '').trim();
-      if (!SEARCH_CACHE_MANUAL_STATUSES.includes(status)) {
-        throw new BadRequestError(`status 只能是 ${SEARCH_CACHE_MANUAL_STATUSES.join(' / ')}`);
-      }
-      const item = store.getSearchCacheItem(req.params.itemId);
-      if (!item) throw new NotFoundError('搜索缓存结果项不存在');
-      if (!store.setSearchCacheItemStatus(item.id, status as 'valid' | 'manual_invalid')) {
-        throw new NotFoundError('搜索缓存结果项不存在');
-      }
-      broadcast('searchCache', item.entryId);
-      res.setHeader('Cache-Control', 'no-store');
-      res.json(searchCacheDetailOrThrow(item.entryId));
+      res.json(knowledgeDetailOrThrow(req.params.id));
     })
   );
 
   app.delete(
-    '/api/search-cache/:id',
+    '/api/knowledge/:id',
     h((req: any, res: any) => {
-      const deleted = store.deleteSearchCacheEntry(req.params.id);
-      if (deleted) broadcast('searchCache', req.params.id);
+      const deleted = store.deleteKnowledgeDocument(req.params.id);
+      if (deleted) broadcast('knowledge', req.params.id);
       res.setHeader('Cache-Control', 'no-store');
       res.json({ deleted });
     })

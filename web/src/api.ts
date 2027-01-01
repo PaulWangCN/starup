@@ -54,8 +54,9 @@ import type {
   StopResponse,
   SteerSessionResponse,
   UsageSummary,
-  SearchCacheDetailResponse,
-  SearchCacheListResponse,
+  KnowledgeDocumentDetailResponse,
+  KnowledgeDocumentSummary,
+  KnowledgeListResponse,
   WebSearchConfigUpdate,
   WebSearchConfigView,
   WebSearchEnginesResponse,
@@ -645,31 +646,46 @@ export const api = {
   /** 各搜索引擎的启用状态、熔断与最近调用统计。 */
   getWebSearchEngines: () => request<WebSearchEnginesResponse>('GET', '/web-search/engines'),
 
-  // ---------- 联网搜索本地缓存（SearchCache） ----------
-  /** 缓存条目列表：query 模糊匹配、status 状态过滤、limit/offset 分页。 */
-  listSearchCache: (params: { query?: string; status?: string; limit?: number; offset?: number } = {}) =>
-    request<SearchCacheListResponse>(
+  // ---------- 统一知识库（Knowledge：web 搜索 / 文件 / 手工） ----------
+  /** 知识文档列表：query 全文匹配（覆盖正文）、sourceType / status 过滤、limit/offset 分页。 */
+  listKnowledge: (
+    params: { query?: string; sourceType?: string; status?: string; limit?: number; offset?: number } = {},
+  ) =>
+    request<KnowledgeListResponse>(
       'GET',
-      `/search-cache${qs({
+      `/knowledge${qs({
         query: params.query,
+        sourceType: params.sourceType,
         status: params.status,
         limit: params.limit === undefined ? undefined : String(params.limit),
         offset: params.offset === undefined ? undefined : String(params.offset),
       })}`,
     ),
-  /** 缓存条目详情（含全部结果项）。 */
-  getSearchCacheEntry: (id: string) => request<SearchCacheDetailResponse>('GET', `/search-cache/${enc(id)}`),
-  /** 复核缓存条目：重新检查链接可用性与内容变化。 */
-  revalidateSearchCache: (id: string) =>
-    request<SearchCacheDetailResponse>('POST', `/search-cache/${enc(id)}/revalidate`, {}),
-  /** 标记缓存条目为有效 / 手动失效。 */
-  setSearchCacheStatus: (id: string, status: 'valid' | 'manual_invalid') =>
-    request<SearchCacheDetailResponse>('POST', `/search-cache/${enc(id)}/status`, { status }),
-  /** 标记单条结果项为有效 / 手动失效。 */
-  setSearchCacheItemStatus: (itemId: string, status: 'valid' | 'manual_invalid') =>
-    request<SearchCacheDetailResponse>('POST', `/search-cache/items/${enc(itemId)}/status`, { status }),
-  /** 删除整条缓存（含正文文件）。 */
-  deleteSearchCacheEntry: (id: string) => request<{ deleted: boolean }>('DELETE', `/search-cache/${enc(id)}`),
+  /** 知识文档详情（含正文切片）；传 offset/length 可读取指定分片（缺省前 4000 字，单次上限 20000）。 */
+  getKnowledgeDocument: (id: string, opts: { offset?: number; length?: number } = {}) =>
+    request<KnowledgeDocumentDetailResponse>(
+      'GET',
+      `/knowledge/${enc(id)}${qs({
+        offset: opts.offset === undefined ? undefined : String(opts.offset),
+        length: opts.length === undefined ? undefined : String(opts.length),
+      })}`,
+    ),
+  /** 新建手动笔记（manual 来源）：标题可选，正文必填。 */
+  addKnowledgeNote: (body: { title?: string; content: string }) =>
+    request<{ document: KnowledgeDocumentSummary }>('POST', '/knowledge', body),
+  /** 把对话里的文本附件沉淀为知识库（file 来源）；重复沉淀复用同一文档并刷新正文。 */
+  depositKnowledgeFromAttachment: (attachmentId: string) =>
+    request<{ document: KnowledgeDocumentSummary; created: boolean }>('POST', '/knowledge/from-attachment', {
+      attachmentId,
+    }),
+  /** 复核文档（web 来源重新检查链接可用性与内容变化；文件/手工来源只刷新校验时间）。 */
+  revalidateKnowledge: (id: string) =>
+    request<KnowledgeDocumentDetailResponse>('POST', `/knowledge/${enc(id)}/revalidate`, {}),
+  /** 标记文档为有效 / 手动失效。 */
+  setKnowledgeStatus: (id: string, status: 'valid' | 'manual_invalid') =>
+    request<KnowledgeDocumentDetailResponse>('POST', `/knowledge/${enc(id)}/status`, { status }),
+  /** 删除文档（含正文文件与查询关联）。 */
+  deleteKnowledge: (id: string) => request<{ deleted: boolean }>('DELETE', `/knowledge/${enc(id)}`),
 
   getWorktrees: () => request<{ worktrees: WorktreeRecord[] }>('GET', '/worktrees'),
   getWorktreeSizes: () => request<{ sizes: Record<string, number> }>('GET', '/worktrees/sizes'),

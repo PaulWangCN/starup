@@ -191,7 +191,7 @@ export interface WebSearchResponse {
   attempts: WebSearchAttempt[];
   fallback: boolean;
   totalMs: number;
-  /** 命中搜索缓存直接返回。 */
+  /** 命中知识库缓存直接返回。 */
   cached?: boolean;
   /** 缓存条目年龄（天，命中缓存时给出）。 */
   cacheAgeDays?: number;
@@ -208,11 +208,11 @@ export interface WebSearchSearchOptions {
   signal?: AbortSignal;
   /** 设置页连通性测试使用：不受熔断/限频状态影响。 */
   bypassBreaker?: boolean;
-  /** 是否允许命中搜索缓存（默认 true；day/week freshness 时强制在线）。 */
+  /** 是否允许命中知识库缓存（默认 true；day/week freshness 时强制在线）。 */
   useCache?: boolean;
 }
 
-/** 搜索缓存后端契约（由存储侧实现并注入；未注入时不做缓存）。 */
+/** 知识库缓存后端契约（由存储侧实现并注入；未注入时不做缓存）。 */
 export interface SearchCacheBackend {
   lookupCache(
     input: { query: string; site?: string; freshness?: string },
@@ -359,7 +359,7 @@ export interface WebSearchServiceOptions {
   resolver?: Resolver;
   breaker?: ProviderCircuitBreaker;
   now?: () => number;
-  /** 搜索缓存后端（可选；未注入时不做缓存）。 */
+  /** 知识库缓存后端（可选；未注入时不做缓存）。 */
   cache?: SearchCacheBackend;
   /** 浏览器兜底（可选；用于 JS 渲染页面，默认不引入 CDP）。 */
   browserFallback?: BrowserFallbackFn;
@@ -2871,7 +2871,7 @@ export function formatSearchResults(response: WebSearchResponse): string {
         .join('、')}）`
     : '';
   const cacheNote = response.cached
-    ? `（命中搜索缓存${typeof response.cacheAgeDays === 'number' ? `，缓存约 ${response.cacheAgeDays} 天前` : ''}${
+    ? `（命中知识库缓存${typeof response.cacheAgeDays === 'number' ? `，缓存约 ${response.cacheAgeDays} 天前` : ''}${
         response.cacheVerifiedAt ? '，已复核' : '，尚未复核'
       }）`
     : '';
@@ -3015,7 +3015,7 @@ interface EngineStatEntry {
 
 /**
  * WebSearchService：配置读写、并发多源召回 + RRF 融合、引擎熔断/限频/健康快照、
- * 可选搜索缓存、页面分级抓取与工具输出。存储键 web_search_config（不含任何密钥）。
+ * 可选知识库缓存、页面分级抓取与工具输出。存储键 web_search_config（不含任何密钥）。
  */
 export class WebSearchService implements WebSearchRuntime {
   private readonly store: WebSearchSettingsStore;
