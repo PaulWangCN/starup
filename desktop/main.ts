@@ -38,6 +38,7 @@ import * as path from 'path';
 import * as util from 'util';
 import { createInboxNotifier, normalizeInboxItems } from './inbox-notify';
 import { createPresenceController } from './presence';
+import { RuntimeHttpClient } from './runtimeClient';
 import {
   DEFAULT_DESKTOP_PREFERENCES,
   loadDesktopPreferences,
@@ -278,6 +279,7 @@ let desktopToken = '';
 let runtimeStarting = false;
 let runtimeStartError = '';
 let cleanedUp = false;
+let stoppingRuntime = false;
 // 托盘与关闭到后台：isQuitting 为 true 时表示真正退出，close 事件放行；
 // mainWindowHidden 记录用户已把窗口隐藏到后台（避免 ready-to-show / 启动流程把窗口又显示出来）。
 let tray: Tray | null = null;
@@ -517,10 +519,14 @@ function buildTrayContextMenu(): Menu {
         },
       };
     }
+    if (entry.id === 'quit-stop-tasks') {
+      return { label: entry.label, click: () => void stopRuntimeAndQuit() };
+    }
     return {
       label: entry.label,
       click: () => {
-        // 托盘「退出 StarUp」才是彻底退出的入口：置退出标志后走 app.quit → before-quit 优雅清理。
+        // 托盘「退出 StarUp」只退出界面：置退出标志后走 app.quit → before-quit 清理界面侧资源，
+        // 常驻 runtime 与后台任务继续运行（下次启动复用同一 runtime）。
         isQuitting = true;
         app.quit();
       },
@@ -666,7 +672,11 @@ function registerTrayMenuIpc(): void {
       sendCommand('check-updates');
       return;
     }
-    // 「退出 StarUp」：置退出标志后走 app.quit → before-quit 优雅清理。
+    if (action === 'quit-stop-tasks') {
+      void stopRuntimeAndQuit();
+      return;
+    }
+    // 「退出 StarUp」只退出界面：置退出标志后走 app.quit → before-quit 清理界面侧资源，后台任务继续运行。
     isQuitting = true;
     app.quit();
   });
@@ -1754,6 +1764,58 @@ function createRuntimeHost(masterKey: { masterKey: string; masterKeySource: 'saf
       return spawnRuntimeProcess(spec);
     },
   });
+}
+
+/** 桌面令牌 + runtime 根地址构造控制接口客户端；runtime 未就绪时返回 null。 */
+function createRuntimeClient(): RuntimeHttpClient | null {
+  if (!runtime || !desktopToken) return null;
+  return new RuntimeHttpClient({ baseUrl: runtime.url, desktopToken });
+}
+
+/**
+ * 托盘「退出并停止全部任务」：先让常驻 runtime 进入 pause-at-boundary drain（运行中任务在安全点暂停），
+ * 等 runtime 进程退出（最多 10 秒），仍在则强制结束其 pid，最后退出界面。
+ */
+async function stopRuntimeAndQuit(): Promise<void> {
+  if (stoppingRuntime) return;
+  stoppingRuntime = true;
+  console.log('[desktop] 退出并停止全部任务：请求 runtime 暂停任务并停止…');
+  try {
+    if (runtime) {
+      const client = new RuntimeHttpClient({ baseUrl: runtime.url, desktopToken });
+      await client.drain('pause-at-boundary', 8000);
+    } else if (runtimeHost) {
+      await runtimeHost.drainAll('pause-at-boundary');
+    }
+  } catch (err) {
+    console.warn('[desktop] 通知 runtime 停止失败，将直接结束进程：', err);
+  }
+  const host = runtimeHost;
+  const deadline = Date.now() + 10_000;
+  while (host && Date.now() < deadline) {
+    let live: RuntimeInstanceLike[] = [];
+    try {
+      live = host.listLive();
+    } catch {
+      live = [];
+    }
+    if (live.length === 0) break;
+    await new Promise<void>((resolve) => setTimeout(resolve, 300));
+  }
+  try {
+    for (const inst of host ? host.listLive() : []) {
+      try {
+        process.kill(inst.pid);
+        console.log(`[desktop] 强制结束 runtime 进程 pid=${inst.pid}`);
+      } catch {
+        /* 进程已退出或无权限，忽略 */
+      }
+    }
+  } catch {
+    /* 列出实例失败不影响退出 */
+  }
+  isQuitting = true;
+  app.quit();
 }
 
 // ------------------------------------------------------------ 启动与退出
