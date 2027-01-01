@@ -474,3 +474,109 @@ describe('buildChatRenderItems：对话过程折叠分组', () => {
     expect(dumpAll(items)).toEqual([a1, a2, u]);
   });
 });
+
+/**
+ * 中间结论（实质正文）不折叠：
+ * 中间 assistant 消息的正文不是过渡语（含标题/列表/多段或较长文本，例如总控开工时输出的「任务理解与方案」）时，
+ * 它必须作为独立 message 项可见展示，不能被收进「执行过程」折叠体；非实质的连续过程消息仍按原规则折叠。
+ */
+describe('buildChatRenderItems：实质正文的中间消息不折叠', () => {
+  const planText = ['## 任务理解与方案', '- 目标：把下载改为用户确认后开始', '- 分工：拆成两个子任务并行'].join('\n');
+
+  /** 含标题/列表的正文不是过渡语（与 lib/toolPreamble.ts 的判定一致）。 */
+  const { isToolPreamble } = require('../../../web/src/lib/toolPreamble') as { isToolPreamble(text: string): boolean };
+
+  test('过渡语判定：短单句是过渡语，结构化正文/长文/多段不是', () => {
+    expect(isToolPreamble('我先看一下 runner.ts')).toBe(true);
+    expect(isToolPreamble(planText)).toBe(false);
+    expect(isToolPreamble('第一段\n\n第二段')).toBe(false);
+    expect(isToolPreamble('看这里 ```ts\nconst a = 1\n```')).toBe(false);
+    expect(isToolPreamble('长'.repeat(321))).toBe(false);
+    expect(isToolPreamble('   ')).toBe(false);
+  });
+
+  test('① 带实质正文的中间消息单独可见，其后的过渡消息仍折叠在最终回答前', () => {
+    const a1 = msg('a1', planText, { runId: 'r1', createdAt: 1000, toolCalls: [call('t1')] });
+    const a2 = msg('a2', '我先跑一下测试', { runId: 'r1', createdAt: 1200, toolCalls: [call('t2')] });
+    const a3 = msg('a3', '完成', { runId: 'r1', createdAt: 1500, reasoning: '想法' });
+    const items = buildChatRenderItems([a1, a2, a3]);
+    expect(items.map((i) => i.kind)).toEqual(['message', 'process']);
+    expect(ids(items)).toEqual(['a1', 'process:r1:a3']);
+    const shown = items[0];
+    if (shown.kind !== 'message') throw new Error('should be message');
+    expect(shown.message).toBe(a1);
+    const p = asProcess(items[1]);
+    expect(p.process.map((m) => m.id)).toEqual(['a2']);
+    expect(p.final).toBe(a3);
+    expect(p.stats).toEqual({ steps: 2, toolCount: 1, failedToolCount: 0, durationMs: 300 });
+    expect(dumpAll(items).map((m) => m.id)).toEqual(['a1', 'a2', 'a3']);
+  });
+
+  test('② 实质正文两侧的非实质过程消息各自成段折叠，key 唯一、消息守恒', () => {
+    const m1 = msg('m1', '', { runId: 'r1', createdAt: 1000, toolCalls: [call('t1')] });
+    const a = msg('a', planText, { runId: 'r1', createdAt: 1100, toolCalls: [call('t2')] });
+    const m3 = msg('m3', '', { runId: 'r1', createdAt: 1300, toolCalls: [call('t3')] });
+    const m4 = msg('m4', '我再看一下', { runId: 'r1', createdAt: 1400, toolCalls: [call('t4')] });
+    const c = msg('c', '完成', { runId: 'r1', createdAt: 1600 });
+    const list = [m1, a, m3, m4, c];
+    const frozen = JSON.stringify(list);
+    const items = buildChatRenderItems(list);
+    expect(JSON.stringify(list)).toBe(frozen);
+    expect(items.map((i) => i.kind)).toEqual(['process', 'message', 'process']);
+    const first = asProcess(items[0]);
+    expect(first.key).toBe('process:r1:m1');
+    expect(first.process).toEqual([m1]);
+    expect(first.final).toBeUndefined();
+    expect(items[1].kind === 'message' && items[1].message).toBe(a);
+    const last = asProcess(items[2]);
+    expect(last.key).toBe('process:r1:c');
+    expect(last.process.map((m) => m.id)).toEqual(['m3', 'm4']);
+    expect(last.final).toBe(c);
+    expect(new Set(ids(items)).size).toBe(items.length);
+    expect(dumpAll(items).map((m) => m.id)).toEqual(['m1', 'a', 'm3', 'm4', 'c']);
+  });
+
+  test('③ 只有过渡语的中间消息仍整段折叠（既有行为不变）', () => {
+    const m1 = msg('m1', '', { runId: 'r1', createdAt: 1000, toolCalls: [call('t1')] });
+    const m2 = msg('m2', '我先看一下代码', { runId: 'r1', createdAt: 1100, toolCalls: [call('t2')] });
+    const c = msg('c', '最终回答', { runId: 'r1', createdAt: 1300, reasoning: '想法' });
+    const items = buildChatRenderItems([m1, m2, c]);
+    expect(items.map((i) => i.kind)).toEqual(['process']);
+    const p = asProcess(items[0]);
+    expect(p.process.map((m) => m.id)).toEqual(['m1', 'm2']);
+    expect(p.final).toBe(c);
+  });
+
+  test('④ 未以最终回答收尾的组（stopped/截断）：实质中间消息仍可见，末条保持独立输出', () => {
+    const m1 = msg('m1', '', { runId: 'rX', createdAt: 1000, toolCalls: [call('t1')] });
+    const a = msg('a', planText, { runId: 'rX', createdAt: 1100, toolCalls: [call('t2')] });
+    const tail = msg('m3', '', { runId: 'rX', createdAt: 1500, reasoning: '想到一半', finishReason: 'length' });
+    const items = buildChatRenderItems([m1, a, tail]);
+    expect(items.map((i) => i.kind)).toEqual(['process', 'message', 'message']);
+    const p = asProcess(items[0]);
+    expect(p.key).toBe('process:rX:m1');
+    expect(p.process).toEqual([m1]);
+    expect(p.final).toBeUndefined();
+    expect(items[1].kind === 'message' && items[1].message).toBe(a);
+    expect(items[2].kind === 'message' && items[2].message).toBe(tail);
+    expect(new Set(ids(items)).size).toBe(items.length);
+    expect(dumpAll(items).map((m) => m.id)).toEqual(['m1', 'a', 'm3']);
+  });
+
+  test('⑤ 过程消息全是实质正文时，最终回答直接作为独立消息（不产生只有 final 的 process）', () => {
+    const a = msg('a', planText, { runId: 'r1', createdAt: 1000, toolCalls: [call('t1')] });
+    const c = msg('c', '完成', { runId: 'r1', createdAt: 1400, reasoning: '想法' });
+    const items = buildChatRenderItems([a, c]);
+    expect(items.map((i) => i.kind)).toEqual(['message', 'message']);
+    expect(ids(items)).toEqual(['a', 'c']);
+    expect(dumpAll(items).map((m) => m.id)).toEqual(['a', 'c']);
+  });
+
+  test('⑥ running=true 的运行中尾组：实质正文与其余消息本就逐条输出', () => {
+    const a = msg('a', planText, { runId: 'r1', createdAt: 1000, toolCalls: [call('t1')] });
+    const m2 = msg('m2', '', { runId: 'r1', createdAt: 1200, toolCalls: [call('t2')] });
+    const items = buildChatRenderItems([a, m2], { running: true });
+    expect(items.map((i) => i.kind)).toEqual(['message', 'message']);
+    expect(ids(items)).toEqual(['a', 'm2']);
+  });
+});

@@ -521,7 +521,8 @@ describe('改动页 Diff 行内批注', () => {
       expect(input.systemDirective).toContain('用户在改动页留下了 1 条代码评审批注');
       expect(input.systemDirective).toContain('src/c.ts:3');
       expect(input.systemDirective).toContain('异常分支要补测试');
-      expect(input.systemRecord).toContain('已发送 1 条代码评审批注');
+      // 总控轮次不传 systemRecord：任务对话里不再落 role:'system' 记录
+      expect(input.systemRecord).toBeUndefined();
       // launch 被 mock，用户消息由 Runner 落库，此处不应由编排器直接写消息
       const msgs = store.listMessages(deliveredTaskId);
       expect(msgs.some((m) => m.role === 'user' && m.content.includes('批注'))).toBe(false);

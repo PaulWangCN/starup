@@ -1,7 +1,7 @@
 /**
  * merge 运行模式（合并冲突自动处理）的运行器测试：
- * - runConflictResolveTurn 以 role:'system' 写入合并冲突自动通知消息与 system 任务事件，并以 merge 模式启动运行；
- * - 通知包含冲突文件、baseBranch/baseTip/taskBranch/工作目录与智能合并、ask_user、只提交任务分支等规则；
+ * - runConflictResolveTurn 不向任务对话落任何消息（冲突通知经本轮 systemDirective 只交给模型）与 system 任务事件，并以 merge 模式启动运行；
+ * - 冲突通知全文进入本轮 system prompt 的「本轮系统指令」块：包含冲突文件、baseBranch/baseTip/taskBranch/工作目录与智能合并、ask_user、只提交任务分支等规则；
  * - merge 运行的提示词使用专用『合并冲突自动处理』块、不输出通用任务协作工作流块，工具集不含编排/委派工具；
  * - sendMessage 按 resolveTaskRunMode 进入 merge；merge 回合结束记录 run_finished 并调用 onTaskRunSettled；
  * - 校验任务会话存在、当前未运行、precheckRunnable 通过。
@@ -153,46 +153,28 @@ afterAll(async () => {
 });
 
 describe('merge 运行模式 — runConflictResolveTurn', () => {
-  test('写入自动通知消息与 system 任务事件，并以 merge 模式启动运行', async () => {
+  test('不落任务对话消息：冲突通知经本轮系统指令交给模型，记录 system 任务事件，并以 merge 模式启动运行', async () => {
     const taskId = await newTask('合并冲突自动处理测试');
     const info = makeInfo(taskId);
     llmRequests = [];
     settledCalls = [];
+    const messagesBefore = srv.store.listMessages(taskId).length;
 
     const turn = await srv.runner.runConflictResolveTurn(taskId, info);
     expect(turn.runId).toBeTruthy();
-    expect(turn.messageId).toBeTruthy();
+    // 冲突处理轮不产生对话消息（不改用 messageId 锚定一轮系统通知）
+    expect((turn as any).messageId).toBeUndefined();
 
-    const notice = srv.store.listMessages(taskId).find((m) => m.id === turn.messageId);
-    expect(notice).toBeTruthy();
-    // 合并冲突是系统自动通知：以 role:'system' 落库（不再冒充用户发言）
-    expect(notice!.role).toBe('system');
-    expect(notice!.content.split(/\r?\n/)[0]).toBe('合并冲突自动处理通知（系统自动发起，非用户发言）');
-    for (const expected of [
-      'src/app.ts',
-      'README.md',
-      'master',
-      info.baseTip,
-      'starup/session-conflict-test',
-      wsPath,
-      '智能合并',
-      '保留双方的有效改动',
-      '相关验证',
-      'ask_user',
-      '不要在普通回复里提问后就结束本轮',
-      '只能提交到当前任务分支',
-      '不要 push',
-      '自动重试交付',
-    ]) {
-      expect(notice!.content).toContain(expected);
-    }
+    // 任务对话里不落 role:'system'（也不落 user）消息：冲突通知只经本轮 systemDirective 给模型
+    const messagesAfter = srv.store.listMessages(taskId);
+    expect(messagesAfter.length).toBe(messagesBefore);
+    expect(messagesAfter.some((m) => m.role === 'system' || m.role === 'user')).toBe(false);
 
     const infoEvent = srv.store
       .listTaskEvents(taskId)
       .find((e) => e.type === 'info' && e.actorKind === 'system' && e.payload?.kind === 'merge_conflict');
     expect(infoEvent).toBeTruthy();
     expect(infoEvent!.payload).toMatchObject({
-      messageId: turn.messageId,
       conflictFiles: ['src/app.ts', 'README.md'],
       baseBranch: 'master',
       baseTip: info.baseTip,
@@ -201,6 +183,8 @@ describe('merge 运行模式 — runConflictResolveTurn', () => {
       workDir: wsPath,
       repoRoot: wsPath,
     });
+    // 事件只做追溯，不再指向任何对话消息
+    expect(infoEvent!.payload).not.toHaveProperty('messageId');
     expect(infoEvent!.detail).toContain('src/app.ts');
 
     const result = await turn.result;
@@ -217,20 +201,41 @@ describe('merge 运行模式 — runConflictResolveTurn', () => {
     expect(mergeReq).toBeTruthy();
     const sys = String(mergeReq!.messages[0].content);
     expect(sys).not.toContain('## 任务协作工作流');
+    // 冲突通知全文进入本轮系统提示词的「本轮系统指令」块（只给模型看，不落任务对话）
+    expect(sys).toContain('## 本轮系统指令\n合并冲突自动处理通知（系统自动发起，非用户发言）');
+    for (const expected of [
+      'src/app.ts',
+      'README.md',
+      'master',
+      info.baseTip,
+      'starup/session-conflict-test',
+      wsPath,
+      '智能合并',
+      '保留双方的有效改动',
+      '相关验证',
+      'ask_user',
+      '不要在普通回复里提问后就结束本轮',
+      '只能提交到当前任务分支',
+      '不要 push',
+      '自动重试交付',
+    ]) {
+      expect(sys).toContain(expected);
+    }
     const toolNames: string[] = (mergeReq!.tools || []).map((t: any) => t?.function?.name);
     expect(toolNames).toEqual(expect.arrayContaining(['read', 'write', 'edit', 'bash', 'ask_user']));
     for (const forbidden of ['submit_plan', 'report_review', 'capture_browser_evidence', 'delegate_task']) {
       expect(toolNames).not.toContain(forbidden);
     }
-    expect(
-      (mergeReq!.messages || []).some(
-        (m: any) =>
-          m.role === 'system' &&
-          typeof m.content === 'string' &&
-          m.content.replace(/^<acp[^>]*>m\d+<\/acp>\n/, '').startsWith('合并冲突自动处理通知')
-      )
-    ).toBe(true);
+    // 送入模型的上下文里没有 user 消息，也没有单独的 role:'system' 记录消息（通知嵌在系统提示词里）
     expect((mergeReq!.messages || []).some((m: any) => m.role === 'user')).toBe(false);
+    expect(
+      (mergeReq!.messages || [])
+        .slice(1)
+        .some(
+          (m: any) =>
+            m.role === 'system' && typeof m.content === 'string' && m.content.includes('合并冲突自动处理通知')
+        )
+    ).toBe(false);
   });
 
   test('校验任务会话存在、当前未运行、precheckRunnable 通过', async () => {

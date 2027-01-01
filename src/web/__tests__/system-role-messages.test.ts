@@ -1,7 +1,7 @@
 /**
  * 系统消息角色（role:'system'）回归测试：
  * - 用户原话（addInstruction）逐字落 role:'user'，不被系统文案包裹；
- * - start 等纯系统触发不写 role:'user' 消息，经 systemDirective + role:'system' 记录生效；
+ * - start / 继续 / 重试 / 评审批注等总控轮次只经 systemDirective 驱动，不向任务对话落任何 role:'system' 消息；
  * - 一次性迁移：旧版以系统模板前缀开头的 role:'user' 存量消息改为 role:'system'；
  * - context 展开 system 消息为 role:'system'，ACP 标签 type=system，且不误当成用户消息。
  */
@@ -184,7 +184,7 @@ describe('用户原话保真与纯系统触发', () => {
     expect(msgs.some((m) => m.role === 'system')).toBe(false);
   });
 
-  test('start 不产生 role:user 消息：经 systemDirective 驱动，并落一条 role:system 记录', async () => {
+  test('start 不产生 role:user / role:system 消息：只经 systemDirective 驱动，不落「系统通知」记录', async () => {
     const dir = makeDir('start');
     const store = makeStore(dir);
     const taskId = 'task-start';
@@ -198,11 +198,17 @@ describe('用户原话保真与纯系统触发', () => {
     expect(runner.calls).toHaveLength(1);
     expect(runner.calls[0].content).toBeNull();
     expect(runner.calls[0].directive).toContain('开始任务');
-    expect(runner.calls[0].record).toContain('开始任务');
+    // 启动指令要求先在可见正文里写出「任务理解与方案」，再派发/动手
+    expect(runner.calls[0].directive).toContain('任务理解与方案');
+    expect(runner.calls[0].directive).toContain('可见正文');
+    // 不再落 role:'system' 的「开始任务」记录（任务对话里不出现无价值的系统通知卡片）
+    expect(runner.calls[0].record).toBe('');
     const msgs = store.listMessages(taskId);
     expect(msgs.filter((m) => m.role === 'user')).toHaveLength(0);
-    expect(msgs.filter((m) => m.role === 'system')).toHaveLength(1);
-    expect(msgs[0].content).toBe(runner.calls[0].record);
+    expect(msgs.filter((m) => m.role === 'system')).toHaveLength(0);
+    expect(msgs).toHaveLength(0);
+    // 全新任务（对话里没有任何消息）首次开工也不因缺 anchor message 失败
+    expect(store.listTaskEvents(taskId).filter((e) => e.type === 'failure')).toHaveLength(0);
   });
 
   test('addReviewComments 空闲时：批注列表原文逐字落 role:user（无系统引导语），处理指令走 systemDirective', async () => {
@@ -257,17 +263,19 @@ describe('用户原话保真与纯系统触发', () => {
     expect(call.directive).toContain('用户在改动页留下了 2 条代码评审批注');
     expect(call.directive).toContain('src/a.ts:10');
     expect(call.directive).toContain('删除这段旧逻辑');
-    expect(call.record).toContain('已发送 2 条代码评审批注');
+    // 系统说明（record）只入 instructions 表与事件 detail，不再作为 role:'system' 消息落库
+    expect(call.record).toBe('');
+    expect(store.listInstructions(taskId).map((i) => i.content).join('\n')).toContain('已发送 2 条代码评审批注');
     const msgs = store.listMessages(taskId);
     const userMsgs = msgs.filter((m) => m.role === 'user');
     expect(userMsgs).toHaveLength(1);
     expect(userMsgs[0].content).toBe(expectedList);
-    // 有用户原文时不再额外落 system 记录（避免任务对话里重复）
+    // 任务对话里没有任何 role:'system' 消息
     expect(msgs.filter((m) => m.role === 'system')).toHaveLength(0);
     expect(store.listReviewComments(taskId, 'sent').map((c) => c.id).sort()).toEqual(['rc-1', 'rc-2']);
   });
 
-  test('addReviewComments 待验收时：走 rework，批注列表仍以原文落 role:user，处理指令与系统记录随轮交付', async () => {
+  test('addReviewComments 待验收时：走 rework，批注列表仍以原文落 role:user，处理指令随 systemDirective 交付（不落系统记录）', async () => {
     const dir = makeDir('review-comments-rework');
     const store = makeStore(dir);
     const taskId = 'task-review-comments-rework';
@@ -317,9 +325,11 @@ describe('用户原话保真与纯系统触发', () => {
     expect(call.content).not.toContain('用户在改动页留下了');
     expect(call.directive).toContain('用户在改动页留下了 1 条代码评审批注');
     expect(call.directive).toContain('异常分支要补测试');
-    // rework 路径沿用 reworkWithInput 的简洁系统记录
-    expect(call.record).toContain('已发送 1 条代码评审批注');
-    const userMsgs = store.listMessages(taskId).filter((m) => m.role === 'user');
+    // reworkWithInput 不再把 record 交给总控轮次：任务对话里没有 role:'system' 消息
+    expect(call.record).toBe('');
+    const allMsgs = store.listMessages(taskId);
+    expect(allMsgs.filter((m) => m.role === 'system')).toHaveLength(0);
+    const userMsgs = allMsgs.filter((m) => m.role === 'user');
     expect(userMsgs).toHaveLength(1);
     expect(userMsgs[0].content).toBe(expectedList);
   });

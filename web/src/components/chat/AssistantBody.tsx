@@ -7,6 +7,10 @@ import { ReasoningBlock } from './ReasoningBlock';
 import { SubagentCard } from './SubagentCard';
 import { isSubagentTool } from '../../../../src/shared/subagentMeta';
 import { ToolCallCard, type AnyToolCall } from './ToolCallCard';
+import { isToolPreamble } from '../../lib/toolPreamble';
+
+// 过渡语判定已被「执行过程」折叠分组（buildChatRenderItems）与正文渲染共用；定义在 lib 里，这里保留 re-export 兼容既有导入。
+export { isToolPreamble } from '../../lib/toolPreamble';
 
 // 对话页先渲染消息骨架，Markdown 解析与语法高亮在消息实际出现时再按需下载。
 const Markdown = lazy(() => import('../Markdown').then((m) => ({ default: m.Markdown })));
@@ -32,15 +36,8 @@ export interface AssistantBodyProps {
  * 带工具调用的助手消息里，正文通常只是调用工具前的一句过渡语（例如 “Next I will read …”）。
  * 这类短文本不按正常正文段落渲染，而是压成贴着工具卡片组的弱化「过程说明」：小字号、次要色、单行截断、可展开。
  * 含代码块/标题/列表/多段的较长正文视为正式内容，仍走 msg-content。
+ * 判定逻辑见 lib/toolPreamble.ts（与「执行过程」折叠分组共用，实质正文不折叠也不压扁）。
  */
-export function isToolPreamble(text: string): boolean {
-  const t = text.trim();
-  if (!t || t.length > 320) return false;
-  if (t.includes('```')) return false;
-  if (/\n\s*\n/.test(t)) return false;
-  if (/(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|>)/.test(t)) return false;
-  return true;
-}
 
 /** 过渡语按纯文本展示，去掉会被裸露出来的常见行内 Markdown 记号（反引号、加粗、链接地址）。 */
 function plainPreamble(text: string): string {

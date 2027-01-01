@@ -7,12 +7,16 @@
  * - 已结束但没产出最终回答的组（输出达到长度上限、被用户停止、迭代用尽等）：把「除最后一条外」
  *   的前缀折叠成一个 `kind: 'process'` 项（无 final），最后一条单独作为 message 项留在外面，
  *   保证「达到长度上限 / 已停止生成」这类提示与它自己的 reasoning 仍然可见；
+ * - 中间消息里带**实质正文**的（正文非空且不是一句过渡语，见 lib/toolPreamble.ts，例如总控开工时
+ *   输出的「任务理解与方案」中间结论）不进入折叠体：它在原位置以 `kind: 'message'` 单独可见展示，
+ *   折叠体在其两侧按连续的非实质消息重新切段（每段仍是 process 项，最终回答仍作 final）；
  * - 正在运行中的尾组（`options.running === true` 且该组是列表里最后一个分组）不折叠，
  *   否则实时进度会被立刻收起；
  * - 单条消息的未收尾分组、以及 user / error / system 等非 assistant 消息原样逐条输出。
  */
 import type { UiMessage } from '../types';
 import { isAssistantMessage } from './messageRole';
+import { isToolPreamble } from './toolPreamble';
 
 export interface ProcessFoldStats {
   /** 被折叠的过程消息条数（最终回答收尾时含最终回答；未收尾时不含单独留在外面的最后一条） */
@@ -96,11 +100,91 @@ function toMessageItem(message: UiMessage): ChatRenderItem {
 }
 
 /**
+ * 中间消息是否带「实质正文」：正文非空且不是一句过渡语（见 lib/toolPreamble.ts）。
+ * 这类消息是模型给出的中间结论（例如总控开工时的「任务理解与方案」），必须作为可见正文展示，
+ * 不能随「执行过程」被折叠掉，也不能压成单行过渡语。
+ */
+function hasSubstantiveContent(message: UiMessage): boolean {
+  const content = typeof message.content === 'string' ? message.content : '';
+  return content.trim().length > 0 && !isToolPreamble(content);
+}
+
+/**
+ * 把一组里的中间消息（mids，可带最终回答 final）按「实质正文消息 / 连续的非实质过程消息」切分输出：
+ * - 实质正文消息：原位置输出为 `kind: 'message'`（可见正文，不折叠）；
+ * - 连续的非实质过程消息：收成一个 `kind: 'process'` 项；
+ * - final 存在时：附加在最后一段非实质过程消息组成的 process 项上（stats 覆盖该段 + final）；
+ *   若前面刚好没有非实质过程消息，则 final 直接作为普通 message 项输出
+ *   （唯一的例外是整组只有 final 一条：保持原来的「折叠条 + 最终回答」结构，折叠体内是它的 reasoning）。
+ */
+function pushSegmentedItems(
+  items: ChatRenderItem[],
+  runId: string,
+  mids: UiMessage[],
+  final: UiMessage | undefined,
+  groupLastId: string
+): void {
+  let buffer: UiMessage[] = [];
+  const flushProcess = (keyTail: string) => {
+    if (buffer.length === 0) return;
+    items.push({
+      kind: 'process',
+      key: `process:${runId}:${keyTail}`,
+      runId,
+      process: buffer,
+      stats: computeStats(buffer),
+    });
+    buffer = [];
+  };
+  for (const message of mids) {
+    if (hasSubstantiveContent(message)) {
+      // 切在实质正文前面的非实质连续段：用该段末条 id 作 key（与整组末条 id 不同，key 唯一）。
+      if (buffer.length > 0) flushProcess(buffer[buffer.length - 1].id);
+      items.push(toMessageItem(message));
+    } else {
+      buffer.push(message);
+    }
+  }
+  if (!final) {
+    // 最后一段沿用原 key：process:${runId}:${组末条 id}（组末条作为独立 message 项在下面输出）。
+    flushProcess(groupLastId);
+    return;
+  }
+  if (buffer.length > 0) {
+    items.push({
+      kind: 'process',
+      key: `process:${runId}:${groupLastId}`,
+      runId,
+      process: buffer,
+      final,
+      stats: computeStats([...buffer, final]),
+    });
+    return;
+  }
+  if (mids.length === 0) {
+    // 只有一条带 reasoning 的最终回答：沿用「折叠条（reasoning 在折叠体内）+ 最终回答正文」的结构。
+    items.push({
+      kind: 'process',
+      key: `process:${runId}:${groupLastId}`,
+      runId,
+      process: [],
+      final,
+      stats: computeStats([final]),
+    });
+    return;
+  }
+  // 过程消息都已被切成可见的实质正文：最终回答直接作为普通助手消息展示（自身 reasoning 仍在「思考过程」里可展开）。
+  items.push(toMessageItem(final));
+}
+
+/**
  * 把有序消息列表切分为渲染项：
  * - 相邻且带同一非空 runId 的 assistant 消息归为一组；
- * - 以最终回答收尾的组（且组长度 ≥ 2 或最终回答带 reasoning）整组折叠为一个 process 项（stats 覆盖整组）；
- * - 已结束但没有最终回答的组（长度 ≥ 2）：前缀折叠为一个 process 项（不设 final，stats 只覆盖前缀），
- *   最后一条以独立 message 项输出；
+ * - 以最终回答收尾的组（且组长度 ≥ 2 或最终回答带 reasoning）折叠为一个 process 项（stats 覆盖该段 + final）；
+ * - 中间消息带实质正文（非过渡语，如总控开工输出的「任务理解与方案」）时不折叠，原位置输出为 message 项，
+ *   其余非实质过程消息在其两侧按连续段分别折叠；
+ * - 已结束但没有最终回答的组（长度 ≥ 2）：前缀折叠为一个 process 项（不设 final），
+ *   最后一条以独立 message 项输出（前缀里的实质正文同样不折叠）；
  * - 运行中的尾组（options.running === true 且该组是最后一个分组）不折叠；
  * - 其余消息原样逐条输出为 message 项（不丢失、不乱序）。
  * 纯函数：不修改入参，不修改其中的消息对象。
@@ -131,31 +215,16 @@ export function buildChatRenderItems(
     const last = group[group.length - 1];
     // 尚未被后面的消息（含非 assistant 消息）接续的组 = 列表里最后一个分组
     const isLastGroup = index >= messages.length;
-    // 同上：同一个 runId 被运行中插话（user 消息）切成两段时，两段的末条 id 不同，
-    // key 仍然唯一（仅用 runId 会撞 key，导致 React 复用错折叠状态）。
-    const processKey = `process:${runId}:${last.id}`;
 
     if (isFinalAnswer(last) && (group.length >= 2 || hasReasoning(last))) {
-      items.push({
-        kind: 'process',
-        key: processKey,
-        runId,
-        process: group.slice(0, -1),
-        final: last,
-        stats: computeStats(group),
-      });
+      // 中间消息按「实质正文可见 / 非实质连续段折叠」切分；最终回答仍留在折叠体之外展示。
+      pushSegmentedItems(items, runId, group.slice(0, -1), last, last.id);
       continue;
     }
 
     if (group.length >= 2 && !(running && isLastGroup)) {
-      const process = group.slice(0, -1);
-      items.push({
-        kind: 'process',
-        key: processKey,
-        runId,
-        process,
-        stats: computeStats(process),
-      });
+      // 未以最终回答收尾：前缀同样按实质正文切分，末条保持原样以独立 message 项输出。
+      pushSegmentedItems(items, runId, group.slice(0, -1), undefined, last.id);
       items.push(toMessageItem(last));
       continue;
     }
