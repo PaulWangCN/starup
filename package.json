@@ -1,6 +1,6 @@
 {
   "name": "starup",
-  "version": "27.1.4",
+  "version": "27.1.5",
   "description": "StarUp — 面向开发人员的本地 Harness Agent：可信交付、可恢复执行、可治理上下文（Windows / macOS）",
   "author": "",
   "main": "dist/desktop/main.js",

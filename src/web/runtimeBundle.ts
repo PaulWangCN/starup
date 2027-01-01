@@ -19,6 +19,9 @@ export interface RuntimeBundleFs {
   mkdirSync(dir: string, options?: { recursive?: boolean }): void;
   readFileSync(file: string, encoding: 'utf8'): string;
   writeFileSync(file: string, data: string, encoding?: 'utf8'): void;
+  readdirSync(dir: string): string[];
+  statSync(target: string): { isDirectory(): boolean; isFile(): boolean };
+  copyFileSync(source: string, target: string): void;
   cpSync(
     source: string,
     target: string,
@@ -36,6 +39,11 @@ export const DEFAULT_RUNTIME_BUNDLE_FS: RuntimeBundleFs = {
   readFileSync: (file, encoding) => fs.readFileSync(file, encoding),
   writeFileSync: (file, data, encoding) => {
     fs.writeFileSync(file, data, encoding ?? 'utf8');
+  },
+  readdirSync: (dir) => fs.readdirSync(dir),
+  statSync: (target) => fs.statSync(target),
+  copyFileSync: (source, target) => {
+    fs.copyFileSync(source, target);
   },
   cpSync: (source, target, options) => {
     fs.cpSync(source, target, options);
@@ -73,6 +81,55 @@ export interface RuntimeBundleResult {
 }
 
 const SAFE_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
+
+/**
+ * 路径是否位于 asar 归档内。打包态 `app.getAppPath()` 返回 `.../resources/app.asar`，
+ * 其中的 dist / web/dist / node_modules 都以虚拟目录形式出现在该路径下。
+ */
+export function isAsarArchivePath(target: string): boolean {
+  return /(^|[\\/])[^\\/]+\.asar([\\/]|$)/i.test(String(target ?? ''));
+}
+
+/**
+ * 递归复制目录树（源可位于 asar 归档内）。
+ *
+ * Electron 主进程的 asar fs 支持 stat / readdir / copyFile，但 `fs.cpSync` 对 asar 内目录
+ * 会报 `ENOENT, dist not found in ...app.asar`（cpSync 走的是未适配 asar 的原生实现）。
+ * 打包态必须逐项遍历并用 copyFileSync 拷出文件，版本快照才能从安装包固化出来。
+ * statSync 会跟随归档内的符号链接，等价于 cpSync 的 `dereference: true`。
+ */
+function copyTreeFromAsar(fsImpl: RuntimeBundleFs, source: string, target: string): void {
+  const stat = fsImpl.statSync(source);
+  if (stat.isDirectory()) {
+    fsImpl.mkdirSync(target, { recursive: true });
+    for (const entry of fsImpl.readdirSync(source)) {
+      copyTreeFromAsar(fsImpl, path.join(source, entry), path.join(target, entry));
+    }
+    return;
+  }
+  if (stat.isFile()) {
+    fsImpl.copyFileSync(source, target);
+    return;
+  }
+  throw new Error(`不支持的 runtime 快照源条目类型：${source}`);
+}
+
+function copyTree(
+  fsImpl: RuntimeBundleFs,
+  source: string,
+  target: string,
+  options: { dereference?: boolean } = {}
+): void {
+  if (isAsarArchivePath(source)) {
+    copyTreeFromAsar(fsImpl, source, target);
+    return;
+  }
+  fsImpl.cpSync(source, target, {
+    recursive: true,
+    force: true,
+    ...(options.dereference ? { dereference: true } : {}),
+  });
+}
 
 /** 版本号转目录名：只允许安全字符，拒绝路径分隔符与 `.`/`..`，避免目录穿越。 */
 export function runtimeBundleVersionSlug(version: string): string {
@@ -166,16 +223,16 @@ export function materializeRuntimeBundle(options: MaterializeRuntimeBundleOption
   const tmp = path.join(parent, `.tmp-${path.basename(target)}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
   try {
     fsImpl.mkdirSync(tmp, { recursive: true });
-    fsImpl.cpSync(sourceDist, path.join(tmp, 'dist'), { recursive: true, force: true });
+    copyTree(fsImpl, sourceDist, path.join(tmp, 'dist'));
     const sourceWebDist = path.join(sourceRoot, 'web', 'dist');
     if (fsImpl.existsSync(sourceWebDist)) {
-      fsImpl.cpSync(sourceWebDist, path.join(tmp, 'web', 'dist'), { recursive: true, force: true });
+      copyTree(fsImpl, sourceWebDist, path.join(tmp, 'web', 'dist'));
     }
     // 版本目录要能脱离安装目录独立运行：依赖也随快照一起固化，否则 dist 里的 require 解析不到模块。
     if (includeNodeModules && fsImpl.existsSync(sourceNodeModules)) {
       // dereference：源码目录里的依赖可能是指向别处的 junction/符号链接（如 worktree 共享 node_modules），
       // 必须解引用后真实拷贝，快照才能脱离安装目录独立运行。
-      fsImpl.cpSync(sourceNodeModules, path.join(tmp, 'node_modules'), { recursive: true, force: true, dereference: true });
+      copyTree(fsImpl, sourceNodeModules, path.join(tmp, 'node_modules'), { dereference: true });
     }
     fsImpl.writeFileSync(path.join(tmp, 'package.json'), fsImpl.readFileSync(sourcePackage, 'utf8'), 'utf8');
     const manifest: RuntimeBundleManifest = { version, createdAt: now() };

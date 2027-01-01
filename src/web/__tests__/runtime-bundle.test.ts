@@ -7,6 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
   DEFAULT_RUNTIME_BUNDLE_FS,
+  isAsarArchivePath,
   isRuntimeBundleReady,
   materializeRuntimeBundle,
   readRuntimeBundleManifest,
@@ -172,5 +173,89 @@ describe('runtimeBundle 版本快照', () => {
       expect(() => materializeRuntimeBundle({ dataDir, version: bad, sourceRoot })).toThrow(/非法的 runtime 版本号/);
       expect(isRuntimeBundleReady(dataDir, bad)).toBe(false);
     }
+  });
+
+  test('isAsarArchivePath 只识别 asar 归档段', () => {
+    expect(isAsarArchivePath(path.join('D:', 'app', 'resources', 'app.asar'))).toBe(true);
+    expect(isAsarArchivePath(path.join('D:', 'app', 'resources', 'app.asar', 'dist', 'web'))).toBe(true);
+    expect(isAsarArchivePath('/Applications/StarUp.app/Contents/Resources/app.asar/dist')).toBe(true);
+    expect(isAsarArchivePath(path.join('D:', 'workspace', 'starup', 'dist'))).toBe(false);
+    expect(isAsarArchivePath(path.join('D:', 'workspace', 'asar', 'dist'))).toBe(false);
+    expect(isAsarArchivePath(path.join('D:', 'app', 'app.asar.unpacked', 'dist'))).toBe(false);
+  });
+
+  test('打包态：源在 app.asar 内时不走 cpSync，逐项复制 dist / web/dist / node_modules / package.json', () => {
+    const dataDir = makeDataDir('asar');
+    const asarRoot = path.join(tmpBase, `resources-${seq}`, 'app.asar');
+    fs.mkdirSync(path.join(asarRoot, 'dist', 'web'), { recursive: true });
+    fs.writeFileSync(path.join(asarRoot, 'dist', 'web', 'server.js'), '// server\n', 'utf8');
+    fs.writeFileSync(path.join(asarRoot, 'dist', 'web', 'runtimeMain.js'), '// runtimeMain\n', 'utf8');
+    fs.writeFileSync(path.join(asarRoot, 'package.json'), JSON.stringify({ name: 'starup', version: '27.1.4' }), 'utf8');
+    fs.mkdirSync(path.join(asarRoot, 'web', 'dist', 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(asarRoot, 'web', 'dist', 'index.html'), '<!doctype html>', 'utf8');
+    fs.writeFileSync(path.join(asarRoot, 'web', 'dist', 'assets', 'app.js'), '// app\n', 'utf8');
+    fs.mkdirSync(path.join(asarRoot, 'node_modules', 'pkg', 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(asarRoot, 'node_modules', 'pkg', 'package.json'), '{"name":"pkg"}', 'utf8');
+    fs.writeFileSync(path.join(asarRoot, 'node_modules', 'pkg', 'sub', 'index.js'), 'module.exports = 1;\n', 'utf8');
+    expect(isAsarArchivePath(asarRoot)).toBe(true);
+
+    // 模拟 Electron 主进程的 asar fs：cpSync 对 asar 内目录抛 ENOENT，其余 API 正常。
+    const asarFs = {
+      ...DEFAULT_RUNTIME_BUNDLE_FS,
+      cpSync: () => {
+        throw new Error(`ENOENT, dist not found in ${asarRoot}`);
+      },
+    };
+    const res = materializeRuntimeBundle({
+      dataDir,
+      version: '27.1.4',
+      sourceRoot: asarRoot,
+      fs: asarFs,
+      now: () => 42,
+    });
+    expect(res.created).toBe(true);
+    expect(isRuntimeBundleReady(dataDir, '27.1.4')).toBe(true);
+    expect(isRuntimeBundleReady(dataDir, '27.1.4', DEFAULT_RUNTIME_BUNDLE_FS, true)).toBe(true);
+    expect(fs.readFileSync(path.join(res.dir, 'dist', 'web', 'runtimeMain.js'), 'utf8')).toBe('// runtimeMain\n');
+    expect(fs.readFileSync(path.join(res.dir, 'web', 'dist', 'assets', 'app.js'), 'utf8')).toBe('// app\n');
+    expect(fs.readFileSync(path.join(res.dir, 'node_modules', 'pkg', 'sub', 'index.js'), 'utf8')).toBe(
+      'module.exports = 1;\n'
+    );
+    expect(JSON.parse(fs.readFileSync(path.join(res.dir, 'package.json'), 'utf8')).version).toBe('27.1.4');
+    expect(fs.readdirSync(runtimeVersionsDir(dataDir))).toEqual(['27.1.4']);
+  });
+
+  test('打包态复制中途失败：清理临时目录且不留下目标，重试可成功', () => {
+    const dataDir = makeDataDir('asar-fail');
+    const asarRoot = path.join(tmpBase, `resources-${seq}`, 'app.asar');
+    fs.mkdirSync(path.join(asarRoot, 'dist', 'web'), { recursive: true });
+    fs.writeFileSync(path.join(asarRoot, 'dist', 'web', 'server.js'), '// server\n', 'utf8');
+    fs.writeFileSync(path.join(asarRoot, 'dist', 'web', 'runtimeMain.js'), '// runtimeMain\n', 'utf8');
+    fs.writeFileSync(path.join(asarRoot, 'package.json'), '{"version":"27.1.4"}', 'utf8');
+    let failOnce = true;
+    const flakyAsarFs = {
+      ...DEFAULT_RUNTIME_BUNDLE_FS,
+      cpSync: () => {
+        throw new Error('asar 路径不应调用 cpSync');
+      },
+      copyFileSync: (src: string, dest: string) => {
+        if (failOnce && src.endsWith(`${path.sep}server.js`)) {
+          failOnce = false;
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          fs.writeFileSync(dest, 'partial', 'utf8');
+          throw new Error('模拟 asar 复制失败');
+        }
+        fs.copyFileSync(src, dest);
+      },
+    };
+    expect(() =>
+      materializeRuntimeBundle({ dataDir, version: '27.1.4', sourceRoot: asarRoot, fs: flakyAsarFs })
+    ).toThrow(/模拟 asar 复制失败/);
+    expect(fs.existsSync(runtimeVersionDir(dataDir, '27.1.4'))).toBe(false);
+    expect(fs.existsSync(runtimeVersionsDir(dataDir)) ? fs.readdirSync(runtimeVersionsDir(dataDir)) : []).toEqual([]);
+
+    const retry = materializeRuntimeBundle({ dataDir, version: '27.1.4', sourceRoot: asarRoot, fs: flakyAsarFs });
+    expect(retry.created).toBe(true);
+    expect(isRuntimeBundleReady(dataDir, '27.1.4')).toBe(true);
   });
 });
