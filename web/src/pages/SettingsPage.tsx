@@ -608,7 +608,7 @@ export function SettingsPage() {
                         工作区与 Worktree
                       </h2>
                       <p className="section-desc">
-                        新会话默认自动创建独立 worktree；系统设置只决定这些目录放在哪，避免占满系统盘 / C 盘；旧 worktree 不随根目录修改而移动。
+                        新建任务默认创建独立 worktree；新建对话默认在开始开发（转为任务）时才创建。系统设置只决定这些目录放在哪，避免占满系统盘 / C 盘；旧 worktree 不随根目录修改而移动。
                         默认规则：取数据目录所在盘的 <code className="mono">&lt;盘符&gt;:\starup-worktrees</code>。
                       </p>
                     </div>
