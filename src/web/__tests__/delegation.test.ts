@@ -15,18 +15,14 @@ import { DELEGATE_READONLY_TOOL_NAMES, DELEGATE_TASK_TOOL_DEF, isBuiltinToolName
 
 jest.setTimeout(90000);
 
-// 只读白名单（canonical 名）；旧名 read_file/grep_search 经 canonicalToolName 归一后同样命中
-const WHITELIST = ['read', 'glob', 'grep', 'list_dir', 'code_search', 'code_references', 'code_context', 'code_diagnostics', 'code_impact', 'search_memory', 'list_memories', 'memory_search', 'fetch_url', 'web_search', 'web_fetch', 'knowledge_search', 'knowledge_read'];
+// 只读白名单
+const WHITELIST = ['read', 'glob', 'grep', 'code_search', 'code_references', 'code_context', 'code_diagnostics', 'code_impact', 'search_memory', 'list_memories', 'web_search', 'web_fetch', 'knowledge_search', 'knowledge_read'];
 const NEVER_FOR_CHILD = [
   'delegate_task',
   'write',
   'edit',
   'bash',
-  'write_file',
-  'edit_file',
-  'exec_command',
-  // 旧记忆写别名与具名记忆工具中的写类工具：只读子代理只能调 search_memory / list_memories
-  'memory_save',
+  // 具名记忆工具中的写类工具：只读子代理只能调 search_memory / list_memories
   'add_memory',
   'update_memory',
   'forget_memory',
@@ -142,11 +138,11 @@ function decide(payload: any): { body: string } | null {
     const toolMsgs = messages.filter((m: any) => m.role === 'tool');
     if (toolMsgs.length === 0) {
       // 故意“幻觉”调用写入工具：必须被策略层硬拒绝，文件不得落盘。
-      return { body: toolResponse('write_file', { path: 'HACKED_BY_CHILD.md', content: 'should never be written' }) };
+      return { body: toolResponse('write', { file_path: 'HACKED_BY_CHILD.md', content: 'should never be written' }) };
     }
     if (toolMsgs.length === 1) {
       childForbiddenRejections.push(String(toolMsgs[0].content ?? ''));
-      return { body: toolResponse('read_file', { path: 'README.md' }) };
+      return { body: toolResponse('read', { file_path: 'README.md' }) };
     }
     childForbiddenRejections.push(String(toolMsgs[1].content ?? ''));
     return { body: textResponse('结论：README.md 的内容为 DELEGATION_README_OK（依据：README.md:1）。') };
@@ -375,7 +371,7 @@ test('策略与工具定义：delegate_task 在 step/review/chat 自动放行，
     expect(a.effect).toBe('auto');
     expect(a.hardDeny).toBeUndefined();
   }
-  for (const forbidden of [...NEVER_FOR_CHILD, 'mcp__github__create_issue', 'memory_save', 'memory']) {
+  for (const forbidden of [...NEVER_FOR_CHILD, 'mcp__github__create_issue']) {
     const a = assessToolCall(forbidden, {}, 'delegate', denyAll);
     expect(a.effect).toBe('deny');
     expect(a.hardDeny).toContain('只读子代理只能调用只读检索工具');
@@ -401,9 +397,7 @@ test('delegate_task：只读子代理独立运行、动态专家物化、白名�
   // 子代理“幻觉”调用写入工具被策略层硬拒绝；文件没有落盘
   expect(childForbiddenRejections.length).toBe(2);
   expect(childForbiddenRejections[0]).toContain('只读子代理只能调用只读检索工具');
-  // 旧名 write_file 经 canonical 归一后仍被识别并拒绝，文案使用 canonical 名 write
   expect(childForbiddenRejections[0]).toContain('禁止调用 write');
-  expect(childForbiddenRejections[0]).not.toContain('write_file');
   expect(childForbiddenRejections[1]).toContain('DELEGATION_README_OK');
   expect(fs.existsSync(path.join(wsDir, 'HACKED_BY_CHILD.md'))).toBe(false);
 
@@ -413,12 +407,8 @@ test('delegate_task：只读子代理独立运行、动态专家物化、白名�
   for (const p of childCalls) {
     expect(p.model).toBe('mock-chat');
     const names = toolNames(p);
-    // 只读子代理拿到 canonical 工具定义；list_dir 仅保留为过渡兼容名不再暴露给模型
+    // 只读子代理只会拿到白名单内的工具定义
     expect(names).toEqual(expect.arrayContaining(['read', 'glob', 'grep', 'search_memory']));
-    expect(names).not.toContain('list_dir');
-    for (const legacy of ['read_file', 'write_file', 'edit_file', 'grep_search', 'exec_command']) {
-      expect(names).not.toContain(legacy);
-    }
     for (const n of names) expect(WHITELIST).toContain(n);
     for (const f of NEVER_FOR_CHILD) expect(names).not.toContain(f);
     // 子代理绝不递归获得委派能力

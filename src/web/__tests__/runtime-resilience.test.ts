@@ -807,15 +807,17 @@ describe('agentDocs 工作区约定文档', () => {
   });
 
   it('工具名 → 目标路径提取与块格式化', () => {
-    expect(agentDocsTargetForToolCall('read_file', '{"path":"src/a.ts"}')).toBe('src/a.ts');
-    expect(agentDocsTargetForToolCall('write_file', JSON.stringify({ path: 'src/b.ts', content: 'x' }))).toBe('src/b.ts');
-    expect(agentDocsTargetForToolCall('edit_file', { path: 'src/c.ts' })).toBe('src/c.ts');
+    expect(agentDocsTargetForToolCall('read', '{"file_path":"src/a.ts"}')).toBe('src/a.ts');
+    expect(agentDocsTargetForToolCall('write', JSON.stringify({ file_path: 'src/b.ts', content: 'x' }))).toBe('src/b.ts');
+    expect(agentDocsTargetForToolCall('edit', { file_path: 'src/c.ts' })).toBe('src/c.ts');
     expect(agentDocsTargetForToolCall('code_context', '{"file":"src/d.ts"}')).toBe('src/d.ts');
-    expect(agentDocsTargetForToolCall('list_dir', '{"path":"."}')).toBe('.');
-    expect(agentDocsTargetForToolCall('exec_command', '{"command":"ls"}')).toBeNull();
-    expect(agentDocsTargetForToolCall('read_file', '{broken')).toBeNull();
-    expect(agentDocsTargetForToolCall('read_file', '{}')).toBeNull();
-    expect(agentDocsTargetForToolCall('read_file', '{"path":"   "}')).toBeNull();
+    expect(agentDocsTargetForToolCall('glob', '{"pattern":"*.ts","path":"."}')).toBe('.');
+    expect(agentDocsTargetForToolCall('bash', '{"command":"ls"}')).toBeNull();
+    expect(agentDocsTargetForToolCall('read', '{broken')).toBeNull();
+    expect(agentDocsTargetForToolCall('read', '{}')).toBeNull();
+    expect(agentDocsTargetForToolCall('read', '{"file_path":"   "}')).toBeNull();
+    expect(agentDocsTargetForToolCall('read_file', '{"path":"src/a.ts"}')).toBeNull();
+    expect(agentDocsTargetForToolCall('list_dir', '{"path":"."}')).toBeNull();
     expect(formatAgentDocsBlock([])).toBe('');
   });
 });
