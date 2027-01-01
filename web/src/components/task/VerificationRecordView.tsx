@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, ChevronDown, X } from 'lucide-react';
+import { AlertTriangle, Check, X } from 'lucide-react';
 import { cx } from '../../lib/cx';
 import { fmtTime } from '../../lib/taskStatusText';
 import type { VerificationFinding, VerificationRecord } from '../../types';
@@ -8,57 +8,19 @@ import {
   findingSeverityLabel,
   groupVerificationFindings,
 } from '../../lib/verification';
-import { findingKeys } from '../../lib/acceptanceUnresolved';
-
-/** 验收卡片里对未解决项（disposition === 'open'）的受控勾选。 */
-export interface FindingSelection {
-  selected: ReadonlySet<string>;
-  onToggle: (key: string) => void;
-  disabled?: boolean;
-}
 
 interface VerificationRecordViewProps {
   record: VerificationRecord;
   /** 产物创建时间：record.reviewedAt 缺失时作为展示时间。 */
   createdAt?: number;
-  /** compact = 验收卡片里的结论摘要；full = 验证标签页的完整记录。 */
-  variant?: 'compact' | 'full';
-  /** 提供时给未解决项（disposition === 'open'）渲染复选框，key 与 acceptanceUnresolved 一致。 */
-  selection?: FindingSelection;
 }
 
-/**
- * 紧凑模式下每组最多展示的条数（仅用于不带 selection 的只读 compact 展示）。
- * 传给验收卡片（带 selection）时不启用：可勾选项必须全部可见，否则被隐藏的第 6 项起仍默认勾选、用户无法取消。
- */
-const COMPACT_LIMIT = 5;
-
-function FindingItem({
-  f,
-  compact,
-  checkKey,
-  selection,
-}: {
-  f: VerificationFinding;
-  compact: boolean;
-  checkKey: string | null;
-  selection?: FindingSelection;
-}) {
+function FindingItem({ f }: { f: VerificationFinding }) {
   const blocking = f.severity === 'important' && f.disposition === 'open';
   const notePrefix = f.disposition === 'disputed' ? '驳回理由' : f.disposition === 'fixed' ? '修复说明' : '';
   return (
     <li className={cx('task-verify-finding', `sev-${f.severity}`, `disp-${f.disposition}`, blocking && 'is-blocking')}>
       <div className="task-verify-finding-head">
-        {checkKey !== null && selection && (
-          <input
-            type="checkbox"
-            className="task-verify-finding-check"
-            aria-label={`选择未解决项：${f.title || f.id || '未命名问题'}`}
-            checked={selection.selected.has(checkKey)}
-            disabled={selection.disabled}
-            onChange={() => selection.onToggle(checkKey)}
-          />
-        )}
         <span className={cx('task-verify-badge', `sev-${f.severity}`)}>
           {f.severity === 'important' ? <AlertTriangle size={11} /> : <Check size={11} />}
           {findingSeverityLabel(f.severity)}
@@ -77,19 +39,19 @@ function FindingItem({
       {f.evidence && (
         <p className="task-verify-finding-evidence">
           <span>证据</span>
-          {compactEvidence(f.evidence, compact ? 320 : 4000)}
+          {compactEvidence(f.evidence, 4000)}
         </p>
       )}
       {f.suggestion && (
         <p className="task-verify-finding-suggestion">
           <span>建议</span>
-          {compactEvidence(f.suggestion, compact ? 200 : 600)}
+          {compactEvidence(f.suggestion, 600)}
         </p>
       )}
       {f.dispositionNote && notePrefix && (
         <p className="task-verify-finding-note">
           <span>{notePrefix}</span>
-          {compactEvidence(f.dispositionNote, compact ? 200 : 600)}
+          {compactEvidence(f.dispositionNote, 600)}
         </p>
       )}
     </li>
@@ -100,69 +62,34 @@ function FindingGroup({
   label,
   tone,
   items,
-  limit,
-  compact,
-  keyByFinding,
-  selection,
-  emptyNote,
 }: {
   label: string;
   tone: 'danger' | 'ok' | 'tip';
   items: VerificationFinding[];
-  limit: number;
-  compact: boolean;
-  keyByFinding: ReadonlyMap<VerificationFinding, string>;
-  selection?: FindingSelection;
-  emptyNote?: string;
 }) {
   if (items.length === 0) return null;
-  const shown = items.slice(0, limit);
-  const rest = items.length - shown.length;
   return (
     <div className={cx('task-verify-findings', `is-${tone}`)}>
       <span className="task-verify-group-label">{label}</span>
       <ul className="task-verify-finding-list">
-        {shown.map((f, i) => {
-          const key = keyByFinding.get(f) ?? `${f.id || `${f.file}:${f.line}:${i}`}`;
-          // 可勾选范围 = 所有 disposition === 'open' 的 finding（含提示项）；已修复 / 已驳回不可勾选。
-          const selectable = f.disposition === 'open';
-          return (
-            <FindingItem
-              key={key}
-              f={f}
-              compact={compact}
-              checkKey={selectable ? key : null}
-              selection={selection}
-            />
-          );
-        })}
+        {items.map((f, i) => (
+          <FindingItem key={`${f.id ?? ''}#${f.file}:${f.line}:${i}`} f={f} />
+        ))}
       </ul>
-      {rest > 0 && <small className="task-verify-group-more">还有 {rest} 条{emptyNote ?? '，见「验证」页完整记录。'}</small>}
     </div>
   );
 }
 
 /**
- * 结构化验证记录展示：结论 + summary + 按严重度/状态分组的 findings（两种模式均不展示验证命令）。
- * 同时用于验收卡片（compact）与验证标签页（full）。
+ * 结构化验证记录展示（「验证」标签页）：结论 + summary + 按严重度/状态分组的 findings（不展示验证命令）。
  */
-export function VerificationRecordView({ record, createdAt, variant = 'full', selection }: VerificationRecordViewProps) {
-  const compact = variant === 'compact';
+export function VerificationRecordView({ record, createdAt }: VerificationRecordViewProps) {
   const groups = groupVerificationFindings(record.findings);
   const when = record.reviewedAt ?? createdAt ?? null;
   const verdict = record.passed ? '验证通过' : '验证未通过';
-  // 传了 selection（验收卡片可勾选）时展示全部 findings：勾选集合默认全选所有 open 项，
-  // 隐藏任何一项都会让用户看不到 / 取消不了被下发的内容。不传 selection 的 compact 与 full 模式行为不变。
-  const findingsLimit = compact && !selection ? COMPACT_LIMIT : Number.POSITIVE_INFINITY;
-  // key 由 acceptanceUnresolved 统一生成，与 TaskPage 拼接「处理未解决」指令时使用的 key 一致。
-  const keys = findingKeys(record.findings);
-  const keyByFinding = new Map<VerificationFinding, string>();
-  record.findings.forEach((f, i) => {
-    if (!keyByFinding.has(f)) keyByFinding.set(f, keys[i]);
-  });
 
   return (
-    <div className={cx('task-verify-record', compact ? 'is-compact' : 'is-full', record.passed ? 'is-pass' : 'is-fail')}>
+    <div className={cx('task-verify-record', record.passed ? 'is-pass' : 'is-fail')}>
       <strong className="task-verify-record-verdict">
         {verdict} · 第 {record.round} 轮
         {when ? ` · ${fmtTime(when)}` : ''}
@@ -170,57 +97,9 @@ export function VerificationRecordView({ record, createdAt, variant = 'full', se
       </strong>
       {record.summary && <p className="task-verify-record-summary">{record.summary}</p>}
 
-      <FindingGroup
-        label={`未解决的问题（${groups.unresolved.length} 项）`}
-        tone="danger"
-        items={groups.unresolved}
-        limit={findingsLimit}
-        compact={compact}
-        keyByFinding={keyByFinding}
-        selection={selection}
-      />
-      <FindingGroup
-        label={`已修复 / 已驳回（${groups.resolved.length} 项）`}
-        tone="ok"
-        items={groups.resolved}
-        limit={findingsLimit}
-        compact={compact}
-        keyByFinding={keyByFinding}
-        selection={selection}
-      />
-      {compact && groups.tips.length > 0 ? (
-        // 验收卡片的 compact 视图：非阻断提示默认收起成一行灰色摘要，展开后才看证据/建议/勾选。
-        // 勾选能力保留（key 与 acceptanceUnresolved.selectableFindings 一致）；验证标签页（full）行为不变。
-        <details className="task-verify-tips">
-          <summary className="task-verify-tips-summary">
-            <span>AI 留了 {groups.tips.length} 条不阻断验收的提示</span>
-            <ChevronDown size={13} className="task-verify-tips-chev" />
-          </summary>
-          <FindingGroup
-            label={`提示（不阻断验收，${groups.tips.length} 项）`}
-            tone="tip"
-            items={groups.tips}
-            limit={findingsLimit}
-            compact={compact}
-            keyByFinding={keyByFinding}
-            selection={selection}
-          />
-        </details>
-      ) : (
-        <FindingGroup
-          label={`提示（不阻断验收，${groups.tips.length} 项）`}
-          tone="tip"
-          items={groups.tips}
-          limit={findingsLimit}
-          compact={compact}
-          keyByFinding={keyByFinding}
-          selection={selection}
-        />
-      )}
-
-      {compact && record.passed && record.findings.length === 0 && (
-        <p className="task-muted">AI 验证没有留下未解决的问题。请结合「改动」和「产出物」确认是否符合你的预期。</p>
-      )}
+      <FindingGroup label={`未解决的问题（${groups.unresolved.length} 项）`} tone="danger" items={groups.unresolved} />
+      <FindingGroup label={`已修复 / 已驳回（${groups.resolved.length} 项）`} tone="ok" items={groups.resolved} />
+      <FindingGroup label={`提示（不阻断验收，${groups.tips.length} 项）`} tone="tip" items={groups.tips} />
     </div>
   );
 }

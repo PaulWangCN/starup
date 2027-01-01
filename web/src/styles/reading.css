@@ -96,8 +96,7 @@ html[data-density='compact'] .task-overview {
 }
 
 html[data-density='compact'] .task-col-main,
-html[data-density='compact'] .task-col-side,
-html[data-density='compact'] .task-main-scroll {
+html[data-density='compact'] .task-col-side {
   gap: 10px;
 }
 

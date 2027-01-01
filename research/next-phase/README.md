@@ -26,7 +26,7 @@
 | P0 | 辅助模型独立绑定（缺省回退全局默认） | 让便宜 / 快模型承担压缩、记忆提炼、提交信息草稿；降低每轮隐性成本，不改变各 Agent 主模型 | **本阶段已实现**：设置页新增辅助模型；无 Key 可先保存绑定；配置删除或无可用 Key 时回退；调用计入用量与任务预算 |
 | P1 | 按步骤 / 子代理粒度覆盖模型，并展示生效模型与累计成本 | 同一任务内规划用推理模型、样板代码用便宜模型，进一步放大模型分工收益 | **本阶段已实现**：计划步骤可选模型（默认继承负责 Agent），保存与版本差异包含模型绑定；步骤卡片展示生效模型与步骤用量；只读子代理继承步骤模型或按显式 Agent 解析；用量归入所属步骤 |
 | P1 | 显式子代理委派（先只读研究 / 评审） | 复用现有 runner，把大范围检索与独立评审隔离出去，控制上下文与成本 | **本阶段已实现**：执行 / 验收阶段主 Agent 可调用 `delegate_task`；子代理仅六个只读检索工具，工具集与策略双重限制，禁止写文件、执行命令、MCP、递归委派；独立隐藏子会话，同步返回结论文本，超时 / 取消透传；支持按 Agent 选模型或继承当前步骤 |
-| P1 | 浏览器验收证据接入（Playwright MCP 等） | 把页面截图、控制台错误、网络失败作为验收产出，补上 UI 任务「说通过但没有证据」的缺口 | **本阶段已实现**：验收弹窗可对 http/https 页面采集，主 Agent 可在执行 / 验收中调用 `capture_browser_evidence`；保存截图、控制台 / 运行时错误、失败请求；失败证据进入风险提示；验收单与分享内嵌截图 |
+| P1 | 浏览器验收证据接入（Playwright MCP 等） | 把页面截图、控制台错误、网络失败作为验收产出，补上 UI 任务「说通过但没有证据」的缺口 | **本阶段已实现**：主 Agent 可在执行 / 验收中调用 `capture_browser_evidence` 对 http/https 页面采集；保存截图、控制台 / 运行时错误、失败请求；失败证据进入风险提示；验收单与分享内嵌截图 |
 | P1 | 夜间 / 无人值守的权限守卫 | 需要人工审批的 ask 动作应有明确策略，避免无人应答时永久挂起 | **本阶段已实现**：设置页全局 ask 策略（默认拒绝），夜航任务可单独设为继承 / 拒绝 / 允许；只接管活跃夜航任务的 ask，拒绝不创建审批且不挂起，允许先审计再执行；启动清理过期审批，停机取消等待中的审批 |
 | P2 | 按步骤成本归因与一键脱敏导出 | 便于复盘哪类步骤最烧钱、安全分享任务证据 | **本阶段已实现**：用量页成本归因报表按任务 / Agent / 模型 / 来源 / 日聚合，展示未定价与未归属调用、预算告警；支持导出 Markdown、脱敏 Markdown 与脱敏 CSV（防公式注入），并包含按步骤用量汇总 |
 | 暂缓 | 完全确定性录制回放、重型多 Agent 并发写代码 | 实现与维护成本高，收益依赖具体任务分布；先积累真实失败与成本数据再决定 | 观察 |
@@ -46,7 +46,7 @@
 - 自动化测试：`src/web/__tests__/budget.test.ts`、`src/web/__tests__/utility.test.ts`、`src/web/__tests__/workflow.test.ts`
 - 步骤级模型覆盖与步骤用量：`orchestrator.ts`（`parseStepModelOverride`）、`runner.ts`、`store.ts`、`web/src/pages/TaskPage.tsx`；测试见 `workflow.test.ts`
 - 只读子代理委派：`tools.ts`（`DELEGATE_READONLY_TOOL_NAMES`、`DELEGATE_TASK_TOOL_DEF`）、`policy.ts`、`runner.ts`（`delegateTask`）；测试见 `delegation.test.ts`
-- 浏览器验收证据：`browserEvidence.ts`、`tools.ts`、`policy.ts`、`runner.ts`、`acceptanceReport.ts`、`web/src/components/task/AcceptanceReportModal.tsx`；测试见 `browser-evidence.test.ts`、`browser-evidence-report.test.ts`
+- 浏览器验收证据：`browserEvidence.ts`、`tools.ts`、`policy.ts`、`runner.ts`、`acceptanceReport.ts`；测试见 `browser-evidence.test.ts`、`browser-evidence-report.test.ts`
 - 夜航守卫：`policy.ts`（`resolveUnattendedAsk`）、`nightShift.ts`、`runner.ts`、`app.ts`、设置与夜航页；测试见 `unattended-guard.test.ts`
 - 成本归因与脱敏导出：`costReport.ts`、`app.ts`、`web/src/pages/UsagePage.tsx`；测试见 `cost-report.test.ts`
 

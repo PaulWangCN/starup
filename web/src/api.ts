@@ -10,7 +10,6 @@ import type {
   CommitResult,
   CreateTaskResponse,
   DeleteSessionResponse,
-  DeliveryAction,
   FsListResponse,
   GitHabit,
   InboxView,
@@ -23,16 +22,13 @@ import type {
   ModelRef,
   ModelsSource,
   GitFileDiff,
-  GitStatus,
   HealthInfo,
   McpServer,
   McpTransport,
   MergeResult,
   ProductMetrics,
-  TaskDeliveryView,
   TaskEvent,
   TaskInstruction,
-  TaskOutcomeView,
   TaskReviewComment,
   TaskSummary,
   MessagesResponse,
@@ -71,12 +67,9 @@ import type {
   WorkspaceDeleteResult,
   WorkspacePreflight,
   PrepareResult,
-  AcceptanceReport,
-  AcceptanceReportShare,
   SelfIterationStatus,
   SelfIterationSuggestion,
   CostReport,
-  AcceptanceBrowserEvidence,
   CodeGraphStatus,
   CodeGraphData,
   CodeSearchResult,
@@ -518,7 +511,7 @@ export const api = {
   getTaskWorkflow: (id: string) => request<{ workflow: WorkflowView }>('GET', `/tasks/${enc(id)}/workflow`),
   workflowAction: (id: string, action: WorkflowAction) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/workflow/${action}`),
-  // 只读验证连续多轮未通过：用户三选一（继续修复 / 打回重做 / 验收当前交付）
+  // 只读验证连续多轮未通过：用户在任务页页头三选一（继续修复 / 打回重做 / 验收当前交付）
   verificationContinue: (id: string) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/workflow/verification-continue`),
   verificationRework: (id: string, reason?: string) =>
@@ -536,19 +529,6 @@ export const api = {
   // 确认完成：无条件把任务置为已完成并停止正在执行的流程；不执行任何 git 操作。
   forceCompleteTask: (id: string) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/force-complete`, undefined, { timeoutMs: 60_000 }),
-  // ---------- 2.2 成果事实包与交付动作 ----------
-  // GET /api/tasks/:id/outcome → { outcome }：代码位置、改动概况、验证证据、git 习惯、最近交付状态（只读）
-  taskOutcome: (id: string) => request<{ outcome: TaskOutcomeView }>('GET', `/tasks/${enc(id)}/outcome`),
-  // POST /api/tasks/:id/deliver/:action → { delivery, outcome }；started:false（未授权且未确认）→ 409 + reason
-  deliverAction: (id: string, action: DeliveryAction, confirmed?: boolean) =>
-    request<{ delivery: TaskDeliveryView | null; outcome: TaskOutcomeView | null }>(
-      'POST',
-      `/tasks/${enc(id)}/deliver/${enc(action)}`,
-      confirmed === undefined ? {} : { confirmed },
-      { timeoutMs: 180_000 },
-    ),
-  reworkTask: (id: string, reason: string) =>
-    request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/rework`, { reason }),
   addInstruction: (id: string, content: string) =>
     request<{ instruction: TaskInstruction }>('POST', `/tasks/${enc(id)}/instructions`, { content }),
   // ---------- 2.3 检查点：手动保存工作区快照 / 回滚到某个快照 ----------
@@ -617,7 +597,6 @@ export const api = {
     request<{ task: Session; workflow: WorkflowView | null; runId: string | null }>('POST', `/sessions/${enc(id)}/start-task`, body),
 
   // ---------- Git / Worktree ----------
-  gitStatus: (sessionId: string) => request<GitStatus>('GET', `/sessions/${enc(sessionId)}/git/status`),
   gitDiff: (sessionId: string, filePath: string) =>
     request<GitFileDiff>('GET', `/sessions/${enc(sessionId)}/git/diff?path=${enc(filePath)}`),
   draftCommit: (sessionId: string) => request<{ message: string }>('POST', `/sessions/${enc(sessionId)}/git/draft-commit`),
@@ -730,21 +709,6 @@ export const api = {
     request<{ runs: ScheduleRun[] }>('GET', `/schedules/${enc(id)}/runs?limit=${limit}`),
   getRecentScheduleRuns: (limit = 30) =>
     request<{ runs: ScheduleRun[] }>('GET', `/schedules/runs?limit=${limit}`),
-
-  // ---------- 2.4 验收单 ----------
-  getAcceptanceReport: (taskId: string) =>
-    request<AcceptanceReport>('GET', `/tasks/${enc(taskId)}/acceptance-report`),
-  shareAcceptanceReport: (taskId: string) =>
-    request<{ share: AcceptanceReportShare; report: AcceptanceReport }>('POST', `/tasks/${enc(taskId)}/acceptance-report/share`, {}),
-  captureBrowserEvidence: (
-    taskId: string,
-    body: { url: string; stepId?: string | null; waitMs?: number; fullPage?: boolean; timeoutMs?: number }
-  ) =>
-    request<{ evidence: AcceptanceBrowserEvidence; report: AcceptanceReport }>(
-      'POST',
-      `/tasks/${enc(taskId)}/acceptance-report/evidence`,
-      body
-    ),
 
   // ---------- 2.4 自迭代中心 ----------
   getSelfIteration: () => request<SelfIterationStatus>('GET', '/self-iteration'),
