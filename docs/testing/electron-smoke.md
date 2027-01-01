@@ -29,7 +29,7 @@ node scripts/electron-smoke.cjs --skip-build --hold 10000 --report .tmp/electron
 | `STARUP_DESKTOP_USER_DATA` | 指向 `fs.mkdtemp(os.tmpdir()/starup-electron-smoke-*)`，隔离 `logs/main.log`、Electron 缓存与 sessionData |
 | `STARUP_DESKTOP_DATA_DIR` | 指向临时目录下的 `data/`，隔离 `web.db`、记忆等业务数据 |
 | `STARUP_DESKTOP_DEBUG_PORT` | 随机空闲端口，开发态追加 `--remote-debugging-port`（仅 127.0.0.1） |
-| `STARUP_UPDATE_DISABLE_AUTOCHECK=1`、`STARUP_UPDATE_AUTO_DOWNLOAD=0` | 冒烟期间不检查更新、不下载 |
+| `STARUP_UPDATE_DISABLE_AUTOCHECK=1` | 冒烟期间不检查更新（发现新版本后也不会自动下载，需用户确认后才下载） |
 
 脚本还会删除 `ELECTRON_RUN_AS_NODE`，避免继承到无关环境时把 Electron 当普通 Node 启动。**不读写** `%APPDATA%\StarUp` 或仓库内 `.starup`。测试结束删除整个临时目录（目录内所有内容均为本次运行产生的测试数据）。
 
