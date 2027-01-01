@@ -762,14 +762,18 @@ function buildChecks(states, tabs, viewport) {
     chatBottom && chatBottom.messages ? `chat-bottom 状态 chatScrollScrollTop=${chatBottom.messages.chatScrollScrollTop}` : '缺少 chat-bottom 采样'
   );
   // 任务内容区：宽屏在 .task-main-scroll 里滚；退化视口（窄屏 / 极矮）由 .task-page 整页滚。
+  // 主列只剩一张对话卡片时（待验收 / 已完成等块级模块已移除）不存在 .task-main-scroll，此时以对话消息区 .chat-scroll 可滚为准。
+  const chatOnlyMain = !(mainScroll && mainScroll.exists) && !!(chatScroll && chatScroll.exists && chatScroll.scrollable);
   check(
-    '任务内容区有自己的滚动容器（宽屏 .task-main-scroll；退化视口 .task-page）',
-    mainIsScroller || (fallbackViewport && taskPageIsScroller),
+    '任务内容区有自己的滚动容器（宽屏 .task-main-scroll；主列只剩对话卡片时为 .chat-scroll；退化视口 .task-page）',
+    mainIsScroller || (fallbackViewport && taskPageIsScroller) || chatOnlyMain,
     mainIsScroller
       ? `.task-main-scroll overflowY=${mainScroll.overflowY}, clientHeight=${mainScroll.clientHeight}, scrollHeight=${mainScroll.scrollHeight}, 可滚=${mainScroll.scrollable}`
-      : fallbackViewport && taskPageIsScroller
-        ? `.task-page（退化视口） overflowY=${taskPage.overflowY}, clientHeight=${taskPage.clientHeight}, scrollHeight=${taskPage.scrollHeight}, 可滚=${taskPage.scrollable}`
-        : '既没有可滚的 .task-main-scroll，也不是退化视口的 .task-page（旧版整页滚动布局？）'
+      : chatOnlyMain
+        ? `主列只有对话卡片（无 .task-main-scroll）→ .chat-scroll 可滚：clientHeight=${chatScroll.clientHeight}, scrollHeight=${chatScroll.scrollHeight}`
+        : fallbackViewport && taskPageIsScroller
+          ? `.task-page（退化视口） overflowY=${taskPage.overflowY}, clientHeight=${taskPage.clientHeight}, scrollHeight=${taskPage.scrollHeight}, 可滚=${taskPage.scrollable}`
+          : '既没有可滚的 .task-main-scroll / .chat-scroll，也不是退化视口的 .task-page（旧版整页滚动布局？）'
   );
   const midState = states.mid;
   const midScroller =

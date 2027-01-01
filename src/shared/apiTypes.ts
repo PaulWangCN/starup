@@ -452,7 +452,9 @@ export type PauseKind =
   | 'plan_failed'
   | 'rate_limited'
   | 'runtime_error'
-  | 'awaiting_user';
+  | 'awaiting_user'
+  /** 应用更新（运行时排空/重启）打断自动流程：属于暂停不是失败，新版本运行时启动后自动续跑。 */
+  | 'interrupted_by_update';
 
 export type StepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'blocked' | 'skipped' | 'cancelled';
 

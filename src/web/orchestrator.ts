@@ -54,7 +54,14 @@ import { DeliveryManager, toDeliveryView, type MergeConflictInfo } from './deliv
 import { buildTaskOutcome } from './outcome';
 import { withRepoLock } from './repoLock';
 import { cleanupStepWorkspace, cleanupWorktree, createStepWorkspace, provisionWorktree } from './workspaces';
-import { buildPhaseInfo } from './taskPhase';
+import {
+  buildPhaseInfo,
+  INTERRUPTED_BY_UPDATE_PAUSE_KIND,
+  INTERRUPTED_BY_UPDATE_REASON,
+  INTERRUPTED_BY_UPDATE_HALF_BAKED_NOTE,
+  INTERRUPTED_BY_UPDATE_HALF_BAKED_REASON,
+  isHalfBakedInterrupt,
+} from './taskPhase';
 import { computeTaskProgress } from './taskProgress';
 import { TaskEventLog } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
@@ -150,6 +157,20 @@ export interface WorkflowRunnerLike {
   /** 取消该会话上仍 pending 的 ask_user 提问并释放挂起的等待者（用户改在任务页做决策时调用）。 */
   cancelPendingQuestionsForSession?: (sessionId: string, reason?: string) => number;
   notify(entity: 'sessions' | 'tasks', id?: string): void;
+  /** 本 runtime 是否正在排空（应用更新）；缺省视为未排空。 */
+  isDraining?: () => boolean;
+  /** 自动启动是否被冻结（更新时机策略）；冻结期间自动开始只入待启动队列。 */
+  isAutoStartFrozen?: () => boolean;
+  /** 冻结期间把自动开始任务记入待启动队列（解冻后按序补启动）。 */
+  deferAutoStart?: (taskId: string) => number;
+  /** 该任务是否因排空超时被强制中止（可能半成品）。 */
+  wasDrainTimeoutInterrupted?: (taskId: string) => boolean;
+}
+
+/** 编排器构造选项。 */
+export interface WorkflowOrchestratorOptions {
+  /** 存活的 runtime 实例 id 列表：更新恢复时跳过仍由这些 runtime 负责的任务（缺省视为没有存活 runtime）。 */
+  listLiveRuntimeIds?: () => string[];
 }
 
 /** 历史常量：保留导出兼容旧调用方 / 测试。 */
@@ -168,6 +189,12 @@ export interface RecoverInterruptedOptions {
   circuitWindowMs?: number;
   circuitThreshold?: number;
   now?: number;
+  /**
+   * 本次启动是否来自版本升级（版本变化或首次运行带 runtime 架构的版本）。
+   * true 时把上一版本收尾时被打断的活跃计划一次性按「更新中断」收敛并自动续跑，
+   * 而不是落到 runtime_error 等人工重试（旧同进程版本没有 runtime_claims 记录，只能靠版本信号识别）。
+   */
+  fromUpgrade?: boolean;
 }
 
 const WORKER_MAX_ACTIVE = 8;
@@ -185,7 +212,7 @@ const VERIFICATION_DECISION_IDLE_WAIT_MS = 8000;
 
 /** 只读验证连续达上限后返回给模型的系统门禁文案（不交给模型 ask_user，由任务页用户决策）。 */
 function verificationCapGateMessage(): string {
-  return `验证已连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，任务已暂停并在任务页等待用户选择（继续修复/打回重做/验收当前交付）；这是系统门禁，用户口头确认不会解除；请立即结束本轮，不要调用 ask_user、不要重复调用 complete_task、不要用 submit_report 宣布完成。`;
+  return `验证已连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，任务已暂停并在任务页页头等待用户点击选择（继续修复/打回重做/验收当前交付）；这是系统门禁，用户口头确认不会解除；请立即结束本轮，不要调用 ask_user、不要重复调用 complete_task、不要用 submit_report 宣布完成。`;
 }
 /**
  * 「本轮没做完、之后再做」的未完成信号：只匹配明确表示还要继续的说法；
@@ -286,9 +313,12 @@ export class WorkflowOrchestrator {
     }
   >();
 
-  constructor(store: WebStore, runner: WorkflowRunnerLike) {
+  private listLiveRuntimeIds: () => string[];
+
+  constructor(store: WebStore, runner: WorkflowRunnerLike, options: WorkflowOrchestratorOptions = {}) {
     this.store = store;
     this.runner = runner;
+    this.listLiveRuntimeIds = typeof options.listLiveRuntimeIds === 'function' ? options.listLiveRuntimeIds : () => [];
     this.events = new TaskEventLog(store);
     this.delivery = new DeliveryManager({
       store,
@@ -329,7 +359,7 @@ export class WorkflowOrchestrator {
     runner.onAutoFlowTask = (taskId) => {
       setImmediate(() => {
         try {
-          this.start(taskId);
+          this.autoStartTask(taskId);
         } catch {
           /* 校验失败会由工作流视图的暂停状态呈现；自动入口不向 HTTP 层抛错 */
         }
@@ -342,6 +372,7 @@ export class WorkflowOrchestrator {
     runner.onTaskRunSettled = (taskId, result) => {
       try {
         if (result?.status === 'completed') this.markAwaitingUserIfYielded(taskId);
+        else if (this.isDrainingNow()) this.markInterruptedByUpdate(taskId);
       } catch {
         /* 自动入口不向 HTTP 层抛错 */
       }
@@ -617,6 +648,73 @@ export class WorkflowOrchestrator {
   }
 
   /**
+   * 强制收口（任务页「确认完成」）：无条件把任务置为「已完成」，不做只读验证 / 阶段门禁，也不执行任何 git 操作。
+   * 用于任务卡在中间状态（执行中 / 暂停 / review_failed / 等你回复 / 待验收 / 已取消…）时由用户收尾：
+   * 停掉总控与在途的只读验证、子代理，写 acceptedAt + status='completed'、清暂停与错误信息、移到看板 done 阶段。
+   * 幂等：已确认完成（acceptedAt 已存在且阶段已是 done）直接返回当前工作流，不重复写事件。
+   */
+  forceComplete(taskId: string): WorkflowView {
+    const row = this.requireTask(taskId);
+    const board = this.boardOf(row);
+    const stage = board?.stages.find((s) => s.id === row.taskStatus) ?? null;
+    const doneStage = board?.stages.find((s) => s.kind === 'done') ?? null;
+    let plan = this.store.getTaskPlan(taskId);
+    if (plan?.acceptedAt && (stage?.kind === 'done' || !board)) return this.getWorkflow(taskId);
+    this.yieldAutoContinues.delete(taskId);
+    try {
+      this.runner.stopSession(taskId);
+    } catch {
+      /* ignore */
+    }
+    // 在途的只读验证子代理是独立会话：一并停止，避免用户在收口后它还在跑并回写验证结论。
+    for (const [reviewerSessionId, ctx] of this.verificationContexts) {
+      if (ctx.taskId !== taskId) continue;
+      try {
+        this.runner.stopSession(reviewerSessionId);
+      } catch {
+        /* ignore */
+      }
+    }
+    for (const w of this.safeWorkers(taskId)) {
+      if (w.status === 'running' || w.status === 'queued') this.stopWorkerInternal(w.id, '任务已确认完成');
+    }
+    // verifying / mergeAssisting 是「进行中」标记：收口后任务在用户看来已经结束，清掉以免视图一直显示运行中；
+    // 在途验证 / 冲突处理自己的 finally 里还会再 delete 一次（幂等），且 acceptedAt 已写入后不会再有新的验证启动。
+    // busy 不清：它由在途总控回合的 finally 负责释放，提前清会让并发回合的 busy 保护互相覆盖。
+    this.verifying.delete(taskId);
+    this.mergeAssisting.delete(taskId);
+    const t = now();
+    if (!plan) plan = this.ensurePlan(taskId, { status: 'completed' });
+    this.savePlan(plan, {
+      status: 'completed',
+      acceptedAt: t,
+      pauseKind: null,
+      pauseReason: null,
+      error: null,
+      autoReworkCount: 0,
+      degraded: false,
+    });
+    if (doneStage && row.taskStatus !== doneStage.id) {
+      this.store.updateTask(taskId, { status: doneStage.id });
+    }
+    // 与正常验收一致：标记该任务的汇报已读，收件箱自动消项。
+    this.store.markReportsReadByTask(taskId);
+    this.recordEvent(taskId, {
+      type: 'accepted',
+      phase: 'accept',
+      actorKind: 'user',
+      actorName: '你',
+      title: '已确认完成（强制收口）',
+      detail:
+        '你在任务页点击「确认完成」：任务被强制标记为已完成（不校验只读验证门禁），已停止总控与在途子代理；不执行任何 git 操作，代码保留在任务分支/工作树。',
+      status: 'done',
+      payload: { kind: 'force_complete' },
+    });
+    this.notify(taskId);
+    return this.getWorkflow(taskId);
+  }
+
+  /**
    * 交付合并冲突自动处理：调用 runner.runConflictResolveTurn 投递冲突通知并等待该回合结束。
    * 用 mergeAssisting 单飞保护（期间 isTaskBusy=true，拒绝并发运行/重复触发）。
    */
@@ -843,7 +941,7 @@ export class WorkflowOrchestrator {
     });
     this.notify(taskId);
     const directive = [
-      `只读验证已连续 ${state.rounds} 轮未通过，用户在任务页选择「继续修复」：系统已重置验证轮次、任务回到执行中，请继续完成修复。`,
+      `只读验证已连续 ${state.rounds} 轮未通过，用户在任务页页头点击了「继续修复」：系统已重置验证轮次、任务回到执行中，请继续完成修复。`,
       `最新一轮验证未解决的重要 findings（共 ${state.unresolved.length} 项，请逐条修复，同类问题一并修复，不要只改一处）：`,
       findingsText,
     ].join('\n');
@@ -936,7 +1034,7 @@ export class WorkflowOrchestrator {
       '未解决的问题：',
       unresolvedText,
       '',
-      '说明：本次验收由用户在任务页主动选择「验收当前交付（豁免验证门禁）」，系统未再运行只读验证、未修改代码；请查看改动与验证结论后再决定是否正式验收。',
+      '说明：本次验收由用户在任务页页头点击「验收当前交付（豁免验证门禁）」，系统未再运行只读验证、未修改代码；请查看改动与验证结论后再决定是否正式验收。',
     ].join('\n');
     this.store.insertReport({
       id: reportId,
@@ -1794,6 +1892,11 @@ export class WorkflowOrchestrator {
     } catch (e) {
       this.busy.delete(taskId);
       this.notify(taskId);
+      if (this.isDrainRejection(e)) {
+        // 应用升级中：运行时排空拒绝新 run —— 记为「更新中断」暂停，新版本运行时会自动续跑。
+        this.markInterruptedByUpdate(taskId);
+        throw e;
+      }
       this.recordEvent(taskId, {
         type: 'failure',
         phase: 'execute',
@@ -2502,6 +2605,8 @@ export class WorkflowOrchestrator {
         verificationNote = `验证记录（第 ${latestRecord.round} 轮）与当前改动一致且已通过。`;
       }
       plan = this.store.getTaskPlan(ctx.taskId) ?? plan;
+      // 等待验证期间用户可能已「确认完成」（强制收口）：不再重复写完成状态、不再补发完成通知。
+      if (plan.acceptedAt) return { success: false, error: '任务已确认完成（用户强制收口），无需再次完成' };
       this.savePlan(plan, {
         status: 'completed',
         pauseKind: null,
@@ -2751,6 +2856,8 @@ export class WorkflowOrchestrator {
       const taskRow = this.requireTask(taskId);
       const plan = this.healStaleVerificationCap(taskId, this.store.getTaskPlan(taskId) ?? this.ensurePlan(taskId));
       if (plan.status === 'cancelled') return { record: null, error: '任务已取消，不能进行验证。' };
+      // 用户已「确认完成」（强制收口）：不再起新的验证回合，避免结论回写已完成的任务。
+      if (plan.acceptedAt) return { record: null, error: '任务已确认完成（用户强制收口），无需再进行只读验证。' };
       const failedRounds = plan.autoReworkCount ?? 0;
       if (failedRounds >= MAX_VERIFICATION_ROUNDS) {
         this.pauseForVerificationCap(taskId, plan);
@@ -2922,9 +3029,10 @@ export class WorkflowOrchestrator {
         finishedAt: now(),
       });
       const freshPlan = this.store.getTaskPlan(taskId) ?? plan;
+      // 验证期间用户已「确认完成」（强制收口）：轮次计数与轮次上限暂停都不再回写已完成的任务。
       if (finalPassed) {
-        this.savePlan(freshPlan, { autoReworkCount: 0 });
-      } else {
+        if (freshPlan.acceptedAt == null) this.savePlan(freshPlan, { autoReworkCount: 0 });
+      } else if (freshPlan.acceptedAt == null) {
         const nextFailed = (freshPlan.autoReworkCount ?? 0) + 1;
         this.savePlan(freshPlan, { autoReworkCount: nextFailed });
         if (nextFailed >= MAX_VERIFICATION_ROUNDS) this.pauseForVerificationCap(taskId, freshPlan);
@@ -3144,10 +3252,12 @@ export class WorkflowOrchestrator {
   private pauseForVerificationCap(taskId: string, plan: TaskPlan): void {
     const latest = this.latestVerification(taskId);
     const current = this.store.getTaskPlan(taskId) ?? plan;
+    // 用户已「确认完成」（强制收口）或任务已取消：绝不再把任务写回 review_failed 暂停态。
+    if (current.acceptedAt != null || current.status === 'cancelled') return;
     const unresolved = latest?.record ? unresolvedImportant(latest.record.findings) : [];
-    const reason = `只读验证连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，已暂停并在任务页等待你选择${
+    const reason = `只读验证连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，已暂停并在任务页页头等你选择${
       unresolved.length ? `（仍有 ${unresolved.length} 项未解决的重要问题）` : ''
-    }。请查看验证结论后在任务页三选一：继续修复（重置验证轮次并把未解决的问题交给总控修复）、打回重做（附修改要求）、验收当前交付（豁免验证门禁）；也可以在任务页取消任务。`;
+    }。请查看验证结论后在任务页页头选择：继续修复（重置验证轮次并把未解决的问题交给总控修复）、打回重做（附修改要求）、验收当前交付（豁免验证门禁）；也可以在任务页页头取消任务。`;
     this.savePlan(current, {
       status: 'paused',
       pauseKind: 'review_failed',
@@ -3356,7 +3466,94 @@ export class WorkflowOrchestrator {
     this.notify(taskId);
   }
 
-  /** 服务启动时收尾上一进程遗留的运行态：worker / run 统一标记中断，活跃计划暂停待用户重试。 */
+  // ------------------------------------------------------------------ 更新中断 / 自动恢复
+
+  private isDrainingNow(): boolean {
+    try {
+      return this.runner.isDraining?.() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 「运行时正在排空」拒绝（beginRun 门禁抛出的 ConflictError）。 */
+  private isDrainRejection(e: unknown): boolean {
+    return /运行时正在排空/.test(errText(e));
+  }
+
+  /**
+   * autoFlow 自动开始入口（任务创建 / 从对话建任务 / 定时触发共用）：
+   * 更新冻结期间不启动新任务，只记入 Runner 的待启动队列（解冻后按序补启动）；
+   * 冻结不阻止用户手动 start/resume，也不影响已在运行的任务。
+   */
+  private autoStartTask(taskId: string): void {
+    try {
+      if (this.runner.isAutoStartFrozen?.() === true) {
+        this.runner.deferAutoStart?.(taskId);
+        return;
+      }
+    } catch {
+      /* 开关读取失败按未冻结处理 */
+    }
+    this.start(taskId);
+  }
+
+  /**
+   * 标「应用更新中断」暂停：属于暂停不是失败，新版本运行时启动后自动续跑。
+   * 只改写活跃中的计划（已 paused/completed/cancelled/已验收的不动）。
+   */
+  private markInterruptedByUpdate(taskId: string): boolean {
+    try {
+      const plan = this.store.getTaskPlan(taskId);
+      if (!plan || plan.acceptedAt != null) return false;
+      if (plan.pauseKind === INTERRUPTED_BY_UPDATE_PAUSE_KIND) return true;
+      if (plan.status !== 'planning' && plan.status !== 'executing' && plan.status !== 'review') return false;
+      let halfBaked = false;
+      try {
+        halfBaked = this.runner.wasDrainTimeoutInterrupted?.(taskId) === true;
+      } catch {
+        halfBaked = false;
+      }
+      const reason = halfBaked ? INTERRUPTED_BY_UPDATE_HALF_BAKED_REASON : INTERRUPTED_BY_UPDATE_REASON;
+      this.savePlan(plan, {
+        status: 'paused',
+        pauseKind: INTERRUPTED_BY_UPDATE_PAUSE_KIND as TaskPlan['pauseKind'],
+        pauseReason: reason,
+        error: null,
+      });
+      this.recordEvent(taskId, {
+        type: 'paused',
+        phase: 'system',
+        actorKind: 'system',
+        actorName: '编排器',
+        title: halfBaked ? '应用更新中断：本轮被强制中止，可能半成品' : '应用更新，任务已暂停并将在新版本运行时自动继续',
+        detail: reason,
+        status: 'waiting',
+        payload: { pauseKind: INTERRUPTED_BY_UPDATE_PAUSE_KIND, autoResume: true, halfBaked },
+      });
+      this.notify(taskId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 存活 runtime id 集合（读取失败视为没有存活 runtime，按原逻辑收尾）。 */
+  private collectLiveRuntimeIds(): Set<string> {
+    try {
+      const ids = this.listLiveRuntimeIds();
+      return new Set(Array.isArray(ids) ? ids.map(String).filter(Boolean) : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  /**
+   * 服务启动时收尾上一进程遗留的运行态：worker / run 统一标记中断，活跃计划暂停待用户重试。
+   * 更新场景补充：
+   * - 任务的 runtime 认领仍属于存活 runtime → 整任务跳过（仍由它负责，绝不标失败/暂停）；
+   * - 已是 paused + interrupted_by_update 的计划不覆盖，收尾后自动续跑一次（写事件「更新中断，已自动继续」）。
+   */
   recoverInterrupted(opts: RecoverInterruptedOptions = {}): void {
     const t = opts.now ?? now();
     let tasks: SessionRow[] = [];
@@ -3365,7 +3562,24 @@ export class WorkflowOrchestrator {
     } catch {
       return;
     }
+    const liveRuntimeIds = this.collectLiveRuntimeIds();
+    const resumeQueue: Array<{ taskId: string; halfBaked: boolean }> = [];
     for (const task of tasks) {
+      let claimRuntimeId: string | null = null;
+      try {
+        claimRuntimeId = this.store.getTaskClaim(task.id)?.runtimeId ?? null;
+      } catch {
+        claimRuntimeId = null;
+      }
+      if (claimRuntimeId && liveRuntimeIds.has(claimRuntimeId)) continue;
+      if (claimRuntimeId) {
+        // 已死 runtime 留下的认领行（进程被强杀时没走 completeDrain）：本次收尾接管该任务，顺手清掉残留认领。
+        try {
+          this.store.releaseRuntimeClaim(claimRuntimeId, task.id);
+        } catch {
+          /* 认领清理失败不影响收尾 */
+        }
+      }
       let touched = false;
       for (const w of this.safeWorkers(task.id)) {
         if (w.status === 'running' || w.status === 'queued') {
@@ -3381,6 +3595,44 @@ export class WorkflowOrchestrator {
         }
       }
       const plan = this.store.getTaskPlan(task.id);
+      if (plan && !plan.acceptedAt && plan.status === 'paused' && plan.pauseKind === INTERRUPTED_BY_UPDATE_PAUSE_KIND) {
+        // 应用更新中断的暂停：保持原样（不覆盖），交给自动续跑。
+        resumeQueue.push({ taskId: task.id, halfBaked: isHalfBakedInterrupt(plan.pauseReason) });
+        if (touched) this.notify(task.id);
+        continue;
+      }
+      if (
+        opts.fromUpgrade === true &&
+        plan &&
+        !plan.acceptedAt &&
+        plan.pauseKind !== 'awaiting_user' &&
+        (plan.status === 'planning' || plan.status === 'executing' || plan.status === 'review')
+      ) {
+        // 版本升级后的首次启动：上一版本（含旧同进程架构，没有 runtime_claims）被打断的活跃计划
+        // 一次性收敛为「更新中断」并自动续跑，而不是留成 runtime_error 等人工逐个重试。
+        this.savePlan(plan, {
+          status: 'paused',
+          pauseKind: INTERRUPTED_BY_UPDATE_PAUSE_KIND as TaskPlan['pauseKind'],
+          pauseReason: INTERRUPTED_BY_UPDATE_REASON,
+          error: null,
+          updatedAt: t,
+        });
+        this.recordEvent(task.id, {
+          type: 'paused',
+          phase: 'system',
+          actorKind: 'system',
+          actorName: '编排器',
+          title: '应用升级，任务已暂停并将在新版本运行时自动继续',
+          detail: INTERRUPTED_BY_UPDATE_REASON,
+          status: 'waiting',
+          startedAt: t,
+          payload: { pauseKind: INTERRUPTED_BY_UPDATE_PAUSE_KIND, autoResume: true, halfBaked: false, fromUpgrade: true },
+        });
+        resumeQueue.push({ taskId: task.id, halfBaked: false });
+        touched = true;
+        if (touched) this.notify(task.id);
+        continue;
+      }
       if (
         plan &&
         !plan.acceptedAt &&
@@ -3408,6 +3660,43 @@ export class WorkflowOrchestrator {
         touched = true;
       }
       if (touched) this.notify(task.id);
+    }
+    // 自动续跑：放在所有任务收尾之后，逐个走 retry 链路（已有 busy 的、状态已变的跳过）。
+    for (const item of resumeQueue) this.autoResumeInterrupted(item.taskId, item.halfBaked);
+  }
+
+  /** 更新中断任务的自动续跑：等价于自动 retry，续跑前检查工作区（半成品时在系统指令里写明）。 */
+  private autoResumeInterrupted(taskId: string, halfBaked: boolean): boolean {
+    try {
+      if (this.busy.has(taskId)) return false;
+      const row = this.store.getSessionRow(taskId);
+      if (!row || row.kind !== 'task') return false;
+      const plan = this.store.getTaskPlan(taskId);
+      if (!plan || plan.acceptedAt != null) return false;
+      if (plan.pauseKind !== INTERRUPTED_BY_UPDATE_PAUSE_KIND) return false;
+      const directive = halfBaked
+        ? `应用更新完成，任务已自动继续。${INTERRUPTED_BY_UPDATE_HALF_BAKED_NOTE}：请先检查当前工作区与已有改动，再继续完成剩余工作并验证。`
+        : '应用更新完成，任务已自动继续。请先检查当前工作区与已有改动，再继续完成剩余工作并验证。';
+      this.beginCoordinatorFlow(taskId, {
+        systemDirective: directive,
+        systemRecord: '应用更新中断后自动继续执行。',
+      });
+      this.recordEvent(taskId, {
+        type: 'info',
+        phase: 'execute',
+        actorKind: 'system',
+        actorName: '编排器',
+        title: '更新中断，已自动继续',
+        detail: halfBaked ? INTERRUPTED_BY_UPDATE_HALF_BAKED_REASON : '应用更新完成，任务在新版本运行时自动继续推进。',
+        status: 'running',
+        payload: { pauseKind: INTERRUPTED_BY_UPDATE_PAUSE_KIND, autoResume: true, autoResumed: true, halfBaked },
+        startedAt: now(),
+      });
+      this.notify(taskId);
+      return true;
+    } catch {
+      /* 续跑失败保持暂停态：用户仍可手动重试 */
+      return false;
     }
   }
 

@@ -249,6 +249,97 @@ export async function applyDesktopUpdate(): Promise<StarUpUpdateApplyResult | nu
   return bridge.applyUpdate();
 }
 
+/** 桌面端默认更新时机策略（与主进程 desktop/updateStrategy.ts 保持一致）。 */
+export const DEFAULT_STARUP_UPDATE_POLICY: Readonly<StarUpUpdatePolicy> = Object.freeze({
+  strategy: 'rolling',
+  quietHours: { start: '02:00', end: '06:00' },
+});
+
+const UPDATE_STRATEGIES: ReadonlyArray<StarUpUpdateStrategy> = ['rolling', 'immediate', 'idle-window', 'quiet-hours'];
+const CLOCK_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
+
+function normalizeUpdatePolicy(input: unknown): StarUpUpdatePolicy {
+  const record = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+  const strategy =
+    typeof record.strategy === 'string' && (UPDATE_STRATEGIES as readonly string[]).includes(record.strategy)
+      ? (record.strategy as StarUpUpdateStrategy)
+      : DEFAULT_STARUP_UPDATE_POLICY.strategy;
+  const quietRaw =
+    record.quietHours && typeof record.quietHours === 'object' && !Array.isArray(record.quietHours)
+      ? (record.quietHours as Record<string, unknown>)
+      : {};
+  const start = typeof quietRaw.start === 'string' && CLOCK_RE.test(quietRaw.start.trim())
+    ? quietRaw.start.trim()
+    : DEFAULT_STARUP_UPDATE_POLICY.quietHours.start;
+  const end = typeof quietRaw.end === 'string' && CLOCK_RE.test(quietRaw.end.trim())
+    ? quietRaw.end.trim()
+    : DEFAULT_STARUP_UPDATE_POLICY.quietHours.end;
+  return { strategy, quietHours: start === end ? { ...DEFAULT_STARUP_UPDATE_POLICY.quietHours } : { start, end } };
+}
+
+/** 读取桌面端更新时机策略；非桌面或桥不支持时返回默认值（rolling）。 */
+export async function getDesktopUpdatePolicy(): Promise<StarUpUpdatePolicy> {
+  const bridge = getUpdateBridge();
+  if (!bridge || typeof bridge.getUpdatePolicy !== 'function') {
+    return {
+      strategy: DEFAULT_STARUP_UPDATE_POLICY.strategy,
+      quietHours: { ...DEFAULT_STARUP_UPDATE_POLICY.quietHours },
+    };
+  }
+  try {
+    return normalizeUpdatePolicy(await bridge.getUpdatePolicy());
+  } catch {
+    return {
+      strategy: DEFAULT_STARUP_UPDATE_POLICY.strategy,
+      quietHours: { ...DEFAULT_STARUP_UPDATE_POLICY.quietHours },
+    };
+  }
+}
+
+/** 保存桌面端更新时机策略；非桌面或桥不支持时回退为「默认值 + 已裁剪补丁」。 */
+export async function setDesktopUpdatePolicy(patch: {
+  strategy?: StarUpUpdateStrategy;
+  quietHours?: Partial<StarUpUpdateQuietHours>;
+}): Promise<StarUpUpdatePolicy> {
+  const safePatch: { strategy?: StarUpUpdateStrategy; quietHours?: Partial<StarUpUpdateQuietHours> } = {};
+  if (patch && typeof patch === 'object') {
+    if (patch.strategy && UPDATE_STRATEGIES.includes(patch.strategy)) safePatch.strategy = patch.strategy;
+    if (patch.quietHours && typeof patch.quietHours === 'object') {
+      const quiet: Partial<StarUpUpdateQuietHours> = {};
+      if (typeof patch.quietHours.start === 'string' && CLOCK_RE.test(patch.quietHours.start.trim())) {
+        quiet.start = patch.quietHours.start.trim();
+      }
+      if (typeof patch.quietHours.end === 'string' && CLOCK_RE.test(patch.quietHours.end.trim())) {
+        quiet.end = patch.quietHours.end.trim();
+      }
+      if (quiet.start !== undefined || quiet.end !== undefined) safePatch.quietHours = quiet;
+    }
+  }
+  const fallback = normalizeUpdatePolicy({
+    strategy: safePatch.strategy ?? DEFAULT_STARUP_UPDATE_POLICY.strategy,
+    quietHours: { ...DEFAULT_STARUP_UPDATE_POLICY.quietHours, ...(safePatch.quietHours ?? {}) },
+  });
+  const bridge = getUpdateBridge();
+  if (!bridge || typeof bridge.setUpdatePolicy !== 'function') return fallback;
+  try {
+    return normalizeUpdatePolicy(await bridge.setUpdatePolicy(safePatch));
+  } catch {
+    return fallback;
+  }
+}
+
+/** 取消当前自动安装等待；非桌面或桥不支持时返回 null。 */
+export async function cancelDesktopUpdateAutoInstall(): Promise<StarUpUpdateSchedule | null> {
+  const bridge = getUpdateBridge();
+  if (!bridge || typeof bridge.cancelUpdateAutoInstall !== 'function') return null;
+  try {
+    const result = await bridge.cancelUpdateAutoInstall();
+    return result && typeof result === 'object' ? (result as StarUpUpdateSchedule) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 订阅主进程推送的更新状态；非桌面或桥不支持时返回空取消函数。 */
 export function onDesktopUpdateState(handler: (state: StarUpUpdateState) => void): () => void {
   const bridge = getUpdateBridge();

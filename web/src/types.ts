@@ -4,9 +4,7 @@
 import type {
   PlanPhase,
   TaskDeliveryView,
-  AcceptanceBrowserEvidence,
   BoardStage,
-  CheckpointKind,
   CodeGraphNode,
   CodeGraphSettings,
   CodeGraphUsage,
@@ -26,7 +24,6 @@ import type {
   SessionUsageView,
   SpeechProvider,
   StageKind,
-  StepStatus,
   StepUsageView,
   SubagentToolMeta,
   TaskArtifact,
@@ -37,8 +34,6 @@ import type {
   TaskStatus,
   ThinkingEffort,
   UiMessage,
-  VerificationCommand,
-  VerificationFinding,
 } from '../../src/shared/apiTypes';
 export type {
   AcceptanceBrowserEvidence,
@@ -885,79 +880,6 @@ export const TASK_PHASE_LABELS: Record<TaskPhase, string> = {
 };
 
 export type AutonomyPolicy = Record<PolicyCategory, PolicyEffect>;
-
-// ------------------------------------------------------------------ 2.4 预检 / 验收单
-
-export interface AcceptanceReport {
-  taskId: string;
-  generatedAt: number;
-  title: string;
-  taskSummary: string;
-  phase: TaskPhase;
-  phaseLabel: string;
-  workspaceName: string;
-  branch: string | null;
-  baseBranch: string | null;
-  isolation: 'worktree' | 'direct';
-  plan: {
-    version: number;
-    summary: string;
-    status: PlanStatus;
-    stepsTotal: number;
-    stepsCompleted: number;
-    acceptedAt: number | null;
-    reworkCount: number;
-  } | null;
-  steps: Array<{
-    seq: number;
-    title: string;
-    status: StepStatus;
-    attempts: number;
-    durationMs: number | null;
-    outputExcerpt: string;
-    error: string | null;
-  }>;
-  reviews: Array<{
-    title: string;
-    passed: boolean;
-    summary: string;
-    createdAt: number;
-    /** 结构化验证记录（review 产物）的轮次；旧格式产物没有该字段。 */
-    round?: number;
-    findings?: VerificationFinding[];
-    commands?: VerificationCommand[];
-  }>;
-  verification: {
-    reviewRuns: number;
-    reviewsPassed: number;
-    reviewsFailed: number;
-    testsRun: number;
-    testFailures: number;
-    lastTestAt: number | null;
-  };
-  changes: {
-    available: boolean;
-    branch: string | null;
-    dirtyFiles: Array<{ path: string; status: string }>;
-    fileCount: number;
-    insertions: number;
-    deletions: number;
-    note: string;
-  };
-  artifacts: Array<{ id: string; type: string; title: string; excerpt: string; createdAt: number }>;
-  checkpoints: Array<{ id: string; label: string; kind: CheckpointKind; commit: string; completedThrough: number; createdAt: number }>;
-  events: {
-    total: number;
-    failures: Array<{ title: string; detail: string; at: number }>;
-    humanDecisions: Array<{ title: string; detail: string; at: number }>;
-  };
-  usage: { calls: number; totalTokens: number; costUsd: number; unpricedCalls?: number } | null;
-  browserEvidence?: AcceptanceBrowserEvidence[];
-  risks: string[];
-  conclusion: string;
-  contentHtml?: string;
-  contentMarkdown?: string;
-}
 
 // ------------------------------------------------------------------ 2.8 代码图谱 / 本地代码索引
 

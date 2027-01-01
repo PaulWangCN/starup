@@ -366,11 +366,28 @@ test('会话隔离：非 Git 只能直连；Worktree 创建、写文件、提交
   const delDirect = await api('DELETE', `/sessions/${direct.data.session.id}`);
   expect(delDirect.status).toBe(200);
 
-  // Git 工作区默认隔离：自动创建 worktree + 分支
+  // Git 工作区默认隔离意向：新建普通对话不建 worktree（cwd 仍在工作区目录、direct 运行）
   const created = await api('POST', '/sessions', { workspaceId: gitWorkspaceId, agentId, title: '实现新功能' });
   expect(created.status).toBe(201);
   chatSessionId = created.data.session.id;
-  const session = created.data.session;
+  const chat = created.data.session;
+  expect(chat.kind).toBe('chat');
+  expect(chat.isolation).toBe(true);
+  expect(chat.gitMode).toBe('direct');
+  expect(chat.worktree).toBeNull();
+  expect(chat.cwd.toLowerCase()).toBe(path.resolve(repoDir).toLowerCase());
+  expect(store.listWorktreeRecords().filter((w) => w.sessionId === chatSessionId)).toHaveLength(0);
+
+  // 「开始开发」（对话转任务）时才创建 worktree + 分支，并把工作区字段回填会话行
+  const startedTask = await api('POST', `/sessions/${chatSessionId}/start-task`, {
+    title: '实现新功能',
+    goal: '在隔离工作区完成改动',
+    autoStart: false,
+  });
+  expect(startedTask.status).toBe(201);
+  const session = startedTask.data.task;
+  expect(session.id).toBe(chatSessionId);
+  expect(session.kind).toBe('task');
   expect(session.gitMode).toBe('worktree');
   expect(session.isolation).toBe(true);
   expect(session.worktree).toBeTruthy();

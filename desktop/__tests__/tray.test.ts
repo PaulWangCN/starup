@@ -36,13 +36,14 @@ describe('decideWindowCloseAction', () => {
 });
 
 describe('托盘菜单与文案', () => {
-  it('菜单包含显示主窗口、检查更新与退出 StarUp，退出项在最后', () => {
+  it('菜单包含显示主窗口、检查更新、退出并停止全部任务与退出 StarUp，退出项在最后', () => {
     const menu = buildTrayMenuTemplate();
     const items = menu.filter((entry): entry is Extract<typeof entry, { type: 'item' }> => entry.type === 'item');
-    expect(items.map((item) => item.id)).toEqual(['show', 'check-updates', 'quit']);
+    expect(items.map((item) => item.id)).toEqual(['show', 'check-updates', 'quit-stop-tasks', 'quit']);
     expect(items[0].label).toBe('显示主窗口');
     expect(items[1].label).toBe('检查更新…');
-    expect(items[2].label).toBe('退出 StarUp');
+    expect(items[2].label).toBe('退出并停止全部任务');
+    expect(items[3].label).toBe('退出 StarUp');
     expect(menu[menu.length - 1]).toEqual({ type: 'item', id: 'quit', label: '退出 StarUp' });
     expect(menu.some((entry) => entry.type === 'separator')).toBe(true);
     expect(TRAY_TOOLTIP).toBe('StarUp');
@@ -51,19 +52,22 @@ describe('托盘菜单与文案', () => {
   it('每次返回新数组，外部修改不影响后续调用', () => {
     const first = buildTrayMenuTemplate();
     first.pop();
-    expect(buildTrayMenuTemplate()).toHaveLength(4);
+    expect(buildTrayMenuTemplate()).toHaveLength(5);
   });
 
-  it('首次隐藏提示按平台给出退出方式', () => {
+  it('首次隐藏提示按平台给出退出方式，并区分只退界面与停止全部任务', () => {
     const win = buildBackgroundHint('win32');
     expect(win.title).toContain('后台运行');
     expect(win.body).toContain('右键点击系统托盘');
     expect(win.body).toContain('退出 StarUp');
+    expect(win.body).toContain('退出并停止全部任务');
+    expect(win.body).toContain('只关闭界面');
 
     const mac = buildBackgroundHint('darwin');
     expect(mac.title).toContain('后台运行');
     expect(mac.body).toContain('菜单栏');
     expect(mac.body).toContain('退出 StarUp');
+    expect(mac.body).toContain('退出并停止全部任务');
     expect(mac.body).not.toContain('右键');
   });
 });
