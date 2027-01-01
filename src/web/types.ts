@@ -44,6 +44,7 @@ import type {
   VerificationFinding,
   VerificationRecord,
   VerificationSeverity,
+  WorkerMetrics,
 } from '../shared/apiTypes';
 export type {
   AcceptanceBrowserEvidence,
@@ -171,6 +172,7 @@ export type {
   UiToolCall,
   UsageRecord,
   UsageSummary,
+  WorkerMetrics,
   WorkflowRunKind,
   Workspace,
   WorkspacePreflight,
@@ -628,6 +630,8 @@ export interface WorkflowWorker {
   createdAt: number;
   updatedAt: number;
   mergedAt: number | null;
+  /** 只读派生指标（tokens / 模型 / 工具调用完成度 / 活动 sparkline）；任务页子代理卡片行使用。 */
+  metrics?: WorkerMetrics;
 }
 
 /** 总控主动汇报（收件箱条目）。 */

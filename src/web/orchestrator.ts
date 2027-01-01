@@ -67,6 +67,7 @@ import { budgetStatus } from './budget';
 import { execGit, fallbackGitIdentityArgs, getGitInfo, revParse } from './git';
 import { VerifyProgressReporter, type VerifyProgressPayload } from './verifyProgress';
 import { extractAcceptanceCriteria, formatAcceptanceCriteriaList } from './acceptanceCriteria';
+import { buildWorkerMetrics } from './workerMetrics';
 
 /**
  * 一轮总控/流程运行的输入选项：
@@ -390,7 +391,8 @@ export class WorkflowOrchestrator {
     const currentStage = stages.find((s) => s.id === row.taskStatus) ?? null;
     const stageIndex = currentStage ? stages.findIndex((s) => s.id === currentStage.id) : -1;
     const plan = this.store.getTaskPlan(taskId);
-    const workers = this.safeWorkers(taskId);
+    // 子代理卡片行的只读派生指标（tokens / 模型 / 工具调用完成度 / 活动 sparkline）：按会话索引查询，不落表。
+    const workers = this.safeWorkers(taskId).map((w) => ({ ...w, metrics: buildWorkerMetrics(this.store, w) }));
     const reports = this.safeReports(taskId);
     const runs = this.store.listTaskRuns(taskId);
     const running =

@@ -1,4 +1,4 @@
-import type { TaskEvent, WorkflowWorker } from '../../types';
+import type { TaskEvent, WorkerMetrics, WorkflowWorker } from '../../types';
 
 export type InteractionKind = 'dispatch' | 'message' | 'report' | 'merge' | 'failure' | 'stop';
 export type InteractionDirection = 'to_worker' | 'to_controller';
@@ -181,4 +181,123 @@ export function latestSignalFor(
     if (!latest || signal.at >= latest.at) latest = signal;
   }
   return latest;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   子代理卡片指标行（sparkline / 工具调用完成度 / tokens / 模型）
+   metrics 可能缺失（后端未填充或旧数据），一律降级为固定占位，不隐藏整行。
+   ───────────────────────────────────────────────────────────── */
+
+/** 活动 sparkline 固定桶数（与 WorkerMetrics.activity 契约一致）。 */
+export const SPARKLINE_BUCKETS = 24;
+
+const METRIC_MISSING = '—';
+
+export interface WorkerMetricsView {
+  /** 每根竖条的相对高度 0–1，恒为 SPARKLINE_BUCKETS 项；全 0 时全 0（由 UI 画同尺寸暗色占位条）。 */
+  bars: number[];
+  /** 是否存在任意非零活动。 */
+  hasActivity: boolean;
+  toolText: string;
+  toolTitle: string;
+  toolHasData: boolean;
+  tokensText: string;
+  tokensTitle: string;
+  tokensHasData: boolean;
+  modelText: string;
+  modelTitle: string;
+  modelHasData: boolean;
+  /** metrics 是否存在任意有效字段。 */
+  hasMetrics: boolean;
+}
+
+function nonNegativeNumber(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  return value;
+}
+
+/** 活动桶归一：恒返回 SPARKLINE_BUCKETS 个非负有限数；缺失、非法项与多余桶按 0 / 截断处理。 */
+export function normalizeActivity(raw: unknown): number[] {
+  const buckets = new Array<number>(SPARKLINE_BUCKETS).fill(0);
+  if (!Array.isArray(raw)) return buckets;
+  const count = Math.min(SPARKLINE_BUCKETS, raw.length);
+  for (let i = 0; i < count; i += 1) {
+    const value = nonNegativeNumber(raw[i]);
+    if (value !== null) buckets[i] = value;
+  }
+  return buckets;
+}
+
+/** 相对最大值归一为 0–1 高度；全 0 或缺失时返回全 0。 */
+export function sparklineHeights(activity: unknown): number[] {
+  const buckets = normalizeActivity(activity);
+  let max = 0;
+  for (const value of buckets) {
+    if (value > max) max = value;
+  }
+  if (max <= 0) return buckets;
+  return buckets.map((value) => Math.min(1, Math.max(0, value / max)));
+}
+
+/** 紧凑 tokens 格式：129000 → 129k，1200000 → 1.2M，1234 → 1.2k，999 → 999。 */
+export function formatCompactTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  const value = Math.round(n);
+  if (value < 1_000) return String(value);
+  const units: Array<[number, string]> = [[1_000_000_000, 'B'], [1_000_000, 'M'], [1_000, 'k']];
+  for (let i = 0; i < units.length; i += 1) {
+    const [base, suffix] = units[i];
+    if (value < base) continue;
+    const scaled = value / base;
+    const text = scaled >= 100 ? String(Math.round(scaled)) : scaled.toFixed(1).replace(/\.0$/, '');
+    // 四舍五入进位到 1000 时升到上一个单位（999_500_000 → 1B 而不是 1000M）。
+    if (Number(text) >= 1000 && i > 0) {
+      const [nextBase, nextSuffix] = units[i - 1];
+      const nextText = (value / nextBase).toFixed(1).replace(/\.0$/, '');
+      return `${nextText}${nextSuffix}`;
+    }
+    return `${text}${suffix}`;
+  }
+  return String(value);
+}
+
+/** 把（可能缺失的）WorkerMetrics 整理成卡片指标行渲染所需的完整视图，缺失字段给占位文案。 */
+export function buildWorkerMetricsView(metrics?: WorkerMetrics | null): WorkerMetricsView {
+  const source = metrics && typeof metrics === 'object' ? metrics : null;
+  const activity = normalizeActivity(source?.activity);
+  const bars = sparklineHeights(activity);
+  const hasActivity = activity.some((value) => value > 0);
+
+  const done = nonNegativeNumber(source?.toolCallsDone);
+  const total = nonNegativeNumber(source?.toolCallsTotal);
+  const toolHasData = done !== null && total !== null;
+  const toolText = toolHasData ? `${Math.round(done!)}/${Math.round(total!)}` : METRIC_MISSING;
+  const toolTitle = toolHasData ? `工具调用 ${toolText}` : '工具调用数据暂缺';
+
+  const tokens = nonNegativeNumber(source?.tokens);
+  const tokensHasData = tokens !== null;
+  const tokensText = tokens !== null ? formatCompactTokens(tokens) : METRIC_MISSING;
+  const tokensTitle = tokens !== null
+    ? `${Math.round(tokens).toLocaleString('en-US')} tokens`
+    : 'tokens 数据暂缺';
+
+  const rawModel = typeof source?.model === 'string' ? source.model.trim() : '';
+  const modelHasData = rawModel.length > 0;
+  const modelText = modelHasData ? rawModel : METRIC_MISSING;
+  const modelTitle = modelHasData ? `模型 ${rawModel}` : '模型信息暂缺';
+
+  return {
+    bars,
+    hasActivity,
+    toolText,
+    toolTitle,
+    toolHasData,
+    tokensText,
+    tokensTitle,
+    tokensHasData,
+    modelText,
+    modelTitle,
+    modelHasData,
+    hasMetrics: toolHasData || tokensHasData || modelHasData || hasActivity,
+  };
 }
