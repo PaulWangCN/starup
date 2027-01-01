@@ -59,7 +59,7 @@ import {
   taskStatusDisplayLabel,
 } from '../lib/taskStatusText';
 import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
-import { groupVerificationFindings, parseVerificationRecord, stripVerificationBlock } from '../lib/verification';
+import { groupVerificationFindings, parseVerificationRecord, sortNewestFirst, stripVerificationBlock } from '../lib/verification';
 import {
   allSelected,
   buildFindingsInstruction,
@@ -634,11 +634,16 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const acceptedAt = wf?.acceptedAt ?? outcome?.acceptedAt ?? null;
   const reviewArtifacts = (wf?.artifacts ?? []).filter((a) => a.type === 'review');
   // 验证区逐条结果：优先解析 review 产物末尾的结构化验证记录，旧产物回退到逐条验收结果块。
-  const reviewArtifactViews = reviewArtifacts.map((a) => {
+  // 展示顺序最新在前（最新一轮在最上、历史轮次向下）；接口按时间升序返回，这里只影响验证页渲染，不动 latestReview 等按升序取末条的逻辑。
+  const reviewArtifactViews = sortNewestFirst(reviewArtifacts, (a) => a.createdAt).map((a) => {
     const { body, grades } = splitReviewGrades(a.content);
     return { artifact: a, body: stripVerificationBlock(body), grades, record: parseVerificationRecord(a.content) };
   });
-  const reviewRuns = (wf?.runs ?? []).filter((r) => r.kind === 'review');
+  // 评审运行 pill 行与验证记录同一阅读顺序：最新在前。其余使用处只有「是否有评审运行中」判断，对顺序不敏感。
+  const reviewRuns = sortNewestFirst(
+    (wf?.runs ?? []).filter((r) => r.kind === 'review'),
+    (r) => r.startedAt,
+  );
   const ended = phase === 'done' || phase === 'cancelled';
   // 已完成：验收通过后任务即结束（交付记录不再是一个阶段）。
   // 概览主列此时展示交付结果模块；交付失败/合并冲突通过 attention 横幅 + 头部交付徽标提示。
