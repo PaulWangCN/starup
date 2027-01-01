@@ -604,7 +604,7 @@ function ScheduleCard({
               <FolderGit2 size={13} aria-hidden="true" />
               <span className="sched-fact-k">工作区</span>
               <span className="sched-fact-v" title={schedule.workspaceName ?? undefined}>
-                {schedule.workspaceName || '默认工作区'}
+                {schedule.workspaceName || '未知工作区'}
               </span>
             </span>
             <span className="sched-fact">
@@ -843,6 +843,7 @@ export function SchedulesPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [promptError, setPromptError] = useState<string | null>(null);
   const [triggerError, setTriggerError] = useState<string | null>(null);
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [prompt, setPrompt] = useState('');
   const [gateCommand, setGateCommand] = useState('');
@@ -1084,6 +1085,7 @@ export function SchedulesPage() {
     setFormError(null);
     setPromptError(null);
     setTriggerError(null);
+    setWorkspaceError(null);
   };
 
   const openCreate = () => {
@@ -1226,6 +1228,12 @@ export function SchedulesPage() {
     } else {
       setTriggerError(null);
     }
+    if (!workspaceId) {
+      setWorkspaceError('请选择工作区');
+      hasError = true;
+    } else {
+      setWorkspaceError(null);
+    }
     if (hasError) return;
 
     const finalName = name.trim() || firstLine(trimmedPrompt).slice(0, 120).trim() || '未命名任务';
@@ -1236,7 +1244,7 @@ export function SchedulesPage() {
       cronExpr: triggerType === 'cron' ? nextCron : null,
       intervalMinutes: triggerType === 'interval' ? nextInterval : null,
       runAt: triggerType === 'once' ? nextRunAt : null,
-      workspaceId: workspaceId || null,
+      workspaceId,
       agentId: ASSISTANT_AGENT_ID,
       target,
       isolation: target === 'task' ? isolation : false,
@@ -2013,15 +2021,23 @@ export function SchedulesPage() {
             <Field
               label="工作区"
               htmlFor="sched-workspace"
-              hint={optionsLoading ? '正在加载工作区…' : '留空则使用默认工作区。'}
+              required
+              error={workspaceError ?? undefined}
+              hint={optionsLoading ? '正在加载工作区…' : '必选：到点创建的会话与任务归属于该工作区。'}
             >
               <Select
                 id="sched-workspace"
                 value={workspaceId}
+                invalid={!!workspaceError}
                 disabled={optionsLoading && workspaces.length === 0}
-                onChange={(e) => setWorkspaceId(e.target.value)}
+                onChange={(e) => {
+                  setWorkspaceId(e.target.value);
+                  if (workspaceError) setWorkspaceError(null);
+                }}
               >
-                <option value="">默认工作区</option>
+                <option value="" disabled>
+                  请选择工作区
+                </option>
                 {workspaceId && !workspaces.some((w) => w.id === workspaceId) && (
                   <option value={workspaceId}>
                     {editing && editing.workspaceId === workspaceId ? editing.workspaceName || workspaceId : workspaceId}

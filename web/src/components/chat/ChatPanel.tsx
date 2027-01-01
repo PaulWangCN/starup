@@ -645,7 +645,7 @@ export function ChatPanel({
   const sendDisabledReason = !session
     ? '正在加载会话…'
     : worktreeBlocked
-      ? '该会话的独立 worktree 已清理，目录不存在；请新建对话或看板任务继续'
+      ? '该会话的独立 worktree 已清理，目录不存在；请新建会话或看板任务继续'
       : noModel
         ? '尚未配置可用模型，请先前往「设置 → 模型」配置'
         : '';

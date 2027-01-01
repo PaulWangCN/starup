@@ -286,17 +286,13 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
     setBootLoading(true);
     setBootError(null);
     try {
-      const [wsRes, settingsRes] = await Promise.all([api.getWorkspaces(), api.getSettings().catch(() => null)]);
+      const wsRes = await api.getWorkspaces();
       if (seq !== bootSeq.current) return;
       const list = wsRes.workspaces ?? [];
       setWorkspaces(list);
       const fromUrl = readUrlWorkspace();
       const preferred =
-        (fromUrl && list.some((w) => w.id === fromUrl) ? fromUrl : '') ||
-        list.find((w) => w.id === settingsRes?.defaultWorkspaceId)?.id ||
-        list.find((w) => w.isDefault)?.id ||
-        list[0]?.id ||
-        '';
+        (fromUrl && list.some((w) => w.id === fromUrl) ? fromUrl : '') || list[0]?.id || '';
       setWsId((prev) => (prev && list.some((w) => w.id === prev) ? prev : preferred));
     } catch (e) {
       if (seq === bootSeq.current) setBootError(errMsg(e, '加载工作区列表失败'));
@@ -620,7 +616,6 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
           {workspaces.map((w) => (
             <option key={w.id} value={w.id}>
               {w.name}
-              {w.isDefault ? '（默认）' : ''}
             </option>
           ))}
         </select>

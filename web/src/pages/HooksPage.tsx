@@ -187,14 +187,10 @@ export function HooksPage({ embedded = false }: { embedded?: boolean } = {}) {
   // ----- 工作区列表 -----
   const loadWorkspaces = useCallback(async () => {
     try {
-      const [wsRes, settingsRes] = await Promise.all([api.getWorkspaces(), api.getSettings().catch(() => null)]);
+      const wsRes = await api.getWorkspaces();
       const list = wsRes.workspaces ?? [];
       setWorkspaces(list);
-      setWsId((prev) =>
-        prev && list.some((w) => w.id === prev)
-          ? prev
-          : list.find((w) => w.id === settingsRes?.defaultWorkspaceId)?.id || list.find((w) => w.isDefault)?.id || list[0]?.id || '',
-      );
+      setWsId((prev) => (prev && list.some((w) => w.id === prev) ? prev : list[0]?.id ?? ''));
       setBootError(null);
     } catch (e) {
       setBootError(errMsg(e, '加载工作区列表失败'));

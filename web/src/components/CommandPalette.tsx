@@ -3,7 +3,7 @@
  * - ⌘/Ctrl+K：打开/关闭面板（其它模态对话框已打开时不抢）；
  * - `?`：快捷键总览；`G` 之后按 C/T/I/A/K/M/S 跳转对应页面（2 秒超时）；
  * - 输入关键字：防抖调用 GET /api/search（任务 / 对话 / 消息分组，标题命中在前），↑↓ 选择、Enter 打开；
- * - 底部「交给智能体」：新建对话会话并预填本次输入为服务端草稿（复用现有会话 + 草稿 API，不改后端）。
+ * - 底部「交给智能体」：在当前停留会话所属工作区新建会话并预填本次输入为服务端草稿（复用现有会话 + 草稿 API，不改后端）。
  * 所有单键快捷键忽略输入法组合态、带修饰键、焦点在可编辑元素或其它对话框内的场景。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
@@ -25,10 +25,9 @@ import {
   SunMoon,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
-import { navigate } from '../router';
+import { navigate, useHashRoute } from '../router';
 import { useTheme } from '../hooks/useTheme';
 import { requestNewChat } from '../lib/desktop';
-import { pickDefaultWorkspaceId } from '../lib/sessionDefaults';
 import { cx } from '../lib/cx';
 import { messageRoleLabel } from '../lib/messageRole';
 import { useDialogBehavior } from './ui/dialog';
@@ -119,6 +118,7 @@ const SHORTCUT_GROUPS: Array<{ label: string; items: Array<{ keys: string[]; des
 
 export function CommandPalette() {
   const { toggleTheme } = useTheme();
+  const route = useHashRoute();
   const [open, setOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -208,7 +208,7 @@ export function CommandPalette() {
       {
         key: 'action-new-chat',
         icon: <Plus aria-hidden="true" size={15} />,
-        title: '新建对话',
+        title: '新会话',
         run: () => {
           closePalette();
           requestNewChat();
@@ -289,7 +289,9 @@ export function CommandPalette() {
 
   /**
    * 交给智能体：复用现有会话 + 服务端草稿能力（不改后端）——
-   * 新建对话会话 → 把输入写入该会话草稿 → 跳转到会话，输入框打开即带回这段文字，由用户确认后发送。
+   * 新会话必须归属某个工作区：仅当当前路由停留在 /chat/:id 时取其会话的 workspaceId，
+   * 否则不创建并提示「请先选择工作区」。
+   * 新建会话 → 把输入写入该会话草稿 → 跳转到会话，输入框打开即带回这段文字，由用户确认后发送。
    */
   const handToAgent = useCallback(async () => {
     const text = trimmed;
@@ -297,8 +299,16 @@ export function CommandPalette() {
     setAgentBusy(true);
     setAgentError(null);
     try {
-      const wsRes = await api.getWorkspaces();
-      const workspaceId = pickDefaultWorkspaceId(wsRes.workspaces ?? []);
+      if (route.name !== 'chat' || !route.id) {
+        setAgentError('请先选择工作区：进入该工作区下的任一对话后再使用「交给智能体」');
+        return;
+      }
+      const sesRes = await api.getSession(route.id);
+      const workspaceId = sesRes.session.workspaceId;
+      if (!workspaceId) {
+        setAgentError('请先选择工作区：进入该工作区下的任一对话后再使用「交给智能体」');
+        return;
+      }
       const res = await api.createSession({ workspaceId, agentId: 'builtin-assistant', isolation: false });
       await api.saveSessionDraft(res.session.id, text);
       closePalette();
@@ -308,7 +318,7 @@ export function CommandPalette() {
     } finally {
       setAgentBusy(false);
     }
-  }, [trimmed, agentBusy, closePalette]);
+  }, [trimmed, agentBusy, closePalette, route.name, route.id]);
 
   const onPaletteKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     // 输入法组合期间的 Enter/方向键不参与选择
