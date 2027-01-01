@@ -41,6 +41,7 @@ function sanitizeVersionForId(version: string): string {
   const cleaned = String(version ?? '')
     .trim()
     .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/\.{2,}/g, '.')
     .replace(/^-+|-+$/g, '');
   return cleaned || 'runtime';
 }
