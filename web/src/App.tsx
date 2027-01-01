@@ -94,8 +94,8 @@ export function App() {
   }, []);
 
   const handleOnboardingDone = useCallback((startNewChat: boolean) => {
-    // 引导结束后统一进入对话页：对话页挂载时会消费会话级标记并自动打开“新建对话”弹窗，
-    // 这样即使应用之前停留在其它 hash，也不会错过首启的新建对话入口。
+    // 引导结束后统一进入对话页：对话页挂载时会消费会话级标记并自动打开“新会话”弹窗，
+    // 这样即使应用之前停留在其它 hash，也不会错过首启的新会话入口。
     if (startNewChat) markPendingNewChat();
     navigate('/chat');
     setSetupState({ phase: 'done', setup: null });

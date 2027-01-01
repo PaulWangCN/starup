@@ -86,7 +86,7 @@ export function useChatSession(sessionId: string | null, options: UseChatSession
 
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
-  // 会话元信息可能被服务端直接更新（例如新建对话首轮后自动总结的标题），不会产生会话事件；
+  // 会话元信息可能被服务端直接更新（例如新会话首轮后自动总结的标题），不会产生会话事件；
   // 收到全局 sessions 失效事件时轻量拉取会话详情并同步（标题、模型覆盖、归档状态等）。
   const syncSessionMeta = useCallback(async () => {
     const id = sessionIdRef.current;

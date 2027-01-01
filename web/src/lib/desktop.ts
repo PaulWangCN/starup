@@ -1,14 +1,14 @@
 /**
- * 桌面端桥接与跨页面“新建对话”信号的轻量封装。
+ * 桌面端桥接与跨页面“新会话”信号的轻量封装。
  *
  * 约定：`window.starupDesktop` 存在即桌面模式；浏览器（含 SSR / 测试环境）中
  * `window` 可能不存在，所有导出函数都必须安全降级，不抛异常。
  */
 
-/** 首启引导结束 / 桌面菜单要求自动打开“新建对话”弹窗的会话级标记 */
+/** 首启引导结束 / 桌面菜单要求自动打开“新会话”弹窗的会话级标记 */
 export const PENDING_NEW_CHAT_KEY = 'starup.pendingNewChat';
 
-/** 已挂载的对话页监听该窗口事件以立即打开“新建对话”弹窗（同页场景 navigate 不会触发重挂载） */
+/** 已挂载的对话页监听该窗口事件以立即打开“新会话”弹窗（同页场景 navigate 不会触发重挂载） */
 export const DESKTOP_NEW_CHAT_EVENT = 'starup:new-chat';
 
 function hasWindow(): boolean {
@@ -362,7 +362,7 @@ export function markPendingNewChat(): void {
   }
 }
 
-/** 读取并清除“新建对话”标记；存在时返回 true。 */
+/** 读取并清除“新会话”标记；存在时返回 true。 */
 export function consumePendingNewChat(): boolean {
   if (!hasWindow()) return false;
   try {
@@ -375,7 +375,7 @@ export function consumePendingNewChat(): boolean {
 }
 
 /**
- * 请求打开“新建对话”：写 sessionStorage 标记并派发窗口事件。
+ * 请求打开“新会话”：写 sessionStorage 标记并派发窗口事件。
  * - 未在对话页：随后 navigate('/chat')，对话页挂载时消费标记；
  * - 已在对话页：事件立即触发现有实例调用 openCreate() 并清除标记。
  */

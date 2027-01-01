@@ -29,9 +29,9 @@ import {
   Zap,
 } from 'lucide-react';
 import { api, errMsg } from '../api';
-import type { ApprovalGrant, HealthInfo, SettingsInfo, Workspace } from '../types';
+import type { ApprovalGrant, HealthInfo, SettingsInfo } from '../types';
 import { useToast } from '../components/ToastProvider';
-import { Badge, Button, EmptyState, ErrorBanner, IconButton, Select, Spinner } from '../components/ui';
+import { Badge, Button, EmptyState, ErrorBanner, IconButton, Spinner } from '../components/ui';
 import { FsPicker } from '../components/FsPicker';
 import { AssistantPanel } from '../components/settings/AssistantPanel';
 import { DesktopCompanionPanel } from '../components/settings/DesktopCompanionPanel';
@@ -195,7 +195,7 @@ const SETTINGS_SECTION_GROUPS: SettingsSectionGroup[] = [
     id: 'workspace',
     label: '工作区',
     items: [
-      { id: 'workspace', label: '工作区与 Worktree', hint: '默认工作区、已记住的授权与 Worktree 根目录', icon: <HardDrive size={15} aria-hidden="true" /> },
+      { id: 'workspace', label: '工作区与 Worktree', hint: '已记住的授权与 Worktree 根目录', icon: <HardDrive size={15} aria-hidden="true" /> },
     ],
   },
   {
@@ -247,12 +247,6 @@ export function SettingsPage() {
   const [revokingGrant, setRevokingGrant] = useState<string | null>(null);
   const [showInactiveGrants, setShowInactiveGrants] = useState(false);
 
-  // 默认工作区
-  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [defaultWsChoice, setDefaultWsChoice] = useState('');
-  const [defaultWsError, setDefaultWsError] = useState<string | null>(null);
-  const [savingDefaultWs, setSavingDefaultWs] = useState(false);
-
   const settingsReqRef = useRef(0);
 
   const loadSettings = useCallback(async (silent = false) => {
@@ -273,16 +267,6 @@ export function SettingsPage() {
     if (!silent) setLoading(false);
   }, []);
 
-  const loadWorkspaces = useCallback(async () => {
-    setDefaultWsError(null);
-    try {
-      const res = await api.getWorkspaces();
-      setWorkspaces(res.workspaces);
-    } catch (e) {
-      setDefaultWsError(errMsg(e, '加载工作区列表失败'));
-    }
-  }, []);
-
   const loadGrants = useCallback(async () => {
     setGrantsLoading(true);
     setGrantsError(null);
@@ -298,17 +282,8 @@ export function SettingsPage() {
 
   useEffect(() => {
     void loadSettings();
-    void loadWorkspaces();
     void loadGrants();
-  }, [loadSettings, loadWorkspaces, loadGrants]);
-
-  useEffect(() => {
-    if (settings?.defaultWorkspaceId) setDefaultWsChoice(settings.defaultWorkspaceId);
-  }, [settings?.defaultWorkspaceId]);
-
-  useInvalidate(['workspaces'], () => {
-    void loadWorkspaces();
-  });
+  }, [loadSettings, loadGrants]);
 
   useInvalidate(['approvals'], () => {
     void loadGrants();
@@ -492,25 +467,8 @@ export function SettingsPage() {
     }
   };
 
-  const saveDefaultWorkspace = async () => {
-    if (!settings || !defaultWsChoice || savingDefaultWs || defaultWsChoice === settings.defaultWorkspaceId) return;
-    setSavingDefaultWs(true);
-    try {
-      const res = await api.putSettings({ defaultWorkspaceId: defaultWsChoice });
-      setSettings(res);
-      setDefaultWsChoice(res.defaultWorkspaceId);
-      toast.success(`已将「${res.defaultWorkspaceName}」设为默认工作区`);
-      void loadWorkspaces();
-    } catch (e) {
-      toast.error(errMsg(e, '设置默认工作区失败'));
-    } finally {
-      setSavingDefaultWs(false);
-    }
-  };
-
   const refreshAll = () => {
     void loadSettings(settings !== null);
-    void loadWorkspaces();
   };
 
   return (
@@ -608,72 +566,9 @@ export function SettingsPage() {
                         工作区与 Worktree
                       </h2>
                       <p className="section-desc">
-                        新建任务默认创建独立 worktree；新建对话默认在开始开发（转为任务）时才创建。系统设置只决定这些目录放在哪，避免占满系统盘 / C 盘；旧 worktree 不随根目录修改而移动。
+                        新建任务默认创建独立 worktree；新会话默认在开始开发（转为任务）时才创建。系统设置只决定这些目录放在哪，避免占满系统盘 / C 盘；旧 worktree 不随根目录修改而移动。
                         默认规则：取数据目录所在盘的 <code className="mono">&lt;盘符&gt;:\starup-worktrees</code>。
                       </p>
-                    </div>
-                  </div>
-
-                  <div className="wt-root-card default-ws-card">
-                    <div className="wt-root-main">
-                      <div className="wt-root-label-row">
-                        <span className="wt-root-label">当前默认工作区</span>
-                        <Badge variant="accent" dot>
-                          默认
-                        </Badge>
-                      </div>
-                      <div className="default-ws-head">
-                        <strong className="default-ws-name">{settings.defaultWorkspaceName}</strong>
-                        <div className="wt-root-path-row">
-                          <code className="wt-root-path mono" title={settings.defaultWorkspacePath}>
-                            {settings.defaultWorkspacePath}
-                          </code>
-                          <CopyButton
-                            text={settings.defaultWorkspacePath}
-                            label="默认工作区路径"
-                            onCopied={onCopied}
-                            onFailed={onCopyFailed}
-                          />
-                        </div>
-                      </div>
-                      <div className="wt-root-hint">
-                        未指定工作区的新会话都会归入这里；删除其他工作区时，其下的会话与任务也会自动迁移到这里。未手动指定时，系统会自动在合适的位置创建默认工作区：
-                        <code className="mono">{settings.defaultWorkspaceAutoRoot}</code>
-                      </div>
-                    </div>
-                    <div className="wt-root-actions default-ws-actions">
-                      {defaultWsError ? (
-                        <button type="button" className="link-btn" onClick={() => void loadWorkspaces()}>
-                          工作区列表加载失败，重试
-                        </button>
-                      ) : (
-                        <Select
-                          aria-label="选择默认工作区"
-                          wrapperClassName="default-ws-select"
-                          value={defaultWsChoice}
-                          disabled={savingDefaultWs || workspaces.length === 0}
-                          onChange={(e) => setDefaultWsChoice(e.target.value)}
-                        >
-                          {!workspaces.some((w) => w.id === defaultWsChoice) && settings.defaultWorkspaceId && (
-                            <option value={settings.defaultWorkspaceId}>{settings.defaultWorkspaceName}</option>
-                          )}
-                          {workspaces.map((ws) => (
-                            <option key={ws.id} value={ws.id}>
-                              {ws.name}
-                              {ws.isDefault ? '（当前默认）' : ''}
-                            </option>
-                          ))}
-                        </Select>
-                      )}
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        loading={savingDefaultWs}
-                        disabled={defaultWsError !== null || !defaultWsChoice || defaultWsChoice === settings.defaultWorkspaceId}
-                        onClick={() => void saveDefaultWorkspace()}
-                      >
-                        设为默认
-                      </Button>
                     </div>
                   </div>
 

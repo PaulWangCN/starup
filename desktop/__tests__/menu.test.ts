@@ -36,7 +36,7 @@ describe('desktop menu templates', () => {
     const items = buildPopupMenuTemplate('file', actions, 'win32');
     const labels = items.map((item) => (item.type === 'separator' ? '---' : item.label));
     expect(labels).toEqual([
-      '新建对话',
+      '新会话',
       '设置…',
       '---',
       '打开数据目录',
@@ -49,7 +49,7 @@ describe('desktop menu templates', () => {
     expect(items.some((item) => item.role === 'quit')).toBe(true);
 
     const byLabel = (label: string) => items.find((item) => item.label === label)!;
-    byLabel('新建对话').click?.({} as never, undefined, {} as never);
+    byLabel('新会话').click?.({} as never, undefined, {} as never);
     byLabel('设置…').click?.({} as never, undefined, {} as never);
     byLabel('打开数据目录').click?.({} as never, undefined, {} as never);
     byLabel('打开日志目录').click?.({} as never, undefined, {} as never);
@@ -75,7 +75,7 @@ describe('desktop menu templates', () => {
     const appItems = template[0].submenu as Array<{ label?: string; role?: string }>;
     const appLabels = appItems.map((item) => item.label);
     expect(appLabels).toEqual(
-      expect.arrayContaining(['关于 StarUp', '检查更新…', '新建对话', '设置…', '退出 StarUp'])
+      expect.arrayContaining(['关于 StarUp', '检查更新…', '新会话', '设置…', '退出 StarUp'])
     );
     expect(appLabels).not.toEqual(expect.arrayContaining(['文件', '视图', '帮助']));
   });

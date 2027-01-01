@@ -7,7 +7,7 @@ import { useToast } from '../ToastProvider';
 import { Button, Field, Input, Modal, Select } from '../ui';
 import { cx } from '../../lib/cx';
 import { basename } from '../../lib/format';
-import { resolveWorkspaceSelection } from '../../lib/sessionDefaults';
+import { resolveInitialWorkspaceId, resolveWorkspaceSelection } from '../../lib/sessionDefaults';
 
 /** 总控助手是唯一固定的内置 Agent，新对话固定使用它。 */
 const ASSISTANT_AGENT_ID = 'builtin-assistant';
@@ -15,6 +15,8 @@ const ASSISTANT_AGENT_ID = 'builtin-assistant';
 export interface CreateSessionModalProps {
   open: boolean;
   workspaces: Workspace[];
+  /** 可选初始工作区（例如当前停留会话所属的工作区）；不在列表中时忽略，绝不回填默认 / 第一个工作区 */
+  initialWorkspaceId?: string;
   /** 工作区列表是否仍在首次加载（加载中不显示「没有工作区」，也不允许提交） */
   workspacesLoading?: boolean;
   onClose: () => void;
@@ -22,10 +24,11 @@ export interface CreateSessionModalProps {
   onWorkspaceAdded: (workspace: Workspace) => void;
 }
 
-/** 新建对话：选择工作区，固定由总控助手处理；可在无工作区时直接输入绝对路径创建 */
+/** 新会话：必选工作区，固定由总控助手处理；可在无工作区时直接输入绝对路径创建 */
 export function CreateSessionModal({
   open,
   workspaces,
+  initialWorkspaceId,
   workspacesLoading,
   onClose,
   onCreated,
@@ -51,18 +54,20 @@ export function CreateSessionModal({
 
   const selectedWs = workspaces.find((w) => w.id === workspaceId) ?? null;
   const canWorktree = !!selectedWs && selectedWs.git.canWorktree;
+  /** 已有可选工作区但尚未选择：明确提示必选（不自动预选任何工作区）。 */
+  const missingWorkspace = workspaces.length > 0 && !workspaceId;
 
   // 列表尚在首次加载：数量为 0 不代表「未配置」，加载中不误报、不允许提交
   const workspacesPending = !!workspacesLoading && workspaces.length === 0;
   const loading = workspacesPending;
   const showAdd = showAddManual ?? (!workspacesPending && workspaces.length === 0);
 
-  // 打开弹窗时重置表单，并按此刻已加载的数据初始化选中项；列表晚到时由下面的 effect 补全
+  // 打开弹窗时重置表单：只采用调用方传入且仍有效的初始工作区，否则留空由用户显式选择
   useEffect(() => {
     if (!open) return;
-    const initialWorkspaceId = resolveWorkspaceSelection('', workspaces);
-    setWorkspaceId(initialWorkspaceId);
-    setIsolation(!!workspaces.find((w) => w.id === initialWorkspaceId)?.git.canWorktree);
+    const initial = resolveInitialWorkspaceId(initialWorkspaceId, workspaces);
+    setWorkspaceId(initial);
+    setIsolation(!!workspaces.find((w) => w.id === initial)?.git.canWorktree);
     setTitle('');
     setErrors({});
     setSubmitError(null);
@@ -77,11 +82,17 @@ export function CreateSessionModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // 工作区列表迟到或刷新：只补空缺或已失效的项，用户手动选择保持不变
+  // 工作区列表迟到或刷新：当前为空且初始工作区有效时才补上，绝不覆盖用户手选，也不回填默认 / 第一个
   useEffect(() => {
     if (!open) return;
-    setWorkspaceId((prev) => resolveWorkspaceSelection(prev, workspaces));
-  }, [open, workspaces]);
+    setWorkspaceId((prev) => {
+      // 列表仍为空（加载中或刷新瞬间）：保持现状，不误清空
+      if (workspaces.length === 0) return prev;
+      return prev
+        ? resolveWorkspaceSelection(prev, workspaces)
+        : resolveInitialWorkspaceId(initialWorkspaceId, workspaces);
+    });
+  }, [open, workspaces, initialWorkspaceId]);
 
   // 选中项被迟到数据补全后，清掉可能残留的「请选择…」校验提示
   useEffect(() => {
@@ -145,7 +156,7 @@ export function CreateSessionModal({
     // 列表还在加载时直接忽略：避免在默认项尚未补全的瞬间误报「请选择工作区」
     if (saving || loading) return;
     const next: typeof errors = {};
-    if (!workspaceId) next.workspace = '请选择一个工作区（或先添加工作区）';
+    if (!workspaceId) next.workspace = '请选择工作区';
     setErrors(next);
     if (next.workspace) return;
     setSubmitError(null);
@@ -176,7 +187,7 @@ export function CreateSessionModal({
         onClose={() => {
           if (!saving) onClose();
         }}
-        title="新建对话"
+        title="新会话"
         subtitle="默认由总控助手处理 · 敏感动作按自主权策略先询问"
         width={560}
         footer={
@@ -201,11 +212,11 @@ export function CreateSessionModal({
             label="工作区"
             htmlFor="cs-workspace"
             required
-            error={errors.workspace}
+            error={errors.workspace ?? (missingWorkspace ? '请选择工作区' : undefined)}
             hint={
               selectedWs
                 ? `${selectedWs.path}${selectedWs.git.isRepo ? ` · 当前分支 ${selectedWs.git.currentBranch ?? '—'}` : ' · 非 Git 仓库'}`
-                : '工作区只用于分类与选定执行目录；未指定时归入默认工作区'
+                : '工作区决定会话的执行目录；每个新会话都必须先选择工作区'
             }
             extra={
               workspaces.length > 0 ? (
@@ -220,11 +231,18 @@ export function CreateSessionModal({
             }
           >
             {workspaces.length > 0 ? (
-              <Select id="cs-workspace" value={workspaceId} invalid={!!errors.workspace} onChange={(e) => onWorkspaceChange(e.target.value)}>
+              <Select
+                id="cs-workspace"
+                value={workspaceId}
+                invalid={!!errors.workspace || missingWorkspace}
+                onChange={(e) => onWorkspaceChange(e.target.value)}
+              >
+                <option value="" disabled>
+                  请选择工作区
+                </option>
                 {workspaces.map((ws) => (
                   <option key={ws.id} value={ws.id}>
-                    {ws.name}
-                    {ws.isDefault ? '（当前默认）' : ''} — {ws.path}
+                    {ws.name} — {ws.path}
                   </option>
                 ))}
               </Select>
