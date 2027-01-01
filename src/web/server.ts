@@ -123,13 +123,19 @@ export async function startWebServer(options: StartWebServerOptions): Promise<Ru
       /* ignore */
     }
   });
-  const runner = new WebRunner(store, mcp, (entity, id) => {
-    try {
-      broadcastRef(entity, id);
-    } catch {
-      /* ignore */
-    }
-  });
+  const runner = new WebRunner(
+    store,
+    mcp,
+    (entity, id) => {
+      try {
+        broadcastRef(entity, id);
+      } catch {
+        /* ignore */
+      }
+    },
+    // 运行时身份：runtimeId 用于任务认领（runtime_claims）与排空，缺省 local-<pid>
+    { runtimeId: options.runtime?.runtimeId, version: options.runtime?.version || version }
+  );
   const runtimeId = options.runtime?.runtimeId;
   const runtimeDeps: RuntimeRouteDeps | undefined = options.runtime
     ? {

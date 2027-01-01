@@ -18,6 +18,19 @@ import type { Store } from './store';
 import { toDeliveryView } from './delivery';
 import { computeTaskProgress } from './taskProgress';
 
+/** 「更新中断」暂停（应用升级时运行时排空/重启打断自动流程）：属于暂停、不是失败，新版本会自动续跑。 */
+export const INTERRUPTED_BY_UPDATE_PAUSE_KIND = 'interrupted_by_update';
+/** 更新中断的默认暂停说明（新版本运行时启动后会自动继续）。 */
+export const INTERRUPTED_BY_UPDATE_REASON = '应用更新，任务将在新版本运行时自动继续';
+/** 更新中断且上次执行被强杀（可能半成品）时的提示句：续跑前先检查工作区。 */
+export const INTERRUPTED_BY_UPDATE_HALF_BAKED_NOTE = '上次执行被中断，当前步骤可能半成品，续跑前先检查工作区';
+export const INTERRUPTED_BY_UPDATE_HALF_BAKED_REASON = `${INTERRUPTED_BY_UPDATE_REASON}；${INTERRUPTED_BY_UPDATE_HALF_BAKED_NOTE}`;
+
+/** pauseReason 里是否带「可能半成品」标记（跨进程恢复时据此决定续跑指令）。 */
+export function isHalfBakedInterrupt(reason: string | null | undefined): boolean {
+  return typeof reason === 'string' && reason.includes(INTERRUPTED_BY_UPDATE_HALF_BAKED_NOTE);
+}
+
 /** 这些暂停原因意味着"出错了/需要你决定"，收件箱与任务页都会给出失败卡片。 */
 export const FAILURE_PAUSE_KINDS: PauseKind[] = [
   'plan_failed',
@@ -190,6 +203,14 @@ export function computePhase(input: PhaseInput): PhaseInfo {
     waitingOnYou = true;
     statusText = attention.title;
     hint = '失败前完成的步骤与改动都已保留；重试只会重跑失败的部分。';
+  } else if (pauseKind === INTERRUPTED_BY_UPDATE_PAUSE_KIND) {
+    attention = {
+      kind: 'paused',
+      title: '应用更新，任务将自动继续',
+      detail: pauseDetail || INTERRUPTED_BY_UPDATE_REASON,
+    };
+    statusText = '应用更新，等待自动继续';
+    hint = '新版本运行时启动后会自动继续推进此任务，无需手动操作。';
   } else if (pauseKind === 'gate') {
     attention = {
       kind: 'gate',

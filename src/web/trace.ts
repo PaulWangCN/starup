@@ -168,8 +168,8 @@ function normalizeLimit(value: number | undefined): number {
 
 // ---------------------------------------------------------------- 语义常量
 
-/** 手动 / 门禁 / 计划待确认 / 等你回复的暂停不是失败。 */
-const NON_FAILURE_PAUSE_KINDS = new Set(['manual', 'gate', 'plan_review', 'awaiting_user']);
+/** 手动 / 门禁 / 计划待确认 / 等你回复 / 应用更新中断 的暂停不是失败。 */
+const NON_FAILURE_PAUSE_KINDS = new Set(['manual', 'gate', 'plan_review', 'awaiting_user', 'interrupted_by_update']);
 /** 属于失败类的 pauseKind（含预算、评审失败/出错、运行时错误、限流、计划/步骤失败）。 */
 const FAILURE_PAUSE_KINDS = new Set([
   'budget',

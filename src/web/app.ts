@@ -7,7 +7,7 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 import { WebStore } from './store';
-import { registerRuntimeRoutes, type RuntimeRouteDeps } from './runtimeRoutes';
+import { registerAutoStartRoute, registerRuntimeRoutes, type RuntimeRouteDeps } from './runtimeRoutes';
 import {
   generateDeliveryReceipt,
   getReceiptSettingsView,
@@ -67,6 +67,7 @@ import {
 } from './mcp';
 import { MAX_MAX_ITERATIONS, MIN_MAX_ITERATIONS, WebRunner, resolveMaxIterations } from './runner';
 import { WorkflowOrchestrator } from './orchestrator';
+import { liveInstances } from './runtimeRegistry';
 import { buildInbox } from './inbox';
 import { computeProductMetrics, normalizeDismissDays, pickMetricsWindowWorkspace } from './metrics';
 import { POLICY_CATEGORIES, loadPolicy, savePolicy } from './policy';
@@ -204,7 +205,18 @@ export function createWebApp(
   const app: any = express();
   const version = opts.version || packageVersion();
   const distDir = opts.distDir || path.resolve(__dirname, '../../web/dist');
-  const orchestrator = opts.orchestrator || new WorkflowOrchestrator(store, runner);
+  const orchestrator =
+    opts.orchestrator ||
+    new WorkflowOrchestrator(store, runner, {
+      // 更新恢复：仍由存活 runtime 认领的任务整任务跳过（存活判定见 runtimeRegistry 心跳 + pid）。
+      listLiveRuntimeIds: () => {
+        try {
+          return liveInstances(store.dataDir).map((inst) => inst.id);
+        } catch {
+          return [];
+        }
+      },
+    });
   if (!opts.orchestrator) {
     orchestrator.recoverInterrupted();
     // 编排器先收口并接管活动计划中的限流等待；普通会话/无活动计划的会话由此处自动续跑。
@@ -3114,8 +3126,20 @@ export function createWebApp(
   }
 
   // runtime 进程化控制接口：必须在 /api 404 兜底之前注册，否则会被兜底拦截。
+  // 自动开始冻结（更新时机策略）缺省落到 runner：未启用 runtime 控制面时也提供 /api/runtime/autostart，
+  // 但 /api/runtime/status 与 /api/runtime/drain 保持不暴露（仍走 /api 404 兜底）。
+  const setAutoStartFrozen =
+    opts.runtime?.setAutoStartFrozen ?? ((frozen: boolean) => runner.setAutoStartFrozen(frozen));
   if (opts.runtime) {
-    registerRuntimeRoutes(app, { ...opts.runtime, version: opts.runtime.version || version });
+    registerRuntimeRoutes(app, {
+      ...opts.runtime,
+      version: opts.runtime.version || version,
+      setAutoStartFrozen,
+      isAutoStartFrozen: opts.runtime.isAutoStartFrozen ?? (() => runner.isAutoStartFrozen()),
+      listPendingAutoStart: opts.runtime.listPendingAutoStart ?? (() => runner.listPendingAutoStart()),
+    });
+  } else {
+    registerAutoStartRoute(app, setAutoStartFrozen);
   }
 
   // API 404 与统一错误处理
