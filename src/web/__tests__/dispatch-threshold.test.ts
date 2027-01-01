@@ -235,7 +235,7 @@ describe('总控派发硬门槛：提示词', () => {
     expect(prompt).toContain('不要编造已经完成的工作');
   });
 
-  test('start() 不写 user 消息：经 systemDirective 驱动并落简洁 role:system 记录；硬门槛保留在系统提示词', async () => {
+  test('start() 不写 user / system 消息：只经 systemDirective 驱动；硬门槛保留在系统提示词', async () => {
     const { cwd, store } = setup('start');
     const taskId = 'task-start-prompt';
     createTask(store, taskId, cwd);
@@ -245,15 +245,16 @@ describe('总控派发硬门槛：提示词', () => {
     orch.start(taskId);
     await waitFor(() => runner.turns.length === 1, 10000, '总控启动消息');
     const turn = runner.turns[0];
-    // 纯系统触发：不写用户消息；系统记录消息以 role:'system' 落库。
+    // 纯系统触发：不写用户消息，也不再落 role:'system' 的「开始任务」记录。
     expect(turn.content).toBeNull();
     expect(turn.directive).toContain('开始任务');
     expect(turn.directive).toContain('complete_task');
     expect(turn.directive).not.toContain('【开始任务】');
-    expect(turn.record).toBeTruthy();
+    expect(turn.directive).toContain('任务理解与方案');
+    expect(turn.record).toBe('');
     const stored = store.listMessages(taskId);
     expect(stored.filter((m) => m.role === 'user')).toHaveLength(0);
-    expect(stored.filter((m) => m.role === 'system')).toHaveLength(1);
+    expect(stored.filter((m) => m.role === 'system')).toHaveLength(0);
     // 常驻的派发硬门槛说明留在 runner 系统提示词（内置总控模板），不在本轮 directive 里大段重复。
     const systemPrompt = BUILTIN_ROLE_TEMPLATES[0].systemPrompt;
     expect(systemPrompt).toContain('派发硬门槛');

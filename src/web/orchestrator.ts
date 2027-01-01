@@ -490,13 +490,13 @@ export class WorkflowOrchestrator {
 
   /**
    * 手动开始 / 继续推进：系统触发总控运行一轮。
-   * 不落任何 role:'user' 消息：指令走 systemDirective（只给模型），并落一条简洁的 role:'system' 记录。
+   * 不落任何 role:'user' 消息，也不落 role:'system' 记录（任务对话里不再出现无价值的「系统通知」卡片）：
+   * 本轮指令只走 systemDirective（只给模型）。
    */
   start(taskId: string): WorkflowView {
     return this.beginCoordinatorFlow(taskId, {
       systemDirective:
-        '用户已在任务页点击「开始任务」。请现在开始推进这个任务：先阅读任务信息与已有改动，判断需要做哪些工作（按总控工作模式的分工原则决定是否先派发子代理），完成后运行验证并调用 complete_task 收尾。',
-      systemRecord: '开始任务：系统已通知总控开始推进。',
+        '用户已在任务页点击「开始任务」。请现在开始推进这个任务：先在调用任何工具之前，用一段可见正文（最终回复正文，不是思考过程）写出「任务理解与方案」——对目标与验收标准的理解、打算怎么拆分工（派发给谁做什么，或为什么自己做）、验证思路；写完后立刻继续本轮：阅读任务信息与已有改动，按总控工作模式的分工原则派发子代理或动手实现，完成后运行验证并调用 complete_task 收尾。',
     });
   }
 
@@ -1294,12 +1294,14 @@ export class WorkflowOrchestrator {
     });
     this.notify(taskId);
 
-    return this.beginCoordinatorRun(taskId, {
-      userText: note,
-      attachmentIds: opts.attachmentIds,
-      systemDirective:
-        '用户此前已经验收当前交付，但实际查看效果后提出了反馈（见最近一条用户消息原文）。请在保留已完成成果的基础上，在本任务中继续修改：先确认当前工作区与基线（验收不会自动提交或合并：用户可能已自行提交/合并，也可能改动仍留在任务分支，请先用 git 状态核对），完成后重新验证并提交验收。',
-    });
+    return this.requireTurnMessage(
+      await this.beginCoordinatorRun(taskId, {
+        userText: note,
+        attachmentIds: opts.attachmentIds,
+        systemDirective:
+          '用户此前已经验收当前交付，但实际查看效果后提出了反馈（见最近一条用户消息原文）。请在保留已完成成果的基础上，在本任务中继续修改：先确认当前工作区与基线（验收不会自动提交或合并：用户可能已自行提交/合并，也可能改动仍留在任务分支，请先用 git 状态核对），完成后重新验证并提交验收。',
+      })
+    );
   }
 
   /**
@@ -1363,12 +1365,24 @@ export class WorkflowOrchestrator {
     });
     this.notify(taskId);
 
-    return this.beginCoordinatorRun(taskId, {
-      userText: note,
-      attachmentIds: opts.attachmentIds,
-      systemDirective:
-        '用户在验收前查看了当前交付，并提出了反馈或修改要求（见最近一条用户消息原文）。请保留已经正确的部分，先确认当前工作区与已有改动，据此继续调整并重新提交验收。',
-    });
+    return this.requireTurnMessage(
+      await this.beginCoordinatorRun(taskId, {
+        userText: note,
+        attachmentIds: opts.attachmentIds,
+        systemDirective:
+          '用户在验收前查看了当前交付，并提出了反馈或修改要求（见最近一条用户消息原文）。请保留已经正确的部分，先确认当前工作区与已有改动，据此继续调整并重新提交验收。',
+      })
+    );
+  }
+
+  /** 有用户原话的一轮必落一条 role:'user' 消息：缺失说明 Runner 契约异常（beginCoordinatorRun 本身允许无 anchor message）。 */
+  private requireTurnMessage(turn: {
+    runId: string;
+    message: UiMessage | null;
+    eventSeq: number;
+  }): { runId: string; message: UiMessage; eventSeq: number } {
+    if (!turn.message) throw new Error('未能创建本轮消息');
+    return { runId: turn.runId, message: turn.message, eventSeq: turn.eventSeq };
   }
 
   /**
@@ -1824,11 +1838,12 @@ export class WorkflowOrchestrator {
   /**
    * 启动总控一轮并返回已写入的消息与 run（消息/事件由 Runner 落库）；此时 busy 已占位，直到本轮结束才释放。
    * input.userText 非空时以原文落 role:'user' 消息（不前后拼系统文字）；纯系统触发不写 user 消息。
+   * 本轮没有落任何消息时（纯系统触发且不带 systemRecord，如 start()）message 为 null，不影响本轮运行。
    */
   private async beginCoordinatorRun(
     taskId: string,
     input: CoordinatorTurnInput
-  ): Promise<{ runId: string; message: UiMessage; eventSeq: number }> {
+  ): Promise<{ runId: string; message: UiMessage | null; eventSeq: number }> {
     if (this.busy.has(taskId)) throw new ConflictError('任务工作流正在运行中，请先等待或暂停');
     this.busy.add(taskId);
     this.notify(taskId);
@@ -1850,12 +1865,13 @@ export class WorkflowOrchestrator {
         ...(input.systemRecord ? { systemRecord: input.systemRecord } : {}),
       };
       const run = await this.runner.runWorkflowTurn(taskId, input.userText ?? null, wf, turnOpts);
+      // 本轮可能本来就不落任何消息（纯系统触发 + 无 systemRecord）：允许没有 anchor message，不视为失败。
       const message =
         run.message ??
         [...this.store.listMessages(taskId)]
           .reverse()
-          .find((m) => m.role === 'user' || m.role === 'system');
-      if (!message) throw new Error('未能创建本轮消息');
+          .find((m) => m.role === 'user' || m.role === 'system') ??
+        null;
       const info = { runId: run.runId, message, eventSeq: run.eventSeq ?? 0 };
       void (async () => {
         try {
