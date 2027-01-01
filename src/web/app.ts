@@ -66,6 +66,9 @@ import {
 } from './mcp';
 import { MAX_MAX_ITERATIONS, MIN_MAX_ITERATIONS, WebRunner, resolveMaxIterations } from './runner';
 import { WorkflowOrchestrator } from './orchestrator';
+import { registerRuntimeRoutes } from './runtimeRoutes';
+import type { RuntimeControl } from './runtimeControl';
+import { liveInstances } from './runtimeRegistry';
 import { buildInbox } from './inbox';
 import { computeProductMetrics, normalizeDismissDays, pickMetricsWindowWorkspace } from './metrics';
 import { POLICY_CATEGORIES, loadPolicy, savePolicy } from './policy';
@@ -142,6 +145,19 @@ export interface WebAppOptions {
    * 接受数组或逗号分隔字符串；同时合并环境变量 STARUP_ALLOWED_ORIGINS。
    */
   allowedOrigins?: readonly string[] | string;
+  /**
+   * 运行时控制面依赖（/api/runtime/*）：缺省全部落到 runner（WebRunner 自带 drain 与冻结开关）。
+   */
+  runtime?: {
+    /** 运行时控制面（缺省 `runner.getRuntimeControl({ version })`）。 */
+    control?: RuntimeControl;
+    /** 冻结/解冻 autoFlow 自动开始（缺省 `runner.setAutoStartFrozen`）。 */
+    setAutoStartFrozen?: (frozen: boolean) => { frozen: boolean; pending: number };
+    /** 自动开始是否冻结（缺省 `runner.isAutoStartFrozen`）。 */
+    isAutoStartFrozen?: () => boolean;
+    /** 冻结期间被推迟的自动开始任务（缺省 `runner.listPendingAutoStart`）。 */
+    listPendingAutoStart?: () => string[];
+  };
 }
 
 interface GlobalClient {
@@ -198,7 +214,18 @@ export function createWebApp(
   const app: any = express();
   const version = opts.version || packageVersion();
   const distDir = opts.distDir || path.resolve(__dirname, '../../web/dist');
-  const orchestrator = opts.orchestrator || new WorkflowOrchestrator(store, runner);
+  const orchestrator =
+    opts.orchestrator ||
+    new WorkflowOrchestrator(store, runner, {
+      // 更新恢复：仍由存活 runtime 认领的任务整任务跳过（存活判定见 runtimeRegistry 心跳 + pid）。
+      listLiveRuntimeIds: () => {
+        try {
+          return liveInstances(store.dataDir).map((inst) => inst.id);
+        } catch {
+          return [];
+        }
+      },
+    });
   if (!opts.orchestrator) {
     orchestrator.recoverInterrupted();
     // 编排器先收口并接管活动计划中的限流等待；普通会话/无活动计划的会话由此处自动续跑。
@@ -529,6 +556,14 @@ export function createWebApp(
     if (typeof v === 'boolean') return v;
     throw new BadRequestError(`${field} 必须是布尔值`);
   };
+
+  // ------------------------------------------------------------ 运行时控制面（/api/runtime/*）
+  registerRuntimeRoutes(app, {
+    control: opts.runtime?.control ?? runner.getRuntimeControl({ version }),
+    setAutoStartFrozen: opts.runtime?.setAutoStartFrozen ?? ((frozen: boolean) => runner.setAutoStartFrozen(frozen)),
+    isAutoStartFrozen: opts.runtime?.isAutoStartFrozen ?? (() => runner.isAutoStartFrozen()),
+    listPendingAutoStart: opts.runtime?.listPendingAutoStart ?? (() => runner.listPendingAutoStart()),
+  });
 
   // ------------------------------------------------------------ 系统
   app.get('/api/health', (req: any, res: any) => {

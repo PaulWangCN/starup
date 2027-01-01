@@ -36,6 +36,11 @@ export interface StartWebServerOptions {
   allowedHosts?: readonly string[] | string;
   /** 来源守卫：追加允许的 Origin（数组或逗号分隔字符串；合并 STARUP_ALLOWED_ORIGINS）。 */
   allowedOrigins?: readonly string[] | string;
+  /**
+   * 运行时身份（版本化 runtime 进程）：runtimeId 用于任务认领（runtime_claims）与排空标识，
+   * 缺省用 `local-<pid>`；version 缺省取 package.json。
+   */
+  runtime?: { runtimeId?: string; version?: string };
 }
 
 export interface RunningWebServer {
@@ -89,13 +94,18 @@ export async function startWebServer(options: StartWebServerOptions): Promise<Ru
       /* ignore */
     }
   });
-  const runner = new WebRunner(store, mcp, (entity, id) => {
-    try {
-      broadcastRef(entity, id);
-    } catch {
-      /* ignore */
-    }
-  });
+  const runner = new WebRunner(
+    store,
+    mcp,
+    (entity, id) => {
+      try {
+        broadcastRef(entity, id);
+      } catch {
+        /* ignore */
+      }
+    },
+    { runtimeId: options.runtime?.runtimeId, version: options.runtime?.version || version }
+  );
   const { app, broadcast, closeSse } = createWebApp(store, mcp, runner, {
     version,
     distDir: options.distDir,
@@ -104,6 +114,12 @@ export async function startWebServer(options: StartWebServerOptions): Promise<Ru
     desktop: options.desktop,
     allowedHosts: options.allowedHosts,
     allowedOrigins: options.allowedOrigins,
+    runtime: {
+      control: runner.getRuntimeControl({ runtimeId: options.runtime?.runtimeId, version: options.runtime?.version || version }),
+      setAutoStartFrozen: (frozen: boolean) => runner.setAutoStartFrozen(frozen),
+      isAutoStartFrozen: () => runner.isAutoStartFrozen(),
+      listPendingAutoStart: () => runner.listPendingAutoStart(),
+    },
   });
   broadcastRef = broadcast;
 
