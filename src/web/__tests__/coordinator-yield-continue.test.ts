@@ -520,8 +520,8 @@ describe('总控（coordinator）静默收尾自动续推', () => {
         stepId: null,
       },
       {
+        // 总控轮次只经 systemDirective 驱动，不向任务对话落 role:'system' 记录。
         systemDirective: '按提示修复未解决问题后重新验证。',
-        systemRecord: '继续修复：按提示修复未解决问题后重新验证。',
       }
     );
     const out = await turn.result;
