@@ -129,7 +129,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 看板阶段（stages 带 kind：clarifying / plan / develop / review / done 等）
   → 总控直驱（mode='coordinator'）：主控通过 `dispatch_worker` 派发子代理（独立 worktree/分支，非 Git 回退共享目录），用 `message_worker` / `wait_worker` / `list_workers` / `stop_worker` / `merge_worker` 协作，`submit_report` 只汇报过程中的进展/风险（不要用它宣布完成）、`complete_task` 收口进入 awaiting_acceptance（验证通过后系统自动向收件箱插入「任务完成，等你验收」通知）；不再有固定步骤、DAG 并行、自动返工与降级门禁（`getWorkflow().steps/phases` 恒为空）
   → 进入 awaiting_acceptance 前：maybeGenerateTaskReceipt 生成交付回执；receipt.status === 'failed' → 阻断验收并暂停，verified / inconclusive → 正常进入待验收
-  → 人工验收：接受交付（只标记状态，不执行 git 操作）/ 继续修改 / 打回重做（rework_count 递增）；提交 / 合并 / 推送由按需 git 交付动作另行触发
+  → 人工验收：确认完成（只标记状态，不执行 git 操作）/ 继续修改 / 打回重做（rework_count 递增）；提交 / 合并 / 推送由按需 git 交付动作另行触发
   → 服务重启：recoverRateLimitedSessions() 先处理 open wait：有 open wait 的会话/任务自动续跑（等待中的运行不标 failed）；其余 recoverInterrupted() 把悬空 running 运行标为 failed，活跃任务置为 paused(runtime_error)，可点重试
   → 步骤检查点：checkpoints.ts 自动/手动快照与回滚（先备份，仅 Git 工作区）
 ```
