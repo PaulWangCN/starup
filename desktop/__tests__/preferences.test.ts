@@ -35,6 +35,9 @@ describe('desktop preferences (偏好持久化纯逻辑)', () => {
       preventSleep: true,
       inboxNotifications: true,
       inboxNotificationsSilent: false,
+      updateStrategy: 'rolling',
+      updateQuietStart: '02:00',
+      updateQuietEnd: '06:00',
     });
     const copy = sanitizeDesktopPreferences(undefined);
     expect(copy).toEqual(DEFAULT_DESKTOP_PREFERENCES);
@@ -55,6 +58,9 @@ describe('desktop preferences (偏好持久化纯逻辑)', () => {
       preventSleep: false,
       inboxNotifications: false,
       inboxNotificationsSilent: true,
+      updateStrategy: 'rolling',
+      updateQuietStart: '02:00',
+      updateQuietEnd: '06:00',
     });
 
     // 非布尔值逐项回退默认
@@ -71,6 +77,9 @@ describe('desktop preferences (偏好持久化纯逻辑)', () => {
       preventSleep: true,
       inboxNotifications: true,
       inboxNotificationsSilent: true,
+      updateStrategy: 'rolling',
+      updateQuietStart: '02:00',
+      updateQuietEnd: '06:00',
     });
 
     // 非对象输入
@@ -129,6 +138,9 @@ describe('desktop preferences (偏好持久化纯逻辑)', () => {
       preventSleep: false,
       inboxNotifications: true,
       inboxNotificationsSilent: true,
+      updateStrategy: 'rolling',
+      updateQuietStart: '02:00',
+      updateQuietEnd: '06:00',
     });
 
     fs.writeFileSync(file, JSON.stringify({ preventSleep: 'no', inboxNotifications: false }), 'utf8');
@@ -136,6 +148,9 @@ describe('desktop preferences (偏好持久化纯逻辑)', () => {
       preventSleep: true,
       inboxNotifications: false,
       inboxNotificationsSilent: false,
+      updateStrategy: 'rolling',
+      updateQuietStart: '02:00',
+      updateQuietEnd: '06:00',
     });
   });
 
@@ -151,6 +166,9 @@ describe('desktop preferences (偏好持久化纯逻辑)', () => {
       preventSleep: false,
       inboxNotifications: true,
       inboxNotificationsSilent: true,
+      updateStrategy: 'rolling',
+      updateQuietStart: '02:00',
+      updateQuietEnd: '06:00',
     });
 
     const text = fs.readFileSync(file, 'utf8');
@@ -160,6 +178,9 @@ describe('desktop preferences (偏好持久化纯逻辑)', () => {
       'inboxNotifications',
       'inboxNotificationsSilent',
       'preventSleep',
+      'updateQuietEnd',
+      'updateQuietStart',
+      'updateStrategy',
     ]);
     // 同目录只留下目标文件，没有 .tmp 残留
     expect(fs.readdirSync(path.dirname(file))).toEqual(['desktop-preferences.json']);
@@ -181,6 +202,9 @@ describe('desktop preferences (偏好持久化纯逻辑)', () => {
       preventSleep: true,
       inboxNotifications: false,
       inboxNotificationsSilent: false,
+      updateStrategy: 'rolling',
+      updateQuietStart: '02:00',
+      updateQuietEnd: '06:00',
     });
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual(saved);
     const leftovers = fs.readdirSync(tmp).filter((name) => name.endsWith('.tmp'));
@@ -196,6 +220,9 @@ describe('desktop preferences (偏好持久化纯逻辑)', () => {
       preventSleep: true,
       inboxNotifications: true,
       inboxNotificationsSilent: true,
+      updateStrategy: 'rolling',
+      updateQuietStart: '02:00',
+      updateQuietEnd: '06:00',
     };
     saveDesktopPreferences(file, original);
 
@@ -209,5 +236,37 @@ describe('desktop preferences (偏好持久化纯逻辑)', () => {
 
     // 原文件内容未被破坏
     expect(loadDesktopPreferences(file)).toEqual(original);
+  });
+
+  test('更新时机策略与静默时段持久化：合法值保留、非法值回退默认', () => {
+    expect(
+      sanitizeDesktopPreferences({
+        updateStrategy: 'quiet-hours',
+        updateQuietStart: '23:30',
+        updateQuietEnd: '02:15',
+      }),
+    ).toMatchObject({ updateStrategy: 'quiet-hours', updateQuietStart: '23:30', updateQuietEnd: '02:15' });
+
+    // 未知策略、非法时刻、起止相同的时段均回退默认
+    expect(
+      sanitizeDesktopPreferences({
+        updateStrategy: 'whenever',
+        updateQuietStart: '25:00',
+        updateQuietEnd: 'oops',
+      }),
+    ).toMatchObject({ updateStrategy: 'rolling', updateQuietStart: '02:00', updateQuietEnd: '06:00' });
+    expect(sanitizeDesktopPreferences({ updateQuietStart: '03:00', updateQuietEnd: '03:00' })).toMatchObject({
+      updateQuietStart: '02:00',
+      updateQuietEnd: '06:00',
+    });
+
+    // 往返读写保持策略
+    const file = prefsFile();
+    saveDesktopPreferences(file, { updateStrategy: 'immediate', updateQuietStart: '22:00', updateQuietEnd: '06:00' });
+    expect(loadDesktopPreferences(file)).toMatchObject({
+      updateStrategy: 'immediate',
+      updateQuietStart: '22:00',
+      updateQuietEnd: '06:00',
+    });
   });
 });

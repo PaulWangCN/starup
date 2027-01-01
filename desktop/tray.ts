@@ -30,7 +30,7 @@ export function decideWindowCloseAction(input: WindowCloseDecisionInput): Window
 // ------------------------------------------------------------ 托盘菜单与文案
 export const TRAY_TOOLTIP = 'StarUp';
 
-export type TrayMenuAction = 'show' | 'check-updates' | 'quit';
+export type TrayMenuAction = 'show' | 'check-updates' | 'quit-stop-tasks' | 'quit';
 
 export type TrayMenuEntry =
   | { type: 'separator' }
@@ -40,10 +40,14 @@ const TRAY_MENU: ReadonlyArray<TrayMenuEntry> = Object.freeze([
   Object.freeze({ type: 'item' as const, id: 'show' as const, label: '显示主窗口' }),
   Object.freeze({ type: 'item' as const, id: 'check-updates' as const, label: '检查更新…' }),
   Object.freeze({ type: 'separator' as const }),
+  Object.freeze({ type: 'item' as const, id: 'quit-stop-tasks' as const, label: '退出并停止全部任务' }),
   Object.freeze({ type: 'item' as const, id: 'quit' as const, label: '退出 StarUp' }),
 ]);
 
-/** 托盘（Windows 通知区 / macOS 菜单栏）右键菜单模板；顺序：显示主窗口、检查更新…、退出 StarUp。 */
+/**
+ * 托盘（Windows 通知区 / macOS 菜单栏）右键菜单模板；
+ * 顺序：显示主窗口、检查更新…、退出并停止全部任务、退出 StarUp（只退出界面，后台任务继续运行）。
+ */
 export function buildTrayMenuTemplate(): TrayMenuEntry[] {
   return TRAY_MENU.map((entry) => (entry.type === 'separator' ? { type: 'separator' } : { type: 'item', id: entry.id, label: entry.label }));
 }
@@ -53,8 +57,8 @@ export function buildBackgroundHint(platform: string): { title: string; body: st
   const title = 'StarUp 仍在后台运行';
   const body =
     platform === 'darwin'
-      ? '任务与本地服务会继续进行。需要彻底退出时，请点击菜单栏中的 StarUp 图标并选择「退出 StarUp」（或按 ⌘Q）。'
-      : '任务与本地服务会继续进行。需要彻底退出时，请右键点击系统托盘中的 StarUp 图标并选择「退出 StarUp」。';
+      ? '任务与本地服务会继续进行。「退出 StarUp」只关闭界面（后台任务继续运行）；需要连任务一起停止时，请点击菜单栏中的 StarUp 图标并选择「退出并停止全部任务」。'
+      : '任务与本地服务会继续进行。右键点击系统托盘中的 StarUp 图标：「退出 StarUp」只关闭界面（后台任务继续运行），「退出并停止全部任务」会先停止任务再退出。';
   return { title, body };
 }
 

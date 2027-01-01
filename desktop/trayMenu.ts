@@ -201,6 +201,7 @@ export function clampTrayMenuSize(size: Partial<TrayMenuSize> | null | undefined
 export const TRAY_MENU_ACTIONS: readonly TrayMenuAction[] = Object.freeze([
   'show',
   'check-updates',
+  'quit-stop-tasks',
   'quit',
 ] as TrayMenuAction[]);
 

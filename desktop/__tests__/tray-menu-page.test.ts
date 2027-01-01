@@ -78,7 +78,7 @@ describe('桌面端自绘托盘菜单 preload', () => {
     for (const channel of ['tray-menu:update', 'tray-menu:ready', 'tray-menu:measure', 'tray-menu:action', 'tray-menu:close']) {
       expect(source).toContain(channel);
     }
-    expect(source).toContain("['show', 'check-updates', 'quit']");
+    expect(source).toContain("['show', 'check-updates', 'quit-stop-tasks', 'quit']");
     expect(source).toContain('clampMenuDimension');
     expect(source).toContain('removeListener');
   });
