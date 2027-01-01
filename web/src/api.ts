@@ -22,7 +22,6 @@ import type {
   ModelRef,
   ModelsSource,
   GitFileDiff,
-  GitStatus,
   HealthInfo,
   McpServer,
   McpTransport,
@@ -527,8 +526,6 @@ export const api = {
   // 验收只标记状态（写 acceptedAt），不执行任何 git 操作；代码保留在任务分支 / 工作树。
   acceptTask: (id: string) =>
     request<{ workflow: WorkflowView; task: Session }>('POST', `/tasks/${enc(id)}/accept`, undefined, { timeoutMs: 60_000 }),
-  reworkTask: (id: string, reason: string) =>
-    request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/rework`, { reason }),
   addInstruction: (id: string, content: string) =>
     request<{ instruction: TaskInstruction }>('POST', `/tasks/${enc(id)}/instructions`, { content }),
   // ---------- 2.3 检查点：手动保存工作区快照 / 回滚到某个快照 ----------
@@ -597,7 +594,6 @@ export const api = {
     request<{ task: Session; workflow: WorkflowView | null; runId: string | null }>('POST', `/sessions/${enc(id)}/start-task`, body),
 
   // ---------- Git / Worktree ----------
-  gitStatus: (sessionId: string) => request<GitStatus>('GET', `/sessions/${enc(sessionId)}/git/status`),
   gitDiff: (sessionId: string, filePath: string) =>
     request<GitFileDiff>('GET', `/sessions/${enc(sessionId)}/git/diff?path=${enc(filePath)}`),
   draftCommit: (sessionId: string) => request<{ message: string }>('POST', `/sessions/${enc(sessionId)}/git/draft-commit`),
