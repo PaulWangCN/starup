@@ -617,6 +617,73 @@ export class WorkflowOrchestrator {
   }
 
   /**
+   * 强制收口（任务页「确认完成」）：无条件把任务置为「已完成」，不做只读验证 / 阶段门禁，也不执行任何 git 操作。
+   * 用于任务卡在中间状态（执行中 / 暂停 / review_failed / 等你回复 / 待验收 / 已取消…）时由用户收尾：
+   * 停掉总控与在途的只读验证、子代理，写 acceptedAt + status='completed'、清暂停与错误信息、移到看板 done 阶段。
+   * 幂等：已确认完成（acceptedAt 已存在且阶段已是 done）直接返回当前工作流，不重复写事件。
+   */
+  forceComplete(taskId: string): WorkflowView {
+    const row = this.requireTask(taskId);
+    const board = this.boardOf(row);
+    const stage = board?.stages.find((s) => s.id === row.taskStatus) ?? null;
+    const doneStage = board?.stages.find((s) => s.kind === 'done') ?? null;
+    let plan = this.store.getTaskPlan(taskId);
+    if (plan?.acceptedAt && (stage?.kind === 'done' || !board)) return this.getWorkflow(taskId);
+    this.yieldAutoContinues.delete(taskId);
+    try {
+      this.runner.stopSession(taskId);
+    } catch {
+      /* ignore */
+    }
+    // 在途的只读验证子代理是独立会话：一并停止，避免用户在收口后它还在跑并回写验证结论。
+    for (const [reviewerSessionId, ctx] of this.verificationContexts) {
+      if (ctx.taskId !== taskId) continue;
+      try {
+        this.runner.stopSession(reviewerSessionId);
+      } catch {
+        /* ignore */
+      }
+    }
+    for (const w of this.safeWorkers(taskId)) {
+      if (w.status === 'running' || w.status === 'queued') this.stopWorkerInternal(w.id, '任务已确认完成');
+    }
+    // verifying / mergeAssisting 是「进行中」标记：收口后任务在用户看来已经结束，清掉以免视图一直显示运行中；
+    // 在途验证 / 冲突处理自己的 finally 里还会再 delete 一次（幂等），且 acceptedAt 已写入后不会再有新的验证启动。
+    // busy 不清：它由在途总控回合的 finally 负责释放，提前清会让并发回合的 busy 保护互相覆盖。
+    this.verifying.delete(taskId);
+    this.mergeAssisting.delete(taskId);
+    const t = now();
+    if (!plan) plan = this.ensurePlan(taskId, { status: 'completed' });
+    this.savePlan(plan, {
+      status: 'completed',
+      acceptedAt: t,
+      pauseKind: null,
+      pauseReason: null,
+      error: null,
+      autoReworkCount: 0,
+      degraded: false,
+    });
+    if (doneStage && row.taskStatus !== doneStage.id) {
+      this.store.updateTask(taskId, { status: doneStage.id });
+    }
+    // 与正常验收一致：标记该任务的汇报已读，收件箱自动消项。
+    this.store.markReportsReadByTask(taskId);
+    this.recordEvent(taskId, {
+      type: 'accepted',
+      phase: 'accept',
+      actorKind: 'user',
+      actorName: '你',
+      title: '已确认完成（强制收口）',
+      detail:
+        '你在任务页点击「确认完成」：任务被强制标记为已完成（不校验只读验证门禁），已停止总控与在途子代理；不执行任何 git 操作，代码保留在任务分支/工作树。',
+      status: 'done',
+      payload: { kind: 'force_complete' },
+    });
+    this.notify(taskId);
+    return this.getWorkflow(taskId);
+  }
+
+  /**
    * 交付合并冲突自动处理：调用 runner.runConflictResolveTurn 投递冲突通知并等待该回合结束。
    * 用 mergeAssisting 单飞保护（期间 isTaskBusy=true，拒绝并发运行/重复触发）。
    */
@@ -2502,6 +2569,8 @@ export class WorkflowOrchestrator {
         verificationNote = `验证记录（第 ${latestRecord.round} 轮）与当前改动一致且已通过。`;
       }
       plan = this.store.getTaskPlan(ctx.taskId) ?? plan;
+      // 等待验证期间用户可能已「确认完成」（强制收口）：不再重复写完成状态、不再补发完成通知。
+      if (plan.acceptedAt) return { success: false, error: '任务已确认完成（用户强制收口），无需再次完成' };
       this.savePlan(plan, {
         status: 'completed',
         pauseKind: null,
@@ -2751,6 +2820,8 @@ export class WorkflowOrchestrator {
       const taskRow = this.requireTask(taskId);
       const plan = this.healStaleVerificationCap(taskId, this.store.getTaskPlan(taskId) ?? this.ensurePlan(taskId));
       if (plan.status === 'cancelled') return { record: null, error: '任务已取消，不能进行验证。' };
+      // 用户已「确认完成」（强制收口）：不再起新的验证回合，避免结论回写已完成的任务。
+      if (plan.acceptedAt) return { record: null, error: '任务已确认完成（用户强制收口），无需再进行只读验证。' };
       const failedRounds = plan.autoReworkCount ?? 0;
       if (failedRounds >= MAX_VERIFICATION_ROUNDS) {
         this.pauseForVerificationCap(taskId, plan);
@@ -2922,9 +2993,10 @@ export class WorkflowOrchestrator {
         finishedAt: now(),
       });
       const freshPlan = this.store.getTaskPlan(taskId) ?? plan;
+      // 验证期间用户已「确认完成」（强制收口）：轮次计数与轮次上限暂停都不再回写已完成的任务。
       if (finalPassed) {
-        this.savePlan(freshPlan, { autoReworkCount: 0 });
-      } else {
+        if (freshPlan.acceptedAt == null) this.savePlan(freshPlan, { autoReworkCount: 0 });
+      } else if (freshPlan.acceptedAt == null) {
         const nextFailed = (freshPlan.autoReworkCount ?? 0) + 1;
         this.savePlan(freshPlan, { autoReworkCount: nextFailed });
         if (nextFailed >= MAX_VERIFICATION_ROUNDS) this.pauseForVerificationCap(taskId, freshPlan);
@@ -3144,6 +3216,8 @@ export class WorkflowOrchestrator {
   private pauseForVerificationCap(taskId: string, plan: TaskPlan): void {
     const latest = this.latestVerification(taskId);
     const current = this.store.getTaskPlan(taskId) ?? plan;
+    // 用户已「确认完成」（强制收口）或任务已取消：绝不再把任务写回 review_failed 暂停态。
+    if (current.acceptedAt != null || current.status === 'cancelled') return;
     const unresolved = latest?.record ? unresolvedImportant(latest.record.findings) : [];
     const reason = `只读验证连续 ${MAX_VERIFICATION_ROUNDS} 轮未通过，已暂停并在任务页等待你选择${
       unresolved.length ? `（仍有 ${unresolved.length} 项未解决的重要问题）` : ''
