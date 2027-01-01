@@ -151,6 +151,12 @@ const bridge = {
   /** 用系统文件管理器打开日志目录。 */
   openLogsDir: (): Promise<boolean> => ipcRenderer.invoke('desktop:open-logs-dir'),
 
+  /** 运行时启动失败诊断页：重试启动本地工作台；成功后主进程会把窗口导航到工作台。 */
+  retryRuntimeStartup: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('desktop:runtime-retry'),
+
+  /** 运行时启动失败诊断页：退出 StarUp。 */
+  quitApp: (): Promise<boolean> => ipcRenderer.invoke('desktop:runtime-quit'),
+
   /** 上报当前运行中任务数（裁剪到 0..1000 整数），用于运行期间防止系统休眠。 */
   setTaskActivity: (runningTaskCount: number): Promise<boolean> =>
     ipcRenderer.invoke('desktop:task-activity', sanitizeTaskActivityCount(runningTaskCount)),
