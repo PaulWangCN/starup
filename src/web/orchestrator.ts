@@ -38,10 +38,13 @@ import {
   MAX_VERIFICATION_ROUNDS,
   buildVerificationRecord,
   formatVerificationContent,
+  isIncompleteVerificationRecord,
   parseVerificationRecord,
   unresolvedImportant,
   verificationArtifactTitle,
 } from './verificationRecord';
+// 兼容旧引用：该纯判定函数已下沉到 verificationRecord.ts（产品度量与编排器共用同一实现）。
+export { isIncompleteVerificationRecord } from './verificationRecord';
 import { WorkflowHookContext, WorkflowHooks, WorkflowRunInfo, WorkflowTurnResult } from './runner';
 import type { ToolExecutionResult } from './tools';
 import { COORDINATOR_AGENT_ID } from './roles';
@@ -199,18 +202,6 @@ export const MAX_VERIFICATION_RECORD_NUDGES = 1;
 /** 自动提醒文案（发往隐藏只读验证子会话）：同一验证会话上下文仍在，要求模型立即调用 record_verification 恰好一次提交结构化结论。 */
 export const VERIFICATION_RECORD_NUDGE_PROMPT =
   '你刚才没有调用 record_verification，本轮验证尚未提交结构化验证结论。请立即调用 record_verification 恰好一次提交本轮结构化验证结论（passed / summary / findings / commands），不要只输出文本结论；本轮验证上下文仍在，这是系统提醒。';
-
-/**
- * 历史遗留的「无效验证记录」：旧版编排器在验证子代理未提交结构化结论 / 验证运行失败时，会把
- * passed=false、findings=[]、summary 为系统侧原因的「未通过」记录绑定当前指纹落库。
- * 它不携带任何可修复的代码 findings，不应计入返工轮次，也不应短路验证门禁（否则任务死锁）。
- */
-export function isIncompleteVerificationRecord(record: VerificationRecord | null | undefined): boolean {
-  if (!record) return false;
-  if (record.passed) return false;
-  if (record.findings.length > 0) return false;
-  return /未调用 record_verification|未提交结构化验证结论|未提交 record_verification/.test(record.summary || '');
-}
 
 export type WorkerInteraction =
   | 'dispatch'
