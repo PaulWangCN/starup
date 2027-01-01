@@ -760,6 +760,11 @@ export class WebRunner {
   private drainQuietMs = RUNTIME_DRAIN_QUIET_MS;
   /** 因排空超时被强制中止的任务（可能半成品），供编排器写「更新中断」时标注。 */
   private drainInterruptedTasks = new Set<string>();
+  /**
+   * 正在执行收尾（session_end hooks、onTaskRunSettled 触发、pendingAutoFlow 触发）的 run 数。
+   * 排空必须等它归零：这些收尾里编排器才会决定续推还是落「更新中断」，抢在它之前关进程会丢状态。
+   */
+  private settlePending = 0;
   /** 自动启动冻结开关（更新时机策略）：冻结期间 autoFlow 自动开始不启动新任务，记入待启动队列。 */
   private autoStartFrozen = false;
   private pendingAutoStart: string[] = [];
@@ -1059,7 +1064,8 @@ export class WebRunner {
   /** 活跃 run 归零后等静默窗口再复查：窗口内若又起了续推 run（finish-tasks）则继续等。 */
   private scheduleDrainCheck(): void {
     if (!this.drainMode || !this.drainFinish || this.drainQuietTimer) return;
-    if (this.runs.size > 0) return;
+    // 还有 run 在收尾（session_end hooks / onTaskRunSettled / pendingAutoFlow 的 setImmediate）→ 不能算空。
+    if (this.runs.size > 0 || this.settlePending > 0) return;
     if (this.drainQuietMs <= 0) {
       this.completeDrain();
       return;
@@ -1067,7 +1073,7 @@ export class WebRunner {
     this.drainQuietTimer = setTimeout(() => {
       this.drainQuietTimer = null;
       if (!this.drainFinish) return;
-      if (this.runs.size > 0) return;
+      if (this.runs.size > 0 || this.settlePending > 0) return;
       this.completeDrain();
     }, this.drainQuietMs);
     this.drainQuietTimer.unref?.();
@@ -5677,8 +5683,16 @@ export class WebRunner {
           /* 认领释放失败不影响收尾 */
         }
       }
-      // 排空检查放在收尾最早处：活跃 run 归零后经静默窗口 resolve（见 scheduleDrainCheck）。
-      this.scheduleDrainCheck();
+      // 排空收尾栅栏：本轮还在做收尾（session_end hooks、onTaskRunSettled / pendingAutoFlow 的 setImmediate）时
+      // 不能算排空完成——编排器要在这些收尾里决定续推还是落「更新中断」，抢跑会丢状态（见 scheduleDrainCheck）。
+      this.settlePending += 1;
+      let settleParts = 1;
+      const releaseSettlePart = (): void => {
+        settleParts -= 1;
+        if (settleParts > 0) return;
+        this.settlePending = Math.max(0, this.settlePending - 1);
+        this.scheduleDrainCheck();
+      };
       // 本轮无论以何种方式收尾，都不能把“限流等待中”留在账本或界面上。
       try {
         if (run.rateLimit) {
@@ -5762,11 +5776,14 @@ export class WebRunner {
           current?.kind === 'task' &&
           (!run.workflow || run.workflow.mode === 'merge' || run.workflow.mode === 'coordinator')
         ) {
+          settleParts += 1;
           setImmediate(() => {
             try {
               this.onTaskRunSettled?.(sessionId, { status, error: errorText });
             } catch {
               /* ignore */
+            } finally {
+              releaseSettlePart();
             }
           });
         }
@@ -5780,12 +5797,15 @@ export class WebRunner {
         if (pendingRunId !== undefined) {
           this.pendingAutoFlow.delete(sessionId);
           if (pendingRunId === run.runId) {
+            settleParts += 1;
             setImmediate(() => {
               try {
                 const current = this.store.getSessionRow(sessionId);
                 if (current?.kind === 'task' && current.autoFlow) this.onAutoFlowTask?.(sessionId);
               } catch {
                 /* 编排错误由编排器写入工作流状态 */
+              } finally {
+                releaseSettlePart();
               }
             });
           }
@@ -5793,6 +5813,8 @@ export class WebRunner {
       } catch {
         /* ignore */
       }
+      // 收尾主体完成：释放初始部分（若还有 setImmediate 收尾未跑完，由它们的 finally 再释放）。
+      releaseSettlePart();
     }
   }
 

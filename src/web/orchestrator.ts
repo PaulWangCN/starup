@@ -185,6 +185,12 @@ export interface RecoverInterruptedOptions {
   circuitWindowMs?: number;
   circuitThreshold?: number;
   now?: number;
+  /**
+   * 本次启动是否来自版本升级（版本变化或首次运行带 runtime 架构的版本）。
+   * true 时把上一版本收尾时被打断的活跃计划一次性按「更新中断」收敛并自动续跑，
+   * 而不是落到 runtime_error 等人工重试（旧同进程版本没有 runtime_claims 记录，只能靠版本信号识别）。
+   */
+  fromUpgrade?: boolean;
 }
 
 const WORKER_MAX_ACTIVE = 8;
@@ -3481,6 +3487,14 @@ export class WorkflowOrchestrator {
         claimRuntimeId = null;
       }
       if (claimRuntimeId && liveRuntimeIds.has(claimRuntimeId)) continue;
+      if (claimRuntimeId) {
+        // 已死 runtime 留下的认领行（进程被强杀时没走 completeDrain）：本次收尾接管该任务，顺手清掉残留认领。
+        try {
+          this.store.releaseRuntimeClaim(claimRuntimeId, task.id);
+        } catch {
+          /* 认领清理失败不影响收尾 */
+        }
+      }
       let touched = false;
       for (const w of this.safeWorkers(task.id)) {
         if (w.status === 'running' || w.status === 'queued') {
@@ -3499,6 +3513,38 @@ export class WorkflowOrchestrator {
       if (plan && !plan.acceptedAt && plan.status === 'paused' && plan.pauseKind === INTERRUPTED_BY_UPDATE_PAUSE_KIND) {
         // 应用更新中断的暂停：保持原样（不覆盖），交给自动续跑。
         resumeQueue.push({ taskId: task.id, halfBaked: isHalfBakedInterrupt(plan.pauseReason) });
+        if (touched) this.notify(task.id);
+        continue;
+      }
+      if (
+        opts.fromUpgrade === true &&
+        plan &&
+        !plan.acceptedAt &&
+        plan.pauseKind !== 'awaiting_user' &&
+        (plan.status === 'planning' || plan.status === 'executing' || plan.status === 'review')
+      ) {
+        // 版本升级后的首次启动：上一版本（含旧同进程架构，没有 runtime_claims）被打断的活跃计划
+        // 一次性收敛为「更新中断」并自动续跑，而不是留成 runtime_error 等人工逐个重试。
+        this.savePlan(plan, {
+          status: 'paused',
+          pauseKind: INTERRUPTED_BY_UPDATE_PAUSE_KIND as TaskPlan['pauseKind'],
+          pauseReason: INTERRUPTED_BY_UPDATE_REASON,
+          error: null,
+          updatedAt: t,
+        });
+        this.recordEvent(task.id, {
+          type: 'paused',
+          phase: 'system',
+          actorKind: 'system',
+          actorName: '编排器',
+          title: '应用升级，任务已暂停并将在新版本运行时自动继续',
+          detail: INTERRUPTED_BY_UPDATE_REASON,
+          status: 'waiting',
+          startedAt: t,
+          payload: { pauseKind: INTERRUPTED_BY_UPDATE_PAUSE_KIND, autoResume: true, halfBaked: false, fromUpgrade: true },
+        });
+        resumeQueue.push({ taskId: task.id, halfBaked: false });
+        touched = true;
         if (touched) this.notify(task.id);
         continue;
       }

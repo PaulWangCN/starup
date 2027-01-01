@@ -121,6 +121,7 @@ interface RuntimeInstanceLike {
   port: number;
   url: string;
   state: string;
+  executablePath?: string;
 }
 
 interface EnsureRuntimeResult {
@@ -162,6 +163,23 @@ interface RuntimeHostModule {
 }
 
 const { RuntimeHost, nodeRuntimeLaunchSpec } = require('../web/runtimeHost') as RuntimeHostModule;
+
+interface RuntimeEngineModule {
+  ensureRuntimeEngine: (options: {
+    sourceDir: string;
+    engineRoot: string;
+    engineKey: string;
+    executableName: string;
+  }) => { dir: string; executablePath: string; created: boolean };
+  runtimeEngineKey: (electronVersion?: string) => string;
+  isRuntimeEngineExecutable: (executablePath: string | undefined | null, engineRoot: string) => boolean;
+}
+
+const { ensureRuntimeEngine, runtimeEngineKey, isRuntimeEngineExecutable } =
+  require('./runtimeEngine') as RuntimeEngineModule;
+
+/** 打包态：runtime 是否已从安装目录之外的引擎副本启动（决定 Windows 上 rolling 是否可信）。 */
+let runtimeEngineIsolated = false;
 
 const APP_NAME = 'StarUp';
 const TITLE_BAR_HEIGHT = 40;
@@ -1026,9 +1044,29 @@ let updateAutoInstalling = false;
 let updateAutoInstallAttempts = 0;
 let lastUpdatePhase: UpdateState['phase'] = 'idle';
 
+/**
+ * 生效的更新策略：Windows 打包态的 NSIS 安装器会结束/占用安装目录里的同名 StarUp.exe。
+ * 正常情况下 runtime 已从 `<DATA_DIR>/runtimes/engine/` 的引擎副本启动（runtimeEngineIsolated=true），
+ * rolling 成立；只有引擎副本没建成、runtime 仍跑在安装目录 exe 上时，才把 rolling 降级为
+ * immediate（先 pause-at-boundary 让任务在安全点暂停，新版 runtime 启动后自动继续）。
+ * 需要强制 rolling 可用环境变量 STARUP_UPDATE_ALLOW_ROLLING_ON_WIN=1。
+ */
+function effectiveUpdateStrategy(strategy: UpdateTimingStrategy): UpdateTimingStrategy {
+  if (
+    strategy === 'rolling' &&
+    process.platform === 'win32' &&
+    app.isPackaged &&
+    !runtimeEngineIsolated &&
+    process.env.STARUP_UPDATE_ALLOW_ROLLING_ON_WIN !== '1'
+  ) {
+    return 'immediate';
+  }
+  return strategy;
+}
+
 function currentUpdatePolicy(): { strategy: UpdateTimingStrategy; quietHours: { start: string; end: string } } {
   return {
-    strategy: normalizeUpdateTimingStrategy(desktopPreferences.updateStrategy),
+    strategy: effectiveUpdateStrategy(normalizeUpdateTimingStrategy(desktopPreferences.updateStrategy)),
     quietHours: sanitizeQuietHours({
       start: desktopPreferences.updateQuietStart,
       end: desktopPreferences.updateQuietEnd,
@@ -2141,6 +2179,33 @@ function spawnRuntimeProcess(spec: RuntimeLaunchSpec): ChildProcess {
 }
 
 /**
+ * runtime 进程使用的可执行文件：
+ * - 打包态：先把 Electron 引擎复制到 `<DATA_DIR>/runtimes/engine/<engineKey>/`（安装目录之外），
+ *   安装器替换安装目录/结束同名 StarUp.exe 时不会波及仍在跑的旧 runtime（rolling 的前提）；
+ * - 开发态或复制失败：回退 process.execPath。
+ */
+function runtimeExecutablePath(): string {
+  // 只有 Windows 打包态需要副本：NSIS 安装器会结束/占用安装目录的 StarUp.exe；
+  // macOS 替换 .app 后旧进程仍可继续运行（POSIX 允许已打开的可执行文件被替换），不需要复制。
+  if (!app.isPackaged || process.platform !== 'win32') return process.execPath;
+  try {
+    const engine = ensureRuntimeEngine({
+      sourceDir: path.dirname(process.execPath),
+      engineRoot: path.join(DATA_DIR, 'runtimes', 'engine'),
+      engineKey: runtimeEngineKey(process.versions.electron),
+      executableName: path.basename(process.execPath),
+    });
+    if (engine.created) console.log(`[desktop] 已复制 runtime 引擎副本：${engine.dir}`);
+    runtimeEngineIsolated = true;
+    return engine.executablePath;
+  } catch (err) {
+    runtimeEngineIsolated = false;
+    console.warn('[desktop] 复制 runtime 引擎副本失败，回退安装目录可执行文件：', err);
+    return process.execPath;
+  }
+}
+
+/**
  * 创建 RuntimeHost：版本化快照来源为当前安装包根目录（app.getAppPath()，打包态即 app.asar），
  * 主密钥与桌面令牌只通过环境变量传给 runtime（命令行不出现密钥）。
  */
@@ -2165,7 +2230,7 @@ function createRuntimeHost(masterKey: { masterKey: string; masterKeySource: 'saf
     port: 0,
     log: (message: string) => console.warn(message),
     launch: (bundleDir: string, args: string[]) => {
-      const spec = nodeRuntimeLaunchSpec(bundleDir, [...args, '--desktop'], env, process.execPath);
+      const spec = nodeRuntimeLaunchSpec(bundleDir, [...args, '--desktop'], env, runtimeExecutablePath());
       return spawnRuntimeProcess(spec);
     },
   });
@@ -2274,6 +2339,12 @@ async function boot(): Promise<void> {
     // 复用同版本常驻 runtime；否则拉起新版本 runtime 并自动给旧版本发 drain(finish-tasks)。
     const ensured = await host.ensureRuntime();
     runtimeStarting = false;
+    // 隔离判定以事实为准：复用已存活实例（本次没有 launch）时，从实例记录里的可执行文件路径判断
+    // 它是否跑在 <DATA_DIR>/runtimes/engine 的引擎副本上（Windows 打包态 rolling 的前提）。
+    runtimeEngineIsolated = isRuntimeEngineExecutable(
+      ensured.instance?.executablePath,
+      path.join(DATA_DIR, 'runtimes', 'engine')
+    );
     runtime = {
       runtimeId: ensured.runtimeId,
       version: ensured.version,

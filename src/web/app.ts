@@ -67,7 +67,8 @@ import {
 } from './mcp';
 import { MAX_MAX_ITERATIONS, MIN_MAX_ITERATIONS, WebRunner, resolveMaxIterations } from './runner';
 import { WorkflowOrchestrator } from './orchestrator';
-import { liveInstances } from './runtimeRegistry';
+import { liveInstances, type RuntimeInstanceState } from './runtimeRegistry';
+import { hasCoexistingRuntime, watchCoexistenceEnd } from './runtimeCoexistence';
 import { buildInbox } from './inbox';
 import { computeProductMetrics, normalizeDismissDays, pickMetricsWindowWorkspace } from './metrics';
 import { POLICY_CATEGORIES, loadPolicy, savePolicy } from './policy';
@@ -196,6 +197,9 @@ function parseReviewCommentBody(body: any): {
   return { filePath, lineNo, side, lineText, body: commentBody };
 }
 
+/** 滚动升级共存期：轮询其它 runtime 实例是否已全部退出（退出后再做一次收尾恢复）。 */
+const RUNTIME_COEXISTENCE_POLL_MS = 2000;
+
 export function createWebApp(
   store: WebStore,
   mcp: McpManager,
@@ -218,9 +222,49 @@ export function createWebApp(
       },
     });
   if (!opts.orchestrator) {
-    orchestrator.recoverInterrupted();
-    // 编排器先收口并接管活动计划中的限流等待；普通会话/无活动计划的会话由此处自动续跑。
-    runner.recoverRateLimitedSessions();
+    // 版本升级识别：上一版本收尾时被打断的活跃计划（旧同进程版本没有 runtime_claims，只能靠版本信号识别）
+    // 一次性收敛为「更新中断」并自动续跑；同一版本内的崩溃重启仍按 runtime_error 等人工重试。
+    const previousVersion = (() => {
+      try {
+        return store.getSetting('last_runtime_version');
+      } catch {
+        return null;
+      }
+    })();
+    const upgradeSignal = previousVersion !== version;
+    const selfRuntimeId = opts.runtime?.runtimeId;
+    const listLive = (): RuntimeInstanceState[] => {
+      try {
+        return liveInstances(store.dataDir);
+      } catch {
+        return [];
+      }
+    };
+    const finishRecovery = (fromUpgrade: boolean): void => {
+      orchestrator.recoverInterrupted(fromUpgrade ? { fromUpgrade: true } : undefined);
+      try {
+        store.setSetting('last_runtime_version', version);
+      } catch {
+        /* 版本记录失败不影响启动 */
+      }
+      // 编排器先收口并接管活动计划中的限流等待；普通会话/无活动计划的会话由此处自动续跑。
+      runner.recoverRateLimitedSessions();
+    };
+
+    if (!hasCoexistingRuntime(listLive(), selfRuntimeId)) {
+      finishRecovery(upgradeSignal);
+    } else {
+      // 滚动升级共存期：先不收敛也不续跑——无认领的活跃计划可能属于老 runtime 两轮之间的任务，
+      // 抢着续跑会并发；同时不消费升级信号。等老 runtime 退出（实例不再存活）后再做一次收尾：
+      // 旧 runtime 排空期间写成 paused + interrupted_by_update 的任务此时自动续跑，
+      // 其余活跃计划按同版本崩溃语义落 runtime_error 等人工重试。
+      watchCoexistenceEnd({
+        dataDir: store.dataDir,
+        selfRuntimeId,
+        intervalMs: RUNTIME_COEXISTENCE_POLL_MS,
+        onEnd: () => finishRecovery(false),
+      });
+    }
   }
   // 2.6：上一个进程遗留的 pending 审批不会再有人处理，启动时统一标记过期。
   store.expireStaleApprovals();

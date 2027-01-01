@@ -257,6 +257,7 @@ describe('runtimeMain.startRuntimeProcess', () => {
         url: handle.server.url,
         port: handle.server.port,
         drainMode: null,
+        executablePath: process.execPath,
       });
       expect(handle.getInstance().state).toBe('active');
       expect(handle.isDraining()).toBe(false);
@@ -320,5 +321,41 @@ describe('runtimeMain.startRuntimeProcess', () => {
       })
     ).rejects.toThrow();
     expect(readRuntimeInstance(dataDir, 'rt-proc-fail')).toBeNull();
+  });
+
+  test('生产路径控制面接到 WebRunner：/api/runtime/status 报真实活跃 run，drain 走 runner.beginDrain', async () => {
+    const dataDir = path.join(tmpBase, 'process-control-wiring');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const handle = await startRuntimeProcess({
+      args: { dataDir, host: '127.0.0.1', port: 0, version: '27.2.0', runtimeId: 'rt-proc-wiring', desktop: false },
+      heartbeatMs: 25,
+      log: () => undefined,
+    });
+    try {
+      // status 必须来自真实 runner（不是恒 0 的占位实现）
+      const statusSpy = jest
+        .spyOn(handle.server.runner, 'getStatus')
+        .mockReturnValue({ activeRuns: 2, activeTaskIds: ['t-1', 't-2'] });
+      const statusRes = await fetch(`${handle.server.url}/api/runtime/status`);
+      expect(statusRes.status).toBe(200);
+      const statusBody: any = await statusRes.json();
+      expect(statusBody).toMatchObject({ activeRuns: 2, activeTaskIds: ['t-1', 't-2'] });
+      statusSpy.mockRestore();
+
+      // drain 必须走 runner 的排空语义（而不是直接关服务把在飞 run 掐掉）
+      const drainSpy = jest.spyOn(handle.server.runner, 'beginDrain').mockResolvedValue(undefined);
+      const res = await fetch(`${handle.server.url}/api/runtime/drain`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'finish-tasks' }),
+      });
+      expect(res.status).toBe(202);
+      await handle.drain('finish-tasks');
+      expect(drainSpy).toHaveBeenCalled();
+      expect(drainSpy.mock.calls[0][0]).toMatchObject({ mode: 'finish-tasks' });
+      drainSpy.mockRestore();
+    } finally {
+      await handle.stop();
+    }
   });
 });

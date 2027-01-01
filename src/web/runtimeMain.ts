@@ -145,6 +145,7 @@ export async function startRuntimeProcess(options: StartRuntimeProcessOptions = 
     startedAt,
     heartbeatAt: startedAt,
     drainMode: null,
+    executablePath: process.execPath,
   };
   const persist = (): void => {
     instance.heartbeatAt = Date.now();
@@ -161,6 +162,10 @@ export async function startRuntimeProcess(options: StartRuntimeProcessOptions = 
   let drainPromise: Promise<void> | null = null;
   let heartbeatTimer: NodeJS.Timeout | null = null;
   let drainingMode: RuntimeDrainMode | null = null;
+  // 真实执行面控制：startWebServer 起来后从 server.runner.getRuntimeControl() 取（生产路径），
+  // 测试可通过 options.control 注入；此前先用注入值占位。没有它 /api/runtime/status 恒报 0、
+  // /api/runtime/drain 会直接关服务而不走 runner.beginDrain（排空语义失效）。
+  let resolvedControl: Partial<RuntimeControl> | undefined = options.control;
 
   const onProcessExit = (): void => {
     if (instance.state === 'stopped') return;
@@ -215,7 +220,7 @@ export async function startRuntimeProcess(options: StartRuntimeProcessOptions = 
         log(`[runtime] 写入 draining 状态失败：${(err as Error)?.message || err}`);
       }
       const budget = timeoutMs && timeoutMs > 0 ? timeoutMs : DEFAULT_RUNTIME_DRAIN_TIMEOUT_MS;
-      const external = options.control;
+      const external = resolvedControl;
       if (external && typeof external.beginDrain === 'function') {
         let timer: NodeJS.Timeout | null = null;
         try {
@@ -249,7 +254,7 @@ export async function startRuntimeProcess(options: StartRuntimeProcessOptions = 
     version: args.version,
     getStatus: () => {
       try {
-        const status = options.control?.getStatus?.();
+        const status = resolvedControl?.getStatus?.();
         if (status) return status;
       } catch {
         /* ignore */
@@ -259,7 +264,7 @@ export async function startRuntimeProcess(options: StartRuntimeProcessOptions = 
     isDraining: () => {
       if (drainingMode !== null) return true;
       try {
-        return !!options.control?.isDraining?.();
+        return !!resolvedControl?.isDraining?.();
       } catch {
         return false;
       }
@@ -298,6 +303,16 @@ export async function startRuntimeProcess(options: StartRuntimeProcessOptions = 
 
   instance.port = server.port;
   instance.url = server.url;
+  // 生产路径：控制面接到真实 WebRunner（status 报真实活跃 run，drain 走 runner.beginDrain 的排空语义）。
+  try {
+    const runnerControl = (server.runner as any)?.getRuntimeControl?.({
+      runtimeId: args.runtimeId,
+      version: args.version,
+    });
+    if (runnerControl && typeof runnerControl.getStatus === 'function') resolvedControl = runnerControl;
+  } catch (err) {
+    log(`[runtime] 接入 WebRunner 控制面失败（继续用占位控制）：${(err as Error)?.message || err}`);
+  }
   instance.state = 'active';
   instance.heartbeatAt = Date.now();
   try {

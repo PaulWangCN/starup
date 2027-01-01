@@ -24,6 +24,11 @@ export interface RuntimeInstanceState {
   drainingAt?: number;
   stoppedAt?: number;
   drainMode?: RuntimeDrainMode | null;
+  /**
+   * runtime 进程实际使用的可执行文件路径（process.execPath）。
+   * 宿主复用实例时据此判断是否跑在安装目录之外的引擎副本上（Windows 打包态 rolling 的前提）。
+   */
+  executablePath?: string;
 }
 
 /** 心跳超过该时长未刷新即视为失联（runtimeMain 每 2s 刷新一次，留足抖动余量）。 */
@@ -84,6 +89,7 @@ function normalizeInstance(raw: any): RuntimeInstanceState | null {
   };
   if (Number.isFinite(Number(raw.drainingAt))) out.drainingAt = Number(raw.drainingAt);
   if (Number.isFinite(Number(raw.stoppedAt))) out.stoppedAt = Number(raw.stoppedAt);
+  if (typeof raw.executablePath === 'string' && raw.executablePath) out.executablePath = raw.executablePath;
   return out;
 }
 
