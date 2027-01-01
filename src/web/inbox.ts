@@ -16,7 +16,7 @@ const GROUP_DEFS: Array<{ key: InboxGroup['key']; label: string; description: st
 /**
  * 全局收件箱：只接收两类内容——需要人批准的受控动作，以及总控认为有必要时主动提交的汇报。
  * 子代理的汇报只交给总控决策，并只在任务对话中展示；任务阶段变化、失败不再自动进入收件箱，
- * 唯一自动写入的汇报是 complete_task 通过只读验证、进入待验收时由系统插入的完成通知。
+ * 唯一自动写入的汇报是 submit_verification 通过只读验证、complete_task 收口进入待验收时由系统插入的完成通知。
  */
 export function buildInbox(store: Store): InboxView {
   const items: InboxItem[] = [];

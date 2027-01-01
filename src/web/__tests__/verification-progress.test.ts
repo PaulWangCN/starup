@@ -1,5 +1,5 @@
 /**
- * complete_task 只读验证进度可见性（tool_progress）回归测试：
+ * submit_verification 只读验证进度可见性（tool_progress）回归测试：
  * - 纯映射 / 节流 / 尾部补发 / 心跳 / stop 清理（注入时钟与定时器直接单测）；
  * - 编排器在验证轮运行期间向任务会话发 tool_progress，结束后不再发事件、无残留定时器。
  */
@@ -421,7 +421,7 @@ const PASS_ARGS = {
   commands: [{ command: 'npm test', exitCode: 0, evidence: 'all tests passed' }],
 };
 
-describe('complete_task 只读验证进度可见性', () => {
+describe('submit_verification 只读验证进度可见性', () => {
   test('验证轮运行期间任务会话收到 tool_progress（step 递增 / detail 反映当前工具），结束后不再有新事件', async () => {
     const { store, cwd } = setup('progress-live');
     const taskId = 'task-progress-live';
@@ -449,8 +449,10 @@ describe('complete_task 只读验证进度可见性', () => {
     const events: SessionEvent[] = [];
     const unsubscribe = runner.subscribeEvents(taskId, 0, (ev) => events.push(ev));
     try {
-      const res = await runner.workflowHooks!.completeTask!(hookCtx(taskId), { summary: '功能已完成' });
+      const res = await runner.workflowHooks!.submitVerification!(hookCtx(taskId), {});
       expect(res.success).toBe(true);
+      const done = await runner.workflowHooks!.completeTask!(hookCtx(taskId), { summary: '功能已完成' });
+      expect(done.success).toBe(true);
       const progress = events.filter((e): e is ToolProgressEvent => e.type === 'tool_progress');
       // 起始 step=0；2s 节流后分别补发「bash 全量单测」（step=2）与「read」（step=4）
       expect(progress.map((p) => p.step)).toEqual([0, 2, 4]);
@@ -496,7 +498,7 @@ describe('complete_task 只读验证进度可见性', () => {
     const events: SessionEvent[] = [];
     const unsubscribe = runner.subscribeEvents(taskId, 0, (ev) => events.push(ev));
     try {
-      const res = await runner.workflowHooks!.completeTask!(hookCtx(taskId), { summary: '功能已完成' });
+      const res = await runner.workflowHooks!.submitVerification!(hookCtx(taskId), {});
       expect(res.success).toBe(false);
       expect(reviews).toBe(2); // 首次回合 + 1 次 nudge 提醒
       const progress = events.filter((e): e is ToolProgressEvent => e.type === 'tool_progress');

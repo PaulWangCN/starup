@@ -153,6 +153,12 @@ describe('完成通知：工具描述与提示词', () => {
     expect(complete).toBeTruthy();
     expect(complete.description).toContain('任务完成，等你验收');
     expect(complete.description).toContain('无需事先用 submit_report 汇报完成');
+    expect(complete.description).toContain('先调用 submit_verification');
+    const verify = byName.get('submit_verification') as any;
+    expect(verify).toBeTruthy();
+    expect(verify.description).toContain('只读验证');
+    expect(verify.description).toContain('complete_task');
+    expect(verify.parameters.properties).toEqual({});
   });
 
   test('内置总控人设：submit_report 仅用于过程进展/风险，完成通知由系统在待验收时自动发', () => {
@@ -195,6 +201,7 @@ describe('完成通知：工具描述与提示词', () => {
     const startTurn = runner.coordinatorTurns[0];
     expect(startTurn.content).toBeNull();
     expect(startTurn.directive).toContain('complete_task');
+    expect(startTurn.directive).toContain('submit_verification');
     expect(startTurn.directive).not.toContain('submit_report → complete_task');
     expect(startTurn.directive).not.toContain('运行验证 → submit_report');
     expect(startTurn.directive).not.toContain('【开始任务】');
@@ -207,7 +214,7 @@ describe('完成通知：工具描述与提示词', () => {
     const rep = await hooks.submitReport!(hookCtx(taskId), { title: '进度同步', summary: '正在运行相关测试' });
     expect(rep.success).toBe(true);
     expect(rep.result).toContain('不要用 submit_report 宣布任务完成或等待验收');
-    expect(rep.result).toContain('任务完成通知由系统在 complete_task 只读验证通过、进入待验收后自动发送');
+    expect(rep.result).toContain('任务完成通知由系统在 submit_verification 通过只读验证、complete_task 收口进入待验收后自动发送');
     const reports = store.listReports(taskId);
     expect(reports).toHaveLength(1);
     expect(reports[0].title).toBe('进度同步');

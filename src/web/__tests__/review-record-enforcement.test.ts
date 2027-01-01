@@ -272,10 +272,11 @@ function toolCalledAfterLastUser(messages: any[], toolName: string): boolean {
   return false;
 }
 
-/** 总控：第一轮 complete_task 触发只读验证门禁，之后用纯文本收尾。 */
+/** 总控：先 submit_verification 提交只读验证（通过后留验证记录），再 complete_task 收口，最后用纯文本收尾。 */
 function coordinatorMock(label: { calls: number }): MockReply {
   label.calls += 1;
-  if (label.calls === 1) return toolCallReply('call_complete_task_1', 'complete_task', { summary: '完成任务并通过只读验证' });
+  if (label.calls === 1) return toolCallReply('call_submit_verification_1', 'submit_verification', {});
+  if (label.calls === 2) return toolCallReply('call_complete_task_1', 'complete_task', { summary: '完成任务并通过只读验证' });
   return textReply('任务已完成，等待你验收。');
 }
 
@@ -369,8 +370,8 @@ describe('只读验证（review）强制提交 record_verification', () => {
     // 上一轮的纯文本结论作为 in-run assistant 消息进入续推上下文
     expect(messagesOf(reqs[1]).some((m: any) => m?.role === 'assistant' && m?.content === REVIEW_PLAIN_TEXT)).toBe(true);
     expect(reminderCount(reqs[2])).toBe(1);
-    // 总控：complete_task + 收尾文本 2 次请求，不受 review 续推逻辑影响
-    expect(coordinatorRequests()).toHaveLength(2);
+    // 总控：submit_verification + complete_task + 收尾文本 3 次请求，不受 review 续推逻辑影响
+    expect(coordinatorRequests()).toHaveLength(3);
 
     // 提醒与中间纯文本结论都不落库：只落 record_verification 工具消息与最终收尾文本
     const run = srv.store.listTaskRuns(taskId).find((r: any) => r.kind === 'review');
