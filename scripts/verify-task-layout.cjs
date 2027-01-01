@@ -32,6 +32,10 @@ const TAB_LABELS = ['验证', '产出物'];
 const COMPOSER_BOTTOM_GAP_MAX_PX = 28;
 /** 输入框在不同滚动位置之间的允许漂移（px）：「固定」意味着漂移为 0。 */
 const PINNED_DRIFT_MAX_PX = 1;
+/** 退化模式阈值：视口高度 ≤ 此值 / 宽度 ≤ NARROW_FALLBACK_MAX_WIDTH 时，设计上退化为
+ * 「.task-page 整页滚动 + 对话卡片 sticky 贴底」（见 task.css 的 @media (max-width:1180px), (max-height:520px)）。 */
+const SHORT_VIEWPORT_MAX_HEIGHT = 520;
+const NARROW_FALLBACK_MAX_WIDTH = 1180;
 /** 滚动判定容差：scrollHeight 超出 clientHeight 超过该值才算「实际可滚」。 */
 const SCROLL_EPSILON = 2;
 /** 三个主滚动位置（断言用）；chat-* 为附加观测（只记录不断言）。 */
@@ -687,26 +691,32 @@ async function captureTabs(client, sid) {
 }
 
 /** 依据采集数据生成断言结果（--baseline 模式只记录不断言，但仍会算出来供对照）。 */
-function buildChecks(states, tabs) {
+function buildChecks(states, tabs, viewport) {
   const checks = [];
   const check = (name, pass, detail) => checks.push({ name, pass: !!pass, detail });
   const stateKeys = Object.keys(states);
+  /** 设计约定：视口宽 ≤ 1180px 或高 ≤ 520px 时退化为「.task-page 整页滚动 + 对话卡片 sticky 贴底」
+   *  （见 task.css 的 @media (max-width:1180px), (max-height:520px)）：这些尺寸下没有可分给两栏的竖向高度。 */
+  const vw = viewport ? Number(viewport.width) : 0;
+  const vh = viewport ? Number(viewport.height) : 0;
+  const fallbackViewport = (vw > 0 && vw <= NARROW_FALLBACK_MAX_WIDTH) || (vh > 0 && vh <= SHORT_VIEWPORT_MAX_HEIGHT);
   const maxDocScrollY = Math.max(0, ...stateKeys.map((k) => states[k].document.maxScrollY));
   const maxPageScrollTop = Math.max(0, ...stateKeys.map((k) => (states[k].containers['.task-page'] ? states[k].containers['.task-page'].maxScrollTop : 0)));
   const maxAncestorScroll = Math.max(0, ...stateKeys.map((k) => Math.max(0, ...(states[k].pageScrollAncestors || []).map((a) => a.maxScrollTop))));
   check(
-    '无整页滚动（document / 祖先容器 / .task-page 都不可滚）',
-    maxDocScrollY <= SCROLL_EPSILON && maxPageScrollTop <= SCROLL_EPSILON && maxAncestorScroll <= SCROLL_EPSILON,
-    `document.maxScrollY=${maxDocScrollY}, .task-page.maxScrollTop=${maxPageScrollTop}, 祖先容器 maxScrollTop=${maxAncestorScroll}（阈值 ≤ ${SCROLL_EPSILON}px）`
+    fallbackViewport
+      ? `退化视口（宽 ≤ ${NARROW_FALLBACK_MAX_WIDTH}px 或高 ≤ ${SHORT_VIEWPORT_MAX_HEIGHT}px）用 .task-page 整页滚动 + 对话卡片 sticky 贴底：document / 祖先容器仍不可滚`
+      : '无整页滚动（document / 祖先容器 / .task-page 都不可滚）',
+    maxDocScrollY <= SCROLL_EPSILON && maxAncestorScroll <= SCROLL_EPSILON && (fallbackViewport || maxPageScrollTop <= SCROLL_EPSILON),
+    `document.maxScrollY=${maxDocScrollY}, .task-page.maxScrollTop=${maxPageScrollTop}, 祖先容器 maxScrollTop=${maxAncestorScroll}（阈值 ≤ ${SCROLL_EPSILON}px${fallbackViewport ? '；退化视口允许 .task-page 滚' : ''}）`
   );
   const top = states.top || {};
   const mainScroll = top.containers ? top.containers['.task-main-scroll'] : null;
   const overview = top.containers ? top.containers['.task-overview'] : null;
+  const taskPage = top.containers ? top.containers['.task-page'] : null;
   const mainIsScroller = !!(mainScroll && mainScroll.exists && isScrollOverflow(mainScroll.overflowY));
   const overviewIsScroller = !!(overview && overview.exists && isScrollOverflow(overview.overflowY));
-  /** ≤1180px 单列退化：内容在 .task-overview 里整体滚，对话卡片 sticky 贴底（主列滚过之后会随内容滚走）。 */
-  const narrowDegrade = !mainIsScroller && overviewIsScroller;
-  const pinnedKeys = narrowDegrade ? ['top', 'chat-top', 'chat-bottom'] : stateKeys;
+  const taskPageIsScroller = !!(taskPage && taskPage.exists && isScrollOverflow(taskPage.overflowY));
   for (const key of stateKeys) {
     const st = states[key];
     if (!st) {
@@ -715,14 +725,6 @@ function buildChecks(states, tabs) {
     }
     const ta = st.textarea;
     const comp = st.composer || { exists: false };
-    if (!pinnedKeys.includes(key)) {
-      check(
-        `${key} 下输入框位置（单列退化布局：主列滚过之后允许随内容滚出视口）`,
-        true,
-        comp.exists ? `composer.bottomGap=${comp.bottomGap}px, textarea inViewport=${ta.exists ? ta.inViewport : 'n/a'}` : '未找到 .composer'
-      );
-      continue;
-    }
     // 贴底 = Composer（输入框整体，含底部发送按钮行）底边距视口底 ≤ 阈值且不越界，textarea 完整落在视口内。
     const composerPinned = comp.exists && comp.bottomGap >= -1 && comp.bottomGap <= COMPOSER_BOTTOM_GAP_MAX_PX;
     const textareaVisible = ta.exists && ta.topGap >= 0 && ta.bottomGap >= 0 && ta.inViewport;
@@ -735,8 +737,8 @@ function buildChecks(states, tabs) {
     );
   }
   // 「固定」= 输入框在任务内容/消息滚动前后位置不漂移。
-  const taTops = pinnedKeys.map((k) => (states[k] && states[k].textarea && states[k].textarea.exists ? states[k].textarea.topGap : NaN));
-  const compBottoms = pinnedKeys.map((k) => (states[k] && states[k].composer && states[k].composer.exists ? states[k].composer.bottomGap : NaN));
+  const taTops = stateKeys.map((k) => (states[k] && states[k].textarea && states[k].textarea.exists ? states[k].textarea.topGap : NaN));
+  const compBottoms = stateKeys.map((k) => (states[k] && states[k].composer && states[k].composer.exists ? states[k].composer.bottomGap : NaN));
   const drift = (arr) => (arr.some((v) => Number.isNaN(v)) ? NaN : Math.max(...arr) - Math.min(...arr));
   const taDrift = drift(taTops);
   const compDrift = drift(compBottoms);
@@ -759,22 +761,22 @@ function buildChecks(states, tabs) {
     !!(chatBottom && chatBottom.messages && Number(chatBottom.messages.chatScrollScrollTop) > 0),
     chatBottom && chatBottom.messages ? `chat-bottom 状态 chatScrollScrollTop=${chatBottom.messages.chatScrollScrollTop}` : '缺少 chat-bottom 采样'
   );
-  // 任务内容区：宽屏在 .task-main-scroll 里滚；≤1180px 单列退化时由 .task-overview 整体滚。
+  // 任务内容区：宽屏在 .task-main-scroll 里滚；退化视口（窄屏 / 极矮）由 .task-page 整页滚。
   check(
-    '任务内容区有自己的滚动容器（宽屏 .task-main-scroll；单列退化 .task-overview）',
-    mainIsScroller || overviewIsScroller,
+    '任务内容区有自己的滚动容器（宽屏 .task-main-scroll；退化视口 .task-page）',
+    mainIsScroller || (fallbackViewport && taskPageIsScroller),
     mainIsScroller
       ? `.task-main-scroll overflowY=${mainScroll.overflowY}, clientHeight=${mainScroll.clientHeight}, scrollHeight=${mainScroll.scrollHeight}, 可滚=${mainScroll.scrollable}`
-      : overviewIsScroller
-        ? `.task-overview（单列退化） overflowY=${overview.overflowY}, clientHeight=${overview.clientHeight}, scrollHeight=${overview.scrollHeight}, 可滚=${overview.scrollable}`
-        : '既没有可滚的 .task-main-scroll，也没有可滚的 .task-overview（旧版整页滚动布局？）'
+      : fallbackViewport && taskPageIsScroller
+        ? `.task-page（退化视口） overflowY=${taskPage.overflowY}, clientHeight=${taskPage.clientHeight}, scrollHeight=${taskPage.scrollHeight}, 可滚=${taskPage.scrollable}`
+        : '既没有可滚的 .task-main-scroll，也不是退化视口的 .task-page（旧版整页滚动布局？）'
   );
   const midState = states.mid;
   const midScroller =
     mainIsScroller && mainScroll.scrollable
       ? '.task-main-scroll'
-      : overviewIsScroller && overview.scrollable
-        ? '.task-overview'
+      : fallbackViewport && taskPageIsScroller && taskPage.scrollable
+        ? '.task-page'
         : null;
   if (midScroller && midState) {
     const midInfo = midState.containers[midScroller];
@@ -792,9 +794,12 @@ function buildChecks(states, tabs) {
       continue;
     }
     const box = t.tabScroll;
-    const ok = !!(box && box.exists && isScrollOverflow(box.overflowY) && box.clientHeight > 0 && t.hasContent && !t.wholePageScrollable);
+    // 退化视口（整页滚动）下 tab 内容不再自带滚动容器，但必须仍能被滚到。
+    const ok = fallbackViewport
+      ? !!(box && box.exists && box.clientHeight > 0 && t.hasContent)
+      : !!(box && box.exists && isScrollOverflow(box.overflowY) && box.clientHeight > 0 && t.hasContent && !t.wholePageScrollable);
     check(
-      `「${label}」tab 可点开且内容在自己的滚动容器里`,
+      `「${label}」tab 可点开且内容可查看${fallbackViewport ? '（退化视口：随 .task-page 整页滚动）' : '且在自己的滚动容器里'}`,
       ok,
       box && box.exists
         ? `.task-tab-scroll overflowY=${box.overflowY}, clientHeight=${box.clientHeight}, scrollHeight=${box.scrollHeight}, 可滚=${box.scrollable}, 内容存在=${t.hasContent}, 整页可滚=${t.wholePageScrollable}`
@@ -802,12 +807,12 @@ function buildChecks(states, tabs) {
     );
   }
   check(
-    '右侧面板存在独立可滚容器（单列退化时随 .task-overview 滚动）',
-    sideScrollable.length > 0 || narrowDegrade,
+    '右侧面板内容可滚到（宽屏独立可滚容器；退化视口随 .task-page 整页滚动）',
+    sideScrollable.length > 0 || (fallbackViewport && taskPageIsScroller),
     sideScrollable.length > 0
       ? sideScrollable.map((s) => `${s.tag}.${s.cls}(overflowY=${s.overflowY}, ${s.clientHeight}/${s.scrollHeight})`).join('; ')
-      : narrowDegrade
-        ? `单列退化：由 .task-overview 整体滚动（${overview.clientHeight}/${overview.scrollHeight}）`
+      : fallbackViewport && taskPageIsScroller
+        ? `退化视口：由 .task-page 整页滚动（${taskPage.clientHeight}/${taskPage.scrollHeight}）`
         : `未找到实际可滚的右侧容器；.task-col-side=${JSON.stringify(top.containers ? top.containers['.task-col-side'] : null)}`
   );
   return checks;
@@ -939,7 +944,7 @@ async function main() {
     browser = await launchBrowser(opts, tmpRoot);
     log(`无头浏览器已启动：${browser.exe}`);
     const capture = await captureLayout(browser.client, browser.sid, { ...opts, baseUrl, taskId: task.id }, artifactsDir);
-    const checks = buildChecks(capture.states, capture.tabs);
+    const checks = buildChecks(capture.states, capture.tabs, VIEWPORT);
     report = {
       mode: opts.baseline ? 'baseline' : 'assert',
       generatedAt: new Date().toISOString(),

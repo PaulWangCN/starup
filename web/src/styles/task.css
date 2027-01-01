@@ -1449,32 +1449,58 @@
 }
 
 /* ---------- 响应式 ---------- */
-/* 单列窄屏（≤1180px）：三块内容（任务内容 / 对话 / 右栏）不再瓜分竖向高度——两行 grid 在定高页面里
-   会把任务内容压成 0 高且滚不到。这里显式退化为「概览整体滚动」：任务内容与右栏恢复自然高度、
-   各自的滚动条取消，由 .task-overview 统一滚动；对话卡片保留下方消息区滚动并 sticky 贴住滚动容器底部，
-   滚到任意位置都能直接输入（滚过主列后它随内容一起滚走，不与右栏重叠）。 */
-@media (max-width: 1180px) {
-  .task-overview {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: none;
-    align-content: start;
-    align-items: start;
+/* 单列窄屏（≤1180px）或极矮视口（≤520px 高）：主列 / 右栏 / 对话已没有可分给两栏的竖向高度
+   （两行 grid 或定高面板都会把任务内容压成 0 高或把输入框挤出视口）。
+   统一退化为「整页滚动 + 对话卡片 sticky 贴住滚动视口底部」：
+   - .task-overview / .task-col-main 用 display: contents，让 任务内容 / 右栏 / 对话卡片 直接成为
+     .task-page（滚动容器）的 flex 子项；
+   - 顺序：任务内容 → 右栏 → 对话卡片；对话卡片是最后一个子项且 sticky bottom: 0，
+     所以无论滚到哪里，输入框都常驻视口底部可输入，且不会被裁切。 */
+@media (max-width: 1180px), (max-height: 520px) {
+  .task-page {
     overflow-y: auto;
-    overscroll-behavior: contain;
-    padding-right: 4px;
+    padding-bottom: 8px;
   }
-  .task-col-main,
-  .task-col-side,
-  .task-main-scroll {
+  .task-page-top {
+    max-height: none;
+    overflow: visible;
+  }
+  .task-overview,
+  .task-col-main {
+    display: contents;
+  }
+  .task-main-scroll,
+  .task-col-side {
     flex: none;
     min-height: auto;
     overflow: visible;
     padding-right: 0;
   }
-  .task-chat-card {
+  .task-main-scroll {
+    order: 1;
+  }
+  .task-col-side {
+    order: 2;
+    margin-top: 14px;
+  }
+  /* 选择器带 .task-page 前缀：基础 .task-chat-card 规则在文件后段（「任务页改版」小节），
+     需要更高优先级才能在退化模式下改掉它的 flex / max-height。 */
+  .task-page .task-chat-card {
+    order: 3;
+    flex: none;
     position: sticky;
     bottom: 0;
+    margin-top: 14px;
+    height: clamp(300px, 52vh, 640px);
+    max-height: none;
   }
+  .task-tab-scroll {
+    flex: none;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 1180px) {
   .task-col-side {
     flex-direction: row;
     flex-wrap: wrap;
