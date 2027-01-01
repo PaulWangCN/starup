@@ -360,7 +360,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
     <Button
       variant="ghost"
       size="sm"
-      icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />}
+      icon={<RefreshCw aria-hidden="true" size={13} className={cx(refreshing && 'spin')} />}
       onClick={() => void refresh()}
     >
       刷新
@@ -375,7 +375,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
             <div className="embed-head-main">
               <h2 className="embed-title">
                 <span className="embed-icon" aria-hidden="true">
-                  <BookmarkCheck size={16} />
+                  <BookmarkCheck aria-hidden="true" size={16} />
                 </span>
                 知识库
               </h2>
@@ -391,7 +391,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
           <div className="page-head-main">
             <div className="page-title-row">
               <span className="page-title-icon" aria-hidden="true">
-                <BookmarkCheck size={18} />
+                <BookmarkCheck aria-hidden="true" size={18} />
               </span>
               <h1 className="page-title">知识库</h1>
             </div>
@@ -449,7 +449,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
             </option>
           ))}
         </select>
-        <Button variant="secondary" size="sm" icon={<Search size={13} />} onClick={submitSearch}>
+        <Button variant="secondary" size="sm" icon={<Search aria-hidden="true" size={13} />} onClick={submitSearch}>
           搜索
         </Button>
         {filtered && (
@@ -457,7 +457,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
             清除筛选
           </button>
         )}
-        <Button variant="secondary" size="sm" icon={<Plus size={13} />} onClick={openNoteModal}>
+        <Button variant="secondary" size="sm" icon={<Plus aria-hidden="true" size={13} />} onClick={openNoteModal}>
           添加笔记
         </Button>
         <span className="kb-total">
@@ -474,7 +474,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
         </div>
       ) : documents.length === 0 ? (
         <EmptyState
-          icon={<BookmarkCheck size={24} />}
+          icon={<BookmarkCheck aria-hidden="true" size={24} />}
           title={filtered ? '没有匹配的知识条目' : '知识库还是空的'}
           description={
             filtered
@@ -512,7 +512,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
                       title={isExpanded ? '收起详情' : '查看详情'}
                       onClick={() => toggleExpand(doc)}
                     >
-                      {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                      {isExpanded ? <ChevronDown aria-hidden="true" size={15} /> : <ChevronRight aria-hidden="true" size={15} />}
                     </button>
                     <div className="kb-card-main">
                       <div className="kb-card-title-row">
@@ -556,7 +556,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
                           onClick={() => void revalidateDoc(doc)}
                           title="重新检查链接可用性与内容变化"
                         >
-                          <RefreshCw size={12} className={cx(revalidating && 'spin')} />
+                          <RefreshCw aria-hidden="true" size={12} className={cx(revalidating && 'spin')} />
                           {revalidating ? '复核中…' : '复核'}
                         </button>
                       )}
@@ -566,7 +566,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
                         disabled={toggling || !!busy}
                         onClick={() => void toggleDocStatus(doc)}
                       >
-                        {invalid ? <RotateCcw size={12} /> : <ShieldOff size={12} />}
+                        {invalid ? <RotateCcw aria-hidden="true" size={12} /> : <ShieldOff aria-hidden="true" size={12} />}
                         {invalid ? '恢复' : '标失效'}
                       </button>
                       <button
@@ -578,7 +578,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
                           setPendingDelete(doc);
                         }}
                       >
-                        <Trash2 size={12} />
+                        <Trash2 aria-hidden="true" size={12} />
                         删除
                       </button>
                     </div>
@@ -718,7 +718,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
             <Button onClick={() => setNoteOpen(false)} disabled={noteSaving}>
               取消
             </Button>
-            <Button variant="primary" icon={<Plus size={14} />} loading={noteSaving} onClick={() => void submitNote()}>
+            <Button variant="primary" icon={<Plus aria-hidden="true" size={14} />} loading={noteSaving} onClick={() => void submitNote()}>
               保存笔记
             </Button>
           </>

@@ -106,11 +106,11 @@ export function WorkspacePreflightModal({ target, onClose }: { target: Preflight
           <Button variant="secondary" onClick={onClose} disabled={preparing}>
             关闭
           </Button>
-          <Button variant="secondary" icon={<RefreshCw size={13} />} onClick={() => setTick((t) => t + 1)} disabled={busy || !target}>
+          <Button variant="secondary" icon={<RefreshCw aria-hidden="true" size={13} />} onClick={() => setTick((t) => t + 1)} disabled={busy || !target}>
             重新检查
           </Button>
           {installAction && (
-            <Button variant="primary" icon={<Wrench size={13} />} loading={preparing} disabled={busy} onClick={() => void prepare()}>
+            <Button variant="primary" icon={<Wrench aria-hidden="true" size={13} />} loading={preparing} disabled={busy} onClick={() => void prepare()}>
               {preparing ? '正在安装依赖…' : `准备依赖（${preflight?.packageManager ?? 'npm'}）`}
             </Button>
           )}
@@ -120,7 +120,7 @@ export function WorkspacePreflightModal({ target, onClose }: { target: Preflight
       <div className="preflight-dialog">
         {target && (
           <div className="preflight-target">
-            <ShieldCheck size={17} />
+            <ShieldCheck aria-hidden="true" size={17} />
             <div>
               <strong>{target.name}</strong>
               <span title={target.path}>{target.path}</span>
@@ -129,7 +129,7 @@ export function WorkspacePreflightModal({ target, onClose }: { target: Preflight
         )}
         {error && (
           <div className="task-error-banner" role="alert">
-            <AlertTriangle size={14} /> {error}
+            <AlertTriangle aria-hidden="true" size={14} /> {error}
           </div>
         )}
         {loading && !preflight ? (
@@ -139,7 +139,7 @@ export function WorkspacePreflightModal({ target, onClose }: { target: Preflight
         ) : preflight ? (
           <>
             <div className={cx('preflight-summary', preflight.ready ? 'is-ok' : 'is-warn')}>
-              {preflight.ready ? <Check size={16} /> : <AlertTriangle size={16} />}
+              {preflight.ready ? <Check aria-hidden="true" size={16} /> : <AlertTriangle aria-hidden="true" size={16} />}
               <div>
                 <strong>{preflight.ready ? '环境已就绪，可以交给 AI 开发' : preflight.summary}</strong>
                 <span>
@@ -153,7 +153,7 @@ export function WorkspacePreflightModal({ target, onClose }: { target: Preflight
               {preflight.checks.map((c) => (
                 <li key={c.id} className={cx('is-' + c.status)}>
                   <span className="preflight-check-icon" aria-hidden="true">
-                    {c.status === 'pass' ? <Check size={15} /> : c.status === 'warn' ? <AlertTriangle size={15} /> : <X size={15} />}
+                    {c.status === 'pass' ? <Check aria-hidden="true" size={15} /> : c.status === 'warn' ? <AlertTriangle aria-hidden="true" size={15} /> : <X aria-hidden="true" size={15} />}
                   </span>
                   <div>
                     <div className="preflight-check-title">
@@ -169,14 +169,14 @@ export function WorkspacePreflightModal({ target, onClose }: { target: Preflight
             {installAction && !preparing && (
               <div className="preflight-action-card">
                 <div className="preflight-action-head">
-                  <Wrench size={14} />
+                  <Wrench aria-hidden="true" size={14} />
                   <strong>准备依赖</strong>
                   <span>只执行下面这条固定的安装命令，不会改动源码或提交代码。</span>
                 </div>
                 <div className="preflight-command">
                   <code>{installAction.command}</code>
                   <button type="button" title="复制命令" aria-label="复制安装命令" onClick={() => void copy(installAction.command)}>
-                    <Copy size={13} />
+                    <Copy aria-hidden="true" size={13} />
                   </button>
                 </div>
               </div>
@@ -189,14 +189,14 @@ export function WorkspacePreflightModal({ target, onClose }: { target: Preflight
             {otherActions.map((a) => (
               <div className="preflight-action-card" key={a.id}>
                 <div className="preflight-action-head">
-                  <AlertTriangle size={14} />
+                  <AlertTriangle aria-hidden="true" size={14} />
                   <strong>{a.label}</strong>
                   <span>{a.description}</span>
                 </div>
                 <div className="preflight-command">
                   <code>{a.command}</code>
                   <button type="button" title="复制命令" aria-label={`复制「${a.label}」命令`} onClick={() => void copy(a.command)}>
-                    <Copy size={13} />
+                    <Copy aria-hidden="true" size={13} />
                   </button>
                 </div>
               </div>

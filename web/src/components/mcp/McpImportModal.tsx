@@ -104,7 +104,7 @@ export function McpImportModal({ open, onClose, onImported }: McpImportModalProp
   const footer = noCandidates || error ? (
     <>
       <span className="modal-foot-note">导入后服务为已启用、已停止状态，不自动启动</span>
-      <Button variant="secondary" onClick={() => void load()} disabled={loading} icon={<RefreshCw size={14} />}>
+      <Button variant="secondary" onClick={() => void load()} disabled={loading} icon={<RefreshCw aria-hidden="true" size={14} />}>
         重新读取
       </Button>
       <Button variant="primary" onClick={onClose}>
@@ -121,7 +121,7 @@ export function McpImportModal({ open, onClose, onImported }: McpImportModalProp
       </Button>
       <Button
         variant="primary"
-        icon={<Download size={14} />}
+        icon={<Download aria-hidden="true" size={14} />}
         loading={importing}
         disabled={loading || selectedNames.length === 0}
         onClick={() => void doImport()}
@@ -156,7 +156,7 @@ export function McpImportModal({ open, onClose, onImported }: McpImportModalProp
       ) : noCandidates ? (
         <EmptyState
           compact
-          icon={<FolderSearch size={24} />}
+          icon={<FolderSearch aria-hidden="true" size={24} />}
           title="未找到 OpenCode MCP 配置"
           description={
             <>
@@ -220,7 +220,7 @@ export function McpImportModal({ open, onClose, onImported }: McpImportModalProp
                   onClick={() => toggle(c.name)}
                 >
                   <span className={cx('pick-check', isSel && 'is-checked')} aria-hidden="true">
-                    {isSel && <Check size={12} strokeWidth={3} />}
+                    {isSel && <Check aria-hidden="true" size={12} strokeWidth={3} />}
                   </span>
                   <span className="import-row-main">
                     <span className="import-row-title">

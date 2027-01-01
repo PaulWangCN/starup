@@ -196,7 +196,7 @@ export function SubagentModelPanel({ settings, onSettings }: Props) {
             <Button
               variant="ghost"
               size="sm"
-              icon={<RefreshCw size={13} />}
+              icon={<RefreshCw aria-hidden="true" size={13} />}
               disabled={saving || loading}
               onClick={() => void load()}
             >

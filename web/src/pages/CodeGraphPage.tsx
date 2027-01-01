@@ -92,21 +92,21 @@ interface ActivityMeta {
 /** 按 kind 关键词映射活动类型（后端可能给出 search / sync / rebuild / map / reference / context 等）。 */
 function activityMeta(kind: string | null | undefined): ActivityMeta {
   const k = String(kind ?? '').toLowerCase();
-  if (k.includes('search')) return { label: '检索', tone: 'accent', icon: <Search size={11} /> };
-  if (k.includes('reference')) return { label: '引用', tone: 'purple', icon: <Link2 size={11} /> };
-  if (k.includes('context')) return { label: '上下文', tone: 'accent', icon: <FileCode2 size={11} /> };
-  if (k.includes('repo') || k.includes('map')) return { label: '仓库地图', tone: 'purple', icon: <MapIcon size={11} /> };
+  if (k.includes('search')) return { label: '检索', tone: 'accent', icon: <Search aria-hidden="true" size={11} /> };
+  if (k.includes('reference')) return { label: '引用', tone: 'purple', icon: <Link2 aria-hidden="true" size={11} /> };
+  if (k.includes('context')) return { label: '上下文', tone: 'accent', icon: <FileCode2 aria-hidden="true" size={11} /> };
+  if (k.includes('repo') || k.includes('map')) return { label: '仓库地图', tone: 'purple', icon: <MapIcon aria-hidden="true" size={11} /> };
   if (k.includes('rebuild') || k.includes('index') || k.includes('build')) {
-    return { label: '重建', tone: 'success', icon: <Database size={11} /> };
+    return { label: '重建', tone: 'success', icon: <Database aria-hidden="true" size={11} /> };
   }
-  if (k.includes('sync')) return { label: '同步', tone: 'success', icon: <RefreshCw size={11} /> };
+  if (k.includes('sync')) return { label: '同步', tone: 'success', icon: <RefreshCw aria-hidden="true" size={11} /> };
   if (k.includes('config') || k.includes('setting')) {
-    return { label: '设置', tone: 'neutral', icon: <SlidersHorizontal size={11} /> };
+    return { label: '设置', tone: 'neutral', icon: <SlidersHorizontal aria-hidden="true" size={11} /> };
   }
   if (k.includes('error') || k.includes('fail') || k.includes('warn')) {
-    return { label: '异常', tone: 'warn', icon: <AlertTriangle size={11} /> };
+    return { label: '异常', tone: 'warn', icon: <AlertTriangle aria-hidden="true" size={11} /> };
   }
-  return { label: kind ? String(kind) : '事件', tone: 'neutral', icon: <Activity size={11} /> };
+  return { label: kind ? String(kind) : '事件', tone: 'neutral', icon: <Activity aria-hidden="true" size={11} /> };
 }
 
 const USAGE_CELLS: { key: keyof CodeGraphStatus['usage']; label: string; hint: string }[] = [
@@ -632,7 +632,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
     <div className="cg-actions" role="group" aria-label="索引操作">
       <Button
         variant="secondary"
-        icon={<RefreshCw size={14} />}
+        icon={<RefreshCw aria-hidden="true" size={14} />}
         loading={busy === 'refresh'}
         disabled={!wsId || !!busy || statusLoading}
         onClick={() => void onRefresh()}
@@ -641,7 +641,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
       </Button>
       <Button
         variant="secondary"
-        icon={<GitBranch size={14} />}
+        icon={<GitBranch aria-hidden="true" size={14} />}
         loading={busy === 'sync' || (syncing && !busy)}
         disabled={!wsId || !!busy || !hasIndex || syncing}
         onClick={() => void onSync()}
@@ -651,7 +651,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
       </Button>
       <Button
         variant="primary"
-        icon={<Sparkles size={14} />}
+        icon={<Sparkles aria-hidden="true" size={14} />}
         loading={busy === 'rebuild'}
         disabled={!wsId || !!busy || syncing}
         onClick={() => void onRebuild()}
@@ -671,7 +671,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
             <div className="embed-head-main">
               <h2 className="embed-title">
                 <span className="embed-icon" aria-hidden="true">
-                  <Network size={16} />
+                  <Network aria-hidden="true" size={16} />
                 </span>
                 代码图谱
               </h2>
@@ -717,11 +717,11 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
       ) : workspaces.length === 0 ? (
         <div className="cg-panel cg-center-panel">
           <EmptyState
-            icon={<FolderTree size={26} />}
+            icon={<FolderTree aria-hidden="true" size={26} />}
             title="还没有可索引的工作区"
             description="先在「对话」或系统设置里添加一个本地工作区，再回来为它建立代码索引。"
             action={
-              <Button variant="secondary" icon={<RefreshCw size={14} />} onClick={() => void loadBoot()}>
+              <Button variant="secondary" icon={<RefreshCw aria-hidden="true" size={14} />} onClick={() => void loadBoot()}>
                 重新加载
               </Button>
             }
@@ -768,7 +768,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
               <ul className="cg-hero-points">
                 <li>
                   <span className="cg-point-ico">
-                    <ShieldCheck size={15} />
+                    <ShieldCheck aria-hidden="true" size={15} />
                   </span>
                   <div>
                     <strong>零外部请求</strong>
@@ -777,7 +777,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
                 </li>
                 <li>
                   <span className="cg-point-ico">
-                    <Zap size={15} />
+                    <Zap aria-hidden="true" size={15} />
                   </span>
                   <div>
                     <strong>增量且只读</strong>
@@ -786,7 +786,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
                 </li>
                 <li>
                   <span className="cg-point-ico">
-                    <Gauge size={15} />
+                    <Gauge aria-hidden="true" size={15} />
                   </span>
                   <div>
                     <strong>省下上下文</strong>
@@ -797,7 +797,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
               <div className="cg-hero-actions">
                 <Button
                   variant="primary"
-                  icon={<Sparkles size={15} />}
+                  icon={<Sparkles aria-hidden="true" size={15} />}
                   loading={busy === 'rebuild' || rebuildingIndex}
                   disabled={!!busy || syncing}
                   onClick={() => void onRebuild()}
@@ -825,7 +825,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
               <div className="cg-panel-head">
                 <div>
                   <h2>
-                    <ArrowRight size={15} />
+                    <ArrowRight aria-hidden="true" size={15} />
                     建立索引后会发生什么
                   </h2>
                   <p>只读、本地、可随时重建；关闭开关后会停止提供代码检索工具，索引数据仍保留。</p>
@@ -894,7 +894,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
                   aria-label="复制仓库路径"
                   title="复制仓库路径"
                 >
-                  {copied ? <Check size={12} /> : <Copy size={12} />}
+                  {copied ? <Check aria-hidden="true" size={12} /> : <Copy aria-hidden="true" size={12} />}
                 </button>
               </span>
               <span className="cg-ribbon-badges">
@@ -925,7 +925,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
             <article className="cg-stat is-hero">
               <div className="cg-stat-top">
                 <span className="cg-stat-ico">
-                  <FileCode2 size={14} />
+                  <FileCode2 aria-hidden="true" size={14} />
                 </span>
                 <span className="cg-stat-label">已索引文件</span>
               </div>
@@ -963,7 +963,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
             <article className="cg-stat" style={{ animationDelay: '40ms' }}>
               <div className="cg-stat-top">
                 <span className="cg-stat-ico">
-                  <Braces size={14} />
+                  <Braces aria-hidden="true" size={14} />
                 </span>
                 <span className="cg-stat-label">代码行数</span>
               </div>
@@ -976,7 +976,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
             <article className="cg-stat" style={{ animationDelay: '80ms' }}>
               <div className="cg-stat-top">
                 <span className="cg-stat-ico">
-                  <Hash size={14} />
+                  <Hash aria-hidden="true" size={14} />
                 </span>
                 <span className="cg-stat-label">符号</span>
               </div>
@@ -989,7 +989,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
             <article className="cg-stat" style={{ animationDelay: '120ms' }}>
               <div className="cg-stat-top">
                 <span className="cg-stat-ico">
-                  <Waypoints size={14} />
+                  <Waypoints aria-hidden="true" size={14} />
                 </span>
                 <span className="cg-stat-label">依赖关系</span>
               </div>
@@ -1005,7 +1005,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
             >
               <div className="cg-stat-top">
                 <span className="cg-stat-ico">
-                  {status.parseErrors > 0 || status.truncated ? <AlertTriangle size={14} /> : <ShieldCheck size={14} />}
+                  {status.parseErrors > 0 || status.truncated ? <AlertTriangle aria-hidden="true" size={14} /> : <ShieldCheck aria-hidden="true" size={14} />}
                 </span>
                 <span className="cg-stat-label">解析健康</span>
               </div>
@@ -1020,7 +1020,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
             <article className="cg-stat is-save" style={{ animationDelay: '200ms' }}>
               <div className="cg-stat-top">
                 <span className="cg-stat-ico">
-                  <Zap size={14} />
+                  <Zap aria-hidden="true" size={14} />
                 </span>
                 <span className="cg-stat-label">估算节省</span>
               </div>
@@ -1039,7 +1039,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
             <div className="cg-panel-head cg-graph-head">
               <div>
                 <h2>
-                  <Network size={15} />
+                  <Network aria-hidden="true" size={15} />
                   仓库依赖图谱
                 </h2>
                 <p>
@@ -1099,11 +1099,11 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
             ) : (
               <EmptyState
                 compact
-                icon={<Network size={24} />}
+                icon={<Network aria-hidden="true" size={24} />}
                 title="图谱里还没有可以展示的文件"
                 description="索引已完成，但没有返回任何节点。可以尝试增量同步或重建索引；如果仓库里只有被忽略的文件，也可能得到空图谱。"
                 action={
-                  <Button variant="secondary" size="sm" icon={<RefreshCw size={13} />} onClick={() => void loadGraph(wsId, null)}>
+                  <Button variant="secondary" size="sm" icon={<RefreshCw aria-hidden="true" size={13} />} onClick={() => void loadGraph(wsId, null)}>
                     重新加载图谱
                   </Button>
                 }
@@ -1134,7 +1134,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
             <section className="cg-panel cg-mini-card cg-lang-card" aria-label="语言构成">
               <div className="cg-mini-head">
                 <h3>
-                  <Layers size={14} />
+                  <Layers aria-hidden="true" size={14} />
                   语言构成
                 </h3>
                 <span>{langInfo.kinds > 0 ? `${langInfo.kinds} 种语言` : '暂无统计'}</span>
@@ -1179,7 +1179,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
             <section className="cg-panel cg-mini-card cg-usage-card" aria-label="索引使用统计">
               <div className="cg-mini-head">
                 <h3>
-                  <Gauge size={14} />
+                  <Gauge aria-hidden="true" size={14} />
                   索引使用
                 </h3>
                 <span>累计</span>
@@ -1204,7 +1204,7 @@ export function CodeGraphPage({ embedded = false }: { embedded?: boolean } = {})
             <section className="cg-panel cg-mini-card cg-activity-card" aria-label="最近活动">
               <div className="cg-mini-head">
                 <h3>
-                  <History size={14} />
+                  <History aria-hidden="true" size={14} />
                   最近活动
                 </h3>
                 <span>{activity.length > 0 ? `最近 ${activity.length} 条` : '新 → 旧'}</span>

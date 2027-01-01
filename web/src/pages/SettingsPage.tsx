@@ -63,7 +63,7 @@ function CopyButton({ text, label, onCopied, onFailed }: { text: string; label: 
         else onFailed();
       }}
     >
-      <Copy size={13} />
+      <Copy aria-hidden="true" size={13} />
     </IconButton>
   );
 }
@@ -519,7 +519,7 @@ export function SettingsPage() {
         <div className="page-head-main">
           <div className="page-title-row">
             <span className="page-title-icon" aria-hidden="true">
-              <Settings size={18} />
+              <Settings aria-hidden="true" size={18} />
             </span>
             <h1 className="page-title">设置</h1>
           </div>
@@ -527,7 +527,7 @@ export function SettingsPage() {
         </div>
         <div className="page-actions">
           <IconButton label="刷新设置" variant="ghost" onClick={refreshAll} loading={loading}>
-            <RefreshCw size={15} />
+            <RefreshCw aria-hidden="true" size={15} />
           </IconButton>
         </div>
       </div>
@@ -707,7 +707,7 @@ export function SettingsPage() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          icon={<RefreshCw size={13} className={grantsLoading ? 'spin' : undefined} />}
+                          icon={<RefreshCw aria-hidden="true" size={13} className={grantsLoading ? 'spin' : undefined} />}
                           onClick={() => void loadGrants()}
                           disabled={grantsLoading}
                         >
@@ -733,7 +733,7 @@ export function SettingsPage() {
                       <div className="wt-empty">
                         <EmptyState
                           compact
-                          icon={<ShieldCheck size={26} />}
+                          icon={<ShieldCheck aria-hidden="true" size={26} />}
                           title={showInactiveGrants && inactiveGrants.length > 0 ? '暂无有效的授权' : '还没有记住任何授权'}
                           description="当某个操作反复需要你确认时，可以在审批卡片上选择作用域授权；之后同类操作会自动放行并留下审计记录，随时可以在这里撤销。"
                         />
@@ -776,7 +776,7 @@ export function SettingsPage() {
                                 <Button
                                   variant="danger-ghost"
                                   size="sm"
-                                  icon={<Trash2 size={13} />}
+                                  icon={<Trash2 aria-hidden="true" size={13} />}
                                   loading={revokingGrant === g.id}
                                   disabled={revokingGrant !== null}
                                   onClick={() => void revokeGrant(g)}
@@ -830,7 +830,7 @@ export function SettingsPage() {
                       <Button
                         variant="secondary"
                         size="sm"
-                        icon={<FolderOpen size={14} />}
+                        icon={<FolderOpen aria-hidden="true" size={14} />}
                         disabled={savingRoot}
                         onClick={() => setFsOpen(true)}
                       >
@@ -885,7 +885,7 @@ export function SettingsPage() {
                         </span>
                         <span className="theme-card-desc">低亮度黑灰层级，适合长时间专注</span>
                         <span className={cx('theme-card-check', preference === 'dark' && 'is-on')} aria-hidden="true">
-                          {preference === 'dark' && <Check size={13} strokeWidth={3} />}
+                          {preference === 'dark' && <Check aria-hidden="true" size={13} strokeWidth={3} />}
                         </span>
                       </span>
                     </button>
@@ -917,7 +917,7 @@ export function SettingsPage() {
                         </span>
                         <span className="theme-card-desc">明亮白底与清晰边框，适合白天与投屏</span>
                         <span className={cx('theme-card-check', preference === 'light' && 'is-on')} aria-hidden="true">
-                          {preference === 'light' && <Check size={13} strokeWidth={3} />}
+                          {preference === 'light' && <Check aria-hidden="true" size={13} strokeWidth={3} />}
                         </span>
                       </span>
                     </button>
@@ -949,7 +949,7 @@ export function SettingsPage() {
                         </span>
                         <span className="theme-card-desc">跟随操作系统的深浅色设置自动切换</span>
                         <span className={cx('theme-card-check', preference === 'system' && 'is-on')} aria-hidden="true">
-                          {preference === 'system' && <Check size={13} strokeWidth={3} />}
+                          {preference === 'system' && <Check aria-hidden="true" size={13} strokeWidth={3} />}
                         </span>
                       </span>
                     </button>
@@ -1089,7 +1089,7 @@ export function SettingsPage() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              icon={<ArrowUpCircle size={13} />}
+                              icon={<ArrowUpCircle aria-hidden="true" size={13} />}
                               onClick={() => update?.openPanel()}
                             >
                               查看更新
@@ -1098,7 +1098,7 @@ export function SettingsPage() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              icon={<RefreshCw size={13} />}
+                              icon={<RefreshCw aria-hidden="true" size={13} />}
                               loading={updateChecking}
                               disabled={updateChecking || !update}
                               onClick={() => void update?.checkNow()}
@@ -1124,7 +1124,7 @@ export function SettingsPage() {
                           <Button
                             variant="ghost"
                             size="sm"
-                            icon={<FolderOpen size={13} />}
+                            icon={<FolderOpen aria-hidden="true" size={13} />}
                             loading={openingDir === 'data'}
                             onClick={() => void handleOpenDir('data')}
                           >
@@ -1147,7 +1147,7 @@ export function SettingsPage() {
                           <Button
                             variant="ghost"
                             size="sm"
-                            icon={<FolderOpen size={13} />}
+                            icon={<FolderOpen aria-hidden="true" size={13} />}
                             loading={openingDir === 'logs'}
                             onClick={() => void handleOpenDir('logs')}
                           >

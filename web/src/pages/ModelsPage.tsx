@@ -219,11 +219,11 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
     <>
       <IconButton
         label="刷新模型配置"
-        icon={refreshing ? <Spinner size={15} /> : <RefreshCw size={15} />}
+        icon={refreshing ? <Spinner size={15} /> : <RefreshCw aria-hidden="true" size={15} />}
         onClick={() => void refresh()}
         disabled={refreshing}
       />
-      <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
+      <Button variant="primary" icon={<Plus aria-hidden="true" size={15} />} onClick={openCreate}>
         添加模型配置
       </Button>
     </>
@@ -254,7 +254,7 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
           <div className="page-head-main">
             <div className="page-title-row">
               <span className="page-title-icon" aria-hidden="true">
-                <Cpu size={20} />
+                <Cpu aria-hidden="true" size={20} />
               </span>
               <h1 className="page-title">模型</h1>
               {data && <span className="count-chip">共 {providers.length} 个配置</span>}
@@ -275,7 +275,7 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
           {defaultProvider && defaultModel ? (
             <>
               <span className="global-default-icon" aria-hidden="true">
-                <Zap size={16} />
+                <Zap aria-hidden="true" size={16} />
               </span>
               <div className="global-default-main">
                 <span className="global-default-label">全局默认模型</span>
@@ -292,7 +292,7 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
           ) : (
             <>
               <span className="global-default-icon" aria-hidden="true">
-                <AlertTriangle size={16} />
+                <AlertTriangle aria-hidden="true" size={16} />
               </span>
               <div className="global-default-main">
                 <span className="global-default-label">
@@ -329,11 +329,11 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
       ) : providers.length === 0 ? (
         <div className="page-surface">
           <EmptyState
-            icon={<Cpu size={26} />}
+            icon={<Cpu aria-hidden="true" size={26} />}
             title="还没有模型配置"
             description="添加模型供应商与 API Key 后，会自动从厂商接口获取当前可用的最新模型；设为全局默认即可在对话、任务与 Agent 中使用。"
             action={
-              <Button variant="primary" icon={<Plus size={15} />} onClick={openCreate}>
+              <Button variant="primary" icon={<Plus aria-hidden="true" size={15} />} onClick={openCreate}>
                 添加模型配置
               </Button>
             }
@@ -467,7 +467,7 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
                     aria-pressed={isDefault}
                     icon={
                       busyType === 'activate' ? undefined : (
-                        <Star
+                        <Star aria-hidden="true"
                           size={13}
                           className={cx(isDefault && 'star-default-icon')}
                           fill={isDefault ? 'currentColor' : 'none'}
@@ -491,7 +491,7 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
                   <Button
                     variant="secondary"
                     size="sm"
-                    icon={busyType === 'test' ? undefined : <Plug size={13} />}
+                    icon={busyType === 'test' ? undefined : <Plug aria-hidden="true" size={13} />}
                     loading={busyType === 'test'}
                     disabled={!!action && busyType !== 'test'}
                     title="用已保存的 Key 访问厂家 /models 验证连通性"
@@ -502,7 +502,7 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
                   <Button
                     variant="secondary"
                     size="sm"
-                    icon={busyType === 'fetch' ? undefined : <RefreshCw size={13} />}
+                    icon={busyType === 'fetch' ? undefined : <RefreshCw aria-hidden="true" size={13} />}
                     loading={busyType === 'fetch'}
                     disabled={!!action && busyType !== 'fetch'}
                     title="从厂商接口刷新模型列表并保存：移除已下线模型，保留手动添加项"
@@ -513,7 +513,7 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
                   <Button
                     variant="secondary"
                     size="sm"
-                    icon={<Pencil size={13} />}
+                    icon={<Pencil aria-hidden="true" size={13} />}
                     disabled={!!action}
                     onClick={() => openEdit(p)}
                   >
@@ -521,7 +521,7 @@ export function ModelsPage({ embedded = false }: { embedded?: boolean } = {}) {
                   </Button>
                   <IconButton
                     label={`删除模型配置 ${p.name}`}
-                    icon={<Trash2 size={15} />}
+                    icon={<Trash2 aria-hidden="true" size={15} />}
                     variant="danger-ghost"
                     disabled={!!action}
                     onClick={() => requestDelete(p)}

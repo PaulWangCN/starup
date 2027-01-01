@@ -94,7 +94,7 @@ export function UpdatePill() {
       icon = <Pause size={15} strokeWidth={1.9} aria-hidden="true" />;
       side = (
         <span className="update-pill-play" aria-hidden="true">
-          <Play size={11} strokeWidth={2.2} />
+          <Play aria-hidden="true" size={11} strokeWidth={2.2} />
         </span>
       );
       break;

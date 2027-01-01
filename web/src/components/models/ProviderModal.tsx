@@ -481,6 +481,7 @@ export function ProviderModal({ open, provider, modelCatalog, onClose, onSaved }
                   value={presetQuery}
                   onChange={(e) => setPresetQuery(e.target.value)}
                   placeholder="搜索平台或模型，例如 Kimi、GLM、qwen"
+                  aria-label="搜索平台或模型"
                 />
               </div>
               <Select
@@ -580,7 +581,7 @@ export function ProviderModal({ open, provider, modelCatalog, onClose, onSaved }
               autoComplete="off"
             />
             <IconButton label={showKey ? '隐藏 Key' : '显示 Key'} onClick={() => setShowKey((s) => !s)}>
-              {showKey ? <EyeOff size={16} /> : <Eye size={16} />}
+              {showKey ? <EyeOff aria-hidden="true" size={16} /> : <Eye aria-hidden="true" size={16} />}
             </IconButton>
           </div>
         </Field>
@@ -619,8 +620,8 @@ export function ProviderModal({ open, provider, modelCatalog, onClose, onSaved }
               </div>
             )}
             <div className="model-editor-default">
-              <span className="model-editor-default-label"><Star size={12} fill="currentColor" /> 默认模型</span>
-              <Select value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)}>
+              <span className="model-editor-default-label"><Star aria-hidden="true" size={12} fill="currentColor" /> 默认模型</span>
+              <Select value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)} aria-label="默认模型">
                 {!models.length && <option value="">尚无模型</option>}
                 {models.map((m) => <option key={m.id} value={m.id}>{m.id}{m.name ? `（${m.name}）` : ''}</option>)}
               </Select>
@@ -639,7 +640,7 @@ export function ProviderModal({ open, provider, modelCatalog, onClose, onSaved }
                       onClick={() => setDefaultModel(m.id)}
                       aria-label={`将 ${m.id} 设为默认模型`}
                     >
-                      <Star size={11} fill={m.id === defaultModel ? 'currentColor' : 'none'} />
+                      <Star aria-hidden="true" size={11} fill={m.id === defaultModel ? 'currentColor' : 'none'} />
                     </button>
                     <span className="model-chip-text mono">{m.id}</span>
                     {m.source === 'manual' && <span className="model-chip-source">手动</span>}
@@ -679,8 +680,9 @@ export function ProviderModal({ open, provider, modelCatalog, onClose, onSaved }
                       className="model-chip-remove"
                       onClick={() => removeModel(m.id)}
                       aria-label={`移除模型 ${m.id}`}
+                      title={`移除模型 ${m.id}`}
                     >
-                      <X size={11} />
+                      <X aria-hidden="true" size={11} />
                     </button>
                   </span>
                   );
@@ -698,13 +700,14 @@ export function ProviderModal({ open, provider, modelCatalog, onClose, onSaved }
                   }
                 }}
                 placeholder="手动添加模型 ID，例如 my-finetuned-model"
+                aria-label="手动添加模型 ID"
                 mono
               />
-              <Button icon={<Plus size={14} />} onClick={addModel} disabled={!newModelId.trim()}>添加</Button>
+              <Button icon={<Plus aria-hidden="true" size={14} />} onClick={addModel} disabled={!newModelId.trim()}>添加</Button>
             </div>
             <div className="model-fetch-row">
               <Button
-                icon={<RefreshCw size={14} />}
+                icon={<RefreshCw aria-hidden="true" size={14} />}
                 loading={fetching}
                 disabled={fetching || (requiresKey && !apiKey.trim() && !usesSavedKey)}
                 onClick={() =>

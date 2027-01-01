@@ -656,7 +656,7 @@ export function GraphCanvas({ data, loading = false, onFocusNode, className }: G
       </svg>
 
       <div className="cg-stage-hint" aria-hidden="true">
-        <MousePointer2 size={11} />
+        <MousePointer2 aria-hidden="true" size={11} />
         <span>悬停高亮相邻 · 点击锁定详情 · 双击聚焦</span>
       </div>
 
@@ -678,7 +678,7 @@ export function GraphCanvas({ data, loading = false, onFocusNode, className }: G
                 title="取消选中"
                 onClick={() => setSelectedId(null)}
               >
-                <X size={14} />
+                <X aria-hidden="true" size={14} />
               </button>
             )}
           </div>
@@ -732,7 +732,7 @@ export function GraphCanvas({ data, loading = false, onFocusNode, className }: G
               <Button
                 size="sm"
                 variant="secondary"
-                icon={<RotateCcw size={12} />}
+                icon={<RotateCcw aria-hidden="true" size={12} />}
                 loading={focusBusy === '__global__'}
                 onClick={() => void runFocus(null)}
               >
@@ -742,7 +742,7 @@ export function GraphCanvas({ data, loading = false, onFocusNode, className }: G
               <Button
                 size="sm"
                 variant="primary"
-                icon={<Crosshair size={12} />}
+                icon={<Crosshair aria-hidden="true" size={12} />}
                 loading={focusBusy === detailNode.path}
                 onClick={() => void runFocus(detailNode.path)}
               >

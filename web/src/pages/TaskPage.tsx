@@ -587,7 +587,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     return (
       <div className="task-page">
         <div className="task-loading">
-          <Loader2 size={18} className="spin" /> 正在加载任务…
+          <Loader2 aria-hidden="true" size={18} className="spin" /> 正在加载任务…
         </div>
       </div>
     );
@@ -597,7 +597,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     return (
       <div className="task-page">
         <div className="task-empty">
-          <AlertTriangle size={22} />
+          <AlertTriangle aria-hidden="true" size={22} />
           <p>{error}</p>
           <Button variant="secondary" onClick={() => navigate('/board')}>
             返回看板
@@ -613,7 +613,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         <div className="task-head-top">
           <div className="task-crumbs">
             <button type="button" className="task-back" onClick={() => navigate('/board')}>
-              <ArrowLeft size={15} /> 看板
+              <ArrowLeft aria-hidden="true" size={15} /> 看板
             </button>
             <span className="task-crumb-sep">/</span>
             <button type="button" className="task-crumb-link" onClick={() => navigate('/chat')} title="打开工作区与对话">
@@ -626,7 +626,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
           </div>
           <div className="task-head-tools">
             <button type="button" className="task-back" onClick={() => navigate('/inbox')}>
-              <SquareKanban size={14} /> 收件箱
+              <SquareKanban aria-hidden="true" size={14} /> 收件箱
             </button>
             <button
               type="button"
@@ -634,7 +634,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               aria-expanded={showRelations}
               onClick={() => setShowRelations((v) => !v)}
             >
-              <Network size={14} /> 查看关系
+              <Network aria-hidden="true" size={14} /> 查看关系
             </button>
             <button
               type="button"
@@ -643,7 +643,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               onClick={() => setShowCheckpoints((v) => !v)}
               title="检查点：随时保存工作区快照，出错时一键回滚"
             >
-              <History size={14} /> 检查点
+              <History aria-hidden="true" size={14} /> 检查点
               {(wf?.checkpoints?.length ?? 0) > 0 && <span className="task-ckpt-count">{wf?.checkpoints?.length ?? 0}</span>}
             </button>
             <button
@@ -652,7 +652,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               onClick={() => setTeamOpen(true)}
               title="子代理团队：查看任务计划、子代理汇报与最近动态"
             >
-              <Users size={14} /> 子代理团队{workers.length > 0 ? ` · ${workers.length}` : ''}
+              <Users aria-hidden="true" size={14} /> 子代理团队{workers.length > 0 ? ` · ${workers.length}` : ''}
             </button>
           </div>
         </div>
@@ -666,16 +666,16 @@ export function TaskPage({ taskId }: { taskId: string }) {
             </div>
             <div className="task-meta">
               <span title={session?.workspacePath}>
-                <GitBranch size={12} /> {session?.branch ?? session?.workspaceName ?? '—'}
+                <GitBranch aria-hidden="true" size={12} /> {session?.branch ?? session?.workspaceName ?? '—'}
               </span>
               {runningStage && (
                 <span className="task-meta-live" role="status">
-                  <Loader2 size={12} className="spin" /> {runningStage}
+                  <Loader2 aria-hidden="true" size={12} className="spin" /> {runningStage}
                 </span>
               )}
               {startTime && (
                 <span>
-                  <Clock size={12} />{' '}
+                  <Clock aria-hidden="true" size={12} />{' '}
                   <LiveElapsed
                     start={startTime.created}
                     ended={ended}
@@ -687,21 +687,21 @@ export function TaskPage({ taskId }: { taskId: string }) {
               {(delivery || acceptedAt) && <DeliveryChip delivery={delivery} acceptedAt={acceptedAt} />}
               {!ended && plan?.pauseReason && (
                 <span className="task-meta-paused" title={unifyTerms(plan.pauseReason)}>
-                  <Pause size={12} />
+                  <Pause aria-hidden="true" size={12} />
                   <span className="task-meta-paused-text">已暂停：{unifyTerms(plan.pauseReason)}</span>
                 </span>
               )}
             </div>
           </div>
           <div className="task-head-actions">
-            <Button variant="ghost" size="sm" icon={<RefreshCw size={13} />} onClick={() => void load(true)}>
+            <Button variant="ghost" size="sm" icon={<RefreshCw aria-hidden="true" size={13} />} onClick={() => void load(true)}>
               刷新
             </Button>
             {phase !== 'done' && (
               <Button
                 variant="secondary"
                 size="sm"
-                icon={<CheckCheck size={13} />}
+                icon={<CheckCheck aria-hidden="true" size={13} />}
                 disabled={busy !== null}
                 onClick={() => forceComplete()}
                 title="无条件把任务标记为已完成，并停止正在执行的流程；不执行任何 git 操作"
@@ -710,7 +710,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               </Button>
             )}
             {running && wf?.canPause && (
-              <Button variant="secondary" size="sm" icon={<Pause size={13} />} disabled={busy !== null} onClick={() => void act('pause')}>
+              <Button variant="secondary" size="sm" icon={<Pause aria-hidden="true" size={13} />} disabled={busy !== null} onClick={() => void act('pause')}>
                 暂停
               </Button>
             )}
@@ -718,7 +718,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               <Button
                 variant="danger-ghost"
                 size="sm"
-                icon={<X size={13} />}
+                icon={<X aria-hidden="true" size={13} />}
                 disabled={busy !== null}
                 onClick={() => openConfirm({ kind: 'cancel' })}
               >
@@ -730,7 +730,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 <Button
                   variant="primary"
                   size="sm"
-                  icon={<RotateCcw size={13} />}
+                  icon={<RotateCcw aria-hidden="true" size={13} />}
                   disabled={busy !== null}
                   onClick={() => void continueVerification()}
                 >
@@ -739,7 +739,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 <Button
                   variant="secondary"
                   size="sm"
-                  icon={<MessageSquare size={13} />}
+                  icon={<MessageSquare aria-hidden="true" size={13} />}
                   disabled={busy !== null}
                   onClick={openVerificationRework}
                 >
@@ -748,7 +748,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 <Button
                   variant="ghost"
                   size="sm"
-                  icon={<ShieldCheck size={13} />}
+                  icon={<ShieldCheck aria-hidden="true" size={13} />}
                   disabled={busy !== null}
                   onClick={() => setDecisionDialog('accept')}
                 >
@@ -760,7 +760,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               <Button
                 variant="primary"
                 size="sm"
-                icon={<Play size={13} />}
+                icon={<Play aria-hidden="true" size={13} />}
                 disabled={busy !== null}
                 onClick={() => void act('start')}
               >
@@ -768,12 +768,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
               </Button>
             )}
             {phase === 'awaiting_acceptance' && !ended && (
-              <Button variant="primary" size="sm" icon={<Check size={14} />} disabled={busy !== null} onClick={() => void accept()}>
+              <Button variant="primary" size="sm" icon={<Check aria-hidden="true" size={14} />} disabled={busy !== null} onClick={() => void accept()}>
                 接受交付
               </Button>
             )}
 {!running && !ended && wf?.canRetry && (
-              <Button variant="primary" size="sm" icon={<RotateCcw size={13} />} disabled={busy !== null} onClick={() => void act('retry')}>
+              <Button variant="primary" size="sm" icon={<RotateCcw aria-hidden="true" size={13} />} disabled={busy !== null} onClick={() => void act('retry')}>
                 重试
               </Button>
             )}
@@ -787,12 +787,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
         <section className="task-card task-rel-card">
           <div className="task-card-head">
             <div className="task-card-title">
-              <Network size={16} />
+              <Network aria-hidden="true" size={16} />
               <h2>任务关系</h2>
               <span className="task-card-sub">工作区 → 任务 → 总控与子代理 → 执行与汇报，点击节点可跳转</span>
             </div>
             <button type="button" className="task-icon-btn" title="收起关系图" aria-label="收起关系图" onClick={() => setShowRelations(false)}>
-              <X size={15} />
+              <X aria-hidden="true" size={15} />
             </button>
           </div>
           <div className="task-rel-grid">
@@ -803,7 +803,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 <small>{session?.workspacePath ?? '点击打开对话与工作区'}</small>
               </button>
               <div className="task-rel-arrow">
-                <GitBranch size={12} /> 分支 {session?.branch ?? '未使用 git'} ·{' '}
+                <GitBranch aria-hidden="true" size={12} /> 分支 {session?.branch ?? '未使用 git'} ·{' '}
                 {session?.gitMode === 'worktree' ? '独立 worktree' : '工作目录'}
               </div>
               <button type="button" className="task-rel-node is-current" onClick={() => setTab('overview')}>
@@ -868,7 +868,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   </button>
                 ))}
               <div className="task-rel-arrow">
-                <FileText size={12} /> 产出物 {wf?.artifacts.length ?? 0} 项 · 验证结论 {reviewArtifacts.length} 条
+                <FileText aria-hidden="true" size={12} /> 产出物 {wf?.artifacts.length ?? 0} 项 · 验证结论 {reviewArtifacts.length} 条
               </div>
             </div>
           </div>
@@ -879,12 +879,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
         <section className="task-card task-ckpt-card">
           <div className="task-card-head">
             <div className="task-card-title">
-              <History size={16} />
+              <History aria-hidden="true" size={16} />
               <h2>检查点与回滚</h2>
               <span className="task-card-sub">关键节点自动留档；也可以手动保存当前工作区，随时一键恢复到那一刻</span>
             </div>
             <button type="button" className="task-icon-btn" title="收起检查点" aria-label="收起检查点" onClick={() => setShowCheckpoints(false)}>
-              <X size={15} />
+              <X aria-hidden="true" size={15} />
             </button>
           </div>
           <div className="task-ckpt-create">
@@ -902,7 +902,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <Button
               size="sm"
               variant="secondary"
-              icon={busy === 'save-checkpoint' ? <Loader2 size={13} className="spin" /> : <Plus size={13} />}
+              icon={busy === 'save-checkpoint' ? <Loader2 aria-hidden="true" size={13} className="spin" /> : <Plus aria-hidden="true" size={13} />}
               disabled={busy !== null || running}
               onClick={() => void saveCheckpoint()}
               title={running ? 'AI 正在执行，请先暂停后再手动保存' : '把当前工作区保存为一个检查点'}
@@ -935,7 +935,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   <Button
                     size="sm"
                     variant="ghost"
-                    icon={busy === 'rollback-' + cp.id ? <Loader2 size={13} className="spin" /> : <RotateCcw size={13} />}
+                    icon={busy === 'rollback-' + cp.id ? <Loader2 aria-hidden="true" size={13} className="spin" /> : <RotateCcw aria-hidden="true" size={13} />}
                     disabled={busy !== null || running}
                     onClick={() => void rollbackCheckpoint(cp.id, cp.label)}
                     title="把工作区恢复到这个检查点"
@@ -979,7 +979,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <section className="task-card task-chat-card">
               <div className="task-card-head">
                 <div className="task-card-title">
-                  <MessageSquare size={16} />
+                  <MessageSquare aria-hidden="true" size={16} />
                   <h2>与总控对话</h2>
                 </div>
                 <span className="task-muted">AI 会直接开始工作、派发子代理并汇报进展</span>
@@ -1003,7 +1003,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <section className="task-card task-side-card">
               <div className="task-side-head">
                 <div className="task-side-title">
-                  <Layers size={15} />
+                  <Layers aria-hidden="true" size={15} />
                   <h2>上下文</h2>
                 </div>
               </div>
@@ -1031,7 +1031,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <section className="task-card task-side-card">
               <div className="task-side-head">
                 <div className="task-side-title">
-                  <Gauge size={15} />
+                  <Gauge aria-hidden="true" size={15} />
                   <h2>用量与预算</h2>
                 </div>
                 <button
@@ -1092,7 +1092,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   </label>
                   {budgetError && (
                     <div className="budget-alert" role="alert">
-                      <AlertTriangle size={13} /> {budgetError}
+                      <AlertTriangle aria-hidden="true" size={13} /> {budgetError}
                     </div>
                   )}
                   <div className="budget-editor-actions">
@@ -1152,12 +1152,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   )}
                   {budget?.warnings.map((w) => (
                     <div key={w} className="budget-warn">
-                      <AlertTriangle size={13} /> {w}
+                      <AlertTriangle aria-hidden="true" size={13} /> {w}
                     </div>
                   ))}
                   {budget?.exceeded && (
                     <div className="budget-alert">
-                      <AlertTriangle size={13} />
+                      <AlertTriangle aria-hidden="true" size={13} />
                       <div>
                         {plan?.pauseKind === 'budget'
                           ? '预算已用尽，任务已自动暂停。请调高预算后点击「继续」或「重试」；预算仍不足时会被拒绝。'
@@ -1172,7 +1172,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <section className="task-card task-side-card">
               <div className="task-side-head">
                 <div className="task-side-title">
-                  <FileText size={15} />
+                  <FileText aria-hidden="true" size={15} />
                   <h2>任务信息</h2>
                 </div>
               </div>
@@ -1200,10 +1200,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
               </dl>
               <div className="task-side-links">
                 <button type="button" className="task-link" onClick={() => navigate(`/chat/${encodeURIComponent(taskId)}`)}>
-                  <MessageSquare size={13} /> 在对话页打开
+                  <MessageSquare aria-hidden="true" size={13} /> 在对话页打开
                 </button>
                 <button type="button" className="task-link" onClick={() => navigate('/inbox')}>
-                  <SquareKanban size={13} /> 查看收件箱
+                  <SquareKanban aria-hidden="true" size={13} /> 查看收件箱
                 </button>
               </div>
             </section>
@@ -1216,14 +1216,14 @@ export function TaskPage({ taskId }: { taskId: string }) {
         <section className="task-card">
           <div className="task-card-head">
             <div className="task-card-title">
-              <ShieldCheck size={16} />
+              <ShieldCheck aria-hidden="true" size={16} />
               <h2>验证</h2>
             </div>
             <span className="task-muted">总控与验证子代理的检查记录：核对改动、运行测试并给出结论</span>
           </div>
           {reviewRuns.length === 0 && reviewArtifacts.length === 0 && (
             <div className="task-placeholder">
-              <ShieldCheck size={16} />
+              <ShieldCheck aria-hidden="true" size={16} />
               <div>
                 <strong>还没有验证记录</strong>
                 <p>只读验证子代理会在提交验收前自动复核改动并留下逐轮验证结论：结论摘要与问题清单。</p>
@@ -1234,7 +1234,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <div className="task-review-runs">
               {reviewRuns.map((r) => (
                 <div key={r.id} className={cx('task-review-pill', `is-${r.status}`)}>
-                  {r.status === 'completed' ? <Check size={13} /> : r.status === 'running' ? <Loader2 size={13} className="spin" /> : <X size={13} />}
+                  {r.status === 'completed' ? <Check aria-hidden="true" size={13} /> : r.status === 'running' ? <Loader2 aria-hidden="true" size={13} className="spin" /> : <X aria-hidden="true" size={13} />}
                   {agentName(r.agentId)} · {r.status === 'completed' ? '已完成评审' : r.status === 'running' ? '评审中' : '未通过 / 出错'}
                   <span className="task-muted">{fmtTime(r.startedAt)}</span>
                 </div>
@@ -1255,7 +1255,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     {grades.length > 0 && (
                       <div className="task-verify-grades">
                         <div className="task-verify-grades-summary">
-                          <ListChecks size={13} />
+                          <ListChecks aria-hidden="true" size={13} />
                           <span>
                             逐条验收：{gradeCounts(grades).passed}/{grades.length} 条通过
                             {gradeCounts(grades).failed > 0 ? `，未通过 ${gradeCounts(grades).failed} 条` : ''}
@@ -1265,7 +1265,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                           {grades.map((g) => (
                             <li key={g.criteriaId} className={cx('task-verify-grade', g.passed ? 'is-pass' : 'is-fail')}>
                               <div className="task-verify-grade-head">
-                                {g.passed ? <Check size={13} /> : <X size={13} />}
+                                {g.passed ? <Check aria-hidden="true" size={13} /> : <X aria-hidden="true" size={13} />}
                                 <span className="task-verify-grade-id">{g.criteriaId}</span>
                                 <Badge variant={g.passed ? 'success' : 'danger'}>{g.passed ? '通过' : '未通过'}</Badge>
                                 {g.stepTitle && (
@@ -1299,14 +1299,14 @@ export function TaskPage({ taskId }: { taskId: string }) {
         <section className="task-card">
           <div className="task-card-head">
             <div className="task-card-title">
-              <FileText size={16} />
+              <FileText aria-hidden="true" size={16} />
               <h2>产出物</h2>
               <span className="task-muted">共 {wf?.artifacts.length ?? 0} 项：总控汇总、执行产出与验证结论</span>
             </div>
           </div>
           {(wf?.artifacts.length ?? 0) === 0 && (
             <div className="task-placeholder">
-              <FileText size={16} />
+              <FileText aria-hidden="true" size={16} />
               <div>
                 <strong>还没有产出物</strong>
                 <p>总控汇总、子代理的执行结果与验证结论都会收集在这里。</p>
@@ -1324,7 +1324,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                       <span className={cx('task-artifact-type', `is-${a.type}`)}>{ARTIFACT_LABEL[a.type] ?? a.type}</span>
                       <span className="task-artifact-title">{a.title}</span>
                       <span className="task-artifact-time">{fmtTime(a.createdAt)}</span>
-                      {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                      {open ? <ChevronDown aria-hidden="true" size={15} /> : <ChevronRight aria-hidden="true" size={15} />}
                     </button>
                     {open && (
                       <div className="task-artifact-body">
@@ -1361,7 +1361,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         )}
         {workers.length === 0 ? (
           <div className="task-placeholder">
-            <Users size={16} />
+            <Users aria-hidden="true" size={16} />
             <div>
               <strong>还没有派发子代理</strong>
               <p>
@@ -1499,6 +1499,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
           className="task-textarea"
           rows={3}
           autoFocus
+          aria-label="打回重做的原因"
           placeholder="为什么打回重做？写清问题，AI 会按你的要求重新完成当前交付（可留空，系统会给出默认说明）。"
           value={reworkReasonDraft}
           onChange={(e) => setReworkReasonDraft(e.target.value)}

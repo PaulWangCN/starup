@@ -680,7 +680,7 @@ export function ChatPanel({
                   {session?.title || '对话'}
                 </h1>
                 <IconButton label="重命名对话" size="sm" onClick={startRename} disabled={!session || hook.loading}>
-                  <Pencil size={13} />
+                  <Pencil aria-hidden="true" size={13} />
                 </IconButton>
               </div>
             )}
@@ -710,7 +710,7 @@ export function ChatPanel({
           </div>
           <div className="chat-head-actions">
             {isTask && onGoBoard && (
-              <Button size="sm" variant="ghost" icon={<SquareKanban size={13} />} onClick={onGoBoard}>
+              <Button size="sm" variant="ghost" icon={<SquareKanban aria-hidden="true" size={13} />} onClick={onGoBoard}>
                 打开看板
               </Button>
             )}
@@ -722,7 +722,7 @@ export function ChatPanel({
                 onClick={onToggleContext}
                 disabled={!session}
               >
-                <PanelRight size={15} />
+                <PanelRight aria-hidden="true" size={15} />
               </IconButton>
             )}
           </div>
@@ -807,7 +807,7 @@ export function ChatPanel({
                 {showEmptyConversation && session && (
                   <div className="conv-empty">
                     <div className="conv-empty-icon" aria-hidden="true">
-                      <Sparkles size={20} />
+                      <Sparkles aria-hidden="true" size={20} />
                     </div>
                     <div className="conv-empty-title">{session.title || '新的对话'}</div>
                     <p className="conv-empty-text">
@@ -818,7 +818,7 @@ export function ChatPanel({
                     <div className="conv-empty-meta">
                       <Badge variant="neutral">{session.workspaceName || '工作区'}</Badge>
                       <Badge variant="neutral">{modeBadge}</Badge>
-                      <Badge variant="accent" icon={<ShieldCheck size={11} />}>
+                      <Badge variant="accent" icon={<ShieldCheck aria-hidden="true" size={11} />}>
                   自主执行 · 动作级审批
                       </Badge>
                     </div>
@@ -867,7 +867,7 @@ export function ChatPanel({
                 {showPending && (
                   <div className="msg msg-assistant msg-live">
                     <div className="msg-avatar is-live" aria-hidden="true">
-                      <Sparkles size={14} />
+                      <Sparkles aria-hidden="true" size={14} />
                     </div>
                     <div className="msg-main">
                       <div className="thinking-row">

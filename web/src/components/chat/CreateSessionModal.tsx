@@ -186,7 +186,7 @@ export function CreateSessionModal({
             </Button>
             <Button
               variant="primary"
-              icon={<Plus size={15} />}
+              icon={<Plus aria-hidden="true" size={15} />}
               onClick={() => void submit()}
               loading={saving || loading}
               disabled={!workspaceId || workspaces.length === 0}
@@ -257,7 +257,7 @@ export function CreateSessionModal({
                         if (wsError) setWsError(null);
                       }}
                     />
-                    <Button variant="secondary" icon={<FolderOpen size={14} />} onClick={() => setPickerOpen(true)}>
+                    <Button variant="secondary" icon={<FolderOpen aria-hidden="true" size={14} />} onClick={() => setPickerOpen(true)}>
                       浏览…
                     </Button>
                   </div>

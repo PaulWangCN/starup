@@ -126,7 +126,7 @@ export function AgentQuestionCard({ question, compact = false, onResolved }: Age
     >
       <div className="aq-head">
         <span className="aq-icon" aria-hidden="true">
-          <MessageCircleQuestion size={compact ? 15 : 17} />
+          <MessageCircleQuestion aria-hidden="true" size={compact ? 15 : 17} />
         </span>
         <div className="aq-head-main">
           <div className="aq-kicker">
@@ -160,7 +160,7 @@ export function AgentQuestionCard({ question, compact = false, onResolved }: Age
                 onClick={() => toggleOption(opt)}
               >
                 <span className="aq-option-mark" aria-hidden="true">
-                  {active && <Check size={12} />}
+                  {active && <Check aria-hidden="true" size={12} />}
                 </span>
                 <span className="aq-option-text">{opt}</span>
               </button>
@@ -199,7 +199,7 @@ export function AgentQuestionCard({ question, compact = false, onResolved }: Age
           <Button
             variant={confirmCancel ? 'danger-ghost' : 'ghost'}
             size="sm"
-            icon={confirmCancel ? <AlertCircle size={13} /> : <X size={13} />}
+            icon={confirmCancel ? <AlertCircle aria-hidden="true" size={13} /> : <X aria-hidden="true" size={13} />}
             disabled={disabled}
             title={confirmCancel ? '再次点击确认取消；Agent 不会收到答案' : '取消这次提问，让 Agent 不再等待'}
             onClick={() => void cancel()}
@@ -209,7 +209,7 @@ export function AgentQuestionCard({ question, compact = false, onResolved }: Age
           <Button
             variant="primary"
             size="sm"
-            icon={<Send size={13} />}
+            icon={<Send aria-hidden="true" size={13} />}
             loading={busy === 'answer'}
             disabled={!canSubmit || busy === 'cancel'}
             onClick={() => void submit()}

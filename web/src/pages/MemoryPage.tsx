@@ -361,13 +361,13 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
 
   const headActions = (
     <>
-      <Button variant="ghost" size="sm" icon={<Archive size={13} />} loading={consolidating} onClick={() => void consolidate()}>
+      <Button variant="ghost" size="sm" icon={<Archive aria-hidden="true" size={13} />} loading={consolidating} onClick={() => void consolidate()}>
         整理记忆
       </Button>
-      <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
+      <Button variant="ghost" size="sm" icon={<RefreshCw aria-hidden="true" size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
         刷新
       </Button>
-      <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={openCreate}>
+      <Button variant="primary" size="sm" icon={<Plus aria-hidden="true" size={14} />} onClick={openCreate}>
         添加记忆
       </Button>
     </>
@@ -381,7 +381,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
             <div className="embed-head-main">
               <h2 className="embed-title">
                 <span className="embed-icon" aria-hidden="true">
-                  <Brain size={16} />
+                  <Brain aria-hidden="true" size={16} />
                 </span>
                 记忆
               </h2>
@@ -395,7 +395,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
       ) : (
         <header className="ins-head">
           <div>
-            <div className="ins-eyebrow"><Brain size={13} /> 团队长期记忆 · 跨会话复用</div>
+            <div className="ins-eyebrow"><Brain aria-hidden="true" size={13} /> 团队长期记忆 · 跨会话复用</div>
             <h1>记忆</h1>
             <p>把项目约定、关键决策、偏好和踩坑经验记下来（一条一件事，200 字以内）。新会话首次生成一份固定记忆摘要注入系统提示；对话中确认的事实由 AI 通过 memory 工具写入正式记忆。</p>
           </div>
@@ -438,12 +438,12 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
             </label>
             <div className="ins-limit-row">
               <Field label="每次最多注入" hint="1 ~ 60 条（每组取最新，全局最多 16、项目最多 12）">
-                <Input value={maxInjected} onChange={(e) => setMaxInjected(e.target.value)} mono inputMode="numeric" />
+                <Input value={maxInjected} onChange={(e) => setMaxInjected(e.target.value)} mono inputMode="numeric" aria-label="每次最多注入" />
               </Field>
               <Field label="注入字符预算" hint="400 ~ 24000 字符">
-                <Input value={maxChars} onChange={(e) => setMaxChars(e.target.value)} mono inputMode="numeric" />
+                <Input value={maxChars} onChange={(e) => setMaxChars(e.target.value)} mono inputMode="numeric" aria-label="注入字符预算" />
               </Field>
-              <Button variant="secondary" icon={<Check size={14} />} loading={savingSettings} onClick={() => void saveLimitSettings()}>
+              <Button variant="secondary" icon={<Check aria-hidden="true" size={14} />} loading={savingSettings} onClick={() => void saveLimitSettings()}>
                 保存上限
               </Button>
             </div>
@@ -466,7 +466,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
           />
           {query && (
             <button type="button" className="search-clear" aria-label="清空搜索" title="清空搜索" onClick={() => setQuery('')}>
-              <X size={13} />
+              <X aria-hidden="true" size={13} />
             </button>
           )}
         </div>
@@ -504,15 +504,15 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
           <div className="ov-loading"><Loader2 size={15} className="spin" aria-hidden="true" /> 搜索中…</div>
         ) : (
           <EmptyState
-            icon={<Brain size={22} />}
+            icon={<Brain aria-hidden="true" size={22} />}
             title={hasFilter ? '没有符合条件的记忆' : '还没有长期记忆'}
             description={hasFilter ? '换个关键词或清除筛选条件试试。' : '添加团队约定、架构决策或踩坑经验，AI 下次对话时就会记住。'}
             action={
               <>
                 {hasFilter && (
-                  <Button variant="secondary" icon={<X size={14} />} onClick={clearFilters}>清除筛选</Button>
+                  <Button variant="secondary" icon={<X aria-hidden="true" size={14} />} onClick={clearFilters}>清除筛选</Button>
                 )}
-                <Button variant="primary" icon={<Plus size={14} />} onClick={openCreate}>添加第一条记忆</Button>
+                <Button variant="primary" icon={<Plus aria-hidden="true" size={14} />} onClick={openCreate}>添加第一条记忆</Button>
               </>
             }
           />
@@ -523,7 +523,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
             <article key={m.id} className={cx('ins-mem-card', !m.enabled && 'is-disabled', m.pinned && 'is-pinned')}>
               <div className="ins-mem-top">
                 <div className="ins-mem-badges">
-                  {m.pinned && <Badge variant="warn" icon={<Pin size={10} />}>置顶</Badge>}
+                  {m.pinned && <Badge variant="warn" icon={<Pin aria-hidden="true" size={10} />}>置顶</Badge>}
                   <Badge variant="outline">{SCOPE_LABEL[m.scope] ?? m.scope}</Badge>
                   <Badge variant={m.category === 'pitfall' ? 'danger' : m.category === 'decision' ? 'purple' : 'neutral'}>
                     {CATEGORY_LABEL[m.category] ?? m.category}
@@ -614,7 +614,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
         footer={
           <>
             <Button onClick={() => setModalOpen(false)} disabled={saving}>取消</Button>
-            <Button variant="primary" icon={<Sparkles size={14} />} loading={saving} onClick={() => void submit()}>
+            <Button variant="primary" icon={<Sparkles aria-hidden="true" size={14} />} loading={saving} onClick={() => void submit()}>
               {editing ? '保存修改' : '保存记忆'}
             </Button>
           </>
@@ -626,12 +626,12 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
           </Field>
           <div className="form-grid-2">
             <Field label="范围">
-              <Select value={draft.scope} onChange={(e) => setDraft({ ...draft, scope: e.target.value as MemoryScope })}>
+              <Select value={draft.scope} onChange={(e) => setDraft({ ...draft, scope: e.target.value as MemoryScope })} aria-label="记忆范围">
                 {Object.entries(SCOPE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </Select>
             </Field>
             <Field label="类别">
-              <Select value={draft.category} onChange={(e) => setDraft({ ...draft, category: e.target.value as MemoryCategory })}>
+              <Select value={draft.category} onChange={(e) => setDraft({ ...draft, category: e.target.value as MemoryCategory })} aria-label="记忆类别">
                 {Object.entries(CATEGORY_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </Select>
             </Field>

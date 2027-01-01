@@ -213,7 +213,7 @@ export function SearchPanel({ workspaceId, suggestions }: SearchPanelProps) {
       <div className="cg-panel-head">
         <div>
           <h2>
-            <ScanSearch size={15} />
+            <ScanSearch aria-hidden="true" size={15} />
             符号与代码检索
           </h2>
           <p>直接在本地索引里定位符号、导入或代码片段，不用把整个文件读进上下文。</p>
@@ -240,11 +240,11 @@ export function SearchPanel({ workspaceId, suggestions }: SearchPanelProps) {
           />
           {query && (
             <button type="button" className="cg-searchbox-clear" aria-label="清空搜索" title="清空" onClick={clearAll}>
-              <X size={14} />
+              <X aria-hidden="true" size={14} />
             </button>
           )}
         </div>
-        <Button type="submit" variant="primary" className="cg-search-submit" loading={loading} icon={<Search size={14} />}>
+        <Button type="submit" variant="primary" className="cg-search-submit" loading={loading} icon={<Search aria-hidden="true" size={14} />}>
           搜索
         </Button>
       </form>
@@ -352,7 +352,7 @@ export function SearchPanel({ workspaceId, suggestions }: SearchPanelProps) {
           {result.results.length === 0 ? (
             <EmptyState
               compact
-              icon={<FileSearch size={22} />}
+              icon={<FileSearch aria-hidden="true" size={22} />}
               title="没有找到匹配结果"
               description={
                 submitted.file
@@ -365,7 +365,7 @@ export function SearchPanel({ workspaceId, suggestions }: SearchPanelProps) {
                     <Button
                       size="sm"
                       variant="secondary"
-                      icon={<Search size={12} />}
+                      icon={<Search aria-hidden="true" size={12} />}
                       onClick={() => {
                         setMode('text');
                         void runSearch({ mode: 'text' });

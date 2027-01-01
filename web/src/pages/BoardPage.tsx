@@ -296,14 +296,14 @@ const BoardCard = memo(function BoardCard({ task }: { task: TaskSummary }) {
       <div className="ov-card-title">{task.title || '未命名任务'}</div>
       {sig.waiting && sig.waitingLabel && (
         <span className={cx('ov-card-wait', sig.tone === 'danger' && 'is-danger')}>
-          {sig.tone === 'danger' ? <AlertTriangle size={11} /> : <span className="ov-card-wait-dot" />}
+          {sig.tone === 'danger' ? <AlertTriangle aria-hidden="true" size={11} /> : <span className="ov-card-wait-dot" />}
           {sig.waitingLabel}
         </span>
       )}
       <div className="ov-card-progress">
         <div className="ov-card-progress-text">
-          {active && <Loader2 size={12} className="spin" />}
-          {sig.tone === 'done' && <Check size={12} />}
+          {active && <Loader2 aria-hidden="true" size={12} className="spin" />}
+          {sig.tone === 'done' && <Check aria-hidden="true" size={12} />}
           <span>{sig.progressText}</span>
           {sig.showBar && !sig.indeterminate && sig.percent !== null && (
             <span className="ov-card-percent">{sig.percent}%</span>
@@ -481,7 +481,7 @@ export function BoardPage() {
         <div className="page-head-main">
           <div className="page-title-row">
             <span className="page-title-icon" aria-hidden="true">
-              <SquareKanban size={18} />
+              <SquareKanban aria-hidden="true" size={18} />
             </span>
             <h1 className="page-title">任务</h1>
           </div>
@@ -504,23 +504,23 @@ export function BoardPage() {
             )}
             {query && (
               <button type="button" aria-label="清空搜索" title="清空搜索" onClick={() => setQuery('')}>
-                <X size={12} />
+                <X aria-hidden="true" size={12} />
               </button>
             )}
           </label>
           {inbox && inboxTotal > 0 && (
             <button type="button" className="ov-inbox-cta" onClick={() => navigate('/inbox')}>
-              <InboxIcon size={15} />
+              <InboxIcon aria-hidden="true" size={15} />
               <span>
                 收件箱 <strong>{inboxTotal}</strong> 件待你处理
               </span>
-              <ArrowRight size={14} />
+              <ArrowRight aria-hidden="true" size={14} />
             </button>
           )}
-          <Button variant="ghost" size="sm" icon={<RefreshCw size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
+          <Button variant="ghost" size="sm" icon={<RefreshCw aria-hidden="true" size={13} className={cx(refreshing && 'spin')} />} onClick={() => void refresh()}>
             刷新
           </Button>
-          <Button variant="primary" size="sm" icon={<Plus size={14} />} onClick={() => setCreateOpen(true)} disabled={boards.length === 0}>
+          <Button variant="primary" size="sm" icon={<Plus aria-hidden="true" size={14} />} onClick={() => setCreateOpen(true)} disabled={boards.length === 0}>
             新建任务
           </Button>
         </div>
@@ -528,7 +528,7 @@ export function BoardPage() {
 
       {error && (
         <div className="ov-error" role="alert">
-          <AlertTriangle size={15} /> {error}
+          <AlertTriangle aria-hidden="true" size={15} /> {error}
           <button type="button" onClick={() => void load(false)}>
             重试
           </button>
@@ -537,7 +537,7 @@ export function BoardPage() {
 
       {loading && boardTasks.length === 0 ? (
         <div className="ov-loading">
-          <Loader2 size={18} className="spin" /> 正在加载任务…
+          <Loader2 aria-hidden="true" size={18} className="spin" /> 正在加载任务…
         </div>
       ) : (
         <>
@@ -556,12 +556,12 @@ export function BoardPage() {
           {searching && filteredTasks.length === 0 && (
             <div className="ov-empty">
               <div className="ov-empty-icon">
-                <Search size={20} />
+                <Search aria-hidden="true" size={20} />
               </div>
               <h3>没有匹配「{deferredQuery.trim()}」的任务</h3>
               <p>可以按任务标题、工作区、阶段或当前状态搜索。</p>
               <div className="ov-empty-actions">
-                <Button variant="ghost" icon={<X size={14} />} onClick={() => setQuery('')}>
+                <Button variant="ghost" icon={<X aria-hidden="true" size={14} />} onClick={() => setQuery('')}>
                   清空搜索
                 </Button>
               </div>
@@ -609,15 +609,15 @@ export function BoardPage() {
           {boardTasks.length === 0 && (
             <div className="ov-empty">
               <div className="ov-empty-icon">
-                <Sparkles size={20} />
+                <Sparkles aria-hidden="true" size={20} />
               </div>
               <h3>还没有任务</h3>
               <p>点「新建任务」，用一句话说清要做什么。总控会立即开始，自动派发子代理执行并汇报，结果由你验收。</p>
               <div className="ov-empty-actions">
-                <Button variant="primary" icon={<Plus size={14} />} onClick={() => setCreateOpen(true)}>
+                <Button variant="primary" icon={<Plus aria-hidden="true" size={14} />} onClick={() => setCreateOpen(true)}>
                   新建第一个任务
                 </Button>
-                <Button variant="ghost" icon={<InboxIcon size={14} />} onClick={() => navigate('/inbox')}>
+                <Button variant="ghost" icon={<InboxIcon aria-hidden="true" size={14} />} onClick={() => navigate('/inbox')}>
                   查看收件箱
                 </Button>
               </div>

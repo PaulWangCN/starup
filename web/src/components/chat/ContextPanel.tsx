@@ -28,7 +28,7 @@ export function ContextPanel({ session, providers, usage = null, onRefresh, onGo
             void ctx.reload();
           }}
         >
-          <RefreshCw size={13} />
+          <RefreshCw aria-hidden="true" size={13} />
         </IconButton>
       </div>
 

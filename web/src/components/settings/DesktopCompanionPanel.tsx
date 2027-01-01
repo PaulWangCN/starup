@@ -161,6 +161,7 @@ export function DesktopCompanionPanel() {
                   role="switch"
                   aria-checked={on}
                   aria-label={row.label}
+                  title={row.label}
                   className={cx('dc-switch', on && 'is-on', busy && 'is-busy')}
                   disabled={disabled}
                   onClick={() => void toggle(row.key)}

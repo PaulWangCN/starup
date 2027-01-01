@@ -245,14 +245,14 @@ export function SpeechPanel() {
               }}
             >
               <span className="speech-provider-icon" aria-hidden="true">
-                <Mic size={16} />
+                <Mic aria-hidden="true" size={16} />
               </span>
               <span className="speech-provider-text">
                 <strong>浏览器实时听写</strong>
                 <span>零配置，边说边出字，适合 Chrome / Edge；不记录原始音频。</span>
               </span>
               <span className="speech-provider-check" aria-hidden="true">
-                {provider === 'browser' && <CheckCircle2 size={16} />}
+                {provider === 'browser' && <CheckCircle2 aria-hidden="true" size={16} />}
               </span>
             </button>
             <button
@@ -267,14 +267,14 @@ export function SpeechPanel() {
               }}
             >
               <span className="speech-provider-icon" aria-hidden="true">
-                <AudioLines size={16} />
+                <AudioLines aria-hidden="true" size={16} />
               </span>
               <span className="speech-provider-text">
                 <strong>服务端转写</strong>
                 <span>点击录音、再次点击停止并转写；适用于浏览器不支持实时听写或需要私有 Whisper 服务时。</span>
               </span>
               <span className="speech-provider-check" aria-hidden="true">
-                {provider === 'openai-compatible' && <CheckCircle2 size={16} />}
+                {provider === 'openai-compatible' && <CheckCircle2 aria-hidden="true" size={16} />}
               </span>
             </button>
           </div>
@@ -332,7 +332,7 @@ export function SpeechPanel() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        icon={<Trash2 size={12} />}
+                        icon={<Trash2 aria-hidden="true" size={12} />}
                         disabled={saving || loading || !config?.hasApiKey}
                         onClick={() => void clearKey()}
                       >
@@ -398,7 +398,7 @@ export function SpeechPanel() {
               <Button
                 variant="ghost"
                 size="sm"
-                icon={<RefreshCw size={13} />}
+                icon={<RefreshCw aria-hidden="true" size={13} />}
                 disabled={saving || loading}
                 onClick={() => void load()}
               >

@@ -730,7 +730,7 @@ export function ReliabilityPage({ embedded = false }: { embedded?: boolean } = {
             <div className="embed-head-main">
               <h2 className="embed-title">
                 <span className="embed-icon" aria-hidden="true">
-                  <Activity size={16} />
+                  <Activity aria-hidden="true" size={16} />
                 </span>
                 可靠性与 Trace
                 {countPill}

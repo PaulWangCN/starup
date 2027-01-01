@@ -375,7 +375,7 @@ export function HooksPage({ embedded = false }: { embedded?: boolean } = {}) {
         </label>
       )}
       <IconButton label="刷新 Hooks 状态与审计" variant="ghost" onClick={refreshAll} loading={loading && !!view}>
-        <RefreshCw size={15} />
+        <RefreshCw aria-hidden="true" size={15} />
       </IconButton>
     </>
   );
@@ -410,7 +410,7 @@ export function HooksPage({ embedded = false }: { embedded?: boolean } = {}) {
             <div className="embed-head-main">
               <h2 className="embed-title">
                 <span className="embed-icon" aria-hidden="true">
-                  <Webhook size={16} />
+                  <Webhook aria-hidden="true" size={16} />
                 </span>
                 生命周期 Hooks
                 {titleBadges}
@@ -425,7 +425,7 @@ export function HooksPage({ embedded = false }: { embedded?: boolean } = {}) {
           <div className="page-head-main">
             <div className="page-title-row">
               <span className="page-title-icon" aria-hidden="true">
-                <Webhook size={18} />
+                <Webhook aria-hidden="true" size={18} />
               </span>
               <h1 className="page-title">生命周期 Hooks</h1>
               {titleBadges}
@@ -440,7 +440,7 @@ export function HooksPage({ embedded = false }: { embedded?: boolean } = {}) {
         <ErrorBanner message={bootError} onRetry={() => void loadWorkspaces()} />
       ) : workspaces.length === 0 && !loading ? (
         <EmptyState
-          icon={<Webhook size={28} />}
+          icon={<Webhook aria-hidden="true" size={28} />}
           title="还没有工作区"
           description="Hooks 属于工作区。请先在对话或设置里创建 / 添加一个工作区，再回到这里启用它的生命周期钩子。"
         />
@@ -462,7 +462,7 @@ export function HooksPage({ embedded = false }: { embedded?: boolean } = {}) {
           <section className={cx('hooks-card', 'hooks-status-card', `hooks-state-${state}`)} aria-label="Hooks 授权状态">
             <div className="hooks-status-main">
               <div className="hooks-status-icon" aria-hidden="true">
-                {effective ? <ShieldCheck size={22} /> : state === 'invalid' ? <AlertCircle size={22} /> : <Lock size={22} />}
+                {effective ? <ShieldCheck aria-hidden="true" size={22} /> : state === 'invalid' ? <AlertCircle aria-hidden="true" size={22} /> : <Lock aria-hidden="true" size={22} />}
               </div>
               <div className="hooks-status-text">
                 <div className="hooks-status-title">
@@ -486,7 +486,7 @@ export function HooksPage({ embedded = false }: { embedded?: boolean } = {}) {
                         aria-label="复制完整清单指纹"
                         onClick={() => void handleCopy('hash', manifest.hash ?? '')}
                       >
-                        {copied === 'hash' ? <Check size={13} /> : <Copy size={13} />}
+                        {copied === 'hash' ? <Check aria-hidden="true" size={13} /> : <Copy aria-hidden="true" size={13} />}
                       </button>
                     )}
                   </span>
@@ -531,7 +531,7 @@ export function HooksPage({ embedded = false }: { embedded?: boolean } = {}) {
                 <div className="hooks-stale-actions">
                   <Button
                     variant="primary"
-                    icon={<ShieldCheck size={15} />}
+                    icon={<ShieldCheck aria-hidden="true" size={15} />}
                     onClick={requestEnable}
                     disabled={busyAction !== null}
                   >
@@ -699,7 +699,7 @@ export function HooksPage({ embedded = false }: { embedded?: boolean } = {}) {
               {hooks.length === 0 ? (
                 <EmptyState
                   compact
-                  icon={<Webhook size={22} />}
+                  icon={<Webhook aria-hidden="true" size={22} />}
                   title="清单里还没有 Hook"
                   description="在 .starup/hooks.json 的 hooks 数组里添加至少一个 Hook（参考上方模板），保存后会自动重新读取。"
                 />
@@ -790,7 +790,7 @@ export function HooksPage({ embedded = false }: { embedded?: boolean } = {}) {
                 variant="ghost"
                 onClick={() => wsId && void loadView(wsId, auditLimit, true)}
               >
-                <RefreshCw size={14} />
+                <RefreshCw aria-hidden="true" size={14} />
               </IconButton>
             </header>
 
@@ -826,7 +826,7 @@ export function HooksPage({ embedded = false }: { embedded?: boolean } = {}) {
             {filteredAudit.length === 0 ? (
               <EmptyState
                 compact
-                icon={<ScrollText size={22} />}
+                icon={<ScrollText aria-hidden="true" size={22} />}
                 title={audit.length === 0 ? '还没有执行记录' : '该状态下没有记录'}
                 description={
                   audit.length === 0
@@ -985,7 +985,7 @@ function TemplateBlock({ template, copied, onCopy }: { template: string; copied:
           <Terminal size={14} aria-hidden="true" />
           .starup/hooks.json 模板（示例命令是占位脚本，启用前请替换为你自己的命令）
         </span>
-        <Button size="sm" variant="secondary" icon={copied ? <Check size={13} /> : <Copy size={13} />} onClick={onCopy}>
+        <Button size="sm" variant="secondary" icon={copied ? <Check aria-hidden="true" size={13} /> : <Copy aria-hidden="true" size={13} />} onClick={onCopy}>
           {copied ? '已复制' : '复制模板'}
         </Button>
       </div>

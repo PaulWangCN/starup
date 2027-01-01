@@ -71,7 +71,7 @@ export function ErrorBanner({
       <AlertCircle size={15} aria-hidden="true" />
       <span className="error-banner-text">{message}</span>
       {onRetry && (
-        <Button size="sm" variant="secondary" icon={<RefreshCw size={12} />} onClick={onRetry}>
+        <Button size="sm" variant="secondary" icon={<RefreshCw aria-hidden="true" size={12} />} onClick={onRetry}>
           {retryLabel}
         </Button>
       )}

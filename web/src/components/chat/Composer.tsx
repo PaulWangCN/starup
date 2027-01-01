@@ -1141,6 +1141,7 @@ export function Composer({
               className="composer-notice-close"
               onClick={() => setAttachmentError(null)}
               aria-label="关闭附件提示"
+              title="关闭附件提示"
             >
               <X size={12} aria-hidden="true" />
             </button>
@@ -1156,6 +1157,7 @@ export function Composer({
               className="composer-notice-close"
               onClick={() => setError(null)}
               aria-label="关闭发送错误提示"
+              title="关闭发送错误提示"
             >
               <X size={12} aria-hidden="true" />
             </button>
@@ -1251,6 +1253,7 @@ export function Composer({
                       className="composer-voice-pop-x"
                       onClick={() => setVoicePopoverOpen(false)}
                       aria-label="关闭语音设置"
+                      title="关闭语音设置"
                     >
                       <X size={13} aria-hidden="true" />
                     </button>
@@ -1344,7 +1347,7 @@ export function Composer({
               <Button
                 variant="danger"
                 size="sm"
-                icon={<Square size={11} fill="currentColor" />}
+                icon={<Square aria-hidden="true" size={11} fill="currentColor" />}
                 loading={stopping}
                 onClick={onStop}
               >
@@ -1354,7 +1357,7 @@ export function Composer({
               <Button
                 variant="primary"
                 size="sm"
-                icon={<Send size={13} />}
+                icon={<Send aria-hidden="true" size={13} />}
                 loading={sending || submitting}
                 disabled={!canSend}
                 title={running ? '发送后排队，待当前运行结束后自动发送' : undefined}
@@ -1368,7 +1371,7 @@ export function Composer({
 
         {dragActive && !locked && (
           <div className="composer-drop-overlay" aria-hidden="true">
-            <ImagePlus size={22} />
+            <ImagePlus aria-hidden="true" size={22} />
             <span>松开鼠标添加图片</span>
             <small>
               支持 PNG / JPEG / WebP / GIF，单张 ≤ 8MB；附件合计最多 {MAX_ATTACHMENTS_PER_MESSAGE} 个

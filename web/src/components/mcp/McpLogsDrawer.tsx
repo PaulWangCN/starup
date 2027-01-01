@@ -144,10 +144,10 @@ export function McpLogsDrawer({ server, onClose }: McpLogsDrawerProps) {
       footer={
         <>
           <span className="modal-foot-note">每 2 秒自动刷新（仅页面可见时）· 最多保留最近 200 条</span>
-          <Button variant="secondary" icon={<RefreshCw size={14} />} onClick={() => void load(false)} loading={loading && logs.length > 0}>
+          <Button variant="secondary" icon={<RefreshCw aria-hidden="true" size={14} />} onClick={() => void load(false)} loading={loading && logs.length > 0}>
             刷新
           </Button>
-          <Button variant="primary" icon={<Copy size={14} />} disabled={logs.length === 0} onClick={() => void copyAll()}>
+          <Button variant="primary" icon={<Copy aria-hidden="true" size={14} />} disabled={logs.length === 0} onClick={() => void copyAll()}>
             复制全部
           </Button>
         </>
@@ -165,7 +165,7 @@ export function McpLogsDrawer({ server, onClose }: McpLogsDrawerProps) {
       ) : logs.length === 0 ? (
         <EmptyState
           compact
-          icon={<ScrollText size={24} />}
+          icon={<ScrollText aria-hidden="true" size={24} />}
           title="暂无日志"
           description="启动服务后，stdout / stderr 输出与连接状态会显示在这里。"
         />

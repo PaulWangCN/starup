@@ -310,7 +310,7 @@ function VersionRail({
           <span className="update-rail-num">v{current}</span>
         </div>
         <span className="update-rail-arrow" aria-hidden="true">
-          <ArrowRight size={15} strokeWidth={1.8} />
+          <ArrowRight aria-hidden="true" size={15} strokeWidth={1.8} />
         </span>
         <div className="update-rail-item is-next">
           <span className="update-rail-label">新版本</span>
@@ -571,7 +571,7 @@ export function UpdateCenter() {
             {hero({
               orb: (
                 <Orb tone="brand">
-                  <ArrowUpCircle size={34} strokeWidth={1.7} />
+                  <ArrowUpCircle aria-hidden="true" size={34} strokeWidth={1.7} />
                 </Orb>
               ),
               kicker: 'Software Update',
@@ -589,7 +589,7 @@ export function UpdateCenter() {
               <Button
                 variant="primary"
                 className="update-cta"
-                icon={<RefreshCw size={15} />}
+                icon={<RefreshCw aria-hidden="true" size={15} />}
                 loading={checkBusy}
                 onClick={() => void runCheck()}
                 data-autofocus=""
@@ -609,7 +609,7 @@ export function UpdateCenter() {
             {hero({
               orb: (
                 <Orb tone="brand" pulse>
-                  <RefreshCw size={30} className="update-spin" strokeWidth={1.8} />
+                  <RefreshCw aria-hidden="true" size={30} className="update-spin" strokeWidth={1.8} />
                 </Orb>
               ),
               kicker: 'Checking for Updates',
@@ -643,14 +643,14 @@ export function UpdateCenter() {
             {hero({
               orb: (
                 <Orb tone="success">
-                  <CheckCircle2 size={36} strokeWidth={1.6} />
+                  <CheckCircle2 aria-hidden="true" size={36} strokeWidth={1.6} />
                 </Orb>
               ),
               kicker: "You're Up to Date",
               title: '当前已是最新版本',
               desc: `StarUp v${current} 已是最新版本，感谢你的关注。`,
               chip: (
-                <StatusChip tone="success" icon={<CheckCircle2 size={12} />}>
+                <StatusChip tone="success" icon={<CheckCircle2 aria-hidden="true" size={12} />}>
                   已是最新
                 </StatusChip>
               ),
@@ -665,7 +665,7 @@ export function UpdateCenter() {
               <Button
                 variant="primary"
                 className="update-cta"
-                icon={<RefreshCw size={15} />}
+                icon={<RefreshCw aria-hidden="true" size={15} />}
                 loading={checkBusy}
                 onClick={() => void runCheck()}
                 data-autofocus=""
@@ -686,7 +686,7 @@ export function UpdateCenter() {
             {hero({
               orb: (
                 <Orb tone="brand">
-                  {manualOnly ? <PackageOpen size={34} strokeWidth={1.7} /> : <CloudDownload size={34} strokeWidth={1.7} />}
+                  {manualOnly ? <PackageOpen aria-hidden="true" size={34} strokeWidth={1.7} /> : <CloudDownload aria-hidden="true" size={34} strokeWidth={1.7} />}
                 </Orb>
               ),
               kicker: 'New Release',
@@ -716,7 +716,7 @@ export function UpdateCenter() {
                     data-autofocus=""
                   >
                     <span className="btn-icon-slot" aria-hidden="true">
-                      <ExternalLink size={15} />
+                      <ExternalLink aria-hidden="true" size={15} />
                     </span>
                     <span className="btn-label">前往 GitHub Release 下载</span>
                   </a>
@@ -725,7 +725,7 @@ export function UpdateCenter() {
                 <Button
                   variant="primary"
                   className="update-cta"
-                  icon={<Download size={16} />}
+                  icon={<Download aria-hidden="true" size={16} />}
                   loading={busy === 'download'}
                   onClick={() => void runDownload()}
                   data-autofocus=""
@@ -748,7 +748,7 @@ export function UpdateCenter() {
       case 'verifying':
       case 'paused': {
         const ringChildren = isVerifying ? (
-          <ShieldCheck size={28} strokeWidth={1.7} />
+          <ShieldCheck aria-hidden="true" size={28} strokeWidth={1.7} />
         ) : (
           <>
             <span className="update-ring-num">{shownPercent}</span>
@@ -846,7 +846,7 @@ export function UpdateCenter() {
                 <Button
                   variant="primary"
                   className="update-cta"
-                  icon={<Play size={15} />}
+                  icon={<Play aria-hidden="true" size={15} />}
                   loading={busy === 'download'}
                   disabled={state.canResume === false || (busy !== null && busy !== 'download')}
                   onClick={() => void runDownload()}
@@ -858,7 +858,7 @@ export function UpdateCenter() {
                 <Button
                   variant="primary"
                   className="update-cta"
-                  icon={<Pause size={15} />}
+                  icon={<Pause aria-hidden="true" size={15} />}
                   loading={busy === 'pause'}
                   disabled={state.canPause === false || (busy !== null && busy !== 'pause')}
                   onClick={() => void runPause()}
@@ -906,7 +906,7 @@ export function UpdateCenter() {
             {hero({
               orb: (
                 <Orb tone={guided || selfInstall ? 'brand' : 'brand'} size="lg" pulse>
-                  <Rocket size={38} strokeWidth={1.6} className="update-rocket" />
+                  <Rocket aria-hidden="true" size={38} strokeWidth={1.6} className="update-rocket" />
                 </Orb>
               ),
               kicker: 'Ready to Install',
@@ -915,7 +915,7 @@ export function UpdateCenter() {
                 ? `StarUp v${latest || current} 的安装包已下载完成，打开 DMG 并按下面三步即可完成更新。`
                 : `StarUp v${latest || current} 已下载完成，随时可以安装。`,
               chip: (
-                <StatusChip tone="success" icon={<ShieldCheck size={12} />}>
+                <StatusChip tone="success" icon={<ShieldCheck aria-hidden="true" size={12} />}>
                   更新包已就绪
                 </StatusChip>
               ),
@@ -949,7 +949,7 @@ export function UpdateCenter() {
                       <Button
                         variant="secondary"
                         className="update-wait-cancel"
-                        icon={<X size={14} />}
+                        icon={<X aria-hidden="true" size={14} />}
                         loading={busy === 'cancel'}
                         disabled={busy !== null && busy !== 'cancel'}
                         onClick={() => void runCancelWait()}
@@ -1037,7 +1037,7 @@ export function UpdateCenter() {
                 <Button
                   variant="primary"
                   className="update-cta update-cta-hero"
-                  icon={<Rocket size={16} />}
+                  icon={<Rocket aria-hidden="true" size={16} />}
                   loading={applying}
                   onClick={() => void runApply()}
                 >
@@ -1047,7 +1047,7 @@ export function UpdateCenter() {
                 <Button
                   variant="primary"
                   className="update-cta update-cta-hero"
-                  icon={<PackageOpen size={16} />}
+                  icon={<PackageOpen aria-hidden="true" size={16} />}
                   loading={applying}
                   onClick={() => void runApply()}
                 >
@@ -1061,7 +1061,7 @@ export function UpdateCenter() {
                   rel="noreferrer"
                 >
                   <span className="btn-icon-slot" aria-hidden="true">
-                    <ExternalLink size={15} />
+                    <ExternalLink aria-hidden="true" size={15} />
                   </span>
                   <span className="btn-label">前往 GitHub Release 下载</span>
                 </a>
@@ -1117,7 +1117,7 @@ export function UpdateCenter() {
             {hero({
               orb: (
                 <Orb tone="brand" size="lg" pulse>
-                  <Loader2 size={34} strokeWidth={1.8} className="update-spin" />
+                  <Loader2 aria-hidden="true" size={34} strokeWidth={1.8} className="update-spin" />
                 </Orb>
               ),
               kicker: 'Installing Update',
@@ -1132,7 +1132,7 @@ export function UpdateCenter() {
             {hasLatest ? <VersionRail current={current} latest={latest} caption={caption} celebrate /> : null}
             <div className="update-installing" role="status" aria-live="polite">
               <span className="update-installing-spinner" aria-hidden="true">
-                <Loader2 size={16} className="update-spin" />
+                <Loader2 aria-hidden="true" size={16} className="update-spin" />
               </span>
               <div className="update-installing-text">
                 <div className="update-installing-title">正在重启…</div>
@@ -1153,7 +1153,7 @@ export function UpdateCenter() {
             {hero({
               orb: (
                 <Orb tone="warn">
-                  {isNetwork ? <WifiOff size={34} strokeWidth={1.7} /> : <AlertTriangle size={34} strokeWidth={1.7} />}
+                  {isNetwork ? <WifiOff aria-hidden="true" size={34} strokeWidth={1.7} /> : <AlertTriangle aria-hidden="true" size={34} strokeWidth={1.7} />}
                 </Orb>
               ),
               kicker: hasLatest ? 'Update Interrupted' : 'Check Failed',
@@ -1171,7 +1171,7 @@ export function UpdateCenter() {
             {state.notice ? <Notice>{state.notice}</Notice> : null}
             <div className="update-error" role="alert">
               <div className="update-error-icon" aria-hidden="true">
-                <AlertTriangle size={16} />
+                <AlertTriangle aria-hidden="true" size={16} />
               </div>
               <div className="update-error-text">
                 <div className="update-error-msg">{state.error || '更新过程中遇到问题，请稍后重试。'}</div>
@@ -1184,7 +1184,7 @@ export function UpdateCenter() {
                   <Button
                     variant="primary"
                     className="update-cta"
-                    icon={<RefreshCw size={15} />}
+                    icon={<RefreshCw aria-hidden="true" size={15} />}
                     loading={busy === 'download'}
                     disabled={busyOtherThanCheck}
                     onClick={() => void runDownload()}
@@ -1195,7 +1195,7 @@ export function UpdateCenter() {
                   <Button
                     variant="secondary"
                     className="update-cta"
-                    icon={<RefreshCw size={15} />}
+                    icon={<RefreshCw aria-hidden="true" size={15} />}
                     loading={busy === 'check'}
                     disabled={busy === 'download' || busy === 'pause' || busy === 'apply'}
                     onClick={() => void runCheck()}
@@ -1207,7 +1207,7 @@ export function UpdateCenter() {
                 <Button
                   variant="primary"
                   className="update-cta"
-                  icon={<RefreshCw size={15} />}
+                  icon={<RefreshCw aria-hidden="true" size={15} />}
                   loading={busy === 'check'}
                   disabled={busy === 'download' || busy === 'pause' || busy === 'apply'}
                   onClick={() => void runCheck()}
