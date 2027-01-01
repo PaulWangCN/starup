@@ -19,12 +19,10 @@ import { cleanupWorktree, provisionWorktree } from '../workspaces';
 jest.setTimeout(120000);
 
 let tmpRoot = '';
-const savedDefaultWs = process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
 const cleanups: Array<() => void> = [];
 
 beforeAll(() => {
   tmpRoot = fs.mkdtempSync(path.join(process.env.STARUP_TEST_TMP || os.tmpdir(), 'starup-plan-orch-'));
-  process.env.STARUP_DEFAULT_WORKSPACE_ROOT = path.join(tmpRoot, 'default-workspace');
 });
 
 afterEach(() => {
@@ -38,8 +36,6 @@ afterEach(() => {
 });
 
 afterAll(() => {
-  if (savedDefaultWs === undefined) delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
-  else process.env.STARUP_DEFAULT_WORKSPACE_ROOT = savedDefaultWs;
   try {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   } catch {
