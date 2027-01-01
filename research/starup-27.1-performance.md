@@ -92,8 +92,8 @@
 | `scripts/bench-web.cjs` 基线快照 vs 优化后交错 3 轮 | 见上表 |
 | `sessionGitStatus` 非仓库目录微基准（9 次中位数） | 86.2 ms → 0.149 ms |
 | `web/src` grep `window.confirm\|window.prompt\|window.alert` | 0 命中 |
-| GitHub CI（master push） | 见交付回执/提交后查询的 Actions 结果 |
-| GitHub Release（v27.1.4 tag） | 见交付回执/提交后查询的 Actions 结果 |
+| GitHub CI（master push `4542158`） | **success**：[run 53177171341](https://github.com/PaulWangCN/starup/actions/runs/53177171341)（安装依赖 → 版本校验 → 全量测试 → 后端/桌面/前端构建） |
+| GitHub Release（tag `v27.1.4`） | **success**：[run 53177218781](https://github.com/PaulWangCN/starup/actions/runs/53177218781)，发布 [StarUp 27.1.4](https://github.com/PaulWangCN/starup/releases/tag/v27.1.4)：Windows x64 安装版/zip，macOS x64 / arm64 dmg/zip 与 `latest*.yml` 全部生成 |
 
 ## 五、关于「300 倍」与「代码量减少 50%」
 
