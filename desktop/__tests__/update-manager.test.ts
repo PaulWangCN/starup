@@ -1,5 +1,5 @@
 /**
- * 更新状态机测试：检查更新、自动/手动下载、暂停与跨重启续传、完整性校验、安装失败恢复，
+ * 更新状态机测试：检查更新、用户确认后下载、暂停与跨重启续传、完整性校验、安装失败恢复，
  * 以及 Windows 静默安装与 macOS 引导式/自助替换两种安装计划。全部离线运行。
  */
 import * as crypto from 'crypto';
@@ -62,7 +62,7 @@ function createBinary(size: number): Buffer {
   return buffer;
 }
 
-type DownloadMode = 'normal' | 'corrupt' | 'delayed' | 'fail';
+type DownloadMode = 'normal' | 'corrupt' | 'delayed' | 'fail' | 'truncated';
 
 class UpdateFixture {
   readonly apiBase = API_BASE;
@@ -251,6 +251,16 @@ class UpdateFixture {
       return new TestResponse(start > 0 ? 206 : 200, '', body, headers);
     }
 
+    if (this.downloadMode === 'truncated') {
+      // 模拟连接中断：只发一半数据就结束响应（保留 .part 供续传）。
+      const halfBytes = Math.floor(this.binary.length / 2);
+      const truncatedBytes = this.binary.subarray(0, halfBytes);
+      const truncatedBody = (async function* () {
+        yield truncatedBytes;
+      })();
+      return new TestResponse(200, '', truncatedBody, { 'content-length': String(this.binary.length) });
+    }
+
     let payload = this.binary;
     if (this.downloadMode === 'corrupt') {
       payload = Buffer.from(this.binary);
@@ -292,7 +302,6 @@ function buildManager(fx: UpdateFixture, updateDir: string, overrides: Partial<U
     downloadBase: fx.downloadBase,
     updateDir,
     fetchImpl: fx.fetchImpl,
-    autoDownload: false,
     timeoutMs: 5000,
     onState: (state) => states.push(state),
     ...overrides,
@@ -375,6 +384,83 @@ describe('desktop update manager', () => {
       supportsAutoUpdate: true,
     });
     expect(restarted.manager.getPendingInfo()).toMatchObject({ version: '26.12.2', ready: true });
+  });
+
+  test('发现新版本后不会自动下载，只有用户显式 startDownload 才进入 downloading', async () => {
+    const fx = new UpdateFixture();
+    const updateDir = makeUpdateDir('manual-confirm');
+    const { manager } = buildManager(fx, updateDir);
+    const assetUrl = expectedAssetUrl(DOWNLOAD_BASE, fx.tag, fx.assetName);
+
+    const checked = await manager.checkForUpdates({ manual: true });
+    expect(checked.phase).toBe('available');
+    expect(checked.downloadedBytes).toBe(0);
+    expect(checked.readyAt).toBeUndefined();
+    expect(fx.calls.some((call) => call.url === assetUrl)).toBe(false);
+
+    // 等待超过原先的自动下载延迟（450ms），状态与网络请求都必须保持不变。
+    await delay(700);
+    const idle = manager.getState();
+    expect(idle.phase).toBe('available');
+    expect(idle.downloadedBytes).toBe(0);
+    expect(idle.percent).toBe(0);
+    expect(idle.readyAt).toBeUndefined();
+    expect(fx.calls.some((call) => call.url === assetUrl)).toBe(false);
+    expect(fs.existsSync(path.join(updateDir, `${fx.assetName}.part`))).toBe(false);
+    expect(fs.existsSync(path.join(updateDir, fx.assetName))).toBe(false);
+
+    const ready = await manager.startDownload();
+    expect(ready.phase).toBe('ready');
+    expect(ready.percent).toBe(100);
+    expect(typeof ready.readyAt).toBe('number');
+    expect(fs.readFileSync(path.join(updateDir, fx.assetName)).equals(fx.binary)).toBe(true);
+  });
+
+  test('存在未下完的断点时重新检查停在 paused，不会自动续传，只有显式下载才继续', async () => {
+    const fx = new UpdateFixture();
+    const updateDir = makeUpdateDir('paused-no-resume');
+    const { manager } = buildManager(fx, updateDir, {
+      downloadRetry: { streamAttempts: 1, baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+      networkRetryDelaysMs: [],
+    });
+    const assetUrl = expectedAssetUrl(DOWNLOAD_BASE, fx.tag, fx.assetName);
+    const downloadCalls = () => fx.calls.filter((call) => call.url === assetUrl).length;
+    await manager.checkForUpdates({ manual: true });
+
+    fx.downloadMode = 'truncated';
+    const failed = await manager.startDownload();
+    const partial = failed.downloadedBytes;
+    expect(failed.phase).toBe('error');
+    expect(failed.errorCode).toBe('network');
+    expect(failed.canResume).toBe(true);
+    expect(partial).toBe(Math.floor(fx.binary.length / 2));
+    expect(fs.existsSync(path.join(updateDir, `${fx.assetName}.part`))).toBe(true);
+
+    fx.downloadMode = 'normal';
+    const rechecked = await manager.checkForUpdates({ manual: true });
+    expect(rechecked.phase).toBe('paused');
+    expect(rechecked.latestVersion).toBe('26.12.2');
+    expect(rechecked.downloadedBytes).toBe(partial);
+    expect(rechecked.canResume).toBe(true);
+    expect(rechecked.readyAt).toBeUndefined();
+    expect(downloadCalls()).toBe(1);
+
+    // 等待超过原先的自动下载延迟（450ms），断点文件不得被自动续传。
+    await delay(700);
+    const stillPaused = manager.getState();
+    expect(stillPaused.phase).toBe('paused');
+    expect(stillPaused.downloadedBytes).toBe(partial);
+    expect(stillPaused.readyAt).toBeUndefined();
+    expect(downloadCalls()).toBe(1);
+
+    const resumed = await manager.startDownload();
+    expect(resumed.phase).toBe('ready');
+    expect(resumed.percent).toBe(100);
+    expect(resumed.downloadedBytes).toBe(fx.binary.length);
+    expect(fs.readFileSync(path.join(updateDir, fx.assetName)).equals(fx.binary)).toBe(true);
+    const ranges = fx.calls.filter((call) => call.url === assetUrl && call.range);
+    expect(ranges).toHaveLength(1);
+    expect(ranges[0].range).toBe(`bytes=${partial}-`);
   });
 
   test('reports up-to-date correctly and surfaces API failures as recoverable error states', async () => {
