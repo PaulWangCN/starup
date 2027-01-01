@@ -153,6 +153,7 @@ import {
 import type { MergeConflictInfo } from './delivery';
 import { buildConflictResolveMessage } from './conflictPrompt';
 import { resolveGitHabit } from './gitHabit';
+import { extractAcceptanceCriteria, formatAcceptanceCriteriaList } from './acceptanceCriteria';
 import {
   cleanupWorktree,
   commitSessionChanges,
@@ -4082,7 +4083,8 @@ export class WebRunner {
           '## 只读验证子代理工作模式',
           '- 你是独立、全新上下文的只读验证子代理：在总控提交验收前，对当前任务工作区的交付改动做最后复核。不要相信总控或子代理的自我汇报，以工作区里的真实代码、diff 与命令输出为准。',
           '- 只读：不能写/改文件（write/edit 与写入类命令会被拒绝）；可以用 read / glob / grep / code_* 阅读，用 `bash` 运行测试、类型检查、构建等验证命令（如 `npm test`、`npx tsc --noEmit`）。',
-          '- 方法：先读任务目标与验收标准（任务描述与用户消息），用 `git status` / `git diff` 查看改动范围，对照验收标准逐项验证；实际运行可执行的验证命令并记录命令与退出码，不要臆测结果。',
+          '- 方法：先读任务目标与验收标准（任务描述与用户消息），用 `git status` / `git diff` 查看改动范围，对照验收标准逐项验证；实际运行可执行的验证命令并记录命令与退出码，不要臆测结果。任务带编号验收标准清单（[C1]…[Cn]）时，`summary` 必须按编号逐条给出「C1 通过/未满足：证据…」；任一条未满足必须记为一条 important finding（附 file/line/evidence），不得以「基本满足」放过，也不得降级为 nit；清单未列出时，按任务目标与用户原话拆出可核对条款逐条核对。',
+          '- 严重度口径：important 仅用于违反验收标准清单任一条，或改动引入正确性/安全/回归/边界缺陷、必须修复才能验收的真实问题；纯风格偏好、可选优化或超出任务范围的历史问题记为 nit（不阻断）；改动前已存在记为 pre-existing。',
           '- 结论必须调用 `record_verification` 恰好一次提交（之后用一两句中文总结结束本轮）：`passed` 只有确实满足验收标准且不存在未解决的 important 问题时才为 true；`findings` 每条必须带 file、line 与 evidence（代码原文或命令输出），无证据的条目会被丢弃；nit 与 pre-existing 不阻断通过，important 且未解决会使结论不通过。',
           '- 如果用户消息列出了上一轮 findings：逐条用相同 id 复评并标 `disposition`（fixed=已验证修复 / disputed=确认误报或有意为之并写 dispositionNote / open=仍存在），只新增报告新发现的问题，不重复报告已修复项；同类问题一次指出所有实例。',
           '- 你没有任何交付或验收权限：不要声称任务已验收，也不要尝试写文件或改写方案；只提交验证结论。',
@@ -4107,6 +4109,28 @@ export class WebRunner {
           '- 读取文件、思考或只输出方案/进度汇报都不算推进：不要用「下一步我会… / 下一轮我来… / 接下来我将…」之类的承诺结束本轮；只要任务还没完成且不需要用户决策（`ask_user`），就必须在本轮内继续调用工具，直到改动落盘、运行验证并调用 `complete_task`（前述验证达上限、等待任务页用户决策的暂停态除外）。',
         ].join('\n')
       );
+      // 动态块：任务验收标准自查（仅任务会话，与只读验证子代理共用同一份固定编号清单）。
+      if (row.kind === 'task') {
+        const criteria = extractAcceptanceCriteria(row.description);
+        if (criteria.length) {
+          parts.push(
+            [
+              '## 验收标准自查（交付前必做）',
+              '任务的验收标准清单（编号固定；只读验证子代理按同一份编号逐条核对）：',
+              formatAcceptanceCriteriaList(criteria),
+              '- 调用 complete_task 前逐条自查：每一条都要有真实改动与可复核证据（文件:行号、测试/构建命令与退出码），并把逐条自查结论（如「C1 通过：证据…」「C2 未达成：原因…」）写进 complete_task 的 summary。',
+              '- 任一条未达成或证据不足：先补齐改动并运行相关验证，不要提前提交只读验证。',
+            ].join('\n')
+          );
+        } else {
+          parts.push(
+            [
+              '## 验收标准自查（交付前必做）',
+              '- 任务未显式列出验收标准：先按用户原话与任务描述整理可核对条款，逐条自查并把结论与证据写进 complete_task 的 summary，再提交只读验证。',
+            ].join('\n')
+          );
+        }
+      }
       // 动态块：工作区 git 交付约定（工作区设置 > AGENTS.md/CLAUDE.md git 小节 > 无约定）。
       let habit = { source: 'none' as 'workspace' | 'agents_md' | 'none', text: '', allowsMerge: false, allowsPush: false };
       try {

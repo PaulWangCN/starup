@@ -1761,6 +1761,19 @@ export function createWebApp(
     })
   );
 
+  // 强制收口（任务页「确认完成」）：无条件把任务置为已完成（不走验收门禁、不执行任何 git 操作）。
+  app.post(
+    '/api/tasks/:id/force-complete',
+    h((req: any, res: any) => {
+      const id = req.params.id;
+      const workflow = orchestrator.forceComplete(id);
+      broadcast('tasks', id);
+      broadcast('sessions', id);
+      broadcast('inbox');
+      res.json({ workflow });
+    })
+  );
+
   // 成果事实包：代码当前位置、改动概况、最近验证结论、git 习惯与交付状态（只读）。
   app.get(
     '/api/tasks/:id/outcome',

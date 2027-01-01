@@ -113,3 +113,15 @@ export function compactEvidence(text: string, max = 240): string {
   const t = String(text ?? '').replace(/\s+/g, ' ').trim();
   return t.length > max ? `${t.slice(0, max)}…` : t;
 }
+
+/**
+ * 验证标签页的展示顺序：最新的一轮排在最上，较早的历史轮次依次向下。
+ * 按时间降序；时间相同用 id 倒序兜底，避免同一时间戳的记录因输入顺序变化而抖动。不修改入参数组。
+ */
+export function sortNewestFirst<T extends { id: string }>(items: readonly T[], timeOf: (item: T) => number): T[] {
+  return [...items].sort((a, b) => {
+    const diff = timeOf(b) - timeOf(a);
+    if (diff !== 0 && Number.isFinite(diff)) return diff;
+    return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+  });
+}

@@ -533,6 +533,9 @@ export const api = {
   // 验收只标记状态（写 acceptedAt），不执行任何 git 操作；代码保留在任务分支 / 工作树。
   acceptTask: (id: string) =>
     request<{ workflow: WorkflowView; task: Session }>('POST', `/tasks/${enc(id)}/accept`, undefined, { timeoutMs: 60_000 }),
+  // 确认完成：无条件把任务置为已完成并停止正在执行的流程；不执行任何 git 操作。
+  forceCompleteTask: (id: string) =>
+    request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/force-complete`, undefined, { timeoutMs: 60_000 }),
   // ---------- 2.2 成果事实包与交付动作 ----------
   // GET /api/tasks/:id/outcome → { outcome }：代码位置、改动概况、验证证据、git 习惯、最近交付状态（只读）
   taskOutcome: (id: string) => request<{ outcome: TaskOutcomeView }>('GET', `/tasks/${enc(id)}/outcome`),
