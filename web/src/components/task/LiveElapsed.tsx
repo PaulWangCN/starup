@@ -24,6 +24,8 @@ export function LiveElapsed({ start, ended, endTime, fallbackNow }: LiveElapsedP
     return () => window.clearInterval(timer);
   }, [ended]);
   const end = ended ? endTime ?? fallbackNow : Math.max(fallbackNow, liveNow);
-  const ms = Math.max(0, end - start);
+  // 起点/终点任一非法时不产生 NaN 或负数：fmtDuration 对非法值返回「—」。
+  const elapsed = end - start;
+  const ms = Number.isFinite(elapsed) ? Math.max(0, elapsed) : Number.NaN;
   return <>{ended ? `共 ${fmtDuration(ms)}` : `已进行 ${fmtDuration(ms)}`}</>;
 }

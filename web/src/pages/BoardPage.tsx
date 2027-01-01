@@ -30,7 +30,7 @@ import { Button } from '../components/ui';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
 import { formatDateTime, relativeTime } from '../lib/format';
-import { fmtDuration, isAttentionWaiting, normalizePhase, taskElapsedMs } from '../lib/taskStatusText';
+import { fmtDuration, isAttentionWaiting, normalizePhase, resolveTaskStartMs, taskElapsedMs } from '../lib/taskStatusText';
 import { keepIfSame } from '../lib/snapshot';
 import { navigate } from '../router';
 
@@ -257,7 +257,7 @@ const EMPTY_TASKS: TaskSummary[] = [];
 /** 每列首屏最多渲染的卡片数；其余按需展开，避免几百个任务一次挂载。 */
 const COLUMN_PAGE_SIZE = 12;
 
-/** 卡片上的任务总时长：创建 → 验收/取消；进行中与待验收每秒刷新（只有这段文本重渲染）。 */
+/** 卡片上的任务总时长：真正开工（startedAt，缺失回退 createdAt）→ 验收/取消；进行中与待验收每秒刷新（只有这段文本重渲染）。 */
 const TaskElapsed = memo(function TaskElapsed({ task, phase }: { task: TaskSummary; phase: TaskPhase }) {
   const live = phase === 'developing' || phase === 'awaiting_acceptance';
   const [, setTick] = useState(0);
@@ -266,14 +266,20 @@ const TaskElapsed = memo(function TaskElapsed({ task, phase }: { task: TaskSumma
     const timer = window.setInterval(() => setTick((n) => n + 1), 1000);
     return () => window.clearInterval(timer);
   }, [live]);
+  const startMs = resolveTaskStartMs(task);
   const ms = taskElapsedMs(task, phase);
-  if (ms === null) return null;
+  if (ms === null || startMs === null) return null;
+  // 时长起点是真正开工时刻；创建时间与之不同时一并注明，避免把创建时间误当起点。
+  const hasCreated = typeof task.createdAt === 'number' && Number.isFinite(task.createdAt) && task.createdAt > 0;
+  const startLabel = `开始于 ${formatDateTime(startMs)}${
+    hasCreated && startMs !== task.createdAt ? `（创建于 ${formatDateTime(task.createdAt)}）` : ''
+  }`;
   const tip =
     phase === 'done'
-      ? `任务总时长：创建于 ${formatDateTime(task.createdAt)}，验收于 ${formatDateTime(task.acceptedAt ?? task.updatedAt)}`
+      ? `任务总时长：${startLabel}，验收于 ${formatDateTime(task.acceptedAt ?? task.updatedAt)}`
       : phase === 'cancelled'
-        ? `任务总时长：创建于 ${formatDateTime(task.createdAt)}，已取消`
-        : `任务总时长：创建于 ${formatDateTime(task.createdAt)}，仍在计时`;
+        ? `任务总时长：${startLabel}，已取消`
+        : `任务总时长：${startLabel}，仍在计时`;
   return (
     <span className="ov-card-duration" title={tip}>
       <Clock size={11} aria-hidden="true" />
