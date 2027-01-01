@@ -2,7 +2,7 @@
  * 「验证过程」查看器纯逻辑：review 轮次配对 + 验证子代理事件流归约/摘要格式化。
  * 不依赖 React / DOM，便于在 src/web/__tests__ 下直接单测。
  */
-import type { SessionEvent, TaskRun, VerificationRecord } from '../types';
+import type { SessionEvent, TaskRun, UiMessage, VerificationRecord } from '../types';
 import { sortNewestFirst } from './verification';
 import type { ToolProgress, ToolProgressEvent } from './toolProgress';
 
@@ -380,4 +380,49 @@ export function applyVerificationEvent(
     default:
       return counted;
   }
+}
+
+// ------------------------------------------------------------------ 持久化回退（会话消息 → 过程条目）
+
+/**
+ * 把验证子代理会话已落库的消息（UiMessage[]）还原成与事件流同构的过程条目：
+ * 事件缓冲只保存在服务端内存（重启 / 超出缓冲即无法回放），消息表是持久的，
+ * 因此历史轮次在事件流不可用时用这里的结果兜底（assistant 文本 + toolCalls 的工具名/参数/结果/耗时）。
+ * 只取 assistant 消息；`success === false` 记为失败态，其余（含 null/undefined）按已完成展示。
+ */
+export function buildEntriesFromMessages(
+  messages: readonly UiMessage[],
+  maxEntries: number = MAX_ENTRIES,
+): VerificationEntry[] {
+  const entries: VerificationEntry[] = [];
+  let nextKey = 0;
+  for (const m of messages ?? []) {
+    if (!m || m.role !== 'assistant') continue;
+    const text = typeof m.content === 'string' ? m.content.trim() : '';
+    if (text) {
+      entries.push({ kind: 'text', key: `k${nextKey}`, text, streaming: false });
+      nextKey += 1;
+    }
+    const toolCalls = Array.isArray(m.toolCalls) ? m.toolCalls : [];
+    for (const tc of toolCalls) {
+      const name = String(tc?.name ?? '').trim() || 'tool';
+      const id = String(tc?.id ?? '').trim() || `m${nextKey}`;
+      const resultText = typeof tc?.result === 'string' ? tc.result : '';
+      const durationMs =
+        typeof tc?.durationMs === 'number' && Number.isFinite(tc.durationMs) ? Math.max(0, tc.durationMs) : null;
+      entries.push({
+        kind: 'tool',
+        key: `k${nextKey}`,
+        toolId: id,
+        name,
+        argsSummary: summarizeToolArgs(name, typeof tc?.arguments === 'string' ? tc.arguments : ''),
+        status: tc?.success === false ? 'error' : 'done',
+        resultSummary: summarizeToolResult(resultText, 220),
+        durationMs,
+        progress: null,
+      });
+      nextKey += 1;
+    }
+  }
+  return entries.length > maxEntries ? entries.slice(entries.length - maxEntries) : entries;
 }

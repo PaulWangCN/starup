@@ -53,6 +53,7 @@ interface ProcessLib {
   formatToolDuration(ms: number | null | undefined): string;
   createVerificationProcessState(): StateLike;
   applyVerificationEvent(state: StateLike, evt: Record<string, unknown>): StateLike;
+  buildEntriesFromMessages(messages: Array<Record<string, unknown>>, maxEntries?: number): EntryLike[];
 }
 
 const lib = require('../../../web/src/lib/verificationProcess') as ProcessLib;
@@ -304,5 +305,81 @@ describe('验证过程事件流归约（applyVerificationEvent）', () => {
     ]);
     expect(state.iteration).toBe(0);
     expect(state.entries.filter((e) => e.kind === 'iteration')).toHaveLength(2);
+  });
+});
+
+describe('验证过程持久化回退：会话消息 → 过程条目（buildEntriesFromMessages）', () => {
+  const messages = [
+    { id: 'm1', role: 'system', content: '验证工单：核对改动与验收标准', createdAt: T },
+    {
+      id: 'm2',
+      role: 'assistant',
+      content: '先看 diff 再跑测试',
+      createdAt: T + 1,
+      toolCalls: [
+        {
+          id: 'c1',
+          name: 'bash',
+          arguments: JSON.stringify({ command: 'git diff --stat', description: '查看改动' }),
+          result: 'src/a.ts | 2 +',
+          success: true,
+          durationMs: 320,
+        },
+        {
+          id: 'c2',
+          name: 'bash',
+          arguments: JSON.stringify({ command: 'npm test' }),
+          result: 'FAIL 1 test',
+          success: false,
+          durationMs: 41000,
+        },
+      ],
+    },
+    { id: 'm3', role: 'assistant', content: '   ', createdAt: T + 2 },
+    { id: 'm4', role: 'user', content: '忽略我', createdAt: T + 3 },
+    {
+      id: 'm5',
+      role: 'assistant',
+      content: '验证结论：通过',
+      createdAt: T + 4,
+      toolCalls: [{ id: 'c3', name: 'record_verification', arguments: '{"passed":true}' }],
+    },
+  ];
+
+  test('只取 assistant 消息：文本 → text 条目，toolCalls → tool 条目（名/参数摘要/结果/失败态/耗时/顺序稳定）', () => {
+    const entries = lib.buildEntriesFromMessages(messages);
+    expect(entries.map((e) => e.kind)).toEqual(['text', 'tool', 'tool', 'text', 'tool']);
+    expect(entries[0]).toMatchObject({ kind: 'text', text: '先看 diff 再跑测试', streaming: false });
+    expect(entries[1]).toMatchObject({
+      kind: 'tool',
+      toolId: 'c1',
+      name: 'bash',
+      status: 'done',
+      durationMs: 320,
+    });
+    expect(String(entries[1].argsSummary)).toContain('git diff --stat');
+    expect(String(entries[1].resultSummary)).toContain('src/a.ts');
+    expect(entries[2]).toMatchObject({ kind: 'tool', toolId: 'c2', name: 'bash', status: 'error', durationMs: 41000 });
+    expect(String(entries[2].resultSummary)).toContain('FAIL 1 test');
+    expect(entries[3]).toMatchObject({ kind: 'text', text: '验证结论：通过' });
+    // success 缺失按已完成展示；没有可读参数时退回原文截断，耗时缺省 null
+    expect(entries[4]).toMatchObject({
+      kind: 'tool',
+      toolId: 'c3',
+      name: 'record_verification',
+      status: 'done',
+      durationMs: null,
+    });
+    expect(String(entries[4].argsSummary)).toContain('passed');
+    // key 互不重复
+    expect(new Set(entries.map((e) => e.key)).size).toBe(entries.length);
+  });
+
+  test('超过上限时保留最近的条目；空输入 / 非法输入返回空数组', () => {
+    const capped = lib.buildEntriesFromMessages(messages, 2);
+    expect(capped).toHaveLength(2);
+    expect(capped[1]).toMatchObject({ kind: 'tool', toolId: 'c3' });
+    expect(lib.buildEntriesFromMessages([])).toEqual([]);
+    expect(lib.buildEntriesFromMessages(null as unknown as Array<Record<string, unknown>>)).toEqual([]);
   });
 });

@@ -8,6 +8,7 @@ import { fmtTime, readableMultiline } from '../../lib/taskStatusText';
 import { toolProgressDetailLine } from '../../lib/toolProgress';
 import {
   applyVerificationEvent,
+  buildEntriesFromMessages,
   createVerificationProcessState,
   formatToolDuration,
   reviewOutcomeLabel,
@@ -178,14 +179,19 @@ function StreamPanel({
   state,
   conn,
   live,
+  persisted,
 }: {
   sessionId: string | null;
   state: VerificationProcessState;
   conn: ConnState;
   live: boolean;
+  /** 事件流不可用时的持久化回退（会话消息还原的过程条目）。 */
+  persisted: { entries: VerificationEntry[]; loading: boolean; failed: boolean };
 }) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const count = state.entries.length;
+  const usePersisted = state.entries.length === 0 && persisted.entries.length > 0;
+  const entries = usePersisted ? persisted.entries : state.entries;
+  const count = entries.length;
 
   useEffect(() => {
     // 实时跟进时新事件到达自动滚到底部；用户手动上翻查看历史时保持滚动位置。
@@ -197,21 +203,24 @@ function StreamPanel({
 
   let statusLine = '';
   if (!sessionId) statusLine = '无可回放的执行会话';
-  else if (conn === 'connecting') statusLine = '正在读取验证过程事件…';
+  else if (conn === 'connecting' || persisted.loading) statusLine = '正在读取验证过程事件…';
   else if (conn === 'live') statusLine = '实时跟进验证过程…';
+  else if (usePersisted) statusLine = `已加载该轮持久化执行记录（${entries.length} 条）`;
   else if (conn === 'replayed') statusLine = `已加载 ${state.eventCount} 条事件`;
   else if (conn === 'error') statusLine = '事件流连接失败';
 
   const placeholder = !sessionId
     ? '该轮验证没有记录执行会话（旧数据），仅显示验证结论。'
-    : state.entries.length === 0
-      ? conn === 'connecting'
+    : entries.length === 0
+      ? conn === 'connecting' || persisted.loading
         ? '正在读取验证过程事件…'
-        : conn === 'error'
-          ? '无法连接该轮验证的事件流：过程事件只保存在服务端内存缓冲中，服务重启后不可回放。'
-          : state.truncated
-            ? '该轮验证的过程事件已超出服务端缓冲，无法回放。'
-            : '没有可回放的过程事件。'
+        : persisted.failed
+          ? '过程事件不可回放，且读取持久化执行记录失败（仅显示验证结论）。'
+          : conn === 'error'
+            ? '无法连接该轮验证的事件流，也没有可回放的持久化执行记录（仅显示验证结论）。'
+            : state.truncated
+              ? '该轮验证的过程事件已超出服务端缓冲，且没有可用的持久化执行记录（仅显示验证结论）。'
+              : '没有可回放的过程事件。'
       : '';
 
   return (
@@ -229,11 +238,51 @@ function StreamPanel({
         {placeholder ? (
           <p className="task-vp-empty">{placeholder}</p>
         ) : (
-          state.entries.map((entry) => <StreamEntryView key={entry.key} entry={entry} />)
+          entries.map((entry) => <StreamEntryView key={entry.key} entry={entry} />)
         )}
       </div>
     </>
   );
+}
+
+/**
+ * 历史轮次（非运行中）事件流回放为空 / 失败时的持久化回退：
+ * 读取验证子代理会话已落库的消息（GET /api/sessions/:id/messages，assistant 消息含 toolCalls）还原执行过程。
+ * 只在 enabled 为 true 时发起请求；失败静默降级，不影响结论展示。
+ */
+function usePersistedEntries(
+  sessionId: string | null,
+  enabled: boolean,
+): { entries: VerificationEntry[]; loading: boolean; failed: boolean } {
+  const [entries, setEntries] = useState<VerificationEntry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setEntries([]);
+    setFailed(false);
+    if (!sessionId || !enabled) {
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    Promise.resolve()
+      .then(() => api.getMessages(sessionId))
+      .then((res) => {
+        if (cancelled) return;
+        setEntries(buildEntriesFromMessages(res?.messages ?? []));
+        setLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setFailed(true);
+        setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId, enabled]);
+  return { entries, loading, failed };
 }
 
 function ConclusionPanel({ round }: { round: ReviewRound<VerificationRoundArtifact> }) {
@@ -278,6 +327,9 @@ function ProcessPane({
 }) {
   const live = round.run.status === 'running';
   const { state, conn } = useVerificationStream(round.run.sessionId, live);
+  // 历史轮次：事件流已回放完且没有任何过程条目（服务重启 / 缓冲过期 / 连接失败）时，回退读取持久化的会话消息。
+  const streamSettled = !live && (conn === 'replayed' || conn === 'error');
+  const persisted = usePersistedEntries(round.run.sessionId, streamSettled && state.entries.length === 0);
   return (
     <>
       <div className="task-vp-run-head">
@@ -293,7 +345,7 @@ function ProcessPane({
         </span>
         <span className="task-muted">{fmtTime(round.run.startedAt)}</span>
       </div>
-      <StreamPanel sessionId={round.run.sessionId} state={state} conn={conn} live={live} />
+      <StreamPanel sessionId={round.run.sessionId} state={state} conn={conn} live={live} persisted={persisted} />
       <ConclusionPanel round={round} />
     </>
   );
