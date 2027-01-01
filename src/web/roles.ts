@@ -42,15 +42,3 @@ export function coordinatorTemplate(): AgentRoleTemplate {
 export function builtinAgentId(key: string): string {
   return `builtin-${key}`;
 }
-
-/** 2.7 及以前版本预置过的内置角色 id；升级时从默认看板/阶段中摘除并清理未被引用的记录。 */
-export const LEGACY_BUILTIN_AGENT_IDS: string[] = [
-  'builtin-product-manager',
-  'builtin-architect',
-  'builtin-frontend-engineer',
-  'builtin-backend-engineer',
-  'builtin-qa-engineer',
-  'builtin-security-engineer',
-  'builtin-docs-engineer',
-  'builtin-devops-engineer',
-];

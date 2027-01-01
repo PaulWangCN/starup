@@ -1,6 +1,5 @@
-import { Board, BoardStage, NotFoundError, SessionRow } from './types';
+import { Board, BoardStage, SessionRow } from './types';
 import { WebStore } from './store';
-import { LEGACY_BUILTIN_AGENT_IDS } from './roles';
 
 export const DEFAULT_BOARD_ID = 'board-default';
 const DEFAULT_BOARD_SETTING = 'default_board_id';
@@ -109,9 +108,7 @@ function migrateDefaultBoardTaskStages(store: WebStore, board: Board): void {
 export function recommendedTeamIds(availableIds: string[]): string[] {
   const preferred = RECOMMENDED_AGENTS.filter((id) => availableIds.includes(id));
   if (preferred.length > 0) return preferred;
-  const legacy = new Set(LEGACY_BUILTIN_AGENT_IDS);
-  const fallback = availableIds.filter((id) => !legacy.has(id));
-  return fallback.length > 0 ? fallback.slice(0, 1) : [...availableIds].slice(0, 1);
+  return [...availableIds].slice(0, 1);
 }
 
 export function createDefaultBoard(agentIds: string[], at = now()): Board {
@@ -172,77 +169,9 @@ export function ensureDefaultBoard(store: WebStore): Board {
       });
       def = store.getBoardRow(def.id) as Board;
     }
-    // 2.8 约定式升级：老的内置默认看板里残留的旧内置角色/验证阶段固定角色自动收敛为「只有总控」，
-    // 需要专家时由主控在任务里动态生成。用户自建看板与用户自建 Agent 不受影响。
-    const legacy = new Set(LEGACY_BUILTIN_AGENT_IDS);
-    const hasLegacy =
-      def.id === DEFAULT_BOARD_ID &&
-      (def.agentIds.some((id) => legacy.has(id)) ||
-        !!def.coordinatorAgentId && legacy.has(def.coordinatorAgentId) ||
-        def.stages.some((s) => !!s.agentId && legacy.has(s.agentId)));
-    if (hasLegacy) {
-      applyRecommendedPreset(store, def.id);
-      def = store.getBoardRow(def.id) as Board;
-    }
     // 旧阶段任务（需求澄清/计划待确认/验证中/交付检查）迁到新的三段阶段，避免任务卡在已删除的列。
     migrateDefaultBoardTaskStages(store, def);
   }
   store.adoptOrphanTasks(def.id);
   return store.getBoardRow(def.id) as Board;
-}
-
-/**
- * 「恢复推荐设置」：把已有看板升级到约定式推荐行为（团队只有总控、自动流转、评审默认由主控/任务内联评审承担）。
- * 只调整现有阶段的 autoAdvance 与角色引用，不删除阶段、不改阶段 ID，因此不会让在途任务失去所属阶段。
- */
-export function applyRecommendedPreset(store: WebStore, id: string): Board {
-  // 直接读表而不是走 getBoard，避免被 ensureDefaultBoard 的自动升级再次调入造成递归。
-  const existing = store.getBoardRow(id);
-  if (!existing) throw new NotFoundError('看板不存在');
-  const agents = store.listAgentRows();
-  const available = new Map(agents.map((a) => [a.id, a]));
-  const defaults = defaultBoardStages();
-  const agentIds = new Set(existing.agentIds);
-  const legacy = new Set(LEGACY_BUILTIN_AGENT_IDS);
-  // 内置/默认风格的看板：移除旧版预置角色、补齐内置总控；用户自建 Agent 保留。
-  const recommendedStyle = existing.builtin || existing.agentIds.includes('builtin-assistant');
-  if (recommendedStyle) {
-    for (const id of [...agentIds]) {
-      if (legacy.has(id)) agentIds.delete(id);
-    }
-    for (const id of RECOMMENDED_AGENTS) {
-      if (available.has(id)) agentIds.add(id);
-    }
-  }
-  const nextAgentIds = [...agentIds];
-  const stages: BoardStage[] = existing.stages.map((s) => {
-    const def = defaults.find((d) => d.kind === s.kind);
-    if (!def) return s;
-    let agentId = s.agentId;
-    // 评审/交付检查不再绑定固定内置角色：旧内置角色被摘除后清空，让主控或任务内联 reviewer 承担。
-    if ((s.kind === 'review' || s.kind === 'testing') && agentId && legacy.has(agentId)) agentId = null;
-    if (recommendedStyle && (s.kind === 'review' || s.kind === 'testing') && agentId === def.agentId) agentId = null;
-    if (agentId && !nextAgentIds.includes(agentId)) agentId = null;
-    return { ...s, agentId, autoAdvance: def.autoAdvance };
-  });
-  const fallbackTeam = nextAgentIds.filter((id) => !legacy.has(id));
-  const coordinatorAgentId =
-    existing.coordinatorAgentId && nextAgentIds.includes(existing.coordinatorAgentId)
-      ? existing.coordinatorAgentId
-      : nextAgentIds.includes('builtin-assistant')
-        ? 'builtin-assistant'
-        : fallbackTeam[0] ?? null;
-  const next: Board = {
-    ...existing,
-    stages,
-    agentIds: nextAgentIds,
-    coordinatorAgentId,
-    autoFlow: true,
-    // 恢复推荐设置同样采用风险驱动默认（不再强制先审计划）。
-    planApproval: 'auto',
-    updatedAt: now(),
-  };
-  store.updateBoard(next);
-  const saved = store.getBoardRow(id) as Board;
-  return { ...saved, taskCount: store.countTasksByBoard(id) };
 }

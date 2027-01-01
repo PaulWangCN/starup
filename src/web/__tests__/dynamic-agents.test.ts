@@ -1,7 +1,6 @@
 /**
  * 约定式 Agent 单元测试：
- * - 只播种总控助手，默认看板不再预置 QA；
- * - 旧版内置角色一次性彻底删除（会话/计划/记录改指总控、定时清空绑定），用户自建 Agent 保留；
+ * - 只播种总控助手，默认看板不再预置多角色；
  * - delegate_task 临时专家的会话级/任务级物化、复用、隔离与删除清理。
  * 不调用真实大模型、不访问网络。
  */
@@ -9,8 +8,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { WebStore } from '../store';
-import { ensureSeeded } from '../seed';
-import { listAgents, resolveRuntimeAgent } from '../agents';
+import { listAgents } from '../agents';
 import { BUILTIN_ROLE_TEMPLATES } from '../roles';
 import {
   materializeSessionDelegationAgent,
@@ -44,27 +42,6 @@ afterAll(() => {
     /* ignore */
   }
 });
-
-function legacyAgent(id: string, roleKey: string, name: string): Agent {
-  return {
-    id,
-    name,
-    description: `${name}（旧版内置）`,
-    icon: '◆',
-    color: '#888888',
-    systemPrompt: `${name}的系统提示词`,
-    modelConfigId: null,
-    modelId: null,
-    enabled: true,
-    mcpServerIds: [],
-    builtin: true,
-    roleKey,
-    origin: 'builtin',
-    sourceTaskId: null,
-    createdAt: 1000,
-    updatedAt: 1000,
-  };
-}
 
 function sessionRow(id: string, kind: 'chat' | 'task', agentId: string, extra: Partial<SessionRow> = {}): SessionRow {
   const now = Date.now();
@@ -118,196 +95,6 @@ test('约定大于配置：只播种总控助手，默认看板与模板都不�
   const board = store.getBoardRow('board-default')!;
   expect(board.agentIds).toEqual(['builtin-assistant']);
   expect(board.coordinatorAgentId).toBe('builtin-assistant');
-});
-
-test('旧版升级：旧内置角色彻底删除，会话/步骤/运行/用量/记忆/快照改指总控、定时清空绑定，用户 Agent 保留', () => {
-  // 模拟升级前的库：清掉迁移标记，放入旧内置角色 + 各表对它们的引用
-  store.setSetting('migration_2_8_dynamic_roles', null);
-  store.setSetting('migration_2_9_purge_legacy_roles', null);
-  const qa = legacyAgent('builtin-qa-engineer', 'qa-engineer', '测试工程师');
-  const architect = legacyAgent('builtin-architect', 'architect', '架构师');
-  store.insertAgent(qa);
-  store.insertAgent(architect);
-  const userCreated = (() => {
-    const a = legacyAgent('agent-user-custom', '', '我的长期 Agent');
-    a.builtin = false;
-    a.roleKey = null;
-    a.origin = 'user';
-    store.insertAgent(a);
-    return a;
-  })();
-
-  const board = store.getBoardRow('board-default')!;
-  const stages = board.stages.map((s, i) =>
-    i === 0 ? { ...s, agentId: 'builtin-qa-engineer' } : s
-  );
-  const reviewStageIndex = stages.findIndex((s) => s.kind === 'review');
-  if (reviewStageIndex >= 0) stages[reviewStageIndex] = { ...stages[reviewStageIndex], agentId: 'builtin-architect' };
-  store.updateBoard({
-    ...board,
-    agentIds: ['builtin-assistant', 'builtin-qa-engineer', 'builtin-architect', userCreated.id],
-    stages,
-    coordinatorAgentId: 'builtin-qa-engineer',
-    updatedAt: Date.now(),
-  });
-  // 历史会话引用了被移除的架构师
-  store.insertSession(sessionRow('legacy-session-1', 'chat', 'builtin-architect'));
-  const now = Date.now();
-  store.insertPlanStep({
-    id: 'step-legacy',
-    taskId: 'task-legacy',
-    seq: 1,
-    title: '旧步骤',
-    description: '',
-    instruction: '实现',
-    agentId: 'builtin-architect',
-    modelConfigId: null,
-    modelId: null,
-    dependsOn: [],
-    acceptance: [],
-    status: 'pending',
-    attempts: 0,
-    output: null,
-    error: null,
-    sessionId: 'legacy-session-1',
-    startedAt: null,
-    finishedAt: null,
-    updatedAt: now,
-  });
-  store.insertTaskRun({
-    id: 'run-legacy',
-    taskId: 'task-legacy',
-    stepId: 'step-legacy',
-    stageId: 'develop',
-    agentId: 'builtin-qa-engineer',
-    kind: 'step',
-    status: 'completed',
-    sessionId: 'legacy-session-1',
-    error: null,
-    summary: null,
-    startedAt: now,
-    finishedAt: now,
-  });
-  store.insertPlanRevision({
-    id: 'rev-legacy',
-    taskId: 'task-legacy',
-    version: 1,
-    kind: 'submitted',
-    summary: '',
-    steps: [
-      {
-        id: 'step-legacy',
-        seq: 1,
-        title: '旧步骤',
-        description: '',
-        instruction: '实现',
-        agentId: 'builtin-architect',
-        acceptance: [],
-      },
-    ],
-    comment: '',
-    createdAt: now,
-  });
-  store.insertUsage({
-    id: 'usage-legacy',
-    sessionId: 'legacy-session-1',
-    runId: 'run-legacy',
-    taskId: 'task-legacy',
-    agentId: 'builtin-qa-engineer',
-    configId: null,
-    provider: 'test',
-    model: 'test-model',
-    protocol: 'openai',
-    promptTokens: 10,
-    completionTokens: 5,
-    totalTokens: 15,
-    cachedTokens: 0,
-    reasoningTokens: 0,
-    costUsd: 0,
-    priced: false,
-    source: 'chat',
-    createdAt: now,
-  });
-  store.insertMemory({
-    id: 'mem-legacy',
-    content: '内容',
-    scope: 'user',
-    category: 'fact',
-    tags: [],
-    pinned: false,
-    enabled: true,
-    source: 'manual',
-    confidence: 1,
-    sessionId: 'legacy-session-1',
-    workspaceId: null,
-    agentId: 'builtin-qa-engineer',
-    createdAt: now,
-    updatedAt: now,
-    lastUsedAt: null,
-    useCount: 0,
-  });
-  store.insertSchedule({
-    id: 'sched-legacy',
-    name: '旧定时',
-    prompt: '做',
-    triggerType: 'cron',
-    cronExpr: '0 9 * * *',
-    intervalMinutes: null,
-    runAt: null,
-    nextRunAt: now + 60000,
-    enabled: true,
-    autoPaused: false,
-    target: 'task',
-    workspaceId: null,
-    workspaceName: null,
-    agentId: 'builtin-qa-engineer',
-    agentName: null,
-    isolation: false,
-    autoApprovePlan: false,
-    gateCommand: '',
-    lastRunAt: null,
-    lastStatus: null,
-    lastError: null,
-    consecutiveFailures: 0,
-    createdAt: now,
-    updatedAt: now,
-  });
-
-  ensureSeeded(store);
-
-  const after = store.getBoardRow('board-default')!;
-  expect(after.agentIds).toEqual(['builtin-assistant', userCreated.id]);
-  expect(after.coordinatorAgentId).toBe('builtin-assistant');
-  expect(after.stages[0].agentId).toBeNull();
-  if (reviewStageIndex >= 0) expect(after.stages[reviewStageIndex].agentId).toBeNull();
-  // 旧内置角色全部彻底删除，不再有「已停用」的遗留行
-  expect(store.getAgentRow('builtin-qa-engineer')).toBeNull();
-  expect(store.getAgentRow('builtin-architect')).toBeNull();
-  expect(store.listAgentRows().map((a) => a.id).sort()).toEqual(['agent-user-custom', 'builtin-assistant']);
-  // 用户自建 Agent 不受影响
-  expect(store.getAgentRow(userCreated.id)?.enabled).toBe(true);
-  // Agent 管理已删除：历史长期 Agent 行保留在库中但只读目录不暴露；旧 agentId 在运行时与展示统一回退总控
-  expect(listAgents(store).map((a) => a.id)).toEqual(['builtin-assistant']);
-  expect(resolveRuntimeAgent(store, userCreated.id).id).toBe('builtin-assistant');
-  expect(resolveRuntimeAgent(store, 'builtin-qa-engineer').id).toBe('builtin-assistant');
-  expect(resolveRuntimeAgent(store, null).id).toBe('builtin-assistant');
-  // 会话与计划改指总控，历史页签不丢名称、回滚旧计划仍可执行
-  const session = store.getSessionRow('legacy-session-1')!;
-  expect(session.agentId).toBe('builtin-assistant');
-  expect(session.agentName).toBe('总控助手');
-  expect(store.listPlanSteps('task-legacy')[0].agentId).toBe('builtin-assistant');
-  expect(store.listTaskRuns('task-legacy')[0].agentId).toBe('builtin-assistant');
-  expect(store.listPlanRevisions('task-legacy')[0].steps[0].agentId).toBe('builtin-assistant');
-  expect(store.listUsageBySession('legacy-session-1')[0].agentId).toBe('builtin-assistant');
-  expect(store.getMemory('mem-legacy')!.agentId).toBe('builtin-assistant');
-  // 定时任务清空绑定（执行时回退默认总控）
-  expect(store.getScheduleRow('sched-legacy')!.agentId).toBeNull();
-  // 迁移标记落库，重复执行幂等
-  expect(store.getSetting('migration_2_9_purge_legacy_roles')).toBeTruthy();
-  const before = JSON.stringify([store.listBoardRows(), store.listAgentRows()]);
-  ensureSeeded(store);
-  expect(JSON.stringify([store.listBoardRows(), store.listAgentRows()])).toBe(before);
-  expect(store.getAgentRow('builtin-qa-engineer')).toBeNull();
 });
 
 test('会话级临时专家：同 label+提示词复用 id、不同提示词互不覆盖，删除会话后清理', () => {

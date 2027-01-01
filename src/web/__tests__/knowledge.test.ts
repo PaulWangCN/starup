@@ -40,7 +40,7 @@ function makeStore(prefix = 'starup-knowledge-'): { tmp: string; store: WebStore
 }
 
 describe('知识库：WebStore 表结构与方法', () => {
-  test('建表：knowledge_* 表与 FTS5 存在，旧 search_cache_* 表不存在，唯一约束生效', () => {
+  test('建表：knowledge_* 表与 FTS5 存在，唯一约束生效', () => {
     const { store, cleanup } = makeStore();
     const db = new DatabaseSync(store.dbPath);
     try {
@@ -52,10 +52,6 @@ describe('知识库：WebStore 表结构与方法', () => {
       expect(names).toEqual(
         expect.arrayContaining(['knowledge_documents', 'knowledge_fts', 'knowledge_queries', 'knowledge_query_items'])
       );
-      const legacy = db
-        .prepare("SELECT name FROM sqlite_master WHERE type IN ('table') AND name LIKE 'search_cache_%'")
-        .all() as Array<{ name: string }>;
-      expect(legacy).toEqual([]);
       const now = Date.now();
       const { document, created } = store.upsertKnowledgeDocument({
         sourceType: 'web',
@@ -505,121 +501,6 @@ describe('知识库：WebStore 表结构与方法', () => {
       expect(store.deleteKnowledgeQuery(query.id)).toBe(false);
     } finally {
       db.close();
-      cleanup();
-    }
-  });
-
-  test('旧库迁移（幂等）：search_cache_* → knowledge_*，URL 去重、正文搬家入 FTS、旧表与旧目录已删除', () => {
-    const { tmp, store, cleanup } = makeStore('starup-knowledge-migrate-');
-    try {
-      const dbPath = store.dbPath;
-      store.close();
-      // 造旧库：search_cache_entries / items / fts + <dataDir>/search-cache 下的旧正文文件
-      const raw = new DatabaseSync(dbPath);
-      raw.exec(`
-        CREATE TABLE search_cache_entries (
-          id TEXT PRIMARY KEY, cache_key TEXT NOT NULL UNIQUE, query TEXT NOT NULL, site TEXT, freshness TEXT,
-          provider TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'valid', created_at INTEGER NOT NULL,
-          last_hit_at INTEGER, last_verified_at INTEGER, expires_at INTEGER NOT NULL DEFAULT 0,
-          result_count INTEGER NOT NULL DEFAULT 0, valid_count INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE TABLE search_cache_items (
-          id TEXT PRIMARY KEY, entry_id TEXT NOT NULL, rank INTEGER NOT NULL DEFAULT 0, title TEXT NOT NULL DEFAULT '',
-          url TEXT NOT NULL DEFAULT '', snippet TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '',
-          published_at TEXT, status TEXT NOT NULL DEFAULT 'valid', content_hash TEXT, last_checked_at INTEGER, body_file TEXT
-        );
-        CREATE VIRTUAL TABLE search_cache_fts USING fts5(query, title, snippet, url, item_id UNINDEXED, entry_id UNINDEXED);
-      `);
-      const insertEntry = raw.prepare(
-        'INSERT INTO search_cache_entries (id, cache_key, query, site, freshness, provider, status, created_at, last_hit_at, last_verified_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      );
-      insertEntry.run('e1', 'sc1:e1', 'starup migrate', null, null, 'bing-rss', 'valid', 1000, 1100, 1200, 5000);
-      insertEntry.run('e2', 'sc1:e2', 'second query', 'docs.example.com', 'month', 'duckduckgo', 'stale', 2000, null, null, 6000);
-      const insertItem = raw.prepare(
-        'INSERT INTO search_cache_items (id, entry_id, rank, title, url, snippet, source, published_at, status, content_hash, last_checked_at, body_file) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      );
-      insertItem.run('i1', 'e1', 0, 'Alpha', 'https://shared.example/page/?utm_source=x', 'shared snippet', 'bing-rss', '2026-01-02', 'valid', 'sha256:h1', 1300, 'e1/i1.txt');
-      insertItem.run('i2', 'e1', 1, 'Beta', 'https://beta.example/x', 'beta snippet', 'bing-rss', null, 'dead', null, null, null);
-      insertItem.run('i3', 'e2', 0, 'Alpha again', 'https://SHARED.example/page', 'other snippet', 'duckduckgo', null, 'dead', null, 1400, 'e2/i3.txt');
-      raw.close();
-      const legacyDir = path.join(tmp, 'search-cache', 'e1');
-      fs.mkdirSync(legacyDir, { recursive: true });
-      fs.mkdirSync(path.join(tmp, 'search-cache', 'e2'), { recursive: true });
-      fs.writeFileSync(path.join(tmp, 'search-cache', 'e1', 'i1.txt'), '旧正文 migonebody', 'utf8');
-      fs.writeFileSync(path.join(tmp, 'search-cache', 'e2', 'i3.txt'), '旧正文 migtwobody', 'utf8');
-
-      // 重新打开 store → 触发迁移
-      const migrated = new WebStore(tmp);
-      try {
-        const check = new DatabaseSync(migrated.dbPath);
-        try {
-          const legacy = check
-            .prepare("SELECT name FROM sqlite_master WHERE name LIKE 'search_cache_%'")
-            .all() as Array<{ name: string }>;
-          expect(legacy).toEqual([]);
-        } finally {
-          check.close();
-        }
-        expect(fs.existsSync(path.join(tmp, 'search-cache'))).toBe(false);
-        // 查询缓存：保留 id / cache_key / 状态
-        expect(migrated.getKnowledgeQuery('e1')).toMatchObject({
-          id: 'e1',
-          query: 'starup migrate',
-          provider: 'bing-rss',
-          status: 'valid',
-          createdAt: 1000,
-          lastHitAt: 1100,
-          lastVerifiedAt: 1200,
-          expiresAt: 5000,
-          resultCount: 2,
-          validCount: 1,
-        });
-        expect(migrated.getKnowledgeQuery('e2')).toMatchObject({ status: 'stale', site: 'docs.example.com', freshness: 'month' });
-        expect(migrated.getKnowledgeQueryByKey('sc1:e1')?.id).toBe('e1');
-        // 文档：同一 URL（含 utm / 大小写差异）合并为一篇；状态取最可用；正文搬到 dataDir/knowledge
-        expect(migrated.countKnowledgeDocuments()).toBe(2);
-        const shared = migrated.getKnowledgeDocumentByRef('web', canonicalizeUrl('https://shared.example/page/'));
-        expect(shared).not.toBeNull();
-        expect(shared).toMatchObject({ sourceType: 'web', status: 'valid', contentHash: 'sha256:h1', lastCheckedAt: 1300 });
-        expect(shared?.bodyFile).toBe(`${shared?.id}.txt`);
-        expect(fs.readFileSync(path.join(tmp, 'knowledge', `${shared?.id}.txt`), 'utf8')).toBe('旧正文 migonebody');
-        expect(migrated.listKnowledgeDocuments({ query: 'migonebody' }).map((d) => d.id)).toEqual([shared?.id]);
-        // 关联项：i3 指向同一篇共享文档
-        const e1Items = migrated.getKnowledgeQueryItems('e1');
-        expect(e1Items.map((i) => [i.rank, i.title, i.status])).toEqual([
-          [0, 'Alpha', 'valid'],
-          [1, 'Beta', 'dead'],
-        ]);
-        expect(migrated.getKnowledgeQueryItems('e2').map((i) => i.docId)).toEqual([shared?.id]);
-        expect(migrated.getKnowledgeQueryItems('e2')[0].status).toBe('valid');
-
-        // 幂等：再次初始化不重复迁移、不动数据
-        migrated.close();
-        const again = new WebStore(tmp);
-        expect(again.countKnowledgeDocuments()).toBe(2);
-        expect(again.getKnowledgeQueryItems('e1')).toHaveLength(2);
-        expect(again.getKnowledgeQueryItems('e2')).toHaveLength(1);
-        expect(fs.readFileSync(path.join(tmp, 'knowledge', `${shared?.id}.txt`), 'utf8')).toBe('旧正文 migonebody');
-        again.close();
-      } finally {
-        try {
-          migrated.close();
-        } catch {
-          /* 已关闭 */
-        }
-      }
-    } finally {
-      cleanup();
-    }
-  });
-
-  test('新库（无旧表）初始化不触发迁移、不报错', () => {
-    const { tmp, store, cleanup } = makeStore('starup-knowledge-fresh-');
-    try {
-      expect(store.countKnowledgeDocuments()).toBe(0);
-      expect(fs.existsSync(path.join(tmp, 'search-cache'))).toBe(false);
-      expect(fs.existsSync(path.join(tmp, 'knowledge'))).toBe(false);
-    } finally {
       cleanup();
     }
   });

@@ -1,7 +1,7 @@
 import Database, { type SqliteDatabase, type SqliteStatement } from '../core/persistence/sqlite';
 import * as fs from 'fs';
 import * as path from 'path';
-import { v4 as uuid } from 'uuid';
+import { randomUUID as uuid } from 'crypto';
 import { normalizeThinkingEffort } from '../core/llm/reasoning';
 import {
   Agent,
@@ -108,7 +108,7 @@ import {
 import { removeSessionAttachmentDir, sessionDirName } from './chatMedia';
 import { createSecretBox, SECRET_ALGO, SecretBox, type SecretKeySource } from './secrets';
 import type { ExecAuditEvent } from './sandbox';
-import { buildFtsQuery, buildLikePattern, canonicalizeUrl, sliceBody } from './knowledge';
+import { buildFtsQuery, buildLikePattern, sliceBody } from './knowledge';
 import type {
   KnowledgeDocStatus,
   KnowledgeDocumentSummary,
@@ -1519,8 +1519,6 @@ export class WebStore {
         console.error('[web] 系统消息角色迁移失败:', err);
       }
     }
-    // 知识库一期：旧 search_cache_*（联网搜索本地缓存）迁移为 knowledge_*（幂等；失败保留旧表、下次启动重试）。
-    this.migrateSearchCacheToKnowledge();
   }
 
   /**
@@ -2163,50 +2161,6 @@ export class WebStore {
 
   deleteAgent(id: string): void {
     this.stmt('DELETE FROM agents WHERE id = ?').run(id);
-  }
-
-  /**
-   * 彻底清除一批已下线的内置 Agent（如 2.7 及以前的 8 个角色），不留任何悬空引用：
-   * - 会话、计划步骤、任务运行记录改指兜底 Agent（总控助手），会话上的冗余展示字段同步更新；
-   * - 用量归因与记忆归到兜底 Agent（避免成本/记忆页出现「已删除：builtin-xxx」）；
-   * - 定时任务清空 Agent 绑定（执行时回退默认）；
-   * - 计划历史快照里的 agentId 一并改写，回滚旧版本时仍可执行；
-   * - 最后删除 agents 行本身。整个过程在一个事务中完成。
-   */
-  purgeLegacyAgents(
-    legacyIds: string[],
-    fallback: { id: string; name: string; icon: string; color: string }
-  ): void {
-    const ids = [...new Set(legacyIds.filter((id) => !!id && id !== fallback.id))];
-    if (!ids.length) return;
-    const legacy = new Set(ids);
-    const marks = ids.map(() => '?').join(',');
-    const tx = this.db.transaction(() => {
-      this.stmt(
-        `UPDATE sessions SET agent_id = ?, agent_name = ?, agent_icon = ?, agent_color = ? WHERE agent_id IN (${marks})`
-      ).run(fallback.id, fallback.name, fallback.icon, fallback.color, ...ids);
-      this.stmt(`UPDATE plan_steps SET agent_id = ? WHERE agent_id IN (${marks})`).run(fallback.id, ...ids);
-      this.stmt(`UPDATE task_runs SET agent_id = ? WHERE agent_id IN (${marks})`).run(fallback.id, ...ids);
-      this.stmt(`UPDATE model_usage SET agent_id = ? WHERE agent_id IN (${marks})`).run(fallback.id, ...ids);
-      this.stmt(`UPDATE memories SET agent_id = ? WHERE agent_id IN (${marks})`).run(fallback.id, ...ids);
-      this.stmt(`UPDATE schedules SET agent_id = NULL WHERE agent_id IN (${marks})`).run(...ids);
-      const revisions = this.stmt('SELECT id, steps FROM plan_revisions').all() as Array<{ id: string; steps: string }>;
-      for (const rev of revisions) {
-        const steps = parseJson<unknown>(rev.steps, []);
-        if (!Array.isArray(steps)) continue;
-        let changed = false;
-        const next = steps.map((step) => {
-          if (!step || typeof step !== 'object') return step;
-          const agentId = (step as { agentId?: unknown }).agentId;
-          if (typeof agentId !== 'string' || !legacy.has(agentId)) return step;
-          changed = true;
-          return { ...(step as Record<string, unknown>), agentId: fallback.id };
-        });
-        if (changed) this.stmt('UPDATE plan_revisions SET steps = ? WHERE id = ?').run(JSON.stringify(next), rev.id);
-      }
-      this.stmt(`DELETE FROM agents WHERE id IN (${marks})`).run(...ids);
-    });
-    tx();
   }
 
   countSessionsByAgent(agentId: string): number {
@@ -6068,197 +6022,6 @@ export class WebStore {
     });
     tx();
     return true;
-  }
-
-  /**
-   * 旧库一次性迁移：`search_cache_*`（联网搜索本地缓存的旧形态）→ `knowledge_*`。
-   * - entries → knowledge_queries（保留 id / cache_key 等全部列）；
-   * - items 按 `canonicalizeUrl` 去重 → knowledge_documents（source_type='web'，source_ref=规范化 URL；
-   *   同一 URL 的多个结果项合并为一篇文档，状态取最可用：valid > unverified > changed > dead > manual_invalid）；
-   *   正文文件从 <dataDir>/search-cache/<entryId>/<itemId>.txt 复制到 <dataDir>/knowledge/<docId>.txt 并写入 knowledge_fts（含正文）；
-   * - items → knowledge_query_items 关联（沿用原 item id 作 link id 与 rank）。
-   * 迁移与 DROP 旧表在同一事务内；提交后再删除 <dataDir>/search-cache 目录。
-   * 无旧表时直接返回（幂等）；任何一步失败只记录日志并保留旧表，下次启动重试。
-   */
-  private migrateSearchCacheToKnowledge(): void {
-    const hasTable = (name: string): boolean =>
-      !!this.stmt("SELECT name FROM sqlite_master WHERE type IN ('table') AND name = ?").get(name);
-    const legacyEntries = hasTable('search_cache_entries');
-    const legacyItems = hasTable('search_cache_items');
-    const legacyFts = hasTable('search_cache_fts');
-    if (!legacyEntries && !legacyItems && !legacyFts) return;
-    const numOrNull = (v: unknown): number | null =>
-      v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Math.trunc(Number(v));
-    const statusRank: Record<string, number> = { valid: 5, unverified: 4, changed: 3, dead: 2, manual_invalid: 1 };
-    const betterStatus = (a: string, b: string): string => ((statusRank[a] ?? 0) >= (statusRank[b] ?? 0) ? a : b);
-    const legacyRoot = path.resolve(this.dataDir, 'search-cache');
-    const readLegacyBody = (rel: string): string => {
-      if (!rel) return '';
-      const abs = path.resolve(legacyRoot, rel);
-      const inside = path.relative(legacyRoot, abs);
-      if (!inside || inside.startsWith('..') || path.isAbsolute(inside)) return '';
-      try {
-        return fs.readFileSync(abs, 'utf8');
-      } catch {
-        return '';
-      }
-    };
-    try {
-      const entries = legacyEntries
-        ? (this.stmt('SELECT * FROM search_cache_entries ORDER BY created_at ASC, rowid ASC').all() as Array<
-            Record<string, any>
-          >)
-        : [];
-      const items = legacyItems
-        ? (this.stmt('SELECT * FROM search_cache_items ORDER BY entry_id ASC, rank ASC, rowid ASC').all() as Array<
-            Record<string, any>
-          >)
-        : [];
-      const entryCreated = new Map<string, number>();
-      const entryProvider = new Map<string, string>();
-      const entryExpires = new Map<string, number>();
-      const tx = this.db.transaction(() => {
-        const now = Date.now();
-        for (const e of entries) {
-          const id = String(e.id ?? '');
-          if (!id) continue;
-          entryCreated.set(id, Number(e.created_at) || now);
-          entryProvider.set(id, String(e.provider ?? ''));
-          entryExpires.set(id, Number(e.expires_at) || 0);
-          this.stmt(
-            `INSERT OR REPLACE INTO knowledge_queries
-               (id, cache_key, query, site, freshness, provider, status, created_at, last_hit_at, last_verified_at, expires_at, result_count, valid_count)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)`
-          ).run(
-            id,
-            String(e.cache_key ?? ''),
-            String(e.query ?? ''),
-            e.site ?? null,
-            e.freshness ?? null,
-            String(e.provider ?? ''),
-            (KNOWLEDGE_QUERY_STATUS as string[]).includes(String(e.status)) ? String(e.status) : 'valid',
-            Number(e.created_at) || now,
-            numOrNull(e.last_hit_at),
-            numOrNull(e.last_verified_at),
-            Number(e.expires_at) || 0
-          );
-        }
-        const docIdByRef = new Map<string, string>();
-        for (const item of items) {
-          const entryId = String(item.entry_id ?? '');
-          const legacyItemId = String(item.id ?? '');
-          const url = String(item.url ?? '');
-          const sourceRef = canonicalizeUrl(url) || String(item.title ?? '').trim().toLowerCase() || legacyItemId;
-          if (!sourceRef) continue;
-          const rawStatus = (KNOWLEDGE_DOC_STATUS as string[]).includes(String(item.status))
-            ? String(item.status)
-            : 'valid';
-          const created = entryCreated.get(entryId) ?? now;
-          const legacyBodyRel =
-            typeof item.body_file === 'string' && item.body_file
-              ? String(item.body_file)
-              : legacyItemId
-                ? `${entryId}/${legacyItemId}.txt`
-                : '';
-          const body = readLegacyBody(legacyBodyRel);
-          let docId = docIdByRef.get(sourceRef) ?? '';
-          const existing = docId ? this.getKnowledgeDocument(docId) : this.getKnowledgeDocumentByRef('web', sourceRef);
-          if (existing) {
-              docId = existing.id;
-              const merged = betterStatus(existing.status, rawStatus);
-              const fillBody = !existing.bodyFile && body ? body : null;
-              const written = fillBody ? this.writeKnowledgeBodyFile(docId, fillBody) : null;
-              this.stmt(
-                `UPDATE knowledge_documents
-                    SET status = ?, title = CASE WHEN title = '' THEN ? ELSE title END,
-                        snippet = CASE WHEN snippet = '' THEN ? ELSE snippet END,
-                        source = CASE WHEN source = '' THEN ? ELSE source END,
-                        published_at = COALESCE(published_at, ?),
-                        content_hash = COALESCE(content_hash, ?),
-                        body_file = COALESCE(?, body_file), body_chars = COALESCE(?, body_chars)
-                  WHERE id = ?`
-              ).run(
-                merged,
-                String(item.title ?? ''),
-                String(item.snippet ?? ''),
-                String(item.source ?? ''),
-                item.published_at ?? null,
-                item.content_hash ?? null,
-                written ? written.bodyFile : null,
-                written ? written.bodyChars : null,
-                docId
-              );
-              const mergedDoc = this.getKnowledgeDocument(docId) as KnowledgeDocumentSummary;
-              this.indexKnowledgeDocTx(mergedDoc, this.readKnowledgeBodyFile(mergedDoc.bodyFile));
-            } else {
-              const rawDocId = /^[A-Za-z0-9_-]{1,64}$/.test(legacyItemId) ? legacyItemId : '';
-              docId = rawDocId && !this.getKnowledgeDocument(rawDocId) ? rawDocId : uuid();
-              const written = body ? this.writeKnowledgeBodyFile(docId, body) : { bodyFile: null, bodyChars: 0 };
-              this.stmt(
-                `INSERT INTO knowledge_documents
-                   (id, source_type, source_ref, url, title, snippet, source, published_at, status, content_hash,
-                    body_file, body_chars, origin_json, created_at, updated_at, last_checked_at, last_used_at, expires_at)
-                 VALUES (?, 'web', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-              ).run(
-                docId,
-                sourceRef,
-                url,
-                String(item.title ?? ''),
-                String(item.snippet ?? ''),
-                String(item.source ?? entryProvider.get(entryId) ?? ''),
-                item.published_at ?? null,
-                rawStatus,
-                item.content_hash ?? null,
-                written.bodyFile,
-                written.bodyChars,
-                JSON.stringify({ migratedFrom: 'search_cache', provider: entryProvider.get(entryId) ?? '' }),
-                created,
-                now,
-                numOrNull(item.last_checked_at),
-                null,
-                entryExpires.get(entryId) ?? 0
-              );
-              const doc = this.getKnowledgeDocument(docId) as KnowledgeDocumentSummary;
-              this.indexKnowledgeDocTx(doc, body);
-          }
-          docIdByRef.set(sourceRef, docId);
-          const rawLinkId = /^[A-Za-z0-9_-]{1,64}$/.test(legacyItemId) ? legacyItemId : uuid();
-          this.stmt(
-            `INSERT OR IGNORE INTO knowledge_query_items
-               (id, query_id, doc_id, rank, title, snippet, source, published_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).run(
-            rawLinkId,
-            entryId,
-            docId,
-            Number(item.rank) || 0,
-            String(item.title ?? ''),
-            String(item.snippet ?? ''),
-            String(item.source ?? ''),
-            item.published_at ?? null,
-            created
-          );
-        }
-        const queryIds = this.stmt('SELECT id FROM knowledge_queries').all() as Array<{ id: string }>;
-        for (const q of queryIds) this.refreshKnowledgeCounts(q.id);
-        this.db.exec(
-          'DROP TABLE IF EXISTS search_cache_fts; DROP TABLE IF EXISTS search_cache_items; DROP TABLE IF EXISTS search_cache_entries;'
-        );
-      });
-      tx();
-    } catch (err) {
-      console.error('[web] 知识库一期迁移（search_cache_* → knowledge_*）失败，保留旧表下次重试:', err);
-      return;
-    }
-    try {
-      const root = path.resolve(this.dataDir);
-      const rel = path.relative(root, legacyRoot);
-      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
-        fs.rmSync(legacyRoot, { recursive: true, force: true });
-      }
-    } catch (err) {
-      console.error('[web] 知识库一期迁移：删除旧 search-cache 目录失败:', err);
-    }
   }
 
   // ------------------------------------------------------------------ runtime claims

@@ -12,7 +12,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { v4 as uuid } from 'uuid';
+import { randomUUID as uuid } from 'crypto';
 import { WebStore, type TaskDeliveryRow } from './store';
 import type { DeliveryAction, DeliveryStatus, SessionRow, TaskDeliveryView, WorktreeRecord } from './types';
 import { currentBranch, execGit, fallbackGitIdentityArgs, getRepoRoot, gitText, isAncestor, isDirty, revParse } from './git';

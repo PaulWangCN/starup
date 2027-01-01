@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { v4 as uuid } from 'uuid';
+import { randomUUID as uuid } from 'crypto';
 import { WebStore } from './store';
 import { loadExecPolicy, sanitizeHostEnv } from './sandbox';
 import {
