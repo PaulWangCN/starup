@@ -512,17 +512,6 @@ export const api = {
   getTaskWorkflow: (id: string) => request<{ workflow: WorkflowView }>('GET', `/tasks/${enc(id)}/workflow`),
   workflowAction: (id: string, action: WorkflowAction) =>
     request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/workflow/${action}`),
-  // 只读验证连续多轮未通过：用户三选一（继续修复 / 打回重做 / 验收当前交付）
-  verificationContinue: (id: string) =>
-    request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/workflow/verification-continue`),
-  verificationRework: (id: string, reason?: string) =>
-    request<{ workflow: WorkflowView }>(
-      'POST',
-      `/tasks/${enc(id)}/workflow/verification-rework`,
-      reason && reason.trim() ? { reason: reason.trim() } : {},
-    ),
-  verificationAccept: (id: string) =>
-    request<{ workflow: WorkflowView }>('POST', `/tasks/${enc(id)}/workflow/verification-accept`),
   // ---------- 2.1 任务协作：验收、补充说明、事件流（总控模式下计划由总控直接派发，不再有计划编辑/确认接口） ----------
   // 验收只标记状态（写 acceptedAt），不执行任何 git 操作；代码保留在任务分支 / 工作树。
   acceptTask: (id: string) =>
