@@ -16,8 +16,10 @@ import {
   PRODUCT_METRICS_DISMISS_DAYS,
   PRODUCT_METRICS_MAX_DISMISS_DAYS,
   PRODUCT_METRICS_MIN_ACCEPTED,
+  PRODUCT_METRICS_MIN_REVIEW_SAMPLES,
   PRODUCT_METRICS_WINDOW_DAYS,
 } from '../metrics';
+import { buildVerificationRecord, formatVerificationContent } from '../verificationRecord';
 
 jest.setTimeout(60000);
 
@@ -112,7 +114,7 @@ interface SeedAcceptedOpts {
   reworkCount?: number;
   human?: number;
   workspaceId?: string;
-  reviews?: Array<{ passed: boolean; createdAt: number }>;
+  reviews?: Array<{ passed: boolean; createdAt: number; title?: string; content?: string }>;
 }
 
 function seedAccepted(store: WebStore, id: string, opts: SeedAcceptedOpts): void {
@@ -171,8 +173,8 @@ function seedAccepted(store: WebStore, id: string, opts: SeedAcceptedOpts): void
       stepId: null,
       stageId: null,
       type: 'review',
-      title: r.passed ? '验收通过' : '验收未通过',
-      content: r.passed ? '验证通过' : '验证未通过',
+      title: r.title ?? (r.passed ? '验收通过' : '验收未通过'),
+      content: r.content ?? (r.passed ? '验证通过' : '验证未通过'),
       createdAt: r.createdAt,
     });
   });
@@ -453,6 +455,148 @@ describe('建议规则（窗口样本）', () => {
     expect(fewMetrics.window.fallback).toBe(true);
     expect(fewMetrics.windowed.acceptedTasks).toBe(4);
     expect(suggestionIds(fewMetrics)).not.toContain('low-first-pass');
+  });
+});
+
+describe('系统侧无效验证记录不计入验证评审样本', () => {
+  function invalidReview(): { title: string; content: string } {
+    const record = buildVerificationRecord(
+      { passed: false, summary: '验证子代理未调用 record_verification 提交结构化验证结论', findings: [] },
+      { round: 1 }
+    );
+    return { title: '验收未通过 · 第 1 轮', content: formatVerificationContent(record) };
+  }
+  function realFailReview(): { title: string; content: string } {
+    const record = buildVerificationRecord(
+      {
+        passed: false,
+        summary: '发现 1 项未解决的重要问题',
+        findings: [
+          { severity: 'important', file: 'src/a.ts', line: 12, title: '空指针', evidence: '第 12 行未判空', disposition: 'open' },
+        ],
+      },
+      { round: 1 }
+    );
+    return { title: '验收未通过 · 第 1 轮', content: formatVerificationContent(record) };
+  }
+  function passReview(): { title: string; content: string } {
+    const record = buildVerificationRecord({ passed: true, summary: '验证通过', findings: [] }, { round: 1 });
+    return { title: '验收通过 · 第 1 轮', content: formatVerificationContent(record) };
+  }
+
+  test('混入无效记录：quality 与 windowed 的未通过率都只算真实评审（1/2 而非 2/3）', () => {
+    const store = mkStore('invalid-mixed');
+    for (let i = 0; i < 4; i += 1) {
+      seedAccepted(store, `mixed-${i}`, { acceptedAt: NOW - (i + 1) * DAY });
+    }
+    const pass = passReview();
+    const fail = realFailReview();
+    const invalid = invalidReview();
+    seedAccepted(store, 'mixed-reviews', {
+      acceptedAt: NOW - DAY,
+      reviews: [
+        { passed: true, createdAt: NOW - DAY + 1, ...pass },
+        { passed: false, createdAt: NOW - DAY + 2, ...fail },
+        { passed: false, createdAt: NOW - DAY + 3, ...invalid },
+      ],
+    });
+    const m = computeProductMetrics(store, NOW);
+    expect(m.window.fallback).toBe(false);
+    expect(m.quality.reviewPassed).toBe(1);
+    expect(m.quality.reviewFailed).toBe(1);
+    expect(m.quality.falseCompletionRate).toBeCloseTo(1 / 2, 6);
+    expect(m.windowed.falseCompletionRate).toBeCloseTo(1 / 2, 6);
+    expect(suggestionIds(m)).not.toContain('false-completion');
+  });
+
+  test('达到样本门槛时：无效记录不吃掉通过样本，也不推高未通过率触发 false-completion', () => {
+    expect(PRODUCT_METRICS_MIN_REVIEW_SAMPLES).toBe(5);
+    // 5 条真实通过 + 1 条无效记录 → 有效样本 5，未通过率 0，不触发建议。
+    const store = mkStore('invalid-threshold');
+    for (let i = 0; i < 4; i += 1) {
+      seedAccepted(store, `th-${i}`, { acceptedAt: NOW - (i + 1) * DAY });
+    }
+    const pass = passReview();
+    const invalid = invalidReview();
+    const reviews = [];
+    for (let i = 0; i < 5; i += 1) {
+      reviews.push({ passed: true, createdAt: NOW - DAY + i, ...pass });
+    }
+    reviews.push({ passed: false, createdAt: NOW - DAY + 10, ...invalid });
+    seedAccepted(store, 'th-reviews', { acceptedAt: NOW - DAY, reviews });
+    const m = computeProductMetrics(store, NOW);
+    expect(m.window.fallback).toBe(false);
+    expect(m.windowed.falseCompletionRate).toBeCloseTo(0, 6);
+    expect(m.quality.reviewPassed).toBe(5);
+    expect(m.quality.reviewFailed).toBe(0);
+    expect(suggestionIds(m)).not.toContain('false-completion');
+
+    // 4 条真实通过 + 2 条无效记录：有效样本只有 4（< 门槛）→ 不触发；
+    // 若无效记录被当成未通过样本，则 6 样本 33% 会误触发建议。
+    const sparse = mkStore('invalid-sparse');
+    for (let i = 0; i < 4; i += 1) {
+      seedAccepted(sparse, `sp-${i}`, { acceptedAt: NOW - (i + 1) * DAY });
+    }
+    const sparseReviews = [];
+    for (let i = 0; i < 4; i += 1) {
+      sparseReviews.push({ passed: true, createdAt: NOW - DAY + i, ...pass });
+    }
+    sparseReviews.push({ passed: false, createdAt: NOW - DAY + 10, ...invalid });
+    sparseReviews.push({ passed: false, createdAt: NOW - DAY + 11, ...invalid });
+    seedAccepted(sparse, 'sp-reviews', { acceptedAt: NOW - DAY, reviews: sparseReviews });
+    const sm = computeProductMetrics(sparse, NOW);
+    expect(sm.windowed.falseCompletionRate).toBeCloseTo(0, 6);
+    expect(sm.quality.reviewPassed).toBe(4);
+    expect(sm.quality.reviewFailed).toBe(0);
+    expect(suggestionIds(sm)).not.toContain('false-completion');
+
+    // 3 通过 + 2 真实未通过 + 1 无效：有效样本 5、40% → 触发，sampleSize 不含无效记录。
+    const trig = mkStore('invalid-trigger');
+    for (let i = 0; i < 4; i += 1) {
+      seedAccepted(trig, `tg-${i}`, { acceptedAt: NOW - (i + 1) * DAY });
+    }
+    const fail = realFailReview();
+    seedAccepted(trig, 'tg-reviews', {
+      acceptedAt: NOW - DAY,
+      reviews: [
+        { passed: true, createdAt: NOW - DAY + 1, ...pass },
+        { passed: true, createdAt: NOW - DAY + 2, ...pass },
+        { passed: true, createdAt: NOW - DAY + 3, ...pass },
+        { passed: false, createdAt: NOW - DAY + 4, ...fail },
+        { passed: false, createdAt: NOW - DAY + 5, ...fail },
+        { passed: false, createdAt: NOW - DAY + 6, ...invalid },
+      ],
+    });
+    const tm = computeProductMetrics(trig, NOW);
+    expect(tm.windowed.falseCompletionRate).toBeCloseTo(2 / 5, 6);
+    const s = tm.suggestions.find((x) => x.id === 'false-completion');
+    expect(s).toBeTruthy();
+    expect(s!.sampleSize).toBe(5);
+    expect(s!.title).toContain('40%');
+  });
+
+  test('旧格式未通过评审（无结构化块）仍算作未通过样本', () => {
+    const store = mkStore('legacy-review');
+    for (let i = 0; i < 4; i += 1) {
+      seedAccepted(store, `lg-${i}`, { acceptedAt: NOW - (i + 1) * DAY });
+    }
+    seedAccepted(store, 'lg-reviews', {
+      acceptedAt: NOW - DAY,
+      reviews: [
+        { passed: true, createdAt: NOW - DAY + 1 },
+        {
+          passed: false,
+          createdAt: NOW - DAY + 2,
+          title: '验证中 · 验收未通过',
+          content: '验证中：未通过，发现 1 个问题（旧格式，无结构化块）',
+        },
+      ],
+    });
+    const m = computeProductMetrics(store, NOW);
+    expect(m.window.fallback).toBe(false);
+    expect(m.quality.reviewPassed).toBe(1);
+    expect(m.quality.reviewFailed).toBe(1);
+    expect(m.windowed.falseCompletionRate).toBeCloseTo(1 / 2, 6);
   });
 });
 

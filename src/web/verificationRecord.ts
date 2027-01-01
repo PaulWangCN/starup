@@ -187,6 +187,18 @@ export function buildVerificationRecord(
   };
 }
 
+/**
+ * 历史遗留的「无效验证记录」：旧版编排器在验证子代理未提交结构化结论 / 验证运行失败时，会把
+ * passed=false、findings=[]、summary 为系统侧原因的「未通过」记录绑定当前指纹落库。
+ * 它不携带任何可修复的代码 findings，不应计入返工轮次，也不应短路验证门禁（否则任务死锁）。
+ */
+export function isIncompleteVerificationRecord(record: VerificationRecord | null | undefined): boolean {
+  if (!record) return false;
+  if (record.passed) return false;
+  if (record.findings.length > 0) return false;
+  return /未调用 record_verification|未提交结构化验证结论|未提交 record_verification/.test(record.summary || '');
+}
+
 export function verificationArtifactTitle(record: VerificationRecord): string {
   if (record.passed) return `验收通过 · 第 ${record.round} 轮`;
   const unresolved = unresolvedImportant(record.findings).length;
