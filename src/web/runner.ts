@@ -360,7 +360,7 @@ interface Toolset {
   consultExec?: boolean;
 }
 
-export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'agents', id?: string) => void;
+export type SessionInvalidator = (entity: 'sessions' | 'tasks' | 'agents' | 'inbox', id?: string) => void;
 
 /** 咨询只开放只读工具、澄清问题及显式记忆/任务入口；网页、抓取结果和记忆内容均不是升级权限的指令。 */
 const CONSULT_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -1203,6 +1203,8 @@ export class WebRunner {
     });
     this.invalidate('sessions', approval.sessionId);
     if (approval.taskId) this.invalidate('tasks', approval.taskId);
+    // 收件箱里的待批准条目已处理：立刻广播 inbox，侧栏角标与收件箱页无需等轮询。
+    this.invalidate('inbox');
     return updated;
   }
 
@@ -1253,6 +1255,7 @@ export class WebRunner {
       this.store.answerQuestion(id, { status: 'cancelled', answerText: '运行已结束，问题已失效', answeredAt: Date.now() });
       this.invalidate('sessions', question.sessionId);
       if (question.taskId) this.invalidate('tasks', question.taskId);
+      this.invalidate('inbox');
       throw new ConflictError('该问题对应的运行已结束，无法回答');
     }
     const now = Date.now();
@@ -1278,6 +1281,7 @@ export class WebRunner {
     waiter.resolve(answer);
     this.invalidate('sessions', question.sessionId);
     if (question.taskId) this.invalidate('tasks', question.taskId);
+    this.invalidate('inbox');
     return updated;
   }
 
@@ -1307,6 +1311,7 @@ export class WebRunner {
     waiter?.resolve(null);
     this.invalidate('sessions', question.sessionId);
     if (question.taskId) this.invalidate('tasks', question.taskId);
+    this.invalidate('inbox');
     return updated;
   }
 
@@ -1358,6 +1363,7 @@ export class WebRunner {
         }
         this.invalidate('sessions', question.sessionId);
         if (question.taskId) this.invalidate('tasks', question.taskId);
+        this.invalidate('inbox');
       }
       if (waiter) {
         this.questionWaiters.delete(id);
@@ -1380,7 +1386,10 @@ export class WebRunner {
     phase: TaskEvent['phase']
   ): Promise<{ success: boolean; result?: string; error?: string }> {
     const questionId = `q-${randomUUID()}`;
-    const rootTaskId = row.kind === 'task' ? row.id : row.kind === 'step' ? row.parentTaskId : null;
+    // 归属按 store 里的最新会话行计算，不信任调用方传进来的快照：
+    // 对话 run 进行中被 start_task 提升为任务（同一行 kind 由 chat 改为 task）后，快照仍是 chat，会把 task_id 写成 null。
+    const freshRow = this.store.getSessionRow(row.id) ?? row;
+    const rootTaskId = freshRow.kind === 'task' ? freshRow.id : freshRow.kind === 'step' ? freshRow.parentTaskId : null;
     const question: AgentQuestion = {
       id: questionId,
       taskId: rootTaskId ?? null,
@@ -1421,6 +1430,8 @@ export class WebRunner {
     });
     this.invalidate('sessions', row.id);
     if (rootTaskId) this.invalidate('tasks', rootTaskId);
+    // 收件箱新条目（等你回复）：立刻广播 inbox，侧栏角标与收件箱页无需等轮询。
+    this.invalidate('inbox');
 
     return new Promise((resolve) => {
       let settled = false;
@@ -1461,6 +1472,7 @@ export class WebRunner {
             });
             this.invalidate('sessions', row.id);
             if (rootTaskId) this.invalidate('tasks', rootTaskId);
+            this.invalidate('inbox');
           }
         } catch {
           /* ignore */
@@ -1485,7 +1497,9 @@ export class WebRunner {
     assessment: ToolAssessment
   ): Promise<{ decision: ApprovalDecision; note: string }> {
     const approvalId = `apr-${randomUUID()}`;
-    const rootTaskId = row.kind === 'task' ? row.id : row.kind === 'step' ? row.parentTaskId : null;
+    // 同 awaitQuestion：按 store 最新会话行算归属，避免对话被提升为任务后把 task_id 写成 null。
+    const freshRow = this.store.getSessionRow(row.id) ?? row;
+    const rootTaskId = freshRow.kind === 'task' ? freshRow.id : freshRow.kind === 'step' ? freshRow.parentTaskId : null;
     const approval: ApprovalRequest = {
       id: approvalId,
       taskId: rootTaskId ?? null,
@@ -1526,6 +1540,8 @@ export class WebRunner {
     });
     this.invalidate('sessions', row.id);
     if (rootTaskId) this.invalidate('tasks', rootTaskId);
+    // 收件箱新条目（待批准动作）：立刻广播 inbox。
+    this.invalidate('inbox');
     return new Promise((resolve) => {
       let settled = false;
       const finish = (decision: ApprovalDecision, note: string) => {
@@ -1540,6 +1556,7 @@ export class WebRunner {
           const cur = this.store.getApproval(approvalId);
           if (cur && cur.status === 'pending') {
             this.store.updateApproval(approvalId, { status: 'cancelled', decisionNote: '运行已停止', decidedAt: Date.now() });
+            this.invalidate('inbox');
           }
         } catch {
           /* ignore */
@@ -1805,7 +1822,7 @@ export class WebRunner {
     };
   }
 
-  private invalidate(entity: 'sessions' | 'tasks' | 'agents', id?: string): void {
+  private invalidate(entity: 'sessions' | 'tasks' | 'agents' | 'inbox', id?: string): void {
     try {
       this.onInvalidate?.(entity, id);
     } catch {
@@ -4277,13 +4294,16 @@ export class WebRunner {
   }
 
   private async executeOneTool(
-    row: SessionRow,
+    rowIn: SessionRow,
     toolCall: { id: string; name: string; arguments: string },
     argText: string,
     toolset: Toolset,
     signal: AbortSignal,
     run?: RunState
   ): Promise<{ success: boolean; result?: string; error?: string; subagentMeta?: SubagentToolMeta }> {
+    // 会话行可能在 run 进行中变化（start_task 把同一行 kind 从 chat 提升为 task、任务阶段推进等）：
+    // 工具入口按 store 最新行解析，保证 rootTaskRow / hookTaskId / 审批授权作用域 / ask_user 归属都用最新 kind 与 board/status。
+    let row = this.store.getSessionRow(rowIn.id) ?? rowIn;
     // rawName 是模型实际调用的名字：MCP 查找与 Hook matcher 按模型实际调用的工具名匹配。
     const rawName = String(toolCall.name || '');
     const target = toolset.mcpMap.get(rawName);
@@ -4842,8 +4862,24 @@ export class WebRunner {
     // 工作区 Hooks：session_start / session_end 仅对非委派主 run 执行；记录上下文供 finally 里尽力执行 session_end。
     let hookSession: HookPayloadContext | null = null;
     try {
-      const row = this.store.getSessionRow(sessionId);
-      if (!row) throw new Error('会话不存在');
+      const initialRow = this.store.getSessionRow(sessionId);
+      if (!initialRow) throw new Error('会话不存在');
+      let row: SessionRow = initialRow;
+      // 会话行可能在 run 进行中被改写：普通对话被 start_task 提升为任务（同一行 kind 由 chat 改为 task）、
+      // 任务阶段推进等。因此任务归属（预算护栏 / 用量记账 / hooks）不能只认 run 开始时的快照，
+      // 在轮首与工具执行后从 store 重读最新行，并按最新行重新计算归属。
+      const refreshRow = (): void => {
+        try {
+          const latest = this.store.getSessionRow(sessionId);
+          if (latest) row = latest;
+          // session_end Hook 同样按最新归属带上 taskId（对话轮内被提升为任务后不再为空）。
+          if (hookSession) hookSession.taskId = rowTaskId();
+        } catch {
+          /* 重读失败时沿用已有快照 */
+        }
+      };
+      const rowTaskId = (): string | null =>
+        run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null);
       if (!run.delegation) {
         hookSession = {
           workspaceId: row.workspaceId || '',
@@ -4851,11 +4887,11 @@ export class WebRunner {
           cwd: row.cwd || row.workspacePath || '.',
           sessionId,
           runId: run.runId,
-          taskId: run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null),
+          taskId: rowTaskId(),
         };
       }
       // 任务级预算护栏：无论由编排器、主会话还是步骤子会话发起，超限后都拒绝继续调用模型。
-      const budgetTaskId = run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null);
+      // 归属按最新会话行实时计算（见 rowTaskId）。
       // 限流自愈：模型层进入 429 冷却等待时，记录账本（用于预算扣除与重启恢复）并广播给界面；
       // 恢复后收口。等待是内联的，run 仍是 running，用户离开期间任务不会因此失败。
       const handleRateLimitWait = (notice: RateLimitWaitEvent): void => {
@@ -4867,7 +4903,7 @@ export class WebRunner {
           waitId = this.store.beginRateLimitWait({
             sessionId,
             runId: run.runId,
-            taskId: budgetTaskId,
+            taskId: rowTaskId(),
             providerKey: notice.providerKey,
             sessionKind: row.kind,
             attempt: notice.attempt,
@@ -4893,7 +4929,7 @@ export class WebRunner {
           /* ignore */
         }
         const seconds = Math.max(1, Math.ceil(waitMs / 1000));
-        this.recordTaskEvent(budgetTaskId ?? sessionId, {
+        this.recordTaskEvent(rowTaskId() ?? sessionId, {
           type: 'rate_limit',
           phase: 'system',
           actorKind: 'system',
@@ -4925,7 +4961,7 @@ export class WebRunner {
           /* ignore */
         }
         const seconds = Math.max(1, Math.round(notice.waitedMs / 1000));
-        this.recordTaskEvent(budgetTaskId ?? sessionId, {
+        this.recordTaskEvent(rowTaskId() ?? sessionId, {
           type: 'rate_limit',
           phase: 'system',
           actorKind: 'system',
@@ -4937,7 +4973,8 @@ export class WebRunner {
         });
         this.invalidate('tasks');
       };
-      const blockedAtStart = budgetTaskId ? budgetBlockMessage(this.store, budgetTaskId) : null;
+      const startTaskId = rowTaskId();
+      const blockedAtStart = startTaskId ? budgetBlockMessage(this.store, startTaskId) : null;
       if (blockedAtStart) {
         stopForBudget(blockedAtStart);
         return;
@@ -4959,7 +4996,7 @@ export class WebRunner {
         sessionId: row.id,
         rateLimitKey: provider.id || `${provider.provider}|${provider.baseUrl || ''}`,
       });
-      const usageTaskId = run.workflow?.taskId ?? (row.kind === 'task' ? row.id : row.parentTaskId ?? null);
+      // 用量归属同预算归属：按最新会话行实时计算（rowTaskId），提升为任务后同一 run 的用量也记到任务上。
       const modelInfo = ((provider.models || []) as any[]).find((m) => m.id === resolved.model);
       const usagePricing =
         modelInfo && (modelInfo.inputPrice !== undefined || modelInfo.outputPrice !== undefined)
@@ -5091,7 +5128,10 @@ export class WebRunner {
           status = 'stopped';
           break;
         }
-        const blockedBeforeCall = budgetTaskId ? budgetBlockMessage(this.store, budgetTaskId) : null;
+        // 每轮推理前重读会话行：对话本轮被提升为任务后，后续推理同样受任务级预算护栏约束。
+        refreshRow();
+        const beforeCallTaskId = rowTaskId();
+        const blockedBeforeCall = beforeCallTaskId ? budgetBlockMessage(this.store, beforeCallTaskId) : null;
         if (blockedBeforeCall) {
           stopForBudget(blockedBeforeCall);
           break;
@@ -5132,7 +5172,7 @@ export class WebRunner {
               // 单次迭代最多兜底两次：压缩后仍超阈值（溢出较多）时继续压缩下一段。
               for (let attempt = 0; attempt < 2; attempt++) {
                 if (checkStopped()) break;
-                const out = await this.autoCompactAcp(sessionId, row, { overhead, view, signal, usageTaskId });
+                const out = await this.autoCompactAcp(sessionId, row, { overhead, view, signal, usageTaskId: rowTaskId() });
                 if (out.compacted) {
                   compactedAny = true;
                   view = out.view;
@@ -5246,7 +5286,7 @@ export class WebRunner {
           const usageRecord: UsageContext = {
             sessionId,
             runId: run.runId,
-            taskId: usageTaskId,
+            taskId: rowTaskId(),
             agentId: row.agentId,
             configId: provider.id,
             provider: provider.provider,
@@ -5268,7 +5308,8 @@ export class WebRunner {
         } catch {
           /* 实时用量广播失败不影响对话 */
         }
-        const blockedAfterCall = budgetTaskId ? budgetBlockMessage(this.store, budgetTaskId) : null;
+        const afterCallTaskId = rowTaskId();
+        const blockedAfterCall = afterCallTaskId ? budgetBlockMessage(this.store, afterCallTaskId) : null;
         if (blockedAfterCall) {
           stopForBudget(blockedAfterCall);
           break;
@@ -5557,6 +5598,9 @@ export class WebRunner {
           let res: ToolExecutionResult;
           if (guardDecision.action === 'execute') {
             res = await this.executeOneTool(row, tc, tc.arguments, toolset, signal, run);
+            // 会话行可能在工具执行中被改写（例如 start_task 把本轮对话提升为任务）：
+            // 立即刷新，同批后续工具、用量/事件归属与收尾判断都用最新行。
+            refreshRow();
             const toolName = tc.name;
             if (res.success && (toolName === 'compress' || toolName === 'decompress')) acpContextChanged = true;
             // 总控已成功调用收尾工具（complete_task / ask_user）：后续纯文本收尾属于正常结束，不再自动续推。

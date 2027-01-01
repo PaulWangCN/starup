@@ -59,8 +59,28 @@ export function buildInbox(store: Store): InboxView {
       });
       continue;
     }
-    // taskId 为空：普通对话页会话的提问。仅在会话存在、是 chat 且未归档时展示。
+    // taskId 为空：可能是历史脏数据——提问落库时该 run 仍持有「提升为任务前」的 chat 快照，
+    // 把 task_id 写成了 null，而会话行现在已是任务（kind='task'）或步骤（kind='step'）。
+    // 这类提问按会话行当前归属补算到对应任务，避免会话已进任务却永远不进收件箱。
     const row = store.getSessionRow(q.sessionId);
+    const ownerTaskId =
+      row?.kind === 'task' ? row.id : row?.kind === 'step' && row.parentTaskId ? row.parentTaskId : null;
+    if (ownerTaskId) {
+      if (closedTaskIds.has(ownerTaskId) || !titleOf.has(ownerTaskId)) continue;
+      tasksWithQuestions.add(ownerTaskId);
+      const ownerRow = ownerTaskId === row?.id ? row : store.getSessionRow(ownerTaskId);
+      items.push({
+        id: `question:${q.id}`,
+        group: 'waiting',
+        taskId: ownerTaskId,
+        taskTitle: titleOf.get(ownerTaskId) || ownerRow?.title || q.taskTitle || '任务',
+        summary: `总控在等你回答：${q.title}`,
+        detail,
+        createdAt: q.createdAt,
+      });
+      continue;
+    }
+    // 其余 taskId 为空的提问属于普通对话页会话：仅在会话存在、是 chat 且未归档时展示。
     if (!row || row.kind !== 'chat' || row.archivedAt != null) continue;
     items.push({
       id: `question:${q.id}`,
