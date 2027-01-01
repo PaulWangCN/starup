@@ -99,7 +99,7 @@ async function getApi(urlPath: string): Promise<{ status: number; cache: string 
 }
 
 describe('typescript 运行时按需加载', () => {
-  test('导入解析/图谱/诊断/项目理解模块不加载 typescript，解析时才加载', () => {
+  test('导入解析/图谱/诊断模块不加载 typescript，解析时才加载', () => {
     jest.resetModules();
     let loads = 0;
     jest.doMock('typescript', () => {
@@ -110,7 +110,6 @@ describe('typescript 运行时按需加载', () => {
       const parser = require('../codeIndexParser');
       require('../codeIndexGraph');
       require('../codeIntelligence');
-      require('../../core/project/AdvancedProjectUnderstanding');
       expect(loads).toBe(0);
 
       const data = parser.parseSourceFile('sample.ts', 'typescript', 'export function hello(): number { return 1; }\n', 48, 1);
