@@ -1,36 +1,7 @@
 /**
  * StarUp 核心类型定义
+ * 仅保留 Web 控制台 / 桌面端与 LLM 调用链路仍在使用的对话与模型配置类型。
  */
-
-// ==================== Session 类型 ====================
-
-export type SessionType = 'main' | 'sub' | 'acp';
-export type SessionStatus = 'active' | 'idle' | 'completed' | 'error';
-
-export interface Session {
-  id: string;
-  type: SessionType;
-  status: SessionStatus;
-  parentId?: string;           // 子代理的父会话ID
-  createdAt: number;
-  updatedAt: number;
-  context: ConversationContext;
-  memory: SessionMemory;
-  allowedTools: string[];
-  memoryAccess: 'none' | 'read' | 'write';
-  timeout: number;
-  callbackToParent: boolean;
-}
-
-export interface SpawnOptions {
-  task: string;
-  tools?: string[];
-  memory_access?: 'none' | 'read' | 'write';
-  timeout?: number;
-  parent_callback?: boolean;
-  /** 是否继承父会话的上下文（消息历史），默认 false */
-  inherit_context?: boolean;
-}
 
 // ==================== 对话上下文 ====================
 
@@ -47,23 +18,6 @@ export interface ConversationMessage {
   timestamp: number;
 }
 
-/**
- * 提取消息中的纯文本；图片块统一折叠为「[图片]」占位，不把 base64 当文字计数、压缩或展示。
- * 仅多模态模型调用路径保留完整 content parts（由 LLMService 按协议编码）。
- */
-export function messageContentText(content: ConversationMessage['content'] | null | undefined): string {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .map((part) => {
-      if (part?.type === 'text') return String(part.text ?? '');
-      if (part?.type === 'image_url') return '[图片]';
-      return '';
-    })
-    .filter(Boolean)
-    .join('\n');
-}
-
 export interface ToolCall {
   id: string;
   type: 'function';
@@ -71,132 +25,6 @@ export interface ToolCall {
     name: string;
     arguments: string;
   };
-}
-
-export interface ConversationContext {
-  messages: ConversationMessage[];
-  tokenCount: number;
-  compressed: boolean;
-  lastCompactAt?: number;
-  compactCount?: number;
-}
-
-// ==================== Memory 类型 ====================
-
-export interface SessionMemory {
-  shortTerm: string[];         // 短期记忆（当前会话）
-  dailyLog: string;            // 日记忆文件路径
-  longTerm: string;            // 长期记忆文件路径
-}
-
-/**
- * 记忆类型
- * - user: 用户画像、偏好、背景知识（始终私有）
- * - feedback: 用户对工作方式的指导（默认私有）
- * - project: 项目进展、目标、事件（偏向团队）
- * - reference: 外部系统指针（通常团队）
- */
-export type MemoryType = 'user' | 'feedback' | 'project' | 'reference' | 'autodream';
-
-/**
- * 记忆文件 frontmatter 结构
- */
-export interface MemoryFrontmatter {
-  name: string;
-  description: string;
-  type: MemoryType | 'autodream';
-  created?: string;            // ISO 日期
-  updated?: string;            // ISO 日期
-  tags?: string[];
-}
-
-/**
- * 解析后的记忆条目
- */
-export interface ParsedMemory {
-  path: string;                // 文件路径
-  frontmatter: MemoryFrontmatter;
-  content: string;             // 正文内容（不含 frontmatter）
-  mtime: number;               // 修改时间
-}
-
-/**
- * AI 召回结果
- */
-export interface RelevantMemory {
-  memory: ParsedMemory;
-  reason: string;              // 为什么相关
-  freshness: string;           // 新鲜度描述
-}
-
-// ==================== Tool 类型 ====================
-
-export interface ToolDefinition {
-  name: string;
-  description: string;
-  parameters: ToolParameter[];
-  handler: ToolHandler;
-}
-
-export interface ToolParameter {
-  name: string;
-  type: string;
-  description: string;
-  required: boolean;
-  default?: any;
-}
-
-export type ToolHandler = (args: any, session: Session) => Promise<ToolResult>;
-
-export interface ToolResult {
-  success: boolean;
-  data?: any;
-  error?: string;
-}
-
-// ==================== Channel 类型 ====================
-
-export interface ChannelConfig {
-  name: string;
-  enabled: boolean;
-  credentials: Record<string, string>;
-  options?: Record<string, any>;
-}
-
-// ==================== Cron & Heartbeat ====================
-
-export interface ScheduledTask {
-  id: string;
-  name: string;
-  schedule: string;            // crontab 格式
-  prompt: string;              // 触发时发送给 AI 的提示词
-  enabled: boolean;
-  createdAt: number;
-  lastRun?: number;
-  runCount: number;
-}
-
-export interface TaskExecutor {
-  execute: (prompt: string) => Promise<void>;
-}
-
-export interface CronJob {
-  id: string;
-  schedule: string;            // crontab 格式
-  action: 'message' | 'spawn';
-  target: string;
-  parameters?: any;
-  enabled: boolean;
-}
-
-export interface HeartbeatConfig {
-  interval: number;            // 毫秒，默认 30 分钟
-  tasks: HeartbeatTask[];
-}
-
-export interface HeartbeatTask {
-  name: string;
-  handler: () => Promise<void>;
 }
 
 // ==================== LLM 配置 ====================
@@ -228,55 +56,4 @@ export interface LLMConfig {
   sessionId?: string;
   /** 共享限流门控的供应商标识（同 key 的请求共享冷却与并发额度）；缺省按 provider + baseUrl + model 推导。 */
   rateLimitKey?: string;
-}
-
-// ==================== 系统配置 ====================
-
-export interface RegistryConfig {
-  name: string;
-  url: string;
-  priority: number;
-  auth?: {
-    type: 'token' | 'oauth';
-    token?: string;
-    client_id?: string;
-  };
-}
-
-export interface SecurityConfig {
-  allowed_registries?: string[];
-  require_signature?: boolean;
-  permission_policy?: {
-    deny_permissions?: string[];
-    require_approval?: string[];
-    max_network_domains?: number;
-  };
-}
-
-export interface SystemConfig {
-  llm: LLMConfig;
-  channels: ChannelConfig[];
-  cron: CronJob[];
-  heartbeat: HeartbeatConfig;
-  memory: {
-    compressionThreshold: number;
-    vectorDbEnabled: boolean;
-  };
-  sandbox: {
-    enabled: boolean;
-    timeout: number;
-  };
-  // v1.2 新增
-  registries?: RegistryConfig[];
-  install?: {
-    default_registry: string;
-    auto_update: boolean;
-    verify_signature: boolean;
-  };
-  dependency?: {
-    resolution: 'auto' | 'conservative' | 'latest';
-    allow_multi_version: boolean;
-    cache_ttl: string;
-  };
-  security?: SecurityConfig;
 }
