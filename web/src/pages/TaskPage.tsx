@@ -52,6 +52,7 @@ import {
   isAttentionWaiting,
   normalizePhase,
   readableMultiline,
+  resolveTaskStartMs,
   taskStatusDisplayLabel,
 } from '../lib/taskStatusText';
 import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
@@ -342,11 +343,15 @@ export function TaskPage({ taskId }: { taskId: string }) {
     return () => window.clearInterval(base);
   }, []);
 
+  // created = 真实创建时刻（「创建时间」字段语义不变）；started = 计时起点（真正开工时刻，缺失回退 created）。
   const startTime = useMemo(() => {
     const created = session?.createdAt ?? events[0]?.startedAt ?? null;
-    if (!created) return null;
-    return { created };
-  }, [session?.createdAt, events]);
+    const started =
+      resolveTaskStartMs({ createdAt: session?.createdAt ?? null, startedAt: session?.startedAt ?? wf?.startedAt ?? null }) ??
+      created;
+    if (!started) return null;
+    return { created, started };
+  }, [session?.createdAt, session?.startedAt, events, wf?.startedAt]);
 
   const run = useCallback(
     async (key: string, fn: () => Promise<unknown>, okMsg?: string) => {
@@ -691,7 +696,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 <span>
                   <Clock aria-hidden="true" size={12} />{' '}
                   <LiveElapsed
-                    start={startTime.created}
+                    start={startTime.started}
                     ended={ended}
                     endTime={wf?.acceptedAt ?? session?.updatedAt ?? null}
                     fallbackNow={nowTick}
@@ -1201,6 +1206,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 <div>
                   <dt>创建时间</dt>
                   <dd>{fmtTime(startTime?.created ?? session?.createdAt ?? null)}</dd>
+                </div>
+                <div>
+                  <dt>开始时间</dt>
+                  <dd>{fmtTime(startTime?.started ?? startTime?.created ?? session?.createdAt ?? null)}</dd>
                 </div>
                 <div>
                   <dt>最近活动</dt>

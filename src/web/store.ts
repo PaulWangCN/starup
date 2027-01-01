@@ -437,6 +437,26 @@ export interface RuntimeClaimRecord {
 }
 
 /**
+ * 任务「真正开工时刻」口径（纯函数，唯一真相）：
+ * 候选 = [任务会话首条 role='user' 消息 created_at, task_plans.created_at, min(task_runs.started_at)]，
+ * 取 >0 且有限的最小值，并 clamp 到 >= 会话创建时刻（先创建后开工的任务不再把等待时间算进任务时长）。
+ * 一个候选都没有（无消息 / 无计划 / 无运行）返回 null，由调用方回退 session.createdAt。
+ */
+export function deriveTaskStartedAt(
+  createdAt: number | null | undefined,
+  candidates: ReadonlyArray<number | null | undefined>
+): number | null {
+  let best: number | null = null;
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'number' || !Number.isFinite(candidate) || candidate <= 0) continue;
+    if (best === null || candidate < best) best = candidate;
+  }
+  if (best === null) return null;
+  if (typeof createdAt === 'number' && Number.isFinite(createdAt) && createdAt > 0) return Math.max(createdAt, best);
+  return best;
+}
+
+/**
  * Web 控制台独立存储：<dataDir>/web.db
  * 与旧的 .starup/starup.db（CLI 会话）物理隔离，不污染历史数据。
  */
@@ -3412,6 +3432,70 @@ export class WebStore {
     const rows = this.stmt('SELECT task_id, COUNT(*) AS c, MIN(started_at) AS first FROM task_runs GROUP BY task_id')
       .all() as Array<{ task_id: string; c: number; first: number | null }>;
     return new Map(rows.map((r) => [r.task_id, { count: Number(r.c), firstStartedAt: r.first ?? null }]));
+  }
+
+  /**
+   * 任务「真正开工时刻」（epoch ms，口径见 deriveTaskStartedAt）；无任何开工记录时返回 null，
+   * 由调用方回退 session.createdAt。任务详情/工作流视图的单条派生走这里（4 条走索引的小查询）。
+   */
+  getTaskStartedAt(taskId: string): number | null {
+    const session = this.stmt('SELECT created_at FROM sessions WHERE id = ?').get(taskId) as { created_at: number } | undefined;
+    const message = this.stmt("SELECT MIN(created_at) AS first FROM messages WHERE session_id = ? AND role = 'user'").get(taskId) as
+      | { first: number | null }
+      | undefined;
+    const plan = this.stmt('SELECT created_at FROM task_plans WHERE task_id = ?').get(taskId) as { created_at: number } | undefined;
+    const run = this.stmt('SELECT MIN(started_at) AS first FROM task_runs WHERE task_id = ? AND started_at > 0').get(taskId) as
+      | { first: number | null }
+      | undefined;
+    return deriveTaskStartedAt(session ? Number(session.created_at) : null, [
+      message?.first === null || message?.first === undefined ? null : Number(message.first),
+      plan ? Number(plan.created_at) : null,
+      run?.first === null || run?.first === undefined ? null : Number(run.first),
+    ]);
+  }
+
+  /**
+   * 一次请求内批量派生所有任务的开工时刻（看板/会话列表用，按任务 id 映射，避免 N+1）：
+   * 只扫任务会话的用户消息、任务计划与任务运行，几条 GROUP BY 查询覆盖全部任务。
+   */
+  listTaskStartedAt(): Map<string, number | null> {
+    const sessions = this.stmt("SELECT id, created_at FROM sessions WHERE kind = 'task'").all() as Array<{
+      id: string;
+      created_at: number;
+    }>;
+    const userFirst = new Map(
+      (
+        this.stmt(
+          "SELECT m.session_id AS id, MIN(m.created_at) AS first FROM messages m JOIN sessions s ON s.id = m.session_id WHERE s.kind = 'task' AND m.role = 'user' GROUP BY m.session_id"
+        ).all() as Array<{ id: string; first: number | null }>
+      ).map((r) => [r.id, r.first === null ? null : Number(r.first)])
+    );
+    const planCreated = new Map(
+      (this.stmt('SELECT task_id, created_at FROM task_plans').all() as Array<{ task_id: string; created_at: number }>).map((r) => [
+        r.task_id,
+        Number(r.created_at),
+      ])
+    );
+    const runFirst = new Map(
+      (
+        this.stmt('SELECT task_id, MIN(started_at) AS first FROM task_runs WHERE started_at > 0 GROUP BY task_id').all() as Array<{
+          task_id: string;
+          first: number | null;
+        }>
+      ).map((r) => [r.task_id, r.first === null ? null : Number(r.first)])
+    );
+    const out = new Map<string, number | null>();
+    for (const row of sessions) {
+      out.set(
+        row.id,
+        deriveTaskStartedAt(Number(row.created_at), [
+          userFirst.get(row.id) ?? null,
+          planCreated.get(row.id) ?? null,
+          runFirst.get(row.id) ?? null,
+        ])
+      );
+    }
+    return out;
   }
 
   private taskArtifactRow(row: any): TaskArtifact {

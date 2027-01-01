@@ -385,6 +385,8 @@ export interface WorkflowSummary {
 
 export interface WorkflowView {
   taskId: string;
+  /** 任务真正开工时刻（计时起点）；旧后端可能缺失，缺失时回退 session.createdAt。 */
+  startedAt?: number | null;
   boardId: string | null;
   boardName: string;
   autoFlow: boolean;
@@ -526,6 +528,8 @@ export interface Session {
   workflow?: WorkflowSummary | null;
   running: boolean;
   createdAt: number;
+  /** 任务真正开工时刻（计时起点）；旧后端可能缺失，缺失或无开工记录时回退 createdAt。 */
+  startedAt?: number | null;
   updatedAt: number;
   lastMessageAt: number;
 }
@@ -541,8 +545,10 @@ export interface TaskSummary {
   /** 卡片进度条数据；旧后端可能缺失，前端按运行时兜底处理。 */
   progress: TaskProgress;
   running: boolean;
-  /** 任务创建时刻；卡片「总时长」的起点。 */
+  /** 任务创建时刻（真实创建时间，语义不变）。 */
   createdAt: number;
+  /** 任务真正开工时刻；卡片「任务总时长」的计时起点。旧后端可能缺失，缺失时回退 createdAt。 */
+  startedAt?: number | null;
   /** 用户验收通过（任务进入「已完成」）的时刻；未验收为 null。 */
   acceptedAt: number | null;
   /** 最近一次阶段变更（含取消）的时刻；旧数据可能为 null。 */
