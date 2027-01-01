@@ -3334,7 +3334,7 @@ export class WebStore {
     return rows.map((r) => this.taskRunRow(r));
   }
 
-  /** 一次查询读取多个任务的运行记录，按 task_id 分组（每组保持 started_at 升序）；用于可靠性/自我迭代聚合。 */
+  /** 一次查询读取多个任务的运行记录，按 task_id 分组（每组保持 started_at 升序）；用于可靠性聚合。 */
   listTaskRunsForTasks(taskIds: string[]): Map<string, TaskRun[]> {
     const out = new Map<string, TaskRun[]>();
     for (const chunk of this.idChunks(taskIds)) {
@@ -4546,7 +4546,7 @@ export class WebStore {
     return rows.map((r) => this.usageRow(r));
   }
 
-  /** 批量读取多个任务的用量（每组 created_at 升序），用于自我迭代样本与可靠性聚合。 */
+  /** 批量读取多个任务的用量（每组 created_at 升序），用于可靠性聚合。 */
   listUsageByTasks(taskIds: string[]): Map<string, StoredUsage[]> {
     const out = new Map<string, StoredUsage[]>();
     for (const chunk of this.idChunks(taskIds)) {

@@ -673,7 +673,7 @@ export interface ManagedWorktree extends WorktreeInfo {
   error?: string;
 }
 
-// ------------------------------------------------------------------ 2.4 预检 / 验收单 / 自迭代
+// ------------------------------------------------------------------ 2.4 预检 / 验收单
 
 export interface AcceptanceReport {
   taskId: string;
