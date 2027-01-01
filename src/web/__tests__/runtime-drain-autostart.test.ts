@@ -533,6 +533,8 @@ describe('自动启动冻结（更新时机策略）', () => {
     const app = express();
     app.use(express.json());
     registerRuntimeRoutes(app, {
+      runtimeId: 'rt-route',
+      version: '0.0.0-test',
       control: runner.getRuntimeControl(),
       setAutoStartFrozen: (frozen: boolean) => runner.setAutoStartFrozen(frozen),
       isAutoStartFrozen: () => runner.isAutoStartFrozen(),

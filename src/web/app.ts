@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as zlib from 'zlib';
 import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 import { WebStore } from './store';
+import { registerAutoStartRoute, registerRuntimeRoutes, type RuntimeRouteDeps } from './runtimeRoutes';
 import {
   generateDeliveryReceipt,
   getReceiptSettingsView,
@@ -66,8 +67,6 @@ import {
 } from './mcp';
 import { MAX_MAX_ITERATIONS, MIN_MAX_ITERATIONS, WebRunner, resolveMaxIterations } from './runner';
 import { WorkflowOrchestrator } from './orchestrator';
-import { registerRuntimeRoutes } from './runtimeRoutes';
-import type { RuntimeControl } from './runtimeControl';
 import { liveInstances } from './runtimeRegistry';
 import { buildInbox } from './inbox';
 import { computeProductMetrics, normalizeDismissDays, pickMetricsWindowWorkspace } from './metrics';
@@ -146,18 +145,10 @@ export interface WebAppOptions {
    */
   allowedOrigins?: readonly string[] | string;
   /**
-   * 运行时控制面依赖（/api/runtime/*）：缺省全部落到 runner（WebRunner 自带 drain 与冻结开关）。
+   * 运行时进程化：传入后注册 /api/runtime/status 与 /api/runtime/drain 控制接口
+   * （由 runtimeMain 或嵌入方提供 runtimeId/version/control）。
    */
-  runtime?: {
-    /** 运行时控制面（缺省 `runner.getRuntimeControl({ version })`）。 */
-    control?: RuntimeControl;
-    /** 冻结/解冻 autoFlow 自动开始（缺省 `runner.setAutoStartFrozen`）。 */
-    setAutoStartFrozen?: (frozen: boolean) => { frozen: boolean; pending: number };
-    /** 自动开始是否冻结（缺省 `runner.isAutoStartFrozen`）。 */
-    isAutoStartFrozen?: () => boolean;
-    /** 冻结期间被推迟的自动开始任务（缺省 `runner.listPendingAutoStart`）。 */
-    listPendingAutoStart?: () => string[];
-  };
+  runtime?: RuntimeRouteDeps;
 }
 
 interface GlobalClient {
@@ -556,14 +547,6 @@ export function createWebApp(
     if (typeof v === 'boolean') return v;
     throw new BadRequestError(`${field} 必须是布尔值`);
   };
-
-  // ------------------------------------------------------------ 运行时控制面（/api/runtime/*）
-  registerRuntimeRoutes(app, {
-    control: opts.runtime?.control ?? runner.getRuntimeControl({ version }),
-    setAutoStartFrozen: opts.runtime?.setAutoStartFrozen ?? ((frozen: boolean) => runner.setAutoStartFrozen(frozen)),
-    isAutoStartFrozen: opts.runtime?.isAutoStartFrozen ?? (() => runner.isAutoStartFrozen()),
-    listPendingAutoStart: opts.runtime?.listPendingAutoStart ?? (() => runner.listPendingAutoStart()),
-  });
 
   // ------------------------------------------------------------ 系统
   app.get('/api/health', (req: any, res: any) => {
@@ -3140,6 +3123,23 @@ export function createWebApp(
       res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(indexHtml);
     });
+  }
+
+  // runtime 进程化控制接口：必须在 /api 404 兜底之前注册，否则会被兜底拦截。
+  // 自动开始冻结（更新时机策略）缺省落到 runner：未启用 runtime 控制面时也提供 /api/runtime/autostart，
+  // 但 /api/runtime/status 与 /api/runtime/drain 保持不暴露（仍走 /api 404 兜底）。
+  const setAutoStartFrozen =
+    opts.runtime?.setAutoStartFrozen ?? ((frozen: boolean) => runner.setAutoStartFrozen(frozen));
+  if (opts.runtime) {
+    registerRuntimeRoutes(app, {
+      ...opts.runtime,
+      version: opts.runtime.version || version,
+      setAutoStartFrozen,
+      isAutoStartFrozen: opts.runtime.isAutoStartFrozen ?? (() => runner.isAutoStartFrozen()),
+      listPendingAutoStart: opts.runtime.listPendingAutoStart ?? (() => runner.listPendingAutoStart()),
+    });
+  } else {
+    registerAutoStartRoute(app, setAutoStartFrozen);
   }
 
   // API 404 与统一错误处理
