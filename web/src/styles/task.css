@@ -163,6 +163,29 @@
   min-width: 0;
 }
 
+/* 页头 meta 行内的暂停原因小标签（不进入主列，避免顶动布局）。 */
+.task-meta-paused {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 320px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-3);
+  flex: 0 1 auto;
+}
+.task-meta-paused > svg {
+  flex: 0 0 auto;
+}
+.task-meta-paused-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---------- Tabs ---------- */
 .task-tabs {
   display: flex;

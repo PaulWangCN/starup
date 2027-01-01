@@ -8,7 +8,7 @@ export const PAUSE_KIND_TEXT: Record<UiPauseKind, { label: string; hint: string 
   manual: { label: '已按你的要求暂停', hint: '点击「继续」恢复总控与子代理执行。' },
   gate: { label: '等你确认下一步', hint: '检查当前产出后点击「继续」。' },
   plan_review: { label: '任务已暂停', hint: '点击「继续」恢复总控与子代理执行。' },
-  review_failed: { label: '验证未通过', hint: '验证未通过：在任务页「与总控对话」里让 AI 继续修复或打回重做。' },
+  review_failed: { label: '验证未通过', hint: '验证未通过：在页头选择继续修复 / 打回重做 / 验收当前交付。' },
   review_error: { label: '验证没有跑完', hint: '处理出错原因后重试即可，已完成的改动会保留。' },
   budget: { label: '达到运行预算上限', hint: '调整看板预算或重试；已有产出不会丢失。' },
   step_failed: { label: '子代理执行失败', hint: '查看失败原因与汇报，补充说明后重试。' },
