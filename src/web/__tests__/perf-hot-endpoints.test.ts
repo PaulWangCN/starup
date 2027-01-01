@@ -41,7 +41,7 @@ function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
 }
 
-function mkWorkspace(id: string, dir: string, name: string): Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'> {
+function mkWorkspace(id: string, dir: string, name: string): Omit<Workspace, 'git' | 'sessionCount'> {
   const now = Date.now();
   return { id, name, path: dir, baseBranch: null, color: null, gitHabit: '', createdAt: now, updatedAt: now };
 }

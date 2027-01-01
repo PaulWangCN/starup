@@ -119,7 +119,6 @@ describe('控制台图片附件与语音 HTTP API', () => {
     dataDir = path.join(tmp, 'data');
     const workspaceDir = path.join(tmp, 'workspace');
     fs.mkdirSync(workspaceDir, { recursive: true });
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = workspaceDir;
     store = new WebStore(dataDir);
     mcp = new McpManager(store, () => undefined);
     runner = new WebRunner(store, mcp, () => undefined);
@@ -127,8 +126,9 @@ describe('控制台图片附件与语音 HTTP API', () => {
     server = http.createServer(ctx.app);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
     base = `http://127.0.0.1:${(server.address() as any).port}/api`;
-    const ws = await api('GET', '/workspaces');
-    workspaceId = (ws.data.workspaces.find((w: any) => w.isDefault) || ws.data.workspaces[0]).id;
+    const createdWs = await api('POST', '/workspaces', { path: workspaceDir, name: '多模态测试工作区' });
+    expect(createdWs.status).toBe(201);
+    workspaceId = createdWs.data.workspace.id;
     // Agent 管理已删除：长期 Agent 写接口返回 404；新会话固定由内置总控承担
     expect((await api('POST', '/agents', { name: '多模态测试助手' })).status).toBe(404);
     agentId = 'builtin-assistant';
@@ -166,7 +166,7 @@ describe('控制台图片附件与语音 HTTP API', () => {
     } catch {
       /* ignore */
     }
-    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
+
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 

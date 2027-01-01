@@ -33,18 +33,15 @@ import {
 import {
   archiveWorkspaceSessions,
   createWorkspace,
-  defaultWorkspaceRoot,
   defaultWorktreeRoot,
-  deleteWorkspace,
-  ensureDefaultWorkspace,
   FolderOpener,
   getManagedWorktree,
   getWorktreeRoot,
+  invalidateWorkspaceGitCache,
   listManagedWorktrees,
   listWorkspaces,
   measureWorktreeSizes,
   revealWorkspace,
-  setDefaultWorkspace,
   setWorktreeRoot,
   updateWorkspace,
   cleanupWorktree,
@@ -599,27 +596,10 @@ export function createWebApp(
     '/api/setup/complete',
     h((req: any, res: any) => {
       if (opts.desktop) {
-        // 完成/跳过引导时确保默认工作区可用，首次进入对话页即可直接创建会话。
-        // 引导里选中了工作区时把它设为默认工作区，之后新建会话默认选中它；
-        // 未知或目录已失效的选择不阻断引导完成，回退到现有默认工作区。
-        const previousDefaultId = store.getSetting('default_workspace_id') ?? '';
-        const chosenId = typeof req.body?.workspaceId === 'string' ? req.body.workspaceId.trim() : '';
-        if (chosenId) {
-          try {
-            setDefaultWorkspace(store, chosenId);
-          } catch {
-            /* 选择已失效：保留现有默认工作区 */
-          }
-        }
-        ensureDefaultWorkspace(store);
         const hasProvider = store.listProviderRecords().length > 0;
         store.setSetting('desktop_setup_skipped', hasProvider ? '0' : '1');
         store.setSetting('desktop_setup_completed', String(Date.now()));
         broadcast('setup');
-        if ((store.getSetting('default_workspace_id') ?? '') !== previousDefaultId) {
-          broadcast('workspaces');
-          broadcast('settings', 'defaultWorkspaceId');
-        }
       }
       res.json(setupStatus());
     })
@@ -795,15 +775,49 @@ export function createWebApp(
     })
   );
 
+  // 删除工作区：先逐个删除其下全部会话与任务（含归档、chat 与 task；运行中的会话会先被停止，
+  // 保留 worktree 与磁盘文件），全部删完后再删除工作区行。不删除磁盘目录。
   app.delete(
     '/api/workspaces/:id',
-    h((req: any, res: any) => {
-      const result = deleteWorkspace(store, req.params.id);
+    h(async (req: any, res: any) => {
+      const workspace = store.getWorkspaceRow(req.params.id);
+      if (!workspace) throw new NotFoundError('工作区不存在');
+      const rows = store
+        .listSessionRows(undefined, workspace.id)
+        .filter((row: any) => row.kind === 'chat' || row.kind === 'task');
+      let deletedSessions = 0;
+      let deletedTasks = 0;
+      for (const row of rows) {
+        if (!store.getSessionRow(row.id)) continue;
+        // 运行中的会话停止可能需要一点时间；若仍在停止中（409），短暂等待后重试直至成功。
+        let attempts = 0;
+        for (;;) {
+          try {
+            await runner.deleteSession(row.id);
+            break;
+          } catch (e: any) {
+            if (e instanceof ConflictError && attempts < 10) {
+              attempts += 1;
+              await new Promise((resolve) => setTimeout(resolve, 300));
+              if (!store.getSessionRow(row.id)) break;
+              continue;
+            }
+            if (e instanceof NotFoundError) break;
+            throw e;
+          }
+        }
+        removeTaskEvidenceFiles(row.id);
+        if (row.kind === 'task') deletedTasks += 1;
+        else deletedSessions += 1;
+      }
+      store.deleteWorkspace(workspace.id);
+      invalidateWorkspaceGitCache();
+      const message = `已删除工作区「${workspace.name}」及其下 ${deletedSessions} 个会话、${deletedTasks} 个任务；磁盘文件、worktree 与分支均已保留`;
       broadcast('workspaces');
       broadcast('sessions');
       broadcast('tasks');
       broadcast('worktrees');
-      res.json(result);
+      res.json({ ok: true, deletedSessions, deletedTasks, message });
     })
   );
 
@@ -2201,14 +2215,9 @@ export function createWebApp(
     const root = getWorktreeRoot(store);
     const execPolicy = loadExecPolicy(store);
     const cfgPath = opencodeConfigPath();
-    const defaultWorkspace = ensureDefaultWorkspace(store);
     return {
       worktreeRoot: root,
       defaultWorktreeRoot: def,
-      defaultWorkspaceId: defaultWorkspace.id,
-      defaultWorkspaceName: defaultWorkspace.name,
-      defaultWorkspacePath: defaultWorkspace.path,
-      defaultWorkspaceAutoRoot: defaultWorkspaceRoot(store.dataDir),
       dataDir: store.dataDir,
       version,
       opencodeConfigPath: cfgPath,
@@ -2248,11 +2257,6 @@ export function createWebApp(
       if (req.body && req.body.worktreeRoot !== undefined) {
         setWorktreeRoot(store, req.body.worktreeRoot);
         broadcast('settings', 'worktreeRoot');
-      }
-      if (req.body && req.body.defaultWorkspaceId !== undefined) {
-        setDefaultWorkspace(store, req.body.defaultWorkspaceId);
-        broadcast('workspaces');
-        broadcast('settings', 'defaultWorkspaceId');
       }
       if (req.body && req.body.planApprovalDefault !== undefined) {
         if (req.body.planApprovalDefault !== 'always' && req.body.planApprovalDefault !== 'auto') {
@@ -2655,18 +2659,12 @@ export function createWebApp(
           /* fallthrough to NotFound */
         }
       }
-      // 保持原有副作用：未命中时也确保默认工作区已就绪（旧实现对任何请求都会先调 ensureDefaultWorkspace）。
-      try {
-        ensureDefaultWorkspace(store);
-      } catch {
-        /* 默认工作区不可用时不影响本次 NotFound */
-      }
       throw new NotFoundError('工作区不存在');
     }
     const all = await listWorkspaces(store);
     if (!all.length) throw new NotFoundError('尚未配置工作区');
-    const def = all.find((w) => w.isDefault) || all[0];
-    return { id: def.id, name: def.name, root: def.path };
+    const first = all[0];
+    return { id: first.id, name: first.name, root: first.path };
   };
   const codeInfo = (ws: { id: string; name: string }) => ({ workspaceId: ws.id, workspaceName: ws.name });
   const codeErr = (e: any): Error => (e instanceof HttpError ? e : new BadRequestError(e?.message || String(e)));

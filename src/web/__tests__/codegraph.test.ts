@@ -856,7 +856,6 @@ describe('代码图谱 HTTP API', () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'starup-cg-api-'));
     workspaceDir = path.join(tmp, 'workspace');
     makeProject(workspaceDir);
-    process.env.STARUP_DEFAULT_WORKSPACE_ROOT = workspaceDir;
     store = new WebStore(path.join(tmp, 'data'));
     mcp = new McpManager(store, () => undefined);
     runner = new WebRunner(store, mcp, () => undefined);
@@ -864,11 +863,9 @@ describe('代码图谱 HTTP API', () => {
     server = http.createServer(ctx.app);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
     base = `http://127.0.0.1:${(server.address() as any).port}/api`;
-    const defaults = await api('GET', '/workspaces');
-    expect(defaults.status).toBe(200);
-    const ws = defaults.data.workspaces.find((w: any) => w.isDefault) || defaults.data.workspaces[0];
-    expect(ws).toBeTruthy();
-    workspaceId = ws.id;
+    const created = await api('POST', '/workspaces', { path: workspaceDir, name: '代码图谱测试工作区' });
+    expect(created.status).toBe(201);
+    workspaceId = created.data.workspace.id;
   });
 
   afterAll(async () => {
@@ -895,7 +892,6 @@ describe('代码图谱 HTTP API', () => {
     } catch {
       /* ignore */
     }
-    delete process.env.STARUP_DEFAULT_WORKSPACE_ROOT;
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 

@@ -44,7 +44,7 @@ import type { GitFileDiff } from '../shared/apiTypes';
 export type { GitFileDiff } from '../shared/apiTypes';
 export { removeWorktreeMetadata } from './worktreeDeps';
 
-export type WorkspaceRow = Omit<Workspace, 'git' | 'sessionCount' | 'isDefault'>;
+export type WorkspaceRow = Omit<Workspace, 'git' | 'sessionCount'>;
 
 /** 工作区 git 习惯文本上限（字符）。 */
 export const MAX_GIT_HABIT_CHARS = 4000;
@@ -61,90 +61,6 @@ export function defaultWorktreeRoot(dataDir: string): string {
 export function getWorktreeRoot(store: WebStore): string {
   const saved = store.getSetting('worktree_root');
   return saved && saved.trim() ? saved.trim() : defaultWorktreeRoot(store.dataDir);
-}
-
-/**
- * 默认工作区的自动创建位置：优先 `STARUP_DEFAULT_WORKSPACE_ROOT`（自动化测试/部署可覆盖），
- * 否则 Windows 放在数据目录所在盘的 `<盘符>:\starup-workspace`，其他平台放在 `~/starup-workspace`。
- */
-export function defaultWorkspaceRoot(dataDir: string): string {
-  const override = (process.env.STARUP_DEFAULT_WORKSPACE_ROOT || '').trim();
-  if (override) return path.resolve(override);
-  if (process.platform === 'win32') {
-    const root = path.parse(path.resolve(dataDir)).root;
-    return path.join(root, 'starup-workspace');
-  }
-  return path.join(os.homedir(), 'starup-workspace');
-}
-
-/**
- * 返回当前默认工作区；未指定（或指向已不存在的工作区）时自动在合适位置创建并登记，
- * 保证系统始终有一个可用的默认工作区。
- */
-export function ensureDefaultWorkspace(store: WebStore): WorkspaceRow {
-  const savedId = store.getSetting('default_workspace_id');
-  if (savedId) {
-    const saved = store.getWorkspaceRow(savedId);
-    if (saved) {
-      try {
-        if (!fs.existsSync(saved.path)) fs.mkdirSync(saved.path, { recursive: true });
-      } catch {
-        /* 目录不可用时保留记录，创建会话时会给出明确错误 */
-      }
-      return saved;
-    }
-  }
-  const rows = store.listWorkspaceRows();
-  const preferred = defaultWorkspaceRoot(store.dataDir);
-  let chosen = rows.find((r) => isSamePath(r.path, preferred)) ?? null;
-  if (!chosen) {
-    const candidates = [preferred, path.join(store.dataDir, 'default-workspace')];
-    let target = '';
-    for (const candidate of candidates) {
-      try {
-        fs.mkdirSync(candidate, { recursive: true });
-        const st = fs.statSync(candidate);
-        if (st.isDirectory()) {
-          target = fs.realpathSync.native(candidate);
-          break;
-        }
-      } catch {
-        /* 尝试下一个候选位置 */
-      }
-    }
-    if (!target) {
-      throw new BadRequestError(`无法创建默认工作区目录，请检查目录权限或在系统设置中指定默认工作区：${preferred}`);
-    }
-    chosen = rows.find((r) => isSamePath(r.path, target)) ?? null;
-    if (!chosen) {
-      const now = Date.now();
-      const row: WorkspaceRow = {
-        id: uuid(),
-        name: '默认工作区',
-        path: target,
-        baseBranch: null,
-        color: null,
-        createdAt: now,
-        updatedAt: now,
-      };
-      store.insertWorkspace(row);
-      chosen = row;
-    }
-  }
-  store.setSetting('default_workspace_id', chosen.id);
-  return chosen;
-}
-
-/** 在系统设置中指定已有工作区为默认工作区。 */
-export function setDefaultWorkspace(store: WebStore, rawId: unknown): WorkspaceRow {
-  const id = typeof rawId === 'string' ? rawId.trim() : '';
-  if (!id) throw new BadRequestError('请选择一个工作区作为默认工作区');
-  ensureDefaultWorkspace(store);
-  const row = store.getWorkspaceRow(id);
-  if (!row) throw new NotFoundError('工作区不存在');
-  if (!fs.existsSync(row.path)) throw new BadRequestError(`工作区目录不存在：${row.path}`);
-  store.setSetting('default_workspace_id', row.id);
-  return row;
 }
 
 function isSamePath(a: string, b: string): boolean {
@@ -228,27 +144,24 @@ export async function workspaceGitInfo(row: WorkspaceRow): Promise<GitInfo> {
   return git;
 }
 
-function workspaceViewFromRow(row: WorkspaceRow, git: GitInfo, sessionCount: number, defaultId: string): Workspace {
+function workspaceViewFromRow(row: WorkspaceRow, git: GitInfo, sessionCount: number): Workspace {
   return {
     ...row,
     git,
     sessionCount,
-    isDefault: defaultId === row.id,
   };
 }
 
 export async function workspaceView(store: WebStore, row: WorkspaceRow): Promise<Workspace> {
   const git = await workspaceGitInfo(row);
-  const def = ensureDefaultWorkspace(store);
-  return workspaceViewFromRow(row, git, store.countSessionsByWorkspace(row.id), def.id);
+  return workspaceViewFromRow(row, git, store.countSessionsByWorkspace(row.id));
 }
 
 export async function listWorkspaces(store: WebStore): Promise<Workspace[]> {
-  const def = ensureDefaultWorkspace(store);
   const rows = store.listWorkspaceRows();
   const counts = store.countSessionsByWorkspaceAll();
   const gits = await Promise.all(rows.map((r) => workspaceGitInfo(r)));
-  return rows.map((row, i) => workspaceViewFromRow(row, gits[i], counts.get(row.id) ?? 0, def.id));
+  return rows.map((row, i) => workspaceViewFromRow(row, gits[i], counts.get(row.id) ?? 0));
 }
 
 export async function createWorkspace(store: WebStore, body: any): Promise<Workspace> {
@@ -322,42 +235,6 @@ export async function updateWorkspace(store: WebStore, id: string, body: any): P
   store.updateWorkspace(next);
   invalidateWorkspaceGitCache();
   return workspaceView(store, next);
-}
-
-export interface DeleteWorkspaceResult {
-  ok: true;
-  movedSessions: number;
-  movedTasks: number;
-  defaultWorkspaceId: string;
-  message: string;
-}
-
-/**
- * 删除工作区（不删除磁盘文件）：
- * - 默认工作区不可删除，需先在系统设置中更换默认工作区；
- * - 其他工作区下的所有会话/任务迁移到默认工作区，会话的执行目录 cwd 与 worktree 保持不变。
- */
-export function deleteWorkspace(store: WebStore, id: string): DeleteWorkspaceResult {
-  const current = store.getWorkspaceRow(id);
-  if (!current) throw new NotFoundError('工作区不存在');
-  const def = ensureDefaultWorkspace(store);
-  if (def.id === id) {
-    throw new ConflictError('默认工作区不能删除；请先在「设置」中把其他工作区设为默认工作区');
-  }
-  const now = Date.now();
-  const moved = store.deleteWorkspaceAndMoveSessions(id, def.id, def.path, now);
-  invalidateWorkspaceGitCache();
-  const movedNote =
-    moved.movedSessions > 0
-      ? `，${moved.movedSessions} 个会话/任务已移至默认工作区「${def.name}」`
-      : '';
-  return {
-    ok: true,
-    movedSessions: moved.movedSessions,
-    movedTasks: moved.movedTasks,
-    defaultWorkspaceId: def.id,
-    message: `已删除工作区「${current.name}」${movedNote}；磁盘文件、worktree 与分支均已保留`,
-  };
 }
 
 /** 归档工作区下全部普通会话与看板任务（软归档，可恢复）。 */
