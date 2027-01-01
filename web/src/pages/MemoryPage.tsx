@@ -24,7 +24,7 @@ import type {
   MemorySettings,
   MemoryStats,
 } from '../types';
-import { Badge, Button, Field, Input, Modal, Select, Switch, Textarea, EmptyState } from '../components/ui';
+import { Badge, Button, ConfirmDialog, Field, Input, Modal, Select, Switch, Textarea, EmptyState } from '../components/ui';
 import { useToast } from '../components/ToastProvider';
 import { cx } from '../lib/cx';
 import { relativeTime } from '../lib/format';
@@ -53,6 +53,11 @@ interface Draft {
   pinned: boolean;
 }
 const EMPTY_DRAFT: Draft = { content: '', scope: 'project', category: 'convention', tags: '', pinned: false };
+
+/** 待确认的删除目标：正式记忆（不再注入）或归档记忆（永久删除）。 */
+type DeleteTarget =
+  | { kind: 'memory'; id: string; summary: string }
+  | { kind: 'archive'; id: string; summary: string };
 /** 记忆没有独立标题：确认框与无障碍标签统一用内容摘要指代一条记忆。 */
 function contentSummary(content: string, max = 22): string {
   const flat = content.replace(/\s+/g, ' ').trim();
@@ -67,6 +72,10 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [archive, setArchive] = useState<MemoryArchiveEntry[]>([]);
   const [consolidating, setConsolidating] = useState(false);
   const [busyArchiveId, setBusyArchiveId] = useState<string | null>(null);
+  // 删除正式记忆 / 永久删除归档：统一用 ConfirmDialog（原生 confirm 在 Electron 桌面端不可用）。
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
+  const [deleteLoading, setDeleteLoading] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -278,18 +287,10 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
     }
   };
 
-  const remove = async (m: MemoryRecord) => {
-    if (!window.confirm(`确定删除记忆「${contentSummary(m.content)}」吗？删除后不再注入到任何对话。`)) return;
-    setBusyId(m.id);
-    try {
-      await api.deleteMemory(m.id);
-      toast.success('记忆已删除');
-      await load(true);
-    } catch (e) {
-      toast.error(errMsg(e, '删除记忆失败'));
-    } finally {
-      setBusyId(null);
-    }
+  const askRemove = (m: MemoryRecord) => {
+    if (deleteLoading) return;
+    setDeleteError(null);
+    setDeleteTarget({ kind: 'memory', id: m.id, summary: contentSummary(m.content) });
   };
 
   const consolidate = async () => {
@@ -318,17 +319,43 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
     }
   };
 
-  const deleteArchive = async (a: MemoryArchiveEntry) => {
-    if (!window.confirm('确定永久删除这条归档记忆吗？')) return;
-    setBusyArchiveId(a.id);
+  const askDeleteArchive = (a: MemoryArchiveEntry) => {
+    if (deleteLoading) return;
+    setDeleteError(null);
+    setDeleteTarget({ kind: 'archive', id: a.id, summary: contentSummary(a.content) });
+  };
+
+  const closeDelete = () => {
+    if (deleteLoading) return;
+    setDeleteTarget(null);
+    setDeleteError(null);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleteLoading) return;
+    const target = deleteTarget;
+    setDeleteLoading(true);
+    setDeleteError(null);
+    if (target.kind === 'memory') setBusyId(target.id);
+    else setBusyArchiveId(target.id);
     try {
-      await api.deleteMemoryArchive(a.id);
-      toast.success('归档记忆已删除');
+      if (target.kind === 'memory') {
+        await api.deleteMemory(target.id);
+        toast.success('记忆已删除');
+      } else {
+        await api.deleteMemoryArchive(target.id);
+        toast.success('归档记忆已删除');
+      }
+      setDeleteTarget(null);
       await load(true);
     } catch (e) {
-      toast.error(errMsg(e, '删除归档失败'));
+      const msg = errMsg(e, target.kind === 'memory' ? '删除记忆失败' : '删除归档失败');
+      setDeleteError(msg);
+      toast.error(msg);
     } finally {
-      setBusyArchiveId(null);
+      setDeleteLoading(false);
+      if (target.kind === 'memory') setBusyId(null);
+      else setBusyArchiveId(null);
     }
   };
 
@@ -514,14 +541,14 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
                   {SOURCE_LABEL[m.source] ?? m.source} · 引用 {m.useCount} 次{m.lastUsedAt ? ` · 最近 ${relativeTime(m.lastUsedAt)}` : ''}
                 </span>
                 <div className="ins-mem-actions">
-                  <button type="button" title={m.pinned ? '取消置顶' : '置顶'} onClick={() => void togglePin(m)} disabled={busyId === m.id}>
-                    <Pin size={13} />
+                  <button type="button" title={m.pinned ? '取消置顶' : '置顶'} aria-label={m.pinned ? `取消置顶：${contentSummary(m.content)}` : `置顶：${contentSummary(m.content)}`} onClick={() => void togglePin(m)} disabled={busyId === m.id}>
+                    <Pin size={13} aria-hidden="true" />
                   </button>
-                  <button type="button" title="编辑" onClick={() => openEdit(m)} disabled={busyId === m.id}>
-                    <Pencil size={13} />
+                  <button type="button" title="编辑" aria-label={`编辑记忆：${contentSummary(m.content)}`} onClick={() => openEdit(m)} disabled={busyId === m.id}>
+                    <Pencil size={13} aria-hidden="true" />
                   </button>
-                  <button type="button" title="删除" className="is-danger" onClick={() => void remove(m)} disabled={busyId === m.id}>
-                    <Eraser size={13} />
+                  <button type="button" title="删除" aria-label={`删除记忆：${contentSummary(m.content)}`} className="is-danger" onClick={() => askRemove(m)} disabled={busyId === m.id}>
+                    <Eraser size={13} aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -546,11 +573,11 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
                   <div>{a.content}</div>
                 </div>
                 <div className="ins-mem-actions">
-                  <button type="button" title="恢复为正式记忆" onClick={() => void restoreArchive(a)} disabled={busyArchiveId === a.id}>
-                    <RotateCcw size={13} />
+                  <button type="button" title="恢复为正式记忆" aria-label={`恢复为正式记忆：${contentSummary(a.content)}`} onClick={() => void restoreArchive(a)} disabled={busyArchiveId === a.id}>
+                    <RotateCcw size={13} aria-hidden="true" />
                   </button>
-                  <button type="button" title="永久删除" className="is-danger" onClick={() => void deleteArchive(a)} disabled={busyArchiveId === a.id}>
-                    <Eraser size={13} />
+                  <button type="button" title="永久删除" aria-label={`永久删除归档记忆：${contentSummary(a.content)}`} className="is-danger" onClick={() => askDeleteArchive(a)} disabled={busyArchiveId === a.id}>
+                    <Eraser size={13} aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -558,6 +585,25 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
           </div>
         </details>
       )}
+
+      <ConfirmDialog
+        open={deleteTarget !== null}
+        title={deleteTarget?.kind === 'archive' ? '永久删除这条归档记忆？' : '删除这条记忆？'}
+        description={
+          deleteTarget?.kind === 'archive'
+            ? `将永久删除归档记忆「${deleteTarget.summary}」，删除后无法恢复。`
+            : deleteTarget
+              ? `将删除记忆「${deleteTarget.summary}」，删除后不再注入到任何对话。`
+              : undefined
+        }
+        confirmLabel={deleteTarget?.kind === 'archive' ? '永久删除' : '删除记忆'}
+        cancelLabel="保留"
+        danger
+        loading={deleteLoading}
+        error={deleteError}
+        onClose={closeDelete}
+        onConfirm={() => void confirmDelete()}
+      />
 
       <Modal
         open={modalOpen}

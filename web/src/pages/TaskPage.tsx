@@ -173,6 +173,49 @@ function phaseTone(phase: TaskPhase | string | undefined): string {
       return 'is-dev';
   }
 }
+/** 任务页需要二次确认的操作：回滚检查点 / 强制确认完成 / 取消任务（统一走 ConfirmDialog）。 */
+type ConfirmAction =
+  | { kind: 'rollback'; checkpointId: string; label: string }
+  | { kind: 'force-complete' }
+  | { kind: 'cancel' };
+
+function confirmBusyKey(action: ConfirmAction): string {
+  return action.kind === 'rollback' ? `rollback-${action.checkpointId}` : action.kind;
+}
+
+function confirmDialogCopy(action: ConfirmAction): {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  cancelLabel?: string;
+  danger: boolean;
+} {
+  switch (action.kind) {
+    case 'rollback':
+      return {
+        title: `回滚到检查点「${action.label}」？`,
+        description: '工作区会恢复到当时的状态，之后的改动与产出物会被移除；回滚前会先自动备份当前状态，不会丢失。',
+        confirmLabel: '回滚到此',
+        danger: true,
+      };
+    case 'force-complete':
+      return {
+        title: '确认把任务标记为已完成？',
+        description: '任务会立即置为「已完成」，正在执行的流程会被停止；不执行任何 git 操作，代码仍保留在任务分支 / 工作树。',
+        confirmLabel: '确认完成',
+        danger: false,
+      };
+    case 'cancel':
+      return {
+        title: '取消这个任务？',
+        description: '已完成的改动与历史记录会保留，但自动流程会停止。',
+        confirmLabel: '取消任务',
+        cancelLabel: '保留任务',
+        danger: true,
+      };
+  }
+}
+
 export function TaskPage({ taskId }: { taskId: string }) {
   const toast = useToast();
   // 对话区复用对话页 ChatPanel，需要全局模型配置。
@@ -199,6 +242,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [checkpointLabel, setCheckpointLabel] = useState('');
   // 只读验证多轮未通过时的页头决策弹窗（打回重做 / 验收当前交付）；用 Modal/ConfirmDialog，原生 prompt/confirm 在桌面端不可用。
   const [decisionDialog, setDecisionDialog] = useState<null | 'rework' | 'accept'>(null);
+  // 回滚检查点 / 确认完成 / 取消任务的二次确认（同样用 ConfirmDialog，不使用浏览器原生 confirm）。
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
   const [reworkReasonDraft, setReworkReasonDraft] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const aliveRef = useRef(true);
@@ -264,6 +310,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setTeamPanel(null);
     setDecisionDialog(null);
     setReworkReasonDraft('');
+    setConfirmAction(null);
+    setConfirmError(null);
     void load(false);
   }, [taskId, load]);
 
@@ -386,13 +434,47 @@ export function TaskPage({ taskId }: { taskId: string }) {
     if (ok) setCheckpointLabel('');
   };
 
-  const rollbackCheckpoint = async (checkpointId: string, label: string) => {
-    const ok = window.confirm(
-      `回滚到检查点「${label}」？\n\n工作区会恢复到当时的状态，之后的改动与产出物会被移除；回滚前会先自动备份当前状态，不会丢失。`,
-    );
-    if (!ok) return;
-    await run('rollback-' + checkpointId, () => api.rollbackCheckpoint(taskId, checkpointId), '已回滚，确认工作区后可在对话中继续');
+  // ---------- 二次确认弹窗（回滚检查点 / 强制确认完成 / 取消任务） ----------
+  const openConfirm = (action: ConfirmAction) => {
+    if (busy !== null) return;
+    setConfirmError(null);
+    setConfirmAction(action);
   };
+
+  const closeConfirm = () => {
+    if (busy !== null) return;
+    setConfirmAction(null);
+    setConfirmError(null);
+  };
+
+  const submitConfirm = async () => {
+    if (!confirmAction || busy !== null) return;
+    const action = confirmAction;
+    setBusy(confirmBusyKey(action));
+    setConfirmError(null);
+    try {
+      if (action.kind === 'rollback') {
+        await api.rollbackCheckpoint(taskId, action.checkpointId);
+        toast.success('已回滚，确认工作区后可在对话中继续');
+      } else if (action.kind === 'force-complete') {
+        await api.forceCompleteTask(taskId);
+        toast.success('已确认完成；代码仍保留在任务分支 / 工作树，可在「与总控对话」里让总控提交、合并或推送');
+      } else {
+        await api.workflowAction(taskId, 'cancel');
+      }
+      setConfirmAction(null);
+      await load(true);
+    } catch (err) {
+      const msg = errMsg(err);
+      setConfirmError(msg);
+      toast.error(msg);
+    } finally {
+      if (aliveRef.current) setBusy(null);
+    }
+  };
+
+  const rollbackCheckpoint = (checkpointId: string, label: string) =>
+    openConfirm({ kind: 'rollback', checkpointId, label });
 
   // 验收只标记状态：不执行任何 git 操作（代码仍在任务分支 / 工作树）。
   const accept = () =>
@@ -403,17 +485,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     );
 
   // 确认完成：任务卡在中间状态时的强制收口——无条件置为已完成并停止正在执行的流程；不执行任何 git 操作。
-  const forceComplete = () => {
-    const ok = window.confirm(
-      '确认把这个任务标记为已完成？\n\n任务会立即置为「已完成」，正在执行的流程会被停止；不执行任何 git 操作，代码仍保留在任务分支 / 工作树。',
-    );
-    if (!ok) return;
-    void run(
-      'force-complete',
-      () => api.forceCompleteTask(taskId),
-      '已确认完成；代码仍保留在任务分支 / 工作树，可在「与总控对话」里让总控提交、合并或推送',
-    );
-  };
+  const forceComplete = () => openConfirm({ kind: 'force-complete' });
 
   // ---------- 只读验证连续多轮未通过：页头三选一决策（继续修复 / 打回重做 / 验收当前交付） ----------
   const continueVerification = () =>
@@ -485,6 +557,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
           ? 'AI 正在汇总验证'
           : 'AI 正在推进任务';
   const showCancel = !!wf?.canCancel && phase !== 'cancelled' && !ended;
+  const confirmCopy = confirmAction ? confirmDialogCopy(confirmAction) : null;
 
   /** 执行进度：经 ChatPanel 的 composerTop 插槽渲染在对话输入框正上方（主列不再重复渲染一份）。 */
   const chatProgress = (
@@ -647,9 +720,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 size="sm"
                 icon={<X size={13} />}
                 disabled={busy !== null}
-                onClick={() => {
-                  if (window.confirm('取消这个任务？已完成的改动与历史记录会保留，但自动流程会停止。')) void act('cancel');
-                }}
+                onClick={() => openConfirm({ kind: 'cancel' })}
               >
                 取消任务
               </Button>
@@ -720,7 +791,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               <h2>任务关系</h2>
               <span className="task-card-sub">工作区 → 任务 → 总控与子代理 → 执行与汇报，点击节点可跳转</span>
             </div>
-            <button type="button" className="task-icon-btn" title="收起关系图" onClick={() => setShowRelations(false)}>
+            <button type="button" className="task-icon-btn" title="收起关系图" aria-label="收起关系图" onClick={() => setShowRelations(false)}>
               <X size={15} />
             </button>
           </div>
@@ -812,7 +883,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               <h2>检查点与回滚</h2>
               <span className="task-card-sub">关键节点自动留档；也可以手动保存当前工作区，随时一键恢复到那一刻</span>
             </div>
-            <button type="button" className="task-icon-btn" title="收起检查点" onClick={() => setShowCheckpoints(false)}>
+            <button type="button" className="task-icon-btn" title="收起检查点" aria-label="收起检查点" onClick={() => setShowCheckpoints(false)}>
               <X size={15} />
             </button>
           </div>
@@ -821,6 +892,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               value={checkpointLabel}
               onChange={(e) => setCheckpointLabel(e.target.value)}
               placeholder="给此刻起个名字（可选，例如：调色板改版完成）"
+              aria-label="检查点名称（可选）"
               maxLength={120}
               disabled={busy !== null}
               onKeyDown={(e) => {
@@ -1432,6 +1504,20 @@ export function TaskPage({ taskId }: { taskId: string }) {
           onChange={(e) => setReworkReasonDraft(e.target.value)}
         />
       </Modal>
+      {confirmAction && confirmCopy && (
+        <ConfirmDialog
+          open
+          title={confirmCopy.title}
+          description={confirmCopy.description}
+          confirmLabel={confirmCopy.confirmLabel}
+          cancelLabel={confirmCopy.cancelLabel}
+          danger={confirmCopy.danger}
+          loading={busy === confirmBusyKey(confirmAction)}
+          error={confirmError}
+          onClose={closeConfirm}
+          onConfirm={() => void submitConfirm()}
+        />
+      )}
       <ConfirmDialog
         open={decisionDialog === 'accept'}
         title="验收当前交付？"
