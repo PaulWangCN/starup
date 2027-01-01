@@ -398,6 +398,14 @@ function forkSessionTitle(rawTitle: string): string {
   return `${clipped}${FORK_TITLE_SUFFIX}`;
 }
 
+/** runtime 进程对任务的认领记录（runtime_claims 表）。 */
+export interface RuntimeClaimRecord {
+  runtimeId: string;
+  taskId: string;
+  runId: string | null;
+  claimedAt: number;
+}
+
 /**
  * Web 控制台独立存储：<dataDir>/web.db
  * 与旧的 .starup/starup.db（CLI 会话）物理隔离，不污染历史数据。
@@ -431,6 +439,8 @@ export class WebStore {
     this.db = new Database(this.dbPath);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('synchronous = NORMAL');
+    // runtime 进程化后多个进程可同时打开同一 web.db：写锁冲突时等待而不是立刻 SQLITE_BUSY。
+    this.db.pragma('busy_timeout = 5000');
     this.migrate();
     this.migrateProviderSecrets();
     // 延迟加载，避免 store ↔ roles/boards 的模块初始化环。
@@ -1349,6 +1359,15 @@ export class WebStore {
         item_id UNINDEXED,
         entry_id UNINDEXED
       );
+      -- runtime 进程化：哪个 runtime 进程认领了哪个任务（同 task 被新 runtime 认领时覆盖旧行）。
+      CREATE TABLE IF NOT EXISTS runtime_claims (
+        runtime_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        run_id TEXT,
+        claimed_at INTEGER NOT NULL,
+        PRIMARY KEY (runtime_id, task_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_runtime_claims_task ON runtime_claims(task_id);
     `);
     // git 交付解耦：工作区 git 习惯与交付动作状态（merge sha / 合并时间 / 最近动作）。
     this.ensureColumn('workspaces', 'git_habit', "TEXT NOT NULL DEFAULT ''");
@@ -6089,6 +6108,54 @@ export class WebStore {
       }
     }
     return true;
+  }
+
+  // ------------------------------------------------------------------ runtime claims
+  // 运行时进程化：任务归属哪个常驻 runtime 进程。多进程共用同一 web.db，认领关系落库便于
+  // 宿主/编排器判断旧进程是否仍持有任务，以及新进程接管后覆盖旧行。
+  private runtimeClaimRow(row: any): RuntimeClaimRecord {
+    return {
+      runtimeId: row.runtime_id,
+      taskId: row.task_id,
+      runId: row.run_id ?? null,
+      claimedAt: Number(row.claimed_at) || 0,
+    };
+  }
+
+  /** 某个 runtime 认领任务：同一 task 被新 runtime 认领时覆盖旧行（一个任务只归一个 runtime）。 */
+  claimTaskForRuntime(runtimeId: string, taskId: string, runId: string | null): void {
+    if (!runtimeId || !taskId) throw new BadRequestError('runtimeId 与 taskId 不能为空');
+    const tx = this.db.transaction(() => {
+      this.stmt('DELETE FROM runtime_claims WHERE task_id = ?').run(taskId);
+      this.stmt(
+          `INSERT INTO runtime_claims (runtime_id, task_id, run_id, claimed_at) VALUES (?, ?, ?, ?)
+           ON CONFLICT(runtime_id, task_id) DO UPDATE SET run_id = excluded.run_id, claimed_at = excluded.claimed_at`
+        )
+        .run(runtimeId, taskId, runId ?? null, Date.now());
+    });
+    tx();
+  }
+
+  releaseRuntimeClaim(runtimeId: string, taskId: string): void {
+    this.stmt('DELETE FROM runtime_claims WHERE runtime_id = ? AND task_id = ?').run(runtimeId, taskId);
+  }
+
+  releaseClaimsForRuntime(runtimeId: string): void {
+    this.stmt('DELETE FROM runtime_claims WHERE runtime_id = ?').run(runtimeId);
+  }
+
+  listRuntimeClaims(runtimeId?: string): RuntimeClaimRecord[] {
+    const rows = runtimeId
+      ? (this.stmt('SELECT runtime_id, task_id, run_id, claimed_at FROM runtime_claims WHERE runtime_id = ? ORDER BY claimed_at ASC').all(
+          runtimeId
+        ) as any[])
+      : (this.stmt('SELECT runtime_id, task_id, run_id, claimed_at FROM runtime_claims ORDER BY claimed_at ASC').all() as any[]);
+    return rows.map((r) => this.runtimeClaimRow(r));
+  }
+
+  getTaskClaim(taskId: string): RuntimeClaimRecord | null {
+    const row = this.stmt('SELECT runtime_id, task_id, run_id, claimed_at FROM runtime_claims WHERE task_id = ? LIMIT 1').get(taskId);
+    return row ? this.runtimeClaimRow(row) : null;
   }
 }
 
