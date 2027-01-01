@@ -3009,14 +3009,16 @@ export class WebRunner {
   }
 
   /**
-   * 合并冲突自动处理：向任务会话投递一条系统自动通知，并以 merge 模式启动总控运行。
-   * 校验：任务会话存在、当前未运行、precheckRunnable 通过；通知写入会话后记录 system 任务事件，
-   * 本轮结束由 executeRun 收尾（run_finished + onTaskRunSettled），交付侧可据结果自动重试。
+   * 合并冲突自动处理：以 merge 模式启动总控运行，冲突通知经本轮 systemDirective 只交给模型。
+   * 不在任务对话落任何消息（任务对话只有用户与总控的对话，不出现系统自动通知消息、不冒充用户发言）：
+   * 冲突通知全文作为本轮 systemDirective 拼进本轮 system prompt 的「本轮系统指令」块，只影响本轮模型上下文。
+   * 校验：任务会话存在、当前未运行、precheckRunnable 通过；记录 system 任务事件（payload.kind='merge_conflict'）
+   * 供任务事件流追溯；本轮结束由 executeRun 收尾（run_finished + onTaskRunSettled），交付侧可据结果自动重试。
    */
   async runConflictResolveTurn(
     taskId: string,
     info: MergeConflictInfo
-  ): Promise<{ runId: string; messageId: string; result: Promise<WorkflowTurnResult> }> {
+  ): Promise<{ runId: string; result: Promise<WorkflowTurnResult> }> {
     const row = this.store.getSessionRow(taskId);
     if (!row) throw new NotFoundError('任务会话不存在');
     if (row.kind !== 'task') throw new BadRequestError('只有任务会话可以处理合并冲突');
@@ -3027,8 +3029,7 @@ export class WebRunner {
     const listText = files.length ? files.join('、') : '（未提供）';
     if (text.length > MAX_MESSAGE_CHARS) throw new BadRequestError('合并冲突通知消息过长');
     const runId = randomUUID();
-    // 合并冲突是系统自动通知，不是用户发言：以 role:'system' 落库并进入模型上下文。
-    const message = this.store.addMessage(taskId, { role: 'system', content: text });
+    // 合并冲突通知不是用户发言、也不落任务对话：只作为本轮系统指令交给模型。
     this.recordTaskEvent(taskId, {
       type: 'info',
       phase: 'system',
@@ -3039,7 +3040,6 @@ export class WebRunner {
       status: 'info',
       payload: {
         kind: 'merge_conflict',
-        messageId: message.id,
         conflictFiles: files,
         baseBranch: info.baseBranch,
         baseTip: info.baseTip,
@@ -3051,15 +3051,22 @@ export class WebRunner {
         baseCommitCount,
       },
     });
-    this.beginRun(row, runId, message.id, {
-      mode: 'merge',
-      taskId: row.id,
-      stageId: row.taskStatus,
-      stepId: null,
-    });
+    // 本轮没有用户消息（messageId 传空串），模型输入由 systemDirective 驱动（见 executeRun 的「本轮系统指令」块）。
+    this.beginRun(
+      row,
+      runId,
+      '',
+      {
+        mode: 'merge',
+        taskId: row.id,
+        stageId: row.taskStatus,
+        stepId: null,
+      },
+      { systemDirective: text }
+    );
     const run = this.runs.get(taskId);
     if (!run) throw new HttpError(500, '启动合并冲突处理运行失败');
-    return { runId, messageId: message.id, result: run.outcome };
+    return { runId, result: run.outcome };
   }
 
   /**
@@ -4138,7 +4145,7 @@ export class WebRunner {
       parts.push(
         [
           '## 合并冲突自动处理',
-          '- 当前是任务对话中的「合并冲突自动处理」运行（模式：merge）：交付流程把任务分支合并到基线分支时发生冲突，系统已自动把冲突通知发到本会话；请直接在当前任务工作目录中解决冲突，完成后本轮自动收尾，系统会自动重试交付。',
+          '- 当前是任务对话中的「合并冲突自动处理」运行（模式：merge）：交付流程把任务分支合并到基线分支时发生冲突，冲突通知见下方「本轮系统指令」块（系统指令只交给本轮模型，不在任务对话里发消息）；请直接在当前任务工作目录中解决冲突，完成后本轮自动收尾，系统会自动重试交付。',
           '- 本轮可用 read / write / edit / glob / grep / bash 等读写与执行工具，以及 ask_user；不提供 delegate_task / capture_browser_evidence 等编排或委派工具。',
           '- 智能合并原则：逐个阅读冲突文件的双方改动与上下文；没有实质矛盾时保留双方的有效改动（必要时合并逻辑），并运行相关验证（类型检查、相关测试）确认合并结果可用。',
           '- 功能矛盾：若双方改动在功能上相互矛盾、无法同时成立，必须调用 ask_user 让用户选择后再继续；不要在普通回复里提问后就结束本轮，也不要在没有用户选择时自行取舍。',
