@@ -1,5 +1,5 @@
 /**
- * 长耗时工具（本期只有 complete_task 的只读验证）实时进度：事件归约与文案格式化（纯函数，不依赖 React）。
+ * 长耗时工具（本期只有 submit_verification 的只读验证）实时进度：事件归约与文案格式化（纯函数，不依赖 React）。
  *
  * 后端在只读验证进行中会往会话 SSE 推 `tool_progress` 事件（name / round / step / detail / startedAt）；
  * 这里负责把进度挂到正在运行的同名 LiveToolCall 上，以及把进度渲染成可读文案，
@@ -24,8 +24,8 @@ export interface ToolProgressEvent extends ToolProgress {
 }
 
 /** 工具名 → 进度标签；未登记的工具退化为通用的「执行进度」。 */
-const PROGRESS_LABELS: Record<string, string> = {
-  complete_task: '只读验证',
+export const PROGRESS_LABELS: Record<string, string> = {
+  submit_verification: '只读验证',
 };
 
 export function progressLabel(toolName: string | null | undefined): string {

@@ -57,6 +57,11 @@ import {
 import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
 import { parseVerificationRecord, sortNewestFirst, stripVerificationBlock } from '../lib/verification';
 import { VerificationRecordView } from '../components/task/VerificationRecordView';
+import { buildReviewRounds } from '../lib/verificationProcess';
+import {
+  VerificationProcessViewer,
+  type VerificationRoundArtifact,
+} from '../components/task/VerificationProcessViewer';
 import {
   type Session,
   type SessionUsageView,
@@ -235,6 +240,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   // 子代理团队弹窗（星图 + AI 汇报 / 最近动态 分段 tab）
   const [teamOpen, setTeamOpen] = useState(false);
   const [teamPanel, setTeamPanel] = useState<'reports' | 'events' | null>(null);
+  // 「验证过程」查看器：当前打开的 review 轮次（run id），null 表示关闭。
+  const [verifyRunId, setVerifyRunId] = useState<string | null>(null);
   const [editingBudget, setEditingBudget] = useState(false);
   const [budgetDraft, setBudgetDraft] = useState({ cost: '', tokens: '', minutes: '' });
   const [budgetError, setBudgetError] = useState<string | null>(null);
@@ -308,6 +315,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setWf(null);
     setTeamOpen(false);
     setTeamPanel(null);
+    setVerifyRunId(null);
     setDecisionDialog(null);
     setReworkReasonDraft('');
     setConfirmAction(null);
@@ -536,6 +544,26 @@ export function TaskPage({ taskId }: { taskId: string }) {
     (wf?.runs ?? []).filter((r) => r.kind === 'review'),
     (r) => r.startedAt,
   );
+  // 验证过程查看器：review 运行 ↔ 验证结论产物配对（最新在前）；点任一轮打开该轮执行过程。
+  const verifyRounds = buildReviewRounds<VerificationRoundArtifact>(
+    wf?.runs ?? [],
+    reviewArtifactViews.map((v) => ({
+      id: v.artifact.id,
+      createdAt: v.artifact.createdAt,
+      record: v.record,
+      title: v.artifact.title,
+      body: v.body,
+      grades: v.grades,
+    })),
+  );
+  const reviewRunStatusText = (outcome: string) =>
+    outcome === 'passed'
+      ? '已完成评审'
+      : outcome === 'running'
+        ? '评审中'
+        : outcome === 'stopped'
+          ? '已停止'
+          : '未通过 / 出错';
   const ended = phase === 'done' || phase === 'cancelled';
   const pausedState = rawPhase === 'paused' || plan?.status === 'paused';
   const isPaused = !!plan?.pauseKind || pausedState;
@@ -1230,16 +1258,34 @@ export function TaskPage({ taskId }: { taskId: string }) {
               </div>
             </div>
           )}
-          {reviewRuns.length > 0 && (
-            <div className="task-review-runs">
-              {reviewRuns.map((r) => (
-                <div key={r.id} className={cx('task-review-pill', `is-${r.status}`)}>
-                  {r.status === 'completed' ? <Check aria-hidden="true" size={13} /> : r.status === 'running' ? <Loader2 aria-hidden="true" size={13} className="spin" /> : <X aria-hidden="true" size={13} />}
-                  {agentName(r.agentId)} · {r.status === 'completed' ? '已完成评审' : r.status === 'running' ? '评审中' : '未通过 / 出错'}
-                  <span className="task-muted">{fmtTime(r.startedAt)}</span>
-                </div>
-              ))}
-            </div>
+          {verifyRounds.length > 0 && (
+            <>
+              <div className="task-review-runs" aria-label="验证轮次（点击查看该轮验证过程）">
+                {verifyRounds.map((r) => (
+                  <button
+                    key={r.run.id}
+                    type="button"
+                    className={cx('task-review-pill', 'is-clickable', `is-${r.outcome}`)}
+                    onClick={() => setVerifyRunId(r.run.id)}
+                    title={r.run.sessionId ? '查看该轮验证子代理的执行过程' : '查看该轮验证结论（旧数据没有过程事件）'}
+                  >
+                    {r.outcome === 'passed' ? (
+                      <Check aria-hidden="true" size={13} />
+                    ) : r.outcome === 'running' ? (
+                      <Loader2 aria-hidden="true" size={13} className="spin" />
+                    ) : (
+                      <X aria-hidden="true" size={13} />
+                    )}
+                    {agentName(r.run.agentId)} · 第 {r.round} 轮 · {reviewRunStatusText(r.outcome)}
+                    <span className="task-muted">{fmtTime(r.run.startedAt)}</span>
+                    <span className="task-review-open">
+                      查看过程 <ChevronRight aria-hidden="true" size={12} />
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <p className="task-review-hint">点击任一轮可查看只读验证子代理的执行过程（迭代、工具调用与结论）。</p>
+            </>
           )}
           <div className="task-verify-artifacts">
             {reviewArtifactViews.map(({ artifact: a, body, grades, record }) => (
@@ -1540,6 +1586,14 @@ export function TaskPage({ taskId }: { taskId: string }) {
             if (ok) setDecisionDialog(null);
           })();
         }}
+      />
+      {/* 验证过程查看器：点验证 tab 的轮次打开；关闭即卸载内部订阅组件并关闭 EventSource。 */}
+      <VerificationProcessViewer
+        open={verifyRunId !== null}
+        rounds={verifyRounds}
+        initialRunId={verifyRunId}
+        agentName={agentName}
+        onClose={() => setVerifyRunId(null)}
       />
     </div>
   );

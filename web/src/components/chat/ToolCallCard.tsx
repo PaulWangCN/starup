@@ -52,7 +52,7 @@ export function ToolCallCard({ call, awaitingApproval = false }: { call: AnyTool
   const result = call.result;
   // 仅在流式消息里、且当前会话确有挂起审批时才把「执行中」改为「等待批准」；历史消息与其它状态不受影响。
   const waiting = state === 'running' && awaitingApproval;
-  // 进度只在运行中且未等审批时展示（长耗时工具，如 complete_task 的只读验证）。
+  // 进度只在运行中且未等审批时展示（长耗时工具，如 submit_verification 的只读验证）。
   const progress = state === 'running' && !waiting ? callProgress(call) : null;
   const now = useTicker(!!progress && typeof progress.startedAt === 'number');
   const progressHead = progress ? toolProgressHeadline(call.name, progress, now) : '';
