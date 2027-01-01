@@ -34,6 +34,7 @@ import type {
   TaskStatus,
   ThinkingEffort,
   UiMessage,
+  WorkerMetrics,
 } from '../../src/shared/apiTypes';
 export type {
   AcceptanceBrowserEvidence,
@@ -184,6 +185,7 @@ export type {
   WebSearchEngineId,
   WebSearchProviderId,
   WebSearchTestResult,
+  WorkerMetrics,
   WorkflowRunKind,
   Workspace,
   WorkspacePreflight,
@@ -449,6 +451,8 @@ export interface WorkflowWorker {
   createdAt: number;
   updatedAt: number;
   mergedAt: number | null;
+  /** 只读派生指标（tokens / 模型 / 工具调用完成度 / 活动 sparkline）；任务页子代理卡片行使用。 */
+  metrics?: WorkerMetrics;
 }
 
 export interface TaskReport {

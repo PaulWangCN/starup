@@ -368,6 +368,22 @@ export interface SubagentToolMeta {
   durationMs?: number | null;
 }
 
+/**
+ * 子代理运行指标（只读派生、不落表）：任务页子代理卡片行用它显示活动 sparkline、完成度、tokens 与模型。
+ * 全部从既有数据推导（worker 会话的 model_usage 用量 + messages 工具调用）；缺失时按 0 / null / 全 0 数组返回。
+ */
+export interface WorkerMetrics {
+  /** 该子代理会话累计 tokens（输入 + 输出）。 */
+  tokens: number;
+  /** 最近一次模型调用使用的模型名；未知为 null。 */
+  model: string | null;
+  /** 工具调用完成度：已有结果的工具调用数 / 工具调用总数。 */
+  toolCallsDone: number;
+  toolCallsTotal: number;
+  /** 活动 sparkline：固定 24 个时间桶（worker 创建 → 结束/现在），每桶为活动计数（LLM 调用 + 消息）；无数据时 24 个 0。 */
+  activity: number[];
+}
+
 export interface UiToolCall {
   id: string;
   name: string;

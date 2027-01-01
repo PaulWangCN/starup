@@ -206,7 +206,6 @@ const UPDATE_API_BASE = (process.env.STARUP_UPDATE_API_BASE || 'https://api.gith
 const RELEASES_URL = `https://github.com/${UPDATE_REPO}/releases`;
 const UPDATE_DOWNLOAD_BASE =
   process.env.STARUP_UPDATE_DOWNLOAD_BASE || `https://github.com/${UPDATE_REPO}/releases/download`;
-const UPDATE_AUTO_DOWNLOAD = process.env.STARUP_UPDATE_AUTO_DOWNLOAD !== '0';
 
 app.setName(APP_NAME);
 app.setAppUserModelId(APP_ID);
@@ -1001,7 +1000,6 @@ const updateManager = new UpdateManager({
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),
     nodeFetch: (url, init) => fetch(url, init as any),
   }),
-  autoDownload: UPDATE_AUTO_DOWNLOAD,
   canAutoReplaceMac: canAutoReplaceCurrentMacApp,
   onState: (state) => handleUpdateStateChange(state),
   performInstall: performUpdateInstall,

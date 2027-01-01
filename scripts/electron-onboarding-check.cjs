@@ -245,7 +245,6 @@ async function main() {
       STARUP_DESKTOP_DATA_DIR: dataDir,
       STARUP_DESKTOP_DEBUG_PORT: String(debugPort),
       STARUP_UPDATE_DISABLE_AUTOCHECK: '1',
-      STARUP_UPDATE_AUTO_DOWNLOAD: '0',
       FORCE_COLOR: '0',
       NO_COLOR: '1',
     });

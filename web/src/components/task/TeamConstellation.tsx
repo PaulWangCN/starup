@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Clock3, Loader2, Sparkles } from 'lucide-react';
+import { Clock3, Coins, Cpu, Loader2, Sparkles, Wrench } from 'lucide-react';
 import { cx } from '../../lib/cx';
 import { fmtDuration } from '../../lib/taskStatusText';
 import type { TaskEvent, WorkflowWorker } from '../../types';
 import {
+  buildWorkerMetricsView,
   describeSignal,
   describeSignalBrief,
   latestSignalByWorker,
@@ -148,6 +149,7 @@ export function TeamConstellation({
             const clock = signal ? fmtClock(signal.at) : '';
             const activity = signal ? describeSignalBrief(signal) : fallbackBrief(worker);
             const elapsedMs = workerElapsedMs(worker, now);
+            const metricView = buildWorkerMetricsView(worker.metrics);
             return (
               <li key={worker.id} className="tc-cell">
                 <button
@@ -174,6 +176,44 @@ export function TeamConstellation({
                         {fmtDuration(elapsedMs)}
                       </span>
                     )}
+                  </span>
+
+                  {/* 指标行恒定存在：metrics 缺失时各项换成占位（暗色竖条 + —），不改变卡片高度 */}
+                  <span className="tc-card-metrics">
+                    <span
+                      className={cx('tc-card-spark', !metricView.hasActivity && 'is-empty')}
+                      aria-hidden="true"
+                      title={metricView.hasActivity ? '近期活动' : '暂无活动记录'}
+                    >
+                      {metricView.bars.map((height, index) => (
+                        <i
+                          key={index}
+                          className={cx(height <= 0 && 'is-zero')}
+                          style={{ height: metricView.hasActivity ? `${Math.max(8, Math.round(height * 100))}%` : '22%' }}
+                        />
+                      ))}
+                    </span>
+                    <span
+                      className={cx('tc-card-metric', 'tc-card-calls', !metricView.toolHasData && 'is-missing')}
+                      title={metricView.toolTitle}
+                    >
+                      <Wrench size={10} aria-hidden="true" />
+                      <span className="tc-card-metric-text">{metricView.toolText}</span>
+                    </span>
+                    <span
+                      className={cx('tc-card-metric', 'tc-card-tokens', !metricView.tokensHasData && 'is-missing')}
+                      title={metricView.tokensTitle}
+                    >
+                      <Coins size={10} aria-hidden="true" />
+                      <span className="tc-card-metric-text">{metricView.tokensText}</span>
+                    </span>
+                    <span
+                      className={cx('tc-card-metric', 'tc-card-model', !metricView.modelHasData && 'is-missing')}
+                      title={metricView.modelTitle}
+                    >
+                      <Cpu size={10} aria-hidden="true" />
+                      <span className="tc-card-metric-text">{metricView.modelText}</span>
+                    </span>
                   </span>
 
                   <span className="tc-card-activity" title={activity}>

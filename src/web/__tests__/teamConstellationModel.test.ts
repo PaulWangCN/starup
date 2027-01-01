@@ -36,6 +36,29 @@ interface StatusMetaLike {
   tone: 'running' | 'queued' | 'idle' | 'reported' | 'merged' | 'stopped' | 'failed';
 }
 
+interface MetricsLike {
+  tokens?: number;
+  model?: string | null;
+  toolCallsDone?: number;
+  toolCallsTotal?: number;
+  activity?: number[];
+}
+
+interface MetricsViewLike {
+  bars: number[];
+  hasActivity: boolean;
+  toolText: string;
+  toolTitle: string;
+  toolHasData: boolean;
+  tokensText: string;
+  tokensTitle: string;
+  tokensHasData: boolean;
+  modelText: string;
+  modelTitle: string;
+  modelHasData: boolean;
+  hasMetrics: boolean;
+}
+
 interface ModelModule {
   STATUS_META: Record<string, StatusMetaLike>;
   statusMeta(status: string): StatusMetaLike;
@@ -44,6 +67,11 @@ interface ModelModule {
   describeSignalBrief(signal: SignalLike): string;
   latestSignalByWorker(events: EventLike[], workers: WorkerLike[]): Map<string, SignalLike>;
   latestSignalFor(events: EventLike[], workers: WorkerLike[], workerId: string): SignalLike | null;
+  SPARKLINE_BUCKETS: number;
+  normalizeActivity(raw: unknown): number[];
+  sparklineHeights(activity: unknown): number[];
+  formatCompactTokens(n: number): string;
+  buildWorkerMetricsView(metrics?: MetricsLike | null): MetricsViewLike;
   computeLayout?: unknown;
   clipLinkEndpoints?: unknown;
   borderPointTowards?: unknown;
@@ -56,6 +84,7 @@ const model = require('../../../web/src/components/task/teamConstellationModel')
 const {
   STATUS_META, statusMeta, classifyEvent, describeSignal, describeSignalBrief,
   latestSignalByWorker, latestSignalFor,
+  SPARKLINE_BUCKETS, normalizeActivity, sparklineHeights, formatCompactTokens, buildWorkerMetricsView,
 } = model;
 
 function worker(id: string, name: string, status: WorkerStatus = 'running'): WorkerLike {
@@ -303,5 +332,143 @@ describe('星图几何导出已移除', () => {
     expect(model.CORNER_RADIUS_PX).toBeUndefined();
     expect(model.BEAM_LIFETIME_MS).toBeUndefined();
     expect(model.RECENT_REPLAY_MS).toBeUndefined();
+  });
+});
+
+describe('normalizeActivity / sparklineHeights', () => {
+  test('恒定返回 24 个桶；缺失或非数组按全 0 处理', () => {
+    expect(SPARKLINE_BUCKETS).toBe(24);
+    for (const raw of [undefined, null, 0, 'x', {}]) {
+      const buckets = normalizeActivity(raw);
+      expect(buckets).toHaveLength(24);
+      expect(buckets.every((value) => value === 0)).toBe(true);
+    }
+  });
+
+  test('短数组补 0、长数组截断，非法项（NaN / 负数 / 非数字）归 0', () => {
+    const short = normalizeActivity([1, 2, -3, Number.NaN, '4', 5]);
+    expect(short).toHaveLength(24);
+    expect(short.slice(0, 6)).toEqual([1, 2, 0, 0, 0, 5]);
+    expect(short.slice(6).every((value) => value === 0)).toBe(true);
+
+    const long = normalizeActivity(Array.from({ length: 30 }, (_, i) => i + 1));
+    expect(long).toHaveLength(24);
+    expect(long[0]).toBe(1);
+    expect(long[23]).toBe(24);
+  });
+
+  test('高度按相对最大值归一；全 0 返回全 0', () => {
+    const heights = sparklineHeights([0, 4, 2, 8, 0]);
+    expect(heights).toHaveLength(24);
+    expect(heights.slice(0, 5)).toEqual([0, 0.5, 0.25, 1, 0]);
+    expect(heights.every((value) => value >= 0 && value <= 1)).toBe(true);
+
+    const flat = sparklineHeights([0, 0, 0]);
+    expect(flat).toHaveLength(24);
+    expect(flat.every((value) => value === 0)).toBe(true);
+    expect(sparklineHeights(undefined).every((value) => value === 0)).toBe(true);
+  });
+});
+
+describe('formatCompactTokens', () => {
+  test.each([
+    [0, '0'],
+    [-5, '0'],
+    [Number.NaN, '0'],
+    [999, '999'],
+    [1000, '1k'],
+    [1234, '1.2k'],
+    [12_000, '12k'],
+    [129_000, '129k'],
+    [999_999, '1M'],
+    [1_000_000, '1M'],
+    [1_200_000, '1.2M'],
+    [12_500_000, '12.5M'],
+    [129_000_000, '129M'],
+    [999_500_000, '1B'],
+    [1_200_000_000, '1.2B'],
+  ])('%s → %s', (n, expected) => {
+    expect(formatCompactTokens(n)).toBe(expected);
+  });
+
+  test('四舍五入进位到 1000 时升到上一个单位', () => {
+    expect(formatCompactTokens(999_600)).toBe('1M');
+    expect(formatCompactTokens(999_999_999)).toBe('1B');
+  });
+});
+
+describe('buildWorkerMetricsView', () => {
+  test('metrics 缺失时给出占位（24 根 0 高竖条 + —），不抛出', () => {
+    for (const missing of [undefined, null]) {
+      const view = buildWorkerMetricsView(missing);
+      expect(view.bars).toHaveLength(24);
+      expect(view.bars.every((value) => value === 0)).toBe(true);
+      expect(view.hasActivity).toBe(false);
+      expect(view.toolText).toBe('—');
+      expect(view.toolHasData).toBe(false);
+      expect(view.toolTitle).toBe('工具调用数据暂缺');
+      expect(view.tokensText).toBe('—');
+      expect(view.tokensHasData).toBe(false);
+      expect(view.tokensTitle).toBe('tokens 数据暂缺');
+      expect(view.modelText).toBe('—');
+      expect(view.modelHasData).toBe(false);
+      expect(view.modelTitle).toBe('模型信息暂缺');
+      expect(view.hasMetrics).toBe(false);
+    }
+  });
+
+  test('完整 metrics：归一化 sparkline、完成度 N/M、紧凑 tokens 与模型名', () => {
+    const view = buildWorkerMetricsView({
+      tokens: 129_000,
+      model: 'gpt-5-codex',
+      toolCallsDone: 12,
+      toolCallsTotal: 15,
+      activity: [0, 2, 4, 0, 8],
+    });
+    expect(view.bars).toHaveLength(24);
+    expect(view.bars.slice(0, 5)).toEqual([0, 0.25, 0.5, 0, 1]);
+    expect(view.hasActivity).toBe(true);
+    expect(view.toolText).toBe('12/15');
+    expect(view.toolTitle).toBe('工具调用 12/15');
+    expect(view.toolHasData).toBe(true);
+    expect(view.tokensText).toBe('129k');
+    expect(view.tokensTitle).toBe('129,000 tokens');
+    expect(view.tokensHasData).toBe(true);
+    expect(view.modelText).toBe('gpt-5-codex');
+    expect(view.modelTitle).toBe('模型 gpt-5-codex');
+    expect(view.modelHasData).toBe(true);
+    expect(view.hasMetrics).toBe(true);
+  });
+
+  test('部分字段缺失或非法时只对缺失项降级为 —', () => {
+    const view = buildWorkerMetricsView({
+      tokens: undefined,
+      model: '   ',
+      toolCallsDone: 3,
+      activity: [1, 1],
+    });
+    expect(view.toolText).toBe('—');
+    expect(view.tokensText).toBe('—');
+    expect(view.modelText).toBe('—');
+    expect(view.bars.slice(0, 2)).toEqual([1, 1]);
+    expect(view.hasActivity).toBe(true);
+    expect(view.hasMetrics).toBe(true);
+  });
+
+  test('tokens 为 0 视为有效数据；全 0 活动判为无活动', () => {
+    const view = buildWorkerMetricsView({
+      tokens: 0,
+      model: 'deepseek-chat',
+      toolCallsDone: 0,
+      toolCallsTotal: 0,
+      activity: new Array(24).fill(0),
+    });
+    expect(view.tokensText).toBe('0');
+    expect(view.tokensTitle).toBe('0 tokens');
+    expect(view.tokensHasData).toBe(true);
+    expect(view.toolText).toBe('0/0');
+    expect(view.hasActivity).toBe(false);
+    expect(view.bars.every((value) => value === 0)).toBe(true);
+    expect(view.modelText).toBe('deepseek-chat');
   });
 });

@@ -393,7 +393,7 @@ describe('forceComplete：任意状态都能无条件收口', () => {
     expect(store.listTaskEvents('t-idempotent').length).toBe(before);
     expect(forceEvents('t-idempotent')).toHaveLength(0);
 
-    // 再次调用：正常验收过的（accept() 写的 acceptedAt）也按幂等处理
+    // 再次调用：此前已收口写下的 acceptedAt 也按幂等处理
     createTask('t-accepted', '已验收任务', 'done');
     setPlan('t-accepted', { status: 'completed', acceptedAt: 1700000001234 });
     const wf2 = orch.forceComplete('t-accepted');

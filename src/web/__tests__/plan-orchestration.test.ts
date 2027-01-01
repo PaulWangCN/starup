@@ -626,15 +626,16 @@ describe('子代理（worker）：派发、隔离工作树、汇报与合并', (
     expect(completedEvent?.phase).toBe('accept');
     expect(completedEvent?.title).toBe('总控确认任务完成，等待用户验收');
 
-    // 验收只标记状态：阶段进入 done（已完成），不执行任何 git 写入、不写 task_deliveries
+    // 确认完成只标记状态：阶段进入 done（已完成），不执行任何 git 写入、不写 task_deliveries
     const headBeforeAccept = git(cwd, ['rev-parse', 'HEAD']);
-    const accepted = orch.accept(taskId);
+    const accepted = orch.forceComplete(taskId);
     expect(accepted.plan?.acceptedAt).toBeGreaterThan(0);
     expect(accepted.phase).toBe('done');
     await orch.delivery.waitForIdle(taskId);
     const acceptedEvents = eventsOf(store, taskId, 'accepted');
     expect(acceptedEvents).toHaveLength(1);
-    expect(acceptedEvents[0].detail).toContain('验收只标记状态，不执行 git 操作；代码保留在任务分支/工作树');
+    expect(acceptedEvents[0].title).toBe('已确认完成（强制收口）');
+    expect(acceptedEvents[0].detail).toContain('不执行任何 git 操作，代码保留在任务分支/工作树');
     expect(acceptedEvents[0].detail).not.toContain('自动交付');
     const wfAfterAccept = orch.getWorkflow(taskId);
     expect(wfAfterAccept.phase).toBe('done');
@@ -1362,7 +1363,7 @@ describe('暂停、恢复、重试、取消与中断恢复', () => {
     expect(cancelled.phase).toBe('cancelled');
     expect(store.getSessionRow(taskId)?.taskStatus).toBe('cancelled');
     expect(eventsOf(store, taskId, 'cancelled')).toHaveLength(1);
-    // 取消后不能启动/完成/验收
+    // 取消后不能启动/完成（已取消任务只能用任务页「确认完成」强制收口，见 force-complete.test.ts）
     // cancel 只停止在途会话；busy 在回合 Promise settle 后释放，先让被取消的总控回合收口再验证取消态拒绝
     coordGates[2].resolve({ status: 'stopped', error: '任务已取消' });
     await waitIdle(orch, taskId);
@@ -1370,7 +1371,6 @@ describe('暂停、恢复、重试、取消与中断恢复', () => {
     const doneAfterCancel = await h.completeTask!(hookCtx(taskId), { summary: '取消后完成' });
     expect(doneAfterCancel.success).toBe(false);
     expect(doneAfterCancel.error).toContain('任务已取消');
-    expect(() => orch.accept(taskId)).toThrow(/任务已取消/);
 
     // 释放所有等待的回合（被停止的回合返回 stopped），状态不应被迟到结果改写
     for (const g of coordGates) g.resolve({ status: 'stopped', error: '任务已取消' });
@@ -1758,10 +1758,10 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(true);
     const done1 = await h.completeTask!(hookCtx(taskId), { summary: '第一版已完成' });
     expect(done1.success).toBe(true);
-    const accepted1 = orch.accept(taskId);
+    const accepted1 = orch.forceComplete(taskId);
     expect(accepted1.phase).toBe('done');
     await orch.delivery.waitForIdle(taskId);
-    // 验收只标记状态：不提交、不合并，改动仍留在任务分支工作树，基线不受影响
+    // 确认完成只标记状态：不提交、不合并，改动仍留在任务分支工作树，基线不受影响
     expect(store.getTaskDelivery(taskId)).toBeNull();
     expect(orch.getWorkflow(taskId).phase).toBe('done');
     expect(git(initialRec.path, ['status', '--porcelain'])).toContain('tone.txt');
@@ -1804,9 +1804,9 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     const done2 = await h.completeTask!(hookCtx(taskId), { summary: '已按反馈调整语气' });
     expect(done2.success).toBe(true);
     expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
-    const accepted2 = orch.accept(taskId);
+    const accepted2 = orch.forceComplete(taskId);
     expect(accepted2.plan?.acceptedAt).toBeGreaterThan(0);
-    // 二次验收同样只标记状态：不提交、不合并，基线不受影响
+    // 再次确认完成同样只标记状态：不提交、不合并，基线不受影响
     expect(accepted2.phase).toBe('done');
     await orch.delivery.waitForIdle(taskId);
     expect(store.getTaskDelivery(taskId)).toBeNull();
@@ -1924,7 +1924,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(true);
     const done = await h.completeTask!(hookCtx(taskId), { summary: '完成' });
     expect(done.success).toBe(true);
-    orch.accept(taskId);
+    orch.forceComplete(taskId);
 
     const spy = jest.spyOn(orch.delivery, 'isRunning').mockReturnValue(true);
     await expect(orch.continueAfterAcceptance(taskId, '反馈')).rejects.toThrow(/git 交付动作正在进行中/);
@@ -1954,13 +1954,13 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     const orch = new WorkflowOrchestrator(store, runner);
     const h = runner.workflowHooks!;
 
-    // 完成 → 验收：阶段立即 done（已完成）；验收只标记状态，不执行 git 写入
+    // 完成 → 验收：阶段立即 done（已完成）；确认完成只标记状态，不执行任何 git 写入
     writeFile(cwd, 'first.txt', 'v1\n');
     expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(true);
     const done1 = await h.completeTask!(hookCtx(taskId), { summary: '第一版完成' });
     expect(done1.success).toBe(true);
     expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
-    const accepted1 = orch.accept(taskId);
+    const accepted1 = orch.forceComplete(taskId);
     expect(accepted1.phase).toBe('done');
     await orch.delivery.waitForIdle(taskId);
     expect(orch.getWorkflow(taskId).phase).toBe('done');
@@ -1988,7 +1988,7 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     const done2 = await h.completeTask!(hookCtx(taskId), { summary: '按反馈补充 extra.txt' });
     expect(done2.success).toBe(true);
     expect(orch.getWorkflow(taskId).phase).toBe('awaiting_acceptance');
-    const accepted2 = orch.accept(taskId);
+    const accepted2 = orch.forceComplete(taskId);
     expect(accepted2.phase).toBe('done');
     await orch.delivery.waitForIdle(taskId);
     expect(orch.getWorkflow(taskId).phase).toBe('done');
@@ -2023,12 +2023,12 @@ describe('验收后继续反馈：回执后仍可在原任务中继续修改', (
     const orch = new WorkflowOrchestrator(store, runner);
     const h = runner.workflowHooks!;
 
-    // 完成 → 验收：阶段 done；验收只标记状态，不执行 git 写入（worktree 与任务分支保留待按需交付）
+    // 完成 → 验收：阶段 done；确认完成只标记状态，不执行任何 git 写入（worktree 与任务分支保留待按需交付）
     writeFile(initialRec.path, 'first.txt', 'v1\n');
     expect((await h.submitVerification!(hookCtx(taskId), {})).success).toBe(true);
     const done1 = await h.completeTask!(hookCtx(taskId), { summary: '第一版完成' });
     expect(done1.success).toBe(true);
-    const accepted1 = orch.accept(taskId);
+    const accepted1 = orch.forceComplete(taskId);
     expect(accepted1.phase).toBe('done');
     await orch.delivery.waitForIdle(taskId);
     expect(orch.getWorkflow(taskId).phase).toBe('done');
@@ -2158,7 +2158,7 @@ describe('验收只改状态与按需 git 交付动作（git_deliver 工具）',
     const mainHeadBefore = git(cwd, ['rev-parse', 'main']);
     const mainTreeBefore = git(cwd, ['rev-parse', 'main^{tree}']);
 
-    const accepted = orch.accept(taskId);
+    const accepted = orch.forceComplete(taskId);
     expect(accepted.plan?.acceptedAt).toBeGreaterThan(0);
     expect(accepted.phase).toBe('done');
     await orch.delivery.waitForIdle(taskId);
@@ -2177,10 +2177,11 @@ describe('验收只改状态与按需 git 交付动作（git_deliver 工具）',
     expect(store.getWorktreeRecord(rec.id)?.removedAt).toBeNull();
     expect(git(cwd, ['branch', '--list', rec.branch])).toContain(rec.branch);
     expect(git(cwd, ['worktree', 'list'])).toContain(path.basename(rec.path));
-    // 验收事件说明只标记状态、不执行 git 操作
+    // 收口事件说明只标记状态、不执行 git 操作
     const acceptedEvents = eventsOf(store, taskId, 'accepted');
     expect(acceptedEvents).toHaveLength(1);
-    expect(acceptedEvents[0].detail).toContain('验收只标记状态，不执行 git 操作；代码保留在任务分支/工作树');
+    expect(acceptedEvents[0].title).toBe('已确认完成（强制收口）');
+    expect(acceptedEvents[0].detail).toContain('不执行任何 git 操作，代码保留在任务分支/工作树');
     expect(acceptedEvents[0].detail).not.toContain('自动交付');
 
     // 成果事实包反映代码当前位置与改动概况（验收未提交，未提交改动仍为 dirty）

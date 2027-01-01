@@ -178,10 +178,9 @@ function phaseTone(phase: TaskPhase | string | undefined): string {
       return 'is-dev';
   }
 }
-/** 任务页需要二次确认的操作：回滚检查点 / 强制确认完成 / 取消任务（统一走 ConfirmDialog）。 */
+/** 任务页需要二次确认的操作：回滚检查点 / 取消任务（统一走 ConfirmDialog）。 */
 type ConfirmAction =
   | { kind: 'rollback'; checkpointId: string; label: string }
-  | { kind: 'force-complete' }
   | { kind: 'cancel' };
 
 function confirmBusyKey(action: ConfirmAction): string {
@@ -202,13 +201,6 @@ function confirmDialogCopy(action: ConfirmAction): {
         description: '工作区会恢复到当时的状态，之后的改动与产出物会被移除；回滚前会先自动备份当前状态，不会丢失。',
         confirmLabel: '回滚到此',
         danger: true,
-      };
-    case 'force-complete':
-      return {
-        title: '确认把任务标记为已完成？',
-        description: '任务会立即置为「已完成」，正在执行的流程会被停止；不执行任何 git 操作，代码仍保留在任务分支 / 工作树。',
-        confirmLabel: '确认完成',
-        danger: false,
       };
     case 'cancel':
       return {
@@ -249,7 +241,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [checkpointLabel, setCheckpointLabel] = useState('');
   // 只读验证多轮未通过时的页头决策弹窗（打回重做 / 验收当前交付）；用 Modal/ConfirmDialog，原生 prompt/confirm 在桌面端不可用。
   const [decisionDialog, setDecisionDialog] = useState<null | 'rework' | 'accept'>(null);
-  // 回滚检查点 / 确认完成 / 取消任务的二次确认（同样用 ConfirmDialog，不使用浏览器原生 confirm）。
+  // 回滚检查点 / 取消任务的二次确认（同样用 ConfirmDialog，不使用浏览器原生 confirm）。
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [reworkReasonDraft, setReworkReasonDraft] = useState('');
@@ -442,7 +434,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     if (ok) setCheckpointLabel('');
   };
 
-  // ---------- 二次确认弹窗（回滚检查点 / 强制确认完成 / 取消任务） ----------
+  // ---------- 二次确认弹窗（回滚检查点 / 取消任务） ----------
   const openConfirm = (action: ConfirmAction) => {
     if (busy !== null) return;
     setConfirmError(null);
@@ -464,9 +456,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
       if (action.kind === 'rollback') {
         await api.rollbackCheckpoint(taskId, action.checkpointId);
         toast.success('已回滚，确认工作区后可在对话中继续');
-      } else if (action.kind === 'force-complete') {
-        await api.forceCompleteTask(taskId);
-        toast.success('已确认完成；代码仍保留在任务分支 / 工作树，可在「与总控对话」里让总控提交、合并或推送');
       } else {
         await api.workflowAction(taskId, 'cancel');
       }
@@ -484,16 +473,13 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const rollbackCheckpoint = (checkpointId: string, label: string) =>
     openConfirm({ kind: 'rollback', checkpointId, label });
 
-  // 验收只标记状态：不执行任何 git 操作（代码仍在任务分支 / 工作树）。
-  const accept = () =>
+  // 确认完成：任务页唯一收口入口——点击即无条件置为已完成并停止正在执行的流程；不执行任何 git 操作。
+  const forceComplete = () =>
     run(
-      'accept',
-      () => api.acceptTask(taskId),
-      '已接受交付；代码仍保留在任务分支 / 工作树，可在「与总控对话」里让总控提交、合并或推送',
+      'force-complete',
+      () => api.forceCompleteTask(taskId),
+      '已确认完成；代码仍保留在任务分支 / 工作树，可在「与总控对话」里让总控提交、合并或推送',
     );
-
-  // 确认完成：任务卡在中间状态时的强制收口——无条件置为已完成并停止正在执行的流程；不执行任何 git 操作。
-  const forceComplete = () => openConfirm({ kind: 'force-complete' });
 
   // ---------- 只读验证连续多轮未通过：页头三选一决策（继续修复 / 打回重做 / 验收当前交付） ----------
   const continueVerification = () =>
@@ -793,11 +779,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 onClick={() => void act('start')}
               >
                 {isPaused ? '继续执行' : '开始执行'}
-              </Button>
-            )}
-            {phase === 'awaiting_acceptance' && !ended && (
-              <Button variant="primary" size="sm" icon={<Check aria-hidden="true" size={14} />} disabled={busy !== null} onClick={() => void accept()}>
-                接受交付
               </Button>
             )}
 {!running && !ended && wf?.canRetry && (
@@ -1570,7 +1551,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         title="验收当前交付？"
         description={
           <>
-            这会跳过验证门禁：当前交付并未通过只读验证。确认后任务会进入「待验收」，你仍需在页头点击「接受交付」才会正式验收；验收只标记状态，代码保留在任务分支 / 工作树。
+            这会跳过验证门禁：当前交付并未通过只读验证。确认后任务会进入「待验收」，随后在页头点击「确认完成」收口（或在对话中继续修改让 AI 处理）；收口只标记状态，代码保留在任务分支 / 工作树。
           </>
         }
         confirmLabel="确认验收当前交付"
@@ -1581,7 +1562,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
             const ok = await run(
               'verification-accept',
               () => api.verificationAccept(taskId),
-              '已跳过验证门禁进入待验收，请确认后点击「接受交付」',
+              '已跳过验证门禁进入待验收，请在页头点击「确认完成」收口',
             );
             if (ok) setDecisionDialog(null);
           })();

@@ -1672,7 +1672,6 @@ export function createWebApp(
       else if (action === 'retry') workflow = orchestrator.retry(id);
       else if (action === 'cancel') workflow = orchestrator.cancel(id);
       else if (action === 'approve') workflow = orchestrator.approvePlan(id);
-      else if (action === 'accept') workflow = orchestrator.accept(id);
       else if (action === 'rework') workflow = orchestrator.rework(id, req.body?.reason);
       else if (action === 'verification-continue') workflow = await orchestrator.continueAfterVerificationCap(id);
       else if (action === 'verification-rework')
@@ -1681,7 +1680,7 @@ export function createWebApp(
       else throw new NotFoundError(`不支持的工作流动作：${action}`);
       broadcast('tasks', id);
       broadcast('sessions', id);
-      if (action === 'accept' || action === 'verification-accept') broadcast('inbox');
+      if (action === 'verification-accept') broadcast('inbox');
       res.json({ workflow });
     })
   );
@@ -1726,18 +1725,6 @@ export function createWebApp(
       const row = store.getSessionRow(req.params.id);
       if (!row || row.kind !== 'task') throw new NotFoundError('任务不存在');
       res.json({ revisions: store.listPlanRevisions(req.params.id) });
-    })
-  );
-
-  app.post(
-    '/api/tasks/:id/accept',
-    h((req: any, res: any) => {
-      const id = req.params.id;
-      const workflow = orchestrator.accept(id);
-      broadcast('tasks', id);
-      broadcast('sessions', id);
-      broadcast('inbox');
-      res.json({ workflow });
     })
   );
 
