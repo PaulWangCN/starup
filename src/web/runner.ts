@@ -199,6 +199,8 @@ export interface SessionDetail {
   workflow: WorkflowSummary | null;
   running: boolean;
   createdAt: number;
+  /** 任务真正开工时刻（首条用户消息 / 计划创建 / 最早运行开始的最小值，clamp 到 >= createdAt）；无开工记录为 null，前端回退 createdAt。 */
+  startedAt: number | null;
   updatedAt: number;
   lastMessageAt: number;
 }
@@ -214,8 +216,10 @@ export interface TaskSummary {
   /** 统一进度推导（卡片进度条 / 动画条）；即使任务尚无计划也有值。 */
   progress: TaskProgress;
   running: boolean;
-  /** 任务创建时刻；卡片「总时长」的起点。 */
+  /** 任务创建时刻（真实创建时间，语义不变）。 */
   createdAt: number;
+  /** 任务真正开工时刻；卡片「任务总时长」的计时起点。无开工记录为 null，前端回退 createdAt。 */
+  startedAt: number | null;
   /** 用户验收通过（已完成）的时刻；未验收为 null。 */
   acceptedAt: number | null;
   /** 最近一次阶段变更（含取消）的时刻；旧数据可能为 null。 */
@@ -2006,6 +2010,9 @@ export class WebRunner {
     }
     // 展示回退：历史旧 agentId 一律显示为总控助手；有效动态专家保留自己的名称/图标/配色。
     const displayAgent = displayAgentFor(this.store, row.agentId);
+    // 计时起点：任务真正开工时刻（列表批次复用请求内映射，详情直接派生）；无开工记录为 null，前端回退 createdAt。
+    const startedAt =
+      row.kind === 'task' ? (batch ? batch.task.startedAt.get(row.id) ?? null : this.store.getTaskStartedAt(row.id)) : null;
     return {
       id: row.id,
       kind: row.kind,
@@ -2039,6 +2046,7 @@ export class WebRunner {
       workflow,
       running: this.runs.has(row.id),
       createdAt: row.createdAt,
+      startedAt,
       updatedAt: row.updatedAt,
       lastMessageAt: row.lastMessageAt,
     };
@@ -2130,6 +2138,7 @@ export class WebRunner {
         delivery: batch.task.deliveries.get(row.id) ?? null,
         running: runsActive,
         createdAt: row.createdAt,
+        startedAt: batch.task.startedAt.get(row.id) ?? null,
         acceptedAt: workflow?.acceptedAt ?? null,
         statusChangedAt: row.statusChangedAt ?? null,
         updatedAt: row.updatedAt,

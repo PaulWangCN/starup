@@ -567,6 +567,8 @@ export interface VerificationDecisionView {
 
 export interface WorkflowView extends WorkflowSummary {
   taskId: string;
+  /** 任务真正开工时刻（计时起点，口径见 WebStore.getTaskStartedAt）；无开工记录为 null，前端回退 session.createdAt。 */
+  startedAt?: number | null;
   boardId: string | null;
   boardName: string;
   autoFlow: boolean;

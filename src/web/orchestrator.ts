@@ -439,6 +439,7 @@ export class WorkflowOrchestrator {
     const effectiveStatus = (plan?.status ?? 'idle') as WorkflowView['status'];
     return {
       taskId,
+      startedAt: this.store.getTaskStartedAt(taskId),
       boardId: board?.id ?? null,
       boardName: board?.name ?? '未绑定看板',
       autoFlow: row.autoFlow,

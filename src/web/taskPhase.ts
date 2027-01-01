@@ -304,6 +304,8 @@ export interface TaskBatchContext {
   pendingQuestions: Map<string, number>;
   /** 每个任务最近一次 git 交付状态（批量映射，避免 N+1）；仅用于已完成任务的交付失败提示。 */
   deliveries: Map<string, TaskDeliveryView>;
+  /** 每个任务的真正开工时刻（批量派生，口径见 WebStore.getTaskStartedAt）；无开工记录为 null。 */
+  startedAt: Map<string, number | null>;
 }
 
 /** 按任务统计待回答的结构化提问数（普通对话的提问 taskId 为空，不计入）。 */
@@ -349,6 +351,7 @@ export function loadTaskBatchContext(store: Store): TaskBatchContext {
       pendingApprovals: store.countPendingApprovalsByTask(),
       pendingQuestions: countPendingQuestionsByTask(store),
       deliveries,
+      startedAt: store.listTaskStartedAt(),
     };
   });
 }

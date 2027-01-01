@@ -120,18 +120,41 @@ export function readableMultiline(value: string | null | undefined): string {
   return s.replace(/\\r\\n|\\n/g, '\n').replace(/\\r/g, '\n').replace(/\\t/g, '\t');
 }
 
-/** 卡片显示的任务总时长（毫秒）：创建 → 验收/取消；进行中与待验收算到当前时刻，与任务页「用时」同口径。 */
+/** 合法的时间戳（>0 且有限）；非法/缺失返回 null。 */
+function validTimestamp(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/**
+ * 任务计时起点（epoch ms）：优先用后端派生的真正开工时刻 startedAt（先创建后开工的任务不把等待时间算进时长），
+ * 缺失/非法时回退 createdAt；并 clamp 到 >= createdAt（防御旧数据/时钟异常）。两者都不可用返回 null。
+ */
+export function resolveTaskStartMs(task: { createdAt?: number | null; startedAt?: number | null }): number | null {
+  const created = validTimestamp(task.createdAt);
+  const started = validTimestamp(task.startedAt);
+  if (started !== null) return created !== null ? Math.max(created, started) : started;
+  return created;
+}
+
+/** 卡片显示的任务总时长（毫秒）：开工（startedAt，缺失回退 createdAt）→ 验收/取消；进行中与待验收算到当前时刻，与任务页「用时」同口径。 */
 export function taskElapsedMs(
-  task: { createdAt: number; acceptedAt: number | null; statusChangedAt: number | null; updatedAt: number },
+  task: {
+    createdAt: number;
+    startedAt?: number | null;
+    acceptedAt: number | null;
+    statusChangedAt: number | null;
+    updatedAt: number;
+  },
   phase: TaskPhase,
   now = Date.now(),
 ): number | null {
-  if (!task.createdAt || !Number.isFinite(task.createdAt)) return null;
+  const start = resolveTaskStartMs(task);
+  if (start === null) return null;
   // 已完成（验收通过）或已取消：计时停在验收 / 状态切换时刻，不再随 now 增长。
   const ended = phase === 'done' || phase === 'cancelled';
   const end = ended ? task.acceptedAt ?? task.statusChangedAt ?? task.updatedAt : now;
   if (!end || !Number.isFinite(end)) return null;
-  return Math.max(0, end - task.createdAt);
+  return Math.max(0, end - start);
 }
 
 export function fmtDuration(ms: number): string {
