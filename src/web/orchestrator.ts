@@ -608,44 +608,6 @@ export class WorkflowOrchestrator {
   }
 
   /**
-   * 交付物验收：只改状态（写 acceptedAt、标记汇报已读、记录 accepted 事件并通知）。
-   * 不执行任何 git 写入、不写入 task_deliveries、不清理 worktree / 任务分支；
-   * 后续 git 交付由用户或总控按需触发 commit / merge / push 动作。
-   */
-  accept(taskId: string): WorkflowView {
-    const row = this.requireTask(taskId);
-    const board = this.boardOf(row);
-    const stage = board?.stages.find((s) => s.id === row.taskStatus);
-    if (!board || !stage) throw new BadRequestError('任务未绑定有效的看板阶段');
-    if (stage.kind === 'cancelled') throw new BadRequestError('任务已取消，不能验收');
-    let plan = this.store.getTaskPlan(taskId);
-    if (!plan && stage.kind === 'done') plan = this.ensurePlan(taskId, { status: 'completed' });
-    if (!plan) throw new BadRequestError('当前任务还没有可验收的交付物');
-    // 幂等：已验收过（阶段已是「已完成」）直接返回当前工作流。
-    if (plan.acceptedAt) return this.getWorkflow(taskId);
-    const phase = buildPhaseInfo(this.store, row);
-    if (phase.phase !== 'awaiting_acceptance') {
-      throw new BadRequestError('任务尚未完成交付，暂时不能验收');
-    }
-    const t = now();
-    this.savePlan(plan, { acceptedAt: t });
-    // 验收通过即视为用户已处理该任务的汇报：标记已读，收件箱自动消项（任务页的汇报记录仍保留）。
-    this.store.markReportsReadByTask(taskId);
-    const summary = String(plan.summary ?? '').trim();
-    this.recordEvent(taskId, {
-      type: 'accepted',
-      phase: 'accept',
-      actorKind: 'user',
-      actorName: '你',
-      title: '已验收交付物',
-      detail: [summary, '验收只标记状态，不执行 git 操作；代码保留在任务分支/工作树'].filter(Boolean).join('\n'),
-      status: 'done',
-    });
-    this.notify(taskId);
-    return this.getWorkflow(taskId);
-  }
-
-  /**
    * 强制收口（任务页「确认完成」）：无条件把任务置为「已完成」，不做只读验证 / 阶段门禁，也不执行任何 git 操作。
    * 用于任务卡在中间状态（执行中 / 暂停 / review_failed / 等你回复 / 待验收 / 已取消…）时由用户收尾：
    * 停掉总控与在途的只读验证、子代理，写 acceptedAt + status='completed'、清暂停与错误信息、移到看板 done 阶段。
@@ -695,7 +657,7 @@ export class WorkflowOrchestrator {
     if (doneStage && row.taskStatus !== doneStage.id) {
       this.store.updateTask(taskId, { status: doneStage.id });
     }
-    // 与正常验收一致：标记该任务的汇报已读，收件箱自动消项。
+    // 收口即视为用户已处理该任务的汇报：标记已读，收件箱自动消项（任务页的汇报记录仍保留）。
     this.store.markReportsReadByTask(taskId);
     this.recordEvent(taskId, {
       type: 'accepted',
@@ -1003,7 +965,7 @@ export class WorkflowOrchestrator {
    * 验证连续达上限后的用户决策（任务页）：验收当前交付（豁免验证门禁）。
    * 不跑验证、不改代码：计划置 completed（清 pause/error、autoReworkCount=0、degraded=true）、移到 done 阶段；
    * 插入完成汇报（明确写「本次交付未通过只读验证」，绝不写成验证通过），写 task_completed 与用户决策审计事件。
-   * 之后走既有 accept()（验收只标记状态，不自动 commit / merge / push；此时 phase=awaiting_acceptance）。
+   * 之后由用户在任务页点击「确认完成」（forceComplete()）正式收口（不自动 commit / merge / push；此时 phase=awaiting_acceptance）。
    */
   async acceptCurrentDelivery(taskId: string): Promise<WorkflowView> {
     this.requireVerificationDecision(taskId);
@@ -2533,7 +2495,7 @@ export class WorkflowOrchestrator {
     }
   }
 
-  /** 总控确认任务完成：进入待用户验收，随后可接受交付或打回。 */
+  /** 总控确认任务完成：进入待用户验收，随后可由用户「确认完成」收口或打回。 */
   private async completeTask(ctx: WorkflowHookContext, args: any): Promise<ToolExecutionResult> {
     try {
       const row = this.requireTask(ctx.taskId);

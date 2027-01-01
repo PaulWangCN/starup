@@ -519,13 +519,13 @@ test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 c
   expect(toolNames(workerReqs[0])).not.toContain('submit_plan');
   expect(toolNames(workerReqs[0])).not.toContain('complete_task');
 
-  // 验收只标记状态：进入 done（已完成），不执行任何 git 写入、不写 task_deliveries
+  // 确认完成只标记状态：进入 done（已完成），不执行任何 git 写入、不写 task_deliveries
   const headBeforeAccept = git(ws.dir, ['rev-parse', 'HEAD']);
   const statusBeforeAccept = git(ws.dir, ['status', '--porcelain']);
   // 子代理成果已由 merge_worker 提交到任务分支（WORKER_DONE.md 在 HEAD 中），工作区干净
   expect(git(ws.dir, ['show', 'HEAD:WORKER_DONE.md'])).toBe('done by worker');
   expect(statusBeforeAccept).toBe('');
-  const accepted = await api('POST', `/tasks/${taskId}/workflow/accept`);
+  const accepted = await api('POST', `/tasks/${taskId}/force-complete`);
   expect(accepted.status).toBe(200);
   expect(accepted.data.workflow.plan.acceptedAt).toBeGreaterThan(0);
   expect(accepted.data.workflow.phase).toBe('done');
@@ -535,9 +535,10 @@ test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 c
   expect(git(ws.dir, ['status', '--porcelain'])).toBe(statusBeforeAccept);
   const acceptedEvents = store.listTaskEvents(taskId).filter((e: any) => e.type === 'accepted');
   expect(acceptedEvents).toHaveLength(1);
-  expect(acceptedEvents[0].detail).toContain('验收只标记状态，不执行 git 操作；代码保留在任务分支/工作树');
+  expect(acceptedEvents[0].title).toBe('已确认完成（强制收口）');
+  expect(acceptedEvents[0].detail).toContain('不执行任何 git 操作，代码保留在任务分支/工作树');
   expect(acceptedEvents[0].detail).not.toContain('自动交付');
-  // 成果事实包：代码仍在任务工作目录（当前分支），工作区干净，验收后没有任何交付记录
+  // 成果事实包：代码仍在任务工作目录（当前分支），工作区干净，收口后没有任何交付记录
   const outcomeBefore = await api('GET', `/tasks/${taskId}/outcome`);
   expect(outcomeBefore.status).toBe(200);
   expect(outcomeBefore.data.outcome.acceptedAt).toBeGreaterThan(0);

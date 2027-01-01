@@ -448,7 +448,7 @@ test('submit_report 参数含裸控制字符自动修复并保存汇报；comple
   expect(completed!.title).toBe('总控确认任务完成，等待用户验收');
   expect(completed!.payload?.reportId).toBe(auto!.id);
 
-  // 待验收阶段可正常验收；验收后进入已交付
+  // 待验收阶段可正常「确认完成」收口；收口后进入已完成
   const inboxBefore = await api('GET', '/inbox');
   expect(inboxBefore.status).toBe(200);
   const inboxReports = (view: any) =>
@@ -467,13 +467,13 @@ test('submit_report 参数含裸控制字符自动修复并保存汇报；comple
   expect(inboxAuto!.detail).toContain('汇报完成并确认交付');
   expect(inboxAuto!.rationale).toContain('汇报完成并确认交付');
 
-  const accepted = await api('POST', `/tasks/${taskId}/workflow/accept`, {});
+  const accepted = await api('POST', `/tasks/${taskId}/force-complete`, {});
   expect(accepted.status).toBe(200);
   expect(accepted.data.workflow.plan.acceptedAt).toBeTruthy();
-  // 验收通过后阶段直接为 done（已完成）；验收只标记状态，不执行 git 写入
+  // 确认完成后阶段直接为 done（已完成）；收口只标记状态，不执行 git 写入
   expect(accepted.data.workflow.phase).toBe('done');
 
-  // 验收通过后该任务的全部汇报标记已读并从收件箱消失（任务页的 reports 仍保留）
+  // 确认完成后该任务的全部汇报标记已读并从收件箱消失（任务页的 reports 仍保留）
   expect(store.listReports(taskId)).toHaveLength(2);
   expect(store.listReports(taskId).every((r) => r.readAt != null)).toBe(true);
   const inboxAfter = await api('GET', '/inbox');
