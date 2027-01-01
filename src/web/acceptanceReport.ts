@@ -314,9 +314,9 @@ export async function buildAcceptanceReport(
   } else if (wf.phase === 'awaiting_acceptance') {
     conclusion =
       failedCount > 0
-        ? `开发流程已结束，但存在 ${failedCount} 次未通过的验证记录；不建议直接接受交付。`
+        ? `开发流程已结束，但存在 ${failedCount} 次未通过的验证记录；不建议直接确认完成。`
         : reviewArts.length > 0
-          ? '开发与验证已完成，等待你验收。确认改动与验证结论后接受交付，或打回重做。'
+          ? '开发与验证已完成，等待你验收。查看改动与验证结论后点击「确认完成」，或打回重做。'
           : '开发步骤已完成，但尚未经过独立验证，等待你核对后决定是否验收。';
   } else if (wf.phase === 'cancelled') {
     conclusion = '任务已取消，未交付。';
