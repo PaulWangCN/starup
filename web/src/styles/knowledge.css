@@ -236,6 +236,18 @@
   font-weight: 600;
   color: var(--text-2);
 }
+.kb-meta-ref {
+  display: inline-block;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+.kb-meta .is-expired {
+  color: var(--warn);
+  font-weight: 600;
+}
 .kb-card-actions {
   display: flex;
   align-items: center;
@@ -369,6 +381,10 @@
   overflow: auto;
 }
 .kb-body-more {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
   font-size: 11px;
   color: var(--text-3);
 }

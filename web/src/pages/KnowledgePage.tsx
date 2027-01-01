@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
@@ -20,7 +21,18 @@ import type {
   KnowledgeSourceType,
 } from '../types';
 import { useToast } from '../components/ToastProvider';
-import { Badge, Button, ConfirmDialog, EmptyState, ErrorBanner, Spinner } from '../components/ui';
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  ErrorBanner,
+  Field,
+  Input,
+  Modal,
+  Spinner,
+  Textarea,
+} from '../components/ui';
 import { cx } from '../lib/cx';
 import '../styles/knowledge.css';
 
@@ -37,7 +49,7 @@ const DOC_STATUS_META: Record<KnowledgeDocStatus, { label: string; variant: Badg
 const SOURCE_TYPE_META: Record<KnowledgeSourceType, { label: string; variant: BadgeVariant }> = {
   web: { label: '网络', variant: 'accent' },
   file: { label: '文件', variant: 'neutral' },
-  manual: { label: '手动', variant: 'outline' },
+  manual: { label: '手动笔记', variant: 'outline' },
 };
 
 const STATUS_FILTERS: Array<{ value: '' | KnowledgeDocStatus; label: string }> = [
@@ -51,9 +63,9 @@ const STATUS_FILTERS: Array<{ value: '' | KnowledgeDocStatus; label: string }> =
 
 const SOURCE_TYPE_FILTERS: Array<{ value: '' | KnowledgeSourceType; label: string }> = [
   { value: '', label: '全部来源' },
-  { value: 'web', label: '网络（web）' },
+  { value: 'web', label: '网络检索（web）' },
   { value: 'file', label: '文件（file）' },
-  { value: 'manual', label: '手动（manual）' },
+  { value: 'manual', label: '手动笔记（manual）' },
 ];
 
 const PAGE_SIZE = 20;
@@ -81,6 +93,13 @@ function docDisplayTitle(doc: KnowledgeDocumentSummary): string {
   return doc.title || doc.url || doc.sourceRef || doc.id;
 }
 
+/** 来源值的中文展示（web 搜索来自引擎名，保持原样；file / manual 的来源字段是写入方标记）。 */
+function sourceLabel(source: string): string {
+  if (source === 'upload') return '附件上传';
+  if (source === 'manual') return '手动录入';
+  return source || '—';
+}
+
 export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {}) {
   const toast = useToast();
   const [queryInput, setQueryInput] = useState('');
@@ -102,6 +121,15 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
   const [pendingDelete, setPendingDelete] = useState<KnowledgeDocumentSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  // 添加笔记（手动条目）：固定入口的弹窗表单，提交成功后清空筛选刷新列表。
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteTitle, setNoteTitle] = useState('');
+  const [noteContent, setNoteContent] = useState('');
+  const [noteSaving, setNoteSaving] = useState(false);
+  const [noteError, setNoteError] = useState<string | null>(null);
+  // 详情正文续读（按 offset 读取下一段）。
+  const [bodyMoreLoading, setBodyMoreLoading] = useState(false);
 
   const reqRef = useRef(0);
   const detailReqRef = useRef(0);
@@ -149,6 +177,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
       setDetail(null);
       setDetailLoading(true);
     }
+    setBodyMoreLoading(false);
     setDetailError(null);
     try {
       const res = await api.getKnowledgeDocument(id);
@@ -262,6 +291,63 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
     }
   };
 
+  const loadMoreBody = async () => {
+    if (!detail || bodyMoreLoading) return;
+    const id = detail.document.id;
+    if (expandedId !== id) return;
+    setBodyMoreLoading(true);
+    try {
+      const res = await api.getKnowledgeDocument(id, { offset: detail.body.length });
+      setDetail((prev) =>
+        prev && prev.document.id === id
+          ? {
+              ...prev,
+              document: res.document ?? prev.document,
+              body: prev.body + res.body,
+              bodyTruncated: res.bodyTruncated,
+              totalChars: res.totalChars,
+            }
+          : prev,
+      );
+    } catch (e) {
+      toast.error(errMsg(e, '读取更多正文失败'));
+    } finally {
+      setBodyMoreLoading(false);
+    }
+  };
+
+  const openNoteModal = () => {
+    setNoteTitle('');
+    setNoteContent('');
+    setNoteError(null);
+    setNoteOpen(true);
+  };
+
+  const submitNote = async () => {
+    if (noteSaving) return;
+    if (!noteContent.trim()) {
+      setNoteError('笔记内容不能为空');
+      return;
+    }
+    setNoteSaving(true);
+    setNoteError(null);
+    try {
+      const res = await api.addKnowledgeNote({ title: noteTitle.trim() || undefined, content: noteContent });
+      setNoteOpen(false);
+      setNoteTitle('');
+      setNoteContent('');
+      toast.success(`已添加笔记「${docDisplayTitle(res.document)}」`);
+      // 清空筛选回到第一页，保证新笔记出现在列表顶部。
+      if (filtered) clearFilters();
+      else if (offset !== 0) setOffset(0);
+      else await reload(true);
+    } catch (e) {
+      setNoteError(errMsg(e, '添加笔记失败'));
+    } finally {
+      setNoteSaving(false);
+    }
+  };
+
   const total = data?.total ?? 0;
   const documents = data?.documents ?? [];
   const rangeFrom = total === 0 ? 0 : offset + 1;
@@ -371,6 +457,9 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
             清除筛选
           </button>
         )}
+        <Button variant="secondary" size="sm" icon={<Plus size={13} />} onClick={openNoteModal}>
+          添加笔记
+        </Button>
         <span className="kb-total">
           共 {total} 条{filtered ? '（已筛选）' : ''}
         </span>
@@ -390,7 +479,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
           description={
             filtered
               ? '换个关键词、来源类型或状态再试，或清除筛选查看全部条目。'
-              : '对话或任务里的 web_search 命中结果后，网页会沉淀到这里；也可以先用「设置 → 联网搜索」运行一次测试搜索。'
+              : '对话或任务里的 web_search 命中结果后，网页会沉淀到这里；也可以把对话中的文本附件「存入知识库」，或点「添加笔记」手动录入。'
           }
           action={
             filtered ? (
@@ -411,6 +500,7 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
               const revalidating = busy === `revalidate:${doc.id}`;
               const toggling = busy === `doc:${doc.id}`;
               const title = docDisplayTitle(doc);
+              const expired = doc.expiresAt > 0 && doc.expiresAt <= Date.now();
               return (
                 <div key={doc.id} className={cx('kb-card', isExpanded && 'is-expanded')} role="listitem">
                   <div className="kb-card-head">
@@ -436,28 +526,40 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
                       </div>
                       <div className="kb-meta">
                         <span>
-                          来源 <strong>{doc.source || '—'}</strong>
+                          来源 <strong>{sourceLabel(doc.source)}</strong>
                         </span>
                         <span>更新 {fmtDateTime(doc.updatedAt)}</span>
                         {doc.bodyChars > 0 && <span>正文 {doc.bodyChars} 字</span>}
-                        {doc.url && <span>链接 {doc.url}</span>}
+                        {doc.url && <span className="kb-meta-ref" title={doc.url}>链接 {doc.url}</span>}
+                        {!doc.url && doc.sourceRef && (
+                          <span className="kb-meta-ref" title={doc.sourceRef}>
+                            {doc.sourceType === 'file' ? '附件引用' : '引用'} {doc.sourceRef}
+                          </span>
+                        )}
                         {doc.publishedAt && <span>发布 {doc.publishedAt}</span>}
+                        {doc.expiresAt > 0 && (
+                          <span className={cx(expired && 'is-expired')}>
+                            {expired ? '已过期' : `有效期至 ${fmtDateTime(doc.expiresAt)}`}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="kb-card-actions">
                       <button type="button" className="kb-link-btn" onClick={() => toggleExpand(doc)}>
                         {isExpanded ? '收起' : '查看'}
                       </button>
-                      <button
-                        type="button"
-                        className="kb-link-btn"
-                        disabled={revalidating || !!busy}
-                        onClick={() => void revalidateDoc(doc)}
-                        title="重新检查链接可用性与内容变化"
-                      >
-                        <RefreshCw size={12} className={cx(revalidating && 'spin')} />
-                        {revalidating ? '复核中…' : '复核'}
-                      </button>
+                      {doc.sourceType === 'web' && (
+                        <button
+                          type="button"
+                          className="kb-link-btn"
+                          disabled={revalidating || !!busy}
+                          onClick={() => void revalidateDoc(doc)}
+                          title="重新检查链接可用性与内容变化"
+                        >
+                          <RefreshCw size={12} className={cx(revalidating && 'spin')} />
+                          {revalidating ? '复核中…' : '复核'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className={cx('kb-link-btn', invalid ? 'is-ok' : 'is-warn')}
@@ -520,11 +622,27 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
                           {detail.body ? (
                             <div className="kb-body">
                               <pre className="kb-body-text">{detail.body}</pre>
-                              {detail.bodyTruncated && (
-                                <div className="kb-body-more">
-                                  仅显示正文前 {detail.body.length} 字，共 {detail.totalChars} 字
-                                </div>
-                              )}
+                              <div className="kb-body-more">
+                                {detail.bodyTruncated ? (
+                                  <>
+                                    <span>
+                                      仅显示正文前 {detail.body.length} 字，共 {detail.totalChars} 字（未显示完）
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="kb-link-btn"
+                                      disabled={bodyMoreLoading}
+                                      onClick={() => void loadMoreBody()}
+                                    >
+                                      {bodyMoreLoading ? '读取中…' : '读取更多'}
+                                    </button>
+                                  </>
+                                ) : (
+                                  <span>
+                                    已显示全部正文（{detail.totalChars} 字）
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           ) : (
                             <div className="kb-detail-empty">该文档暂无正文</div>
@@ -584,6 +702,55 @@ export function KnowledgePage({ embedded = false }: { embedded?: boolean } = {})
         }}
         onConfirm={() => void confirmDelete()}
       />
+
+      <Modal
+        open={noteOpen}
+        onClose={() => {
+          if (noteSaving) return;
+          setNoteOpen(false);
+          setNoteError(null);
+        }}
+        title="添加笔记"
+        subtitle="手动录入一条知识（manual 来源）：标题可选，缺省取正文首行；正文可被全文检索。"
+        width={620}
+        footer={
+          <>
+            <Button onClick={() => setNoteOpen(false)} disabled={noteSaving}>
+              取消
+            </Button>
+            <Button variant="primary" icon={<Plus size={14} />} loading={noteSaving} onClick={() => void submitNote()}>
+              保存笔记
+            </Button>
+          </>
+        }
+      >
+        <div className="form-stack">
+          <Field label="标题" htmlFor="kb-note-title" hint="可选；留空则取正文首行（最多 40 字）">
+            <Input
+              id="kb-note-title"
+              value={noteTitle}
+              onChange={(e) => setNoteTitle(e.target.value)}
+              placeholder="例如：发布流程注意事项"
+              maxLength={120}
+            />
+          </Field>
+          <Field
+            label="正文"
+            htmlFor="kb-note-content"
+            required
+            hint={`纯文本，最多 200KB 字符（当前 ${noteContent.trim().length} 字）；内容会被全文索引并可被检索。`}
+          >
+            <Textarea
+              id="kb-note-content"
+              rows={10}
+              value={noteContent}
+              onChange={(e) => setNoteContent(e.target.value)}
+              placeholder="写下要长期记住的知识、结论或步骤…"
+            />
+          </Field>
+          {noteError && <div className="inline-error">{noteError}</div>}
+        </div>
+      </Modal>
     </div>
   );
 }
