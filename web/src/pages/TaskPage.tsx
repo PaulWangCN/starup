@@ -26,7 +26,6 @@ import {
   ShieldCheck,
   SquareKanban,
   Users,
-  Wrench,
   X,
 } from 'lucide-react';
 import { api, errMsg, type WorkflowAction } from '../api';
@@ -48,9 +47,7 @@ import { Markdown } from '../components/Markdown';
 import { useProviders } from '../hooks/useProviders';
 import { cx } from '../lib/cx';
 import { keepIfSame } from '../lib/snapshot';
-import { TASK_NO_MODEL_MESSAGE, taskModelMissing } from '../lib/taskChatComposer';
 import {
-  fmtDuration,
   fmtTime,
   isAttentionWaiting,
   normalizePhase,
@@ -59,22 +56,10 @@ import {
   taskStatusDisplayLabel,
 } from '../lib/taskStatusText';
 import { gradeCounts, splitReviewGrades } from '../lib/reviewGrades';
-import { groupVerificationFindings, parseVerificationRecord, stripVerificationBlock } from '../lib/verification';
-import {
-  allSelected,
-  buildFindingsInstruction,
-  buildLegacyIssuesInstruction,
-  legacyIssueKey,
-  legacyIssueKeys,
-  selectableFindings,
-  selectedFindings,
-  selectedLegacyIssues,
-  toggleSelection,
-} from '../lib/acceptanceUnresolved';
+import { parseVerificationRecord, stripVerificationBlock } from '../lib/verification';
 import { VerificationRecordView } from '../components/task/VerificationRecordView';
 import {
   type DeliveryAction,
-  type GitStatus,
   type Session,
   type SessionUsageView,
   type TaskEvent,
@@ -110,25 +95,6 @@ const CHECKPOINT_KIND_LABEL: Record<string, string> = {
   pre_rollback: '回滚前自动备份',
   budget: '预算用尽自动保存',
 };
-/** 把验证结论拆成「结论摘要」与「问题清单」，让验收卡片能直接展示未解决的问题。 */
-function splitReviewContent(content: string): { summary: string; issues: string[] } {
-  // 逐条结果块 / 结构化验证块只供结构化展示；摘要与问题清单只看人类可读正文。
-  const text = stripVerificationBlock(splitReviewGrades(content).body);
-  const marker = '\n\n**问题清单**：\n';
-  const idx = text.indexOf(marker);
-  if (idx < 0) return { summary: text.trim(), issues: [] };
-  const summary = text.slice(0, idx).trim();
-  const issues = text
-    .slice(idx + marker.length)
-    .split(/\r?\n/)
-    .map((line) => line.replace(/^\s*\d+[.)、]\s*/, '').trim())
-    .filter(Boolean);
-  return { summary, issues };
-}
-
-function reviewPassed(artifact: { title: string }): boolean {
-  return /验收通过/.test(artifact.title);
-}
 const WORKER_STATUS_LABEL: Record<string, string> = {
   queued: '排队中',
   running: '执行中',
@@ -220,12 +186,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [usage, setUsage] = useState<SessionUsageView | null>(null);
   const [wf, setWf] = useState<WorkflowView | null>(null);
   const [events, setEvents] = useState<TaskEvent[]>([]);
-  const [git, setGit] = useState<GitStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [replyMode, setReplyMode] = useState<null | 'rework'>(null);
-  const [note, setNote] = useState('');
   // 只读验证连续多轮未通过暂停态：内联「打回重做」原因输入
   const [decisionReworkOpen, setDecisionReworkOpen] = useState(false);
   const [decisionReworkReason, setDecisionReworkReason] = useState('');
@@ -242,11 +205,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [reportOpen, setReportOpen] = useState(false);
   const [checkpointLabel, setCheckpointLabel] = useState('');
   const [nowTick, setNowTick] = useState(() => Date.now());
-  // ---------- 验收卡片「未解决项」多选：key 由 acceptanceUnresolved 统一生成 ----------
-  const [acceptSelection, setAcceptSelection] = useState<Set<string>>(() => new Set());
-  /** 当前勾选对应的验证记录签名；签名变化（出现新的验证记录）时重置为全选。 */
-  const acceptSelectionSigRef = useRef('');
-  const acceptKeysRef = useRef<string[]>([]);
   // ---------- 成果事实包与交付动作（验收只标记状态；提交/合并/推送由用户按需触发） ----------
   const [outcome, setOutcome] = useState<TaskOutcomeView | null>(null);
   const [outcomeLoading, setOutcomeLoading] = useState(false);
@@ -259,8 +217,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const chatPanelRef = useRef<HTMLElement | null>(null);
   const loadSeqRef = useRef(0);
   const loadInFlightRef = useRef(0);
-  const sessionRef = useRef<Session | null>(null);
-  sessionRef.current = session;
 
   // 右栏「上下文」卡：模型 + 记忆与压缩；会话更新或用量推进时重拉上下文占用。
   const ctx = useSessionContext(taskId, {
@@ -347,9 +303,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
     setWf(null);
     setTeamOpen(false);
     setTeamPanel(null);
-    // 切换任务：清空验收卡片勾选，等新任务的验证记录到位后由重置 effect 全选。
-    acceptSelectionSigRef.current = '';
-    setAcceptSelection(new Set());
     setDecisionReworkOpen(false);
     setDecisionReworkReason('');
     void load(false);
@@ -367,24 +320,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const rawPhase = (wf?.phase ?? session?.task?.phase ?? 'developing') as string;
   // 历史阶段值（delivering / delivered / plan_review 等）统一归一到当前枚举，避免旧数据界面异常。
   const phase: TaskPhase = normalizePhase(rawPhase);
-
-  // 待验收与已完成阶段读取 git 状态（验收详情里的当前改动文件数需要）。
-  useEffect(() => {
-    const needGit = phase === 'awaiting_acceptance' || phase === 'done';
-    if (!needGit) return;
-    let cancelled = false;
-    api
-      .gitStatus(taskId)
-      .then((g) => {
-        if (!cancelled) setGit(g);
-      })
-      .catch(() => {
-        if (!cancelled) setGit(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [phase, taskId, events.length]);
 
   // 待验收（提前预览成果）与已完成阶段读取成果事实包；验收完成（acceptedAt 变化）与事件更新后重拉。
   const outcomeVisible = phase === 'awaiting_acceptance' || phase === 'done';
@@ -513,26 +448,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
     await run('rollback-' + checkpointId, () => api.rollbackCheckpoint(taskId, checkpointId), '已回滚，确认工作区后可在对话中继续');
   };
 
-  const submitReply = () => {
-    const text = note.trim();
-    if (!text) {
-      toast.error('请填写需要修改的内容');
-      return;
-    }
-    if (replyMode === 'rework') {
-      void run(
-        'rework',
-        async () => {
-          await api.reworkTask(taskId, text);
-          setReplyMode(null);
-          setNote('');
-          setTab('overview');
-        },
-        '已打回重做，AI 会根据你的意见继续修改',
-      );
-    }
-  };
-
   // 验收只标记状态：不执行任何 git 操作；刷新 workflow + 成果面板即可（代码仍在任务分支 / 工作树）。
   const accept = () =>
     run(
@@ -597,7 +512,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
 
   const acceptVerificationDelivery = () => {
     const ok = window.confirm(
-      '验收当前交付？\n\n这会跳过验证门禁：当前交付并未通过只读验证。\n确认后任务会进入「待验收」，你仍需要在待验收卡片上点击「接受交付」才会正式验收；验收只标记状态，代码保留在任务分支 / 工作树。',
+      '验收当前交付？\n\n这会跳过验证门禁：当前交付并未通过只读验证。\n确认后任务会进入「待验收」，你仍需在页头点击「接受交付」才会正式验收；验收只标记状态，代码保留在任务分支 / 工作树。',
     );
     if (!ok) return;
     void run(
@@ -645,7 +560,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const completedState = ended && phase !== 'cancelled';
   // 交付冲突文件（用于 attention=delivery 的横幅/提示补充展示）。
   const deliveryConflictFiles = deliveryView?.conflictFiles ?? [];
-  const elapsed = startTime ? Math.max(0, (ended ? wf?.acceptedAt ?? session?.updatedAt ?? nowTick : nowTick) - startTime.created) : null;
   const pausedState = rawPhase === 'paused' || plan?.status === 'paused';
   const isPaused = !!plan?.pauseKind || pausedState;
   const attention = session?.task?.attention ?? null;
@@ -669,91 +583,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
           : 'AI 正在推进任务';
   const showCancel = !!wf?.canCancel && phase !== 'cancelled' && !ended;
 
-  const latestReview = reviewArtifacts.length > 0 ? [...reviewArtifacts].sort((a, b) => b.createdAt - a.createdAt)[0] : null;
-  // 结构化记录优先（passed 由后端根据未解决的 important finding 判定）；旧格式回退到标题判断。
-  const latestReviewRecord = latestReview ? parseVerificationRecord(latestReview.content) : null;
-  const latestReviewPassed = latestReview
-    ? latestReviewRecord
-      ? latestReviewRecord.passed
-      : reviewPassed(latestReview)
-    : null;
-  const latestReviewParts = latestReview ? splitReviewContent(latestReview.content) : null;
-  // ---------- 验收卡片「未解决项」可勾选项：结构化记录取所有 disposition === 'open' 的 finding；
-  // 旧格式（无结构化记录）回退到 latestReviewParts.issues 文本列表 ----------
-  const acceptFindings = latestReviewRecord ? selectableFindings(latestReviewRecord) : [];
-  const legacyAcceptIssues = !latestReviewRecord && latestReviewParts ? latestReviewParts.issues : [];
-  const acceptKeys = latestReviewRecord
-    ? acceptFindings.map((o) => o.key)
-    : legacyIssueKeys(legacyAcceptIssues);
-  // 「未解决」主计数只针对阻断验收的项（important + open；旧格式 issues 全部视为未解决）。
-  // nit / pre-existing 提示仍可勾选（作为反馈发给 AI），但默认不勾选、不计入未解决计数。
-  // 旧格式（无结构化记录）验证通过时，issues 与提示同口径：可勾选反馈，但不阻断、不计入未解决。
-  const legacyReviewPassed = !latestReviewRecord && latestReviewPassed === true;
-  const acceptBlockingKeys = latestReviewRecord
-    ? acceptFindings.filter((o) => o.finding.severity === 'important').map((o) => o.key)
-    : legacyReviewPassed
-      ? []
-      : legacyIssueKeys(legacyAcceptIssues);
-  const acceptTipKeys = latestReviewRecord
-    ? acceptFindings.filter((o) => o.finding.severity !== 'important').map((o) => o.key)
-    : legacyReviewPassed
-      ? legacyIssueKeys(legacyAcceptIssues)
-      : [];
-  const acceptFindingGroups = latestReviewRecord ? groupVerificationFindings(latestReviewRecord.findings) : null;
-  const acceptUnresolvedCount = acceptFindingGroups
-    ? acceptFindingGroups.unresolved.length
-    : legacyReviewPassed
-      ? 0
-      : legacyAcceptIssues.length;
-  const acceptTipsCount = acceptFindingGroups
-    ? acceptFindingGroups.tips.length
-    : legacyReviewPassed
-      ? legacyAcceptIssues.length
-      : 0;
-  // 签名只随最新验证记录变化（产物 id / createdAt / 轮次 / 可勾选 key 列表），2.5s 轮询刷新不会重置用户勾选。
-  const acceptSelectionSource = latestReview
-    ? latestReviewRecord
-      ? `record:${latestReview.id}:${latestReview.createdAt}:${latestReviewRecord.round}:${acceptKeys.join('|')}`
-      : `legacy:${latestReview.id}:${latestReview.createdAt}:${acceptKeys.join('|')}`
-    : '';
-  acceptKeysRef.current = acceptBlockingKeys;
-  // 新验证记录到位前（effect 尚未同步）也按默认（仅阻断项）全选计算，避免闪现未勾选状态。
-  const acceptSelectionSynced = acceptSelectionSigRef.current === acceptSelectionSource;
-  const acceptSelected: ReadonlySet<string> = acceptSelectionSynced
-    ? acceptSelection
-    : allSelected(acceptBlockingKeys);
-  const acceptBlockingSelectedCount = acceptBlockingKeys.reduce((n, k) => n + (acceptSelected.has(k) ? 1 : 0), 0);
-  const acceptTipSelectedCount = acceptTipKeys.reduce((n, k) => n + (acceptSelected.has(k) ? 1 : 0), 0);
-  const acceptSelectedCount = acceptBlockingSelectedCount + acceptTipSelectedCount;
-  useEffect(() => {
-    if (acceptSelectionSigRef.current === acceptSelectionSource) return;
-    acceptSelectionSigRef.current = acceptSelectionSource;
-    setAcceptSelection(allSelected(acceptKeysRef.current));
-  }, [acceptSelectionSource]);
-  const toggleAcceptKey = (key: string) => setAcceptSelection(toggleSelection(acceptSelected, key));
-  /** 「处理未解决」：把勾选项拼成一条用户指令，经对话消息接口下发（后端回到执行中并作为验收反馈交给总控）。 */
-  const handleUnresolved = () => {
-    // 无可用模型时先拦住：否则后端会先把任务改回执行中、再因无模型启动失败，造成「半重开」。
-    if (taskModelMissing(sessionRef.current)) {
-      toast.error(TASK_NO_MODEL_MESSAGE);
-      return;
-    }
-    const text = latestReviewRecord
-      ? buildFindingsInstruction(selectedFindings(latestReviewRecord, acceptSelected))
-      : buildLegacyIssuesInstruction(selectedLegacyIssues(legacyAcceptIssues, acceptSelected));
-    if (!text) {
-      toast.error('请至少勾选一项要反馈给 AI 的问题或提示');
-      return;
-    }
-    void run(
-      'handle-unresolved',
-      async () => {
-        await api.sendMessage(taskId, text);
-        setReplyMode(null);
-      },
-      '已下发处理指令，任务回到执行中',
-    );
-  };
   /** 已完成任务的「继续反馈」按钮：滚动到对话区并聚焦其中的 textarea（由 ChatPanel 内的 Composer 渲染）。 */
   const focusChatComposer = () => {
     const wrap = chatPanelRef.current;
@@ -1122,7 +951,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         >
           <AlertTriangle size={16} />
           <div>
-            {/* 待验收不渲染横幅（attention.kind === 'acceptance' 已在上层排除）：结论与操作由下方验收决定区承担。 */}
+            {/* 待验收不渲染横幅（attention.kind === 'acceptance' 已在上层排除）。 */}
             <strong>{unifyTerms(attention.title)}</strong>
             <p>{unifyTerms(attention.detail)}</p>
             {attention.kind === 'delivery' && deliveryConflictFiles.length > 0 && (
@@ -1270,227 +1099,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     </Button>
                   )}
                 </div>
-              </div>
-            )}
-
-            {phase === 'awaiting_acceptance' && (
-              <div className={cx('task-now-decision', latestReview && !latestReviewPassed && 'is-warning')}>
-                <div className={cx('task-now-verdict-line', latestReviewPassed === true ? 'is-pass' : latestReviewPassed === false ? 'is-fail' : 'is-warn')}>
-                  <ShieldCheck size={15} />
-                  <span>
-                    {latestReview
-                      ? latestReviewRecord
-                        ? `AI 验证${latestReviewPassed ? '通过' : '未通过'} · 第 ${latestReviewRecord.round} 轮${
-                            !latestReviewPassed && acceptUnresolvedCount > 0 ? ` · ${acceptUnresolvedCount} 项待解决` : ''
-                          }`
-                        : `AI 验证${latestReviewPassed ? '通过' : '未通过'} · ${fmtTime(latestReview.createdAt)}${
-                            !latestReviewPassed && acceptUnresolvedCount > 0 ? ` · ${acceptUnresolvedCount} 项待解决` : ''
-                          }`
-                      : '还没有 AI 验证结论'}
-                  </span>
-                </div>
-                <p className="task-now-sub">
-                  接受交付只标记任务完成，不会执行任何 git 操作；不接受可以打回重做，或在下方「与总控对话」补充要求。
-                </p>
-                <div className="task-now-actions">
-                  <Button variant="primary" icon={<Check size={14} />} disabled={busy !== null} onClick={() => void accept()}>
-                    接受交付
-                  </Button>
-                  {acceptBlockingKeys.length > 0 && (
-                    <Button
-                      variant="secondary"
-                      icon={<Wrench size={14} />}
-                      disabled={busy !== null || acceptSelectedCount === 0}
-                      title={
-                        acceptSelectedCount === 0
-                          ? '请至少勾选一项要反馈给 AI 的问题或提示'
-                          : `把勾选的问题作为反馈发给 AI（可展开「查看验收详情」调整勾选${
-                              acceptTipSelectedCount > 0 ? `，已含 ${acceptTipSelectedCount} 条不阻断提示` : ''
-                            }）`
-                      }
-                      onClick={() => void handleUnresolved()}
-                    >
-                      {`处理未解决（已选 ${acceptBlockingSelectedCount}/${acceptBlockingKeys.length}${
-                        acceptTipSelectedCount > 0 ? ` + ${acceptTipSelectedCount} 条提示` : ''
-                      }）`}
-                    </Button>
-                  )}
-                  {acceptBlockingKeys.length === 0 && acceptTipKeys.length > 0 && (
-                    <Button
-                      variant="secondary"
-                      icon={<Wrench size={14} />}
-                      disabled={busy !== null || acceptTipSelectedCount === 0}
-                      title="提示不阻断验收；展开「查看验收详情」勾选后，可作为反馈发给 AI"
-                      onClick={() => void handleUnresolved()}
-                    >
-                      {`把已选提示反馈给 AI（已选 ${acceptTipSelectedCount}/${acceptTipKeys.length}）`}
-                    </Button>
-                  )}
-                  <Button
-                    variant="ghost"
-                    disabled={busy !== null}
-                    onClick={() => {
-                      setReplyMode('rework');
-                      setNote('');
-                    }}
-                  >
-                    打回重做
-                  </Button>
-                </div>
-                {replyMode === 'rework' && phase === 'awaiting_acceptance' && (
-                  <div className="task-reply-box">
-                    <textarea
-                      className="task-textarea"
-                      rows={3}
-                      autoFocus
-                      value={note}
-                      placeholder="为什么不接受？写清问题，AI 会带着反馈继续修改。"
-                      onChange={(e) => setNote(e.target.value)}
-                    />
-                    <div className="task-reply-actions">
-                      <Button variant="primary" size="sm" disabled={busy !== null} onClick={() => void submitReply()}>
-                        打回重做
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          setReplyMode(null);
-                          setNote('');
-                        }}
-                      >
-                        取消
-                      </Button>
-                    </div>
-                  </div>
-                )}
-
-                <details className="task-now-details">
-                  <summary className="task-fold-summary task-now-details-summary">
-                    <span className="task-fold-label">查看验收详情</span>
-                    <span className="task-fold-peek">
-                      {acceptUnresolvedCount} 项未解决
-                      {acceptTipsCount > 0 ? ` · ${acceptTipsCount} 条不阻断提示` : ''} · 成果预览
-                    </span>
-                    <ChevronDown size={13} className="task-fold-chev" />
-                  </summary>
-                  <div className="task-now-details-body">
-                    <div className="task-accept-stats">
-                      <div>
-                        <span>子代理</span>
-                        <strong>
-                          {workers.length} 个 · {finishedWorkers} 已汇报
-                        </strong>
-                      </div>
-                      <div>
-                        <span>AI 验证</span>
-                        <strong
-                          className={
-                            latestReviewPassed === true
-                              ? 'is-pass'
-                              : latestReviewPassed === false
-                                ? 'is-fail'
-                                : 'is-warn'
-                          }
-                        >
-                          {latestReviewPassed === true ? '通过' : latestReviewPassed === false ? '未通过' : '未验证'}
-                        </strong>
-                      </div>
-                      <div>
-                        <span>验证次数</span>
-                        <strong>{reviewArtifacts.length} 次</strong>
-                      </div>
-                      <div>
-                        <span>当前改动</span>
-                        <strong>{git ? `${git.changedFiles.length} 个文件` : '暂不可读'}</strong>
-                      </div>
-                      <div>
-                        <span>用时</span>
-                        <strong>{elapsed !== null ? fmtDuration(elapsed) : '—'}</strong>
-                      </div>
-                    </div>
-                    {latestReview ? (
-                      latestReviewRecord ? (
-                        <div
-                          className={cx(
-                            'task-accept-verdict',
-                            'task-accept-verdict-record',
-                            latestReviewRecord.passed ? 'is-pass' : 'is-fail',
-                          )}
-                        >
-                          <VerificationRecordView
-                            record={latestReviewRecord}
-                            createdAt={latestReview.createdAt}
-                            variant="compact"
-                            selection={{
-                              selected: acceptSelected,
-                              onToggle: toggleAcceptKey,
-                              disabled: busy !== null,
-                            }}
-                          />
-                        </div>
-                      ) : (
-                        <div className={cx('task-accept-verdict', latestReviewPassed ? 'is-pass' : 'is-fail')}>
-                          <strong>
-                            AI 验证{latestReviewPassed ? '通过' : '未通过'} · {fmtTime(latestReview.createdAt)}
-                          </strong>
-                          {latestReviewParts?.summary && <p>{unifyTerms(latestReviewParts.summary)}</p>}
-                          {latestReviewParts && latestReviewParts.issues.length > 0 && (
-                            <div className="task-accept-issues">
-                              <span>{latestReviewPassed ? 'AI 验证留下的提示' : '未解决的问题'}</span>
-                              <ul>
-                                {/* 旧格式每条问题都给复选框（key = legacy:<i>），与「处理未解决」的勾选集合一致 */}
-                                {latestReviewParts.issues.map((issue, i) => {
-                                  const key = legacyIssueKey(i);
-                                  return (
-                                    <li key={key}>
-                                      <label className="task-accept-issue-check">
-                                        <input
-                                          type="checkbox"
-                                          checked={acceptSelected.has(key)}
-                                          disabled={busy !== null}
-                                          onChange={() => toggleAcceptKey(key)}
-                                        />
-                                        <span>{unifyTerms(issue)}</span>
-                                      </label>
-                                    </li>
-                                  );
-                                })}
-                              </ul>
-                            </div>
-                          )}
-                          {latestReviewPassed && latestReviewParts?.issues.length === 0 && (
-                            <p className="task-muted">AI 验证没有留下未解决的问题。请结合「改动」和「产出物」确认是否符合你的预期。</p>
-                          )}
-                        </div>
-                      )
-                    ) : (
-                      <div className="task-accept-verdict is-warn">
-                        <strong>未验证 · 没有留下验证结论</strong>
-                        <p>这次交付前没有留下验证结论，请重点查看「改动」和「产出物」后再决定是否接受。</p>
-                      </div>
-                    )}
-                    <p className="task-accept-note">
-                      接受交付只标记任务完成，不会执行任何 git 操作；代码保留在任务分支 / 工作树（当前分支：
-                      {session?.branch ?? '当前分支'}），验收后可在下方「成果与交付」里按需提交、合并或推送。
-                    </p>
-                    <div className="task-now-details-actions">
-                      <Button variant="secondary" size="sm" icon={<FileText size={14} />} onClick={() => setReportOpen(true)}>
-                        查看验收单
-                      </Button>
-                    </div>
-                    <TaskOutcomePanel
-                      mode="preview"
-                      outcome={outcome}
-                      loading={outcomeLoading}
-                      error={outcomeError}
-                      busyAction={deliveryAction}
-                      actionError={deliveryError}
-                      onDeliver={(action, confirmed) => void deliver(action, confirmed)}
-                      onRefresh={() => void loadOutcome(false)}
-                    />
-                  </div>
-                </details>
               </div>
             )}
 
