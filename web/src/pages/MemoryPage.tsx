@@ -123,7 +123,8 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const loadSeq = useRef(0);
-  const load = useCallback(async (silent = false) => {
+  // silent：不进入「搜索中」态（不置灰已有列表）；reportError：silent 时是否仍显示错误条（默认跟随 !silent）。
+  const load = useCallback(async (silent = false, reportError = !silent) => {
     const seq = ++loadSeq.current;
     try {
       if (!silent) setLoading(true);
@@ -152,7 +153,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
         if (seq === loadSeq.current) setSideError(`归档记忆加载失败：${errMsg(e, '请稍后重试')}`);
       }
     } catch (e) {
-      if (seq === loadSeq.current && !silent) setError(errMsg(e, '加载长期记忆失败'));
+      if (seq === loadSeq.current && reportError) setError(errMsg(e, '加载长期记忆失败'));
     } finally {
       if (seq === loadSeq.current) setLoading(false);
     }
@@ -162,11 +163,12 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   // 搜索词/筛选走 220ms 防抖（合并连续输入）；排序切换是明确的点击意图，跳过防抖立即拉取。
   // 依赖数组里只有 [load, sort]：排序变化时上一次 effect 的 cleanup 先清掉待触发的防抖定时器，
   // 再进入本分支立即 load —— 每次点击排序只发一次请求，不会与防抖叠加成两次。
+  // 排序切换走静默刷新（silent=true）：不把已有列表置灰闪烁，但失败仍显示错误条。
   const appliedSort = useRef<SortState>(sort);
   useEffect(() => {
     if (appliedSort.current !== sort) {
       appliedSort.current = sort;
-      void load(false);
+      void load(true, true);
       return;
     }
     searchTimer.current = window.setTimeout(() => void load(false), 220);
