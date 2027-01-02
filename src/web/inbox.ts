@@ -1,5 +1,5 @@
 import { Store } from './store';
-import { buildPhaseInfoFromBatch, loadTaskBatchContext } from './taskPhase';
+import { buildPhaseInfoFromBatch, failurePauseTitle, isFailurePause, loadTaskBatchContext } from './taskPhase';
 import {
   HandledItem,
   InboxGroup,
@@ -8,7 +8,7 @@ import {
 } from './types';
 
 const GROUP_DEFS: Array<{ key: InboxGroup['key']; label: string; description: string }> = [
-  { key: 'waiting', label: '等你回复', description: '总控或对话 AI 在等你的回复、确认或回答提问；处理后会从这里消失' },
+  { key: 'waiting', label: '等你回复', description: '总控或对话 AI 在等你的回复、确认或回答提问，或任务执行出错等你处理；处理后会从这里消失' },
   { key: 'approval', label: '待批准动作', description: 'AI 想执行受控操作，等你决定是否允许' },
   { key: 'report', label: '总控汇报', description: '总控认为有必要让你知道的进展/风险，以及任务通过验证进入待验收时系统自动发出的完成通知' },
 ];
@@ -105,6 +105,25 @@ export function buildInbox(store: Store): InboxView {
       taskTitle: t.title,
       summary: '总控在等你回复',
       detail: plan.pauseReason || '总控已结束本轮输出，正在等你回复；在任务对话中回复后会继续推进。',
+      createdAt: plan.updatedAt,
+    });
+  }
+  // 失败暂停（runtime_error / plan_failed / step_failed 等 FAILURE_PAUSE_KINDS）的未关闭任务派生 waiting 待办：
+  // 总控回合因模型/网络错误结束时任务停在「等你处理」（developing），用户需到任务页重试或取消；
+  // 已有 pending 提问时只展示提问条目不重复；已完成/已取消等非 developing 阶段不派生；重试后 pauseKind 清空即消失。
+  for (const t of tasks) {
+    if (closedTaskIds.has(t.id) || tasksWithQuestions.has(t.id)) continue;
+    const plan = batch.plans.get(t.id);
+    if (!plan || !isFailurePause(plan.pauseKind)) continue;
+    const info = phaseByTask.get(t.id);
+    if (!info || info.phase !== 'developing') continue;
+    items.push({
+      id: `failpause:${t.id}`,
+      group: 'waiting',
+      taskId: t.id,
+      taskTitle: t.title || '任务',
+      summary: `任务执行出错，等你处理：${failurePauseTitle(plan.pauseKind)}`,
+      detail: plan.pauseReason || plan.error || '任务执行出错并已暂停；到任务页查看详情后重试或取消。',
       createdAt: plan.updatedAt,
     });
   }
