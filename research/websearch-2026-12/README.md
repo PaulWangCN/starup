@@ -18,6 +18,12 @@
 > - **浏览器交互验证工具**：新增 `src/web/browserTools.ts`（`browser` 内置工具）与 `src/web/webServer.ts`（`web_server` 内置工具）。`web_server` 在后台启动本地开发/预览服务器并等待端口就绪、保留日志、结束时自动清理；`browser` 提供常驻多步会话：`navigate` / `snapshot`（可交互元素带 ref 与正文）/ `click` / `type` / `press` / `select` / `hover` / `wait` / `evaluate` / `screenshot`（路径限制在会话工作目录内）/ `console`（错误、异常、失败请求、HTTP 4xx/5xx）/ `resize` / `close`。两个工具均不在只读委派白名单内，普通对话与只读子代理不暴露；`browser` 按网络策略授权，`web_server.start` 复用 bash 命令分类与执行策略，`capture_browser_evidence` 保留用于一次性写入任务验收证据。浏览器使用与 `web_search` 相同的代理与请求校验（公网逐个校验，回环仅对导航到 localhost 的页面放行）。
 > - **测试与验证**：`src/web/__tests__/web-search-x-doh.test.ts`（DoH 地址解析、X 单帖/主页、挑战噪音过滤）、`src/web/__tests__/browser-tools.test.ts`（工具登记/策略/DevServer 生命周期/真实无头浏览器交互与截图）；`web-search*.test.ts` 已覆盖 DeepSeek 搜索/抓取与多源融合。
 
+> **2027-01-03 真实可用性修正（现状以本节为准，覆盖上文“公开引擎保持无密钥可用”与 2026-12 旧默认）**：
+> - **问题复盘**：v27.1.8 发布后用户在真实设置页测试，8 个引擎里只有 DeepSeek 搜索 API 与 Bing RSS 成功；DuckDuckGo 返回反爬验证页、维基百科与 Brave 返回 429、Mojeek 反爬、Google 与 Marginalia 无可用结果。此前报告里的“测试通过”实际依据的是注入 fake transport/resolver 的离线单测与零散探测，不能代表真实公网可用性，旧文档也早已记过这些公开源不稳定，但发布汇报没有如实披露。
+> - **2027-01-03 重新实测（经代理，3 条连续查询）**：Bing 网页版与 360 搜索稳定返回；百度首查成功，但连续快速查询很快触发“百度安全验证”（因此不给默认位）；原七个公开/兜底引擎仍不可靠（Marginalia 新域返回无结果回退页，DuckDuckGo/Google 验证码、维基/Brave 429）。因此默认只启用 **DeepSeek 搜索 API（有 Key 才参与）+ Bing 网页版 + 360 搜索**，百度及其余七个引擎保留可手动开启但默认关闭；`keyless` 只查 Bing 网页版 / 360 搜索。
+> - **配置迁移**：`web_search_config` 落盘结构升为 `revision: 2`。旧 v1 配置加载时，除 `deepseek` 保留原开关外，其余旧引擎开关一次性重置为新默认（旧引擎可用性已经整体变化，曾手动打开的 Google/Marginalia 等不再拖慢新链路）；已是 v2 的配置按存储值生效。前端提供「恢复推荐引擎」，仅重置非 DeepSeek 引擎，不改 DeepSeek 开关。
+> - **健康状态不再误报**：`engineHealth()` 增加 `status: 'unverified' | 'healthy' | 'failing' | 'open'`；从未调用显示「未验证」，最近一次调用失败显示「最近失败」，熔断中显示「熔断中」，只有最近一次成功才显示「正常」。`attempts` 仍逐引擎给出耗时、跳过的熔断与失败原因，不把验证码页当结果。
+
 ---
 
 ## 0. 一页结论

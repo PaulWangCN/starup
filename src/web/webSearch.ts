@@ -82,6 +82,9 @@ export type WebSearchFreshness = 'day' | 'week' | 'month' | 'year';
 /** 全部搜索引擎（顺序即默认优先级，用于 RRF 平局与展示顺序）。 */
 export const WEB_SEARCH_ENGINES: WebSearchEngineId[] = [
   'deepseek',
+  'bing-html',
+  'baidu',
+  'so360',
   'bing-rss',
   'duckduckgo',
   'wikipedia',
@@ -91,24 +94,38 @@ export const WEB_SEARCH_ENGINES: WebSearchEngineId[] = [
   'marginalia',
 ];
 
-/** 经典免费三源（mode=keyless 时只查这些）。 */
-export const KEYLESS_WEB_SEARCH_ENGINES: WebSearchEngineId[] = ['bing-rss', 'duckduckgo', 'wikipedia'];
+/** 免密钥网页双源（mode=keyless 时只查这些；2027-01 连续实测稳定可用）。 */
+export const KEYLESS_WEB_SEARCH_ENGINES: WebSearchEngineId[] = ['bing-html', 'so360'];
 
-/** 各引擎的默认开关：brave-html / mojeek 开，marginalia / google-html 关，其余默认开。 */
+/**
+ * 各引擎的默认开关：只默认启用 2027-01 真实链路实测可用的来源
+ * （DeepSeek 搜索 API + Bing 网页版 + 360）。百度首次可返回，但连续请求很快触发
+ * 安全验证，和其余旧引擎一样保留为可选、默认关闭。
+ * 改动这里必须同步递增 WEB_SEARCH_CONFIG_REVISION，旧配置会在加载时自动迁移。
+ */
 export const DEFAULT_ENGINE_ENABLED: Record<WebSearchEngineId, boolean> = Object.freeze({
   deepseek: true,
-  'bing-rss': true,
-  'duckduckgo': true,
-  'wikipedia': true,
-  'brave-html': true,
-  'mojeek': true,
+  'bing-html': true,
+  baidu: false,
+  so360: true,
+  'bing-rss': false,
+  duckduckgo: false,
+  wikipedia: false,
+  'brave-html': false,
+  mojeek: false,
+  marginalia: false,
   'google-html': false,
-  'marginalia': false,
 });
+
+/** web_search_config 落盘结构版本：2 = 默认改为 DeepSeek + Bing 网页版 + 360。 */
+export const WEB_SEARCH_CONFIG_REVISION = 2;
 
 /** 每个引擎在进程内的最小请求间隔（保守限频，降低 best-effort 源被风控的概率）。 */
 export const ENGINE_MIN_INTERVAL_MS: Record<WebSearchEngineId, number> = Object.freeze({
   deepseek: 500,
+  'bing-html': 1000,
+  baidu: 1200,
+  so360: 1200,
   'bing-rss': 1000,
   'duckduckgo': 1500,
   'wikipedia': 500,
@@ -122,13 +139,16 @@ export const WEB_SEARCH_PROVIDERS: WebSearchProviderId[] = ['auto', 'keyless', .
 
 export const ENGINE_LABELS: Record<WebSearchEngineId, string> = {
   deepseek: 'DeepSeek 搜索 API',
+  'bing-html': 'Bing（网页版）',
+  baidu: '百度',
+  so360: '360 搜索',
   'bing-rss': 'Bing RSS',
-  'duckduckgo': 'DuckDuckGo',
-  'wikipedia': 'Wikipedia',
+  duckduckgo: 'DuckDuckGo',
+  wikipedia: 'Wikipedia',
   'brave-html': 'Brave Search（网页版）',
-  'mojeek': 'Mojeek',
+  mojeek: 'Mojeek',
+  marginalia: 'Marginalia',
   'google-html': 'Google（网页版）',
-  'marginalia': 'Marginalia',
 };
 
 export function engineLabel(engine: string): string {
@@ -137,15 +157,18 @@ export function engineLabel(engine: string): string {
 
 export const MODE_LABELS: Record<WebSearchProviderId, string> = {
   auto: '自动（并发查询全部已启用引擎，RRF 融合去重）',
-  keyless: '经典免费三源（Bing RSS / DuckDuckGo / Wikipedia）',
+  keyless: '免密钥网页双源（Bing 网页版 / 360 搜索）',
   deepseek: '仅 DeepSeek 搜索 API',
+  'bing-html': '仅 Bing（网页版）',
+  baidu: '仅百度',
+  so360: '仅 360 搜索',
   'bing-rss': '仅 Bing RSS',
   duckduckgo: '仅 DuckDuckGo',
   wikipedia: '仅 Wikipedia',
   'brave-html': '仅 Brave Search（网页版）',
   mojeek: '仅 Mojeek',
-  'google-html': '仅 Google（网页版）',
   marginalia: '仅 Marginalia',
+  'google-html': '仅 Google（网页版）',
 };
 
 /** 运行时配置（内存态；deepseekApiKey 只在内存/加密设置项中，不写入 web_search_config）。 */
@@ -163,6 +186,8 @@ export interface WebSearchRuntimeConfig {
 
 /** 落盘形态（不含任何密钥字段；DeepSeek Key 加密存于独立设置项）。 */
 export interface WebSearchStoredConfig {
+  /** 落盘结构版本；缺失视为版本 1（旧默认值）。 */
+  revision: number;
   mode: WebSearchProviderId;
   maxResults: number;
   fetchPages: number;
@@ -1904,14 +1929,153 @@ export function parseMojeekHtml(html: string): SearchResultItem[] {
   });
 }
 
-/** 解析 Marginalia 搜索（search.marginalia.nu/search?query=）的 HTML 结果（卡片块）。 */
+function isRejectedHostUrl(url: string, rejectHosts: string[]): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+    for (const r of rejectHosts) {
+      const h = r.toLowerCase().replace(/^www\./, '');
+      if (host === h || host.endsWith(`.${h}`)) return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function collectMarginaliaResultBlocks(html: string): { head: RegExpExecArray; nextIndex: number }[] {
+  const re = /<h2\b[^>]*class\s*=\s*["'][^"']*\btext-md\b[^"']*["'][^>]*>([\s\S]*?)<\/h2\s*>/gi;
+  const heads: RegExpExecArray[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) && heads.length < 60) heads.push(m);
+  return heads.map((head, i) => ({ head, nextIndex: i + 1 < heads.length ? heads[i + 1].index : html.length }));
+}
+
+/**
+ * 解析 Marginalia 搜索（marginalia-search.com/search?query=）的 HTML 结果。
+ * 每条结果以 `h2.text-md` 内的真实目标锚点为标题，摘要位于同一卡片内 `p.mt-2`。
+ */
 export function parseMarginaliaHtml(html: string): SearchResultItem[] {
-  return parseHtmlEngineResults(html, {
-    baseUrl: 'https://search.marginalia.nu/',
-    rejectHosts: ['search.marginalia.nu', 'marginalia.nu'],
-    blocks: /<(?:div|article|section)\b[^>]*class\s*=\s*["'][^"']*(?:search-result|result-card|\bcard\b)[^"']*["'][^>]*>/gi,
-    snippetFallbackP: true,
-  });
+  const text = String(html ?? '');
+  const reject = ['marginalia-search.com', 'marginalia.nu', 'search.marginalia.nu'];
+  const out: SearchResultItem[] = [];
+  for (const { head, nextIndex } of collectMarginaliaResultBlocks(text)) {
+    const link = scanAnchors(head[1]).find((a) => Boolean(a.attrs.href));
+    if (!link) continue;
+    const url = unwrapResultUrl(link.attrs.href || '', 'https://marginalia-search.com/');
+    if (!url || isRejectedHostUrl(url, reject)) continue;
+    const title = htmlToPlainText(link.inner);
+    if (!title || title.length > 300) continue;
+    const from = (head.index ?? 0) + head[0].length;
+    const tail = text.slice(from, Math.min(nextIndex, from + 6000));
+    const pm =
+      tail.match(/<p\b[^>]*class\s*=\s*["'][^"']*\bmt-2\b[^"']*["'][^>]*>([\s\S]*?)<\/p\s*>/i) ||
+      tail.match(/<p\b[^>]*>([\s\S]*?)<\/p\s*>/i);
+    out.push({
+      title,
+      url,
+      snippet: pm ? htmlToPlainText(pm[1]).slice(0, WEB_SEARCH_LIMITS.snippetChars) : '',
+    });
+  }
+  return dedupeResults(out, 30);
+}
+
+/** 解析 Bing 网页版搜索（bing.com/search?q=）的 HTML 结果：跳过站点信息锚点（.tilk），取真实标题锚点 + `p.b_lineclamp*` 摘要。 */
+export function parseBingHtml(html: string): SearchResultItem[] {
+  const text = String(html ?? '');
+  const reject = ['bing.com', 'bing.net', 'microsoft.com', 'msn.com'];
+  const blocks = splitHtmlBlocks(
+    text,
+    /<li\b[^>]*class\s*=\s*["'][^"']*\bb_algo\b[^"']*["'][^>]*>/gi,
+  );
+  const out: SearchResultItem[] = [];
+  for (const block of blocks) {
+    let picked: { url: string; end: number; title: string } | null = null;
+    for (const a of scanAnchors(block)) {
+      if (/\btilk\b/i.test(a.attrs.class || '')) continue;
+      const hrefRaw = a.attrs.href || '';
+      if (!hrefRaw) continue;
+      const url = unwrapResultUrl(hrefRaw, 'https://www.bing.com/');
+      if (!url || isRejectedHostUrl(url, reject)) continue;
+      const title = htmlToPlainText(a.inner);
+      if (!title || title.length > 300) continue;
+      picked = { url, end: a.end, title };
+      break;
+    }
+    if (!picked) continue;
+    const tail = block.slice(picked.end, picked.end + 4000);
+    const pm =
+      tail.match(/<p\b[^>]*class\s*=\s*["'][^"']*\bb_lineclamp\d*\b[^"']*["'][^>]*>([\s\S]*?)<\/p\s*>/i) ||
+      tail.match(/<p\b[^>]*>([\s\S]*?)<\/p\s*>/i);
+    out.push({
+      title: picked.title,
+      url: picked.url,
+      snippet: pm ? htmlToPlainText(pm[1]).slice(0, WEB_SEARCH_LIMITS.snippetChars) : '',
+    });
+  }
+  return dedupeResults(out, 30);
+}
+
+/** 解析百度搜索（baidu.com/s?wd=）的 HTML 结果：`div.result.c-container` 的 `mu` 属性是真实地址，标题在 h3 内。 */
+export function parseBaiduHtml(html: string): SearchResultItem[] {
+  const text = String(html ?? '');
+  const reject = ['baidu.com', 'baidustatic.com', 'bdstatic.com'];
+  const blocks = splitHtmlBlocks(
+    text,
+    /<div\b[^>]*class\s*=\s*["'][^"']*\bc-container\b[^"']*["'][^>]*>/gi,
+  );
+  const out: SearchResultItem[] = [];
+  for (const block of blocks) {
+    const open = block.match(/^<div\b([^>]*)>/i);
+    if (!open) continue;
+    const attrs = parseHtmlAttrs(open[1]);
+    const url = unwrapResultUrl(attrs.mu || '', 'https://www.baidu.com/');
+    if (!url || isRejectedHostUrl(url, reject)) continue;
+    const h3 = block.match(/<h3\b[^>]*>([\s\S]*?)<\/h3\s*>/i);
+    if (!h3) continue;
+    const link = scanAnchors(h3[1])[0];
+    if (!link) continue;
+    const title = htmlToPlainText(link.inner);
+    if (!title || title.length > 300) continue;
+    const tail = block.slice((h3.index ?? 0) + h3[0].length);
+    // 百度摘要嵌在多层 cos 布局容器里，先定位真正的摘要节点（不能从外层非匹配容器开始扫，
+    // 否则正则会在外层第一个 </div> 就结束并吞掉内部的 summary-text_ 节点）。
+    const sm =
+      tail.match(/<span\b[^>]*class\s*=\s*["'][^"']*\bsummary-text_\w*\b[^"']*["'][^>]*>([\s\S]*?)<\/span\s*>/i) ||
+      tail.match(/<div\b[^>]*class\s*=\s*["'][^"']*\bsummary-gap_\w*\b[^"']*["'][^>]*>([\s\S]*?)<\/div\s*>/i) ||
+      tail.match(/<(?:div|span|p)\b[^>]*class\s*=\s*["'][^"']*\bc-abstract\b[^"']*["'][^>]*>([\s\S]*?)<\/(?:div|span|p)\s*>/i);
+    const snippet = sm ? htmlToPlainText(sm[1]).slice(0, WEB_SEARCH_LIMITS.snippetChars) : '';
+    out.push({ title, url, snippet });
+  }
+  return dedupeResults(out, 30);
+}
+
+/** 解析 360 搜索（so.com/s?q=）的 HTML 结果：`li.res-list` 的标题锚点带 `data-mdurl` 真实地址。 */
+export function parseSo360Html(html: string): SearchResultItem[] {
+  const text = String(html ?? '');
+  const reject = ['so.com', '360.cn', '360.com', 'qhimg.com'];
+  const blocks = splitHtmlBlocks(
+    text,
+    /<li\b[^>]*class\s*=\s*["'][^"']*\bres-list\b[^"']*["'][^>]*>/gi,
+  );
+  const out: SearchResultItem[] = [];
+  for (const block of blocks) {
+    const h3 = block.match(/<h3\b[^>]*>([\s\S]*?)<\/h3\s*>/i);
+    if (!h3) continue;
+    const link = scanAnchors(h3[1]).find((a) => Boolean(a.attrs.href || a.attrs['data-mdurl']));
+    if (!link) continue;
+    const hrefRaw = link.attrs['data-mdurl'] || link.attrs.href || '';
+    const url = unwrapResultUrl(hrefRaw, 'https://www.so.com/');
+    if (!url || isRejectedHostUrl(url, reject)) continue;
+    const title = htmlToPlainText(link.inner);
+    if (!title || title.length > 300) continue;
+    const tail = block.slice((h3.index ?? 0) + h3[0].length);
+    const snippet = extractSnippetByClass(tail, {
+      baseUrl: 'https://www.so.com/',
+      snippetClass: /\b(?:res-list-summary|res-comm-con|res-desc|res-abstract)\b/i,
+    });
+    out.push({ title, url, snippet });
+  }
+  return dedupeResults(out, 30);
 }
 
 /** 解析 Google 网页版搜索（google.com/search?q=）的 HTML 结果（<a><h3> 标题 + 摘要块）。 */
@@ -2044,6 +2208,50 @@ function parseHtmlEngineResults(html: string, spec: HtmlEngineSpec): SearchResul
 /** RRF（倒数排名融合）常数：score = Σ 1 / (k + rank)。 */
 export const RRF_K = 60;
 
+/** 命中查询词的结果在排序时获得的轻度加权：不改变 rrfScore，只压过上游偶发的无关“污染”结果。 */
+const RRF_RELEVANCE_BOOST = 1.15;
+
+/**
+ * 从查询里抽可匹配的相关性词元：英文/数字词（≥3 字符）与中文二元组。
+ * 仅用于排序时的相关性命中判断；查询全是短词时退化为 ≥2 字符的英文/数字词。
+ */
+export function queryRelevanceTerms(query: string): string[] {
+  const text = String(query ?? '').toLowerCase();
+  if (!text.trim()) return [];
+  const terms = new Set<string>();
+  for (const match of text.matchAll(/[a-z0-9]{3,}/g)) terms.add(match[0]);
+  for (const match of text.matchAll(/[\u3400-\u9fff]+/g)) {
+    const run = match[0];
+    if (run.length === 1) {
+      terms.add(run);
+      continue;
+    }
+    for (let i = 0; i < run.length - 1; i += 1) terms.add(run.slice(i, i + 2));
+  }
+  if (!terms.size) {
+    for (const match of text.matchAll(/[a-z0-9]{2,}/g)) terms.add(match[0]);
+  }
+  return [...terms];
+}
+
+/** 结果（标题、摘要或 URL）是否命中查询词元；短英文词按词边界匹配，避免 api 命中 rapid。 */
+function itemMatchesQueryTerms(item: SearchResultItem, terms: string[]): boolean {
+  if (!terms.length) return false;
+  let url = String(item.url ?? '');
+  try {
+    url = decodeURIComponent(url);
+  } catch {
+    /* 保留原 URL */
+  }
+  const haystack = `${String(item.title ?? '')}\n${String(item.snippet ?? '')}\n${url}`.toLowerCase();
+  return terms.some((term) => {
+    if (/^[a-z0-9]+$/.test(term) && term.length <= 3) {
+      return new RegExp(`(^|[^a-z0-9])${term}([^a-z0-9]|$)`).test(haystack);
+    }
+    return haystack.includes(term);
+  });
+}
+
 export interface RrfEngineResults {
   engine: WebSearchEngineId;
   items: SearchResultItem[];
@@ -2052,14 +2260,17 @@ export interface RrfEngineResults {
 /**
  * 并发多源结果的 RRF 融合与去重：同一 URL（规范化后）在各来源的名次贡献倒数排名分，
  * 分数降序（平局按来源优先级、再按首次出现顺序）输出。标题/摘要取分最高来源，缺摘要时用其它来源补全。
+ * 传入 query 时，标题/摘要/URL 命中查询词的结果获得轻度排序加权，避免上游风控返回的无关结果排在前面
+ * （rrfScore 仍为纯 RRF 分数）。
  */
-export function fuseResultsByRrf(lists: RrfEngineResults[], limit = 10, k = RRF_K): SearchResultItem[] {
+export function fuseResultsByRrf(lists: RrfEngineResults[], limit = 10, k = RRF_K, query?: string): SearchResultItem[] {
   const merged = new Map<
     string,
     { item: SearchResultItem; score: number; bestRank: number; bestEngineOrder: number; sources: WebSearchEngineId[] }
   >();
   const engineOrder = new Map<WebSearchEngineId, number>();
   WEB_SEARCH_ENGINES.forEach((engine, index) => engineOrder.set(engine, index));
+  const relevanceTerms = query ? queryRelevanceTerms(query) : [];
   for (const list of lists ?? []) {
     if (!list || !Array.isArray(list.items)) continue;
     let rank = 0;
@@ -2121,10 +2332,12 @@ export function fuseResultsByRrf(lists: RrfEngineResults[], limit = 10, k = RRF_
         const co = engineOrder.get(cur) ?? 99;
         return co < bo ? cur : best;
       }, entry.sources[0]);
-      return { ...entry, primaryEngine };
+      const relevant = itemMatchesQueryTerms(entry.item, relevanceTerms);
+      const rankScore = entry.score * (relevant ? RRF_RELEVANCE_BOOST : 1);
+      return { ...entry, primaryEngine, rankScore };
     })
     .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
+      if (b.rankScore !== a.rankScore) return b.rankScore - a.rankScore;
       if (a.bestEngineOrder !== b.bestEngineOrder) return a.bestEngineOrder - b.bestEngineOrder;
       return a.bestRank - b.bestRank;
     })
@@ -2169,13 +2382,20 @@ export function createDefaultWebSearchRuntimeConfig(): WebSearchRuntimeConfig {
   };
 }
 
-/** 解析引擎开关：只认已知引擎的布尔值，缺失项用默认开关，其余未知字段忽略。 */
-export function parseEngineFlags(raw: unknown): Record<WebSearchEngineId, boolean> {
+/**
+ * 解析引擎开关：只认已知引擎的布尔值，缺失项用默认开关，其余未知字段忽略。
+ * legacyV1=true 时除 DeepSeek 外全部重置为新默认开关：旧引擎在 2027-01 实测大面积
+ * 失效（反爬/限流），旧开关已不适用于新链路；DeepSeek 是否有 key 取决于用户，
+ * 因此保留其原有开关选择。已是新版本的配置完全按存储值生效。
+ */
+export function parseEngineFlags(raw: unknown, legacyV1 = false): Record<WebSearchEngineId, boolean> {
   const out = { ...DEFAULT_ENGINE_ENABLED } as Record<WebSearchEngineId, boolean>;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   const src = raw as Record<string, unknown>;
   for (const engine of WEB_SEARCH_ENGINES) {
-    if (typeof src[engine] === 'boolean') out[engine] = src[engine] as boolean;
+    if (typeof src[engine] !== 'boolean') continue;
+    if (legacyV1 && engine !== 'deepseek') continue;
+    out[engine] = src[engine] as boolean;
   }
   return out;
 }
@@ -2197,6 +2417,7 @@ export function parseStoredWebSearchConfig(raw: unknown): WebSearchStoredConfig 
     data = raw;
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) data = {};
+  const legacyV1 = typeof data.revision !== 'number' || data.revision < WEB_SEARCH_CONFIG_REVISION;
   const mode = isProviderId(data.mode) ? data.mode : def.mode;
   let proxyUrl = '';
   try {
@@ -2205,12 +2426,13 @@ export function parseStoredWebSearchConfig(raw: unknown): WebSearchStoredConfig 
     proxyUrl = '';
   }
   return {
+    revision: WEB_SEARCH_CONFIG_REVISION,
     mode,
     maxResults: clampIntValue(data.maxResults, def.maxResults, WEB_SEARCH_LIMITS.maxResults.min, WEB_SEARCH_LIMITS.maxResults.max),
     fetchPages: clampIntValue(data.fetchPages, def.fetchPages, WEB_SEARCH_LIMITS.fetchPages.min, WEB_SEARCH_LIMITS.fetchPages.max),
     timeoutMs: clampIntValue(data.timeoutMs, def.timeoutMs, WEB_SEARCH_LIMITS.timeoutMs.min, WEB_SEARCH_LIMITS.timeoutMs.max),
     proxyUrl,
-    engines: parseEngineFlags(data.engines),
+    engines: parseEngineFlags(data.engines, legacyV1),
   };
 }
 
@@ -2262,7 +2484,7 @@ export interface ProviderChainResolution {
 /**
  * 根据模式与引擎开关得出本次并发查询的引擎集合。
  * - auto：全部已启用引擎（按默认优先级排序）；
- * - keyless：已启用的经典免费三源；
+ * - keyless：已启用的免密钥网页双源；
  * - 显式引擎：只查该引擎（不受开关影响），用于定向排查与设置页测试。
  */
 export function resolveProviderChain(
@@ -2289,7 +2511,7 @@ export function resolveProviderChain(
   }
   if (mode === 'keyless') {
     const engines = KEYLESS_WEB_SEARCH_ENGINES.filter(isOn);
-    if (!engines.length) return { engines: [], error: '没有启用任何经典免费来源（Bing RSS / DuckDuckGo / Wikipedia）' };
+    if (!engines.length) return { engines: [], error: '没有启用任何免密钥网页来源（Bing 网页版 / 360 搜索）' };
     return { engines };
   }
   if ((WEB_SEARCH_ENGINES as string[]).includes(mode)) return { engines: [mode] };
@@ -2469,7 +2691,11 @@ function emptyResults(engine: WebSearchEngineId): WebSearchError {
 }
 
 function htmlResultError(engine: WebSearchEngineId, text: string): WebSearchError {
-  if (/captcha|unusual traffic|verify you are human|challenge-platform|robot check|are you a robot|javascript is required to complete this challenge/i.test(text)) {
+  if (
+    /captcha|unusual traffic|verify you are human|challenge-platform|robot check|are you a robot|javascript is required to complete this challenge|百度安全验证|请完成安全验证|访问过于频繁|请输入验证码|网络不给力/i.test(
+      text
+    )
+  ) {
     return new WebSearchError('parse_error', `${engineLabel(engine)} 返回了反爬/验证页面`);
   }
   return emptyResults(engine);
@@ -2682,6 +2908,65 @@ async function runBingRss(ctx: EngineRequestContext): Promise<SearchResultItem[]
   return items;
 }
 
+const BING_HTML_FRESHNESS: Record<WebSearchFreshness, string> = {
+  day: 'ex1:"ez1"',
+  week: 'ex1:"ez2"',
+  month: 'ex1:"ez3"',
+  year: 'ex1:"ez5"',
+};
+
+/** Bing 网页版（无密钥 HTML 端点）：默认启用的主力免费来源，跳过 .tilk 站点锚点后取真实标题。 */
+async function runBingHtml(ctx: EngineRequestContext): Promise<SearchResultItem[]> {
+  const params = new URLSearchParams({
+    q: ctx.query,
+    count: String(Math.min(20, Math.max(10, ctx.count))),
+    setlang: 'zh-Hans',
+    mkt: 'zh-CN',
+  });
+  if (ctx.freshness) params.set('filters', BING_HTML_FRESHNESS[ctx.freshness]);
+  const resp = await engineFetch(`https://www.bing.com/search?${params.toString()}`, ctx, {
+    headers: HTML_HEADERS,
+    proxyUrl: ctx.config.proxyUrl,
+  });
+  assertHttpOk(resp, 'Bing 网页版');
+  const { text } = decodeResponseText(resp.body, resp.headers['content-type'] ?? '');
+  const items = parseBingHtml(text);
+  if (!items.length) throw htmlResultError('bing-html', text);
+  return items;
+}
+
+/** 百度网页搜索（无密钥 HTML 端点）：默认启用的中文主力来源，真实 URL 在结果的 mu 属性。 */
+async function runBaiduHtml(ctx: EngineRequestContext): Promise<SearchResultItem[]> {
+  const params = new URLSearchParams({
+    wd: ctx.query,
+    rn: String(Math.min(20, Math.max(10, ctx.count))),
+    ie: 'utf-8',
+  });
+  const resp = await engineFetch(`https://www.baidu.com/s?${params.toString()}`, ctx, {
+    headers: HTML_HEADERS,
+    proxyUrl: ctx.config.proxyUrl,
+  });
+  assertHttpOk(resp, '百度');
+  const { text } = decodeResponseText(resp.body, resp.headers['content-type'] ?? '');
+  const items = parseBaiduHtml(text);
+  if (!items.length) throw htmlResultError('baidu', text);
+  return items;
+}
+
+/** 360 搜索（无密钥 HTML 端点）：默认启用的中文备用来源，标题锚点的 data-mdurl 是真实地址。 */
+async function runSo360Html(ctx: EngineRequestContext): Promise<SearchResultItem[]> {
+  const params = new URLSearchParams({ q: ctx.query });
+  const resp = await engineFetch(`https://www.so.com/s?${params.toString()}`, ctx, {
+    headers: HTML_HEADERS,
+    proxyUrl: ctx.config.proxyUrl,
+  });
+  assertHttpOk(resp, '360 搜索');
+  const { text } = decodeResponseText(resp.body, resp.headers['content-type'] ?? '');
+  const items = parseSo360Html(text);
+  if (!items.length) throw htmlResultError('so360', text);
+  return items;
+}
+
 async function runDuckDuckGo(ctx: EngineRequestContext): Promise<SearchResultItem[]> {
   const df = ctx.freshness ? DDG_FRESHNESS[ctx.freshness] : '';
   const qs = `q=${encodeURIComponent(ctx.query)}${df ? `&df=${df}` : ''}`;
@@ -2778,7 +3063,7 @@ async function runMojeek(ctx: EngineRequestContext): Promise<SearchResultItem[]>
 /** Marginalia 网页版（无密钥 HTML 端点，偏小众/独立站点索引）。 */
 async function runMarginalia(ctx: EngineRequestContext): Promise<SearchResultItem[]> {
   const params = new URLSearchParams({ query: ctx.query });
-  const resp = await engineFetch(`https://search.marginalia.nu/search?${params.toString()}`, ctx, {
+  const resp = await engineFetch(`https://marginalia-search.com/search?${params.toString()}`, ctx, {
     headers: HTML_HEADERS,
     proxyUrl: ctx.config.proxyUrl,
   });
@@ -2808,6 +3093,12 @@ async function runEngineRequest(engine: WebSearchEngineId, ctx: EngineRequestCon
   switch (engine) {
     case 'deepseek':
       return runDeepSeekSearch(ctx);
+    case 'bing-html':
+      return runBingHtml(ctx);
+    case 'baidu':
+      return runBaiduHtml(ctx);
+    case 'so360':
+      return runSo360Html(ctx);
     case 'bing-rss':
       return runBingRss(ctx);
     case 'duckduckgo':
@@ -3582,10 +3873,17 @@ export class EngineRateLimiter {
   }
 }
 
+export type WebSearchEngineStatus = 'unverified' | 'healthy' | 'failing' | 'open';
+
 export interface WebSearchEngineHealth {
   engine: WebSearchEngineId;
   /** 当前模式下该引擎是否在查询计划内。 */
   enabled: boolean;
+  /**
+   * 健康状态：unverified=本进程尚未调用（不代表可用），healthy=最近一次调用成功，
+   * failing=最近一次调用失败，open=连续失败熔断中。仅按 open 判断会把“调用 1 次失败 1 次”误显示为正常。
+   */
+  status: WebSearchEngineStatus;
   /** 连续失败熔断中（冷却窗口内不会再发请求）。 */
   open: boolean;
   /** 熔断器记录的连续失败次数。 */
@@ -3668,6 +3966,7 @@ export class WebSearchService implements WebSearchRuntime {
     if (ok) {
       entry.lastSuccessAt = this.now();
       entry.lastError = null;
+      entry.lastErrorAt = null;
     } else if (error) {
       entry.lastError = sanitizeErrorMessage(error).slice(0, 200);
       entry.lastErrorAt = this.now();
@@ -3683,10 +3982,21 @@ export class WebSearchService implements WebSearchRuntime {
     return WEB_SEARCH_ENGINES.map((engine) => {
       const stats = this.engineStats.get(engine);
       const breakerState = snapshot[engine];
+      const open = !!breakerState?.open;
+      const status: WebSearchEngineStatus = open
+        ? 'open'
+        : !stats || stats.calls === 0
+          ? 'unverified'
+          : stats.lastErrorAt !== null
+            ? 'failing'
+            : stats.lastSuccessAt !== null
+              ? 'healthy'
+              : 'unverified';
       return {
         engine,
         enabled: active.has(engine),
-        open: !!breakerState?.open,
+        status,
+        open,
         failures: breakerState?.failures ?? 0,
         lastError: stats?.lastError ?? null,
         lastErrorAt: stats?.lastErrorAt ?? null,
@@ -3764,6 +4074,7 @@ export class WebSearchService implements WebSearchRuntime {
 
   private saveRuntimeConfig(cfg: WebSearchRuntimeConfig): void {
     const stored: WebSearchStoredConfig = {
+      revision: WEB_SEARCH_CONFIG_REVISION,
       mode: cfg.mode,
       maxResults: cfg.maxResults,
       fetchPages: cfg.fetchPages,
@@ -3958,7 +4269,7 @@ export class WebSearchService implements WebSearchRuntime {
       );
     }
 
-    const results = fuseResultsByRrf(successes, maxResults);
+    const results = fuseResultsByRrf(successes, maxResults, RRF_K, effectiveQuery);
     if (!results.length) {
       throw new WebSearchError('no_results', site ? `没有来自 ${site} 的结果` : '没有返回可用结果');
     }

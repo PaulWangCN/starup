@@ -37,13 +37,17 @@ import {
   normalizeProxyUrl,
   normalizeUrlForDedupe,
   parseBingRss,
+  parseBingHtml,
+  parseBaiduHtml,
   parseBraveHtml,
   parseDuckDuckGoHtml,
   parseGoogleHtml,
   parseMarginaliaHtml,
   parseMojeekHtml,
   parseStoredWebSearchConfig,
+  parseSo360Html,
   parseWikipediaSearch,
+  queryRelevanceTerms,
   resolveProviderChain,
   safeFetch,
   sanitizeErrorMessage,
@@ -189,9 +193,30 @@ const MOJEEK_HTML = `<html><body><ul class="results-standard">
 </ul></body></html>`;
 
 const MARGINALIA_HTML = `<html><body>
-<div class="card search-result"><a href="https://marginal.example/page">Marginalia Page</a><p>Marginalia snippet</p></div>
-<div class="card search-result"><a href="https://search.marginalia.nu/help">Help</a><p>should be dropped</p></div>
+<h2 class="text-md sm:text-xl text-blue-950 dark:text-blue-50 font-serif mr-4 break-words hyphens-auto"><a href="https://marginal.example/page">Marginalia Page</a></h2>
+<div class="text-sm mt-1 text-slate-500"><span><a href="https://marginal.example/page">https://marginal.example/page</a></span></div>
+<p class="mt-2 text-sm text-black dark:text-white leading-relaxed break-words" dir="auto">Marginalia <b>snippet</b></p>
+<h2 class="text-md sm:text-xl text-blue-950 dark:text-blue-50 font-serif mr-4 break-words hyphens-auto"><a href="https://marginalia-search.com/help">Help</a></h2>
+<p class="mt-2 text-sm text-black dark:text-white leading-relaxed break-words" dir="auto">should be dropped</p>
 </body></html>`;
+
+const BING_HTML = `<html><body><ol id="b_results">
+<li class="b_algo"><div class="b_tpcn"><a class="tilk" href="https://bing-one.example/">bing-one.example</a></div><h2><a href="https://bing-one.example/doc">Bing Html One</a></h2><p class="b_lineclamp2">Bing html snippet one</p></li>
+<li class="b_algo"><div class="b_tpcn"><a class="tilk" href="https://shared.example/">shared.example</a></div><h2><a href="https://shared.example/doc">Shared Doc</a></h2><p class="b_lineclamp4">From bing html</p></li>
+<li class="b_algo"><h2><a href="https://www.bing.com/search?q=noise">Bing 站内</a></h2><p class="b_lineclamp2">should be dropped</p></li>
+</ol></body></html>`;
+
+const BAIDU_HTML = `<html><body>
+<div class="result c-container" mu="https://baidu-one.example/a"><h3 class="t"><a href="https://www.baidu.com/link?url=x">Baidu One</a></h3><div class="cos-row"><div class="cos-color-text-tiny summary-gap_68jXq"><div class="cos-line-clamp-2"><span class="summary-text_15QGa">Baidu <b>snippet</b> one</span></div></div></div></div>
+<div class="result-op c-container" mu="https://shared.example/doc"><h3><a href="/link?url=y">Shared Doc</a></h3><span class="c-abstract">From baidu</span></div>
+<div class="result c-container" mu="https://www.baidu.com/s?wd=x"><h3><a href="https://www.baidu.com/link?url=z">站内</a></h3><p>should be dropped</p></div>
+</body></html>`;
+
+const SO360_HTML = `<html><body><ul class="result">
+<li class="res-list"><h3 class="res-title"><a href="https://www.so.com/link?m=abc" data-mdurl="https://so-one.example/a">360 One</a></h3><p class="res-list-summary">360 <b>snippet</b> one</p></li>
+<li class="res-list"><h3 class="res-title"><a href="https://www.so.com/link?m=def" data-mdurl="https://shared.example/doc">Shared Doc</a></h3><span class="res-comm-con">From 360</span></li>
+<li class="res-list"><h3 class="res-title"><a href="https://www.so.com/link?m=ghi" data-mdurl="https://www.so.com/help">站内</a></h3><p class="res-list-summary">should be dropped</p></li>
+</ul></body></html>`;
 
 const GOOGLE_HTML = `<html><body>
 <a href="/url?q=https%3A%2F%2Fgoogle-target.example%2Fa&amp;sa=U"><br><h3>Google Result A</h3></a>
@@ -206,14 +231,20 @@ const GOOGLE_HTML = `<html><body>
 function standardFixturesHandler(): TransportHandler {
   return (req) => {
     const host = req.url.hostname;
-    if (host === 'www.bing.com') return xmlResponse(BING_XML);
+    if (host === 'www.bing.com') {
+      return req.url.searchParams.has('format')
+        ? xmlResponse(BING_XML)
+        : response(200, BING_HTML, { 'content-type': 'text/html; charset=utf-8' });
+    }
+    if (host === 'www.baidu.com') return response(200, BAIDU_HTML, { 'content-type': 'text/html; charset=utf-8' });
+    if (host === 'www.so.com') return response(200, SO360_HTML, { 'content-type': 'text/html; charset=utf-8' });
     if (host === 'html.duckduckgo.com') return response(200, DDG_HTML, { 'content-type': 'text/html; charset=utf-8' });
     if (host === 'lite.duckduckgo.com') return response(503, 'lite down');
     if (host === 'en.wikipedia.org' || host === 'zh.wikipedia.org') return jsonResponse({ query: { search: [] } });
     if (host === 'search.brave.com') return response(200, BRAVE_HTML, { 'content-type': 'text/html; charset=utf-8' });
     if (host === 'www.mojeek.com') return response(200, MOJEEK_HTML, { 'content-type': 'text/html; charset=utf-8' });
     if (host === 'www.google.com') return response(200, GOOGLE_HTML, { 'content-type': 'text/html; charset=utf-8' });
-    if (host === 'search.marginalia.nu') return response(200, MARGINALIA_HTML, { 'content-type': 'text/html; charset=utf-8' });
+    if (host === 'marginalia-search.com') return response(200, MARGINALIA_HTML, { 'content-type': 'text/html; charset=utf-8' });
     throw new Error(`unexpected transport call: ${req.url.href}`);
   };
 }
@@ -532,6 +563,31 @@ describe('结果链接解包、去重与各来源解析器', () => {
     expect(parseMarginaliaHtml('<html><body>nothing</body></html>')).toEqual([]);
   });
 
+  test('parseBingHtml 跳过 .tilk 站点锚点、只取 .b_algo 结果并丢弃 Bing 站内链接', () => {
+    expect(parseBingHtml(BING_HTML)).toEqual([
+      { title: 'Bing Html One', url: 'https://bing-one.example/doc', snippet: 'Bing html snippet one' },
+      { title: 'Shared Doc', url: 'https://shared.example/doc', snippet: 'From bing html' },
+    ]);
+    expect(parseBingHtml('<html><body><div>no algo blocks</div></body></html>')).toEqual([]);
+  });
+
+  test('parseBaiduHtml 用 c-container 的 mu 取真实地址、标题取 h3 锚点、摘要完整不截断', () => {
+    expect(parseBaiduHtml(BAIDU_HTML)).toEqual([
+      { title: 'Baidu One', url: 'https://baidu-one.example/a', snippet: 'Baidu snippet one' },
+      { title: 'Shared Doc', url: 'https://shared.example/doc', snippet: 'From baidu' },
+    ]);
+    // 无 mu 的百度结果（广告/聚合卡）不猜 URL，直接跳过
+    expect(parseBaiduHtml('<div class="result c-container"><h3><a href="https://www.baidu.com/link?url=x">无 mu</a></h3></div>')).toEqual([]);
+  });
+
+  test('parseSo360Html 用 data-mdurl 取真实地址并丢弃 360 站内链接', () => {
+    expect(parseSo360Html(SO360_HTML)).toEqual([
+      { title: '360 One', url: 'https://so-one.example/a', snippet: '360 snippet one' },
+      { title: 'Shared Doc', url: 'https://shared.example/doc', snippet: 'From 360' },
+    ]);
+    expect(parseSo360Html('<html><body><ul class="result"></ul></body></html>')).toEqual([]);
+  });
+
   test('parseGoogleHtml 仅接受 <h3> 标题锚点、解包 /url?q= 并丢弃 Google 站内链接', () => {
     expect(parseGoogleHtml(GOOGLE_HTML)).toEqual([
       { title: 'Google Result A', url: 'https://google-target.example/a', snippet: 'Google snippet A' },
@@ -574,6 +630,40 @@ describe('结果链接解包、去重与各来源解析器', () => {
     );
     expect(limited).toHaveLength(2);
     expect(fuseResultsByRrf([], 5)).toEqual([]);
+  });
+
+  test('fuseResultsByRrf 传入 query 时对命中查询词的结果轻度加权，压过上游偶发的无关污染', () => {
+    expect(queryRelevanceTerms('StarUp harness agent')).toEqual(['starup', 'harness', 'agent']);
+    expect(queryRelevanceTerms('DeepSeek API 最新进展')).toEqual(['deepseek', 'api', '最新', '新进', '进展']);
+    expect(queryRelevanceTerms('AI')).toEqual(['ai']);
+    const lists = [
+      {
+        engine: 'bing-html' as const,
+        items: [
+          { title: '全面战争三国攻略', url: 'https://junk-a.example/twtk', snippet: '单机游戏' },
+          { title: '无关聚合页', url: 'https://junk-b.example/list', snippet: '推荐阅读' },
+        ],
+      },
+      {
+        engine: 'so360' as const,
+        items: [
+          { title: '全面战争三国 mod', url: 'https://junk-c.example/mod', snippet: '无关' },
+          { title: 'Harness Agent 框架解析', url: 'https://good.example/harness-agent', snippet: 'StarUp 解读' },
+          { title: 'AI Agent 工程实践', url: 'https://good.example/agent-practice', snippet: 'harness 落地' },
+        ],
+      },
+    ];
+    // 纯 RRF：Bing 的第 1 名仍是第 1；传 query 后命中 starup/harness/agent 的结果被加权到前面
+    const plain = fuseResultsByRrf(lists, 6);
+    expect(plain[0].url).toBe('https://junk-a.example/twtk');
+    const ranked = fuseResultsByRrf(lists, 6, RRF_K, 'StarUp harness agent');
+    expect(ranked.slice(0, 2).map((r) => r.url)).toEqual([
+      'https://good.example/harness-agent',
+      'https://good.example/agent-practice',
+    ]);
+    // rrfScore 仍为纯 RRF 分，不因相关性加权改变
+    expect(ranked.find((r) => r.url === 'https://good.example/harness-agent')!.rrfScore).toBeCloseTo(1 / (RRF_K + 2), 4);
+    expect(ranked.find((r) => r.url === 'https://junk-a.example/twtk')!.rrfScore).toBeCloseTo(1 / (RRF_K + 1), 4);
   });
 });
 
@@ -1024,7 +1114,20 @@ describe('配置存储、校验、引擎开关与熔断器（无密钥）', () =
       configError: null,
     });
     expect(initial.engines).toEqual(DEFAULT_ENGINE_ENABLED);
-    expect(initial.activeChain).toEqual(['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek']);
+    expect(DEFAULT_ENGINE_ENABLED).toMatchObject({
+      deepseek: true,
+      'bing-html': true,
+      baidu: false,
+      so360: true,
+      'bing-rss': false,
+      duckduckgo: false,
+      wikipedia: false,
+      'brave-html': false,
+      mojeek: false,
+      'google-html': false,
+      marginalia: false,
+    });
+    expect(initial.activeChain).toEqual(['bing-html', 'so360']);
     // 视图不再包含密钥或 SearXNG 字段
     const viewJson = JSON.stringify(initial);
     for (const gone of ['keys', 'searxng', 'apiKey', 'tavily']) {
@@ -1051,12 +1154,20 @@ describe('配置存储、校验、引擎开关与熔断器（无密钥）', () =
       fetchPages: 0,
       timeoutMs: 30000,
       proxyUrl: 'http://127.0.0.1:7897',
-      activeChain: ['bing-rss', 'duckduckgo', 'wikipedia'],
+      activeChain: ['bing-html', 'so360'],
     });
-    expect(updated.engines).toMatchObject({ 'google-html': true, marginalia: true, mojeek: false, 'bing-rss': true });
+    expect(updated.engines).toMatchObject({
+      'google-html': true,
+      marginalia: true,
+      mojeek: false,
+      'bing-html': true,
+      baidu: false,
+      so360: true,
+      'bing-rss': false,
+    });
 
     const autoAgain = service.updateConfig({ mode: 'auto' });
-    expect(autoAgain.activeChain).toEqual(['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'google-html', 'marginalia']);
+    expect(autoAgain.activeChain).toEqual(['bing-html', 'so360', 'google-html', 'marginalia']);
     expect(autoAgain.engines.mojeek).toBe(false);
 
     expect(service.updateConfig({ maxResults: 0, timeoutMs: 1, fetchPages: 9 })).toMatchObject({
@@ -1098,7 +1209,8 @@ describe('配置存储、校验、引擎开关与熔断器（无密钥）', () =
     expect(legacy.mode).toBe('auto');
     const storedRaw = settings.get('web_search_config') as string;
     const stored = JSON.parse(storedRaw);
-    expect(Object.keys(stored).sort()).toEqual(['engines', 'fetchPages', 'maxResults', 'mode', 'proxyUrl', 'timeoutMs']);
+    expect(Object.keys(stored).sort()).toEqual(['engines', 'fetchPages', 'maxResults', 'mode', 'proxyUrl', 'revision', 'timeoutMs']);
+    expect(stored.revision).toBe(2);
     expect(storedRaw).not.toContain('tvly-LEGACY');
     expect(storedRaw).not.toContain('searxng');
     expect(calls).toHaveLength(0);
@@ -1106,6 +1218,7 @@ describe('配置存储、校验、引擎开关与熔断器（无密钥）', () =
 
   test('parseStoredWebSearchConfig 对损坏/越界/旧字段宽容回退且不写回旧字段', () => {
     expect(parseStoredWebSearchConfig('not json')).toEqual({
+      revision: 2,
       mode: 'auto',
       maxResults: 6,
       fetchPages: 1,
@@ -1121,7 +1234,7 @@ describe('配置存储、校验、引擎开关与熔断器（无密钥）', () =
         JSON.stringify({ mode: legacyMode, searxngUrl: 'http://127.0.0.1:8888', apiKeys: { tavily: 'enc:v1:x' } })
       );
       expect(parsed.mode).toBe('auto');
-      expect(Object.keys(parsed).sort()).toEqual(['engines', 'fetchPages', 'maxResults', 'mode', 'proxyUrl', 'timeoutMs']);
+      expect(Object.keys(parsed).sort()).toEqual(['engines', 'fetchPages', 'maxResults', 'mode', 'proxyUrl', 'revision', 'timeoutMs']);
       expect(parsed.engines).toEqual(DEFAULT_ENGINE_ENABLED);
     }
 
@@ -1137,16 +1250,18 @@ describe('配置存储、校验、引擎开关与熔断器（无密钥）', () =
         })
       )
     ).toEqual({
+      revision: 2,
       mode: 'auto',
       maxResults: 10,
       fetchPages: 0,
       timeoutMs: 10000,
       proxyUrl: '',
-      engines: { ...DEFAULT_ENGINE_ENABLED, mojeek: false, 'google-html': true },
+      engines: DEFAULT_ENGINE_ENABLED,
     });
 
     expect(
       parseStoredWebSearchConfig({
+        revision: 2,
         mode: 'mojeek',
         maxResults: 3,
         fetchPages: 2,
@@ -1162,19 +1277,58 @@ describe('配置存储、校验、引擎开关与熔断器（无密钥）', () =
       proxyUrl: 'http://127.0.0.1:7897',
       engines: { ...DEFAULT_ENGINE_ENABLED, marginalia: true },
     });
+
+    // v1 配置迁移到新默认：旧公开源（含百度）全部关闭，免密钥默认只留 Bing 网页版 / 360
+    const migrated = parseStoredWebSearchConfig(
+      JSON.stringify({
+        mode: 'auto',
+        engines: {
+          deepseek: true,
+          'bing-rss': true,
+          duckduckgo: true,
+          wikipedia: true,
+          'brave-html': true,
+          mojeek: true,
+          marginalia: false,
+          'google-html': false,
+        },
+      })
+    );
+    expect(migrated.revision).toBe(2);
+    expect(migrated.engines).toEqual(DEFAULT_ENGINE_ENABLED);
+
+    // v1 旧源开关（包括用户曾显式打开过的 Google/Marginalia）整体重置为新默认，不在升级后继续拖慢自动搜索；
+    // DeepSeek 开关保留用户选择（没 key 的用户可以继续关着）
+    const explicitOld = parseStoredWebSearchConfig(
+      JSON.stringify({
+        mode: 'auto',
+        engines: { deepseek: false, duckduckgo: false, 'google-html': true, marginalia: true },
+      })
+    );
+    expect(explicitOld.engines).toEqual({ ...DEFAULT_ENGINE_ENABLED, deepseek: false });
+
+    // 已是新版本（revision:2）的配置不再迁移，显式关闭的新默认引擎保持关闭
+    const v2 = parseStoredWebSearchConfig(
+      JSON.stringify({ revision: 2, mode: 'auto', engines: { baidu: false, 'bing-rss': true } })
+    );
+    expect(v2.engines).toMatchObject({ baidu: false, 'bing-rss': true, 'bing-html': true, so360: true });
   });
 
   test('resolveProviderChain 覆盖 auto/keyless/显式引擎/全部关闭/未知模式', () => {
     const base = createDefaultWebSearchRuntimeConfig();
-    expect(resolveProviderChain('auto', base)).toEqual({ engines: ['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek'] });
-    expect(resolveProviderChain('auto')).toEqual({ engines: ['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek'] });
+    expect(resolveProviderChain('auto', base)).toEqual({ engines: ['bing-html', 'so360'] });
+    expect(resolveProviderChain('auto')).toEqual({ engines: ['bing-html', 'so360'] });
+    expect(resolveProviderChain('auto', { ...base, deepseekApiKey: 'sk-test' }).engines).toEqual([
+      'deepseek',
+      'bing-html',
+      'so360',
+    ]);
     expect(
       resolveProviderChain('auto', { engines: { ...DEFAULT_ENGINE_ENABLED, 'google-html': true, marginalia: true, mojeek: false } }).engines
-    ).toEqual(['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'google-html', 'marginalia']);
-    expect(resolveProviderChain('keyless', base).engines).toEqual(['bing-rss', 'duckduckgo', 'wikipedia']);
-    expect(resolveProviderChain('keyless', { engines: { ...DEFAULT_ENGINE_ENABLED, duckduckgo: false } }).engines).toEqual([
-      'bing-rss',
-      'wikipedia',
+    ).toEqual(['bing-html', 'so360', 'google-html', 'marginalia']);
+    expect(resolveProviderChain('keyless', base).engines).toEqual(['bing-html', 'so360']);
+    expect(resolveProviderChain('keyless', { engines: { ...DEFAULT_ENGINE_ENABLED, 'bing-html': false } }).engines).toEqual([
+      'so360',
     ]);
     // 显式引擎：只查该引擎，不受开关影响
     expect(resolveProviderChain('mojeek', base)).toEqual({ engines: ['mojeek'] });
@@ -1182,7 +1336,10 @@ describe('配置存储、校验、引擎开关与熔断器（无密钥）', () =
     expect(resolveProviderChain('google-html', base)).toEqual({ engines: ['google-html'] });
     // 全部关闭
     expect(resolveProviderChain('auto', { engines: engineFlagsAllFalse() })).toEqual({ engines: [], error: '没有启用任何搜索引擎' });
-    expect(resolveProviderChain('keyless', { engines: engineFlagsAllFalse() }).error).toContain('经典免费来源');
+    expect(resolveProviderChain('keyless', { engines: engineFlagsAllFalse() }).error).toContain('免密钥网页来源');
+    expect(resolveProviderChain('auto', { engines: { ...engineFlagsAllFalse(), deepseek: true } }).error).toContain(
+      '未配置 DeepSeek API Key，且没有启用其他搜索引擎'
+    );
     expect(resolveProviderChain('nope' as any, base).error).toBe('未知的联网搜索模式');
   });
 
@@ -1264,7 +1421,7 @@ describe('配置存储、校验、引擎开关与熔断器（无密钥）', () =
     const base = createDefaultWebSearchRuntimeConfig();
     const initialView = toWebSearchConfigView(base);
     expect(initialView).toMatchObject({ configError: null });
-    expect(initialView.activeChain).toEqual(['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek']);
+    expect(initialView.activeChain).toEqual(['bing-html', 'so360']);
     expect(initialView.engines).toEqual(DEFAULT_ENGINE_ENABLED);
 
     const explicit = toWebSearchConfigView({ ...base, mode: 'google-html' });
@@ -1293,20 +1450,27 @@ describe('WebSearchService 并发多源召回、RRF 融合与引擎健康', () =
       const host = req.url.hostname;
       const hit = overrides[host];
       if (hit) return hit();
-      if (host === 'www.bing.com') return xmlResponse(BING_XML);
+      if (host === 'www.bing.com') {
+        return req.url.searchParams.has('format')
+          ? xmlResponse(BING_XML)
+          : response(200, BING_HTML, { 'content-type': 'text/html; charset=utf-8' });
+      }
+      if (host === 'www.baidu.com') return response(200, BAIDU_HTML, { 'content-type': 'text/html; charset=utf-8' });
+      if (host === 'www.so.com') return response(200, SO360_HTML, { 'content-type': 'text/html; charset=utf-8' });
       if (host === 'html.duckduckgo.com') return response(200, DDG_HTML, { 'content-type': 'text/html; charset=utf-8' });
       if (host === 'lite.duckduckgo.com') return response(503, 'lite down');
       if (host === 'en.wikipedia.org' || host === 'zh.wikipedia.org') return jsonResponse({ query: { search: [] } });
       if (host === 'search.brave.com') return response(200, BRAVE_HTML, { 'content-type': 'text/html; charset=utf-8' });
       if (host === 'www.mojeek.com') return response(200, MOJEEK_HTML, { 'content-type': 'text/html; charset=utf-8' });
       if (host === 'www.google.com') return response(200, GOOGLE_HTML, { 'content-type': 'text/html; charset=utf-8' });
-      if (host === 'search.marginalia.nu') return response(200, MARGINALIA_HTML, { 'content-type': 'text/html; charset=utf-8' });
+      if (host === 'marginalia-search.com') return response(200, MARGINALIA_HTML, { 'content-type': 'text/html; charset=utf-8' });
       throw new Error(`unexpected transport call: ${req.url.href}`);
     };
   }
 
   test('auto 并发查询全部已启用引擎并 RRF 融合：多源共享结果排最前、来源并集、单源失败不影响整体', async () => {
     const { service, calls } = makeService(standardHandler());
+    service.updateConfig({ engines: engineFlags(['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek']) });
     const res = await service.search({ query: '  starup   search  ', fetchPages: 0 });
     expect(res.query).toBe('starup search');
     expect(res.usedEngines).toEqual(['bing-rss', 'duckduckgo', 'brave-html', 'mojeek']);
@@ -1376,11 +1540,13 @@ describe('WebSearchService 并发多源召回、RRF 融合与引擎健康', () =
       }),
       { breaker, now: () => now }
     );
+    service.updateConfig({ engines: engineFlags(['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek']) });
     const before = service.engineHealth();
     expect(before.map((h) => h.engine)).toEqual(WEB_SEARCH_ENGINES);
     expect(before.find((h) => h.engine === 'bing-rss')).toMatchObject({
       enabled: true,
       open: false,
+      status: 'unverified',
       failures: 0,
       lastError: null,
       calls: 0,
@@ -1394,11 +1560,12 @@ describe('WebSearchService 并发多源召回、RRF 融合与引擎健康', () =
     now += 250;
     const health: WebSearchEngineHealth[] = service.engineHealth();
     const bing = health.find((h) => h.engine === 'bing-rss')!;
-    expect(bing).toMatchObject({ enabled: true, open: false, failures: 1, calls: 1 });
+    expect(bing).toMatchObject({ enabled: true, open: false, status: 'failing', failures: 1, calls: 1 });
     expect(bing.lastError).toContain('Bing RSS 返回 HTTP 503');
     expect(bing.lastErrorAt).toBe(500_000);
     const ddg = health.find((h) => h.engine === 'duckduckgo')!;
     expect(ddg.failures).toBe(0);
+    expect(ddg.status).toBe('healthy');
     expect(ddg.calls).toBe(1);
     expect(ddg.avgLatencyMs).toBe(0);
     expect(ddg.lastSuccessAt).toBe(500_000);
@@ -1408,12 +1575,13 @@ describe('WebSearchService 并发多源召回、RRF 融合与引擎健康', () =
       await service.search({ query: 'health probe', fetchPages: 0 });
     }
     const bingOpen = service.engineHealth().find((h) => h.engine === 'bing-rss')!;
-    expect(bingOpen).toMatchObject({ open: true, failures: 3 });
+    expect(bingOpen).toMatchObject({ open: true, status: 'open', failures: 3 });
     expect(bingOpen.lastError).toContain('Bing RSS 返回 HTTP 503');
   });
 
   test('所有引擎失败返回 all_failed（逐引擎原因，工具 error 友好）', async () => {
     const { service, calls } = makeService(() => response(503, 'down'));
+    service.updateConfig({ engines: engineFlags(['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek']) });
     await expect(service.search({ query: 'anything', fetchPages: 0 })).rejects.toMatchObject({ code: 'all_failed' });
     calls.length = 0;
     const err = (await service.search({ query: 'anything', fetchPages: 0 }).catch((e: unknown) => e)) as WebSearchError;
@@ -1430,7 +1598,7 @@ describe('WebSearchService 并发多源召回、RRF 融合与引擎健康', () =
     expect(tool.result).toBeUndefined();
   });
 
-  test('模式与引擎开关：显式引擎只查该引擎；keyless 只查经典三源；关闭的引擎不发请求', async () => {
+  test('模式与引擎开关：显式引擎只查该引擎；keyless 只查免密钥网页双源；关闭的引擎不发请求', async () => {
     // 显式 mojeek
     const mojeek = makeService(standardHandler());
     mojeek.service.updateConfig({ mode: 'mojeek' });
@@ -1444,14 +1612,14 @@ describe('WebSearchService 并发多源召回、RRF 融合与引擎健康', () =
       'https://shared.example/doc',
     ]);
 
-    // keyless：只查 bing / ddg / wikipedia
+    // keyless：只查 Bing 网页版 / 360
     const keyless = makeService(standardHandler());
     keyless.service.updateConfig({ mode: 'keyless' });
     const r2 = await keyless.service.search({ query: 'classic', fetchPages: 0 });
     expect(keyless.calls.map((c) => c.url.hostname).sort()).toEqual(
-      ['www.bing.com', 'html.duckduckgo.com', 'en.wikipedia.org'].sort()
+      ['www.bing.com', 'www.so.com'].sort()
     );
-    expect(r2.usedEngines).toEqual(['bing-rss', 'duckduckgo']);
+    expect(r2.usedEngines).toEqual(['bing-html', 'so360']);
 
     // auto + 只开启 google-html / marginalia
     const alt = makeService(standardHandler());
@@ -1459,7 +1627,7 @@ describe('WebSearchService 并发多源召回、RRF 融合与引擎健康', () =
     const view = alt.service.getConfig();
     expect(view.activeChain).toEqual(['google-html', 'marginalia']);
     const r3 = await alt.service.search({ query: 'alt engines', fetchPages: 0 });
-    expect(alt.calls.map((c) => c.url.hostname).sort()).toEqual(['search.marginalia.nu', 'www.google.com'].sort());
+    expect(alt.calls.map((c) => c.url.hostname).sort()).toEqual(['marginalia-search.com', 'www.google.com'].sort());
     expect(r3.usedEngines).toEqual(['google-html', 'marginalia']);
     expect(r3.results.map((r) => r.url)).toEqual([
       'https://google-target.example/a',
@@ -1473,6 +1641,61 @@ describe('WebSearchService 并发多源召回、RRF 融合与引擎健康', () =
     noBing.service.updateConfig({ engines: engineFlags(['duckduckgo', 'mojeek']) });
     await noBing.service.search({ query: 'skip bing', fetchPages: 0 });
     expect(noBing.calls.some((c) => c.url.hostname === 'www.bing.com')).toBe(false);
+  });
+
+  test('新增引擎：Bing 网页版 / 百度 / 360 发出各自查询参数并正确解析', async () => {
+    const bing = makeService(standardHandler());
+    bing.service.updateConfig({ mode: 'bing-html' });
+    const r1 = await bing.service.search({ query: 'bing q', freshness: 'week', maxResults: 4, fetchPages: 0 });
+    expect(r1.provider).toBe('bing-html');
+    expect(r1.usedEngines).toEqual(['bing-html']);
+    expect(bing.calls).toHaveLength(1);
+    const u1 = bing.calls[0].url;
+    expect(u1.hostname).toBe('www.bing.com');
+    expect(u1.searchParams.get('format')).toBeNull();
+    expect(u1.searchParams.get('q')).toBe('bing q');
+    expect(u1.searchParams.get('count')).toBe('10');
+    expect(u1.searchParams.get('filters')).toBe('ex1:"ez2"');
+    expect(r1.results.map((r) => r.url)).toEqual(['https://bing-one.example/doc', 'https://shared.example/doc']);
+
+    const baidu = makeService(standardHandler());
+    baidu.service.updateConfig({ mode: 'baidu' });
+    const r2 = await baidu.service.search({ query: '百度 查询', maxResults: 5, fetchPages: 0 });
+    expect(r2.provider).toBe('baidu');
+    expect(r2.usedEngines).toEqual(['baidu']);
+    const u2 = baidu.calls[0].url;
+    expect(u2.hostname).toBe('www.baidu.com');
+    expect(u2.searchParams.get('wd')).toBe('百度 查询');
+    expect(u2.searchParams.get('rn')).toBe('10');
+    expect(u2.searchParams.get('ie')).toBe('utf-8');
+    expect(r2.results.map((r) => r.url)).toEqual(['https://baidu-one.example/a', 'https://shared.example/doc']);
+
+    const so360 = makeService(standardHandler());
+    so360.service.updateConfig({ mode: 'so360' });
+    const r3 = await so360.service.search({ query: '360 查询', fetchPages: 0 });
+    expect(r3.provider).toBe('so360');
+    expect(r3.usedEngines).toEqual(['so360']);
+    const u3 = so360.calls[0].url;
+    expect(u3.hostname).toBe('www.so.com');
+    expect(u3.searchParams.get('q')).toBe('360 查询');
+    expect(r3.results.map((r) => r.url)).toEqual(['https://so-one.example/a', 'https://shared.example/doc']);
+  });
+
+  test('新引擎遇反爬/验证页时给出明确失败原因（不再误报“无可用结果”）', async () => {
+    const blocked = makeService(() =>
+      response(200, '<html><head><title>百度安全验证</title></head><body>请完成安全验证</body></html>', {
+        'content-type': 'text/html; charset=utf-8',
+      })
+    );
+    blocked.service.updateConfig({ mode: 'baidu' });
+    const err = (await blocked.service.search({ query: 'q', fetchPages: 0 }).catch((e: unknown) => e)) as WebSearchError;
+    expect(err.code).toBe('all_failed');
+    expect(err.message).toContain('百度 返回了反爬/验证页面');
+
+    const ok = makeService(standardHandler());
+    ok.service.updateConfig({ mode: 'bing-html' });
+    const res = await ok.service.search({ query: 'q', fetchPages: 0 });
+    expect(res.results.length).toBeGreaterThan(0);
   });
 });
 
@@ -1678,6 +1901,7 @@ describe('WebSearchService 参数映射、站点过滤、正文抓取、并发�
       },
       { now: () => now, breaker }
     );
+    service.updateConfig({ engines: engineFlags(['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek']) });
     for (let i = 0; i < 3; i += 1) {
       await expect(service.search({ query: 'q', fetchPages: 0 })).rejects.toMatchObject({ code: 'all_failed' });
     }

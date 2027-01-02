@@ -1779,6 +1779,9 @@ export interface GitFileDiff {
 /** 搜索引擎 id：可并发多源召回后做 RRF 融合；deepseek 复用 DeepSeek 搜索 API（需单独配置密钥）。 */
 export type WebSearchEngineId =
   | 'deepseek'
+  | 'bing-html'
+  | 'baidu'
+  | 'so360'
   | 'bing-rss'
   | 'duckduckgo'
   | 'wikipedia'
@@ -1787,7 +1790,7 @@ export type WebSearchEngineId =
   | 'marginalia'
   | 'google-html';
 
-/** 搜索模式：auto 并发查询全部已启用引擎；keyless 仅经典免费三源；其余为只查指定引擎。 */
+/** 搜索模式：auto 并发查询全部已启用引擎；keyless 仅免密钥网页双源（Bing 网页版 / 360 搜索）；其余为只查指定引擎。 */
 export type WebSearchProviderId = 'auto' | 'keyless' | WebSearchEngineId;
 
 /** GET /api/web-search/config 与 PUT /api/web-search/config 的响应。 */

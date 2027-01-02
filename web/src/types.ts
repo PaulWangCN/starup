@@ -216,6 +216,8 @@ export type {
 export interface WebSearchEngineHealth {
   engine: string;
   enabled: boolean;
+  /** 健康状态：unverified=本进程尚未调用，healthy=最近一次成功，failing=最近一次失败，open=连续失败熔断中。 */
+  status: 'unverified' | 'healthy' | 'failing' | 'open';
   open: boolean;
   failures: number;
   lastError: string | null;

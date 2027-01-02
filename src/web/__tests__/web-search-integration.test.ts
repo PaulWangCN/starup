@@ -238,6 +238,9 @@ describe('联网搜索 HTTP API：配置读写、引擎开关与连通性测试'
   const secret = 'tvly-TOP-SECRET-0123456789-abcd';
   const ALL_OFF = {
     deepseek: false,
+    'bing-html': false,
+    baidu: false,
+    so360: false,
     'bing-rss': false,
     duckduckgo: false,
     wikipedia: false,
@@ -279,13 +282,34 @@ describe('联网搜索 HTTP API：配置读写、引擎开关与连通性测试'
           // 上游错误里混入令牌与 key：接口响应必须脱敏
           throw new Error(`上游失败：Bearer ${secret} api_key=leak123456`);
         }
-        if (host === 'www.bing.com') {
+        if (host === 'www.bing.com' && req.url.searchParams.has('format')) {
           return fakeResponse(
             200,
             '<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>Bing</title>' +
               '<item><title>Node.js 官网</title><link>https://nodejs.org/</link><description>Node.js 运行时</description></item>' +
               '</channel></rss>',
             { 'content-type': 'application/rss+xml; charset=utf-8' }
+          );
+        }
+        if (host === 'www.bing.com') {
+          return fakeResponse(
+            200,
+            '<html><body><ol><li class="b_algo"><h2><a href="https://bing-html.example/">Bing 网页结果</a></h2><p class="b_lineclamp2">Bing 网页摘要</p></li></ol></body></html>',
+            { 'content-type': 'text/html; charset=utf-8' }
+          );
+        }
+        if (host === 'www.baidu.com') {
+          return fakeResponse(
+            200,
+            '<html><body><div class="result c-container" mu="https://baidu.example/"><h3><a href="https://www.baidu.com/link?url=x">百度结果</a></h3><span class="summary-text_1">百度摘要</span></div></body></html>',
+            { 'content-type': 'text/html; charset=utf-8' }
+          );
+        }
+        if (host === 'www.so.com') {
+          return fakeResponse(
+            200,
+            '<html><body><ul><li class="res-list"><h3 class="res-title"><a href="https://www.so.com/link?m=x" data-mdurl="https://so.example/">360 结果</a></h3><p class="res-list-summary">360 摘要</p></li></ul></body></html>',
+            { 'content-type': 'text/html; charset=utf-8' }
           );
         }
         return fakeResponse(503, 'down');
@@ -340,15 +364,18 @@ describe('联网搜索 HTTP API：配置读写、引擎开关与连通性测试'
       proxyUrl: '',
       engines: {
         deepseek: true,
-        'bing-rss': true,
-        duckduckgo: true,
-        wikipedia: true,
-        'brave-html': true,
-        mojeek: true,
+        'bing-html': true,
+        baidu: false,
+        so360: true,
+        'bing-rss': false,
+        duckduckgo: false,
+        wikipedia: false,
+        'brave-html': false,
+        mojeek: false,
         'google-html': false,
         marginalia: false,
       },
-      activeChain: ['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek'],
+      activeChain: ['bing-html', 'so360'],
       configError: null,
       hasDeepseekKey: false,
     });
@@ -385,11 +412,14 @@ describe('联网搜索 HTTP API：配置读写、引擎开关与连通性测试'
     expect(view.data.mode).toBe('auto');
     expect(view.data.engines).toEqual({
       deepseek: true,
-      'bing-rss': true,
-      duckduckgo: true,
-      wikipedia: true,
-      'brave-html': true,
-      mojeek: true,
+      'bing-html': true,
+      baidu: false,
+      so360: true,
+      'bing-rss': false,
+      duckduckgo: false,
+      wikipedia: false,
+      'brave-html': false,
+      mojeek: false,
       'google-html': false,
       marginalia: false,
     });
@@ -417,7 +447,15 @@ describe('联网搜索 HTTP API：配置读写、引擎开关与连通性测试'
     const rawStored = store.getSetting('web_search_config') as string;
     expect(rawStored).not.toContain(secret);
     expect(rawStored).not.toContain('searxng');
-    expect(Object.keys(JSON.parse(rawStored)).sort()).toEqual(['engines', 'fetchPages', 'maxResults', 'mode', 'proxyUrl', 'timeoutMs']);
+    expect(Object.keys(JSON.parse(rawStored)).sort()).toEqual([
+      'engines',
+      'fetchPages',
+      'maxResults',
+      'mode',
+      'proxyUrl',
+      'revision',
+      'timeoutMs',
+    ]);
   });
 
   test('PUT 保存：引擎开关持久化到 web_search_config，响应不带旧字段，activeChain 反映开关', async () => {
@@ -441,7 +479,7 @@ describe('联网搜索 HTTP API：配置读写、引擎开关与连通性测试'
     expect(r.raw).not.toContain('searxng');
 
     const stored = JSON.parse(store.getSetting('web_search_config') as string);
-    expect(Object.keys(stored).sort()).toEqual(['engines', 'fetchPages', 'maxResults', 'mode', 'proxyUrl', 'timeoutMs']);
+    expect(Object.keys(stored).sort()).toEqual(['engines', 'fetchPages', 'maxResults', 'mode', 'proxyUrl', 'revision', 'timeoutMs']);
     expect(stored.engines).toEqual({ ...ALL_OFF, 'bing-rss': true });
 
     const g = await api('GET', '/web-search/config');
@@ -488,7 +526,7 @@ describe('联网搜索 HTTP API：配置读写、引擎开关与连通性测试'
     transportMode = 'ok';
   });
 
-  test('引擎开关与模式：全部关闭时给出 configError；显式引擎只查该引擎；keyless 只查经典三源', async () => {
+  test('引擎开关与模式：全部关闭时给出 configError；显式引擎只查该引擎；keyless 只查免密钥网页双源', async () => {
     // 全部关闭：auto 无可用引擎
     let r = await api('PUT', '/web-search/config', { mode: 'auto', engines: { ...ALL_OFF } });
     expect(r.status).toBe(200);
@@ -527,11 +565,21 @@ describe('联网搜索 HTTP API：配置读写、引擎开关与连通性测试'
     expect(calls[0].url.hostname).toBe('www.bing.com');
     expect(ok.raw).not.toContain(secret);
 
-    // keyless：只查经典三源（此处仅 bing-rss 开启，mojeek 虽开启但不属于 keyless）
-    r = await api('PUT', '/web-search/config', { mode: 'keyless', engines: { ...ALL_OFF, 'bing-rss': true, mojeek: true } });
+    // keyless：只查 Bing 网页版 / 360（百度、bing-rss、mojeek 虽开启但不属于 keyless）
+    r = await api('PUT', '/web-search/config', {
+      mode: 'keyless',
+      engines: { ...ALL_OFF, 'bing-html': true, baidu: true, so360: true, 'bing-rss': true, mojeek: true },
+    });
     expect(r.status).toBe(200);
     expect(r.data.mode).toBe('keyless');
-    expect(r.data.activeChain).toEqual(['bing-rss']);
+    expect(r.data.activeChain).toEqual(['bing-html', 'so360']);
     expect(r.data.configError).toBeNull();
+    calls.length = 0;
+    const keylessOk = await api('POST', '/web-search/test', {});
+    expect(keylessOk.status).toBe(200);
+    expect(keylessOk.data.ok).toBe(true);
+    expect(keylessOk.data.attempts).toHaveLength(2);
+    expect(keylessOk.data.attempts.every((a: any) => a.ok)).toBe(true);
+    expect(calls.map((c) => c.url.hostname).sort()).toEqual(['www.bing.com', 'www.so.com']);
   });
 });
