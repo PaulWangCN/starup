@@ -575,7 +575,7 @@ test('看板任务：创建即执行中、状态历史、排序与 worktree 清�
   expect(after.status).toBe(404);
 });
 
-test('MCP：OpenCode 导入、stdio 启停、工具发现/调用、注入与解绑', async () => {
+test('MCP：通用配置导入、stdio 启停、工具发现/调用、注入与解绑', async () => {
   const opencodeConfig = path.join(tmpBase, 'opencode.json');
   fs.writeFileSync(
     opencodeConfig,
@@ -595,27 +595,42 @@ test('MCP：OpenCode 导入、stdio 启停、工具发现/调用、注入与解�
   );
   process.env.OPENCODE_CONFIG = opencodeConfig;
 
-  const preview = await api('GET', '/mcp/import/opencode');
-  expect(preview.status).toBe(200);
-  expect(preview.data.available).toBe(true);
-  expect(preview.data.sourcePath).toBe(opencodeConfig);
-  expect(preview.data.candidates).toHaveLength(1);
-  const cand = preview.data.candidates[0];
+  const sources = await api('GET', '/mcp/import/sources');
+  expect(sources.status).toBe(200);
+  const opencodeSource = sources.data.sources.find((s: any) => s.id === 'opencode');
+  expect(opencodeSource).toBeTruthy();
+  expect(opencodeSource.label).toBe('OpenCode');
+  expect(opencodeSource.available).toBe(true);
+  expect(opencodeSource.paths).toEqual([opencodeConfig]);
+  expect(opencodeSource.candidates).toHaveLength(1);
+  const cand = opencodeSource.candidates[0];
   expect(cand.name).toBe('imported-echo');
   expect(cand.transport).toBe('stdio');
   expect(cand.command).toBe('node');
   expect(cand.args).toEqual(['x.js']);
   expect(cand.env).toEqual({ SAMPLE_FLAG: '1' });
   expect(cand.alreadyExists).toBe(false);
+  expect(cand.sourceId).toBe('opencode');
+  expect(cand.sourcePath).toBe(opencodeConfig);
 
-  const imported = await api('POST', '/mcp/import/opencode', {});
+  const preview = await api('POST', '/mcp/import/preview', { filePath: opencodeConfig });
+  expect(preview.status).toBe(200);
+  expect(preview.data.sourcePath).toBe(opencodeConfig);
+  expect(preview.data.candidates).toHaveLength(1);
+
+  const imported = await api('POST', '/mcp/import', { sourceId: 'opencode' });
   expect(imported.status).toBe(200);
   expect(imported.data.imported).toHaveLength(1);
+  expect(imported.data.skipped).toEqual([]);
   const imp = imported.data.imported[0];
   expect(imp.name).toBe('imported-echo');
   expect(imp.enabled).toBe(true);
   expect(imp.autoStart).toBe(false);
   expect(imp.runtime.status).toBe('stopped');
+  const again = await api('POST', '/mcp/import', { sourceId: 'opencode' });
+  expect(again.status).toBe(200);
+  expect(again.data.imported).toEqual([]);
+  expect(again.data.skipped).toEqual(['imported-echo']);
   await api('DELETE', `/mcp/${imp.id}`);
 
   const created = await api('POST', '/mcp', {
