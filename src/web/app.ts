@@ -59,9 +59,10 @@ import type { KnowledgeDocumentDetailResponse, KnowledgeListResponse } from '../
 import {
   McpManager,
   buildMcpRow,
-  importOpencodeServers,
-  opencodeConfigPath,
-  readOpencodeMcp,
+  importMcpServers,
+  listMcpImportSources,
+  previewMcpImport,
+  summarizeMcpImportSources,
 } from './mcp';
 import { MAX_MAX_ITERATIONS, MIN_MAX_ITERATIONS, WebRunner, resolveMaxIterations } from './runner';
 import { WorkflowOrchestrator } from './orchestrator';
@@ -75,6 +76,7 @@ import { catalogView } from './providerCatalog';
 import { WebMemoryService } from './memory';
 import { SpeechService } from './speech';
 import { UsageService } from './usage';
+import { QuotaService } from './quota';
 import { buildCostReport, redactCostReport, renderCostReportCsv, renderCostReportMarkdown } from './costReport';
 import { LLMService } from '../core/llm/LLMService';
 import { resolveEffectiveModel, resolveSubagentModel, resolveUtilityModel } from './providers';
@@ -257,6 +259,7 @@ export function createWebApp(
   store.expireStaleQuestions();
   const memorySvc = new WebMemoryService(store);
   const usageSvc = new UsageService(store);
+  const quotaSvc = new QuotaService(store);
   const speechSvc = new SpeechService(store);
   const contextSvc = runner.contextService;
   const scheduleSvc = new ScheduleService(store, runner, orchestrator, (entity, id) => broadcast(entity, id));
@@ -1451,6 +1454,17 @@ export function createWebApp(
     })
   );
 
+  // 默认模型厂家的套餐额度状态（当前仅 OpenCode Go）；只读快照，不走 READ_CACHE 白名单。
+  app.get(
+    '/api/quota',
+    h(async (req: any, res: any) => {
+      const configId = typeof req.query?.configId === 'string' && req.query.configId.trim() ? req.query.configId.trim() : undefined;
+      const refreshRaw = String(req.query?.refresh ?? '').toLowerCase();
+      const refresh = refreshRaw === '1' || refreshRaw === 'true';
+      res.json(await quotaSvc.getStatus({ configId, refresh }));
+    })
+  );
+
   // 2.6 成本归因报表：按任务 / Agent / 模型 / 来源聚合，并附带未定价与预算告警（只读）。
   app.get(
     '/api/cost-report',
@@ -2095,20 +2109,36 @@ export function createWebApp(
   });
 
   // 必须在 /api/mcp/:id 之前注册
-  app.get('/api/mcp/import/opencode', (req: any, res: any) => {
-    res.json(readOpencodeMcp(store));
+  app.get('/api/mcp/import/sources', (req: any, res: any) => {
+    res.json({ sources: listMcpImportSources(store) });
   });
 
   app.post(
-    '/api/mcp/import/opencode',
+    '/api/mcp/import/preview',
     h((req: any, res: any) => {
-      const names = Array.isArray(req.body?.names)
-        ? req.body.names.filter((n: any) => typeof n === 'string')
+      const body = req.body || {};
+      const filePath = typeof body.filePath === 'string' ? body.filePath : undefined;
+      const content = typeof body.content === 'string' ? body.content : undefined;
+      res.json(previewMcpImport(store, { filePath, content }));
+    })
+  );
+
+  app.post(
+    '/api/mcp/import',
+    h((req: any, res: any) => {
+      const body = req.body || {};
+      const names = Array.isArray(body.names)
+        ? body.names.filter((n: any) => typeof n === 'string')
         : undefined;
-      const rows = importOpencodeServers(store, names);
+      const { imported: rows, skipped } = importMcpServers(store, {
+        sourceId: typeof body.sourceId === 'string' ? body.sourceId : undefined,
+        filePath: typeof body.filePath === 'string' ? body.filePath : undefined,
+        content: typeof body.content === 'string' ? body.content : undefined,
+        names,
+      });
       const imported = rows.map((r) => mcp.getServer(store.getMcpRow(r.id) as any));
-      broadcast('mcp');
-      res.json({ imported });
+      if (imported.length > 0) broadcast('mcp');
+      res.json({ imported, skipped });
     })
   );
 
@@ -2201,14 +2231,12 @@ export function createWebApp(
     const def = defaultWorktreeRoot(store.dataDir);
     const root = getWorktreeRoot(store);
     const execPolicy = loadExecPolicy(store);
-    const cfgPath = opencodeConfigPath();
     return {
       worktreeRoot: root,
       defaultWorktreeRoot: def,
       dataDir: store.dataDir,
       version,
-      opencodeConfigPath: cfgPath,
-      opencodeConfigAvailable: fs.existsSync(cfgPath),
+      mcpImportSummary: summarizeMcpImportSources(store),
       isDefaultWorktreeRoot:
         path.resolve(def).toLowerCase() === path.resolve(root).toLowerCase(),
       // 风险驱动默认：交互式新任务不再一律先审计划；显式设为 always 时仍要求先确认（设置界面会回显 always）。

@@ -233,7 +233,7 @@ export function McpPage({ embedded = false }: { embedded?: boolean } = {}) {
         <RefreshCw aria-hidden="true" size={15} />
       </IconButton>
       <Button variant="secondary" icon={<Download aria-hidden="true" size={14} />} onClick={() => setImportOpen(true)}>
-        从 OpenCode 导入
+        导入
       </Button>
       <Button variant="primary" icon={<Plus aria-hidden="true" size={15} />} onClick={openCreate}>
         添加服务
@@ -313,14 +313,14 @@ export function McpPage({ embedded = false }: { embedded?: boolean } = {}) {
           <EmptyState
             icon={<Plug aria-hidden="true" size={28} />}
             title="还没有 MCP 服务"
-            description="MCP 服务为 Agent 提供外部工具（文件系统、数据库、搜索等）。添加 stdio 本地服务或 HTTP / SSE 远端服务，也可以从 OpenCode 配置一键导入。"
+            description="MCP 服务为 Agent 提供外部工具（文件系统、数据库、搜索等）。添加 stdio 本地服务或 HTTP / SSE 远端服务，也可以从已有客户端配置或 JSON 导入。"
             action={
               <div className="empty-actions">
                 <Button variant="primary" icon={<Plus aria-hidden="true" size={15} />} onClick={openCreate}>
                   添加服务
                 </Button>
                 <Button variant="secondary" icon={<Download aria-hidden="true" size={14} />} onClick={() => setImportOpen(true)}>
-                  从 OpenCode 导入
+                  导入
                 </Button>
               </div>
             }

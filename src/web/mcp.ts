@@ -46,7 +46,17 @@ interface LiveServer {
   pid: number | null;
 }
 
-export interface McpCandidate {
+export type McpImportSourceId =
+  | 'opencode'
+  | 'claude-code'
+  | 'claude-desktop'
+  | 'cursor'
+  | 'windsurf'
+  | 'vscode'
+  | 'gemini-cli'
+  | 'codex';
+
+export interface McpImportCandidate {
   name: string;
   transport: McpTransport;
   command?: string;
@@ -56,21 +66,26 @@ export interface McpCandidate {
   url?: string;
   headers?: Record<string, string>;
   alreadyExists: boolean;
-}
-
-export interface OpencodeImportView {
+  sourceId: string;
   sourcePath: string;
+}
+
+export interface McpImportSource {
+  id: McpImportSourceId;
+  label: string;
   available: boolean;
-  candidates: McpCandidate[];
+  paths: string[];
+  candidates: McpImportCandidate[];
+  error?: string;
 }
 
-export function opencodeConfigPath(): string {
-  const envPath = process.env.OPENCODE_CONFIG;
-  if (envPath && envPath.trim()) return path.resolve(envPath.trim());
-  return path.join(os.homedir(), '.config', 'opencode', 'opencode.json');
+export interface McpImportSummary {
+  total: number;
+  available: number;
+  labels: string[];
 }
 
-/** 去掉 JSONC 注释与尾随逗号（仅用于读取用户手写的 opencode 配置）。 */
+/** 去掉 JSONC 注释与尾随逗号（用于读取各类客户端手写的 JSON/JSONC 配置）。 */
 function parseJsonLoose(text: string): any {
   let out = '';
   let inStr = false;
@@ -118,62 +133,592 @@ function toStrRecord(v: any): Record<string, string> {
   return out;
 }
 
-function candidateFromOpencode(name: string, cfg: any, existingNames: Set<string>): McpCandidate | null {
-  if (!cfg || typeof cfg !== 'object') return null;
-  if (cfg.enabled === false) return null;
-  const rawType = String(cfg.type ?? cfg.transport ?? '').toLowerCase();
-  if (rawType === 'local' || rawType === 'stdio') {
+function candidateFromConfig(
+  name: string,
+  cfg: any,
+  existingNames: Set<string>,
+  sourceId: string,
+  sourcePath: string
+): McpImportCandidate | null {
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return null;
+  if (cfg.enabled === false || cfg.disabled === true) return null;
+  const rawType = String(cfg.type ?? cfg.transport ?? '').trim().toLowerCase();
+  const rawUrl = cfg.url ?? cfg.httpUrl;
+  const hasUrl = typeof rawUrl === 'string' ? rawUrl.trim() !== '' : rawUrl !== undefined && rawUrl !== null;
+  let transport: McpTransport | null = null;
+  if (rawType === 'local' || rawType === 'stdio') transport = 'stdio';
+  else if (rawType === 'sse') transport = 'sse';
+  else if (
+    rawType === 'remote' ||
+    rawType === 'http' ||
+    rawType === 'streamable-http' ||
+    rawType === 'streamablehttp'
+  ) {
+    transport = 'http';
+  } else if (!rawType) {
+    if (cfg.command !== undefined) transport = 'stdio';
+    else if (hasUrl) {
+      const urlStr = String(rawUrl).trim();
+      // httpUrl 明确表示 Streamable HTTP；url 结尾 /sse 视为 SSE
+      transport = cfg.url === undefined || cfg.url === null ? 'http' : /\/sse\/?$/i.test(urlStr) ? 'sse' : 'http';
+    }
+  } else {
+    return null;
+  }
+  const base = { name, alreadyExists: existingNames.has(name.toLowerCase()), sourceId, sourcePath };
+  if (transport === 'stdio') {
     const commandArr = Array.isArray(cfg.command) ? cfg.command.map((x: any) => String(x)) : [];
-    const command = commandArr.length > 0 ? commandArr[0] : typeof cfg.command === 'string' ? cfg.command : '';
+    const command = commandArr.length > 0 ? commandArr[0] : typeof cfg.command === 'string' ? cfg.command.trim() : '';
     if (!command) return null;
-    const args = commandArr.length > 0 ? commandArr.slice(1) : Array.isArray(cfg.args) ? cfg.args.map((x: any) => String(x)) : [];
+    const args =
+      commandArr.length > 0
+        ? commandArr.slice(1)
+        : Array.isArray(cfg.args)
+          ? cfg.args.map((x: any) => String(x))
+          : [];
     return {
-      name,
+      ...base,
       transport: 'stdio',
       command,
       args,
       cwd: typeof cfg.cwd === 'string' ? cfg.cwd : '',
-      env: toStrRecord(cfg.environment ?? cfg.env),
-      alreadyExists: existingNames.has(name),
+      env: toStrRecord(cfg.env ?? cfg.environment),
     };
   }
-  if (rawType === 'remote' || rawType === 'http' || rawType === 'streamable-http' || rawType === 'streamablehttp' || rawType === 'streamableHttp'.toLowerCase()) {
-    if (!cfg.url) return null;
-    return {
-      name,
-      transport: 'http',
-      url: String(cfg.url),
-      headers: toStrRecord(cfg.headers),
-      alreadyExists: existingNames.has(name),
-    };
-  }
-  if (rawType === 'sse') {
-    if (!cfg.url) return null;
-    return { name, transport: 'sse', url: String(cfg.url), headers: toStrRecord(cfg.headers), alreadyExists: existingNames.has(name) };
-  }
-  return null;
+  if (!hasUrl || (transport !== 'http' && transport !== 'sse')) return null;
+  return {
+    ...base,
+    transport,
+    url: String(rawUrl).trim(),
+    headers: toStrRecord(cfg.headers ?? cfg.http_headers),
+  };
 }
 
-/** 扫描 OpenCode 的 mcp 配置，生成可在本应用预填的候选（不自动启动、不写盘）。 */
-export function readOpencodeMcp(store: WebStore): OpencodeImportView {
-  const sourcePath = opencodeConfigPath();
-  if (!fs.existsSync(sourcePath)) return { sourcePath, available: false, candidates: [] };
-  let parsed: any;
-  try {
-    parsed = parseJsonLoose(fs.readFileSync(sourcePath, 'utf8'));
-  } catch {
-    return { sourcePath, available: true, candidates: [] };
+/** 去掉 TOML 行内注释（字符串内的 # 保留）。 */
+function stripTomlComment(line: string): string {
+  let inDq = false;
+  let inSq = false;
+  let esc = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (inDq) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inDq = false;
+      continue;
+    }
+    if (inSq) {
+      if (c === "'") inSq = false;
+      continue;
+    }
+    if (c === '"') {
+      inDq = true;
+      continue;
+    }
+    if (c === "'") {
+      inSq = true;
+      continue;
+    }
+    if (c === '#') return line.slice(0, i);
   }
-  const existingNames = new Set(store.listMcpRows().map((r) => r.name));
-  const candidates: McpCandidate[] = [];
-  const servers = parsed?.mcp?.servers ?? parsed?.mcp;
-  if (servers && typeof servers === 'object' && !Array.isArray(servers)) {
-    for (const [name, cfg] of Object.entries(servers)) {
-      const c = candidateFromOpencode(name, cfg, existingNames);
-      if (c) candidates.push(c);
+  return line;
+}
+
+/** 拆分 TOML 点路径（尊重引号内的点）。 */
+function splitTomlPath(raw: string): string[] {
+  const parts: string[] = [];
+  let cur = '';
+  let quote: string | null = null;
+  let esc = false;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i];
+    if (quote) {
+      if (quote === '"' && esc) {
+        cur += c;
+        esc = false;
+        continue;
+      }
+      if (quote === '"' && c === '\\') {
+        esc = true;
+        continue;
+      }
+      if (c === quote) {
+        quote = null;
+        continue;
+      }
+      cur += c;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      quote = c;
+      continue;
+    }
+    if (c === '.') {
+      parts.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += c;
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts.filter((p) => p.length > 0);
+}
+
+/** 找一行里顶层的 =（不在引号内）。 */
+function findTopLevelEq(line: string): number {
+  let inDq = false;
+  let inSq = false;
+  let esc = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (inDq) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inDq = false;
+      continue;
+    }
+    if (inSq) {
+      if (c === "'") inSq = false;
+      continue;
+    }
+    if (c === '"') inDq = true;
+    else if (c === "'") inSq = true;
+    else if (c === '=') return i;
+  }
+  return -1;
+}
+
+function tomlValueComplete(text: string): boolean {
+  let depth = 0;
+  let inDq = false;
+  let inSq = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inDq) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inDq = false;
+      continue;
+    }
+    if (inSq) {
+      if (c === "'") inSq = false;
+      continue;
+    }
+    if (c === '"') inDq = true;
+    else if (c === "'") inSq = true;
+    else if (c === '[' || c === '{') depth++;
+    else if (c === ']' || c === '}') depth--;
+  }
+  return depth <= 0 && !inDq && !inSq;
+}
+
+function ensurePath(target: any, parts: string[]): any {
+  let cur = target;
+  for (const k of parts) {
+    if (!cur[k] || typeof cur[k] !== 'object' || Array.isArray(cur[k])) cur[k] = {};
+    cur = cur[k];
+  }
+  return cur;
+}
+
+function setPath(target: any, parts: string[], value: any): void {
+  if (parts.length === 0) return;
+  const parent = ensurePath(target, parts.slice(0, -1));
+  parent[parts[parts.length - 1]] = value;
+}
+
+/** 解析 TOML 值子集：字符串、布尔、数字、字符串数组、内联表。 */
+function parseTomlValue(input: string): any {
+  let i = 0;
+  const n = input.length;
+  const skipWs = () => {
+    while (i < n && /\s/.test(input[i])) i++;
+  };
+  const parseString = (): string => {
+    const quote = input[i++];
+    let out = '';
+    while (i < n) {
+      const c = input[i++];
+      if (quote === "'") {
+        if (c === "'") return out;
+        out += c;
+        continue;
+      }
+      if (c === '\\') {
+        const e = input[i++] ?? '';
+        if (e === 'n') out += '\n';
+        else if (e === 't') out += '\t';
+        else if (e === 'r') out += '\r';
+        else out += e;
+        continue;
+      }
+      if (c === '"') return out;
+      out += c;
+    }
+    throw new Error('TOML 字符串未闭合');
+  };
+  const parseArray = (): any[] => {
+    i++;
+    const arr: any[] = [];
+    for (;;) {
+      skipWs();
+      if (i >= n) throw new Error('TOML 数组未闭合');
+      if (input[i] === ']') {
+        i++;
+        return arr;
+      }
+      arr.push(parseVal());
+      skipWs();
+      if (input[i] === ',') {
+        i++;
+        continue;
+      }
+      if (input[i] === ']') {
+        i++;
+        return arr;
+      }
+      throw new Error('TOML 数组格式错误');
+    }
+  };
+  const parseInlineTable = (): Record<string, any> => {
+    i++;
+    const obj: Record<string, any> = {};
+    for (;;) {
+      skipWs();
+      if (i >= n) throw new Error('TOML 内联表未闭合');
+      if (input[i] === '}') {
+        i++;
+        return obj;
+      }
+      const start = i;
+      while (i < n && input[i] !== '=' && input[i] !== '}') i++;
+      const keyRaw = input.slice(start, i).trim();
+      if (!keyRaw || input[i] !== '=') throw new Error('TOML 内联表格式错误');
+      i++;
+      const val = parseVal();
+      setPath(obj, splitTomlPath(keyRaw), val);
+      skipWs();
+      if (input[i] === ',') {
+        i++;
+        continue;
+      }
+      if (input[i] === '}') {
+        i++;
+        return obj;
+      }
+      throw new Error('TOML 内联表格式错误');
+    }
+  };
+  const parseVal = (): any => {
+    skipWs();
+    if (i >= n) return '';
+    const c = input[i];
+    if (c === '"' || c === "'") return parseString();
+    if (c === '[') return parseArray();
+    if (c === '{') return parseInlineTable();
+    const start = i;
+    while (i < n && !/[,}\]]/.test(input[i])) i++;
+    const raw = input.slice(start, i).trim();
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+    if (/^[+-]?\d+$/.test(raw)) return parseInt(raw, 10);
+    if (/^[+-]?\d*\.\d+$/.test(raw)) return parseFloat(raw);
+    return raw;
+  };
+  return parseVal();
+}
+
+/** 小型 TOML 子集解析器：支持 [mcp_servers.<name>]、[mcp_servers.<name>.env] 与常见标量/数组/内联表。 */
+function parseTomlLoose(text: string): any {
+  const root: any = {};
+  let tablePath: string[] = [];
+  const rawLines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  for (let li = 0; li < rawLines.length; li++) {
+    const line = stripTomlComment(rawLines[li]).trim();
+    if (!line) continue;
+    if (line.startsWith('[')) {
+      const isArrayTable = line.startsWith('[[');
+      const end = isArrayTable ? line.indexOf(']]') : line.lastIndexOf(']');
+      if (end > 0) {
+        tablePath = splitTomlPath(line.slice(isArrayTable ? 2 : 1, end));
+        ensurePath(root, tablePath);
+        continue;
+      }
+    }
+    const eq = findTopLevelEq(line);
+    if (eq < 0) continue;
+    const keyParts = splitTomlPath(line.slice(0, eq).trim());
+    if (keyParts.length === 0) continue;
+    let valueText = line.slice(eq + 1).trim();
+    while (!tomlValueComplete(valueText) && li + 1 < rawLines.length) {
+      li++;
+      const next = stripTomlComment(rawLines[li]).trim();
+      if (next) valueText += ' ' + next;
+    }
+    if (!valueText) continue;
+    try {
+      setPath(root, [...tablePath, ...keyParts], parseTomlValue(valueText));
+    } catch {
+      /* 单行解析失败时跳过，不影响其它条目 */
     }
   }
-  return { sourcePath, available: true, candidates };
+  return root;
+}
+
+function looksLikeToml(text: string, filePath?: string): boolean {
+  if (filePath && /\.toml$/i.test(filePath)) return true;
+  const trimmed = text.replace(/^\uFEFF/, '').trimStart();
+  if (!trimmed.startsWith('{') && /\[\s*mcp_servers\b/i.test(trimmed)) return true;
+  return false;
+}
+
+function parseConfigText(text: string, filePath?: string): any {
+  return looksLikeToml(text, filePath) ? parseTomlLoose(text) : parseJsonLoose(text);
+}
+
+/** 从已解析配置里按常见结构识别服务器条目（mcpServers / mcp.servers / mcp / servers / context_servers / mcp_servers）。 */
+function collectServerEntries(parsed: any, includeProjects = false): Array<[string, any]> {
+  const out: Array<[string, any]> = [];
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
+  const pushMap = (obj: any) => {
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+    for (const [name, cfg] of Object.entries(obj)) out.push([name, cfg]);
+  };
+  pushMap(parsed.mcpServers);
+  if (parsed.mcp && typeof parsed.mcp === 'object' && !Array.isArray(parsed.mcp)) {
+    if (parsed.mcp.servers && typeof parsed.mcp.servers === 'object') pushMap(parsed.mcp.servers);
+    else pushMap(parsed.mcp);
+  }
+  pushMap(parsed.servers);
+  pushMap(parsed.context_servers);
+  pushMap(parsed.mcp_servers);
+  if (includeProjects && parsed.projects && typeof parsed.projects === 'object' && !Array.isArray(parsed.projects)) {
+    for (const proj of Object.values(parsed.projects)) {
+      if (proj && typeof proj === 'object') pushMap((proj as any).mcpServers);
+    }
+  }
+  return out;
+}
+
+/**
+ * 运行时取 home（便于测试用 USERPROFILE/HOME 隔离）。
+ * Windows 下优先读 process.env.USERPROFILE：测试沙箱修改的 process.env 不会同步到原生 os.homedir()。
+ */
+function homeDir(): string {
+  const envHome =
+    process.platform === 'win32'
+      ? (process.env.USERPROFILE || process.env.HOME || '').trim()
+      : (process.env.HOME || process.env.USERPROFILE || '').trim();
+  return envHome || os.homedir();
+}
+
+function appDataDir(home: string): string {
+  if (process.platform === 'win32') {
+    const appData = (process.env.APPDATA || '').trim();
+    return appData ? path.resolve(appData) : path.join(home, 'AppData', 'Roaming');
+  }
+  if (process.platform === 'darwin') return path.join(home, 'Library', 'Application Support');
+  return path.join(home, '.config');
+}
+
+function workspacePaths(store: WebStore): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const w of store.listWorkspaceRows()) {
+    const p = typeof w.path === 'string' ? w.path.trim() : '';
+    if (!p) continue;
+    const key = p.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(path.resolve(p));
+  }
+  return out;
+}
+
+interface McpImportSourceDef {
+  id: McpImportSourceId;
+  label: string;
+  paths: (store: WebStore) => string[];
+}
+
+const MCP_IMPORT_SOURCES: McpImportSourceDef[] = [
+  {
+    id: 'opencode',
+    label: 'OpenCode',
+    paths: () => {
+      const envPath = (process.env.OPENCODE_CONFIG || '').trim();
+      if (envPath) return [path.resolve(envPath)];
+      const dir = path.join(homeDir(), '.config', 'opencode');
+      return [path.join(dir, 'opencode.json'), path.join(dir, 'opencode.jsonc')];
+    },
+  },
+  {
+    id: 'claude-code',
+    label: 'Claude Code',
+    paths: (store) => [
+      path.join(homeDir(), '.claude.json'),
+      ...workspacePaths(store).map((p) => path.join(p, '.mcp.json')),
+    ],
+  },
+  {
+    id: 'claude-desktop',
+    label: 'Claude Desktop',
+    paths: () => {
+      const home = homeDir();
+      if (process.platform === 'win32') {
+        return [path.join(appDataDir(home), 'Claude', 'claude_desktop_config.json')];
+      }
+      if (process.platform === 'darwin') {
+        return [path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json')];
+      }
+      return [path.join(home, '.config', 'Claude', 'claude_desktop_config.json')];
+    },
+  },
+  {
+    id: 'cursor',
+    label: 'Cursor',
+    paths: (store) => [
+      path.join(homeDir(), '.cursor', 'mcp.json'),
+      ...workspacePaths(store).map((p) => path.join(p, '.cursor', 'mcp.json')),
+    ],
+  },
+  {
+    id: 'windsurf',
+    label: 'Windsurf',
+    paths: () => [path.join(homeDir(), '.codeium', 'windsurf', 'mcp_config.json')],
+  },
+  {
+    id: 'vscode',
+    label: 'VS Code',
+    paths: (store) => {
+      const home = homeDir();
+      const userPath =
+        process.platform === 'win32'
+          ? path.join(appDataDir(home), 'Code', 'User', 'mcp.json')
+          : process.platform === 'darwin'
+            ? path.join(home, 'Library', 'Application Support', 'Code', 'User', 'mcp.json')
+            : path.join(home, '.config', 'Code', 'User', 'mcp.json');
+      return [userPath, ...workspacePaths(store).map((p) => path.join(p, '.vscode', 'mcp.json'))];
+    },
+  },
+  {
+    id: 'gemini-cli',
+    label: 'Gemini CLI',
+    paths: () => [path.join(homeDir(), '.gemini', 'settings.json')],
+  },
+  {
+    id: 'codex',
+    label: 'Codex',
+    paths: () => [path.join(homeDir(), '.codex', 'config.toml')],
+  },
+];
+
+function existingNameSet(store: WebStore): Set<string> {
+  return new Set(store.listMcpRows().map((r) => r.name.toLowerCase()));
+}
+
+function readCandidatesFromFile(
+  filePath: string,
+  sourceId: string,
+  existingNames: Set<string>,
+  includeProjects = false
+): McpImportCandidate[] {
+  const text = fs.readFileSync(filePath, 'utf8');
+  const parsed = parseConfigText(text, filePath);
+  const out: McpImportCandidate[] = [];
+  const seen = new Set<string>();
+  for (const [name, cfg] of collectServerEntries(parsed, includeProjects)) {
+    if (!name || seen.has(name)) continue;
+    const c = candidateFromConfig(name, cfg, existingNames, sourceId, filePath);
+    if (!c) continue;
+    seen.add(name);
+    out.push(c);
+  }
+  return out;
+}
+
+/**
+ * 扫描各类常见 MCP 客户端配置，生成导入候选（只读，不启动、不写盘）。
+ * 固定顺序返回全部来源；可用性仅取决于任一候选路径存在；单个文件解析失败写入 error 不抛出。
+ */
+export function listMcpImportSources(store: WebStore): McpImportSource[] {
+  const existingNames = existingNameSet(store);
+  return MCP_IMPORT_SOURCES.map((def) => {
+    const paths = def.paths(store);
+    const source: McpImportSource = { id: def.id, label: def.label, available: false, paths, candidates: [] };
+    const seen = new Set<string>();
+    const errors: string[] = [];
+    for (const p of paths) {
+      if (!fs.existsSync(p)) continue;
+      source.available = true;
+      try {
+        const list = readCandidatesFromFile(p, def.id, existingNames, def.id === 'claude-code');
+        for (const c of list) {
+          if (seen.has(c.name)) continue;
+          seen.add(c.name);
+          source.candidates.push(c);
+        }
+      } catch (e: any) {
+        const msg = e?.message ? String(e.message) : String(e);
+        errors.push(`${p}: ${msg.length > 200 ? msg.slice(0, 200) + '…' : msg}`);
+      }
+    }
+    if (errors.length > 0) source.error = errors.join('；');
+    return source;
+  });
+}
+
+/** 仅做存在性检查（不解析配置），用于设置页摘要。 */
+export function summarizeMcpImportSources(store: WebStore): McpImportSummary {
+  const sources = MCP_IMPORT_SOURCES.map((def) => ({
+    label: def.label,
+    available: def.paths(store).some((p) => fs.existsSync(p)),
+  }));
+  const labels = sources.filter((s) => s.available).map((s) => s.label);
+  return { total: sources.length, available: labels.length, labels };
+}
+
+/** 解析单个配置文件或粘贴内容，返回预览候选（不写库）。 */
+export function previewMcpImport(
+  store: WebStore,
+  input: { filePath?: string; content?: string }
+): { sourcePath: string; candidates: McpImportCandidate[] } {
+  const filePath = typeof input?.filePath === 'string' ? input.filePath.trim() : '';
+  const content = typeof input?.content === 'string' ? input.content : '';
+  const hasFile = filePath !== '';
+  const hasContent = content.trim() !== '';
+  if (hasFile === hasContent) {
+    throw new BadRequestError('请提供配置文件路径或粘贴配置内容（二选一）');
+  }
+  const existingNames = existingNameSet(store);
+  if (hasFile) {
+    const resolved = path.resolve(filePath);
+    if (!fs.existsSync(resolved)) throw new BadRequestError(`配置文件不存在：${resolved}`);
+    try {
+      const candidates = readCandidatesFromFile(resolved, 'custom', existingNames);
+      return { sourcePath: resolved, candidates };
+    } catch (e: any) {
+      const msg = e?.message ? String(e.message) : String(e);
+      throw new BadRequestError(`解析配置失败：${msg}`);
+    }
+  }
+  try {
+    const parsed = parseConfigText(content, '');
+    const candidates: McpImportCandidate[] = [];
+    const seen = new Set<string>();
+    for (const [name, cfg] of collectServerEntries(parsed, true)) {
+      if (!name || seen.has(name)) continue;
+      const c = candidateFromConfig(name, cfg, existingNames, 'custom', '');
+      if (!c) continue;
+      seen.add(name);
+      candidates.push(c);
+    }
+    return { sourcePath: '', candidates };
+  } catch (e: any) {
+    const msg = e?.message ? String(e.message) : String(e);
+    throw new BadRequestError(`解析配置失败：${msg}`);
+  }
 }
 
 function resolveSlug(store: WebStore, name: string, requested: unknown, excludeId?: string): string {
@@ -670,14 +1215,38 @@ export class McpManager {
   }
 }
 
-/** 导入 OpenCode 候选为本地 MCP 配置（enabled=true, autoStart=false），不启动。 */
-export function importOpencodeServers(store: WebStore, names?: string[]): McpServerRow[] {
-  const view = readOpencodeMcp(store);
-  const wanted = Array.isArray(names) ? new Set(names) : null;
+/**
+ * 导入 MCP 配置（enabled=true, autoStart=false），不启动。
+ * sourceId / filePath / content 三选一；names 缺省时导入该来源全部候选；同名已存在的新增项跳过并计入 skipped。
+ */
+export function importMcpServers(
+  store: WebStore,
+  input: { sourceId?: string; filePath?: string; content?: string; names?: string[] }
+): { imported: McpServerRow[]; skipped: string[] } {
+  const sourceId = typeof input?.sourceId === 'string' ? input.sourceId.trim() : '';
+  const filePath = typeof input?.filePath === 'string' ? input.filePath.trim() : '';
+  const content = typeof input?.content === 'string' ? input.content : '';
+  const modes = [sourceId !== '', filePath !== '', content.trim() !== ''].filter(Boolean).length;
+  if (modes !== 1) {
+    throw new BadRequestError('请指定导入来源、配置文件路径或粘贴配置内容（三选一）');
+  }
+  let candidates: McpImportCandidate[];
+  if (sourceId) {
+    const source = listMcpImportSources(store).find((s) => s.id === sourceId);
+    if (!source) throw new BadRequestError(`未知的导入来源：${sourceId}`);
+    candidates = source.candidates;
+  } else {
+    candidates = previewMcpImport(store, filePath ? { filePath } : { content }).candidates;
+  }
+  const wanted = Array.isArray(input?.names) ? new Set(input.names.filter((n) => typeof n === 'string')) : null;
   const imported: McpServerRow[] = [];
-  for (const c of view.candidates) {
-    if (c.alreadyExists) continue;
+  const skipped: string[] = [];
+  for (const c of candidates) {
     if (wanted && !wanted.has(c.name)) continue;
+    if (c.alreadyExists) {
+      skipped.push(c.name);
+      continue;
+    }
     const body: any = {
       name: c.name,
       transport: c.transport,
@@ -695,9 +1264,12 @@ export function importOpencodeServers(store: WebStore, names?: string[]): McpSer
       store.insertMcp(row);
       imported.push(row);
     } catch (e) {
-      if (e instanceof HttpError) continue;
+      if (e instanceof HttpError) {
+        if (e instanceof ConflictError) skipped.push(c.name);
+        continue;
+      }
       throw e;
     }
   }
-  return imported;
+  return { imported, skipped };
 }

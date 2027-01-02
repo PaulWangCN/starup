@@ -905,7 +905,7 @@
   min-width: 0;
 }
 
-/* 消息操作条（从此处分叉 / 复制消息）：弱化配色，悬停提亮；禁用态由 .icon-btn:disabled 统一处理 */
+/* 消息操作条（从此处分叉 / 复制消息 / 消息时间）：弱化配色，悬停提亮；禁用态由 .icon-btn:disabled 统一处理 */
 .msg-actions {
   display: flex;
   align-items: center;
@@ -919,6 +919,16 @@
 
 .msg-actions .msg-action-btn:hover:not(:disabled) {
   color: var(--text);
+}
+
+/* 消息时间：紧随复制按钮常驻显示；小号弱化、等宽数字、单行，靠 line-height:1 与 flex 居中不撑高动作条 */
+.msg-action-time {
+  padding: 0 4px;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .msg-avatar {

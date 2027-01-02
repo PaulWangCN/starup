@@ -1,5 +1,5 @@
 /* ==========================================================================
-   MCP 服务页 + 服务弹窗 + OpenCode 导入弹窗 + 日志抽屉
+   MCP 服务页 + 服务弹窗 + 导入弹窗 + 日志抽屉
    ========================================================================== */
 
 .mcp-page {
@@ -334,7 +334,104 @@
   font-size: 12px;
 }
 
-/* OpenCode 导入弹窗 ------------------------------------------------------------ */
+/* 导入弹窗（来源 chips / 手动 JSON / 候选列表） ---------------------------------- */
+
+.import-sources-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.import-sources {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.import-source-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background var(--t-fast) ease, color var(--t-fast) ease, border-color var(--t-fast) ease, opacity var(--t-fast) ease;
+}
+
+.import-source-chip:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.import-source-chip.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.import-source-chip.is-unavailable {
+  opacity: 0.55;
+}
+
+.import-source-chip.is-unavailable:hover {
+  opacity: 0.8;
+}
+
+.import-source-chip:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.import-source-chip-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.import-rescan {
+  flex-shrink: 0;
+  font-size: 11.5px;
+}
+
+.import-manual {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: 11px;
+}
+
+.import-manual-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.import-manual-hint {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
 
 .import-loading {
   display: flex;
@@ -381,6 +478,14 @@
   font-size: 11px;
   font-weight: 550;
   color: var(--text-3);
+}
+
+.import-source-paths {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
 }
 
 .import-source-path {

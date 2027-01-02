@@ -31,13 +31,16 @@ import type {
   TaskInstruction,
   TaskReviewComment,
   TaskSummary,
+  McpImportPreview,
+  McpImportResult,
+  McpImportSource,
   MessagesResponse,
-  OpencodePreview,
   ProviderConfig,
   ProviderCatalogView,
   ProviderKind,
   ProviderProtocol,
   ProvidersResponse,
+  QuotaStatusResponse,
   RetryResponse,
   ReviewCommentSide,
   Schedule,
@@ -307,6 +310,9 @@ export const api = {
   health: () => request<HealthInfo>('GET', '/health'),
   sessionEventsUrl: (id: string, after: number) => `${BASE}/sessions/${enc(id)}/events?after=${after}`,
   globalEventsUrl: () => `${BASE}/events`,
+  /** 套餐额度状态（当前默认模型厂家；refresh=true 时带上 ?refresh=1 强制刷新）。 */
+  getQuota: (opts?: { refresh?: boolean }) =>
+    request<QuotaStatusResponse>('GET', `/quota${opts?.refresh ? '?refresh=1' : ''}`),
 
   // ---------- 桌面端首次启动引导 ----------
   getSetup: () => request<SetupState>('GET', '/setup'),
@@ -612,9 +618,14 @@ export const api = {
   stopMcp: (id: string) => request<{ server: McpServer }>('POST', `/mcp/${enc(id)}/stop`),
   restartMcp: (id: string) => request<{ server: McpServer }>('POST', `/mcp/${enc(id)}/restart`),
   getMcpLogs: (id: string) => request<{ logs: McpServer['logs']; runtime: McpServer['runtime'] }>('GET', `/mcp/${enc(id)}/logs`),
-  previewOpencodeImport: () => request<OpencodePreview>('GET', '/mcp/import/opencode'),
-  importOpencode: (names?: string[]) =>
-    request<{ imported: McpServer[] }>('POST', '/mcp/import/opencode', names ? { names } : {}),
+  /** 本机各客户端 MCP 配置来源探测（可用性、候选路径与候选服务，只读不写库）。 */
+  getMcpImportSources: () => request<{ sources: McpImportSource[] }>('GET', '/mcp/import/sources'),
+  /** 解析指定文件路径或粘贴内容得到候选（不写库）；filePath 与 content 二选一。 */
+  previewMcpImport: (body: { filePath?: string; content?: string }) =>
+    request<McpImportPreview>('POST', '/mcp/import/preview', body),
+  /** 导入 MCP（enabled=true、autoStart=false，不启动）；sourceId / filePath / content 三选一。 */
+  importMcp: (body: { sourceId?: string; filePath?: string; content?: string; names?: string[] }) =>
+    request<McpImportResult>('POST', '/mcp/import', body),
 
   // ---------- 设置 / Worktrees ----------
   getSettings: () => request<SettingsInfo>('GET', '/settings'),
