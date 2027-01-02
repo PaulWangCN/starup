@@ -1687,7 +1687,7 @@
   flex: 0 1 auto;
   max-width: 100%;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent-ink);
