@@ -12,7 +12,7 @@
 import { createHash } from 'node:crypto';
 import type { WebStore } from './store';
 import type { SearchCacheBackend, SearchResultItem, WebSearchEngineId, Resolver, WebTransport } from './webSearch';
-import { safeFetch } from './webSearch';
+import { defaultResolver, resolverForProxy, safeFetch } from './webSearch';
 import { cacheKeyFor, canonicalizeUrl, decideDocStatus, isQueryUsable, ttlMsFor } from './knowledge';
 import type {
   KnowledgeDocumentDetailResponse,
@@ -185,13 +185,17 @@ async function revalidateDocument(
   let contentHash: string | null = null;
   let error: unknown = null;
   try {
+    // 与联网搜索一致：配了代理且未显式注入 resolver 时，目标域名走代理 DoH，避免本地 DNS 污染。
+    // 显式注入 resolver/transport（测试替身）时不做真实 DoH；真实网络下才启用代理 DoH。
+    const resolver =
+      deps.resolver ?? (deps.transport ? undefined : resolverForProxy(deps.proxyUrl ?? '', undefined, defaultResolver()));
     const res = await safeFetch(document.url, {
       method: 'GET',
       headers: { range: KNOWLEDGE_REVALIDATE_RANGE },
       maxBytes: KNOWLEDGE_REVALIDATE_MAX_BYTES,
       timeoutMs: KNOWLEDGE_REVALIDATE_TIMEOUT_MS,
       proxyUrl: deps.proxyUrl ?? '',
-      ...(deps.resolver ? { resolver: deps.resolver } : {}),
+      ...(resolver ? { resolver } : {}),
       ...(deps.transport ? { transport: deps.transport } : {}),
     });
     httpStatus = res.status;

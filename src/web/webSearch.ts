@@ -41,6 +41,9 @@ export type {
 // ------------------------------------------------------------------ 常量
 
 export const WEB_SEARCH_SETTING_KEY = 'web_search_config';
+/** DeepSeek API Key 单独加密存储（不进 web_search_config，不随配置视图回显）。 */
+export const WEB_SEARCH_DEEPSEEK_KEY_SETTING = 'web_search_deepseek_api_key';
+export const DEEPSEEK_WEB_BASE = 'https://api.deepseek.com';
 
 export const WEB_SEARCH_DEFAULTS = Object.freeze({
   mode: 'auto' as WebSearchProviderId,
@@ -78,6 +81,7 @@ export type WebSearchFreshness = 'day' | 'week' | 'month' | 'year';
 
 /** 全部搜索引擎（顺序即默认优先级，用于 RRF 平局与展示顺序）。 */
 export const WEB_SEARCH_ENGINES: WebSearchEngineId[] = [
+  'deepseek',
   'bing-rss',
   'duckduckgo',
   'wikipedia',
@@ -92,6 +96,7 @@ export const KEYLESS_WEB_SEARCH_ENGINES: WebSearchEngineId[] = ['bing-rss', 'duc
 
 /** 各引擎的默认开关：brave-html / mojeek 开，marginalia / google-html 关，其余默认开。 */
 export const DEFAULT_ENGINE_ENABLED: Record<WebSearchEngineId, boolean> = Object.freeze({
+  deepseek: true,
   'bing-rss': true,
   'duckduckgo': true,
   'wikipedia': true,
@@ -103,6 +108,7 @@ export const DEFAULT_ENGINE_ENABLED: Record<WebSearchEngineId, boolean> = Object
 
 /** 每个引擎在进程内的最小请求间隔（保守限频，降低 best-effort 源被风控的概率）。 */
 export const ENGINE_MIN_INTERVAL_MS: Record<WebSearchEngineId, number> = Object.freeze({
+  deepseek: 500,
   'bing-rss': 1000,
   'duckduckgo': 1500,
   'wikipedia': 500,
@@ -115,6 +121,7 @@ export const ENGINE_MIN_INTERVAL_MS: Record<WebSearchEngineId, number> = Object.
 export const WEB_SEARCH_PROVIDERS: WebSearchProviderId[] = ['auto', 'keyless', ...WEB_SEARCH_ENGINES];
 
 export const ENGINE_LABELS: Record<WebSearchEngineId, string> = {
+  deepseek: 'DeepSeek 搜索 API',
   'bing-rss': 'Bing RSS',
   'duckduckgo': 'DuckDuckGo',
   'wikipedia': 'Wikipedia',
@@ -131,6 +138,7 @@ export function engineLabel(engine: string): string {
 export const MODE_LABELS: Record<WebSearchProviderId, string> = {
   auto: '自动（并发查询全部已启用引擎，RRF 融合去重）',
   keyless: '经典免费三源（Bing RSS / DuckDuckGo / Wikipedia）',
+  deepseek: '仅 DeepSeek 搜索 API',
   'bing-rss': '仅 Bing RSS',
   duckduckgo: '仅 DuckDuckGo',
   wikipedia: '仅 Wikipedia',
@@ -140,7 +148,7 @@ export const MODE_LABELS: Record<WebSearchProviderId, string> = {
   marginalia: '仅 Marginalia',
 };
 
-/** 运行时配置（内存态；落盘形态与之一致，无密钥字段）。 */
+/** 运行时配置（内存态；deepseekApiKey 只在内存/加密设置项中，不写入 web_search_config）。 */
 export interface WebSearchRuntimeConfig {
   mode: WebSearchProviderId;
   maxResults: number;
@@ -149,9 +157,11 @@ export interface WebSearchRuntimeConfig {
   proxyUrl: string;
   /** 每个引擎的启用开关（默认开关 + 用户显式覆盖）。 */
   engines: Record<WebSearchEngineId, boolean>;
+  /** DeepSeek API Key（不落盘到此结构；视图只暴露 hasDeepseekKey）。 */
+  deepseekApiKey: string;
 }
 
-/** 落盘形态（与运行时配置字段一致）。 */
+/** 落盘形态（不含任何密钥字段；DeepSeek Key 加密存于独立设置项）。 */
 export interface WebSearchStoredConfig {
   mode: WebSearchProviderId;
   maxResults: number;
@@ -236,7 +246,7 @@ export type BrowserFallbackResult = { text: string; title: string; finalUrl: str
 
 export type BrowserFallbackFn = (
   url: string,
-  opts: { timeoutMs?: number; waitMs?: number; signal?: AbortSignal }
+  opts: { timeoutMs?: number; waitMs?: number; signal?: AbortSignal; proxyUrl?: string }
 ) => Promise<BrowserFallbackResult>;
 
 export interface FetchedPage {
@@ -254,8 +264,8 @@ export interface FetchedPage {
   totalChars: number;
   bytesRead: number;
   redirects: number;
-  /** 正文由浏览器兜底恢复时为 'browser'，直连成功不设置。 */
-  recoveredBy?: 'browser';
+  /** 正文由兜底通道恢复时的来源（浏览器 / DeepSeek Fetch / X oEmbed），直连成功不设置。 */
+  recoveredBy?: 'browser' | 'deepseek' | 'x-oembed' | 'x-fx';
   /** 重试次数（直连阶段的退避重试）。 */
   retries?: number;
 }
@@ -272,6 +282,8 @@ export interface FetchPageOptions {
   secrets?: string[];
   /** 浏览器兜底（JS 渲染/空正文时使用）；未提供则直接给出结构化降级错误。 */
   browserFallback?: BrowserFallbackFn;
+  /** DeepSeek API Key（可选；提供后直连正文为空/JS 骨架时尝试 DeepSeek Fetch API）。 */
+  deepseekApiKey?: string;
   /** 退避重试的最大次数（默认 2，只对超时/429/5xx 生效）。 */
   maxRetries?: number;
   /** 退避等待（测试可注入；默认指数退避，单次上限 2000ms）。 */
@@ -340,6 +352,9 @@ export interface WebTransport {
 export interface WebSearchSettingsStore {
   getSetting(key: string): string | null;
   setSetting(key: string, value: string | null): void;
+  /** 与 Provider 同标准的静态加密（可选；缺省时拒绝保存 DeepSeek Key）。 */
+  encryptSecret?(plain: string, context?: string): string;
+  decryptSecret?(stored: string | null | undefined, context?: string): string;
 }
 
 export interface WebSearchRateLimitOptions {
@@ -713,6 +728,93 @@ export function defaultResolver(): Resolver {
     const rows = await dns.promises.lookup(hostname, { all: true, verbatim: true });
     return rows.map((row) => ({ address: row.address, family: row.family }));
   };
+}
+
+const DOH_CACHE_TTL_MS = 60_000;
+const proxyResolverCache = new Map<string, Resolver>();
+
+/**
+ * 走 HTTP 代理时的远程 DNS 解析器（DNS over HTTPS，Cloudflare 1.1.1.1）：
+ * 本地 DNS 在受限网络下可能被污染/超时，把域名解析到保留段会让 safeFetch 的安全校验误杀
+ * Wikipedia / Google / X 等站点。这里通过同一个代理用 DoH 解析目标域名，解析结果仍会交给
+ * `resolveTargetForFetch` 做「全部地址必须是公网」的校验，连接时依旧固定已校验 IP。
+ * 代理服务器自身的主机名始终用本地解析；DoH 失败或无记录时回退本地 DNS（不放松安全边界）。
+ */
+export function createProxyDohResolver(proxyUrl: string, localResolver: Resolver = defaultResolver()): Resolver {
+  let proxyHost = '';
+  try {
+    const u = new URL(normalizeProxyUrl(proxyUrl));
+    proxyHost = stripBrackets(u.hostname).toLowerCase();
+  } catch {
+    return localResolver;
+  }
+  if (!proxyHost) return localResolver;
+  const cache = new Map<string, { expiresAt: number; rows: LookupAddress[] }>();
+  const query = async (hostname: string, type: 'A' | 'AAAA'): Promise<LookupAddress[]> => {
+    const resp = await safeFetch(
+      `https://1.1.1.1/dns-query?name=${encodeURIComponent(hostname)}&type=${type}`,
+      {
+        headers: { accept: 'application/dns-json' },
+        timeoutMs: 3500,
+        maxBytes: 65536,
+        maxRedirects: 0,
+        proxyUrl,
+        resolver: localResolver,
+      }
+    );
+    if (resp.status !== 200) throw new Error(`DoH HTTP ${resp.status}`);
+    const { text } = decodeResponseText(resp.body, resp.headers['content-type'] ?? 'application/dns-json');
+    return parseDohAddresses(JSON.parse(text), type);
+  };
+  return async (hostname: string): Promise<LookupAddress[]> => {
+    const host = stripBrackets(hostname).toLowerCase();
+    if (!host || host === proxyHost || net.isIP(host)) return localResolver(hostname);
+    const cached = cache.get(host);
+    if (cached && cached.expiresAt > Date.now()) return cached.rows.map((row) => ({ ...row }));
+    try {
+      const [v4, v6] = await Promise.all([query(host, 'A'), query(host, 'AAAA').catch(() => [])]);
+      const rows = [...v4, ...v6];
+      if (rows.length) {
+        cache.set(host, { expiresAt: Date.now() + DOH_CACHE_TTL_MS, rows });
+        return rows.map((row) => ({ ...row }));
+      }
+    } catch {
+      /* DoH 不可用或超时：回退本地解析，随后仍由安全校验判断 */
+    }
+    return localResolver(hostname);
+  };
+}
+
+/**
+ * 从 DoH JSON 响应中提取指定记录类型的 IP 地址。
+ * DNS 记录类型（A=1 / AAAA=28）与 IP 协议族（4 / 6）是两套编号，不能混用。
+ */
+export function parseDohAddresses(data: unknown, type: 'A' | 'AAAA'): LookupAddress[] {
+  const rrType = type === 'A' ? 1 : 28;
+  const ipFamily = type === 'A' ? 4 : 6;
+  const answers = (data as { Answer?: Array<{ type?: number; data?: string }> } | null)?.Answer;
+  const rows: LookupAddress[] = [];
+  for (const answer of Array.isArray(answers) ? answers : []) {
+    if (!answer || answer.type !== rrType || typeof answer.data !== 'string') continue;
+    const address = stripBrackets(answer.data.trim());
+    if (net.isIP(address) !== ipFamily) continue;
+    rows.push({ address, family: ipFamily });
+  }
+  return rows;
+}
+
+/** 选择本轮请求使用的解析器：显式注入优先；配了代理且未显式注入时走代理 DoH（按代理地址缓存）。 */
+export function resolverForProxy(proxyUrl: string | undefined, explicit: Resolver | undefined, local: Resolver): Resolver {
+  if (explicit) return explicit;
+  const normalized = proxyUrl ? String(proxyUrl).trim() : '';
+  if (!normalized) return local;
+  let cached = proxyResolverCache.get(normalized);
+  if (!cached) {
+    if (proxyResolverCache.size >= 16) proxyResolverCache.clear();
+    cached = createProxyDohResolver(normalized, local);
+    proxyResolverCache.set(normalized, cached);
+  }
+  return cached;
 }
 
 /** 固定地址 lookup：连接时只使用已通过校验的 IP，不再触发 DNS 解析（防 rebinding / TOCTOU）。 */
@@ -1291,6 +1393,9 @@ function nodeTransportRequest(req: WebTransportRequest): Promise<WebTransportRes
         if (head && head.length) socket.unshift(head);
         const tlsSocket = tls.connect({
           socket,
+          // host 仅用于证书主机名校验：经代理访问 IP 字面量（如 1.1.1.1 的 DoH）时，
+          // 不传 host 会退化成校验 localhost，导致 CERT_ALTNAME_INVALID，代理 DoH 永远失败。
+          host: targetHost,
           servername: net.isIP(targetHost) === 0 ? targetHost : undefined,
         });
         activeSocket = tlsSocket;
@@ -1660,6 +1765,8 @@ export function dedupeResults(items: SearchResultItem[], limit = 10): SearchResu
     if (!key || seen.has(key)) continue;
     const title = collapseInline(String(item.title ?? '')).slice(0, 220) || parsed.hostname;
     const snippet = htmlToPlainText(String(item.snippet ?? '')).slice(0, WEB_SEARCH_LIMITS.snippetChars);
+    // 反爬/挑战页上的噪音链接（例如 Mojeek 的「JavaScript is required to complete this challenge」）。
+    if (/javascript is required to complete this challenge|please enable (?:javascript|it) and reload|are you a robot|verify you are human|unusual traffic/i.test(`${title} ${snippet}`)) continue;
     seen.add(key);
     out.push({
       ...item,
@@ -1987,6 +2094,12 @@ export function fuseResultsByRrf(lists: RrfEngineResults[], limit = 10, k = RRF_
       if (!existing.sources.includes(list.engine)) existing.sources.push(list.engine);
       if (!existing.item.snippet && snippet) existing.item.snippet = snippet;
       if (!existing.item.publishedAt && item.publishedAt) existing.item.publishedAt = item.publishedAt;
+      if (existing.item.pageText === undefined && item.pageText !== undefined) {
+        existing.item.pageText = item.pageText;
+        existing.item.pageTitle = item.pageTitle;
+        existing.item.pageTruncated = item.pageTruncated;
+        existing.item.pageTotalChars = item.pageTotalChars;
+      }
       if (rank < existing.bestRank || (rank === existing.bestRank && order < existing.bestEngineOrder)) {
         // 更高名次来源接管主字段（标题优先取更高名次的来源）
         const prevSnippet = existing.item.snippet;
@@ -2052,6 +2165,7 @@ export function createDefaultWebSearchRuntimeConfig(): WebSearchRuntimeConfig {
     timeoutMs: d.timeoutMs,
     proxyUrl: d.proxyUrl,
     engines: { ...DEFAULT_ENGINE_ENABLED },
+    deepseekApiKey: '',
   };
 }
 
@@ -2153,13 +2267,24 @@ export interface ProviderChainResolution {
  */
 export function resolveProviderChain(
   mode: WebSearchProviderId,
-  cfg?: { engines?: Partial<Record<WebSearchEngineId, boolean>> } | null
+  cfg?: { engines?: Partial<Record<WebSearchEngineId, boolean>>; deepseekApiKey?: string | null } | null
 ): ProviderChainResolution {
   const flags = cfg?.engines ?? DEFAULT_ENGINE_ENABLED;
   const isOn = (engine: WebSearchEngineId): boolean => flags[engine] !== false;
   if (mode === 'auto') {
-    const engines = WEB_SEARCH_ENGINES.filter(isOn);
-    if (!engines.length) return { engines: [], error: '没有启用任何搜索引擎' };
+    const hasDeepseek = typeof cfg?.deepseekApiKey === 'string' && cfg.deepseekApiKey.trim().length > 0;
+    // DeepSeek 搜索 API 需要单独的密钥：未配置时在 auto 下直接跳过，避免每次空打 401。
+    const engines = WEB_SEARCH_ENGINES.filter((engine) => isOn(engine) && (engine !== 'deepseek' || hasDeepseek));
+    if (!engines.length) {
+      const onlyDeepseekMissingKey =
+        flags.deepseek !== false &&
+        !hasDeepseek &&
+        !WEB_SEARCH_ENGINES.some((engine) => engine !== 'deepseek' && flags[engine] !== false);
+      return {
+        engines: [],
+        error: onlyDeepseekMissingKey ? '未配置 DeepSeek API Key，且没有启用其他搜索引擎' : '没有启用任何搜索引擎',
+      };
+    }
     return { engines };
   }
   if (mode === 'keyless') {
@@ -2182,6 +2307,7 @@ export function toWebSearchConfigView(cfg: WebSearchRuntimeConfig): WebSearchCon
     engines: { ...cfg.engines },
     activeChain: chain.engines,
     configError: chain.error ?? null,
+    hasDeepseekKey: !!cfg.deepseekApiKey,
   };
 }
 
@@ -2343,10 +2469,199 @@ function emptyResults(engine: WebSearchEngineId): WebSearchError {
 }
 
 function htmlResultError(engine: WebSearchEngineId, text: string): WebSearchError {
-  if (/captcha|unusual traffic|verify you are human|challenge-platform|robot check|are you a robot/i.test(text)) {
+  if (/captcha|unusual traffic|verify you are human|challenge-platform|robot check|are you a robot|javascript is required to complete this challenge/i.test(text)) {
     return new WebSearchError('parse_error', `${engineLabel(engine)} 返回了反爬/验证页面`);
   }
   return emptyResults(engine);
+}
+
+// ------------------------------------------------------------------ DeepSeek 搜索 / 抓取 API
+
+/** DeepSeek API 根地址（默认官方地址；可用 STARUP_DEEPSEEK_WEB_BASE / DEEPSEEK_API_BASE 覆盖为兼容网关）。 */
+export function deepseekWebBaseUrl(): string {
+  const raw = (process.env.STARUP_DEEPSEEK_WEB_BASE || process.env.DEEPSEEK_API_BASE || DEEPSEEK_WEB_BASE).trim();
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return DEEPSEEK_WEB_BASE;
+    return raw.replace(/\/+$/, '').replace(/\/(v1|anthropic)$/i, '') || DEEPSEEK_WEB_BASE;
+  } catch {
+    return DEEPSEEK_WEB_BASE;
+  }
+}
+
+function deepseekErrorMessage(api: 'search' | 'fetch', status: number, detail: string): string {
+  const said = detail ? `（${detail}）` : '';
+  const where = api === 'search' ? 'DeepSeek 搜索' : 'DeepSeek 网页抓取';
+  switch (status) {
+    case 401:
+      return `${where} API Key 无效或未授权（HTTP 401）${said}；请在 设置 → 联网搜索 中检查 DeepSeek API Key`;
+    case 402:
+      return `${where} 账户余额不足（HTTP 402）${said}；请充值或改用其他搜索来源`;
+    case 403:
+      return `${where} 请求被拒绝（HTTP 403）${said}`;
+    case 404:
+      return api === 'fetch'
+        ? `${where} 无法读取该链接（HTTP 404）${said}`
+        : `${where} 接口不存在（HTTP 404）${said}；请检查 API 地址是否兼容 DeepSeek /v1/tools/search`;
+    case 408:
+    case 504:
+      return `${where} 请求超时（HTTP ${status}）${said}`;
+    case 429:
+      return `${where} 请求过于频繁（HTTP 429）${said}；请稍后重试`;
+    default:
+      return `${where} 返回 HTTP ${status}${said}`;
+  }
+}
+
+async function callDeepseekTool(opts: {
+  api: 'search' | 'fetch';
+  apiKey: string;
+  body: unknown;
+  proxyUrl?: string;
+  resolver?: Resolver;
+  transport?: WebTransport;
+  signal?: AbortSignal;
+  timeoutMs: number;
+  maxBytes?: number;
+}): Promise<any> {
+  const key = String(opts.apiKey ?? '').trim();
+  if (!key) {
+    throw new WebSearchError(
+      'not_configured',
+      '未配置 DeepSeek API Key；请在 设置 → 联网搜索 中填写（或设置环境变量 DEEPSEEK_API_KEY）'
+    );
+  }
+  const proxyUrl = opts.proxyUrl ?? '';
+  const resolver = resolverForProxy(proxyUrl, opts.resolver, defaultResolver());
+  const resp = await safeFetch(`${deepseekWebBaseUrl()}/v1/tools/${opts.api}`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${key}`,
+      'content-type': 'application/json',
+      accept: 'application/json',
+    },
+    body: JSON.stringify(opts.body ?? {}),
+    timeoutMs: opts.timeoutMs,
+    maxBytes: opts.maxBytes ?? WEB_SEARCH_LIMITS.apiResponseBytes,
+    proxyUrl,
+    signal: opts.signal,
+    resolver,
+    transport: opts.transport,
+    secrets: [key],
+  });
+  if (resp.status < 200 || resp.status >= 300) {
+    const raw = decodeResponseText(resp.body, resp.headers['content-type'] ?? '').text;
+    const detail = sanitizeErrorMessage(extractApiErrorDetail(raw), [key]);
+    const code =
+      resp.status === 401 || resp.status === 403
+        ? 'auth_failed'
+        : resp.status === 402
+          ? 'quota_exhausted'
+          : resp.status === 429
+            ? 'rate_limited'
+            : 'provider_http';
+    throw new WebSearchError(
+      code,
+      sanitizeErrorMessage(deepseekErrorMessage(opts.api, resp.status, detail), [key]),
+      {
+        stage: 'fetch',
+        status: resp.status,
+        retryable: resp.status === 429 || resp.status >= 500,
+      }
+    );
+  }
+  const { text } = decodeResponseText(resp.body, resp.headers['content-type'] ?? '');
+  return parseJsonOrThrow(text, `DeepSeek ${opts.api === 'search' ? 'Search' : 'Fetch'}`);
+}
+
+/** 用 DeepSeek Fetch API 读取网页正文（Markdown）。 */
+export async function deepseekFetchWithKey(
+  rawUrl: string,
+  opts: {
+    apiKey: string;
+    proxyUrl?: string;
+    resolver?: Resolver;
+    transport?: WebTransport;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  } = { apiKey: '' }
+): Promise<{ title: string; content: string; url: string }> {
+  const url = validateUrlSyntax(rawUrl).toString();
+  const body = await callDeepseekTool({
+    api: 'fetch',
+    apiKey: opts.apiKey,
+    body: { url },
+    proxyUrl: opts.proxyUrl,
+    resolver: opts.resolver,
+    transport: opts.transport,
+    signal: opts.signal,
+    timeoutMs: clampIntValue(opts.timeoutMs, 15000, 1000, 30000),
+    maxBytes: WEB_SEARCH_LIMITS.pageResponseBytes,
+  });
+  const content = typeof body?.content === 'string' ? normalizePlainText(body.content) : '';
+  if (!content.trim()) {
+    throw new WebSearchError('empty_page', 'DeepSeek 网页抓取没有返回可用正文', { stage: 'parse' });
+  }
+  return {
+    title: typeof body?.title === 'string' ? body.title.slice(0, 200) : '',
+    content,
+    url,
+  };
+}
+
+async function runDeepSeekSearch(ctx: EngineRequestContext): Promise<SearchResultItem[]> {
+  const apiKey = ctx.config.deepseekApiKey.trim();
+  if (!apiKey) {
+    throw new WebSearchError(
+      'not_configured',
+      'DeepSeek 搜索 API 未配置 API Key（设置 → 联网搜索 → DeepSeek API Key）'
+    );
+  }
+  const needContent = ctx.config.fetchPages > 0;
+  const data = await callDeepseekTool({
+    api: 'search',
+    apiKey,
+    body: {
+      // API 限制 query <= 128 字符；超出部分截断（按 Unicode 码点避免切坏代理对）。
+      query: Array.from(ctx.query).slice(0, 128).join(''),
+      count: Math.min(50, Math.max(1, Math.trunc(ctx.count))),
+      need_content: needContent,
+    },
+    proxyUrl: ctx.config.proxyUrl,
+    resolver: ctx.resolver,
+    transport: ctx.transport,
+    signal: ctx.signal,
+    timeoutMs: ctx.timeoutMs,
+  });
+  const raw = Array.isArray(data?.results) ? data.results : [];
+  const items: SearchResultItem[] = [];
+  for (const row of raw as Array<Record<string, unknown>>) {
+    if (!row || typeof row !== 'object') continue;
+    const url = typeof row.url === 'string' ? row.url.trim() : '';
+    if (!/^https?:\/\//i.test(url)) continue;
+    let title = '';
+    if (typeof row.title === 'string') title = collapseInline(htmlToPlainText(row.title)).slice(0, 220);
+    if (!title) title = url;
+    const rawSnippet =
+      (typeof row.snippet === 'string' && row.snippet) ||
+      (typeof row.summary === 'string' && row.summary) ||
+      (typeof row.content === 'string' && row.content.slice(0, 600)) ||
+      '';
+    const snippet = collapseInline(htmlToPlainText(String(rawSnippet))).slice(0, WEB_SEARCH_LIMITS.snippetChars);
+    const item: SearchResultItem = { title, url, snippet };
+    if (typeof row.date === 'string' && row.date.trim()) item.publishedAt = row.date.trim().slice(0, 40);
+    if (needContent && typeof row.content === 'string' && row.content.trim()) {
+      const content = normalizePlainText(row.content);
+      const cut = truncateText(content, 4000);
+      item.pageText = cut.text;
+      item.pageTruncated = cut.truncated;
+      item.pageTotalChars = content.length;
+    }
+    items.push(item);
+    if (items.length >= Math.max(10, ctx.count)) break;
+  }
+  if (!items.length) throw emptyResults('deepseek');
+  return items;
 }
 
 async function runBingRss(ctx: EngineRequestContext): Promise<SearchResultItem[]> {
@@ -2491,6 +2806,8 @@ async function runGoogleHtml(ctx: EngineRequestContext): Promise<SearchResultIte
 
 async function runEngineRequest(engine: WebSearchEngineId, ctx: EngineRequestContext): Promise<SearchResultItem[]> {
   switch (engine) {
+    case 'deepseek':
+      return runDeepSeekSearch(ctx);
     case 'bing-rss':
       return runBingRss(ctx);
     case 'duckduckgo':
@@ -2641,6 +2958,185 @@ function isRetryableFetchError(err: unknown): boolean {
 
 const JS_SHELL_MARKERS = /<script\b|<noscript\b|__NEXT_DATA__|__NUXT__|window\.__|id\s*=\s*["'](?:root|app|__next|__nuxt)["']/i;
 
+const X_STATUS_URL_RE =
+  /^https?:\/\/(?:www\.|mobile\.|m\.)?(?:x|twitter)\.com\/[A-Za-z0-9_]{1,30}\/status(?:es)?\/(\d+)(?:[/?#]|$)/i;
+const X_PROFILE_URL_RE = /^https?:\/\/(?:www\.|mobile\.|m\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,30})\/?(?:[?#].*)?$/i;
+const X_RESERVED_PATHS = new Set([
+  'home', 'explore', 'search', 'notifications', 'messages', 'i', 'settings', 'login', 'logout', 'signup',
+  'tos', 'privacy', 'share', 'intent', 'hashtag', 'compose', 'account', 'about', 'download', 'jobs', 'lists',
+  'bookmarks', 'communities', 'premium', 'verified', 'grok', 'following', 'followers',
+]);
+
+/** 是否为 X/Twitter 的单条帖子链接（可用官方 oEmbed 读取公开正文，无需登录）。 */
+export function isXStatusUrl(raw: string): boolean {
+  try {
+    return X_STATUS_URL_RE.test(new URL(String(raw)).toString());
+  } catch {
+    return false;
+  }
+}
+
+/** 是否为 X/Twitter 的用户主页链接（可用第三方公开 JSON 读取简介，无需登录）。 */
+export function isXProfileUrl(raw: string): boolean {
+  try {
+    const m = X_PROFILE_URL_RE.exec(new URL(String(raw)).toString());
+    return !!m && !X_RESERVED_PATHS.has(m[1].toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/** 从 Twitter oEmbed 返回的 blockquote HTML 中提取纯文本正文。 */
+export function extractOEmbedTweetText(html: string): string {
+  const input = String(html ?? '');
+  const pMatch = /<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(input);
+  let body = pMatch ? pMatch[1] : input;
+  body = body
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>\s*<p\b[^>]*>/gi, '\n\n')
+    .replace(/<\/p>/gi, '\n')
+    .replace(/<[^>]+>/g, '');
+  return decodeHtmlEntities(body)
+    .replace(/\u00a0/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+async function fetchXStatusViaOEmbed(
+  url: string,
+  opts: { resolver: Resolver; transport?: WebTransport; proxyUrl?: string; signal?: AbortSignal; timeoutMs: number; secrets?: string[] }
+): Promise<{ title: string; text: string; bytesRead: number; finalUrl: string }> {
+  const api = `https://publish.twitter.com/oembed?omit_script=1&dnt=true&url=${encodeURIComponent(url)}`;
+  const resp = await safeFetch(api, {
+    method: 'GET',
+    headers: { accept: 'application/json' },
+    timeoutMs: Math.min(opts.timeoutMs, 8000),
+    maxBytes: 512 * 1024,
+    proxyUrl: opts.proxyUrl ?? '',
+    signal: opts.signal,
+    resolver: opts.resolver,
+    transport: opts.transport,
+    secrets: opts.secrets,
+  });
+  if (resp.status < 200 || resp.status >= 300) {
+    throw new WebSearchError('provider_http', `X oEmbed 返回 HTTP ${resp.status}`, { stage: 'fetch', status: resp.status });
+  }
+  const { text: raw } = decodeResponseText(resp.body, resp.headers['content-type'] ?? 'application/json');
+  const data = parseJsonOrThrow(raw, 'X oEmbed') as { html?: unknown; author_name?: unknown; author_url?: unknown };
+  const tweet = extractOEmbedTweetText(typeof data?.html === 'string' ? data.html : '');
+  if (!tweet) throw new WebSearchError('empty_page', 'X oEmbed 没有返回可读正文', { stage: 'parse' });
+  const author = typeof data?.author_name === 'string' ? data.author_name.trim() : '';
+  const authorUrl = typeof data?.author_url === 'string' ? data.author_url.trim() : '';
+  return {
+    title: author ? `${author}（X）` : 'X 帖子',
+    text: authorUrl ? `${author ? `${author} ` : ''}${authorUrl}\n\n${tweet}` : tweet,
+    bytesRead: resp.bytesRead,
+    finalUrl: url,
+  };
+}
+
+interface XReadOpts {
+  resolver: Resolver;
+  transport?: WebTransport;
+  proxyUrl?: string;
+  signal?: AbortSignal;
+  timeoutMs: number;
+  secrets?: string[];
+}
+
+function xJsonFetch(api: string, opts: XReadOpts): Promise<{ data: Record<string, unknown>; bytesRead: number }> {
+  return (async () => {
+    const resp = await safeFetch(api, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+      timeoutMs: Math.min(opts.timeoutMs, 8000),
+      maxBytes: 512 * 1024,
+      proxyUrl: opts.proxyUrl ?? '',
+      signal: opts.signal,
+      resolver: opts.resolver,
+      transport: opts.transport,
+      secrets: opts.secrets,
+    });
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new WebSearchError('provider_http', `X 公开接口返回 HTTP ${resp.status}`, { stage: 'fetch', status: resp.status });
+    }
+    const { text: raw } = decodeResponseText(resp.body, resp.headers['content-type'] ?? 'application/json');
+    const data = parseJsonOrThrow(raw, 'X 公开接口') as Record<string, unknown>;
+    if (!data || typeof data !== 'object') throw new WebSearchError('parse_failed', 'X 公开接口返回了无效 JSON', { stage: 'parse' });
+    return { data, bytesRead: resp.bytesRead };
+  })();
+}
+
+function fmtCount(raw: unknown): string {
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw.toLocaleString('en-US') : '';
+}
+
+/** 官方 oEmbed 失败后的 X 单帖兜底：FxTwitter 公开 JSON（第三方，无需登录，可能随时不可用）。 */
+async function fetchXStatusViaFx(url: string, opts: XReadOpts): Promise<{ title: string; text: string; bytesRead: number; finalUrl: string }> {
+  const pathMatch = /^https?:\/\/(?:www\.|mobile\.|m\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]{1,30})\/status(?:es)?\/(\d+)/i.exec(url);
+  if (!pathMatch) throw new WebSearchError('invalid_url', '不是有效的 X 帖子链接');
+  const [, screen, id] = pathMatch;
+  const { data, bytesRead } = await xJsonFetch(`https://api.fxtwitter.com/${encodeURIComponent(screen)}/status/${id}`, opts);
+  const tweet = (data.tweet ?? null) as Record<string, unknown> | null;
+  const text = typeof tweet?.text === 'string' ? tweet.text.trim() : '';
+  if (!text) throw new WebSearchError('empty_page', 'X 公开接口没有返回帖子正文', { stage: 'parse' });
+  const author = (tweet?.author ?? {}) as Record<string, unknown>;
+  const authorName = typeof author.name === 'string' ? author.name : screen;
+  const authorScreen = typeof author.screen_name === 'string' ? author.screen_name : screen;
+  const stats = [
+    typeof tweet?.likes === 'number' ? `喜欢 ${fmtCount(tweet.likes)}` : '',
+    typeof tweet?.reposts === 'number' ? `转发 ${fmtCount(tweet.reposts)}` : '',
+    typeof tweet?.replies === 'number' ? `回复 ${fmtCount(tweet.replies)}` : '',
+    typeof tweet?.views === 'number' ? `浏览 ${fmtCount(tweet.views)}` : '',
+  ].filter(Boolean);
+  const lines = [`${authorName} (@${authorScreen})`, `https://x.com/${authorScreen}/status/${id}`];
+  if (typeof tweet?.created_at === 'string' && tweet.created_at) lines.push(`发布时间：${tweet.created_at}`);
+  if (stats.length) lines.push(`互动：${stats.join(' · ')}`);
+  lines.push('', text);
+  const quote = (tweet?.quote ?? null) as Record<string, unknown> | null;
+  if (quote && typeof quote.text === 'string' && quote.text.trim()) {
+    const qa = (quote.author ?? {}) as Record<string, unknown>;
+    lines.push('', `引用 @${typeof qa.screen_name === 'string' ? qa.screen_name : 'unknown'}：${quote.text.trim()}`);
+  }
+  return {
+    title: `${authorName} (@${authorScreen}) 的 X 帖子`,
+    text: lines.join('\n'),
+    bytesRead,
+    finalUrl: url,
+  };
+}
+
+/** X 用户主页：FxTwitter 公开 JSON 读取账号简介与统计（不保证包含时间线）。 */
+async function fetchXProfileViaFx(url: string, opts: XReadOpts): Promise<{ title: string; text: string; bytesRead: number; finalUrl: string }> {
+  const m = X_PROFILE_URL_RE.exec(url);
+  if (!m || X_RESERVED_PATHS.has(m[1].toLowerCase())) throw new WebSearchError('invalid_url', '不是有效的 X 用户主页链接');
+  const screen = m[1];
+  const { data, bytesRead } = await xJsonFetch(`https://api.fxtwitter.com/${encodeURIComponent(screen)}`, opts);
+  const user = (data.user ?? null) as Record<string, unknown> | null;
+  if (!user) throw new WebSearchError('empty_page', 'X 公开接口没有返回用户资料', { stage: 'parse' });
+  const name = typeof user.name === 'string' ? user.name : screen;
+  const handle = typeof user.screen_name === 'string' ? user.screen_name : screen;
+  const lines = [`${name} (@${handle})`, `https://x.com/${handle}`];
+  if (typeof user.description === 'string' && user.description.trim()) lines.push('', user.description.trim());
+  const meta: string[] = [];
+  if (typeof user.location === 'string' && user.location.trim()) meta.push(`位置：${user.location.trim()}`);
+  const website = (user.website ?? null) as Record<string, unknown> | null;
+  if (website && typeof website.url === 'string') meta.push(`网站：${website.url}`);
+  if (typeof user.joined === 'string' && user.joined) meta.push(`加入：${user.joined}`);
+  if (typeof user.followers === 'number') meta.push(`关注者：${fmtCount(user.followers)}`);
+  if (typeof user.following === 'number') meta.push(`正在关注：${fmtCount(user.following)}`);
+  if (typeof user.tweets === 'number') meta.push(`帖子：${fmtCount(user.tweets)}`);
+  if (meta.length) lines.push('', meta.join(' · '));
+  lines.push('', '（说明：通过公开 JSON 接口读取账号资料，不含登录后的时间线；具体帖子可用 web_search 检索 site:x.com。）');
+  return {
+    title: `${name} (@${handle}) / X`,
+    text: lines.join('\n'),
+    bytesRead,
+    finalUrl: url,
+  };
+}
+
 /**
  * 抓取单个网页并转为可读文本（受控 HTTP + 字符集识别 + HTML 清洗 + 截断）。
  * 分级恢复：直连（超时/429/5xx 有限退避重试）→ 空正文/JS 渲染时调用可注入的 browserFallback →
@@ -2655,12 +3151,70 @@ export async function fetchReadablePage(rawUrl: string, opts: FetchPageOptions =
   const maxRetries = clampIntValue(opts.maxRetries, FETCH_RETRY_DEFAULTS.maxRetries, 0, 4);
   const sleep = opts.sleep ?? defaultSleep;
   const inputUrl = validateUrlSyntax(rawUrl);
+  const proxyUrl = opts.proxyUrl ?? '';
+  const resolver = resolverForProxy(proxyUrl, opts.resolver, defaultResolver());
   const requestHeaders = {
     accept: 'text/html,application/xhtml+xml,application/json;q=0.9,application/xml;q=0.8,text/plain;q=0.8,*/*;q=0.5',
     'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
   };
   const startedAt = Date.now();
   const deadline = startedAt + Math.max(timeoutMs, Math.min(timeoutMs * (maxRetries + 1), 30000));
+
+  const xReadOpts: XReadOpts = {
+    resolver,
+    transport: opts.transport,
+    proxyUrl,
+    signal: opts.signal,
+    timeoutMs,
+    secrets: opts.secrets,
+  };
+  const pageFromX = (got: { title: string; text: string; bytesRead: number; finalUrl: string }, recoveredBy: 'x-oembed' | 'x-fx'): FetchedPage => {
+    const cut = truncateText(got.text, maxChars);
+    return {
+      url: got.finalUrl,
+      requestedUrl: inputUrl.toString(),
+      status: 200,
+      title: got.title.slice(0, 200),
+      contentType: 'text/plain; charset=utf-8',
+      charset: 'utf-8',
+      text: cut.text,
+      truncated: cut.truncated,
+      totalChars: got.text.length,
+      bytesRead: got.bytesRead,
+      redirects: 0,
+      recoveredBy,
+    };
+  };
+
+  // X/Twitter 单条帖子：官方 oEmbed → FxTwitter 公开 JSON（均为公开内容，无需登录）。
+  if (isXStatusUrl(inputUrl.toString())) {
+    try {
+      return pageFromX(await fetchXStatusViaOEmbed(inputUrl.toString(), xReadOpts), 'x-oembed');
+    } catch (err) {
+      if (opts.signal?.aborted) throw new WebSearchError('aborted', '操作已取消');
+      if (err instanceof WebSearchError && err.code === 'aborted') throw err;
+      /* oEmbed 失败（受保护/已删除/接口变动）时尝试 FxTwitter 兜底 */
+    }
+    try {
+      return pageFromX(await fetchXStatusViaFx(inputUrl.toString(), xReadOpts), 'x-fx');
+    } catch (err) {
+      if (opts.signal?.aborted) throw new WebSearchError('aborted', '操作已取消');
+      if (err instanceof WebSearchError && err.code === 'aborted') throw err;
+      /* 仍失败则继续常规抓取与浏览器/DeepSeek 兜底 */
+    }
+  }
+
+  // X/Twitter 用户主页：x.com 对未登录/数据中心 IP 返回 403 或 JS 壳，改读 FxTwitter 公开资料。
+  if (isXProfileUrl(inputUrl.toString())) {
+    try {
+      return pageFromX(await fetchXProfileViaFx(inputUrl.toString(), xReadOpts), 'x-fx');
+    } catch (err) {
+      if (opts.signal?.aborted) throw new WebSearchError('aborted', '操作已取消');
+      if (err instanceof WebSearchError && err.code === 'aborted') throw err;
+      /* 资料接口失败时继续常规抓取与兜底 */
+    }
+  }
+
   let attempts = 0;
   let resp: SafeFetchResult | null = null;
   let lastErr: WebSearchError | null = null;
@@ -2677,9 +3231,9 @@ export async function fetchReadablePage(rawUrl: string, opts: FetchPageOptions =
         headers: requestHeaders,
         timeoutMs: attemptTimeout,
         maxBytes,
-        proxyUrl: opts.proxyUrl ?? '',
+        proxyUrl,
         signal: opts.signal,
-        resolver: opts.resolver,
+        resolver,
         transport: opts.transport,
         secrets: opts.secrets,
       });
@@ -2782,6 +3336,45 @@ export async function fetchReadablePage(rawUrl: string, opts: FetchPageOptions =
   // 空正文 / 明显的 JS 渲染骨架：尝试浏览器兜底（未注入时直接按原行为处理）
   const jsShellOnly = isHtml && visible.length < 200 && JS_SHELL_MARKERS.test(rawText);
   if (!visible || jsShellOnly) {
+    const fallbackNotes: string[] = [];
+    const deepseekKey = String(opts.deepseekApiKey ?? '').trim();
+    if (deepseekKey) {
+      try {
+        const got = await deepseekFetchWithKey(inputUrl.toString(), {
+          apiKey: deepseekKey,
+          proxyUrl,
+          resolver,
+          transport: opts.transport,
+          signal: opts.signal,
+          timeoutMs,
+        });
+        const fbText = normalizePlainText(got.content);
+        if (fbText) {
+          const totalChars = fbText.length;
+          const cut = truncateText(fbText, maxChars);
+          return {
+            url: resp.finalUrl,
+            requestedUrl: inputUrl.toString(),
+            status: resp.status,
+            title: String(got.title || title).slice(0, 200),
+            contentType,
+            charset,
+            text: cut.text,
+            truncated: cut.truncated,
+            totalChars,
+            bytesRead: resp.bytesRead,
+            redirects: resp.redirects,
+            recoveredBy: 'deepseek',
+            ...(retries > 0 ? { retries } : {}),
+          };
+        }
+        fallbackNotes.push('DeepSeek 网页抓取未取到正文');
+      } catch (err) {
+        if (opts.signal?.aborted) throw new WebSearchError('aborted', '操作已取消');
+        if (err instanceof WebSearchError && err.code === 'aborted') throw err;
+        fallbackNotes.push(`DeepSeek 网页抓取失败：${sanitizeErrorMessage(err instanceof Error ? err.message : String(err), [deepseekKey])}`);
+      }
+    }
     const fallback = opts.browserFallback;
     if (fallback) {
       let fallbackError = '';
@@ -2790,6 +3383,7 @@ export async function fetchReadablePage(rawUrl: string, opts: FetchPageOptions =
           timeoutMs,
           waitMs: BROWSER_FALLBACK_WAIT_MS,
           signal: opts.signal,
+          proxyUrl,
         });
         const fbText = normalizePlainText(String(got?.text ?? ''));
         if (fbText) {
@@ -2818,18 +3412,20 @@ export async function fetchReadablePage(rawUrl: string, opts: FetchPageOptions =
         fallbackError = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
       }
       if (!visible) {
+        const extra = fallbackNotes.length ? `；${fallbackNotes.join('；')}` : '';
         throw new WebSearchError(
           'empty_page',
-          `页面没有可读的文本内容（可能依赖 JavaScript 渲染或需要登录）；浏览器兜底也未取到正文：${fallbackError || '未知原因'}`,
+          `页面没有可读的文本内容（可能依赖 JavaScript 渲染或需要登录）；浏览器兜底也未取到正文：${fallbackError || '未知原因'}${extra}`,
           { stage: 'browser', attempts, hint: '可改用其他来源或稍后重试；需要登录的页面无法抓取' }
         );
       }
     } else if (!visible) {
+      const extra = fallbackNotes.length ? `；${fallbackNotes.join('；')}` : '';
       throw new WebSearchError(
         'empty_page',
         isHtml
-          ? '页面没有可读的文本内容（可能依赖 JavaScript 渲染或需要登录）；当前未启用浏览器兜底，可改用其他来源'
-          : '页面没有可读的文本内容',
+          ? `页面没有可读的文本内容（可能依赖 JavaScript 渲染或需要登录）；当前未启用浏览器兜底，可改用其他来源${extra}`
+          : `页面没有可读的文本内容${extra}`,
         { stage: 'parse', attempts, hint: '该页面依赖 JavaScript 渲染或需要登录，可改用其他来源' }
       );
     }
@@ -2918,6 +3514,9 @@ export function formatFetchedPage(page: FetchedPage): string {
     `- 状态：HTTP ${page.status} · 类型：${page.contentType || '未知'} · 字符集：${page.charset} · 正文共 ${page.totalChars} 字符${page.truncated ? `，已截断为 ${page.text.length} 字符` : ''}`
   );
   if (page.recoveredBy === 'browser') lines.push('- 恢复方式：直连未取到正文，已由浏览器兜底渲染恢复');
+  if (page.recoveredBy === 'deepseek') lines.push('- 恢复方式：直连未取到正文，已由 DeepSeek Fetch 恢复');
+  if (page.recoveredBy === 'x-oembed') lines.push('- 恢复方式：X 公开帖子，经官方 oEmbed 读取（无需登录）');
+  if (page.recoveredBy === 'x-fx') lines.push('- 恢复方式：X 公开内容，经第三方 FxTwitter 公开接口读取（无需登录；若接口不可用会回退常规抓取）');
   if (page.retries) lines.push(`- 直连阶段重试：${page.retries} 次`);
   lines.push('');
   lines.push('---');
@@ -3020,7 +3619,9 @@ interface EngineStatEntry {
 export class WebSearchService implements WebSearchRuntime {
   private readonly store: WebSearchSettingsStore;
   private readonly transport: WebTransport;
-  private readonly resolver: Resolver;
+  /** 注入或默认的本地 DNS 解析器（同名保留，便于测试/调用方替换）。 */
+  private resolver: Resolver;
+  private readonly resolverExplicit: boolean;
   private readonly breaker: ProviderCircuitBreaker;
   private readonly now: () => number;
   private readonly cache: SearchCacheBackend | null;
@@ -3035,11 +3636,18 @@ export class WebSearchService implements WebSearchRuntime {
     this.store = opts.store;
     this.transport = opts.transport ?? createNodeTransport();
     this.resolver = opts.resolver ?? defaultResolver();
+    this.resolverExplicit = !!opts.resolver;
     this.breaker = opts.breaker ?? new ProviderCircuitBreaker();
     this.now = opts.now ?? (() => Date.now());
     this.cache = opts.cache ?? null;
     this.browserFallback = typeof opts.browserFallback === 'function' ? opts.browserFallback : null;
     this.rateLimiter = new EngineRateLimiter(opts.rateLimit ?? {});
+  }
+
+  /** 配了代理且未显式注入 resolver 时，目标域名走代理 DoH，避免本地 DNS 污染触发安全校验误杀。 */
+  private resolverFor(cfg: WebSearchRuntimeConfig): Resolver {
+    if (this.resolverExplicit) return this.resolver;
+    return resolverForProxy(cfg.proxyUrl, undefined, this.resolver);
   }
 
   private statEntry(engine: WebSearchEngineId): EngineStatEntry {
@@ -3097,13 +3705,52 @@ export class WebSearchService implements WebSearchRuntime {
 
   updateConfig(patch: unknown): WebSearchConfigView {
     const current = this.loadRuntimeConfig();
-    const next = applyWebSearchConfigUpdate(current, patch);
+    let sanitizedPatch: unknown = patch;
+    let secretPatch: unknown;
+    if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
+      const copy = { ...(patch as Record<string, unknown>) };
+      if (Object.prototype.hasOwnProperty.call(copy, 'deepseekApiKey')) {
+        secretPatch = copy.deepseekApiKey;
+        delete copy.deepseekApiKey;
+      }
+      sanitizedPatch = copy;
+    }
+    const next = applyWebSearchConfigUpdate(current, sanitizedPatch);
+    if (secretPatch !== undefined) {
+      if (secretPatch !== null && typeof secretPatch !== 'string') {
+        throw new BadRequestError('deepseekApiKey 必须是字符串或 null');
+      }
+      const key = typeof secretPatch === 'string' ? secretPatch.trim() : '';
+      if (key.length > 300) throw new BadRequestError('deepseekApiKey 过长（最多 300 字符）');
+      if (!key) {
+        this.store.setSetting(WEB_SEARCH_DEEPSEEK_KEY_SETTING, null);
+        next.deepseekApiKey = (process.env.DEEPSEEK_API_KEY || '').trim();
+      } else {
+        if (typeof this.store.encryptSecret !== 'function') {
+          throw new BadRequestError('当前存储不支持密钥静态加密，无法保存 DeepSeek API Key');
+        }
+        const encrypted = this.store.encryptSecret(key, 'web search deepseek');
+        this.store.setSetting(WEB_SEARCH_DEEPSEEK_KEY_SETTING, encrypted);
+        next.deepseekApiKey = key;
+      }
+    }
     this.saveRuntimeConfig(next);
     return toWebSearchConfigView(next);
   }
 
   private loadRuntimeConfig(): WebSearchRuntimeConfig {
     const stored = parseStoredWebSearchConfig(this.store.getSetting(WEB_SEARCH_SETTING_KEY));
+    let deepseekApiKey = '';
+    try {
+      const encrypted = this.store.getSetting(WEB_SEARCH_DEEPSEEK_KEY_SETTING);
+      if (encrypted && typeof this.store.decryptSecret === 'function') {
+        deepseekApiKey = this.store.decryptSecret(encrypted, 'web search deepseek') || '';
+      }
+    } catch {
+      /* 密钥无法解密时视为未配置，不阻断其他引擎 */
+      deepseekApiKey = '';
+    }
+    if (!deepseekApiKey) deepseekApiKey = (process.env.DEEPSEEK_API_KEY || '').trim();
     return {
       mode: stored.mode,
       maxResults: stored.maxResults,
@@ -3111,6 +3758,7 @@ export class WebSearchService implements WebSearchRuntime {
       timeoutMs: stored.timeoutMs,
       proxyUrl: stored.proxyUrl,
       engines: { ...stored.engines },
+      deepseekApiKey,
     };
   }
 
@@ -3136,6 +3784,7 @@ export class WebSearchService implements WebSearchRuntime {
     const rawSignal = opts?.signal;
     if (rawSignal?.aborted) throw new WebSearchError('aborted', '操作已取消');
     const cfg = this.loadRuntimeConfig();
+    const resolver = this.resolverFor(cfg);
     const query = normalizeQuery(opts?.query);
     const maxResults = normalizeMaxResultsArg(opts?.maxResults, cfg.maxResults);
     const fetchPages = normalizeFetchPagesArg(opts?.fetchPages, cfg.fetchPages);
@@ -3239,7 +3888,7 @@ export class WebSearchService implements WebSearchRuntime {
           count,
           freshness,
           config: cfg,
-          resolver: this.resolver,
+          resolver,
           transport: this.transport,
           signal: attemptCtrl.signal,
           timeoutMs: attemptTimeout,
@@ -3321,7 +3970,7 @@ export class WebSearchService implements WebSearchRuntime {
       const targets = results.slice(0, Math.min(fetchPages, results.length));
       await Promise.all(
         targets.map(async (item) => {
-          if (rawSignal?.aborted) return;
+          if (rawSignal?.aborted || item.pageText !== undefined) return;
           try {
             const page = await fetchReadablePage(item.url, {
               maxChars: WEB_SEARCH_LIMITS.searchPageChars,
@@ -3330,8 +3979,9 @@ export class WebSearchService implements WebSearchRuntime {
               maxRetries: 1,
               proxyUrl: cfg.proxyUrl,
               signal: rawSignal,
-              resolver: this.resolver,
+              resolver,
               transport: this.transport,
+              ...(cfg.deepseekApiKey ? { deepseekApiKey: cfg.deepseekApiKey } : {}),
               ...(this.browserFallback ? { browserFallback: this.browserFallback } : {}),
             });
             item.pageText = page.text;
@@ -3417,6 +4067,7 @@ export class WebSearchService implements WebSearchRuntime {
     const input: Record<string, any> = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
     try {
       const cfg = this.loadRuntimeConfig();
+      const resolver = this.resolverFor(cfg);
       const maxChars = normalizeMaxCharsArg(input.maxChars, WEB_SEARCH_LIMITS.defaultFetchChars);
       const url = typeof input.url === 'string' ? input.url : '';
       const page = await fetchReadablePage(url, {
@@ -3424,8 +4075,9 @@ export class WebSearchService implements WebSearchRuntime {
         timeoutMs: cfg.timeoutMs,
         proxyUrl: cfg.proxyUrl,
         signal,
-        resolver: this.resolver,
+        resolver,
         transport: this.transport,
+        ...(cfg.deepseekApiKey ? { deepseekApiKey: cfg.deepseekApiKey } : {}),
         ...(this.browserFallback ? { browserFallback: this.browserFallback } : {}),
       });
       return {
@@ -3474,6 +4126,8 @@ export class WebSearchService implements WebSearchRuntime {
 export interface BrowserRequestValidatorOptions {
   /** DNS 解析器（默认系统解析）。 */
   resolver?: Resolver;
+  /** 出网代理；配置且未显式提供 resolver 时，目标域名走代理 DoH 解析（避免本地 DNS 污染误杀）。 */
+  proxyUrl?: string;
   /** 额外主机白名单判定（返回 false 的 host 直接拒绝）；缺省不做额外限制。 */
   allow?: (host: string) => boolean;
 }
@@ -3488,7 +4142,7 @@ export interface BrowserRequestValidatorOptions {
 export function createBrowserRequestValidator(
   opts: BrowserRequestValidatorOptions = {}
 ): (url: string) => Promise<{ allowed: boolean; reason?: string }> {
-  const resolver = opts.resolver ?? defaultResolver();
+  const resolver = resolverForProxy(opts.proxyUrl ?? '', opts.resolver, defaultResolver());
   const allow = typeof opts.allow === 'function' ? opts.allow : null;
   return async (url: string) => {
     try {

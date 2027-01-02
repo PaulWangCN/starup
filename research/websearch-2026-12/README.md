@@ -11,6 +11,13 @@
 > - 契约名保留：`webSearch.ts` 里的 `SearchCacheBackend` 接口与 `useCache` 参数语义未变，仍由知识库后端（`createKnowledgeCacheBackend`）实现。
 > 完整设计与实现记录见 [`research/knowledge-base-2027-01/README.md`](../knowledge-base-2027-01/README.md)。下文第 3 节文件表、第 4.1 节缓存标注、第 5 节 TTL 表、第 6.3 节路由表、第 7 节与第 10 节已按知识库同步更新，其余关于召回、抓取与安全边界的内容不受影响。
 
+> **2027-01 检索增强（现状以本节为准，覆盖下文与「无密钥」相关的旧表述）**：
+> - **DeepSeek API 成为质量主来源（可选密钥）**：设置 → 联网搜索可填 DeepSeek API Key（AES-256-GCM 加密存于独立设置项 `web_search_deepseek_api_key`，配置视图只返回 `hasDeepseekKey`，不回显、不进提示词；也支持 `DEEPSEEK_API_KEY` 环境变量）。`deepseek` 引擎调用 `POST <base>/v1/tools/search`（`{query, count, need_content}`，根地址可用 `STARUP_DEEPSEEK_WEB_BASE`/`DEEPSEEK_API_BASE` 覆盖，并剥离 `/v1` 或 `/anthropic` 后缀）；`web_fetch` 遇到直连正文为空或 JS 骨架时可调用 `/v1/tools/fetch` 兜底。未填 Key 时自动跳过该引擎，不空打 401。公开引擎保持无密钥可用，但属于兜底：实测 Bing RSS 结果相关性差、DDG 常超时、Brave 常 429、Google/Mojeek/Marginalia 有反爬或空结果，均按 `attempts` 如实暴露。
+> - **代理与 DNS 接管**：`proxyUrl`（`http://` 或 `socks5://`，可带认证）同时用于搜索、抓取、DeepSeek 调用、知识库复核、浏览器验收/交互；启用后在受控 DNS 解析处经 **DoH over 代理**（Cloudflare / Google，地址族一致）获取真实 IP 并通过现有公网校验，再经由代理连接固定 IP；无代理时仍走本地解析与校验。因此「未配置代理时国内本机可能因 DNS 污染/无法直连而失败」是预期行为，需在设置中填写代理地址。
+> - **GitHub / X 可达**：实测经代理可读取 GitHub 仓库页、Issue、Release、raw 文件与公开 API；X 单帖优先官方 oEmbed（`publish.twitter.com`），失败回退 FxTwitter 公开 JSON（`api.fxtwitter.com/status/<id>`），X 主页读取 FxTwitter 公开资料（不含需登录的时间线），`x.com/<user>/status/<id>` 与 `/i/status/<id>` 均识别。反爬/验证页（Cloudflare 挑战、JS 必需页、验证码、访问受限提示）会被过滤并在正文抓取中报明确错误，不当成有效结果。
+> - **浏览器交互验证工具**：新增 `src/web/browserTools.ts`（`browser` 内置工具）与 `src/web/webServer.ts`（`web_server` 内置工具）。`web_server` 在后台启动本地开发/预览服务器并等待端口就绪、保留日志、结束时自动清理；`browser` 提供常驻多步会话：`navigate` / `snapshot`（可交互元素带 ref 与正文）/ `click` / `type` / `press` / `select` / `hover` / `wait` / `evaluate` / `screenshot`（路径限制在会话工作目录内）/ `console`（错误、异常、失败请求、HTTP 4xx/5xx）/ `resize` / `close`。两个工具均不在只读委派白名单内，普通对话与只读子代理不暴露；`browser` 按网络策略授权，`web_server.start` 复用 bash 命令分类与执行策略，`capture_browser_evidence` 保留用于一次性写入任务验收证据。浏览器使用与 `web_search` 相同的代理与请求校验（公网逐个校验，回环仅对导航到 localhost 的页面放行）。
+> - **测试与验证**：`src/web/__tests__/web-search-x-doh.test.ts`（DoH 地址解析、X 单帖/主页、挑战噪音过滤）、`src/web/__tests__/browser-tools.test.ts`（工具登记/策略/DevServer 生命周期/真实无头浏览器交互与截图）；`web-search*.test.ts` 已覆盖 DeepSeek 搜索/抓取与多源融合。
+
 ---
 
 ## 0. 一页结论

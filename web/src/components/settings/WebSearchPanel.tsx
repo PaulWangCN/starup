@@ -13,8 +13,9 @@ import { useToast } from '../ToastProvider';
 import { Badge, Button, Spinner, Switch } from '../ui';
 import '../../styles/settings-websearch.css';
 
-/** 全部无密钥搜索引擎（与服务端 WEB_SEARCH_ENGINES 顺序一致）。 */
+/** 全部搜索引擎（与服务端 WEB_SEARCH_ENGINES 顺序一致）。 */
 const ENGINE_ORDER: WebSearchEngineId[] = [
+  'deepseek',
   'bing-rss',
   'duckduckgo',
   'wikipedia',
@@ -25,6 +26,7 @@ const ENGINE_ORDER: WebSearchEngineId[] = [
 ];
 
 const ENGINE_LABEL: Record<WebSearchEngineId, string> = {
+  deepseek: 'DeepSeek 搜索 API',
   'bing-rss': 'Bing RSS',
   duckduckgo: 'DuckDuckGo',
   wikipedia: '维基百科',
@@ -41,6 +43,7 @@ interface EngineMeta {
 }
 
 const ENGINE_META: Record<WebSearchEngineId, EngineMeta> = {
+  deepseek: { bestEffort: false, hint: 'DeepSeek 官方搜索与网页抓取 API；结果质量最好，需要配置 API Key' },
   'bing-rss': { bestEffort: false, hint: 'RSS 接口，稳定且默认启用' },
   duckduckgo: { bestEffort: false, hint: 'HTML 接口，默认启用' },
   wikipedia: { bestEffort: false, hint: '维基百科条目检索，默认启用，适合百科类查询' },
@@ -80,6 +83,10 @@ interface FormState {
   timeoutMs: string;
   proxyUrl: string;
   engines: Record<WebSearchEngineId, boolean>;
+  /** 新输入的 DeepSeek API Key（只随保存提交，不回显已保存的 Key）。 */
+  deepseekApiKey: string;
+  /** 勾选后保存时清除已加密保存的 Key。 */
+  clearDeepseekKey: boolean;
 }
 
 function enginesFromView(view: WebSearchConfigView): Record<WebSearchEngineId, boolean> {
@@ -96,6 +103,8 @@ function formFromView(view: WebSearchConfigView): FormState {
     timeoutMs: String(view.timeoutMs),
     proxyUrl: view.proxyUrl,
     engines: enginesFromView(view),
+    deepseekApiKey: '',
+    clearDeepseekKey: false,
   };
 }
 
@@ -193,7 +202,15 @@ export function WebSearchPanel() {
   }, [form]);
 
   const dirty = !!form && JSON.stringify(form) !== savedSnapshot;
-  const valid = !!form && !!parsed && parsed.maxResults !== null && parsed.fetchPages !== null && parsed.timeoutMs !== null;
+  const deepseekKeyAvailable = !!form && (!!form.deepseekApiKey.trim() || (!!config?.hasDeepseekKey && !form.clearDeepseekKey));
+  const deepseekNeedsKey = !!form && (form.engines.deepseek || form.mode === 'deepseek') && !deepseekKeyAvailable;
+  const valid =
+    !!form &&
+    !!parsed &&
+    parsed.maxResults !== null &&
+    parsed.fetchPages !== null &&
+    parsed.timeoutMs !== null &&
+    !deepseekNeedsKey;
   const enabledCount = form ? ENGINE_ORDER.filter((id) => form.engines[id]).length : 0;
   const rangeErrors = useMemo(() => {
     if (!form || !parsed) return [];
@@ -201,8 +218,16 @@ export function WebSearchPanel() {
     if (parsed.maxResults === null) errs.push(`最大结果数需为 ${LIMITS.maxResults.min}–${LIMITS.maxResults.max} 的整数`);
     if (parsed.fetchPages === null) errs.push(`自动抓取页数需为 ${LIMITS.fetchPages.min}–${LIMITS.fetchPages.max} 的整数`);
     if (parsed.timeoutMs === null) errs.push(`单次超时需为 ${LIMITS.timeoutMs.min}–${LIMITS.timeoutMs.max} 毫秒的整数`);
+    if (deepseekNeedsKey) {
+      const clearing = form.clearDeepseekKey && !form.deepseekApiKey.trim();
+      errs.push(
+        clearing
+          ? '已取消清除 DeepSeek API Key 或关闭 DeepSeek 引擎，二者需满足其一'
+          : '已启用 DeepSeek 搜索但未配置 API Key：请填写 DeepSeek API Key，或关闭 DeepSeek 引擎'
+      );
+    }
     return errs;
-  }, [form, parsed]);
+  }, [form, parsed, deepseekNeedsKey]);
 
   const save = async () => {
     if (!form || !parsed || !valid || !dirty || saving) return;
@@ -216,6 +241,8 @@ export function WebSearchPanel() {
       proxyUrl: form.proxyUrl.trim(),
       engines: { ...form.engines },
     };
+    if (form.clearDeepseekKey) body.deepseekApiKey = null;
+    else if (form.deepseekApiKey.trim()) body.deepseekApiKey = form.deepseekApiKey.trim();
     try {
       const view = await api.putWebSearchConfig(body);
       applyView(view);
@@ -413,6 +440,34 @@ export function WebSearchPanel() {
               />
               <span className="ws-field-hint">仅用于联网搜索与网页抓取，支持 http(s) 代理；凭据不会出现在界面与日志中</span>
             </label>
+
+            <label className="ws-field ws-field-wide">
+              <span className="ws-field-label">DeepSeek API Key（用于 DeepSeek 搜索与网页抓取兜底）</span>
+              <input
+                className="ws-input"
+                aria-label="DeepSeek API Key"
+                type="password"
+                autoComplete="off"
+                placeholder={config?.hasDeepseekKey ? '已配置（加密保存）；留空表示不修改' : 'sk-...（也可用环境变量 DEEPSEEK_API_KEY）'}
+                value={form.deepseekApiKey}
+                onChange={(e) => patch({ deepseekApiKey: e.target.value, clearDeepseekKey: false })}
+                spellCheck={false}
+              />
+              <span className="ws-field-hint">
+                {config?.hasDeepseekKey ? '当前已配置 Key' : '当前未配置 Key'}；保存后加密存储，界面与日志不再显示明文
+              </span>
+            </label>
+
+            {config?.hasDeepseekKey && (
+              <label className="ws-field ws-field-wide ws-checkbox-field">
+                <input
+                  type="checkbox"
+                  checked={form.clearDeepseekKey}
+                  onChange={(e) => patch({ clearDeepseekKey: e.target.checked, deepseekApiKey: '' })}
+                />
+                <span>清除已保存的 DeepSeek API Key（可改用环境变量 DEEPSEEK_API_KEY）</span>
+              </label>
+            )}
           </div>
 
           <div className="ws-engines">
@@ -452,7 +507,7 @@ export function WebSearchPanel() {
           <div className="ws-safety">
             <ShieldCheck size={14} aria-hidden="true" />
             <span>
-              联网搜索与网页抓取均为只读工具；抓取内容会带不可信边界提示，不会执行页面中的指令。全部引擎无需 API Key；可用性取决于你的网络环境，中国大陆网络建议配置代理。
+              联网搜索与网页抓取均为只读工具；抓取内容会带不可信边界提示，不会执行页面中的指令。无密钥引擎可用性取决于你的网络环境，中国大陆网络建议配置代理；DeepSeek 搜索 API 需要单独配置 Key。
             </span>
           </div>
 

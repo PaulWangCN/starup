@@ -31,6 +31,8 @@ export interface BrowserCaptureOptions {
   waitMs?: number;
   fullPage?: boolean;
   timeoutMs?: number;
+  /** 出网代理（如 http://127.0.0.1:7897）；不传则浏览器直连。 */
+  proxyUrl?: string;
 }
 
 /** 页面正文读取结果；text 不做截断，截断由调用方按自己的上限处理。 */
@@ -53,6 +55,8 @@ export interface CaptureReadableOptions {
   waitMs?: number;
   signal?: AbortSignal;
   validateRequest?: RequestValidator;
+  /** 出网代理（如 http://127.0.0.1:7897）；不传则浏览器直连。 */
+  proxyUrl?: string;
 }
 
 /** 找不到浏览器时的统一文案（沿用的既有提示）。 */
@@ -299,14 +303,51 @@ function killTree(proc: ChildProcess): void {
   }
 }
 
-interface BrowserSession {
+/** 等待浏览器子进程真正退出（最多 timeoutMs），避免关闭后仍残留句柄拖住事件循环。 */
+function waitProcessExit(proc: ChildProcess | null, timeoutMs: number): Promise<void> {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    let timer: NodeJS.Timeout | undefined;
+    const finish = () => {
+      if (timer) clearTimeout(timer);
+      proc.removeListener('exit', finish);
+      proc.removeListener('close', finish);
+      resolve();
+    };
+    timer = setTimeout(finish, timeoutMs);
+    if (typeof (timer as any).unref === 'function') (timer as any).unref();
+    proc.once('exit', finish);
+    proc.once('close', finish);
+  });
+}
+
+export interface BrowserSession {
   client: CdpClient;
   sid: string;
+  /** 初始 about:blank 页的 targetId（供多标签会话自行 attach/关闭）。 */
+  targetId: string;
   /** 关闭浏览器、落地进程并清理临时用户目录（幂等）。 */
   dispose: () => Promise<void>;
 }
 
-async function openBrowserSession(timeoutMs: number, signal?: AbortSignal): Promise<BrowserSession> {
+function browserProxyArg(proxyUrl?: string): string | null {
+  const raw = String(proxyUrl ?? '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (!['http:', 'https:', 'socks5:', 'socks4:'].includes(parsed.protocol)) return null;
+    if (!parsed.hostname) return null;
+    return `--proxy-server=${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return null;
+  }
+}
+
+export async function openBrowserSession(
+  timeoutMs: number,
+  signal?: AbortSignal,
+  proxyUrl?: string
+): Promise<BrowserSession> {
   const exe = findBrowserExecutable();
   if (!exe) throw new Error(BROWSER_NOT_FOUND_MESSAGE);
   throwIfAborted(signal);
@@ -341,7 +382,9 @@ async function openBrowserSession(timeoutMs: number, signal?: AbortSignal): Prom
     }
     client?.close();
     if (proc && !proc.killed) killTree(proc);
-    await delay(150);
+    // 等进程退出（最多 2 秒）再清理临时目录，避免退出中的浏览器仍占用文件或句柄。
+    await waitProcessExit(proc, 2000);
+    await delay(50);
     try {
       // Windows 上浏览器退出可能稍慢，重试清理临时用户目录。
       for (let i = 0; i < 4; i++) {
@@ -357,6 +400,7 @@ async function openBrowserSession(timeoutMs: number, signal?: AbortSignal): Prom
     }
   };
   try {
+    const proxyArg = browserProxyArg(proxyUrl);
     proc = spawn(
       exe,
       [
@@ -366,6 +410,8 @@ async function openBrowserSession(timeoutMs: number, signal?: AbortSignal): Prom
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-extensions',
+        // 代理环境下 QUIC（UDP）常不可用，浏览器会卡在升级超时；强制走 TCP/HTTP(S)。
+        '--disable-quic',
         '--disable-background-networking',
         '--disable-component-update',
         '--disable-sync',
@@ -373,6 +419,7 @@ async function openBrowserSession(timeoutMs: number, signal?: AbortSignal): Prom
         '--mute-audio',
         '--remote-debugging-port=0',
         `--user-data-dir=${userDataDir}`,
+        ...(proxyArg ? [proxyArg] : []),
         'about:blank',
       ],
       { stdio: 'ignore', windowsHide: true }
@@ -388,7 +435,7 @@ async function openBrowserSession(timeoutMs: number, signal?: AbortSignal): Prom
     throwIfAborted(signal);
     const created = await client.send<{ targetId: string }>('Target.createTarget', { url: 'about:blank' });
     const attached = await client.send<{ sessionId: string }>('Target.attachToTarget', { targetId: created.targetId, flatten: true });
-    return { client, sid: attached.sessionId, dispose };
+    return { client, sid: attached.sessionId, targetId: created.targetId, dispose };
   } catch (e) {
     await dispose();
     throw e;
@@ -402,7 +449,7 @@ async function openBrowserSession(timeoutMs: number, signal?: AbortSignal): Prom
 export async function capturePageWithBrowser(url: string, opts: BrowserCaptureOptions = {}): Promise<BrowserCaptureResult> {
   const timeoutMs = Math.min(60000, Math.max(8000, Number(opts.timeoutMs) || 30000));
   const waitMs = Math.min(10000, Math.max(0, Number(opts.waitMs) || 800));
-  const session = await openBrowserSession(timeoutMs);
+  const session = await openBrowserSession(timeoutMs, undefined, opts.proxyUrl);
   const { client, sid } = session;
   try {
     const consoleErrors: string[] = [];
@@ -552,7 +599,7 @@ export async function captureReadableWithBrowser(url: string, opts: CaptureReada
     throw new Error(`已拒绝访问 ${url}：${mainDecision.reason || '未通过请求校验'}`);
   }
 
-  const session = await openBrowserSession(timeoutMs, signal);
+  const session = await openBrowserSession(timeoutMs, signal, opts.proxyUrl);
   const { client, sid } = session;
   let blockedRequests = 0;
   let loaded = false;

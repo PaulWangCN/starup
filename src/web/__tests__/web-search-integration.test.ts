@@ -237,6 +237,7 @@ describe('联网搜索 HTTP API：配置读写、引擎开关与连通性测试'
   let transportMode: 'ok' | 'leak';
   const secret = 'tvly-TOP-SECRET-0123456789-abcd';
   const ALL_OFF = {
+    deepseek: false,
     'bing-rss': false,
     duckduckgo: false,
     wikipedia: false,
@@ -338,6 +339,7 @@ describe('联网搜索 HTTP API：配置读写、引擎开关与连通性测试'
       timeoutMs: 10000,
       proxyUrl: '',
       engines: {
+        deepseek: true,
         'bing-rss': true,
         duckduckgo: true,
         wikipedia: true,
@@ -348,6 +350,7 @@ describe('联网搜索 HTTP API：配置读写、引擎开关与连通性测试'
       },
       activeChain: ['bing-rss', 'duckduckgo', 'wikipedia', 'brave-html', 'mojeek'],
       configError: null,
+      hasDeepseekKey: false,
     });
     for (const gone of ['keys', 'searxngUrl', 'apiKeys']) {
       expect(Object.prototype.hasOwnProperty.call(r.data, gone)).toBe(false);
@@ -381,6 +384,7 @@ describe('联网搜索 HTTP API：配置读写、引擎开关与连通性测试'
     const view = await api('GET', '/web-search/config');
     expect(view.data.mode).toBe('auto');
     expect(view.data.engines).toEqual({
+      deepseek: true,
       'bing-rss': true,
       duckduckgo: true,
       wikipedia: true,

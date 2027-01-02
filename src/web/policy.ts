@@ -478,6 +478,132 @@ export function assessToolCall(
       risk: 'low',
     };
   }
+  // 交互式浏览器：验证任务/Worker 可用（按网络策略）；截图落盘按写文件策略，只读阶段拒绝。
+  if (name === 'browser') {
+    const action = String(args?.action ?? '').trim().toLowerCase() || '未知动作';
+    const target = clip(
+      String(args?.url ?? args?.selector ?? args?.ref ?? args?.text ?? args?.label ?? args?.expression ?? ''),
+      100
+    );
+    if (mode === 'chat') {
+      return {
+        category: 'exec',
+        effect: 'deny',
+        actionKey: 'browser:unavailable',
+        title: `交互式浏览器：${action}`,
+        detail: '',
+        target: '',
+        effectText: '',
+        risk: 'low',
+        hardDeny: 'browser 仅在任务工作区运行中可用：普通咨询对话没有可操作的项目工作区。请先调用 start_task 创建任务（或让用户点「开始开发」），再启动开发服务器并用浏览器验证。',
+      };
+    }
+    if (action === 'screenshot') {
+      const a: ToolAssessment = {
+        category: 'write',
+        effect: policy.write,
+        actionKey: 'write:browser-screenshot',
+        title: `浏览器截图：${target || '当前页面'}`,
+        detail: clip(JSON.stringify({ path: args?.path, fullPage: args?.fullPage }), 200),
+        target,
+        effectText: '会把页面截图保存到会话工作目录内的 PNG 文件。',
+        risk: 'low',
+      };
+      if (readonlyMode) {
+        a.effect = 'deny';
+        a.hardDeny = `${mode === 'review' ? '验证阶段' : '规划阶段'}只读：不能把截图写入工作区文件；需要截图证据请用 capture_browser_evidence（写入验收证据库），或只用 snapshot / console 检查页面。`;
+      }
+      return a;
+    }
+    return {
+      category: 'network',
+      effect: policy.network,
+      actionKey: `network:browser-${action}`,
+      title: `浏览器操作：${action}${target ? ` ${target}` : ''}`,
+      detail: clip(JSON.stringify(args ?? {}), 300),
+      target,
+      effectText:
+        action === 'evaluate'
+          ? '会在真实浏览器页面中执行 JavaScript 并读取返回值。'
+          : '会用本机无头浏览器访问/操作页面：公网请求逐个做 SSRF 校验，回环地址仅对主动导航到 localhost 的页面开放。',
+      risk: action === 'evaluate' ? 'medium' : 'low',
+    };
+  }
+  // 本地 Web 开发服务器：后台常驻进程，启动命令按 bash 的命令分类套用策略；只读阶段禁止改文件/发布/删除/凭据类启动命令。
+  if (name === 'web_server') {
+    if (mode === 'chat') {
+      return {
+        category: 'exec',
+        effect: 'deny',
+        actionKey: 'web_server:unavailable',
+        title: 'Web 开发服务器',
+        detail: '',
+        target: '',
+        effectText: '',
+        risk: 'low',
+        hardDeny: 'web_server 仅在任务工作区运行中可用：普通咨询对话没有任务工作区。请先调用 start_task 创建任务（或让用户点「开始开发」）。',
+      };
+    }
+    const action = String(args?.action ?? 'start').trim().toLowerCase() || 'start';
+    if (action === 'start') {
+      const command = String(args?.command ?? '');
+      const cls = classifyCommand(command || 'web_server');
+      const a: ToolAssessment = {
+        category: cls.category,
+        effect: policy[cls.category],
+        actionKey: `exec:web_server:${cls.actionKey}`,
+        title: `启动 Web 服务器：${clip(command, 100)}`,
+        detail: `$ ${clip(command, 600)}${args?.port ? `（端口 ${String(args.port)}）` : ''}`,
+        target: clip(command, 120),
+        effectText: `在后台启动本地开发/预览服务器并等待端口就绪；进程由本次运行托管并在结束时自动停止。${cls.effectText ? ` ${cls.effectText}` : ''}`,
+        risk: cls.risk,
+      };
+      if (readonlyMode && (cls.category === 'write' || cls.category === 'publish' || cls.category === 'delete' || cls.category === 'secrets')) {
+        a.hardDeny = `${mode === 'review' ? '验证阶段' : '规划阶段'}只读：不能启动${cls.label}类的开发服务器命令。`;
+        a.effect = 'deny';
+      }
+      if (mode === 'plan') {
+        a.hardDeny = '规划阶段只读：不能启动本地开发服务器；请在执行阶段用 web_server 启动并验证。';
+        a.effect = 'deny';
+      }
+      return a;
+    }
+    if (action === 'logs' || action === 'list') {
+      return {
+        category: 'read',
+        effect: policy.read,
+        actionKey: `read:web_server:${action}`,
+        title: `查看 Web 服务器${action === 'logs' ? '日志' : '列表'}`,
+        detail: clip(JSON.stringify(args ?? {}), 200),
+        target: String(args?.serverId ?? ''),
+        effectText: '只读取本次运行启动的服务器状态与输出。',
+        risk: 'low',
+      };
+    }
+    if (action === 'stop') {
+      return {
+        category: 'exec',
+        effect: policy.exec,
+        actionKey: 'exec:web_server:stop',
+        title: `停止 Web 服务器${args?.serverId ? `：${clip(String(args.serverId), 20)}` : '（全部）'}`,
+        detail: clip(JSON.stringify(args ?? {}), 200),
+        target: String(args?.serverId ?? ''),
+        effectText: '会结束本次运行启动的本地开发服务器进程树。',
+        risk: 'low',
+      };
+    }
+    return {
+      category: 'exec',
+      effect: 'deny',
+      actionKey: 'web_server:unknown',
+      title: `Web 开发服务器：${clip(action, 30)}`,
+      detail: '',
+      target: '',
+      effectText: '',
+      risk: 'low',
+      hardDeny: `未知的 web_server action：${action}（支持 start / logs / stop / list）。`,
+    };
+  }
   // 合并冲突自动处理（merge）：不是规划/验收阶段，不提供 submit_plan / report_review。
   // 模型幻觉调用时直接拒绝，避免在冲突处理回合误触发计划提交或验收。
   // 本地知识库工具（knowledge_search / knowledge_read）：只读、无副作用；与 read/glob/grep 同级（读取策略，默认 auto）。

@@ -1776,8 +1776,9 @@ export interface GitFileDiff {
 
 // ============================================================ 联网搜索（WebSearch）
 
-/** 搜索引擎 id：全部无密钥，可并发多源召回后做 RRF 融合。 */
+/** 搜索引擎 id：可并发多源召回后做 RRF 融合；deepseek 复用 DeepSeek 搜索 API（需单独配置密钥）。 */
 export type WebSearchEngineId =
+  | 'deepseek'
   | 'bing-rss'
   | 'duckduckgo'
   | 'wikipedia'
@@ -1801,6 +1802,8 @@ export interface WebSearchConfigView {
   /** 当前模式下实际会并发查询的引擎。 */
   activeChain: WebSearchEngineId[];
   configError: string | null;
+  /** 是否已保存可用的 DeepSeek API Key（不返回密钥本身）。 */
+  hasDeepseekKey: boolean;
 }
 
 /** PUT /api/web-search/config 请求体：engines 只覆盖给出的引擎开关，未给出的保持不变。 */
@@ -1811,6 +1814,8 @@ export interface WebSearchConfigUpdate {
   timeoutMs?: number;
   proxyUrl?: string;
   engines?: Partial<Record<WebSearchEngineId, boolean>>;
+  /** DeepSeek API Key：省略表示保持不变，空串或 null 表示清除。 */
+  deepseekApiKey?: string | null;
 }
 
 export interface WebSearchAttempt {
