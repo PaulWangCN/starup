@@ -74,6 +74,26 @@ function fullResponse(data: Buffer): FetchResponseLike {
   };
 }
 
+type CapsFetch = FetchLike & {
+  transportCaps?: (url: string) => Promise<{
+    kind: 'node' | 'node-proxy' | 'chromium';
+    maxConnectionsPerHost: number;
+    honorsAbortSignal: boolean;
+  }>;
+  alternates?: FetchLike[];
+};
+
+/** 给响应体挂上 cancel 计数（真实传输的 cancel 会关闭底层连接/释放连接池）。 */
+function withCancel<T extends FetchResponseLike>(response: T, onCancel: () => void): T {
+  const body = response.body;
+  if (body && typeof body === 'object') {
+    body.cancel = async () => {
+      onCancel();
+    };
+  }
+  return response;
+}
+
 describe('desktop updater segmented download', () => {
   let tmp = '';
   beforeEach(() => {
@@ -506,4 +526,429 @@ describe('desktop updater segmented download', () => {
     expect(fs.readFileSync(dest).equals(binary)).toBe(true);
   });
 
+  test('并发数按传输能力上限降为 6（Chromium 每 host 6 连接）', async () => {
+    const size = 8 * SEGMENT;
+    const binary = createBinary(size);
+    const digest = sha512(binary);
+    const dest = path.join(tmp, 'StarUp-26.12.4-win-x64.exe');
+    let active = 0;
+    let maxActive = 0;
+    let requests = 0;
+    const fetchImpl = (async (_url: string, init?: any) => {
+      const range = parseRange(init?.headers?.Range)!;
+      requests += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const response = rangedResponse(binary, range.start, range.end, size);
+      const inner = response.body;
+      response.body = (async function* () {
+        try {
+          for await (const chunk of inner) yield chunk;
+        } finally {
+          active -= 1;
+        }
+      })();
+      return response;
+    }) as CapsFetch;
+    fetchImpl.transportCaps = async () => ({
+      kind: 'chromium',
+      maxConnectionsPerHost: 6,
+      honorsAbortSignal: true,
+    });
+    const result = await downloadUpdateAsset({
+      url: URL,
+      destPath: dest,
+      expectedSize: size,
+      expectedSha512: digest,
+      fetchImpl,
+    });
+    expect(result.size).toBe(size);
+    expect(requests).toBe(8);
+    expect(maxActive).toBeLessThanOrEqual(6);
+    expect(maxActive).toBeGreaterThanOrEqual(3);
+    expect(fs.readFileSync(dest).equals(binary)).toBe(true);
+  });
+
+  test('传输不响应 AbortSignal 时按响应头超时竞速重试，晚到的响应体被立即 cancel', async () => {
+    const size = 5 * SEGMENT;
+    const binary = createBinary(size);
+    const digest = sha512(binary);
+    const dest = path.join(tmp, 'StarUp-26.12.4-win-x64.exe');
+    let stalled = false;
+    const cancels: number[] = [];
+    const startZeroTimes: number[] = [];
+    const fetchImpl = (async (_url: string, init?: any) => {
+      const range = parseRange(init?.headers?.Range)!;
+      if (range.start === 0) startZeroTimes.push(Date.now());
+      if (range.start === 0 && !stalled) {
+        stalled = true;
+        // 不响应 signal：150ms 后才返回；超时竞速必须提前放弃，并在它晚到时立刻 cancel 响应体。
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return withCancel(rangedResponse(binary, range.start, range.end, size), () => cancels.push(1));
+      }
+      return rangedResponse(binary, range.start, range.end, size);
+    }) as CapsFetch;
+    fetchImpl.transportCaps = async () => ({
+      kind: 'chromium',
+      maxConnectionsPerHost: 6,
+      honorsAbortSignal: false,
+    });
+    const result = await downloadUpdateAsset({
+      url: URL,
+      destPath: dest,
+      expectedSize: size,
+      expectedSha512: digest,
+      fetchImpl,
+      headersTimeoutMs: 30,
+      idleTimeoutMs: 2000,
+      retry: { baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+    });
+    expect(result.size).toBe(size);
+    expect(stalled).toBe(true);
+    // 超时竞速后立刻重试：第二次请求必须在晚到的第一次响应（150ms）之前发出。
+    expect(startZeroTimes).toHaveLength(2);
+    expect(startZeroTimes[1] - startZeroTimes[0]).toBeLessThan(140);
+    // 晚到的响应解析后立即 cancel 其响应体。
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(cancels.length).toBeGreaterThanOrEqual(1);
+    expect(fs.readFileSync(dest).equals(binary)).toBe(true);
+  });
+
+  test('传输不响应 AbortSignal 时按空闲超时竞速重试并 cancel 卡住的响应体', async () => {
+    const size = 5 * SEGMENT;
+    const binary = createBinary(size);
+    const digest = sha512(binary);
+    const dest = path.join(tmp, 'StarUp-26.12.4-win-x64.exe');
+    let stalled = false;
+    let cancels = 0;
+    const fetchImpl = (async (_url: string, init?: any) => {
+      const range = parseRange(init?.headers?.Range)!;
+      if (range.start === 0 && !stalled) {
+        stalled = true;
+        // 永不产出数据且不响应 signal：空闲超时必须靠竞速触达，离开时 cancel 释放连接。
+        const stuck = (async function* () {
+          await new Promise(() => undefined);
+          yield Buffer.alloc(0);
+        })();
+        return withCancel(
+          {
+            ok: true,
+            status: 206,
+            headers: headersOf({ 'content-range': `bytes 0-${SEGMENT - 1}/${size}` }),
+            body: stuck,
+            text: async () => '',
+            json: async () => ({}),
+          },
+          () => {
+            cancels += 1;
+          }
+        );
+      }
+      return rangedResponse(binary, range.start, range.end, size);
+    }) as CapsFetch;
+    fetchImpl.transportCaps = async () => ({
+      kind: 'chromium',
+      maxConnectionsPerHost: 6,
+      honorsAbortSignal: false,
+    });
+    const result = await downloadUpdateAsset({
+      url: URL,
+      destPath: dest,
+      expectedSize: size,
+      expectedSha512: digest,
+      fetchImpl,
+      headersTimeoutMs: 2000,
+      idleTimeoutMs: 30,
+      retry: { baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+    });
+    expect(result.size).toBe(size);
+    expect(stalled).toBe(true);
+    expect(cancels).toBe(1);
+    expect(fs.readFileSync(dest).equals(binary)).toBe(true);
+  });
+
+  test('首片 0 字节断流切换备选传输立即重试，只切换一次且切换后不再切回', async () => {
+    const size = 5 * SEGMENT;
+    const binary = createBinary(size);
+    const digest = sha512(binary);
+    const dest = path.join(tmp, 'StarUp-26.12.4-win-x64.exe');
+    let primaryStartZero = 0;
+    let alternateStartZero = 0;
+    let primaryTotal = 0;
+    let alternateTotal = 0;
+    const probes: string[] = [];
+    const primary = (async (_url: string, init?: any) => {
+      const range = parseRange(init?.headers?.Range)!;
+      primaryTotal += 1;
+      if (range.start === 0) {
+        primaryStartZero += 1;
+        throw new Error('fetch failed: socket hang up');
+      }
+      return rangedResponse(binary, range.start, range.end, size);
+    }) as CapsFetch;
+    primary.transportCaps = async () => {
+      probes.push('primary');
+      return { kind: 'node', maxConnectionsPerHost: 8, honorsAbortSignal: true };
+    };
+    const alternate = (async (_url: string, init?: any) => {
+      const range = parseRange(init?.headers?.Range)!;
+      alternateTotal += 1;
+      if (range.start === 0) {
+        alternateStartZero += 1;
+        // 切换后的首次尝试也 0 字节断流：已切换过，不允许再切回原传输。
+        if (alternateStartZero === 1) throw new Error('fetch failed: reset');
+      }
+      return rangedResponse(binary, range.start, range.end, size);
+    }) as CapsFetch;
+    alternate.transportCaps = async () => {
+      probes.push('alternate');
+      return { kind: 'chromium', maxConnectionsPerHost: 6, honorsAbortSignal: false };
+    };
+    primary.alternates = [alternate];
+    const result = await downloadUpdateAsset({
+      url: URL,
+      destPath: dest,
+      expectedSize: size,
+      expectedSha512: digest,
+      fetchImpl: primary,
+      retry: { baseDelayMs: 30, maxDelayMs: 30, jitterMs: 0 },
+    });
+    expect(result.size).toBe(size);
+    expect(primaryStartZero).toBe(1);
+    expect(alternateStartZero).toBe(2);
+    expect(primaryTotal).toBe(5);
+    expect(alternateTotal).toBe(2);
+    expect(probes).toEqual(['primary', 'alternate']);
+    expect(fs.readFileSync(dest).equals(binary)).toBe(true);
+  });
+
+  test('单流失败分支都会 cancel 未读完的响应体（416、非 2xx、超限、读流失败）', async () => {
+    const size = SEGMENT;
+    const binary = createBinary(size);
+    const digest = sha512(binary);
+    const cases: Array<{ name: string; code: string; build: (onCancel: () => void) => FetchResponseLike }> = [
+      {
+        name: '416',
+        code: 'network',
+        build: (onCancel) =>
+          withCancel(
+            {
+              ok: false,
+              status: 416,
+              headers: headersOf({}),
+              body: (async function* () {})(),
+              text: async () => '',
+              json: async () => ({}),
+            },
+            onCancel
+          ),
+      },
+      {
+        name: '403',
+        code: 'network',
+        build: (onCancel) =>
+          withCancel(
+            {
+              ok: false,
+              status: 403,
+              headers: headersOf({}),
+              body: (async function* () {})(),
+              text: async () => '',
+              json: async () => ({}),
+            },
+            onCancel
+          ),
+      },
+      {
+        name: 'over-limit',
+        code: 'asset',
+        build: (onCancel) =>
+          withCancel(
+            {
+              ok: true,
+              status: 200,
+              headers: headersOf({ 'content-length': String(size + 10) }),
+              body: (async function* () {
+                yield Buffer.concat([binary, Buffer.alloc(10)]);
+              })(),
+              text: async () => '',
+              json: async () => ({}),
+            },
+            onCancel
+          ),
+      },
+      {
+        name: 'stream-error',
+        code: 'network',
+        build: (onCancel) =>
+          withCancel(
+            {
+              ok: true,
+              status: 200,
+              headers: headersOf({ 'content-length': String(size) }),
+              body: (async function* () {
+                yield binary.subarray(0, 1024);
+                throw new Error('socket hang up');
+              })(),
+              text: async () => '',
+              json: async () => ({}),
+            },
+            onCancel
+          ),
+      },
+    ];
+    for (const item of cases) {
+      const dest = path.join(tmp, `single-${item.name}.exe`);
+      let cancels = 0;
+      const fetchImpl: FetchLike = async () =>
+        item.build(() => {
+          cancels += 1;
+        });
+      await expect(
+        downloadUpdateAsset({
+          url: URL,
+          destPath: dest,
+          expectedSize: size,
+          expectedSha512: digest,
+          fetchImpl,
+          retry: { streamAttempts: 1, baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+        })
+      ).rejects.toMatchObject({ code: item.code });
+      expect({ name: item.name, cancels }).toEqual({ name: item.name, cancels: 1 });
+    }
+  });
+
+  test('分片失败分支都会 cancel 未读完或异常响应体（404、416、range 异常、断流、未收全）', async () => {
+    const size = 5 * SEGMENT;
+    const binary = createBinary(size);
+    const digest = sha512(binary);
+    const scenarios: Array<{
+      name: string;
+      expectCode?: string;
+      build: (onCancel: () => void) => FetchResponseLike;
+    }> = [
+      {
+        name: '404',
+        expectCode: 'network',
+        build: (onCancel) =>
+          withCancel(
+            {
+              ok: false,
+              status: 404,
+              headers: headersOf({}),
+              body: (async function* () {})(),
+              text: async () => '',
+              json: async () => ({}),
+            },
+            onCancel
+          ),
+      },
+      {
+        name: '416',
+        expectCode: 'network',
+        build: (onCancel) =>
+          withCancel(
+            {
+              ok: false,
+              status: 416,
+              headers: headersOf({}),
+              body: (async function* () {})(),
+              text: async () => '',
+              json: async () => ({}),
+            },
+            onCancel
+          ),
+      },
+      {
+        name: 'range',
+        build: (onCancel) =>
+          withCancel(
+            {
+              ok: true,
+              status: 206,
+              headers: headersOf({ 'content-range': `bytes 0-${SEGMENT - 64}/${size}` }),
+              body: (async function* () {
+                yield binary.subarray(0, 64);
+              })(),
+              text: async () => '',
+              json: async () => ({}),
+            },
+            onCancel
+          ),
+      },
+      {
+        name: '中断',
+        build: (onCancel) =>
+          withCancel(
+            {
+              ok: true,
+              status: 206,
+              headers: headersOf({ 'content-range': `bytes 0-${SEGMENT - 1}/${size}` }),
+              body: (async function* () {
+                yield binary.subarray(0, 300_000);
+                throw new Error('socket hang up');
+              })(),
+              text: async () => '',
+              json: async () => ({}),
+            },
+            onCancel
+          ),
+      },
+      {
+        name: '未收全',
+        build: (onCancel) =>
+          withCancel(
+            {
+              ok: true,
+              status: 206,
+              headers: headersOf({ 'content-range': `bytes 0-${SEGMENT - 1}/${size}` }),
+              body: (async function* () {
+                yield binary.subarray(0, 300_000);
+              })(),
+              text: async () => '',
+              json: async () => ({}),
+            },
+            onCancel
+          ),
+      },
+    ];
+    for (const scenario of scenarios) {
+      const dest = path.join(tmp, `seg-${scenario.name}.exe`);
+      let anomalies = 0;
+      let cancels = 0;
+      const fetchImpl: FetchLike = async (_url, init) => {
+        const range = parseRange(init?.headers?.Range)!;
+        if (range.start === 0 && anomalies === 0) {
+          anomalies += 1;
+          return scenario.build(() => {
+            cancels += 1;
+          });
+        }
+        return rangedResponse(binary, range.start, range.end, size);
+      };
+      const promise = downloadUpdateAsset({
+        url: URL,
+        destPath: dest,
+        expectedSize: size,
+        expectedSha512: digest,
+        fetchImpl,
+        retry: { baseDelayMs: 1, maxDelayMs: 1, jitterMs: 0 },
+      });
+      if (scenario.expectCode) {
+        await expect(promise).rejects.toMatchObject({ code: scenario.expectCode });
+      } else {
+        const result = await promise;
+        expect(result.size).toBe(size);
+        expect(fs.readFileSync(dest).equals(binary)).toBe(true);
+      }
+      expect({ name: scenario.name, anomalies, cancels }).toEqual({
+        name: scenario.name,
+        anomalies: 1,
+        cancels: 1,
+      });
+    }
+  });
+
 });
+

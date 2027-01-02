@@ -663,6 +663,54 @@ const SEGMENTED_MIN_SEGMENT_BYTES = 1024 * 1024;
 const SEGMENTED_MAX_SEGMENT_BYTES = 2 * 1024 * 1024;
 const SEGMENTED_MAX_CONNECTIONS = 8;
 
+/** 传输层能力（由传输实现通过可选方法 `transportCaps(url)` 提供；用鸭子类型探测，不 import update-fetch）。 */
+export interface TransportCaps {
+  kind: 'node' | 'node-proxy' | 'chromium';
+  maxConnectionsPerHost: number;
+  honorsAbortSignal: boolean;
+}
+
+/** updater 侧使用的 fetch 扩展形态：可附带能力探测方法与备选传输列表。 */
+export type TransportAwareFetch = FetchLike & {
+  transportCaps?: (url: string) => Promise<TransportCaps>;
+  alternates?: FetchLike[];
+};
+
+function defaultTransportCaps(): TransportCaps {
+  return { kind: 'node', maxConnectionsPerHost: SEGMENTED_MAX_CONNECTIONS, honorsAbortSignal: true };
+}
+
+function sanitizeTransportCaps(raw: any): TransportCaps | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const kind = raw.kind === 'node' || raw.kind === 'node-proxy' || raw.kind === 'chromium' ? raw.kind : 'node';
+  const limit = Number(raw.maxConnectionsPerHost);
+  const maxConnectionsPerHost =
+    Number.isFinite(limit) && limit >= 1 ? Math.floor(limit) : SEGMENTED_MAX_CONNECTIONS;
+  const honorsAbortSignal = typeof raw.honorsAbortSignal === 'boolean' ? raw.honorsAbortSignal : true;
+  return { kind, maxConnectionsPerHost, honorsAbortSignal };
+}
+
+/**
+ * 探测 fetchImpl 对某个 URL 的传输能力（鸭子类型，不 import update-fetch）。
+ * 缺少 transportCaps 方法、抛错或返回值非法时回退默认能力：8 连接上限、响应 AbortSignal。
+ */
+export async function probeTransportCaps(fetchImpl: FetchLike, url: string): Promise<TransportCaps> {
+  const probe = (fetchImpl as TransportAwareFetch).transportCaps;
+  if (typeof probe !== 'function') return defaultTransportCaps();
+  try {
+    return sanitizeTransportCaps(await probe.call(fetchImpl, url)) ?? defaultTransportCaps();
+  } catch {
+    return defaultTransportCaps();
+  }
+}
+
+/** 取首个备选传输（切换目标）；没有则返回 null。 */
+function alternateTransportOf(fetchImpl: FetchLike): FetchLike | null {
+  const alternates = (fetchImpl as TransportAwareFetch).alternates;
+  if (!Array.isArray(alternates) || !alternates.length) return null;
+  return typeof alternates[0] === 'function' ? alternates[0] : null;
+}
+
 /** 网络重试与超时的生产默认值；测试可通过 DownloadUpdateOptions 覆盖为更小的值。 */
 const DEFAULT_SEGMENT_ATTEMPTS = 5;
 const DEFAULT_STREAM_ATTEMPTS = 4;
@@ -755,54 +803,130 @@ function waitAbortable(ms: number, signal?: AbortSignal): Promise<boolean> {
 interface RequestGuard {
   signal: AbortSignal;
   readonly timedOut: boolean;
+  readonly honorsAbortSignal: boolean;
   onHeaders(): void;
   touch(): void;
+  /** 等待响应：不响应 signal 的传输靠竞速计时器触发超时，晚到的响应会立刻释放 body。 */
+  awaitResponse(fetchPromise: Promise<FetchResponseLike>): Promise<FetchResponseLike>;
+  /** 等待流的下一块：不响应 signal 的传输靠竞速计时器触发空闲超时。 */
+  nextChunk<T>(iterator: AsyncIterator<T>): Promise<IteratorResult<T>>;
   dispose(): void;
+}
+
+/** 内部标记：竞速模式下超时或外部中止先于底层 Promise 结束。 */
+class RequestGuardAbortError extends Error {
+  constructor() {
+    super('request guard aborted');
+    this.name = 'RequestGuardAbortError';
+  }
 }
 
 /**
  * 为单次 HTTP 请求建立超时守卫：从发起到收到响应头受 headersTimeoutMs 限制，
  * 之后每收到一块数据重置 idleTimeoutMs 空闲计时；超时只中止本次请求，不影响整个下载，
  * 也区别于用户中止（外部 signal）。
+ * honorsAbortSignal=false 的传输（如 Chromium net.fetch）不响应 AbortSignal，
+ * 因此改用「超时竞速」：计时器一到立刻唤醒等待方，晚到的响应 body 会被立即取消释放连接。
  */
 function createRequestGuard(
   external: AbortSignal | undefined,
   headersTimeoutMs: number,
-  idleTimeoutMs: number
+  idleTimeoutMs: number,
+  honorsAbortSignal = true
 ): RequestGuard {
   const controller = new AbortController();
   let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  const onExternalAbort = (): void => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    if (!controller.signal.aborted) controller.abort();
+  let waiters: Array<() => void> = [];
+  const wakeAll = (): void => {
+    const list = waiters;
+    waiters = [];
+    for (const wake of list) wake();
   };
-  if (external) {
-    if (external.aborted) controller.abort();
-    else external.addEventListener('abort', onExternalAbort, { once: true });
-  }
   const arm = (ms: number): void => {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = null;
       timedOut = true;
       if (!controller.signal.aborted) controller.abort();
+      wakeAll();
     }, Math.max(1, ms));
   };
+  const onExternalAbort = (): void => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (!controller.signal.aborted) controller.abort();
+    wakeAll();
+  };
+  if (external) {
+    if (external.aborted) controller.abort();
+    else external.addEventListener('abort', onExternalAbort, { once: true });
+  }
   if (!controller.signal.aborted) arm(headersTimeoutMs);
+
+  /** 竞速：guard 已中止/计时器触发时立即抛内部标记；晚到的结果交给 onLate 释放。 */
+  const race = <T>(promise: Promise<T>, onLate: (value: T) => void): Promise<T> => {
+    if (honorsAbortSignal) return promise;
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      const wake = (): void => {
+        if (settled) return;
+        settled = true;
+        reject(new RequestGuardAbortError());
+      };
+      promise.then(
+        (value) => {
+          if (settled) {
+            try {
+              onLate(value);
+            } catch {
+              /* 释放晚到结果失败不影响主流程 */
+            }
+            return;
+          }
+          settled = true;
+          const idx = waiters.indexOf(wake);
+          if (idx >= 0) waiters.splice(idx, 1);
+          resolve(value);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          const idx = waiters.indexOf(wake);
+          if (idx >= 0) waiters.splice(idx, 1);
+          reject(err);
+        }
+      );
+      if (controller.signal.aborted) {
+        wake();
+        return;
+      }
+      waiters.push(wake);
+    });
+  };
+
   return {
     signal: controller.signal,
     get timedOut() {
       return timedOut;
     },
+    honorsAbortSignal,
     onHeaders() {
       if (!controller.signal.aborted) arm(idleTimeoutMs);
     },
     touch() {
       if (!controller.signal.aborted) arm(idleTimeoutMs);
+    },
+    awaitResponse(fetchPromise) {
+      return race(fetchPromise, (res) => {
+        // 超时/中止后才返回的响应必须立刻释放 body，避免占住连接池。
+        void drainResponseBody(res);
+      });
+    },
+    nextChunk(iterator) {
+      return race(iterator.next(), () => undefined);
     },
     dispose() {
       if (timer) {
@@ -812,6 +936,20 @@ function createRequestGuard(
       if (external) external.removeEventListener('abort', onExternalAbort);
     },
   };
+}
+
+/**
+ * 提前结束流迭代时通知迭代器收尾（等价于 for-await 的自动 return）。
+ * 不等待其完成：底层读取可能卡在不响应 signal 的传输里，必须由 drainResponseBody 先解除。
+ */
+function closeBodyIterator(iterator: AsyncIterator<any> | null): void {
+  if (!iterator || typeof iterator.return !== 'function') return;
+  try {
+    const result = iterator.return();
+    if (result && typeof (result as any).catch === 'function') (result as any).catch(() => undefined);
+  } catch {
+    /* 收尾失败不影响结果 */
+  }
 }
 
 interface SegmentedManifest {
@@ -941,6 +1079,13 @@ async function runSegmentedDownload(args: SegmentedRunArgs): Promise<DownloadUpd
   const inFlight = new Map<number, number>();
   let completedBytes = completedSegmentBytes(completed, layout.segmentSize, expectedSize);
   let lastReportAt = 0;
+  // 传输能力探测：分片并发按 maxConnectionsPerHost 对齐（Chromium 每 host 仅 6 连接）；
+  // honorsAbortSignal=false 的传输超时改用竞速，并在离开时释放 body。
+  let currentFetch = fetchImpl;
+  let caps = await probeTransportCaps(currentFetch, url);
+  const alternateFetch = alternateTransportOf(fetchImpl);
+  let switchedTransport = false;
+  let switchingTransport: Promise<void> | null = null;
 
   const cleanupFiles = async (): Promise<void> => {
     await fs.promises.unlink(partPath).catch(() => undefined);
@@ -993,11 +1138,6 @@ async function runSegmentedDownload(args: SegmentedRunArgs): Promise<DownloadUpd
   };
 
   const localAbort = new AbortController();
-  const abortFromOuter = (): void => localAbort.abort();
-  if (signal) {
-    if (signal.aborted) localAbort.abort();
-    else signal.addEventListener('abort', abortFromOuter, { once: true });
-  }
 
   let fallback = false;
   let fatal: unknown = null;
@@ -1005,6 +1145,71 @@ async function runSegmentedDownload(args: SegmentedRunArgs): Promise<DownloadUpd
   const takeNextSegment = (): number => {
     while (nextIndex < layout.totalSegments && completed.has(nextIndex)) nextIndex += 1;
     return nextIndex < layout.totalSegments ? nextIndex++ : -1;
+  };
+
+  // 并发闸门：每个 worker 取新分片前检查正在进行的请求数，达到当前传输上限就等分片完成唤醒；
+  // 切换传输后上限随新 caps 更新，新分片立即遵守新上限（避免把 Chromium 每 host 6 连接打满）。
+  let activeLimit = Math.max(1, Math.min(SEGMENTED_MAX_CONNECTIONS, caps.maxConnectionsPerHost));
+  let activeSlots = 0;
+  let slotWaiters: Array<() => void> = [];
+  const wakeSlotWaiters = (): void => {
+    const list = slotWaiters;
+    slotWaiters = [];
+    for (const wake of list) wake();
+  };
+  const abortFromOuter = (): void => {
+    localAbort.abort();
+    wakeSlotWaiters();
+  };
+  if (signal) {
+    if (signal.aborted) localAbort.abort();
+    else signal.addEventListener('abort', abortFromOuter, { once: true });
+  }
+  const acquireSlot = async (): Promise<boolean> => {
+    for (;;) {
+      if (fallback || fatal) return false;
+      if (localAbort.signal.aborted) return false;
+      if (activeSlots < activeLimit) {
+        activeSlots += 1;
+        return true;
+      }
+      await new Promise<void>((resolve) => slotWaiters.push(resolve));
+    }
+  };
+  const releaseSlot = (): void => {
+    activeSlots = Math.max(0, activeSlots - 1);
+    wakeSlotWaiters();
+  };
+
+  /**
+   * 首片超时/断流自动换传输：某个分片「本次尝试 0 字节且为网络/超时类失败」时，
+   * 切到首个备选传输并重新探测能力（并发上限同步更新），整个过程只切换一次。
+   * 返回 true 表示调用方应立即重试（不退避）；并发失败的其他分片共用这一次切换。
+   */
+  const switchTransportOnce = async (): Promise<boolean> => {
+    if (!alternateFetch) return false;
+    if (switchedTransport) {
+      if (switchingTransport) {
+        // 其他分片正在切换：等它完成后直接用新传输重试。
+        await switchingTransport;
+        return true;
+      }
+      return false;
+    }
+    switchedTransport = true;
+    switchingTransport = (async () => {
+      const nextCaps = await probeTransportCaps(alternateFetch, url);
+      currentFetch = alternateFetch;
+      caps = nextCaps;
+      activeLimit = Math.max(1, Math.min(SEGMENTED_MAX_CONNECTIONS, nextCaps.maxConnectionsPerHost));
+      wakeSlotWaiters();
+    })();
+    try {
+      await switchingTransport;
+    } finally {
+      switchingTransport = null;
+    }
+    return true;
   };
 
   /** 失败后的退避等待（指数 + 抖动）；等待期间被中止会立即结束，由调用方循环顶部统一抛出 aborted。 */
@@ -1017,30 +1222,45 @@ async function runSegmentedDownload(args: SegmentedRunArgs): Promise<DownloadUpd
   const downloadSegment = async (index: number): Promise<void> => {
     const { start, end, length } = segmentBounds(index, layout.segmentSize, expectedSize);
     const maxAttempts = Math.max(1, tuning.policy.segmentAttempts);
-    // 本分片跨 attempt 累计已写入字节：重试从该偏移续请求，进度不回退。
+    // 本分片跨 attempt 累计已写入字节：重试从该偏移续请求，进度不回退；切换传输也不清零。
     let received = 0;
     let lastError: UpdateError | null = null;
+    // 切换传输后的首次重试不退避。
+    let immediateRetry = false;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       if (localAbort.signal.aborted) throw new UpdateError('aborted', '已暂停下载');
-      if (attempt > 1) await backoff(attempt - 1);
+      if (attempt > 1 && !immediateRetry) await backoff(attempt - 1);
+      immediateRetry = false;
       if (localAbort.signal.aborted) throw new UpdateError('aborted', '已暂停下载');
 
       const requestStart = start + received;
       const need = end - requestStart + 1;
-      const guard = createRequestGuard(localAbort.signal, tuning.headersTimeoutMs, tuning.idleTimeoutMs);
+      // 本次尝试快照当前传输与能力：切换发生在失败分支，下一次尝试自然使用新传输。
+      const attemptFetch = currentFetch;
+      const guard = createRequestGuard(
+        localAbort.signal,
+        tuning.headersTimeoutMs,
+        tuning.idleTimeoutMs,
+        caps.honorsAbortSignal
+      );
+      let res: FetchResponseLike | null = null;
+      let bodyIterator: AsyncIterator<any> | null = null;
+      let bodyDone = false;
+      let attemptReceived = 0;
       try {
-        let res: FetchResponseLike;
         try {
-          res = await fetchImpl(url, {
-            headers: {
-              'User-Agent': 'StarUp-Updater',
-              'Accept-Encoding': 'identity',
-              Range: `bytes=${requestStart}-${end}`,
-            },
-            redirect: 'follow',
-            signal: guard.signal,
-          });
+          res = await guard.awaitResponse(
+            attemptFetch(url, {
+              headers: {
+                'User-Agent': 'StarUp-Updater',
+                'Accept-Encoding': 'identity',
+                Range: `bytes=${requestStart}-${end}`,
+              },
+              redirect: 'follow',
+              signal: guard.signal,
+            })
+          );
         } catch (err: any) {
           if (localAbort.signal.aborted) throw new UpdateError('aborted', '已暂停下载');
           lastError = new UpdateError(
@@ -1049,6 +1269,8 @@ async function runSegmentedDownload(args: SegmentedRunArgs): Promise<DownloadUpd
               ? '下载超时：服务器长时间未响应，正在重试'
               : `下载连接失败：${friendlyNetworkError(err)}`
           );
+          // 本次尝试 0 字节的网络/超时失败：有备选传输且尚未切换时立即切换并重试一次。
+          if (await switchTransportOnce()) immediateRetry = true;
           continue;
         }
         guard.onHeaders();
@@ -1056,20 +1278,27 @@ async function runSegmentedDownload(args: SegmentedRunArgs): Promise<DownloadUpd
         if (res.status === 200) {
           // 服务器忽略 Range、整包返回：无法按分片校验偏移，交给调用方回退单流下载。
           await drainResponseBody(res);
+          bodyDone = true;
           inFlight.delete(index);
           fallback = true;
           localAbort.abort();
+          wakeSlotWaiters();
           return;
         }
         if (res.status === 416) {
           await drainResponseBody(res);
+          bodyDone = true;
           inFlight.delete(index);
           throw new UpdateError('network', '下载已中断，请重试以重新开始');
         }
         if (res.status !== 206) {
           await drainResponseBody(res);
+          bodyDone = true;
           lastError = new UpdateError('network', `下载更新失败：服务器返回 HTTP ${res.status}`);
-          if (res.status >= 500 || res.status === 408 || res.status === 429) continue;
+          if (res.status >= 500 || res.status === 408 || res.status === 429) {
+            if (await switchTransportOnce()) immediateRetry = true;
+            continue;
+          }
           inFlight.delete(index);
           throw lastError;
         }
@@ -1081,6 +1310,7 @@ async function runSegmentedDownload(args: SegmentedRunArgs): Promise<DownloadUpd
           (range.total !== null && range.total !== expectedSize)
         ) {
           await drainResponseBody(res);
+          bodyDone = true;
           lastError = new UpdateError('network', '下载响应范围异常，将重试');
           continue;
         }
@@ -1089,10 +1319,14 @@ async function runSegmentedDownload(args: SegmentedRunArgs): Promise<DownloadUpd
           continue;
         }
 
-        let attemptReceived = 0;
         let interrupted: UpdateError | null = null;
+        const iterator = (res.body as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]();
+        bodyIterator = iterator;
         try {
-          for await (const raw of res.body as AsyncIterable<Uint8Array>) {
+          for (;;) {
+            const step = await guard.nextChunk(iterator);
+            if (step.done) break;
+            const raw = step.value;
             if (localAbort.signal.aborted) throw new UpdateError('aborted', '已暂停下载');
             guard.touch();
             const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
@@ -1123,7 +1357,7 @@ async function runSegmentedDownload(args: SegmentedRunArgs): Promise<DownloadUpd
           if (localAbort.signal.aborted) throw new UpdateError('aborted', '已暂停下载');
           interrupted = new UpdateError(
             'network',
-            guard.timedOut
+            guard.timedOut || err instanceof RequestGuardAbortError
               ? '下载超时：连接长时间没有数据，正在重试'
               : `下载中断：${friendlyNetworkError(err)}`
           );
@@ -1133,9 +1367,12 @@ async function runSegmentedDownload(args: SegmentedRunArgs): Promise<DownloadUpd
         }
         if (interrupted) {
           lastError = interrupted;
+          // 本次尝试 0 字节且为网络/超时类失败：切换传输后立即重试一次（已有字节进度不清零）。
+          if (attemptReceived === 0 && (await switchTransportOnce())) immediateRetry = true;
           continue;
         }
         // 分片完整写入：记录进度并原子持久化清单。
+        bodyDone = true;
         inFlight.delete(index);
         completed.add(index);
         completedBytes += length;
@@ -1143,6 +1380,11 @@ async function runSegmentedDownload(args: SegmentedRunArgs): Promise<DownloadUpd
         report(true);
         return;
       } finally {
+        // 凡未读完就离开（读流抛错、中止、未收全、超限、写失败、非 206/416、range 异常等）都释放响应体，避免占住连接池。
+        if (!bodyDone && res) {
+          await drainResponseBody(res);
+          closeBodyIterator(bodyIterator);
+        }
         guard.dispose();
       }
     }
@@ -1153,21 +1395,37 @@ async function runSegmentedDownload(args: SegmentedRunArgs): Promise<DownloadUpd
   const worker = async (): Promise<void> => {
     for (;;) {
       if (fallback || fatal) return;
+      if (!(await acquireSlot())) {
+        if (localAbort.signal.aborted && !fallback && !fatal) {
+          fatal = new UpdateError('aborted', '已暂停下载');
+        }
+        return;
+      }
       const index = takeNextSegment();
-      if (index < 0) return;
+      if (index < 0) {
+        releaseSlot();
+        return;
+      }
       try {
         await downloadSegment(index);
       } catch (err: any) {
+        releaseSlot();
         if (fallback) return;
         if (!fatal) fatal = err;
         localAbort.abort();
+        wakeSlotWaiters();
         return;
       }
+      releaseSlot();
     }
   };
 
   try {
-    const workerCount = Math.max(1, Math.min(SEGMENTED_MAX_CONNECTIONS, layout.totalSegments - completed.size));
+    // 并发取「8 连接上限、传输能力上限与剩余分片数」三者最小值（Chromium 每 host 仅 6 连接）。
+    const workerCount = Math.max(
+      1,
+      Math.min(SEGMENTED_MAX_CONNECTIONS, caps.maxConnectionsPerHost, layout.totalSegments - completed.size)
+    );
     await Promise.all(Array.from({ length: workerCount }, () => worker()));
     if (signal) signal.removeEventListener('abort', abortFromOuter);
     if (fallback) {
@@ -1367,14 +1625,29 @@ async function downloadSingleStream(args: SingleStreamArgs): Promise<DownloadUpd
   const { url, destPath, partPath, manifestPath, expectedSize, expectedSha512, fetchImpl, signal, tuning } = args;
   const maxAttempts = Math.max(1, tuning.policy.streamAttempts);
   let lastError: UpdateError | null = null;
+  // 传输能力探测与备选传输：单流同样按 caps 决定超时方式，并在 0 字节网络失败时切换一次。
+  let currentFetch = fetchImpl;
+  let caps = await probeTransportCaps(currentFetch, url);
+  const alternateFetch = alternateTransportOf(fetchImpl);
+  let switchedTransport = false;
+  let immediateRetry = false;
+
+  const switchTransportOnce = async (): Promise<boolean> => {
+    if (switchedTransport || !alternateFetch) return false;
+    switchedTransport = true;
+    caps = await probeTransportCaps(alternateFetch, url);
+    currentFetch = alternateFetch;
+    return true;
+  };
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     if (signal?.aborted) throw new UpdateError('aborted', '已暂停下载');
-    if (attempt > 1) {
+    if (attempt > 1 && !immediateRetry) {
       const delay = retryDelayForAttempt(attempt - 1, tuning.policy);
       if (delay > 0) await waitAbortable(delay, signal);
       if (signal?.aborted) throw new UpdateError('aborted', '已暂停下载');
     }
+    immediateRetry = false;
 
     // 每次尝试都重新读取 .part 大小：上次中断留下的字节用 Range 续传。
     let existing = 0;
@@ -1410,11 +1683,22 @@ async function downloadSingleStream(args: SingleStreamArgs): Promise<DownloadUpd
     };
     if (existing > 0) headers.Range = `bytes=${existing}-`;
 
-    const guard = createRequestGuard(signal, tuning.headersTimeoutMs, tuning.idleTimeoutMs);
+    const guard = createRequestGuard(
+      signal,
+      tuning.headersTimeoutMs,
+      tuning.idleTimeoutMs,
+      caps.honorsAbortSignal
+    );
+    let res: FetchResponseLike | null = null;
+    let bodyIterator: AsyncIterator<any> | null = null;
+    let bodyDone = false;
+    let attemptReceived = 0;
     try {
-      let res: FetchResponseLike;
       try {
-        res = await fetchImpl(url, { headers, redirect: 'follow', signal: guard.signal });
+        const attemptFetch = currentFetch;
+        res = await guard.awaitResponse(
+          attemptFetch(url, { headers, redirect: 'follow', signal: guard.signal })
+        );
       } catch (err: any) {
         if (signal?.aborted) throw new UpdateError('aborted', '已暂停下载');
         lastError = new UpdateError(
@@ -1423,18 +1707,26 @@ async function downloadSingleStream(args: SingleStreamArgs): Promise<DownloadUpd
             ? '下载超时：服务器长时间未响应，正在重试'
             : `下载连接失败：${friendlyNetworkError(err)}`
         );
+        // 本次尝试 0 字节的网络/超时失败：有备选传输且尚未切换时立即切换并重试一次。
+        if (await switchTransportOnce()) immediateRetry = true;
         continue;
       }
       guard.onHeaders();
       if (res.status === 416) {
+        await drainResponseBody(res);
+        bodyDone = true;
         await fs.promises.unlink(partPath).catch(() => undefined);
         await fs.promises.unlink(manifestPath).catch(() => undefined);
         throw new UpdateError('network', '下载已中断，请重试以重新开始');
       }
       if (!res.ok) {
         await drainResponseBody(res);
+        bodyDone = true;
         lastError = new UpdateError('network', `下载更新失败：服务器返回 HTTP ${res.status}`);
-        if (res.status >= 500 || res.status === 408 || res.status === 429) continue;
+        if (res.status >= 500 || res.status === 408 || res.status === 429) {
+          if (await switchTransportOnce()) immediateRetry = true;
+          continue;
+        }
         throw lastError;
       }
       let append = false;
@@ -1443,12 +1735,14 @@ async function downloadSingleStream(args: SingleStreamArgs): Promise<DownloadUpd
         const m = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange.trim());
         if (!m || Number(m[1]) !== existing) {
           await drainResponseBody(res);
+          bodyDone = true;
           // 服务端返回的范围与请求不一致：不自动重试，避免反复打到同一个异常响应。
           throw new UpdateError('network', '下载响应范围异常，请重试');
         }
         append = true;
       } else if (res.status !== 200) {
         await drainResponseBody(res);
+        bodyDone = true;
         throw new UpdateError('network', `下载更新失败：服务器返回 HTTP ${res.status}`);
       }
       if (!res.body) {
@@ -1460,14 +1754,20 @@ async function downloadSingleStream(args: SingleStreamArgs): Promise<DownloadUpd
       let lastReportAt = 0;
       let handle: fs.promises.FileHandle | null = null;
       let interrupted: UpdateError | null = null;
+      const iterator = (res.body as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]();
+      bodyIterator = iterator;
       try {
         handle = await fs.promises.open(partPath, append ? 'a' : 'w');
-        for await (const raw of res.body as AsyncIterable<Uint8Array>) {
+        for (;;) {
+          const step = await guard.nextChunk(iterator);
+          if (step.done) break;
+          const raw = step.value;
           if (signal?.aborted) throw new UpdateError('aborted', '已暂停下载');
           guard.touch();
           const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
           if (!chunk.length) continue;
           downloaded += chunk.length;
+          attemptReceived += chunk.length;
           if (downloaded > expectedSize) {
             throw new UpdateError('asset', '下载内容超出预期大小，已中止');
           }
@@ -1493,7 +1793,7 @@ async function downloadSingleStream(args: SingleStreamArgs): Promise<DownloadUpd
         if (signal?.aborted) throw new UpdateError('aborted', '已暂停下载');
         interrupted = new UpdateError(
           'network',
-          guard.timedOut
+          guard.timedOut || err instanceof RequestGuardAbortError
             ? '下载超时：连接长时间没有数据，正在重试'
             : `下载中断：${friendlyNetworkError(err)}`
         );
@@ -1502,6 +1802,8 @@ async function downloadSingleStream(args: SingleStreamArgs): Promise<DownloadUpd
       }
       if (interrupted) {
         lastError = interrupted;
+        // 本次尝试 0 字节的网络/超时失败：切换传输后立即重试一次（已有 .part 进度保留）。
+        if (attemptReceived === 0 && (await switchTransportOnce())) immediateRetry = true;
         continue;
       }
       if (downloaded !== expectedSize) {
@@ -1510,8 +1812,11 @@ async function downloadSingleStream(args: SingleStreamArgs): Promise<DownloadUpd
           'network',
           `下载未完成（已下载 ${downloaded} / ${expectedSize} 字节），请重试继续下载`
         );
+        if (attemptReceived === 0 && (await switchTransportOnce())) immediateRetry = true;
         continue;
       }
+      // 完整读完响应体，无需再释放。
+      bodyDone = true;
       args.onVerifying?.();
       if (signal?.aborted) throw new UpdateError('aborted', '已暂停下载');
       const digest = await sha512FileBase64(partPath);
@@ -1524,6 +1829,11 @@ async function downloadSingleStream(args: SingleStreamArgs): Promise<DownloadUpd
       await replaceFile(partPath, destPath);
       return { filePath: destPath, size: expectedSize };
     } finally {
+      // 未读完就离开（超时、中止、未收全、写失败、非 200/206、416、range 异常等）都释放响应体。
+      if (!bodyDone && res) {
+        await drainResponseBody(res);
+        closeBodyIterator(bodyIterator);
+      }
       guard.dispose();
     }
   }
