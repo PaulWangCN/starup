@@ -141,7 +141,7 @@ export async function preflightWorkspace(store: WebStore, workspaceId: string): 
         ? `${git.currentBranch ?? 'detached HEAD'} · 基线 ${git.effectiveBaseBranch ?? '未知'}${dirtyCount ? ` · ${dirtyCount} 个未提交改动` : ' · 工作区干净'}`
         : 'Git 仓库尚无提交'
       : '未发现 Git 仓库',
-    hint: git?.isRepo && git.hasCommits ? '' : '没有可用的 Git 历史时，任务将直接在工作区运行，无法创建隔离 worktree 与检查点',
+    hint: git?.isRepo && git.hasCommits ? '' : '没有可用的 Git 历史时，任务将直接在工作区运行，无法创建隔离 worktree',
   });
 
   let pkg: any = null;

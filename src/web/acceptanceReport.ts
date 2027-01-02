@@ -1,5 +1,5 @@
 /**
- * StarUp 2.4 可分享验收单：从现有计划、步骤、验证评审、改动、检查点、事件和用量聚合。
+ * StarUp 2.4 可分享验收单：从现有计划、步骤、验证评审、改动、事件和用量聚合。
  * 只读聚合，不改任务状态；分享时生成不可变快照，通过随机 token 在只读页面查看。
  * HTML 为自包含静态文档：所有用户/模型文本先转义，不加载外部脚本与资源。
  */
@@ -247,14 +247,6 @@ export async function buildAcceptanceReport(
     outputExcerpt: excerpt(s.output || (s.status === 'pending' ? '' : s.instruction || s.description || ''), 400),
     error: s.error ?? null,
   }));
-  const checkpoints = (wf.checkpoints ?? []).map((c: any) => ({
-    id: c.id,
-    label: c.label,
-    kind: c.kind,
-    commit: c.commit,
-    completedThrough: c.completedThrough,
-    createdAt: c.createdAt,
-  }));
   const failures = events
     .filter((e) => e.status === 'failed')
     .map((e) => ({ title: e.title, detail: excerpt(e.detail, 360), at: e.endedAt ?? e.startedAt }));
@@ -363,7 +355,6 @@ export async function buildAcceptanceReport(
     artifacts: artifacts
       .filter((a) => a.type !== 'review')
       .map((a) => ({ id: a.id, type: a.type, title: a.title, excerpt: excerpt(a.content, 500), createdAt: a.createdAt })),
-    checkpoints,
     events: { total: events.length, failures: failures.slice(0, 30), humanDecisions: humanDecisions.slice(0, 30) },
     usage,
     browserEvidence,
@@ -466,12 +457,6 @@ export function renderAcceptanceMarkdown(r: AcceptanceReport): string {
     for (const f of r.changes.dirtyFiles) lines.push(`- \`${f.status.trim()}\` ${f.path}`);
   }
   lines.push('');
-  lines.push('## 检查点');
-  lines.push('');
-  if (r.checkpoints.length) {
-    for (const c of r.checkpoints) lines.push(`- ${c.label} · ${c.kind} · 第 ${c.completedThrough} 步 · 提交 ${c.commit.slice(0, 10)} · ${fmtTime(c.createdAt)}`);
-  } else lines.push('（暂无检查点）');
-  lines.push('');
   lines.push('## 产物');
   lines.push('');
   if (r.artifacts.length) {
@@ -545,11 +530,6 @@ export function renderAcceptanceHtml(r: AcceptanceReport): string {
   const filesHtml = r.changes.dirtyFiles.length
     ? `<ul class="mono-list">${r.changes.dirtyFiles.map((f) => `<li><code>${esc(f.status.trim())}</code> ${esc(f.path)}</li>`).join('')}</ul>`
     : '';
-  const cps = r.checkpoints.length
-    ? `<ul class="mono-list">${r.checkpoints
-        .map((c) => `<li><strong>${esc(c.label)}</strong> <span class="muted">${esc(c.kind)} · 第 ${c.completedThrough} 步 · ${esc(fmtTime(c.createdAt))}</span> <code>${esc(c.commit.slice(0, 10))}</code></li>`)
-        .join('')}</ul>`
-    : `<p class="muted">暂无检查点。</p>`;
   const arts = r.artifacts.length
     ? `<div class="artifacts">${r.artifacts
         .map((a) => `<article><h3><span class="tag">${esc(a.type)}</span> ${esc(a.title)}</h3><p>${esc(a.excerpt)}</p></article>`)
@@ -691,10 +671,6 @@ ${riskHtml}
   <p>${esc(r.changes.note)}</p>
   <p class="muted">+${r.changes.insertions} / -${r.changes.deletions} · 共 ${r.changes.fileCount} 个文件</p>
   ${filesHtml}
-</section>
-<section class="card">
-  <h2>检查点与回滚</h2>
-  ${cps}
 </section>
 <section class="card">
   <h2>产物</h2>

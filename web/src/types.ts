@@ -27,7 +27,6 @@ import type {
   StepUsageView,
   SubagentToolMeta,
   TaskArtifact,
-  TaskCheckpoint,
   TaskPhase,
   TaskProgress,
   TaskRun,
@@ -49,7 +48,6 @@ export type {
   ApprovalStatus,
   ArtifactType,
   BoardStage,
-  CheckpointKind,
   CodeGraphNode,
   CodeGraphSettings,
   CodeGraphUsage,
@@ -151,7 +149,6 @@ export type {
   StepUsageView,
   SubagentToolMeta,
   TaskArtifact,
-  TaskCheckpoint,
   TaskDeliveryView,
   TaskEvent,
   TaskEventPhase,
@@ -425,7 +422,6 @@ export interface WorkflowView {
   /** 最近一次按需触发的交付动作状态（提交 / 合并到基线 / 推送到远端）；验收本身不产生交付记录。 */
   delivery?: TaskDeliveryView | null;
   artifacts: TaskArtifact[];
-  checkpoints?: TaskCheckpoint[];
   agents: Agent[];
   /** 每个步骤（含其只读子代理）累计的模型用量与费用。 */
   stepUsage?: Record<string, StepUsageView>;
