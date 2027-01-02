@@ -33,6 +33,24 @@ export function formatDateTime(ts: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+/**
+ * 对话消息时间（动作条上显示的紧凑时间，本地时区）：
+ * 与 now 同一天 → HH:mm；与 now 同年但不同天 → MM-DD HH:mm；跨年 → YYYY-MM-DD HH:mm。
+ * 无效时间（非有限数 / <=0 / NaN）返回空字符串，调用方据此决定不渲染。
+ */
+export function formatMessageTime(ts: number, now = Date.now()): string {
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  const ref = new Date(Number.isFinite(now) ? now : Date.now());
+  const p = (n: number) => String(n).padStart(2, '0');
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  const md = `${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  if (d.getFullYear() !== ref.getFullYear()) return `${d.getFullYear()}-${md} ${hm}`;
+  if (d.getMonth() !== ref.getMonth() || d.getDate() !== ref.getDate()) return `${md} ${hm}`;
+  return hm;
+}
+
 export function formatClock(ts: number): string {
   const d = new Date(ts);
   const p = (n: number) => String(n).padStart(2, '0');
