@@ -1000,8 +1000,8 @@ const updateManager = new UpdateManager({
   releasesUrl: RELEASES_URL,
   downloadBase: UPDATE_DOWNLOAD_BASE,
   updateDir: UPDATE_DIR,
-  // 按系统代理选择传输栈：有代理时走 Electron net.fetch（Chromium 网络栈，遵循系统代理与系统证书），
-  // 否则回退 Node 全局 fetch。session.defaultSession 与 net.fetch 保持惰性求值（updateManager 在模块顶层创建）。
+  // 按系统代理选择传输栈：DIRECT 走 Node 全局 fetch；HTTP/HTTPS 代理走 Node 自实现 CONNECT 隧道（可复用 8 路分片连接）；
+  // SOCKS 或复杂规则回退 Electron net.fetch（Chromium 网络栈）。session.defaultSession 与 net.fetch 保持惰性求值。
   fetchImpl: createUpdateFetch({
     netFetch: (url, init) => net.fetch(url, init),
     resolveProxy: (url) => session.defaultSession.resolveProxy(url),

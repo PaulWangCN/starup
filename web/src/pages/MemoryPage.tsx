@@ -2,6 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import '../styles/insights.css';
 import {
   Archive,
+  ArrowDownWideNarrow,
+  ArrowUpDown,
+  ArrowUpNarrowWide,
   Brain,
   Check,
   Eraser,
@@ -15,7 +18,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { api, errMsg, type MemoryPayload } from '../api';
+import { api, errMsg, type MemoryPayload, type MemorySort } from '../api';
 import type {
   MemoryArchiveEntry,
   MemoryCategory,
@@ -44,6 +47,26 @@ const CATEGORY_LABEL: Record<MemoryCategory, string> = {
   reference: '参考',
 };
 const SOURCE_LABEL: Record<string, string> = { manual: '手动添加', auto: 'AI 自动提炼', tool: '工具写入' };
+
+/** 列表排序三态循环：默认（置顶 → 更新时间新到旧）→ 引用次数从高到低 → 从低到高 → 回到默认。 */
+type SortState = MemorySort | null;
+type SortKey = 'default' | MemorySort;
+const SORT_CYCLE: readonly SortState[] = [null, 'uses_desc', 'uses_asc'];
+const SORT_TEXT: Record<SortKey, string> = {
+  default: '默认排序',
+  uses_desc: '引用最多优先',
+  uses_asc: '引用最少优先',
+};
+/** 按钮 title / aria-label 用的完整说法：默认态注明默认规则，非默认态写明引用次数方向。 */
+const SORT_DESC: Record<SortKey, string> = {
+  default: '默认排序（置顶 → 最近更新）',
+  uses_desc: '引用次数从高到低',
+  uses_asc: '引用次数从低到高',
+};
+const sortKeyOf = (sort: SortState): SortKey => sort ?? 'default';
+function nextSortOf(sort: SortState): SortState {
+  return SORT_CYCLE[(SORT_CYCLE.indexOf(sort) + 1) % SORT_CYCLE.length];
+}
 
 interface Draft {
   content: string;
@@ -85,6 +108,8 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [scope, setScope] = useState('');
   const [category, setCategory] = useState('');
   const [enabledOnly, setEnabledOnly] = useState(false);
+  // 排序是页面级 UI 状态（进入页面为默认态），不属于筛选条件：不进入 filterLabel，「清除筛选」不重置它
+  const [sort, setSort] = useState<SortState>(null);
 
   const [maxInjected, setMaxInjected] = useState('6');
   const [maxChars, setMaxChars] = useState('3200');
@@ -98,7 +123,8 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const loadSeq = useRef(0);
-  const load = useCallback(async (silent = false) => {
+  // silent：不进入「搜索中」态（不置灰已有列表）；reportError：silent 时是否仍显示错误条（默认跟随 !silent）。
+  const load = useCallback(async (silent = false, reportError = !silent) => {
     const seq = ++loadSeq.current;
     try {
       if (!silent) setLoading(true);
@@ -107,6 +133,7 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
         scope: scope || undefined,
         category: category || undefined,
         enabled: enabledOnly ? true : undefined,
+        sort: sort ?? undefined,
       });
       // 搜索/筛选连续触发时丢弃过期响应，避免旧结果覆盖新结果
       if (seq !== loadSeq.current) return;
@@ -126,20 +153,30 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
         if (seq === loadSeq.current) setSideError(`归档记忆加载失败：${errMsg(e, '请稍后重试')}`);
       }
     } catch (e) {
-      if (seq === loadSeq.current && !silent) setError(errMsg(e, '加载长期记忆失败'));
+      if (seq === loadSeq.current && reportError) setError(errMsg(e, '加载长期记忆失败'));
     } finally {
       if (seq === loadSeq.current) setLoading(false);
     }
-  }, [query, scope, category, enabledOnly]);
+  }, [query, scope, category, enabledOnly, sort]);
 
   const searchTimer = useRef<number | null>(null);
+  // 搜索词/筛选走 220ms 防抖（合并连续输入）；排序切换是明确的点击意图，跳过防抖立即拉取。
+  // 依赖数组里只有 [load, sort]：排序变化时上一次 effect 的 cleanup 先清掉待触发的防抖定时器，
+  // 再进入本分支立即 load —— 每次点击排序只发一次请求，不会与防抖叠加成两次。
+  // 排序切换走静默刷新（silent=true）：不把已有列表置灰闪烁，但失败仍显示错误条。
+  const appliedSort = useRef<SortState>(sort);
   useEffect(() => {
+    if (appliedSort.current !== sort) {
+      appliedSort.current = sort;
+      void load(true, true);
+      return;
+    }
     searchTimer.current = window.setTimeout(() => void load(false), 220);
     return () => {
       if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
       searchTimer.current = null;
     };
-  }, [load]);
+  }, [load, sort]);
 
   // 回车立即搜索：跳过剩余防抖等待
   const searchNow = () => {
@@ -158,6 +195,9 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
     category ? `类别 ${CATEGORY_LABEL[category as MemoryCategory] ?? category}` : '',
     enabledOnly ? '只看已启用' : '',
   ].filter(Boolean).join(' · ');
+  const sortKey = sortKeyOf(sort);
+  const nextSortKey = sortKeyOf(nextSortOf(sort));
+  const SortIcon = sort === 'uses_desc' ? ArrowDownWideNarrow : sort === 'uses_asc' ? ArrowUpNarrowWide : ArrowUpDown;
   // 首次加载用骨架，之后的条件变更只做轻量提示（不闪掉已有列表）
   const firstLoad = loading && !stats && memories.length === 0;
   const searching = loading && !firstLoad;
@@ -481,6 +521,17 @@ export function MemoryPage({ embedded = false }: { embedded?: boolean } = {}) {
         <label className="ins-check">
           <input type="checkbox" checked={enabledOnly} onChange={(e) => setEnabledOnly(e.target.checked)} /> 只看已启用
         </label>
+        <Button
+          variant="secondary"
+          size="sm"
+          className={cx('ins-sort-btn', sort !== null && 'is-active')}
+          icon={<SortIcon aria-hidden="true" size={13} />}
+          ariaLabel={`排序：${SORT_DESC[sortKey]}，点击切换为${SORT_DESC[nextSortKey]}`}
+          title={`排序：${SORT_DESC[sortKey]} · 点击切换为${SORT_DESC[nextSortKey]}`}
+          onClick={() => setSort(nextSortOf(sort))}
+        >
+          {SORT_TEXT[sortKey]}
+        </Button>
       </section>
 
       {!firstLoad && (hasFilter || searching) && (

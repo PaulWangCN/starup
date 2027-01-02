@@ -184,6 +184,9 @@ select.ws-input {
   font-weight: var(--fw-regular);
   color: var(--text-4);
 }
+.ws-engines-reset {
+  margin-left: auto;
+}
 .ws-engine-list {
   display: flex;
   flex-direction: column;

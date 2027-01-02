@@ -459,6 +459,27 @@ export function deriveTaskStartedAt(
 }
 
 /**
+ * 记忆列表排序白名单：只接受这两个值，未传/空串/其它任何值一律回退默认排序。
+ * SQL 片段从 MEMORY_SORT_SQL 查表选取，绝不拼接外部传入的字符串。
+ */
+export type MemorySort = 'uses_desc' | 'uses_asc';
+
+/** 白名单排序键 → 固定 ORDER BY 片段（按引用次数排序时不保留 pinned 优先；同引用次数用 updated_at 新到旧 + rowid 稳定兜底）。 */
+export const MEMORY_SORT_SQL: Record<MemorySort, string> = {
+  uses_desc: 'use_count DESC, updated_at DESC, rowid DESC',
+  uses_asc: 'use_count ASC, updated_at DESC, rowid DESC',
+};
+
+/** 默认排序（与引入 sort 之前完全一致）。 */
+const DEFAULT_MEMORY_ORDER_SQL = 'pinned DESC, updated_at DESC, rowid DESC';
+
+/** 把外部传入的 sort 解析为白名单内的排序键；非法/空值返回 undefined（调用方回退默认排序）。 */
+export function resolveMemorySort(sort: unknown): MemorySort | undefined {
+  if (typeof sort !== 'string' || sort === '') return undefined;
+  return Object.prototype.hasOwnProperty.call(MEMORY_SORT_SQL, sort) ? (sort as MemorySort) : undefined;
+}
+
+/**
  * Web 控制台独立存储：<dataDir>/web.db
  * 与旧的 .starup/starup.db（CLI 会话）物理隔离，不污染历史数据。
  */
@@ -4796,7 +4817,7 @@ export class WebStore {
   }
 
   listMemories(
-    filter: { scope?: MemoryScope; category?: string; enabled?: boolean; sessionId?: string; workspaceId?: string; agentId?: string; query?: string; limit?: number } = {}
+    filter: { scope?: MemoryScope; category?: string; enabled?: boolean; sessionId?: string; workspaceId?: string; agentId?: string; query?: string; limit?: number; sort?: MemorySort | string } = {}
   ): MemoryRecord[] {
     const where: string[] = [];
     const params: any[] = [];
@@ -4831,7 +4852,10 @@ export class WebStore {
       params.push(like, like);
     }
     const limit = Math.min(Math.max(filter.limit ?? 500, 1), 2000);
-    const rows = this.stmt(`SELECT * FROM memories ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY pinned DESC, updated_at DESC, rowid DESC LIMIT ?`)
+    // 排序只从白名单查表，非法 sort 静默回退默认排序。
+    const sortKey = resolveMemorySort(filter.sort);
+    const orderBy = sortKey ? MEMORY_SORT_SQL[sortKey] : DEFAULT_MEMORY_ORDER_SQL;
+    const rows = this.stmt(`SELECT * FROM memories ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${orderBy} LIMIT ?`)
       .all(...params, limit) as any[];
     return rows.map((r) => this.memoryRow(r));
   }

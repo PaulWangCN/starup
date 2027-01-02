@@ -16,6 +16,9 @@ import '../../styles/settings-websearch.css';
 /** 全部搜索引擎（与服务端 WEB_SEARCH_ENGINES 顺序一致）。 */
 const ENGINE_ORDER: WebSearchEngineId[] = [
   'deepseek',
+  'bing-html',
+  'baidu',
+  'so360',
   'bing-rss',
   'duckduckgo',
   'wikipedia',
@@ -27,6 +30,9 @@ const ENGINE_ORDER: WebSearchEngineId[] = [
 
 const ENGINE_LABEL: Record<WebSearchEngineId, string> = {
   deepseek: 'DeepSeek 搜索 API',
+  'bing-html': 'Bing 网页版',
+  baidu: '百度',
+  so360: '360 搜索',
   'bing-rss': 'Bing RSS',
   duckduckgo: 'DuckDuckGo',
   wikipedia: '维基百科',
@@ -43,12 +49,15 @@ interface EngineMeta {
 }
 
 const ENGINE_META: Record<WebSearchEngineId, EngineMeta> = {
-  deepseek: { bestEffort: false, hint: 'DeepSeek 官方搜索与网页抓取 API；结果质量最好，需要配置 API Key' },
-  'bing-rss': { bestEffort: false, hint: 'RSS 接口，稳定且默认启用' },
-  duckduckgo: { bestEffort: false, hint: 'HTML 接口，默认启用' },
-  wikipedia: { bestEffort: false, hint: '维基百科条目检索，默认启用，适合百科类查询' },
-  'brave-html': { bestEffort: true, hint: '独立索引；默认启用，best-effort' },
-  mojeek: { bestEffort: true, hint: '独立索引；默认启用，best-effort' },
+  deepseek: { bestEffort: false, hint: 'DeepSeek 官方搜索与网页抓取 API；结果质量最好，需要配置 API Key，默认启用' },
+  'bing-html': { bestEffort: true, hint: '必应网页版搜索，标题与摘要相关性好；默认启用，best-effort' },
+  baidu: { bestEffort: true, hint: '百度网页搜索；默认关闭（首次可返回，但连续请求很快触发安全验证）' },
+  so360: { bestEffort: true, hint: '360 搜索网页版，中文备用来源；默认启用，best-effort' },
+  'bing-rss': { bestEffort: false, hint: 'RSS 接口；默认关闭（实测结果相关性一般）' },
+  duckduckgo: { bestEffort: true, hint: 'HTML 接口；默认关闭（常触发反爬验证）' },
+  wikipedia: { bestEffort: false, hint: '维基百科条目检索；默认关闭（易被上游 429 限流）' },
+  'brave-html': { bestEffort: true, hint: '独立索引；默认关闭（易被 429 限流）' },
+  mojeek: { bestEffort: true, hint: '独立索引；默认关闭（易触发反爬）' },
   'google-html': { bestEffort: true, hint: '默认关闭；best-effort，易被限流或触发验证码' },
   marginalia: { bestEffort: true, hint: '小型独立索引，偏技术长文；默认关闭，best-effort' },
 };
@@ -58,7 +67,7 @@ const MODE_GROUPS: Array<{ label: string; options: Array<{ value: WebSearchProvi
     label: '推荐',
     options: [
       { value: 'auto', label: '自动（并发查询全部已启用引擎，结果按 RRF 融合）' },
-      { value: 'keyless', label: '仅经典免费三源（Bing RSS / DuckDuckGo / 维基百科）' },
+      { value: 'keyless', label: '仅免密钥网页双源（Bing 网页版 / 360 搜索）' },
     ],
   },
   {
@@ -76,6 +85,9 @@ const LIMITS = {
   timeoutMs: { min: 1000, max: 30000, def: 10000 },
 };
 
+/** 2027-01 实测可用的免密钥推荐引擎；恢复推荐时 DeepSeek 开关保持用户当前选择（未配 Key 时自动跳过）。 */
+const RECOMMENDED_ON: WebSearchEngineId[] = ['bing-html', 'so360'];
+
 interface FormState {
   mode: WebSearchProviderId;
   maxResults: string;
@@ -92,6 +104,12 @@ interface FormState {
 function enginesFromView(view: WebSearchConfigView): Record<WebSearchEngineId, boolean> {
   const out = {} as Record<WebSearchEngineId, boolean>;
   for (const id of ENGINE_ORDER) out[id] = view.engines ? view.engines[id] === true : false;
+  return out;
+}
+
+function recommendedEngines(current: Record<WebSearchEngineId, boolean>): Record<WebSearchEngineId, boolean> {
+  const out = {} as Record<WebSearchEngineId, boolean>;
+  for (const id of ENGINE_ORDER) out[id] = id === 'deepseek' ? current.deepseek : RECOMMENDED_ON.includes(id);
   return out;
 }
 
@@ -288,8 +306,9 @@ export function WebSearchPanel() {
             联网搜索
           </h2>
           <p className="section-desc">
-            Agent 通过内置 <code className="mono">web_search</code> 与 <code className="mono">web_fetch</code> 工具检索并阅读网页。全部引擎均为<strong>无密钥</strong>
-            来源：默认<strong>自动模式</strong>并发查询全部已启用引擎（Bing RSS / DuckDuckGo / 维基百科等）后做 RRF 融合，单个引擎失败会自动熔断并跳过。抓取页面仅允许公网
+            Agent 通过内置 <code className="mono">web_search</code> 与 <code className="mono">web_fetch</code> 工具检索并阅读网页。默认只启用 2027-01
+            实测稳定的来源：DeepSeek 搜索 API（需 Key，未配置时自动跳过）、Bing 网页版、360 搜索；<strong>自动模式</strong>
+            并发查询全部已启用引擎后做 RRF 融合，单个引擎失败会自动熔断，并如实显示在下方「引擎健康」中。其余引擎保留为可选项（best-effort，可能受反爬或限流影响）。抓取页面仅允许公网
             HTTP(S)，每一跳重定向都会重新校验并拒绝内网、回环与元数据地址，结果按「外部不可信内容」标注。
           </p>
         </div>
@@ -370,7 +389,7 @@ export function WebSearchPanel() {
                   </optgroup>
                 ))}
               </select>
-              <span className="ws-field-hint">自动与只读免费三源模式下，只查询下方「启用的搜索引擎」中打开的引擎</span>
+              <span className="ws-field-hint">自动与仅免密钥双源模式只查询下方已启用的引擎；未配置 DeepSeek Key 时自动跳过 DeepSeek</span>
             </label>
 
             <label className="ws-field">
@@ -474,8 +493,16 @@ export function WebSearchPanel() {
             <div className="ws-engines-head">
               <span>启用的搜索引擎</span>
               <span className="ws-engines-note">
-                已启用 {enabledCount} / {ENGINE_ORDER.length}；关闭的引擎不会被查询，「自动」模式会并发查询全部已启用引擎
+                已启用 {enabledCount} / {ENGINE_ORDER.length}；关闭的引擎不会被查询，「自动」模式会并发查询全部已启用引擎；恢复推荐不会改动 DeepSeek 开关
               </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="ws-engines-reset"
+                onClick={() => patch({ engines: recommendedEngines(form.engines) })}
+              >
+                恢复推荐引擎
+              </Button>
             </div>
             <div className="ws-engine-list">
               {ENGINE_ORDER.map((id) => {
@@ -595,7 +622,7 @@ export function WebSearchPanel() {
                 引擎健康
               </span>
               <span className="ws-health-note">
-                进程内统计：调用次数、失败与熔断状态、平均延迟（重启后清零），测试搜索后会刷新
+                进程内统计：调用次数、最近成功/失败与熔断状态（重启后清零），测试搜索后会刷新；「未验证」表示本次进程尚未调用过
               </span>
               <button
                 type="button"
@@ -633,9 +660,22 @@ export function WebSearchPanel() {
                         <Badge variant={item.enabled ? 'success' : 'neutral'} dot>
                           {item.enabled ? '已启用' : '未启用'}
                         </Badge>
-                        <Badge variant={item.open ? 'danger' : 'neutral'} dot>
-                          {item.open ? '熔断中' : '正常'}
-                        </Badge>
+                        {(() => {
+                          const status = item.status ?? (item.open ? 'open' : item.calls === 0 ? 'unverified' : item.lastErrorAt ? 'failing' : 'healthy');
+                          const view =
+                            status === 'open'
+                              ? { variant: 'danger' as const, label: '熔断中' }
+                              : status === 'failing'
+                                ? { variant: 'danger' as const, label: '最近失败' }
+                                : status === 'healthy'
+                                  ? { variant: 'success' as const, label: '正常' }
+                                  : { variant: 'neutral' as const, label: '未验证' };
+                          return (
+                            <Badge variant={view.variant} dot>
+                              {view.label}
+                            </Badge>
+                          );
+                        })()}
                       </span>
                     </div>
                     <div className="ws-health-metrics">

@@ -40,7 +40,7 @@
   display: flex;
   height: 6px;
   border-radius: 999px;
-  background: var(--bg-elev-2);
+  background: var(--progress-track);
   border: 1px solid var(--border-subtle);
   overflow: hidden;
   outline: none;
@@ -51,7 +51,7 @@
 }
 
 .tp.is-compact .tp-track {
-  height: 3px;
+  height: 4px;
   border: none;
 }
 
@@ -88,15 +88,20 @@
   background: var(--success);
 }
 
+/* 段间留一条 2px 轨道色分隔：done(success) 与 active(accent) 同为绿系（对比度仅 1.19/1.22），
+   靠分隔 + active 的斜纹虚线与实心 done 段区分，不再让两种绿直接贴在一起。 */
+.tp-seg + .tp-seg {
+  box-shadow: inset 2px 0 0 0 var(--progress-track);
+}
+
+/* 进行中段：accent 斜纹虚线填充（段间露出轨道色），条纹持续流动表示仍在推进。 */
 .tp-seg[data-status='active'] {
-  background-image: linear-gradient(
+  background-image: repeating-linear-gradient(
     90deg,
-    var(--accent) 0%,
-    var(--accent-hover) 50%,
-    var(--accent) 100%
+    var(--accent) 0 4px,
+    transparent 4px 7px
   );
-  background-size: 200% 100%;
-  animation: tp-flow 1.8s linear infinite;
+  animation: tp-flow 1.2s linear infinite;
 }
 
 .tp-seg[data-status='blocked'] {
@@ -104,15 +109,17 @@
 }
 
 .tp-seg[data-status='pending'] {
-  background: var(--border-strong);
+  /* 待办段要在 --progress-track 轨道上仍可辨（旧 --border-strong 在浅色下与轨道几乎同色） */
+  background: color-mix(in srgb, var(--text) 16%, var(--progress-track));
 }
 
+/* 条纹向右推进一个图案周期（7px）：在「进行中」段上呈现流动感。 */
 @keyframes tp-flow {
   0% {
-    background-position: 200% 0;
+    background-position: 0 0;
   }
   100% {
-    background-position: 0 0;
+    background-position: 7px 0;
   }
 }
 

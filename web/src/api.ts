@@ -240,6 +240,9 @@ export interface MemoryPayload {
   enabled?: boolean;
 }
 
+/** 记忆列表排序：`uses_desc` 引用次数从高到低 / `uses_asc` 从低到高；不传即默认排序（置顶 → 更新时间新到旧）。 */
+export type MemorySort = 'uses_desc' | 'uses_asc';
+
 export interface SessionCreatePayload {
   workspaceId: string;
   agentId: string;
@@ -473,7 +476,13 @@ export const api = {
     ),
 
   // ---------- 长期记忆 / 用量 ----------
-  getMemory: (params?: { query?: string; scope?: string; category?: string; enabled?: boolean }) =>
+  getMemory: (params?: {
+    query?: string;
+    scope?: string;
+    category?: string;
+    enabled?: boolean;
+    sort?: MemorySort;
+  }) =>
     request<{ memories: MemoryRecord[]; settings: MemorySettings; stats: MemoryStats }>(
       'GET',
       `/memory${qs({
@@ -481,6 +490,7 @@ export const api = {
         scope: params?.scope,
         category: params?.category,
         enabled: params?.enabled === undefined ? undefined : String(params.enabled),
+        sort: params?.sort,
       })}`,
     ),
   createMemory: (body: MemoryPayload) => request<{ memory: MemoryRecord }>('POST', '/memory', body),
