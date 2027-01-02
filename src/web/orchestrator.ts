@@ -63,7 +63,7 @@ import {
 import { computeTaskProgress } from './taskProgress';
 import { TaskEventLog } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
-import { budgetStatus } from './budget';
+import { BUDGET_EXCEEDED_PREFIX, budgetStatus } from './budget';
 import { execGit, fallbackGitIdentityArgs, getGitInfo, revParse } from './git';
 import { VerifyProgressReporter, type VerifyProgressPayload } from './verifyProgress';
 import { extractAcceptanceCriteria, formatAcceptanceCriteriaList } from './acceptanceCriteria';
@@ -3496,6 +3496,9 @@ export class WorkflowOrchestrator {
       if (this.safeWorkers(taskId).some((w) => w.status === 'running' || w.status === 'queued')) return false;
       // 有 pending 提问时 ask_user 会原地等待回答，不算静默失败。
       if (this.store.listQuestions({ status: 'pending', taskId, limit: 1 }).length > 0) return false;
+      // 预算拦截不是运行出错：它在真正调用模型前主动收住本轮（预算视图已标红提示），
+      // 保持 plan 原状、不落 runtime_error 失败暂停，避免把「到预算上限」误报成「工作流执行出错」。
+      if (typeof rawError === 'string' && rawError.startsWith(BUDGET_EXCEEDED_PREFIX)) return false;
       const detail = snippet(typeof rawError === 'string' ? rawError : '', 500) || '总控运行出错，可点击重试继续';
       this.savePlan(plan, {
         status: 'paused',

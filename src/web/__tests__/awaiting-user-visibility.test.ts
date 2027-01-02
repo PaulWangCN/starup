@@ -424,6 +424,20 @@ describe('编排器：总控纯文本结束标记等你回复', () => {
     expect(store.getTaskPlan('t-stage-cancelled')!.pauseKind).toBeNull();
   });
 
+  test('预算拦截（BUDGET_EXCEEDED 前缀）不误标 runtime_error 失败暂停', () => {
+    const { runner } = setupOrch();
+    createTask('t-budget-block', '预算拦截');
+    setPlan('t-budget-block', { status: 'executing' });
+    runner.onTaskRunSettled!('t-budget-block', {
+      status: 'error',
+      error: '__STARUP_BUDGET_EXCEEDED__任务预算已触发：Token 预算已用尽',
+    });
+    const plan = store.getTaskPlan('t-budget-block')!;
+    expect(plan.pauseKind).toBeNull();
+    expect(plan.status).toBe('executing');
+    expect(store.listTaskEvents('t-budget-block').filter((e) => e.type === 'failure')).toHaveLength(0);
+  });
+
   test('排空中（isDraining）优先标「更新中断」，不标 runtime_error', () => {
     const runner = new StubRunner();
     runner.isDraining = () => true;
