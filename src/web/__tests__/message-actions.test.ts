@@ -1,7 +1,8 @@
 /**
- * MessageActions 动作栏单测：分叉入口只对普通对话（chat）提供。
+ * MessageActions 动作栏单测：分叉入口只对普通对话（chat）提供，复制与消息时间常驻。
  * 任务会话不传 onFork → 「从此处分叉对话」按钮整体不渲染；普通对话空闲可点、运行中禁用并给出原因；
- * 既没有 onFork 也没有正文时整个动作栏不渲染（不再剩下一个永远禁用的孤立图标）。
+ * 时间是消息固有属性：createdAt 有效时即使既不可分叉也不可复制（如只有附件的用户消息）仍渲染时间，
+ * 只有分叉/复制/时间三者皆无（例如 createdAt 无效）时整个动作栏才不渲染。
  * 无 DOM 环境：用 react-dom/server 的 renderToStaticMarkup 断言真实渲染出来的标记。
  *
  * 前端组件按仓库既有做法用 require 载入（见 teamConstellationModel.test.ts）：
@@ -47,12 +48,23 @@ const { canForkSession, buildForkAction } = require('../../../web/src/components
   }) => { label: string; title: string; disabled: boolean; onPress: () => void } | null;
 };
 
+const { formatDateTime, formatMessageTime } = require('../../../web/src/lib/format') as {
+  formatDateTime: (ts: number) => string;
+  formatMessageTime: (ts: number, now?: number) => string;
+};
+
 const FORK_LABEL = '从此处分叉对话';
 const COPY_LABEL = '复制消息';
 const FORK_DEFAULT_TITLE = '从此处分叉对话：新建一个分支对话，只保留截至这条消息的历史';
 const RUNNING_REASON = '当前对话正在运行，请等待结束或停止后再分叉';
+const FIXED_TS = new Date(2026, 4, 20, 14, 5, 0).getTime();
 
-const message = (content: string): MessageLike => ({ id: 'm1', role: 'assistant', content, createdAt: 1 });
+const message = (content: string, createdAt: number = FIXED_TS): MessageLike => ({
+  id: 'm1',
+  role: 'assistant',
+  content,
+  createdAt,
+});
 const noopFork = () => undefined;
 
 /** 取出某个 aria-label 按钮的开标签（用来逐属性断言 disabled / title）。 */
@@ -61,19 +73,33 @@ function buttonTag(markup: string, label: string): string | null {
   return match ? match[0] : null;
 }
 
+/** 取出消息时间 span（class / title / 文本）。 */
+function timeSpan(markup: string): { title: string; text: string } | null {
+  const match = markup.match(/<span class="msg-action-time" title="([^"]*)">([^<]*)<\/span>/);
+  return match ? { title: match[1], text: match[2] } : null;
+}
+
 function renderActions(props: {
   content?: string;
+  createdAt?: number;
   taskSession?: boolean;
   onFork?: (m: MessageLike) => void;
   forking?: boolean;
   forkDisabledReason?: string | null;
 }): string {
-  const { content = '这是消息正文', taskSession = false, onFork, forking, forkDisabledReason = null } = props;
+  const {
+    content = '这是消息正文',
+    createdAt = FIXED_TS,
+    taskSession = false,
+    onFork,
+    forking,
+    forkDisabledReason = null,
+  } = props;
   // 与 ChatPanel 一致：任务会话不把 onFork 传下来。
   const effectiveOnFork = taskSession ? undefined : onFork;
   return renderToStaticMarkup(
     React.createElement(MessageActions, {
-      message: message(content),
+      message: message(content, createdAt),
       onFork: effectiveOnFork,
       forking,
       forkDisabledReason,
@@ -188,17 +214,62 @@ describe('MessageActions：普通对话运行中（onFork 已传，forkDisabledR
   });
 });
 
-describe('MessageActions：没有正文也没有 onFork', () => {
-  test('整体不渲染（返回 null）→ 不再剩下孤立的禁用图标', () => {
-    const markup = renderActions({ content: '', taskSession: true });
-    expect(markup).toBe('');
-    expect(markup).not.toContain('msg-actions');
-    expect(markup).not.toContain('<button');
+describe('MessageActions：消息时间', () => {
+  test('复制按钮之后渲染 .msg-action-time，文本为紧凑时间、title 为完整时间', () => {
+    const markup = renderActions({ taskSession: true });
+    const copyAt = markup.indexOf(`aria-label="${COPY_LABEL}"`);
+    const timeAt = markup.indexOf('msg-action-time');
+    expect(copyAt).toBeGreaterThanOrEqual(0);
+    expect(timeAt).toBeGreaterThan(copyAt);
+    const span = timeSpan(markup);
+    expect(span).not.toBeNull();
+    expect(span?.text).toBe(formatMessageTime(FIXED_TS));
+    expect(span?.title).toBe(formatDateTime(FIXED_TS));
   });
 
-  test('没有正文但普通对话传了 onFork：仍渲染可点击的分叉按钮', () => {
+  test('三个动作的 DOM 顺序：分叉 → 复制 → 时间', () => {
+    const markup = renderActions({ onFork: noopFork, forkDisabledReason: null });
+    const forkAt = markup.indexOf(`aria-label="${FORK_LABEL}"`);
+    const copyAt = markup.indexOf(`aria-label="${COPY_LABEL}"`);
+    const timeAt = markup.indexOf('msg-action-time');
+    expect(forkAt).toBeGreaterThanOrEqual(0);
+    expect(copyAt).toBeGreaterThan(forkAt);
+    expect(timeAt).toBeGreaterThan(copyAt);
+  });
+
+  test('只有附件、没有正文（content 为空）且不可分叉：仍渲染时间', () => {
+    const markup = renderActions({ content: '', taskSession: true });
+    expect(buttonTag(markup, COPY_LABEL)).toBeNull();
+    expect(buttonTag(markup, FORK_LABEL)).toBeNull();
+    expect(markup).toContain('msg-actions');
+    expect(timeSpan(markup)?.text).toBe(formatMessageTime(FIXED_TS));
+  });
+
+  test('createdAt 无效（0）：不渲染时间；无正文无分叉时整体不渲染', () => {
+    const withContent = renderActions({ content: '有正文', createdAt: 0, taskSession: true });
+    expect(buttonTag(withContent, COPY_LABEL)).not.toBeNull();
+    expect(timeSpan(withContent)).toBeNull();
+    expect(withContent).not.toContain('msg-action-time');
+
+    const empty = renderActions({ content: '', createdAt: 0, taskSession: true });
+    expect(empty).toBe('');
+    expect(empty).not.toContain('msg-actions');
+    expect(empty).not.toContain('<button');
+  });
+});
+
+describe('MessageActions：没有正文也没有 onFork', () => {
+  test('时间仍渲染（时间是消息固有属性），不出现任何按钮', () => {
+    const markup = renderActions({ content: '', taskSession: true });
+    expect(markup).toContain('msg-actions');
+    expect(markup).not.toContain('<button');
+    expect(timeSpan(markup)?.text).toBe(formatMessageTime(FIXED_TS));
+  });
+
+  test('没有正文但普通对话传了 onFork：仍渲染可点击的分叉按钮（+ 时间）', () => {
     const markup = renderActions({ content: '', onFork: noopFork });
     expect(buttonTag(markup, FORK_LABEL)).not.toBeNull();
     expect(buttonTag(markup, COPY_LABEL)).toBeNull();
+    expect(timeSpan(markup)).not.toBeNull();
   });
 });

@@ -5,6 +5,7 @@ import type { ProcessFoldStats } from '../../lib/chatTurnGroups';
 import { Button, IconButton } from '../ui';
 import { cx } from '../../lib/cx';
 import { copyText } from '../../lib/clipboard';
+import { formatDateTime, formatMessageTime } from '../../lib/format';
 import { isErrorMessage, isSystemMessage, isUserMessage } from '../../lib/messageRole';
 import { useToast } from '../ToastProvider';
 import { AssistantBody } from './AssistantBody';
@@ -17,10 +18,11 @@ export { AssistantBody, isToolPreamble } from './AssistantBody';
 export type { AssistantBodyProps } from './AssistantBody';
 
 /**
- * 消息级操作：从此处分叉对话 + 复制消息文本（代码块自带的复制按钮不受影响）。
+ * 消息级操作：从此处分叉对话 + 复制消息文本 + 发送时间（代码块自带的复制按钮不受影响）。
  * 分叉入口只有普通对话（chat）才提供：上层只在普通对话传 onFork，任务会话不传，
  * 于是分叉按钮整体不渲染（消息没有正文时也就不会剩下一个永远禁用的孤立图标）。
  * 普通对话运行中仍显示禁用态，并在悬停提示里用 forkDisabledReason 说明原因。
+ * 时间是消息固有属性：createdAt 有效时常驻显示（即使既不可分叉也不可复制），三者皆无才整体不渲染。
  */
 export function MessageActions({
   message,
@@ -47,7 +49,8 @@ export function MessageActions({
     }
   };
   const fork = buildForkAction({ message, onFork, forking, forkDisabledReason });
-  if (!fork && !canCopy) return null;
+  const time = formatMessageTime(message.createdAt);
+  if (!fork && !canCopy && !time) return null;
   return (
     <div className="msg-actions">
       {fork && (
@@ -71,6 +74,11 @@ export function MessageActions({
           title={copied ? '已复制' : '复制消息文本'}
           onClick={() => void handleCopy()}
         />
+      )}
+      {time && (
+        <span className="msg-action-time" title={formatDateTime(message.createdAt)}>
+          {time}
+        </span>
       )}
     </div>
   );
