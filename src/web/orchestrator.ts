@@ -69,7 +69,7 @@ import {
 } from './progressItems';
 import { TaskEventLog } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
-import { budgetStatus } from './budget';
+import { BUDGET_EXCEEDED_PREFIX, budgetStatus } from './budget';
 import { execGit, fallbackGitIdentityArgs, getGitInfo, revParse } from './git';
 import { VerifyProgressReporter, type VerifyProgressPayload } from './verifyProgress';
 import { extractAcceptanceCriteria, formatAcceptanceCriteriaList } from './acceptanceCriteria';
@@ -387,6 +387,8 @@ export class WorkflowOrchestrator {
       try {
         if (result?.status === 'completed') this.markAwaitingUserIfYielded(taskId);
         else if (this.isDrainingNow()) this.markInterruptedByUpdate(taskId);
+        else if (result?.status === 'error' || result?.status === 'failed')
+          this.markPausedOnRunError(taskId, result.error);
       } catch {
         /* 自动入口不向 HTTP 层抛错 */
       }
@@ -3524,6 +3526,55 @@ export class WorkflowOrchestrator {
       this.notify(taskId);
     } catch {
       /* 自动入口不向 HTTP 层抛错 */
+    }
+  }
+
+  /**
+   * 总控本轮因模型/网络错误（status=error/failed）结束时，把仍在推进的计划收敛为「运行时失败暂停」：
+   * 任务不再静默停在「总控执行中」，任务页给出失败卡片（可重试），收件箱「等你回复」派生出待处理条目。
+   * 已暂停（任意 pauseKind）/ 已验收 / 已完成 / 已取消 / 阶段终态 / 有活跃子代理 / 有 pending 提问时不动。
+   * 与 markAwaitingUser 的守卫一致；busy 检查沿用 markAwaitingUserIfYielded：onTaskRunSettled 由 Runner 经 setImmediate
+   * 触发，此时本轮 beginCoordinatorRun 的 finally 已执行 busy.delete，正常不会命中；保留该检查只为防重入覆盖新回合。
+   */
+  private markPausedOnRunError(taskId: string, rawError?: string): boolean {
+    try {
+      const row = this.store.getSessionRow(taskId);
+      if (!row || row.kind !== 'task') return false;
+      if (this.busy.has(taskId) || this.mergeAssisting.has(taskId)) return false;
+      const plan = this.store.getTaskPlan(taskId);
+      if (!plan || plan.acceptedAt != null) return false;
+      if (plan.status === 'completed' || plan.status === 'cancelled') return false;
+      if (plan.pauseKind) return false;
+      const board = this.boardOf(row);
+      const stageKind = board?.stages.find((s) => s.id === row.taskStatus)?.kind;
+      if (stageKind === 'done' || stageKind === 'cancelled') return false;
+      if (this.safeWorkers(taskId).some((w) => w.status === 'running' || w.status === 'queued')) return false;
+      // 有 pending 提问时 ask_user 会原地等待回答，不算静默失败。
+      if (this.store.listQuestions({ status: 'pending', taskId, limit: 1 }).length > 0) return false;
+      // 预算拦截不是运行出错：它在真正调用模型前主动收住本轮（预算视图已标红提示），
+      // 保持 plan 原状、不落 runtime_error 失败暂停，避免把「到预算上限」误报成「工作流执行出错」。
+      if (typeof rawError === 'string' && rawError.startsWith(BUDGET_EXCEEDED_PREFIX)) return false;
+      const detail = snippet(typeof rawError === 'string' ? rawError : '', 500) || '总控运行出错，可点击重试继续';
+      this.savePlan(plan, {
+        status: 'paused',
+        pauseKind: 'runtime_error',
+        pauseReason: detail,
+        error: detail,
+      });
+      this.recordEvent(taskId, {
+        type: 'failure',
+        phase: 'execute',
+        actorKind: 'system',
+        actorName: '编排器',
+        title: '总控运行出错，已暂停等待重试',
+        detail,
+        status: 'failed',
+        payload: { pauseKind: 'runtime_error', autoResume: false },
+      });
+      this.notify(taskId);
+      return true;
+    } catch {
+      return false;
     }
   }
 

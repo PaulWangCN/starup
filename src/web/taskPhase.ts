@@ -56,6 +56,11 @@ const FAILURE_TITLES: Record<string, string> = {
   budget: '已达到自动执行上限',
 };
 
+/** 失败暂停的标题（任务页失败卡片与收件箱派生待办共用；未知名回退「工作流执行出错」）。 */
+export function failurePauseTitle(kind: PauseKind | null | undefined): string {
+  return (kind && FAILURE_TITLES[kind]) || '工作流执行出错';
+}
+
 export interface PhaseInput {
   row: Pick<SessionRow, 'title' | 'taskStatus' | 'statusChangedAt' | 'createdAt' | 'updatedAt' | 'autoFlow'> & {
     /** 任务 git 模式（仅用于视图展示；阶段推导不再依赖交付是否闭环）。 */

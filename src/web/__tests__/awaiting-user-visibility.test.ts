@@ -126,6 +126,7 @@ function insertWorker(id: string, taskId: string, status: WorkflowWorker['status
 class StubRunner implements WorkflowRunnerLike {
   workflowHooks: WorkflowHooks | null = null;
   onTaskRunSettled?: (taskId: string, result?: WorkflowTurnResult) => void;
+  isDraining?: () => boolean;
   notifications: Array<{ entity: string; id?: string }> = [];
 
   async createWorkflowSession(): Promise<SessionRow> {
@@ -303,7 +304,7 @@ describe('编排器：总控纯文本结束标记等你回复', () => {
     expect(events.some((e) => e.title === '总控在等你回复')).toBe(true);
   });
 
-  test('plan completed / 有 active worker / 有 pending 提问 / 非 completed 结果都不设置', () => {
+  test('plan completed / 有 active worker / 有 pending 提问时 completed 结果都不设置 awaiting_user', () => {
     const { runner } = setupOrch();
 
     createTask('t-done', '已完成');
@@ -322,11 +323,131 @@ describe('编排器：总控纯文本结束标记等你回复', () => {
     insertQuestion('q-ask', 't-ask', '确认？');
     runner.onTaskRunSettled!('t-ask', { status: 'completed' });
     expect(store.getTaskPlan('t-ask')!.pauseKind).toBeNull();
+  });
 
+  test('onTaskRunSettled(error) 把在办计划暂停为 paused+runtime_error、记唯一 failure 事件并通知（不再静默停在 executing）', () => {
+    const { runner } = setupOrch();
     createTask('t-failed', '出错结束');
     setPlan('t-failed', { status: 'executing' });
-    runner.onTaskRunSettled!('t-failed', { status: 'error', error: 'boom' });
-    expect(store.getTaskPlan('t-failed')!.pauseKind).toBeNull();
+    runner.notifications.length = 0;
+
+    runner.onTaskRunSettled!('t-failed', {
+      status: 'error',
+      error: 'OpenCode Go API error: fetch failed (UND_ERR_CONNECT_TIMEOUT)',
+    });
+    const plan = store.getTaskPlan('t-failed')!;
+    expect(plan.status).toBe('paused');
+    expect(plan.pauseKind).toBe('runtime_error');
+    expect(plan.pauseReason).toContain('fetch failed');
+    expect(plan.error).toContain('UND_ERR_CONNECT_TIMEOUT');
+
+    const failure = store.listTaskEvents('t-failed').filter((e) => e.type === 'failure');
+    expect(failure).toHaveLength(1);
+    expect(failure[0].status).toBe('failed');
+    expect(failure[0].payload?.pauseKind).toBe('runtime_error');
+    expect(failure[0].detail).toContain('fetch failed');
+    expect(runner.notifications.some((n) => n.entity === 'tasks' && n.id === 't-failed')).toBe(true);
+
+    // 任务阶段给出失败 attention（前端渲染可重试的失败卡片）
+    const info = buildPhaseInfo(store, store.getSessionRow('t-failed')!);
+    expect(info.phase).toBe('developing');
+    expect(info.waitingOnYou).toBe(true);
+    expect(info.attention?.kind).toBe('failure');
+    expect(info.attention?.title).toBe('工作流执行出错');
+
+    // 重复 settle（已有 pauseKind）不覆盖原因、不重复记事件
+    runner.onTaskRunSettled!('t-failed', { status: 'error', error: 'second failure' });
+    const again = store.getTaskPlan('t-failed')!;
+    expect(again.pauseReason).toContain('fetch failed');
+    expect(again.pauseReason).not.toContain('second failure');
+    expect(store.listTaskEvents('t-failed').filter((e) => e.type === 'failure')).toHaveLength(1);
+  });
+
+  test('onTaskRunSettled(failed) 无 error 文本时使用默认暂停说明', () => {
+    const { runner } = setupOrch();
+    createTask('t-failed-default', 'failed 无错误文本');
+    setPlan('t-failed-default', { status: 'executing' });
+    runner.onTaskRunSettled!('t-failed-default', { status: 'failed' });
+    const plan = store.getTaskPlan('t-failed-default')!;
+    expect(plan.status).toBe('paused');
+    expect(plan.pauseKind).toBe('runtime_error');
+    expect(plan.pauseReason).toBe('总控运行出错，可点击重试继续');
+    expect(plan.error).toBe('总控运行出错，可点击重试继续');
+  });
+
+  test('失败收口守卫：已验收/计划已完成/计划已取消/已有 pauseKind/有 pending 提问/活跃子代理/终态阶段 都不误标 runtime_error', () => {
+    const { runner } = setupOrch();
+
+    createTask('t-accepted', '已验收');
+    setPlan('t-accepted', { status: 'executing', acceptedAt: 50_000 });
+    runner.onTaskRunSettled!('t-accepted', { status: 'error', error: 'x' });
+    expect(store.getTaskPlan('t-accepted')!.pauseKind).toBeNull();
+
+    createTask('t-plan-done', '计划已完成');
+    setPlan('t-plan-done', { status: 'completed' });
+    runner.onTaskRunSettled!('t-plan-done', { status: 'error', error: 'x' });
+    expect(store.getTaskPlan('t-plan-done')!.pauseKind).toBeNull();
+
+    createTask('t-plan-cancelled', '计划已取消');
+    setPlan('t-plan-cancelled', { status: 'cancelled' });
+    runner.onTaskRunSettled!('t-plan-cancelled', { status: 'error', error: 'x' });
+    expect(store.getTaskPlan('t-plan-cancelled')!.pauseKind).toBeNull();
+
+    createTask('t-has-pause', '已有暂停');
+    setPlan('t-has-pause', { status: 'executing', pauseKind: 'awaiting_user', pauseReason: '等你确认方案' });
+    runner.onTaskRunSettled!('t-has-pause', { status: 'error', error: 'x' });
+    const kept = store.getTaskPlan('t-has-pause')!;
+    expect(kept.pauseKind).toBe('awaiting_user');
+    expect(kept.pauseReason).toBe('等你确认方案');
+    expect(store.listTaskEvents('t-has-pause').filter((e) => e.type === 'failure')).toHaveLength(0);
+
+    createTask('t-pending-q', '待答提问');
+    setPlan('t-pending-q', { status: 'executing' });
+    insertQuestion('q-fail', 't-pending-q', '确认？');
+    runner.onTaskRunSettled!('t-pending-q', { status: 'error', error: 'x' });
+    expect(store.getTaskPlan('t-pending-q')!.pauseKind).toBeNull();
+
+    createTask('t-active-worker', '活跃子代理');
+    setPlan('t-active-worker', { status: 'executing' });
+    insertWorker('wrk-fail-active', 't-active-worker', 'running');
+    runner.onTaskRunSettled!('t-active-worker', { status: 'error', error: 'x' });
+    expect(store.getTaskPlan('t-active-worker')!.pauseKind).toBeNull();
+
+    createTask('t-stage-done', '阶段已完成', 'done');
+    setPlan('t-stage-done', { status: 'executing' });
+    runner.onTaskRunSettled!('t-stage-done', { status: 'error', error: 'x' });
+    expect(store.getTaskPlan('t-stage-done')!.pauseKind).toBeNull();
+
+    createTask('t-stage-cancelled', '阶段已取消', 'cancelled');
+    setPlan('t-stage-cancelled', { status: 'executing' });
+    runner.onTaskRunSettled!('t-stage-cancelled', { status: 'error', error: 'x' });
+    expect(store.getTaskPlan('t-stage-cancelled')!.pauseKind).toBeNull();
+  });
+
+  test('预算拦截（BUDGET_EXCEEDED 前缀）不误标 runtime_error 失败暂停', () => {
+    const { runner } = setupOrch();
+    createTask('t-budget-block', '预算拦截');
+    setPlan('t-budget-block', { status: 'executing' });
+    runner.onTaskRunSettled!('t-budget-block', {
+      status: 'error',
+      error: '__STARUP_BUDGET_EXCEEDED__任务预算已触发：Token 预算已用尽',
+    });
+    const plan = store.getTaskPlan('t-budget-block')!;
+    expect(plan.pauseKind).toBeNull();
+    expect(plan.status).toBe('executing');
+    expect(store.listTaskEvents('t-budget-block').filter((e) => e.type === 'failure')).toHaveLength(0);
+  });
+
+  test('排空中（isDraining）优先标「更新中断」，不标 runtime_error', () => {
+    const runner = new StubRunner();
+    runner.isDraining = () => true;
+    new WorkflowOrchestrator(store, runner);
+    createTask('t-drain', '排空中出错');
+    setPlan('t-drain', { status: 'executing' });
+    runner.onTaskRunSettled!('t-drain', { status: 'error', error: 'boom' });
+    const plan = store.getTaskPlan('t-drain')!;
+    expect(plan.pauseKind).toBe('interrupted_by_update');
+    expect(store.listTaskEvents('t-drain').filter((e) => e.payload?.pauseKind === 'runtime_error')).toHaveLength(0);
   });
 
   test('coordinatorTurnStarted 清除 awaiting_user 等待态', () => {

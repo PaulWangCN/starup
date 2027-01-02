@@ -92,6 +92,7 @@ import {
 } from './taskPhase';
 import { McpManager } from './mcp';
 import { LLMService, RateLimitResumeEvent, RateLimitWaitEvent } from '../core/llm/LLMService';
+import { resolveTransientRetryDelayMs, withTransientNetworkRetry } from '../core/llm/requestPolicy';
 import { THINKING_EFFORTS, normalizeThinkingEffort } from '../core/llm/reasoning';
 import { COORDINATOR_AGENT_ID } from './roles';
 import { coordinatorAgentView, displayAgentFor, resolveRuntimeAgent } from './agents';
@@ -5271,8 +5272,8 @@ export class WebRunner {
         let streamReasoning = '';
         let result: any;
         let capturedUsage: any = null;
-        try {
-          result = await llm.chatStream(
+        const callModel = (): Promise<any> =>
+          llm.chatStream(
             messages,
             toolset.defs,
             {
@@ -5302,6 +5303,51 @@ export class WebRunner {
               ...(activeThinkingEffort !== 'auto' ? { reasoningEffort: activeThinkingEffort } : {}),
             }
           );
+        try {
+          // 瞬时网络错误（如 fetch failed / UND_ERR_CONNECT_TIMEOUT）在本轮 run 内自动重试 1 次（等约 4 秒）；
+          // 用户停止/signal 中止立即进入下方停止路径，非瞬时错误或重试仍失败按原路径抛出。
+          result = await withTransientNetworkRetry(callModel, {
+            delayMs: resolveTransientRetryDelayMs(),
+            signal,
+            isStopped: checkStopped,
+            onRetry: ({ attempt, maxRetries, delayMs, error }) => {
+              // 复位本次模型调用的流式累积状态，避免重试前的半截增量与重试后的输出重复累加。
+              streamText = '';
+              streamReasoning = '';
+              capturedUsage = null;
+              const lv = this.live.get(sessionId);
+              if (lv && lv.runId === run.runId) {
+                lv.content = carriedContent;
+                lv.reasoning = carriedReasoning;
+              }
+              const seconds = Math.max(1, Math.round(delayMs / 1000));
+              const detail = `模型调用遇到瞬时网络错误（${String((error as any)?.message || error).slice(0, 200)}），${seconds} 秒后自动重试（第 ${attempt}/${maxRetries} 次）。无需手动操作。`;
+              try {
+                this.emit(sessionId, {
+                  type: 'model_retry',
+                  runId: run.runId,
+                  attempt,
+                  maxRetries,
+                  delayMs,
+                  message: detail,
+                } as any);
+              } catch {
+                /* ignore */
+              }
+              this.recordTaskEvent(rowTaskId() ?? sessionId, {
+                type: 'info',
+                phase: 'system',
+                actorKind: 'system',
+                actorName: '网络自愈',
+                title: '模型调用网络中断，正在自动重试',
+                detail,
+                status: 'waiting',
+                runId: run.runId,
+                payload: { kind: 'transient_network_retry', attempt, maxRetries, delayMs },
+              });
+              this.invalidate('tasks');
+            },
+          });
         } catch (e: any) {
           if (checkStopped() || e?.name === 'AbortError' || e?.name === 'CanceledError' || e?.code === 'ERR_CANCELED') {
             status = 'stopped';
