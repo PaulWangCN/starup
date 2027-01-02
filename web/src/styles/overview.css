@@ -26,7 +26,7 @@
 .ov-head h1 {
   margin: 4px 0 4px;
   font-size: 26px;
-  font-weight: 680;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.025em;
   color: var(--text-strong);
   line-height: 1.25;
@@ -44,10 +44,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
+  font-size: 12px;
+  font-weight: var(--fw-medium);
   color: var(--accent);
 }
 
@@ -69,12 +67,12 @@
   background: var(--warn-soft);
   color: var(--warn);
   font-size: 12px;
-  font-weight: 560;
+  font-weight: var(--fw-medium);
   cursor: pointer;
   transition: filter var(--t-fast) ease, transform var(--t-fast) ease;
 }
 .ov-inbox-cta strong {
-  font-weight: 750;
+  font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums;
 }
 .ov-inbox-cta:hover {
@@ -188,7 +186,7 @@
 .ov-col-head h2 {
   margin: 0;
   font-size: 13.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.005em;
   color: var(--text-strong);
   white-space: nowrap;
@@ -209,7 +207,7 @@
   background: var(--bg-muted);
   border: 1px solid var(--border-subtle);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
@@ -251,14 +249,14 @@
   background: transparent;
   color: var(--text-2);
   font-size: 11.5px;
-  font-weight: 560;
+  font-weight: var(--fw-medium);
   cursor: pointer;
   transition: border-color var(--t-fast) ease, background var(--t-fast) ease, color var(--t-fast) ease;
 }
 
 .ov-col-more span {
   color: var(--text-4);
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   font-variant-numeric: tabular-nums;
 }
 
@@ -318,7 +316,7 @@
 
 .ov-card-title {
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.01em;
   line-height: 1.5;
   color: var(--text-strong);
@@ -337,16 +335,18 @@
   height: 21px;
   padding: 0 8px;
   border-radius: 999px;
-  background: var(--warn);
-  color: var(--text-inverse);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-soft);
+  color: var(--warn);
   font-size: 10.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.01em;
   white-space: nowrap;
 }
 .ov-card-wait.is-danger {
-  background: var(--danger);
-  color: var(--danger-fg);
+  border-color: var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 .ov-card-wait-dot {
   width: 5px;
@@ -377,7 +377,7 @@
   align-items: center;
   gap: 5px;
   font-size: 11.5px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
   line-height: 1.45;
 }
@@ -542,7 +542,7 @@
 .ov-empty h3 {
   margin: 0 0 6px;
   font-size: 15px;
-  font-weight: 660;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .ov-empty p {
@@ -592,7 +592,7 @@
 }
 .inbox-summary-count {
   font-size: 22px;
-  font-weight: 730;
+  font-weight: var(--fw-semibold);
   line-height: 1;
   color: var(--warn);
   font-variant-numeric: tabular-nums;
@@ -614,7 +614,7 @@
   border: 1px solid var(--border);
   background: var(--bg-elev);
   font-size: 11px;
-  font-weight: 560;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
   white-space: nowrap;
 }
@@ -664,7 +664,7 @@
 .inbox-empty h2 {
   margin: 0 0 6px;
   font-size: 16px;
-  font-weight: 670;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .inbox-empty p {
@@ -722,7 +722,7 @@
 .inbox-group-title h2 {
   margin: 0;
   font-size: 13.5px;
-  font-weight: 670;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   line-height: 1.4;
   display: flex;
@@ -740,7 +740,7 @@
   background: var(--bg-muted);
   border: 1px solid var(--border-subtle);
   font-size: 10.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -818,7 +818,7 @@
   padding: 0;
   font-family: inherit;
   font-size: 13px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   text-align: left;
   cursor: pointer;
@@ -843,7 +843,7 @@
 
 .inbox-card-summary {
   font-size: 12.5px;
-  font-weight: 560;
+  font-weight: var(--fw-medium);
   line-height: 1.55;
   color: var(--text);
   overflow-wrap: anywhere;
@@ -890,7 +890,7 @@
   color: var(--text-3);
 }
 .inbox-rationale-label {
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
   letter-spacing: 0.01em;
 }
@@ -922,7 +922,7 @@
   background: none;
   font: inherit;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--accent);
   cursor: pointer;
 }
@@ -974,7 +974,7 @@
   background: transparent;
   color: var(--text-2);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   font-family: inherit;
   cursor: pointer;
 }
@@ -1004,7 +1004,7 @@
 }
 .inbox-handled-hint {
   font-size: 11px;
-  font-weight: 450;
+  font-weight: var(--fw-regular);
   color: var(--text-4);
 }
 .inbox-handled-list {
@@ -1044,7 +1044,7 @@
   padding: 0 7px;
   border-radius: 6px;
   font-size: 10.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   background: var(--bg-muted);
   color: var(--text-3);
   border: 1px solid var(--border-subtle);
@@ -1077,7 +1077,7 @@
   flex-shrink: 0;
   max-width: 40%;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1134,7 +1134,7 @@
   color: var(--text-2);
   font-family: inherit;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   cursor: pointer;
   text-align: left;
 }
@@ -1147,7 +1147,7 @@
 }
 .ct-advanced-toggle > span {
   margin-left: auto;
-  font-weight: 450;
+  font-weight: var(--fw-regular);
   font-size: 11px;
   color: var(--text-4);
 }
@@ -1180,7 +1180,7 @@
 }
 .ct-budget-title {
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .ct-budget-hint {
