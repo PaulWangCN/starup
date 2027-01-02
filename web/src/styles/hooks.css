@@ -142,7 +142,7 @@
   gap: 7px;
   margin: 0;
   font-size: 14px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.005em;
   color: var(--text-strong);
   line-height: 1.4;
@@ -217,19 +217,19 @@
 
 .hooks-state-trusted .hooks-status-icon {
   background: var(--success-soft);
-  color: var(--success);
+  color: var(--success-ink);
   border-color: var(--success-border);
 }
 
 .hooks-state-stale .hooks-status-icon {
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-ink);
   border-color: var(--warn-border);
 }
 
 .hooks-state-invalid .hooks-status-icon {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   border-color: var(--danger-border);
 }
 
@@ -247,7 +247,7 @@
   gap: 8px;
   flex-wrap: wrap;
   font-size: 15px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.01em;
   color: var(--text-strong);
   line-height: 1.4;
@@ -333,7 +333,7 @@
 
 .hooks-switch-label {
   font-size: 12.5px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
   white-space: nowrap;
 }
@@ -437,15 +437,15 @@
   place-items: center;
   background: var(--accent-soft);
   border: 1px solid var(--accent-border);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-family: var(--font-mono);
   font-size: 11.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
 }
 
 .hooks-step-title {
   font-size: 13px;
-  font-weight: 620;
+  font-weight: var(--fw-semibold);
   color: var(--text-strong);
   line-height: 1.6;
 }
@@ -526,7 +526,7 @@
 
 .hooks-item-name {
   font-size: 14px;
-  font-weight: 620;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.005em;
   color: var(--text-strong);
   overflow-wrap: anywhere;
@@ -594,7 +594,7 @@
   max-width: 100%;
   padding: 2px 8px;
   border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-pill);
+  border-radius: 6px;
   background: var(--bg-muted);
   font-size: 11.5px;
   color: var(--text-2);
@@ -794,7 +794,7 @@
 
 .hooks-spec-title {
   font-size: 12.5px;
-  font-weight: 620;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 
@@ -826,7 +826,7 @@
 
 .hooks-spec-notes strong {
   color: var(--text);
-  font-weight: 620;
+  font-weight: var(--fw-semibold);
 }
 
 /* ---------- 审计 ---------- */
@@ -849,7 +849,7 @@
 
 .hooks-summary-value {
   font-size: 18px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   line-height: 1.2;
   color: var(--text-strong);
   font-variant-numeric: tabular-nums;
@@ -904,7 +904,7 @@
   background: var(--bg-active);
   border-color: var(--border);
   color: var(--text-strong);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .hooks-filter:focus-visible {
@@ -919,7 +919,7 @@
   background: var(--bg-muted);
   font-family: var(--font-mono);
   font-size: 10.5px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text-3);
   text-align: center;
 }
@@ -944,7 +944,7 @@
   background: var(--bg-muted);
   color: var(--text-3);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.02em;
   text-align: left;
   white-space: nowrap;
@@ -983,7 +983,7 @@
 
 .hooks-audit-hook-name {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -1022,13 +1022,13 @@
 
 .hooks-audit-reason {
   color: var(--text);
-  font-weight: 550;
+  font-weight: var(--fw-medium);
 }
 
 .hooks-audit-reason:not(:last-child)::after {
   content: ' — ';
   color: var(--text-4);
-  font-weight: 400;
+  font-weight: var(--fw-regular);
 }
 
 .hooks-audit-output {
@@ -1104,7 +1104,7 @@
 
 .hooks-confirm-id {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 
@@ -1131,7 +1131,7 @@
   border: 1px solid var(--warn-border);
   border-radius: 9px;
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-ink);
   font-size: 12px;
   line-height: 1.55;
 }
@@ -1204,7 +1204,7 @@
   gap: 6px 8px;
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.4;
   letter-spacing: -0.01em;
   color: var(--text);
@@ -1217,7 +1217,7 @@
   width: 24px;
   height: 24px;
   border-radius: 7px;
-  color: var(--accent);
+  color: var(--accent-ink);
   background: var(--accent-soft);
 }
 .hooks-embedded-head .embed-desc {

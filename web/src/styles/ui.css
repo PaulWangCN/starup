@@ -11,7 +11,7 @@
   border: 1px solid transparent;
   border-radius: var(--radius);
   font-size: 13px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   line-height: 1;
   white-space: nowrap;
   user-select: none;
@@ -167,12 +167,12 @@
 }
 .icon-btn-danger-ghost:hover:not(:disabled) {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .icon-btn.is-active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 /* ============ form fields ============ */
@@ -342,7 +342,7 @@
 
 .field-label {
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
   letter-spacing: 0.005em;
 }
@@ -561,7 +561,7 @@ button.checkbox:hover {
 
 .check-row-title {
   font-size: 13px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   color: var(--text);
   line-height: 1.45;
 }
@@ -584,7 +584,7 @@ button.checkbox:hover {
 
 .inline-card-title {
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 
@@ -605,7 +605,7 @@ button.checkbox:hover {
   border: 1px solid transparent;
   border-radius: 5px;
   font-size: 11.5px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   line-height: 1;
   white-space: nowrap;
 }
@@ -636,22 +636,23 @@ button.checkbox:hover {
 .badge-accent {
   background: var(--accent-soft);
   border-color: var(--accent-border);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .badge-success {
   background: var(--success-soft);
   border-color: var(--success-border);
-  color: var(--success);
+  /* 软底上的语义文字统一走 -ink 令牌（语义色混 10% 主题墨色），light/dark 都 ≥ 4.5:1 */
+  color: var(--success-ink);
 }
 .badge-danger {
   background: var(--danger-soft);
   border-color: var(--danger-border);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .badge-warn {
   background: var(--warn-soft);
   border-color: var(--warn-border);
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 .badge-purple {
   background: var(--purple-soft);
@@ -695,7 +696,7 @@ button.checkbox:hover {
 
 .empty-title {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   line-height: 1.5;
 }
@@ -724,7 +725,7 @@ button.checkbox:hover {
   border: 1px solid var(--danger-border);
   border-radius: var(--radius);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   font-size: 12.5px;
   line-height: 1.5;
 }
@@ -743,7 +744,7 @@ button.checkbox:hover {
   border: 1px solid var(--danger-border);
   border-radius: 7px;
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   font-size: 12.5px;
   line-height: 1.55;
   word-break: break-word;
@@ -786,7 +787,7 @@ button.checkbox:hover {
 .callout-warn {
   background: var(--warn-soft);
   border-color: var(--warn-border);
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 .callout-warn .callout-sub {
   color: var(--text-2);
@@ -795,7 +796,7 @@ button.checkbox:hover {
 .callout-danger {
   background: var(--danger-soft);
   border-color: var(--danger-border);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .callout-danger .callout-sub {
   color: var(--text-2);
@@ -888,7 +889,7 @@ button.checkbox:hover {
 
 .modal-title {
   font-size: 15px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   line-height: 1.4;
   color: var(--text);
   letter-spacing: -0.01em;
@@ -968,7 +969,7 @@ button.checkbox:hover {
 
 .drawer-title {
   font-size: 15.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   line-height: 1.4;
   color: var(--text);
   letter-spacing: -0.01em;
@@ -1115,7 +1116,7 @@ button.checkbox:hover {
   padding: 7px 9px;
   border-radius: 6px;
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text);
   text-align: left;
   white-space: nowrap;
@@ -1230,29 +1231,6 @@ button.checkbox:hover {
   border: 0;
 }
 
-.nav-badge {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--warn-soft);
-  border: 1px solid var(--warn-border);
-  color: var(--warn);
-  font-size: 10px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-}
-.nav-item.is-active .nav-badge {
-  background: var(--warn);
-  border-color: var(--warn);
-  color: var(--text-inverse);
-}
-
 /* sidebar/test counts + list search field */
 .count-chip {
   display: inline-flex;
@@ -1267,7 +1245,7 @@ button.checkbox:hover {
   color: var(--text-3);
   font-family: var(--font-mono);
   font-size: 10.5px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   line-height: 1;
   white-space: nowrap;
 }
@@ -1366,7 +1344,7 @@ button.checkbox:hover {
   padding: 10px 12px;
   text-align: left;
   font-size: 12.5px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
   background: transparent;
   border: 0;
@@ -1397,7 +1375,7 @@ button.checkbox:hover {
   white-space: nowrap;
   max-width: 62%;
   font-size: 11px;
-  font-weight: 450;
+  font-weight: var(--fw-regular);
   color: var(--text-3);
 }
 
@@ -1460,7 +1438,7 @@ button.checkbox:hover {
   border-radius: 10px;
   border: 1px solid var(--danger-border);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   font-size: 12.5px;
 }
 .ov-error button {
@@ -1468,7 +1446,7 @@ button.checkbox:hover {
   background: transparent;
   border: none;
   color: inherit;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   font-size: 12px;
   cursor: pointer;
   text-decoration: underline;

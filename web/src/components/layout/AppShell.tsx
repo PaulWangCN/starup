@@ -338,7 +338,6 @@ function NavButton({ item, active, badge = 0 }: { item: NavItem; active: boolean
           {badge > 99 ? '99+' : badge}
         </span>
       )}
-      {active && <span className="nav-active-bar" aria-hidden="true" />}
     </button>
   );
 }

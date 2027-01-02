@@ -309,6 +309,23 @@
    除这些常量外，所有颜色都应走上面两套主题令牌。 */
 
 :root {
+  /* 字重刻度：全站只用三档（unslop 规则：正文 400 / 可点击与标题 500 / 数字与强调 600）。
+     不再使用 550/560/650/680/750 这类中间字重，层级靠字号与颜色拉开。 */
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+
+  /* 软底语义文字色（-soft 底上的状态 pill / 标签专用）：语义色混 10% 主题文字墨色，
+     浅色压深、深色提亮，保证 light/dark 在 --bg-panel 与 --bg 两种底色上对比度 ≥ 4.5:1。
+     用法：background 为 --xxx-soft 时才用 --xxx-ink 作 color；无软底的纯文字仍用 --xxx。 */
+  --success-ink: color-mix(in srgb, var(--success) 90%, var(--text-strong));
+  --danger-ink: color-mix(in srgb, var(--danger) 90%, var(--text-strong));
+  --warn-ink: color-mix(in srgb, var(--warn) 90%, var(--text-strong));
+  --accent-ink: color-mix(in srgb, var(--accent) 90%, var(--text-strong));
+  /* star-default 原色（琥珀）明显比 warn 更亮，10% 墨色不够（浅色仅 ~3.6:1），
+     需混 30% 墨色才达 4.5:1。 */
+  --star-default-ink: color-mix(in srgb, var(--star-default) 70%, var(--text-strong));
+
   --mix-light: #ffffff;
 
   /* 镜面高光 / 压暗刻度：用于「被照亮」的玻璃感表面（更新中心、更新胶囊、球体等），

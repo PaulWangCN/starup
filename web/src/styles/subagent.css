@@ -68,7 +68,7 @@
 .subagent-kind {
   flex-shrink: 0;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-muted);
   color: var(--text-3);
@@ -79,7 +79,7 @@
 
 .subagent-title {
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -143,7 +143,7 @@
 }
 
 .subagent-status-text {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 
@@ -167,7 +167,7 @@
 
 .subagent-detail-meta span {
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-muted);
 }
@@ -193,10 +193,8 @@
 
 .subagent-section-title {
   font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 12px;
+  font-weight: var(--fw-medium);
   color: var(--text-4);
 }
 
@@ -211,7 +209,7 @@
   background: transparent;
   color: var(--text-2);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   cursor: pointer;
   transition: background var(--t-fast), color var(--t-fast);
 }
@@ -339,8 +337,8 @@
 
 .subagent-tm-role {
   font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.06em;
+  font-size: 12px;
+  font-weight: var(--fw-medium);
   color: var(--text-4);
 }
 
@@ -435,9 +433,8 @@
 }
 
 .subagent-process-reasoning-label {
-  font-size: 10.5px;
-  font-weight: 640;
-  letter-spacing: 0.03em;
+  font-size: 12px;
+  font-weight: var(--fw-medium);
   color: var(--text-4);
 }
 

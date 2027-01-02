@@ -69,7 +69,7 @@
 
 .sched-stat.is-accent .sched-stat-icon {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-stat.is-warn {
@@ -79,7 +79,7 @@
 
 .sched-stat.is-warn .sched-stat-icon {
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 
 .sched-stat.is-danger {
@@ -89,7 +89,7 @@
 
 .sched-stat.is-danger .sched-stat-icon {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .sched-stat-body {
@@ -100,9 +100,9 @@
 }
 
 .sched-stat-value {
-  font-size: 24px;
-  font-weight: 750;
-  line-height: 1.15;
+  font-size: 34px;
+  font-weight: var(--fw-semibold);
+  line-height: 1.1;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   color: var(--text);
@@ -117,15 +117,15 @@
 }
 
 .sched-stat-label {
-  font-size: 12px;
-  font-weight: 650;
-  color: var(--text);
-  letter-spacing: 0.01em;
+  font-size: 14px;
+  font-weight: var(--fw-medium);
+  color: var(--text-3);
+  letter-spacing: 0;
 }
 
 .sched-stat-hint {
   margin-top: 1px;
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
 }
@@ -165,7 +165,7 @@
 .sched-aside-title h2 {
   margin: 0;
   font-size: 15px;
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.01em;
   color: var(--text);
 }
@@ -182,7 +182,7 @@
   background: var(--bg-muted);
   color: var(--text-2);
   font-size: 11px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums;
 }
 
@@ -284,7 +284,7 @@
 
 .sched-badges .badge {
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.5;
   padding: 1px 8px;
 }
@@ -296,7 +296,7 @@
 .sched-card-title {
   margin: 0;
   font-size: 16px;
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
   line-height: 1.4;
   letter-spacing: -0.01em;
   color: var(--text);
@@ -339,9 +339,9 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 10.5px;
-  font-weight: 650;
-  letter-spacing: 0.05em;
+  font-size: 12px;
+  font-weight: var(--fw-medium);
+  letter-spacing: 0;
   color: var(--text-3);
 }
 
@@ -358,7 +358,7 @@
 
 .sched-when-hm {
   font-size: 22px;
-  font-weight: 750;
+  font-weight: var(--fw-semibold);
   line-height: 1.25;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
@@ -367,7 +367,7 @@
 
 .sched-when-day {
   font-size: 11.5px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
 }
 
@@ -377,7 +377,7 @@
   gap: 6px;
   margin-top: 1px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--accent);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -394,7 +394,7 @@
 
 .sched-when-off {
   font-size: 22px;
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
   line-height: 1.25;
   color: var(--text-4);
 }
@@ -437,12 +437,12 @@
   align-items: center;
   justify-content: center;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-rule-text {
   font-size: 12px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -496,7 +496,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
 }
 
@@ -504,7 +504,7 @@
 .sched-gate-code {
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
 }
 
@@ -524,15 +524,15 @@
 }
 
 .sched-last-label {
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
+  font-size: 12px;
+  font-weight: var(--fw-medium);
+  letter-spacing: 0;
   color: var(--text-3);
 }
 
 .sched-last-badge {
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.5;
   padding: 1px 7px;
 }
@@ -565,7 +565,7 @@
   border-radius: 10px;
   border: 1px solid var(--danger-border);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   font-size: 12px;
   line-height: 1.6;
   min-width: 0;
@@ -584,9 +584,9 @@
 }
 
 .sched-error-label {
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
+  font-size: 12px;
+  font-weight: var(--fw-medium);
+  letter-spacing: 0;
   color: var(--danger);
 }
 
@@ -616,7 +616,7 @@
 }
 
 .sched-failures strong {
-  font-weight: 750;
+  font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums;
 }
 
@@ -668,7 +668,7 @@
   color: var(--text-2);
   font-family: inherit;
   font-size: 12px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   cursor: pointer;
   transition:
     background var(--t-fast) var(--ease),
@@ -682,7 +682,7 @@
 }
 
 .sched-history-toggle.is-open {
-  color: var(--accent);
+  color: var(--accent-ink);
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
@@ -720,7 +720,7 @@
   align-items: center;
   gap: 6px;
   font-size: 11.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.02em;
   color: var(--text-2);
   min-width: 0;
@@ -734,7 +734,7 @@
 .sched-history-hint {
   margin-left: 4px;
   font-size: 10.5px;
-  font-weight: 450;
+  font-weight: var(--fw-regular);
   color: var(--text-3);
   white-space: nowrap;
 }
@@ -748,7 +748,7 @@
   color: var(--accent);
   font-family: inherit;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.5;
   cursor: pointer;
   transition: background var(--t-fast) var(--ease);
@@ -781,7 +781,7 @@
 }
 
 .sched-history-state.is-error {
-  color: var(--danger);
+  color: var(--danger-ink);
   background: var(--danger-soft);
   border: 1px solid var(--danger-border);
 }
@@ -842,7 +842,7 @@
   align-items: center;
   justify-content: center;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-aside-count {
@@ -877,7 +877,7 @@
   color: var(--text-2);
   font-family: inherit;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   cursor: pointer;
   transition:
     background var(--t-fast) var(--ease),
@@ -893,7 +893,7 @@
 .sched-filter-chip.is-active {
   background: var(--accent-soft);
   border-color: var(--accent-border);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-filter-count {
@@ -907,7 +907,7 @@
   background: var(--bg-hover-strong);
   color: inherit;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1024,12 +1024,12 @@
 
 .sched-run-dot.is-started {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-run-dot.is-failed {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .sched-run-dot.is-skipped {
@@ -1044,14 +1044,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   line-height: 1.5;
 }
 
 .sched-run-badge {
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   padding: 1px 7px;
   line-height: 1.5;
 }
@@ -1067,14 +1067,14 @@
   background: var(--bg-muted);
   color: var(--text-3);
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.6;
   white-space: nowrap;
 }
 
 .sched-run-trigger.is-manual {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-run-summary {
@@ -1152,7 +1152,7 @@
   color: var(--accent);
   font-family: inherit;
   font-size: 11px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   cursor: pointer;
   transition:
     background var(--t-fast) var(--ease),
@@ -1244,7 +1244,7 @@
 .sched-empty h3 {
   margin: 0;
   font-size: 16px;
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.01em;
   color: var(--text);
 }
@@ -1290,7 +1290,7 @@
 .sched-sk-badge {
   width: 66px;
   height: 20px;
-  border-radius: 999px;
+  border-radius: 6px;
 }
 
 .sched-sk-badge.is-short {
@@ -1396,7 +1396,7 @@
 
 .sched-section-title {
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.01em;
   color: var(--text);
 }
@@ -1474,7 +1474,7 @@
 
 .sched-preset.is-active .sched-preset-icon {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-radio-input:focus-visible ~ .sched-preset-icon,
@@ -1491,7 +1491,7 @@
 
 .sched-preset-label {
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   line-height: 1.4;
   color: var(--text);
   white-space: nowrap;
@@ -1582,9 +1582,9 @@
 }
 
 .sched-examples-label {
-  font-size: 10.5px;
-  font-weight: 650;
-  letter-spacing: 0.05em;
+  font-size: 12px;
+  font-weight: var(--fw-medium);
+  letter-spacing: 0;
   color: var(--text-3);
 }
 
@@ -1628,7 +1628,7 @@
 .sched-example.is-active {
   border-color: var(--accent-border);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-example.is-active code {
@@ -1643,7 +1643,7 @@
   color: var(--text-2);
   font-family: inherit;
   font-size: 11.5px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   line-height: 1.5;
   cursor: pointer;
   transition:
@@ -1655,7 +1655,7 @@
 .sched-quick:hover {
   border-color: var(--accent-border);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-trigger-error {
@@ -1691,15 +1691,15 @@
   align-items: center;
   gap: 4px;
   flex: none;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
+  font-size: 12px;
+  font-weight: var(--fw-medium);
+  letter-spacing: 0;
   color: var(--accent);
   white-space: nowrap;
 }
 
 .sched-preview-text {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   overflow-wrap: anywhere;
   min-width: 0;
@@ -1770,7 +1770,7 @@
 
 .sched-target.is-active .sched-target-icon {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-target.is-chat.is-active .sched-target-icon {
@@ -1795,19 +1795,19 @@
 
 .sched-target-label {
   font-size: 13px;
-  font-weight: 700;
+  font-weight: var(--fw-semibold);
   line-height: 1.4;
   color: var(--text);
 }
 
 .sched-target-tag {
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-hover);
   color: var(--text-3);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.6;
   white-space: nowrap;
 }
@@ -1889,7 +1889,7 @@
   color: var(--text);
   font-family: inherit;
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   line-height: 1.5;
   text-align: left;
   cursor: pointer;

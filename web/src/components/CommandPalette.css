@@ -71,10 +71,8 @@
 
 .cmdk-section-title {
   padding: 8px 10px 4px;
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: 12px;
+  font-weight: var(--fw-medium);
   color: var(--text-4);
 }
 
@@ -125,7 +123,7 @@
 
 .cmdk-row-title {
   font-size: 13.5px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   line-height: 1.4;
   color: var(--text);
   overflow: hidden;
@@ -150,7 +148,7 @@
   flex: none;
   padding: 2px 7px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
+  border-radius: 6px;
   background: var(--bg-inset);
   color: var(--text-3);
   font-family: var(--font-mono);
@@ -173,7 +171,7 @@
   border: 1px solid var(--danger-border);
   border-radius: var(--radius-sm);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   font-size: 12.5px;
   line-height: 1.5;
 }
@@ -220,7 +218,7 @@
   flex: 1;
   min-width: 0;
   color: var(--text);
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -278,7 +276,7 @@
   border-bottom: 1px solid var(--divider);
   color: var(--text-2);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .cmdk-shortcuts-title {
@@ -359,7 +357,7 @@
   color: var(--accent);
   font-family: var(--font-mono);
   font-size: 10.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
 }
 
 @media (max-width: 640px) {

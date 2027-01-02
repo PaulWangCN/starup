@@ -282,11 +282,9 @@
 .update-kicker {
   margin: 0 0 9px;
   font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: var(--fw-medium);
   line-height: 1.4;
-  letter-spacing: 0.22em;
-  text-transform: uppercase;
   color: color-mix(in srgb, var(--accent) 62%, var(--text-3));
 }
 
@@ -302,7 +300,7 @@
 .update-title {
   margin: 0 0 9px;
   font-size: 27px;
-  font-weight: 680;
+  font-weight: var(--fw-semibold);
   line-height: 1.22;
   letter-spacing: -0.025em;
   color: var(--text);
@@ -342,7 +340,7 @@
   align-items: center;
   gap: 6px;
   padding: 5px 12px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: color-mix(in srgb, var(--bg-elev-2) 62%, transparent);
   font-size: 12px;
@@ -354,7 +352,7 @@
 .update-fact strong {
   font-family: var(--font-mono);
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.01em;
   color: var(--text-2);
 }
@@ -530,7 +528,7 @@
 .update-ring-num {
   font-family: var(--font-mono);
   font-size: 30px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.045em;
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -540,7 +538,7 @@
   margin-left: 2px;
   font-family: var(--font-mono);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text-3);
 }
 
@@ -551,35 +549,35 @@
   gap: 6px;
   height: 24px;
   padding: 0 10px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid transparent;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1;
   letter-spacing: 0.01em;
   white-space: nowrap;
 }
 
 .update-chip.is-accent {
-  color: color-mix(in srgb, var(--accent) 76%, var(--text));
+  color: var(--accent-ink);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   border-color: color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 .update-chip.is-success {
-  color: color-mix(in srgb, var(--success) 76%, var(--text));
+  color: var(--success-ink);
   background: color-mix(in srgb, var(--success) 11%, transparent);
   border-color: color-mix(in srgb, var(--success) 26%, transparent);
 }
 
 .update-chip.is-warn {
-  color: color-mix(in srgb, var(--warn) 76%, var(--text));
+  color: var(--warn-ink);
   background: color-mix(in srgb, var(--warn) 11%, transparent);
   border-color: color-mix(in srgb, var(--warn) 26%, transparent);
 }
 
 .update-chip.is-danger {
-  color: color-mix(in srgb, var(--danger) 76%, var(--text));
+  color: var(--danger-ink);
   background: color-mix(in srgb, var(--danger) 10%, transparent);
   border-color: color-mix(in srgb, var(--danger) 24%, transparent);
 }
@@ -668,17 +666,16 @@
 }
 
 .update-rail-label {
-  font-size: 10px;
-  font-weight: 550;
+  font-size: 12px;
+  font-weight: var(--fw-medium);
   line-height: 1.5;
-  letter-spacing: 0.06em;
   color: var(--text-3);
 }
 
 .update-rail-num {
   font-family: var(--font-mono);
   font-size: 16px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.4;
   letter-spacing: -0.02em;
   color: var(--text);
@@ -687,7 +684,7 @@
 }
 
 .update-rail-item.is-current .update-rail-num {
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
 }
 
@@ -781,7 +778,7 @@
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.02em;
   color: var(--text-2);
 }
@@ -857,7 +854,7 @@
 .update-note.is-heading {
   margin-top: 4px;
   font-size: 13.5px;
-  font-weight: 640;
+  font-weight: var(--fw-semibold);
   line-height: 1.55;
   letter-spacing: -0.005em;
   color: var(--text);
@@ -973,7 +970,7 @@
 }
 
 .update-progress-bytes strong {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 
@@ -1024,7 +1021,7 @@
   border-radius: 12px;
   padding: 0 20px;
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.01em;
   gap: 7px;
   transition:
@@ -1044,7 +1041,7 @@
   min-width: 84px;
   padding: 0 18px;
   color: var(--text-2);
-  font-weight: 550;
+  font-weight: var(--fw-medium);
 }
 
 .update-actions .update-later:hover:not(:disabled) {
@@ -1114,7 +1111,7 @@
   padding: 0 24px;
   border-radius: 14px;
   font-size: 14px;
-  font-weight: 640;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.012em;
 }
 
@@ -1231,7 +1228,7 @@
   gap: 7px;
   margin-bottom: 13px;
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.01em;
   color: var(--text);
 }
@@ -1308,7 +1305,7 @@
   background: color-mix(in srgb, var(--accent) 12%, var(--bg-elev));
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1;
   color: color-mix(in srgb, var(--accent) 82%, var(--text));
 }
@@ -1320,7 +1317,7 @@
 
 .update-step-title {
   font-size: 12.5px;
-  font-weight: 620;
+  font-weight: var(--fw-semibold);
   line-height: 1.45;
   color: var(--text);
 }
@@ -1404,7 +1401,7 @@
 
 .update-installing-title {
   font-size: 13px;
-  font-weight: 620;
+  font-weight: var(--fw-semibold);
   line-height: 1.45;
   color: var(--text);
 }
@@ -1446,7 +1443,7 @@
 
 .update-error-msg {
   font-size: 13px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   line-height: 1.6;
   color: var(--text);
   overflow-wrap: anywhere;
@@ -1532,7 +1529,7 @@
 }
 
 .update-foot-brand > span:nth-child(2) {
-  font-weight: 620;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.01em;
   color: var(--text-2);
 }
@@ -1561,7 +1558,7 @@
   background: transparent;
   font-family: inherit;
   font-size: 11.5px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   line-height: 1;
   color: var(--text-3);
   cursor: pointer;
@@ -1602,11 +1599,11 @@
   min-width: 0;
   max-width: 100%;
   padding: 2px 9px 2px 8px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid color-mix(in srgb, var(--settings-status-tone) 20%, var(--border-subtle));
   background: color-mix(in srgb, var(--settings-status-tone) 7%, transparent);
   font-size: 11.5px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   line-height: 1.6;
   color: color-mix(in srgb, var(--settings-status-tone) 74%, var(--text));
   white-space: nowrap;
@@ -1617,14 +1614,17 @@
 
 .update-settings-status.is-ok {
   --settings-status-tone: var(--success);
+  color: var(--success-ink);
 }
 
 .update-settings-status.is-accent {
   --settings-status-tone: var(--accent);
+  color: var(--accent-ink);
 }
 
 .update-settings-status.is-warn {
   --settings-status-tone: var(--warn);
+  color: var(--warn-ink);
 }
 
 .update-settings-status.is-muted {
@@ -1703,22 +1703,18 @@
 
 [data-theme='light'] .update-chip.is-accent {
   background: color-mix(in srgb, var(--accent) 9%, var(--mix-light));
-  color: color-mix(in srgb, var(--accent) 88%, var(--mix-ink));
 }
 
 [data-theme='light'] .update-chip.is-success {
   background: color-mix(in srgb, var(--success) 9%, var(--mix-light));
-  color: color-mix(in srgb, var(--success) 88%, var(--mix-ink));
 }
 
 [data-theme='light'] .update-chip.is-warn {
   background: color-mix(in srgb, var(--warn) 10%, var(--mix-light));
-  color: color-mix(in srgb, var(--warn) 86%, var(--mix-ink));
 }
 
 [data-theme='light'] .update-chip.is-danger {
   background: color-mix(in srgb, var(--danger) 8%, var(--mix-light));
-  color: color-mix(in srgb, var(--danger) 88%, var(--mix-ink));
 }
 
 [data-theme='light'] .update-fact {
