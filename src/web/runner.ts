@@ -149,6 +149,8 @@ import {
   type HookPayloadContext,
 } from './hooks';
 import type { MergeConflictInfo } from './delivery';
+import { toDeliveryView } from './delivery';
+import { composeProgressItems, deriveProgressFacts } from './progressItems';
 import { buildConflictResolveMessage } from './conflictPrompt';
 import { resolveGitHabit } from './gitHabit';
 import { extractAcceptanceCriteria, formatAcceptanceCriteriaList } from './acceptanceCriteria';
@@ -276,6 +278,8 @@ export interface WorkflowHooks {
   /** 总控提交只读验证（对当前改动跑一轮只读验证子代理；通过后才能 complete_task 收口）。 */
   submitVerification?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   completeTask?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
+  /** 总控更新任务进度清单（整表替换；任务页/看板进度条只读这份清单）。 */
+  updateProgress?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   /** 总控按需触发 git 交付动作（commit / merge / push）。 */
   gitDeliver?(ctx: WorkflowHookContext, args: any): ToolExecutionResult | Promise<ToolExecutionResult>;
   /** 只读验证子代理（review 模式）提交本轮结构化验证结论。 */
@@ -392,6 +396,18 @@ const MAX_AUTO_CONTINUATIONS = 3;
 export const MAX_COORDINATOR_YIELD_CONTINUES = 2;
 /** 只读验证（review）模式下，模型只输出文本、未成功调用 record_verification 提交结论时，同一 run 内最多强制续推的次数。 */
 export const MAX_REVIEW_RECORD_NUDGES = 2;
+/** 进度清单保鲜：总控连续这么多步（工具调用）未调用 update_progress 且清单仍有未完成项时，注入一次性系统提醒。 */
+export const PROGRESS_FRESHNESS_STEP_LIMIT = 12;
+/** 进度清单保鲜提醒文案（只进本次 run 的模型上下文，不落库、不计入最终答复）。 */
+export function progressFreshnessReminderText(input: { steps: number; done: number; total: number }): string {
+  return (
+    `[进度保鲜提醒] 你已连续 ${input.steps} 步没有调用 update_progress 更新任务进度清单` +
+    `（当前清单 ${input.done}/${input.total} 项完成，仍有未完成项）。` +
+    '任务页与看板的进度条只读这份清单：请立即调用 update_progress 用最新状态整表更新' +
+    '（已完成的标 done、进行中的标 active，未变化的项也要带上），之后继续推进任务。' +
+    '这条是系统提醒，不是新的用户需求。'
+  );
+}
 export function normalizeMaxIterations(value: unknown): number {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return DEFAULT_MAX_ITERATIONS;
@@ -606,7 +622,23 @@ export function summarizeWorkflow(store: WebStore, taskId: string): WorkflowSumm
   const steps = store.listPlanSteps(taskId);
   const phase = buildPhaseInfo(store, row);
   const workers = store.listWorkers(taskId).map((w) => ({ status: w.status }));
-  return summarizeWorkflowFromPhase({ plan, steps, phase, workers });
+  // 进度清单：总控条目 + 由事实（最近只读验证记录 / git 交付状态 / 阶段）推导的自动项。
+  let reviewContent: string | null = null;
+  try {
+    const reviews = store.listReviewArtifactsForTasks([taskId]);
+    reviewContent = reviews.length ? reviews[reviews.length - 1].content : null;
+  } catch {
+    reviewContent = null;
+  }
+  const items = composeProgressItems(
+    store.getTaskProgressItems(taskId),
+    deriveProgressFacts({
+      phase: phase.phase,
+      reviewContent,
+      delivery: toDeliveryView(store.getTaskDelivery(taskId)),
+    })
+  );
+  return summarizeWorkflowFromPhase({ plan, steps, phase, workers, items });
 }
 
 // ------------------------------------------------------------------ Runner
@@ -3778,6 +3810,8 @@ export class WebRunner {
               : unavailable('submit_verification'),
           completeTask: (args) =>
             hooks.completeTask ? Promise.resolve(hooks.completeTask(base, args)) : unavailable('complete_task'),
+          updateProgress: (args) =>
+            hooks.updateProgress ? Promise.resolve(hooks.updateProgress(base, args)) : unavailable('update_progress'),
           gitDeliver: (args) =>
             hooks.gitDeliver ? Promise.resolve(hooks.gitDeliver(base, args)) : unavailable('git_deliver'),
           recordVerification: (args) =>
@@ -4208,6 +4242,7 @@ export class WebRunner {
           '- 典型节奏：判断 → 派发（可并行多个互不依赖的 worker）→ `wait_worker` 等待 → 阅读报告并用 `list_workers` / 检查文件或运行验证来核实 → 有后续需求用 `message_worker` 让 worker 继续，或 `merge_worker` 把成果合并回任务分支（冲突时工具会返回冲突文件并保持工作目录不变，可让 worker 或自行解决）→ 确认完成。',
           '- 开工第一轮（用户点击「开始任务」/ 任务刚建立 / 收到新一轮开始指令）在调用任何工具（派发子代理、读文件、改代码）之前，必须先用一段**可见正文**（最终回复里用户能直接看到的正文，不是思考 / reasoning）写出「任务理解与方案」：对目标与验收标准的理解、你打算怎么拆分工（派发给谁做什么，或为什么自己做）、验证思路。这段正文用 Markdown 结构（小标题 + 列表、多段）书写，不要只写一句过渡语。写这段理解与方案不属于下面被禁止的「只输出方案」：写完必须立刻在本轮继续调用工具推进（派发 / 动手 / 验证 / `submit_verification` / `complete_task`），不能只写完就结束本轮。',
           '- 派发硬门槛：满足以下任一条件就必须先用 `dispatch_worker` 派发子代理（可并行多个），不要自己串行包办：a) 任务可拆成 2 个及以上可独立完成/交付/验证的工作块；b) 需要改动 2 个及以上文件，或跨模块/跨层改动；c) 需要跨文件调研、资料核对，或需要独立测试/验证视角。只有「单点小改」（单个文件一两处编辑、无需调研与独立验证）才允许你用 read / write / edit / bash 自己直接做；核实事实与最终验证仍由你亲自完成。',
+          '- 进度清单：任务页与看板的进度条只读你用 `update_progress` 维护的清单（外加系统按事实自动维护的「只读验证」「交付」两项，不要用这两个标题）。写出「任务理解与方案」后先调用一次 `update_progress` 给出分步清单（3-8 项为宜），之后每完成一个阶段、切换当前工作或被阻塞时整表更新一次（未变化的项也要带上），让清单与真实进展一致（没做完的不要标 done）。连续多步未更新时系统会提醒你刷新；`update_progress` 不是收尾工具，更新后继续推进本轮。',
           '- `submit_report` 由你主动决定是否给用户收件箱发一条汇报：只用于过程中真正需要用户知晓的进展、风险或取舍；不要每步都发，也不要把 worker 原始汇报原样转发，更不要用它宣布任务完成或等待验收——`submit_verification` 通过只读验证、`complete_task` 收口进入待验收后，系统会自动向用户收件箱发送完成通知。用户仍可在对话中直接与你沟通。',
           '- 方案清晰时自行决策并直接推进执行与验证，不要只输出方案后等待用户确认。这不是让你不要写方案：开工第一轮的「任务理解与方案」可见正文必须写（见上一条）；被禁止的是写完方案就停下等确认，而不是写出方案文字本身。',
           '- 只有确实验证目标已全部完成、改动已落盘并跑过验证时，才先调用 `submit_verification` 提交只读验证；未完成时不要调用，继续推进（派发/等待/核实/修复）。若全程未派发任何 worker，必须在 `complete_task` 的 summary 中说明为什么没有派发（例如属于单点小改）。任务完成通知由系统在只读验证通过、任务进入待验收后自动发到用户收件箱，不要在 `complete_task` 之前用 `submit_report` 发送完成/待验收汇报。',
@@ -5139,6 +5174,9 @@ export class WebRunner {
       let reviewRecordSubmitted = false;
       // 本 run 因「仅输出文本、未成功提交 record_verification」而强制续推的次数（独立于上面的计数器）。
       let reviewRecordNudges = 0;
+      // 进度清单保鲜：本 run 内连续未调用 update_progress 的工具步数 + 是否已注入过提醒（成功更新后两者重置）。
+      let progressStepsSinceUpdate = 0;
+      let progressFreshnessReminded = false;
       for (let iteration = 1; iteration <= maxIterations; iteration++) {
         if (checkStopped()) {
           status = 'stopped';
@@ -5741,6 +5779,45 @@ export class WebRunner {
           if (acpContextChanged) messages = [{ role: 'system', content: fullSystemPrompt }, ...latest.messages];
         } catch {
           /* ignore */
+        }
+        // 进度清单保鲜：总控连续 PROGRESS_FRESHNESS_STEP_LIMIT 步未调用 update_progress、且清单仍有未完成项时，
+        // 追加一次性系统提醒（只进本次 run 的模型上下文、不落库）；成功调用 update_progress 后计数与提醒状态重置。
+        const progressTaskId = run.workflow?.mode === 'coordinator' ? run.workflow.taskId : null;
+        if (progressTaskId && !run.delegation && !stoppedAfterTools && !loopTerminated) {
+          const calledUpdate = toolCalls.some((t) => t.name === 'update_progress' && t.success === true);
+          if (calledUpdate) {
+            progressStepsSinceUpdate = 0;
+            progressFreshnessReminded = false;
+          } else {
+            progressStepsSinceUpdate += toolCalls.length;
+            if (!progressFreshnessReminded && progressStepsSinceUpdate >= PROGRESS_FRESHNESS_STEP_LIMIT) {
+              try {
+                const items = this.store.getTaskProgressItems(progressTaskId);
+                const unfinished = items.filter((item) => item.status !== 'done').length;
+                if (unfinished > 0) {
+                  progressFreshnessReminded = true;
+                  const done = items.length - unfinished;
+                  messages.push({
+                    role: 'system',
+                    content: progressFreshnessReminderText({ steps: progressStepsSinceUpdate, done, total: items.length }),
+                  });
+                  this.recordTaskEvent(sessionId, {
+                    type: 'info',
+                    phase: 'execute',
+                    actorKind: 'system',
+                    actorName: '编排器',
+                    title: `进度清单已连续 ${progressStepsSinceUpdate} 步未更新，已提醒总控调用 update_progress`,
+                    detail: `清单 ${done}/${items.length} 项完成，仍有 ${unfinished} 项未完成。`,
+                    status: 'info',
+                    runId: run.runId,
+                    payload: { kind: 'progress_freshness_reminder', steps: progressStepsSinceUpdate, done, total: items.length },
+                  });
+                }
+              } catch {
+                /* 读清单失败不影响主流程 */
+              }
+            }
+          }
         }
 
         if (stoppedAfterTools) {

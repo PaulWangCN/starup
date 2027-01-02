@@ -100,6 +100,7 @@ export const AUTO_TOOLS = new Set([
   'submit_report',
   'submit_verification',
   'complete_task',
+  'update_progress',
   'record_verification',
 ]);
 /** 写入/编辑类工具。 */

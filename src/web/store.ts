@@ -21,6 +21,8 @@ import {
   PlanStatus,
   PlanStep,
   ProductMetricsDismissal,
+  ProgressItemStatus,
+  TaskProgressItem,
   ProviderConfig,
   ProviderRecord,
   SessionKind,
@@ -1368,6 +1370,20 @@ export class WebStore {
       );
       CREATE INDEX IF NOT EXISTS idx_knowledge_query_items_query ON knowledge_query_items(query_id, rank);
       CREATE INDEX IF NOT EXISTS idx_knowledge_query_items_doc ON knowledge_query_items(doc_id);
+      -- 任务进度清单：总控 update_progress 整表替换写入（只存总控提交的条目；
+      -- 「只读验证」「交付」两条 auto 项由后端按事实推导后追加，不入库）。
+      CREATE TABLE IF NOT EXISTS task_progress_items (
+        task_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        done INTEGER NOT NULL DEFAULT 0,
+        total INTEGER NOT NULL DEFAULT 1,
+        weight REAL NOT NULL DEFAULT 1,
+        note TEXT,
+        updated_at INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (task_id, seq)
+      );
       -- runtime 进程化：哪个 runtime 进程认领了哪个任务（同 task 被新 runtime 认领时覆盖旧行）。
       CREATE TABLE IF NOT EXISTS runtime_claims (
         runtime_id TEXT NOT NULL,
@@ -2329,6 +2345,68 @@ export class WebStore {
     this.stmt('DELETE FROM task_deliveries WHERE task_id = ?').run(taskId);
   }
 
+  // ------------------------------------------------------------------ 任务进度清单（总控 update_progress）
+
+  private progressItemRow(row: any): TaskProgressItem {
+    const status = row.status as ProgressItemStatus;
+    const item: TaskProgressItem = {
+      title: row.title ?? '',
+      status: (['pending', 'active', 'blocked', 'done'] as ProgressItemStatus[]).includes(status) ? status : 'pending',
+      done: Number(row.done) || 0,
+      total: Number(row.total) || 1,
+      weight: Number(row.weight) || 1,
+    };
+    if (row.note !== null && row.note !== undefined && String(row.note) !== '') item.note = String(row.note);
+    return item;
+  }
+
+  /** 某任务的进度清单（总控 update_progress 写入的条目，按提交顺序；不含系统 auto 项）。 */
+  getTaskProgressItems(taskId: string): TaskProgressItem[] {
+    const rows = this.stmt('SELECT * FROM task_progress_items WHERE task_id = ? ORDER BY seq ASC').all(taskId) as any[];
+    return rows.map((r) => this.progressItemRow(r));
+  }
+
+  /** 全部任务的进度清单（批量：看板/列表的批次上下文一次读出，避免 N+1）。 */
+  listTaskProgressItems(): Map<string, TaskProgressItem[]> {
+    const rows = this.stmt('SELECT * FROM task_progress_items ORDER BY task_id ASC, seq ASC').all() as any[];
+    const out = new Map<string, TaskProgressItem[]>();
+    for (const row of rows) {
+      const list = out.get(row.task_id);
+      if (list) list.push(this.progressItemRow(row));
+      else out.set(row.task_id, [this.progressItemRow(row)]);
+    }
+    return out;
+  }
+
+  /** 整表替换某任务的进度清单（空数组等同于清空）。 */
+  setTaskProgressItems(taskId: string, items: ReadonlyArray<TaskProgressItem>, updatedAt: number = Date.now()): void {
+    const tx = this.db.transaction(() => {
+      this.stmt('DELETE FROM task_progress_items WHERE task_id = ?').run(taskId);
+      const insert = this.stmt(
+        `INSERT INTO task_progress_items (task_id, seq, title, status, done, total, weight, note, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      items.forEach((item, index) => {
+        insert.run(
+          taskId,
+          index,
+          String(item.title ?? ''),
+          String(item.status ?? 'pending'),
+          Math.trunc(Number(item.done) || 0),
+          Math.max(1, Math.trunc(Number(item.total) || 1)),
+          Number.isFinite(Number(item.weight)) && Number(item.weight) > 0 ? Number(item.weight) : 1,
+          item.note ?? null,
+          updatedAt
+        );
+      });
+    });
+    tx();
+  }
+
+  deleteTaskProgressItems(taskId: string): void {
+    this.stmt('DELETE FROM task_progress_items WHERE task_id = ?').run(taskId);
+  }
+
   // ------------------------------------------------------------------ boards
   private boardRow(row: any, context?: { defaultBoardId: string | null; taskCounts: Map<string, number> }): Board {
     const stages = parseJson<BoardStage[]>(row.stages, []);
@@ -2837,6 +2915,7 @@ export class WebStore {
         this.stmt('DELETE FROM plan_revisions WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM task_instructions WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM task_deliveries WHERE task_id = ?').run(id);
+        this.stmt('DELETE FROM task_progress_items WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM approvals WHERE task_id = ? OR session_id = ?').run(id, id);
         this.stmt('DELETE FROM browser_evidence WHERE task_id = ?').run(id);
         this.stmt('DELETE FROM acceptance_reports WHERE task_id = ?').run(id);
