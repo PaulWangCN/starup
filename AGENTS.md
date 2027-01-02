@@ -38,7 +38,7 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 | `src/web/otel.ts` | OTLP/HTTP 可观测性导出 v1：`traceIdForTask` / `traceSpanId` 确定性 ID、`buildOtlpTrace`（root → run → 子 span，默认脱敏、失败事件仅枚举与 run_id）、`resolveOtelConfig` / `getOtelExporterStatus`（环境变量解析、状态不回显地址或 headers）、`parseOtelHeaders`、`pushOtlpTrace`（单次 POST、1–30s 超时、`partialSuccess`、502 错误脱敏）；路由 `GET /api/otel/status`、`GET|POST /api/traces/:taskId/otlp`，前端 `ReliabilityPage.tsx` 的 OTLP 工具条 |
 | `src/web/agentDocs.ts` / `promptAssembly.ts` | 工作区 `AGENTS.md` 发现与按需注入；系统提示拼装（静态前缀在前，动态块在后） |
 | `src/web/policy.ts` | 动作级自主权策略、工具分类 `assessToolCall`、只读委派白名单 |
-| `src/web/boards.ts` / `taskPhase.ts` / `taskEvents.ts` / `checkpoints.ts` / `inbox.ts` / `budget.ts` | 看板与阶段、对外阶段信号、任务事件流、步骤检查点与回滚、收件箱、预算 |
+| `src/web/boards.ts` / `taskPhase.ts` / `taskEvents.ts` / `inbox.ts` / `budget.ts` | 看板与阶段、对外阶段信号、任务事件流、收件箱、预算 |
 | `src/web/scheduler.ts` / `cron.ts` | 定时任务与 Cron 校验（调度、错过只补一次、连续失败自动暂停） |
 | `src/web/providers.ts` / `providerCatalog.ts` | 模型配置 CRUD、连通性测试、厂商模型目录同步、全局默认 / AI 辅助功能模型（`resolveUtilityModel`：会话标题生成、上下文压缩、记忆提炼、提交信息草稿，未绑定回退全局默认）/ 子代理模型（`resolveSubagentModel`：未绑定或失效返回 null，由调用方继承总控/任务模型）解析；供应商预设 |
 | `src/web/context.ts` / `acp.ts` / `memory.ts` / `memoryCore.ts` / `usage.ts` / `costReport.ts` | 上下文压缩与 ACP 主动上下文管理（`resolveModelContext` 走模型目录解析窗口；`acp.ts` 管消息引用标签、压缩块/搜索/展开/状态）、长期记忆（对齐 DSH `icex-dsh-memory`：纯逻辑分词/相似度/排序/校验在 `memoryCore.ts`，`memory.ts` 的 `WebMemoryService` 做编排与持久化，表 `memories` / `memory_archive` / `memory_digests`；`memory_candidates` 仅保留历史建表迁移、不再读写，候选记忆机制已移除）、用量账本（自动计价 + `pricingSource`）、成本归因导出 |
@@ -131,7 +131,6 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
   → 进入 awaiting_acceptance 前：maybeGenerateTaskReceipt 生成交付回执；receipt.status === 'failed' → 阻断验收并暂停，verified / inconclusive → 正常进入待验收
   → 人工验收：确认完成（只标记状态，不执行 git 操作）/ 继续修改 / 打回重做（rework_count 递增）；提交 / 合并 / 推送由按需 git 交付动作另行触发
   → 服务重启：recoverRateLimitedSessions() 先处理 open wait：有 open wait 的会话/任务自动续跑（等待中的运行不标 failed）；其余 recoverInterrupted() 把悬空 running 运行标为 failed，活跃任务置为 paused(runtime_error)，可点重试
-  → 步骤检查点：checkpoints.ts 自动/手动快照与回滚（先备份，仅 Git 工作区）
 ```
 
 - **审批默认值**：交互式新任务风险驱动、默认直接推进（`plan_approval_default=auto`，可显式改为 `always`）；**无人值守（定时任务）默认不自动批准计划**，必须显式打开 `autoApprovePlan`。
@@ -222,7 +221,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - `src/web/__tests__/rate-limit-resilience.test.ts`：`rateLimitGate` 退避与并发槽、429 端到端等待/恢复/SSE、等待期停机后重启自动续跑、看板任务重启续跑、预算扣除等待、异常 open wait 收口
 - `src/web/__tests__/trace.test.ts`：12 类失败文本识别与优先级、Trace span 映射/排序与 400 条截断、失败去重与 50 条上限/500 字符截断、delivered/非失败 paused/失败类 paused/failed 的归因优先级、历史失败与当前根因分离、多任务汇总互斥计数与 `failureBuckets`、limit 钳制、空库、HTTP 路由 404/与纯函数一致（27 项）
 - `src/web/__tests__/otel.test.ts`：OTLP 导出（全部离线，本地 mock collector 或注入 fetch）：traceId/spanId 确定性；resource/scope/根 span 字段与纳秒时间戳；run → root → 工具/模型/审批/回执父子树；根属性上限与统计类型；默认脱敏（标题/详情/命令/错误原文/凭据不出现在 JSON 与推送体）；失败事件仅 kind/source/run_id、最多 50、时间钳制；env 解析（traces 优先于 base、无效 URL/userinfo、超时钳制、headers 解析与 32 条上限、状态不泄露）；推送（2xx、空/非 JSON 2xx、partialSuccess 数字/字符串、非 2xx 提取与错误脱敏、网络/超时 502、自定义 header 不能覆盖 JSON、未配置/无效配置 400 不发请求）；HTTP 集成（状态 200/no-store、导出 Content-Disposition/类型/脱敏、POST 推送成功/部分拒绝/错误映射、未知或非任务会话 404、原 Trace 路由无回归）（126 项）
-- `src/web/__tests__/workflow.test.ts`、`collaboration.test.ts`、`delegation.test.ts`、`schedules.test.ts`、`unattended-guard.test.ts`、`web-api.test.ts`、`codegraph.test.ts`、`multimodal.test.ts`、`provider-models.test.ts`、`cost-report.test.ts`、`budget.test.ts`、`checkpoints.test.ts`、`context.test.ts`、`workspace-tools.test.ts`、`browser-evidence*.test.ts`、`desktop-server.test.ts`、`utility.test.ts`
+- `src/web/__tests__/workflow.test.ts`、`collaboration.test.ts`、`delegation.test.ts`、`schedules.test.ts`、`unattended-guard.test.ts`、`web-api.test.ts`、`codegraph.test.ts`、`multimodal.test.ts`、`provider-models.test.ts`、`cost-report.test.ts`、`budget.test.ts`、`context.test.ts`、`workspace-tools.test.ts`、`browser-evidence*.test.ts`、`desktop-server.test.ts`、`utility.test.ts`
 - `src/__tests__/`：`version.test.ts`（版本规则）、`LoopDetector.test.ts`、`AutoDream.test.ts`、`persistence.test.ts`、`edit.test.ts`、`metrics.test.ts`
 - `desktop/__tests__/`：更新安装、更新管理与 updater；`update-download.test.ts` 覆盖 Range 分片并行、200 回退单流、清单续传、完整性失败清理与小文件单流，以及 updater 侧并发按传输能力对齐、连接释放与首片断流切备选传输；`update-fetch.test.ts` 覆盖传输选择与代理 CONNECT 隧道（206+Range 流式、cancel 释放、跳转与 abort）
 

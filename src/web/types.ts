@@ -13,7 +13,6 @@ import type {
   TaskOutcomeView,
   AcceptanceBrowserEvidence,
   BoardStage,
-  CheckpointKind,
   McpLog,
   McpTransport,
   ModelRef,
@@ -37,7 +36,6 @@ import type {
   StepUsageView,
   SubagentToolMeta,
   TaskArtifact,
-  TaskCheckpoint,
   TaskPhase,
   TaskProgress,
   TaskProgressItem,
@@ -68,7 +66,6 @@ export type {
   ApprovalStatus,
   ArtifactType,
   BoardStage,
-  CheckpointKind,
   CompactionRecord,
   DeliveryReceipt,
   DeliveryReceiptStatus,
@@ -155,7 +152,6 @@ export type {
   StepUsageView,
   SubagentToolMeta,
   TaskArtifact,
-  TaskCheckpoint,
   TaskEvent,
   TaskEventPhase,
   TaskEventType,
@@ -612,7 +608,6 @@ export interface WorkflowView extends WorkflowSummary {
   artifacts: TaskArtifact[];
   /** 最近一次按需 git 交付动作（commit / merge / push）的状态；验收本身不写入。 */
   delivery: TaskDeliveryView | null;
-  checkpoints: TaskCheckpoint[];
   agents: Agent[];
   /** 每个步骤（含其只读子代理）累计的模型用量与费用。 */
   stepUsage: Record<string, StepUsageView>;
@@ -767,7 +762,6 @@ export interface AcceptanceReport {
     note: string;
   };
   artifacts: Array<{ id: string; type: string; title: string; excerpt: string; createdAt: number }>;
-  checkpoints: Array<{ id: string; label: string; kind: CheckpointKind; commit: string; completedThrough: number; createdAt: number }>;
   events: {
     total: number;
     failures: Array<{ title: string; detail: string; at: number }>;

@@ -4,7 +4,7 @@
  * 职责：
  * - 看板任务由总控在「任务对话」中自主推进：理解需求、按需派生 worker（子代理）并行工作、
  *   合并 worker 的分支并确认完成（完成通知由系统在只读验证通过、进入待验收时自动写入收件箱）；
- * - 本模块只提供确定性的协作基础设施：worker 生命周期、隔离工作树与合并、检查点、交付与
+ * - 本模块只提供确定性的协作基础设施：worker 生命周期、隔离工作树与合并、交付与
  *   合并冲突的自动通知，以及旧计划状态字段的兼容读取；
  * - 不再有固定的规划/步骤/评审状态机：旧的 submit_plan / report_review / 自动返工 / 降级门禁均已移除。
  */
@@ -16,13 +16,11 @@ import {
   ArtifactType,
   BadRequestError,
   Board,
-  CheckpointKind,
   ConflictError,
   NotFoundError,
   PlanStatus,
   SessionRow,
   TaskArtifact,
-  TaskCheckpoint,
   TaskPlan,
   UiMessage,
   VerificationDecisionView,
@@ -68,7 +66,6 @@ import {
   weightedProgressPercent,
 } from './progressItems';
 import { TaskEventLog } from './taskEvents';
-import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 import { BUDGET_EXCEEDED_PREFIX, budgetStatus } from './budget';
 import { execGit, fallbackGitIdentityArgs, getGitInfo, revParse } from './git';
 import { VerifyProgressReporter, type VerifyProgressPayload } from './verifyProgress';
@@ -472,7 +469,6 @@ export class WorkflowOrchestrator {
       runs,
       artifacts: this.store.listTaskArtifacts(taskId),
       delivery: deliveryView,
-      checkpoints: this.store.listTaskCheckpoints(taskId),
       agents: [coordinatorAgentView(this.store)],
       stepUsage: {},
       budget: budgetStatus(this.store, row),
@@ -1658,128 +1654,6 @@ export class WorkflowOrchestrator {
     });
     this.notify(taskId);
     return { workflow: this.getWorkflow(taskId), mode, sent: ids.length, instruction };
-  }
-
-  // ------------------------------------------------------------------ 检查点
-
-  async createCheckpoint(taskId: string, body?: any): Promise<WorkflowView> {
-    const row = this.requireTask(taskId);
-    this.assertIdleForCheckpoint(taskId);
-    if (!row.cwd) throw new BadRequestError('任务没有可访问的工作区目录');
-    const label = cleanText(body?.label, 120) || '手动检查点';
-    const reason = cleanText(body?.reason, 1000);
-    try {
-      await this.saveCheckpoint(row, 'manual', label, reason, this.completedThrough(taskId), 'user');
-    } catch (e) {
-      throw new BadRequestError(`无法创建检查点：${errText(e)}`);
-    }
-    this.notify(taskId);
-    return this.getWorkflow(taskId);
-  }
-
-  /** 把任务工作区回滚到某个检查点：先自动备份当前工作区（pre_rollback），再恢复文件。 */
-  async rollbackCheckpoint(taskId: string, checkpointId: string): Promise<WorkflowView> {
-    const row = this.requireTask(taskId);
-    this.assertIdleForCheckpoint(taskId);
-    if (!row.cwd) throw new BadRequestError('任务没有可访问的工作区目录');
-    const target = this.store.getTaskCheckpoint(checkpointId);
-    if (!target || target.taskId !== taskId) throw new NotFoundError('检查点不存在');
-    const backupLabel = `回滚到「${snippet(target.label, 60)}」前自动备份`;
-    let backupId = '';
-    try {
-      const backup = await this.saveCheckpoint(
-        row,
-        'pre_rollback',
-        backupLabel,
-        `自动保存回滚前的工作区（目标检查点：${target.label}）`,
-        this.completedThrough(taskId),
-        'system'
-      );
-      backupId = backup?.id ?? '';
-      await restoreWorktreeSnapshot(row.cwd, target.commit);
-    } catch (e) {
-      throw new BadRequestError(`回滚失败：${errText(e)}`);
-    }
-    this.store.deleteTaskArtifactsAfter(taskId, target.createdAt);
-    const plan = this.store.getTaskPlan(taskId);
-    if (plan) {
-      this.savePlan(plan, {
-        status: 'paused',
-        pauseKind: 'manual',
-        pauseReason: `已回滚到检查点「${snippet(target.label, 80)}」；确认工作区后点击继续`,
-        error: null,
-        acceptedAt: null,
-      });
-    }
-    const board = this.boardOf(row);
-    const stage = board?.stages.find((s) => s.kind === 'execution') ?? board?.stages.find((s) => s.kind === 'planning');
-    if (stage && row.taskStatus !== stage.id) this.store.updateTask(taskId, { status: stage.id });
-    this.recordEvent(taskId, {
-      type: 'checkpoint_restored',
-      phase: 'execute',
-      actorKind: 'user',
-      actorName: '你',
-      title: `已回滚到检查点「${snippet(target.label, 100)}」`,
-      detail: `工作区已恢复到该快照；回滚前的状态已自动备份为检查点「${backupLabel}」，可再次回滚找回。`,
-      status: 'done',
-      payload: { checkpointId: target.id, backupCheckpointId: backupId },
-    });
-    this.notify(taskId);
-    return this.getWorkflow(taskId);
-  }
-
-  private assertIdleForCheckpoint(taskId: string): void {
-    if (this.busy.has(taskId) || this.safeWorkers(taskId).some((w) => w.status === 'running' || w.status === 'queued')) {
-      throw new ConflictError('任务正在运行；请先暂停或等待子代理结束再操作检查点');
-    }
-  }
-
-  /** 兼容旧计划序号语义：新工作流无步骤，以已合并且无未合并改动的 worker 数量近似完成进度。 */
-  private completedThrough(taskId: string): number {
-    return this.safeWorkers(taskId).filter((w) => w.status === 'merged' || w.status === 'reported').length;
-  }
-
-  private async saveCheckpoint(
-    row: SessionRow,
-    kind: CheckpointKind,
-    label: string,
-    reason: string,
-    completedThrough: number,
-    actorKind: 'system' | 'user'
-  ): Promise<TaskCheckpoint> {
-    if (!row.cwd) throw new Error('任务没有工作区目录');
-    const id = randomUUID();
-    const t = now();
-    const snap = await saveWorktreeSnapshot(row.cwd, row.id, id, `StarUp ${kind}：${label}`);
-    const cp: TaskCheckpoint = {
-      id,
-      taskId: row.id,
-      stepId: null,
-      kind,
-      label,
-      reason,
-      commit: snap.commit,
-      ref: snap.ref,
-      branch: snap.branch,
-      files: snap.files.slice(0, 500),
-      fileCount: snap.files.length,
-      insertions: snap.insertions,
-      deletions: snap.deletions,
-      completedThrough,
-      createdAt: t,
-    };
-    this.store.insertTaskCheckpoint(cp);
-    this.recordEvent(row.id, {
-      type: 'checkpoint_created',
-      phase: 'execute',
-      actorKind,
-      actorName: actorKind === 'user' ? '你' : '编排器',
-      title: `${actorKind === 'user' ? '已保存检查点' : '已自动保存检查点'}：${snippet(label, 100)}`,
-      detail: `${snap.files.length} 个文件有变化（+${snap.insertions} / -${snap.deletions}）${reason ? `；${reason}` : ''}`,
-      status: 'done',
-      payload: { checkpointId: id, kind },
-    });
-    return cp;
   }
 
   // ------------------------------------------------------------------ 总控驱动
@@ -3823,7 +3697,7 @@ export class WorkflowOrchestrator {
           actorKind: 'system',
           actorName: '编排器',
           title: '服务重启中断，已暂停等待重试',
-          detail: '上一进程的运行被中断；已完成的改动与检查点保留，点击重试可继续。',
+          detail: '上一进程的运行被中断；已完成的改动保留，点击重试可继续。',
           status: 'failed',
           startedAt: t,
           payload: { pauseKind: 'runtime_error', autoResume: false },
