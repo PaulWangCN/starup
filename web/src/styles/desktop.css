@@ -550,7 +550,7 @@
   border: 1px solid var(--danger-border);
   border-radius: 8px;
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;

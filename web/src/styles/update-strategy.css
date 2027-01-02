@@ -19,7 +19,7 @@
 
 .update-task-impact.is-warn {
   background: color-mix(in srgb, var(--warn) 14%, transparent);
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 
 .update-wait {

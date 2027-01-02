@@ -110,17 +110,17 @@
   box-shadow: var(--shadow-sm);
 }
 .asst-seg-btn.is-on.is-auto {
-  color: var(--success);
+  color: var(--success-ink);
   border-color: var(--success-border);
   background: var(--success-soft);
 }
 .asst-seg-btn.is-on.is-ask {
-  color: var(--warn);
+  color: var(--warn-ink);
   border-color: var(--warn-border);
   background: var(--warn-soft);
 }
 .asst-seg-btn.is-on.is-deny {
-  color: var(--danger);
+  color: var(--danger-ink);
   border-color: var(--danger-border);
   background: var(--danger-soft);
 }
@@ -133,7 +133,7 @@
   border-radius: 10px;
   border: 1px solid var(--warn-border);
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-ink);
   font-size: 12px;
 }
 
@@ -192,7 +192,7 @@
   border-radius: 10px;
   border: 1px solid var(--danger-border);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   font-size: 12px;
 }
 

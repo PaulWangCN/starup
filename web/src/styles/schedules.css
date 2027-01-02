@@ -69,7 +69,7 @@
 
 .sched-stat.is-accent .sched-stat-icon {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-stat.is-warn {
@@ -79,7 +79,7 @@
 
 .sched-stat.is-warn .sched-stat-icon {
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 
 .sched-stat.is-danger {
@@ -89,7 +89,7 @@
 
 .sched-stat.is-danger .sched-stat-icon {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .sched-stat-body {
@@ -437,7 +437,7 @@
   align-items: center;
   justify-content: center;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-rule-text {
@@ -565,7 +565,7 @@
   border-radius: 10px;
   border: 1px solid var(--danger-border);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   font-size: 12px;
   line-height: 1.6;
   min-width: 0;
@@ -682,7 +682,7 @@
 }
 
 .sched-history-toggle.is-open {
-  color: var(--accent);
+  color: var(--accent-ink);
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
@@ -781,7 +781,7 @@
 }
 
 .sched-history-state.is-error {
-  color: var(--danger);
+  color: var(--danger-ink);
   background: var(--danger-soft);
   border: 1px solid var(--danger-border);
 }
@@ -842,7 +842,7 @@
   align-items: center;
   justify-content: center;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-aside-count {
@@ -893,7 +893,7 @@
 .sched-filter-chip.is-active {
   background: var(--accent-soft);
   border-color: var(--accent-border);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-filter-count {
@@ -1024,12 +1024,12 @@
 
 .sched-run-dot.is-started {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-run-dot.is-failed {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .sched-run-dot.is-skipped {
@@ -1074,7 +1074,7 @@
 
 .sched-run-trigger.is-manual {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-run-summary {
@@ -1290,7 +1290,7 @@
 .sched-sk-badge {
   width: 66px;
   height: 20px;
-  border-radius: 999px;
+  border-radius: 6px;
 }
 
 .sched-sk-badge.is-short {
@@ -1474,7 +1474,7 @@
 
 .sched-preset.is-active .sched-preset-icon {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-radio-input:focus-visible ~ .sched-preset-icon,
@@ -1628,7 +1628,7 @@
 .sched-example.is-active {
   border-color: var(--accent-border);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-example.is-active code {
@@ -1655,7 +1655,7 @@
 .sched-quick:hover {
   border-color: var(--accent-border);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-trigger-error {
@@ -1770,7 +1770,7 @@
 
 .sched-target.is-active .sched-target-icon {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .sched-target.is-chat.is-active .sched-target-icon {
@@ -1802,7 +1802,7 @@
 
 .sched-target-tag {
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-hover);
   color: var(--text-3);

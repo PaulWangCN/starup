@@ -32,12 +32,12 @@
   display: grid;
   place-items: center;
   border-radius: 9px;
-  color: var(--accent);
+  color: var(--accent-ink);
   background: var(--accent-soft);
 }
 
 .global-default-bar.is-warn .global-default-icon {
-  color: var(--warn);
+  color: var(--warn-ink);
   background: var(--warn-soft);
 }
 
@@ -405,7 +405,7 @@
 
 .model-chip-remove:hover {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 /* 弹窗内的表单组合 ------------------------------------------------------------ */
@@ -438,19 +438,19 @@
   font-size: 10.5px;
   font-weight: var(--fw-semibold);
   line-height: 1;
-  border-radius: 999px;
+  border-radius: 6px;
   color: var(--text-2);
   background: var(--bg-hover);
   white-space: nowrap;
 }
 
 .model-source-badge.is-vendor-api {
-  color: var(--accent);
+  color: var(--accent-ink);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .model-source-badge.is-preset {
-  color: var(--star-default);
+  color: var(--star-default-ink);
   background: color-mix(in srgb, var(--star-default) 12%, transparent);
 }
 
@@ -469,7 +469,7 @@
   padding: 7px 10px;
   font-size: 11.5px;
   line-height: 1.55;
-  color: var(--star-default);
+  color: var(--star-default-ink);
   background: var(--star-default-soft);
   border: 1px solid var(--star-default-border);
   border-radius: 8px;
@@ -573,7 +573,7 @@
   border-radius: 999px; padding: 3px 9px; font-size: 11.5px; cursor: pointer; transition: all .15s;
 }
 .provider-cat-tab:hover { color: var(--text); border-color: var(--border-strong); }
-.provider-cat-tab.is-active { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+.provider-cat-tab.is-active { background: var(--accent-soft); color: var(--accent-ink); border-color: var(--accent-border); }
 .provider-cat-tab span { opacity: .7; margin-left: 2px; }
 .provider-preset-search { position: relative; display: flex; align-items: center; }
 .provider-preset-search > svg { position: absolute; left: 9px; color: var(--text-3); pointer-events: none; z-index: 1; }
@@ -632,11 +632,11 @@
   border-radius: 4px;
 }
 .model-chip-vision-tag.is-yes {
-  color: var(--accent);
+  color: var(--accent-ink);
   background: var(--accent-soft);
 }
 .model-chip-vision-tag.is-no {
-  color: var(--danger);
+  color: var(--danger-ink);
   background: var(--danger-soft);
 }
 
@@ -679,17 +679,17 @@
   border: 1px solid transparent;
 }
 .model-price-badge.is-catalog {
-  color: var(--accent);
+  color: var(--accent-ink);
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
 .model-price-badge.is-explicit {
-  color: var(--star-default);
+  color: var(--star-default-ink);
   background: var(--star-default-soft);
   border-color: var(--star-default-border);
 }
 .model-price-badge.is-unknown {
-  color: var(--warn);
+  color: var(--warn-ink);
   background: var(--warn-soft);
   border-color: var(--warn-border);
 }

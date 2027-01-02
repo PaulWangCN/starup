@@ -28,7 +28,7 @@
 }
 .ws-inline-error {
   margin-top: 10px;
-  color: var(--danger);
+  color: var(--danger-ink);
   background: var(--danger-soft);
   border: 1px solid var(--danger-border);
 }
@@ -38,7 +38,7 @@
 }
 .ws-callout.is-warn {
   margin-bottom: 10px;
-  color: var(--warn);
+  color: var(--warn-ink);
   background: var(--warn-soft);
   border: 1px solid var(--warn-border);
 }
@@ -82,7 +82,7 @@
 .ws-chain-item:first-child {
   border-color: var(--accent-border);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-weight: var(--fw-semibold);
 }
 .ws-chain-index {
@@ -437,7 +437,7 @@ select.ws-input {
   white-space: nowrap;
 }
 .ws-attempt.is-ok {
-  color: var(--success);
+  color: var(--success-ink);
   border-color: var(--success-border);
   background: var(--success-soft);
 }
