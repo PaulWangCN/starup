@@ -1,6 +1,6 @@
 # 桌面更新下载：从单连接慢速到多连接分片与续传
 
-本文记录 2026-12 对 StarUp 桌面端「检查更新 → 下载安装包」链路的优化：解决从 GitHub Releases 下载安装包只有几十 KB/s、断线后重来的问题。
+本文记录 2026-12 对 StarUp 桌面端「检查更新 → 下载安装包」链路的优化：解决从 GitHub Releases 下载安装包只有几十 KB/s、断线后重来的问题。读者：维护 `desktop/` 更新链路的开发者。
 
 ## 问题与根因
 
@@ -52,4 +52,16 @@
 - **请求超时**：新增响应头超时（默认 30s）与空闲超时（默认 20s，每收到一块数据重置），通过 `DownloadUpdateOptions.idleTimeoutMs` / `headersTimeoutMs` 覆盖。超时只中止本次请求并按网络错误重试，不会误判为用户暂停；此前连接静默挂住只能等底层默认超时。
 - **状态机自动重连**：`UpdateManager.runDownload` 对 `errorCode === 'network'` 的失败自动重连（默认退避 [1500, 3000, 6000]ms，可用 `networkRetryDelaysMs` 配置，传 `[]` 关闭；`downloadRetry` 透传给下载内核）。重连等待期间保持 `downloading`、`canPause: true`，用 `notice` 提示「网络连接中断，正在自动重连（n/N）…」；收到新进度后清除提示，重试耗尽才进入 `error` 并保留 `.part`/清单可续传。`integrity` 等非网络错误不重试。
 - **测试**：`update-download.test.ts` 新增 5 项（分片断流后按偏移续传且进度单调、连接失败多次后恢复、空闲超时中止并重试、重试耗尽保留清单且只续传未完成分片、`Content-Range` 异常可重试）；`updater.test.ts` 新增 4 项（单流中断续传、连接失败恢复、超出重试预算保留 `.part`、响应头超时不挂死）；`update-manager.test.ts` 新增 4 项（网络失败自动重连并清提示、持续失败耗尽后退回 `error` 可重新下载、退避等待中暂停立即生效、完整性失败不重连）；`update-fetch.test.ts` 19 项覆盖代理判定与响应体适配。
-- **边界**：分片内未完成字节只在本次运行内跨 attempt 保留，进程重启后仍以清单中的已完成分片为准（最多重下当前未完成的一个分片）。吞吐仍受本机到 CDN/代理线路的整体带宽与限速约束，代理传输路径（Chromium 网络栈，可能使用 HTTP/2 多路复用）需在真实网络下实测确认；不存在可绕过链路上限的代码手段。
+- **边界**：分片内未完成字节只在本次运行内跨 attempt 保留，进程重启后仍以清单中的已完成分片为准（最多重下当前未完成的一个分片）。吞吐仍受本机到 CDN/代理线路的整体带宽与限速约束，代理传输路径（Chromium 网络栈，可能使用 HTTP/2 多路复用）需在真实网络下实测确认（**已被下节修正**：HTTP(S) 代理不再强制走 Chromium，改为 Node 自实现 CONNECT 隧道）；不存在可绕过链路上限的代码手段。
+
+## 2027-01 修复：系统代理不再强制走 Chromium（回归修复）
+
+2026-12-30（`d29e00b`）起，`desktop/update-fetch.ts` 的 `createUpdateFetch` 在系统代理命中（`resolveProxy` 返回 PROXY / HTTPS / SOCKS）时把更新请求（含分片下载）整体切到 Electron `net.fetch`（Chromium 网络栈）。这带来三个问题：Chromium 每个 `host:port` 的连接池只有 6，而分片并发是 8（`SEGMENTED_MAX_CONNECTIONS`）；`net.fetch` 不响应 `RequestInit.signal`；updater 只有部分分支调用 `drainResponseBody`，读流中断 / abort / fetch 抛错分支没有 `cancel` 响应体 → 连接池被占满，下载掉到 ~200KB/s 且频繁「下载超时 / 下载中断」。
+
+修复（`desktop/update-fetch.ts`、`desktop/updater.ts`）：
+
+- **传输选择**：`DIRECT` / 无代理 / 解析失败 → Node 直连（`deps.nodeFetch`）；HTTP(S) 代理（PROXY / HTTPS）→ 自实现 CONNECT 隧道 + TLS + Node `http` 流式（只用 Node 内置 `http`/`https`/`tls`/`net`，不引入 undici 等新依赖）：手动跟随 3xx（默认最多 5 跳，跨 origin 剥离 Authorization / Cookie / Proxy-Authorization）、透传 Range 与 206、`signal` abort 全程生效、`body.cancel()` 或提前 `break` 立即销毁 socket；SOCKS* / 复杂规则 → 仍走 `net.fetch`（Chromium）兜底。
+- **能力查询**：新增 `transportCaps(url)` 返回 `{ kind: 'node' | 'node-proxy' | 'chromium', maxConnectionsPerHost, honorsAbortSignal }`（node / node-proxy：`Infinity` / `true`；chromium：6 / `false`）与 `alternates`（另一传输栈的 fetch）。`UpdateFetchDeps` 新增可选 `tlsOptions`、`proxyConnectTimeoutMs`（默认 15s，CONNECT / TLS / 等响应头共用）与 `maxRedirects`。
+- **updater 侧**：`probeTransportCaps` 以鸭子类型读取能力（缺失 / 抛错回退 8 连接 + 响应 signal）；分片并发闸门 = min(8, `maxConnectionsPerHost`, 剩余分片)，切换传输后按新能力更新上限并唤醒等待中的 worker；`honorsAbortSignal === false` 的传输把响应头 / 空闲超时改为「超时竞速」，超时后晚到的响应立即 `cancel` 响应体；分段与单流所有「未读完即退出」分支（读流抛错、abort、未收全、超限、写失败、非 206 / 416、range 异常、200 回退等）统一在 `finally` 里 `drainResponseBody(res)`；首片「本次尝试 0 字节且网络 / 超时失败」时切到 `alternates[0]` 立即重试一次（只切一次、不退避、已有字节进度与 `.part` 续传不清零）。
+- **测试**：`update-fetch.test.ts` 29 项（本地回环假 HTTP 代理 + 自签 TLS 验证 206 + Range 流式字节一致、cancel 立即释放、跳转、abort、CONNECT 403 等）；`update-download.test.ts` 16 项（新增并发上限降为 6、无 signal 时的响应头 / 空闲超时竞速与晚到 body cancel、首片断流切备选传输只切一次等）；`updater.test.ts` 22 项等 5 个桌面更新测试套件共 95 项通过；`tsc --noEmit -p tsconfig.desktop.json` 与 `tsconfig.desktop-tests.json` 通过。
+- **边界**：真实下载速度仍取决于本机到 CDN / 代理线路与节点，单测不承诺倍数（本次未跑真实网络基准）；SOCKS 代理仍走 Chromium（并发已按 6 对齐）；节点单次首字节超 15s 会触发重试。
