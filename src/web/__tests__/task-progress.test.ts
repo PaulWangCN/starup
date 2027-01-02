@@ -11,8 +11,15 @@ import * as path from 'path';
 import { WebStore } from '../store';
 import { WebRunner, type WorkflowHooks, type WorkflowTurnResult } from '../runner';
 import { WorkflowOrchestrator, type WorkflowRunnerLike } from '../orchestrator';
-import { computeTaskProgress, type TaskProgressInput } from '../taskProgress';
-import type { SessionRow, TaskPlan, WorkerStatus, WorkflowWorker } from '../types';
+import { computeTaskProgress, parseProgressItems, type TaskProgressInput } from '../taskProgress';
+import type {
+  ProgressItemStatus,
+  SessionRow,
+  TaskPlan,
+  TaskProgressItem,
+  WorkerStatus,
+  WorkflowWorker,
+} from '../types';
 
 function workers(...statuses: WorkerStatus[]): Array<{ status: WorkerStatus }> {
   return statuses.map((status) => ({ status }));
@@ -197,6 +204,295 @@ describe('computeTaskProgress：纯函数规则', () => {
     expect(
       computeTaskProgress(input({ workers: workers('reported', 'merged', 'running') }))
     ).toMatchObject({ percent: 67, completed: 2, total: 3 });
+  });
+});
+
+// ------------------------------------------------------------------ 进度清单（items）加权算法
+
+function item(
+  title: string,
+  status: ProgressItemStatus,
+  patch: Partial<TaskProgressItem> = {}
+): TaskProgressItem {
+  return { title, status, done: status === 'done' ? 1 : 0, total: 1, weight: 1, ...patch };
+}
+
+describe('computeTaskProgress：进度清单（items）加权与四段', () => {
+  test('等权 4 项：3 项 done + 1 项 active(1/2) → 87.5，completed=3，total=4，source=items', () => {
+    const progress = computeTaskProgress(
+      input({
+        items: [
+          item('项一', 'done'),
+          item('项二', 'done'),
+          item('项三', 'done'),
+          item('项四', 'active', { done: 1, total: 2 }),
+        ],
+      })
+    );
+    expect(progress).toMatchObject({
+      percent: 87.5,
+      visible: true,
+      indeterminate: false,
+      completed: 3,
+      total: 4,
+      source: 'items',
+      label: '任务 3/4 已完成',
+    });
+  });
+
+  test('权重不等：weight 3 已完成 + weight 1 pending → 75；weight 3 done + weight 1 active(1/2) → 87.5', () => {
+    const pendingTail = computeTaskProgress(
+      input({ items: [item('重活', 'done', { weight: 3 }), item('轻活', 'pending')] })
+    );
+    expect(pendingTail).toMatchObject({ percent: 75, completed: 1, total: 2, source: 'items' });
+
+    const halfActive = computeTaskProgress(
+      input({
+        items: [item('重活', 'done', { weight: 3 }), item('轻活', 'active', { done: 1, total: 2 })],
+      })
+    );
+    expect(halfActive).toMatchObject({ percent: 87.5, completed: 1, total: 2, source: 'items' });
+  });
+
+  test('部分完成：单项 active done=1,total=4 → 25', () => {
+    expect(
+      computeTaskProgress(input({ items: [item('改文件', 'active', { done: 1, total: 4 })] }))
+    ).toMatchObject({ percent: 25, completed: 0, total: 1, source: 'items', label: '任务 0/1 已完成' });
+  });
+
+  test('一位小数：1/3 → 33.3，2/3 → 66.7', () => {
+    expect(
+      computeTaskProgress(input({ items: [item('甲', 'active', { done: 1, total: 3 })] })).percent
+    ).toBe(33.3);
+    expect(
+      computeTaskProgress(input({ items: [item('甲', 'active', { done: 2, total: 3 })] })).percent
+    ).toBe(66.7);
+  });
+
+  test('封顶：所有项 done 但仍在 developing → 99.9；接近满也不超过 99.9', () => {
+    const allDone = computeTaskProgress(
+      input({ items: [item('甲', 'done'), item('乙', 'done'), item('丙', 'done')] })
+    );
+    expect(allDone.percent).toBe(99.9);
+    expect(allDone.completed).toBe(3);
+    expect(allDone.total).toBe(3);
+
+    const nearFull = computeTaskProgress(
+      input({ items: [item('大活', 'active', { done: 9999, total: 10000 })] })
+    );
+    expect(nearFull.percent).toBe(99.9);
+  });
+
+  test('四段：4 等权项 3 done + 1 active(1/2) → done 0.875 / active 0.125 / pending 0 / blocked 0', () => {
+    const progress = computeTaskProgress(
+      input({
+        items: [
+          item('项一', 'done'),
+          item('项二', 'done'),
+          item('项三', 'done'),
+          item('项四', 'active', { done: 1, total: 2 }),
+        ],
+      })
+    );
+    expect(progress.parts).toEqual({
+      done: { fraction: 0.875, leaves: 3, titles: ['项一', '项二', '项三'] },
+      active: { fraction: 0.125, leaves: 1, titles: ['项四'] },
+      pending: { fraction: 0, leaves: 0, titles: [] },
+      blocked: { fraction: 0, leaves: 0, titles: [] },
+    });
+  });
+
+  test('四段：blocked 项余量计入 blocked 段', () => {
+    const progress = computeTaskProgress(
+      input({
+        items: [item('甲', 'done'), item('乙', 'blocked', { done: 1, total: 4, note: '等接口' })],
+      })
+    );
+    expect(progress.percent).toBe(62.5);
+    const parts = progress.parts!;
+    expect(parts.done).toEqual({ fraction: 0.625, leaves: 1, titles: ['甲'] });
+    expect(parts.blocked.fraction).toBeCloseTo(0.375, 6);
+    expect(parts.blocked.leaves).toBe(1);
+    expect(parts.blocked.titles).toEqual(['乙']);
+    expect(parts.active.fraction).toBe(0);
+    expect(parts.pending.fraction).toBe(0);
+    const sum = parts.done.fraction + parts.active.fraction + parts.pending.fraction + parts.blocked.fraction;
+    expect(sum).toBeCloseTo(1, 6);
+  });
+
+  test('四段：全 done 仍在 developing → done 段占比回补到 1，titles 每段最多 6 条', () => {
+    const many = Array.from({ length: 8 }, (_, i) => item(`项 ${i + 1}`, 'done'));
+    const allDone = computeTaskProgress(input({ items: many }));
+    expect(allDone.percent).toBe(99.9);
+    expect(allDone.parts!.done.leaves).toBe(8);
+    expect(allDone.parts!.done.titles).toEqual(['项 1', '项 2', '项 3', '项 4', '项 5', '项 6']);
+    expect(allDone.parts!.done.fraction).toBeCloseTo(1, 6);
+    expect(allDone.parts!.active.fraction).toBe(0);
+    expect(allDone.parts!.pending.fraction).toBe(0);
+    expect(allDone.parts!.blocked.fraction).toBe(0);
+
+    const pendingMany = Array.from({ length: 7 }, (_, i) => item(`待办 ${i + 1}`, 'pending'));
+    const noneDone = computeTaskProgress(input({ items: pendingMany }));
+    expect(noneDone.percent).toBe(0);
+    expect(noneDone.parts!.pending.leaves).toBe(7);
+    expect(noneDone.parts!.pending.titles).toEqual(['待办 1', '待办 2', '待办 3', '待办 4', '待办 5', '待办 6']);
+    expect(noneDone.parts!.pending.fraction).toBeCloseTo(1, 6);
+    expect(noneDone.parts!.done.titles).toEqual([]);
+  });
+
+  test('待验收 / 已完成 + items → 100、source=items、parts.done.fraction=1', () => {
+    for (const phase of ['awaiting_acceptance', 'done'] as const) {
+      const progress = computeTaskProgress(
+        input({
+          phase,
+          stepsTotal: 5,
+          stepsCompleted: 2,
+          workers: workers('running'),
+          items: [
+            item('项一', 'done'),
+            item('项二', 'active', { done: 3, total: 5 }),
+            item('项三', 'pending'),
+          ],
+        })
+      );
+      expect(progress).toMatchObject({
+        percent: 100,
+        visible: true,
+        indeterminate: false,
+        completed: 3,
+        total: 3,
+        source: 'items',
+        label: '任务 3/3 已完成',
+      });
+      expect(progress.parts).toEqual({
+        done: { fraction: 1, leaves: 3, titles: ['项一', '项二', '项三'] },
+        active: { fraction: 0, leaves: 0, titles: [] },
+        pending: { fraction: 0, leaves: 0, titles: [] },
+        blocked: { fraction: 0, leaves: 0, titles: [] },
+      });
+    }
+  });
+
+  test('已取消 + items → 仍然隐藏进度条', () => {
+    const progress = computeTaskProgress(
+      input({
+        phase: 'cancelled',
+        items: [item('项一', 'done'), item('项二', 'active', { done: 1, total: 2 })],
+        runsActive: true,
+      })
+    );
+    expect(progress).toEqual({
+      percent: null,
+      visible: false,
+      indeterminate: false,
+      completed: 0,
+      total: 0,
+      source: 'none',
+      label: null,
+    });
+  });
+
+  test('无 items（空数组）时沿用旧 steps / workers / indeterminate 分支，且不产出 parts', () => {
+    const withWorkers = computeTaskProgress(
+      input({ workers: workers('reported', 'running'), items: [] })
+    );
+    expect(withWorkers).toMatchObject({ percent: 50, source: 'workers', label: '子代理 1/2 已完成' });
+    expect(withWorkers.parts).toBeUndefined();
+
+    const withSteps = computeTaskProgress(
+      input({ stepsTotal: 4, stepsCompleted: 2, items: [] })
+    );
+    expect(withSteps).toMatchObject({ percent: 50, source: 'steps', label: '步骤 2/4 已完成' });
+    expect(withSteps.parts).toBeUndefined();
+  });
+});
+
+// ------------------------------------------------------------------ parseProgressItems 清单校验
+
+// ------------------------------------------------------------------ parseProgressItems 清单校验
+
+describe('parseProgressItems：校验与归一化', () => {
+  test('合法输入：默认值补齐、title/note trim、weight 保留两位小数、done 状态归一为 done=total、不接受 auto', () => {
+    const items = parseProgressItems([
+      { title: '  搭好数据表  ', status: 'done', auto: true },
+      { title: '写后端接口', status: 'active', done: 1, total: 3, weight: 2.346, note: '  还在写  ' },
+      { title: '补单测', status: 'pending' },
+      { title: '更新文档', status: 'blocked', note: '等待接口定稿' },
+    ]);
+    expect(items).toEqual([
+      { title: '搭好数据表', status: 'done', done: 1, total: 1, weight: 1 },
+      { title: '写后端接口', status: 'active', done: 1, total: 3, weight: 2.35, note: '还在写' },
+      { title: '补单测', status: 'pending', done: 0, total: 1, weight: 1 },
+      { title: '更新文档', status: 'blocked', done: 0, total: 1, weight: 1, note: '等待接口定稿' },
+    ]);
+    expect('auto' in items[0]).toBe(false);
+    // 归一化后的清单可直接参与加权计算（(1 + 1/3 + 0 + 0) / (1 + 2.35 + 1 + 1)）
+    const progress = computeTaskProgress(input({ items }));
+    expect(progress.source).toBe('items');
+    expect(progress.source === 'items' && progress.completed).toBe(1);
+  });
+
+  test('空数组 / 非数组 / 超过 30 项 → 报错', () => {
+    expect(() => parseProgressItems([])).toThrow(/不能为空/);
+    expect(() => parseProgressItems(undefined)).toThrow(/必须是数组/);
+    expect(() => parseProgressItems({ items: [] })).toThrow(/必须是数组/);
+    const tooMany = Array.from({ length: 31 }, (_, i) => ({ title: `项 ${i + 1}`, status: 'pending' }));
+    expect(() => parseProgressItems(tooMany)).toThrow(/最多 30 项/);
+    const justEnough = Array.from({ length: 30 }, (_, i) => ({ title: `项 ${i + 1}`, status: 'pending' }));
+    expect(parseProgressItems(justEnough)).toHaveLength(30);
+  });
+
+  test('title 校验：空 / 超 80 字 / 重复（报错带项序号）', () => {
+    expect(() => parseProgressItems([{ title: '   ', status: 'pending' }])).toThrow(/第 1 项：title 不能为空/);
+    expect(() => parseProgressItems([{ title: 'x'.repeat(81), status: 'pending' }])).toThrow(/第 1 项：title 超过 80 字/);
+    expect(() =>
+      parseProgressItems([
+        { title: '写接口', status: 'pending' },
+        { title: ' 写接口 ', status: 'active' },
+      ])
+    ).toThrow(/第 2 项：title 与第 1 项重复/);
+    expect(() => parseProgressItems([null])).toThrow(/第 1 项：必须是对象/);
+  });
+
+  test('status / total / done 校验', () => {
+    expect(() => parseProgressItems([{ title: '甲', status: 'finished' }])).toThrow(/第 1 项：status 必须是/);
+    expect(() =>
+      parseProgressItems([{ title: '甲', status: 'active', total: 1.5, done: 1 }])
+    ).toThrow(/第 1 项：total 必须是 1\.\.100000 的整数/);
+    expect(() => parseProgressItems([{ title: '甲', status: 'active', total: 0 }])).toThrow(/total 必须是/);
+    expect(() =>
+      parseProgressItems([{ title: '甲', status: 'active', done: 3, total: 2 }])
+    ).toThrow(/第 1 项：done 必须是 0\.\.total（2）的整数/);
+    expect(() =>
+      parseProgressItems([{ title: '甲', status: 'active', done: -1, total: 2 }])
+    ).toThrow(/done 必须是/);
+  });
+
+  test('status 归一化冲突：pending 带 done、active/blocked 的 done===total 都报错', () => {
+    expect(() =>
+      parseProgressItems([{ title: '甲', status: 'pending', done: 1, total: 2 }])
+    ).toThrow(/第 1 项：pending 项不能有 done/);
+    expect(() =>
+      parseProgressItems([{ title: '甲', status: 'active', done: 2, total: 2 }])
+    ).toThrow(/第 1 项：active 项的 done 不能等于 total（2）/);
+    expect(() =>
+      parseProgressItems([
+        { title: '甲', status: 'done' },
+        { title: '乙', status: 'blocked', done: 2, total: 2 },
+      ])
+    ).toThrow(/第 2 项：blocked 项的 done 不能等于 total（2）/);
+  });
+
+  test('weight / note 校验', () => {
+    expect(() => parseProgressItems([{ title: '甲', status: 'pending', weight: 0 }])).toThrow(/weight 必须是 0 < weight <= 100/);
+    expect(() => parseProgressItems([{ title: '甲', status: 'pending', weight: -1 }])).toThrow(/weight 必须是/);
+    expect(() => parseProgressItems([{ title: '甲', status: 'pending', weight: 101 }])).toThrow(/weight 必须是/);
+    expect(() => parseProgressItems([{ title: '甲', status: 'pending', weight: '2' }])).toThrow(/weight 必须是/);
+    expect(() => parseProgressItems([{ title: '甲', status: 'pending', weight: Number.NaN }])).toThrow(/weight 必须是/);
+    expect(() => parseProgressItems([{ title: '甲', status: 'pending', note: 42 }])).toThrow(/note 必须是字符串/);
+    expect(() =>
+      parseProgressItems([{ title: '甲', status: 'pending', note: 'n'.repeat(201) }])
+    ).toThrow(/第 1 项：note 超过 200 字/);
   });
 });
 

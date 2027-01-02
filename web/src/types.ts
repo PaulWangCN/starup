@@ -18,6 +18,7 @@ import type {
   PlanStep,
   PolicyCategory,
   PolicyEffect,
+  ProgressItemStatus,
   ProviderProtocol,
   RateLimitWaitInfo,
   SessionContextView,
@@ -30,6 +31,9 @@ import type {
   TaskCheckpoint,
   TaskPhase,
   TaskProgress,
+  TaskProgressItem,
+  TaskProgressPart,
+  TaskProgressParts,
   TaskRun,
   TaskStatus,
   ThinkingEffort,
@@ -111,6 +115,7 @@ export type {
   PreflightCheck,
   PreflightStatus,
   PrepareResult,
+  ProgressItemStatus,
   ProductMetricSuggestionAction,
   ProductMetrics,
   ProductMetricsDismissal,
@@ -154,6 +159,9 @@ export type {
   TaskOutcomeView,
   TaskPhase,
   TaskProgress,
+  TaskProgressItem,
+  TaskProgressPart,
+  TaskProgressParts,
   TaskReviewComment,
   TaskRun,
   TaskStatus,
@@ -432,6 +440,8 @@ export interface WorkflowView {
   autoReworkCount?: number;
   maxAutoRework?: number;
   degraded?: boolean;
+  /** 任务进度（后端 computeTaskProgress 统一推导）；旧后端可能缺失。 */
+  progress?: TaskProgress;
   canStart: boolean;
   canPause: boolean;
   canRetry: boolean;
