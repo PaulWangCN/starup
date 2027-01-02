@@ -40,6 +40,7 @@ import type {
   ProviderKind,
   ProviderProtocol,
   ProvidersResponse,
+  QuotaStatusResponse,
   RetryResponse,
   ReviewCommentSide,
   Schedule,
@@ -309,6 +310,9 @@ export const api = {
   health: () => request<HealthInfo>('GET', '/health'),
   sessionEventsUrl: (id: string, after: number) => `${BASE}/sessions/${enc(id)}/events?after=${after}`,
   globalEventsUrl: () => `${BASE}/events`,
+  /** 套餐额度状态（当前默认模型厂家；refresh=true 时带上 ?refresh=1 强制刷新）。 */
+  getQuota: (opts?: { refresh?: boolean }) =>
+    request<QuotaStatusResponse>('GET', `/quota${opts?.refresh ? '?refresh=1' : ''}`),
 
   // ---------- 桌面端首次启动引导 ----------
   getSetup: () => request<SetupState>('GET', '/setup'),

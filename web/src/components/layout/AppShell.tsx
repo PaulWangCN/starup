@@ -34,6 +34,7 @@ import { UpdatePill } from '../update/UpdatePill';
 import { useUpdate } from '../update/UpdateProvider';
 import { DesktopCompanion } from '../desktop/DesktopCompanion';
 import { DesktopTitleBar } from './DesktopTitleBar';
+import { QuotaStrip } from './QuotaStrip';
 
 interface NavItem {
   name: RouteName;
@@ -291,6 +292,7 @@ export function AppShell({ routeName, children }: AppShellProps) {
               <span className="theme-toggle-state">{browserNotifyOn ? 'ON' : 'OFF'}</span>
             </button>
           )}
+          <QuotaStrip />
           <button
             type="button"
             className="theme-toggle"

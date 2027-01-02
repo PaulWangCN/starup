@@ -1829,3 +1829,53 @@ export interface SearchResponse {
   total: number;
   items: SearchHit[];
 }
+
+// ============================================================ 套餐额度状态（GET /api/quota）
+
+/** 套餐额度查询适配器 id（当前仅 OpenCode Go）。 */
+export type QuotaAdapterId = 'opencode-go';
+
+/** 额度查询失败语义码（不携带任何密钥 / 令牌信息）。 */
+export type QuotaErrorCode =
+  | 'key_missing'
+  | 'unauthorized'
+  | 'no_subscription'
+  | 'forbidden'
+  | 'rate_limited'
+  | 'http_error'
+  | 'network'
+  | 'bad_response';
+
+/** 单个额度窗口：rolling = 5 小时滚动窗口、weekly = 周、monthly = 月。 */
+export interface QuotaWindowView {
+  key: 'rolling' | 'weekly' | 'monthly';
+  /** 已用百分比 0-100（最多 1 位小数）。 */
+  percent: number;
+  /** 窗口重置时间（ISO 字符串）；接口未给出时为 null。 */
+  resetsAt: string | null;
+  /** 接口给出的窗口状态：rate-limited 表示该窗口已触发限流。 */
+  status?: 'ok' | 'rate-limited';
+}
+
+/** 额度查询失败信息：message 为用户可读短句，绝不含密钥。 */
+export interface QuotaErrorView {
+  code: QuotaErrorCode;
+  message: string;
+  status?: number;
+}
+
+/** GET /api/quota 响应：当前默认模型厂家（配置）的套餐额度状态（只读快照）。 */
+export interface QuotaStatusResponse {
+  /** 当前默认模型配置所属厂家是否支持套餐额度查询。 */
+  supported: boolean;
+  /** 额度适配器 id；不支持时为 null。 */
+  adapter: QuotaAdapterId | null;
+  /** 当前默认模型配置（脱敏：只含 id / name / provider / model，不含 baseUrl 与密钥）。 */
+  target: { configId: string; name: string; provider: string; model: string | null } | null;
+  /** 支持的厂家返回（顺序固定 rolling → weekly → monthly，缺失的窗口省略）；不支持或失败时为空数组。 */
+  windows: QuotaWindowView[];
+  /** 最近一次成功抓取时间（epoch ms）；从未成功为 null。 */
+  fetchedAt: number | null;
+  /** 最近一次查询失败信息；成功或尚未查询时为 null。 */
+  error: QuotaErrorView | null;
+}
