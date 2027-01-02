@@ -117,7 +117,7 @@ Trace 的定位是**最小可信事实层**：只从已持久化的运行、事�
 
 | 入口 | 能做什么 |
 | --- | --- |
-| **MCP** | 托管 stdio 子进程，连接 Streamable HTTP 与 SSE 服务；工具以 `mcp__<服务>__<工具>` 注入会话；支持从 OpenCode 配置导入；stdio 子进程使用清洗后的环境 |
+| **MCP** | 托管 stdio 子进程，连接 Streamable HTTP 与 SSE 服务；工具以 `mcp__<服务>__<工具>` 注入会话；支持从常见客户端配置（OpenCode、Claude Code、Claude Desktop、Cursor、Windsurf、VS Code、Gemini CLI、Codex）导入，也可粘贴或指定 JSON/TOML 配置；stdio 子进程使用清洗后的环境 |
 | **Agent** | 仅内置只读总控助手（不可编辑、停用或删除）；任务内的执行者、评审者与只读子代理由主控按需生成（`submit_plan` 的 `subagents` / `reviewer`、`delegate_task`），随任务或会话自动清理。不再提供长期 Agent 管理与 Agent 选择 |
 | **Hooks** | 工作区 `.starup/hooks.json` 声明生命周期钩子：`pre_tool_use` 可按工具与参数拦截危险操作，`post_tool_use` 可追加检查反馈，`session_start` 注入当前工作区的动态上下文，`session_end` 收尾。默认不运行；只有你在 Hooks 页面核对命令并显式启用后才生效，清单任何改动都会让授权失效；每次执行写入审计 |
 | **定时任务** | 一次性、固定间隔或 5 字段 Cron（本机时区）；可创建看板任务或新对话；立即运行、运行历史、错过只补一次、连续失败自动暂停；可选前置检查脚本（≤2000 字符）：每次触发先在工作区受控执行（60 秒超时），退出码 0 才运行，否则记 `skipped` 跳过本次（不调用模型、不计失败） |
