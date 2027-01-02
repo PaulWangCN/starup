@@ -75,6 +75,7 @@ import { catalogView } from './providerCatalog';
 import { WebMemoryService } from './memory';
 import { SpeechService } from './speech';
 import { UsageService } from './usage';
+import { QuotaService } from './quota';
 import { buildCostReport, redactCostReport, renderCostReportCsv, renderCostReportMarkdown } from './costReport';
 import { LLMService } from '../core/llm/LLMService';
 import { resolveEffectiveModel, resolveSubagentModel, resolveUtilityModel } from './providers';
@@ -257,6 +258,7 @@ export function createWebApp(
   store.expireStaleQuestions();
   const memorySvc = new WebMemoryService(store);
   const usageSvc = new UsageService(store);
+  const quotaSvc = new QuotaService(store);
   const speechSvc = new SpeechService(store);
   const contextSvc = runner.contextService;
   const scheduleSvc = new ScheduleService(store, runner, orchestrator, (entity, id) => broadcast(entity, id));
@@ -1448,6 +1450,17 @@ export function createWebApp(
     h((req: any, res: any) => {
       const days = Number(req.query?.days) || 30;
       res.json(usageSvc.summary(days));
+    })
+  );
+
+  // 默认模型厂家的套餐额度状态（当前仅 OpenCode Go）；只读快照，不走 READ_CACHE 白名单。
+  app.get(
+    '/api/quota',
+    h(async (req: any, res: any) => {
+      const configId = typeof req.query?.configId === 'string' && req.query.configId.trim() ? req.query.configId.trim() : undefined;
+      const refreshRaw = String(req.query?.refresh ?? '').toLowerCase();
+      const refresh = refreshRaw === '1' || refreshRaw === 'true';
+      res.json(await quotaSvc.getStatus({ configId, refresh }));
     })
   );
 
