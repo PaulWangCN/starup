@@ -42,6 +42,19 @@ p {
   margin: 0;
 }
 
+/* 字重兜底：浏览器默认的 <strong>/<b>/<optgroup>/标题是 700，统一收到 600 这一档 */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+strong,
+b,
+optgroup {
+  font-weight: var(--fw-semibold);
+}
+
 ul,
 ol,
 dl,
@@ -226,7 +239,7 @@ select:focus-visible {
   padding: 0;
   color: var(--accent);
   font-size: inherit;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   line-height: inherit;
   background: none;
   border: none;
