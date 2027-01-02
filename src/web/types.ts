@@ -461,6 +461,16 @@ export type SessionEvent =
     }
   | { seq: number; type: 'rate_limit_resumed'; runId: string; attempt: number; waitedMs: number }
   | {
+      /** 模型调用遇到瞬时网络错误，正在自动重试（等待结束后重发同一请求）。 */
+      seq: number;
+      type: 'model_retry';
+      runId: string;
+      attempt: number;
+      maxRetries: number;
+      delayMs: number;
+      message: string;
+    }
+  | {
       seq: number;
       type: 'tool_progress';
       /** 关联工具名；本期仅 submit_verification 的只读验证进度 */

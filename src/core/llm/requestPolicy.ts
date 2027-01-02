@@ -225,6 +225,76 @@ export class LLMHttpError extends LLMRequestError {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Session 执行循环内的「瞬时网络错误自动重试 1 次」
+// ---------------------------------------------------------------------------
+// LLMService 内部已有请求级重试（默认 3 次，指数退避）；这里的兜底重试发生在更外层（runner 的
+// 单次模型调用），专门针对「请求级重试也撑不过去」的连接类瞬时故障（如 UND_ERR_CONNECT_TIMEOUT）：
+// 只补 1 次、等 4 秒（给网络恢复留时间，避免和内部重试一样密集），仍失败就按原有错误路径收口。
+
+/** 瞬时网络错误兜底重试的最大次数（不含首次调用）。 */
+export const TRANSIENT_RETRY_MAX_RETRIES = 1;
+/** 瞬时网络错误兜底重试前的等待时间（毫秒）。 */
+export const TRANSIENT_RETRY_DELAY_MS = 4000;
+/** 兜底重试等待时间的环境变量覆盖（测试与现场运维调参）。 */
+export const TRANSIENT_RETRY_DELAY_ENV = 'STARUP_TRANSIENT_RETRY_DELAY_MS';
+
+/** 读取兜底重试的等待时间：环境变量（非负整数毫秒）优先，否则默认 4000ms。 */
+export function resolveTransientRetryDelayMs(): number {
+  const raw = process.env[TRANSIENT_RETRY_DELAY_ENV];
+  if (raw === undefined || raw === '') return TRANSIENT_RETRY_DELAY_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : TRANSIENT_RETRY_DELAY_MS;
+}
+
+export interface TransientRetryOptions {
+  /** 最多重试次数（不含首次），默认 TRANSIENT_RETRY_MAX_RETRIES。 */
+  maxRetries?: number;
+  /** 重试前等待时间（毫秒），默认 TRANSIENT_RETRY_DELAY_MS。 */
+  delayMs?: number;
+  /** 调用方中止信号：等待期间中止立即以 AbortError 结束，不再重试。 */
+  signal?: AbortSignal;
+  /** 额外的停止判断（例如 runner 的停止请求）：返回 true 时不重试（等待后再判断一次）。 */
+  isStopped?: () => boolean;
+  /** 每次决定重试时回调一次（用于通知用户与复位流式累积状态）；attempt 从 1 开始。 */
+  onRetry?: (info: { attempt: number; maxRetries: number; delayMs: number; error: unknown }) => void;
+}
+
+/**
+ * 带「瞬时网络错误自动重试」的执行包装：仅当异常满足 isTransientNetworkError 且不是中止/停止时
+ * 才等待后重试；中止类错误、非瞬时错误、重试次数用尽一律原样抛出（由调用方走原有失败/停止路径）。
+ * 等待期间 signal 中止会立即以 AbortError 结束。
+ */
+export async function withTransientNetworkRetry<T>(
+  run: (attempt: number) => Promise<T>,
+  options: TransientRetryOptions = {}
+): Promise<T> {
+  const maxRetries = Math.max(0, Math.floor(options.maxRetries ?? TRANSIENT_RETRY_MAX_RETRIES));
+  const delayMs = Math.max(0, Math.floor(options.delayMs ?? TRANSIENT_RETRY_DELAY_MS));
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await run(attempt);
+    } catch (error: any) {
+      const stopped = () => options.isStopped?.() === true;
+      const canRetry =
+        attempt < maxRetries &&
+        !isAbortLike(error) &&
+        !stopped() &&
+        !options.signal?.aborted &&
+        isTransientNetworkError(error);
+      if (!canRetry) throw error;
+      try {
+        options.onRetry?.({ attempt: attempt + 1, maxRetries, delayMs, error });
+      } catch {
+        /* 通知回调失败不影响重试 */
+      }
+      // 等待期间 signal 中止会以 AbortError 抛出，由上层走停止路径。
+      await sleepAbortable(delayMs, options.signal);
+      if (stopped() || options.signal?.aborted) throw abortError(options.signal);
+    }
+  }
+}
+
 /** 可被中止的等待：调用方 signal 中止时立即以 AbortError 结束。 */
 export function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise<void>((resolve, reject) => {
