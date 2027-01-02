@@ -14,6 +14,7 @@
  * 本模块不依赖 store/app（避免循环引用）：设置通过结构化的 getSetting 读取，审计由调用方记录。
  */
 import { spawn, ChildProcess } from 'child_process';
+import * as fs from 'fs';
 import * as path from 'path';
 
 export type ExecBackendSetting = 'local' | 'docker' | 'auto';
@@ -452,6 +453,60 @@ export async function getExecBackendStatus(policy: ExecPolicy): Promise<ExecBack
   };
 }
 
+// ------------------------------------------------------------------ Windows 空重定向归一
+
+/**
+ * Windows 本地 shell 是 cmd.exe，没有 PowerShell 的 `$null` 空设备：
+ * `somecmd > $null` / `somecmd 2>$null` 会把 `$null` 当普通文件名，在当前目录静默生成名为 `$null` 的文件
+ * （退出码仍为 0，调用方和模型都察觉不到）。本函数把重定向目标 `$null` 归一成 cmd 的空设备 `nul`，
+ * 保留原操作符与数字 fd 前缀：`> $null` → `>nul`、`2>$null` → `2>nul`、`>> $null` → `>>nul`。
+ *
+ * 不误伤：`-eq $null` 等非重定向用法、fd 复制（`2>&1`、`>&2`）、双引号内的文本（cmd 不做重定向解析）。
+ * 纯函数，便于单测。
+ */
+export function normalizeNullRedirects(command: string): string {
+  if (!command || !/\$null/i.test(command)) return command;
+  let out = '';
+  // cmd.exe 只把双引号当引号（单引号是普通字符），这里只跟踪双引号状态。
+  let inDoubleQuote = false;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (ch === '"') {
+      inDoubleQuote = !inDoubleQuote;
+      out += ch;
+      continue;
+    }
+    if (!inDoubleQuote && ch === '>') {
+      // 操作符可能是 `>` 或 `>>`；随后允许空白，再看目标是否是独立的 `$null` 变量
+      let j = i + 1;
+      if (command[j] === '>') j++;
+      let k = j;
+      while (k < command.length && (command[k] === ' ' || command[k] === '\t')) k++;
+      const m = /^\$null(?![A-Za-z0-9_$.])/i.exec(command.slice(k));
+      if (m) {
+        out += command.slice(i, j) + 'nul';
+        i = k + m[0].length - 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * 兜底清理：命令仍可能绕过归一（如二次解析的字符串）而在 cwd 生成名为 `$null` 的普通文件。
+ * 只删「执行前不存在、执行后出现」的那个文件；执行前就存在的同名文件不动。尽力而为，失败不影响命令结果。
+ */
+function cleanupWinNullRedirectArtifact(artifactPath: string | undefined, existedBefore: boolean): void {
+  if (!artifactPath || existedBefore) return;
+  try {
+    if (fs.existsSync(artifactPath) && fs.statSync(artifactPath).isFile()) fs.unlinkSync(artifactPath);
+  } catch {
+    /* ignore */
+  }
+}
+
 // ------------------------------------------------------------------ 受控执行
 
 export interface ExecAuditEvent {
@@ -597,11 +652,16 @@ export async function runControlledExec(opts: ControlledExecOptions): Promise<Co
     shell = false;
     launchFailurePrefix = '启动 Docker 失败';
   } else {
-    file = opts.command;
+    // Windows 本地 shell 是 cmd.exe：把重定向目标 `$null` 归一成 `nul`，避免在 cwd 静默生成 `$null` 文件。
+    // 审计由调用方用原始 command 记录，这里只改真正交给 shell 的文本；docker 后端（容器内是 sh）不改。
+    file = process.platform === 'win32' ? normalizeNullRedirects(opts.command) : opts.command;
     args = [];
     shell = true;
     launchFailurePrefix = '启动命令失败';
   }
+  // Windows 本地执行兜底清理用：执行前记录 cwd 下是否已有名为 `$null` 的文件。
+  const winNullArtifact = backend === 'local' && process.platform === 'win32' ? path.join(opts.cwd, '$null') : undefined;
+  const winNullExisted = winNullArtifact ? fs.existsSync(winNullArtifact) : false;
 
   return await new Promise<ControlledExecResult>((resolve) => {
     let child: ChildProcess;
@@ -619,6 +679,8 @@ export async function runControlledExec(opts: ControlledExecOptions): Promise<Co
       } catch {
         /* ignore */
       }
+      // Windows 本地执行兜底：删除本次执行新产生的 `$null` 文件（执行前已存在的同名文件不动）。
+      cleanupWinNullRedirectArtifact(winNullArtifact, winNullExisted);
       const metadata: ControlledExecMetadata = {
         ...metaBase,
         exitCode: code,
@@ -725,6 +787,7 @@ export async function runControlledExec(opts: ControlledExecOptions): Promise<Co
       } catch {
         /* ignore */
       }
+      cleanupWinNullRedirectArtifact(winNullArtifact, winNullExisted);
       resolve({
         success: false,
         error: `${launchFailurePrefix}：${e?.message || e}`,
