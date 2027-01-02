@@ -763,8 +763,8 @@ export interface SettingsInfo {
   defaultWorktreeRoot: string;
   dataDir: string;
   version: string;
-  opencodeConfigPath: string;
-  opencodeConfigAvailable: boolean;
+  /** MCP 导入来源摘要：本机已检测到的客户端配置数量与可用来源名称。 */
+  mcpImportSummary?: McpImportSummary;
   isDefaultWorktreeRoot: boolean;
   /** 2.1：新任务计划确认的全局默认。默认 'auto'（风险驱动直接推进）；设为 'always' 则所有交互式新任务先审计划。 */
   planApprovalDefault?: 'always' | 'auto';
@@ -791,7 +791,8 @@ export interface SettingsInfo {
     subagentModelResolved?: { configId: string; model: string; source: 'subagent' } | null;
   }
 
-export interface OpencodeCandidate {
+/** 单个可导入的 MCP 服务候选（来自某客户端配置或用户指定的文件 / 粘贴 JSON）。 */
+export interface McpImportCandidate {
   name: string;
   transport: 'stdio' | 'http' | 'sse';
   command?: string;
@@ -801,12 +802,38 @@ export interface OpencodeCandidate {
   url?: string;
   headers?: Record<string, string>;
   alreadyExists: boolean;
+  sourceId: string;
+  sourcePath: string;
 }
 
-export interface OpencodePreview {
-  sourcePath: string;
+/** 一个本机客户端配置来源（如 Claude Code / Cursor / VS Code…），label 由后端下发。 */
+export interface McpImportSource {
+  id: string;
+  label: string;
   available: boolean;
-  candidates: OpencodeCandidate[];
+  /** 该来源的候选配置文件路径（可能多个，按优先级顺序）。 */
+  paths: string[];
+  candidates: McpImportCandidate[];
+  error?: string;
+}
+
+/** 解析指定文件路径或粘贴内容得到的候选（不写库）。 */
+export interface McpImportPreview {
+  sourcePath: string;
+  candidates: McpImportCandidate[];
+}
+
+/** 导入结果：实际导入的服务与因同名已存在而跳过的名称。 */
+export interface McpImportResult {
+  imported: McpServer[];
+  skipped: string[];
+}
+
+/** 设置页摘要：本机客户端配置来源总数、可用数量与可用来源名称。 */
+export interface McpImportSummary {
+  total: number;
+  available: number;
+  labels: string[];
 }
 
 export interface InvalidateEvent {
