@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as zlib from 'zlib';
 import { createHash, randomUUID, timingSafeEqual } from 'crypto';
-import { WebStore } from './store';
+import { WebStore, resolveMemorySort } from './store';
 import { registerAutoStartRoute, registerRuntimeRoutes, type RuntimeRouteDeps } from './runtimeRoutes';
 import {
   generateDeliveryReceipt,
@@ -1361,6 +1361,9 @@ export function createWebApp(
       }
       if (req.query?.enabled === '1' || req.query?.enabled === 'true') filter.enabled = true;
       if (req.query?.enabled === '0' || req.query?.enabled === 'false') filter.enabled = false;
+      // 排序白名单（uses_desc / uses_asc）；非法值静默回退默认排序，不报 400。
+      const sort = resolveMemorySort(req.query?.sort);
+      if (sort) filter.sort = sort;
       res.json({ memories: memorySvc.list(filter), stats: memorySvc.stats(), settings: memorySvc.settings() });
     })
   );
