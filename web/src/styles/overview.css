@@ -65,7 +65,7 @@
   border-radius: 8px;
   border: 1px solid var(--warn-border);
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-ink);
   font-size: 12px;
   font-weight: var(--fw-medium);
   cursor: pointer;
@@ -263,7 +263,7 @@
 .ov-col-more:hover {
   border-color: var(--accent-border);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 /* 任务卡片：只保留 标题 + 等待 + 进度/一行说明 + 底部元信息 */
@@ -334,10 +334,10 @@
   align-self: flex-start;
   height: 21px;
   padding: 0 8px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--warn-border);
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-ink);
   font-size: 10.5px;
   font-weight: var(--fw-semibold);
   letter-spacing: 0.01em;
@@ -346,7 +346,7 @@
 .ov-card-wait.is-danger {
   border-color: var(--danger-border);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .ov-card-wait-dot {
   width: 5px;
@@ -536,7 +536,7 @@
   border-radius: 14px;
   background: var(--accent-soft);
   border: 1px solid var(--accent-border);
-  color: var(--accent);
+  color: var(--accent-ink);
   margin-bottom: 12px;
 }
 .ov-empty h3 {
@@ -610,7 +610,7 @@
   gap: 5px;
   height: 24px;
   padding: 0 9px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--bg-elev);
   font-size: 11px;
@@ -619,22 +619,22 @@
   white-space: nowrap;
 }
 .inbox-chip.is-plan {
-  color: var(--warn);
+  color: var(--warn-ink);
   border-color: var(--warn-border);
   background: var(--warn-soft);
 }
 .inbox-chip.is-approval {
-  color: var(--accent);
+  color: var(--accent-ink);
   border-color: var(--accent-border);
   background: var(--accent-soft);
 }
 .inbox-chip.is-failure {
-  color: var(--danger);
+  color: var(--danger-ink);
   border-color: var(--danger-border);
   background: var(--danger-soft);
 }
 .inbox-chip.is-accept {
-  color: var(--success);
+  color: var(--success-ink);
   border-color: var(--success-border);
   background: var(--success-soft);
 }
@@ -658,7 +658,7 @@
   border-radius: 50%;
   background: var(--success-soft);
   border: 1px solid var(--success-border);
-  color: var(--success);
+  color: var(--success-ink);
   margin-bottom: 13px;
 }
 .inbox-empty h2 {
@@ -700,22 +700,22 @@
   color: var(--text-2);
 }
 .inbox-group-icon.is-plan {
-  color: var(--warn);
+  color: var(--warn-ink);
   border-color: var(--warn-border);
   background: var(--warn-soft);
 }
 .inbox-group-icon.is-approval {
-  color: var(--accent);
+  color: var(--accent-ink);
   border-color: var(--accent-border);
   background: var(--accent-soft);
 }
 .inbox-group-icon.is-failure {
-  color: var(--danger);
+  color: var(--danger-ink);
   border-color: var(--danger-border);
   background: var(--danger-soft);
 }
 .inbox-group-icon.is-accept {
-  color: var(--success);
+  color: var(--success-ink);
   border-color: var(--success-border);
   background: var(--success-soft);
 }
@@ -1051,17 +1051,17 @@
   white-space: nowrap;
 }
 .inbox-handled-action.is-plan {
-  color: var(--warn);
+  color: var(--warn-ink);
   background: var(--warn-soft);
   border-color: var(--warn-border);
 }
 .inbox-handled-action.is-deny {
-  color: var(--danger);
+  color: var(--danger-ink);
   background: var(--danger-soft);
   border-color: var(--danger-border);
 }
 .inbox-handled-action.is-ok {
-  color: var(--success);
+  color: var(--success-ink);
   background: var(--success-soft);
   border-color: var(--success-border);
 }
@@ -1268,7 +1268,7 @@
   color: var(--accent);
 }
 .inbox-chip.is-report {
-  color: var(--accent);
+  color: var(--accent-ink);
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
@@ -1337,7 +1337,7 @@
   color: var(--warn);
 }
 .inbox-chip.is-waiting {
-  color: var(--warn);
+  color: var(--warn-ink);
   background: var(--warn-soft);
   border-color: var(--warn-border);
 }

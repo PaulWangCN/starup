@@ -167,12 +167,12 @@
 }
 .icon-btn-danger-ghost:hover:not(:disabled) {
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .icon-btn.is-active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 /* ============ form fields ============ */
@@ -636,23 +636,23 @@ button.checkbox:hover {
 .badge-accent {
   background: var(--accent-soft);
   border-color: var(--accent-border);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .badge-success {
   background: var(--success-soft);
   border-color: var(--success-border);
-  /* 混入 10% 主题文字墨色，让软底上的语义文字在 light/dark 都达到 4.5:1 */
-  color: color-mix(in srgb, var(--success) 90%, var(--text-strong));
+  /* 软底上的语义文字统一走 -ink 令牌（语义色混 10% 主题墨色），light/dark 都 ≥ 4.5:1 */
+  color: var(--success-ink);
 }
 .badge-danger {
   background: var(--danger-soft);
   border-color: var(--danger-border);
-  color: color-mix(in srgb, var(--danger) 90%, var(--text-strong));
+  color: var(--danger-ink);
 }
 .badge-warn {
   background: var(--warn-soft);
   border-color: var(--warn-border);
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 .badge-purple {
   background: var(--purple-soft);
@@ -725,7 +725,7 @@ button.checkbox:hover {
   border: 1px solid var(--danger-border);
   border-radius: var(--radius);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   font-size: 12.5px;
   line-height: 1.5;
 }
@@ -744,7 +744,7 @@ button.checkbox:hover {
   border: 1px solid var(--danger-border);
   border-radius: 7px;
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   font-size: 12.5px;
   line-height: 1.55;
   word-break: break-word;
@@ -787,7 +787,7 @@ button.checkbox:hover {
 .callout-warn {
   background: var(--warn-soft);
   border-color: var(--warn-border);
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 .callout-warn .callout-sub {
   color: var(--text-2);
@@ -796,7 +796,7 @@ button.checkbox:hover {
 .callout-danger {
   background: var(--danger-soft);
   border-color: var(--danger-border);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .callout-danger .callout-sub {
   color: var(--text-2);
@@ -1438,7 +1438,7 @@ button.checkbox:hover {
   border-radius: 10px;
   border: 1px solid var(--danger-border);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   font-size: 12.5px;
 }
 .ov-error button {

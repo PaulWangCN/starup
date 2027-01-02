@@ -32,7 +32,7 @@
 }
 .tc-head-avatar.is-active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .tc-head-name {
   min-width: 0;
@@ -58,7 +58,7 @@
 }
 .tc-head-status.is-active {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .tc-head-stats {
   display: flex;
@@ -182,7 +182,7 @@
   gap: 4px;
   height: 19px;
   padding: 0 7px;
-  border-radius: var(--radius-pill, 999px);
+  border-radius: 6px;
   background: var(--bg-muted);
   font-size: 10.5px;
   font-weight: var(--fw-semibold);
@@ -198,16 +198,16 @@
   border-radius: 50%;
   background: var(--text-4);
 }
-.tc-chip.is-running { background: var(--accent-soft); color: var(--accent); }
+.tc-chip.is-running { background: var(--accent-soft); color: var(--accent-ink); }
 .tc-chip.is-running > i {
   background: var(--accent);
   animation: tc-dot-pulse 1.7s ease-in-out infinite;
 }
 .tc-chip.is-reported,
-.tc-chip.is-merged { background: var(--success-soft); color: var(--success); }
+.tc-chip.is-merged { background: var(--success-soft); color: var(--success-ink); }
 .tc-chip.is-reported > i,
 .tc-chip.is-merged > i { background: var(--success); }
-.tc-chip.is-failed { background: var(--danger-soft); color: var(--danger); }
+.tc-chip.is-failed { background: var(--danger-soft); color: var(--danger-ink); }
 .tc-chip.is-failed > i { background: var(--danger); }
 
 .tc-card-meta {
@@ -428,25 +428,25 @@
 .tc-detail-avatar.is-running {
   border-color: var(--accent-border);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .tc-detail-avatar.is-reported,
 .tc-detail-avatar.is-merged {
   border-color: var(--success-border);
   background: var(--success-soft);
-  color: var(--success);
+  color: var(--success-ink);
 }
 .tc-detail-avatar.is-failed {
   border-color: var(--danger-border);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 .tc-detail-avatar.is-queued,
 .tc-detail-avatar.is-idle,
 .tc-detail-avatar.is-stopped {
   border-color: var(--warn-border);
   background: var(--warn-soft);
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 .tc-detail-title {
   min-width: 0;
@@ -482,7 +482,7 @@
   gap: 4px;
   height: 20px;
   padding: 0 7px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-muted);
   font-size: 10.5px;
@@ -498,7 +498,7 @@
   background: var(--text-4);
 }
 .tc-status-pill.is-running {
-  color: var(--accent);
+  color: var(--accent-ink);
   border-color: var(--accent-border);
   background: var(--accent-soft);
 }
@@ -508,21 +508,21 @@
 }
 .tc-status-pill.is-reported,
 .tc-status-pill.is-merged {
-  color: var(--success);
+  color: var(--success-ink);
   border-color: var(--success-border);
   background: var(--success-soft);
 }
 .tc-status-pill.is-reported > i,
 .tc-status-pill.is-merged > i { background: var(--success); }
 .tc-status-pill.is-failed {
-  color: var(--danger);
+  color: var(--danger-ink);
   border-color: var(--danger-border);
   background: var(--danger-soft);
 }
 .tc-status-pill.is-failed > i { background: var(--danger); }
 .tc-status-pill.is-stopped,
 .tc-status-pill.is-idle,
-.tc-status-pill.is-queued { color: var(--warn); border-color: var(--warn-border); background: var(--warn-soft); }
+.tc-status-pill.is-queued { color: var(--warn-ink); border-color: var(--warn-border); background: var(--warn-soft); }
 .tc-status-pill.is-stopped > i,
 .tc-status-pill.is-idle > i,
 .tc-status-pill.is-queued > i { background: var(--warn); }
@@ -541,7 +541,7 @@
   border-radius: 9px;
   border: 1px solid var(--danger-border);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   font-size: 12px;
 }
 .tc-detail-error > svg { flex: none; margin-top: 2px; }
@@ -671,7 +671,7 @@
   padding: 8px 10px;
   border-radius: 8px;
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-ink);
   font-size: 11.5px;
   line-height: 1.55;
   overflow-wrap: anywhere;
@@ -794,7 +794,7 @@
 }
 .tc-tool-chip.is-fail {
   border-color: var(--danger-border);
-  color: var(--danger);
+  color: var(--danger-ink);
   background: var(--danger-soft);
 }
 .tc-msg-meta {

@@ -52,7 +52,7 @@
   width: 24px;
   height: 24px;
   border-radius: 7px;
-  color: var(--accent);
+  color: var(--accent-ink);
   background: var(--accent-soft);
 }
 .kb-embedded-head .embed-desc {
@@ -333,7 +333,7 @@
   flex-wrap: wrap;
   padding: 8px 10px;
   border-radius: var(--radius);
-  color: var(--danger);
+  color: var(--danger-ink);
   background: var(--danger-soft);
   border: 1px solid var(--danger-border);
   font-size: 12px;

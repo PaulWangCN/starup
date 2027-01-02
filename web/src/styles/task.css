@@ -115,7 +115,7 @@
   gap: 5px;
   height: 24px;
   padding: 0 10px;
-  border-radius: 999px;
+  border-radius: 6px;
   font-size: 11.5px;
   font-weight: var(--fw-semibold);
   letter-spacing: 0.01em;
@@ -131,18 +131,18 @@
   border-color: var(--border);
 }
 .task-phase-pill.is-plan {
-  color: var(--warn);
+  color: var(--warn-ink);
   background: var(--warn-soft);
   border-color: var(--warn-border);
 }
 .task-phase-pill.is-dev {
-  color: var(--accent);
+  color: var(--accent-ink);
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
 /* 待你处理：执行中但总控在等你回答/回复/确认，或待审批/失败待处理（与看板「待你处理」列同义）。 */
 .task-phase-pill.is-attention {
-  color: var(--warn);
+  color: var(--warn-ink);
   background: var(--warn-soft);
   border-color: var(--warn-border);
 }
@@ -152,12 +152,12 @@
   border-color: var(--purple-border);
 }
 .task-phase-pill.is-accept {
-  color: var(--success);
+  color: var(--success-ink);
   background: var(--success-soft);
   border-color: var(--success-border);
 }
 .task-phase-pill.is-done {
-  color: var(--success);
+  color: var(--success-ink);
   background: var(--success-soft);
   border-color: var(--success-border);
 }
@@ -242,12 +242,12 @@
 .task-tab.is-active .task-tab-count {
   background: var(--accent-soft);
   border-color: var(--accent-border);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .task-tab-count.is-wait {
   background: var(--warn-soft);
   border-color: var(--warn-border);
-  color: var(--warn);
+  color: var(--warn-ink);
 }
 
 /* ---------- 两栏布局 ---------- */
@@ -413,7 +413,7 @@
   color: var(--text);
 }
 .task-icon-btn.danger:hover:not(:disabled) {
-  color: var(--danger);
+  color: var(--danger-ink);
   background: var(--danger-soft);
   border-color: var(--danger-border);
 }
@@ -673,13 +673,13 @@
   line-height: 1.5;
 }
 .task-review-pill.is-completed {
-  color: var(--success);
+  color: var(--success-ink);
   border-color: var(--success-border);
   background: var(--success-soft);
 }
 .task-review-pill.is-failed,
 .task-review-pill.is-error {
-  color: var(--danger);
+  color: var(--danger-ink);
   border-color: var(--danger-border);
   background: var(--danger-soft);
 }
@@ -987,7 +987,7 @@
   flex: none;
   padding: 0 7px;
   border: 1px solid var(--border-subtle);
-  border-radius: 999px;
+  border-radius: 6px;
   font-size: 11px;
   line-height: 1.65;
   color: var(--text-2);
@@ -996,14 +996,14 @@
 
 .task-verify-badge.sev-important,
 .task-verify-badge.disp-open {
-  color: var(--danger);
+  color: var(--danger-ink);
   border-color: var(--danger-border);
   background: color-mix(in srgb, var(--danger) 9%, transparent);
 }
 
 .task-verify-badge.sev-nit,
 .task-verify-badge.disp-disputed {
-  color: var(--warn);
+  color: var(--warn-ink);
   border-color: var(--warn-border);
   background: color-mix(in srgb, var(--warn) 9%, transparent);
 }
@@ -1013,7 +1013,7 @@
 }
 
 .task-verify-badge.disp-fixed {
-  color: var(--success);
+  color: var(--success-ink);
   border-color: var(--success-border);
   background: color-mix(in srgb, var(--success) 9%, transparent);
 }
@@ -1067,7 +1067,7 @@
   border-color: var(--purple-border);
 }
 .task-artifact-type.is-review {
-  color: var(--success);
+  color: var(--success-ink);
   background: var(--success-soft);
   border-color: var(--success-border);
 }
@@ -1273,7 +1273,7 @@
 }
 
 .task-back.is-active {
-  color: var(--accent);
+  color: var(--accent-ink);
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   background: var(--accent-soft);
 }
@@ -1519,7 +1519,7 @@
 
 .task-ckpt-kind {
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: 6px;
   background: var(--bg-panel);
   border: 1px solid var(--border-subtle);
   color: var(--text-3);
@@ -1528,7 +1528,7 @@
 }
 
 .task-ckpt-kind.is-manual {
-  color: var(--accent);
+  color: var(--accent-ink);
   border-color: color-mix(in srgb, var(--accent) 40%, var(--border-subtle));
   background: var(--accent-soft);
 }
@@ -1646,12 +1646,12 @@
   margin-top: 2px;
 }
 .budget-warn {
-  color: var(--warn);
+  color: var(--warn-ink);
   background: var(--warn-soft);
   border: 1px solid var(--warn-border);
 }
 .budget-alert {
-  color: var(--danger);
+  color: var(--danger-ink);
   background: var(--danger-soft);
   border: 1px solid var(--danger-border);
 }
@@ -1690,7 +1690,7 @@
   border-radius: 999px;
   border: 1px solid var(--accent-border);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: 11.5px;
   font-weight: var(--fw-semibold);
   white-space: nowrap;
@@ -1702,7 +1702,7 @@
   flex: 0 0 auto;
   height: 22px;
   padding: 0 8px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-muted);
   color: var(--text-3);
@@ -1712,17 +1712,17 @@
   white-space: nowrap;
 }
 .task-delivery-chip.is-done {
-  color: var(--success);
+  color: var(--success-ink);
   background: var(--success-soft);
   border-color: var(--success-border);
 }
 .task-delivery-chip.is-failed {
-  color: var(--danger);
+  color: var(--danger-ink);
   background: var(--danger-soft);
   border-color: var(--danger-border);
 }
 .task-delivery-chip.is-active {
-  color: var(--accent);
+  color: var(--accent-ink);
   background: var(--accent-soft);
   border-color: var(--accent-border);
 }
@@ -2026,7 +2026,7 @@
 }
 .task-team-tab.is-active .task-team-tab-count {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .task-team-tab-latest {
   flex: none;

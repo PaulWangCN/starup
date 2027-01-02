@@ -68,7 +68,7 @@
 .subagent-kind {
   flex-shrink: 0;
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-muted);
   color: var(--text-3);
@@ -167,7 +167,7 @@
 
 .subagent-detail-meta span {
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-muted);
 }
