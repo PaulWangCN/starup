@@ -1072,24 +1072,29 @@ export function SettingsPage() {
                     <div className="about-row">
                       <span className="about-key">
                         <FileJson size={14} aria-hidden="true" />
-                        OpenCode 配置
+                        MCP 配置来源
                       </span>
                       <span className="about-val">
-                        <code className="about-code mono" title={settings.opencodeConfigPath}>
-                          {settings.opencodeConfigPath || '—'}
-                        </code>
-                        {settings.opencodeConfigAvailable ? (
-                          <Badge variant="success" dot>
-                            已检测到
-                          </Badge>
+                        {settings.mcpImportSummary ? (
+                          <>
+                            <span className="about-muted">
+                              已检测到 {settings.mcpImportSummary.available} / {settings.mcpImportSummary.total} 个来源
+                            </span>
+                            {settings.mcpImportSummary.labels.length > 0 ? (
+                              settings.mcpImportSummary.labels.map((label) => (
+                                <Badge key={label} variant="success" dot>
+                                  {label}
+                                </Badge>
+                              ))
+                            ) : (
+                              <Badge variant="neutral" dot>
+                                未检测到
+                              </Badge>
+                            )}
+                          </>
                         ) : (
-                          <Badge variant="neutral" dot>
-                            未找到
-                          </Badge>
+                          <span className="about-muted">未提供</span>
                         )}
-                      </span>
-                      <span className="about-action">
-                        <CopyButton text={settings.opencodeConfigPath} label="OpenCode 配置路径" onCopied={onCopied} onFailed={onCopyFailed} />
                       </span>
                     </div>
                   </div>
