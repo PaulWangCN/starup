@@ -8,6 +8,7 @@ import {
   TaskPhase,
   TaskPlan,
   TaskProgress,
+  TaskProgressItem,
   TaskStageInfo,
   PhaseInfo,
   TaskDeliveryView,
@@ -17,6 +18,7 @@ import {
 import type { Store } from './store';
 import { toDeliveryView } from './delivery';
 import { computeTaskProgress } from './taskProgress';
+import { composeProgressItems, deriveProgressFacts } from './progressItems';
 
 /** 「更新中断」暂停（应用升级时运行时排空/重启打断自动流程）：属于暂停、不是失败，新版本会自动续跑。 */
 export const INTERRUPTED_BY_UPDATE_PAUSE_KIND = 'interrupted_by_update';
@@ -306,6 +308,10 @@ export interface TaskBatchContext {
   deliveries: Map<string, TaskDeliveryView>;
   /** 每个任务的真正开工时刻（批量派生，口径见 WebStore.getTaskStartedAt）；无开工记录为 null。 */
   startedAt: Map<string, number | null>;
+  /** 每个任务的进度清单（总控 update_progress 写入的条目；系统自动项在推导时追加）。 */
+  progressItems: Map<string, TaskProgressItem[]>;
+  /** 每个任务最近一条只读验证产物正文（进度自动项的事实来源；无记录缺省）。 */
+  latestReview: Map<string, string>;
 }
 
 /** 按任务统计待回答的结构化提问数（普通对话的提问 taskId 为空，不计入）。 */
@@ -343,15 +349,33 @@ export function loadTaskBatchContext(store: Store): TaskBatchContext {
     } catch {
       /* 交付表不可读时按无交付记录处理 */
     }
+    const planRows = store.listTaskPlans();
+    // 进度清单（总控 update_progress 写入）与最近一条只读验证产物（auto 项事实来源）。
+    // 两者都按写版本随批次上下文缓存，写操作后整体失效；产物查询按 400 个任务分片，避免 SQL 变量过多。
+    const progressItems = store.listTaskProgressItems();
+    const latestReview = new Map<string, string>();
+    try {
+      const taskIds = planRows.map((p) => p.taskId);
+      for (let i = 0; i < taskIds.length; i += 400) {
+        for (const art of store.listReviewArtifactsForTasks(taskIds.slice(i, i + 400))) {
+          // 查询按 created_at 升序：后写覆盖先写，留下最近一条 review 产物。
+          latestReview.set(art.taskId, art.content);
+        }
+      }
+    } catch {
+      /* 产物表不可读时按「尚无验证记录」处理 */
+    }
     return {
       boards: new Map(store.listBoardRows().map((b) => [b.id, b])),
-      plans: new Map(store.listTaskPlans().map((p) => [p.taskId, p])),
+      plans: new Map(planRows.map((p) => [p.taskId, p])),
       steps,
       workers,
       pendingApprovals: store.countPendingApprovalsByTask(),
       pendingQuestions: countPendingQuestionsByTask(store),
       deliveries,
       startedAt: store.listTaskStartedAt(),
+      progressItems,
+      latestReview,
     };
   });
 }
@@ -385,6 +409,22 @@ function countCompletedSteps(steps: ReadonlyArray<{ status: PlanStep['status'] }
   return steps.filter((s) => s.status === 'completed' || s.status === 'skipped').length;
 }
 
+/** 批次上下文里该任务的进度清单（总控条目 + 由事实推导的系统自动项；未写过清单时为空）。 */
+function progressItemsFromBatch(
+  batch: TaskBatchContext,
+  taskId: string,
+  phase: PhaseInfo
+): TaskProgressItem[] {
+  return composeProgressItems(
+    batch.progressItems.get(taskId) ?? [],
+    deriveProgressFacts({
+      phase: phase.phase,
+      reviewContent: batch.latestReview.get(taskId) ?? null,
+      delivery: batch.deliveries.get(taskId) ?? null,
+    })
+  );
+}
+
 /**
  * 从批次上下文推导任务进度（列表/看板复用；不需要构造 WorkflowSummary）。
  * runsActive 是进程内运行态，批次缓存里没有，由调用方传入。
@@ -406,6 +446,7 @@ export function computeProgressFromBatch(
     pauseKind: plan?.pauseKind ?? null,
     waitingOnYou: phase.waitingOnYou,
     runsActive,
+    items: progressItemsFromBatch(batch, row.id, phase),
   });
 }
 
@@ -423,6 +464,7 @@ export function summarizeWorkflowFromBatch(
     phase,
     workers: (batch.workers.get(row.id) ?? []).map((status) => ({ status })),
     active,
+    items: progressItemsFromBatch(batch, row.id, phase),
   });
 }
 
@@ -434,8 +476,10 @@ export function summarizeWorkflow(input: {
   workers?: ReadonlyArray<{ status: WorkerStatus }>;
   /** 该任务当前是否有运行中的 run；无工作单元时用于判断是否显示进行中动画。 */
   active?: boolean;
+  /** 任务进度清单（总控条目 + 自动项）；缺省或为空时回退旧口径。 */
+  items?: ReadonlyArray<TaskProgressItem>;
 }): WorkflowSummary | null {
-  const { plan, steps, phase, workers = [], active } = input;
+  const { plan, steps, phase, workers = [], active, items = [] } = input;
   if (!plan) return null;
   const activeStep = steps.find((s) => s.status === 'running') ?? null;
   const stepsCompleted = countCompletedSteps(steps);
@@ -448,6 +492,7 @@ export function summarizeWorkflow(input: {
     pauseKind: plan.pauseKind,
     waitingOnYou: phase.waitingOnYou,
     runsActive: active,
+    items,
   });
   return {
     status: plan.status,

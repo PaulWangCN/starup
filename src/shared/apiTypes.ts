@@ -672,25 +672,58 @@ export interface VerificationRecord {
 /** 用户可见阶段：执行中 → 待你验收 → 已完成；已取消单独一支。clarifying 仅用于非任务会话的对话展示。 */
 export type TaskPhase = 'clarifying' | 'developing' | 'awaiting_acceptance' | 'done' | 'cancelled';
 
+/** 进度清单条目状态：待开始 / 进行中 / 已阻塞 / 已完成。 */
+export type ProgressItemStatus = 'pending' | 'active' | 'blocked' | 'done';
+
+/** 任务进度清单条目（总控通过 update_progress 维护；auto=true 为后端自动维护的阶段项）。 */
+export interface TaskProgressItem {
+  title: string;
+  status: ProgressItemStatus;
+  /** 已完成单位数；done 项恒等于 total，pending 项恒为 0。 */
+  done: number;
+  /** 总单位数（正整数，默认 1）。 */
+  total: number;
+  /** 工作量权重（>0，默认 1）。 */
+  weight: number;
+  note?: string | null;
+  /** true = 系统自动维护（只读验证 / 交付），总控写入不能覆盖。 */
+  auto?: boolean;
+}
+
+/** 进度条中一个分段（按条目状态聚合）。 */
+export interface TaskProgressPart {
+  /** 该段在进度条中的占比（0..1）。 */
+  fraction: number;
+  /** 该段包含的条目数。 */
+  leaves: number;
+  /** 该段条目标题（最多 6 条，按清单顺序）。 */
+  titles: string[];
+}
+
+/** 四段进度条数据：已完成 / 进行中 / 待开始 / 已阻塞。 */
+export type TaskProgressParts = Record<ProgressItemStatus, TaskProgressPart>;
+
 /**
  * 任务进度统一契约（前后端一致）：看板卡片 / 任务页的进度条与动画条只读这一份推导结果。
  * 由后端 computeTaskProgress 计算；前端只负责渲染，不在前端重复推导。
  */
 export interface TaskProgress {
-  /** 0-100 确定进度；null=无法量化。 */
+  /** 0-100 确定进度，最多一位小数；进行中封顶 99.9，待验收 / 已完成为 100；null=无法量化。 */
   percent: number | null;
   /** 是否渲染进度条；已取消为 false。 */
   visible: boolean;
   /** 运行中但暂无可量化工作单元 → 前端动画条，不显示百分比。 */
   indeterminate: boolean;
-  /** 已完成工作单元数。 */
+  /** 已完成工作单元数（items 来源时为 status==='done' 的条目数）。 */
   completed: number;
   /** 工作单元总数；0=暂无。 */
   total: number;
-  /** 进度来源：旧计划步骤 / 子代理 workers / 阶段 / 无。 */
-  source: 'steps' | 'workers' | 'phase' | 'none';
-  /** 如「子代理 2/4 已完成」「步骤 3/5 已完成」；无工作单元时为 null。 */
+  /** 进度来源：进度清单 items / 旧计划步骤 steps / 子代理 workers / 阶段 phase / 无。 */
+  source: 'items' | 'steps' | 'workers' | 'phase' | 'none';
+  /** 如「任务 3/5 已完成」「子代理 2/4 已完成」「步骤 3/5 已完成」；无工作单元时为 null。 */
   label: string | null;
+  /** 四段进度条（done/active/pending/blocked）；仅 source='items' 时有值，回退分支为 null/undefined。 */
+  parts?: TaskProgressParts | null;
 }
 
 export type TaskEventType =

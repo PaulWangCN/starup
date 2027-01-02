@@ -363,20 +363,7 @@
   color: var(--text-2);
 }
 
-.task-progress-track {
-  height: 6px;
-  border-radius: 999px;
-  background: var(--bg-elev-2);
-  overflow: hidden;
-  border: 1px solid var(--border-subtle);
-}
-
-.task-progress-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-  transition: width 0.45s var(--ease-out);
-}
+/* 进度条本体在 components/task/TaskProgressBar.css（四段式分段条，看板卡片与任务页共用）。 */
 
 /* ---------- 计划：草稿编辑 ---------- */
 
@@ -1231,12 +1218,6 @@
   }
   .task-col-side {
     flex-direction: column;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .task-progress-fill {
-    transition: none;
   }
 }
 

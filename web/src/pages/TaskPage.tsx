@@ -36,6 +36,7 @@ import { Button, Badge, ConfirmDialog, Modal } from '../components/ui';
 import { LiveElapsed } from '../components/task/LiveElapsed';
 import { TeamConstellation } from '../components/task/TeamConstellation';
 import { DeliveryChip } from '../components/task/DeliveryStatus';
+import { TaskProgressBar } from '../components/task/TaskProgressBar';
 import { ChatPanel } from '../components/chat/ChatPanel';
 import {
   BrainBlock,
@@ -578,24 +579,27 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const showCancel = !!wf?.canCancel && phase !== 'cancelled' && !ended;
   const confirmCopy = confirmAction ? confirmDialogCopy(confirmAction) : null;
 
+  const chatProgressLabel =
+    workers.length > 0
+      ? activeWorkers > 0
+        ? `AI 正在协调 ${activeWorkers}/${workers.length} 个子代理执行`
+        : `子代理已汇报 ${finishedWorkers}/${workers.length}`
+      : activeController
+        ? 'AI 正在分析任务，尚未派发子代理'
+        : '还没有派发子代理';
+  // 进度只读后端 computeTaskProgress（与看板卡片同源）；前端不再用子代理计数自算百分比。
+  const taskProgress = wf?.progress ?? null;
   /** 执行进度：经 ChatPanel 的 composerTop 插槽渲染在对话输入框正上方（主列不再重复渲染一份）。 */
   const chatProgress = (
     <div className="task-progress" aria-label="执行进度">
-      <div className="task-progress-label">
-        <span>
-          {workers.length > 0
-            ? activeWorkers > 0
-              ? `AI 正在协调 ${activeWorkers}/${workers.length} 个子代理执行`
-              : `子代理已汇报 ${finishedWorkers}/${workers.length}`
-            : activeController
-              ? 'AI 正在分析任务，尚未派发子代理'
-              : '还没有派发子代理'}
-        </span>
-        {workers.length > 0 && <span>{Math.round((finishedWorkers / workers.length) * 100)}%</span>}
-      </div>
-      {workers.length > 0 && (
-        <div className="task-progress-track">
-          <div className="task-progress-fill" style={{ width: `${(finishedWorkers / workers.length) * 100}%` }} />
+      {taskProgress ? (
+        <TaskProgressBar
+          progress={taskProgress.label ? taskProgress : { ...taskProgress, label: chatProgressLabel }}
+          variant="full"
+        />
+      ) : (
+        <div className="task-progress-label">
+          <span>{chatProgressLabel}</span>
         </div>
       )}
     </div>
