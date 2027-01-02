@@ -60,7 +60,13 @@ import {
   INTERRUPTED_BY_UPDATE_HALF_BAKED_REASON,
   isHalfBakedInterrupt,
 } from './taskPhase';
-import { computeTaskProgress } from './taskProgress';
+import { computeTaskProgress, parseProgressItems } from './taskProgress';
+import {
+  AUTO_PROGRESS_TITLES,
+  composeProgressItems,
+  deriveProgressFacts,
+  weightedProgressPercent,
+} from './progressItems';
 import { TaskEventLog } from './taskEvents';
 import { restoreWorktreeSnapshot, saveWorktreeSnapshot } from './checkpoints';
 import { budgetStatus } from './budget';
@@ -360,6 +366,7 @@ export class WorkflowOrchestrator {
       submitReport: (ctx, args) => this.submitReport(ctx, args),
       submitVerification: (ctx, args) => this.submitVerification(ctx, args),
       completeTask: (ctx, args) => this.completeTask(ctx, args),
+      updateProgress: (ctx, args) => this.updateProgress(ctx, args),
       recordVerification: (ctx, args) => this.recordVerification(ctx, args),
       gitDeliver: (ctx, args) => this.gitDeliver(ctx, args),
     };
@@ -425,6 +432,7 @@ export class WorkflowOrchestrator {
       };
     }
     const openLimitWait = this.store.getOpenRateLimitWaitsForTask(taskId)[0] ?? null;
+    const deliveryView = toDeliveryView(this.store.getTaskDelivery(taskId));
     const progress = computeTaskProgress({
       phase: phaseInfo.phase,
       stepsTotal: 0,
@@ -434,6 +442,15 @@ export class WorkflowOrchestrator {
       pauseKind: plan?.pauseKind ?? null,
       waitingOnYou: phaseInfo.waitingOnYou,
       runsActive: running,
+      items: composeProgressItems(
+        this.store.getTaskProgressItems(taskId),
+        deriveProgressFacts({
+          phase: phaseInfo.phase,
+          verifying: this.verifying.has(taskId),
+          reviewContent: this.latestVerification(taskId)?.artifact.content ?? null,
+          delivery: deliveryView,
+        })
+      ),
     });
     const acceptedAt = plan?.acceptedAt ?? null;
     const effectiveStatus = (plan?.status ?? 'idle') as WorkflowView['status'];
@@ -452,7 +469,7 @@ export class WorkflowOrchestrator {
       phases: [],
       runs,
       artifacts: this.store.listTaskArtifacts(taskId),
-      delivery: toDeliveryView(this.store.getTaskDelivery(taskId)),
+      delivery: deliveryView,
       checkpoints: this.store.listTaskCheckpoints(taskId),
       agents: [coordinatorAgentView(this.store)],
       stepUsage: {},
@@ -2464,6 +2481,44 @@ export class WorkflowOrchestrator {
     this.store.updateWorker(workerId, { status: 'stopped', error: snippet(reason, 300), updatedAt: now() });
     this.notifyWorkerEvent(workerId, 'info', `子代理「${worker.name}」已停止`, reason, 'stopped');
     this.notify(worker.taskId);
+  }
+
+  /**
+   * 总控更新任务进度清单（update_progress）：整表替换 + 落库 + 广播看板/任务页。
+   * 校验失败原样返回错误信息且不改库（总控据此修正参数后重试）；系统自动项（只读验证 / 交付）不可写入。
+   */
+  private updateProgress(ctx: WorkflowHookContext, args: any): ToolExecutionResult {
+    try {
+      const row = this.requireTask(ctx.taskId);
+      if (row.kind !== 'task') return { success: false, error: '只有看板任务可以更新进度清单' };
+      const items = parseProgressItems(args?.items);
+      const reserved = items.find((item) => AUTO_PROGRESS_TITLES.includes(item.title));
+      if (reserved) {
+        return {
+          success: false,
+          error: `第 ${items.indexOf(reserved) + 1} 项：title「${reserved.title}」由系统自动维护（${AUTO_PROGRESS_TITLES.join(' / ')}），请换一个标题；这两项会按事实自动更新。`,
+        };
+      }
+      this.store.setTaskProgressItems(ctx.taskId, items);
+      const composed = composeProgressItems(
+        items,
+        deriveProgressFacts({
+          phase: buildPhaseInfo(this.store, row).phase,
+          verifying: this.verifying.has(ctx.taskId),
+          reviewContent: this.latestVerification(ctx.taskId)?.artifact.content ?? null,
+          delivery: toDeliveryView(this.store.getTaskDelivery(ctx.taskId)),
+        })
+      );
+      const completed = composed.filter((item) => item.status === 'done').length;
+      const percent = weightedProgressPercent(composed);
+      this.notify(ctx.taskId);
+      return {
+        success: true,
+        result: `已更新进度清单：${completed}/${composed.length} 项完成，当前进度 ${percent}%。这是整表替换，下次更新请提交完整清单（未变化的项也要带上）；「只读验证」「交付」两项由系统按事实自动维护，无需你写入。`,
+      };
+    } catch (e) {
+      return { success: false, error: errText(e) };
+    }
   }
 
   /** 总控主动向用户收件箱提交汇报（只在总控认为有必要时调用）。 */

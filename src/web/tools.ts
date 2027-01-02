@@ -76,6 +76,8 @@ export interface WorkflowToolRuntime {
   /** 提交只读验证（对当前改动跑一轮只读验证子代理；通过后才能 completeTask 收口）。 */
   submitVerification?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
   completeTask?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
+  /** 更新任务进度清单（整表替换；任务页与看板进度条只读这份清单）。 */
+  updateProgress?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
   /** 按需 git 交付动作（commit / merge / push）。 */
   gitDeliver?: (args: any) => ToolExecutionResult | Promise<ToolExecutionResult>;
   /** 只读验证子代理（review 模式）提交本轮结构化验证结论。 */
@@ -1414,6 +1416,40 @@ export function workflowToolDefs(mode: WorkflowToolMode): FunctionToolDef[] {
       {
         type: 'function',
         function: {
+          name: 'update_progress',
+          description:
+            '更新本任务的进度清单（整表替换）：任务页与看板的进度条只读这份清单，用户据此看到你当前做到哪一步。开始推进后先写出一份分步清单（3-8 项为宜），之后每完成一个阶段、切换当前工作或被阻塞时更新一次，保持清单与实际进展一致；长时间不更新时系统会提醒你刷新。每次必须提交完整清单（未变化的项也要带上），最多 30 项；title 清单内唯一（≤80 字），status 为 pending（待开始）/ active（进行中）/ blocked（被阻塞）/ done（已完成），可用 total 与 done 表示单项内的细进度（total 默认 1、done 默认 0，done 项自动写满；pending 项不能有 done，active/blocked 的 done 不能等于 total），weight 表示工作量权重（默认 1，最大 100），note 可选一句说明。「只读验证」「交付」两项由系统按事实自动维护，不要用它们作为 title。本工具不结束任务、不算收尾工具：更新后继续推进。',
+          parameters: {
+            type: 'object',
+            properties: {
+              items: {
+                type: 'array',
+                description: '完整进度清单（整表替换；至少 1 项、最多 30 项）',
+                items: {
+                  type: 'object',
+                  properties: {
+                    title: { type: 'string', description: '进度项标题（清单内唯一，≤80 字）' },
+                    status: {
+                      type: 'string',
+                      enum: ['pending', 'active', 'blocked', 'done'],
+                      description: 'pending=待开始；active=进行中；blocked=被阻塞；done=已完成',
+                    },
+                    done: { type: 'integer', description: '已完成单位数（0..total；pending 项必须为 0，done 项自动等于 total）' },
+                    total: { type: 'integer', description: '总单位数（正整数，默认 1）' },
+                    weight: { type: 'number', description: '工作量权重（0 < weight ≤ 100，默认 1）' },
+                    note: { type: 'string', description: '可选：一句话说明（≤200 字）' },
+                  },
+                  required: ['title', 'status'],
+                },
+              },
+            },
+            required: ['items'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
           name: 'git_deliver',
           description:
             '按需执行 git 交付动作（验收本身不执行任何 git 操作）。action=commit：把任务工作区改动提交到任务分支，保留 worktree 与分支（可逆，无需确认）；action=merge：把任务分支合并到基线分支（仅本地，不推送；有未提交改动会先自动提交；不清理 worktree）；action=push：推送到 origin（已合并则推基线分支，否则推任务分支）。merge / push 在未获工作区 git 交付约定授权时必须先调用 ask_user 征得用户同意，再带 confirmed: true 调用；无约定时默认只报告、不动手。',
@@ -1497,6 +1533,10 @@ export async function executeBuiltinTool(name: string, args: any, ctx: ToolRunCo
     if (name === 'complete_task') {
       if (!ctx.workflow?.completeTask) return { success: false, error: 'complete_task 仅任务总控模式可用' };
       return await ctx.workflow.completeTask(args);
+    }
+    if (name === 'update_progress') {
+      if (!ctx.workflow?.updateProgress) return { success: false, error: 'update_progress 仅任务总控模式可用' };
+      return await ctx.workflow.updateProgress(args);
     }
     if (name === 'git_deliver') {
       if (!ctx.workflow?.gitDeliver) return { success: false, error: 'git_deliver 仅任务总控模式可用' };
