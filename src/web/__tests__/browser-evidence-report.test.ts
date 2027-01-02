@@ -88,7 +88,6 @@ describe('浏览器证据接入验收单与分享快照', () => {
       plan: { version: 1, summary: '完成登录页', status: 'awaiting_acceptance', acceptedAt: null, reworkCount: 0 },
       steps: [{ id: 'step-1', seq: 1, title: '实现登录页', status: 'completed', attempts: 1, startedAt: 1000, finishedAt: 2000, output: 'done' }],
       artifacts: [],
-      checkpoints: [],
       runs: [],
     }),
   };

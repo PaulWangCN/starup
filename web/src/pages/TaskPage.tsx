@@ -13,15 +13,12 @@ import {
   FileText,
   Gauge,
   GitBranch,
-  History,
   Layers,
   ListChecks,
   Loader2,
   MessageSquare,
-  Network,
   Pause,
   Play,
-  Plus,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -80,7 +77,7 @@ const TABS: Array<{ key: Tab; label: string }> = [
   { key: 'artifacts', label: '产出物' },
 ];
 
-// ---------- 4.0 工具函数：产物标签 / 检查点标签 / 验证结论解析 ----------
+// ---------- 4.0 工具函数：产物标签 / 验证结论解析 ----------
 
 const ARTIFACT_LABEL: Record<string, string> = {
   plan: '计划',
@@ -91,27 +88,6 @@ const ARTIFACT_LABEL: Record<string, string> = {
   test: '测试',
   code: '代码',
 };
-
-const CHECKPOINT_KIND_LABEL: Record<string, string> = {
-  manual: '手动保存',
-  before_step: '步骤前自动',
-  after_step: '步骤后自动',
-  pre_rollback: '回滚前自动备份',
-  budget: '预算用尽自动保存',
-};
-const WORKER_STATUS_LABEL: Record<string, string> = {
-  queued: '排队中',
-  running: '执行中',
-  idle: '空闲',
-  reported: '已汇报',
-  merged: '已合并',
-  stopped: '已停止',
-  failed: '失败',
-};
-
-function workerStatusLabel(status: string): string {
-  return WORKER_STATUS_LABEL[status] ?? status;
-}
 
 /**
  * 概览面向用户的统一口径：把共享文案 / 后端 attention 里的「总控」「验证者」
@@ -180,13 +156,11 @@ function phaseTone(phase: TaskPhase | string | undefined): string {
       return 'is-dev';
   }
 }
-/** 任务页需要二次确认的操作：回滚检查点 / 取消任务（统一走 ConfirmDialog）。 */
-type ConfirmAction =
-  | { kind: 'rollback'; checkpointId: string; label: string }
-  | { kind: 'cancel' };
+/** 任务页需要二次确认的操作：取消任务（统一走 ConfirmDialog）。 */
+type ConfirmAction = { kind: 'cancel' };
 
 function confirmBusyKey(action: ConfirmAction): string {
-  return action.kind === 'rollback' ? `rollback-${action.checkpointId}` : action.kind;
+  return action.kind;
 }
 
 function confirmDialogCopy(action: ConfirmAction): {
@@ -197,13 +171,6 @@ function confirmDialogCopy(action: ConfirmAction): {
   danger: boolean;
 } {
   switch (action.kind) {
-    case 'rollback':
-      return {
-        title: `回滚到检查点「${action.label}」？`,
-        description: '工作区会恢复到当时的状态，之后的改动与产出物会被移除；回滚前会先自动备份当前状态，不会丢失。',
-        confirmLabel: '回滚到此',
-        danger: true,
-      };
     case 'cancel':
       return {
         title: '取消这个任务？',
@@ -229,8 +196,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [openArtifacts, setOpenArtifacts] = useState<Record<string, boolean>>({});
-  const [showRelations, setShowRelations] = useState(false);
-  const [showCheckpoints, setShowCheckpoints] = useState(false);
   // 子代理团队弹窗（星图 + AI 汇报 / 最近动态 分段 tab）
   const [teamOpen, setTeamOpen] = useState(false);
   const [teamPanel, setTeamPanel] = useState<'reports' | 'events' | null>(null);
@@ -240,10 +205,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [budgetDraft, setBudgetDraft] = useState({ cost: '', tokens: '', minutes: '' });
   const [budgetError, setBudgetError] = useState<string | null>(null);
   const [budgetSaving, setBudgetSaving] = useState(false);
-  const [checkpointLabel, setCheckpointLabel] = useState('');
   // 只读验证多轮未通过时的页头决策弹窗（打回重做 / 验收当前交付）；用 Modal/ConfirmDialog，原生 prompt/confirm 在桌面端不可用。
   const [decisionDialog, setDecisionDialog] = useState<null | 'rework' | 'accept'>(null);
-  // 回滚检查点 / 取消任务的二次确认（同样用 ConfirmDialog，不使用浏览器原生 confirm）。
+  // 取消任务的二次确认（同样用 ConfirmDialog，不使用浏览器原生 confirm）。
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [reworkReasonDraft, setReworkReasonDraft] = useState('');
@@ -299,7 +263,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
     loadInFlightRef.current = 0;
     setLoading(true);
     setTab('overview');
-    setShowRelations(false);
     setEditingBudget(false);
     setBudgetDraft({ cost: '', tokens: '', minutes: '' });
     setBudgetError(null);
@@ -431,16 +394,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     }
   };
 
-  const saveCheckpoint = async () => {
-    const ok = await run(
-      'save-checkpoint',
-      () => api.createCheckpoint(taskId, { label: checkpointLabel.trim() || undefined }),
-      '已保存检查点，之后可以回滚到此刻',
-    );
-    if (ok) setCheckpointLabel('');
-  };
-
-  // ---------- 二次确认弹窗（回滚检查点 / 取消任务） ----------
+  // ---------- 二次确认弹窗（取消任务） ----------
   const openConfirm = (action: ConfirmAction) => {
     if (busy !== null) return;
     setConfirmError(null);
@@ -455,16 +409,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
 
   const submitConfirm = async () => {
     if (!confirmAction || busy !== null) return;
-    const action = confirmAction;
-    setBusy(confirmBusyKey(action));
+    setBusy(confirmBusyKey(confirmAction));
     setConfirmError(null);
     try {
-      if (action.kind === 'rollback') {
-        await api.rollbackCheckpoint(taskId, action.checkpointId);
-        toast.success('已回滚，确认工作区后可在对话中继续');
-      } else {
-        await api.workflowAction(taskId, 'cancel');
-      }
+      await api.workflowAction(taskId, 'cancel');
       setConfirmAction(null);
       await load(true);
     } catch (err) {
@@ -475,9 +423,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
       if (aliveRef.current) setBusy(null);
     }
   };
-
-  const rollbackCheckpoint = (checkpointId: string, label: string) =>
-    openConfirm({ kind: 'rollback', checkpointId, label });
 
   // 确认完成：任务页唯一收口入口——点击即无条件置为已完成并停止正在执行的流程；不执行任何 git 操作。
   const forceComplete = () =>
@@ -589,19 +534,37 @@ export function TaskPage({ taskId }: { taskId: string }) {
         : '还没有派发子代理';
   // 进度只读后端 computeTaskProgress（与看板卡片同源）；前端不再用子代理计数自算百分比。
   const taskProgress = wf?.progress ?? null;
-  /** 执行进度：经 ChatPanel 的 composerTop 插槽渲染在对话输入框正上方（主列不再重复渲染一份）。 */
+  // 子代理有 running 时团队按钮带呼吸动效（reduced-motion 下退化为静态高亮）。
+  const teamRunning = activeWorkers > 0;
+  /**
+   * 执行进度 + 子代理团队入口：经 ChatPanel 的 composerTop 插槽渲染在对话输入框正上方
+   * （主列不再重复渲染一份）。整行与 .composer 同用 --read-measure 居中，左右边缘对齐：
+   * 进度条 flex:1 吃掉剩余宽度，团队按钮只包内容。
+   */
   const chatProgress = (
-    <div className="task-progress" aria-label="执行进度">
-      {taskProgress ? (
-        <TaskProgressBar
-          progress={taskProgress.label ? taskProgress : { ...taskProgress, label: chatProgressLabel }}
-          variant="full"
-        />
-      ) : (
-        <div className="task-progress-label">
-          <span>{chatProgressLabel}</span>
-        </div>
-      )}
+    <div className="task-progress-row">
+      <div className="task-progress" aria-label="执行进度">
+        {taskProgress ? (
+          <TaskProgressBar
+            progress={taskProgress.label ? taskProgress : { ...taskProgress, label: chatProgressLabel }}
+            variant="full"
+          />
+        ) : (
+          <div className="task-progress-label">
+            <span>{chatProgressLabel}</span>
+          </div>
+        )}
+      </div>
+      <button
+        type="button"
+        className={cx('task-team-btn', teamRunning && 'is-running')}
+        onClick={() => setTeamOpen(true)}
+        title="查看子代理团队：计划、汇报与动态"
+        aria-label={`子代理 ${workers.length}${teamRunning ? `（${activeWorkers} 个执行中）` : ''}：查看子代理团队的计划、汇报与动态`}
+      >
+        <Users aria-hidden="true" size={14} className="task-team-btn-icon" />
+        <span>子代理 {workers.length}</span>
+      </button>
     </div>
   );
 
@@ -646,37 +609,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <span className="task-crumb-current" title={session?.title ?? '任务'}>
               {session?.title ?? '任务'}
             </span>
-          </div>
-          <div className="task-head-tools">
-            <button type="button" className="task-back" onClick={() => navigate('/inbox')}>
-              <SquareKanban aria-hidden="true" size={14} /> 收件箱
-            </button>
-            <button
-              type="button"
-              className={cx('task-back', showRelations && 'is-active')}
-              aria-expanded={showRelations}
-              onClick={() => setShowRelations((v) => !v)}
-            >
-              <Network aria-hidden="true" size={14} /> 查看关系
-            </button>
-            <button
-              type="button"
-              className={cx('task-back', showCheckpoints && 'is-active')}
-              aria-expanded={showCheckpoints}
-              onClick={() => setShowCheckpoints((v) => !v)}
-              title="检查点：随时保存工作区快照，出错时一键回滚"
-            >
-              <History aria-hidden="true" size={14} /> 检查点
-              {(wf?.checkpoints?.length ?? 0) > 0 && <span className="task-ckpt-count">{wf?.checkpoints?.length ?? 0}</span>}
-            </button>
-            <button
-              type="button"
-              className="task-back"
-              onClick={() => setTeamOpen(true)}
-              title="子代理团队：查看任务计划、子代理汇报与最近动态"
-            >
-              <Users aria-hidden="true" size={14} /> 子代理团队{workers.length > 0 ? ` · ${workers.length}` : ''}
-            </button>
           </div>
         </div>
         <div className="task-head-row">
@@ -798,180 +730,6 @@ export function TaskPage({ taskId }: { taskId: string }) {
           </div>
         </div>
       </header>
-
-      {(showRelations || showCheckpoints) && (
-        <div className="task-page-top">
-          {showRelations && (
-        <section className="task-card task-rel-card">
-          <div className="task-card-head">
-            <div className="task-card-title">
-              <Network aria-hidden="true" size={16} />
-              <h2>任务关系</h2>
-              <span className="task-card-sub">工作区 → 任务 → 总控与子代理 → 执行与汇报，点击节点可跳转</span>
-            </div>
-            <button type="button" className="task-icon-btn" title="收起关系图" aria-label="收起关系图" onClick={() => setShowRelations(false)}>
-              <X aria-hidden="true" size={15} />
-            </button>
-          </div>
-          <div className="task-rel-grid">
-            <div className="task-rel-col">
-              <div className="task-rel-label">工作区与任务</div>
-              <button type="button" className="task-rel-node" onClick={() => navigate('/chat')} title="打开工作区与对话">
-                <span>{session?.workspaceName ?? '工作区'}</span>
-                <small>{session?.workspacePath ?? '点击打开对话与工作区'}</small>
-              </button>
-              <div className="task-rel-arrow">
-                <GitBranch aria-hidden="true" size={12} /> 分支 {session?.branch ?? '未使用 git'} ·{' '}
-                {session?.gitMode === 'worktree' ? '独立 worktree' : '工作目录'}
-              </div>
-              <button type="button" className="task-rel-node is-current" onClick={() => setTab('overview')}>
-                <span>{session?.title ?? '当前任务'}</span>
-                <small>
-                  {taskStatusDisplayLabel(phase, attention)} · 总控 {session?.agentName || '总控'}
-                </small>
-              </button>
-            </div>
-            <div className="task-rel-col">
-              <div className="task-rel-label">
-                总控 · {controllerStatusLabel(plan?.status)} · {workers.length} 个子代理
-              </div>
-              {workers.length === 0 && (
-                <div className="task-rel-empty">
-                  {running ? '总控正在理解任务，尚未派发子代理。' : '还没有派发子代理，总控开始执行后会按需自动派发。'}
-                </div>
-              )}
-              {workers.map((w) => (
-                <button
-                  key={w.id}
-                  type="button"
-                  className={cx('task-rel-node', `is-${w.status}`)}
-                  onClick={() => setTab('overview')}
-                  title="回到概览查看团队进度"
-                >
-                  <span>{w.name}</span>
-                  <small>
-                    {w.role || '子代理'} · {workerStatusLabel(w.status)}
-                    {w.branch ? ` · ${w.branch}` : ''}
-                  </small>
-                </button>
-              ))}
-            </div>
-            <div className="task-rel-col">
-              <div className="task-rel-label">执行与汇报 · {(wf?.runs ?? []).length} 次运行</div>
-              {(!wf?.runs || wf.runs.length === 0) && <div className="task-rel-empty">还没有运行记录。</div>}
-              {[...(wf?.runs ?? [])]
-                .sort((a, b) => b.startedAt - a.startedAt)
-                .slice(0, 8)
-                .map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    className={cx('task-rel-node', `is-${r.status}`)}
-                    onClick={() => setTab(r.kind === 'review' ? 'verify' : 'overview')}
-                    title={r.kind === 'review' ? '查看验证记录' : '回到对话查看进度'}
-                  >
-                    <span>
-                      {r.kind === 'plan' ? '总控' : r.kind === 'review' ? '独立评审' : '执行'} · {agentName(r.agentId)}
-                    </span>
-                    <small>
-                      {r.status === 'running'
-                        ? '进行中'
-                        : r.status === 'completed'
-                          ? '完成'
-                          : r.status === 'stopped'
-                            ? '已停止'
-                            : '失败'}{' '}
-                      · {fmtTime(r.startedAt)}
-                    </small>
-                  </button>
-                ))}
-              <div className="task-rel-arrow">
-                <FileText aria-hidden="true" size={12} /> 产出物 {wf?.artifacts.length ?? 0} 项 · 验证结论 {reviewArtifacts.length} 条
-              </div>
-            </div>
-          </div>
-        </section>
-          )}
-
-          {showCheckpoints && (
-        <section className="task-card task-ckpt-card">
-          <div className="task-card-head">
-            <div className="task-card-title">
-              <History aria-hidden="true" size={16} />
-              <h2>检查点与回滚</h2>
-              <span className="task-card-sub">关键节点自动留档；也可以手动保存当前工作区，随时一键恢复到那一刻</span>
-            </div>
-            <button type="button" className="task-icon-btn" title="收起检查点" aria-label="收起检查点" onClick={() => setShowCheckpoints(false)}>
-              <X aria-hidden="true" size={15} />
-            </button>
-          </div>
-          <div className="task-ckpt-create">
-            <input
-              value={checkpointLabel}
-              onChange={(e) => setCheckpointLabel(e.target.value)}
-              placeholder="给此刻起个名字（可选，例如：调色板改版完成）"
-              aria-label="检查点名称（可选）"
-              maxLength={120}
-              disabled={busy !== null}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing && busy === null && !running) void saveCheckpoint();
-              }}
-            />
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={busy === 'save-checkpoint' ? <Loader2 aria-hidden="true" size={13} className="spin" /> : <Plus aria-hidden="true" size={13} />}
-              disabled={busy !== null || running}
-              onClick={() => void saveCheckpoint()}
-              title={running ? 'AI 正在执行，请先暂停后再手动保存' : '把当前工作区保存为一个检查点'}
-            >
-              保存此刻为检查点
-            </Button>
-          </div>
-          {running && <div className="task-ckpt-hint">总控/子代理正在执行时不能手动保存或回滚；自动检查点仍会按节点保存。</div>}
-          <div className="task-ckpt-list">
-            {[...(wf?.checkpoints ?? [])]
-              .sort((a, b) => b.createdAt - a.createdAt)
-              .map((cp) => (
-                <div key={cp.id} className="task-ckpt-row">
-                  <div className="task-ckpt-dot" />
-                  <div className="task-ckpt-main">
-                    <div className="task-ckpt-title">
-                      <strong>{cp.label}</strong>
-                      <span className={`task-ckpt-kind is-${cp.kind}`}>{CHECKPOINT_KIND_LABEL[cp.kind] ?? cp.kind}</span>
-                    </div>
-                    <div className="task-ckpt-meta">
-                      <span>{fmtTime(cp.createdAt)}</span>
-                      <span>检查点 #{cp.completedThrough}</span>
-                      <span title={cp.files.slice(0, 30).join('\n')}>
-                        {cp.fileCount} 个文件变化（+{cp.insertions} / -{cp.deletions}）
-                      </span>
-                      {cp.branch && <span>分支 {cp.branch}</span>}
-                    </div>
-                    {cp.reason && <div className="task-ckpt-reason">{cp.reason}</div>}
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={busy === 'rollback-' + cp.id ? <Loader2 aria-hidden="true" size={13} className="spin" /> : <RotateCcw aria-hidden="true" size={13} />}
-                    disabled={busy !== null || running}
-                    onClick={() => void rollbackCheckpoint(cp.id, cp.label)}
-                    title="把工作区恢复到这个检查点"
-                  >
-                    回滚到此
-                  </Button>
-                </div>
-              ))}
-            {(wf?.checkpoints?.length ?? 0) === 0 && (
-              <div className="task-ckpt-empty">
-                还没有检查点。开始执行后关键节点会自动留档；也可以在总控空闲时手动保存当前工作区。
-              </div>
-            )}
-          </div>
-        </section>
-          )}
-        </div>
-      )}
 
       <nav className="task-tabs" aria-label="任务视图">
         {TABS.map((t) => {

@@ -552,20 +552,6 @@ test('总控派发隔离子代理：工人 worktree 写入 → 未合并拦下 c
   expect(outcomeBefore.data.outcome.git).toMatchObject({ dirty: false, commitsAhead: 0, hasOrigin: false });
   expect(outcomeBefore.data.outcome.git.workDir).toBe(ws.dir);
 
-  // 检查点仍在 Git 任务工作区生效：手动快照 → 回滚并自动备份 → 再还原，事件可追溯。
-  const manual = await api('POST', `/tasks/${taskId}/checkpoints`, { label: '交付后手动快照' });
-  expect(manual.status).toBe(201);
-  const manualCp = manual.data.workflow.checkpoints.find((c: any) => c.label === '交付后手动快照');
-  expect(manualCp).toBeTruthy();
-  const rolled = await api('POST', `/tasks/${taskId}/checkpoints/${manualCp.id}/rollback`);
-  expect(rolled.status).toBe(200);
-  const backup = rolled.data.workflow.checkpoints.find((c: any) => c.kind === 'pre_rollback');
-  expect(backup).toBeTruthy();
-  const restore = await api('POST', `/tasks/${taskId}/checkpoints/${backup.id}/rollback`);
-  expect(restore.status).toBe(200);
-  const checkpointEvents = (await api('GET', `/tasks/${taskId}/events`)).data.events.map((e: any) => e.type);
-  expect(checkpointEvents).toEqual(expect.arrayContaining(['checkpoint_created', 'checkpoint_restored']));
-
   // 需要交付时显式触发动作：写入新改动后 commit 提交当前分支改动（无需确认），不改变验收状态
   fs.writeFileSync(path.join(ws.dir, 'AFTER_ACCEPT.md'), 'after accept\n', 'utf8');
   const headBeforeDeliver = git(ws.dir, ['rev-parse', 'HEAD']);

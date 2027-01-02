@@ -264,7 +264,7 @@ export function CreateTaskModal({
               <div className="ct-budget-block">
                 <div className="ct-budget-head">
                   <div className="ct-budget-title">任务预算护栏（可选）</div>
-                  <div className="ct-budget-hint">留空或填 0 表示不限。达到 80% 会预警；超限后自动保存检查点并暂停，调高预算即可继续。</div>
+                  <div className="ct-budget-hint">留空或填 0 表示不限。达到 80% 会预警；超限后会阻止继续调用模型，调高预算即可继续。</div>
                 </div>
                 <div className="ct-budget-grid">
                   <Field label="成本上限" htmlFor="ct-budget-cost" hint="单位 USD，按模型参考单价估算">

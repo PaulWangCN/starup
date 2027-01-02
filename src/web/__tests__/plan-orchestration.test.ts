@@ -1624,43 +1624,6 @@ describe('暂停、恢复、重试、取消与中断恢复', () => {
     await sleep(20);
   });
 
-  test('checkpoint 在存在运行中子代理时拒绝；空闲时允许创建与回滚检查点', async () => {
-    const { store, cwd } = setup('checkpoints');
-    const taskId = 'task-ckpt';
-    createTask(store, taskId, cwd);
-    const gate = deferred<TurnReply>();
-    const runner = new FakeRunner(store, async (call) => {
-      if (call.wf.mode === 'worker') return gate.promise;
-      return {};
-    });
-    const orch = new WorkflowOrchestrator(store, runner);
-    const h = runner.workflowHooks!;
-
-    writeFile(cwd, 'notes.txt', 'v1\n');
-    const wf0 = await orch.createCheckpoint(taskId, { label: '初始' });
-    expect(wf0.checkpoints.length).toBeGreaterThanOrEqual(1);
-    const cp0 = wf0.checkpoints[0];
-
-    const res = await h.dispatchWorker!(hookCtx(taskId), { name: '阻塞检查点的子代理', task: '长任务' });
-    expect(res.success).toBe(true);
-    await waitFor(() => runner.calls.some((c) => c.wf.mode === 'worker'), 5000, '子代理启动');
-    await expect(orch.createCheckpoint(taskId, { label: '运行中' })).rejects.toThrow(/任务正在运行/);
-
-    orch.pause(taskId, '暂停以回滚');
-    gate.resolve({ status: 'stopped', error: '任务已暂停' });
-    await sleep(20);
-
-    writeFile(cwd, 'notes.txt', 'v2\n');
-    const wfBack = await orch.rollbackCheckpoint(taskId, cp0.id);
-    expect(readFile(cwd, 'notes.txt')).toBe('v1\n');
-    // 回滚前自动创建的 checkpoint 可回滚回 v2
-    const backup = wfBack.checkpoints.find((c) => c.kind === 'pre_rollback');
-    expect(backup).toBeTruthy();
-    expect(backup!.id).not.toBe(cp0.id);
-    await orch.rollbackCheckpoint(taskId, backup!.id);
-    expect(readFile(cwd, 'notes.txt')).toBe('v2\n');
-  });
-
   test('任务阶段模型：默认看板只有 执行中/已完成/已取消；旧阶段任务按计划状态迁移；阶段不再产出验证中/需求澄清', async () => {
     const { store, cwd } = setup('stage-migration');
     const def = store.getBoardRow('board-default')!;
