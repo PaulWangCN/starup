@@ -1,0 +1,204 @@
+/* 任务进度条（四段式）：done / active / blocked / pending 按 parts.fraction 铺满轨道。 */
+.tp {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tp.is-compact {
+  gap: 0;
+}
+
+.tp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.tp-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tp-percent {
+  flex-shrink: 0;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.tp-track-wrap {
+  position: relative;
+}
+
+.tp-track {
+  display: flex;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-elev-2);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  outline: none;
+}
+
+.tp-track:focus-visible {
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.tp.is-compact .tp-track {
+  height: 3px;
+  border: none;
+}
+
+.tp-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.45s var(--ease-out);
+}
+
+.tp-fill.is-indeterminate {
+  width: 35%;
+  min-width: 20px;
+  transition: none;
+  animation: tp-indeterminate 1.4s ease-in-out infinite;
+}
+
+@keyframes tp-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(286%);
+  }
+}
+
+.tp-seg {
+  height: 100%;
+  flex-shrink: 0;
+  transition: width 0.45s var(--ease-out);
+}
+
+.tp-seg[data-status='done'] {
+  background: var(--success);
+}
+
+.tp-seg[data-status='active'] {
+  background-image: linear-gradient(
+    90deg,
+    var(--accent) 0%,
+    var(--accent-hover) 50%,
+    var(--accent) 100%
+  );
+  background-size: 200% 100%;
+  animation: tp-flow 1.8s linear infinite;
+}
+
+.tp-seg[data-status='blocked'] {
+  background: var(--danger);
+}
+
+.tp-seg[data-status='pending'] {
+  background: var(--border-strong);
+}
+
+@keyframes tp-flow {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: 0 0;
+  }
+}
+
+/* 悬浮 / 聚焦明细浮层 */
+.tp-tip {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 180px;
+  max-width: 320px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-md);
+  font-size: 11.5px;
+  color: var(--text-2);
+  pointer-events: none;
+}
+
+.tp-tip-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tp-tip-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.tp-dot {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--border-strong);
+}
+
+.tp-dot[data-status='done'] {
+  background: var(--success);
+}
+
+.tp-dot[data-status='active'] {
+  background: var(--accent);
+}
+
+.tp-dot[data-status='blocked'] {
+  background: var(--danger);
+}
+
+.tp-tip-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding-left: 13px;
+  list-style: none;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.tp-tip-titles li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tp-tip-more {
+  color: var(--text-4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tp-fill,
+  .tp-seg {
+    transition: none;
+  }
+  .tp-fill.is-indeterminate,
+  .tp-seg[data-status='active'] {
+    animation: none;
+  }
+}

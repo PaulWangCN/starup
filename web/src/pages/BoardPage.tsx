@@ -26,6 +26,8 @@ import {
   type Workspace,
 } from '../types';
 import { CreateTaskModal } from '../components/tasks/CreateTaskModal';
+import { TaskProgressBar } from '../components/task/TaskProgressBar';
+import { formatProgressPercent } from '../lib/taskProgressView';
 import { Button } from '../components/ui';
 import { useInvalidate } from '../lib/events';
 import { cx } from '../lib/cx';
@@ -77,12 +79,14 @@ function laneOf(t: TaskSummary): BoardLane {
 interface CardSignal {
   progressText: string;
   progressDetail: string;
-  /** 确定进度百分比（0-100）；不确定或无进度条时为 null。 */
+  /** 确定进度百分比（0-100，最多一位小数）；不确定或无进度条时为 null。 */
   percent: number | null;
   /** 是否渲染进度条轨道（可见即渲染，0% 也显示空轨道）。 */
   showBar: boolean;
   /** 运行中但暂无可量化工作单元：不确定动画条，不显示百分比。 */
   indeterminate: boolean;
+  /** 后端 TaskProgress（visible 时）；有值时卡片进度条复用 TaskProgressBar 渲染（与任务页同源）。 */
+  progress: TaskProgress | null;
   waiting: boolean;
   waitingLabel: string | null;
   tone: 'wait' | 'run' | 'done' | 'idle' | 'danger';
@@ -107,10 +111,10 @@ function conflictFilesText(files: string[] | null | undefined): string {
   return list.length > 4 ? `${head} 等 ${list.length} 个文件` : head;
 }
 
-/** 把百分比收敛到 0-100 的整数；缺失或非法值返回 null。 */
+/** 把百分比收敛到 0-100、最多一位小数（不把 87.5 抹成 88）；缺失或非法值返回 null。 */
 function clampPercent(value: number | null | undefined): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-  return Math.max(0, Math.min(100, Math.round(value)));
+  return Math.max(0, Math.min(100, Math.round(value * 10) / 10));
 }
 
 /**
@@ -121,16 +125,16 @@ function clampPercent(value: number | null | undefined): number | null {
 function progressBarOf(
   progress: TaskProgress | null | undefined,
   fallbackPercent: number | null,
-): Pick<CardSignal, 'percent' | 'showBar' | 'indeterminate'> {
+): Pick<CardSignal, 'percent' | 'showBar' | 'indeterminate' | 'progress'> {
   if (progress?.visible) {
     const percent = clampPercent(progress.percent);
     const indeterminate = !!progress.indeterminate || percent === null;
-    if (indeterminate) return { percent: null, showBar: true, indeterminate: true };
-    return { percent, showBar: true, indeterminate: false };
+    if (indeterminate) return { percent: null, showBar: true, indeterminate: true, progress };
+    return { percent, showBar: true, indeterminate: false, progress };
   }
   const percent = clampPercent(fallbackPercent);
-  if (percent === null) return { percent: null, showBar: false, indeterminate: false };
-  return { percent, showBar: true, indeterminate: false };
+  if (percent === null) return { percent: null, showBar: false, indeterminate: false, progress: null };
+  return { percent, showBar: true, indeterminate: false, progress: null };
 }
 
 function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
@@ -152,6 +156,8 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
   // progress 在旧后端可能缺失；统一走 progressBarOf 的运行时兜底。
   const progress = t.progress ?? null;
   const progressLabel = progress?.label?.trim() || null;
+  // 任务进度清单来源时，卡片标题行直接展示后端 label（如「任务 3/5 已完成」），与任务页同一口径。
+  const itemsLabel = progress?.source === 'items' ? progressLabel : null;
 
   // 等待卡片：进行中（developing）只要后端给出了 attention（等你回复/回答/确认、待审批、失败、交付失败/合并冲突等）
   // 就展示；已完成（done）只放行审批/提问（审批、验收后冲突处理回合的提问），交付失败仍走下面的 case 'done'
@@ -186,9 +192,13 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
     case 'developing': {
       return {
         ...base,
-        progressText: '总控正在推进',
-        // 后端给出可读进度（如「子代理 2/4 已完成」）时优先展示，否则沿用原文案。
-        progressDetail: progressLabel ?? (running ? '总控正在派发子代理并汇总进展' : '流程已暂停，可继续'),
+        progressText: itemsLabel ?? '总控正在推进',
+        // 进度清单来源时标题已展示 label，详情留运行态说明；否则沿用后端可读进度（如「子代理 2/4 已完成」）。
+        progressDetail: itemsLabel
+          ? running
+            ? '总控正在推进'
+            : '流程已暂停，可继续'
+          : progressLabel ?? (running ? '总控正在派发子代理并汇总进展' : '流程已暂停，可继续'),
         ...progressBarOf(progress, null),
         tone: running ? 'run' : 'idle',
       };
@@ -198,7 +208,7 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
         ...base,
         progressText: total > 0 ? '子代理工作已汇总 · 等待验收' : 'AI 已完成并自检通过',
         progressDetail: '请查看改动与验证结论后验收',
-        ...progressBarOf(null, 100),
+        ...progressBarOf(progress, 100),
         waiting: true,
         waitingLabel: '待你验收',
         tone: 'wait',
@@ -227,7 +237,7 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
         ...base,
         progressText: '已完成',
         progressDetail: '验收通过',
-        ...progressBarOf(null, 100),
+        ...progressBarOf(progress, 100),
         waiting: false,
         waitingLabel: null,
         tone: 'done',
@@ -242,6 +252,7 @@ function signalOf(t: TaskSummary, phase: TaskPhase): CardSignal {
         percent: null,
         showBar: false,
         indeterminate: false,
+        progress: null,
         tone: 'idle',
       };
   }
@@ -312,25 +323,28 @@ const BoardCard = memo(function BoardCard({ task }: { task: TaskSummary }) {
           {sig.tone === 'done' && <Check aria-hidden="true" size={12} />}
           <span>{sig.progressText}</span>
           {sig.showBar && !sig.indeterminate && sig.percent !== null && (
-            <span className="ov-card-percent">{sig.percent}%</span>
+            <span className="ov-card-percent">{formatProgressPercent(sig.percent) ?? `${sig.percent}%`}</span>
           )}
         </div>
-        {sig.showBar && (
-          <div
-            className={cx('ov-card-track', sig.indeterminate && 'is-indeterminate')}
-            role="progressbar"
-            aria-label={`${sig.progressText} 进度`}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={sig.indeterminate ? undefined : (sig.percent ?? 0)}
-            aria-valuetext={sig.indeterminate ? '进行中' : undefined}
-          >
+        {sig.showBar &&
+          (sig.progress ? (
+            <TaskProgressBar progress={sig.progress} variant="compact" />
+          ) : (
             <div
-              className="ov-card-fill"
-              style={sig.indeterminate ? undefined : { width: `${sig.percent ?? 0}%` }}
-            />
-          </div>
-        )}
+              className={cx('ov-card-track', sig.indeterminate && 'is-indeterminate')}
+              role="progressbar"
+              aria-label={`${sig.progressText} 进度`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={sig.indeterminate ? undefined : (sig.percent ?? 0)}
+              aria-valuetext={sig.indeterminate ? '进行中' : undefined}
+            >
+              <div
+                className="ov-card-fill"
+                style={sig.indeterminate ? undefined : { width: `${sig.percent ?? 0}%` }}
+              />
+            </div>
+          ))}
         {sig.progressDetail && <div className="ov-card-detail">{sig.progressDetail}</div>}
       </div>
       <div className="ov-card-foot">
