@@ -505,10 +505,25 @@ export class WorkflowOrchestrator {
    * 本轮指令只走 systemDirective（只给模型）。
    */
   start(taskId: string): WorkflowView {
+    // 由对话转来的任务（startTaskFromChat 记 task_created 且 payload.fromChat === true）：
+    // 需求与方案已经在对话里与用户确认过，不再要求开局重复输出「任务理解与方案」可见正文。
+    const fromChat = this.isTaskCreatedFromChat(taskId);
     return this.beginCoordinatorFlow(taskId, {
-      systemDirective:
-        '用户已在任务页点击「开始任务」。请现在开始推进这个任务：先在调用任何工具之前，用一段可见正文（最终回复正文，不是思考过程）写出「任务理解与方案」——对目标与验收标准的理解、打算怎么拆分工（派发给谁做什么，或为什么自己做）、验证思路；写完后立刻继续本轮：阅读任务信息与已有改动，按总控工作模式的分工原则派发子代理或动手实现，完成后运行验证、调用 submit_verification 提交只读验证，通过后再调用 complete_task 收尾。',
+      systemDirective: fromChat
+        ? '本任务由对话转来，任务理解与方案已经在对话中确认，无需再重复输出「任务理解与方案」正文。请现在直接开始推进这个任务：阅读任务信息与已有改动，按总控工作模式的分工原则派发子代理或动手实现，完成后运行验证、调用 submit_verification 提交只读验证，通过后再调用 complete_task 收尾。'
+        : '用户已在任务页点击「开始任务」。请现在开始推进这个任务：先在调用任何工具之前，用一段可见正文（最终回复正文，不是思考过程）写出「任务理解与方案」——对目标与验收标准的理解、打算怎么拆分工（派发给谁做什么，或为什么自己做）、验证思路；写完后立刻继续本轮：阅读任务信息与已有改动，按总控工作模式的分工原则派发子代理或动手实现，完成后运行验证、调用 submit_verification 提交只读验证，通过后再调用 complete_task 收尾。',
     });
+  }
+
+  /** 任务是否由普通对话转来（startTaskFromChat 落过 payload.fromChat === true 的 task_created 事件）。 */
+  private isTaskCreatedFromChat(taskId: string): boolean {
+    try {
+      return this.store
+        .listTaskEvents(taskId)
+        .some((e) => e.type === 'task_created' && (e.payload as Record<string, any> | undefined)?.fromChat === true);
+    } catch {
+      return false;
+    }
   }
 
   /** 兼容旧调用：标记计划已批准（新工作流没有待审批计划，仅保留字段语义）。 */

@@ -3,6 +3,8 @@
  * - Runner 总控工作模式系统提示词：开工第一轮在调用任何工具之前，先用**可见正文**（不是思考 / reasoning）
  *   以 Markdown 写出「任务理解与方案」，写完必须立刻在本轮继续调用工具推进；并说明这不属于被禁止的「只输出方案」；
  * - 编排器 start() 的本轮 systemDirective 同样要求先用可见正文写出任务理解与方案，且不再落 role:'system' 的「开始任务」记录；
+ * - 例外：由对话转来的任务（task_created 事件 payload.fromChat === true）方案已在对话中确认，
+ *   start() 的 directive 不再要求先写「任务理解与方案」正文，但仍要求直接开工并走 submit_verification / complete_task；
  * - 全新任务（对话里没有任何消息）首次开工不再因缺 anchor message 抛「未能创建本轮消息」。
  */
 import * as fs from 'fs';
@@ -249,6 +251,104 @@ describe('开工第一轮：可见的「任务理解与方案」', () => {
     expect(turn.directive).toContain('可见正文');
     expect(turn.directive).toContain('开始任务');
     // 缺 anchor message 不再抛「未能创建本轮消息」：回合保持运行且无失败事件
+    expect(orch.getWorkflow(taskId).running).toBe(true);
+    expect(failures(store, taskId)).toEqual([]);
+
+    runner.releaseAll();
+    await waitFor(() => !orch.getWorkflow(taskId).running, '总控回合结束');
+    expect(failures(store, taskId)).toEqual([]);
+  });
+
+  test('看板新建任务（task_created 事件无 fromChat）：start() 仍要求先用可见正文写出「任务理解与方案」', async () => {
+    const dir = makeDir('board-created');
+    const cwd = path.join(dir, 'repo');
+    fs.mkdirSync(cwd, { recursive: true });
+    const store = makeStore(dir);
+    ensureDefaultBoard(store);
+    const taskId = 'task-board-created-start';
+    createTask(store, taskId, cwd);
+    // 看板新建任务写入的 task_created 事件没有 payload（无 fromChat）
+    store.insertTaskEvent({
+      id: 'evt-board-created',
+      taskId,
+      type: 'task_created',
+      phase: 'understand',
+      actorKind: 'agent',
+      actorName: '测试总控',
+      title: '新建任务：看板创建',
+      detail: '看板创建的任务',
+      status: 'done',
+      parentId: null,
+      runId: null,
+      startedAt: Date.now(),
+      endedAt: null,
+      artifactId: null,
+      payload: {},
+    });
+    const runner = new HeldRunner(store);
+    const orch = new WorkflowOrchestrator(store, runner);
+
+    orch.start(taskId);
+    await waitFor(() => runner.turns.length === 1, '总控启动消息');
+    await new Promise((r) => setTimeout(r, 30));
+
+    const turn = runner.turns[0];
+    expect(turn.directive).toContain('开始任务');
+    expect(turn.directive).toContain('任务理解与方案');
+    expect(turn.directive).toContain('可见正文');
+    expect(turn.directive).toContain('先在调用任何工具之前');
+    expect(turn.directive).toContain('submit_verification');
+    expect(turn.directive).toContain('complete_task');
+    expect(failures(store, taskId)).toEqual([]);
+
+    runner.releaseAll();
+    await waitFor(() => !orch.getWorkflow(taskId).running, '总控回合结束');
+  });
+
+  test('由对话转来的任务（task_created + payload.fromChat）：start() 不再要求重复输出「任务理解与方案」正文，但仍要求开工、验证与收尾', async () => {
+    const dir = makeDir('from-chat');
+    const cwd = path.join(dir, 'repo');
+    fs.mkdirSync(cwd, { recursive: true });
+    const store = makeStore(dir);
+    ensureDefaultBoard(store);
+    const taskId = 'task-from-chat-start';
+    createTask(store, taskId, cwd);
+    // 与 runner.startTaskFromChat 写入的事件一致：task_created 且 payload.fromChat === true
+    store.insertTaskEvent({
+      id: 'evt-task-created-from-chat',
+      taskId,
+      type: 'task_created',
+      phase: 'understand',
+      actorKind: 'agent',
+      actorName: '测试总控',
+      title: '从对话创建任务：需求与方案已在对话中确认',
+      detail: '需求与方案已在对话中确认',
+      status: 'done',
+      parentId: null,
+      runId: null,
+      startedAt: Date.now(),
+      endedAt: null,
+      artifactId: null,
+      payload: { fromChat: true },
+    });
+    const runner = new HeldRunner(store);
+    const orch = new WorkflowOrchestrator(store, runner);
+
+    orch.start(taskId);
+    await waitFor(() => runner.turns.length === 1, '总控启动消息');
+    await new Promise((r) => setTimeout(r, 30));
+
+    const turn = runner.turns[0];
+    expect(turn.content).toBeNull();
+    expect(turn.directive).toContain('由对话转来');
+    expect(turn.directive).toContain('无需再重复输出「任务理解与方案」正文');
+    // 不再包含「先在调用任何工具之前用可见正文写出…」的强制要求
+    expect(turn.directive).not.toContain('先在调用任何工具之前');
+    expect(turn.directive).not.toContain('可见正文');
+    // 直接开工 + 仍要只读验证与收尾
+    expect(turn.directive).toContain('直接开始推进');
+    expect(turn.directive).toContain('submit_verification');
+    expect(turn.directive).toContain('complete_task');
     expect(orch.getWorkflow(taskId).running).toBe(true);
     expect(failures(store, taskId)).toEqual([]);
 
