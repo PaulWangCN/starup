@@ -47,7 +47,7 @@
 .auto-title {
   margin: 0 0 6px;
   font-size: 26px;
-  font-weight: 750;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.02em;
   line-height: 1.2;
   color: var(--text);

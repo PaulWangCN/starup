@@ -73,7 +73,7 @@
   background: var(--ink);
   font-family: Georgia, 'Times New Roman', 'Songti SC', serif;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1;
   padding-bottom: 1px;
 }
@@ -86,7 +86,7 @@
 
 .ob-brand-name {
   font-size: 15px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.01em;
   color: var(--text-strong);
   line-height: 1;
@@ -99,7 +99,7 @@
   background: transparent;
   color: var(--text-4);
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.3;
   letter-spacing: 0.08em;
   white-space: nowrap;
@@ -134,7 +134,7 @@
   color: var(--text-3);
   font-family: inherit;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   line-height: 1;
   white-space: nowrap;
   cursor: default;
@@ -158,7 +158,7 @@
   background: transparent;
   color: var(--text-3);
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums;
   line-height: 1;
   transition:
@@ -170,7 +170,7 @@
 .ob-step.is-current .ob-step-btn {
   background: transparent;
   color: var(--text-strong);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .ob-step.is-current .ob-step-dot {
@@ -267,7 +267,7 @@
   margin: 0 0 8px;
   color: var(--text-3);
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.5;
   letter-spacing: 0.08em;
 }
@@ -276,7 +276,7 @@
   margin: 0;
   color: var(--text-strong);
   font-size: 26px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.25;
   letter-spacing: -0.018em;
   outline: none;
@@ -284,7 +284,7 @@
 
 .ob-title.is-hero {
   font-size: 36px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.18;
   letter-spacing: -0.025em;
 }
@@ -335,7 +335,7 @@
   background: var(--ink);
   font-family: Georgia, 'Times New Roman', 'Songti SC', serif;
   font-size: 30px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1;
   padding-bottom: 3px;
 }
@@ -413,7 +413,7 @@
   margin: 0 0 6px;
   color: var(--text-strong);
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.42;
   letter-spacing: -0.005em;
 }
@@ -476,7 +476,7 @@
 .ob-banner-text strong {
   color: var(--text);
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .ob-banner-text code {
@@ -523,7 +523,7 @@
 
 .ob-error-card-text strong {
   color: var(--text);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .ob-error-card .btn {
@@ -640,7 +640,7 @@
   color: var(--tone);
   font-family: var(--font-mono);
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0;
   line-height: 1;
   user-select: none;
@@ -693,7 +693,7 @@
   overflow: hidden;
   color: var(--text);
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.42;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -768,7 +768,7 @@
 .ob-form-title strong {
   color: var(--text);
   font-size: 13px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
 }
 
 .ob-form-title span {
@@ -809,7 +809,7 @@
   background: var(--bg-elev-2);
   color: var(--text-3);
   font-size: 10.5px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   line-height: 16px;
 }
 
@@ -896,7 +896,7 @@
   margin-bottom: 2px;
   color: var(--text);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .ob-empty-ws p {
@@ -993,7 +993,7 @@
   overflow: hidden;
   color: var(--text);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.45;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1079,7 +1079,7 @@
 .ob-ws-current-label {
   color: var(--text-3);
   font-size: 10.8px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.5;
   letter-spacing: 0.02em;
 }
@@ -1092,7 +1092,7 @@
   min-width: 0;
   color: var(--text);
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.55;
 }
 
@@ -1104,7 +1104,7 @@
   color: var(--text-2);
   font-family: var(--font-mono);
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   overflow-wrap: anywhere;
   word-break: break-all;
 }
@@ -1158,7 +1158,7 @@
   height: 36px;
   padding: 0 18px;
   border-radius: 9px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   letter-spacing: 0;
 }
 
@@ -1193,7 +1193,7 @@
 .ob-boot-name {
   color: var(--text-strong);
   font-size: 18px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.01em;
   line-height: 1.3;
 }

@@ -28,7 +28,7 @@
 .markdown h5,
 .markdown h6 {
   margin: 18px 0 8px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   line-height: 1.35;
   letter-spacing: -0.01em;
   color: var(--text);
@@ -52,7 +52,7 @@
 }
 
 .markdown strong {
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 
@@ -166,7 +166,7 @@
 }
 
 .md-ext-image-text {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   white-space: nowrap;
 }
 
@@ -188,7 +188,7 @@
 }
 
 .md-ext-image.is-blocked .md-ext-image-text {
-  font-weight: 500;
+  font-weight: var(--fw-medium);
 }
 
 /* inline code */
@@ -226,7 +226,7 @@
 .code-lang {
   font-family: var(--font-mono);
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.06em;
   text-transform: lowercase;
   color: var(--text-3);
@@ -240,7 +240,7 @@
   padding: 0 7px;
   border-radius: 5px;
   font-size: 11.5px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text-3);
   transition: background-color 110ms ease, color 110ms ease;
 }
@@ -271,7 +271,7 @@
   color: inherit;
   font-family: var(--font-mono);
   font-size: inherit;
-  font-weight: 400;
+  font-weight: var(--fw-regular);
   letter-spacing: 0;
   white-space: pre;
   word-break: normal;
@@ -299,7 +299,7 @@
   border-bottom: 1px solid var(--border);
   background: var(--md-table-head);
   color: var(--text-2);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   text-align: left;
   white-space: nowrap;
 }
@@ -402,5 +402,5 @@
 }
 
 .hljs-strong {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }

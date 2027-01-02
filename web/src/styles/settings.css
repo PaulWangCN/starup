@@ -46,7 +46,7 @@
   gap: 8px;
   margin: 0;
   font-size: 14.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   letter-spacing: -0.01em;
   color: var(--text);
   line-height: 1.4;
@@ -109,7 +109,7 @@
 
 .wt-root-label {
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.02em;
   color: var(--text-3);
 }
@@ -125,7 +125,7 @@
   min-width: 0;
   flex: 0 1 auto;
   font-size: 13.5px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   line-height: 1.6;
   color: var(--text);
   padding: 2px 7px;
@@ -180,7 +180,7 @@
 .wt-list-title {
   margin: 0;
   font-size: 13px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   letter-spacing: -0.005em;
 }
@@ -342,7 +342,7 @@
 .reading-settings-title {
   margin: 0;
   font-size: 13px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   line-height: 1.45;
 }
@@ -397,7 +397,7 @@
 
 .reading-row-label {
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   line-height: 1.45;
 }
@@ -427,7 +427,7 @@
   color: var(--text-3);
   font: inherit;
   font-size: 12px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
@@ -533,7 +533,7 @@
 
 .theme-card-name {
   font-size: 13px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   line-height: 1.45;
   display: flex;
@@ -601,7 +601,7 @@
   align-items: center;
   gap: 7px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   color: var(--text-3);
   white-space: nowrap;
 }
@@ -660,7 +660,7 @@
   display: block;
   margin-bottom: 2px;
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 
@@ -677,7 +677,7 @@
   align-items: center;
   gap: 5px;
   font-size: 11.5px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   color: var(--warn);
   white-space: nowrap;
   padding: 3px 8px;
@@ -693,7 +693,7 @@
   display: block;
   margin-bottom: 2px;
   font-size: 12.5px;
-  font-weight: 650;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 
@@ -782,7 +782,7 @@
   overflow-wrap: anywhere;
 }
 .utility-model-current-value strong {
-  font-weight: 620;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .utility-model-current-note {
@@ -802,7 +802,7 @@
 }
 .utility-model-field > span {
   font-size: 11.5px;
-  font-weight: 560;
+  font-weight: var(--fw-medium);
   color: var(--text-2);
 }
 .utility-model-actions {
@@ -893,7 +893,7 @@
   background: var(--bg-elev);
   color: var(--text-3);
   font-size: 10.5px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   line-height: 1.6;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -912,7 +912,7 @@
 .speech-current-value strong {
   color: var(--text);
   font-size: 12.5px;
-  font-weight: 620;
+  font-weight: var(--fw-semibold);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -943,7 +943,7 @@
   margin-top: 1px;
   color: var(--text-2);
   font-size: 11.5px;
-  font-weight: 620;
+  font-weight: var(--fw-semibold);
   line-height: 1.5;
   letter-spacing: 0.005em;
 }
@@ -1021,7 +1021,7 @@
 .speech-provider-text strong {
   color: var(--text);
   font-size: 12.5px;
-  font-weight: 630;
+  font-weight: var(--fw-semibold);
   line-height: 1.45;
 }
 
@@ -1075,7 +1075,7 @@
 
 .speech-form .field-label {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 
@@ -1256,7 +1256,7 @@
 
 .grants-row-name {
   font-size: 13px;
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   color: var(--text);
 }
 
@@ -1337,7 +1337,7 @@
 .settings-nav-group-label {
   padding: 0 10px 2px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   letter-spacing: 0.04em;
   color: var(--text-3);
 }
@@ -1362,7 +1362,7 @@
   color: var(--text-2);
   font: inherit;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: var(--fw-medium);
   line-height: 1.4;
   text-align: left;
   cursor: pointer;
@@ -1383,7 +1383,7 @@
   background: var(--accent-soft);
   border-color: var(--accent-border);
   color: var(--text);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 
 .settings-nav-icon {
