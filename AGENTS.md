@@ -57,7 +57,7 @@ StarUp 是面向开发者的本地 Harness Agent：在真实代码仓库里，�
 | `src/core/llm/LLMService.ts` + `requestPolicy.ts` + `reasoning.ts` | Web 后端（含无头 CLI 与测试）共用的四协议流式模型调用；重试 / 超时策略；`reasoning.ts` 把思考强度（auto/off/low/medium/high）映射为 OpenAI 兼容 `reasoning_effort`、Anthropic 思考预算、Gemini `thinkingConfig`、Ollama `think`，不支持的模型回退为不带该参数的请求 |
 | `src/core/` / `src/cli/` | 共享内核（只保留 Web/桌面端实际使用的部分）：`src/core/llm/LLMService.ts`（四协议流式模型调用）与 `src/core/persistence/sqlite.ts`（`node:sqlite` 薄封装）；`src/cli/starup.ts` 是无头回执 CLI（`bin.starup`）。旧交互式 CLI（`npm run chat` / `src/index.ts` / 旧核心编排）已删除 |
 | `web/src/` | 前端：`App.tsx` 路由、`router.ts`、`api.ts`、`pages/`（17 页，懒加载，Agent 管理页与 `#/agents` 路由已删除，含 `HooksPage.tsx`、`ReliabilityPage.tsx`、`CapabilitiesPage.tsx`）、`components/`（按域分子目录）、`styles/`、`types/`、`lib/` |
-| `desktop/` | Electron 主进程 `main.ts`、标题栏菜单 `menu.ts`、`preload.ts`（`contextBridge` 白名单）、自动更新 `updater/update-manager/update-install.ts` |
+| `desktop/` | Electron 主进程 `main.ts`、标题栏菜单 `menu.ts`、`preload.ts`（`contextBridge` 白名单）、自动更新 `updater/update-manager/update-install.ts`、更新传输 `update-fetch.ts`（node 直连 / HTTP 代理 CONNECT 隧道 / Chromium 兜底，暴露 `transportCaps` 与 `alternates`，说明见 `research/updater-download-2026-12/README.md`） |
 | `src/__tests__/`、`src/web/__tests__/`、`desktop/__tests__/` | Jest 用例；`src/web/__tests__/` 是控制台后端主战场 |
 | `scripts/` | `version.cjs`（版本号计算/校验）与基准等开发脚本 |
 | `research/`、`docs/` | 调研与方案取舍、截图与用户文档；`docs/prd/` 等是历史资料，可能滞后于代码 |
@@ -224,7 +224,7 @@ startWebServer: new WebStore(dataDir) → new McpManager → new WebRunner → n
 - `src/web/__tests__/otel.test.ts`：OTLP 导出（全部离线，本地 mock collector 或注入 fetch）：traceId/spanId 确定性；resource/scope/根 span 字段与纳秒时间戳；run → root → 工具/模型/审批/回执父子树；根属性上限与统计类型；默认脱敏（标题/详情/命令/错误原文/凭据不出现在 JSON 与推送体）；失败事件仅 kind/source/run_id、最多 50、时间钳制；env 解析（traces 优先于 base、无效 URL/userinfo、超时钳制、headers 解析与 32 条上限、状态不泄露）；推送（2xx、空/非 JSON 2xx、partialSuccess 数字/字符串、非 2xx 提取与错误脱敏、网络/超时 502、自定义 header 不能覆盖 JSON、未配置/无效配置 400 不发请求）；HTTP 集成（状态 200/no-store、导出 Content-Disposition/类型/脱敏、POST 推送成功/部分拒绝/错误映射、未知或非任务会话 404、原 Trace 路由无回归）（126 项）
 - `src/web/__tests__/workflow.test.ts`、`collaboration.test.ts`、`delegation.test.ts`、`schedules.test.ts`、`unattended-guard.test.ts`、`web-api.test.ts`、`codegraph.test.ts`、`multimodal.test.ts`、`provider-models.test.ts`、`cost-report.test.ts`、`budget.test.ts`、`checkpoints.test.ts`、`context.test.ts`、`workspace-tools.test.ts`、`browser-evidence*.test.ts`、`desktop-server.test.ts`、`utility.test.ts`
 - `src/__tests__/`：`version.test.ts`（版本规则）、`LoopDetector.test.ts`、`AutoDream.test.ts`、`persistence.test.ts`、`edit.test.ts`、`metrics.test.ts`
-- `desktop/__tests__/`：更新安装、更新管理与 updater；`update-download.test.ts` 覆盖 Range 分片并行、200 回退单流、清单续传、完整性失败清理与小文件单流
+- `desktop/__tests__/`：更新安装、更新管理与 updater；`update-download.test.ts` 覆盖 Range 分片并行、200 回退单流、清单续传、完整性失败清理与小文件单流，以及 updater 侧并发按传输能力对齐、连接释放与首片断流切备选传输；`update-fetch.test.ts` 覆盖传输选择与代理 CONNECT 隧道（206+Range 流式、cancel 释放、跳转与 abort）
 
 **合并前质量门**：`npm run build`、`npm run build:desktop`、`npm run web:build`、`npm test` 全部通过；提交前 `npm run version:check`。CI（`.github/workflows/ci.yml`）跑同样的版本检查、测试、编译与前端构建。不要为了让测试变绿而跳过失败用例或放宽断言；新增行为至少补一条针对该行为的测试（现有安全/回执/韧性套件就是模板）。桌面端改动还要跑一次 `node scripts/electron-smoke.cjs`（无显示器/CI 环境可按文档说明跳过，但 Windows 开发机必须实际跑真实窗口）。**打包态硬规矩**：凡涉及 `app.getAppPath()`、`process.resourcesPath`、asar 或 Electron 打包态 `fs` 行为的改动，必须跑 `node scripts/electron-smoke-packaged.cjs`（或 `.github/workflows/release.yml` 的打包态冒烟步骤）才算验证通过；开发态 `electron-smoke.cjs`（`electron.exe .`，`app.isPackaged=false`）不覆盖 asar 分支（v27.1.4 打包态启动崩溃即因缺此门禁）。
 
