@@ -472,3 +472,7 @@ describe('buildWorkerMetricsView', () => {
     expect(view.modelText).toBe('deepseek-chat');
   });
 });
+
+// 被测模块按运行时 require 加载（见文件头），这里只加空导出让本文件成为模块：
+// 否则顶层辅助函数 `event` 会与全局 `event` 声明冲突，tsc / ts-jest 报 TS2300、TS2349。
+export {};

@@ -205,7 +205,8 @@ npm run web
 ## 开发与测试
 
 ```bash
-npm test               # Jest：核心、控制台后端与桌面主进程
+npm test               # Jest：核心、控制台后端与桌面主进程（默认 min(8, 逻辑核数-1) 个 worker；--runInBand / --maxWorkers 可覆盖）
+npm run typecheck      # 仅类型检查：src（含测试）+ desktop 测试（Jest 本身只转译，不做类型检查）
 npm run build          # 后端 TypeScript 编译
 npm run build:desktop  # Electron 主进程 / 预加载脚本编译
 npm run web:build      # 前端 Vite 构建
@@ -226,7 +227,7 @@ npm run bench:web -- --data .tmp/bench-data --out .tmp/bench.json --tasks 400 --
 
 `starup verify` 的退出码：`0` 已验证通过，`1` 检查失败或回执完整性/复验不一致，`2` 无法判定（`inconclusive`），`64` 用法错误，`70` 内部错误。`--rerun` 会先校验回执完整性，被篡改的回执不会触发任何命令执行。已发布的 npm 包提供 `starup` 命令入口（`bin` 指向 `dist/cli/starup.js`）。
 
-测试使用临时数据目录与临时 Git 仓库，不调用真实大模型。当前套件覆盖安全边界与密钥加密、交付回执与 `starup verify`、运行韧性与 Trace/失败归因/可靠性概览（重试 / 超时 / 循环守卫 / 429 长等待自愈与重启续跑）、OTLP 导出与 Collector 推送（ID 确定性、父子树、默认脱敏、环境解析与状态不泄露、mock Collector 的成功 / 部分拒绝 / 错误脱敏、HTTP 路由）、只读缓存与 gzip 协商（写版本/广播失效、非 200 不缓存、`gzip;q=0` 回退）、上下文治理、Hooks 信任与审计、审批作用域授权、工作流与协作、委派、定时任务、MCP、代码图谱与代码诊断/影响面、用量与成本、统一知识库（web / file / manual 文档、查询缓存、知识库工具与附件沉淀/手动笔记）、多模态、自动更新安装（含安装包分片并行下载与清单续传）等。改动后请让上述四条命令与 `npm test` 全部通过；桌面端改动还应在真实 Electron 窗口里验收一轮（见 [Electron 真实窗口验收](docs/testing/electron-smoke.md)）。
+测试使用临时数据目录与临时 Git 仓库，不调用真实大模型。当前套件覆盖安全边界与密钥加密、交付回执与 `starup verify`、运行韧性与 Trace/失败归因/可靠性概览（重试 / 超时 / 循环守卫 / 429 长等待自愈与重启续跑）、OTLP 导出与 Collector 推送（ID 确定性、父子树、默认脱敏、环境解析与状态不泄露、mock Collector 的成功 / 部分拒绝 / 错误脱敏、HTTP 路由）、只读缓存与 gzip 协商（写版本/广播失效、非 200 不缓存、`gzip;q=0` 回退）、上下文治理、Hooks 信任与审计、审批作用域授权、工作流与协作、委派、定时任务、MCP、代码图谱与代码诊断/影响面、用量与成本、统一知识库（web / file / manual 文档、查询缓存、知识库工具与附件沉淀/手动笔记）、多模态、自动更新安装（含安装包分片并行下载与清单续传）等。改动后请让上述命令与 `npm test` 全部通过；桌面端改动还应在真实 Electron 窗口里验收一轮（见 [Electron 真实窗口验收](docs/testing/electron-smoke.md)）。
 
 架构地图、数据流、扩展点与常见坑都在 [AGENTS.md](AGENTS.md)；设计取舍与市场调研在 [`research/positioning-2026-12/`](research/positioning-2026-12/README.md)。
 

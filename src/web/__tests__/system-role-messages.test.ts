@@ -548,7 +548,7 @@ describe('executeRun 运行期临时注入为 role:system', () => {
     const deadline = Date.now() + 20000;
     let detail: any = null;
     while (Date.now() < deadline) {
-      detail = await api(srv, 'GET', `/api/sessions/${sessionId}`);
+      detail = await api(srv, 'GET', `/api/sessions/${sessionId}/messages`);
       const assistants = (detail.messages || []).filter((m: any) => m.role === 'assistant');
       if (assistants.some((m: any) => m.content === '这是最终答复。')) break;
       await tick(50);

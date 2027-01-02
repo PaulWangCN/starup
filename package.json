@@ -13,6 +13,7 @@
   "scripts": {
     "build": "tsc",
     "build:desktop": "tsc -p tsconfig.desktop.json && node scripts/copy-desktop-assets.cjs",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.desktop-tests.json",
     "web": "npm run build && npm run web:build && node dist/web/cli.js",
     "web:build": "vite build",
     "web:dev": "vite",

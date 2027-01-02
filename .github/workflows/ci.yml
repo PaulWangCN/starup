@@ -31,7 +31,10 @@ jobs:
         run: npm run version:check
 
       - name: 运行测试
-        run: npm test -- --runInBand
+        run: npm test
+
+      - name: 类型检查（含测试）
+        run: npm run typecheck
 
       - name: 编译后端与桌面主进程
         run: |
