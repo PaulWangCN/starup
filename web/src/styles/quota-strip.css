@@ -1,0 +1,132 @@
+/* ==========================================================================
+   StarUp · 侧栏套餐额度状态条（.quota-strip）
+   - 位于 .app-sidebar-foot 内、主题切换按钮正上方，宽度与 .theme-toggle 对齐（左右 10px）
+   - 固定三行高度：正常 / 告警 / 限流 / 过期（is-stale）/ 失败提示之间切换都不改变高度
+   - 颜色全部走语义 token（--accent / --warn / --danger / --text-*），深浅主题自动适配
+   ========================================================================== */
+
+.quota-strip {
+  --quota-row-h: 16px;
+  --quota-row-gap: 2px;
+  --quota-tone: var(--accent);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--quota-row-gap);
+  /* 全局 border-box 已生效；无上下内边距与边框，三行总高恒为 3 行 + 2 间隙 */
+  height: calc(var(--quota-row-h) * 3 + var(--quota-row-gap) * 2);
+  padding: 0 10px;
+  transition: opacity var(--t) ease;
+}
+
+/* 有旧数据但最近一次查询失败：保留数据，整块降透明度提示过期 */
+.quota-strip.is-stale {
+  opacity: 0.55;
+}
+
+.quota-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: var(--quota-row-h);
+  min-width: 0;
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: default;
+}
+
+/* 阈值着色：>=90 danger、>=75 warn、其余 accent（默认） */
+.quota-row.is-warn {
+  --quota-tone: var(--warn);
+}
+
+.quota-row.is-danger {
+  --quota-tone: var(--danger);
+}
+
+.quota-row-label {
+  flex: 0 0 auto;
+  width: 17px;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--text-4);
+  white-space: nowrap;
+}
+
+.quota-row-track {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  overflow: hidden;
+}
+
+.quota-row-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--quota-tone);
+  transition:
+    width 420ms var(--ease-out),
+    background var(--t) ease;
+}
+
+.quota-row-pct {
+  flex: 0 0 auto;
+  width: 30px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--quota-tone);
+  white-space: nowrap;
+}
+
+/* ---------- 无数据的错误提示（占用同样的三行高度） ---------- */
+.quota-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  height: var(--quota-row-h);
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1;
+  cursor: default;
+}
+
+.quota-error-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--warn);
+}
+
+.quota-error-text {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 窄屏：侧栏折叠为图标栏时不显示额度条 ---------- */
+@media (max-width: 900px) {
+  .quota-strip {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quota-strip,
+  .quota-row-fill {
+    transition: none;
+  }
+}
