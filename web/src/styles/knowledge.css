@@ -39,7 +39,7 @@
   gap: 6px 8px;
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1.4;
   letter-spacing: -0.01em;
   color: var(--text);
@@ -220,7 +220,7 @@
 }
 .kb-query {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -233,7 +233,7 @@
   color: var(--text-3);
 }
 .kb-meta strong {
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 .kb-meta-ref {
@@ -246,7 +246,7 @@
 }
 .kb-meta .is-expired {
   color: var(--warn);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .kb-card-actions {
   display: flex;

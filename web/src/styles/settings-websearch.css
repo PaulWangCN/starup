@@ -56,7 +56,7 @@
 }
 .ws-chain-label {
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-3);
   white-space: nowrap;
 }
@@ -83,7 +83,7 @@
   border-color: var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .ws-chain-index {
   display: inline-flex;
@@ -95,7 +95,7 @@
   background: var(--bg-elev-2);
   color: var(--text-3);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .ws-chain-item:first-child .ws-chain-index {
   background: var(--accent);
@@ -122,7 +122,7 @@
 }
 .ws-field-label {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 .ws-field-hint {
@@ -176,12 +176,12 @@ select.ws-input {
   gap: 6px;
   flex-wrap: wrap;
   font-size: 12px;
-  font-weight: 660;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .ws-engines-note {
   font-size: 11px;
-  font-weight: 400;
+  font-weight: var(--fw-regular);
   color: var(--text-4);
 }
 .ws-engine-list {
@@ -209,7 +209,7 @@ select.ws-input {
   gap: 6px;
   flex-wrap: wrap;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text-2);
 }
 .ws-engine-hint {
@@ -246,7 +246,7 @@ select.ws-input {
   align-items: center;
   gap: 5px;
   font-size: 12px;
-  font-weight: 660;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .ws-health-note {
@@ -309,7 +309,7 @@ select.ws-input {
 }
 .ws-health-name {
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   color: var(--text);
 }
 .ws-health-badges {
@@ -413,7 +413,7 @@ select.ws-input {
 }
 .ws-test-sample-title {
   color: var(--text-2);
-  font-weight: 550;
+  font-weight: var(--fw-medium);
   margin-right: 6px;
 }
 .ws-test-sample-url {
