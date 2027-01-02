@@ -32,6 +32,9 @@ yarn-error.log*
 # OS
 .DS_Store
 Thumbs.db
+# Windows cmd.exe 下 `> $null` 会把 $null 当文件名误建空文件；nul 为 Windows 保留设备名
+$null
+nul
 
 # Testing
 coverage/
